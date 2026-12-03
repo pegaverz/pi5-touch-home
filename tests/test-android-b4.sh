@@ -202,7 +202,7 @@ for bad_cmd in \
     "android-window launch com.android.vending portrait 500 0 400 661"
 do
     # shellcheck disable=SC2086
-    "$SRC_ROOT/pi5-touch-home-root" $bad_cmd >/dev/null 2>&1; rc=$?
+    bash "$SRC_ROOT/pi5-touch-home-root" $bad_cmd >/dev/null 2>&1; rc=$?
     if [ "$rc" -eq 64 ]; then
         ok "elutasítva (64): $bad_cmd"
     else

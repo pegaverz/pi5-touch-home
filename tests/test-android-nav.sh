@@ -144,13 +144,13 @@ PY
 [ $? -eq 0 ] && PASS=$((PASS + 4)) || FAIL=$((FAIL + 1))
 
 echo "== 2. pi5-touch-home-root waydroid-back / waydroid-tune / waydroid-info paraméter-ellenőrzés =="
-"$SRC_ROOT/pi5-touch-home-root" waydroid-back extra >/dev/null 2>&1; rc=$?
+bash "$SRC_ROOT/pi5-touch-home-root" waydroid-back extra >/dev/null 2>&1; rc=$?
 if [ "$rc" -eq 64 ]; then
     ok "waydroid-back extra paraméter elutasítva (64)"
 else
     bad "waydroid-back extra paraméter rc=$rc (várt: 64)"
 fi
-"$SRC_ROOT/pi5-touch-home-root" waydroid-info extra >/dev/null 2>&1; rc=$?
+bash "$SRC_ROOT/pi5-touch-home-root" waydroid-info extra >/dev/null 2>&1; rc=$?
 if [ "$rc" -eq 64 ]; then
     ok "waydroid-info extra paraméter elutasítva (64)"
 else
