@@ -187,7 +187,8 @@ class TilesManager:
         self._edit_type = "webapp"
         self._edit_return = "tiles"
         self._selected_desktop_id = ""
-        self._android_apps_cache = []
+        self._android_apps_cache = {}
+        self._last_auto_and_name = ""
         self._long_press_ts = 0.0
         self._list_sig = None
         self.ctx_menu = TileContextMenu(launcher, self.px)
@@ -596,6 +597,7 @@ class TilesManager:
     def open_edit(self, raw_idx, return_to="tiles"):
         self._edit_index = raw_idx
         self._edit_return = return_to
+        self._last_auto_and_name = ""
         self.edit_status.set_label("")
         if raw_idx is None:
             self.edit_title.set_label("Új csempe")
@@ -664,42 +666,73 @@ class TilesManager:
             self.ed_sub.set_text("Program")
         self._populate_app_picker()
 
-    def _populate_android_picker(self):
-        self.m.clear(self.ed_and_list)
-        # 1. Gyorsan a meglévő waydroid.*.desktop fájlokból
+    def _collect_android_apps(self, query_waydroid=False):
         found = {}
         for a in Gio.AppInfo.get_all():
             aid = a.get_id() or ""
             if aid.startswith("waydroid.") and aid.count(".") > 1:
                 pkg = aid[len("waydroid."):].removesuffix(".desktop")
-                found[pkg] = a.get_display_name() or pkg
-        for pkg, nm in self._android_apps_cache:
-            found.setdefault(pkg, nm)
+                found[pkg] = {
+                    "package": pkg,
+                    "name": a.get_display_name() or pkg,
+                    "icon": "",
+                    "gicon": a.get_icon(),
+                }
+        for item in pth_android.list_installed_apps(query_waydroid=query_waydroid):
+            pkg = item["package"]
+            prev = found.get(pkg) or {}
+            found[pkg] = {
+                "package": pkg,
+                "name": item.get("name") or prev.get("name") or pkg,
+                "icon": item.get("icon") or prev.get("icon") or "",
+                "gicon": prev.get("gicon"),
+            }
+        for pkg, info in self._android_apps_cache.items():
+            found.setdefault(pkg, info)
+        keep = set((self.m.SETTINGS.get("android") or {}).get("keep_enabled_apps") or [])
+        cur_pkg = self.ed_pkg.get_text().strip()
+        filtered = {}
+        for pkg, info in found.items():
+            if pkg in pth_android.DEFAULT_DISABLED_MAP and pkg not in keep and pkg != cur_pkg:
+                continue
+            filtered[pkg] = info
+        return filtered
+
+    def _populate_android_picker(self):
+        self.m.clear(self.ed_and_list)
+        found = self._collect_android_apps(query_waydroid=False)
+        self._android_apps_items = found
         self._render_android_list(found)
 
-        # 2. Háttérben waydroid app list (ha fut a session)
+        # Háttérben élő waydroid app list (csak ha már fut, ne ébressze fel alvásból)
         def work():
-            rc, out, _ = self.m.run(["waydroid", "app", "list"], 8)
-            if rc != 0:
+            if pth_android.detailed_status() != "running":
                 return
-            parsed = []
-            cur_name = None
-            for ln in out.splitlines():
-                ln = ln.strip()
-                if ln.startswith("Name:"):
-                    cur_name = ln.split(":", 1)[1].strip()
-                elif ln.startswith("packageName:"):
-                    pkg = ln.split(":", 1)[1].strip()
-                    if pkg:
-                        parsed.append((pkg, cur_name or pkg))
-                    cur_name = None
-            if parsed:
-                self._android_apps_cache = parsed
-                merged = dict(found)
-                for p, n in parsed:
-                    merged[p] = n
+            items = pth_android.list_installed_apps(query_waydroid=True)
+            if items:
+                for it in items:
+                    self._android_apps_cache[it["package"]] = {
+                        "package": it["package"],
+                        "name": it["name"],
+                        "icon": it.get("icon") or "",
+                        "gicon": None,
+                    }
+                merged = self._collect_android_apps(query_waydroid=False)
+                self._android_apps_items = merged
                 GLib.idle_add(self._render_android_list, merged)
         threading.Thread(target=work, daemon=True).start()
+
+    def _android_icon_widget(self, info):
+        sz = self.px(48)
+        icon_path = info.get("icon") or ""
+        if icon_path and os.path.isfile(icon_path):
+            img = Gtk.Image.new_from_file(icon_path)
+        elif info.get("gicon") is not None:
+            img = Gtk.Image.new_from_gicon(info["gicon"])
+        else:
+            img = Gtk.Image.new_from_icon_name("application-x-executable")
+        img.set_pixel_size(sz)
+        return img
 
     def _render_android_list(self, items_dict):
         self.m.clear(self.ed_and_list)
@@ -709,19 +742,31 @@ class TilesManager:
                 ("info-s", "mono", "dim"),
             ))
             return
+        px = self.px
         cur_pkg = self.ed_pkg.get_text().strip()
-        for pkg, nm in sorted(items_dict.items(), key=lambda kv: kv[1].lower()):
+        for pkg, info in sorted(items_dict.items(), key=lambda kv: kv[1]["name"].lower()):
+            nm = info["name"]
             b = Gtk.Button(css_classes=["row"] + (["on"] if pkg == cur_pkg else []))
-            self.m.btn_label(b, f"{nm}   ·   {pkg}", xalign=0.0)
+            hb = Gtk.Box(spacing=px(14), valign=Gtk.Align.CENTER)
+            hb.append(self._android_icon_widget(info))
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2), hexpand=True)
+            vb.append(_line(nm, ("menu-title",)))
+            vb.append(_line(pkg, ("info-s", "mono", "dim")))
+            hb.append(vb)
+            b.set_child(hb)
             b.connect("clicked", lambda _b, n=nm, p=pkg: self._pick_android_app(n, p))
             self.ed_and_list.append(b)
 
     def _pick_android_app(self, name, pkg):
         self.ed_pkg.set_text(pkg)
-        if not self.ed_name.get_text().strip():
+        cur_name = self.ed_name.get_text().strip()
+        if not cur_name or cur_name == self._last_auto_and_name:
             self.ed_name.set_text(name)
+            self._last_auto_and_name = name
         if not self.ed_sub.get_text().strip():
             self.ed_sub.set_text("Android")
+        if getattr(self, "_android_apps_items", None):
+            self._render_android_list(self._android_apps_items)
 
     def _edit_cancel(self):
         self.m.set_osk_visible(False)

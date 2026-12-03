@@ -53,6 +53,11 @@ install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
 install -m 755 "$SRC/src/nav.py" "$APP/nav.py"
 install -m 755 "$SRC/src/waydroid_input.py" "$APP/waydroid_input.py"
+install -m 644 "$SRC/src/waydroid_pyclip.py" "$APP/waydroid_pyclip.py"
+if [ -d /usr/lib/python3/dist-packages ] &&
+   ( [ ! -e /usr/lib/python3/dist-packages/pyclip.py ] || [ -L /usr/lib/python3/dist-packages/pyclip.py ] ); then
+    ln -sfn "$APP/waydroid_pyclip.py" /usr/lib/python3/dist-packages/pyclip.py
+fi
 install -m 644 "$SRC/src/theme.py" "$APP/theme.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
 install -m 644 "$SRC/src/power_menu.py" "$APP/power_menu.py"

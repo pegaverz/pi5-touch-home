@@ -167,6 +167,10 @@ rm -f /usr/share/applications/pi5-touch-home-return.desktop
 rm -f /run/pi5-touch-home-fan-policy
 pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
 rm -f /run/pi5-touch-home-waydroid-input.sock /run/pi5-touch-home-waydroid-input.lock
+if [ -L /usr/lib/python3/dist-packages/pyclip.py ] &&
+   [ "$(readlink /usr/lib/python3/dist-packages/pyclip.py 2>/dev/null || true)" = "$APP/waydroid_pyclip.py" ]; then
+    rm -f /usr/lib/python3/dist-packages/pyclip.py
+fi
 LIB_MNT="$H/.local/share/waydroid/data/media/0/Könyvtár"
 if findmnt -rn "$LIB_MNT" >/dev/null 2>&1; then
     umount "$LIB_MNT" 2>/dev/null || umount -l "$LIB_MNT" 2>/dev/null || true
