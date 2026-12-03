@@ -36,7 +36,7 @@ import android
 import nav
 import waydroid_input
 
-# 1a. ensure_waydroid_props
+# 1a. ensure_waydroid_props + density_for_window / recommended_density
 cfg_p = os.path.join(tmp, "waydroid.cfg")
 prop_p = os.path.join(tmp, "waydroid_base.prop")
 with open(cfg_p, "w", encoding="utf-8") as f:
@@ -44,11 +44,23 @@ with open(cfg_p, "w", encoding="utf-8") as f:
 with open(prop_p, "w", encoding="utf-8") as f:
     f.write("sys.use_memfd=true\nro.adb.secure=1\n")
 
-assert android.ensure_waydroid_props(cfg_p, prop_p) is True
-assert android.ensure_waydroid_props(cfg_p, prop_p) is False, "idempotens"
+assert android.density_for_window(1280, 661) == 175
+assert 661 * 160 / android.density_for_window(1280, 661) >= 600
+assert android.density_for_window(1920, 992) == 180
+
+fake_home = os.path.join(tmp, "fake_home")
+os.makedirs(os.path.join(fake_home, ".config/pi5-touch-home/waybar"), exist_ok=True)
+open(os.path.join(fake_home, ".config/pi5-touch-home/display.json"), "w").write('{"mode": "1280x720"}')
+open(os.path.join(fake_home, ".config/pi5-touch-home/waybar/config.jsonc"), "w").write('{"height": 59}')
+assert android.recommended_density(fake_home) == 175
+
+assert android.ensure_waydroid_props(cfg_p, prop_p, density=175) is True
+assert android.ensure_waydroid_props(cfg_p, prop_p, density=175) is False, "idempotens"
 assert "qemu.hw.mainkeys = 1" in open(cfg_p, encoding="utf-8").read()
+assert "ro.sf.lcd_density = 175" in open(cfg_p, encoding="utf-8").read()
 assert "qemu.hw.mainkeys=1\n" in open(prop_p, encoding="utf-8").read()
-print("  OK: ensure_waydroid_props (waydroid.cfg + waydroid_base.prop, idempotens)")
+assert "ro.sf.lcd_density=175\n" in open(prop_p, encoding="utf-8").read()
+print("  OK: ensure_waydroid_props + density_for_window (175 dpi -> 604.3 dp, idempotens)")
 
 # 1b. is_android_app_id
 for aid in ("Waydroid", "waydroid", "waydroid.com.android.vending", "waydroid.com.google.android.youtube"):
@@ -130,12 +142,18 @@ print(f"  OK: waydroid_input tartós csatorna (átlag {dt_ms:.2f} ms/kérés, m�
 PY
 [ $? -eq 0 ] && PASS=$((PASS + 4)) || FAIL=$((FAIL + 1))
 
-echo "== 2. pi5-touch-home-root waydroid-back paraméter-ellenőrzés =="
+echo "== 2. pi5-touch-home-root waydroid-back / waydroid-tune / waydroid-info paraméter-ellenőrzés =="
 "$SRC_ROOT/pi5-touch-home-root" waydroid-back extra >/dev/null 2>&1; rc=$?
 if [ "$rc" -eq 64 ]; then
     ok "waydroid-back extra paraméter elutasítva (64)"
 else
     bad "waydroid-back extra paraméter rc=$rc (várt: 64)"
+fi
+"$SRC_ROOT/pi5-touch-home-root" waydroid-info extra >/dev/null 2>&1; rc=$?
+if [ "$rc" -eq 64 ]; then
+    ok "waydroid-info extra paraméter elutasítva (64)"
+else
+    bad "waydroid-info extra paraméter rc=$rc (várt: 64)"
 fi
 
 if [ -f "$REPO_ROOT/config.sh" ] && [ -f "$SRC_ROOT/launcher.py" ]; then

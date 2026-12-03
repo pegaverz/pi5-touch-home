@@ -6,7 +6,9 @@ valóban betölt (Session RUNNING + sys.boot_completed == 1), és csak utána
 nyitja meg a kért alkalmazást. Nem importál GTK-t, így CLI-ből is gyors.
 """
 import configparser
+import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -93,21 +95,74 @@ def _ensure_tuned_once():
     _run(["sudo", "-n", ROOT_HELPER, "waydroid-tune"], 10)
 
 
-def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP):
-    """Beállítja a qemu.hw.mainkeys=1 opciót (Android navigációs sáv teljes elrejtése).
+def _user_home():
+    su = os.environ.get("SUDO_USER")
+    if su and su != "root":
+        try:
+            return pwd.getpwnam(su).pw_dir
+        except KeyError:
+            pass
+    return os.path.expanduser("~")
+
+
+def density_for_window(width, height):
+    """Legnagyobb egész DPI (<= 180), amivel a rövidebb oldal >= 600 dp (tablet mód)."""
+    shorter = min(int(width), int(height))
+    if shorter <= 0:
+        return 175
+    return max(120, min(180, (shorter * 160) // 601))
+
+
+def recommended_density(home_dir=None):
+    """Kiszámolja az ajánlott Android DPI-t a kijelző és a dokk magasságából."""
+    home = home_dir or _user_home()
+    cfg_dir = os.path.join(home, ".config/pi5-touch-home")
+    w, h = 1280, 720
+    try:
+        with open(os.path.join(cfg_dir, "display.json"), encoding="utf-8") as f:
+            mode = str(json.load(f).get("mode") or "")
+        if "x" in mode:
+            mw, mh = (int(x) for x in mode.split("x", 1))
+            if mw > 0 and mh > 0:
+                w, h = mw, mh
+    except (OSError, ValueError):
+        pass
+
+    dock_h = None
+    try:
+        with open(os.path.join(cfg_dir, "waybar/config.jsonc"), encoding="utf-8") as f:
+            wb = json.load(f)
+        if isinstance(wb.get("height"), int) and wb["height"] > 0:
+            dock_h = wb["height"]
+    except (OSError, ValueError):
+        pass
+    if dock_h is None:
+        dock_h = max(1, round(88 * (w / 1920.0)))
+    return density_for_window(w, max(1, h - dock_h))
+
+
+def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP, density=None):
+    """Beállítja a qemu.hw.mainkeys=1 és ro.sf.lcd_density opciókat.
 
     Mind a waydroid.cfg [properties] szakaszába (upgrade-biztos), mind a
     waydroid_base.prop fájlba beírja, ha léteznek. Visszaadja, hogy változott-e fájl.
     """
+    dpi = str(int(density) if density is not None else recommended_density())
+    want = {"qemu.hw.mainkeys": "1", "ro.sf.lcd_density": dpi}
     changed = False
+
     if cfg_path and os.path.isfile(cfg_path):
         cp = configparser.ConfigParser()
         cp.optionxform = str
         cp.read(cfg_path, encoding="utf-8")
         if "properties" not in cp:
             cp["properties"] = {}
-        if cp["properties"].get("qemu.hw.mainkeys") != "1":
-            cp["properties"]["qemu.hw.mainkeys"] = "1"
+        cfg_changed = False
+        for k, v in want.items():
+            if cp["properties"].get(k) != v:
+                cp["properties"][k] = v
+                cfg_changed = True
+        if cfg_changed:
             tmp = cfg_path + ".pth-tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 cp.write(f)
@@ -118,22 +173,26 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
         with open(base_prop_path, encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
         out = []
-        found = False
+        seen = set()
         file_changed = False
         for ln in lines:
-            if ln.strip().startswith("qemu.hw.mainkeys="):
-                if not found:
-                    out.append("qemu.hw.mainkeys=1")
-                    if ln.strip() != "qemu.hw.mainkeys=1":
+            s = ln.strip()
+            matched = next((k for k in want if s.startswith(k + "=")), None)
+            if matched:
+                if matched not in seen:
+                    target = f"{matched}={want[matched]}"
+                    out.append(target)
+                    if s != target:
                         file_changed = True
-                    found = True
+                    seen.add(matched)
                 else:
                     file_changed = True
             else:
                 out.append(ln)
-        if not found:
-            out.append("qemu.hw.mainkeys=1")
-            file_changed = True
+        for k, v in want.items():
+            if k not in seen:
+                out.append(f"{k}={v}")
+                file_changed = True
         if file_changed:
             tmp = base_prop_path + ".pth-tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -268,6 +327,12 @@ def _cli(argv):
     if cmd == "ensure-props":
         print("changed" if ensure_waydroid_props() else "unchanged")
         return 0
+    if cmd == "density-for" and len(argv) >= 4:
+        try:
+            print(density_for_window(int(argv[2]), int(argv[3])))
+            return 0
+        except ValueError:
+            return 64
     return 64
 
 

@@ -23,8 +23,9 @@
 #   pi5-touch-home-root ssh pair-start USER          10 perces párosítási mód (automatikus visszazárással)
 #   pi5-touch-home-root ssh pair-stop                Párosítási mód azonnali lezárása
 #   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról (mentéssel és rollback-kel)
-#   pi5-touch-home-root waydroid-tune                Waydroid 0.5x animációk beállítása (ha fut)
+#   pi5-touch-home-root waydroid-tune                Waydroid 0.5x animációk és tablet DPI beállítása
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
+#   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
 set -u
 TZ=/sys/class/thermal/thermal_zone0
@@ -928,21 +929,51 @@ app-update)
     echo "PROGRESS 100 Frissítés kész"
     ;;
 waydroid-tune)
+    [ "$#" -eq 1 ] || exit 64
     command -v waydroid >/dev/null 2>&1 || exit 0
     waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING' || exit 1
     waydroid shell settings put global window_animation_scale 0.5 >/dev/null 2>&1 || exit 1
     waydroid shell settings put global transition_animation_scale 0.5 >/dev/null 2>&1 || exit 1
     waydroid shell settings put global animator_duration_scale 0.5 >/dev/null 2>&1 || exit 1
+    WM_OUT="$(waydroid shell wm size 2>/dev/null | tr -d '\r')"
+    TARGET_DPI="$(python3 -c '
+import os, re, sys
+sys.path.insert(0, sys.argv[1])
+import android
+m = re.search(r"Override size:\s*(\d+)x(\d+)", sys.argv[2]) or re.search(r"Physical size:\s*(\d+)x(\d+)", sys.argv[2])
+print(android.density_for_window(int(m.group(1)), int(m.group(2))) if m else 175)
+' "$APP_DIR" "$WM_OUT" 2>/dev/null || echo 175)"
+    CUR_DENS="$(waydroid shell wm density 2>/dev/null | tr -d '\r')"
+    CUR_OVR="$(printf '%s\n' "$CUR_DENS" | sed -n 's/.*Override density:[[:space:]]*//p' | tail -n1)"
+    CUR_PHY="$(printf '%s\n' "$CUR_DENS" | sed -n 's/.*Physical density:[[:space:]]*//p' | tail -n1)"
+    if [ -n "$CUR_OVR" ]; then
+        if [ "$CUR_PHY" = "$TARGET_DPI" ]; then
+            waydroid shell wm density reset >/dev/null 2>&1 || true
+        elif [ "$CUR_OVR" != "$TARGET_DPI" ]; then
+            waydroid shell wm density "$TARGET_DPI" >/dev/null 2>&1 || true
+        fi
+    elif [ -n "$CUR_PHY" ] && [ "$CUR_PHY" != "$TARGET_DPI" ]; then
+        waydroid shell wm density "$TARGET_DPI" >/dev/null 2>&1 || true
+    fi
     install -d "$STATE"
-    date +%F > "$STATE/waydroid-tuned"
+    printf '%s %s\n' "$(date +%F)" "$TARGET_DPI" > "$STATE/waydroid-tuned"
     ;;
 waydroid-back)
     [ "$#" -eq 1 ] || exit 64
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
     exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" send back
     ;;
+waydroid-info)
+    [ "$#" -eq 1 ] || exit 64
+    command -v waydroid >/dev/null 2>&1 || exit 1
+    waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING' || exit 1
+    waydroid shell wm size 2>/dev/null | tr -d '\r'
+    waydroid shell wm density 2>/dev/null | tr -d '\r'
+    waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
+        grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | waydroid-tune | waydroid-back" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | waydroid-tune | waydroid-back | waydroid-info" >&2
     exit 64
     ;;
 esac
