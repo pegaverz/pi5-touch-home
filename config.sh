@@ -720,6 +720,9 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             install -d "$STATE"
             date +%F > "$STATE/android"
         fi
+        if [ ! -f "$STATE/waydroid-tuned" ] && "$APP/pi5-touch-home-root" waydroid-tune 2>/dev/null; then
+            echo "  Waydroid animációk: 0,5× beállítva"
+        fi
         if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
             if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
                 systemctl disable waydroid-container.service >/dev/null 2>&1 &&

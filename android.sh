@@ -52,6 +52,7 @@ waydroid init -f
 # Jelölő: Android telepítve (a config.sh a system.img + vendor.img képfájlokat is ellenőrzi)
 install -d "$STATE"
 date +%F > "$STATE/android"
+rm -f "$STATE/waydroid-tuned"
 systemctl enable --now waydroid-container
 
 echo

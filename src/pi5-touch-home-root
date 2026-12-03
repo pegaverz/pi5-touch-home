@@ -23,6 +23,7 @@
 #   pi5-touch-home-root ssh pair-start USER          10 perces párosítási mód (automatikus visszazárással)
 #   pi5-touch-home-root ssh pair-stop                Párosítási mód azonnali lezárása
 #   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról (mentéssel és rollback-kel)
+#   pi5-touch-home-root waydroid-tune                Waydroid 0.5x animációk beállítása (ha fut)
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
 set -u
 TZ=/sys/class/thermal/thermal_zone0
@@ -925,8 +926,17 @@ app-update)
     echo "REBOOT_REQUIRED=$REBOOT_NEEDED"
     echo "PROGRESS 100 Frissítés kész"
     ;;
+waydroid-tune)
+    command -v waydroid >/dev/null 2>&1 || exit 0
+    waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING' || exit 1
+    waydroid shell settings put global window_animation_scale 0.5 >/dev/null 2>&1 || exit 1
+    waydroid shell settings put global transition_animation_scale 0.5 >/dev/null 2>&1 || exit 1
+    waydroid shell settings put global animator_duration_scale 0.5 >/dev/null 2>&1 || exit 1
+    install -d "$STATE"
+    date +%F > "$STATE/waydroid-tuned"
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | waydroid-tune" >&2
     exit 64
     ;;
 esac

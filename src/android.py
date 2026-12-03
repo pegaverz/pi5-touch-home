@@ -12,6 +12,8 @@ import sys
 import time
 
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
+WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
+ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 WAYDROID_CFG = "/var/lib/waydroid/waydroid.cfg"
 IMAGE_DIRS = (
     "/var/lib/waydroid/images",
@@ -81,6 +83,14 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
+def _ensure_tuned_once():
+    if os.path.isfile(WAYDROID_TUNED_MARKER) or not os.path.isfile(ROOT_HELPER):
+        return
+    if os.environ.get("PTH_TEST"):
+        return
+    _run(["sudo", "-n", ROOT_HELPER, "waydroid-tune"], 10)
+
+
 def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
     """Elindítja a Waydroidot ha áll, és megvárja a teljes betöltést.
 
@@ -90,6 +100,7 @@ def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
         return False, "Az Android nincs telepítve"
 
     if is_running() and is_boot_completed():
+        _ensure_tuned_once()
         return True, "Android kész"
 
     deadline = time.monotonic() + max(10, int(timeout))
@@ -118,6 +129,7 @@ def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
                 if on_progress:
                     on_progress("Android betöltése…")
         if saw_running and is_boot_completed():
+            _ensure_tuned_once()
             return True, "Android kész"
         time.sleep(1.0)
 
