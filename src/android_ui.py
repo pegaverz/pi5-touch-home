@@ -437,12 +437,13 @@ class AndroidUI:
         self._apps_sig = None
         self._refresh_app_modes_list(self._apps_cache)
         mode_hu = "Álló (telefon, 9:16)" if mode == "portrait" else "Fekvő (teljes)"
-        self.status_lbl.set_label(f"{name}: {mode_hu} mentve · újranyitáskor lép életbe")
+        self.status_lbl.set_label(f"{name}: {mode_hu} mentve")
         if not os.environ.get("PTH_TEST"):
-            threading.Thread(
-                target=lambda: self.m.run(["python3", self.m.DISPLAY_SCRIPT, "window-rules"], 10),
-                daemon=True,
-            ).start()
+            def work():
+                self.m.run(["python3", self.m.DISPLAY_SCRIPT, "window-rules"], 10)
+                if pth_android.detailed_status() == "running":
+                    pth_android.apply_app_window(pkg)
+            threading.Thread(target=work, daemon=True).start()
 
     def _reenable_app(self, pkg, label):
         and_cfg = self.m.SETTINGS.setdefault("android", {})

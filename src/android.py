@@ -225,6 +225,46 @@ def recommended_density(home_dir=None):
     return density_for_window(w, max(1, h - dock_h))
 
 
+def app_window_geometry(pkg, settings_path=None, home_dir=None):
+    """Visszaadja az app (mode, left, top, right, bottom) ablakgeometriáját."""
+    home = home_dir or _user_home()
+    sp = settings_path or os.environ.get("PTH_SETTINGS") or os.path.join(
+        home, ".config/pi5-touch-home/settings.json"
+    )
+    mode = "landscape"
+    try:
+        with open(sp, encoding="utf-8") as f:
+            data = json.load(f)
+        raw = (data.get("android") or {}).get("app_modes") or {}
+        if isinstance(raw, dict) and raw.get(pkg) == "portrait":
+            mode = "portrait"
+    except (OSError, ValueError):
+        pass
+    w, h, dock_h = window_dimensions(home)
+    uh = max(200, int(h) - int(dock_h))
+    if mode == "portrait":
+        pw = max(240, min(int(w), round(uh * 9 / 16)))
+        px_x = max(0, (int(w) - pw) // 2)
+        return "portrait", px_x, 0, px_x + pw, uh
+    return "landscape", 0, 0, int(w), uh
+
+
+def apply_app_window(pkg, settings_path=None, home_dir=None):
+    """Frissíti egy már futó Android app ablakmódját/méretét a root segéden át."""
+    pkg = str(pkg or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", pkg):
+        return False
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return True
+    mode, wl, wt, wr, wb = app_window_geometry(pkg, settings_path=settings_path, home_dir=home_dir)
+    rc, _, _ = _run(
+        ["sudo", "-n", ROOT_HELPER, "android-window", "apply", pkg, mode,
+         str(wl), str(wt), str(wr), str(wb)],
+        timeout=10,
+    )
+    return rc == 0
+
+
 def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP,
                           density=None, home_dir=None):
     """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, DPI, többablakos mód).
@@ -385,14 +425,30 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     if on_progress:
         on_progress("Alkalmazás megnyitása…")
 
+    mode, wl, wt, wr, wb = app_window_geometry(pkg)
+    use_helper = (not os.environ.get("PTH_TEST")) and os.path.isfile(ROOT_HELPER)
+
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
     attempts = 1 if was_ready else 3
     last_err = ""
     for i in range(attempts):
-        rc, out, err = _run(["waydroid", "app", "launch", pkg], 15)
+        if use_helper:
+            cmd = [
+                "sudo", "-n", ROOT_HELPER, "android-window", "launch", pkg,
+                mode, str(wl), str(wt), str(wr), str(wb),
+            ]
+        else:
+            cmd = ["waydroid", "app", "launch", pkg]
+        rc, out, err = _run(cmd, 15)
         if rc == 0:
-            _focus_window(pkg, wait_s=1.4)
+            _focus_window(pkg, wait_s=1.8)
             return True, "Elindítva"
+        if use_helper and i == 0:
+            rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
+            if rc2 == 0:
+                _focus_window(pkg, wait_s=1.8)
+                return True, "Elindítva"
+            out, err = out2 or out, err2 or err
         last_err = (err or out).strip().splitlines()
         last_err = last_err[-1] if last_err else "ismeretlen hiba"
         if i + 1 < attempts:

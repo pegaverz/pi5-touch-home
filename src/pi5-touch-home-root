@@ -508,6 +508,8 @@ for k in window_animation_scale transition_animation_scale animator_duration_sca
 done
 [ \"\$(settings get system accelerometer_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system accelerometer_rotation 0 >/dev/null 2>&1
 [ \"\$(settings get system user_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system user_rotation 0 >/dev/null 2>&1
+wm set-ignore-orientation-request true >/dev/null 2>&1 || true
+[ \"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\" = \"immersive.full=*\" ] || settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
 
 DENS=\"\$(wm density 2>/dev/null | tr -d '\r')\"
 PHY=\"\$(printf '%s\n' \"\$DENS\" | sed -n 's/.*Physical density:[[:space:]]*//p' | tail -n1)\"
@@ -546,6 +548,86 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
     if [ "$was_frozen" = 1 ]; then
         lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
     fi
+}
+
+android_window_apply() {
+    local act="$1" pkg="$2" mode="$3" wl="$4" wt="$5" wr="$6" wb="$7"
+    local st boot_ok
+    case "$act" in launch|apply) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
+    case "$mode" in landscape|portrait) ;; *) echo "érvénytelen ablakmód: $mode" >&2; return 64 ;; esac
+    for v in "$wl" "$wt" "$wr" "$wb"; do
+        [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -le 7680 ] || { echo "érvénytelen koordináta: $v" >&2; return 64; }
+    done
+    [ "$wr" -gt "$wl" ] && [ "$wb" -gt "$wt" ] || { echo "érvénytelen ablakméret" >&2; return 64; }
+
+    st="$(android_lxc_state)"
+    if [ "$st" = "FROZEN" ]; then
+        [ "$act" = "launch" ] || return 0
+        lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
+        st="$(android_lxc_state)"
+    fi
+    [ "$st" = "RUNNING" ] || return 1
+    boot_ok="$(lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+    [ "$boot_ok" = "1" ] || return 1
+
+    android_attach_sh "
+ACT='$act'
+PKG='$pkg'
+MODE='$mode'
+WL='$wl'
+WT='$wt'
+WR='$wr'
+WB='$wb'
+if [ \"\$MODE\" = 'landscape' ]; then
+    WMODE=1
+else
+    WMODE=5
+fi
+setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
+settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+wm set-ignore-orientation-request true >/dev/null 2>&1 || true
+COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+if [ \"\$ACT\" = 'launch' ]; then
+    if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
+        am start --windowingMode \"\$WMODE\" -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
+            am start --windowingMode \"\$WMODE\" -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+    else
+        am start --windowingMode \"\$WMODE\" -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+    fi
+fi
+find_tids() {
+    am stack list 2>/dev/null | tr -d '\r' | sed -n \"s/.*taskId=\\([0-9][0-9]*\\):[^A-Za-z0-9_.]*\${PKG}[\\/ ].*/\\1/p\"
+}
+if [ \"\$ACT\" = 'apply' ] && [ \"\$MODE\" = 'landscape' ]; then
+    TIDS=\"\$(find_tids)\"
+    if [ -n \"\$TIDS\" ] && [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
+        am start --windowingMode 1 -n \"\$COMP\" >/dev/null 2>&1 || true
+    fi
+fi
+if [ \"\$MODE\" = 'portrait' ]; then
+    TRIES=1
+    [ \"\$ACT\" = 'launch' ] && TRIES=15
+    TIDS=''
+    i=0
+    while [ \"\$i\" -lt \"\$TRIES\" ]; do
+        TIDS=\"\$(find_tids)\"
+        [ -n \"\$TIDS\" ] && break
+        i=\$((i + 1))
+        sleep 0.2
+    done
+    if [ -n \"\$TIDS\" ]; then
+        if [ \"\$ACT\" = 'apply' ] && [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
+            am start --windowingMode 5 -n \"\$COMP\" >/dev/null 2>&1 || true
+            sleep 0.2
+        fi
+        for tid in \$TIDS; do
+            am task resizeable \"\$tid\" 2 >/dev/null 2>&1 || true
+            am task resize \"\$tid\" \"\$WL\" \"\$WT\" \"\$WR\" \"\$WB\" >/dev/null 2>&1 || true
+        done
+    fi
+fi
+"
 }
 
 case "${1:-}" in
@@ -1107,6 +1189,11 @@ android-tune|waydroid-tune)
     [ "$#" -le 2 ] || exit 64
     android_tune_run "${2:-}"
     ;;
+android-window)
+    [ "$#" -ge 8 ] && [ "$#" -le 9 ] || exit 64
+    [ -z "${9:-}" ] || resolve_target_user "$9" >/dev/null || exit $?
+    android_window_apply "$2" "$3" "$4" "$5" "$6" "$7" "$8"
+    ;;
 waydroid-state)
     [ "$#" -eq 1 ] || exit 64
     android_lxc_state
@@ -1191,7 +1278,7 @@ waydroid-info)
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait L T R B [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
     exit 64
     ;;
 esac
