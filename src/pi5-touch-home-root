@@ -31,6 +31,8 @@
 #   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle)
 #   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
 #   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
+#   pi5-touch-home-root android-app-enable PKG [U]   Letiltott Android app visszakapcsolása (pm enable)
+#   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
@@ -1147,6 +1149,33 @@ android-umount)
     UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
     android_umount_library "$UH_MNT"
     ;;
+android-app-enable|android-app-disable)
+    [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
+    PKG="${2:-}"
+    [[ "$PKG" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $PKG" >&2; exit 64; }
+    [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
+    ST_APP="$(android_lxc_state)"
+    WAS_FRZ=0
+    if [ "$ST_APP" = "FROZEN" ]; then
+        WAS_FRZ=1
+        lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || exit 1
+        ST_APP="$(android_lxc_state)"
+    fi
+    if [ "$ST_APP" = "RUNNING" ]; then
+        if [ "$1" = "android-app-enable" ]; then
+            android_attach_sh "pm enable --user 0 '$PKG'" >/dev/null 2>&1 || {
+                [ "$WAS_FRZ" = 1 ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
+                exit 1
+            }
+        else
+            android_attach_sh "pm disable-user --user 0 '$PKG'" >/dev/null 2>&1 || {
+                [ "$WAS_FRZ" = 1 ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
+                exit 1
+            }
+        fi
+        [ "$WAS_FRZ" = 1 ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
+    fi
+    ;;
 waydroid-back)
     [ "$#" -eq 1 ] || exit 64
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
@@ -1162,7 +1191,7 @@ waydroid-info)
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-mount [USER] | android-umount [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
     exit 64
     ;;
 esac

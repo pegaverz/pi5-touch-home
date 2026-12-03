@@ -503,6 +503,35 @@ def tune_plan(settings_path=None):
     return to_disable, sorted(keep)
 
 
+def library_mount_active(home_dir=None):
+    """Igaz, ha a ~/Könyvtár közös mappa csatolva van a Waydroid Belső tárhelyébe."""
+    home = home_dir or _user_home()
+    target = os.path.realpath(os.path.join(home, ".local/share/waydroid/data/media/0/Könyvtár"))
+    try:
+        with open("/proc/mounts", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 2:
+                    mp = parts[1].replace("\\040", " ")
+                    if os.path.realpath(mp) == target:
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def set_app_enabled(pkg, enabled):
+    """Root segéden keresztül engedélyezi vagy tiltja a csomagot (ha fut az Android)."""
+    pkg = str(pkg or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", pkg):
+        return False
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return True
+    sub = "android-app-enable" if enabled else "android-app-disable"
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, sub, pkg], timeout=8)
+    return rc == 0
+
+
 def _cli(argv):
     if len(argv) < 2:
         print(

@@ -118,7 +118,7 @@ def run_benchmark(app, timings):
     pages = [
         "settings",
         "wifi", "bt", "audio", "display", "home_cfg",
-        "services", "perf", "sys_cfg", "about", "dev",
+        "services", "perf", "android_cfg", "sys_cfg", "about", "dev",
         "tiles", "apps",
         "svc_speaker", "svc_smb", "svc_vnc", "svc_ssh",
     ]

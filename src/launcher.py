@@ -214,6 +214,7 @@ _PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 # BEÁLLÍTÁSOK (settings.json – általános alapértékek, személyes adat nélkül)
 # ------------------------------------------------------------------
 _PERF_T_MOD0 = time.perf_counter()
+import android_ui as pth_android_ui  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 import perf as pth_perf  # noqa: E402
@@ -1266,6 +1267,8 @@ class Launcher(Gtk.Application):
         self.settings_ui.add_all_pages(self.stack)
         self.services_ui = pth_services_ui.ServicesUI(self, sys.modules[__name__])
         self.services_ui.add_all_pages(self.stack)
+        self.android_ui = pth_android_ui.AndroidUI(self, sys.modules[__name__])
+        self.android_ui.add_pages(self.stack)
         self.updates_panel = pth_updates.UpdatesPanel(
             self, sys.modules[__name__], self.settings_ui.updates_box)
         self.settings_ui.updates_widget = self.updates_panel
@@ -1540,6 +1543,8 @@ class Launcher(Gtk.Application):
                 self._fill_drawer()
         elif name in pth_services_ui.SERVICE_PAGES and getattr(self, "services_ui", None) is not None:
             self.services_ui.on_show(name)
+        elif name == "android_cfg" and getattr(self, "android_ui", None) is not None:
+            self.android_ui.on_show(name)
         elif getattr(self, "settings_ui", None) is not None:
             self.settings_ui.on_show(name)
 
@@ -3055,9 +3060,9 @@ class Launcher(Gtk.Application):
         spawn(["labwc", "--exit"])
 
     def _android_start(self):
-        su = getattr(self, "settings_ui", None)
-        if su is not None:
-            su.sys_cfg_status.set_label("Android indítása…")
+        au = getattr(self, "android_ui", None)
+        if au is not None:
+            au.status_lbl.set_label("Android indítása…")
         lab_pair = self.app_subs.get("android")
         if lab_pair:
             lab_pair[0].set_label("Android indítása…")
@@ -3067,8 +3072,12 @@ class Launcher(Gtk.Application):
                 on_progress=(lambda m: GLib.idle_add(lab_pair[0].set_label, m)) if lab_pair else None,
             )
             def done():
-                if su is not None:
-                    su.sys_cfg_status.set_label(msg)
+                if au is not None:
+                    au.status_lbl.set_label(msg)
+                    if self.stack.get_visible_child_name() == "android_cfg":
+                        au.refresh(slow=True)
+                if getattr(self, "android_sleep", None) is not None and ok:
+                    self.android_sleep.reset_activity()
                 self._poll_status(force=True)
                 return False
             GLib.idle_add(done)
@@ -3091,15 +3100,17 @@ class Launcher(Gtk.Application):
         return False
 
     def _android_stop(self):
-        su = getattr(self, "settings_ui", None)
-        if su is not None:
-            su.sys_cfg_status.set_label("Android leállítása…")
+        au = getattr(self, "android_ui", None)
+        if au is not None:
+            au.status_lbl.set_label("Android leállítása…")
 
         def work():
             _ok, msg = pth_android.stop_session()
             def done():
-                if su is not None:
-                    su.sys_cfg_status.set_label(msg)
+                if au is not None:
+                    au.status_lbl.set_label(msg)
+                    if self.stack.get_visible_child_name() == "android_cfg":
+                        au.refresh(slow=True)
                 self._poll_status(force=True)
                 return False
             GLib.idle_add(done)
@@ -3240,7 +3251,7 @@ class Launcher(Gtk.Application):
     def update_summary_text(self):
         if getattr(self, "updates_panel", None) is not None:
             return self.updates_panel.summary_text()
-        return "Frissítés, GNOME, Android"
+        return "Frissítés, GNOME"
 
     def do_poweroff(self):
         spawn(["systemctl", "poweroff"])

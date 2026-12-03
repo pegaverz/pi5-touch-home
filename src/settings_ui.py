@@ -31,7 +31,6 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
-import android as pth_android  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import keyclick as pth_keyclick  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -61,7 +60,7 @@ KEYCLICK_STEPS = [5, 10, 20, 35, 50]
 # A Beállítások főlistájához tartozó aloldalak nevei
 SUBPAGES = {
     "wifi", "bt", "audio", "display", "home_cfg",
-    "services", "perf", "sys_cfg", "about", "dev", "tiles",
+    "services", "perf", "android_cfg", "sys_cfg", "about", "dev", "tiles",
 }
 
 
@@ -262,7 +261,8 @@ class SettingsUI:
             ("home_cfg", "Kezdőlap", "Csempék, hely és napkelte, időzóna, Home Assistant"),
             ("services", "Szolgáltatások", "Bemondások, fájlmegosztás, távoli képernyő, SSH"),
             ("perf", "Teljesítmény és hűtés", "Ventilátor, CPU/GPU órajel, táptípus"),
-            ("sys_cfg", "Rendszer", "Dátum és időzóna, frissítés, GNOME, Android"),
+            ("android_cfg", "Android", "Alvó mód, ablakmód (fekvő/álló), takarítás"),
+            ("sys_cfg", "Rendszer", "Dátum és időzóna, frissítés, GNOME"),
             ("about", "Névjegy", "Verzió, rendszerállapot, hardver, indulás"),
             ("dev", "Fejlesztői beállítások", "Feszültség, hibanapló, sebességmérés, SSH/VNC"),
         ]
@@ -350,8 +350,12 @@ class SettingsUI:
         self._menu_subs["perf"].set_label(
             f"CPU {set_mhz or '?'} MHz · {fan_txt} · {psu}")
 
+        # Android
+        if getattr(self.app, "android_ui", None) is not None:
+            self._menu_subs["android_cfg"].set_label(self.app.android_ui.menu_summary())
+
         # Rendszer (frissítés-összefoglalóval, ha elérhető)
-        upd_txt = self.app.update_summary_text() if hasattr(self.app, "update_summary_text") else "Frissítés, GNOME, Android"
+        upd_txt = self.app.update_summary_text() if hasattr(self.app, "update_summary_text") else "Frissítés, GNOME"
         self._menu_subs["sys_cfg"].set_label(f"{cfg.get('timezone', 'Europe/Budapest')} · {upd_txt}")
 
         # Névjegy
@@ -1121,49 +1125,11 @@ class SettingsUI:
         content.append(self.updates_box)
         self._build_updates_placeholder()
 
-        # Műveletek (GNOME, Android)
+        # Műveletek (GNOME)
         _sect("MŰVELETEK", content)
         content.append(self.app._action(
             "Asztal (GNOME) – kilépés után ide jössz vissza", self.app._to_desktop))
-        self.android_auto_btn = Gtk.Button(css_classes=["row"])
-        self.m.btn_label(self.android_auto_btn, "Android automatikus indítása: Ki", xalign=0.0)
-        self.android_auto_btn.connect("clicked", lambda *_: self._sys_toggle_android_autostart())
-        content.append(self.android_auto_btn)
-        content.append(self.app._action(
-            "Android leállítása (memória felszabadítás)", self.app._android_stop))
         return page
-
-    def _sys_toggle_android_autostart(self):
-        and_cfg = self.m.SETTINGS.setdefault("android", {})
-        new_val = not bool(and_cfg.get("autostart", False))
-        and_cfg["autostart"] = new_val
-        pth_settings.save(self.m.SETTINGS)
-        self._sys_refresh_android_autostart()
-        self.sys_cfg_status.set_label(
-            "Android automatikus indítása bekapcsolva (kezdőlap után indul)" if new_val
-            else "Android automatikus indítása kikapcsolva"
-        )
-
-    def _sys_refresh_android_autostart(self):
-        if not hasattr(self, "android_auto_btn"):
-            return
-        installed = pth_android.is_installed()
-        on = bool((self.m.SETTINGS.get("android") or {}).get("autostart", False))
-        self.android_auto_btn.set_sensitive(installed)
-        if not installed:
-            self.m.btn_label(self.android_auto_btn, "Android automatikus indítása (nincs telepítve)", xalign=0.0)
-            self.android_auto_btn.remove_css_class("on")
-            return
-        self.m.btn_label(
-            self.android_auto_btn,
-            "Android automatikus indítása: Be (indulás után késleltetve)" if on
-            else "Android automatikus indítása: Ki",
-            xalign=0.0,
-        )
-        if on:
-            self.android_auto_btn.add_css_class("on")
-        else:
-            self.android_auto_btn.remove_css_class("on")
 
     def _build_updates_placeholder(self):
         self.m.clear(self.updates_box)
@@ -1185,7 +1151,6 @@ class SettingsUI:
                 b.add_css_class("on")
             else:
                 b.remove_css_class("on")
-        self._sys_refresh_android_autostart()
         if self.updates_widget is not None:
             self.updates_widget.refresh()
 
