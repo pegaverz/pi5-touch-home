@@ -199,11 +199,16 @@ cleanup() {
     pkill -u "$USER" -f "$APP/close-visible.sh" && hit=1
     [ "$hit" = 1 ] && sleep 0.5 || true
 }
+FIRST=1
 while true; do
     MODE="$(cat "$HOME/.pi5-touch-home-mode" 2>/dev/null || echo panel)"
     echo panel > "$HOME/.pi5-touch-home-mode"
     echo "$(date '+%F %T') indul: $MODE" >> "$CACHE/session.log"
-    cleanup
+    if [ "$FIRST" = 1 ]; then
+        FIRST=0
+    else
+        cleanup
+    fi
     (pgrep -x chrome >/dev/null || python3 "$APP/chromium-prefs.py") >/dev/null 2>&1 &
     if [ "$MODE" = "desktop" ]; then
         systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY LABWC_PID \
@@ -362,14 +367,14 @@ chmod 755 "$APP/gestures.sh"
 # ---------------------------------------------------------------------
 log "labwc beállítások"
 cat > "$APP/labwc/autostart" <<'EOF'
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE >/dev/null 2>&1
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE >/dev/null 2>&1 &
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
-(sleep 1; exec squeekboard) >/dev/null 2>&1 &
-sh -c 'sleep 1; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
-sh -c 'sleep 2; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
-sh -c 'sleep 2; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do GTK_A11Y=none python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
+sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
+(sleep 3; exec squeekboard) >/dev/null 2>&1 &
+sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
+sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
 EOF
 
 cat > "$APP/labwc/themerc-override" <<'EOF'
@@ -646,7 +651,9 @@ OFF=""
 DISABLE_CANDIDATES=(
     open-iscsi.service iscsid.socket iscsid.service ModemManager.service
     lxc-net.service lxc.service lxc-monitord.service lxcfs.service
-    cups-browsed.service
+    cups.service cups-browsed.service
+    snap.cups.cupsd.service snap.cups.cups-browsed.service
+    switcheroo-control.service
     apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket
     whoopsie.path whoopsie.service
     NetworkManager-wait-online.service

@@ -160,9 +160,9 @@ def supported(outs=None):
     return res
 
 
-def set_mode(w, h):
-    outs = outputs()
-    cur = current(outs)
+def set_mode(w, h, outs=None, cur=None):
+    outs = outs if outs is not None else outputs()
+    cur = cur if cur is not None else current(outs)
     if not cur:
         return False
     if (cur[1], cur[2]) == (w, h):
@@ -278,11 +278,11 @@ def restart_panels():
     run(["pkill", "-u", str(os.getuid()), "-f", "/opt/pi5-touch-home/launcher.py$"], 5)
 
 
-def apply_current(factor=None):
+def apply_current(factor=None, cur=None):
     """A valódi kimenet szerint generál, és ha kell, a labwc-t újratölti."""
     st = state()
     factor = st["scale_factor"] if factor is None else factor
-    cur = current()
+    cur = cur if cur is not None else current()
     width = cur[1] if cur else parse_mode(st["mode"])[0]
     if generate(ui_scale(width, factor), factor):
         reconfigure_labwc()
@@ -301,9 +301,17 @@ def cmd_apply():
     except OSError:
         pass
     w, h = parse_mode(st["mode"])
-    if not set_mode(w, h):
+    outs = outputs()
+    cur = current(outs)
+    ok = set_mode(w, h, outs=outs, cur=cur)
+    if not ok:
         log(f"a megjegyzett mód ({st['mode']}) nem állítható be, marad a mostani")
-    apply_current()
+        width = cur[1] if cur else w
+    else:
+        width = w if cur else parse_mode(st["mode"])[0]
+    factor = st["scale_factor"]
+    if generate(ui_scale(width, factor), factor):
+        reconfigure_labwc()
 
 
 def cmd_modes():
