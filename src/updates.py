@@ -98,7 +98,6 @@ class UpdatesPanel:
         self._armed = False
         self._app_armed = False
         self._reboot_prompt = False
-        self._sw_guard = False
         self._build()
 
         # Háttérben: induláskor és naponta egyszer ellenőrzi (teszt módban nem)
@@ -108,10 +107,11 @@ class UpdatesPanel:
             GLib.timeout_add_seconds(3600, self._poll_file)
 
     def _is_dev_channel(self):
-        if os.environ.get("PTH_DEMO_APP_DEV") == "1":
-            return True
-        cfg = getattr(self.app, "cfg", None) or {}
-        return bool((cfg.get("updates") or {}).get("dev_channel"))
+        demo_dev = os.environ.get("PTH_DEMO_APP_DEV")
+        if demo_dev is not None:
+            return demo_dev == "1"
+        st = getattr(self.m, "SETTINGS", None) or {}
+        return bool((st.get("updates") or {}).get("dev_channel"))
 
     def _build(self):
         px = self.px
@@ -163,18 +163,31 @@ class UpdatesPanel:
         self.reboot_box.append(rb_btns)
         self.reboot_box.set_visible(False)
 
-        # Fejlesztői mód (dev ág) kapcsoló figyelmeztetéssel
-        dev_row = Gtk.Box(spacing=px(12), valign=Gtk.Align.CENTER, margin_top=px(10))
+        # Fejlesztői mód (dev ág) kapcsoló figyelmeztetéssel (Ki / Be gombok a jobb oldalon)
+        dev_row = Gtk.Box(spacing=px(16), valign=Gtk.Align.CENTER, margin_top=px(10))
         dev_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2), hexpand=True)
         dev_txt.append(_wrap("Fejlesztői mód (dev ág)", ("info-s", "mono")))
         dev_txt.append(_wrap(
             "Figyelem: a dev ág teszteletlen, instabil lehet. Bekapcsolva a dev ág legutolsó commitjára frissít.",
             ("info-s", "mono", "dim"),
         ))
-        self.dev_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.dev_switch.connect("state-set", self._on_dev_switch)
+        dev_btns = Gtk.Box(
+            spacing=px(4), homogeneous=True,
+            valign=Gtk.Align.CENTER, halign=Gtk.Align.END,
+            width_request=px(260),
+        )
+        self.dev_off_btn = Gtk.Button(css_classes=["chip"])
+        self.m.btn_label(self.dev_off_btn, "Ki")
+        self.dev_off_btn.connect("clicked", lambda *_: self._set_dev_channel(False))
+
+        self.dev_on_btn = Gtk.Button(css_classes=["chip"])
+        self.m.btn_label(self.dev_on_btn, "Be")
+        self.dev_on_btn.connect("clicked", lambda *_: self._set_dev_channel(True))
+
+        dev_btns.append(self.dev_off_btn)
+        dev_btns.append(self.dev_on_btn)
         dev_row.append(dev_txt)
-        dev_row.append(self.dev_switch)
+        dev_row.append(dev_btns)
 
         # --- 2. Linux (apt + snap) frissítés ---
         sep = Gtk.Separator(margin_top=px(12), margin_bottom=px(8))
@@ -290,13 +303,16 @@ class UpdatesPanel:
             if self.app.stack.get_visible_child_name() == "settings":
                 su.refresh_menu()
 
-    def _on_dev_switch(self, sw, active):
-        if self._sw_guard:
-            return False
-        cfg = getattr(self.app, "cfg", None)
-        if isinstance(cfg, dict):
-            cfg.setdefault("updates", {})["dev_channel"] = bool(active)
-            pth_settings.save(cfg)
+    def _set_dev_channel(self, active):
+        if self.app_running or self.running:
+            return
+        active = bool(active)
+        if active == self._is_dev_channel():
+            return
+        st = getattr(self.m, "SETTINGS", None)
+        if isinstance(st, dict):
+            st.setdefault("updates", {})["dev_channel"] = active
+            pth_settings.save(st)
         self._app_armed = False
         self.app.settings_ui.sys_cfg_status.set_label(
             "Fejlesztői mód (dev ág) bekapcsolva – ellenőrzés…" if active
@@ -306,7 +322,6 @@ class UpdatesPanel:
             self.check_app_now(silent=False)
         else:
             self.refresh()
-        return False
 
     def refresh(self):
         if not self.running:
@@ -321,10 +336,14 @@ class UpdatesPanel:
 
         # --- Pi5 Touch Home rész ---
         dev_on = self._is_dev_channel()
-        self._sw_guard = True
-        self.dev_switch.set_active(dev_on)
-        self.dev_switch.set_sensitive(not self.app_running and not self.running)
-        self._sw_guard = False
+        can_toggle = not self.app_running and not self.running
+        self.dev_off_btn.set_sensitive(can_toggle)
+        self.dev_on_btn.set_sensitive(can_toggle)
+        for btn, is_active in ((self.dev_on_btn, dev_on), (self.dev_off_btn, not dev_on)):
+            if is_active:
+                btn.add_css_class("on")
+            else:
+                btn.remove_css_class("on")
 
         inst = app_update.read_installed_version()
         cur_ver = inst["version"] or "ismeretlen"
@@ -476,7 +495,8 @@ class UpdatesPanel:
         self._reboot_prompt = False
         self.btn_app_check.set_sensitive(False)
         self.btn_app_run.set_sensitive(False)
-        self.dev_switch.set_sensitive(False)
+        self.dev_off_btn.set_sensitive(False)
+        self.dev_on_btn.set_sensitive(False)
         self.app_progress.set_visible(True)
         self.app_progress.set_fraction(0.05)
         self.app_progress.set_text("Frissítés indítása…")
