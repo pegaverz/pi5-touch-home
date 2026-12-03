@@ -226,7 +226,12 @@ def recommended_density(home_dir=None):
 
 
 def app_window_geometry(pkg, settings_path=None, home_dir=None):
-    """Visszaadja az app (mode, left, top, right, bottom) ablakgeometriáját."""
+    """Visszaadja az app Android-oldali (mode, left, top, right, bottom) méretét.
+
+    Fontos: Androidon belül a szabadon méretezhető ablak bal felső sarka mindig (0, 0),
+    hogy a Waydroid multi_window rétegpozíciója illeszkedjen a Wayland felülethez;
+    a középre igazítást (px_x, 0) a labwc windowRule MoveTo végzi.
+    """
     home = home_dir or _user_home()
     sp = settings_path or os.environ.get("PTH_SETTINGS") or os.path.join(
         home, ".config/pi5-touch-home/settings.json"
@@ -244,8 +249,7 @@ def app_window_geometry(pkg, settings_path=None, home_dir=None):
     uh = max(200, int(h) - int(dock_h))
     if mode == "portrait":
         pw = max(240, min(int(w), round(uh * 9 / 16)))
-        px_x = max(0, (int(w) - pw) // 2)
-        return "portrait", px_x, 0, px_x + pw, uh
+        return "portrait", 0, 0, pw, uh
     return "landscape", 0, 0, int(w), uh
 
 
