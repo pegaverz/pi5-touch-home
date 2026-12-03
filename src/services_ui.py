@@ -508,6 +508,8 @@ class ServicesUI:
             vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
             propagate_natural_width=False,
         )
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_overlay_scrolling(True)
         scroll.set_child(content)
         page.append(scroll)
         return page, content, status

@@ -123,6 +123,9 @@ def defaults(fw_path=None):
         "updates": {
             "dev_channel": False,
         },
+        "android": {
+            "autostart": False,
+        },
         "tiles": copy.deepcopy(DEFAULT_TILES),
     }
 
@@ -177,6 +180,9 @@ def _merge(base, data):
     upd = data.get("updates")
     if isinstance(upd, dict) and isinstance(upd.get("dev_channel"), bool):
         out["updates"]["dev_channel"] = upd["dev_channel"]
+    and_cfg = data.get("android")
+    if isinstance(and_cfg, dict) and isinstance(and_cfg.get("autostart"), bool):
+        out["android"]["autostart"] = and_cfg["autostart"]
     if isinstance(data.get("tiles"), list):
         tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
         if tiles:

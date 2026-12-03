@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – SVG bekapcsoló ikon és launcheren belüli felugró bekapcsoló menü."""
+import threading
+
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
+
+import android as pth_android  # noqa: E402
 
 # Tiszta, vastag vonalú SVG bekapcsoló ikon (a téma előtérszínével színezve)
 POWER_SVG_TEMPLATE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
@@ -56,6 +60,7 @@ class PowerMenu:
         self.visible = False
         self._armed = {}
         self._arm_timers = {}
+        self._android_state = "stopped"
         self._build()
 
     def _build(self):
@@ -102,7 +107,7 @@ class PowerMenu:
             ("poweroff", "Kikapcsolás", "danger", True, self._do_poweroff),
             ("reboot", "Újraindítás", "danger", True, self._do_reboot),
             ("desktop", "Asztal (GNOME)", None, False, self._do_desktop),
-            ("android", "Android leállítása", None, False, self._do_android_stop),
+            ("android", "Android indítása", None, False, self._do_android_toggle),
         ]
         for key, text, extra, confirm, cb in items:
             css = ["row", "modal-btn"] + ([extra] if extra else [])
@@ -111,9 +116,9 @@ class PowerMenu:
                             ellipsize=Pango.EllipsizeMode.END,
                             width_chars=1, max_width_chars=1)
             btn.set_child(lbl)
-            btn.connect("clicked", lambda _b, k=key, t=text, c=confirm, f=cb:
-                        self._clicked(k, t, c, f))
-            self.buttons[key] = (btn, lbl, text)
+            btn.connect("clicked", lambda _b, k=key, c=confirm, f=cb:
+                        self._clicked(k, c, f))
+            self.buttons[key] = [btn, lbl, text]
             self.panel.append(btn)
 
         close_btn = Gtk.Button(css_classes=["row", "modal-btn"], margin_top=px(8))
@@ -143,6 +148,23 @@ class PowerMenu:
         for _key, (_btn, lbl, text) in self.buttons.items():
             lbl.set_label(text)
 
+    def _apply_android_state(self, st):
+        self._android_state = st
+        btn, lbl, _old = self.buttons["android"]
+        if st == "running":
+            txt = "Android leállítása"
+            btn.set_sensitive(True)
+        elif st == "not_installed":
+            txt = "Android nincs telepítve"
+            btn.set_sensitive(False)
+        else:
+            txt = "Android indítása"
+            btn.set_sensitive(True)
+        self.buttons["android"][2] = txt
+        if not self._armed.get("android"):
+            lbl.set_label(txt)
+        return False
+
     def show(self):
         self._reset_armed()
         timer_running = bool(getattr(self.app, "timer_end", None))
@@ -153,8 +175,18 @@ class PowerMenu:
             self.notice.set_label("")
             self.notice.set_visible(False)
         self.buttons["reboot"][0].set_sensitive(not timer_running)
+        cached = getattr(self.app, "android", "?")
+        if cached in ("running", "stopped", "not_installed"):
+            self._apply_android_state(cached)
+        else:
+            self._apply_android_state("stopped")
         self.visible = True
         self.backdrop.set_visible(True)
+
+        def check_android():
+            st = pth_android.status()
+            GLib.idle_add(lambda: self._apply_android_state(st) if self.visible else False)
+        threading.Thread(target=check_android, daemon=True).start()
 
     def hide(self):
         self._reset_armed()
@@ -167,7 +199,8 @@ class PowerMenu:
         else:
             self.show()
 
-    def _clicked(self, key, base_text, confirm, cb):
+    def _clicked(self, key, confirm, cb):
+        base_text = self.buttons[key][2]
         if confirm and not self._armed.get(key):
             self._reset_armed()
             self._armed[key] = True
@@ -195,5 +228,8 @@ class PowerMenu:
     def _do_desktop(self):
         self.app._to_desktop()
 
-    def _do_android_stop(self):
-        self.app._android_stop()
+    def _do_android_toggle(self):
+        if self._android_state == "running":
+            self.app._android_stop()
+        elif self._android_state == "stopped":
+            self.app._android_start()

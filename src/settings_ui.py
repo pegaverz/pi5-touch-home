@@ -31,6 +31,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
+import android as pth_android  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import keyclick as pth_keyclick  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -168,6 +169,8 @@ class SettingsUI:
             vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
             propagate_natural_width=False,
         )
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_overlay_scrolling(True)
         scroll.set_child(content)
         page.append(scroll)
         return page, content, status
@@ -1122,9 +1125,45 @@ class SettingsUI:
         _sect("MŰVELETEK", content)
         content.append(self.app._action(
             "Asztal (GNOME) – kilépés után ide jössz vissza", self.app._to_desktop))
+        self.android_auto_btn = Gtk.Button(css_classes=["row"])
+        self.m.btn_label(self.android_auto_btn, "Android automatikus indítása: Ki", xalign=0.0)
+        self.android_auto_btn.connect("clicked", lambda *_: self._sys_toggle_android_autostart())
+        content.append(self.android_auto_btn)
         content.append(self.app._action(
             "Android leállítása (memória felszabadítás)", self.app._android_stop))
         return page
+
+    def _sys_toggle_android_autostart(self):
+        and_cfg = self.m.SETTINGS.setdefault("android", {})
+        new_val = not bool(and_cfg.get("autostart", False))
+        and_cfg["autostart"] = new_val
+        pth_settings.save(self.m.SETTINGS)
+        self._sys_refresh_android_autostart()
+        self.sys_cfg_status.set_label(
+            "Android automatikus indítása bekapcsolva (kezdőlap után indul)" if new_val
+            else "Android automatikus indítása kikapcsolva"
+        )
+
+    def _sys_refresh_android_autostart(self):
+        if not hasattr(self, "android_auto_btn"):
+            return
+        installed = pth_android.is_installed()
+        on = bool((self.m.SETTINGS.get("android") or {}).get("autostart", False))
+        self.android_auto_btn.set_sensitive(installed)
+        if not installed:
+            self.m.btn_label(self.android_auto_btn, "Android automatikus indítása (nincs telepítve)", xalign=0.0)
+            self.android_auto_btn.remove_css_class("on")
+            return
+        self.m.btn_label(
+            self.android_auto_btn,
+            "Android automatikus indítása: Be (indulás után késleltetve)" if on
+            else "Android automatikus indítása: Ki",
+            xalign=0.0,
+        )
+        if on:
+            self.android_auto_btn.add_css_class("on")
+        else:
+            self.android_auto_btn.remove_css_class("on")
 
     def _build_updates_placeholder(self):
         self.m.clear(self.updates_box)
@@ -1146,6 +1185,7 @@ class SettingsUI:
                 b.add_css_class("on")
             else:
                 b.remove_css_class("on")
+        self._sys_refresh_android_autostart()
         if self.updates_widget is not None:
             self.updates_widget.refresh()
 

@@ -213,6 +213,7 @@ import audio as pth_audio  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
+import preload as pth_preload  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings_ui as pth_settings_ui  # noqa: E402
 import theme as pth_theme  # noqa: E402
@@ -1104,9 +1105,10 @@ passwordentry, entry {{ background: {block}; color: {fg}; border: 2px solid {lin
 passwordentry:focus-within, entry:focus-within {{ border-color: {fg}; }}
 .dim, .key, .app-sub, .t-title, .t-unit, .status {{ color: {dim}; }}
 button {{ background: {block}; color: {fg}; }}
-window:not(.no-anim) button {{ transition: background-color 110ms ease; }}
+window:not(.no-anim) button {{ transition: background-color 60ms ease, transform 60ms ease; }}
 button:hover, button:focus, button:focus-visible {{ background: {block}; outline: none; }}
 button:active {{ background: {press}; }}
+window:not(.no-anim) button:active {{ transform: scale(0.985); }}
 button.on, button.on:hover, button.on:focus, button.on:focus-visible {{ background: {accent}; color: {accent_fg}; }}
 button.on label, button.on .dim {{ color: {accent_fg}; }}
 button.on:active {{ background: {accent_press}; }}
@@ -1336,6 +1338,10 @@ class Launcher(Gtk.Application):
         GLib.timeout_add_seconds(5, self._poll_power)
         GLib.timeout_add(650, lambda: (self._poll_vnc(force=True), False)[1])
         GLib.timeout_add_seconds(5, self._poll_vnc)
+        if not test and not _PERF_BENCH:
+            GLib.timeout_add_seconds(7, self._run_preload)
+            if bool((SETTINGS.get("android") or {}).get("autostart", False)) and pth_android.is_installed():
+                GLib.timeout_add_seconds(12, self._autostart_android)
         threading.Thread(target=make_alarm_wav, daemon=True).start()
         demo = os.environ.get("PTH_DEMO_TIMER")  # csak teszteléshez
         if demo:
@@ -1456,7 +1462,7 @@ class Launcher(Gtk.Application):
     def apply_animations(self):
         on = bool((SETTINGS.get("display") or {}).get("animations", True))
         ttype = Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE
-        dur_ms = 140 if on else 0
+        dur_ms = 170 if on else 0
         self.stack.set_transition_type(ttype)
         self.stack.set_transition_duration(dur_ms)
         if hasattr(self, "tstack"):
@@ -2164,6 +2170,8 @@ class Launcher(Gtk.Application):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
         scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                     propagate_natural_width=False)
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_overlay_scrolling(True)
         scroll.set_child(content)
         page.append(scroll)
         return page, content, status
@@ -3030,6 +3038,42 @@ class Launcher(Gtk.Application):
         if su is not None:
             su.sys_cfg_status.set_label("váltás GNOME-ra…")
         spawn(["labwc", "--exit"])
+
+    def _android_start(self):
+        su = getattr(self, "settings_ui", None)
+        if su is not None:
+            su.sys_cfg_status.set_label("Android indítása…")
+        lab_pair = self.app_subs.get("android")
+        if lab_pair:
+            lab_pair[0].set_label("Android indítása…")
+
+        def work():
+            ok, msg = pth_android.start_session_and_wait(
+                on_progress=(lambda m: GLib.idle_add(lab_pair[0].set_label, m)) if lab_pair else None,
+            )
+            def done():
+                if su is not None:
+                    su.sys_cfg_status.set_label(msg)
+                self._poll_status(force=True)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _run_preload(self):
+        pth_preload.start_background_preload(CHROME, sync_webapps_fn=sync_webapps)
+        return False
+
+    def _autostart_android(self):
+        if not bool((SETTINGS.get("android") or {}).get("autostart", False)):
+            return False
+        if not pth_android.is_installed():
+            return False
+        def work():
+            if not pth_android.is_running():
+                pth_android.start_session_and_wait()
+                GLib.idle_add(lambda: (self._poll_status(force=True), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+        return False
 
     def _android_stop(self):
         su = getattr(self, "settings_ui", None)
