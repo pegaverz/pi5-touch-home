@@ -198,11 +198,80 @@ def gsettings_get(schema, key):
     return out.strip() if rc == 0 else None
 
 
-def generate(s, factor):
+def portrait_geometry(w, h, dock_h):
+    """9:16-os álló ablakméretek és középre igazított pozíció (teljes magasság a dokk felett)."""
+    usable_h = max(200, int(h) - int(dock_h))
+    pw = max(240, min(int(w), round(usable_h * 9 / 16)))
+    px_x = max(0, (int(w) - pw) // 2)
+    return pw, usable_h, px_x
+
+
+def android_window_rules_xml(w, h, dock_h, settings_path=None):
+    """labwc <windowRule> blokkok az álló (telefon) módú Android appokhoz."""
+    sp = settings_path or os.environ.get("PTH_SETTINGS") or os.path.join(CFG_DIR, "settings.json")
+    try:
+        with open(sp, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    modes = (data.get("android") or {}).get("app_modes") or {}
+    if not isinstance(modes, dict):
+        return ""
+    pw, uh, px_x = portrait_geometry(w, h, dock_h)
+    rules = []
+    for pkg in sorted(modes):
+        if modes[pkg] != "portrait":
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", str(pkg)):
+            continue
+        rules.append(
+            f'    <windowRule identifier="waydroid.{pkg}" serverDecoration="no">\n'
+            f'      <action name="UnMaximize" />\n'
+            f'      <action name="ResizeTo" width="{pw}" height="{uh}" />\n'
+            f'      <action name="MoveTo" x="{px_x}" y="0" />\n'
+            f'    </windowRule>'
+        )
+    return "\n".join(rules)
+
+
+def _active_dims(st, cur=None):
+    if cur:
+        return int(cur[1]), int(cur[2])
+    t = load(TRIAL, None)
+    if isinstance(t, dict) and t.get("new"):
+        return parse_mode(t["new"])
+    return parse_mode(st["mode"])
+
+
+def generate(s, factor, width=None, height=None):
     """Minden méretfüggő beállítás a megadott UI_SCALE-hez. Visszaadja, hogy a
     labwc beállításai változtak-e (akkor labwc --reconfigure kell)."""
     st = state()
     changed = False
+
+    if width is None or height is None:
+        w, h = _active_dims(st)
+    else:
+        w, h = int(width), int(height)
+
+    # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
+    dock_h = max(1, round(88 * s))
+    src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
+    try:
+        conf = open(os.path.join(src, "config.jsonc"), encoding="utf-8").read()
+        conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
+                      lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
+        write(os.path.join(dst, "config.jsonc"), conf)
+        write(os.path.join(dst, "style.css"),
+              scale_px(open(os.path.join(src, "style.css"), encoding="utf-8").read(), s))
+        try:
+            wb = json.loads(conf)
+            if isinstance(wb.get("height"), int) and wb["height"] > 0:
+                dock_h = wb["height"]
+        except ValueError:
+            pass
+    except OSError as e:
+        log(f"waybar sablon: {e}")
 
     # labwc: a /opt/pi5-touch-home/labwc sablonból
     src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
@@ -210,6 +279,11 @@ def generate(s, factor):
         rc_xml = open(os.path.join(src, "rc.xml"), encoding="utf-8").read()
         rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
                         rc_xml)
+        android_rules = android_window_rules_xml(w, h, dock_h)
+        if "<!--ANDROID-WINDOW-RULES-->" in rc_xml:
+            rc_xml = rc_xml.replace("<!--ANDROID-WINDOW-RULES-->", android_rules)
+        elif android_rules:
+            rc_xml = rc_xml.replace("</windowRules>", android_rules + "\n  </windowRules>")
         changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
         changed |= write(os.path.join(dst, "autostart"),
                          open(os.path.join(src, "autostart"), encoding="utf-8").read())
@@ -220,18 +294,6 @@ def generate(s, factor):
         changed |= write(os.path.join(dst, "themerc-override"), theme)
     except OSError as e:
         log(f"labwc sablon: {e}")
-
-    # waybar
-    src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
-    try:
-        conf = open(os.path.join(src, "config.jsonc"), encoding="utf-8").read()
-        conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
-                      lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
-        write(os.path.join(dst, "config.jsonc"), conf)
-        write(os.path.join(dst, "style.css"),
-              scale_px(open(os.path.join(src, "style.css"), encoding="utf-8").read(), s))
-    except OSError as e:
-        log(f"waybar sablon: {e}")
 
     # Chromium: a snap indítója minden indításnál beolvassa.
     write(CHROME_INIT,
@@ -304,15 +366,20 @@ def apply_current(factor=None, cur=None):
     st = state()
     factor = st["scale_factor"] if factor is None else factor
     cur = cur if cur is not None else current()
-    width = cur[1] if cur else parse_mode(st["mode"])[0]
-    if generate(ui_scale(width, factor), factor):
+    w, h = _active_dims(st, cur=cur)
+    if generate(ui_scale(w, factor), factor, width=w, height=h):
         reconfigure_labwc()
 
 
 # ---------------- parancsok ----------------
 def cmd_prepare():
     st = state()
-    generate(ui_scale(parse_mode(st["mode"])[0], st["scale_factor"]), st["scale_factor"])
+    w, h = _active_dims(st)
+    generate(ui_scale(w, st["scale_factor"]), st["scale_factor"], width=w, height=h)
+
+
+def cmd_window_rules():
+    apply_current()
 
 
 def cmd_apply():
@@ -327,11 +394,11 @@ def cmd_apply():
     ok = set_mode(w, h, outs=outs, cur=cur)
     if not ok:
         log(f"a megjegyzett mód ({st['mode']}) nem állítható be, marad a mostani")
-        width = cur[1] if cur else w
+        width, height = (cur[1], cur[2]) if cur else (w, h)
     else:
-        width = w if cur else parse_mode(st["mode"])[0]
+        width, height = (w, h) if cur else parse_mode(st["mode"])
     factor = st["scale_factor"]
-    if generate(ui_scale(width, factor), factor):
+    if generate(ui_scale(width, factor), factor, width=width, height=height):
         reconfigure_labwc()
     sync_android_density(async_if_stopped=True)
 
@@ -449,7 +516,7 @@ def cmd_scale(val):
 def main(argv):
     cmds = {"prepare": cmd_prepare, "apply": cmd_apply, "modes": cmd_modes,
             "keep": cmd_keep, "revert": cmd_revert, "desktop": cmd_desktop,
-            "desktop-end": cmd_desktop_end}
+            "desktop-end": cmd_desktop_end, "window-rules": cmd_window_rules}
     if len(argv) == 3 and argv[1] == "set":
         return cmd_set(argv[2])
     if len(argv) == 3 and argv[1] == "scale":
