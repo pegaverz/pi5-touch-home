@@ -468,9 +468,11 @@ class ServicesUI:
         self._smb_last_enabled = None
         self._smb_busy = False
         self._ssh_disable_armed = False
+        self._ssh_disable_src = 0
         self._ssh_busy = False
         self._ssh_state = {"active": True, "password_auth": True, "pairing_until": 0, "pairing_restore": True}
         self._ssh_key_armed = {}
+        self._ssh_key_arm_srcs = {}
         self._ssh_fps_loaded = False
         self._ssh_keys_sig = None
         self._ssh_keys_count = None
@@ -495,7 +497,7 @@ class ServicesUI:
         )
         head = Gtk.Box(spacing=px(2))
         back = Gtk.Button(label="← Vissza", css_classes=["back"])
-        back.connect("clicked", lambda *_: self.app.show(back_to))
+        back.connect("clicked", lambda *_: self.app.go_back(back_to))
         head.append(back)
         head.append(_line_lbl(title, ("page-title",), hexpand=True, margin_start=px(28)))
         page.append(head)
@@ -1503,12 +1505,19 @@ class ServicesUI:
             self.refresh_ssh(keep_fps=True)
 
             def reset():
+                self._ssh_key_arm_srcs.pop(kid, None)
                 if self._ssh_key_armed.pop(kid, False):
                     self.refresh_ssh(keep_fps=True)
                 return False
-            GLib.timeout_add_seconds(4, reset)
+            old_tid = self._ssh_key_arm_srcs.pop(kid, 0)
+            if old_tid:
+                GLib.source_remove(old_tid)
+            self._ssh_key_arm_srcs[kid] = GLib.timeout_add_seconds(4, reset)
             return
 
+        old_tid = self._ssh_key_arm_srcs.pop(kid, 0)
+        if old_tid:
+            GLib.source_remove(old_tid)
         self._ssh_key_armed.pop(kid, None)
         ok, msg = delete_authorized_key(item["blob"], self._ssh_state.get("password_auth", True))
         self.ssh_status.set_label(msg)
@@ -1565,14 +1574,20 @@ class ServicesUI:
             self.ssh_status.set_label("Figyelem: távoli elérés és VNC is megszűnik! Koppints újra 4 mp-en belül.")
 
             def reset():
+                self._ssh_disable_src = 0
                 if self._ssh_disable_armed:
                     self._ssh_disable_armed = False
                     self.ssh_off_btn.remove_css_class("danger")
                     self.m.btn_label(self.ssh_off_btn, "Kikapcsolva")
                 return False
-            GLib.timeout_add_seconds(4, reset)
+            if self._ssh_disable_src:
+                GLib.source_remove(self._ssh_disable_src)
+            self._ssh_disable_src = GLib.timeout_add_seconds(4, reset)
             return
 
+        if self._ssh_disable_src:
+            GLib.source_remove(self._ssh_disable_src)
+            self._ssh_disable_src = 0
         self._ssh_disable_armed = False
         self.ssh_off_btn.remove_css_class("danger")
         self._ssh_busy = True

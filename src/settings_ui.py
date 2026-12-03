@@ -157,7 +157,7 @@ class SettingsUI:
         )
         head = Gtk.Box(spacing=px(2))
         back = Gtk.Button(label="← Vissza", css_classes=["back"])
-        back.connect("clicked", lambda *_: self.app.show(back_to))
+        back.connect("clicked", lambda *_: self.app.go_back(back_to))
         head.append(back)
         head.append(_line_lbl(title, ("page-title",), hexpand=True, margin_start=px(28)))
         page.append(head)
@@ -811,7 +811,7 @@ class SettingsUI:
         self._clean_left -= 1
         if self._clean_left <= 0:
             self._clean_src = 0
-            self.app.show("display")
+            self.app.show("display", push=False)
             self.disp_status.set_label("Érintészár feloldva")
             return False
         self.clean_count.set_label(str(self._clean_left))
@@ -821,7 +821,7 @@ class SettingsUI:
         if self._clean_src:
             GLib.source_remove(self._clean_src)
             self._clean_src = 0
-        self.app.show("display")
+        self.app.show("display", push=False)
 
     # ==================================================================
     # 5. KEZDŐLAP (home_cfg)

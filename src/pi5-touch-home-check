@@ -81,6 +81,7 @@ sect "Fájlok és parancsok"
 REQ_FILES=(
     "$APP/launcher.py"
     "$APP/settings.py"
+    "$APP/android.py"
     "$APP/theme.py"
     "$APP/audio.py"
     "$APP/power_menu.py"

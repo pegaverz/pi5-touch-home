@@ -96,7 +96,9 @@ class UpdatesPanel:
         self.running = False
         self.app_running = False
         self._armed = False
+        self._arm_src = 0
         self._app_armed = False
+        self._app_arm_src = 0
         self._reboot_prompt = False
         self._build()
 
@@ -479,14 +481,20 @@ class UpdatesPanel:
             self.m.btn_label(self.btn_app_run, "Biztos? koppints újra a frissítéshez")
 
             def disarm():
+                self._app_arm_src = 0
                 if self._app_armed:
                     self._app_armed = False
                     self.refresh()
                 return False
 
-            GLib.timeout_add_seconds(4, disarm)
+            if self._app_arm_src:
+                GLib.source_remove(self._app_arm_src)
+            self._app_arm_src = GLib.timeout_add_seconds(4, disarm)
             return
 
+        if self._app_arm_src:
+            GLib.source_remove(self._app_arm_src)
+            self._app_arm_src = 0
         self._app_armed = False
         self._start_app_upgrade(ast.get("channel") or "stable", ast["ref"])
 
@@ -635,13 +643,19 @@ class UpdatesPanel:
             self.m.btn_label(self.btn_run, "Biztos? koppints újra az induláshoz")
 
             def disarm():
+                self._arm_src = 0
                 if self._armed:
                     self._armed = False
                     self.refresh()
                 return False
-            GLib.timeout_add_seconds(4, disarm)
+            if self._arm_src:
+                GLib.source_remove(self._arm_src)
+            self._arm_src = GLib.timeout_add_seconds(4, disarm)
             return
 
+        if self._arm_src:
+            GLib.source_remove(self._arm_src)
+            self._arm_src = 0
         self._armed = False
         self._start_upgrade()
 

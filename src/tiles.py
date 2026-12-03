@@ -25,6 +25,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
 
+import android as pth_android  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 
@@ -248,15 +249,20 @@ class TilesManager:
             css.append("app-compact")
         b = Gtk.Button(css_classes=css)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        top = Gtk.Box(spacing=self.px(6))
         s = self.m.label(
             sub, ["app-sub", "mono"], ellipsize=Pango.EllipsizeMode.END,
-            width_chars=1, max_width_chars=1,
+            width_chars=1, max_width_chars=1, hexpand=True,
         )
+        spin = Gtk.Spinner(css_classes=["tile-spin"])
+        spin.set_visible(False)
+        top.append(s)
+        top.append(spin)
         n_lbl = self.m.label(
             name, ["app-name"], valign=Gtk.Align.END, vexpand=True,
             ellipsize=Pango.EllipsizeMode.END, width_chars=1, max_width_chars=1,
         )
-        box.append(s)
+        box.append(top)
         box.append(n_lbl)
         b.set_child(box)
 
@@ -276,24 +282,35 @@ class TilesManager:
         def clicked(btn):
             if time.monotonic() - self._long_press_ts < 0.8:
                 return
-            if btn.has_css_class("on"):
+            if btn.has_css_class("launching"):
                 return
+            if state == "android":
+                tile_cfg = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
+                pkg = str(tile_cfg.get("package") or "").strip()
+                if not pkg:
+                    cmd = self.m.APPS[index][2]
+                    if isinstance(cmd, list) and len(cmd) >= 4:
+                        pkg = str(cmd[3])
+                self.app.begin_tile_launch(btn, s, sub, spin, keep_until_ready=True, timeout_s=95)
+                self.app.update_tile_launch(btn, "Android indítása…")
+
+                def work():
+                    ok, msg = pth_android.launch_app(
+                        pkg,
+                        on_progress=lambda m: GLib.idle_add(self.app.update_tile_launch, btn, m),
+                    )
+                    GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
+
+                threading.Thread(target=work, daemon=True).start()
+                return
+
+            self.app.begin_tile_launch(btn, s, sub, spin, keep_until_ready=False, timeout_s=10)
             key = pth_settings.tile_keybind_key(index)
             launched = False
             if key:
                 launched = self.m.spawn(["wtype", "-M", "logo", "-k", key, "-m", "logo"])
             if not launched:
                 self.m.launch_tile_entry(self.m.APPS[index])
-            old = s.get_label()
-            btn.add_css_class("on")
-            s.set_label("megnyitás…")
-
-            def done():
-                btn.remove_css_class("on")
-                if s.get_label() == "megnyitás…":
-                    s.set_label(old)
-                return False
-            GLib.timeout_add_seconds(5, done)
 
         b.connect("clicked", clicked)
         return b
@@ -386,7 +403,7 @@ class TilesManager:
         )
         head = Gtk.Box(spacing=px(4))
         back = Gtk.Button(label="← Vissza", css_classes=["back"])
-        back.connect("clicked", lambda *_: self.app.show("home_cfg"))
+        back.connect("clicked", lambda *_: self.app.go_back("home_cfg"))
         head.append(back)
         head.append(_line("Csempék", ("page-title",), hexpand=True, margin_start=px(28)))
         self.add_btn = Gtk.Button(label="+ Új csempe", css_classes=["back", "on"])
@@ -704,7 +721,7 @@ class TilesManager:
 
     def _edit_cancel(self):
         self.m.set_osk_visible(False)
-        self.app.show(self._edit_return)
+        self.app.go_back(self._edit_return)
 
     def _edit_save(self):
         self.m.set_osk_visible(False)
@@ -773,7 +790,7 @@ class TilesManager:
             tiles[self._edit_index] = new_tile
 
         ret = self._edit_return
-        self.app.show(ret)
+        self.app.go_back(ret)
         status_target = self.list_status if ret == "tiles" else None
         self._save_and_sync(f"Mentve: {name}", status_lbl=status_target)
         if ret == "tiles":
