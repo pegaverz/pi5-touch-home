@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – kijelző felbontás és közös felületméret (UI_SCALE).
+
+Minden fizikailag ugyanakkora marad, mint Full HD-ban:
+    UI_SCALE = kimenet szélessége / 1920 × felhasználói méret ("scale_factor", alap 1,0)
+
+Ebből készül (a felhasználó saját mappáiba):
+  - labwc:   ~/.config/pi5-touch-home/labwc/   (rc.xml betűméret, themerc-override gombok)
+  - waybar:  ~/.config/pi5-touch-home/waybar/  (magasság, ikon, betű, térközök)
+  - Chromium: ~/.chromium-browser.init (--force-device-scale-factor = 1,25 × UI_SCALE;
+              a snap indítója minden indításnál beolvassa, csak panel módban)
+  - GTK appok: text-scaling-factor, cursor-size (gsettings); asztali (GNOME) módban
+              a saját (alap) értékük
+  - squeekboard: magasság-szorzó × felhasználói méret
+  - kurzor:  XCURSOR_SIZE a ~/.config/pi5-touch-home/display.env-ben
+
+Parancsok:
+  display.py prepare        start-session, a labwc előtt: fájlok a megjegyzett módhoz
+  display.py apply          labwc autostart, a launcher előtt: mód beállítása wlr-randr-ral
+  display.py modes          támogatott módok JSON-ban (a launchernek)
+  display.py set WxH        váltás futás közben, 15 mp-es próbával (őr: magától visszaáll)
+  display.py keep           a próba megtartása (a launcher "Megtartom" gombja)
+  display.py revert         azonnali visszaállítás
+  display.py desktop        GNOME előtt: GTK szövegnagyítás / kurzor az alapértékre
+  display.py desktop-end    GNOME után: az ott beállított alapérték megjegyzése
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+BASE_W = 1920
+CHOICES = [(1920, 1080), (1280, 720)]
+CHROME_BASE = 1.25
+SQUEEK_BASE = 0.62
+CURSOR_BASE = 24
+TRIAL_SECONDS = 15
+
+HOME = os.path.expanduser("~")
+CFG_DIR = os.path.join(HOME, ".config/pi5-touch-home")
+STATE = os.path.join(CFG_DIR, "display.json")
+ENV_FILE = os.path.join(CFG_DIR, "display.env")
+TRIAL = os.path.join(HOME, ".cache/pi5-touch-home/display-trial.json")
+LOG = os.path.join(HOME, ".cache/pi5-touch-home/display.log")
+CHROME_INIT = os.path.join(HOME, ".chromium-browser.init")
+TPL = os.environ.get("PTH_TPL", "/opt/pi5-touch-home")
+WLR_RANDR = os.environ.get("PTH_WLR_RANDR", "wlr-randr")
+
+
+# ---------------- segédek ----------------
+def log(msg):
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%F %T ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def load(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return False
+    except OSError:
+        pass
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(path + ".tmp", mode)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+def run(cmd, timeout=10):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           env=dict(os.environ, LC_ALL="C", LANG="C"))
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def state():
+    s = load(STATE, {})
+    s.setdefault("mode", "1920x1080")
+    s.setdefault("scale_factor", 1.0)
+    return s
+
+
+def parse_mode(m):
+    try:
+        w, h = (int(v) for v in str(m).split("x"))
+        return w, h
+    except ValueError:
+        return BASE_W, 1080
+
+
+def ui_scale(width, factor):
+    return round(width / BASE_W * float(factor), 4)
+
+
+# ---------------- wlr-randr ----------------
+def outputs():
+    """wlr-randr --json, vagy [] (nincs Wayland / nincs wlr-randr)."""
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return []
+    rc, out, _ = run([WLR_RANDR, "--json"])
+    if rc != 0:
+        return []
+    try:
+        return [o for o in json.loads(out) if o.get("enabled")]
+    except ValueError:
+        return []
+
+
+def current(outs=None):
+    """(kimenet neve, szélesség, magasság, frissítés) vagy None."""
+    for o in outs if outs is not None else outputs():
+        for m in o.get("modes", []):
+            if m.get("current"):
+                return o["name"], m["width"], m["height"], m.get("refresh", 0)
+    return None
+
+
+def supported(outs=None):
+    """A kínált módok közül, amit a kijelző tud, ~60 Hz-cel: [{w,h,refresh}]."""
+    if os.environ.get("PTH_TEST_MODES"):
+        return [{"w": w, "h": h, "refresh": 60.0} for w, h in CHOICES]
+    outs = outs if outs is not None else outputs()
+    if not outs:
+        return []
+    res = []
+    for w, h in CHOICES:
+        best = None
+        for m in outs[0].get("modes", []):
+            r = m.get("refresh", 0)
+            if m.get("width") == w and m.get("height") == h and 59.0 <= r <= 61.0:
+                if best is None or abs(r - 60) < abs(best - 60):
+                    best = r
+        if best is not None:
+            res.append({"w": w, "h": h, "refresh": best})
+    return res
+
+
+def set_mode(w, h):
+    outs = outputs()
+    cur = current(outs)
+    if not cur:
+        return False
+    if (cur[1], cur[2]) == (w, h):
+        return True
+    for m in supported(outs):
+        if (m["w"], m["h"]) == (w, h):
+            mode = (["--custom-mode", f"{w}x{h}"] if os.environ.get("PTH_TEST_MODES")
+                    else ["--mode", f"{w}x{h}@{m['refresh']:.6f}Hz"])
+            rc, _, err = run([WLR_RANDR, "--output", cur[0], *mode])
+            if rc != 0:
+                log(f"wlr-randr hiba: {err.strip()}")
+            return rc == 0
+    log(f"{w}x{h} nem támogatott")
+    return False
+
+
+# ---------------- fájlok generálása ----------------
+def px(v, s):
+    return max(1, round(v * s)) if v > 0 else v
+
+
+def scale_px(text, s):
+    """Minden "Npx" érték × s (CSS)."""
+    return re.sub(r"(\d+(?:\.\d+)?)px", lambda m: f"{px(float(m.group(1)), s)}px", text)
+
+
+def gsettings(schema, key, value):
+    run(["gsettings", "set", schema, key, str(value)], 5)
+
+
+def gsettings_get(schema, key):
+    rc, out, _ = run(["gsettings", "get", schema, key], 5)
+    return out.strip() if rc == 0 else None
+
+
+def generate(s, factor):
+    """Minden méretfüggő beállítás a megadott UI_SCALE-hez. Visszaadja, hogy a
+    labwc beállításai változtak-e (akkor labwc --reconfigure kell)."""
+    st = state()
+    changed = False
+
+    # labwc: a /opt/pi5-touch-home/labwc sablonból
+    src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
+    try:
+        rc_xml = open(os.path.join(src, "rc.xml"), encoding="utf-8").read()
+        rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
+                        rc_xml)
+        changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
+        changed |= write(os.path.join(dst, "autostart"),
+                         open(os.path.join(src, "autostart"), encoding="utf-8").read())
+        theme = open(os.path.join(src, "themerc-override"), encoding="utf-8").read()
+        theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
+                       r"\.(?:height|width)):\s*(\d+)",
+                       lambda m: f"{m.group(1)}: {px(int(m.group(2)), s)}", theme, flags=re.M)
+        changed |= write(os.path.join(dst, "themerc-override"), theme)
+    except OSError as e:
+        log(f"labwc sablon: {e}")
+
+    # waybar
+    src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
+    try:
+        conf = open(os.path.join(src, "config.jsonc"), encoding="utf-8").read()
+        conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
+                      lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
+        write(os.path.join(dst, "config.jsonc"), conf)
+        write(os.path.join(dst, "style.css"),
+              scale_px(open(os.path.join(src, "style.css"), encoding="utf-8").read(), s))
+    except OSError as e:
+        log(f"waybar sablon: {e}")
+
+    # Chromium: a snap indítója minden indításnál beolvassa.
+    write(CHROME_INIT,
+          "# pi5-touch-home display.py által generálva – kézzel ne szerkeszd.\n"
+          "case \"$XDG_CURRENT_DESKTOP\" in *labwc*)\n"
+          f"  CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --force-device-scale-factor={CHROME_BASE * s:.4f}\" ;;\n"
+          "esac\n")
+
+    # GTK appok a panel módban: alap szövegnagyítás × s, kurzor × s
+    base_txt = float(st.get("text_base") or 0) or None
+    if base_txt is None:
+        try:
+            base_txt = float(gsettings_get("org.gnome.desktop.interface",
+                                           "text-scaling-factor") or 1.25)
+        except ValueError:
+            base_txt = 1.25
+        st["text_base"] = base_txt
+    want = [("org.gnome.desktop.interface", "text-scaling-factor", f"{base_txt * s:.3f}"),
+            ("org.gnome.desktop.interface", "cursor-size", str(px(CURSOR_BASE, s))),
+            ("sm.puri.Squeekboard", "scale-in-horizontal-screen-orientation",
+             f"{max(0.5, min(2.0, SQUEEK_BASE * float(factor))):.3f}")]
+    if st.get("gs") != [list(w) for w in want] or st.get("gs_dirty"):
+        for schema, key, value in want:
+            gsettings(schema, key, value)
+        st["gs"] = [list(w) for w in want]
+        st["gs_dirty"] = False
+
+    write(ENV_FILE, f"XCURSOR_SIZE={px(CURSOR_BASE, s)}\nPTH_UI_SCALE={s}\n")
+    st["scale"] = s
+    save(STATE, st)
+    return changed
+
+
+def reconfigure_labwc():
+    if os.environ.get("LABWC_PID"):
+        run(["labwc", "--reconfigure"], 5)
+
+
+def restart_panels():
+    """A waybar és a launcher újraindul (az autostart hurkai újraindítják)."""
+    if os.environ.get("PTH_TEST"):
+        return
+    run(["pkill", "-u", str(os.getuid()), "-x", "waybar"], 5)
+    run(["pkill", "-u", str(os.getuid()), "-f", "/opt/pi5-touch-home/launcher.py$"], 5)
+
+
+def apply_current(factor=None):
+    """A valódi kimenet szerint generál, és ha kell, a labwc-t újratölti."""
+    st = state()
+    factor = st["scale_factor"] if factor is None else factor
+    cur = current()
+    width = cur[1] if cur else parse_mode(st["mode"])[0]
+    if generate(ui_scale(width, factor), factor):
+        reconfigure_labwc()
+
+
+# ---------------- parancsok ----------------
+def cmd_prepare():
+    st = state()
+    generate(ui_scale(parse_mode(st["mode"])[0], st["scale_factor"]), st["scale_factor"])
+
+
+def cmd_apply():
+    st = state()
+    try:
+        os.remove(TRIAL)
+    except OSError:
+        pass
+    w, h = parse_mode(st["mode"])
+    if not set_mode(w, h):
+        log(f"a megjegyzett mód ({st['mode']}) nem állítható be, marad a mostani")
+    apply_current()
+
+
+def cmd_modes():
+    outs = outputs()
+    cur = current(outs)
+    st = state()
+    print(json.dumps({"current": [cur[1], cur[2], cur[3]] if cur else None,
+                      "modes": supported(outs), "saved": st["mode"],
+                      "scale_factor": st["scale_factor"],
+                      "scale": st.get("scale"), "trial": load(TRIAL, None)}))
+
+
+def cmd_set(mode):
+    w, h = parse_mode(mode)
+    if (w, h) not in CHOICES:
+        print("csak 1920x1080 vagy 1280x720", file=sys.stderr)
+        return 64
+    cur = current()
+    if not cur:
+        print("nincs kimenet (wlr-randr)", file=sys.stderr)
+        return 2
+    old = f"{cur[1]}x{cur[2]}"
+    if old == f"{w}x{h}":
+        return 0
+    if not set_mode(w, h):
+        print("a kijelző ezt a módot nem tudja", file=sys.stderr)
+        return 3
+    deadline = time.time() + TRIAL_SECONDS
+    save(TRIAL, {"old": old, "new": f"{w}x{h}", "deadline": deadline})
+    log(f"próba: {old} -> {w}x{h}")
+    apply_current()
+    restart_panels()
+    if os.fork() == 0:
+        os.setsid()
+        time.sleep(max(1.0, deadline - time.time()) + 1)
+        t = load(TRIAL, None)
+        if t and t.get("deadline") == deadline:
+            log("nincs válasz – visszaállítás")
+            cmd_revert()
+        os._exit(0)
+    return 0
+
+
+def cmd_keep():
+    t = load(TRIAL, None)
+    if not t:
+        return 0
+    st = state()
+    st["mode"] = t["new"]
+    save(STATE, st)
+    os.remove(TRIAL)
+    log(f"megtartva: {t['new']}")
+    return 0
+
+
+def cmd_revert():
+    t = load(TRIAL, None)
+    try:
+        os.remove(TRIAL)
+    except OSError:
+        pass
+    w, h = parse_mode((t or {}).get("old") or state()["mode"])
+    set_mode(w, h)
+    apply_current()
+    restart_panels()
+    log(f"visszaállítva: {w}x{h}")
+    return 0
+
+
+def cmd_desktop():
+    st = state()
+    st["gs_dirty"] = True
+    save(STATE, st)
+    gsettings("org.gnome.desktop.interface", "text-scaling-factor",
+              f"{float(st.get('text_base') or 1.25):.3f}")
+    gsettings("org.gnome.desktop.interface", "cursor-size", CURSOR_BASE)
+
+
+def cmd_desktop_end():
+    st = state()
+    try:
+        st["text_base"] = float(gsettings_get("org.gnome.desktop.interface",
+                                              "text-scaling-factor"))
+        save(STATE, st)
+    except (TypeError, ValueError):
+        pass
+
+
+def cmd_scale(val):
+    try:
+        f = round(float(val), 2)
+    except ValueError:
+        print("rossz felületméret (0.80..1.30)", file=sys.stderr)
+        return 64
+    if not (0.75 <= f <= 1.35):
+        print("felületméret tartomány: 0.75..1.35", file=sys.stderr)
+        return 64
+    st = state()
+    if abs(float(st.get("scale_factor") or 1.0) - f) < 0.005:
+        return 0
+    st["scale_factor"] = f
+    save(STATE, st)
+    log(f"felületméret: {f:.2f}")
+    apply_current(f)
+    restart_panels()
+    return 0
+
+
+def main(argv):
+    cmds = {"prepare": cmd_prepare, "apply": cmd_apply, "modes": cmd_modes,
+            "keep": cmd_keep, "revert": cmd_revert, "desktop": cmd_desktop,
+            "desktop-end": cmd_desktop_end}
+    if len(argv) == 3 and argv[1] == "set":
+        return cmd_set(argv[2])
+    if len(argv) == 3 and argv[1] == "scale":
+        return cmd_scale(argv[2])
+    if len(argv) == 2 and argv[1] in cmds:
+        return cmds[argv[1]]() or 0
+    print(__doc__, file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

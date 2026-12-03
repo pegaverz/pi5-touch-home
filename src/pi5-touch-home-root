@@ -1,0 +1,798 @@
+#!/bin/bash
+# Pi5 Touch Home: root segédprogram. A sudoers csak ezt engedi jelszó nélkül
+# (/etc/sudoers.d/pi5-touch-home), ezért minden paramétert szigorúan ellenőriz.
+#
+#   pi5-touch-home-root fan auto                     ventilátor: a kernel szabályozza (step_wise)
+#   pi5-touch-home-root fan 0..100                   ventilátor: kézi, ennyi % (user_space szabályozó)
+#   pi5-touch-home-root smart /dev/sdX TYPE          SSD SMART adatok JSON-ban (smartctl -d TYPE)
+#   pi5-touch-home-root clock init                   állapotfájl inicializálása a config.txt-ből
+#   pi5-touch-home-root clock cpu|gpu MHz            órajel a config.txt utolsó [all] részébe
+#   pi5-touch-home-root clock ok cpu|gpu MAXT MINV   sikeres próba: bevált érték mentése
+#   pi5-touch-home-root clock fail cpu|gpu REASON    sikertelen próba: vissza az előző értékre
+#                                                    REASON: voltage|temp|throttle|load
+#   pi5-touch-home-root clock abort                  próba megszakítása: vissza az előző értékre
+#   pi5-touch-home-root clock boot                   indításkor (pi5-touch-home-clock-guard.service)
+#   pi5-touch-home-root clock shutdown               rendes leállítás a próba alatt (nem hiba)
+#   pi5-touch-home-root smb status                   SMB + wsdd megosztás állapota (enabled | disabled)
+#   pi5-touch-home-root smb enable USER              SMB + wsdd bekapcsolása (jelszó stdin-ről)
+#   pi5-touch-home-root smb disable                  SMB + wsdd kikapcsolása (a fájlok maradnak)
+#   pi5-touch-home-root smb sync                     wsdd és tűzfalszabályok szinkronizálása
+#   pi5-touch-home-root ssh status                   SSH állapota (active, password_auth, pairing)
+#   pi5-touch-home-root ssh enable|disable           SSH szolgáltatás be/kikapcsolása
+#   pi5-touch-home-root ssh password on|off USER     Jelszavas SSH belépés (drop-in, off csak kulccsal)
+#   pi5-touch-home-root ssh pair-start USER          10 perces párosítási mód (automatikus visszazárással)
+#   pi5-touch-home-root ssh pair-stop                Párosítási mód azonnali lezárása
+# Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
+set -u
+TZ=/sys/class/thermal/thermal_zone0
+SAVED=/run/pi5-touch-home-fan-policy
+FW=/boot/firmware/config.txt
+STATE=/var/lib/pi5-touch-home
+KV=$STATE/clock                 # cpu_verified, gpu_verified, ovd_<MHz>, res_<cpu|gpu>_<MHz>
+TRIAL=$STATE/clock-trial        # létezik = próbaidő (type, new, prev, prev_ovd, new_ovd, n)
+MSG=$STATE/clock-message
+VC=/usr/bin/vcgencmd
+SMB_CONF=/etc/samba/smb.conf
+SMB_INC=/etc/samba/pi5-touch-home-share.conf
+WSDD_DEF=/etc/wsdd-server/defaults
+WSDD_SVC=wsdd-server.service
+WSDD_BIN=/usr/bin/wsdd
+UFW_BIN=/usr/sbin/ufw
+LAN_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10"
+SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
+SSH_PAIR=$STATE/ssh-pairing
+SSHD_BIN=/usr/sbin/sshd
+SYSCTL=systemctl
+SYSRUN=systemd-run
+SSH_HOME_OVERRIDE=""
+SELF_BIN=/opt/pi5-touch-home/pi5-touch-home-root
+
+CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
+CPU_DEFAULT=2400
+GPU_DEFAULT=960
+GPU_LIST="960 1010 1060"
+OVD_STEP=12500                  # over_voltage_delta lépés (µV) 2400 MHz felett
+OVD_MAX=50000
+
+cfg_get() {
+    awk -v k="$1" 'BEGIN { s = "[all]" } { l = $0; sub(/\r$/, "", l) }
+        l ~ /^\[/ { s = tolower(l) }
+        s == "[all]" && index(l, k "=") == 1 { v = substr(l, length(k) + 2) }
+        END { print v }' "$FW"
+}
+
+CHANGED=0
+cfg_set() {
+    local spec k v need=0 tmp="$FW.pth-tmp"
+    [ -f "$FW" ] || { echo "nincs $FW" >&2; return 2; }
+    for spec in "$@"; do
+        k="${spec%%=*}"; v="${spec#*=}"
+        [[ "$k" =~ ^(arm_freq|v3d_freq|over_voltage_delta)$ && "$v" =~ ^[0-9]*$ ]] || return 64
+        [ "$(cfg_get "$k")" = "$v" ] || need=1
+    done
+    [ "$need" = 1 ] || return 0
+    cp "$FW" "$FW.pi5-touch-home-backup" || return 2
+    awk -v specs="$*" '
+        BEGIN { s = "[all]"; n = split(specs, a, " ")
+                for (i = 1; i <= n; i++) { split(a[i], kv, "="); key[i] = kv[1]; val[i] = kv[2] } }
+        { l = $0; sub(/\r$/, "", l) }
+        l ~ /^\[/ { s = tolower(l) }
+        s == "[all]" {
+            for (i = 1; i <= n; i++) if (index(l, key[i] "=") == 1) {
+                if (!done[i] && val[i] != "") print key[i] "=" val[i]
+                done[i] = 1; next
+            }
+        }
+        { print }
+        END { first = 1
+              for (i = 1; i <= n; i++) if (!done[i] && val[i] != "") {
+                  if (first && s != "[all]") print "[all]"
+                  first = 0; print key[i] "=" val[i] } }
+    ' "$FW" > "$tmp" || { rm -f "$tmp"; return 2; }
+    for spec in "$@"; do
+        k="${spec%%=*}"; v="${spec#*=}"
+        if [ -n "$v" ]; then
+            tr -d '\r' < "$tmp" | grep -qx "$k=$v" || { rm -f "$tmp"; echo "írási hiba: $k" >&2; return 2; }
+        fi
+    done
+    # usb_max_current_enable=1 sosem veszhet el
+    if grep -q '^usb_max_current_enable=1' "$FW" && ! grep -q '^usb_max_current_enable=1' "$tmp"; then
+        rm -f "$tmp"; echo "írási hiba: usb_max_current_enable" >&2; return 2
+    fi
+    sync "$tmp" 2>/dev/null; mv -f "$tmp" "$FW"; sync
+    CHANGED=1
+}
+
+kv_get() { [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -n1; }
+kv_set() {
+    local tmp="$3.tmp"
+    { [ -f "$3" ] && grep -v "^$1=" "$3"; echo "$1=$2"; } > "$tmp"
+    chmod 644 "$tmp"; mv -f "$tmp" "$3"
+}
+num() { [[ "${1:-}" =~ ^[0-9]+$ ]] && echo "$1" || echo "${2:-0}"; }
+in_list() { [[ " $2 " == *" $1 "* ]]; }
+cpu_cur() { num "$(cfg_get arm_freq)" "$CPU_DEFAULT"; }
+gpu_cur() { num "$(cfg_get v3d_freq)" "$GPU_DEFAULT"; }
+ovd_cur() { num "$(cfg_get over_voltage_delta)" 0; }
+mv_txt() { local r=$(( ($1 % 1000) / 100 )); [ "$r" = 0 ] && echo $(( $1 / 1000 )) || echo "$(( $1 / 1000 )),$r"; }
+say() { echo "$(date '+%m.%d. %H:%M') $*" > "$MSG"; chmod 644 "$MSG"; }
+
+# Első futás: a config.txt aktuális arm_freq / v3d_freq értéke számít bevált értéknek.
+clock_init() {
+    install -d -m 755 "$STATE"
+    [ -n "$(kv_get cpu_verified "$KV")" ] || kv_set cpu_verified "$(cpu_cur)" "$KV"
+    [ -n "$(kv_get gpu_verified "$KV")" ] || kv_set gpu_verified "$(gpu_cur)" "$KV"
+}
+
+set_clock() {
+    local t="$1" f="$2" list ver cur next="" v o=0 cur_o
+    if [ "$t" = cpu ]; then list="$CPU_LIST"; cur="$(cpu_cur)"; else list="$GPU_LIST"; cur="$(gpu_cur)"; fi
+    [[ "$f" =~ ^[0-9]{3,4}$ ]] && in_list "$f" "$list" || { echo "nem választható: $f" >&2; exit 64; }
+    [ -f "$TRIAL" ] && { echo "próba folyamatban" >&2; exit 3; }
+    ver="$(num "$(kv_get "${t}_verified" "$KV")" "$cur")"
+    for v in $list; do [ "$v" -gt "$ver" ] && { next="$v"; break; }; done
+    if [ "$f" -gt "$ver" ] && [ "$f" != "$next" ]; then
+        echo "előbb a $next próbája" >&2; exit 3
+    fi
+    if [ "$t" = cpu ]; then
+        if [ "$f" -gt "$CPU_DEFAULT" ]; then
+            o="$(kv_get "ovd_$f" "$KV")"
+            if ! [[ "$o" =~ ^[0-9]+$ ]]; then
+                o=0
+                [ "$ver" -gt "$CPU_DEFAULT" ] && o="$(num "$(kv_get "ovd_$ver" "$KV")" 0)"
+            fi
+        fi
+        cur_o="$(ovd_cur)"
+        [ "$f" = "$cur" ] && [ "$o" = "$cur_o" ] && { echo "már ennyi"; exit 0; }
+        if [ "$o" -gt 0 ]; then cfg_set "arm_freq=$f" "over_voltage_delta=$o" || exit 2
+        else cfg_set "arm_freq=$f" "over_voltage_delta=" || exit 2; fi
+    else
+        cur_o=0
+        [ "$f" = "$cur" ] && { echo "már ennyi"; exit 0; }
+        if [ "$f" = "$GPU_DEFAULT" ]; then cfg_set "v3d_freq=" || exit 2; else cfg_set "v3d_freq=$f" || exit 2; fi
+    fi
+    rm -f "$MSG"
+    if [ "$f" -gt "$ver" ]; then
+        printf 'type=%s\nnew=%s\nprev=%s\nprev_ovd=%s\nnew_ovd=%s\nn=0\n' "$t" "$f" "$cur" "$cur_o" "$o" > "$TRIAL"
+        chmod 644 "$TRIAL"
+    fi
+}
+
+trial_fail() {
+    local reason="$1" t newv prev po no n txt extra=""
+    [ -f "$TRIAL" ] || { echo "nincs próba" >&2; exit 3; }
+    t="$(kv_get type "$TRIAL")"; newv="$(num "$(kv_get new "$TRIAL")")"
+    prev="$(num "$(kv_get prev "$TRIAL")")"; po="$(num "$(kv_get prev_ovd "$TRIAL")")"
+    no="$(num "$(kv_get new_ovd "$TRIAL")")"
+    case "$t" in cpu|gpu) ;; *) rm -f "$TRIAL"; exit 2 ;; esac
+    [ "$prev" -gt 0 ] || { rm -f "$TRIAL"; exit 2; }
+    case "$reason" in
+        voltage) txt="feszültségesés" ;;
+        temp) txt="80 °C felett" ;;
+        throttle) txt="lassítás (throttling)" ;;
+        load) txt="terhelésteszt hiba" ;;
+        rebooted) txt="újraindult a próba alatt" ;;
+        aborted) txt="megszakítva" ;;
+        *) exit 64 ;;
+    esac
+    if [ "$t" = cpu ]; then
+        if [ "$po" -gt 0 ]; then cfg_set "arm_freq=$prev" "over_voltage_delta=$po" || exit 2
+        else cfg_set "arm_freq=$prev" "over_voltage_delta=" || exit 2; fi
+        for n in /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq; do
+            [ -w "$n" ] && echo $(( prev * 1000 )) > "$n"
+        done
+        if [ "$newv" -gt "$CPU_DEFAULT" ] && { [ "$reason" = load ] || [ "$reason" = rebooted ]; }; then
+            if [ $(( no + OVD_STEP )) -le "$OVD_MAX" ]; then
+                kv_set "ovd_$newv" $(( no + OVD_STEP )) "$KV"
+                extra=" · következő próba +$(mv_txt $(( no + OVD_STEP ))) mV"
+            else
+                extra=" · +$(mv_txt "$no") mV-tal sem stabil (ez a felső határ)"
+            fi
+        fi
+    else
+        if [ "$prev" = "$GPU_DEFAULT" ]; then cfg_set "v3d_freq=" || exit 2; else cfg_set "v3d_freq=$prev" || exit 2; fi
+        extra=" · újraindításkor érvényes"
+    fi
+    rm -f "$TRIAL"
+    say "${t^^} $newv → $prev MHz: $txt$extra"
+}
+
+fan_hwmon() {
+    local h
+    for h in /sys/class/hwmon/hwmon*; do
+        case "$(cat "$h/name" 2>/dev/null)" in
+            *fan*) [ -e "$h/pwm1" ] && { echo "$h"; return 0; } ;;
+        esac
+    done
+    return 1
+}
+
+fan_cdev() {
+    local c
+    for c in /sys/class/thermal/cooling_device*; do
+        case "$(cat "$c/type" 2>/dev/null)" in *fan*) echo "$c"; return 0 ;; esac
+    done
+    return 1
+}
+
+ssh_is_active() {
+    "$SYSCTL" is-active -q ssh.service 2>/dev/null || "$SYSCTL" is-active -q ssh.socket 2>/dev/null
+}
+
+ssh_pw_auth_state() {
+    local v=""
+    if [ -f "$SSHD_DROPIN" ]; then
+        v="$(awk 'tolower($1)=="passwordauthentication" { print tolower($2); exit }' "$SSHD_DROPIN" 2>/dev/null)"
+    fi
+    if [ -z "$v" ] && [ -x "$SSHD_BIN" ]; then
+        v="$("$SSHD_BIN" -T 2>/dev/null | awk 'tolower($1)=="passwordauthentication" { print tolower($2); exit }')"
+    fi
+    [ "$v" = "no" ] && echo "no" || echo "yes"
+}
+
+ssh_user_home() {
+    local u="$1" uh=""
+    [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "rossz felhasználónév" >&2; return 64; }
+    if [ -n "${SUDO_USER:-}" ] && [ "$u" != "$SUDO_USER" ]; then
+        echo "csak a saját felhasználódhoz engedélyezett" >&2; return 64
+    fi
+    if [ -n "$SSH_HOME_OVERRIDE" ]; then
+        uh="$SSH_HOME_OVERRIDE"
+    else
+        uh="$(getent passwd "$u" | cut -d: -f6)"
+    fi
+    [ -n "$uh" ] && [ -d "$uh" ] || { echo "ismeretlen felhasználó: $u" >&2; return 64; }
+    printf '%s\n' "$uh"
+}
+
+ssh_count_keys() {
+    local f="$1" cnt=0 line
+    [ -f "$f" ] || { echo 0; return 0; }
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*($|#) ]] && continue
+        if printf '%s\n' "$line" | ssh-keygen -lf - >/dev/null 2>&1; then
+            cnt=$((cnt + 1))
+        fi
+    done < "$f"
+    echo "$cnt"
+}
+
+ssh_write_dropin() {
+    local mode="$1" dir had_prev=0 bak="$SSHD_DROPIN.pth-bak" tmp="$SSHD_DROPIN.pth-tmp"
+    dir="$(dirname "$SSHD_DROPIN")"
+    install -d -m 755 "$dir" || return 2
+    if [ -f "$SSHD_DROPIN" ]; then
+        cp -p "$SSHD_DROPIN" "$bak" || return 2
+        had_prev=1
+    fi
+    if [ "$mode" = "off" ]; then
+        cat > "$tmp" <<'EOF'
+# Pi5 Touch Home – automatikusan kezelt SSH beállítás
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOF
+    elif [ "$mode" = "on" ]; then
+        cat > "$tmp" <<'EOF'
+# Pi5 Touch Home – automatikusan kezelt SSH beállítás
+PasswordAuthentication yes
+EOF
+    else
+        rm -f "$bak"; return 64
+    fi
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$SSHD_DROPIN"
+    if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
+        if [ "$had_prev" = 1 ]; then
+            mv -f "$bak" "$SSHD_DROPIN"
+        else
+            rm -f "$SSHD_DROPIN"
+        fi
+        echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2
+        return 2
+    fi
+    rm -f "$bak"
+    if ssh_is_active; then
+        "$SYSCTL" reload ssh.service >/dev/null 2>&1 || "$SYSCTL" restart ssh.service >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+wsdd_write_defaults() {
+    local d
+    d="$(dirname "$WSDD_DEF")"
+    install -d "$d" || return 2
+    if [ -f "$WSDD_DEF" ] && [ ! -f "$WSDD_DEF.pi5-touch-home-backup" ] &&
+       ! grep -q 'Pi5 Touch Home' "$WSDD_DEF" 2>/dev/null; then
+        cp -p "$WSDD_DEF" "$WSDD_DEF.pi5-touch-home-backup" || return 2
+    fi
+    cat > "$WSDD_DEF.tmp" <<'EOF'
+# Pi5 Touch Home – WS-Discovery (a gazda hostneve, WORKGROUP munkacsoport)
+WSDD_PARAMS="-w WORKGROUP -p"
+EOF
+    chmod 644 "$WSDD_DEF.tmp"
+    mv -f "$WSDD_DEF.tmp" "$WSDD_DEF"
+}
+
+wsdd_fw_clear() {
+    if [ -x "$UFW_BIN" ] && LC_ALL=C "$UFW_BIN" status 2>/dev/null | grep -q '^Status: active'; then
+        local nums n
+        nums="$(LC_ALL=C "$UFW_BIN" status numbered 2>/dev/null |
+            sed -n 's/^\[[[:space:]]*\([0-9][0-9]*\)\].*pi5-touch-home-wsdd.*/\1/p' |
+            sort -rn)"
+        for n in $nums; do
+            "$UFW_BIN" --force delete "$n" >/dev/null 2>&1 || true
+        done
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && "$SYSCTL" is-active -q firewalld.service 2>/dev/null; then
+        local net fam port
+        for net in $LAN_CIDRS; do
+            [[ "$net" == *:* ]] && fam="ipv6" || fam="ipv4"
+            for port in 3702/udp 5357/tcp; do
+                firewall-cmd --permanent --remove-rich-rule="rule family=\"$fam\" source address=\"$net\" port port=\"${port%/*}\" protocol=\"${port#*/}\" accept" >/dev/null 2>&1 || true
+            done
+        done
+        firewall-cmd --reload >/dev/null 2>&1 || true
+    fi
+}
+
+wsdd_fw_apply() {
+    wsdd_fw_clear
+    if [ -x "$UFW_BIN" ] && LC_ALL=C "$UFW_BIN" status 2>/dev/null | grep -q '^Status: active'; then
+        local net
+        for net in $LAN_CIDRS; do
+            "$UFW_BIN" allow from "$net" to any port 3702 proto udp comment 'pi5-touch-home-wsdd' >/dev/null 2>&1 || true
+            "$UFW_BIN" allow from "$net" to any port 5357 proto tcp comment 'pi5-touch-home-wsdd' >/dev/null 2>&1 || true
+        done
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && "$SYSCTL" is-active -q firewalld.service 2>/dev/null; then
+        local net fam port
+        for net in $LAN_CIDRS; do
+            [[ "$net" == *:* ]] && fam="ipv6" || fam="ipv4"
+            for port in 3702/udp 5357/tcp; do
+                firewall-cmd --permanent --add-rich-rule="rule family=\"$fam\" source address=\"$net\" port port=\"${port%/*}\" protocol=\"${port#*/}\" accept" >/dev/null 2>&1 || true
+            done
+        done
+        firewall-cmd --reload >/dev/null 2>&1 || true
+    fi
+}
+
+smb_stop_services() {
+    local u
+    for u in smbd.service nmbd.service "$WSDD_SVC"; do
+        "$SYSCTL" disable --now "$u" >/dev/null 2>&1 || true
+    done
+    wsdd_fw_clear
+}
+
+case "${1:-}" in
+fan)
+    H="$(fan_hwmon)" || { echo "nincs ventilátor" >&2; exit 2; }
+    ARG="${2:-}"
+    if [ "$ARG" = auto ]; then
+        POL="$(cat "$SAVED" 2>/dev/null || echo step_wise)"
+        grep -qw "$POL" "$TZ/available_policies" || POL=step_wise
+        if C="$(fan_cdev)"; then
+            S="$(cat "$C/cur_state")"
+            if [ "$S" -gt 0 ]; then echo 0 > "$C/cur_state"; else echo 1 > "$C/cur_state"; fi
+            echo "$S" > "$C/cur_state"
+        fi
+        echo "$POL" > "$TZ/policy"
+        exit 0
+    fi
+    [[ "$ARG" =~ ^[0-9]{1,3}$ ]] && [ "$ARG" -le 100 ] || { echo "rossz érték: $ARG" >&2; exit 64; }
+    grep -qw user_space "$TZ/available_policies" \
+        || { echo "a kernelben nincs kézi (user_space) szabályozó" >&2; exit 3; }
+    CUR="$(cat "$TZ/policy")"
+    [ "$CUR" = user_space ] || echo "$CUR" > "$SAVED"
+    echo user_space > "$TZ/policy"
+    echo $(( ARG * 255 / 100 )) > "$H/pwm1"
+    ;;
+smart)
+    DEV="${2:-}"; TYP="${3:-auto}"
+    [[ "$DEV" =~ ^/dev/(sd[a-z]|nvme[0-9]n[0-9])$ ]] || { echo "rossz eszköz" >&2; exit 64; }
+    case "$TYP" in auto|sat|sntrealtek|sntjmicron|sntasmedia|nvme) ;; *) exit 64 ;; esac
+    exec smartctl -j -i -A -d "$TYP" "$DEV"
+    ;;
+clock)
+    clock_init
+    SUB="${2:-}"
+    case "$SUB" in
+    init)
+        exit 0 ;;
+    cpu|gpu)
+        set_clock "$SUB" "${3:-}" ;;
+    ok)
+        T="${3:-}"; MAXT="${4:-}"; MINV="${5:-}"
+        [[ "$T" =~ ^(cpu|gpu)$ && "$MAXT" =~ ^[0-9]{1,3}$ && "$MINV" =~ ^([0-9]\.[0-9]{2}|-)$ ]] \
+            || { echo "rossz paraméter" >&2; exit 64; }
+        [ -f "$TRIAL" ] && [ "$(kv_get type "$TRIAL")" = "$T" ] || { echo "nincs ilyen próba" >&2; exit 3; }
+        NEWV="$(num "$(kv_get new "$TRIAL")")"
+        if [ "$T" = cpu ]; then RUN="$("$VC" get_config arm_freq | cut -d= -f2)"
+        else RUN="$("$VC" get_config v3d_freq | cut -d= -f2)"; fi
+        [ "$RUN" = "$NEWV" ] || { echo "még nem az új értéken fut ($RUN)" >&2; exit 3; }
+        [ "$NEWV" -gt "$(num "$(kv_get "${T}_verified" "$KV")")" ] && kv_set "${T}_verified" "$NEWV" "$KV"
+        kv_set "res_${T}_$NEWV" "$MAXT/$MINV/$(date +%m.%d.)" "$KV"
+        [ "$T" = cpu ] && [ "$NEWV" -gt "$CPU_DEFAULT" ] && kv_set "ovd_$NEWV" "$(num "$(kv_get new_ovd "$TRIAL")")" "$KV"
+        rm -f "$TRIAL" "$MSG" ;;
+    fail)
+        T="${3:-}"; REASON="${4:-}"
+        [[ "$T" =~ ^(cpu|gpu)$ && "$REASON" =~ ^(voltage|temp|throttle|load)$ ]] || exit 64
+        [ -f "$TRIAL" ] && [ "$(kv_get type "$TRIAL")" = "$T" ] || { echo "nincs ilyen próba" >&2; exit 3; }
+        trial_fail "$REASON" ;;
+    abort)
+        trial_fail aborted ;;
+    shutdown)
+        [ -f "$TRIAL" ] || exit 0
+        N="$(num "$(kv_get n "$TRIAL")")"
+        [ "$N" -gt 0 ] && kv_set n $((N - 1)) "$TRIAL"
+        exit 0 ;;
+    boot)
+        [ -f "$TRIAL" ] || exit 0
+        N=$(( $(num "$(kv_get n "$TRIAL")") + 1 ))
+        if [ "$N" -ge 2 ]; then
+            trial_fail rebooted
+            systemctl --no-block reboot
+        else
+            kv_set n "$N" "$TRIAL"
+        fi ;;
+    *)
+        echo "használat: pi5-touch-home-root clock init | cpu|gpu MHz | ok | fail | abort | boot | shutdown" >&2; exit 64 ;;
+    esac
+    ;;
+smb)
+    SUB="${2:-}"
+    case "$SUB" in
+    status)
+        if [ -f "$SMB_INC" ] && "$SYSCTL" is-active -q smbd.service 2>/dev/null &&
+           "$SYSCTL" is-active -q "$WSDD_SVC" 2>/dev/null; then
+            echo "enabled"
+        else
+            echo "disabled"
+        fi ;;
+    enable)
+        U="${3:-}"
+        UH="$(ssh_user_home "$U")" || exit $?
+        command -v smbpasswd >/dev/null 2>&1 || { echo "a samba csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
+        ( [ -x "$WSDD_BIN" ] || command -v wsdd >/dev/null 2>&1 ) &&
+        "$SYSCTL" cat "$WSDD_SVC" >/dev/null 2>&1 ||
+            { echo "a wsdd-server csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
+        IFS= read -r PW || true
+        PW="${PW%$'\r'}"
+        [ -n "$PW" ] || { echo "üres jelszó nem engedélyezett" >&2; exit 64; }
+        SHARE="Könyvtár"
+        LIB="$UH/$SHARE"
+        install -d -o "$U" -g "$U" "$LIB"
+        for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+            install -d -o "$U" -g "$U" "$LIB/$sub"
+        done
+        printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { echo "smbpasswd hiba" >&2; exit 2; }
+        smbpasswd -e "$U" >/dev/null || true
+        install -d "$(dirname "$SMB_INC")"
+        cat > "$SMB_INC.tmp" <<EOF
+# Pi5 Touch Home – automatikusan generált SMB megosztás (csak helyi hálózat)
+[$SHARE]
+   comment = Pi5 Touch Home megosztott mappa
+   path = $LIB
+   browseable = yes
+   read only = no
+   guest ok = no
+   valid users = $U
+   force user = $U
+   create mask = 0644
+   directory mask = 0755
+   hosts allow = 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+   hosts deny = ALL
+EOF
+        chmod 644 "$SMB_INC.tmp"
+        mv -f "$SMB_INC.tmp" "$SMB_INC"
+        if [ -f "$SMB_CONF" ]; then
+            [ -f "$SMB_CONF.pi5-touch-home-backup" ] || cp "$SMB_CONF" "$SMB_CONF.pi5-touch-home-backup"
+            if ! grep -qF "include = $SMB_INC" "$SMB_CONF"; then
+                printf '\ninclude = %s\n' "$SMB_INC" >> "$SMB_CONF"
+            fi
+        fi
+        if command -v testparm >/dev/null 2>&1 && ! testparm -s >/dev/null 2>&1; then
+            rm -f "$SMB_INC"
+            [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+            echo "érvénytelen Samba beállítás (testparm hiba)" >&2; exit 2
+        fi
+        wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
+        wsdd_fw_apply
+        "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || { echo "smbd nem indult el" >&2; exit 2; }
+        "$SYSCTL" restart smbd.service >/dev/null 2>&1 || true
+        "$SYSCTL" cat nmbd.service >/dev/null 2>&1 && "$SYSCTL" enable --now nmbd.service >/dev/null 2>&1 || true
+        if ! "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 ||
+           ! "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1; then
+            smb_stop_services
+            rm -f "$SMB_INC"
+            [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+            echo "wsdd nem indult el" >&2; exit 2
+        fi
+        echo "enabled" ;;
+    disable)
+        rm -f "$SMB_INC"
+        [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+        smb_stop_services
+        echo "disabled" ;;
+    sync)
+        if [ -f "$SMB_INC" ] && ( "$SYSCTL" is-active -q smbd.service 2>/dev/null ||
+           [ "$("$SYSCTL" is-enabled smbd.service 2>/dev/null)" = enabled ] ); then
+            wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
+            wsdd_fw_apply
+            "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || true
+            "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 || { echo "wsdd nem indult el" >&2; exit 2; }
+            "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1 || true
+            echo "enabled"
+        else
+            smb_stop_services
+            echo "disabled"
+        fi ;;
+    *)
+        echo "használat: pi5-touch-home-root smb status | enable USER | disable | sync" >&2; exit 64 ;;
+    esac
+    ;;
+ssh)
+    SUB="${2:-}"
+    case "$SUB" in
+    status)
+        ACT=0
+        ssh_is_active && ACT=1
+        PWA="$(ssh_pw_auth_state)"
+        P_UNTIL=0
+        P_RESTORE="yes"
+        if [ -f "$SSH_PAIR" ]; then
+            RAW_U="$(num "$(kv_get until "$SSH_PAIR")" 0)"
+            RAW_R="$(kv_get restore "$SSH_PAIR")"
+            NOW_EP="$(date +%s)"
+            if [ "$RAW_U" -gt "$NOW_EP" ]; then
+                P_UNTIL="$RAW_U"
+                [ "$RAW_R" = "no" ] && P_RESTORE="no" || P_RESTORE="yes"
+            fi
+        fi
+        printf 'active=%s\npassword_auth=%s\npairing_until=%s\npairing_restore=%s\n' \
+            "$ACT" "$PWA" "$P_UNTIL" "$P_RESTORE"
+        ;;
+    enable)
+        if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
+            echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2; exit 2
+        fi
+        if "$SYSCTL" cat ssh.socket >/dev/null 2>&1; then
+            "$SYSCTL" enable --now ssh.socket >/dev/null 2>&1 || true
+        fi
+        "$SYSCTL" enable --now ssh.service >/dev/null 2>&1 || {
+            ssh_is_active || { echo "az SSH szolgáltatás nem indult el" >&2; exit 2; }
+        }
+        echo "enabled" ;;
+    disable)
+        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
+        "$SYSCTL" reset-failed pi5-touch-home-ssh-pair-close.service >/dev/null 2>&1 || true
+        rm -f "$SSH_PAIR"
+        "$SYSCTL" disable --now ssh.socket >/dev/null 2>&1 || true
+        "$SYSCTL" disable --now ssh.service >/dev/null 2>&1 || true
+        echo "disabled" ;;
+    password)
+        MODE="${3:-}"; U="${4:-}"
+        case "$MODE" in on|off) ;; *) echo "használat: pi5-touch-home-root ssh password on|off USER" >&2; exit 64 ;; esac
+        UH="$(ssh_user_home "$U")" || exit $?
+        if [ "$MODE" = "off" ]; then
+            KCNT="$(ssh_count_keys "$UH/.ssh/authorized_keys")"
+            if [ "$KCNT" -lt 1 ]; then
+                echo "nem kapcsolható ki: legalább egy érvényes SSH kulcs szükséges" >&2; exit 3
+            fi
+        fi
+        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
+        rm -f "$SSH_PAIR"
+        ssh_write_dropin "$MODE" || exit $?
+        echo "$MODE" ;;
+    pair-start)
+        U="${3:-}"
+        UH="$(ssh_user_home "$U")" || exit $?
+        ssh_is_active || { echo "az SSH jelenleg ki van kapcsolva" >&2; exit 3; }
+        install -d -m 755 "$STATE"
+        RESTORE="$(ssh_pw_auth_state)"
+        if [ -f "$SSH_PAIR" ]; then
+            PREV_R="$(kv_get restore "$SSH_PAIR")"
+            [ "$PREV_R" = "no" ] && RESTORE="no"
+        fi
+        UNTIL=$(( $(date +%s) + 600 ))
+        if [ "$(ssh_pw_auth_state)" != "yes" ]; then
+            ssh_write_dropin on || exit $?
+        fi
+        printf 'until=%s\nrestore=%s\nuser=%s\n' "$UNTIL" "$RESTORE" "$U" > "$SSH_PAIR.tmp"
+        chmod 644 "$SSH_PAIR.tmp"
+        mv -f "$SSH_PAIR.tmp" "$SSH_PAIR"
+        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
+        "$SYSCTL" reset-failed pi5-touch-home-ssh-pair-close.service >/dev/null 2>&1 || true
+        "$SYSRUN" --unit=pi5-touch-home-ssh-pair-close \
+            --on-active=600s --timer-property=AccuracySec=5s \
+            "$SELF_BIN" ssh pair-stop >/dev/null 2>&1 || true
+        printf 'until=%s restore=%s\n' "$UNTIL" "$RESTORE" ;;
+    pair-stop)
+        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
+        "$SYSCTL" reset-failed pi5-touch-home-ssh-pair-close.service >/dev/null 2>&1 || true
+        RESTORE="yes"
+        if [ -f "$SSH_PAIR" ]; then
+            RAW_R="$(kv_get restore "$SSH_PAIR")"
+            [ "$RAW_R" = "no" ] && RESTORE="no"
+            rm -f "$SSH_PAIR"
+        fi
+        if [ "$RESTORE" = "no" ]; then
+            ssh_write_dropin off || exit $?
+        fi
+        echo "stopped" ;;
+    *)
+        echo "használat: pi5-touch-home-root ssh status | enable | disable | password on|off USER | pair-start USER | pair-stop" >&2; exit 64 ;;
+    esac
+    ;;
+timezone)
+    TZ_NEW="${2:-}"
+    [[ "$TZ_NEW" =~ ^[A-Za-z0-9_./+-]{1,64}$ ]] || { echo "rossz időzóna" >&2; exit 64; }
+    if timedatectl list-timezones 2>/dev/null | grep -qx "$TZ_NEW"; then
+        timedatectl set-timezone "$TZ_NEW" || { echo "időzóna beállítása sikertelen" >&2; exit 2; }
+        echo "$TZ_NEW"
+    else
+        echo "ismeretlen időzóna: $TZ_NEW" >&2; exit 64
+    fi
+    ;;
+psu)
+    MODE="${2:-}"
+    case "$MODE" in
+    non_official)
+        [ -f "$FW" ] || { echo "nincs $FW" >&2; exit 2; }
+        if ! tr -d '\r' < "$FW" | grep -q '^usb_max_current_enable=1$'; then
+            cp "$FW" "$FW.pi5-touch-home-backup-usb" || exit 2
+            tmp="$FW.pth-tmp"
+            cp "$FW" "$tmp" || exit 2
+            sed -i '/^usb_max_current_enable=/d' "$tmp"
+            [ -z "$(tail -c1 "$tmp")" ] || echo >> "$tmp"
+            LAST="$(tr -d '\r' < "$tmp" | grep '^\[' | tail -n1 | tr '[:upper:]' '[:lower:]')"
+            [ -z "$LAST" ] || [ "$LAST" = "[all]" ] || printf '\n[all]\n' >> "$tmp"
+            echo 'usb_max_current_enable=1' >> "$tmp"
+            sync "$tmp" 2>/dev/null; mv -f "$tmp" "$FW"; sync
+        fi
+        echo "non_official" ;;
+    official)
+        # BIZTONSÁGI SZABÁLY: a meglévő usb_max_current_enable=1 sort SOHA nem töröljük automatikusan!
+        echo "official" ;;
+    *)
+        echo "használat: pi5-touch-home-root psu official|non_official" >&2; exit 64 ;;
+    esac
+    ;;
+tiles-sync)
+    U="${2:-}"
+    [[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "rossz felhasználónév" >&2; exit 64; }
+    if [ -n "${SUDO_USER:-}" ] && [ "$U" != "$SUDO_USER" ]; then
+        echo "csak a saját felhasználód csempéi szinkronizálhatók" >&2; exit 64
+    fi
+    UH="$(getent passwd "$U" | cut -d: -f6)"
+    [ -n "$UH" ] && [ -d "$UH" ] || { echo "ismeretlen felhasználó: $U" >&2; exit 64; }
+    APP_DIR=/opt/pi5-touch-home
+    SF="$UH/.config/pi5-touch-home/settings.json"
+    [ -f "$SF" ] || { echo "nincs settings.json" >&2; exit 2; }
+
+    # 1. labwc rc.xml gyorsbillentyűk (W-1..12) újragenerálása sablonból
+    TPL="$APP_DIR/labwc/rc.xml.tpl"
+    DST="$APP_DIR/labwc/rc.xml"
+    if [ -f "$TPL" ]; then
+        KB="$(PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds)" || { echo "keybinds hiba" >&2; exit 2; }
+        python3 - "$TPL" "$DST.tmp" "$KB" <<'PY' || { rm -f "$DST.tmp"; echo "rc.xml hiba" >&2; exit 2; }
+import sys, xml.etree.ElementTree as ET
+tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
+text = open(tpl, encoding="utf-8").read().replace("<!--APP-KEYBINDS-->", kb.rstrip())
+ET.fromstring(text)
+open(out, "w", encoding="utf-8").write(text)
+PY
+        chmod 644 "$DST.tmp"
+        mv -f "$DST.tmp" "$DST"
+    fi
+
+    # 2. Webapp dokk-ikonok (/opt/pi5-touch-home/icons) és .desktop fájlok (~/.local/share/applications)
+    ICONS="$APP_DIR/icons"
+    APPDIR="$UH/.local/share/applications"
+    install -d "$ICONS"
+    install -d -o "$U" -g "$U" "$UH/.local" "$UH/.local/share" "$APPDIR"
+    SEEN_LIST=""
+    while IFS=$'\t' read -r app_id name url iurl ch; do
+        [ -n "$app_id" ] || continue
+        [[ "$app_id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+        SEEN_LIST="$SEEN_LIST $app_id.desktop "
+        base="$ICONS/$app_id"
+        if [ ! -s "$base.png" ]; then
+            if curl -fsSL --max-time 8 -o "$base.tmp" "$iurl" 2>/dev/null &&
+               [ "$(file -b --mime-type "$base.tmp" 2>/dev/null)" = image/png ]; then
+                mv -f "$base.tmp" "$base.png"
+            else
+                rm -f "$base.tmp"
+            fi
+        fi
+        if [ -s "$base.png" ]; then
+            icon="$base.png"; rm -f "$base.svg"
+        else
+            icon="$base.svg"
+            ch_safe="${ch:0:1}"
+            cat > "$icon.tmp" <<SVG
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Ubuntu Sans, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
+SVG
+            chmod 644 "$icon.tmp"; mv -f "$icon.tmp" "$icon"
+        fi
+        chmod 644 "$icon"
+        cat > "$APPDIR/$app_id.desktop.tmp" <<DESK
+[Desktop Entry]
+Type=Application
+Name=$name
+Exec=/snap/bin/chromium --app=$url
+Icon=$icon
+StartupWMClass=$app_id
+NoDisplay=true
+X-Pi5TouchHome-Tile=true
+DESK
+        chown "$U:$U" "$APPDIR/$app_id.desktop.tmp"
+        chmod 644 "$APPDIR/$app_id.desktop.tmp"
+        mv -f "$APPDIR/$app_id.desktop.tmp" "$APPDIR/$app_id.desktop"
+    done < <(python3 "$APP_DIR/settings.py" webapps "$SF")
+
+    # Eltávolított webapp csempék régi .desktop fájljainak törlése
+    for df in "$APPDIR"/*.desktop; do
+        [ -f "$df" ] || continue
+        bn="$(basename "$df")"
+        if grep -q '^X-Pi5TouchHome-Tile=true$' "$df" && [[ "$SEEN_LIST" != *" $bn "* ]]; then
+            rm -f "$df"
+        fi
+    done
+    echo "ok"
+    ;;
+update)
+    SUB="${2:-}"
+    UPD_JSON="$STATE/updates.json"
+    install -d -m 755 "$STATE"
+    case "$SUB" in
+    check)
+        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
+        apt-get update -qq >/dev/null 2>&1 || true
+        APT_CNT="$(apt list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
+        SNAP_CNT=0
+        if command -v snap >/dev/null 2>&1; then
+            SNAP_OUT="$(snap refresh --list 2>/dev/null || true)"
+            if [ -n "$SNAP_OUT" ]; then
+                SNAP_CNT="$(printf '%s\n' "$SNAP_OUT" | awk 'NR>1 && NF>0{c++} END{print c+0}')"
+            fi
+        fi
+        TOTAL=$(( APT_CNT + SNAP_CNT ))
+        NOW_STR="$(date '+%Y-%m-%d %H:%M')"
+        NOW_EP="$(date +%s)"
+        JSON="{\"apt\": $APT_CNT, \"snap\": $SNAP_CNT, \"total\": $TOTAL, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
+        printf '%s\n' "$JSON" > "$UPD_JSON.tmp"
+        chmod 644 "$UPD_JSON.tmp"
+        mv -f "$UPD_JSON.tmp" "$UPD_JSON"
+        printf '%s\n' "$JSON"
+        ;;
+    run)
+        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
+        echo "PROGRESS 10 Csomaglisták frissítése (apt)…"
+        apt-get update -qq || { echo "apt-get update hiba" >&2; exit 2; }
+        echo "PROGRESS 30 Linux csomagok telepítése (apt)…"
+        apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
+            || { echo "apt-get full-upgrade hiba" >&2; exit 2; }
+        echo "PROGRESS 75 Snap csomagok frissítése…"
+        if command -v snap >/dev/null 2>&1; then
+            snap refresh || true
+        fi
+        echo "PROGRESS 90 Takarítás és állapot mentése…"
+        apt-get -y autoremove >/dev/null 2>&1 || true
+        NOW_STR="$(date '+%Y-%m-%d %H:%M')"
+        NOW_EP="$(date +%s)"
+        printf '{"apt": 0, "snap": 0, "total": 0, "checked": "%s", "epoch": %s}\n' "$NOW_STR" "$NOW_EP" > "$UPD_JSON.tmp"
+        chmod 644 "$UPD_JSON.tmp"
+        mv -f "$UPD_JSON.tmp" "$UPD_JSON"
+        echo "PROGRESS 100 Frissítés kész"
+        ;;
+    *)
+        echo "használat: pi5-touch-home-root update check | run" >&2; exit 64 ;;
+    esac
+    ;;
+*)
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run" >&2
+    exit 64
+    ;;
+esac

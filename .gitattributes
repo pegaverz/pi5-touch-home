@@ -1,0 +1,13 @@
+# A Pi-re kerülő fájlok mindig LF sorvéggel (Windowson is), különben a bash és a
+# python a Pi-n hibázik (\r a sorok végén).
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+packages.txt text eol=lf
+src/pi5-touch-home-* text eol=lf
+git-hooks/* text eol=lf
+*.yaml text eol=lf
+*.desktop text eol=lf
+*.md text eol=lf
+*.png binary
+*.jpg binary

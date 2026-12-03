@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – közös beállításkezelő (~/.config/pi5-touch-home/settings.json).
+
+Minden személyes adat nélkül, általános alapértékekkel működik akkor is, ha a
+settings.json még nem létezik. Használja a launcher.py, a config.sh és a
+pi5-touch-home-check is.
+"""
+import copy
+import json
+import os
+import re
+import socket
+import sys
+from urllib.parse import urlsplit
+
+FW_CONFIG = os.environ.get("PTH_FW_CONFIG", "/boot/firmware/config.txt")
+LIBRARY_NAME = "Könyvtár"
+LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
+
+MAX_TILES = 12
+MIN_TILES = 1
+
+# labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
+TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
+
+DEFAULT_TILES = [
+    {
+        "id": "home_assistant",
+        "name": "Otthon",
+        "subtitle": "Home Assistant",
+        "type": "webapp",
+        "url": "{home_assistant_url}",
+        "match": "*homeassistant*",
+        "enabled": False,
+    },
+    {
+        "id": "youtube",
+        "name": "YouTube",
+        "subtitle": "youtube.com",
+        "type": "webapp",
+        "url": "https://www.youtube.com",
+        "match": "*youtube*",
+        "enabled": True,
+    },
+    {
+        "id": "xiaomi",
+        "name": "Xiaomi",
+        "subtitle": "Android",
+        "type": "android",
+        "package": "com.xiaomi.smarthome",
+        "enabled": False,
+    },
+    {
+        "id": "browser",
+        "name": "Böngésző",
+        "subtitle": "Chromium",
+        "type": "browser",
+        "url": "https://www.google.com",
+        "match": "chromium*",
+        "enabled": True,
+    },
+]
+
+
+def settings_path(path=None):
+    if path:
+        return os.path.expanduser(path)
+    env = os.environ.get("PTH_SETTINGS")
+    if env:
+        return os.path.expanduser(env)
+    return os.path.expanduser("~/.config/pi5-touch-home/settings.json")
+
+
+def detect_power_supply(fw_path=None):
+    """Alapérték a config.txt-ből: ha usb_max_current_enable=1 → non_official."""
+    p = fw_path or FW_CONFIG
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return "official"
+    sect = "all"
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln.startswith("[") and ln.endswith("]"):
+            sect = ln[1:-1].strip().lower()
+        elif sect == "all" and ln.split("#", 1)[0].strip() == "usb_max_current_enable=1":
+            return "non_official"
+    return "official"
+
+
+def defaults(fw_path=None):
+    return {
+        "setup_done": False,
+        "developer_mode": False,
+        "location": {
+            "name": "Budapest",
+            "lat": 47.4979,
+            "lon": 19.0402,
+        },
+        "timezone": "Europe/Budapest",
+        "home_assistant_url": "http://homeassistant.local:8123",
+        "power_supply": detect_power_supply(fw_path),
+        "audio": {
+            "keyclick_enabled": True,
+            "keyclick_volume": 10,
+            "bt_auto_switch": True,
+            "bt_last_mac": "",
+            "bt_last_name": "",
+        },
+        "display": {
+            "animations": True,
+        },
+        "speaker": {
+            "enabled": False,
+        },
+        "smb": {
+            "enabled": False,
+        },
+        "vnc": {
+            "enabled": True,
+        },
+        "tiles": copy.deepcopy(DEFAULT_TILES),
+    }
+
+
+def _merge(base, data):
+    out = copy.deepcopy(base)
+    if not isinstance(data, dict):
+        return out
+    if isinstance(data.get("setup_done"), bool):
+        out["setup_done"] = data["setup_done"]
+    if isinstance(data.get("developer_mode"), bool):
+        out["developer_mode"] = data["developer_mode"]
+    loc = data.get("location")
+    if isinstance(loc, dict):
+        if isinstance(loc.get("name"), str) and loc["name"].strip():
+            out["location"]["name"] = loc["name"].strip()
+        for k in ("lat", "lon"):
+            if isinstance(loc.get(k), (int, float)):
+                out["location"][k] = float(loc[k])
+    tz = data.get("timezone")
+    if isinstance(tz, str) and re.fullmatch(r"[A-Za-z0-9_./+-]{1,64}", tz.strip()):
+        out["timezone"] = tz.strip()
+    ha = data.get("home_assistant_url")
+    if isinstance(ha, str) and ha.strip():
+        out["home_assistant_url"] = ha.strip().rstrip("/")
+    psu = data.get("power_supply")
+    if psu in ("official", "non_official"):
+        out["power_supply"] = psu
+    aud = data.get("audio")
+    if isinstance(aud, dict):
+        if isinstance(aud.get("keyclick_enabled"), bool):
+            out["audio"]["keyclick_enabled"] = aud["keyclick_enabled"]
+        if isinstance(aud.get("keyclick_volume"), (int, float)):
+            out["audio"]["keyclick_volume"] = max(1, min(100, int(round(aud["keyclick_volume"]))))
+        if isinstance(aud.get("bt_auto_switch"), bool):
+            out["audio"]["bt_auto_switch"] = aud["bt_auto_switch"]
+        elif aud.get("output_preference") in ("auto", "bt", "hdmi"):
+            out["audio"]["bt_auto_switch"] = aud["output_preference"] != "hdmi"
+        mac = aud.get("bt_last_mac")
+        if isinstance(mac, str) and (mac == "" or re.fullmatch(r"[0-9A-Fa-f:]{17}", mac.strip())):
+            out["audio"]["bt_last_mac"] = mac.strip().upper()
+        bname = aud.get("bt_last_name")
+        if isinstance(bname, str):
+            out["audio"]["bt_last_name"] = bname.strip()[:80]
+    disp = data.get("display")
+    if isinstance(disp, dict):
+        if isinstance(disp.get("animations"), bool):
+            out["display"]["animations"] = disp["animations"]
+    for sec in ("speaker", "smb", "vnc"):
+        if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
+            out[sec]["enabled"] = data[sec]["enabled"]
+    if isinstance(data.get("tiles"), list):
+        tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
+        if tiles:
+            out["tiles"] = tiles
+    return out
+
+
+def load(path=None, fw_path=None):
+    base = defaults(fw_path)
+    p = settings_path(path)
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return base
+    return _merge(base, data)
+
+
+def save(data, path=None):
+    p = settings_path(path)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, p)
+
+
+def ensure(path=None, fw_path=None):
+    """Létrehozza a settings.json-t alapértékekkel, ha még nem létezik."""
+    p = settings_path(path)
+    if not os.path.exists(p):
+        save(defaults(fw_path), p)
+        return True
+    return False
+
+
+def tile_keybind_key(index):
+    """0-alapú csempe-index → XKB billentyűnév (W-1..W-equal)."""
+    if 0 <= index < len(TILE_KEYS):
+        return TILE_KEYS[index]
+    return None
+
+
+def resolve_tile_url(tile, cfg):
+    ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
+    url = str(tile.get("url") or "").replace("{home_assistant_url}", ha)
+    return url
+
+
+def webapp_app_id(url):
+    """Chromium --app=<url> ablak app_id-je (Wayland / labwc / waybar)."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if not host:
+        return None
+    path_part = (parts.path or "/").replace("/", "_")
+    if not path_part.endswith("_"):
+        path_part += "_"
+    return f"chrome-{host}_{path_part}-Default"
+
+
+def tile_match(tile, cfg):
+    ttype = tile.get("type", "webapp")
+    if ttype == "android":
+        return None
+    if tile.get("id") == "home_assistant":
+        host = urlsplit(resolve_tile_url(tile, cfg)).hostname
+        if host:
+            return f"*{host}*"
+    if tile.get("match"):
+        return tile.get("match")
+    if ttype == "webapp":
+        url = resolve_tile_url(tile, cfg)
+        host = urlsplit(url).hostname
+        if host:
+            return f"*{host}*"
+    if ttype == "browser":
+        return "chromium*"
+    if ttype == "app":
+        did = str(tile.get("desktop_id") or "").removesuffix(".desktop")
+        if did:
+            return f"*{did}*"
+    return None
+
+
+def webapp_entries(cfg):
+    """Engedélyezett webapp csempék adatai a dokk-ikonokhoz és .desktop fájlokhoz."""
+    res = []
+    ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
+    for t in cfg.get("tiles", []):
+        if not t.get("enabled", True) or t.get("type") != "webapp":
+            continue
+        url = resolve_tile_url(t, cfg)
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if not host:
+            continue
+        app_id = webapp_app_id(url)
+        if not app_id:
+            continue
+        icon_url = t.get("icon_url")
+        if not icon_url:
+            if t.get("id") == "home_assistant":
+                icon_url = f"{ha}/static/icons/favicon-192x192.png"
+            else:
+                icon_url = f"https://www.google.com/s2/favicons?domain={host}&sz=128"
+        name = str(t.get("name") or host)
+        letter = name[0].upper() if name else "W"
+        res.append((app_id, name, url, icon_url, letter))
+    return res
+
+
+def safe_hostname():
+    h = socket.gethostname().split(".")[0]
+    h = re.sub(r"[^A-Za-z0-9._-]", "", h)
+    return h or "pi5-touch-home"
+
+
+def library_dir(home=None):
+    return os.path.join(home or os.path.expanduser("~"), LIBRARY_NAME)
+
+
+def _cli(argv):
+    cmd = argv[1] if len(argv) > 1 else "dump"
+    path = argv[2] if len(argv) > 2 else None
+    if cmd == "ensure":
+        created = ensure(path)
+        print("created" if created else "exists")
+        return 0
+    cfg = load(path)
+    if cmd == "get":
+        key = argv[2] if len(argv) > 2 else ""
+        p = argv[3] if len(argv) > 3 else None
+        cfg = load(p)
+        cur = cfg
+        for part in key.split("."):
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            else:
+                return 1
+        if isinstance(cur, bool):
+            print("true" if cur else "false")
+        else:
+            print(cur)
+        return 0
+    if cmd == "webapps":
+        for row in webapp_entries(cfg):
+            print("\t".join(row))
+        return 0
+    if cmd == "dump":
+        print(json.dumps(cfg, ensure_ascii=False, indent=2))
+        return 0
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(_cli(sys.argv))

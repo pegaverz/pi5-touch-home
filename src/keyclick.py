@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – alacsony késleltetésű billentyűhang a képernyő-billentyűzethez.
+
+1. Valódi gombnyomás-érzékelés (keyclick_feedback.py):
+   A squeekboard libfeedback D-Bus hívásait figyeli (TriggerFeedback
+   "sm.puri.squeekboard", "button-pressed"), így csak valódi gombnyomásra szól,
+   a gombok közötti / melletti üres területre koppintva nem.
+2. Aktív hangkimenet követése (BT és HDMI):
+   A pacat stream közvetlenül a mindenkori alapértelmezett sinkre nyílik
+   (--device=<sink>, media.role=event és stream-restore nélkül), a SinkWatcher
+   pedig pactl subscribe-bal figyeli a BT ↔ HDMI váltást és azonnal átállítja
+   a nyitott streamet az új kimenetre.
+"""
+import array
+import math
+import os
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import keyclick_feedback as pth_kcfb  # noqa: E402
+import settings as pth_settings  # noqa: E402
+
+SAMPLE_RATE = 22050
+FRAME_MS = 10
+FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000   # 220 minta = 10 ms
+SILENCE_BYTES = b"\x00" * (FRAME_SAMPLES * 2)
+
+
+def _run(cmd, timeout=5):
+    try:
+        r = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout,
+            env=dict(os.environ, LC_ALL="C", LANG="C"),
+        )
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, "", ""
+
+
+def is_bt_sink(sink_name):
+    low = (sink_name or "").lower()
+    return "bluez" in low or "bluetooth" in low
+
+
+def get_default_sink():
+    """Aktív alapértelmezett PipeWire/PulseAudio sink neve (auto_null nélkül)."""
+    rc, out, _ = _run(["pactl", "get-default-sink"], 4)
+    if rc == 0:
+        name = out.strip()
+        if name and name != "auto_null":
+            return name
+    rc2, out2, _ = _run(["pactl", "list", "short", "sinks"], 4)
+    if rc2 == 0:
+        for ln in out2.splitlines():
+            parts = ln.split("\t")
+            if len(parts) >= 2 and parts[1].strip() and parts[1].strip() != "auto_null":
+                return parts[1].strip()
+    return None
+
+
+def find_sink_by_kind(kind):
+    """Sink feloldása: 'hdmi' / 'bt' vagy pontos sink név."""
+    if not kind:
+        return get_default_sink()
+    low = kind.lower()
+    if low not in ("hdmi", "bt"):
+        return kind
+    rc, out, _ = _run(["pactl", "list", "short", "sinks"], 4)
+    if rc != 0:
+        return None
+    fallback_hdmi = None
+    for ln in out.splitlines():
+        parts = ln.split("\t")
+        if len(parts) < 2:
+            continue
+        name = parts[1].strip()
+        if not name or name == "auto_null":
+            continue
+        if low == "bt" and is_bt_sink(name):
+            return name
+        if low == "hdmi" and not is_bt_sink(name):
+            if "hdmi" in name.lower():
+                return name
+            if fallback_hdmi is None:
+                fallback_hdmi = name
+    return fallback_hdmi if low == "hdmi" else None
+
+
+def build_click_samples():
+    """Előre legenerált ~18 ms-os puha kattanás (int16 minta lista, teljes hangerőre)."""
+    dur = 0.018
+    n = int(SAMPLE_RATE * dur)
+    samples = []
+    tw = 2.0 * math.pi / SAMPLE_RATE
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        env = (1.0 - math.exp(-t / 0.0007)) * math.exp(-t / 0.0042)
+        v = (0.75 * math.sin(tw * 1150.0 * i)
+             + 0.35 * math.sin(tw * 2450.0 * i))
+        samples.append(v * env * 26000.0)
+    return samples
+
+
+CLICK_SAMPLES = build_click_samples()
+
+
+class ClickMixer:
+    """Folyamatosan nyitott pacat PCM keverő — nulla folyamatindítás koppintásonként."""
+
+    def __init__(self, keep_open_idle=3.0, forced_sink=None):
+        self._lock = threading.Lock()
+        self._active = []          # lista: [minta_index, gain, t0, counted]
+        self._want_open = False
+        self._last_needed = 0.0
+        self._keep_open_idle = keep_open_idle
+        self._forced_sink = forced_sink
+        self._target_sink = forced_sink or get_default_sink()
+        self._proc_sink = None
+        self._proc = None
+        self._stop = False
+        self.played_count = 0
+        self.latencies_ms = []
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def set_open(self, should_be_open):
+        with self._lock:
+            self._want_open = bool(should_be_open)
+            if should_be_open:
+                self._last_needed = time.monotonic()
+
+    def set_target_sink(self, sink_name):
+        if self._forced_sink:
+            return
+        with self._lock:
+            if sink_name != self._target_sink:
+                self._target_sink = sink_name
+                if self._proc is not None and sink_name != self._proc_sink:
+                    self._close_proc()
+
+    def trigger(self, volume_pct=10, t0=None):
+        gain = max(0.01, min(1.0, float(volume_pct) / 100.0))
+        now_t = time.monotonic() if t0 is None else t0
+        with self._lock:
+            self._last_needed = time.monotonic()
+            self._active.append([0, gain, now_t, False])
+
+    def _ensure_proc(self):
+        with self._lock:
+            sink = self._forced_sink or self._target_sink
+        if not sink:
+            sink = get_default_sink()
+            if sink:
+                with self._lock:
+                    if not self._forced_sink:
+                        self._target_sink = sink
+        if self._proc is not None and self._proc.poll() is None:
+            if sink == self._proc_sink:
+                return self._proc
+            self._close_proc()
+        self._close_proc()
+        latency_ms = 20 if is_bt_sink(sink) else 15
+        cmd = [
+            "pacat", "--playback",
+            "--format=s16le",
+            f"--rate={SAMPLE_RATE}",
+            "--channels=1",
+            f"--latency-msec={latency_ms}",
+            "--property=state.restore-target=false",
+            "--property=application.name=keyclick",
+        ]
+        if sink:
+            cmd.append(f"--device={sink}")
+        env = dict(os.environ, LC_ALL="C", LANG="C")
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+            self._proc_sink = sink
+            return self._proc
+        except OSError:
+            self._proc = None
+            self._proc_sink = None
+            return None
+
+    def _close_proc(self):
+        p, self._proc = self._proc, None
+        self._proc_sink = None
+        if p is not None:
+            try:
+                if p.stdin:
+                    p.stdin.close()
+            except OSError:
+                pass
+            try:
+                p.terminate()
+                p.wait(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+
+    def _render_frame(self):
+        """Egy 10 ms-os keret polifonikus keverése."""
+        now_t = time.monotonic()
+        with self._lock:
+            if not self._active:
+                return SILENCE_BYTES
+            active = self._active
+            buf = array.array("h", [0]) * FRAME_SAMPLES
+            n_clk = len(CLICK_SAMPLES)
+            still = []
+            for item in active:
+                pos, gain, t0, counted = item
+                if not counted:
+                    item[3] = True
+                    self.played_count += 1
+                    self.latencies_ms.append((now_t - t0) * 1000.0)
+                take = min(FRAME_SAMPLES, n_clk - pos)
+                for i in range(take):
+                    s = buf[i] + int(CLICK_SAMPLES[pos + i] * gain)
+                    if s > 32767:
+                        s = 32767
+                    elif s < -32768:
+                        s = -32768
+                    buf[i] = s
+                if pos + take < n_clk:
+                    item[0] = pos + take
+                    still.append(item)
+            self._active = still
+            return buf.tobytes()
+
+    def _loop(self):
+        next_tick = time.monotonic()
+        while not self._stop:
+            now_t = time.monotonic()
+            with self._lock:
+                need = self._want_open or bool(self._active) or (now_t - self._last_needed < self._keep_open_idle)
+            if not need:
+                if self._proc is not None:
+                    self._close_proc()
+                time.sleep(0.03)
+                next_tick = time.monotonic()
+                continue
+
+            proc = self._ensure_proc()
+            if proc is None or proc.stdin is None:
+                time.sleep(0.2)
+                next_tick = time.monotonic()
+                continue
+
+            chunk = self._render_frame()
+            try:
+                proc.stdin.write(chunk)
+                proc.stdin.flush()
+            except OSError:
+                self._close_proc()
+                time.sleep(0.1)
+                next_tick = time.monotonic()
+                continue
+
+            next_tick += FRAME_MS / 1000.0
+            sleep_s = next_tick - time.monotonic()
+            if sleep_s > 0:
+                time.sleep(sleep_s)
+            elif sleep_s < -0.1:
+                next_tick = time.monotonic()
+
+    def close(self):
+        self._stop = True
+        self._thread.join(timeout=1.0)
+        self._close_proc()
+
+
+class SinkWatcher:
+    """Figyeli az alapértelmezett hangkimenet váltását (BT ↔ HDMI) pactl subscribe-bal."""
+
+    def __init__(self, on_sink_change):
+        self._on_sink_change = on_sink_change
+        self._stop = False
+        self._last_sink = get_default_sink()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop = True
+
+    def _loop(self):
+        env = dict(os.environ, LC_ALL="C", LANG="C")
+        while not self._stop:
+            try:
+                p = subprocess.Popen(
+                    ["pactl", "subscribe"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    text=True, env=env,
+                )
+                assert p.stdout is not None
+                for raw in p.stdout:
+                    if self._stop:
+                        break
+                    ln = raw.lower()
+                    if " on server " in ln or " on sink " in ln:
+                        cur = get_default_sink()
+                        if cur and cur != self._last_sink:
+                            self._last_sink = cur
+                            self._on_sink_change(cur)
+                p.wait()
+            except OSError:
+                time.sleep(2.0)
+            if not self._stop:
+                time.sleep(1.0)
+
+
+def play_click(volume_pct=None, sink=None):
+    """Egyetlen próbakattanás lejátszása az aktív kimeneten (pl. Hang oldal Próbahang)."""
+    if volume_pct is None:
+        cfg = pth_settings.load()
+        aud = cfg.get("audio") or {}
+        if not aud.get("keyclick_enabled", True):
+            return False
+        volume_pct = aud.get("keyclick_volume", 10)
+    target = sink or get_default_sink()
+    bt = is_bt_sink(target)
+    gain = max(0.01, min(1.0, float(volume_pct) / 100.0))
+
+    # SUSPENDED BT A2DP sink felébredéséhez bevezető csend, hogy ne vágja le a kattanást
+    lead_samples = int(SAMPLE_RATE * (0.30 if bt else 0.02))
+    tail_samples = int(SAMPLE_RATE * (0.15 if bt else 0.10))
+    pcm = (
+        b"\x00" * (lead_samples * 2)
+        + array.array("h", [max(-32767, min(32767, int(s * gain))) for s in CLICK_SAMPLES]).tobytes()
+        + b"\x00" * (tail_samples * 2)
+    )
+    cmd = [
+        "pacat", "--playback", "--format=s16le", f"--rate={SAMPLE_RATE}",
+        "--channels=1", f"--latency-msec={20 if bt else 15}",
+        "--property=state.restore-target=false",
+        "--property=application.name=keyclick-test",
+    ]
+    if target:
+        cmd.append(f"--device={target}")
+    env = dict(os.environ, LC_ALL="C", LANG="C")
+
+    def work():
+        try:
+            p = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+            )
+            p.communicate(pcm, timeout=4)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+class SettingsCache:
+    """settings.json mtime-alapú gyors olvasója."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._mtime = -1.0
+        self.enabled = True
+        self.volume = 10
+        self.reload()
+
+    def reload(self):
+        p = pth_settings.settings_path()
+        try:
+            mt = os.path.getmtime(p)
+        except OSError:
+            mt = 0.0
+        with self._lock:
+            if mt != self._mtime:
+                self._mtime = mt
+                cfg = pth_settings.load()
+                aud = cfg.get("audio") or {}
+                self.enabled = bool(aud.get("keyclick_enabled", True))
+                self.volume = int(aud.get("keyclick_volume", 10))
+            return self.enabled, self.volume
+
+
+def daemon():
+    sc = SettingsCache()
+    mixer = ClickMixer(keep_open_idle=3.0)
+    osk_vis = {"val": False}
+
+    def on_osk_visible(vis):
+        osk_vis["val"] = bool(vis)
+        enabled, _vol = sc.reload()
+        mixer.set_open(bool(vis) and enabled)
+        if vis:
+            sink = get_default_sink()
+            if sink:
+                mixer.set_target_sink(sink)
+
+    def on_keypress(_app_id, _event):
+        enabled, vol = sc.reload()
+        if enabled:
+            mixer.trigger(vol)
+
+    SinkWatcher(mixer.set_target_sink)
+    mon = pth_kcfb.FeedbackKeyMonitor(on_keypress, on_osk_visible)
+    mon.start()
+
+    try:
+        while True:
+            time.sleep(2.0)
+            enabled, _vol = sc.reload()
+            mixer.set_open(osk_vis["val"] and enabled)
+            cur_sink = get_default_sink()
+            if cur_sink:
+                mixer.set_target_sink(cur_sink)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        mon.stop()
+        mixer.close()
+
+
+def _read_keyclick_stream_latency():
+    """PipeWire/PulseAudio tényleges Buffer Latency és Sink Latency kiolvasása (ms)."""
+    rc, out, _ = _run(["pactl", "list", "sink-inputs"], 4)
+    if rc != 0:
+        return None, None
+    blocks = out.split("Sink Input #")
+    for blk in blocks[1:]:
+        if 'application.name = "keyclick"' not in blk:
+            continue
+        buf_ms = None
+        sink_ms = None
+        for raw in blk.splitlines():
+            ln = raw.strip()
+            if ln.startswith("Buffer Latency:") and "usec" in ln:
+                try:
+                    buf_ms = int(ln.split(":", 1)[1].strip().split()[0]) / 1000.0
+                except ValueError:
+                    pass
+            elif ln.startswith("Sink Latency:") and "usec" in ln:
+                try:
+                    sink_ms = int(ln.split(":", 1)[1].strip().split()[0]) / 1000.0
+                except ValueError:
+                    pass
+        return buf_ms, sink_ms
+    return None, None
+
+
+def run_benchmark(count=10, interval_ms=70, volume_pct=20, sink_spec=None):
+    """Mérés: 10 gyors valódi D-Bus gombnyomás → 10 kattanás az adott kimeneten."""
+    target = find_sink_by_kind(sink_spec) if sink_spec else get_default_sink()
+    if not target:
+        print(f"Hiba: nem található hangkimenet ({sink_spec or 'default'})")
+        return 1
+
+    mixer = ClickMixer(keep_open_idle=1.0, forced_sink=target)
+    mixer.set_open(True)
+    # Várjuk meg, míg a pacat stream él a cél sinken (BT A2DP felébredés ~0.4-0.5 mp)
+    time.sleep(0.55)
+    buf_ms, sink_ms = _read_keyclick_stream_latency()
+
+    detected = []
+    false_hits = []
+    pending_t0 = []
+
+    def on_keypress(app_id, event):
+        t0 = pending_t0.pop(0) if pending_t0 else time.monotonic()
+        detected.append((app_id, event))
+        mixer.trigger(volume_pct, t0=t0)
+
+    mon = pth_kcfb.FeedbackKeyMonitor(on_keypress)
+    mon.start(wait_ready=1.5)
+
+    for _i in range(count):
+        pending_t0.append(time.monotonic())
+        pth_kcfb.send_test_feedback("sm.puri.squeekboard", "button-pressed")
+        time.sleep(interval_ms / 1000.0)
+
+    # Negatív szűrés ellenőrzése: idegen app + key-released nem adhat kattanást
+    before_neg = len(detected)
+    pth_kcfb.send_test_feedback("org.example.other", "button-pressed")
+    pth_kcfb.send_test_feedback("sm.puri.squeekboard", "key-released")
+    time.sleep(0.25)
+    false_cnt = len(detected) - before_neg - len(false_hits)
+
+    played = mixer.played_count
+    lats = list(mixer.latencies_ms)
+    mon.stop()
+    mixer.close()
+
+    avg_ms = sum(lats) / len(lats) if lats else 0.0
+    max_ms = max(lats) if lats else 0.0
+    lat_extra = ""
+    if buf_ms is not None or sink_ms is not None:
+        b_s = f"{buf_ms:.1f}" if buf_ms is not None else "?"
+        s_s = f"{sink_ms:.1f}" if sink_ms is not None else "?"
+        lat_extra = f" | PipeWire buffer: {b_s} ms, sink: {s_s} ms"
+    print(
+        f"Kimenet: {target} | Koppintás: {count} | Érzékelt: {len(detected)}/{count} "
+        f"| Kikevert kattanás: {played}/{count} | Fals: {false_cnt} "
+        f"| Szoftveres késés átlag: {avg_ms:.1f} ms, max: {max_ms:.1f} ms{lat_extra}"
+    )
+    return 0 if (len(detected) == count and played == count and false_cnt == 0) else 1
+
+
+def _parse_cli(argv):
+    args = list(argv[1:])
+    sink_spec = None
+    if "--sink" in args:
+        idx = args.index("--sink")
+        if idx + 1 < len(args):
+            sink_spec = args[idx + 1]
+            del args[idx:idx + 2]
+    return args, sink_spec
+
+
+if __name__ == "__main__":
+    cli_args, cli_sink = _parse_cli(sys.argv)
+    if cli_args and cli_args[0] == "--test":
+        vol = int(cli_args[1]) if len(cli_args) > 1 else None
+        target = find_sink_by_kind(cli_sink) if cli_sink else None
+        sys.exit(0 if play_click(vol, sink=target) else 1)
+    if cli_args and cli_args[0] == "--bench":
+        cnt = int(cli_args[1]) if len(cli_args) > 1 else 10
+        sys.exit(run_benchmark(cnt, sink_spec=cli_sink))
+    daemon()

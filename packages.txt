@@ -1,0 +1,50 @@
+# Pi5 Touch Home – szükséges Ubuntu (apt) csomagok
+# Egyetlen csomaglista a setup.sh, a config.sh, a check és az uninstall számára.
+#
+# Jelölés:
+#   # keep  → rendszerszintű alapcsomag (a pi5-touch-home-uninstall --full NEM távolítja el,
+#             hogy az SSH, a WiFi, a hang és az alap asztali rendszer működőképes maradjon)
+#   (nincs) → a panelhez telepített csomag (a pi5-touch-home-uninstall --full eltávolítja)
+
+# Rendszer alapok
+ubuntu-desktop-minimal   # keep
+dconf-cli                # keep
+network-manager          # keep
+openssh-server           # keep
+avahi-daemon             # keep
+bluez                    # keep
+pipewire-audio           # keep
+pipewire-bin             # keep
+wireplumber              # keep
+libspa-0.2-bluetooth     # keep
+sound-theme-freedesktop  # keep
+pulseaudio-utils         # keep
+language-pack-hu         # keep
+language-pack-gnome-hu   # keep
+fonts-ubuntu             # keep
+fonts-noto-color-emoji   # keep
+python3-gi               # keep
+python3-gi-cairo         # keep
+gir1.2-gtk-4.0           # keep
+curl                     # keep
+
+# Panel, dokk, kézmozdulatok, fájlmegosztás, diagnosztika
+labwc
+greetd
+squeekboard
+feedbackd
+wayvnc
+waybar
+lisgd
+wtype
+wlrctl
+grim
+wlr-randr
+mpv
+playerctl
+smartmontools
+stress-ng
+glmark2-es2-wayland
+samba
+wsdd
+wsdd-server

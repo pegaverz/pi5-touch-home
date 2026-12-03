@@ -1,0 +1,35 @@
+#!/bin/bash
+# pi5-touch-home-measure [MP] [megjegyzés] – terhelésmérés, pl. YouTube közben (alap: 60 mp).
+# CPU terhelés (%), CPU hő (átlag / max), GPU (v3d) foglaltság a gpu_stats futásidő-
+# számlálóiból, táp feszültség, throttled. Az eredmény a kimenetre és a
+# ~/.cache/pi5-touch-home/measurements.txt-be kerül. SSH-ról is futtatható.
+N="${1:-60}"; NOTE="${2:-}"
+[[ "$N" =~ ^[0-9]+$ ]] && [ "$N" -ge 5 ] || { echo "használat: pi5-touch-home-measure [mp>=5] [megjegyzés]" >&2; exit 64; }
+G="$(ls /sys/devices/platform/axi/*.v3d/gpu_stats 2>/dev/null | head -1)"
+OUT="$HOME/.cache/pi5-touch-home/measurements.txt"; mkdir -p "$(dirname "$OUT")"
+
+cpu() { awk '/^cpu /{print $5+$6, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat; }
+gpu() { [ -n "$G" ] && awk 'NR>1{t=$2} $1=="render"{r=$4} NR>1{a+=$4} END{print t, r, a}' "$G"; }
+VC=vcgencmd; $VC get_throttled >/dev/null 2>&1 || VC="sudo -n vcgencmd"
+
+MODE="$(WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" wlr-randr 2>/dev/null | awk '/current/{print $1; exit}')"
+read -r i0 t0 <<<"$(cpu)"; read -r g0 r0 a0 <<<"$(gpu)"
+tsum=0; tmax=0; n=0; vmin=9
+for ((s = 0; s < N; s += 5)); do
+    sleep 5
+    t=$(( $(cat /sys/class/thermal/thermal_zone0/temp) / 100 ))
+    tsum=$((tsum + t)); n=$((n + 1)); [ "$t" -gt "$tmax" ] && tmax=$t
+    v="$($VC pmic_read_adc EXT5V_V 2>/dev/null | sed -n 's/.*=\([0-9.]*\)V/\1/p')"
+    [ -n "$v" ] && vmin="$(awk -v a="$v" -v b="$vmin" 'BEGIN{print (a<b)?a:b}')"
+done
+read -r i1 t1 <<<"$(cpu)"; read -r g1 r1 a1 <<<"$(gpu)"
+THR="$($VC get_throttled 2>/dev/null | cut -d= -f2)"
+LINE="$(awk -v i0="$i0" -v t0="$t0" -v i1="$i1" -v t1="$t1" -v g0="${g0:-0}" -v g1="${g1:-0}" \
+            -v r0="${r0:-0}" -v r1="${r1:-0}" -v a0="${a0:-0}" -v a1="${a1:-0}" \
+            -v ts="$tsum" -v n="$n" -v tm="$tmax" -v vm="$vmin" 'BEGIN{
+    c = (t1 > t0) ? 100 * (1 - (i1 - i0) / (t1 - t0)) : 0
+    dg = g1 - g0; gr = (dg > 0) ? 100 * (r1 - r0) / dg : 0; ga = (dg > 0) ? 100 * (a1 - a0) / dg : 0
+    printf "CPU %.0f%% · hő átlag %.1f max %.1f °C · GPU render %.0f%% (összes %.0f%%) · táp min %.2f V",
+           c, ts / n / 10, tm / 10, gr, ga, vm }')"
+R="$(date '+%F %T') · ${MODE:-?} · ${N} mp · $LINE · throttled=${THR:-?}${NOTE:+ · $NOTE}"
+echo "$R" | tee -a "$OUT"

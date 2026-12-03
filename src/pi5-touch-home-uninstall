@@ -1,0 +1,230 @@
+#!/bin/bash
+# =====================================================================
+#  pi5-touch-home-uninstall – a Pi5 Touch Home teljes eltávolítása
+#
+#  Használat:
+#    sudo pi5-touch-home-uninstall [--yes] [--full]
+#
+#  Kapcsolók:
+#    --yes  (--igen)    megerősítés kérése nélkül fut
+#    --full (--teljes)  eltávolítja a Waydroid/Android adatait és képfájljait,
+#                       valamint a packages.txt panel-csomagjait is
+#                       (SSH, NetworkManager, GNOME asztal és alapcsomagok maradnak)
+#
+#  BIZTONSÁGI SZABÁLY:
+#    - A /boot/firmware/config.txt usb_max_current_enable=1 sorát SOHA nem törli!
+#    - A Chromium profilt (~/snap/chromium) NEM érinti!
+# =====================================================================
+set -euo pipefail
+
+[ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo pi5-touch-home-uninstall [--yes] [--full]"; exit 1; }
+U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
+H="$(getent passwd "$U" | cut -d: -f6)"
+APP=/opt/pi5-touch-home
+STATE=/var/lib/pi5-touch-home
+LIB_DIR="$H/Könyvtár"
+
+YES=0
+FULL=0
+for arg in "$@"; do
+    case "$arg" in
+        --yes|--igen) YES=1 ;;
+        --full|--teljes) FULL=1 ;;
+        -h|--help)
+            echo "Használat: sudo pi5-touch-home-uninstall [--yes] [--full]"
+            exit 0 ;;
+        *) echo "Ismeretlen kapcsoló: $arg" >&2; exit 64 ;;
+    esac
+done
+
+PKG_LIST="$APP/packages.txt"
+[ -f "$PKG_LIST" ] || PKG_LIST="$(cd "$(dirname "$0")/.." && pwd)/packages.txt"
+REMOVE_PKGS=""
+if [ "$FULL" = 1 ] && [ -f "$PKG_LIST" ]; then
+    # Csak a nem "# keep" csomagok (SSH, WiFi/NetworkManager, asztal megmarad)
+    REMOVE_PKGS="$(awk '!/# *keep/ {sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST" | tr '\n' ' ')"
+fi
+
+MODE_TXT=""
+[ "$FULL" = 1 ] && MODE_TXT="TELJES mód – "
+echo "================================================================"
+echo " Pi5 Touch Home eltávolítása (${MODE_TXT}felhasználó: $U)"
+echo "================================================================"
+echo
+echo "Visszavett rendszerbeállítások:"
+echo "  - $APP és /usr/local/bin/pi5-touch-home-*"
+echo "  - greetd automatikus belépés (/etc/greetd/config.toml [initial_session]) és gdm3 vissza"
+echo "  - /etc/pam.d/greetd PAM sor és /etc/greetd/pi5-touch-home-pam-env.conf"
+echo "  - /etc/sudoers.d/pi5-touch-home"
+echo "  - /etc/dconf/db/local.d/00-pi5-touch-home (+ dconf update)"
+echo "  - /etc/modules-load.d/pi5-touch-home.conf"
+echo "  - pi5-touch-home-clock-guard.service, pi5-touch-home-update-check.timer/.service, pi5-touch-home-speaker.service és pi5-touch-home-bt-reconnect.service"
+echo "  - /usr/share/applications/pi5-touch-home-return.desktop"
+echo "  - SMB megosztás (/etc/samba/pi5-touch-home-share.conf, smb.conf include, smbd/nmbd/wsdd-server ki, tűzfalszabályok vissza, Samba-felhasználó: $U)"
+echo "  - SSH drop-in beállítás (/etc/ssh/sshd_config.d/10-pi5-touch-home.conf) és párosítási időzítő"
+echo "  - letiltott Ubuntu szolgáltatások vissza (open-iscsi, iscsid, ModemManager, lxc*, cups-browsed, apport, whoopsie, cloud-init, sleep.target)"
+echo "  - saját .desktop fájlok ($H/.local/share/applications/), ~/.chromium-browser.init, squeekboard hu kiosztás"
+echo
+echo "Törölt projekt adatok:"
+echo "  - $H/.pi5-touch-home-mode"
+echo "  - $H/.config/pi5-touch-home"
+echo "  - $H/.cache/pi5-touch-home és $H/.cache/pi5-touch-home-test"
+echo "  - $STATE"
+echo "  - Könyvtár mappa (A BENNE LÉVŐ FÁJLOKKAL EGYÜTT!): $LIB_DIR"
+if [ "$FULL" = 1 ]; then
+    echo
+    echo "TELJES mód (--full) – további törlések:"
+    echo "  - Android (Waydroid) adatok és képfájlok (/var/lib/waydroid, /etc/waydroid-extra/images, $H/.local/share/waydroid, waydroid csomag)"
+    echo "  - Panel-csomagok (packages.txt, az SSH/WiFi/GNOME alapcsomagok maradnak):"
+    echo "    $REMOVE_PKGS"
+fi
+echo
+echo "MEGMARAD (nem nyúl hozzá):"
+echo "  - /boot/firmware/config.txt (az usb_max_current_enable=1 sor SOHA nem törlődik!)"
+echo "  - Chromium profil ($H/snap/chromium)"
+echo "  - SSH elérés és kulcsok ($H/.ssh/authorized_keys)"
+echo "  - WiFi kapcsolatok és Bluetooth párosítások"
+[ "$FULL" = 1 ] || echo "  - Waydroid / Android képfájlok és adatok (törléshez: --full)"
+echo "================================================================"
+
+if [ "$YES" != 1 ]; then
+    read -rp "Biztosan folytatod a fenti elemek törlését? (i/n) " ans
+    case "$ans" in
+        i|I|igen|IGEN) ;;
+        *) echo "Megszakítva – semmi nem változott."; exit 0 ;;
+    esac
+fi
+
+echo "==> Szolgáltatások és SMB eltávolítása"
+systemctl disable --now pi5-touch-home-clock-guard.service 2>/dev/null || true
+systemctl disable --now pi5-touch-home-update-check.timer 2>/dev/null || true
+systemctl disable --now pi5-touch-home-update-check.service 2>/dev/null || true
+rm -f /etc/systemd/system/pi5-touch-home-clock-guard.service \
+      /etc/systemd/system/pi5-touch-home-update-check.service \
+      /etc/systemd/system/pi5-touch-home-update-check.timer
+rm -f /etc/systemd/user/pi5-touch-home-speaker.service \
+      /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service \
+      "$H/.config/systemd/user/default.target.wants/pi5-touch-home-speaker.service" \
+      /etc/systemd/user/pi5-touch-home-bt-reconnect.service \
+      /etc/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service \
+      "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service"
+systemctl daemon-reload
+
+# SMB megosztás, WS-Discovery és Samba-felhasználó
+if [ -x "$APP/pi5-touch-home-root" ]; then
+    "$APP/pi5-touch-home-root" smb disable >/dev/null 2>&1 || true
+fi
+rm -f /etc/samba/pi5-touch-home-share.conf
+if [ -f /etc/samba/smb.conf ]; then
+    sed -i '\|include = /etc/samba/pi5-touch-home-share.conf|d' /etc/samba/smb.conf
+fi
+systemctl disable --now smbd.service nmbd.service wsdd-server.service 2>/dev/null || true
+if [ -f /etc/wsdd-server/defaults.pi5-touch-home-backup ]; then
+    mv -f /etc/wsdd-server/defaults.pi5-touch-home-backup /etc/wsdd-server/defaults
+elif [ -f /etc/wsdd-server/defaults ] && grep -q 'Pi5 Touch Home' /etc/wsdd-server/defaults; then
+    printf '# Defaults file for wsdd\nWSDD_PARAMS=""\n' > /etc/wsdd-server/defaults
+fi
+if command -v smbpasswd >/dev/null 2>&1; then
+    smbpasswd -x "$U" >/dev/null 2>&1 || true
+fi
+
+# SSH drop-in visszaállítása (az SSH szolgáltatás és az authorized_keys érintetlen marad!)
+systemctl stop pi5-touch-home-ssh-pair-close.timer 2>/dev/null || true
+systemctl reset-failed pi5-touch-home-ssh-pair-close.service 2>/dev/null || true
+if [ -f /etc/ssh/sshd_config.d/10-pi5-touch-home.conf ]; then
+    rm -f /etc/ssh/sshd_config.d/10-pi5-touch-home.conf
+    if systemctl is-active -q ssh.service 2>/dev/null && sshd -t >/dev/null 2>&1; then
+        systemctl reload ssh.service 2>/dev/null || true
+    fi
+fi
+
+echo "==> Belépés (greetd, PAM, gdm3), sudoers, dconf, modulok"
+if [ -f /etc/pam.d/greetd ]; then
+    sed -i '/pi5-touch-home-pam-env\.conf/d' /etc/pam.d/greetd
+fi
+rm -f /etc/greetd/pi5-touch-home-pam-env.conf
+if [ -f /etc/greetd/config.toml ] && grep -qF "$APP/start-session" /etc/greetd/config.toml; then
+    python3 - /etc/greetd/config.toml <<'EOF'
+import os, re, sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+new = re.sub(r'(?ms)\n?^\[initial_session\]\n.*?(?=^\[|\Z)', '', txt).rstrip() + "\n"
+with open(p + ".tmp", "w", encoding="utf-8") as f:
+    f.write(new)
+os.replace(p + ".tmp", p)
+EOF
+fi
+systemctl disable greetd.service 2>/dev/null || true
+if systemctl cat gdm3.service >/dev/null 2>&1; then
+    systemctl enable gdm3.service 2>/dev/null || true
+fi
+
+rm -f /etc/sudoers.d/pi5-touch-home
+rm -f /etc/dconf/db/local.d/00-pi5-touch-home
+command -v dconf >/dev/null 2>&1 && dconf update || true
+rm -f /etc/modules-load.d/pi5-touch-home.conf
+rm -f /usr/share/applications/pi5-touch-home-return.desktop
+rm -f /run/pi5-touch-home-fan-policy
+
+echo "==> Letiltott rendszer-szolgáltatások visszaállítása"
+systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true
+for u in open-iscsi.service iscsid.socket iscsid.service ModemManager.service \
+         lxc-net.service lxc.service lxc-monitord.service cups-browsed.service \
+         apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket \
+         whoopsie.path; do
+    systemctl cat "$u" >/dev/null 2>&1 && systemctl enable "$u" >/dev/null 2>&1 || true
+done
+[ -f /etc/default/apport ] && sed -i 's/^enabled=0/enabled=1/' /etc/default/apport
+if [ -f /etc/cloud/cloud-init.disabled ] && grep -q 'pi5-touch-home' /etc/cloud/cloud-init.disabled; then
+    rm -f /etc/cloud/cloud-init.disabled
+fi
+
+echo "==> Felhasználói fájlok, projekt adatok és Könyvtár törlése"
+if [ -f "$H/.chromium-browser.init" ] && grep -q 'pi5-touch-home' "$H/.chromium-browser.init"; then
+    rm -f "$H/.chromium-browser.init"
+fi
+if [ -d "$H/.local/share/applications" ]; then
+    for df in "$H/.local/share/applications"/*.desktop; do
+        [ -f "$df" ] || continue
+        if grep -qE 'X-Pi5TouchHome-Sync=true|X-Pi5TouchHome-Tile=true|Icon=/opt/pi5-touch-home/icons/' "$df"; then
+            rm -f "$df"
+        fi
+    done
+fi
+rm -f "$H/.local/share/squeekboard/keyboards/hu.yaml" \
+      "$H/.local/share/squeekboard/keyboards/hu_wide.yaml"
+rm -f "$H/.pi5-touch-home-mode"
+rm -rf "$H/.config/pi5-touch-home" \
+       "$H/.cache/pi5-touch-home" \
+       "$H/.cache/pi5-touch-home-test" \
+       "$STATE" \
+       "$LIB_DIR"
+
+if [ "$FULL" = 1 ]; then
+    echo "==> TELJES mód: Android (Waydroid) és panel-csomagok eltávolítása"
+    systemctl disable --now waydroid-container.service 2>/dev/null || true
+    rm -rf /var/lib/waydroid /etc/waydroid-extra/images "$H/.local/share/waydroid"
+    export DEBIAN_FRONTEND=noninteractive
+    TO_REMOVE=""
+    for p in $REMOVE_PKGS waydroid; do
+        dpkg -s "$p" >/dev/null 2>&1 && TO_REMOVE="$TO_REMOVE $p"
+    done
+    if [ -n "$TO_REMOVE" ]; then
+        # shellcheck disable=SC2086
+        apt-get -y remove --purge $TO_REMOVE || true
+        apt-get -y autoremove || true
+    fi
+fi
+
+# Saját programok törlése a legvégén (a futó szkriptet nem baj unlinkelni Linuxon)
+rm -rf "$APP"
+rm -f /usr/local/bin/pi5-touch-home-measure \
+      /usr/local/bin/pi5-touch-home-check \
+      /usr/local/bin/pi5-touch-home-uninstall
+
+echo
+echo "================================================================"
+echo " Eltávolítás kész. A /boot/firmware/config.txt (és az"
+echo " usb_max_current_enable=1 sor) érintetlen maradt."
+echo " Újraindítás ajánlott:  sudo reboot"
+echo "================================================================"

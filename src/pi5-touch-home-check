@@ -1,0 +1,396 @@
+#!/bin/bash
+# =====================================================================
+#  pi5-touch-home-check – rendszer- és telepítés-ellenőrzés
+#
+#  Használat:
+#    pi5-touch-home-check            teljes ellenőrzés, hiba esetén javítás felajánlása
+#    pi5-touch-home-check --brief    egysoros eredmény („minden rendben” / „N hiba”)
+#    pi5-touch-home-check --no-fix   teljes ellenőrzés kérdés nélkül
+# =====================================================================
+set -u
+
+BRIEF=0
+NO_FIX=0
+for arg in "$@"; do
+    case "$arg" in
+        --brief) BRIEF=1; NO_FIX=1 ;;
+        --no-fix) NO_FIX=1 ;;
+        -h|--help)
+            echo "Használat: pi5-touch-home-check [--brief] [--no-fix]"
+            exit 0 ;;
+        *) echo "Ismeretlen kapcsoló: $arg" >&2; exit 64 ;;
+    esac
+done
+
+if [ "$EUID" -ne 0 ]; then
+    U="$(id -un)"
+elif [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    U="$SUDO_USER"
+else
+    U="$(awk '/^\[initial_session\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*user[[:space:]]*=/{gsub(/["'"'"'[:space:]]/, "", $0); sub(/^user=/, ""); print; exit}' /etc/greetd/config.toml 2>/dev/null || true)"
+    [ -n "$U" ] || U="$(id -un)"
+fi
+H="$(getent passwd "$U" | cut -d: -f6)"
+[ -n "$H" ] || H="$HOME"
+APP=/opt/pi5-touch-home
+STATE=/var/lib/pi5-touch-home
+FW_CFG="${PTH_FW_CONFIG:-/boot/firmware/config.txt}"
+SETTINGS_FILE="${PTH_SETTINGS:-$H/.config/pi5-touch-home/settings.json}"
+HOST="$(hostname -s 2>/dev/null || hostname)"
+HOST="${HOST//[^a-zA-Z0-9._-]/}"
+[ -n "$HOST" ] || HOST="pi5-touch-home"
+LIB_DIR="$H/Könyvtár"
+
+PKG_LIST="$APP/packages.txt"
+[ -f "$PKG_LIST" ] || PKG_LIST="$(cd "$(dirname "$0")/.." && pwd)/packages.txt"
+
+ERRS=0
+WARNS=0
+ok()   { [ "$BRIEF" = 1 ] || echo "  [OK]       $*"; }
+err()  { ERRS=$((ERRS + 1)); [ "$BRIEF" = 1 ] || echo "  [HIBA]     $*"; }
+warn() { WARNS=$((WARNS + 1)); [ "$BRIEF" = 1 ] || echo "  [FIGYELEM] $*"; }
+sect() { [ "$BRIEF" = 1 ] || echo -e "\n==> $*"; }
+
+# 1. Csomagok (packages.txt)
+sect "Csomagok (packages.txt)"
+if [ ! -f "$PKG_LIST" ]; then
+    err "Hiányzik a csomaglista: $PKG_LIST"
+else
+    INSTALLED="$(dpkg-query -W -f='${Package} ${Status}\n' 2>/dev/null | awk '/install ok installed/{print $1}')"
+    MISSING_PKGS=""
+    while read -r p; do
+        [ -n "$p" ] || continue
+        if ! grep -qx "$p" <<< "$INSTALLED"; then
+            MISSING_PKGS="$MISSING_PKGS $p"
+        fi
+    done < <(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
+    if [ -z "$MISSING_PKGS" ]; then
+        ok "A packages.txt minden csomagja telepítve van"
+    else
+        err "Hiányzó apt csomagok:$MISSING_PKGS"
+    fi
+fi
+if command -v chromium >/dev/null 2>&1 || [ -x /snap/bin/chromium ]; then
+    ok "Chromium telepítve"
+else
+    err "Hiányzik a Chromium (snap install chromium)"
+fi
+
+# 2. Telepített fájlok és parancsok
+sect "Fájlok és parancsok"
+REQ_FILES=(
+    "$APP/launcher.py"
+    "$APP/settings.py"
+    "$APP/theme.py"
+    "$APP/audio.py"
+    "$APP/power_menu.py"
+    "$APP/settings_ui.py"
+    "$APP/services_ui.py"
+    "$APP/tiles.py"
+    "$APP/first_run.py"
+    "$APP/updates.py"
+    "$APP/keyclick.py"
+    "$APP/keyclick_feedback.py"
+    "$APP/bt-reconnect.py"
+    "$APP/display.py"
+    "$APP/speaker.py"
+    "$APP/start-session"
+    "$APP/pi5-touch-home-root"
+    "$APP/VERSION"
+    "$APP/labwc/rc.xml"
+    "$APP/labwc/rc.xml.tpl"
+    "$APP/labwc/autostart"
+    "$APP/labwc/themerc-override"
+    "$APP/waybar/config.jsonc"
+    "$APP/waybar/style.css"
+    "/usr/local/bin/pi5-touch-home-measure"
+    "/usr/local/bin/pi5-touch-home-check"
+    "/usr/local/bin/pi5-touch-home-uninstall"
+)
+MISS_FILES=0
+for f in "${REQ_FILES[@]}"; do
+    if [ ! -e "$f" ]; then
+        err "Hiányzó fájl: $f"
+        MISS_FILES=1
+    fi
+done
+[ "$MISS_FILES" = 0 ] && ok "Minden alapfájl és parancs a helyén van ($APP)"
+
+# 3. Belépés (greetd + PAM) és jogosultságok (sudoers, csoportok)
+sect "Belépés és jogosultságok"
+if [ -f /etc/greetd/config.toml ] && grep -qF "$APP/start-session" /etc/greetd/config.toml; then
+    ok "greetd automatikus belépés beállítva"
+else
+    err "A /etc/greetd/config.toml nem a $APP/start-session-t indítja"
+fi
+if [ "$(systemctl is-enabled greetd.service 2>/dev/null)" = enabled ]; then
+    ok "greetd.service engedélyezve"
+else
+    err "A greetd.service nincs engedélyezve"
+fi
+if [ -f /etc/greetd/pi5-touch-home-pam-env.conf ] &&
+   [ -f /etc/pam.d/greetd ] && grep -qF 'pi5-touch-home-pam-env.conf' /etc/pam.d/greetd; then
+    ok "greetd PAM wayland sor rendben"
+else
+    err "Hiányzik a greetd PAM wayland beállítás (/etc/greetd/pi5-touch-home-pam-env.conf)"
+fi
+if [ -e /etc/sudoers.d/pi5-touch-home ]; then
+    if [ "$EUID" -eq 0 ]; then
+        if visudo -cf /etc/sudoers.d/pi5-touch-home >/dev/null 2>&1; then
+            ok "sudoers (/etc/sudoers.d/pi5-touch-home) érvényes"
+        else
+            err "Hibás sudoers fájl: /etc/sudoers.d/pi5-touch-home"
+        fi
+    else
+        if sudo -n -l "$APP/pi5-touch-home-root" >/dev/null 2>&1; then
+            ok "sudoers (jelszó nélküli root segéd) működik"
+        else
+            err "A root segéd nem fut jelszó nélkül (sudoers: /etc/sudoers.d/pi5-touch-home)"
+        fi
+    fi
+else
+    err "Hiányzik: /etc/sudoers.d/pi5-touch-home"
+fi
+
+GROUPS_U=" $(id -Gn "$U" 2>/dev/null) "
+if [[ "$GROUPS_U" == *" input "* && "$GROUPS_U" == *" video "* ]]; then
+    ok "Felhasználói csoportok (input, video) rendben ($U)"
+else
+    err "A(z) $U felhasználó nincs benne az input és video csoportokban"
+fi
+
+# 4. Rendszerbeállítások, billentyűzet, Könyvtár
+sect "Beállítások és Könyvtár"
+[ -f /etc/dconf/db/local.d/00-pi5-touch-home ] && ok "dconf beállítás rendben" || err "Hiányzik: /etc/dconf/db/local.d/00-pi5-touch-home"
+[ -f /etc/modules-load.d/pi5-touch-home.conf ] && ok "drivetemp modul beállítva" || err "Hiányzik: /etc/modules-load.d/pi5-touch-home.conf"
+[ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
+if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ]; then
+    ok "Magyar képernyő-billentyűzet (squeekboard) rendben"
+else
+    err "Hiányzik a magyar squeekboard kiosztás ($H/.local/share/squeekboard/keyboards/)"
+fi
+LIB_MISS=0
+[ -d "$LIB_DIR" ] && [ "$(stat -c %U "$LIB_DIR" 2>/dev/null)" = "$U" ] || LIB_MISS=1
+for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+    [ -d "$LIB_DIR/$sub" ] && [ "$(stat -c %U "$LIB_DIR/$sub" 2>/dev/null)" = "$U" ] || LIB_MISS=1
+done
+if [ "$LIB_MISS" = 0 ]; then
+    ok "Könyvtár mappa rendben ($LIB_DIR)"
+else
+    err "Hiányzik vagy nem a(z) $U tulajdona a Könyvtár mappa / almappája ($LIB_DIR)"
+fi
+
+# 5. Szolgáltatások és settings.json összhang
+sect "Szolgáltatások"
+for svc in pi5-touch-home-clock-guard.service pi5-touch-home-update-check.timer NetworkManager.service bluetooth.service; do
+    if [ "$(systemctl is-enabled "$svc" 2>/dev/null)" = enabled ]; then
+        ok "$svc engedélyezve"
+    else
+        err "$svc nincs engedélyezve"
+    fi
+done
+
+if [ -f /etc/systemd/user/pi5-touch-home-bt-reconnect.service ] &&
+   [ -e "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service" ]; then
+    ok "Bluetooth újracsatlakozó szolgáltatás engedélyezve"
+else
+    err "Hiányzik a pi5-touch-home-bt-reconnect.service felhasználói szolgáltatás"
+fi
+
+if [ -f "$SETTINGS_FILE" ] && python3 "$APP/settings.py" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
+    ok "Beállításfájl érvényes ($SETTINGS_FILE)"
+else
+    err "Hiányzik vagy hibás a beállításfájl ($SETTINGS_FILE)"
+fi
+
+sget() {
+    [ -f "$APP/settings.py" ] && python3 "$APP/settings.py" get "$1" "$SETTINGS_FILE" 2>/dev/null || echo "$2"
+}
+SPEAKER_ON="$(sget speaker.enabled false)"
+SMB_ON="$(sget smb.enabled false)"
+PSU_MODE="$(sget power_supply official)"
+
+if [ "$SPEAKER_ON" = "true" ]; then
+    if [ -e "$H/.config/systemd/user/default.target.wants/pi5-touch-home-speaker.service" ]; then
+        ok "Hangszóró szolgáltatás engedélyezve (settings.json: be)"
+    else
+        err "Hangszóró be van kapcsolva a settings.json-ban, de a szolgáltatás nincs engedélyezve"
+    fi
+else
+    ok "Hangszóró szolgáltatás kikapcsolva (alapérték)"
+fi
+
+if [ "$SMB_ON" = "true" ]; then
+    if [ -f /etc/samba/pi5-touch-home-share.conf ] && systemctl is-active -q smbd.service 2>/dev/null; then
+        ok "SMB megosztás fut (\\\\$HOST\\Könyvtár)"
+    else
+        err "SMB be van kapcsolva a settings.json-ban, de az smbd vagy a megosztás nem aktív"
+    fi
+    if systemctl is-active -q wsdd-server.service 2>/dev/null; then
+        ok "WS-Discovery (wsdd-server) fut (név: $HOST, WORKGROUP)"
+    else
+        err "SMB be van kapcsolva a settings.json-ban, de a wsdd-server nem fut"
+    fi
+    if [ "$EUID" -eq 0 ] && command -v ufw >/dev/null 2>&1 &&
+       LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
+        UFW_RULES="$(LC_ALL=C ufw status 2>/dev/null || true)"
+        if grep -q '3702/udp' <<< "$UFW_RULES" && grep -q '5357/tcp' <<< "$UFW_RULES"; then
+            ok "Tűzfal (ufw): wsdd portok (UDP 3702, TCP 5357) engedélyezve a helyi hálózatra"
+        else
+            err "Aktív tűzfal (ufw), de hiányoznak a wsdd helyi hálózati szabályai (UDP 3702, TCP 5357)"
+        fi
+    fi
+else
+    if systemctl is-active -q smbd.service 2>/dev/null; then
+        warn "SMB ki van kapcsolva a settings.json-ban, de az smbd még fut"
+    fi
+    if systemctl is-active -q wsdd-server.service 2>/dev/null; then
+        warn "SMB ki van kapcsolva a settings.json-ban, de a wsdd-server még fut"
+    fi
+    if ! systemctl is-active -q smbd.service 2>/dev/null &&
+       ! systemctl is-active -q wsdd-server.service 2>/dev/null; then
+        ok "SMB megosztás és WS-Discovery (wsdd-server) kikapcsolva"
+    fi
+fi
+
+# SSH és sshd drop-in
+SSH_ACT=0
+if systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null; then
+    SSH_ACT=1
+    ok "SSH szolgáltatás fut (:22)"
+else
+    warn "SSH szolgáltatás kikapcsolva (távoli elérés és VNC nem elérhető)"
+fi
+SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
+if [ -f "$SSHD_DROPIN" ]; then
+    if [ "$EUID" -eq 0 ] && command -v sshd >/dev/null 2>&1; then
+        if sshd -t >/dev/null 2>&1; then
+            ok "SSH drop-in érvényes ($SSHD_DROPIN)"
+        else
+            err "Hibás SSH drop-in beállítás (sshd -t hiba): $SSHD_DROPIN"
+        fi
+    else
+        ok "SSH drop-in jelen van ($SSHD_DROPIN)"
+    fi
+else
+    ok "SSH drop-in nincs felülírva (Ubuntu alapbeállítás)"
+fi
+if [ -f "$STATE/ssh-pairing" ]; then
+    PAIR_UNTIL="$(sed -n 's/^until=//p' "$STATE/ssh-pairing" | tail -n1)"
+    NOW_EP="$(date +%s)"
+    if [[ "$PAIR_UNTIL" =~ ^[0-9]+$ ]] && [ "$PAIR_UNTIL" -gt "$NOW_EP" ]; then
+        warn "SSH párosítási mód jelenleg aktív (lejár: $(( (PAIR_UNTIL - NOW_EP) / 60 + 1 )) perc múlva)"
+    else
+        warn "Lejárt SSH párosítási állapotfájl ($STATE/ssh-pairing) – lezárás ajánlott"
+    fi
+fi
+
+# VNC (wayvnc – kizárólag 127.0.0.1:5900, SSH-alagúton)
+VNC_ON="$(sget vnc.enabled true)"
+VNC_RUN=0
+pgrep -u "$U" -x wayvnc >/dev/null 2>&1 && VNC_RUN=1
+VNC_BAD_LISTEN="$(ss -H -tln 'sport = :5900' 2>/dev/null | awk '$4 !~ /^(127\.0\.0\.1|\[::1\]):5900$/ {print $4}')"
+if [ -n "$VNC_BAD_LISTEN" ]; then
+    err "VNC nem csak 127.0.0.1:5900 címen figyel: $VNC_BAD_LISTEN"
+elif [ "$SSH_ACT" = 0 ] && [ "$VNC_RUN" = 1 ]; then
+    warn "VNC (wayvnc) fut, de az SSH ki van kapcsolva"
+elif [ "$VNC_ON" = "true" ]; then
+    if [ "$VNC_RUN" = 1 ]; then
+        ok "Távoli képernyő (VNC) fut (csak 127.0.0.1:5900, SSH-alagúton)"
+    elif [ "$SSH_ACT" = 0 ]; then
+        ok "Távoli képernyő (VNC) áll (SSH kikapcsolva)"
+    elif pgrep -u "$U" -x labwc >/dev/null 2>&1; then
+        warn "VNC be van kapcsolva a settings.json-ban, de a wayvnc nem fut"
+    else
+        ok "Távoli képernyő (VNC) engedélyezve (labwc munkamenetben indul)"
+    fi
+else
+    if [ "$VNC_RUN" = 1 ]; then
+        warn "VNC ki van kapcsolva a settings.json-ban, de a wayvnc még fut"
+    else
+        ok "Távoli képernyő (VNC) kikapcsolva"
+    fi
+fi
+
+# Waydroid
+android_images_present() {
+    local d cfg_dir=""
+    if [ -f /var/lib/waydroid/waydroid.cfg ]; then
+        cfg_dir="$(sed -n 's/^[[:space:]]*images_path[[:space:]]*=[[:space:]]*//p' \
+            /var/lib/waydroid/waydroid.cfg | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    fi
+    for d in "$cfg_dir" /var/lib/waydroid/images /etc/waydroid-extra/images /usr/share/waydroid-extra/images; do
+        if [ -n "$d" ] && [ -s "$d/system.img" ] && [ -s "$d/vendor.img" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+if systemctl cat waydroid-container.service >/dev/null 2>&1; then
+    if android_images_present; then
+        if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
+            ok "Android (Waydroid) képfájlok megvannak, waydroid-container engedélyezve"
+        else
+            err "Android képfájlok megvannak, de a waydroid-container nincs engedélyezve"
+        fi
+    else
+        ok "Android nincs telepítve (waydroid-container nem szükséges)"
+    fi
+fi
+
+# 6. Táp és config.txt
+sect "Táp és firmware (config.txt)"
+if [ -f "$FW_CFG" ]; then
+    if tr -d '\r' < "$FW_CFG" | grep -q '^usb_max_current_enable=1$'; then
+        ok "usb_max_current_enable=1 jelen van ($FW_CFG)"
+    elif [ "$PSU_MODE" = "non_official" ]; then
+        err "Nem gyári táp van beállítva, de HIÁNYZIK az usb_max_current_enable=1 a $FW_CFG-ből!"
+    else
+        ok "Gyári táp mód (usb_max_current_enable=1 nincs beállítva)"
+    fi
+else
+    warn "Nem található: $FW_CFG"
+fi
+
+# Összegzés
+if [ "$BRIEF" = 1 ]; then
+    if [ "$ERRS" = 0 ]; then
+        echo "minden rendben"
+        exit 0
+    else
+        echo "$ERRS hiba"
+        exit 1
+    fi
+fi
+
+WARN_TXT=""
+[ "$WARNS" -gt 0 ] && WARN_TXT=" ($WARNS figyelmeztetés)"
+echo
+if [ "$ERRS" = 0 ]; then
+    echo "Összegzés: minden rendben.${WARN_TXT}"
+    exit 0
+fi
+
+echo "Összegzés: $ERRS hiba található.${WARN_TXT}"
+if [ "$NO_FIX" = 0 ] && [ -t 0 ]; then
+    CFG_SH=""
+    if [ -f "$APP/source-dir" ]; then
+        CAND="$(cat "$APP/source-dir")/config.sh"
+        [ -f "$CAND" ] && CFG_SH="$CAND"
+    fi
+    [ -z "$CFG_SH" ] && [ -f "$H/pi5-touch-home/config.sh" ] && CFG_SH="$H/pi5-touch-home/config.sh"
+    if [ -n "$CFG_SH" ]; then
+        read -rp "Futtassam a javítást (config.sh)? (i/n) " ans
+        case "$ans" in
+            i|I|igen|IGEN)
+                if [ "$EUID" -eq 0 ]; then
+                    exec bash "$CFG_SH"
+                else
+                    exec sudo bash "$CFG_SH"
+                fi ;;
+        esac
+    else
+        echo "Javításhoz futtasd a forrásmappából: sudo bash config.sh"
+    fi
+fi
+exit 1

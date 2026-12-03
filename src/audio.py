@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – Hangkimenet kezelés (Bluetooth / HDMI) és élő PipeWire figyelő.
+
+- Felismeri a PipeWire/PulseAudio sinkeket (bluez_output.* és HDMI/ALSA) és a
+  csatlakoztatott Bluetooth eszközöket.
+- Váltáskor az alapértelmezett sinket (pactl + wpctl) ÉS minden aktív streamet
+  (YouTube, Android, bemondás, időzítő, billentyűhang) azonnal átmozgat.
+- pactl subscribe figyelő: BT csatlakozáskor (ha bt_auto_switch be van kapcsolva)
+  automatikusan BT-re vált; BT lekapcsolásakor visszavált HDMI-re; élőben frissíti
+  a Hang oldalt.
+"""
+import os
+import re
+import subprocess
+import threading
+import time
+
+
+def _run(cmd, timeout=8):
+    try:
+        r = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout,
+            env=dict(os.environ, LC_ALL="C", LANG="C"),
+        )
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def _wpctl_sink_ids():
+    """Visszaadja a wpctl Audio Sinks ID-kat: [(id_str, is_default, label_text)]."""
+    rc, out, _ = _run(["wpctl", "status"], 5)
+    if rc != 0:
+        return []
+    res = []
+    in_audio = False
+    in_sinks = False
+    for raw in out.splitlines():
+        if raw.startswith("Audio"):
+            in_audio = True
+            continue
+        if in_audio and raw and not raw[0].isspace() and not raw.startswith("Audio"):
+            break
+        if not in_audio:
+            continue
+        if "Sinks:" in raw:
+            in_sinks = True
+            continue
+        if in_sinks and ("Sources:" in raw or "Filters:" in raw or "Streams:" in raw):
+            break
+        if in_sinks:
+            m = re.search(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:|$)", raw)
+            if m:
+                res.append((m.group(2), bool(m.group(1)), m.group(3).strip()))
+    return res
+
+
+def _wpctl_id_for_sink(sink_name):
+    """Megkeresi egy pactl sink névhez tartozó PipeWire/wpctl node ID-t (pw-dump/wpctl)."""
+    # pactl list sinks-ből kiolvasható az object.id tulajdonság!
+    rc, out, _ = _run(["pactl", "list", "sinks"], 6)
+    if rc != 0:
+        return None
+    cur_name = None
+    for raw in out.splitlines():
+        ln = raw.strip()
+        if ln.startswith("Name:"):
+            cur_name = ln.split(":", 1)[1].strip()
+        elif cur_name == sink_name and ln.startswith("object.id ="):
+            val = ln.split("=", 1)[1].strip().strip('"')
+            if val.isdigit():
+                return val
+    return None
+
+
+def connected_bt_devices():
+    """Csatlakoztatott Bluetooth eszközök: [(mac, name)]."""
+    rc, out, _ = _run(["bluetoothctl", "devices", "Connected"], 6)
+    if rc != 0:
+        return []
+    res = []
+    for ln in out.splitlines():
+        p = ln.split(" ", 2)
+        if len(p) == 3 and p[0] == "Device":
+            res.append((p[1].strip().upper(), p[2].strip()))
+    return res
+
+
+def get_audio_state():
+    """Aktuális hangkimenet állapot lekérdezése (blokkoló, háttérszálról hívandó).
+
+    Visszaadott dict:
+      default_sink: str
+      active_kind: "bt" | "hdmi" | None
+      bt_sink: str | None
+      hdmi_sink: str | None
+      bt_connected: bool
+      bt_mac: str
+      bt_name: str
+      sinks: list[dict]
+    """
+    rc1, out1, _ = _run(["pactl", "list", "short", "sinks"], 5)
+    rc2, def_out, _ = _run(["pactl", "get-default-sink"], 5)
+    default_sink = def_out.strip() if rc2 == 0 else ""
+
+    sinks = []
+    bt_sink = None
+    hdmi_sink = None
+    if rc1 == 0:
+        for ln in out1.splitlines():
+            parts = ln.split("\t")
+            if len(parts) < 2:
+                continue
+            name = parts[1].strip()
+            if not name or name == "auto_null":
+                continue
+            low = name.lower()
+            if "bluez" in low or "bluetooth" in low:
+                kind = "bt"
+                if bt_sink is None:
+                    bt_sink = name
+            else:
+                kind = "hdmi"
+                if hdmi_sink is None or ("hdmi" in low and "hdmi" not in (hdmi_sink or "").lower()):
+                    hdmi_sink = name
+            sinks.append({"name": name, "kind": kind, "active": name == default_sink})
+
+    bt_devs = connected_bt_devices()
+    bt_mac = bt_devs[0][0] if bt_devs else ""
+    bt_name = bt_devs[0][1] if bt_devs else ""
+    bt_connected = bool(bt_sink or bt_devs)
+
+    if default_sink and bt_sink and default_sink == bt_sink:
+        active_kind = "bt"
+    elif default_sink and ("bluez" in default_sink.lower() or "bluetooth" in default_sink.lower()):
+        active_kind = "bt"
+    elif default_sink and (hdmi_sink == default_sink or "alsa_output" in default_sink.lower() or "hdmi" in default_sink.lower()):
+        active_kind = "hdmi"
+    elif bt_sink and not hdmi_sink:
+        active_kind = "bt"
+    elif hdmi_sink:
+        active_kind = "hdmi"
+    else:
+        active_kind = None
+
+    return {
+        "default_sink": default_sink,
+        "active_kind": active_kind,
+        "bt_sink": bt_sink,
+        "hdmi_sink": hdmi_sink,
+        "bt_connected": bt_connected,
+        "bt_mac": bt_mac,
+        "bt_name": bt_name,
+        "sinks": sinks,
+    }
+
+
+def _move_all_inputs(target_sink):
+    """Minden jelenleg futó hangstream átmozgatása a cél sinkre."""
+    rc, out, _ = _run(["pactl", "list", "short", "sink-inputs"], 5)
+    moved = 0
+    if rc == 0:
+        for ln in out.splitlines():
+            p = ln.split("\t")
+            if p and p[0].strip().isdigit():
+                r_m, _, _ = _run(["pactl", "move-sink-input", p[0].strip(), target_sink], 5)
+                if r_m == 0:
+                    moved += 1
+    return moved
+
+
+def switch_output(kind, bt_mac=None):
+    """Hangkimenet váltás ('bt' vagy 'hdmi').
+
+    Beállítja a default sinket (pactl + wpctl) ÉS átmozgat minden aktív streamet.
+    Ha kind=='bt' és a bluez sink még nincs felépítve, megpróbálja feléleszteni az A2DP
+    profilt bluetoothctl connect-tel.
+    Visszaadja: (ok: bool, msg: str, state: dict).
+    """
+    st = get_audio_state()
+    target = st["bt_sink"] if kind == "bt" else st["hdmi_sink"]
+
+    if kind == "bt" and not target:
+        mac = bt_mac or st["bt_mac"]
+        if mac:
+            _run(["bluetoothctl", "connect", mac], 15)
+            for _ in range(8):
+                time.sleep(0.5)
+                st = get_audio_state()
+                if st["bt_sink"]:
+                    target = st["bt_sink"]
+                    break
+        if not target:
+            return False, "A Bluetooth hangszóró hangprofilja nem elérhető – csatlakoztasd újra", st
+
+    if not target:
+        return False, "Nem található HDMI hangkimenet", st
+
+    # 1. Alapértelmezett sink beállítása PulseAudio-compat (pactl) ÉS PipeWire (wpctl) szinten is
+    rc_p, _, err_p = _run(["pactl", "set-default-sink", target], 5)
+    wp_id = _wpctl_id_for_sink(target)
+    if wp_id:
+        _run(["wpctl", "set-default", wp_id], 5)
+
+    # 2. Minden aktív stream azonnali átmozgatása (+ rövid ismétlés, ha valami újranyílik)
+    _move_all_inputs(target)
+    time.sleep(0.2)
+    _move_all_inputs(target)
+
+    # 3. Ellenőrzés
+    new_st = get_audio_state()
+    if rc_p != 0:
+        return False, f"Váltás sikertelen: {err_p.strip()}", new_st
+    label = (f"Bluetooth ({new_st['bt_name']})" if kind == "bt" and new_st["bt_name"]
+             else ("Bluetooth" if kind == "bt" else "Kijelző (HDMI)"))
+    return True, f"Hangkimenet átváltva: {label}", new_st
+
+
+class AudioMonitor:
+    """Háttérben futó pactl subscribe figyelő:
+
+    - BT sink megjelenésekor (ha bt_auto_switch be van kapcsolva): automatikusan BT-re vált.
+    - BT sink eltűnésekor: automatikusan visszavált HDMI-re.
+    - Sink/server változáskor meghívja az on_change callbacket (UI élő frissítés).
+    """
+
+    def __init__(self, get_auto_switch, on_change=None):
+        self._get_auto_switch = get_auto_switch
+        self._on_change = on_change
+        self._stop = False
+        self._known_bt_sinks = set()
+        self._lock = threading.Lock()
+        self._last_notify = 0.0
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+
+    def _notify(self):
+        if self._on_change:
+            now_t = time.monotonic()
+            if now_t - self._last_notify >= 0.25:
+                self._last_notify = now_t
+                self._on_change()
+
+    def _check_transitions(self):
+        st = get_audio_state()
+        cur_bt = {s["name"] for s in st["sinks"] if s["kind"] == "bt"}
+        with self._lock:
+            prev_bt = set(self._known_bt_sinks)
+            self._known_bt_sinks = cur_bt
+
+        # Új BT hangszóró jelent meg
+        if cur_bt - prev_bt and self._get_auto_switch():
+            switch_output("bt")
+        # BT hangszóró lekapcsolt, és eddig volt BT (vagy default BT volt)
+        elif prev_bt and not cur_bt and st["hdmi_sink"]:
+            switch_output("hdmi")
+        self._notify()
+
+    def _run_loop(self):
+        # Kezdeti állapot felvétele
+        st0 = get_audio_state()
+        with self._lock:
+            self._known_bt_sinks = {s["name"] for s in st0["sinks"] if s["kind"] == "bt"}
+
+        while not self._stop:
+            try:
+                p = subprocess.Popen(
+                    ["pactl", "subscribe"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    text=True, env=dict(os.environ, LC_ALL="C", LANG="C"),
+                )
+                assert p.stdout is not None
+                for raw in p.stdout:
+                    if self._stop:
+                        break
+                    ln = raw.lower()
+                    if " on sink " in ln or " on server " in ln or " on card " in ln:
+                        # Rövid összevonás, hogy a sink/card esemény-sorozat lecsengjen
+                        time.sleep(0.25)
+                        self._check_transitions()
+                p.wait()
+            except OSError:
+                time.sleep(5)
+            time.sleep(2)

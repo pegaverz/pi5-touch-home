@@ -1,0 +1,26 @@
+#!/bin/bash
+# A fej nélküli teszt előkészítése a Pi-n (a gépről futtatva):
+#   PI=user@host bash tests/upload.sh
+set -e
+PI="${PI:?Add meg a célgépet: PI=user@host bash tests/upload.sh}"
+D="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+python - "$D/config.sh" "$TMP" <<'PY'
+import re, sys, os
+s = open(sys.argv[1], encoding="utf-8").read(); out = sys.argv[2]
+for path in ["labwc/rc.xml", "labwc/themerc-override", "labwc/autostart", "waybar/config.jsonc", "waybar/style.css"]:
+    pat = r'cat > "\$APP/' + re.escape(path) + '" <<' + "'EOF'\n(.*?)\nEOF\n"
+    t = re.search(pat, s, re.S).group(1) + "\n"
+    if path.endswith("config.jsonc"):
+        t = t.replace('"exec": "/opt/pi5-touch-home/close-visible.sh"', '"exec": "echo Bezárás"')
+    os.makedirs(os.path.join(out, os.path.dirname(path)), exist_ok=True)
+    open(os.path.join(out, path), "w", encoding="utf-8", newline="\n").write(t)
+PY
+ssh "$PI" 'T=~/.cache/pi5-touch-home-test; mkdir -p $T/src $T/tpl $T/cfg $T/wr
+  [ -f $T/cfg/rc.xml ] || echo "<?xml version=\"1.0\"?><labwc_config/>" > $T/cfg/rc.xml
+  [ -x $T/wr/usr/bin/wlr-randr ] || (cd $T && apt-get download wlr-randr >/dev/null && dpkg -x wlr-randr_*.deb wr)'
+scp -q -r "$TMP"/* "$PI":.cache/pi5-touch-home-test/tpl/
+scp -q "$D/tests/run-headless.sh" "$D/tests/test-clock.sh" "$D/tests/test-trial.sh" "$D/tests/test-ssh.sh" "$D/tests/test-smb.sh" "$PI":.cache/pi5-touch-home-test/
+scp -q "$D/src/launcher.py" "$D/src/settings.py" "$D/src/theme.py" "$D/src/audio.py" "$D/src/power_menu.py" "$D/src/settings_ui.py" "$D/src/services_ui.py" "$D/src/speaker.py" "$D/src/tiles.py" "$D/src/first_run.py" "$D/src/updates.py" "$D/src/keyclick.py" "$D/src/keyclick_feedback.py" "$D/src/bt-reconnect.py" "$D/src/display.py" "$D/src/pi5-touch-home-root" "$PI":.cache/pi5-touch-home-test/src/
+ssh "$PI" 'chmod +x ~/.cache/pi5-touch-home-test/*.sh ~/.cache/pi5-touch-home-test/src/pi5-touch-home-root'
+rm -rf "$TMP"; echo "kész"

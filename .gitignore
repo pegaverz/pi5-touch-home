@@ -1,0 +1,38 @@
+# Privát fejlesztői jegyzetek és archívum (soha ne kerüljön nyilvános tárolóba)
+CLAUDE.md
+TEENDOK.md
+AGENTS.md
+docs/ARCHIVUM.md
+tools/remove-old-*.sh
+
+# Python
+__pycache__/
+*.pyc
+
+# Teszt-kimenetek (képernyőképek, naplók)
+*.png
+*.log
+tests/out/
+
+# Ideiglenes és generált build fájlok
+.build-version
+*.tmp
+*.new
+*.pth-tmp
+*~
+*.swp
+.vscode/
+Thumbs.db
+desktop.ini
+
+# A Pi-n keletkező helyi konfigurációk, állapot és titkok – ide soha
+settings.json
+state.json
+display.json
+speaker.json
+boots.json
+*.nmconnection
+*.env
+.env
+*.key
+*.pem
