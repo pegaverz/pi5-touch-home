@@ -89,6 +89,7 @@ REQ_FILES=(
     "$APP/tiles.py"
     "$APP/first_run.py"
     "$APP/updates.py"
+    "$APP/app_update.py"
     "$APP/keyclick.py"
     "$APP/keyclick_feedback.py"
     "$APP/bt-reconnect.py"

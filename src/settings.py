@@ -120,6 +120,9 @@ def defaults(fw_path=None):
         "vnc": {
             "enabled": True,
         },
+        "updates": {
+            "dev_channel": False,
+        },
         "tiles": copy.deepcopy(DEFAULT_TILES),
     }
 
@@ -171,6 +174,9 @@ def _merge(base, data):
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]
+    upd = data.get("updates")
+    if isinstance(upd, dict) and isinstance(upd.get("dev_channel"), bool):
+        out["updates"]["dev_channel"] = upd["dev_channel"]
     if isinstance(data.get("tiles"), list):
         tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
         if tiles:

@@ -22,6 +22,7 @@
 #   pi5-touch-home-root ssh password on|off USER     Jelszavas SSH belépés (drop-in, off csak kulccsal)
 #   pi5-touch-home-root ssh pair-start USER          10 perces párosítási mód (automatikus visszazárással)
 #   pi5-touch-home-root ssh pair-stop                Párosítási mód azonnali lezárása
+#   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról (mentéssel és rollback-kel)
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
 set -u
 TZ=/sys/class/thermal/thermal_zone0
@@ -46,6 +47,10 @@ SYSCTL=systemctl
 SYSRUN=systemd-run
 SSH_HOME_OVERRIDE=""
 SELF_BIN=/opt/pi5-touch-home/pi5-touch-home-root
+APP_DIR=/opt/pi5-touch-home
+APP_REPO_URL=https://github.com/pegaverz/pi5-touch-home.git
+APP_BACKUPS=$STATE/backups
+APP_HOME_OVERRIDE=""
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
 CPU_DEFAULT=2400
@@ -791,8 +796,137 @@ update)
         echo "használat: pi5-touch-home-root update check | run" >&2; exit 64 ;;
     esac
     ;;
+app-update)
+    CHAN="${2:-}"
+    REF="${3:-}"
+    TARGET_U="${4:-}"
+    case "$CHAN" in
+        stable)
+            [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || {
+                echo "érvénytelen verziócímke: $REF" >&2; exit 64
+            }
+            ;;
+        dev)
+            [[ "$REF" == "dev" || "$REF" =~ ^[0-9a-f]{7,40}$ ]] || {
+                echo "érvénytelen dev commit: $REF" >&2; exit 64
+            }
+            ;;
+        *)
+            echo "használat: pi5-touch-home-root app-update stable|dev REF USER" >&2; exit 64
+            ;;
+    esac
+    [[ "$TARGET_U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "érvénytelen felhasználó: $TARGET_U" >&2; exit 64; }
+    if [ -n "$APP_HOME_OVERRIDE" ]; then
+        TARGET_H="$APP_HOME_OVERRIDE"
+    else
+        id "$TARGET_U" >/dev/null 2>&1 || { echo "nem létező felhasználó: $TARGET_U" >&2; exit 64; }
+        TARGET_H="$(getent passwd "$TARGET_U" | cut -d: -f6)"
+    fi
+    [ -n "$TARGET_H" ] && [ -d "$TARGET_H" ] || { echo "nem található a felhasználó mappája" >&2; exit 2; }
+    command -v git >/dev/null 2>&1 || { echo "a git parancs nem elérhető" >&2; exit 2; }
+
+    SRC_DIR=""
+    if [ -f "$APP_DIR/source-dir" ]; then
+        CAND="$(head -n1 "$APP_DIR/source-dir" | tr -d '\r\n')"
+        if [ -n "$CAND" ] && [ "${CAND#/}" != "$CAND" ]; then
+            SRC_DIR="$CAND"
+        fi
+    fi
+    [ -n "$SRC_DIR" ] || SRC_DIR="$TARGET_H/pi5-touch-home"
+
+    mkdir -p "$APP_BACKUPS"
+    BACKUP_DIR="$APP_BACKUPS/prev-$(date +%Y%m%d-%H%M%S)-$$"
+    mkdir -p "$BACKUP_DIR"
+
+    app_rollback() {
+        local reason="$1"
+        echo "PROGRESS 80 Hiba ($reason) – visszaállítás az előző változatra…"
+        if [ -d "$BACKUP_DIR/src" ]; then
+            rm -rf "$SRC_DIR"
+            cp -a "$BACKUP_DIR/src" "$SRC_DIR"
+            if [ "$(id -u)" -eq 0 ] && [ -z "$APP_HOME_OVERRIDE" ]; then
+                chown -R "$TARGET_U:$TARGET_U" "$SRC_DIR" || true
+            fi
+        fi
+        if [ -d "$BACKUP_DIR/opt" ]; then
+            mkdir -p "$APP_DIR"
+            cp -a "$BACKUP_DIR/opt/." "$APP_DIR/" || true
+        fi
+        if [ -f "$SRC_DIR/config.sh" ] && bash -n "$SRC_DIR/config.sh" 2>/dev/null; then
+            SUDO_USER="$TARGET_U" bash "$SRC_DIR/config.sh" >/dev/null 2>&1 || true
+        fi
+        echo "Frissítés sikertelen ($reason) – az előző változat visszaállítva." >&2
+        exit 2
+    }
+
+    echo "PROGRESS 10 Jelenlegi telepítés biztonsági mentése…"
+    [ -d "$APP_DIR" ] && cp -a "$APP_DIR" "$BACKUP_DIR/opt"
+    [ -d "$SRC_DIR" ] && cp -a "$SRC_DIR" "$BACKUP_DIR/src"
+
+    echo "PROGRESS 25 Új változat letöltése a GitHubról…"
+    if [ ! -d "$SRC_DIR/.git" ]; then
+        # Átállás git nélküli (feltöltött) telepítésről git klónra; a felhasználói
+        # beállítások (~/.config/pi5-touch-home, ~/.ssh, ~/Könyvtár) érintetlenek maradnak.
+        TMP_CLONE="${SRC_DIR}.git-new.$$"
+        rm -rf "$TMP_CLONE"
+        if ! git clone --no-single-branch "$APP_REPO_URL" "$TMP_CLONE" >/dev/null 2>&1; then
+            rm -rf "$TMP_CLONE"
+            app_rollback "git clone hiba"
+        fi
+        rm -rf "$SRC_DIR"
+        mv "$TMP_CLONE" "$SRC_DIR"
+    else
+        git -C "$SRC_DIR" remote set-url origin "$APP_REPO_URL" 2>/dev/null || \
+            git -C "$SRC_DIR" remote add origin "$APP_REPO_URL" 2>/dev/null || true
+        if ! git -C "$SRC_DIR" fetch --tags --prune origin >/dev/null 2>&1; then
+            app_rollback "git fetch hiba"
+        fi
+    fi
+
+    echo "PROGRESS 40 Kiválasztott verzió ellenőrzése ($REF)…"
+    if [ "$CHAN" = "stable" ]; then
+        if ! git -C "$SRC_DIR" checkout --force "tags/$REF" >/dev/null 2>&1 && \
+           ! git -C "$SRC_DIR" checkout --force "$REF" >/dev/null 2>&1; then
+            app_rollback "nem található a verziócímke: $REF"
+        fi
+    else
+        if [ "$REF" = "dev" ]; then
+            if ! git -C "$SRC_DIR" checkout --force -B dev origin/dev >/dev/null 2>&1; then
+                app_rollback "nem található az origin/dev ág"
+            fi
+        else
+            if ! git -C "$SRC_DIR" checkout --force "$REF" >/dev/null 2>&1; then
+                app_rollback "nem található a commit: $REF"
+            fi
+        fi
+    fi
+
+    if [ "$(id -u)" -eq 0 ] && [ -z "$APP_HOME_OVERRIDE" ]; then
+        chown -R "$TARGET_U:$TARGET_U" "$SRC_DIR" || true
+    fi
+
+    [ -f "$SRC_DIR/config.sh" ] || app_rollback "hiányzik a config.sh"
+    bash -n "$SRC_DIR/config.sh" 2>/dev/null || app_rollback "hibás a config.sh szintaxisa"
+
+    REBOOT_NEEDED=0
+    if [ -f "$BACKUP_DIR/src/packages.txt" ] && [ -f "$SRC_DIR/packages.txt" ]; then
+        cmp -s "$BACKUP_DIR/src/packages.txt" "$SRC_DIR/packages.txt" || REBOOT_NEEDED=1
+    fi
+
+    echo "PROGRESS 60 Rendszer és felület frissítése (config.sh)…"
+    if ! SUDO_USER="$TARGET_U" bash "$SRC_DIR/config.sh"; then
+        app_rollback "a config.sh hibával lépett ki"
+    fi
+
+    echo "PROGRESS 92 Takarítás és ellenőrzés…"
+    # Csak a legutóbbi 2 biztonsági mentést tartjuk meg
+    ls -1dt "$APP_BACKUPS"/prev-* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+
+    echo "REBOOT_REQUIRED=$REBOOT_NEEDED"
+    echo "PROGRESS 100 Frissítés kész"
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER" >&2
     exit 64
     ;;
 esac

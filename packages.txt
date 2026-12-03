@@ -27,6 +27,7 @@ python3-gi               # keep
 python3-gi-cairo         # keep
 gir1.2-gtk-4.0           # keep
 curl                     # keep
+git                      # keep
 
 # Panel, dokk, kézmozdulatok, fájlmegosztás, diagnosztika
 labwc

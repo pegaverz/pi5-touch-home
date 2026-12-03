@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – Linux rendszerfrissítés (apt + snap) a Beállítások › Rendszer oldalon.
+"""Pi5 Touch Home – Linux (apt + snap) és Pi5 Touch Home (GitHub) frissítés a Beállítások › Rendszer oldalon.
 
-- Naponta egyszer ellenőrzi (systemd timer + cache olvasás), soha nem frissít magától.
-- „Linux: N csomag frissíthető” (apt + snap), „Frissítés és újraindítás” gomb folyamatjelzővel,
-  a pi5-touch-home-root segéden keresztül, nem interaktívan.
-- Futó időzítő alatt nem engedi az újraindítást.
-- A pi5-touch-home sor most „GitHub után” felirattal jelenik meg.
+- Naponta egyszer (és induláskor) ellenőrzi a GitHubot (API, token nélkül); soha nem frissít magától.
+- Piros pötty = Linux frissítés, ZÖLD pötty = új Pi5 Touch Home kiadás (vagy dev commit).
+- Beállítások › Rendszer › Frissítés: jelenlegi és elérhető verzió, kiadási jegyzet, „Frissítés” gomb,
+  valamint „Fejlesztői mód (dev ág)” kapcsoló figyelmeztetéssel.
+- A frissítés a pi5-touch-home-root app-update segéden át fut (mentés + config.sh + rollback).
+  A végén a launcher újraindul; ha újraindítás (reboot) szükséges, rákérdez.
 """
+import getpass
 import json
 import os
 import subprocess
@@ -17,6 +19,9 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
+
+import app_update  # noqa: E402
+import settings as pth_settings  # noqa: E402
 
 UPDATES_FILE = os.environ.get("PTH_UPDATES_FILE", "/var/lib/pi5-touch-home/updates.json")
 CHECK_INTERVAL_SEC = 24 * 3600
@@ -50,7 +55,7 @@ def make_dot(css_class, px):
 
 
 def read_updates_state():
-    """Beolvassa az utolsó frissítés-ellenőrzés eredményét."""
+    """Beolvassa az utolsó Linux frissítés-ellenőrzés eredményét."""
     demo = os.environ.get("PTH_DEMO_UPDATES")
     if demo is not None:
         try:
@@ -85,19 +90,94 @@ class UpdatesPanel:
         self.px = m.px
         self.container = container
         self.state = read_updates_state()
+        self.app_state = app_update.read_cached_state()
         self.checking = False
+        self.app_checking = False
         self.running = False
+        self.app_running = False
         self._armed = False
+        self._app_armed = False
+        self._reboot_prompt = False
+        self._sw_guard = False
         self._build()
 
-        # Háttérben: ha nincs vagy > 24 órás az állapot (nem teszt módban), nézze meg egyszer
+        # Háttérben: induláskor és naponta egyszer ellenőrzi (teszt módban nem)
         if not os.environ.get("PTH_TEST"):
+            GLib.timeout_add_seconds(8, self._startup_app_check)
             GLib.timeout_add_seconds(20, self._daily_check_if_stale)
             GLib.timeout_add_seconds(3600, self._poll_file)
+
+    def _is_dev_channel(self):
+        if os.environ.get("PTH_DEMO_APP_DEV") == "1":
+            return True
+        cfg = getattr(self.app, "cfg", None) or {}
+        return bool((cfg.get("updates") or {}).get("dev_channel"))
 
     def _build(self):
         px = self.px
         self.m.clear(self.container)
+
+        # --- 1. Pi5 Touch Home (GitHub) frissítés ---
+        pth_row = Gtk.Box(spacing=px(12), valign=Gtk.Align.CENTER)
+        self.dot_app = make_dot("upd-dot-app", px)
+        self.pth_lbl = _wrap("Pi5 Touch Home: ellenőrzés…", ("info", "mono"), hexpand=True)
+        pth_row.append(self.dot_app)
+        pth_row.append(self.pth_lbl)
+
+        self.pth_meta = _wrap("", ("info-s", "mono", "dim"))
+        self.pth_notes = _wrap("", ("info-s", "mono"))
+        self.pth_notes.set_margin_top(px(4))
+        self.pth_notes.set_visible(False)
+
+        self.app_progress = Gtk.ProgressBar(show_text=True, hexpand=True, margin_top=px(4))
+        self.app_progress.add_css_class("upd-progress")
+        self.app_progress.set_visible(False)
+
+        app_btn_row = Gtk.Box(spacing=px(4), homogeneous=True, margin_top=px(4))
+        self.btn_app_check = Gtk.Button(css_classes=["chip"])
+        self.m.btn_label(self.btn_app_check, "Ellenőrzés most")
+        self.btn_app_check.connect("clicked", lambda *_: self.check_all_now())
+
+        self.btn_app_run = Gtk.Button(css_classes=["chip", "on"])
+        self.m.btn_label(self.btn_app_run, "Frissítés")
+        self.btn_app_run.connect("clicked", lambda *_: self._app_run_clicked())
+        app_btn_row.append(self.btn_app_check)
+        app_btn_row.append(self.btn_app_run)
+
+        # Újraindítás rákérdezés (csak ha a frissítés igényli)
+        self.reboot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(6), margin_top=px(6))
+        self.reboot_lbl = _wrap(
+            "A frissítés rendszercsomagokat is érintett – újraindítás javasolt.",
+            ("info-s", "mono"),
+        )
+        rb_btns = Gtk.Box(spacing=px(4), homogeneous=True)
+        self.btn_rb_now = Gtk.Button(css_classes=["chip", "danger"])
+        self.m.btn_label(self.btn_rb_now, "Újraindítás most")
+        self.btn_rb_now.connect("clicked", lambda *_: self._do_reboot_after_app())
+        self.btn_rb_later = Gtk.Button(css_classes=["chip"])
+        self.m.btn_label(self.btn_rb_later, "Később")
+        self.btn_rb_later.connect("clicked", lambda *_: self._dismiss_reboot())
+        rb_btns.append(self.btn_rb_now)
+        rb_btns.append(self.btn_rb_later)
+        self.reboot_box.append(self.reboot_lbl)
+        self.reboot_box.append(rb_btns)
+        self.reboot_box.set_visible(False)
+
+        # Fejlesztői mód (dev ág) kapcsoló figyelmeztetéssel
+        dev_row = Gtk.Box(spacing=px(12), valign=Gtk.Align.CENTER, margin_top=px(10))
+        dev_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2), hexpand=True)
+        dev_txt.append(_wrap("Fejlesztői mód (dev ág)", ("info-s", "mono")))
+        dev_txt.append(_wrap(
+            "Figyelem: a dev ág teszteletlen, instabil lehet. Bekapcsolva a dev ág legutolsó commitjára frissít.",
+            ("info-s", "mono", "dim"),
+        ))
+        self.dev_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.dev_switch.connect("state-set", self._on_dev_switch)
+        dev_row.append(dev_txt)
+        dev_row.append(self.dev_switch)
+
+        # --- 2. Linux (apt + snap) frissítés ---
+        sep = Gtk.Separator(margin_top=px(12), margin_bottom=px(8))
 
         linux_row = Gtk.Box(spacing=px(12), valign=Gtk.Align.CENTER)
         self.dot_linux = make_dot("upd-dot-linux", px)
@@ -127,30 +207,32 @@ class UpdatesPanel:
         row.append(self.btn_check)
         row.append(self.btn_run)
 
-        pth_row = Gtk.Box(spacing=px(12), valign=Gtk.Align.CENTER, margin_top=px(8))
-        self.dot_app = make_dot("upd-dot-app", px)
-        self.pth_lbl = _wrap(
-            "pi5-touch-home: GitHub után (kiadott verziókra, gombnyomásra)",
-            ("info-s", "mono", "dim"), hexpand=True,
-        )
-        pth_row.append(self.dot_app)
-        pth_row.append(self.pth_lbl)
-
-        for w in (linux_row, self.meta_lbl, self.timer_warn,
-                  self.progress, row, pth_row):
+        for w in (
+            pth_row, self.pth_meta, self.pth_notes, self.app_progress,
+            app_btn_row, self.reboot_box, dev_row,
+            sep, linux_row, self.meta_lbl, self.timer_warn, self.progress, row,
+        ):
             self.container.append(w)
 
         self.refresh()
 
     def summary_text(self):
         """Rövid felirat a Beállítások főlista Rendszer sorához."""
-        st = self.state
-        if not st:
-            return "Frissítés, GNOME, Android"
-        tot = int(st.get("total") or 0)
+        parts = []
+        if self.has_app_update():
+            st = self.app_state or {}
+            if st.get("channel") == "dev" and st.get("latest_commit"):
+                parts.append(f"Új dev: {st['latest_commit']}")
+            elif st.get("latest_version"):
+                parts.append(f"Új Pi5 Touch Home: {st['latest_version']}")
+            else:
+                parts.append("Új Pi5 Touch Home elérhető")
+        tot = self.pending_count()
         if tot > 0:
-            return f"Linux: {tot} csomag frissíthető"
-        return "Linux naprakész · GNOME, Android"
+            parts.append(f"Linux: {tot} csomag")
+        if parts:
+            return " · ".join(parts)
+        return "Naprakész · GNOME, Android"
 
     def pending_count(self):
         st = self.state
@@ -160,17 +242,25 @@ class UpdatesPanel:
         return self.pending_count() > 0
 
     def has_app_update(self):
-        """Új pi5-touch-home verzió elérhető-e (a GitHub-körre előkészítve)."""
+        """Új pi5-touch-home verzió vagy dev commit elérhető-e."""
         if os.environ.get("PTH_DEMO_APP_UPDATE") == "1":
             return True
-        return bool((self.state or {}).get("app_update"))
+        return bool((self.app_state or {}).get("available"))
 
     def _poll_file(self):
         self.state = read_updates_state()
+        self.app_state = app_update.read_cached_state()
+        ep = int((self.app_state or {}).get("epoch") or 0)
+        if time.time() - ep >= CHECK_INTERVAL_SEC:
+            self.check_app_now(silent=True)
         self._update_badges()
         if self.app.stack.get_visible_child_name() == "sys_cfg":
             self.refresh()
         return True
+
+    def _startup_app_check(self):
+        self.check_app_now(silent=True)
+        return False
 
     def _daily_check_if_stale(self):
         self.state = read_updates_state()
@@ -183,17 +273,14 @@ class UpdatesPanel:
     def _update_badges(self):
         has_lx = self.has_linux_update()
         has_app = self.has_app_update()
-        # 1. Rendszer › Frissítés sorok előtti pöttyök
         if hasattr(self, "dot_linux"):
             self.dot_linux.set_visible(has_lx)
         if hasattr(self, "dot_app"):
             self.dot_app.set_visible(has_app)
-        # 2. Kezdőlap állapotsor: Beállítások gomb sarkában lévő pöttyök (szám nélkül!)
         if hasattr(self.app, "st_dot_linux"):
             self.app.st_dot_linux.set_visible(has_lx)
         if hasattr(self.app, "st_dot_app"):
             self.app.st_dot_app.set_visible(has_app)
-        # 3. Beállítások főlista: Rendszer sor melletti pöttyök
         su = getattr(self.app, "settings_ui", None)
         if su is not None:
             if hasattr(su, "menu_dot_linux"):
@@ -203,13 +290,104 @@ class UpdatesPanel:
             if self.app.stack.get_visible_child_name() == "settings":
                 su.refresh_menu()
 
+    def _on_dev_switch(self, sw, active):
+        if self._sw_guard:
+            return False
+        cfg = getattr(self.app, "cfg", None)
+        if isinstance(cfg, dict):
+            cfg.setdefault("updates", {})["dev_channel"] = bool(active)
+            pth_settings.save(cfg)
+        self._app_armed = False
+        self.app.settings_ui.sys_cfg_status.set_label(
+            "Fejlesztői mód (dev ág) bekapcsolva – ellenőrzés…" if active
+            else "Stabil kiadásokra állítva – ellenőrzés…"
+        )
+        if not os.environ.get("PTH_TEST"):
+            self.check_app_now(silent=False)
+        else:
+            self.refresh()
+        return False
+
     def refresh(self):
         if not self.running:
             self.state = read_updates_state()
-        st = self.state
+        if not self.app_running and not self.app_checking:
+            cached = app_update.read_cached_state()
+            if cached is not None:
+                self.app_state = cached
+
         timer_on = bool(getattr(self.app, "timer_end", None))
         self.timer_warn.set_visible(timer_on)
 
+        # --- Pi5 Touch Home rész ---
+        dev_on = self._is_dev_channel()
+        self._sw_guard = True
+        self.dev_switch.set_active(dev_on)
+        self.dev_switch.set_sensitive(not self.app_running and not self.running)
+        self._sw_guard = False
+
+        inst = app_update.read_installed_version()
+        cur_ver = inst["version"] or "ismeretlen"
+        cur_sha = inst["commit"]
+        cur_disp = f"{cur_ver} ({cur_sha})" if cur_sha else cur_ver
+
+        ast = self.app_state
+        app_avail = False
+        if ast is None:
+            self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp}")
+            self.pth_meta.set_label("GitHub ellenőrzés még nem futott · induláskor és naponta ellenőrzi")
+            self.pth_notes.set_visible(False)
+        else:
+            chan = ast.get("channel") or ("dev" if dev_on else "stable")
+            when = ast.get("checked") or "?"
+            err = ast.get("error") or ""
+            status = ast.get("status") or ""
+            app_avail = bool(ast.get("available"))
+            notes = (ast.get("notes") or "").strip()
+
+            if err:
+                self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp}")
+                self.pth_meta.set_label(f"{err} · utolsó próba: {when}")
+            elif chan == "dev":
+                lsha = ast.get("latest_commit") or "?"
+                ldate = ast.get("latest_date") or ""
+                if app_avail:
+                    self.pth_lbl.set_label(f"Pi5 Touch Home (dev): {cur_sha or cur_ver} → {lsha}")
+                    self.pth_meta.set_label(f"Elérhető dev commit: {lsha} ({ldate}) · ellenőrizve: {when}")
+                else:
+                    self.pth_lbl.set_label(f"Pi5 Touch Home (dev): naprakész ({cur_sha or lsha})")
+                    self.pth_meta.set_label(f"Legutóbbi dev commit: {lsha} ({ldate}) · ellenőrizve: {when}")
+            else:
+                lver = ast.get("latest_version") or ""
+                ldate = ast.get("latest_date") or ""
+                if status == "no_release":
+                    self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp}")
+                    self.pth_meta.set_label(f"Még nincs közzétett stabil kiadás · ellenőrizve: {when}")
+                elif app_avail and lver:
+                    self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_ver} → {lver}")
+                    self.pth_meta.set_label(f"Új kiadás elérhető ({ldate}) · ellenőrizve: {when} · csak gombnyomásra frissít")
+                else:
+                    self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_ver} (naprakész)")
+                    self.pth_meta.set_label(f"Legutóbbi kiadás: {lver or cur_ver} · ellenőrizve: {when}")
+
+            if notes:
+                self.pth_notes.set_label(f"Kiadási jegyzet:\n{notes}")
+                self.pth_notes.set_visible(True)
+            else:
+                self.pth_notes.set_visible(False)
+
+        self.btn_app_check.set_sensitive(not self.app_checking and not self.app_running and not self.running)
+        if not self._app_armed and not self.app_running:
+            self.m.btn_label(self.btn_app_run, "Frissítés")
+        self.btn_app_run.set_sensitive(
+            not self.app_running and not self.app_checking and not self.running and app_avail
+        )
+        self.reboot_box.set_visible(self._reboot_prompt)
+        if self._reboot_prompt:
+            self.btn_rb_now.set_sensitive(not timer_on)
+
+        # --- Linux rész ---
+        st = self.state
         if st is None:
             self.linux_lbl.set_label("Linux: még nincs ellenőrizve (apt + snap)")
             self.meta_lbl.set_label("Naponta egyszer automatikusan ellenőrzi; magától sosem frissít.")
@@ -228,18 +406,179 @@ class UpdatesPanel:
                 self.linux_lbl.set_label("Linux: naprakész (0 csomag frissíthető)")
                 self.meta_lbl.set_label(f"Utolsó ellenőrzés: {when} · naponta egyszer ellenőrzi")
 
-        self.btn_check.set_sensitive(not self.checking and not self.running)
+        self.btn_check.set_sensitive(not self.checking and not self.running and not self.app_running)
         if not self._armed and not self.running:
             self.m.btn_label(self.btn_run, "Frissítés és újraindítás")
-        self.btn_run.set_sensitive(not self.running and not self.checking and tot > 0 and not timer_on)
+        self.btn_run.set_sensitive(
+            not self.running and not self.checking and not self.app_running and tot > 0 and not timer_on
+        )
         self._update_badges()
 
+    def check_all_now(self):
+        self.check_app_now(silent=False)
+
+    def check_app_now(self, silent=False):
+        if self.app_checking or self.app_running:
+            return
+        self.app_checking = True
+        dev_on = self._is_dev_channel()
+        if not silent:
+            self.app.settings_ui.sys_cfg_status.set_label("Pi5 Touch Home ellenőrzése a GitHubon…")
+            self.btn_app_check.set_sensitive(False)
+            self.btn_app_run.set_sensitive(False)
+
+        def worker():
+            res = app_update.check_github(dev_channel=dev_on)
+            GLib.idle_add(self._on_app_check_done, res, silent)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_app_check_done(self, res, silent):
+        self.app_checking = False
+        self.app_state = res
+        if not silent:
+            if res.get("error"):
+                self.app.settings_ui.sys_cfg_status.set_label(res["error"])
+            elif res.get("available"):
+                lbl = res.get("latest_commit") if res.get("channel") == "dev" else res.get("latest_version")
+                self.app.settings_ui.sys_cfg_status.set_label(f"Új Pi5 Touch Home elérhető: {lbl}")
+            elif res.get("status") == "no_release":
+                self.app.settings_ui.sys_cfg_status.set_label("Még nincs közzétett kiadás a GitHubon")
+            else:
+                self.app.settings_ui.sys_cfg_status.set_label("A Pi5 Touch Home naprakész")
+        self.refresh()
+        return False
+
+    def _app_run_clicked(self):
+        if self.app_running or self.app_checking or self.running:
+            return
+        ast = self.app_state or {}
+        if not ast.get("available") or not ast.get("ref"):
+            return
+        if not self._app_armed:
+            self._app_armed = True
+            self.m.btn_label(self.btn_app_run, "Biztos? koppints újra a frissítéshez")
+
+            def disarm():
+                if self._app_armed:
+                    self._app_armed = False
+                    self.refresh()
+                return False
+
+            GLib.timeout_add_seconds(4, disarm)
+            return
+
+        self._app_armed = False
+        self._start_app_upgrade(ast.get("channel") or "stable", ast["ref"])
+
+    def _start_app_upgrade(self, channel, ref):
+        self.app_running = True
+        self._reboot_prompt = False
+        self.btn_app_check.set_sensitive(False)
+        self.btn_app_run.set_sensitive(False)
+        self.dev_switch.set_sensitive(False)
+        self.app_progress.set_visible(True)
+        self.app_progress.set_fraction(0.05)
+        self.app_progress.set_text("Frissítés indítása…")
+        self.app.settings_ui.sys_cfg_status.set_label(
+            "Pi5 Touch Home frissítése folyamatban – ne kapcsold ki a gépet…"
+        )
+        user = getpass.getuser()
+
+        def worker():
+            last_err = ""
+            reboot_req = False
+            rc = 1
+            try:
+                p = subprocess.Popen(
+                    self.m.root_cmd("app-update", channel, ref, user),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, bufsize=1,
+                    env=dict(os.environ, LC_ALL="C", LANG="C"),
+                )
+                assert p.stdout is not None
+                for raw in p.stdout:
+                    ln = raw.strip()
+                    if ln.startswith("PROGRESS "):
+                        parts = ln.split(" ", 2)
+                        try:
+                            pct = max(0, min(100, int(parts[1]))) / 100.0
+                        except (ValueError, IndexError):
+                            pct = 0.5
+                        msg = parts[2] if len(parts) > 2 else "Frissítés…"
+                        GLib.idle_add(self._on_app_progress, pct, msg)
+                    elif ln == "REBOOT_REQUIRED=1":
+                        reboot_req = True
+                    elif ln:
+                        last_err = ln[-140:]
+                rc = p.wait()
+            except OSError as e:
+                last_err = str(e)
+            GLib.idle_add(self._on_app_upgrade_done, rc, reboot_req, last_err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_app_progress(self, frac, msg):
+        self.app_progress.set_fraction(frac)
+        self.app_progress.set_text(msg)
+        self.app.settings_ui.sys_cfg_status.set_label(msg)
+        return False
+
+    def _on_app_upgrade_done(self, rc, reboot_req, last_err):
+        self.app_running = False
+        if rc != 0:
+            self.app_progress.set_text("Frissítés sikertelen – előző változat visszaállítva")
+            self.app.settings_ui.sys_cfg_status.set_label(
+                f"Frissítés hiba: {last_err or 'visszaállítva az előző változatra'}"
+            )
+            self.refresh()
+            return False
+
+        self.app_progress.set_fraction(1.0)
+        if self.app_state:
+            self.app_state["available"] = False
+            self.app_state["status"] = "up_to_date"
+            app_update.write_cached_state(self.app_state)
+
+        if reboot_req:
+            self._reboot_prompt = True
+            self.app_progress.set_text("Frissítés kész – újraindítás javasolt")
+            self.app.settings_ui.sys_cfg_status.set_label(
+                "Frissítés kész! Rendszercsomag változott – újraindítod most?"
+            )
+            self.refresh()
+            return False
+
+        self.app_progress.set_text("Frissítés kész · a felület újraindul…")
+        self.app.settings_ui.sys_cfg_status.set_label("Frissítés kész · a felület újraindul…")
+        self.refresh()
+        if not os.environ.get("PTH_TEST"):
+            # A labwc/autostart hurok azonnal elindítja az új launchert
+            GLib.timeout_add_seconds(2, lambda: (self.app.quit(), False)[1])
+        return False
+
+    def _do_reboot_after_app(self):
+        if getattr(self.app, "timer_end", None):
+            self.app.settings_ui.sys_cfg_status.set_label(
+                "Fut az időzítő – előbb állítsd le az újraindítás előtt"
+            )
+            return
+        self.app.do_reboot()
+
+    def _dismiss_reboot(self):
+        self._reboot_prompt = False
+        self.app.settings_ui.sys_cfg_status.set_label("A felület újraindul…")
+        self.refresh()
+        if not os.environ.get("PTH_TEST"):
+            GLib.timeout_add_seconds(2, lambda: (self.app.quit(), False)[1])
+
+    # --- Linux (apt + snap) frissítés ---
     def check_now(self, silent=False):
         if self.checking or self.running:
             return
         self.checking = True
         if not silent:
-            self.app.settings_ui.sys_cfg_status.set_label("Frissítések ellenőrzése (apt + snap)…")
+            self.app.settings_ui.sys_cfg_status.set_label("Linux frissítések ellenőrzése (apt + snap)…")
             self.btn_check.set_sensitive(False)
             self.btn_run.set_sensitive(False)
 
@@ -253,8 +592,8 @@ class UpdatesPanel:
                 if not silent:
                     tot = self.pending_count()
                     self.app.settings_ui.sys_cfg_status.set_label(
-                        f"Ellenőrzés kész: {tot} csomag frissíthető" if tot > 0
-                        else "Ellenőrzés kész: a rendszer naprakész")
+                        f"Ellenőrzés kész: {tot} Linux csomag frissíthető" if tot > 0
+                        else "Ellenőrzés kész: a Linux rendszer naprakész")
             elif not silent:
                 e = err.strip().splitlines()
                 self.app.settings_ui.sys_cfg_status.set_label(
