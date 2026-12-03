@@ -165,6 +165,8 @@ command -v dconf >/dev/null 2>&1 && dconf update || true
 rm -f /etc/modules-load.d/pi5-touch-home.conf
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
 rm -f /run/pi5-touch-home-fan-policy
+rm -f /var/snap/chromium/current/policies/managed/pi5-touch-home.json
+rm -rf /var/snap/chromium/common/pi5-touch-home
 
 echo "==> Letiltott rendszer-szolgáltatások visszaállítása"
 systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true

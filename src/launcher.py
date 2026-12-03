@@ -68,6 +68,10 @@ CHROME = [
     "--touch-events=enabled",
     "--lang=hu", "--accept-lang=hu-HU,hu",                      # magyar oldalak
     "--ignore-gpu-blocklist", "--enable-gpu-rasterization",     # GPU-s rajzolás
+    "--enable-zero-copy",
+    "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading",
+    "--disk-cache-dir=/tmp/chromium-cache",
+    "--disk-cache-size=134217728",
 ]
 
 ANDROID_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "android.py")

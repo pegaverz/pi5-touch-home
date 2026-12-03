@@ -47,7 +47,7 @@ usermod -aG input,video "$U"
 
 # ---------------------------------------------------------------------
 log "Launcher és munkamenet ($APP)"
-install -d "$APP/labwc" "$APP/waybar"
+install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
@@ -67,6 +67,9 @@ install -m 644 "$SRC/src/keyclick_feedback.py" "$APP/keyclick_feedback.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
 install -m 755 "$SRC/src/speaker.py" "$APP/speaker.py"
+install -m 644 "$SRC/src/yt-ext/manifest.json" "$APP/yt-ext/manifest.json"
+install -m 644 "$SRC/src/yt-ext/inject.js" "$APP/yt-ext/inject.js"
+install -m 755 "$SRC/scripts/pack-crx.py" "$APP/pack-crx.py"
 install -m 755 -o root -g root "$SRC/src/pi5-touch-home-root" "$APP/pi5-touch-home-root"
 install -m 644 "$SRC/packages.txt" "$APP/packages.txt"
 printf '%s\n' "$SRC" > "$APP/source-dir"
@@ -228,7 +231,9 @@ while true; do
         export XDG_CURRENT_DESKTOP=labwc:wlroots XDG_SESSION_DESKTOP=labwc
         export CHROMIUM_FLAGS="$CHROMIUM_LANG_FLAGS --ozone-platform=wayland --enable-wayland-ime \
 --wayland-text-input-version=3 --touch-events=enabled \
---ignore-gpu-blocklist --enable-gpu-rasterization"
+--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
+--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading \
+--disk-cache-dir=/tmp/chromium-cache --disk-cache-size=134217728"
         unset DESKTOP_SESSION GNOME_SHELL_SESSION_MODE
         LCFG="$APP/labwc"
         if python3 "$APP/display.py" prepare && [ -f "$HOME/.config/pi5-touch-home/labwc/rc.xml" ]; then
@@ -317,6 +322,14 @@ with open(tmp, "w", encoding="utf-8") as f:
 os.replace(tmp, p)
 EOF
 chmod 755 "$APP/chromium-prefs.py"
+
+# YouTube VP9 (AV1 tiltás) + max 720p bővítmény snap Chromium policy-val
+if [ -d /var/snap/chromium/common ] && command -v openssl >/dev/null 2>&1; then
+    EXT_ID="$(python3 "$APP/pack-crx.py" "$APP/yt-ext" \
+        /var/snap/chromium/common/pi5-touch-home \
+        /var/snap/chromium/current/policies/managed/pi5-touch-home.json 2>/dev/null || true)"
+    [ -n "$EXT_ID" ] && echo "  YouTube VP9 kiegészítő telepítve (policy: $EXT_ID)"
+fi
 
 # Képernyő-billentyűzet ki/be (dokk gomb)
 cat > "$APP/osk-toggle.sh" <<'EOF'
