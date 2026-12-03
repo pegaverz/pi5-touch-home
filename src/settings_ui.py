@@ -141,6 +141,11 @@ class SettingsUI:
         self._menu_subs = {}
         self._dev_row_btn = None
         self.updates_widget = None  # 5. rész csatlakoztatja
+        self._disp_modes_sig = None
+        self._psu_detected_cache = None
+        self._ip_cache = None
+        self._ip_ts = 0.0
+        self._ip_fetching = False
 
     # ---------- közös oldalváz ----------
     def _page(self, title, back_to="settings"):
@@ -678,9 +683,11 @@ class SettingsUI:
         self.m.run_async(["python3", self.m.DISPLAY_SCRIPT, "modes"], done, 15)
 
     def _disp_show(self, d):
-        self.m.clear(self.disp_row)
         cur = d.get("current") if d else None
         if not cur:
+            if self._disp_modes_sig != "none":
+                self._disp_modes_sig = "none"
+                self.m.clear(self.disp_row)
             self.disp_info.set_label("a felbontás most nem állítható")
             self.disp_info2.set_label("(nincs wlr-randr, vagy nem panel módban fut)")
             return
@@ -691,13 +698,17 @@ class SettingsUI:
         self.disp_info2.set_label(
             "kisebb felbontás = kisebb GPU-terhelés, a fizikai méretek maradnak"
             if len(modes) > 1 else "a kijelző csak ezt a módot kínálja")
-        for m_item in modes:
-            b = Gtk.Button(css_classes=["chip"])
-            self.m.btn_label(b, f"{m_item['w']}×{m_item['h']}")
-            if (m_item["w"], m_item["h"]) == (w, h):
-                b.add_css_class("on")
-            b.connect("clicked", lambda _b, mm=m_item, c=(w, h): self._disp_set(mm, c))
-            self.disp_row.append(b)
+        sig = ((w, h), tuple((m_item["w"], m_item["h"]) for m_item in modes))
+        if sig != self._disp_modes_sig:
+            self._disp_modes_sig = sig
+            self.m.clear(self.disp_row)
+            for m_item in modes:
+                b = Gtk.Button(css_classes=["chip"])
+                self.m.btn_label(b, f"{m_item['w']}×{m_item['h']}")
+                if (m_item["w"], m_item["h"]) == (w, h):
+                    b.add_css_class("on")
+                b.connect("clicked", lambda _b, mm=m_item, c=(w, h): self._disp_set(mm, c))
+                self.disp_row.append(b)
         self._disp_cur_width = w
         self._scale_update_label()
 
@@ -1045,7 +1056,9 @@ class SettingsUI:
 
     def _psu_show(self):
         psu = self.m.SETTINGS.get("power_supply", "official")
-        detected = pth_settings.detect_power_supply()
+        if self._psu_detected_cache is None:
+            self._psu_detected_cache = pth_settings.detect_power_supply()
+        detected = self._psu_detected_cache
         volt, _thr = getattr(self.app, "power_info", (None, None))
         vtxt = f"{self.m.num(volt, 2)} V" if volt else "? V"
         cfg_txt = "usb_max_current_enable=1 jelen van a config.txt-ben" if detected == "non_official" else "usb_max_current_enable=1 nincs a config.txt-ben"
@@ -1061,9 +1074,11 @@ class SettingsUI:
     def _psu_set(self, mode):
         self.m.SETTINGS["power_supply"] = mode
         pth_settings.save(self.m.SETTINGS)
+        self._psu_detected_cache = None
         self._psu_show()
         if mode == "non_official":
             def done(rc, _o, err):
+                self._psu_detected_cache = None
                 if rc == 0:
                     self.perf_status.set_label("Nem gyári táp mentve (usb_max_current_enable=1 biztosítva)")
                 else:
@@ -1184,13 +1199,32 @@ class SettingsUI:
         elif left <= 4:
             self.about_status.set_label(f"Még {left} koppintás a fejlesztői módhoz")
 
+    def _refresh_ip_async(self):
+        now_m = time.monotonic()
+        if self._ip_fetching or (self._ip_cache is not None and now_m - self._ip_ts < 10.0):
+            return
+        self._ip_fetching = True
+
+        def done(rc, out, _err):
+            self._ip_fetching = False
+            self._ip_ts = time.monotonic()
+            ips = out.split() if rc == 0 else []
+            self._ip_cache = ips[0] if ips else ""
+            cur = self.app.stack.get_visible_child_name()
+            if cur == "about":
+                self.refresh_about(slow=False)
+            elif cur == "dev":
+                self.refresh_dev(slow=False)
+
+        self.m.run_async(["hostname", "-I"], done, 5)
+
     def refresh_about(self, slow=True):
         if slow:
             self.app._check_read()
             self._ssd_read_about()
             self._boot_read_about()
-        ips = self.m.run(["hostname", "-I"], 5)[1].split()
-        ip = ips[0] if ips else "nincs hálózat"
+            self._refresh_ip_async()
+        ip = "…" if self._ip_cache is None else (self._ip_cache or "nincs hálózat")
         temp = self.m.read_int("/sys/class/thermal/thermal_zone0/temp")
         now_mhz, set_mhz = getattr(self.app, "clock_info", (None, None))
         ver = self.m.version_text()
@@ -1301,11 +1335,12 @@ class SettingsUI:
         self._dev_refresh_errors()
         self._dev_refresh_measures()
 
-        ips = self.m.run(["hostname", "-I"], 5)[1].split()
-        ip = ips[0] if ips else None
+        if slow:
+            self._refresh_ip_async()
+        ip = self._ip_cache or None
         host = socket.gethostname().split(".")[0] or "raspberrypi"
         user = os.environ.get("USER", "felhasznalo")
-        target = ip or f"{host}.local"
+        target = ip or ("…" if self._ip_cache is None else f"{host}.local")
         self.dev_ssh_info.set_label(
             f"SSH: ssh {user}@{target}\n"
             f"VNC: ssh -L 5900:localhost:5900 {user}@{target}"

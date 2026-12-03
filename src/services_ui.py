@@ -86,14 +86,24 @@ def _sect(title, box):
     box.append(_line_lbl(title, ("key", "mono", "sect")))
 
 
-def current_ip():
+_IP_CACHE = (0.0, None)
+
+
+def current_ip(use_cache=False):
+    global _IP_CACHE
+    now_m = time.monotonic()
+    if use_cache and _IP_CACHE[1] is not None and now_m - _IP_CACHE[0] < 10.0:
+        return _IP_CACHE[1]
     rc, out, _ = _run(["hostname", "-I"], 4)
     ips = out.split() if rc == 0 else []
-    return ips[0] if ips else None
+    ip = ips[0] if ips else None
+    _IP_CACHE = (now_m, ip)
+    return ip
 
 
-def conn_target():
-    ip = current_ip()
+def conn_target(ip=Ellipsis):
+    if ip is Ellipsis:
+        ip = current_ip(use_cache=True)
     host = pth_settings.safe_hostname()
     user = os.environ.get("USER", "felhasznalo")
     return user, ip, host, (ip or f"{host}.local")
@@ -462,6 +472,8 @@ class ServicesUI:
         self._ssh_state = {"active": True, "password_auth": True, "pairing_until": 0, "pairing_restore": True}
         self._ssh_key_armed = {}
         self._ssh_fps_loaded = False
+        self._ssh_keys_sig = None
+        self._ssh_keys_count = None
         self._hub_subs = {}
         self._cached_summary = {
             "speaker": False,
@@ -756,10 +768,20 @@ class ServicesUI:
 
     def _speaker_refresh_live(self):
         en = bool((self.m.SETTINGS.get("speaker") or {}).get("enabled"))
-        last = pth_speaker.load_last_play()
-        _u, ip, host, target = conn_target()
         port = self._spk_cfg.get("port", 8124)
         has_tok = bool(self._spk_cfg.get("token"))
+
+        def work():
+            last = pth_speaker.load_last_play()
+            ip = current_ip(use_cache=False)
+            rc, out, _e = _run(["systemctl", "--user", "is-active", "pi5-touch-home-speaker.service"], 5)
+            active = rc == 0 and out.strip() == "active"
+            GLib.idle_add(self._speaker_apply_live, en, port, has_tok, last, ip, active)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _speaker_apply_live(self, en, port, has_tok, last, ip, active):
+        _u, ip, host, target = conn_target(ip)
         auth_hint = ("Authorization: Bearer <token> fejléc kötelező"
                      if has_tok else "token nélkül elérhető a helyi hálózaton")
         conn_lines = [f"API cím:     POST http://{target}:{port}/play"]
@@ -775,21 +797,19 @@ class ServicesUI:
         else:
             self.spk_last_lbl.set_label("Utolsó bemondás: még nem érkezett")
 
-        def done(rc, out, _e):
-            active = rc == 0 and out.strip() == "active"
-            if active:
-                st = f"Fut (:{port})"
-            elif en:
-                st = f"Áll (engedélyezve, indul… · :{port})"
+        if active:
+            st = f"Fut (:{port})"
+        elif en:
+            st = f"Áll (engedélyezve, indul… · :{port})"
+        else:
+            st = "Áll (kikapcsolva)"
+        self.spk_state_lbl.set_label(f"Állapot: {st}")
+        for b, on in ((self.spk_on_btn, en), (self.spk_off_btn, not en)):
+            if on:
+                b.add_css_class("on")
             else:
-                st = "Áll (kikapcsolva)"
-            self.spk_state_lbl.set_label(f"Állapot: {st}")
-            for b, on in ((self.spk_on_btn, en), (self.spk_off_btn, not en)):
-                if on:
-                    b.add_css_class("on")
-                else:
-                    b.remove_css_class("on")
-        self.m.run_async(["systemctl", "--user", "is-active", "pi5-touch-home-speaker.service"], done, 5)
+                b.remove_css_class("on")
+        return False
 
     def _speaker_sync_controls(self):
         cfg = self._spk_cfg
@@ -990,16 +1010,22 @@ class ServicesUI:
         if self._smb_busy:
             return
 
-        def done(rc, out, _err):
-            if self._smb_busy:
-                return
+        def work():
+            rc, out, _err = self.m.run(self.m.root_cmd("smb", "status"), 10)
+            ip = current_ip(use_cache=False)
             on = (out.strip() == "enabled") if rc == 0 else bool(
                 (self.m.SETTINGS.get("smb") or {}).get("enabled"))
-            self._smb_show(on)
-        self.m.run_async(self.m.root_cmd("smb", "status"), done, 10)
+            GLib.idle_add(self._smb_apply_refresh, on, ip)
 
-    def _smb_show(self, enabled, force=False):
-        user, ip, host, _target = conn_target()
+        threading.Thread(target=work, daemon=True).start()
+
+    def _smb_apply_refresh(self, on, ip):
+        if not self._smb_busy:
+            self._smb_show(on, ip=ip)
+        return False
+
+    def _smb_show(self, enabled, force=False, ip=Ellipsis):
+        user, ip, host, _target = conn_target(ip)
         share = pth_settings.LIBRARY_NAME
         conn_lines = [
             f"Hálózati cím:  \\\\{host}\\{share}",
@@ -1139,10 +1165,11 @@ class ServicesUI:
             ssh_st = read_ssh_status(self.m)
             running = is_wayvnc_running()
             clients = detect_vnc_clients()
-            GLib.idle_add(self._vnc_apply, ssh_st, running, clients)
+            ip = current_ip(use_cache=False)
+            GLib.idle_add(self._vnc_apply, ssh_st, running, clients, ip)
         threading.Thread(target=work, daemon=True).start()
 
-    def _vnc_apply(self, ssh_st, running, clients):
+    def _vnc_apply(self, ssh_st, running, clients, ip=Ellipsis):
         self._ssh_state = ssh_st
         ssh_on = ssh_st["active"]
         en = bool((self.m.SETTINGS.get("vnc") or {}).get("enabled", True))
@@ -1173,7 +1200,7 @@ class ServicesUI:
                 else:
                     b.remove_css_class("on")
 
-        user, _ip, _host, target = conn_target()
+        user, _ip, _host, target = conn_target(ip)
         self.vnc_conn_lbl.set_label(
             f"1. SSH-alagút a számítógépedről:\n"
             f"   ssh -L 5900:localhost:5900 {user}@{target}\n"
@@ -1195,14 +1222,21 @@ class ServicesUI:
             return
         user = os.environ.get("USER", "")
         if enable:
-            if not is_wayvnc_running():
-                self.m.spawn(["wayvnc", "127.0.0.1", "5900"])
-            self.vnc_status.set_label("Távoli képernyő (VNC) elindítva (127.0.0.1:5900)")
+            def work_on():
+                if not is_wayvnc_running():
+                    self.m.spawn(["wayvnc", "127.0.0.1", "5900"])
+                GLib.idle_add(lambda: (
+                    self.vnc_status.set_label("Távoli képernyő (VNC) elindítva (127.0.0.1:5900)"),
+                    GLib.timeout_add(450, lambda: (self.refresh_vnc(), False)[1]),
+                    False,
+                )[-1])
+            threading.Thread(target=work_on, daemon=True).start()
         else:
             cmd = ["pkill", "-u", user, "-x", "wayvnc"] if user else ["pkill", "-x", "wayvnc"]
-            self.m.run(cmd, 5)
-            self.vnc_status.set_label("Távoli képernyő (VNC) leállítva")
-        GLib.timeout_add(450, lambda: (self.refresh_vnc(), False)[1])
+            def done(_rc, _o, _e):
+                self.vnc_status.set_label("Távoli képernyő (VNC) leállítva")
+                GLib.timeout_add(450, lambda: (self.refresh_vnc(), False)[1])
+            self.m.run_async(cmd, done, 5)
 
     # ==================================================================
     # 4. SSH (svc_ssh) – távoli belépés, jelszó, kulcsok, párosítás
@@ -1296,12 +1330,14 @@ class ServicesUI:
             keys = parse_authorized_keys()
             pending = list_pending_pub_files()
             fps = None if (keep_fps and self._ssh_fps_loaded) else read_host_fingerprints()
-            GLib.idle_add(self._ssh_apply, st, keys, pending, fps)
+            ip = current_ip(use_cache=False)
+            GLib.idle_add(self._ssh_apply, st, keys, pending, fps, ip)
         threading.Thread(target=work, daemon=True).start()
 
-    def _ssh_apply(self, st, keys, pending, fps):
+    def _ssh_apply(self, st, keys, pending, fps, ip=Ellipsis):
         self._ssh_state = st
-        user, ip, host, target = conn_target()
+        self._ssh_keys_count = len(keys)
+        user, ip, host, target = conn_target(ip)
         active = st["active"]
         pw_auth = st["password_auth"]
         p_until = st["pairing_until"]
@@ -1416,8 +1452,10 @@ class ServicesUI:
 
     def _ssh_render_keys(self, keys, pw_auth):
         px = self.px
-        self.m.clear(self.ssh_keys_box)
         if not keys:
+            if self._ssh_keys_sig != "empty":
+                self._ssh_keys_sig = "empty"
+                self.m.clear(self.ssh_keys_box)
             self.ssh_keys_hdr.set_label("Nincs még mentett SSH kulcs (~/.ssh/authorized_keys).")
             return
         locked_last = (len(keys) <= 1 and not pw_auth)
@@ -1425,6 +1463,17 @@ class ServicesUI:
         if locked_last:
             hdr += " · az utolsó kulcs jelszavas belépés nélkül nem törölhető"
         self.ssh_keys_hdr.set_label(hdr)
+
+        sig = (
+            tuple((k["id"], k["comment"], k["type_label"], k["age_text"],
+                   bool(self._ssh_key_armed.get(k["id"]))) for k in keys),
+            locked_last,
+            self._ssh_busy,
+        )
+        if sig == self._ssh_keys_sig:
+            return
+        self._ssh_keys_sig = sig
+        self.m.clear(self.ssh_keys_box)
 
         for k in keys:
             row = Gtk.Box(spacing=px(12), css_classes=["tile-row"], valign=Gtk.Align.CENTER)
@@ -1536,7 +1585,7 @@ class ServicesUI:
                 if not os.environ.get("PTH_TEST"):
                     user = os.environ.get("USER", "")
                     cmd = ["pkill", "-u", user, "-x", "wayvnc"] if user else ["pkill", "-x", "wayvnc"]
-                    self.m.run(cmd, 4)
+                    self.m.run_async(cmd, timeout=4)
                 self.ssh_status.set_label("SSH kikapcsolva (a távoli képernyő / VNC is leállt)")
             else:
                 e = err.strip().splitlines()
@@ -1547,7 +1596,8 @@ class ServicesUI:
     def _ssh_set_password_auth(self, enable):
         if self._ssh_busy:
             return
-        if not enable and len(parse_authorized_keys()) < 1:
+        keys_cnt = self._ssh_keys_count if self._ssh_keys_count is not None else len(parse_authorized_keys())
+        if not enable and keys_cnt < 1:
             self.ssh_status.set_label("Legalább egy érvényes SSH kulcs szükséges a kikapcsoláshoz")
             return
         user = os.environ.get("USER", "")

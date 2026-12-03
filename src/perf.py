@@ -72,7 +72,7 @@ def install_subprocess_hook():
             return _ORIG_SUBPROCESS_RUN(*args, **kwargs)
         finally:
             dt = (time.perf_counter() - t0) * 1000.0
-            if dt >= 5.0:
+            if dt >= 2.0:
                 cmd = args[0] if args else kwargs.get("args", "")
                 where = ""
                 try:

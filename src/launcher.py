@@ -49,9 +49,10 @@ def log_exception(exc_type, exc, tb):
 sys.excepthook = log_exception
 threading.excepthook = lambda a: log_exception(a.exc_type, a.exc_value, a.exc_traceback)
 
-# Pi 5 (v3d) + GTK 4.24: az alapértelmezett renderelő görgetéskor összekeveri az
-# ikonokat; az "ngl" stabil. A gi importok előtt kell beállítani.
-os.environ.setdefault("GSK_RENDERER", "ngl")
+# Pi 5 (v3d) + GTK 4.24: az alapértelmezett (vulkan) lassan indul (~2,6 mp) és
+# görgetéskor összekeveri az ikonokat; az "ngl"-t GTK 4.24-ben "gl"-re nevezték át.
+# A "gl" a leggyorsabb és legalacsonyabb CPU-terhelésű (gi importok előtt kell).
+os.environ.setdefault("GSK_RENDERER", "gl")
 
 _PERF_T_GI0 = time.perf_counter()
 import gi  # noqa: E402
@@ -627,15 +628,23 @@ def cpu_clock_text(now_mhz, set_mhz):
     return txt
 
 
+_VERSION_CACHE = None
+
+
 def version_text():
     """„v0.1.0 (56ee434, 12.03.)” vagy „v0.1.0”, nem commitolt fájloknál „ +módosítva”."""
+    global _VERSION_CACHE
+    if _VERSION_CACHE is not None:
+        return _VERSION_CACHE
     p = (read_text(VERSION_FILE) or "").split()
     if not p:
-        return "ismeretlen (a config.sh még nem írta ki)"
+        _VERSION_CACHE = "ismeretlen (a config.sh még nem írta ki)"
+        return _VERSION_CACHE
     mod = "modified" in p or "modositva" in p
     tokens = [t for t in p if t not in ("modified", "modositva", "-")]
     if not tokens or tokens[0] == "ismeretlen":
-        return "ismeretlen" + (" +módosítva" if mod else "")
+        _VERSION_CACHE = "ismeretlen" + (" +módosítva" if mod else "")
+        return _VERSION_CACHE
     rel = tokens[0] if tokens[0].startswith("v") or "." in tokens[0] else ""
     rest = tokens[1:] if rel else tokens
     commit = ""
@@ -657,7 +666,8 @@ def version_text():
         txt = commit or "ismeretlen"
     if mod:
         txt += " +módosítva"
-    return txt
+    _VERSION_CACHE = txt
+    return _VERSION_CACHE
 
 
 def read_kv(path):
@@ -893,8 +903,20 @@ def scale_css(css):
     return re.sub(r"(-?\d+)px", one, css)
 
 
+_DISP_STATE_CACHE = (None, None)
+
+
 def display_state():
-    return load_json(DISPLAY_STATE, {})
+    global _DISP_STATE_CACHE
+    try:
+        mt = os.stat(DISPLAY_STATE).st_mtime_ns
+    except OSError:
+        return {}
+    if _DISP_STATE_CACHE[0] == mt and _DISP_STATE_CACHE[1] is not None:
+        return _DISP_STATE_CACHE[1]
+    data = load_json(DISPLAY_STATE, {})
+    _DISP_STATE_CACHE = (mt, data)
+    return data
 
 
 def detect_scale():
@@ -1113,6 +1135,15 @@ class Launcher(Gtk.Application):
         self._trial_busy = False
         self._trial_rt = None
         self._load_proc = None
+        self._last_clock = None
+        self._last_date = None
+        self._last_tleft = None
+        self._last_status_poll = 0.0
+        self._last_power_poll = 0.0
+        self._last_vnc_poll = 0.0
+        self._band_dirty = False
+        self._drawer_sig = None
+        self._drawer_gen = 0
 
     # ---------- indulás ----------
     def do_activate(self):
@@ -1237,11 +1268,11 @@ class Launcher(Gtk.Application):
         self._tick()
         GLib.timeout_add_seconds(1, self._tick)
         GLib.timeout_add_seconds(60, self._recolor)
-        self._poll_status()
+        GLib.idle_add(lambda: (self._poll_status(force=True), False)[1])
         GLib.timeout_add_seconds(10, self._poll_status)
-        self._poll_power()
+        GLib.idle_add(lambda: (self._poll_power(force=True), False)[1])
         GLib.timeout_add_seconds(5, self._poll_power)
-        self._poll_vnc()
+        GLib.idle_add(lambda: (self._poll_vnc(force=True), False)[1])
         GLib.timeout_add_seconds(5, self._poll_vnc)
         threading.Thread(target=make_alarm_wav, daemon=True).start()
         demo = os.environ.get("PTH_DEMO_TIMER")  # csak teszteléshez
@@ -1352,7 +1383,11 @@ class Launcher(Gtk.Application):
             if hasattr(self, "power_btn"):
                 self.power_btn.set_child(pth_power_menu.make_power_icon(c["fg"], px(40)))
         if hasattr(self, "band"):
-            self.band.queue_draw()
+            if self.stack.get_visible_child_name() == "home":
+                self.band.queue_draw()
+                self._band_dirty = False
+            else:
+                self._band_dirty = True
         self._sun_text(n)
         return True
 
@@ -1394,7 +1429,18 @@ class Launcher(Gtk.Application):
             self.pw_entry.set_text("")
             set_osk_visible(False)
         self.stack.set_visible_child_name(name)
-        if name == "wifi":
+        if name == "home":
+            if self._band_dirty and hasattr(self, "band"):
+                self._band_dirty = False
+                self.band.queue_draw()
+            now_m = time.monotonic()
+            if now_m - self._last_status_poll >= 8.0:
+                GLib.idle_add(lambda: (self._poll_status(force=True), False)[1])
+            if now_m - self._last_power_poll >= 4.5:
+                GLib.idle_add(lambda: (self._poll_power(force=True), False)[1])
+            if now_m - self._last_vnc_poll >= 4.5:
+                GLib.idle_add(lambda: (self._poll_vnc(force=True), False)[1])
+        elif name == "wifi":
             self.scan_wifi()
         elif name == "bt":
             self.scan_bt()
@@ -1725,22 +1771,52 @@ class Launcher(Gtk.Application):
     # ---------- óra ----------
     def _tick(self):
         n = now()
-        self.clock.set_label(n.strftime("%H:%M"))
-        self.date.set_label(f"{HONAPOK[n.month - 1]} {n.day}., {NAPOK[n.weekday()]}")
+        hm_s = n.strftime("%H:%M")
+        if hm_s != self._last_clock:
+            self._last_clock = hm_s
+            self.clock.set_label(hm_s)
+        date_s = f"{HONAPOK[n.month - 1]} {n.day}., {NAPOK[n.weekday()]}"
+        if date_s != self._last_date:
+            self._last_date = date_s
+            self.date.set_label(date_s)
         if self.timer_end:
             left = (self.timer_end - n).total_seconds()
             if left <= 0:
+                self._last_tleft = None
                 self._alarm_start()
             else:
                 m, s = divmod(int(math.ceil(left)), 60)
-                self.t_left.set_label(f"{m}:{s:02d}")
+                tl = f"{m}:{s:02d}"
+                if tl != self._last_tleft:
+                    self._last_tleft = tl
+                    self.t_left.set_label(tl)
+        else:
+            self._last_tleft = None
         if n.second == 0:
             self._sun_text(n)
-            self.band.queue_draw()
+            if self.stack.get_visible_child_name() == "home":
+                self.band.queue_draw()
+                self._band_dirty = False
+            else:
+                self._band_dirty = True
         return True
 
     # ---------- állapot ----------
-    def _poll_status(self):
+    @staticmethod
+    def _android_installed():
+        if os.path.isfile("/var/lib/pi5-touch-home/android"):
+            return True
+        for d in ("/var/lib/waydroid/images", "/etc/waydroid-extra/images", "/usr/share/waydroid-extra/images"):
+            if os.path.isfile(os.path.join(d, "system.img")) and os.path.isfile(os.path.join(d, "vendor.img")):
+                return True
+        return False
+
+    def _poll_status(self, force=False):
+        cur_p = self.stack.get_visible_child_name()
+        if not force and cur_p not in ("home", "settings"):
+            return True
+        self._last_status_poll = time.monotonic()
+
         def wifi_done(_rc, out, _err):
             ssid, sig = None, 0
             for line in out.splitlines():
@@ -1763,20 +1839,38 @@ class Launcher(Gtk.Application):
         self._vol_read()
 
         if "android" in self.app_subs:
-            def wd_done(rc, out, err):
-                txt = out + err
-                if rc != 0 or "not initialized" in txt.lower():
+            def wd_work():
+                if not self._android_installed():
                     st = "Android nincs telepítve"
-                elif "RUNNING" in txt:
-                    st = "Android fut"
                 else:
-                    st = "Android áll · első indítás ~1 perc"
-                lab, base = self.app_subs["android"]
-                lab.set_label(st)
-            run_async(["waydroid", "status"], wd_done, 10)
+                    rc_c, out_c, _ = run(["systemctl", "is-active", "waydroid-container.service"], 3)
+                    if rc_c != 0 or out_c.strip() != "active":
+                        st = "Android áll · első indítás ~1 perc"
+                    else:
+                        rc, out, err = run(["waydroid", "status"], 6)
+                        txt = out + err
+                        if rc != 0 or "not initialized" in txt.lower():
+                            st = "Android nincs telepítve"
+                        elif "RUNNING" in txt:
+                            st = "Android fut"
+                        else:
+                            st = "Android áll · első indítás ~1 perc"
+                lab, _base = self.app_subs["android"]
+                GLib.idle_add(lab.set_label, st)
+            threading.Thread(target=wd_work, daemon=True).start()
         return True
 
-    def _poll_power(self):
+    def _poll_power(self, force=False):
+        cur_p = self.stack.get_visible_child_name()
+        temp = read_int("/sys/class/thermal/thermal_zone0/temp")
+        if (temp and temp / 1000 >= FAN_SAFE_TEMP
+                and isinstance(self.cfg.get("fan"), int)):
+            self._fan_set("auto", f"{temp / 1000:.0f} °C – a ventilátor "
+                                  "visszaállt automatikusra")
+        if not force and cur_p not in ("home", "settings", "perf", "about", "dev"):
+            return True
+        self._last_power_poll = time.monotonic()
+
         def done(_rc, out, _err):
             volt, thr = None, None
             now_hz = set_mhz = gnow_hz = gset_mhz = ""
@@ -1801,12 +1895,7 @@ class Launcher(Gtk.Application):
                                int(set_mhz) if set_mhz.isdigit() else None)
             self.gpu_clock = (int(gnow_hz) // 1_000_000 if gnow_hz.isdigit() else None,
                               int(gset_mhz) if gset_mhz.isdigit() else None)
-            temp = read_int("/sys/class/thermal/thermal_zone0/temp")
             t = f"{temp / 1000:.0f} °C" if temp else "? °C"
-            if (temp and temp / 1000 >= FAN_SAFE_TEMP
-                    and isinstance(self.cfg.get("fan"), int)):
-                self._fan_set("auto", f"{temp / 1000:.0f} °C – a ventilátor "
-                                      "visszaállt automatikusra")
             cpu = self._cpu_load()
             c = f"{cpu:.0f}%" if cpu is not None else "?%"
             self.st_load.set_label(f"{c} · {self._ram()} · {t}")
@@ -1820,14 +1909,14 @@ class Launcher(Gtk.Application):
             else:
                 self.st_power_btn.remove_css_class("warn")
             self.power_info = (volt, thr)
-            cur_p = self.stack.get_visible_child_name()
-            if cur_p == "perf":
+            cur_now = self.stack.get_visible_child_name()
+            if cur_now == "perf":
                 self.settings_ui.refresh_perf(slow=False)
-            elif cur_p == "dev":
+            elif cur_now == "dev":
                 self.settings_ui.refresh_dev(slow=False)
-            elif cur_p == "about":
+            elif cur_now == "about":
                 self.settings_ui.refresh_about(slow=False)
-            elif cur_p == "settings":
+            elif cur_now == "settings":
                 self.settings_ui.refresh_menu()
         run_async(["sh", "-c",
                    "V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V='sudo -n vcgencmd'; "
@@ -1836,7 +1925,11 @@ class Launcher(Gtk.Application):
                    "$V measure_clock v3d | sed s/^/v3d_/; $V get_config v3d_freq"], done, 10)
         return True
 
-    def _poll_vnc(self):
+    def _poll_vnc(self, force=False):
+        if not force and self.stack.get_visible_child_name() != "home":
+            return True
+        self._last_vnc_poll = time.monotonic()
+
         def work():
             clients = pth_services_ui.detect_vnc_clients()
             GLib.idle_add(self.update_vnc_indicator, clients)
@@ -2830,12 +2923,13 @@ class Launcher(Gtk.Application):
         self.drawer_dirty = True
         self.app_monitor = Gio.AppInfoMonitor.get()
         self.app_monitor.connect("changed", self._drawer_changed)
-        GLib.timeout_add_seconds(2, sync_webapps)
+        GLib.timeout_add_seconds(2, lambda: (threading.Thread(target=sync_webapps, daemon=True).start(), False)[1])
         GLib.timeout_add_seconds(3, self._drawer_bg)
         # új / törölt Chromium webapp (Asztal mappa) → másolat frissítése
         self.desk_mon = Gio.File.new_for_path(desktop_dir()).monitor_directory(
             Gio.FileMonitorFlags.NONE, None)
-        self.desk_mon.connect("changed", lambda *_: GLib.timeout_add_seconds(2, sync_webapps))
+        self.desk_mon.connect("changed", lambda *_: GLib.timeout_add_seconds(
+            2, lambda: (threading.Thread(target=sync_webapps, daemon=True).start(), False)[1]))
         return page
 
     def _drawer_bg(self):
@@ -2850,26 +2944,45 @@ class Launcher(Gtk.Application):
 
     def _fill_drawer(self):
         self.drawer_dirty = False
-        clear(self.flow)
         apps = [a for a in Gio.AppInfo.get_all()
                 if a.should_show() and a.get_id() not in ("pi5-touch-home-return.desktop",)]
         apps.sort(key=lambda a: a.get_display_name().lower())
-        for a in apps:
-            b = Gtk.Button(css_classes=["drawer-btn"], width_request=px(260),
-                           height_request=px(170))
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
-            icon = a.get_icon()
-            img = (Gtk.Image.new_from_gicon(icon) if icon
-                   else Gtk.Image.new_from_icon_name("application-x-executable"))
-            img.set_pixel_size(px(80))
-            box.append(img)
-            box.append(label(a.get_display_name(), ["drawer-name"], xalign=0.5,
-                             ellipsize=Pango.EllipsizeMode.END, max_width_chars=16))
-            b.set_child(box)
-            self.tiles_mgr.attach_drawer_long_press(b, a)
-            b.connect("clicked", lambda _b, app=a: self._launch(app))
-            self.flow.append(b)
+        sig = [(a.get_id() or "", a.get_display_name() or "") for a in apps]
+        if sig == self._drawer_sig:
+            return
+        self._drawer_sig = sig
+        self._drawer_gen += 1
+        gen = self._drawer_gen
+        clear(self.flow)
         self.drawer_status.set_label(f"{len(apps)} alkalmazás · hosszan nyomva: Kezdőlapra")
+
+        pos = {"i": 0}
+
+        def add_batch():
+            if gen != self._drawer_gen:
+                return False
+            end = min(len(apps), pos["i"] + 12)
+            for idx in range(pos["i"], end):
+                a = apps[idx]
+                b = Gtk.Button(css_classes=["drawer-btn"], width_request=px(260),
+                               height_request=px(170))
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+                icon = a.get_icon()
+                img = (Gtk.Image.new_from_gicon(icon) if icon
+                       else Gtk.Image.new_from_icon_name("application-x-executable"))
+                img.set_pixel_size(px(80))
+                box.append(img)
+                box.append(label(a.get_display_name(), ["drawer-name"], xalign=0.5,
+                                 ellipsize=Pango.EllipsizeMode.END, max_width_chars=16))
+                b.set_child(box)
+                self.tiles_mgr.attach_drawer_long_press(b, a)
+                b.connect("clicked", lambda _b, app=a: self._launch(app))
+                self.flow.append(b)
+            pos["i"] = end
+            return pos["i"] < len(apps)
+
+        if add_batch():
+            GLib.idle_add(add_batch)
 
     def _launch(self, app):
         if self.tiles_mgr.was_just_long_pressed():

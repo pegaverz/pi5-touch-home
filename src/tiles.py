@@ -188,6 +188,7 @@ class TilesManager:
         self._selected_desktop_id = ""
         self._android_apps_cache = []
         self._long_press_ts = 0.0
+        self._list_sig = None
         self.ctx_menu = TileContextMenu(launcher, self.px)
 
     def add_pages(self, stack, overlay):
@@ -407,10 +408,18 @@ class TilesManager:
 
     def refresh_list(self):
         px = self.px
-        self.m.clear(self.list_box)
         tiles = self.m.SETTINGS.get("tiles", [])
         act = [i for i, t in enumerate(tiles) if t.get("enabled", True)]
         n_act = len(act)
+        sig = tuple(
+            (i, tiles[i].get("id"), tiles[i].get("name"), tiles[i].get("subtitle"),
+             tiles[i].get("type"), tile_detail_text(tiles[i], self.m.SETTINGS))
+            for i in act
+        )
+        if sig == self._list_sig:
+            return
+        self._list_sig = sig
+        self.m.clear(self.list_box)
         self.add_btn.set_sensitive(n_act < pth_settings.MAX_TILES)
         layout_hint = "egy sor" if n_act <= 6 else "két sor (kisebb csempék)"
         self.list_status.set_label(
