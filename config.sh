@@ -187,20 +187,23 @@ APP=/opt/pi5-touch-home
 CACHE="$HOME/.cache/pi5-touch-home"
 mkdir -p "$CACHE"
 cleanup() {
-    pkill -u "$USER" -x waybar; pkill -u "$USER" -x squeekboard
-    pkill -u "$USER" -x lisgd; pkill -u "$USER" -x wayvnc
-    pkill -u "$USER" -f "$APP/launcher.py"
-    pkill -u "$USER" -f "$APP/keyclick.py"
-    pkill -u "$USER" -f "$APP/gestures.sh"
-    pkill -u "$USER" -f "$APP/close-visible.sh"
-    sleep 0.5
+    local hit=0
+    pkill -u "$USER" -x waybar && hit=1
+    pkill -u "$USER" -x squeekboard && hit=1
+    pkill -u "$USER" -x lisgd && hit=1
+    pkill -u "$USER" -x wayvnc && hit=1
+    pkill -u "$USER" -f "$APP/launcher.py" && hit=1
+    pkill -u "$USER" -f "$APP/keyclick.py" && hit=1
+    pkill -u "$USER" -f "$APP/gestures.sh" && hit=1
+    pkill -u "$USER" -f "$APP/close-visible.sh" && hit=1
+    [ "$hit" = 1 ] && sleep 0.5 || true
 }
 while true; do
     MODE="$(cat "$HOME/.pi5-touch-home-mode" 2>/dev/null || echo panel)"
     echo panel > "$HOME/.pi5-touch-home-mode"
     echo "$(date '+%F %T') indul: $MODE" >> "$CACHE/session.log"
     cleanup
-    pgrep -x chrome >/dev/null || python3 "$APP/chromium-prefs.py" || true
+    (pgrep -x chrome >/dev/null || python3 "$APP/chromium-prefs.py") >/dev/null 2>&1 &
     if [ "$MODE" = "desktop" ]; then
         systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY LABWC_PID \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
@@ -361,11 +364,11 @@ cat > "$APP/labwc/autostart" <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
-squeekboard >/dev/null 2>&1 &
 sh -c 'while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
-sh -c 'if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
+(sleep 1; exec squeekboard) >/dev/null 2>&1 &
+sh -c 'sleep 1; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
+sh -c 'sleep 2; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'sleep 2; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
 EOF
 
 cat > "$APP/labwc/themerc-override" <<'EOF'
@@ -639,10 +642,22 @@ systemctl enable --now pi5-touch-home-update-check.timer >/dev/null 2>&1 || true
 # ---------------------------------------------------------------------
 log "Gyorsabb indulás (felesleges szolgáltatások ki)"
 OFF=""
-for u in open-iscsi.service iscsid.socket iscsid.service ModemManager.service \
-         lxc-net.service lxc.service lxc-monitord.service cups-browsed.service \
-         apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket \
-         whoopsie.path whoopsie.service; do
+DISABLE_CANDIDATES=(
+    open-iscsi.service iscsid.socket iscsid.service ModemManager.service
+    lxc-net.service lxc.service lxc-monitord.service lxcfs.service
+    cups-browsed.service
+    apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket
+    whoopsie.path whoopsie.service
+    NetworkManager-wait-online.service
+    open-vm-tools.service vgauth.service
+    multipathd.service multipathd.socket
+    e2scrub_reap.service kdump-tools.service
+)
+if ! systemctl is-active -q systemd-networkd.service 2>/dev/null &&
+   [ -z "$(find /etc/networkd-dispatcher -mindepth 2 -type f 2>/dev/null || true)" ]; then
+    DISABLE_CANDIDATES+=(networkd-dispatcher.service)
+fi
+for u in "${DISABLE_CANDIDATES[@]}"; do
     if [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] ||
        systemctl is-active -q "$u" 2>/dev/null; then
         systemctl disable --now "$u" >/dev/null 2>&1 && OFF="$OFF $u"
@@ -683,8 +698,16 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             install -d "$STATE"
             date +%F > "$STATE/android"
         fi
-        systemctl enable waydroid-container.service >/dev/null 2>&1 || true
-        echo "  waydroid-container marad (Android telepítve)"
+        if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
+            if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
+                systemctl disable waydroid-container.service >/dev/null 2>&1 &&
+                    OFF="$OFF waydroid-container.service(on-demand)"
+            fi
+            echo "  waydroid-container: első használatkor indul (D-Bus aktiválás, gyorsabb boot)"
+        else
+            systemctl enable waydroid-container.service >/dev/null 2>&1 || true
+            echo "  waydroid-container marad (Android telepítve)"
+        fi
     else
         rm -f "$STATE/android"
         if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ] ||

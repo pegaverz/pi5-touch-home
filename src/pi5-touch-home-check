@@ -330,10 +330,13 @@ android_images_present() {
 }
 if systemctl cat waydroid-container.service >/dev/null 2>&1; then
     if android_images_present; then
-        if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
+        WD_EN="$(systemctl is-enabled waydroid-container.service 2>/dev/null || true)"
+        if [ "$WD_EN" = enabled ]; then
             ok "Android (Waydroid) képfájlok megvannak, waydroid-container engedélyezve"
+        elif [ "$WD_EN" != masked ] && [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
+            ok "Android (Waydroid) képfájlok megvannak, waydroid-container első használatkor indul (D-Bus)"
         else
-            err "Android képfájlok megvannak, de a waydroid-container nincs engedélyezve"
+            err "Android képfájlok megvannak, de a waydroid-container nincs engedélyezve ($WD_EN)"
         fi
     else
         ok "Android nincs telepítve (waydroid-container nem szükséges)"
