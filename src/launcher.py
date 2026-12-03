@@ -56,6 +56,7 @@ os.environ.setdefault("GSK_RENDERER", "gl")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android as pth_android  # noqa: E402
+import android_sleep as pth_android_sleep  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 # A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
@@ -1325,6 +1326,12 @@ class Launcher(Gtk.Application):
                 get_auto_switch=lambda: bool((SETTINGS.get("audio") or {}).get("bt_auto_switch", True)),
                 on_change=lambda: GLib.idle_add(self._on_audio_event),
             )
+            self.android_sleep = pth_android_sleep.AndroidSleepManager(
+                get_sleep_minutes=lambda: (SETTINGS.get("android") or {}).get("sleep_minutes", 10),
+                on_state_change=lambda _st: GLib.idle_add(lambda: (self._poll_status(force=True), False)[1]),
+            )
+            if not _PERF_BENCH:
+                self.android_sleep.start()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
         self._ask_check()
@@ -1613,6 +1620,8 @@ class Launcher(Gtk.Application):
     def _on_win_active_changed(self, win, _pspec):
         active = win.is_active()
         win.set_focus(None)
+        if not active and getattr(self, "android_sleep", None) is not None:
+            self.android_sleep.wake_if_needed()
         al = self._active_launch
         if not al:
             return
@@ -1973,9 +1982,11 @@ class Launcher(Gtk.Application):
 
         if "android" in self.app_subs:
             def wd_work():
-                st_code = pth_android.status()
+                st_code = pth_android.detailed_status()
                 if st_code == "not_installed":
                     st = "Android nincs telepítve"
+                elif st_code == "frozen":
+                    st = "Android alszik"
                 elif st_code == "running":
                     st = "Android fut"
                 else:

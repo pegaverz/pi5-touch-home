@@ -25,6 +25,10 @@
 #   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról (mentéssel és rollback-kel)
 #   pi5-touch-home-root android-tune [USER]          Tartós Android-beállítások (prop, animáció, DPI, takarítás)
 #   pi5-touch-home-root waydroid-tune [USER]         Az android-tune álneve
+#   pi5-touch-home-root waydroid-state               Waydroid konténer állapota (RUNNING | FROZEN | STOPPED)
+#   pi5-touch-home-root waydroid-freeze              Waydroid konténer lefagyasztása
+#   pi5-touch-home-root waydroid-unfreeze            Waydroid konténer felébresztése
+#   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle)
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
@@ -1057,6 +1061,36 @@ android-tune|waydroid-tune)
     [ "$#" -le 2 ] || exit 64
     android_tune_run "${2:-}"
     ;;
+waydroid-state)
+    [ "$#" -eq 1 ] || exit 64
+    android_lxc_state
+    ;;
+waydroid-freeze)
+    [ "$#" -eq 1 ] || exit 64
+    [ "$(android_lxc_state)" = "RUNNING" ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid
+    ;;
+waydroid-unfreeze)
+    [ "$#" -eq 1 ] || exit 64
+    [ "$(android_lxc_state)" = "FROZEN" ] && lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid
+    ;;
+waydroid-playing)
+    [ "$#" -eq 1 ] || exit 64
+    if [ "$(android_lxc_state)" != "RUNNING" ]; then
+        echo "idle"
+        exit 0
+    fi
+    if lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+        --set-var "PATH=/system/bin:/vendor/bin" \
+        -- /system/bin/sh -c '
+dumpsys audio 2>/dev/null | grep -q "state:started" && exit 0
+dumpsys media_session 2>/dev/null | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
+exit 1
+'; then
+        echo "playing"
+    else
+        echo "idle"
+    fi
+    ;;
 waydroid-back)
     [ "$#" -eq 1 ] || exit 64
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
@@ -1072,7 +1106,7 @@ waydroid-info)
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | waydroid-back | waydroid-info" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
     exit 64
     ;;
 esac
