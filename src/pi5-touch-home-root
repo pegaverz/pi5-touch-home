@@ -29,6 +29,8 @@
 #   pi5-touch-home-root waydroid-freeze              Waydroid konténer lefagyasztása
 #   pi5-touch-home-root waydroid-unfreeze            Waydroid konténer felébresztése
 #   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle)
+#   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
+#   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
@@ -424,6 +426,43 @@ fi
 '"$script"
 }
 
+android_mount_library() {
+    local u="$1" uh="$2" uid_u gid_u lib media0 target idmap_spec
+    uid_u="$(id -u "$u")" || return 1
+    gid_u="$(id -g "$u")" || return 1
+    lib="$uh/Könyvtár"
+    install -d -o "$u" -g "$u" "$lib"
+    for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+        install -d -o "$u" -g "$u" "$lib/$sub"
+    done
+    media0="$uh/.local/share/waydroid/data/media/0"
+    [ -d "$media0" ] || return 0
+    target="$media0/Könyvtár"
+    if findmnt -rn "$target" >/dev/null 2>&1; then
+        return 0
+    fi
+    install -d -o 1023 -g 1023 -m 0770 "$target" || return 1
+    idmap_spec="u:0:0:1 g:0:0:1 u:1023:${uid_u}:1 g:1023:${gid_u}:1"
+    if ! mount --bind -o "X-mount.idmap=${idmap_spec}" "$lib" "$target" 2>/dev/null; then
+        if command -v bindfs >/dev/null 2>&1; then
+            bindfs -u 1023 -g 1023 --create-for-user="$uid_u" --create-for-group="$gid_u" \
+                -o allow_other "$lib" "$target" 2>/dev/null || \
+                mount --bind "$lib" "$target" 2>/dev/null || return 1
+        else
+            mount --bind "$lib" "$target" 2>/dev/null || return 1
+        fi
+    fi
+    return 0
+}
+
+android_umount_library() {
+    local uh="$1" target
+    target="$uh/.local/share/waydroid/data/media/0/Könyvtár"
+    if findmnt -rn "$target" >/dev/null 2>&1; then
+        umount "$target" 2>/dev/null || umount -l "$target" 2>/dev/null || true
+    fi
+}
+
 android_tune_run() {
     local u uh sf target_dpi st was_frozen=0 boot_ok plan_out want_dis keep_en
     u="$(resolve_target_user "${1:-}")" || exit $?
@@ -431,8 +470,9 @@ android_tune_run() {
     command -v waydroid >/dev/null 2>&1 || return 0
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
 
-    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop)
+    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop) és közös mappa (ha data/media/0 létezik)
     python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
+    android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
     target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
 
@@ -497,6 +537,10 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
 
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
+    # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
+    if android_mount_library "$u" "$uh"; then
+        android_attach_sh "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///storage/emulated/0/Könyvtár' >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
+    fi
     if [ "$was_frozen" = 1 ]; then
         lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
     fi
@@ -1091,6 +1135,18 @@ exit 1
         echo "idle"
     fi
     ;;
+android-mount)
+    [ "$#" -le 2 ] || exit 64
+    U_MNT="$(resolve_target_user "${2:-}")" || exit $?
+    UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
+    android_mount_library "$U_MNT" "$UH_MNT"
+    ;;
+android-umount)
+    [ "$#" -le 2 ] || exit 64
+    U_MNT="$(resolve_target_user "${2:-}")" || exit $?
+    UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
+    android_umount_library "$UH_MNT"
+    ;;
 waydroid-back)
     [ "$#" -eq 1 ] || exit 64
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
@@ -1106,7 +1162,7 @@ waydroid-info)
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-mount [USER] | android-umount [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
     exit 64
     ;;
 esac
