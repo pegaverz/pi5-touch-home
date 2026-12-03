@@ -19,6 +19,10 @@ import threading
 import time
 import traceback
 
+_PERF_T0 = time.perf_counter()
+_PERF_ON = os.environ.get("PTH_PERF") == "1"
+_PERF_BENCH = os.environ.get("PTH_PERF_BENCH") == "1"
+
 # Hibanapló. A GTK visszahívásokban keletkező hiba nem állítja le a launchert, de
 # az Ubuntu hibajelentője (apport) a sys.excepthook-on keresztül "összeomlásként"
 # rögzítené. Helyette fájlba írjuk, a Rendszer oldal mutatja.
@@ -49,19 +53,23 @@ threading.excepthook = lambda a: log_exception(a.exc_type, a.exc_value, a.exc_tr
 # ikonokat; az "ngl" stabil. A gi importok előtt kell beállítani.
 os.environ.setdefault("GSK_RENDERER", "ngl")
 
+_PERF_T_GI0 = time.perf_counter()
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+_PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 
 # ------------------------------------------------------------------
 # BEÁLLÍTÁSOK (settings.json – általános alapértékek, személyes adat nélkül)
 # ------------------------------------------------------------------
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_PERF_T_MOD0 = time.perf_counter()
 import audio as pth_audio  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
+import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -69,6 +77,10 @@ import settings_ui as pth_settings_ui  # noqa: E402
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 import updates as pth_updates  # noqa: E402
+_PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
+pth_perf.install_subprocess_hook()
+pth_perf.mark("import_gi", _PERF_T_GI_MS)
+pth_perf.mark("import_modules", _PERF_T_MOD_MS)
 
 # A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
 # a ~/.chromium-browser.init-be írja, a snap indítója minden indításnál beolvassa
@@ -1074,8 +1086,9 @@ button:disabled, button:disabled label {{ opacity: 0.35; }}
 # ---------------- alkalmazás ----------------
 class Launcher(Gtk.Application):
     def __init__(self):
-        # Tesztpéldány (PTH_TEST) a futó launcher mellett: ne vegye át a nevét.
-        flags = (Gio.ApplicationFlags.NON_UNIQUE if os.environ.get("PTH_TEST")
+        # Tesztpéldány (PTH_TEST / PTH_PERF_BENCH) a futó launcher mellett: ne vegye át a nevét.
+        flags = (Gio.ApplicationFlags.NON_UNIQUE
+                 if (os.environ.get("PTH_TEST") or _PERF_BENCH)
                  else Gio.ApplicationFlags(0))
         super().__init__(application_id="io.pi5touchhome.Launcher", flags=flags)
         self.win = None
@@ -1118,6 +1131,7 @@ class Launcher(Gtk.Application):
         settings.set_property("gtk-application-prefer-dark-theme", False)
         global UI_SCALE
         UI_SCALE = detect_scale()
+        _t_css0 = time.perf_counter()
         static = Gtk.CssProvider()
         self._css_load(static, scale_css(STATIC_CSS))
         Gtk.StyleContext.add_provider_for_display(
@@ -1125,6 +1139,8 @@ class Launcher(Gtk.Application):
         self.dyn = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), self.dyn, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        _t_css_ms = (time.perf_counter() - _t_css0) * 1000.0
+        pth_perf.mark("css_load", _t_css_ms)
 
         self.win = Gtk.ApplicationWindow(application=self, title="Kezdőképernyő")
         # A dokk Kezdőlapja (labwc W-h) D-Bus-on hívja: bármelyik belső oldalról
@@ -1138,8 +1154,11 @@ class Launcher(Gtk.Application):
                                transition_duration=120)
         self.root_overlay = Gtk.Overlay(hexpand=True, vexpand=True)
         self.root_overlay.set_child(self.stack)
+        _t_build0 = time.perf_counter()
         self.tiles_mgr = pth_tiles.TilesManager(self, sys.modules[__name__])
+        _t_home0 = time.perf_counter()
         self.stack.add_named(self._build_home(), "home")
+        _t_home_ms = (time.perf_counter() - _t_home0) * 1000.0
         self.stack.add_named(self._build_wifi(), "wifi")
         self.stack.add_named(self._build_bt(), "bt")
         self.stack.add_named(self._build_drawer(), "apps")
@@ -1158,6 +1177,9 @@ class Launcher(Gtk.Application):
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
         self.win.set_child(self.root_overlay)
+        _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
+        pth_perf.mark("build_home", _t_home_ms)
+        pth_perf.mark("build_pages", _t_build_ms)
         self.apply_animations()
 
         keys = Gtk.EventControllerKey()
@@ -1173,6 +1195,29 @@ class Launcher(Gtk.Application):
             self.win.maximize()  # nem fullscreen: az alsó dokk látszódjon
         self.win.present()
         self.win.set_focus(None)
+        if _PERF_ON or _PERF_BENCH:
+            _perf_timings = {
+                "import_gi_ms": round(_PERF_T_GI_MS, 2),
+                "import_modules_ms": round(_PERF_T_MOD_MS, 2),
+                "css_load_ms": round(_t_css_ms, 2),
+                "build_home_ms": round(_t_home_ms, 2),
+                "build_pages_ms": round(_t_build_ms, 2),
+                "activate_to_present_ms": round((time.perf_counter() - _PERF_T0) * 1000.0, 2),
+            }
+            _first_done = {"v": False}
+
+            def _on_first_frame(_w, _clk):
+                if _first_done["v"]:
+                    return False
+                _first_done["v"] = True
+                ff_ms = round((time.perf_counter() - _PERF_T0) * 1000.0, 2)
+                _perf_timings["first_frame_ms"] = ff_ms
+                pth_perf.mark("first_frame", ff_ms)
+                if _PERF_BENCH:
+                    pth_perf.run_benchmark(self, _perf_timings)
+                return False
+
+            self.win.add_tick_callback(_on_first_frame)
         test = bool(os.environ.get("PTH_TEST"))
         if not test:
             GLib.idle_add(self._boot_mark, priority=GLib.PRIORITY_LOW)

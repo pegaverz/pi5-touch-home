@@ -84,6 +84,7 @@ REQ_FILES=(
     "$APP/theme.py"
     "$APP/audio.py"
     "$APP/power_menu.py"
+    "$APP/perf.py"
     "$APP/settings_ui.py"
     "$APP/services_ui.py"
     "$APP/tiles.py"
