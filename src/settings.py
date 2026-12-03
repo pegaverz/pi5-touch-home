@@ -19,6 +19,8 @@ LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
 
 MAX_TILES = 12
 MIN_TILES = 1
+PKG_RE = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
+ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
 TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
@@ -125,6 +127,9 @@ def defaults(fw_path=None):
         },
         "android": {
             "autostart": False,
+            "sleep_minutes": 10,
+            "app_modes": {},
+            "keep_enabled_apps": [],
         },
         "tiles": copy.deepcopy(DEFAULT_TILES),
     }
@@ -181,8 +186,30 @@ def _merge(base, data):
     if isinstance(upd, dict) and isinstance(upd.get("dev_channel"), bool):
         out["updates"]["dev_channel"] = upd["dev_channel"]
     and_cfg = data.get("android")
-    if isinstance(and_cfg, dict) and isinstance(and_cfg.get("autostart"), bool):
-        out["android"]["autostart"] = and_cfg["autostart"]
+    if isinstance(and_cfg, dict):
+        if isinstance(and_cfg.get("autostart"), bool):
+            out["android"]["autostart"] = and_cfg["autostart"]
+        sm = and_cfg.get("sleep_minutes")
+        if isinstance(sm, int) and not isinstance(sm, bool) and sm in ANDROID_SLEEP_OPTIONS:
+            out["android"]["sleep_minutes"] = sm
+        am = and_cfg.get("app_modes")
+        if isinstance(am, dict):
+            cleaned_modes = {}
+            for k, v in am.items():
+                if isinstance(k, str) and PKG_RE.fullmatch(k.strip()) and v in ("landscape", "portrait"):
+                    cleaned_modes[k.strip()] = v
+            out["android"]["app_modes"] = cleaned_modes
+        ke = and_cfg.get("keep_enabled_apps")
+        if isinstance(ke, list):
+            seen = set()
+            cleaned_keep = []
+            for item in ke:
+                if isinstance(item, str):
+                    pkg = item.strip()
+                    if PKG_RE.fullmatch(pkg) and pkg not in seen:
+                        seen.add(pkg)
+                        cleaned_keep.append(pkg)
+            out["android"]["keep_enabled_apps"] = cleaned_keep
     if isinstance(data.get("tiles"), list):
         tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
         if tiles:

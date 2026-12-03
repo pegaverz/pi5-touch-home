@@ -26,6 +26,29 @@ IMAGE_DIRS = (
 )
 DEFAULT_TIMEOUT = 90
 
+# Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
+# A Play Áruház, Google Play szolgáltatások (gms, gsf), Beállítások és Fájlok megmarad.
+DEFAULT_DISABLED_APPS = (
+    ("com.google.android.googlequicksearchbox", "Google kereső"),
+    ("com.google.android.apps.messaging", "Üzenetek"),
+    ("com.google.android.dialer", "Telefon"),
+    ("com.google.android.contacts", "Névjegyek"),
+    ("org.lineageos.aperture", "Kamera"),
+    ("org.lineageos.recorder", "Hangrögzítő"),
+    ("org.lineageos.jelly", "LineageOS böngésző"),
+    ("org.lineageos.eleven", "Zene"),
+    ("org.lineageos.etar", "Naptár"),
+    ("com.android.deskclock", "Óra"),
+)
+DEFAULT_DISABLED_MAP = dict(DEFAULT_DISABLED_APPS)
+KEPT_CORE_APPS = (
+    ("com.android.vending", "Google Play Áruház"),
+    ("com.google.android.gms", "Google Play szolgáltatások"),
+    ("com.google.android.gsf", "Google Services Framework"),
+    ("com.android.settings", "Beállítások"),
+    ("com.android.documentsui", "Fájlok"),
+)
+
 
 def _run(cmd, timeout=10):
     try:
@@ -62,8 +85,8 @@ def container_active():
     return rc == 0 and out.strip() == "active"
 
 
-def status():
-    """'running' | 'stopped' | 'not_installed'."""
+def detailed_status():
+    """'running' | 'frozen' | 'stopped' | 'not_installed'."""
     if not is_installed():
         return "not_installed"
     if not container_active():
@@ -73,8 +96,20 @@ def status():
     if rc != 0 or "not initialized" in txt.lower():
         return "not_installed"
     if "RUNNING" in txt:
+        if re.search(r"Container:\s*FROZEN", txt):
+            return "frozen"
         return "running"
     return "stopped"
+
+
+def status():
+    """'running' | 'stopped' | 'not_installed' (a frozen is 'running'-nak számít)."""
+    st = detailed_status()
+    return "running" if st == "frozen" else st
+
+
+def is_frozen():
+    return detailed_status() == "frozen"
 
 
 def is_running():
@@ -87,15 +122,45 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
-def _ensure_tuned_once():
-    if os.path.isfile(WAYDROID_TUNED_MARKER) or not os.path.isfile(ROOT_HELPER):
-        return
-    if os.environ.get("PTH_TEST"):
-        return
-    _run(["sudo", "-n", ROOT_HELPER, "waydroid-tune"], 10)
+def sync_tune(user=None, timeout=15):
+    """Lefuttatja az egységes android-tune lépést a root segéden keresztül."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return True
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-tune"]
+    if user:
+        cmd.append(user)
+    rc, _, _ = _run(cmd, timeout=timeout)
+    return rc == 0
+
+
+def freeze():
+    """Lefagyasztja a futó Waydroid konténert (0% CPU)."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-freeze"], timeout=5)
+    return rc == 0
+
+
+def unfreeze():
+    """Felébreszti a lefagyasztott Waydroid konténert."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-unfreeze"], timeout=5)
+    return rc == 0
+
+
+def is_playing():
+    """Igaz, ha Androidban jelenleg zene vagy videó lejátszás folyik."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-playing"], timeout=5)
+    return rc == 0 and out.strip() == "playing"
 
 
 def _user_home():
+    env_home = os.environ.get("PTH_USER_HOME")
+    if env_home:
+        return os.path.expanduser(env_home)
     su = os.environ.get("SUDO_USER")
     if su and su != "root":
         try:
@@ -106,23 +171,36 @@ def _user_home():
 
 
 def density_for_window(width, height):
-    """Legnagyobb egész DPI (<= 180), amivel a rövidebb oldal >= 600 dp (tablet mód)."""
+    """Legnagyobb egész DPI (>= 120), amivel a rövidebb oldal >= 600 dp (tablet mód)."""
     shorter = min(int(width), int(height))
     if shorter <= 0:
         return 175
-    return max(120, min(180, (shorter * 160) // 601))
+    return max(120, (shorter * 160) // 601)
 
 
-def recommended_density(home_dir=None):
-    """Kiszámolja az ajánlott Android DPI-t a kijelző és a dokk magasságából."""
+def window_dimensions(home_dir=None):
+    """Visszaadja az aktuális Android ablakméret alapadatait: (képernyő_sz, képernyő_m, dokk_m)."""
     home = home_dir or _user_home()
     cfg_dir = os.path.join(home, ".config/pi5-touch-home")
-    w, h = 1280, 720
+    w, h, factor = 1280, 720, 1.0
     try:
         with open(os.path.join(cfg_dir, "display.json"), encoding="utf-8") as f:
-            mode = str(json.load(f).get("mode") or "")
+            dj = json.load(f)
+        mode = str(dj.get("mode") or "")
         if "x" in mode:
             mw, mh = (int(x) for x in mode.split("x", 1))
+            if mw > 0 and mh > 0:
+                w, h = mw, mh
+        if isinstance(dj.get("scale_factor"), (int, float)) and dj["scale_factor"] > 0:
+            factor = float(dj["scale_factor"])
+    except (OSError, ValueError):
+        pass
+    try:
+        trial_p = os.path.join(home, ".cache/pi5-touch-home/display-trial.json")
+        with open(trial_p, encoding="utf-8") as f:
+            tmode = str(json.load(f).get("new") or "")
+        if "x" in tmode:
+            mw, mh = (int(x) for x in tmode.split("x", 1))
             if mw > 0 and mh > 0:
                 w, h = mw, mh
     except (OSError, ValueError):
@@ -137,18 +215,29 @@ def recommended_density(home_dir=None):
     except (OSError, ValueError):
         pass
     if dock_h is None:
-        dock_h = max(1, round(88 * (w / 1920.0)))
+        dock_h = max(1, round(88 * (w / 1920.0) * factor))
+    return w, h, dock_h
+
+
+def recommended_density(home_dir=None):
+    """Kiszámolja az ajánlott Android DPI-t a kijelző és a dokk magasságából."""
+    w, h, dock_h = window_dimensions(home_dir)
     return density_for_window(w, max(1, h - dock_h))
 
 
-def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP, density=None):
-    """Beállítja a qemu.hw.mainkeys=1 és ro.sf.lcd_density opciókat.
+def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP,
+                          density=None, home_dir=None):
+    """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, DPI, többablakos mód).
 
     Mind a waydroid.cfg [properties] szakaszába (upgrade-biztos), mind a
     waydroid_base.prop fájlba beírja, ha léteznek. Visszaadja, hogy változott-e fájl.
     """
-    dpi = str(int(density) if density is not None else recommended_density())
-    want = {"qemu.hw.mainkeys": "1", "ro.sf.lcd_density": dpi}
+    dpi = str(int(density) if density is not None else recommended_density(home_dir))
+    want = {
+        "qemu.hw.mainkeys": "1",
+        "ro.sf.lcd_density": dpi,
+        "persist.waydroid.multi_windows": "true",
+    }
     changed = False
 
     if cfg_path and os.path.isfile(cfg_path):
@@ -202,37 +291,50 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
     return changed
 
 
-def _focus_window(pkg):
-    """Ha a Waydroid ablak már létezik (pl. minimalizálva), előrehozza."""
+def _focus_window(pkg, wait_s=0.0):
+    """Ha a Waydroid ablak létezik (pl. minimalizálva), előrehozza."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return
-    rc, out, _ = _run(["wlrctl", "toplevel", "list"], 2)
-    if rc != 0 or not out:
-        return
-    ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
+        return False
     want_pkg = f"waydroid.{pkg}".lower()
-    target = next((aid for aid in ids if aid.lower() == want_pkg), None)
-    if target is None:
-        target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
-    if target:
-        _run(["wlrctl", "toplevel", "focus", target], 2)
+    deadline = time.monotonic() + max(0.0, float(wait_s))
+    while True:
+        rc, out, _ = _run(["wlrctl", "toplevel", "list"], 2)
+        if rc == 0 and out:
+            ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
+            target = next((aid for aid in ids if aid.lower() == want_pkg), None)
+            if target is None and wait_s <= 0.0:
+                target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
+            if target:
+                _run(["wlrctl", "toplevel", "focus", target], 2)
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
 
 
 def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
-    """Elindítja a Waydroidot ha áll, és megvárja a teljes betöltést.
+    """Elindítja a Waydroidot ha áll (vagy felébreszti ha alszik), és megvárja a betöltést.
 
     Visszaadja: (siker_bool, magyar_uzenet).
     """
     if not is_installed():
         return False, "Az Android nincs telepítve"
 
-    if is_running() and is_boot_completed():
-        _ensure_tuned_once()
+    st = detailed_status()
+    if st == "frozen":
+        if on_progress:
+            on_progress("Android ébresztése…")
+        unfreeze()
+        st = detailed_status()
+
+    if st == "running" and is_boot_completed():
+        sync_tune()
         return True, "Android kész"
 
     deadline = time.monotonic() + max(10, int(timeout))
 
-    if not is_running():
+    if st == "stopped":
+        sync_tune()
         if on_progress:
             on_progress("Android indítása…")
         try:
@@ -245,18 +347,22 @@ def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
         except OSError as e:
             return False, f"Android indítási hiba: {e}"
 
-    saw_running = is_running()
+    saw_running = (detailed_status() == "running")
     if saw_running and on_progress:
         on_progress("Android betöltése…")
 
     while time.monotonic() < deadline:
         if not saw_running:
-            if is_running():
+            cur = detailed_status()
+            if cur == "frozen":
+                unfreeze()
+                cur = detailed_status()
+            if cur == "running":
                 saw_running = True
                 if on_progress:
                     on_progress("Android betöltése…")
         if saw_running and is_boot_completed():
-            _ensure_tuned_once()
+            sync_tune()
             return True, "Android kész"
         time.sleep(1.0)
 
@@ -270,7 +376,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     pkg = str(pkg or "").strip()
     if not pkg:
         return False, "Hiányzó Android csomagnév"
-    was_running = is_running() and is_boot_completed()
+    st_before = detailed_status()
+    was_ready = (st_before == "running" and is_boot_completed()) or st_before == "frozen"
     ok, msg = start_session_and_wait(timeout=timeout, on_progress=on_progress)
     if not ok:
         return False, msg
@@ -279,12 +386,12 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         on_progress("Alkalmazás megnyitása…")
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
-    attempts = 1 if was_running else 3
+    attempts = 1 if was_ready else 3
     last_err = ""
     for i in range(attempts):
         rc, out, err = _run(["waydroid", "app", "launch", pkg], 15)
         if rc == 0:
-            _focus_window(pkg)
+            _focus_window(pkg, wait_s=1.4)
             return True, "Elindítva"
         last_err = (err or out).strip().splitlines()
         last_err = last_err[-1] if last_err else "ismeretlen hiba"
@@ -294,22 +401,126 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
 
 
 def stop_session():
+    if detailed_status() == "frozen":
+        unfreeze()
     rc, out, err = _run(["waydroid", "session", "stop"], 15)
     if rc == 0:
+        if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER):
+            _run(["sudo", "-n", ROOT_HELPER, "android-umount"], 5)
         return True, "Android leállítva"
     lines = (err or out).strip().splitlines()
     return False, (lines[-1] if lines else "Android leállítási hiba")
 
 
+def list_installed_apps(home_dir=None, query_waydroid=False):
+    """Telepített Android alkalmazások listája (.desktop + ikonok + opcionális waydroid app list).
+
+    Visszaadja: [{"package": str, "name": str, "icon": str, "no_display": bool}, ...]
+    """
+    home = home_dir or _user_home()
+    apps_dir = os.path.join(home, ".local/share/applications")
+    icons_dir = os.path.join(home, ".local/share/waydroid/data/icons")
+    found = {}
+
+    if os.path.isdir(apps_dir):
+        try:
+            names = sorted(os.listdir(apps_dir))
+        except OSError:
+            names = []
+        for fn in names:
+            if not (fn.startswith("waydroid.") and fn.endswith(".desktop") and fn.count(".") > 1):
+                continue
+            pkg = fn[len("waydroid."):-len(".desktop")]
+            name, icon, no_disp = pkg, "", False
+            try:
+                with open(os.path.join(apps_dir, fn), encoding="utf-8", errors="replace") as f:
+                    in_entry = False
+                    for ln in f:
+                        s = ln.strip()
+                        if s.startswith("["):
+                            in_entry = (s == "[Desktop Entry]")
+                            continue
+                        if not in_entry or "=" not in s:
+                            continue
+                        k, v = s.split("=", 1)
+                        k, v = k.strip(), v.strip()
+                        if k == "Name" and v:
+                            name = v
+                        elif k == "Icon" and v:
+                            icon = v
+                        elif k == "NoDisplay" and v.lower() == "true":
+                            no_disp = True
+            except OSError:
+                continue
+            if not icon or not os.path.isfile(icon):
+                cand = os.path.join(icons_dir, f"{pkg}.png")
+                icon = cand if os.path.isfile(cand) else ""
+            found[pkg] = {
+                "package": pkg,
+                "name": name,
+                "icon": icon,
+                "no_display": no_disp,
+            }
+
+    if query_waydroid and detailed_status() == "running":
+        rc, out, _ = _run(["waydroid", "app", "list"], 8)
+        if rc == 0 and out:
+            cur_name = None
+            for ln in out.splitlines():
+                s = ln.strip()
+                if s.startswith("Name:"):
+                    cur_name = s.split(":", 1)[1].strip()
+                elif s.startswith("packageName:"):
+                    pkg = s.split(":", 1)[1].strip()
+                    if pkg:
+                        cand = os.path.join(icons_dir, f"{pkg}.png")
+                        prev = found.get(pkg) or {}
+                        icon = prev.get("icon") or (cand if os.path.isfile(cand) else "")
+                        found[pkg] = {
+                            "package": pkg,
+                            "name": cur_name or prev.get("name") or pkg,
+                            "icon": icon,
+                            "no_display": prev.get("no_display", False),
+                        }
+                    cur_name = None
+
+    return sorted(found.values(), key=lambda x: x["name"].lower())
+
+
+def tune_plan(settings_path=None):
+    """Visszaadja (disable_list, keep_enabled_list) párost a settings.json alapján."""
+    keep = set()
+    if settings_path and os.path.isfile(settings_path):
+        try:
+            with open(settings_path, encoding="utf-8") as f:
+                data = json.load(f)
+            raw = (data.get("android") or {}).get("keep_enabled_apps") or []
+            if isinstance(raw, list):
+                keep = {str(p).strip() for p in raw if isinstance(p, str) and p.strip()}
+        except (OSError, ValueError):
+            pass
+    to_disable = [pkg for pkg, _lbl in DEFAULT_DISABLED_APPS if pkg not in keep]
+    return to_disable, sorted(keep)
+
+
 def _cli(argv):
     if len(argv) < 2:
-        print("Használat: android.py status | start [timeout] | stop | launch <pkg> [timeout] | ensure-props", file=sys.stderr)
+        print(
+            "Használat: android.py status | detailed-status | start [timeout] | stop | "
+            "launch <pkg> [timeout] | ensure-props [--home DIR] | density-for W H | "
+            "recommended-density [HOME] | disabled-list | tune-plan [SETTINGS]",
+            file=sys.stderr,
+        )
         return 64
     cmd = argv[1]
     if cmd == "status":
         st = status()
         print(st)
         return 0 if st == "running" else 1
+    if cmd == "detailed-status":
+        st = detailed_status()
+        print(st)
+        return 0 if st in ("running", "frozen") else 1
     if cmd == "start":
         to = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else DEFAULT_TIMEOUT
         ok, msg = start_session_and_wait(timeout=to, on_progress=lambda m: print(m, flush=True))
@@ -325,7 +536,10 @@ def _cli(argv):
         print(msg)
         return 0 if ok else 1
     if cmd == "ensure-props":
-        print("changed" if ensure_waydroid_props() else "unchanged")
+        home = None
+        if len(argv) >= 4 and argv[2] == "--home":
+            home = argv[3]
+        print("changed" if ensure_waydroid_props(home_dir=home) else "unchanged")
         return 0
     if cmd == "density-for" and len(argv) >= 4:
         try:
@@ -333,6 +547,20 @@ def _cli(argv):
             return 0
         except ValueError:
             return 64
+    if cmd == "recommended-density":
+        home = argv[2] if len(argv) > 2 else None
+        print(recommended_density(home))
+        return 0
+    if cmd == "disabled-list":
+        for pkg, lbl in DEFAULT_DISABLED_APPS:
+            print(f"{pkg}\t{lbl}")
+        return 0
+    if cmd == "tune-plan":
+        sp = argv[2] if len(argv) > 2 else os.path.join(_user_home(), ".config/pi5-touch-home/settings.json")
+        dis, keep = tune_plan(sp)
+        print(" ".join(dis))
+        print(" ".join(keep))
+        return 0
     return 64
 
 

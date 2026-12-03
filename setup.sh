@@ -187,6 +187,8 @@ if android_images_present; then
         install -d /var/lib/pi5-touch-home
         date +%F > /var/lib/pi5-touch-home/android
     fi
+    rm -f /var/lib/pi5-touch-home/waydroid-tuned
+    SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
     systemctl enable waydroid-container
 else
     rm -f /var/lib/pi5-touch-home/android

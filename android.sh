@@ -49,11 +49,15 @@ fi
 echo "==> Waydroid init (letöltés nélkül)"
 systemctl stop waydroid-container 2>/dev/null || true
 waydroid init -f
-python3 "$(cd "$(dirname "$0")" && pwd)/src/android.py" ensure-props >/dev/null 2>&1 || true
 # Jelölő: Android telepítve (a config.sh a system.img + vendor.img képfájlokat is ellenőrzi)
 install -d "$STATE"
 date +%F > "$STATE/android"
 rm -f "$STATE/waydroid-tuned"
+if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then
+    SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
+else
+    python3 "$(cd "$(dirname "$0")" && pwd)/src/android.py" ensure-props --home "$H" >/dev/null 2>&1 || true
+fi
 systemctl enable --now waydroid-container
 
 echo

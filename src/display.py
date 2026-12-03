@@ -270,6 +270,27 @@ def reconfigure_labwc():
         run(["labwc", "--reconfigure"], 5)
 
 
+def sync_android_density(async_if_stopped=False):
+    """Újraszámolja az Android sűrűséget (prop + élő wm density, ha fut)."""
+    if os.environ.get("PTH_TEST"):
+        return
+    root_helper = "/opt/pi5-touch-home/pi5-touch-home-root"
+    if not os.path.isfile(root_helper):
+        return
+    try:
+        import android as pth_android
+        if not pth_android.is_installed():
+            return
+    except Exception:
+        return
+    cmd = ["sudo", "-n", root_helper, "android-tune"]
+    if async_if_stopped:
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        run(cmd, 15)
+
+
 def restart_panels():
     """A waybar és a launcher újraindul (az autostart hurkai újraindítják)."""
     if os.environ.get("PTH_TEST"):
@@ -312,6 +333,7 @@ def cmd_apply():
     factor = st["scale_factor"]
     if generate(ui_scale(width, factor), factor):
         reconfigure_labwc()
+    sync_android_density(async_if_stopped=True)
 
 
 def cmd_modes():
@@ -343,6 +365,7 @@ def cmd_set(mode):
     save(TRIAL, {"old": old, "new": f"{w}x{h}", "deadline": deadline})
     log(f"próba: {old} -> {w}x{h}")
     apply_current()
+    sync_android_density()
     restart_panels()
     if os.fork() == 0:
         os.setsid()
@@ -363,6 +386,7 @@ def cmd_keep():
     st["mode"] = t["new"]
     save(STATE, st)
     os.remove(TRIAL)
+    sync_android_density()
     log(f"megtartva: {t['new']}")
     return 0
 
@@ -376,6 +400,7 @@ def cmd_revert():
     w, h = parse_mode((t or {}).get("old") or state()["mode"])
     set_mode(w, h)
     apply_current()
+    sync_android_density()
     restart_panels()
     log(f"visszaállítva: {w}x{h}")
     return 0
@@ -416,6 +441,7 @@ def cmd_scale(val):
     save(STATE, st)
     log(f"felületméret: {f:.2f}")
     apply_current(f)
+    sync_android_density()
     restart_panels()
     return 0
 

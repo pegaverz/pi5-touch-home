@@ -717,12 +717,8 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             install -d "$STATE"
             date +%F > "$STATE/android"
         fi
-        if [ "$(SUDO_USER="$U" python3 "$APP/android.py" ensure-props 2>/dev/null || true)" = "changed" ]; then
-            rm -f "$STATE/waydroid-tuned"
-            echo "  Waydroid navigációs sáv és tablet DPI beállítva (qemu.hw.mainkeys=1, ro.sf.lcd_density)"
-        fi
-        if [ ! -f "$STATE/waydroid-tuned" ] && "$APP/pi5-touch-home-root" waydroid-tune 2>/dev/null; then
-            echo "  Waydroid animációk (0,5×) és DPI beállítva"
+        if SUDO_USER="$U" "$APP/pi5-touch-home-root" android-tune "$U" 2>/dev/null; then
+            echo "  Waydroid beállítások szinkronizálva (android-tune)"
         fi
         if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
             if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
