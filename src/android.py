@@ -17,8 +17,8 @@ import time
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
-WAYDROID_CFG = "/var/lib/waydroid/waydroid.cfg"
-WAYDROID_BASE_PROP = "/var/lib/waydroid/waydroid_base.prop"
+WAYDROID_CFG = os.environ.get("PTH_WAYDROID_CFG", "/var/lib/waydroid/waydroid.cfg")
+WAYDROID_BASE_PROP = os.environ.get("PTH_WAYDROID_BASE_PROP", "/var/lib/waydroid/waydroid_base.prop")
 IMAGE_DIRS = (
     "/var/lib/waydroid/images",
     "/etc/waydroid-extra/images",
@@ -496,7 +496,10 @@ def tune_plan(settings_path=None):
                 data = json.load(f)
             raw = (data.get("android") or {}).get("keep_enabled_apps") or []
             if isinstance(raw, list):
-                keep = {str(p).strip() for p in raw if isinstance(p, str) and p.strip()}
+                keep = {
+                    str(p).strip() for p in raw
+                    if isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", p.strip())
+                }
         except (OSError, ValueError):
             pass
     to_disable = [pkg for pkg, _lbl in DEFAULT_DISABLED_APPS if pkg not in keep]

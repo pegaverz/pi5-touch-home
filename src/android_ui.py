@@ -336,13 +336,13 @@ class AndroidUI:
             row.append(hb)
 
             b_land = Gtk.Button(css_classes=["chip"] + (["on"] if mode == "landscape" else []),
-                                width_request=px(180))
+                                width_request=px(260))
             self.m.btn_label(b_land, "Fekvő (teljes)")
             b_land.connect("clicked", lambda _b, p=pkg, n=item["name"]: self._set_app_mode(p, n, "landscape"))
             row.append(b_land)
 
             b_port = Gtk.Button(css_classes=["chip"] + (["on"] if mode == "portrait" else []),
-                                width_request=px(180))
+                                width_request=px(260))
             self.m.btn_label(b_port, "Álló (telefon)")
             b_port.connect("clicked", lambda _b, p=pkg, n=item["name"]: self._set_app_mode(p, n, "portrait"))
             row.append(b_port)
@@ -374,7 +374,7 @@ class AndroidUI:
             vb.append(_line(lbl, ("menu-title",)))
             vb.append(_line(pkg, ("info-s", "mono", "dim")))
             row.append(vb)
-            btn = Gtk.Button(css_classes=["chip", "on"], width_request=px(210))
+            btn = Gtk.Button(css_classes=["chip", "on"], width_request=px(260))
             self.m.btn_label(btn, "Visszakapcsolás")
             btn.connect("clicked", lambda _b, p=pkg, l=lbl: self._reenable_app(p, l))
             row.append(btn)

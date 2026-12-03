@@ -46,7 +46,8 @@ with open(prop_p, "w", encoding="utf-8") as f:
 
 assert android.density_for_window(1280, 661) == 175
 assert 661 * 160 / android.density_for_window(1280, 661) >= 600
-assert android.density_for_window(1920, 992) == 180
+assert android.density_for_window(1920, 992) == 264
+assert 992 * 160 / android.density_for_window(1920, 992) >= 600
 
 fake_home = os.path.join(tmp, "fake_home")
 os.makedirs(os.path.join(fake_home, ".config/pi5-touch-home/waybar"), exist_ok=True)

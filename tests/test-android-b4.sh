@@ -1,0 +1,385 @@
+#!/bin/bash
+# Homokozó teszt a B4 (Android extrák) funkcióihoz. Root nélkül fut!
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$HERE/src/android.py" ]; then
+    SRC_ROOT="$HERE/src"
+    REPO_ROOT="$HERE"
+elif [ -f "$HERE/../src/android.py" ]; then
+    SRC_ROOT="$(cd "$HERE/../src" && pwd)"
+    REPO_ROOT="$(cd "$HERE/.." && pwd)"
+else
+    echo "Nem található a src/ mappa" >&2
+    exit 1
+fi
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); echo "  OK: $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  HIBA: $1" >&2; }
+
+echo "== 1. Dinamikus sűrűség, props, settings, app_modes, alvás, vágólap =="
+python3 - "$SRC_ROOT" "$T" <<'PY'
+import json, os, sys
+src_root, tmp = sys.argv[1:3]
+sys.path.insert(0, src_root)
+os.environ["PTH_TEST"] = "1"
+
+import android
+import android_sleep
+import display
+import settings
+import waydroid_pyclip
+
+# 1a. Dinamikus sűrűség (mindig >= 600 dp, nincs 180-as korlát)
+for w, h, want in [(1280, 661, 175), (1920, 992, 264), (1920, 1010, 268), (1280, 650, 173)]:
+    got = android.density_for_window(w, h)
+    assert got == want, f"{w}x{h}: got {got}, want {want}"
+    assert h * 160 / got >= 600.0
+assert android.recommended_density  # smoke
+
+fh = os.path.join(tmp, "h1")
+os.makedirs(os.path.join(fh, ".config/pi5-touch-home/waybar"), exist_ok=True)
+open(os.path.join(fh, ".config/pi5-touch-home/display.json"), "w").write('{"mode": "1920x1080", "scale_factor": 1.0}')
+open(os.path.join(fh, ".config/pi5-touch-home/waybar/config.jsonc"), "w").write('{"height": 88}')
+assert android.recommended_density(fh) == 264
+
+cfg_p = os.path.join(tmp, "waydroid.cfg")
+prop_p = os.path.join(tmp, "waydroid_base.prop")
+open(cfg_p, "w").write("[waydroid]\narch = arm64\n\n[properties]\n")
+open(prop_p, "w").write("sys.use_memfd=true\n")
+assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is True
+assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is False
+prop_txt = open(prop_p).read()
+assert "qemu.hw.mainkeys=1\n" in prop_txt
+assert "ro.sf.lcd_density=264\n" in prop_txt
+assert "persist.waydroid.multi_windows=true\n" in prop_txt
+print("  OK: dinamikus sűrűség (720p->175, 1080p->264) és ensure_waydroid_props")
+
+# 1b. settings.py validálás (sleep_minutes, app_modes, keep_enabled_apps)
+sf = os.path.join(fh, ".config/pi5-touch-home/settings.json")
+raw = {
+    "android": {
+        "autostart": True,
+        "sleep_minutes": 999,  # érvénytelen -> visszaáll 10-re
+        "app_modes": {"com.android.vending": "portrait", "bad;pkg": "portrait", "com.google.android.youtube": "invalid"},
+        "keep_enabled_apps": ["com.android.deskclock", "bad/pkg", "com.android.deskclock"],
+    }
+}
+open(sf, "w").write(json.dumps(raw))
+loaded = settings.load(sf)
+assert loaded["android"]["sleep_minutes"] == 10
+assert loaded["android"]["app_modes"] == {"com.android.vending": "portrait"}
+assert loaded["android"]["keep_enabled_apps"] == ["com.android.deskclock"]
+
+raw["android"]["sleep_minutes"] = 30
+open(sf, "w").write(json.dumps(raw))
+assert settings.load(sf)["android"]["sleep_minutes"] == 30
+print("  OK: settings.py android mezők validálása")
+
+# 1c. labwc álló ablak szabályok (720p és 1080p)
+rules_720 = display.android_window_rules_xml(1280, 720, 59, settings_path=sf)
+assert 'identifier="waydroid.com.android.vending"' in rules_720
+assert 'width="372" height="661"' in rules_720
+assert 'x="454" y="0"' in rules_720
+rules_1080 = display.android_window_rules_xml(1920, 1080, 88, settings_path=sf)
+assert 'width="558" height="992"' in rules_1080
+assert 'x="681" y="0"' in rules_1080
+print("  OK: labwc álló (9:16) ablakgeometria 720p-n és 1080p-n")
+
+# 1d. tune_plan és letiltott appok listája
+dis, keep = android.tune_plan(sf)
+assert "com.android.deskclock" not in dis
+assert "com.google.android.googlequicksearchbox" in dis
+assert "com.android.vending" not in dis
+assert "com.google.android.gms" not in dis
+assert keep == ["com.android.deskclock"]
+print("  OK: android.tune_plan tiszteletben tartja a keep_enabled_apps listát")
+
+# 1e. list_installed_apps (.desktop + ikon PNG)
+app_dir = os.path.join(fh, ".local/share/applications")
+icon_dir = os.path.join(fh, ".local/share/waydroid/data/icons")
+os.makedirs(app_dir, exist_ok=True)
+os.makedirs(icon_dir, exist_ok=True)
+open(os.path.join(icon_dir, "com.google.android.youtube.png"), "wb").write(b"\x89PNG\r\n\x1a\n")
+open(os.path.join(app_dir, "waydroid.com.google.android.youtube.desktop"), "w").write(
+    "[Desktop Entry]\nType=Application\nName=YouTube\nIcon=" + os.path.join(icon_dir, "com.google.android.youtube.png") + "\n"
+)
+apps = android.list_installed_apps(home_dir=fh)
+assert len(apps) == 1 and apps[0]["package"] == "com.google.android.youtube" and apps[0]["name"] == "YouTube"
+assert apps[0]["icon"].endswith("com.google.android.youtube.png")
+print("  OK: list_installed_apps névvel és saját ikonnal")
+
+# 1f. AndroidSleepManager állapotgép (lejátszás alatt nem fagyaszt, koppintásra ébred)
+fake_time = [1000.0]
+state = {"win": None, "cstate": "RUNNING", "playing": False, "sleep_m": 10, "frozen_cnt": 0, "unfrozen_cnt": 0}
+def freeze():
+    state["cstate"] = "FROZEN"; state["frozen_cnt"] += 1; return True
+def unfreeze():
+    state["cstate"] = "RUNNING"; state["unfrozen_cnt"] += 1; return True
+
+mgr = android_sleep.AndroidSleepManager(
+    get_sleep_minutes=lambda: state["sleep_m"],
+    active_window_fn=lambda: state["win"],
+    container_state_fn=lambda: state["cstate"],
+    is_playing_fn=lambda: state["playing"],
+    freeze_fn=freeze,
+    unfreeze_fn=unfreeze,
+    now_fn=lambda: fake_time[0],
+)
+assert mgr.step() == "idle_waiting"
+fake_time[0] += 599
+assert mgr.step() == "idle_waiting"
+state["playing"] = True
+fake_time[0] += 10
+assert mgr.step() == "playing"
+assert state["cstate"] == "RUNNING"
+fake_time[0] += 35
+state["playing"] = False
+assert mgr.step() == "frozen_now"
+assert state["cstate"] == "FROZEN" and state["frozen_cnt"] == 1
+state["win"] = "waydroid.com.google.android.youtube"
+assert mgr.step() == "unfrozen"
+assert state["cstate"] == "RUNNING" and state["unfrozen_cnt"] == 1
+state["sleep_m"] = 0
+state["win"] = None
+fake_time[0] += 1200
+assert mgr.step() == "disabled"
+print("  OK: AndroidSleepManager (tétlen->fagyaszt, lejátszás védelme, koppintásra ébred)")
+
+# 1g. Közös vágólap (waydroid_pyclip mock wl-copy/wl-paste)
+clip_file = os.path.join(tmp, "clip.txt")
+mime_file = os.path.join(tmp, "mime.txt")
+bin_dir = os.path.join(tmp, "bin")
+os.makedirs(bin_dir, exist_ok=True)
+wl_copy = os.path.join(bin_dir, "wl-copy")
+wl_paste = os.path.join(bin_dir, "wl-paste")
+open(wl_copy, "w").write(f"""#!/bin/sh
+if [ "$1" = "--clear" ]; then : > "{clip_file}"; : > "{mime_file}"; exit 0; fi
+cat > "{clip_file}"
+printf 'text/plain;charset=utf-8\\n' > "{mime_file}"
+""")
+open(wl_paste, "w").write(f"""#!/bin/sh
+if [ "$1" = "--list-types" ]; then cat "{mime_file}" 2>/dev/null || true; exit 0; fi
+cat "{clip_file}" 2>/dev/null || true
+""")
+os.chmod(wl_copy, 0o755); os.chmod(wl_paste, 0o755)
+os.environ["PTH_WL_COPY"] = wl_copy
+os.environ["PTH_WL_PASTE"] = wl_paste
+
+waydroid_pyclip.copy("Árvíztűrő tükörfúrógép 🍲")
+assert waydroid_pyclip.paste() == "Árvíztűrő tükörfúrógép 🍲"
+open(mime_file, "w").write("image/png\n")
+assert waydroid_pyclip.paste() == ""
+waydroid_pyclip.copy("")
+assert open(clip_file).read() == ""
+print("  OK: waydroid_pyclip (UTF-8 oda-vissza, nem-szöveges MIME védelem)")
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 7)) || FAIL=$((FAIL + 1))
+
+echo "== 2. pi5-touch-home-root B4 parancsok paraméter-ellenőrzése =="
+for bad_cmd in \
+    "waydroid-state extra" \
+    "waydroid-freeze extra" \
+    "waydroid-unfreeze extra" \
+    "waydroid-playing extra" \
+    "android-app-enable" \
+    "android-app-enable bad;pkg" \
+    "android-app-disable bad/pkg" \
+    "android-mount u1 extra"
+do
+    # shellcheck disable=SC2086
+    "$SRC_ROOT/pi5-touch-home-root" $bad_cmd >/dev/null 2>&1; rc=$?
+    if [ "$rc" -eq 64 ]; then
+        ok "elutasítva (64): $bad_cmd"
+    else
+        bad "hibás rc=$rc (várt: 64): $bad_cmd"
+    fi
+done
+
+echo "== 3. config.sh rc.xml XML + android_window_rules_xml érvényesség =="
+if [ -f "$REPO_ROOT/config.sh" ] && [ -f "$SRC_ROOT/launcher.py" ]; then
+    python3 - "$REPO_ROOT/config.sh" "$SRC_ROOT" "$T" <<'PY'
+import os, re, subprocess, sys, xml.etree.ElementTree as ET
+cfg, src_root, tmp = sys.argv[1:4]
+sys.path.insert(0, src_root)
+import display
+
+s = open(cfg, encoding="utf-8").read()
+rc_m = re.search(r"cat > \"\$APP/labwc/rc\.xml\" <<'EOF'\n(.*?)\nEOF\n", s, re.S)
+assert rc_m and "<!--ANDROID-WINDOW-RULES-->" in rc_m.group(1)
+kb = subprocess.check_output([sys.executable, os.path.join(src_root, "launcher.py"), "--keybinds"],
+                             text=True, env=dict(os.environ, PTH_SETTINGS="/nonexistent"))
+sf = os.path.join(tmp, "s.json")
+open(sf, "w").write('{"android": {"app_modes": {"com.android.vending": "portrait"}}}')
+rules = display.android_window_rules_xml(1280, 720, 59, settings_path=sf)
+rc_xml = rc_m.group(1).replace("<!--APP-KEYBINDS-->", kb.rstrip()).replace("<!--ANDROID-WINDOW-RULES-->", rules)
+ET.fromstring(rc_xml)
+print("  OK: rc.xml érvényes XML Android álló szabályokkal együtt")
+PY
+    [ $? -eq 0 ] && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
+fi
+
+echo "== 4. Szintaxis-ellenőrzés (bash -n, py_compile) =="
+SYN_OK=1
+for f in "$SRC_ROOT"/*.py; do
+    python3 -m py_compile "$f" || SYN_OK=0
+done
+for f in "$SRC_ROOT/pi5-touch-home-root" "$SRC_ROOT/pi5-touch-home-check" "$SRC_ROOT/pi5-touch-home-uninstall"; do
+    bash -n "$f" || SYN_OK=0
+done
+if [ -f "$REPO_ROOT/config.sh" ]; then
+    for f in "$REPO_ROOT/config.sh" "$REPO_ROOT/setup.sh" "$REPO_ROOT/android.sh"; do
+        bash -n "$f" || SYN_OK=0
+    done
+fi
+[ "$SYN_OK" = 1 ] && ok "minden Python és bash fájl szintaxisa érvényes" || bad "szintaktikai hiba"
+
+echo "== 5. android-tune homokozó (friss Waydroid könyvtár, idempotencia, Play Áruház visszaállítás) =="
+AT="$T/android-tune"
+mkdir -p "$AT/state" "$AT/home/.config/pi5-touch-home/waybar" "$AT/wd" "$AT/bin" "$AT/data"
+printf '{"mode":"1920x1080","scale_factor":1.0}\n' > "$AT/home/.config/pi5-touch-home/display.json"
+printf '{"height":88}\n' > "$AT/home/.config/pi5-touch-home/waybar/config.jsonc"
+printf '{"android":{"keep_enabled_apps":["com.android.deskclock"]}}\n' > "$AT/home/.config/pi5-touch-home/settings.json"
+printf '[waydroid]\narch = arm64\n\n[properties]\n' > "$AT/wd/waydroid.cfg"
+printf 'sys.use_memfd=true\n' > "$AT/wd/waydroid_base.prop"
+
+# Mock Android belső állapot fájlok
+printf '1.0\n' > "$AT/data/window_animation_scale"
+printf '1.0\n' > "$AT/data/transition_animation_scale"
+printf '1.0\n' > "$AT/data/animator_duration_scale"
+printf '1\n' > "$AT/data/accelerometer_rotation"
+printf '0\n' > "$AT/data/user_rotation"
+printf '175\n' > "$AT/data/density"
+printf 'package:com.google.android.googlequicksearchbox\npackage:com.android.deskclock\npackage:com.android.vending\n' > "$AT/data/enabled_pkgs"
+printf '' > "$AT/data/disabled_pkgs"
+: > "$AT/data/ops.log"
+
+cat > "$AT/bin/waydroid" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$AT/bin/lxc-info" <<'EOF'
+#!/bin/sh
+echo "RUNNING"
+EOF
+cat > "$AT/bin/lxc-attach" <<EOF
+#!/bin/bash
+last=""
+for arg in "\$@"; do last="\$arg"; done
+case "\$last" in
+    *getprop*|sys.boot_completed) echo "1"; exit 0 ;;
+esac
+# Futtassuk a belső shell scriptet mock Android parancsokkal
+MOCK_BIN="$AT/android_bin"
+mkdir -p "\$MOCK_BIN"
+cat > "\$MOCK_BIN/settings" <<'MS'
+#!/bin/bash
+if [ "\$1" = "get" ]; then
+    cat "$AT/data/\$3" 2>/dev/null || echo "null"
+elif [ "\$1" = "put" ]; then
+    echo "settings put \$2 \$3 \$4" >> "$AT/data/ops.log"
+    printf '%s\n' "\$4" > "$AT/data/\$3"
+fi
+MS
+cat > "\$MOCK_BIN/wm" <<'MS'
+#!/bin/bash
+if [ "\$1" = "density" ] && [ -z "\$2" ]; then
+    echo "Physical density: 180"
+    echo "Override density: \$(cat "$AT/data/density")"
+elif [ "\$1" = "density" ]; then
+    echo "wm density \$2" >> "$AT/data/ops.log"
+    printf '%s\n' "\$2" > "$AT/data/density"
+fi
+MS
+cat > "\$MOCK_BIN/pm" <<'MS'
+#!/bin/bash
+if [ "\$1" = "list" ] && [ "\$3" = "-e" ]; then
+    cat "$AT/data/enabled_pkgs"
+elif [ "\$1" = "list" ] && [ "\$3" = "-d" ]; then
+    cat "$AT/data/disabled_pkgs"
+elif [ "\$1" = "disable-user" ]; then
+    pkg="\${@: -1}"
+    echo "pm disable \$pkg" >> "$AT/data/ops.log"
+    grep -vx "package:\$pkg" "$AT/data/enabled_pkgs" > "$AT/data/enabled_pkgs.tmp" || true
+    mv "$AT/data/enabled_pkgs.tmp" "$AT/data/enabled_pkgs"
+    printf 'package:%s\n' "\$pkg" >> "$AT/data/disabled_pkgs"
+elif [ "\$1" = "enable" ]; then
+    pkg="\${@: -1}"
+    echo "pm enable \$pkg" >> "$AT/data/ops.log"
+    grep -vx "package:\$pkg" "$AT/data/disabled_pkgs" > "$AT/data/disabled_pkgs.tmp" || true
+    mv "$AT/data/disabled_pkgs.tmp" "$AT/data/disabled_pkgs"
+    printf 'package:%s\n' "\$pkg" >> "$AT/data/enabled_pkgs"
+fi
+MS
+cat > "\$MOCK_BIN/am" <<'MS'
+#!/bin/bash
+exit 0
+MS
+chmod +x "\$MOCK_BIN/settings" "\$MOCK_BIN/wm" "\$MOCK_BIN/pm" "\$MOCK_BIN/am"
+PATH="\$MOCK_BIN:\$PATH" /bin/bash -c "\$last"
+EOF
+chmod +x "$AT/bin/waydroid" "$AT/bin/lxc-info" "$AT/bin/lxc-attach"
+
+sed -e "s#^STATE=.*#STATE=$AT/state#" \
+    -e "s#^APP_DIR=.*#APP_DIR=$SRC_ROOT#" \
+    -e "s#^SSH_HOME_OVERRIDE=.*#SSH_HOME_OVERRIDE=$AT/home#" \
+    -e "s#^WAYDROID_LXC_DIR=.*#WAYDROID_LXC_DIR=$AT/lxc#" \
+    -e "s#^WAYDROID_CFG_FILE=.*#WAYDROID_CFG_FILE=$AT/wd/waydroid.cfg#" \
+    -e "s#^WAYDROID_BASE_PROP_FILE=.*#WAYDROID_BASE_PROP_FILE=$AT/wd/waydroid_base.prop#" \
+    -e "s#install -d \"\$STATE\"#mkdir -p \"\$STATE\"#" \
+    -e "s#PTH_USER_HOME#HOME#g" \
+    "$SRC_ROOT/pi5-touch-home-root" > "$AT/rt"
+# Az android_tune_run-ban a SUDO_USER/USER és /data/.pth-tuned helyett a tesztmappát használjuk
+sed -i "s#/data/\.pth-tuned#$AT/data/.pth-tuned#g" "$AT/rt"
+
+U_CUR="$(id -un)"
+TUNE_ENV=(
+    "PATH=$AT/bin:$PATH"
+    "PTH_USER_HOME=$AT/home"
+    "PTH_WAYDROID_CFG=$AT/wd/waydroid.cfg"
+    "PTH_WAYDROID_BASE_PROP=$AT/wd/waydroid_base.prop"
+)
+env "${TUNE_ENV[@]}" bash "$AT/rt" android-tune "$U_CUR"
+TUNE_RC=$?
+if [ "$TUNE_RC" -eq 0 ] &&
+   [ -f "$AT/state/waydroid-tuned" ] &&
+   [ -f "$AT/data/.pth-tuned" ] &&
+   grep -q 'ro.sf.lcd_density=264' "$AT/wd/waydroid_base.prop" &&
+   [ "$(cat "$AT/data/density")" = "264" ] &&
+   [ "$(cat "$AT/data/window_animation_scale")" = "0.5" ] &&
+   grep -q 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs" &&
+   grep -q 'package:com.android.deskclock' "$AT/data/enabled_pkgs"; then
+    ok "android-tune friss adatkönyvtáron (264 dpi, 0.5x anim, takarítás, deskclock megtartva)"
+else
+    bad "android-tune friss adatkönyvtáron (rc=$TUNE_RC)"
+fi
+
+# Idempotencia: 2. futásnál ne legyen új ops.log művelet
+: > "$AT/data/ops.log"
+env "${TUNE_ENV[@]}" bash "$AT/rt" android-tune "$U_CUR"
+if [ ! -s "$AT/data/ops.log" ]; then
+    ok "android-tune idempotens (2. futás nem módosított semmit)"
+else
+    bad "android-tune nem idempotens: $(cat "$AT/data/ops.log")"
+fi
+
+# Play Áruház visszaállítja a Google keresőt -> android-tune újra letiltja
+printf 'package:com.google.android.googlequicksearchbox\n' >> "$AT/data/enabled_pkgs"
+grep -vx 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs" > "$AT/data/disabled_pkgs.tmp" || true
+mv "$AT/data/disabled_pkgs.tmp" "$AT/data/disabled_pkgs"
+env "${TUNE_ENV[@]}" bash "$AT/rt" android-tune "$U_CUR"
+if grep -q 'pm disable com.google.android.googlequicksearchbox' "$AT/data/ops.log" &&
+   grep -q 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs"; then
+    ok "android-tune visszaállítja a Play Áruház által visszakapcsolt app tiltását"
+else
+    bad "android-tune nem tiltotta újra a visszakapcsolt appot"
+fi
+
+echo
+echo "Eredmény: $PASS OK, $FAIL HIBA"
+[ "$FAIL" -eq 0 ]
