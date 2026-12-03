@@ -169,11 +169,11 @@ def keybinds_xml_for(apps):
         if not key:
             continue
         if not match:  # mindig a parancs fut (pl. Android: maga indít/vár és hozza előre)
-            out.append(f"""    <keybind key="W-{key}">
+            out.append(f"""    <keybind key="W-{key}" overrideInhibition="yes">
       <action name="Execute" command="python3 /opt/pi5-touch-home/launcher.py --open {i}" />
     </keybind>""")
             continue
-        out.append(f"""    <keybind key="W-{key}">
+        out.append(f"""    <keybind key="W-{key}" overrideInhibition="yes">
       <action name="ForEach">
         <query identifier="{match}" />
         <then><action name="Focus" /><action name="Raise" /></then>

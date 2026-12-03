@@ -82,6 +82,8 @@ REQ_FILES=(
     "$APP/launcher.py"
     "$APP/settings.py"
     "$APP/android.py"
+    "$APP/nav.py"
+    "$APP/waydroid_input.py"
     "$APP/theme.py"
     "$APP/audio.py"
     "$APP/power_menu.py"
@@ -342,6 +344,13 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             ok "Android (Waydroid) képfájlok megvannak, waydroid-container első használatkor indul (D-Bus)"
         else
             err "Android képfájlok megvannak, de a waydroid-container nincs engedélyezve ($WD_EN)"
+        fi
+        if [ -f /var/lib/waydroid/waydroid_base.prop ]; then
+            if grep -qx 'qemu.hw.mainkeys=1' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
+                ok "Android navigációs sáv elrejtve (qemu.hw.mainkeys=1)"
+            else
+                warn "Hiányzik a qemu.hw.mainkeys=1 a /var/lib/waydroid/waydroid_base.prop-ból (config.sh pótolja)"
+            fi
         fi
     else
         ok "Android nincs telepítve (waydroid-container nem szükséges)"

@@ -1,0 +1,162 @@
+#!/bin/bash
+# Homokozó teszt az Android navigációhoz (android.py, nav.py, waydroid_input.py,
+# pi5-touch-home-root paraméterek, config.sh sablonok). Root nélkül fut!
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$HERE/src/nav.py" ]; then
+    SRC_ROOT="$HERE/src"
+    REPO_ROOT="$HERE"
+elif [ -f "$HERE/../src/nav.py" ]; then
+    SRC_ROOT="$(cd "$HERE/../src" && pwd)"
+    REPO_ROOT="$(cd "$HERE/.." && pwd)"
+else
+    echo "Nem található a src/ mappa" >&2
+    exit 1
+fi
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); echo "  OK: $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  HIBA: $1" >&2; }
+
+echo "== 1. android.ensure_waydroid_props + nav.py + waydroid_input.py tesztek =="
+python3 - "$SRC_ROOT" "$T" <<'PY'
+import os, stat, subprocess, sys, threading, time
+src_root, tmp = sys.argv[1:3]
+sys.path.insert(0, src_root)
+os.environ["PTH_TEST"] = "1"
+os.environ["PTH_WD_SOCK"] = os.path.join(tmp, "wd.sock")
+os.environ["PTH_WD_LOCK"] = os.path.join(tmp, "wd.lock")
+
+import android
+import nav
+import waydroid_input
+
+# 1a. ensure_waydroid_props
+cfg_p = os.path.join(tmp, "waydroid.cfg")
+prop_p = os.path.join(tmp, "waydroid_base.prop")
+with open(cfg_p, "w", encoding="utf-8") as f:
+    f.write("[waydroid]\narch = arm64\n\n[properties]\n")
+with open(prop_p, "w", encoding="utf-8") as f:
+    f.write("sys.use_memfd=true\nro.adb.secure=1\n")
+
+assert android.ensure_waydroid_props(cfg_p, prop_p) is True
+assert android.ensure_waydroid_props(cfg_p, prop_p) is False, "idempotens"
+assert "qemu.hw.mainkeys = 1" in open(cfg_p, encoding="utf-8").read()
+assert "qemu.hw.mainkeys=1\n" in open(prop_p, encoding="utf-8").read()
+print("  OK: ensure_waydroid_props (waydroid.cfg + waydroid_base.prop, idempotens)")
+
+# 1b. is_android_app_id
+for aid in ("Waydroid", "waydroid", "waydroid.com.android.vending", "waydroid.com.google.android.youtube"):
+    assert nav.is_android_app_id(aid) is True, aid
+for aid in ("", None, "chromium", "chrome-www.youtube.com__-Default", "org.gnome.Nautilus", "mywaydroid"):
+    assert nav.is_android_app_id(aid) is False, aid
+print("  OK: is_android_app_id felismerés")
+
+# 1c. nav.go_back útválasztás (mock wlrctl, wtype, sudo)
+log_file = os.path.join(tmp, "calls.log")
+bin_dir = os.path.join(tmp, "bin")
+os.makedirs(bin_dir, exist_ok=True)
+state_file = os.path.join(tmp, "active.txt")
+
+def write_exe(name, content):
+    p = os.path.join(bin_dir, name)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.chmod(p, 0o755)
+    return p
+
+wlrctl_mock = write_exe("wlrctl", f"""#!/bin/sh
+cat "{state_file}"
+""")
+wtype_mock = write_exe("wtype", f"""#!/bin/sh
+echo "wtype:$*" >> "{log_file}"
+""")
+sudo_mock = write_exe("sudo", f"""#!/bin/sh
+echo "sudo:$*" >> "{log_file}"
+""")
+env_save = os.environ["PATH"]
+os.environ["PATH"] = bin_dir + ":" + env_save
+
+for active, expected in [
+    ("waydroid.com.android.vending: Google Play Store\n", "sudo:-n /opt/root waydroid-back"),
+    ("Waydroid: Waydroid\n", "sudo:-n /opt/root waydroid-back"),
+    ("", "wtype:-k Escape"),
+    ("chromium: YouTube - Chromium\n", "wtype:-M alt -k Left -m alt"),
+]:
+    open(state_file, "w", encoding="utf-8").write(active)
+    open(log_file, "w", encoding="utf-8").write("")
+    rc = nav.go_back(from_keybind=False, wlrctl_bin=wlrctl_mock, wtype_bin=wtype_mock, root_helper="/opt/root")
+    assert rc == 0, rc
+    got = open(log_file, encoding="utf-8").read().strip()
+    assert got == expected, f"active={active!r} got={got!r} want={expected!r}"
+os.environ["PATH"] = env_save
+print("  OK: nav.go_back útválasztás (Android / Launcher / Chromium)")
+
+# 1d. waydroid_input tartós csatorna + késésmérés mock héjjal
+mock_shell = write_exe("mock_android_sh", """#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+        *__PTH_OK__*) echo "__PTH_OK__" ;;
+    esac
+done
+""")
+sock_p = os.environ["PTH_WD_SOCK"]
+lock_p = os.environ["PTH_WD_LOCK"]
+t = threading.Thread(
+    target=waydroid_input.run_daemon,
+    kwargs={"attach_argv": [mock_shell], "sock_path": sock_p, "lock_path": lock_p},
+    daemon=True,
+)
+t.start()
+for _ in range(50):
+    if os.path.exists(sock_p):
+        break
+    time.sleep(0.02)
+assert os.path.exists(sock_p), "socket nem jött létre"
+assert stat.S_IMODE(os.stat(sock_p).st_mode) == 0o600, "socket jogosultság nem 0600"
+
+t0 = time.monotonic()
+for _ in range(10):
+    assert waydroid_input.send_action("back", sock_path=sock_p) == 0
+dt_ms = (time.monotonic() - t0) * 1000.0 / 10.0
+assert dt_ms < 50.0, f"túl lassú: {dt_ms:.1f} ms"
+assert waydroid_input.send_action("invalid", sock_path=sock_p) == 64
+print(f"  OK: waydroid_input tartós csatorna (átlag {dt_ms:.2f} ms/kérés, mód 0600)")
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 4)) || FAIL=$((FAIL + 1))
+
+echo "== 2. pi5-touch-home-root waydroid-back paraméter-ellenőrzés =="
+"$SRC_ROOT/pi5-touch-home-root" waydroid-back extra >/dev/null 2>&1; rc=$?
+if [ "$rc" -eq 64 ]; then
+    ok "waydroid-back extra paraméter elutasítva (64)"
+else
+    bad "waydroid-back extra paraméter rc=$rc (várt: 64)"
+fi
+
+if [ -f "$REPO_ROOT/config.sh" ] && [ -f "$SRC_ROOT/launcher.py" ]; then
+    echo "== 3. config.sh rc.xml + waybar JSON érvényesség =="
+    python3 - "$REPO_ROOT/config.sh" "$SRC_ROOT/launcher.py" <<'PY'
+import json, os, re, subprocess, sys, xml.etree.ElementTree as ET
+cfg, lpy = sys.argv[1:3]
+s = open(cfg, encoding="utf-8").read()
+rc_m = re.search(r"cat > \"\$APP/labwc/rc\.xml\" <<'EOF'\n(.*?)\nEOF\n", s, re.S)
+wb_m = re.search(r"cat > \"\$APP/waybar/config\.jsonc\" <<'EOF'\n(.*?)\nEOF\n", s, re.S)
+assert rc_m and wb_m
+kb = subprocess.check_output([sys.executable, lpy, "--keybinds"], text=True, env=dict(os.environ, PTH_SETTINGS="/nonexistent"))
+rc_xml = rc_m.group(1).replace("<!--APP-KEYBINDS-->", kb.rstrip())
+ET.fromstring(rc_xml)
+wb = json.loads(wb_m.group(1))
+assert "nav.py back" in wb["custom/back"]["on-click"]
+print("  OK: rc.xml érvényes XML és waybar/config.jsonc érvényes JSON")
+PY
+    [ $? -eq 0 ] && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
+fi
+
+echo
+echo "Eredmény: $PASS OK, $FAIL HIBA"
+[ "$FAIL" -eq 0 ]

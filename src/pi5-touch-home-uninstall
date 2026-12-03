@@ -165,6 +165,8 @@ command -v dconf >/dev/null 2>&1 && dconf update || true
 rm -f /etc/modules-load.d/pi5-touch-home.conf
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
 rm -f /run/pi5-touch-home-fan-policy
+pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
+rm -f /run/pi5-touch-home-waydroid-input.sock /run/pi5-touch-home-waydroid-input.lock
 rm -f /var/snap/chromium/current/policies/managed/pi5-touch-home.json
 rm -rf /var/snap/chromium/common/pi5-touch-home
 

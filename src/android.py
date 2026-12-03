@@ -5,6 +5,7 @@ Ha az Android még nem fut, elindítja a Waydroid munkamenetet, megvárja amíg
 valóban betölt (Session RUNNING + sys.boot_completed == 1), és csak utána
 nyitja meg a kért alkalmazást. Nem importál GTK-t, így CLI-ből is gyors.
 """
+import configparser
 import os
 import re
 import subprocess
@@ -15,6 +16,7 @@ ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 WAYDROID_CFG = "/var/lib/waydroid/waydroid.cfg"
+WAYDROID_BASE_PROP = "/var/lib/waydroid/waydroid_base.prop"
 IMAGE_DIRS = (
     "/var/lib/waydroid/images",
     "/etc/waydroid-extra/images",
@@ -91,6 +93,72 @@ def _ensure_tuned_once():
     _run(["sudo", "-n", ROOT_HELPER, "waydroid-tune"], 10)
 
 
+def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP):
+    """Beállítja a qemu.hw.mainkeys=1 opciót (Android navigációs sáv teljes elrejtése).
+
+    Mind a waydroid.cfg [properties] szakaszába (upgrade-biztos), mind a
+    waydroid_base.prop fájlba beírja, ha léteznek. Visszaadja, hogy változott-e fájl.
+    """
+    changed = False
+    if cfg_path and os.path.isfile(cfg_path):
+        cp = configparser.ConfigParser()
+        cp.optionxform = str
+        cp.read(cfg_path, encoding="utf-8")
+        if "properties" not in cp:
+            cp["properties"] = {}
+        if cp["properties"].get("qemu.hw.mainkeys") != "1":
+            cp["properties"]["qemu.hw.mainkeys"] = "1"
+            tmp = cfg_path + ".pth-tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                cp.write(f)
+            os.replace(tmp, cfg_path)
+            changed = True
+
+    if base_prop_path and os.path.isfile(base_prop_path):
+        with open(base_prop_path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+        out = []
+        found = False
+        file_changed = False
+        for ln in lines:
+            if ln.strip().startswith("qemu.hw.mainkeys="):
+                if not found:
+                    out.append("qemu.hw.mainkeys=1")
+                    if ln.strip() != "qemu.hw.mainkeys=1":
+                        file_changed = True
+                    found = True
+                else:
+                    file_changed = True
+            else:
+                out.append(ln)
+        if not found:
+            out.append("qemu.hw.mainkeys=1")
+            file_changed = True
+        if file_changed:
+            tmp = base_prop_path + ".pth-tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("\n".join(out) + "\n")
+            os.replace(tmp, base_prop_path)
+            changed = True
+    return changed
+
+
+def _focus_window(pkg):
+    """Ha a Waydroid ablak már létezik (pl. minimalizálva), előrehozza."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return
+    rc, out, _ = _run(["wlrctl", "toplevel", "list"], 2)
+    if rc != 0 or not out:
+        return
+    ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
+    want_pkg = f"waydroid.{pkg}".lower()
+    target = next((aid for aid in ids if aid.lower() == want_pkg), None)
+    if target is None:
+        target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
+    if target:
+        _run(["wlrctl", "toplevel", "focus", target], 2)
+
+
 def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
     """Elindítja a Waydroidot ha áll, és megvárja a teljes betöltést.
 
@@ -157,6 +225,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     for i in range(attempts):
         rc, out, err = _run(["waydroid", "app", "launch", pkg], 15)
         if rc == 0:
+            _focus_window(pkg)
             return True, "Elindítva"
         last_err = (err or out).strip().splitlines()
         last_err = last_err[-1] if last_err else "ismeretlen hiba"
@@ -175,7 +244,7 @@ def stop_session():
 
 def _cli(argv):
     if len(argv) < 2:
-        print("Használat: android.py status | start [timeout] | stop | launch <pkg> [timeout]", file=sys.stderr)
+        print("Használat: android.py status | start [timeout] | stop | launch <pkg> [timeout] | ensure-props", file=sys.stderr)
         return 64
     cmd = argv[1]
     if cmd == "status":
@@ -196,6 +265,9 @@ def _cli(argv):
         ok, msg = launch_app(argv[2], timeout=to, on_progress=lambda m: print(m, flush=True))
         print(msg)
         return 0 if ok else 1
+    if cmd == "ensure-props":
+        print("changed" if ensure_waydroid_props() else "unchanged")
+        return 0
     return 64
 
 

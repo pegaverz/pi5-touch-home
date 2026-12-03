@@ -24,6 +24,7 @@
 #   pi5-touch-home-root ssh pair-stop                Párosítási mód azonnali lezárása
 #   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról (mentéssel és rollback-kel)
 #   pi5-touch-home-root waydroid-tune                Waydroid 0.5x animációk beállítása (ha fut)
+#   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
 set -u
 TZ=/sys/class/thermal/thermal_zone0
@@ -935,8 +936,13 @@ waydroid-tune)
     install -d "$STATE"
     date +%F > "$STATE/waydroid-tuned"
     ;;
+waydroid-back)
+    [ "$#" -eq 1 ] || exit 64
+    [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
+    exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" send back
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | waydroid-tune" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | waydroid-tune | waydroid-back" >&2
     exit 64
     ;;
 esac

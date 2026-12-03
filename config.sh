@@ -51,6 +51,8 @@ install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
+install -m 755 "$SRC/src/nav.py" "$APP/nav.py"
+install -m 755 "$SRC/src/waydroid_input.py" "$APP/waydroid_input.py"
 install -m 644 "$SRC/src/theme.py" "$APP/theme.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
 install -m 644 "$SRC/src/power_menu.py" "$APP/power_menu.py"
@@ -372,7 +374,7 @@ if [ -z "$DEV" ] || [ ! -r "$DEV" ]; then
     sleep 60; exit 1
 fi
 exec lisgd -d "$DEV" -w 1920 -h 1080 \
-    -g "1,LR,L,*,R,wtype -M logo -k BackSpace -m logo" \
+    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back" \
     -g "1,DU,B,*,R,wtype -M logo -k h -m logo" \
     -g "1,UD,T,*,R,wtype -k Escape"
 EOF
@@ -417,11 +419,10 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
 
   <keyboard>
     <default />
-    <keybind key="W-h">
+    <keybind key="W-h" overrideInhibition="yes">
       <action name="ForEach">
-        <query identifier="chrom*" />
-        <query identifier="waydroid*" />
-        <then><action name="Iconify" /></then>
+        <query identifier="io.pi5touchhome.Launcher" />
+        <else><action name="Iconify" /></else>
       </action>
       <action name="ForEach">
         <query identifier="io.pi5touchhome.Launcher" />
@@ -430,16 +431,11 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
       <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
       <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
     </keybind>
-    <keybind key="W-BackSpace">
-      <action name="If">
-        <query identifier="waydroid*" />
-        <query identifier="io.pi5touchhome.Launcher" />
-        <then><action name="Execute" command="sh -c 'sleep 0.2; wtype -k Escape'" /></then>
-        <else><action name="Execute" command="sh -c 'sleep 0.2; wtype -M alt -k Left -m alt'" /></else>
-      </action>
+    <keybind key="W-BackSpace" overrideInhibition="yes">
+      <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py back --from-keybind" />
     </keybind>
 <!--APP-KEYBINDS-->
-    <keybind key="W-F4">
+    <keybind key="W-F4" overrideInhibition="yes">
       <action name="If">
         <query identifier="io.pi5touchhome.Launcher" />
         <else><action name="Close" /></else>
@@ -483,7 +479,7 @@ cat > "$APP/waybar/config.jsonc" <<'EOF'
   "modules-right": ["custom/kb", "custom/close"],
 
   "custom/back":  { "format": "← Vissza",     "tooltip": false,
-                    "on-click": "wtype -M logo -k BackSpace -m logo" },
+                    "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
   "custom/home":  { "format": "Kezdőlap",     "tooltip": false,
                     "on-click": "wtype -M logo -k h -m logo" },
   "custom/kb":    { "format": "Billentyűzet", "tooltip": false,
@@ -715,10 +711,14 @@ android_images_present() {
     return 1
 }
 if systemctl cat waydroid-container.service >/dev/null 2>&1; then
+    pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
     if android_images_present; then
         if [ ! -f "$STATE/android" ]; then
             install -d "$STATE"
             date +%F > "$STATE/android"
+        fi
+        if [ "$(python3 "$APP/android.py" ensure-props 2>/dev/null || true)" = "changed" ]; then
+            echo "  Waydroid navigációs sáv elrejtve (qemu.hw.mainkeys=1)"
         fi
         if [ ! -f "$STATE/waydroid-tuned" ] && "$APP/pi5-touch-home-root" waydroid-tune 2>/dev/null; then
             echo "  Waydroid animációk: 0,5× beállítva"
