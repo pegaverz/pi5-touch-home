@@ -579,54 +579,43 @@ WL='$wl'
 WT='$wt'
 WR='$wr'
 WB='$wb'
-if [ \"\$MODE\" = 'landscape' ]; then
-    WMODE=1
-else
-    WMODE=5
-fi
 setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
 settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
 COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
 if [ \"\$ACT\" = 'launch' ]; then
     if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-        am start --windowingMode \"\$WMODE\" -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
-            am start --windowingMode \"\$WMODE\" -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
+            am start --windowingMode 5 -p \"\$PKG\" >/dev/null 2>&1 || exit 1
     else
-        am start --windowingMode \"\$WMODE\" -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
     fi
 fi
 find_tids() {
     am stack list 2>/dev/null | tr -d '\r' | sed -n \"s/.*taskId=\\([0-9][0-9]*\\):[^A-Za-z0-9_.]*\${PKG}[\\/ ].*/\\1/p\"
 }
-if [ \"\$ACT\" = 'apply' ] && [ \"\$MODE\" = 'landscape' ]; then
+TRIES=1
+[ \"\$ACT\" = 'launch' ] && TRIES=15
+TIDS=''
+i=0
+while [ \"\$i\" -lt \"\$TRIES\" ]; do
     TIDS=\"\$(find_tids)\"
-    if [ -n \"\$TIDS\" ] && [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-        am start --windowingMode 1 -n \"\$COMP\" >/dev/null 2>&1 || true
+    [ -n \"\$TIDS\" ] && break
+    i=\$((i + 1))
+    sleep 0.2
+done
+if [ -n \"\$TIDS\" ]; then
+    if [ \"\$ACT\" = 'apply' ] && [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
+        am start --windowingMode 5 -n \"\$COMP\" >/dev/null 2>&1 || true
+        sleep 0.15
     fi
-fi
-if [ \"\$MODE\" = 'portrait' ]; then
-    TRIES=1
-    [ \"\$ACT\" = 'launch' ] && TRIES=15
-    TIDS=''
-    i=0
-    while [ \"\$i\" -lt \"\$TRIES\" ]; do
-        TIDS=\"\$(find_tids)\"
-        [ -n \"\$TIDS\" ] && break
-        i=\$((i + 1))
-        sleep 0.2
+    for tid in \$TIDS; do
+        am task resizeable \"\$tid\" 2 >/dev/null 2>&1 || true
+        am task resize \"\$tid\" \"\$WL\" \"\$WT\" \"\$WR\" \"\$WB\" >/dev/null 2>&1 || true
     done
-    if [ -n \"\$TIDS\" ]; then
-        if [ \"\$ACT\" = 'apply' ] && [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-            am start --windowingMode 5 -n \"\$COMP\" >/dev/null 2>&1 || true
-            sleep 0.2
-        fi
-        for tid in \$TIDS; do
-            am task resizeable \"\$tid\" 2 >/dev/null 2>&1 || true
-            am task resize \"\$tid\" \"\$WL\" \"\$WT\" \"\$WR\" \"\$WB\" >/dev/null 2>&1 || true
-        done
-    fi
 fi
+echo \"PKG=\$PKG MODE=\$MODE BOUNDS=\${WL},\${WT},\${WR},\${WB} TIDS=\$TIDS\"
+am stack list 2>/dev/null | tr -d '\r' | grep -E \"taskId=.*\${PKG}\" || true
 "
 }
 

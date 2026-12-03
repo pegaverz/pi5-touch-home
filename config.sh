@@ -456,7 +456,7 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
       <action name="Maximize" />
     </windowRule>
     <windowRule identifier="chrom*"><action name="Maximize" /></windowRule>
-    <windowRule identifier="waydroid*" serverDecoration="no"><action name="Maximize" /></windowRule>
+    <windowRule identifier="waydroid*" serverDecoration="no"><action name="MoveTo" x="0" y="0" /></windowRule>
 <!--ANDROID-WINDOW-RULES-->
   </windowRules>
 </labwc_config>

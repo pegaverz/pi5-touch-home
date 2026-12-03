@@ -227,7 +227,6 @@ def android_window_rules_xml(w, h, dock_h, settings_path=None):
         rules.append(
             f'    <windowRule identifier="waydroid.{pkg}" serverDecoration="no">\n'
             f'      <action name="UnMaximize" />\n'
-            f'      <action name="ResizeTo" width="{pw}" height="{uh}" />\n'
             f'      <action name="MoveTo" x="{px_x}" y="0" />\n'
             f'    </windowRule>'
         )
