@@ -435,6 +435,14 @@ def cmd_set(mode):
     restart_panels()
     if os.fork() == 0:
         os.setsid()
+        try:
+            devnull = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(devnull, fd)
+            if devnull > 2:
+                os.close(devnull)
+        except OSError:
+            pass
         time.sleep(max(1.0, deadline - time.time()) + 1)
         t = load(TRIAL, None)
         if t and t.get("deadline") == deadline:

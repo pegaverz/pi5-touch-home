@@ -81,15 +81,19 @@ open(sf, "w").write(json.dumps(raw))
 assert settings.load(sf)["android"]["sleep_minutes"] == 30
 print("  OK: settings.py android mezők validálása")
 
-# 1c. labwc álló ablak szabályok (720p és 1080p)
+# 1c. labwc álló ablak szabályok és Android task geometria (720p és 1080p)
+assert display.portrait_geometry(1280, 720, 59) == (372, 661, 454)
+assert display.portrait_geometry(1920, 1080, 88) == (558, 992, 681)
+assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("portrait", 0, 0, 558, 992)
+assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 0, 0, 1920, 992)
 rules_720 = display.android_window_rules_xml(1280, 720, 59, settings_path=sf)
 assert 'identifier="waydroid.com.android.vending"' in rules_720
-assert 'width="372" height="661"' in rules_720
+assert '<action name="UnMaximize" />' in rules_720
 assert 'x="454" y="0"' in rules_720
+assert 'ResizeTo' not in rules_720
 rules_1080 = display.android_window_rules_xml(1920, 1080, 88, settings_path=sf)
-assert 'width="558" height="992"' in rules_1080
 assert 'x="681" y="0"' in rules_1080
-print("  OK: labwc álló (9:16) ablakgeometria 720p-n és 1080p-n")
+print("  OK: labwc és Android álló/fekvő ablakgeometria 720p-n és 1080p-n")
 
 # 1d. tune_plan és letiltott appok listája
 dis, keep = android.tune_plan(sf)
@@ -190,7 +194,12 @@ for bad_cmd in \
     "android-app-enable" \
     "android-app-enable bad;pkg" \
     "android-app-disable bad/pkg" \
-    "android-mount u1 extra"
+    "android-mount u1 extra" \
+    "android-window" \
+    "android-window bad com.android.vending landscape 0 0 1280 661" \
+    "android-window launch bad;pkg landscape 0 0 1280 661" \
+    "android-window launch com.android.vending invalid 0 0 1280 661" \
+    "android-window launch com.android.vending portrait 500 0 400 661"
 do
     # shellcheck disable=SC2086
     "$SRC_ROOT/pi5-touch-home-root" $bad_cmd >/dev/null 2>&1; rc=$?

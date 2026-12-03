@@ -335,8 +335,8 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
     return changed
 
 
-def _focus_window(pkg, wait_s=0.0):
-    """Ha a Waydroid ablak létezik (pl. minimalizálva), előrehozza."""
+def _focus_window(pkg, wait_s=0.0, mode=None):
+    """Ha a Waydroid ablak létezik (pl. minimalizálva), előrehozza és alkalmazza a módot."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return False
     want_pkg = f"waydroid.{pkg}".lower()
@@ -349,6 +349,11 @@ def _focus_window(pkg, wait_s=0.0):
             if target is None and wait_s <= 0.0:
                 target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
             if target:
+                if mode == "landscape":
+                    _run(["wlrctl", "toplevel", "maximize", target], 2)
+                    time.sleep(0.15)
+                elif mode == "portrait":
+                    _run(["wlrctl", "toplevel", "unmaximize", target], 2)
                 _run(["wlrctl", "toplevel", "focus", target], 2)
                 return True
         if time.monotonic() >= deadline:
@@ -445,12 +450,16 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, 15)
         if rc == 0:
-            _focus_window(pkg, wait_s=1.8)
+            _focus_window(pkg, wait_s=1.8, mode=mode)
+            if use_helper and mode == "landscape":
+                # Ha előzőleg egy álló (keskeny) app összehúzta a virtuális kijelzőt,
+                # a maximize után újrahúzzuk az Android task méretét teljes szélességre.
+                apply_app_window(pkg)
             return True, "Elindítva"
         if use_helper and i == 0:
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if rc2 == 0:
-                _focus_window(pkg, wait_s=1.8)
+                _focus_window(pkg, wait_s=1.8, mode=mode)
                 return True, "Elindítva"
             out, err = out2 or out, err2 or err
         last_err = (err or out).strip().splitlines()
