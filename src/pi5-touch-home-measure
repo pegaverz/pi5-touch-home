@@ -10,7 +10,8 @@ OUT="$HOME/.cache/pi5-touch-home/measurements.txt"; mkdir -p "$(dirname "$OUT")"
 
 cpu() { awk '/^cpu /{print $5+$6, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat; }
 gpu() { [ -n "$G" ] && awk 'NR>1{t=$2} $1=="render"{r=$4} NR>1{a+=$4} END{print t, r, a}' "$G"; }
-VC=vcgencmd; $VC get_throttled >/dev/null 2>&1 || VC="sudo -n vcgencmd"
+# A /dev/vcio sokszor csak rootnak írható: akkor a root segéd fix, olvasó vcgencmd lekérdezései
+VC=vcgencmd; $VC get_throttled >/dev/null 2>&1 || VC="sudo -n /opt/pi5-touch-home/pi5-touch-home-root vcgencmd"
 
 MODE="$(WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" wlr-randr 2>/dev/null | awk '/current/{print $1; exit}')"
 read -r i0 t0 <<<"$(cpu)"; read -r g0 r0 a0 <<<"$(gpu)"

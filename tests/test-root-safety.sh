@@ -251,6 +251,32 @@ done
 bash "$T/rtp" android-window apply Waydroid landscape 1280 607 >/dev/null 2>&1; rc=$?
 check "[ $rc -ne 64 ]" "root segéd: android-window apply Waydroid továbbra is érvényes"
 
+echo "== 3.8 sudoers és root környezet: nincs nyers vcgencmd, fix lekérdezések, tiszta env =="
+check "grep -q 'NOPASSWD: \$APP/pi5-touch-home-root\" >' '$C' && ! grep -q 'NOPASSWD: /usr/bin/vcgencmd' '$C'" "sudoers: csak a root segéd (nyers vcgencmd nélkül)"
+check "! grep -rn \"sudo -n vcgencmd\\|sudo -n /usr/bin/vcgencmd\" '$S'/*.py '$S/pi5-touch-home-measure' | grep -q ." "sehol nincs nyers 'sudo -n vcgencmd' hívás"
+check "grep -q 'VCG_ROOT = f\"sudo -n {ROOT_HELPER} vcgencmd\"' '$S/launcher.py' && grep -q \"V='{VCG_ROOT}'\" '$S/launcher.py' && grep -q \"V='{self.m.VCG_ROOT}'\" '$S/settings_ui.py'" "launcher / settings_ui: a root segéd vcgencmd alparancsa a tartalék"
+cat > "$T/vc" <<'EOF'
+#!/bin/bash
+echo "ARGS=$*"
+echo "ENV=$(env | grep -cE '^(PTH_|PYTHON|GIT_|LD_)')"
+EOF
+chmod +x "$T/vc"
+sed -e "s#^VC=.*#VC=$T/vc#" "$ROOT" > "$T/rtv"
+for q in "get_throttled" "pmic_read_adc EXT5V_V" "pmic_read_adc VDD_CORE_V" "measure_clock arm" "measure_clock v3d" \
+         "get_config arm_freq" "get_config v3d_freq" "measure_temp"; do
+    # shellcheck disable=SC2086
+    O="$(bash "$T/rtv" vcgencmd $q 2>&1)"; rc=$?
+    check "[ $rc -eq 0 ] && echo \"\$O\" | grep -qx 'ARGS=$q'" "vcgencmd $q: átmegy, változatlan paraméterekkel"
+done
+for q in "set_logging level=0" "vcos log" "get_config int" "otp_dump" "" "get_throttled;id" "measure_clock arm extra"; do
+    # shellcheck disable=SC2086
+    bash "$T/rtv" vcgencmd $q >/dev/null 2>&1; rc=$?
+    check "[ $rc -eq 64 ]" "vcgencmd '$q': elutasítva (64)"
+done
+O="$(env PTH_X=1 PYTHONPATH=/tmp/evil PYTHONSTARTUP=/tmp/x GIT_DIR=/tmp/g LD_PRELOAD= bash "$T/rtv" vcgencmd get_throttled 2>&1)"
+check "echo \"\$O\" | grep -qx 'ENV=0'" "PTH_* / PYTHON* / GIT_* / LD_* változók törölve"
+check "head -60 '$ROOT' | grep -q '^umask 022' && head -60 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
+
 echo
 echo "Eredmény: $PASS OK, $FAIL HIBA"
 [ "$FAIL" -eq 0 ]

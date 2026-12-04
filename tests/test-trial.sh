@@ -6,7 +6,9 @@ set -u
 K=$HOME/.cache/pi5-touch-home-test; T=$K/trial; OUT=$1; LOAD=$2
 rm -rf "$T"; mkdir -p "$T/state" "$T/pol/policy0"
 echo 2000000 > "$T/pol/policy0/scaling_max_freq"
-RUN=$(sudo -n /usr/bin/vcgencmd get_config arm_freq | cut -d= -f2)
+V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V="sudo -n /opt/pi5-touch-home/pi5-touch-home-root vcgencmd"
+$V get_throttled >/dev/null 2>&1 || V="sudo -n /usr/bin/vcgencmd"   # régi (3.8 előtti) telepítés
+RUN=$($V get_config arm_freq | cut -d= -f2)
 printf '[all]\narm_freq=%s\nusb_max_current_enable=1\n' "$RUN" > "$T/config.txt"
 printf '#!/bin/sh\necho "$2=%s"\n' "$RUN" > "$T/vc"; chmod +x "$T/vc"
 sed -e "s#^FW=.*#FW=$T/config.txt#" -e "s#^FWCFG=.*#FWCFG=$K/src/pth_fwcfg.py#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^VC=.*#VC=$T/vc#" \

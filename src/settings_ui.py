@@ -1364,7 +1364,8 @@ class SettingsUI:
                 if "VDD_CORE" not in cur:
                     self.dev_power_info.set_label(cur + f"\nVDD_CORE: {vcore}")
         self.m.run_async(
-            ["sh", "-c", "V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V='sudo -n vcgencmd'; $V pmic_read_adc VDD_CORE_V"],
+            ["sh", "-c", "V=vcgencmd; $V get_throttled >/dev/null 2>&1 || "
+                         f"V='{self.m.VCG_ROOT}'; $V pmic_read_adc VDD_CORE_V"],
             done, 6,
         )
 

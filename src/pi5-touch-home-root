@@ -36,8 +36,22 @@
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
+#   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
+#                                                    throttled, órajel, config, hő); a nyers vcgencmd
+#                                                    nincs a sudoersben
 # Az usb_max_current_enable=1 sort SOHA nem érinti (írás előtt ellenőrzi).
 set -u
+# Biztonságos környezet: umask 022, rootként fix PATH, és a viselkedést befolyásoló
+# Python / Pi5 Touch Home / git / dinamikus linker változók törlése.
+umask 022
+if [ "$(id -u)" -eq 0 ]; then
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+fi
+for _pth_v in $(compgen -e); do
+    case "$_pth_v" in PYTHON*|PTH_*|GIT_*|LD_*) unset "$_pth_v" 2>/dev/null || true ;; esac
+done
+unset _pth_v
 TZ=/sys/class/thermal/thermal_zone0
 SAVED=/run/pi5-touch-home-fan-policy
 FW=/boot/firmware/config.txt
@@ -1652,8 +1666,21 @@ waydroid-info)
     wd_lxc waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
+vcgencmd)
+    # Csak ezek a fix, olvasó lekérdezések (Rendszer / Teljesítmény oldal, pi5-touch-home-measure):
+    # táp feszültség, VDD_CORE, throttled, órajel (mért / beállított), hőmérséklet
+    shift
+    for _a in "$@"; do [[ "$_a" =~ ^[A-Za-z0-9_]{1,32}$ ]] || { echo "érvénytelen vcgencmd paraméter" >&2; exit 64; }; done
+    case "$*" in
+        "get_throttled"|"measure_temp"|"pmic_read_adc"|"pmic_read_adc EXT5V_V"|"pmic_read_adc VDD_CORE_V"|\
+        "measure_clock arm"|"measure_clock v3d"|"measure_clock core"|"measure_volts core"|\
+        "get_config arm_freq"|"get_config v3d_freq"|"get_config over_voltage_delta") ;;
+        *) echo "nem engedélyezett vcgencmd lekérdezés: $*" >&2; exit 64 ;;
+    esac
+    exec "$VC" "$@"
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

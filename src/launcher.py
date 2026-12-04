@@ -257,6 +257,8 @@ BOOT_LOG = os.path.expanduser("~/.cache/pi5-touch-home/boots.json")
 
 # Root műveletek (ventilátor, SSD SMART, órajel, SMB): csak ez a segéd fut jelszó nélkül
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
+# vcgencmd rootként: csak a root segéd fix, olvasó lekérdezései (sudoersben nincs nyers vcgencmd)
+VCG_ROOT = f"sudo -n {ROOT_HELPER} vcgencmd"
 FAN_STEPS = [20, 40, 60, 80, 100]   # kézi fokozatok (%)
 FAN_SAFE_TEMP = 75                  # kézi módban e felett (°C) visszavált automatikusra
 SPEED_MB = 512                      # SSD sebességmérés mérete
@@ -2194,7 +2196,9 @@ class Launcher(Gtk.Application):
             vcmd = (f"V='{self._vcg_prefix}'; $V pmic_read_adc EXT5V_V; $V get_throttled; "
                     "$V measure_clock arm | sed s/^/arm_/; $V measure_clock v3d | sed s/^/v3d_/")
         else:
-            vcmd = ("V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V='sudo -n vcgencmd'; "
+            # A /dev/vcio sokszor csak rootnak írható: akkor a root segéd fix, csak olvasó
+            # vcgencmd lekérdezései (a nyers vcgencmd nincs a sudoersben)
+            vcmd = (f"V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V='{VCG_ROOT}'; "
                     "echo PTH_VCG=$V; $V pmic_read_adc EXT5V_V; $V get_throttled; "
                     "$V measure_clock arm | sed s/^/arm_/; $V get_config arm_freq; "
                     "$V measure_clock v3d | sed s/^/v3d_/; $V get_config v3d_freq")

@@ -750,9 +750,10 @@ user_put "$KB/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 SUDO_USER="$U" "$APP/pi5-touch-home-root" tiles-sync "$U" >/dev/null ||
     warn "A webapp ikonok / .desktop fájlok szinkronizálása nem sikerült (tiles-sync) – a következő mentés újra próbálja"
 
-# Sudoers: csak vcgencmd és a szigorúan ellenőrzött root segéd fut jelszó nélkül
+# Sudoers: csak a szigorúan ellenőrzött root segéd fut jelszó nélkül (a vcgencmd lekérdezések
+# is rajta át, fix alparancsként: pi5-touch-home-root vcgencmd …; nyers vcgencmd nincs)
 SUDO_FILE=/etc/sudoers.d/pi5-touch-home
-echo "$U ALL=(root) NOPASSWD: /usr/bin/vcgencmd, $APP/pi5-touch-home-root" > "$SUDO_FILE.tmp"
+echo "$U ALL=(root) NOPASSWD: $APP/pi5-touch-home-root" > "$SUDO_FILE.tmp"
 chmod 440 "$SUDO_FILE.tmp"
 if visudo -cf "$SUDO_FILE.tmp" >/dev/null; then
     mv -f "$SUDO_FILE.tmp" "$SUDO_FILE"
