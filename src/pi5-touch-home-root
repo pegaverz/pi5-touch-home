@@ -537,46 +537,95 @@ fi
 '"$script"
 }
 
+# home_path HOME REL: a HOME alatti útvonal kanonikus alakja (a HOME kanonikus helye + REL),
+# ha egyetlen létező komponense sem symlink és nincs benne . / .. (rootként a felhasználó
+# egy symlinkkel máshová, pl. /etc alá irányíthatná a csatolást). Hiba: 1.
+home_path() {
+    local base cur part rel="$2"
+    base="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+    cur="$base"
+    local IFS=/
+    for part in $rel; do
+        [ -n "$part" ] || continue
+        case "$part" in .|..) return 1 ;; esac
+        cur="$cur/$part"
+        [ -L "$cur" ] && return 1
+    done
+    [ "$(realpath -m -- "$cur" 2>/dev/null)" = "$cur" ] || return 1
+    printf '%s\n' "$cur"
+}
+
+# mounted_at ÚTVONAL: pontosan ez a (kanonikus) útvonal csatolási pont-e a mountinfo szerint
+MOUNTINFO=/proc/self/mountinfo
+mounted_at() {
+    # A mountinfo a szóközt, tabot, újsort és backslasht oktálisan (\040 …) írja
+    awk -v w="$1" '{ m = $5; gsub(/\\040/, " ", m); gsub(/\\011/, "\t", m); gsub(/\\012/, "\n", m)
+        gsub(/\\134/, "\\\\", m); if (m == w) f = 1 } END { exit !f }' "$MOUNTINFO" 2>/dev/null
+}
+
 android_mount_library() {
     local u="$1" uh="$2" uid_u gid_u lib media0 target idmap_spec
     uid_u="$(id -u "$u")" || return 1
     gid_u="$(id -g "$u")" || return 1
-    lib="$uh/Könyvtár"
+    lib="$(home_path "$uh" "Könyvtár")" || {
+        android_library_status failed
+        echo "a Könyvtár útvonala nem biztonságos (symlink) – nincs csatolás" >&2; return 2
+    }
     for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
         user_mkdir "$u" "$lib/$sub" || return 1
     done
-    media0="$uh/.local/share/waydroid/data/media/0"
+    [ -d "$lib" ] && [ ! -L "$lib" ] || return 1
+    media0="$(home_path "$uh" ".local/share/waydroid/data/media/0")" || {
+        android_library_status failed
+        echo "a Waydroid adatkönyvtár útvonala nem biztonságos (symlink) – nincs csatolás" >&2; return 2
+    }
     [ -d "$media0" ] || return 0
     target="$media0/Könyvtár"
-    if findmnt -rn "$target" >/dev/null 2>&1; then
+    [ -L "$target" ] && { android_library_status failed; echo "a csatolási pont symlink – nincs csatolás" >&2; return 2; }
+    if mounted_at "$target"; then
         # Csak az UID-leképezett (idmapped) vagy bindfs csatolás írható Androidból; egy régi,
         # sima bind csatolást lecserélünk, különben a felület hamisan „írható”-t mutatna.
-        if findmnt -rn -o FSTYPE,VFS-OPTIONS "$target" 2>/dev/null | grep -qE '(^fuse|idmapped)'; then
+        if findmnt -rn -o FSTYPE,VFS-OPTIONS --mountpoint "$target" 2>/dev/null | grep -qE '(^fuse|idmapped)'; then
             android_library_status ok
             return 0
         fi
-        umount "$target" 2>/dev/null || {
+        umount -- "$target" 2>/dev/null || {
             android_library_status plain
             echo "a Könyvtár sima (UID-leképezés nélküli) csatolással fut, Androidból csak olvasható" >&2
             return 2
         }
     fi
-    install -d -o 1023 -g 1023 -m 0770 "$target" || return 1
+    if [ ! -d "$target" ]; then
+        mkdir -m 0770 -- "$target" && chown -h 1023:1023 -- "$target" || return 1
+    fi
+    [ -d "$target" ] && [ ! -L "$target" ] || return 1
     idmap_spec="u:0:0:1 g:0:0:1 u:1023:${uid_u}:1 g:1023:${gid_u}:1"
-    if mount --bind -o "X-mount.idmap=${idmap_spec}" "$lib" "$target" 2>/dev/null; then
-        android_library_status ok
-        return 0
+    if mount --bind -o "X-mount.idmap=${idmap_spec}" -- "$lib" "$target" 2>/dev/null; then
+        library_mount_verify "$target" && return 0
+        return 2
     fi
     if command -v bindfs >/dev/null 2>&1 &&
        bindfs -u 1023 -g 1023 --create-for-user="$uid_u" --create-for-group="$gid_u" \
             -o allow_other "$lib" "$target" 2>/dev/null; then
-        android_library_status ok
-        return 0
+        library_mount_verify "$target" && return 0
+        return 2
     fi
     # Nincs csendes visszaesés sima „mount --bind”-ra: az Androidból nem lenne írható.
     android_library_status failed
     echo "a Könyvtár csatolása nem sikerült (a kernel/fájlrendszer nem támogatja az X-mount.idmap-et, bindfs nincs)" >&2
     return 2
+}
+
+# Csatolás után: tényleg a kanonikus célon van-e (ha közben symlinkre cserélték, leválasztjuk)
+library_mount_verify() {
+    if mounted_at "$1" && [ "$(realpath -e -- "$1" 2>/dev/null)" = "$1" ]; then
+        android_library_status ok
+        return 0
+    fi
+    umount -l -- "$1" 2>/dev/null || true
+    android_library_status failed
+    echo "a Könyvtár csatolása nem a várt helyre került – leválasztva" >&2
+    return 1
 }
 
 # A Könyvtár csatolás utolsó eredménye a felületnek (ok | plain | failed)
@@ -589,10 +638,13 @@ android_library_status() {
 
 android_umount_library() {
     local uh="$1" target
-    target="$uh/.local/share/waydroid/data/media/0/Könyvtár"
-    if findmnt -rn "$target" >/dev/null 2>&1; then
-        umount "$target" 2>/dev/null || umount -l "$target" 2>/dev/null || true
+    target="$(home_path "$uh" ".local/share/waydroid/data/media/0/Könyvtár")" || {
+        echo "a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás" >&2; return 2
+    }
+    if mounted_at "$target"; then
+        umount -- "$target" 2>/dev/null || umount -l -- "$target" 2>/dev/null || true
     fi
+    return 0
 }
 
 android_tune_run() {
