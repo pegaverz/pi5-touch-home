@@ -110,6 +110,11 @@ kv_set() {
 }
 num() { [[ "${1:-}" =~ ^[0-9]+$ ]] && echo "$1" || echo "${2:-0}"; }
 
+# Android csomagnév – egységes minta (root segéd, settings.py, android.py, tiles.py):
+# betűvel kezdődik (kötőjellel soha), legalább két pontokkal tagolt rész, max 255 karakter
+PKG_RE='^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$'
+valid_pkg() { [ "${#1}" -le 255 ] && [[ "$1" =~ $PKG_RE ]]; }
+
 # A felhasználó mappájába a felhasználó jogán írunk (runuser): rootként egy felhasználói
 # symlink tetszőleges rendszerfájlra mutathatna. (Homokozóban, nem rootként közvetlenül fut.)
 as_user() {
@@ -766,7 +771,9 @@ android_window_apply() {
     local u="${6:-}" st t0 was_frozen=0 rc
     case "$act" in launch|apply|close|active) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
     if [ "$act" = "launch" ] || [ "$act" = "apply" ]; then
-        [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
+        # „Waydroid” = a teljes Android-ablak (csak ablakmód-váltáshoz)
+        valid_pkg "$pkg" || { [ "$act" = apply ] && [ "$pkg" = Waydroid ]; } ||
+            { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
         case "$mode" in landscape|portrait) ;; *) echo "érvénytelen ablakmód: $mode" >&2; return 64 ;; esac
         for v in "$w" "$h"; do
             [[ "$v" =~ ^[0-9]{3,4}$ ]] && [ "$v" -ge 200 ] && [ "$v" -le 7680 ] || {
@@ -774,7 +781,7 @@ android_window_apply() {
             }
         done
     elif [ "$act" = "close" ]; then
-        [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
+        valid_pkg "$pkg" || [ "$pkg" = Waydroid ] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
     fi
 
     case "$act" in
@@ -1600,7 +1607,7 @@ android-umount)
 android-app-enable|android-app-disable)
     [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
     PKG="${2:-}"
-    [[ "$PKG" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $PKG" >&2; exit 64; }
+    valid_pkg "$PKG" || { echo "érvénytelen csomagnév: $PKG" >&2; exit 64; }
     U_APP=""
     if [ -n "${3:-}" ]; then
         U_APP="$(resolve_target_user "$3")" || exit $?

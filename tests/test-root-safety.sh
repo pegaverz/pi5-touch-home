@@ -211,6 +211,46 @@ sys.exit(0 if ok else 1)
 PY
 [ $? -eq 0 ] && PASS=$((PASS + 5)) || FAIL=$((FAIL + 1))
 
+echo "== 3.7 Egységes Android csomagnév-minta (root segéd, settings.py, android.py) =="
+GOOD_PKGS="com.xiaomi.smarthome com.google.android.youtube org.lineageos.jelly a.b com.x1.y_2 com.foo.3d"
+BAD_PKGS="-x.y waydroid com. .com.x com..x 1com.x com.x- com.x-y com;id.x com.x/y"
+grep -E '^(PKG_RE=|valid_pkg\(\) \{)' "$ROOT" > "$T/vp.sh"
+for p in $GOOD_PKGS; do check "( . '$T/vp.sh'; valid_pkg '$p' )" "bash valid_pkg elfogadja: $p"; done
+for p in $BAD_PKGS; do check "! ( . '$T/vp.sh'; valid_pkg '$p' )" "bash valid_pkg elutasítja: $p"; done
+check "! ( . '$T/vp.sh'; valid_pkg \"com.\$(printf 'a%.0s' \$(seq 1 260))\" )" "bash valid_pkg elutasítja: 255 karakternél hosszabb"
+python3 - "$S" "$GOOD_PKGS" "$BAD_PKGS" <<'PY'
+import os, sys
+os.environ["PTH_TEST"] = "1"
+sys.path.insert(0, sys.argv[1])
+import settings as st, android as an
+good, bad = sys.argv[2].split(), sys.argv[3].split()
+r = all(st.valid_package(p) and an.valid_package(p) for p in good) and \
+    not any(st.valid_package(p) or an.valid_package(p) for p in bad)
+print(("  OK" if r else "  HIBA") + ": settings.py és android.py ugyanazt fogadja el, mint a root segéd")
+r2 = an._valid_pkg("Waydroid") and not an.valid_package("Waydroid")
+print(("  OK" if r2 else "  HIBA") + ": a „Waydroid” álnév csak ablakműveletnél érvényes")
+ok3, msg = an.launch_app("-x.y")
+r3 = (not ok3) and "Érvénytelen" in msg
+print(("  OK" if r3 else "  HIBA") + ": launch_app kötőjellel kezdődő csomagnevet nem indít")
+m = st._merge(st.defaults(), {"android": {"app_modes": {"com.xiaomi.smarthome": "portrait", "-x.y": "portrait"},
+                                          "keep_enabled_apps": ["com.android.gallery3d", "bad-pkg"]}})
+r4 = m["android"]["app_modes"] == {"com.xiaomi.smarthome": "portrait"} and \
+     m["android"]["keep_enabled_apps"] == ["com.android.gallery3d"]
+print(("  OK" if r4 else "  HIBA") + ": settings.json: valódi csomagnevek megmaradnak, a hibásak nem jutnak tovább")
+sys.exit(0 if (r and r2 and r3 and r4) else 1)
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 4)) || FAIL=$((FAIL + 1))
+sed -e "s#^STATE=.*#STATE=$T/pkstate#" -e "s#^WAYDROID_LOCK=.*#WAYDROID_LOCK=$T/wd.lock#" \
+    -e "s#^WAYDROID_LXC_DIR=.*#WAYDROID_LXC_DIR=$T/nolxc#" "$ROOT" > "$T/rtp"
+for a in "android-window launch -x.y landscape 1280 607" "android-window close --help" \
+         "android-app-enable -x.y" "android-app-disable com.x;id" "android-window launch Waydroid landscape 1280 607"; do
+    # shellcheck disable=SC2086
+    bash "$T/rtp" $a >/dev/null 2>&1; rc=$?
+    check "[ $rc -eq 64 ]" "root segéd elutasítja (64): $a"
+done
+bash "$T/rtp" android-window apply Waydroid landscape 1280 607 >/dev/null 2>&1; rc=$?
+check "[ $rc -ne 64 ]" "root segéd: android-window apply Waydroid továbbra is érvényes"
+
 echo
 echo "Eredmény: $PASS OK, $FAIL HIBA"
 [ "$FAIL" -eq 0 ]

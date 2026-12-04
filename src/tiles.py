@@ -821,7 +821,7 @@ class TilesManager:
             }
         else:  # android
             pkg = self.ed_pkg.get_text().strip()
-            if not pkg or not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", pkg):
+            if not pkg or not pth_settings.valid_package(pkg):
                 self.edit_status.set_label("Adj meg érvényes Android csomagnevet (pl. com.xiaomi.smarthome)")
                 return
             new_tile = {

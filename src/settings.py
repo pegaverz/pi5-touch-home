@@ -22,7 +22,13 @@ LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
 
 MAX_TILES = 12
 MIN_TILES = 1
-PKG_RE = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
+# Android csomagnév – egységes minta (root segéd, settings.py, android.py, tiles.py):
+# betűvel kezdődik (kötőjellel soha), legalább két pontokkal tagolt rész, max 255 karakter
+PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+
+
+def valid_package(pkg):
+    return isinstance(pkg, str) and len(pkg) <= 255 and bool(PKG_RE.fullmatch(pkg))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
@@ -206,7 +212,7 @@ def _merge(base, data):
         if isinstance(am, dict):
             cleaned_modes = {}
             for k, v in am.items():
-                if isinstance(k, str) and PKG_RE.fullmatch(k.strip()) and v in ("landscape", "portrait"):
+                if isinstance(k, str) and valid_package(k.strip()) and v in ("landscape", "portrait"):
                     cleaned_modes[k.strip()] = v
             out["android"]["app_modes"] = cleaned_modes
         ke = and_cfg.get("keep_enabled_apps")
@@ -216,7 +222,7 @@ def _merge(base, data):
             for item in ke:
                 if isinstance(item, str):
                     pkg = item.strip()
-                    if PKG_RE.fullmatch(pkg) and pkg not in seen:
+                    if valid_package(pkg) and pkg not in seen:
                         seen.add(pkg)
                         cleaned_keep.append(pkg)
             out["android"]["keep_enabled_apps"] = cleaned_keep

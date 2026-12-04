@@ -397,8 +397,19 @@ def clear_runtime_state(home_dir=None):
         pass
 
 
+# Android csomagnév – egységes minta (root segéd, settings.py, android.py, tiles.py):
+# betűvel kezdődik (kötőjellel soha), legalább két pontokkal tagolt rész, max 255 karakter
+PKG_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+")
+
+
+def valid_package(pkg):
+    s = str(pkg or "").strip()
+    return len(s) <= 255 and bool(PKG_RE.fullmatch(s))
+
+
 def _valid_pkg(pkg):
-    return bool(re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", str(pkg or "").strip()))
+    """Csomagnév, vagy a „Waydroid” álnév (a teljes Android-ablak, csak ablakműveletekhez)."""
+    return str(pkg or "").strip() == "Waydroid" or valid_package(pkg)
 
 
 def _labwc_keys_safe(wait_s=0.0, active_fn=None, windows_fn=None):
@@ -755,6 +766,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     pkg = str(pkg or "").strip()
     if not pkg:
         return False, "Hiányzó Android csomagnév"
+    if not valid_package(pkg):
+        return False, "Érvénytelen Android csomagnév"
     st_before = detailed_status()
     was_ready = (st_before == "running" and is_boot_completed()) or st_before == "frozen"
     ok, msg = start_session_and_wait(timeout=timeout, on_progress=on_progress)
@@ -903,7 +916,7 @@ def tune_plan(settings_path=None):
             if isinstance(raw, list):
                 keep = {
                     str(p).strip() for p in raw
-                    if isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", p.strip())
+                    if isinstance(p, str) and valid_package(p)
                 }
         except (OSError, ValueError):
             pass
@@ -980,7 +993,7 @@ def library_mount_active(home_dir=None):
 def set_app_enabled(pkg, enabled):
     """Root segéden keresztül engedélyezi vagy tiltja a csomagot (ha fut az Android)."""
     pkg = str(pkg or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", pkg):
+    if not valid_package(pkg):
         return False
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
