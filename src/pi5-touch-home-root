@@ -1104,13 +1104,20 @@ repo_ok() {
     rgit rev-parse --git-dir >/dev/null 2>&1
 }
 
-# A /opt visszaállítása egy mentésből: a mentés másolata a /opt mellé kerül, majd cserével
-# a helyére (a régi /opt egészében kikerül, nem csak felülíródik).
+# A /opt visszaállítása egy mentésből: a mentés másolata a /opt mellé kerül, majd egyetlen
+# atomi cserével (renameat2 RENAME_EXCHANGE: exch, util-linux) a helyére – a régi /opt
+# egészében kikerül, nem csak felülíródik. exch híján két mv (rövid rés, lásd leftovers).
 app_restore_opt() {
     local src="$1" tmp="$APP_DIR.rollback"
     [ -d "$src" ] || return 1
     rm -rf -- "$tmp" "$APP_DIR.failed"
     cp -a -- "$src" "$tmp" || { rm -rf -- "$tmp"; return 1; }
+    if [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && command -v exch >/dev/null 2>&1 &&
+       exch -- "$tmp" "$APP_DIR" 2>/dev/null; then
+        rm -rf -- "$tmp"
+        sync
+        return 0
+    fi
     if [ -e "$APP_DIR" ]; then
         mv -T -- "$APP_DIR" "$APP_DIR.failed" || { rm -rf -- "$tmp"; return 1; }
     fi
@@ -1122,6 +1129,50 @@ app_restore_opt() {
     [ -e "$APP_DIR.failed" ] && mv -T -- "$APP_DIR.failed" "$APP_DIR"
     rm -rf -- "$tmp"
     return 1
+}
+
+# Megszakított korábbi futás maradékai. Ha a /opt két mv között tűnt el (exch nélkül), a
+# teljes .rollback (a cp már kész volt) vagy a régi .failed kerül vissza a helyére.
+app_cleanup_leftovers() {
+    local d
+    if [ ! -e "$APP_DIR" ]; then
+        if [ -d "$APP_DIR.rollback" ]; then
+            mv -T -- "$APP_DIR.rollback" "$APP_DIR"
+        elif [ -d "$APP_DIR.failed" ]; then
+            mv -T -- "$APP_DIR.failed" "$APP_DIR"
+        fi
+    fi
+    rm -rf -- "$APP_DIR.rollback" "$APP_DIR.failed"
+    for d in "$APP_REPO".new.*; do
+        [ -e "$d" ] && rm -rf -- "$d"
+    done
+    # A zár alatt más git nem fut ezen a tárolón: az áramszünetben maradt *.lock fájlok
+    # (index.lock, HEAD.lock, refs/…) törölhetők, különben minden checkout hibára futna.
+    if [ -d "$APP_REPO/.git" ] && [ ! -L "$APP_REPO/.git" ]; then
+        find "$APP_REPO/.git" -xdev -type f -name '*.lock' -delete 2>/dev/null
+    fi
+    return 0
+}
+
+# Gyors állapotellenőrzés a config.sh után: ha a frissítő maga vagy a felület forrása
+# hibás, visszaállítunk – különben a következő frissítés sem tudna lefutni.
+app_health() {
+    local f py=()
+    [ -s "$APP_DIR/VERSION" ] || { echo "hiányzik a VERSION"; return 1; }
+    [ -f "$APP_DIR/pi5-touch-home-root" ] && bash -n "$APP_DIR/pi5-touch-home-root" 2>/dev/null ||
+        { echo "a root segéd hiányzik vagy hibás"; return 1; }
+    for f in "$APP_DIR"/*.py; do [ -f "$f" ] && py+=("$f"); done
+    if [ "${#py[@]}" -gt 0 ]; then
+        python3 -I -c 'import ast, sys
+for p in sys.argv[1:]:
+    with open(p, "rb") as fh:
+        ast.parse(fh.read(), p)' "${py[@]}" >/dev/null 2>&1 || { echo "Python szintaxishiba a telepítésben"; return 1; }
+    fi
+    # Hibás sudoers drop-in minden sudót elrontana (a frissítést is)
+    if [ "$(id -u)" -eq 0 ] && [ -f /etc/sudoers.d/pi5-touch-home ] && command -v visudo >/dev/null 2>&1; then
+        visudo -cqf /etc/sudoers.d/pi5-touch-home >/dev/null 2>&1 || { echo "hibás sudoers"; return 1; }
+    fi
+    return 0
 }
 
 # Félbemaradt frissítés jelzője: a config.sh indulása előtt íródik, siker vagy visszaállítás
@@ -1710,6 +1761,7 @@ app-update)
     install -d -m 700 "$APP_BACKUPS"
     upd_lock 0
     export GIT_TERMINAL_PROMPT=0
+    app_cleanup_leftovers
 
     # Előző, félbemaradt frissítés: előbb az akkori állapot vissza (a /opt a mentésből)
     if [ -f "$APP_PENDING" ]; then
@@ -1770,12 +1822,13 @@ app-update)
         rm -f -- "$APP_PENDING"
         sync
         backups_prune
+        # Kilépési kód: 3 = visszaállítva, 4 = a visszaállítás csak részben sikerült
         if [ "$rb_ok" = 1 ]; then
             echo "Frissítés sikertelen ($reason) – az előző változat visszaállítva." >&2
-        else
-            echo "Frissítés sikertelen ($reason) – a visszaállítás részben sikerült, futtasd: sudo pi5-touch-home-check" >&2
+            exit 3
         fi
-        exit 2
+        echo "Frissítés sikertelen ($reason) – a visszaállítás részben sikerült, futtasd: sudo pi5-touch-home-check" >&2
+        exit 4
     }
     # Megszakítás (INT / TERM / HUP, pl. leállítás a frissítés közben): a config.sh leáll, és
     # a gyors helyreállítás fut (a /opt a mentésből); a lassú régi config.sh-t a következő
@@ -1789,10 +1842,14 @@ app-update)
         fi
         if [ "$PHASE" = install ]; then
             echo "PROGRESS 80 Megszakítva – az előző változat visszaállítása…"
-            app_recover_pending
+            if app_recover_pending; then
+                backups_prune
+                echo "Frissítés megszakítva – az előző változat visszaállítva." >&2
+                exit 3
+            fi
             backups_prune
-            echo "Frissítés megszakítva – az előző változat visszaállítva." >&2
-            exit 2
+            echo "Frissítés megszakítva – a visszaállítás részben sikerült, futtasd: sudo pi5-touch-home-check" >&2
+            exit 4
         fi
         app_fail "megszakítva"
     }
@@ -1804,18 +1861,22 @@ app-update)
 
     # Saját tároló: első futáskor (vagy ha sérült / nem root tulajdonú) friss klón GitHubról
     NEW_REPO=0
-    if ! repo_ok; then
-        echo "PROGRESS 18 Saját frissítő tároló létrehozása (első alkalommal)…"
-        TMP_REPO="$APP_REPO.new.$$"
-        rm -rf -- "$TMP_REPO"
-        if ! gitsafe clone --quiet --no-checkout "$APP_REPO_URL" "$TMP_REPO" >/dev/null 2>&1; then
-            rm -rf -- "$TMP_REPO"
-            app_fail "git clone hiba (nincs hálózat?)"
+    # Friss klón a hiányzó / sérült tároló helyére (a régi csak sikeres klón után törlődik)
+    repo_reclone() {
+        local tmp="$APP_REPO.new.$$"
+        rm -rf -- "$tmp"
+        if ! gitsafe clone --quiet --no-checkout "$APP_REPO_URL" "$tmp" >/dev/null 2>&1; then
+            rm -rf -- "$tmp"
+            return 1
         fi
-        chmod 700 "$TMP_REPO"
+        chmod 700 "$tmp"
         rm -rf -- "$APP_REPO"
-        mv -- "$TMP_REPO" "$APP_REPO" || app_fail "a tároló nem helyezhető a helyére"
+        mv -T -- "$tmp" "$APP_REPO" || app_fail "a tároló nem helyezhető a helyére"
         NEW_REPO=1
+    }
+    if ! repo_ok; then
+        echo "PROGRESS 18 Saját frissítő tároló létrehozása…"
+        repo_reclone || app_fail "git clone hiba (nincs hálózat?)"
     fi
     chmod 700 "$APP_REPO"
     [ "$NEW_REPO" = 1 ] || OLD_HEAD="$(rgit rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
@@ -1823,8 +1884,13 @@ app-update)
     echo "PROGRESS 25 Új változat letöltése a GitHubról…"
     rgit remote set-url origin "$APP_REPO_URL" >/dev/null 2>&1 ||
         rgit remote add origin "$APP_REPO_URL" >/dev/null 2>&1 || app_fail "git remote hiba"
-    rgit fetch --quiet --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1 ||
-        app_fail "git fetch hiba (nincs hálózat?)"
+    if ! rgit fetch --quiet --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1; then
+        # Hálózati hiba vagy sérült tároló (pl. áramszünet letöltés közben): új klón; ha az
+        # sem sikerül, a hálózat a hibás, és semmi nem változott
+        [ "$NEW_REPO" = 1 ] && app_fail "git fetch hiba (nincs hálózat?)"
+        echo "PROGRESS 30 A letöltés nem sikerült – új tároló letöltése…"
+        repo_reclone || app_fail "git fetch hiba (nincs hálózat?)"
+    fi
 
     echo "PROGRESS 40 Kiválasztott verzió ellenőrzése ($REF)…"
     if [ "$CHAN" = "stable" ]; then
@@ -1853,8 +1919,14 @@ app-update)
         done
     fi
 
-    rgit checkout -q --force --detach "$NEW_SHA" >/dev/null 2>&1 || app_fail "git checkout hiba ($REF)"
-    rgit clean -q -ffdx >/dev/null 2>&1 || app_fail "git clean hiba"
+    if ! { rgit checkout -q --force --detach "$NEW_SHA" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1; }; then
+        # Sérült munkafa / objektum: egyszer újra, friss klónból
+        [ "$NEW_REPO" = 1 ] && app_fail "git checkout hiba ($REF)"
+        echo "PROGRESS 45 Sérült tároló – új tároló letöltése…"
+        repo_reclone || app_fail "git checkout hiba ($REF), új tároló sem tölthető le"
+        rgit checkout -q --force --detach "$NEW_SHA" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1 ||
+            app_fail "git checkout hiba ($REF)"
+    fi
     [ -f "$APP_REPO/config.sh" ] || app_fail "hiányzik a config.sh"
     bash -n "$APP_REPO/config.sh" 2>/dev/null || app_fail "hibás a config.sh szintaxisa"
 
@@ -1879,6 +1951,8 @@ app-update)
     if [ "$CFG_RC" -ne 0 ]; then
         app_rollback "a config.sh hibával lépett ki: $(log_tail "$APP_LOG")"
     fi
+    echo "PROGRESS 88 Telepítés ellenőrzése…"
+    HEALTH="$(app_health)" || app_rollback "az új telepítés hibás: $HEALTH"
     trap '' INT TERM HUP
     printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
         mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
@@ -1900,6 +1974,7 @@ app-update-recover)
     cd / || exit 2
     install -d -m 755 "$STATE"
     upd_lock 30
+    app_cleanup_leftovers
     if [ ! -f "$APP_PENDING" ]; then
         echo "nincs félbemaradt frissítés"
         exit 0

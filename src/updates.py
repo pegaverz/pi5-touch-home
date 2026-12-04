@@ -644,9 +644,16 @@ class UpdatesPanel:
     def _on_app_upgrade_done(self, rc, reboot_req, last_err):
         self.app_running = False
         if rc != 0:
-            self.app_progress.set_text("Frissítés sikertelen – előző változat visszaállítva")
+            # A root segéd kilépési kódjai: 2 = semmi nem változott, 3 = visszaállítva,
+            # 4 = a visszaállítás csak részben sikerült, 75 = már fut egy frissítés
+            self.app_progress.set_text({
+                2: "Frissítés sikertelen – a telepített változat nem változott",
+                3: "Frissítés sikertelen – előző változat visszaállítva",
+                4: "Frissítés sikertelen – a visszaállítás csak részben sikerült",
+                75: "Már fut egy frissítés",
+            }.get(rc, "Frissítés sikertelen"))
             self.app.settings_ui.sys_cfg_status.set_label(
-                f"Frissítés hiba: {last_err or 'visszaállítva az előző változatra'}"
+                f"Frissítés hiba: {last_err or 'ismeretlen hiba'}"
             )
             self.refresh()
             return False
@@ -798,7 +805,7 @@ class UpdatesPanel:
     def _on_upgrade_done(self, rc, last_err):
         self.running = False
         if rc != 0:
-            self.progress.set_text("Frissítés sikertelen")
+            self.progress.set_text("Már fut egy frissítés" if rc == 75 else "Frissítés sikertelen")
             self.app.settings_ui.sys_cfg_status.set_label(f"Frissítés hiba: {last_err or 'ismeretlen hiba'}")
             self.refresh()
             return
