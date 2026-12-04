@@ -140,7 +140,7 @@ as_user python3 "$APP/settings.py" ensure "$SETTINGS_FILE" >/dev/null
 as_user chmod 644 "$SETTINGS_FILE" 2>/dev/null || chown -h "$U:$U" "$SETTINGS_FILE"
 
 TZ_VAL="$(python3 "$APP/settings.py" get timezone "$SETTINGS_FILE" 2>/dev/null || echo Europe/Budapest)"
-[ -n "$TZ_VAL" ] && timedatectl set-timezone "$TZ_VAL" 2>/dev/null || true
+[ -n "$TZ_VAL" ] && timedatectl set-timezone -- "$TZ_VAL" 2>/dev/null || true
 
 PSU_MODE="$(python3 "$APP/settings.py" get power_supply "$SETTINGS_FILE" 2>/dev/null || echo official)"
 FW_CFG=/boot/firmware/config.txt

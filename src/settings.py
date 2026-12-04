@@ -167,7 +167,7 @@ def _merge(base, data):
         if lon is not None:
             out["location"]["lon"] = lon
     tz = data.get("timezone")
-    if isinstance(tz, str) and re.fullmatch(r"[A-Za-z0-9_./+-]{1,64}", tz.strip()):
+    if isinstance(tz, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_./+-]{0,63}", tz.strip()) and ".." not in tz:
         out["timezone"] = tz.strip()
     ha = data.get("home_assistant_url")
     if isinstance(ha, str) and ha.strip():

@@ -1161,10 +1161,12 @@ ssh)
     esac
     ;;
 timezone)
-    TZ_NEW="${2:-}"
-    [[ "$TZ_NEW" =~ ^[A-Za-z0-9_./+-]{1,64}$ ]] || { echo "rossz időzóna" >&2; exit 64; }
-    if timedatectl list-timezones 2>/dev/null | grep -qx "$TZ_NEW"; then
-        timedatectl set-timezone "$TZ_NEW" || { echo "időzóna beállítása sikertelen" >&2; exit 2; }
+    [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root timezone TZ" >&2; exit 64; }
+    TZ_NEW="$2"
+    # Betűvel kezdődik (nem lehet kapcsoló), nincs benne '..'; a listában szó szerinti egyezés
+    [[ "$TZ_NEW" =~ ^[A-Za-z][A-Za-z0-9_./+-]{0,63}$ && "$TZ_NEW" != *..* ]] || { echo "rossz időzóna" >&2; exit 64; }
+    if timedatectl list-timezones 2>/dev/null | grep -Fqx -- "$TZ_NEW"; then
+        timedatectl set-timezone -- "$TZ_NEW" || { echo "időzóna beállítása sikertelen" >&2; exit 2; }
         echo "$TZ_NEW"
     else
         echo "ismeretlen időzóna: $TZ_NEW" >&2; exit 64

@@ -277,6 +277,35 @@ O="$(env PTH_X=1 PYTHONPATH=/tmp/evil PYTHONSTARTUP=/tmp/x GIT_DIR=/tmp/g LD_PRE
 check "echo \"\$O\" | grep -qx 'ENV=0'" "PTH_* / PYTHON* / GIT_* / LD_* változók törölve"
 check "head -60 '$ROOT' | grep -q '^umask 022' && head -60 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
 
+echo "== 3.9 Időzóna: betűvel kezdődő minta, szó szerinti egyezés, '--' =="
+mkdir -p "$T/tzbin"
+cat > "$T/tzbin/timedatectl" <<'TZEOF'
+#!/bin/bash
+case "$1" in
+    list-timezones) printf '%s\n' Europe/Budapest UTC America/Argentina/Buenos_Aires Etc/GMT+1 ;;
+    set-timezone) echo "SET $*" >> "$TZLOG" ;;
+esac
+TZEOF
+chmod +x "$T/tzbin/timedatectl"
+tzrun() { env PATH="$T/tzbin:$PATH" TZLOG="$T/tz.log" bash "$ROOT" timezone "$@" >/dev/null 2>&1; }
+: > "$T/tz.log"
+for z in Europe/Budapest UTC Etc/GMT+1; do
+    tzrun "$z"; rc=$?
+    check "[ $rc -eq 0 ] && tail -1 '$T/tz.log' | grep -qx 'SET set-timezone -- $z'" "érvényes zóna ($z): beállítva, '--' után"
+done
+: > "$T/tz.log"
+for z in "-x" "--help" "../etc/passwd" "Europe/../UTC" "1abc" "Europe/Budapest;id" "Europe/Budapes" "Europe" ".UTC" ""; do
+    tzrun "$z"; rc=$?
+    check "[ $rc -eq 64 ]" "rossz zóna '$z': elutasítva (64)"
+done
+tzrun Europe/Budapest extra; rc=$?
+check "[ $rc -eq 64 ]" "plusz paraméter: elutasítva (64)"
+tzrun; rc=$?
+check "[ $rc -eq 64 ]" "paraméter nélkül: elutasítva (64)"
+check "[ ! -s '$T/tz.log' ]" "elutasításkor a timedatectl set-timezone nem futott"
+check "grep -q 'timedatectl set-timezone -- \"\$TZ_VAL\"' '$C'" "config.sh: set-timezone '--' után"
+check "grep -Fq '[A-Za-z][A-Za-z0-9_./+-]{0,63}' '$S/settings.py'" "settings.py: betűvel kezdődő időzóna-minta"
+
 echo
 echo "Eredmény: $PASS OK, $FAIL HIBA"
 [ "$FAIL" -eq 0 ]
