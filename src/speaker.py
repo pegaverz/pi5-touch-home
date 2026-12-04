@@ -59,6 +59,9 @@ DEFAULTS = {
 }
 IPC_PATH = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "pi5-touch-home-tts.sock")
 MAX_BODY = 64 * 1024
+# Egy bemondás legfeljebb ennyi ideig szólhat: egy beragadt (pl. el nem záródó
+# hálózati) lejátszás se tartsa a többi hangot a végtelenségig lehalkítva.
+MAX_PLAY_SECONDS = 300
 
 log = logging.getLogger("speaker")
 
@@ -268,6 +271,7 @@ class Player:
         self.proc = None
         self.state = "SPEAKER_READY"
         self.gen = 0
+        self.threads = set()   # futó lejátszó szálak (leállításkor megvárjuk őket)
 
     def _effective_volume(self, volume, raw=False):
         base = max(5, min(100, int(self.cfg.get("volume", 80))))
@@ -282,7 +286,9 @@ class Player:
             self.gen += 1
             gen = self.gen
             self.state = "STATE_PLAYING_TTS"
-        threading.Thread(target=self._run, args=(gen, url, volume, raw_volume), daemon=True).start()
+            t = threading.Thread(target=self._run, args=(gen, url, volume, raw_volume), daemon=True)
+            self.threads.add(t)
+            t.start()
 
     def _run(self, gen, url, volume, raw_volume=False):
         ducker = Ducker(self.cfg["duck_mode"], self.cfg["duck_level"])
@@ -303,14 +309,21 @@ class Player:
                 self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 proc = self.proc
             log.info("Bemondás: %s (hangerő %s%%)", url, eff_vol)
-            _out, err = proc.communicate()
-            if proc.returncode not in (0, -signal.SIGTERM):
-                log.warning("mpv hiba (%s): %s", proc.returncode, (err or b"").decode(errors="replace")[-300:])
+            try:
+                _out, err = proc.communicate(timeout=MAX_PLAY_SECONDS)
+            except subprocess.TimeoutExpired:
+                log.warning("A bemondás túllépte a %d mp-et, leállítva", MAX_PLAY_SECONDS)
+                proc.kill()
+                proc.communicate()
+            else:
+                if proc.returncode not in (0, -signal.SIGTERM):
+                    log.warning("mpv hiba (%s): %s", proc.returncode, (err or b"").decode(errors="replace")[-300:])
         except OSError as e:
             log.error("Nem indult a lejátszás: %s", e)
         finally:
             ducker.stop()
             with self.lock:
+                self.threads.discard(threading.current_thread())
                 if gen == self.gen:
                     self.proc = None
                     self.state = "SPEAKER_READY"
@@ -347,6 +360,16 @@ class Player:
 
     def volume(self, vol):
         self._ipc(["set_property", "volume", vol])
+
+    def shutdown(self, timeout=15):
+        """Leállításkor: a lejátszás vége, és megvárjuk, hogy a lejátszó szálak
+        visszaállítsák a lehalkított/megállított hangokat (Ducker.stop)."""
+        self.stop()
+        deadline = time.monotonic() + timeout
+        with self.lock:
+            threads = list(self.threads)
+        for t in threads:
+            t.join(max(0.0, deadline - time.monotonic()))
 
 
 def play_test_sample(cfg=None):
@@ -483,8 +506,16 @@ def main():
     log.info("Hangszóró fut a :%s porton (%s, hangerő: %d%%, bemondás alatt: %s %d%%)", cfg["port"],
              "Bearer tokennel" if cfg["token"] else "token nélkül",
              cfg["volume"], cfg["duck_mode"], cfg["duck_level"])
-    signal.signal(signal.SIGTERM, lambda *_: (player.stop(), os._exit(0)))
-    server.serve_forever()
+    # A serve_forever() a fő szálon fut, ezért a shutdown()-t külön szálról kérjük;
+    # utána a Player megvárja, hogy a lehalkítás/megállítás visszaálljon.
+    signal.signal(signal.SIGTERM,
+                  lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+    try:
+        server.serve_forever()
+    finally:
+        player.shutdown()
+        server.server_close()
+        log.info("Hangszóró leállt")
 
 
 if __name__ == "__main__":
