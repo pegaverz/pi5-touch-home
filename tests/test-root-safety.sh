@@ -1,6 +1,7 @@
 #!/bin/bash
 # Homokozó teszt a 3. körhöz (root-biztonság): symlink-védelem, útvonal-ellenőrzés,
-# csempe- és rc.xml-injekció, csomagnév-minta, vcgencmd alparancsok, időzóna.
+# csempe- és rc.xml-injekció, csomagnév-minta, vcgencmd alparancsok, időzóna;
+# 4.3: a Könyvtár/SSH Androidból rejtett.
 # Root nélkül fut; az élő rendszert nem érinti.
 set -u
 
@@ -57,6 +58,50 @@ EOF
 check "( . '$T/hp.sh'; mounted_at '$HC/.local/share/waydroid/data/media/0/Könyvtár' )" "mountinfo: pontos egyezés"
 check "! ( . '$T/hp.sh'; mounted_at '$HC/.local/share/waydroid/data/media/0' )" "mountinfo: előtag nem számít egyezésnek"
 check "( . '$T/hp.sh'; mounted_at '/mnt/sz koz' )" "mountinfo: \\\\040 (szóköz) visszafejtve"
+
+echo "== 4.3 Könyvtár/SSH: Androidból rejtett (üres, csak olvasható tmpfs a csatoláson belül) =="
+{
+    extract_fn "$ROOT" home_path; echo "MOUNTINFO=$T/mi43"; echo "STATE=$T/state43"
+    echo "SSH_HIDE_SRC=pi5-touch-home-ssh-hidden"
+    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" ssh_hide_mounts; extract_fn "$ROOT" android_library_status
+    extract_fn "$ROOT" android_hide_ssh; extract_fn "$ROOT" android_hide_ssh_or_unmount
+    cat <<EOF
+# hamis mount / umount: a mountinfo-t írja, a célt a kernelhez hasonlóan symlinken át oldja fel
+mount() { local d; d="\$(realpath -e -- "\${@: -1}")" || return 32; [ -f "$T/mount-elsewhere" ] && d="$T/elsewhere"
+    echo "mount \$*" >> "$T/log43"; echo "900 851 0:99 / \$d ro,nosuid - tmpfs pi5-touch-home-ssh-hidden ro,size=4k,mode=555" >> "$T/mi43"; }
+umount() { local d="\${@: -1}"; echo "umount \$*" >> "$T/log43"
+    awk -v d="\$d" '\$5 != d' "$T/mi43" > "$T/mi43.n"; mv -f "$T/mi43.n" "$T/mi43"; }
+EOF
+} > "$T/h43.sh"
+L43="$T/h43/Könyvtár"; TG43="$T/h43/media0/Könyvtár"
+mkdir -p "$L43/SSH" "$L43/Képek" "$TG43/SSH" "$TG43/Képek" "$T/elsewhere" "$T/state43"
+L43="$(realpath "$L43")"; TG43="$(realpath "$TG43")"
+echo "851 50 8:2 /home/u/Könyvtár $TG43 rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" > "$T/mi43"; : > "$T/log43"
+( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ); rc=$?
+check "[ $rc -eq 0 ] && grep -q ' $TG43/SSH ro,.* - tmpfs pi5-touch-home-ssh-hidden ' '$T/mi43'" "SSH elrejtve: tmpfs a csatolt Könyvtár/SSH-n"
+check "grep -q 'mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=0555 pi5-touch-home-ssh-hidden' '$T/log43'" "üres, csak olvasható, noexec tmpfs"
+check "! grep -q ' $TG43/Képek ' '$T/mi43' && ! grep -q ' $L43' '$T/mi43'" "a többi Könyvtár-mappa és a Linux oldali SSH érintetlen"
+: > "$T/log43"
+( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ); rc=$?
+check "[ $rc -eq 0 ] && ! grep -q '^mount' '$T/log43' && [ \$(grep -c 'pi5-touch-home-ssh-hidden' '$T/mi43') -eq 1 ]" "ismételt hívás: nincs dupla csatolás"
+echo "851 50 8:2 /home/u/Könyvtár $TG43 rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" > "$T/mi43"; : > "$T/log43"
+rmdir "$TG43/SSH"; ln -s "$T/elsewhere" "$TG43/SSH"
+( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ) 2>/dev/null; rc=$?
+check "[ $rc -ne 0 ] && ! grep -q '^mount' '$T/log43'" "Android oldalon symlinkre cserélt SSH: nincs csatolás"
+( . "$T/h43.sh"; android_hide_ssh_or_unmount "$TG43" "$L43" ) 2>/dev/null; rc=$?
+check "[ $rc -eq 2 ] && grep -q \"umount -l -- $TG43\$\" '$T/log43' && grep -q '^failed ' '$T/state43/android-library'" "nem rejthető → a Könyvtár leválasztva (biztonságos alapállapot)"
+rm "$TG43/SSH"; mkdir "$TG43/SSH"
+echo "851 50 8:2 /home/u/Könyvtár $TG43 rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" > "$T/mi43"; : > "$T/log43"
+mv "$L43/SSH" "$T/ssh-real"; ln -s "$T/elsewhere" "$L43/SSH"
+( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ) 2>/dev/null; rc=$?
+check "[ $rc -ne 0 ] && ! grep -q '^mount' '$T/log43'" "Linux oldali Könyvtár/SSH symlink: nincs csatolás"
+rm "$L43/SSH"; mv "$T/ssh-real" "$L43/SSH"
+touch "$T/mount-elsewhere"; : > "$T/log43"
+( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ) 2>/dev/null; rc=$?
+rm -f "$T/mount-elsewhere"
+check "[ $rc -ne 0 ] && grep -q \"umount -l -- $T/elsewhere\$\" '$T/log43' && ! grep -q 'pi5-touch-home-ssh-hidden' '$T/mi43'" "verseny: máshová került tmpfs azonnal leválasztva"
+check "grep -q 'android_hide_ssh_or_unmount \"\$target\" \"\$lib\"' '$ROOT' && [ \$(grep -c 'android_hide_ssh_or_unmount \"\$target\" \"\$lib\"' '$ROOT') -ge 3 ]" "rejtés minden csatolási ágon (idmap, bindfs, már csatolt)"
+check "grep -B1 -A3 'android_umount_library() {' '$ROOT' >/dev/null && sed -n '/^android_umount_library() {/,/^}/p' '$ROOT' | grep -q 'umount -- \"\$target/SSH\"'" "leválasztáskor előbb az SSH rejtés"
 
 echo "== 3.4 Csempe-injekciók: URL, ikon, név, betű, % az Exec sorban =="
 python3 - "$S" <<'PY'

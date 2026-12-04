@@ -32,6 +32,7 @@
 #   pi5-touch-home-root waydroid-unfreeze            Waydroid konténer felébresztése
 #   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle)
 #   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
+#                                                    (az SSH almappa Androidból rejtett: üres, csak olvasható)
 #   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
 #   pi5-touch-home-root android-app-enable PKG [U]   Letiltott Android app visszakapcsolása (pm enable)
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
@@ -618,6 +619,52 @@ mounted_at() {
         gsub(/\\134/, "\\\\", m); if (m == w) f = 1 } END { exit !f }' "$MOUNTINFO" 2>/dev/null
 }
 
+# Az SSH kulcs-import mappa (~/Könyvtár/SSH) Androidból nem látható és nem írható:
+# a Könyvtár csatolásán belül az SSH mappára egy üres, csak olvasható tmpfs kerül
+# (Android csak egy üres, zárolt mappát lát). Linuxon és SMB-n az útvonal változatlan.
+SSH_HIDE_SRC=pi5-touch-home-ssh-hidden
+
+# ssh_hide_mounts: a saját (SSH_HIDE_SRC forrású) tmpfs csatolások helye a mountinfo szerint
+ssh_hide_mounts() {
+    awk -v src="$SSH_HIDE_SRC" '{
+        for (i = 7; i <= NF; i++) if ($i == "-") break
+        if ($(i + 1) != "tmpfs" || $(i + 2) != src) next
+        m = $5; gsub(/\\040/, " ", m); gsub(/\\011/, "\t", m); gsub(/\\012/, "\n", m)
+        gsub(/\\134/, "\\", m); print m }' "$MOUNTINFO" 2>/dev/null
+}
+
+# android_hide_ssh CÉL LIB: az SSH elrejtése a CÉL (Android oldali) Könyvtár csatolásban
+android_hide_ssh() {
+    local target="$1" lib="$2" hid="$1/SSH" m
+    if mounted_at "$hid"; then
+        ssh_hide_mounts | grep -Fqx -- "$hid" && return 0
+        echo "a Könyvtár/SSH Android oldalon idegen csatolás – nincs csatolás" >&2
+        return 1
+    fi
+    # A valódi mappa: nem symlink (Android a csatolás előtt kicserélhette volna)
+    home_path "$lib" "SSH" >/dev/null || { echo "a Könyvtár/SSH symlink – nincs csatolás" >&2; return 1; }
+    [ -d "$lib/SSH" ] || return 1
+    [ -d "$hid" ] && [ ! -L "$hid" ] && [ "$(realpath -e -- "$hid" 2>/dev/null)" = "$hid" ] || return 1
+    mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=0555 "$SSH_HIDE_SRC" "$hid" 2>/dev/null || return 1
+    # Ha közben symlinkre cserélték, a tmpfs máshová került: onnan azonnal le
+    while IFS= read -r m; do
+        [ -n "$m" ] && [ "$m" != "$hid" ] && { umount -l -- "$m" 2>/dev/null || true; }
+    done < <(ssh_hide_mounts)
+    mounted_at "$hid" && [ "$(realpath -e -- "$hid" 2>/dev/null)" = "$hid" ] && return 0
+    umount -l -- "$hid" 2>/dev/null || true
+    return 1
+}
+
+# android_hide_ssh_or_unmount CÉL LIB: rejtés, vagy ha nem sikerül, a Könyvtár leválasztása
+# (biztonságos alapállapot: Android inkább ne lássa a Könyvtárat, mint hogy írhassa az SSH-t)
+android_hide_ssh_or_unmount() {
+    android_hide_ssh "$1" "$2" && return 0
+    umount -l -- "$1" 2>/dev/null || true
+    android_library_status failed
+    echo "a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva" >&2
+    return 2
+}
+
 android_mount_library() {
     local u="$1" uh="$2" uid_u gid_u lib media0 target idmap_spec
     uid_u="$(id -u "$u")" || return 1
@@ -641,9 +688,11 @@ android_mount_library() {
         # Csak az UID-leképezett (idmapped) vagy bindfs csatolás írható Androidból; egy régi,
         # sima bind csatolást lecserélünk, különben a felület hamisan „írható”-t mutatna.
         if findmnt -rn -o FSTYPE,VFS-OPTIONS --mountpoint "$target" 2>/dev/null | grep -qE '(^fuse|idmapped)'; then
+            android_hide_ssh_or_unmount "$target" "$lib" || return $?
             android_library_status ok
             return 0
         fi
+        mounted_at "$target/SSH" && umount -- "$target/SSH" 2>/dev/null
         umount -- "$target" 2>/dev/null || {
             android_library_status plain
             echo "a Könyvtár sima (UID-leképezés nélküli) csatolással fut, Androidból csak olvasható" >&2
@@ -656,14 +705,16 @@ android_mount_library() {
     [ -d "$target" ] && [ ! -L "$target" ] || return 1
     idmap_spec="u:0:0:1 g:0:0:1 u:1023:${uid_u}:1 g:1023:${gid_u}:1"
     if mount --bind -o "X-mount.idmap=${idmap_spec}" -- "$lib" "$target" 2>/dev/null; then
-        library_mount_verify "$target" && return 0
-        return 2
+        library_mount_verify "$target" || return 2
+        android_hide_ssh_or_unmount "$target" "$lib"
+        return $?
     fi
     if command -v bindfs >/dev/null 2>&1 &&
        bindfs -u 1023 -g 1023 --create-for-user="$uid_u" --create-for-group="$gid_u" \
             -o allow_other "$lib" "$target" 2>/dev/null; then
-        library_mount_verify "$target" && return 0
-        return 2
+        library_mount_verify "$target" || return 2
+        android_hide_ssh_or_unmount "$target" "$lib"
+        return $?
     fi
     # Nincs csendes visszaesés sima „mount --bind”-ra: az Androidból nem lenne írható.
     android_library_status failed
@@ -696,6 +747,9 @@ android_umount_library() {
     target="$(home_path "$uh" ".local/share/waydroid/data/media/0/Könyvtár")" || {
         echo "a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás" >&2; return 2
     }
+    if mounted_at "$target/SSH"; then
+        umount -- "$target/SSH" 2>/dev/null || true
+    fi
     if mounted_at "$target"; then
         umount -- "$target" 2>/dev/null || umount -l -- "$target" 2>/dev/null || true
     fi
