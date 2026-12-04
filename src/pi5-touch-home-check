@@ -438,7 +438,7 @@ if [ "$NO_FIX" = 0 ] && [ -t 0 ]; then
     CFG_SH=""
     SRC_LOCKED=0
     if [ -f "$APP/source-dir" ]; then
-        SD="$(head -n1 "$APP/source-dir" | tr -d '')"
+        SD="$(head -n1 "$APP/source-dir" | tr -d '\r')"
         case "$SD" in /*) ;; *) SD="" ;; esac
         if [ -n "$SD" ] && [ -f "$SD/config.sh" ]; then
             CFG_SH="$SD/config.sh"
