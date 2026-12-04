@@ -27,6 +27,41 @@ export DEBIAN_FRONTEND=noninteractive
 log() { echo -e "\n\e[1;32m==> $*\e[0m"; }
 warn() { echo -e "\e[1;33m!!  $*\e[0m"; }
 
+# Korábbi telepítés? (a „mit kapcsolt ki a telepítő” lista ehhez igazodik)
+PREV_INSTALL=0
+[ -e "$APP/launcher.py" ] && PREV_INSTALL=1
+
+# put_file CÉL MÓD < tartalom: ideiglenes .new fájlba, majd atomi mv (futó szkriptet
+# soha nem írunk felül helyben – a bash menet közben olvassa)
+put_file() {
+    local dst="$1" mode="$2"
+    cat > "$dst.new" || { rm -f "$dst.new"; echo "!! írási hiba: $dst" >&2; exit 1; }
+    chmod "$mode" "$dst.new"
+    mv -f "$dst.new" "$dst"
+}
+
+# Amit a telepítő ténylegesen kikapcsolt / átírt, azt feljegyzi; az uninstall csak ezeket
+# állítja vissza. Sorok: "disable UNIT" | "mask UNIT" | "apport" | "dconf-profile created|backup"
+CHANGES_LIST="$STATE/disabled-units"
+record_change() {
+    install -d -m 755 "$STATE"
+    if [ ! -f "$CHANGES_LIST" ]; then
+        echo "# Pi5 Touch Home: a telepítő által kikapcsolt / átírt elemek (az uninstall ezeket állítja vissza)" > "$CHANGES_LIST"
+    fi
+    grep -qxF -- "$1" "$CHANGES_LIST" || echo "$1" >> "$CHANGES_LIST"
+}
+if [ ! -f "$CHANGES_LIST" ]; then
+    install -d -m 755 "$STATE"
+    if [ "$PREV_INSTALL" = 1 ]; then
+        # Régi telepítés: a korábban kikapcsolt unitok listája nem ismert → az uninstall a
+        # régi (beégetett) visszaállítást is lefuttatja, figyelmeztetéssel.
+        printf '%s\n' "# legacy – a lista bevezetése előtti telepítés, a korábban kikapcsolt elemek nem ismertek" > "$CHANGES_LIST"
+    else
+        echo "# Pi5 Touch Home: a telepítő által kikapcsolt / átírt elemek (az uninstall ezeket állítja vissza)" > "$CHANGES_LIST"
+    fi
+    chmod 644 "$CHANGES_LIST"
+fi
+
 # ---------------------------------------------------------------------
 log "Hiányzó csomagok (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
@@ -649,7 +684,15 @@ Icon=go-home
 EOF
 
 mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
-printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+DCONF_PROFILE=/etc/dconf/profile/user
+DCONF_WANT="$(printf 'user-db:user\nsystem-db:local')"
+if [ ! -e "$DCONF_PROFILE" ]; then
+    record_change "dconf-profile created"
+elif [ "$(cat "$DCONF_PROFILE")" != "$DCONF_WANT" ] && [ ! -e "$DCONF_PROFILE.pi5-touch-home-backup" ]; then
+    cp -p "$DCONF_PROFILE" "$DCONF_PROFILE.pi5-touch-home-backup"
+    record_change "dconf-profile backup"
+fi
+printf '%s\n' "$DCONF_WANT" | put_file "$DCONF_PROFILE" 644
 cat > /etc/dconf/db/local.d/00-pi5-touch-home <<'EOF'
 [org/gnome/desktop/session]
 idle-delay=uint32 0
@@ -800,10 +843,12 @@ fi
 for u in "${DISABLE_CANDIDATES[@]}"; do
     if [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] ||
        systemctl is-active -q "$u" 2>/dev/null; then
-        systemctl disable --now "$u" >/dev/null 2>&1 && OFF="$OFF $u"
+        systemctl disable --now "$u" >/dev/null 2>&1 && { OFF="$OFF $u"; record_change "disable $u"; }
     fi
 done
-[ -f /etc/default/apport ] && sed -i 's/^enabled=1/enabled=0/' /etc/default/apport
+if [ -f /etc/default/apport ] && grep -q '^enabled=1' /etc/default/apport; then
+    sed -i 's/^enabled=1/enabled=0/' /etc/default/apport && record_change "apport"
+fi
 
 # SMB és WS-Discovery alapból kikapcsolva (settings.json: smb.enabled = false)
 SMB_ON="$(python3 "$APP/settings.py" get smb.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
@@ -851,7 +896,7 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
         if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
             if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
                 systemctl disable waydroid-container.service >/dev/null 2>&1 &&
-                    OFF="$OFF waydroid-container.service(on-demand)"
+                    { OFF="$OFF waydroid-container.service(on-demand)"; record_change "disable waydroid-container.service"; }
             fi
             echo "  waydroid-container: első használatkor indul (D-Bus aktiválás, gyorsabb boot)"
         else
@@ -863,7 +908,7 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
         if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ] ||
            systemctl is-active -q waydroid-container.service 2>/dev/null; then
             systemctl disable --now waydroid-container.service >/dev/null 2>&1 &&
-                OFF="$OFF waydroid-container.service"
+                { OFF="$OFF waydroid-container.service"; record_change "disable waydroid-container.service"; }
         fi
     fi
 fi

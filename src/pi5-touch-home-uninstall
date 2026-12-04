@@ -3,35 +3,44 @@
 #  pi5-touch-home-uninstall – a Pi5 Touch Home teljes eltávolítása
 #
 #  Használat:
-#    sudo pi5-touch-home-uninstall [--yes] [--full]
+#    sudo pi5-touch-home-uninstall [--yes] [--full] [--delete-library]
 #
 #  Kapcsolók:
 #    --yes  (--igen)    megerősítés kérése nélkül fut
 #    --full (--teljes)  eltávolítja a Waydroid/Android adatait és képfájljait,
 #                       valamint a packages.txt panel-csomagjait is
 #                       (SSH, NetworkManager, GNOME asztal és alapcsomagok maradnak)
+#    --delete-library   a ~/Könyvtár mappát is törli A BENNE LÉVŐ FÁJLOKKAL EGYÜTT
+#                       (alapból a Könyvtár és a fájljai megmaradnak)
 #
 #  BIZTONSÁGI SZABÁLY:
 #    - A /boot/firmware/config.txt usb_max_current_enable=1 sorát SOHA nem törli!
 #    - A Chromium profilt (~/snap/chromium) NEM érinti!
+#    - A ~/Könyvtár csak --delete-library kapcsolóval törlődik; ha az Androidba csatolt
+#      Könyvtár nem választható le, a szkript bármilyen törlés előtt leáll.
 # =====================================================================
 set -euo pipefail
 
-[ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo pi5-touch-home-uninstall [--yes] [--full]"; exit 1; }
+[ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo pi5-touch-home-uninstall [--yes] [--full] [--delete-library]"; exit 1; }
 U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
 H="$(getent passwd "$U" | cut -d: -f6)"
 APP=/opt/pi5-touch-home
 STATE=/var/lib/pi5-touch-home
 LIB_DIR="$H/Könyvtár"
 
+CHANGES_LIST="$STATE/disabled-units"
+WD_DATA="$H/.local/share/waydroid"
+
 YES=0
 FULL=0
+DEL_LIB=0
 for arg in "$@"; do
     case "$arg" in
         --yes|--igen) YES=1 ;;
         --full|--teljes) FULL=1 ;;
+        --delete-library) DEL_LIB=1 ;;
         -h|--help)
-            echo "Használat: sudo pi5-touch-home-uninstall [--yes] [--full]"
+            echo "Használat: sudo pi5-touch-home-uninstall [--yes] [--full] [--delete-library]"
             exit 0 ;;
         *) echo "Ismeretlen kapcsoló: $arg" >&2; exit 64 ;;
     esac
@@ -62,7 +71,14 @@ echo "  - pi5-touch-home-clock-guard.service, pi5-touch-home-update-check.timer/
 echo "  - /usr/share/applications/pi5-touch-home-return.desktop"
 echo "  - SMB megosztás (/etc/samba/pi5-touch-home-share.conf, smb.conf include, smbd/nmbd/wsdd-server ki, tűzfalszabályok vissza, Samba-felhasználó: $U)"
 echo "  - SSH drop-in beállítás (/etc/ssh/sshd_config.d/10-pi5-touch-home.conf) és párosítási időzítő"
-echo "  - letiltott Ubuntu szolgáltatások vissza (open-iscsi, iscsid, ModemManager, lxc*, cups-browsed, apport, whoopsie, cloud-init, sleep.target)"
+if [ -f "$CHANGES_LIST" ] && ! grep -q '^# legacy' "$CHANGES_LIST"; then
+    echo "  - a telepítő által kikapcsolt szolgáltatások vissza ($CHANGES_LIST alapján):"
+    echo "    $(grep -v '^#' "$CHANGES_LIST" | tr '\n' ' ')"
+else
+    echo "  - letiltott Ubuntu szolgáltatások vissza (régi telepítés: rögzített lista – open-iscsi, iscsid, ModemManager, lxc*, cups-browsed, apport, whoopsie, cloud-init, sleep.target)"
+fi
+echo "  - futó panel-folyamatok leállítása (launcher, hangszóró, wayvnc, billentyűhang)"
+[ -f "$STATE/clock-trial" ] && echo "  - folyamatban lévő órajel-próba megszakítása (clock abort: vissza a bevált értékre)"
 echo "  - saját .desktop fájlok ($H/.local/share/applications/), ~/.chromium-browser.init, squeekboard hu kiosztás"
 echo
 echo "Törölt projekt adatok:"
@@ -70,7 +86,7 @@ echo "  - $H/.pi5-touch-home-mode"
 echo "  - $H/.config/pi5-touch-home"
 echo "  - $H/.cache/pi5-touch-home és $H/.cache/pi5-touch-home-test"
 echo "  - $STATE"
-echo "  - Könyvtár mappa (A BENNE LÉVŐ FÁJLOKKAL EGYÜTT!): $LIB_DIR"
+[ "$DEL_LIB" = 1 ] && echo "  - Könyvtár mappa (A BENNE LÉVŐ FÁJLOKKAL EGYÜTT! --delete-library): $LIB_DIR"
 if [ "$FULL" = 1 ]; then
     echo
     echo "TELJES mód (--full) – további törlések:"
@@ -83,7 +99,8 @@ echo "MEGMARAD (nem nyúl hozzá):"
 echo "  - /boot/firmware/config.txt (az usb_max_current_enable=1 sor SOHA nem törlődik!)"
 echo "  - Chromium profil ($H/snap/chromium)"
 echo "  - SSH elérés és kulcsok ($H/.ssh/authorized_keys)"
-echo "  - WiFi kapcsolatok és Bluetooth párosítások"
+echo "  - WiFi kapcsolatok és Bluetooth párosítások, a NetworkManager netplan beállítása (a WiFi így tovább működik)"
+[ "$DEL_LIB" = 1 ] || echo "  - Könyvtár mappa és a benne lévő fájlok ($LIB_DIR) – törléshez: --delete-library"
 [ "$FULL" = 1 ] || echo "  - Waydroid / Android képfájlok és adatok (törléshez: --full)"
 echo "================================================================"
 
@@ -93,6 +110,66 @@ if [ "$YES" != 1 ]; then
         i|I|igen|IGEN) ;;
         *) echo "Megszakítva – semmi nem változott."; exit 0 ;;
     esac
+fi
+
+# ---------------------------------------------------------------------
+# Az Androidba csatolt ~/Könyvtár (és bármi más csatolás a Waydroid adatkönyvtár alatt)
+# leválasztása MINDEN törlés előtt. Ha nem sikerül, leállunk: a --full rm -rf-je
+# különben a csatoláson át a ~/Könyvtár fájljait is törölné.
+mounts_under() {  # a /proc/self/mountinfo-ból (oktális \040 stb. visszafejtve), mélyebb előre
+    python3 - "$1" <<'EOF'
+import os, sys
+pre = sys.argv[1].rstrip("/") + "/"
+def un(s):
+    out, i = bytearray(), 0
+    b = s.encode("utf-8", "surrogateescape")
+    while i < len(b):
+        if b[i:i+1] == b"\\" and b[i+1:i+4].isdigit():
+            out.append(int(b[i+1:i+4], 8)); i += 4
+        else:
+            out.append(b[i]); i += 1
+    return out.decode("utf-8", "surrogateescape")
+res = set()
+with open(os.environ.get("PTH_MOUNTINFO") or "/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as f:
+    for ln in f:
+        t = un(ln.split()[4])
+        if t.startswith(pre) or t == pre.rstrip("/"):
+            res.add(t)
+for t in sorted(res, key=len, reverse=True):
+    sys.stdout.write(t + "\n")
+EOF
+}
+echo "==> Androidba csatolt mappák leválasztása"
+pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
+if [ -x "$APP/pi5-touch-home-root" ]; then
+    SUDO_USER="$U" "$APP/pi5-touch-home-root" android-umount "$U" >/dev/null 2>&1 || true
+fi
+if [ -d "$WD_DATA" ]; then
+    while IFS= read -r m; do
+        [ -n "$m" ] || continue
+        umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+    done < <(mounts_under "$WD_DATA")
+    LEFT="$(mounts_under "$WD_DATA")" || { echo "!! A csatolások nem ellenőrizhetők – leállok, semmi nem törlődött." >&2; exit 1; }
+    if [ -n "$LEFT" ]; then
+        echo "!! Nem sikerült leválasztani (semmi nem törlődött, leállok):" >&2
+        printf '%s\n' "$LEFT" | sed 's/^/     /' >&2
+        echo "   Állítsd le az Androidot (waydroid session stop), majd: sudo umount <mappa>, és futtasd újra." >&2
+        exit 1
+    fi
+fi
+if [ "$DEL_LIB" = 1 ] && [ -d "$LIB_DIR" ]; then
+    LEFT="$(mounts_under "$LIB_DIR")" || { echo "!! A csatolások nem ellenőrizhetők – leállok." >&2; exit 1; }
+    if [ -n "$LEFT" ] || mountpoint -q "$LIB_DIR"; then
+        echo "!! A $LIB_DIR (vagy egy almappája) csatolási pont – a törlés nem biztonságos, leállok." >&2
+        exit 1
+    fi
+fi
+
+# Folyamatban lévő órajel-próba: vissza a bevált értékre (a config.txt-t a közös, ellenőrzött
+# logika írja; az usb_max_current_enable=1 érintetlen marad)
+if [ -f "$STATE/clock-trial" ] && [ -x "$APP/pi5-touch-home-root" ]; then
+    echo "==> Órajel-próba megszakítása (clock abort)"
+    "$APP/pi5-touch-home-root" clock abort || echo "!! A clock abort nem sikerült – ellenőrizd a config.txt arm_freq / v3d_freq sorát" >&2
 fi
 
 echo "==> Szolgáltatások és SMB eltávolítása"
@@ -126,6 +203,22 @@ elif [ -f /etc/wsdd-server/defaults ] && grep -q 'Pi5 Touch Home' /etc/wsdd-serv
 fi
 if command -v smbpasswd >/dev/null 2>&1; then
     smbpasswd -x "$U" >/dev/null 2>&1 || true
+fi
+# wsdd tűzfalszabályok (a root segéd nélkül is): ufw megjegyzés alapján, firewalld rich rule-ok
+if [ -x /usr/sbin/ufw ] && LC_ALL=C /usr/sbin/ufw status 2>/dev/null | grep -q '^Status: active'; then
+    for n in $(LC_ALL=C /usr/sbin/ufw status numbered 2>/dev/null |
+               sed -n 's/^\[[[:space:]]*\([0-9][0-9]*\)\].*pi5-touch-home-wsdd.*/\1/p' | sort -rn); do
+        /usr/sbin/ufw --force delete "$n" >/dev/null 2>&1 || true
+    done
+fi
+if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active -q firewalld.service 2>/dev/null; then
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10; do
+        case "$net" in *:*) fam=ipv6 ;; *) fam=ipv4 ;; esac
+        for port in 3702/udp 5357/tcp; do
+            firewall-cmd --permanent --remove-rich-rule="rule family=\"$fam\" source address=\"$net\" port port=\"${port%/*}\" protocol=\"${port#*/}\" accept" >/dev/null 2>&1 || true
+        done
+    done
+    firewall-cmd --reload >/dev/null 2>&1 || true
 fi
 
 # SSH drop-in visszaállítása (az SSH szolgáltatás és az authorized_keys érintetlen marad!)
@@ -161,37 +254,75 @@ fi
 
 rm -f /etc/sudoers.d/pi5-touch-home
 rm -f /etc/dconf/db/local.d/00-pi5-touch-home
+# dconf profil: csak ha a telepítő hozta létre / írta át (különben marad: az alap Ubuntu-tartalom)
+if [ -f "$CHANGES_LIST" ] && grep -qx 'dconf-profile backup' "$CHANGES_LIST" &&
+   [ -f /etc/dconf/profile/user.pi5-touch-home-backup ]; then
+    mv -f /etc/dconf/profile/user.pi5-touch-home-backup /etc/dconf/profile/user
+elif [ -f "$CHANGES_LIST" ] && grep -qx 'dconf-profile created' "$CHANGES_LIST" &&
+     [ "$(cat /etc/dconf/profile/user 2>/dev/null)" = "$(printf 'user-db:user\nsystem-db:local')" ]; then
+    rm -f /etc/dconf/profile/user
+fi
 command -v dconf >/dev/null 2>&1 && dconf update || true
 rm -f /etc/modules-load.d/pi5-touch-home.conf
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
 rm -f /run/pi5-touch-home-fan-policy
-pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
 rm -f /run/pi5-touch-home-waydroid-input.sock /run/pi5-touch-home-waydroid-input.lock
 if [ -L /usr/lib/python3/dist-packages/pyclip.py ] &&
    [ "$(readlink /usr/lib/python3/dist-packages/pyclip.py 2>/dev/null || true)" = "$APP/waydroid_pyclip.py" ]; then
     rm -f /usr/lib/python3/dist-packages/pyclip.py
 fi
-LIB_MNT="$H/.local/share/waydroid/data/media/0/Könyvtár"
-if findmnt -rn "$LIB_MNT" >/dev/null 2>&1; then
-    umount "$LIB_MNT" 2>/dev/null || umount -l "$LIB_MNT" 2>/dev/null || true
-fi
 rm -f /var/snap/chromium/current/policies/managed/pi5-touch-home.json
 rm -rf /var/snap/chromium/common/pi5-touch-home
 
 echo "==> Letiltott rendszer-szolgáltatások visszaállítása"
-systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true
-for u in open-iscsi.service iscsid.socket iscsid.service ModemManager.service \
-         lxc-net.service lxc.service lxc-monitord.service cups-browsed.service \
-         apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket \
-         whoopsie.path; do
-    systemctl cat "$u" >/dev/null 2>&1 && systemctl enable "$u" >/dev/null 2>&1 || true
-done
-[ -f /etc/default/apport ] && sed -i 's/^enabled=0/enabled=1/' /etc/default/apport
+LEGACY=1
+if [ -f "$CHANGES_LIST" ] && ! grep -q '^# legacy' "$CHANGES_LIST"; then
+    LEGACY=0
+fi
+if [ "$LEGACY" = 1 ]; then
+    # Régi telepítés (a lista bevezetése előtt): nem tudni pontosan, mit kapcsolt ki a telepítő,
+    # ezért a korábbi, rögzített visszaállítás fut.
+    echo "!! Figyelem: nincs pontos lista a telepítő által kikapcsolt szolgáltatásokról ($CHANGES_LIST)."
+    echo "   A régi, rögzített lista szerint kapcsolom vissza őket – ellenőrizd, hogy ezekre szükséged van-e."
+    systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true
+    for u in open-iscsi.service iscsid.socket iscsid.service ModemManager.service \
+             lxc-net.service lxc.service lxc-monitord.service cups-browsed.service \
+             apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket \
+             whoopsie.path; do
+        systemctl cat "$u" >/dev/null 2>&1 && systemctl enable "$u" >/dev/null 2>&1 || true
+    done
+    [ -f /etc/default/apport ] && sed -i 's/^enabled=0/enabled=1/' /etc/default/apport
+fi
+# A lista elemei (régi telepítésnél a marker utáni, már feljegyzett elemek is)
+if [ -f "$CHANGES_LIST" ]; then
+    while read -r act unit; do
+        case "$act" in ''|\#*) continue ;; esac
+        case "$act" in
+            disable|mask)
+                [[ "$unit" =~ ^[A-Za-z0-9@._:-]+\.(service|socket|timer|path|target|mount)$ ]] || continue
+                if [ "$act" = disable ]; then
+                    systemctl cat "$unit" >/dev/null 2>&1 && systemctl enable "$unit" >/dev/null 2>&1 &&
+                        echo "  visszakapcsolva: $unit" || true
+                else
+                    systemctl unmask "$unit" >/dev/null 2>&1 && echo "  maszk levéve: $unit" || true
+                fi ;;
+            apport)
+                [ -f /etc/default/apport ] && sed -i 's/^enabled=0/enabled=1/' /etc/default/apport ;;
+        esac
+    done < "$CHANGES_LIST"
+fi
 if [ -f /etc/cloud/cloud-init.disabled ] && grep -q 'pi5-touch-home' /etc/cloud/cloud-init.disabled; then
     rm -f /etc/cloud/cloud-init.disabled
 fi
 
-echo "==> Felhasználói fájlok, projekt adatok és Könyvtár törlése"
+echo "==> Felhasználói fájlok és projekt adatok törlése"
+# Futó panel-folyamatok leállítása (a program-fájlok törlése előtt)
+systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
+pkill -f "$APP/speaker.py" 2>/dev/null || true
+pkill -u "$U" -x wayvnc 2>/dev/null || true
+pkill -f "$APP/launcher.py" 2>/dev/null || true
+pkill -f "$APP/keyclick.py" 2>/dev/null || true
+pkill -f "$APP/bt-reconnect.py" 2>/dev/null || true
 if [ -f "$H/.chromium-browser.init" ] && grep -q 'pi5-touch-home' "$H/.chromium-browser.init"; then
     rm -f "$H/.chromium-browser.init"
 fi
@@ -209,13 +340,23 @@ rm -f "$H/.pi5-touch-home-mode"
 rm -rf "$H/.config/pi5-touch-home" \
        "$H/.cache/pi5-touch-home" \
        "$H/.cache/pi5-touch-home-test" \
-       "$STATE" \
-       "$LIB_DIR"
+       "$STATE"
+if [ "$DEL_LIB" = 1 ]; then
+    echo "  Könyvtár törlése (--delete-library): $LIB_DIR"
+    rm -rf --one-file-system "$LIB_DIR"
+fi
 
 if [ "$FULL" = 1 ]; then
     echo "==> TELJES mód: Android (Waydroid) és panel-csomagok eltávolítása"
     systemctl disable --now waydroid-container.service 2>/dev/null || true
-    rm -rf /var/lib/waydroid /etc/waydroid-extra/images "$H/.local/share/waydroid"
+    # Utolsó ellenőrzés közvetlenül a törlés előtt: semmi nem lehet csatolva az adatkönyvtár alatt
+    if { [ -d "$WD_DATA" ] && [ -n "$(mounts_under "$WD_DATA" || echo hiba)" ]; } ||
+       { [ -d /var/lib/waydroid ] && [ -n "$(mounts_under /var/lib/waydroid || echo hiba)" ]; }; then
+        echo "!! Csatolás maradt a $WD_DATA vagy a /var/lib/waydroid alatt – az Android adatait NEM törlöm." >&2
+        echo "   Újraindítás után futtasd újra: sudo pi5-touch-home-uninstall --full" >&2
+    else
+        rm -rf --one-file-system /var/lib/waydroid /etc/waydroid-extra/images "$WD_DATA"
+    fi
     export DEBIAN_FRONTEND=noninteractive
     TO_REMOVE=""
     for p in $REMOVE_PKGS waydroid; do
@@ -236,7 +377,8 @@ rm -f /usr/local/bin/pi5-touch-home-measure \
 
 echo
 echo "================================================================"
-echo " Eltávolítás kész. A /boot/firmware/config.txt (és az"
-echo " usb_max_current_enable=1 sor) érintetlen maradt."
+echo " Eltávolítás kész. A /boot/firmware/config.txt usb_max_current_enable=1"
+echo " sora érintetlen maradt."
+[ "$DEL_LIB" = 1 ] || echo " A Könyvtár mappa és a fájljai megmaradtak: $LIB_DIR"
 echo " Újraindítás ajánlott:  sudo reboot"
 echo "================================================================"
