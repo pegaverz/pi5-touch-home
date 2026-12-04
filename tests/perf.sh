@@ -3,7 +3,7 @@
 #
 # Használat:
 #   A Pi-n:   bash ~/.cache/pi5-touch-home-test/perf.sh [kimenet.md]
-#   PC-ről:   PI=pegaverzum@192.168.1.31 bash tests/perf.sh [tests/out/perf-ELOTTE.md]
+#   PC-ről:   PI=user@pi5.local bash tests/perf.sh [tests/out/perf-ELOTTE.md]
 #
 # Kapcsolók:
 #   --no-renderers   csak az alapértelmezett GSK_RENDERER-rel mér (gyorsabb)
