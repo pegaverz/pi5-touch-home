@@ -6,6 +6,7 @@ valóban betölt (Session RUNNING + sys.boot_completed == 1), és csak utána
 nyitja meg a kért alkalmazást. Nem importál GTK-t, így CLI-ből is gyors.
 """
 import configparser
+import fcntl
 import io
 import json
 import os
@@ -29,6 +30,13 @@ IMAGE_DIRS = (
     "/usr/share/waydroid-extra/images",
 )
 DEFAULT_TIMEOUT = 90
+# A root android-tune minden lxc-attach hívása legfeljebb ~18 mp (timeout -k 3 15), összesen
+# néhány ilyen hívás + a közös zárra várás; a Python oldal ennél tovább vár, hogy ne
+# hagyjon félbe egy még dolgozó root folyamatot.
+TUNE_TIMEOUT = 75
+# Egy ablak- / app- / fagyasztás-művelet a root segédben: zárra várás (max. 25 mp) + néhány
+# időkorlátos lxc hívás. A sudo-t nem öljük meg, amíg a root oldal még dolgozhat.
+ROOT_LXC_TIMEOUT = 50
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
 # A Play Áruház, Google Play szolgáltatások (gms, gsf), Beállítások és Fájlok megmarad.
@@ -152,7 +160,7 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
-def sync_tune(user=None, timeout=15):
+def sync_tune(user=None, timeout=TUNE_TIMEOUT):
     """Lefuttatja az egységes android-tune lépést a root segéden keresztül."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
@@ -167,7 +175,7 @@ def freeze():
     """Lefagyasztja a futó Waydroid konténert (0% CPU)."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return False
-    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-freeze"], timeout=5)
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-freeze"], timeout=ROOT_LXC_TIMEOUT)
     return rc == 0
 
 
@@ -175,7 +183,7 @@ def unfreeze():
     """Felébreszti a lefagyasztott Waydroid konténert."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return False
-    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-unfreeze"], timeout=5)
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-unfreeze"], timeout=ROOT_LXC_TIMEOUT)
     return rc == 0
 
 
@@ -183,7 +191,7 @@ def is_playing():
     """Igaz, ha Androidban jelenleg zene vagy videó lejátszás folyik."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return False
-    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-playing"], timeout=5)
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-playing"], timeout=25)
     return rc == 0 and out.strip() == "playing"
 
 
@@ -466,7 +474,7 @@ def _close_other_waydroid_windows(keep_pkg=None):
 def active_android_package(home_dir=None):
     """Visszaadja az éppen futó előtérbeli Android csomagnevet, ha van."""
     if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER) and detailed_status() == "running":
-        rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "android-window", "active"], timeout=5)
+        rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "android-window", "active"], timeout=25)
         pkg = out.strip()
         if rc == 0 and _valid_pkg(pkg) and pkg != "Waydroid":
             return pkg
@@ -488,7 +496,7 @@ def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=Fa
         return True
     rc, _, _ = _run(
         ["sudo", "-n", ROOT_HELPER, "android-window", "apply", pkg, mode, str(cw), str(ch)],
-        timeout=10,
+        timeout=ROOT_LXC_TIMEOUT,
     )
     _apply_labwc_mode(mode)
     if focus:
@@ -519,7 +527,7 @@ def close_active(home_dir=None):
     target = pkg if _valid_pkg(pkg) and pkg != "Waydroid" else "Waydroid"
     rc, _, _ = _run(
         ["sudo", "-n", ROOT_HELPER, "android-window", "close", target],
-        timeout=8,
+        timeout=ROOT_LXC_TIMEOUT,
     )
     for aid in waydroid_window_ids():
         _run(["wlrctl", "toplevel", "close", aid], 2)
@@ -614,14 +622,83 @@ def _focus_window(pkg, wait_s=0.0, mode=None):
         time.sleep(0.05)
 
 
+def _session_lock_path(home_dir=None):
+    rd = os.environ.get("XDG_RUNTIME_DIR")
+    if rd and os.path.isdir(rd):
+        return os.path.join(rd, "pi5-touch-home-android-session.lock")
+    home = home_dir or _user_home()
+    return os.path.join(home, ".cache/pi5-touch-home/android-session.lock")
+
+
+class SessionLock:
+    """Felhasználói zár (flock) az Android munkamenet indítására / leállítására, hogy két
+    folyamat (csempe, gyorsbillentyű, automatikus indítás, Beállítások) ne indítson egyszerre
+    két 'waydroid session start'-ot. Legfeljebb wait_s ideig vár; utána .ok == False."""
+
+    def __init__(self, wait_s=0.0, path=None, on_wait=None):
+        self.wait_s = max(0.0, float(wait_s))
+        self.path = path or os.environ.get("PTH_ANDROID_SESSION_LOCK") or _session_lock_path()
+        self.on_wait = on_wait
+        self.fd = None
+        self.ok = False
+
+    def __enter__(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600)
+        except OSError:
+            self.ok = True  # zár nélkül is működjön (pl. csak olvasható home)
+            return self
+        deadline = time.monotonic() + self.wait_s
+        waited = False
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.ok = True
+                return self
+            except OSError:
+                if not waited and self.on_wait:
+                    waited = True
+                    try:
+                        self.on_wait()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if time.monotonic() >= deadline:
+                    return self
+                time.sleep(0.2)
+
+    def __exit__(self, *_exc):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)  # a zár a lezárással felszabadul
+            except OSError:
+                pass
+            self.fd = None
+        return False
+
+
 def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
     """Elindítja a Waydroidot ha áll (vagy felébreszti ha alszik), és megvárja a betöltést.
+    Egyszerre csak egy indítás futhat (SessionLock); a később érkező megvárja az elsőt.
 
     Visszaadja: (siker_bool, magyar_uzenet).
     """
     if not is_installed():
         return False, "Az Android nincs telepítve"
+    t_end = time.monotonic() + max(10, int(timeout))
 
+    def _waiting():
+        if on_progress:
+            on_progress("Android betöltése…")
+
+    with SessionLock(wait_s=max(10, int(timeout)), on_wait=_waiting) as lk:
+        if not lk.ok:
+            return False, f"Az Android indítása már folyamatban van ({timeout} mp időkorlát)"
+        left = max(10, int(t_end - time.monotonic()))
+        return _start_session_locked(left, on_progress)
+
+
+def _start_session_locked(timeout, on_progress):
     st = detailed_status()
     if st == "frozen":
         if on_progress:
@@ -703,7 +780,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             ]
         else:
             cmd = ["waydroid", "app", "launch", pkg]
-        rc, out, err = _run(cmd, 15)
+        rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if rc == 0:
             _focus_window(pkg, wait_s=3.5, mode=mode)
             return True, "Elindítva"
@@ -721,7 +798,15 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
 
 
 def stop_session():
-    if detailed_status() == "frozen":
+    with SessionLock(wait_s=30) as lk:
+        if not lk.ok:
+            return False, "Az Android épp indul – próbáld újra később"
+        return _stop_session_locked()
+
+
+def _stop_session_locked():
+    # Fagyasztott (vagy épp nem válaszoló) konténernél előbb ébresztés, különben a stop beragad
+    if detailed_status() in ("frozen", "unknown"):
         unfreeze()
     rc, out, err = _run(["waydroid", "session", "stop"], 15)
     if rc == 0:
@@ -900,7 +985,7 @@ def set_app_enabled(pkg, enabled):
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
     sub = "android-app-enable" if enabled else "android-app-disable"
-    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, sub, pkg], timeout=8)
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, sub, pkg], timeout=ROOT_LXC_TIMEOUT)
     return rc == 0
 
 

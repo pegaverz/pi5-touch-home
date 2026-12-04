@@ -62,6 +62,8 @@ class AndroidUI:
         self._disabled_sig = None
         self._apps_cache = []
         self._busy = False
+        self._refreshing = False
+        self._lib_state = None  # None = még nem ismert (háttérszál tölti)
 
     def add_pages(self, stack):
         stack.add_named(self._build_page(), "android_cfg")
@@ -211,15 +213,31 @@ class AndroidUI:
                 b.remove_css_class("on")
 
     def _refresh_live_async(self):
+        # Egyszerre csak egy lekérdezés fusson (a waydroid status / app list lassú lehet)
+        if self._refreshing:
+            return
+        self._refreshing = True
+
         def work():
-            st = pth_android.detailed_status()
-            apps = pth_android.list_installed_apps(query_waydroid=(st == "running"))
-            GLib.idle_add(self._apply_live_data, st, apps)
+            st, apps, lib = "unknown", [], None
+            try:
+                st = pth_android.detailed_status()
+                apps = pth_android.list_installed_apps(query_waydroid=(st == "running"))
+                lib = pth_android.library_mount_state()
+            except Exception:  # noqa: BLE001
+                pass
+            GLib.idle_add(self._apply_live_data, st, apps, lib)
         threading.Thread(target=work, daemon=True).start()
 
-    def _apply_live_data(self, st, apps):
+    def _op_busy(self):
+        return self._busy or bool(getattr(self.app, "_android_op_busy", False))
+
+    def _apply_live_data(self, st, apps, lib=None):
+        self._refreshing = False
         self._state = st
         self._apps_cache = apps
+        if lib is not None:
+            self._lib_state = lib
         self.app.android = st
         w, client_h, _dock_h, _bar_h = pth_android.client_dimensions()
         dpi = pth_android.density_for_window(w, client_h)
@@ -239,15 +257,20 @@ class AndroidUI:
             self.power_btn.remove_css_class("danger")
         elif st == "running":
             self.m.btn_label(self.power_btn, "Android leállítása")
-            self.power_btn.set_sensitive(not self._busy)
+            self.power_btn.set_sensitive(not self._op_busy())
             self.power_btn.add_css_class("danger")
         elif st == "frozen":
             self.m.btn_label(self.power_btn, "Android ébresztése")
-            self.power_btn.set_sensitive(not self._busy)
+            self.power_btn.set_sensitive(not self._op_busy())
             self.power_btn.remove_css_class("danger")
+        elif st == "unknown":
+            # Nem válaszoló konténer: a leállítás ébresztéssel kezdődik, így az a biztonságos művelet
+            self.m.btn_label(self.power_btn, "Android leállítása")
+            self.power_btn.set_sensitive(not self._op_busy())
+            self.power_btn.add_css_class("danger")
         else:
             self.m.btn_label(self.power_btn, "Android indítása")
-            self.power_btn.set_sensitive(not self._busy)
+            self.power_btn.set_sensitive(not self._op_busy())
             self.power_btn.remove_css_class("danger")
 
         self._refresh_share_info()
@@ -255,14 +278,27 @@ class AndroidUI:
         return False
 
     def _refresh_share_info(self):
+        # A csatolás állapotát (mountinfo) a háttérszál olvassa (_refresh_live_async),
+        # itt csak a legutóbbi eredményt írjuk ki – a főszál nem jár be /proc fájlokat.
         lib_dir = pth_settings.library_dir()
-        mounted = pth_android.library_mount_active()
-        if mounted:
-            lib_txt = f"Közös mappa: {lib_dir} ↔ Belső tárhely › Könyvtár (csatolva, írható)"
-        elif pth_android.is_installed():
-            lib_txt = f"Közös mappa: {lib_dir} ↔ Belső tárhely › Könyvtár (Android indításakor csatolódik)"
-        else:
+        lib = self._lib_state
+        where = f"Közös mappa: {lib_dir} ↔ Belső tárhely › Könyvtár"
+        if self._state == "not_installed":
             lib_txt = f"Közös mappa: {lib_dir} (Android nincs telepítve)"
+        elif lib is None:
+            lib_txt = f"{where} (ellenőrzés…)"
+        elif lib == "idmap":
+            lib_txt = f"{where} (csatolva, Androidból írható)"
+        elif lib == "bindfs":
+            lib_txt = f"{where} (csatolva bindfs-sel, Androidból írható)"
+        elif lib == "plain":
+            lib_txt = (f"{where} (csatolva, de UID-leképezés nélkül: Androidból csak olvasható – "
+                       "indítsd újra az Androidot)")
+        elif lib == "failed":
+            lib_txt = (f"{where} (a csatolás NEM sikerült: a kernel nem támogatja az idmap-et "
+                       "és nincs bindfs)")
+        else:
+            lib_txt = f"{where} (Android indításakor csatolódik)"
         has_wl = bool(shutil.which("wl-copy") and shutil.which("wl-paste"))
         clip_txt = "Közös vágólap: aktív (Linux ↔ Android szöveg)" if has_wl else "Közös vágólap: wl-clipboard telepítése szükséges (config.sh)"
         self.share_lbl.set_label(f"{lib_txt}\n{clip_txt}")
@@ -383,16 +419,21 @@ class AndroidUI:
             self.disabled_box.append(row)
 
     def _toggle_power(self):
-        if self._busy:
+        if self._op_busy():
             return
-        if self._state == "running":
+        if self._state in ("running", "unknown"):
             self.app._android_stop()
         elif self._state == "frozen":
+            if not self.app.android_op_begin():
+                return
             self._busy = True
             self.status_lbl.set_label("Android ébresztése…")
             def work():
-                ok = pth_android.unfreeze()
-                GLib.idle_add(self._after_wake, ok)
+                ok = False
+                try:
+                    ok = pth_android.unfreeze()
+                finally:
+                    GLib.idle_add(self._after_wake, ok)
             threading.Thread(target=work, daemon=True).start()
         elif self._state == "stopped":
             self.app._android_start()
@@ -402,6 +443,7 @@ class AndroidUI:
         self.status_lbl.set_label("Android felébresztve" if ok else "Android ébresztése sikertelen")
         if getattr(self.app, "android_sleep", None) is not None:
             self.app.android_sleep.reset_activity()
+        self.app.android_op_end()
         self.refresh(slow=True)
         return False
 

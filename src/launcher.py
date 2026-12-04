@@ -1263,6 +1263,9 @@ class Launcher(Gtk.Application):
         self._drawer_gen = 0
         self.nav_stack = []
         self._active_launch = None
+        # Közös jelző: egyszerre csak egy Android indítás / leállítás / ébresztés fusson
+        # (Beállítások › Android, Kikapcsolás menü, automatikus indítás)
+        self._android_op_busy = False
         self._desk_sync_src = 0
         self._clk_arm_src = 0
         self._vcg_prefix = None
@@ -3158,7 +3161,26 @@ class Launcher(Gtk.Application):
             su.sys_cfg_status.set_label("váltás GNOME-ra…")
         spawn(["labwc", "--exit"])
 
+    def android_op_begin(self):
+        """Lefoglalja a közös Android-művelet jelzőt (főszálon). Hamis, ha már fut egy."""
+        if self._android_op_busy:
+            au = getattr(self, "android_ui", None)
+            if au is not None:
+                au.status_lbl.set_label("Egy Android művelet már folyamatban van…")
+            return False
+        self._android_op_busy = True
+        return True
+
+    def android_op_end(self):
+        self._android_op_busy = False
+        au = getattr(self, "android_ui", None)
+        if au is not None and self.stack.get_visible_child_name() == "android_cfg":
+            au.refresh(slow=True)
+        return False
+
     def _android_start(self):
+        if not self.android_op_begin():
+            return
         au = getattr(self, "android_ui", None)
         if au is not None:
             au.status_lbl.set_label("Android indítása…")
@@ -3166,17 +3188,33 @@ class Launcher(Gtk.Application):
         if lab_pair:
             lab_pair[0].set_label("Android indítása…")
 
+        def progress(m):
+            def apply():
+                # Csempés indítás közben a csempe saját visszajelzése az irányadó
+                al = self._active_launch
+                if lab_pair and not (al and al["sub_lbl"] is lab_pair[0]):
+                    lab_pair[0].set_label(m)
+                return False
+            GLib.idle_add(apply)
+
         def work():
-            ok, msg = pth_android.start_session_and_wait(
-                on_progress=(lambda m: GLib.idle_add(lab_pair[0].set_label, m)) if lab_pair else None,
-            )
+            try:
+                ok, msg = pth_android.start_session_and_wait(
+                    on_progress=progress if lab_pair else None,
+                )
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"Android indítási hiba: {e}"
+
             def done():
+                # Az utolsó haladásüzenet („Android betöltése…”) ne ragadjon be a csempén
+                al = self._active_launch
+                if lab_pair and not (al and al["sub_lbl"] is lab_pair[0]):
+                    lab_pair[0].set_label(lab_pair[1])
                 if au is not None:
                     au.status_lbl.set_label(msg)
-                    if self.stack.get_visible_child_name() == "android_cfg":
-                        au.refresh(slow=True)
                 if getattr(self, "android_sleep", None) is not None and ok:
                     self.android_sleep.reset_activity()
+                self.android_op_end()
                 self._poll_status(force=True)
                 return False
             GLib.idle_add(done)
@@ -3191,25 +3229,41 @@ class Launcher(Gtk.Application):
             return False
         if not pth_android.is_installed():
             return False
+        if not self.android_op_begin():
+            return False
+
         def work():
-            if not pth_android.is_running():
-                pth_android.start_session_and_wait()
-                GLib.idle_add(lambda: (self._poll_status(force=True), False)[1])
+            try:
+                if not pth_android.is_running():
+                    pth_android.start_session_and_wait()
+            except Exception:  # noqa: BLE001
+                pass
+
+            def done():
+                self.android_op_end()
+                self._poll_status(force=True)
+                return False
+            GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
         return False
 
     def _android_stop(self):
+        if not self.android_op_begin():
+            return
         au = getattr(self, "android_ui", None)
         if au is not None:
             au.status_lbl.set_label("Android leállítása…")
 
         def work():
-            _ok, msg = pth_android.stop_session()
+            try:
+                _ok, msg = pth_android.stop_session()
+            except Exception as e:  # noqa: BLE001
+                msg = f"Android leállítási hiba: {e}"
+
             def done():
                 if au is not None:
                     au.status_lbl.set_label(msg)
-                    if self.stack.get_visible_child_name() == "android_cfg":
-                        au.refresh(slow=True)
+                self.android_op_end()
                 self._poll_status(force=True)
                 return False
             GLib.idle_add(done)
