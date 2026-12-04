@@ -72,7 +72,9 @@ CHROME = [
     "--ignore-gpu-blocklist", "--enable-gpu-rasterization",     # GPU-s rajzolás
     "--enable-zero-copy",
     "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading",
-    "--disk-cache-dir=/tmp/chromium-cache",
+    # RAM-gyorsítótár a snap privát futásidejű könyvtárában (nem a közös /tmp alatt)
+    "--disk-cache-dir=" + os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(),
+                                       "snap.chromium", "chromium-cache"),
     "--disk-cache-size=134217728",
 ]
 

@@ -252,8 +252,8 @@ if [ -f "$REPO_ROOT/config.sh" ] && [ -f "$SRC_ROOT/launcher.py" ]; then
 import json, os, re, subprocess, sys, xml.etree.ElementTree as ET
 cfg, lpy = sys.argv[1:3]
 s = open(cfg, encoding="utf-8").read()
-rc_m = re.search(r"cat > \"\$APP/labwc/rc\.xml\" <<'EOF'\n(.*?)\nEOF\n", s, re.S)
-wb_m = re.search(r"cat > \"\$APP/waybar/config\.jsonc\" <<'EOF'\n(.*?)\nEOF\n", s, re.S)
+rc_m = re.search(r"(?:cat > |put_file )\"\$APP/labwc/rc\.xml(?:\.tpl)?\"[^\n]*<<'EOF'\n(.*?)\nEOF\n", s, re.S)
+wb_m = re.search(r"(?:cat > |put_file )\"\$APP/waybar/config\.jsonc\"[^\n]*<<'EOF'\n(.*?)\nEOF\n", s, re.S)
 assert rc_m and wb_m
 kb = subprocess.check_output([sys.executable, lpy, "--keybinds"], text=True, env=dict(os.environ, PTH_SETTINGS="/nonexistent"))
 rc_xml = rc_m.group(1).replace("<!--APP-KEYBINDS-->", kb.rstrip())

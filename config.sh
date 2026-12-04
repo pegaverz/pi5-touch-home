@@ -252,6 +252,9 @@ cat > "$APP/start-session.new" <<'EOF'
 export XDG_SESSION_TYPE=wayland
 export LANG=hu_HU.UTF-8 LANGUAGE=hu:en
 CHROMIUM_LANG_FLAGS="--lang=hu --accept-lang=hu-HU,hu"
+# Chromium lemez-gyorsítótár RAM-ban, de felhasználónként privát helyen (nem a közös /tmp alatt):
+# a snap saját futásidejű könyvtára (/run/user/UID/snap.chromium, tmpfs, 0700)
+CHROMIUM_CACHE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/snap.chromium/chromium-cache"
 APP=/opt/pi5-touch-home
 CACHE="$HOME/.cache/pi5-touch-home"
 mkdir -p "$CACHE"
@@ -297,7 +300,7 @@ while true; do
 --wayland-text-input-version=3 --touch-events=enabled \
 --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
 --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading \
---disk-cache-dir=/tmp/chromium-cache --disk-cache-size=134217728"
+--disk-cache-dir=$CHROMIUM_CACHE_DIR --disk-cache-size=134217728"
         unset DESKTOP_SESSION GNOME_SHELL_SESSION_MODE
         LCFG="$APP/labwc"
         if python3 "$APP/display.py" prepare && [ -f "$HOME/.config/pi5-touch-home/labwc/rc.xml" ]; then
@@ -363,7 +366,7 @@ ln -sfn /etc/systemd/user/pi5-touch-home-bt-reconnect.service "$USER_WANTS/pi5-t
 chown -h "$U:$U" "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
 
 # Chromium Preferences javítása (snap profil)
-cat > "$APP/chromium-prefs.py" <<'EOF'
+put_file "$APP/chromium-prefs.py" 755 <<'EOF'
 #!/usr/bin/env python3
 """Chromium: rendszer címsor (labwc nagy gombjai) + magyar oldalnyelv."""
 import json
@@ -385,18 +388,24 @@ with open(tmp, "w", encoding="utf-8") as f:
     json.dump(d, f)
 os.replace(tmp, p)
 EOF
-chmod 755 "$APP/chromium-prefs.py"
 
 # YouTube VP9 (AV1 tiltás) + max 720p bővítmény snap Chromium policy-val
-if [ -d /var/snap/chromium/common ] && command -v openssl >/dev/null 2>&1; then
-    EXT_ID="$(python3 "$APP/pack-crx.py" "$APP/yt-ext" \
-        /var/snap/chromium/common/pi5-touch-home \
-        /var/snap/chromium/current/policies/managed/pi5-touch-home.json 2>/dev/null || true)"
-    [ -n "$EXT_ID" ] && echo "  YouTube VP9 kiegészítő telepítve (policy: $EXT_ID)"
+if [ -d /var/snap/chromium/common ]; then
+    if ! command -v openssl >/dev/null 2>&1; then
+        warn "Az openssl nincs telepítve – a YouTube VP9 kiegészítő nem csomagolható"
+    elif EXT_ID="$(python3 "$APP/pack-crx.py" "$APP/yt-ext" \
+            /var/snap/chromium/common/pi5-touch-home \
+            /var/snap/chromium/current/policies/managed/pi5-touch-home.json 2>"$APP/.pack-crx.err")" &&
+         [ -n "$EXT_ID" ]; then
+        echo "  YouTube VP9 kiegészítő telepítve (policy: $EXT_ID)"
+    else
+        warn "A YouTube VP9 kiegészítő csomagolása nem sikerült (pack-crx.py): $(tail -n1 "$APP/.pack-crx.err" 2>/dev/null)"
+    fi
+    rm -f "$APP/.pack-crx.err"
 fi
 
 # Képernyő-billentyűzet ki/be (dokk gomb)
-cat > "$APP/osk-toggle.sh" <<'EOF'
+put_file "$APP/osk-toggle.sh" 755 <<'EOF'
 #!/bin/bash
 B="busctl --user"
 if $B get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null | grep -q true; then
@@ -406,7 +415,6 @@ else
 fi
 $B call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b "$V"
 EOF
-chmod 755 "$APP/osk-toggle.sh"
 
 # Dokk "Bezárás": csak akkor látszik, ha egy app ablak aktív.
 cat > "$APP/close-visible.sh.new" <<'EOF'
@@ -423,7 +431,7 @@ chmod 755 "$APP/close-visible.sh.new"
 mv -f "$APP/close-visible.sh.new" "$APP/close-visible.sh"
 
 # Kézmozdulatok (lisgd az érintőképernyőn)
-cat > "$APP/gestures.sh" <<'EOF'
+put_file "$APP/gestures.sh" 755 <<'EOF'
 #!/bin/bash
 DEV=""
 for d in /dev/input/event*; do
@@ -440,11 +448,10 @@ exec lisgd -d "$DEV" -w 1920 -h 1080 \
     -g "1,DU,B,*,R,wtype -M logo -k h -m logo" \
     -g "1,UD,T,*,R,wtype -k Escape"
 EOF
-chmod 755 "$APP/gestures.sh"
 
 # ---------------------------------------------------------------------
 log "labwc beállítások"
-cat > "$APP/labwc/autostart" <<'EOF'
+put_file "$APP/labwc/autostart" 644 <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE >/dev/null 2>&1 &
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do GTK_A11Y=none python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
@@ -455,7 +462,7 @@ sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/ges
 sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
 EOF
 
-cat > "$APP/labwc/themerc-override" <<'EOF'
+put_file "$APP/labwc/themerc-override" 644 <<'EOF'
 window.button.width: 96
 window.button.height: 72
 window.button.spacing: 6
@@ -473,7 +480,8 @@ window.inactive.button.unpressed.image.color: #7d8894
 window.button.hover.bg.color: #263140
 EOF
 
-cat > "$APP/labwc/rc.xml" <<'EOF'
+# rc.xml: sablon (.tpl) → gyorsbillentyűk beillesztése → XML-ellenőrzés → atomi csere
+put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
 <?xml version="1.0"?>
 <labwc_config>
   <theme>
@@ -611,21 +619,25 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
 </labwc_config>
 EOF
 
-cp -f "$APP/labwc/rc.xml" "$APP/labwc/rc.xml.tpl"
-chmod 644 "$APP/labwc/rc.xml.tpl"
-PTH_SETTINGS="$SETTINGS_FILE" python3 "$APP/launcher.py" --keybinds > /tmp/pth-keybinds.xml
-python3 - "$APP/labwc/rc.xml" /tmp/pth-keybinds.xml <<'EOF'
+KEYBINDS="$(PTH_SETTINGS="$SETTINGS_FILE" python3 "$APP/launcher.py" --keybinds)" ||
+    { echo "!! A gyorsbillentyűk generálása nem sikerült (launcher.py --keybinds)" >&2; exit 1; }
+python3 - "$APP/labwc/rc.xml.tpl" "$APP/labwc/rc.xml.new" "$KEYBINDS" <<'EOF' ||
 import sys
-p, k = sys.argv[1], sys.argv[2]
-s = open(p, encoding="utf-8").read()
-kb = open(k, encoding="utf-8").read().rstrip()
-open(p, "w", encoding="utf-8").write(s.replace("<!--APP-KEYBINDS-->", kb))
+import xml.etree.ElementTree as ET
+tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(tpl, encoding="utf-8") as f:
+    s = f.read().replace("<!--APP-KEYBINDS-->", kb.rstrip())
+ET.fromstring(s)  # érvénytelen XML esetén kivétel → a régi rc.xml marad
+with open(out, "w", encoding="utf-8") as f:
+    f.write(s)
 EOF
-rm -f /tmp/pth-keybinds.xml
+    { rm -f "$APP/labwc/rc.xml.new"; echo "!! Érvénytelen rc.xml – a régi marad" >&2; exit 1; }
+chmod 644 "$APP/labwc/rc.xml.new"
+mv -f "$APP/labwc/rc.xml.new" "$APP/labwc/rc.xml"
 
 # ---------------------------------------------------------------------
 log "Alsó dokk (waybar)"
-cat > "$APP/waybar/config.jsonc" <<'EOF'
+put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 {
   "layer": "top",
   "position": "bottom",
@@ -656,7 +668,7 @@ cat > "$APP/waybar/config.jsonc" <<'EOF'
 }
 EOF
 
-cat > "$APP/waybar/style.css" <<'EOF'
+put_file "$APP/waybar/style.css" 644 <<'EOF'
 * { font-family: "Ubuntu Sans", sans-serif; font-size: 30px; font-weight: 600;
     border: none; border-radius: 0; min-height: 0; box-shadow: none; }
 window#waybar { background: #0b0f14; color: #e8edf2; }
@@ -771,7 +783,13 @@ done < <(python3 "$APP/settings.py" webapps "$SETTINGS_FILE")
 SUDO_FILE=/etc/sudoers.d/pi5-touch-home
 echo "$U ALL=(root) NOPASSWD: /usr/bin/vcgencmd, $APP/pi5-touch-home-root" > "$SUDO_FILE.tmp"
 chmod 440 "$SUDO_FILE.tmp"
-if visudo -cf "$SUDO_FILE.tmp" >/dev/null; then mv -f "$SUDO_FILE.tmp" "$SUDO_FILE"; else rm -f "$SUDO_FILE.tmp"; fi
+if visudo -cf "$SUDO_FILE.tmp" >/dev/null; then
+    mv -f "$SUDO_FILE.tmp" "$SUDO_FILE"
+else
+    rm -f "$SUDO_FILE.tmp"
+    echo "!! Hibás sudoers sor (visudo -cf) – a $SUDO_FILE nem frissült, a telepítés leáll" >&2
+    exit 1
+fi
 
 # Órajel állapot inicializálása a config.txt aktuális arm_freq / v3d_freq értékéből
 "$APP/pi5-touch-home-root" clock init || true
