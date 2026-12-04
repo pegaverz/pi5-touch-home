@@ -1264,7 +1264,7 @@ class ServicesUI:
         srow.append(self.ssh_off_btn)
         content.append(srow)
         self.ssh_warn_lbl = _wrap_lbl(
-            "Figyelem: kikapcsoláskor távolról senki (a kóder sem) fér hozzá, és a távoli képernyő (VNC) is megszűnik.",
+            "Figyelem: kikapcsoláskor távolról senki sem fér hozzá, és a távoli képernyő (VNC) is megszűnik.",
             ("info-s", "mono", "dim"), margin_top=px(4),
         )
         content.append(self.ssh_warn_lbl)
