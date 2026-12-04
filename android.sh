@@ -19,6 +19,11 @@ H="$(getent passwd "$U" | cut -d: -f6)"
 IMG=/etc/waydroid-extra/images
 STATE=/var/lib/pi5-touch-home
 
+if ! command -v waydroid >/dev/null 2>&1; then
+    echo "!! A waydroid nincs telepítve. Előbb:  sudo apt install waydroid"
+    exit 1
+fi
+
 PS="$(getconf PAGESIZE)"
 if [ "$PS" != "4096" ]; then
     echo "!! A kernel lapmérete $PS – a Waydroidhoz 4096 kell, így nem fog elindulni."
@@ -34,12 +39,51 @@ if [ ${#SYS[@]} -ne 1 ] || [ ${#VEN[@]} -ne 1 ]; then
     exit 1
 fi
 
-command -v unzip >/dev/null || apt-get -y install unzip
-
-echo "==> Kicsomagolás: $IMG"
+echo "==> Kicsomagolás: $IMG (csak system.img és vendor.img)"
 mkdir -p "$IMG"
-unzip -o "${SYS[0]}" -d "$IMG"
-unzip -o "${VEN[0]}" -d "$IMG"
+# Python zipfile (nincs külön unzip csomag): csak a két képfájl, rögzített néven kerül ki
+# (más fájl / útvonal a zip-ből nem), előtte szabad hely ellenőrzés; ideiglenes fájlba
+# bontja ki, és csak sikeres, teljes kibontás után nevezi át a végleges névre.
+python3 - "$IMG" "${SYS[0]}" system.img "${VEN[0]}" vendor.img <<'EOF'
+import os, shutil, sys, zipfile
+dest = sys.argv[1]
+jobs = list(zip(sys.argv[2::2], sys.argv[3::2]))
+plan, need = [], 0
+for zpath, name in jobs:
+    try:
+        z = zipfile.ZipFile(zpath)
+    except (OSError, zipfile.BadZipFile) as e:
+        sys.exit("!! Hibás zip: %s (%s)" % (zpath, e))
+    cands = [i for i in z.infolist() if not i.is_dir() and os.path.basename(i.filename) == name]
+    if len(cands) != 1:
+        sys.exit("!! A(z) %s nem pontosan egy %s fájlt tartalmaz (%d)" % (zpath, name, len(cands)))
+    plan.append((z, cands[0], name))
+    old = os.path.join(dest, name)
+    need += cands[0].file_size - (os.path.getsize(old) if os.path.isfile(old) else 0)
+free = shutil.disk_usage(dest).free
+margin = 512 * 1024 * 1024
+if free < need + margin:
+    sys.exit("!! Nincs elég szabad hely a(z) %s alatt: kell kb. %.1f GB, szabad %.1f GB"
+             % (dest, (need + margin) / 1e9, free / 1e9))
+for z, info, name in plan:
+    final = os.path.join(dest, name)
+    tmp = final + ".pth-tmp"
+    print("   %s (%.1f GB)" % (name, info.file_size / 1e9), flush=True)
+    try:
+        with z.open(info) as src, open(tmp, "wb") as out:
+            shutil.copyfileobj(src, out, 8 * 1024 * 1024)
+            out.flush()
+            os.fsync(out.fileno())
+        if os.path.getsize(tmp) != info.file_size:
+            raise OSError("méreteltérés")
+        os.replace(tmp, final)
+    except (OSError, zipfile.BadZipFile, RuntimeError) as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        sys.exit("!! Kibontási hiba (%s): %s" % (name, e))
+EOF
 ls -lh "$IMG"
 if [ ! -s "$IMG/system.img" ] || [ ! -s "$IMG/vendor.img" ]; then
     echo "!! A kicsomagolás után hiányzik a system.img vagy a vendor.img a(z) $IMG mappából."
