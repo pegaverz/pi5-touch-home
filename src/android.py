@@ -775,21 +775,70 @@ def tune_plan(settings_path=None):
     return to_disable, sorted(keep)
 
 
-def library_mount_active(home_dir=None):
-    """Igaz, ha a ~/Könyvtár közös mappa csatolva van a Waydroid Belső tárhelyébe."""
+LIBRARY_STATUS_FILE = "/var/lib/pi5-touch-home/android-library"
+
+
+def _mountinfo_unescape(s):
+    """A /proc/*/mountinfo oktális escape-jei (\\040 szóköz, \\011, \\012, \\134) – UTF-8 nevekkel is."""
+    raw = s.encode("utf-8", "surrogateescape")
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        if raw[i:i + 1] == b"\\" and i + 3 < len(raw) and raw[i + 1:i + 4].isdigit():
+            out.append(int(raw[i + 1:i + 4], 8) & 0xFF)
+            i += 4
+        else:
+            out.append(raw[i])
+            i += 1
+    return out.decode("utf-8", "replace")
+
+
+def library_mount_state(home_dir=None, mountinfo_path="/proc/self/mountinfo", status_path=None):
+    """A ~/Könyvtár → Android Belső tárhely csatolás valódi állapota a mountinfo alapján.
+
+    'idmap'  – UID-leképezett bind csatolás (Androidból írható),
+    'bindfs' – FUSE bindfs csatolás (Androidból írható),
+    'plain'  – sima bind csatolás UID-leképezés nélkül (Androidból csak olvasható),
+    'failed' – nincs csatolva, és a root segéd utolsó csatolási kísérlete nem sikerült,
+    'none'   – nincs csatolva.
+    """
     home = home_dir or _user_home()
     target = os.path.realpath(os.path.join(home, ".local/share/waydroid/data/media/0/Könyvtár"))
+    found = None
     try:
-        with open("/proc/mounts", encoding="utf-8", errors="replace") as f:
+        with open(mountinfo_path, encoding="utf-8", errors="surrogateescape") as f:
             for ln in f:
-                parts = ln.split()
-                if len(parts) >= 2:
-                    mp = parts[1].replace("\\040", " ")
-                    if os.path.realpath(mp) == target:
-                        return True
+                left, sep, right = ln.rstrip("\n").partition(" - ")
+                lp = left.split(" ")
+                if not sep or len(lp) < 6:
+                    continue
+                if _mountinfo_unescape(lp[4]) != target:
+                    continue
+                fstype = right.split(" ", 1)[0]
+                mnt_opts = lp[5].split(",")
+                if "idmapped" in mnt_opts:
+                    found = "idmap"
+                elif fstype.startswith("fuse"):
+                    found = "bindfs"
+                else:
+                    found = "plain"
+                # az utolsó (legfelső) csatolás számít
     except OSError:
         pass
-    return False
+    if found:
+        return found
+    try:
+        with open(status_path or LIBRARY_STATUS_FILE, encoding="utf-8") as f:
+            if f.read().split(" ", 1)[0].strip() == "failed":
+                return "failed"
+    except OSError:
+        pass
+    return "none"
+
+
+def library_mount_active(home_dir=None):
+    """Igaz, ha a ~/Könyvtár közös mappa csatolva van a Waydroid Belső tárhelyébe."""
+    return library_mount_state(home_dir) in ("idmap", "bindfs", "plain")
 
 
 def set_app_enabled(pkg, enabled):

@@ -554,19 +554,41 @@ android_mount_library() {
     [ -d "$media0" ] || return 0
     target="$media0/Könyvtár"
     if findmnt -rn "$target" >/dev/null 2>&1; then
-        return 0
+        # Csak az UID-leképezett (idmapped) vagy bindfs csatolás írható Androidból; egy régi,
+        # sima bind csatolást lecserélünk, különben a felület hamisan „írható”-t mutatna.
+        if findmnt -rn -o FSTYPE,VFS-OPTIONS "$target" 2>/dev/null | grep -qE '(^fuse|idmapped)'; then
+            android_library_status ok
+            return 0
+        fi
+        umount "$target" 2>/dev/null || {
+            android_library_status plain
+            echo "a Könyvtár sima (UID-leképezés nélküli) csatolással fut, Androidból csak olvasható" >&2
+            return 2
+        }
     fi
     install -d -o 1023 -g 1023 -m 0770 "$target" || return 1
     idmap_spec="u:0:0:1 g:0:0:1 u:1023:${uid_u}:1 g:1023:${gid_u}:1"
-    if ! mount --bind -o "X-mount.idmap=${idmap_spec}" "$lib" "$target" 2>/dev/null; then
-        if command -v bindfs >/dev/null 2>&1; then
-            bindfs -u 1023 -g 1023 --create-for-user="$uid_u" --create-for-group="$gid_u" \
-                -o allow_other "$lib" "$target" 2>/dev/null || \
-                mount --bind "$lib" "$target" 2>/dev/null || return 1
-        else
-            mount --bind "$lib" "$target" 2>/dev/null || return 1
-        fi
+    if mount --bind -o "X-mount.idmap=${idmap_spec}" "$lib" "$target" 2>/dev/null; then
+        android_library_status ok
+        return 0
     fi
+    if command -v bindfs >/dev/null 2>&1 &&
+       bindfs -u 1023 -g 1023 --create-for-user="$uid_u" --create-for-group="$gid_u" \
+            -o allow_other "$lib" "$target" 2>/dev/null; then
+        android_library_status ok
+        return 0
+    fi
+    # Nincs csendes visszaesés sima „mount --bind”-ra: az Androidból nem lenne írható.
+    android_library_status failed
+    echo "a Könyvtár csatolása nem sikerült (a kernel/fájlrendszer nem támogatja az X-mount.idmap-et, bindfs nincs)" >&2
+    return 2
+}
+
+# A Könyvtár csatolás utolsó eredménye a felületnek (ok | plain | failed)
+android_library_status() {
+    install -d "$STATE" 2>/dev/null || true
+    printf '%s %s\n' "$1" "$(date +%s)" > "$STATE/android-library" 2>/dev/null && \
+        chmod 0644 "$STATE/android-library" 2>/dev/null
     return 0
 }
 
@@ -664,7 +686,14 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
     # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
     if android_mount_library "$u" "$uh"; then
-        android_attach_sh "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///storage/emulated/0/Könyvtár' >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
+        # Android 10+ alatt a MEDIA_SCANNER_SCAN_FILE mappára már nem indexel: a médiatár
+        # kötetszintű újraolvasása (scan_volume), hibánál fájlonkénti broadcast (max. 300 fájl)
+        android_attach_sh "
+content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 && exit 0
+find /storage/emulated/0/Könyvtár -type f 2>/dev/null | head -n 300 | while IFS= read -r f; do
+    am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d \"file://\$f\" >/dev/null 2>&1 || true
+done
+" >/dev/null 2>&1 || true
     fi
     if [ "$was_frozen" = 1 ]; then
         android_refreeze_if_allowed "$u" "$t0"
