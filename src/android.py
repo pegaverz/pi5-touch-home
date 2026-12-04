@@ -346,6 +346,9 @@ def _apply_labwc_mode(mode):
     key = "p" if mode == "portrait" else "l"
     rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
     if rc == 0:
+        if mode == "landscape":
+            time.sleep(0.15)
+            _run(["wtype", "-M", "logo", "-M", "alt", "-k", "r", "-m", "alt", "-m", "logo"], 3)
         return True
     if mode == "landscape":
         rc2, _, _ = _run(["wlrctl", "toplevel", "maximize", "Waydroid"], 2)

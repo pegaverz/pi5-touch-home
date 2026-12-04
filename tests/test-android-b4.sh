@@ -93,7 +93,7 @@ assert display.portrait_geometry(1920, 1080, 88, bar_h=80) == (558, 912, 681)
 assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("portrait", 558, 912)
 assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 912)
 kb_720 = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
-assert 'key="W-A-l"' in kb_720 and 'key="W-A-p"' in kb_720
+assert 'key="W-A-l"' in kb_720 and 'key="W-A-r"' in kb_720 and 'key="W-A-p"' in kb_720
 assert '<query identifier="waydroid*" />' in kb_720
 assert '<action name="ResizeTo" width="372" height="607" />' in kb_720
 assert '<action name="MoveTo" x="454" y="0" />' in kb_720
