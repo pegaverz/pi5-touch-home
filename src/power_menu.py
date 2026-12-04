@@ -61,6 +61,7 @@ class PowerMenu:
         self._armed = {}
         self._arm_timers = {}
         self._android_state = "stopped"
+        self._check_inflight = False
         self._build()
 
     def _build(self):
@@ -155,6 +156,10 @@ class PowerMenu:
         elif st == "not_installed":
             txt = "Android nincs telepítve"
             btn.set_sensitive(False)
+        elif st == "unknown":
+            # Nem válaszoló konténer: a leállítás előbb ébreszt, így ez a biztonságos művelet
+            txt = "Android leállítása (nem válaszol)"
+            btn.set_sensitive(True)
         else:
             txt = "Android indítása"
             btn.set_sensitive(True)
@@ -174,16 +179,30 @@ class PowerMenu:
             self.notice.set_visible(False)
         self.buttons["reboot"][0].set_sensitive(not timer_running)
         cached = getattr(self.app, "android", "?")
-        if cached in ("running", "frozen", "stopped", "not_installed"):
+        if cached in ("running", "frozen", "stopped", "not_installed", "unknown"):
             self._apply_android_state(cached)
         else:
             self._apply_android_state("stopped")
         self.visible = True
         self.backdrop.set_visible(True)
 
+        # Ismétlés-védelem: gyors nyitás/zárásnál ne halmozódjanak a lekérdező szálak;
+        # a még futó lekérdezés eredménye a mostani megnyitásra is érvényes.
+        if self._check_inflight:
+            return
+        self._check_inflight = True
+
         def check_android():
-            st = pth_android.detailed_status()
-            GLib.idle_add(lambda: self._apply_android_state(st) if self.visible else False)
+            st = "unknown"
+            try:
+                st = pth_android.detailed_status()
+            finally:
+                def apply():
+                    self._check_inflight = False
+                    if self.visible:
+                        self._apply_android_state(st)
+                    return False
+                GLib.idle_add(apply)
         threading.Thread(target=check_android, daemon=True).start()
 
     def hide(self):
@@ -227,7 +246,7 @@ class PowerMenu:
         self.app._to_desktop()
 
     def _do_android_toggle(self):
-        if self._android_state in ("running", "frozen"):
+        if self._android_state in ("running", "frozen", "unknown"):
             self.app._android_stop()
         elif self._android_state == "stopped":
             self.app._android_start()

@@ -2096,6 +2096,8 @@ class Launcher(Gtk.Application):
                     st = "Android alszik"
                 elif st_code == "running":
                     st = "Android fut"
+                elif st_code == "unknown":
+                    st = "Android nem válaszol"
                 else:
                     st = "Android áll · első indítás ~20 mp"
                 lab, _base = self.app_subs["android"]

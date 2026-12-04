@@ -89,19 +89,45 @@ def container_active():
     return rc == 0 and out.strip() == "active"
 
 
+def _root_container_state():
+    """A konténer állapota a root segédből (lxc-info, Binder/D-Bus nélkül, gyors):
+    'RUNNING' | 'FROZEN' | 'STOPPED', vagy None, ha nem kérdezhető le."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return None
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-state"], 8)
+    st = out.strip().upper()
+    if rc == 0 and st in ("RUNNING", "FROZEN", "STOPPED"):
+        return st
+    return None
+
+
 def detailed_status():
-    """'running' | 'frozen' | 'stopped' | 'not_installed'."""
+    """'running' | 'frozen' | 'stopped' | 'not_installed' | 'unknown'.
+
+    Elsődlegesen a root segéd waydroid-state (lxc-info) állapotát használja. A
+    'waydroid status' csak tartalék; annak időtúllépése vagy hibája telepített
+    rendszernél 'unknown' (nem 'not_installed'), csak az explicit „not initialized”
+    szöveg jelent telepítetlen állapotot."""
     if not is_installed():
         return "not_installed"
     if not container_active():
         return "stopped"
+    st = _root_container_state()
+    if st == "RUNNING":
+        return "running"
+    if st == "FROZEN":
+        return "frozen"
+    if st == "STOPPED":
+        return "stopped"
     rc, out, err = _run(["waydroid", "status"], 6)
     txt = out + err
-    if rc != 0 or "not initialized" in txt.lower():
+    if "not initialized" in txt.lower():
         return "not_installed"
+    if rc != 0:
+        return "unknown"
+    if re.search(r"Container:\s*FROZEN", txt):
+        return "frozen"
     if "RUNNING" in txt:
-        if re.search(r"Container:\s*FROZEN", txt):
-            return "frozen"
         return "running"
     return "stopped"
 

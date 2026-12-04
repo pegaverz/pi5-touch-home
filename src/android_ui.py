@@ -74,6 +74,7 @@ class AndroidUI:
             "running": "Fut",
             "frozen": "Alszik",
             "stopped": "Áll",
+            "unknown": "Nem válaszol",
         }.get(st, "Telepítve")
         and_cfg = self.m.SETTINGS.get("android") or {}
         sm = int(and_cfg.get("sleep_minutes", 10))
@@ -227,6 +228,7 @@ class AndroidUI:
             "frozen": "Alszik (lefagyasztva, 0% CPU)",
             "stopped": "Leállítva",
             "not_installed": "Nincs telepítve",
+            "unknown": "Nem válaszol (újra ellenőrzöm…)",
         }.get(st, st)
         self.state_lbl.set_label(
             f"Állapot: {st_txt} · Android {w}×{client_h} px · számolt sűrűség: {dpi} dpi"
