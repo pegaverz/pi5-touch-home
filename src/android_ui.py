@@ -441,13 +441,18 @@ class AndroidUI:
         if not os.environ.get("PTH_TEST"):
             def work():
                 st = pth_android.detailed_status()
-                if st in ("running", "frozen") and pth_android.waydroid_window_id():
-                    if st == "frozen":
-                        pth_android.unfreeze()
+                if st not in ("running", "frozen") or not pth_android.waydroid_window_id():
+                    return
+                if st == "frozen":
+                    # Alvó Androidot csak akkor ébresztünk, ha tényleg ez az app van az ablakban
+                    # (az utolsó ismert ablakállapotból); különben feleslegesen ébren maradna.
+                    act_pkg = str(pth_android.get_runtime_state().get("package") or "").strip()
+                else:
                     act_pkg = pth_android.active_android_package()
-                    if act_pkg == pkg:
-                        ok = pth_android.apply_app_window(pkg, mode=mode)
-                        GLib.idle_add(self._after_mode_apply, name, mode_hu, ok)
+                if act_pkg == pkg:
+                    # A root android-window apply maga ébreszt (és hibánál visszafagyaszt)
+                    ok = pth_android.apply_app_window(pkg, mode=mode)
+                    GLib.idle_add(self._after_mode_apply, name, mode_hu, ok)
             threading.Thread(target=work, daemon=True).start()
 
     def _after_mode_apply(self, name, mode_hu, ok):

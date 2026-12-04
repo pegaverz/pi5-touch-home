@@ -18,6 +18,19 @@ ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 IDLE_POLL_S = 10.0
 FROZEN_POLL_S = 0.4
 PLAYING_GRACE_S = 30.0
+# A root segéd ébresztési jelzője: appindítás / ablakmód / ébresztés frissíti (más
+# folyamatból is, pl. gyorsbillentyűs „android.py launch”). Friss jelző = Android aktivitás.
+AWAKE_MARKER = "/run/pi5-touch-home-waydroid.awake"
+
+
+def _default_activity_age():
+    """Hány mp-e volt az utolsó ébresztés / appindítás (None, ha nincs jelző)."""
+    if os.environ.get("PTH_TEST"):
+        return None
+    try:
+        return max(0.0, time.time() - os.stat(AWAKE_MARKER).st_mtime)
+    except OSError:
+        return None
 
 
 def _default_container_state():
@@ -28,7 +41,7 @@ def _default_container_state():
     try:
         r = subprocess.run(
             ["sudo", "-n", ROOT_HELPER, "waydroid-state"],
-            capture_output=True, text=True, timeout=3.0,
+            capture_output=True, text=True, timeout=8.0,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )
         if r.returncode == 0 and r.stdout.strip():
@@ -51,6 +64,7 @@ class AndroidSleepManager:
         freeze_fn=None,
         unfreeze_fn=None,
         now_fn=None,
+        activity_age_fn=None,
     ):
         self._get_sleep_minutes = get_sleep_minutes
         self._on_state_change = on_state_change
@@ -60,12 +74,13 @@ class AndroidSleepManager:
         self._freeze_fn = freeze_fn or pth_android.freeze
         self._unfreeze_fn = unfreeze_fn or pth_android.unfreeze
         self._now = now_fn or time.monotonic
+        self._activity_age_fn = activity_age_fn or _default_activity_age
 
         self._lock = threading.Lock()
         self.last_fg_ts = None
         self._playing_grace_until = 0.0
         self._assumed_frozen = False
-        self._busy = False
+        self._last_state = None
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread = None
@@ -100,11 +115,14 @@ class AndroidSleepManager:
                 if self._assumed_frozen or self._container_state_fn() == "FROZEN":
                     if self._unfreeze_fn():
                         self._assumed_frozen = False
+                        self._last_state = "RUNNING"
                         self._notify("running")
                         return "unfrozen"
                 return "active_fg"
 
             st = self._container_state_fn()
+            prev = self._last_state
+            self._last_state = st
             if st == "STOPPED":
                 self._assumed_frozen = False
                 self.last_fg_ts = now
@@ -115,7 +133,13 @@ class AndroidSleepManager:
             if st != "RUNNING":
                 return "unknown"
 
+            # FROZEN / STOPPED → RUNNING váltás (ébresztés vagy indítás, akár másik
+            # folyamatból): egy teljes inaktivitási ciklusig nem fagyasztható vissza.
+            if self._assumed_frozen or prev in ("FROZEN", "STOPPED"):
+                self.last_fg_ts = now
+                self._playing_grace_until = 0.0
             self._assumed_frozen = False
+            self._note_external_activity(now)
             if mins <= 0:
                 return "disabled"
 
@@ -133,18 +157,40 @@ class AndroidSleepManager:
                 self._playing_grace_until = now + PLAYING_GRACE_S
                 return "playing"
 
+            # A lejátszás-ellenőrzés alatt előkerülhetett egy induló app ablaka vagy friss
+            # ébresztés: közvetlenül fagyasztás előtt még egyszer megnézzük.
+            if pth_nav.is_android_app_id(self._active_window_fn()):
+                self.last_fg_ts = self._now()
+                return "active_fg"
+            self._note_external_activity(self._now())
+            if (self._now() - self.last_fg_ts) < mins * 60:
+                return "idle_waiting"
+
             if self._freeze_fn():
                 self._assumed_frozen = True
+                self._last_state = "FROZEN"
                 self._notify("frozen")
                 return "frozen_now"
             return "freeze_failed"
         finally:
             self._lock.release()
 
-    def wake_if_needed(self):
-        """Azonnali ébresztés háttérszálon, ha Android ablak kapott fókuszt."""
-        if not self._assumed_frozen:
+    def _note_external_activity(self, now):
+        """A root ébresztési jelzője (más folyamat appindítása / ébresztése) is aktivitás."""
+        try:
+            age = self._activity_age_fn()
+        except Exception:  # noqa: BLE001
+            age = None
+        if age is None:
             return
+        ts = now - float(age)
+        if self.last_fg_ts is None or ts > self.last_fg_ts:
+            self.last_fg_ts = ts
+
+    def wake_if_needed(self):
+        """Azonnali ellenőrzés háttérszálon, ha a Launcher elvesztette a fókuszt (pl. Android
+        ablak került elöl). Nem csak a feltételezett állapotra hagyatkozik: a lépés a valódi
+        konténerállapotot kérdezi le, így a kívülről lefagyasztott Android is felébred."""
         self._wake_evt.set()
 
     def start(self):
