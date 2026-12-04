@@ -372,13 +372,42 @@ def now():
 
 
 # ---------------- segédfüggvények ----------------
-def run(cmd, timeout=30):
+def run(cmd, timeout=30, input=None):  # noqa: A002
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input,
                            env=dict(os.environ, LC_ALL="C", LANG="C"))
         return r.returncode, r.stdout, r.stderr
     except Exception as e:  # noqa: BLE001
         return 1, "", str(e)
+
+
+def _nm_con_uuids():
+    rc, out, _ = run(["nmcli", "-t", "-f", "UUID", "con", "show"], 10)
+    return set(out.split()) if rc == 0 else None
+
+
+def wifi_connect(ssid, pw=None, timeout=60):
+    """WiFi csatlakozás nmcli-vel (blokkoló, háttérszálból hívd).
+
+    A jelszó nem kerül parancssorba (ott a folyamatlistában bárki látná): az
+    `nmcli --ask` titokügynöke a standard bemenetről olvassa. Sikertelen
+    próbálkozás után csak az ezzel újonnan létrejött profil törlődik, a korábbi,
+    működő profil (ugyanazzal a névvel) megmarad."""
+    if not pw:
+        return run(["nmcli", "dev", "wifi", "connect", ssid], timeout)
+    before = _nm_con_uuids()
+    res = run(["nmcli", "--ask", "dev", "wifi", "connect", ssid], timeout, input=pw + "\n")
+    if res[0] != 0 and before is not None:
+        for uuid in sorted((_nm_con_uuids() or set()) - before):
+            run(["nmcli", "con", "delete", "uuid", uuid], 15)
+    return res
+
+
+def wifi_connect_async(ssid, pw, done, timeout=60):
+    def worker():
+        res = wifi_connect(ssid, pw, timeout)
+        GLib.idle_add(done, *res)
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def run_async(cmd, done=None, timeout=30):
@@ -2301,9 +2330,6 @@ class Launcher(Gtk.Application):
 
     def _wifi_connect(self, ssid, pw):
         self.wifi_status.set_label(f"csatlakozás: {ssid}…")
-        cmd = ["nmcli", "dev", "wifi", "connect", ssid]
-        if pw:
-            cmd += ["password", pw]
 
         def done(rc, out, err):
             if rc == 0:
@@ -2312,10 +2338,9 @@ class Launcher(Gtk.Application):
             elif not pw and ("Secrets" in err or "password" in err.lower()):
                 self._ask_password(ssid, lambda p: self._wifi_connect(ssid, p))
             else:
-                if pw:
-                    run_async(["nmcli", "con", "delete", ssid])
+                # A sikertelen új profilt a wifi_connect már törölte (a régit nem)
                 self.wifi_status.set_label("nem sikerült: " + (err.strip() or out.strip())[:140])
-        run_async(cmd, done, 60)
+        wifi_connect_async(ssid, pw, done, 60)
 
     def _ask_password(self, ssid, on_ok):
         self._open_password(f"WiFi: {ssid}", "Add meg a hálózat jelszavát",

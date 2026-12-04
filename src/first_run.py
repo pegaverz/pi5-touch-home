@@ -286,7 +286,6 @@ class FirstRunWizard:
 
     def _fr_wifi_connect(self, ssid, pw):
         self.status_lbl.set_label(f"Csatlakozás: {ssid}…")
-        cmd = ["nmcli", "dev", "wifi", "connect", ssid] + (["password", pw] if pw else [])
 
         def done(rc, out, err):
             if rc == 0:
@@ -294,7 +293,7 @@ class FirstRunWizard:
                 self._fr_wifi_scan()
             else:
                 self.status_lbl.set_label("Nem sikerült: " + (err.strip() or out.strip())[:100])
-        self.m.run_async(cmd, done, 45)
+        self.m.wifi_connect_async(ssid, pw, done, 45)
 
     # ---------- Hely, napkelte és időzóna ----------
     def _render_location(self):
