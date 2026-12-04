@@ -82,11 +82,6 @@ class PowerMenu:
                              margin_top=px(96), margin_end=px(38),
                              width_request=px(560))
 
-        # A panelen belüli koppintás ne zárja be a hátteret
-        panel_click = Gtk.GestureClick()
-        panel_click.set_propagation_phase(Gtk.PropagationPhase.BUBBLE)
-        self.panel.add_controller(panel_click)
-
         head = Gtk.Box(spacing=px(8), margin_bottom=px(8))
         title = Gtk.Label(label="KIKAPCSOLÁS ÉS MÓDVÁLTÁS",
                           css_classes=["key", "mono"], xalign=0.0, hexpand=True,

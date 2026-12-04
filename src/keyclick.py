@@ -468,7 +468,6 @@ def run_benchmark(count=10, interval_ms=70, volume_pct=20, sink_spec=None):
     buf_ms, sink_ms = _read_keyclick_stream_latency()
 
     detected = []
-    false_hits = []
     pending_t0 = []
 
     def on_keypress(app_id, event):
@@ -489,7 +488,7 @@ def run_benchmark(count=10, interval_ms=70, volume_pct=20, sink_spec=None):
     pth_kcfb.send_test_feedback("org.example.other", "button-pressed")
     pth_kcfb.send_test_feedback("sm.puri.squeekboard", "key-released")
     time.sleep(0.25)
-    false_cnt = len(detected) - before_neg - len(false_hits)
+    false_cnt = len(detected) - before_neg
 
     played = mixer.played_count
     lats = list(mixer.latencies_ms)

@@ -62,7 +62,8 @@ def build_crx3(src_dir, out_dir, codebase_url):
     crx_path = os.path.join(out_dir, "yt-ext.crx")
     xml_path = os.path.join(out_dir, "update.xml")
 
-    manifest = json.load(open(os.path.join(src_dir, "manifest.json"), encoding="utf-8"))
+    with open(os.path.join(src_dir, "manifest.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
     version = manifest.get("version", "1.0.0")
 
     pub_der = _ensure_key(key_path)

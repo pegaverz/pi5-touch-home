@@ -10,7 +10,6 @@
   a Hang oldalt.
 """
 import os
-import re
 import subprocess
 import threading
 import time
@@ -25,34 +24,6 @@ def _run(cmd, timeout=8):
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, "", str(e)
-
-
-def _wpctl_sink_ids():
-    """Visszaadja a wpctl Audio Sinks ID-kat: [(id_str, is_default, label_text)]."""
-    rc, out, _ = _run(["wpctl", "status"], 5)
-    if rc != 0:
-        return []
-    res = []
-    in_audio = False
-    in_sinks = False
-    for raw in out.splitlines():
-        if raw.startswith("Audio"):
-            in_audio = True
-            continue
-        if in_audio and raw and not raw[0].isspace() and not raw.startswith("Audio"):
-            break
-        if not in_audio:
-            continue
-        if "Sinks:" in raw:
-            in_sinks = True
-            continue
-        if in_sinks and ("Sources:" in raw or "Filters:" in raw or "Streams:" in raw):
-            break
-        if in_sinks:
-            m = re.search(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:|$)", raw)
-            if m:
-                res.append((m.group(2), bool(m.group(1)), m.group(3).strip()))
-    return res
 
 
 def _wpctl_id_for_sink(sink_name):

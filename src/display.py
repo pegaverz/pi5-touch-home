@@ -67,6 +67,11 @@ def load(path, default):
         return default
 
 
+def _read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def save(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -283,12 +288,12 @@ def generate(s, factor, width=None, height=None):
     dock_h = max(1, round(88 * s))
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
-        conf = open(os.path.join(src, "config.jsonc"), encoding="utf-8").read()
+        conf = _read_text(os.path.join(src, "config.jsonc"))
         conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
                       lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
         write(os.path.join(dst, "config.jsonc"), conf)
         write(os.path.join(dst, "style.css"),
-              scale_px(open(os.path.join(src, "style.css"), encoding="utf-8").read(), s))
+              scale_px(_read_text(os.path.join(src, "style.css")), s))
         try:
             wb = json.loads(conf)
             if isinstance(wb.get("height"), int) and wb["height"] > 0:
@@ -301,7 +306,7 @@ def generate(s, factor, width=None, height=None):
     # labwc: a /opt/pi5-touch-home/labwc sablonból
     src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
     try:
-        theme = open(os.path.join(src, "themerc-override"), encoding="utf-8").read()
+        theme = _read_text(os.path.join(src, "themerc-override"))
         def _scale_theme(m):
             key, val = m.group(1), px(int(m.group(2)), s)
             if key in ("window.button.height", "window.button.width"):
@@ -316,7 +321,7 @@ def generate(s, factor, width=None, height=None):
         if m_bh and m_ph:
             bar_h = int(m_bh.group(1)) + 2 * int(m_ph.group(1))
 
-        rc_xml = open(os.path.join(src, "rc.xml"), encoding="utf-8").read()
+        rc_xml = _read_text(os.path.join(src, "rc.xml"))
         rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
                         rc_xml)
         rc_xml = re.sub(r"<(cornerRange|minimumArea)>(\d+)</\1>",
@@ -336,7 +341,7 @@ def generate(s, factor, width=None, height=None):
             rc_xml = rc_xml.replace("</windowRules>", android_rules + "\n  </windowRules>")
         changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
         changed |= write(os.path.join(dst, "autostart"),
-                         open(os.path.join(src, "autostart"), encoding="utf-8").read())
+                         _read_text(os.path.join(src, "autostart")))
         changed |= write(os.path.join(dst, "themerc-override"), theme)
     except OSError as e:
         log(f"labwc sablon: {e}")

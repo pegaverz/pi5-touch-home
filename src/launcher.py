@@ -1184,7 +1184,6 @@ class Launcher(Gtk.Application):
         self.alarm_end_src = 0
         self.alarm_proc = None
         self.volume = None
-        self.android = "?"
         self.cfg = load_json(STATE_PATH, {})
         self.speed_running = False
         self.disk = None
@@ -1996,7 +1995,6 @@ class Launcher(Gtk.Application):
                     st = "Android fut"
                 else:
                     st = "Android áll · első indítás ~20 mp"
-                self.android = st_code
                 lab, _base = self.app_subs["android"]
                 def apply_lbl():
                     # Ha épp indítás folyik ezen a csempén, ne írjuk felül a haladásüzenetet
@@ -3290,11 +3288,6 @@ class Launcher(Gtk.Application):
                 return True
             return True
         return False
-
-
-def keybinds_xml():
-    """labwc gyorsbillentyűk (W-1..W-9, W-0, W-minus, W-equal → 1..12 csempe)."""
-    return keybinds_xml_for(APPS)
 
 
 if __name__ == "__main__":

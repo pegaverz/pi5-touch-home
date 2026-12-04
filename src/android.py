@@ -183,7 +183,8 @@ def titlebar_height(home_dir=None):
     home = home_dir or _user_home()
     theme_p = os.path.join(home, ".config/pi5-touch-home/labwc/themerc-override")
     try:
-        txt = open(theme_p, encoding="utf-8", errors="replace").read()
+        with open(theme_p, encoding="utf-8", errors="replace") as f:
+            txt = f.read()
         m_bh = re.search(r"^window\.button\.height:\s*(\d+)", txt, flags=re.M)
         m_ph = re.search(r"^window\.titlebar\.padding\.height:\s*(\d+)", txt, flags=re.M)
         if m_bh and m_ph:

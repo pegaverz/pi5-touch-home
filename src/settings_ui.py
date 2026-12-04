@@ -134,7 +134,6 @@ class SettingsUI:
         self._clean_src = 0
         self._clean_left = 0
         self._measure_running = False
-        self._audio_sinks = []
         self._scale_pending = 1.0
         self._vol_updating = False
         self._scale_updating = False
