@@ -53,7 +53,7 @@ check "grep -q '^# legacy' '$R/config.sh' || grep -q '# legacy' '$R/config.sh'" 
 check "grep -q 'Figyelem: nincs pontos lista' '$U'" "lista nélkül (régi telepítés) figyelmeztet, és a régi viselkedés marad"
 check "grep -q 'record_change \"disable \$u\"' '$R/config.sh'" "config.sh feljegyzi a ténylegesen kikapcsolt unitot"
 check "grep -q 'record_change \"mask \$t\"' '$R/setup.sh'" "setup.sh feljegyzi a maszkolt sleep targeteket"
-check "grep -q 'pi5-touch-home-wsdd' '$U'" "tűzfalszabályok törlése a root segéd nélkül is"
+check "grep -qF '# pi5-touch-home-[a-z]*' '$U'" "tűzfalszabályok törlése a root segéd nélkül is (minden pi5-touch-home-* szabály)"
 check "grep -q 'pkill -f \"\$APP/speaker.py\"' '$U' && grep -q 'pkill -u \"\$U\" -x wayvnc' '$U' && grep -q 'pkill -f \"\$APP/launcher.py\"' '$U'" "futó speaker / wayvnc / launcher leállítása"
 check "grep -q 'dconf-profile' '$U'" "dconf profil: jelölő-alapú visszaállítás"
 # a listafeldolgozó ciklus kipróbálása álsystemctl-lel
