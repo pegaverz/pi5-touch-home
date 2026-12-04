@@ -232,6 +232,9 @@ pth_perf.mark("import_modules", _PERF_T_MOD_MS)
 
 TIMER_PRESETS = [3, 5, 10, 15, 20, 30]  # perc
 ALARM_SECONDS = 30  # a riasztás legfeljebb ennyi ideig szól, utána magától leáll
+# A launcher újraindulása (pl. app-frissítés) alatt lejárt időzítő ennyi mp-en belül
+# még megszólal; a régebben lejártat csendben eldobjuk.
+TIMER_RESUME_GRACE = 600
 ALARM_WAV = os.path.expanduser("~/.cache/pi5-touch-home/timer-v1.wav")
 LOW_VOLT = 4.80  # e alatt a táp kijelzés figyelmeztet
 
@@ -1340,6 +1343,7 @@ class Launcher(Gtk.Application):
         if not self.ask_trial and pth_first_run.should_show_first_run(SETTINGS):
             self.first_run.start()
 
+        self._timer_restore()
         self._recolor()
         self._tick()
         GLib.timeout_add_seconds(1, self._tick)
@@ -1854,6 +1858,7 @@ class Launcher(Gtk.Application):
         self.timer_end = now() + datetime.timedelta(minutes=minutes)
         self.t_title.set_label(f"IDŐZÍTŐ · {minutes} PERC · KÉSZ {hm(self.timer_end)}")
         self.tstack.set_visible_child_name("run")
+        self._timer_persist()
         self._tick()
         self.band.queue_draw()
 
@@ -1863,15 +1868,56 @@ class Launcher(Gtk.Application):
             self.timer_len += minutes
             self.t_title.set_label(
                 f"IDŐZÍTŐ · {self.timer_len} PERC · KÉSZ {hm(self.timer_end)}")
+            self._timer_persist()
             self._tick()
 
     def _timer_stop(self):
         self.timer_end = None
+        self._timer_persist()
         self.tstack.set_visible_child_name("idle")
+        self.band.queue_draw()
+
+    def _timer_persist(self):
+        """A futó időzítő vége (epoch) a state.json-ba kerül, hogy a launcher
+        újraindulása (pl. app-frissítés után) ne törölje."""
+        if self.timer_end:
+            self.cfg["timer"] = {"end": round(self.timer_end.timestamp(), 3),
+                                 "len": int(self.timer_len)}
+        elif "timer" in self.cfg:
+            del self.cfg["timer"]
+        else:
+            return
+        save_json(STATE_PATH, self.cfg)
+
+    def _timer_restore(self):
+        """Induláskor folytatja a state.json-ba mentett időzítőt."""
+        t = self.cfg.get("timer")
+        if t is None:
+            return
+        end = length = None
+        if isinstance(t, dict):
+            e, ln = t.get("end"), t.get("len")
+            if (isinstance(e, (int, float)) and not isinstance(e, bool) and math.isfinite(e)
+                    and isinstance(ln, int) and not isinstance(ln, bool)):
+                end, length = float(e), max(0, ln)
+        left = None if end is None else end - now().timestamp()
+        if left is None or left <= -TIMER_RESUME_GRACE:
+            self.cfg.pop("timer", None)
+            save_json(STATE_PATH, self.cfg)
+            return
+        self.timer_len = length
+        if left <= 0:
+            # Az újraindulás alatt járt le: most szóljon
+            self._alarm_start()
+            return
+        self.timer_end = datetime.datetime.fromtimestamp(end).astimezone()
+        self.t_title.set_label(f"IDŐZÍTŐ · {length} PERC · KÉSZ {hm(self.timer_end)}")
+        self.tstack.set_visible_child_name("run")
         self.band.queue_draw()
 
     def _alarm_start(self):
         self.timer_end = None
+        self._timer_persist()
         self.alarm_on = True
         self.a_title.set_label(f"IDŐZÍTŐ · {self.timer_len} PERC")
         self.tstack.set_visible_child_name("alarm")
