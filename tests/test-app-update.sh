@@ -182,10 +182,11 @@ echo "== 1. app_update.py: hamis GitHub API teszt (stabil + dev + 404) =="
 python3 - "$SRC_ROOT" "$FAKE_OPT/VERSION" "$T/app-update.json" "$DEV_SHA" <<'PY'
 import http.server, json, os, socketserver, sys, threading
 src_root, ver_file, cache_file, dev_sha = sys.argv[1:5]
+os.environ["PTH_GITHUB_ETAG_FILE"] = os.path.join(os.path.dirname(cache_file), "github-etag.json")
 sys.path.insert(0, src_root)
 import app_update
 
-mode = {"release_404": False, "huge": False}
+mode = {"release_404": False, "huge": False, "hits200": 0, "hits304": 0}
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -196,12 +197,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if mode["huge"]:
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
                 self.wfile.write(b'{"body": "' + b"x" * (2 * 1024 * 1024) + b'"}'); return
+            if self.headers.get("If-None-Match") == '"rel-1"':
+                mode["hits304"] += 1
+                self.send_response(304); self.send_header("ETag", '"rel-1"'); self.end_headers(); return
             body = json.dumps({
                 "tag_name": "v0.2.0",
                 "published_at": "2026-12-03T18:00:00Z",
                 "body": "- Új funkció\n- Hibajavítás",
             }).encode()
-            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+            mode["hits200"] += 1
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("ETag", '"rel-1"'); self.end_headers()
             self.wfile.write(body)
         elif self.path == "/repos/pegaverz/pi5-touch-home/commits/v0.2.0":
             body = json.dumps({"sha": "abcdef0" + "0" * 33}).encode()
@@ -229,6 +235,18 @@ api = f"http://127.0.0.1:{port}"
 r1 = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file)
 assert r1["available"] is True and r1["latest_version"] == "v0.2.0" and "Új funkció" in r1["notes"], r1
 print("  OK: stabil frissítés észlelve (v0.1.0 -> v0.2.0 + kiadási jegyzet)")
+
+# ETag: a második lekérdezés feltételes (304), az eredmény ugyanaz, a korlátot nem fogyasztja
+r1b = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file)
+assert mode["hits200"] == 1 and mode["hits304"] == 1, mode
+assert r1b["available"] is True and r1b["latest_version"] == "v0.2.0" and "Új funkció" in r1b["notes"], r1b
+print("  OK: ETag gyorsítótár: második kérés 304, ugyanaz az eredmény")
+
+# write_cache=False: a hívó dönt a mentésről (generációszám a felületen)
+os.unlink(cache_file)
+app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file, write_cache=False)
+assert not os.path.exists(cache_file)
+print("  OK: write_cache=False nem ír gyorsítótárat")
 
 # Ha már v0.2.0 van telepítve -> naprakész
 open(ver_file, "w").write("v0.2.0\n")
@@ -276,7 +294,42 @@ print(f"  OK: dev csatorna észlelve (commit {dev_sha}, dátum {r4['latest_date'
 open(ver_file, "w").write("v0.1.0\n")
 srv.shutdown()
 PY
-[ $? -eq 0 ] && PASS=$((PASS + 7)) || FAIL=$((FAIL + 1))
+[ $? -eq 0 ] && PASS=$((PASS + 9)) || FAIL=$((FAIL + 1))
+
+echo "== 1a. Csatornaváltás: az elavult ellenőrzés eredménye eldobva (generációszám) =="
+PTH_APP_UPDATE_FILE="$T/gen-cache.json" python3 - "$SRC_ROOT" <<'PY'
+import os, sys, types
+sys.path.insert(0, sys.argv[1])
+import updates
+
+class Lbl:
+    def set_label(self, _t): pass
+
+p = updates.UpdatesPanel.__new__(updates.UpdatesPanel)
+p.m = types.SimpleNamespace(SETTINGS={"updates": {"dev_channel": False}})
+p.app = types.SimpleNamespace(settings_ui=types.SimpleNamespace(sys_cfg_status=Lbl()))
+p.refresh = lambda: None
+p.app_state = None
+p.app_checking = True
+p._check_gen = 1
+stable_res = {"channel": "stable", "available": True, "status": "update_available", "latest_version": "v9.9.9"}
+dev_res = {"channel": "dev", "available": True, "status": "update_available", "latest_commit": "abcdef0"}
+# Közben dev-re váltottak: új ellenőrzés indult (gen 2); a régi (gen 1, stabil) eredmény elavult
+p.m.SETTINGS["updates"]["dev_channel"] = True
+p._check_gen = 2
+p._on_app_check_done(stable_res, True, 1)
+assert p.app_state is None and p.app_checking and not os.path.exists(os.environ["PTH_APP_UPDATE_FILE"])
+print("  OK: elavult (régi csatornás) eredmény eldobva, a gyorsítótár érintetlen")
+p._on_app_check_done(dev_res, True, 2)
+assert p.app_state == dev_res and not p.app_checking and p.has_app_update()
+assert os.path.exists(os.environ["PTH_APP_UPDATE_FILE"])
+print("  OK: az aktuális (dev) eredmény érvényes és mentve")
+# A másik csatornára szóló, gyorsítótárból jött állapot nem számít frissítésnek
+p.app_state = stable_res
+assert not p.has_app_update()
+print("  OK: más csatorna állapota nem jelez frissítést")
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 3)) || FAIL=$((FAIL + 1))
 
 echo "== 1b. Felület-őr: a frissítő kimenetének olvasása időkorláttal (updates.stream_root_cmd) =="
 python3 - "$SRC_ROOT" <<'PY'

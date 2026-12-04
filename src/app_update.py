@@ -21,6 +21,7 @@ APP_UPDATE_FILE = os.environ.get(
     "PTH_APP_UPDATE_FILE",
     os.path.expanduser("~/.cache/pi5-touch-home/app-update.json"),
 )
+ETAG_FILE = os.path.expanduser("~/.cache/pi5-touch-home/github-etag.json")
 CHECK_INTERVAL_SEC = 24 * 3600
 MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -73,10 +74,10 @@ def same_version(a, b):
             and _prerelease_key(pa[3]) == _prerelease_key(pb[3]))
 
 
-def _tag_commit(api, rep, tag, timeout=10):
+def _tag_commit(api, rep, tag, timeout=10, etags=None):
     """A kiadási címke commitja (rövid sha), vagy None, ha nem kérdezhető le."""
     try:
-        code, data = _http_get_json(f"{api}/repos/{rep}/commits/{tag}", timeout=timeout)
+        code, data = _http_get_json(f"{api}/repos/{rep}/commits/{tag}", timeout=timeout, etags=etags)
     except RuntimeError:
         return None
     if code != 200 or not isinstance(data, dict):
@@ -136,22 +137,65 @@ def _format_iso_date(iso_str):
         return iso_str[:16].replace("T", " ")
 
 
-def _http_get_json(url, timeout=10):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "pi5-touch-home",
-        },
-    )
+def _slim(data):
+    """Csak a használt mezők kerülnek az ETag gyorsítótárba (a commit válasz diffje nem)."""
+    if not isinstance(data, dict):
+        return None
+    out = {k: data[k] for k in ("sha", "tag_name", "body", "published_at") if k in data}
+    c = data.get("commit")
+    if isinstance(c, dict):
+        out["commit"] = {k: c[k] for k in ("message", "committer", "author") if k in c}
+    return out
+
+
+def load_etags(path=None):
+    p = path or os.environ.get("PTH_GITHUB_ETAG_FILE", ETAG_FILE)
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_etags(etags, path=None):
+    p = path or os.environ.get("PTH_GITHUB_ETAG_FILE", ETAG_FILE)
+    keep = dict(list(etags.items())[-8:])
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        _atomic_write(p, json.dumps(keep, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _http_get_json(url, timeout=10, etags=None):
+    """GET + JSON. Ha etags (dict) meg van adva, feltételes kérés (If-None-Match): a 304
+    válasz nem fogyasztja a GitHub API korlátját, ilyenkor a gyorsítótárazott adat jön vissza."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "pi5-touch-home",
+    }
+    ent = etags.get(url) if isinstance(etags, dict) else None
+    if isinstance(ent, dict) and ent.get("etag") and isinstance(ent.get("data"), dict):
+        headers["If-None-Match"] = str(ent["etag"])
+    else:
+        ent = None
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             # Méretkorlát: egy hibás / rosszindulatú válasz ne töltse fel a memóriát
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("túl nagy válasz a GitHubtól")
-            return resp.status, json.loads(raw.decode("utf-8", errors="replace"))
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+            et = resp.headers.get("ETag")
+            if isinstance(etags, dict) and resp.status == 200 and et and _slim(data) is not None:
+                etags.pop(url, None)
+                etags[url] = {"etag": et, "data": _slim(data)}
+            return resp.status, data
     except urllib.error.HTTPError as e:
+        if e.code == 304 and ent is not None:
+            return 200, ent["data"]
         return e.code, None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
         raise RuntimeError(str(e))
@@ -237,8 +281,11 @@ def write_cached_state(state, cache_path=None):
         pass
 
 
-def check_github(dev_channel=False, api_base=None, repo=None, version_path=None, cache_path=None, timeout=10):
-    """Lekérdezi a GitHub API-t (token nélkül), összeveti a telepített verzióval és menti a cache-be."""
+def check_github(dev_channel=False, api_base=None, repo=None, version_path=None, cache_path=None, timeout=10,
+                 write_cache=True, etag_path=None):
+    """Lekérdezi a GitHub API-t (token nélkül, ETag-gel), összeveti a telepített verzióval és
+    menti a cache-be (write_cache=False: a hívó menti, pl. ha az eredmény még érvényes)."""
+    etags = load_etags(etag_path)
     api = (api_base or os.environ.get("PTH_GITHUB_API", GITHUB_API)).rstrip("/")
     rep = repo or os.environ.get("PTH_GITHUB_REPO", GITHUB_REPO)
     inst = read_installed_version(version_path)
@@ -266,7 +313,7 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
     try:
         if channel == "dev":
             url = f"{api}/repos/{rep}/commits/dev"
-            code, data = _http_get_json(url, timeout=timeout)
+            code, data = _http_get_json(url, timeout=timeout, etags=etags)
             if code == 404:
                 base["status"] = "no_release"
                 base["error"] = "A dev ág nem található a GitHubon."
@@ -295,7 +342,7 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                     base["status"] = "up_to_date"
         else:
             url = f"{api}/repos/{rep}/releases/latest"
-            code, data = _http_get_json(url, timeout=timeout)
+            code, data = _http_get_json(url, timeout=timeout, etags=etags)
             if code == 404:
                 base["status"] = "no_release"
                 base["notes"] = ""
@@ -318,7 +365,7 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                     base["available"] = True
                     base["status"] = "update_available"
                 elif (tag and inst["commit"] and same_version(tag, inst["version"])
-                        and (tag_sha := _tag_commit(api, rep, tag, timeout))
+                        and (tag_sha := _tag_commit(api, rep, tag, timeout, etags))
                         and tag_sha != inst["commit"]):
                     # Azonos verziószám, de más commit (pl. dev ágról jött): a stabil
                     # kiadás visszaállítását ajánljuk fel
@@ -333,7 +380,8 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
         base["status"] = "error"
         base["error"] = f"Nem sikerült elérni a GitHubot: {e}"
 
-    if base["status"] != "error":
+    save_etags(etags, etag_path)
+    if write_cache and base["status"] != "error":
         write_cached_state(base, cache_path)
     return base
 

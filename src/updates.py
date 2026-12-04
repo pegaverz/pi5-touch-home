@@ -148,6 +148,8 @@ class UpdatesPanel:
         self.app_state = app_update.read_cached_state()
         self.checking = False
         self.app_checking = False
+        # Generációszám: csatornaváltáskor a még futó, régi csatornás ellenőrzés eredménye eldobódik
+        self._check_gen = 0
         self.running = False
         self.app_running = False
         self._armed = False
@@ -171,6 +173,15 @@ class UpdatesPanel:
             return demo_dev == "1"
         st = getattr(self.m, "SETTINGS", None) or {}
         return bool((st.get("updates") or {}).get("dev_channel"))
+
+    def _channel(self):
+        return "dev" if self._is_dev_channel() else "stable"
+
+    def _state_for_channel(self, st):
+        """Csak az aktuális csatornára vonatkozó állapot érvényes (a másikét nem mutatjuk)."""
+        if st and (st.get("channel") or self._channel()) != self._channel():
+            return None
+        return st
 
     def _build(self):
         px = self.px
@@ -333,7 +344,7 @@ class UpdatesPanel:
         """Új pi5-touch-home verzió vagy dev commit elérhető-e."""
         if os.environ.get("PTH_DEMO_APP_UPDATE") == "1":
             return True
-        return bool((self.app_state or {}).get("available"))
+        return bool((self._state_for_channel(self.app_state) or {}).get("available"))
 
     def _poll_file(self):
         self.state = read_updates_state()
@@ -395,7 +406,7 @@ class UpdatesPanel:
             else "Stabil kiadásokra állítva – ellenőrzés…"
         )
         if not os.environ.get("PTH_TEST"):
-            self.check_app_now(silent=False)
+            self.check_app_now(silent=False, force=True)
         else:
             self.refresh()
 
@@ -426,7 +437,7 @@ class UpdatesPanel:
         cur_sha = inst["commit"]
         cur_disp = f"{cur_ver} ({cur_sha})" if cur_sha else cur_ver
 
-        ast = self.app_state
+        ast = self._state_for_channel(self.app_state)
         app_avail = False
         if ast is None:
             self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp}")
@@ -524,10 +535,14 @@ class UpdatesPanel:
     def check_all_now(self):
         self.check_app_now(silent=False)
 
-    def check_app_now(self, silent=False):
-        if self.app_checking or self.app_running:
+    def check_app_now(self, silent=False, force=False):
+        """GitHub ellenőrzés háttérszálon. force: futó ellenőrzés mellett is új indul
+        (csatornaváltás) – a régi eredményét a generációszám eldobja."""
+        if self.app_running or (self.app_checking and not force):
             return
         self.app_checking = True
+        self._check_gen += 1
+        gen = self._check_gen
         dev_on = self._is_dev_channel()
         if not silent:
             self.app.settings_ui.sys_cfg_status.set_label("Pi5 Touch Home ellenőrzése a GitHubon…")
@@ -535,13 +550,20 @@ class UpdatesPanel:
             self.btn_app_run.set_sensitive(False)
 
         def worker():
-            res = app_update.check_github(dev_channel=dev_on)
-            GLib.idle_add(self._on_app_check_done, res, silent)
+            res = app_update.check_github(dev_channel=dev_on, write_cache=False)
+            GLib.idle_add(self._on_app_check_done, res, silent, gen)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_app_check_done(self, res, silent):
+    def _on_app_check_done(self, res, silent, gen=None):
+        if gen is not None and gen != self._check_gen:
+            return False  # elavult (közben csatornát váltottak): az újabb ellenőrzés eredménye számít
         self.app_checking = False
+        if res.get("channel") != self._channel():
+            self.refresh()
+            return False
+        if res.get("status") != "error":
+            app_update.write_cached_state(res)
         self.app_state = res
         if not silent:
             if res.get("error"):
@@ -562,7 +584,7 @@ class UpdatesPanel:
     def _app_run_clicked(self):
         if self.app_running or self.app_checking or self.running:
             return
-        ast = self.app_state or {}
+        ast = self._state_for_channel(self.app_state) or {}
         if not ast.get("available") or not ast.get("ref"):
             return
         if not self._app_armed:
