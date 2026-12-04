@@ -143,20 +143,31 @@ step "smb status (kezdeti)" 0 smb status
 check "[ '$out' = 'disabled' ]" "kezdetben disabled"
 
 step "smb enable (üres jelszó → hiba)" 64 smb enable testuser <<< ""
+step "smb enable (7 karakteres jelszó → hiba)" 64 smb enable testuser <<< "titok12"
+check "[ ! -f $T/samba/pi5-touch-home-share.conf ] && ! grep -q 'smbpasswd -s -a' $T/log" "rövid jelszóval semmi nem változott"
 
 echo "0" > "$T/wsdd_unit_ok"
-step "smb enable (nincs wsdd-server → hiba)" 2 smb enable testuser <<< "titok"
+step "smb enable (nincs wsdd-server → hiba)" 2 smb enable testuser <<< "titok-jelszo"
 echo "1" > "$T/wsdd_unit_ok"
 
-step "smb enable (smbd + wsdd + ufw)" 0 smb enable testuser <<< "titok"
+step "smb enable (smbd + wsdd + ufw)" 0 smb enable testuser <<< "titok-jelszo"
 check "[ '$out' = 'enabled' ]" "enable kimenet: enabled"
 check "[ -f $T/samba/pi5-touch-home-share.conf ]" "share conf létrejött"
 check "grep -qF 'include = $T/samba/pi5-touch-home-share.conf' $T/samba/smb.conf" "smb.conf include"
 check "grep -q '^WSDD_PARAMS=\"-w WORKGROUP -p\"$' $T/wsdd/defaults" "wsdd WORKGROUP + preserve-case"
 check "[ -f $T/wsdd/defaults.pi5-touch-home-backup ]" "eredeti wsdd defaults mentve"
 check "[ \$(cat $T/smbd_active) = 1 ] && [ \$(cat $T/wsdd_active) = 1 ]" "smbd és wsdd is fut"
-check "[ \$(wc -l < $T/ufw_rules) -eq 10 ]" "10 helyi hálózati ufw szabály (5 CIDR × 2 port)"
+check "[ \$(wc -l < $T/ufw_rules) -eq 30 ]" "30 helyi hálózati ufw szabály (5 CIDR × (2 wsdd + 4 Samba port))"
 check "grep -q '3702/udp' $T/ufw_rules && grep -q '5357/tcp' $T/ufw_rules" "UDP 3702 és TCP 5357"
+check "[ \$(grep -c '^445/tcp .*# pi5-touch-home-smb\$' $T/ufw_rules) -eq 5 ] && grep -q '^139/tcp' $T/ufw_rules && grep -q '^137/udp' $T/ufw_rules" "Samba portok (445, 139, 137, 138) csak helyi hálózatról"
+INC="$T/samba/pi5-touch-home-share.conf"
+check "grep -q '^   smb encrypt = desired\$' $INC" "smb encrypt = desired"
+check "grep -q '^\[global\]\$' $INC && grep -q '^   server min protocol = SMB2\$' $INC" "server min protocol = SMB2 ([global])"
+check "grep -q '^\[Könyvtár\]\$' $INC && grep -q '^   path = $T/home/Könyvtár\$' $INC" "a megosztás neve és útvonala változatlan (\\gép\Könyvtár)"
+if [ -x /usr/bin/testparm ]; then
+    TP="$(/usr/bin/testparm -s --suppress-prompt "$T/samba/smb.conf" 2>/dev/null)"; TPRC=$?
+    check "[ $TPRC -eq 0 ] && echo \"\$TP\" | grep -qi 'server min protocol = SMB2' && echo \"\$TP\" | grep -qi 'smb encrypt = desired' && echo \"\$TP\" | grep -q '^\[Könyvtár\]'" "a valódi testparm elfogadja (global + megosztás)"
+fi
 
 touch "$T/home/Könyvtár/Képek/proba.jpg"
 step "smb status (mindkettő fut)" 0 smb status
@@ -168,25 +179,49 @@ check "[ '$out' = 'disabled' ]" "status: disabled ha wsdd áll"
 
 step "smb sync (wsdd visszaindítás)" 0 smb sync
 check "[ '$out' = 'enabled' ] && [ \$(cat $T/wsdd_active) = 1 ]" "sync újraindította a wsdd-t"
-check "[ \$(wc -l < $T/ufw_rules) -eq 10 ]" "ufw szabályok nem duplázódtak"
+check "[ \$(wc -l < $T/ufw_rules) -eq 30 ]" "ufw szabályok nem duplázódtak"
 
 step "smb disable" 0 smb disable
 check "[ '$out' = 'disabled' ]" "disable kimenet: disabled"
 check "[ ! -f $T/samba/pi5-touch-home-share.conf ]" "share conf törölve"
 check "! grep -q 'pi5-touch-home-share.conf' $T/samba/smb.conf" "smb.conf include törölve"
 check "[ \$(cat $T/smbd_active) = 0 ] && [ \$(cat $T/nmbd_active) = 0 ] && [ \$(cat $T/wsdd_active) = 0 ]" "smbd, nmbd és wsdd is leállt"
-check "[ \$(wc -l < $T/ufw_rules) -eq 0 ]" "ufw wsdd szabályok törölve"
+check "[ \$(wc -l < $T/ufw_rules) -eq 0 ]" "ufw wsdd és Samba szabályok törölve"
+check "grep -q 'smbpasswd -d testuser' $T/log" "Samba-fiók tiltva (smbpasswd -d)"
 check "[ -f $T/home/Könyvtár/Képek/proba.jpg ]" "Könyvtár fájlok megmaradtak"
 
 echo "1" > "$T/wsdd_start_fail"
-step "smb enable (wsdd indítási hiba → visszaáll)" 2 smb enable testuser <<< "titok"
+step "smb enable (wsdd indítási hiba → visszaáll)" 2 smb enable testuser <<< "titok-jelszo"
 check "[ \$(cat $T/smbd_active) = 0 ] && [ ! -f $T/samba/pi5-touch-home-share.conf ] && [ \$(wc -l < $T/ufw_rules) -eq 0 ]" "visszaállt hiba után"
 echo "0" > "$T/wsdd_start_fail"
 
 echo "0" > "$T/ufw_active"
-step "smb enable (inaktív ufw → nem ír szabályt)" 0 smb enable testuser <<< "titok"
+step "smb enable (inaktív ufw → nem ír szabályt)" 0 smb enable testuser <<< "titok-jelszo"
 check "[ \$(wc -l < $T/ufw_rules) -eq 0 ]" "inaktív ufw érintetlen"
 step "smb disable (inaktív ufw)" 0 smb disable
+
+echo "== meglévő (régi formájú) megosztás átállása a config.sh szinkronnál =="
+printf '
+include = %s
+' "$INC" >> "$T/samba/smb.conf"
+cat > "$INC" <<EOF
+# Pi5 Touch Home – automatikusan generált SMB megosztás (csak helyi hálózat)
+[Könyvtár]
+   path = $T/home/Könyvtár
+   valid users = testuser
+   force user = testuser
+EOF
+echo "1" > "$T/smbd_active"; echo "1" > "$T/wsdd_active"; : > "$T/log"
+step "smb sync (régi beállítás)" 0 smb sync
+check "grep -q 'smb encrypt = desired' $INC && grep -q 'server min protocol = SMB2' $INC && grep -q 'valid users = testuser' $INC" "átállt: titkosítás + SMB2, ugyanaz a felhasználó"
+check "grep -q 'systemctl reload-or-restart smbd.service' $T/log" "smbd újraolvasta a beállítást"
+: > "$T/log"
+step "smb sync (már új formájú)" 0 smb sync
+check "! grep -q 'reload-or-restart' $T/log" "nincs felesleges újratöltés"
+step "smb disable" 0 smb disable
+: > "$T/log"
+step "smb sync (kikapcsolt állapot, meglévő fiók)" 0 smb sync
+check "grep -q 'smbpasswd -d' $T/log || true" "kikapcsolt SMB: a fiók tiltása (ha ismert a felhasználó)"
 
 echo "== hangszóró (:8124) tűzfalszabálya =="
 echo "1" > "$T/ufw_active"

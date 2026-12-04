@@ -215,7 +215,7 @@ if [ -x /usr/sbin/ufw ] && LC_ALL=C /usr/sbin/ufw status 2>/dev/null | grep -q '
     done
 fi
 if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active -q firewalld.service 2>/dev/null; then
-    FW_PORTS="3702/udp 5357/tcp"
+    FW_PORTS="3702/udp 5357/tcp 445/tcp 139/tcp 137/udp 138/udp"
     SPK_FW_PORT="$(cat /var/lib/pi5-touch-home/speaker-fw-port 2>/dev/null || true)"
     [[ "$SPK_FW_PORT" =~ ^[0-9]{4,5}$ ]] && FW_PORTS="$FW_PORTS $SPK_FW_PORT/tcp"
     for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10; do

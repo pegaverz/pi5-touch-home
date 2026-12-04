@@ -14,8 +14,8 @@
 #   pi5-touch-home-root clock boot                   indításkor (pi5-touch-home-clock-guard.service)
 #   pi5-touch-home-root clock shutdown               rendes leállítás a próba alatt (nem hiba)
 #   pi5-touch-home-root smb status                   SMB + wsdd megosztás állapota (enabled | disabled)
-#   pi5-touch-home-root smb enable USER              SMB + wsdd bekapcsolása (jelszó stdin-ről)
-#   pi5-touch-home-root smb disable                  SMB + wsdd kikapcsolása (a fájlok maradnak)
+#   pi5-touch-home-root smb enable USER              SMB + wsdd bekapcsolása (jelszó stdin-ről, min. 8 karakter)
+#   pi5-touch-home-root smb disable                  SMB + wsdd kikapcsolása (a fájlok maradnak, smbpasswd -d)
 #   pi5-touch-home-root smb sync                     wsdd és tűzfalszabályok szinkronizálása
 #   pi5-touch-home-root speaker-fw on PORT|off       A hangszóró (:8124) portja csak helyi hálózatról (ufw / firewalld)
 #   pi5-touch-home-root ssh status                   SSH állapota (active, password_auth, pairing)
@@ -72,6 +72,9 @@ WSDD_BIN=/usr/bin/wsdd
 UFW_BIN=/usr/sbin/ufw
 LAN_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10"
 WSDD_PORTS="3702/udp 5357/tcp"
+# Samba (smbd 445/139, nmbd 137/138): aktív tűzfal mellett csak a helyi hálózatról
+SMB_PORTS="445/tcp 139/tcp 137/udp 138/udp"
+SMB_MIN_PW=8
 # A hangszóró (speaker.py) tűzfalszabálya: a legutóbb engedélyezett port (firewalld törléshez)
 SPEAKER_FW_STATE=$STATE/speaker-fw-port
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
@@ -474,6 +477,42 @@ smb_stop_services() {
         "$SYSCTL" disable --now "$u" >/dev/null 2>&1 || true
     done
     wsdd_fw_clear
+    lan_fw_clear smb "$SMB_PORTS"
+}
+
+# A megosztás felhasználója a generált beállításból (valid users), vagy a hívóé
+smb_conf_user() {
+    local u=""
+    [ -f "$SMB_INC" ] && u="$(sed -n 's/^[[:space:]]*valid users[[:space:]]*=[[:space:]]*//p' "$SMB_INC" | head -n1)"
+    [ -n "$u" ] || u="${SUDO_USER:-}"
+    [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$u" != root ] && printf '%s\n' "$u"
+}
+
+# smb_write_conf USER LIB: a megosztás beállítása (SMB2 minimum, titkosítás ha a kliens tudja)
+smb_write_conf() {
+    local u="$1" lib="$2" share
+    share="$(basename "$lib")"
+    install -d "$(dirname "$SMB_INC")" || return 2
+    cat > "$SMB_INC.tmp" <<EOF
+# Pi5 Touch Home – automatikusan generált SMB megosztás (csak helyi hálózat)
+[global]
+   server min protocol = SMB2
+[$share]
+   comment = Pi5 Touch Home megosztott mappa
+   path = $lib
+   browseable = yes
+   read only = no
+   guest ok = no
+   valid users = $u
+   force user = $u
+   create mask = 0644
+   directory mask = 0755
+   smb encrypt = desired
+   hosts allow = 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+   hosts deny = ALL
+EOF
+    chmod 644 "$SMB_INC.tmp" || return 2
+    mv -f "$SMB_INC.tmp" "$SMB_INC"
 }
 
 resolve_target_user() {
@@ -1116,6 +1155,7 @@ smb)
         IFS= read -r PW || true
         PW="${PW%$'\r'}"
         [ -n "$PW" ] || { echo "üres jelszó nem engedélyezett" >&2; exit 64; }
+        [ "${#PW}" -ge "$SMB_MIN_PW" ] || { echo "a jelszó legalább $SMB_MIN_PW karakter legyen" >&2; exit 64; }
         SHARE="Könyvtár"
         LIB="$UH/$SHARE"
         for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
@@ -1123,24 +1163,7 @@ smb)
         done
         printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { echo "smbpasswd hiba" >&2; exit 2; }
         smbpasswd -e "$U" >/dev/null || true
-        install -d "$(dirname "$SMB_INC")"
-        cat > "$SMB_INC.tmp" <<EOF
-# Pi5 Touch Home – automatikusan generált SMB megosztás (csak helyi hálózat)
-[$SHARE]
-   comment = Pi5 Touch Home megosztott mappa
-   path = $LIB
-   browseable = yes
-   read only = no
-   guest ok = no
-   valid users = $U
-   force user = $U
-   create mask = 0644
-   directory mask = 0755
-   hosts allow = 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
-   hosts deny = ALL
-EOF
-        chmod 644 "$SMB_INC.tmp"
-        mv -f "$SMB_INC.tmp" "$SMB_INC"
+        smb_write_conf "$U" "$LIB" || { echo "a Samba beállítás nem írható" >&2; exit 2; }
         if [ -f "$SMB_CONF" ]; then
             [ -f "$SMB_CONF.pi5-touch-home-backup" ] || cp "$SMB_CONF" "$SMB_CONF.pi5-touch-home-backup"
             if ! grep -qF "include = $SMB_INC" "$SMB_CONF"; then
@@ -1154,6 +1177,7 @@ EOF
         fi
         wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
         wsdd_fw_apply
+        lan_fw_apply smb "$SMB_PORTS"
         "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || { echo "smbd nem indult el" >&2; exit 2; }
         "$SYSCTL" restart smbd.service >/dev/null 2>&1 || true
         "$SYSCTL" cat nmbd.service >/dev/null 2>&1 && "$SYSCTL" enable --now nmbd.service >/dev/null 2>&1 || true
@@ -1166,21 +1190,46 @@ EOF
         fi
         echo "enabled" ;;
     disable)
+        U_SMB="$(smb_conf_user)" || U_SMB=""
         rm -f "$SMB_INC"
         [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
         smb_stop_services
+        # A Samba-fiók is tiltva (a jelszó megmarad, újrabekapcsoláskor újat kér a felület)
+        if [ -n "$U_SMB" ] && command -v smbpasswd >/dev/null 2>&1; then
+            smbpasswd -d "$U_SMB" >/dev/null 2>&1 || true
+        fi
         echo "disabled" ;;
     sync)
         if [ -f "$SMB_INC" ] && ( "$SYSCTL" is-active -q smbd.service 2>/dev/null ||
            [ "$("$SYSCTL" is-enabled smbd.service 2>/dev/null)" = enabled ] ); then
+            # Meglévő telepítés átállása: a megosztás beállítása az aktuális formára
+            # (SMB2 minimum, titkosítás); hibás eredménynél a régi marad
+            U_SMB="$(smb_conf_user)" || U_SMB=""
+            LIB_SMB="$(sed -n 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*//p' "$SMB_INC" | head -n1)"
+            if [ -n "$U_SMB" ] && UH_SMB="$(ssh_user_home "$U_SMB" 2>/dev/null)" &&
+               [ "$LIB_SMB" = "$UH_SMB/Könyvtár" ] && ! grep -q '^[[:space:]]*smb encrypt' "$SMB_INC"; then
+                cp -p "$SMB_INC" "$SMB_INC.pth-bak"
+                if smb_write_conf "$U_SMB" "$LIB_SMB" &&
+                   { ! command -v testparm >/dev/null 2>&1 || testparm -s >/dev/null 2>&1; }; then
+                    rm -f "$SMB_INC.pth-bak"
+                    "$SYSCTL" reload-or-restart smbd.service >/dev/null 2>&1 || true
+                else
+                    mv -f "$SMB_INC.pth-bak" "$SMB_INC"
+                fi
+            fi
             wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
             wsdd_fw_apply
+            lan_fw_apply smb "$SMB_PORTS"
             "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || true
             "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 || { echo "wsdd nem indult el" >&2; exit 2; }
             "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1 || true
             echo "enabled"
         else
             smb_stop_services
+            U_SMB="$(smb_conf_user)" || U_SMB=""
+            if [ -n "$U_SMB" ] && command -v smbpasswd >/dev/null 2>&1; then
+                smbpasswd -d "$U_SMB" >/dev/null 2>&1 || true
+            fi
             echo "disabled"
         fi ;;
     *)

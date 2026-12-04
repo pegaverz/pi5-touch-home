@@ -48,6 +48,7 @@ KEY_TYPE_LABELS = {
 SSH_KEYS_META = os.path.expanduser("~/.config/pi5-touch-home/ssh-keys-meta.json")
 SSHD_DROPIN_PATH = "/etc/ssh/sshd_config.d/10-pi5-touch-home.conf"
 SSH_PAIR_PATH = "/var/lib/pi5-touch-home/ssh-pairing"
+SMB_MIN_PASSWORD = 8
 SPEAKER_SCRIPT = os.environ.get("PTH_SPEAKER_SCRIPT", "/opt/pi5-touch-home/speaker.py")
 
 
@@ -1097,13 +1098,18 @@ class ServicesUI:
         share = pth_settings.LIBRARY_NAME
         title = "SMB jelszó módosítása" if changing else "SMB fájlmegosztás bekapcsolása"
         self.app._open_password(
-            title, f"Felhasználónév: {user} · Elérés: \\\\{host}\\{share}",
+            title, f"Felhasználónév: {user} · Elérés: \\\\{host}\\{share} · "
+                   f"jelszó: legalább {SMB_MIN_PASSWORD} karakter",
             "Mentés" if changing else "Bekapcsolás", "svc_smb", self._smb_enable,
         )
 
     def _smb_enable(self, pw):
         user, _ip, host, _target = conn_target()
         share = pth_settings.LIBRARY_NAME
+        if len(pw) < SMB_MIN_PASSWORD:
+            self.smb_status.set_label(
+                f"SMB hiba: a jelszó legalább {SMB_MIN_PASSWORD} karakter legyen (most {len(pw)})")
+            return
         self._smb_busy = True
         self.smb_status.set_label("SMB bekapcsolása…")
         for b in self.m.iter_children(self.smb_row):
