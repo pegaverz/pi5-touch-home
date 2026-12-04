@@ -176,7 +176,7 @@ src_root, ver_file, cache_file, dev_sha = sys.argv[1:5]
 sys.path.insert(0, src_root)
 import app_update
 
-mode = {"release_404": False}
+mode = {"release_404": False, "huge": False}
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -184,6 +184,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/repos/pegaverz/pi5-touch-home/releases/latest":
             if mode["release_404"]:
                 self.send_response(404); self.end_headers(); return
+            if mode["huge"]:
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+                self.wfile.write(b'{"body": "' + b"x" * (2 * 1024 * 1024) + b'"}'); return
             body = json.dumps({
                 "tag_name": "v0.2.0",
                 "published_at": "2026-12-03T18:00:00Z",
@@ -241,6 +244,13 @@ assert app_update.is_newer_version("v0.2.0-beta", "v0.2.0-alpha.3")
 assert not app_update.is_newer_version("v0.2.0-rc1", "v0.2.0-rc1")
 print("  OK: prerelease összehasonlítás számértékkel (rc2 < rc10)")
 
+# Túl nagy válasz (2 MB) -> hiba, nem tölti be
+mode["huge"] = True
+rh = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file)
+assert rh["status"] == "error" and "túl nagy" in rh["error"], rh
+mode["huge"] = False
+print("  OK: túl nagy GitHub válasz elutasítva (méretkorlát)")
+
 # 404 (még nincs kiadás)
 mode["release_404"] = True
 r3 = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file)
@@ -257,7 +267,24 @@ print(f"  OK: dev csatorna észlelve (commit {dev_sha}, dátum {r4['latest_date'
 open(ver_file, "w").write("v0.1.0\n")
 srv.shutdown()
 PY
-[ $? -eq 0 ] && PASS=$((PASS + 6)) || FAIL=$((FAIL + 1))
+[ $? -eq 0 ] && PASS=$((PASS + 7)) || FAIL=$((FAIL + 1))
+
+echo "== 1b. Felület-őr: a frissítő kimenetének olvasása időkorláttal (updates.stream_root_cmd) =="
+python3 - "$SRC_ROOT" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import updates
+lines = []
+rc = updates.stream_root_cmd(["sh", "-c", "echo 'PROGRESS 40 Letöltés…'; echo REBOOT_REQUIRED=0; exit 3"], lines.append, 10)
+assert rc == 3 and lines == ["PROGRESS 40 Letöltés…", "REBOOT_REQUIRED=0"], (rc, lines)
+assert updates.parse_progress(lines[0]) == (0.4, "Letöltés…")
+print("  OK: kimenet soronként, kilépési kód átadva")
+t0 = time.monotonic()
+rc = updates.stream_root_cmd(["sh", "-c", "echo 'PROGRESS 10 a'; sleep 20"], lambda _l: None, 1.5)
+assert rc is None and time.monotonic() - t0 < 6, rc
+print("  OK: őr: túl hosszú futásnál a felület nem vár tovább (None)")
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 2)) || FAIL=$((FAIL + 1))
 
 ver_is() { [ "$(head -n1 "$FAKE_OPT/VERSION" 2>/dev/null | cut -d' ' -f1)" = "$1" ]; }
 NEW_COPY="$T/new-root"
@@ -459,6 +486,32 @@ echo "== 10i. A /opt két mv között tűnt el (exch nélküli rés) -> helyreá
 cp -a "$FAKE_OPT" "$FAKE_OPT.rollback"; mv "$FAKE_OPT" "$FAKE_OPT.failed"
 "$FAKE_OPT.rollback/pi5-touch-home-root" app-update-recover >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 0 ] && ver_is v0.2.0 && [ ! -e '$FAKE_OPT.rollback' ] && [ ! -e '$FAKE_OPT.failed' ]" "a /opt visszakerült, maradék nélkül"
+
+echo "== 10j. Elakadó hálózat (a szerver nem válaszol) -> időkorlát, semmi nem változik =="
+HANG_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+python3 -c 'import socket, sys, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8)
+conns = []
+end = time.time() + 60
+s.settimeout(1)
+while time.time() < end:
+    try:
+        conns.append(s.accept()[0])
+    except OSError:
+        pass' "$HANG_PORT" &
+HANG_PID=$!
+sleep 0.5
+HANG_COPY="$T/hang-root"
+bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$HANG_COPY" "http://127.0.0.1:$HANG_PORT/repo.git"
+sed -i 's/^GIT_NET_TIMEOUT=.*/GIT_NET_TIMEOUT=4/' "$HANG_COPY"
+T0=$(date +%s)
+OUT_H="$(SUDO_USER=testuser "$HANG_COPY" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
+DT=$(( $(date +%s) - T0 ))
+kill "$HANG_PID" 2>/dev/null
+check "[ $rc -eq 2 ] && [ $DT -lt 30 ]" "elakadó szerver: rc=2, ${DT} mp alatt feladta"
+check "ver_is v0.2.0 && no_pending" "elakadó szerver: a telepítés változatlan"
+check "echo \"\$OUT_H\" | grep -q 'nem változott'" "elakadó szerver: magyar üzenet"
 
 echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"

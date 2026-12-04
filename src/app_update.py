@@ -22,6 +22,7 @@ APP_UPDATE_FILE = os.environ.get(
     os.path.expanduser("~/.cache/pi5-touch-home/app-update.json"),
 )
 CHECK_INTERVAL_SEC = 24 * 3600
+MAX_RESPONSE_BYTES = 1024 * 1024
 
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-.]([A-Za-z0-9.]+))?$")
 _HEX_RE = re.compile(r"^[0-9a-f]{7,40}$", re.I)
@@ -145,8 +146,11 @@ def _http_get_json(url, timeout=10):
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            return resp.status, json.loads(body)
+            # Méretkorlát: egy hibás / rosszindulatú válasz ne töltse fel a memóriát
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("túl nagy válasz a GitHubtól")
+            return resp.status, json.loads(raw.decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as e:
         return e.code, None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:

@@ -12,6 +12,7 @@
 import getpass
 import json
 import os
+import selectors
 import subprocess
 import threading
 import time
@@ -26,6 +27,59 @@ import settings as pth_settings  # noqa: E402
 
 UPDATES_FILE = os.environ.get("PTH_UPDATES_FILE", "/var/lib/pi5-touch-home/updates.json")
 CHECK_INTERVAL_SEC = 24 * 3600
+# Őr a felület workerében: ennyi idő után a felület nem vár tovább (a frissítés saját
+# munkamenetben, a háttérben fut tovább; a root oldali zár miatt kétszer nem indulhat)
+APP_UPDATE_LIMIT_SEC = 60 * 60
+LINUX_UPDATE_LIMIT_SEC = 4 * 3600
+
+
+def parse_progress(ln):
+    """„PROGRESS 40 Szöveg” → (0.4, "Szöveg"); más sorra None."""
+    if not ln.startswith("PROGRESS "):
+        return None
+    parts = ln.split(" ", 2)
+    try:
+        pct = max(0, min(100, int(parts[1]))) / 100.0
+    except (ValueError, IndexError):
+        pct = 0.5
+    return pct, (parts[2] if len(parts) > 2 else "Frissítés…")
+
+
+def stream_root_cmd(cmd, on_line, limit_sec):
+    """Elindítja a parancsot saját munkamenetben (a launcher kilépése / jelei nem érik el),
+    és soronként átadja a kimenetét. Visszaad: a kilépési kód, vagy None, ha limit_sec alatt
+    nem végzett (őr) – ekkor a felület nem vár tovább, a folyamat a háttérben fut tovább."""
+    p = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+        env=dict(os.environ, LC_ALL="C", LANG="C"),
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + limit_sec
+    fd = p.stdout.fileno()
+    buf = b""
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_READ)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                p.stdout.close()
+                return None
+            if not sel.select(timeout=min(left, 5.0)):
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                on_line(raw.decode("utf-8", "replace").strip())
+    if buf.strip():
+        on_line(buf.decode("utf-8", "replace").strip())
+    p.stdout.close()
+    try:
+        return p.wait(timeout=max(1.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return None
 
 
 def _wrap(text="", css=("info-s", "mono"), **kw):
@@ -601,37 +655,23 @@ class UpdatesPanel:
         user = getpass.getuser()
 
         def worker():
-            last_err = ""
-            reboot_req = False
-            rc = 1
+            st = {"last_err": "", "reboot": False}
+
+            def on_line(ln):
+                prog = parse_progress(ln)
+                if prog:
+                    GLib.idle_add(self._on_app_progress, *prog)
+                elif ln == "REBOOT_REQUIRED=1":
+                    st["reboot"] = True
+                elif ln:
+                    st["last_err"] = ln[-140:]
+
             try:
-                p = subprocess.Popen(
-                    self.m.root_cmd("app-update", channel, ref, user),
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, bufsize=1,
-                    env=dict(os.environ, LC_ALL="C", LANG="C"),
-                    # Saját munkamenet: a launcher kilépése / jelei ne állítsák le félúton
-                    start_new_session=True,
-                )
-                assert p.stdout is not None
-                for raw in p.stdout:
-                    ln = raw.strip()
-                    if ln.startswith("PROGRESS "):
-                        parts = ln.split(" ", 2)
-                        try:
-                            pct = max(0, min(100, int(parts[1]))) / 100.0
-                        except (ValueError, IndexError):
-                            pct = 0.5
-                        msg = parts[2] if len(parts) > 2 else "Frissítés…"
-                        GLib.idle_add(self._on_app_progress, pct, msg)
-                    elif ln == "REBOOT_REQUIRED=1":
-                        reboot_req = True
-                    elif ln:
-                        last_err = ln[-140:]
-                rc = p.wait()
+                rc = stream_root_cmd(self.m.root_cmd("app-update", channel, ref, user),
+                                     on_line, APP_UPDATE_LIMIT_SEC)
             except OSError as e:
-                last_err = str(e)
-            GLib.idle_add(self._on_app_upgrade_done, rc, reboot_req, last_err)
+                rc, st["last_err"] = 1, str(e)
+            GLib.idle_add(self._on_app_upgrade_done, rc, st["reboot"], st["last_err"])
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -643,6 +683,14 @@ class UpdatesPanel:
 
     def _on_app_upgrade_done(self, rc, reboot_req, last_err):
         self.app_running = False
+        if rc is None:
+            # Őr: túl sokáig fut – a frissítés a háttérben (saját munkamenetben) folytatódik
+            self.app_progress.set_text("A frissítés túl sokáig tart – a háttérben fut tovább")
+            self.app.settings_ui.sys_cfg_status.set_label(
+                "A frissítés még fut a háttérben (napló: /var/lib/pi5-touch-home/app-update.log) – "
+                "később koppints az „Ellenőrzés most” gombra")
+            self.refresh()
+            return False
         if rc != 0:
             # A root segéd kilépési kódjai: 2 = semmi nem változott, 3 = visszaállítva,
             # 4 = a visszaállítás csak részben sikerült, 75 = már fut egy frissítés
@@ -765,34 +813,20 @@ class UpdatesPanel:
         self.app.settings_ui.sys_cfg_status.set_label("Linux frissítés folyamatban – ne kapcsold ki a gépet…")
 
         def worker():
-            last_err = ""
-            rc = 1
+            st = {"last_err": ""}
+
+            def on_line(ln):
+                prog = parse_progress(ln)
+                if prog:
+                    GLib.idle_add(self._on_progress, *prog)
+                elif ln:
+                    st["last_err"] = ln[-140:]
+
             try:
-                p = subprocess.Popen(
-                    self.m.root_cmd("update", "run"),
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, bufsize=1,
-                    env=dict(os.environ, LC_ALL="C", LANG="C"),
-                    # Saját munkamenet: a launcher kilépése / jelei ne állítsák le félúton
-                    start_new_session=True,
-                )
-                assert p.stdout is not None
-                for raw in p.stdout:
-                    ln = raw.strip()
-                    if ln.startswith("PROGRESS "):
-                        parts = ln.split(" ", 2)
-                        try:
-                            pct = max(0, min(100, int(parts[1]))) / 100.0
-                        except (ValueError, IndexError):
-                            pct = 0.5
-                        msg = parts[2] if len(parts) > 2 else "Frissítés…"
-                        GLib.idle_add(self._on_progress, pct, msg)
-                    elif ln:
-                        last_err = ln[-140:]
-                rc = p.wait()
+                rc = stream_root_cmd(self.m.root_cmd("update", "run"), on_line, LINUX_UPDATE_LIMIT_SEC)
             except OSError as e:
-                last_err = str(e)
-            GLib.idle_add(self._on_upgrade_done, rc, last_err)
+                rc, st["last_err"] = 1, str(e)
+            GLib.idle_add(self._on_upgrade_done, rc, st["last_err"])
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -804,6 +838,12 @@ class UpdatesPanel:
 
     def _on_upgrade_done(self, rc, last_err):
         self.running = False
+        if rc is None:
+            self.progress.set_text("A frissítés túl sokáig tart – a háttérben fut tovább")
+            self.app.settings_ui.sys_cfg_status.set_label(
+                "A Linux frissítés még fut a háttérben (napló: /var/lib/pi5-touch-home/update-run.log)")
+            self.refresh()
+            return
         if rc != 0:
             self.progress.set_text("Már fut egy frissítés" if rc == 75 else "Frissítés sikertelen")
             self.app.settings_ui.sys_cfg_status.set_label(f"Frissítés hiba: {last_err or 'ismeretlen hiba'}")

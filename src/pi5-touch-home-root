@@ -100,6 +100,12 @@ APP_LOCK_FILE=/run/pi5-touch-home-update.lock
 APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője (helyreállításhoz)
 APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
 UPD_LOG=$STATE/update-run.log           # az apt / snap teljes kimenete (előző futás: .1)
+# Időkorlátok (mp): a hálózati lépések nem akadhatnak el örökre. A csomagtelepítés (dpkg) és a
+# config.sh szándékosan NEM kap felső korlátot: félbeszakítva több kárt okozna, mint a várakozás.
+GIT_NET_TIMEOUT=600                     # git clone / fetch (a lowSpeed a kapcsolódást nem fedi)
+APT_LIST_TIMEOUT=900                    # apt-get update
+SNAP_TIMEOUT=3600                       # snap refresh (a snapd a háttérben befejezi)
+APT_NET_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
 CPU_DEFAULT=2400
@@ -1090,10 +1096,18 @@ log_tail() { tail -n 1 "$1" 2>/dev/null | tr -d '\r' | cut -c1-200; }
 gitsafe() {
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
         -c protocol.file.allow="$APP_GIT_FILE_PROTO" \
-        -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+        -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -c credential.helper= \
         -c "safe.directory=$APP_REPO" "$@"
 }
 rgit() { gitsafe -C "$APP_REPO" "$@"; }
+# Hálózati git (clone / fetch) felső időkorláttal: a timeout csak programot futtat, ezért a
+# gitsafe-et egy al-bash hívja (a függvény szövegével, a változók a hívásban átadva)
+gitnet() {
+    APP_GIT_FILE_PROTO="$APP_GIT_FILE_PROTO" APP_REPO="$APP_REPO" GIT_TERMINAL_PROMPT=0 \
+        timeout -k 10 "$GIT_NET_TIMEOUT" bash -c "$(declare -f gitsafe)"'
+gitsafe "$@"' gitnet "$@"
+}
+rgitnet() { gitnet -C "$APP_REPO" "$@"; }
 
 # A saját tároló rendben van-e (nem symlink, root tulajdonú, érvényes git könyvtár)
 repo_ok() {
@@ -1652,7 +1666,7 @@ update)
         APT_CNT="$(apt list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
         SNAP_CNT=0
         if command -v snap >/dev/null 2>&1; then
-            SNAP_OUT="$(snap refresh --list 2>/dev/null || true)"
+            SNAP_OUT="$(timeout -k 5 120 snap refresh --list 2>/dev/null 9>&- || true)"
             if [ -n "$SNAP_OUT" ]; then
                 SNAP_CNT="$(printf '%s\n' "$SNAP_OUT" | awk 'NR>1 && NF>0{c++} END{print c+0}')"
             fi
@@ -1672,7 +1686,9 @@ update)
         export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
         # Hibás csomaglista-frissítésnél nem írjuk felül az állapotot (epoch), különben
         # a régi listákból számolt 0 hamis „naprakész” jelzést adna
-        apt-get update -qq >/dev/null 2>&1 9>&- || { echo "apt-get update hiba (nincs hálózat?)" >&2; exit 2; }
+        # shellcheck disable=SC2086
+        timeout -k 10 "$APT_LIST_TIMEOUT" apt-get $APT_NET_OPTS update -qq >/dev/null 2>&1 9>&- ||
+            { echo "apt-get update hiba (nincs hálózat?)" >&2; exit 2; }
         upd_count_and_save
         printf '%s\n' "$JSON"
         ;;
@@ -1688,17 +1704,19 @@ update)
         echo "PROGRESS 5 Félbemaradt csomagtelepítés befejezése (ha van)…"
         dpkg --configure -a >>"$UPD_LOG" 2>&1 9>&- || echo "!! dpkg --configure -a hiba" >>"$UPD_LOG"
         echo "PROGRESS 10 Csomaglisták frissítése (apt)…"
-        apt-get update -qq >>"$UPD_LOG" 2>&1 9>&- ||
+        # shellcheck disable=SC2086
+        timeout -k 10 "$APT_LIST_TIMEOUT" apt-get $APT_NET_OPTS update -qq >>"$UPD_LOG" 2>&1 9>&- ||
             { echo "apt-get update hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
         echo "PROGRESS 30 Linux csomagok telepítése (apt)…"
-        apt-get -y -o DPkg::Lock::Timeout=120 \
+        # shellcheck disable=SC2086
+        apt-get $APT_NET_OPTS -y -o DPkg::Lock::Timeout=120 \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
             >>"$UPD_LOG" 2>&1 9>&- ||
             { echo "apt-get full-upgrade hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
         echo "PROGRESS 75 Snap csomagok frissítése…"
         SNAP_RC=0
         if command -v snap >/dev/null 2>&1; then
-            snap refresh >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
+            timeout -k 30 "$SNAP_TIMEOUT" snap refresh >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
         fi
         echo "PROGRESS 90 Takarítás és állapot mentése…"
         apt-get -y autoremove >>"$UPD_LOG" 2>&1 9>&- || true
@@ -1865,7 +1883,7 @@ app-update)
     repo_reclone() {
         local tmp="$APP_REPO.new.$$"
         rm -rf -- "$tmp"
-        if ! gitsafe clone --quiet --no-checkout "$APP_REPO_URL" "$tmp" >/dev/null 2>&1; then
+        if ! gitnet clone --quiet --no-checkout "$APP_REPO_URL" "$tmp" >/dev/null 2>&1; then
             rm -rf -- "$tmp"
             return 1
         fi
@@ -1884,7 +1902,7 @@ app-update)
     echo "PROGRESS 25 Új változat letöltése a GitHubról…"
     rgit remote set-url origin "$APP_REPO_URL" >/dev/null 2>&1 ||
         rgit remote add origin "$APP_REPO_URL" >/dev/null 2>&1 || app_fail "git remote hiba"
-    if ! rgit fetch --quiet --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1; then
+    if ! rgitnet fetch --quiet --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1; then
         # Hálózati hiba vagy sérült tároló (pl. áramszünet letöltés közben): új klón; ha az
         # sem sikerül, a hálózat a hibás, és semmi nem változott
         [ "$NEW_REPO" = 1 ] && app_fail "git fetch hiba (nincs hálózat?)"
