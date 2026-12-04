@@ -406,7 +406,7 @@ window.button.height: 72
 window.button.spacing: 6
 window.titlebar.padding.height: 4
 window.titlebar.padding.width: 8
-border.width: 2
+border.width: 1
 window.active.border.color: #263140
 window.inactive.border.color: #161d26
 window.active.title.bg.color: #0b0f14

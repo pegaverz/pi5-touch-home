@@ -383,13 +383,6 @@ def _close_other_waydroid_windows(keep_pkg=None):
             _run(["wlrctl", "toplevel", "close", aid], 2)
 
 
-def _is_window_maximized(target):
-    if not target or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return None
-    rc, _, _ = _run(["wlrctl", "toplevel", "find", target, "state:maximized"], 2)
-    return rc == 0
-
-
 def active_android_package(home_dir=None):
     """Visszaadja az éppen futó előtérbeli Android csomagnevet, ha van."""
     if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER) and detailed_status() == "running":
@@ -427,17 +420,10 @@ def toggle_window(home_dir=None):
     """Ideiglenes fekvő ↔ álló váltás az éppen futó appon (a settings.json-t nem menti)."""
     st = get_runtime_state(home_dir)
     pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
-    wid = waydroid_window_id()
-    is_max = _is_window_maximized(wid)
-    if is_max is True:
-        new_mode = "portrait"
-    elif is_max is False:
-        new_mode = "landscape"
-    else:
-        cur_mode = st.get("mode")
-        if cur_mode not in ("landscape", "portrait"):
-            cur_mode = app_window_mode(pkg, home_dir=home_dir) if _valid_pkg(pkg) else "landscape"
-        new_mode = "portrait" if cur_mode == "landscape" else "landscape"
+    cur_mode = st.get("mode")
+    if cur_mode not in ("landscape", "portrait"):
+        cur_mode = app_window_mode(pkg, home_dir=home_dir) if _valid_pkg(pkg) else "landscape"
+    new_mode = "portrait" if cur_mode == "landscape" else "landscape"
     return apply_app_window(pkg, mode=new_mode, home_dir=home_dir, focus=True)
 
 
