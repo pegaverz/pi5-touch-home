@@ -7,6 +7,7 @@ pi5-touch-home-check is.
 """
 import copy
 import json
+import math
 import os
 import re
 import socket
@@ -137,6 +138,17 @@ def defaults(fw_path=None):
     }
 
 
+def coord(v, limit):
+    """Véges szám (a bool nem számít annak) a [-limit, limit] tartományba szorítva,
+    különben None. A szélesség határa 89.9 (±90°-nál a napkelte-képlet 0-val osztana)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    if not math.isfinite(v):
+        return None
+    return max(-limit, min(limit, v))
+
+
 def _merge(base, data):
     out = copy.deepcopy(base)
     if not isinstance(data, dict):
@@ -149,9 +161,11 @@ def _merge(base, data):
     if isinstance(loc, dict):
         if isinstance(loc.get("name"), str) and loc["name"].strip():
             out["location"]["name"] = loc["name"].strip()
-        for k in ("lat", "lon"):
-            if isinstance(loc.get(k), (int, float)):
-                out["location"][k] = float(loc[k])
+        lat, lon = coord(loc.get("lat"), 89.9), coord(loc.get("lon"), 180.0)
+        if lat is not None:
+            out["location"]["lat"] = lat
+        if lon is not None:
+            out["location"]["lon"] = lon
     tz = data.get("timezone")
     if isinstance(tz, str) and re.fullmatch(r"[A-Za-z0-9_./+-]{1,64}", tz.strip()):
         out["timezone"] = tz.strip()
@@ -215,6 +229,9 @@ def _merge(base, data):
     if isinstance(data.get("tiles"), list):
         tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
         if tiles:
+            # Legalább egy aktív csempe mindig legyen
+            if not any(t.get("enabled", True) for t in tiles):
+                tiles[0] = dict(tiles[0], enabled=True)
             out["tiles"] = tiles
     return out
 

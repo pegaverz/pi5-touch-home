@@ -306,12 +306,21 @@ def _solar(dt_utc):
     return eqt, decl, hour
 
 
+def _latlon():
+    """A beállított hely (fok), véges és tartományon belüli értékekkel
+    (szélesség ±89.9°); hibás értéknél a gyári alapérték."""
+    loc = SETTINGS.get("location") or {}
+    lat = pth_settings.coord(loc.get("lat"), 89.9)
+    lon = pth_settings.coord(loc.get("lon"), 180.0)
+    return (47.4979 if lat is None else lat), (19.0402 if lon is None else lon)
+
+
 def sun_elevation(dt):
     """Nap magassága fokban egy (időzónás) időpontban."""
-    loc = SETTINGS["location"]
+    lat_d, lon_d = _latlon()
     eqt, decl, hour = _solar(dt.astimezone(datetime.timezone.utc))
-    ha = math.radians((hour * 60 + eqt + 4 * loc["lon"]) / 4 - 180)
-    lat = math.radians(loc["lat"])
+    ha = math.radians((hour * 60 + eqt + 4 * lon_d) / 4 - 180)
+    lat = math.radians(lat_d)
     cz = (math.sin(lat) * math.sin(decl)
           + math.cos(lat) * math.cos(decl) * math.cos(ha))
     return 90 - math.degrees(math.acos(max(-1.0, min(1.0, cz))))
@@ -319,20 +328,22 @@ def sun_elevation(dt):
 
 def sun_events(day):
     """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None)."""
-    loc = SETTINGS["location"]
+    lat_d, lon_d = _latlon()
     noon = datetime.datetime(day.year, day.month, day.day, 12,
                              tzinfo=datetime.timezone.utc)
     eqt, decl, _ = _solar(noon)
-    lat = math.radians(loc["lat"])
-    c = ((math.cos(math.radians(90.833)) - math.sin(lat) * math.sin(decl))
-         / (math.cos(lat) * math.cos(decl)))
+    lat = math.radians(lat_d)
+    denom = math.cos(lat) * math.cos(decl)
+    if abs(denom) < 1e-9:
+        return None, None
+    c = (math.cos(math.radians(90.833)) - math.sin(lat) * math.sin(decl)) / denom
     if not -1 <= c <= 1:
         return None, None
     ha = math.degrees(math.acos(c))
     base = datetime.datetime(day.year, day.month, day.day,
                              tzinfo=datetime.timezone.utc)
-    rise = base + datetime.timedelta(minutes=720 - 4 * (loc["lon"] + ha) - eqt)
-    sset = base + datetime.timedelta(minutes=720 - 4 * (loc["lon"] - ha) - eqt)
+    rise = base + datetime.timedelta(minutes=720 - 4 * (lon_d + ha) - eqt)
+    sset = base + datetime.timedelta(minutes=720 - 4 * (lon_d - ha) - eqt)
     return rise.astimezone(), sset.astimezone()
 
 
