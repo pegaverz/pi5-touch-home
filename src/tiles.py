@@ -79,7 +79,7 @@ def sync_system_tiles(m, done=None):
         if done:
             GLib.idle_add(done, True, "Teszt módban mentve")
         return
-    user = os.environ.get("USER", "")
+    user = pth_settings.login_user()
 
     def work():
         rc1, _o1, err1 = m.run(m.root_cmd("tiles-sync", user), 30)

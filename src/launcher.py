@@ -1466,7 +1466,7 @@ class Launcher(Gtk.Application):
                 dp = "perf"
             if dp == "password":
                 host = pth_settings.safe_hostname()
-                user = os.environ.get("USER", "felhasznalo")
+                user = pth_settings.login_user("felhasznalo")
                 self._open_password("SMB fájlmegosztás bekapcsolása",
                                     f"Felhasználónév: {user} · Elérés: \\\\{host}\\Könyvtár",
                                     "Bekapcsolás", "svc_smb", lambda _pw: None)

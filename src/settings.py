@@ -6,6 +6,7 @@ settings.json még nem létezik. Használja a launcher.py, a config.sh és a
 pi5-touch-home-check is.
 """
 import copy
+import getpass
 import json
 import math
 import os
@@ -430,6 +431,15 @@ def webapp_entries(cfg):
         letter = first if len(first) == 1 and first.isalnum() else "W"
         res.append((app_id, name, url, icon_url, letter))
     return res
+
+
+def login_user(default=""):
+    """A bejelentkezett felhasználó neve (getpass.getuser(): üres / hiányzó $USER mellett
+    is a valódi név a jelszóadatbázisból)."""
+    try:
+        return getpass.getuser() or default
+    except (OSError, KeyError, ImportError):
+        return default
 
 
 def safe_hostname():

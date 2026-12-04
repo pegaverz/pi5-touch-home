@@ -1343,7 +1343,7 @@ class SettingsUI:
             self._refresh_ip_async()
         ip = self._ip_cache or None
         host = socket.gethostname().split(".")[0] or "raspberrypi"
-        user = os.environ.get("USER", "felhasznalo")
+        user = pth_settings.login_user("felhasznalo")
         target = ip or ("…" if self._ip_cache is None else f"{host}.local")
         self.dev_ssh_info.set_label(
             f"SSH: ssh {user}@{target}\n"

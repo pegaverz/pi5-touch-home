@@ -8,6 +8,7 @@ A kezdőlap megjelenése után késleltetve fut le, így nem lassítja a bootot:
   (`--no-startup-window --keep-alive-for-test`), így a YouTube és Home Assistant
   első megnyitása is melegindítás lesz.
 """
+import getpass
 import os
 import subprocess
 import threading
@@ -40,7 +41,10 @@ def warm_cache(sync_webapps_fn=None):
 
 
 def is_chromium_running():
-    user = os.environ.get("USER", "")
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):
+        user = ""
     cmd = ["pgrep", "-u", user, "-x", "chrome"] if user else ["pgrep", "-x", "chrome"]
     try:
         r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)

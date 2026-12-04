@@ -109,7 +109,7 @@ def conn_target(ip=Ellipsis):
     if ip is Ellipsis:
         ip = current_ip(use_cache=True)
     host = pth_settings.safe_hostname()
-    user = os.environ.get("USER", "felhasznalo")
+    user = pth_settings.login_user("felhasznalo")
     return user, ip, host, (ip or f"{host}.local")
 
 
@@ -129,7 +129,7 @@ def is_wayvnc_running():
     demo = os.environ.get("PTH_DEMO_VNC_RUNNING")
     if demo is not None:
         return demo.strip() in ("1", "true", "yes")
-    user = os.environ.get("USER", "")
+    user = pth_settings.login_user()
     cmd = ["pgrep", "-u", user, "-x", "wayvnc"] if user else ["pgrep", "-x", "wayvnc"]
     rc, _o, _e = _run(cmd, 4)
     return rc == 0
@@ -1211,9 +1211,32 @@ class ServicesUI:
             GLib.idle_add(self._vnc_apply, ssh_st, running, clients, ip)
         threading.Thread(target=work, daemon=True).start()
 
+    def _vnc_sync_with_ssh(self, ssh_active):
+        """SSH ki/be → VNC: SSH nélkül a wayvnc nem fut; SSH bekapcsolásakor a mentett
+        beállítás (vnc.enabled) szerint újraindul. A beállítás maga nem változik."""
+        if os.environ.get("PTH_TEST"):
+            return
+        en = bool((self.m.SETTINGS.get("vnc") or {}).get("enabled", True))
+        user = pth_settings.login_user()
+
+        def work():
+            running = is_wayvnc_running()
+            if ssh_active and en and not running:
+                self.m.spawn(["wayvnc", "127.0.0.1", "5900"])
+            elif not ssh_active and running:
+                cmd = ["pkill", "-u", user, "-x", "wayvnc"] if user else ["pkill", "-x", "wayvnc"]
+                _run(cmd, 4)
+            else:
+                return
+            GLib.timeout_add(450, lambda: (self.refresh_vnc(), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
     def _vnc_apply(self, ssh_st, running, clients, ip=Ellipsis):
         self._ssh_state = ssh_st
         ssh_on = ssh_st["active"]
+        if running and not ssh_on:
+            # máshonnan (pl. parancssorból) kikapcsolt SSH: a VNC sem maradhat
+            self._vnc_sync_with_ssh(False)
         en = bool((self.m.SETTINGS.get("vnc") or {}).get("enabled", True))
         eff_run = running or (bool(os.environ.get("PTH_TEST")) and en and ssh_on)
 
@@ -1262,7 +1285,7 @@ class ServicesUI:
             self.vnc_status.set_label("Távoli képernyő bekapcsolva (teszt)" if enable else "Távoli képernyő kikapcsolva (teszt)")
             self.refresh_vnc()
             return
-        user = os.environ.get("USER", "")
+        user = pth_settings.login_user()
         if enable:
             def work_on():
                 if not is_wayvnc_running():
@@ -1597,6 +1620,8 @@ class ServicesUI:
         def done(rc, _o, err):
             self._ssh_busy = False
             if rc == 0:
+                # a mentett VNC beállítás szerint a távoli képernyő is újraindul
+                self._vnc_sync_with_ssh(True)
                 self.ssh_status.set_label("SSH bekapcsolva")
             else:
                 e = err.strip().splitlines()
@@ -1636,11 +1661,8 @@ class ServicesUI:
         def done(rc, _o, err):
             self._ssh_busy = False
             if rc == 0:
-                # VNC is megszűnik, mert SSH kell hozzá
-                if not os.environ.get("PTH_TEST"):
-                    user = os.environ.get("USER", "")
-                    cmd = ["pkill", "-u", user, "-x", "wayvnc"] if user else ["pkill", "-x", "wayvnc"]
-                    self.m.run_async(cmd, timeout=4)
+                # VNC is megszűnik, mert SSH kell hozzá (a VNC beállítás megmarad)
+                self._vnc_sync_with_ssh(False)
                 self.ssh_status.set_label("SSH kikapcsolva (a távoli képernyő / VNC is leállt)")
             else:
                 e = err.strip().splitlines()
@@ -1655,7 +1677,7 @@ class ServicesUI:
         if not enable and keys_cnt < 1:
             self.ssh_status.set_label("Legalább egy érvényes SSH kulcs szükséges a kikapcsoláshoz")
             return
-        user = os.environ.get("USER", "")
+        user = pth_settings.login_user()
         self._ssh_busy = True
         self.ssh_status.set_label("Jelszavas SSH belépés beállítása…")
 
@@ -1677,7 +1699,7 @@ class ServicesUI:
         if self._ssh_state.get("pairing_until", 0) > now_ep:
             self._ssh_pair_stop(auto=False)
             return
-        user = os.environ.get("USER", "")
+        user = pth_settings.login_user()
         self._ssh_busy = True
         self.ssh_status.set_label("Párosítási mód indítása (10 perc)…")
 
