@@ -8,6 +8,7 @@ GTK-független modul, amelyet az updates.py és a homokozó tesztek is használn
 import json
 import os
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -169,15 +170,36 @@ def read_cached_state(cache_path=None):
     return None
 
 
+def _atomic_write(path, text, mode=None):
+    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
+    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            mode = 0o644
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def write_cached_state(state, cache_path=None):
     p = cache_path or os.environ.get("PTH_APP_UPDATE_FILE", APP_UPDATE_FILE)
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
-            f.write("\n")
-        os.replace(tmp, p)
+        _atomic_write(p, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
     except OSError:
         pass
 

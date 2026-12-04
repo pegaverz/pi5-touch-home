@@ -15,6 +15,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -544,9 +545,21 @@ def load_json(path, default):
 def save_json(path, data):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(path + ".tmp", path)
+        fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp",
+                                   dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError:
         pass
 
@@ -1303,6 +1316,10 @@ class Launcher(Gtk.Application):
         self.updates_panel = pth_updates.UpdatesPanel(
             self, sys.modules[__name__], self.settings_ui.updates_box)
         self.settings_ui.updates_widget = self.updates_panel
+        if pth_settings.LOAD_ERROR:
+            self.settings_ui.sys_cfg_status.set_label(
+                "Sérült settings.json – alapértékekkel indult. Az első mentéskor a régi fájl "
+                "settings.json.broken-… néven megmarad.")
         self.tiles_mgr.add_pages(self.stack, self.root_overlay)
         self.first_run = pth_first_run.FirstRunWizard(self, sys.modules[__name__])
         self.stack.add_named(self.first_run.page, "first_run")

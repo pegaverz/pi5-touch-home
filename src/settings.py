@@ -11,6 +11,8 @@ import os
 import re
 import socket
 import sys
+import tempfile
+import time
 from urllib.parse import urlsplit
 
 FW_CONFIG = os.environ.get("PTH_FW_CONFIG", "/boot/firmware/config.txt")
@@ -217,25 +219,88 @@ def _merge(base, data):
     return out
 
 
+# Ha az utolsó load() sérült (nem értelmezhető) settings.json-t talált, itt a hiba
+# szövege; a felület ebből jelez. A sérült fájlt a load() nem írja felül és nem
+# mozgatja: az első save() előbb settings.json.broken-<idő> néven félreteszi.
+LOAD_ERROR = None
+
+
+def _read_json_strict(p):
+    with open(p, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("a gyökérelem nem objektum")
+    return data
+
+
 def load(path=None, fw_path=None):
+    global LOAD_ERROR
     base = defaults(fw_path)
     p = settings_path(path)
     try:
-        with open(p, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+        data = _read_json_strict(p)
+    except FileNotFoundError:
+        LOAD_ERROR = None
         return base
+    except (OSError, ValueError) as e:
+        LOAD_ERROR = f"{os.path.basename(p)}: {e}"
+        sys.stderr.write(f"pi5-touch-home: sérült beállítófájl, alapértékek ({LOAD_ERROR})\n")
+        return base
+    LOAD_ERROR = None
     return _merge(base, data)
+
+
+def _keep_broken(p):
+    """Ha a lemezen lévő fájl nem értelmezhető JSON, mentés előtt félretesszük."""
+    try:
+        _read_json_strict(p)
+        return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        pass
+    base = f"{p}.broken-{time.strftime('%Y%m%d-%H%M%S')}"
+    dst, n = base, 1
+    while os.path.exists(dst):
+        n += 1
+        dst = f"{base}-{n}"
+    try:
+        os.replace(p, dst)
+        return dst
+    except OSError:
+        return None
+
+
+def _atomic_write(path, text, mode=None):
+    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
+    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            mode = 0o644
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def save(data, path=None):
     p = settings_path(path)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, p)
+    _keep_broken(p)
+    _atomic_write(p, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def ensure(path=None, fw_path=None):
@@ -362,7 +427,7 @@ def _cli(argv):
         return 0
     if cmd == "dump":
         print(json.dumps(cfg, ensure_ascii=False, indent=2))
-        return 0
+        return 2 if LOAD_ERROR else 0
     return 64
 
 

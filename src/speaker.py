@@ -38,6 +38,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import wave
@@ -64,6 +65,31 @@ MAX_BODY = 64 * 1024
 MAX_PLAY_SECONDS = 300
 
 log = logging.getLogger("speaker")
+
+
+def _atomic_write(path, text, mode=None):
+    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
+    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            mode = 0o644
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_config(path=None):
@@ -112,12 +138,7 @@ def save_config(cfg, path=None):
     clean["volume"] = max(5, min(100, int(round(float(clean.get("volume", 80))))))
     clean["allowed_hosts"] = [str(h).lower() for h in (clean.get("allowed_hosts") or [])]
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(clean, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, p)
+    _atomic_write(p, json.dumps(clean, ensure_ascii=False, indent=2) + "\n", 0o600)
     return clean
 
 
@@ -131,11 +152,7 @@ def record_last_play(ip, kind="play", path=None):
     }
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(entry, f, ensure_ascii=False, indent=2)
-            f.write("\n")
-        os.replace(tmp, p)
+        _atomic_write(p, json.dumps(entry, ensure_ascii=False, indent=2) + "\n")
     except OSError as e:
         log.warning("Utolsó bemondás mentése sikertelen: %s", e)
     return entry

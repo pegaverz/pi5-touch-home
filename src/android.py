@@ -6,12 +6,14 @@ valóban betölt (Session RUNNING + sys.boot_completed == 1), és csak utána
 nyitja meg a kért alkalmazást. Nem importál GTK-t, így CLI-ből is gyors.
 """
 import configparser
+import io
 import json
 import os
 import pwd
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
@@ -317,14 +319,37 @@ def get_runtime_state(home_dir=None):
     return {}
 
 
+def _atomic_write(path, text, mode=None):
+    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
+    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            mode = 0o644
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def set_runtime_state(pkg, mode, home_dir=None):
     p = _runtime_state_path(home_dir)
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"package": str(pkg or ""), "mode": "portrait" if mode == "portrait" else "landscape"}, f)
-        os.replace(tmp, p)
+        _atomic_write(p, json.dumps({"package": str(pkg or ""),
+                                     "mode": "portrait" if mode == "portrait" else "landscape"}))
     except OSError:
         pass
 
@@ -478,10 +503,9 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
                 cp["properties"][k] = v
                 cfg_changed = True
         if cfg_changed:
-            tmp = cfg_path + ".pth-tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                cp.write(f)
-            os.replace(tmp, cfg_path)
+            buf = io.StringIO()
+            cp.write(buf)
+            _atomic_write(cfg_path, buf.getvalue())
             changed = True
 
     if base_prop_path and os.path.isfile(base_prop_path):
@@ -509,10 +533,7 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
                 out.append(f"{k}={v}")
                 file_changed = True
         if file_changed:
-            tmp = base_prop_path + ".pth-tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write("\n".join(out) + "\n")
-            os.replace(tmp, base_prop_path)
+            _atomic_write(base_prop_path, "\n".join(out) + "\n")
             changed = True
     return changed
 
