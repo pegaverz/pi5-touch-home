@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+import nav as pth_nav
+
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
@@ -365,16 +367,39 @@ def _valid_pkg(pkg):
     return bool(re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", str(pkg or "").strip()))
 
 
+def _labwc_keys_safe(wait_s=0.0, active_fn=None, windows_fn=None):
+    """Igaz, ha a Super+Alt+… ablakparancs biztonságosan elküldhető wtype-pal: van Waydroid
+    ablak, és az aktív ablak Waydroid vagy a Launcher (üres aktív lista = skipTaskbar-os
+    Launcher). Idegen app (pl. Chromium) vagy wlrctl-hiba esetén nem – a billentyűk oda
+    kerülhetnének. wait_s ideig újranéz (egy épp kiadott fókuszváltás beérésére)."""
+    active_fn = active_fn or pth_nav.active_toplevel_ex
+    windows_fn = windows_fn or waydroid_window_ids
+    if not windows_fn():
+        return False
+    deadline = time.monotonic() + max(0.0, float(wait_s))
+    while True:
+        st, aid, _ = active_fn()
+        if st == "empty" or (st == "ok" and (aid == pth_nav.LAUNCHER_APP_ID or pth_nav.is_android_app_id(aid))):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def _apply_labwc_mode(mode):
     """Az egyetlen Waydroid ablak méretét és pozícióját állítja be labwc alatt."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True
     key = "p" if mode == "portrait" else "l"
-    rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
+    rc = 1
+    # wtype előtt: tényleg a Waydroid / Launcher van-e elöl (fókusz-verseny ellen)
+    if _labwc_keys_safe(wait_s=0.4):
+        rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
     if rc == 0:
         if mode == "landscape":
             time.sleep(0.15)
-            _run(["wtype", "-M", "logo", "-M", "alt", "-k", "r", "-m", "alt", "-m", "logo"], 3)
+            if _labwc_keys_safe():
+                _run(["wtype", "-M", "logo", "-M", "alt", "-k", "r", "-m", "alt", "-m", "logo"], 3)
         return True
     if mode == "landscape":
         rc2, _, _ = _run(["wlrctl", "toplevel", "maximize", "Waydroid"], 2)
