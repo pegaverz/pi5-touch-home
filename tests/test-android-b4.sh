@@ -58,8 +58,11 @@ prop_txt = open(prop_p).read()
 assert "qemu.hw.mainkeys=1\n" in prop_txt
 assert "ro.sf.lcd_density=242\n" in prop_txt
 assert "persist.waydroid.multi_windows=false\n" in prop_txt
-assert "persist.waydroid.multi_windows = false\n" in open(cfg_p).read()
-print("  OK: dinamikus sűrűség (1080p->242) és ensure_waydroid_props (multi_windows=false)")
+assert "persist.waydroid.no_background_subsurface=true\n" in prop_txt
+cfg_txt = open(cfg_p).read()
+assert "persist.waydroid.multi_windows = false\n" in cfg_txt
+assert "persist.waydroid.no_background_subsurface = true\n" in cfg_txt
+print("  OK: dinamikus sűrűség (1080p->242) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
 
 # 1b. settings.py validálás (sleep_minutes, app_modes, keep_enabled_apps)
 sf = os.path.join(fh, ".config/pi5-touch-home/settings.json")
@@ -91,10 +94,11 @@ assert android.app_window_geometry("com.android.vending", settings_path=sf, home
 assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 912)
 kb_720 = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
 assert 'key="W-A-l"' in kb_720 and 'key="W-A-p"' in kb_720
+assert '<query identifier="waydroid*" />' in kb_720
 assert '<action name="ResizeTo" width="372" height="607" />' in kb_720
 assert '<action name="MoveTo" x="454" y="0" />' in kb_720
 rules_xml = display.android_window_rules_xml(1280, 720, 59, bar_h=54, settings_path=sf)
-assert 'identifier="Waydroid" serverDecoration="yes"' in rules_xml
+assert 'identifier="waydroid*" serverDecoration="yes"' in rules_xml
 assert 'serverDecoration="no"' not in rules_xml
 
 # Ideiglenes ▢ váltás nem módosítja a settings.json-t
@@ -243,6 +247,12 @@ assert "<layout>:iconify,max,close</layout>" in rc_m.group(1)
 assert '<context name="Iconify">' in rc_m.group(1)
 assert '<context name="Maximize">' in rc_m.group(1)
 assert '<context name="Close">' in rc_m.group(1)
+assert '<query identifier="waydroid*" />' in rc_m.group(1)
+assert '<query identifier="Waydroid" />' not in rc_m.group(1)
+assert '<action name="ToggleAlwaysOnBottom" />' in rc_m.group(1)
+assert 'fixedPosition="yes"' in rc_m.group(1)
+assert '<snapping>' in rc_m.group(1) and '<topMaximize>yes</topMaximize>' in rc_m.group(1)
+assert '<minimumArea>36</minimumArea>' in rc_m.group(1)
 kb = subprocess.check_output([sys.executable, os.path.join(src_root, "launcher.py"), "--keybinds"],
                              text=True, env=dict(os.environ, PTH_SETTINGS="/nonexistent"))
 sf = os.path.join(tmp, "s.json")
@@ -254,7 +264,7 @@ rc_xml = (rc_m.group(1)
           .replace("<!--ANDROID-KEYBINDS-->", akb)
           .replace("<!--ANDROID-WINDOW-RULES-->", rules))
 ET.fromstring(rc_xml)
-print("  OK: rc.xml érvényes XML 3 gombos felső sávval és Android keybindokkal")
+print("  OK: rc.xml érvényes XML, érintéses ablakkezeléssel, rétegződéssel és waydroid* illesztéssel")
 PY
     [ $? -eq 0 ] && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
 fi
@@ -290,6 +300,7 @@ printf '1.0\n' > "$AT/data/animator_duration_scale"
 printf '1\n' > "$AT/data/accelerometer_rotation"
 printf '0\n' > "$AT/data/user_rotation"
 printf '175\n' > "$AT/data/density"
+printf '1280,607\n' > "$AT/data/display_size_forced"
 printf 'package:com.google.android.googlequicksearchbox\npackage:com.android.deskclock\npackage:com.android.vending\n' > "$AT/data/enabled_pkgs"
 printf '' > "$AT/data/disabled_pkgs"
 : > "$AT/data/ops.log"
@@ -329,6 +340,9 @@ if [ "\$1" = "density" ] && [ -z "\$2" ]; then
 elif [ "\$1" = "density" ]; then
     echo "wm density \$2" >> "$AT/data/ops.log"
     printf '%s\n' "\$2" > "$AT/data/density"
+elif [ "\$1" = "size" ] && [ "\$2" = "reset" ]; then
+    echo "wm size reset" >> "$AT/data/ops.log"
+    printf 'null\n' > "$AT/data/display_size_forced"
 fi
 MS
 cat > "\$MOCK_BIN/pm" <<'MS'
@@ -386,7 +400,10 @@ if [ "$TUNE_RC" -eq 0 ] &&
    [ -f "$AT/data/.pth-tuned" ] &&
    grep -q 'ro.sf.lcd_density=242' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.multi_windows=false' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'persist.waydroid.no_background_subsurface=true' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.multi_windows = false' "$AT/wd/waydroid.cfg" &&
+   grep -q 'persist.waydroid.no_background_subsurface = true' "$AT/wd/waydroid.cfg" &&
+   [ "$(cat "$AT/data/display_size_forced")" = "null" ] &&
    [ "$(cat "$AT/data/density")" = "242" ] &&
    [ "$(cat "$AT/data/window_animation_scale")" = "0.5" ] &&
    grep -q 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs" &&
