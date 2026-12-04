@@ -109,6 +109,20 @@ kv_set() {
     return "$rc"
 }
 num() { [[ "${1:-}" =~ ^[0-9]+$ ]] && echo "$1" || echo "${2:-0}"; }
+
+# A felhasználó mappájába a felhasználó jogán írunk (runuser): rootként egy felhasználói
+# symlink tetszőleges rendszerfájlra mutathatna. (Homokozóban, nem rootként közvetlenül fut.)
+as_user() {
+    local u="$1"; shift
+    if [ "$(id -u)" -eq 0 ]; then runuser -u "$u" -- "$@"; else "$@"; fi
+}
+user_mkdir() { local u="$1"; shift; as_user "$u" mkdir -p -- "$@"; }
+# user_put USER CÉL MÓD < tartalom: ideiglenes fájlba, majd atomi mv, a felhasználó jogán
+user_put() {
+    as_user "$1" sh -c 'umask 077; t="$(mktemp "$1.XXXXXX")" || exit 1
+        if cat > "$t" && chmod "$2" "$t" && mv -f "$t" "$1"; then exit 0; fi
+        rm -f "$t"; exit 1' sh "$2" "$3"
+}
 in_list() { [[ " $2 " == *" $1 "* ]]; }
 cpu_cur() { num "$(cfg_get arm_freq)" "$CPU_DEFAULT"; }
 gpu_cur() { num "$(cfg_get v3d_freq)" "$GPU_DEFAULT"; }
@@ -528,9 +542,8 @@ android_mount_library() {
     uid_u="$(id -u "$u")" || return 1
     gid_u="$(id -g "$u")" || return 1
     lib="$uh/Könyvtár"
-    install -d -o "$u" -g "$u" "$lib"
     for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
-        install -d -o "$u" -g "$u" "$lib/$sub"
+        user_mkdir "$u" "$lib/$sub" || return 1
     done
     media0="$uh/.local/share/waydroid/data/media/0"
     [ -d "$media0" ] || return 0
@@ -898,9 +911,8 @@ smb)
         [ -n "$PW" ] || { echo "üres jelszó nem engedélyezett" >&2; exit 64; }
         SHARE="Könyvtár"
         LIB="$UH/$SHARE"
-        install -d -o "$U" -g "$U" "$LIB"
         for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
-            install -d -o "$U" -g "$U" "$LIB/$sub"
+            user_mkdir "$U" "$LIB/$sub" || { echo "a $LIB mappa nem hozható létre" >&2; exit 2; }
         done
         printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { echo "smbpasswd hiba" >&2; exit 2; }
         smbpasswd -e "$U" >/dev/null || true
@@ -1118,7 +1130,7 @@ PY
     ICONS="$APP_DIR/icons"
     APPDIR="$UH/.local/share/applications"
     install -d "$ICONS"
-    install -d -o "$U" -g "$U" "$UH/.local" "$UH/.local/share" "$APPDIR"
+    user_mkdir "$U" "$APPDIR" || { echo "a $APPDIR mappa nem hozható létre" >&2; exit 2; }
     SEEN_LIST=""
     while IFS=$'\t' read -r app_id name url iurl ch; do
         [ -n "$app_id" ] || continue
@@ -1144,7 +1156,7 @@ SVG
             chmod 644 "$icon.tmp"; mv -f "$icon.tmp" "$icon"
         fi
         chmod 644 "$icon"
-        cat > "$APPDIR/$app_id.desktop.tmp" <<DESK
+        user_put "$U" "$APPDIR/$app_id.desktop" 644 <<DESK || echo "a $app_id.desktop nem írható" >&2
 [Desktop Entry]
 Type=Application
 Name=$name
@@ -1154,19 +1166,16 @@ StartupWMClass=$app_id
 NoDisplay=true
 X-Pi5TouchHome-Tile=true
 DESK
-        chown "$U:$U" "$APPDIR/$app_id.desktop.tmp"
-        chmod 644 "$APPDIR/$app_id.desktop.tmp"
-        mv -f "$APPDIR/$app_id.desktop.tmp" "$APPDIR/$app_id.desktop"
     done < <(python3 "$APP_DIR/settings.py" webapps "$SF")
 
-    # Eltávolított webapp csempék régi .desktop fájljainak törlése
-    for df in "$APPDIR"/*.desktop; do
-        [ -f "$df" ] || continue
-        bn="$(basename "$df")"
-        if grep -q '^X-Pi5TouchHome-Tile=true$' "$df" && [[ "$SEEN_LIST" != *" $bn "* ]]; then
-            rm -f "$df"
-        fi
-    done
+    # Eltávolított webapp csempék régi .desktop fájljainak törlése (a felhasználó jogán)
+    # shellcheck disable=SC2086
+    as_user "$U" sh -c 'd="$1"; shift; keep=" $* "
+        for df in "$d"/*.desktop; do
+            [ -f "$df" ] && [ ! -L "$df" ] || continue
+            case "$keep" in *" ${df##*/} "*) continue ;; esac
+            grep -qx "X-Pi5TouchHome-Tile=true" "$df" && rm -f -- "$df"
+        done; exit 0' sh "$APPDIR" $SEEN_LIST
     echo "ok"
     ;;
 update)

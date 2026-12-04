@@ -27,6 +27,18 @@ export DEBIAN_FRONTEND=noninteractive
 log() { echo -e "\n\e[1;32m==> $*\e[0m"; }
 warn() { echo -e "\e[1;33m!!  $*\e[0m"; }
 
+# A felhasználó mappájába a felhasználó jogán írunk (runuser): rootként egy felhasználói
+# symlink tetszőleges rendszerfájlra mutathatna. A forrás (pl. a frissítő 0700-as root
+# tárolója) a felhasználónak nem olvasható, ezért a tartalmat a root adja át stdin-en.
+as_user() { runuser -u "$U" -- "$@"; }
+user_mkdir() { as_user mkdir -p -- "$@"; }
+# user_put CÉL MÓD < tartalom: ideiglenes fájlba, majd atomi mv, a felhasználó jogán
+user_put() {
+    as_user sh -c 'umask 077; t="$(mktemp "$1.XXXXXX")" || exit 1
+        if cat > "$t" && chmod "$2" "$t" && mv -f "$t" "$1"; then exit 0; fi
+        rm -f "$t"; exit 1' sh "$1" "$2" || { echo "!! írási hiba: $1" >&2; exit 1; }
+}
+
 # Korábbi telepítés? (a „mit kapcsolt ki a telepítő” lista ehhez igazodik)
 PREV_INSTALL=0
 [ -e "$APP/launcher.py" ] && PREV_INSTALL=1
@@ -123,10 +135,9 @@ chmod 644 "$APP/source-dir"
 # Beállításfájl (~/.config/pi5-touch-home/settings.json): ha még nincs, általános alapértékekkel
 SETTINGS_DIR="$H/.config/pi5-touch-home"
 SETTINGS_FILE="$SETTINGS_DIR/settings.json"
-install -d -o "$U" -g "$U" "$H/.config" "$SETTINGS_DIR"
-python3 "$APP/settings.py" ensure "$SETTINGS_FILE" >/dev/null
-chown "$U:$U" "$SETTINGS_FILE"
-chmod 644 "$SETTINGS_FILE"
+user_mkdir "$SETTINGS_DIR"
+as_user python3 "$APP/settings.py" ensure "$SETTINGS_FILE" >/dev/null
+as_user chmod 644 "$SETTINGS_FILE" 2>/dev/null || chown -h "$U:$U" "$SETTINGS_FILE"
 
 TZ_VAL="$(python3 "$APP/settings.py" get timezone "$SETTINGS_FILE" 2>/dev/null || echo Europe/Budapest)"
 [ -n "$TZ_VAL" ] && timedatectl set-timezone "$TZ_VAL" 2>/dev/null || true
@@ -148,9 +159,8 @@ fi
 
 # Könyvtár mappa: ~/Könyvtár (almappák: Képek, Képernyőképek, Dokumentumok, Zene, SSH)
 LIB_DIR="$H/Könyvtár"
-install -d -o "$U" -g "$U" "$LIB_DIR"
 for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
-    install -d -o "$U" -g "$U" "$LIB_DIR/$sub"
+    user_mkdir "$LIB_DIR/$sub"
 done
 
 # Parancssori eszközök
@@ -333,19 +343,17 @@ WantedBy=default.target
 EOF
 if [ ! -f "$SETTINGS_DIR/speaker.json" ]; then
     printf '{\n  "port": 8124,\n  "token": "",\n  "duck_mode": "pause",\n  "duck_level": 10,\n  "volume": 80,\n  "allowed_hosts": []\n}\n' \
-        > "$SETTINGS_DIR/speaker.json"
-    chown "$U:$U" "$SETTINGS_DIR/speaker.json"
-    chmod 600 "$SETTINGS_DIR/speaker.json"
+        | user_put "$SETTINGS_DIR/speaker.json" 600
 fi
 SPEAKER_ON="$(python3 "$APP/settings.py" get speaker.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
 USER_WANTS="$H/.config/systemd/user/default.target.wants"
 if [ "$SPEAKER_ON" = "true" ]; then
-    install -d -o "$U" -g "$U" "$H/.config/systemd" "$H/.config/systemd/user" "$USER_WANTS"
-    ln -sfn /etc/systemd/user/pi5-touch-home-speaker.service "$USER_WANTS/pi5-touch-home-speaker.service"
-    chown -h "$U:$U" "$USER_WANTS/pi5-touch-home-speaker.service"
+    user_mkdir "$USER_WANTS"
+    as_user ln -sfn /etc/systemd/user/pi5-touch-home-speaker.service "$USER_WANTS/pi5-touch-home-speaker.service"
     echo "  hangszóró szolgáltatás: bekapcsolva (settings.json)"
 else
-    rm -f "$USER_WANTS/pi5-touch-home-speaker.service" /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service
+    as_user rm -f -- "$USER_WANTS/pi5-touch-home-speaker.service" 2>/dev/null || true
+    rm -f /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service
     echo "  hangszóró szolgáltatás: kikapcsolva (alapérték)"
 fi
 
@@ -362,9 +370,8 @@ ExecStart=/usr/bin/python3 /opt/pi5-touch-home/bt-reconnect.py
 [Install]
 WantedBy=default.target
 EOF
-install -d -o "$U" -g "$U" "$H/.config/systemd" "$H/.config/systemd/user" "$USER_WANTS"
-ln -sfn /etc/systemd/user/pi5-touch-home-bt-reconnect.service "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
-chown -h "$U:$U" "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
+user_mkdir "$USER_WANTS"
+as_user ln -sfn /etc/systemd/user/pi5-touch-home-bt-reconnect.service "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
 
 # Chromium Preferences javítása (snap profil)
 put_file "$APP/chromium-prefs.py" 755 <<'EOF'
@@ -734,15 +741,15 @@ dconf update
 
 # Magyar képernyő-billentyűzet
 KB="$H/.local/share/squeekboard/keyboards"
-install -d -o "$U" -g "$U" "$H/.local/share/squeekboard" "$KB"
-install -m 644 -o "$U" -g "$U" "$SRC/src/squeekboard-hu.yaml" "$KB/hu.yaml"
-install -m 644 -o "$U" -g "$U" "$SRC/src/squeekboard-hu.yaml" "$KB/hu_wide.yaml"
+user_mkdir "$KB"
+user_put "$KB/hu.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
+user_put "$KB/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 
 # Dokk ikonok a Chromium --app ablakokhoz
 ICONS="$APP/icons"
 install -d "$ICONS"
 APPDIR="$H/.local/share/applications"
-install -d -o "$U" -g "$U" "$H/.local" "$H/.local/share" "$APPDIR"
+user_mkdir "$APPDIR"
 webapp() {  # app_id név url ikon_url betű
     local id="$1" name="$2" url="$3" iurl="$4" ch="$5" base="$ICONS/$1" icon
     if [ ! -s "$base.png" ]; then
@@ -763,7 +770,7 @@ webapp() {  # app_id név url ikon_url betű
 SVG
     fi
     chmod 644 "$icon"
-    cat > "$APPDIR/$id.desktop.tmp" <<DESK
+    user_put "$APPDIR/$id.desktop" 644 <<DESK
 [Desktop Entry]
 Type=Application
 Name=$name
@@ -773,8 +780,6 @@ StartupWMClass=$id
 NoDisplay=true
 X-Pi5TouchHome-Tile=true
 DESK
-    chown "$U:$U" "$APPDIR/$id.desktop.tmp"; chmod 644 "$APPDIR/$id.desktop.tmp"
-    mv -f "$APPDIR/$id.desktop.tmp" "$APPDIR/$id.desktop"
 }
 while IFS=$'\t' read -r app_id name url iurl ch; do
     [ -n "$app_id" ] && webapp "$app_id" "$name" "$url" "$iurl" "$ch"
@@ -952,12 +957,15 @@ if [ -f /etc/pam.d/greetd ] && ! grep -qF 'pi5-touch-home-pam-env.conf' /etc/pam
     fi
 fi
 
-[ -f "$H/.pi5-touch-home-mode" ] || { echo panel > "$H/.pi5-touch-home-mode"; chown "$U:$U" "$H/.pi5-touch-home-mode"; }
+[ -e "$H/.pi5-touch-home-mode" ] || echo panel | user_put "$H/.pi5-touch-home-mode" 644
 
 # ---------------------------------------------------------------------
 log "Korábbi hibajelentések (/var/crash)"
-install -d -o "$U" -g "$U" "$H/.cache" "$H/.cache/pi5-touch-home"
-python3 - "$H/.cache/pi5-touch-home/errors-old.log" <<'EOF'
+user_mkdir "$H/.cache/pi5-touch-home"
+# A /var/crash rootként olvasható; a talált hibák egy root ideiglenes fájlba kerülnek,
+# a felhasználó naplójához pedig a felhasználó jogán fűzzük hozzá (symlink-védelem)
+ERR_TMP="$(mktemp)"
+python3 - "$ERR_TMP" <<'EOF'
 import glob, os, sys
 out = sys.argv[1]
 found = False
@@ -999,7 +1007,11 @@ for f in sorted(glob.glob("/var/crash/*.crash")):
 if not found:
     print("  nincs")
 EOF
-chown "$U:$U" "$H/.cache/pi5-touch-home/errors-old.log" 2>/dev/null || true
+if [ -s "$ERR_TMP" ]; then
+    as_user sh -c 'cat >> "$1"' sh "$H/.cache/pi5-touch-home/errors-old.log" < "$ERR_TMP" ||
+        warn "a korábbi hibajelentések nem írhatók a naplóba"
+fi
+rm -f "$ERR_TMP"
 
 echo
 echo "================================================================"
