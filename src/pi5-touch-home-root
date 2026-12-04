@@ -1189,6 +1189,21 @@ for p in sys.argv[1:]:
     return 0
 }
 
+# Újraindítást / újrabelépést igénylő rendszerfájlok ujjlenyomata (a config.sh előtt és után):
+# munkamenet-indító, labwc autostart, greetd / PAM, dconf, kernelmodul, config.txt / cmdline.txt.
+# A labwc, waybar, billentyűhang és a felhasználói szolgáltatások újratöltését a launcher
+# végzi az indulásakor (post_update.py), ahhoz nem kell újraindítás.
+sys_fingerprint() {
+    local f
+    for f in "$APP_DIR/start-session" "$APP_DIR/labwc/autostart" \
+             /etc/greetd/config.toml /etc/greetd/pi5-touch-home-pam-env.conf /etc/pam.d/greetd \
+             /etc/dconf/db/local.d/00-pi5-touch-home /etc/modules-load.d/pi5-touch-home.conf \
+             /boot/firmware/config.txt /boot/firmware/cmdline.txt; do
+        [ -f "$f" ] && printf '%s %s\n' "$f" "$(sha256sum < "$f" 2>/dev/null)"
+    done
+    return 0
+}
+
 # Félbemaradt frissítés jelzője: a config.sh indulása előtt íródik, siker vagy visszaállítás
 # után törlődik. Ha megmarad (áramszünet, kill, leállítás a frissítés közben), indításkor a
 # pi5-touch-home-update-recover.service, vagy legkésőbb a következő frissítés helyreállít.
@@ -1953,6 +1968,8 @@ app-update)
         cmp -s "$BACKUP_DIR/opt/packages.txt" "$APP_REPO/packages.txt" || REBOOT_NEEDED=1
     fi
 
+    FP_BEFORE="$(sys_fingerprint)"
+
     echo "PROGRESS 60 Rendszer és felület frissítése (config.sh)…"
     # A jelző előbb kerül a lemezre, mint hogy a /opt változna (áramszünet esetére)
     app_pending_write "$BACKUP_DIR" "$PREV_SHA" "$OLD_HEAD" "$INST_BEFORE" ||
@@ -1971,6 +1988,7 @@ app-update)
     fi
     echo "PROGRESS 88 Telepítés ellenőrzése…"
     HEALTH="$(app_health)" || app_rollback "az új telepítés hibás: $HEALTH"
+    [ "$(sys_fingerprint)" = "$FP_BEFORE" ] || REBOOT_NEEDED=1
     trap '' INT TERM HUP
     printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
         mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"

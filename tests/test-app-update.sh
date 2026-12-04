@@ -96,6 +96,11 @@ if [ "$fail_mode" = "slow" ]; then
     : > "$T/CFG_RUNNING"
     sleep 30
 fi
+if [ "$fail_mode" = "autostart" ]; then
+    # A labwc autostart változik -> újraindítás kell (REBOOT_REQUIRED=1)
+    mkdir -p "$FAKE_OPT/labwc"
+    echo "autostart $ver" > "$FAKE_OPT/labwc/autostart"
+fi
 if [ "$fail_mode" = "daemon" ]; then
     # Háttérben maradó „démon”: nem örökölheti a frissítési zárat
     sleep 300 >/dev/null 2>&1 &
@@ -156,10 +161,14 @@ if then (
 make_config_sh "v0.5.0-broken" 0
 commit_all "Hibás root segéd"
 BROKEN_SHA="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" checkout -q -b autostart v0.2.0
+make_config_sh "v0.6.0-autostart" autostart
+commit_all "Új autostart"
+AUTO_SHA="$(git -C "$WORK" rev-parse HEAD)"
 git -C "$WORK" checkout -q dev
 
 git -C "$WORK" remote add origin "$BARE"
-git -C "$WORK" push -q origin main dev slow broken --tags
+git -C "$WORK" push -q origin main dev slow broken autostart --tags
 git -C "$BARE" symbolic-ref HEAD refs/heads/main
 
 # 2. Felhasználói beállítások és kulcsok, amelyeknek érintetlenül meg kell maradniuk
@@ -285,6 +294,36 @@ assert rc is None and time.monotonic() - t0 < 6, rc
 print("  OK: őr: túl hosszú futásnál a felület nem vár tovább (None)")
 PY
 [ $? -eq 0 ] && PASS=$((PASS + 2)) || FAIL=$((FAIL + 1))
+
+echo "== 1c. Frissítés utáni újratöltés felismerése (post_update.needs_reload, újratöltés nélkül) =="
+mkdir -p "$T/pu-app" "$T/pu-run"
+echo "v0.2.0 aaaaaaa 2026-12-04" > "$T/pu-app/VERSION"
+sleep 1.2
+sleep 60 &
+FAKE_LABWC=$!
+sleep 0.3
+PTH_APP_DIR="$T/pu-app" XDG_RUNTIME_DIR="$T/pu-run" LABWC_PID="$FAKE_LABWC" python3 - "$SRC_ROOT" "$T/pu-app/VERSION" "$FAKE_LABWC" <<'PY'
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import post_update as pu
+ver, labwc = sys.argv[2], int(sys.argv[3])
+st = pu.proc_start_time(labwc)
+assert st and abs(st - time.time()) < 5, st
+assert pu.needs_reload() is False
+print("  OK: normál indulás (a VERSION régebbi a munkamenetnél): nincs újratöltés")
+assert pu.needs_reload() is False
+time.sleep(0.05)
+open(ver, "w").write("v0.2.1 bbbbbbb 2026-12-05\n")
+assert pu.needs_reload() is True and pu.needs_reload() is False
+print("  OK: új változat a munkamenet közben: egyszer újratölt")
+os.unlink(pu._stamp_path())
+time.sleep(2.2)
+open(ver, "w").write("v0.2.2 ccccccc 2026-12-06\n")
+assert pu.needs_reload() is True
+print("  OK: régi launcher frissített (nincs állapotfájl, a VERSION újabb a labwc-nél): újratölt")
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 3)) || FAIL=$((FAIL + 1))
+kill "$FAKE_LABWC" 2>/dev/null
 
 ver_is() { [ "$(head -n1 "$FAKE_OPT/VERSION" 2>/dev/null | cut -d' ' -f1)" = "$1" ]; }
 NEW_COPY="$T/new-root"
@@ -512,6 +551,12 @@ kill "$HANG_PID" 2>/dev/null
 check "[ $rc -eq 2 ] && [ $DT -lt 30 ]" "elakadó szerver: rc=2, ${DT} mp alatt feladta"
 check "ver_is v0.2.0 && no_pending" "elakadó szerver: a telepítés változatlan"
 check "echo \"\$OUT_H\" | grep -q 'nem változott'" "elakadó szerver: magyar üzenet"
+
+echo "== 10k. Munkamenet-fájl (labwc autostart) változott -> REBOOT_REQUIRED=1 =="
+OUT_A="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$AUTO_SHA" testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ] && echo \"\$OUT_A\" | grep -qx 'REBOOT_REQUIRED=1'" "autostart változás: REBOOT_REQUIRED=1"
+OUT_A2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$AUTO_SHA" testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ] && echo \"\$OUT_A2\" | grep -qx 'REBOOT_REQUIRED=0'" "ugyanaz újratelepítve: REBOOT_REQUIRED=0"
 
 echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"

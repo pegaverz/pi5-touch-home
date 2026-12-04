@@ -232,6 +232,7 @@ import audio as pth_audio  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
+import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings_ui as pth_settings_ui  # noqa: E402
@@ -1431,6 +1432,8 @@ class Launcher(Gtk.Application):
         GLib.timeout_add_seconds(5, self._poll_vnc)
         if not test and not _PERF_BENCH:
             GLib.timeout_add_seconds(7, self._run_preload)
+            # Frissítés után a többi komponens (labwc, waybar, billentyűhang, hangszóró) is újratöltődik
+            GLib.timeout_add_seconds(3, lambda: (pth_post_update.maybe_reload_async(), False)[1])
             if bool((SETTINGS.get("android") or {}).get("autostart", False)) and pth_android.is_installed():
                 GLib.timeout_add_seconds(12, self._autostart_android)
         threading.Thread(target=make_alarm_wav, daemon=True).start()
