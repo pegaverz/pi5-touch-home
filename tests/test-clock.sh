@@ -12,6 +12,7 @@ echo "\$k=\${v:-\$d}"
 VC
 chmod +x "$T/vc"
 ROOT_SRC="$(dirname "$0")/src/pi5-touch-home-root"
+[ -f "$ROOT_SRC" ] || ROOT_SRC="$(dirname "$0")/../src/pi5-touch-home-root"
 [ -f "$ROOT_SRC" ] || ROOT_SRC="$(dirname "$0")/pi5-touch-home-root"
 sed -e "s#^FW=.*#FW=$T/config.txt#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^VC=.*#VC=$T/vc#" \
     -e "s#/sys/devices/system/cpu/cpufreq/policy#$T/pol/policy#" \
