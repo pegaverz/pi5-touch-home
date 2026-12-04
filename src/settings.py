@@ -372,8 +372,26 @@ def tile_match(tile, cfg):
     return None
 
 
+# A root segéd (tiles-sync) ezekből .desktop fájlt és ikont készít: csak http(s) URL mehet át,
+# vezérlő- és szóköz-karakter, idézőjel, backslash és <> nélkül (Exec sor / curl / SVG).
+_URL_START_RE = re.compile(r"^https?://[^/?#\s]")
+_URL_BAD_RE = re.compile("[\x00-\x20\x7f-\x9f  \"'`\\\\<>]")
+_NAME_CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+
+
+def safe_url(u):
+    """Igaz, ha u biztonságosan átadható http(s) URL (a csempe dokk-ikonjához / .desktop-hoz)."""
+    return (isinstance(u, str) and len(u) <= 2048 and bool(_URL_START_RE.match(u))
+            and not _URL_BAD_RE.search(u))
+
+
+def _warn(msg):
+    sys.stderr.write(f"pi5-touch-home: {msg}\n")
+
+
 def webapp_entries(cfg):
-    """Engedélyezett webapp csempék adatai a dokk-ikonokhoz és .desktop fájlokhoz."""
+    """Engedélyezett webapp csempék adatai a dokk-ikonokhoz és .desktop fájlokhoz.
+    Érvénytelen URL-ű csempe kimarad (a beállításokban megmarad, csak jelezzük)."""
     res = []
     ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
     for t in cfg.get("tiles", []):
@@ -384,17 +402,26 @@ def webapp_entries(cfg):
         host = parts.hostname or ""
         if not host:
             continue
+        name = _NAME_CTRL_RE.sub(" ", str(t.get("name") or host)).strip() or host
+        if not safe_url(url):
+            _warn(f"a(z) {name!r} csempe kimaradt a dokk-ikonokból: érvénytelen URL")
+            continue
         app_id = webapp_app_id(url)
         if not app_id:
             continue
         icon_url = t.get("icon_url")
-        if not icon_url:
+        if icon_url and not safe_url(icon_url):
+            _warn(f"a(z) {name!r} csempe ikon-címe érvénytelen, általános ikon lesz")
+            icon_url = ""
+        elif not icon_url:
             if t.get("id") == "home_assistant":
                 icon_url = f"{ha}/static/icons/favicon-192x192.png"
             else:
                 icon_url = f"https://www.google.com/s2/favicons?domain={host}&sz=128"
-        name = str(t.get("name") or host)
-        letter = name[0].upper() if name else "W"
+            if not safe_url(icon_url):
+                icon_url = ""
+        first = name[0].upper() if name else ""
+        letter = first if len(first) == 1 and first.isalnum() else "W"
         res.append((app_id, name, url, icon_url, letter))
     return res
 
@@ -433,8 +460,9 @@ def _cli(argv):
             print(cur)
         return 0
     if cmd == "webapps":
+        # Tabbal tagolt sorok; üres mező helyett "-" (a bash read a tabokat összevonná)
         for row in webapp_entries(cfg):
-            print("\t".join(row))
+            print("\t".join(v or "-" for v in row))
         return 0
     if cmd == "dump":
         print(json.dumps(cfg, ensure_ascii=False, indent=2))

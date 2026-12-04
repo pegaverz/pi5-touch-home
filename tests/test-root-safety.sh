@@ -27,7 +27,7 @@ extract_fn() { sed -n "/^$2() {/,/^}/p" "$1"; }
 echo "== 3.2 Symlink-védelem: írás a felhasználó jogán, chown csak -h =="
 check "! grep -nE '(^|[^-])chown [^-]' '$C' '$ROOT' | grep -v 'chown -h' | grep -q ." "nincs -h nélküli chown (config.sh, root segéd)"
 check "! grep -nE 'install -d -o \"\\\$U' '$C' '$ROOT' | grep -q ." "nincs rootként, symlinket követő install -d -o a felhasználói mappában"
-check "grep -q 'user_put \"\$APPDIR/\$id.desktop\"' '$C' && grep -q 'user_put \"\$U\" \"\$APPDIR/\$app_id.desktop\"' '$ROOT'" ".desktop írás a felhasználó jogán"
+check "grep -q 'user_put \"\$U\" \"\$APPDIR/\$app_id.desktop\"' '$ROOT'" ".desktop írás a felhasználó jogán"
 check "grep -q 'errors-old.log\" < \"\$ERR_TMP\"' '$C'" "errors-old.log a felhasználó jogán"
 { extract_fn "$ROOT" as_user; extract_fn "$ROOT" user_put; } > "$T/up.sh"
 mkdir -p "$T/u"
@@ -57,6 +57,123 @@ EOF
 check "( . '$T/hp.sh'; mounted_at '$HC/.local/share/waydroid/data/media/0/Könyvtár' )" "mountinfo: pontos egyezés"
 check "! ( . '$T/hp.sh'; mounted_at '$HC/.local/share/waydroid/data/media/0' )" "mountinfo: előtag nem számít egyezésnek"
 check "( . '$T/hp.sh'; mounted_at '/mnt/sz koz' )" "mountinfo: \\\\040 (szóköz) visszafejtve"
+
+echo "== 3.4 Csempe-injekciók: URL, ikon, név, betű, % az Exec sorban =="
+python3 - "$S" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import settings as st
+ok = lambda c, m: print(("  OK: " if c else "  HIBA: ") + m) or c
+res = []
+good = ["https://www.youtube.com", "http://homeassistant.local:8123", "https://példa.hu/a?b=1&c=%20#x"]
+bad = ["javascript:alert(1)", "file:///etc/passwd", "https://x\nExec=evil", "https://a b", "https://x\"y",
+       "https://x'y", "https://x\\y", "https://x<y", "ftp://x", "https://", "https:///etc", "", None, 5,
+       "https://x" + "a" * 2100, "HTTP://x"]
+res.append(ok(all(st.safe_url(u) for u in good), "safe_url: rendes http(s) URL-ek átmennek"))
+res.append(ok(not any(st.safe_url(u) for u in bad), "safe_url: javascript:, file:, vezérlőkarakter, idézőjel, \\, <, ftp, üres elutasítva"))
+cfg = st.defaults()
+cfg["tiles"] = [
+    {"id": "youtube", "name": "YouTube", "type": "webapp", "url": "https://www.youtube.com", "enabled": True},
+    {"id": "home_assistant", "name": "Otthon", "type": "webapp", "url": "{home_assistant_url}", "enabled": True},
+    {"id": "x1", "name": "Rossz\n[Desktop Entry]\nExec=evil", "type": "webapp",
+     "url": "https://evil.example/a\nExec=/bin/sh", "enabled": True},
+    {"id": "x2", "name": "Ikon\tteszt", "type": "webapp", "url": "https://ok.example/p%41",
+     "icon_url": "file:///etc/shadow", "enabled": True},
+    {"id": "x3", "name": "<b>", "type": "webapp", "url": "https://lt.example", "enabled": True},
+    {"id": "x4", "name": "Ötös", "type": "webapp", "url": "https://otos.example", "enabled": True},
+    {"id": "x5", "name": "3D nyomtató", "type": "webapp", "url": "https://3d.example", "enabled": True},
+]
+rows = {r[0]: r for r in st.webapp_entries(cfg)}
+yt = rows.get("chrome-www.youtube.com__-Default")
+res.append(ok(yt == ("chrome-www.youtube.com__-Default", "YouTube", "https://www.youtube.com",
+                     "https://www.google.com/s2/favicons?domain=www.youtube.com&sz=128", "Y"),
+              "meglévő YouTube csempe változatlan"))
+ha = rows.get("chrome-homeassistant.local__-Default")
+res.append(ok(ha is not None and ha[3] == "http://homeassistant.local:8123/static/icons/favicon-192x192.png" and ha[4] == "O",
+              "meglévő Otthon (Home Assistant) csempe változatlan"))
+res.append(ok(not any("evil" in r[2] for r in rows.values()), "vezérlőkarakteres URL-ű csempe kimaradt"))
+x2 = rows.get("chrome-ok.example__p%41_-Default")
+res.append(ok(x2 is not None and x2[1] == "Ikon teszt" and x2[3] == "", "érvénytelen ikon-cím eldobva, tab a névben szóköz"))
+res.append(ok(rows["chrome-lt.example__-Default"][4] == "W", "nem betű kezdőkarakter (<) helyett W"))
+res.append(ok(rows["chrome-otos.example__-Default"][4] == "Ö" and rows["chrome-3d.example__-Default"][4] == "3",
+              "ékezetes betű és szám kezdőkarakter megmarad (Ö, 3)"))
+res.append(ok(len(cfg["tiles"]) == 7 and st._merge(st.defaults(), cfg)["tiles"] == cfg["tiles"],
+              "a kihagyott csempék a beállításokban megmaradnak"))
+sys.exit(0 if all(res) else 1)
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 9)) || FAIL=$((FAIL + 1))
+
+extract_fn "$ROOT" tile_url_ok > "$T/tu.sh"
+for u in "https://www.youtube.com" "http://homeassistant.local:8123" "https://a.hu/x?y=1&z=%41#q"; do
+    check "( . '$T/tu.sh'; tile_url_ok '$u' )" "bash tile_url_ok: $u"
+done
+for u in 'file:///etc/passwd' 'javascript:x' 'https://a b' 'https://a"b' "https://a'b" 'https://a\b' 'https://a<b' 'https://' '-'; do
+    printf '%s' "$u" > "$T/u.txt"
+    check "! ( . '$T/tu.sh'; tile_url_ok \"\$(cat '$T/u.txt')\" )" "bash tile_url_ok elutasítja: $u"
+done
+check "! ( . '$T/tu.sh'; tile_url_ok \"\$(printf 'https://a\\tb')\" )" "bash tile_url_ok elutasítja: tab"
+
+# Teljes tiles-sync a homokozóban: helyi HTTP szerver (PNG, file://-ra irányítás, túl nagy ikon)
+TH="$T/tshome"; TA="$T/tsapp"
+mkdir -p "$TH/.config/pi5-touch-home" "$TA"
+cp "$S/settings.py" "$S/pth_fwcfg.py" "$TA/"
+python3 - "$T/www" <<'PY'
+import os, struct, sys, zlib
+d = sys.argv[1]; os.makedirs(d, exist_ok=True)
+def chunk(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + \
+      chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00")) + chunk(b"IEND", b"")
+open(os.path.join(d, "ok.png"), "wb").write(png)
+open(os.path.join(d, "big.png"), "wb").write(png + b"\x00" * (3 * 1024 * 1024))
+PY
+python3 - "$T/www" "$T/port" 2>/dev/null <<'PY' &
+import http.server, os, socketserver, sys
+d, pf = sys.argv[1], sys.argv[2]
+class H(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **k): super().__init__(*a, directory=d, **k)
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path == "/redir.png":
+            self.send_response(302); self.send_header("Location", "file:///etc/passwd"); self.end_headers(); return
+        return super().do_GET()
+srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+open(pf + ".tmp", "w").write(str(srv.server_address[1])); os.replace(pf + ".tmp", pf)
+srv.timeout = 1
+for _ in range(120):
+    srv.handle_request()
+PY
+WWW_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.3; done
+P="$(cat "$T/port" 2>/dev/null)"
+python3 - "$TH/.config/pi5-touch-home/settings.json" "$P" <<'PY'
+import json, sys
+f, p = sys.argv[1], sys.argv[2]
+tiles = [
+    {"id": "t1", "name": "Jó", "type": "webapp", "url": "https://jo.example/a?q=%41", "icon_url": f"http://127.0.0.1:{p}/ok.png", "enabled": True},
+    {"id": "t2", "name": "Átirányít", "type": "webapp", "url": "https://redir.example", "icon_url": f"http://127.0.0.1:{p}/redir.png", "enabled": True},
+    {"id": "t3", "name": "Nagy", "type": "webapp", "url": "https://big.example", "icon_url": f"http://127.0.0.1:{p}/big.png", "enabled": True},
+    {"id": "t4", "name": "Rossz", "type": "webapp", "url": "https://evil.example/\nExec=/bin/sh", "enabled": True},
+]
+json.dump({"setup_done": True, "tiles": tiles}, open(f, "w"))
+PY
+mkdir -p "$TH/.local/share/applications"
+printf '[Desktop Entry]\nName=régi\nX-Pi5TouchHome-Tile=true\n' > "$TH/.local/share/applications/chrome-old.example__-Default.desktop"
+printf '[Desktop Entry]\nName=sajat\n' > "$TH/.local/share/applications/sajat.desktop"
+sed -e "s#^APP_DIR=.*#APP_DIR=$TA#" -e "s#^STATE=.*#STATE=$T/tsstate#" \
+    -e "s#^SSH_HOME_OVERRIDE=.*#SSH_HOME_OVERRIDE=$TH#" "$ROOT" > "$T/rt"
+UCUR="$(id -un)"
+TS_OUT="$(SUDO_USER="$UCUR" bash "$T/rt" tiles-sync "$UCUR" 2>&1)"; rc=$?
+kill "$WWW_PID" 2>/dev/null; wait "$WWW_PID" 2>/dev/null
+AD="$TH/.local/share/applications"
+check "[ $rc -eq 0 ]" "tiles-sync lefutott (rc=0)"
+check "grep -qx 'Exec=/snap/bin/chromium --app=https://jo.example/a?q=%%41' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban a % duplázva"
+check "[ -s '$TA/icons/chrome-jo.example__a_-Default.png' ]" "ikon letöltve (http, PNG)"
+check "[ ! -e '$TA/icons/chrome-redir.example__-Default.png' ] && [ -s '$TA/icons/chrome-redir.example__-Default.svg' ]" "file://-ra irányítás elutasítva (betűs ikon)"
+check "[ ! -e '$TA/icons/chrome-big.example__-Default.png' ]" "2 MB feletti ikon elutasítva"
+check "[ -z \"\$(ls '$AD' | grep evil)\" ] && echo \"\$TS_OUT\" | grep -q 'kimaradt'" "érvénytelen URL-ű csempe kimaradt és jelezve"
+check "grep -q 'kimaradt' '$TH/.cache/pi5-touch-home/errors.log'" "a kihagyás a felhasználó hibanaplójában"
+check "[ ! -e '$AD/chrome-old.example__-Default.desktop' ] && [ -e '$AD/sajat.desktop' ]" "régi csempe .desktop törölve, a saját .desktop megmaradt"
+check "grep -q '^SUDO_USER=\"\$U\" \"\$APP/pi5-touch-home-root\" tiles-sync' '$C' && ! grep -q 'settings.py\" webapps' '$C'" "config.sh a közös tiles-sync-et hívja"
 
 echo
 echo "Eredmény: $PASS OK, $FAIL HIBA"

@@ -745,45 +745,10 @@ user_mkdir "$KB"
 user_put "$KB/hu.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 user_put "$KB/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 
-# Dokk ikonok a Chromium --app ablakokhoz
-ICONS="$APP/icons"
-install -d "$ICONS"
-APPDIR="$H/.local/share/applications"
-user_mkdir "$APPDIR"
-webapp() {  # app_id név url ikon_url betű
-    local id="$1" name="$2" url="$3" iurl="$4" ch="$5" base="$ICONS/$1" icon
-    if [ ! -s "$base.png" ]; then
-        if curl -fsSL --max-time 10 -o "$base.tmp" "$iurl" 2>/dev/null &&
-           [ "$(file -b --mime-type "$base.tmp")" = image/png ]; then
-            mv -f "$base.tmp" "$base.png"
-        else
-            rm -f "$base.tmp"
-            echo "  $name ikon most nem érhető el, általános ikon (a következő futás újra próbálja)"
-        fi
-    fi
-    if [ -s "$base.png" ]; then
-        icon="$base.png"; rm -f "$base.svg"
-    else
-        icon="$base.svg"
-        cat > "$icon" <<SVG
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Ubuntu Sans, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch</text></svg>
-SVG
-    fi
-    chmod 644 "$icon"
-    user_put "$APPDIR/$id.desktop" 644 <<DESK
-[Desktop Entry]
-Type=Application
-Name=$name
-Exec=/snap/bin/chromium --app=$url
-Icon=$icon
-StartupWMClass=$id
-NoDisplay=true
-X-Pi5TouchHome-Tile=true
-DESK
-}
-while IFS=$'\t' read -r app_id name url iurl ch; do
-    [ -n "$app_id" ] && webapp "$app_id" "$name" "$url" "$iurl" "$ch"
-done < <(python3 "$APP/settings.py" webapps "$SETTINGS_FILE")
+# Dokk ikonok és .desktop fájlok a Chromium --app ablakokhoz: egyetlen közös logika a root
+# segédben (tiles-sync: URL-ellenőrzés, ikonletöltés a felhasználó jogán, rc.xml gyorsbillentyűk)
+SUDO_USER="$U" "$APP/pi5-touch-home-root" tiles-sync "$U" >/dev/null ||
+    warn "A webapp ikonok / .desktop fájlok szinkronizálása nem sikerült (tiles-sync) – a következő mentés újra próbálja"
 
 # Sudoers: csak vcgencmd és a szigorúan ellenőrzött root segéd fut jelszó nélkül
 SUDO_FILE=/etc/sudoers.d/pi5-touch-home

@@ -123,6 +123,20 @@ user_put() {
         if cat > "$t" && chmod "$2" "$t" && mv -f "$t" "$1"; then exit 0; fi
         rm -f "$t"; exit 1' sh "$2" "$3"
 }
+
+# Csempe URL: csak http(s), szóköz, vezérlőkarakter, idézőjel, backslash és <> nélkül
+tile_url_ok() {
+    [[ "$1" =~ ^https?://[^/?#[:space:]] ]] && [ "${#1}" -le 2048 ] || return 1
+    case "$1" in *[[:space:][:cntrl:]\"\'\`\\\<\>]*) return 1 ;; esac
+    return 0
+}
+# tile_fetch_icon USER URL CÉL: ikon letöltése a felhasználó jogán (nem rootként), csak
+# http(s) protokollal (átirányításnál is), legfeljebb 2 MB; a célfájlt a root írja.
+tile_fetch_icon() {
+    as_user "$1" curl -q -fsSL --max-time 8 --proto =http,https --proto-redir =http,https \
+        --max-filesize 2097152 -- "$2" 2>/dev/null | head -c 2097153 > "$3" || return 1
+    [ -s "$3" ] && [ "$(stat -c %s "$3")" -le 2097152 ]
+}
 in_list() { [[ " $2 " == *" $1 "* ]]; }
 cpu_cur() { num "$(cfg_get arm_freq)" "$CPU_DEFAULT"; }
 gpu_cur() { num "$(cfg_get v3d_freq)" "$GPU_DEFAULT"; }
@@ -1151,14 +1165,10 @@ psu)
     esac
     ;;
 tiles-sync)
-    U="${2:-}"
-    [[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "rossz felhasználónév" >&2; exit 64; }
-    if [ -n "${SUDO_USER:-}" ] && [ "$U" != "$SUDO_USER" ]; then
-        echo "csak a saját felhasználód csempéi szinkronizálhatók" >&2; exit 64
-    fi
-    UH="$(getent passwd "$U" | cut -d: -f6)"
-    [ -n "$UH" ] && [ -d "$UH" ] || { echo "ismeretlen felhasználó: $U" >&2; exit 64; }
-    APP_DIR=/opt/pi5-touch-home
+    [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root tiles-sync USER" >&2; exit 64; }
+    U="$2"
+    # Felhasználónév-minta, csak a saját (sudo) felhasználó, létező home
+    UH="$(ssh_user_home "$U")" || exit $?
     SF="$UH/.config/pi5-touch-home/settings.json"
     [ -f "$SF" ] || { echo "nincs settings.json" >&2; exit 2; }
 
@@ -1184,15 +1194,24 @@ PY
     install -d "$ICONS"
     user_mkdir "$U" "$APPDIR" || { echo "a $APPDIR mappa nem hozható létre" >&2; exit 2; }
     SEEN_LIST=""
+    WARN_F="$(mktemp)"
     while IFS=$'\t' read -r app_id name url iurl ch; do
         [ -n "$app_id" ] || continue
         [[ "$app_id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+        # Kétszeres védelem a settings.py mögött: csak http(s) URL, vezérlőkarakter nélkül
+        if ! tile_url_ok "$url"; then
+            echo "a(z) $app_id csempe kimaradt a dokk-ikonokból: érvénytelen URL" >> "$WARN_F"
+            continue
+        fi
+        tile_url_ok "$iurl" || iurl=""
+        name="${name//[$'\r\n\t']/ }"
+        case "$ch" in ""|*[[:space:][:cntrl:]\<\>\&\"\'\\]*) ch="W" ;; esac
         SEEN_LIST="$SEEN_LIST $app_id.desktop "
         base="$ICONS/$app_id"
-        if [ ! -s "$base.png" ]; then
-            if curl -fsSL --max-time 8 -o "$base.tmp" "$iurl" 2>/dev/null &&
+        if [ ! -s "$base.png" ] && [ -n "$iurl" ]; then
+            if tile_fetch_icon "$U" "$iurl" "$base.tmp" &&
                [ "$(file -b --mime-type "$base.tmp" 2>/dev/null)" = image/png ]; then
-                mv -f "$base.tmp" "$base.png"
+                chmod 644 "$base.tmp"; mv -f "$base.tmp" "$base.png"
             else
                 rm -f "$base.tmp"
             fi
@@ -1208,17 +1227,25 @@ SVG
             chmod 644 "$icon.tmp"; mv -f "$icon.tmp" "$icon"
         fi
         chmod 644 "$icon"
+        # A .desktop Exec sorában a % mezőkód-jel: a valódi % duplázva
         user_put "$U" "$APPDIR/$app_id.desktop" 644 <<DESK || echo "a $app_id.desktop nem írható" >&2
 [Desktop Entry]
 Type=Application
 Name=$name
-Exec=/snap/bin/chromium --app=$url
+Exec=/snap/bin/chromium --app=${url//%/%%}
 Icon=$icon
 StartupWMClass=$app_id
 NoDisplay=true
 X-Pi5TouchHome-Tile=true
 DESK
-    done < <(python3 "$APP_DIR/settings.py" webapps "$SF")
+    done < <(python3 "$APP_DIR/settings.py" webapps "$SF" 2>>"$WARN_F")
+    # A kihagyott csempék jelzése: kimenet + a felhasználó hibanaplója (a felhasználó jogán)
+    if [ -s "$WARN_F" ]; then
+        cat "$WARN_F" >&2
+        { echo "--- $(date '+%Y-%m-%d %H:%M:%S') (tiles-sync)"; cat "$WARN_F"; } |
+            as_user "$U" sh -c 'mkdir -p "${1%/*}" && cat >> "$1"' sh "$UH/.cache/pi5-touch-home/errors.log" 2>/dev/null || true
+    fi
+    rm -f "$WARN_F"
 
     # Eltávolított webapp csempék régi .desktop fájljainak törlése (a felhasználó jogán)
     # shellcheck disable=SC2086
