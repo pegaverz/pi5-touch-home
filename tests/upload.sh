@@ -9,7 +9,7 @@ python - "$D/config.sh" "$TMP" <<'PY'
 import re, sys, os
 s = open(sys.argv[1], encoding="utf-8").read(); out = sys.argv[2]
 for path in ["labwc/rc.xml", "labwc/themerc-override", "labwc/autostart", "waybar/config.jsonc", "waybar/style.css"]:
-    pat = r'cat > "\$APP/' + re.escape(path) + '" <<' + "'EOF'\n(.*?)\nEOF\n"
+    pat = r'(?:cat > |put_file )"\$APP/' + re.escape(path) + r'(?:\.tpl)?"[^\n]*<<' + "'EOF'\n(.*?)\nEOF\n"
     t = re.search(pat, s, re.S).group(1) + "\n"
     if path.endswith("config.jsonc"):
         t = t.replace('"exec": "/opt/pi5-touch-home/close-visible.sh"', '"exec": "echo Bezárás"')
@@ -21,7 +21,7 @@ ssh "$PI" 'T=~/.cache/pi5-touch-home-test; mkdir -p $T/src $T/tpl $T/cfg $T/wr
   [ -x $T/wr/usr/bin/wlr-randr ] || (cd $T && apt-get download wlr-randr >/dev/null && dpkg -x wlr-randr_*.deb wr)'
 scp -q -r "$TMP"/* "$PI":.cache/pi5-touch-home-test/tpl/
 scp -q "$D/config.sh" "$D/setup.sh" "$D/android.sh" "$PI":.cache/pi5-touch-home-test/
-scp -q "$D/tests/run-headless.sh" "$D/tests/perf.sh" "$D/tests/test-clock.sh" "$D/tests/test-trial.sh" "$D/tests/test-ssh.sh" "$D/tests/test-smb.sh" "$D/tests/test-app-update.sh" "$D/tests/test-android-nav.sh" "$D/tests/test-android-b4.sh" "$PI":.cache/pi5-touch-home-test/
-scp -q "$D/src/launcher.py" "$D/src/settings.py" "$D/src/android.py" "$D/src/android_sleep.py" "$D/src/android_ui.py" "$D/src/nav.py" "$D/src/waydroid_input.py" "$D/src/waydroid_pyclip.py" "$D/src/theme.py" "$D/src/audio.py" "$D/src/power_menu.py" "$D/src/preload.py" "$D/src/perf.py" "$D/src/settings_ui.py" "$D/src/services_ui.py" "$D/src/speaker.py" "$D/src/tiles.py" "$D/src/first_run.py" "$D/src/updates.py" "$D/src/app_update.py" "$D/src/keyclick.py" "$D/src/keyclick_feedback.py" "$D/src/bt-reconnect.py" "$D/src/display.py" "$D/src/pi5-touch-home-root" "$D/src/pi5-touch-home-check" "$D/src/pi5-touch-home-uninstall" "$PI":.cache/pi5-touch-home-test/src/
+scp -q "$D/tests/run-headless.sh" "$D/tests/perf.sh" "$D/tests/test-clock.sh" "$D/tests/test-trial.sh" "$D/tests/test-ssh.sh" "$D/tests/test-smb.sh" "$D/tests/test-app-update.sh" "$D/tests/test-android-nav.sh" "$D/tests/test-android-b4.sh" "$D/tests/test-fwcfg.sh" "$D/tests/test-install.sh" "$PI":.cache/pi5-touch-home-test/
+scp -q "$D/src/launcher.py" "$D/src/settings.py" "$D/src/pth_fwcfg.py" "$D/src/android.py" "$D/src/android_sleep.py" "$D/src/android_ui.py" "$D/src/nav.py" "$D/src/waydroid_input.py" "$D/src/waydroid_pyclip.py" "$D/src/theme.py" "$D/src/audio.py" "$D/src/power_menu.py" "$D/src/preload.py" "$D/src/perf.py" "$D/src/settings_ui.py" "$D/src/services_ui.py" "$D/src/speaker.py" "$D/src/tiles.py" "$D/src/first_run.py" "$D/src/updates.py" "$D/src/app_update.py" "$D/src/keyclick.py" "$D/src/keyclick_feedback.py" "$D/src/bt-reconnect.py" "$D/src/display.py" "$D/src/pi5-touch-home-root" "$D/src/pi5-touch-home-check" "$D/src/pi5-touch-home-uninstall" "$PI":.cache/pi5-touch-home-test/src/
 ssh "$PI" 'chmod +x ~/.cache/pi5-touch-home-test/*.sh ~/.cache/pi5-touch-home-test/src/pi5-touch-home-root'
 rm -rf "$TMP"; echo "kész"
