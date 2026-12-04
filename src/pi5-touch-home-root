@@ -688,7 +688,9 @@ android_tune_run() {
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
 
     # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop) és közös mappa (ha data/media/0 létezik)
-    python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
+    # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
+    PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
+        python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
     android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
     target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
