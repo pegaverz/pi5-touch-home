@@ -190,6 +190,7 @@ systemctl daemon-reload
 # SMB megosztás, WS-Discovery és Samba-felhasználó
 if [ -x "$APP/pi5-touch-home-root" ]; then
     "$APP/pi5-touch-home-root" smb disable >/dev/null 2>&1 || true
+    "$APP/pi5-touch-home-root" speaker-fw off >/dev/null 2>&1 || true
 fi
 rm -f /etc/samba/pi5-touch-home-share.conf
 if [ -f /etc/samba/smb.conf ]; then
@@ -204,17 +205,21 @@ fi
 if command -v smbpasswd >/dev/null 2>&1; then
     smbpasswd -x "$U" >/dev/null 2>&1 || true
 fi
-# wsdd tűzfalszabályok (a root segéd nélkül is): ufw megjegyzés alapján, firewalld rich rule-ok
+# Saját tűzfalszabályok (a root segéd nélkül is): ufw megjegyzés (pi5-touch-home-*) alapján,
+# firewalld rich rule-ok
 if [ -x /usr/sbin/ufw ] && LC_ALL=C /usr/sbin/ufw status 2>/dev/null | grep -q '^Status: active'; then
     for n in $(LC_ALL=C /usr/sbin/ufw status numbered 2>/dev/null |
-               sed -n 's/^\[[[:space:]]*\([0-9][0-9]*\)\].*pi5-touch-home-wsdd.*/\1/p' | sort -rn); do
+               sed -n 's/^\[[[:space:]]*\([0-9][0-9]*\)\].*# pi5-touch-home-[a-z]*[[:space:]]*$/\1/p' | sort -rn); do
         /usr/sbin/ufw --force delete "$n" >/dev/null 2>&1 || true
     done
 fi
 if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active -q firewalld.service 2>/dev/null; then
+    FW_PORTS="3702/udp 5357/tcp"
+    SPK_FW_PORT="$(cat /var/lib/pi5-touch-home/speaker-fw-port 2>/dev/null || true)"
+    [[ "$SPK_FW_PORT" =~ ^[0-9]{4,5}$ ]] && FW_PORTS="$FW_PORTS $SPK_FW_PORT/tcp"
     for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10; do
         case "$net" in *:*) fam=ipv6 ;; *) fam=ipv4 ;; esac
-        for port in 3702/udp 5357/tcp; do
+        for port in $FW_PORTS; do
             firewall-cmd --permanent --remove-rich-rule="rule family=\"$fam\" source address=\"$net\" port port=\"${port%/*}\" protocol=\"${port#*/}\" accept" >/dev/null 2>&1 || true
         done
     done

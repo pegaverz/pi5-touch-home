@@ -351,7 +351,19 @@ if [ "$SPEAKER_ON" = "true" ]; then
     user_mkdir "$USER_WANTS"
     as_user ln -sfn /etc/systemd/user/pi5-touch-home-speaker.service "$USER_WANTS/pi5-touch-home-speaker.service"
     echo "  hangszóró szolgáltatás: bekapcsolva (settings.json)"
+    # Aktív tűzfal mellett a port csak a helyi hálózatról legyen elérhető (a speaker.json portja)
+    SPK_PORT="$(as_user python3 -I - "$SETTINGS_DIR/speaker.json" <<'PY' 2>/dev/null || echo 8124
+import json, sys
+try:
+    p = int(json.load(open(sys.argv[1], encoding="utf-8")).get("port", 8124))
+except Exception:
+    p = 8124
+print(max(1024, min(65535, p)))
+PY
+)"
+    "$APP/pi5-touch-home-root" speaker-fw on "$SPK_PORT" >/dev/null 2>&1 || warn "hangszóró tűzfalszabály hiba"
 else
+    "$APP/pi5-touch-home-root" speaker-fw off >/dev/null 2>&1 || true
     as_user rm -f -- "$USER_WANTS/pi5-touch-home-speaker.service" 2>/dev/null || true
     rm -f /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service
     echo "  hangszóró szolgáltatás: kikapcsolva (alapérték)"

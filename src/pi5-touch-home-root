@@ -17,6 +17,7 @@
 #   pi5-touch-home-root smb enable USER              SMB + wsdd bekapcsolása (jelszó stdin-ről)
 #   pi5-touch-home-root smb disable                  SMB + wsdd kikapcsolása (a fájlok maradnak)
 #   pi5-touch-home-root smb sync                     wsdd és tűzfalszabályok szinkronizálása
+#   pi5-touch-home-root speaker-fw on PORT|off       A hangszóró (:8124) portja csak helyi hálózatról (ufw / firewalld)
 #   pi5-touch-home-root ssh status                   SSH állapota (active, password_auth, pairing)
 #   pi5-touch-home-root ssh enable|disable           SSH szolgáltatás be/kikapcsolása
 #   pi5-touch-home-root ssh password on|off USER     Jelszavas SSH belépés (drop-in, off csak kulccsal)
@@ -67,6 +68,9 @@ WSDD_SVC=wsdd-server.service
 WSDD_BIN=/usr/bin/wsdd
 UFW_BIN=/usr/sbin/ufw
 LAN_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10"
+WSDD_PORTS="3702/udp 5357/tcp"
+# A hangszóró (speaker.py) tűzfalszabálya: a legutóbb engedélyezett port (firewalld törléshez)
+SPEAKER_FW_STATE=$STATE/speaker-fw-port
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
 SSH_PAIR=$STATE/ssh-pairing
 SSHD_BIN=/usr/sbin/sshd
@@ -360,21 +364,34 @@ EOF
     mv -f "$WSDD_DEF.tmp" "$WSDD_DEF"
 }
 
-wsdd_fw_clear() {
-    if [ -x "$UFW_BIN" ] && LC_ALL=C "$UFW_BIN" status 2>/dev/null | grep -q '^Status: active'; then
+# Helyi hálózati tűzfalszabályok (ufw / firewalld), a megjegyzés (ufw) azonosítja őket:
+#   lan_fw_clear CÍMKE "PORT/PROTO ..."   – a pi5-touch-home-CÍMKE szabályok törlése
+#   lan_fw_apply CÍMKE "PORT/PROTO ..."   – csak a LAN_CIDRS hálózatokról engedélyez
+# Csak aktív tűzfalon dolgozik; inaktív ufw mellett semmit nem ír.
+ufw_active() {
+    [ -x "$UFW_BIN" ] && LC_ALL=C "$UFW_BIN" status 2>/dev/null | grep -q '^Status: active'
+}
+
+firewalld_active() {
+    command -v firewall-cmd >/dev/null 2>&1 && "$SYSCTL" is-active -q firewalld.service 2>/dev/null
+}
+
+lan_fw_clear() {
+    local tag="pi5-touch-home-$1" ports="$2"
+    if ufw_active; then
         local nums n
         nums="$(LC_ALL=C "$UFW_BIN" status numbered 2>/dev/null |
-            sed -n 's/^\[[[:space:]]*\([0-9][0-9]*\)\].*pi5-touch-home-wsdd.*/\1/p' |
+            sed -n "s/^\[[[:space:]]*\([0-9][0-9]*\)\].*# $tag[[:space:]]*\$/\1/p" |
             sort -rn)"
         for n in $nums; do
             "$UFW_BIN" --force delete "$n" >/dev/null 2>&1 || true
         done
     fi
-    if command -v firewall-cmd >/dev/null 2>&1 && "$SYSCTL" is-active -q firewalld.service 2>/dev/null; then
+    if firewalld_active; then
         local net fam port
         for net in $LAN_CIDRS; do
             [[ "$net" == *:* ]] && fam="ipv6" || fam="ipv4"
-            for port in 3702/udp 5357/tcp; do
+            for port in $ports; do
                 firewall-cmd --permanent --remove-rich-rule="rule family=\"$fam\" source address=\"$net\" port port=\"${port%/*}\" protocol=\"${port#*/}\" accept" >/dev/null 2>&1 || true
             done
         done
@@ -382,26 +399,31 @@ wsdd_fw_clear() {
     fi
 }
 
-wsdd_fw_apply() {
-    wsdd_fw_clear
-    if [ -x "$UFW_BIN" ] && LC_ALL=C "$UFW_BIN" status 2>/dev/null | grep -q '^Status: active'; then
-        local net
+lan_fw_apply() {
+    local tag="pi5-touch-home-$1" ports="$2"
+    lan_fw_clear "$1" "$ports"
+    if ufw_active; then
+        local net port
         for net in $LAN_CIDRS; do
-            "$UFW_BIN" allow from "$net" to any port 3702 proto udp comment 'pi5-touch-home-wsdd' >/dev/null 2>&1 || true
-            "$UFW_BIN" allow from "$net" to any port 5357 proto tcp comment 'pi5-touch-home-wsdd' >/dev/null 2>&1 || true
+            for port in $ports; do
+                "$UFW_BIN" allow from "$net" to any port "${port%/*}" proto "${port#*/}" comment "$tag" >/dev/null 2>&1 || true
+            done
         done
     fi
-    if command -v firewall-cmd >/dev/null 2>&1 && "$SYSCTL" is-active -q firewalld.service 2>/dev/null; then
+    if firewalld_active; then
         local net fam port
         for net in $LAN_CIDRS; do
             [[ "$net" == *:* ]] && fam="ipv6" || fam="ipv4"
-            for port in 3702/udp 5357/tcp; do
+            for port in $ports; do
                 firewall-cmd --permanent --add-rich-rule="rule family=\"$fam\" source address=\"$net\" port port=\"${port%/*}\" protocol=\"${port#*/}\" accept" >/dev/null 2>&1 || true
             done
         done
         firewall-cmd --reload >/dev/null 2>&1 || true
     fi
 }
+
+wsdd_fw_clear() { lan_fw_clear wsdd "$WSDD_PORTS"; }
+wsdd_fw_apply() { lan_fw_apply wsdd "$WSDD_PORTS"; }
 
 smb_stop_services() {
     local u
@@ -1162,6 +1184,27 @@ ssh)
         echo "használat: pi5-touch-home-root ssh status | enable | disable | password on|off USER | pair-start USER | pair-stop" >&2; exit 64 ;;
     esac
     ;;
+speaker-fw)
+    MODE="${2:-}"
+    OLD_P="$(num "$(cat "$SPEAKER_FW_STATE" 2>/dev/null)" 8124)"
+    case "$MODE" in
+    on)
+        [ "$#" -eq 3 ] && [[ "$3" =~ ^[0-9]{4,5}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
+            { echo "használat: pi5-touch-home-root speaker-fw on PORT (1024-65535)" >&2; exit 64; }
+        lan_fw_clear speaker "$OLD_P/tcp"
+        lan_fw_apply speaker "$3/tcp"
+        install -d -m 755 "$STATE"
+        echo "$3" > "$SPEAKER_FW_STATE"
+        echo "on $3" ;;
+    off)
+        [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root speaker-fw off" >&2; exit 64; }
+        lan_fw_clear speaker "$OLD_P/tcp"
+        rm -f "$SPEAKER_FW_STATE"
+        echo "off" ;;
+    *)
+        echo "használat: pi5-touch-home-root speaker-fw on PORT | off" >&2; exit 64 ;;
+    esac
+    ;;
 timezone)
     [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root timezone TZ" >&2; exit 64; }
     TZ_NEW="$2"
@@ -1684,7 +1727,7 @@ vcgencmd)
     exec "$VC" "$@"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

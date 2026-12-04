@@ -188,6 +188,21 @@ step "smb enable (inaktív ufw → nem ír szabályt)" 0 smb enable testuser <<<
 check "[ \$(wc -l < $T/ufw_rules) -eq 0 ]" "inaktív ufw érintetlen"
 step "smb disable (inaktív ufw)" 0 smb disable
 
+echo "== hangszóró (:8124) tűzfalszabálya =="
+echo "1" > "$T/ufw_active"
+printf '3702/udp ALLOW IN 10.0.0.0/8 # pi5-touch-home-wsdd\n' > "$T/ufw_rules"
+step "speaker-fw on 8124" 0 speaker-fw on 8124
+check "[ \$(grep -c '^8124/tcp .*# pi5-touch-home-speaker\$' $T/ufw_rules) -eq 5 ]" "5 helyi hálózati szabály a 8124/tcp-re (5 CIDR)"
+check "! grep -q 'Anywhere' $T/ufw_rules && grep -q '192.168.0.0/16' $T/ufw_rules" "csak helyi hálózati forrás"
+step "speaker-fw on 8125 (portváltás)" 0 speaker-fw on 8125
+check "[ \$(grep -c 'pi5-touch-home-speaker' $T/ufw_rules) -eq 5 ] && ! grep -q '^8124/' $T/ufw_rules" "a régi port szabályai törölve, nincs duplázás"
+step "speaker-fw rossz port (80)" 64 speaker-fw on 80
+step "speaker-fw rossz port (injekció)" 64 speaker-fw on '8124;id'
+step "speaker-fw off" 0 speaker-fw off
+check "! grep -q 'pi5-touch-home-speaker' $T/ufw_rules" "hangszóró szabályok törölve"
+check "grep -q 'pi5-touch-home-wsdd' $T/ufw_rules" "más (wsdd) szabály érintetlen"
+echo "0" > "$T/ufw_active"; : > "$T/ufw_rules"
+
 echo
 [ "$FAIL" = 0 ] && echo "MINDEN RENDBEN (SMB + wsdd homokozó)" || echo "VOLT HIBA"
 exit "$FAIL"

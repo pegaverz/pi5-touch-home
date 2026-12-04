@@ -10,8 +10,9 @@ helyi hálózati TTS / hangfájl lejátszást fogad:
   POST /volume   {"volume": 60}
   POST /listen   -> 403 (nincs mikrofon)
 
-Token alapból nincs. Ha a beállításban megadsz egyet, minden kéréshez
-"Authorization: Bearer <token>" kell (különben 401).
+Token alapból nincs (az Otthon rendszer token nélkül küld). Ha a beállításban megadsz
+egyet, minden kéréshez "Authorization: Bearer <token>" kell (különben 401).
+Kérést csak helyi hálózatról fogad (privát / loopback / link-local forráscím).
 
 Bemondás alatt a többi hang (YouTube, rádió...) a beállítás szerint:
   "pause": a lejátszók (MPRIS: Chromium, mpv...) megállnak, utána folytatják;
@@ -19,7 +20,9 @@ Bemondás alatt a többi hang (YouTube, rádió...) a beállítás szerint:
   "duck":  minden más hang a duck_level százalékára halkul, utána visszaáll.
 
 Hangfájlt csak helyi címről fogad (privát IP, .local/.lan vagy egytagú név). Ha más néven
-érkezik a cím, azt az "allowed_hosts" listába kell írni.
+érkezik a cím, azt az "allowed_hosts" listába kell írni. Loopback, link-local és multicast
+cím soha nem fogadható el. A hangfájlt a szolgáltatás maga tölti le (minden átirányítási
+lépés és a feloldott IP-cím is ellenőrizve), az mpv csak csövön kapja meg a hangot.
 
 Beállítás: ~/.config/pi5-touch-home/speaker.json
   {"port": 8124, "token": "", "duck_mode": "pause", "duck_level": 10, "volume": 80, "allowed_hosts": []}
@@ -29,21 +32,28 @@ Próbahang parancssorból (Home Assistant nélkül, a kiválasztott kimeneten, l
 """
 import array
 import datetime
+import hmac
+import http.client
 import ipaddress
 import json
 import logging
 import math
 import os
 import signal
+import re
 import socket
+import ssl
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 CONFIG_PATH = os.environ.get("PTH_SPEAKER_CONFIG",
                              os.path.expanduser("~/.config/pi5-touch-home/speaker.json"))
@@ -58,13 +68,57 @@ DEFAULTS = {
     "volume": 80,
     "allowed_hosts": [],
 }
-IPC_PATH = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "pi5-touch-home-tts.sock")
 MAX_BODY = 64 * 1024
+# Kapcsolatonkénti socket-időkorlát (lassú / félbehagyott kérés ne tartson fel szálat)
+REQUEST_TIMEOUT = 10
+# Egyszerre kiszolgált kérések felső korlátja (a többit azonnal lezárjuk)
+MAX_CLIENTS = 16
+# Hangfájl letöltése: kapcsolódás / olvasás időkorlát, átirányítások és méret felső korlátja
+NET_TIMEOUT = 15
+MAX_REDIRECTS = 5
+MAX_MEDIA_BYTES = 64 * 1024 * 1024
 # Egy bemondás legfeljebb ennyi ideig szólhat: egy beragadt (pl. el nem záródó
 # hálózati) lejátszás se tartsa a többi hangot a végtelenségig lehalkítva.
 MAX_PLAY_SECONDS = 300
 
 log = logging.getLogger("speaker")
+
+
+def _private_dir_ok(path):
+    """Saját tulajdonú, nem symlink, csak a tulajdonos számára elérhető könyvtár-e."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+            and (st.st_mode & 0o077) == 0)
+
+
+def ipc_socket_path():
+    """Az mpv vezérlő socket helye: XDG_RUNTIME_DIR, /run/user/UID, végül egy saját 0700-as
+    mappa a ~/.cache alatt. Soha nem a közös /tmp. None, ha nincs biztonságos hely
+    (ilyenkor a szünet / folytatás / hangerő parancs nem él, a lejátszás igen)."""
+    name = "pi5-touch-home-tts.sock"
+    cands = []
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+    if xdg and os.path.isabs(xdg):
+        cands.append(xdg)
+    cands.append(f"/run/user/{os.getuid()}")
+    for d in cands:
+        if _private_dir_ok(d):
+            return os.path.join(d, name)
+    d = os.path.expanduser("~/.cache/pi5-touch-home/run")
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        if not os.path.islink(d):
+            os.chmod(d, 0o700)
+    except OSError:
+        return None
+    p = os.path.join(d, name)
+    return p if _private_dir_ok(d) and len(p.encode()) < 100 else None
+
+
+IPC_PATH = ipc_socket_path()
 
 
 def _atomic_write(path, text, mode=None):
@@ -210,22 +264,170 @@ def sh(cmd, timeout=5):
         return 1, ""
 
 
+LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
+
+
+def _norm_ip(ip):
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def addr_allowed(ip, require_private=True):
+    """Hangfájl letölthető-e erről az IP-címről: loopback, link-local, multicast,
+    nem meghatározott és fenntartott cím soha; egyébként (alapból) csak privát cím."""
+    ip = _norm_ip(ip)
+    if (ip.is_loopback or ip.is_link_local or ip.is_multicast
+            or ip.is_unspecified or ip.is_reserved):
+        return False
+    return ip.is_private or not require_private
+
+
+def client_allowed(addr):
+    """Kérés csak helyi hálózatról jöhet: privát, loopback, link-local vagy megosztott
+    (CGNAT / VPN) forráscím – nyilvános internetes cím soha."""
+    try:
+        ip = _norm_ip(ipaddress.ip_address(str(addr).split("%", 1)[0]))
+    except ValueError:
+        return False
+    return not ip.is_global and not ip.is_multicast and not ip.is_unspecified
+
+
 def local_url(url, extra_hosts=()):
-    """Csak a helyi hálózatról (privát IP vagy .local/.lan név) fogadunk hangfájl-címet."""
+    """Csak a helyi hálózatról (privát IP vagy .local/.lan név) fogadunk hangfájl-címet.
+    Ez gyors, névfeloldás nélküli előszűrés; a tényleges kapcsolódáskor a feloldott
+    IP-cím is ellenőrizve van (lan_connect)."""
     try:
         parts = urlsplit(url)
+        _ = parts.port  # érvénytelen port → ValueError
     except ValueError:
         return False
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return False
-    host = parts.hostname.lower()
+    host = parts.hostname.lower().rstrip(".")
     if host in extra_hosts:
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_private and not ip.is_link_local
+        return addr_allowed(ipaddress.ip_address(host.split("%", 1)[0]))
     except ValueError:
-        return "." not in host or host.endswith((".local", ".lan", ".home.arpa", ".internal"))
+        pass
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    # Rövidített / számos IPv4 alakok (pl. 2130706433, 0x7f.1, 127.1): nem fogadjuk el
+    if re.fullmatch(r"[0-9a-fx.]+", host) and re.search(r"[0-9]", host):
+        return False
+    return "." not in host or host.endswith(LOCAL_SUFFIXES)
+
+
+class MediaRejected(Exception):
+    """A hangfájl-cím vagy a válasz nem fogadható el (nem helyi cím, nem hangfájl…)."""
+
+
+def lan_connect(host, port, timeout, require_private=True):
+    """Kapcsolódás a név feloldott címei közül az első engedélyezetthez. Az ellenőrzés a
+    tényleges kapcsolódáskor történik, így DNS-trükkel sem vezethet loopbackra / kifelé."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as e:
+        raise MediaRejected(f"névfeloldási hiba: {host}: {e}") from None
+    last = None
+    for fam, stype, proto, _cn, sa in infos:
+        try:
+            ip = ipaddress.ip_address(sa[0].split("%", 1)[0])
+        except ValueError:
+            continue
+        if not addr_allowed(ip, require_private):
+            last = MediaRejected(f"nem helyi cím: {host} → {ip}")
+            continue
+        s = socket.socket(fam, stype, proto)
+        try:
+            s.settimeout(timeout)
+            s.connect(sa)
+            return s
+        except OSError as e:
+            s.close()
+            last = e
+    raise last or MediaRejected(f"nincs elérhető helyi cím: {host}")
+
+
+class _LanHTTPConnection(http.client.HTTPConnection):
+    require_private = True
+
+    def connect(self):
+        self.sock = lan_connect(self.host, self.port, self.timeout, self.require_private)
+
+
+class _LanHTTPSConnection(http.client.HTTPSConnection):
+    require_private = True
+
+    def connect(self):
+        sock = lan_connect(self.host, self.port, self.timeout, self.require_private)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Az átirányítást nem követi magától: open_media lépésenként ellenőrzi."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _make_opener(require_private):
+    class H(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            conn = type("C", (_LanHTTPConnection,), {"require_private": require_private})
+            return self.do_open(conn, req)
+
+    # Az mpv sem ellenőrizte a tanúsítványt (tls-verify=no): helyi HA önaláírt tanúsítvánnyal
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+
+    class HS(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            conn = type("C", (_LanHTTPSConnection,), {"require_private": require_private})
+            return self.do_open(conn, req, context=ctx)
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), H(), HS())
+
+
+def open_media(url, extra_hosts=()):
+    """Megnyitja a hangfájl-címet; minden átirányítási lépés újra ellenőrizve
+    (helyi cím, feloldott IP), legfeljebb MAX_REDIRECTS lépés."""
+    for _ in range(MAX_REDIRECTS + 1):
+        if not local_url(url, extra_hosts):
+            raise MediaRejected(f"nem helyi hangfájl-cím: {url}")
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+        opener = _make_opener(require_private=host not in extra_hosts)
+        req = urllib.request.Request(url, headers={"User-Agent": "Pi5TouchHomeSpeaker/1.0"})
+        try:
+            return opener.open(req, timeout=NET_TIMEOUT)
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
+            e.close()
+            if not loc:
+                raise
+            url = urljoin(url, loc.strip())
+    raise MediaRejected("túl sok átirányítás")
+
+
+# Ismert hangformátumok kezdő bájtjai: lejátszási lista (m3u, pls, HLS…) vagy más szöveg
+# nem jut el az mpv-ig, így az sem tölthet le további címeket.
+def looks_like_audio(head):
+    h = bytes(head[:16])
+    if len(h) < 4:
+        return False
+    if h[:4] == b"RIFF" and h[8:12] == b"WAVE":
+        return True
+    if h[:4] in (b"RF64", b"OggS", b"fLaC", b"FORM", b".snd", b"\x1aE\xdf\xa3", b"#!AM", b"MAC "):
+        return True
+    if h[:3] == b"ID3":
+        return True
+    if h[0] == 0xFF and (h[1] & 0xE0) == 0xE0:   # MPEG audio / ADTS AAC keretszinkron
+        return True
+    if h[4:8] == b"ftyp":                        # MP4 / M4A
+        return True
+    return False
 
 
 # ---------------- a többi hang kezelése bemondás alatt ----------------
@@ -297,47 +499,117 @@ class Player:
         req = max(0, min(100, int(volume)))
         return max(0, min(100, round(req * base / 100)))
 
-    def play(self, url, volume, raw_volume=False):
+    def play(self, url, volume, raw_volume=False, local_file=False):
         with self.lock:
             self._kill()
             self.gen += 1
             gen = self.gen
             self.state = "STATE_PLAYING_TTS"
-            t = threading.Thread(target=self._run, args=(gen, url, volume, raw_volume), daemon=True)
+            t = threading.Thread(target=self._run, args=(gen, url, volume, raw_volume, local_file),
+                                 daemon=True)
             self.threads.add(t)
             t.start()
 
-    def _run(self, gen, url, volume, raw_volume=False):
+    @staticmethod
+    def _mpv_cmd(eff_vol, source):
+        cmd = ["mpv", "--no-video", "--no-terminal", "--really-quiet",
+               "--audio-client-name=pi5-touch-home-speaker",
+               # lejátszási listából semmi ne töltődjön be, youtube-dl / yt-dlp se fusson
+               "--load-unsafe-playlists=no", "--ytdl=no"]
+        if IPC_PATH:
+            cmd.append(f"--input-ipc-server={IPC_PATH}")
+        if source == "-":
+            # a csőből előre olvas, így szünet alatt sem akad el a letöltés
+            cmd += ["--cache=yes", "--demuxer-max-bytes=64MiB"]
+        cmd += [f"--volume={eff_vol}", "--", source]
+        return cmd
+
+    def _feed(self, gen, resp, head, proc):
+        """A letöltött hangot csövön adja az mpv-nek (méret- és időkorláttal)."""
+        total = len(head)
+        try:
+            proc.stdin.write(head)
+            while total < MAX_MEDIA_BYTES:
+                with self.lock:
+                    if gen != self.gen:
+                        break
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                proc.stdin.write(chunk)
+            else:
+                log.warning("A hangfájl túl nagy (> %d MB), a többit nem töltöm le",
+                            MAX_MEDIA_BYTES // (1024 * 1024))
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            if proc.poll() is None:
+                log.warning("Hangfájl letöltése megszakadt: %s", e)
+        finally:
+            for c in (proc.stdin, resp):
+                try:
+                    c.close()
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+
+    def _run(self, gen, url, volume, raw_volume=False, local_file=False):
         ducker = Ducker(self.cfg["duck_mode"], self.cfg["duck_level"])
         ducker.start()
+        resp = None
         try:
-            try:
-                os.unlink(IPC_PATH)
-            except FileNotFoundError:
-                pass
+            if IPC_PATH:
+                try:
+                    os.unlink(IPC_PATH)
+                except FileNotFoundError:
+                    pass
             eff_vol = self._effective_volume(volume, raw=raw_volume)
-            cmd = ["mpv", "--no-video", "--no-terminal", "--really-quiet",
-                   "--audio-client-name=pi5-touch-home-speaker",
-                   f"--input-ipc-server={IPC_PATH}",
-                   f"--volume={eff_vol}", url]
+            head = b""
+            if not local_file:
+                try:
+                    resp = open_media(url, self.cfg.get("allowed_hosts") or ())
+                    head = resp.read(512)
+                except MediaRejected as e:
+                    log.warning("Elutasított hangfájl-cím: %s", e)
+                    return
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    log.warning("A hangfájl nem tölthető le (%s): %s", url, e)
+                    return
+                if not looks_like_audio(head):
+                    log.warning("Nem hangfájl (lejátszási lista vagy szöveg?), elutasítva: %s", url)
+                    return
+            cmd = self._mpv_cmd(eff_vol, url if local_file else "-")
             with self.lock:
                 if gen != self.gen:
                     return
-                self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                self.proc = subprocess.Popen(
+                    cmd, stdin=(subprocess.DEVNULL if local_file else subprocess.PIPE),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 proc = self.proc
             log.info("Bemondás: %s (hangerő %s%%)", url, eff_vol)
+            errs = []
+            err_t = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
+            err_t.start()
+            if not local_file:
+                threading.Thread(target=self._feed, args=(gen, resp, head, proc), daemon=True).start()
+                resp = None   # innentől a _feed zárja
             try:
-                _out, err = proc.communicate(timeout=MAX_PLAY_SECONDS)
+                proc.wait(timeout=MAX_PLAY_SECONDS)
             except subprocess.TimeoutExpired:
                 log.warning("A bemondás túllépte a %d mp-et, leállítva", MAX_PLAY_SECONDS)
                 proc.kill()
-                proc.communicate()
+                proc.wait()
             else:
+                err_t.join(2)
                 if proc.returncode not in (0, -signal.SIGTERM):
-                    log.warning("mpv hiba (%s): %s", proc.returncode, (err or b"").decode(errors="replace")[-300:])
+                    err = b"".join(e for e in errs if e)
+                    log.warning("mpv hiba (%s): %s", proc.returncode, err.decode(errors="replace")[-300:])
         except OSError as e:
             log.error("Nem indult a lejátszás: %s", e)
         finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except (OSError, http.client.HTTPException):
+                    pass
             ducker.stop()
             with self.lock:
                 self.threads.discard(threading.current_thread())
@@ -350,6 +622,8 @@ class Player:
             self.proc.terminate()
 
     def _ipc(self, command):
+        if not IPC_PATH:
+            return False
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.settimeout(1)
@@ -418,6 +692,7 @@ def play_test_sample(cfg=None):
 def make_handler(cfg, player):
     class Handler(BaseHTTPRequestHandler):
         server_version = "Pi5TouchHomeSpeaker/1.0"
+        timeout = REQUEST_TIMEOUT   # socket időkorlát (lassú kliens ne tartson fel szálat)
 
         def log_message(self, fmt, *args):
             log.debug("%s %s", self.client_address[0], fmt % args)
@@ -432,14 +707,19 @@ def make_handler(cfg, player):
             self.wfile.write(body)
 
         def _authorized(self):
+            # A token opcionális: üresen (alapérték, az Otthon rendszer így küld) nincs ellenőrzés.
             if not cfg["token"]:
                 return True
             auth = self.headers.get("Authorization", "")
-            return auth[:7].lower() == "bearer " and auth[7:].strip() == cfg["token"]
+            if auth[:7].lower() != "bearer ":
+                return False
+            return hmac.compare_digest(auth[7:].strip().encode("utf-8"), cfg["token"].encode("utf-8"))
 
         def _body(self):
             try:
-                n = min(int(self.headers.get("Content-Length") or 0), MAX_BODY)
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > MAX_BODY:
+                    raise ValueError("túl nagy kérés")
                 raw = self.rfile.read(n) if n > 0 else b""
                 data = json.loads(raw.decode("utf-8")) if raw.strip().startswith(b"{") else {}
                 return data if isinstance(data, dict) else {}
@@ -448,6 +728,13 @@ def make_handler(cfg, player):
 
         def _handle(self, method):
             path = self.path.split("?", 1)[0].lower()
+            if method == "POST":
+                try:
+                    if int(self.headers.get("Content-Length") or 0) > MAX_BODY:
+                        self.close_connection = True
+                        return self._send(413, {"status": "error", "message": "Túl nagy kérés (413)"})
+                except ValueError:
+                    return self._send(400, {"status": "error", "message": "Hibás Content-Length"})
             body = self._body() if method == "POST" else {}
             if not self._authorized():
                 log.warning("Elutasítva (401): %s %s", self.client_address[0], path)
@@ -475,7 +762,7 @@ def make_handler(cfg, player):
             elif path == "/test":
                 wav = make_test_wav()
                 record_last_play(self.client_address[0], kind="test")
-                player.play(wav, None, raw_volume=True)
+                player.play(wav, None, raw_volume=True, local_file=True)
             elif path == "/pause":
                 player.pause()
             elif path == "/resume":
@@ -500,6 +787,39 @@ def make_handler(cfg, player):
     return Handler
 
 
+class SpeakerHTTPServer(ThreadingHTTPServer):
+    """Csak helyi hálózati kliens, legfeljebb MAX_CLIENTS egyidejű kérés (a többit lezárja)."""
+    daemon_threads = True
+    request_queue_size = MAX_CLIENTS
+
+    def __init__(self, addr, handler, max_clients=MAX_CLIENTS):
+        super().__init__(addr, handler)
+        self._slots = threading.BoundedSemaphore(max_clients)
+
+    def verify_request(self, request, client_address):
+        if client_allowed(client_address[0]):
+            return True
+        log.warning("Elutasítva (nem helyi hálózat): %s", client_address[0])
+        return False
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            log.warning("Túl sok egyidejű kérés, lezárva: %s", client_address[0])
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 def _log_exception(exc_type, exc, tb):
     """Váratlan hiba a naplóba (journalctl), ne az Ubuntu hibajelentőjébe (apport)."""
     log.error("váratlan hiba", exc_info=(exc_type, exc, tb))
@@ -518,8 +838,7 @@ def main():
         print(msg, file=sys.stderr)
         sys.exit(1)
     player = Player(cfg)
-    server = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))
-    server.daemon_threads = True
+    server = SpeakerHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))
     log.info("Hangszóró fut a :%s porton (%s, hangerő: %d%%, bemondás alatt: %s %d%%)", cfg["port"],
              "Bearer tokennel" if cfg["token"] else "token nélkül",
              cfg["volume"], cfg["duck_mode"], cfg["duck_level"])

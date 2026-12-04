@@ -898,6 +898,10 @@ class ServicesUI:
                 e = err.strip().splitlines()
                 self.spk_status.set_label("Mentve (szolgáltatás: " + (e[-1] if e else "nem fut") + ")")
             self._speaker_refresh_live()
+            # Aktív tűzfal (ufw / firewalld) mellett a port csak a helyi hálózatról legyen nyitva
+            fw = (("speaker-fw", "on", int(self._spk_cfg.get("port", 8124))) if enable
+                  else ("speaker-fw", "off"))
+            self.m.run_async(self.m.root_cmd(*fw), timeout=60)
         self.m.run_async(cmd, done, 10)
 
     def _speaker_set_duck_mode(self, mode):
