@@ -78,19 +78,13 @@ def settings_path(path=None):
 
 def detect_power_supply(fw_path=None):
     """Alapérték a config.txt-ből: ha usb_max_current_enable=1 → non_official."""
-    p = fw_path or FW_CONFIG
+    # Közös, szekciótudatos logika ([all] / [pi5] / fejléc előtti rész): src/pth_fwcfg.py
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            text = f.read()
-    except OSError:
+        import pth_fwcfg
+    except ImportError:
         return "official"
-    sect = "all"
-    for ln in text.splitlines():
-        ln = ln.strip()
-        if ln.startswith("[") and ln.endswith("]"):
-            sect = ln[1:-1].strip().lower()
-        elif sect == "all" and ln.split("#", 1)[0].strip() == "usb_max_current_enable=1":
-            return "non_official"
+    if pth_fwcfg.usb_max_current_enabled(fw_path or FW_CONFIG):
+        return "non_official"
     return "official"
 
 

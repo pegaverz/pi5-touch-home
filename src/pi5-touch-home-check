@@ -49,7 +49,12 @@ WARNS=0
 ok()   { [ "$BRIEF" = 1 ] || echo "  [OK]       $*"; }
 err()  { ERRS=$((ERRS + 1)); [ "$BRIEF" = 1 ] || echo "  [HIBA]     $*"; }
 warn() { WARNS=$((WARNS + 1)); [ "$BRIEF" = 1 ] || echo "  [FIGYELEM] $*"; }
+info() { [ "$BRIEF" = 1 ] || echo "  [INFO]     $*"; }
 sect() { [ "$BRIEF" = 1 ] || echo -e "\n==> $*"; }
+
+# Közös, szekciótudatos config.txt logika (pth_fwcfg.py)
+FWCFG_PY="$APP/pth_fwcfg.py"
+[ -f "$FWCFG_PY" ] || FWCFG_PY="$(cd "$(dirname "$0")" && pwd)/pth_fwcfg.py"
 
 # 1. Csomagok (packages.txt)
 sect "Csomagok (packages.txt)"
@@ -81,6 +86,7 @@ sect "Fájlok és parancsok"
 REQ_FILES=(
     "$APP/launcher.py"
     "$APP/settings.py"
+    "$APP/pth_fwcfg.py"
     "$APP/android.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
@@ -371,10 +377,19 @@ fi
 # 6. Táp és config.txt
 sect "Táp és firmware (config.txt)"
 if [ -f "$FW_CFG" ]; then
-    if tr -d '\r' < "$FW_CFG" | grep -q '^usb_max_current_enable=1$'; then
-        ok "usb_max_current_enable=1 jelen van ($FW_CFG)"
+    USB_ST="$(python3 "$FWCFG_PY" usb-status "$FW_CFG" 2>/dev/null || echo unknown)"
+    if [ "$USB_ST" = effective ]; then
+        ok "usb_max_current_enable=1 jelen van és érvényes ($FW_CFG, [all]/[pi5] rész)"
+    elif [ "$USB_ST" != missing ] && [ "$USB_ST" != ineffective ]; then
+        err "A $FW_CFG nem ellenőrizhető (hiányzik a $FWCFG_PY?)"
     elif [ "$PSU_MODE" = "non_official" ]; then
-        err "Nem gyári táp van beállítva, de HIÁNYZIK az usb_max_current_enable=1 a $FW_CFG-ből!"
+        if [ "$USB_ST" = ineffective ]; then
+            err "Nem gyári táp van beállítva, de az usb_max_current_enable=1 NEM ÉRVÉNYES Pi 5-ön (pl. [pi4]/[cm4] szekcióban van) – $FW_CFG"
+        else
+            err "Nem gyári táp van beállítva, de HIÁNYZIK az usb_max_current_enable=1 a $FW_CFG-ből!"
+        fi
+    elif [ "$USB_ST" = ineffective ]; then
+        warn "Gyári táp mód; az usb_max_current_enable=1 szerepel, de Pi 5-ön nem érvényes szekcióban ($FW_CFG)"
     else
         ok "Gyári táp mód (usb_max_current_enable=1 nincs beállítva)"
     fi

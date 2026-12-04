@@ -14,7 +14,8 @@ chmod +x "$T/vc"
 ROOT_SRC="$(dirname "$0")/src/pi5-touch-home-root"
 [ -f "$ROOT_SRC" ] || ROOT_SRC="$(dirname "$0")/../src/pi5-touch-home-root"
 [ -f "$ROOT_SRC" ] || ROOT_SRC="$(dirname "$0")/pi5-touch-home-root"
-sed -e "s#^FW=.*#FW=$T/config.txt#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^VC=.*#VC=$T/vc#" \
+FWCFG_SRC="$(cd "$(dirname "$ROOT_SRC")" && pwd)/pth_fwcfg.py"
+sed -e "s#^FW=.*#FW=$T/config.txt#" -e "s#^FWCFG=.*#FWCFG=$FWCFG_SRC#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^VC=.*#VC=$T/vc#" \
     -e "s#/sys/devices/system/cpu/cpufreq/policy#$T/pol/policy#" \
     -e "s#systemctl --no-block reboot#echo ÚJRAINDÍTÁS#" -e "s#install -d -m 755#mkdir -p#" \
     "$ROOT_SRC" > "$T/rt"
@@ -78,5 +79,21 @@ printf '[all]\r\narm_freq=2000\r\n[pi4]\r\nx=1\r\n[all]\r\nusb_max_current_enabl
 rm -f "$T/state/"*
 step "CRLF: clock cpu 2100" 0 clock cpu 2100
 cat -A "$T/config.txt" | tr '\n' ' '; echo
+check "printf '[all]\r\narm_freq=2100\r\n[pi4]\r\nx=1\r\n[all]\r\nusb_max_current_enable=1\r\n' | cmp -s - $T/config.txt" "CRLF megmaradt, csak az arm_freq változott"
+check "[ -f $T/config.txt.pi5-touch-home-orig ]" "eredeti mentés (.pi5-touch-home-orig)"
+echo "--- psu non_official: [cm4] szekció a végén"
+printf '[all]\narm_freq=2000\n[cm4]\ndtoverlay=dwc2\n' > "$T/config.txt"
+step "psu non_official" 0 psu non_official
+check "[ \"\$(python3 $FWCFG_SRC usb-status $T/config.txt)\" = effective ]" "usb_max_current_enable=1 érvényes ([all] alá került)"
+check "[ \"\$(tr -d '\r' < $T/config.txt | tail -n2 | tr '\n' ' ')\" = '[all] usb_max_current_enable=1 ' ]" "a végére: [all] + usb sor"
+step "psu non_official (újra: nem ír)" 0 psu non_official
+check "[ \"\$(grep -c usb_max_current_enable $T/config.txt)\" = 1 ]" "nincs duplikált sor"
+step "psu official (nem töröl)" 0 psu official
+check "tr -d '\r' < $T/config.txt | grep -qx usb_max_current_enable=1" "official után is megmaradt"
+echo "--- usb sor [pi4] alatt (nem érvényes) + órajel írás"
+printf '[all]\narm_freq=2000\n[pi4]\nusb_max_current_enable=1\n' > "$T/config.txt"
+rm -f "$T/state/"*
+step "clock cpu 2100" 0 clock cpu 2100
+check "grep -qx usb_max_current_enable=1 $T/config.txt" "a [pi4] alatti usb sor is megmaradt"
 echo; [ "$FAIL" = 0 ] && echo "MINDEN RENDBEN" || echo "VOLT HIBA"
 exit "$FAIL"

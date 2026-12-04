@@ -9,7 +9,7 @@ echo 2000000 > "$T/pol/policy0/scaling_max_freq"
 RUN=$(sudo -n /usr/bin/vcgencmd get_config arm_freq | cut -d= -f2)
 printf '[all]\narm_freq=%s\nusb_max_current_enable=1\n' "$RUN" > "$T/config.txt"
 printf '#!/bin/sh\necho "$2=%s"\n' "$RUN" > "$T/vc"; chmod +x "$T/vc"
-sed -e "s#^FW=.*#FW=$T/config.txt#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^VC=.*#VC=$T/vc#" \
+sed -e "s#^FW=.*#FW=$T/config.txt#" -e "s#^FWCFG=.*#FWCFG=$K/src/pth_fwcfg.py#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^VC=.*#VC=$T/vc#" \
     -e "s#/sys/devices/system/cpu/cpufreq/policy#$T/pol/policy#" -e "s#install -d -m 755#mkdir -p#" \
     -e "s#systemctl --no-block reboot#echo ÚJRAINDÍTÁS#" "$K/src/pi5-touch-home-root" > "$T/rt"
 printf 'cpu_verified=1800\ngpu_verified=960\n' > "$T/state/clock"

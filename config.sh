@@ -50,6 +50,7 @@ log "Launcher és munkamenet ($APP)"
 install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
+install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
 install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
 install -m 644 "$SRC/src/android_ui.py" "$APP/android_ui.py"
@@ -98,11 +99,16 @@ TZ_VAL="$(python3 "$APP/settings.py" get timezone "$SETTINGS_FILE" 2>/dev/null |
 PSU_MODE="$(python3 "$APP/settings.py" get power_supply "$SETTINGS_FILE" 2>/dev/null || echo official)"
 FW_CFG=/boot/firmware/config.txt
 USB_OK=1
-if [ "$PSU_MODE" = "non_official" ] && [ -f "$FW_CFG" ] &&
-   ! tr -d '\r' < "$FW_CFG" | grep -q '^usb_max_current_enable=1$'; then
+# Szekciótudatos ellenőrzés (közös logika: pth_fwcfg.py – [all] / [pi5] / fejléc előtti rész)
+USB_ST="$(python3 "$APP/pth_fwcfg.py" usb-status "$FW_CFG" 2>/dev/null || echo unknown)"
+if [ "$PSU_MODE" = "non_official" ] && [ -f "$FW_CFG" ] && [ "$USB_ST" != effective ]; then
     USB_OK=0
-    warn "Nem gyári táp van beállítva, de a $FW_CFG-ből HIÁNYZIK az usb_max_current_enable=1 sor!"
-    warn "Ne indítsd újra, amíg vissza nem kerül az utolsó [all] részbe."
+    if [ "$USB_ST" = ineffective ]; then
+        warn "Nem gyári táp van beállítva, de az usb_max_current_enable=1 a $FW_CFG-ben NEM ÉRVÉNYES Pi 5-ön (pl. [pi4]/[cm4] szekcióban van)!"
+    else
+        warn "Nem gyári táp van beállítva, de a $FW_CFG-ből HIÁNYZIK az usb_max_current_enable=1 sor!"
+    fi
+    warn "Ne indítsd újra, amíg vissza nem kerül az utolsó [all] részbe (sudo /opt/pi5-touch-home/pi5-touch-home-root psu non_official)."
 fi
 
 # Könyvtár mappa: ~/Könyvtár (almappák: Képek, Képernyőképek, Dokumentumok, Zene, SSH)

@@ -57,24 +57,37 @@ case "$PI_MODEL" in
 esac
 
 # ---------------------------------------------------------------------
-# USB áramkorlát ellenőrzése: a meglévő usb_max_current_enable=1 sort SOHA nem
-# töröljük (nem gyári / nem USB-PD tápnál enélkül a Pi 5 nem indul el).
-# Ha a felhasználó --non-official-psu kapcsolóval futtatja, idempotensen beírjuk.
+# A config.txt / cmdline.txt írása KIZÁRÓLAG a közös logikával (src/pth_fwcfg.py) történik:
+# zár → ideiglenes fájl → ellenőrzés → mentés → atomi csere + sync. Az usb_max_current_enable=1
+# sort SOHA nem töröljük (nem gyári / nem USB-PD tápnál enélkül a Pi 5 nem indul el).
+FWCFG="$SRC/src/pth_fwcfg.py"
+[ -f "$FWCFG" ] || { echo "!! Hiányzik: $FWCFG" >&2; exit 1; }
 CFG=/boot/firmware/config.txt
 if [ -f "$CFG" ]; then
-    if tr -d '\r' < "$CFG" | grep -q '^usb_max_current_enable=1$'; then
-        log "Nem gyári táp észlelve (usb_max_current_enable=1 jelen van, megmarad)"
+    USB_ST="$(python3 "$FWCFG" usb-status "$CFG")"
+    if [ "$USB_ST" = effective ]; then
+        log "Nem gyári táp észlelve (usb_max_current_enable=1 jelen van és érvényes, megmarad)"
     elif [ "$NON_OFFICIAL_PSU" = 1 ]; then
-        log "USB áramkorlát feloldása (usb_max_current_enable=1)"
-        cp "$CFG" "$CFG.pi5-touch-home-backup-usb"
-        sed -i '/^usb_max_current_enable=/d' "$CFG"
-        [ -z "$(tail -c1 "$CFG")" ] || echo >> "$CFG"
-        LAST="$(tr -d '\r' < "$CFG" | grep '^\[' | tail -n1 | tr '[:upper:]' '[:lower:]')"
-        [ -z "$LAST" ] || [ "$LAST" = "[all]" ] || printf '\n[all]\n' >> "$CFG"
-        echo 'usb_max_current_enable=1' >> "$CFG"
-        sync
+        log "USB áramkorlát feloldása (usb_max_current_enable=1 az utolsó [all] részbe)"
+        # Csak hozzáír, semmit nem töröl; hiba esetén az eredeti config.txt változatlan marad
+        python3 "$FWCFG" ensure-usb "$CFG" >/dev/null ||
+            { echo "!! A config.txt írása nem sikerült – az eredeti változatlan. Telepítés leállítva." >&2; exit 1; }
+        [ "$(python3 "$FWCFG" usb-status "$CFG")" = effective ] ||
+            { echo "!! Az usb_max_current_enable=1 nem érvényes a config.txt-ben – telepítés leállítva." >&2; exit 1; }
+    elif [ "$USB_ST" = ineffective ]; then
+        warn "Az usb_max_current_enable=1 szerepel a $CFG-ben, de Pi 5-ön NEM érvényes szekcióban ([pi4]/[cm4]…)."
+        warn "Nem gyári tápnál futtasd újra: sudo bash $0 --non-official-psu"
     fi
 fi
+
+# A telepítő által kikapcsolt elemek listája (az uninstall csak ezeket állítja vissza)
+CHANGES_LIST=/var/lib/pi5-touch-home/disabled-units
+record_change() {
+    install -d -m 755 /var/lib/pi5-touch-home
+    [ -f "$CHANGES_LIST" ] ||
+        echo "# Pi5 Touch Home: a telepítő által kikapcsolt / átírt elemek (az uninstall ezeket állítja vissza)" > "$CHANGES_LIST"
+    grep -qxF -- "$1" "$CHANGES_LIST" || echo "$1" >> "$CHANGES_LIST"
+}
 
 # ---------------------------------------------------------------------
 log "1/8 Rendszer frissítése"
