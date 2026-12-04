@@ -65,7 +65,7 @@ else
     MISSING_PKGS=""
     while read -r p; do
         [ -n "$p" ] || continue
-        if ! grep -qx "$p" <<< "$INSTALLED"; then
+        if ! grep -qxF -- "$p" <<< "$INSTALLED"; then
             MISSING_PKGS="$MISSING_PKGS $p"
         fi
     done < <(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
@@ -249,7 +249,9 @@ if [ "$SMB_ON" = "true" ]; then
     else
         err "SMB be van kapcsolva a settings.json-ban, de a wsdd-server nem fut"
     fi
-    if [ "$EUID" -eq 0 ] && command -v ufw >/dev/null 2>&1 &&
+    if [ "$EUID" -ne 0 ] && { command -v ufw >/dev/null 2>&1 || [ -x /usr/sbin/ufw ]; }; then
+        info "Tűzfal (ufw) wsdd szabályai nem ellenőrizve – ehhez sudo kell: sudo pi5-touch-home-check"
+    elif [ "$EUID" -eq 0 ] && command -v ufw >/dev/null 2>&1 &&
        LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
         UFW_RULES="$(LC_ALL=C ufw status 2>/dev/null || true)"
         if grep -q '3702/udp' <<< "$UFW_RULES" && grep -q '5357/tcp' <<< "$UFW_RULES"; then
@@ -287,8 +289,10 @@ if [ -f "$SSHD_DROPIN" ]; then
         else
             err "Hibás SSH drop-in beállítás (sshd -t hiba): $SSHD_DROPIN"
         fi
+    elif [ "$EUID" -ne 0 ]; then
+        info "SSH drop-in jelen van ($SSHD_DROPIN), az érvényessége (sshd -t) nem ellenőrizve – ehhez sudo kell: sudo pi5-touch-home-check"
     else
-        ok "SSH drop-in jelen van ($SSHD_DROPIN)"
+        warn "SSH drop-in jelen van ($SSHD_DROPIN), de az sshd nem található az ellenőrzéshez"
     fi
 else
     ok "SSH drop-in nincs felülírva (Ubuntu alapbeállítás)"
@@ -417,6 +421,19 @@ if [ "$ERRS" = 0 ]; then
 fi
 
 echo "Összegzés: $ERRS hiba található.${WARN_TXT}"
+# Csak root tulajdonú, mások által nem írható config.sh futhat automatikusan rootként
+# (a fájl és a szülőmappája is): különben egy felhasználói módosítás rootként futna.
+cfg_sh_trusted() {
+    local f="$1" d o m
+    d="$(dirname "$f")"
+    for o in "$f" "$d"; do
+        [ -e "$o" ] && [ ! -L "$o" ] || return 1
+        [ "$(stat -c %u "$o" 2>/dev/null)" = 0 ] || return 1
+        m="$(stat -c %a "$o" 2>/dev/null)" || return 1
+        (( (8#$m & 8#022) == 0 )) || return 1
+    done
+    return 0
+}
 if [ "$NO_FIX" = 0 ] && [ -t 0 ]; then
     CFG_SH=""
     if [ -f "$APP/source-dir" ]; then
@@ -424,12 +441,16 @@ if [ "$NO_FIX" = 0 ] && [ -t 0 ]; then
         [ -f "$CAND" ] && CFG_SH="$CAND"
     fi
     [ -z "$CFG_SH" ] && [ -f "$H/pi5-touch-home/config.sh" ] && CFG_SH="$H/pi5-touch-home/config.sh"
-    if [ -n "$CFG_SH" ]; then
+    if [ -n "$CFG_SH" ] && ! cfg_sh_trusted "$CFG_SH"; then
+        echo "A javító szkript ($CFG_SH) nem root tulajdonú, vagy más is írhatja (a fájl vagy a mappája),"
+        echo "ezért nem futtatom automatikusan rootként. Ha megbízol benne, futtasd kézzel:"
+        echo "  sudo bash $CFG_SH"
+    elif [ -n "$CFG_SH" ]; then
         read -rp "Futtassam a javítást (config.sh)? (i/n) " ans
         case "$ans" in
             i|I|igen|IGEN)
                 if [ "$EUID" -eq 0 ]; then
-                    exec bash "$CFG_SH"
+                    SUDO_USER="$U" exec bash "$CFG_SH"
                 else
                     exec sudo bash "$CFG_SH"
                 fi ;;
