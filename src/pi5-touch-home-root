@@ -1158,6 +1158,10 @@ app-update)
     [ -d "$APP_DIR" ] && cp -a "$APP_DIR" "$BACKUP_DIR/opt"
     [ -d "$SRC_DIR" ] && cp -a "$SRC_DIR" "$BACKUP_DIR/src"
 
+    # Rootként a felhasználó mappáján a git „dubious ownership” hibával megállna;
+    # a parancssori -c safe.directory védett beállítás, csak erre a mappára szól.
+    sgit() { git -c "safe.directory=$SRC_DIR" -C "$SRC_DIR" "$@"; }
+
     echo "PROGRESS 25 Új változat letöltése a GitHubról…"
     if [ ! -d "$SRC_DIR/.git" ]; then
         # Átállás git nélküli (feltöltött) telepítésről git klónra; a felhasználói
@@ -1171,26 +1175,26 @@ app-update)
         rm -rf "$SRC_DIR"
         mv "$TMP_CLONE" "$SRC_DIR"
     else
-        git -C "$SRC_DIR" remote set-url origin "$APP_REPO_URL" 2>/dev/null || \
-            git -C "$SRC_DIR" remote add origin "$APP_REPO_URL" 2>/dev/null || true
-        if ! git -C "$SRC_DIR" fetch --tags --prune origin >/dev/null 2>&1; then
+        sgit remote set-url origin "$APP_REPO_URL" 2>/dev/null || \
+            sgit remote add origin "$APP_REPO_URL" 2>/dev/null || true
+        if ! sgit fetch --tags --prune origin >/dev/null 2>&1; then
             app_rollback "git fetch hiba"
         fi
     fi
 
     echo "PROGRESS 40 Kiválasztott verzió ellenőrzése ($REF)…"
     if [ "$CHAN" = "stable" ]; then
-        if ! git -C "$SRC_DIR" checkout --force "tags/$REF" >/dev/null 2>&1 && \
-           ! git -C "$SRC_DIR" checkout --force "$REF" >/dev/null 2>&1; then
+        if ! sgit checkout --force "tags/$REF" >/dev/null 2>&1 && \
+           ! sgit checkout --force "$REF" >/dev/null 2>&1; then
             app_rollback "nem található a verziócímke: $REF"
         fi
     else
         if [ "$REF" = "dev" ]; then
-            if ! git -C "$SRC_DIR" checkout --force -B dev origin/dev >/dev/null 2>&1; then
+            if ! sgit checkout --force -B dev origin/dev >/dev/null 2>&1; then
                 app_rollback "nem található az origin/dev ág"
             fi
         else
-            if ! git -C "$SRC_DIR" checkout --force "$REF" >/dev/null 2>&1; then
+            if ! sgit checkout --force "$REF" >/dev/null 2>&1; then
                 app_rollback "nem található a commit: $REF"
             fi
         fi

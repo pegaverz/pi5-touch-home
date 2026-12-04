@@ -127,7 +127,33 @@ try:
 except Exception:
     release = ""
 commit, datum, files = None, None, {}
+
+
+def git_out(*args):
+    # A config.sh rootként fut, a forrás a felhasználóé: safe.directory nélkül a git
+    # „dubious ownership” hibával megtagadná (a parancssori -c védett beállítás).
+    return subprocess.check_output(
+        ["git", "-c", "safe.directory=" + os.path.abspath(src), "-C", src] + list(args),
+        text=True, stderr=subprocess.DEVNULL).strip()
+
+
+# Git munkakönyvtárnál a valódi HEAD az elsődleges: a .build-version csak git
+# hookokkal frissül, elavult értéke végtelen „frissítés elérhető” hurkot okozna.
+if os.path.exists(os.path.join(src, ".git")):
+    try:
+        commit = git_out("rev-parse", "--short=7", "HEAD")
+        datum = git_out("log", "-1", "--format=%cs")
+        for ln in git_out("ls-tree", "-r", "HEAD", "setup.sh", "config.sh", "android.sh",
+                          "packages.txt", "VERSION", "src/").splitlines():
+            meta, _tab, rel = ln.partition("\t")
+            p = meta.split()
+            if rel and len(p) == 3 and p[1] == "blob":
+                files[rel] = p[2]
+    except Exception:
+        commit, datum, files = None, None, {}
 for meta_name in (".build-version", "VERSION"):
+    if commit:
+        break
     p_meta = os.path.join(src, meta_name)
     if not os.path.isfile(p_meta):
         continue
@@ -145,18 +171,6 @@ for meta_name in (".build-version", "VERSION"):
         pass
     if commit:
         break
-if not commit and os.path.isdir(os.path.join(src, ".git")):
-    try:
-        commit = subprocess.check_output(
-            ["git", "-C", src, "rev-parse", "--short=7", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL
-        ).strip()
-        datum = subprocess.check_output(
-            ["git", "-C", src, "log", "-1", "--format=%cs"],
-            text=True, stderr=subprocess.DEVNULL
-        ).strip()
-    except Exception:
-        pass
 changed = []
 for rel, want in files.items():
     try:
