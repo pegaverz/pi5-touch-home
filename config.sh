@@ -817,7 +817,28 @@ systemctl enable pi5-touch-home-ssh-sync.service >/dev/null 2>&1
 # A meglévő kulcsos kapcsolatok megmaradnak (reload, nem restart; csak az újakra hat)
 "$APP/pi5-touch-home-root" ssh sync >/dev/null 2>&1 || warn "SSH szinkronizálási hiba (sshd drop-in)"
 
+# Félbemaradt app-frissítés (áramszünet / leállítás a config.sh alatt) helyreállítása
+# indításkor, a felület indulása előtt: a /opt vissza a frissítés előtti mentésből
+cat > /etc/systemd/system/pi5-touch-home-update-recover.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: felbemaradt frissites helyreallitasa inditaskor
+ConditionPathExists=/var/lib/pi5-touch-home/app-update-pending
+RequiresMountsFor=/var/lib /opt
+Before=greetd.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pi5-touch-home/pi5-touch-home-root app-update-recover
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable pi5-touch-home-update-recover.service >/dev/null 2>&1 ||
+    warn "pi5-touch-home-update-recover.service nem engedélyezhető"
+
 # Napi egyszeri Linux frissítés-ellenőrzés (csak ellenőriz, magától SOHA nem frissít!)
+# 75 = épp fut egy frissítés, az ellenőrzés kimaradt (nem hiba)
 cat > /etc/systemd/system/pi5-touch-home-update-check.service <<'EOF'
 [Unit]
 Description=Pi5 Touch Home: napi frissites-ellenorzes (apt + snap, telepites nelkul)
@@ -826,6 +847,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/opt/pi5-touch-home/pi5-touch-home-root update check
+SuccessExitStatus=75
 EOF
 cat > /etc/systemd/system/pi5-touch-home-update-check.timer <<'EOF'
 [Unit]

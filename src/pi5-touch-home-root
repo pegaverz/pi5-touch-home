@@ -27,6 +27,8 @@
 #                                                    (élőnél az időzítő újra), PermitRootLogin no
 #   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról a saját root tárolóból
 #                                                    (/var/lib/pi5-touch-home/repo; mentéssel és rollback-kel)
+#   pi5-touch-home-root app-update-recover           Félbemaradt app-frissítés helyreállítása (indításkor:
+#                                                    pi5-touch-home-update-recover.service; /opt a mentésből)
 #   pi5-touch-home-root android-tune [USER]          Tartós Android-beállítások (prop, animáció, DPI, takarítás)
 #   pi5-touch-home-root waydroid-tune [USER]         Az android-tune álneve
 #   pi5-touch-home-root waydroid-state               Waydroid konténer állapota (RUNNING | FROZEN | STOPPED)
@@ -93,6 +95,11 @@ APP_REPO=$STATE/repo
 APP_INSTALLED=$STATE/app-installed   # a ténylegesen telepített commit (teljes sha)
 APP_GIT_FILE_PROTO=never             # helyi (file) git protokoll tiltva; csak a homokozó teszt engedi
 APP_HOME_OVERRIDE=""
+# Közös frissítési zár (app-update, app-update-recover, update run / check): egyszerre egy
+APP_LOCK_FILE=/run/pi5-touch-home-update.lock
+APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője (helyreállításhoz)
+APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
+UPD_LOG=$STATE/update-run.log           # az apt / snap teljes kimenete (előző futás: .1)
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
 CPU_DEFAULT=2400
@@ -1057,6 +1064,107 @@ echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
     return "$rc"
 }
 
+# ---------------------------------------------------------------------
+# Frissítő (update, app-update, app-update-recover) közös részei
+
+# Közös zár (flock): egyszerre egy frissítés. A zár a folyamattal együtt megszűnik (kill vagy
+# áramszünet után sem ragad be), a gyermekfolyamatok (config.sh, apt) pedig 9>&- mellett
+# futnak, így egy háttérben maradó démon sem tarthatja meg – a frissítő nem zárhatja ki magát.
+upd_lock() {
+    exec 9>>"$APP_LOCK_FILE" || { echo "a frissítési zár nem nyitható meg ($APP_LOCK_FILE)" >&2; exit 2; }
+    if [ "${1:-0}" -gt 0 ]; then flock -w "$1" 9; else flock -n 9; fi || {
+        echo "Már fut egy frissítés – várd meg a végét, utána próbáld újra." >&2
+        exit 75
+    }
+}
+# Napló: a hosszú kimenet (apt, config.sh) fájlba kerül (az előző futásé: .1), a hívó csak a
+# PROGRESS sorokat és a hibaüzenetet kapja. A hívó (launcher) kilépése így nem töri el a
+# frissítést: a SIGPIPE ki van kapcsolva, a kiírási hiba nem állítja meg a folyamatot.
+log_open() {
+    [ -f "$1" ] && [ ! -L "$1" ] && mv -f -- "$1" "$1.1"
+    rm -f -- "$1"
+    : > "$1" && chmod 644 "$1"
+}
+log_tail() { tail -n 1 "$1" 2>/dev/null | tr -d '\r' | cut -c1-200; }
+
+gitsafe() {
+    git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+        -c protocol.file.allow="$APP_GIT_FILE_PROTO" \
+        -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+        -c "safe.directory=$APP_REPO" "$@"
+}
+rgit() { gitsafe -C "$APP_REPO" "$@"; }
+
+# A saját tároló rendben van-e (nem symlink, root tulajdonú, érvényes git könyvtár)
+repo_ok() {
+    [ -d "$APP_REPO" ] && [ ! -L "$APP_REPO" ] && [ -d "$APP_REPO/.git" ] && [ ! -L "$APP_REPO/.git" ] || return 1
+    if [ "$(id -u)" -eq 0 ]; then
+        [ "$(stat -c %u "$APP_REPO")" = 0 ] && [ "$(stat -c %u "$APP_REPO/.git")" = 0 ] || return 1
+    fi
+    rgit rev-parse --git-dir >/dev/null 2>&1
+}
+
+# A /opt visszaállítása egy mentésből: a mentés másolata a /opt mellé kerül, majd cserével
+# a helyére (a régi /opt egészében kikerül, nem csak felülíródik).
+app_restore_opt() {
+    local src="$1" tmp="$APP_DIR.rollback"
+    [ -d "$src" ] || return 1
+    rm -rf -- "$tmp" "$APP_DIR.failed"
+    cp -a -- "$src" "$tmp" || { rm -rf -- "$tmp"; return 1; }
+    if [ -e "$APP_DIR" ]; then
+        mv -T -- "$APP_DIR" "$APP_DIR.failed" || { rm -rf -- "$tmp"; return 1; }
+    fi
+    if mv -T -- "$tmp" "$APP_DIR"; then
+        rm -rf -- "$APP_DIR.failed"
+        sync
+        return 0
+    fi
+    [ -e "$APP_DIR.failed" ] && mv -T -- "$APP_DIR.failed" "$APP_DIR"
+    rm -rf -- "$tmp"
+    return 1
+}
+
+# Félbemaradt frissítés jelzője: a config.sh indulása előtt íródik, siker vagy visszaállítás
+# után törlődik. Ha megmarad (áramszünet, kill, leállítás a frissítés közben), indításkor a
+# pi5-touch-home-update-recover.service, vagy legkésőbb a következő frissítés helyreállít.
+app_pending_write() {   # MENTÉS ELŐZŐ_SHA RÉGI_HEAD TELEPÍTETT_ELŐTTE
+    printf 'backup=%s\nprev=%s\nold_head=%s\ninstalled=%s\nstarted=%s\n' \
+        "$1" "$2" "$3" "$4" "$(date +%s)" > "$APP_PENDING.tmp" &&
+        chmod 644 "$APP_PENDING.tmp" && mv -f -- "$APP_PENDING.tmp" "$APP_PENDING" && sync
+}
+
+# Helyreállítás a jelző alapján: /opt a mentésből, a tároló és az app-installed az előző
+# állapotra. A rendszerfájlokat (/etc) a következő frissítés / Újratelepítés config.sh-ja
+# hozza rendbe. Idempotens: újra megszakítva újra futtatható. Hiba: 1 (a jelző akkor is törlődik,
+# hogy a frissítő soha ne ragadjon be; a következő frissítés úgyis teljesen újratelepít).
+app_recover_pending() {
+    [ -f "$APP_PENDING" ] || return 0
+    local bk prev oh inst to ok=1
+    bk="$(kv_get backup "$APP_PENDING")"
+    prev="$(kv_get prev "$APP_PENDING")"
+    oh="$(kv_get old_head "$APP_PENDING")"
+    inst="$(kv_get installed "$APP_PENDING")"
+    if [[ "$bk" =~ ^"$APP_BACKUPS"/prev-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && [ ! -L "$bk" ] && [ -d "$bk/opt" ]; then
+        app_restore_opt "$bk/opt" || ok=0
+    else
+        ok=0
+    fi
+    to="$prev"
+    [[ "$to" =~ ^[0-9a-f]{40}$ ]] || to="$oh"
+    if [[ "$to" =~ ^[0-9a-f]{40}$ ]] && repo_ok; then
+        rgit checkout -q --force --detach "$to" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1
+    fi
+    if [[ "$inst" =~ ^[0-9a-f]{40}$ ]]; then
+        printf '%s\n' "$inst" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
+            mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
+    elif [ "$inst" = none ]; then
+        rm -f -- "$APP_INSTALLED"
+    fi
+    rm -f -- "$APP_PENDING"
+    sync
+    [ "$ok" = 1 ]
+}
+
 case "${1:-}" in
 fan)
     H="$(fan_hwmon)" || { echo "nincs ventilátor" >&2; exit 2; }
@@ -1508,27 +1616,41 @@ update)
     }
     case "$SUB" in
     check)
+        # Futó frissítés alatt nem ellenőriz (az apt zárja miatt a frissítés hibára futhatna)
+        upd_lock 0
         export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
         # Hibás csomaglista-frissítésnél nem írjuk felül az állapotot (epoch), különben
         # a régi listákból számolt 0 hamis „naprakész” jelzést adna
-        apt-get update -qq >/dev/null 2>&1 || { echo "apt-get update hiba (nincs hálózat?)" >&2; exit 2; }
+        apt-get update -qq >/dev/null 2>&1 9>&- || { echo "apt-get update hiba (nincs hálózat?)" >&2; exit 2; }
         upd_count_and_save
         printf '%s\n' "$JSON"
         ;;
     run)
+        # A hívó kilépése (SIGPIPE) ne állítsa le az apt-ot félúton; a kimenet a naplóba megy
+        trap '' PIPE
+        upd_lock 0
+        log_open "$UPD_LOG"
+        # Megszakításkor (pl. leállítás) nincs mit visszaállítani: a következő futás az elején
+        # befejezi a félbemaradt csomagtelepítést (dpkg --configure -a)
+        trap 'echo "Linux frissítés megszakítva – a következő frissítés befejezi." >&2; exit 130' INT TERM HUP
         export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
+        echo "PROGRESS 5 Félbemaradt csomagtelepítés befejezése (ha van)…"
+        dpkg --configure -a >>"$UPD_LOG" 2>&1 9>&- || echo "!! dpkg --configure -a hiba" >>"$UPD_LOG"
         echo "PROGRESS 10 Csomaglisták frissítése (apt)…"
-        apt-get update -qq || { echo "apt-get update hiba" >&2; exit 2; }
+        apt-get update -qq >>"$UPD_LOG" 2>&1 9>&- ||
+            { echo "apt-get update hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
         echo "PROGRESS 30 Linux csomagok telepítése (apt)…"
-        apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
-            || { echo "apt-get full-upgrade hiba" >&2; exit 2; }
+        apt-get -y -o DPkg::Lock::Timeout=120 \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
+            >>"$UPD_LOG" 2>&1 9>&- ||
+            { echo "apt-get full-upgrade hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
         echo "PROGRESS 75 Snap csomagok frissítése…"
         SNAP_RC=0
         if command -v snap >/dev/null 2>&1; then
-            snap refresh || SNAP_RC=$?
+            snap refresh >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
         fi
         echo "PROGRESS 90 Takarítás és állapot mentése…"
-        apt-get -y autoremove >/dev/null 2>&1 || true
+        apt-get -y autoremove >>"$UPD_LOG" 2>&1 9>&- || true
         upd_count_and_save
         if [ "$SNAP_RC" -ne 0 ]; then
             echo "snap refresh hiba (kód: $SNAP_RC)" >&2
@@ -1581,23 +1703,32 @@ app-update)
     fi
     [ -n "$TARGET_H" ] && [ -d "$TARGET_H" ] || { echo "nem található a felhasználó mappája" >&2; exit 2; }
     command -v git >/dev/null 2>&1 || { echo "a git parancs nem elérhető" >&2; exit 2; }
-    [ -d "$APP_DIR" ] || { echo "nincs telepítve: $APP_DIR (futtasd a config.sh-t)" >&2; exit 2; }
     cd / || exit 2
-
-    export GIT_TERMINAL_PROMPT=0
-    gitsafe() {
-        git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-            -c protocol.file.allow="$APP_GIT_FILE_PROTO" \
-            -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
-            -c "safe.directory=$APP_REPO" "$@"
-    }
-    rgit() { gitsafe -C "$APP_REPO" "$@"; }
-
+    # A hívó (launcher) kilépése vagy összeomlása ne állítsa le a frissítést félúton
+    trap '' PIPE
     install -d -m 755 "$STATE"
     install -d -m 700 "$APP_BACKUPS"
+    upd_lock 0
+    export GIT_TERMINAL_PROMPT=0
+
+    # Előző, félbemaradt frissítés: előbb az akkori állapot vissza (a /opt a mentésből)
+    if [ -f "$APP_PENDING" ]; then
+        echo "PROGRESS 5 Félbemaradt frissítés helyreállítása…"
+        app_recover_pending || echo "a félbemaradt frissítés mentése nem volt teljes – most újratelepít" >&2
+    fi
+    [ -d "$APP_DIR" ] || { echo "nincs telepítve: $APP_DIR (futtasd a config.sh-t)" >&2; exit 2; }
+    log_open "$APP_LOG"
+
     BACKUP_DIR="$APP_BACKUPS/prev-$(date +%Y%m%d-%H%M%S)-$$"
     OLD_HEAD=""
     PREV_SHA=""
+    INST_BEFORE=none
+    if [ -f "$APP_INSTALLED" ]; then
+        INST_BEFORE="$(head -n1 "$APP_INSTALLED" | tr -d '\r\n')"
+        [[ "$INST_BEFORE" =~ ^[0-9a-f]{40}$ ]] || INST_BEFORE=none
+    fi
+    PHASE=prep      # prep: a telepítés még nem változott | install: a config.sh elindult
+    CFG_PID=""
 
     backups_prune() {
         # Csak a legutóbbi 2 biztonsági mentés marad (a régi formátumúak is ide tartoznak)
@@ -1605,6 +1736,7 @@ app-update)
     }
     # Hiba, mielőtt bármi változott volna a telepítésen
     app_fail() {
+        trap '' INT TERM HUP
         [ -n "$OLD_HEAD" ] && rgit checkout -q --force --detach "$OLD_HEAD" >/dev/null 2>&1
         rm -rf -- "$BACKUP_DIR"
         echo "Frissítés sikertelen ($1) – a telepített változat nem változott." >&2
@@ -1614,35 +1746,29 @@ app-update)
     # majd az előző változat config.sh-ja a saját root tárolóból (soha nem a felhasználóéból).
     app_rollback() {
         local reason="$1" rb_ok=1
+        trap '' INT TERM HUP
         echo "PROGRESS 80 Hiba ($reason) – visszaállítás az előző változatra…"
         if [ -d "$BACKUP_DIR/opt" ]; then
-            rm -rf -- "$APP_DIR.rollback" "$APP_DIR.failed"
-            if cp -a "$BACKUP_DIR/opt" "$APP_DIR.rollback"; then
-                if mv -- "$APP_DIR" "$APP_DIR.failed"; then
-                    if mv -- "$APP_DIR.rollback" "$APP_DIR"; then
-                        rm -rf -- "$APP_DIR.failed"
-                    else
-                        mv -- "$APP_DIR.failed" "$APP_DIR"; rb_ok=0
-                    fi
-                else
-                    rb_ok=0
-                fi
-            else
-                rb_ok=0
-            fi
-            rm -rf -- "$APP_DIR.rollback"
+            app_restore_opt "$BACKUP_DIR/opt" || rb_ok=0
+        else
+            rb_ok=0
         fi
         if [ -n "$PREV_SHA" ] && rgit checkout -q --force --detach "$PREV_SHA" >/dev/null 2>&1 &&
            rgit clean -q -ffdx >/dev/null 2>&1; then
             if [ -f "$APP_REPO/config.sh" ] && bash -n "$APP_REPO/config.sh" 2>/dev/null; then
-                ( cd / && SUDO_USER="$TARGET_U" bash "$APP_REPO/config.sh" ) >/dev/null 2>&1 || rb_ok=0
+                echo "== visszaállítás: $PREV_SHA config.sh ==" >>"$APP_LOG"
+                ( cd / && SUDO_USER="$TARGET_U" bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- || rb_ok=0
             fi
             printf '%s\n' "$PREV_SHA" > "$APP_INSTALLED"; chmod 644 "$APP_INSTALLED"
         else
             # Az előző változat nem érhető el gitből (pl. helyben módosított telepítés):
-            # a /opt visszaállt, a tároló marad az eredeti állapotában.
+            # a /opt visszaállt, a tároló és az app-installed marad az eredeti állapotában.
             [ -n "$OLD_HEAD" ] && rgit checkout -q --force --detach "$OLD_HEAD" >/dev/null 2>&1
+            if [ "$INST_BEFORE" = none ]; then rm -f -- "$APP_INSTALLED"
+            else printf '%s\n' "$INST_BEFORE" > "$APP_INSTALLED"; chmod 644 "$APP_INSTALLED"; fi
         fi
+        rm -f -- "$APP_PENDING"
+        sync
         backups_prune
         if [ "$rb_ok" = 1 ]; then
             echo "Frissítés sikertelen ($reason) – az előző változat visszaállítva." >&2
@@ -1651,19 +1777,32 @@ app-update)
         fi
         exit 2
     }
+    # Megszakítás (INT / TERM / HUP, pl. leállítás a frissítés közben): a config.sh leáll, és
+    # a gyors helyreállítás fut (a /opt a mentésből); a lassú régi config.sh-t a következő
+    # frissítés / Újratelepítés pótolja. Ha ez is megszakad, a jelző marad: indításkor folytatódik.
+    app_on_signal() {
+        trap '' INT TERM HUP
+        if [ -n "$CFG_PID" ] && kill -0 "$CFG_PID" 2>/dev/null; then
+            kill -TERM -- "-$CFG_PID" 2>/dev/null || kill -TERM "$CFG_PID" 2>/dev/null
+            sleep 2
+            kill -KILL -- "-$CFG_PID" 2>/dev/null
+        fi
+        if [ "$PHASE" = install ]; then
+            echo "PROGRESS 80 Megszakítva – az előző változat visszaállítása…"
+            app_recover_pending
+            backups_prune
+            echo "Frissítés megszakítva – az előző változat visszaállítva." >&2
+            exit 2
+        fi
+        app_fail "megszakítva"
+    }
+    trap app_on_signal INT TERM HUP
 
     echo "PROGRESS 10 Jelenlegi telepítés biztonsági mentése…"
     mkdir -m 700 "$BACKUP_DIR" || app_fail "nem hozható létre a mentés mappája"
     cp -a "$APP_DIR" "$BACKUP_DIR/opt" || app_fail "biztonsági mentés hiba"
 
     # Saját tároló: első futáskor (vagy ha sérült / nem root tulajdonú) friss klón GitHubról
-    repo_ok() {
-        [ -d "$APP_REPO" ] && [ ! -L "$APP_REPO" ] && [ -d "$APP_REPO/.git" ] && [ ! -L "$APP_REPO/.git" ] || return 1
-        if [ "$(id -u)" -eq 0 ]; then
-            [ "$(stat -c %u "$APP_REPO")" = 0 ] && [ "$(stat -c %u "$APP_REPO/.git")" = 0 ] || return 1
-        fi
-        rgit rev-parse --git-dir >/dev/null 2>&1
-    }
     NEW_REPO=0
     if ! repo_ok; then
         echo "PROGRESS 18 Saját frissítő tároló létrehozása (első alkalommal)…"
@@ -1702,9 +1841,8 @@ app-update)
     # A most telepített commit (rollbackhez): ha már a saját tárolóból települt, az ott
     # feljegyzett sha; különben (első átállás) a /opt VERSION commitja, ha nincs helyben módosítva.
     CUR_SRC="$(head -n1 "$APP_DIR/source-dir" 2>/dev/null || true)"
-    if [ "$CUR_SRC" = "$APP_REPO" ] && [ -f "$APP_INSTALLED" ]; then
-        CAND="$(head -n1 "$APP_INSTALLED" | tr -d '\r\n')"
-        [[ "$CAND" =~ ^[0-9a-f]{40}$ ]] && PREV_SHA="$(rgit rev-parse -q --verify "$CAND^{commit}" 2>/dev/null || true)"
+    if [ "$CUR_SRC" = "$APP_REPO" ] && [ "$INST_BEFORE" != none ]; then
+        PREV_SHA="$(rgit rev-parse -q --verify "$INST_BEFORE^{commit}" 2>/dev/null || true)"
     fi
     if [ -z "$PREV_SHA" ] && [ -f "$APP_DIR/VERSION" ] && ! grep -qw modified "$APP_DIR/VERSION"; then
         for tok in $(head -n1 "$APP_DIR/VERSION"); do
@@ -1726,17 +1864,52 @@ app-update)
     fi
 
     echo "PROGRESS 60 Rendszer és felület frissítése (config.sh)…"
-    if ! ( cd / && SUDO_USER="$TARGET_U" bash "$APP_REPO/config.sh" ); then
-        app_rollback "a config.sh hibával lépett ki"
+    # A jelző előbb kerül a lemezre, mint hogy a /opt változna (áramszünet esetére)
+    app_pending_write "$BACKUP_DIR" "$PREV_SHA" "$OLD_HEAD" "$INST_BEFORE" ||
+        app_fail "a frissítés jelzője nem írható"
+    PHASE=install
+    echo "== $(date '+%F %T') config.sh: $CHAN $REF ($NEW_SHA) ==" >>"$APP_LOG"
+    # Saját munkamenetben (setsid), háttérben: a megszakítás így azonnal kezelhető (wait),
+    # és az egész config.sh folyamatcsoport leállítható; a zárat (9) nem örökli.
+    ( cd / && SUDO_USER="$TARGET_U" exec setsid bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- &
+    CFG_PID=$!
+    CFG_RC=0
+    wait "$CFG_PID" || CFG_RC=$?
+    CFG_PID=""
+    if [ "$CFG_RC" -ne 0 ]; then
+        app_rollback "a config.sh hibával lépett ki: $(log_tail "$APP_LOG")"
     fi
-    printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED"
-    chmod 644 "$APP_INSTALLED"
+    trap '' INT TERM HUP
+    printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
+        mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
+    rm -f -- "$APP_PENDING"
+    PHASE=done
+    sync
 
     echo "PROGRESS 92 Takarítás és ellenőrzés…"
     backups_prune
 
     echo "REBOOT_REQUIRED=$REBOOT_NEEDED"
     echo "PROGRESS 100 Frissítés kész"
+    ;;
+app-update-recover)
+    # Indításkor (pi5-touch-home-update-recover.service, a greetd előtt): ha egy app-frissítés
+    # félbemaradt, az előző változat vissza a mentésből. Futó frissítés alatt nem nyúl semmihez.
+    [ "$#" -eq 1 ] || { echo "használat: pi5-touch-home-root app-update-recover" >&2; exit 64; }
+    trap '' PIPE
+    cd / || exit 2
+    install -d -m 755 "$STATE"
+    upd_lock 30
+    if [ ! -f "$APP_PENDING" ]; then
+        echo "nincs félbemaradt frissítés"
+        exit 0
+    fi
+    if app_recover_pending; then
+        echo "Félbemaradt frissítés: az előző változat visszaállítva."
+    else
+        echo "Félbemaradt frissítés: a visszaállítás részben sikerült – a következő frissítés / Újratelepítés javítja." >&2
+        exit 2
+    fi
     ;;
 android-tune|waydroid-tune)
     [ "$#" -le 2 ] || exit 64
@@ -1885,7 +2058,7 @@ vcgencmd)
     exec "$VC" "$@"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

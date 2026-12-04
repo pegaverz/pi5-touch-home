@@ -610,6 +610,8 @@ class UpdatesPanel:
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, bufsize=1,
                     env=dict(os.environ, LC_ALL="C", LANG="C"),
+                    # Saját munkamenet: a launcher kilépése / jelei ne állítsák le félúton
+                    start_new_session=True,
                 )
                 assert p.stdout is not None
                 for raw in p.stdout:
@@ -764,6 +766,8 @@ class UpdatesPanel:
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, bufsize=1,
                     env=dict(os.environ, LC_ALL="C", LANG="C"),
+                    # Saját munkamenet: a launcher kilépése / jelei ne állítsák le félúton
+                    start_new_session=True,
                 )
                 assert p.stdout is not None
                 for raw in p.stdout:

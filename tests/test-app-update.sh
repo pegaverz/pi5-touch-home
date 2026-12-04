@@ -19,7 +19,7 @@ else
 fi
 
 T="$(mktemp -d)"
-trap 'kill "${API_PID:-}" 2>/dev/null || true; chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
+trap 'kill "${API_PID:-}" 2>/dev/null || true; [ -f "$T/daemons" ] && kill $(cat "$T/daemons") 2>/dev/null; chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 
 PASS=0
 FAIL=0
@@ -31,7 +31,7 @@ check() {
 }
 
 # A régi (most élesben futó) frissítő
-OLD_REF="${OLD_REF:-cea5ee5}"
+OLD_REF="${OLD_REF:-8719de4}"
 OLD_ROOT="$T/old-root"
 if [ -f "$HERE/old/pi5-touch-home-root" ]; then
     cp "$HERE/old/pi5-touch-home-root" "$OLD_ROOT"
@@ -58,6 +58,7 @@ sed -e "s|^STATE=.*|STATE=$FAKE_STATE|" \\
     -e "s|^APP_BACKUPS=.*|APP_BACKUPS=$FAKE_STATE/backups|" \\
     -e "s|^APP_HOME_OVERRIDE=.*|APP_HOME_OVERRIDE=$FAKE_HOME|" \\
     -e "s|^APP_GIT_FILE_PROTO=.*|APP_GIT_FILE_PROTO=always|" \\
+    -e "s|^APP_LOCK_FILE=.*|APP_LOCK_FILE=$FAKE_STATE/update.lock|" \\
     "\$1" > "\$2.new" && chmod 755 "\$2.new" && mv -f "\$2.new" "\$2"
 EOF
 chmod +x "$T/patch-root.sh"
@@ -87,6 +88,18 @@ if [ "$fail_mode" = "1" ]; then
     : > "$FAKE_OPT/only-in-$ver"
     echo "Szimulált config.sh hiba ($ver)" >&2
     exit 1
+fi
+if [ "$fail_mode" = "slow" ]; then
+    # Lassú config.sh: a /opt már félig új, a teszt itt szakítja meg (TERM / KILL)
+    : > "$FAKE_OPT/only-in-$ver"
+    echo \$\$ > "$T/cfg.pid"
+    : > "$T/CFG_RUNNING"
+    sleep 30
+fi
+if [ "$fail_mode" = "daemon" ]; then
+    # Háttérben maradó „démon”: nem örökölheti a frissítési zárat
+    sleep 300 >/dev/null 2>&1 &
+    echo \$! >> "$T/daemons"
 fi
 C="\$(git -c safe.directory='*' -C "\$HERE_SRC" rev-parse --short=7 HEAD 2>/dev/null || true)"
 printf '%s %s 2026-12-04\n' "$ver" "\$C" > "$FAKE_OPT/VERSION"
@@ -126,12 +139,19 @@ make_config_sh "v0.2.0-dev" 0
 commit_all "Fejlesztői teszt commit"
 DEV_SHA="$(git -C "$WORK" rev-parse --short=7 HEAD)"
 C_FULL="$(git -C "$WORK" rev-parse HEAD)"
-make_config_sh "v0.2.0-dev2" 0
+make_config_sh "v0.2.0-dev2" daemon
 commit_all "Fejlesztői teszt commit 2"
 E_FULL="$(git -C "$WORK" rev-parse HEAD)"
 
+# Lassú változat külön ágon (megszakítás / félbemaradt frissítés teszthez)
+git -C "$WORK" checkout -q -b slow v0.2.0
+make_config_sh "v0.4.0-slow" slow
+commit_all "Lassú config.sh"
+SLOW_SHA="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" checkout -q dev
+
 git -C "$WORK" remote add origin "$BARE"
-git -C "$WORK" push -q origin main dev --tags
+git -C "$WORK" push -q origin main dev slow --tags
 git -C "$BARE" symbolic-ref HEAD refs/heads/main
 
 # 2. Felhasználói beállítások és kulcsok, amelyeknek érintetlenül meg kell maradniuk
@@ -260,7 +280,7 @@ git -C "$USRC" checkout -q v0.1.0
 bash "$USRC/config.sh" >/dev/null
 check "ver_is v0.1.0" "v0.1.0 telepítve"
 if [ -f "$OLD_ROOT" ]; then
-    check "! grep -q '^APP_REPO=' '$FAKE_OPT/pi5-touch-home-root'" "a telepített frissítő a régi ($OLD_REF)"
+    check "! grep -q '^APP_LOCK_FILE=' '$FAKE_OPT/pi5-touch-home-root'" "a telepített frissítő a régi ($OLD_REF)"
 else
     echo "  FIGYELEM: a régi frissítő ($OLD_REF) nem érhető el – az átállás az új frissítővel fut" >&2
 fi
@@ -269,7 +289,7 @@ echo "== 4. Átállás: a régi frissítő telepíti az újat (v0.1.0 -> v0.2.0)
 OUT="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "v0.2.0 frissítés sikeres a régi frissítővel (rc=0)"
 check "ver_is v0.2.0" "VERSION frissült v0.2.0-ra"
-check "grep -q '^APP_REPO=' '$FAKE_OPT/pi5-touch-home-root'" "az új frissítő települt"
+check "grep -q '^APP_LOCK_FILE=' '$FAKE_OPT/pi5-touch-home-root'" "az új frissítő települt"
 check "echo \"\$OUT\" | grep -qx 'REBOOT_REQUIRED=0'" "változatlan packages.txt -> REBOOT_REQUIRED=0"
 
 # A felhasználó ezután a saját mappájában fejleszt: helyi fájl, módosított fájl, és egy
@@ -293,7 +313,7 @@ check "[ $rc -ne 0 ]" "hibás v0.3.0 nem 0 kóddal tért vissza"
 check "[ -d '$REPO/.git' ] && [ \"\$(stat -c %a '$REPO')\" = 700 ]" "saját tároló létrejött (0700)"
 check "ver_is v0.2.0" "rollback: VERSION visszaállt v0.2.0-ra"
 check "[ ! -e '$FAKE_OPT/only-in-v0.3.0' ]" "rollback: a hibás változat fájljai eltűntek a /opt-ból"
-check "grep -q '^APP_REPO=' '$FAKE_OPT/pi5-touch-home-root'" "rollback: az új frissítő maradt"
+check "grep -q '^APP_LOCK_FILE=' '$FAKE_OPT/pi5-touch-home-root'" "rollback: az új frissítő maradt"
 check "[ \"\$(cat '$FAKE_OPT/source-dir')\" = '$REPO' ]" "rollback: az előző változat a saját tárolóból települt újra"
 check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$B_SHA' ]" "rollback: telepített commit feljegyezve (v0.2.0)"
 check "[ ! -e '$FAKE_OPT.failed' ] && [ ! -e '$FAKE_OPT.rollback' ]" "rollback: nincs maradék ideiglenes mappa"
@@ -350,6 +370,62 @@ check "echo \"\$OUT_N\" | grep -q 'nem változott'" "fetch hiba: magyar üzenet 
 check "[ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$B_SHA' ]" "fetch hiba: a tároló a telepített commiton maradt"
 NB="$(ls -1d "$FAKE_STATE"/backups/prev-* 2>/dev/null | wc -l)"
 check "[ $NB -le 2 ]" "legfeljebb 2 biztonsági mentés marad ($NB)"
+
+no_pending() { [ ! -e "$FAKE_STATE/app-update-pending" ]; }
+wait_file() { local i=0; while [ ! -e "$1" ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done; [ -e "$1" ]; }
+start_slow() {
+    rm -f "$T/CFG_RUNNING" "$T/cfg.pid"
+    SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$SLOW_SHA" testuser >"$T/slow.out" 2>&1 &
+    SLOW_PID=$!
+    wait_file "$T/CFG_RUNNING"
+}
+
+echo "== 10b. Zár: futó frissítés mellett a második elutasítva (75), utána a zár felszabadul =="
+start_slow
+check "[ -e '$T/CFG_RUNNING' ]" "a lassú frissítés elindult (config.sh fut)"
+OUT_L="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
+check "[ $rc -eq 75 ]" "második frissítés közben: rc=75"
+check "echo \"\$OUT_L\" | grep -q 'Már fut egy frissítés'" "magyar üzenet: már fut egy frissítés"
+"$FAKE_OPT/pi5-touch-home-root" update check >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 75 ]" "Linux ellenőrzés frissítés közben kimarad (75)"
+
+echo "== 10c. Megszakítás (TERM) a config.sh alatt -> az előző változat vissza =="
+CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
+kill -TERM "$SLOW_PID"; wait "$SLOW_PID"; rc=$?
+check "[ $rc -eq 2 ]" "megszakított frissítés: rc=2"
+check "ver_is v0.2.0" "megszakítás után v0.2.0 maradt"
+check "[ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "a félig telepített fájlok eltűntek a /opt-ból"
+check "no_pending" "nincs félbemaradt-jelző"
+check "[ -n '$CFGP' ] && ! kill -0 '$CFGP' 2>/dev/null" "a config.sh is leállt"
+check "grep -q 'megszakítva' '$T/slow.out'" "magyar üzenet: megszakítva"
+check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$B_SHA' ]" "telepített commit = v0.2.0"
+
+echo "== 10d. Áramszünet (KILL mindenre) a config.sh alatt -> indításkori helyreállítás =="
+start_slow
+CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
+kill -KILL "$SLOW_PID" 2>/dev/null; kill -KILL -- "-$CFGP" 2>/dev/null; wait "$SLOW_PID" 2>/dev/null
+check "[ -e '$FAKE_STATE/app-update-pending' ] && [ -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "félbemaradt állapot: jelző + félig új /opt"
+OUT_R="$("$FAKE_OPT/pi5-touch-home-root" app-update-recover 2>&1)"; rc=$?
+check "[ $rc -eq 0 ]" "app-update-recover: rc=0"
+check "ver_is v0.2.0 && [ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "helyreállítás: v0.2.0 vissza a mentésből"
+check "no_pending" "helyreállítás után nincs jelző"
+check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$B_SHA' ]" "helyreállítás: telepített commit = v0.2.0"
+"$FAKE_OPT/pi5-touch-home-root" app-update-recover >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 0 ]" "app-update-recover jelző nélkül: semmi dolga (rc=0)"
+
+echo "== 10e. Áramszünet után közvetlenül a következő frissítés javít (helyreállítás + frissítés) =="
+start_slow
+CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
+kill -KILL "$SLOW_PID" 2>/dev/null; kill -KILL -- "-$CFGP" 2>/dev/null; wait "$SLOW_PID" 2>/dev/null
+OUT_N2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ]" "következő frissítés sikeres (rc=0)"
+check "echo \"\$OUT_N2\" | grep -q 'Félbemaradt frissítés helyreállítása'" "előbb a félbemaradt frissítést állította helyre"
+check "ver_is v0.2.0-dev2 && [ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "dev2 települt, nincs maradék"
+check "no_pending" "nincs jelző"
+NB="$(ls -1d "$FAKE_STATE"/backups/prev-* 2>/dev/null | wc -l)"
+check "[ $NB -le 2 ]" "legfeljebb 2 biztonsági mentés marad ($NB)"
+SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 0 ] && ver_is v0.2.0" "a háttérben maradt démon nem tartja a zárat (újabb frissítés megy)"
 
 echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"

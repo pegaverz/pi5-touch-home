@@ -200,13 +200,16 @@ fi
 
 # 5. Szolgáltatások és settings.json összhang
 sect "Szolgáltatások"
-for svc in pi5-touch-home-clock-guard.service pi5-touch-home-ssh-sync.service pi5-touch-home-update-check.timer NetworkManager.service bluetooth.service; do
+for svc in pi5-touch-home-clock-guard.service pi5-touch-home-ssh-sync.service pi5-touch-home-update-recover.service pi5-touch-home-update-check.timer NetworkManager.service bluetooth.service; do
     if [ "$(systemctl is-enabled "$svc" 2>/dev/null)" = enabled ]; then
         ok "$svc engedélyezve"
     else
         err "$svc nincs engedélyezve"
     fi
 done
+if [ -f /var/lib/pi5-touch-home/app-update-pending ]; then
+    err "Félbemaradt Pi5 Touch Home frissítés – helyreállítás: sudo /opt/pi5-touch-home/pi5-touch-home-root app-update-recover"
+fi
 
 if [ -f /etc/systemd/user/pi5-touch-home-bt-reconnect.service ] &&
    [ -e "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service" ]; then
