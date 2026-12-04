@@ -144,8 +144,9 @@ class AndroidUI:
         # 3. Appankénti megjelenés
         _sect("APPANKÉNTI MEGJELENÉS", content)
         content.append(_wrap(
-            "Az Android appok külön ablakban nyílnak (többablakos mód). Az „Álló (telefon)” mód keskeny, "
-            "9:16-os középre igazított ablakot használ, mellette látható marad a kezdőlap.",
+            "Az Android appok egyetlen ablakban nyílnak. Az „Álló (telefon)” mód 9:16-os, "
+            "középre igazított ablakot használ, mellette látható marad a kezdőlap; a módváltás "
+            "a futó alkalmazáson is azonnal érvénybe lép.",
             ("info-s", "mono", "dim"),
         ))
         self.apps_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4), margin_top=px(4))
@@ -219,9 +220,8 @@ class AndroidUI:
         self._state = st
         self._apps_cache = apps
         self.app.android = st
-        w, h, dock_h = pth_android.window_dimensions()
-        win_h = max(1, h - dock_h)
-        dpi = pth_android.density_for_window(w, win_h)
+        w, client_h, _dock_h, _bar_h = pth_android.client_dimensions()
+        dpi = pth_android.density_for_window(w, client_h)
         st_txt = {
             "running": "Fut (aktív)",
             "frozen": "Alszik (lefagyasztva, 0% CPU)",
@@ -229,7 +229,7 @@ class AndroidUI:
             "not_installed": "Nincs telepítve",
         }.get(st, st)
         self.state_lbl.set_label(
-            f"Állapot: {st_txt} · ablak {w}×{win_h} px · számolt sűrűség: {dpi} dpi (többablakos mód)"
+            f"Állapot: {st_txt} · Android {w}×{client_h} px · számolt sűrűség: {dpi} dpi"
         )
         if st == "not_installed":
             self.m.btn_label(self.power_btn, "Android nincs telepítve")
@@ -437,15 +437,23 @@ class AndroidUI:
         self._apps_sig = None
         self._refresh_app_modes_list(self._apps_cache)
         mode_hu = "Álló (telefon, 9:16)" if mode == "portrait" else "Fekvő (teljes)"
-        self.status_lbl.set_label(f"{name}: {mode_hu} mentve · újranyitáskor lép életbe")
+        self.status_lbl.set_label(f"{name}: {mode_hu} mentve · indításkor érvényes")
         if not os.environ.get("PTH_TEST"):
             def work():
-                self.m.run(["python3", self.m.DISPLAY_SCRIPT, "window-rules"], 10)
-                if os.environ.get("WAYLAND_DISPLAY"):
-                    self.m.run(["wlrctl", "toplevel", "close", f"waydroid.{pkg}"], 3)
-                if pth_android.detailed_status() == "running":
-                    pth_android.apply_app_window(pkg)
+                st = pth_android.detailed_status()
+                if st in ("running", "frozen") and pth_android.waydroid_window_id():
+                    if st == "frozen":
+                        pth_android.unfreeze()
+                    act_pkg = pth_android.active_android_package()
+                    if act_pkg == pkg:
+                        ok = pth_android.apply_app_window(pkg, mode=mode)
+                        GLib.idle_add(self._after_mode_apply, name, mode_hu, ok)
             threading.Thread(target=work, daemon=True).start()
+
+    def _after_mode_apply(self, name, mode_hu, ok):
+        if ok:
+            self.status_lbl.set_label(f"{name}: {mode_hu} beállítva (azonnal érvényes)")
+        return False
 
     def _reenable_app(self, pkg, label):
         and_cfg = self.m.SETTINGS.setdefault("android", {})
