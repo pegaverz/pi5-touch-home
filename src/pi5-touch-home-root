@@ -1171,12 +1171,14 @@ tiles-sync)
     UH="$(ssh_user_home "$U")" || exit $?
     SF="$UH/.config/pi5-touch-home/settings.json"
     [ -f "$SF" ] || { echo "nincs settings.json" >&2; exit 2; }
+    WARN_F="$(mktemp)"   # kihagyott / javított csempék (a végén a naplóba kerül)
+    trap 'rm -f "$WARN_F"' EXIT
 
     # 1. labwc rc.xml gyorsbillentyűk (W-1..12) újragenerálása sablonból
     TPL="$APP_DIR/labwc/rc.xml.tpl"
     DST="$APP_DIR/labwc/rc.xml"
     if [ -f "$TPL" ]; then
-        KB="$(PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds)" || { echo "keybinds hiba" >&2; exit 2; }
+        KB="$(PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds 2>>"$WARN_F")" || { echo "keybinds hiba" >&2; exit 2; }
         python3 - "$TPL" "$DST.tmp" "$KB" <<'PY' || { rm -f "$DST.tmp"; echo "rc.xml hiba" >&2; exit 2; }
 import sys, xml.etree.ElementTree as ET
 tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -1194,7 +1196,6 @@ PY
     install -d "$ICONS"
     user_mkdir "$U" "$APPDIR" || { echo "a $APPDIR mappa nem hozható létre" >&2; exit 2; }
     SEEN_LIST=""
-    WARN_F="$(mktemp)"
     while IFS=$'\t' read -r app_id name url iurl ch; do
         [ -n "$app_id" ] || continue
         [[ "$app_id" =~ ^[A-Za-z0-9._-]+$ ]] || continue

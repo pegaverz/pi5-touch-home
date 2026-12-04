@@ -165,13 +165,23 @@ def launch_tile_entry(entry):
     return spawn(cmd)
 
 
+# labwc ablak-azonosító minta (rc.xml identifier attribútum): csak ezek a karakterek mehetnek át
+_KEYBIND_MATCH_RE = re.compile(r"[A-Za-z0-9._*-]{1,128}")
+
+
 def keybinds_xml_for(apps):
     """labwc gyorsbillentyűk (W-1..W-9, W-0, W-minus, W-equal → 1..12 csempe)."""
+    from xml.sax.saxutils import quoteattr
     out = []
-    for i, (_n, _s, _c, _st, match) in enumerate(apps[:pth_settings.MAX_TILES]):
+    for i, (name, _s, _c, _st, match) in enumerate(apps[:pth_settings.MAX_TILES]):
         key = pth_settings.tile_keybind_key(i)
         if not key:
             continue
+        if match and not _KEYBIND_MATCH_RE.fullmatch(str(match)):
+            # Érvénytelen ablakminta: a gyorsbillentyű csak indít (nem keresi a nyitott ablakot)
+            sys.stderr.write(f"pi5-touch-home: a(z) {name!r} csempe ablakmintája érvénytelen "
+                             f"({str(match)[:40]!r}), a W-{key} csak indít\n")
+            match = None
         if not match:  # mindig a parancs fut (pl. Android: maga indít/vár és hozza előre)
             out.append(f"""    <keybind key="W-{key}" overrideInhibition="yes">
       <action name="Execute" command="python3 /opt/pi5-touch-home/launcher.py --open {i}" />
@@ -179,7 +189,7 @@ def keybinds_xml_for(apps):
             continue
         out.append(f"""    <keybind key="W-{key}" overrideInhibition="yes">
       <action name="ForEach">
-        <query identifier="{match}" />
+        <query identifier={quoteattr(match)} />
         <then><action name="Focus" /><action name="Raise" /></then>
         <none><action name="Execute" command="python3 /opt/pi5-touch-home/launcher.py --open {i}" /></none>
       </action>

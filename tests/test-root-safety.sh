@@ -175,6 +175,42 @@ check "grep -q 'kimaradt' '$TH/.cache/pi5-touch-home/errors.log'" "a kihagyás a
 check "[ ! -e '$AD/chrome-old.example__-Default.desktop' ] && [ -e '$AD/sajat.desktop' ]" "régi csempe .desktop törölve, a saját .desktop megmaradt"
 check "grep -q '^SUDO_USER=\"\$U\" \"\$APP/pi5-touch-home-root\" tiles-sync' '$C' && ! grep -q 'settings.py\" webapps' '$C'" "config.sh a közös tiles-sync-et hívja"
 
+echo "== 3.5 rc.xml: a csempe ablakmintája (match) nem törheti meg az XML-t =="
+python3 - "$S" "$T/kb" <<'PY'
+import json, os, subprocess, sys, xml.etree.ElementTree as ET
+src, d = sys.argv[1], sys.argv[2]
+os.makedirs(d, exist_ok=True)
+sf = os.path.join(d, "s.json")
+evil = '*x*" /><then><action name="Execute" command="touch /tmp/pwn" /></then><query identifier="*'
+tiles = [
+    {"id": "youtube", "name": "YouTube", "type": "webapp", "url": "https://www.youtube.com", "match": "*youtube*", "enabled": True},
+    {"id": "e1", "name": "Rossz", "type": "webapp", "url": "https://a.example", "match": evil, "enabled": True},
+    {"id": "b", "name": "Böngésző", "type": "browser", "url": "https://www.google.com", "match": "chromium*", "enabled": True},
+]
+json.dump({"tiles": tiles}, open(sf, "w"))
+p = subprocess.run([sys.executable, os.path.join(src, "launcher.py"), "--keybinds"], capture_output=True, text=True,
+                   env=dict(os.environ, PTH_SETTINGS=sf, PTH_TEST="1"))
+kb = p.stdout
+ok = True
+def chk(c, m):
+    global ok
+    print(("  OK: " if c else "  HIBA: ") + m); ok = ok and c
+try:
+    root = ET.fromstring("<keyboard>" + kb + "</keyboard>")
+    parsed = True
+except ET.ParseError:
+    parsed = False
+chk(p.returncode == 0 and parsed, "a gyorsbillentyű XML érvényes rossz ablakmintával is")
+chk("/tmp/pwn" not in kb, "a beinjektált Execute parancs nem került be")
+chk('<query identifier="*youtube*" />' in kb and '<query identifier="chromium*" />' in kb,
+    "a meglévő csempék ablakmintája változatlan")
+qs = [q.get("identifier") for q in root.iter("query")] if parsed else []
+chk(qs == ["*youtube*", "chromium*"], "a rossz minta helyett a W-2 csak indít (nincs query)")
+chk("ablakmintája érvénytelen" in p.stderr, "a kihagyás jelezve (stderr)")
+sys.exit(0 if ok else 1)
+PY
+[ $? -eq 0 ] && PASS=$((PASS + 5)) || FAIL=$((FAIL + 1))
+
 echo
 echo "Eredmény: $PASS OK, $FAIL HIBA"
 [ "$FAIL" -eq 0 ]
