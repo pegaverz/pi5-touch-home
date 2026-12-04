@@ -11,10 +11,13 @@ Oldalak (mindegyik egységes: állapot, ki/be kapcsoló, kapcsolódási adatok, 
 Nincs „Frissítés” gomb: minden oldal láthatóság közben automatikusan frissül.
 Root műveletek kizárólag a pi5-touch-home-root segéden keresztül futnak.
 """
+import base64
+import binascii
 import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -151,17 +154,41 @@ def _key_id(key_type, key_blob):
     return hashlib.sha256(f"{key_type} {key_blob}".encode("utf-8")).hexdigest()[:16]
 
 
+_KEY_BLOB_RE = re.compile(r"^[A-Za-z0-9+/]+={0,3}$")
+MAX_PUB_FILE_BYTES = 64 * 1024
+
+
 def validate_pub_key_line(line):
-    """Ellenőrzi, hogy egy sor érvényes OpenSSH nyilvános kulcs-e (ssh-keygen -lf -)."""
+    """Ellenőrzi, hogy egy sor érvényes OpenSSH nyilvános kulcs-e, és visszaadja a
+    kanonikus `típus blob megjegyzés` formáját (csak ez kerülhet az authorized_keys-be).
+
+    A sor az ismert kulcstípussal kell kezdődjön: az opciós sorokat (command=, from=,
+    environment=, permitopen=…) elutasítja. A blob base64, a benne kódolt típus egyezik,
+    a megjegyzésben csak nyomtatható karakter marad; végül ssh-keygen -lf - is ellenőrzi."""
+    bad = (False, "", "", "", "")
     s = line.strip()
-    parsed = _split_ssh_key_line(s)
-    if not parsed:
-        return False, "", "", "", ""
-    ktype, kblob, comment = parsed
-    rc, _out, _err = _run(["ssh-keygen", "-lf", "-"], 5, input_text=s + "\n")
+    if not s or s.startswith("#"):
+        return bad
+    parts = s.split()
+    if len(parts) < 2 or parts[0] not in KEY_TYPE_LABELS:
+        return bad
+    ktype, kblob = parts[0], parts[1]
+    if not _KEY_BLOB_RE.match(kblob):
+        return bad
+    try:
+        raw = base64.b64decode(kblob, validate=True)
+        n = int.from_bytes(raw[:4], "big")
+        if n < 1 or raw[4:4 + n].decode("ascii") != ktype:
+            return bad
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return bad
+    comment = " ".join(parts[2:])
+    comment = "".join(ch for ch in comment if ch.isprintable())[:200].strip()
+    cleaned = f"{ktype} {kblob} {comment}".strip()
+    rc, _out, _err = _run(["ssh-keygen", "-lf", "-"], 5, input_text=cleaned + "\n")
     if rc != 0:
-        return False, "", "", "", ""
-    return True, ktype, kblob, comment, s
+        return bad
+    return True, ktype, kblob, comment, cleaned
 
 
 def format_key_age(epoch):
@@ -284,13 +311,14 @@ def delete_authorized_key(key_blob, password_auth_enabled, auth_path=None):
 
 def list_pending_pub_files(ssh_dir=None):
     d = ssh_dir or os.path.join(pth_settings.library_dir(), "SSH")
-    if not os.path.isdir(d):
+    # symlinkelt mappát / fájlt nem követünk (csak a valódi Könyvtár/SSH tartalma számít)
+    if os.path.islink(d) or not os.path.isdir(d):
         return []
     out = []
     try:
         for fn in sorted(os.listdir(d)):
             fp = os.path.join(d, fn)
-            if fn.lower().endswith(".pub") and os.path.isfile(fp):
+            if fn.lower().endswith(".pub") and not os.path.islink(fp) and os.path.isfile(fp):
                 out.append(fp)
     except OSError:
         pass
@@ -316,7 +344,7 @@ def import_pub_keys_from_dir(ssh_dir=None, auth_path=None, meta_path=None):
     for fp in files:
         try:
             with open(fp, encoding="utf-8", errors="replace") as f:
-                raw_lines = f.read().splitlines()
+                raw_lines = f.read(MAX_PUB_FILE_BYTES).splitlines()
         except OSError:
             res["invalid_files"].append(os.path.basename(fp))
             continue

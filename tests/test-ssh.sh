@@ -119,6 +119,36 @@ step "ssh password on (hibás sshd -t → visszaáll)" 2 ssh password on testuse
 check "grep -q '^PasswordAuthentication no$' $T/sshd.d/10-pi5-touch-home.conf" "előző drop-in visszaállt"
 echo "0" > "$T/sshd_t_fail"
 
+echo "== .pub beolvasás: csak a kanonikus 'típus blob megjegyzés' sor (4.2) =="
+PUBDIR="$T/lib/SSH"
+mkdir -p "$PUBDIR" "$T/imp"
+ssh-keygen -q -t ed25519 -N "" -C "jo@gep" -f "$T/k1"
+ssh-keygen -q -t ed25519 -N "" -C "opcios" -f "$T/k2"
+ssh-keygen -q -t ed25519 -N "" -C "env" -f "$T/k3"
+ssh-keygen -q -t ed25519 -N "" -C "tipus" -f "$T/k4"
+B1="$(cut -d' ' -f2 "$T/k1.pub")"; B2="$(cut -d' ' -f2 "$T/k2.pub")"
+B3="$(cut -d' ' -f2 "$T/k3.pub")"; B4="$(cut -d' ' -f2 "$T/k4.pub")"
+printf 'ssh-ed25519 %s jo@gep   extra\tszó\n' "$B1" > "$PUBDIR/jo.pub"
+printf 'command="id",no-pty ssh-ed25519 %s opcios\n' "$B2" > "$PUBDIR/opcios.pub"
+printf 'environment="LD_PRELOAD=/tmp/x" ssh-ed25519 %s env\nfrom="*" ssh-ed25519 %s env2\n' "$B3" "$B3" > "$PUBDIR/env.pub"
+printf 'ssh-rsa %s tipus\n' "$B4" > "$PUBDIR/tipus.pub"
+ln -s "$T/k4.pub" "$PUBDIR/symlink.pub"
+SRC_DIR="$(cd "$(dirname "$ROOT_SRC")" && pwd)"
+PYOUT="$(python3 -I - "$SRC_DIR" "$PUBDIR" "$T/imp/authorized_keys" "$T/imp/meta.json" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import services_ui as s
+r = s.import_pub_keys_from_dir(sys.argv[2], sys.argv[3], sys.argv[4])
+print("added=%d invalid=%s" % (r["added"], ",".join(sorted(r["invalid_files"]))))
+PY
+)"
+echo "   $PYOUT"
+check "echo '$PYOUT' | grep -q '^added=1 invalid=env.pub,opcios.pub,tipus.pub$'" "csak a kanonikus kulcs került be (3 fájl elutasítva)"
+check "[ \"\$(cat $T/imp/authorized_keys)\" = \"ssh-ed25519 $B1 jo@gep extra szó\" ]" "a kiírt sor kanonikus (megjegyzés tisztítva, tab nélkül)"
+check "! grep -q 'command=\|environment=\|from=' $T/imp/authorized_keys" "nincs opciós sor az authorized_keys-ben"
+check "! grep -q '$B4' $T/imp/authorized_keys" "symlinkelt / típus-eltérő kulcs kihagyva"
+check "[ -f $PUBDIR/opcios.pub ] && [ -f $PUBDIR/beolvasva/jo.pub ]" "elutasított fájl a helyén, a jó áthelyezve"
+
 step "paraméter-ellenőrzés: rossz user" 64 ssh password on 'root;id'
 step "paraméter-ellenőrzés: rossz mód" 64 ssh password maybe testuser
 step "paraméter-ellenőrzés: rossz alparancs" 64 ssh unknown
