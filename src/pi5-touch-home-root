@@ -400,16 +400,129 @@ WAYDROID_CFG_FILE=/var/lib/waydroid/waydroid.cfg
 WAYDROID_BASE_PROP_FILE=/var/lib/waydroid/waydroid_base.prop
 BOOTCLASSPATH_DEF="/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/core-icu4j.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-atb-backward-compatibility.jar:/apex/com.android.conscrypt/javalib/conscrypt.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.wifi/javalib/framework-wifi.jar:/apex/com.android.tethering/javalib/framework-tethering.jar"
 
+# Közös Waydroid zár: a fagyasztás / feloldás / lxc-attach / ablak / tune / app-ki-be műveletek
+# nem futhatnak egymásba (pl. ne fagyjon le a konténer egy appindítás vagy android-tune közepén).
+# Minden várakozásnak felső korlátja van, és minden lxc hívás timeout keretben fut → holtpont nincs.
+WAYDROID_LOCK=/run/pi5-touch-home-waydroid.lock
+# Ébresztési jelző: appindítás / ablakmód / ébresztés frissíti (mtime). Ennyi mp-ig utána
+# a fagyasztás nem fut le, a visszafagyasztás pedig elmarad.
+WAYDROID_AWAKE=/run/pi5-touch-home-waydroid.awake
+WAYDROID_WAKE_GRACE_S=60
+WAYDROID_INPUT_PAT="/opt/pi5-touch-home/waydroid_input.py daemon"
+WD_LOCK_HELD=0
+
+# wd_lock MP: a közös zár megszerzése legfeljebb MP másodperc várakozással (0 = nem vár).
+# 0 = megvan (vagy flock nélküli környezet), 1 = foglalt. Az fd 9 a folyamat végéig él.
+wd_lock() {
+    local w="${1:-20}"
+    [ "$WD_LOCK_HELD" = 1 ] && return 0
+    command -v flock >/dev/null 2>&1 || { WD_LOCK_HELD=1; return 0; }
+    [ -e "$WAYDROID_LOCK" ] || ( umask 077; : >> "$WAYDROID_LOCK" ) 2>/dev/null
+    { exec 9>>"$WAYDROID_LOCK"; } 2>/dev/null || { WD_LOCK_HELD=1; return 0; }
+    if [ "$w" = 0 ]; then
+        flock -n 9 || { exec 9>&-; return 1; }
+    else
+        flock -w "$w" 9 || { exec 9>&-; return 1; }
+    fi
+    WD_LOCK_HELD=1
+    return 0
+}
+
+# Minden lxc hívás időkorláttal (holtpont ellen); a zár fd-jét a gyermek nem örökli.
+wd_lxc() {
+    timeout -k 3 15 "$@" 9>&-
+}
+
+android_wake_mark() {
+    : > "$WAYDROID_AWAKE" 2>/dev/null && chmod 0644 "$WAYDROID_AWAKE" 2>/dev/null
+    return 0
+}
+
+# 0, ha az utolsó ébresztés/indítás WAYDROID_WAKE_GRACE_S-nél frissebb (vagy NEWER_THAN epoch után volt)
+android_recent_wake() {
+    local since="${1:-}" mt now
+    [ -f "$WAYDROID_AWAKE" ] || return 1
+    mt="$(stat -c %Y "$WAYDROID_AWAKE" 2>/dev/null)" || return 1
+    [[ "$mt" =~ ^[0-9]+$ ]] || return 1
+    if [ -n "$since" ]; then
+        [ "$mt" -ge "$since" ]
+        return $?
+    fi
+    now="$(date +%s)"
+    [ $((now - mt)) -lt "$WAYDROID_WAKE_GRACE_S" ]
+}
+
+# 0, ha a felhasználó Wayland munkamenetében épp Android (waydroid*) ablak az aktív.
+android_window_active() {
+    local u="${1:-}" uid rd wd
+    [ -n "$u" ] && [ "$(id -u)" = 0 ] || return 1
+    command -v wlrctl >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 || return 1
+    uid="$(id -u "$u" 2>/dev/null)" || return 1
+    rd="/run/user/$uid"
+    wd="$(find "$rd" -maxdepth 1 -name 'wayland-[0-9]*' -type s -printf '%f\n' 2>/dev/null | sort | head -n1)"
+    [ -n "$wd" ] || return 1
+    runuser -u "$u" -- env XDG_RUNTIME_DIR="$rd" WAYLAND_DISPLAY="$wd" \
+        timeout -k 1 3 wlrctl toplevel list state:active 9>&- 2>/dev/null | grep -qiE '^waydroid(\.|:|$)'
+}
+
+# Visszafagyaszthat-e egy művelet (tune, app-ki-be, hibás ablakművelet), ami maga oldotta fel a
+# konténert T0 időpontban: nem, ha közben ébresztés/appindítás volt, vagy Android ablak aktív.
+android_may_refreeze() {
+    local u="${1:-}" t0="${2:-0}"
+    android_recent_wake "$t0" && return 1
+    android_window_active "$u" && return 1
+    return 0
+}
+
+android_refreeze_if_allowed() {
+    local u="${1:-}" t0="${2:-0}"
+    android_may_refreeze "$u" "$t0" || return 0
+    [ "$(android_lxc_state)" = "RUNNING" ] || return 0
+    wd_lxc lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
+}
+
+# A tartós Vissza-csatorna (waydroid_input.py daemon) leállítása fagyasztás előtt, hogy a
+# konténerbeli héja ne ragadjon be a fagyasztott cgroupban.
+android_input_daemon_stop() {
+    pkill -TERM -f "$WAYDROID_INPUT_PAT" 2>/dev/null || true
+}
+
 android_lxc_state() {
     command -v lxc-info >/dev/null 2>&1 || { echo "STOPPED"; return 0; }
     local st
-    st="$(lxc-info -P "$WAYDROID_LXC_DIR" -n waydroid -sH 2>/dev/null || echo STOPPED)"
+    st="$(timeout -k 1 5 lxc-info -P "$WAYDROID_LXC_DIR" -n waydroid -sH 9>&- 2>/dev/null || echo STOPPED)"
+    st="${st%%$'\n'*}"
+    [ -n "$st" ] || st=STOPPED
     printf '%s\n' "${st^^}"
+}
+
+android_boot_completed() {
+    local b
+    b="$(wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+    [ "$b" = "1" ]
+}
+
+android_playing() {
+    if [ "$(android_lxc_state)" != "RUNNING" ]; then
+        echo "idle"
+        return 0
+    fi
+    if wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+        --set-var "PATH=/system/bin:/vendor/bin" \
+        -- /system/bin/sh -c '
+dumpsys audio 2>/dev/null | grep -q "state:started" && exit 0
+dumpsys media_session 2>/dev/null | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
+exit 1
+'; then
+        echo "playing"
+    else
+        echo "idle"
+    fi
 }
 
 android_attach_sh() {
     local script="$1"
-    lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+    wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
         --set-var "PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin" \
         --set-var "ANDROID_ROOT=/system" \
         --set-var "ANDROID_DATA=/data" \
@@ -466,7 +579,7 @@ android_umount_library() {
 }
 
 android_tune_run() {
-    local u uh sf target_dpi st was_frozen=0 boot_ok plan_out want_dis keep_en
+    local u uh sf target_dpi st was_frozen=0 t0 plan_out want_dis keep_en
     u="$(resolve_target_user "${1:-}")" || exit $?
     uh="$(ssh_user_home "$u")" || exit $?
     command -v waydroid >/dev/null 2>&1 || return 0
@@ -478,18 +591,21 @@ android_tune_run() {
     target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
 
-    # 2. Online beállítások (ha a konténer fut és betöltött)
+    # 2. Online beállítások (ha a konténer fut és betöltött) – a közös zár alatt, hogy közben
+    #    ne fagyassza le az alvó Android, és ne fusson egy másik ablak-/app-művelettel egyszerre
+    [ "$(android_lxc_state)" = "STOPPED" ] && return 0
+    wd_lock 40 || { echo "android-tune: a Waydroid zár foglalt" >&2; return 75; }
+    t0="$(date +%s)"
     st="$(android_lxc_state)"
     if [ "$st" = "FROZEN" ]; then
         was_frozen=1
-        lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 0
+        wd_lxc lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 0
         st="$(android_lxc_state)"
     fi
     [ "$st" = "RUNNING" ] || return 0
 
-    boot_ok="$(lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
-    if [ "$boot_ok" != "1" ]; then
-        [ "$was_frozen" = 1 ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
+    if ! android_boot_completed; then
+        [ "$was_frozen" = 1 ] && android_refreeze_if_allowed "$u" "$t0"
         return 0
     fi
 
@@ -551,13 +667,13 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
         android_attach_sh "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///storage/emulated/0/Könyvtár' >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
     fi
     if [ "$was_frozen" = 1 ]; then
-        lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
+        android_refreeze_if_allowed "$u" "$t0"
     fi
 }
 
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
-    local st boot_ok
+    local u="${6:-}" st t0 was_frozen=0 rc
     case "$act" in launch|apply|close|active) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
     if [ "$act" = "launch" ] || [ "$act" = "apply" ]; then
         [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
@@ -571,11 +687,17 @@ android_window_apply() {
         [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
     fi
 
+    case "$act" in
+        active) wd_lock 5 || return 1 ;;
+        *) wd_lock 25 || { echo "android-window: a Waydroid zár foglalt" >&2; return 75; } ;;
+    esac
+    t0="$(date +%s)"
     st="$(android_lxc_state)"
     if [ "$st" = "FROZEN" ]; then
         case "$act" in
             launch|apply)
-                lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
+                wd_lxc lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
+                was_frozen=1
                 st="$(android_lxc_state)"
                 ;;
             *)
@@ -583,9 +705,11 @@ android_window_apply() {
                 ;;
         esac
     fi
-    [ "$st" = "RUNNING" ] || return 1
-    boot_ok="$(lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
-    [ "$boot_ok" = "1" ] || return 1
+    if [ "$st" != "RUNNING" ] || ! android_boot_completed; then
+        # Hibaágon ne maradjon feloldva, ha előtte alvó volt
+        [ "$was_frozen" = 1 ] && android_refreeze_if_allowed "$u" "$t0"
+        return 1
+    fi
 
     if [ "$act" = "active" ]; then
         android_attach_sh '
@@ -653,6 +777,14 @@ if [ \"\$ACT\" = 'launch' ]; then
 fi
 echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
 "
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        # Induló / átméretezett app: az alvó Android egy ideig ne fagyassza le
+        android_wake_mark
+    elif [ "$was_frozen" = 1 ]; then
+        android_refreeze_if_allowed "$u" "$t0"
+    fi
+    return "$rc"
 }
 
 case "${1:-}" in
@@ -1242,8 +1374,13 @@ android-window)
             ;;
         launch|apply)
             [ "$#" -ge 6 ] && [ "$#" -le 7 ] || exit 64
-            [ -z "${7:-}" ] || resolve_target_user "$7" >/dev/null || exit $?
-            android_window_apply "$2" "$3" "$4" "$5" "$6"
+            U_WIN=""
+            if [ -n "${7:-}" ]; then
+                U_WIN="$(resolve_target_user "$7")" || exit $?
+            else
+                U_WIN="$(resolve_target_user 2>/dev/null || true)"
+            fi
+            android_window_apply "$2" "$3" "$4" "$5" "$6" "$U_WIN"
             ;;
         *)
             exit 64
@@ -1256,11 +1393,31 @@ waydroid-state)
     ;;
 waydroid-freeze)
     [ "$#" -eq 1 ] || exit 64
-    [ "$(android_lxc_state)" = "RUNNING" ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid
+    # Nem vár: ha épp indítás / ablak- / tune-művelet fut, most nem fagyaszt (az alvásfigyelő később újrapróbálja)
+    wd_lock 0 || { echo "a Waydroid épp dolgozik (zár foglalt), most nem fagyaszt" >&2; exit 75; }
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    if android_recent_wake; then
+        echo "nemrég ébredt / indult app, most nem fagyaszt" >&2
+        exit 75
+    fi
+    if [ "$(android_playing)" = "playing" ]; then
+        echo "lejátszás folyik, nem fagyaszt" >&2
+        exit 75
+    fi
+    android_input_daemon_stop
+    wd_lxc lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid
     ;;
 waydroid-unfreeze)
     [ "$#" -eq 1 ] || exit 64
-    [ "$(android_lxc_state)" = "FROZEN" ] && lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid
+    if [ "$(android_lxc_state)" = "FROZEN" ]; then
+        # Rövid várakozás: zár alatt csak fagyasztás / visszafagyasztás lehet épp folyamatban
+        wd_lock 20 || { echo "a Waydroid zár foglalt" >&2; exit 75; }
+        if [ "$(android_lxc_state)" = "FROZEN" ]; then
+            wd_lxc lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid || exit 1
+        fi
+    fi
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    android_wake_mark
     ;;
 waydroid-playing)
     [ "$#" -eq 1 ] || exit 64
@@ -1268,17 +1425,9 @@ waydroid-playing)
         echo "idle"
         exit 0
     fi
-    if lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
-        --set-var "PATH=/system/bin:/vendor/bin" \
-        -- /system/bin/sh -c '
-dumpsys audio 2>/dev/null | grep -q "state:started" && exit 0
-dumpsys media_session 2>/dev/null | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
-exit 1
-'; then
-        echo "playing"
-    else
-        echo "idle"
-    fi
+    # Zár alatt, hogy egy közben induló fagyasztás ne akassza meg a dumpsys-t
+    wd_lock 5 || { echo "idle"; exit 0; }
+    android_playing
     ;;
 android-mount)
     [ "$#" -le 2 ] || exit 64
@@ -1296,27 +1445,32 @@ android-app-enable|android-app-disable)
     [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
     PKG="${2:-}"
     [[ "$PKG" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $PKG" >&2; exit 64; }
-    [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
+    U_APP=""
+    if [ -n "${3:-}" ]; then
+        U_APP="$(resolve_target_user "$3")" || exit $?
+    else
+        U_APP="$(resolve_target_user 2>/dev/null || true)"
+    fi
+    [ "$(android_lxc_state)" = "STOPPED" ] && exit 0
+    wd_lock 25 || { echo "a Waydroid zár foglalt" >&2; exit 75; }
+    T0_APP="$(date +%s)"
     ST_APP="$(android_lxc_state)"
     WAS_FRZ=0
     if [ "$ST_APP" = "FROZEN" ]; then
         WAS_FRZ=1
-        lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || exit 1
+        wd_lxc lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || exit 1
         ST_APP="$(android_lxc_state)"
     fi
     if [ "$ST_APP" = "RUNNING" ]; then
         if [ "$1" = "android-app-enable" ]; then
-            android_attach_sh "pm enable --user 0 '$PKG'" >/dev/null 2>&1 || {
-                [ "$WAS_FRZ" = 1 ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
-                exit 1
-            }
+            android_attach_sh "pm enable --user 0 '$PKG'" >/dev/null 2>&1
         else
-            android_attach_sh "pm disable-user --user 0 '$PKG'" >/dev/null 2>&1 || {
-                [ "$WAS_FRZ" = 1 ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
-                exit 1
-            }
+            android_attach_sh "pm disable-user --user 0 '$PKG'" >/dev/null 2>&1
         fi
-        [ "$WAS_FRZ" = 1 ] && lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
+        RC_APP=$?
+        # Visszafagyasztás csak akkor, ha közben nem indult app és nincs elöl Android ablak
+        [ "$WAS_FRZ" = 1 ] && android_refreeze_if_allowed "$U_APP" "$T0_APP"
+        [ "$RC_APP" -eq 0 ] || exit 1
     fi
     ;;
 waydroid-back)
@@ -1327,10 +1481,12 @@ waydroid-back)
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64
     command -v waydroid >/dev/null 2>&1 || exit 1
-    waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING' || exit 1
-    waydroid shell wm size 2>/dev/null | tr -d '\r'
-    waydroid shell wm density 2>/dev/null | tr -d '\r'
-    waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
+    timeout -k 3 10 waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING' || exit 1
+    [ "$(android_lxc_state)" = "RUNNING" ] || { echo "a Waydroid alszik (FROZEN)" >&2; exit 1; }
+    wd_lock 5 || exit 75
+    wd_lxc waydroid shell wm size 2>/dev/null | tr -d '\r'
+    wd_lxc waydroid shell wm density 2>/dev/null | tr -d '\r'
+    wd_lxc waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
 *)
