@@ -670,13 +670,16 @@ fan)
         echo "$POL" > "$TZ/policy"
         exit 0
     fi
-    [[ "$ARG" =~ ^[0-9]{1,3}$ ]] && [ "$ARG" -le 100 ] || { echo "rossz érték: $ARG" >&2; exit 64; }
+    # Csak kanonikus decimális 0..100 (vezető nulla nélkül: a "08"/"050" oktálisként
+    # értelmeződne, és a hiba a már átállított user_space szabályozónál hagyná a ventilátort)
+    [[ "$ARG" =~ ^(0|[1-9][0-9]?|100)$ ]] || { echo "rossz érték: $ARG" >&2; exit 64; }
+    PWM=$(( 10#$ARG * 255 / 100 ))
     grep -qw user_space "$TZ/available_policies" \
         || { echo "a kernelben nincs kézi (user_space) szabályozó" >&2; exit 3; }
     CUR="$(cat "$TZ/policy")"
     [ "$CUR" = user_space ] || echo "$CUR" > "$SAVED"
     echo user_space > "$TZ/policy"
-    echo $(( ARG * 255 / 100 )) > "$H/pwm1"
+    echo "$PWM" > "$H/pwm1"
     ;;
 smart)
     DEV="${2:-}"; TYP="${3:-auto}"
