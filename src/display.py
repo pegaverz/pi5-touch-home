@@ -540,10 +540,16 @@ def cmd_keep():
     t = load(TRIAL, None)
     if not t:
         return 0
+    # A próbafájl törlése a „foglalás”: ha közben a lejárati őr már visszaállított
+    # (és törölte), nem mentjük el az új módot, és nem száll el a parancs sem.
+    try:
+        os.remove(TRIAL)
+    except FileNotFoundError:
+        log("megtartás: a próba már lejárt / visszaállt")
+        return 0
     st = state()
     st["mode"] = t["new"]
     save(STATE, st)
-    os.remove(TRIAL)
     sync_android_density()
     log(f"megtartva: {t['new']}")
     return 0
