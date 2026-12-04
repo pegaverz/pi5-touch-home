@@ -4,6 +4,7 @@
 - Naponta egyszer (és induláskor) ellenőrzi a GitHubot (API, token nélkül); soha nem frissít magától.
 - Piros pötty = Linux frissítés, ZÖLD pötty = új Pi5 Touch Home kiadás (vagy dev commit).
 - Beállítások › Rendszer › Frissítés: jelenlegi és elérhető verzió, kiadási jegyzet, „Frissítés” gomb,
+  naprakész állapotban kis „Újratelepítés” gomb (ugyanaz a commit / címke, megerősítéssel),
   valamint „Fejlesztői mód (dev ág)” kapcsoló figyelmeztetéssel.
 - A frissítés a pi5-touch-home-root app-update segéden át fut (mentés + config.sh + rollback).
   A végén a launcher újraindul; ha újraindítás (reboot) szükséges, rákérdez.
@@ -99,6 +100,8 @@ class UpdatesPanel:
         self._arm_src = 0
         self._app_armed = False
         self._app_arm_src = 0
+        self._reinst_armed = False
+        self._reinst_arm_src = 0
         self._reboot_prompt = False
         self._build()
 
@@ -145,6 +148,22 @@ class UpdatesPanel:
         self.btn_app_run.connect("clicked", lambda *_: self._app_run_clicked())
         app_btn_row.append(self.btn_app_check)
         app_btn_row.append(self.btn_app_run)
+
+        # Újratelepítés (csak naprakész állapotban): ugyanaz a változat ugyanazon az úton
+        # (pi5-touch-home-root app-update, azonos commit / címke), megerősítéssel.
+        self.reinst_row = Gtk.Box(spacing=px(16), valign=Gtk.Align.CENTER, margin_top=px(4))
+        self.reinst_row.append(_wrap(
+            "A telepített változat újratelepíthető (pl. sérült telepítés esetén).",
+            ("info-s", "mono", "dim"), hexpand=True,
+        ))
+        self.btn_app_reinst = Gtk.Button(
+            css_classes=["chip"], valign=Gtk.Align.CENTER, halign=Gtk.Align.END,
+            width_request=px(260),
+        )
+        self.m.btn_label(self.btn_app_reinst, "Újratelepítés")
+        self.btn_app_reinst.connect("clicked", lambda *_: self._app_reinstall_clicked())
+        self.reinst_row.append(self.btn_app_reinst)
+        self.reinst_row.set_visible(False)
 
         # Újraindítás rákérdezés (csak ha a frissítés igényli)
         self.reboot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(6), margin_top=px(6))
@@ -224,7 +243,7 @@ class UpdatesPanel:
 
         for w in (
             pth_row, self.pth_meta, self.pth_notes, self.app_progress,
-            app_btn_row, self.reboot_box, dev_row,
+            app_btn_row, self.reinst_row, self.reboot_box, dev_row,
             sep, linux_row, self.meta_lbl, self.timer_warn, self.progress, row,
         ):
             self.container.append(w)
@@ -316,6 +335,7 @@ class UpdatesPanel:
             st.setdefault("updates", {})["dev_channel"] = active
             pth_settings.save(st)
         self._app_armed = False
+        self._reinst_armed = False
         self.app.settings_ui.sys_cfg_status.set_label(
             "Fejlesztői mód (dev ág) bekapcsolva – ellenőrzés…" if active
             else "Stabil kiadásokra állítva – ellenőrzés…"
@@ -407,6 +427,13 @@ class UpdatesPanel:
             self.m.btn_label(self.btn_app_run, "Frissítés")
         self.btn_app_run.set_sensitive(
             not self.app_running and not self.app_checking and not self.running and app_avail
+        )
+        reinst_ref = self._reinstall_ref()
+        self.reinst_row.set_visible(bool(reinst_ref) and not self._reboot_prompt)
+        if not self._reinst_armed and not self.app_running:
+            self.m.btn_label(self.btn_app_reinst, "Újratelepítés")
+        self.btn_app_reinst.set_sensitive(
+            bool(reinst_ref) and not self.app_running and not self.app_checking and not self.running
         )
         self.reboot_box.set_visible(self._reboot_prompt)
         if self._reboot_prompt:
@@ -506,11 +533,63 @@ class UpdatesPanel:
         self._app_armed = False
         self._start_app_upgrade(ast.get("channel") or "stable", ast["ref"])
 
+    def _reinstall_ref(self):
+        """Naprakész állapotban az újratelepíthető (channel, ref) pár, különben None.
+
+        Csak pontosan a telepített változat: dev ágon ugyanaz a commit, stabilon ugyanaz
+        a kiadási címke (régebbi kiadásra visszalépést nem ajánl fel).
+        """
+        ast = self.app_state
+        if not ast or ast.get("error") or ast.get("available") or ast.get("status") != "up_to_date":
+            return None
+        chan = ast.get("channel") or ""
+        if chan != ("dev" if self._is_dev_channel() else "stable"):
+            return None
+        ref = str(ast.get("ref") or "")
+        inst = app_update.read_installed_version()
+        if chan == "dev":
+            if inst["commit"] and ref and ref == inst["commit"] == (ast.get("latest_commit") or ""):
+                return (chan, ref)
+        elif ref and inst["version"] and app_update.same_version(ref, inst["version"]):
+            return (chan, ref)
+        return None
+
+    def _app_reinstall_clicked(self):
+        if self.app_running or self.app_checking or self.running:
+            return
+        target = self._reinstall_ref()
+        if not target:
+            return
+        if not self._reinst_armed:
+            self._reinst_armed = True
+            self.m.btn_label(self.btn_app_reinst, "Biztos?")
+            self.app.settings_ui.sys_cfg_status.set_label(
+                f"Újratelepítés ({target[1]}): koppints újra a megerősítéshez")
+
+            def disarm():
+                self._reinst_arm_src = 0
+                if self._reinst_armed:
+                    self._reinst_armed = False
+                    self.refresh()
+                return False
+
+            if self._reinst_arm_src:
+                GLib.source_remove(self._reinst_arm_src)
+            self._reinst_arm_src = GLib.timeout_add_seconds(4, disarm)
+            return
+
+        if self._reinst_arm_src:
+            GLib.source_remove(self._reinst_arm_src)
+            self._reinst_arm_src = 0
+        self._reinst_armed = False
+        self._start_app_upgrade(*target)
+
     def _start_app_upgrade(self, channel, ref):
         self.app_running = True
         self._reboot_prompt = False
         self.btn_app_check.set_sensitive(False)
         self.btn_app_run.set_sensitive(False)
+        self.btn_app_reinst.set_sensitive(False)
         self.dev_off_btn.set_sensitive(False)
         self.dev_on_btn.set_sensitive(False)
         self.app_progress.set_visible(True)

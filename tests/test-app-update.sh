@@ -319,6 +319,14 @@ check "echo \"\$OUT_DEV2\" | grep -qx 'REBOOT_REQUIRED=0'" "változatlan csomago
 check "[ ! -e '$T/HOOK' ]" "git horog nem futott (core.hooksPath=/dev/null)"
 check "user_dir_intact" "a felhasználó mappája érintetlen"
 
+echo "== 7b. Újratelepítés: ugyanaz a dev commit (rövid sha) ugyanazon az úton =="
+OUT_RE="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "${E_FULL:0:7}" testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ]" "azonos commit újratelepítése sikeres (rc=0)"
+check "ver_is v0.2.0-dev2" "újratelepítés után is dev2"
+check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$E_FULL' ]" "újratelepítés: telepített commit változatlan"
+check "echo \"\$OUT_RE\" | grep -qx 'REBOOT_REQUIRED=0'" "újratelepítés: REBOOT_REQUIRED=0"
+check "user_dir_intact" "a felhasználó mappája érintetlen"
+
 echo "== 8. Hibás v0.3.0 a saját tárolóból -> rollback dev2-re =="
 OUT_F2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.3.0 testuser 2>&1)"; rc=$?
 check "[ $rc -ne 0 ]" "hibás v0.3.0 nem 0 kóddal tért vissza"
