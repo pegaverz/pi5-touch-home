@@ -114,9 +114,15 @@ bash "$SRC/config.sh"
 # Képernyő nem alhat el (érintésre sok kijelző nem ébred)
 CMDLINE=/boot/firmware/cmdline.txt
 if [ -f "$CMDLINE" ]; then
-    grep -q 'consoleblank=0' "$CMDLINE" || sed -i '1 s/$/ consoleblank=0/' "$CMDLINE"
+    # mentéssel, ideiglenes fájlba, ellenőrzés után atomi cserével (egysoros fájlt vár)
+    python3 "$FWCFG" cmdline-add "$CMDLINE" consoleblank=0 >/dev/null ||
+        warn "A cmdline.txt nem módosult (consoleblank=0) – az eredeti változatlan"
 fi
-systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+for t in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
+    if [ "$(systemctl is-enabled "$t" 2>/dev/null)" != masked ]; then
+        systemctl mask "$t" && record_change "mask $t"
+    fi
+done
 
 # ---------------------------------------------------------------------
 log "5/8 Automatikus bejelentkezés (greetd), GDM ki"
@@ -141,22 +147,52 @@ command = "/opt/pi5-touch-home/start-session"
 user = "$U"
 EOF
 fi
-systemctl disable gdm3 2>/dev/null || true
 systemctl enable greetd
 systemctl set-default graphical.target
+# A gdm3 csak a greetd sikeres beállítása után kapcsol ki (különben félbeszakadt
+# telepítésnél nem maradna grafikus belépő)
+if grep -qF '/opt/pi5-touch-home/start-session' /etc/greetd/config.toml &&
+   [ "$(systemctl is-enabled greetd 2>/dev/null)" = enabled ]; then
+    systemctl disable gdm3 2>/dev/null || true
+else
+    warn "A greetd beállítása nem ellenőrizhető – a gdm3 bekapcsolva marad"
+fi
 
 # ---------------------------------------------------------------------
 log "6/8 WiFi átadása a NetworkManagernek (újraindítás után él)"
-cat > /etc/netplan/01-network-manager-all.yaml <<'EOF'
-network:
-  version: 2
-  renderer: NetworkManager
-EOF
+# A netplan a fájlokat ábécérendben fésüli össze, a későbbi felülír: a 90- előtag miatt a
+# Pi Imager / cloud-init 50-cloud-init.yaml fájlja után jön, így a globális renderer a
+# NetworkManager lesz (a 01- előtagot a 50-cloud-init.yaml felülírhatta). A WiFi
+# hozzáférési adatai a 50-cloud-init.yaml-ban maradnak – azt nem töröljük.
+NP_NEW=/etc/netplan/90-pi5-touch-home-network-manager.yaml
+NP_OLD=/etc/netplan/01-network-manager-all.yaml
+printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > "$NP_NEW.tmp"
+chmod 600 "$NP_NEW.tmp"
+mv -f "$NP_NEW.tmp" "$NP_NEW"
+NP_OLD_SAVED=""
+if [ -f "$NP_OLD" ] && [ "$(tr -d '[:space:]' < "$NP_OLD")" = "network:version:2renderer:NetworkManager" ]; then
+    mv -f "$NP_OLD" "$NP_OLD.pi5-touch-home-old"; NP_OLD_SAVED=1   # a korábbi saját fájl
+fi
 chmod 600 /etc/netplan/*.yaml
+if ! netplan generate; then
+    warn "A netplan beállítás hibás – visszaállítás, a hálózat a régi módon marad"
+    rm -f "$NP_NEW"
+    [ -z "$NP_OLD_SAVED" ] || mv -f "$NP_OLD.pi5-touch-home-old" "$NP_OLD"
+    netplan generate || true
+else
+    rm -f "$NP_OLD.pi5-touch-home-old"
+    if grep -lE '^[[:space:]]+renderer:[[:space:]]*networkd' /etc/netplan/*.yaml 2>/dev/null | grep -qv "$NP_NEW"; then
+        warn "Egy másik netplan fájl eszközszinten networkd-t ír elő (renderer: networkd) – az az eszköz"
+        warn "a networkd-nél marad. Ellenőrizd: sudo grep -n renderer /etc/netplan/*.yaml"
+    fi
+fi
 mkdir -p /etc/cloud/cloud.cfg.d
-echo 'network: {config: disabled}' > /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
-netplan generate
-systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
+echo 'network: {config: disabled}' > /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg.tmp
+mv -f /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg.tmp /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
+if [ "$(systemctl is-enabled systemd-networkd-wait-online.service 2>/dev/null)" = enabled ]; then
+    systemctl disable systemd-networkd-wait-online.service 2>/dev/null &&
+        record_change "disable systemd-networkd-wait-online.service"
+fi
 
 # ---------------------------------------------------------------------
 log "7/8 Bluetooth, SSH"
@@ -169,10 +205,13 @@ PS="$(getconf PAGESIZE)"
 if [ "$PS" != "4096" ]; then
     warn "A kernel lapmérete $PS – a Waydroidhoz 4096 kell. Az Android nem fog elindulni ezzel a kernellel."
 fi
+# Csak az Ubuntu tárolóból (universe); külső „curl | bash” telepítő nem fut rootként.
+WAYDROID_OK=1
 if ! dpkg -s waydroid >/dev/null 2>&1; then
     if ! apt-get -y install waydroid; then
-        curl -fsSL https://repo.waydro.id | bash
-        apt-get -y install waydroid
+        WAYDROID_OK=0
+        warn "A waydroid csomag nem telepíthető az Ubuntu tárolóból (universe bekapcsolva?)."
+        warn "Az Android kimarad; később: sudo apt install waydroid && sudo bash $SRC/android.sh"
     fi
 fi
 # A waydroid-container csak telepített Android mellett fut (valódi system.img +
@@ -190,7 +229,7 @@ android_images_present() {
     done
     return 1
 }
-if ! android_images_present; then
+if [ "$WAYDROID_OK" = 1 ] && ! android_images_present; then
     if ! waydroid init -s GAPPS; then
         warn "Waydroid init nem sikerült – később offline (sudo bash $SRC/android.sh) vagy a Waydroid telepítőjével"
     fi
@@ -202,10 +241,22 @@ if android_images_present; then
     fi
     rm -f /var/lib/pi5-touch-home/waydroid-tuned
     SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
-    systemctl enable waydroid-container
+    # Ugyanaz a feltétel, mint a config.sh-ban: D-Bus aktiválásnál első használatkor indul
+    # (gyorsabb boot), különben marad a rendszerindításkori indulás.
+    if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
+        if [ "$(systemctl is-enabled waydroid-container 2>/dev/null)" = enabled ]; then
+            systemctl disable waydroid-container 2>/dev/null &&
+                record_change "disable waydroid-container.service"
+        fi
+    else
+        systemctl enable waydroid-container
+    fi
 else
     rm -f /var/lib/pi5-touch-home/android
-    systemctl disable --now waydroid-container 2>/dev/null || true
+    if [ "$(systemctl is-enabled waydroid-container 2>/dev/null)" = enabled ]; then
+        systemctl disable --now waydroid-container 2>/dev/null &&
+            record_change "disable waydroid-container.service"
+    fi
 fi
 
 # ---------------------------------------------------------------------
