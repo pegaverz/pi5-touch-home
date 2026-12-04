@@ -1039,10 +1039,8 @@ update)
     SUB="${2:-}"
     UPD_JSON="$STATE/updates.json"
     install -d -m 755 "$STATE"
-    case "$SUB" in
-    check)
-        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
-        apt-get update -qq >/dev/null 2>&1 || true
+    # Frissíthető csomagok valódi megszámolása és az állapot mentése
+    upd_count_and_save() {
         APT_CNT="$(apt list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
         SNAP_CNT=0
         if command -v snap >/dev/null 2>&1; then
@@ -1058,6 +1056,14 @@ update)
         printf '%s\n' "$JSON" > "$UPD_JSON.tmp"
         chmod 644 "$UPD_JSON.tmp"
         mv -f "$UPD_JSON.tmp" "$UPD_JSON"
+    }
+    case "$SUB" in
+    check)
+        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
+        # Hibás csomaglista-frissítésnél nem írjuk felül az állapotot (epoch), különben
+        # a régi listákból számolt 0 hamis „naprakész” jelzést adna
+        apt-get update -qq >/dev/null 2>&1 || { echo "apt-get update hiba (nincs hálózat?)" >&2; exit 2; }
+        upd_count_and_save
         printf '%s\n' "$JSON"
         ;;
     run)
@@ -1068,16 +1074,17 @@ update)
         apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
             || { echo "apt-get full-upgrade hiba" >&2; exit 2; }
         echo "PROGRESS 75 Snap csomagok frissítése…"
+        SNAP_RC=0
         if command -v snap >/dev/null 2>&1; then
-            snap refresh || true
+            snap refresh || SNAP_RC=$?
         fi
         echo "PROGRESS 90 Takarítás és állapot mentése…"
         apt-get -y autoremove >/dev/null 2>&1 || true
-        NOW_STR="$(date '+%Y-%m-%d %H:%M')"
-        NOW_EP="$(date +%s)"
-        printf '{"apt": 0, "snap": 0, "total": 0, "checked": "%s", "epoch": %s}\n' "$NOW_STR" "$NOW_EP" > "$UPD_JSON.tmp"
-        chmod 644 "$UPD_JSON.tmp"
-        mv -f "$UPD_JSON.tmp" "$UPD_JSON"
+        upd_count_and_save
+        if [ "$SNAP_RC" -ne 0 ]; then
+            echo "snap refresh hiba (kód: $SNAP_RC)" >&2
+            exit 3
+        fi
         echo "PROGRESS 100 Frissítés kész"
         ;;
     *)
