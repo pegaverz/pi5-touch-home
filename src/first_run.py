@@ -402,11 +402,22 @@ class FirstRunWizard:
                         return
                 except (OSError, ValueError, urllib.error.URLError):
                     continue
-            GLib.idle_add(self.status_lbl.set_label,
+            GLib.idle_add(self._loc_status,
                           "IP-alapú helymeghatározás nem érhető el – maradj a kézi vagy időzónás javaslatnál")
         threading.Thread(target=work, daemon=True).start()
 
+    def _on_location_step(self):
+        return bool(self.steps) and self.steps[self.step_idx][0] == "location"
+
+    def _loc_status(self, msg):
+        if self._on_location_step():
+            self.status_lbl.set_label(msg)
+        return False
+
     def _on_ip_loc(self, city, lat, lon, tz):
+        # A lekérdezés háttérben fut: ha közben továbbléptek, ne írja felül a vázlatot
+        if not self._on_location_step():
+            return False
         self._apply_loc(city, lat, lon, f"IP alapján javasolva: {city} ({lat:.2f}, {lon:.2f})")
         if isinstance(tz, str) and tz in getattr(self, "fr_tz_btns", {}):
             self._pick_tz(tz)
@@ -428,7 +439,7 @@ class FirstRunWizard:
                     return
             except (OSError, ValueError, urllib.error.URLError):
                 pass
-            GLib.idle_add(self.status_lbl.set_label,
+            GLib.idle_add(self._loc_status,
                           "Home Assistant hely nem kérdezhető le bejelentkezés nélkül – add meg kézzel")
         threading.Thread(target=work, daemon=True).start()
 
