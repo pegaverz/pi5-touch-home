@@ -133,15 +133,104 @@ for _ in range(50):
 assert os.path.exists(sock_p), "socket nem jött létre"
 assert stat.S_IMODE(os.stat(sock_p).st_mode) == 0o600, "socket jogosultság nem 0600"
 
+running = lambda: "RUNNING"
 t0 = time.monotonic()
 for _ in range(10):
-    assert waydroid_input.send_action("back", sock_path=sock_p) == 0
+    assert waydroid_input.send_action("back", sock_path=sock_p, state_fn=running) == 0
 dt_ms = (time.monotonic() - t0) * 1000.0 / 10.0
 assert dt_ms < 50.0, f"túl lassú: {dt_ms:.1f} ms"
 assert waydroid_input.send_action("invalid", sock_path=sock_p) == 64
 print(f"  OK: waydroid_input tartós csatorna (átlag {dt_ms:.2f} ms/kérés, mód 0600)")
+
+# 1e. Fagyott Android: előbb ébresztés, utána pontosan EGY küldés; leállt Androidnál nincs küldés
+assert waydroid_input.CLIENT_TIMEOUT_S > 2 * waydroid_input.SERVER_SEND_TIMEOUT_S + 3.0
+assert nav.WAYDROID_BACK_TIMEOUT_S > waydroid_input.CLIENT_TIMEOUT_S
+cstate = {"st": "FROZEN", "wakes": 0}
+def fake_state():
+    return cstate["st"]
+def fake_ensure():
+    cstate["wakes"] += 1
+    cstate["st"] = "RUNNING"
+    return True
+sent = []
+orig_try = waydroid_input._try_socket
+def counting_try(action, sock_path=None, timeout=None):
+    ok = orig_try(action, sock_path=sock_path)
+    sent.append(ok)
+    return ok
+waydroid_input._try_socket = counting_try
+assert waydroid_input.send_action("back", sock_path=sock_p, state_fn=fake_state, ensure_fn=fake_ensure) == 0
+assert cstate["wakes"] == 1 and sent == [True], (cstate, sent)
+cstate["st"] = "STOPPED"; sent.clear()
+assert waydroid_input.send_action("back", sock_path=sock_p, state_fn=fake_state, ensure_fn=fake_ensure) == 1
+assert sent == [], sent
+waydroid_input._try_socket = orig_try
+print("  OK: waydroid_input fagyott Androidnál ébreszt és egyszer küld, leállt Androidnál nem küld")
+
+# 1f. A démon leáll, ha a konténer nem RUNNING (kérésre 'err'), a zárfájlt pedig NEM törli
+sock2 = os.path.join(tmp, "wd2.sock")
+lock2 = os.path.join(tmp, "wd2.lock")
+dstate = {"st": "RUNNING"}
+t2 = threading.Thread(
+    target=waydroid_input.run_daemon,
+    kwargs={"attach_argv": [mock_shell], "sock_path": sock2, "lock_path": lock2,
+            "state_fn": lambda: dstate["st"]},
+    daemon=True,
+)
+t2.start()
+for _ in range(50):
+    if os.path.exists(sock2):
+        break
+    time.sleep(0.02)
+assert waydroid_input._try_socket("back", sock_path=sock2) is True
+dstate["st"] = "STOPPED"
+assert waydroid_input._try_socket("back", sock_path=sock2) is False
+t2.join(5.0)
+assert not t2.is_alive(), "a démon nem állt le STOPPED állapotnál"
+assert not os.path.exists(sock2), "a socket megmaradt"
+assert os.path.exists(lock2), "a zárfájlt nem szabad törölni"
+
+# Tétlenségi leállás (idle_exit_s)
+sock3 = os.path.join(tmp, "wd3.sock")
+t3 = threading.Thread(
+    target=waydroid_input.run_daemon,
+    kwargs={"attach_argv": [mock_shell], "sock_path": sock3, "lock_path": os.path.join(tmp, "wd3.lock"),
+            "idle_exit_s": 0.5},
+    daemon=True,
+)
+t3.start()
+t3.join(5.0)
+assert not t3.is_alive(), "a démon nem állt le tétlenség után"
+print("  OK: waydroid_input démon tiszta leállása (STOPPED, tétlenség), a zárfájl megmarad")
+
+# 1g. nav.go_back: wlrctl hiba -> nem küld semmit; Launcher app_id -> Escape
+fail_wlrctl = write_exe("wlrctl_fail", "#!/bin/sh\nexit 1\n")
+open(log_file, "w", encoding="utf-8").write("")
+os.environ["PATH"] = bin_dir + ":" + env_save
+rc = nav.go_back(wlrctl_bin=fail_wlrctl, wtype_bin=wtype_mock, root_helper="/opt/root")
+assert rc == 1 and open(log_file, encoding="utf-8").read().strip() == "", "wlrctl hibánál nem szabad küldeni"
+open(state_file, "w", encoding="utf-8").write("io.pi5touchhome.Launcher: Pi5 Touch Home\n")
+rc = nav.go_back(wlrctl_bin=wlrctl_mock, wtype_bin=wtype_mock, root_helper="/opt/root")
+assert rc == 0 and open(log_file, encoding="utf-8").read().strip() == "wtype:-k Escape"
+os.environ["PATH"] = env_save
+st, aid, _ = nav.active_toplevel_ex(wlrctl_bin=fail_wlrctl)
+assert st == "error" and aid is None
+print("  OK: nav.go_back (wlrctl hiba: nincs küldés; Launcher app_id: Escape)")
+
+# 1h. android._labwc_keys_safe: wtype csak Waydroid / Launcher előtérnél
+safe = android._labwc_keys_safe
+wins = lambda: ["waydroid.com.android.vending"]
+assert safe(active_fn=lambda: ("ok", "waydroid.com.android.vending", ""), windows_fn=wins) is True
+assert safe(active_fn=lambda: ("ok", "io.pi5touchhome.Launcher", ""), windows_fn=wins) is True
+assert safe(active_fn=lambda: ("empty", None, ""), windows_fn=wins) is True
+assert safe(active_fn=lambda: ("ok", "chromium", ""), windows_fn=wins) is False
+assert safe(active_fn=lambda: ("error", None, ""), windows_fn=wins) is False
+assert safe(active_fn=lambda: ("ok", "waydroid", ""), windows_fn=lambda: []) is False
+seq = iter([("ok", "chromium", ""), ("ok", "waydroid.com.android.vending", "")])
+assert safe(wait_s=0.5, active_fn=lambda: next(seq), windows_fn=wins) is True
+print("  OK: _apply_labwc_mode fókusz-ellenőrzés (idegen app / wlrctl hiba esetén nincs wtype)")
 PY
-[ $? -eq 0 ] && PASS=$((PASS + 4)) || FAIL=$((FAIL + 1))
+[ $? -eq 0 ] && PASS=$((PASS + 8)) || FAIL=$((FAIL + 1))
 
 echo "== 2. pi5-touch-home-root waydroid-back / waydroid-tune / waydroid-info paraméter-ellenőrzés =="
 bash "$SRC_ROOT/pi5-touch-home-root" waydroid-back extra >/dev/null 2>&1; rc=$?

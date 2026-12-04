@@ -173,6 +173,100 @@ fake_time[0] += 1200
 assert mgr.step() == "disabled"
 print("  OK: AndroidSleepManager (tétlen->fagyaszt, lejátszás védelme, koppintásra ébred)")
 
+# 1f2. FROZEN/STOPPED -> RUNNING (pl. csempéről, másik folyamatból indított app) nem fagy vissza azonnal
+state.update({"win": None, "cstate": "FROZEN", "playing": False, "sleep_m": 5})
+act_age = {"age": None}
+mgr2 = android_sleep.AndroidSleepManager(
+    get_sleep_minutes=lambda: state["sleep_m"],
+    active_window_fn=lambda: state["win"],
+    container_state_fn=lambda: state["cstate"],
+    is_playing_fn=lambda: state["playing"],
+    freeze_fn=freeze,
+    unfreeze_fn=unfreeze,
+    now_fn=lambda: fake_time[0],
+    activity_age_fn=lambda: act_age["age"],
+)
+mgr2.last_fg_ts = fake_time[0] - 3600  # régóta tétlen
+assert mgr2.step() == "frozen"
+state["cstate"] = "RUNNING"  # külső ébresztés (android.py launch)
+fake_time[0] += 0.4
+assert mgr2.step() == "idle_waiting", "frissen ébredt Androidot nem szabad visszafagyasztani"
+fake_time[0] += 299
+assert mgr2.step() == "idle_waiting"
+# Közben (másik folyamatból) app indult: a root ébresztési jelzője friss -> nem fagyaszt
+fake_time[0] += 10
+act_age["age"] = 5.0
+before = state["frozen_cnt"]
+assert mgr2.step() == "idle_waiting" and state["frozen_cnt"] == before
+# Lejátszás-ellenőrzés alatt előkerült Android ablak -> nem fagyaszt
+act_age["age"] = None
+fake_time[0] += 400
+def playing_then_window():
+    state["win"] = "waydroid.com.google.android.youtube"
+    return False
+mgr2._is_playing_fn = playing_then_window
+assert mgr2.step() == "active_fg" and state["frozen_cnt"] == before
+# wake_if_needed a valódi állapotot nézi: kívülről lefagyasztott konténernél is jelez a szálnak
+mgr2._assumed_frozen = False
+mgr2._wake_evt.clear()
+mgr2.wake_if_needed()
+assert mgr2._wake_evt.is_set()
+print("  OK: AndroidSleepManager nem fagyaszt induló / frissen ébredt / aktív appot (1.6)")
+
+# 1f3. detailed_status: telepített rendszernél a 'waydroid status' hibája nem 'not_installed'
+orig = (android.is_installed, android.container_active, android._run, android._root_container_state)
+android.is_installed = lambda: True
+android.container_active = lambda: True
+android._root_container_state = lambda: None
+android._run = lambda cmd, timeout=10: (1, "", "timeout")
+assert android.detailed_status() == "unknown"
+android._run = lambda cmd, timeout=10: (1, "", "WayDroid is not initialized")
+assert android.detailed_status() == "not_installed"
+android._run = lambda cmd, timeout=10: (0, "Session:\tRUNNING\nContainer:\tFROZEN\n", "")
+assert android.detailed_status() == "frozen"
+for root_st, want in (("RUNNING", "running"), ("FROZEN", "frozen"), ("STOPPED", "stopped")):
+    android._root_container_state = lambda s=root_st: s
+    android._run = lambda cmd, timeout=10: (_ for _ in ()).throw(AssertionError("nem kell waydroid status"))
+    assert android.detailed_status() == want
+android.is_installed, android.container_active, android._run, android._root_container_state = orig
+print("  OK: detailed_status (root waydroid-state elsődleges, időtúllépés = unknown) (1.9)")
+
+# 1f4. Könyvtár csatolás valódi állapota a mountinfo alapján (1.10)
+lib_home = os.path.join(tmp, "libhome")
+lib_target = os.path.join(lib_home, ".local/share/waydroid/data/media/0/Könyvtár")
+os.makedirs(lib_target, exist_ok=True)
+real_t = os.path.realpath(lib_target).replace(" ", "\\040")
+mi = os.path.join(tmp, "mountinfo")
+st_f = os.path.join(tmp, "android-library")
+def mstate(line, status=None):
+    open(mi, "w", encoding="utf-8").write("22 1 0:21 / /proc rw,nosuid shared:5 - proc proc rw\n" + line)
+    if status is None:
+        if os.path.exists(st_f):
+            os.remove(st_f)
+    else:
+        open(st_f, "w").write(status + " 1700000000\n")
+    return android.library_mount_state(lib_home, mountinfo_path=mi, status_path=st_f)
+assert mstate(f"300 29 179:2 /home/u/Könyvtár {real_t} rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw\n") == "idmap"
+assert mstate(f"300 29 0:55 / {real_t} rw,nosuid,nodev,relatime shared:1 - fuse.bindfs /home/u/Könyvtár rw\n") == "bindfs"
+assert mstate(f"300 29 179:2 /home/u/Könyvtár {real_t} rw,relatime shared:1 - ext4 /dev/sda2 rw\n") == "plain"
+assert mstate("") == "none"
+assert mstate("", status="failed") == "failed"
+assert mstate(f"300 29 179:2 /home/u/Könyvtár {real_t} rw,relatime,idmapped - ext4 /dev/sda2 rw\n", status="failed") == "idmap"
+print("  OK: library_mount_state (idmapped / bindfs / sima bind / sikertelen) (1.10)")
+
+# 1f5. SessionLock: egyszerre csak egy Android-indítás (1.7)
+lk_p = os.path.join(tmp, "session.lock")
+with android.SessionLock(wait_s=0, path=lk_p) as a:
+    assert a.ok
+    waited = []
+    t_l = __import__("time").monotonic()
+    with android.SessionLock(wait_s=0.4, path=lk_p, on_wait=lambda: waited.append(1)) as b:
+        assert not b.ok and waited == [1]
+    assert __import__("time").monotonic() - t_l >= 0.35
+with android.SessionLock(wait_s=0, path=lk_p) as c:
+    assert c.ok
+print("  OK: SessionLock (második indítás vár / időkorlát után feladja)")
+
 # 1g. Közös vágólap (waydroid_pyclip mock wl-copy/wl-paste)
 clip_file = os.path.join(tmp, "clip.txt")
 mime_file = os.path.join(tmp, "mime.txt")
@@ -201,7 +295,7 @@ waydroid_pyclip.copy("")
 assert open(clip_file).read() == ""
 print("  OK: waydroid_pyclip (UTF-8 oda-vissza, nem-szöveges MIME védelem)")
 PY
-[ $? -eq 0 ] && PASS=$((PASS + 7)) || FAIL=$((FAIL + 1))
+[ $? -eq 0 ] && PASS=$((PASS + 12)) || FAIL=$((FAIL + 1))
 
 echo "== 2. pi5-touch-home-root B4 parancsok paraméter-ellenőrzése =="
 for bad_cmd in \
@@ -380,6 +474,8 @@ sed -e "s#^STATE=.*#STATE=$AT/state#" \
     -e "s#^WAYDROID_LXC_DIR=.*#WAYDROID_LXC_DIR=$AT/lxc#" \
     -e "s#^WAYDROID_CFG_FILE=.*#WAYDROID_CFG_FILE=$AT/wd/waydroid.cfg#" \
     -e "s#^WAYDROID_BASE_PROP_FILE=.*#WAYDROID_BASE_PROP_FILE=$AT/wd/waydroid_base.prop#" \
+    -e "s#^WAYDROID_LOCK=.*#WAYDROID_LOCK=$AT/wd.lock#" \
+    -e "s#^WAYDROID_AWAKE=.*#WAYDROID_AWAKE=$AT/wd.awake#" \
     -e "s#install -d \"\$STATE\"#mkdir -p \"\$STATE\"#" \
     -e "s#PTH_USER_HOME#HOME#g" \
     "$SRC_ROOT/pi5-touch-home-root" > "$AT/rt"
@@ -433,6 +529,92 @@ if grep -q 'pm disable com.google.android.googlequicksearchbox' "$AT/data/ops.lo
 else
     bad "android-tune nem tiltotta újra a visszakapcsolt appot"
 fi
+
+echo "== 6. Közös Waydroid zár, ébresztési jelző és timeout (pi5-touch-home-root homokozó) =="
+LK="$T/lock"
+mkdir -p "$LK/bin" "$LK/state" "$LK/home"
+echo RUNNING > "$LK/st"; echo 1 > "$LK/boot"; echo 1 > "$LK/playing_rc"; : > "$LK/ops"
+cat > "$LK/bin/lxc-info" <<EOF
+#!/bin/sh
+cat "$LK/st"
+EOF
+cat > "$LK/bin/lxc-freeze" <<EOF
+#!/bin/sh
+echo FROZEN > "$LK/st"; echo freeze >> "$LK/ops"
+EOF
+cat > "$LK/bin/lxc-unfreeze" <<EOF
+#!/bin/sh
+echo RUNNING > "$LK/st"; echo unfreeze >> "$LK/ops"
+EOF
+cat > "$LK/bin/lxc-attach" <<EOF
+#!/bin/bash
+last=""
+for a in "\$@"; do last="\$a"; done
+[ "\$last" = "sys.boot_completed" ] && { cat "$LK/boot"; exit 0; }
+case "\$last" in *"dumpsys audio"*) exit "\$(cat "$LK/playing_rc")" ;; esac
+echo attach >> "$LK/ops"
+[ -f "$LK/wake_on_attach" ] && : > "$LK/wd.awake"
+exit 0
+EOF
+chmod +x "$LK/bin/"*
+sed -e "s#^STATE=.*#STATE=$LK/state#" \
+    -e "s#^APP_DIR=.*#APP_DIR=$SRC_ROOT#" \
+    -e "s#^SSH_HOME_OVERRIDE=.*#SSH_HOME_OVERRIDE=$LK/home#" \
+    -e "s#^WAYDROID_LXC_DIR=.*#WAYDROID_LXC_DIR=$LK/lxc#" \
+    -e "s#^WAYDROID_LOCK=.*#WAYDROID_LOCK=$LK/wd.lock#" \
+    -e "s#^WAYDROID_AWAKE=.*#WAYDROID_AWAKE=$LK/wd.awake#" \
+    -e "s#^WAYDROID_INPUT_PAT=.*#WAYDROID_INPUT_PAT=pth-test-no-such-daemon#" \
+    "$SRC_ROOT/pi5-touch-home-root" > "$LK/rt"
+lkrun() { env -u SUDO_USER PATH="$LK/bin:$PATH" bash "$LK/rt" "$@" >/dev/null 2>&1; }
+
+lkrun waydroid-freeze; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = FROZEN ] && ok "waydroid-freeze tétlen Androidnál fagyaszt" || bad "waydroid-freeze rc=$rc st=$(cat "$LK/st")"
+lkrun waydroid-unfreeze; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = RUNNING ] && [ -f "$LK/wd.awake" ] \
+    && ok "waydroid-unfreeze ébreszt és frissíti az ébresztési jelzőt" || bad "waydroid-unfreeze rc=$rc"
+lkrun waydroid-freeze; rc=$?
+[ "$rc" -eq 75 ] && [ "$(cat "$LK/st")" = RUNNING ] && ok "frissen ébredt / induló Androidot nem fagyaszt (75)" || bad "friss ébredés után fagyasztott (rc=$rc)"
+rm -f "$LK/wd.awake"; echo 0 > "$LK/playing_rc"
+lkrun waydroid-freeze; rc=$?
+[ "$rc" -eq 75 ] && [ "$(cat "$LK/st")" = RUNNING ] && ok "lejátszás alatt nem fagyaszt (75)" || bad "lejátszás alatt fagyasztott (rc=$rc)"
+echo 1 > "$LK/playing_rc"
+if command -v flock >/dev/null 2>&1; then
+    flock "$LK/wd.lock" sleep 3 &
+    HOLD=$!
+    sleep 0.3
+    t_s=$(date +%s%N)
+    lkrun waydroid-freeze; rc=$?
+    t_ms=$(( ($(date +%s%N) - t_s) / 1000000 ))
+    wait "$HOLD" 2>/dev/null
+    [ "$rc" -eq 75 ] && [ "$(cat "$LK/st")" = RUNNING ] && [ "$t_ms" -lt 2000 ] \
+        && ok "foglalt zárnál a fagyasztás nem vár és nem fagyaszt (${t_ms} ms)" || bad "foglalt zárnál rc=$rc, ${t_ms} ms"
+else
+    echo "  KIHAGYVA: flock nincs telepítve (a zár-teszt csak Linuxon fut)"
+fi
+# android-app-enable alvó Androidnál: feloldja, majd visszafagyasztja
+echo FROZEN > "$LK/st"; : > "$LK/ops"; rm -f "$LK/wd.awake"
+lkrun android-app-enable com.android.deskclock; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = FROZEN ] && grep -q unfreeze "$LK/ops" && grep -q attach "$LK/ops" \
+    && ok "android-app-enable alvó Androidnál: ébreszt, művel, visszafagyaszt" || bad "android-app-enable rc=$rc ops=$(tr '\n' ' ' < "$LK/ops")"
+# ...de ha közben app indult (ébresztési jelző), nem fagyaszt vissza
+echo FROZEN > "$LK/st"; : > "$LK/ops"; : > "$LK/wake_on_attach"
+lkrun android-app-enable com.android.deskclock; rc=$?
+rm -f "$LK/wake_on_attach"
+[ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = RUNNING ] && ! grep -qx freeze "$LK/ops" \
+    && ok "közben indult appnál nincs visszafagyasztás" || bad "közben indult appot visszafagyasztott (st=$(cat "$LK/st"))"
+# android-window launch hibaágon (nem betöltött Android) nem hagyja feloldva az alvó konténert
+echo FROZEN > "$LK/st"; echo 0 > "$LK/boot"; rm -f "$LK/wd.awake"
+lkrun android-window launch com.android.vending landscape 1280 607; rc=$?
+echo 1 > "$LK/boot"
+[ "$rc" -ne 0 ] && [ "$(cat "$LK/st")" = FROZEN ] && ok "android-window hibaágon visszafagyaszt" || bad "android-window hibaág rc=$rc st=$(cat "$LK/st")"
+# Sikeres launch: ébresztési jelző (az alvásfigyelő ne fagyassza le az induló appot)
+echo RUNNING > "$LK/st"; rm -f "$LK/wd.awake"
+lkrun android-window launch com.android.vending landscape 1280 607; rc=$?
+[ "$rc" -eq 0 ] && [ -f "$LK/wd.awake" ] && ok "android-window launch frissíti az ébresztési jelzőt" || bad "android-window launch rc=$rc"
+# Minden root lxc-attach / freeze / unfreeze / info timeout keretben fut
+NAKED="$(grep -nE '(^|[^-_a-z])lxc-(attach|freeze|unfreeze|info)( |$)' "$SRC_ROOT/pi5-touch-home-root" \
+    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE 'wd_lxc lxc-|timeout -k [0-9]+ [0-9]+ lxc-|command -v lxc-info' || true)"
+[ -z "$NAKED" ] && ok "minden root lxc hívás timeout keretben (wd_lxc / timeout -k)" || bad "timeout nélküli lxc hívás: $NAKED"
 
 echo
 echo "Eredmény: $PASS OK, $FAIL HIBA"
