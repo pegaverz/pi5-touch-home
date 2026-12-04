@@ -41,9 +41,11 @@ esac
 exit 0
 EOF
 
+echo "0" > "$T/sysrun_fail"
 cat > "$T/bin/systemd-run" <<EOF
 #!/bin/sh
 echo "systemd-run \$*" >> "$T/log"
+[ "\$(cat "$T/sysrun_fail")" = "1" ] && exit 1
 exit 0
 EOF
 chmod +x "$T/bin/systemctl" "$T/bin/sshd" "$T/bin/systemd-run"
@@ -118,6 +120,99 @@ echo "1" > "$T/sshd_t_fail"
 step "ssh password on (hibás sshd -t → visszaáll)" 2 ssh password on testuser
 check "grep -q '^PasswordAuthentication no$' $T/sshd.d/10-pi5-touch-home.conf" "előző drop-in visszaállt"
 echo "0" > "$T/sshd_t_fail"
+
+echo "== 4.4 SSH párosítás és sshd alapbeállítások =="
+D="$T/sshd.d/10-pi5-touch-home.conf"
+check "grep -q '^PermitRootLogin no$' $D" "PermitRootLogin no a drop-inben"
+
+echo "1" > "$T/sysrun_fail"
+step "pair-start (systemd-run hiba → nem marad nyitva)" 2 ssh pair-start testuser
+check "grep -q '^PasswordAuthentication no$' $D && [ ! -f $T/state/ssh-pairing ]" "azonnal visszazárva, párosítási állapot törölve"
+echo "0" > "$T/sysrun_fail"
+
+step "pair-start (restore=no)" 0 ssh pair-start testuser
+step "ssh disable párosítás közben" 0 ssh disable
+check "grep -q '^PasswordAuthentication no$' $D && grep -q '^PermitRootLogin no$' $D" "a korábbi (jelszó nélküli) állapot visszaállt"
+check "[ ! -f $T/state/ssh-pairing ]" "párosítási állapot törölve"
+step "ssh enable (visszakapcsolás)" 0 ssh enable testuser
+check "grep -q '^PasswordAuthentication no$' $D" "jelszó továbbra is kikapcsolva"
+
+step "pair-start (indításkori teszthez)" 0 ssh pair-start testuser
+sed -i "s/^until=.*/until=$(( $(date +%s) - 5 ))/" "$T/state/ssh-pairing"
+: > "$T/log"
+step "ssh sync (lejárt párosítás, pl. újraindítás után)" 0 ssh sync
+check "grep -q '^PasswordAuthentication no$' $D && [ ! -f $T/state/ssh-pairing ]" "lejárt párosítás lezárva"
+step "pair-start (élő párosítás)" 0 ssh pair-start testuser
+sed -i "s/^until=.*/until=$(( $(date +%s) + 300 ))/" "$T/state/ssh-pairing"
+: > "$T/log"
+step "ssh sync (élő párosítás → időzítő újra)" 0 ssh sync
+check "grep -q -- '--on-active=\\(29[0-9]\\|300\\)s' $T/log && [ -f $T/state/ssh-pairing ]" "a hátralévő időre újraütemezve"
+echo "1" > "$T/sysrun_fail"
+step "ssh sync (élő, de időzítő hiba → lezár)" 0 ssh sync
+check "grep -q '^PasswordAuthentication no$' $D && [ ! -f $T/state/ssh-pairing ]" "időzítő nélkül nem marad nyitva"
+echo "0" > "$T/sysrun_fail"
+
+rm -f "$D"; : > "$T/log"
+step "ssh sync (nincs drop-in: meglévő telepítés)" 0 ssh sync
+check "grep -q '^PermitRootLogin no$' $D && ! grep -qi 'PasswordAuthentication' $D" "csak PermitRootLogin no, a jelszó-beállítás nem változik"
+check "grep -q 'systemctl reload ssh.service' $T/log && ! grep -q 'systemctl restart ssh' $T/log" "reload (a meglévő kapcsolatok maradnak), nem restart"
+: > "$T/log"
+step "ssh sync (ismételten)" 0 ssh sync
+check "! grep -q 'reload' $T/log" "változás nélkül nincs újratöltés"
+
+step "ssh disable" 0 ssh disable
+step "ssh enable (van kulcs, nincs jelszó-beállítás)" 0 ssh enable testuser
+check "grep -q '^PasswordAuthentication no$' $D && grep -q '^PermitRootLogin no$' $D" "alapból kulcsos belépés (jelszó tiltva)"
+step "ssh password on" 0 ssh password on testuser
+step "ssh disable" 0 ssh disable
+step "ssh enable (jelszó kifejezetten bekapcsolva)" 0 ssh enable testuser
+check "grep -q '^PasswordAuthentication yes$' $D" "a felhasználó választása marad"
+rm -f "$D"; mv "$T/home/.ssh/authorized_keys" "$T/ak.bak"
+step "ssh disable" 0 ssh disable
+step "ssh enable (nincs kulcs)" 0 ssh enable testuser
+check "! grep -qi 'PasswordAuthentication' $D" "kulcs nélkül a jelszavas belépés nem tiltódik le"
+mv "$T/ak.bak" "$T/home/.ssh/authorized_keys"
+
+echo "== 4.4 valódi sshd homokozóban (root nélkül): a nyitott kulcsos kapcsolat nem szakad meg =="
+if [ -x /usr/sbin/sshd ]; then
+    S="$T/realsshd"; mkdir -p "$S"
+    P=$(( 22200 + RANDOM % 700 ))
+    ssh-keygen -q -t ed25519 -N "" -f "$S/hostkey"
+    ssh-keygen -q -t ed25519 -N "" -f "$S/client"
+    cp "$S/client.pub" "$S/auth"
+    rm -f "$D"
+    cat > "$S/sshd_config" <<EOF
+Include $T/sshd.d/*.conf
+Port $P
+ListenAddress 127.0.0.1
+HostKey $S/hostkey
+PidFile $S/sshd.pid
+AuthorizedKeysFile $S/auth
+StrictModes no
+UsePAM no
+EOF
+    /usr/sbin/sshd -f "$S/sshd_config" -E "$S/sshd.log"
+    sleep 1
+    SSHC="ssh -F /dev/null -p $P -i $S/client -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 127.0.0.1"
+    $SSHC 'echo kapcsolat; sleep 12; echo meg-el' > "$S/long.out" 2>"$S/long.err" &
+    LONG=$!
+    sleep 2
+    check "grep -q kapcsolat $S/long.out" "kulcsos kapcsolat felépült (a változtatás előtt)"
+    step "ssh sync (meglévő telepítés átállása)" 0 ssh sync
+    step "ssh password off (kulccsal)" 0 ssh password off testuser
+    step "ssh enable" 0 ssh enable testuser
+    check "/usr/sbin/sshd -t -f $S/sshd_config" "a valódi sshd elfogadja a drop-int (sshd -t)"
+    kill -HUP "$(cat "$S/sshd.pid")"   # = systemctl reload ssh.service
+    sleep 1
+    check "$SSHC 'echo uj-ok' 2>/dev/null | grep -q uj-ok" "új kulcsos belépés újratöltés után is működik"
+    check "/usr/sbin/sshd -T -f $S/sshd_config 2>/dev/null | grep -qix 'passwordauthentication no'" "sshd -T: passwordauthentication no"
+    check "/usr/sbin/sshd -T -f $S/sshd_config 2>/dev/null | grep -qix 'permitrootlogin no'" "sshd -T: permitrootlogin no"
+    wait "$LONG"
+    check "grep -q meg-el $S/long.out" "a már nyitott kulcsos kapcsolat végig megmaradt"
+    kill "$(cat "$S/sshd.pid")" 2>/dev/null || true
+else
+    echo "   (nincs /usr/sbin/sshd – kihagyva)"
+fi
 
 echo "== .pub beolvasás: csak a kanonikus 'típus blob megjegyzés' sor (4.2) =="
 PUBDIR="$T/lib/SSH"

@@ -797,6 +797,26 @@ EOF
 systemctl daemon-reload
 systemctl enable pi5-touch-home-clock-guard.service >/dev/null 2>&1
 
+# SSH: indításkor (az sshd előtt) a lejárt párosítás lezárása (a transient időzítő
+# újraindításkor elvész), és a PermitRootLogin no drop-in megléte
+cat > /etc/systemd/system/pi5-touch-home-ssh-sync.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: SSH parositas lezarasa inditaskor, sshd drop-in
+Before=ssh.service ssh.socket
+RequiresMountsFor=/var/lib
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pi5-touch-home/pi5-touch-home-root ssh sync
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable pi5-touch-home-ssh-sync.service >/dev/null 2>&1
+# A meglévő kulcsos kapcsolatok megmaradnak (reload, nem restart; csak az újakra hat)
+"$APP/pi5-touch-home-root" ssh sync >/dev/null 2>&1 || warn "SSH szinkronizálási hiba (sshd drop-in)"
+
 # Napi egyszeri Linux frissítés-ellenőrzés (csak ellenőriz, magától SOHA nem frissít!)
 cat > /etc/systemd/system/pi5-touch-home-update-check.service <<'EOF'
 [Unit]

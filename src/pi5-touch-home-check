@@ -200,7 +200,7 @@ fi
 
 # 5. Szolgáltatások és settings.json összhang
 sect "Szolgáltatások"
-for svc in pi5-touch-home-clock-guard.service pi5-touch-home-update-check.timer NetworkManager.service bluetooth.service; do
+for svc in pi5-touch-home-clock-guard.service pi5-touch-home-ssh-sync.service pi5-touch-home-update-check.timer NetworkManager.service bluetooth.service; do
     if [ "$(systemctl is-enabled "$svc" 2>/dev/null)" = enabled ]; then
         ok "$svc engedélyezve"
     else

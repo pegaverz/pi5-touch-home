@@ -23,6 +23,8 @@
 #   pi5-touch-home-root ssh password on|off USER     Jelszavas SSH belépés (drop-in, off csak kulccsal)
 #   pi5-touch-home-root ssh pair-start USER          10 perces párosítási mód (automatikus visszazárással)
 #   pi5-touch-home-root ssh pair-stop                Párosítási mód azonnali lezárása
+#   pi5-touch-home-root ssh sync                     Indításkor / config.sh: lejárt párosítás lezárása
+#                                                    (élőnél az időzítő újra), PermitRootLogin no
 #   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról a saját root tárolóból
 #                                                    (/var/lib/pi5-touch-home/repo; mentéssel és rollback-kel)
 #   pi5-touch-home-root android-tune [USER]          Tartós Android-beállítások (prop, animáció, DPI, takarítás)
@@ -309,29 +311,41 @@ ssh_count_keys() {
     echo "$cnt"
 }
 
+# A drop-in PasswordAuthentication értéke (yes | no | üres, ha nincs benne)
+ssh_dropin_pw_mode() {
+    [ -f "$SSHD_DROPIN" ] || return 0
+    awk 'tolower($1)=="passwordauthentication" { print tolower($2); exit }' "$SSHD_DROPIN" 2>/dev/null
+}
+
+# ssh_write_dropin on|off|keep: a jelszavas belépés beállítása (keep = a mostani drop-in
+# értéke marad, ha nincs benne, az sshd alapbeállítása számít). Mindig PermitRootLogin no.
 ssh_write_dropin() {
-    local mode="$1" dir had_prev=0 bak="$SSHD_DROPIN.pth-bak" tmp="$SSHD_DROPIN.pth-tmp"
+    local mode="$1" dir had_prev=0 bak="$SSHD_DROPIN.pth-bak" tmp="$SSHD_DROPIN.pth-tmp" cur
+    case "$mode" in
+        on|off) ;;
+        keep) cur="$(ssh_dropin_pw_mode)"
+              case "$cur" in yes) mode=on ;; no) mode=off ;; *) mode=none ;; esac ;;
+        *) return 64 ;;
+    esac
     dir="$(dirname "$SSHD_DROPIN")"
     install -d -m 755 "$dir" || return 2
     if [ -f "$SSHD_DROPIN" ]; then
         cp -p "$SSHD_DROPIN" "$bak" || return 2
         had_prev=1
     fi
-    if [ "$mode" = "off" ]; then
-        cat > "$tmp" <<'EOF'
-# Pi5 Touch Home – automatikusan kezelt SSH beállítás
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-EOF
-    elif [ "$mode" = "on" ]; then
-        cat > "$tmp" <<'EOF'
-# Pi5 Touch Home – automatikusan kezelt SSH beállítás
-PasswordAuthentication yes
-EOF
-    else
-        rm -f "$bak"; return 64
-    fi
+    {
+        echo "# Pi5 Touch Home – automatikusan kezelt SSH beállítás"
+        case "$mode" in
+            off) printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' ;;
+            on)  printf 'PasswordAuthentication yes\n' ;;
+        esac
+        echo "PermitRootLogin no"
+    } > "$tmp"
     chmod 644 "$tmp"
+    if [ "$had_prev" = 1 ] && cmp -s "$tmp" "$SSHD_DROPIN"; then
+        rm -f "$tmp" "$bak"
+        return 0
+    fi
     mv -f "$tmp" "$SSHD_DROPIN"
     if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
         if [ "$had_prev" = 1 ]; then
@@ -343,10 +357,38 @@ EOF
         return 2
     fi
     rm -f "$bak"
+    # reload: a meglévő (kulcsos) kapcsolatok megmaradnak, csak az újakra hat
     if ssh_is_active; then
         "$SYSCTL" reload ssh.service >/dev/null 2>&1 || "$SYSCTL" restart ssh.service >/dev/null 2>&1 || true
     fi
     return 0
+}
+
+ssh_pair_timer_stop() {
+    "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
+    "$SYSCTL" reset-failed pi5-touch-home-ssh-pair-close.service >/dev/null 2>&1 || true
+}
+
+# ssh_pair_close: a párosítási mód lezárása, a korábbi jelszó-állapot visszaállítása
+ssh_pair_close() {
+    local restore="yes"
+    ssh_pair_timer_stop
+    if [ -f "$SSH_PAIR" ]; then
+        [ "$(kv_get restore "$SSH_PAIR")" = "no" ] && restore="no"
+    fi
+    if [ "$restore" = "no" ]; then
+        ssh_write_dropin off || return $?
+    fi
+    rm -f "$SSH_PAIR"
+    return 0
+}
+
+# ssh_pair_arm MP: visszazáró időzítő MP másodperc múlva (hiba esetén nem nyeli el)
+ssh_pair_arm() {
+    ssh_pair_timer_stop
+    "$SYSRUN" --unit=pi5-touch-home-ssh-pair-close \
+        --on-active="${1}s" --timer-property=AccuracySec=5s \
+        "$SELF_BIN" ssh pair-stop >/dev/null 2>&1
 }
 
 wsdd_write_defaults() {
@@ -1167,9 +1209,19 @@ ssh)
             "$ACT" "$PWA" "$P_UNTIL" "$P_RESTORE"
         ;;
     enable)
+        [ "$#" -le 3 ] || exit 64
         if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
             echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2; exit 2
         fi
+        # Alapból kulcsos belépés: ha még nincs saját jelszó-beállítás és van érvényes kulcs,
+        # a jelszavas belépés kikapcsolva indul (a felületen visszakapcsolható)
+        PW_MODE=keep
+        if [ -z "$(ssh_dropin_pw_mode)" ] && U_SSH="$(resolve_target_user "${3:-}" 2>/dev/null)" &&
+           UH_SSH="$(ssh_user_home "$U_SSH" 2>/dev/null)" &&
+           [ "$(ssh_count_keys "$UH_SSH/.ssh/authorized_keys")" -ge 1 ]; then
+            PW_MODE=off
+        fi
+        ssh_write_dropin "$PW_MODE" || exit $?
         if "$SYSCTL" cat ssh.socket >/dev/null 2>&1; then
             "$SYSCTL" enable --now ssh.socket >/dev/null 2>&1 || true
         fi
@@ -1178,9 +1230,8 @@ ssh)
         }
         echo "enabled" ;;
     disable)
-        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
-        "$SYSCTL" reset-failed pi5-touch-home-ssh-pair-close.service >/dev/null 2>&1 || true
-        rm -f "$SSH_PAIR"
+        # Párosítás közben: a korábbi (jelszó nélküli) állapot visszaáll, mielőtt leáll
+        ssh_pair_close || exit $?
         "$SYSCTL" disable --now ssh.socket >/dev/null 2>&1 || true
         "$SYSCTL" disable --now ssh.service >/dev/null 2>&1 || true
         echo "disabled" ;;
@@ -1194,7 +1245,7 @@ ssh)
                 echo "nem kapcsolható ki: legalább egy érvényes SSH kulcs szükséges" >&2; exit 3
             fi
         fi
-        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
+        ssh_pair_timer_stop
         rm -f "$SSH_PAIR"
         ssh_write_dropin "$MODE" || exit $?
         echo "$MODE" ;;
@@ -1215,27 +1266,31 @@ ssh)
         printf 'until=%s\nrestore=%s\nuser=%s\n' "$UNTIL" "$RESTORE" "$U" > "$SSH_PAIR.tmp"
         chmod 644 "$SSH_PAIR.tmp"
         mv -f "$SSH_PAIR.tmp" "$SSH_PAIR"
-        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
-        "$SYSCTL" reset-failed pi5-touch-home-ssh-pair-close.service >/dev/null 2>&1 || true
-        "$SYSRUN" --unit=pi5-touch-home-ssh-pair-close \
-            --on-active=600s --timer-property=AccuracySec=5s \
-            "$SELF_BIN" ssh pair-stop >/dev/null 2>&1 || true
+        if ! ssh_pair_arm 600; then
+            # Nincs automatikus visszazárás → a párosítás nem maradhat nyitva
+            ssh_pair_close >/dev/null 2>&1 || true
+            echo "a visszazáró időzítő nem indult el (systemd-run hiba) – párosítás lezárva" >&2
+            exit 2
+        fi
         printf 'until=%s restore=%s\n' "$UNTIL" "$RESTORE" ;;
     pair-stop)
-        "$SYSCTL" stop pi5-touch-home-ssh-pair-close.timer >/dev/null 2>&1 || true
-        "$SYSCTL" reset-failed pi5-touch-home-ssh-pair-close.service >/dev/null 2>&1 || true
-        RESTORE="yes"
-        if [ -f "$SSH_PAIR" ]; then
-            RAW_R="$(kv_get restore "$SSH_PAIR")"
-            [ "$RAW_R" = "no" ] && RESTORE="no"
-            rm -f "$SSH_PAIR"
-        fi
-        if [ "$RESTORE" = "no" ]; then
-            ssh_write_dropin off || exit $?
-        fi
+        ssh_pair_close || exit $?
         echo "stopped" ;;
+    sync)
+        # Indításkor (pi5-touch-home-ssh-sync.service, az sshd előtt) és a config.sh-ból:
+        # a transient időzítő újraindításkor elvész, ezért a lejárt párosítás itt zárul le
+        if [ -f "$SSH_PAIR" ]; then
+            P_UNTIL="$(num "$(kv_get until "$SSH_PAIR")" 0)"
+            P_LEFT=$(( P_UNTIL - $(date +%s) ))
+            if [ "$P_LEFT" -le 0 ] || [ "$P_LEFT" -gt 600 ] || ! ssh_pair_arm "$P_LEFT"; then
+                ssh_pair_close || exit $?
+                echo "pairing closed"
+            fi
+        fi
+        ssh_write_dropin keep || exit $?
+        echo "synced" ;;
     *)
-        echo "használat: pi5-touch-home-root ssh status | enable | disable | password on|off USER | pair-start USER | pair-stop" >&2; exit 64 ;;
+        echo "használat: pi5-touch-home-root ssh status | enable | disable | password on|off USER | pair-start USER | pair-stop | sync" >&2; exit 64 ;;
     esac
     ;;
 speaker-fw)
