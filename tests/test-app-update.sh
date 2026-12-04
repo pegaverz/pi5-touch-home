@@ -146,6 +146,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             }).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/repos/pegaverz/pi5-touch-home/commits/v0.2.0":
+            body = json.dumps({"sha": "abcdef0" + "0" * 33}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/repos/pegaverz/pi5-touch-home/commits/dev":
             body = json.dumps({
                 "sha": dev_sha + "0" * 33,
@@ -175,6 +179,23 @@ r2 = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_f
 assert r2["available"] is False and r2["status"] == "up_to_date", r2
 print("  OK: naprakész állapot felismerve (v0.2.0)")
 
+# Azonos verzió, de dev commit van telepítve -> stabil visszaállítás felajánlva
+open(ver_file, "w").write("v0.2.0 2222222 2026-12-02\n")
+r2b = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file)
+assert r2b["available"] is True and r2b.get("reinstall") and r2b["latest_commit"] == "abcdef0", r2b
+open(ver_file, "w").write("v0.2.0 abcdef0 2026-12-02\n")
+r2c = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file)
+assert r2c["available"] is False and not r2c.get("reinstall"), r2c
+print("  OK: dev -> stabil visszaállítás felajánlva azonos verziónál (és csak eltérő commitnál)")
+
+# Prerelease számérték szerint: rc2 < rc10
+assert app_update.is_newer_version("v0.2.0-rc10", "v0.2.0-rc2")
+assert not app_update.is_newer_version("v0.2.0-rc2", "v0.2.0-rc10")
+assert app_update.is_newer_version("v0.2.0", "v0.2.0-rc10")
+assert app_update.is_newer_version("v0.2.0-beta", "v0.2.0-alpha.3")
+assert not app_update.is_newer_version("v0.2.0-rc1", "v0.2.0-rc1")
+print("  OK: prerelease összehasonlítás számértékkel (rc2 < rc10)")
+
 # 404 (még nincs kiadás)
 mode["release_404"] = True
 r3 = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_file, cache_path=cache_file)
@@ -191,7 +212,7 @@ print(f"  OK: dev csatorna észlelve (commit {dev_sha}, dátum {r4['latest_date'
 open(ver_file, "w").write("v0.1.0\n")
 srv.shutdown()
 PY
-[ $? -eq 0 ] && PASS=$((PASS + 4)) || FAIL=$((FAIL + 1))
+[ $? -eq 0 ] && PASS=$((PASS + 6)) || FAIL=$((FAIL + 1))
 
 echo "== 2. pi5-touch-home-root app-update: paraméter-ellenőrzés =="
 "$ROOT_COPY" app-update badchan v0.2.0 testuser >/dev/null 2>&1; rc=$?

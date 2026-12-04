@@ -52,7 +52,36 @@ def is_newer_version(latest_tag, current_tag):
         return True
     if not cv[3] and lv[3]:
         return False
-    return lv[3] > cv[3]
+    return _prerelease_key(lv[3]) > _prerelease_key(cv[3])
+
+
+def _prerelease_key(pre):
+    """Prerelease összehasonlító kulcs számértékkel: rc2 < rc10, alpha < beta,
+    a szám-azonosító kisebb a betűsnél (semver), rövidebb előtag kisebb."""
+    key = []
+    for ident in pre.split("."):
+        for tok in re.findall(r"\d+|\D+", ident):
+            key.append((0, int(tok), "") if tok.isdigit() else (1, 0, tok))
+        key.append((-1, 0, ""))  # azonosító-határ
+    return key
+
+
+def same_version(a, b):
+    pa, pb = parse_semver(a), parse_semver(b)
+    return (pa is not None and pb is not None and pa[:3] == pb[:3]
+            and _prerelease_key(pa[3]) == _prerelease_key(pb[3]))
+
+
+def _tag_commit(api, rep, tag, timeout=10):
+    """A kiadási címke commitja (rövid sha), vagy None, ha nem kérdezhető le."""
+    try:
+        code, data = _http_get_json(f"{api}/repos/{rep}/commits/{tag}", timeout=timeout)
+    except RuntimeError:
+        return None
+    if code != 200 or not isinstance(data, dict):
+        return None
+    sha = str(data.get("sha") or "")[:7].lower()
+    return sha if _HEX_RE.fullmatch(sha) else None
 
 
 def read_installed_version(version_path=None):
@@ -284,6 +313,15 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                 if tag and is_newer_version(tag, inst["version"]):
                     base["available"] = True
                     base["status"] = "update_available"
+                elif (tag and inst["commit"] and same_version(tag, inst["version"])
+                        and (tag_sha := _tag_commit(api, rep, tag, timeout))
+                        and tag_sha != inst["commit"]):
+                    # Azonos verziószám, de más commit (pl. dev ágról jött): a stabil
+                    # kiadás visszaállítását ajánljuk fel
+                    base["available"] = True
+                    base["status"] = "update_available"
+                    base["reinstall"] = True
+                    base["latest_commit"] = tag_sha
                 else:
                     base["available"] = False
                     base["status"] = "up_to_date"

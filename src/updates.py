@@ -384,6 +384,11 @@ class UpdatesPanel:
                 if status == "no_release":
                     self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp}")
                     self.pth_meta.set_label(f"Még nincs közzétett stabil kiadás · ellenőrizve: {when}")
+                elif app_avail and lver and ast.get("reinstall"):
+                    self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp} → {lver} (stabil)")
+                    self.pth_meta.set_label(
+                        f"A telepített változat eltér a stabil kiadástól (pl. dev ágról jött) · "
+                        f"visszaállítható gombnyomásra · ellenőrizve: {when}")
                 elif app_avail and lver:
                     self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_ver} → {lver}")
                     self.pth_meta.set_label(f"Új kiadás elérhető ({ldate}) · ellenőrizve: {when} · csak gombnyomásra frissít")
@@ -460,6 +465,9 @@ class UpdatesPanel:
         if not silent:
             if res.get("error"):
                 self.app.settings_ui.sys_cfg_status.set_label(res["error"])
+            elif res.get("available") and res.get("reinstall"):
+                self.app.settings_ui.sys_cfg_status.set_label(
+                    f"Stabil kiadás visszaállítható: {res.get('latest_version')}")
             elif res.get("available"):
                 lbl = res.get("latest_commit") if res.get("channel") == "dev" else res.get("latest_version")
                 self.app.settings_ui.sys_cfg_status.set_label(f"Új Pi5 Touch Home elérhető: {lbl}")
