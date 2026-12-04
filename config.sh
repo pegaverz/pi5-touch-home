@@ -406,7 +406,9 @@ window.button.height: 72
 window.button.spacing: 6
 window.titlebar.padding.height: 4
 window.titlebar.padding.width: 8
-border.width: 0
+border.width: 2
+window.active.border.color: #263140
+window.inactive.border.color: #161d26
 window.active.title.bg.color: #0b0f14
 window.inactive.title.bg.color: #0b0f14
 window.active.label.text.color: #e8edf2
@@ -430,6 +432,31 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
     <cornerRadius>0</cornerRadius>
   </theme>
 
+  <resistance>
+    <screenEdgeStrength>0</screenEdgeStrength>
+    <windowEdgeStrength>10</windowEdgeStrength>
+    <unSnapThreshold>20</unSnapThreshold>
+    <unMaximizeThreshold>80</unMaximizeThreshold>
+  </resistance>
+
+  <resize>
+    <popupShow>Never</popupShow>
+    <drawContents>no</drawContents>
+    <cornerRange>48</cornerRange>
+    <minimumArea>36</minimumArea>
+  </resize>
+
+  <snapping>
+    <range inner="36" outer="36" />
+    <cornerRange>0</cornerRange>
+    <overlay>
+      <enabled>yes</enabled>
+      <delay inner="150" outer="150" />
+    </overlay>
+    <topMaximize>yes</topMaximize>
+    <notifyClient>always</notifyClient>
+  </snapping>
+
   <keyboard>
     <default />
     <keybind key="W-h" overrideInhibition="yes">
@@ -439,7 +466,7 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
       </action>
       <action name="ForEach">
         <query identifier="io.pi5touchhome.Launcher" />
-        <then><action name="Raise" /><action name="Focus" /></then>
+        <then><action name="Focus" /></then>
       </action>
       <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
       <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
@@ -454,7 +481,7 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
         <query identifier="io.pi5touchhome.Launcher" />
         <else>
           <action name="If">
-            <query identifier="Waydroid" />
+            <query identifier="waydroid*" />
             <then>
               <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
               <action name="Close" />
@@ -467,30 +494,25 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
   </keyboard>
 
   <mouse>
+    <doubleClickTime>500</doubleClickTime>
     <default />
     <context name="Title">
       <mousebind button="Left" action="Drag">
-        <action name="If">
-          <query identifier="Waydroid" />
-          <else><action name="Move" /></else>
-        </action>
+        <action name="Move" />
       </mousebind>
       <mousebind button="Left" action="DoubleClick">
-        <action name="If">
-          <query identifier="Waydroid" />
-          <else><action name="ToggleMaximize" /></else>
-        </action>
+        <action name="ToggleMaximize" />
       </mousebind>
     </context>
     <context name="Iconify">
       <mousebind button="Left" action="Click">
         <action name="If">
-          <query identifier="Waydroid" />
+          <query identifier="waydroid*" />
           <then>
             <action name="Iconify" />
             <action name="ForEach">
               <query identifier="io.pi5touchhome.Launcher" />
-              <then><action name="Raise" /><action name="Focus" /></then>
+              <then><action name="Focus" /></then>
             </action>
             <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
             <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
@@ -502,7 +524,7 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
     <context name="Maximize">
       <mousebind button="Left" action="Click">
         <action name="If">
-          <query identifier="Waydroid" />
+          <query identifier="waydroid*" />
           <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py toggle-window" /></then>
           <else><action name="ToggleMaximize" /></else>
         </action>
@@ -511,7 +533,7 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
     <context name="Close">
       <mousebind button="Left" action="Click">
         <action name="If">
-          <query identifier="Waydroid" />
+          <query identifier="waydroid*" />
           <then>
             <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
             <action name="Close" />
@@ -524,8 +546,9 @@ cat > "$APP/labwc/rc.xml" <<'EOF'
 
   <windowRules>
     <windowRule identifier="io.pi5touchhome.Launcher" serverDecoration="no"
-                skipTaskbar="yes" skipWindowSwitcher="yes">
+                skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">
       <action name="Maximize" />
+      <action name="ToggleAlwaysOnBottom" />
     </windowRule>
     <windowRule identifier="chrom*"><action name="Maximize" /></windowRule>
 <!--ANDROID-WINDOW-RULES-->
@@ -800,7 +823,8 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             echo "  Waydroid beállítások szinkronizálva (android-tune)"
         fi
         if [ "$(lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null)" = "RUNNING" ] &&
-           [ "$(lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null | tr -d '\r\n')" = "true" ]; then
+           { [ "$(lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null | tr -d '\r\n')" = "true" ] ||
+             [ "$(lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null | tr -d '\r\n')" != "true" ]; }; then
             su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 || lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
             echo "  Waydroid munkamenet leállítva az új egyablakos módhoz"
         fi

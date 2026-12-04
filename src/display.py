@@ -226,13 +226,13 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
     return (
         '    <keybind key="W-A-l" overrideInhibition="yes">\n'
         '      <action name="ForEach">\n'
-        '        <query identifier="Waydroid" />\n'
+        '        <query identifier="waydroid*" />\n'
         '        <then><action name="Maximize" /></then>\n'
         '      </action>\n'
         '    </keybind>\n'
         '    <keybind key="W-A-p" overrideInhibition="yes">\n'
         '      <action name="ForEach">\n'
-        '        <query identifier="Waydroid" />\n'
+        '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
         f'          <action name="ResizeTo" width="{pw}" height="{client_h}" />\n'
@@ -245,10 +245,7 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
     """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz (szerver oldali felső sávval)."""
-    return (
-        '    <windowRule identifier="Waydroid" serverDecoration="yes" />\n'
-        '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
-    )
+    return '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
 
 
 def _active_dims(st, cur=None):
@@ -311,6 +308,13 @@ def generate(s, factor, width=None, height=None):
         rc_xml = open(os.path.join(src, "rc.xml"), encoding="utf-8").read()
         rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
                         rc_xml)
+        rc_xml = re.sub(r"<(cornerRange|minimumArea)>(\d+)</\1>",
+                        lambda m: (f"<{m.group(1)}>{px(int(m.group(2)), s)}</{m.group(1)}>"
+                                   if int(m.group(2)) > 0 else m.group(0)),
+                        rc_xml)
+        rc_xml = re.sub(r'<range inner="(\d+)" outer="(\d+)" />',
+                        lambda m: f'<range inner="{px(int(m.group(1)), s)}" outer="{px(int(m.group(2)), s)}" />',
+                        rc_xml)
         android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h)
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
@@ -359,8 +363,19 @@ def generate(s, factor, width=None, height=None):
 
 
 def reconfigure_labwc():
-    if os.environ.get("LABWC_PID"):
-        run(["labwc", "--reconfigure"], 5)
+    pid = os.environ.get("LABWC_PID")
+    if not pid and os.environ.get("WAYLAND_DISPLAY"):
+        rc, out, _ = run(["pgrep", "-u", str(os.getuid()), "-x", "labwc"], 2)
+        if rc == 0 and out.strip():
+            pid = out.strip().splitlines()[0]
+    if pid:
+        try:
+            r = subprocess.run(["labwc", "--reconfigure"], capture_output=True, text=True, timeout=5,
+                               env=dict(os.environ, LC_ALL="C", LANG="C", LABWC_PID=pid))
+            return r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return False
 
 
 def sync_android_density(async_if_stopped=False):
