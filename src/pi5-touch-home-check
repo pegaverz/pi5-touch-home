@@ -351,10 +351,11 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
         if [ -f /var/lib/waydroid/waydroid_base.prop ]; then
             if grep -qx 'qemu.hw.mainkeys=1' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -q '^ro\.sf\.lcd_density=' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
-               grep -qx 'persist.waydroid.multi_windows=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
+               grep -qx 'persist.waydroid.multi_windows=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
+               grep -qx 'persist.waydroid.no_background_subsurface=true' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
                 ok "Android navigációs sáv, egyablakos mód és DPI beállítva (waydroid_base.prop)"
             else
-                warn "Hiányzik a qemu.hw.mainkeys=1 / multi_windows=false / ro.sf.lcd_density a waydroid_base.prop-ból (config.sh pótolja)"
+                warn "Hiányzik a qemu.hw.mainkeys=1 / multi_windows=false / no_background_subsurface=true / ro.sf.lcd_density a waydroid_base.prop-ból (config.sh pótolja)"
             fi
         fi
         if [ -e /usr/lib/python3/dist-packages/pyclip.py ] && command -v wl-copy >/dev/null 2>&1; then

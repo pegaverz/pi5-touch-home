@@ -511,6 +511,11 @@ done
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
 [ \"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\" = \"immersive.full=*\" ] || settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
 
+FORCED_SZ=\"\$(settings get global display_size_forced 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$FORCED_SZ\" ] && [ \"\$FORCED_SZ\" != \"null\" ]; then
+    wm size reset >/dev/null 2>&1 || true
+fi
+
 DENS=\"\$(wm density 2>/dev/null | tr -d '\r')\"
 PHY=\"\$(printf '%s\n' \"\$DENS\" | sed -n 's/.*Physical density:[[:space:]]*//p' | tail -n1)\"
 OVR=\"\$(printf '%s\n' \"\$DENS\" | sed -n 's/.*Override density:[[:space:]]*//p' | tail -n1)\"
@@ -624,17 +629,19 @@ WANT_SZ='${w}x${h}'
 settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true
 settings put system user_rotation 0 >/dev/null 2>&1 || true
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
-settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+[ \"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\" = 'immersive.full=*' ] || settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
 
-SZ=\"\$(wm size 2>/dev/null | tr -d '\r')\"
-OVR_SZ=\"\$(printf '%s\n' \"\$SZ\" | sed -n 's/.*Override size:[[:space:]]*//p' | tail -n1)\"
-PHY_SZ=\"\$(printf '%s\n' \"\$SZ\" | sed -n 's/.*Physical size:[[:space:]]*//p' | tail -n1)\"
-CUR_SZ=\"\${OVR_SZ:-\$PHY_SZ}\"
-if [ \"\$CUR_SZ\" != \"\$WANT_SZ\" ]; then
-    wm size \"\$WANT_SZ\" >/dev/null 2>&1 || true
+FORCED_SZ=\"\$(settings get global display_size_forced 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$FORCED_SZ\" ] && [ \"\$FORCED_SZ\" != 'null' ]; then
+    wm size reset >/dev/null 2>&1 || true
 fi
 
 if [ \"\$ACT\" = 'launch' ]; then
+    OLD_PKG=\"\$(getprop waydroid.active_apps 2>/dev/null | tr -d '\r\n')\"
+    case \"\$OLD_PKG\" in
+        ''|none|Waydroid|\"\$PKG\") ;;
+        *) am force-stop \"\$OLD_PKG\" >/dev/null 2>&1 || true ;;
+    esac
     [ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
     COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
     if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then

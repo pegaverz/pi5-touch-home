@@ -353,18 +353,41 @@ def _apply_labwc_mode(mode):
     return False
 
 
-def waydroid_window_id():
-    """Ha nyitva van Waydroid ablak (minimalizálva vagy aktívan), visszaadja az app_id-jét."""
+def waydroid_window_ids():
+    """Visszaadja az összes nyitott Waydroid ablak app_id-jét."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return None
+        return []
     rc, out, _ = _run(["wlrctl", "toplevel", "list"], 2)
     if rc != 0 or not out:
-        return None
+        return []
     ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
-    target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
-    if target is None:
-        target = next((aid for aid in ids if aid.lower().startswith("waydroid.")), None)
-    return target
+    return [aid for aid in ids if aid.lower() == "waydroid" or aid.lower().startswith("waydroid.")]
+
+
+def waydroid_window_id():
+    """Ha nyitva van Waydroid ablak (minimalizálva vagy aktívan), visszaadja az app_id-jét."""
+    wids = waydroid_window_ids()
+    if not wids:
+        return None
+    target = next((aid for aid in wids if aid.lower().startswith("waydroid.")), None)
+    return target if target is not None else wids[0]
+
+
+def _close_other_waydroid_windows(keep_pkg=None):
+    """Bezárja a többi Waydroid ablakot, hogy mindig csak egyetlen Android ablak legyen."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return
+    keep_id = f"waydroid.{keep_pkg}".lower() if keep_pkg and keep_pkg != "Waydroid" else "waydroid"
+    for aid in waydroid_window_ids():
+        if aid.lower() != keep_id:
+            _run(["wlrctl", "toplevel", "close", aid], 2)
+
+
+def _is_window_maximized(target):
+    if not target or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    rc, _, _ = _run(["wlrctl", "toplevel", "find", target, "state:maximized"], 2)
+    return rc == 0
 
 
 def active_android_package(home_dir=None):
@@ -404,10 +427,17 @@ def toggle_window(home_dir=None):
     """Ideiglenes fekvő ↔ álló váltás az éppen futó appon (a settings.json-t nem menti)."""
     st = get_runtime_state(home_dir)
     pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
-    cur_mode = st.get("mode")
-    if cur_mode not in ("landscape", "portrait"):
-        cur_mode = app_window_mode(pkg, home_dir=home_dir) if _valid_pkg(pkg) else "landscape"
-    new_mode = "portrait" if cur_mode == "landscape" else "landscape"
+    wid = waydroid_window_id()
+    is_max = _is_window_maximized(wid)
+    if is_max is True:
+        new_mode = "portrait"
+    elif is_max is False:
+        new_mode = "landscape"
+    else:
+        cur_mode = st.get("mode")
+        if cur_mode not in ("landscape", "portrait"):
+            cur_mode = app_window_mode(pkg, home_dir=home_dir) if _valid_pkg(pkg) else "landscape"
+        new_mode = "portrait" if cur_mode == "landscape" else "landscape"
     return apply_app_window(pkg, mode=new_mode, home_dir=home_dir, focus=True)
 
 
@@ -425,6 +455,8 @@ def close_active(home_dir=None):
         ["sudo", "-n", ROOT_HELPER, "android-window", "close", target],
         timeout=8,
     )
+    for aid in waydroid_window_ids():
+        _run(["wlrctl", "toplevel", "close", aid], 2)
     return rc == 0
 
 
@@ -440,6 +472,7 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
         "qemu.hw.mainkeys": "1",
         "ro.sf.lcd_density": dpi,
         "persist.waydroid.multi_windows": "false",
+        "persist.waydroid.no_background_subsurface": "true",
     }
     changed = False
 
@@ -501,21 +534,22 @@ def _focus_window(pkg, wait_s=0.0, mode=None):
     want_pkg = f"waydroid.{pkg}".lower()
     deadline = time.monotonic() + max(0.0, float(wait_s))
     while True:
-        rc, out, _ = _run(["wlrctl", "toplevel", "list"], 2)
-        if rc == 0 and out:
-            ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
-            target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
+        ids = waydroid_window_ids()
+        if ids:
+            target = next((aid for aid in ids if aid.lower() == want_pkg), None)
             if target is None:
-                target = next((aid for aid in ids if aid.lower() == want_pkg), None)
-            if target:
-                if mode in ("landscape", "portrait"):
-                    _apply_labwc_mode(mode)
-                    time.sleep(0.08)
+                target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
+            if target is None:
+                target = ids[0]
+            _run(["wlrctl", "toplevel", "focus", target], 2)
+            if mode in ("landscape", "portrait"):
+                _apply_labwc_mode(mode)
+                time.sleep(0.06)
                 _run(["wlrctl", "toplevel", "focus", target], 2)
-                return True
+            return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.15)
+        time.sleep(0.05)
 
 
 def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
@@ -593,6 +627,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
 
     mode, cw, ch = app_window_geometry(pkg)
     set_runtime_state(pkg, mode)
+    _close_other_waydroid_windows(pkg)
     use_helper = (not os.environ.get("PTH_TEST")) and os.path.isfile(ROOT_HELPER)
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
@@ -608,12 +643,12 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, 15)
         if rc == 0:
-            _focus_window(pkg, wait_s=2.5, mode=mode)
+            _focus_window(pkg, wait_s=3.5, mode=mode)
             return True, "Elindítva"
         if use_helper and i == 0:
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if rc2 == 0:
-                _focus_window(pkg, wait_s=2.5, mode=mode)
+                _focus_window(pkg, wait_s=3.5, mode=mode)
                 return True, "Elindítva"
             out, err = out2 or out, err2 or err
         last_err = (err or out).strip().splitlines()
