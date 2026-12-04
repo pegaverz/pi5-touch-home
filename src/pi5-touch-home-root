@@ -551,71 +551,100 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
 }
 
 android_window_apply() {
-    local act="$1" pkg="$2" mode="$3" wl="$4" wt="$5" wr="$6" wb="$7"
+    local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local st boot_ok
-    case "$act" in launch|apply) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
-    [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
-    case "$mode" in landscape|portrait) ;; *) echo "érvénytelen ablakmód: $mode" >&2; return 64 ;; esac
-    for v in "$wl" "$wt" "$wr" "$wb"; do
-        [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -le 7680 ] || { echo "érvénytelen koordináta: $v" >&2; return 64; }
-    done
-    [ "$wr" -gt "$wl" ] && [ "$wb" -gt "$wt" ] || { echo "érvénytelen ablakméret" >&2; return 64; }
+    case "$act" in launch|apply|close|active) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    if [ "$act" = "launch" ] || [ "$act" = "apply" ]; then
+        [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
+        case "$mode" in landscape|portrait) ;; *) echo "érvénytelen ablakmód: $mode" >&2; return 64 ;; esac
+        for v in "$w" "$h"; do
+            [[ "$v" =~ ^[0-9]{3,4}$ ]] && [ "$v" -ge 200 ] && [ "$v" -le 7680 ] || {
+                echo "érvénytelen ablakméret: $v" >&2; return 64
+            }
+        done
+    elif [ "$act" = "close" ]; then
+        [[ "$pkg" =~ ^[A-Za-z0-9_.-]{3,128}$ ]] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
+    fi
 
     st="$(android_lxc_state)"
     if [ "$st" = "FROZEN" ]; then
-        [ "$act" = "launch" ] || return 0
-        lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
-        st="$(android_lxc_state)"
+        case "$act" in
+            launch|apply)
+                lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
+                st="$(android_lxc_state)"
+                ;;
+            *)
+                return 0
+                ;;
+        esac
     fi
     [ "$st" = "RUNNING" ] || return 1
     boot_ok="$(lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
     [ "$boot_ok" = "1" ] || return 1
 
+    if [ "$act" = "active" ]; then
+        android_attach_sh '
+CUR="$(dumpsys activity activities 2>/dev/null | tr -d "\r" | sed -n "s/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+if [ -z "$CUR" ]; then
+    CUR="$(dumpsys window windows 2>/dev/null | tr -d "\r" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+fi
+case "$CUR" in
+    ""|android|com.android.systemui|com.android.launcher*|org.lineageos.trebuchet|com.google.android.apps.nexuslauncher)
+        CUR="$(getprop waydroid.active_apps 2>/dev/null | tr -d "\r")"
+        ;;
+esac
+case "$CUR" in
+    ""|none|Waydroid|android|com.android.systemui|com.android.launcher*|org.lineageos.trebuchet) ;;
+    *) printf "%s\n" "$CUR" ;;
+esac
+'
+        return $?
+    fi
+
+    if [ "$act" = "close" ]; then
+        android_attach_sh "
+PKG='$pkg'
+CUR=\"\$(dumpsys activity activities 2>/dev/null | tr -d '\r' | sed -n 's/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p' | head -n1)\"
+for p in \"\$PKG\" \"\$CUR\"; do
+    case \"\$p\" in
+        ''|none|Waydroid|android|com.android.systemui|com.android.launcher*|org.lineageos.trebuchet) ;;
+        *) am force-stop \"\$p\" >/dev/null 2>&1 || true ;;
+    esac
+done
+setprop waydroid.active_apps none >/dev/null 2>&1 || true
+" >/dev/null 2>&1 || true
+        return 0
+    fi
+
     android_attach_sh "
 ACT='$act'
 PKG='$pkg'
 MODE='$mode'
-WL='$wl'
-WT='$wt'
-WR='$wr'
-WB='$wb'
-setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
-settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+WANT_SZ='${w}x${h}'
+settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true
+settings put system user_rotation 0 >/dev/null 2>&1 || true
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
-COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+
+SZ=\"\$(wm size 2>/dev/null | tr -d '\r')\"
+OVR_SZ=\"\$(printf '%s\n' \"\$SZ\" | sed -n 's/.*Override size:[[:space:]]*//p' | tail -n1)\"
+PHY_SZ=\"\$(printf '%s\n' \"\$SZ\" | sed -n 's/.*Physical size:[[:space:]]*//p' | tail -n1)\"
+CUR_SZ=\"\${OVR_SZ:-\$PHY_SZ}\"
+if [ \"\$CUR_SZ\" != \"\$WANT_SZ\" ]; then
+    wm size \"\$WANT_SZ\" >/dev/null 2>&1 || true
+fi
+
 if [ \"\$ACT\" = 'launch' ]; then
+    [ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
+    COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
     if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-        am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
-            am start --windowingMode 5 -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
+            am start -p \"\$PKG\" >/dev/null 2>&1 || exit 1
     else
-        am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
     fi
 fi
-find_tids() {
-    am stack list 2>/dev/null | tr -d '\r' | sed -n \"s/.*taskId=\\([0-9][0-9]*\\):[^A-Za-z0-9_.]*\${PKG}[\\/ ].*/\\1/p\"
-}
-TRIES=1
-[ \"\$ACT\" = 'launch' ] && TRIES=15
-TIDS=''
-i=0
-while [ \"\$i\" -lt \"\$TRIES\" ]; do
-    TIDS=\"\$(find_tids)\"
-    [ -n \"\$TIDS\" ] && break
-    i=\$((i + 1))
-    sleep 0.2
-done
-if [ -n \"\$TIDS\" ]; then
-    if [ \"\$ACT\" = 'apply' ] && [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-        am start --windowingMode 5 -n \"\$COMP\" >/dev/null 2>&1 || true
-        sleep 0.15
-    fi
-    for tid in \$TIDS; do
-        am task resizeable \"\$tid\" 2 >/dev/null 2>&1 || true
-        am task resize \"\$tid\" \"\$WL\" \"\$WT\" \"\$WR\" \"\$WB\" >/dev/null 2>&1 || true
-    done
-fi
-echo \"PKG=\$PKG MODE=\$MODE BOUNDS=\${WL},\${WT},\${WR},\${WB} TIDS=\$TIDS\"
-am stack list 2>/dev/null | tr -d '\r' | grep -E \"taskId=.*\${PKG}\" || true
+echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
 "
 }
 
@@ -1179,9 +1208,26 @@ android-tune|waydroid-tune)
     android_tune_run "${2:-}"
     ;;
 android-window)
-    [ "$#" -ge 8 ] && [ "$#" -le 9 ] || exit 64
-    [ -z "${9:-}" ] || resolve_target_user "$9" >/dev/null || exit $?
-    android_window_apply "$2" "$3" "$4" "$5" "$6" "$7" "$8"
+    case "${2:-}" in
+        active)
+            [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
+            [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
+            android_window_apply active
+            ;;
+        close)
+            [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 64
+            [ -z "${4:-}" ] || resolve_target_user "$4" >/dev/null || exit $?
+            android_window_apply close "$3"
+            ;;
+        launch|apply)
+            [ "$#" -ge 6 ] && [ "$#" -le 7 ] || exit 64
+            [ -z "${7:-}" ] || resolve_target_user "$7" >/dev/null || exit $?
+            android_window_apply "$2" "$3" "$4" "$5" "$6"
+            ;;
+        *)
+            exit 64
+            ;;
+    esac
     ;;
 waydroid-state)
     [ "$#" -eq 1 ] || exit 64
@@ -1267,7 +1313,7 @@ waydroid-info)
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait L T R B [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info" >&2
     exit 64
     ;;
 esac

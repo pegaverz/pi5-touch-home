@@ -198,39 +198,57 @@ def gsettings_get(schema, key):
     return out.strip() if rc == 0 else None
 
 
-def portrait_geometry(w, h, dock_h):
-    """9:16-os álló ablakméretek és középre igazított pozíció (teljes magasság a dokk felett)."""
+TITLEBAR_BTN_W = 96
+TITLEBAR_BTN_H = 72
+TITLEBAR_PAD_H = 4
+MIN_BTN_H = 48
+
+
+def titlebar_height(s):
+    """A labwc felső sáv (3 gomb) teljes magassága px-ben az aktuális UI_SCALE mellett."""
+    btn_h = max(MIN_BTN_H, px(TITLEBAR_BTN_H, s))
+    pad_h = px(TITLEBAR_PAD_H, s)
+    return btn_h + 2 * pad_h
+
+
+def portrait_geometry(w, h, dock_h, bar_h=54):
+    """9:16-os álló ablakméretek (pw, client_h, px_x) a dokk és a felső sáv figyelembevételével."""
     usable_h = max(200, int(h) - int(dock_h))
+    client_h = max(200, usable_h - max(0, int(bar_h)))
     pw = max(240, min(int(w), round(usable_h * 9 / 16)))
     px_x = max(0, (int(w) - pw) // 2)
-    return pw, usable_h, px_x
+    return pw, client_h, px_x
 
 
-def android_window_rules_xml(w, h, dock_h, settings_path=None):
-    """labwc <windowRule> blokkok az álló (telefon) módú Android appokhoz."""
-    sp = settings_path or os.environ.get("PTH_SETTINGS") or os.path.join(CFG_DIR, "settings.json")
-    try:
-        with open(sp, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return ""
-    modes = (data.get("android") or {}).get("app_modes") or {}
-    if not isinstance(modes, dict):
-        return ""
-    pw, uh, px_x = portrait_geometry(w, h, dock_h)
-    rules = []
-    for pkg in sorted(modes):
-        if modes[pkg] != "portrait":
-            continue
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", str(pkg)):
-            continue
-        rules.append(
-            f'    <windowRule identifier="waydroid.{pkg}" serverDecoration="no">\n'
-            f'      <action name="UnMaximize" />\n'
-            f'      <action name="MoveTo" x="{px_x}" y="0" />\n'
-            f'    </windowRule>'
-        )
-    return "\n".join(rules)
+def android_keybinds_xml(w, h, dock_h, bar_h=54):
+    """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló váltásához."""
+    pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
+    return (
+        '    <keybind key="W-A-l" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="Waydroid" />\n'
+        '        <then><action name="Maximize" /></then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-p" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="Waydroid" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        f'          <action name="ResizeTo" width="{pw}" height="{client_h}" />\n'
+        f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>'
+    )
+
+
+def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
+    """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz (szerver oldali felső sávval)."""
+    return (
+        '    <windowRule identifier="Waydroid" serverDecoration="yes" />\n'
+        '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
+    )
 
 
 def _active_dims(st, cur=None):
@@ -275,10 +293,28 @@ def generate(s, factor, width=None, height=None):
     # labwc: a /opt/pi5-touch-home/labwc sablonból
     src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
     try:
+        theme = open(os.path.join(src, "themerc-override"), encoding="utf-8").read()
+        def _scale_theme(m):
+            key, val = m.group(1), px(int(m.group(2)), s)
+            if key in ("window.button.height", "window.button.width"):
+                val = max(MIN_BTN_H, val)
+            return f"{key}: {val}"
+        theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
+                       r"\.(?:height|width)):\s*(\d+)",
+                       _scale_theme, theme, flags=re.M)
+        bar_h = titlebar_height(s)
+        m_bh = re.search(r"^window\.button\.height:\s*(\d+)", theme, flags=re.M)
+        m_ph = re.search(r"^window\.titlebar\.padding\.height:\s*(\d+)", theme, flags=re.M)
+        if m_bh and m_ph:
+            bar_h = int(m_bh.group(1)) + 2 * int(m_ph.group(1))
+
         rc_xml = open(os.path.join(src, "rc.xml"), encoding="utf-8").read()
         rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
                         rc_xml)
-        android_rules = android_window_rules_xml(w, h, dock_h)
+        android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h)
+        if "<!--ANDROID-KEYBINDS-->" in rc_xml:
+            rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
+        android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h)
         if "<!--ANDROID-WINDOW-RULES-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-WINDOW-RULES-->", android_rules)
         elif android_rules:
@@ -286,10 +322,6 @@ def generate(s, factor, width=None, height=None):
         changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
         changed |= write(os.path.join(dst, "autostart"),
                          open(os.path.join(src, "autostart"), encoding="utf-8").read())
-        theme = open(os.path.join(src, "themerc-override"), encoding="utf-8").read()
-        theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
-                       r"\.(?:height|width)):\s*(\d+)",
-                       lambda m: f"{m.group(1)}: {px(int(m.group(2)), s)}", theme, flags=re.M)
         changed |= write(os.path.join(dst, "themerc-override"), theme)
     except OSError as e:
         log(f"labwc sablon: {e}")

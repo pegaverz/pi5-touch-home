@@ -178,8 +178,26 @@ def density_for_window(width, height):
     return max(120, (shorter * 160) // 601)
 
 
-def window_dimensions(home_dir=None):
-    """Visszaadja az aktuális Android ablakméret alapadatait: (képernyő_sz, képernyő_m, dokk_m)."""
+def titlebar_height(home_dir=None):
+    """A Waydroid ablak felső sávjának magassága px-ben (themerc-override vagy képlet)."""
+    home = home_dir or _user_home()
+    theme_p = os.path.join(home, ".config/pi5-touch-home/labwc/themerc-override")
+    try:
+        txt = open(theme_p, encoding="utf-8", errors="replace").read()
+        m_bh = re.search(r"^window\.button\.height:\s*(\d+)", txt, flags=re.M)
+        m_ph = re.search(r"^window\.titlebar\.padding\.height:\s*(\d+)", txt, flags=re.M)
+        if m_bh and m_ph:
+            return int(m_bh.group(1)) + 2 * int(m_ph.group(1))
+    except OSError:
+        pass
+    w, _h, _dock_h, factor = _display_base(home)
+    s = round(w / 1920.0 * factor, 4)
+    btn_h = max(48, round(72 * s))
+    pad_h = max(1, round(4 * s))
+    return btn_h + 2 * pad_h
+
+
+def _display_base(home_dir=None):
     home = home_dir or _user_home()
     cfg_dir = os.path.join(home, ".config/pi5-touch-home")
     w, h, factor = 1280, 720, 1.0
@@ -216,62 +234,203 @@ def window_dimensions(home_dir=None):
         pass
     if dock_h is None:
         dock_h = max(1, round(88 * (w / 1920.0) * factor))
+    return w, h, dock_h, factor
+
+
+def window_dimensions(home_dir=None):
+    """Visszaadja az aktuális képernyő- és dokkméretet: (képernyő_sz, képernyő_m, dokk_m)."""
+    w, h, dock_h, _factor = _display_base(home_dir)
     return w, h, dock_h
 
 
-def recommended_density(home_dir=None):
-    """Kiszámolja az ajánlott Android DPI-t a kijelző és a dokk magasságából."""
+def client_dimensions(home_dir=None):
+    """Visszaadja az Android kliens területét: (szélesség, kliens_magasság, dokk_m, sáv_m)."""
     w, h, dock_h = window_dimensions(home_dir)
-    return density_for_window(w, max(1, h - dock_h))
+    bar_h = titlebar_height(home_dir)
+    usable_h = max(200, int(h) - int(dock_h))
+    client_h = max(200, usable_h - int(bar_h))
+    return int(w), int(client_h), int(dock_h), int(bar_h)
 
 
-def app_window_geometry(pkg, settings_path=None, home_dir=None):
-    """Visszaadja az app Android-oldali (mode, left, top, right, bottom) méretét.
+def recommended_density(home_dir=None):
+    """Kiszámolja az ajánlott Android DPI-t a kliens terület magasságából."""
+    w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
+    return density_for_window(w, client_h)
 
-    Fontos: Androidon belül a szabadon méretezhető ablak bal felső sarka mindig (0, 0),
-    hogy a Waydroid multi_window rétegpozíciója illeszkedjen a Wayland felülethez;
-    a középre igazítást (px_x, 0) a labwc windowRule MoveTo végzi.
-    """
+
+def _settings_file(settings_path=None, home_dir=None):
     home = home_dir or _user_home()
-    sp = settings_path or os.environ.get("PTH_SETTINGS") or os.path.join(
+    return settings_path or os.environ.get("PTH_SETTINGS") or os.path.join(
         home, ".config/pi5-touch-home/settings.json"
     )
-    mode = "landscape"
+
+
+def app_window_mode(pkg, settings_path=None, home_dir=None):
+    """Visszaadja a csomaghoz mentett módot ('landscape' | 'portrait')."""
+    sp = _settings_file(settings_path, home_dir)
     try:
         with open(sp, encoding="utf-8") as f:
             data = json.load(f)
         raw = (data.get("android") or {}).get("app_modes") or {}
         if isinstance(raw, dict) and raw.get(pkg) == "portrait":
-            mode = "portrait"
+            return "portrait"
     except (OSError, ValueError):
         pass
-    w, h, dock_h = window_dimensions(home)
-    uh = max(200, int(h) - int(dock_h))
+    return "landscape"
+
+
+def mode_dimensions(mode, home_dir=None):
+    """Visszaadja (szélesség, magasság) párban a megadott ablakmód kliensméretét."""
+    w, client_h, _dock_h, bar_h = client_dimensions(home_dir)
+    usable_h = max(200, client_h + bar_h)
     if mode == "portrait":
-        pw = max(240, min(int(w), round(uh * 9 / 16)))
-        return "portrait", 0, 0, pw, uh
-    return "landscape", 0, 0, int(w), uh
+        pw = max(240, min(int(w), round(usable_h * 9 / 16)))
+        return pw, client_h
+    return int(w), client_h
 
 
-def apply_app_window(pkg, settings_path=None, home_dir=None):
-    """Frissíti egy már futó Android app ablakmódját/méretét a root segéden át."""
-    pkg = str(pkg or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", pkg):
+def app_window_geometry(pkg, settings_path=None, home_dir=None):
+    """Visszaadja az app Android/Wayland kliens méretét: (mode, width, height)."""
+    mode = app_window_mode(pkg, settings_path=settings_path, home_dir=home_dir)
+    cw, ch = mode_dimensions(mode, home_dir=home_dir)
+    return mode, cw, ch
+
+
+def _runtime_state_path(home_dir=None):
+    env_p = os.environ.get("PTH_ANDROID_STATE")
+    if env_p:
+        return env_p
+    home = home_dir or _user_home()
+    return os.path.join(home, ".cache/pi5-touch-home/android-window.json")
+
+
+def get_runtime_state(home_dir=None):
+    p = _runtime_state_path(home_dir)
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def set_runtime_state(pkg, mode, home_dir=None):
+    p = _runtime_state_path(home_dir)
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"package": str(pkg or ""), "mode": "portrait" if mode == "portrait" else "landscape"}, f)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def clear_runtime_state(home_dir=None):
+    try:
+        os.remove(_runtime_state_path(home_dir))
+    except OSError:
+        pass
+
+
+def _valid_pkg(pkg):
+    return bool(re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", str(pkg or "").strip()))
+
+
+def _apply_labwc_mode(mode):
+    """Az egyetlen Waydroid ablak méretét és pozícióját állítja be labwc alatt."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    key = "p" if mode == "portrait" else "l"
+    rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
+    if rc == 0:
+        return True
+    if mode == "landscape":
+        rc2, _, _ = _run(["wlrctl", "toplevel", "maximize", "Waydroid"], 2)
+        return rc2 == 0
+    return False
+
+
+def waydroid_window_id():
+    """Ha nyitva van Waydroid ablak (minimalizálva vagy aktívan), visszaadja az app_id-jét."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    rc, out, _ = _run(["wlrctl", "toplevel", "list"], 2)
+    if rc != 0 or not out:
+        return None
+    ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
+    target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
+    if target is None:
+        target = next((aid for aid in ids if aid.lower().startswith("waydroid.")), None)
+    return target
+
+
+def active_android_package(home_dir=None):
+    """Visszaadja az éppen futó előtérbeli Android csomagnevet, ha van."""
+    if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER) and detailed_status() == "running":
+        rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "android-window", "active"], timeout=5)
+        pkg = out.strip()
+        if rc == 0 and _valid_pkg(pkg) and pkg != "Waydroid":
+            return pkg
+    st = get_runtime_state(home_dir)
+    pkg = str(st.get("package") or "").strip()
+    return pkg if _valid_pkg(pkg) else None
+
+
+def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=False):
+    """Frissíti a futó Android app ablakmódját/méretét újranyitás nélkül."""
+    pkg = str(pkg or "").strip() or "Waydroid"
+    if not _valid_pkg(pkg):
         return False
+    if mode not in ("landscape", "portrait"):
+        mode = app_window_mode(pkg, settings_path=settings_path, home_dir=home_dir)
+    cw, ch = mode_dimensions(mode, home_dir=home_dir)
+    set_runtime_state(pkg, mode, home_dir=home_dir)
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
-    mode, wl, wt, wr, wb = app_window_geometry(pkg, settings_path=settings_path, home_dir=home_dir)
     rc, _, _ = _run(
-        ["sudo", "-n", ROOT_HELPER, "android-window", "apply", pkg, mode,
-         str(wl), str(wt), str(wr), str(wb)],
+        ["sudo", "-n", ROOT_HELPER, "android-window", "apply", pkg, mode, str(cw), str(ch)],
         timeout=10,
+    )
+    _apply_labwc_mode(mode)
+    if focus:
+        _focus_window(pkg, wait_s=0.5, mode=mode)
+    return rc == 0
+
+
+def toggle_window(home_dir=None):
+    """Ideiglenes fekvő ↔ álló váltás az éppen futó appon (a settings.json-t nem menti)."""
+    st = get_runtime_state(home_dir)
+    pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
+    cur_mode = st.get("mode")
+    if cur_mode not in ("landscape", "portrait"):
+        cur_mode = app_window_mode(pkg, home_dir=home_dir) if _valid_pkg(pkg) else "landscape"
+    new_mode = "portrait" if cur_mode == "landscape" else "landscape"
+    return apply_app_window(pkg, mode=new_mode, home_dir=home_dir, focus=True)
+
+
+def close_active(home_dir=None):
+    """Bezárja az éppen futó Android appot (force-stop), a konténer futva marad."""
+    st = get_runtime_state(home_dir)
+    pkg = active_android_package(home_dir) or str(st.get("package") or "").strip()
+    clear_runtime_state(home_dir)
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return True
+    if detailed_status() != "running":
+        return True
+    target = pkg if _valid_pkg(pkg) and pkg != "Waydroid" else "Waydroid"
+    rc, _, _ = _run(
+        ["sudo", "-n", ROOT_HELPER, "android-window", "close", target],
+        timeout=8,
     )
     return rc == 0
 
 
 def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP,
                           density=None, home_dir=None):
-    """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, DPI, többablakos mód).
+    """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, dinamikus DPI, egyablakos mód).
 
     Mind a waydroid.cfg [properties] szakaszába (upgrade-biztos), mind a
     waydroid_base.prop fájlba beírja, ha léteznek. Visszaadja, hogy változott-e fájl.
@@ -280,7 +439,7 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
     want = {
         "qemu.hw.mainkeys": "1",
         "ro.sf.lcd_density": dpi,
-        "persist.waydroid.multi_windows": "true",
+        "persist.waydroid.multi_windows": "false",
     }
     changed = False
 
@@ -345,20 +504,18 @@ def _focus_window(pkg, wait_s=0.0, mode=None):
         rc, out, _ = _run(["wlrctl", "toplevel", "list"], 2)
         if rc == 0 and out:
             ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
-            target = next((aid for aid in ids if aid.lower() == want_pkg), None)
-            if target is None and wait_s <= 0.0:
-                target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
+            target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
+            if target is None:
+                target = next((aid for aid in ids if aid.lower() == want_pkg), None)
             if target:
-                if mode == "landscape":
-                    _run(["wlrctl", "toplevel", "maximize", target], 2)
-                    time.sleep(0.15)
-                elif mode == "portrait":
-                    _run(["wlrctl", "toplevel", "unmaximize", target], 2)
+                if mode in ("landscape", "portrait"):
+                    _apply_labwc_mode(mode)
+                    time.sleep(0.08)
                 _run(["wlrctl", "toplevel", "focus", target], 2)
                 return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.2)
+        time.sleep(0.15)
 
 
 def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
@@ -434,7 +591,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     if on_progress:
         on_progress("Alkalmazás megnyitása…")
 
-    mode, wl, wt, wr, wb = app_window_geometry(pkg)
+    mode, cw, ch = app_window_geometry(pkg)
+    set_runtime_state(pkg, mode)
     use_helper = (not os.environ.get("PTH_TEST")) and os.path.isfile(ROOT_HELPER)
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
@@ -444,22 +602,18 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         if use_helper:
             cmd = [
                 "sudo", "-n", ROOT_HELPER, "android-window", "launch", pkg,
-                mode, str(wl), str(wt), str(wr), str(wb),
+                mode, str(cw), str(ch),
             ]
         else:
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, 15)
         if rc == 0:
-            _focus_window(pkg, wait_s=1.8, mode=mode)
-            if use_helper and mode == "landscape":
-                # Ha előzőleg egy álló (keskeny) app összehúzta a virtuális kijelzőt,
-                # a maximize után újrahúzzuk az Android task méretét teljes szélességre.
-                apply_app_window(pkg)
+            _focus_window(pkg, wait_s=2.5, mode=mode)
             return True, "Elindítva"
         if use_helper and i == 0:
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if rc2 == 0:
-                _focus_window(pkg, wait_s=1.8, mode=mode)
+                _focus_window(pkg, wait_s=2.5, mode=mode)
                 return True, "Elindítva"
             out, err = out2 or out, err2 or err
         last_err = (err or out).strip().splitlines()
@@ -608,8 +762,9 @@ def _cli(argv):
     if len(argv) < 2:
         print(
             "Használat: android.py status | detailed-status | start [timeout] | stop | "
-            "launch <pkg> [timeout] | ensure-props [--home DIR] | density-for W H | "
-            "recommended-density [HOME] | disabled-list | tune-plan [SETTINGS]",
+            "launch <pkg> [timeout] | toggle-window | close-active | active-package | "
+            "ensure-props [--home DIR] | density-for W H | recommended-density [HOME] | "
+            "disabled-list | tune-plan [SETTINGS]",
             file=sys.stderr,
         )
         return 64
@@ -636,6 +791,16 @@ def _cli(argv):
         ok, msg = launch_app(argv[2], timeout=to, on_progress=lambda m: print(m, flush=True))
         print(msg)
         return 0 if ok else 1
+    if cmd == "toggle-window":
+        return 0 if toggle_window() else 1
+    if cmd == "close-active":
+        return 0 if close_active() else 1
+    if cmd == "active-package":
+        pkg = active_android_package()
+        if pkg:
+            print(pkg)
+            return 0
+        return 1
     if cmd == "ensure-props":
         home = None
         if len(argv) >= 4 and argv[2] == "--home":
