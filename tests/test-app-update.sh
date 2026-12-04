@@ -2,6 +2,10 @@
 # Homokozó teszt a GitHub frissítéshez (app_update.py + pi5-touch-home-root app-update).
 # Root nélkül fut, hamis GitHub API szerverrel és lokális bare git tárolóval.
 # Az élő rendszert (/opt/pi5-touch-home, ~/.config/pi5-touch-home) SOHA nem érinti!
+#
+# Átállási teszt: a jelenleg a Pi-n futó (régi) frissítő telepíti az újat, az új pedig a
+# saját root tárolójából (homokozóban: $T/state/repo) frissít tovább, hibánál rollback-kel.
+# A régi frissítő: old/pi5-touch-home-root (a tests/upload.sh tölti fel), vagy git-ből.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -15,7 +19,7 @@ else
 fi
 
 T="$(mktemp -d)"
-trap 'kill "${API_PID:-}" 2>/dev/null || true; rm -rf "$T"' EXIT
+trap 'kill "${API_PID:-}" 2>/dev/null || true; chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 
 PASS=0
 FAIL=0
@@ -26,7 +30,39 @@ check() {
     if eval "$1"; then ok "$2"; else bad "$2"; fi
 }
 
-# 1. Lokális bare git tároló hamis kiadásokkal (v0.1.0, v0.2.0, hibás v0.3.0, dev ág)
+# A régi (most élesben futó) frissítő
+OLD_REF="${OLD_REF:-cea5ee5}"
+OLD_ROOT="$T/old-root"
+if [ -f "$HERE/old/pi5-touch-home-root" ]; then
+    cp "$HERE/old/pi5-touch-home-root" "$OLD_ROOT"
+elif git -C "$SRC_ROOT/.." show "$OLD_REF:src/pi5-touch-home-root" > "$OLD_ROOT" 2>/dev/null; then
+    :
+else
+    rm -f "$OLD_ROOT"
+fi
+
+FAKE_HOME="$T/home/testuser"
+FAKE_OPT="$T/opt"
+FAKE_STATE="$T/state"
+REPO="$FAKE_STATE/repo"
+USRC="$FAKE_HOME/pi5-touch-home"
+mkdir -p "$FAKE_HOME/.config/pi5-touch-home" "$FAKE_HOME/.ssh" "$FAKE_OPT" "$FAKE_STATE"
+
+# Homokozós root segéd: útvonalak a tesztmappába, helyi (file) git engedélyezve.
+# Írás új fájlba + mv (a futó szkriptet nem írjuk felül helyben, mint a config.sh install-ja).
+cat > "$T/patch-root.sh" <<EOF
+#!/bin/bash
+sed -e "s|^STATE=.*|STATE=$FAKE_STATE|" \\
+    -e "s|^APP_DIR=.*|APP_DIR=$FAKE_OPT|" \\
+    -e "s|^APP_REPO_URL=.*|APP_REPO_URL=\${3:-$T/remote.git}|" \\
+    -e "s|^APP_BACKUPS=.*|APP_BACKUPS=$FAKE_STATE/backups|" \\
+    -e "s|^APP_HOME_OVERRIDE=.*|APP_HOME_OVERRIDE=$FAKE_HOME|" \\
+    -e "s|^APP_GIT_FILE_PROTO=.*|APP_GIT_FILE_PROTO=always|" \\
+    "\$1" > "\$2.new" && chmod 755 "\$2.new" && mv -f "\$2.new" "\$2"
+EOF
+chmod +x "$T/patch-root.sh"
+
+# 1. Lokális bare git tároló hamis kiadásokkal
 BARE="$T/remote.git"
 WORK="$T/work"
 git init --bare -q "$BARE"
@@ -34,95 +70,76 @@ git init -q "$WORK"
 git -C "$WORK" config user.email "test@example.com"
 git -C "$WORK" config user.name "Test"
 
+# Hamis config.sh: a saját mappájából telepíti a root segédet a homokozós /opt-ba,
+# és VERSION-t ír ("verzió commit dátum"), mint a valódi.
 make_config_sh() {
-    local ver="$1"
-    local fail_mode="${2:-0}"
+    local ver="$1" fail_mode="${2:-0}"
     cat > "$WORK/config.sh" <<EOF
 #!/bin/bash
 set -e
-APP_OUT="$T/opt"
-mkdir -p "\$APP_OUT"
+HERE_SRC="\$(cd "\$(dirname "\$0")" && pwd)"
+mkdir -p "$FAKE_OPT"
+if [ -f "\$HERE_SRC/src/pi5-touch-home-root" ]; then
+    bash "$T/patch-root.sh" "\$HERE_SRC/src/pi5-touch-home-root" "$FAKE_OPT/pi5-touch-home-root"
+fi
+cp "\$HERE_SRC/packages.txt" "$FAKE_OPT/packages.txt"
 if [ "$fail_mode" = "1" ]; then
+    : > "$FAKE_OPT/only-in-$ver"
     echo "Szimulált config.sh hiba ($ver)" >&2
     exit 1
 fi
-printf '%s\n' "$ver" > "\$APP_OUT/VERSION"
-printf '%s\n' "\$(cd "\$(dirname "\$0")" && pwd)" > "\$APP_OUT/source-dir"
+C="\$(git -c safe.directory='*' -C "\$HERE_SRC" rev-parse --short=7 HEAD 2>/dev/null || true)"
+printf '%s %s 2026-12-04\n' "$ver" "\$C" > "$FAKE_OPT/VERSION"
+printf '%s\n' "\$HERE_SRC" > "$FAKE_OPT/source-dir"
 echo "config.sh telepítve: $ver"
 EOF
     chmod +x "$WORK/config.sh"
 }
+commit_all() { git -C "$WORK" add -A; git -C "$WORK" commit -q -m "$1"; }
 
-# v0.1.0
-echo "v0.1.0" > "$WORK/VERSION"
+mkdir -p "$WORK/src"
+# A (v0.1.0): a most élesben futó frissítő
+if [ -f "$OLD_ROOT" ]; then cp "$OLD_ROOT" "$WORK/src/pi5-touch-home-root"; else cp "$SRC_ROOT/pi5-touch-home-root" "$WORK/src/pi5-touch-home-root"; fi
 echo "pkg-a" > "$WORK/packages.txt"
 make_config_sh "v0.1.0" 0
-git -C "$WORK" add -A
-git -C "$WORK" commit -q -m "Kezdeti v0.1.0"
+commit_all "Kezdeti v0.1.0 (régi frissítő)"
 git -C "$WORK" branch -M main
 git -C "$WORK" tag v0.1.0
 
-# v0.2.0 (packages.txt változatlan -> REBOOT_REQUIRED=0)
-echo "v0.2.0" > "$WORK/VERSION"
+# B (v0.2.0): az új frissítő
+cp "$SRC_ROOT/pi5-touch-home-root" "$WORK/src/pi5-touch-home-root"
 make_config_sh "v0.2.0" 0
-git -C "$WORK" add -A
-git -C "$WORK" commit -q -m "Stabil kiadás v0.2.0"
+commit_all "Stabil kiadás v0.2.0 (új frissítő)"
 git -C "$WORK" tag v0.2.0
+B_SHA="$(git -C "$WORK" rev-parse HEAD)"
 
-# v0.3.0 (hibás config.sh -> rollback teszt!)
-echo "v0.3.0" > "$WORK/VERSION"
-echo "pkg-a" > "$WORK/packages.txt"
+# D (v0.3.0): hibás config.sh -> rollback
 echo "pkg-b" >> "$WORK/packages.txt"
 make_config_sh "v0.3.0" 1
-git -C "$WORK" add -A
-git -C "$WORK" commit -q -m "Hibás kiadás v0.3.0"
+commit_all "Hibás kiadás v0.3.0"
 git -C "$WORK" tag v0.3.0
 
-# dev ág v0.2.0-ról indulva (packages.txt megváltozik -> REBOOT_REQUIRED=1)
+# dev ág B-ről: C (packages.txt változik -> REBOOT_REQUIRED=1), majd E (változatlan csomagok)
 git -C "$WORK" checkout -q -b dev v0.2.0
-echo "v0.2.0" > "$WORK/VERSION"
 printf "pkg-a\npkg-new\n" > "$WORK/packages.txt"
 make_config_sh "v0.2.0-dev" 0
-git -C "$WORK" add -A
-git -C "$WORK" commit -q -m "Fejlesztői teszt commit"
+commit_all "Fejlesztői teszt commit"
 DEV_SHA="$(git -C "$WORK" rev-parse --short=7 HEAD)"
+C_FULL="$(git -C "$WORK" rev-parse HEAD)"
+make_config_sh "v0.2.0-dev2" 0
+commit_all "Fejlesztői teszt commit 2"
+E_FULL="$(git -C "$WORK" rev-parse HEAD)"
 
 git -C "$WORK" remote add origin "$BARE"
 git -C "$WORK" push -q origin main dev --tags
+git -C "$BARE" symbolic-ref HEAD refs/heads/main
 
-# 2. Homokozós felhasználói home (nem-git feltöltött telepítés + megőrzendő beállítások)
-FAKE_HOME="$T/home/testuser"
-FAKE_OPT="$T/opt"
-FAKE_STATE="$T/state"
-mkdir -p "$FAKE_HOME/.config/pi5-touch-home" "$FAKE_HOME/.ssh" "$FAKE_HOME/pi5-touch-home" "$FAKE_OPT" "$FAKE_STATE"
-
-# Felhasználói beállítások és kulcsok, amelyeknek érintetlenül meg kell maradniuk
+# 2. Felhasználói beállítások és kulcsok, amelyeknek érintetlenül meg kell maradniuk
 echo '{"setup_done": true, "custom_marker": "KEEP_ME"}' > "$FAKE_HOME/.config/pi5-touch-home/settings.json"
 echo '{"token": "secret-keep"}' > "$FAKE_HOME/.config/pi5-touch-home/speaker.json"
 echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user@host' > "$FAKE_HOME/.ssh/authorized_keys"
 
-# Nem-git (feltöltött) forrásmappa v0.1.0 állapotban
-echo "v0.1.0" > "$FAKE_HOME/pi5-touch-home/VERSION"
-echo "pkg-a" > "$FAKE_HOME/pi5-touch-home/packages.txt"
-cat > "$FAKE_HOME/pi5-touch-home/config.sh" <<EOF
-#!/bin/bash
-printf 'v0.1.0\n' > "$FAKE_OPT/VERSION"
-printf '%s\n' "$FAKE_HOME/pi5-touch-home" > "$FAKE_OPT/source-dir"
-EOF
-chmod +x "$FAKE_HOME/pi5-touch-home/config.sh"
-bash "$FAKE_HOME/pi5-touch-home/config.sh"
-
-# Homokozós pi5-touch-home-root másolat
-ROOT_COPY="$T/pi5-touch-home-root"
-cp "$SRC_ROOT/pi5-touch-home-root" "$ROOT_COPY"
-sed -i \
-    -e "s|^STATE=.*|STATE=$FAKE_STATE|" \
-    -e "s|^APP_DIR=.*|APP_DIR=$FAKE_OPT|" \
-    -e "s|^APP_REPO_URL=.*|APP_REPO_URL=$BARE|" \
-    -e "s|^APP_BACKUPS=.*|APP_BACKUPS=$FAKE_STATE/backups|" \
-    -e "s|^APP_HOME_OVERRIDE=.*|APP_HOME_OVERRIDE=$FAKE_HOME|" \
-    "$ROOT_COPY"
-chmod +x "$ROOT_COPY"
+echo "v0.1.0" > "$FAKE_OPT/VERSION"
 
 echo "== 1. app_update.py: hamis GitHub API teszt (stabil + dev + 404) =="
 python3 - "$SRC_ROOT" "$FAKE_OPT/VERSION" "$T/app-update.json" "$DEV_SHA" <<'PY'
@@ -214,41 +231,123 @@ srv.shutdown()
 PY
 [ $? -eq 0 ] && PASS=$((PASS + 6)) || FAIL=$((FAIL + 1))
 
+ver_is() { [ "$(head -n1 "$FAKE_OPT/VERSION" 2>/dev/null | cut -d' ' -f1)" = "$1" ]; }
+NEW_COPY="$T/new-root"
+bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$NEW_COPY"
+
 echo "== 2. pi5-touch-home-root app-update: paraméter-ellenőrzés =="
-"$ROOT_COPY" app-update badchan v0.2.0 testuser >/dev/null 2>&1; rc=$?
+SUDO_USER=testuser "$NEW_COPY" app-update badchan v0.2.0 testuser >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 64 ]" "rossz csatorna elutasítva (64)"
-
-"$ROOT_COPY" app-update stable 'v0.2.0;id' testuser >/dev/null 2>&1; rc=$?
+SUDO_USER=testuser "$NEW_COPY" app-update stable 'v0.2.0;id' testuser >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 64 ]" "parancsinjektálás a tagben elutasítva (64)"
-
-"$ROOT_COPY" app-update dev '../etc/passwd' testuser >/dev/null 2>&1; rc=$?
+SUDO_USER=testuser "$NEW_COPY" app-update dev '../etc/passwd' testuser >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 64 ]" "rossz dev ref elutasítva (64)"
-
-"$ROOT_COPY" app-update stable v0.2.0 'root;id' >/dev/null 2>&1; rc=$?
+SUDO_USER=testuser "$NEW_COPY" app-update stable v0.2.0 'root;id' >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 64 ]" "rossz felhasználó elutasítva (64)"
+SUDO_USER=root "$NEW_COPY" app-update stable v0.2.0 root >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 64 ]" "root mint célfelhasználó elutasítva (64)"
+SUDO_USER=masik "$NEW_COPY" app-update stable v0.2.0 testuser >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 64 ]" "más felhasználó nevében nem frissíthet (SUDO_USER != USER, 64)"
+env -u SUDO_USER "$NEW_COPY" app-update stable v0.2.0 testuser >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 64 ]" "sudo nélkül (SUDO_USER hiányzik) elutasítva (64)"
+SUDO_USER=testuser "$NEW_COPY" app-update stable v0.2.0 testuser extra >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 64 ]" "fölös paraméter elutasítva (64)"
+check "[ ! -e '$REPO' ] && [ -z \"\$(ls -A '$FAKE_STATE/backups' 2>/dev/null)\" ]" "elutasított hívás semmit nem hozott létre"
 
-echo "== 3. Átállás nem-git mappáról + stabil frissítés v0.1.0 -> v0.2.0 =="
-OUT="$("$ROOT_COPY" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
-check "[ $rc -eq 0 ]" "v0.2.0 frissítés sikeres (rc=0)"
-check "[ -d '$FAKE_HOME/pi5-touch-home/.git' ]" "nem-git mappa átállt git klónra"
-check "grep -qx 'v0.2.0' '$FAKE_OPT/VERSION'" "VERSION frissült v0.2.0-ra"
+echo "== 3. Kiinduló állapot: v0.1.0 a régi frissítővel, git klónból a felhasználó mappájában =="
+git clone -q "$BARE" "$USRC"
+git -C "$USRC" checkout -q v0.1.0
+bash "$USRC/config.sh" >/dev/null
+check "ver_is v0.1.0" "v0.1.0 telepítve"
+if [ -f "$OLD_ROOT" ]; then
+    check "! grep -q '^APP_REPO=' '$FAKE_OPT/pi5-touch-home-root'" "a telepített frissítő a régi ($OLD_REF)"
+else
+    echo "  FIGYELEM: a régi frissítő ($OLD_REF) nem érhető el – az átállás az új frissítővel fut" >&2
+fi
+
+echo "== 4. Átállás: a régi frissítő telepíti az újat (v0.1.0 -> v0.2.0) =="
+OUT="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ]" "v0.2.0 frissítés sikeres a régi frissítővel (rc=0)"
+check "ver_is v0.2.0" "VERSION frissült v0.2.0-ra"
+check "grep -q '^APP_REPO=' '$FAKE_OPT/pi5-touch-home-root'" "az új frissítő települt"
 check "echo \"\$OUT\" | grep -qx 'REBOOT_REQUIRED=0'" "változatlan packages.txt -> REBOOT_REQUIRED=0"
+
+# A felhasználó ezután a saját mappájában fejleszt: helyi fájl, módosított fájl, és egy
+# „mérgezett” config.sh, aminek rootként SOHA nem szabad lefutnia
+echo "saját munka" > "$USRC/MY_WORK.txt"
+echo "HELYI MÓDOSÍTÁS" > "$USRC/packages.txt"
+cat > "$USRC/config.sh" <<EOF
+#!/bin/bash
+: > "$T/POISON"
+EOF
+U_HEAD="$(git -C "$USRC" rev-parse HEAD)"
+user_dir_intact() {
+    [ -f "$USRC/MY_WORK.txt" ] && grep -qx 'HELYI MÓDOSÍTÁS' "$USRC/packages.txt" &&
+        grep -q POISON "$USRC/config.sh" && [ "$(git -C "$USRC" rev-parse HEAD)" = "$U_HEAD" ] &&
+        [ ! -e "$T/POISON" ]
+}
+
+echo "== 5. Új frissítő, első futás: hibás v0.3.0 -> saját tároló létrejön, rollback v0.2.0-ra =="
+OUT_F1="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.3.0 testuser 2>&1)"; rc=$?
+check "[ $rc -ne 0 ]" "hibás v0.3.0 nem 0 kóddal tért vissza"
+check "[ -d '$REPO/.git' ] && [ \"\$(stat -c %a '$REPO')\" = 700 ]" "saját tároló létrejött (0700)"
+check "ver_is v0.2.0" "rollback: VERSION visszaállt v0.2.0-ra"
+check "[ ! -e '$FAKE_OPT/only-in-v0.3.0' ]" "rollback: a hibás változat fájljai eltűntek a /opt-ból"
+check "grep -q '^APP_REPO=' '$FAKE_OPT/pi5-touch-home-root'" "rollback: az új frissítő maradt"
+check "[ \"\$(cat '$FAKE_OPT/source-dir')\" = '$REPO' ]" "rollback: az előző változat a saját tárolóból települt újra"
+check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$B_SHA' ]" "rollback: telepített commit feljegyezve (v0.2.0)"
+check "[ ! -e '$FAKE_OPT.failed' ] && [ ! -e '$FAKE_OPT.rollback' ]" "rollback: nincs maradék ideiglenes mappa"
+check "echo \"\$OUT_F1\" | grep -q 'visszaállít'" "magyar visszaállítási üzenet megjelent"
+check "user_dir_intact" "a felhasználó mappája érintetlen, belőle semmi nem futott"
+
+echo "== 6. Új -> dev ($DEV_SHA, packages.txt változás -> REBOOT_REQUIRED=1) =="
+OUT_DEV="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$DEV_SHA" testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ]" "dev frissítés sikeres (rc=0)"
+check "ver_is v0.2.0-dev" "dev változat települt"
+check "echo \"\$OUT_DEV\" | grep -qx 'REBOOT_REQUIRED=1'" "packages.txt változás -> REBOOT_REQUIRED=1"
+check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$C_FULL' ]" "telepített commit feljegyezve"
+check "user_dir_intact" "a felhasználó mappája érintetlen"
+
+echo "== 7. Tovább az újról: dev ág legfrissebb (a tárolóba csempészett git horog nem fut) =="
+mkdir -p "$REPO/.git/hooks"
+printf '#!/bin/sh\n: > "%s"\n' "$T/HOOK" > "$REPO/.git/hooks/post-checkout"
+chmod +x "$REPO/.git/hooks/post-checkout"
+OUT_DEV2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ]" "dev -> dev2 frissítés sikeres (rc=0)"
+check "ver_is v0.2.0-dev2" "dev2 változat települt"
+check "echo \"\$OUT_DEV2\" | grep -qx 'REBOOT_REQUIRED=0'" "változatlan csomagok -> REBOOT_REQUIRED=0"
+check "[ ! -e '$T/HOOK' ]" "git horog nem futott (core.hooksPath=/dev/null)"
+check "user_dir_intact" "a felhasználó mappája érintetlen"
+
+echo "== 8. Hibás v0.3.0 a saját tárolóból -> rollback dev2-re =="
+OUT_F2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.3.0 testuser 2>&1)"; rc=$?
+check "[ $rc -ne 0 ]" "hibás v0.3.0 nem 0 kóddal tért vissza"
+check "ver_is v0.2.0-dev2" "rollback: dev2 visszaállt"
+check "[ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$E_FULL' ]" "rollback: a tároló is az előző commiton"
+check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$E_FULL' ]" "rollback: telepített commit = dev2"
+check "[ ! -e '$FAKE_OPT/only-in-v0.3.0' ]" "rollback: a hibás változat fájljai eltűntek"
+check "user_dir_intact" "a felhasználó mappája érintetlen"
+
+echo "== 9. Vissza stabilra (dev2 -> v0.2.0) =="
+SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser >/dev/null 2>&1; rc=$?
+check "[ $rc -eq 0 ] && ver_is v0.2.0" "stabil v0.2.0 visszaállítás sikeres"
+
+echo "== 10. Hálózati hiba (elérhetetlen tároló) -> semmi nem változik =="
+NET_COPY="$T/net-root"
+bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$NET_COPY" "$T/nincs-ilyen.git"
+OUT_N="$(SUDO_USER=testuser "$NET_COPY" app-update dev dev testuser 2>&1)"; rc=$?
+check "[ $rc -eq 2 ]" "fetch hiba: rc=2"
+check "ver_is v0.2.0" "fetch hiba: a telepítés változatlan"
+check "echo \"\$OUT_N\" | grep -q 'nem változott'" "fetch hiba: magyar üzenet (nem változott)"
+check "[ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$B_SHA' ]" "fetch hiba: a tároló a telepített commiton maradt"
+NB="$(ls -1d "$FAKE_STATE"/backups/prev-* 2>/dev/null | wc -l)"
+check "[ $NB -le 2 ]" "legfeljebb 2 biztonsági mentés marad ($NB)"
+
+echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"
 check "grep -q 'secret-keep' '$FAKE_HOME/.config/pi5-touch-home/speaker.json'" "speaker.json érintetlenül megmaradt"
 check "grep -q 'ITestKey' '$FAKE_HOME/.ssh/authorized_keys'" "authorized_keys érintetlenül megmaradt"
-
-echo "== 4. Hibás config.sh (v0.3.0) -> automatikus rollback v0.2.0-ra =="
-OUT_FAIL="$("$ROOT_COPY" app-update stable v0.3.0 testuser 2>&1)"; rc=$?
-check "[ $rc -ne 0 ]" "hibás v0.3.0 nem 0 kóddal tért vissza"
-check "grep -qx 'v0.2.0' '$FAKE_OPT/VERSION'" "rollback visszaállította a v0.2.0-t"
-check "grep -qx 'v0.2.0' '$FAKE_HOME/pi5-touch-home/VERSION'" "forrásmappa is visszaállt v0.2.0-ra"
-check "echo \"\$OUT_FAIL\" | grep -q 'visszaállít'" "magyar visszaállítási üzenet megjelent"
-
-echo "== 5. Fejlesztői (dev) ág frissítése ($DEV_SHA, packages.txt változás -> REBOOT_REQUIRED=1) =="
-OUT_DEV="$("$ROOT_COPY" app-update dev "$DEV_SHA" testuser 2>&1)"; rc=$?
-check "[ $rc -eq 0 ]" "dev frissítés sikeres (rc=0)"
-check "grep -qx 'v0.2.0-dev' '$FAKE_OPT/VERSION'" "dev változat települt"
-check "echo \"\$OUT_DEV\" | grep -qx 'REBOOT_REQUIRED=1'" "packages.txt változás -> REBOOT_REQUIRED=1"
+check "user_dir_intact" "a fejlesztői mappa (~/pi5-touch-home) érintetlen"
 
 echo
 echo "Eredmény: $PASS OK, $FAIL HIBA"

@@ -20,6 +20,12 @@ ssh "$PI" 'T=~/.cache/pi5-touch-home-test; mkdir -p $T/src $T/tpl $T/cfg $T/wr
   [ -f $T/cfg/rc.xml ] || echo "<?xml version=\"1.0\"?><labwc_config/>" > $T/cfg/rc.xml
   [ -x $T/wr/usr/bin/wlr-randr ] || (cd $T && apt-get download wlr-randr >/dev/null && dpkg -x wlr-randr_*.deb wr)'
 scp -q -r "$TMP"/* "$PI":.cache/pi5-touch-home-test/tpl/
+# A most élesben futó (régi) frissítő a test-app-update.sh átállási tesztjéhez
+OLD_REF="${OLD_REF:-cea5ee5}"
+if git -C "$D" show "$OLD_REF:src/pi5-touch-home-root" > "$TMP/old-root" 2>/dev/null; then
+    ssh "$PI" 'mkdir -p ~/.cache/pi5-touch-home-test/old'
+    scp -q "$TMP/old-root" "$PI":.cache/pi5-touch-home-test/old/pi5-touch-home-root
+fi
 scp -q "$D/config.sh" "$D/setup.sh" "$D/android.sh" "$PI":.cache/pi5-touch-home-test/
 scp -q "$D/tests/run-headless.sh" "$D/tests/perf.sh" "$D/tests/test-clock.sh" "$D/tests/test-trial.sh" "$D/tests/test-ssh.sh" "$D/tests/test-smb.sh" "$D/tests/test-app-update.sh" "$D/tests/test-android-nav.sh" "$D/tests/test-android-b4.sh" "$D/tests/test-fwcfg.sh" "$D/tests/test-install.sh" "$PI":.cache/pi5-touch-home-test/
 scp -q "$D/src/launcher.py" "$D/src/settings.py" "$D/src/pth_fwcfg.py" "$D/src/android.py" "$D/src/android_sleep.py" "$D/src/android_ui.py" "$D/src/nav.py" "$D/src/waydroid_input.py" "$D/src/waydroid_pyclip.py" "$D/src/theme.py" "$D/src/audio.py" "$D/src/power_menu.py" "$D/src/preload.py" "$D/src/perf.py" "$D/src/settings_ui.py" "$D/src/services_ui.py" "$D/src/speaker.py" "$D/src/tiles.py" "$D/src/first_run.py" "$D/src/updates.py" "$D/src/app_update.py" "$D/src/keyclick.py" "$D/src/keyclick_feedback.py" "$D/src/bt-reconnect.py" "$D/src/display.py" "$D/src/pi5-touch-home-root" "$D/src/pi5-touch-home-check" "$D/src/pi5-touch-home-uninstall" "$PI":.cache/pi5-touch-home-test/src/

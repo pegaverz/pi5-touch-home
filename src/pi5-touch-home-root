@@ -22,7 +22,8 @@
 #   pi5-touch-home-root ssh password on|off USER     Jelszavas SSH belépés (drop-in, off csak kulccsal)
 #   pi5-touch-home-root ssh pair-start USER          10 perces párosítási mód (automatikus visszazárással)
 #   pi5-touch-home-root ssh pair-stop                Párosítási mód azonnali lezárása
-#   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról (mentéssel és rollback-kel)
+#   pi5-touch-home-root app-update stable|dev REF U  Pi5 Touch Home frissítése GitHubról a saját root tárolóból
+#                                                    (/var/lib/pi5-touch-home/repo; mentéssel és rollback-kel)
 #   pi5-touch-home-root android-tune [USER]          Tartós Android-beállítások (prop, animáció, DPI, takarítás)
 #   pi5-touch-home-root waydroid-tune [USER]         Az android-tune álneve
 #   pi5-touch-home-root waydroid-state               Waydroid konténer állapota (RUNNING | FROZEN | STOPPED)
@@ -62,6 +63,11 @@ SELF_BIN=/opt/pi5-touch-home/pi5-touch-home-root
 APP_DIR=/opt/pi5-touch-home
 APP_REPO_URL=https://github.com/pegaverz/pi5-touch-home.git
 APP_BACKUPS=$STATE/backups
+# A frissítő saját, root:root 0700 git tárolója: csak ebből fut rootként kód (config.sh),
+# a felhasználó ~/pi5-touch-home fejlesztői mappáját a frissítő soha nem olvassa és nem írja.
+APP_REPO=$STATE/repo
+APP_INSTALLED=$STATE/app-installed   # a ténylegesen telepített commit (teljes sha)
+APP_GIT_FILE_PROTO=never             # helyi (file) git protokoll tiltva; csak a homokozó teszt engedi
 APP_HOME_OVERRIDE=""
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
@@ -1220,9 +1226,16 @@ update)
     esac
     ;;
 app-update)
-    CHAN="${2:-}"
-    REF="${3:-}"
-    TARGET_U="${4:-}"
+    # Frissítés GitHubról a saját root tárolóból ($APP_REPO, root:root 0700):
+    #  - rootként SOHA nem fut kód a felhasználó mappájából (a rollback sem onnan dolgozik);
+    #  - a felhasználó ~/pi5-touch-home fejlesztői mappáját nem olvassa, nem írja, nem törli;
+    #  - a git horgok, fsmonitor és a helyi (file) protokoll tiltva.
+    # Átállás: a régi frissítő még a felhasználói mappából futtatja az új config.sh-t, ami
+    # ezt a segédet telepíti; a következő frissítés már magától a saját tárolót hozza létre.
+    [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root app-update stable|dev REF USER" >&2; exit 64; }
+    CHAN="$2"
+    REF="$3"
+    TARGET_U="$4"
     case "$CHAN" in
         stable)
             [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || {
@@ -1238,7 +1251,13 @@ app-update)
             echo "használat: pi5-touch-home-root app-update stable|dev REF USER" >&2; exit 64
             ;;
     esac
-    [[ "$TARGET_U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "érvénytelen felhasználó: $TARGET_U" >&2; exit 64; }
+    [[ "$TARGET_U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$TARGET_U" != root ] || {
+        echo "érvénytelen felhasználó: $TARGET_U" >&2; exit 64
+    }
+    # Csak a hívó (sudo) felhasználó frissíthet, a saját nevében
+    if [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" != "$TARGET_U" ]; then
+        echo "a frissítés csak a saját felhasználóddal (sudo) indítható" >&2; exit 64
+    fi
     if [ -n "$APP_HOME_OVERRIDE" ]; then
         TARGET_H="$APP_HOME_OVERRIDE"
     else
@@ -1247,107 +1266,159 @@ app-update)
     fi
     [ -n "$TARGET_H" ] && [ -d "$TARGET_H" ] || { echo "nem található a felhasználó mappája" >&2; exit 2; }
     command -v git >/dev/null 2>&1 || { echo "a git parancs nem elérhető" >&2; exit 2; }
+    [ -d "$APP_DIR" ] || { echo "nincs telepítve: $APP_DIR (futtasd a config.sh-t)" >&2; exit 2; }
+    cd / || exit 2
 
-    SRC_DIR=""
-    if [ -f "$APP_DIR/source-dir" ]; then
-        CAND="$(head -n1 "$APP_DIR/source-dir" | tr -d '\r\n')"
-        if [ -n "$CAND" ] && [ "${CAND#/}" != "$CAND" ]; then
-            SRC_DIR="$CAND"
-        fi
-    fi
-    [ -n "$SRC_DIR" ] || SRC_DIR="$TARGET_H/pi5-touch-home"
+    export GIT_TERMINAL_PROMPT=0
+    gitsafe() {
+        git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+            -c protocol.file.allow="$APP_GIT_FILE_PROTO" \
+            -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+            -c "safe.directory=$APP_REPO" "$@"
+    }
+    rgit() { gitsafe -C "$APP_REPO" "$@"; }
 
-    mkdir -p "$APP_BACKUPS"
+    install -d -m 755 "$STATE"
+    install -d -m 700 "$APP_BACKUPS"
     BACKUP_DIR="$APP_BACKUPS/prev-$(date +%Y%m%d-%H%M%S)-$$"
-    mkdir -p "$BACKUP_DIR"
+    OLD_HEAD=""
+    PREV_SHA=""
 
+    backups_prune() {
+        # Csak a legutóbbi 2 biztonsági mentés marad (a régi formátumúak is ide tartoznak)
+        ls -1dt "$APP_BACKUPS"/prev-* 2>/dev/null | tail -n +3 | xargs -r rm -rf --
+    }
+    # Hiba, mielőtt bármi változott volna a telepítésen
+    app_fail() {
+        [ -n "$OLD_HEAD" ] && rgit checkout -q --force --detach "$OLD_HEAD" >/dev/null 2>&1
+        rm -rf -- "$BACKUP_DIR"
+        echo "Frissítés sikertelen ($1) – a telepített változat nem változott." >&2
+        exit 2
+    }
+    # Hiba a config.sh futása közben vagy után: /opt visszaállítása a mentésből (cserével),
+    # majd az előző változat config.sh-ja a saját root tárolóból (soha nem a felhasználóéból).
     app_rollback() {
-        local reason="$1"
+        local reason="$1" rb_ok=1
         echo "PROGRESS 80 Hiba ($reason) – visszaállítás az előző változatra…"
-        if [ -d "$BACKUP_DIR/src" ]; then
-            rm -rf "$SRC_DIR"
-            cp -a "$BACKUP_DIR/src" "$SRC_DIR"
-            if [ "$(id -u)" -eq 0 ] && [ -z "$APP_HOME_OVERRIDE" ]; then
-                chown -R "$TARGET_U:$TARGET_U" "$SRC_DIR" || true
-            fi
-        fi
         if [ -d "$BACKUP_DIR/opt" ]; then
-            mkdir -p "$APP_DIR"
-            cp -a "$BACKUP_DIR/opt/." "$APP_DIR/" || true
+            rm -rf -- "$APP_DIR.rollback" "$APP_DIR.failed"
+            if cp -a "$BACKUP_DIR/opt" "$APP_DIR.rollback"; then
+                if mv -- "$APP_DIR" "$APP_DIR.failed"; then
+                    if mv -- "$APP_DIR.rollback" "$APP_DIR"; then
+                        rm -rf -- "$APP_DIR.failed"
+                    else
+                        mv -- "$APP_DIR.failed" "$APP_DIR"; rb_ok=0
+                    fi
+                else
+                    rb_ok=0
+                fi
+            else
+                rb_ok=0
+            fi
+            rm -rf -- "$APP_DIR.rollback"
         fi
-        if [ -f "$SRC_DIR/config.sh" ] && bash -n "$SRC_DIR/config.sh" 2>/dev/null; then
-            SUDO_USER="$TARGET_U" bash "$SRC_DIR/config.sh" >/dev/null 2>&1 || true
+        if [ -n "$PREV_SHA" ] && rgit checkout -q --force --detach "$PREV_SHA" >/dev/null 2>&1 &&
+           rgit clean -q -ffdx >/dev/null 2>&1; then
+            if [ -f "$APP_REPO/config.sh" ] && bash -n "$APP_REPO/config.sh" 2>/dev/null; then
+                ( cd / && SUDO_USER="$TARGET_U" bash "$APP_REPO/config.sh" ) >/dev/null 2>&1 || rb_ok=0
+            fi
+            printf '%s\n' "$PREV_SHA" > "$APP_INSTALLED"; chmod 644 "$APP_INSTALLED"
+        else
+            # Az előző változat nem érhető el gitből (pl. helyben módosított telepítés):
+            # a /opt visszaállt, a tároló marad az eredeti állapotában.
+            [ -n "$OLD_HEAD" ] && rgit checkout -q --force --detach "$OLD_HEAD" >/dev/null 2>&1
         fi
-        echo "Frissítés sikertelen ($reason) – az előző változat visszaállítva." >&2
+        backups_prune
+        if [ "$rb_ok" = 1 ]; then
+            echo "Frissítés sikertelen ($reason) – az előző változat visszaállítva." >&2
+        else
+            echo "Frissítés sikertelen ($reason) – a visszaállítás részben sikerült, futtasd: sudo pi5-touch-home-check" >&2
+        fi
         exit 2
     }
 
     echo "PROGRESS 10 Jelenlegi telepítés biztonsági mentése…"
-    [ -d "$APP_DIR" ] && cp -a "$APP_DIR" "$BACKUP_DIR/opt"
-    [ -d "$SRC_DIR" ] && cp -a "$SRC_DIR" "$BACKUP_DIR/src"
+    mkdir -m 700 "$BACKUP_DIR" || app_fail "nem hozható létre a mentés mappája"
+    cp -a "$APP_DIR" "$BACKUP_DIR/opt" || app_fail "biztonsági mentés hiba"
 
-    # Rootként a felhasználó mappáján a git „dubious ownership” hibával megállna;
-    # a parancssori -c safe.directory védett beállítás, csak erre a mappára szól.
-    sgit() { git -c "safe.directory=$SRC_DIR" -C "$SRC_DIR" "$@"; }
+    # Saját tároló: első futáskor (vagy ha sérült / nem root tulajdonú) friss klón GitHubról
+    repo_ok() {
+        [ -d "$APP_REPO" ] && [ ! -L "$APP_REPO" ] && [ -d "$APP_REPO/.git" ] && [ ! -L "$APP_REPO/.git" ] || return 1
+        if [ "$(id -u)" -eq 0 ]; then
+            [ "$(stat -c %u "$APP_REPO")" = 0 ] && [ "$(stat -c %u "$APP_REPO/.git")" = 0 ] || return 1
+        fi
+        rgit rev-parse --git-dir >/dev/null 2>&1
+    }
+    NEW_REPO=0
+    if ! repo_ok; then
+        echo "PROGRESS 18 Saját frissítő tároló létrehozása (első alkalommal)…"
+        TMP_REPO="$APP_REPO.new.$$"
+        rm -rf -- "$TMP_REPO"
+        if ! gitsafe clone --quiet --no-checkout "$APP_REPO_URL" "$TMP_REPO" >/dev/null 2>&1; then
+            rm -rf -- "$TMP_REPO"
+            app_fail "git clone hiba (nincs hálózat?)"
+        fi
+        chmod 700 "$TMP_REPO"
+        rm -rf -- "$APP_REPO"
+        mv -- "$TMP_REPO" "$APP_REPO" || app_fail "a tároló nem helyezhető a helyére"
+        NEW_REPO=1
+    fi
+    chmod 700 "$APP_REPO"
+    [ "$NEW_REPO" = 1 ] || OLD_HEAD="$(rgit rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
 
     echo "PROGRESS 25 Új változat letöltése a GitHubról…"
-    if [ ! -d "$SRC_DIR/.git" ]; then
-        # Átállás git nélküli (feltöltött) telepítésről git klónra; a felhasználói
-        # beállítások (~/.config/pi5-touch-home, ~/.ssh, ~/Könyvtár) érintetlenek maradnak.
-        TMP_CLONE="${SRC_DIR}.git-new.$$"
-        rm -rf "$TMP_CLONE"
-        if ! git clone --no-single-branch "$APP_REPO_URL" "$TMP_CLONE" >/dev/null 2>&1; then
-            rm -rf "$TMP_CLONE"
-            app_rollback "git clone hiba"
-        fi
-        rm -rf "$SRC_DIR"
-        mv "$TMP_CLONE" "$SRC_DIR"
-    else
-        sgit remote set-url origin "$APP_REPO_URL" 2>/dev/null || \
-            sgit remote add origin "$APP_REPO_URL" 2>/dev/null || true
-        if ! sgit fetch --tags --prune origin >/dev/null 2>&1; then
-            app_rollback "git fetch hiba"
-        fi
-    fi
+    rgit remote set-url origin "$APP_REPO_URL" >/dev/null 2>&1 ||
+        rgit remote add origin "$APP_REPO_URL" >/dev/null 2>&1 || app_fail "git remote hiba"
+    rgit fetch --quiet --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1 ||
+        app_fail "git fetch hiba (nincs hálózat?)"
 
     echo "PROGRESS 40 Kiválasztott verzió ellenőrzése ($REF)…"
     if [ "$CHAN" = "stable" ]; then
-        if ! sgit checkout --force "tags/$REF" >/dev/null 2>&1 && \
-           ! sgit checkout --force "$REF" >/dev/null 2>&1; then
-            app_rollback "nem található a verziócímke: $REF"
-        fi
+        NEW_SHA="$(rgit rev-parse -q --verify "refs/tags/$REF^{commit}" 2>/dev/null)" ||
+            app_fail "nem található a verziócímke: $REF"
+    elif [ "$REF" = "dev" ]; then
+        NEW_SHA="$(rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' 2>/dev/null)" ||
+            app_fail "nem található az origin/dev ág"
     else
-        if [ "$REF" = "dev" ]; then
-            if ! sgit checkout --force -B dev origin/dev >/dev/null 2>&1; then
-                app_rollback "nem található az origin/dev ág"
-            fi
-        else
-            if ! sgit checkout --force "$REF" >/dev/null 2>&1; then
-                app_rollback "nem található a commit: $REF"
-            fi
-        fi
+        NEW_SHA="$(rgit rev-parse -q --verify "$REF^{commit}" 2>/dev/null)" ||
+            app_fail "nem található a commit: $REF"
     fi
 
-    if [ "$(id -u)" -eq 0 ] && [ -z "$APP_HOME_OVERRIDE" ]; then
-        chown -R "$TARGET_U:$TARGET_U" "$SRC_DIR" || true
+    # A most telepített commit (rollbackhez): ha már a saját tárolóból települt, az ott
+    # feljegyzett sha; különben (első átállás) a /opt VERSION commitja, ha nincs helyben módosítva.
+    CUR_SRC="$(head -n1 "$APP_DIR/source-dir" 2>/dev/null || true)"
+    if [ "$CUR_SRC" = "$APP_REPO" ] && [ -f "$APP_INSTALLED" ]; then
+        CAND="$(head -n1 "$APP_INSTALLED" | tr -d '\r\n')"
+        [[ "$CAND" =~ ^[0-9a-f]{40}$ ]] && PREV_SHA="$(rgit rev-parse -q --verify "$CAND^{commit}" 2>/dev/null || true)"
+    fi
+    if [ -z "$PREV_SHA" ] && [ -f "$APP_DIR/VERSION" ] && ! grep -qw modified "$APP_DIR/VERSION"; then
+        for tok in $(head -n1 "$APP_DIR/VERSION"); do
+            if [[ "$tok" =~ ^[0-9a-f]{7,40}$ ]]; then
+                PREV_SHA="$(rgit rev-parse -q --verify "$tok^{commit}" 2>/dev/null || true)"
+                break
+            fi
+        done
     fi
 
-    [ -f "$SRC_DIR/config.sh" ] || app_rollback "hiányzik a config.sh"
-    bash -n "$SRC_DIR/config.sh" 2>/dev/null || app_rollback "hibás a config.sh szintaxisa"
+    rgit checkout -q --force --detach "$NEW_SHA" >/dev/null 2>&1 || app_fail "git checkout hiba ($REF)"
+    rgit clean -q -ffdx >/dev/null 2>&1 || app_fail "git clean hiba"
+    [ -f "$APP_REPO/config.sh" ] || app_fail "hiányzik a config.sh"
+    bash -n "$APP_REPO/config.sh" 2>/dev/null || app_fail "hibás a config.sh szintaxisa"
 
     REBOOT_NEEDED=0
-    if [ -f "$BACKUP_DIR/src/packages.txt" ] && [ -f "$SRC_DIR/packages.txt" ]; then
-        cmp -s "$BACKUP_DIR/src/packages.txt" "$SRC_DIR/packages.txt" || REBOOT_NEEDED=1
+    if [ -f "$BACKUP_DIR/opt/packages.txt" ] && [ -f "$APP_REPO/packages.txt" ]; then
+        cmp -s "$BACKUP_DIR/opt/packages.txt" "$APP_REPO/packages.txt" || REBOOT_NEEDED=1
     fi
 
     echo "PROGRESS 60 Rendszer és felület frissítése (config.sh)…"
-    if ! SUDO_USER="$TARGET_U" bash "$SRC_DIR/config.sh"; then
+    if ! ( cd / && SUDO_USER="$TARGET_U" bash "$APP_REPO/config.sh" ); then
         app_rollback "a config.sh hibával lépett ki"
     fi
+    printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED"
+    chmod 644 "$APP_INSTALLED"
 
     echo "PROGRESS 92 Takarítás és ellenőrzés…"
-    # Csak a legutóbbi 2 biztonsági mentést tartjuk meg
-    ls -1dt "$APP_BACKUPS"/prev-* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+    backups_prune
 
     echo "REBOOT_REQUIRED=$REBOOT_NEEDED"
     echo "PROGRESS 100 Frissítés kész"

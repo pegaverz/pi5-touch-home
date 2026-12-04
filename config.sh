@@ -174,7 +174,8 @@ def git_out(*args):
     # A config.sh rootként fut, a forrás a felhasználóé: safe.directory nélkül a git
     # „dubious ownership” hibával megtagadná (a parancssori -c védett beállítás).
     return subprocess.check_output(
-        ["git", "-c", "safe.directory=" + os.path.abspath(src), "-C", src] + list(args),
+        ["git", "-c", "safe.directory=" + os.path.abspath(src), "-c", "core.fsmonitor=false",
+         "-c", "core.hooksPath=/dev/null", "-C", src] + list(args),
         text=True, stderr=subprocess.DEVNULL).strip()
 
 

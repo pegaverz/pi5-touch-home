@@ -436,12 +436,22 @@ cfg_sh_trusted() {
 }
 if [ "$NO_FIX" = 0 ] && [ -t 0 ]; then
     CFG_SH=""
+    SRC_LOCKED=0
     if [ -f "$APP/source-dir" ]; then
-        CAND="$(cat "$APP/source-dir")/config.sh"
-        [ -f "$CAND" ] && CFG_SH="$CAND"
+        SD="$(head -n1 "$APP/source-dir" | tr -d '')"
+        case "$SD" in /*) ;; *) SD="" ;; esac
+        if [ -n "$SD" ] && [ -f "$SD/config.sh" ]; then
+            CFG_SH="$SD/config.sh"
+        elif [ -n "$SD" ] && [ -d "$SD" ] && [ ! -r "$SD" ]; then
+            # A frissítő saját root tárolója (/var/lib/pi5-touch-home/repo) csak rootként olvasható
+            SRC_LOCKED=1
+        fi
     fi
-    [ -z "$CFG_SH" ] && [ -f "$H/pi5-touch-home/config.sh" ] && CFG_SH="$H/pi5-touch-home/config.sh"
-    if [ -n "$CFG_SH" ] && ! cfg_sh_trusted "$CFG_SH"; then
+    [ -z "$CFG_SH" ] && [ "$SRC_LOCKED" = 0 ] && [ -f "$H/pi5-touch-home/config.sh" ] && CFG_SH="$H/pi5-touch-home/config.sh"
+    if [ "$SRC_LOCKED" = 1 ]; then
+        echo "A telepített változat forrása a frissítő saját (root) tárolója. Javításhoz futtasd rootként:"
+        echo "  sudo pi5-touch-home-check"
+    elif [ -n "$CFG_SH" ] && ! cfg_sh_trusted "$CFG_SH"; then
         echo "A javító szkript ($CFG_SH) nem root tulajdonú, vagy más is írhatja (a fájl vagy a mappája),"
         echo "ezért nem futtatom automatikusan rootként. Ha megbízol benne, futtasd kézzel:"
         echo "  sudo bash $CFG_SH"
