@@ -270,16 +270,19 @@ CHROMIUM_CACHE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/snap.chromium/chromiu
 APP=/opt/pi5-touch-home
 CACHE="$HOME/.cache/pi5-touch-home"
 mkdir -p "$CACHE"
+# A felhasználónév a folyamat valódi azonosítójából (mint a Python oldalon a getpass.getuser()),
+# nem a $USER környezeti változóból: az a greetd / PAM beállításától függően üres vagy más lehet
+ME="$(id -un 2>/dev/null || id -u)"
 cleanup() {
     local hit=0
-    pkill -u "$USER" -x waybar && hit=1
-    pkill -u "$USER" -x squeekboard && hit=1
-    pkill -u "$USER" -x lisgd && hit=1
-    pkill -u "$USER" -x wayvnc && hit=1
-    pkill -u "$USER" -f "$APP/launcher.py" && hit=1
-    pkill -u "$USER" -f "$APP/keyclick.py" && hit=1
-    pkill -u "$USER" -f "$APP/gestures.sh" && hit=1
-    pkill -u "$USER" -f "$APP/close-visible.sh" && hit=1
+    pkill -u "$ME" -x waybar && hit=1
+    pkill -u "$ME" -x squeekboard && hit=1
+    pkill -u "$ME" -x lisgd && hit=1
+    pkill -u "$ME" -x wayvnc && hit=1
+    pkill -u "$ME" -f "$APP/launcher.py" && hit=1
+    pkill -u "$ME" -f "$APP/keyclick.py" && hit=1
+    pkill -u "$ME" -f "$APP/gestures.sh" && hit=1
+    pkill -u "$ME" -f "$APP/close-visible.sh" && hit=1
     [ "$hit" = 1 ] && sleep 0.5 || true
 }
 FIRST=1
