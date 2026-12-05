@@ -92,6 +92,12 @@ GDM="$(grep -n 'systemctl disable gdm3' "$R/setup.sh" | cut -d: -f1)"
 check "[ -n '$GREETD' ] && [ -n '$GDM' ] && [ '$GREETD' -lt '$GDM' ]" "gdm3 csak a greetd engedélyezése után kapcsol ki"
 check "grep -q '90-pi5-touch-home-network-manager.yaml' '$R/setup.sh'" "netplan: 90- előtag (a 50-cloud-init.yaml után)"
 check "grep -q 'id.waydro.Container.service' '$R/setup.sh'" "waydroid-container: ugyanaz a D-Bus feltétel, mint a config.sh-ban"
+# v0.2.0: friss image első indítása (cloud-init / unattended-upgrades / snap seed még fut)
+check "! grep -hvE '^[[:space:]]*#' '$R/setup.sh' '$R/config.sh' | grep -E 'apt-get ' | grep -vqE 'Lock::Timeout|APT_LOCK_WAIT'" "minden apt-get vár a dpkg zárra"
+check "grep -q 'cloud-init status --wait' '$R/setup.sh' && grep -q 'snap wait system seed.loaded' '$R/setup.sh'" "cloud-init és snap seed megvárása"
+DMG="$(grep -n 'pi5-touch-home-root dm-guard setup' "$R/setup.sh" | cut -d: -f1)"
+check "[ -n '$DMG' ] && [ '$GREETD' -lt '$DMG' ] && [ '$DMG' -lt '$GDM' ]" "setup.sh: dm-guard ellenőrzés a greetd után, a gdm3 kikapcsolása előtt"
+check "grep -q 'DM_OK\" = 1 ] && grep' '$R/setup.sh'" "gdm3 csak sikeres dm-guard után kapcsol ki"
 
 echo "== 6. check (2.6)"
 C="$S/pi5-touch-home-check"

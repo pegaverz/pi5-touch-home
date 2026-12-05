@@ -90,18 +90,27 @@ record_change() {
 
 # ---------------------------------------------------------------------
 log "1/8 Rendszer frissítése"
-apt-get update
-apt-get -y full-upgrade
+# Friss image első indítása után a cloud-init (felhasználó, WiFi) és az unattended-upgrades
+# még futhat, és fogja a dpkg zárat: megvárjuk, különben az apt-get azonnal elbukna.
+if command -v cloud-init >/dev/null 2>&1; then
+    echo "  cloud-init befejezésére várás (legfeljebb 15 perc)…"
+    timeout 900 cloud-init status --wait >/dev/null 2>&1 || true
+fi
+APT_LOCK_WAIT=(-o DPkg::Lock::Timeout=900)
+apt-get "${APT_LOCK_WAIT[@]}" update
+apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade
 timedatectl set-timezone Europe/Budapest || true
 
 # ---------------------------------------------------------------------
 log "2/8 Csomagok telepítése (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
 PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
-# shellcheck disable=SC2086
-apt-get -y install $PKGS
+# shellcheck disable=SC2086  # szándékos szóbontás: a csomaglista elemei külön argumentumok
+apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS
 
 log "3/8 Chromium"
+# Friss image-en a snapd első indításkori „seed” folyamata még tarthat
+timeout 600 snap wait system seed.loaded >/dev/null 2>&1 || true
 snap list chromium >/dev/null 2>&1 || snap install chromium
 
 # ---------------------------------------------------------------------
@@ -158,9 +167,18 @@ if grep -q 'greetd/daemon_name' <<< "$GREETD_DC"; then
     echo "greetd shared/default-x-display-manager select greetd" | debconf-set-selections || true
 fi
 systemctl set-default graphical.target
+# Közös ellenőrzés a root segéddel (ugyanaz a logika, mint az apt-hookban és a config.sh-ban):
+# alias, default-display-manager, debconf; az eredmény a display-manager.log-ba is bekerül
+DM_OK=1
+DM_RES="$(/opt/pi5-touch-home/pi5-touch-home-root dm-guard setup 2>&1)" || DM_OK=0
+case "$DM_RES" in
+    ok|restored:*) ;;
+    *) DM_OK=0 ;;
+esac
+[ "$DM_OK" = 1 ] || warn "A greetd display manager beállítása nem ellenőrizhető: $DM_RES"
 # A gdm3 csak a greetd sikeres beállítása után kapcsol ki (különben félbeszakadt
 # telepítésnél nem maradna grafikus belépő)
-if grep -qF '/opt/pi5-touch-home/start-session' /etc/greetd/config.toml &&
+if [ "$DM_OK" = 1 ] && grep -qF '/opt/pi5-touch-home/start-session' /etc/greetd/config.toml &&
    [ "$(systemctl is-enabled greetd 2>/dev/null)" = enabled ]; then
     systemctl disable gdm3 2>/dev/null || true
 else
@@ -217,7 +235,7 @@ fi
 # Csak az Ubuntu tárolóból (universe); külső „curl | bash” telepítő nem fut rootként.
 WAYDROID_OK=1
 if ! dpkg -s waydroid >/dev/null 2>&1; then
-    if ! apt-get -y install waydroid; then
+    if ! apt-get "${APT_LOCK_WAIT[@]}" -y install waydroid; then
         WAYDROID_OK=0
         warn "A waydroid csomag nem telepíthető az Ubuntu tárolóból (universe bekapcsolva?)."
         warn "Az Android kimarad; később: sudo apt install waydroid && sudo bash $SRC/android.sh"

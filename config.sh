@@ -82,9 +82,10 @@ PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
 MISSING=""
 for p in $PKGS; do dpkg -s "$p" >/dev/null 2>&1 || MISSING="$MISSING $p"; done
 if [ -n "$MISSING" ]; then
-    apt-get update
-    # shellcheck disable=SC2086
-    apt-get -y install $MISSING
+    # dpkg zár: egy éppen futó unattended-upgrades megvárása (legfeljebb 15 perc)
+    apt-get -o DPkg::Lock::Timeout=900 update
+    # shellcheck disable=SC2086  # szándékos szóbontás: a hiányzó csomagok külön argumentumok
+    apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING
 fi
 locale-gen hu_HU.UTF-8 >/dev/null || true
 update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en

@@ -2,7 +2,8 @@
 # run-headless.sh WxH kimenet.png [VAR=érték ...] – fej nélküli labwc + waybar + launcher, grim kép
 # Kilépési kód: 0 = a kép elkészült és a launcher hiba nélkül futott, 1 = hiba
 # (Python Traceback / kivétel a naplóban, a launcher idő előtt leállt, nincs kép,
-# vagy PTH_TEST_BOUNDS=1 mellett az oldal nem tölti ki a képernyő szélességét).
+# vagy PTH_TEST_BOUNDS=1 mellett az oldal nem tölti ki a képernyő szélességét – ez csak a
+# kezdőlapra érvényes: a többi oldalnak szándékosan 56 px-es oldalsó margója van).
 # Opcionális: PRE='parancs' (a launcher előtt fut), WAIT=mp (alap: 9).
 set -euo pipefail
 [ "$#" -ge 2 ] || { echo "használat: run-headless.sh WxH kimenet.png [VAR=érték ...]" >&2; exit 64; }
