@@ -148,8 +148,21 @@ class FirstRunWizard:
             cname, lat, lon = TZ_CITIES[tz]
             self.draft["location"] = {"name": cname, "lat": lat, "lon": lon}
 
+        # A hálózat-ellenőrzés (nmcli, hostname -I) háttérszálon fut; a varázsló az
+        # eredménnyel (WiFi lépéssel vagy anélkül) jelenik meg, a fő szál nem vár.
+        self._start_gen = getattr(self, "_start_gen", 0) + 1
+        gen = self._start_gen
+
+        def work():
+            has_net = _has_network(self.m)
+            GLib.idle_add(self._start_steps, gen, has_net)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_steps(self, gen, has_net):
+        if gen != self._start_gen:
+            return False    # közben újraindították: az elavult eredményt eldobjuk
         self.steps = []
-        if not _has_network(self.m):
+        if not has_net:
             self.steps.append(("wifi", "WiFi kapcsolat"))
         self.steps.extend([
             ("location", "Hely, napkelte és időzóna"),
@@ -166,6 +179,7 @@ class FirstRunWizard:
 
         self.app.show("first_run")
         self._render_step()
+        return False
 
     def _go(self, delta):
         self._collect_current_step()

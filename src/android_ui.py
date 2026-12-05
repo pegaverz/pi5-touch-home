@@ -49,6 +49,29 @@ def _sect(title, box):
     box.append(_line(title, ("key", "mono", "sect")))
 
 
+def _waydroid_gicons():
+    """Csomagnév → GIcon a waydroid.*.desktop bejegyzésekből. Háttérszálon hívandó:
+    a Gio.AppInfo.get_all() az összes .desktop fájlt bejárja."""
+    gicon_map = {}
+    for a in Gio.AppInfo.get_all():
+        aid = a.get_id() or ""
+        if aid.startswith("waydroid.") and aid.count(".") > 1:
+            gicon_map[aid[len("waydroid."):].removesuffix(".desktop")] = a.get_icon()
+    return gicon_map
+
+
+_HAS_WL_CLIPBOARD = False
+
+
+def _has_wl_clipboard():
+    # A PATH bejárása csak addig, amíg nincs meg (a megtalált eszköz nem tűnik el);
+    # így az 5 mp-es frissítés nem stat-ol minden alkalommal.
+    global _HAS_WL_CLIPBOARD
+    if not _HAS_WL_CLIPBOARD:
+        _HAS_WL_CLIPBOARD = bool(shutil.which("wl-copy") and shutil.which("wl-paste"))
+    return _HAS_WL_CLIPBOARD
+
+
 class AndroidUI:
     """Beállítások › Android oldal kezelése."""
 
@@ -64,6 +87,7 @@ class AndroidUI:
         self._busy = False
         self._refreshing = False
         self._lib_state = None  # None = még nem ismert (háttérszál tölti)
+        self._gicon_map = None  # waydroid app ikonok (háttérszál tölti)
 
     def add_pages(self, stack):
         stack.add_named(self._build_page(), "android_cfg")
@@ -219,27 +243,39 @@ class AndroidUI:
         self._refreshing = True
 
         def work():
-            st, apps, lib = "unknown", [], None
+            st, apps, lib, dims, gicons = "unknown", [], None, None, None
             try:
                 st = pth_android.detailed_status()
                 apps = pth_android.list_installed_apps(query_waydroid=(st == "running"))
+                # /proc/self/mountinfo + realpath: csak itt, a háttérszálon
                 lib = pth_android.library_mount_state()
+                dims = pth_android.client_dimensions()
+                # A .desktop adatbázis bejárása (Gio.AppInfo.get_all) is lassú lehet
+                gicons = _waydroid_gicons()
             except Exception:  # noqa: BLE001
                 pass
-            GLib.idle_add(self._apply_live_data, st, apps, lib)
+            GLib.idle_add(self._apply_live_data, st, apps, lib, dims, gicons)
         threading.Thread(target=work, daemon=True).start()
 
     def _op_busy(self):
         return self._busy or bool(getattr(self.app, "_android_op_busy", False))
 
-    def _apply_live_data(self, st, apps, lib=None):
+    def _apply_live_data(self, st, apps, lib=None, dims=None, gicons=None):
         self._refreshing = False
         self._state = st
         self._apps_cache = apps
         if lib is not None:
             self._lib_state = lib
+        if gicons is not None:
+            self._gicon_map = gicons
         self.app.android = st
-        w, client_h, _dock_h, _bar_h = pth_android.client_dimensions()
+        if self.app.stack.get_visible_child_name() != "android_cfg":
+            # elnavigáltak: az elavult eredmény nem ír a rejtett oldalra (megnyitáskor frissül)
+            self._apps_sig = None
+            return False
+        if dims is None:
+            dims = pth_android.client_dimensions()
+        w, client_h, _dock_h, _bar_h = dims
         dpi = pth_android.density_for_window(w, client_h)
         st_txt = {
             "running": "Fut (aktív)",
@@ -299,7 +335,7 @@ class AndroidUI:
                        "és nincs bindfs)")
         else:
             lib_txt = f"{where} (Android indításakor csatolódik)"
-        has_wl = bool(shutil.which("wl-copy") and shutil.which("wl-paste"))
+        has_wl = _has_wl_clipboard()
         clip_txt = "Közös vágólap: aktív (Linux ↔ Android szöveg)" if has_wl else "Közös vágólap: wl-clipboard telepítése szükséges (config.sh)"
         self.share_lbl.set_label(f"{lib_txt}\n{clip_txt}")
 
@@ -353,11 +389,8 @@ class AndroidUI:
             ))
             return
 
-        gicon_map = {}
-        for a in Gio.AppInfo.get_all():
-            aid = a.get_id() or ""
-            if aid.startswith("waydroid.") and aid.count(".") > 1:
-                gicon_map[aid[len("waydroid."):].removesuffix(".desktop")] = a.get_icon()
+        # a háttérszál (_refresh_live_async) által összegyűjtött ikonok
+        gicon_map = self._gicon_map or {}
 
         px = self.px
         for item in visible_apps:

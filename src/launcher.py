@@ -445,12 +445,24 @@ def run_async(cmd, done=None, timeout=30):
     threading.Thread(target=worker, daemon=True).start()
 
 
+_ALARM_WAV_LOCK = threading.Lock()
+
+
 def make_alarm_wav(path=ALARM_WAV, seconds=ALARM_SECONDS):
     """Kellemes, kéthangú csengő (C6–E6), 2 mp-enként, halkan indul és erősödik.
 
-    Egyetlen fájl, egyetlen lejátszó folyamat: leállításkor azonnal elhallgat."""
+    Egyetlen fájl, egyetlen lejátszó folyamat: leállításkor azonnal elhallgat.
+    Lassú (másodpercekig számol): csak háttérszálon hívható; a zár miatt az indulási
+    előkészítés és egy közben induló riasztás nem írja egyszerre a fájlt."""
     if os.path.exists(path):
         return path
+    with _ALARM_WAV_LOCK:
+        if os.path.exists(path):
+            return path
+        return _make_alarm_wav_locked(path, seconds)
+
+
+def _make_alarm_wav_locked(path, seconds):
     import array
     import wave
     sr = 22050
@@ -2004,12 +2016,30 @@ class Launcher(Gtk.Application):
         self._alarm_beat()
         self.alarm_src = GLib.timeout_add(700, self._alarm_beat)
         self.alarm_end_src = GLib.timeout_add_seconds(ALARM_SECONDS, self._alarm_timeout)
+        if os.path.exists(ALARM_WAV):
+            self._alarm_play(ALARM_WAV)
+        else:
+            # Az indulási előkészítés még nem végzett: a hangfájl háttérszálon készül el,
+            # a fő szál közben nem áll meg.
+            def work():
+                try:
+                    p = make_alarm_wav()
+                except OSError:
+                    p = None
+                GLib.idle_add(self._alarm_play, p)
+            threading.Thread(target=work, daemon=True).start()
+
+    def _alarm_play(self, path):
+        # elavult eredmény: közben leállították (vagy már szól) → nem indítunk lejátszót
+        if not path or not self.alarm_on or self.alarm_proc is not None:
+            return False
         try:  # egyetlen hosszú lejátszó folyamat, leállításkor ezt lőjük le
             self.alarm_proc = subprocess.Popen(
-                ["pw-play", make_alarm_wav()], start_new_session=True,
+                ["pw-play", path], start_new_session=True,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             self.alarm_proc = None
+        return False
 
     def _alarm_beat(self):
         if not self.alarm_on:

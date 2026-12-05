@@ -319,15 +319,8 @@ class SinkWatcher:
                 time.sleep(1.0)
 
 
-def play_click(volume_pct=None, sink=None):
-    """Egyetlen próbakattanás lejátszása az aktív kimeneten (pl. Hang oldal Próbahang)."""
-    if volume_pct is None:
-        cfg = pth_settings.load()
-        aud = cfg.get("audio") or {}
-        if not aud.get("keyclick_enabled", True):
-            return False
-        volume_pct = aud.get("keyclick_volume", 10)
-    target = sink or get_default_sink()
+def _click_play_cmd(volume_pct, target):
+    """A próbakattanás pacat parancsa és PCM adata az adott kimenetre."""
     bt = is_bt_sink(target)
     gain = max(0.01, min(1.0, float(volume_pct) / 100.0))
 
@@ -347,19 +340,38 @@ def play_click(volume_pct=None, sink=None):
     ]
     if target:
         cmd.append(f"--device={target}")
+    return cmd, pcm
+
+
+def _play_click_blocking(volume_pct, sink):
+    if volume_pct is None:
+        cfg = pth_settings.load()
+        aud = cfg.get("audio") or {}
+        if not aud.get("keyclick_enabled", True):
+            return False
+        volume_pct = aud.get("keyclick_volume", 10)
+    cmd, pcm = _click_play_cmd(volume_pct, sink or get_default_sink())
     env = dict(os.environ, LC_ALL="C", LANG="C")
+    try:
+        p = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        )
+        p.communicate(pcm, timeout=4)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return True
 
-    def work():
-        try:
-            p = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
-            )
-            p.communicate(pcm, timeout=4)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
 
-    threading.Thread(target=work, daemon=True).start()
+def play_click(volume_pct=None, sink=None, wait=False):
+    """Egyetlen próbakattanás lejátszása az aktív kimeneten (pl. Hang oldal Próbahang).
+
+    Alapból azonnal visszatér: a beállításolvasás, a `pactl get-default-sink` és a
+    lejátszás is háttérszálon fut (a felület fő szála nem vár). wait=True (parancssor,
+    --test) esetén megvárja, és kikapcsolt billentyűhangnál False-t ad."""
+    if wait:
+        return _play_click_blocking(volume_pct, sink)
+    threading.Thread(target=_play_click_blocking, args=(volume_pct, sink), daemon=True).start()
     return True
 
 
@@ -526,7 +538,7 @@ if __name__ == "__main__":
     if cli_args and cli_args[0] == "--test":
         vol = int(cli_args[1]) if len(cli_args) > 1 else None
         target = find_sink_by_kind(cli_sink) if cli_sink else None
-        sys.exit(0 if play_click(vol, sink=target) else 1)
+        sys.exit(0 if play_click(vol, sink=target, wait=True) else 1)
     if cli_args and cli_args[0] == "--bench":
         cnt = int(cli_args[1]) if len(cli_args) > 1 else 10
         sys.exit(run_benchmark(cnt, sink_spec=cli_sink))
