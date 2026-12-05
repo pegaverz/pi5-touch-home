@@ -6,11 +6,16 @@ settings.json még nem létezik. Használja a launcher.py, a config.sh és a
 pi5-touch-home-check is.
 """
 import copy
+import getpass
 import json
+import math
 import os
 import re
 import socket
 import sys
+import tempfile
+import threading
+import time
 from urllib.parse import urlsplit
 
 FW_CONFIG = os.environ.get("PTH_FW_CONFIG", "/boot/firmware/config.txt")
@@ -19,6 +24,14 @@ LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
 
 MAX_TILES = 12
 MIN_TILES = 1
+# Android csomagnév – egységes minta (root segéd, settings.py, android.py, tiles.py):
+# betűvel kezdődik (kötőjellel soha), legalább két pontokkal tagolt rész, max 255 karakter
+PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+
+
+def valid_package(pkg):
+    return isinstance(pkg, str) and len(pkg) <= 255 and bool(PKG_RE.fullmatch(pkg))
+ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
 TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
@@ -73,19 +86,13 @@ def settings_path(path=None):
 
 def detect_power_supply(fw_path=None):
     """Alapérték a config.txt-ből: ha usb_max_current_enable=1 → non_official."""
-    p = fw_path or FW_CONFIG
+    # Közös, szekciótudatos logika ([all] / [pi5] / fejléc előtti rész): src/pth_fwcfg.py
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            text = f.read()
-    except OSError:
+        import pth_fwcfg
+    except ImportError:
         return "official"
-    sect = "all"
-    for ln in text.splitlines():
-        ln = ln.strip()
-        if ln.startswith("[") and ln.endswith("]"):
-            sect = ln[1:-1].strip().lower()
-        elif sect == "all" and ln.split("#", 1)[0].strip() == "usb_max_current_enable=1":
-            return "non_official"
+    if pth_fwcfg.usb_max_current_enabled(fw_path or FW_CONFIG):
+        return "non_official"
     return "official"
 
 
@@ -123,8 +130,25 @@ def defaults(fw_path=None):
         "updates": {
             "dev_channel": False,
         },
+        "android": {
+            "autostart": False,
+            "sleep_minutes": 10,
+            "app_modes": {},
+            "keep_enabled_apps": [],
+        },
         "tiles": copy.deepcopy(DEFAULT_TILES),
     }
+
+
+def coord(v, limit):
+    """Véges szám (a bool nem számít annak) a [-limit, limit] tartományba szorítva,
+    különben None. A szélesség határa 89.9 (±90°-nál a napkelte-képlet 0-val osztana)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    if not math.isfinite(v):
+        return None
+    return max(-limit, min(limit, v))
 
 
 def _merge(base, data):
@@ -139,11 +163,13 @@ def _merge(base, data):
     if isinstance(loc, dict):
         if isinstance(loc.get("name"), str) and loc["name"].strip():
             out["location"]["name"] = loc["name"].strip()
-        for k in ("lat", "lon"):
-            if isinstance(loc.get(k), (int, float)):
-                out["location"][k] = float(loc[k])
+        lat, lon = coord(loc.get("lat"), 89.9), coord(loc.get("lon"), 180.0)
+        if lat is not None:
+            out["location"]["lat"] = lat
+        if lon is not None:
+            out["location"]["lon"] = lon
     tz = data.get("timezone")
-    if isinstance(tz, str) and re.fullmatch(r"[A-Za-z0-9_./+-]{1,64}", tz.strip()):
+    if isinstance(tz, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_./+-]{0,63}", tz.strip()) and ".." not in tz:
         out["timezone"] = tz.strip()
     ha = data.get("home_assistant_url")
     if isinstance(ha, str) and ha.strip():
@@ -177,32 +203,151 @@ def _merge(base, data):
     upd = data.get("updates")
     if isinstance(upd, dict) and isinstance(upd.get("dev_channel"), bool):
         out["updates"]["dev_channel"] = upd["dev_channel"]
+    and_cfg = data.get("android")
+    if isinstance(and_cfg, dict):
+        if isinstance(and_cfg.get("autostart"), bool):
+            out["android"]["autostart"] = and_cfg["autostart"]
+        sm = and_cfg.get("sleep_minutes")
+        if isinstance(sm, int) and not isinstance(sm, bool) and sm in ANDROID_SLEEP_OPTIONS:
+            out["android"]["sleep_minutes"] = sm
+        am = and_cfg.get("app_modes")
+        if isinstance(am, dict):
+            cleaned_modes = {}
+            for k, v in am.items():
+                if isinstance(k, str) and valid_package(k.strip()) and v in ("landscape", "portrait"):
+                    cleaned_modes[k.strip()] = v
+            out["android"]["app_modes"] = cleaned_modes
+        ke = and_cfg.get("keep_enabled_apps")
+        if isinstance(ke, list):
+            seen = set()
+            cleaned_keep = []
+            for item in ke:
+                if isinstance(item, str):
+                    pkg = item.strip()
+                    if valid_package(pkg) and pkg not in seen:
+                        seen.add(pkg)
+                        cleaned_keep.append(pkg)
+            out["android"]["keep_enabled_apps"] = cleaned_keep
     if isinstance(data.get("tiles"), list):
         tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
         if tiles:
+            # Legalább egy aktív csempe mindig legyen
+            if not any(t.get("enabled", True) for t in tiles):
+                tiles[0] = dict(tiles[0], enabled=True)
             out["tiles"] = tiles
     return out
 
 
+# Ha az utolsó load() sérült (nem értelmezhető) settings.json-t talált, itt a hiba
+# szövege; a felület ebből jelez. A sérült fájlt a load() nem írja felül és nem
+# mozgatja: az első save() előbb settings.json.broken-<idő> néven félreteszi.
+LOAD_ERROR = None
+
+
+def _read_json_strict(p):
+    with open(p, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("a gyökérelem nem objektum")
+    return data
+
+
 def load(path=None, fw_path=None):
+    global LOAD_ERROR
     base = defaults(fw_path)
     p = settings_path(path)
     try:
-        with open(p, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+        data = _read_json_strict(p)
+    except FileNotFoundError:
+        LOAD_ERROR = None
         return base
+    except (OSError, ValueError) as e:
+        LOAD_ERROR = f"{os.path.basename(p)}: {e}"
+        sys.stderr.write(f"pi5-touch-home: sérült beállítófájl, alapértékek ({LOAD_ERROR})\n")
+        return base
+    LOAD_ERROR = None
     return _merge(base, data)
 
 
-def save(data, path=None):
+def _keep_broken(p):
+    """Ha a lemezen lévő fájl nem értelmezhető JSON, mentés előtt félretesszük."""
+    try:
+        _read_json_strict(p)
+        return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        pass
+    base = f"{p}.broken-{time.strftime('%Y%m%d-%H%M%S')}"
+    dst, n = base, 1
+    while os.path.exists(dst):
+        n += 1
+        dst = f"{base}-{n}"
+    try:
+        os.replace(p, dst)
+        return dst
+    except OSError:
+        return None
+
+
+def _atomic_write(path, text, mode=None):
+    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
+    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            mode = 0o644
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+_SAVE_LOCK = threading.Lock()
+_SAVE_SEQ = {"issued": 0, "written": {}}   # kiadott sorszám; útvonal → utoljára kiírt
+
+
+def snapshot(data):
+    """A beállítások pillanatképe kiíráshoz: (sorszám, JSON szöveg).
+
+    A hívó szálán készül (a felületben a fő szálon, ahol a közös SETTINGS dict
+    módosul), így a kiírás mehet háttérszálon, miközben a dict tovább változik."""
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    with _SAVE_LOCK:
+        _SAVE_SEQ["issued"] += 1
+        return _SAVE_SEQ["issued"], text
+
+
+def write_snapshot(snap, path=None):
+    """Pillanatkép kiírása (bármely szálról). Régebbi pillanatkép soha nem írja felül
+    a már kiírt újabbat, így egy késve végző háttérmentés sem hoz vissza régi állapotot.
+    Igaz, ha kiírta."""
+    seq, text = snap
     p = settings_path(path)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, p)
+    with _SAVE_LOCK:
+        if seq <= _SAVE_SEQ["written"].get(p, 0):
+            return False
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        _keep_broken(p)
+        _atomic_write(p, text)
+        _SAVE_SEQ["written"][p] = seq
+    return True
+
+
+def save(data, path=None):
+    write_snapshot(snapshot(data), path)
 
 
 def ensure(path=None, fw_path=None):
@@ -263,8 +408,26 @@ def tile_match(tile, cfg):
     return None
 
 
+# A root segéd (tiles-sync) ezekből .desktop fájlt és ikont készít: csak http(s) URL mehet át,
+# vezérlő- és szóköz-karakter, idézőjel, backslash és <> nélkül (Exec sor / curl / SVG).
+_URL_START_RE = re.compile(r"^https?://[^/?#\s]")
+_URL_BAD_RE = re.compile("[\x00-\x20\x7f-\x9f  \"'`\\\\<>]")
+_NAME_CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+
+
+def safe_url(u):
+    """Igaz, ha u biztonságosan átadható http(s) URL (a csempe dokk-ikonjához / .desktop-hoz)."""
+    return (isinstance(u, str) and len(u) <= 2048 and bool(_URL_START_RE.match(u))
+            and not _URL_BAD_RE.search(u))
+
+
+def _warn(msg):
+    sys.stderr.write(f"pi5-touch-home: {msg}\n")
+
+
 def webapp_entries(cfg):
-    """Engedélyezett webapp csempék adatai a dokk-ikonokhoz és .desktop fájlokhoz."""
+    """Engedélyezett webapp csempék adatai a dokk-ikonokhoz és .desktop fájlokhoz.
+    Érvénytelen URL-ű csempe kimarad (a beállításokban megmarad, csak jelezzük)."""
     res = []
     ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
     for t in cfg.get("tiles", []):
@@ -275,19 +438,37 @@ def webapp_entries(cfg):
         host = parts.hostname or ""
         if not host:
             continue
+        name = _NAME_CTRL_RE.sub(" ", str(t.get("name") or host)).strip() or host
+        if not safe_url(url):
+            _warn(f"a(z) {name!r} csempe kimaradt a dokk-ikonokból: érvénytelen URL")
+            continue
         app_id = webapp_app_id(url)
         if not app_id:
             continue
         icon_url = t.get("icon_url")
-        if not icon_url:
+        if icon_url and not safe_url(icon_url):
+            _warn(f"a(z) {name!r} csempe ikon-címe érvénytelen, általános ikon lesz")
+            icon_url = ""
+        elif not icon_url:
             if t.get("id") == "home_assistant":
                 icon_url = f"{ha}/static/icons/favicon-192x192.png"
             else:
                 icon_url = f"https://www.google.com/s2/favicons?domain={host}&sz=128"
-        name = str(t.get("name") or host)
-        letter = name[0].upper() if name else "W"
+            if not safe_url(icon_url):
+                icon_url = ""
+        first = name[0].upper() if name else ""
+        letter = first if len(first) == 1 and first.isalnum() else "W"
         res.append((app_id, name, url, icon_url, letter))
     return res
+
+
+def login_user(default=""):
+    """A bejelentkezett felhasználó neve (getpass.getuser(): üres / hiányzó $USER mellett
+    is a valódi név a jelszóadatbázisból)."""
+    try:
+        return getpass.getuser() or default
+    except (OSError, KeyError, ImportError):
+        return default
 
 
 def safe_hostname():
@@ -324,12 +505,13 @@ def _cli(argv):
             print(cur)
         return 0
     if cmd == "webapps":
+        # Tabbal tagolt sorok; üres mező helyett "-" (a bash read a tabokat összevonná)
         for row in webapp_entries(cfg):
-            print("\t".join(row))
+            print("\t".join(v or "-" for v in row))
         return 0
     if cmd == "dump":
         print(json.dumps(cfg, ensure_ascii=False, indent=2))
-        return 0
+        return 2 if LOAD_ERROR else 0
     return 64
 
 

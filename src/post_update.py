@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – frissítés utáni újratöltés a futó munkamenetben.
+
+A launcher az indulásakor hívja (háttérszálon). Ha a /opt/pi5-touch-home/VERSION a munkamenet
+(labwc) indulása óta, vagy a launcher legutóbbi indulása óta változott – frissítés,
+visszaállítás vagy kézi config.sh –, a többi futó komponenst is újratölti:
+
+- felhasználói szolgáltatások: systemctl --user daemon-reload, a hangszóró újraindítása (ha fut);
+- labwc: a méretfüggő beállítások újragenerálása (display.py window-rules) + labwc --reconfigure;
+- waybar, billentyűhang (keyclick.py), kézmozdulatok (lisgd): leállítás, az autostart
+  hurkai azonnal újraindítják őket az új fájlokkal.
+
+Normál indításkor (nincs változás) semmit nem csinál. A munkamenet-indító és az autostart
+változását a root segéd jelzi (REBOOT_REQUIRED=1), azt csak újraindítás hozza be.
+Az állapot a $XDG_RUNTIME_DIR/pi5-touch-home/session-build fájlban van (újraindításkor törlődik).
+"""
+import os
+import subprocess
+import sys
+import threading
+import time
+
+APP = os.environ.get("PTH_APP_DIR", "/opt/pi5-touch-home")
+VERSION_FILE = os.path.join(APP, "VERSION")
+
+
+def _runtime_dir():
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def _stamp_path():
+    return os.path.join(_runtime_dir(), "pi5-touch-home", "session-build")
+
+
+def _log(msg):
+    try:
+        p = os.path.expanduser("~/.cache/pi5-touch-home/session.log")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%F %T')} {msg}\n")
+    except OSError:
+        pass
+
+
+def build_id():
+    """A telepített változat azonosítója: a VERSION tartalma + módosítási ideje."""
+    st = os.stat(VERSION_FILE)
+    with open(VERSION_FILE, encoding="utf-8", errors="replace") as f:
+        return f"{st.st_mtime_ns} {f.read().strip()}", st.st_mtime
+
+
+def _labwc_pid():
+    pid = os.environ.get("LABWC_PID", "")
+    if pid.isdigit():
+        return int(pid)
+    try:
+        out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "labwc"],
+                             capture_output=True, text=True, timeout=3).stdout.split()
+        return int(out[0]) if out else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def proc_start_time(pid):
+    """Egy folyamat indulási ideje (epoch mp) a /proc alapján, vagy None."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            rest = f.read().rsplit(")", 1)[1].split()
+        ticks = int(rest[19])  # 22. mező: starttime (a 3. mezőtől számolva a 20.)
+        with open("/proc/stat", encoding="ascii") as f:
+            btime = next(int(ln.split()[1]) for ln in f if ln.startswith("btime "))
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def needs_reload():
+    """Igaz, ha a munkamenet / a legutóbbi launcher-indulás óta új változat települt.
+    Az állapotot is frissíti (egy változásra csak egyszer ad igazat)."""
+    try:
+        cur, mtime = build_id()
+    except OSError:
+        return False
+    sp = _stamp_path()
+    try:
+        with open(sp, encoding="utf-8") as f:
+            prev = f.read().strip()
+    except OSError:
+        prev = None
+    if prev is None:
+        # Első launcher-indulás ebben a munkamenetben (vagy egy régebbi launcher frissített):
+        # ha a VERSION frissebb a labwc indulásánál, a munkamenet közben települt új változat
+        pid = _labwc_pid()
+        started = proc_start_time(pid) if pid else None
+        changed = started is not None and mtime > started + 2
+    else:
+        changed = prev != cur
+    try:
+        os.makedirs(os.path.dirname(sp), mode=0o700, exist_ok=True)
+        tmp = f"{sp}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(cur + "\n")
+        os.replace(tmp, sp)
+    except OSError:
+        pass
+    return changed
+
+
+def _run(cmd, timeout=15, env=None):
+    try:
+        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout, env=env).returncode
+    except (OSError, subprocess.SubprocessError):
+        return -1
+
+
+def reload_session():
+    """A futó komponensek újratöltése az új változattal (hiba esetén a többi lépés megy tovább)."""
+    uid = str(os.getuid())
+    _run(["systemctl", "--user", "daemon-reload"])
+    _run(["systemctl", "--user", "try-restart", "pi5-touch-home-speaker.service"], 30)
+    _run([sys.executable, os.path.join(APP, "display.py"), "window-rules"], 30)
+    pid = _labwc_pid()
+    if pid:
+        _run(["labwc", "--reconfigure"], 5, env=dict(os.environ, LABWC_PID=str(pid)))
+    _run(["pkill", "-u", uid, "-x", "waybar"], 5)
+    # Csak maga a python folyamat (az autostart „sh -c … keyclick.py” hurka marad, újraindítja)
+    _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "keyclick[.]py")], 5)
+    _run(["pkill", "-u", uid, "-x", "lisgd"], 5)
+    _log("frissítés után: labwc, waybar, billentyűhang, kézmozdulatok és hangszóró újratöltve")
+
+
+def maybe_reload_async():
+    """A launcher indulásakor: ha kell, háttérszálon újratölt (a felületet nem akasztja)."""
+    if os.environ.get("PTH_TEST"):
+        return
+
+    def work():
+        try:
+            if needs_reload():
+                reload_session()
+        except Exception as e:  # noqa: BLE001 – a launcher indulását semmi nem akaszthatja meg
+            _log(f"frissítés utáni újratöltés hiba: {e}")
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+if __name__ == "__main__":
+    if "--check" in sys.argv[1:]:
+        print("reload" if needs_reload() else "nothing")
+    elif "--reload" in sys.argv[1:]:
+        reload_session()
+    else:
+        print("használat: post_update.py --check | --reload", file=sys.stderr)
+        sys.exit(64)

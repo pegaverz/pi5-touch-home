@@ -3,6 +3,7 @@ CLAUDE.md
 TEENDOK.md
 AGENTS.md
 docs/ARCHIVUM.md
+docs/AUDIT-*.md
 tools/remove-old-*.sh
 
 # Python
@@ -12,6 +13,7 @@ __pycache__/
 # Teszt-kimenetek (képernyőképek, naplók)
 *.png
 *.log
+*.log.*
 tests/out/
 
 # Ideiglenes és generált build fájlok
@@ -36,3 +38,17 @@ boots.json
 .env
 *.key
 *.pem
+.env.*
+
+# SSH kulcsok és nyilvános kulcsfájlok
+*.pub
+authorized_keys
+id_ed25519*
+id_rsa*
+
+# Bináris csomagok, képfájlok, mentések
+*.crx
+*.zip
+*.img
+*.deb
+*.pi5-touch-home-backup

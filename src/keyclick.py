@@ -12,8 +12,10 @@
    a nyitott streamet az új kimenetre.
 """
 import array
+import collections
 import math
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -27,6 +29,7 @@ SAMPLE_RATE = 22050
 FRAME_MS = 10
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000   # 220 minta = 10 ms
 SILENCE_BYTES = b"\x00" * (FRAME_SAMPLES * 2)
+LATENCY_KEEP = 256   # a késésmérésből legfeljebb ennyi utolsó érték marad (korlátos memória)
 
 
 def _run(cmd, timeout=5):
@@ -108,9 +111,15 @@ CLICK_SAMPLES = build_click_samples()
 
 
 class ClickMixer:
-    """Folyamatosan nyitott pacat PCM keverő — nulla folyamatindítás koppintásonként."""
+    """Folyamatosan nyitott pacat PCM keverő — nulla folyamatindítás koppintásonként.
 
-    def __init__(self, keep_open_idle=3.0, forced_sink=None):
+    Zárkezelés: a `_lock` csak a rövid állapotváltozásokat védi (aktív kattanások,
+    cél-kimenet, nyitva tartás). A pacat folyamatot kizárólag a keverő szál nyitja,
+    írja és zárja (`_loop`); a többi szál (D-Bus figyelő, SinkWatcher) csak a
+    célt állítja, a szál a következő keretnél vált át. Így nem írhat a szál egy más
+    szálon közben bezárt csőbe, és a lassú folyamatzárás nem tartja a zárat."""
+
+    def __init__(self, keep_open_idle=3.0, forced_sink=None, track_latency=True):
         self._lock = threading.Lock()
         self._active = []          # lista: [minta_index, gain, t0, counted]
         self._want_open = False
@@ -121,8 +130,10 @@ class ClickMixer:
         self._proc_sink = None
         self._proc = None
         self._stop = False
+        self._track_latency = bool(track_latency)
         self.played_count = 0
-        self.latencies_ms = []
+        # korlátos: folyamatos futásnál sem nő (a démonban ki is van kapcsolva)
+        self.latencies_ms = collections.deque(maxlen=LATENCY_KEEP)
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -133,13 +144,11 @@ class ClickMixer:
                 self._last_needed = time.monotonic()
 
     def set_target_sink(self, sink_name):
+        """Új cél-kimenet; a nyitott streamet a keverő szál állítja át (_ensure_proc)."""
         if self._forced_sink:
             return
         with self._lock:
-            if sink_name != self._target_sink:
-                self._target_sink = sink_name
-                if self._proc is not None and sink_name != self._proc_sink:
-                    self._close_proc()
+            self._target_sink = sink_name
 
     def trigger(self, volume_pct=10, t0=None):
         gain = max(0.01, min(1.0, float(volume_pct) / 100.0))
@@ -149,6 +158,7 @@ class ClickMixer:
             self._active.append([0, gain, now_t, False])
 
     def _ensure_proc(self):
+        # csak a keverő szál hívja
         with self._lock:
             sink = self._forced_sink or self._target_sink
         if not sink:
@@ -160,7 +170,6 @@ class ClickMixer:
         if self._proc is not None and self._proc.poll() is None:
             if sink == self._proc_sink:
                 return self._proc
-            self._close_proc()
         self._close_proc()
         latency_ms = 20 if is_bt_sink(sink) else 15
         cmd = [
@@ -209,34 +218,37 @@ class ClickMixer:
                     pass
 
     def _render_frame(self):
-        """Egy 10 ms-os keret polifonikus keverése."""
+        """Egy 10 ms-os keret polifonikus keverése (a keverés a záron kívül fut)."""
         now_t = time.monotonic()
         with self._lock:
             if not self._active:
                 return SILENCE_BYTES
-            active = self._active
-            buf = array.array("h", [0]) * FRAME_SAMPLES
-            n_clk = len(CLICK_SAMPLES)
-            still = []
-            for item in active:
-                pos, gain, t0, counted = item
-                if not counted:
-                    item[3] = True
-                    self.played_count += 1
+            active, self._active = self._active, []
+        buf = array.array("h", [0]) * FRAME_SAMPLES
+        n_clk = len(CLICK_SAMPLES)
+        still = []
+        for item in active:
+            pos, gain, t0, counted = item
+            if not counted:
+                item[3] = True
+                self.played_count += 1
+                if self._track_latency:
                     self.latencies_ms.append((now_t - t0) * 1000.0)
-                take = min(FRAME_SAMPLES, n_clk - pos)
-                for i in range(take):
-                    s = buf[i] + int(CLICK_SAMPLES[pos + i] * gain)
-                    if s > 32767:
-                        s = 32767
-                    elif s < -32768:
-                        s = -32768
-                    buf[i] = s
-                if pos + take < n_clk:
-                    item[0] = pos + take
-                    still.append(item)
-            self._active = still
-            return buf.tobytes()
+            take = min(FRAME_SAMPLES, n_clk - pos)
+            for i in range(take):
+                s = buf[i] + int(CLICK_SAMPLES[pos + i] * gain)
+                if s > 32767:
+                    s = 32767
+                elif s < -32768:
+                    s = -32768
+                buf[i] = s
+            if pos + take < n_clk:
+                item[0] = pos + take
+                still.append(item)
+        with self._lock:
+            # a keverés közben érkezett új kattanások a lista végére kerültek
+            self._active = still + self._active
+        return buf.tobytes()
 
     def _loop(self):
         next_tick = time.monotonic()
@@ -261,7 +273,8 @@ class ClickMixer:
             try:
                 proc.stdin.write(chunk)
                 proc.stdin.flush()
-            except OSError:
+            except (OSError, ValueError):
+                # ValueError: lezárt cső (a folyamat közben kilépett)
                 self._close_proc()
                 time.sleep(0.1)
                 next_tick = time.monotonic()
@@ -276,8 +289,24 @@ class ClickMixer:
 
     def close(self):
         self._stop = True
-        self._thread.join(timeout=1.0)
-        self._close_proc()
+        self._thread.join(timeout=2.0)
+        if not self._thread.is_alive():
+            self._close_proc()   # a szál már nem használja a folyamatot
+
+
+def stop_subscriber(proc):
+    """Egy `pactl subscribe` folyamat leállítása (TERM, majd szükség esetén KILL)."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=1.0)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 class SinkWatcher:
@@ -285,26 +314,33 @@ class SinkWatcher:
 
     def __init__(self, on_sink_change):
         self._on_sink_change = on_sink_change
-        self._stop = False
+        self._stop_evt = threading.Event()
+        self._proc = None
         self._last_sink = get_default_sink()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def stop(self):
-        self._stop = True
+    def stop(self, timeout=2.0):
+        """Leállítja a figyelést: a `pactl subscribe` folyamat is kilép."""
+        self._stop_evt.set()
+        stop_subscriber(self._proc)
+        self._thread.join(timeout=timeout)
 
     def _loop(self):
         env = dict(os.environ, LC_ALL="C", LANG="C")
-        while not self._stop:
+        while not self._stop_evt.is_set():
             try:
                 p = subprocess.Popen(
                     ["pactl", "subscribe"],
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, env=env,
                 )
+                self._proc = p
+                if self._stop_evt.is_set():   # a stop() az indítás közben jött
+                    stop_subscriber(p)
                 assert p.stdout is not None
                 for raw in p.stdout:
-                    if self._stop:
+                    if self._stop_evt.is_set():
                         break
                     ln = raw.lower()
                     if " on server " in ln or " on sink " in ln:
@@ -312,22 +348,15 @@ class SinkWatcher:
                         if cur and cur != self._last_sink:
                             self._last_sink = cur
                             self._on_sink_change(cur)
-                p.wait()
+                stop_subscriber(p)
+                p.stdout.close()
             except OSError:
-                time.sleep(2.0)
-            if not self._stop:
-                time.sleep(1.0)
+                self._stop_evt.wait(2.0)
+            self._stop_evt.wait(1.0)
 
 
-def play_click(volume_pct=None, sink=None):
-    """Egyetlen próbakattanás lejátszása az aktív kimeneten (pl. Hang oldal Próbahang)."""
-    if volume_pct is None:
-        cfg = pth_settings.load()
-        aud = cfg.get("audio") or {}
-        if not aud.get("keyclick_enabled", True):
-            return False
-        volume_pct = aud.get("keyclick_volume", 10)
-    target = sink or get_default_sink()
+def _click_play_cmd(volume_pct, target):
+    """A próbakattanás pacat parancsa és PCM adata az adott kimenetre."""
     bt = is_bt_sink(target)
     gain = max(0.01, min(1.0, float(volume_pct) / 100.0))
 
@@ -347,19 +376,38 @@ def play_click(volume_pct=None, sink=None):
     ]
     if target:
         cmd.append(f"--device={target}")
+    return cmd, pcm
+
+
+def _play_click_blocking(volume_pct, sink):
+    if volume_pct is None:
+        cfg = pth_settings.load()
+        aud = cfg.get("audio") or {}
+        if not aud.get("keyclick_enabled", True):
+            return False
+        volume_pct = aud.get("keyclick_volume", 10)
+    cmd, pcm = _click_play_cmd(volume_pct, sink or get_default_sink())
     env = dict(os.environ, LC_ALL="C", LANG="C")
+    try:
+        p = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        )
+        p.communicate(pcm, timeout=4)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return True
 
-    def work():
-        try:
-            p = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
-            )
-            p.communicate(pcm, timeout=4)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
 
-    threading.Thread(target=work, daemon=True).start()
+def play_click(volume_pct=None, sink=None, wait=False):
+    """Egyetlen próbakattanás lejátszása az aktív kimeneten (pl. Hang oldal Próbahang).
+
+    Alapból azonnal visszatér: a beállításolvasás, a `pactl get-default-sink` és a
+    lejátszás is háttérszálon fut (a felület fő szála nem vár). wait=True (parancssor,
+    --test) esetén megvárja, és kikapcsolt billentyűhangnál False-t ad."""
+    if wait:
+        return _play_click_blocking(volume_pct, sink)
+    threading.Thread(target=_play_click_blocking, args=(volume_pct, sink), daemon=True).start()
     return True
 
 
@@ -389,9 +437,15 @@ class SettingsCache:
             return self.enabled, self.volume
 
 
+def _exit_on_term(_signum, _frame):
+    # SIGTERM (pl. frissítés utáni újraindítás) → a finally ág leállít mindent
+    raise SystemExit(0)
+
+
 def daemon():
+    signal.signal(signal.SIGTERM, _exit_on_term)
     sc = SettingsCache()
-    mixer = ClickMixer(keep_open_idle=3.0)
+    mixer = ClickMixer(keep_open_idle=3.0, track_latency=False)
     osk_vis = {"val": False}
 
     def on_osk_visible(vis):
@@ -408,7 +462,7 @@ def daemon():
         if enabled:
             mixer.trigger(vol)
 
-    SinkWatcher(mixer.set_target_sink)
+    watcher = SinkWatcher(mixer.set_target_sink)
     mon = pth_kcfb.FeedbackKeyMonitor(on_keypress, on_osk_visible)
     mon.start()
 
@@ -424,6 +478,7 @@ def daemon():
         pass
     finally:
         mon.stop()
+        watcher.stop()
         mixer.close()
 
 
@@ -468,7 +523,6 @@ def run_benchmark(count=10, interval_ms=70, volume_pct=20, sink_spec=None):
     buf_ms, sink_ms = _read_keyclick_stream_latency()
 
     detected = []
-    false_hits = []
     pending_t0 = []
 
     def on_keypress(app_id, event):
@@ -489,7 +543,7 @@ def run_benchmark(count=10, interval_ms=70, volume_pct=20, sink_spec=None):
     pth_kcfb.send_test_feedback("org.example.other", "button-pressed")
     pth_kcfb.send_test_feedback("sm.puri.squeekboard", "key-released")
     time.sleep(0.25)
-    false_cnt = len(detected) - before_neg - len(false_hits)
+    false_cnt = len(detected) - before_neg
 
     played = mixer.played_count
     lats = list(mixer.latencies_ms)
@@ -527,7 +581,7 @@ if __name__ == "__main__":
     if cli_args and cli_args[0] == "--test":
         vol = int(cli_args[1]) if len(cli_args) > 1 else None
         target = find_sink_by_kind(cli_sink) if cli_sink else None
-        sys.exit(0 if play_click(vol, sink=target) else 1)
+        sys.exit(0 if play_click(vol, sink=target, wait=True) else 1)
     if cli_args and cli_args[0] == "--bench":
         cnt = int(cli_args[1]) if len(cli_args) > 1 else 10
         sys.exit(run_benchmark(cnt, sink_spec=cli_sink))

@@ -39,6 +39,7 @@ waybar
 lisgd
 wtype
 wlrctl
+wl-clipboard
 grim
 wlr-randr
 mpv

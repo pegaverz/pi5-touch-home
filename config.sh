@@ -27,6 +27,54 @@ export DEBIAN_FRONTEND=noninteractive
 log() { echo -e "\n\e[1;32m==> $*\e[0m"; }
 warn() { echo -e "\e[1;33m!!  $*\e[0m"; }
 
+# A felhasználó mappájába a felhasználó jogán írunk (runuser): rootként egy felhasználói
+# symlink tetszőleges rendszerfájlra mutathatna. A forrás (pl. a frissítő 0700-as root
+# tárolója) a felhasználónak nem olvasható, ezért a tartalmat a root adja át stdin-en.
+as_user() { runuser -u "$U" -- "$@"; }
+user_mkdir() { as_user mkdir -p -- "$@"; }
+# user_put CÉL MÓD < tartalom: ideiglenes fájlba, majd atomi mv, a felhasználó jogán
+user_put() {
+    # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
+    as_user sh -c 'umask 077; t="$(mktemp "$1.XXXXXX")" || exit 1
+        if cat > "$t" && chmod "$2" "$t" && mv -f "$t" "$1"; then exit 0; fi
+        rm -f "$t"; exit 1' sh "$1" "$2" || { echo "!! írási hiba: $1" >&2; exit 1; }
+}
+
+# Korábbi telepítés? (a „mit kapcsolt ki a telepítő” lista ehhez igazodik)
+PREV_INSTALL=0
+[ -e "$APP/launcher.py" ] && PREV_INSTALL=1
+
+# put_file CÉL MÓD < tartalom: ideiglenes .new fájlba, majd atomi mv (futó szkriptet
+# soha nem írunk felül helyben – a bash menet közben olvassa)
+put_file() {
+    local dst="$1" mode="$2"
+    cat > "$dst.new" || { rm -f "$dst.new"; echo "!! írási hiba: $dst" >&2; exit 1; }
+    chmod "$mode" "$dst.new"
+    mv -f "$dst.new" "$dst"
+}
+
+# Amit a telepítő ténylegesen kikapcsolt / átírt, azt feljegyzi; az uninstall csak ezeket
+# állítja vissza. Sorok: "disable UNIT" | "mask UNIT" | "apport" | "dconf-profile created|backup"
+CHANGES_LIST="$STATE/disabled-units"
+record_change() {
+    install -d -m 755 "$STATE"
+    if [ ! -f "$CHANGES_LIST" ]; then
+        echo "# Pi5 Touch Home: a telepítő által kikapcsolt / átírt elemek (az uninstall ezeket állítja vissza)" > "$CHANGES_LIST"
+    fi
+    grep -qxF -- "$1" "$CHANGES_LIST" || echo "$1" >> "$CHANGES_LIST"
+}
+if [ ! -f "$CHANGES_LIST" ]; then
+    install -d -m 755 "$STATE"
+    if [ "$PREV_INSTALL" = 1 ]; then
+        # Régi telepítés: a korábban kikapcsolt unitok listája nem ismert → az uninstall a
+        # régi (beégetett) visszaállítást is lefuttatja, figyelmeztetéssel.
+        printf '%s\n' "# legacy – a lista bevezetése előtti telepítés, a korábban kikapcsolt elemek nem ismertek" > "$CHANGES_LIST"
+    else
+        echo "# Pi5 Touch Home: a telepítő által kikapcsolt / átírt elemek (az uninstall ezeket állítja vissza)" > "$CHANGES_LIST"
+    fi
+    chmod 644 "$CHANGES_LIST"
+fi
+
 # ---------------------------------------------------------------------
 log "Hiányzó csomagok (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
@@ -34,9 +82,10 @@ PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
 MISSING=""
 for p in $PKGS; do dpkg -s "$p" >/dev/null 2>&1 || MISSING="$MISSING $p"; done
 if [ -n "$MISSING" ]; then
-    apt-get update
-    # shellcheck disable=SC2086
-    apt-get -y install $MISSING
+    # dpkg zár: egy éppen futó unattended-upgrades megvárása (legfeljebb 15 perc)
+    apt-get -o DPkg::Lock::Timeout=900 update
+    # shellcheck disable=SC2086  # szándékos szóbontás: a hiányzó csomagok külön argumentumok
+    apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING
 fi
 locale-gen hu_HU.UTF-8 >/dev/null || true
 update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en
@@ -47,12 +96,26 @@ usermod -aG input,video "$U"
 
 # ---------------------------------------------------------------------
 log "Launcher és munkamenet ($APP)"
-install -d "$APP/labwc" "$APP/waybar"
+install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
+install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
+install -m 644 "$SRC/src/android.py" "$APP/android.py"
+install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
+install -m 644 "$SRC/src/android_ui.py" "$APP/android_ui.py"
+install -m 755 "$SRC/src/nav.py" "$APP/nav.py"
+install -m 755 "$SRC/src/waydroid_input.py" "$APP/waydroid_input.py"
+install -m 644 "$SRC/src/waydroid_pyclip.py" "$APP/waydroid_pyclip.py"
+if [ -d /usr/lib/python3/dist-packages ] &&
+   { [ ! -e /usr/lib/python3/dist-packages/pyclip.py ] || [ -L /usr/lib/python3/dist-packages/pyclip.py ]; }; then
+    ln -sfn "$APP/waydroid_pyclip.py" /usr/lib/python3/dist-packages/pyclip.py
+fi
 install -m 644 "$SRC/src/theme.py" "$APP/theme.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
 install -m 644 "$SRC/src/power_menu.py" "$APP/power_menu.py"
+install -m 644 "$SRC/src/preload.py" "$APP/preload.py"
+install -m 644 "$SRC/src/post_update.py" "$APP/post_update.py"
+install -m 644 "$SRC/src/perf.py" "$APP/perf.py"
 install -m 644 "$SRC/src/settings_ui.py" "$APP/settings_ui.py"
 install -m 644 "$SRC/src/services_ui.py" "$APP/services_ui.py"
 install -m 644 "$SRC/src/tiles.py" "$APP/tiles.py"
@@ -64,6 +127,9 @@ install -m 644 "$SRC/src/keyclick_feedback.py" "$APP/keyclick_feedback.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
 install -m 755 "$SRC/src/speaker.py" "$APP/speaker.py"
+install -m 644 "$SRC/src/yt-ext/manifest.json" "$APP/yt-ext/manifest.json"
+install -m 644 "$SRC/src/yt-ext/inject.js" "$APP/yt-ext/inject.js"
+install -m 755 "$SRC/scripts/pack-crx.py" "$APP/pack-crx.py"
 install -m 755 -o root -g root "$SRC/src/pi5-touch-home-root" "$APP/pi5-touch-home-root"
 install -m 644 "$SRC/packages.txt" "$APP/packages.txt"
 printf '%s\n' "$SRC" > "$APP/source-dir"
@@ -72,29 +138,32 @@ chmod 644 "$APP/source-dir"
 # Beállításfájl (~/.config/pi5-touch-home/settings.json): ha még nincs, általános alapértékekkel
 SETTINGS_DIR="$H/.config/pi5-touch-home"
 SETTINGS_FILE="$SETTINGS_DIR/settings.json"
-install -d -o "$U" -g "$U" "$H/.config" "$SETTINGS_DIR"
-python3 "$APP/settings.py" ensure "$SETTINGS_FILE" >/dev/null
-chown "$U:$U" "$SETTINGS_FILE"
-chmod 644 "$SETTINGS_FILE"
+user_mkdir "$SETTINGS_DIR"
+as_user python3 "$APP/settings.py" ensure "$SETTINGS_FILE" >/dev/null
+as_user chmod 644 "$SETTINGS_FILE" 2>/dev/null || chown -h "$U:$U" "$SETTINGS_FILE"
 
 TZ_VAL="$(python3 "$APP/settings.py" get timezone "$SETTINGS_FILE" 2>/dev/null || echo Europe/Budapest)"
-[ -n "$TZ_VAL" ] && timedatectl set-timezone "$TZ_VAL" 2>/dev/null || true
+[ -n "$TZ_VAL" ] && timedatectl set-timezone -- "$TZ_VAL" 2>/dev/null || true
 
 PSU_MODE="$(python3 "$APP/settings.py" get power_supply "$SETTINGS_FILE" 2>/dev/null || echo official)"
 FW_CFG=/boot/firmware/config.txt
 USB_OK=1
-if [ "$PSU_MODE" = "non_official" ] && [ -f "$FW_CFG" ] &&
-   ! tr -d '\r' < "$FW_CFG" | grep -q '^usb_max_current_enable=1$'; then
+# Szekciótudatos ellenőrzés (közös logika: pth_fwcfg.py – [all] / [pi5] / fejléc előtti rész)
+USB_ST="$(python3 "$APP/pth_fwcfg.py" usb-status "$FW_CFG" 2>/dev/null || echo unknown)"
+if [ "$PSU_MODE" = "non_official" ] && [ -f "$FW_CFG" ] && [ "$USB_ST" != effective ]; then
     USB_OK=0
-    warn "Nem gyári táp van beállítva, de a $FW_CFG-ből HIÁNYZIK az usb_max_current_enable=1 sor!"
-    warn "Ne indítsd újra, amíg vissza nem kerül az utolsó [all] részbe."
+    if [ "$USB_ST" = ineffective ]; then
+        warn "Nem gyári táp van beállítva, de az usb_max_current_enable=1 a $FW_CFG-ben NEM ÉRVÉNYES Pi 5-ön (pl. [pi4]/[cm4] szekcióban van)!"
+    else
+        warn "Nem gyári táp van beállítva, de a $FW_CFG-ből HIÁNYZIK az usb_max_current_enable=1 sor!"
+    fi
+    warn "Ne indítsd újra, amíg vissza nem kerül az utolsó [all] részbe (sudo /opt/pi5-touch-home/pi5-touch-home-root psu non_official)."
 fi
 
 # Könyvtár mappa: ~/Könyvtár (almappák: Képek, Képernyőképek, Dokumentumok, Zene, SSH)
 LIB_DIR="$H/Könyvtár"
-install -d -o "$U" -g "$U" "$LIB_DIR"
 for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
-    install -d -o "$U" -g "$U" "$LIB_DIR/$sub"
+    user_mkdir "$LIB_DIR/$sub"
 done
 
 # Parancssori eszközök
@@ -112,7 +181,34 @@ try:
 except Exception:
     release = ""
 commit, datum, files = None, None, {}
+
+
+def git_out(*args):
+    # A config.sh rootként fut, a forrás a felhasználóé: safe.directory nélkül a git
+    # „dubious ownership” hibával megtagadná (a parancssori -c védett beállítás).
+    return subprocess.check_output(
+        ["git", "-c", "safe.directory=" + os.path.abspath(src), "-c", "core.fsmonitor=false",
+         "-c", "core.hooksPath=/dev/null", "-C", src] + list(args),
+        text=True, stderr=subprocess.DEVNULL).strip()
+
+
+# Git munkakönyvtárnál a valódi HEAD az elsődleges: a .build-version csak git
+# hookokkal frissül, elavult értéke végtelen „frissítés elérhető” hurkot okozna.
+if os.path.exists(os.path.join(src, ".git")):
+    try:
+        commit = git_out("rev-parse", "--short=7", "HEAD")
+        datum = git_out("log", "-1", "--format=%cs")
+        for ln in git_out("ls-tree", "-r", "HEAD", "setup.sh", "config.sh", "android.sh",
+                          "packages.txt", "VERSION", "src/").splitlines():
+            meta, _tab, rel = ln.partition("\t")
+            p = meta.split()
+            if rel and len(p) == 3 and p[1] == "blob":
+                files[rel] = p[2]
+    except Exception:
+        commit, datum, files = None, None, {}
 for meta_name in (".build-version", "VERSION"):
+    if commit:
+        break
     p_meta = os.path.join(src, meta_name)
     if not os.path.isfile(p_meta):
         continue
@@ -130,18 +226,6 @@ for meta_name in (".build-version", "VERSION"):
         pass
     if commit:
         break
-if not commit and os.path.isdir(os.path.join(src, ".git")):
-    try:
-        commit = subprocess.check_output(
-            ["git", "-C", src, "rev-parse", "--short=7", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL
-        ).strip()
-        datum = subprocess.check_output(
-            ["git", "-C", src, "log", "-1", "--format=%cs"],
-            text=True, stderr=subprocess.DEVNULL
-        ).strip()
-    except Exception:
-        pass
 changed = []
 for rel, want in files.items():
     try:
@@ -182,24 +266,38 @@ cat > "$APP/start-session.new" <<'EOF'
 export XDG_SESSION_TYPE=wayland
 export LANG=hu_HU.UTF-8 LANGUAGE=hu:en
 CHROMIUM_LANG_FLAGS="--lang=hu --accept-lang=hu-HU,hu"
+# Chromium lemez-gyorsítótár RAM-ban, de felhasználónként privát helyen (nem a közös /tmp alatt):
+# a snap saját futásidejű könyvtára (/run/user/UID/snap.chromium, tmpfs, 0700)
+CHROMIUM_CACHE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/snap.chromium/chromium-cache"
 APP=/opt/pi5-touch-home
 CACHE="$HOME/.cache/pi5-touch-home"
 mkdir -p "$CACHE"
+# A felhasználónév a folyamat valódi azonosítójából (mint a Python oldalon a getpass.getuser()),
+# nem a $USER környezeti változóból: az a greetd / PAM beállításától függően üres vagy más lehet
+ME="$(id -un 2>/dev/null || id -u)"
 cleanup() {
-    pkill -u "$USER" -x waybar; pkill -u "$USER" -x squeekboard
-    pkill -u "$USER" -x lisgd; pkill -u "$USER" -x wayvnc
-    pkill -u "$USER" -f "$APP/launcher.py"
-    pkill -u "$USER" -f "$APP/keyclick.py"
-    pkill -u "$USER" -f "$APP/gestures.sh"
-    pkill -u "$USER" -f "$APP/close-visible.sh"
-    sleep 0.5
+    local hit=0
+    pkill -u "$ME" -x waybar && hit=1
+    pkill -u "$ME" -x squeekboard && hit=1
+    pkill -u "$ME" -x lisgd && hit=1
+    pkill -u "$ME" -x wayvnc && hit=1
+    pkill -u "$ME" -f "$APP/launcher.py" && hit=1
+    pkill -u "$ME" -f "$APP/keyclick.py" && hit=1
+    pkill -u "$ME" -f "$APP/gestures.sh" && hit=1
+    pkill -u "$ME" -f "$APP/close-visible.sh" && hit=1
+    [ "$hit" = 1 ] && sleep 0.5 || true
 }
+FIRST=1
 while true; do
     MODE="$(cat "$HOME/.pi5-touch-home-mode" 2>/dev/null || echo panel)"
     echo panel > "$HOME/.pi5-touch-home-mode"
     echo "$(date '+%F %T') indul: $MODE" >> "$CACHE/session.log"
-    cleanup
-    pgrep -x chrome >/dev/null || python3 "$APP/chromium-prefs.py" || true
+    if [ "$FIRST" = 1 ]; then
+        FIRST=0
+    else
+        cleanup
+    fi
+    (pgrep -x chrome >/dev/null || python3 "$APP/chromium-prefs.py") >/dev/null 2>&1 &
     if [ "$MODE" = "desktop" ]; then
         systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY LABWC_PID \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
@@ -217,7 +315,9 @@ while true; do
         export XDG_CURRENT_DESKTOP=labwc:wlroots XDG_SESSION_DESKTOP=labwc
         export CHROMIUM_FLAGS="$CHROMIUM_LANG_FLAGS --ozone-platform=wayland --enable-wayland-ime \
 --wayland-text-input-version=3 --touch-events=enabled \
---ignore-gpu-blocklist --enable-gpu-rasterization"
+--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
+--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading \
+--disk-cache-dir=$CHROMIUM_CACHE_DIR --disk-cache-size=134217728"
         unset DESKTOP_SESSION GNOME_SHELL_SESSION_MODE
         LCFG="$APP/labwc"
         if python3 "$APP/display.py" prepare && [ -f "$HOME/.config/pi5-touch-home/labwc/rc.xml" ]; then
@@ -249,19 +349,29 @@ WantedBy=default.target
 EOF
 if [ ! -f "$SETTINGS_DIR/speaker.json" ]; then
     printf '{\n  "port": 8124,\n  "token": "",\n  "duck_mode": "pause",\n  "duck_level": 10,\n  "volume": 80,\n  "allowed_hosts": []\n}\n' \
-        > "$SETTINGS_DIR/speaker.json"
-    chown "$U:$U" "$SETTINGS_DIR/speaker.json"
-    chmod 600 "$SETTINGS_DIR/speaker.json"
+        | user_put "$SETTINGS_DIR/speaker.json" 600
 fi
 SPEAKER_ON="$(python3 "$APP/settings.py" get speaker.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
 USER_WANTS="$H/.config/systemd/user/default.target.wants"
 if [ "$SPEAKER_ON" = "true" ]; then
-    install -d -o "$U" -g "$U" "$H/.config/systemd" "$H/.config/systemd/user" "$USER_WANTS"
-    ln -sfn /etc/systemd/user/pi5-touch-home-speaker.service "$USER_WANTS/pi5-touch-home-speaker.service"
-    chown -h "$U:$U" "$USER_WANTS/pi5-touch-home-speaker.service"
+    user_mkdir "$USER_WANTS"
+    as_user ln -sfn /etc/systemd/user/pi5-touch-home-speaker.service "$USER_WANTS/pi5-touch-home-speaker.service"
     echo "  hangszóró szolgáltatás: bekapcsolva (settings.json)"
+    # Aktív tűzfal mellett a port csak a helyi hálózatról legyen elérhető (a speaker.json portja)
+    SPK_PORT="$(as_user python3 -I - "$SETTINGS_DIR/speaker.json" <<'PY' 2>/dev/null || echo 8124
+import json, sys
+try:
+    p = int(json.load(open(sys.argv[1], encoding="utf-8")).get("port", 8124))
+except Exception:
+    p = 8124
+print(max(1024, min(65535, p)))
+PY
+)"
+    "$APP/pi5-touch-home-root" speaker-fw on "$SPK_PORT" >/dev/null 2>&1 || warn "hangszóró tűzfalszabály hiba"
 else
-    rm -f "$USER_WANTS/pi5-touch-home-speaker.service" /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service
+    "$APP/pi5-touch-home-root" speaker-fw off >/dev/null 2>&1 || true
+    as_user rm -f -- "$USER_WANTS/pi5-touch-home-speaker.service" 2>/dev/null || true
+    rm -f /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service
     echo "  hangszóró szolgáltatás: kikapcsolva (alapérték)"
 fi
 
@@ -278,12 +388,11 @@ ExecStart=/usr/bin/python3 /opt/pi5-touch-home/bt-reconnect.py
 [Install]
 WantedBy=default.target
 EOF
-install -d -o "$U" -g "$U" "$H/.config/systemd" "$H/.config/systemd/user" "$USER_WANTS"
-ln -sfn /etc/systemd/user/pi5-touch-home-bt-reconnect.service "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
-chown -h "$U:$U" "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
+user_mkdir "$USER_WANTS"
+as_user ln -sfn /etc/systemd/user/pi5-touch-home-bt-reconnect.service "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
 
 # Chromium Preferences javítása (snap profil)
-cat > "$APP/chromium-prefs.py" <<'EOF'
+put_file "$APP/chromium-prefs.py" 755 <<'EOF'
 #!/usr/bin/env python3
 """Chromium: rendszer címsor (labwc nagy gombjai) + magyar oldalnyelv."""
 import json
@@ -305,10 +414,24 @@ with open(tmp, "w", encoding="utf-8") as f:
     json.dump(d, f)
 os.replace(tmp, p)
 EOF
-chmod 755 "$APP/chromium-prefs.py"
+
+# YouTube VP9 (AV1 tiltás) + max 720p bővítmény snap Chromium policy-val
+if [ -d /var/snap/chromium/common ]; then
+    if ! command -v openssl >/dev/null 2>&1; then
+        warn "Az openssl nincs telepítve – a YouTube VP9 kiegészítő nem csomagolható"
+    elif EXT_ID="$(python3 "$APP/pack-crx.py" "$APP/yt-ext" \
+            /var/snap/chromium/common/pi5-touch-home \
+            /var/snap/chromium/current/policies/managed/pi5-touch-home.json 2>"$APP/.pack-crx.err")" &&
+         [ -n "$EXT_ID" ]; then
+        echo "  YouTube VP9 kiegészítő telepítve (policy: $EXT_ID)"
+    else
+        warn "A YouTube VP9 kiegészítő csomagolása nem sikerült (pack-crx.py): $(tail -n1 "$APP/.pack-crx.err" 2>/dev/null)"
+    fi
+    rm -f "$APP/.pack-crx.err"
+fi
 
 # Képernyő-billentyűzet ki/be (dokk gomb)
-cat > "$APP/osk-toggle.sh" <<'EOF'
+put_file "$APP/osk-toggle.sh" 755 <<'EOF'
 #!/bin/bash
 B="busctl --user"
 if $B get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null | grep -q true; then
@@ -318,7 +441,6 @@ else
 fi
 $B call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b "$V"
 EOF
-chmod 755 "$APP/osk-toggle.sh"
 
 # Dokk "Bezárás": csak akkor látszik, ha egy app ablak aktív.
 cat > "$APP/close-visible.sh.new" <<'EOF'
@@ -335,7 +457,7 @@ chmod 755 "$APP/close-visible.sh.new"
 mv -f "$APP/close-visible.sh.new" "$APP/close-visible.sh"
 
 # Kézmozdulatok (lisgd az érintőképernyőn)
-cat > "$APP/gestures.sh" <<'EOF'
+put_file "$APP/gestures.sh" 755 <<'EOF'
 #!/bin/bash
 DEV=""
 for d in /dev/input/event*; do
@@ -348,32 +470,33 @@ if [ -z "$DEV" ] || [ ! -r "$DEV" ]; then
     sleep 60; exit 1
 fi
 exec lisgd -d "$DEV" -w 1920 -h 1080 \
-    -g "1,LR,L,*,R,wtype -M logo -k BackSpace -m logo" \
+    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back" \
     -g "1,DU,B,*,R,wtype -M logo -k h -m logo" \
     -g "1,UD,T,*,R,wtype -k Escape"
 EOF
-chmod 755 "$APP/gestures.sh"
 
 # ---------------------------------------------------------------------
 log "labwc beállítások"
-cat > "$APP/labwc/autostart" <<'EOF'
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE >/dev/null 2>&1
+put_file "$APP/labwc/autostart" 644 <<'EOF'
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE >/dev/null 2>&1 &
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
-squeekboard >/dev/null 2>&1 &
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
-sh -c 'if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do GTK_A11Y=none python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
+sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
+(sleep 3; exec squeekboard) >/dev/null 2>&1 &
+sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
+sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
 EOF
 
-cat > "$APP/labwc/themerc-override" <<'EOF'
-window.button.width: 76
-window.button.height: 60
-window.button.spacing: 4
+put_file "$APP/labwc/themerc-override" 644 <<'EOF'
+window.button.width: 96
+window.button.height: 72
+window.button.spacing: 6
 window.titlebar.padding.height: 4
 window.titlebar.padding.width: 8
-border.width: 0
+border.width: 1
+window.active.border.color: #263140
+window.inactive.border.color: #161d26
 window.active.title.bg.color: #0b0f14
 window.inactive.title.bg.color: #0b0f14
 window.active.label.text.color: #e8edf2
@@ -383,72 +506,164 @@ window.inactive.button.unpressed.image.color: #7d8894
 window.button.hover.bg.color: #263140
 EOF
 
-cat > "$APP/labwc/rc.xml" <<'EOF'
+# rc.xml: sablon (.tpl) → gyorsbillentyűk beillesztése → XML-ellenőrzés → atomi csere
+put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
 <?xml version="1.0"?>
 <labwc_config>
   <theme>
     <font place="ActiveWindow"><size>20</size></font>
     <font place="InactiveWindow"><size>20</size></font>
+    <titlebar>
+      <layout>:iconify,max,close</layout>
+      <showTitle>no</showTitle>
+    </titlebar>
+    <maximizedDecoration>titlebar</maximizedDecoration>
+    <cornerRadius>0</cornerRadius>
   </theme>
+
+  <resistance>
+    <screenEdgeStrength>0</screenEdgeStrength>
+    <windowEdgeStrength>10</windowEdgeStrength>
+    <unSnapThreshold>20</unSnapThreshold>
+    <unMaximizeThreshold>80</unMaximizeThreshold>
+  </resistance>
+
+  <resize>
+    <popupShow>Never</popupShow>
+    <drawContents>no</drawContents>
+    <cornerRange>48</cornerRange>
+    <minimumArea>36</minimumArea>
+  </resize>
+
+  <snapping>
+    <range inner="36" outer="36" />
+    <cornerRange>0</cornerRange>
+    <overlay>
+      <enabled>yes</enabled>
+      <delay inner="150" outer="150" />
+    </overlay>
+    <topMaximize>yes</topMaximize>
+    <notifyClient>always</notifyClient>
+  </snapping>
 
   <keyboard>
     <default />
-    <keybind key="W-h">
+    <keybind key="W-h" overrideInhibition="yes">
       <action name="ForEach">
-        <query identifier="chrom*" />
-        <query identifier="waydroid*" />
-        <then><action name="Iconify" /></then>
+        <query identifier="io.pi5touchhome.Launcher" />
+        <else><action name="Iconify" /></else>
       </action>
       <action name="ForEach">
         <query identifier="io.pi5touchhome.Launcher" />
-        <then><action name="Raise" /><action name="Focus" /></then>
+        <then><action name="Focus" /></then>
       </action>
       <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
       <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
     </keybind>
-    <keybind key="W-BackSpace">
-      <action name="If">
-        <query identifier="waydroid*" />
-        <query identifier="io.pi5touchhome.Launcher" />
-        <then><action name="Execute" command="sh -c 'sleep 0.2; wtype -k Escape'" /></then>
-        <else><action name="Execute" command="sh -c 'sleep 0.2; wtype -M alt -k Left -m alt'" /></else>
-      </action>
+    <keybind key="W-BackSpace" overrideInhibition="yes">
+      <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py back --from-keybind" />
     </keybind>
 <!--APP-KEYBINDS-->
-    <keybind key="W-F4">
+<!--ANDROID-KEYBINDS-->
+    <keybind key="W-F4" overrideInhibition="yes">
       <action name="If">
         <query identifier="io.pi5touchhome.Launcher" />
-        <else><action name="Close" /></else>
+        <else>
+          <action name="If">
+            <query identifier="waydroid*" />
+            <then>
+              <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
+              <action name="Close" />
+            </then>
+            <else><action name="Close" /></else>
+          </action>
+        </else>
       </action>
     </keybind>
   </keyboard>
 
+  <mouse>
+    <doubleClickTime>500</doubleClickTime>
+    <default />
+    <context name="Title">
+      <mousebind button="Left" action="Drag">
+        <action name="Move" />
+      </mousebind>
+      <mousebind button="Left" action="DoubleClick">
+        <action name="ToggleMaximize" />
+      </mousebind>
+    </context>
+    <context name="Iconify">
+      <mousebind button="Left" action="Click">
+        <action name="If">
+          <query identifier="waydroid*" />
+          <then>
+            <action name="Iconify" />
+            <action name="ForEach">
+              <query identifier="io.pi5touchhome.Launcher" />
+              <then><action name="Focus" /></then>
+            </action>
+            <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
+            <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
+          </then>
+          <else><action name="Iconify" /></else>
+        </action>
+      </mousebind>
+    </context>
+    <context name="Maximize">
+      <mousebind button="Left" action="Click">
+        <action name="If">
+          <query identifier="waydroid*" />
+          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py toggle-window" /></then>
+          <else><action name="ToggleMaximize" /></else>
+        </action>
+      </mousebind>
+    </context>
+    <context name="Close">
+      <mousebind button="Left" action="Click">
+        <action name="If">
+          <query identifier="waydroid*" />
+          <then>
+            <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
+            <action name="Close" />
+          </then>
+          <else><action name="Close" /></else>
+        </action>
+      </mousebind>
+    </context>
+  </mouse>
+
   <windowRules>
     <windowRule identifier="io.pi5touchhome.Launcher" serverDecoration="no"
-                skipTaskbar="yes" skipWindowSwitcher="yes">
+                skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">
       <action name="Maximize" />
+      <action name="ToggleAlwaysOnBottom" />
     </windowRule>
     <windowRule identifier="chrom*"><action name="Maximize" /></windowRule>
-    <windowRule identifier="waydroid*"><action name="Maximize" /></windowRule>
+<!--ANDROID-WINDOW-RULES-->
   </windowRules>
 </labwc_config>
 EOF
 
-cp -f "$APP/labwc/rc.xml" "$APP/labwc/rc.xml.tpl"
-chmod 644 "$APP/labwc/rc.xml.tpl"
-PTH_SETTINGS="$SETTINGS_FILE" python3 "$APP/launcher.py" --keybinds > /tmp/pth-keybinds.xml
-python3 - "$APP/labwc/rc.xml" /tmp/pth-keybinds.xml <<'EOF'
+KEYBINDS="$(PTH_SETTINGS="$SETTINGS_FILE" python3 "$APP/launcher.py" --keybinds)" ||
+    { echo "!! A gyorsbillentyűk generálása nem sikerült (launcher.py --keybinds)" >&2; exit 1; }
+python3 - "$APP/labwc/rc.xml.tpl" "$APP/labwc/rc.xml.new" "$KEYBINDS" <<'EOF' ||
 import sys
-p, k = sys.argv[1], sys.argv[2]
-s = open(p, encoding="utf-8").read()
-kb = open(k, encoding="utf-8").read().rstrip()
-open(p, "w", encoding="utf-8").write(s.replace("<!--APP-KEYBINDS-->", kb))
+import xml.etree.ElementTree as ET
+tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(tpl, encoding="utf-8") as f:
+    s = f.read().replace("<!--APP-KEYBINDS-->", kb.rstrip())
+ET.fromstring(s)  # érvénytelen XML esetén kivétel → a régi rc.xml marad
+with open(out, "w", encoding="utf-8") as f:
+    f.write(s)
 EOF
-rm -f /tmp/pth-keybinds.xml
+    { rm -f "$APP/labwc/rc.xml.new"; echo "!! Érvénytelen rc.xml – a régi marad" >&2; exit 1; }
+chmod 644 "$APP/labwc/rc.xml.new"
+mv -f "$APP/labwc/rc.xml.new" "$APP/labwc/rc.xml"
 
 # ---------------------------------------------------------------------
 log "Alsó dokk (waybar)"
-cat > "$APP/waybar/config.jsonc" <<'EOF'
+put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 {
   "layer": "top",
   "position": "bottom",
@@ -459,7 +674,7 @@ cat > "$APP/waybar/config.jsonc" <<'EOF'
   "modules-right": ["custom/kb", "custom/close"],
 
   "custom/back":  { "format": "← Vissza",     "tooltip": false,
-                    "on-click": "wtype -M logo -k BackSpace -m logo" },
+                    "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
   "custom/home":  { "format": "Kezdőlap",     "tooltip": false,
                     "on-click": "wtype -M logo -k h -m logo" },
   "custom/kb":    { "format": "Billentyűzet", "tooltip": false,
@@ -479,7 +694,7 @@ cat > "$APP/waybar/config.jsonc" <<'EOF'
 }
 EOF
 
-cat > "$APP/waybar/style.css" <<'EOF'
+put_file "$APP/waybar/style.css" 644 <<'EOF'
 * { font-family: "Ubuntu Sans", sans-serif; font-size: 30px; font-weight: 600;
     border: none; border-radius: 0; min-height: 0; box-shadow: none; }
 window#waybar { background: #0b0f14; color: #e8edf2; }
@@ -507,7 +722,15 @@ Icon=go-home
 EOF
 
 mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
-printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+DCONF_PROFILE=/etc/dconf/profile/user
+DCONF_WANT="$(printf 'user-db:user\nsystem-db:local')"
+if [ ! -e "$DCONF_PROFILE" ]; then
+    record_change "dconf-profile created"
+elif [ "$(cat "$DCONF_PROFILE")" != "$DCONF_WANT" ] && [ ! -e "$DCONF_PROFILE.pi5-touch-home-backup" ]; then
+    cp -p "$DCONF_PROFILE" "$DCONF_PROFILE.pi5-touch-home-backup"
+    record_change "dconf-profile backup"
+fi
+printf '%s\n' "$DCONF_WANT" | put_file "$DCONF_PROFILE" 644
 cat > /etc/dconf/db/local.d/00-pi5-touch-home <<'EOF'
 [org/gnome/desktop/session]
 idle-delay=uint32 0
@@ -536,57 +759,27 @@ dconf update
 
 # Magyar képernyő-billentyűzet
 KB="$H/.local/share/squeekboard/keyboards"
-install -d -o "$U" -g "$U" "$H/.local/share/squeekboard" "$KB"
-install -m 644 -o "$U" -g "$U" "$SRC/src/squeekboard-hu.yaml" "$KB/hu.yaml"
-install -m 644 -o "$U" -g "$U" "$SRC/src/squeekboard-hu.yaml" "$KB/hu_wide.yaml"
+user_mkdir "$KB"
+user_put "$KB/hu.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
+user_put "$KB/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 
-# Dokk ikonok a Chromium --app ablakokhoz
-ICONS="$APP/icons"
-install -d "$ICONS"
-APPDIR="$H/.local/share/applications"
-install -d -o "$U" -g "$U" "$H/.local" "$H/.local/share" "$APPDIR"
-webapp() {  # app_id név url ikon_url betű
-    local id="$1" name="$2" url="$3" iurl="$4" ch="$5" base="$ICONS/$1" icon
-    if [ ! -s "$base.png" ]; then
-        if curl -fsSL --max-time 10 -o "$base.tmp" "$iurl" 2>/dev/null &&
-           [ "$(file -b --mime-type "$base.tmp")" = image/png ]; then
-            mv -f "$base.tmp" "$base.png"
-        else
-            rm -f "$base.tmp"
-            echo "  $name ikon most nem érhető el, általános ikon (a következő futás újra próbálja)"
-        fi
-    fi
-    if [ -s "$base.png" ]; then
-        icon="$base.png"; rm -f "$base.svg"
-    else
-        icon="$base.svg"
-        cat > "$icon" <<SVG
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Ubuntu Sans, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch</text></svg>
-SVG
-    fi
-    chmod 644 "$icon"
-    cat > "$APPDIR/$id.desktop.tmp" <<DESK
-[Desktop Entry]
-Type=Application
-Name=$name
-Exec=/snap/bin/chromium --app=$url
-Icon=$icon
-StartupWMClass=$id
-NoDisplay=true
-X-Pi5TouchHome-Tile=true
-DESK
-    chown "$U:$U" "$APPDIR/$id.desktop.tmp"; chmod 644 "$APPDIR/$id.desktop.tmp"
-    mv -f "$APPDIR/$id.desktop.tmp" "$APPDIR/$id.desktop"
-}
-while IFS=$'\t' read -r app_id name url iurl ch; do
-    [ -n "$app_id" ] && webapp "$app_id" "$name" "$url" "$iurl" "$ch"
-done < <(python3 "$APP/settings.py" webapps "$SETTINGS_FILE")
+# Dokk ikonok és .desktop fájlok a Chromium --app ablakokhoz: egyetlen közös logika a root
+# segédben (tiles-sync: URL-ellenőrzés, ikonletöltés a felhasználó jogán, rc.xml gyorsbillentyűk)
+SUDO_USER="$U" "$APP/pi5-touch-home-root" tiles-sync "$U" >/dev/null ||
+    warn "A webapp ikonok / .desktop fájlok szinkronizálása nem sikerült (tiles-sync) – a következő mentés újra próbálja"
 
-# Sudoers: csak vcgencmd és a szigorúan ellenőrzött root segéd fut jelszó nélkül
+# Sudoers: csak a szigorúan ellenőrzött root segéd fut jelszó nélkül (a vcgencmd lekérdezések
+# is rajta át, fix alparancsként: pi5-touch-home-root vcgencmd …; nyers vcgencmd nincs)
 SUDO_FILE=/etc/sudoers.d/pi5-touch-home
-echo "$U ALL=(root) NOPASSWD: /usr/bin/vcgencmd, $APP/pi5-touch-home-root" > "$SUDO_FILE.tmp"
+echo "$U ALL=(root) NOPASSWD: $APP/pi5-touch-home-root" > "$SUDO_FILE.tmp"
 chmod 440 "$SUDO_FILE.tmp"
-if visudo -cf "$SUDO_FILE.tmp" >/dev/null; then mv -f "$SUDO_FILE.tmp" "$SUDO_FILE"; else rm -f "$SUDO_FILE.tmp"; fi
+if visudo -cf "$SUDO_FILE.tmp" >/dev/null; then
+    mv -f "$SUDO_FILE.tmp" "$SUDO_FILE"
+else
+    rm -f "$SUDO_FILE.tmp"
+    echo "!! Hibás sudoers sor (visudo -cf) – a $SUDO_FILE nem frissült, a telepítés leáll" >&2
+    exit 1
+fi
 
 # Órajel állapot inicializálása a config.txt aktuális arm_freq / v3d_freq értékéből
 "$APP/pi5-touch-home-root" clock init || true
@@ -610,7 +803,58 @@ EOF
 systemctl daemon-reload
 systemctl enable pi5-touch-home-clock-guard.service >/dev/null 2>&1
 
+# SSH: indításkor (az sshd előtt) a lejárt párosítás lezárása (a transient időzítő
+# újraindításkor elvész), és a PermitRootLogin no drop-in megléte.
+# Korai egység (DefaultDependencies=no): az ssh.socket a sockets.target → basic.target előtt
+# indul, ezért az alapértelmezett After=basic.target körbeérő sorrendet adott (ordering cycle:
+# ssh.socket → ssh-sync → basic.target → sockets.target → ssh.socket), és a systemd ilyenkor
+# véletlenszerűen kidob egy jobot – gyakran épp az ssh.socket-et (nem indult az SSH).
+# Most: sysinit.target (helyi fájlrendszerek, tmpfiles: /run/sshd) után, az ssh.socket,
+# ssh.service és sockets.target előtt. A Before= csak sorrend: ha ez elbukik, az SSH akkor is indul.
+cat > /etc/systemd/system/pi5-touch-home-ssh-sync.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: SSH parositas lezarasa inditaskor, sshd drop-in
+DefaultDependencies=no
+After=sysinit.target local-fs.target
+Before=ssh.socket ssh.service sockets.target shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/var/lib /opt
+
+[Service]
+Type=oneshot
+TimeoutStartSec=90
+ExecStart=/opt/pi5-touch-home/pi5-touch-home-root ssh sync
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable pi5-touch-home-ssh-sync.service >/dev/null 2>&1
+# A meglévő kulcsos kapcsolatok megmaradnak (reload, nem restart; csak az újakra hat)
+"$APP/pi5-touch-home-root" ssh sync >/dev/null 2>&1 || warn "SSH szinkronizálási hiba (sshd drop-in)"
+
+# Félbemaradt app-frissítés (áramszünet / leállítás a config.sh alatt) helyreállítása
+# indításkor, a felület indulása előtt: a /opt vissza a frissítés előtti mentésből
+cat > /etc/systemd/system/pi5-touch-home-update-recover.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: felbemaradt frissites helyreallitasa inditaskor
+ConditionPathExists=/var/lib/pi5-touch-home/app-update-pending
+RequiresMountsFor=/var/lib /opt
+Before=greetd.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pi5-touch-home/pi5-touch-home-root app-update-recover
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable pi5-touch-home-update-recover.service >/dev/null 2>&1 ||
+    warn "pi5-touch-home-update-recover.service nem engedélyezhető"
+
 # Napi egyszeri Linux frissítés-ellenőrzés (csak ellenőriz, magától SOHA nem frissít!)
+# 75 = épp fut egy frissítés, az ellenőrzés kimaradt (nem hiba)
 cat > /etc/systemd/system/pi5-touch-home-update-check.service <<'EOF'
 [Unit]
 Description=Pi5 Touch Home: napi frissites-ellenorzes (apt + snap, telepites nelkul)
@@ -619,6 +863,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/opt/pi5-touch-home/pi5-touch-home-root update check
+SuccessExitStatus=75
 EOF
 cat > /etc/systemd/system/pi5-touch-home-update-check.timer <<'EOF'
 [Unit]
@@ -635,19 +880,53 @@ EOF
 systemctl daemon-reload
 systemctl enable --now pi5-touch-home-update-check.timer >/dev/null 2>&1 || true
 
+# Display manager védelem: egy másik display manager (pl. a gdm3) frissítése a postinst-jében
+# újraírhatja a display-manager.service aliast (2026-12-05: unattended-upgrade, gdm3 → GDM
+# indult). Minden csomagművelet után a root segéd dm-guard alparancsa visszaállítja a greetd-t
+# (alias, /etc/X11/default-display-manager, debconf) és naplóz (journal: pi5-touch-home-dm,
+# /var/lib/pi5-touch-home/display-manager.log). Az unattended-upgrades marad bekapcsolva.
+# A hook soha nem buktathatja el az aptot (|| true, időkorlát).
+DM_HOOK=/etc/apt/apt.conf.d/99pi5-touch-home-display-manager
+cat > "$DM_HOOK.pth-tmp" <<'EOF'
+// Pi5 Touch Home: keep greetd as the display manager after every dpkg run
+// (a gdm3 upgrade rewrites display-manager.service). Removed by pi5-touch-home-uninstall.
+DPkg::Post-Invoke { "if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then timeout 120 /opt/pi5-touch-home/pi5-touch-home-root dm-guard apt >/dev/null 2>&1 || true; fi"; };
+EOF
+chmod 644 "$DM_HOOK.pth-tmp"
+mv -f "$DM_HOOK.pth-tmp" "$DM_HOOK"
+DM_RES="$("$APP/pi5-touch-home-root" dm-guard config 2>&1)" ||
+    warn "A greetd nem állítható vissza display managernek: $DM_RES"
+case "$DM_RES" in restored:*) warn "A display manager visszaállítva a greetd-re:${DM_RES#restored:}" ;; esac
+
 # ---------------------------------------------------------------------
 log "Gyorsabb indulás (felesleges szolgáltatások ki)"
 OFF=""
-for u in open-iscsi.service iscsid.socket iscsid.service ModemManager.service \
-         lxc-net.service lxc.service lxc-monitord.service cups-browsed.service \
-         apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket \
-         whoopsie.path whoopsie.service; do
+DISABLE_CANDIDATES=(
+    open-iscsi.service iscsid.socket iscsid.service ModemManager.service
+    lxc-net.service lxc.service lxc-monitord.service lxcfs.service
+    cups.service cups-browsed.service
+    snap.cups.cupsd.service snap.cups.cups-browsed.service
+    switcheroo-control.service
+    apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket
+    whoopsie.path whoopsie.service
+    NetworkManager-wait-online.service
+    open-vm-tools.service vgauth.service
+    multipathd.service multipathd.socket
+    e2scrub_reap.service kdump-tools.service
+)
+if ! systemctl is-active -q systemd-networkd.service 2>/dev/null &&
+   [ -z "$(find /etc/networkd-dispatcher -mindepth 2 -type f 2>/dev/null || true)" ]; then
+    DISABLE_CANDIDATES+=(networkd-dispatcher.service)
+fi
+for u in "${DISABLE_CANDIDATES[@]}"; do
     if [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] ||
        systemctl is-active -q "$u" 2>/dev/null; then
-        systemctl disable --now "$u" >/dev/null 2>&1 && OFF="$OFF $u"
+        systemctl disable --now "$u" >/dev/null 2>&1 && { OFF="$OFF $u"; record_change "disable $u"; }
     fi
 done
-[ -f /etc/default/apport ] && sed -i 's/^enabled=1/enabled=0/' /etc/default/apport
+if [ -f /etc/default/apport ] && grep -q '^enabled=1' /etc/default/apport; then
+    sed -i 's/^enabled=1/enabled=0/' /etc/default/apport && record_change "apport"
+fi
 
 # SMB és WS-Discovery alapból kikapcsolva (settings.json: smb.enabled = false)
 SMB_ON="$(python3 "$APP/settings.py" get smb.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
@@ -677,19 +956,37 @@ android_images_present() {
     return 1
 }
 if systemctl cat waydroid-container.service >/dev/null 2>&1; then
+    pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
     if android_images_present; then
         if [ ! -f "$STATE/android" ]; then
             install -d "$STATE"
             date +%F > "$STATE/android"
         fi
-        systemctl enable waydroid-container.service >/dev/null 2>&1 || true
-        echo "  waydroid-container marad (Android telepítve)"
+        if SUDO_USER="$U" "$APP/pi5-touch-home-root" android-tune "$U" 2>/dev/null; then
+            echo "  Waydroid beállítások szinkronizálva (android-tune)"
+        fi
+        if [ "$(timeout -k 1 5 lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null)" = "RUNNING" ] &&
+           { [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null | tr -d '\r\n')" = "true" ] ||
+             [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null | tr -d '\r\n')" != "true" ]; }; then
+            timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+            echo "  Waydroid munkamenet leállítva az új egyablakos módhoz"
+        fi
+        if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
+            if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
+                systemctl disable waydroid-container.service >/dev/null 2>&1 &&
+                    { OFF="$OFF waydroid-container.service(on-demand)"; record_change "disable waydroid-container.service"; }
+            fi
+            echo "  waydroid-container: első használatkor indul (D-Bus aktiválás, gyorsabb boot)"
+        else
+            systemctl enable waydroid-container.service >/dev/null 2>&1 || true
+            echo "  waydroid-container marad (Android telepítve)"
+        fi
     else
         rm -f "$STATE/android"
         if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ] ||
            systemctl is-active -q waydroid-container.service 2>/dev/null; then
             systemctl disable --now waydroid-container.service >/dev/null 2>&1 &&
-                OFF="$OFF waydroid-container.service"
+                { OFF="$OFF waydroid-container.service"; record_change "disable waydroid-container.service"; }
         fi
     fi
 fi
@@ -714,12 +1011,15 @@ if [ -f /etc/pam.d/greetd ] && ! grep -qF 'pi5-touch-home-pam-env.conf' /etc/pam
     fi
 fi
 
-[ -f "$H/.pi5-touch-home-mode" ] || { echo panel > "$H/.pi5-touch-home-mode"; chown "$U:$U" "$H/.pi5-touch-home-mode"; }
+[ -e "$H/.pi5-touch-home-mode" ] || echo panel | user_put "$H/.pi5-touch-home-mode" 644
 
 # ---------------------------------------------------------------------
 log "Korábbi hibajelentések (/var/crash)"
-install -d -o "$U" -g "$U" "$H/.cache" "$H/.cache/pi5-touch-home"
-python3 - "$H/.cache/pi5-touch-home/errors-old.log" <<'EOF'
+user_mkdir "$H/.cache/pi5-touch-home"
+# A /var/crash rootként olvasható; a talált hibák egy root ideiglenes fájlba kerülnek,
+# a felhasználó naplójához pedig a felhasználó jogán fűzzük hozzá (symlink-védelem)
+ERR_TMP="$(mktemp)"
+python3 - "$ERR_TMP" <<'EOF'
 import glob, os, sys
 out = sys.argv[1]
 found = False
@@ -761,7 +1061,12 @@ for f in sorted(glob.glob("/var/crash/*.crash")):
 if not found:
     print("  nincs")
 EOF
-chown "$U:$U" "$H/.cache/pi5-touch-home/errors-old.log" 2>/dev/null || true
+if [ -s "$ERR_TMP" ]; then
+    # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
+    as_user sh -c 'cat >> "$1"' sh "$H/.cache/pi5-touch-home/errors-old.log" < "$ERR_TMP" ||
+        warn "a korábbi hibajelentések nem írhatók a naplóba"
+fi
+rm -f "$ERR_TMP"
 
 echo
 echo "================================================================"

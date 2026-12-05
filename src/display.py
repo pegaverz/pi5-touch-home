@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 BASE_W = 1920
@@ -67,11 +68,39 @@ def load(path, default):
         return default
 
 
+def _read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _atomic_write(path, text, mode=None):
+    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
+    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            mode = 0o644
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def save(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(path + ".tmp", path)
+    _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=1))
 
 
 def write(path, text, mode=0o644):
@@ -82,10 +111,7 @@ def write(path, text, mode=0o644):
                 return False
     except OSError:
         pass
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        f.write(text)
-    os.chmod(path + ".tmp", mode)
-    os.replace(path + ".tmp", path)
+    _atomic_write(path, text, mode)
     return True
 
 
@@ -160,9 +186,9 @@ def supported(outs=None):
     return res
 
 
-def set_mode(w, h):
-    outs = outputs()
-    cur = current(outs)
+def set_mode(w, h, outs=None, cur=None):
+    outs = outs if outs is not None else outputs()
+    cur = cur if cur is not None else current(outs)
     if not cur:
         return False
     if (cur[1], cur[2]) == (w, h):
@@ -198,40 +224,148 @@ def gsettings_get(schema, key):
     return out.strip() if rc == 0 else None
 
 
-def generate(s, factor):
+TITLEBAR_BTN_W = 96
+TITLEBAR_BTN_H = 72
+TITLEBAR_PAD_H = 4
+MIN_BTN_H = 48
+
+
+def titlebar_height(s):
+    """A labwc felső sáv (3 gomb) teljes magassága px-ben az aktuális UI_SCALE mellett."""
+    btn_h = max(MIN_BTN_H, px(TITLEBAR_BTN_H, s))
+    pad_h = px(TITLEBAR_PAD_H, s)
+    return btn_h + 2 * pad_h
+
+
+def portrait_geometry(w, h, dock_h, bar_h=54):
+    """9:16-os álló ablakméretek (pw, client_h, px_x) a dokk és a felső sáv figyelembevételével."""
+    usable_h = max(200, int(h) - int(dock_h))
+    client_h = max(200, usable_h - max(0, int(bar_h)))
+    pw = max(240, min(int(w), round(usable_h * 9 / 16)))
+    px_x = max(0, (int(w) - pw) // 2)
+    return pw, client_h, px_x
+
+
+def android_keybinds_xml(w, h, dock_h, bar_h=54):
+    """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló váltásához."""
+    pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
+    rw = max(240, int(w) - 2)
+    return (
+        '    <keybind key="W-A-l" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then><action name="Maximize" /></then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-r" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        f'          <action name="ResizeTo" width="{rw}" height="{client_h}" />\n'
+        '          <action name="Maximize" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-p" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        f'          <action name="ResizeTo" width="{pw}" height="{client_h}" />\n'
+        f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>'
+    )
+
+
+def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
+    """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz (szerver oldali felső sávval)."""
+    return '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
+
+
+def _active_dims(st, cur=None):
+    if cur:
+        return int(cur[1]), int(cur[2])
+    t = load(TRIAL, None)
+    if isinstance(t, dict) and t.get("new"):
+        return parse_mode(t["new"])
+    return parse_mode(st["mode"])
+
+
+def generate(s, factor, width=None, height=None):
     """Minden méretfüggő beállítás a megadott UI_SCALE-hez. Visszaadja, hogy a
     labwc beállításai változtak-e (akkor labwc --reconfigure kell)."""
     st = state()
     changed = False
 
-    # labwc: a /opt/pi5-touch-home/labwc sablonból
-    src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
-    try:
-        rc_xml = open(os.path.join(src, "rc.xml"), encoding="utf-8").read()
-        rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
-                        rc_xml)
-        changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
-        changed |= write(os.path.join(dst, "autostart"),
-                         open(os.path.join(src, "autostart"), encoding="utf-8").read())
-        theme = open(os.path.join(src, "themerc-override"), encoding="utf-8").read()
-        theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
-                       r"\.(?:height|width)):\s*(\d+)",
-                       lambda m: f"{m.group(1)}: {px(int(m.group(2)), s)}", theme, flags=re.M)
-        changed |= write(os.path.join(dst, "themerc-override"), theme)
-    except OSError as e:
-        log(f"labwc sablon: {e}")
+    if width is None or height is None:
+        w, h = _active_dims(st)
+    else:
+        w, h = int(width), int(height)
 
-    # waybar
+    # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
+    dock_h = max(1, round(88 * s))
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
-        conf = open(os.path.join(src, "config.jsonc"), encoding="utf-8").read()
+        conf = _read_text(os.path.join(src, "config.jsonc"))
         conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
                       lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
         write(os.path.join(dst, "config.jsonc"), conf)
         write(os.path.join(dst, "style.css"),
-              scale_px(open(os.path.join(src, "style.css"), encoding="utf-8").read(), s))
+              scale_px(_read_text(os.path.join(src, "style.css")), s))
+        try:
+            wb = json.loads(conf)
+            if isinstance(wb.get("height"), int) and wb["height"] > 0:
+                dock_h = wb["height"]
+        except ValueError:
+            pass
     except OSError as e:
         log(f"waybar sablon: {e}")
+
+    # labwc: a /opt/pi5-touch-home/labwc sablonból
+    src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
+    try:
+        theme = _read_text(os.path.join(src, "themerc-override"))
+        def _scale_theme(m):
+            key, val = m.group(1), px(int(m.group(2)), s)
+            if key in ("window.button.height", "window.button.width"):
+                val = max(MIN_BTN_H, val)
+            return f"{key}: {val}"
+        theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
+                       r"\.(?:height|width)):\s*(\d+)",
+                       _scale_theme, theme, flags=re.M)
+        bar_h = titlebar_height(s)
+        m_bh = re.search(r"^window\.button\.height:\s*(\d+)", theme, flags=re.M)
+        m_ph = re.search(r"^window\.titlebar\.padding\.height:\s*(\d+)", theme, flags=re.M)
+        if m_bh and m_ph:
+            bar_h = int(m_bh.group(1)) + 2 * int(m_ph.group(1))
+
+        rc_xml = _read_text(os.path.join(src, "rc.xml"))
+        rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
+                        rc_xml)
+        rc_xml = re.sub(r"<(cornerRange|minimumArea)>(\d+)</\1>",
+                        lambda m: (f"<{m.group(1)}>{px(int(m.group(2)), s)}</{m.group(1)}>"
+                                   if int(m.group(2)) > 0 else m.group(0)),
+                        rc_xml)
+        rc_xml = re.sub(r'<range inner="(\d+)" outer="(\d+)" />',
+                        lambda m: f'<range inner="{px(int(m.group(1)), s)}" outer="{px(int(m.group(2)), s)}" />',
+                        rc_xml)
+        android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h)
+        if "<!--ANDROID-KEYBINDS-->" in rc_xml:
+            rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
+        android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h)
+        if "<!--ANDROID-WINDOW-RULES-->" in rc_xml:
+            rc_xml = rc_xml.replace("<!--ANDROID-WINDOW-RULES-->", android_rules)
+        elif android_rules:
+            rc_xml = rc_xml.replace("</windowRules>", android_rules + "\n  </windowRules>")
+        changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
+        changed |= write(os.path.join(dst, "autostart"),
+                         _read_text(os.path.join(src, "autostart")))
+        changed |= write(os.path.join(dst, "themerc-override"), theme)
+    except OSError as e:
+        log(f"labwc sablon: {e}")
 
     # Chromium: a snap indítója minden indításnál beolvassa.
     write(CHROME_INIT,
@@ -266,8 +400,40 @@ def generate(s, factor):
 
 
 def reconfigure_labwc():
-    if os.environ.get("LABWC_PID"):
-        run(["labwc", "--reconfigure"], 5)
+    pid = os.environ.get("LABWC_PID")
+    if not pid and os.environ.get("WAYLAND_DISPLAY"):
+        rc, out, _ = run(["pgrep", "-u", str(os.getuid()), "-x", "labwc"], 2)
+        if rc == 0 and out.strip():
+            pid = out.strip().splitlines()[0]
+    if pid:
+        try:
+            r = subprocess.run(["labwc", "--reconfigure"], capture_output=True, text=True, timeout=5,
+                               env=dict(os.environ, LC_ALL="C", LANG="C", LABWC_PID=pid))
+            return r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return False
+
+
+def sync_android_density(async_if_stopped=False):
+    """Újraszámolja az Android sűrűséget (prop + élő wm density, ha fut)."""
+    if os.environ.get("PTH_TEST"):
+        return
+    root_helper = "/opt/pi5-touch-home/pi5-touch-home-root"
+    if not os.path.isfile(root_helper):
+        return
+    try:
+        import android as pth_android
+        if not pth_android.is_installed():
+            return
+    except Exception:
+        return
+    cmd = ["sudo", "-n", root_helper, "android-tune"]
+    if async_if_stopped:
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        run(cmd, 15)
 
 
 def restart_panels():
@@ -278,20 +444,25 @@ def restart_panels():
     run(["pkill", "-u", str(os.getuid()), "-f", "/opt/pi5-touch-home/launcher.py$"], 5)
 
 
-def apply_current(factor=None):
+def apply_current(factor=None, cur=None):
     """A valódi kimenet szerint generál, és ha kell, a labwc-t újratölti."""
     st = state()
     factor = st["scale_factor"] if factor is None else factor
-    cur = current()
-    width = cur[1] if cur else parse_mode(st["mode"])[0]
-    if generate(ui_scale(width, factor), factor):
+    cur = cur if cur is not None else current()
+    w, h = _active_dims(st, cur=cur)
+    if generate(ui_scale(w, factor), factor, width=w, height=h):
         reconfigure_labwc()
 
 
 # ---------------- parancsok ----------------
 def cmd_prepare():
     st = state()
-    generate(ui_scale(parse_mode(st["mode"])[0], st["scale_factor"]), st["scale_factor"])
+    w, h = _active_dims(st)
+    generate(ui_scale(w, st["scale_factor"]), st["scale_factor"], width=w, height=h)
+
+
+def cmd_window_rules():
+    apply_current()
 
 
 def cmd_apply():
@@ -301,9 +472,18 @@ def cmd_apply():
     except OSError:
         pass
     w, h = parse_mode(st["mode"])
-    if not set_mode(w, h):
+    outs = outputs()
+    cur = current(outs)
+    ok = set_mode(w, h, outs=outs, cur=cur)
+    if not ok:
         log(f"a megjegyzett mód ({st['mode']}) nem állítható be, marad a mostani")
-    apply_current()
+        width, height = (cur[1], cur[2]) if cur else (w, h)
+    else:
+        width, height = (w, h) if cur else parse_mode(st["mode"])
+    factor = st["scale_factor"]
+    if generate(ui_scale(width, factor), factor, width=width, height=height):
+        reconfigure_labwc()
+    sync_android_density(async_if_stopped=True)
 
 
 def cmd_modes():
@@ -335,9 +515,18 @@ def cmd_set(mode):
     save(TRIAL, {"old": old, "new": f"{w}x{h}", "deadline": deadline})
     log(f"próba: {old} -> {w}x{h}")
     apply_current()
+    sync_android_density()
     restart_panels()
     if os.fork() == 0:
         os.setsid()
+        try:
+            devnull = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(devnull, fd)
+            if devnull > 2:
+                os.close(devnull)
+        except OSError:
+            pass
         time.sleep(max(1.0, deadline - time.time()) + 1)
         t = load(TRIAL, None)
         if t and t.get("deadline") == deadline:
@@ -351,10 +540,17 @@ def cmd_keep():
     t = load(TRIAL, None)
     if not t:
         return 0
+    # A próbafájl törlése a „foglalás”: ha közben a lejárati őr már visszaállított
+    # (és törölte), nem mentjük el az új módot, és nem száll el a parancs sem.
+    try:
+        os.remove(TRIAL)
+    except FileNotFoundError:
+        log("megtartás: a próba már lejárt / visszaállt")
+        return 0
     st = state()
     st["mode"] = t["new"]
     save(STATE, st)
-    os.remove(TRIAL)
+    sync_android_density()
     log(f"megtartva: {t['new']}")
     return 0
 
@@ -368,6 +564,7 @@ def cmd_revert():
     w, h = parse_mode((t or {}).get("old") or state()["mode"])
     set_mode(w, h)
     apply_current()
+    sync_android_density()
     restart_panels()
     log(f"visszaállítva: {w}x{h}")
     return 0
@@ -408,6 +605,7 @@ def cmd_scale(val):
     save(STATE, st)
     log(f"felületméret: {f:.2f}")
     apply_current(f)
+    sync_android_density()
     restart_panels()
     return 0
 
@@ -415,7 +613,7 @@ def cmd_scale(val):
 def main(argv):
     cmds = {"prepare": cmd_prepare, "apply": cmd_apply, "modes": cmd_modes,
             "keep": cmd_keep, "revert": cmd_revert, "desktop": cmd_desktop,
-            "desktop-end": cmd_desktop_end}
+            "desktop-end": cmd_desktop_end, "window-rules": cmd_window_rules}
     if len(argv) == 3 and argv[1] == "set":
         return cmd_set(argv[2])
     if len(argv) == 3 and argv[1] == "scale":

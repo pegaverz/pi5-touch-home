@@ -15,9 +15,14 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
+
+_PERF_T0 = time.perf_counter()
+_PERF_ON = os.environ.get("PTH_PERF") == "1"
+_PERF_BENCH = os.environ.get("PTH_PERF_BENCH") == "1"
 
 # Hibanapló. A GTK visszahívásokban keletkező hiba nem állítja le a launchert, de
 # az Ubuntu hibajelentője (apport) a sys.excepthook-on keresztül "összeomlásként"
@@ -45,30 +50,15 @@ def log_exception(exc_type, exc, tb):
 sys.excepthook = log_exception
 threading.excepthook = lambda a: log_exception(a.exc_type, a.exc_value, a.exc_traceback)
 
-# Pi 5 (v3d) + GTK 4.24: az alapértelmezett renderelő görgetéskor összekeveri az
-# ikonokat; az "ngl" stabil. A gi importok előtt kell beállítani.
-os.environ.setdefault("GSK_RENDERER", "ngl")
+# Pi 5 (v3d) + GTK 4.24: az alapértelmezett (vulkan) lassan indul (~2,6 mp) és
+# görgetéskor összekeveri az ikonokat; az "ngl"-t GTK 4.24-ben "gl"-re nevezték át.
+# A "gl" a leggyorsabb és legalacsonyabb CPU-terhelésű (gi importok előtt kell).
+os.environ.setdefault("GSK_RENDERER", "gl")
 
-import gi  # noqa: E402
-
-gi.require_version("Gtk", "4.0")
-gi.require_version("Gdk", "4.0")
-gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
-
-# ------------------------------------------------------------------
-# BEÁLLÍTÁSOK (settings.json – általános alapértékek, személyes adat nélkül)
-# ------------------------------------------------------------------
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import audio as pth_audio  # noqa: E402
-import first_run as pth_first_run  # noqa: E402
-import power_menu as pth_power_menu  # noqa: E402
-import services_ui as pth_services_ui  # noqa: E402
+import android as pth_android  # noqa: E402
+import android_sleep as pth_android_sleep  # noqa: E402
 import settings as pth_settings  # noqa: E402
-import settings_ui as pth_settings_ui  # noqa: E402
-import theme as pth_theme  # noqa: E402
-import tiles as pth_tiles  # noqa: E402
-import updates as pth_updates  # noqa: E402
 
 # A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
 # a ~/.chromium-browser.init-be írja, a snap indítója minden indításnál beolvassa
@@ -80,16 +70,28 @@ CHROME = [
     "--touch-events=enabled",
     "--lang=hu", "--accept-lang=hu-HU,hu",                      # magyar oldalak
     "--ignore-gpu-blocklist", "--enable-gpu-rasterization",     # GPU-s rajzolás
+    "--enable-zero-copy",
+    "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading",
+    # RAM-gyorsítótár a snap privát futásidejű könyvtárában (nem a közös /tmp alatt)
+    "--disk-cache-dir=" + os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(),
+                                       "snap.chromium", "chromium-cache"),
+    "--disk-cache-size=134217728",
 ]
 
-# Android (Waydroid): elindítja, ha még nem fut
-ANDROID_UP = ("waydroid status | grep -q 'Session:.*RUNNING' "
-              "|| { waydroid session start & sleep 12; }; ")
-ANDROID_STOP = ["waydroid", "session", "stop"]
+ANDROID_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "android.py")
 
 
 def android_app(pkg):
-    return ["bash", "-c", ANDROID_UP + f"waydroid app launch {pkg}"]
+    return ["python3", ANDROID_SCRIPT, "launch", str(pkg)]
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def build_apps(cfg):
@@ -144,24 +146,109 @@ def launch_tile_entry(entry):
     cmd = entry[2]
     if isinstance(cmd, tuple) and len(cmd) == 2 and cmd[0] == "desktop_id":
         did = cmd[1]
-        info = Gio.DesktopAppInfo.new(did)
-        if info is not None:
-            try:
-                disp = Gdk.Display.get_default()
-                ctx = disp.get_app_launch_context() if disp else None
-                info.launch([], ctx)
-                return True
-            except GLib.Error:
-                pass
+        try:
+            import gi as _gi
+            _gi.require_version("Gtk", "4.0")
+            from gi.repository import Gdk as _Gdk, Gio as _Gio, GLib as _GLib
+            info = _Gio.DesktopAppInfo.new(did)
+            if info is not None:
+                try:
+                    disp = _Gdk.Display.get_default()
+                    ctx = disp.get_app_launch_context() if disp else None
+                    info.launch([], ctx)
+                    return True
+                except _GLib.Error:
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
         return spawn(["gtk-launch", did.removesuffix(".desktop")])
     return spawn(cmd)
+
+
+# labwc ablak-azonosító minta (rc.xml identifier attribútum): csak ezek a karakterek mehetnek át
+_KEYBIND_MATCH_RE = re.compile(r"[A-Za-z0-9._*-]{1,128}")
+
+
+def keybinds_xml_for(apps):
+    """labwc gyorsbillentyűk (W-1..W-9, W-0, W-minus, W-equal → 1..12 csempe)."""
+    from xml.sax.saxutils import quoteattr
+    out = []
+    for i, (name, _s, _c, _st, match) in enumerate(apps[:pth_settings.MAX_TILES]):
+        key = pth_settings.tile_keybind_key(i)
+        if not key:
+            continue
+        if match and not _KEYBIND_MATCH_RE.fullmatch(str(match)):
+            # Érvénytelen ablakminta: a gyorsbillentyű csak indít (nem keresi a nyitott ablakot)
+            sys.stderr.write(f"pi5-touch-home: a(z) {name!r} csempe ablakmintája érvénytelen "
+                             f"({str(match)[:40]!r}), a W-{key} csak indít\n")
+            match = None
+        if not match:  # mindig a parancs fut (pl. Android: maga indít/vár és hozza előre)
+            out.append(f"""    <keybind key="W-{key}" overrideInhibition="yes">
+      <action name="Execute" command="python3 /opt/pi5-touch-home/launcher.py --open {i}" />
+    </keybind>""")
+            continue
+        out.append(f"""    <keybind key="W-{key}" overrideInhibition="yes">
+      <action name="ForEach">
+        <query identifier={quoteattr(match)} />
+        <then><action name="Focus" /><action name="Raise" /></then>
+        <none><action name="Execute" command="python3 /opt/pi5-touch-home/launcher.py --open {i}" /></none>
+      </action>
+    </keybind>""")
+    return "\n".join(out)
 
 
 SETTINGS = pth_settings.load()
 APPS = build_apps(SETTINGS)
 
+# Gyors CLI ág: labwc gyorsbillentyűk (--keybinds / --open N) a GTK importja nélkül
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--keybinds", "--open"):
+    if sys.argv[1] == "--keybinds":
+        print(keybinds_xml_for(APPS))
+    elif len(sys.argv) > 2:
+        try:
+            idx = int(sys.argv[2])
+        except ValueError:
+            idx = -1
+        if 0 <= idx < len(APPS):
+            launch_tile_entry(APPS[idx])
+    sys.exit(0)
+
+_PERF_T_GI0 = time.perf_counter()
+import cairo  # noqa: E402
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+_PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
+
+# ------------------------------------------------------------------
+# BEÁLLÍTÁSOK (settings.json – általános alapértékek, személyes adat nélkül)
+# ------------------------------------------------------------------
+_PERF_T_MOD0 = time.perf_counter()
+import android_ui as pth_android_ui  # noqa: E402
+import audio as pth_audio  # noqa: E402
+import first_run as pth_first_run  # noqa: E402
+import perf as pth_perf  # noqa: E402
+import power_menu as pth_power_menu  # noqa: E402
+import post_update as pth_post_update  # noqa: E402
+import preload as pth_preload  # noqa: E402
+import services_ui as pth_services_ui  # noqa: E402
+import settings_ui as pth_settings_ui  # noqa: E402
+import theme as pth_theme  # noqa: E402
+import tiles as pth_tiles  # noqa: E402
+import updates as pth_updates  # noqa: E402
+_PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
+pth_perf.install_subprocess_hook()
+pth_perf.mark("import_gi", _PERF_T_GI_MS)
+pth_perf.mark("import_modules", _PERF_T_MOD_MS)
+
 TIMER_PRESETS = [3, 5, 10, 15, 20, 30]  # perc
 ALARM_SECONDS = 30  # a riasztás legfeljebb ennyi ideig szól, utána magától leáll
+# A launcher újraindulása (pl. app-frissítés) alatt lejárt időzítő ennyi mp-en belül
+# még megszólal; a régebben lejártat csendben eldobjuk.
+TIMER_RESUME_GRACE = 600
 ALARM_WAV = os.path.expanduser("~/.cache/pi5-touch-home/timer-v1.wav")
 LOW_VOLT = 4.80  # e alatt a táp kijelzés figyelmeztet
 
@@ -171,6 +258,8 @@ BOOT_LOG = os.path.expanduser("~/.cache/pi5-touch-home/boots.json")
 
 # Root műveletek (ventilátor, SSD SMART, órajel, SMB): csak ez a segéd fut jelszó nélkül
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
+# vcgencmd rootként: csak a root segéd fix, olvasó lekérdezései (sudoersben nincs nyers vcgencmd)
+VCG_ROOT = f"sudo -n {ROOT_HELPER} vcgencmd"
 FAN_STEPS = [20, 40, 60, 80, 100]   # kézi fokozatok (%)
 FAN_SAFE_TEMP = 75                  # kézi módban e felett (°C) visszavált automatikusra
 SPEED_MB = 512                      # SSD sebességmérés mérete
@@ -232,33 +321,60 @@ def _solar(dt_utc):
     return eqt, decl, hour
 
 
+def _latlon():
+    """A beállított hely (fok), véges és tartományon belüli értékekkel
+    (szélesség ±89.9°); hibás értéknél a gyári alapérték."""
+    loc = SETTINGS.get("location") or {}
+    lat = pth_settings.coord(loc.get("lat"), 89.9)
+    lon = pth_settings.coord(loc.get("lon"), 180.0)
+    return (47.4979 if lat is None else lat), (19.0402 if lon is None else lon)
+
+
 def sun_elevation(dt):
     """Nap magassága fokban egy (időzónás) időpontban."""
-    loc = SETTINGS["location"]
+    lat_d, lon_d = _latlon()
     eqt, decl, hour = _solar(dt.astimezone(datetime.timezone.utc))
-    ha = math.radians((hour * 60 + eqt + 4 * loc["lon"]) / 4 - 180)
-    lat = math.radians(loc["lat"])
+    ha = math.radians((hour * 60 + eqt + 4 * lon_d) / 4 - 180)
+    lat = math.radians(lat_d)
     cz = (math.sin(lat) * math.sin(decl)
           + math.cos(lat) * math.cos(decl) * math.cos(ha))
     return 90 - math.degrees(math.acos(max(-1.0, min(1.0, cz))))
 
 
+_SUN_EVENTS_CACHE = {}
+
+
 def sun_events(day):
-    """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None)."""
-    loc = SETTINGS["location"]
+    """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None).
+
+    Napi gyorsítótárban (nap + hely + időzóna szerint): a fénysáv, a napkelte-felirat
+    és a Kezdőlap beállítások oldal percenként többször is kéri."""
+    lat_d, lon_d = _latlon()
+    key = (day, lat_d, lon_d, time.timezone, time.daylight)
+    hit = _SUN_EVENTS_CACHE.get(key)
+    if hit is None:
+        if len(_SUN_EVENTS_CACHE) > 16:
+            _SUN_EVENTS_CACHE.clear()
+        hit = _SUN_EVENTS_CACHE[key] = _sun_events_calc(day, lat_d, lon_d)
+    return hit
+
+
+def _sun_events_calc(day, lat_d, lon_d):
     noon = datetime.datetime(day.year, day.month, day.day, 12,
                              tzinfo=datetime.timezone.utc)
     eqt, decl, _ = _solar(noon)
-    lat = math.radians(loc["lat"])
-    c = ((math.cos(math.radians(90.833)) - math.sin(lat) * math.sin(decl))
-         / (math.cos(lat) * math.cos(decl)))
+    lat = math.radians(lat_d)
+    denom = math.cos(lat) * math.cos(decl)
+    if abs(denom) < 1e-9:
+        return None, None
+    c = (math.cos(math.radians(90.833)) - math.sin(lat) * math.sin(decl)) / denom
     if not -1 <= c <= 1:
         return None, None
     ha = math.degrees(math.acos(c))
     base = datetime.datetime(day.year, day.month, day.day,
                              tzinfo=datetime.timezone.utc)
-    rise = base + datetime.timedelta(minutes=720 - 4 * (loc["lon"] + ha) - eqt)
-    sset = base + datetime.timedelta(minutes=720 - 4 * (loc["lon"] - ha) - eqt)
+    rise = base + datetime.timedelta(minutes=720 - 4 * (lon_d + ha) - eqt)
+    sset = base + datetime.timedelta(minutes=720 - 4 * (lon_d - ha) - eqt)
     return rise.astimezone(), sset.astimezone()
 
 
@@ -299,13 +415,42 @@ def now():
 
 
 # ---------------- segédfüggvények ----------------
-def run(cmd, timeout=30):
+def run(cmd, timeout=30, input=None):  # noqa: A002
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input,
                            env=dict(os.environ, LC_ALL="C", LANG="C"))
         return r.returncode, r.stdout, r.stderr
     except Exception as e:  # noqa: BLE001
         return 1, "", str(e)
+
+
+def _nm_con_uuids():
+    rc, out, _ = run(["nmcli", "-t", "-f", "UUID", "con", "show"], 10)
+    return set(out.split()) if rc == 0 else None
+
+
+def wifi_connect(ssid, pw=None, timeout=60):
+    """WiFi csatlakozás nmcli-vel (blokkoló, háttérszálból hívd).
+
+    A jelszó nem kerül parancssorba (ott a folyamatlistában bárki látná): az
+    `nmcli --ask` titokügynöke a standard bemenetről olvassa. Sikertelen
+    próbálkozás után csak az ezzel újonnan létrejött profil törlődik, a korábbi,
+    működő profil (ugyanazzal a névvel) megmarad."""
+    if not pw:
+        return run(["nmcli", "dev", "wifi", "connect", ssid], timeout)
+    before = _nm_con_uuids()
+    res = run(["nmcli", "--ask", "dev", "wifi", "connect", ssid], timeout, input=pw + "\n")
+    if res[0] != 0 and before is not None:
+        for uuid in sorted((_nm_con_uuids() or set()) - before):
+            run(["nmcli", "con", "delete", "uuid", uuid], 15)
+    return res
+
+
+def wifi_connect_async(ssid, pw, done, timeout=60):
+    def worker():
+        res = wifi_connect(ssid, pw, timeout)
+        GLib.idle_add(done, *res)
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def run_async(cmd, done=None, timeout=30):
@@ -316,21 +461,24 @@ def run_async(cmd, done=None, timeout=30):
     threading.Thread(target=worker, daemon=True).start()
 
 
-def spawn(cmd):
-    try:
-        subprocess.Popen(cmd, start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return True
-    except FileNotFoundError:
-        return False
+_ALARM_WAV_LOCK = threading.Lock()
 
 
 def make_alarm_wav(path=ALARM_WAV, seconds=ALARM_SECONDS):
     """Kellemes, kéthangú csengő (C6–E6), 2 mp-enként, halkan indul és erősödik.
 
-    Egyetlen fájl, egyetlen lejátszó folyamat: leállításkor azonnal elhallgat."""
+    Egyetlen fájl, egyetlen lejátszó folyamat: leállításkor azonnal elhallgat.
+    Lassú (másodpercekig számol): csak háttérszálon hívható; a zár miatt az indulási
+    előkészítés és egy közben induló riasztás nem írja egyszerre a fájlt."""
     if os.path.exists(path):
         return path
+    with _ALARM_WAV_LOCK:
+        if os.path.exists(path):
+            return path
+        return _make_alarm_wav_locked(path, seconds)
+
+
+def _make_alarm_wav_locked(path, seconds):
     import array
     import wave
     sr = 22050
@@ -451,9 +599,21 @@ def load_json(path, default):
 def save_json(path, data):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(path + ".tmp", path)
+        fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp",
+                                   dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError:
         pass
 
@@ -615,15 +775,23 @@ def cpu_clock_text(now_mhz, set_mhz):
     return txt
 
 
+_VERSION_CACHE = None
+
+
 def version_text():
     """„v0.1.0 (56ee434, 12.03.)” vagy „v0.1.0”, nem commitolt fájloknál „ +módosítva”."""
+    global _VERSION_CACHE
+    if _VERSION_CACHE is not None:
+        return _VERSION_CACHE
     p = (read_text(VERSION_FILE) or "").split()
     if not p:
-        return "ismeretlen (a config.sh még nem írta ki)"
+        _VERSION_CACHE = "ismeretlen (a config.sh még nem írta ki)"
+        return _VERSION_CACHE
     mod = "modified" in p or "modositva" in p
     tokens = [t for t in p if t not in ("modified", "modositva", "-")]
     if not tokens or tokens[0] == "ismeretlen":
-        return "ismeretlen" + (" +módosítva" if mod else "")
+        _VERSION_CACHE = "ismeretlen" + (" +módosítva" if mod else "")
+        return _VERSION_CACHE
     rel = tokens[0] if tokens[0].startswith("v") or "." in tokens[0] else ""
     rest = tokens[1:] if rel else tokens
     commit = ""
@@ -645,7 +813,8 @@ def version_text():
         txt = commit or "ismeretlen"
     if mod:
         txt += " +módosítva"
-    return txt
+    _VERSION_CACHE = txt
+    return _VERSION_CACHE
 
 
 def read_kv(path):
@@ -881,8 +1050,20 @@ def scale_css(css):
     return re.sub(r"(-?\d+)px", one, css)
 
 
+_DISP_STATE_CACHE = (None, None)
+
+
 def display_state():
-    return load_json(DISPLAY_STATE, {})
+    global _DISP_STATE_CACHE
+    try:
+        mt = os.stat(DISPLAY_STATE).st_mtime_ns
+    except OSError:
+        return {}
+    if _DISP_STATE_CACHE[0] == mt and _DISP_STATE_CACHE[1] is not None:
+        return _DISP_STATE_CACHE[1]
+    data = load_json(DISPLAY_STATE, {})
+    _DISP_STATE_CACHE = (mt, data)
+    return data
 
 
 def detect_scale():
@@ -980,6 +1161,7 @@ button { background-image: none; border: none; box-shadow: none; border-radius: 
 .app-small  { padding: 12px 18px; }
 .app-small .app-name { font-size: 40px; }
 .app-small .app-sub  { font-size: 18px; }
+.tile-spin  { margin-start: 10px; }
 .tile-row   { padding: 8px; }
 
 .t-title    { font-size: 19px; letter-spacing: 2px; }
@@ -1028,9 +1210,10 @@ passwordentry, entry {{ background: {block}; color: {fg}; border: 2px solid {lin
 passwordentry:focus-within, entry:focus-within {{ border-color: {fg}; }}
 .dim, .key, .app-sub, .t-title, .t-unit, .status {{ color: {dim}; }}
 button {{ background: {block}; color: {fg}; }}
-window:not(.no-anim) button {{ transition: background-color 110ms ease; }}
+window:not(.no-anim) button {{ transition: background-color 60ms ease, transform 60ms ease; }}
 button:hover, button:focus, button:focus-visible {{ background: {block}; outline: none; }}
 button:active {{ background: {press}; }}
+window:not(.no-anim) button:active {{ transform: scale(0.985); }}
 button.on, button.on:hover, button.on:focus, button.on:focus-visible {{ background: {accent}; color: {accent_fg}; }}
 button.on label, button.on .dim {{ color: {accent_fg}; }}
 button.on:active {{ background: {accent_press}; }}
@@ -1047,6 +1230,17 @@ progressbar.upd-progress progress {{ background: {accent}; }}
 .app:active {{ background: {press}; }}
 .app.on, .app.on:hover, .app.on:focus {{ background: {accent}; color: {accent_fg}; }}
 .app.on label, .app.on .app-sub {{ color: {accent_fg}; }}
+@keyframes tile-pulse {{
+  0% {{ background-color: {block}; }}
+  50% {{ background-color: {accent}; }}
+  100% {{ background-color: {block}; }}
+}}
+.app.launching, .app.launching:hover, .app.launching:focus {{ background: {accent}; color: {accent_fg}; }}
+.app.launching label, .app.launching .app-sub {{ color: {accent_fg}; }}
+window:not(.no-anim) .app.launching {{ animation: tile-pulse 1.1s ease-in-out infinite; }}
+window:not(.no-anim) .app.launching label, window:not(.no-anim) .app.launching .app-sub {{ color: {fg}; }}
+.app.launch-err, .app.launch-err:hover, .app.launch-err:focus {{ background: {danger}; color: {danger_fg}; }}
+.app.launch-err label, .app.launch-err .app-sub {{ color: {danger_fg}; }}
 .tile-row {{ background: {block}; }}
 .tile-row button:not(.danger):not(.on) {{ background: {press}; }}
 .rule {{ background: {line}; min-height: 2px; min-width: 2px; }}
@@ -1074,11 +1268,14 @@ button:disabled, button:disabled label {{ opacity: 0.35; }}
 # ---------------- alkalmazás ----------------
 class Launcher(Gtk.Application):
     def __init__(self):
-        # Tesztpéldány (PTH_TEST) a futó launcher mellett: ne vegye át a nevét.
-        flags = (Gio.ApplicationFlags.NON_UNIQUE if os.environ.get("PTH_TEST")
+        # Tesztpéldány (PTH_TEST / PTH_PERF_BENCH) a futó launcher mellett: ne vegye át a nevét.
+        flags = (Gio.ApplicationFlags.NON_UNIQUE
+                 if (os.environ.get("PTH_TEST") or _PERF_BENCH)
                  else Gio.ApplicationFlags(0))
         super().__init__(application_id="io.pi5touchhome.Launcher", flags=flags)
         self.win = None
+        self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
+        self._press_releases = 0
         self.dyn = None
         self.colors = {}
         self.timer_end = None      # datetime, ha fut
@@ -1088,7 +1285,6 @@ class Launcher(Gtk.Application):
         self.alarm_end_src = 0
         self.alarm_proc = None
         self.volume = None
-        self.android = "?"
         self.cfg = load_json(STATE_PATH, {})
         self.speed_running = False
         self.disk = None
@@ -1100,6 +1296,32 @@ class Launcher(Gtk.Application):
         self._trial_busy = False
         self._trial_rt = None
         self._load_proc = None
+        self._last_clock = None
+        self._last_date = None
+        self._last_tleft = None
+        self._last_status_poll = 0.0
+        self._last_power_poll = 0.0
+        self._last_vnc_poll = 0.0
+        self._band_dirty = False
+        self._band_cache = None
+        self._drawer_sig = None
+        self._drawer_gen = 0
+        self.nav_stack = []
+        self._active_launch = None
+        # Közös jelző: egyszerre csak egy Android indítás / leállítás / ébresztés fusson
+        # (Beállítások › Android, Kikapcsolás menü, automatikus indítás)
+        self._android_op_busy = False
+        self._desk_sync_src = 0
+        self._clk_arm_src = 0
+        self._vcg_prefix = None
+        self._clk_static_cfg = None
+
+    def do_shutdown(self):
+        # kilépéskor a háttérfigyelő pactl subscribe folyamata se maradjon árván
+        mon = getattr(self, "audio_monitor", None)
+        if mon is not None:
+            mon.stop(timeout=0.5)
+        Gtk.Application.do_shutdown(self)
 
     # ---------- indulás ----------
     def do_activate(self):
@@ -1118,6 +1340,7 @@ class Launcher(Gtk.Application):
         settings.set_property("gtk-application-prefer-dark-theme", False)
         global UI_SCALE
         UI_SCALE = detect_scale()
+        _t_css0 = time.perf_counter()
         static = Gtk.CssProvider()
         self._css_load(static, scale_css(STATIC_CSS))
         Gtk.StyleContext.add_provider_for_display(
@@ -1125,6 +1348,8 @@ class Launcher(Gtk.Application):
         self.dyn = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), self.dyn, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        _t_css_ms = (time.perf_counter() - _t_css0) * 1000.0
+        pth_perf.mark("css_load", _t_css_ms)
 
         self.win = Gtk.ApplicationWindow(application=self, title="Kezdőképernyő")
         # A dokk Kezdőlapja (labwc W-h) D-Bus-on hívja: bármelyik belső oldalról
@@ -1138,8 +1363,11 @@ class Launcher(Gtk.Application):
                                transition_duration=120)
         self.root_overlay = Gtk.Overlay(hexpand=True, vexpand=True)
         self.root_overlay.set_child(self.stack)
+        _t_build0 = time.perf_counter()
         self.tiles_mgr = pth_tiles.TilesManager(self, sys.modules[__name__])
+        _t_home0 = time.perf_counter()
         self.stack.add_named(self._build_home(), "home")
+        _t_home_ms = (time.perf_counter() - _t_home0) * 1000.0
         self.stack.add_named(self._build_wifi(), "wifi")
         self.stack.add_named(self._build_bt(), "bt")
         self.stack.add_named(self._build_drawer(), "apps")
@@ -1149,20 +1377,30 @@ class Launcher(Gtk.Application):
         self.settings_ui.add_all_pages(self.stack)
         self.services_ui = pth_services_ui.ServicesUI(self, sys.modules[__name__])
         self.services_ui.add_all_pages(self.stack)
+        self.android_ui = pth_android_ui.AndroidUI(self, sys.modules[__name__])
+        self.android_ui.add_pages(self.stack)
         self.updates_panel = pth_updates.UpdatesPanel(
             self, sys.modules[__name__], self.settings_ui.updates_box)
         self.settings_ui.updates_widget = self.updates_panel
+        if pth_settings.LOAD_ERROR:
+            self.settings_ui.sys_cfg_status.set_label(
+                "Sérült settings.json – alapértékekkel indult. Az első mentéskor a régi fájl "
+                "settings.json.broken-… néven megmarad.")
         self.tiles_mgr.add_pages(self.stack, self.root_overlay)
         self.first_run = pth_first_run.FirstRunWizard(self, sys.modules[__name__])
         self.stack.add_named(self.first_run.page, "first_run")
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
         self.win.set_child(self.root_overlay)
+        _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
+        pth_perf.mark("build_home", _t_home_ms)
+        pth_perf.mark("build_pages", _t_build_ms)
         self.apply_animations()
 
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.win.add_controller(keys)
+        self._init_press_reset()
 
         size = os.environ.get("PTH_SIZE")  # csak teszteléshez, pl. 1920x992
         if size:
@@ -1173,6 +1411,30 @@ class Launcher(Gtk.Application):
             self.win.maximize()  # nem fullscreen: az alsó dokk látszódjon
         self.win.present()
         self.win.set_focus(None)
+        self.win.connect("notify::is-active", self._on_win_active_changed)
+        if _PERF_ON or _PERF_BENCH:
+            _perf_timings = {
+                "import_gi_ms": round(_PERF_T_GI_MS, 2),
+                "import_modules_ms": round(_PERF_T_MOD_MS, 2),
+                "css_load_ms": round(_t_css_ms, 2),
+                "build_home_ms": round(_t_home_ms, 2),
+                "build_pages_ms": round(_t_build_ms, 2),
+                "activate_to_present_ms": round((time.perf_counter() - _PERF_T0) * 1000.0, 2),
+            }
+            _first_done = {"v": False}
+
+            def _on_first_frame(_w, _clk):
+                if _first_done["v"]:
+                    return False
+                _first_done["v"] = True
+                ff_ms = round((time.perf_counter() - _PERF_T0) * 1000.0, 2)
+                _perf_timings["first_frame_ms"] = ff_ms
+                pth_perf.mark("first_frame", ff_ms)
+                if _PERF_BENCH:
+                    pth_perf.run_benchmark(self, _perf_timings)
+                return False
+
+            self.win.add_tick_callback(_on_first_frame)
         test = bool(os.environ.get("PTH_TEST"))
         if not test:
             GLib.idle_add(self._boot_mark, priority=GLib.PRIORITY_LOW)
@@ -1182,22 +1444,36 @@ class Launcher(Gtk.Application):
                 get_auto_switch=lambda: bool((SETTINGS.get("audio") or {}).get("bt_auto_switch", True)),
                 on_change=lambda: GLib.idle_add(self._on_audio_event),
             )
+            self.android_sleep = pth_android_sleep.AndroidSleepManager(
+                get_sleep_minutes=lambda: (SETTINGS.get("android") or {}).get("sleep_minutes", 10),
+                on_state_change=lambda _st: GLib.idle_add(lambda: (self._poll_status(force=True), False)[1]),
+            )
+            if not _PERF_BENCH:
+                self.android_sleep.start()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
         self._ask_check()
         if not self.ask_trial and pth_first_run.should_show_first_run(SETTINGS):
             self.first_run.start()
 
+        self._timer_restore()
         self._recolor()
         self._tick()
         GLib.timeout_add_seconds(1, self._tick)
         GLib.timeout_add_seconds(60, self._recolor)
-        self._poll_status()
+        # Az első képkocka után fussanak a kezdeti alrendszer-lekérdezések (ne akadjon a rajzolás)
+        GLib.timeout_add(450, lambda: (self._poll_status(force=True), False)[1])
         GLib.timeout_add_seconds(10, self._poll_status)
-        self._poll_power()
+        GLib.timeout_add(550, lambda: (self._poll_power(force=True), False)[1])
         GLib.timeout_add_seconds(5, self._poll_power)
-        self._poll_vnc()
+        GLib.timeout_add(650, lambda: (self._poll_vnc(force=True), False)[1])
         GLib.timeout_add_seconds(5, self._poll_vnc)
+        if not test and not _PERF_BENCH:
+            GLib.timeout_add_seconds(7, self._run_preload)
+            # Frissítés után a többi komponens (labwc, waybar, billentyűhang, hangszóró) is újratöltődik
+            GLib.timeout_add_seconds(3, lambda: (pth_post_update.maybe_reload_async(), False)[1])
+            if bool((SETTINGS.get("android") or {}).get("autostart", False)) and pth_android.is_installed():
+                GLib.timeout_add_seconds(12, self._autostart_android)
         threading.Thread(target=make_alarm_wav, daemon=True).start()
         demo = os.environ.get("PTH_DEMO_TIMER")  # csak teszteléshez
         if demo:
@@ -1231,7 +1507,7 @@ class Launcher(Gtk.Application):
                 dp = "perf"
             if dp == "password":
                 host = pth_settings.safe_hostname()
-                user = os.environ.get("USER", "felhasznalo")
+                user = pth_settings.login_user("felhasznalo")
                 self._open_password("SMB fájlmegosztás bekapcsolása",
                                     f"Felhasználónév: {user} · Elérés: \\\\{host}\\Könyvtár",
                                     "Bekapcsolás", "svc_smb", lambda _pw: None)
@@ -1288,6 +1564,8 @@ class Launcher(Gtk.Application):
                     print(f"BOUNDS page x={r.get_x():.0f} w={r.get_width():.0f}", flush=True)
                 return False
             GLib.timeout_add(4000, bounds)
+        if os.environ.get("PTH_TEST_PRESS"):  # csak teszteléshez: nem marad kiemelt sor
+            GLib.timeout_add(3000, self._test_press, os.environ["PTH_TEST_PRESS"].split(","))
 
     @staticmethod
     def _css_load(provider, css):
@@ -1307,14 +1585,18 @@ class Launcher(Gtk.Application):
             if hasattr(self, "power_btn"):
                 self.power_btn.set_child(pth_power_menu.make_power_icon(c["fg"], px(40)))
         if hasattr(self, "band"):
-            self.band.queue_draw()
+            if self.stack.get_visible_child_name() == "home":
+                self.band.queue_draw()
+                self._band_dirty = False
+            else:
+                self._band_dirty = True
         self._sun_text(n)
         return True
 
     def apply_animations(self):
         on = bool((SETTINGS.get("display") or {}).get("animations", True))
         ttype = Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE
-        dur_ms = 140 if on else 0
+        dur_ms = 170 if on else 0
         self.stack.set_transition_type(ttype)
         self.stack.set_transition_duration(dur_ms)
         if hasattr(self, "tstack"):
@@ -1336,7 +1618,7 @@ class Launcher(Gtk.Application):
         if hasattr(self, "apps_container") and getattr(self, "tiles_mgr", None) is not None:
             self.tiles_mgr.populate_home_grid(self.apps_container)
 
-    def show(self, name):
+    def show(self, name, push=True):
         if getattr(self, "power_menu", None) and self.power_menu.visible:
             self.power_menu.hide()
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
@@ -1345,11 +1627,33 @@ class Launcher(Gtk.Application):
             name = "settings"
         if name == "smb":
             name = "svc_smb"
-        if self.stack.get_visible_child_name() == "password" and name != "password":
+        cur = self.stack.get_visible_child_name()
+        # oldalváltás: a régi oldalon ne maradjon lenyomott / kiemelt sor (visszalépéskor látszana)
+        self.clear_press_state(self.stack.get_visible_child())
+        if name == "home":
+            self.nav_stack.clear()
+        elif push and cur and cur != name and cur not in ("password", "clean", "ask", "first_run"):
+            if not self.nav_stack or self.nav_stack[-1] != cur:
+                self.nav_stack.append(cur)
+        if cur == "password" and name != "password":
             self.pw_entry.set_text("")
             set_osk_visible(False)
         self.stack.set_visible_child_name(name)
-        if name == "wifi":
+        if self.win:
+            self.win.set_focus(None)
+        self.schedule_press_reset()
+        if name == "home":
+            if self._band_dirty and hasattr(self, "band"):
+                self._band_dirty = False
+                self.band.queue_draw()
+            now_m = time.monotonic()
+            if now_m - self._last_status_poll >= 8.0:
+                GLib.idle_add(lambda: (self._poll_status(force=True), False)[1])
+            if now_m - self._last_power_poll >= 4.5:
+                GLib.idle_add(lambda: (self._poll_power(force=True), False)[1])
+            if now_m - self._last_vnc_poll >= 4.5:
+                GLib.idle_add(lambda: (self._poll_vnc(force=True), False)[1])
+        elif name == "wifi":
             self.scan_wifi()
         elif name == "bt":
             self.scan_bt()
@@ -1362,8 +1666,288 @@ class Launcher(Gtk.Application):
                 self._fill_drawer()
         elif name in pth_services_ui.SERVICE_PAGES and getattr(self, "services_ui", None) is not None:
             self.services_ui.on_show(name)
+        elif name == "android_cfg" and getattr(self, "android_ui", None) is not None:
+            self.android_ui.on_show(name)
         elif getattr(self, "settings_ui", None) is not None:
             self.settings_ui.on_show(name)
+
+    # ---------- érintés: csak rövid lenyomás-visszajelzés, tartós kijelölés nincs ----------
+    # Érintőképernyőn a GTK a megérintett gombon bent hagyhatja a :active / :hover állapotot
+    # (ha a görgetés vagy az oldalváltás szakítja meg az érintést, vagy nem jön „leave”), így
+    # egy listasor sötétkék maradt, a következő érintésnél akár két sor is. A lenyomás alatti
+    # visszajelzés (:active, mint a csempéknél) megmarad; elengedéskor, görgetéskor és
+    # oldalváltáskor töröljük. A kiválasztott elemek .on osztálya ettől független.
+    _PRESS_FLAGS = Gtk.StateFlags.ACTIVE | Gtk.StateFlags.PRELIGHT
+    _PRESS_TYPES = (Gtk.Button, Gtk.FlowBoxChild, Gtk.ListBoxRow)
+
+    def _init_press_reset(self):
+        ctl = Gtk.EventControllerLegacy()
+        ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        ctl.connect("event", self._on_press_event)
+        self.win.add_controller(ctl)
+        # minden görgethető lista: görgetéskor sem marad lenyomott sor
+        todo = [self.win]
+        while todo:
+            w = todo.pop()
+            if isinstance(w, Gtk.ScrolledWindow):
+                w.get_vadjustment().connect(
+                    "value-changed", lambda _a, sw=w: self.schedule_press_reset(sw))
+            c = w.get_first_child()
+            while c is not None:
+                todo.append(c)
+                c = c.get_next_sibling()
+
+    def _on_press_event(self, ctl, event=None):
+        # A PyGObject a jel eseményparaméterét None-ként adhatja át: a vezérlőtől kérjük el
+        ev = event if event is not None else ctl.get_current_event()
+        if ev is not None and ev.get_event_type() in (
+                Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL, Gdk.EventType.BUTTON_RELEASE):
+            self._press_releases += 1
+            self.schedule_press_reset()
+        return False  # az eseményt nem nyeli el
+
+    def schedule_press_reset(self, root=None):
+        """A törlés az esemény feldolgozása után fut (a gomb előbb kapja meg az elengedést);
+        egy főciklus-körön belül a kérések összevonódnak."""
+        root = root or self.win
+        if root is None or root in self._press_reset_roots:
+            return
+        self._press_reset_roots.add(root)
+        if len(self._press_reset_roots) == 1:
+            GLib.idle_add(self._run_press_reset)
+
+    def _run_press_reset(self):
+        roots, self._press_reset_roots = self._press_reset_roots, set()
+        if self.win in roots:
+            roots = {self.win}
+        for r in roots:
+            self.clear_press_state(r)
+        return False
+
+    def clear_press_state(self, root):
+        """Lenyomott / kiemelt állapot törlése a látható részfán (Stacknél csak a látható lap)."""
+        n = 0
+        todo = [root] if root is not None else []
+        while todo:
+            w = todo.pop()
+            if isinstance(w, self._PRESS_TYPES) and w.get_state_flags() & self._PRESS_FLAGS:
+                w.unset_state_flags(self._PRESS_FLAGS)
+                n += 1
+            if isinstance(w, Gtk.Stack):
+                vc = w.get_visible_child()
+                if vc is not None:
+                    todo.append(vc)
+                continue
+            c = w.get_first_child()
+            while c is not None:
+                todo.append(c)
+                c = c.get_next_sibling()
+        return n
+
+    def _test_press(self, pages):
+        """Teszt (PTH_TEST_PRESS=oldal,oldal…|tap): a GTK érintés után bent hagyott
+        :active/:hover állapotát szimulálja két soron, majd oldalváltás + visszalépés,
+        görgetés és elengedés után kiírja, hány kiemelt elem maradt (PRESS … stuck=N).
+        „tap”: a Beállítások oldalon egy külső (wlrctl) valódi kattintásra vár."""
+        def stuck(root):
+            n, todo = 0, [root]
+            while todo:
+                w = todo.pop()
+                if isinstance(w, self._PRESS_TYPES) and w.get_state_flags() & self._PRESS_FLAGS:
+                    n += 1
+                if isinstance(w, Gtk.Stack):
+                    if w.get_visible_child() is not None:
+                        todo.append(w.get_visible_child())
+                    continue
+                c = w.get_first_child()
+                while c is not None:
+                    todo.append(c)
+                    c = c.get_next_sibling()
+            return n
+
+        def rows(page):
+            out, todo = [], [page]
+            while todo:
+                w = todo.pop(0)
+                if isinstance(w, Gtk.ScrolledWindow):
+                    todo = [w.get_child()]          # csak a görgethető lista elemei
+                    out = []
+                    continue
+                if isinstance(w, Gtk.Button) and w.get_mapped():
+                    out.append(w)
+                c = w.get_first_child()
+                while c is not None:
+                    todo.append(c)
+                    c = c.get_next_sibling()
+            return out
+
+        def on_count():
+            return sum(1 for b in rows(self.stack.get_visible_child()) if b.has_css_class("on"))
+
+        steps = []
+        if pages == ["tap"]:
+            tap = {}
+
+            def tap_mark():
+                tap["rows"] = rows(self.stack.get_visible_child())[:2]
+                for b in tap["rows"]:
+                    b.set_state_flags(self._PRESS_FLAGS, False)
+                tap["rel"] = self._press_releases
+                print(f"PRESS tap ready rows={len(tap['rows'])}", flush=True)
+
+            def wait_for(cond, then, limit=150):
+                def poll(n=0):
+                    if cond() or n >= limit:
+                        GLib.timeout_add(400, lambda: (then(), False)[1])
+                    else:
+                        GLib.timeout_add(100, poll, n + 1)
+                    return False
+                poll()
+
+            def after_release():
+                print(f"PRESS page=settings step=release releases={self._press_releases - tap['rel']} "
+                      f"stuck={stuck(self.stack.get_visible_child())}", flush=True)
+                wait_for(lambda: self.stack.get_visible_child_name() == "audio", after_open)
+
+            def after_open():
+                print(f"PRESS tap page={self.stack.get_visible_child_name()}", flush=True)
+                self.go_back("settings")
+                GLib.timeout_add(800, lambda: (print(
+                    f"PRESS page=settings step=tap stuck={stuck(self.stack.get_visible_child())}",
+                    flush=True), print("PRESS done", flush=True), False)[2])
+
+            self.show("settings")
+            GLib.timeout_add(500, lambda: (tap_mark(), wait_for(
+                lambda: self._press_releases > tap["rel"], after_release), False)[2])
+            return False
+        for p in [x for x in pages if x != "tap"]:
+            st = {}
+
+            def mark(p=p, st=st):
+                rs = rows(self.stack.get_visible_child())[:2]
+                st["rows"] = rs
+                for b in rs:
+                    b.set_state_flags(self._PRESS_FLAGS, False)
+                st.setdefault("on", on_count())
+                return len(rs)
+
+            def report(step, p=p, st=st):
+                n = stuck(self.stack.get_visible_child())
+                print(f"PRESS page={p} step={step} rows={len(st.get('rows', []))} stuck={n} "
+                      f"on={on_count()}/{st.get('on')} visible={self.stack.get_visible_child_name()}",
+                      flush=True)
+
+            def scroll(st=st):
+                sw = next((a for a in [st["rows"][0]] if a is not None), None)
+                while sw is not None and not isinstance(sw, Gtk.ScrolledWindow):
+                    sw = sw.get_parent()
+                if sw is not None:
+                    sw.get_vadjustment().emit("value-changed")
+
+            steps += [(0, lambda p=p: self.show(p)), (900, mark),
+                      (0, lambda: self.show("about")), (400, lambda: self.go_back("home")),
+                      (700, lambda report=report: report("oldalvaltas")),
+                      (0, mark), (0, scroll), (300, lambda report=report: report("gorgetes")),
+                      (0, mark), (0, lambda: self.schedule_press_reset()),
+                      (300, lambda report=report: report("elengedes"))]
+        steps.append((0, lambda: print("PRESS done", flush=True)))
+
+        def run(i=0):
+            if i >= len(steps):
+                return False
+            steps[i][1]()
+            nxt = steps[i + 1][0] if i + 1 < len(steps) else 0
+            GLib.timeout_add(max(1, nxt), run, i + 1)
+            return False
+        run()
+        return False
+
+    def go_back(self, fallback="home"):
+        """Visszalépés az előző oldalra a navigációs verem alapján."""
+        cur = self.stack.get_visible_child_name()
+        while self.nav_stack:
+            target = self.nav_stack.pop()
+            if target != cur:
+                self.show(target, push=False)
+                return
+        self.show(fallback, push=False)
+
+    # ---------- csempe indítási visszajelzés és fókusz ----------
+    def begin_tile_launch(self, btn, sub_lbl, old_sub, spinner, keep_until_ready=False, timeout_s=10):
+        self.finish_tile_launch()
+        if self.win:
+            self.win.set_focus(None)
+        btn.remove_css_class("launch-err")
+        btn.add_css_class("launching")
+        if spinner is not None:
+            spinner.set_visible(True)
+            spinner.start()
+        sub_lbl.set_label("megnyitás…")
+        tid = GLib.timeout_add_seconds(timeout_s, lambda: (self.finish_tile_launch(btn), False)[1])
+        self._active_launch = {
+            "btn": btn,
+            "sub_lbl": sub_lbl,
+            "old_sub": old_sub,
+            "spinner": spinner,
+            "tid": tid,
+            "keep_until_ready": keep_until_ready,
+            "err_tid": 0,
+        }
+
+    def update_tile_launch(self, btn, text):
+        al = self._active_launch
+        if al and al["btn"] is btn:
+            al["sub_lbl"].set_label(text)
+
+    def finish_tile_launch(self, btn=None, error_msg=None):
+        al = self._active_launch
+        if not al or (btn is not None and al["btn"] is not btn):
+            return
+        self._active_launch = None
+        if al["tid"]:
+            GLib.source_remove(al["tid"])
+        b = al["btn"]
+        b.remove_css_class("launching")
+        b.remove_css_class("on")
+        sp = al.get("spinner")
+        if sp is not None:
+            sp.stop()
+            sp.set_visible(False)
+        if error_msg:
+            b.add_css_class("launch-err")
+            al["sub_lbl"].set_label(error_msg)
+
+            def clear_err():
+                b.remove_css_class("launch-err")
+                if al["sub_lbl"].get_label() == error_msg:
+                    al["sub_lbl"].set_label(al["old_sub"])
+                return False
+
+            GLib.timeout_add_seconds(6, clear_err)
+        else:
+            if al["sub_lbl"].get_label() != al["old_sub"] and not any(
+                al["sub_lbl"] is pair[0] for pair in self.app_subs.values()
+            ):
+                al["sub_lbl"].set_label(al["old_sub"])
+            elif al["sub_lbl"] is self.app_subs.get("android", (None,))[0]:
+                # Az Android alcímet a valós állapotra frissítjük vagy visszaállítjuk
+                al["sub_lbl"].set_label(al["old_sub"])
+                self._poll_status(force=True)
+        if self.win:
+            self.win.set_focus(None)
+
+    def _on_win_active_changed(self, win, _pspec):
+        active = win.is_active()
+        win.set_focus(None)
+        if not active and getattr(self, "android_sleep", None) is not None:
+            self.android_sleep.wake_if_needed()
+        al = self._active_launch
+        if not al:
+            return
+        if not active and not al.get("keep_until_ready"):
+            self.finish_tile_launch()
+        elif active and not al.get("keep_until_ready"):
+            self.finish_tile_launch()
 
     # ---------- kezdőlap ----------
     def _build_home(self):
@@ -1463,56 +2047,36 @@ class Launcher(Gtk.Application):
         bar.append(self.power_btn)
         return bar
 
-    def _app_button(self, name, sub, index, state):
-        b = Gtk.Button(css_classes=["app"])
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        s = label(sub, ["app-sub", "mono"], ellipsize=Pango.EllipsizeMode.END,
-                  width_chars=1, max_width_chars=1)
-        n = label(name, ["app-name"], valign=Gtk.Align.END, vexpand=True,
-                  ellipsize=Pango.EllipsizeMode.END, width_chars=1, max_width_chars=1)
-        box.append(s)
-        box.append(n)
-        b.set_child(box)
-        if state:
-            self.app_subs[state] = (s, sub)
-        if index is None:
-            b.connect("clicked", lambda *_: self.show("apps"))
-            return b
-
-        def clicked(btn):
-            if btn.has_css_class("on"):
-                return  # már indul – dupla koppintás ellen
-            # Super+N: a labwc előhozza a nyitott ablakot, vagy elindítja
-            if not spawn(["wtype", "-M", "logo", "-k", str(index + 1), "-m", "logo"]):
-                spawn(APPS[index][2])
-            old = s.get_label()
-            btn.add_css_class("on")
-            s.set_label("megnyitás…")
-
-            def done():
-                btn.remove_css_class("on")
-                if s.get_label() == "megnyitás…":
-                    s.set_label(old)
-                return False
-            GLib.timeout_add_seconds(5, done)
-        b.connect("clicked", clicked)
-        return b
-
     # ---------- fénysáv ----------
     def _draw_band(self, _area, cr, w, h):
         n = now()
         day = n.date()
         midnight = datetime.datetime(day.year, day.month, day.day).astimezone()
-        step = px(4)
-        for x in range(0, w, step):
-            t = midnight + datetime.timedelta(hours=24 * x / w)
-            cr.set_source_rgb(*_rgb(sky_color(sun_elevation(t))))
-            cr.rectangle(x, 0, step + 1, h)
-            cr.fill()
+        key = (w, h, day, (SETTINGS.get("location") or {}).get("lat"), (SETTINGS.get("location") or {}).get("lon"))
+        if self._band_cache is None or self._band_cache[0] != key:
+            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, max(1, w), max(1, h))
+            scr = cairo.Context(surf)
+            step = px(4)
+            for x in range(0, w, step):
+                t = midnight + datetime.timedelta(hours=24 * x / w)
+                scr.set_source_rgb(*_rgb(sky_color(sun_elevation(t))))
+                scr.rectangle(x, 0, step + 1, h)
+                scr.fill()
+            # (kulcs, színsáv felülete, feliratszín-memo) – egész nap érvényes
+            self._band_cache = (key, surf, {})
+        cr.set_source_surface(self._band_cache[1], 0, 0)
+        cr.paint()
+        ink_memo = self._band_cache[2]
 
         def ink_at(x):
-            t = midnight + datetime.timedelta(hours=24 * max(0, min(w, x)) / w)
-            return "#0d131a" if luminance(sky_color(sun_elevation(t))) > 0.28 else "#e8edf2"
+            # az órajelek és a napkelte/napnyugta felirat helye a nap folyamán állandó
+            ink = ink_memo.get(x)
+            if ink is None:
+                t = midnight + datetime.timedelta(hours=24 * max(0, min(w, x)) / w)
+                ink = "#0d131a" if luminance(sky_color(sun_elevation(t))) > 0.28 else "#e8edf2"
+                if len(ink_memo) < 64:
+                    ink_memo[x] = ink
+            return ink
 
         def text(s, x, y, size=20, align=0.0):
             size, x, y = px(size), x, px(y)
@@ -1613,6 +2177,7 @@ class Launcher(Gtk.Application):
         self.timer_end = now() + datetime.timedelta(minutes=minutes)
         self.t_title.set_label(f"IDŐZÍTŐ · {minutes} PERC · KÉSZ {hm(self.timer_end)}")
         self.tstack.set_visible_child_name("run")
+        self._timer_persist()
         self._tick()
         self.band.queue_draw()
 
@@ -1622,15 +2187,56 @@ class Launcher(Gtk.Application):
             self.timer_len += minutes
             self.t_title.set_label(
                 f"IDŐZÍTŐ · {self.timer_len} PERC · KÉSZ {hm(self.timer_end)}")
+            self._timer_persist()
             self._tick()
 
     def _timer_stop(self):
         self.timer_end = None
+        self._timer_persist()
         self.tstack.set_visible_child_name("idle")
+        self.band.queue_draw()
+
+    def _timer_persist(self):
+        """A futó időzítő vége (epoch) a state.json-ba kerül, hogy a launcher
+        újraindulása (pl. app-frissítés után) ne törölje."""
+        if self.timer_end:
+            self.cfg["timer"] = {"end": round(self.timer_end.timestamp(), 3),
+                                 "len": int(self.timer_len)}
+        elif "timer" in self.cfg:
+            del self.cfg["timer"]
+        else:
+            return
+        save_json(STATE_PATH, self.cfg)
+
+    def _timer_restore(self):
+        """Induláskor folytatja a state.json-ba mentett időzítőt."""
+        t = self.cfg.get("timer")
+        if t is None:
+            return
+        end = length = None
+        if isinstance(t, dict):
+            e, ln = t.get("end"), t.get("len")
+            if (isinstance(e, (int, float)) and not isinstance(e, bool) and math.isfinite(e)
+                    and isinstance(ln, int) and not isinstance(ln, bool)):
+                end, length = float(e), max(0, ln)
+        left = None if end is None else end - now().timestamp()
+        if left is None or left <= -TIMER_RESUME_GRACE:
+            self.cfg.pop("timer", None)
+            save_json(STATE_PATH, self.cfg)
+            return
+        self.timer_len = length
+        if left <= 0:
+            # Az újraindulás alatt járt le: most szóljon
+            self._alarm_start()
+            return
+        self.timer_end = datetime.datetime.fromtimestamp(end).astimezone()
+        self.t_title.set_label(f"IDŐZÍTŐ · {length} PERC · KÉSZ {hm(self.timer_end)}")
+        self.tstack.set_visible_child_name("run")
         self.band.queue_draw()
 
     def _alarm_start(self):
         self.timer_end = None
+        self._timer_persist()
         self.alarm_on = True
         self.a_title.set_label(f"IDŐZÍTŐ · {self.timer_len} PERC")
         self.tstack.set_visible_child_name("alarm")
@@ -1640,12 +2246,30 @@ class Launcher(Gtk.Application):
         self._alarm_beat()
         self.alarm_src = GLib.timeout_add(700, self._alarm_beat)
         self.alarm_end_src = GLib.timeout_add_seconds(ALARM_SECONDS, self._alarm_timeout)
+        if os.path.exists(ALARM_WAV):
+            self._alarm_play(ALARM_WAV)
+        else:
+            # Az indulási előkészítés még nem végzett: a hangfájl háttérszálon készül el,
+            # a fő szál közben nem áll meg.
+            def work():
+                try:
+                    p = make_alarm_wav()
+                except OSError:
+                    p = None
+                GLib.idle_add(self._alarm_play, p)
+            threading.Thread(target=work, daemon=True).start()
+
+    def _alarm_play(self, path):
+        # elavult eredmény: közben leállították (vagy már szól) → nem indítunk lejátszót
+        if not path or not self.alarm_on or self.alarm_proc is not None:
+            return False
         try:  # egyetlen hosszú lejátszó folyamat, leállításkor ezt lőjük le
             self.alarm_proc = subprocess.Popen(
-                ["pw-play", make_alarm_wav()], start_new_session=True,
+                ["pw-play", path], start_new_session=True,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             self.alarm_proc = None
+        return False
 
     def _alarm_beat(self):
         if not self.alarm_on:
@@ -1680,22 +2304,47 @@ class Launcher(Gtk.Application):
     # ---------- óra ----------
     def _tick(self):
         n = now()
-        self.clock.set_label(n.strftime("%H:%M"))
-        self.date.set_label(f"{HONAPOK[n.month - 1]} {n.day}., {NAPOK[n.weekday()]}")
+        hm_s = n.strftime("%H:%M")
+        if hm_s != self._last_clock:
+            self._last_clock = hm_s
+            self.clock.set_label(hm_s)
+        date_s = f"{HONAPOK[n.month - 1]} {n.day}., {NAPOK[n.weekday()]}"
+        if date_s != self._last_date:
+            self._last_date = date_s
+            self.date.set_label(date_s)
         if self.timer_end:
             left = (self.timer_end - n).total_seconds()
             if left <= 0:
+                self._last_tleft = None
                 self._alarm_start()
             else:
                 m, s = divmod(int(math.ceil(left)), 60)
-                self.t_left.set_label(f"{m}:{s:02d}")
+                tl = f"{m}:{s:02d}"
+                if tl != self._last_tleft:
+                    self._last_tleft = tl
+                    self.t_left.set_label(tl)
+        else:
+            self._last_tleft = None
         if n.second == 0:
             self._sun_text(n)
-            self.band.queue_draw()
+            if self.stack.get_visible_child_name() == "home":
+                self.band.queue_draw()
+                self._band_dirty = False
+            else:
+                self._band_dirty = True
         return True
 
     # ---------- állapot ----------
-    def _poll_status(self):
+    @staticmethod
+    def _android_installed():
+        return pth_android.is_installed()
+
+    def _poll_status(self, force=False):
+        cur_p = self.stack.get_visible_child_name()
+        if not force and cur_p not in ("home", "settings"):
+            return True
+        self._last_status_poll = time.monotonic()
+
         def wifi_done(_rc, out, _err):
             ssid, sig = None, 0
             for line in out.splitlines():
@@ -1715,26 +2364,49 @@ class Launcher(Gtk.Application):
                 self.settings_ui.refresh_menu()
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
 
-        self._vol_read()
+        if self.volume is None or not getattr(self, "audio_monitor", None):
+            self._vol_read()
 
         if "android" in self.app_subs:
-            def wd_done(rc, out, err):
-                txt = out + err
-                if rc != 0 or "not initialized" in txt.lower():
+            def wd_work():
+                st_code = pth_android.detailed_status()
+                if st_code == "not_installed":
                     st = "Android nincs telepítve"
-                elif "RUNNING" in txt:
+                elif st_code == "frozen":
+                    st = "Android alszik"
+                elif st_code == "running":
                     st = "Android fut"
+                elif st_code == "unknown":
+                    st = "Android nem válaszol"
                 else:
-                    st = "Android áll · első indítás ~1 perc"
-                lab, base = self.app_subs["android"]
-                lab.set_label(st)
-            run_async(["waydroid", "status"], wd_done, 10)
+                    st = "Android áll · első indítás ~20 mp"
+                lab, _base = self.app_subs["android"]
+                def apply_lbl():
+                    # Ha épp indítás folyik ezen a csempén, ne írjuk felül a haladásüzenetet
+                    al = self._active_launch
+                    if al and al["sub_lbl"] is lab:
+                        return False
+                    lab.set_label(st)
+                    return False
+                GLib.idle_add(apply_lbl)
+            threading.Thread(target=wd_work, daemon=True).start()
         return True
 
-    def _poll_power(self):
+    def _poll_power(self, force=False):
+        cur_p = self.stack.get_visible_child_name()
+        temp = read_int("/sys/class/thermal/thermal_zone0/temp")
+        if (temp and temp / 1000 >= FAN_SAFE_TEMP
+                and isinstance(self.cfg.get("fan"), int)):
+            self._fan_set("auto", f"{temp / 1000:.0f} °C – a ventilátor "
+                                  "visszaállt automatikusra")
+        if not force and cur_p not in ("home", "settings", "perf", "about", "dev"):
+            return True
+        self._last_power_poll = time.monotonic()
+
         def done(_rc, out, _err):
             volt, thr = None, None
-            now_hz = set_mhz = gnow_hz = gset_mhz = ""
+            now_hz = gnow_hz = ""
+            set_mhz, gset_mhz = self._clk_static_cfg or ("", "")
             for line in out.splitlines():
                 if "EXT5V_V" in line and "=" in line:
                     try:
@@ -1751,17 +2423,16 @@ class Launcher(Gtk.Application):
                     set_mhz = line.split("=")[-1]
                 elif line.startswith("v3d_freq="):
                     gset_mhz = line.split("=")[-1]
+                elif line.startswith("PTH_VCG="):
+                    self._vcg_prefix = line.split("=", 1)[1].strip()
+            if set_mhz or gset_mhz:
+                self._clk_static_cfg = (set_mhz, gset_mhz)
             # CPU / GPU órajel: most (firmware mérés) és a futó beállítás (get_config)
             self.clock_info = (int(now_hz) // 1_000_000 if now_hz.isdigit() else None,
                                int(set_mhz) if set_mhz.isdigit() else None)
             self.gpu_clock = (int(gnow_hz) // 1_000_000 if gnow_hz.isdigit() else None,
                               int(gset_mhz) if gset_mhz.isdigit() else None)
-            temp = read_int("/sys/class/thermal/thermal_zone0/temp")
             t = f"{temp / 1000:.0f} °C" if temp else "? °C"
-            if (temp and temp / 1000 >= FAN_SAFE_TEMP
-                    and isinstance(self.cfg.get("fan"), int)):
-                self._fan_set("auto", f"{temp / 1000:.0f} °C – a ventilátor "
-                                      "visszaállt automatikusra")
             cpu = self._cpu_load()
             c = f"{cpu:.0f}%" if cpu is not None else "?%"
             self.st_load.set_label(f"{c} · {self._ram()} · {t}")
@@ -1775,23 +2446,33 @@ class Launcher(Gtk.Application):
             else:
                 self.st_power_btn.remove_css_class("warn")
             self.power_info = (volt, thr)
-            cur_p = self.stack.get_visible_child_name()
-            if cur_p == "perf":
+            cur_now = self.stack.get_visible_child_name()
+            if cur_now == "perf":
                 self.settings_ui.refresh_perf(slow=False)
-            elif cur_p == "dev":
+            elif cur_now == "dev":
                 self.settings_ui.refresh_dev(slow=False)
-            elif cur_p == "about":
+            elif cur_now == "about":
                 self.settings_ui.refresh_about(slow=False)
-            elif cur_p == "settings":
+            elif cur_now == "settings":
                 self.settings_ui.refresh_menu()
-        run_async(["sh", "-c",
-                   "V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V='sudo -n vcgencmd'; "
-                   "$V pmic_read_adc EXT5V_V; $V get_throttled; "
-                   "$V measure_clock arm | sed s/^/arm_/; $V get_config arm_freq; "
-                   "$V measure_clock v3d | sed s/^/v3d_/; $V get_config v3d_freq"], done, 10)
+        if self._vcg_prefix:
+            vcmd = (f"V='{self._vcg_prefix}'; $V pmic_read_adc EXT5V_V; $V get_throttled; "
+                    "$V measure_clock arm | sed s/^/arm_/; $V measure_clock v3d | sed s/^/v3d_/")
+        else:
+            # A /dev/vcio sokszor csak rootnak írható: akkor a root segéd fix, csak olvasó
+            # vcgencmd lekérdezései (a nyers vcgencmd nincs a sudoersben)
+            vcmd = (f"V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V='{VCG_ROOT}'; "
+                    "echo PTH_VCG=$V; $V pmic_read_adc EXT5V_V; $V get_throttled; "
+                    "$V measure_clock arm | sed s/^/arm_/; $V get_config arm_freq; "
+                    "$V measure_clock v3d | sed s/^/v3d_/; $V get_config v3d_freq")
+        run_async(["sh", "-c", vcmd], done, 10)
         return True
 
-    def _poll_vnc(self):
+    def _poll_vnc(self, force=False):
+        if not force and self.stack.get_visible_child_name() != "home":
+            return True
+        self._last_vnc_poll = time.monotonic()
+
         def work():
             clients = pth_services_ui.detect_vnc_clients()
             GLib.idle_add(self.update_vnc_indicator, clients)
@@ -1877,7 +2558,7 @@ class Launcher(Gtk.Application):
                        margin_top=px(34), margin_bottom=px(24))
         head = Gtk.Box(spacing=px(2))
         back = Gtk.Button(label="← Vissza", css_classes=["back"])
-        back.connect("clicked", lambda *_: self.show(back_to))
+        back.connect("clicked", lambda *_: self.go_back(back_to))
         head.append(back)
         head.append(label(title, ["page-title"], hexpand=True, margin_start=px(34),
                           ellipsize=Pango.EllipsizeMode.END, width_chars=1, max_width_chars=1))
@@ -1894,6 +2575,8 @@ class Launcher(Gtk.Application):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
         scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                     propagate_natural_width=False)
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_overlay_scrolling(True)
         scroll.set_child(content)
         page.append(scroll)
         return page, content, status
@@ -1959,9 +2642,6 @@ class Launcher(Gtk.Application):
 
     def _wifi_connect(self, ssid, pw):
         self.wifi_status.set_label(f"csatlakozás: {ssid}…")
-        cmd = ["nmcli", "dev", "wifi", "connect", ssid]
-        if pw:
-            cmd += ["password", pw]
 
         def done(rc, out, err):
             if rc == 0:
@@ -1970,10 +2650,9 @@ class Launcher(Gtk.Application):
             elif not pw and ("Secrets" in err or "password" in err.lower()):
                 self._ask_password(ssid, lambda p: self._wifi_connect(ssid, p))
             else:
-                if pw:
-                    run_async(["nmcli", "con", "delete", ssid])
+                # A sikertelen új profilt a wifi_connect már törölte (a régit nem)
                 self.wifi_status.set_label("nem sikerült: " + (err.strip() or out.strip())[:140])
-        run_async(cmd, done, 60)
+        wifi_connect_async(ssid, pw, done, 60)
 
     def _ask_password(self, ssid, on_ok):
         self._open_password(f"WiFi: {ssid}", "Add meg a hálózat jelszavát",
@@ -2035,7 +2714,7 @@ class Launcher(Gtk.Application):
         self.pw_entry.set_text("")
         self._pw_cb = None
         set_osk_visible(False)
-        self.show(self._pw_return)
+        self.show(self._pw_return, push=False)
 
     def _pw_submit(self):
         pw = self.pw_entry.get_text()
@@ -2044,7 +2723,7 @@ class Launcher(Gtk.Application):
         self.pw_entry.set_text("")
         self._pw_cb = None
         set_osk_visible(False)
-        self.show(ret)
+        self.show(ret, push=False)
         if pw and cb:
             cb(pw)
 
@@ -2131,6 +2810,7 @@ class Launcher(Gtk.Application):
             self.bt_status.set_label(f"párosítás és csatlakozás: {name}…")
             cmds = ([] if paired else [["bluetoothctl", "pair", mac]]) + [
                 ["bluetoothctl", "trust", mac], ["bluetoothctl", "connect", mac]]
+        auto_switch = bool((SETTINGS.get("audio") or {}).get("bt_auto_switch", True))
 
         def work():
             ok, msg = True, ""
@@ -2142,12 +2822,10 @@ class Launcher(Gtk.Application):
                     msg = lines[-1] if lines else "ismeretlen hiba"
                     break
             if ok and not connected:
-                # Megjegyzés indításkori automatikus újracsatlakozáshoz + BT hangkimenet váltás
-                aud = SETTINGS.setdefault("audio", {})
-                aud["bt_last_mac"] = mac.upper()
-                aud["bt_last_name"] = name
-                pth_settings.save(SETTINGS)
-                if aud.get("bt_auto_switch", True):
+                # Megjegyzés indításkori automatikus újracsatlakozáshoz (a közös SETTINGS
+                # csak a fő szálon módosul) + BT hangkimenet váltás
+                GLib.idle_add(self._bt_remember, mac, name)
+                if auto_switch:
                     time.sleep(1.5)
                     pth_audio.switch_output("bt", bt_mac=mac)
             elif ok and connected:
@@ -2158,6 +2836,13 @@ class Launcher(Gtk.Application):
                           (f"csatlakozva és megjegyezve: {name}" if not connected else f"leválasztva: {name}")
                           if ok else f"{name}: {msg}")
         threading.Thread(target=work, daemon=True).start()
+
+    def _bt_remember(self, mac, name):
+        aud = SETTINGS.setdefault("audio", {})
+        aud["bt_last_mac"] = mac.upper()
+        aud["bt_last_name"] = name
+        pth_settings.save(SETTINGS)
+        return False
 
     def _bt_done(self, text):
         self.scan_bt(scan=False, msg=text)
@@ -2386,12 +3071,18 @@ class Launcher(Gtk.Application):
             btn_label(su.clk_save, cur_txt + " – biztos? koppints újra", xalign=0.0)
 
             def reset():
+                self._clk_arm_src = 0
                 if self.clk_armed:
                     self.clk_armed = False
                     self._clock_show()
                 return False
-            GLib.timeout_add_seconds(4, reset)
+            if self._clk_arm_src:
+                GLib.source_remove(self._clk_arm_src)
+            self._clk_arm_src = GLib.timeout_add_seconds(4, reset)
             return
+        if self._clk_arm_src:
+            GLib.source_remove(self._clk_arm_src)
+            self._clk_arm_src = 0
         self.clk_armed = False
         mode = self.clk_save_mode
         if mode[0] == "abort":
@@ -2719,9 +3410,10 @@ class Launcher(Gtk.Application):
     def _action(self, text, cb, confirm=False):
         b = Gtk.Button(css_classes=["row"] + (["danger"] if confirm else []))
         btn_label(b, text, xalign=0.0)
-        armed = {"on": False}
+        armed = {"on": False, "src": 0}
 
         def reset():
+            armed["src"] = 0
             armed["on"] = False
             btn_label(b, text, xalign=0.0)
             return False
@@ -2730,8 +3422,14 @@ class Launcher(Gtk.Application):
             if confirm and not armed["on"]:
                 armed["on"] = True
                 btn_label(b, f"{text} – biztos? koppints újra", xalign=0.0)
-                GLib.timeout_add_seconds(4, reset)
+                if armed["src"]:
+                    GLib.source_remove(armed["src"])
+                armed["src"] = GLib.timeout_add_seconds(4, reset)
                 return
+            if armed["src"]:
+                GLib.source_remove(armed["src"])
+                armed["src"] = 0
+            armed["on"] = False
             cb()
         b.connect("clicked", clicked)
         return b
@@ -2748,11 +3446,113 @@ class Launcher(Gtk.Application):
             su.sys_cfg_status.set_label("váltás GNOME-ra…")
         spawn(["labwc", "--exit"])
 
+    def android_op_begin(self):
+        """Lefoglalja a közös Android-művelet jelzőt (főszálon). Hamis, ha már fut egy."""
+        if self._android_op_busy:
+            au = getattr(self, "android_ui", None)
+            if au is not None:
+                au.status_lbl.set_label("Egy Android művelet már folyamatban van…")
+            return False
+        self._android_op_busy = True
+        return True
+
+    def android_op_end(self):
+        self._android_op_busy = False
+        au = getattr(self, "android_ui", None)
+        if au is not None and self.stack.get_visible_child_name() == "android_cfg":
+            au.refresh(slow=True)
+        return False
+
+    def _android_start(self):
+        if not self.android_op_begin():
+            return
+        au = getattr(self, "android_ui", None)
+        if au is not None:
+            au.status_lbl.set_label("Android indítása…")
+        lab_pair = self.app_subs.get("android")
+        if lab_pair:
+            lab_pair[0].set_label("Android indítása…")
+
+        def progress(m):
+            def apply():
+                # Csempés indítás közben a csempe saját visszajelzése az irányadó
+                al = self._active_launch
+                if lab_pair and not (al and al["sub_lbl"] is lab_pair[0]):
+                    lab_pair[0].set_label(m)
+                return False
+            GLib.idle_add(apply)
+
+        def work():
+            try:
+                ok, msg = pth_android.start_session_and_wait(
+                    on_progress=progress if lab_pair else None,
+                )
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"Android indítási hiba: {e}"
+
+            def done():
+                # Az utolsó haladásüzenet („Android betöltése…”) ne ragadjon be a csempén
+                al = self._active_launch
+                if lab_pair and not (al and al["sub_lbl"] is lab_pair[0]):
+                    lab_pair[0].set_label(lab_pair[1])
+                if au is not None:
+                    au.status_lbl.set_label(msg)
+                if getattr(self, "android_sleep", None) is not None and ok:
+                    self.android_sleep.reset_activity()
+                self.android_op_end()
+                self._poll_status(force=True)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _run_preload(self):
+        pth_preload.start_background_preload(CHROME, sync_webapps_fn=sync_webapps)
+        return False
+
+    def _autostart_android(self):
+        if not bool((SETTINGS.get("android") or {}).get("autostart", False)):
+            return False
+        if not pth_android.is_installed():
+            return False
+        if not self.android_op_begin():
+            return False
+
+        def work():
+            try:
+                if not pth_android.is_running():
+                    pth_android.start_session_and_wait()
+            except Exception:  # noqa: BLE001
+                pass
+
+            def done():
+                self.android_op_end()
+                self._poll_status(force=True)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
     def _android_stop(self):
-        spawn(ANDROID_STOP)
-        su = getattr(self, "settings_ui", None)
-        if su is not None:
-            su.sys_cfg_status.set_label("Android leállítva")
+        if not self.android_op_begin():
+            return
+        au = getattr(self, "android_ui", None)
+        if au is not None:
+            au.status_lbl.set_label("Android leállítása…")
+
+        def work():
+            try:
+                _ok, msg = pth_android.stop_session()
+            except Exception as e:  # noqa: BLE001
+                msg = f"Android leállítási hiba: {e}"
+
+            def done():
+                if au is not None:
+                    au.status_lbl.set_label(msg)
+                self.android_op_end()
+                self._poll_status(force=True)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
 
     def _check_read(self):
         cmd_env = os.environ.get("PTH_CHECK_CMD")
@@ -2785,13 +3585,22 @@ class Launcher(Gtk.Application):
         self.drawer_dirty = True
         self.app_monitor = Gio.AppInfoMonitor.get()
         self.app_monitor.connect("changed", self._drawer_changed)
-        GLib.timeout_add_seconds(2, sync_webapps)
+        GLib.timeout_add_seconds(2, lambda: (threading.Thread(target=sync_webapps, daemon=True).start(), False)[1])
         GLib.timeout_add_seconds(3, self._drawer_bg)
-        # új / törölt Chromium webapp (Asztal mappa) → másolat frissítése
+        # új / törölt Chromium webapp (Asztal mappa) → másolat frissítése (debounce)
         self.desk_mon = Gio.File.new_for_path(desktop_dir()).monitor_directory(
             Gio.FileMonitorFlags.NONE, None)
-        self.desk_mon.connect("changed", lambda *_: GLib.timeout_add_seconds(2, sync_webapps))
+        self.desk_mon.connect("changed", self._on_desktop_dir_changed)
         return page
+
+    def _on_desktop_dir_changed(self, *_):
+        if self._desk_sync_src:
+            GLib.source_remove(self._desk_sync_src)
+        def fire():
+            self._desk_sync_src = 0
+            threading.Thread(target=sync_webapps, daemon=True).start()
+            return False
+        self._desk_sync_src = GLib.timeout_add_seconds(2, fire)
 
     def _drawer_bg(self):
         if self.drawer_dirty:
@@ -2805,33 +3614,69 @@ class Launcher(Gtk.Application):
 
     def _fill_drawer(self):
         self.drawer_dirty = False
-        clear(self.flow)
         apps = [a for a in Gio.AppInfo.get_all()
                 if a.should_show() and a.get_id() not in ("pi5-touch-home-return.desktop",)]
         apps.sort(key=lambda a: a.get_display_name().lower())
-        for a in apps:
-            b = Gtk.Button(css_classes=["drawer-btn"], width_request=px(260),
-                           height_request=px(170))
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
-            icon = a.get_icon()
-            img = (Gtk.Image.new_from_gicon(icon) if icon
-                   else Gtk.Image.new_from_icon_name("application-x-executable"))
-            img.set_pixel_size(px(80))
-            box.append(img)
-            box.append(label(a.get_display_name(), ["drawer-name"], xalign=0.5,
-                             ellipsize=Pango.EllipsizeMode.END, max_width_chars=16))
-            b.set_child(box)
-            self.tiles_mgr.attach_drawer_long_press(b, a)
-            b.connect("clicked", lambda _b, app=a: self._launch(app))
-            self.flow.append(b)
+        sig = [(a.get_id() or "", a.get_display_name() or "") for a in apps]
+        if sig == self._drawer_sig:
+            return
+        self._drawer_sig = sig
+        self._drawer_gen += 1
+        gen = self._drawer_gen
+        clear(self.flow)
         self.drawer_status.set_label(f"{len(apps)} alkalmazás · hosszan nyomva: Kezdőlapra")
+
+        pos = {"i": 0}
+
+        def add_batch():
+            if gen != self._drawer_gen:
+                return False
+            end = min(len(apps), pos["i"] + 12)
+            for idx in range(pos["i"], end):
+                a = apps[idx]
+                b = Gtk.Button(css_classes=["drawer-btn"], width_request=px(260),
+                               height_request=px(170))
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+                icon = a.get_icon()
+                img = (Gtk.Image.new_from_gicon(icon) if icon
+                       else Gtk.Image.new_from_icon_name("application-x-executable"))
+                img.set_pixel_size(px(80))
+                box.append(img)
+                box.append(label(a.get_display_name(), ["drawer-name"], xalign=0.5,
+                                 ellipsize=Pango.EllipsizeMode.END, max_width_chars=16))
+                b.set_child(box)
+                self.tiles_mgr.attach_drawer_long_press(b, a)
+                b.connect("clicked", lambda _b, app=a: self._launch(app))
+                self.flow.append(b)
+            pos["i"] = end
+            return pos["i"] < len(apps)
+
+        if add_batch():
+            GLib.idle_add(add_batch)
 
     def _launch(self, app):
         if self.tiles_mgr.was_just_long_pressed():
             return
         aid = app.get_id() or ""
         if aid.startswith("waydroid.") and aid.count(".") > 1:
-            spawn(android_app(aid[len("waydroid."):].removesuffix(".desktop")))
+            pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            self.drawer_status.set_label("Android indítása…")
+
+            def work():
+                ok, msg = pth_android.launch_app(
+                    pkg,
+                    on_progress=lambda m: GLib.idle_add(self.drawer_status.set_label, m),
+                )
+                def done():
+                    if ok:
+                        self.drawer_status.set_label(f"{len(self._drawer_sig or [])} alkalmazás · hosszan nyomva: Kezdőlapra")
+                        self.show("home")
+                    else:
+                        self.drawer_status.set_label(msg)
+                    return False
+                GLib.idle_add(done)
+            threading.Thread(target=work, daemon=True).start()
+            return
         else:
             try:
                 app.launch([], Gdk.Display.get_default().get_app_launch_context())
@@ -2844,7 +3689,7 @@ class Launcher(Gtk.Application):
     def update_summary_text(self):
         if getattr(self, "updates_panel", None) is not None:
             return self.updates_panel.summary_text()
-        return "Frissítés, GNOME, Android"
+        return "Frissítés, GNOME"
 
     def do_poweroff(self):
         spawn(["systemctl", "poweroff"])
@@ -2878,48 +3723,12 @@ class Launcher(Gtk.Application):
             if cur == "tile_edit":
                 self.tiles_mgr._edit_cancel()
                 return True
-            if cur == "tiles":
-                self.show("home_cfg")
+            if cur != "home":
+                self.go_back("home")
                 return True
-            if cur in ("svc_speaker", "svc_smb", "svc_vnc", "svc_ssh"):
-                self.show("services")
-                return True
-            if cur in pth_settings_ui.SUBPAGES:
-                self.show("settings")
-                return True
-            self.show("home")
             return True
         return False
 
 
-def keybinds_xml():
-    """labwc gyorsbillentyűk (W-1..W-9, W-0, W-minus, W-equal → 1..12 csempe)."""
-    out = []
-    for i, (_n, _s, _c, _st, match) in enumerate(APPS[:pth_settings.MAX_TILES]):
-        key = pth_settings.tile_keybind_key(i)
-        if not key:
-            continue
-        if not match:  # mindig a parancs fut (pl. Android: maga hozza előre)
-            out.append(f"""    <keybind key="W-{key}">
-      <action name="Execute" command="python3 /opt/pi5-touch-home/launcher.py --open {i}" />
-    </keybind>""")
-            continue
-        out.append(f"""    <keybind key="W-{key}">
-      <action name="ForEach">
-        <query identifier="{match}" />
-        <then><action name="Focus" /><action name="Raise" /></then>
-        <none><action name="Execute" command="python3 /opt/pi5-touch-home/launcher.py --open {i}" /></none>
-      </action>
-    </keybind>""")
-    return "\n".join(out)
-
-
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "--keybinds":
-        print(keybinds_xml())
-    elif len(sys.argv) > 2 and sys.argv[1] == "--open":
-        idx = int(sys.argv[2])
-        if 0 <= idx < len(APPS):
-            launch_tile_entry(APPS[idx])
-    else:
-        Launcher().run(None)
+    Launcher().run(None)

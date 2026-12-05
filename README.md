@@ -13,7 +13,9 @@
 ## Követelmények
 
 - **Raspberry Pi 5** (a telepítő ellenőrzi a `/proc/device-tree/model` fájlt; más hardveren nem fut le)
-- **Ubuntu Server 64-bit** (arm64, Raspberry Pi-hez), működő hálózattal és SSH-val
+- **Ubuntu 64-bit** (arm64, Raspberry Pi-hez) – Server vagy Desktop image, működő hálózattal és SSH-val.
+  Desktop image-en a telepítő az alap GDM helyett a greetd-t állítja be, és egy későbbi gdm3-frissítés
+  sem veszi vissza (apt-utóhook).
 - HDMI érintőkijelző
 
 ## Telepítés
@@ -33,6 +35,13 @@ Nem gyári (nem USB-PD) 5 V-os táp esetén:
 sudo bash setup.sh --non-official-psu
 ```
 
+> Nem gyári tápnál az `usb_max_current_enable=1` sort már az **első indítás előtt** írd be a
+> microSD kártya `config.txt` fájljának végére (a PC-n, a Pi Imager után), különben a Pi 5 az USB-s
+> eszközöket korlátozott árammal indítja. A telepítő és a felület ezt a sort soha nem törli.
+
+A telepítő többször is lefuttatható. Friss image első indítása után megvárja, amíg a háttérben
+futó cloud-init, automatikus frissítés és snap-előkészítés befejeződik.
+
 ## Frissítés
 
 A **Beállítások › Rendszer › Frissítés** menüpontban gombnyomással frissíthető az új kiadásokra (vagy kézzel: `cd ~/pi5-touch-home && git pull && sudo bash config.sh`).
@@ -42,6 +51,16 @@ Ellenőrzés:
 ```bash
 pi5-touch-home-check
 ```
+
+## Fejlesztőknek
+
+Statikus ellenőrzés és Pi nélküli egységtesztek (PC-n, Linuxon vagy Windowson Git Bash-ből):
+
+```bash
+bash tests/run-static.sh
+```
+
+A Pi-n futó homokozós tesztek előkészítése: `PI=user@pi5.local bash tests/upload.sh`.
 
 ## Eltávolítás
 

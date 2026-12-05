@@ -14,6 +14,7 @@ Funkciók:
     .desktop szinkron a root segéden (pi5-touch-home-root tiles-sync) + display.py-n keresztül.
 """
 import os
+import queue
 import re
 import threading
 import time
@@ -25,6 +26,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
 
+import android as pth_android  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 
@@ -71,30 +73,72 @@ def tile_detail_text(tile, cfg):
     return str(tile.get("subtitle") or "")
 
 
-def sync_system_tiles(m, done=None):
+def _sync_blocking(m):
     """Root segéddel frissíti a labwc rc.xml-t, ikonokat és .desktop fájlokat,
-    majd újragenerálja a felhasználói labwc konfigot és újratölti a labwc-t."""
+    majd újragenerálja a felhasználói labwc konfigot és újratölti a labwc-t.
+    Blokkol: csak a sorosított háttér-munkás hívja. Visszaad: (ok, üzenet)."""
     if os.environ.get("PTH_TEST"):
-        if done:
-            GLib.idle_add(done, True, "Teszt módban mentve")
-        return
-    user = os.environ.get("USER", "")
+        return True, "Teszt módban mentve"
+    user = pth_settings.login_user()
+    rc1, _o1, err1 = m.run(m.root_cmd("tiles-sync", user), 30)
+    if rc1 != 0:
+        lines = err1.strip().splitlines()
+        return False, (lines[-1] if lines else "szinkron hiba")
+    m.run(["python3", m.DISPLAY_SCRIPT, "prepare"], 15)
+    if os.environ.get("LABWC_PID"):
+        m.run(["labwc", "--reconfigure"], 5)
+    return True, "Gyorsbillentyűk és ikonok frissítve"
 
-    def work():
-        rc1, _o1, err1 = m.run(m.root_cmd("tiles-sync", user), 30)
-        if rc1 != 0:
-            lines = err1.strip().splitlines()
-            msg = lines[-1] if lines else "szinkron hiba"
-            if done:
-                GLib.idle_add(done, False, msg)
-            return
-        m.run(["python3", m.DISPLAY_SCRIPT, "prepare"], 15)
-        if os.environ.get("LABWC_PID"):
-            m.run(["labwc", "--reconfigure"], 5)
-        if done:
-            GLib.idle_add(done, True, "Gyorsbillentyűk és ikonok frissítve")
 
-    threading.Thread(target=work, daemon=True).start()
+class _TileSyncWorker:
+    """Egyetlen sorosított háttér-munkás a csempék mentéséhez és rendszer-szinkronjához.
+
+    A gyors egymás utáni Fel / Le / Törlés koppintások korábban mind külön szálon
+    indítottak root `tiles-sync`-et (párhuzamosan írták az rc.xml-t és a .desktop
+    fájlokat, a régebbi eredmény felülírhatta az újabb feliratát). Itt a kérések
+    sorban mennek; a közben felgyűlteket összevonja: a legutolsó pillanatképet írja
+    ki (settings.write_snapshot – régebbi soha nem írja felül az újabbat), majd
+    egyszer szinkronizál. Minden kérés visszahívása megkapja az eredményt."""
+
+    def __init__(self):
+        self._q = queue.Queue()
+        self._lock = threading.Lock()
+        self._thread = None
+
+    def submit(self, m, snap=None, done=None):
+        self._q.put((m, snap, done))
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def _run(self):
+        while True:
+            jobs = [self._q.get()]
+            while True:
+                try:
+                    jobs.append(self._q.get_nowait())
+                except queue.Empty:
+                    break
+            snaps = [j[1] for j in jobs if j[1] is not None]
+            try:
+                if snaps:
+                    pth_settings.write_snapshot(max(snaps, key=lambda s: s[0]))
+                ok, msg = _sync_blocking(jobs[-1][0])
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"mentési hiba: {e}"
+            for _m, _s, done in jobs:
+                if done:
+                    GLib.idle_add(done, ok, msg)
+
+
+_SYNC_WORKER = _TileSyncWorker()
+
+
+def sync_system_tiles(m, done=None, snap=None):
+    """A (lemezen lévő vagy a megadott pillanatképű) csempék rendszer-szinkronja a
+    sorosított háttér-munkáson. A done(ok, üzenet) a fő szálon fut."""
+    _SYNC_WORKER.submit(m, snap, done)
 
 
 class TileContextMenu:
@@ -186,8 +230,11 @@ class TilesManager:
         self._edit_type = "webapp"
         self._edit_return = "tiles"
         self._selected_desktop_id = ""
-        self._android_apps_cache = []
+        self._android_apps_cache = {}
+        self._last_auto_and_name = ""
         self._long_press_ts = 0.0
+        self._list_sig = None
+        self._save_gen = 0        # a legutóbbi mentés sorszáma (elavult felirat kiszűrése)
         self.ctx_menu = TileContextMenu(launcher, self.px)
 
     def add_pages(self, stack, overlay):
@@ -247,15 +294,20 @@ class TilesManager:
             css.append("app-compact")
         b = Gtk.Button(css_classes=css)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        top = Gtk.Box(spacing=self.px(6))
         s = self.m.label(
             sub, ["app-sub", "mono"], ellipsize=Pango.EllipsizeMode.END,
-            width_chars=1, max_width_chars=1,
+            width_chars=1, max_width_chars=1, hexpand=True,
         )
+        spin = Gtk.Spinner(css_classes=["tile-spin"])
+        spin.set_visible(False)
+        top.append(s)
+        top.append(spin)
         n_lbl = self.m.label(
             name, ["app-name"], valign=Gtk.Align.END, vexpand=True,
             ellipsize=Pango.EllipsizeMode.END, width_chars=1, max_width_chars=1,
         )
-        box.append(s)
+        box.append(top)
         box.append(n_lbl)
         b.set_child(box)
 
@@ -275,24 +327,35 @@ class TilesManager:
         def clicked(btn):
             if time.monotonic() - self._long_press_ts < 0.8:
                 return
-            if btn.has_css_class("on"):
+            if btn.has_css_class("launching"):
                 return
+            if state == "android":
+                tile_cfg = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
+                pkg = str(tile_cfg.get("package") or "").strip()
+                if not pkg:
+                    cmd = self.m.APPS[index][2]
+                    if isinstance(cmd, list) and len(cmd) >= 4:
+                        pkg = str(cmd[3])
+                self.app.begin_tile_launch(btn, s, sub, spin, keep_until_ready=True, timeout_s=95)
+                self.app.update_tile_launch(btn, "Android indítása…")
+
+                def work():
+                    ok, msg = pth_android.launch_app(
+                        pkg,
+                        on_progress=lambda m: GLib.idle_add(self.app.update_tile_launch, btn, m),
+                    )
+                    GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
+
+                threading.Thread(target=work, daemon=True).start()
+                return
+
+            self.app.begin_tile_launch(btn, s, sub, spin, keep_until_ready=False, timeout_s=10)
             key = pth_settings.tile_keybind_key(index)
             launched = False
             if key:
                 launched = self.m.spawn(["wtype", "-M", "logo", "-k", key, "-m", "logo"])
             if not launched:
                 self.m.launch_tile_entry(self.m.APPS[index])
-            old = s.get_label()
-            btn.add_css_class("on")
-            s.set_label("megnyitás…")
-
-            def done():
-                btn.remove_css_class("on")
-                if s.get_label() == "megnyitás…":
-                    s.set_label(old)
-                return False
-            GLib.timeout_add_seconds(5, done)
 
         b.connect("clicked", clicked)
         return b
@@ -385,7 +448,7 @@ class TilesManager:
         )
         head = Gtk.Box(spacing=px(4))
         back = Gtk.Button(label="← Vissza", css_classes=["back"])
-        back.connect("clicked", lambda *_: self.app.show("home_cfg"))
+        back.connect("clicked", lambda *_: self.app.go_back("home_cfg"))
         head.append(back)
         head.append(_line("Csempék", ("page-title",), hexpand=True, margin_start=px(28)))
         self.add_btn = Gtk.Button(label="+ Új csempe", css_classes=["back", "on"])
@@ -401,16 +464,26 @@ class TilesManager:
             vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
             propagate_natural_width=False,
         )
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_overlay_scrolling(True)
         scroll.set_child(self.list_box)
         page.append(scroll)
         return page
 
     def refresh_list(self):
         px = self.px
-        self.m.clear(self.list_box)
         tiles = self.m.SETTINGS.get("tiles", [])
         act = [i for i, t in enumerate(tiles) if t.get("enabled", True)]
         n_act = len(act)
+        sig = tuple(
+            (i, tiles[i].get("id"), tiles[i].get("name"), tiles[i].get("subtitle"),
+             tiles[i].get("type"), tile_detail_text(tiles[i], self.m.SETTINGS))
+            for i in act
+        )
+        if sig == self._list_sig:
+            return
+        self._list_sig = sig
+        self.m.clear(self.list_box)
         self.add_btn.set_sensitive(n_act < pth_settings.MAX_TILES)
         layout_hint = "egy sor" if n_act <= 6 else "két sor (kisebb csempék)"
         self.list_status.set_label(
@@ -474,15 +547,21 @@ class TilesManager:
                 self.refresh_list()
 
     def _save_and_sync(self, msg, status_lbl=None):
-        pth_settings.save(self.m.SETTINGS)
+        # A pillanatkép a fő szálon készül (a közös SETTINGS csak itt módosul); a lemezre
+        # írás (fsync) és a root szinkron a sorosított háttér-munkáson fut.
+        snap = pth_settings.snapshot(self.m.SETTINGS)
         self.app.reload_tiles()
+        self._save_gen = getattr(self, "_save_gen", 0) + 1
+        gen = self._save_gen
         if status_lbl is not None:
             status_lbl.set_label(msg + " · szinkronizálás…")
 
         def synced(ok, detail):
-            if status_lbl is not None:
+            # csak a legutolsó mentés eredménye írja a feliratot (a korábbiaké elavult)
+            if status_lbl is not None and gen == self._save_gen:
                 status_lbl.set_label(f"{msg} · {detail}" if ok else f"{msg} (figyelem: {detail})")
-        sync_system_tiles(self.m, synced)
+            return False
+        sync_system_tiles(self.m, synced, snap=snap)
 
     # ------------------------------------------------------------------
     # CSEMPE SZERKESZTŐ / ÚJ CSEMPE OLDAL (tile_edit)
@@ -513,6 +592,8 @@ class TilesManager:
             vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
             propagate_natural_width=False,
         )
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_overlay_scrolling(True)
         scroll.set_child(content)
         page.append(scroll)
 
@@ -566,6 +647,7 @@ class TilesManager:
     def open_edit(self, raw_idx, return_to="tiles"):
         self._edit_index = raw_idx
         self._edit_return = return_to
+        self._last_auto_and_name = ""
         self.edit_status.set_label("")
         if raw_idx is None:
             self.edit_title.set_label("Új csempe")
@@ -634,42 +716,73 @@ class TilesManager:
             self.ed_sub.set_text("Program")
         self._populate_app_picker()
 
-    def _populate_android_picker(self):
-        self.m.clear(self.ed_and_list)
-        # 1. Gyorsan a meglévő waydroid.*.desktop fájlokból
+    def _collect_android_apps(self, query_waydroid=False):
         found = {}
         for a in Gio.AppInfo.get_all():
             aid = a.get_id() or ""
             if aid.startswith("waydroid.") and aid.count(".") > 1:
                 pkg = aid[len("waydroid."):].removesuffix(".desktop")
-                found[pkg] = a.get_display_name() or pkg
-        for pkg, nm in self._android_apps_cache:
-            found.setdefault(pkg, nm)
+                found[pkg] = {
+                    "package": pkg,
+                    "name": a.get_display_name() or pkg,
+                    "icon": "",
+                    "gicon": a.get_icon(),
+                }
+        for item in pth_android.list_installed_apps(query_waydroid=query_waydroid):
+            pkg = item["package"]
+            prev = found.get(pkg) or {}
+            found[pkg] = {
+                "package": pkg,
+                "name": item.get("name") or prev.get("name") or pkg,
+                "icon": item.get("icon") or prev.get("icon") or "",
+                "gicon": prev.get("gicon"),
+            }
+        for pkg, info in self._android_apps_cache.items():
+            found.setdefault(pkg, info)
+        keep = set((self.m.SETTINGS.get("android") or {}).get("keep_enabled_apps") or [])
+        cur_pkg = self.ed_pkg.get_text().strip()
+        filtered = {}
+        for pkg, info in found.items():
+            if pkg in pth_android.DEFAULT_DISABLED_MAP and pkg not in keep and pkg != cur_pkg:
+                continue
+            filtered[pkg] = info
+        return filtered
+
+    def _populate_android_picker(self):
+        self.m.clear(self.ed_and_list)
+        found = self._collect_android_apps(query_waydroid=False)
+        self._android_apps_items = found
         self._render_android_list(found)
 
-        # 2. Háttérben waydroid app list (ha fut a session)
+        # Háttérben élő waydroid app list (csak ha már fut, ne ébressze fel alvásból)
         def work():
-            rc, out, _ = self.m.run(["waydroid", "app", "list"], 8)
-            if rc != 0:
+            if pth_android.detailed_status() != "running":
                 return
-            parsed = []
-            cur_name = None
-            for ln in out.splitlines():
-                ln = ln.strip()
-                if ln.startswith("Name:"):
-                    cur_name = ln.split(":", 1)[1].strip()
-                elif ln.startswith("packageName:"):
-                    pkg = ln.split(":", 1)[1].strip()
-                    if pkg:
-                        parsed.append((pkg, cur_name or pkg))
-                    cur_name = None
-            if parsed:
-                self._android_apps_cache = parsed
-                merged = dict(found)
-                for p, n in parsed:
-                    merged[p] = n
+            items = pth_android.list_installed_apps(query_waydroid=True)
+            if items:
+                for it in items:
+                    self._android_apps_cache[it["package"]] = {
+                        "package": it["package"],
+                        "name": it["name"],
+                        "icon": it.get("icon") or "",
+                        "gicon": None,
+                    }
+                merged = self._collect_android_apps(query_waydroid=False)
+                self._android_apps_items = merged
                 GLib.idle_add(self._render_android_list, merged)
         threading.Thread(target=work, daemon=True).start()
+
+    def _android_icon_widget(self, info):
+        sz = self.px(48)
+        icon_path = info.get("icon") or ""
+        if icon_path and os.path.isfile(icon_path):
+            img = Gtk.Image.new_from_file(icon_path)
+        elif info.get("gicon") is not None:
+            img = Gtk.Image.new_from_gicon(info["gicon"])
+        else:
+            img = Gtk.Image.new_from_icon_name("application-x-executable")
+        img.set_pixel_size(sz)
+        return img
 
     def _render_android_list(self, items_dict):
         self.m.clear(self.ed_and_list)
@@ -679,23 +792,35 @@ class TilesManager:
                 ("info-s", "mono", "dim"),
             ))
             return
+        px = self.px
         cur_pkg = self.ed_pkg.get_text().strip()
-        for pkg, nm in sorted(items_dict.items(), key=lambda kv: kv[1].lower()):
+        for pkg, info in sorted(items_dict.items(), key=lambda kv: kv[1]["name"].lower()):
+            nm = info["name"]
             b = Gtk.Button(css_classes=["row"] + (["on"] if pkg == cur_pkg else []))
-            self.m.btn_label(b, f"{nm}   ·   {pkg}", xalign=0.0)
+            hb = Gtk.Box(spacing=px(14), valign=Gtk.Align.CENTER)
+            hb.append(self._android_icon_widget(info))
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2), hexpand=True)
+            vb.append(_line(nm, ("menu-title",)))
+            vb.append(_line(pkg, ("info-s", "mono", "dim")))
+            hb.append(vb)
+            b.set_child(hb)
             b.connect("clicked", lambda _b, n=nm, p=pkg: self._pick_android_app(n, p))
             self.ed_and_list.append(b)
 
     def _pick_android_app(self, name, pkg):
         self.ed_pkg.set_text(pkg)
-        if not self.ed_name.get_text().strip():
+        cur_name = self.ed_name.get_text().strip()
+        if not cur_name or cur_name == self._last_auto_and_name:
             self.ed_name.set_text(name)
+            self._last_auto_and_name = name
         if not self.ed_sub.get_text().strip():
             self.ed_sub.set_text("Android")
+        if getattr(self, "_android_apps_items", None):
+            self._render_android_list(self._android_apps_items)
 
     def _edit_cancel(self):
         self.m.set_osk_visible(False)
-        self.app.show(self._edit_return)
+        self.app.go_back(self._edit_return)
 
     def _edit_save(self):
         self.m.set_osk_visible(False)
@@ -746,7 +871,7 @@ class TilesManager:
             }
         else:  # android
             pkg = self.ed_pkg.get_text().strip()
-            if not pkg or not re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", pkg):
+            if not pkg or not pth_settings.valid_package(pkg):
                 self.edit_status.set_label("Adj meg érvényes Android csomagnevet (pl. com.xiaomi.smarthome)")
                 return
             new_tile = {
@@ -764,7 +889,7 @@ class TilesManager:
             tiles[self._edit_index] = new_tile
 
         ret = self._edit_return
-        self.app.show(ret)
+        self.app.go_back(ret)
         status_target = self.list_status if ret == "tiles" else None
         self._save_and_sync(f"Mentve: {name}", status_lbl=status_target)
         if ret == "tiles":

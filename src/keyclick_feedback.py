@@ -8,7 +8,6 @@ Ezt a natív Gio.DBusConnection BecomeMonitor szűrője ~1 ms alatti késéssel 
 külső folyamat és stdio pufferelés nélkül.
 """
 import threading
-import time
 
 import gi
 
@@ -54,7 +53,9 @@ class FeedbackKeyMonitor:
         self._on_keypress = on_keypress
         self._on_osk_visible = on_osk_visible
         self._stop = False
+        self._stop_evt = threading.Event()
         self._loop = None
+        self._ctx = None
         self._mon_conn = None
         self._sub_ids = []
         self._ready = threading.Event()
@@ -62,22 +63,38 @@ class FeedbackKeyMonitor:
 
     def start(self, wait_ready=1.0):
         self._stop = False
+        self._stop_evt.clear()
         self._ready.clear()
+        self._ctx = GLib.MainContext.new()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         if wait_ready:
             self._ready.wait(timeout=wait_ready)
 
-    def stop(self):
+    def stop(self, timeout=2.0):
+        """Leállítja a figyelő szálat. A kilépést a szál SAJÁT fő kontextusára tett
+        üresjárati forrás kéri (a GLib.idle_add az alapértelmezett kontextusra tenné,
+        amit ez a szál nem futtat), így a ciklus akkor is kilép, ha a stop() a
+        loop.run() előtt érkezik."""
         self._stop = True
-        loop = self._loop
-        if loop is not None:
+        self._stop_evt.set()
+        ctx = self._ctx
+        if ctx is not None:
             try:
-                GLib.idle_add(loop.quit)
+                src = GLib.idle_source_new()
+                src.set_callback(self._quit_cb)
+                src.attach(ctx)
+                ctx.wakeup()
             except Exception:  # noqa: BLE001
                 pass
         if self._thread is not None:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=timeout)
+
+    def _quit_cb(self, *_a):
+        loop = self._loop
+        if loop is not None:
+            loop.quit()
+        return False
 
     def _query_osk_visible(self, bus):
         if self._on_osk_visible is None:
@@ -128,7 +145,7 @@ class FeedbackKeyMonitor:
         return None
 
     def _run(self):
-        ctx = GLib.MainContext.new()
+        ctx = self._ctx
         ctx.push_thread_default()
         try:
             while not self._stop:
@@ -181,11 +198,12 @@ class FeedbackKeyMonitor:
 
                     self._sub_ids = sub_ids
                     self._ready.set()
-                    loop.run()
+                    if not self._stop:
+                        loop.run()
                 except Exception:  # noqa: BLE001
                     self._ready.set()
                     if not self._stop:
-                        time.sleep(2.0)
+                        self._stop_evt.wait(2.0)
                 finally:
                     if bus is not None:
                         for sid in sub_ids:

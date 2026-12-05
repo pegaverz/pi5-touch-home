@@ -117,6 +117,8 @@ class FirstRunWizard:
             vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
             propagate_natural_width=False,
         )
+        scroll.set_kinetic_scrolling(True)
+        scroll.set_overlay_scrolling(True)
         scroll.set_child(self.body)
         page.append(scroll)
 
@@ -146,8 +148,21 @@ class FirstRunWizard:
             cname, lat, lon = TZ_CITIES[tz]
             self.draft["location"] = {"name": cname, "lat": lat, "lon": lon}
 
+        # A hálózat-ellenőrzés (nmcli, hostname -I) háttérszálon fut; a varázsló az
+        # eredménnyel (WiFi lépéssel vagy anélkül) jelenik meg, a fő szál nem vár.
+        self._start_gen = getattr(self, "_start_gen", 0) + 1
+        gen = self._start_gen
+
+        def work():
+            has_net = _has_network(self.m)
+            GLib.idle_add(self._start_steps, gen, has_net)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_steps(self, gen, has_net):
+        if gen != self._start_gen:
+            return False    # közben újraindították: az elavult eredményt eldobjuk
         self.steps = []
-        if not _has_network(self.m):
+        if not has_net:
             self.steps.append(("wifi", "WiFi kapcsolat"))
         self.steps.extend([
             ("location", "Hely, napkelte és időzóna"),
@@ -164,6 +179,7 @@ class FirstRunWizard:
 
         self.app.show("first_run")
         self._render_step()
+        return False
 
     def _go(self, delta):
         self._collect_current_step()
@@ -284,7 +300,6 @@ class FirstRunWizard:
 
     def _fr_wifi_connect(self, ssid, pw):
         self.status_lbl.set_label(f"Csatlakozás: {ssid}…")
-        cmd = ["nmcli", "dev", "wifi", "connect", ssid] + (["password", pw] if pw else [])
 
         def done(rc, out, err):
             if rc == 0:
@@ -292,7 +307,7 @@ class FirstRunWizard:
                 self._fr_wifi_scan()
             else:
                 self.status_lbl.set_label("Nem sikerült: " + (err.strip() or out.strip())[:100])
-        self.m.run_async(cmd, done, 45)
+        self.m.wifi_connect_async(ssid, pw, done, 45)
 
     # ---------- Hely, napkelte és időzóna ----------
     def _render_location(self):
@@ -401,11 +416,22 @@ class FirstRunWizard:
                         return
                 except (OSError, ValueError, urllib.error.URLError):
                     continue
-            GLib.idle_add(self.status_lbl.set_label,
+            GLib.idle_add(self._loc_status,
                           "IP-alapú helymeghatározás nem érhető el – maradj a kézi vagy időzónás javaslatnál")
         threading.Thread(target=work, daemon=True).start()
 
+    def _on_location_step(self):
+        return bool(self.steps) and self.steps[self.step_idx][0] == "location"
+
+    def _loc_status(self, msg):
+        if self._on_location_step():
+            self.status_lbl.set_label(msg)
+        return False
+
     def _on_ip_loc(self, city, lat, lon, tz):
+        # A lekérdezés háttérben fut: ha közben továbbléptek, ne írja felül a vázlatot
+        if not self._on_location_step():
+            return False
         self._apply_loc(city, lat, lon, f"IP alapján javasolva: {city} ({lat:.2f}, {lon:.2f})")
         if isinstance(tz, str) and tz in getattr(self, "fr_tz_btns", {}):
             self._pick_tz(tz)
@@ -427,7 +453,7 @@ class FirstRunWizard:
                     return
             except (OSError, ValueError, urllib.error.URLError):
                 pass
-            GLib.idle_add(self.status_lbl.set_label,
+            GLib.idle_add(self._loc_status,
                           "Home Assistant hely nem kérdezhető le bejelentkezés nélkül – add meg kézzel")
         threading.Thread(target=work, daemon=True).start()
 

@@ -4,6 +4,7 @@
 - Naponta egyszer (és induláskor) ellenőrzi a GitHubot (API, token nélkül); soha nem frissít magától.
 - Piros pötty = Linux frissítés, ZÖLD pötty = új Pi5 Touch Home kiadás (vagy dev commit).
 - Beállítások › Rendszer › Frissítés: jelenlegi és elérhető verzió, kiadási jegyzet, „Frissítés” gomb,
+  naprakész állapotban kis „Újratelepítés” gomb (ugyanaz a commit / címke, megerősítéssel),
   valamint „Fejlesztői mód (dev ág)” kapcsoló figyelmeztetéssel.
 - A frissítés a pi5-touch-home-root app-update segéden át fut (mentés + config.sh + rollback).
   A végén a launcher újraindul; ha újraindítás (reboot) szükséges, rákérdez.
@@ -11,6 +12,7 @@
 import getpass
 import json
 import os
+import selectors
 import subprocess
 import threading
 import time
@@ -25,6 +27,59 @@ import settings as pth_settings  # noqa: E402
 
 UPDATES_FILE = os.environ.get("PTH_UPDATES_FILE", "/var/lib/pi5-touch-home/updates.json")
 CHECK_INTERVAL_SEC = 24 * 3600
+# Őr a felület workerében: ennyi idő után a felület nem vár tovább (a frissítés saját
+# munkamenetben, a háttérben fut tovább; a root oldali zár miatt kétszer nem indulhat)
+APP_UPDATE_LIMIT_SEC = 60 * 60
+LINUX_UPDATE_LIMIT_SEC = 4 * 3600
+
+
+def parse_progress(ln):
+    """„PROGRESS 40 Szöveg” → (0.4, "Szöveg"); más sorra None."""
+    if not ln.startswith("PROGRESS "):
+        return None
+    parts = ln.split(" ", 2)
+    try:
+        pct = max(0, min(100, int(parts[1]))) / 100.0
+    except (ValueError, IndexError):
+        pct = 0.5
+    return pct, (parts[2] if len(parts) > 2 else "Frissítés…")
+
+
+def stream_root_cmd(cmd, on_line, limit_sec):
+    """Elindítja a parancsot saját munkamenetben (a launcher kilépése / jelei nem érik el),
+    és soronként átadja a kimenetét. Visszaad: a kilépési kód, vagy None, ha limit_sec alatt
+    nem végzett (őr) – ekkor a felület nem vár tovább, a folyamat a háttérben fut tovább."""
+    p = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+        env=dict(os.environ, LC_ALL="C", LANG="C"),
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + limit_sec
+    fd = p.stdout.fileno()
+    buf = b""
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_READ)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                p.stdout.close()
+                return None
+            if not sel.select(timeout=min(left, 5.0)):
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                on_line(raw.decode("utf-8", "replace").strip())
+    if buf.strip():
+        on_line(buf.decode("utf-8", "replace").strip())
+    p.stdout.close()
+    try:
+        return p.wait(timeout=max(1.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return None
 
 
 def _wrap(text="", css=("info-s", "mono"), **kw):
@@ -93,10 +148,16 @@ class UpdatesPanel:
         self.app_state = app_update.read_cached_state()
         self.checking = False
         self.app_checking = False
+        # Generációszám: csatornaváltáskor a még futó, régi csatornás ellenőrzés eredménye eldobódik
+        self._check_gen = 0
         self.running = False
         self.app_running = False
         self._armed = False
+        self._arm_src = 0
         self._app_armed = False
+        self._app_arm_src = 0
+        self._reinst_armed = False
+        self._reinst_arm_src = 0
         self._reboot_prompt = False
         self._build()
 
@@ -112,6 +173,15 @@ class UpdatesPanel:
             return demo_dev == "1"
         st = getattr(self.m, "SETTINGS", None) or {}
         return bool((st.get("updates") or {}).get("dev_channel"))
+
+    def _channel(self):
+        return "dev" if self._is_dev_channel() else "stable"
+
+    def _state_for_channel(self, st):
+        """Csak az aktuális csatornára vonatkozó állapot érvényes (a másikét nem mutatjuk)."""
+        if st and (st.get("channel") or self._channel()) != self._channel():
+            return None
+        return st
 
     def _build(self):
         px = self.px
@@ -143,6 +213,22 @@ class UpdatesPanel:
         self.btn_app_run.connect("clicked", lambda *_: self._app_run_clicked())
         app_btn_row.append(self.btn_app_check)
         app_btn_row.append(self.btn_app_run)
+
+        # Újratelepítés (csak naprakész állapotban): ugyanaz a változat ugyanazon az úton
+        # (pi5-touch-home-root app-update, azonos commit / címke), megerősítéssel.
+        self.reinst_row = Gtk.Box(spacing=px(16), valign=Gtk.Align.CENTER, margin_top=px(4))
+        self.reinst_row.append(_wrap(
+            "A telepített változat újratelepíthető (pl. sérült telepítés esetén).",
+            ("info-s", "mono", "dim"), hexpand=True,
+        ))
+        self.btn_app_reinst = Gtk.Button(
+            css_classes=["chip"], valign=Gtk.Align.CENTER, halign=Gtk.Align.END,
+            width_request=px(260),
+        )
+        self.m.btn_label(self.btn_app_reinst, "Újratelepítés")
+        self.btn_app_reinst.connect("clicked", lambda *_: self._app_reinstall_clicked())
+        self.reinst_row.append(self.btn_app_reinst)
+        self.reinst_row.set_visible(False)
 
         # Újraindítás rákérdezés (csak ha a frissítés igényli)
         self.reboot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(6), margin_top=px(6))
@@ -222,7 +308,7 @@ class UpdatesPanel:
 
         for w in (
             pth_row, self.pth_meta, self.pth_notes, self.app_progress,
-            app_btn_row, self.reboot_box, dev_row,
+            app_btn_row, self.reinst_row, self.reboot_box, dev_row,
             sep, linux_row, self.meta_lbl, self.timer_warn, self.progress, row,
         ):
             self.container.append(w)
@@ -258,7 +344,7 @@ class UpdatesPanel:
         """Új pi5-touch-home verzió vagy dev commit elérhető-e."""
         if os.environ.get("PTH_DEMO_APP_UPDATE") == "1":
             return True
-        return bool((self.app_state or {}).get("available"))
+        return bool((self._state_for_channel(self.app_state) or {}).get("available"))
 
     def _poll_file(self):
         self.state = read_updates_state()
@@ -314,12 +400,13 @@ class UpdatesPanel:
             st.setdefault("updates", {})["dev_channel"] = active
             pth_settings.save(st)
         self._app_armed = False
+        self._reinst_armed = False
         self.app.settings_ui.sys_cfg_status.set_label(
             "Fejlesztői mód (dev ág) bekapcsolva – ellenőrzés…" if active
             else "Stabil kiadásokra állítva – ellenőrzés…"
         )
         if not os.environ.get("PTH_TEST"):
-            self.check_app_now(silent=False)
+            self.check_app_now(silent=False, force=True)
         else:
             self.refresh()
 
@@ -350,7 +437,7 @@ class UpdatesPanel:
         cur_sha = inst["commit"]
         cur_disp = f"{cur_ver} ({cur_sha})" if cur_sha else cur_ver
 
-        ast = self.app_state
+        ast = self._state_for_channel(self.app_state)
         app_avail = False
         if ast is None:
             self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp}")
@@ -382,6 +469,11 @@ class UpdatesPanel:
                 if status == "no_release":
                     self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp}")
                     self.pth_meta.set_label(f"Még nincs közzétett stabil kiadás · ellenőrizve: {when}")
+                elif app_avail and lver and ast.get("reinstall"):
+                    self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_disp} → {lver} (stabil)")
+                    self.pth_meta.set_label(
+                        f"A telepített változat eltér a stabil kiadástól (pl. dev ágról jött) · "
+                        f"visszaállítható gombnyomásra · ellenőrizve: {when}")
                 elif app_avail and lver:
                     self.pth_lbl.set_label(f"Pi5 Touch Home: {cur_ver} → {lver}")
                     self.pth_meta.set_label(f"Új kiadás elérhető ({ldate}) · ellenőrizve: {when} · csak gombnyomásra frissít")
@@ -400,6 +492,13 @@ class UpdatesPanel:
             self.m.btn_label(self.btn_app_run, "Frissítés")
         self.btn_app_run.set_sensitive(
             not self.app_running and not self.app_checking and not self.running and app_avail
+        )
+        reinst_ref = self._reinstall_ref()
+        self.reinst_row.set_visible(bool(reinst_ref) and not self._reboot_prompt)
+        if not self._reinst_armed and not self.app_running:
+            self.m.btn_label(self.btn_app_reinst, "Újratelepítés")
+        self.btn_app_reinst.set_sensitive(
+            bool(reinst_ref) and not self.app_running and not self.app_checking and not self.running
         )
         self.reboot_box.set_visible(self._reboot_prompt)
         if self._reboot_prompt:
@@ -436,10 +535,14 @@ class UpdatesPanel:
     def check_all_now(self):
         self.check_app_now(silent=False)
 
-    def check_app_now(self, silent=False):
-        if self.app_checking or self.app_running:
+    def check_app_now(self, silent=False, force=False):
+        """GitHub ellenőrzés háttérszálon. force: futó ellenőrzés mellett is új indul
+        (csatornaváltás) – a régi eredményét a generációszám eldobja."""
+        if self.app_running or (self.app_checking and not force):
             return
         self.app_checking = True
+        self._check_gen += 1
+        gen = self._check_gen
         dev_on = self._is_dev_channel()
         if not silent:
             self.app.settings_ui.sys_cfg_status.set_label("Pi5 Touch Home ellenőrzése a GitHubon…")
@@ -447,17 +550,27 @@ class UpdatesPanel:
             self.btn_app_run.set_sensitive(False)
 
         def worker():
-            res = app_update.check_github(dev_channel=dev_on)
-            GLib.idle_add(self._on_app_check_done, res, silent)
+            res = app_update.check_github(dev_channel=dev_on, write_cache=False)
+            GLib.idle_add(self._on_app_check_done, res, silent, gen)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_app_check_done(self, res, silent):
+    def _on_app_check_done(self, res, silent, gen=None):
+        if gen is not None and gen != self._check_gen:
+            return False  # elavult (közben csatornát váltottak): az újabb ellenőrzés eredménye számít
         self.app_checking = False
+        if res.get("channel") != self._channel():
+            self.refresh()
+            return False
+        if res.get("status") != "error":
+            app_update.write_cached_state(res)
         self.app_state = res
         if not silent:
             if res.get("error"):
                 self.app.settings_ui.sys_cfg_status.set_label(res["error"])
+            elif res.get("available") and res.get("reinstall"):
+                self.app.settings_ui.sys_cfg_status.set_label(
+                    f"Stabil kiadás visszaállítható: {res.get('latest_version')}")
             elif res.get("available"):
                 lbl = res.get("latest_commit") if res.get("channel") == "dev" else res.get("latest_version")
                 self.app.settings_ui.sys_cfg_status.set_label(f"Új Pi5 Touch Home elérhető: {lbl}")
@@ -471,7 +584,7 @@ class UpdatesPanel:
     def _app_run_clicked(self):
         if self.app_running or self.app_checking or self.running:
             return
-        ast = self.app_state or {}
+        ast = self._state_for_channel(self.app_state) or {}
         if not ast.get("available") or not ast.get("ref"):
             return
         if not self._app_armed:
@@ -479,22 +592,80 @@ class UpdatesPanel:
             self.m.btn_label(self.btn_app_run, "Biztos? koppints újra a frissítéshez")
 
             def disarm():
+                self._app_arm_src = 0
                 if self._app_armed:
                     self._app_armed = False
                     self.refresh()
                 return False
 
-            GLib.timeout_add_seconds(4, disarm)
+            if self._app_arm_src:
+                GLib.source_remove(self._app_arm_src)
+            self._app_arm_src = GLib.timeout_add_seconds(4, disarm)
             return
 
+        if self._app_arm_src:
+            GLib.source_remove(self._app_arm_src)
+            self._app_arm_src = 0
         self._app_armed = False
         self._start_app_upgrade(ast.get("channel") or "stable", ast["ref"])
+
+    def _reinstall_ref(self):
+        """Naprakész állapotban az újratelepíthető (channel, ref) pár, különben None.
+
+        Csak pontosan a telepített változat: dev ágon ugyanaz a commit, stabilon ugyanaz
+        a kiadási címke (régebbi kiadásra visszalépést nem ajánl fel).
+        """
+        ast = self.app_state
+        if not ast or ast.get("error") or ast.get("available") or ast.get("status") != "up_to_date":
+            return None
+        chan = ast.get("channel") or ""
+        if chan != ("dev" if self._is_dev_channel() else "stable"):
+            return None
+        ref = str(ast.get("ref") or "")
+        inst = app_update.read_installed_version()
+        if chan == "dev":
+            if inst["commit"] and ref and ref == inst["commit"] == (ast.get("latest_commit") or ""):
+                return (chan, ref)
+        elif ref and inst["version"] and app_update.same_version(ref, inst["version"]):
+            return (chan, ref)
+        return None
+
+    def _app_reinstall_clicked(self):
+        if self.app_running or self.app_checking or self.running:
+            return
+        target = self._reinstall_ref()
+        if not target:
+            return
+        if not self._reinst_armed:
+            self._reinst_armed = True
+            self.m.btn_label(self.btn_app_reinst, "Biztos?")
+            self.app.settings_ui.sys_cfg_status.set_label(
+                f"Újratelepítés ({target[1]}): koppints újra a megerősítéshez")
+
+            def disarm():
+                self._reinst_arm_src = 0
+                if self._reinst_armed:
+                    self._reinst_armed = False
+                    self.refresh()
+                return False
+
+            if self._reinst_arm_src:
+                GLib.source_remove(self._reinst_arm_src)
+            self._reinst_arm_src = GLib.timeout_add_seconds(4, disarm)
+            return
+
+        if self._reinst_arm_src:
+            GLib.source_remove(self._reinst_arm_src)
+            self._reinst_arm_src = 0
+        self._reinst_armed = False
+        self._start_app_upgrade(*target)
 
     def _start_app_upgrade(self, channel, ref):
         self.app_running = True
         self._reboot_prompt = False
         self.btn_app_check.set_sensitive(False)
         self.btn_app_run.set_sensitive(False)
+        self.btn_app_reinst.set_sensitive(False)
         self.dev_off_btn.set_sensitive(False)
         self.dev_on_btn.set_sensitive(False)
         self.app_progress.set_visible(True)
@@ -506,35 +677,23 @@ class UpdatesPanel:
         user = getpass.getuser()
 
         def worker():
-            last_err = ""
-            reboot_req = False
-            rc = 1
+            st = {"last_err": "", "reboot": False}
+
+            def on_line(ln):
+                prog = parse_progress(ln)
+                if prog:
+                    GLib.idle_add(self._on_app_progress, *prog)
+                elif ln == "REBOOT_REQUIRED=1":
+                    st["reboot"] = True
+                elif ln:
+                    st["last_err"] = ln[-140:]
+
             try:
-                p = subprocess.Popen(
-                    self.m.root_cmd("app-update", channel, ref, user),
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, bufsize=1,
-                    env=dict(os.environ, LC_ALL="C", LANG="C"),
-                )
-                assert p.stdout is not None
-                for raw in p.stdout:
-                    ln = raw.strip()
-                    if ln.startswith("PROGRESS "):
-                        parts = ln.split(" ", 2)
-                        try:
-                            pct = max(0, min(100, int(parts[1]))) / 100.0
-                        except (ValueError, IndexError):
-                            pct = 0.5
-                        msg = parts[2] if len(parts) > 2 else "Frissítés…"
-                        GLib.idle_add(self._on_app_progress, pct, msg)
-                    elif ln == "REBOOT_REQUIRED=1":
-                        reboot_req = True
-                    elif ln:
-                        last_err = ln[-140:]
-                rc = p.wait()
+                rc = stream_root_cmd(self.m.root_cmd("app-update", channel, ref, user),
+                                     on_line, APP_UPDATE_LIMIT_SEC)
             except OSError as e:
-                last_err = str(e)
-            GLib.idle_add(self._on_app_upgrade_done, rc, reboot_req, last_err)
+                rc, st["last_err"] = 1, str(e)
+            GLib.idle_add(self._on_app_upgrade_done, rc, st["reboot"], st["last_err"])
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -546,10 +705,25 @@ class UpdatesPanel:
 
     def _on_app_upgrade_done(self, rc, reboot_req, last_err):
         self.app_running = False
-        if rc != 0:
-            self.app_progress.set_text("Frissítés sikertelen – előző változat visszaállítva")
+        if rc is None:
+            # Őr: túl sokáig fut – a frissítés a háttérben (saját munkamenetben) folytatódik
+            self.app_progress.set_text("A frissítés túl sokáig tart – a háttérben fut tovább")
             self.app.settings_ui.sys_cfg_status.set_label(
-                f"Frissítés hiba: {last_err or 'visszaállítva az előző változatra'}"
+                "A frissítés még fut a háttérben (napló: /var/lib/pi5-touch-home/app-update.log) – "
+                "később koppints az „Ellenőrzés most” gombra")
+            self.refresh()
+            return False
+        if rc != 0:
+            # A root segéd kilépési kódjai: 2 = semmi nem változott, 3 = visszaállítva,
+            # 4 = a visszaállítás csak részben sikerült, 75 = már fut egy frissítés
+            self.app_progress.set_text({
+                2: "Frissítés sikertelen – a telepített változat nem változott",
+                3: "Frissítés sikertelen – előző változat visszaállítva",
+                4: "Frissítés sikertelen – a visszaállítás csak részben sikerült",
+                75: "Már fut egy frissítés",
+            }.get(rc, "Frissítés sikertelen"))
+            self.app.settings_ui.sys_cfg_status.set_label(
+                f"Frissítés hiba: {last_err or 'ismeretlen hiba'}"
             )
             self.refresh()
             return False
@@ -635,13 +809,19 @@ class UpdatesPanel:
             self.m.btn_label(self.btn_run, "Biztos? koppints újra az induláshoz")
 
             def disarm():
+                self._arm_src = 0
                 if self._armed:
                     self._armed = False
                     self.refresh()
                 return False
-            GLib.timeout_add_seconds(4, disarm)
+            if self._arm_src:
+                GLib.source_remove(self._arm_src)
+            self._arm_src = GLib.timeout_add_seconds(4, disarm)
             return
 
+        if self._arm_src:
+            GLib.source_remove(self._arm_src)
+            self._arm_src = 0
         self._armed = False
         self._start_upgrade()
 
@@ -655,32 +835,20 @@ class UpdatesPanel:
         self.app.settings_ui.sys_cfg_status.set_label("Linux frissítés folyamatban – ne kapcsold ki a gépet…")
 
         def worker():
-            last_err = ""
-            rc = 1
+            st = {"last_err": ""}
+
+            def on_line(ln):
+                prog = parse_progress(ln)
+                if prog:
+                    GLib.idle_add(self._on_progress, *prog)
+                elif ln:
+                    st["last_err"] = ln[-140:]
+
             try:
-                p = subprocess.Popen(
-                    self.m.root_cmd("update", "run"),
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, bufsize=1,
-                    env=dict(os.environ, LC_ALL="C", LANG="C"),
-                )
-                assert p.stdout is not None
-                for raw in p.stdout:
-                    ln = raw.strip()
-                    if ln.startswith("PROGRESS "):
-                        parts = ln.split(" ", 2)
-                        try:
-                            pct = max(0, min(100, int(parts[1]))) / 100.0
-                        except (ValueError, IndexError):
-                            pct = 0.5
-                        msg = parts[2] if len(parts) > 2 else "Frissítés…"
-                        GLib.idle_add(self._on_progress, pct, msg)
-                    elif ln:
-                        last_err = ln[-140:]
-                rc = p.wait()
+                rc = stream_root_cmd(self.m.root_cmd("update", "run"), on_line, LINUX_UPDATE_LIMIT_SEC)
             except OSError as e:
-                last_err = str(e)
-            GLib.idle_add(self._on_upgrade_done, rc, last_err)
+                rc, st["last_err"] = 1, str(e)
+            GLib.idle_add(self._on_upgrade_done, rc, st["last_err"])
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -692,8 +860,14 @@ class UpdatesPanel:
 
     def _on_upgrade_done(self, rc, last_err):
         self.running = False
+        if rc is None:
+            self.progress.set_text("A frissítés túl sokáig tart – a háttérben fut tovább")
+            self.app.settings_ui.sys_cfg_status.set_label(
+                "A Linux frissítés még fut a háttérben (napló: /var/lib/pi5-touch-home/update-run.log)")
+            self.refresh()
+            return
         if rc != 0:
-            self.progress.set_text("Frissítés sikertelen")
+            self.progress.set_text("Már fut egy frissítés" if rc == 75 else "Frissítés sikertelen")
             self.app.settings_ui.sys_cfg_status.set_label(f"Frissítés hiba: {last_err or 'ismeretlen hiba'}")
             self.refresh()
             return

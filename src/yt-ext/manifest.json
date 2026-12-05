@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Pi5 Touch Home YouTube VP9",
+  "version": "1.0.0",
+  "description": "AV1 kodek tiltása (VP9 használata) és legfeljebb 720p felbontás YouTube-on.",
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*", "*://youtube.com/*"],
+      "js": ["inject.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

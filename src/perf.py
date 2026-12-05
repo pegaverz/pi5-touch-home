@@ -1,0 +1,259 @@
+"""Pi5 Touch Home – teljesítménymérés (PTH_PERF=1, PTH_PERF_BENCH=1).
+
+Alapértelmezésben (PTH_PERF nélkül) minden segédfüggvény azonnal visszatér,
+így nincs mérési terhelés az éles működésben.
+"""
+import json
+import os
+import resource
+import subprocess
+import sys
+import threading
+import time
+
+ENABLED = os.environ.get("PTH_PERF") == "1"
+BENCH = os.environ.get("PTH_PERF_BENCH") == "1"
+
+_EVENTS = []
+_BLOCKS = []
+_LOCK = threading.Lock()
+_ORIG_SUBPROCESS_RUN = subprocess.run
+_INSTALLED = False
+
+
+def mark(tag, ms, detail=""):
+    if not (ENABLED or BENCH):
+        return
+    ev = {"tag": tag, "ms": round(ms, 2)}
+    if detail:
+        ev["detail"] = detail
+    with _LOCK:
+        _EVENTS.append(ev)
+    if ENABLED and not BENCH:
+        msg = f"[PERF] {tag}: {ms:.1f} ms"
+        if detail:
+            msg += f" ({detail})"
+        print(msg, file=sys.stderr, flush=True)
+
+
+def record_block(cmd, ms, where=""):
+    if not (ENABLED or BENCH):
+        return
+    if isinstance(cmd, (list, tuple)):
+        cmd_str = " ".join(str(x) for x in cmd)
+    else:
+        cmd_str = str(cmd)
+    if len(cmd_str) > 120:
+        cmd_str = cmd_str[:117] + "..."
+    item = {
+        "cmd": cmd_str,
+        "ms": round(ms, 2),
+        "gt50": ms >= 50.0,
+        "where": where,
+    }
+    with _LOCK:
+        _BLOCKS.append(item)
+    if ENABLED and ms >= 50.0 and not BENCH:
+        print(f"[BLOCK >50ms] {ms:.1f} ms | {cmd_str} | {where}",
+              file=sys.stderr, flush=True)
+
+
+def install_subprocess_hook():
+    global _INSTALLED
+    if _INSTALLED or not (ENABLED or BENCH):
+        return
+    _INSTALLED = True
+
+    def wrapped_run(*args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            return _ORIG_SUBPROCESS_RUN(*args, **kwargs)
+        t0 = time.perf_counter()
+        try:
+            return _ORIG_SUBPROCESS_RUN(*args, **kwargs)
+        finally:
+            dt = (time.perf_counter() - t0) * 1000.0
+            if dt >= 2.0:
+                cmd = args[0] if args else kwargs.get("args", "")
+                where = ""
+                try:
+                    import traceback
+                    frames = traceback.extract_stack(limit=8)
+                    relevant = [f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}"
+                                for f in frames[:-1]
+                                if "launcher.py" in f.filename or "_ui.py" in f.filename
+                                or "updates.py" in f.filename or "tiles.py" in f.filename]
+                    where = " -> ".join(relevant[-3:])
+                except Exception:
+                    pass
+                record_block(cmd, dt, where)
+
+    subprocess.run = wrapped_run
+
+
+def _find_scrolled_window(widget):
+    from gi.repository import Gtk
+    if isinstance(widget, Gtk.ScrolledWindow):
+        return widget
+    child = widget.get_first_child()
+    while child is not None:
+        res = _find_scrolled_window(child)
+        if res is not None:
+            return res
+        child = child.get_next_sibling()
+    return None
+
+
+def _percentile(vals, pct):
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
+    return s[idx]
+
+
+def run_benchmark(app, timings):
+    """Végigméri az összes oldalt és görgetést, majd PERF_RESULT JSON-t ír és kilép."""
+    from gi.repository import GLib
+
+    pages = [
+        "settings",
+        "wifi", "bt", "audio", "display", "home_cfg",
+        "services", "perf", "android_cfg", "sys_cfg", "about", "dev",
+        "tiles", "apps",
+        "svc_speaker", "svc_smb", "svc_vnc", "svc_ssh",
+    ]
+    scroll_pages = ["svc_speaker", "svc_ssh", "settings"]
+
+    app._perf_saved_dev = bool(app.settings_ui.m.SETTINGS.get("developer_mode")) if hasattr(app, "settings_ui") else False
+    if hasattr(app, "settings_ui"):
+        app.settings_ui.m.SETTINGS["developer_mode"] = True
+        if app.settings_ui._dev_row_btn is not None:
+            app.settings_ui._dev_row_btn.set_visible(True)
+
+    results = {
+        "renderer": os.environ.get("GSK_RENDERER", "(alap)"),
+        "timings": dict(timings),
+        "pages": [],
+        "scroll": [],
+        "blocks": [],
+        "events": [],
+    }
+
+    idx = {"i": 0}
+    sidx = {"i": 0}
+
+    def measure_next_page():
+        if idx["i"] >= len(pages):
+            GLib.timeout_add(200, start_scroll_tests)
+            return False
+        name = pages[idx["i"]]
+        idx["i"] += 1
+
+        t_show_0 = time.perf_counter()
+        app.show(name)
+        show_ms = (time.perf_counter() - t_show_0) * 1000.0
+
+        drawn = {"done": False}
+
+        def on_tick(_w, _clock):
+            if drawn["done"]:
+                return False
+            drawn["done"] = True
+            frame_ms = (time.perf_counter() - t_show_0) * 1000.0
+            results["pages"].append({
+                "page": name,
+                "show_ms": round(show_ms, 2),
+                "to_frame_ms": round(frame_ms, 2),
+            })
+            GLib.timeout_add(220, measure_next_page)
+            return False
+
+        app.win.add_tick_callback(on_tick)
+        return False
+
+    def start_scroll_tests():
+        if sidx["i"] >= len(scroll_pages):
+            GLib.idle_add(finish)
+            return False
+        name = scroll_pages[sidx["i"]]
+        sidx["i"] += 1
+        app.show(name)
+
+        def begin_scroll():
+            cur = app.stack.get_visible_child()
+            sw = _find_scrolled_window(cur) if cur is not None else None
+            if sw is None:
+                results["scroll"].append({"page": name, "error": "nincs ScrolledWindow"})
+                GLib.timeout_add(100, start_scroll_tests)
+                return False
+
+            adj = sw.get_vadjustment()
+            upper = max(100.0, float(adj.get_upper()) - float(adj.get_page_size()))
+            # Ha a tartalom nem elég magas a görgetéshez, legalább kis tartományt mozgatunk
+            span = max(1.0, upper)
+            st = {
+                "t0": None,
+                "last": None,
+                "frames": 0,
+                "dts": [],
+                "cpu0": None,
+            }
+            dur = 2.2
+
+            def tick(_w, _clock):
+                now = time.perf_counter()
+                if st["t0"] is None:
+                    st["t0"] = now
+                    st["last"] = now
+                    ru = resource.getrusage(resource.RUSAGE_SELF)
+                    st["cpu0"] = ru.ru_utime + ru.ru_stime
+                    adj.set_value(0.0)
+                    return True
+                elapsed = now - st["t0"]
+                dt_ms = (now - st["last"]) * 1000.0
+                st["last"] = now
+                st["frames"] += 1
+                st["dts"].append(dt_ms)
+
+                if elapsed >= dur:
+                    ru = resource.getrusage(resource.RUSAGE_SELF)
+                    cpu1 = ru.ru_utime + ru.ru_stime
+                    cpu_pct = ((cpu1 - st["cpu0"]) / max(elapsed, 0.001)) * 100.0
+                    fps = st["frames"] / max(elapsed, 0.001)
+                    adj.set_value(0.0)
+                    results["scroll"].append({
+                        "page": name,
+                        "frames": st["frames"],
+                        "elapsed_s": round(elapsed, 3),
+                        "fps": round(fps, 1),
+                        "p50_ms": round(_percentile(st["dts"], 50), 2),
+                        "p95_ms": round(_percentile(st["dts"], 95), 2),
+                        "cpu_pct": round(cpu_pct, 1),
+                        "scroll_range_px": round(span, 1),
+                    })
+                    GLib.timeout_add(120, start_scroll_tests)
+                    return False
+
+                # Háromszög-hullámú görgetés le és fel
+                frac = elapsed / dur
+                pos = (frac * 2.0) if frac < 0.5 else (2.0 - frac * 2.0)
+                adj.set_value(pos * span)
+                return True
+
+            app.win.add_tick_callback(tick)
+            return False
+
+        GLib.timeout_add(300, begin_scroll)
+        return False
+
+    def finish():
+        if hasattr(app, "settings_ui"):
+            app.settings_ui.m.SETTINGS["developer_mode"] = app._perf_saved_dev
+        with _LOCK:
+            results["blocks"] = list(_BLOCKS)
+            results["events"] = list(_EVENTS)
+        print("PERF_RESULT: " + json.dumps(results, ensure_ascii=False), flush=True)
+        app.quit()
+        return False
+
+    GLib.timeout_add(500, measure_next_page)
