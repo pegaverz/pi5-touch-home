@@ -152,6 +152,49 @@ for i in $(seq 1 230); do echo "x" >> "$T/state/display-manager.log"; done
 ln -sfn "$T/lib/gdm3.service" "$LINK"; "$T/rt" dm-guard apt >/dev/null
 check "[ \"\$(wc -l < '$T/state/display-manager.log')\" -le 201 ]" "a napló nem nő korlátlanul"
 
+echo "== 4. pi5-touch-home-check: felismerés és javító mód"
+mkdir -p "$T/app"; cp "$T/rt" "$T/app/pi5-touch-home-root"
+HOOKF="$T/etc/99pi5-touch-home-display-manager"
+sed -e "s#^APP=.*#APP=$T/app#" \
+    -e "s#^DM_LINK=.*#DM_LINK=$LINK#" \
+    -e "s#^DM_DEFAULT_FILE=.*#DM_DEFAULT_FILE=$DMF#" \
+    -e "s#^DM_HOOK=.*#DM_HOOK=$HOOKF#" \
+    -e "s#^DEBCONF_SHOW=.*#DEBCONF_SHOW=$T/bin/debconf-show#" \
+    -e "s#^SUDO_N=.*#SUDO_N=()#" \
+    -e "s#\$H/pi5-touch-home/config.sh#$T/nincs/config.sh#g" \
+    "$S/pi5-touch-home-check" > "$T/chk"
+check "bash -n '$T/chk'" "a homokozó check szintaxisa rendben"
+# gdm3 visszaveszi (alias + fájl + debconf), hook nincs
+ln -sfn "$T/lib/gdm3.service" "$LINK"; printf '/usr/sbin/gdm3\n' > "$DMF"; printf 'gdm3\n' > "$T/debconf"; rm -f "$HOOKF"
+O="$(bash "$T/chk" --no-fix 2>&1)"
+check "grep -q '\\[HIBA\\].*display-manager.service nem a greetd-re, hanem erre mutat: gdm3.service' <<< \"\$O\"" "check: kiírja, hogy a gdm3.service-re mutat"
+check "grep -q '\\[HIBA\\].*default-display-manager értéke: /usr/sbin/gdm3' <<< \"\$O\"" "check: a /etc/X11/default-display-manager hibás értéke"
+check "grep -q '\\[FIGYELEM\\].*debconf shared/default-x-display-manager = gdm3' <<< \"\$O\"" "check: debconf alapérték gdm3 → figyelmeztetés"
+check "grep -q '\\[HIBA\\].*Hiányzik a display manager védő apt-hook' <<< \"\$O\"" "check: hiányzó apt-hook"
+check "[ \"\$(dm_target)\" = gdm3.service ] && [ \"\$(cat '$DMF')\" = /usr/sbin/gdm3 ]" "--no-fix: semmit nem módosít"
+if command -v script >/dev/null 2>&1; then
+    : > "$T/state/display-manager.log"
+    O="$(printf 'i\nn\n' | script -qec "bash '$T/chk'" /dev/null 2>&1)"
+    check "grep -q 'Kész – visszaállítva:.*gdm3.service -> greetd.service' <<< \"\$O\"" "javító mód: „Kész – visszaállítva” (enable --force)"
+    check "[ \"\$(dm_target)\" = greetd.service ] && [ \"\$(cat '$DMF')\" = /usr/sbin/greetd ] && [ \"\$(cat '$T/debconf')\" = greetd ]" "javító mód után: alias, default-display-manager és debconf a greetd"
+    check "grep -q 'greetd visszaállítva (check)' '$T/state/display-manager.log'" "javító mód: naplósor (check)"
+    O="$(printf 'n\n' | script -qec "bash '$T/chk'" /dev/null 2>&1)"
+    check "! grep -q 'Visszaállítsam a greetd-t' <<< \"\$O\"" "rendben lévő display managernél nem kérdez rá"
+    ln -sfn "$T/lib/gdm3.service" "$LINK"
+    O="$(printf 'n\nn\n' | script -qec "bash '$T/chk'" /dev/null 2>&1)"
+    check "grep -q 'Visszaállítsam a greetd-t' <<< \"\$O\" && [ \"\$(dm_target)\" = gdm3.service ]" "„n” válaszra nem módosít"
+    ln -sfn "$T/lib/greetd.service" "$LINK"
+else
+    echo "   – nincs script (util-linux): a javító mód (tty) próbája kihagyva"
+fi
+sed -n "/^cat > \"\$DM_HOOK.pth-tmp\" <<'EOF'\$/,/^EOF\$/p" "$R/config.sh" | sed '1d;$d' > "$HOOKF"
+O="$(bash "$T/chk" --no-fix 2>&1)"
+check "grep -q '\\[OK\\].*display-manager.service → greetd.service' <<< \"\$O\" && grep -q '\\[OK\\].*default-display-manager = /usr/sbin/greetd' <<< \"\$O\" && grep -q '\\[OK\\].*apt-hook a helyén' <<< \"\$O\"" "helyreállítás után a check [OK]"
+ln -sfn /dev/null "$LINK"
+O="$(bash "$T/chk" --no-fix 2>&1)"
+check "grep -q '\\[HIBA\\].*maszkolva' <<< \"\$O\"" "maszkolt alias: [HIBA], automatikus javítás nélkül"
+check "grep -q 'dm-guard check' '$S/pi5-touch-home-check'" "a check javító módja a root segéd dm-guard-ját hívja"
+
 echo
 [ "$FAIL" = 0 ] && echo "MINDEN RENDBEN" || echo "VOLT HIBA"
 exit "$FAIL"

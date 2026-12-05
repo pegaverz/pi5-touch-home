@@ -41,6 +41,12 @@ HOST="${HOST//[^a-zA-Z0-9._-]/}"
 [ -n "$HOST" ] || HOST="pi5-touch-home"
 LIB_DIR="$H/Könyvtár"
 SSH_SYNC_UNIT=/etc/systemd/system/pi5-touch-home-ssh-sync.service
+# Display manager (greetd) – a javítást a root segéd dm-guard alparancsa végzi
+DM_LINK=/etc/systemd/system/display-manager.service
+DM_DEFAULT_FILE=/etc/X11/default-display-manager
+DM_HOOK=/etc/apt/apt.conf.d/99pi5-touch-home-display-manager
+DEBCONF_SHOW=debconf-show
+SUDO_N=(sudo -n)
 
 PKG_LIST="$APP/packages.txt"
 [ -f "$PKG_LIST" ] || PKG_LIST="$(cd "$(dirname "$0")/.." && pwd)/packages.txt"
@@ -147,6 +153,42 @@ if [ "$(systemctl is-enabled greetd.service 2>/dev/null)" = enabled ]; then
     ok "greetd.service engedélyezve"
 else
     err "A greetd.service nincs engedélyezve"
+fi
+# A display-manager.service aliasnak a greetd-re kell mutatnia; egy másik display manager
+# (pl. gdm3) frissítése a /etc/X11/default-display-manager alapján visszaveheti
+DM_BAD=0
+DM_T="$(readlink "$DM_LINK" 2>/dev/null || true)"
+if [ -z "$DM_T" ]; then
+    err "Nincs beállított display manager ($DM_LINK hiányzik) – indításkor nem jön a felület"
+    DM_BAD=1
+elif [ "$DM_T" = /dev/null ]; then
+    err "A display-manager.service maszkolva van (/dev/null) – ezt automatikusan nem javítom"
+elif [ "$(basename "$DM_T")" = greetd.service ]; then
+    ok "display-manager.service → greetd.service"
+else
+    err "A display-manager.service nem a greetd-re, hanem erre mutat: $(basename "$DM_T") ($DM_T) – a következő indításkor nem a Pi5 Touch Home jön"
+    DM_BAD=1
+fi
+DM_F="$(head -n1 "$DM_DEFAULT_FILE" 2>/dev/null || true)"
+if [ "$DM_F" = /usr/sbin/greetd ]; then
+    ok "$DM_DEFAULT_FILE = /usr/sbin/greetd"
+else
+    err "A $DM_DEFAULT_FILE értéke: ${DM_F:-(hiányzik)} – nem /usr/sbin/greetd, egy gdm3-frissítés ez alapján visszaveszi a display managert"
+    DM_BAD=1
+fi
+if command -v "$DEBCONF_SHOW" >/dev/null 2>&1; then
+    DM_DC="$("$DEBCONF_SHOW" greetd 2>/dev/null | awk '/greetd\/daemon_name:/ {r=1} /shared\/default-x-display-manager:/ {v=$NF} END {if (r) print v}')"
+    if [ -n "$DM_DC" ] && [ "$DM_DC" != greetd ]; then
+        warn "debconf shared/default-x-display-manager = $DM_DC (nem greetd) – csomagfrissítéskor visszaválthat"
+        DM_BAD=1
+    elif [ -n "$DM_DC" ]; then
+        ok "debconf alapértelmezett display manager: greetd"
+    fi
+fi
+if [ -f "$DM_HOOK" ] && grep -q 'dm-guard' "$DM_HOOK"; then
+    ok "Display manager védő apt-hook a helyén ($DM_HOOK)"
+else
+    err "Hiányzik a display manager védő apt-hook ($DM_HOOK) – a config.sh pótolja"
 fi
 if [ -f /etc/greetd/pi5-touch-home-pam-env.conf ] &&
    [ -f /etc/pam.d/greetd ] && grep -qF 'pi5-touch-home-pam-env.conf' /etc/pam.d/greetd; then
@@ -452,6 +494,26 @@ cfg_sh_trusted() {
     done
     return 0
 }
+# Display manager: közvetlen javítás a root segéddel (a config.sh egymagában korábban nem
+# kapcsolta vissza a greetd-t, és sima "enable" a más DM-re mutató aliasnál el is bukik)
+if [ "$NO_FIX" = 0 ] && [ -t 0 ] && [ "$DM_BAD" = 1 ]; then
+    read -rp "Visszaállítsam a greetd-t display managernek (enable --force greetd, $DM_DEFAULT_FILE, debconf)? (i/n) " ans
+    case "$ans" in
+        i|I|igen|IGEN)
+            if [ "$EUID" -eq 0 ]; then
+                DM_OUT="$("$APP/pi5-touch-home-root" dm-guard check 2>&1)"; DM_RC=$?
+            else
+                DM_OUT="$("${SUDO_N[@]}" "$APP/pi5-touch-home-root" dm-guard check 2>&1)"; DM_RC=$?
+            fi
+            case "$DM_RC:$DM_OUT" in
+                0:restored:*) echo "Kész – visszaállítva:${DM_OUT#restored:}" ;;
+                0:ok)         echo "Nem kellett változtatni (közben rendbe jött)." ;;
+                0:skip)       echo "A greetd belépés nincs beállítva (/etc/greetd/config.toml) – futtasd: sudo bash setup.sh" ;;
+                0:masked)     echo "A display-manager.service maszkolva – kézzel: sudo systemctl unmask display-manager.service" ;;
+                *)            echo "A visszaállítás nem sikerült ($DM_RC): $DM_OUT" ;;
+            esac ;;
+    esac
+fi
 if [ "$NO_FIX" = 0 ] && [ -t 0 ]; then
     CFG_SH=""
     SRC_LOCKED=0
