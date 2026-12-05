@@ -286,6 +286,16 @@ cat "{clip_file}" 2>/dev/null || true
 os.chmod(wl_copy, 0o755); os.chmod(wl_paste, 0o755)
 os.environ["PTH_WL_COPY"] = wl_copy
 os.environ["PTH_WL_PASTE"] = wl_paste
+# homokozó: saját runtime mappa és HOME (a valódi wayland-0 / napló érintetlen)
+import socket as _so
+rt = os.path.join(tmp, "rt")
+os.makedirs(rt, exist_ok=True)
+_wl_srv = _so.socket(_so.AF_UNIX, _so.SOCK_STREAM)
+_wl_srv.bind(os.path.join(rt, "wayland-0"))
+_wl_srv.listen(8)
+os.environ["XDG_RUNTIME_DIR"] = rt
+os.environ.pop("WAYLAND_DISPLAY", None)
+os.environ["HOME"] = os.path.join(tmp, "home-clip")
 
 waydroid_pyclip.copy("Árvíztűrő tükörfúrógép 🍲")
 assert waydroid_pyclip.paste() == "Árvíztűrő tükörfúrógép 🍲"
@@ -294,8 +304,44 @@ assert waydroid_pyclip.paste() == ""
 waydroid_pyclip.copy("")
 assert open(clip_file).read() == ""
 print("  OK: waydroid_pyclip (UTF-8 oda-vissza, nem-szöveges MIME védelem)")
+
+# 1h. Vágólap: 1 MB-os korlát, dinamikus wayland-* socket, hibanapló (6.4)
+clip_log = os.path.join(tmp, "home-clip", ".cache/pi5-touch-home/clipboard.log")
+big = "á" * (waydroid_pyclip.MAX_CLIP_BYTES // 2 + 10)          # > 1 MB UTF-8-ban
+waydroid_pyclip.copy("előző tartalom")
+waydroid_pyclip.copy(big)
+assert open(clip_file, encoding="utf-8").read() == "előző tartalom", "a túl nagy szöveg nem kerülhet a vágólapra"
+assert "túl nagy szöveg" in open(clip_log, encoding="utf-8").read()
+exact = "x" * waydroid_pyclip.MAX_CLIP_BYTES                       # pont 1 MB még átmegy
+waydroid_pyclip.copy(exact)
+assert waydroid_pyclip.paste() == exact
+open(clip_file, "w").write("y" * (waydroid_pyclip.MAX_CLIP_BYTES + 1))
+open(mime_file, "w").write("text/plain;charset=utf-8\n")
+assert waydroid_pyclip.paste() == "", "a túl nagy vágólap nem mehet át Androidra"
+assert "túl nagy vágólap" in open(clip_log, encoding="utf-8").read()
+print("  OK: waydroid_pyclip 1 MB-os korlát mindkét irányban (+ napló)")
+
+# dinamikus socket: a wayland-0 eltűnik, egy wayland-3 él → azt választja
+_wl_srv.close(); os.unlink(os.path.join(rt, "wayland-0"))
+open(os.path.join(rt, "wayland-1"), "w").close()                  # nem socket: kihagyja
+_wl3 = _so.socket(_so.AF_UNIX, _so.SOCK_STREAM)
+_wl3.bind(os.path.join(rt, "wayland-3")); _wl3.listen(8)
+open(os.path.join(rt, "wayland-3.lock"), "w").close()
+assert waydroid_pyclip.find_wayland_display() == "wayland-3"
+assert waydroid_pyclip._wayland_env()["WAYLAND_DISPLAY"] == "wayland-3"
+os.environ["WAYLAND_DISPLAY"] = "wayland-0"                       # elavult beállítás
+assert waydroid_pyclip._wayland_env()["WAYLAND_DISPLAY"] == "wayland-3"
+_wl3.close(); os.unlink(os.path.join(rt, "wayland-3"))
+assert waydroid_pyclip.find_wayland_display() is None
+waydroid_pyclip._wayland_env()
+assert "nincs élő Wayland socket" in open(clip_log, encoding="utf-8").read()
+# hiányzó wl-copy: nem száll el, naplóz
+os.environ["PTH_WL_COPY"] = os.path.join(tmp, "nincs-wl-copy")
+waydroid_pyclip.copy("x")
+assert "nem indítható" in open(clip_log, encoding="utf-8").read()
+print("  OK: waydroid_pyclip dinamikus wayland-* socket, hibák a clipboard.log-ban")
 PY
-[ $? -eq 0 ] && PASS=$((PASS + 12)) || FAIL=$((FAIL + 1))
+[ $? -eq 0 ] && PASS=$((PASS + 14)) || FAIL=$((FAIL + 1))
 
 echo "== 2. pi5-touch-home-root B4 parancsok paraméter-ellenőrzése =="
 for bad_cmd in \
