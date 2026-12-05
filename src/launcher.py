@@ -341,9 +341,25 @@ def sun_elevation(dt):
     return 90 - math.degrees(math.acos(max(-1.0, min(1.0, cz))))
 
 
+_SUN_EVENTS_CACHE = {}
+
+
 def sun_events(day):
-    """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None)."""
+    """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None).
+
+    Napi gyorsítótárban (nap + hely + időzóna szerint): a fénysáv, a napkelte-felirat
+    és a Kezdőlap beállítások oldal percenként többször is kéri."""
     lat_d, lon_d = _latlon()
+    key = (day, lat_d, lon_d, time.timezone, time.daylight)
+    hit = _SUN_EVENTS_CACHE.get(key)
+    if hit is None:
+        if len(_SUN_EVENTS_CACHE) > 16:
+            _SUN_EVENTS_CACHE.clear()
+        hit = _SUN_EVENTS_CACHE[key] = _sun_events_calc(day, lat_d, lon_d)
+    return hit
+
+
+def _sun_events_calc(day, lat_d, lon_d):
     noon = datetime.datetime(day.year, day.month, day.day, 12,
                              tzinfo=datetime.timezone.utc)
     eqt, decl, _ = _solar(noon)
@@ -1847,13 +1863,21 @@ class Launcher(Gtk.Application):
                 scr.set_source_rgb(*_rgb(sky_color(sun_elevation(t))))
                 scr.rectangle(x, 0, step + 1, h)
                 scr.fill()
-            self._band_cache = (key, surf)
+            # (kulcs, színsáv felülete, feliratszín-memo) – egész nap érvényes
+            self._band_cache = (key, surf, {})
         cr.set_source_surface(self._band_cache[1], 0, 0)
         cr.paint()
+        ink_memo = self._band_cache[2]
 
         def ink_at(x):
-            t = midnight + datetime.timedelta(hours=24 * max(0, min(w, x)) / w)
-            return "#0d131a" if luminance(sky_color(sun_elevation(t))) > 0.28 else "#e8edf2"
+            # az órajelek és a napkelte/napnyugta felirat helye a nap folyamán állandó
+            ink = ink_memo.get(x)
+            if ink is None:
+                t = midnight + datetime.timedelta(hours=24 * max(0, min(w, x)) / w)
+                ink = "#0d131a" if luminance(sky_color(sun_elevation(t))) > 0.28 else "#e8edf2"
+                if len(ink_memo) < 64:
+                    ink_memo[x] = ink
+            return ink
 
         def text(s, x, y, size=20, align=0.0):
             size, x, y = px(size), x, px(y)
