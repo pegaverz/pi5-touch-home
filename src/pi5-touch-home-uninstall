@@ -63,6 +63,7 @@ echo
 echo "Visszavett rendszerbeállítások:"
 echo "  - $APP és /usr/local/bin/pi5-touch-home-*"
 echo "  - greetd automatikus belépés (/etc/greetd/config.toml [initial_session]) és gdm3 vissza"
+echo "  - display manager védő apt-hook (/etc/apt/apt.conf.d/99pi5-touch-home-display-manager)"
 echo "  - /etc/pam.d/greetd PAM sor és /etc/greetd/pi5-touch-home-pam-env.conf"
 echo "  - /etc/sudoers.d/pi5-touch-home"
 echo "  - /etc/dconf/db/local.d/00-pi5-touch-home (+ dconf update)"
@@ -173,6 +174,9 @@ if [ -f "$STATE/clock-trial" ] && [ -x "$APP/pi5-touch-home-root" ]; then
 fi
 
 echo "==> Szolgáltatások és SMB eltávolítása"
+# Elsőként a display manager védő apt-hook: a lenti gdm3 visszakapcsolást és a --full
+# csomageltávolítást már ne írja vissza a greetd-re
+rm -f /etc/apt/apt.conf.d/99pi5-touch-home-display-manager
 systemctl disable --now pi5-touch-home-clock-guard.service 2>/dev/null || true
 systemctl disable pi5-touch-home-ssh-sync.service 2>/dev/null || true
 systemctl disable pi5-touch-home-update-recover.service 2>/dev/null || true
@@ -256,7 +260,13 @@ EOF
 fi
 systemctl disable greetd.service 2>/dev/null || true
 if systemctl cat gdm3.service >/dev/null 2>&1; then
-    systemctl enable gdm3.service 2>/dev/null || true
+    systemctl enable --force gdm3.service 2>/dev/null || true
+    # A gdm3 legyen az alapértelmezett display manager a csomagkezelő szerint is
+    printf '%s\n' /usr/sbin/gdm3 > /etc/X11/default-display-manager 2>/dev/null || true
+    GDM_DC="$(debconf-show gdm3 2>/dev/null || true)"
+    if grep -q 'gdm3/daemon_name' <<< "$GDM_DC"; then
+        echo "gdm3 shared/default-x-display-manager select gdm3" | debconf-set-selections 2>/dev/null || true
+    fi
 fi
 
 rm -f /etc/sudoers.d/pi5-touch-home

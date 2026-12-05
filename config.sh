@@ -878,6 +878,24 @@ EOF
 systemctl daemon-reload
 systemctl enable --now pi5-touch-home-update-check.timer >/dev/null 2>&1 || true
 
+# Display manager védelem: egy másik display manager (pl. a gdm3) frissítése a postinst-jében
+# újraírhatja a display-manager.service aliast (2026-12-05: unattended-upgrade, gdm3 → GDM
+# indult). Minden csomagművelet után a root segéd dm-guard alparancsa visszaállítja a greetd-t
+# (alias, /etc/X11/default-display-manager, debconf) és naplóz (journal: pi5-touch-home-dm,
+# /var/lib/pi5-touch-home/display-manager.log). Az unattended-upgrades marad bekapcsolva.
+# A hook soha nem buktathatja el az aptot (|| true, időkorlát).
+DM_HOOK=/etc/apt/apt.conf.d/99pi5-touch-home-display-manager
+cat > "$DM_HOOK.pth-tmp" <<'EOF'
+// Pi5 Touch Home: keep greetd as the display manager after every dpkg run
+// (a gdm3 upgrade rewrites display-manager.service). Removed by pi5-touch-home-uninstall.
+DPkg::Post-Invoke { "if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then timeout 120 /opt/pi5-touch-home/pi5-touch-home-root dm-guard apt >/dev/null 2>&1 || true; fi"; };
+EOF
+chmod 644 "$DM_HOOK.pth-tmp"
+mv -f "$DM_HOOK.pth-tmp" "$DM_HOOK"
+DM_RES="$("$APP/pi5-touch-home-root" dm-guard config 2>&1)" ||
+    warn "A greetd nem állítható vissza display managernek: $DM_RES"
+case "$DM_RES" in restored:*) warn "A display manager visszaállítva a greetd-re:${DM_RES#restored:}" ;; esac
+
 # ---------------------------------------------------------------------
 log "Gyorsabb indulás (felesleges szolgáltatások ki)"
 OFF=""

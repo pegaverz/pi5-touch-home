@@ -81,7 +81,7 @@ check "grep -q 'flock -w 10 8' '$S/pi5-touch-home-root'" "kv_set zár alatt"
 
 echo "== 5. setup.sh (2.5)"
 check "! grep -vE '^[[:space:]]*#' '$R/setup.sh' | grep -qE 'curl[^#]*\\| *(sudo )?bash'" "nincs curl | bash"
-GREETD="$(grep -n '^systemctl enable greetd' "$R/setup.sh" | cut -d: -f1)"
+GREETD="$(grep -n '^systemctl enable --force greetd' "$R/setup.sh" | cut -d: -f1)"
 GDM="$(grep -n 'systemctl disable gdm3' "$R/setup.sh" | cut -d: -f1)"
 check "[ -n '$GREETD' ] && [ -n '$GDM' ] && [ '$GREETD' -lt '$GDM' ]" "gdm3 csak a greetd engedélyezése után kapcsol ki"
 check "grep -q '90-pi5-touch-home-network-manager.yaml' '$R/setup.sh'" "netplan: 90- előtag (a 50-cloud-init.yaml után)"

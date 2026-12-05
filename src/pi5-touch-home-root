@@ -29,6 +29,9 @@
 #                                                    (/var/lib/pi5-touch-home/repo; mentéssel és rollback-kel)
 #   pi5-touch-home-root app-update-recover           Félbemaradt app-frissítés helyreállítása (indításkor:
 #                                                    pi5-touch-home-update-recover.service; /opt a mentésből)
+#   pi5-touch-home-root dm-guard [apt|config|setup|check|manual]
+#                                                    A greetd maradjon a display manager (alias,
+#                                                    /etc/X11/default-display-manager, debconf)
 #   pi5-touch-home-root android-tune [USER]          Tartós Android-beállítások (prop, animáció, DPI, takarítás)
 #   pi5-touch-home-root waydroid-tune [USER]         Az android-tune álneve
 #   pi5-touch-home-root waydroid-state               Waydroid konténer állapota (RUNNING | FROZEN | STOPPED)
@@ -86,6 +89,15 @@ SYSCTL=systemctl
 SYSRUN=systemd-run
 SSH_HOME_OVERRIDE=""
 SELF_BIN=/opt/pi5-touch-home/pi5-touch-home-root
+# Display manager védelem (dm-guard): a greetd maradjon a display manager
+DM_LINK=/etc/systemd/system/display-manager.service
+DM_DEFAULT_FILE=/etc/X11/default-display-manager
+GREETD_CFG=/etc/greetd/config.toml
+GREETD_BIN=/usr/sbin/greetd
+DM_LOG=$STATE/display-manager.log
+DEBCONF_SHOW=debconf-show
+DEBCONF_SET=debconf-set-selections
+LOGGER=logger
 APP_DIR=/opt/pi5-touch-home
 APP_REPO_URL=https://github.com/pegaverz/pi5-touch-home.git
 APP_BACKUPS=$STATE/backups
@@ -1245,6 +1257,41 @@ app_recover_pending() {
     [ "$ok" = 1 ]
 }
 
+# --- Display manager védelem (dm-guard) ---------------------------------------------------
+# Egy másik display manager csomag frissítése (pl. gdm3) a postinst-jében a
+# /etc/X11/default-display-manager alapján újraírja a display-manager.service aliast; ha az
+# nem a greetd, a következő indításkor nem a Pi5 Touch Home jön. A dm-guard visszaállítja:
+# alias (enable --force greetd), default-display-manager fájl, debconf alapérték.
+# Hívja: apt DPkg::Post-Invoke hook, config.sh, setup.sh, pi5-touch-home-check javító mód.
+dm_log() {
+    "$LOGGER" -t pi5-touch-home-dm -- "$1" >/dev/null 2>&1 || true
+    install -d -m 755 "$STATE" 2>/dev/null || return 0
+    [ -L "$DM_LOG" ] && rm -f -- "$DM_LOG"
+    printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$DM_LOG" 2>/dev/null || return 0
+    if [ "$(wc -l < "$DM_LOG" 2>/dev/null || echo 0)" -gt 200 ]; then
+        tail -n 100 "$DM_LOG" > "$DM_LOG.tmp" 2>/dev/null && mv -f -- "$DM_LOG.tmp" "$DM_LOG"
+    fi
+    return 0
+}
+
+# A display-manager.service célja unitnévként (greetd.service, gdm3.service …),
+# "masked" (/dev/null), vagy "-", ha nincs ilyen alias
+dm_current() {
+    local t
+    t="$(readlink -- "$DM_LINK" 2>/dev/null)" || { echo "-"; return 0; }
+    [ "$t" = /dev/null ] && { echo masked; return 0; }
+    basename -- "$t"
+}
+
+# A debconf shared/default-x-display-manager értéke a greetd sablonjából (üres: nincs regisztrálva)
+dm_debconf_get() {
+    command -v "$DEBCONF_SHOW" >/dev/null 2>&1 || return 0
+    "$DEBCONF_SHOW" greetd 2>/dev/null | awk '
+        /greetd\/daemon_name:/ { reg = 1 }
+        /shared\/default-x-display-manager:/ { v = $NF }
+        END { if (reg) print v }'
+}
+
 case "${1:-}" in
 fan)
     H="$(fan_hwmon)" || { echo "nincs ventilátor" >&2; exit 2; }
@@ -2155,6 +2202,57 @@ waydroid-info)
     wd_lxc waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
     ;;
+dm-guard)
+    # Csak egy irányba hat (vissza a greetd-re), ezért a sudoers alatt is ártalmatlan
+    WHO="${2:-manual}"
+    [ "$#" -le 2 ] && [[ "$WHO" =~ ^(apt|config|setup|check|manual)$ ]] ||
+        { echo "használat: pi5-touch-home-root dm-guard [apt|config|setup|check|manual]" >&2; exit 64; }
+    # Csak telepített Pi5 Touch Home mellett (a greetd a mi munkamenetünket indítja); az
+    # eltávolító előbb a hookot törli, aztán az [initial_session]-t – így oda sem nyúl vissza
+    if [ ! -x "$GREETD_BIN" ] || ! grep -qF "$APP_DIR/start-session" "$GREETD_CFG" 2>/dev/null; then
+        echo "skip"; exit 0
+    fi
+    DM_FIXED=""
+    DM_CUR="$(dm_current)"
+    if [ "$DM_CUR" = masked ]; then
+        dm_log "display-manager.service maszkolva (/dev/null) – nem módosítom ($WHO)"
+        echo "masked"; exit 0
+    fi
+    if [ "$DM_CUR" != greetd.service ]; then
+        "$SYSCTL" enable --force greetd.service >/dev/null 2>&1 || true
+        if [ "$(dm_current)" != greetd.service ]; then
+            dm_log "HIBA: a display-manager.service nem állítható vissza a greetd-re (most: $DM_CUR, $WHO)"
+            echo "a display-manager.service nem állítható vissza (most: $DM_CUR)" >&2
+            exit 2
+        fi
+        DM_FIXED="$DM_FIXED display-manager.service: $DM_CUR -> greetd.service;"
+    fi
+    DM_OLD="$(head -n1 "$DM_DEFAULT_FILE" 2>/dev/null || true)"
+    if [ "$DM_OLD" != "$GREETD_BIN" ]; then
+        install -d -m 755 "$(dirname "$DM_DEFAULT_FILE")" &&
+            printf '%s\n' "$GREETD_BIN" > "$DM_DEFAULT_FILE.pth-tmp" &&
+            chmod 644 "$DM_DEFAULT_FILE.pth-tmp" &&
+            mv -f -- "$DM_DEFAULT_FILE.pth-tmp" "$DM_DEFAULT_FILE" ||
+            { rm -f -- "$DM_DEFAULT_FILE.pth-tmp"; dm_log "HIBA: $DM_DEFAULT_FILE nem írható ($WHO)"; exit 2; }
+        DM_FIXED="$DM_FIXED $DM_DEFAULT_FILE: ${DM_OLD:--} -> $GREETD_BIN;"
+    fi
+    # debconf: a greetd csomag regisztrálja magát a shared/default-x-display-manager kérdésre
+    # (greetd.templates, greetd/daemon_name), így a gdm3 / greetd config-szkriptje sem vált vissza
+    DM_DC="$(dm_debconf_get)"
+    if [ -n "$DM_DC" ] && [ "$DM_DC" != greetd ]; then
+        if echo "greetd shared/default-x-display-manager select greetd" | "$DEBCONF_SET" >/dev/null 2>&1; then
+            DM_FIXED="$DM_FIXED debconf: $DM_DC -> greetd;"
+        else
+            dm_log "FIGYELEM: a debconf alapérték nem állítható (most: $DM_DC, $WHO)"
+        fi
+    fi
+    if [ -n "$DM_FIXED" ]; then
+        dm_log "greetd visszaállítva ($WHO):$DM_FIXED"
+        echo "restored:$DM_FIXED"
+    else
+        echo "ok"
+    fi
+    ;;
 vcgencmd)
     # Csak ezek a fix, olvasó lekérdezések (Rendszer / Teljesítmény oldal, pi5-touch-home-measure):
     # táp feszültség, VDD_CORE, throttled, órajel (mért / beállított), hőmérséklet
@@ -2169,7 +2267,7 @@ vcgencmd)
     exec "$VC" "$@"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

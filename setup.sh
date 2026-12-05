@@ -147,7 +147,17 @@ command = "/opt/pi5-touch-home/start-session"
 user = "$U"
 EOF
 fi
-systemctl enable greetd
+# --force: a display-manager.service alias már a gdm3-ra mutathat (sima enable ilyenkor elbukik).
+# A /etc/X11/default-display-manager és a debconf alapérték is a greetd legyen, különben egy
+# későbbi gdm3-frissítés postinst-je visszaírja az aliast. (A config.sh a dm-guard apt-hookot is
+# telepíti, és újra ellenőrzi ugyanezt.)
+systemctl enable --force greetd
+install -d -m 755 /etc/X11
+printf '%s\n' /usr/sbin/greetd > /etc/X11/default-display-manager
+GREETD_DC="$(debconf-show greetd 2>/dev/null || true)"
+if grep -q 'greetd/daemon_name' <<< "$GREETD_DC"; then
+    echo "greetd shared/default-x-display-manager select greetd" | debconf-set-selections || true
+fi
 systemctl set-default graphical.target
 # A gdm3 csak a greetd sikeres beállítása után kapcsol ki (különben félbeszakadt
 # telepítésnél nem maradna grafikus belépő)
