@@ -1274,6 +1274,8 @@ class Launcher(Gtk.Application):
                  else Gio.ApplicationFlags(0))
         super().__init__(application_id="io.pi5touchhome.Launcher", flags=flags)
         self.win = None
+        self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
+        self._press_releases = 0
         self.dyn = None
         self.colors = {}
         self.timer_end = None      # datetime, ha fut
@@ -1398,6 +1400,7 @@ class Launcher(Gtk.Application):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.win.add_controller(keys)
+        self._init_press_reset()
 
         size = os.environ.get("PTH_SIZE")  # csak teszteléshez, pl. 1920x992
         if size:
@@ -1561,6 +1564,8 @@ class Launcher(Gtk.Application):
                     print(f"BOUNDS page x={r.get_x():.0f} w={r.get_width():.0f}", flush=True)
                 return False
             GLib.timeout_add(4000, bounds)
+        if os.environ.get("PTH_TEST_PRESS"):  # csak teszteléshez: nem marad kiemelt sor
+            GLib.timeout_add(3000, self._test_press, os.environ["PTH_TEST_PRESS"].split(","))
 
     @staticmethod
     def _css_load(provider, css):
@@ -1623,6 +1628,8 @@ class Launcher(Gtk.Application):
         if name == "smb":
             name = "svc_smb"
         cur = self.stack.get_visible_child_name()
+        # oldalváltás: a régi oldalon ne maradjon lenyomott / kiemelt sor (visszalépéskor látszana)
+        self.clear_press_state(self.stack.get_visible_child())
         if name == "home":
             self.nav_stack.clear()
         elif push and cur and cur != name and cur not in ("password", "clean", "ask", "first_run"):
@@ -1634,6 +1641,7 @@ class Launcher(Gtk.Application):
         self.stack.set_visible_child_name(name)
         if self.win:
             self.win.set_focus(None)
+        self.schedule_press_reset()
         if name == "home":
             if self._band_dirty and hasattr(self, "band"):
                 self._band_dirty = False
@@ -1662,6 +1670,197 @@ class Launcher(Gtk.Application):
             self.android_ui.on_show(name)
         elif getattr(self, "settings_ui", None) is not None:
             self.settings_ui.on_show(name)
+
+    # ---------- érintés: csak rövid lenyomás-visszajelzés, tartós kijelölés nincs ----------
+    # Érintőképernyőn a GTK a megérintett gombon bent hagyhatja a :active / :hover állapotot
+    # (ha a görgetés vagy az oldalváltás szakítja meg az érintést, vagy nem jön „leave”), így
+    # egy listasor sötétkék maradt, a következő érintésnél akár két sor is. A lenyomás alatti
+    # visszajelzés (:active, mint a csempéknél) megmarad; elengedéskor, görgetéskor és
+    # oldalváltáskor töröljük. A kiválasztott elemek .on osztálya ettől független.
+    _PRESS_FLAGS = Gtk.StateFlags.ACTIVE | Gtk.StateFlags.PRELIGHT
+    _PRESS_TYPES = (Gtk.Button, Gtk.FlowBoxChild, Gtk.ListBoxRow)
+
+    def _init_press_reset(self):
+        ctl = Gtk.EventControllerLegacy()
+        ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        ctl.connect("event", self._on_press_event)
+        self.win.add_controller(ctl)
+        # minden görgethető lista: görgetéskor sem marad lenyomott sor
+        todo = [self.win]
+        while todo:
+            w = todo.pop()
+            if isinstance(w, Gtk.ScrolledWindow):
+                w.get_vadjustment().connect(
+                    "value-changed", lambda _a, sw=w: self.schedule_press_reset(sw))
+            c = w.get_first_child()
+            while c is not None:
+                todo.append(c)
+                c = c.get_next_sibling()
+
+    def _on_press_event(self, ctl, event=None):
+        # A PyGObject a jel eseményparaméterét None-ként adhatja át: a vezérlőtől kérjük el
+        ev = event if event is not None else ctl.get_current_event()
+        if ev is not None and ev.get_event_type() in (
+                Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL, Gdk.EventType.BUTTON_RELEASE):
+            self._press_releases += 1
+            self.schedule_press_reset()
+        return False  # az eseményt nem nyeli el
+
+    def schedule_press_reset(self, root=None):
+        """A törlés az esemény feldolgozása után fut (a gomb előbb kapja meg az elengedést);
+        egy főciklus-körön belül a kérések összevonódnak."""
+        root = root or self.win
+        if root is None or root in self._press_reset_roots:
+            return
+        self._press_reset_roots.add(root)
+        if len(self._press_reset_roots) == 1:
+            GLib.idle_add(self._run_press_reset)
+
+    def _run_press_reset(self):
+        roots, self._press_reset_roots = self._press_reset_roots, set()
+        if self.win in roots:
+            roots = {self.win}
+        for r in roots:
+            self.clear_press_state(r)
+        return False
+
+    def clear_press_state(self, root):
+        """Lenyomott / kiemelt állapot törlése a látható részfán (Stacknél csak a látható lap)."""
+        n = 0
+        todo = [root] if root is not None else []
+        while todo:
+            w = todo.pop()
+            if isinstance(w, self._PRESS_TYPES) and w.get_state_flags() & self._PRESS_FLAGS:
+                w.unset_state_flags(self._PRESS_FLAGS)
+                n += 1
+            if isinstance(w, Gtk.Stack):
+                vc = w.get_visible_child()
+                if vc is not None:
+                    todo.append(vc)
+                continue
+            c = w.get_first_child()
+            while c is not None:
+                todo.append(c)
+                c = c.get_next_sibling()
+        return n
+
+    def _test_press(self, pages):
+        """Teszt (PTH_TEST_PRESS=oldal,oldal…|tap): a GTK érintés után bent hagyott
+        :active/:hover állapotát szimulálja két soron, majd oldalváltás + visszalépés,
+        görgetés és elengedés után kiírja, hány kiemelt elem maradt (PRESS … stuck=N).
+        „tap”: a Beállítások oldalon egy külső (wlrctl) valódi kattintásra vár."""
+        def stuck(root):
+            n, todo = 0, [root]
+            while todo:
+                w = todo.pop()
+                if isinstance(w, self._PRESS_TYPES) and w.get_state_flags() & self._PRESS_FLAGS:
+                    n += 1
+                if isinstance(w, Gtk.Stack):
+                    if w.get_visible_child() is not None:
+                        todo.append(w.get_visible_child())
+                    continue
+                c = w.get_first_child()
+                while c is not None:
+                    todo.append(c)
+                    c = c.get_next_sibling()
+            return n
+
+        def rows(page):
+            out, todo = [], [page]
+            while todo:
+                w = todo.pop(0)
+                if isinstance(w, Gtk.ScrolledWindow):
+                    todo = [w.get_child()]          # csak a görgethető lista elemei
+                    out = []
+                    continue
+                if isinstance(w, Gtk.Button) and w.get_mapped():
+                    out.append(w)
+                c = w.get_first_child()
+                while c is not None:
+                    todo.append(c)
+                    c = c.get_next_sibling()
+            return out
+
+        def on_count():
+            return sum(1 for b in rows(self.stack.get_visible_child()) if b.has_css_class("on"))
+
+        steps = []
+        if pages == ["tap"]:
+            tap = {}
+
+            def tap_mark():
+                tap["rows"] = rows(self.stack.get_visible_child())[:2]
+                for b in tap["rows"]:
+                    b.set_state_flags(self._PRESS_FLAGS, False)
+                tap["rel"] = self._press_releases
+                print(f"PRESS tap ready rows={len(tap['rows'])}", flush=True)
+
+            def wait_for(cond, then, limit=150):
+                def poll(n=0):
+                    if cond() or n >= limit:
+                        GLib.timeout_add(400, lambda: (then(), False)[1])
+                    else:
+                        GLib.timeout_add(100, poll, n + 1)
+                    return False
+                poll()
+
+            def after_release():
+                print(f"PRESS page=settings step=release releases={self._press_releases - tap['rel']} "
+                      f"stuck={stuck(self.stack.get_visible_child())}", flush=True)
+                wait_for(lambda: self.stack.get_visible_child_name() == "audio", after_open)
+
+            def after_open():
+                print(f"PRESS tap page={self.stack.get_visible_child_name()}", flush=True)
+                self.go_back("settings")
+                GLib.timeout_add(800, lambda: (print(
+                    f"PRESS page=settings step=tap stuck={stuck(self.stack.get_visible_child())}",
+                    flush=True), print("PRESS done", flush=True), False)[2])
+
+            self.show("settings")
+            GLib.timeout_add(500, lambda: (tap_mark(), wait_for(
+                lambda: self._press_releases > tap["rel"], after_release), False)[2])
+            return False
+        for p in [x for x in pages if x != "tap"]:
+            st = {}
+
+            def mark(p=p, st=st):
+                rs = rows(self.stack.get_visible_child())[:2]
+                st["rows"] = rs
+                for b in rs:
+                    b.set_state_flags(self._PRESS_FLAGS, False)
+                st.setdefault("on", on_count())
+                return len(rs)
+
+            def report(step, p=p, st=st):
+                n = stuck(self.stack.get_visible_child())
+                print(f"PRESS page={p} step={step} rows={len(st.get('rows', []))} stuck={n} "
+                      f"on={on_count()}/{st.get('on')} visible={self.stack.get_visible_child_name()}",
+                      flush=True)
+
+            def scroll(st=st):
+                sw = next((a for a in [st["rows"][0]] if a is not None), None)
+                while sw is not None and not isinstance(sw, Gtk.ScrolledWindow):
+                    sw = sw.get_parent()
+                if sw is not None:
+                    sw.get_vadjustment().emit("value-changed")
+
+            steps += [(0, lambda p=p: self.show(p)), (900, mark),
+                      (0, lambda: self.show("about")), (400, lambda: self.go_back("home")),
+                      (700, lambda report=report: report("oldalvaltas")),
+                      (0, mark), (0, scroll), (300, lambda report=report: report("gorgetes")),
+                      (0, mark), (0, lambda: self.schedule_press_reset()),
+                      (300, lambda report=report: report("elengedes"))]
+        steps.append((0, lambda: print("PRESS done", flush=True)))
+
+        def run(i=0):
+            if i >= len(steps):
+                return False
+            steps[i][1]()
+            nxt = steps[i + 1][0] if i + 1 < len(steps) else 0
+            GLib.timeout_add(max(1, nxt), run, i + 1)
+            return False
+        run()
+        return False
 
     def go_back(self, fallback="home"):
         """Visszalépés az előző oldalra a navigációs verem alapján."""

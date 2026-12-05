@@ -32,10 +32,14 @@
 - Ventilátor oktális hiba, napkelte-számítás ±90°-nál, időzítő túléli az újraindulást, WiFi-hiba
   nem törli a régi profilt, felület-blokkolások háttérszálba, keyclick és vágólap-híd korlátok.
 - Közös, szekciótudatos `config.txt` kezelő: az `usb_max_current_enable=1` soha nem törlődik.
+- Érintéses listák (Beállítások, Szolgáltatások, Android, Rendszer, Összes app, WiFi, Bluetooth…):
+  megérintés után nem marad kiemelt (sötétkék) sor; csak lenyomás alatti visszajelzés van, amely
+  elengedéskor, görgetéskor és oldalváltáskor eltűnik.
 
 ### Tesztek
 - Homokozós tesztek a Pi-n (telepítés, frissítő, root segéd, SSH, SMB, Android, display manager…)
-  szigorú, valódi assertekkel és negatív esetekkel.
+  szigorú, valódi assertekkel és negatív esetekkel; fej nélküli érintéses kiemelés-teszt
+  (`tests/test-press-state.sh`, valódi kattintással is).
 - Pi nélküli egységtesztek (`tests/unit`) és közös statikus futtató (`tests/run-static.sh`:
   bash -n, shellcheck, py_compile, unittest).
 
