@@ -1,0 +1,43 @@
+# Változásnapló
+
+## v0.2.0 – 2026-12
+
+### Újdonságok
+- **Gyorsabb indulás és felület (B3):** rövidebb rendszerindítás (felesleges szolgáltatások ki,
+  Waydroid igény szerint), előtöltés, aszinkron hívások, kikapcsolás menü, navigációs verem,
+  Chromium GPU / YouTube 720p kiegészítő.
+- **Android (B3c–B4):** appankénti fekvő / álló megjelenés, egyablakos modell érintésbarát
+  labwc ablakkezeléssel, Alvó Android (inaktivitásnál fagyasztás, lejátszás védelmével), közös
+  `~/Könyvtár` mappa az Android belső tárhelyén, közös vágólap, Android csempeválasztó,
+  Beállítások › Android oldal, tablet DPI.
+- **Beépített frissítő:** stabil és fejlesztői (dev) csatorna, egygombos Újratelepítés.
+
+### Megbízhatóság
+- **Frissítő:** saját root tárolóból fut, közös zár, időkorlátok a hálózati lépéseken, atomi
+  visszaállítás hibánál, félbemaradt frissítés helyreállítása indításkor, ellenőrzés a telepítés
+  után, a többi komponens újratöltése, ETag-gyorsítótár a GitHub API-hoz.
+- **greetd védelem:** egy gdm3-frissítés nem veszi vissza a display managert (apt-utóhook +
+  `dm-guard`: alias, `/etc/X11/default-display-manager`, debconf); a `pi5-touch-home-check`
+  ellenőrzi és javítja.
+- **SSH:** az indításkori szinkronegység nem okoz körbeérő systemd-sorrendet (az SSH mindig indul).
+- **Friss telepítés:** a telepítő megvárja a cloud-init, az automatikus frissítés (dpkg zár) és a
+  snap-előkészítés végét; a GDM → greetd átállás a közös ellenőrzésen megy át.
+
+### Biztonság és javítások (audit 0–7. kör)
+- Root műveletek csak a szigorúan ellenőrzött root segéden át (sudoers csak erre), symlink-védelem
+  a felhasználói mappában, csempe- és gyorsbillentyű-injekciók szűrése.
+- SSH: kanonikus `.pub` beolvasás, hibatűrő párosítás, `PermitRootLogin no`; SMB: legalább
+  8 karakteres jelszó, titkosítás, SMB2 minimum; hangszóró: csak helyi címek, LAN tűzfal.
+- Sérült `settings.json` megőrzése, atomi mentések, sorosított csempe-mentés.
+- Ventilátor oktális hiba, napkelte-számítás ±90°-nál, időzítő túléli az újraindulást, WiFi-hiba
+  nem törli a régi profilt, felület-blokkolások háttérszálba, keyclick és vágólap-híd korlátok.
+- Közös, szekciótudatos `config.txt` kezelő: az `usb_max_current_enable=1` soha nem törlődik.
+
+### Tesztek
+- Homokozós tesztek a Pi-n (telepítés, frissítő, root segéd, SSH, SMB, Android, display manager…)
+  szigorú, valódi assertekkel és negatív esetekkel.
+- Pi nélküli egységtesztek (`tests/unit`) és közös statikus futtató (`tests/run-static.sh`:
+  bash -n, shellcheck, py_compile, unittest).
+
+## v0.1.0
+- Kezdeti nyilvános kiadás.
