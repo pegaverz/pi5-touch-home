@@ -1,0 +1,157 @@
+"""Közös segédek a Pi nélkül futtatható unittest csomaghoz (tests/unit/).
+
+Futtatás a tároló gyökeréből (Linuxon és Windowson is):
+    python3 -m unittest discover -s tests/unit -v
+A GTK-t importáló modulokból (launcher.py, services_ui.py) a tesztelt függvényeket
+a forrásból, AST-vel emeljük ki, így a teszt GTK / Wayland nélkül is fut.
+A root segéd (bash) tesztjei Linuxon a rendszer bash-ével, Windowson a Git Bash-sel
+futnak; ha egyik sincs, kihagyódnak (skip).
+"""
+import ast
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+SRC = os.path.join(REPO, "src")
+if not os.path.isdir(SRC):              # homokozó a Pi-n: tests/unit mellett src/
+    SRC = os.path.abspath(os.path.join(HERE, "..", "src"))
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+ROOT_HELPER = os.path.join(SRC, "pi5-touch-home-root")
+
+
+def load_defs(filename, names, extra=None):
+    """A SRC/filename felső szintű definíciói közül a `names`-ben felsoroltak
+    (függvény, osztály, értékadás) végrehajtva egy új névtérben. A fájl standard
+    könyvtári importjai is lefutnak (a gi / GTK és a projekt saját moduljai nem:
+    ezeket az `extra` szótárban kell átadni)."""
+    path = os.path.join(SRC, filename)
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read(), path)
+    ns = {"__name__": "pth_extract_" + filename.replace(".", "_"), "__file__": path}
+    ns.update(extra or {})
+    wanted = set(names)
+    body = []
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            top = [m.split(".")[0] for m in mods]
+            # gi (GTK) soha; a projekt saját moduljait a teszt adja (extra), ne fusson a mellékhatásuk
+            if any(t == "gi" or os.path.exists(os.path.join(SRC, t + ".py")) for t in top):
+                continue
+            try:
+                exec(compile(ast.Module([node], []), path, "exec"), ns)  # noqa: S102
+            except ImportError:
+                pass
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in wanted:
+            body.append(node)
+        elif isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id in wanted for t in node.targets):
+            body.append(node)
+    found = {n.name for n in body if not isinstance(n, ast.Assign)}
+    found |= {t.id for n in body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    missing = wanted - found
+    if missing:
+        raise LookupError(f"{filename}: nem található: {', '.join(sorted(missing))}")
+    exec(compile(ast.Module(body, []), path, "exec"), ns)  # noqa: S102
+    return ns
+
+
+_BASH = None
+
+
+def find_bash():
+    """Használható bash (Linux: rendszer; Windows: Git Bash) vagy None."""
+    global _BASH
+    if _BASH is not None:
+        return _BASH or None
+    cands = []
+    if os.name == "nt":
+        git = shutil.which("git")
+        if git:   # …\Git\cmd\git.exe → …\Git\bin\bash.exe
+            base = os.path.dirname(os.path.dirname(git))
+            cands += [os.path.join(base, "bin", "bash.exe"), os.path.join(base, "usr", "bin", "bash.exe")]
+        cands += [r"C:\Program Files\Git\bin\bash.exe"]
+    else:
+        cands += [shutil.which("bash") or "/bin/bash"]
+    for b in cands:
+        if b and os.path.isfile(b):
+            try:
+                r = subprocess.run([b, "-c", "echo ok"], capture_output=True, text=True, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if r.returncode == 0 and r.stdout.strip() == "ok":
+                _BASH = b
+                return b
+    _BASH = ""
+    return None
+
+
+def posix(path):
+    """Windows útvonal Git Bash-alakra (C:\\x → /c/x); Linuxon változatlan."""
+    if os.name != "nt":
+        return path
+    p = path.replace("\\", "/")
+    m = re.match(r"^([A-Za-z]):/(.*)$", p)
+    return f"/{m.group(1).lower()}/{m.group(2)}" if m else p
+
+
+class RootSandbox:
+    """A root segéd másolata ideiglenes mappában, a rendszerútvonalak homokozóra cserélve.
+
+    subs: {sorkezdő változónév: új érték} (pl. {"STATE": "/tmp/x"}) és
+    raw: [(régi szöveg, új szöveg)] egyszerű cserék. A bin/ mappába tett hamis
+    programok (és egy python3 burkoló) a PATH elejére kerülnek."""
+
+    def __init__(self, subs=None, raw=None):
+        self.bash = find_bash()
+        self.dir = tempfile.mkdtemp(prefix="pth-unit-root-")
+        self.bin = os.path.join(self.dir, "bin")
+        os.makedirs(self.bin)
+        with open(ROOT_HELPER, encoding="utf-8") as f:
+            text = f.read()
+        for var, val in (subs or {}).items():
+            text, n = re.subn(rf"(?m)^{re.escape(var)}=.*$", f"{var}={val}", text, count=1)
+            if n != 1:
+                raise LookupError(f"a root segédben nincs {var}= sor")
+        for old, new in raw or []:
+            if old not in text:
+                raise LookupError(f"a root segédben nincs: {old}")
+            text = text.replace(old, new)
+        self.script = os.path.join(self.dir, "rt")
+        with open(self.script, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        # python3 → az éppen futó értelmező (Windowson a python3 név nem mindig létezik);
+        # a root segéd törli a PYTHON* változókat, az UTF-8 kimenetet ezért a burkoló kéri
+        self.add_bin("python3",
+                     f'#!/bin/sh\nPYTHONUTF8=1 exec "{sys.executable.replace(chr(92), "/")}" "$@"\n')
+
+    def path(self, *parts):
+        return os.path.join(self.dir, *parts)
+
+    def add_bin(self, name, script):
+        p = os.path.join(self.bin, name)
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(script)
+        os.chmod(p, 0o755)
+        return p
+
+    def run(self, *args, stdin="", env=None, timeout=60):
+        e = dict(os.environ)
+        for k in list(e):
+            if k.startswith(("PTH_", "SUDO_")):
+                del e[k]
+        e["PATH"] = self.bin + os.pathsep + e.get("PATH", "")
+        e.update(env or {})
+        r = subprocess.run([self.bash, posix(self.script), *args], input=stdin, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", env=e, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+
+    def cleanup(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
