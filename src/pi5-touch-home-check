@@ -40,6 +40,7 @@ HOST="$(hostname -s 2>/dev/null || hostname)"
 HOST="${HOST//[^a-zA-Z0-9._-]/}"
 [ -n "$HOST" ] || HOST="pi5-touch-home"
 LIB_DIR="$H/Könyvtár"
+SSH_SYNC_UNIT=/etc/systemd/system/pi5-touch-home-ssh-sync.service
 
 PKG_LIST="$APP/packages.txt"
 [ -f "$PKG_LIST" ] || PKG_LIST="$(cd "$(dirname "$0")/.." && pwd)/packages.txt"
@@ -208,6 +209,19 @@ for svc in pi5-touch-home-clock-guard.service pi5-touch-home-ssh-sync.service pi
         err "$svc nincs engedélyezve"
     fi
 done
+# ssh-sync: korai egység kell (DefaultDependencies=no), különben körbeérő indítási sorrend az
+# ssh.socket-tel, és a systemd véletlenszerűen kihagyhatja az SSH indítását
+if [ -f "$SSH_SYNC_UNIT" ]; then
+    if grep -qx 'DefaultDependencies=no' "$SSH_SYNC_UNIT"; then
+        ok "pi5-touch-home-ssh-sync.service korai egység (nincs körbeérő sorrend az ssh.socket-tel)"
+    else
+        err "Elavult pi5-touch-home-ssh-sync.service: körbeérő indítási sorrend az ssh.socket-tel (javítás: config.sh, utána újraindítás)"
+    fi
+fi
+CYCLES="$(journalctl -b -q --no-pager 2>/dev/null | grep -F 'ordering cycle' || true)"
+if [ -n "$CYCLES" ]; then
+    warn "A mostani rendszerindításban körbeérő systemd sorrend volt ($(grep -c . <<< "$CYCLES") sor), pl.: $(head -n1 <<< "$CYCLES" | sed 's/^.*systemd\[1\]: //' | cut -c1-160)"
+fi
 if [ -f /var/lib/pi5-touch-home/app-update-pending ]; then
     err "Félbemaradt Pi5 Touch Home frissítés – helyreállítás: sudo /opt/pi5-touch-home/pi5-touch-home-root app-update-recover"
 fi

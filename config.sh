@@ -802,15 +802,25 @@ systemctl daemon-reload
 systemctl enable pi5-touch-home-clock-guard.service >/dev/null 2>&1
 
 # SSH: indításkor (az sshd előtt) a lejárt párosítás lezárása (a transient időzítő
-# újraindításkor elvész), és a PermitRootLogin no drop-in megléte
+# újraindításkor elvész), és a PermitRootLogin no drop-in megléte.
+# Korai egység (DefaultDependencies=no): az ssh.socket a sockets.target → basic.target előtt
+# indul, ezért az alapértelmezett After=basic.target körbeérő sorrendet adott (ordering cycle:
+# ssh.socket → ssh-sync → basic.target → sockets.target → ssh.socket), és a systemd ilyenkor
+# véletlenszerűen kidob egy jobot – gyakran épp az ssh.socket-et (nem indult az SSH).
+# Most: sysinit.target (helyi fájlrendszerek, tmpfiles: /run/sshd) után, az ssh.socket,
+# ssh.service és sockets.target előtt. A Before= csak sorrend: ha ez elbukik, az SSH akkor is indul.
 cat > /etc/systemd/system/pi5-touch-home-ssh-sync.service <<'EOF'
 [Unit]
 Description=Pi5 Touch Home: SSH parositas lezarasa inditaskor, sshd drop-in
-Before=ssh.service ssh.socket
-RequiresMountsFor=/var/lib
+DefaultDependencies=no
+After=sysinit.target local-fs.target
+Before=ssh.socket ssh.service sockets.target shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/var/lib /opt
 
 [Service]
 Type=oneshot
+TimeoutStartSec=90
 ExecStart=/opt/pi5-touch-home/pi5-touch-home-root ssh sync
 
 [Install]
