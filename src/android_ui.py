@@ -88,6 +88,7 @@ class AndroidUI:
         self._refreshing = False
         self._lib_state = None  # None = még nem ismert (háttérszál tölti)
         self._gicon_map = None  # waydroid app ikonok (háttérszál tölti)
+        self._gicon_pkgs = None  # az ikontérkép ehhez az applistához készült
 
     def add_pages(self, stack):
         stack.add_named(self._build_page(), "android_cfg")
@@ -197,7 +198,7 @@ class AndroidUI:
         return page
 
     def on_show(self, _name=None):
-        self.refresh(slow=True)
+        self.refresh(slow=True, delay_ms=40)
         if not self._tick_src:
             self._tick_src = GLib.timeout_add_seconds(5, self._tick)
 
@@ -208,12 +209,12 @@ class AndroidUI:
         self.refresh(slow=True)
         return True
 
-    def refresh(self, slow=False):
+    def refresh(self, slow=False, delay_ms=0):
         self._refresh_settings_widgets()
         self._refresh_share_info()
         self._refresh_disabled_list()
         if slow:
-            self._refresh_live_async()
+            self._refresh_live_async(delay_ms)
 
     def _refresh_settings_widgets(self):
         and_cfg = self.m.SETTINGS.get("android") or {}
@@ -236,11 +237,12 @@ class AndroidUI:
             else:
                 b.remove_css_class("on")
 
-    def _refresh_live_async(self):
+    def _refresh_live_async(self, delay_ms=0):
         # Egyszerre csak egy lekérdezés fusson (a waydroid status / app list lassú lehet)
         if self._refreshing:
             return
         self._refreshing = True
+        gicon_pkgs = self._gicon_pkgs
 
         def work():
             st, apps, lib, dims, gicons = "unknown", [], None, None, None
@@ -250,12 +252,23 @@ class AndroidUI:
                 # /proc/self/mountinfo + realpath: csak itt, a háttérszálon
                 lib = pth_android.library_mount_state()
                 dims = pth_android.client_dimensions()
-                # A .desktop adatbázis bejárása (Gio.AppInfo.get_all) is lassú lehet
-                gicons = _waydroid_gicons()
+                # A .desktop adatbázis bejárása (Gio.AppInfo.get_all) csak akkor, ha az
+                # applista változott (az 5 mp-es frissítés ne járja be újra és újra)
+                pkgs = frozenset(a["package"] for a in apps)
+                if pkgs != gicon_pkgs:
+                    gicons = (pkgs, _waydroid_gicons())
             except Exception:  # noqa: BLE001
                 pass
             GLib.idle_add(self._apply_live_data, st, apps, lib, dims, gicons)
-        threading.Thread(target=work, daemon=True).start()
+
+        def start():
+            threading.Thread(target=work, daemon=True).start()
+            return False
+        if delay_ms:
+            # oldalmegnyitáskor az első frame után indul (ne versenyezzen a rajzolással)
+            GLib.timeout_add(delay_ms, start)
+        else:
+            start()
 
     def _op_busy(self):
         return self._busy or bool(getattr(self.app, "_android_op_busy", False))
@@ -267,7 +280,8 @@ class AndroidUI:
         if lib is not None:
             self._lib_state = lib
         if gicons is not None:
-            self._gicon_map = gicons
+            self._gicon_pkgs, self._gicon_map = gicons
+            self._apps_sig = None     # új ikonok: a lista újrarajzolódik
         self.app.android = st
         if self.app.stack.get_visible_child_name() != "android_cfg":
             # elnavigáltak: az elavult eredmény nem ír a rejtett oldalra (megnyitáskor frissül)
