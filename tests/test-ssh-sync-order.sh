@@ -45,7 +45,8 @@ else
     check "! grep -q 'ordering cycle' '$T/new.out'" "új egység: nincs ordering cycle"
     check "! grep -qE 'ssh.socket/start deleted|$UNIT/start deleted' '$T/new.out'" "új egység: egy job sem törlődik"
     check "! grep -q '$UNIT:' '$T/new.out'" "új egység: nincs rá vonatkozó figyelmeztetés"
-    check "grep -q 'ordering cycle: ssh.socket/start after $UNIT' '$T/old.out'" "kontroll: a régi egységnél a teszt kimutatja a körbeérést"
+    # A systemd a kört különböző pontokon írja ki (ssh.socket / sockets.target / basic.target)
+    check "grep 'ordering cycle' '$T/old.out' | grep -q '$UNIT'" "kontroll: a régi egységnél a teszt kimutatja a körbeérést"
     grep -h 'ordering cycle' "$T/new.out" | sed 's/^/     /'
 fi
 
