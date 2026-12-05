@@ -25,6 +25,7 @@ cfg() { tr -d '\r' < "$T/config.txt" | grep -E '^(arm_freq|v3d_freq|over_voltage
 step() {
     local d="$1" want="$2"; shift 2
     out="$($R "$@" 2>&1)"; rc=$?
+    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
     [ "$rc" = "$want" ] && st=OK || { st="HIBA (rc=$rc, várt $want)"; FAIL=1; }
     printf '%-46s %s | %s| %s\n' "$d" "$st" "$(cfg)" "$out"
 }
@@ -52,12 +53,12 @@ step "clock fail cpu load" 0 clock fail cpu load
 check "grep -qx ovd_2500=12500 $T/state/clock" "ovd_2500=12500 a következő próbára"
 check "! tr -d '\r' < $T/config.txt | grep -q '^over_voltage_delta='" "vissza 2400, ovd sor nincs"
 check "grep -qx 2400000 $T/pol/policy0/scaling_max_freq" "Linux plafon azonnal 2400"
-echo "   üzenet: $(cat $T/state/clock-message)"
+echo "   üzenet: $(cat "$T/state/clock-message")"
 step "clock cpu 2500 (újra, +12,5 mV)" 0 clock cpu 2500
 step "clock boot (n=1)" 0 clock boot
 step "clock boot (n=2 → vissza + reboot)" 0 clock boot
 check "grep -qx ovd_2500=25000 $T/state/clock" "ovd_2500=25000 (újraindult)"
-echo "   üzenet: $(cat $T/state/clock-message)"
+echo "   üzenet: $(cat "$T/state/clock-message")"
 step "clock cpu 2500 + ok cpu 71 4.81" 0 clock cpu 2500
 step "clock ok cpu 71 4.81" 0 clock ok cpu 71 4.81
 step "clock cpu 2600 (próba, ovd a 2500-é)" 0 clock cpu 2600

@@ -294,6 +294,7 @@ print(f"  OK: dev csatorna észlelve (commit {dev_sha}, dátum {r4['latest_date'
 open(ver_file, "w").write("v0.1.0\n")
 srv.shutdown()
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 9)) || FAIL=$((FAIL + 1))
 
 echo "== 1a. Csatornaváltás: az elavult ellenőrzés eredménye eldobva (generációszám) =="
@@ -329,6 +330,7 @@ p.app_state = stable_res
 assert not p.has_app_update()
 print("  OK: más csatorna állapota nem jelez frissítést")
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 3)) || FAIL=$((FAIL + 1))
 
 echo "== 1b. Felület-őr: a frissítő kimenetének olvasása időkorláttal (updates.stream_root_cmd) =="
@@ -346,6 +348,7 @@ rc = updates.stream_root_cmd(["sh", "-c", "echo 'PROGRESS 10 a'; sleep 20"], lam
 assert rc is None and time.monotonic() - t0 < 6, rc
 print("  OK: őr: túl hosszú futásnál a felület nem vár tovább (None)")
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 2)) || FAIL=$((FAIL + 1))
 
 echo "== 1c. Frissítés utáni újratöltés felismerése (post_update.needs_reload, újratöltés nélkül) =="
@@ -375,6 +378,7 @@ open(ver, "w").write("v0.2.2 ccccccc 2026-12-06\n")
 assert pu.needs_reload() is True
 print("  OK: régi launcher frissített (nincs állapotfájl, a VERSION újabb a labwc-nél): újratölt")
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 3)) || FAIL=$((FAIL + 1))
 kill "$FAKE_LABWC" 2>/dev/null
 
@@ -413,6 +417,7 @@ else
 fi
 
 echo "== 4. Átállás: a régi frissítő telepíti az újat (v0.1.0 -> v0.2.0) =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "v0.2.0 frissítés sikeres a régi frissítővel (rc=0)"
 check "ver_is v0.2.0" "VERSION frissült v0.2.0-ra"
@@ -435,6 +440,7 @@ user_dir_intact() {
 }
 
 echo "== 5. Új frissítő, első futás: hibás v0.3.0 -> saját tároló létrejön, rollback v0.2.0-ra =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_F1="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.3.0 testuser 2>&1)"; rc=$?
 check "[ $rc -ne 0 ]" "hibás v0.3.0 nem 0 kóddal tért vissza"
 check "[ -d '$REPO/.git' ] && [ \"\$(stat -c %a '$REPO')\" = 700 ]" "saját tároló létrejött (0700)"
@@ -448,6 +454,7 @@ check "echo \"\$OUT_F1\" | grep -q 'visszaállít'" "magyar visszaállítási ü
 check "user_dir_intact" "a felhasználó mappája érintetlen, belőle semmi nem futott"
 
 echo "== 6. Új -> dev ($DEV_SHA, packages.txt változás -> REBOOT_REQUIRED=1) =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_DEV="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$DEV_SHA" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "dev frissítés sikeres (rc=0)"
 check "ver_is v0.2.0-dev" "dev változat települt"
@@ -459,6 +466,7 @@ echo "== 7. Tovább az újról: dev ág legfrissebb (a tárolóba csempészett g
 mkdir -p "$REPO/.git/hooks"
 printf '#!/bin/sh\n: > "%s"\n' "$T/HOOK" > "$REPO/.git/hooks/post-checkout"
 chmod +x "$REPO/.git/hooks/post-checkout"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_DEV2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "dev -> dev2 frissítés sikeres (rc=0)"
 check "ver_is v0.2.0-dev2" "dev2 változat települt"
@@ -467,6 +475,7 @@ check "[ ! -e '$T/HOOK' ]" "git horog nem futott (core.hooksPath=/dev/null)"
 check "user_dir_intact" "a felhasználó mappája érintetlen"
 
 echo "== 7b. Újratelepítés: ugyanaz a dev commit (rövid sha) ugyanazon az úton =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_RE="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "${E_FULL:0:7}" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "azonos commit újratelepítése sikeres (rc=0)"
 check "ver_is v0.2.0-dev2" "újratelepítés után is dev2"
@@ -475,8 +484,10 @@ check "echo \"\$OUT_RE\" | grep -qx 'REBOOT_REQUIRED=0'" "újratelepítés: REBO
 check "user_dir_intact" "a felhasználó mappája érintetlen"
 
 echo "== 8. Hibás v0.3.0 a saját tárolóból -> rollback dev2-re =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_F2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.3.0 testuser 2>&1)"; rc=$?
 check "[ $rc -eq 3 ]" "hibás v0.3.0: rc=3 (visszaállítva)"
+check "echo \"\$OUT_F2\" | grep -q 'visszaállít'" "magyar visszaállítási üzenet (saját tárolóból)"
 check "ver_is v0.2.0-dev2" "rollback: dev2 visszaállt"
 check "[ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$E_FULL' ]" "rollback: a tároló is az előző commiton"
 check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$E_FULL' ]" "rollback: telepített commit = dev2"
@@ -490,11 +501,13 @@ check "[ $rc -eq 0 ] && ver_is v0.2.0" "stabil v0.2.0 visszaállítás sikeres"
 echo "== 10. Hálózati hiba (elérhetetlen tároló) -> semmi nem változik =="
 NET_COPY="$T/net-root"
 bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$NET_COPY" "$T/nincs-ilyen.git"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_N="$(SUDO_USER=testuser "$NET_COPY" app-update dev dev testuser 2>&1)"; rc=$?
 check "[ $rc -eq 2 ]" "fetch hiba: rc=2"
 check "ver_is v0.2.0" "fetch hiba: a telepítés változatlan"
 check "echo \"\$OUT_N\" | grep -q 'nem változott'" "fetch hiba: magyar üzenet (nem változott)"
 check "[ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$B_SHA' ]" "fetch hiba: a tároló a telepített commiton maradt"
+# shellcheck disable=SC2012  # kötött, a program által adott fájlnevek; az időrendhez / listázáshoz ls kell
 NB="$(ls -1d "$FAKE_STATE"/backups/prev-* 2>/dev/null | wc -l)"
 check "[ $NB -le 2 ]" "legfeljebb 2 biztonsági mentés marad ($NB)"
 
@@ -510,6 +523,7 @@ start_slow() {
 echo "== 10b. Zár: futó frissítés mellett a második elutasítva (75), utána a zár felszabadul =="
 start_slow
 check "[ -e '$T/CFG_RUNNING' ]" "a lassú frissítés elindult (config.sh fut)"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_L="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
 check "[ $rc -eq 75 ]" "második frissítés közben: rc=75"
 check "echo \"\$OUT_L\" | grep -q 'Már fut egy frissítés'" "magyar üzenet: már fut egy frissítés"
@@ -532,7 +546,7 @@ start_slow
 CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
 kill -KILL "$SLOW_PID" 2>/dev/null; kill -KILL -- "-$CFGP" 2>/dev/null; wait "$SLOW_PID" 2>/dev/null
 check "[ -e '$FAKE_STATE/app-update-pending' ] && [ -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "félbemaradt állapot: jelző + félig új /opt"
-OUT_R="$("$FAKE_OPT/pi5-touch-home-root" app-update-recover 2>&1)"; rc=$?
+"$FAKE_OPT/pi5-touch-home-root" app-update-recover >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 0 ]" "app-update-recover: rc=0"
 check "ver_is v0.2.0 && [ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "helyreállítás: v0.2.0 vissza a mentésből"
 check "no_pending" "helyreállítás után nincs jelző"
@@ -544,17 +558,20 @@ echo "== 10e. Áramszünet után közvetlenül a következő frissítés javít 
 start_slow
 CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
 kill -KILL "$SLOW_PID" 2>/dev/null; kill -KILL -- "-$CFGP" 2>/dev/null; wait "$SLOW_PID" 2>/dev/null
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_N2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "következő frissítés sikeres (rc=0)"
 check "echo \"\$OUT_N2\" | grep -q 'Félbemaradt frissítés helyreállítása'" "előbb a félbemaradt frissítést állította helyre"
 check "ver_is v0.2.0-dev2 && [ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "dev2 települt, nincs maradék"
 check "no_pending" "nincs jelző"
+# shellcheck disable=SC2012  # kötött, a program által adott fájlnevek; az időrendhez / listázáshoz ls kell
 NB="$(ls -1d "$FAKE_STATE"/backups/prev-* 2>/dev/null | wc -l)"
 check "[ $NB -le 2 ]" "legfeljebb 2 biztonsági mentés marad ($NB)"
 SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 0 ] && ver_is v0.2.0" "a háttérben maradt démon nem tartja a zárat (újabb frissítés megy)"
 
 echo "== 10f. Az új telepítés hibás (root segéd szintaxishiba) -> visszaállítás =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_B="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$BROKEN_SHA" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 3 ]" "hibás telepítés: rc=3"
 check "ver_is v0.2.0 && bash -n '$FAKE_OPT/pi5-touch-home-root'" "a működő v0.2.0 és root segéd visszaállt"
@@ -598,6 +615,7 @@ HANG_COPY="$T/hang-root"
 bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$HANG_COPY" "http://127.0.0.1:$HANG_PORT/repo.git"
 sed -i 's/^GIT_NET_TIMEOUT=.*/GIT_NET_TIMEOUT=4/' "$HANG_COPY"
 T0=$(date +%s)
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_H="$(SUDO_USER=testuser "$HANG_COPY" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
 DT=$(( $(date +%s) - T0 ))
 kill "$HANG_PID" 2>/dev/null
@@ -606,8 +624,10 @@ check "ver_is v0.2.0 && no_pending" "elakadó szerver: a telepítés változatla
 check "echo \"\$OUT_H\" | grep -q 'nem változott'" "elakadó szerver: magyar üzenet"
 
 echo "== 10k. Munkamenet-fájl (labwc autostart) változott -> REBOOT_REQUIRED=1 =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_A="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$AUTO_SHA" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ] && echo \"\$OUT_A\" | grep -qx 'REBOOT_REQUIRED=1'" "autostart változás: REBOOT_REQUIRED=1"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_A2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$AUTO_SHA" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ] && echo \"\$OUT_A2\" | grep -qx 'REBOOT_REQUIRED=0'" "ugyanaz újratelepítve: REBOOT_REQUIRED=0"
 
@@ -615,7 +635,7 @@ echo "== 10l. Piszkos saját tároló (módosított fájl, idegen fájl, mérgez
 echo "HELYI SZEMÉT" >> "$REPO/packages.txt"
 : > "$REPO/IDEGEN.txt"; mkdir -p "$REPO/src/idegen"; : > "$REPO/src/idegen/x.py"
 printf '#!/bin/bash\n: > "%s"\n' "$T/POISON_REPO" > "$REPO/config.sh"
-OUT_D="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
+SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 0 ] && ver_is v0.2.0" "piszkos tárolóval is a kiadás települ (rc=$rc)"
 check "[ ! -e '$T/POISON_REPO' ]" "a tárolóban átírt config.sh nem futott"
 check "[ -z \"\$(git -C '$REPO' status --porcelain --ignored 2>/dev/null)\" ] && [ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$B_SHA' ]" "a tároló tiszta és a v0.2.0-n áll"

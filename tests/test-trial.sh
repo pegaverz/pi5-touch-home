@@ -26,6 +26,7 @@ one() {
     rm -rf "$T"; mkdir -p "$T/state" "$T/pol/policy0"
     echo 2000000 > "$T/pol/policy0/scaling_max_freq"
     printf '[all]\narm_freq=%s\nusb_max_current_enable=1\n' "$RUN" > "$T/config.txt"
+    # shellcheck disable=SC2016  # szándékosan szó szerinti: a mintában a $ betű szerint értendő
     printf '#!/bin/sh\necho "$2=%s"\n' "$RUN" > "$T/vc"; chmod +x "$T/vc"
     sed -e "s#^FW=.*#FW=$T/config.txt#" -e "s#^FWCFG=.*#FWCFG=$K/src/pth_fwcfg.py#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^VC=.*#VC=$T/vc#" \
         -e "s#/sys/devices/system/cpu/cpufreq/policy#$T/pol/policy#" -e "s#install -d -m 755#mkdir -p#" \
@@ -37,6 +38,7 @@ one() {
     WAIT=${WAIT:-40} "$K/run-headless.sh" 1920x1080 "$out" PTH_DEMO_PAGE=system PTH_DEMO_CLOCK=x \
         PTH_CLOCK_DIR="$T/state" PTH_FW_CONFIG="$T/config.txt" PTH_ROOT_CMD="bash $T/rt" PTH_TEST_WATCH=1 \
         PTH_TRIAL_SECONDS=25 PTH_LOAD_START=5 PTH_LOAD_CMD="$load" > "$T/headless.out" 2>&1 || rc=$?
+    # shellcheck disable=SC2012  # kötött, a program által adott fájlnevek; az időrendhez / listázáshoz ls kell
     echo "   állapot: $(tr '\n' ' ' < "$T/state/clock")| fájlok: $(ls "$T/state" | tr '\n' ' ')"
     echo "   config: $(grep arm_freq "$T/config.txt")  plafon: $(cat "$T/pol/policy0/scaling_max_freq")"
     [ -f "$T/state/clock-message" ] && echo "   üzenet: $(cat "$T/state/clock-message")"

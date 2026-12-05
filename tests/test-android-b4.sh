@@ -341,6 +341,7 @@ waydroid_pyclip.copy("x")
 assert "nem indítható" in open(clip_log, encoding="utf-8").read()
 print("  OK: waydroid_pyclip dinamikus wayland-* socket, hibák a clipboard.log-ban")
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 14)) || FAIL=$((FAIL + 1))
 
 echo "== 2. pi5-touch-home-root B4 parancsok paraméter-ellenőrzése =="
@@ -406,6 +407,7 @@ rc_xml = (rc_m.group(1)
 ET.fromstring(rc_xml)
 print("  OK: rc.xml érvényes XML, érintéses ablakkezeléssel, rétegződéssel és waydroid* illesztéssel")
 PY
+    # shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
     [ $? -eq 0 ] && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
 fi
 
@@ -422,6 +424,7 @@ if [ -f "$REPO_ROOT/config.sh" ]; then
         bash -n "$f" || SYN_OK=0
     done
 fi
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$SYN_OK" = 1 ] && ok "minden Python és bash fájl szintaxisa érvényes" || bad "szintaktikai hiba"
 
 echo "== 5. android-tune homokozó (friss Waydroid könyvtár, idempotencia, Play Áruház visszaállítás) =="
@@ -614,14 +617,18 @@ sed -e "s#^STATE=.*#STATE=$LK/state#" \
 lkrun() { env -u SUDO_USER PATH="$LK/bin:$PATH" bash "$LK/rt" "$@" >/dev/null 2>&1; }
 
 lkrun waydroid-freeze; rc=$?
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = FROZEN ] && ok "waydroid-freeze tétlen Androidnál fagyaszt" || bad "waydroid-freeze rc=$rc st=$(cat "$LK/st")"
 lkrun waydroid-unfreeze; rc=$?
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = RUNNING ] && [ -f "$LK/wd.awake" ] \
     && ok "waydroid-unfreeze ébreszt és frissíti az ébresztési jelzőt" || bad "waydroid-unfreeze rc=$rc"
 lkrun waydroid-freeze; rc=$?
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 75 ] && [ "$(cat "$LK/st")" = RUNNING ] && ok "frissen ébredt / induló Androidot nem fagyaszt (75)" || bad "friss ébredés után fagyasztott (rc=$rc)"
 rm -f "$LK/wd.awake"; echo 0 > "$LK/playing_rc"
 lkrun waydroid-freeze; rc=$?
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 75 ] && [ "$(cat "$LK/st")" = RUNNING ] && ok "lejátszás alatt nem fagyaszt (75)" || bad "lejátszás alatt fagyasztott (rc=$rc)"
 echo 1 > "$LK/playing_rc"
 if command -v flock >/dev/null 2>&1; then
@@ -632,6 +639,7 @@ if command -v flock >/dev/null 2>&1; then
     lkrun waydroid-freeze; rc=$?
     t_ms=$(( ($(date +%s%N) - t_s) / 1000000 ))
     wait "$HOLD" 2>/dev/null
+    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
     [ "$rc" -eq 75 ] && [ "$(cat "$LK/st")" = RUNNING ] && [ "$t_ms" -lt 2000 ] \
         && ok "foglalt zárnál a fagyasztás nem vár és nem fagyaszt (${t_ms} ms)" || bad "foglalt zárnál rc=$rc, ${t_ms} ms"
 else
@@ -640,26 +648,31 @@ fi
 # android-app-enable alvó Androidnál: feloldja, majd visszafagyasztja
 echo FROZEN > "$LK/st"; : > "$LK/ops"; rm -f "$LK/wd.awake"
 lkrun android-app-enable com.android.deskclock; rc=$?
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = FROZEN ] && grep -q unfreeze "$LK/ops" && grep -q attach "$LK/ops" \
     && ok "android-app-enable alvó Androidnál: ébreszt, művel, visszafagyaszt" || bad "android-app-enable rc=$rc ops=$(tr '\n' ' ' < "$LK/ops")"
 # ...de ha közben app indult (ébresztési jelző), nem fagyaszt vissza
 echo FROZEN > "$LK/st"; : > "$LK/ops"; : > "$LK/wake_on_attach"
 lkrun android-app-enable com.android.deskclock; rc=$?
 rm -f "$LK/wake_on_attach"
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 0 ] && [ "$(cat "$LK/st")" = RUNNING ] && ! grep -qx freeze "$LK/ops" \
     && ok "közben indult appnál nincs visszafagyasztás" || bad "közben indult appot visszafagyasztott (st=$(cat "$LK/st"))"
 # android-window launch hibaágon (nem betöltött Android) nem hagyja feloldva az alvó konténert
 echo FROZEN > "$LK/st"; echo 0 > "$LK/boot"; rm -f "$LK/wd.awake"
 lkrun android-window launch com.android.vending landscape 1280 607; rc=$?
 echo 1 > "$LK/boot"
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -ne 0 ] && [ "$(cat "$LK/st")" = FROZEN ] && ok "android-window hibaágon visszafagyaszt" || bad "android-window hibaág rc=$rc st=$(cat "$LK/st")"
 # Sikeres launch: ébresztési jelző (az alvásfigyelő ne fagyassza le az induló appot)
 echo RUNNING > "$LK/st"; rm -f "$LK/wd.awake"
 lkrun android-window launch com.android.vending landscape 1280 607; rc=$?
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 0 ] && [ -f "$LK/wd.awake" ] && ok "android-window launch frissíti az ébresztési jelzőt" || bad "android-window launch rc=$rc"
 # Minden root lxc-attach / freeze / unfreeze / info timeout keretben fut
 NAKED="$(grep -nE '(^|[^-_a-z])lxc-(attach|freeze|unfreeze|info)( |$)' "$SRC_ROOT/pi5-touch-home-root" \
     | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE 'wd_lxc lxc-|timeout -k [0-9]+ [0-9]+ lxc-|command -v lxc-info' || true)"
+# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ -z "$NAKED" ] && ok "minden root lxc hívás timeout keretben (wd_lxc / timeout -k)" || bad "timeout nélküli lxc hívás: $NAKED"
 
 echo

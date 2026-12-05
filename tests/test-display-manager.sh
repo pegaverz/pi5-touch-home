@@ -78,6 +78,7 @@ gdm3_postinst() {
 HOOK_CMD="$(sed -n 's/^DPkg::Post-Invoke { "\(.*\)"; };$/\1/p' "$R/config.sh")"
 HOOK_CMD="${HOOK_CMD//\/opt\/pi5-touch-home\/pi5-touch-home-root/$T/rt}"
 run_hook() { sh -c "$HOOK_CMD"; }
+# shellcheck disable=SC2329  # a check() eval-lel hívja
 dm_target() { basename "$(readlink "$LINK" 2>/dev/null)" 2>/dev/null; }
 
 sed -e "s#^STATE=.*#STATE=$T/state#" \
@@ -133,6 +134,7 @@ ln -sfn /dev/null "$LINK"; printf '/usr/sbin/gdm3\n' > "$DMF"
 OUT="$("$T/rt" dm-guard apt)"
 check "[ \"\$OUT\" = masked ] && [ \"\$(readlink '$LINK')\" = /dev/null ]" "maszkolt display-manager.service: nem nyúl hozzá"
 ln -sfn "$T/lib/gdm3.service" "$LINK"; cp "$GCFG" "$T/gcfg.bak"; printf '[terminal]\nvt = 7\n' > "$GCFG"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT="$("$T/rt" dm-guard apt)"
 check "[ \"\$OUT\" = skip ] && [ \"\$(dm_target)\" = gdm3.service ]" "nincs Pi5 Touch Home greetd belépés (eltávolítva): nem írja vissza"
 cp "$T/gcfg.bak" "$GCFG"
@@ -148,7 +150,7 @@ check "[ '$rc' = 64 ]" "érvénytelen paraméter → 64"
 check "[ '$rc' = 64 ]" "túl sok paraméter → 64"
 "$T/rt" dm-guard >/dev/null
 check "[ \"\$(dm_target)\" = greetd.service ]" "paraméter nélkül (manual) is helyreállít"
-for i in $(seq 1 230); do echo "x" >> "$T/state/display-manager.log"; done
+for _ in $(seq 1 230); do echo "x" >> "$T/state/display-manager.log"; done
 ln -sfn "$T/lib/gdm3.service" "$LINK"; "$T/rt" dm-guard apt >/dev/null
 check "[ \"\$(wc -l < '$T/state/display-manager.log')\" -le 201 ]" "a napló nem nő korlátlanul"
 
@@ -175,6 +177,7 @@ check "[ \"\$(dm_target)\" = gdm3.service ] && [ \"\$(cat '$DMF')\" = /usr/sbin/
 if command -v script >/dev/null 2>&1; then
     : > "$T/state/display-manager.log"
     O="$(printf 'i\nn\n' | script -qec "bash '$T/chk'" /dev/null 2>&1)"
+    # shellcheck disable=SC1111  # magyar „…” idézőjel a kiírt szövegben, szándékos
     check "grep -q 'Kész – visszaállítva:.*gdm3.service -> greetd.service' <<< \"\$O\"" "javító mód: „Kész – visszaállítva” (enable --force)"
     check "[ \"\$(dm_target)\" = greetd.service ] && [ \"\$(cat '$DMF')\" = /usr/sbin/greetd ] && [ \"\$(cat '$T/debconf')\" = greetd ]" "javító mód után: alias, default-display-manager és debconf a greetd"
     check "grep -q 'greetd visszaállítva (check)' '$T/state/display-manager.log'" "javító mód: naplósor (check)"
@@ -182,6 +185,7 @@ if command -v script >/dev/null 2>&1; then
     check "! grep -q 'Visszaállítsam a greetd-t' <<< \"\$O\"" "rendben lévő display managernél nem kérdez rá"
     ln -sfn "$T/lib/gdm3.service" "$LINK"
     O="$(printf 'n\nn\n' | script -qec "bash '$T/chk'" /dev/null 2>&1)"
+    # shellcheck disable=SC1111  # magyar „…” idézőjel a kiírt szövegben, szándékos
     check "grep -q 'Visszaállítsam a greetd-t' <<< \"\$O\" && [ \"\$(dm_target)\" = gdm3.service ]" "„n” válaszra nem módosít"
     ln -sfn "$T/lib/greetd.service" "$LINK"
 else
@@ -191,6 +195,7 @@ sed -n "/^cat > \"\$DM_HOOK.pth-tmp\" <<'EOF'\$/,/^EOF\$/p" "$R/config.sh" | sed
 O="$(bash "$T/chk" --no-fix 2>&1)"
 check "grep -q '\\[OK\\].*display-manager.service → greetd.service' <<< \"\$O\" && grep -q '\\[OK\\].*default-display-manager = /usr/sbin/greetd' <<< \"\$O\" && grep -q '\\[OK\\].*apt-hook a helyén' <<< \"\$O\"" "helyreállítás után a check [OK]"
 ln -sfn /dev/null "$LINK"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 O="$(bash "$T/chk" --no-fix 2>&1)"
 check "grep -q '\\[HIBA\\].*maszkolva' <<< \"\$O\"" "maszkolt alias: [HIBA], automatikus javítás nélkül"
 check "grep -q 'dm-guard check' '$S/pi5-touch-home-check'" "a check javító módja a root segéd dm-guard-ját hívja"

@@ -34,6 +34,7 @@ as_user() { runuser -u "$U" -- "$@"; }
 user_mkdir() { as_user mkdir -p -- "$@"; }
 # user_put CÉL MÓD < tartalom: ideiglenes fájlba, majd atomi mv, a felhasználó jogán
 user_put() {
+    # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
     as_user sh -c 'umask 077; t="$(mktemp "$1.XXXXXX")" || exit 1
         if cat > "$t" && chmod "$2" "$t" && mv -f "$t" "$1"; then exit 0; fi
         rm -f "$t"; exit 1' sh "$1" "$2" || { echo "!! írási hiba: $1" >&2; exit 1; }
@@ -105,7 +106,7 @@ install -m 755 "$SRC/src/nav.py" "$APP/nav.py"
 install -m 755 "$SRC/src/waydroid_input.py" "$APP/waydroid_input.py"
 install -m 644 "$SRC/src/waydroid_pyclip.py" "$APP/waydroid_pyclip.py"
 if [ -d /usr/lib/python3/dist-packages ] &&
-   ( [ ! -e /usr/lib/python3/dist-packages/pyclip.py ] || [ -L /usr/lib/python3/dist-packages/pyclip.py ] ); then
+   { [ ! -e /usr/lib/python3/dist-packages/pyclip.py ] || [ -L /usr/lib/python3/dist-packages/pyclip.py ]; }; then
     ln -sfn "$APP/waydroid_pyclip.py" /usr/lib/python3/dist-packages/pyclip.py
 fi
 install -m 644 "$SRC/src/theme.py" "$APP/theme.py"
@@ -1060,6 +1061,7 @@ if not found:
     print("  nincs")
 EOF
 if [ -s "$ERR_TMP" ]; then
+    # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
     as_user sh -c 'cat >> "$1"' sh "$H/.cache/pi5-touch-home/errors-old.log" < "$ERR_TMP" ||
         warn "a korábbi hibajelentések nem írhatók a naplóba"
 fi

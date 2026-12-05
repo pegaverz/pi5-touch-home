@@ -17,7 +17,6 @@ set -euo pipefail
 
 [ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo bash $0"; exit 1; }
 U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
-H="$(getent passwd "$U" | cut -d: -f6)"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 export DEBIAN_FRONTEND=noninteractive
 

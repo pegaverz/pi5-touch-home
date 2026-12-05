@@ -97,7 +97,7 @@ GREETD_BIN=/usr/sbin/greetd
 DM_LOG=$STATE/display-manager.log
 DEBCONF_SHOW=debconf-show
 DEBCONF_SET=debconf-set-selections
-LOGGER=logger
+LOGGER="logger"
 APP_DIR=/opt/pi5-touch-home
 APP_REPO_URL=https://github.com/pegaverz/pi5-touch-home.git
 APP_BACKUPS=$STATE/backups
@@ -132,16 +132,14 @@ OVD_MAX=50000
 FWCFG=/opt/pi5-touch-home/pth_fwcfg.py
 cfg_get() { python3 "$FWCFG" get "$FW" "$1" 2>/dev/null; }
 
-CHANGED=0
 cfg_set() {
-    local spec k v out
+    local spec k v
     [ -f "$FW" ] || { echo "nincs $FW" >&2; return 2; }
     for spec in "$@"; do
         k="${spec%%=*}"; v="${spec#*=}"
         [[ "$k" =~ ^(arm_freq|v3d_freq|over_voltage_delta)$ && "$v" =~ ^[0-9]*$ ]] || return 64
     done
-    out="$(python3 "$FWCFG" set "$FW" "$@")" || { echo "config.txt írási hiba (az eredeti változatlan)" >&2; return 2; }
-    [ "$out" = changed ] && CHANGED=1
+    python3 "$FWCFG" set "$FW" "$@" >/dev/null || { echo "config.txt írási hiba (az eredeti változatlan)" >&2; return 2; }
     return 0
 }
 
@@ -152,6 +150,7 @@ kv_set() {
     lock="$(dirname "$3")/.pth-kv.lock"
     {
         command -v flock >/dev/null 2>&1 && { flock -w 10 8 || { echo "kv zár foglalt: $3" >&2; return 2; }; }
+        # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
         { [ -f "$3" ] && grep -v "^$1=" "$3"; echo "$1=$2"; } > "$tmp" &&
             chmod 644 "$tmp" && mv -f "$tmp" "$3" || { rm -f "$tmp"; echo "kv írási hiba: $3" >&2; rc=2; }
     } 8>>"$lock"
@@ -173,6 +172,7 @@ as_user() {
 user_mkdir() { local u="$1"; shift; as_user "$u" mkdir -p -- "$@"; }
 # user_put USER CÉL MÓD < tartalom: ideiglenes fájlba, majd atomi mv, a felhasználó jogán
 user_put() {
+    # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
     as_user "$1" sh -c 'umask 077; t="$(mktemp "$1.XXXXXX")" || exit 1
         if cat > "$t" && chmod "$2" "$t" && mv -f "$t" "$1"; then exit 0; fi
         rm -f "$t"; exit 1' sh "$2" "$3"
@@ -208,6 +208,7 @@ clock_init() {
 set_clock() {
     local t="$1" f="$2" list ver cur next="" v o=0 cur_o
     if [ "$t" = cpu ]; then list="$CPU_LIST"; cur="$(cpu_cur)"; else list="$GPU_LIST"; cur="$(gpu_cur)"; fi
+    # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
     [[ "$f" =~ ^[0-9]{3,4}$ ]] && in_list "$f" "$list" || { echo "nem választható: $f" >&2; exit 64; }
     [ -f "$TRIAL" ] && { echo "próba folyamatban" >&2; exit 3; }
     ver="$(num "$(kv_get "${t}_verified" "$KV")" "$cur")"
@@ -452,7 +453,7 @@ lan_fw_clear() {
     if ufw_active; then
         local nums n
         nums="$(LC_ALL=C "$UFW_BIN" status numbered 2>/dev/null |
-            sed -n "s/^\[[[:space:]]*\([0-9][0-9]*\)\].*# $tag[[:space:]]*\$/\1/p" |
+            sed -n "s/^\[[[:space:]]*\([0-9][0-9]*\)\].*# ${tag}[[:space:]]*\$/\1/p" |
             sort -rn)"
         for n in $nums; do
             "$UFW_BIN" --force delete "$n" >/dev/null 2>&1 || true
@@ -680,6 +681,7 @@ exit 1
 
 android_attach_sh() {
     local script="$1"
+    # shellcheck disable=SC2016  # szándékosan szó szerinti: az Android shellben bomlik ki
     wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
         --set-var "PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin" \
         --set-var "ANDROID_ROOT=/system" \
@@ -1007,6 +1009,7 @@ android_window_apply() {
     fi
 
     if [ "$act" = "active" ]; then
+        # shellcheck disable=SC2016  # szándékosan szó szerinti: az Android shellben bomlik ki
         android_attach_sh '
 CUR="$(dumpsys activity activities 2>/dev/null | tr -d "\r" | sed -n "s/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
 if [ -z "$CUR" ]; then
@@ -1185,6 +1188,7 @@ app_cleanup_leftovers() {
 app_health() {
     local f py=()
     [ -s "$APP_DIR/VERSION" ] || { echo "hiányzik a VERSION"; return 1; }
+    # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
     [ -f "$APP_DIR/pi5-touch-home-root" ] && bash -n "$APP_DIR/pi5-touch-home-root" 2>/dev/null ||
         { echo "a root segéd hiányzik vagy hibás"; return 1; }
     for f in "$APP_DIR"/*.py; do [ -f "$f" ] && py+=("$f"); done
@@ -1384,6 +1388,7 @@ smb)
         U="${3:-}"
         UH="$(ssh_user_home "$U")" || exit $?
         command -v smbpasswd >/dev/null 2>&1 || { echo "a samba csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
+        # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
         ( [ -x "$WSDD_BIN" ] || command -v wsdd >/dev/null 2>&1 ) &&
         "$SYSCTL" cat "$WSDD_SVC" >/dev/null 2>&1 ||
             { echo "a wsdd-server csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
@@ -1704,13 +1709,14 @@ DESK
     # A kihagyott csempék jelzése: kimenet + a felhasználó hibanaplója (a felhasználó jogán)
     if [ -s "$WARN_F" ]; then
         cat "$WARN_F" >&2
+        # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
         { echo "--- $(date '+%Y-%m-%d %H:%M:%S') (tiles-sync)"; cat "$WARN_F"; } |
             as_user "$U" sh -c 'mkdir -p "${1%/*}" && cat >> "$1"' sh "$UH/.cache/pi5-touch-home/errors.log" 2>/dev/null || true
     fi
     rm -f "$WARN_F"
 
     # Eltávolított webapp csempék régi .desktop fájljainak törlése (a felhasználó jogán)
-    # shellcheck disable=SC2086
+    # shellcheck disable=SC2086,SC2016  # szándékosan szó szerinti: a belső shell bontja ki
     as_user "$U" sh -c 'd="$1"; shift; keep=" $* "
         for df in "$d"/*.desktop; do
             [ -f "$df" ] && [ ! -L "$df" ] || continue
@@ -1864,6 +1870,7 @@ app-update)
 
     backups_prune() {
         # Csak a legutóbbi 2 biztonsági mentés marad (a régi formátumúak is ide tartoznak)
+        # shellcheck disable=SC2012  # kötött, a program által adott fájlnevek; az időrendhez / listázáshoz ls kell
         ls -1dt "$APP_BACKUPS"/prev-* 2>/dev/null | tail -n +3 | xargs -r rm -rf --
     }
     # Hiba, mielőtt bármi változott volna a telepítésen
@@ -2004,6 +2011,7 @@ app-update)
         [ "$NEW_REPO" = 1 ] && app_fail "git checkout hiba ($REF)"
         echo "PROGRESS 45 Sérült tároló – új tároló letöltése…"
         repo_reclone || app_fail "git checkout hiba ($REF), új tároló sem tölthető le"
+        # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
         rgit checkout -q --force --detach "$NEW_SHA" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1 ||
             app_fail "git checkout hiba ($REF)"
     fi
@@ -2040,7 +2048,7 @@ app-update)
     printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
         mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
     rm -f -- "$APP_PENDING"
-    PHASE=done
+    PHASE="done"
     sync
 
     echo "PROGRESS 92 Takarítás és ellenőrzés…"
@@ -2229,6 +2237,7 @@ dm-guard)
     fi
     DM_OLD="$(head -n1 "$DM_DEFAULT_FILE" 2>/dev/null || true)"
     if [ "$DM_OLD" != "$GREETD_BIN" ]; then
+        # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
         install -d -m 755 "$(dirname "$DM_DEFAULT_FILE")" &&
             printf '%s\n' "$GREETD_BIN" > "$DM_DEFAULT_FILE.pth-tmp" &&
             chmod 644 "$DM_DEFAULT_FILE.pth-tmp" &&

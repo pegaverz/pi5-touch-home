@@ -146,6 +146,7 @@ res.append(ok(len(cfg["tiles"]) == 7 and st._merge(st.defaults(), cfg)["tiles"] 
               "a kihagyott csempék a beállításokban megmaradnak"))
 sys.exit(0 if all(res) else 1)
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 9)) || FAIL=$((FAIL + 1))
 
 extract_fn "$ROOT" tile_url_ok > "$T/tu.sh"
@@ -207,6 +208,7 @@ printf '[Desktop Entry]\nName=sajat\n' > "$TH/.local/share/applications/sajat.de
 sed -e "s#^APP_DIR=.*#APP_DIR=$TA#" -e "s#^STATE=.*#STATE=$T/tsstate#" \
     -e "s#^SSH_HOME_OVERRIDE=.*#SSH_HOME_OVERRIDE=$TH#" "$ROOT" > "$T/rt"
 UCUR="$(id -un)"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 TS_OUT="$(SUDO_USER="$UCUR" bash "$T/rt" tiles-sync "$UCUR" 2>&1)"; rc=$?
 kill "$WWW_PID" 2>/dev/null; wait "$WWW_PID" 2>/dev/null
 AD="$TH/.local/share/applications"
@@ -254,6 +256,7 @@ chk(qs == ["*youtube*", "chromium*"], "a rossz minta helyett a W-2 csak indít (
 chk("ablakmintája érvénytelen" in p.stderr, "a kihagyás jelezve (stderr)")
 sys.exit(0 if ok else 1)
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 5)) || FAIL=$((FAIL + 1))
 
 echo "== 3.7 Egységes Android csomagnév-minta (root segéd, settings.py, android.py) =="
@@ -284,6 +287,7 @@ r4 = m["android"]["app_modes"] == {"com.xiaomi.smarthome": "portrait"} and \
 print(("  OK" if r4 else "  HIBA") + ": settings.json: valódi csomagnevek megmaradnak, a hibásak nem jutnak tovább")
 sys.exit(0 if (r and r2 and r3 and r4) else 1)
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 4)) || FAIL=$((FAIL + 1))
 sed -e "s#^STATE=.*#STATE=$T/pkstate#" -e "s#^WAYDROID_LOCK=.*#WAYDROID_LOCK=$T/wd.lock#" \
     -e "s#^WAYDROID_LXC_DIR=.*#WAYDROID_LXC_DIR=$T/nolxc#" "$ROOT" > "$T/rtp"
@@ -318,6 +322,7 @@ for q in "set_logging level=0" "vcos log" "get_config int" "otp_dump" "" "get_th
     bash "$T/rtv" vcgencmd $q >/dev/null 2>&1; rc=$?
     check "[ $rc -eq 64 ]" "vcgencmd '$q': elutasítva (64)"
 done
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 O="$(env PTH_X=1 PYTHONPATH=/tmp/evil PYTHONSTARTUP=/tmp/x GIT_DIR=/tmp/g LD_PRELOAD= bash "$T/rtv" vcgencmd get_throttled 2>&1)"
 check "echo \"\$O\" | grep -qx 'ENV=0'" "PTH_* / PYTHON* / GIT_* / LD_* változók törölve"
 check "head -60 '$ROOT' | grep -q '^umask 022' && head -60 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
@@ -349,6 +354,7 @@ check "[ ! -s '$T/mi72' ] && ! grep -q '^hide ' '$T/log72'" "semmi nincs csatolv
 check "grep -q '^failed ' '$T/state72/android-library'" "a felület állapota: failed"
 check "echo \"\$OUT\" | grep -q 'nem sikerült'" "magyar hibaüzenet"
 : > "$T/mount_ok"; : > "$T/log72"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT="$(. "$T/h72.sh"; android_mount_library "$(id -un)" "$H72" 2>&1)"; rc=$?
 check "[ $rc -eq 0 ] && grep -q '^ok ' '$T/state72/android-library' && grep -q '^hide ' '$T/log72'" "kontroll: sikeres idmap csatolásnál ok + SSH rejtés"
 

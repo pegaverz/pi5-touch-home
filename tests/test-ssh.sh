@@ -69,6 +69,7 @@ FAIL=0
 step() {
     local d="$1" want="$2"; shift 2
     out="$($R "$@" 2>&1)"; rc=$?
+    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
     [ "$rc" = "$want" ] && st=OK || { st="HIBA (rc=$rc, várt $want)"; FAIL=1; }
     printf '%-48s %s | %s\n' "$d" "$st" "$(echo "$out" | tr '\n' ' ')"
 }

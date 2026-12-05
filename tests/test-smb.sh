@@ -136,6 +136,7 @@ FAIL=0
 step() {
     local d="$1" want="$2"; shift 2
     out="$($R "$@" 2>&1)"; rc=$?
+    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
     [ "$rc" = "$want" ] && st=OK || { st="HIBA (rc=$rc, várt $want)"; FAIL=1; }
     printf '%-50s %s | %s\n' "$d" "$st" "$(echo "$out" | tr '\n' ' ')"
 }
@@ -174,6 +175,7 @@ check "grep -q '^   smb encrypt = desired\$' $INC" "smb encrypt = desired"
 check "grep -q '^\[global\]\$' $INC && grep -q '^   server min protocol = SMB2\$' $INC" "server min protocol = SMB2 ([global])"
 check "grep -q '^\[Könyvtár\]\$' $INC && grep -q '^   path = $T/home/Könyvtár\$' $INC" "a megosztás neve és útvonala változatlan (\\gép\Könyvtár)"
 if [ -x /usr/bin/testparm ]; then
+    # shellcheck disable=SC2034  # a check() eval-lel olvassa
     TP="$(/usr/bin/testparm -s --suppress-prompt "$T/samba/smb.conf" 2>/dev/null)"; TPRC=$?
     check "[ $TPRC -eq 0 ] && echo \"\$TP\" | grep -qi 'server min protocol = SMB2' && echo \"\$TP\" | grep -qi 'smb encrypt = desired' && echo \"\$TP\" | grep -q '^\[Könyvtár\]'" "a valódi testparm elfogadja (global + megosztás)"
 fi

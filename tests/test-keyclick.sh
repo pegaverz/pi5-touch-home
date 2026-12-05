@@ -135,6 +135,7 @@ ok(before == 1 and kids("sleep") == 0 and not am._thread.is_alive() and dt < 1.5
    f"AudioMonitor.stop(): pactl subscribe {before} → {kids('sleep')}, szál leállt ({dt:.2f} s)")
 sys.exit(1 if fails else 0)
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] || FAIL=1
 
 echo

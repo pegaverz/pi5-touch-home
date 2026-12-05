@@ -24,11 +24,14 @@ echo "== 2. uninstall: ~/Könyvtár és csatolások (2.1)"
 U="$S/pi5-touch-home-uninstall"
 check "grep -q -- '--delete-library) DEL_LIB=1' '$U'" "van --delete-library kapcsoló"
 check "! grep -nE 'rm -rf[^#]*\"\\\$LIB_DIR\"' '$U' | grep -v 'one-file-system \"\\\$LIB_DIR\"' | grep -q ." "a Könyvtárat csak egyetlen (kapcsolós) rm törli"
+# shellcheck disable=SC2016  # szándékosan szó szerinti: a mintában a $ betű szerint értendő
 LIBRM="$(grep -n 'rm -rf --one-file-system "$LIB_DIR"' "$U" | cut -d: -f1)"
+# shellcheck disable=SC2016  # szándékosan szó szerinti: a mintában a $ betű szerint értendő
 DELIF="$(grep -n 'if \[ "$DEL_LIB" = 1 \]; then' "$U" | tail -n1 | cut -d: -f1)"
 check "[ -n '$LIBRM' ] && [ -n '$DELIF' ] && [ '$DELIF' -lt '$LIBRM' ] && [ \$(( LIBRM - DELIF )) -le 3 ]" "a Könyvtár törlése a DEL_LIB feltétel alatt van"
 FIRST_RM="$(grep -nE '^[[:space:]]*rm -(r|f|rf) |^[[:space:]]*rm -f /etc' "$U" | head -n1 | cut -d: -f1)"
 MNT_CHK="$(grep -n 'Nem sikerült leválasztani' "$U" | cut -d: -f1)"
+# shellcheck disable=SC2016  # szándékosan szó szerinti: a mintában a $ betű szerint értendő
 ABORT="$(grep -nF '"$APP/pi5-touch-home-root" clock abort' "$U" | head -n1 | cut -d: -f1)"
 check "[ -n '$MNT_CHK' ] && [ '$MNT_CHK' -lt '$FIRST_RM' ]" "a csatolás-ellenőrzés (exit 1) minden rm előtt van (sor $MNT_CHK < $FIRST_RM)"
 check "[ -n '$ABORT' ] && [ '$ABORT' -lt '$FIRST_RM' ]" "aktív próbánál clock abort a törlések előtt"
@@ -44,6 +47,7 @@ EOF
 OUT="$(. "$T/mu.sh"; PTH_MOUNTINFO="$T/mountinfo" mounts_under "$H/.local/share/waydroid")"
 check "[ \"\$(printf '%s\n' \"\$OUT\" | wc -l)\" = 2 ]" "két csatolás a Waydroid adatkönyvtár alatt (a waydroid_other nem)"
 check "[ \"\$(printf '%s\n' \"\$OUT\" | head -n1)\" = '$H/.local/share/waydroid/data/media/0/Könyvtár/Zene' ]" "visszafejtett útvonal, a mélyebb csatolás elöl"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT="$(. "$T/mu.sh"; PTH_MOUNTINFO="$T/mountinfo" mounts_under "/home/nincs")"
 check "[ -z \"\$OUT\" ]" "idegen útvonal alatt nincs találat"
 
@@ -65,7 +69,9 @@ exit 0
 EOF
 chmod +x "$T/bin/systemctl"
 printf '%s\n' '# Pi5 Touch Home: …' 'disable cups.service' 'mask sleep.target' 'disable rossz;név' 'disable e2scrub_reap.service' > "$T/list"
+# shellcheck disable=SC2016  # szándékosan szó szerinti: a mintában a $ betű szerint értendő
 LOOP="$(sed -n '/^if \[ -f "\$CHANGES_LIST" \]; then$/,/^fi$/p' "$U" | sed -n '/while read -r act unit/,/done < "\$CHANGES_LIST"/p')"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 ( PATH="$T/bin:$PATH"; CHANGES_LIST="$T/list"; eval "$LOOP" ) >/dev/null 2>&1
 check "grep -qx 'enable cups.service' '$T/systemctl.log' && grep -qx 'enable e2scrub_reap.service' '$T/systemctl.log' && grep -qx 'unmask sleep.target' '$T/systemctl.log'" "a listában szereplők visszakapcsolva"
 check "! grep -q 'rossz' '$T/systemctl.log' && ! grep -q 'ModemManager' '$T/systemctl.log'" "érvénytelen név kihagyva, más unit nem érintett"
@@ -102,7 +108,9 @@ fi
 printf '[all]\nusb_max_current_enable=1\n' > "$T/c1.txt"
 printf '[all]\na=1\n[pi4]\nusb_max_current_enable=1\n' > "$T/c2.txt"
 printf '{"power_supply": "non_official"}\n' > "$T/s.json"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 O1="$(PTH_FW_CONFIG="$T/c1.txt" PTH_SETTINGS="$T/s.json" bash "$C" --no-fix 2>&1)"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
 O2="$(PTH_FW_CONFIG="$T/c2.txt" PTH_SETTINGS="$T/s.json" bash "$C" --no-fix 2>&1)"
 check "grep -q 'usb_max_current_enable=1 jelen van és érvényes' <<< \"\$O1\"" "check: [all] alatti sor → [OK]"
 check "grep -q 'NEM ÉRVÉNYES Pi 5-ön' <<< \"\$O2\"" "check: csak [pi4] alatti sor → [HIBA]"
@@ -169,6 +177,7 @@ V="$(ver "$G")"
 check "echo '$V' | grep -q '^v9.8.7 $HEAD7 ' && ! echo '$V' | grep -q 'deadbee\|modified'" "git munkakönyvtár: a valódi HEAD az elsődleges, az elavult .build-version nem ($V)"
 echo "# helyi" >> "$G/config.sh"
 V="$(ver "$G")"
+# shellcheck disable=SC1111  # magyar „…” idézőjel a kiírt szövegben, szándékos
 check "echo '$V' | grep -q ' modified\$'" "piszkos git fa (módosított config.sh): „modified” jelzés"
 git -C "$G" checkout -q -- config.sh
 ( cd "$G" && bash "$R/scripts/version.sh" )
@@ -178,6 +187,7 @@ V="$(ver "$E")"
 check "echo '$V' | grep -q '^v9.8.7 $HEAD7 ' && ! echo '$V' | grep -q modified" "git nélküli másolat: a .build-version commitja, változatlan fájlok"
 echo "# helyi" >> "$E/src/a.py"
 V="$(ver "$E")"
+# shellcheck disable=SC1111  # magyar „…” idézőjel a kiírt szövegben, szándékos
 check "echo '$V' | grep -q ' modified\$'" "git nélkül, eltérő fájl: „modified” jelzés"
 rm -f "$E/.build-version"
 V="$(ver "$E")"

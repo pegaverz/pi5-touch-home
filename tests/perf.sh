@@ -26,12 +26,14 @@ if [ -n "${PI:-}" ] && [ ! -d /opt/pi5-touch-home ]; then
     REMOTE_OUT="/tmp/pth-perf-out.md"
     ARGS=""
     [ "$DO_RENDERERS" = 0 ] && ARGS="--no-renderers" || ARGS="--renderers \"$RENDERERS\""
+    # shellcheck disable=SC2029  # szándékosan a helyi gépen bomlik ki (a változó a helyi beállítás)
     ssh "$PI" "bash ~/.cache/pi5-touch-home-test/perf.sh $ARGS $REMOTE_OUT"
     if [ -n "$OUT" ]; then
         mkdir -p "$(dirname "$OUT")"
         scp -q "$PI:$REMOTE_OUT" "$OUT"
         echo "Mentve: $OUT"
     else
+        # shellcheck disable=SC2029  # szándékosan a helyi gépen bomlik ki (a változó a helyi beállítás)
         ssh "$PI" "cat $REMOTE_OUT"
     fi
     exit 0

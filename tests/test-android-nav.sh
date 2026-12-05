@@ -230,6 +230,7 @@ seq = iter([("ok", "chromium", ""), ("ok", "waydroid.com.android.vending", "")])
 assert safe(wait_s=0.5, active_fn=lambda: next(seq), windows_fn=wins) is True
 print("  OK: _apply_labwc_mode fókusz-ellenőrzés (idegen app / wlrctl hiba esetén nincs wtype)")
 PY
+# shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 8)) || FAIL=$((FAIL + 1))
 
 echo "== 2. pi5-touch-home-root waydroid-back / waydroid-tune / waydroid-info paraméter-ellenőrzés =="
@@ -262,6 +263,7 @@ wb = json.loads(wb_m.group(1))
 assert "nav.py back" in wb["custom/back"]["on-click"]
 print("  OK: rc.xml érvényes XML és waybar/config.jsonc érvényes JSON")
 PY
+    # shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
     [ $? -eq 0 ] && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
 fi
 
