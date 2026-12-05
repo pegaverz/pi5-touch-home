@@ -322,6 +322,36 @@ O="$(env PTH_X=1 PYTHONPATH=/tmp/evil PYTHONSTARTUP=/tmp/x GIT_DIR=/tmp/g LD_PRE
 check "echo \"\$O\" | grep -qx 'ENV=0'" "PTH_* / PYTHON* / GIT_* / LD_* változók törölve"
 check "head -60 '$ROOT' | grep -q '^umask 022' && head -60 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
 
+echo "== 7.2 android-mount: hibás mount → nincs csendes visszaesés sima bindre =="
+{
+    extract_fn "$ROOT" home_path; echo "MOUNTINFO=$T/mi72"; echo "STATE=$T/state72"
+    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" android_library_status
+    extract_fn "$ROOT" library_mount_verify; extract_fn "$ROOT" android_mount_library
+    cat <<EOF
+user_mkdir() { shift; mkdir -p -- "\$@"; }
+chown() { :; }
+findmnt() { :; }
+# hamis mount / bindfs: minden kísérlet naplózva; a „mount_ok” jelzőnél sikerül
+mount() { echo "mount \$*" >> "$T/log72"; [ -f "$T/mount_ok" ] || return 32
+    echo "910 50 8:2 /home/u/Könyvtár \${@: -1} rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" >> "$T/mi72"; }
+bindfs() { echo "bindfs \$*" >> "$T/log72"; return 1; }
+umount() { echo "umount \$*" >> "$T/log72"; }
+android_hide_ssh_or_unmount() { echo "hide \$*" >> "$T/log72"; return 0; }
+EOF
+} > "$T/h72.sh"
+H72="$T/h72"; mkdir -p "$H72/Könyvtár" "$H72/.local/share/waydroid/data/media/0" "$T/state72"
+H72="$(realpath "$H72")"; : > "$T/mi72"; : > "$T/log72"
+OUT="$(. "$T/h72.sh"; android_mount_library "$(id -un)" "$H72" 2>&1)"; rc=$?
+check "[ $rc -eq 2 ]" "mount és bindfs hiba: rc=2"
+check "grep -q 'X-mount.idmap=' '$T/log72' && grep -q '^bindfs ' '$T/log72'" "előbb idmap, aztán bindfs próbálkozás"
+check "[ \"\$(grep -c '^mount ' '$T/log72')\" = 1 ] && ! grep -q '^mount --bind -- ' '$T/log72'" "nincs sima (UID-leképezés nélküli) mount --bind visszaesés"
+check "[ ! -s '$T/mi72' ] && ! grep -q '^hide ' '$T/log72'" "semmi nincs csatolva"
+check "grep -q '^failed ' '$T/state72/android-library'" "a felület állapota: failed"
+check "echo \"\$OUT\" | grep -q 'nem sikerült'" "magyar hibaüzenet"
+: > "$T/mount_ok"; : > "$T/log72"
+OUT="$(. "$T/h72.sh"; android_mount_library "$(id -un)" "$H72" 2>&1)"; rc=$?
+check "[ $rc -eq 0 ] && grep -q '^ok ' '$T/state72/android-library' && grep -q '^hide ' '$T/log72'" "kontroll: sikeres idmap csatolásnál ok + SSH rejtés"
+
 echo "== 3.9 Időzóna: betűvel kezdődő minta, szó szerinti egyezés, '--' =="
 mkdir -p "$T/tzbin"
 cat > "$T/tzbin/timedatectl" <<'TZEOF'

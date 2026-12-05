@@ -95,6 +95,8 @@ EOF
 cat > "$T/bin/smbpasswd" <<EOF
 #!/bin/sh
 echo "smbpasswd \$*" >> "$T/log"
+# 7.2 negatív teszt: a fiók létrehozása (-s -a) elbukik, ha létezik a jelzőfájl
+if [ "\$1" = "-s" ] && [ -f "$T/smbpasswd_fail" ]; then cat >/dev/null; echo "Failed to add entry" >&2; exit 1; fi
 exit 0
 EOF
 
@@ -149,6 +151,13 @@ check "[ ! -f $T/samba/pi5-touch-home-share.conf ] && ! grep -q 'smbpasswd -s -a
 echo "0" > "$T/wsdd_unit_ok"
 step "smb enable (nincs wsdd-server → hiba)" 2 smb enable testuser <<< "titok-jelszo"
 echo "1" > "$T/wsdd_unit_ok"
+
+: > "$T/smbpasswd_fail"; : > "$T/log"
+step "smb enable (smbpasswd hiba → hiba)" 2 smb enable testuser <<< "titok-jelszo"
+check "echo \"\$out\" | grep -q 'smbpasswd hiba'" "smbpasswd hiba: magyar hibaüzenet"
+check "[ ! -f $T/samba/pi5-touch-home-share.conf ] && ! grep -qF 'pi5-touch-home-share.conf' $T/samba/smb.conf" "smbpasswd hiba: nincs megosztás, az smb.conf érintetlen"
+check "[ \$(cat $T/smbd_active) = 0 ] && [ \$(cat $T/wsdd_active) = 0 ] && ! grep -q 'enable --now' $T/log && [ \$(wc -l < $T/ufw_rules) -eq 0 ]" "smbpasswd hiba: nem indult szolgáltatás, nincs tűzfalszabály"
+rm -f "$T/smbpasswd_fail"
 
 step "smb enable (smbd + wsdd + ufw)" 0 smb enable testuser <<< "titok-jelszo"
 check "[ '$out' = 'enabled' ]" "enable kimenet: enabled"

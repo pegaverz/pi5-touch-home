@@ -611,6 +611,16 @@ check "[ $rc -eq 0 ] && echo \"\$OUT_A\" | grep -qx 'REBOOT_REQUIRED=1'" "autost
 OUT_A2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$AUTO_SHA" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ] && echo \"\$OUT_A2\" | grep -qx 'REBOOT_REQUIRED=0'" "ugyanaz újratelepítve: REBOOT_REQUIRED=0"
 
+echo "== 10l. Piszkos saját tároló (módosított fájl, idegen fájl, mérgezett config.sh) -> tiszta checkout =="
+echo "HELYI SZEMÉT" >> "$REPO/packages.txt"
+: > "$REPO/IDEGEN.txt"; mkdir -p "$REPO/src/idegen"; : > "$REPO/src/idegen/x.py"
+printf '#!/bin/bash\n: > "%s"\n' "$T/POISON_REPO" > "$REPO/config.sh"
+OUT_D="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
+check "[ $rc -eq 0 ] && ver_is v0.2.0" "piszkos tárolóval is a kiadás települ (rc=$rc)"
+check "[ ! -e '$T/POISON_REPO' ]" "a tárolóban átírt config.sh nem futott"
+check "[ -z \"\$(git -C '$REPO' status --porcelain --ignored 2>/dev/null)\" ] && [ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$B_SHA' ]" "a tároló tiszta és a v0.2.0-n áll"
+check "grep -qx 'pkg-a' '$FAKE_OPT/packages.txt'" "a telepített packages.txt a commitból jött"
+
 echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"
 check "grep -q 'secret-keep' '$FAKE_HOME/.config/pi5-touch-home/speaker.json'" "speaker.json érintetlenül megmaradt"

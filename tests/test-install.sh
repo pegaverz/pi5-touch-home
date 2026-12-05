@@ -150,6 +150,42 @@ check "[ \"\$(ls -A '$T/img' | wc -l)\" = 2 ] && [ ! -e '$T/evil.sh' ] && [ ! -e
 python3 -c "$PYZ" "$T/img" "$T/s.zip" system.img "$T/bad.zip" vendor.img >/dev/null 2>&1; rc=$?
 check "[ '$rc' != 0 ] && [ \"\$(stat -c %s '$T/img/vendor.img')\" = 500 ]" "hiányzó vendor.img → hiba, a meglévő érintetlen"
 
+echo "== 7.2 Verzió: git HEAD / .build-version (config.sh)"
+# A config.sh verzió-részlete (python3 - "$SRC" "$APP/VERSION" <<'EOF' … EOF) külön fájlba
+python3 - "$R/config.sh" "$T/ver.py" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r'python3 - "\$SRC" "\$APP/VERSION" <<\'EOF\'\n(.*?)\nEOF\n', s, re.S)
+open(sys.argv[2], "w", encoding="utf-8").write(m.group(1) + "\n")
+PY
+G="$T/vsrc"; mkdir -p "$G/src"
+echo "v9.8.7" > "$G/VERSION"; echo "echo config" > "$G/config.sh"; echo "print(1)" > "$G/src/a.py"
+git -C "$G" init -q && git -C "$G" -c user.email=t@example.com -c user.name=T add -A &&
+    git -C "$G" -c user.email=t@example.com -c user.name=T commit -q -m v
+HEAD7="$(git -C "$G" rev-parse --short=7 HEAD)"
+ver() { python3 "$T/ver.py" "$1" "$T/VERSION.out" >/dev/null 2>&1 && cat "$T/VERSION.out"; }
+printf 'commit deadbee\ndate 2020-01-01\n' > "$G/.build-version"
+V="$(ver "$G")"
+check "echo '$V' | grep -q '^v9.8.7 $HEAD7 ' && ! echo '$V' | grep -q 'deadbee\|modified'" "git munkakönyvtár: a valódi HEAD az elsődleges, az elavult .build-version nem ($V)"
+echo "# helyi" >> "$G/config.sh"
+V="$(ver "$G")"
+check "echo '$V' | grep -q ' modified\$'" "piszkos git fa (módosított config.sh): „modified” jelzés"
+git -C "$G" checkout -q -- config.sh
+( cd "$G" && bash "$R/scripts/version.sh" )
+check "grep -q '^commit $HEAD7\$' '$G/.build-version' && grep -q '^file [0-9a-f]* config.sh\$' '$G/.build-version'" "scripts/version.sh: .build-version a HEAD-ből"
+E="$T/vexp"; mkdir -p "$E"; git -C "$G" archive HEAD | tar -x -C "$E"; cp "$G/.build-version" "$E/"
+V="$(ver "$E")"
+check "echo '$V' | grep -q '^v9.8.7 $HEAD7 ' && ! echo '$V' | grep -q modified" "git nélküli másolat: a .build-version commitja, változatlan fájlok"
+echo "# helyi" >> "$E/src/a.py"
+V="$(ver "$E")"
+check "echo '$V' | grep -q ' modified\$'" "git nélkül, eltérő fájl: „modified” jelzés"
+rm -f "$E/.build-version"
+V="$(ver "$E")"
+check "[ '$V' = 'v9.8.7' ]" "se git, se .build-version: csak a kiadási verzió ($V)"
+rm -rf "$G/.git"; printf 'commit\n' > "$G/.build-version"
+V="$(ver "$G")"
+check "[ '$V' = 'v9.8.7' ]" "csonka .build-version: nem száll el, csak a kiadási verzió"
+
 echo
 [ "$FAIL" = 0 ] && echo "MINDEN RENDBEN" || echo "VOLT HIBA"
 exit "$FAIL"
