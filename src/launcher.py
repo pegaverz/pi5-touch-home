@@ -1298,6 +1298,13 @@ class Launcher(Gtk.Application):
         self._vcg_prefix = None
         self._clk_static_cfg = None
 
+    def do_shutdown(self):
+        # kilépéskor a háttérfigyelő pactl subscribe folyamata se maradjon árván
+        mon = getattr(self, "audio_monitor", None)
+        if mon is not None:
+            mon.stop(timeout=0.5)
+        Gtk.Application.do_shutdown(self)
+
     # ---------- indulás ----------
     def do_activate(self):
         if self.win:

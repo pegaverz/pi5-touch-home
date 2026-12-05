@@ -187,6 +187,21 @@ def switch_output(kind, bt_mac=None):
     return True, f"Hangkimenet átváltva: {label}", new_st
 
 
+def _stop_proc(proc):
+    """Egy `pactl subscribe` folyamat leállítása (TERM, majd szükség esetén KILL)."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=1.0)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 class AudioMonitor:
     """Háttérben futó pactl subscribe figyelő:
 
@@ -198,12 +213,19 @@ class AudioMonitor:
     def __init__(self, get_auto_switch, on_change=None):
         self._get_auto_switch = get_auto_switch
         self._on_change = on_change
-        self._stop = False
+        self._stop_evt = threading.Event()
+        self._proc = None
         self._known_bt_sinks = set()
         self._lock = threading.Lock()
         self._last_notify = 0.0
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
+
+    def stop(self, timeout=2.0):
+        """Leállítja a figyelést: a `pactl subscribe` folyamat is kilép."""
+        self._stop_evt.set()
+        _stop_proc(self._proc)
+        self._thread.join(timeout=timeout)
 
     def _notify(self):
         if self._on_change:
@@ -233,23 +255,27 @@ class AudioMonitor:
         with self._lock:
             self._known_bt_sinks = {s["name"] for s in st0["sinks"] if s["kind"] == "bt"}
 
-        while not self._stop:
+        while not self._stop_evt.is_set():
             try:
                 p = subprocess.Popen(
                     ["pactl", "subscribe"],
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, env=dict(os.environ, LC_ALL="C", LANG="C"),
                 )
+                self._proc = p
+                if self._stop_evt.is_set():   # a stop() az indítás közben jött
+                    _stop_proc(p)
                 assert p.stdout is not None
                 for raw in p.stdout:
-                    if self._stop:
+                    if self._stop_evt.is_set():
                         break
                     ln = raw.lower()
                     if " on sink " in ln or " on server " in ln or " on card " in ln:
                         # Rövid összevonás, hogy a sink/card esemény-sorozat lecsengjen
                         time.sleep(0.25)
                         self._check_transitions()
-                p.wait()
+                _stop_proc(p)
+                p.stdout.close()
             except OSError:
-                time.sleep(5)
-            time.sleep(2)
+                self._stop_evt.wait(5)
+            self._stop_evt.wait(2)
