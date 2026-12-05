@@ -2587,6 +2587,7 @@ class Launcher(Gtk.Application):
             self.bt_status.set_label(f"párosítás és csatlakozás: {name}…")
             cmds = ([] if paired else [["bluetoothctl", "pair", mac]]) + [
                 ["bluetoothctl", "trust", mac], ["bluetoothctl", "connect", mac]]
+        auto_switch = bool((SETTINGS.get("audio") or {}).get("bt_auto_switch", True))
 
         def work():
             ok, msg = True, ""
@@ -2598,12 +2599,10 @@ class Launcher(Gtk.Application):
                     msg = lines[-1] if lines else "ismeretlen hiba"
                     break
             if ok and not connected:
-                # Megjegyzés indításkori automatikus újracsatlakozáshoz + BT hangkimenet váltás
-                aud = SETTINGS.setdefault("audio", {})
-                aud["bt_last_mac"] = mac.upper()
-                aud["bt_last_name"] = name
-                pth_settings.save(SETTINGS)
-                if aud.get("bt_auto_switch", True):
+                # Megjegyzés indításkori automatikus újracsatlakozáshoz (a közös SETTINGS
+                # csak a fő szálon módosul) + BT hangkimenet váltás
+                GLib.idle_add(self._bt_remember, mac, name)
+                if auto_switch:
                     time.sleep(1.5)
                     pth_audio.switch_output("bt", bt_mac=mac)
             elif ok and connected:
@@ -2614,6 +2613,13 @@ class Launcher(Gtk.Application):
                           (f"csatlakozva és megjegyezve: {name}" if not connected else f"leválasztva: {name}")
                           if ok else f"{name}: {msg}")
         threading.Thread(target=work, daemon=True).start()
+
+    def _bt_remember(self, mac, name):
+        aud = SETTINGS.setdefault("audio", {})
+        aud["bt_last_mac"] = mac.upper()
+        aud["bt_last_name"] = name
+        pth_settings.save(SETTINGS)
+        return False
 
     def _bt_done(self, text):
         self.scan_bt(scan=False, msg=text)

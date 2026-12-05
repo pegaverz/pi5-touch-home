@@ -14,6 +14,7 @@ import re
 import socket
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -314,11 +315,39 @@ def _atomic_write(path, text, mode=None):
         raise
 
 
-def save(data, path=None):
+_SAVE_LOCK = threading.Lock()
+_SAVE_SEQ = {"issued": 0, "written": {}}   # kiadott sorszám; útvonal → utoljára kiírt
+
+
+def snapshot(data):
+    """A beállítások pillanatképe kiíráshoz: (sorszám, JSON szöveg).
+
+    A hívó szálán készül (a felületben a fő szálon, ahol a közös SETTINGS dict
+    módosul), így a kiírás mehet háttérszálon, miközben a dict tovább változik."""
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    with _SAVE_LOCK:
+        _SAVE_SEQ["issued"] += 1
+        return _SAVE_SEQ["issued"], text
+
+
+def write_snapshot(snap, path=None):
+    """Pillanatkép kiírása (bármely szálról). Régebbi pillanatkép soha nem írja felül
+    a már kiírt újabbat, így egy késve végző háttérmentés sem hoz vissza régi állapotot.
+    Igaz, ha kiírta."""
+    seq, text = snap
     p = settings_path(path)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    _keep_broken(p)
-    _atomic_write(p, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    with _SAVE_LOCK:
+        if seq <= _SAVE_SEQ["written"].get(p, 0):
+            return False
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        _keep_broken(p)
+        _atomic_write(p, text)
+        _SAVE_SEQ["written"][p] = seq
+    return True
+
+
+def save(data, path=None):
+    write_snapshot(snapshot(data), path)
 
 
 def ensure(path=None, fw_path=None):

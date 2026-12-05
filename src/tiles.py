@@ -14,6 +14,7 @@ Funkciók:
     .desktop szinkron a root segéden (pi5-touch-home-root tiles-sync) + display.py-n keresztül.
 """
 import os
+import queue
 import re
 import threading
 import time
@@ -72,30 +73,72 @@ def tile_detail_text(tile, cfg):
     return str(tile.get("subtitle") or "")
 
 
-def sync_system_tiles(m, done=None):
+def _sync_blocking(m):
     """Root segéddel frissíti a labwc rc.xml-t, ikonokat és .desktop fájlokat,
-    majd újragenerálja a felhasználói labwc konfigot és újratölti a labwc-t."""
+    majd újragenerálja a felhasználói labwc konfigot és újratölti a labwc-t.
+    Blokkol: csak a sorosított háttér-munkás hívja. Visszaad: (ok, üzenet)."""
     if os.environ.get("PTH_TEST"):
-        if done:
-            GLib.idle_add(done, True, "Teszt módban mentve")
-        return
+        return True, "Teszt módban mentve"
     user = pth_settings.login_user()
+    rc1, _o1, err1 = m.run(m.root_cmd("tiles-sync", user), 30)
+    if rc1 != 0:
+        lines = err1.strip().splitlines()
+        return False, (lines[-1] if lines else "szinkron hiba")
+    m.run(["python3", m.DISPLAY_SCRIPT, "prepare"], 15)
+    if os.environ.get("LABWC_PID"):
+        m.run(["labwc", "--reconfigure"], 5)
+    return True, "Gyorsbillentyűk és ikonok frissítve"
 
-    def work():
-        rc1, _o1, err1 = m.run(m.root_cmd("tiles-sync", user), 30)
-        if rc1 != 0:
-            lines = err1.strip().splitlines()
-            msg = lines[-1] if lines else "szinkron hiba"
-            if done:
-                GLib.idle_add(done, False, msg)
-            return
-        m.run(["python3", m.DISPLAY_SCRIPT, "prepare"], 15)
-        if os.environ.get("LABWC_PID"):
-            m.run(["labwc", "--reconfigure"], 5)
-        if done:
-            GLib.idle_add(done, True, "Gyorsbillentyűk és ikonok frissítve")
 
-    threading.Thread(target=work, daemon=True).start()
+class _TileSyncWorker:
+    """Egyetlen sorosított háttér-munkás a csempék mentéséhez és rendszer-szinkronjához.
+
+    A gyors egymás utáni Fel / Le / Törlés koppintások korábban mind külön szálon
+    indítottak root `tiles-sync`-et (párhuzamosan írták az rc.xml-t és a .desktop
+    fájlokat, a régebbi eredmény felülírhatta az újabb feliratát). Itt a kérések
+    sorban mennek; a közben felgyűlteket összevonja: a legutolsó pillanatképet írja
+    ki (settings.write_snapshot – régebbi soha nem írja felül az újabbat), majd
+    egyszer szinkronizál. Minden kérés visszahívása megkapja az eredményt."""
+
+    def __init__(self):
+        self._q = queue.Queue()
+        self._lock = threading.Lock()
+        self._thread = None
+
+    def submit(self, m, snap=None, done=None):
+        self._q.put((m, snap, done))
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def _run(self):
+        while True:
+            jobs = [self._q.get()]
+            while True:
+                try:
+                    jobs.append(self._q.get_nowait())
+                except queue.Empty:
+                    break
+            snaps = [j[1] for j in jobs if j[1] is not None]
+            try:
+                if snaps:
+                    pth_settings.write_snapshot(max(snaps, key=lambda s: s[0]))
+                ok, msg = _sync_blocking(jobs[-1][0])
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"mentési hiba: {e}"
+            for _m, _s, done in jobs:
+                if done:
+                    GLib.idle_add(done, ok, msg)
+
+
+_SYNC_WORKER = _TileSyncWorker()
+
+
+def sync_system_tiles(m, done=None, snap=None):
+    """A (lemezen lévő vagy a megadott pillanatképű) csempék rendszer-szinkronja a
+    sorosított háttér-munkáson. A done(ok, üzenet) a fő szálon fut."""
+    _SYNC_WORKER.submit(m, snap, done)
 
 
 class TileContextMenu:
@@ -191,6 +234,7 @@ class TilesManager:
         self._last_auto_and_name = ""
         self._long_press_ts = 0.0
         self._list_sig = None
+        self._save_gen = 0        # a legutóbbi mentés sorszáma (elavult felirat kiszűrése)
         self.ctx_menu = TileContextMenu(launcher, self.px)
 
     def add_pages(self, stack, overlay):
@@ -503,15 +547,21 @@ class TilesManager:
                 self.refresh_list()
 
     def _save_and_sync(self, msg, status_lbl=None):
-        pth_settings.save(self.m.SETTINGS)
+        # A pillanatkép a fő szálon készül (a közös SETTINGS csak itt módosul); a lemezre
+        # írás (fsync) és a root szinkron a sorosított háttér-munkáson fut.
+        snap = pth_settings.snapshot(self.m.SETTINGS)
         self.app.reload_tiles()
+        self._save_gen = getattr(self, "_save_gen", 0) + 1
+        gen = self._save_gen
         if status_lbl is not None:
             status_lbl.set_label(msg + " · szinkronizálás…")
 
         def synced(ok, detail):
-            if status_lbl is not None:
+            # csak a legutolsó mentés eredménye írja a feliratot (a korábbiaké elavult)
+            if status_lbl is not None and gen == self._save_gen:
                 status_lbl.set_label(f"{msg} · {detail}" if ok else f"{msg} (figyelem: {detail})")
-        sync_system_tiles(self.m, synced)
+            return False
+        sync_system_tiles(self.m, synced, snap=snap)
 
     # ------------------------------------------------------------------
     # CSEMPE SZERKESZTŐ / ÚJ CSEMPE OLDAL (tile_edit)
