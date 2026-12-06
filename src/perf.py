@@ -117,13 +117,16 @@ def run_benchmark(app, timings):
 
     pages = [
         "settings", "ds:megjelenes", "ds:kijelzo", "ds:kijelzo/felbontas", "ds:hang",
+        "ds:halozat", "ds:halozat/wifi", "ds:halozat/bluetooth", "ds:kezdolap",
+        "ds:android", "ds:android/alkalmazasok", "ds:android/gyari",
         "settings_old",
         "wifi", "bt", "audio", "display", "home_cfg",
         "services", "perf", "android_cfg", "sys_cfg", "about", "dev",
         "tiles", "apps",
         "svc_speaker", "svc_smb", "svc_vnc", "svc_ssh",
     ]
-    scroll_pages = ["svc_speaker", "svc_ssh", "settings_old", "ds:kijelzo"]
+    scroll_pages = ["svc_speaker", "svc_ssh", "settings_old", "ds:kijelzo", "ds:hang",
+                    "ds:android/gyari"]
 
     app._perf_saved_dev = bool(app.settings_ui.m.SETTINGS.get("developer_mode")) if hasattr(app, "settings_ui") else False
     if hasattr(app, "settings_ui"):
@@ -263,6 +266,10 @@ def run_benchmark(app, timings):
                 ("Kategóriaváltás vissza (áttűnés)", lambda: frame.select("kijelzo"), 150),
                 ("Aloldal be (rácsúszás)", lambda: frame.push("felbontas"), 180),
                 ("Aloldal vissza (lecsúszás)", lambda: frame.back(), 180),
+                ("Kategóriaváltás: Android (áttűnés)", lambda: frame.select("android"), 150),
+                ("Aloldal be: Gyári alkalmazások (hosszú lista)", lambda: frame.push("gyari"), 180),
+                ("Aloldal vissza (lecsúszás)", lambda: frame.back(), 180),
+                ("Kategóriaváltás vissza (áttűnés)", lambda: frame.select("kijelzo"), 150),
             ]
     tidx = {"i": 0}
 

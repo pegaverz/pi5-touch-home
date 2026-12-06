@@ -1171,7 +1171,7 @@ button { background-image: none; border: none; box-shadow: none; border-radius: 
 .app-small  { padding: 12px 18px; }
 .app-small .app-name { font-size: 40px; }
 .app-small .app-sub  { font-size: 18px; }
-.tile-spin  { margin-start: 10px; }
+.tile-spin  { margin-left: 10px; }
 .tile-row   { padding: 8px; }
 
 .t-title    { font-size: 19px; letter-spacing: 2px; }
@@ -1295,6 +1295,7 @@ class Launcher(Gtk.Application):
         self.alarm_end_src = 0
         self.alarm_proc = None
         self.volume = None
+        self.muted = False
         self.cfg = load_json(STATE_PATH, {})
         self.speed_running = False
         self.disk = None
@@ -1537,6 +1538,17 @@ class Launcher(Gtk.Application):
                 self.settings_frame.open(dp.split(":", 1)[1])
             else:
                 self.show(dp)
+        demo_call = os.environ.get("PTH_DEMO_CALL")     # képernyőképhez: "kategória.metódus arg"
+        if demo_call and os.environ.get("PTH_TEST"):
+            target, _, arg = demo_call.partition(" ")
+            cat, _, meth = target.partition(".")
+
+            def call():
+                impl = self.settings_frame.impl(cat)
+                if impl is not None and hasattr(impl, meth):
+                    getattr(impl, meth)(*([int(arg) if arg.isdigit() else arg] if arg else []))
+                return False
+            GLib.timeout_add(2500, call)
         demo_clk = os.environ.get("PTH_DEMO_CLOCK")
         if demo_clk:
             def scroll_end():
@@ -1837,8 +1849,9 @@ class Launcher(Gtk.Application):
                     b.set_state_flags(self._PRESS_FLAGS, False)
                 tap["rel"] = self._press_releases
                 print(f"PRESS tap ready rows={len(tap['rows'])}", flush=True)
-                # a külső (wlrctl) kattintás célja: a Hang kategória „Hang” sora → audio
-                target = self.settings_frame.bridge_rows["hang"][0]
+                # a külső (wlrctl) kattintás célja: a Szolgáltatások kategória első sora
+                # (híd a régi Bemondások oldalra) → svc_speaker
+                target = self.settings_frame.bridge_rows["szolgaltatasok"][0]
                 ok, r = target.compute_bounds(self.win)
                 if ok:
                     print(f"PRESS tap target x={r.get_x() + r.get_width() / 2:.0f} "
@@ -1856,7 +1869,7 @@ class Launcher(Gtk.Application):
             def after_release():
                 print(f"PRESS page=settings step=release releases={self._press_releases - tap['rel']} "
                       f"stuck={stuck(self.stack.get_visible_child())}", flush=True)
-                wait_for(lambda: self.stack.get_visible_child_name() == "audio", after_open)
+                wait_for(lambda: self.stack.get_visible_child_name() == "svc_speaker", after_open)
 
             def after_open():
                 print(f"PRESS tap page={self.stack.get_visible_child_name()}", flush=True)
@@ -1866,7 +1879,7 @@ class Launcher(Gtk.Application):
                     flush=True), print("PRESS done", flush=True), False)[2])
 
             self.show("settings")
-            self.settings_frame.select("hang", animate=False)
+            self.settings_frame.select("szolgaltatasok", animate=False)
             GLib.timeout_add(500, lambda: (tap_mark(), wait_for(
                 lambda: self._press_releases > tap["rel"], after_release), False)[2])
             return False
@@ -1894,7 +1907,8 @@ class Launcher(Gtk.Application):
                 if sw is not None:
                     sw.get_vadjustment().emit("value-changed")
 
-            steps += [(0, lambda p=p: self.show(p)), (900, mark),
+            steps += [(0, lambda p=p: self.open_settings(p.split(":", 1)[1])
+                       if p.startswith("settings:") else self.show(p)), (900, mark),
                       (0, lambda: self.show("about")), (400, lambda: self.go_back("home")),
                       (700, lambda report=report: report("oldalvaltas")),
                       (0, mark), (0, scroll), (300, lambda report=report: report("gorgetes")),
@@ -1911,6 +1925,20 @@ class Launcher(Gtk.Application):
             return False
         run()
         return False
+
+    def open_settings(self, path):
+        """Beállítások megnyitása egy kategóriával / aloldallal (pl. "halozat/wifi")."""
+        self.show("settings")
+        self.settings_frame.open(path, animate=False)
+
+    def _android_status(self, msg):
+        """Android-művelet üzenete a régi és az új Android oldalra is."""
+        au = getattr(self, "android_ui", None)
+        if au is not None:
+            au.status_lbl.set_label(msg)
+        fr = getattr(self, "settings_frame", None)
+        if fr is not None and fr.impl("android") is not None:
+            fr.impl("android").set_status(msg)
 
     def go_back(self, fallback="home"):
         """Visszalépés az előző oldalra a navigációs verem alapján."""
@@ -2044,8 +2072,8 @@ class Launcher(Gtk.Application):
             bar.append(b)
             return b, v
 
-        _, self.st_wifi = stat("WIFI", lambda: self.show("wifi"))
-        _, self.st_bt = stat("HANGSZÓRÓ", lambda: self.show("bt"))
+        _, self.st_wifi = stat("WIFI", lambda: self.open_settings("halozat/wifi"))
+        _, self.st_bt = stat("HANGSZÓRÓ", lambda: self.open_settings("halozat/bluetooth"))
 
         vol = Gtk.Box(spacing=0, margin_start=px(10), css_classes=["stat"])
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_end=px(20))
@@ -2584,12 +2612,16 @@ class Launcher(Gtk.Application):
                 self.st_vol.set_label("–")
                 return
             muted = "MUTED" in out
+            self.muted = muted
             self.st_vol.set_label("néma" if muted else f"{self.volume}%")
             cur_p = self.stack.get_visible_child_name()
             if cur_p == "audio":
                 self.settings_ui._audio_sync_vol_ui()
             elif cur_p == "settings":
                 self.settings_ui.refresh_menu()
+                snd = self.settings_frame.impl("hang")
+                if snd is not None and self.settings_frame.current == "hang":
+                    snd.on_volume()
         run_async(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], done)
 
     def _vol_step(self, step):
@@ -3503,9 +3535,7 @@ class Launcher(Gtk.Application):
     def android_op_begin(self):
         """Lefoglalja a közös Android-művelet jelzőt (főszálon). Hamis, ha már fut egy."""
         if self._android_op_busy:
-            au = getattr(self, "android_ui", None)
-            if au is not None:
-                au.status_lbl.set_label("Egy Android művelet már folyamatban van…")
+            self._android_status("Egy Android művelet már folyamatban van…")
             return False
         self._android_op_busy = True
         return True
@@ -3515,14 +3545,15 @@ class Launcher(Gtk.Application):
         au = getattr(self, "android_ui", None)
         if au is not None and self.stack.get_visible_child_name() == "android_cfg":
             au.refresh(slow=True)
+        fr = getattr(self, "settings_frame", None)
+        if fr is not None and fr.current == "android" and                 self.stack.get_visible_child_name() == "settings":
+            fr.impl("android").refresh_live()
         return False
 
     def _android_start(self):
         if not self.android_op_begin():
             return
-        au = getattr(self, "android_ui", None)
-        if au is not None:
-            au.status_lbl.set_label("Android indítása…")
+        self._android_status("Android indítása…")
         lab_pair = self.app_subs.get("android")
         if lab_pair:
             lab_pair[0].set_label("Android indítása…")
@@ -3549,8 +3580,7 @@ class Launcher(Gtk.Application):
                 al = self._active_launch
                 if lab_pair and not (al and al["sub_lbl"] is lab_pair[0]):
                     lab_pair[0].set_label(lab_pair[1])
-                if au is not None:
-                    au.status_lbl.set_label(msg)
+                self._android_status(msg)
                 if getattr(self, "android_sleep", None) is not None and ok:
                     self.android_sleep.reset_activity()
                 self.android_op_end()
@@ -3589,9 +3619,7 @@ class Launcher(Gtk.Application):
     def _android_stop(self):
         if not self.android_op_begin():
             return
-        au = getattr(self, "android_ui", None)
-        if au is not None:
-            au.status_lbl.set_label("Android leállítása…")
+        self._android_status("Android leállítása…")
 
         def work():
             try:
@@ -3600,8 +3628,7 @@ class Launcher(Gtk.Application):
                 msg = f"Android leállítási hiba: {e}"
 
             def done():
-                if au is not None:
-                    au.status_lbl.set_label(msg)
+                self._android_status(msg)
                 self.android_op_end()
                 self._poll_status(force=True)
                 return False

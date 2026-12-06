@@ -143,6 +143,12 @@ class Page:
         self.status = label("", ("ds-status",), xalign=1.0, hexpand=True,
                             valign=Gtk.Align.CENTER)
         head.append(self.status)
+        # folyamatjelző: csak amíg egy háttérművelet (keresés, csatlakozás) fut
+        self.spinner = Gtk.Spinner(css_classes=["ds-spinner"], valign=Gtk.Align.CENTER,
+                                   width_request=dp(22), height_request=dp(22))
+        self.spinner.set_visible(False)
+        head.append(self.spinner)
+        self.head = head
         self.widget.append(head)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                                margin_start=dp(S["sheet_pad_x"]),
@@ -161,7 +167,10 @@ class Page:
         A lemez külső sarkai kerekek (a CSS :first-child / :last-child szabálya)."""
         head = None
         if title:
-            css = ["ds-section"] + (["is-first"] if self._sections == 0 else [])
+            # „is-first” (kisebb felső rés) csak a lap legtetején: egy bevezető megjegyzés
+            # után a cím rendes szakaszközt kap
+            top = self._sections == 0 and self.content.get_first_child() is None
+            css = ["ds-section"] + (["is-first"] if top else [])
             head = label(title, css)
         elif self._sections:
             head = Gtk.Box(height_request=dp(design.SIZE["section_gap"] - 8))
@@ -189,6 +198,39 @@ class Page:
     def set_status(self, text):
         self.status.set_label(text or "")
 
+    def set_busy(self, on, text=None):
+        """Folyamatjelző a fejlécben (és opcionálisan állapotszöveg)."""
+        self.spinner.set_visible(bool(on))
+        if on:
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+        if text is not None:
+            self.set_status(text)
+
+    def add_action(self, w):
+        """Fejléc-művelet a jobb szélen (pl. „Keresés”, „Mentés”)."""
+        w.set_valign(Gtk.Align.CENTER)
+        self.head.append(w)
+        return w
+
+    def set_title(self, text):
+        self.title.set_label(text or "")
+
+    def scroll_top(self):
+        adj = self.scroll.get_vadjustment()
+        adj.set_value(adj.get_lower())
+
+    def clear(self):
+        """Az összes szakasz törlése (dinamikusan felépülő aloldalakhoz)."""
+        c = self.content.get_first_child()
+        while c is not None:
+            n = c.get_next_sibling()
+            self.content.remove(c)
+            c = n
+        self._sections = 0
+        self._titles = {}
+
 
 # ------------------------------------------------------------------ sorok
 def _row_texts(title, subtitle):
@@ -207,7 +249,7 @@ class Row:
     on_tap esetén az egész sor egy gomb (≥ 52 dp magas érintési cél)."""
 
     def __init__(self, title, subtitle=None, on_tap=None, value=None, chevron=False,
-                 trailing=None):
+                 trailing=None, leading=None):
         if on_tap is not None:
             self.widget = Gtk.Button(css_classes=["ds-row"])
             self.widget.connect("clicked", lambda *_: on_tap())
@@ -216,6 +258,9 @@ class Row:
         if subtitle:
             self.widget.add_css_class("has-sub")
         hb = Gtk.Box(spacing=dp(12))
+        if leading is not None:
+            leading.set_valign(Gtk.Align.CENTER)
+            hb.append(leading)
         texts, self.title, self.sub = _row_texts(title, subtitle)
         hb.append(texts)
         self.value = label(value or "", ("ds-value",), xalign=1.0, ellipsize=False,
@@ -242,6 +287,14 @@ class Row:
         self.sub.set_label(text or "")
         self.sub.set_visible(bool(text))
         set_class(self.widget, "has-sub", bool(text))
+
+
+def clear_box(box):
+    c = box.get_first_child()
+    while c is not None:
+        n = c.get_next_sibling()
+        box.remove(c)
+        c = n
 
 
 def nav_row(title, subtitle=None, value=None, on_tap=None):
@@ -289,6 +342,81 @@ def action_row(title, subtitle, btn_text, on_tap, kind="secondary"):
     """Sor egy művelet-gombbal a jobb oldalon (a sor maga nem koppintható)."""
     btn = button(btn_text, on_tap, kind)
     return Row(title, subtitle, trailing=btn), btn
+
+
+class ConfirmButton:
+    """Veszélyes művelet két koppintással: az első átírja a feliratot („Biztosan?
+    Koppints újra”), a második végrehajtja; 4 mp után visszaáll."""
+
+    def __init__(self, text, on_confirm, confirm_text="Biztosan? Koppints újra"):
+        self.text, self.confirm_text = text, confirm_text
+        self.on_confirm = on_confirm
+        self.widget = button(text, self._tap, kind="danger")
+        self._armed = 0
+
+    def _tap(self):
+        if self._armed:
+            GLib.source_remove(self._armed)
+            self._armed = 0
+            set_button_text(self.widget, self.text)
+            self.on_confirm()
+            return
+        set_button_text(self.widget, self.confirm_text)
+        self._armed = GLib.timeout_add_seconds(4, self._disarm)
+
+    def _disarm(self):
+        self._armed = 0
+        set_button_text(self.widget, self.text)
+        return False
+
+    def reset(self):
+        if self._armed:
+            GLib.source_remove(self._armed)
+        self._disarm()
+
+
+def entry(placeholder="", text="", password=False, purpose=None):
+    """Beviteli mező a rendszer stílusában (jelszónál felfedő ikonnal). A képernyő-
+    billentyűzetet a hívó kapcsolja (launcher.set_osk_visible)."""
+    if password:
+        e = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True, css_classes=["ds-entry"])
+        e.set_property("placeholder-text", placeholder)
+    else:
+        e = Gtk.Entry(placeholder_text=placeholder, hexpand=True, css_classes=["ds-entry"])
+        if purpose is not None:
+            e.set_input_purpose(purpose)
+    if text:
+        e.set_text(text)
+    return e
+
+
+def entry_cell(title, ent, subtitle=None):
+    """Sorlemezbe tehető cella: cím (+ alcím) és alatta a mező."""
+    cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                   spacing=dp(8))
+    texts, _t, _s = _row_texts(title, subtitle)
+    cell.append(texts)
+    cell.append(ent)
+    return cell
+
+
+class Meter:
+    """Kis szegmenses kijelző (pl. WiFi-jelerősség): ugyanaz a nyelv, mint a főzőlap-
+    csúszkáé – egyforma szegmensek, a világítók a szintig érnek. Nem érinthető."""
+
+    def __init__(self, n=4, level=0):
+        self.widget = Gtk.Box(spacing=dp(2), css_classes=["ds-meter"], can_target=False,
+                              valign=Gtk.Align.CENTER)
+        self.segs = []
+        for _ in range(n):
+            s = Gtk.Box(css_classes=["ds-meter-seg"], valign=Gtk.Align.CENTER)
+            self.segs.append(s)
+            self.widget.append(s)
+        self.set_level(level)
+
+    def set_level(self, lit):
+        for i, s in enumerate(self.segs):
+            set_class(s, "is-on", i < lit)
 
 
 # ------------------------------------------------------------------ főzőlap-csúszka

@@ -47,6 +47,49 @@ def _wrap(text="", css=("info-s", "mono"), xalign=0.0, **kw):
     )
 
 
+def build_tile(kind, name, sub="", url="", desktop_id="", package="", orig=None):
+    """Egy csempe szótára a szerkesztő mezőiből → (csempe, None) vagy (None, hibaüzenet).
+    kind: webapp | app | android. orig: a szerkesztett csempe (id és böngésző-típus marad).
+    A régi csempeszerkesztő (tile_edit) és a Beállítások › Kezdőlap is ezt használja."""
+    orig = orig or {}
+    name = (name or "").strip()
+    sub = (sub or "").strip()
+    if not name:
+        return None, "Add meg a csempe nevét"
+    orig_id = orig.get("id") or f"{kind}_{uuid.uuid4().hex[:8]}"
+    if kind == "webapp":
+        url = (url or "").strip()
+        if not url or url in ("http://", "https://"):
+            return None, "Add meg a weboldal címét (URL)"
+        if not url.startswith(("http://", "https://", "{home_assistant_url}")):
+            url = "https://" + url
+        # a böngésző csempe (Chromium) típusa megmarad
+        keep_browser = (orig.get("type") == "browser")
+        tile = {
+            "id": orig_id,
+            "name": name,
+            "subtitle": sub or ("Chromium" if keep_browser
+                                else re.sub(r"^https?://(www\.)?", "", url).split("/")[0]),
+            "type": "browser" if keep_browser else "webapp",
+            "url": url,
+            "enabled": True,
+        }
+        if keep_browser:
+            tile["match"] = "chromium*"
+        return tile, None
+    if kind == "app":
+        did = (desktop_id or "").strip()
+        if not did:
+            return None, "Válassz egy telepített programot a listából"
+        return {"id": orig_id, "name": name, "subtitle": sub or "Program", "type": "app",
+                "desktop_id": did, "enabled": True}, None
+    pkg = (package or "").strip()
+    if not pkg or not pth_settings.valid_package(pkg):
+        return None, "Adj meg érvényes Android csomagnevet (pl. com.xiaomi.smarthome)"
+    return {"id": orig_id, "name": name, "subtitle": sub or "Android", "type": "android",
+            "package": pkg, "enabled": True}, None
+
+
 def active_tiles(cfg):
     """Engedélyezett csempék listája (legfeljebb MAX_TILES)."""
     return [t for t in cfg.get("tiles", []) if t.get("enabled", True)][:pth_settings.MAX_TILES]
@@ -837,53 +880,12 @@ class TilesManager:
             return
 
         orig = tiles[self._edit_index] if self._edit_index is not None else {}
-        orig_id = orig.get("id") or f"{self._edit_type}_{uuid.uuid4().hex[:8]}"
-
-        if self._edit_type == "webapp":
-            url = self.ed_url.get_text().strip()
-            if not url or url in ("http://", "https://"):
-                self.edit_status.set_label("Add meg a weboldal címét (URL)")
-                return
-            if not url.startswith(("http://", "https://", "{home_assistant_url}")):
-                url = "https://" + url
-            # Megőrizzük a browser típust, ha az eredeti böngésző csempe volt
-            keep_browser = (orig.get("type") == "browser")
-            new_tile = {
-                "id": orig_id,
-                "name": name,
-                "subtitle": sub or (re.sub(r"^https?://(www\.)?", "", url).split("/")[0] if not keep_browser else "Chromium"),
-                "type": "browser" if keep_browser else "webapp",
-                "url": url,
-                "enabled": True,
-            }
-            if keep_browser:
-                new_tile["match"] = "chromium*"
-        elif self._edit_type == "app":
-            did = self._selected_desktop_id.strip()
-            if not did:
-                self.edit_status.set_label("Válassz egy telepített programot a listából")
-                return
-            new_tile = {
-                "id": orig_id,
-                "name": name,
-                "subtitle": sub or "Program",
-                "type": "app",
-                "desktop_id": did,
-                "enabled": True,
-            }
-        else:  # android
-            pkg = self.ed_pkg.get_text().strip()
-            if not pkg or not pth_settings.valid_package(pkg):
-                self.edit_status.set_label("Adj meg érvényes Android csomagnevet (pl. com.xiaomi.smarthome)")
-                return
-            new_tile = {
-                "id": orig_id,
-                "name": name,
-                "subtitle": sub or "Android",
-                "type": "android",
-                "package": pkg,
-                "enabled": True,
-            }
+        new_tile, err = build_tile(self._edit_type, name, sub, url=self.ed_url.get_text(),
+                                   desktop_id=self._selected_desktop_id,
+                                   package=self.ed_pkg.get_text(), orig=orig)
+        if err:
+            self.edit_status.set_label(err)
+            return
 
         if self._edit_index is None:
             tiles.append(new_tile)

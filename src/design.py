@@ -240,6 +240,7 @@ STATIC = """
 .ds .ds-row { min-height: 56px; padding: 6px 20px; }
 .ds .ds-row.has-sub { min-height: 68px; }
 .ds .ds-row-title { font-size: 18px; }
+.ds .ds-row-title.ds-strong { font-weight: 700; }
 .ds .ds-row-sub { font-size: 16px; }
 .ds .ds-value { font-size: 18px; font-weight: 500; font-feature-settings: "tnum"; }
 .ds .ds-value-big { font-size: 26px; font-weight: 700; font-stretch: condensed;
@@ -266,12 +267,24 @@ STATIC = """
 .ds .ds-choice-opt { min-height: 42px; padding: 0 18px; border-radius: 6px; }
 .ds .ds-choice-opt label { font-size: 17px; font-weight: 500; }
 .ds .ds-choice-opt.is-sel label { font-weight: 700; }
+.ds .ds-choice.is-compact .ds-choice-opt { min-height: 36px; padding: 0 14px; }
+.ds .ds-choice.is-compact .ds-choice-opt label { font-size: 16px; }
 .ds .ds-swatch { min-width: 12px; min-height: 12px; border-radius: 4px;
                border: 2px solid transparent; }
 
 .ds .ds-radio { min-width: 22px; min-height: 22px; border-radius: 999px; }
 .ds .ds-radio-in { min-width: 12px; min-height: 12px; border-radius: 999px; margin: 5px; }
 .ds .ds-dot { min-width: 10px; min-height: 10px; border-radius: 999px; }
+
+.ds .ds-spinner { min-width: 22px; min-height: 22px; }
+.ds .ds-btn.is-square { min-width: 44px; padding: 0; }
+.ds .ds-btn.is-square label { font-size: 20px; }
+.ds .ds-meter-seg { min-width: 7px; min-height: 12px; border-radius: 2px; }
+.ds .ds-app-icon { min-width: 36px; min-height: 36px; }
+.ds entry.ds-entry, .ds passwordentry.ds-entry { min-height: 48px; padding: 0 14px;
+    border-radius: 8px; border: 2px solid transparent; box-shadow: none;
+    background-image: none; font-size: 18px; outline: none; }
+.ds entry.ds-entry text, .ds passwordentry.ds-entry text { font-size: 18px; }
 """
 
 # {T} = a téma gyökérszelektora (.ds.ds-light / .ds.ds-dark)
@@ -320,6 +333,15 @@ COLORS = """
 {T} .ds-dot-linux {{ background: {dot_linux}; }}
 {T} .ds-dot-app {{ background: {dot_app}; }}
 {T} button:disabled, {T} button:disabled label {{ opacity: 0.4; }}
+{T} .ds-spinner {{ color: {accent_mark}; }}
+{T} .ds-meter-seg {{ background: {seg_off}; }}
+{T} .ds-meter-seg.is-on {{ background: {accent_mark}; }}
+{T} entry.ds-entry, {T} passwordentry.ds-entry {{ background: {fill}; color: {fg};
+    border-color: {track_off}; caret-color: {fg}; }}
+{T} entry.ds-entry:focus-within, {T} passwordentry.ds-entry:focus-within {{
+    border-color: {accent_mark}; }}
+{T} entry.ds-entry text, {T} passwordentry.ds-entry text {{ color: {fg}; }}
+{T} entry.ds-entry image, {T} passwordentry.ds-entry image {{ color: {dim}; }}
 """
 
 

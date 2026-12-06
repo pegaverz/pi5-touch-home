@@ -5,9 +5,15 @@ Bal oldalon mindig a kategóriasáv (élő összefoglalóval), jobbra a kategór
 mélyebb részletek aloldalon nyílnak a jobb panelen belül („← Kijelző” fejléccel).
 A launcher Gtk.Stack-jében „settings” néven él (a régi főlista „settings_old” lett).
 
-Már az új rendszerben: Kijelző (felbontás aloldal, felületméret, animációk, tisztítás) és
-Megjelenés (téma, kiemelőszín). A többi kategória lapja ideiglenesen „híd”: a régi
-oldal(ak)ra visz, amíg az átírásuk el nem készül (lásd docs/DESIGN.md, 4. fejezet).
+Már az új rendszerben: Kijelző (felbontás aloldal, felületméret, animációk, tisztítás),
+Megjelenés (téma, kiemelőszín), és a 2. lépcső A körében Hálózat (settings_net.py), Hang
+(settings_sound.py), Kezdőlap (settings_home.py), Android (settings_android.py). A többi
+kategória lapja ideiglenesen „híd”: a régi oldal(ak)ra visz, amíg az átírásuk el nem
+készül (lásd docs/DESIGN.md, 6–7. fejezet).
+
+Egy kategória-objektum (impl) felülete: .nav (ds.NavStack), on_show(), on_sub(név),
+tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor) és on_status() (a kezdőlap
+állapotsorának frissülésekor).
 """
 import json
 import os
@@ -20,6 +26,10 @@ from gi.repository import GLib, Gtk  # noqa: E402
 import design  # noqa: E402
 import ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
+import settings_android  # noqa: E402
+import settings_home  # noqa: E402
+import settings_net  # noqa: E402
+import settings_sound  # noqa: E402
 import theme as pth_theme  # noqa: E402
 
 # (kulcs, név) – a sáv sorrendje
@@ -37,21 +47,17 @@ CATEGORIES = [
 ]
 
 # Ideiglenes híd: kategória → régi oldalak (launcher stack név, cím, mit tartalmaz)
+# Az új rendszerben kész kategóriák (a többi híd)
+PREBUILD_DELAY_MS = 4000   # induláskor ennyi után kezdi a lusta kategóriák felépítését
+PREBUILD_GAP_MS = 250
+IMPLS = {
+    "halozat": settings_net.NetworkCategory,
+    "hang": settings_sound.SoundCategory,
+    "kezdolap": settings_home.HomeCategory,
+    "android": settings_android.AndroidCategory,
+}
+
 LEGACY = {
-    "halozat": [
-        ("wifi", "WiFi", "Hálózatok keresése és csatlakozás"),
-        ("bt", "Bluetooth", "Hangszóró párosítása, automatikus újracsatlakozás"),
-    ],
-    "hang": [
-        ("audio", "Hang", "Hangerő, hangkimenet (Bluetooth / HDMI), billentyűhang"),
-    ],
-    "kezdolap": [
-        ("tiles", "Csempék", "Sorrend, új csempe, szerkesztés és törlés"),
-        ("home_cfg", "Kezdőlap beállításai", "Home Assistant címe (és a hely, időzóna)"),
-    ],
-    "android": [
-        ("android_cfg", "Android", "Indítás, alvó mód, ablakmód appanként, közös mappa, takarítás"),
-    ],
     "szolgaltatasok": [
         ("svc_speaker", "Bemondások", "Hálózati hangszóró, próbahang, zene kezelése, token"),
         ("svc_smb", "Fájlmegosztás (SMB)", "A Könyvtár mappa megosztása a helyi hálózaton"),
@@ -98,17 +104,47 @@ class SettingsFrame:
                                hhomogeneous=True, vhomogeneous=True)
         self.widget.append(self.sheet)
         for key, title in CATEGORIES:
+            impl = None
             if key == "kijelzo":
                 nav = self._build_display()
             elif key == "megjelenes":
                 nav = self._build_appearance()
+            elif key in IMPLS:
+                # az új kategóriák az első látogatáskor (vagy induláskor tétlen időben) épülnek
+                # fel: így a kezdőlap első képkockáját nem késleltetik
+                nav = ds.NavStack("root", Gtk.Box())
+                self.cats[key]["lazy"] = True
             else:
                 nav = ds.NavStack("root", self._build_bridge(key, title).widget)
+            self.cats[key]["impl"] = impl
             self.cats[key]["nav"] = nav
             self.sheet.add_named(nav.stack, key)
         self.set_theme("light")
         # induláskor csak kiválaszt; az adatok (pl. kijelzőmódok) első látogatáskor töltődnek
         self.select("kijelzo", animate=False, refresh=False)
+        GLib.timeout_add(PREBUILD_DELAY_MS, self._prebuild_next)
+
+    def _ensure(self, key):
+        """Egy lusta kategória felépítése (egyszer)."""
+        c = self.cats.get(key)
+        if c is None or not c.get("lazy"):
+            return
+        c["lazy"] = False
+        impl = IMPLS[key](self)
+        self.sheet.remove(c["nav"].stack)
+        self.sheet.add_named(impl.nav.stack, key)
+        impl.nav.duration = design.MOTION["subpage"] if self._anim_on else 0
+        c["impl"], c["nav"] = impl, impl.nav
+
+    def _prebuild_next(self):
+        """Induláskor tétlen időben egyenként felépíti a még lusta kategóriákat, hogy az
+        első koppintás is azonnal nyíljon (egy hívás = egy kategória, a képkockák között)."""
+        for key, c in self.cats.items():
+            if c.get("lazy"):
+                self._ensure(key)
+                GLib.timeout_add(PREBUILD_GAP_MS, self._prebuild_next)
+                break
+        return False
 
     # ------------------------------------------------------------------ sáv
     def _build_rail(self):
@@ -163,8 +199,12 @@ class SettingsFrame:
     def select(self, key, animate=True, refresh=True):
         if key not in self.cats:
             return
+        self._ensure(key)
         if key == self.current:
-            self.cats[key]["nav"].pop(animate)   # újra a kategóriára: vissza a gyökérre
+            # újra a kategóriára: vissza a gyökérre
+            while self.cats[key]["nav"].current() != self.cats[key]["nav"].root:
+                if not self.back(animate=animate):
+                    break
             return
         prev = self.current
         self.current = key
@@ -177,25 +217,65 @@ class SettingsFrame:
         self.sheet.set_transition_duration(design.MOTION["category"] if on else 0)
         self.sheet.set_visible_child_name(key)
         if prev is not None:
+            self._leave_all(prev)
             self.cats[prev]["nav"].reset()
         if refresh:
             self._on_category(key)
+        self.scroll_rail_to(key)
 
     def open(self, path, animate=False):
-        """Pl. "kijelzo" vagy "kijelzo/felbontas" (teszt és mérés)."""
+        """Pl. "kijelzo", "kijelzo/felbontas" vagy "halozat/wifi" (teszt, mérés, és a
+        kezdőlap állapotsora: WiFi → Hálózat › WiFi)."""
         parts = path.split("/")
-        self.select(parts[0], animate=animate)
+        self.select(parts[0], animate=animate)   # azonos kategóriánál: vissza a gyökérre
         if len(parts) > 1:
-            self.cats[parts[0]]["nav"].push(parts[1], animate=animate)
+            self.cats[parts[0]]["nav"].push(parts[1], animate=animate and self._anim_on)
             self._on_sub(parts[0], parts[1])
 
     def push(self, sub):
         self.cats[self.current]["nav"].push(sub, animate=self._anim_on)
         self._on_sub(self.current, sub)
 
-    def back(self):
+    def back(self, animate=True):
         """← az aloldalon; ha a gyökéren vagyunk, False."""
-        return self.cats[self.current]["nav"].pop(animate=self._anim_on)
+        nav = self.cats[self.current]["nav"]
+        left = nav.current()
+        if not nav.pop(animate=animate and self._anim_on):
+            return False
+        impl = self.cats[self.current].get("impl")
+        if impl is not None and hasattr(impl, "on_leave"):
+            impl.on_leave(left)
+        return True
+
+    def _leave_all(self, key):
+        """A kategória elhagyásakor a nyitott aloldalak on_leave-je (pl. billentyűzet le)."""
+        impl = self.cats[key].get("impl")
+        nav = self.cats[key]["nav"]
+        if impl is not None and hasattr(impl, "on_leave"):
+            for name in reversed(nav.path[1:]):
+                impl.on_leave(name)
+
+    def scroll_rail_to(self, key):
+        """A kiválasztott kategória mindig látható helyre gördül a sávban (pl. ha
+        visszalépéskor egy lent lévő kategória aktív). Az elrendezés után fut."""
+        def do():
+            item = self.cats.get(key, {}).get("item")
+            box = self.rail_scroll.get_child()
+            if item is None or box is None or not item.get_mapped():
+                return False
+            ok, r = item.compute_bounds(box)
+            if not ok:
+                return False
+            adj = self.rail_scroll.get_vadjustment()
+            top, page = adj.get_value(), adj.get_page_size()
+            y0, y1 = r.get_y(), r.get_y() + r.get_height()
+            pad = ds.dp(12)
+            if y0 - pad < top:
+                adj.set_value(max(adj.get_lower(), y0 - pad))
+            elif y1 + pad > top + page:
+                adj.set_value(min(adj.get_upper() - page, y1 + pad - page))
+            return False
+        GLib.idle_add(do)
 
     def current_scroller(self):
         nav = self.cats[self.current]["nav"]
@@ -242,21 +322,34 @@ class SettingsFrame:
     def on_show(self):
         self.refresh_rail()
         self._on_category(self.current)
+        self.scroll_rail_to(self.current)
 
     def tick(self):
         """5 mp-enként, amíg a Beállítások látszik (settings_ui._tick_active)."""
         if self.current == "kijelzo":
             self._disp_read()
+        impl = self.cats[self.current].get("impl")
+        if impl is not None:
+            impl.tick()
+
+    def impl(self, key):
+        return self.cats.get(key, {}).get("impl")
 
     def _on_category(self, key):
         if key == "kijelzo":
             self._display_refresh()
         elif key == "megjelenes":
             self._appearance_refresh()
+        impl = self.cats[key].get("impl")
+        if impl is not None:
+            impl.on_show()
 
     def _on_sub(self, key, sub):
         if key == "kijelzo" and sub == "felbontas":
             self._disp_read()
+        impl = self.cats[key].get("impl")
+        if impl is not None:
+            impl.on_sub(sub)
 
     def refresh_rail(self):
         for key, text in self.summaries().items():
@@ -267,6 +360,9 @@ class SettingsFrame:
         self.cats["fejlesztoi"]["item"].set_visible(dev)
         if not dev and self.current == "fejlesztoi":
             self.select("rendszer", animate=False)
+        impl = self.cats[self.current].get("impl") if self.current else None
+        if impl is not None and hasattr(impl, "on_status"):
+            impl.on_status()
         dots = self.cats["rendszer"]["dots"]
         for kind in ("linux", "app"):
             src = getattr(self.app, f"st_dot_{kind}", None)
@@ -281,7 +377,7 @@ class SettingsFrame:
             w = getattr(app, name, None)
             return w.get_label() if w is not None else "…"
 
-        wifi = lbl("st_wifi")
+        wifi = " ".join(lbl("st_wifi").split())     # az állapotsor dupla szóközét a sáv nem kéri
         bt = lbl("st_bt")
         net = wifi if bt in ("…", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
         ds_ = self.m.display_state()
@@ -291,11 +387,14 @@ class SettingsFrame:
         if design.theme_mode(cfg) == "auto":
             mode_name += f", most {'világos' if self.theme == 'light' else 'sötét'}"
         tiles = sum(1 for t in cfg.get("tiles", []) if t.get("enabled", True))
+        aud = cfg.get("audio") or {}
         loc = (cfg.get("location") or {}).get("name", "Budapest")
         out = {
             "halozat": net,
             "kijelzo": f"{mode}, felületméret {sf}%",
-            "hang": f"Hangerő {lbl('st_vol')}",
+            "hang": f"Hangerő {lbl('st_vol')}, " + (
+                f"billentyűhang {aud.get('keyclick_volume', 10)}%"
+                if aud.get("keyclick_enabled", True) else "billentyűhang ki"),
             "megjelenes": mode_name,
             "kezdolap": f"{tiles} csempe",
             "hely_ido": f"{loc}, {cfg.get('timezone', 'Europe/Budapest')}",

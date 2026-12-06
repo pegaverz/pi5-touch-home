@@ -31,9 +31,9 @@ exit 0
 EOF
 chmod +x "$FB/nmcli" "$FB/bluetoothctl"
 
-PAGES="settings,settings_old,services,android_cfg,sys_cfg,apps,wifi,bt,home_cfg,perf"
+PAGES="settings,settings:halozat/wifi,settings:android/alkalmazasok,settings_old,services,android_cfg,sys_cfg,apps,wifi,bt,home_cfg,perf"
 echo "== 1. szimulált bent maradt állapot ($PAGES)"
-PRE="export PATH=$FB:\$PATH" WAIT=34 bash run-headless.sh 1920x1080 press-sim.png \
+PRE="export PATH=$FB:\$PATH" WAIT=42 bash run-headless.sh 1920x1080 press-sim.png \
     PTH_TEST_PRESS="$PAGES" > press-sim.out 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then ok "run-headless: nincs kivétel, a launcher fut"
@@ -48,7 +48,7 @@ for p in "${PL[@]}"; do
         st="$(sed -n 's/.* stuck=\([0-9]*\).*/\1/p' <<< "$L")"
         on="$(sed -n 's/.* on=\([0-9]*\/[0-9]*\).*/\1/p' <<< "$L")"
         vis="$(sed -n 's/.* visible=\([a-z_]*\).*/\1/p' <<< "$L")"
-        if [ "${rows:-0}" -ge 1 ] && [ "$st" = 0 ] && [ "${on%/*}" = "${on#*/}" ] && [ "$vis" = "$p" ]; then
+        if [ "${rows:-0}" -ge 1 ] && [ "$st" = 0 ] && [ "${on%/*}" = "${on#*/}" ] && [ "$vis" = "${p%%:*}" ]; then
             ok "$p / $step: $rows sor, nem maradt kiemelés (.on: $on)"
         else
             bad "$p / $step: $L"
@@ -78,8 +78,8 @@ wlrctl pointer move 0 -300 ) >/dev/null 2>&1 &" \
             ok "elengedés után a bent maradt kiemelés törlődött ($R)"
         else bad "elengedés után kiemelt sor maradt: $R"; fi
         PG="$(sed -n 's/^PRESS tap page=//p' launcher.log | head -n1)"
-        if [ "$PG" = audio ]; then ok "a valódi kattintás megnyitotta a Hang oldalt"
-        else bad "a kattintás nem a Hang oldalt nyitotta meg (${PG:-?})"; fi
+        if [ "$PG" = svc_speaker ]; then ok "a valódi kattintás megnyitotta a Bemondások oldalt (Szolgáltatások híd)"
+        else bad "a kattintás nem a Bemondások oldalt nyitotta meg (${PG:-?})"; fi
         L="$(grep -m1 '^PRESS page=settings step=tap ' launcher.log || true)"
         if [ "$(sed -n 's/.* stuck=\([0-9]*\).*/\1/p' <<< "$L")" = 0 ]; then
             ok "koppintás + visszalépés után nincs kiemelt sor"
