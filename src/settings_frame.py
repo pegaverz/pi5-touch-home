@@ -10,6 +10,7 @@ Megjelenés (téma, kiemelőszín). A többi kategória lapja ideiglenesen „h�
 oldal(ak)ra visz, amíg az átírásuk el nem készül (lásd docs/DESIGN.md, 4. fejezet).
 """
 import json
+import os
 
 import gi
 
@@ -91,7 +92,7 @@ class SettingsFrame:
         self._disp_modes_sig = None
         self._anim_on = True
         self.bridge_rows = {}    # kategória → a régi oldalakra vivő sorok (teszt)
-        self.widget =Gtk.Box(css_classes=["ds"], hexpand=True, vexpand=True)
+        self.widget = Gtk.Box(css_classes=["ds"], hexpand=True, vexpand=True)
         self.widget.append(self._build_rail())
         self.sheet = Gtk.Stack(css_classes=["ds-sheet"], hexpand=True, vexpand=True,
                                hhomogeneous=True, vhomogeneous=True)
@@ -115,19 +116,20 @@ class SettingsFrame:
         rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-rail"],
                        width_request=ds.dp(S["rail"]))
         rail.set_hexpand(False)   # a sorok hexpand-ja ne terjedjen fel: fix szélességű sáv
-        head = Gtk.Box(css_classes=["ds-rail-head"], spacing=ds.dp(4))
-        back = Gtk.Button(css_classes=["ds-back"], valign=Gtk.Align.CENTER)
-        back.set_child(ds.label("←", ("ds-back-arrow",), xalign=0.5, ellipsize=False))
-        back.connect("clicked", lambda *_: self.app.go_back("home"))
-        head.append(back)
+        # Nincs saját ← gomb: a Beállításokból az alsó dokk „← Vissza” gombja (és az Esc)
+        # visz ki – előbb a nyitott aloldalról a kategóriára, onnan az előző oldalra.
+        head = Gtk.Box(css_classes=["ds-rail-head"])
         head.append(ds.label("Beállítások", ("ds-rail-title",), valign=Gtk.Align.CENTER,
                              ellipsize=False))
         rail.append(head)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-rail-list"])
         for key, title in CATEGORIES:
             b = Gtk.Button(css_classes=["ds-rail-item"])
-            hb = Gtk.Box(spacing=ds.dp(8))
-            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(1), hexpand=True,
+            hb = Gtk.Box(spacing=ds.dp(12))
+            hb.append(Gtk.Box(css_classes=["ds-rail-bar"], valign=Gtk.Align.FILL))
+            icon = ds.Icon(key)
+            hb.append(icon.widget)
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(2), hexpand=True,
                          valign=Gtk.Align.CENTER)
             vb.append(ds.label(title, ("ds-rail-name",)))
             sub = ds.label("", ("ds-rail-sum",))
@@ -146,7 +148,7 @@ class SettingsFrame:
             if key == "fejlesztoi":
                 b.set_visible(bool(self.m.SETTINGS.get("developer_mode")))
             box.append(b)
-            self.cats[key] = {"item": b, "sum": sub, "dots": dots}
+            self.cats[key] = {"item": b, "sum": sub, "dots": dots, "icon": icon}
         foot = Gtk.Button(css_classes=["ds-rail-foot"], halign=Gtk.Align.START)
         foot.set_child(ds.label("Régi Beállítások nézet", ellipsize=False))
         foot.connect("clicked", lambda *_: self.app.show("settings_old"))
@@ -168,6 +170,7 @@ class SettingsFrame:
         self.current = key
         for k, c in self.cats.items():
             ds.set_class(c["item"], "is-open", k == key)
+        self.paint_icons()
         on = animate and self._anim_on
         self.sheet.set_transition_type(
             Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE)
@@ -220,8 +223,20 @@ class SettingsFrame:
             self.widget.remove_css_class(f"ds-{self.theme}")
         self.theme = theme
         self.widget.add_css_class(f"ds-{theme}")
+        self.paint_icons()
         if hasattr(self, "theme_note"):
             self._appearance_refresh()
+
+    def paint_icons(self):
+        """A sáv ikonjainak színe a témához, a kiemelőszínhez és a kiválasztáshoz
+        (a textúrák gyorsítótárból jönnek, váltáskor csak a kép cserélődik)."""
+        if self.theme is None:
+            return
+        base, sel = design.icon_colors(self.theme, self._accent_setting())
+        for k, c in self.cats.items():
+            icon = c.get("icon")
+            if icon is not None:
+                icon.set_color(sel if k == self.current else base)
 
     # ------------------------------------------------------------------ frissítés
     def on_show(self):
@@ -306,6 +321,11 @@ class SettingsFrame:
             self.bridge_rows.setdefault(key, []).append(row.widget)
         page.note("Ez a rész még a korábbi elrendezésben nyílik meg; az új nézete a "
                   "következő lépésben készül el.")
+        if key == "fejlesztoi":
+            plate = page.section("Kijelző")
+            plate.append(ds.Row("Tényleges méretarány", "A felület képpontjainak szorzója "
+                                "(felbontás × felületméret)",
+                                value=f"{self.m.num(self.m.UI_SCALE, 2)}×").widget)
         return page
 
     # ------------------------------------------------------------------ Kijelző
@@ -351,13 +371,22 @@ class SettingsFrame:
         page.note("A kisebb felbontás kevésbé terheli a videokártyát; a felület fizikai mérete "
                   "nem változik. Váltáskor a felület újraindul, és 15 másodperc alatt jóvá kell "
                   "hagynod, különben visszaáll az előző mód.")
-        plate = page.section("Most")
-        self.res_hz = ds.Row("Frissítési gyakoriság", value="…")
-        plate.append(self.res_hz.widget)
-        self.res_scale = ds.Row("Tényleges méretarány", "A felület képpontjainak szorzója",
-                                value="…")
-        plate.append(self.res_scale.widget)
+        # csak akkor látszik, ha a kijelző megmondja (wlr-randr); különben az egész szakasz rejtve
+        self.res_hz_plate = page.section("Most")
+        self.res_hz = ds.Row("Frissítési gyakoriság", value="")
+        self.res_hz_plate.append(self.res_hz.widget)
+        page.set_section_visible(self.res_hz_plate, False)
         return page.widget
+
+    def _show_hz(self, r):
+        try:
+            hz = float(r or 0)
+        except (TypeError, ValueError):
+            hz = 0.0
+        ok = hz > 1
+        if ok:
+            self.res_hz.set_value(f"{hz:.0f} Hz" if abs(hz - round(hz)) < 0.05 else f"{hz:.2f} Hz")
+        self.res_page.set_section_visible(self.res_hz_plate, ok)
 
     def _display_refresh(self):
         st = self.m.display_state()
@@ -385,15 +414,12 @@ class SettingsFrame:
             self._disp_cur = None
             self.res_row.set_value("nem állítható")
             self.res_row.set_subtitle("Nincs wlr-randr, vagy nem panel módban fut")
-            self.res_hz.set_value("–")
-            self.res_scale.set_value(f"{self.m.num(self.m.UI_SCALE, 2)}×")
+            self._show_hz(None)
             return
         w, h, r = cur
         self._disp_cur = (w, h)
-        hz = f"{r:.0f} Hz" if r else "–"
         self.res_row.set_value(f"{w}×{h}")
-        self.res_hz.set_value(hz)
-        self.res_scale.set_value(f"{self.m.num(self.m.UI_SCALE, 2)}×")
+        self._show_hz(r)
         modes = d.get("modes") or []
         sig = ((w, h), tuple((mi["w"], mi["h"]) for mi in modes))
         if sig != self._disp_modes_sig:
@@ -465,7 +491,7 @@ class SettingsFrame:
         self.theme_choice = ds.Choice(design.THEME_MODES, design.theme_mode(self.m.SETTINGS),
                                       self._theme_set)
         cell.append(self.theme_choice.widget)
-        self.theme_note = ds.label("", ("ds-row-sub",), wrap=True)
+        self.theme_note = ds.text("", ("ds-row-sub",))
         cell.append(self.theme_note)
         plate.append(cell)
 
@@ -477,13 +503,18 @@ class SettingsFrame:
             opts.append((key, name.replace(" (alapértelmezett)", ""), day))
         self.accent_choice = ds.Choice(opts, self._accent_key(), self._accent_set)
         cell.append(self.accent_choice.widget)
-        cell.append(ds.label("A kiválasztott és bekapcsolt elemek színe az egész felületen; "
-                             "az időzítő narancsa nem változik.", ("ds-row-sub",), wrap=True))
+        cell.append(ds.text("A kiválasztott és bekapcsolt elemek színe az egész felületen; "
+                            "az időzítő narancsa nem változik.", ("ds-row-sub",)))
         plate.append(cell)
         return ds.NavStack("root", page.widget)
 
-    def _accent_key(self):
+    def _accent_setting(self):
+        """A mentett kiemelőszín (None, ha nincs: akkor a theme.py a PTH_ACCENT-et nézi)."""
         k = (self.m.SETTINGS.get("display") or {}).get("accent")
+        return k if k in pth_theme.ACCENT_PRESETS else None
+
+    def _accent_key(self):
+        k = self._accent_setting() or os.environ.get("PTH_ACCENT")
         return k if k in pth_theme.ACCENT_PRESETS else pth_theme.DEFAULT_ACCENT
 
     def _appearance_refresh(self):
@@ -515,6 +546,7 @@ class SettingsFrame:
         self.m.SETTINGS.setdefault("display", {})["accent"] = key
         pth_settings.save(self.m.SETTINGS)
         # a dizájnrendszer CSS-e a kiemelőszínnel együtt épül újra (ritka művelet)
-        GLib.idle_add(lambda: (self.app.apply_design_css(), self.app._recolor(), False)[2])
+        GLib.idle_add(lambda: (self.app.apply_design_css(), self.app._recolor(),
+                               self.paint_icons(), False)[3])
         self.app_page.set_status("Kiemelőszín: " + pth_theme.ACCENT_PRESETS[key][2]
                                  .replace(" (alapértelmezett)", ""))

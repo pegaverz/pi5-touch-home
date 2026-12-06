@@ -1600,6 +1600,8 @@ class Launcher(Gtk.Application):
         """A dizájnrendszer CSS-e (induláskor és kiemelőszín-váltáskor)."""
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._css_load(self.ds_css, pth_design.build_css(UI_SCALE, preset))
+        if getattr(self, "settings_frame", None) is not None:
+            self.settings_frame.paint_icons()
 
     def theme_mode(self):
         demo = os.environ.get("PTH_DEMO_THEME")  # csak teszteléshez: light | dark | auto
@@ -3774,6 +3776,9 @@ class Launcher(Gtk.Application):
                 return True
             if cur == "tile_edit":
                 self.tiles_mgr._edit_cancel()
+                return True
+            # Beállítások: a dokk „← Vissza” (Esc) előbb az aloldalról a kategóriára lép
+            if cur == "settings" and self.settings_frame.back():
                 return True
             if cur != "home":
                 self.go_back("home")

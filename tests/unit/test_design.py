@@ -36,12 +36,89 @@ class TestPalette(unittest.TestCase):
                     # a kiválasztott fül (= lap) elválik a sávtól
                     self.assertGreater(design.contrast(p["rail"], p["sheet"]), 1.15)
 
+    def test_selected_rail_item_contrast(self):
+        """A kiválasztott kategória saját kiemelése: halvány kiemelőszínű folt + csík +
+        kiemelőszínű ikon – olvasható, és nem olvad bele sem a lapba, sem a sávba."""
+        for name in ("light", "dark"):
+            for acc in theme.ACCENT_PRESETS:
+                p = design.palette(name, acc)
+                sel = p["rail_sel"]
+                with self.subTest(theme=name, accent=acc):
+                    self.assertGreaterEqual(design.contrast(p["rail_fg"], sel), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["rail_sel_dim"], sel), 4.5)
+                    # nem szöveges jel (csík, ikon): WCAG 1.4.11, legalább 3:1
+                    self.assertGreaterEqual(design.contrast(p["rail_mark"], sel), 3.0)
+                    self.assertGreaterEqual(design.contrast(p["rail_mark"], p["rail"]), 3.0)
+                    self.assertGreaterEqual(design.contrast(p["rail_icon"], p["rail"]), 3.0)
+                    self.assertGreaterEqual(design.contrast(p["rail_icon"], p["rail_press"]), 3.0)
+                    # a folt elválik a laptól és a sávtól is
+                    self.assertGreaterEqual(design.contrast(sel, p["sheet"]), 1.2)
+                    self.assertGreaterEqual(design.contrast(sel, p["rail"]), 1.15)
+                    # és tényleg a kiemelőszín árnyalata (nem szürke)
+                    r, g, b = (int(sel[i:i + 2], 16) for i in (1, 3, 5))
+                    self.assertGreaterEqual(max(r, g, b) - min(r, g, b), 12)
+
+    def test_icon_colors_follow_theme_and_accent(self):
+        seen = set()
+        for name in ("light", "dark"):
+            for acc in theme.ACCENT_PRESETS:
+                base, sel = design.icon_colors(name, acc)
+                self.assertNotEqual(base, sel)
+                seen.add(sel)
+        self.assertEqual(len(seen), 6)   # 2 téma × 3 kiemelőszín, mind más
+
     def test_css_builds_both_themes(self):
         css = design.build_css(2 / 3, "teal")
         self.assertIn(".ds.ds-light .ds-rail", css)
         self.assertIn(".ds.ds-dark .ds-rail", css)
         self.assertNotIn("{", css.replace("{ ", "").split("}")[-1])   # nincs formázatlan maradék
         self.assertEqual(css.count("{"), css.count("}"))
+
+
+SRC = _helpers.SRC
+
+
+def _categories():
+    """A settings_frame.CATEGORIES kulcsai GTK nélkül (forrásból olvasva)."""
+    import ast
+    with open(os.path.join(SRC, "settings_frame.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "CATEGORIES":
+            return [k for k, _n in ast.literal_eval(node.value)]
+    return []
+
+
+class TestIcons(unittest.TestCase):
+    def test_every_category_has_an_icon(self):
+        import xml.etree.ElementTree as ET
+        cats = _categories()
+        self.assertGreaterEqual(len(cats), 10)
+        for key in cats:
+            path = os.path.join(SRC, "icons", key + ".svg")
+            with self.subTest(icon=key):
+                self.assertTrue(os.path.isfile(path), path)
+                with open(path, encoding="utf-8") as f:
+                    src = f.read()
+                root = ET.fromstring(src)
+                self.assertEqual(root.get("viewBox"), "0 0 24 24")
+                self.assertEqual(root.get("stroke"), "currentColor")
+                self.assertEqual(root.get("fill"), "none")
+                # egy szín: más szín nincs a fájlban
+                self.assertNotRegex(src, r"#[0-9a-fA-F]{3,6}")
+        self.assertTrue(os.path.isfile(os.path.join(SRC, "icons", "LICENSE.md")))
+
+    def test_icon_svg_recolor_and_size(self):
+        with open(os.path.join(SRC, "icons", "hang.svg"), encoding="utf-8") as f:
+            src = f.read()
+        out = design.icon_svg(src, "#1d5fa7", 36)
+        self.assertIn('width="36"', out)
+        self.assertIn('height="36"', out)
+        self.assertIn('viewBox="0 0 24 24"', out)
+        self.assertNotIn("currentColor", out)
+        self.assertIn("#1d5fa7", out)
+        with self.assertRaises(ValueError):
+            design.icon_svg(src, 'red" onload="x', 24)
 
 
 class TestScale(unittest.TestCase):

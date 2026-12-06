@@ -105,7 +105,7 @@ usermod -aG input,video "$U"
 
 # ---------------------------------------------------------------------
 log "Launcher és munkamenet ($APP)"
-install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext"
+install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext" "$APP/icons"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
 install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
@@ -131,6 +131,8 @@ install -m 644 "$SRC/src/post_update.py" "$APP/post_update.py"
 install -m 644 "$SRC/src/perf.py" "$APP/perf.py"
 install -m 644 "$SRC/src/settings_ui.py" "$APP/settings_ui.py"
 install -m 644 "$SRC/src/settings_frame.py" "$APP/settings_frame.py"
+# saját vonalas ikonkészlet (a Beállítások kategóriái), licence: src/icons/LICENSE.md
+install -m 644 "$SRC"/src/icons/*.svg "$SRC/src/icons/LICENSE.md" "$APP/icons/"
 install -m 644 "$SRC/src/services_ui.py" "$APP/services_ui.py"
 install -m 644 "$SRC/src/tiles.py" "$APP/tiles.py"
 install -m 644 "$SRC/src/first_run.py" "$APP/first_run.py"

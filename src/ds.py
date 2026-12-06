@@ -4,15 +4,21 @@ leírás: docs/DESIGN.md.
 
 Egységes elemek: Page (oldalváz fejléccel, állapotsorral, görgethető tartalommal),
 section + plate (szakaszcím + sorlemez), Row / nav_row / switch_row / action_row,
-Level (főzőlap-csúszka), Choice (választó), RadioRow, button, NavStack (aloldalak).
+Level (főzőlap-csúszka), Choice (választó), RadioRow, button, NavStack (aloldalak),
+Icon (saját vonalas ikonkészlet: src/icons, színezve, pontos képpontméretben).
 Használat előtt: ds.init(ui_scale) – a launcher UI_SCALE-jével.
 """
+import os
+
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Pango  # noqa: E402
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import design  # noqa: E402
+
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 _SCALE = {"ui": 2 / 3}
 
@@ -32,10 +38,24 @@ def label(text="", css=(), xalign=0.0, wrap=False, ellipsize=True, **kw):
         lb.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         lb.set_width_chars(1)
         lb.set_max_width_chars(1)
+
     elif ellipsize:
         lb.set_ellipsize(Pango.EllipsizeMode.END)
         lb.set_width_chars(1)
         lb.set_max_width_chars(1)
+    return lb
+
+
+def text(txt="", css=("ds-note",), **kw):
+    """Hosszú magyarázó szöveg: tördelve, balra igazítva, legfeljebb SIZE["text_chars"]
+    karakter széles soron (a sorok és lemezek kitöltik a panelt, csak az olvasandó
+    szöveg sorhossza korlátos)."""
+    lb = Gtk.Label(label=txt, css_classes=list(css), xalign=0.0, halign=Gtk.Align.START,
+                   hexpand=False, **kw)
+    lb.set_wrap(True)
+    lb.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    lb.set_width_chars(1)
+    lb.set_max_width_chars(design.SIZE["text_chars"])
     return lb
 
 
@@ -46,41 +66,65 @@ def set_class(w, cls, on):
         w.remove_css_class(cls)
 
 
-class Clamp(Gtk.Widget):
-    """Legfeljebb `maximum` széles, balra igazított gyermek (a sorhossz miatt)."""
-    __gtype_name__ = "PthDsClamp"
+# ------------------------------------------------------------------ ikonok
+_ICON_SRC = {}
+_ICON_TEX = {}
 
-    def __init__(self, child, maximum):
-        super().__init__(hexpand=True)
-        self._max = maximum
-        self._child = child
-        child.set_parent(self)
 
-    def do_get_request_mode(self):
-        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+def icon_texture(name, color, size):
+    """Színezett, pontosan size×size képpontos textúra (gyorsítótárazva). A GTK saját
+    symbolic újraszínezése csak a kitöltést cseréli, a vonalat nem – ezért a színt az
+    SVG szövegébe írjuk, és a librsvg pontosan a kért méretben rajzolja meg."""
+    key = (name, color, size)
+    if key in _ICON_TEX:
+        return _ICON_TEX[key]
+    src = _ICON_SRC.get(name)
+    if src is None:
+        try:
+            with open(os.path.join(ICON_DIR, name + ".svg"), encoding="utf-8") as f:
+                src = f.read()
+        except OSError:
+            src = ""
+        _ICON_SRC[name] = src
+    tex = None
+    if src:
+        try:
+            data = design.icon_svg(src, color, size).encode()
+            tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+        except (GLib.Error, ValueError):
+            tex = None
+    _ICON_TEX[key] = tex
+    return tex
 
-    def do_measure(self, orientation, for_size):
-        if orientation == Gtk.Orientation.VERTICAL and for_size >= 0:
-            for_size = min(for_size, self._max)
-        mn, nat, _mb, _nb = self._child.measure(orientation, for_size)
-        if orientation == Gtk.Orientation.HORIZONTAL:
-            nat = max(mn, min(nat, self._max))
-        return mn, nat, -1, -1
 
-    def do_size_allocate(self, width, height, _baseline):
-        mn = self._child.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
-        self._child.allocate(max(mn, min(width, self._max)), height, -1, None)
+class Icon:
+    """Egy ikon a saját készletből; a színe téma / kiemelőszín / kiválasztás szerint
+    cserélhető (set_color). Hiányzó fájlnál üres marad, a felület nem törik el."""
 
-    def do_dispose(self):
-        if self._child is not None:
-            self._child.unparent()
-            self._child = None
+    def __init__(self, name, size_dp=None):
+        self.name = name
+        self.px = dp(size_dp or design.SIZE["icon"])
+        self.color = None
+        self.widget = Gtk.Image(pixel_size=self.px, css_classes=["ds-icon"], can_target=False,
+                                valign=Gtk.Align.CENTER)
+        self.widget.set_size_request(self.px, self.px)
+
+    def set_color(self, color):
+        if color == self.color:
+            return
+        self.color = color
+        tex = icon_texture(self.name, color, self.px)
+        if tex is not None:
+            self.widget.set_from_paintable(tex)
+        else:
+            self.widget.clear()
 
 
 # ------------------------------------------------------------------ oldalváz
 class Page:
     """Egy jobb oldali lap: fejléc (opcionális ← vissza + cím, jobbra az állapotsor)
-    és görgethető, legfeljebb content_max széles tartalomoszlop."""
+    és görgethető tartalom, amely kitölti a panelt (csak a hosszú szöveg sorhossza
+    korlátos, lásd text())."""
 
     def __init__(self, title, back_label=None, on_back=None):
         S = design.SIZE
@@ -107,25 +151,38 @@ class Page:
                                          propagate_natural_width=False)
         self.scroll.set_kinetic_scrolling(True)
         self.scroll.set_overlay_scrolling(True)
-        self.scroll.set_child(Clamp(self.content, dp(S["content_max"] + 2 * S["sheet_pad_x"])))
+        self.scroll.set_child(self.content)
         self.widget.append(self.scroll)
         self._sections = 0
+        self._titles = {}
 
     def section(self, title=None):
-        """Szakasz: (cím) + sorlemez; a lemezbe kerülnek a sorok, köztük 1 dp rés."""
+        """Szakasz: (cím) + sorlemez; a lemezbe kerülnek a sorok, köztük 1 dp rés.
+        A lemez külső sarkai kerekek (a CSS :first-child / :last-child szabálya)."""
+        head = None
         if title:
             css = ["ds-section"] + (["is-first"] if self._sections == 0 else [])
-            self.content.append(label(title, css))
+            head = label(title, css)
         elif self._sections:
-            self.content.append(Gtk.Box(height_request=dp(20)))
+            head = Gtk.Box(height_request=dp(design.SIZE["section_gap"] - 8))
+        if head is not None:
+            self.content.append(head)
         self._sections += 1
-        plate = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1),
-                        css_classes=["ds-plate"])
+        plate = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                        spacing=dp(design.SIZE["plate_gap"]), css_classes=["ds-plate"])
         self.content.append(plate)
+        self._titles[plate] = head
         return plate
 
-    def note(self, text):
-        lb = label(text, ("ds-note",), wrap=True, margin_top=dp(8))
+    def set_section_visible(self, plate, on):
+        """Egy egész szakasz (cím + lemez) elrejtése, pl. ha nincs mit mutatni."""
+        plate.set_visible(bool(on))
+        head = self._titles.get(plate)
+        if head is not None:
+            head.set_visible(bool(on))
+
+    def note(self, txt):
+        lb = text(txt, ("ds-note",), margin_top=dp(10))
         self.content.append(lb)
         return lb
 

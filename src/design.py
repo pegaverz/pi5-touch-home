@@ -17,30 +17,35 @@ MONO = "Ubuntu Sans Mono"     # csak gépi szövegekhez (parancs, IP, ujjlenyoma
 
 # ---------------------------------------------------------------- tokenek (dp)
 TYPE = {
-    # név: (méret, súly, keskeny) – arány ~1,2 a 17-es törzsszöveg körül
+    # név: (méret, súly, keskeny) – arány ~1,15 a 18-as törzsszöveg körül; a szürke
+    # magyarázó sorok is legalább 15–16 dp-sek, hogy a konyhapulttól is olvashatók legyenek
     "title": (34, 700, True),       # kategória- és aloldalcím (a kezdőlap órájának hangja)
     "value_big": (26, 700, True),   # csúszka értéke (pl. 100%)
     "rail_title": (24, 700, True),  # „Beállítások” a sáv tetején
-    "row": (17, 400, False),        # listasor címe
-    "rail": (17, 500, False),       # kategória neve
-    "value": (17, 500, False),      # sor jobb oldali értéke (táblázatos számjegyek)
-    "button": (16, 600, False),
-    "section": (15, 600, False),    # szakaszcím: mondatkezdő, nem csupa nagybetű
-    "sub": (14, 400, False),        # sor alcíme, megjegyzés, állapotsor
-    "rail_sub": (13, 400, False),   # kategória élő összefoglalója
+    "row": (18, 400, False),        # listasor címe
+    "rail": (18, 500, False),       # kategória neve
+    "value": (18, 500, False),      # sor jobb oldali értéke (táblázatos számjegyek)
+    "button": (17, 600, False),
+    "section": (16, 600, False),    # szakaszcím: mondatkezdő, nem csupa nagybetű
+    "sub": (16, 400, False),        # sor alcíme, megjegyzés, állapotsor
+    "rail_sub": (15, 400, False),   # kategória élő összefoglalója
 }
 SPACE = (2, 4, 8, 12, 16, 20, 24, 32, 40)
 SIZE = {
     "touch": 44,          # legkisebb érintési cél
-    "row": 52,            # egysoros listasor
-    "row2": 60,           # listasor alcímmel
+    "row": 56,            # egysoros listasor
+    "row2": 68,           # listasor alcímmel
     "button": 44,
-    "rail": 296,          # kategóriasáv szélessége
-    "rail_item": 58,
-    "rail_head": 64,
-    "sheet_pad_x": 32,
+    "rail": 316,          # kategóriasáv szélessége
+    "rail_item": 66,
+    "rail_head": 68,
+    "rail_inset": 10,     # a kategóriasor beljebb ül a sáv szélétől (a kiemelés körül levegő)
+    "rail_bar": 4,        # a kiválasztott kategória jelzőcsíkja
+    "icon": 24,           # kategóriaikon (24-es rácson rajzolva, 720p-n 1:1)
+    "sheet_pad_x": 36,
     "sheet_pad_top": 18,
-    "content_max": 760,   # a tartalomoszlop legnagyobb szélessége (sorhossz)
+    "section_gap": 36,    # szakaszok közti tér (a szakaszcím fölött)
+    "text_chars": 88,     # hosszú magyarázó szöveg legnagyobb sorhossza (karakter)
     "switch_w": 52,
     "switch_h": 30,
     "seg": 14,            # főzőlap-csúszka szegmense
@@ -50,11 +55,12 @@ SIZE = {
     "plate_gap": 1,       # sorok közti rés (a lap színe látszik át)
 }
 RADIUS = {
-    "surface": 0,         # lap, sáv, sorlemez: építészeti felület, mint a kezdőlap csempéi
-    "control": 4,         # amit ujjal nyomsz: gomb, kapcsoló, választó
-    "knob": 3,
+    "surface": 0,         # lap és sáv: a képernyő széléig érő felület
+    "group": 10,          # sorlemez (szakasz) külső sarkai, kiválasztott kategória
+    "control": 8,         # amit ujjal nyomsz: gomb, kapcsoló, választó
+    "inner": 6,           # elem az elemen belül: választó opció, kapcsoló gombja
     "seg": 2,
-    "round": 999,         # rádiógomb, pötty
+    "round": 999,         # rádiógomb, pötty, jelzőcsík
 }
 MOTION = {
     "category": 150,      # kategóriaváltás: áttűnés
@@ -113,11 +119,21 @@ def palette(name, accent=None):
     # az élénkebb éjszakai változat.
     acc_text, acc_fg, acc_press = pth_theme.accent_colors(True, accent)
     acc_mark = pth_theme.accent_colors(light, accent)[0]
+    day = acc_text
+    night = pth_theme.accent_colors(False, accent)[0]
+    sel = mix(rail, day, 0.16) if light else mix(sheet, night, 0.24)
     return {
         "rail": rail,
         "rail_fg": fg,
         "rail_dim": mix(fg, rail, 0.30 if light else 0.38),
         "rail_press": mix(rail, fg, 0.10),
+        "rail_icon": mix(fg, rail, 0.22),
+        # kiválasztott kategória: halvány kiemelőszínű folt (világosban a sávnál sötétebb,
+        # sötétben a lapnál világosabb – egyiktől sem olvad el), rajta kiemelőszínű csík és ikon
+        "rail_sel": sel,
+        "rail_sel_dim": mix(fg, sel, 0.30 if light else 0.36),
+        "rail_sel_press": mix(sel, fg, 0.08),
+        "rail_mark": mix(day, fg, 0.20) if light else mix(night, "#ffffff", 0.40),
         "sheet": sheet,
         "plate": plate,
         "plate_press": mix(plate, fg, 0.10),
@@ -194,55 +210,64 @@ STATIC = """
              background-image: none; outline: none; }
 .ds button:active { transform: none; }
 
-.ds .ds-rail-head { min-height: 64px; padding: 0 12px 0 8px; }
+.ds .ds-rail-head { min-height: 68px; padding: 0 20px 0 32px; }
 .ds .ds-rail-title { font-size: 24px; font-weight: 700; font-stretch: condensed; }
-.ds .ds-back { font-size: 16px; font-weight: 600; min-height: 44px; min-width: 44px;
-               padding: 0 14px; border-radius: 4px; }
-.ds .ds-back.is-inline { margin-left: -14px; }
-.ds .ds-back-arrow { font-size: 24px; font-weight: 400; }
-.ds .ds-rail-item { min-height: 58px; padding: 0 18px 0 22px; border-radius: 0; }
-.ds .ds-rail-name { font-size: 17px; font-weight: 500; }
+.ds .ds-rail-list { padding: 0 10px 12px 10px; }
+.ds .ds-rail-item { min-height: 66px; padding: 0 14px 0 6px; margin-bottom: 2px;
+                    border-radius: 10px; }
+.ds .ds-rail-bar { min-width: 4px; margin: 16px 0; border-radius: 999px; }
+.ds .ds-rail-name { font-size: 18px; font-weight: 500; }
 .ds .ds-rail-item.is-open .ds-rail-name { font-weight: 700; }
-.ds .ds-rail-sum { font-size: 13px; }
-.ds .ds-rail-foot { font-size: 14px; min-height: 44px; padding: 0 22px; margin-top: 8px; }
+.ds .ds-rail-sum { font-size: 15px; }
+.ds .ds-rail-foot { font-size: 15px; min-height: 44px; padding: 0 20px; margin-top: 10px;
+                    border-radius: 8px; }
+.ds .ds-rail-foot label { font-size: 15px; }
 
+.ds .ds-back { font-size: 17px; font-weight: 600; min-height: 44px; min-width: 44px;
+               padding: 0 14px; border-radius: 8px; }
+.ds .ds-back.is-inline { margin-left: -14px; }
 .ds .ds-title { font-size: 34px; font-weight: 700; font-stretch: condensed; }
-.ds .ds-status { font-size: 14px; }
-.ds .ds-section { font-size: 15px; font-weight: 600; margin-top: 24px; margin-bottom: 8px; }
-.ds .ds-section.is-first { margin-top: 4px; }
-.ds .ds-note { font-size: 14px; }
-.ds .ds-plate-note { font-size: 14px; padding: 0 16px 14px 16px; }
+.ds .ds-status { font-size: 16px; }
+.ds .ds-section { font-size: 16px; font-weight: 600; margin-top: 36px; margin-bottom: 10px;
+                  margin-left: 4px; }
+.ds .ds-section.is-first { margin-top: 6px; }
+.ds .ds-note { font-size: 16px; margin-left: 4px; }
 
-.ds .ds-row { min-height: 52px; padding: 6px 16px; border-radius: 0; }
-.ds .ds-row.has-sub { min-height: 60px; }
-.ds .ds-row-title { font-size: 17px; }
-.ds .ds-row-sub { font-size: 14px; }
-.ds .ds-value { font-size: 17px; font-weight: 500; font-feature-settings: "tnum"; }
+.ds .ds-plate > * { border-radius: 0; }
+.ds .ds-plate > :first-child { border-top-left-radius: 10px; border-top-right-radius: 10px; }
+.ds .ds-plate > :last-child { border-bottom-left-radius: 10px;
+                              border-bottom-right-radius: 10px; }
+.ds .ds-row { min-height: 56px; padding: 6px 20px; }
+.ds .ds-row.has-sub { min-height: 68px; }
+.ds .ds-row-title { font-size: 18px; }
+.ds .ds-row-sub { font-size: 16px; }
+.ds .ds-value { font-size: 18px; font-weight: 500; font-feature-settings: "tnum"; }
 .ds .ds-value-big { font-size: 26px; font-weight: 700; font-stretch: condensed;
                     font-feature-settings: "tnum"; }
 .ds .ds-chev { font-size: 24px; font-weight: 400; margin-left: 4px; }
-.ds .ds-cell { padding: 10px 16px 14px 16px; }
+.ds .ds-cell { padding: 12px 20px 16px 20px; }
 
-.ds .ds-btn { font-size: 16px; font-weight: 600; min-height: 44px; padding: 0 20px;
-              border-radius: 4px; }
-.ds .ds-btn label { font-size: 16px; font-weight: 600; }
+.ds .ds-btn { font-size: 17px; font-weight: 600; min-height: 44px; padding: 0 20px;
+              border-radius: 8px; }
+.ds .ds-btn label { font-size: 17px; font-weight: 600; }
 
 .ds .ds-level { min-height: 44px; }
 .ds .ds-seg { min-height: 14px; border-radius: 2px; }
 .ds .ds-seg.is-cur { min-height: 30px; }
 
 .ds switch.ds-switch { min-width: 52px; min-height: 30px; padding: 0; border: none;
-                       border-radius: 4px; box-shadow: none; background-image: none; }
+                       border-radius: 8px; box-shadow: none; background-image: none; }
 .ds switch.ds-switch slider { min-width: 24px; min-height: 24px; margin: 3px;
-                              border-radius: 3px; border: none; box-shadow: none;
+                              border-radius: 6px; border: none; box-shadow: none;
                               background-image: none; }
 .ds switch.ds-switch image { opacity: 0; }
 
-.ds .ds-choice { border-radius: 4px; padding: 3px; }
-.ds .ds-choice-opt { min-height: 40px; padding: 0 16px; border-radius: 3px; }
-.ds .ds-choice-opt label { font-size: 16px; font-weight: 500; }
+.ds .ds-choice { border-radius: 8px; padding: 3px; }
+.ds .ds-choice-opt { min-height: 42px; padding: 0 18px; border-radius: 6px; }
+.ds .ds-choice-opt label { font-size: 17px; font-weight: 500; }
 .ds .ds-choice-opt.is-sel label { font-weight: 700; }
-.ds .ds-swatch { min-width: 14px; min-height: 14px; border-radius: 2px; }
+.ds .ds-swatch { min-width: 12px; min-height: 12px; border-radius: 4px;
+               border: 2px solid transparent; }
 
 .ds .ds-radio { min-width: 22px; min-height: 22px; border-radius: 999px; }
 .ds .ds-radio-in { min-width: 12px; min-height: 12px; border-radius: 999px; margin: 5px; }
@@ -256,13 +281,16 @@ COLORS = """
 {T} .ds-rail, {T} .ds-rail-head {{ background: {rail}; }}
 {T} .ds-rail label {{ color: {rail_fg}; }}
 {T} .ds-rail .ds-rail-sum, {T} .ds-rail .ds-rail-foot label {{ color: {rail_dim}; }}
-{T} .ds-rail-item, {T} .ds-rail-foot, {T} .ds-rail .ds-back {{ background: transparent; }}
-{T} .ds-rail-item:active, {T} .ds-rail-foot:active, {T} .ds-rail .ds-back:active {{ background: {rail_press}; }}
-{T} .ds-rail-item.is-open, {T} .ds-rail-item.is-open:active {{ background: {sheet}; }}
-{T} .ds-rail-item.is-open .ds-rail-sum {{ color: {dim}; }}
+{T} .ds-rail-item, {T} .ds-rail-foot {{ background: transparent; }}
+{T} .ds-rail-item:active, {T} .ds-rail-foot:active {{ background: {rail_press}; }}
+{T} .ds-rail-item.is-open {{ background: {rail_sel}; }}
+{T} .ds-rail-item.is-open:active {{ background: {rail_sel_press}; }}
+{T} .ds-rail-item.is-open .ds-rail-sum {{ color: {rail_sel_dim}; }}
+{T} .ds-rail-bar {{ background: transparent; }}
+{T} .ds-rail-item.is-open .ds-rail-bar {{ background: {rail_mark}; }}
 {T} .ds-sheet, {T} .ds-page {{ background: {sheet}; }}
 {T} .ds-dim, {T} .ds-row-sub, {T} .ds-status, {T} .ds-note, {T} .ds-section,
-{T} .ds-chev, {T} .ds-plate-note {{ color: {dim}; }}
+{T} .ds-chev {{ color: {dim}; }}
 {T} .ds-plate {{ background: {sheet}; }}
 {T} .ds-row, {T} .ds-cell {{ background: {plate}; }}
 {T} button.ds-row:active {{ background: {plate_press}; }}
@@ -285,6 +313,7 @@ COLORS = """
 {T} .ds-choice-opt:active {{ background: {fill_press}; }}
 {T} .ds-choice-opt.is-sel, {T} .ds-choice-opt.is-sel:active {{ background: {accent}; }}
 {T} .ds-choice-opt.is-sel label {{ color: {accent_fg}; }}
+{T} .ds-choice-opt.is-sel .ds-swatch {{ border-color: {accent_fg}; }}
 {T} .ds-radio {{ background: {plate}; border: 2px solid {track_off}; }}
 {T} .ds-radio.is-sel {{ border-color: {accent_mark}; }}
 {T} .ds-radio.is-sel .ds-radio-in {{ background: {accent_mark}; }}
@@ -292,6 +321,24 @@ COLORS = """
 {T} .ds-dot-app {{ background: {dot_app}; }}
 {T} button:disabled, {T} button:disabled label {{ opacity: 0.4; }}
 """
+
+
+# ---------------------------------------------------------------- ikonok
+def icon_svg(src, color, size):
+    """Egy src/icons/*.svg szövege adott színnel és pontos képpontmérettel (a 24-es
+    viewBox megmarad, csak a kimeneti méret és a currentColor cserélődik)."""
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color or ""):
+        raise ValueError(f"érvénytelen szín: {color!r}")
+    size = max(1, int(size))
+    out = re.sub(r'(<svg\b[^>]*?)\swidth="[^"]*"', rf'\1 width="{size}"', src, count=1)
+    out = re.sub(r'(<svg\b[^>]*?)\sheight="[^"]*"', rf'\1 height="{size}"', out, count=1)
+    return out.replace("currentColor", color)
+
+
+def icon_colors(name, accent=None):
+    """(alap, kiválasztott) ikonszín a sávban az adott témához és kiemelőszínhez."""
+    p = palette(name, accent)
+    return p["rail_icon"], p["rail_mark"]
 
 
 def build_css(ui_scale, accent=None):
