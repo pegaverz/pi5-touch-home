@@ -71,8 +71,21 @@ class TestPalette(unittest.TestCase):
         css = design.build_css(2 / 3, "teal")
         self.assertIn(".ds.ds-light .ds-rail", css)
         self.assertIn(".ds.ds-dark .ds-rail", css)
+        self.assertIn(".ds .ds-foot", css)
+        self.assertIn(".ds .ds-plate-scroll", css)
+        self.assertNotIn(".ds-back", css)
         self.assertNotIn("{", css.replace("{ ", "").split("}")[-1])   # nincs formázatlan maradék
         self.assertEqual(css.count("{"), css.count("}"))
+
+    def test_no_subpage_back_button_in_settings(self):
+        """Az aloldalak fejlécében nincs külön vissza gomb (a dokk „← Vissza” intézi)."""
+        for fname in os.listdir(SRC):
+            if fname.startswith("settings_") and fname.endswith(".py") or fname == "ds.py":
+                with open(os.path.join(SRC, fname), encoding="utf-8") as f:
+                    src = f.read()
+                with self.subTest(file=fname):
+                    self.assertNotIn("back_label", src)
+                    self.assertNotIn("on_back", src)
 
 
 SRC = _helpers.SRC

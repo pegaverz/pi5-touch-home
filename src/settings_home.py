@@ -157,7 +157,7 @@ class HomeCategory:
 
     # ------------------------------------------------------------------ szerkesztő
     def _build_edit(self):
-        page = ds.Page("Új csempe", back_label="Kezdőlap", on_back=self.f.back)
+        page = ds.Page("Új csempe")
         self.page_edit = page
         page.add_action(ds.button("Mentés", self._edit_save, kind="primary"))
         # felül a mezők, hogy az alul felugró billentyűzet ne takarja őket

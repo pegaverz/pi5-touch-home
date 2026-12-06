@@ -150,7 +150,7 @@ class PlaceCategory:
 
     # ------------------------------------------------------------------ hely
     def _build_place(self):
-        page = ds.Page("Hely", back_label="Hely és idő", on_back=self.f.back)
+        page = ds.Page("Hely")
         self.place_page = page
         plate = page.section("Lekérdezés jóváhagyással")
         self.ask_ip, self.ask_ip_btn = ds.action_row(
@@ -281,7 +281,7 @@ class PlaceCategory:
 
     # ------------------------------------------------------------------ időzóna
     def _build_tz(self):
-        page = ds.Page("Időzóna", back_label="Hely és idő", on_back=self.f.back)
+        page = ds.Page("Időzóna")
         self.tz_page = page
         self.tz_plate = page.section("Gyakori időzónák")
         self.tz_rows = {}

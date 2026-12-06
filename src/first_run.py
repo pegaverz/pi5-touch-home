@@ -121,9 +121,7 @@ class FirstRunWizard:
                         hexpand=True, vexpand=True)
         self.body = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=True, vhomogeneous=True)
         sheet.append(self.body)
-        foot = Gtk.Box(spacing=ds.dp(10), margin_start=ds.dp(S["sheet_pad_x"]),
-                       margin_end=ds.dp(S["sheet_pad_x"]), margin_top=ds.dp(10),
-                       margin_bottom=ds.dp(18))
+        foot = Gtk.Box(spacing=ds.dp(10), css_classes=["ds-foot"])
         self.btn_prev = ds.button("Előző", lambda: self._go(-1))
         foot.append(self.btn_prev)
         foot.append(Gtk.Box(hexpand=True))
@@ -315,9 +313,8 @@ class FirstRunWizard:
     # ---------- WiFi lépés (csak ha nincs kapcsolat) ----------
     def _render_wifi(self, page):
         page.add_action(ds.button("Keresés", self._fr_wifi_scan))
-        page.note("Nincs aktív hálózati kapcsolat. Válassz egy hálózatot, vagy lépj tovább "
-                  "internet nélkül: később a Beállítások › Hálózat alatt is megadhatod.")
-        self.fr_wifi_plate = page.section("Elérhető hálózatok")
+        # A jelszómező felül nyílik meg, így a képernyő-billentyűzet sem takarja el, és
+        # nem görgeti el a hálózatlista tetejét.
         self.fr_pw_plate = page.section("Jelszó")
         self.fr_pw_entry = ds.entry("A hálózat jelszava", password=True)
         self.fr_pw_entry.connect("activate", lambda *_: self._fr_pw_submit())
@@ -327,9 +324,38 @@ class FirstRunWizard:
         acts.append(ds.button("Csatlakozás", self._fr_pw_submit, kind="primary"))
         self.fr_pw_cell.append(acts)
         self.fr_pw_plate.append(self.fr_pw_cell)
-        self._watch(page, self.fr_pw_entry)
         page.set_section_visible(self.fr_pw_plate, False)
+
+        self._wifi_note = page.note(
+            "Nincs aktív hálózati kapcsolat. Válassz egy hálózatot, vagy lépj tovább "
+            "internet nélkül: később a Beállítások › Hálózat alatt is megadhatod.")
+        self.fr_wifi_plate = page.section("Elérhető hálózatok")
+        page.content.remove(self.fr_wifi_plate)
+        self.fr_wifi_scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            propagate_natural_height=True,
+            css_classes=["ds-plate-scroll"],
+        )
+        self.fr_wifi_scroll.set_kinetic_scrolling(True)
+        self.fr_wifi_scroll.set_overlay_scrolling(True)
+        self._wifi_scroll_bounds(False)
+        self.fr_wifi_scroll.set_child(self.fr_wifi_plate)
+        page.content.append(self.fr_wifi_scroll)
+        self._watch(page, self.fr_pw_entry)
         self._fr_wifi_scan()
+
+    def _wifi_scroll_bounds(self, pw_open):
+        if not hasattr(self, "fr_wifi_scroll"):
+            return
+        if pw_open:
+            n = max(1, min(2, getattr(self, "_fr_wifi_count", 2)))
+            h = ds.dp(80 * n + max(0, n - 1))
+            self.fr_wifi_scroll.set_min_content_height(h)
+            self.fr_wifi_scroll.set_max_content_height(h)
+        else:
+            self.fr_wifi_scroll.set_min_content_height(0)
+            self.fr_wifi_scroll.set_max_content_height(ds.dp(323))
 
     def _fr_wifi_scan(self):
         if self.steps[self.step_idx][0] != "wifi":
@@ -360,6 +386,8 @@ class FirstRunWizard:
             return False
         ds.clear_box(self.fr_wifi_plate)
         ordered = sorted(nets.items(), key=lambda kv: (not kv[1][2], -kv[1][0]))[:10]
+        self._fr_wifi_count = len(ordered)
+        self._wifi_scroll_bounds(bool(self._wifi_pw_ssid))
         for ssid, (sig, sec, act) in ordered:
             meter = ds.Meter(4, _signal_level(sig))
             sub = ("Jelszavas" if sec else "Nyílt") + f", {sig}%"
@@ -381,7 +409,10 @@ class FirstRunWizard:
             self._wifi_pw_ssid = ssid
             self.fr_pw_cell.get_first_child().get_first_child().set_label(f"{ssid} jelszava")
             self.fr_pw_entry.set_text("")
+            self._wifi_note.set_visible(False)
+            self._wifi_scroll_bounds(True)
             self.cur_page.set_section_visible(self.fr_pw_plate, True)
+            self.cur_page.scroll_top()
             self.fr_pw_entry.grab_focus()
         else:
             self._fr_wifi_connect(ssid, None)
@@ -390,6 +421,9 @@ class FirstRunWizard:
         self._wifi_pw_ssid = None
         self.fr_pw_entry.set_text("")
         self.cur_page.set_section_visible(self.fr_pw_plate, False)
+        self._wifi_note.set_visible(True)
+        self._wifi_scroll_bounds(False)
+        self.cur_page.scroll_top()
         self._osk(False)
         self.cur_page.scroll.grab_focus()
 

@@ -272,7 +272,7 @@ class AndroidCategory:
 
     # ------------------------------------------------------------------ alkalmazások
     def _build_apps(self):
-        page = ds.Page("Alkalmazások", back_label="Android", on_back=self.f.back)
+        page = ds.Page("Alkalmazások")
         self.apps_page = page
         self.apps_plate = page.section("Ablakmód appanként")
         page.note("Az Android appok egyetlen ablakban nyílnak. Álló módban 9:16-os, középre "
@@ -348,7 +348,7 @@ class AndroidCategory:
 
     # ------------------------------------------------------------------ gyári appok
     def _build_factory(self):
-        page = ds.Page("Gyári alkalmazások", back_label="Android", on_back=self.f.back)
+        page = ds.Page("Gyári alkalmazások")
         self.factory_page = page
         page.note("A takarítás a felesleges gyári appokat letiltja (nem törli). Amit itt "
                   "bekapcsolsz, azt a rendszer később sem tiltja le újra; kikapcsolva újra "

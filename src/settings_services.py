@@ -226,7 +226,7 @@ class ServicesCategory:
 
     # ================================================================== Bemondások
     def _build_speaker(self):
-        page = ds.Page("Bemondások", back_label="Szolgáltatások", on_back=self.f.back)
+        page = ds.Page("Bemondások")
         self.spk_page = page
         plate = page.section()
         self.spk_switch = ds.SwitchRow("Bemondások fogadása", "…", on_toggle=self._speaker_set)
@@ -434,7 +434,7 @@ class ServicesCategory:
 
     # ------------------------------------------------------------------ token
     def _build_token(self):
-        page = ds.Page("Token", back_label="Bemondások", on_back=self.f.back)
+        page = ds.Page("Token")
         self.tok_page = page
         plate = page.section()
         self.tok_entry = ds.entry("Biztonsági token", password=True)
@@ -458,7 +458,7 @@ class ServicesCategory:
 
     # ================================================================== SMB
     def _build_smb(self):
-        page = ds.Page("Fájlmegosztás", back_label="Szolgáltatások", on_back=self.f.back)
+        page = ds.Page("Fájlmegosztás")
         self.smb_page = page
         plate = page.section()
         self.smb_switch = ds.SwitchRow("Fájlmegosztás (SMB)", "…", on_toggle=self._smb_toggle)
@@ -526,7 +526,7 @@ class ServicesCategory:
             self._smb_disable()
 
     def _build_smb_password(self):
-        page = ds.Page("SMB-jelszó", back_label="Fájlmegosztás", on_back=self.f.back)
+        page = ds.Page("SMB-jelszó")
         self.smb_pw_page = page
         plate = page.section()
         self.smb_entry = ds.entry(f"Legalább {svc.SMB_MIN_PASSWORD} karakter", password=True)
@@ -633,7 +633,7 @@ class ServicesCategory:
 
     # ================================================================== VNC
     def _build_vnc(self):
-        page = ds.Page("Távoli képernyő", back_label="Szolgáltatások", on_back=self.f.back)
+        page = ds.Page("Távoli képernyő")
         self.vnc_page = page
         plate = page.section()
         self.vnc_switch = ds.SwitchRow("Távoli képernyő (VNC)", "…", on_toggle=self._vnc_set)
@@ -743,7 +743,7 @@ class ServicesCategory:
 
     # ================================================================== SSH
     def _build_ssh(self):
-        page = ds.Page("SSH", back_label="Szolgáltatások", on_back=self.f.back)
+        page = ds.Page("SSH")
         self.ssh_page = page
         plate = page.section()
         self.ssh_on_btn = ds.button("Bekapcsolás", self._ssh_enable, kind="primary")

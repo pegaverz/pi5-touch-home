@@ -261,7 +261,7 @@ class SystemCategory:
 
     # ------------------------------------------------------------------ frissítés
     def _build_updates(self):
-        page = ds.Page("Frissítés", back_label="Rendszer", on_back=self.f.back)
+        page = ds.Page("Frissítés")
         self.upd_page = page
         up = getattr(self.app, "updates_panel", None)
         if up is not None:
@@ -270,7 +270,7 @@ class SystemCategory:
 
     # ------------------------------------------------------------------ órajel
     def _build_clock(self):
-        page = ds.Page("Órajel", back_label="Rendszer", on_back=self.f.back)
+        page = ds.Page("Órajel")
         self.clk_page = page
         plate = page.section("Most")
         self.clk_now = {t: ds.Row(t.upper(), "…") for t in ("cpu", "gpu")}
@@ -425,7 +425,7 @@ class SystemCategory:
 
     # ------------------------------------------------------------------ névjegy
     def _build_about(self):
-        page = ds.Page("Névjegy", back_label="Rendszer", on_back=self.f.back)
+        page = ds.Page("Névjegy")
         self.about_page = page
         plate = page.section()
         self.ver_row = ds.Row("Verzió", "…", value="…", on_tap=self._ver_tap)

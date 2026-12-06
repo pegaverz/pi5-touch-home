@@ -65,10 +65,11 @@ jelzőcsík és az állapotpötty kerek.
    összefoglaló 15 dp), a halvány szöveg is ≥ 4,5:1 kontrasztú.
 8. **A tartalom kitölti a jobb panelt**, üres sáv nélkül; csak a hosszú magyarázó szöveg
    sorhossza korlátos (88 karakter, `ds.text()`).
-9. **Egy vissza gomb:** a Beállításokban nincs saját „←” a sáv tetején; az alsó dokk „← Vissza”
-   gombja (és az Esc) előbb a nyitott aloldalról a kategória gyökerére lép, onnan az előző
-   oldalra (jellemzően a kezdőlapra). Aloldalon a fejléc „← Kijelző” gombja ugyanezt teszi, és
-   kiírja, hova visz.
+9. **Egy vissza gomb:** sem a sáv tetején, sem az aloldalak fejlécében nincs külön „←”
+   visszalépő gomb; az aloldal fejlécében csak a cím áll. A visszalépést az alsó dokk
+   „← Vissza” gombja (és az Esc) intézi: előbb a nyitott aloldalról a kategória gyökerére
+   lép, onnan az előző oldalra (jellemzően a kezdőlapra). Az aktív kategóriára újra koppintva
+   is visszaáll a gyökérre.
 
 ## 3. Tokenek
 
@@ -108,7 +109,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | --- | --- | --- |
 | `surface` | 0 | sáv, lap |
 | `group` | 10 dp | sorlemez külső sarkai (`:first-child` / `:last-child`, vágás nélkül), kiválasztott kategória |
-| `control` | 8 dp | gomb, kapcsolósín, választó, vissza |
+| `control` | 8 dp | gomb, kapcsolósín, választó |
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / csúszkaszegmens |
 | `round` | kör | rádió, jelzőcsík, állapotpötty |
 | `category` | 150 ms áttűnés | kategóriaváltás a jobb panelen |
@@ -144,7 +145,7 @@ halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név 
 
 | Elem | Osztály / függvény | Leírás |
 | --- | --- | --- |
-| Oldalváz | `Page(title, back_label, on_back)` | fejléc: (← vissza) + cím, jobbra halvány állapotsor; alatta görgethető, a panelt kitöltő tartalom |
+| Oldalváz | `Page(title)` | fejléc: cím, jobbra halvány állapotsor (+ opcionális folyamatjelző és művelet); alatta görgethető, a panelt kitöltő tartalom |
 | Szakaszcím + sorlemez | `Page.section(cím)` | a visszaadott lemezbe kerülnek a sorok, 1 dp réssel; `set_section_visible(lemez, on)` a címmel együtt rejti |
 | Hosszú szöveg | `text(szöveg)`, `Page.note(szöveg)` | tördelt, balra igazított, legfeljebb 88 karakteres sor |
 | Ikon | `Icon(név)`, `icon_texture(név, szín, méret)` | `src/icons/<név>.svg`, a szín az SVG-be írva, pontos képpontméretű textúra (gyorsítótárral) |
@@ -157,7 +158,6 @@ halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név 
 | Gomb | `button(szöveg, on_tap, kind)` | `secondary` (semleges), `primary` (kiemelőszín), `danger` |
 | Művelet-sor | `action_row(cím, alcím, gomb, on_tap)` | sor jobb oldali gombbal (pl. „Zárolás”) |
 | Aloldal-verem | `NavStack(root, widget)` | `push` / `pop` / `reset`, a fenti mozgással |
-| Aloldal fejléc | `Page(…, back_label="Kijelző", on_back=…)` | „← Kijelző”: a gomb azt mondja meg, hova visz vissza |
 | Fejléc-művelet, folyamatjelző | `Page.add_action(gomb)`, `Page.set_busy(on, szöveg)` | jobbra fent pl. „Keresés” / „Mentés”; a forgó jel mutatja, hogy háttérben dolgozik valami, a felület közben használható |
 | Szövegmező | `entry(helyőrző, password=…)`, `entry_cell(cím, mező, alcím)` | 48 dp magas, 18-as betű; jelszónál felfedő szem; fókuszra a képernyő-billentyűzet (magyar) feljön |
 | Jelszint | `Meter(4, szint)` | 4 kis szegmens a főzőlap nyelvén (WiFi-jelerősség), nem érinthető |
@@ -206,9 +206,9 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 
 - Bal oldalon **mindig** a kategóriasáv (élő összefoglalóval; a Rendszer mellett a frissítés-
   pöttyök), jobb oldalon a kategória lapja.
-- Mélyebb részletek **aloldalon, a jobb panelen belül**, „← <szülő>” fejléccel. A kategóriára
-  újra koppintva a gyökérre ugrik vissza; másik kategóriára váltáskor az előző visszaáll a
-  gyökerére.
+- Mélyebb részletek **aloldalon, a jobb panelen belül**, saját címmel (fejlécbeli vissza
+  gomb nélkül). A kategóriára újra koppintva a gyökérre ugrik vissza; másik kategóriára
+  váltáskor az előző visszaáll a gyökerére.
 - A launcher Stack-jében a keret neve `settings`, és ez az egyetlen beállítás-nézet: a régi
   egy oszlopos oldalak (`settings_old`, `wifi`, `bt`, `audio`, `display`, `home_cfg`, `tiles`,
   `services`, `svc_*`, `perf`, `sys_cfg`, `about`, `dev`, `android_cfg`, `password`, `tile_edit`)
@@ -368,11 +368,13 @@ maradt ki.
   méretarány itt van.
 - **Első indítás:** ugyanaz a két panel, mint a Beállításoké, mert a varázsló is beállítás. Bal
   oldalt a lépések sávja: felül annyi főzőlap-szegmens, ahány lépés (a mostani magasabb), alatta
-  a lépések a már választott értékkel („Budapest, Budapest ideje”, „4 csempe”) – az utolsó
-  lépésnél így a sáv maga az összefoglaló, és a már látott lépésekre vissza lehet koppintani.
-  Jobbra a lépés lapja, alul „Előző” és „Tovább” / „Befejezés és indítás”. A WiFi jelszava a
-  lépésen belül kérhető (nem külön oldal), minden mező a billentyűzet fölé gördül. A lépések, a
-  vázlat és a mentés logikája változatlan.
+  a lépésszámláló („N. lépés, összesen M”) és a lépések a már választott értékkel
+  („Budapest, Budapest ideje”, „4 csempe”) – az utolsó lépésnél így a sáv maga az
+  összefoglaló, és a már látott lépésekre vissza lehet koppintani. Jobbra a lépés lapja, alul
+  elkülönített gombsáv (`.ds-foot`, sorlemez-háttér és 1 dp elválasztó a görgethető terület
+  alatt) az „Előző” és „Tovább” / „Befejezés és indítás” gombokkal. A WiFi-lista a saját
+  kártyáján belül görgethető, és a jelszómező felül nyílik meg a billentyűzet fölött, hogy a
+  lista teteje és a mező se csússzon ki. A lépések, a vázlat és a mentés logikája változatlan.
 - **Régi nézet megszüntetése:** `settings_ui.py` törölve, a `services_ui.py`-ban csak a GTK
   nélküli háttérlogika maradt, a launcher régi WiFi- / Bluetooth- / jelszóoldalai törölve; a régi
   oldalnevek (`PTH_DEMO_PAGE=system` stb.) az új útvonalakra mutatnak.
@@ -457,3 +459,9 @@ váltakozó témával) és `25-varazslo-wifi-jelszo-light` (jelszavas hálózatr
 bash run-headless.sh 1280x720 21.png PI5TH_FIRST_RUN=1 PI5TH_FIRST_RUN_NOWIFI=1 PI5TH_FIRST_RUN_STEP=1 PTH_DEMO_THEME=light
 bash run-headless.sh 1280x720 25.png PI5TH_FIRST_RUN=1 PI5TH_FIRST_RUN_NOWIFI=1 PTH_DEMO_FR_WIFI_PW=Hálózatnév
 ```
+
+Javítókör (`tests/out/v03e/`, 1280×720, ál `nmcli` adatokkal): `01-wifi-dark`,
+`02-felbontas-light` (aloldalak fejlécében csak a cím, nincs vissza gomb), a varázsló öt
+lépése (`03-varazslo-1-dark` … `07-varazslo-5-dark`, egységes „N. lépés, összesen 5”
+számlálóval és `.ds-foot` gombsávval), valamint `08-varazslo-wifi-jelszo-light` (felül
+nyíló jelszómezővel és belső görgetésű WiFi-kártyával).

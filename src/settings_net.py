@@ -106,7 +106,7 @@ class NetworkCategory:
 
     # ------------------------------------------------------------------ WiFi lista
     def _build_wifi(self):
-        page = ds.Page("WiFi", back_label="Hálózat", on_back=self.f.back)
+        page = ds.Page("WiFi")
         self.wifi_page = page
         self.wifi_scan_btn = page.add_action(ds.button("Keresés", lambda: self.wifi_scan(True)))
         self.wifi_plate = page.section("Elérhető hálózatok")
@@ -201,7 +201,7 @@ class NetworkCategory:
 
     # ------------------------------------------------------------------ jelszó
     def _build_password(self):
-        page = ds.Page("Jelszó", back_label="WiFi", on_back=self.f.back)
+        page = ds.Page("Jelszó")
         self.pw_page = page
         plate = page.section()
         self.pw_entry = ds.entry("A hálózat jelszava", password=True)
@@ -239,7 +239,7 @@ class NetworkCategory:
 
     # ------------------------------------------------------------------ mentett hálózat
     def _build_net_detail(self):
-        page = ds.Page("Hálózat", back_label="WiFi", on_back=self.f.back)
+        page = ds.Page("Hálózat")
         self.net_page = page
         return page.widget
 
@@ -305,7 +305,7 @@ class NetworkCategory:
 
     # ------------------------------------------------------------------ Bluetooth
     def _build_bt(self):
-        page = ds.Page("Bluetooth", back_label="Hálózat", on_back=self.f.back)
+        page = ds.Page("Bluetooth")
         self.bt_page = page
         self.bt_scan_btn = page.add_action(ds.button("Keresés", lambda: self.bt_refresh(True)))
         self.bt_saved_plate = page.section("Megjegyzett hangszóró")
@@ -390,7 +390,7 @@ class NetworkCategory:
             self._open_bt(mac)
 
     def _build_bt_detail(self):
-        page = ds.Page("Eszköz", back_label="Bluetooth", on_back=self.f.back)
+        page = ds.Page("Eszköz")
         self.dev_page = page
         return page.widget
 

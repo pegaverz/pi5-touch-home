@@ -2,6 +2,16 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 felület – javítókör (aloldal-fejléc és első indítás varázsló):**
+  - Az aloldalak fejlécéből kikerült a fölösleges vissza gomb („← Hálózat”, „← Kijelző” stb.,
+    `ds.Page` és `design.py` `.ds-back` törölve); csak az aloldal címe látszik, a visszalépést
+    továbbra is az alsó sáv „← Vissza” gombja (és az Esc, vagy az aktív kategória újabb
+    megérintése) végzi. `docs/DESIGN.md` frissítve.
+  - Első indítás varázsló (`src/first_run.py`): egységes lépésszámláló („N. lépés, összesen 5”);
+    elkülönített gombsáv (`.ds-foot`: sorlemez-háttér és 1 dp-es felső elválasztó a
+    `design.py`-ból), így a görgethető tartalom mindig a gombsáv fölött ér véget; a WiFi-lépés
+    hálózatlistája saját görgethető kártyába (`.ds-plate-scroll`) került, a jelszómező pedig
+    felül nyílik meg, így a lista teteje nem csúszik le és a kártyán belül görgethető.
 - **v0.3 felület, 1. lépcső – dizájnrendszer és két paneles Beállítások:** új `src/design.py`
   (tokenek, világos / sötét paletta, CSS) és `src/ds.py` (listasor, kapcsoló, főzőlap-csúszka,
   választó, rádió, gomb, aloldal-fejléc), leírás: `docs/DESIGN.md`. A Beállítások két paneles lett

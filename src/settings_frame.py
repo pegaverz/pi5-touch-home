@@ -2,7 +2,8 @@
 """Pi5 Touch Home – két paneles Beállítások (v0.3, a dizájnrendszer mintaoldala).
 
 Bal oldalon mindig a kategóriasáv (élő összefoglalóval), jobbra a kategória lapja; a
-mélyebb részletek aloldalon nyílnak a jobb panelen belül („← Kijelző” fejléccel).
+mélyebb részletek aloldalon nyílnak a jobb panelen belül (saját címmel, az alsó
+dokk „← Vissza” gombja lép vissza).
 A launcher Gtk.Stack-jében „settings” néven él; mellette csak a képernyőtisztítás zárlapja
 („clean”) tartozik ide. A v0.3 B körétől minden kategória az új rendszerben van:
 Kijelző és Megjelenés (itt), Hálózat (settings_net.py), Hang (settings_sound.py), Kezdőlap
@@ -467,7 +468,7 @@ class SettingsFrame:
         return nav
 
     def _build_resolution(self):
-        page = ds.Page("Felbontás", back_label="Kijelző", on_back=self.back)
+        page = ds.Page("Felbontás")
         self.res_page = page
         self.res_plate = page.section("Elérhető módok")
         self.res_radios = {}

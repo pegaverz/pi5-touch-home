@@ -122,22 +122,17 @@ class Icon:
 
 # ------------------------------------------------------------------ oldalváz
 class Page:
-    """Egy jobb oldali lap: fejléc (opcionális ← vissza + cím, jobbra az állapotsor)
-    és görgethető tartalom, amely kitölti a panelt (csak a hosszú szöveg sorhossza
-    korlátos, lásd text())."""
+    """Egy jobb oldali lap: fejléc (cím, jobbra az állapotsor, opcionálisan
+    folyamatjelző és műveletgomb) és görgethető tartalom, amely kitölti a panelt
+    (csak a hosszú szöveg sorhossza korlátos, lásd text())."""
 
-    def __init__(self, title, back_label=None, on_back=None):
+    def __init__(self, title):
         S = design.SIZE
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-page"],
                               hexpand=True, vexpand=True)
         head = Gtk.Box(spacing=dp(12), margin_start=dp(S["sheet_pad_x"]),
                        margin_end=dp(S["sheet_pad_x"]), margin_top=dp(S["sheet_pad_top"]),
                        margin_bottom=dp(10), valign=Gtk.Align.CENTER)
-        if on_back is not None:
-            back = Gtk.Button(css_classes=["ds-back", "is-inline"], valign=Gtk.Align.CENTER)
-            back.set_child(label(f"← {back_label or 'Vissza'}", xalign=0.5, ellipsize=False))
-            back.connect("clicked", lambda *_: on_back())
-            head.append(back)
         self.title = label(title, ("ds-title",), hexpand=False, ellipsize=False)
         head.append(self.title)
         self.status = label("", ("ds-status",), xalign=1.0, hexpand=True,

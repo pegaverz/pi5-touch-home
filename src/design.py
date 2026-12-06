@@ -223,9 +223,6 @@ STATIC = """
                     border-radius: 8px; }
 .ds .ds-rail-foot label { font-size: 15px; }
 
-.ds .ds-back { font-size: 17px; font-weight: 600; min-height: 44px; min-width: 44px;
-               padding: 0 14px; border-radius: 8px; }
-.ds .ds-back.is-inline { margin-left: -14px; }
 .ds .ds-title { font-size: 34px; font-weight: 700; font-stretch: condensed; }
 .ds .ds-status { font-size: 16px; }
 .ds .ds-section { font-size: 16px; font-weight: 600; margin-top: 36px; margin-bottom: 10px;
@@ -237,6 +234,8 @@ STATIC = """
 .ds .ds-plate > :first-child { border-top-left-radius: 10px; border-top-right-radius: 10px; }
 .ds .ds-plate > :last-child { border-bottom-left-radius: 10px;
                               border-bottom-right-radius: 10px; }
+.ds .ds-plate-scroll { border-radius: 10px; overflow: hidden; }
+.ds .ds-foot { padding: 12px 36px 14px 36px; border-top: 1px solid transparent; }
 .ds .ds-row { min-height: 56px; padding: 6px 20px; }
 .ds .ds-row.has-sub { min-height: 68px; }
 .ds .ds-row-title { font-size: 18px; }
@@ -305,11 +304,10 @@ COLORS = """
 {T} .ds-sheet, {T} .ds-page {{ background: {sheet}; }}
 {T} .ds-dim, {T} .ds-row-sub, {T} .ds-status, {T} .ds-note, {T} .ds-section,
 {T} .ds-chev {{ color: {dim}; }}
-{T} .ds-plate {{ background: {sheet}; }}
+{T} .ds-plate, {T} .ds-plate-scroll {{ background: {sheet}; }}
 {T} .ds-row, {T} .ds-cell {{ background: {plate}; }}
 {T} button.ds-row:active {{ background: {plate_press}; }}
-{T} .ds-page .ds-back {{ background: transparent; }}
-{T} .ds-page .ds-back:active {{ background: {fill}; }}
+{T} .ds-foot {{ background: {plate}; border-top-color: {seg_off}; }}
 {T} .ds-btn {{ background: {fill}; color: {fg}; }}
 {T} .ds-btn:active {{ background: {fill_press}; }}
 {T} .ds-btn.is-primary {{ background: {accent}; color: {accent_fg}; }}
