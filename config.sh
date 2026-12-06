@@ -122,12 +122,15 @@ if [ -d /usr/lib/python3/dist-packages ] &&
     ln -sfn "$APP/waydroid_pyclip.py" /usr/lib/python3/dist-packages/pyclip.py
 fi
 install -m 644 "$SRC/src/theme.py" "$APP/theme.py"
+install -m 644 "$SRC/src/design.py" "$APP/design.py"
+install -m 644 "$SRC/src/ds.py" "$APP/ds.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
 install -m 644 "$SRC/src/power_menu.py" "$APP/power_menu.py"
 install -m 644 "$SRC/src/preload.py" "$APP/preload.py"
 install -m 644 "$SRC/src/post_update.py" "$APP/post_update.py"
 install -m 644 "$SRC/src/perf.py" "$APP/perf.py"
 install -m 644 "$SRC/src/settings_ui.py" "$APP/settings_ui.py"
+install -m 644 "$SRC/src/settings_frame.py" "$APP/settings_frame.py"
 install -m 644 "$SRC/src/services_ui.py" "$APP/services_ui.py"
 install -m 644 "$SRC/src/tiles.py" "$APP/tiles.py"
 install -m 644 "$SRC/src/first_run.py" "$APP/first_run.py"

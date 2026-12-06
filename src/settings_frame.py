@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – két paneles Beállítások (v0.3, a dizájnrendszer mintaoldala).
+
+Bal oldalon mindig a kategóriasáv (élő összefoglalóval), jobbra a kategória lapja; a
+mélyebb részletek aloldalon nyílnak a jobb panelen belül („← Kijelző” fejléccel).
+A launcher Gtk.Stack-jében „settings” néven él (a régi főlista „settings_old” lett).
+
+Már az új rendszerben: Kijelző (felbontás aloldal, felületméret, animációk, tisztítás) és
+Megjelenés (téma, kiemelőszín). A többi kategória lapja ideiglenesen „híd”: a régi
+oldal(ak)ra visz, amíg az átírásuk el nem készül (lásd docs/DESIGN.md, 4. fejezet).
+"""
+import json
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+import design  # noqa: E402
+import ds  # noqa: E402
+import settings as pth_settings  # noqa: E402
+import theme as pth_theme  # noqa: E402
+
+# (kulcs, név) – a sáv sorrendje
+CATEGORIES = [
+    ("halozat", "Hálózat"),
+    ("kijelzo", "Kijelző"),
+    ("hang", "Hang"),
+    ("megjelenes", "Megjelenés"),
+    ("kezdolap", "Kezdőlap"),
+    ("android", "Android"),
+    ("szolgaltatasok", "Szolgáltatások"),
+    ("hely_ido", "Hely és idő"),
+    ("rendszer", "Rendszer"),
+    ("fejlesztoi", "Fejlesztői"),
+]
+
+# Ideiglenes híd: kategória → régi oldalak (launcher stack név, cím, mit tartalmaz)
+LEGACY = {
+    "halozat": [
+        ("wifi", "WiFi", "Hálózatok keresése és csatlakozás"),
+        ("bt", "Bluetooth", "Hangszóró párosítása, automatikus újracsatlakozás"),
+    ],
+    "hang": [
+        ("audio", "Hang", "Hangerő, hangkimenet (Bluetooth / HDMI), billentyűhang"),
+    ],
+    "kezdolap": [
+        ("tiles", "Csempék", "Sorrend, új csempe, szerkesztés és törlés"),
+        ("home_cfg", "Kezdőlap beállításai", "Home Assistant címe (és a hely, időzóna)"),
+    ],
+    "android": [
+        ("android_cfg", "Android", "Indítás, alvó mód, ablakmód appanként, közös mappa, takarítás"),
+    ],
+    "szolgaltatasok": [
+        ("svc_speaker", "Bemondások", "Hálózati hangszóró, próbahang, zene kezelése, token"),
+        ("svc_smb", "Fájlmegosztás (SMB)", "A Könyvtár mappa megosztása a helyi hálózaton"),
+        ("svc_vnc", "Távoli képernyő (VNC)", "Képernyő elérése SSH-alagúton"),
+        ("svc_ssh", "SSH", "Távoli belépés, kulcsok, párosítás, jelszavas belépés"),
+    ],
+    "hely_ido": [
+        ("home_cfg", "Hely és napkelte, időzóna", "Város, koordináták, gyakori időzónák"),
+        ("sys_cfg", "Dátum és idő", "Pontos idő és időzóna"),
+    ],
+    "rendszer": [
+        ("sys_cfg", "Frissítés", "Linux és pi5-touch-home frissítés, fejlesztői csatorna"),
+        ("perf", "Teljesítmény és hűtés", "Ventilátor, CPU / GPU órajel, táptípus"),
+        ("about", "Névjegy", "Verzió (7 koppintás: fejlesztői mód), gép, SSD, indulás"),
+    ],
+    "fejlesztoi": [
+        ("dev", "Fejlesztői adatok",
+         "Feszültség, hibanapló, SSD-sebesség, terhelésmérés, SSH / VNC, indulás"),
+    ],
+}
+
+SCALE_LO, SCALE_HI, SCALE_STEP = 80, 130, 5
+
+
+def _pct(v):
+    return f"{int(v)}%"
+
+
+class SettingsFrame:
+    def __init__(self, app, m):
+        self.app = app
+        self.m = m
+        self.theme = None
+        self.cats = {}           # kulcs → {"nav": NavStack, "item": Button, "sum": Label}
+        self.current = None
+        self._scale_pending = 1.0
+        self._disp_cur = None
+        self._disp_modes_sig = None
+        self._anim_on = True
+        self.bridge_rows = {}    # kategória → a régi oldalakra vivő sorok (teszt)
+        self.widget =Gtk.Box(css_classes=["ds"], hexpand=True, vexpand=True)
+        self.widget.append(self._build_rail())
+        self.sheet = Gtk.Stack(css_classes=["ds-sheet"], hexpand=True, vexpand=True,
+                               hhomogeneous=True, vhomogeneous=True)
+        self.widget.append(self.sheet)
+        for key, title in CATEGORIES:
+            if key == "kijelzo":
+                nav = self._build_display()
+            elif key == "megjelenes":
+                nav = self._build_appearance()
+            else:
+                nav = ds.NavStack("root", self._build_bridge(key, title).widget)
+            self.cats[key]["nav"] = nav
+            self.sheet.add_named(nav.stack, key)
+        self.set_theme("light")
+        # induláskor csak kiválaszt; az adatok (pl. kijelzőmódok) első látogatáskor töltődnek
+        self.select("kijelzo", animate=False, refresh=False)
+
+    # ------------------------------------------------------------------ sáv
+    def _build_rail(self):
+        S = design.SIZE
+        rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-rail"],
+                       width_request=ds.dp(S["rail"]))
+        rail.set_hexpand(False)   # a sorok hexpand-ja ne terjedjen fel: fix szélességű sáv
+        head = Gtk.Box(css_classes=["ds-rail-head"], spacing=ds.dp(4))
+        back = Gtk.Button(css_classes=["ds-back"], valign=Gtk.Align.CENTER)
+        back.set_child(ds.label("←", ("ds-back-arrow",), xalign=0.5, ellipsize=False))
+        back.connect("clicked", lambda *_: self.app.go_back("home"))
+        head.append(back)
+        head.append(ds.label("Beállítások", ("ds-rail-title",), valign=Gtk.Align.CENTER,
+                             ellipsize=False))
+        rail.append(head)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for key, title in CATEGORIES:
+            b = Gtk.Button(css_classes=["ds-rail-item"])
+            hb = Gtk.Box(spacing=ds.dp(8))
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(1), hexpand=True,
+                         valign=Gtk.Align.CENTER)
+            vb.append(ds.label(title, ("ds-rail-name",)))
+            sub = ds.label("", ("ds-rail-sum",))
+            vb.append(sub)
+            hb.append(vb)
+            dots = None
+            if key == "rendszer":
+                dots = {}
+                for kind in ("linux", "app"):
+                    d = Gtk.Box(css_classes=["ds-dot", f"ds-dot-{kind}"], valign=Gtk.Align.CENTER)
+                    d.set_visible(False)
+                    dots[kind] = d
+                    hb.append(d)
+            b.set_child(hb)
+            b.connect("clicked", lambda _b, k=key: self.select(k))
+            if key == "fejlesztoi":
+                b.set_visible(bool(self.m.SETTINGS.get("developer_mode")))
+            box.append(b)
+            self.cats[key] = {"item": b, "sum": sub, "dots": dots}
+        foot = Gtk.Button(css_classes=["ds-rail-foot"], halign=Gtk.Align.START)
+        foot.set_child(ds.label("Régi Beállítások nézet", ellipsize=False))
+        foot.connect("clicked", lambda *_: self.app.show("settings_old"))
+        box.append(foot)
+        self.rail_scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.rail_scroll.set_kinetic_scrolling(True)
+        self.rail_scroll.set_overlay_scrolling(True)
+        self.rail_scroll.set_child(box)
+        rail.append(self.rail_scroll)
+        return rail
+
+    def select(self, key, animate=True, refresh=True):
+        if key not in self.cats:
+            return
+        if key == self.current:
+            self.cats[key]["nav"].pop(animate)   # újra a kategóriára: vissza a gyökérre
+            return
+        prev = self.current
+        self.current = key
+        for k, c in self.cats.items():
+            ds.set_class(c["item"], "is-open", k == key)
+        on = animate and self._anim_on
+        self.sheet.set_transition_type(
+            Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE)
+        self.sheet.set_transition_duration(design.MOTION["category"] if on else 0)
+        self.sheet.set_visible_child_name(key)
+        if prev is not None:
+            self.cats[prev]["nav"].reset()
+        if refresh:
+            self._on_category(key)
+
+    def open(self, path, animate=False):
+        """Pl. "kijelzo" vagy "kijelzo/felbontas" (teszt és mérés)."""
+        parts = path.split("/")
+        self.select(parts[0], animate=animate)
+        if len(parts) > 1:
+            self.cats[parts[0]]["nav"].push(parts[1], animate=animate)
+            self._on_sub(parts[0], parts[1])
+
+    def push(self, sub):
+        self.cats[self.current]["nav"].push(sub, animate=self._anim_on)
+        self._on_sub(self.current, sub)
+
+    def back(self):
+        """← az aloldalon; ha a gyökéren vagyunk, False."""
+        return self.cats[self.current]["nav"].pop(animate=self._anim_on)
+
+    def current_scroller(self):
+        nav = self.cats[self.current]["nav"]
+        w = nav.stack.get_visible_child()
+        todo = [w]
+        while todo:
+            x = todo.pop(0)
+            if isinstance(x, Gtk.ScrolledWindow):
+                return x
+            c = x.get_first_child()
+            while c is not None:
+                todo.append(c)
+                c = c.get_next_sibling()
+        return None
+
+    def apply_animations(self, on):
+        self._anim_on = bool(on)
+        for c in self.cats.values():
+            c["nav"].duration = design.MOTION["subpage"] if on else 0
+
+    def set_theme(self, theme):
+        if theme == self.theme:
+            return
+        if self.theme:
+            self.widget.remove_css_class(f"ds-{self.theme}")
+        self.theme = theme
+        self.widget.add_css_class(f"ds-{theme}")
+        if hasattr(self, "theme_note"):
+            self._appearance_refresh()
+
+    # ------------------------------------------------------------------ frissítés
+    def on_show(self):
+        self.refresh_rail()
+        self._on_category(self.current)
+
+    def tick(self):
+        """5 mp-enként, amíg a Beállítások látszik (settings_ui._tick_active)."""
+        if self.current == "kijelzo":
+            self._disp_read()
+
+    def _on_category(self, key):
+        if key == "kijelzo":
+            self._display_refresh()
+        elif key == "megjelenes":
+            self._appearance_refresh()
+
+    def _on_sub(self, key, sub):
+        if key == "kijelzo" and sub == "felbontas":
+            self._disp_read()
+
+    def refresh_rail(self):
+        for key, text in self.summaries().items():
+            c = self.cats.get(key)
+            if c is not None:
+                c["sum"].set_label(text)
+        dev = bool(self.m.SETTINGS.get("developer_mode"))
+        self.cats["fejlesztoi"]["item"].set_visible(dev)
+        if not dev and self.current == "fejlesztoi":
+            self.select("rendszer", animate=False)
+        dots = self.cats["rendszer"]["dots"]
+        for kind in ("linux", "app"):
+            src = getattr(self.app, f"st_dot_{kind}", None)
+            dots[kind].set_visible(bool(src is not None and src.get_visible()))
+
+    def summaries(self):
+        """Élő, egysoros összefoglaló kategóriánként (a sáv második sora)."""
+        cfg = self.m.SETTINGS
+        app = self.app
+
+        def lbl(name):
+            w = getattr(app, name, None)
+            return w.get_label() if w is not None else "…"
+
+        wifi = lbl("st_wifi")
+        bt = lbl("st_bt")
+        net = wifi if bt in ("…", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
+        ds_ = self.m.display_state()
+        mode = str(ds_.get("mode", "1280x720")).replace("x", "×")
+        sf = round(float(ds_.get("scale_factor") or 1.0) * 100)
+        mode_name = dict(design.THEME_MODES).get(design.theme_mode(cfg), "")
+        if design.theme_mode(cfg) == "auto":
+            mode_name += f", most {'világos' if self.theme == 'light' else 'sötét'}"
+        tiles = sum(1 for t in cfg.get("tiles", []) if t.get("enabled", True))
+        loc = (cfg.get("location") or {}).get("name", "Budapest")
+        out = {
+            "halozat": net,
+            "kijelzo": f"{mode}, felületméret {sf}%",
+            "hang": f"Hangerő {lbl('st_vol')}",
+            "megjelenes": mode_name,
+            "kezdolap": f"{tiles} csempe",
+            "hely_ido": f"{loc}, {cfg.get('timezone', 'Europe/Budapest')}",
+            "fejlesztoi": "Csak teszteléshez",
+        }
+        if getattr(app, "android_ui", None) is not None:
+            out["android"] = app.android_ui.menu_summary().replace(" · ", ", ")
+        if getattr(app, "services_ui", None) is not None:
+            out["szolgaltatasok"] = app.services_ui.menu_summary().replace(" · ", ", ")
+        if hasattr(app, "update_summary_text"):
+            out["rendszer"] = app.update_summary_text().replace(" · ", ", ")
+        return out
+
+    # ------------------------------------------------------------------ híd (régi oldalak)
+    def _build_bridge(self, key, title):
+        page = ds.Page(title)
+        plate = page.section()
+        for name, row_title, sub in LEGACY.get(key, []):
+            if name == "sys_cfg" and key == "rendszer" and pth_settings.has_gnome_desktop():
+                sub += ", GNOME asztal"
+            row = ds.nav_row(row_title, sub, on_tap=lambda n=name: self.app.show(n))
+            plate.append(row.widget)
+            self.bridge_rows.setdefault(key, []).append(row.widget)
+        page.note("Ez a rész még a korábbi elrendezésben nyílik meg; az új nézete a "
+                  "következő lépésben készül el.")
+        return page
+
+    # ------------------------------------------------------------------ Kijelző
+    def _build_display(self):
+        page = ds.Page("Kijelző")
+        self.disp_page = page
+        plate = page.section("Felbontás és méret")
+        self.res_row = ds.nav_row("Felbontás", "Kisebb felbontás, kisebb GPU-terhelés",
+                                  value="…", on_tap=lambda: self.push("felbontas"))
+        plate.append(self.res_row.widget)
+        self.scale_cell = ds.LevelCell(
+            "Felületméret", SCALE_LO, SCALE_HI, SCALE_STEP, 100, fmt=_pct,
+            on_change=self._scale_changed,
+            subtitle="Minden elem mérete, felbontástól függetlenül")
+        self.scale_reset = self.scale_cell.add_action(
+            ds.button("Alap (100%)", lambda: self._scale_set(100)))
+        self.scale_apply = self.scale_cell.add_action(
+            ds.button("Alkalmazás", self._scale_apply, kind="primary"))
+        self.scale_note = ds.label("", ("ds-note",), hexpand=True, xalign=1.0,
+                                   valign=Gtk.Align.CENTER)
+        self.scale_cell.add_action(self.scale_note)
+        plate.append(self.scale_cell.widget)
+
+        plate = page.section("Mozgás")
+        self.anim_row = ds.SwitchRow("Animációk", "Oldalváltás, gombnyomás és az időzítő átmenete",
+                                     on_toggle=self._anim_set)
+        plate.append(self.anim_row.widget)
+
+        plate = page.section("Tisztítás")
+        row, _btn = ds.action_row("Képernyő tisztítása", "30 másodpercig nem reagál érintésre",
+                                  "Zárolás", self._clean)
+        plate.append(row.widget)
+
+        nav = ds.NavStack("root", page.widget)
+        nav.add("felbontas", self._build_resolution())
+        return nav
+
+    def _build_resolution(self):
+        page = ds.Page("Felbontás", back_label="Kijelző", on_back=self.back)
+        self.res_page = page
+        self.res_plate = page.section("Elérhető módok")
+        self.res_radios = {}
+        page.note("A kisebb felbontás kevésbé terheli a videokártyát; a felület fizikai mérete "
+                  "nem változik. Váltáskor a felület újraindul, és 15 másodperc alatt jóvá kell "
+                  "hagynod, különben visszaáll az előző mód.")
+        plate = page.section("Most")
+        self.res_hz = ds.Row("Frissítési gyakoriság", value="…")
+        plate.append(self.res_hz.widget)
+        self.res_scale = ds.Row("Tényleges méretarány", "A felület képpontjainak szorzója",
+                                value="…")
+        plate.append(self.res_scale.widget)
+        return page.widget
+
+    def _display_refresh(self):
+        st = self.m.display_state()
+        cur_f = float(st.get("scale_factor") or 1.0)
+        self._scale_pending = cur_f
+        self.scale_cell.set_value(round(cur_f * 100))
+        self._scale_ui()
+        self._anim_on_ui()
+        self._disp_read()
+
+    def _anim_on_ui(self):
+        self.anim_row.set_active(bool((self.m.SETTINGS.get("display") or {}).get("animations", True)))
+
+    def _disp_read(self):
+        def done(_rc, out, _err):
+            try:
+                self._disp_show(json.loads(out))
+            except ValueError:
+                self._disp_show(None)
+        self.m.run_async(["python3", self.m.DISPLAY_SCRIPT, "modes"], done, 15)
+
+    def _disp_show(self, d):
+        cur = d.get("current") if d else None
+        if not cur:
+            self._disp_cur = None
+            self.res_row.set_value("nem állítható")
+            self.res_row.set_subtitle("Nincs wlr-randr, vagy nem panel módban fut")
+            self.res_hz.set_value("–")
+            self.res_scale.set_value(f"{self.m.num(self.m.UI_SCALE, 2)}×")
+            return
+        w, h, r = cur
+        self._disp_cur = (w, h)
+        hz = f"{r:.0f} Hz" if r else "–"
+        self.res_row.set_value(f"{w}×{h}")
+        self.res_hz.set_value(hz)
+        self.res_scale.set_value(f"{self.m.num(self.m.UI_SCALE, 2)}×")
+        modes = d.get("modes") or []
+        sig = ((w, h), tuple((mi["w"], mi["h"]) for mi in modes))
+        if sig != self._disp_modes_sig:
+            self._disp_modes_sig = sig
+            self.m.clear(self.res_plate)
+            self.res_radios = {}
+            for mi in modes:
+                key = (mi["w"], mi["h"])
+                sub = "FullHD, a kijelző saját felbontása" if key == (1920, 1080) else (
+                    "Alap, kisebb GPU-terhelés" if key == (1280, 720) else None)
+                rr = ds.RadioRow(f"{mi['w']}×{mi['h']}", sub, selected=key == (w, h),
+                                 on_tap=lambda mm=mi: self._disp_set(mm))
+                self.res_radios[key] = rr
+                self.res_plate.append(rr.widget)
+            if not modes:
+                self.res_plate.append(ds.Row("A kijelző csak ezt a módot kínálja",
+                                             value=f"{w}×{h}").widget)
+        self._scale_ui()
+
+    def _disp_set(self, mi):
+        key = (mi["w"], mi["h"])
+        if key == self._disp_cur:
+            return
+        for k, rr in self.res_radios.items():
+            rr.set_selected(k == key)
+            rr.widget.set_sensitive(False)
+        self.res_page.set_status(f"Váltás {mi['w']}×{mi['h']}-ra, a felület újraindul…")
+        self.m.spawn(["python3", self.m.DISPLAY_SCRIPT, "set", f"{mi['w']}x{mi['h']}"])
+
+    def _scale_changed(self, v):
+        self._scale_pending = round(v / 100.0, 2)
+        self._scale_ui()
+
+    def _scale_set(self, pct):
+        self.scale_cell.set_value(pct)
+        self._scale_changed(pct)
+
+    def _scale_ui(self):
+        cur_f = float(self.m.display_state().get("scale_factor") or 1.0)
+        changed = abs(self._scale_pending - cur_f) >= 0.005
+        self.scale_apply.set_sensitive(changed)
+        self.scale_reset.set_sensitive(abs(self._scale_pending - 1.0) >= 0.005)
+        self.scale_note.set_label("A felület újraindul" if changed else "")
+
+    def _scale_apply(self):
+        f = self._scale_pending
+        self.disp_page.set_status(f"Felületméret {int(round(f * 100))}%, a felület újraindul…")
+        self.scale_apply.set_sensitive(False)
+        self.m.spawn(["python3", self.m.DISPLAY_SCRIPT, "scale", f"{f:.2f}"])
+
+    def _anim_set(self, on):
+        self.m.SETTINGS.setdefault("display", {})["animations"] = bool(on)
+        pth_settings.save(self.m.SETTINGS)
+        self.app.apply_animations()
+        self.disp_page.set_status("Animációk bekapcsolva" if on else "Animációk kikapcsolva")
+
+    def _clean(self):
+        su = self.app.settings_ui
+        su.clean_return = "settings"
+        su.start_clean_lock()
+
+    # ------------------------------------------------------------------ Megjelenés
+    def _build_appearance(self):
+        page = ds.Page("Megjelenés")
+        self.app_page = page
+        plate = page.section("Téma")
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                       spacing=ds.dp(10))
+        self.theme_choice = ds.Choice(design.THEME_MODES, design.theme_mode(self.m.SETTINGS),
+                                      self._theme_set)
+        cell.append(self.theme_choice.widget)
+        self.theme_note = ds.label("", ("ds-row-sub",), wrap=True)
+        cell.append(self.theme_note)
+        plate.append(cell)
+
+        plate = page.section("Kiemelőszín")
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                       spacing=ds.dp(10))
+        opts = []
+        for key, (day, _night, name) in pth_theme.ACCENT_PRESETS.items():
+            opts.append((key, name.replace(" (alapértelmezett)", ""), day))
+        self.accent_choice = ds.Choice(opts, self._accent_key(), self._accent_set)
+        cell.append(self.accent_choice.widget)
+        cell.append(ds.label("A kiválasztott és bekapcsolt elemek színe az egész felületen; "
+                             "az időzítő narancsa nem változik.", ("ds-row-sub",), wrap=True))
+        plate.append(cell)
+        return ds.NavStack("root", page.widget)
+
+    def _accent_key(self):
+        k = (self.m.SETTINGS.get("display") or {}).get("accent")
+        return k if k in pth_theme.ACCENT_PRESETS else pth_theme.DEFAULT_ACCENT
+
+    def _appearance_refresh(self):
+        mode = design.theme_mode(self.m.SETTINGS)
+        self.theme_choice.set_selected(mode)
+        self.accent_choice.set_selected(self._accent_key())
+        if mode == "auto":
+            rise, sset = self.m.sun_events(self.m.now().date())
+            if rise and sset:
+                txt = (f"Napkeltétől napnyugtáig világos (ma {self.m.hm(rise)}–{self.m.hm(sset)}), "
+                       "utána sötét. A kezdőlap háttere közben az égboltot követi.")
+            else:
+                txt = "A nap állása szerint világos vagy sötét (ma nincs napkelte / napnyugta)."
+        elif mode == "light":
+            txt = "Mindig világos; a kezdőlap a nappali égbolt színét kapja."
+        else:
+            txt = "Mindig sötét; a kezdőlap az éjszakai égbolt színét kapja."
+        self.theme_note.set_label(txt)
+
+    def _theme_set(self, mode):
+        self.m.SETTINGS.setdefault("display", {})["theme"] = mode
+        pth_settings.save(self.m.SETTINGS)
+        self.app._recolor()
+        self._appearance_refresh()
+        self.refresh_rail()
+        self.app_page.set_status("Téma: " + dict(design.THEME_MODES)[mode])
+
+    def _accent_set(self, key):
+        self.m.SETTINGS.setdefault("display", {})["accent"] = key
+        pth_settings.save(self.m.SETTINGS)
+        # a dizájnrendszer CSS-e a kiemelőszínnel együtt épül újra (ritka művelet)
+        GLib.idle_add(lambda: (self.app.apply_design_css(), self.app._recolor(), False)[2])
+        self.app_page.set_status("Kiemelőszín: " + pth_theme.ACCENT_PRESETS[key][2]
+                                 .replace(" (alapértelmezett)", ""))

@@ -2,7 +2,8 @@
 """Pi5 Touch Home – Android-szerű Beállítások főlista és aloldalak.
 
 Oldalak (mindegyikből ← Vissza a főlistára, a dokk Kezdőlap gombja a kezdőlapra):
-  settings  – Beállítások főlista (9 + rejtett 10. Fejlesztői beállítások)
+  settings_old – a régi Beállítások főlista (9 + rejtett 10. Fejlesztői beállítások); a
+              „settings” név a két paneles keret (settings_frame.py, v0.3)
   wifi      – 1. WiFi (a launcher meglévő WiFi oldala)
   bt        – 2. Bluetooth (meglévő BT oldal + automatikus újracsatlakozás)
   audio     – 3. Hang (hangerő, kimenet, billentyűhang)
@@ -145,6 +146,7 @@ class SettingsUI:
         self._ip_cache = None
         self._ip_ts = 0.0
         self._ip_fetching = False
+        self.clean_return = "display"   # tisztítás után ide: régi Kijelző / új keret
 
     # ---------- közös oldalváz ----------
     def _page(self, title, back_to="settings"):
@@ -175,7 +177,8 @@ class SettingsUI:
 
     def add_all_pages(self, stack):
         """Minden Beállítások oldalt regisztrál a launcher Gtk.Stack-jébe."""
-        stack.add_named(self._build_menu(), "settings")
+        # A régi főlista; a „settings” név a két paneles keret (settings_frame.py)
+        stack.add_named(self._build_menu(), "settings_old")
         stack.add_named(self._build_audio(), "audio")
         stack.add_named(self._build_display(), "display")
         stack.add_named(self._build_clean(), "clean")
@@ -187,8 +190,10 @@ class SettingsUI:
 
     def on_show(self, name):
         """Oldalváltáskor a megfelelő oldal frissítése."""
-        if name == "settings":
+        if name in ("settings", "settings_old"):
             self.refresh_menu()
+            if name == "settings" and getattr(self.app, "settings_frame", None) is not None:
+                self.app.settings_frame.on_show()
         elif name == "audio":
             self.refresh_audio()
         elif name == "display":
@@ -207,7 +212,7 @@ class SettingsUI:
         if name == "audio":
             if not self._audio_src:
                 self._audio_src = GLib.timeout_add_seconds(2, self._tick_audio)
-        if name in ("settings", "display", "perf", "about", "dev", "sys_cfg"):
+        if name in ("settings", "settings_old", "display", "perf", "about", "dev", "sys_cfg"):
             if not self._refresh_src:
                 self._refresh_src = GLib.timeout_add_seconds(5, self._tick_active)
 
@@ -223,8 +228,10 @@ class SettingsUI:
     def _tick_active(self):
         cur = self.app.stack.get_visible_child_name()
         self._refresh_tick += 1
-        if cur == "settings":
+        if cur in ("settings", "settings_old"):
             self.refresh_menu()
+            if cur == "settings" and getattr(self.app, "settings_frame", None) is not None:
+                self.app.settings_frame.tick()
             return True
         if cur == "display":
             self._disp_read()
@@ -364,6 +371,9 @@ class SettingsUI:
         chk = f" · {self.app.check_summary}" if self.app.check_summary else ""
         self._menu_subs["about"].set_label(f"Verzió {ver}{chk}")
         self.menu_status.set_label("")
+        # a két paneles keret kategóriasávja ugyanezekből az adatokból frissül
+        if getattr(self.app, "settings_frame", None) is not None:
+            self.app.settings_frame.refresh_rail()
 
     # ==================================================================
     # 3. HANG (audio) – Frissítés gomb nélkül, élőben frissül
@@ -819,8 +829,7 @@ class SettingsUI:
         self._clean_left -= 1
         if self._clean_left <= 0:
             self._clean_src = 0
-            self.app.show("display", push=False)
-            self.disp_status.set_label("Érintészár feloldva")
+            self._clean_finish()
             return False
         self.clean_count.set_label(str(self._clean_left))
         return True
@@ -829,7 +838,15 @@ class SettingsUI:
         if self._clean_src:
             GLib.source_remove(self._clean_src)
             self._clean_src = 0
-        self.app.show("display", push=False)
+        self._clean_finish()
+
+    def _clean_finish(self):
+        target, self.clean_return = self.clean_return, "display"
+        self.app.show(target, push=False)
+        if target == "display":
+            self.disp_status.set_label("Érintészár feloldva")
+        elif getattr(self.app, "settings_frame", None) is not None:
+            self.app.settings_frame.disp_page.set_status("Érintészár feloldva")
 
     # ==================================================================
     # 5. KEZDŐLAP (home_cfg)

@@ -236,12 +236,15 @@ _PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 _PERF_T_MOD0 = time.perf_counter()
 import android_ui as pth_android_ui  # noqa: E402
 import audio as pth_audio  # noqa: E402
+import design as pth_design  # noqa: E402
+import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
+import settings_frame as pth_settings_frame  # noqa: E402
 import settings_ui as pth_settings_ui  # noqa: E402
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
@@ -1355,6 +1358,12 @@ class Launcher(Gtk.Application):
         self.dyn = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), self.dyn, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        # v0.3 dizájnrendszer (design.py / ds.py): mindkét téma egyszerre, .ds alá szűkítve
+        pth_ds.init(UI_SCALE)
+        self.ds_css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), self.ds_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+        self.apply_design_css()
         _t_css_ms = (time.perf_counter() - _t_css0) * 1000.0
         pth_perf.mark("css_load", _t_css_ms)
 
@@ -1386,6 +1395,9 @@ class Launcher(Gtk.Application):
         self.services_ui.add_all_pages(self.stack)
         self.android_ui = pth_android_ui.AndroidUI(self, sys.modules[__name__])
         self.android_ui.add_pages(self.stack)
+        # Két paneles Beállítások (v0.3): „settings”; a régi főlista „settings_old”
+        self.settings_frame = pth_settings_frame.SettingsFrame(self, sys.modules[__name__])
+        self.stack.add_named(self.settings_frame.widget, "settings")
         self.updates_panel = pth_updates.UpdatesPanel(
             self, sys.modules[__name__], self.settings_ui.updates_box)
         self.settings_ui.updates_widget = self.updates_panel
@@ -1520,6 +1532,9 @@ class Launcher(Gtk.Application):
                                     "Bekapcsolás", "svc_smb", lambda _pw: None)
             elif dp == "clean":
                 self.settings_ui.start_clean_lock()
+            elif dp.startswith("settings:"):      # pl. settings:kijelzo/felbontas
+                self.show("settings")
+                self.settings_frame.open(dp.split(":", 1)[1])
             else:
                 self.show(dp)
         demo_clk = os.environ.get("PTH_DEMO_CLOCK")
@@ -1581,9 +1596,26 @@ class Launcher(Gtk.Application):
         else:
             provider.load_from_data(css.encode())
 
+    def apply_design_css(self):
+        """A dizájnrendszer CSS-e (induláskor és kiemelőszín-váltáskor)."""
+        preset = (SETTINGS.get("display") or {}).get("accent")
+        self._css_load(self.ds_css, pth_design.build_css(UI_SCALE, preset))
+
+    def theme_mode(self):
+        demo = os.environ.get("PTH_DEMO_THEME")  # csak teszteléshez: light | dark | auto
+        return demo if demo in ("light", "dark", "auto") else pth_design.theme_mode(SETTINGS)
+
     def _recolor(self):
         n = now()
-        ground = sky_color(sun_elevation(n))
+        mode = self.theme_mode()
+        elev = sun_elevation(n)
+        # Automatikusan a régi oldalak és a kezdőlap az élő égboltot követik (mint eddig),
+        # rögzített témánál a nappali / éjszakai égbolt színét kapják.
+        ground = sky_color(elev) if mode == "auto" else pth_design.FIXED_GROUND[mode]
+        if getattr(self, "settings_frame", None) is not None:
+            rise, sset = sun_events(n.date())
+            self.settings_frame.set_theme(
+                pth_design.resolve_theme(mode, n, rise, sset, sun_up=elev > 0))
         preset = (SETTINGS.get("display") or {}).get("accent")
         c = pth_theme.build_palette(ground, preset)
         if c != self.colors:
@@ -1609,6 +1641,8 @@ class Launcher(Gtk.Application):
         if hasattr(self, "tstack"):
             self.tstack.set_transition_type(ttype)
             self.tstack.set_transition_duration(160 if on else 0)
+        if getattr(self, "settings_frame", None) is not None:
+            self.settings_frame.apply_animations(on)
         if self.win:
             if on:
                 self.win.remove_css_class("no-anim")
@@ -1801,6 +1835,12 @@ class Launcher(Gtk.Application):
                     b.set_state_flags(self._PRESS_FLAGS, False)
                 tap["rel"] = self._press_releases
                 print(f"PRESS tap ready rows={len(tap['rows'])}", flush=True)
+                # a külső (wlrctl) kattintás célja: a Hang kategória „Hang” sora → audio
+                target = self.settings_frame.bridge_rows["hang"][0]
+                ok, r = target.compute_bounds(self.win)
+                if ok:
+                    print(f"PRESS tap target x={r.get_x() + r.get_width() / 2:.0f} "
+                          f"y={r.get_y() + r.get_height() / 2:.0f}", flush=True)
 
             def wait_for(cond, then, limit=150):
                 def poll(n=0):
@@ -1824,6 +1864,7 @@ class Launcher(Gtk.Application):
                     flush=True), print("PRESS done", flush=True), False)[2])
 
             self.show("settings")
+            self.settings_frame.select("hang", animate=False)
             GLib.timeout_add(500, lambda: (tap_mark(), wait_for(
                 lambda: self._press_releases > tap["rel"], after_release), False)[2])
             return False

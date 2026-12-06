@@ -2,6 +2,14 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 felület, 1. lépcső – dizájnrendszer és két paneles Beállítások:** új `src/design.py`
+  (tokenek, világos / sötét paletta, CSS) és `src/ds.py` (listasor, kapcsoló, főzőlap-csúszka,
+  választó, rádió, gomb, aloldal-fejléc), leírás: `docs/DESIGN.md`. A Beállítások két paneles lett
+  (`src/settings_frame.py`): bal oldalon mindig a kategóriasáv élő összefoglalóval, jobbra a
+  kategória; a Kijelző (felbontás aloldallal, felületméret, animációk, tisztítás) és az új
+  Megjelenés (téma: Világos / Sötét / Automatikus napkelte–napnyugta szerint, kiemelőszín) már az
+  új rendszerben készült, a többi kategória egyelőre a régi oldalakat nyitja meg. A régi főlista
+  „Régi Beállítások nézet”-ként elérhető marad. Új beállítások: `display.theme`, `display.accent`.
 - **Önálló GTK alap appok (GNOME nélkül):** `nautilus` + `gvfs-backends`, `loupe`, `papers`,
   `gnome-text-editor`, `gnome-calculator`, `gnome-console` (`kgx`) bekerült a `packages.txt`-be
   (`# keep`). A `setup.sh` és `config.sh` GNOME nélküli rendszeren `xdg-desktop-portal-gnome-`
