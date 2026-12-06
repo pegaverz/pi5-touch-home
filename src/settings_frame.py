@@ -3,13 +3,14 @@
 
 Bal oldalon mindig a kategóriasáv (élő összefoglalóval), jobbra a kategória lapja; a
 mélyebb részletek aloldalon nyílnak a jobb panelen belül („← Kijelző” fejléccel).
-A launcher Gtk.Stack-jében „settings” néven él (a régi főlista „settings_old” lett).
+A launcher Gtk.Stack-jében „settings” néven él; mellette csak a képernyőtisztítás zárlapja
+(„clean”) tartozik ide. A v0.3 B körétől minden kategória az új rendszerben van:
+Kijelző és Megjelenés (itt), Hálózat (settings_net.py), Hang (settings_sound.py), Kezdőlap
+(settings_home.py), Android (settings_android.py), Szolgáltatások (settings_services.py),
+Hely és idő (settings_place.py), Rendszer (settings_system.py), Fejlesztői (settings_dev.py).
+A régi oldalak és a „Régi Beállítások nézet” megszűntek (docs/DESIGN.md, 6–7. fejezet).
 
-Már az új rendszerben: Kijelző (felbontás aloldal, felületméret, animációk, tisztítás),
-Megjelenés (téma, kiemelőszín), és a 2. lépcső A körében Hálózat (settings_net.py), Hang
-(settings_sound.py), Kezdőlap (settings_home.py), Android (settings_android.py). A többi
-kategória lapja ideiglenesen „híd”: a régi oldal(ak)ra visz, amíg az átírásuk el nem
-készül (lásd docs/DESIGN.md, 6–7. fejezet).
+A látható kategória 5 mp-enként frissül (tick), amíg a Beállítások látszik.
 
 Egy kategória-objektum (impl) felülete: .nav (ds.NavStack), on_show(), on_sub(név),
 tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor) és on_status() (a kezdőlap
@@ -17,19 +18,25 @@ tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor) és on_status()
 """
 import json
 import os
+import threading
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
+import android_ui  # noqa: E402
 import design  # noqa: E402
 import ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import settings_android  # noqa: E402
+import settings_dev  # noqa: E402
 import settings_home  # noqa: E402
 import settings_net  # noqa: E402
+import settings_place  # noqa: E402
+import settings_services  # noqa: E402
 import settings_sound  # noqa: E402
+import settings_system  # noqa: E402
 import theme as pth_theme  # noqa: E402
 
 # (kulcs, név) – a sáv sorrendje
@@ -46,37 +53,20 @@ CATEGORIES = [
     ("fejlesztoi", "Fejlesztői"),
 ]
 
-# Ideiglenes híd: kategória → régi oldalak (launcher stack név, cím, mit tartalmaz)
-# Az új rendszerben kész kategóriák (a többi híd)
 PREBUILD_DELAY_MS = 4000   # induláskor ennyi után kezdi a lusta kategóriák felépítését
 PREBUILD_GAP_MS = 250
+TICK_SEC = 5
+CLEAN_SECONDS = 30
+# A Kijelző és a Megjelenés itt épül fel; a többi kategória saját modulban, lustán
 IMPLS = {
     "halozat": settings_net.NetworkCategory,
     "hang": settings_sound.SoundCategory,
     "kezdolap": settings_home.HomeCategory,
     "android": settings_android.AndroidCategory,
-}
-
-LEGACY = {
-    "szolgaltatasok": [
-        ("svc_speaker", "Bemondások", "Hálózati hangszóró, próbahang, zene kezelése, token"),
-        ("svc_smb", "Fájlmegosztás (SMB)", "A Könyvtár mappa megosztása a helyi hálózaton"),
-        ("svc_vnc", "Távoli képernyő (VNC)", "Képernyő elérése SSH-alagúton"),
-        ("svc_ssh", "SSH", "Távoli belépés, kulcsok, párosítás, jelszavas belépés"),
-    ],
-    "hely_ido": [
-        ("home_cfg", "Hely és napkelte, időzóna", "Város, koordináták, gyakori időzónák"),
-        ("sys_cfg", "Dátum és idő", "Pontos idő és időzóna"),
-    ],
-    "rendszer": [
-        ("sys_cfg", "Frissítés", "Linux és pi5-touch-home frissítés, fejlesztői csatorna"),
-        ("perf", "Teljesítmény és hűtés", "Ventilátor, CPU / GPU órajel, táptípus"),
-        ("about", "Névjegy", "Verzió (7 koppintás: fejlesztői mód), gép, SSD, indulás"),
-    ],
-    "fejlesztoi": [
-        ("dev", "Fejlesztői adatok",
-         "Feszültség, hibanapló, SSD-sebesség, terhelésmérés, SSH / VNC, indulás"),
-    ],
+    "szolgaltatasok": settings_services.ServicesCategory,
+    "hely_ido": settings_place.PlaceCategory,
+    "rendszer": settings_system.SystemCategory,
+    "fejlesztoi": settings_dev.DeveloperCategory,
 }
 
 SCALE_LO, SCALE_HI, SCALE_STEP = 80, 130, 5
@@ -97,25 +87,26 @@ class SettingsFrame:
         self._disp_cur = None
         self._disp_modes_sig = None
         self._anim_on = True
-        self.bridge_rows = {}    # kategória → a régi oldalakra vivő sorok (teszt)
+        self._tick_src = 0
+        self._clean_src = 0
+        self._clean_left = 0
+        self.clean_return = "settings"
         self.widget = Gtk.Box(css_classes=["ds"], hexpand=True, vexpand=True)
         self.widget.append(self._build_rail())
         self.sheet = Gtk.Stack(css_classes=["ds-sheet"], hexpand=True, vexpand=True,
                                hhomogeneous=True, vhomogeneous=True)
         self.widget.append(self.sheet)
-        for key, title in CATEGORIES:
+        for key, _title in CATEGORIES:
             impl = None
             if key == "kijelzo":
                 nav = self._build_display()
             elif key == "megjelenes":
                 nav = self._build_appearance()
-            elif key in IMPLS:
-                # az új kategóriák az első látogatáskor (vagy induláskor tétlen időben) épülnek
+            else:
+                # a többi kategória az első látogatáskor (vagy induláskor tétlen időben) épül
                 # fel: így a kezdőlap első képkockáját nem késleltetik
                 nav = ds.NavStack("root", Gtk.Box())
                 self.cats[key]["lazy"] = True
-            else:
-                nav = ds.NavStack("root", self._build_bridge(key, title).widget)
             self.cats[key]["impl"] = impl
             self.cats[key]["nav"] = nav
             self.sheet.add_named(nav.stack, key)
@@ -145,6 +136,13 @@ class SettingsFrame:
                 GLib.timeout_add(PREBUILD_GAP_MS, self._prebuild_next)
                 break
         return False
+
+    def bg(self, work, done):
+        """work() háttérszálon, done(eredmény) a fő szálon (a kategóriák közös segédje)."""
+        def run():
+            res = work()
+            GLib.idle_add(lambda: (done(res), False)[1])
+        threading.Thread(target=run, daemon=True).start()
 
     # ------------------------------------------------------------------ sáv
     def _build_rail(self):
@@ -185,10 +183,6 @@ class SettingsFrame:
                 b.set_visible(bool(self.m.SETTINGS.get("developer_mode")))
             box.append(b)
             self.cats[key] = {"item": b, "sum": sub, "dots": dots, "icon": icon}
-        foot = Gtk.Button(css_classes=["ds-rail-foot"], halign=Gtk.Align.START)
-        foot.set_child(ds.label("Régi Beállítások nézet", ellipsize=False))
-        foot.connect("clicked", lambda *_: self.app.show("settings_old"))
-        box.append(foot)
         self.rail_scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.rail_scroll.set_kinetic_scrolling(True)
         self.rail_scroll.set_overlay_scrolling(True)
@@ -323,9 +317,19 @@ class SettingsFrame:
         self.refresh_rail()
         self._on_category(self.current)
         self.scroll_rail_to(self.current)
+        if not self._tick_src:
+            self._tick_src = GLib.timeout_add_seconds(TICK_SEC, self._tick_timer)
+
+    def _tick_timer(self):
+        if self.app.stack.get_visible_child_name() != "settings":
+            self._tick_src = 0
+            return False
+        self.refresh_rail()
+        self.tick()
+        return True
 
     def tick(self):
-        """5 mp-enként, amíg a Beállítások látszik (settings_ui._tick_active)."""
+        """5 mp-enként, amíg a Beállítások látszik."""
         if self.current == "kijelzo":
             self._disp_read()
         impl = self.cats[self.current].get("impl")
@@ -388,44 +392,44 @@ class SettingsFrame:
             mode_name += f", most {'világos' if self.theme == 'light' else 'sötét'}"
         tiles = sum(1 for t in cfg.get("tiles", []) if t.get("enabled", True))
         aud = cfg.get("audio") or {}
+        vol = getattr(app, "volume", None)
+        if vol is None:
+            vol_txt = "Hangerő most nem olvasható"
+        elif getattr(app, "muted", False):
+            vol_txt = "Némítva"
+        else:
+            vol_txt = f"Hangerő {vol}%"
         loc = (cfg.get("location") or {}).get("name", "Budapest")
         out = {
             "halozat": net,
             "kijelzo": f"{mode}, felületméret {sf}%",
-            "hang": f"Hangerő {lbl('st_vol')}, " + (
+            "hang": vol_txt + ", " + (
                 f"billentyűhang {aud.get('keyclick_volume', 10)}%"
                 if aud.get("keyclick_enabled", True) else "billentyűhang ki"),
             "megjelenes": mode_name,
             "kezdolap": f"{tiles} csempe",
-            "hely_ido": f"{loc}, {cfg.get('timezone', 'Europe/Budapest')}",
+            "hely_ido": self._place_summary(loc),
             "fejlesztoi": "Csak teszteléshez",
         }
-        if getattr(app, "android_ui", None) is not None:
-            out["android"] = app.android_ui.menu_summary().replace(" · ", ", ")
-        if getattr(app, "services_ui", None) is not None:
-            out["szolgaltatasok"] = app.services_ui.menu_summary().replace(" · ", ", ")
+        out["android"] = android_ui.menu_summary(app, cfg)
+        svc = self.impl("szolgaltatasok")
+        out["szolgaltatasok"] = (svc.menu_summary() if svc is not None
+                                 else settings_services.menu_summary(cfg))
         if hasattr(app, "update_summary_text"):
-            out["rendszer"] = app.update_summary_text().replace(" · ", ", ")
+            temp = self.m.read_int("/sys/class/thermal/thermal_zone0/temp")
+            out["rendszer"] = (app.update_summary_text().replace(" · ", ", ")
+                               + (f", {temp / 1000:.0f} °C" if temp else ""))
         return out
 
-    # ------------------------------------------------------------------ híd (régi oldalak)
-    def _build_bridge(self, key, title):
-        page = ds.Page(title)
-        plate = page.section()
-        for name, row_title, sub in LEGACY.get(key, []):
-            if name == "sys_cfg" and key == "rendszer" and pth_settings.has_gnome_desktop():
-                sub += ", GNOME asztal"
-            row = ds.nav_row(row_title, sub, on_tap=lambda n=name: self.app.show(n))
-            plate.append(row.widget)
-            self.bridge_rows.setdefault(key, []).append(row.widget)
-        page.note("Ez a rész még a korábbi elrendezésben nyílik meg; az új nézete a "
-                  "következő lépésben készül el.")
-        if key == "fejlesztoi":
-            plate = page.section("Kijelző")
-            plate.append(ds.Row("Tényleges méretarány", "A felület képpontjainak szorzója "
-                                "(felbontás × felületméret)",
-                                value=f"{self.m.num(self.m.UI_SCALE, 2)}×").widget)
-        return page
+    def _place_summary(self, loc):
+        """Hely és idő a sávban: a hely és a mai napnyugta (vagy napkelte, ha már lement)."""
+        n = self.m.now()
+        rise, sset = self.m.sun_events(n.date())
+        if rise and sset:
+            if n < sset:
+                return f"{loc}, napnyugta {self.m.hm(sset)}"
+            return f"{loc}, napkelte {self.m.hm(rise)}"
+        return loc
 
     # ------------------------------------------------------------------ Kijelző
     def _build_display(self):
@@ -575,10 +579,71 @@ class SettingsFrame:
         self.app.apply_animations()
         self.disp_page.set_status("Animációk bekapcsolva" if on else "Animációk kikapcsolva")
 
+    # ------------------------------------------------------------------ tisztítás (zárlap)
+    def add_pages(self, stack):
+        """A képernyőtisztítás zárlapja a launcher stackjében („clean”): teljes képernyő,
+        csak a visszaszámláló látszik; a felület 30 mp-ig nem reagál érintésre."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds", "ds-clean"],
+                      hexpand=True, vexpand=True)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(14),
+                        valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER, vexpand=True)
+        inner.append(ds.label("Képernyő tisztítása", ("ds-title",), xalign=0.5, ellipsize=False))
+        inner.append(ds.label("Az érintés most zárolva van, nyugodtan letörölheted.",
+                              ("ds-row-sub",), xalign=0.5, ellipsize=False))
+        self.clean_bar = ds.Progress(CLEAN_SECONDS)
+        self.clean_bar.widget.set_size_request(ds.dp(560), -1)
+        inner.append(self.clean_bar.widget)
+        self.clean_count = ds.label(str(CLEAN_SECONDS), ("ds-value-big",), xalign=0.5,
+                                    ellipsize=False)
+        inner.append(self.clean_count)
+        inner.append(ds.label("másodperc múlva magától felold", ("ds-row-sub",), xalign=0.5,
+                              ellipsize=False))
+        box.append(inner)
+        self.clean_page = box
+        stack.add_named(box, "clean")
+
     def _clean(self):
-        su = self.app.settings_ui
-        su.clean_return = "settings"
-        su.start_clean_lock()
+        self.clean_return = "settings"
+        self.start_clean_lock()
+
+    def start_clean_lock(self):
+        for t in ("light", "dark"):
+            ds.set_class(self.clean_page, f"ds-{t}", t == (self.theme or "light"))
+        self._clean_left = CLEAN_SECONDS
+        self._clean_paint()
+        self.app.show("clean")
+        if self._clean_src:
+            GLib.source_remove(self._clean_src)
+        self._clean_src = GLib.timeout_add_seconds(1, self._clean_tick)
+
+    def _clean_paint(self):
+        self.clean_count.set_label(str(self._clean_left))
+        self.clean_bar.set_steps(self._clean_left, CLEAN_SECONDS)
+
+    def _clean_tick(self):
+        if self.app.stack.get_visible_child_name() != "clean":
+            self._clean_src = 0
+            return False
+        self._clean_left -= 1
+        if self._clean_left <= 0:
+            self._clean_src = 0
+            self._clean_finish()
+            return False
+        self._clean_paint()
+        return True
+
+    def stop_clean_lock(self):
+        if self._clean_src:
+            GLib.source_remove(self._clean_src)
+            self._clean_src = 0
+        self._clean_finish()
+
+    def _clean_finish(self):
+        target, self.clean_return = self.clean_return, "settings"
+        self.app.show(target, push=False)
+        if target == "settings":
+            self.open("kijelzo")
+            self.disp_page.set_status("Érintészár feloldva")
 
     # ------------------------------------------------------------------ Megjelenés
     def _build_appearance(self):

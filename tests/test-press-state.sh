@@ -31,7 +31,7 @@ exit 0
 EOF
 chmod +x "$FB/nmcli" "$FB/bluetoothctl"
 
-PAGES="settings,settings:halozat/wifi,settings:android/alkalmazasok,settings_old,services,android_cfg,sys_cfg,apps,wifi,bt,home_cfg,perf"
+PAGES="settings,settings:halozat/wifi,settings:halozat/bluetooth,settings:android/alkalmazasok,settings:szolgaltatasok,settings:szolgaltatasok/ssh,settings:hely_ido/hely,settings:rendszer,settings:rendszer/orajel,apps"
 echo "== 1. szimulált bent maradt állapot ($PAGES)"
 PRE="export PATH=$FB:\$PATH" WAIT=42 bash run-headless.sh 1920x1080 press-sim.png \
     PTH_TEST_PRESS="$PAGES" > press-sim.out 2>&1
@@ -59,7 +59,7 @@ done
 echo "== 2. valódi kattintás (wlrctl virtuális egér) a Beállítások oldalon"
 if command -v wlrctl >/dev/null 2>&1; then
     # ~8 s: kattintás a lap fejlécére (nem navigál: csak az elengedéses törlés futhat),
-    # ~10 s: kattintás a Hang kategória „Hang” sorára (a launcher kiírja a helyét:
+    # ~10 s: kattintás a Szolgáltatások kategória „Bemondások” sorára (a launcher kiírja a helyét:
     # „PRESS tap target x=… y=…”), majd az egér el a sorokról
     PRE="export PATH=$FB:\$PATH; ( sleep 8; wlrctl pointer move -4000 -4000; wlrctl pointer move 900 90; \
 wlrctl pointer click left; sleep 2; \
@@ -78,7 +78,7 @@ wlrctl pointer move 0 -300 ) >/dev/null 2>&1 &" \
             ok "elengedés után a bent maradt kiemelés törlődött ($R)"
         else bad "elengedés után kiemelt sor maradt: $R"; fi
         PG="$(sed -n 's/^PRESS tap page=//p' launcher.log | head -n1)"
-        if [ "$PG" = svc_speaker ]; then ok "a valódi kattintás megnyitotta a Bemondások oldalt (Szolgáltatások híd)"
+        if [ "$PG" = bemondasok ]; then ok "a valódi kattintás megnyitotta a Szolgáltatások › Bemondások aloldalt"
         else bad "a kattintás nem a Bemondások oldalt nyitotta meg (${PG:-?})"; fi
         L="$(grep -m1 '^PRESS page=settings step=tap ' launcher.log || true)"
         if [ "$(sed -n 's/.* stuck=\([0-9]*\).*/\1/p' <<< "$L")" = 0 ]; then

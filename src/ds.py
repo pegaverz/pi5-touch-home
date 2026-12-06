@@ -221,6 +221,12 @@ class Page:
         adj = self.scroll.get_vadjustment()
         adj.set_value(adj.get_lower())
 
+    def watch_entry(self, ent):
+        """A képernyő-billentyűzet ne takarja a mezőt: fókuszkor a tartalom alja
+        billentyűzetnyi kitöltést kap, és a mező a látható rész felső harmadába gördül.
+        A kitöltés a fókusz elvesztése után (ha másik figyelt mező sem kapta meg) eltűnik."""
+        keep_above_keyboard(self.scroll, self.content, ent)
+
     def clear(self):
         """Az összes szakasz törlése (dinamikusan felépülő aloldalakhoz)."""
         c = self.content.get_first_child()
@@ -230,6 +236,54 @@ class Page:
             c = n
         self._sections = 0
         self._titles = {}
+
+
+# ------------------------------------------------------------------ billentyűzet
+OSK_SHARE = 0.46     # a squeekboard fekvő módban nagyjából a kijelző ennyi része
+
+
+def keep_above_keyboard(scroll, content, ent):
+    """Lásd Page.watch_entry – bármely ScrolledWindow + tartalom párra (pl. varázsló)."""
+    spacer = getattr(content, "_osk_spacer", None)
+    if spacer is None:
+        spacer = Gtk.Box(can_target=False)
+        content.append(spacer)
+        content._osk_spacer = spacer
+        content._osk_entries = []
+    content._osk_entries.append(ent)
+
+    def place():
+        root = ent.get_root()
+        if root is None or not ent.get_mapped():
+            return False
+        kb = int(root.get_height() * OSK_SHARE)
+        if content.get_last_child() is not spacer:
+            content.reorder_child_after(spacer, content.get_last_child())
+        spacer.set_size_request(-1, kb)
+        ok, r = ent.compute_bounds(content)
+        if ok:
+            adj = scroll.get_vadjustment()
+            visible = adj.get_page_size() - kb      # a billentyűzet fölötti rész
+            y = r.get_y()
+            if y < adj.get_value() or y + r.get_height() > adj.get_value() + visible:
+                adj.set_value(max(adj.get_lower(), y - max(dp(24), visible / 3)))
+        return False
+
+    def enter(*_):
+        GLib.idle_add(place)
+
+    def leave(*_):
+        def later():
+            if not any(e.has_focus() or (e.get_focus_child() is not None)
+                       for e in content._osk_entries):
+                spacer.set_size_request(-1, 0)
+            return False
+        GLib.timeout_add(180, later)
+
+    fc = Gtk.EventControllerFocus()
+    fc.connect("enter", enter)
+    fc.connect("leave", leave)
+    ent.add_controller(fc)
 
 
 # ------------------------------------------------------------------ sorok
@@ -417,6 +471,41 @@ class Meter:
     def set_level(self, lit):
         for i, s in enumerate(self.segs):
             set_class(s, "is-on", i < lit)
+
+
+class Progress:
+    """Haladásjelző a főzőlap nyelvén: egyforma szegmensek, a kész rész világít, az
+    éppen futó szegmens magasabb. Nem érinthető. set_fraction(0..1) vagy set_steps(k, n)."""
+
+    def __init__(self, n=20):
+        self.widget = Gtk.Box(css_classes=["ds-level", "is-progress"], hexpand=True,
+                              can_target=False, height_request=dp(design.SIZE["level"]))
+        row = Gtk.Box(spacing=dp(design.SIZE["seg_gap"]), homogeneous=True, hexpand=True,
+                      valign=Gtk.Align.CENTER)
+        self.segs = []
+        for _ in range(n):
+            s = Gtk.Box(css_classes=["ds-seg"], valign=Gtk.Align.CENTER)
+            self.segs.append(s)
+            row.append(s)
+        self.widget.append(row)
+        self.set_fraction(0)
+
+    def set_fraction(self, f):
+        n = len(self.segs)
+        lit = int(round(max(0.0, min(1.0, float(f or 0))) * n))
+        for i, s in enumerate(self.segs):
+            set_class(s, "is-on", i < lit)
+            set_class(s, "is-cur", i == lit - 1 and lit < n)
+
+    def set_steps(self, k, total):
+        self.set_fraction(k / total if total else 0)
+
+    def set_lit(self, lit, cur=None):
+        """Tetszőleges szegmensek világítanak (pl. a nappali órák egy 24 órás sávon);
+        cur: a kiemelt (magasabb) szegmens indexe."""
+        for i, s in enumerate(self.segs):
+            set_class(s, "is-on", i in lit)
+            set_class(s, "is-cur", i == cur)
 
 
 # ------------------------------------------------------------------ főzőlap-csúszka

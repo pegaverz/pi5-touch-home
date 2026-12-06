@@ -119,20 +119,21 @@ def run_benchmark(app, timings):
         "settings", "ds:megjelenes", "ds:kijelzo", "ds:kijelzo/felbontas", "ds:hang",
         "ds:halozat", "ds:halozat/wifi", "ds:halozat/bluetooth", "ds:kezdolap",
         "ds:android", "ds:android/alkalmazasok", "ds:android/gyari",
-        "settings_old",
-        "wifi", "bt", "audio", "display", "home_cfg",
-        "services", "perf", "android_cfg", "sys_cfg", "about", "dev",
-        "tiles", "apps",
-        "svc_speaker", "svc_smb", "svc_vnc", "svc_ssh",
+        "ds:szolgaltatasok", "ds:szolgaltatasok/bemondasok", "ds:szolgaltatasok/smb",
+        "ds:szolgaltatasok/vnc", "ds:szolgaltatasok/ssh",
+        "ds:hely_ido", "ds:hely_ido/hely", "ds:hely_ido/idozona",
+        "ds:rendszer", "ds:rendszer/frissites", "ds:rendszer/orajel", "ds:rendszer/nevjegy",
+        "ds:fejlesztoi", "apps",
     ]
-    scroll_pages = ["svc_speaker", "svc_ssh", "settings_old", "ds:kijelzo", "ds:hang",
-                    "ds:android/gyari"]
+    scroll_pages = ["ds:szolgaltatasok/bemondasok", "ds:szolgaltatasok/ssh", "ds:kijelzo",
+                    "ds:hang", "ds:android/gyari", "ds:rendszer/orajel", "ds:fejlesztoi"]
 
-    app._perf_saved_dev = bool(app.settings_ui.m.SETTINGS.get("developer_mode")) if hasattr(app, "settings_ui") else False
-    if hasattr(app, "settings_ui"):
-        app.settings_ui.m.SETTINGS["developer_mode"] = True
-        if app.settings_ui._dev_row_btn is not None:
-            app.settings_ui._dev_row_btn.set_visible(True)
+    # a Fejlesztői kategória a mérés idejére látszik (csak memóriában, nem mentjük)
+    frame = getattr(app, "settings_frame", None)
+    app._perf_saved_dev = bool(frame.m.SETTINGS.get("developer_mode")) if frame else False
+    if frame is not None:
+        frame.m.SETTINGS["developer_mode"] = True
+        frame.refresh_rail()
 
     results = {
         "renderer": os.environ.get("GSK_RENDERER", "(alap)"),
@@ -255,7 +256,6 @@ def run_benchmark(app, timings):
         return False
 
     # --- oldalváltó animációk: képkockák a teljes átmenet alatt (v0.3 dizájnrendszer) ---
-    frame = getattr(app, "settings_frame", None)
     trans = []
     if frame is not None:
         for _rep in range(3):
@@ -306,8 +306,8 @@ def run_benchmark(app, timings):
         return False
 
     def finish():
-        if hasattr(app, "settings_ui"):
-            app.settings_ui.m.SETTINGS["developer_mode"] = app._perf_saved_dev
+        if frame is not None:
+            frame.m.SETTINGS["developer_mode"] = app._perf_saved_dev
         with _LOCK:
             results["blocks"] = list(_BLOCKS)
             results["events"] = list(_EVENTS)

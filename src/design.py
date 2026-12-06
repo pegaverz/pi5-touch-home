@@ -246,6 +246,7 @@ STATIC = """
 .ds .ds-value-big { font-size: 26px; font-weight: 700; font-stretch: condensed;
                     font-feature-settings: "tnum"; }
 .ds .ds-chev { font-size: 24px; font-weight: 400; margin-left: 4px; }
+.ds.ds-clean .ds-value-big { font-size: 96px; }
 .ds .ds-cell { padding: 12px 20px 16px 20px; }
 
 .ds .ds-btn { font-size: 17px; font-weight: 600; min-height: 44px; padding: 0 20px;
