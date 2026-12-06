@@ -209,9 +209,11 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 - Mélyebb részletek **aloldalon, a jobb panelen belül**, „← <szülő>” fejléccel. A kategóriára
   újra koppintva a gyökérre ugrik vissza; másik kategóriára váltáskor az előző visszaáll a
   gyökerére.
-- A launcher Stack-jében a keret neve `settings` (a kezdőlap Beállítások gombja és minden régi
-  oldal „← Vissza”-ja ide visz); a régi főlista `settings_old` néven megmaradt („Régi Beállítások
-  nézet” a sáv alján).
+- A launcher Stack-jében a keret neve `settings`, és ez az egyetlen beállítás-nézet: a régi
+  egy oszlopos oldalak (`settings_old`, `wifi`, `bt`, `audio`, `display`, `home_cfg`, `tiles`,
+  `services`, `svc_*`, `perf`, `sys_cfg`, `about`, `dev`, `android_cfg`, `password`, `tile_edit`)
+  a 2. lépcső B körében megszűntek. Kívülről `open_settings("kategória/aloldal")` nyit meg egy
+  helyet (pl. az állapotsor TÁP gombja: `rendszer`, a VNC jelzés: `szolgaltatasok/vnc`).
 - Kilépés: az alsó dokk „← Vissza” gombja (Esc) – nyitott aloldalnál előbb a kategória gyökerére,
   onnan az előző oldalra (a kezdőlapra, ha onnan jöttél). A dokk „Kezdőlap” gombja mindig a
   kezdőlapra visz. A sáv tetején nincs külön vissza gomb.
@@ -220,76 +222,93 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 
 ### Kategóriák
 
-| Kategória | Tartalom | Állapot (2. lépcső, A kör) |
+| Kategória | Tartalom | Modul |
 | --- | --- | --- |
-| **Hálózat** | WiFi, Bluetooth (aloldalak) | **új rendszerben kész** |
-| **Kijelző** | felbontás (aloldal), felületméret, animációk, képernyő tisztítása | **új rendszerben kész** |
-| **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | **új rendszerben kész** |
-| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín | **új rendszerben kész** |
-| **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | **új rendszerben kész** |
-| **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | **új rendszerben kész** |
-| Szolgáltatások | Bemondások, SMB, VNC, SSH | híd (közvetlenül a négy aloldalra) |
-| Hely és idő | hely és napkelte, időzóna, dátum és idő | híd |
-| Rendszer | frissítés, teljesítmény és hűtés (ventilátor, órajel, táp), névjegy, GNOME | híd |
-| Fejlesztői | a „csak teszteléshez” adatok, tényleges méretarány | híd + új sor (méretarány) |
+| **Hálózat** | WiFi, Bluetooth (aloldalak) | `settings_net.py` |
+| **Kijelző** | felbontás (aloldal), felületméret, animációk, képernyő tisztítása | `settings_frame.py` |
+| **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | `settings_sound.py` |
+| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín | `settings_frame.py` |
+| **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | `settings_home.py` |
+| **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | `settings_android.py` |
+| **Szolgáltatások** | Bemondások (+ Token), Fájlmegosztás (+ SMB-jelszó), SSH, Távoli képernyő | `settings_services.py` (háttér: `services_ui.py`) |
+| **Hely és idő** | dátum és idő, hely (aloldal), a nap ma (24 szegmens), napkelte / napnyugta, időzóna (aloldal) | `settings_place.py` (háttér: `locate.py`) |
+| **Rendszer** | frissítés (aloldal), ventilátor, órajel (aloldal), táp, névjegy (aloldal), GNOME | `settings_system.py`, `updates.py` |
+| **Fejlesztői** | a „csak teszteléshez” adatok, tényleges méretarány | `settings_dev.py` |
+
+Mind a tíz kategória az új rendszerben van (2. lépcső, B kör). A Kijelző és a Megjelenés
+induláskor épül, a többi lustán (első látogatáskor, vagy induláskor 4 mp után tétlen időben).
 
 A „Kezdőlap” kategória a javasolt listához képest új: a csempeszerkesztő és a Home Assistant címe
 se a Kijelzőbe, se a Rendszerbe nem illik, és a kezdőlap a készülék fő képernyője.
 
-## 7. Mi hova kerül (a mostani Beállítások összes eleme)
+## 7. Funkcióellenőrző lista (a régi Beállítások minden eleme, és hol van most)
 
-Jelölés: **kész** = már az új rendszerben; a többi az átírásig a hídon át a régi oldalon érhető el,
-semmi nem veszett el.
+A régi, egy oszlopos Beállítások oldalai a 2. lépcső B körében megszűntek. Minden régi elemhez
+oda van írva, hol érhető el most; ami a régiben nem a Beállításokból nyílt (állapotsor,
+kikapcsoló menü, Esc), az is szerepel, mert ezek a régi oldalakra mutattak. Mind ✓: semmi nem
+maradt ki.
 
-| Mostani hely | Elem | Új hely | Megjegyzés |
+| Régi hely | Elem | Most itt | ✓ |
 | --- | --- | --- | --- |
-| Főlista | 11 sor összefoglalóval, frissítés-pöttyök a Rendszeren | Kategóriasáv | **kész** – élő összefoglaló, pöttyök a Rendszer sorában |
-| Főlista | Fejlesztői sor (rejtett) | Fejlesztői kategória | **kész** – csak fejlesztői módban |
-| WiFi | hálózatok keresése, lista, csatlakozás, jelszó | Hálózat › WiFi (aloldal) | **kész** – jelszint-szegmensek; ismeretlen hálózatra koppintás = csatlakozás (jelszavasnál jelszó-aloldal billentyűzettel), mentettre = részletek: csatlakozás / leválasztás / elfelejtés (új) |
-| Bluetooth | eszközök keresése, párosítás / csatlakozás, megjegyzett eszköz elfelejtése | Hálózat › Bluetooth (aloldal) | **kész** – új eszközre koppintás = párosítás és csatlakozás; párosítottra = részletek: csatlakozás / leválasztás / eltávolítás (új) |
-| Hang | hangerő-csúszka, −5% / +5% / némítás | Hang › Hangerő | **kész** – főzőlap-csúszka 5%-os fokozatokkal; némítás kapcsoló |
-| Hang | kimenet: Bluetooth / Kijelző (HDMI) | Hang › Kimenet | **kész** – rádiólista |
-| Hang | BT csatlakozáskor váltson rá | Hang › Kimenet | **kész** – kapcsoló |
-| Hang | billentyűhang be/ki, próbahang, hangerő (5–50%) | Hang › Billentyűhang | **kész** – kapcsoló + választó + gomb |
-| Kijelző | felbontás (1920×1080 / 1280×720), info | Kijelző › Felbontás (aloldal) | **kész** – rádiólista; a frissítési gyakoriság (pl. 60 Hz) csak akkor látszik, ha a kijelző megmondja |
-| Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | **kész** – csak teszteléshez kell, ezért a Fejlesztőibe került |
-| Kijelző | felületméret 80–130%, ±5%, Alap, Alkalmazás | Kijelző › Felületméret | **kész** – főzőlap-csúszka (11 fokozat), Alap, Alkalmazás |
-| Kijelző | animációk be/ki | Kijelző › Mozgás | **kész** – kapcsoló |
-| Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás | **kész** – „Zárolás”, utána vissza az új Kijelzőre |
-| – (csak `PTH_ACCENT` / kód) | kiemelőszín | Megjelenés › Kiemelőszín | **kész** – új, mentett beállítás |
-| – | téma | Megjelenés › Téma | **kész** – új |
-| Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék | **kész** – sorok ↑ / ↓ gombbal, koppintásra szerkesztő aloldal a jobb panelben, törlés megerősítéssel; a kezdőlapi hosszú nyomás a régi szerkesztőt nyitja |
-| Kezdőlap | Home Assistant címe | Kezdőlap › Home Assistant | **kész** |
-| Kezdőlap | hely: 6 város, név + koordináták, mentés | Hely és idő › Hely | napkelte/napnyugta kiírva |
-| Kezdőlap + Rendszer | időzóna (6 gyakori, két helyen is) | Hely és idő › Időzóna | egyetlen helyen, rádiólista |
-| Rendszer | dátum és idő kijelzése | Hely és idő › Dátum és idő | |
-| Rendszer | Linux frissítés (ellenőrzés, frissítés és újraindítás) | Rendszer › Frissítés (aloldal) | |
-| Rendszer | pi5-touch-home frissítés (ellenőrzés, frissítés, újratelepítés, újraindítás most / később) | Rendszer › Frissítés | |
-| Rendszer | fejlesztői csatorna (dev ág) Ki / Be | Rendszer › Frissítés | kapcsoló |
-| Rendszer | Asztal (GNOME) – csak ha telepítve | Rendszer › Műveletek | |
-| Teljesítmény és hűtés | ventilátor: automatikus, 20–100% | Rendszer › Teljesítmény és hűtés | kapcsoló (auto) + főzőlap-csúszka |
-| Teljesítmény és hűtés | CPU / GPU órajel (próbaidővel), mentés és újraindítás | Rendszer › Teljesítmény és hűtés › Órajel (aloldal) | a próbaidő-logika változatlan |
-| Teljesítmény és hűtés | táptípus (gyári / nem gyári), feszültség, `usb_max_current_enable` | Rendszer › Teljesítmény és hűtés | választó; a `usb_max_current_enable=1` védelem változatlan |
-| Android | állapot, indítás / ébresztés / leállítás | Android › Állapot | **kész** |
-| Android | automatikus indítás | Android › Állapot | **kész** – kapcsoló |
-| Android | alvó Android (Ki / 5 / 10 / 30 perc) | Android › Alvás | **kész** – választó |
-| Android | appankénti fekvő / álló mód | Android › Alkalmazások (aloldal) | **kész** |
-| Android | közös mappa és vágólap (info) | Android › Közös mappa | **kész** |
-| Android | letiltott alkalmazások visszakapcsolása | Android › Gyári alkalmazások (aloldal) | **kész** – kapcsolók, mindkét irányba (be: megtartja, ki: újra letiltja) |
-| Szolgáltatások | Bemondások: be/ki, kapcsolódási adatok, próbahang, zene szünetel / lehalkul, hangerő, token | Szolgáltatások › Bemondások (aloldal) | |
-| Szolgáltatások | SMB: be/ki (jelszóval), adatok, jelszó módosítása, megosztott mappák | Szolgáltatások › Fájlmegosztás (aloldal) | |
-| Szolgáltatások | VNC: be/ki, adatok (SSH-alagút), beállítások és biztonság, élő jelzés | Szolgáltatások › Távoli képernyő (aloldal) | |
-| Szolgáltatások | SSH: be/ki, ujjlenyomat, jelszavas belépés, kulcs beolvasása, 10 perces párosítás, kulcsok törlése | Szolgáltatások › SSH (aloldal) | |
-| Névjegy | verzió és rendszerállapot (7 koppintás → fejlesztői mód) | Rendszer › Névjegy | |
-| Névjegy | IP, CPU, hőmérséklet, memória; SSD; indulási idő | Rendszer › Névjegy | |
-| Fejlesztői | elrejtés | Fejlesztői | |
-| Fejlesztői | feszültség, throttled magyarázat, VDD_CORE | Fejlesztői | „csak teszteléshez” adatok |
-| Fejlesztői | hibanapló + törlés | Fejlesztői | |
-| Fejlesztői | SSD-sebességmérés | Fejlesztői | |
-| Fejlesztői | terhelésmérés 15 / 60 mp | Fejlesztői | |
-| Fejlesztői | SSH / VNC parancsok | Fejlesztői | monospace (gépi szöveg) |
-| Fejlesztői | indulási részletek | Fejlesztői | |
-| Első indítás | varázsló | marad külön (nem Beállítás) | később ugyanezekkel az elemekkel |
+| Főlista | 11 sor összefoglalóval, frissítés-pöttyök a Rendszeren | Kategóriasáv (élő összefoglaló, pöttyök a Rendszer sorában) | ✓ |
+| Főlista | Fejlesztői sor (rejtett) | Fejlesztői kategória, csak fejlesztői módban | ✓ |
+| Főlista lábléce | „Régi Beállítások nézet” | megszűnt (nincs mire visszaváltani) | ✓ |
+| WiFi | hálózatok keresése, lista, csatlakozás, jelszó | Hálózat › WiFi (jelszó: saját aloldal billentyűzettel) | ✓ |
+| Bluetooth | keresés, párosítás / csatlakozás, megjegyzett eszköz elfelejtése | Hálózat › Bluetooth | ✓ |
+| Hang | hangerő, −5% / +5% / némítás | Hang › Hangerő (főzőlap-csúszka) + Némítás | ✓ |
+| Hang | kimenet: Bluetooth / Kijelző (HDMI); BT-re váltás csatlakozáskor | Hang › Kimenet | ✓ |
+| Hang | billentyűhang be/ki, próbahang, hangerő (5–50%) | Hang › Billentyűhang | ✓ |
+| Kijelző | felbontás (1920×1080 / 1280×720), info | Kijelző › Felbontás | ✓ |
+| Kijelző | „Megtartod az új felbontást?” visszaszámlálás | marad a teljes képernyős kérdés; „Megtartom” után a Kijelző kategória nyílik, fejlécében az üzenettel | ✓ |
+| Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | ✓ |
+| Kijelző | felületméret 80–130%, Alap, Alkalmazás | Kijelző › Felületméret | ✓ |
+| Kijelző | animációk be/ki | Kijelző › Mozgás | ✓ |
+| Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás (30 szegmenses visszaszámláló, utána vissza a Kijelzőre) | ✓ |
+| – | téma, kiemelőszín | Megjelenés | ✓ |
+| Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék (+ Csempe aloldal) | ✓ |
+| Kezdőlap | Home Assistant címe | Kezdőlap › Home Assistant | ✓ |
+| Kezdőlap | hely: 6 város, név + koordináták, mentés | Hely és idő › Hely (gyorsválasztás, kézzel) | ✓ |
+| Kezdőlap | hely IP alapján / Home Assistantból (jóváhagyással) | Hely és idő › Hely › Lekérdezés jóváhagyással → Javaslat (Elfogadás / Elvetés) | ✓ |
+| Kezdőlap + Rendszer | időzóna (6 gyakori, két helyen is) | Hely és idő › Időzóna: egyetlen helyen | ✓ |
+| Kezdőlap | napkelte / napnyugta | Hely és idő › A nap ma (24 szegmens) + Napkelte / Napnyugta | ✓ |
+| Rendszer | dátum és idő | Hely és idő › Dátum, Idő | ✓ |
+| Rendszer | Linux frissítés (ellenőrzés, frissítés és újraindítás) | Rendszer › Frissítés | ✓ |
+| Rendszer | Pi5 Touch Home frissítés (ellenőrzés, frissítés, újratelepítés, újraindítás most / később) | Rendszer › Frissítés (haladás: 20 szegmens) | ✓ |
+| Rendszer | fejlesztői csatorna (dev ág) | Rendszer › Frissítés › Fejlesztői csatorna kapcsoló | ✓ |
+| Rendszer | Asztal (GNOME), csak ha telepítve | Rendszer › Műveletek (és a kikapcsoló menü, változatlanul) | ✓ |
+| Rendszer | sérült settings.json üzenete | Rendszer kategória tetején, külön sorban | ✓ |
+| Teljesítmény és hűtés | ventilátor: automatikus, 20–100% | Rendszer › Ventilátor (kapcsoló + főzőlap-csúszka); hibaüzenet a Rendszer fejlécében | ✓ |
+| Teljesítmény és hűtés | CPU / GPU órajel próbával, mentés és újraindítás | Rendszer › Órajel (rádiólista fokozatonként, két koppintásos mentés); a próba üzenetei és a próba vége ide nyitnak | ✓ |
+| Teljesítmény és hűtés | táptípus, `usb_max_current_enable` | Rendszer › Táp (választó; a védelem és a root segéd hívása változatlan) | ✓ |
+| Teljesítmény és hűtés | feszültség | Rendszer › Órajel › Táp és próba; Fejlesztői › Feszültség (EXT5V) | ✓ |
+| Android | állapot, indítás / ébresztés / leállítás, automatikus indítás, alvás, ablakmód, közös mappa, gyári appok | Android (A kör) | ✓ |
+| Szolgáltatások | főlista (4 szolgáltatás, Fut / Áll) | Szolgáltatások gyökér: Ezen a hálózaton / Távoli elérés | ✓ |
+| Szolgáltatások | Bemondások: be/ki, kapcsolódási adatok, utolsó bemondás, próbahang | Szolgáltatások › Bemondások | ✓ |
+| Szolgáltatások | Bemondások: zene szünetel / lehalkul, lehalkítás szintje, hangerő | Szolgáltatások › Bemondások (Zene bemondás alatt, Hangerő: főzőlap-csúszkák) | ✓ |
+| Szolgáltatások | Bemondások: biztonsági token (nem kötelező): megadás, módosítás, törlés | Szolgáltatások › Bemondások › Token aloldal | ✓ |
+| Szolgáltatások | SMB: be/ki jelszóval (min. 8 karakter), jelszó módosítása, adatok, megosztott mappa | Szolgáltatások › Fájlmegosztás (+ SMB-jelszó aloldal, karakterszámlálóval) | ✓ |
+| Szolgáltatások | VNC: be/ki (csak SSH mellett), adatok SSH-alagúton, biztonság, élő jelzés | Szolgáltatások › Távoli képernyő | ✓ |
+| Szolgáltatások | SSH: be/ki, ujjlenyomatok, jelszavas belépés, kulcs beolvasása, 10 perces párosítás, kulcsok törlése | Szolgáltatások › SSH (párosítás: 10 szegmens = 10 perc; utolsó kulcs nem törölhető, ha a jelszavas belépés ki van kapcsolva) | ✓ |
+| Névjegy | verzió és rendszerállapot (7 koppintás → fejlesztői mód) | Rendszer › Névjegy › Verzió | ✓ |
+| Névjegy | IP, CPU, hőmérséklet, memória, üzemidő | Rendszer › Névjegy › Gép | ✓ |
+| Névjegy | SSD / tárhely | Rendszer › Névjegy › Tárhely | ✓ |
+| Névjegy | indulási idő | Rendszer › Névjegy › Indulás (részletek: Fejlesztői) | ✓ |
+| Fejlesztői | elrejtés | Fejlesztői › Fejlesztői mód › Elrejtés | ✓ |
+| Fejlesztői | feszültség, throttled magyarázat, VDD_CORE, táptípus | Fejlesztői › Feszültség | ✓ |
+| Fejlesztői | hibanapló + törlés | Fejlesztői › Hibanapló (két koppintásos törlés) | ✓ |
+| Fejlesztői | SSD-sebességmérés | Fejlesztői › SSD-sebesség | ✓ |
+| Fejlesztői | terhelésmérés 15 / 60 mp | Fejlesztői › Terhelésmérés | ✓ |
+| Fejlesztői | SSH / VNC parancsok | Fejlesztői › SSH és VNC (monospace) | ✓ |
+| Fejlesztői | indulási részletek | Fejlesztői › Indulási részletek | ✓ |
+| Kezdőlap állapotsora | WIFI, HANGSZÓRÓ | Hálózat › WiFi / Bluetooth | ✓ |
+| Kezdőlap állapotsora | VNC aktív | Szolgáltatások › Távoli képernyő | ✓ |
+| Kezdőlap állapotsora | TÁP | Rendszer | ✓ |
+| Kezdőlap állapotsora | CPU · RAM · HŐ | Rendszer › Névjegy | ✓ |
+| Kezdőlapi csempe, hosszú nyomás | Szerkesztés / Eltávolítás | Kezdőlap › Csempe aloldal / változatlan | ✓ |
+| Kikapcsoló menü | Kikapcsolás, Újraindítás, Asztal (GNOME), Android indítás / leállítás | változatlan (a launcher függvényei) | ✓ |
+| Esc / dokk „← Vissza” | vissza | aloldalról a kategóriára, onnan az előző oldalra; tisztításnál feloldás; a varázslóban az előző lépésre | ✓ |
+| Tesztkapcsolók | `PTH_DEMO_PAGE=system`, `perf`, `about`, `svc_*` stb. | a régi nevek az új útvonalakra mutatnak (`DEMO_PAGE_ALIASES`), pl. `system` → `settings:rendszer/orajel` | ✓ |
+| Első indítás | varázsló (WiFi, hely + időzóna, Home Assistant, csempék, táp + hangszóró) | ugyanezek a lépések, a dizájnrendszerben (lásd lent) | ✓ |
 
 ### Döntések (2. lépcső, A kör)
 
@@ -318,8 +337,45 @@ semmi nem veszett el.
   érvényes. **Gyári alkalmazások:** kapcsolók; a bekapcsolt app megmarad a következő
   takarításnál is, kikapcsolva újra letiltódik.
 - A régi oldalak (WiFi, Bluetooth, Hang, Kezdőlap, Csempék, Android) a „Régi Beállítások nézet”
-  miatt a B kör végéig megmaradnak; a kezdőlap állapotsorának WIFI és HANGSZÓRÓ gombja már az új
-  Hálózat › WiFi / Bluetooth aloldalt nyitja.
+  miatt a B kör végéig megmaradtak (a B körben törölve); a kezdőlap állapotsorának WIFI és
+  HANGSZÓRÓ gombja már az A körben az új Hálózat › WiFi / Bluetooth aloldalt nyitotta.
+
+### Döntések (2. lépcső, B kör)
+
+- **Szolgáltatások gyökere két csoport:** „Ezen a hálózaton” (Bemondások, SMB) és „Távoli
+  elérés” (SSH, VNC), soronként Fut / Áll értékkel. A sáv összefoglalója az élő állapotból jön
+  („Fut: Bemondások, SSH, VNC”), ugyanabból, amiből a sorok értéke, így a kettő nem mondhat
+  ellent egymásnak.
+- **SSH-párosítás = 10 szegmens, egy szegmens egy perc:** a hátralévő idő a főzőlap nyelvén
+  fogy, nem egy pörgő szám; a kulcstörlés két koppintásos, az utolsó kulcs zárolt, ha a jelszavas
+  belépés ki van kapcsolva (a biztonsági viselkedés változatlan).
+- **SMB-jelszó saját aloldalon,** a fejlécben karakterszámlálóval („5 / 8 karakter”), a mező
+  felül; 8 karakter alatt a mentés üzenettel megáll. A jelszó stdin-en megy a root segédnek,
+  mint eddig.
+- **VNC kapcsolója követi az SSH-t:** SSH nélkül a sor halvány, és megmondja, miért („SSH kell
+  hozzá”); a VNC jelszót nem kap, csak SSH-alagúton érhető el.
+- **A nap ma = 24 szegmens, egy szegmens egy óra:** a világos órák világítanak, a mostani óra
+  magasabb. Ugyanaz a sáv, mint a hangerőé, ezért egy pillantással olvasható, mennyi van még a
+  napból. A sávban a Hely és idő összefoglalója a mai napnyugta (este a holnapi napkelte helyett
+  a mai napkelte), mert a konyhában ez a kérdés.
+- **Időzóna egy helyen** (Hely és idő › Időzóna, rádiólista város + magyarázat, pl. „Bukarest,
+  Kelet-európai idő, egy órával több”); a Hely lekérdezése (IP / Home Assistant) javaslatként
+  jelenik meg Elfogadás / Elvetés gombbal, elfogadáskor az időzónát is átveszi.
+- **Rendszer:** a frissítés-haladás 20 szegmens; az órajel fokozatonként rádiósor (bevált /
+  próba / előbb az előző fokozat), a mentés két koppintásos; a próba üzenetei és a próba vége az
+  Órajel aloldalt nyitják. A ventilátor kapcsoló (automatikus) + főzőlap-csúszka.
+- **Fejlesztői:** minden gépi szöveg (parancsok, naplók, throttled) monospace; a tényleges
+  méretarány itt van.
+- **Első indítás:** ugyanaz a két panel, mint a Beállításoké, mert a varázsló is beállítás. Bal
+  oldalt a lépések sávja: felül annyi főzőlap-szegmens, ahány lépés (a mostani magasabb), alatta
+  a lépések a már választott értékkel („Budapest, Budapest ideje”, „4 csempe”) – az utolsó
+  lépésnél így a sáv maga az összefoglaló, és a már látott lépésekre vissza lehet koppintani.
+  Jobbra a lépés lapja, alul „Előző” és „Tovább” / „Befejezés és indítás”. A WiFi jelszava a
+  lépésen belül kérhető (nem külön oldal), minden mező a billentyűzet fölé gördül. A lépések, a
+  vázlat és a mentés logikája változatlan.
+- **Régi nézet megszüntetése:** `settings_ui.py` törölve, a `services_ui.py`-ban csak a GTK
+  nélküli háttérlogika maradt, a launcher régi WiFi- / Bluetooth- / jelszóoldalai törölve; a régi
+  oldalnevek (`PTH_DEMO_PAGE=system` stb.) az új útvonalakra mutatnak.
 
 ## 8. Teljesítmény (60 FPS, GSK `gl`)
 
@@ -346,6 +402,15 @@ semmi nem veszett el.
   új „Android → Gyári alkalmazások” rácsúszás 61–64 FPS; görgetés: Hang 60,2, Gyári
   alkalmazások (hosszú lista) 60,4 FPS. Új oldalak első képkockáig 4–29 ms. Részletek:
   `tests/out/perf-v03c.md`, `perf-v03c-2.md`, összevetés: `perf-v03c-regi-e4a4819.md` (helyben).
+- 2. lépcső, B kör: a Szolgáltatások, Hely és idő, Rendszer és Fejlesztői is lustán épül, a régi
+  oldalak (`settings_old`, `wifi`, `bt`, `svc_*` …) nem épülnek fel induláskor. Mérés 2026-12-06,
+  csendes Pi (a Chrome nyitva, de tétlen): indulás első frame-ig 658 ms (A kör: 622–871 ms,
+  zajos), „összes oldal felépítése” 114 ms (A kör: 221 ms), modulimport 183 ms (223 ms).
+  Átmenetek átlag 63,6 FPS, legrosszabb 56,8 (egy kategóriaváltás 27 ms-os képkockával),
+  p95 jellemzően 16,8–17,7 ms (A kör: 25–27 ms). Görgetés 60,0–61,8 FPS, köztük az új
+  Bemondások, SSH, Órajel és Fejlesztői oldal. Új oldalak első képkockáig 3–38 ms (a leglassabb
+  a Szolgáltatások első megnyitása, 37,8 ms). Nincs 50 ms feletti fő szálas `subprocess.run`.
+  Részletek: `tests/out/perf-v03d.md` (helyben).
 
 ## 9. Kiterjesztés a többi felületre (következő lépcsők)
 
@@ -380,3 +445,15 @@ bash run-headless.sh 1280x720 b-kijelzo-light-sage.png PTH_DEMO_PAGE=settings:ki
 `12-android-appok`, `13-android-gyari`, `14-rail-fejlesztoi` (a sáv alján lévő kategória is
 látható helyre görgetődik). Egy aloldal-művelet kiváltása képhez: `PTH_DEMO_CALL="halozat._open_password Hálózatnév"`
 (csak `PTH_TEST` mellett).
+
+2. lépcső, B kör (`tests/out/v03d/`, ál `nmcli` / `bluetoothctl` adatokkal, világos és sötét
+vegyesen): `01-szolgaltatasok`, `02-bemondasok`, `03-smb`, `04-smb-jelszo`, `05-ssh`, `06-vnc`,
+`07-hely-ido`, `08-hely`, `09-idozona`, `10-rendszer`, `11-frissites`, `12-orajel`,
+`13-nevjegy`, `14-hang`, `15-halozat` (az A kör apró javításai), `16-fejlesztoi`,
+`17-fejlesztoi-vilagos`, a varázsló öt lépése (`20-varazslo-1-dark` … `24-varazslo-5-dark`,
+váltakozó témával) és `25-varazslo-wifi-jelszo-light` (jelszavas hálózatra koppintva).
+
+```
+bash run-headless.sh 1280x720 21.png PI5TH_FIRST_RUN=1 PI5TH_FIRST_RUN_NOWIFI=1 PI5TH_FIRST_RUN_STEP=1 PTH_DEMO_THEME=light
+bash run-headless.sh 1280x720 25.png PI5TH_FIRST_RUN=1 PI5TH_FIRST_RUN_NOWIFI=1 PTH_DEMO_FR_WIFI_PW=Hálózatnév
+```

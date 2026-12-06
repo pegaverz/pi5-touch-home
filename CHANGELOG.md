@@ -32,6 +32,27 @@
   jellel. A kategóriasáv a kiválasztott elemet mindig látható helyre görgeti; a kezdőlap WIFI és
   HANGSZÓRÓ gombja az új aloldalakat nyitja. Új elemek: `entry`, `Meter`, `ConfirmButton`,
   fejléc-folyamatjelző. A régi oldalak a „Régi Beállítások nézet” miatt még megvannak.
+- **v0.3 felület, 2. lépcső, B kör – minden kategória az új rendszerben, a régi nézet megszűnt
+  (v0.3 előkészítés):** Szolgáltatások (`src/settings_services.py`): Bemondások (token
+  opcionális), Fájlmegosztás SMB-jelszóval (legalább 8 karakter, számlálóval), SSH 10 perces
+  párosítással (30 szegmenses visszaszámláló), Távoli képernyő (követi az SSH-t, jelszót nem
+  kap); a biztonsági viselkedés változatlan, a sáv a lap élő állapotát mutatja. Hely és idő
+  (`src/settings_place.py`, GTK nélküli segédek: `src/locate.py`, unittest:
+  `tests/unit/test_locate.py`): hely IP alapján / Home Assistantból / kézzel vagy gyorsválasztóval,
+  az időzóna csak itt állítható, a nap ma 24 szegmensen (napkelte, napnyugta). Rendszer
+  (`src/settings_system.py`): Frissítés aloldal (stabil / dev csatorna, Újratelepítés),
+  ventilátor, Órajel aloldal próbával, táp, Névjegy (verzió, hőmérséklet, tárhely, uptime),
+  GNOME; az `usb_max_current_enable=1` kezelése nem változott. Fejlesztői (`src/settings_dev.py`,
+  csak fejlesztői módban): Tényleges méretarány, feszültség, hibanapló, SSD-sebesség, terhelés,
+  indulási részletek. Az első indítás varázsló a dizájnrendszerben készült újra: bal oldali
+  lépéssáv főzőlap-szegmensekkel és összefoglalókkal, a témát követi, a WiFi-jelszó a lépésen
+  belül kérhető, a mezők a képernyő-billentyűzet fölé gördülnek; a mentés logikája változatlan.
+  Törölve: `src/settings_ui.py`, a `services_ui.py` felülete (a háttérlogika marad), a launcher
+  régi WiFi / Bluetooth / jelszó / órajel oldalai, a hídlapok és a „Régi Beállítások nézet”;
+  a régi tesztoldalnevek (`PTH_DEMO_PAGE=system`, `about`, `svc_ssh` …) az új útvonalra
+  mutatnak. Funkcióellenőrző lista: `docs/DESIGN.md` 7. fejezet. Apró javítások: a Hang
+  összefoglalója nem mutat „–”-t, ha a hangerő épp nem olvasható; a Hálózat az aktív kapcsolatot
+  közvetlenül kérdezi le.
 - **Önálló GTK alap appok (GNOME nélkül):** `nautilus` + `gvfs-backends`, `loupe`, `papers`,
   `gnome-text-editor`, `gnome-calculator`, `gnome-console` (`kgx`) bekerült a `packages.txt`-be
   (`# keep`). A `setup.sh` és `config.sh` GNOME nélküli rendszeren `xdg-desktop-portal-gnome-`
