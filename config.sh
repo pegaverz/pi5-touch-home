@@ -12,7 +12,7 @@
 #   - labwc: nagy ablakgombok, ablakszabályok, gyorsbillentyűk a dokkhoz
 #   - alsó dokk (waybar): Vissza, Kezdőlap, nyitott appok, billentyűzet, Bezárás
 #   - kézmozdulatok (lisgd), magyar képernyő-billentyűzet (squeekboard)
-#   - magyar nyelv (felület, Chromium, GNOME appok)
+#   - magyar nyelv (felület, Chromium, opcionális GNOME appok)
 # =====================================================================
 set -euo pipefail
 
@@ -43,6 +43,10 @@ user_put() {
 # Korábbi telepítés? (a „mit kapcsolt ki a telepítő” lista ehhez igazodik)
 PREV_INSTALL=0
 [ -e "$APP/launcher.py" ] && PREV_INSTALL=1
+
+# GNOME jelenléte: alaptelepítésben nincs; --with-desktop vagy meglévő GNOME esetén aktív
+HAS_GNOME=0
+command -v gnome-session >/dev/null 2>&1 && HAS_GNOME=1
 
 # put_file CÉL MÓD < tartalom: ideiglenes .new fájlba, majd atomi mv (futó szkriptet
 # soha nem írunk felül helyben – a bash menet közben olvassa)
@@ -103,6 +107,7 @@ install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
 install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
 install -m 644 "$SRC/src/android_ui.py" "$APP/android_ui.py"
+install -m 644 "$SRC/src/app_filter.py" "$APP/app_filter.py"
 install -m 755 "$SRC/src/nav.py" "$APP/nav.py"
 install -m 755 "$SRC/src/waydroid_input.py" "$APP/waydroid_input.py"
 install -m 644 "$SRC/src/waydroid_pyclip.py" "$APP/waydroid_pyclip.py"
@@ -259,12 +264,12 @@ EOF
 echo drivetemp > /etc/modules-load.d/pi5-touch-home.conf
 modprobe drivetemp 2>/dev/null || true
 
-# Munkamenet-váltó: ~/.pi5-touch-home-mode = panel | desktop
+# Munkamenet-indító: ~/.pi5-touch-home-mode = panel (GNOME esetén: panel | desktop)
 cat > "$APP/start-session.new" <<'EOF'
 #!/bin/bash
-# Panel (labwc + launcher) / Asztal (GNOME) váltó. GNOME-ból kilépve mindig a panel jön.
 export XDG_SESSION_TYPE=wayland
 export LANG=hu_HU.UTF-8 LANGUAGE=hu:en
+export XKB_DEFAULT_LAYOUT=hu XKB_DEFAULT_MODEL=pc105
 CHROMIUM_LANG_FLAGS="--lang=hu --accept-lang=hu-HU,hu"
 # Chromium lemez-gyorsítótár RAM-ban, de felhasználónként privát helyen (nem a közös /tmp alatt):
 # a snap saját futásidejű könyvtára (/run/user/UID/snap.chromium, tmpfs, 0700)
@@ -287,6 +292,21 @@ cleanup() {
     pkill -u "$ME" -f "$APP/close-visible.sh" && hit=1
     [ "$hit" = 1 ] && sleep 0.5 || true
 }
+run_panel() {
+    export XDG_CURRENT_DESKTOP=labwc:wlroots XDG_SESSION_DESKTOP=labwc
+    export CHROMIUM_FLAGS="$CHROMIUM_LANG_FLAGS --ozone-platform=wayland --enable-wayland-ime \
+--wayland-text-input-version=3 --touch-events=enabled \
+--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
+--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading \
+--disk-cache-dir=$CHROMIUM_CACHE_DIR --disk-cache-size=134217728"
+    unset DESKTOP_SESSION GNOME_SHELL_SESSION_MODE
+    LCFG="$APP/labwc"
+    if python3 "$APP/display.py" prepare && [ -f "$HOME/.config/pi5-touch-home/labwc/rc.xml" ]; then
+        LCFG="$HOME/.config/pi5-touch-home/labwc"
+        set -a; . "$HOME/.config/pi5-touch-home/display.env"; set +a
+    fi
+    labwc -C "$LCFG"
+}
 FIRST=1
 while true; do
     MODE="$(cat "$HOME/.pi5-touch-home-mode" 2>/dev/null || echo panel)"
@@ -298,6 +318,9 @@ while true; do
         cleanup
     fi
     (pgrep -x chrome >/dev/null || python3 "$APP/chromium-prefs.py") >/dev/null 2>&1 &
+EOF
+if [ "$HAS_GNOME" = 1 ]; then
+    cat >> "$APP/start-session.new" <<'EOF'
     if [ "$MODE" = "desktop" ]; then
         systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY LABWC_PID \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
@@ -312,20 +335,15 @@ while true; do
         gnome-session --session=ubuntu > "$CACHE/desktop.log" 2>&1
         python3 "$APP/display.py" desktop-end || true
     else
-        export XDG_CURRENT_DESKTOP=labwc:wlroots XDG_SESSION_DESKTOP=labwc
-        export CHROMIUM_FLAGS="$CHROMIUM_LANG_FLAGS --ozone-platform=wayland --enable-wayland-ime \
---wayland-text-input-version=3 --touch-events=enabled \
---ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
---enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading \
---disk-cache-dir=$CHROMIUM_CACHE_DIR --disk-cache-size=134217728"
-        unset DESKTOP_SESSION GNOME_SHELL_SESSION_MODE
-        LCFG="$APP/labwc"
-        if python3 "$APP/display.py" prepare && [ -f "$HOME/.config/pi5-touch-home/labwc/rc.xml" ]; then
-            LCFG="$HOME/.config/pi5-touch-home/labwc"
-            set -a; . "$HOME/.config/pi5-touch-home/display.env"; set +a
-        fi
-        labwc -C "$LCFG"
+        run_panel
     fi
+EOF
+else
+    cat >> "$APP/start-session.new" <<'EOF'
+    run_panel
+EOF
+fi
+cat >> "$APP/start-session.new" <<'EOF'
     unset XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP GNOME_SHELL_SESSION_MODE
     sleep 1
 done
@@ -477,8 +495,13 @@ EOF
 
 # ---------------------------------------------------------------------
 log "labwc beállítások"
+put_file "$APP/labwc/environment" 644 <<'EOF'
+XKB_DEFAULT_LAYOUT=hu
+XKB_DEFAULT_MODEL=pc105
+EOF
+
 put_file "$APP/labwc/autostart" 644 <<'EOF'
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE >/dev/null 2>&1 &
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do GTK_A11Y=none python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
 sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
@@ -711,8 +734,9 @@ window#waybar { background: #0b0f14; color: #e8edf2; }
 EOF
 
 # ---------------------------------------------------------------------
-log "GNOME / squeekboard alapbeállítások"
-cat > /usr/share/applications/pi5-touch-home-return.desktop <<'EOF'
+log "dconf / squeekboard alapbeállítások"
+if [ "$HAS_GNOME" = 1 ]; then
+    cat > /usr/share/applications/pi5-touch-home-return.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Vissza a kezdőképernyőre
@@ -720,6 +744,9 @@ Comment=Kilépés a GNOME asztalról, vissza a Pi5 Touch Home felületre
 Exec=gnome-session-quit --logout --no-prompt
 Icon=go-home
 EOF
+else
+    rm -f /usr/share/applications/pi5-touch-home-return.desktop
+fi
 
 mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
 DCONF_PROFILE=/etc/dconf/profile/user
@@ -748,6 +775,7 @@ screen-keyboard-enabled=true
 
 [org/gnome/desktop/input-sources]
 sources=[('xkb', 'hu')]
+current=uint32 0
 
 [org/gnome/desktop/interface]
 text-scaling-factor=1.25
@@ -756,12 +784,31 @@ text-scaling-factor=1.25
 scale-in-horizontal-screen-orientation=0.62
 EOF
 dconf update
+chmod 644 /etc/dconf/db/local 2>/dev/null || true
 
-# Magyar képernyő-billentyűzet
+# Ha a felhasználói dconf adatbázisban korábban más input-sources ragadt, visszaállítjuk
+# a system-db:local által adott magyar kiosztásra (élő session buson vagy dbus-run-sessionnel).
+if [ -f "$H/.config/dconf/user" ]; then
+    U_UID="$(id -u "$U")"
+    if [ -S "/run/user/$U_UID/bus" ]; then
+        as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID/bus" \
+            dconf reset -f /org/gnome/desktop/input-sources/ >/dev/null 2>&1 || true
+    elif command -v dbus-run-session >/dev/null 2>&1; then
+        as_user dbus-run-session -- \
+            dconf reset -f /org/gnome/desktop/input-sources/ >/dev/null 2>&1 || true
+    fi
+fi
+
+# Magyar képernyő-billentyűzet (alapértelmezett + url / email / terminal cél-nézetek)
 KB="$H/.local/share/squeekboard/keyboards"
 user_mkdir "$KB"
 user_put "$KB/hu.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 user_put "$KB/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
+for sub in url email terminal; do
+    user_mkdir "$KB/$sub"
+    user_put "$KB/$sub/hu.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
+    user_put "$KB/$sub/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
+done
 
 # Dokk ikonok és .desktop fájlok a Chromium --app ablakokhoz: egyetlen közös logika a root
 # segédben (tiles-sync: URL-ellenőrzés, ikonletöltés a felhasználó jogán, rc.xml gyorsbillentyűk)

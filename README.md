@@ -29,10 +29,11 @@ sudo bash setup.sh
 sudo reboot
 ```
 
-Nem gyári (nem USB-PD) 5 V-os táp esetén:
+Nem gyári (nem USB-PD) 5 V-os táp esetén, vagy opcionális GNOME asztali környezettel:
 
 ```bash
 sudo bash setup.sh --non-official-psu
+sudo bash setup.sh --non-official-psu --with-desktop
 ```
 
 > Nem gyári tápnál az `usb_max_current_enable=1` sort már az **első indítás előtt** írd be a

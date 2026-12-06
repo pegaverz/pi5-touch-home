@@ -1,5 +1,24 @@
 # Változásnapló
 
+## Fejlesztés alatt (dev)
+
+- **GNOME kihagyása alapból:** az `ubuntu-desktop-minimal` kikerült a `packages.txt`-ből, helyette
+  csak a saját felülethez, a Chromiumhoz (portál/fájlválasztó, keyring, gvfs, betűtípusok) és a
+  squeekboardhoz (dconf/gsettings, polkit, xkb) szükséges csomagok települnek. A GNOME opcionálisan a
+  `setup.sh --with-desktop` kapcsolóval kérhető; nélküle az Asztal (GNOME) váltó nem jelenik meg és
+  semmi nem hivatkozik `gnome-session`-re. Meglévő telepítésen a frissítő nem törli a GNOME-ot; a
+  `dm-guard`, a `check` és az `uninstall` GNOME nélkül is működik.
+- **Első indítás – 1. lépés:** kikerült a duplikált „Időzóna városa (offline)” gomb és a státuszsor
+  ismétlődő „Időzóna: …” felirata, így az időzóna egyetlen helyen szerepel.
+- **Magyar képernyő-billentyűzet:** a `squeekboard` `url`, `email` és `terminal` cél-nézetei is
+  megkapták a magyar QWERTZ kiosztást (hogy pl. a Chromium címsorban és URL-mezőkben se essen vissza
+  angol `us`-ra), a felhasználói dconf `input-sources` ág szinkronban tisztul, a `labwc` pedig
+  `XKB_DEFAULT_LAYOUT=hu`-val indul.
+- **Összes app és Android:** közös szűrő (`src/app_filter.py`) rejti el a rendszereszközöket, a
+  Firefoxot, a `Waydroid.desktop`-ot és a letiltott gyári Android appokat (12 app, köztük a
+  Számológép és a Galéria is); a Play Áruház, az Android Beállítások és a Fájlok látható marad, a
+  `sync-desktops` pedig a Linux `.desktop` fájlok `NoDisplay` jelzőjét is azonnal szinkronizálja.
+
 ## v0.2.0 – 2026-12
 
 ### Újdonságok

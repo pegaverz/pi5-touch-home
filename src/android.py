@@ -6,11 +6,17 @@ valóban betölt (Session RUNNING + sys.boot_completed == 1), és csak utána
 nyitja meg a kért alkalmazást. Nem importál GTK-t, így CLI-ből is gyors.
 """
 import configparser
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import io
 import json
 import os
-import pwd
+try:
+    import pwd
+except ImportError:
+    pwd = None
 import re
 import subprocess
 import sys
@@ -51,8 +57,22 @@ DEFAULT_DISABLED_APPS = (
     ("org.lineageos.eleven", "Zene"),
     ("org.lineageos.etar", "Naptár"),
     ("com.android.deskclock", "Óra"),
+    ("com.android.calculator2", "Számológép"),
+    ("com.android.gallery3d", "Galéria"),
 )
 DEFAULT_DISABLED_MAP = dict(DEFAULT_DISABLED_APPS)
+CORE_LAUNCHER_PACKAGES = (
+    "com.android.vending",
+    "com.android.settings",
+    "com.android.documentsui",
+)
+HIDDEN_INTERNAL_PACKAGES = (
+    "com.android.inputmethod.latin",
+    "com.google.android.gms",
+    "com.google.android.gsf",
+    "org.lineageos.trebuchet",
+    "com.android.launcher3",
+)
 KEPT_CORE_APPS = (
     ("com.android.vending", "Google Play Áruház"),
     ("com.google.android.gms", "Google Play szolgáltatások"),
@@ -200,7 +220,7 @@ def _user_home():
     if env_home:
         return os.path.expanduser(env_home)
     su = os.environ.get("SUDO_USER")
-    if su and su != "root":
+    if su and su != "root" and pwd is not None:
         try:
             return pwd.getpwnam(su).pw_dir
         except KeyError:
@@ -654,6 +674,9 @@ class SessionLock:
         self.ok = False
 
     def __enter__(self):
+        if fcntl is None:
+            self.ok = True
+            return self
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600)
@@ -924,6 +947,85 @@ def tune_plan(settings_path=None):
     return to_disable, sorted(keep)
 
 
+def _set_desktop_nodisplay(path, hidden):
+    """Beállítja a NoDisplay=true/false értéket egy waydroid.*.desktop fájl [Desktop Entry] részében."""
+    if not os.path.isfile(path) or os.path.islink(path):
+        return False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    want_line = "NoDisplay=true" if hidden else "NoDisplay=false"
+    out = []
+    in_entry = False
+    entry_end_idx = None
+    seen = False
+    changed = False
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("["):
+            if in_entry and not seen and entry_end_idx is None:
+                entry_end_idx = len(out)
+            in_entry = (s == "[Desktop Entry]")
+            out.append(ln)
+            continue
+        if in_entry and s.startswith("NoDisplay="):
+            if not seen:
+                out.append(want_line)
+                if s != want_line:
+                    changed = True
+                seen = True
+            else:
+                changed = True
+            continue
+        out.append(ln)
+    if not seen:
+        if entry_end_idx is None:
+            entry_end_idx = len(out)
+        out.insert(entry_end_idx, want_line)
+        changed = True
+    if not changed:
+        return False
+    try:
+        _atomic_write(path, "\n".join(out) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def sync_desktop_visibility(home_dir=None, settings_path=None):
+    """Összehangolja a ~/.local/share/applications/waydroid.*.desktop NoDisplay jelzőit:
+    a letiltott / belső appokat elrejti, a Play Áruházat, Beállításokat, Fájlokat és a
+    visszakapcsolt appokat láthatóvá teszi. Visszaadja a módosított fájlok számát."""
+    home = home_dir or _user_home()
+    apps_dir = os.path.join(home, ".local/share/applications")
+    if not os.path.isdir(apps_dir):
+        return 0
+    to_disable, keep = tune_plan(settings_path or _settings_file(home_dir=home))
+    dis_set = set(to_disable)
+    keep_set = set(keep)
+    core_set = set(CORE_LAUNCHER_PACKAGES)
+    internal_set = set(HIDDEN_INTERNAL_PACKAGES)
+    updated = 0
+    try:
+        names = sorted(os.listdir(apps_dir))
+    except OSError:
+        return 0
+    for fn in names:
+        if not (fn.startswith("waydroid.") and fn.endswith(".desktop") and fn.count(".") > 1):
+            continue
+        pkg = fn[len("waydroid."):-len(".desktop")]
+        full = os.path.join(apps_dir, fn)
+        if pkg in dis_set or pkg in internal_set:
+            if _set_desktop_nodisplay(full, True):
+                updated += 1
+        elif pkg in core_set or pkg in keep_set:
+            if _set_desktop_nodisplay(full, False):
+                updated += 1
+    return updated
+
+
 LIBRARY_STATUS_FILE = "/var/lib/pi5-touch-home/android-library"
 
 
@@ -1070,6 +1172,20 @@ def _cli(argv):
         dis, keep = tune_plan(sp)
         print(" ".join(dis))
         print(" ".join(keep))
+        return 0
+    if cmd == "sync-desktops":
+        home, sp = None, None
+        i = 2
+        while i + 1 < len(argv):
+            if argv[i] == "--home":
+                home = argv[i + 1]
+                i += 2
+            elif argv[i] == "--settings":
+                sp = argv[i + 1]
+                i += 2
+            else:
+                return 64
+        print(sync_desktop_visibility(home_dir=home, settings_path=sp))
         return 0
     return 64
 

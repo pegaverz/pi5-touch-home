@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import sys
 import tempfile
@@ -31,6 +32,15 @@ PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
 def valid_package(pkg):
     return isinstance(pkg, str) and len(pkg) <= 255 and bool(PKG_RE.fullmatch(pkg))
+
+
+def has_gnome_desktop():
+    """Igaz, ha a rendszeren telepítve van a GNOME munkamenet (gnome-session)."""
+    if os.environ.get("PTH_WITH_DESKTOP") == "0":
+        return False
+    if os.environ.get("PTH_WITH_DESKTOP") == "1":
+        return True
+    return bool(shutil.which("gnome-session"))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)

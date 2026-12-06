@@ -3,7 +3,7 @@
 
 Lépések:
   - WiFi (csak ha nincs aktív hálózati kapcsolat)
-  - Hely és napkelte (IP-alapú javaslat jóváhagyással / Home Assistant / időzóna városa / kézi) + időzóna
+  - Hely és napkelte (IP-alapú javaslat jóváhagyással / Home Assistant / kézi) + időzóna
   - Home Assistant címe
   - Kezdőlapi csempék (alapkészlet ki/be + részletes szerkesztés)
   - Táptípus (config.txt usb_max_current_enable=1 felismerés) + Otthon-hangszóró ki/be
@@ -317,7 +317,7 @@ class FirstRunWizard:
 
         self.body.append(_wrap(
             "A kezdőlap háttérszíne és a 24 órás fénysáv a megadott hely napkeltéjét és napnyugtáját követi. "
-            "Internet nélkül az időzóna városa az alapjavaslat; jóváhagyással lekérdezhető IP alapján vagy Home Assistantból is.",
+            "Jóváhagyással lekérdezhető IP alapján vagy Home Assistantból is.",
             ("info-s", "mono", "dim"),
         ))
 
@@ -329,10 +329,7 @@ class FirstRunWizard:
         b_ha = Gtk.Button(css_classes=["chip"])
         self.m.btn_label(b_ha, "Home Assistant otthon-helye")
         b_ha.connect("clicked", lambda *_: self._suggest_by_ha())
-        b_tz = Gtk.Button(css_classes=["chip"])
-        self.m.btn_label(b_tz, "Időzóna városa (offline)")
-        b_tz.connect("clicked", lambda *_: self._suggest_by_tz())
-        for b in (b_ip, b_ha, b_tz):
+        for b in (b_ip, b_ha):
             auto_row.append(b)
         self.body.append(auto_row)
 
@@ -389,12 +386,7 @@ class FirstRunWizard:
                 b.add_css_class("on")
             else:
                 b.remove_css_class("on")
-        self.status_lbl.set_label(f"Időzóna: {tz}")
-
-    def _suggest_by_tz(self):
-        tz = self.draft.get("timezone", "Europe/Budapest")
-        cn, la, lo = TZ_CITIES.get(tz, ("Budapest", 47.4979, 19.0402))
-        self._apply_loc(cn, la, lo, f"Időzóna alapján javasolva: {cn}")
+        self.status_lbl.set_label(f"Kiválasztva: {tz}")
 
     def _suggest_by_ip(self):
         self.status_lbl.set_label("Hely lekérdezése IP-cím alapján…")

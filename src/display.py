@@ -363,6 +363,9 @@ def generate(s, factor, width=None, height=None):
         changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
         changed |= write(os.path.join(dst, "autostart"),
                          _read_text(os.path.join(src, "autostart")))
+        env_src = os.path.join(src, "environment")
+        if os.path.isfile(env_src):
+            changed |= write(os.path.join(dst, "environment"), _read_text(env_src))
         changed |= write(os.path.join(dst, "themerc-override"), theme)
     except OSError as e:
         log(f"labwc sablon: {e}")

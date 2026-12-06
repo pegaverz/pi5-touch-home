@@ -10,6 +10,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
 import android as pth_android  # noqa: E402
+import settings as pth_settings  # noqa: E402
 
 # Tiszta, vastag vonalú SVG bekapcsoló ikon (a téma előtérszínével színezve)
 POWER_SVG_TEMPLATE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
@@ -83,8 +84,9 @@ class PowerMenu:
                              margin_top=px(96), margin_end=px(38),
                              width_request=px(560))
 
+        has_gnome = pth_settings.has_gnome_desktop()
         head = Gtk.Box(spacing=px(8), margin_bottom=px(8))
-        title = Gtk.Label(label="KIKAPCSOLÁS ÉS MÓDVÁLTÁS",
+        title = Gtk.Label(label=("KIKAPCSOLÁS ÉS MÓDVÁLTÁS" if has_gnome else "KIKAPCSOLÁS"),
                           css_classes=["key", "mono"], xalign=0.0, hexpand=True,
                           ellipsize=Pango.EllipsizeMode.END,
                           width_chars=1, max_width_chars=1)
@@ -102,9 +104,10 @@ class PowerMenu:
         items = [
             ("poweroff", "Kikapcsolás", "danger", True, self._do_poweroff),
             ("reboot", "Újraindítás", "danger", True, self._do_reboot),
-            ("desktop", "Asztal (GNOME)", None, False, self._do_desktop),
-            ("android", "Android indítása", None, False, self._do_android_toggle),
         ]
+        if has_gnome:
+            items.append(("desktop", "Asztal (GNOME)", None, False, self._do_desktop))
+        items.append(("android", "Android indítása", None, False, self._do_android_toggle))
         for key, text, extra, confirm, cb in items:
             css = ["row", "modal-btn"] + ([extra] if extra else [])
             btn = Gtk.Button(css_classes=css)

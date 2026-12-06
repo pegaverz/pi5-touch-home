@@ -97,6 +97,7 @@ REQ_FILES=(
     "$APP/android.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
+    "$APP/app_filter.py"
     "$APP/nav.py"
     "$APP/waydroid_input.py"
     "$APP/waydroid_pyclip.py"
@@ -227,9 +228,14 @@ sect "Beállítások és Könyvtár"
 [ -f /etc/dconf/db/local.d/00-pi5-touch-home ] && ok "dconf beállítás rendben" || err "Hiányzik: /etc/dconf/db/local.d/00-pi5-touch-home"
 # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ -f /etc/modules-load.d/pi5-touch-home.conf ] && ok "drivetemp modul beállítva" || err "Hiányzik: /etc/modules-load.d/pi5-touch-home.conf"
-# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
-[ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
-if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ]; then
+if command -v gnome-session >/dev/null 2>&1; then
+    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
+    [ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
+else
+    ok "GNOME nincs telepítve (csak érintőfelület)"
+fi
+if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ] &&
+   [ -f "$H/.local/share/squeekboard/keyboards/url/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/email/hu.yaml" ]; then
     ok "Magyar képernyő-billentyűzet (squeekboard) rendben"
 else
     err "Hiányzik a magyar squeekboard kiosztás ($H/.local/share/squeekboard/keyboards/)"

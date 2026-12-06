@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -58,6 +59,7 @@ os.environ.setdefault("GSK_RENDERER", "gl")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android as pth_android  # noqa: E402
 import android_sleep as pth_android_sleep  # noqa: E402
+import app_filter as pth_app_filter  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 # A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
@@ -159,9 +161,14 @@ def launch_tile_entry(entry):
                     return True
                 except _GLib.Error:
                     pass
+                fname = info.get_filename()
+                if fname and shutil.which("gio"):
+                    return spawn(["gio", "launch", fname])
         except Exception:  # noqa: BLE001
             pass
-        return spawn(["gtk-launch", did.removesuffix(".desktop")])
+        if shutil.which("gtk-launch"):
+            return spawn(["gtk-launch", did.removesuffix(".desktop")])
+        return False
     return spawn(cmd)
 
 
@@ -3436,6 +3443,10 @@ class Launcher(Gtk.Application):
 
     def _to_desktop(self):
         su = getattr(self, "settings_ui", None)
+        if not pth_settings.has_gnome_desktop():
+            if su is not None:
+                su.sys_cfg_status.set_label("GNOME asztal nincs telepítve")
+            return
         if not os.environ.get("LABWC_PID"):
             if su is not None:
                 su.sys_cfg_status.set_label("csak a panel (labwc) módban működik")
@@ -3615,7 +3626,7 @@ class Launcher(Gtk.Application):
     def _fill_drawer(self):
         self.drawer_dirty = False
         apps = [a for a in Gio.AppInfo.get_all()
-                if a.should_show() and a.get_id() not in ("pi5-touch-home-return.desktop",)]
+                if pth_app_filter.should_show_app_info(a, SETTINGS)]
         apps.sort(key=lambda a: a.get_display_name().lower())
         sig = [(a.get_id() or "", a.get_display_name() or "") for a in apps]
         if sig == self._drawer_sig:
@@ -3689,7 +3700,7 @@ class Launcher(Gtk.Application):
     def update_summary_text(self):
         if getattr(self, "updates_panel", None) is not None:
             return self.updates_panel.summary_text()
-        return "Frissítés, GNOME"
+        return "Frissítés, GNOME" if pth_settings.has_gnome_desktop() else "Frissítés"
 
     def do_poweroff(self):
         spawn(["systemctl", "poweroff"])

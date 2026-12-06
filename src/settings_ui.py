@@ -261,7 +261,9 @@ class SettingsUI:
             ("services", "Szolgáltatások", "Bemondások, fájlmegosztás, távoli képernyő, SSH"),
             ("perf", "Teljesítmény és hűtés", "Ventilátor, CPU/GPU órajel, táptípus"),
             ("android_cfg", "Android", "Alvó mód, ablakmód (fekvő/álló), takarítás"),
-            ("sys_cfg", "Rendszer", "Dátum és időzóna, frissítés, GNOME"),
+            ("sys_cfg", "Rendszer",
+             "Dátum és időzóna, frissítés, GNOME" if pth_settings.has_gnome_desktop()
+             else "Dátum és időzóna, frissítés"),
             ("about", "Névjegy", "Verzió, rendszerállapot, hardver, indulás"),
             ("dev", "Fejlesztői beállítások", "Feszültség, hibanapló, sebességmérés, SSH/VNC"),
         ]
@@ -1124,10 +1126,11 @@ class SettingsUI:
         content.append(self.updates_box)
         self._build_updates_placeholder()
 
-        # Műveletek (GNOME)
-        _sect("MŰVELETEK", content)
-        content.append(self.app._action(
-            "Asztal (GNOME) – kilépés után ide jössz vissza", self.app._to_desktop))
+        # Műveletek (GNOME – csak ha telepítve van)
+        if pth_settings.has_gnome_desktop():
+            _sect("MŰVELETEK", content)
+            content.append(self.app._action(
+                "Asztal (GNOME) – kilépés után ide jössz vissza", self.app._to_desktop))
         return page
 
     def _build_updates_placeholder(self):

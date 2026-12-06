@@ -6,14 +6,34 @@
 #             hogy az SSH, a WiFi, a hang és az alap asztali rendszer működőképes maradjon)
 #   (nincs) → a panelhez telepített csomag (a pi5-touch-home-uninstall --full eltávolítja)
 
-# Rendszer alapok
-ubuntu-desktop-minimal   # keep
+# Rendszer alapok (GNOME nincs alapból; opcionálisan: setup.sh --with-desktop)
+dbus-user-session        # keep
+polkitd                  # keep
 dconf-cli                # keep
+dconf-gsettings-backend  # keep
+gsettings-desktop-schemas # keep
+libglib2.0-bin           # keep
+xdg-desktop-portal      # keep
+xdg-desktop-portal-gtk  # keep
+xdg-utils                # keep
+gnome-keyring            # keep
+libpam-gnome-keyring     # keep
+gvfs                     # keep
+shared-mime-info         # keep
+desktop-file-utils       # keep
+adwaita-icon-theme       # keep
+dmz-cursor-theme         # keep
+librsvg2-common          # keep
 network-manager          # keep
+wpasupplicant            # keep
+wireless-regdb           # keep
+iw                       # keep
+rfkill                   # keep
 openssh-server           # keep
 avahi-daemon             # keep
 bluez                    # keep
 pipewire-audio           # keep
+pipewire-pulse           # keep
 pipewire-bin             # keep
 wireplumber              # keep
 libspa-0.2-bluetooth     # keep
@@ -23,6 +43,13 @@ language-pack-hu         # keep
 language-pack-gnome-hu   # keep
 fonts-ubuntu             # keep
 fonts-noto-color-emoji   # keep
+fonts-dejavu-core        # keep
+fonts-liberation         # keep
+fonts-noto-core          # keep
+xkb-data                 # keep
+ca-certificates          # keep
+openssl                  # keep
+file                     # keep
 python3-gi               # keep
 python3-gi-cairo         # keep
 gir1.2-gtk-4.0           # keep

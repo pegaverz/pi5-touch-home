@@ -331,7 +331,7 @@ class UpdatesPanel:
             parts.append(f"Linux: {tot} csomag")
         if parts:
             return " · ".join(parts)
-        return "Naprakész · GNOME, Android"
+        return "Naprakész · GNOME, Android" if pth_settings.has_gnome_desktop() else "Naprakész · Android"
 
     def pending_count(self):
         st = self.state

@@ -871,11 +871,13 @@ android_tune_run() {
     command -v waydroid >/dev/null 2>&1 || return 0
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
 
-    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop) és közös mappa (ha data/media/0 létezik)
+    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), közös mappa és .desktop láthatóság
     # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
+    sf="$uh/.config/pi5-touch-home/settings.json"
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
         python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
     android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
+    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
 
@@ -933,7 +935,12 @@ elif [ -n \"\$PHY\" ] && [ \"\$PHY\" != \"\$TARGET_DPI\" ]; then
     wm density \"\$TARGET_DPI\" >/dev/null 2>&1
 fi
 
-EN_PKGS=\"\$(pm list packages -e --user 0 2>/dev/null | tr -d '\r')\"
+EN_PKGS=\"\"
+for _pm_try in 1 2 3 4 5; do
+    EN_PKGS=\"\$(pm list packages -e --user 0 2>/dev/null | tr -d '\r')\"
+    case \"\$EN_PKGS\" in *package:*) break ;; esac
+    sleep 1
+done
 DIS_PKGS=\"\$(pm list packages -d --user 0 2>/dev/null | tr -d '\r')\"
 for p in \$WANT_DIS; do
     case \"\$EN_PKGS\" in
@@ -948,6 +955,7 @@ done
 printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/null || true
 " >/dev/null 2>&1 || true
 
+    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
     # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
@@ -2172,7 +2180,13 @@ android-app-enable|android-app-disable)
     else
         U_APP="$(resolve_target_user 2>/dev/null || true)"
     fi
-    [ "$(android_lxc_state)" = "STOPPED" ] && exit 0
+    UH_APP=""
+    [ -n "$U_APP" ] && UH_APP="$(ssh_user_home "$U_APP" 2>/dev/null || true)"
+    if [ "$(android_lxc_state)" = "STOPPED" ]; then
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
+        exit 0
+    fi
     wd_lock 25 || { echo "a Waydroid zár foglalt" >&2; exit 75; }
     T0_APP="$(date +%s)"
     ST_APP="$(android_lxc_state)"
@@ -2189,6 +2203,8 @@ android-app-enable|android-app-disable)
             android_attach_sh "pm disable-user --user 0 '$PKG'" >/dev/null 2>&1
         fi
         RC_APP=$?
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
         # Visszafagyasztás csak akkor, ha közben nem indult app és nincs elöl Android ablak
         [ "$WAS_FRZ" = 1 ] && android_refreeze_if_allowed "$U_APP" "$T0_APP"
         [ "$RC_APP" -eq 0 ] || exit 1

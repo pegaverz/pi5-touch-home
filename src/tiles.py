@@ -27,6 +27,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
 
 import android as pth_android  # noqa: E402
+import app_filter as pth_app_filter  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 
@@ -690,8 +691,7 @@ class TilesManager:
         self.m.clear(self.ed_app_list)
         apps = [
             a for a in Gio.AppInfo.get_all()
-            if a.should_show()
-            and a.get_id() not in ("pi5-touch-home-return.desktop",)
+            if pth_app_filter.should_show_app_info(a, self.m.SETTINGS)
             and not (a.get_id() or "").startswith("waydroid.")
         ]
         apps.sort(key=lambda a: a.get_display_name().lower())
@@ -743,6 +743,8 @@ class TilesManager:
         cur_pkg = self.ed_pkg.get_text().strip()
         filtered = {}
         for pkg, info in found.items():
+            if pkg in pth_android.HIDDEN_INTERNAL_PACKAGES and pkg != cur_pkg:
+                continue
             if pkg in pth_android.DEFAULT_DISABLED_MAP and pkg not in keep and pkg != cur_pkg:
                 continue
             filtered[pkg] = info
