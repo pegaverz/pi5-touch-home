@@ -370,10 +370,11 @@ class AndroidUI:
         keep = set(and_cfg.get("keep_enabled_apps") or [])
         modes = and_cfg.get("app_modes") or {}
 
-        # Csak az engedélyezett (nem letiltott) Android appok jelennek meg
+        # Csak az engedélyezett (nem letiltott) és nem belső Android appok jelennek meg
         visible_apps = [
             a for a in apps
-            if not (a["package"] in pth_android.DEFAULT_DISABLED_MAP and a["package"] not in keep)
+            if a["package"] not in pth_android.HIDDEN_INTERNAL_PACKAGES
+            and not (a["package"] in pth_android.DEFAULT_DISABLED_MAP and a["package"] not in keep)
         ]
         # Ha a főképernyőn/beállításokban szerepel Android csempe, de még nincs .desktop fájlja, vegyük fel
         known_pkgs = {a["package"] for a in visible_apps}

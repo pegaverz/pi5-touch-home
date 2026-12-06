@@ -2,6 +2,20 @@
 
 ## Fejlesztés alatt (dev)
 
+- **Önálló GTK alap appok (GNOME nélkül):** `nautilus` + `gvfs-backends`, `loupe`, `papers`,
+  `gnome-text-editor`, `gnome-calculator`, `gnome-console` (`kgx`) bekerült a `packages.txt`-be
+  (`# keep`). A `setup.sh` és `config.sh` GNOME nélküli rendszeren `xdg-desktop-portal-gnome-`
+  kizárással telepíti a `nautilus`-t, így egyik csomag sem húzza be a `gnome-shell`, `gdm3`,
+  `ubuntu-desktop` vagy `firefox` csomagokat. Az `src/mime_defaults.py` beállítja az
+  alapértelmezett társításokat (`inode/directory` → Nautilus, kép → Loupe, PDF → Papers,
+  szöveg → Text Editor, videó → `mpv`), az `app_filter.py` pedig láthatóan tartja a `Konzol`-t is.
+- **Magyar Android és rejtett Android Fájlok:** az Android rendszernyelve friss telepítésen és
+  meglévőn is `hu-HU` (`persist.sys.locale=hu-HU` + `system_locales=hu-HU` az `android-tune`-ban).
+  Az Android Files (`com.android.documentsui`) rejtve marad az Összes appból és a csempeválasztóból
+  (a Linuxos Fájlok a fő fájlkezelő), de engedélyezve marad az Android appok fájlválasztójához.
+- **Alap felbontás (1280×720):** friss telepítésnél (`display.json` nélkül) a `display.py` és a
+  beállítások `1280×720` @ 60 Hz-ről indulnak (a FullHD továbbra is választható), a meglévő
+  `display.json` felhasználói beállítása érintetlen marad.
 - **GNOME kihagyása alapból:** az `ubuntu-desktop-minimal` kikerült a `packages.txt`-ből, helyette
   csak a saját felülethez, a Chromiumhoz (portál/fájlválasztó, keyring, gvfs, betűtípusok) és a
   squeekboardhoz (dconf/gsettings, polkit, xkb) szükséges csomagok települnek. A GNOME opcionálisan a

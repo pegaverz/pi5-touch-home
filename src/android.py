@@ -64,9 +64,9 @@ DEFAULT_DISABLED_MAP = dict(DEFAULT_DISABLED_APPS)
 CORE_LAUNCHER_PACKAGES = (
     "com.android.vending",
     "com.android.settings",
-    "com.android.documentsui",
 )
 HIDDEN_INTERNAL_PACKAGES = (
+    "com.android.documentsui",
     "com.android.inputmethod.latin",
     "com.google.android.gms",
     "com.google.android.gsf",
@@ -576,6 +576,7 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
     want = {
         "qemu.hw.mainkeys": "1",
         "ro.sf.lcd_density": dpi,
+        "persist.sys.locale": "hu-HU",
         "persist.waydroid.multi_windows": "false",
         "persist.waydroid.no_background_subsurface": "true",
     }

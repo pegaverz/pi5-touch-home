@@ -99,6 +99,7 @@ DMG="$(grep -n 'pi5-touch-home-root dm-guard setup' "$R/setup.sh" | cut -d: -f1)
 check "[ -n '$DMG' ] && [ '$GREETD' -lt '$DMG' ] && [ '$DMG' -lt '$GDM' ]" "setup.sh: dm-guard ellenőrzés a greetd után, a gdm3 kikapcsolása előtt"
 check "grep -q 'DM_OK\" = 1 ] && grep' '$R/setup.sh'" "gdm3 csak sikeres dm-guard után kapcsol ki"
 check "grep -q -- '--with-desktop) WITH_DESKTOP=1' '$R/setup.sh'" "setup.sh: --with-desktop kapcsoló az opcionális GNOME-hoz"
+check "grep -q 'xdg-desktop-portal-gnome-' '$R/setup.sh' && grep -q 'xdg-desktop-portal-gnome-' '$R/config.sh'" "setup.sh és config.sh: nautilus portal-gnome nélkül"
 check "! grep -q '^ubuntu-desktop-minimal' '$R/packages.txt'" "packages.txt: nincs ubuntu-desktop-minimal alapból"
 
 echo "== 6. check (2.6)"

@@ -437,6 +437,8 @@ printf '[waydroid]\narch = arm64\n\n[properties]\npersist.waydroid.multi_windows
 printf 'sys.use_memfd=true\npersist.waydroid.multi_windows=true\n' > "$AT/wd/waydroid_base.prop"
 
 # Mock Android belső állapot fájlok
+printf 'en-US\n' > "$AT/data/system_locales"
+printf 'en-US\n' > "$AT/data/persist_sys_locale"
 printf '1.0\n' > "$AT/data/window_animation_scale"
 printf '1.0\n' > "$AT/data/transition_animation_scale"
 printf '1.0\n' > "$AT/data/animator_duration_scale"
@@ -461,11 +463,26 @@ cat > "$AT/bin/lxc-attach" <<EOF
 last=""
 for arg in "\$@"; do last="\$arg"; done
 case "\$last" in
-    *getprop*|sys.boot_completed) echo "1"; exit 0 ;;
+    sys.boot_completed) echo "1"; exit 0 ;;
 esac
 # Futtassuk a belső shell scriptet mock Android parancsokkal
 MOCK_BIN="$AT/android_bin"
 mkdir -p "\$MOCK_BIN"
+cat > "\$MOCK_BIN/getprop" <<'MS'
+#!/bin/bash
+case "\$1" in
+    sys.boot_completed) echo "1" ;;
+    persist.sys.locale) cat "$AT/data/persist_sys_locale" 2>/dev/null || echo "" ;;
+    *) echo "" ;;
+esac
+MS
+cat > "\$MOCK_BIN/setprop" <<'MS'
+#!/bin/bash
+if [ "\$1" = "persist.sys.locale" ]; then
+    echo "setprop \$1 \$2" >> "$AT/data/ops.log"
+    printf '%s\n' "\$2" > "$AT/data/persist_sys_locale"
+fi
+MS
 cat > "\$MOCK_BIN/settings" <<'MS'
 #!/bin/bash
 if [ "\$1" = "get" ]; then
@@ -512,7 +529,7 @@ cat > "\$MOCK_BIN/am" <<'MS'
 #!/bin/bash
 exit 0
 MS
-chmod +x "\$MOCK_BIN/settings" "\$MOCK_BIN/wm" "\$MOCK_BIN/pm" "\$MOCK_BIN/am"
+chmod +x "\$MOCK_BIN/getprop" "\$MOCK_BIN/setprop" "\$MOCK_BIN/settings" "\$MOCK_BIN/wm" "\$MOCK_BIN/pm" "\$MOCK_BIN/am"
 PATH="\$MOCK_BIN:\$PATH" /bin/bash -c "\$last"
 EOF
 chmod +x "$AT/bin/waydroid" "$AT/bin/lxc-info" "$AT/bin/lxc-attach"
@@ -544,16 +561,20 @@ if [ "$TUNE_RC" -eq 0 ] &&
    [ -f "$AT/state/waydroid-tuned" ] &&
    [ -f "$AT/data/.pth-tuned" ] &&
    grep -q 'ro.sf.lcd_density=242' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'persist.sys.locale=hu-HU' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.multi_windows=false' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.no_background_subsurface=true' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'persist.sys.locale = hu-HU' "$AT/wd/waydroid.cfg" &&
    grep -q 'persist.waydroid.multi_windows = false' "$AT/wd/waydroid.cfg" &&
    grep -q 'persist.waydroid.no_background_subsurface = true' "$AT/wd/waydroid.cfg" &&
+   [ "$(cat "$AT/data/persist_sys_locale")" = "hu-HU" ] &&
+   [ "$(cat "$AT/data/system_locales")" = "hu-HU" ] &&
    [ "$(cat "$AT/data/display_size_forced")" = "null" ] &&
    [ "$(cat "$AT/data/density")" = "242" ] &&
    [ "$(cat "$AT/data/window_animation_scale")" = "0.5" ] &&
    grep -q 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs" &&
    grep -q 'package:com.android.deskclock' "$AT/data/enabled_pkgs"; then
-    ok "android-tune friss adatkönyvtáron (242 dpi, multi_windows=false, 0.5x anim, takarítás)"
+    ok "android-tune friss adatkönyvtáron (242 dpi, hu-HU, multi_windows=false, 0.5x anim, takarítás)"
 else
     bad "android-tune friss adatkönyvtáron (rc=$TUNE_RC)"
 fi

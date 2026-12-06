@@ -77,3 +77,12 @@ glmark2-es2-wayland
 samba
 wsdd
 wsdd-server
+
+# Önálló GTK alap alkalmazások (GNOME shell nélkül)
+nautilus           # keep
+gvfs-backends      # keep
+loupe              # keep
+papers             # keep
+gnome-text-editor  # keep
+gnome-calculator   # keep
+gnome-console      # keep

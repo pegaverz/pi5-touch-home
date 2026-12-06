@@ -11,7 +11,7 @@ set -euo pipefail
 T=$HOME/.cache/pi5-touch-home-test; MODE=$1; OUT=$2; shift 2
 W=${MODE%x*}
 H=$T/home; mkdir -p "$H/.config/pi5-touch-home" "$H/.cache/pi5-touch-home"
-# A kért mód a display.json-ba: enélkül a display.py apply az alap 1920x1080-at állítaná be
+# A kért mód a display.json-ba: enélkül a display.py apply az alap 1280x720-at állítaná be
 printf '{"mode": "%s"}\n' "$MODE" > "$H/.config/pi5-touch-home/display.json"
 [ -f "$H/.config/pi5-touch-home/state.json" ] || cp ~/.config/pi5-touch-home/state.json "$H/.config/pi5-touch-home/" 2>/dev/null || true
 cp ~/.cache/pi5-touch-home/boots.json "$H/.cache/pi5-touch-home/" 2>/dev/null || true

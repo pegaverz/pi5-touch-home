@@ -108,11 +108,15 @@ timedatectl set-timezone Europe/Budapest || true
 log "2/8 Csomagok telepítése (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
 PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
+EXTRA_APT=""
 if [ "$WITH_DESKTOP" = 1 ]; then
     PKGS="$PKGS ubuntu-desktop-minimal"
+elif ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
+    # A nautilus ajánlja az xdg-desktop-portal-gnome csomagot, ami behúzná a gnome-shell/gdm3-at.
+    EXTRA_APT="xdg-desktop-portal-gnome-"
 fi
 # shellcheck disable=SC2086  # szándékos szóbontás: a csomaglista elemei külön argumentumok
-apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS
+apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT
 
 log "3/8 Chromium"
 # Friss image-en a snapd első indításkori „seed” folyamata még tarthat

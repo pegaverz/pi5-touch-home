@@ -98,6 +98,7 @@ REQ_FILES=(
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
     "$APP/app_filter.py"
+    "$APP/mime_defaults.py"
     "$APP/nav.py"
     "$APP/waydroid_input.py"
     "$APP/waydroid_pyclip.py"
@@ -235,10 +236,23 @@ else
     ok "GNOME nincs telepítve (csak érintőfelület)"
 fi
 if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ] &&
-   [ -f "$H/.local/share/squeekboard/keyboards/url/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/email/hu.yaml" ]; then
+   [ -f "$H/.local/share/squeekboard/keyboards/url/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/email/hu.yaml" ] &&
+   [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu_wide.yaml" ]; then
     ok "Magyar képernyő-billentyűzet (squeekboard) rendben"
 else
     err "Hiányzik a magyar squeekboard kiosztás ($H/.local/share/squeekboard/keyboards/)"
+fi
+if command -v xdg-mime >/dev/null 2>&1; then
+    if [ "$EUID" -eq 0 ]; then
+        DIR_MIME="$(runuser -u "$U" -- env HOME="$H" XDG_CONFIG_HOME="$H/.config" xdg-mime query default inode/directory 2>/dev/null || true)"
+    else
+        DIR_MIME="$(HOME="$H" XDG_CONFIG_HOME="$H/.config" xdg-mime query default inode/directory 2>/dev/null || true)"
+    fi
+    if [ "$DIR_MIME" = "org.gnome.Nautilus.desktop" ]; then
+        ok "Alapértelmezett mappakezelő (inode/directory): org.gnome.Nautilus.desktop"
+    else
+        warn "Az alapértelmezett mappakezelő nem Nautilus (${DIR_MIME:-nincs}) – a config.sh beállítja"
+    fi
 fi
 LIB_MISS=0
 [ -d "$LIB_DIR" ] && [ "$(stat -c %U "$LIB_DIR" 2>/dev/null)" = "$U" ] || LIB_MISS=1
@@ -430,11 +444,12 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
         if [ -f /var/lib/waydroid/waydroid_base.prop ]; then
             if grep -qx 'qemu.hw.mainkeys=1' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -q '^ro\.sf\.lcd_density=' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
+               grep -qx 'persist.sys.locale=hu-HU' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -qx 'persist.waydroid.multi_windows=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -qx 'persist.waydroid.no_background_subsurface=true' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
-                ok "Android navigációs sáv, egyablakos mód és DPI beállítva (waydroid_base.prop)"
+                ok "Android navigációs sáv, magyar nyelv, egyablakos mód és DPI beállítva (waydroid_base.prop)"
             else
-                warn "Hiányzik a qemu.hw.mainkeys=1 / multi_windows=false / no_background_subsurface=true / ro.sf.lcd_density a waydroid_base.prop-ból (config.sh pótolja)"
+                warn "Hiányzik a qemu.hw.mainkeys=1 / persist.sys.locale=hu-HU / multi_windows=false / no_background_subsurface=true / ro.sf.lcd_density a waydroid_base.prop-ból (config.sh pótolja)"
             fi
         fi
         if [ -e /usr/lib/python3/dist-packages/pyclip.py ] && command -v wl-copy >/dev/null 2>&1; then

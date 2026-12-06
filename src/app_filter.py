@@ -2,9 +2,10 @@
 """Pi5 Touch Home – alkalmazáslista-szűrő az Összes app nézethez és csempeválasztóhoz.
 
 Kiszűri a rendszereszközöket, a Firefoxot, a belső/teljes Waydroid indítókat
-és a letiltott gyári Android alkalmazásokat, miközben láthatóan tartja a
-megőrzendő alap Android appokat (Play Áruház, Beállítások, Fájlok) és a
-gazda által telepített vagy visszakapcsolt alkalmazásokat.
+és a letiltott gyári Android alkalmazásokat (valamint az Android Fájlok ikont,
+amelyet nem tiltunk le a fájlválasztó miatt, de rejtünk), miközben láthatóan
+tartja a Play Áruházat, az Android Beállításokat, az önálló GTK alap appokat
+és a gazda által telepített vagy visszakapcsolt alkalmazásokat.
 """
 import os
 import re
@@ -14,10 +15,10 @@ import android as pth_android
 CORE_ANDROID_LAUNCHER_PACKAGES = frozenset({
     "com.android.vending",
     "com.android.settings",
-    "com.android.documentsui",
 })
 
 HIDDEN_INTERNAL_ANDROID_PACKAGES = frozenset({
+    "com.android.documentsui",
     "com.android.inputmethod.latin",
     "com.google.android.gms",
     "com.google.android.gsf",
@@ -102,6 +103,8 @@ _USER_APP_CATEGORIES = frozenset({
     "Office",
     "Graphics",
     "Education",
+    "FileManager",
+    "TerminalEmulator",
 })
 
 

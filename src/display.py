@@ -33,6 +33,7 @@ import tempfile
 import time
 
 BASE_W = 1920
+DEFAULT_MODE = "1280x720"
 CHOICES = [(1920, 1080), (1280, 720)]
 CHROME_BASE = 1.25
 SQUEEK_BASE = 0.62
@@ -126,7 +127,7 @@ def run(cmd, timeout=10):
 
 def state():
     s = load(STATE, {})
-    s.setdefault("mode", "1920x1080")
+    s.setdefault("mode", DEFAULT_MODE)
     s.setdefault("scale_factor", 1.0)
     return s
 
@@ -136,7 +137,7 @@ def parse_mode(m):
         w, h = (int(v) for v in str(m).split("x"))
         return w, h
     except ValueError:
-        return BASE_W, 1080
+        return 1280, 720
 
 
 def ui_scale(width, factor):

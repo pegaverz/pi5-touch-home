@@ -6,6 +6,7 @@ import unittest
 import _helpers
 import android
 import app_filter
+import display
 import settings
 
 
@@ -63,13 +64,59 @@ class TestAppFilter(unittest.TestCase):
             )
         )
 
+    def test_standalone_gtk_apps_not_hidden(self):
+        cases = [
+            ("org.gnome.Nautilus.desktop", "GNOME;GTK;Utility;Core;FileManager;"),
+            ("org.gnome.Loupe.desktop", "GNOME;GTK;Graphics;2DGraphics;RasterGraphics;Viewer;"),
+            ("org.gnome.eog.desktop", "GNOME;GTK;Graphics;2DGraphics;RasterGraphics;Viewer;"),
+            ("org.gnome.Papers.desktop", "GNOME;GTK;Office;Viewer;Graphics;2DGraphics;VectorGraphics;"),
+            ("org.gnome.Evince.desktop", "GNOME;GTK;Office;Viewer;Graphics;2DGraphics;VectorGraphics;"),
+            ("org.gnome.TextEditor.desktop", "GNOME;GTK;Utility;TextEditor;"),
+            ("org.gnome.Calculator.desktop", "GNOME;GTK;Utility;Calculator;"),
+            ("org.gnome.Console.desktop", "System;TerminalEmulator;Utility;GTK;GNOME;"),
+            ("mpv.desktop", "AudioVideo;Audio;Video;Player;TV;"),
+        ]
+        for did, cats in cases:
+            with self.subTest(did=did):
+                self.assertFalse(
+                    app_filter.is_hidden_app(
+                        did,
+                        categories=cats,
+                        filename=f"/usr/share/applications/{did}",
+                        should_show=True,
+                    ),
+                    f"{did} ({cats}) nem szűrhető ki",
+                )
+        # Belső/segéd bejegyzések továbbra is rejtve maradnak
+        self.assertTrue(
+            app_filter.is_hidden_app(
+                "org.gnome.Papers-previewer.desktop",
+                categories="GNOME;GTK;Office;Viewer;Graphics;",
+                filename="/usr/share/applications/org.gnome.Papers-previewer.desktop",
+                should_show=False,
+            )
+        )
+        self.assertTrue(
+            app_filter.is_hidden_app(
+                "nautilus-autorun-software.desktop",
+                categories="Utility;",
+                filename="/usr/share/applications/nautilus-autorun-software.desktop",
+                should_show=False,
+            )
+        )
+
     def test_android_apps_visibility_and_keep_enabled(self):
         cfg = {"android": {"keep_enabled_apps": ["com.android.deskclock"]}}
-        for core in ("com.android.vending", "com.android.settings", "com.android.documentsui"):
+        for core in ("com.android.vending", "com.android.settings"):
             self.assertFalse(
                 app_filter.is_hidden_app(f"waydroid.{core}.desktop", should_show=False, cfg=cfg),
                 f"{core} maradjon látható még NoDisplay=true mellett is",
             )
+        # Az Android Files (com.android.documentsui) rejtve marad az Összes appból, de nincs letiltva
+        self.assertTrue(
+            app_filter.is_hidden_app("waydroid.com.android.documentsui.desktop", should_show=True, cfg=cfg)
+        )
+        self.assertNotIn("com.android.documentsui", android.DEFAULT_DISABLED_MAP)
         self.assertTrue(
             app_filter.is_hidden_app("waydroid.com.android.calculator2.desktop", should_show=True, cfg=cfg)
         )
@@ -97,9 +144,12 @@ class TestAndroidDesktopSync(unittest.TestCase):
                 f.write('{"android": {"keep_enabled_apps": ["com.android.deskclock"]}}')
 
             # Core appok NoDisplay=true-val jönnek a Waydroid user_manager.py-tól -> legyen false
-            for pkg in ("com.android.settings", "com.android.documentsui"):
-                with open(os.path.join(apps, f"waydroid.{pkg}.desktop"), "w", encoding="utf-8") as f:
-                    f.write(f"[Desktop Entry]\nType=Application\nName={pkg}\nNoDisplay=true\n")
+            with open(os.path.join(apps, "waydroid.com.android.settings.desktop"), "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\nType=Application\nName=Settings\nNoDisplay=true\n")
+
+            # Android Files (documentsui) -> rejtve (NoDisplay=true)
+            with open(os.path.join(apps, "waydroid.com.android.documentsui.desktop"), "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\nType=Application\nName=Files\nNoDisplay=false\n")
 
             # Letiltott appnál nincs NoDisplay -> kerüljön rá NoDisplay=true
             with open(os.path.join(apps, "waydroid.com.android.calculator2.desktop"), "w", encoding="utf-8") as f:
@@ -113,10 +163,14 @@ class TestAndroidDesktopSync(unittest.TestCase):
             self.assertEqual(changed, 4)
             self.assertEqual(android.sync_desktop_visibility(home_dir=home, settings_path=sf), 0)
 
-            self.assertIn("NoDisplay=false\n", open(os.path.join(apps, "waydroid.com.android.settings.desktop")).read())
-            self.assertIn("NoDisplay=false\n", open(os.path.join(apps, "waydroid.com.android.documentsui.desktop")).read())
-            self.assertIn("NoDisplay=true\n", open(os.path.join(apps, "waydroid.com.android.calculator2.desktop")).read())
-            self.assertIn("NoDisplay=false\n", open(os.path.join(apps, "waydroid.com.android.deskclock.desktop")).read())
+            with open(os.path.join(apps, "waydroid.com.android.settings.desktop"), encoding="utf-8") as f:
+                self.assertIn("NoDisplay=false\n", f.read())
+            with open(os.path.join(apps, "waydroid.com.android.documentsui.desktop"), encoding="utf-8") as f:
+                self.assertIn("NoDisplay=true\n", f.read())
+            with open(os.path.join(apps, "waydroid.com.android.calculator2.desktop"), encoding="utf-8") as f:
+                self.assertIn("NoDisplay=true\n", f.read())
+            with open(os.path.join(apps, "waydroid.com.android.deskclock.desktop"), encoding="utf-8") as f:
+                self.assertIn("NoDisplay=false\n", f.read())
 
 
 class TestNoGnomeAndFirstRun(unittest.TestCase):
@@ -142,16 +196,55 @@ class TestNoGnomeAndFirstRun(unittest.TestCase):
         pkg_file = os.path.join(_helpers.REPO, "packages.txt")
         if not os.path.isfile(pkg_file):
             pkg_file = os.path.join(os.path.dirname(_helpers.SRC), "packages.txt")
-        pkgs = [
-            ln.split("#", 1)[0].strip()
-            for ln in open(pkg_file, encoding="utf-8")
-            if ln.split("#", 1)[0].strip()
-        ]
-        self.assertNotIn("ubuntu-desktop-minimal", pkgs)
+        with open(pkg_file, encoding="utf-8") as f:
+            pkgs = [
+                ln.split("#", 1)[0].strip()
+                for ln in f
+                if ln.split("#", 1)[0].strip()
+            ]
+        for forbidden in ("ubuntu-desktop-minimal", "gnome-shell", "gdm3", "firefox"):
+            self.assertNotIn(forbidden, pkgs)
         for req in ("labwc", "greetd", "squeekboard", "dconf-gsettings-backend",
                     "gsettings-desktop-schemas", "xdg-desktop-portal", "xdg-desktop-portal-gtk",
-                    "gnome-keyring", "gvfs", "polkitd"):
+                    "gnome-keyring", "gvfs", "gvfs-backends", "polkitd",
+                    "nautilus", "loupe", "papers", "gnome-text-editor",
+                    "gnome-calculator", "gnome-console", "mpv"):
             self.assertIn(req, pkgs)
+
+
+class TestDefaultDisplayResolution(unittest.TestCase):
+    def test_fresh_default_is_720p_and_preserves_existing(self):
+        with tempfile.TemporaryDirectory() as home:
+            old_home = display.HOME
+            old_cfg = display.CFG_DIR
+            old_state = display.STATE
+            old_env = display.ENV_FILE
+            old_chrome = display.CHROME_INIT
+            try:
+                display.HOME = home
+                display.CFG_DIR = os.path.join(home, ".config/pi5-touch-home")
+                display.STATE = os.path.join(display.CFG_DIR, "display.json")
+                display.ENV_FILE = os.path.join(display.CFG_DIR, "display.env")
+                display.CHROME_INIT = os.path.join(home, ".chromium-browser.init")
+
+                # Friss telepítés (nincs display.json): 1280x720 az alap
+                st = display.state()
+                self.assertEqual(st["mode"], "1280x720")
+                self.assertEqual(display.ui_scale(1280, st["scale_factor"]), 0.6667)
+                # Android DPI friss 1280x720-ra: 607 px kliensmagassággal 161 dpi (>= 600 dp)
+                self.assertEqual(android.recommended_density(home), 161)
+
+                # Meglévő 1920x1080 beállítás megmarad
+                display.save(display.STATE, {"mode": "1920x1080", "scale_factor": 1.0})
+                st2 = display.state()
+                self.assertEqual(st2["mode"], "1920x1080")
+                self.assertEqual(android.recommended_density(home), 242)
+            finally:
+                display.HOME = old_home
+                display.CFG_DIR = old_cfg
+                display.STATE = old_state
+                display.ENV_FILE = old_env
+                display.CHROME_INIT = old_chrome
 
 
 if __name__ == "__main__":

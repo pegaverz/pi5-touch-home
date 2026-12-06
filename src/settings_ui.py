@@ -326,7 +326,7 @@ class SettingsUI:
 
         # Kijelző
         ds = self.m.display_state()
-        mode_txt = str(ds.get("mode", "1920x1080")).replace("x", "×")
+        mode_txt = str(ds.get("mode", "1280x720")).replace("x", "×")
         sf = round(float(ds.get("scale_factor") or 1.0) * 100)
         anim = "animációk be" if (cfg.get("display") or {}).get("animations", True) else "animációk ki"
         self._menu_subs["display"].set_label(f"{mode_txt} · felületméret {sf}% · {anim}")
@@ -750,11 +750,11 @@ class SettingsUI:
         cur_f = float(self.m.display_state().get("scale_factor") or 1.0)
         w = getattr(self, "_disp_cur_width", None)
         if not w:
-            mode_s = str(self.m.display_state().get("mode") or "1920x1080")
+            mode_s = str(self.m.display_state().get("mode") or "1280x720")
             try:
                 w = int(mode_s.split("x")[0])
             except ValueError:
-                w = 1920
+                w = 1280
         final_scale = w / 1920.0 * self._scale_pending
         pct = int(round(self._scale_pending * 100))
         changed = abs(self._scale_pending - cur_f) >= 0.005

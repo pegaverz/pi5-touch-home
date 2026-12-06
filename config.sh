@@ -86,10 +86,15 @@ PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
 MISSING=""
 for p in $PKGS; do dpkg -s "$p" >/dev/null 2>&1 || MISSING="$MISSING $p"; done
 if [ -n "$MISSING" ]; then
+    EXTRA_APT=""
+    if [ "$HAS_GNOME" = 0 ] && ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
+        # A nautilus ajánlja az xdg-desktop-portal-gnome csomagot, ami behúzná a gnome-shell/gdm3-at.
+        EXTRA_APT="xdg-desktop-portal-gnome-"
+    fi
     # dpkg zár: egy éppen futó unattended-upgrades megvárása (legfeljebb 15 perc)
     apt-get -o DPkg::Lock::Timeout=900 update
     # shellcheck disable=SC2086  # szándékos szóbontás: a hiányzó csomagok külön argumentumok
-    apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING
+    apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING $EXTRA_APT
 fi
 locale-gen hu_HU.UTF-8 >/dev/null || true
 update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en
@@ -108,6 +113,7 @@ install -m 644 "$SRC/src/android.py" "$APP/android.py"
 install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
 install -m 644 "$SRC/src/android_ui.py" "$APP/android_ui.py"
 install -m 644 "$SRC/src/app_filter.py" "$APP/app_filter.py"
+install -m 644 "$SRC/src/mime_defaults.py" "$APP/mime_defaults.py"
 install -m 755 "$SRC/src/nav.py" "$APP/nav.py"
 install -m 755 "$SRC/src/waydroid_input.py" "$APP/waydroid_input.py"
 install -m 644 "$SRC/src/waydroid_pyclip.py" "$APP/waydroid_pyclip.py"
@@ -809,6 +815,10 @@ for sub in url email terminal; do
     user_put "$KB/$sub/hu.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
     user_put "$KB/$sub/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 done
+
+# Alapértelmezett fájltípus-társítások (mappa → nautilus, kép → loupe, PDF → papers, szöveg, videó → mpv)
+as_user python3 "$APP/mime_defaults.py" apply --home "$H" >/dev/null ||
+    warn "A fájltípus-társítások beállítása nem sikerült (mime_defaults.py)"
 
 # Dokk ikonok és .desktop fájlok a Chromium --app ablakokhoz: egyetlen közös logika a root
 # segédben (tiles-sync: URL-ellenőrzés, ikonletöltés a felhasználó jogán, rc.xml gyorsbillentyűk)
