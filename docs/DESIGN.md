@@ -16,32 +16,37 @@ kezdőlapjából építkezik, nem egy általános beállításkészletből.
   ugyanez a szín (világosban a nappali, sötétben az éjszakai égbolt), a tartalom pedig egy
   világosabb lap rajta.
 - **Lapos blokkok, 1 dp-es résekkel**, mint a kezdőlap időzítő-rácsa és csempesora. Nincs árnyék,
-  nincs színátmenet, nincs elmosás.
+  nincs színátmenet, nincs elmosás. A szakaszok (sorlemezek) külső sarka mértékkel kerekített.
 - **Ubuntu Sans Condensed Bold** a címekhez, ugyanaz a hang, mint az óráé és a csempéké. A
   törzsszöveg Ubuntu Sans (változó betűtípus, a `fonts-ubuntu` csomagból, új függőség nélkül).
 
 **Két új motívum, mindkettő a konyhából:**
 
-1. **A kiválasztott kategória a lapból kivágott fül.** A sáv kiválasztott sora pontosan a tartalmi
-   lap színét kapja, és rés nélkül olvad bele, mint a receptdoboz füle a kártyájába. Nincs
-   kiemelő pirula, nincs színes csík: a kiválasztást maga a forma mondja meg.
+1. **A kiválasztott kategória saját kiemelést kap** (1. lépcső javítása, a gazda kérésére). Az első
+   változatban a kiválasztott sor a lap színét kapta, és beleolvadt a tartalomba: ez a sávban
+   olvashatatlannak bizonyult. Most halvány kiemelőszínű, lekerekített folt (világosban a
+   sávnál sötétebb, sötétben a lapnál világosabb, így egyikbe sem olvad bele), a bal szélén
+   vékony kiemelőszínű csík, és az ikon is kiemelőszínű lesz.
 2. **Főzőlap-csúszka.** A fokozatos értékeket (felületméret, később hangerő, ventilátor) az
    indukciós főzőlap teljesítményskálája mutatja: minden fokozat egy külön szegmens, a
    bekapcsoltak a kiemelőszínnel égnek, az aktuális magasabb. Így a lépésköz (5%) látszik, és
    ujjal egy szegmensre koppintani pontosabb, mint egy vékony csúszkát húzni.
 
 **Amit elvetettem (az „első, mindenkinek ezt adnám” ötlet):** a GNOME / Android / iPadOS
-beállítások mintája. Ikonos oldalsáv kiemelő pirulával, lekerekített kártyák egyforma lágy
-árnyékkal, szürke háttér, pirula alakú kapcsolók, csupa nagybetűs szakaszcímek. Ez bármelyik
-eszközre ráillene, és a régi felület szürke-kék csupa nagybetűs monospace címkéi is ebből a
-„sablonkészletből” jöttek. Elvetettem még: a sötét sávot egyetlen élénk kiemelőszínnel (a második
-leggyakoribb válasz), az ikonokat a sávban (a magyar szavak és az élő összefoglaló többet
-mondanak, és nem kell hozzá ikontéma), valamint a teljes szélességű sorokat (a jobb oldali érték
-900 px-re kerülne a címtől).
+beállítások mintája egy az egyben: lekerekített kártyák egyforma lágy árnyékkal, pirula alakú
+kapcsolók, csupa nagybetűs szakaszcímek, átvett ikontéma. Elvetettem még a sötét sávot egyetlen
+élénk kiemelőszínnel (a második leggyakoribb válasz).
 
-**Saroklekerekítés hierarchia szerint, nem egységesen:** a felületek (sáv, lap, sorlemez)
-szögletesek, mint a kezdőlap csempéi; amit ujjal megnyomsz (gomb, kapcsoló, választó), az 4 dp-vel
-lágyított; a rádiógomb és az állapotpötty kerek.
+**Ikonok (1. lépcső javítása):** saját, a tárolóban lévő vonalas készlet (`src/icons/`, MIT, lásd
+`src/icons/LICENSE.md`), nem átvett ikontéma. Ahol lehetett, a ház saját tárgyát rajzolja: a
+Kezdőlap ikonja a kezdőképernyő csempesora (két kicsi, egy széles), a Hely és időé napkelte a
+horizonton (a hely adja a napkelte idejét, abból jön az Automatikus téma), a Megjelenésé félig
+telt korong. 24-es rács, 2 egységnyi vonal, lekerekített végek, egy szín.
+
+**Saroklekerekítés hierarchia szerint, mértékkel:** a nagy felületek (sáv, lap) a képernyő széléig
+érnek, szögletesek; a szakasz (sorlemez) és a kiválasztott kategória 10 dp; amit ujjal megnyomsz
+(gomb, kapcsoló, választó) 8 dp, a benne ülő elem (választó opció, kapcsológomb) 6 dp; a rádió, a
+jelzőcsík és az állapotpötty kerek.
 
 ## 2. Alapelvek
 
@@ -49,13 +54,21 @@ lágyított; a rádiógomb és az állapotpötty kerek.
    kép?”); ami ritka vagy részletes, aloldalra kerül.
 2. **Az érték látszik, mielőtt megnyitod.** A sáv minden kategóriája élő összefoglalót mutat
    (pl. „1280×720, felületméret 100%”), a sor jobb oldalán az aktuális érték áll.
-3. **Az egész sor a gomb.** Kapcsoló, aloldal és rádió esetén a teljes ≥ 52 dp magas sor
+3. **Az egész sor a gomb.** Kapcsoló, aloldal és rádió esetén a teljes ≥ 56 dp magas sor
    koppintható, nem csak a kis jelölő.
 4. **Mondatkezdő magyar szöveg**, csupa nagybetű és monospace nélkül (a monospace csak gépi
    szövegnek jár: parancs, IP, ujjlenyomat). Felsorolásnál vessző, nem középpont.
 5. **Nincs általános „Frissítés” gomb** (CLAUDE.md 7.): a lapok maguktól frissülnek, amíg
    látszanak.
 6. **60 FPS a Pi 5-ön** (lásd 8. fejezet).
+7. **Konyhatávolságból is olvasható:** a szürke magyarázó sorok 16 dp-sek (a kategória-
+   összefoglaló 15 dp), a halvány szöveg is ≥ 4,5:1 kontrasztú.
+8. **A tartalom kitölti a jobb panelt**, üres sáv nélkül; csak a hosszú magyarázó szöveg
+   sorhossza korlátos (88 karakter, `ds.text()`).
+9. **Egy vissza gomb:** a Beállításokban nincs saját „←” a sáv tetején; az alsó dokk „← Vissza”
+   gombja (és az Esc) előbb a nyitott aloldalról a kategória gyökerére lép, onnan az előző
+   oldalra (jellemzően a kezdőlapra). Aloldalon a fejléc „← Kijelző” gombja ugyanezt teszi, és
+   kiírja, hova visz.
 
 ## 3. Tokenek
 
@@ -63,28 +76,29 @@ lágyított; a rádiógomb és az állapotpötty kerek.
 `dp × UI_SCALE × 1,5`-tel számol (a launcher `UI_SCALE`-je FullHD-hoz viszonyít), így FullHD-n
 ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan nagyít.
 
-### Betűméret-skála (Ubuntu Sans, ~1,2-es arány a 17-es törzs körül)
+### Betűméret-skála (Ubuntu Sans, ~1,15-ös arány a 18-as törzs körül)
 
 | Szerep | Méret (dp) | Súly | Megjegyzés |
 | --- | ---: | --- | --- |
 | Cím (kategória, aloldal) | 34 | 700, keskeny | a kezdőlap órájának hangja |
 | Csúszka értéke | 26 | 700, keskeny | táblázatos számjegyek |
 | Sáv címe („Beállítások”) | 24 | 700, keskeny | |
-| Sor címe | 17 | 400 | |
-| Kategória neve | 17 | 500 (kiválasztva 700) | |
-| Sor értéke | 17 | 500 | táblázatos számjegyek (`tnum`) |
-| Gomb | 16 | 600 | |
-| Szakaszcím | 15 | 600 | mondatkezdő, halvány |
-| Alcím, megjegyzés, állapotsor | 14 | 400 | halvány |
-| Kategória összefoglalója | 13 | 400 | halvány |
+| Sor címe | 18 | 400 | |
+| Kategória neve | 18 | 500 (kiválasztva 700) | |
+| Sor értéke | 18 | 500 | táblázatos számjegyek (`tnum`) |
+| Gomb | 17 | 600 | |
+| Szakaszcím | 16 | 600 | mondatkezdő, halvány |
+| Alcím, megjegyzés, állapotsor | 16 | 400 | halvány (1. lépcsőben 14 volt) |
+| Kategória összefoglalója | 15 | 400 | halvány (1. lépcsőben 13 volt) |
 
 ### Térköz és méretek
 
 - Térközlépcső: 2, 4, 8, 12, 16, 20, 24, 32, 40 dp.
-- Érintési cél: **min. 44 dp** (gomb, vissza, választó). Listasor: **52 dp**, alcímmel **60 dp**.
-  Sávelem: 58 dp. Csúszka érintési sávja: 44 dp.
-- Kategóriasáv: 296 dp széles. Lap belső margója: 32 dp oldalt, 18 dp felül. Tartalomoszlop:
-  legfeljebb 760 dp, balra igazítva (sorhossz, és a jobb oldali érték ne vándoroljon el).
+- Érintési cél: **min. 44 dp** (gomb, vissza, választó). Listasor: **56 dp**, alcímmel **68 dp**.
+  Sávelem: 66 dp, a sáv szélétől 10 dp-re beljebb. Csúszka érintési sávja: 44 dp.
+- Kategóriasáv: 316 dp széles; ikon 24 dp, jelzőcsík 4 dp. Lap belső margója: 36 dp oldalt, 18 dp
+  felül. Szakaszok között 36 dp. A sorok a teljes panelszélességet kitöltik; a hosszú szöveg
+  legfeljebb 88 karakteres sorokban tördelődik.
 - Kapcsoló: 52 × 30 dp, gomb 24 dp. Főzőlap-szegmens: 14 dp magas, az aktuális 30 dp, köztük 3 dp.
 - Sorok közti rés a lemezben: 1 dp (a lap színe látszik át, nem vonal).
 
@@ -92,10 +106,11 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 
 | Token | Érték | Használat |
 | --- | --- | --- |
-| `surface` | 0 | sáv, lap, sorlemez |
-| `control` | 4 dp | gomb, kapcsolósín, választó, vissza |
-| `knob` / `seg` | 3 / 2 dp | kapcsológomb, csúszkaszegmens |
-| `round` | kör | rádió, állapotpötty |
+| `surface` | 0 | sáv, lap |
+| `group` | 10 dp | sorlemez külső sarkai (`:first-child` / `:last-child`, vágás nélkül), kiválasztott kategória |
+| `control` | 8 dp | gomb, kapcsolósín, választó, vissza |
+| `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / csúszkaszegmens |
+| `round` | kör | rádió, jelzőcsík, állapotpötty |
 | `category` | 150 ms áttűnés | kategóriaváltás a jobb panelen |
 | `subpage` | 180 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
 | fő oldalváltás | 170 ms áttűnés | a launcher Stack-je (változatlan) |
@@ -113,28 +128,35 @@ Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
 | Halvány szöveg | szöveg 38%-ban a lemez felé | 42% |
 | Kiemelőszín (kitöltés, felirattal) | a preset nappali árnyalata (zsálya: `#236b4e`) | ugyanaz (fehér felirat ≥ 4,5:1) |
 | Kiemelőszín (jel, felirat nélkül) | nappali | éjszakai, élénkebb (zsálya: `#2d8662`) |
+| Sáv ikonja | szöveg 22%-ban a sáv felé | ugyanígy |
+| Kiválasztott kategória foltja | sáv + 16% nappali kiemelőszín | lap + 24% éjszakai kiemelőszín |
+| Jelzőcsík és kiválasztott ikon | nappali kiemelőszín 20%-ban a szöveg felé | éjszakai kiemelőszín 40%-ban fehér felé |
 | Veszély | `#b3392b` | `#a83a2f` |
 | Időzítő (COIL) | `#ff5b1f` – nem a rendszer része, az időzítőé marad | |
 
-Kontraszt (unittesztben ellenőrizve, mindhárom kiemelőszínnel): szöveg ≥ 7:1, halvány szöveg és
-gombfelirat ≥ 4,5:1, a kiválasztott fül elválik a sávtól.
+Kontraszt (unittesztben ellenőrizve, mindkét témában, mindhárom kiemelőszínnel): szöveg ≥ 7:1,
+halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név ≥ 7:1, az összefoglaló
+≥ 4,5:1, a csík és az ikon ≥ 3:1 (WCAG 1.4.11); a folt elválik a laptól (≥ 1,2:1) és a sávtól
+(≥ 1,15:1), és valóban színes (nem szürke). Mért értékek: név 9,7–10,4:1, összefoglaló
+5,0–5,3:1, ikon 4,0–5,4:1, folt a laptól 1,3–1,65:1.
 
 ## 4. Elemek (`src/ds.py`)
 
 | Elem | Osztály / függvény | Leírás |
 | --- | --- | --- |
-| Oldalváz | `Page(title, back_label, on_back)` | fejléc: (← vissza) + cím, jobbra halvány állapotsor; alatta görgethető, legfeljebb 760 dp széles tartalom |
-| Szakaszcím + sorlemez | `Page.section(cím)` | a visszaadott lemezbe kerülnek a sorok, 1 dp réssel |
+| Oldalváz | `Page(title, back_label, on_back)` | fejléc: (← vissza) + cím, jobbra halvány állapotsor; alatta görgethető, a panelt kitöltő tartalom |
+| Szakaszcím + sorlemez | `Page.section(cím)` | a visszaadott lemezbe kerülnek a sorok, 1 dp réssel; `set_section_visible(lemez, on)` a címmel együtt rejti |
+| Hosszú szöveg | `text(szöveg)`, `Page.note(szöveg)` | tördelt, balra igazított, legfeljebb 88 karakteres sor |
+| Ikon | `Icon(név)`, `icon_texture(név, szín, méret)` | `src/icons/<név>.svg`, a szín az SVG-be írva, pontos képpontméretű textúra (gyorsítótárral) |
 | Listasor | `Row(cím, alcím, value=…, on_tap=…)` | cím / alcím balra, érték jobbra; `on_tap`-pal az egész sor gomb |
 | Aloldal-sor | `nav_row(…)` | mint a sor, `›` jellel |
-| Kapcsoló | `SwitchRow(cím, alcím, active, on_toggle)` | az egész sor kapcsol, a `Gtk.Switch` csak kijelez (szögletes, 4 dp) |
+| Kapcsoló | `SwitchRow(cím, alcím, active, on_toggle)` | az egész sor kapcsol, a `Gtk.Switch` csak kijelez (8 dp-s sín, 6 dp-s gomb) |
 | Csúszka | `Level`, `LevelCell(cím, lo, hi, step, érték, fmt, on_change)` | főzőlap-skála koppintással és húzással; a cellában nagy érték és opcionális gombsor (`add_action`) |
 | Választó | `Choice([(kulcs, felirat[, színminta])], kiválasztott, on_select)` | 2–4 elemű szegmentált választó, a kiválasztott kiemelőszínű |
 | Rádió | `RadioRow(cím, alcím, selected, on_tap)` | egyválasztós lista egy sora |
 | Gomb | `button(szöveg, on_tap, kind)` | `secondary` (semleges), `primary` (kiemelőszín), `danger` |
 | Művelet-sor | `action_row(cím, alcím, gomb, on_tap)` | sor jobb oldali gombbal (pl. „Zárolás”) |
 | Aloldal-verem | `NavStack(root, widget)` | `push` / `pop` / `reset`, a fenti mozgással |
-| Szélességkorlát | `Clamp(gyermek, max)` | balra igazított, legfeljebb `max` széles gyermek |
 | Aloldal fejléc | `Page(…, back_label="Kijelző", on_back=…)` | „← Kijelző”: a gomb azt mondja meg, hova visz vissza |
 
 Az elemek CSS-osztályai `ds-` előtagúak, és minden szabály a `.ds` gyökér alá van szűkítve, így a
@@ -153,23 +175,28 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 - Megvalósítás: mindkét téma CSS-e egyszerre betöltve (`.ds.ds-light …` / `.ds.ds-dark …`), a
   váltás egyetlen osztálycsere a gyökéren, CSS-újratöltés nélkül. A launcher `_recolor()`-ja
   (percenként) dönt. Kiemelőszín-váltáskor a dizájnrendszer CSS-e újraépül (ritka).
-- Teszteléshez: `PTH_DEMO_THEME=light|dark|auto`.
+- Teszteléshez: `PTH_DEMO_THEME=light|dark|auto`, kiemelőszín: `PTH_ACCENT=sage|slate_blue|teal`
+  (ha nincs mentett `display.accent`).
+- Az ikonok színe a témával, a kiemelőszínnel és a kiválasztással együtt vált
+  (`SettingsFrame.paint_icons()`); a textúrák gyorsítótárból jönnek.
 
 ## 6. A Beállítások új szerkezete
 
 ```
-┌──────────────┬──────────────────────────────────────────────┐
-│ ← Beállítások│ Kijelző                         (állapotsor) │
-│              │ Felbontás és méret                           │
-│ Hálózat      │ ┌──────────────────────────────────────────┐ │
-│  Otthon, 82% │ │ Felbontás                     1280×720 › │ │
-│▐Kijelző     ─┤ ├──────────────────────────────────────────┤ │
-│▐ 1280×720, … │ │ Felületméret                       100%  │ │
-│ Hang         │ │ ▬ ▬ ▬ ▬ █ ▬ ▬ ▬ ▬ ▬ ▬                    │ │
-│ Megjelenés   │ │ [Alap (100%)] [Alkalmazás]               │ │
-│ …            │ └──────────────────────────────────────────┘ │
-└──────────────┴──────────────────────────────────────────────┘
-  sáv = égbolt     a kiválasztott fül = a lap színe
+┌────────────────┬────────────────────────────────────────────┐
+│ Beállítások    │ Kijelző                       (állapotsor) │
+│                │ Felbontás és méret                         │
+│ ≋ Hálózat      │ ╭────────────────────────────────────────╮ │
+│   Otthon, 82%  │ │ Felbontás                   1280×720 › │ │
+│╭──────────────╮│ ├────────────────────────────────────────┤ │
+││┃▭ Kijelző    ││ │ Felületméret                     100%  │ │
+││   1280×720, …││ │ ▬ ▬ ▬ ▬ █ ▬ ▬ ▬ ▬ ▬ ▬                  │ │
+│╰──────────────╯│ │ [Alap (100%)] [Alkalmazás]             │ │
+│ ◁ Hang         │ ╰────────────────────────────────────────╯ │
+├────────────────┴────────────────────────────────────────────┤
+│ ← Vissza │ Kezdőlap              (alsó dokk)      │ Bezárás │
+└─────────────────────────────────────────────────────────────┘
+  sáv = égbolt; kiválasztva: halvány kiemelőszínű folt + ┃ csík + színes ikon
 ```
 
 - Bal oldalon **mindig** a kategóriasáv (élő összefoglalóval; a Rendszer mellett a frissítés-
@@ -177,9 +204,12 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 - Mélyebb részletek **aloldalon, a jobb panelen belül**, „← <szülő>” fejléccel. A kategóriára
   újra koppintva a gyökérre ugrik vissza; másik kategóriára váltáskor az előző visszaáll a
   gyökerére.
-- A launcher Stack-jében a keret neve `settings` (a kezdőlap Beállítások gombja, minden régi
-  oldal „← Vissza”-ja és a dokk Vissza gombja ide visz); a régi főlista `settings_old` néven
-  megmaradt („Régi Beállítások nézet” a sáv alján).
+- A launcher Stack-jében a keret neve `settings` (a kezdőlap Beállítások gombja és minden régi
+  oldal „← Vissza”-ja ide visz); a régi főlista `settings_old` néven megmaradt („Régi Beállítások
+  nézet” a sáv alján).
+- Kilépés: az alsó dokk „← Vissza” gombja (Esc) – nyitott aloldalnál előbb a kategória gyökerére,
+  onnan az előző oldalra (a kezdőlapra, ha onnan jöttél). A dokk „Kezdőlap” gombja mindig a
+  kezdőlapra visz. A sáv tetején nincs külön vissza gomb.
 - A Fejlesztői kategória csak fejlesztői módban látszik (Rendszer › Névjegy › Verzió 7 koppintás,
   mint eddig).
 
@@ -196,7 +226,7 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 | Szolgáltatások | Bemondások, SMB, VNC, SSH | híd (közvetlenül a négy aloldalra) |
 | Hely és idő | hely és napkelte, időzóna, dátum és idő | híd |
 | Rendszer | frissítés, teljesítmény és hűtés (ventilátor, órajel, táp), névjegy, GNOME | híd |
-| Fejlesztői | a „csak teszteléshez” adatok | híd |
+| Fejlesztői | a „csak teszteléshez” adatok, tényleges méretarány | híd + új sor (méretarány) |
 
 A „Kezdőlap” kategória a javasolt listához képest új: a csempeszerkesztő és a Home Assistant címe
 se a Kijelzőbe, se a Rendszerbe nem illik, és a kezdőlap a készülék fő képernyője.
@@ -216,7 +246,8 @@ semmi nem veszett el.
 | Hang | kimenet: Bluetooth / Kijelző (HDMI) | Hang › Kimenet | rádiólista |
 | Hang | BT csatlakozáskor váltson rá | Hang › Kimenet | kapcsoló |
 | Hang | billentyűhang be/ki, próbahang, hangerő (5–50%) | Hang › Billentyűhang | kapcsoló + választó + gomb |
-| Kijelző | felbontás (1920×1080 / 1280×720), info | Kijelző › Felbontás (aloldal) | **kész** – rádiólista, frissítési gyakoriság, méretarány |
+| Kijelző | felbontás (1920×1080 / 1280×720), info | Kijelző › Felbontás (aloldal) | **kész** – rádiólista; a frissítési gyakoriság (pl. 60 Hz) csak akkor látszik, ha a kijelző megmondja |
+| Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | **kész** – csak teszteléshez kell, ezért a Fejlesztőibe került |
 | Kijelző | felületméret 80–130%, ±5%, Alap, Alkalmazás | Kijelző › Felületméret | **kész** – főzőlap-csúszka (11 fokozat), Alap, Alkalmazás |
 | Kijelző | animációk be/ki | Kijelző › Mozgás | **kész** – kapcsoló |
 | Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás | **kész** – „Zárolás”, utána vissza az új Kijelzőre |
@@ -264,10 +295,15 @@ semmi nem veszett el.
 - Téma = osztálycsere; a CSS egyszer töltődik be (kiemelőszín-váltáskor újra).
 - Átmenetek: áttűnés (150 ms) és egyoldali rácsúszás (180 ms, `OVER_LEFT` / `UNDER_RIGHT`: csak az
   egyik lap mozog).
+- Lekerekítés vágás (`overflow: hidden`) nélkül: a sorlemez első és utolsó sora kapja a sarkot.
+- Ikonok: indításkor egyszer a librsvg rajzolja meg a 10 SVG-t a pontos képpontméretben
+  (720p-n 24, FullHD-n 36 px), utána szín / méret szerint gyorsítótárból jönnek; váltáskor csak a
+  kép cserélődik, nincs átméretezés.
 - Mérés: `tests/perf.sh` 3b. fejezete (az átmenet alatti képkockák). 2026-12-06, Pi 5, valódi
-  `wayland-0`, `gl`: minden oldalváltó animáció ~60 FPS (átlag 61,3, legrosszabb 56,5), első
-  frame 0,6–16,5 ms, a régi oldalak oldalváltása változatlan; indulás 511 ms (B4: 476 ms – az új
-  keret felépítése ~+25 ms). Részletek: `tests/out/perf-v03-ds.md` (helyben).
+  `wayland-0`, `gl`, a javított 1. lépcsővel: minden oldalváltó animáció ~60 FPS (átlag 63,1,
+  legrosszabb 58,5, leghosszabb képkocka 31,3 ms), oldalváltás átlag 3,2 ms + 9,5 ms az első
+  frame-ig; indulás első frame-ig 526 ms (az ikonok ~+14 ms az 1. lépcső 511 ms-éhez képest).
+  Részletek: `tests/out/perf-v03b.md` (helyben).
 
 ## 9. Kiterjesztés a többi felületre (következő lépcsők)
 
@@ -282,13 +318,16 @@ semmi nem veszett el.
 - Minden új oldal: `ds.Page` + szakaszok; régi `chip`-rácsok helyett `Choice` / `RadioRow`,
   `Gtk.Scale` helyett `LevelCell`, „Be / Ki” gombpár helyett `SwitchRow`.
 
-## 10. Képernyőképek (1. lépcső)
+## 10. Képernyőképek
 
-Fej nélkül a Pi-n, 1280×720 (a Pi-n: `~/.cache/pi5-touch-home-test/`):
-`ds-kijelzo-light.png`, `ds-kijelzo-dark.png`, `ds-kijelzo-felbontas-light.png`,
-`ds-megjelenes-light.png`, `ds-megjelenes-dark.png`, `ds-hang-light.png` (híd),
-`ds-kijelzo-light-1080.png` (FullHD, azonos fizikai méret).
+Fej nélkül a Pi-n (`~/.cache/pi5-touch-home-test/`), helyben `tests/out/v03b/` (a `tests/out/` és a
+`*.png` a `.gitignore`-ban van: a képeken WiFi- és Bluetooth-nevek látszanak, nem kerülhetnek a
+nyilvános tárolóba). Javított 1. lépcső, 1280×720:
+`b-kijelzo-light-sage.png`, `b-kijelzo-dark-slate.png`, `b-megjelenes-light-teal.png`,
+`b-megjelenes-dark-sage.png`, `b-felbontas-light-slate.png`, `b-felbontas-dark-teal.png`,
+`b-hang-hid-light-teal.png`, `b-hang-hid-dark-slate.png` (híd), `b-fejlesztoi-dark-teal.png`,
+valamint `b-kijelzo-1080-light-teal.png` (FullHD, azonos fizikai méret, éles ikonok).
 
 ```
-bash run-headless.sh 1280x720 ds-kijelzo-light.png PTH_DEMO_PAGE=settings:kijelzo PTH_DEMO_THEME=light
+bash run-headless.sh 1280x720 b-kijelzo-light-sage.png PTH_DEMO_PAGE=settings:kijelzo PTH_DEMO_THEME=light PTH_ACCENT=sage
 ```

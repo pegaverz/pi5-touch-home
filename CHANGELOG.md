@@ -10,6 +10,14 @@
   Megjelenés (téma: Világos / Sötét / Automatikus napkelte–napnyugta szerint, kiemelőszín) már az
   új rendszerben készült, a többi kategória egyelőre a régi oldalakat nyitja meg. A régi főlista
   „Régi Beállítások nézet”-ként elérhető marad. Új beállítások: `display.theme`, `display.accent`.
+- **v0.3 felület, 1. lépcső javítása:** a kategóriasáv saját, vonalas ikonkészletet kapott
+  (`src/icons/`, MIT), az ikonok a témával és a kiemelőszínnel együtt színeződnek, 720p-n és
+  FullHD-n is élesek. A kiválasztott kategória halvány kiemelőszínű foltot, bal oldali csíkot és
+  színes ikont kap (nem olvad bele a tartalomba). Mértékkel kerekebb sarkok, több tér a szakaszok
+  között, nagyobb szürke magyarázó sorok (16 dp) és menü-összefoglalók (15 dp); a tartalom kitölti
+  a jobb panelt. A Frissítési gyakoriság a valódi értéket mutatja (pl. 60 Hz), vagy rejtve marad;
+  a Tényleges méretarány a Fejlesztőibe került; a sáv tetejéről kikerült a második vissza gomb
+  (a dokk „← Vissza” előbb az aloldalról lép vissza).
 - **Önálló GTK alap appok (GNOME nélkül):** `nautilus` + `gvfs-backends`, `loupe`, `papers`,
   `gnome-text-editor`, `gnome-calculator`, `gnome-console` (`kgx`) bekerült a `packages.txt`-be
   (`# keep`). A `setup.sh` és `config.sh` GNOME nélküli rendszeren `xdg-desktop-portal-gnome-`
