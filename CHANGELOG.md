@@ -18,6 +18,20 @@
   a jobb panelt. A Frissítési gyakoriság a valódi értéket mutatja (pl. 60 Hz), vagy rejtve marad;
   a Tényleges méretarány a Fejlesztőibe került; a sáv tetejéről kikerült a második vissza gomb
   (a dokk „← Vissza” előbb az aloldalról lép vissza).
+- **v0.3 felület, 2. lépcső, A kör – Hálózat, Hang, Kezdőlap, Android az új rendszerben:**
+  négy új modul (`src/settings_net.py`, `settings_sound.py`, `settings_home.py`,
+  `settings_android.py`) és a GTK nélküli `src/netops.py` (nmcli / bluetoothctl feldolgozás,
+  unittest: `tests/unit/test_netops.py`). Hálózat › WiFi: lista jelszint-szegmensekkel, jelszó a
+  jobb panelben magyar képernyő-billentyűzettel, mentett hálózat részletei, **új: hálózat
+  elfelejtése**. Hálózat › Bluetooth: keresés, párosítás, csatlakozás, leválasztás, **új:
+  eszköz eltávolítása**. Hang: hangerő főzőlap-csúszkán (5%-os fokozat) és Némítás kapcsoló,
+  kimenet rádiólistán, automatikus BT-váltás, billentyűhang. Kezdőlap: csempék ↑ / ↓ sorrenddel,
+  szerkesztő aloldal, törlés megerősítéssel, Home Assistant címe. Android: állapot és indítás /
+  ébresztés / leállítás, automatikus indítás, alvás, képsűrűség, appankénti Fekvő / Álló, közös
+  mappa, **gyári appok kapcsolói mindkét irányba**. Keresés és csatlakozás háttérszálon, forgó
+  jellel. A kategóriasáv a kiválasztott elemet mindig látható helyre görgeti; a kezdőlap WIFI és
+  HANGSZÓRÓ gombja az új aloldalakat nyitja. Új elemek: `entry`, `Meter`, `ConfirmButton`,
+  fejléc-folyamatjelző. A régi oldalak a „Régi Beállítások nézet” miatt még megvannak.
 - **Önálló GTK alap appok (GNOME nélkül):** `nautilus` + `gvfs-backends`, `loupe`, `papers`,
   `gnome-text-editor`, `gnome-calculator`, `gnome-console` (`kgx`) bekerült a `packages.txt`-be
   (`# keep`). A `setup.sh` és `config.sh` GNOME nélküli rendszeren `xdg-desktop-portal-gnome-`

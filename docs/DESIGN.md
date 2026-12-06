@@ -158,6 +158,11 @@ halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név 
 | Művelet-sor | `action_row(cím, alcím, gomb, on_tap)` | sor jobb oldali gombbal (pl. „Zárolás”) |
 | Aloldal-verem | `NavStack(root, widget)` | `push` / `pop` / `reset`, a fenti mozgással |
 | Aloldal fejléc | `Page(…, back_label="Kijelző", on_back=…)` | „← Kijelző”: a gomb azt mondja meg, hova visz vissza |
+| Fejléc-művelet, folyamatjelző | `Page.add_action(gomb)`, `Page.set_busy(on, szöveg)` | jobbra fent pl. „Keresés” / „Mentés”; a forgó jel mutatja, hogy háttérben dolgozik valami, a felület közben használható |
+| Szövegmező | `entry(helyőrző, password=…)`, `entry_cell(cím, mező, alcím)` | 48 dp magas, 18-as betű; jelszónál felfedő szem; fókuszra a képernyő-billentyűzet (magyar) feljön |
+| Jelszint | `Meter(4, szint)` | 4 kis szegmens a főzőlap nyelvén (WiFi-jelerősség), nem érinthető |
+| Megerősítő gomb | `ConfirmButton(szöveg, művelet)` | veszélyes művelet: első koppintásra „Biztosan? Koppints újra”, 4 mp-ig élesítve, a második hajtja végre |
+| Sor bal elemmel | `Row(…, leading=ikon)` | pl. app-ikon a lista elején |
 
 Az elemek CSS-osztályai `ds-` előtagúak, és minden szabály a `.ds` gyökér alá van szűkítve, így a
 még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
@@ -215,14 +220,14 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 
 ### Kategóriák
 
-| Kategória | Tartalom | Állapot (1. lépcső) |
+| Kategória | Tartalom | Állapot (2. lépcső, A kör) |
 | --- | --- | --- |
-| Hálózat | WiFi, Bluetooth | híd a régi oldalakra |
+| **Hálózat** | WiFi, Bluetooth (aloldalak) | **új rendszerben kész** |
 | **Kijelző** | felbontás (aloldal), felületméret, animációk, képernyő tisztítása | **új rendszerben kész** |
-| Hang | hangerő, kimenet, automatikus BT-váltás, billentyűhang | híd |
+| **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | **új rendszerben kész** |
 | **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín | **új rendszerben kész** |
-| Kezdőlap | csempék, Home Assistant címe | híd |
-| Android | állapot, indítás, alvás, ablakmód, közös mappa, takarítás | híd |
+| **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | **új rendszerben kész** |
+| **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | **új rendszerben kész** |
 | Szolgáltatások | Bemondások, SMB, VNC, SSH | híd (közvetlenül a négy aloldalra) |
 | Hely és idő | hely és napkelte, időzóna, dátum és idő | híd |
 | Rendszer | frissítés, teljesítmény és hűtés (ventilátor, órajel, táp), névjegy, GNOME | híd |
@@ -240,12 +245,12 @@ semmi nem veszett el.
 | --- | --- | --- | --- |
 | Főlista | 11 sor összefoglalóval, frissítés-pöttyök a Rendszeren | Kategóriasáv | **kész** – élő összefoglaló, pöttyök a Rendszer sorában |
 | Főlista | Fejlesztői sor (rejtett) | Fejlesztői kategória | **kész** – csak fejlesztői módban |
-| WiFi | hálózatok keresése, lista, csatlakozás, jelszó | Hálózat › WiFi (aloldal) | |
-| Bluetooth | eszközök keresése, párosítás / csatlakozás, megjegyzett eszköz elfelejtése | Hálózat › Bluetooth (aloldal) | |
-| Hang | hangerő-csúszka, −5% / +5% / némítás | Hang › Hangerő | főzőlap-csúszka 5%-os fokozatokkal; némítás kapcsoló |
-| Hang | kimenet: Bluetooth / Kijelző (HDMI) | Hang › Kimenet | rádiólista |
-| Hang | BT csatlakozáskor váltson rá | Hang › Kimenet | kapcsoló |
-| Hang | billentyűhang be/ki, próbahang, hangerő (5–50%) | Hang › Billentyűhang | kapcsoló + választó + gomb |
+| WiFi | hálózatok keresése, lista, csatlakozás, jelszó | Hálózat › WiFi (aloldal) | **kész** – jelszint-szegmensek; ismeretlen hálózatra koppintás = csatlakozás (jelszavasnál jelszó-aloldal billentyűzettel), mentettre = részletek: csatlakozás / leválasztás / elfelejtés (új) |
+| Bluetooth | eszközök keresése, párosítás / csatlakozás, megjegyzett eszköz elfelejtése | Hálózat › Bluetooth (aloldal) | **kész** – új eszközre koppintás = párosítás és csatlakozás; párosítottra = részletek: csatlakozás / leválasztás / eltávolítás (új) |
+| Hang | hangerő-csúszka, −5% / +5% / némítás | Hang › Hangerő | **kész** – főzőlap-csúszka 5%-os fokozatokkal; némítás kapcsoló |
+| Hang | kimenet: Bluetooth / Kijelző (HDMI) | Hang › Kimenet | **kész** – rádiólista |
+| Hang | BT csatlakozáskor váltson rá | Hang › Kimenet | **kész** – kapcsoló |
+| Hang | billentyűhang be/ki, próbahang, hangerő (5–50%) | Hang › Billentyűhang | **kész** – kapcsoló + választó + gomb |
 | Kijelző | felbontás (1920×1080 / 1280×720), info | Kijelző › Felbontás (aloldal) | **kész** – rádiólista; a frissítési gyakoriság (pl. 60 Hz) csak akkor látszik, ha a kijelző megmondja |
 | Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | **kész** – csak teszteléshez kell, ezért a Fejlesztőibe került |
 | Kijelző | felületméret 80–130%, ±5%, Alap, Alkalmazás | Kijelző › Felületméret | **kész** – főzőlap-csúszka (11 fokozat), Alap, Alkalmazás |
@@ -253,8 +258,8 @@ semmi nem veszett el.
 | Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás | **kész** – „Zárolás”, utána vissza az új Kijelzőre |
 | – (csak `PTH_ACCENT` / kód) | kiemelőszín | Megjelenés › Kiemelőszín | **kész** – új, mentett beállítás |
 | – | téma | Megjelenés › Téma | **kész** – új |
-| Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék (aloldal, a régi csempeszerkesztő) | |
-| Kezdőlap | Home Assistant címe | Kezdőlap › Home Assistant | |
+| Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék | **kész** – sorok ↑ / ↓ gombbal, koppintásra szerkesztő aloldal a jobb panelben, törlés megerősítéssel; a kezdőlapi hosszú nyomás a régi szerkesztőt nyitja |
+| Kezdőlap | Home Assistant címe | Kezdőlap › Home Assistant | **kész** |
 | Kezdőlap | hely: 6 város, név + koordináták, mentés | Hely és idő › Hely | napkelte/napnyugta kiírva |
 | Kezdőlap + Rendszer | időzóna (6 gyakori, két helyen is) | Hely és idő › Időzóna | egyetlen helyen, rádiólista |
 | Rendszer | dátum és idő kijelzése | Hely és idő › Dátum és idő | |
@@ -265,12 +270,12 @@ semmi nem veszett el.
 | Teljesítmény és hűtés | ventilátor: automatikus, 20–100% | Rendszer › Teljesítmény és hűtés | kapcsoló (auto) + főzőlap-csúszka |
 | Teljesítmény és hűtés | CPU / GPU órajel (próbaidővel), mentés és újraindítás | Rendszer › Teljesítmény és hűtés › Órajel (aloldal) | a próbaidő-logika változatlan |
 | Teljesítmény és hűtés | táptípus (gyári / nem gyári), feszültség, `usb_max_current_enable` | Rendszer › Teljesítmény és hűtés | választó; a `usb_max_current_enable=1` védelem változatlan |
-| Android | állapot, indítás / ébresztés / leállítás | Android › Állapot | |
-| Android | automatikus indítás | Android › Állapot | kapcsoló |
-| Android | alvó Android (Ki / 5 / 10 / 30 perc) | Android › Alvás | választó |
-| Android | appankénti fekvő / álló mód | Android › Alkalmazások (aloldal) | |
-| Android | közös mappa és vágólap (info) | Android › Közös mappa | |
-| Android | letiltott alkalmazások visszakapcsolása | Android › Takarítás (aloldal) | |
+| Android | állapot, indítás / ébresztés / leállítás | Android › Állapot | **kész** |
+| Android | automatikus indítás | Android › Állapot | **kész** – kapcsoló |
+| Android | alvó Android (Ki / 5 / 10 / 30 perc) | Android › Alvás | **kész** – választó |
+| Android | appankénti fekvő / álló mód | Android › Alkalmazások (aloldal) | **kész** |
+| Android | közös mappa és vágólap (info) | Android › Közös mappa | **kész** |
+| Android | letiltott alkalmazások visszakapcsolása | Android › Gyári alkalmazások (aloldal) | **kész** – kapcsolók, mindkét irányba (be: megtartja, ki: újra letiltja) |
 | Szolgáltatások | Bemondások: be/ki, kapcsolódási adatok, próbahang, zene szünetel / lehalkul, hangerő, token | Szolgáltatások › Bemondások (aloldal) | |
 | Szolgáltatások | SMB: be/ki (jelszóval), adatok, jelszó módosítása, megosztott mappák | Szolgáltatások › Fájlmegosztás (aloldal) | |
 | Szolgáltatások | VNC: be/ki, adatok (SSH-alagút), beállítások és biztonság, élő jelzés | Szolgáltatások › Távoli képernyő (aloldal) | |
@@ -285,6 +290,36 @@ semmi nem veszett el.
 | Fejlesztői | SSH / VNC parancsok | Fejlesztői | monospace (gépi szöveg) |
 | Fejlesztői | indulási részletek | Fejlesztői | |
 | Első indítás | varázsló | marad külön (nem Beállítás) | később ugyanezekkel az elemekkel |
+
+### Döntések (2. lépcső, A kör)
+
+- **Hangerő = főzőlap-csúszka** (0–100%, 5%-os fokozat, 21 szegmens), nem vékony `Gtk.Scale`:
+  vizes vagy lisztes ujjal egy széles szegmenst eltalálni könnyebb, mint egy gombot megfogni, és
+  a fokozat látszik is. Ugyanaz az elem, mint a Felületméret, így a két „mennyi” beállítás
+  egyformán működik. Húzás közben a `wpctl` legfeljebb 80 ms-enként kap új értéket, és 1,5 mp-ig
+  a háttérből jövő hangerő nem írja felül a csúszkát. Alatta külön Némítás kapcsoló (a
+  hangerő megmarad, a csúszka halványul).
+- **WiFi-jelerősség = 4 szegmenses jelszint** (`Meter`), a csúszka nyelvén, nem a szokásos
+  lépcsős „antenna” ikon: a lista így ugyanazt a vizuális szót használja, és a százalék mellette
+  pontos.
+- **Koppintás iránya:** ismeretlen hálózatra / új Bluetooth-eszközre koppintás azonnal csatlakozik
+  (párosít), mert ez a gyakori eset; ami már ismert (mentett hálózat, párosított eszköz), arra
+  koppintva részletek nyílnak, mert ott több művelet közül kell választani. A törlés jellegű
+  műveletek (elfelejtés, eltávolítás, csempe törlése) két koppintásosak (`ConfirmButton`).
+- **Jelszó a jobb panelben, nem felugró ablakban:** a jelszó-aloldal a mezőt felülre teszi, így a
+  lentről felugró magyar billentyűzet nem takarja; a dokk „← Vissza” és a „Mégse” is visszavisz.
+- **Hosszú műveletek háttérszálon:** keresés, csatlakozás, párosítás, kimenetváltás, app-lista; a
+  fejlécben forgó jel és állapotszöveg, a lista addig nem fogad koppintást, a többi oldal
+  használható.
+- **Kezdőlap:** csempesor ↑ / ↓ gombokkal (húzásos rendezés érintőn könnyen görgetéssel
+  keveredik); a szerkesztő ugyanabban a panelben nyílik. A hely és időzóna a Hely és idő
+  kategóriába mutat (B kör), hogy egy beállítás egy helyen legyen.
+- **Android › Alkalmazások:** soronként kompakt Fekvő / Álló választó, a futó appon azonnal
+  érvényes. **Gyári alkalmazások:** kapcsolók; a bekapcsolt app megmarad a következő
+  takarításnál is, kikapcsolva újra letiltódik.
+- A régi oldalak (WiFi, Bluetooth, Hang, Kezdőlap, Csempék, Android) a „Régi Beállítások nézet”
+  miatt a B kör végéig megmaradnak; a kezdőlap állapotsorának WIFI és HANGSZÓRÓ gombja már az új
+  Hálózat › WiFi / Bluetooth aloldalt nyitja.
 
 ## 8. Teljesítmény (60 FPS, GSK `gl`)
 
@@ -304,6 +339,13 @@ semmi nem veszett el.
   legrosszabb 58,5, leghosszabb képkocka 31,3 ms), oldalváltás átlag 3,2 ms + 9,5 ms az első
   frame-ig; indulás első frame-ig 526 ms (az ikonok ~+14 ms az 1. lépcső 511 ms-éhez képest).
   Részletek: `tests/out/perf-v03b.md` (helyben).
+- 2. lépcső, A kör: a négy új kategória **lustán épül** (első látogatáskor, vagy induláskor 4 mp
+  után tétlen időben egyenként, 250 ms-os közökkel), így a kezdőlap első képkockáját nem
+  késlelteti. Mérés 2026-12-06 (a Pi-n közben egy Chrome ~30% CPU-val futott, ezért az indulási
+  idő zajos: 622–871 ms, ugyanekkor a régi e4a4819 808 ms): átmenetek átlag 62,2–63,3 FPS, az
+  új „Android → Gyári alkalmazások” rácsúszás 61–64 FPS; görgetés: Hang 60,2, Gyári
+  alkalmazások (hosszú lista) 60,4 FPS. Új oldalak első képkockáig 4–29 ms. Részletek:
+  `tests/out/perf-v03c.md`, `perf-v03c-2.md`, összevetés: `perf-v03c-regi-e4a4819.md` (helyben).
 
 ## 9. Kiterjesztés a többi felületre (következő lépcsők)
 
@@ -331,3 +373,10 @@ valamint `b-kijelzo-1080-light-teal.png` (FullHD, azonos fizikai méret, éles i
 ```
 bash run-headless.sh 1280x720 b-kijelzo-light-sage.png PTH_DEMO_PAGE=settings:kijelzo PTH_DEMO_THEME=light PTH_ACCENT=sage
 ```
+
+2. lépcső, A kör (`tests/out/v03c/`, ál `nmcli` / `bluetoothctl` adatokkal): `01-halozat`,
+`02-wifi-lista`, `03-wifi-jelszo`, `04-bluetooth`, `05-wifi-mentett`, `06-hang`,
+`07-hang-vilagos`, `08-kezdolap`, `09-kezdolap-sotet`, `10-csempe-szerkeszto`, `11-android`,
+`12-android-appok`, `13-android-gyari`, `14-rail-fejlesztoi` (a sáv alján lévő kategória is
+látható helyre görgetődik). Egy aloldal-művelet kiváltása képhez: `PTH_DEMO_CALL="halozat._open_password Hálózatnév"`
+(csak `PTH_TEST` mellett).
