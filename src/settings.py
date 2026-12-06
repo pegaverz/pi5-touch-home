@@ -42,6 +42,8 @@ def has_gnome_desktop():
         return True
     return bool(shutil.which("gnome-session"))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
+THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
+ACCENT_KEYS = ("sage", "slate_blue", "teal")       # theme.ACCENT_PRESETS kulcsai
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
 TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
@@ -127,6 +129,7 @@ def defaults(fw_path=None):
         },
         "display": {
             "animations": True,
+            "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
         },
         "speaker": {
             "enabled": False,
@@ -207,6 +210,10 @@ def _merge(base, data):
     if isinstance(disp, dict):
         if isinstance(disp.get("animations"), bool):
             out["display"]["animations"] = disp["animations"]
+        if disp.get("theme") in THEME_MODES:
+            out["display"]["theme"] = disp["theme"]
+        if disp.get("accent") in ACCENT_KEYS:
+            out["display"]["accent"] = disp["accent"]
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]

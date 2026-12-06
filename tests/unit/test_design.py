@@ -1,0 +1,133 @@
+"""design.py (v0.3 dizájnrendszer) tiszta függvényei GTK nélkül: kontraszt mindkét
+témában, téma-feloldás (napkelte / napnyugta), főzőlap-csúszka matek, dp-skálázás,
+valamint a settings.json téma / kiemelőszín mezőinek ellenőrzése."""
+import datetime
+import os
+import tempfile
+import unittest
+
+import _helpers  # noqa: F401  (sys.path → src/)
+import design
+import settings
+import theme
+
+TZ = datetime.timezone(datetime.timedelta(hours=1))
+
+
+def at(h, m=0):
+    return datetime.datetime(2026, 12, 6, h, m, tzinfo=TZ)
+
+
+class TestPalette(unittest.TestCase):
+    def test_contrast_both_themes_all_accents(self):
+        for name in ("light", "dark"):
+            for acc in theme.ACCENT_PRESETS:
+                p = design.palette(name, acc)
+                with self.subTest(theme=name, accent=acc):
+                    # törzsszöveg: AAA, másodlagos szöveg és gombfelirat: AA
+                    self.assertGreaterEqual(design.contrast(p["fg"], p["plate"]), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["fg"], p["sheet"]), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["rail_fg"], p["rail"]), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["dim"], p["plate"]), 4.5)
+                    self.assertGreaterEqual(design.contrast(p["dim"], p["sheet"]), 4.5)
+                    self.assertGreaterEqual(design.contrast(p["rail_dim"], p["rail"]), 4.5)
+                    self.assertGreaterEqual(design.contrast(p["accent_fg"], p["accent"]), 4.5)
+                    self.assertGreaterEqual(design.contrast(p["danger_fg"], p["danger"]), 4.5)
+                    # a kiválasztott fül (= lap) elválik a sávtól
+                    self.assertGreater(design.contrast(p["rail"], p["sheet"]), 1.15)
+
+    def test_css_builds_both_themes(self):
+        css = design.build_css(2 / 3, "teal")
+        self.assertIn(".ds.ds-light .ds-rail", css)
+        self.assertIn(".ds.ds-dark .ds-rail", css)
+        self.assertNotIn("{", css.replace("{ ", "").split("}")[-1])   # nincs formázatlan maradék
+        self.assertEqual(css.count("{"), css.count("}"))
+
+
+class TestScale(unittest.TestCase):
+    def test_dp_is_physical_size_at_720p(self):
+        self.assertEqual(design.dp(52, 1280 / 1920), 52)        # 1280×720, 100%
+        self.assertEqual(design.dp(52, 1.0), 78)                # FullHD: ugyanaz a fizikai méret
+        self.assertEqual(design.dp(52, 1280 / 1920 * 1.3), 68)  # felületméret 130%
+
+    def test_scale_css(self):
+        self.assertEqual(design.scale_css("a { margin: -14px 0px 3px; }", 1.5),
+                         "a { margin: -21px 0px 5px; }")
+        self.assertEqual(design.scale_css("b { min-height: 1px; }", 0.5), "b { min-height: 1px; }")
+
+
+class TestTheme(unittest.TestCase):
+    def test_fixed(self):
+        self.assertEqual(design.resolve_theme("light", at(23), at(7), at(16)), "light")
+        self.assertEqual(design.resolve_theme("dark", at(12), at(7), at(16)), "dark")
+
+    def test_auto_follows_sunrise_sunset(self):
+        rise, sset = at(7, 12), at(15, 55)
+        self.assertEqual(design.resolve_theme("auto", at(7, 11), rise, sset), "dark")
+        self.assertEqual(design.resolve_theme("auto", at(7, 12), rise, sset), "light")
+        self.assertEqual(design.resolve_theme("auto", at(15, 54), rise, sset), "light")
+        self.assertEqual(design.resolve_theme("auto", at(15, 55), rise, sset), "dark")
+
+    def test_auto_polar_falls_back_to_elevation(self):
+        self.assertEqual(design.resolve_theme("auto", at(12), None, None, sun_up=False), "dark")
+        self.assertEqual(design.resolve_theme("auto", at(12), None, None, sun_up=True), "light")
+
+    def test_theme_mode_default_and_garbage(self):
+        self.assertEqual(design.theme_mode({}), "auto")
+        self.assertEqual(design.theme_mode({"display": {"theme": "neon"}}), "auto")
+        self.assertEqual(design.theme_mode({"display": {"theme": "dark"}}), "dark")
+
+
+class TestLevel(unittest.TestCase):
+    def test_counts(self):
+        self.assertEqual(design.level_count(80, 130, 5), 11)
+        self.assertEqual(design.level_count(0, 100, 5), 21)
+
+    def test_lit_and_snap(self):
+        self.assertEqual(design.level_lit(80, 80, 130, 5), 1)      # a legkisebbnél is egy ég
+        self.assertEqual(design.level_lit(100, 80, 130, 5), 5)
+        self.assertEqual(design.level_lit(130, 80, 130, 5), 11)
+        self.assertEqual(design.level_snap(102, 80, 130, 5), 100)
+        self.assertEqual(design.level_snap(500, 80, 130, 5), 130)
+
+    def test_value_at(self):
+        w = 1100
+        self.assertEqual(design.level_value_at(0, w, 80, 130, 5), 80)
+        self.assertEqual(design.level_value_at(-40, w, 80, 130, 5), 80)
+        self.assertEqual(design.level_value_at(w - 1, w, 80, 130, 5), 130)
+        self.assertEqual(design.level_value_at(w + 50, w, 80, 130, 5), 130)
+        self.assertEqual(design.level_value_at(450, w, 80, 130, 5), 100)   # 5. szegmens
+        self.assertEqual(design.level_value_at(10, 0, 80, 130, 5), 80)
+
+
+class TestSettingsFields(unittest.TestCase):
+    def _load(self, data):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "settings.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            return settings.load(p, fw_path=os.path.join(d, "nincs.txt"))
+
+    def test_defaults(self):
+        cfg = self._load({})
+        self.assertEqual(cfg["display"]["theme"], "auto")
+        self.assertTrue(cfg["display"]["animations"])
+        self.assertNotIn("accent", cfg["display"])
+
+    def test_valid_values_kept(self):
+        cfg = self._load({"display": {"theme": "dark", "accent": "teal", "animations": False}})
+        self.assertEqual(cfg["display"], {"animations": False, "theme": "dark", "accent": "teal"})
+
+    def test_invalid_values_dropped(self):
+        cfg = self._load({"display": {"theme": "Sötét", "accent": "#ff00ff"}})
+        self.assertEqual(cfg["display"]["theme"], "auto")
+        self.assertNotIn("accent", cfg["display"])
+
+    def test_keys_match_design_and_theme(self):
+        self.assertEqual(set(settings.THEME_MODES), {k for k, _ in design.THEME_MODES})
+        self.assertEqual(set(settings.ACCENT_KEYS), set(theme.ACCENT_PRESETS))
+
+
+if __name__ == "__main__":
+    unittest.main()

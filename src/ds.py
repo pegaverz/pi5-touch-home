@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – dizájnrendszer GTK-elemei (v0.3). Tokenek és színek: design.py,
+leírás: docs/DESIGN.md.
+
+Egységes elemek: Page (oldalváz fejléccel, állapotsorral, görgethető tartalommal),
+section + plate (szakaszcím + sorlemez), Row / nav_row / switch_row / action_row,
+Level (főzőlap-csúszka), Choice (választó), RadioRow, button, NavStack (aloldalak).
+Használat előtt: ds.init(ui_scale) – a launcher UI_SCALE-jével.
+"""
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, Pango  # noqa: E402
+
+import design  # noqa: E402
+
+_SCALE = {"ui": 2 / 3}
+
+
+def init(ui_scale):
+    _SCALE["ui"] = float(ui_scale)
+
+
+def dp(v):
+    return design.dp(v, _SCALE["ui"])
+
+
+def label(text="", css=(), xalign=0.0, wrap=False, ellipsize=True, **kw):
+    lb = Gtk.Label(label=text, css_classes=list(css), xalign=xalign, **kw)
+    if wrap:
+        lb.set_wrap(True)
+        lb.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        lb.set_width_chars(1)
+        lb.set_max_width_chars(1)
+    elif ellipsize:
+        lb.set_ellipsize(Pango.EllipsizeMode.END)
+        lb.set_width_chars(1)
+        lb.set_max_width_chars(1)
+    return lb
+
+
+def set_class(w, cls, on):
+    if on:
+        w.add_css_class(cls)
+    else:
+        w.remove_css_class(cls)
+
+
+class Clamp(Gtk.Widget):
+    """Legfeljebb `maximum` széles, balra igazított gyermek (a sorhossz miatt)."""
+    __gtype_name__ = "PthDsClamp"
+
+    def __init__(self, child, maximum):
+        super().__init__(hexpand=True)
+        self._max = maximum
+        self._child = child
+        child.set_parent(self)
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.VERTICAL and for_size >= 0:
+            for_size = min(for_size, self._max)
+        mn, nat, _mb, _nb = self._child.measure(orientation, for_size)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            nat = max(mn, min(nat, self._max))
+        return mn, nat, -1, -1
+
+    def do_size_allocate(self, width, height, _baseline):
+        mn = self._child.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+        self._child.allocate(max(mn, min(width, self._max)), height, -1, None)
+
+    def do_dispose(self):
+        if self._child is not None:
+            self._child.unparent()
+            self._child = None
+
+
+# ------------------------------------------------------------------ oldalváz
+class Page:
+    """Egy jobb oldali lap: fejléc (opcionális ← vissza + cím, jobbra az állapotsor)
+    és görgethető, legfeljebb content_max széles tartalomoszlop."""
+
+    def __init__(self, title, back_label=None, on_back=None):
+        S = design.SIZE
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-page"],
+                              hexpand=True, vexpand=True)
+        head = Gtk.Box(spacing=dp(12), margin_start=dp(S["sheet_pad_x"]),
+                       margin_end=dp(S["sheet_pad_x"]), margin_top=dp(S["sheet_pad_top"]),
+                       margin_bottom=dp(10), valign=Gtk.Align.CENTER)
+        if on_back is not None:
+            back = Gtk.Button(css_classes=["ds-back", "is-inline"], valign=Gtk.Align.CENTER)
+            back.set_child(label(f"← {back_label or 'Vissza'}", xalign=0.5, ellipsize=False))
+            back.connect("clicked", lambda *_: on_back())
+            head.append(back)
+        self.title = label(title, ("ds-title",), hexpand=False, ellipsize=False)
+        head.append(self.title)
+        self.status = label("", ("ds-status",), xalign=1.0, hexpand=True,
+                            valign=Gtk.Align.CENTER)
+        head.append(self.status)
+        self.widget.append(head)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                               margin_start=dp(S["sheet_pad_x"]),
+                               margin_end=dp(S["sheet_pad_x"]), margin_bottom=dp(28))
+        self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                         propagate_natural_width=False)
+        self.scroll.set_kinetic_scrolling(True)
+        self.scroll.set_overlay_scrolling(True)
+        self.scroll.set_child(Clamp(self.content, dp(S["content_max"] + 2 * S["sheet_pad_x"])))
+        self.widget.append(self.scroll)
+        self._sections = 0
+
+    def section(self, title=None):
+        """Szakasz: (cím) + sorlemez; a lemezbe kerülnek a sorok, köztük 1 dp rés."""
+        if title:
+            css = ["ds-section"] + (["is-first"] if self._sections == 0 else [])
+            self.content.append(label(title, css))
+        elif self._sections:
+            self.content.append(Gtk.Box(height_request=dp(20)))
+        self._sections += 1
+        plate = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1),
+                        css_classes=["ds-plate"])
+        self.content.append(plate)
+        return plate
+
+    def note(self, text):
+        lb = label(text, ("ds-note",), wrap=True, margin_top=dp(8))
+        self.content.append(lb)
+        return lb
+
+    def set_status(self, text):
+        self.status.set_label(text or "")
+
+
+# ------------------------------------------------------------------ sorok
+def _row_texts(title, subtitle):
+    vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1), hexpand=True,
+                 valign=Gtk.Align.CENTER)
+    t = label(title, ("ds-row-title",))
+    vb.append(t)
+    s = label(subtitle or "", ("ds-row-sub",))
+    s.set_visible(bool(subtitle))
+    vb.append(s)
+    return vb, t, s
+
+
+class Row:
+    """Listasor: cím (+ alcím) balra, a jobb oldalon érték / kapcsoló / nyíl / gomb.
+    on_tap esetén az egész sor egy gomb (≥ 52 dp magas érintési cél)."""
+
+    def __init__(self, title, subtitle=None, on_tap=None, value=None, chevron=False,
+                 trailing=None):
+        if on_tap is not None:
+            self.widget = Gtk.Button(css_classes=["ds-row"])
+            self.widget.connect("clicked", lambda *_: on_tap())
+        else:
+            self.widget = Gtk.Box(css_classes=["ds-row"])
+        if subtitle:
+            self.widget.add_css_class("has-sub")
+        hb = Gtk.Box(spacing=dp(12))
+        texts, self.title, self.sub = _row_texts(title, subtitle)
+        hb.append(texts)
+        self.value = label(value or "", ("ds-value",), xalign=1.0, ellipsize=False,
+                           valign=Gtk.Align.CENTER)
+        self.value.set_visible(value is not None)
+        hb.append(self.value)
+        if trailing is not None:
+            trailing.set_valign(Gtk.Align.CENTER)
+            hb.append(trailing)
+        if chevron:
+            hb.append(label("›", ("ds-chev",), xalign=1.0, ellipsize=False,
+                            valign=Gtk.Align.CENTER))
+        if isinstance(self.widget, Gtk.Button):
+            self.widget.set_child(hb)
+        else:
+            hb.set_hexpand(True)
+            self.widget.append(hb)
+
+    def set_value(self, text):
+        self.value.set_label(text or "")
+        self.value.set_visible(text is not None)
+
+    def set_subtitle(self, text):
+        self.sub.set_label(text or "")
+        self.sub.set_visible(bool(text))
+        set_class(self.widget, "has-sub", bool(text))
+
+
+def nav_row(title, subtitle=None, value=None, on_tap=None):
+    """Aloldalt nyitó sor (› nyíllal)."""
+    return Row(title, subtitle, on_tap=on_tap, value=value, chevron=True)
+
+
+class SwitchRow(Row):
+    """Kapcsolós sor: az egész sor koppintható, a kapcsoló csak kijelez."""
+
+    def __init__(self, title, subtitle=None, active=False, on_toggle=None):
+        self.switch = Gtk.Switch(css_classes=["ds-switch"], active=bool(active),
+                                 can_target=False, can_focus=False)
+        self._on_toggle = on_toggle
+        super().__init__(title, subtitle, on_tap=self._tap, trailing=self.switch)
+
+    def _tap(self):
+        new = not self.switch.get_active()
+        self.switch.set_active(new)
+        if self._on_toggle is not None:
+            self._on_toggle(new)
+
+    def set_active(self, on):
+        if self.switch.get_active() != bool(on):
+            self.switch.set_active(bool(on))
+
+
+def button(text, on_tap=None, kind="secondary", **kw):
+    """Gomb: secondary (semleges), primary (kiemelőszín), danger (piros)."""
+    b = Gtk.Button(css_classes=["ds-btn"] + ([f"is-{kind}"] if kind != "secondary" else []),
+                   **kw)
+    b.set_child(label(text, xalign=0.5, ellipsize=False))
+    if on_tap is not None:
+        b.connect("clicked", lambda *_: on_tap())
+    return b
+
+
+def set_button_text(b, text):
+    ch = b.get_child()
+    if isinstance(ch, Gtk.Label):
+        ch.set_label(text)
+
+
+def action_row(title, subtitle, btn_text, on_tap, kind="secondary"):
+    """Sor egy művelet-gombbal a jobb oldalon (a sor maga nem koppintható)."""
+    btn = button(btn_text, on_tap, kind)
+    return Row(title, subtitle, trailing=btn), btn
+
+
+# ------------------------------------------------------------------ főzőlap-csúszka
+class Level:
+    """Szegmenses csúszka, mint egy indukciós főzőlap teljesítményskálája: minden
+    fokozat egy szegmens, a világítók a beállított szintig érnek, az aktuális magasabb.
+    Koppintás vagy húzás a sávon. on_change(érték) minden változáskor (húzás közben is)."""
+
+    def __init__(self, lo, hi, step, value, on_change=None):
+        self.lo, self.hi, self.step = lo, hi, step
+        self.on_change = on_change
+        n = design.level_count(lo, hi, step)
+        self.widget = Gtk.Box(css_classes=["ds-level"], hexpand=True,
+                              height_request=dp(design.SIZE["level"]))
+        self._row = Gtk.Box(spacing=dp(design.SIZE["seg_gap"]), homogeneous=True, hexpand=True,
+                            valign=Gtk.Align.CENTER, can_target=False)
+        self.segs = []
+        for _ in range(n):
+            s = Gtk.Box(css_classes=["ds-seg"], valign=Gtk.Align.CENTER)
+            self.segs.append(s)
+            self._row.append(s)
+        self.widget.append(self._row)
+        self.value = design.level_snap(value, lo, hi, step)
+        self._paint()
+        click = Gtk.GestureClick()
+        click.connect("pressed", lambda _g, _n, x, _y: self._at(x))
+        self.widget.add_controller(click)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-update", self._drag)
+        self.widget.add_controller(drag)
+
+    def _drag(self, g, dx, _dy):
+        ok, sx, _sy = g.get_start_point()
+        if ok:
+            self._at(sx + dx)
+
+    def _at(self, x):
+        v = design.level_value_at(x, self.widget.get_width(), self.lo, self.hi, self.step)
+        if v != self.value:
+            self.value = v
+            self._paint()
+            if self.on_change is not None:
+                self.on_change(v)
+
+    def set_value(self, v):
+        v = design.level_snap(v, self.lo, self.hi, self.step)
+        if v != self.value:
+            self.value = v
+            self._paint()
+
+    def _paint(self):
+        lit = design.level_lit(self.value, self.lo, self.hi, self.step)
+        for i, s in enumerate(self.segs):
+            set_class(s, "is-on", i < lit)
+            set_class(s, "is-cur", i == lit - 1)
+
+
+class LevelCell:
+    """Csúszka-cella egy sorlemezben: cím + nagy érték, alatta a főzőlap-skála,
+    alatta opcionális gombsor és megjegyzés."""
+
+    def __init__(self, title, lo, hi, step, value, fmt=str, on_change=None, subtitle=None):
+        self.fmt = fmt
+        self._user_cb = on_change
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"])
+        top = Gtk.Box(spacing=dp(12))
+        texts, self.title, self.sub = _row_texts(title, subtitle)
+        top.append(texts)
+        self.value_lbl = label(fmt(value), ("ds-value-big",), xalign=1.0, ellipsize=False,
+                               valign=Gtk.Align.CENTER)
+        top.append(self.value_lbl)
+        self.widget.append(top)
+        self.level = Level(lo, hi, step, value, self._changed)
+        self.widget.append(self.level.widget)
+        self.actions = Gtk.Box(spacing=dp(8), margin_top=dp(4))
+        self.widget.append(self.actions)
+        self.actions.set_visible(False)
+
+    def _changed(self, v):
+        self.value_lbl.set_label(self.fmt(v))
+        if self._user_cb is not None:
+            self._user_cb(v)
+
+    def set_value(self, v):
+        self.level.set_value(v)
+        self.value_lbl.set_label(self.fmt(self.level.value))
+
+    def add_action(self, w):
+        self.actions.append(w)
+        self.actions.set_visible(True)
+        return w
+
+
+# ------------------------------------------------------------------ választó
+class Choice:
+    """Szegmentált választó (2–4 lehetőség). options: [(kulcs, felirat[, színminta])]."""
+
+    def __init__(self, options, selected=None, on_select=None):
+        self.on_select = on_select
+        self.widget = Gtk.Box(css_classes=["ds-choice"], spacing=dp(2), homogeneous=True,
+                              halign=Gtk.Align.START)
+        self.opts = {}
+        for opt in options:
+            key, text = opt[0], opt[1]
+            b = Gtk.Button(css_classes=["ds-choice-opt"])
+            hb = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER)
+            if len(opt) > 2 and opt[2]:
+                sw = Gtk.Box(css_classes=["ds-swatch"], valign=Gtk.Align.CENTER)
+                _swatch(sw, opt[2])
+                hb.append(sw)
+            hb.append(label(text, xalign=0.5, ellipsize=False))
+            b.set_child(hb)
+            b.connect("clicked", lambda _b, k=key: self._pick(k))
+            self.opts[key] = b
+            self.widget.append(b)
+        self.selected = None
+        self.set_selected(selected)
+
+    def _pick(self, key):
+        if key == self.selected:
+            return
+        self.set_selected(key)
+        if self.on_select is not None:
+            self.on_select(key)
+
+    def set_selected(self, key):
+        self.selected = key
+        for k, b in self.opts.items():
+            set_class(b, "is-sel", k == key)
+
+
+_SWATCH_PROVIDERS = {}
+
+
+def _swatch(w, color):
+    """Színminta: egyedi osztály a színnel (egyszer betöltött apró CSS)."""
+    from gi.repository import Gdk
+    cls = "ds-sw-" + color.lstrip("#")
+    if cls not in _SWATCH_PROVIDERS:
+        p = Gtk.CssProvider()
+        css = f".{cls} {{ background: {color}; }}"
+        if hasattr(p, "load_from_string"):
+            p.load_from_string(css)
+        else:
+            p.load_from_data(css.encode())
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 3)
+        _SWATCH_PROVIDERS[cls] = p
+    w.add_css_class(cls)
+
+
+class RadioRow(Row):
+    """Egy lehetőség egy egyválasztós listában (kör alakú jelölő a jobb szélen)."""
+
+    def __init__(self, title, subtitle=None, selected=False, on_tap=None):
+        self.radio = Gtk.Box(css_classes=["ds-radio"], halign=Gtk.Align.CENTER,
+                             valign=Gtk.Align.CENTER)
+        self.radio.set_hexpand(False)
+        self.radio.set_vexpand(False)
+        self.radio.append(Gtk.Box(css_classes=["ds-radio-in"], halign=Gtk.Align.CENTER,
+                                  valign=Gtk.Align.CENTER))
+        super().__init__(title, subtitle, on_tap=on_tap or (lambda: None), trailing=self.radio)
+        self.set_selected(selected)
+
+    def set_selected(self, on):
+        set_class(self.radio, "is-sel", bool(on))
+
+
+# ------------------------------------------------------------------ aloldalak
+class NavStack:
+    """Egy kategória lapjai: gyökér + aloldalak. Előre: az új lap rácsúszik jobbról,
+    vissza: a felső lap jobbra elcsúszik (180 ms, csak áttolás, nincs elmosás)."""
+
+    def __init__(self, root_name, root_widget):
+        self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=True,
+                               vhomogeneous=True, interpolate_size=False)
+        self.stack.add_named(root_widget, root_name)
+        self.root = root_name
+        self.path = [root_name]
+        self.duration = design.MOTION["subpage"]
+
+    def add(self, name, widget):
+        self.stack.add_named(widget, name)
+
+    def push(self, name, animate=True):
+        if self.path[-1] == name:
+            return
+        self.path.append(name)
+        self._go(name, Gtk.StackTransitionType.OVER_LEFT, animate)
+
+    def pop(self, animate=True):
+        if len(self.path) <= 1:
+            return False
+        self.path.pop()
+        self._go(self.path[-1], Gtk.StackTransitionType.UNDER_RIGHT, animate)
+        return True
+
+    def reset(self):
+        if len(self.path) > 1:
+            self.path = [self.root]
+            self._go(self.root, Gtk.StackTransitionType.NONE, False)
+
+    def current(self):
+        return self.path[-1]
+
+    def _go(self, name, ttype, animate):
+        on = animate and self.duration > 0
+        self.stack.set_transition_type(ttype if on else Gtk.StackTransitionType.NONE)
+        self.stack.set_transition_duration(self.duration if on else 0)
+        self.stack.set_visible_child_name(name)
