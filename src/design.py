@@ -67,6 +67,10 @@ SIZE = {
     "apps_icon": 60,          # Összes app sűrű rács ikonkerete (≥ 56 dp érinthető)
     "modal_w": 460,           # egységes üveg párbeszédpanel szélessége
     "modal_btn": 48,          # érintőbarát, kompakt dialógusgomb magassága
+    "vol_panel_w": 340,       # kezdőlapi hangerő gyorspanel szélessége
+    "vol_level": 48,          # gyorspanel hangerő-csúszka érintési magassága
+    "vol_seg": 18,            # gyorspanel csúszka szegmensmagasság
+    "vol_seg_cur": 36,        # gyorspanel aktív csúszka-szegmens magassága
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
 }
 RADIUS = {
@@ -82,6 +86,7 @@ MOTION = {
     "category": 150,      # kategóriaváltás: áttűnés
     "subpage": 180,       # aloldal: rácsúszik / visszacsúszik
     "modal": 160,         # párbeszédpanel finom megjelenése
+    "popover": 160,       # kezdőlapi gyorspanel finom megjelenése
     "press": 60,
 }
 
@@ -198,6 +203,7 @@ def palette(name, accent=None):
         "glass_inner": "rgba(13, 19, 26, 0.08)" if light else "rgba(255, 255, 255, 0.08)",
         "glass_inner_press": "rgba(13, 19, 26, 0.15)" if light else "rgba(255, 255, 255, 0.16)",
         "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
+        "vol_seg_off": "rgba(13, 19, 26, 0.20)" if light else "rgba(255, 255, 255, 0.20)",
         "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
         "modal_bg": "rgba(248, 250, 252, 0.95)" if light else "rgba(23, 34, 48, 0.95)",
         "modal_border": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.14)",
@@ -398,6 +404,25 @@ window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
 .ds .ds-modal-btn label { font-size: 17px; font-weight: 600; }
 .ds .ds-modal-note { font-size: 14px; }
 
+.ds.ds-vol-backdrop { background: transparent; }
+.ds .ds-vol-wrap { border-radius: 18px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28); }
+.ds .ds-vol-card { padding: 14px 16px; }
+.ds .ds-vol-title { font-size: 18px; font-weight: 700; }
+.ds .ds-vol-out { font-size: 14px; font-weight: 400; }
+.ds .ds-vol-pct { font-size: 26px; font-weight: 700; font-stretch: condensed;
+                  font-feature-settings: "tnum"; }
+.ds .ds-vol-level { min-height: 48px; }
+.ds .ds-vol-level .ds-seg { min-height: 18px; border-radius: 3px; }
+.ds .ds-vol-level .ds-seg.is-cur { min-height: 36px; }
+.ds .ds-vol-mute { min-height: 44px; padding: 0 16px; border-radius: 10px; }
+.ds .ds-vol-mute label { font-size: 16px; font-weight: 600; }
+@keyframes ds-vol-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.ds:not(.no-anim) .ds-vol-wrap.is-open {
+    animation: ds-vol-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
 .ds .ds-dock-frame.is-wg-0 { background: #2e6e58; }
 .ds .ds-dock-frame.is-wg-1 { background: #2f5d8a; }
 .ds .ds-dock-frame.is-wg-2 { background: #1b7375; }
@@ -545,10 +570,20 @@ COLORS = """
 {T}.ds-apps .ds-title, {T}.ds-apps .ds-apps-title, {T}.ds-apps .ds-apps-name {{ color: {glass_fg}; }}
 {T}.ds-apps .ds-apps-status {{ color: {glass_dim}; }}
 {T}.ds-modal-backdrop {{ background: {scrim_modal}; }}
+{T}.ds-vol-backdrop {{ background: transparent; }}
 {T} .ds-modal-panel {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-modal-title {{ color: {fg}; }}
 {T} .ds-modal-sub, {T} .ds-modal-note {{ color: {dim}; }}
 {T} .ds-modal-count {{ color: {accent_mark}; }}
+{T} .ds-vol-title, {T} .ds-vol-pct {{ color: {glass_fg}; }}
+{T} .ds-vol-out {{ color: {glass_dim}; }}
+{T} .ds-vol-level .ds-seg {{ background: {vol_seg_off}; }}
+{T} .ds-vol-level .ds-seg.is-on {{ background: {accent_mark}; }}
+{T} .ds-vol-mute, {T} .ds-vol-mute:hover, {T} .ds-vol-mute:focus {{ background: {glass_inner}; color: {glass_fg}; }}
+{T} .ds-vol-mute:active {{ background: {glass_inner_press}; }}
+{T} .ds-vol-mute.is-muted, {T} .ds-vol-mute.is-muted:hover,
+{T} .ds-vol-mute.is-muted:focus {{ background: {danger}; color: {danger_fg}; }}
+{T} .ds-vol-mute.is-muted label {{ color: {danger_fg}; }}
 {T} entry.ds-apps-search {{ background: {glass_inner}; border-color: {glass_line};
     color: {glass_fg}; caret-color: {glass_fg}; }}
 {T} entry.ds-apps-search:focus-within {{ border-color: {accent_mark}; }}

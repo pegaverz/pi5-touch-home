@@ -111,6 +111,7 @@ REQ_FILES=(
     "$APP/apps_page.py"
     "$APP/running_apps.py"
     "$APP/audio.py"
+    "$APP/volume_popover.py"
     "$APP/power_menu.py"
     "$APP/preload.py"
     "$APP/post_update.py"

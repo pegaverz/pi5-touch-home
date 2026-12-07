@@ -143,9 +143,7 @@ class SoundCategory:
     def _vol_changed(self, v):
         self._vol_user_ts = GLib.get_monotonic_time()
         v = int(v)
-        self.app.volume = v
-        if hasattr(self.app, "st_vol") and not getattr(self.app, "muted", False):
-            self.app.st_vol.set_label(f"{v}%")
+        self.app.apply_volume_ui(v, getattr(self.app, "muted", False), from_sound=True)
         self._vol_pending = v
         if not self._vol_src:
             self._vol_src = GLib.timeout_add(VOL_SEND_MS, self._vol_send)
@@ -154,12 +152,15 @@ class SoundCategory:
         self._vol_src = 0
         v, self._vol_pending = self._vol_pending, None
         if v is not None:
-            self.m.spawn(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@",
-                          f"{v / 100:.2f}"])
+            if getattr(self.app, "vol_popover", None) is not None:
+                self.app.vol_popover.runner.set_volume(v)
+            else:
+                self.m.spawn(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@",
+                              f"{v / 100:.2f}"])
         return False
 
     def _mute_set(self, on):
-        self.app.muted = bool(on)
+        self.app.apply_volume_ui(getattr(self.app, "volume", None), bool(on), from_sound=True)
         self.vol_cell.widget.set_opacity(0.55 if on else 1.0)
         self.page.set_status("Némítva" if on else "Hang visszakapcsolva")
 

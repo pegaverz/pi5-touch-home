@@ -250,6 +250,7 @@ import settings_frame as pth_settings_frame  # noqa: E402
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 import updates as pth_updates  # noqa: E402
+import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import weather as pth_weather  # noqa: E402
 _PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
@@ -1579,6 +1580,14 @@ class Launcher(Gtk.Application):
             self._alarm_start()
         if os.environ.get("PTH_DEMO_POWER"):
             GLib.timeout_add(800, lambda: (self.power_menu.show(), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_VOL_POPOVER"):
+            def open_vol_demo():
+                if getattr(self, "vol_popover", None) is not None:
+                    self.vol_popover.open()
+                    if os.environ.get("PTH_DEMO_VOL_DRAG"):
+                        self.vol_popover._on_drag_state(True)
+                return False
+            GLib.timeout_add(900, open_vol_demo)
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_RUNNING"):
             GLib.idle_add(lambda: (self.apply_running_states(), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_LAUNCH"):
@@ -1622,6 +1631,11 @@ class Launcher(Gtk.Application):
                                   f"frame_w={fw:.0f} frame_h={fh:.0f}", flush=True)
                         idx += 1
                         ch = ch.get_next_sibling()
+                if getattr(self, "vol_popover", None) is not None and self.vol_popover.visible:
+                    ok_v, vr = self.vol_popover.card_wrap.compute_bounds(self.win)
+                    if ok_v:
+                        print(f"BOUNDS vol_popover x={vr.get_x():.0f} y={vr.get_y():.0f} "
+                              f"w={vr.get_width():.0f} h={vr.get_height():.0f}", flush=True)
                 elif getattr(self, "apps_page", None) is not None and cur is self.apps_page.widget:
                     se = self.apps_page.search_entry
                     ok_s, sr = se.compute_bounds(self.win)
@@ -1645,12 +1659,17 @@ class Launcher(Gtk.Application):
         else:
             provider.load_from_data(css.encode())
 
+    def settings_dict(self):
+        return SETTINGS
+
     def apply_design_css(self):
         """A dizájnrendszer CSS-e (induláskor és kiemelőszín-váltáskor)."""
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._css_load(self.ds_css, pth_design.build_css(UI_SCALE, preset))
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.paint_icons()
+        if getattr(self, "vol_popover", None) is not None:
+            self.vol_popover._paint_colors()
 
     def theme_mode(self):
         demo = os.environ.get("PTH_DEMO_THEME")  # csak teszteléshez: light | dark | auto
@@ -1782,6 +1801,8 @@ class Launcher(Gtk.Application):
             self.ask_modal.set_theme(ds_theme)
         if getattr(self, "power_menu", None) is not None:
             self.power_menu.set_theme(ds_theme)
+        if getattr(self, "vol_popover", None) is not None:
+            self.vol_popover.set_theme(ds_theme)
         if getattr(self, "tiles_mgr", None) is not None:
             self.tiles_mgr.ctx_menu.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
@@ -1816,6 +1837,8 @@ class Launcher(Gtk.Application):
             self.settings_frame.apply_animations(on)
         if getattr(self, "power_menu", None) is not None:
             self.power_menu.set_animations(on)
+        if getattr(self, "vol_popover", None) is not None:
+            self.vol_popover.set_animations(on)
         if getattr(self, "tiles_mgr", None) is not None:
             self.tiles_mgr.ctx_menu.set_animations(on)
         if getattr(self, "ask_modal", None) is not None:
@@ -1840,6 +1863,8 @@ class Launcher(Gtk.Application):
     def show(self, name, push=True):
         if getattr(self, "power_menu", None) and self.power_menu.visible:
             self.power_menu.hide()
+        if getattr(self, "vol_popover", None) and self.vol_popover.visible:
+            self.vol_popover.close()
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         cur = self.stack.get_visible_child_name()
@@ -2246,6 +2271,8 @@ class Launcher(Gtk.Application):
         self._android_active_pkg = None
         self.rebuild_home_tiles()
         root.append(dock_wrap)
+        self.vol_popover = pth_volume_popover.VolumePopover(self, self.wallpaper_view, self.st_vol_btn)
+        ov.add_overlay(self.vol_popover.backdrop)
         return ov
 
     def _build_statusbar(self):
@@ -2268,8 +2295,18 @@ class Launcher(Gtk.Application):
             "halozat", lambda: self.open_settings("halozat/wifi"))
         self.st_bt_btn, self.st_bt_icon = pill_icon(
             "bluetooth", lambda: self.open_settings("halozat/bluetooth"))
-        self.st_vol_btn, self.st_vol_icon = pill_icon(
-            "hang", lambda: self.open_settings("hang"))
+
+        self._vol_long_press_ts = 0.0
+        self.st_vol_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
+                                     valign=Gtk.Align.CENTER)
+        self.st_vol_icon = pth_ds.Icon("hang", size_dp=icon_dp)
+        self.st_vol_icon.set_color("#f8fafb")
+        self.st_vol_btn.set_child(self.st_vol_icon.widget)
+        vol_lp = Gtk.GestureLongPress()
+        vol_lp.connect("pressed", self._on_vol_long_press)
+        self.st_vol_btn.add_controller(vol_lp)
+        self.st_vol_btn.connect("clicked", self._on_vol_clicked)
+        bar.append(self.st_vol_btn)
 
         # Belső állapotcímkék a Beállítások sávjához és aloldalaihoz (nem látszanak a kezdőlapon)
         self.st_wifi = Gtk.Label(label="…")
@@ -2733,7 +2770,8 @@ class Launcher(Gtk.Application):
                 self.settings_frame.refresh_rail()
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
 
-        if self.volume is None or not getattr(self, "audio_monitor", None):
+        if (self.volume is None or not getattr(self, "audio_monitor", None)
+                or (getattr(self, "vol_popover", None) is not None and self.vol_popover.visible)):
             self._vol_read()
 
         self._poll_running_apps()
@@ -2880,8 +2918,22 @@ class Launcher(Gtk.Application):
         return 100 * (1 - (idle - prev[0]) / (total - prev[1]))
 
     # ---------- hangerő (PipeWire / wpctl) ----------
+    def _on_vol_long_press(self, *_a):
+        self._vol_long_press_ts = time.monotonic()
+        if getattr(self, "vol_popover", None) is not None:
+            self.vol_popover.close()
+        self.open_settings("hang")
+
+    def _on_vol_clicked(self, *_a):
+        if time.monotonic() - getattr(self, "_vol_long_press_ts", 0.0) < 0.8:
+            return
+        if getattr(self, "vol_popover", None) is not None:
+            self.vol_popover.toggle()
+
     def _on_audio_event(self):
         self._vol_read()
+        if getattr(self, "vol_popover", None) is not None and self.vol_popover.visible:
+            self.vol_popover._refresh_output()
         if self.stack.get_visible_child_name() == "settings":
             self.settings_frame.refresh_rail()
             snd = self.settings_frame.impl("hang")
@@ -2889,15 +2941,35 @@ class Launcher(Gtk.Application):
                 snd.on_show()
         return False
 
+    def apply_volume_ui(self, vol, muted, from_popover=False, from_sound=False):
+        """Élő hangerő- és némítás-frissítés a felső sávra, gyorspanelre és Hang oldalra."""
+        if vol is not None:
+            self.volume = pth_volume_popover.clamp_volume(vol)
+        self.muted = bool(muted)
+        if hasattr(self, "st_vol"):
+            if self.volume is None:
+                self.st_vol.set_label("…")
+            else:
+                self.st_vol.set_label("Néma" if self.muted else f"{self.volume}%")
+        if hasattr(self, "st_vol_btn") and hasattr(self, "st_vol_icon"):
+            v = self.volume if self.volume is not None else 50
+            self.st_vol_icon.set_name(pth_volume_popover.volume_icon_name(v, self.muted))
+            pth_ds.set_class(self.st_vol_btn, "is-dim", self.muted or (self.volume == 0))
+        if not from_popover and getattr(self, "vol_popover", None) is not None:
+            self.vol_popover.on_volume()
+        if not from_sound and self.stack.get_visible_child_name() == "settings":
+            self.settings_frame.refresh_rail()
+            snd = self.settings_frame.impl("hang")
+            if snd is not None and self.settings_frame.current == "hang":
+                snd.on_volume()
+
     def _vol_read(self):
         def done(_rc, out, _err):
-            muted = "MUTED" in out
-            try:
-                self.volume = round(float(out.split()[1]) * 100)
-            except (IndexError, ValueError):
+            vol, muted = pth_volume_popover.parse_wpctl_volume(out)
+            if vol is None:
                 if os.environ.get("PTH_TEST") and (
                         os.environ.get("PTH_DEMO_VOL") or os.environ.get("PTH_DEMO_MUTED") is not None):
-                    self.volume = 50
+                    vol = 50
                 else:
                     # pl. épp váltó hangkimenet: a legutóbbi ismert érték marad kint
                     if self.volume is None:
@@ -2905,27 +2977,10 @@ class Launcher(Gtk.Application):
                     return
             if os.environ.get("PTH_TEST"):
                 if os.environ.get("PTH_DEMO_VOL") and os.environ["PTH_DEMO_VOL"].isdigit():
-                    self.volume = max(0, min(100, int(os.environ["PTH_DEMO_VOL"])))
+                    vol = pth_volume_popover.clamp_volume(os.environ["PTH_DEMO_VOL"])
                 if os.environ.get("PTH_DEMO_MUTED") is not None:
                     muted = os.environ["PTH_DEMO_MUTED"].strip().lower() in ("1", "true", "yes", "on")
-            self.muted = muted
-            self.st_vol.set_label("Néma" if muted else f"{self.volume}%")
-            if hasattr(self, "st_vol_btn") and hasattr(self, "st_vol_icon"):
-                if muted:
-                    vname = "hang_mute"
-                elif self.volume <= 5:
-                    vname = "hang_low"
-                elif self.volume <= 50:
-                    vname = "hang_1"
-                else:
-                    vname = "hang"
-                self.st_vol_icon.set_name(vname)
-                pth_ds.set_class(self.st_vol_btn, "is-dim", muted or self.volume == 0)
-            if self.stack.get_visible_child_name() == "settings":
-                self.settings_frame.refresh_rail()
-                snd = self.settings_frame.impl("hang")
-                if snd is not None and self.settings_frame.current == "hang":
-                    snd.on_volume()
+            self.apply_volume_ui(vol, muted)
         run_async(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], done)
 
     def _vol_step(self, step):
@@ -3492,6 +3547,9 @@ class Launcher(Gtk.Application):
                 return True
             if getattr(self, "power_menu", None) and self.power_menu.visible:
                 self.power_menu.hide()
+                return True
+            if getattr(self, "vol_popover", None) and self.vol_popover.visible:
+                self.vol_popover.close()
                 return True
             if self.alarm_on:
                 self._alarm_stop()

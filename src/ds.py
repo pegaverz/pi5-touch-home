@@ -549,12 +549,14 @@ class Level:
     fokozat egy szegmens, a világítók a beállított szintig érnek, az aktuális magasabb.
     Koppintás vagy húzás a sávon. on_change(érték) minden változáskor (húzás közben is)."""
 
-    def __init__(self, lo, hi, step, value, on_change=None):
+    def __init__(self, lo, hi, step, value, on_change=None, on_drag_state=None,
+                 css=(), height_dp=None):
         self.lo, self.hi, self.step = lo, hi, step
         self.on_change = on_change
+        self.on_drag_state = on_drag_state
         n = design.level_count(lo, hi, step)
-        self.widget = Gtk.Box(css_classes=["ds-level"], hexpand=True,
-                              height_request=dp(design.SIZE["level"]))
+        self.widget = Gtk.Box(css_classes=["ds-level", *css], hexpand=True,
+                              height_request=dp(height_dp or design.SIZE["level"]))
         self._row = Gtk.Box(spacing=dp(design.SIZE["seg_gap"]), homogeneous=True, hexpand=True,
                             valign=Gtk.Align.CENTER, can_target=False)
         self.segs = []
@@ -566,11 +568,24 @@ class Level:
         self.value = design.level_snap(value, lo, hi, step)
         self._paint()
         click = Gtk.GestureClick()
-        click.connect("pressed", lambda _g, _n, x, _y: self._at(x))
+        click.connect("pressed", self._click_press)
+        click.connect("released", lambda *_a: self._drag_state(False))
+        click.connect("cancel", lambda *_a: self._drag_state(False))
         self.widget.add_controller(click)
         drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", lambda *_a: self._drag_state(True))
         drag.connect("drag-update", self._drag)
+        drag.connect("drag-end", lambda *_a: self._drag_state(False))
+        drag.connect("cancel", lambda *_a: self._drag_state(False))
         self.widget.add_controller(drag)
+
+    def _drag_state(self, active):
+        if self.on_drag_state is not None:
+            self.on_drag_state(bool(active))
+
+    def _click_press(self, _g, _n, x, _y):
+        self._drag_state(True)
+        self._at(x)
 
     def _drag(self, g, dx, _dy):
         ok, sx, _sy = g.get_start_point()

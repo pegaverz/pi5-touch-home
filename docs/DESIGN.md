@@ -119,6 +119,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | `round` | kör | rádió, jelzőcsík, állapotpötty |
 | `category` | 150 ms áttűnés | kategóriaváltás a jobb panelen |
 | `subpage` | 180 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
+| `popover` | 160 ms | kezdőlapi gyorspanel (`opacity` + finom függőleges csúszás) |
 | fő oldalváltás | 170 ms áttűnés | a launcher Stack-je (változatlan) |
 
 Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
@@ -454,7 +455,19 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
     - *Bluetooth:* `bluetooth.svg`; csatlakoztatott eszköznél kiemelőszínű (`is-accent`) kapszula,
       koppintásra `halozat/bluetooth`.
     - *Hang:* hangerő-fokozat (`hang_low`, `hang_1`, `hang`), némítva áthúzott (`hang_mute`),
-      koppintásra `hang`.
+      koppintásra közvetlenül alatta nyílik a **Hangerő gyorspanel** (`src/volume_popover.py`,
+      `vol_panel_w = 340 dp` széles `ds.GlassCard` kártya, `160 ms`-os megjelenési animációval),
+      hosszú nyomásra pedig a **Beállítások › Hang** oldal.
+      - *Hangerő gyorspanel:* fejlécben a hangszóró-ikon és „Hangerő” cím, alatta (ha ismert) az
+        aktuális hangkimenet neve (`14 dp`, pl. `Konyhai hangszóró`, `Kijelző (HDMI)`), jobbra
+        táblázatos `value_big` (`26 dp`, `tnum`) százalék vagy `Néma`; középen `48 dp`-s érintési
+        sávú, 21 szegmenses főzőlap-csúszka (`ds.Level(0, 100, 5)`, `18/36 dp` szegmensek); alul
+        `44 dp`-s **Némítás** gomb (`is-muted` állapotban `danger` kitöltéssel).
+      - *Bezárás és vezérlés:* bezáródik mellé koppintásra, a dokk `← Vissza` / `Esc` gombjára, a
+        hangszóró-ikon újbóli megérintésére vagy `5 mp` tétlenség után (húzás közben nem). A
+        `wpctl` parancsok aszinkron, sorosított háttérszálon futnak `80 ms`-os ritkítással; a
+        külső változásokat (Hang oldal, Bluetooth-gombok) élőben követi, a bemondás közbeni
+        halkítást (`speaker.py`) nem írja felül, csúszka-lépésnél nem szól billentyűhang.
     - Technikai adatok (tápfeszültség, CPU, RAM, hőmérséklet) **nem** szerepelnek a kezdőlapon
       (elérhetők a Rendszer / Névjegy oldalakon).
   - Jobb oldalon csak akkor jelenik meg figyelmeztető jelzés, ha valódi esemény van
@@ -524,7 +537,9 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
 
 > Újonnan felvett tokenek indoklása: `dock_name` (`14 dp`), `dock_dot` (`6 dp`), `dock_dot_fg` a tablet
 > dokk és Összes app ikon alatti felirataihoz és előre lefoglalt helyű futó-jelző pöttyéhez; `glass` (`18 dp`)
-> a kártyák és a dokk tablet-jellegű kerekítéséhez; `GLASS_TINT`, `glass_border`, `glass_inner`,
+> a kártyák és a dokk tablet-jellegű kerekítéséhez; `vol_panel_w` (`340 dp`), `vol_level` (`48 dp`),
+> `vol_seg` (`18 dp`), `vol_seg_cur` (`36 dp`), `vol_seg_off`, `MOTION["popover"]` (`160 ms`) a kezdőlapi
+> hangerő gyorspanelhez; `GLASS_TINT`, `glass_border`, `glass_inner`,
 > `glass_line`, `sky_fg`, `sky_dim`, `scrim_btn` a háttérképre épülő áttetsző felületek és
 > kontrasztgaranciák miatt (unittesztben ellenőrizve mindkét témában, mindhárom kiemelőszínnel).
 
@@ -698,3 +713,8 @@ HA-kiszolgálóval): `01-kezdolap-dokk-alap-dark-720`, `02-kezdolap-dokk-indulo-
 `05-kezdolap-dokk-futo-light-720`, `06-kezdolap-dokk-indulo-light-720` (és 3× nagyításuk `01z`–`06z`),
 `07-apps-mind-dark-720`, `08-apps-android-light-720`, `09-apps-android-kereses-dark-720`,
 `10-apps-indulo-dark-720` (fejléc `07s`–`10s` és 3× rács `07z`–`10z`).
+
+Kezdőlap – hangerő gyorspanel (v0.3 A változat, `tests/out/v03m/`, 720p és 1080p):
+`01-vol-panel-dark-720`, `02-vol-panel-light-720`, `03-vol-panel-muted-dark-720`,
+`04-vol-panel-muted-light-720`, `05-vol-panel-drag-slate-720`, `06-vol-panel-teal-light-720`,
+`07-vol-panel-dark-1080`, `08-vol-panel-light-1080`, valamint 3× nagyított kivágások (`01z`, `02z`, `03z`, `05z`, `07z`).

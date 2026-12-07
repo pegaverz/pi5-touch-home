@@ -126,6 +126,18 @@ def get_audio_state():
     }
 
 
+def active_output_label(state):
+    """Emberileg olvasható aktuális hangkimenet-név a gyorspanelhez / összefoglalóhoz."""
+    st = state or {}
+    kind = st.get("active_kind")
+    if kind == "bt":
+        name = str(st.get("bt_name") or "").strip()
+        return name or "Bluetooth hangszóró"
+    if kind == "hdmi":
+        return "Kijelző (HDMI)"
+    return ""
+
+
 def _move_all_inputs(target_sink):
     """Minden jelenleg futó hangstream átmozgatása a cél sinkre."""
     rc, out, _ = _run(["pactl", "list", "short", "sink-inputs"], 5)
