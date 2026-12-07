@@ -53,6 +53,7 @@ file                     # keep
 python3-gi               # keep
 python3-gi-cairo         # keep
 gir1.2-gtk-4.0           # keep
+python3-pil              # keep
 curl                     # keep
 git                      # keep
 

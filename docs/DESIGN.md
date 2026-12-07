@@ -81,7 +81,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 
 | Szerep | Méret (dp) | Súly | Megjegyzés |
 | --- | ---: | --- | --- |
-| Kezdőlap órája | 168 | 700, keskeny | táblázatos számjegyek (`tnum`), konyhából olvasható |
+| Kezdőlap órája | 144 | 700, keskeny | táblázatos számjegyek (`tnum`), konyhából olvasható |
 | Nagy kijelzőszám | 96 | 700, keskeny | tisztítási visszaszámláló és időzítő-számláló (`tnum`) |
 | Cím (kategória, aloldal) | 34 | 700, keskeny | a kezdőlap órájának hangja |
 | Csúszka értéke | 26 | 700, keskeny | táblázatos számjegyek |
@@ -93,6 +93,8 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | Szakaszcím | 16 | 600 | mondatkezdő, halvány |
 | Alcím, megjegyzés, állapotsor | 16 | 400 | halvány (1. lépcsőben 14 volt) |
 | Kategória összefoglalója | 15 | 400 | halvány (1. lépcsőben 13 volt) |
+| Dokk appnév | 14 | 600 | alkalmazás rövid neve az alsó dokkban (újonnan felvéve a tablet dokkhoz) |
+| Dokk alcím | 13 | 400 | élő állapot (pl. Android) vagy napnevek, a legkisebb olvasható méret |
 
 ### Térköz és méretek
 
@@ -110,6 +112,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | Token | Érték | Használat |
 | --- | --- | --- |
 | `surface` | 0 | sáv, lap |
+| `glass` | 18 dp | áttetsző „üveg” kártya és alsó app-dokk a kezdőlapon (újonnan felvéve) |
 | `group` | 10 dp | sorlemez külső sarkai (`:first-child` / `:last-child`, vágás nélkül), kiválasztott kategória |
 | `control` | 8 dp | gomb, kapcsolósín, választó |
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / csúszkaszegmens |
@@ -137,6 +140,9 @@ Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
 | Veszély | `#b3392b` | `#a83a2f` |
 | Időzítő (`coil`) | `#ff5b1f` | `#ff5b1f` |
 | Figyelmeztetés (`warn`) | `#ffcc00` | `#ffcc00` |
+| Üvegkártya áttetsző felülete | `sheet` 80% átlátszatlansággal az elmosott háttérképen | `#121c28` (`rail`/`sheet` közti) 78% átlátszatlansággal |
+| Üvegkártya keret / elválasztó | `#ffffff` 65% / `#0d131a` 10% | `#ffffff` 14% / `#ffffff` 10% |
+| Háttérkép fölötti tinta (óra, felső ikon) | `#f8fafb` (`sky_fg`), másodlagos `#dce5ec` (`sky_dim`) lágy sötétítő rétegen | ugyanígy |
 
 Kontraszt (unittesztben ellenőrizve, mindkét témában, mindhárom kiemelőszínnel): szöveg ≥ 7:1,
 halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név ≥ 7:1, az összefoglaló
@@ -166,6 +172,8 @@ halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név 
 | Jelszint | `Meter(4, szint)` | 4 kis szegmens a főzőlap nyelvén (WiFi-jelerősség), nem érinthető |
 | Megerősítő gomb | `ConfirmButton(szöveg, művelet)` | veszélyes művelet: első koppintásra „Biztosan? Koppints újra”, 4 mp-ig élesítve, a második hajtja végre |
 | Sor bal elemmel | `Row(…, leading=ikon)` | pl. app-ikon a lista elején |
+| Háttérkép-réteg | `WallpaperView()` | teljes képernyős, gyorsítótárazott éles háttérkép sötétítő réteggel és előre elmosott „üveg” felülettel |
+| Üvegkártya | `GlassCard(radius)` | `18 dp` kerekített kártya, amely futásidőben 0 költséggel az előre elmosott háttérkép pontos képernyőrészletét rajzolja ki |
 
 Az elemek CSS-osztályai `ds-` előtagúak, és minden szabály a `.ds` gyökér alá van szűkítve, így a
 még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
@@ -230,7 +238,7 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 | **Hálózat** | WiFi, Bluetooth (aloldalak) | `settings_net.py` |
 | **Kijelző** | felbontás (aloldal), felületméret, animációk, képernyő tisztítása | `settings_frame.py` |
 | **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | `settings_sound.py` |
-| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín | `settings_frame.py` |
+| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín, háttérkép | `settings_frame.py` |
 | **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | `settings_home.py` |
 | **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | `settings_android.py` |
 | **Szolgáltatások** | Bemondások (+ Token), Fájlmegosztás (+ SMB-jelszó), SSH, Távoli képernyő | `settings_services.py` (háttér: `services_ui.py`) |
@@ -422,41 +430,60 @@ maradt ki.
 A cél egységes, sűrűbb, konyhai berendezéshez illő elrendezés `1280×720`-as alapméreten (nem
 telefonos óriásgombok), kizárólag a rendszer meglévő tokenjeivel és `src/icons/` ikonjaival.
 
-### 1. lépcső – Kezdőlap (megvalósítva)
+### 1. lépcső – Kezdőlap (tablet-elrendezés, megvalósítva)
 
-- **Háttér és téma:** az élő égbolt a forrás. `Automatikus` módban a háttér `sky_color(elev)`,
-  közvetlenül rajta `theme.build_palette(ground)` tinta (így szürkületben is olvasható);
-  `Világos` / `Sötét` módban a rendszer rögzített égboltja (`rail`: `#c4cfd8` / `#0b121c`)
-  `rail_fg` / `rail_dim` tintával. A kártyák és gombok a feloldott `ds-light` / `ds-dark`
-  palettából jönnek (`plate`, `plate_press`, `fill`, `fill_press`, `accent`, `danger`).
-- **Felső állapotsor (`44 dp` érintési magasság, `24 dp` oldalmargó, `8 dp` felső margó):**
-  mondatkezdő magyar címkék monospace nélkül (`rail_sub` 15 dp halvány felirat + `value`
-  18 dp `tnum` érték). Bal oldalon `WiFi`, `Hangszóró` és `Hangerő` (+ `−` / `+` `44×44 dp`
-  `ds-btn is-square` gombok); jobb oldalon opcionális `VNC aktív` (`accent` / `accent_fg`),
-  `Táp` (alacsony feszültségnél `warn` `#ffcc00`), `CPU, RAM, hő`, `Beállítások` (`ds-btn` a
-  sarokban lévő `dot_linux` / `dot_app` frissítés-pöttyökkel) és a `44×44 dp` bekapcsoló gomb.
+A korábbi tömör „óriásgombos” próba helyett teljes képernyős háttérképre épülő, kétoszlopos
+tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre méretezett):
+
+- **Háttérkép és előre elmosott „üveg” gyorsítótár (`src/wallpaper.py`):**
+  - 4 kódból rajzolt, szabad (CC0) beépített háttér (`Reggeli pára`, `Erdei csend`, `Esti öböl`,
+    `Naplemente` – nincs nagy bináris fájl a tárolóban), valamint saját képek `~/Könyvtár/Képek`
+    mappából. Alapértelmezés (`builtin:konyha_hajnali`) friss telepítés után azonnal aktív.
+  - Kiválasztás és 16:9-es előnézet: **Beállítások › Megjelenés**.
+  - A GTK4-ben nincs valódi futásidejű backdrop-blur, ezért háttérkép-, téma- vagy
+    felbontásváltáskor egyszer elkészül az aktuális képernyőmérethez igazított éles kép
+    (beégetett lágy sötétítő olvashatósági réteggel) és az elmosott, témához színezett „üveg”
+    felület (`~/.cache/pi5-touch-home/wallpapers/`). A `GlassCard` elemek (`RADIUS["glass"] =
+    18 dp`) a pontos képernyőpozíciójuk alapján rajzolják ki az elmosott hátteret – futás
+    közben nincs elmosási CPU/GPU-terhelés.
+- **Felső ikon-sáv (`44 dp` érintési cél, `24 dp` oldalmargó):**
+  - Bal oldalon kis áttetsző kapszulagombok (`wifi`, `bluetooth`, `hang` `20 dp` ikonok) –
+    koppintásra közvetlenül a megfelelő Beállítások-oldal nyílik (`halozat/wifi`,
+    `halozat/bluetooth`, `hang`). Technikai adatok (tápfeszültség, CPU, RAM, hőmérséklet)
+    **nem** szerepelnek a kezdőlapon (elérhetők a Rendszer / Névjegy oldalakon).
+  - Jobb oldalon csak akkor jelenik meg figyelmeztető jelzés, ha valódi esemény van
+    (alacsony tápfeszültség `warn`, aktív Távoli képernyő `accent`), mellette a Beállítások
+    gomb (sarokban a `dot_linux` / `dot_app` frissítés-pöttyökkel) és a Bekapcsoló gomb.
 - **Középső rész (`36 dp` oldalmargó, függőlegesen középen):**
-  - Bal oldalon az óra (`clock`: `168 dp`, 700 keskeny `tnum` – konyhatávolságból olvasható,
-    de 130%-os skálán és két csempesorral is elfér), a dátum (`value_big`: `26 dp`, 700
-    keskeny) és a napinfó (`sub`: `16 dp`, halvány, vesszővel, nem monospace).
-  - Jobb oldalon a főzőlap-időzítő (`408 dp` széles): mondatkezdő `Időzítő` cím (`section`:
-    `16 dp`), alatta 3×2-es `plate` rács `1 dp` résekkel és `10 dp` (`group`) külső
-    sarkokkal; egy preset `68 dp` (`row2`) magas, rajta `34 dp` (`title`) szám + `16 dp`
-    `perc`. Futó állapotban `96 dp` (`display_big`) visszaszámláló `coil` (`#ff5b1f`) színnel
-    és `56 dp` (`row`) magas `+1 perc` / `+5 perc` / `Leállítás` gombok `1 dp` réssel; riasztáskor
-    a teljes oldal `coil` háttérrel és `#111111` tintával villog, `Rendben` gombbal.
-- **Napi fénysáv (`44 dp` = `touch`, teljes szélességű `surface`):** az eddigi 24 órás
-  napállás-sáv, `15 dp` (`rail_sub`, normál `Ubuntu Sans`, nem monospace) `↑ HH:MM` / `HH:MM ↓`
-  feliratokkal.
-- **Alsó csempesor (`1–12 csempe + Összes`, `1 dp` rések, `surface` 0 sarok):** `1–6` csempénél
-  egy `112 dp` magas sor, `7–12` csempénél két `68 dp` (`row2`) magas sor (sűrűbb a korábbi
-  `147 / 83 dp`-nél). Felül `15 dp` (`rail_sub`) alcím + `Gtk.Spinner` (`.launching` közben),
-  alul a név (`title` 34 dp 1–4-nél, `value_big` 26 dp 5–6-nál, `rail_title` 24 dp 7–12-nél);
-  az `Összes` csempén a `kezdolap.svg` (`24 dp`) ikon. Indításkor `accent` / `accent_fg`
-  pulzálás (`accent` ↔ `accent_press`, hogy a szövegvégig olvasható maradjon), hibánál
-  `danger` / `danger_fg`; hosszú nyomásra a csempemenü (`Szerkesztés` / `Eltávolítás`).
-- **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) marad `170 ms` áttűnés (kikapcsolt
-  animációnál `0 ms`).
+  - **Bal oldal:** nagy óra (`clock`: `144 dp` 700 keskeny `tnum`), alatta dátum (`value_big`:
+    `26 dp`), alatta egy sorban az aktuális időjárás (`24 dp` vonalas időjárás-ikon + fok +
+    rövid magyar leírás).
+  - **Jobb oldal (`home_card_w = 432 dp` széles üvegkártyák, `12 dp` köz):**
+    - *Időjárás üvegkártya (`src/weather.py`):* Open-Meteo (kulcs nélkül) a *Hely és idő*
+      koordinátái alapján, 30 perces lemezes gyorsítótárral és saját `src/icons/weather_*.svg`
+      ikonokkal; jelenlegi adatok, napkelte / napnyugta (offline a `sun_events`-ből),
+      következő órák (3 órás lépéssel) és 3 napos előrejelzés. Net nélkül és gyorsítótár nélkül
+      a kártya és a hőfok-sor hibamentesen rejtőzik el (az utolsó mentett adat megmarad).
+    - *Időzítő üvegkártya:* megmarad minden meglévő funkció (`3, 5, 10, 15, 20, 30 perc`
+      előbeállítások, futó állapotban `72 dp`-s `coil` visszaszámláló + `+1 perc`, `+5 perc`,
+      `Leállítás`, `state.json` mentés, hang + `window.alarm` riasztás, `PTH_DEMO_TIMER` /
+      `PTH_DEMO_ALARM`).
+- **Alsó üveg app-dokk (`GlassCard`, középre rendezve, `18 dp` sarok):**
+  - 1–12 kitűzött app valódi ikonokkal (`Gio.DesktopAppInfo`, Android ikon, webes ikon /
+    generált monogram-ikon) + max. `14 dp`-s rövid név (Androidnál opcionális `13 dp`-s élő
+    állapotsor) + jobb szélen az „Összes app” (`kezdolap.svg`) gomb.
+  - Sok appnál az ikonméret (`44 → 38 → 34 dp`) és a cellaszélesség alkalmazkodik, így
+    legfeljebb 12 app + Összes app is rendezetten befér túlcsordulás nélkül.
+  - Megmarad a hosszú nyomás (`Szerkesztés` / `Eltávolítás`), a `.launching` pulzálás +
+    forgó jel és a `.launch-err` hibajelzés.
+- **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) `170 ms` áttűnés (`0 ms`, ha az
+  animációk ki vannak kapcsolva).
+
+> Újonnan felvett tokenek indoklása: `dock_name` (`14 dp`) és `dock_sub` (`13 dp`) a tablet
+> dokk ikon alatti sűrű, de `>= 13 dp`-vel továbbra is olvasható felirataihoz; `glass` (`18 dp`)
+> a kártyák és a dokk tablet-jellegű kerekítéséhez; `GLASS_TINT`, `glass_border`, `glass_inner`,
+> `glass_line`, `sky_fg`, `sky_dim`, `scrim_btn` a háttérképre épülő áttetsző felületek és
+> kontrasztgaranciák miatt (unittesztben ellenőrizve mindkét témában, mindhárom kiemelőszínnel).
 
 ### 2. lépcső – Összes app (terv)
 
@@ -535,3 +562,9 @@ adatokkal): `01-kezdolap-dark-sage-720`, `02-kezdolap-light-teal-720`,
 `08-halozat-wifi-dark-720`, `09-halozat-root-light-720` (egységes Hálózat-összefoglaló) és
 `10-varazslo-5-dark-720`, `11-varazslo-5-light-720` (barátságos tápszöveg + másodlagos
 monospace `usb_max_current_enable=1` sor).
+
+Kezdőlap újratervezése (tablet-elrendezés, `tests/out/v03g/`): `01-kezdolap-dark-hajnali-720`,
+`02-kezdolap-light-erdos-720`, `03-kezdolap-dark-terrakotta-timer-720`,
+`04-kezdolap-light-oboly-10app-720`, `05-kezdolap-dark-offline-720`,
+`06-kezdolap-light-terrakotta-1080`, `07-kezdolap-dark-erdos-10app-1080`, valamint
+`08-megjelenes-dark-720`, `09-megjelenes-light-720` (4 beépített + `~/Könyvtár/Képek` háttérválasztó).

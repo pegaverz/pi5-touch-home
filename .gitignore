@@ -5,6 +5,8 @@ AGENTS.md
 docs/ARCHIVUM.md
 docs/AUDIT-*.md
 tools/remove-old-*.sh
+.agents/
+skills-lock.json
 
 # Python
 __pycache__/

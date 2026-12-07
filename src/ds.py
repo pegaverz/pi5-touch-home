@@ -8,8 +8,11 @@ Level (főzőlap-csúszka), Choice (választó), RadioRow, button, NavStack (alo
 Icon (saját vonalas ikonkészlet: src/icons, színezve, pontos képpontméretben).
 Használat előtt: ds.init(ui_scale) – a launcher UI_SCALE-jével.
 """
+import math
 import os
+import weakref
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -108,6 +111,17 @@ class Icon:
         self.widget = Gtk.Image(pixel_size=self.px, css_classes=["ds-icon"], can_target=False,
                                 valign=Gtk.Align.CENTER)
         self.widget.set_size_request(self.px, self.px)
+
+    def set_name(self, name):
+        if name == self.name:
+            return
+        self.name = name
+        if self.color is not None:
+            tex = icon_texture(self.name, self.color, self.px)
+            if tex is not None:
+                self.widget.set_from_paintable(tex)
+            else:
+                self.widget.clear()
 
     def set_color(self, color):
         if color == self.color:
@@ -711,3 +725,154 @@ class NavStack:
         self.stack.set_transition_type(ttype if on else Gtk.StackTransitionType.NONE)
         self.stack.set_transition_duration(self.duration if on else 0)
         self.stack.set_visible_child_name(name)
+
+
+# ------------------------------------------------------------ háttérkép + üveg
+def _rounded_rect(cr, x, y, w, h, r):
+    r = max(0.0, min(float(r), min(w, h) / 2.0))
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+class WallpaperView:
+    """Teljes képernyős, gyorsítótárazott éles háttérkép + az üvegkártyákhoz előre
+    elmosott réteg tárolója."""
+
+    def __init__(self):
+        self.widget = Gtk.DrawingArea(hexpand=True, vexpand=True)
+        self.widget.set_draw_func(self._draw)
+        self.sharp = None
+        self.blur = None
+        self.theme = "dark"
+        self.alarm = False
+        self._cards = weakref.WeakSet()
+
+    def register_card(self, card):
+        self._cards.add(card)
+
+    def _notify_cards(self):
+        for c in list(self._cards):
+            try:
+                c.queue_draw()
+            except Exception:
+                pass
+
+    def set_surfaces(self, sharp, blur, theme="dark"):
+        self.sharp = sharp
+        self.blur = blur
+        self.theme = theme if theme in ("light", "dark") else "dark"
+        self.widget.queue_draw()
+        self._notify_cards()
+
+    def set_alarm(self, on):
+        on = bool(on)
+        if self.alarm == on:
+            return
+        self.alarm = on
+        self.widget.queue_draw()
+        self._notify_cards()
+
+    def _draw(self, _area, cr, w, h):
+        if self.alarm:
+            cr.set_source_rgb(1.0, 0.357, 0.122)  # coil #ff5b1f
+            cr.paint()
+            return
+        surf = self.sharp
+        if surf is not None:
+            sw, sh = surf.get_width(), surf.get_height()
+            if sw > 0 and sh > 0:
+                if sw != w or sh != h:
+                    cr.save()
+                    cr.scale(w / sw, h / sh)
+                    cr.set_source_surface(surf, 0, 0)
+                    cr.paint()
+                    cr.restore()
+                else:
+                    cr.set_source_surface(surf, 0, 0)
+                    cr.paint()
+                return
+        # Tartalék háttér, amíg a gyorsítótár felépül
+        cr.set_source_rgb(0.08, 0.12, 0.18)
+        cr.paint()
+
+
+class GlassCard:
+    """18 dp-re kerekített áttetsző „üveg” kártya, amely az előre elmosott háttérkép
+    pontos képernyőrészletét rajzolja ki nulla futásidejű elmosási költséggel."""
+
+    def __init__(self, wallpaper_view=None, radius_dp=None, css=(),
+                 orientation=Gtk.Orientation.VERTICAL, spacing=0):
+        self._wp = wallpaper_view
+        self._radius_dp = design.RADIUS["glass"] if radius_dp is None else radius_dp
+        self.overlay = Gtk.Overlay(css_classes=["ds-glass-wrap"])
+        self.overlay.set_overflow(Gtk.Overflow.HIDDEN)
+        self.overlay.set_vexpand(False)
+        self.area = Gtk.DrawingArea(hexpand=True, vexpand=True)
+        self.area.set_draw_func(self._draw)
+        self.overlay.set_child(self.area)
+        self.body = Gtk.Box(orientation=orientation, spacing=spacing,
+                            css_classes=["ds-glass-body"] + list(css))
+        self.overlay.add_overlay(self.body)
+        self.overlay.set_measure_overlay(self.body, True)
+        self.widget = self.overlay
+        if wallpaper_view is not None:
+            wallpaper_view.register_card(self)
+
+    def queue_draw(self):
+        self.area.queue_draw()
+
+    def _draw(self, area, cr, w, h):
+        if w <= 0 or h <= 0:
+            return
+        rad = min(float(dp(self._radius_dp)), min(w, h) / 2.0)
+        wp = self._wp
+        if wp is not None and wp.alarm:
+            _rounded_rect(cr, 0, 0, w, h, rad)
+            cr.set_source_rgba(1.0, 0.357, 0.122, 1.0)
+            cr.fill_preserve()
+            cr.set_source_rgba(0.067, 0.067, 0.067, 0.28)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            return
+
+        theme = wp.theme if wp is not None else "dark"
+        blur = wp.blur if wp is not None else None
+        cr.save()
+        _rounded_rect(cr, 0, 0, w, h, rad)
+        cr.clip()
+        drew = False
+        if blur is not None and wp is not None:
+            try:
+                ok, rect = area.compute_bounds(wp.widget)
+            except Exception:
+                ok, rect = False, None
+            if ok and rect is not None:
+                rx = rect.get_x() if hasattr(rect, "get_x") else rect.origin.x
+                ry = rect.get_y() if hasattr(rect, "get_y") else rect.origin.y
+                ww = wp.widget.get_width()
+                wh = wp.widget.get_height()
+                bw, bh = blur.get_width(), blur.get_height()
+                if bw > 0 and bh > 0:
+                    if ww > 0 and wh > 0 and (bw != ww or bh != wh):
+                        cr.scale(ww / bw, wh / bh)
+                        cr.set_source_surface(blur, -rx * (bw / ww), -ry * (bh / wh))
+                    else:
+                        cr.set_source_surface(blur, -rx, -ry)
+                    cr.paint()
+                    drew = True
+        if not drew:
+            rgb, alpha = design.GLASS_TINT.get(theme, design.GLASS_TINT["dark"])
+            cr.set_source_rgba(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0,
+                               min(0.92, alpha + 0.08))
+            cr.paint()
+        cr.restore()
+
+        br, bg_, bb, ba = design.GLASS_BORDER.get(theme, design.GLASS_BORDER["dark"])
+        _rounded_rect(cr, 0.5, 0.5, max(0.0, w - 1.0), max(0.0, h - 1.0), max(0.0, rad - 0.5))
+        cr.set_source_rgba(br / 255.0, bg_ / 255.0, bb / 255.0, ba)
+        cr.set_line_width(1.0)
+        cr.stroke()

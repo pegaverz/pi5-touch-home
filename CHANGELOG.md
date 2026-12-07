@@ -2,6 +2,23 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 felület – Kezdőlap újratervezése (tablet-elrendezés, 1. lépcső):**
+  - Teljes képernyős háttérkép és előre elmosott üvegkártya-gyorsítótár (`src/wallpaper.py`,
+    `ds.WallpaperView`, `ds.GlassCard`, `python3-pil` a `packages.txt`-ben): 4 kódból rajzolt
+    beépített háttér (`Reggeli pára`, `Erdei csend`, `Esti öböl`, `Naplemente`) és saját fotók
+    `~/Könyvtár/Képek` alól, olvashatósági sötétítő réteggel. Kiválasztó és 16:9 előnézet:
+    **Beállítások › Megjelenés**.
+  - Időjárás-modul (`src/weather.py`): kulcs nélküli Open-Meteo lekérés a *Hely és idő*
+    koordinátáira 30 perces lemezes gyorsítótárral, magyar WMO állapotokkal, saját vonalas
+    időjárás- és vezérlőikonokkal (`src/icons/weather_*.svg`, `bluetooth.svg`, `beallitasok.svg`,
+    `power.svg`). Net és gyorsítótár nélkül hibamentesen rejtőzik el.
+  - Tablet-elrendezés (`src/launcher.py`, `src/tiles.py`, `src/design.py`): bal oldalon `144 dp`
+    óra + dátum + egysoros időjárás; jobb oldalon Időjárás (most, következő órák, 3 nap,
+    napkelte/napnyugta – kiváltotta a régi napsávot) és Időzítő üvegkártya (minden funkció
+    megmaradt); alul áttetsző kerekített app-dokk valódi app-ikonokkal (`1–12` app + `Összes app`);
+    felül minimalista ikonsáv (WiFi, Bluetooth, Hang, Beállítások frissítés-pöttyökkel, Bekapcsoló),
+    a technikai adatok (táp, CPU, RAM, hő) lekerültek a Rendszer / Névjegy oldalakra.
+
 - **v0.3 felület – Kezdőlap a dizájnrendszerben (1. lépcső) és két javítás:**
   - `docs/DESIGN.md` 9. fejezet: az új Kezdőlap, a két paneles Összes app és a kompaktabb alsó
     dokk (waybar) terve `1280×720`-as alapra.

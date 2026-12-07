@@ -37,6 +37,16 @@ class TestPalette(unittest.TestCase):
                     self.assertGreaterEqual(design.contrast("#111111", p["coil"]), 4.5)
                     # a kiválasztott fül (= lap) elválik a sávtól
                     self.assertGreater(design.contrast(p["rail"], p["sheet"]), 1.15)
+                    # Üvegkártya legrosszabb esetű háttér fölötti kontrasztja (tiszta fekete / fehér fölött is)
+                    grgb, ga = design.GLASS_TINT[name]
+                    for bg_c in ((0, 0, 0), (255, 255, 255)):
+                        blended = "#" + "".join(
+                            f"{int(round(bg_c[i] * (1 - ga) + grgb[i] * ga)):02x}"
+                            for i in range(3)
+                        )
+                        self.assertGreaterEqual(design.contrast(p["glass_fg"], blended), 7.0)
+                        self.assertGreaterEqual(design.contrast(p["glass_dim"], blended), 4.5)
+                        self.assertGreaterEqual(design.contrast(p["coil_text"], blended), 3.0)
 
     def test_selected_rail_item_contrast(self):
         """A kiválasztott kategória saját kiemelése: halvány kiemelőszínű folt + csík +
@@ -76,7 +86,9 @@ class TestPalette(unittest.TestCase):
         self.assertIn(".ds.ds-light.ds-home", css)
         self.assertIn(".ds.ds-dark.ds-home", css)
         self.assertIn(".ds .ds-home-clock", css)
-        self.assertIn(".ds .ds-home-tile", css)
+        self.assertIn(".ds .ds-dock-btn", css)
+        self.assertIn(".ds .ds-glass-wrap", css)
+        self.assertIn(".ds .ds-wp-card", css)
         self.assertIn(".ds .ds-foot", css)
         self.assertIn(".ds .ds-plate-scroll", css)
         self.assertNotIn(".ds-back", css)
@@ -126,6 +138,21 @@ class TestIcons(unittest.TestCase):
                 # egy szín: más szín nincs a fájlban
                 self.assertNotRegex(src, r"#[0-9a-fA-F]{3,6}")
         self.assertTrue(os.path.isfile(os.path.join(SRC, "icons", "LICENSE.md")))
+
+    def test_all_svg_icons_valid(self):
+        import xml.etree.ElementTree as ET
+        svgs = sorted(f for f in os.listdir(os.path.join(SRC, "icons")) if f.endswith(".svg"))
+        self.assertGreaterEqual(len(svgs), 20)
+        for fn in svgs:
+            path = os.path.join(SRC, "icons", fn)
+            with self.subTest(icon=fn):
+                with open(path, encoding="utf-8") as f:
+                    src = f.read()
+                root = ET.fromstring(src)
+                self.assertEqual(root.get("viewBox"), "0 0 24 24")
+                self.assertEqual(root.get("stroke"), "currentColor")
+                self.assertEqual(root.get("fill"), "none")
+                self.assertNotRegex(src, r"#[0-9a-fA-F]{3,6}")
 
     def test_icon_svg_recolor_and_size(self):
         with open(os.path.join(SRC, "icons", "hang.svg"), encoding="utf-8") as f:
@@ -208,16 +235,36 @@ class TestSettingsFields(unittest.TestCase):
     def test_defaults(self):
         cfg = self._load({})
         self.assertEqual(cfg["display"]["theme"], "auto")
+        self.assertEqual(cfg["display"]["wallpaper"], "builtin:konyha_hajnali")
         self.assertTrue(cfg["display"]["animations"])
         self.assertNotIn("accent", cfg["display"])
 
     def test_valid_values_kept(self):
-        cfg = self._load({"display": {"theme": "dark", "accent": "teal", "animations": False}})
-        self.assertEqual(cfg["display"], {"animations": False, "theme": "dark", "accent": "teal"})
+        cfg = self._load({
+            "display": {
+                "theme": "dark",
+                "accent": "teal",
+                "animations": False,
+                "wallpaper": "builtin:erdos_zold",
+            },
+        })
+        self.assertEqual(cfg["display"], {
+            "animations": False,
+            "theme": "dark",
+            "accent": "teal",
+            "wallpaper": "builtin:erdos_zold",
+        })
 
     def test_invalid_values_dropped(self):
-        cfg = self._load({"display": {"theme": "Sötét", "accent": "#ff00ff"}})
+        cfg = self._load({
+            "display": {
+                "theme": "Sötét",
+                "accent": "#ff00ff",
+                "wallpaper": "picture:../../etc/passwd",
+            },
+        })
         self.assertEqual(cfg["display"]["theme"], "auto")
+        self.assertEqual(cfg["display"]["wallpaper"], "builtin:konyha_hajnali")
         self.assertNotIn("accent", cfg["display"])
 
     def test_keys_match_design_and_theme(self):

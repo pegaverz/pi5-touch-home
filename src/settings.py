@@ -130,6 +130,7 @@ def defaults(fw_path=None):
         "display": {
             "animations": True,
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
+            "wallpaper": "builtin:konyha_hajnali",
         },
         "speaker": {
             "enabled": False,
@@ -214,6 +215,16 @@ def _merge(base, data):
             out["display"]["theme"] = disp["theme"]
         if disp.get("accent") in ACCENT_KEYS:
             out["display"]["accent"] = disp["accent"]
+        wp = disp.get("wallpaper")
+        if isinstance(wp, str):
+            wp = wp.strip()
+            if (wp.startswith("builtin:") and len(wp) > 8
+                    and "/" not in wp and "\\" not in wp and ".." not in wp):
+                out["display"]["wallpaper"] = wp
+            elif (wp.startswith("picture:") and len(wp) > 8
+                    and ".." not in wp and "\\" not in wp
+                    and not wp[8:].startswith("/")):
+                out["display"]["wallpaper"] = wp
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]

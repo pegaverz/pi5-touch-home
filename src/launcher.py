@@ -248,6 +248,8 @@ import settings_frame as pth_settings_frame  # noqa: E402
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 import updates as pth_updates  # noqa: E402
+import wallpaper as pth_wallpaper  # noqa: E402
+import weather as pth_weather  # noqa: E402
 _PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
 pth_perf.install_subprocess_hook()
 pth_perf.mark("import_gi", _PERF_T_GI_MS)
@@ -1321,8 +1323,13 @@ class Launcher(Gtk.Application):
         self._last_status_poll = 0.0
         self._last_power_poll = 0.0
         self._last_vnc_poll = 0.0
-        self._band_dirty = False
-        self._band_cache = None
+        self._wp_key = None
+        self._wp_gen = 0
+        self._wp_resize_src = 0
+        self._wx_data = None
+        self._wx_coord = None
+        self._wx_fetched_at = 0.0
+        self._wx_busy = False
         self._drawer_sig = None
         self._drawer_gen = 0
         self.nav_stack = []
@@ -1478,10 +1485,12 @@ class Launcher(Gtk.Application):
             self.first_run.start()
 
         self._timer_restore()
+        self._init_weather()
         self._recolor()
         self._tick()
         GLib.timeout_add_seconds(1, self._tick)
         GLib.timeout_add_seconds(60, self._recolor)
+        GLib.timeout_add_seconds(pth_weather.CACHE_TTL, self._maybe_refresh_weather)
         # Az első képkocka után fussanak a kezdeti alrendszer-lekérdezések (ne akadjon a rajzolás)
         GLib.timeout_add(450, lambda: (self._poll_status(force=True), False)[1])
         GLib.timeout_add_seconds(10, self._poll_status)
@@ -1625,6 +1634,9 @@ class Launcher(Gtk.Application):
         self.wifi_state = (ssid, int(sig or 0)) if ssid else (None, 0)
         if hasattr(self, "st_wifi"):
             self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
+        if hasattr(self, "st_wifi_btn"):
+            connected = bool(ssid)
+            pth_ds.set_class(self.st_wifi_btn, "is-dim", not connected)
         fr = getattr(self, "settings_frame", None)
         if fr is not None and self.stack.get_visible_child_name() == "settings":
             fr.refresh_rail()
@@ -1632,12 +1644,76 @@ class Launcher(Gtk.Application):
             if net is not None:
                 net.on_status()
 
+    def _home_size(self):
+        if hasattr(self, "home_page"):
+            w = self.home_page.get_width()
+            h = self.home_page.get_height()
+            if w > 64 and h > 64:
+                return w, h
+        size = os.environ.get("PTH_SIZE")
+        if size and "x" in size:
+            try:
+                w, h = (int(v) for v in size.split("x", 1))
+                if w > 64 and h > 64:
+                    return w, h
+            except ValueError:
+                pass
+        mode = str(display_state().get("mode", "1280x720"))
+        try:
+            w, h = (int(v) for v in mode.split("x", 1))
+            return max(64, w), max(64, h)
+        except ValueError:
+            return 1280, 720
+
+    def apply_wallpaper(self, force=False):
+        if not hasattr(self, "wallpaper_view"):
+            return
+        spec = os.environ.get("PTH_DEMO_WALLPAPER") or (SETTINGS.get("display") or {}).get("wallpaper")
+        w, h = self._home_size()
+        theme = self.current_ds_theme()
+        key = (pth_wallpaper.resolve_spec(spec)[0], w, h, theme)
+        if not force and key == self._wp_key:
+            return
+        self._wp_key = key
+        self._wp_gen += 1
+        gen = self._wp_gen
+        sharp_p, blur_p, ready = pth_wallpaper.cache_paths(spec, w, h, theme=theme)
+        if ready:
+            try:
+                s = cairo.ImageSurface.create_from_png(sharp_p)
+                b = cairo.ImageSurface.create_from_png(blur_p)
+                self.wallpaper_view.set_surfaces(s, b, theme)
+                return
+            except Exception:
+                pass
+
+        def work():
+            try:
+                s, b = pth_wallpaper.load_cairo_surfaces(spec, w, h, theme=theme)
+            except Exception:
+                return
+            def apply_it():
+                if self._wp_gen == gen:
+                    self.wallpaper_view.set_surfaces(s, b, theme)
+                return False
+            GLib.idle_add(apply_it)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_home_resize(self, *_):
+        if self._wp_resize_src:
+            GLib.source_remove(self._wp_resize_src)
+        self._wp_resize_src = GLib.timeout_add(90, lambda: (
+            setattr(self, "_wp_resize_src", 0),
+            self.apply_wallpaper(),
+            False,
+        )[-1])
+
     def _recolor(self):
         n = now()
         mode = self.theme_mode()
         elev = sun_elevation(n)
-        # Automatikusan a régi oldalak és a kezdőlap az élő égboltot követik (mint eddig),
-        # rögzített témánál a nappali / éjszakai égbolt színét kapják.
+        # Régi oldalak (pl. Összes app) továbbra is a palettából élnek
         ground = sky_color(elev) if mode == "auto" else pth_design.FIXED_GROUND[mode]
         rise, sset = sun_events(n.date())
         ds_theme = pth_design.resolve_theme(mode, n, rise, sset, sun_up=elev > 0)
@@ -1649,41 +1725,18 @@ class Launcher(Gtk.Application):
         if hasattr(self, "home_page"):
             for t in ("light", "dark"):
                 pth_ds.set_class(self.home_page, f"ds-{t}", t == ds_theme)
-            pth_ds.set_class(self.home_page, "is-auto", mode == "auto")
         preset = (SETTINGS.get("display") or {}).get("accent")
         c = pth_theme.build_palette(ground, preset)
         ds_pal = pth_design.palette(ds_theme, preset)
-        if mode == "auto":
-            sky_light = pth_theme.luminance(ground) > 0.28
-            sky_dim = pth_theme.mix(c["fg"], ground, 0.30 if sky_light else 0.38)
-            sky_css = (
-                f"window:not(.alarm) .ds.ds-home.is-auto {{ background: {ground}; color: {c['fg']}; }}\n"
-                f"window:not(.alarm) .ds.ds-home.is-auto .ds-sky-fg {{ color: {c['fg']}; }}\n"
-                f"window:not(.alarm) .ds.ds-home.is-auto .ds-sky-dim {{ color: {sky_dim}; }}\n"
-                f"window:not(.alarm) .ds.ds-home.is-auto .ds-home-stat:active {{ background: {c['press']}; }}"
-            )
-        else:
-            sky_css = ""
-        if getattr(self, "home_sky_css", None) is not None and sky_css != getattr(self, "_home_sky_css", None):
-            self._home_sky_css = sky_css
-            self._css_load(self.home_sky_css, sky_css)
         if c != self.colors:
             self.colors = c
             self._css_load(self.dyn, DYN_CSS.format(**c))
-        if hasattr(self, "power_btn"):
-            key = (ds_theme, ds_pal["fg"])
-            if key != getattr(self, "_power_icon_key", None):
-                self._power_icon_key = key
-                self.power_btn.set_child(pth_power_menu.make_power_icon(ds_pal["fg"], pth_ds.dp(22)))
         if getattr(self, "all_tile_icon", None) is not None:
-            self.all_tile_icon.set_color(ds_pal["dim"])
-        if hasattr(self, "band"):
-            if self.stack.get_visible_child_name() == "home":
-                self.band.queue_draw()
-                self._band_dirty = False
-            else:
-                self._band_dirty = True
-        self._sun_text(n)
+            self.all_tile_icon.set_color(ds_pal["glass_fg"])
+        if hasattr(self, "_wx_icons"):
+            for ic in self._wx_icons:
+                ic.set_color(ds_pal["glass_fg"])
+        self.apply_wallpaper()
         return True
 
     def apply_animations(self):
@@ -1733,9 +1786,7 @@ class Launcher(Gtk.Application):
             self.win.set_focus(None)
         self.schedule_press_reset()
         if name == "home":
-            if self._band_dirty and hasattr(self, "band"):
-                self._band_dirty = False
-                self.band.queue_draw()
+            self._maybe_refresh_weather()
             now_m = time.monotonic()
             if now_m - self._last_status_poll >= 8.0:
                 GLib.idle_add(lambda: (self._poll_status(force=True), False)[1])
@@ -2018,12 +2069,17 @@ class Launcher(Gtk.Application):
             sp.set_visible(False)
         if error_msg:
             b.add_css_class("launch-err")
+            if getattr(b, "_sub_row", None) is not None:
+                b._sub_row.set_visible(True)
             al["sub_lbl"].set_label(error_msg)
 
             def clear_err():
                 b.remove_css_class("launch-err")
                 if al["sub_lbl"].get_label() == error_msg:
                     al["sub_lbl"].set_label(al["old_sub"])
+                    if (getattr(b, "_sub_row", None) is not None
+                            and not al["old_sub"]):
+                        b._sub_row.set_visible(False)
                 return False
 
             GLib.timeout_add_seconds(6, clear_err)
@@ -2036,6 +2092,10 @@ class Launcher(Gtk.Application):
                 # Az Android alcímet a valós állapotra frissítjük vagy visszaállítjuk
                 al["sub_lbl"].set_label(al["old_sub"])
                 self._poll_status(force=True)
+            if (getattr(b, "_sub_row", None) is not None
+                    and al["sub_lbl"] is not self.app_subs.get("android", (None,))[0]
+                    and not al["old_sub"]):
+                b._sub_row.set_visible(False)
         if self.win:
             self.win.set_focus(None)
 
@@ -2056,86 +2116,111 @@ class Launcher(Gtk.Application):
     def _build_home(self):
         dp = pth_ds.dp
         S = pth_design.SIZE
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                       css_classes=["ds", "ds-home", f"ds-{self.current_ds_theme()}"],
-                       hexpand=True, vexpand=True)
-        self.home_page = page
+        ov = Gtk.Overlay(css_classes=["ds", "ds-home", f"ds-{self.current_ds_theme()}"],
+                         hexpand=True, vexpand=True)
+        self.home_page = ov
+        self.wallpaper_view = pth_ds.WallpaperView()
+        ov.set_child(self.wallpaper_view.widget)
+        ov.connect("notify::width", self._on_home_resize)
+        ov.connect("notify::height", self._on_home_resize)
 
-        page.append(self._build_statusbar())
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
+        ov.add_overlay(root)
+        root.append(self._build_statusbar())
 
-        mid = Gtk.Box(spacing=dp(24), vexpand=True,
+        mid = Gtk.Box(spacing=dp(28), vexpand=True,
                       margin_start=dp(S["home_pad_x"]), margin_end=dp(S["home_pad_x"]))
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
                        valign=Gtk.Align.CENTER)
         self.clock = pth_ds.label("", ("ds-home-clock", "ds-sky-fg"), ellipsize=False)
         self.date = pth_ds.label("", ("ds-value-big", "ds-sky-fg"), ellipsize=False)
-        self.sun = pth_ds.label("", ("ds-row-sub", "ds-sky-dim"), margin_top=dp(6), ellipsize=False)
-        for w in (self.clock, self.date, self.sun):
+        self.now_wx_row = Gtk.Box(spacing=dp(8), css_classes=["ds-home-now-wx"],
+                                  valign=Gtk.Align.CENTER)
+        self.now_wx_icon = pth_ds.Icon("weather_partly", size_dp=24)
+        self.now_wx_icon.set_color("#f8fafb")
+        self.now_wx_temp = pth_ds.label("", ("ds-wx-temp", "ds-sky-fg"), ellipsize=False)
+        self.now_wx_desc = pth_ds.label("", ("ds-sky-dim",), valign=Gtk.Align.CENTER,
+                                        ellipsize=False)
+        self.now_wx_row.append(self.now_wx_icon.widget)
+        self.now_wx_row.append(self.now_wx_temp)
+        self.now_wx_row.append(self.now_wx_desc)
+        self.now_wx_row.set_visible(False)
+        for w in (self.clock, self.date, self.now_wx_row):
             left.append(w)
         mid.append(left)
-        mid.append(self._build_timer())
-        page.append(mid)
 
-        self.band = Gtk.DrawingArea(content_height=dp(S["home_band_h"]), hexpand=True,
-                                    margin_start=0, margin_end=0, margin_top=dp(8))
-        self.band.set_draw_func(self._draw_band)
-        page.append(self.band)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8),
+                        valign=Gtk.Align.CENTER, width_request=dp(S["home_card_w"]),
+                        hexpand=False)
+        right.append(self._build_weather_card())
+        right.append(self._build_timer())
+        mid.append(right)
+        root.append(mid)
 
-        self.apps_container = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL, spacing=dp(S["plate_gap"]),
-            margin_top=dp(S["plate_gap"]))
+        dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER, vexpand=False,
+                            margin_start=dp(S["home_bar_pad_x"]),
+                            margin_end=dp(S["home_bar_pad_x"]),
+                            margin_bottom=dp(12))
+        self.dock_card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-dock"])
+        self.apps_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.dock_card.body.append(self.apps_container)
+        dock_wrap.append(self.dock_card.widget)
         self.app_subs = {}
         self.rebuild_home_tiles()
-        page.append(self.apps_container)
-        return page
+        root.append(dock_wrap)
+        return ov
 
     def _build_statusbar(self):
         dp = pth_ds.dp
         S = pth_design.SIZE
-        bar = Gtk.Box(spacing=dp(4), css_classes=["ds-home-bar"])
+        bar = Gtk.Box(spacing=dp(8), css_classes=["ds-home-bar"])
+        icon_dp = S["home_top_icon"]
 
-        def stat(key, cb, max_ch=20):
-            b = Gtk.Button(css_classes=["ds-home-stat"])
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-            k = pth_ds.label(key, ("ds-rail-sum", "ds-sky-dim"), ellipsize=False)
-            v = pth_ds.label("…", ("ds-value", "ds-sky-fg"))
-            v.set_max_width_chars(max_ch)
-            box.append(k)
-            box.append(v)
-            b.set_child(box)
+        def pill_icon(icon_name, cb):
+            b = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
+                           valign=Gtk.Align.CENTER)
+            ic = pth_ds.Icon(icon_name, size_dp=icon_dp)
+            ic.set_color("#f8fafb")
+            b.set_child(ic.widget)
             b.connect("clicked", lambda *_: cb())
             bar.append(b)
-            return b, v
+            return b, ic
 
-        _, self.st_wifi = stat("WiFi", lambda: self.open_settings("halozat/wifi"), max_ch=22)
-        _, self.st_bt = stat("Hangszóró", lambda: self.open_settings("halozat/bluetooth"), max_ch=18)
+        self.st_wifi_btn, _ = pill_icon("halozat", lambda: self.open_settings("halozat/wifi"))
+        self.st_bt_btn, _ = pill_icon("bluetooth", lambda: self.open_settings("halozat/bluetooth"))
+        self.st_vol_btn, self.st_vol_icon = pill_icon("hang", lambda: self.open_settings("hang"))
 
-        vol = Gtk.Box(spacing=dp(4), valign=Gtk.Align.CENTER)
-        _, self.st_vol = stat("Hangerő", lambda: self.open_settings("hang"), max_ch=6)
-        self.st_vol.set_width_chars(5)
-        for txt, step in (("−", -5), ("+", 5)):
-            b = pth_ds.button(txt, lambda st=step: self._vol_step(st), valign=Gtk.Align.CENTER)
-            b.add_css_class("is-square")
-            vol.append(b)
-        bar.append(vol)
+        # Belső állapotcímkék a Beállítások sávjához és aloldalaihoz (nem látszanak a kezdőlapon)
+        self.st_wifi = Gtk.Label(label="…")
+        self.st_bt = Gtk.Label(label="Nincs csatlakoztatva")
+        self.st_vol = Gtk.Label(label="…")
 
         bar.append(Gtk.Box(hexpand=True))
 
-        self.st_vnc_btn = pth_ds.button("VNC aktív", lambda: self.open_settings("szolgaltatasok/vnc"),
-                                        kind="primary", valign=Gtk.Align.CENTER)
-        self.st_vnc = self.st_vnc_btn.get_child()
+        self.st_vnc_btn = Gtk.Button(css_classes=["ds-home-pill", "is-accent"],
+                                     valign=Gtk.Align.CENTER)
+        self.st_vnc = pth_ds.label("VNC aktív", xalign=0.5, ellipsize=False)
+        self.st_vnc_btn.set_child(self.st_vnc)
+        self.st_vnc_btn.connect("clicked", lambda *_: self.open_settings("szolgaltatasok/vnc"))
         self.st_vnc_btn.set_visible(False)
         bar.append(self.st_vnc_btn)
 
-        self.st_power_btn, self.st_power = stat("Táp", lambda: self.open_settings("rendszer"), max_ch=8)
-        _, self.st_load = stat("CPU, RAM, hő", lambda: self.open_settings("rendszer/nevjegy"), max_ch=24)
+        self.st_power_btn = Gtk.Button(css_classes=["ds-home-pill", "is-warn"],
+                                       valign=Gtk.Align.CENTER)
+        self.st_power = pth_ds.label("Alacsony táp", xalign=0.5, ellipsize=False)
+        self.st_power_btn.set_child(self.st_power)
+        self.st_power_btn.connect("clicked", lambda *_: self.open_settings("rendszer"))
+        self.st_power_btn.set_visible(False)
+        bar.append(self.st_power_btn)
 
-        self.st_settings_btn = pth_ds.button("Beállítások", lambda: self.show("settings"),
-                                             valign=Gtk.Align.CENTER)
+        self.st_settings_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
+                                          valign=Gtk.Align.CENTER)
         st_ov = Gtk.Overlay()
-        st_ov.set_child(pth_ds.label("Beállítások", xalign=0.5, ellipsize=False))
-        st_dots = Gtk.Box(spacing=dp(4), halign=Gtk.Align.END, valign=Gtk.Align.START,
-                          margin_top=dp(4), margin_end=dp(4), can_target=False)
+        st_ic = pth_ds.Icon("beallitasok", size_dp=icon_dp)
+        st_ic.set_color("#f8fafb")
+        st_ov.set_child(st_ic.widget)
+        st_dots = Gtk.Box(spacing=dp(3), halign=Gtk.Align.END, valign=Gtk.Align.START,
+                          margin_top=dp(6), margin_end=dp(6), can_target=False)
         self.st_dot_linux = Gtk.Box(css_classes=["ds-dot", "ds-dot-linux"], can_target=False)
         self.st_dot_app = Gtk.Box(css_classes=["ds-dot", "ds-dot-app"], can_target=False)
         self.st_dot_linux.set_visible(False)
@@ -2144,118 +2229,199 @@ class Launcher(Gtk.Application):
         st_dots.append(self.st_dot_app)
         st_ov.add_overlay(st_dots)
         self.st_settings_btn.set_child(st_ov)
+        self.st_settings_btn.connect("clicked", lambda *_: self.show("settings"))
         bar.append(self.st_settings_btn)
 
-        self.power_btn = pth_ds.button("", lambda: self.power_menu.toggle(),
-                                       valign=Gtk.Align.CENTER)
-        self.power_btn.add_css_class("is-square")
-        self.power_btn.set_child(pth_power_menu.make_power_icon(
-            pth_design.palette(self.current_ds_theme())["fg"], dp(S["icon"] - 2)))
+        self.power_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
+                                    valign=Gtk.Align.CENTER)
+        pwr_ic = pth_ds.Icon("power", size_dp=icon_dp)
+        pwr_ic.set_color("#f8fafb")
+        self.power_btn.set_child(pwr_ic.widget)
+        self.power_btn.connect("clicked", lambda *_: self.power_menu.toggle())
         bar.append(self.power_btn)
         return bar
 
-    # ---------- fénysáv ----------
-    def _draw_band(self, _area, cr, w, h):
+    # ---------- időjárás ----------
+    def _build_weather_card(self):
         dp = pth_ds.dp
-        n = now()
-        day = n.date()
-        midnight = datetime.datetime(day.year, day.month, day.day).astimezone()
-        key = (w, h, day, (SETTINGS.get("location") or {}).get("lat"), (SETTINGS.get("location") or {}).get("lon"))
-        if self._band_cache is None or self._band_cache[0] != key:
-            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, max(1, w), max(1, h))
-            scr = cairo.Context(surf)
-            step = max(2, dp(3))
-            for x in range(0, w, step):
-                t = midnight + datetime.timedelta(hours=24 * x / w)
-                scr.set_source_rgb(*_rgb(sky_color(sun_elevation(t))))
-                scr.rectangle(x, 0, step + 1, h)
-                scr.fill()
-            # (kulcs, színsáv felülete, feliratszín-memo) – egész nap érvényes
-            self._band_cache = (key, surf, {})
-        cr.set_source_surface(self._band_cache[1], 0, 0)
-        cr.paint()
-        ink_memo = self._band_cache[2]
+        card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-card"])
+        self.wx_card = card
+        self._wx_icons = []
+        body = card.body
+        body.set_spacing(dp(3))
 
-        def ink_at(x):
-            # az órajelek és a napkelte/napnyugta felirat helye a nap folyamán állandó
-            ink = ink_memo.get(x)
-            if ink is None:
-                t = midnight + datetime.timedelta(hours=24 * max(0, min(w, x)) / w)
-                ink = "#0d131a" if luminance(sky_color(sun_elevation(t))) > 0.28 else "#e8edf2"
-                if len(ink_memo) < 64:
-                    ink_memo[x] = ink
-            return ink
+        hdr = Gtk.Box(spacing=dp(8))
+        self.wx_loc_lbl = pth_ds.label("Időjárás", ("ds-section", "ds-dim"),
+                                       margin_top=0, margin_bottom=0, hexpand=True)
+        self.wx_sun_lbl = pth_ds.label("", ("ds-wx-hr-time", "ds-dim"), ellipsize=False)
+        hdr.append(self.wx_loc_lbl)
+        hdr.append(self.wx_sun_lbl)
+        body.append(hdr)
 
-        def text(s, x, y, size_dp=15, align=0.0):
-            size_px = dp(size_dp)
-            layout = PangoCairo.create_layout(cr)
-            layout.set_font_description(
-                Pango.FontDescription.from_string(f"Ubuntu Sans {size_px}px"))
-            layout.set_text(s, -1)
-            tw, _th = layout.get_pixel_size()
-            x0 = max(dp(4), min(w - tw - dp(4), x - tw * align))
-            cr.move_to(x0, dp(y))
-            cr.set_source_rgb(*_rgb(ink_at(x0 + tw / 2)))
-            PangoCairo.show_layout(cr, layout)
+        cur = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER)
+        self.wx_cur_icon = pth_ds.Icon("weather_partly", size_dp=32)
+        self._wx_icons.append(self.wx_cur_icon)
+        self.wx_cur_temp = pth_ds.label("", ("ds-wx-big",), ellipsize=False)
+        cur_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER,
+                          hexpand=True)
+        self.wx_cur_desc = pth_ds.label("", ("ds-row-title",), ellipsize=False)
+        self.wx_cur_hilo = pth_ds.label("", ("ds-wx-hi", "ds-dim"), ellipsize=False)
+        cur_txt.append(self.wx_cur_desc)
+        cur_txt.append(self.wx_cur_hilo)
+        cur.append(self.wx_cur_icon.widget)
+        cur.append(self.wx_cur_temp)
+        cur.append(cur_txt)
+        body.append(cur)
 
-        def xof(dt):
-            return (dt - midnight).total_seconds() / 86400 * w
+        body.append(Gtk.Box(css_classes=["ds-wx-sep"]))
+        self.wx_hr_box = Gtk.Box(spacing=dp(6), homogeneous=True)
+        body.append(self.wx_hr_box)
 
-        # órák
-        for hh in (6, 12, 18):
-            x = w * hh / 24
-            cr.set_source_rgba(*_rgb(ink_at(x)), 0.5)
-            cr.rectangle(x, h - dp(8), max(1, dp(1)), dp(8))
-            cr.fill()
+        body.append(Gtk.Box(css_classes=["ds-wx-sep"]))
+        self.wx_day_box = Gtk.Box(spacing=dp(6), homogeneous=True)
+        body.append(self.wx_day_box)
 
-        rise, sset = sun_events(day)
-        if rise and sset:
-            text(f"↑ {hm(rise)}", xof(rise) + dp(8), 7)
-            text(f"{hm(sset)} ↓", xof(sset) - dp(8), 7, align=1.0)
+        card.widget.set_visible(False)
+        return card.widget
 
-        # most
-        x = xof(n)
-        cr.set_source_rgb(*_rgb(COIL if self.timer_end else "#ffffff"))
-        cr.rectangle(x - dp(1), 0, max(2, dp(3)), h)
-        cr.fill()
+    def _wx_coords(self):
+        loc = SETTINGS.get("location") or {}
+        try:
+            return (round(float(loc.get("lat", 47.4979)), 4),
+                    round(float(loc.get("lon", 19.0402)), 4),
+                    str(loc.get("name") or "Időjárás"))
+        except (TypeError, ValueError):
+            return (47.4979, 19.0402, "Budapest")
 
-    def _sun_text(self, n):
-        rise, sset = sun_events(n.date())
-        if not rise:
-            self.sun.set_label("")
+    def _init_weather(self):
+        demo = os.environ.get("PTH_DEMO_WEATHER")
+        if demo:
+            self._apply_weather(pth_weather.demo_weather(demo, now=now()))
             return
-        if n < rise:
-            txt = f"Napkelte {hm(rise)}, {dur((rise - n).total_seconds() / 60)} múlva"
-        elif n < sset:
-            txt = f"Naplemente {hm(sset)}, még {dur((sset - n).total_seconds() / 60)} világos"
-        else:
-            r2, _ = sun_events(n.date() + datetime.timedelta(days=1))
-            txt = (f"Lement {hm(sset)}-kor, holnap kel {hm(r2)}" if r2
-                   else f"Naplemente {hm(sset)}")
-        self.sun.set_label(txt)
+        lat, lon, _name = self._wx_coords()
+        self._wx_coord = (lat, lon)
+        cached = pth_weather.load_cached(lat, lon, max_age=None, now=now().replace(tzinfo=None))
+        if cached is not None:
+            self._wx_fetched_at = float(cached.get("fetched_at") or 0.0)
+            self._apply_weather(cached)
+        if not os.environ.get("PTH_TEST") and not _PERF_BENCH:
+            GLib.timeout_add(900, lambda: (self._maybe_refresh_weather(), False)[1])
+
+    def _maybe_refresh_weather(self):
+        if os.environ.get("PTH_DEMO_WEATHER") or os.environ.get("PTH_TEST") or _PERF_BENCH:
+            return True
+        if self._wx_busy:
+            return True
+        lat, lon, _name = self._wx_coords()
+        age = time.time() - self._wx_fetched_at
+        if self._wx_coord == (lat, lon) and self._wx_data is not None and age < pth_weather.CACHE_TTL:
+            return True
+        self._wx_busy = True
+        self._wx_coord = (lat, lon)
+
+        def work():
+            res = pth_weather.fetch_open_meteo(lat, lon, now=now().replace(tzinfo=None))
+            def done():
+                self._wx_busy = False
+                if res is not None:
+                    self._wx_fetched_at = time.time()
+                    self._apply_weather(res)
+                return False
+            GLib.idle_add(done)
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _apply_weather(self, wx):
+        dp = pth_ds.dp
+        self._wx_data = wx
+        if wx is None:
+            self.now_wx_row.set_visible(False)
+            self.wx_card.widget.set_visible(False)
+            return
+        pal = pth_design.palette(self.current_ds_theme(),
+                                 (SETTINGS.get("display") or {}).get("accent"))
+        cur = wx["current"]
+        _lat, _lon, loc_name = self._wx_coords()
+
+        self.now_wx_icon.set_name(cur["icon"])
+        self.now_wx_icon.set_color("#f8fafb")
+        self.now_wx_temp.set_label(f"{cur['temp']}°")
+        self.now_wx_desc.set_label(f"{cur['label']} · {loc_name}" if loc_name else cur["label"])
+        self.now_wx_row.set_visible(True)
+
+        self._wx_icons = [self.wx_cur_icon]
+        self.wx_loc_lbl.set_label(loc_name or "Időjárás")
+        sr, ss = wx.get("sunrise"), wx.get("sunset")
+        if not (sr and ss):
+            r_dt, s_dt = sun_events(now().date())
+            sr = hm(r_dt) if r_dt else ""
+            ss = hm(s_dt) if s_dt else ""
+        self.wx_sun_lbl.set_label(f"↑ {sr}   {ss} ↓" if (sr and ss) else "")
+
+        self.wx_cur_icon.set_name(cur["icon"])
+        self.wx_cur_icon.set_color(pal["glass_fg"])
+        self.wx_cur_temp.set_label(f"{cur['temp']}°")
+        self.wx_cur_desc.set_label(cur["label"])
+        hi, lo = wx.get("today_hi"), wx.get("today_lo")
+        hilo = f"Nappal {hi}° / Éjjel {lo}°" if (hi is not None and lo is not None) else ""
+        if cur.get("wind"):
+            hilo = f"{hilo} · {cur['wind']} km/h" if hilo else f"Szél {cur['wind']} km/h"
+        self.wx_cur_hilo.set_label(hilo)
+
+        clear(self.wx_hr_box)
+        for pt in wx.get("hourly", []):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2),
+                          halign=Gtk.Align.CENTER)
+            col.append(pth_ds.label(pt["time"], ("ds-wx-hr-time", "ds-dim"),
+                                    xalign=0.5, ellipsize=False))
+            ic = pth_ds.Icon(pt["icon"], size_dp=20)
+            ic.set_color(pal["glass_fg"])
+            ic.widget.set_halign(Gtk.Align.CENTER)
+            self._wx_icons.append(ic)
+            col.append(ic.widget)
+            col.append(pth_ds.label(f"{pt['temp']}°", ("ds-wx-hr-temp",),
+                                    xalign=0.5, ellipsize=False))
+            self.wx_hr_box.append(col)
+
+        clear(self.wx_day_box)
+        for d in wx.get("daily", []):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2),
+                          halign=Gtk.Align.CENTER)
+            col.append(pth_ds.label(d["name"], ("ds-wx-day-name",), xalign=0.5, ellipsize=False))
+            row = Gtk.Box(spacing=dp(4), halign=Gtk.Align.CENTER)
+            ic = pth_ds.Icon(d["icon"], size_dp=18)
+            ic.set_color(pal["glass_fg"])
+            self._wx_icons.append(ic)
+            row.append(ic.widget)
+            row.append(pth_ds.label(f"{d['hi']}° / {d['lo']}°",
+                                    ("ds-wx-day-val", "ds-dim"), ellipsize=False))
+            col.append(row)
+            self.wx_day_box.append(col)
+
+        self.wx_card.widget.set_visible(True)
 
     # ---------- időzítő ----------
     def _build_timer(self):
         dp = pth_ds.dp
         S = pth_design.SIZE
-        self.tstack = Gtk.Stack(width_request=dp(S["home_timer_w"]), hexpand=False,
-                                valign=Gtk.Align.CENTER, hhomogeneous=True, vhomogeneous=True,
+        card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-card"])
+        self.timer_card = card
+        self.tstack = Gtk.Stack(hexpand=True, valign=Gtk.Align.CENTER,
+                                hhomogeneous=True, vhomogeneous=False,
                                 transition_type=Gtk.StackTransitionType.CROSSFADE)
 
-        idle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8),
+        idle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6),
                        valign=Gtk.Align.CENTER)
-        idle.append(pth_ds.label("Időzítő", ("ds-section", "ds-sky-dim"),
+        idle.append(pth_ds.label("Időzítő", ("ds-section", "ds-dim"),
                                  margin_top=0, margin_bottom=0, ellipsize=False))
-        gap = dp(S["plate_gap"])
-        grid = Gtk.Grid(row_spacing=gap, column_spacing=gap,
+        grid = Gtk.Grid(row_spacing=dp(6), column_spacing=dp(6),
                         column_homogeneous=True, row_homogeneous=True)
-        corners = {0: "tl", 2: "tr", 3: "bl", 5: "br"}
         for i, m in enumerate(TIMER_PRESETS):
-            css = ["ds-home-tbtn"] + ([corners[i]] if i in corners else [])
-            b = Gtk.Button(css_classes=css, height_request=dp(S["row2"]))
+            b = Gtk.Button(css_classes=["ds-home-tbtn"], height_request=dp(48))
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-            box.append(pth_ds.label(str(m), ("ds-title",), xalign=0.5, ellipsize=False))
-            box.append(pth_ds.label("perc", ("ds-row-sub",), xalign=0.5, ellipsize=False))
+            box.append(pth_ds.label(str(m), ("ds-home-tbtn-num",), xalign=0.5, ellipsize=False))
+            box.append(pth_ds.label("perc", ("ds-home-tbtn-unit", "ds-dim"), xalign=0.5, ellipsize=False))
             b.set_child(box)
             b.connect("clicked", lambda _b, mm=m: self._timer_start(mm))
             grid.attach(b, i % 3, i // 3, 1, 1)
@@ -2263,13 +2429,14 @@ class Launcher(Gtk.Application):
         self.tstack.add_named(idle, "idle")
 
         run_ = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-        self.t_title = pth_ds.label("", ("ds-section", "ds-coil"), margin_top=0, margin_bottom=dp(4))
-        self.t_left = pth_ds.label("", ("ds-display-big", "ds-coil"), ellipsize=False)
-        row = Gtk.Box(spacing=gap, homogeneous=True, margin_top=dp(8))
-        for txt, cb in (("+1 perc", lambda: self._timer_add(1)),
-                        ("+5 perc", lambda: self._timer_add(5)),
-                        ("Leállítás", self._timer_stop)):
-            b = Gtk.Button(css_classes=["ds-home-tact"], height_request=dp(S["row"]), hexpand=True)
+        self.t_title = pth_ds.label("", ("ds-section", "ds-coil"), margin_top=0, margin_bottom=dp(2))
+        self.t_left = pth_ds.label("", ("ds-home-timer-num", "ds-coil"), ellipsize=False)
+        row = Gtk.Box(spacing=dp(6), homogeneous=True, margin_top=dp(6))
+        for txt, extra, cb in (("+1 perc", None, lambda: self._timer_add(1)),
+                               ("+5 perc", None, lambda: self._timer_add(5)),
+                               ("Leállítás", "is-danger", self._timer_stop)):
+            css = ["ds-home-tact"] + ([extra] if extra else [])
+            b = Gtk.Button(css_classes=css, height_request=dp(44), hexpand=True)
             b.set_child(pth_ds.label(txt, xalign=0.5, ellipsize=False))
             b.connect("clicked", lambda *_a, f=cb: f())
             row.append(b)
@@ -2279,15 +2446,17 @@ class Launcher(Gtk.Application):
         self.tstack.add_named(run_, "run")
 
         alarm = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-        self.a_title = pth_ds.label("", ("ds-section",), margin_top=0, margin_bottom=dp(4))
+        self.a_title = pth_ds.label("", ("ds-section",), margin_top=0, margin_bottom=dp(2))
         alarm.append(self.a_title)
-        alarm.append(pth_ds.label("Lejárt.", ("ds-display-big",), ellipsize=False))
-        ok = Gtk.Button(css_classes=["ds-home-tact"], height_request=dp(S["row"]), margin_top=dp(8))
+        alarm.append(pth_ds.label("Lejárt.", ("ds-home-timer-num",), ellipsize=False))
+        ok = Gtk.Button(css_classes=["ds-home-tact", "is-danger"],
+                        height_request=dp(44), margin_top=dp(6))
         ok.set_child(pth_ds.label("Rendben", xalign=0.5, ellipsize=False))
         ok.connect("clicked", lambda *_: self._alarm_stop())
         alarm.append(ok)
         self.tstack.add_named(alarm, "alarm")
-        return self.tstack
+        card.body.append(self.tstack)
+        return card.widget
 
     def _timer_start(self, minutes):
         self.timer_len = minutes
@@ -2296,7 +2465,6 @@ class Launcher(Gtk.Application):
         self.tstack.set_visible_child_name("run")
         self._timer_persist()
         self._tick()
-        self.band.queue_draw()
 
     def _timer_add(self, minutes):
         if self.timer_end:
@@ -2311,7 +2479,6 @@ class Launcher(Gtk.Application):
         self.timer_end = None
         self._timer_persist()
         self.tstack.set_visible_child_name("idle")
-        self.band.queue_draw()
 
     def _timer_persist(self):
         """A futó időzítő vége (epoch) a state.json-ba kerül, hogy a launcher
@@ -2349,7 +2516,6 @@ class Launcher(Gtk.Application):
         self.timer_end = datetime.datetime.fromtimestamp(end).astimezone()
         self.t_title.set_label(f"Időzítő, {length} perc, kész {hm(self.timer_end)}")
         self.tstack.set_visible_child_name("run")
-        self.band.queue_draw()
 
     def _alarm_start(self):
         self.timer_end = None
@@ -2393,8 +2559,12 @@ class Launcher(Gtk.Application):
             return False
         if self.win.has_css_class("alarm"):
             self.win.remove_css_class("alarm")
+            if hasattr(self, "wallpaper_view"):
+                self.wallpaper_view.set_alarm(False)
         else:
             self.win.add_css_class("alarm")
+            if hasattr(self, "wallpaper_view"):
+                self.wallpaper_view.set_alarm(True)
         return True
 
     def _alarm_timeout(self):
@@ -2415,8 +2585,9 @@ class Launcher(Gtk.Application):
             p.terminate()
             threading.Thread(target=p.wait, daemon=True).start()
         self.win.remove_css_class("alarm")
+        if hasattr(self, "wallpaper_view"):
+            self.wallpaper_view.set_alarm(False)
         self.tstack.set_visible_child_name("idle")
-        self.band.queue_draw()
 
     # ---------- óra ----------
     def _tick(self):
@@ -2442,13 +2613,6 @@ class Launcher(Gtk.Application):
                     self.t_left.set_label(tl)
         else:
             self._last_tleft = None
-        if n.second == 0:
-            self._sun_text(n)
-            if self.stack.get_visible_child_name() == "home":
-                self.band.queue_draw()
-                self._band_dirty = False
-            else:
-                self._band_dirty = True
         return True
 
     # ---------- állapot ----------
@@ -2472,6 +2636,8 @@ class Launcher(Gtk.Application):
             names = [ln.split(" ", 2)[2] for ln in out.splitlines()
                      if ln.startswith("Device ") and len(ln.split(" ", 2)) == 3]
             self.st_bt.set_label(names[0] if names else "Nincs csatlakoztatva")
+            if hasattr(self, "st_bt_btn"):
+                pth_ds.set_class(self.st_bt_btn, "is-dim", not bool(names))
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
@@ -2544,16 +2710,14 @@ class Launcher(Gtk.Application):
                                int(set_mhz) if set_mhz.isdigit() else None)
             self.gpu_clock = (int(gnow_hz) // 1_000_000 if gnow_hz.isdigit() else None,
                               int(gset_mhz) if gset_mhz.isdigit() else None)
-            t = f"{temp / 1000:.0f} °C" if temp else "? °C"
-            cpu = self._cpu_load()
-            c = f"{cpu:.0f}%" if cpu is not None else "?%"
-            self.st_load.set_label(f"{c}, {self._ram()}, {t}")
             if volt is None:
-                self.st_power.set_label("? V")
+                if hasattr(self, "st_power_btn"):
+                    self.st_power_btn.set_visible(bool(thr is not None and thr & 0x1))
                 return
-            self.st_power.set_label(f"{volt:.2f} V".replace(".", ","))
             low = volt < LOW_VOLT or (thr is not None and thr & 0x1)
-            pth_ds.set_class(self.st_power_btn, "is-warn", low)
+            if hasattr(self, "st_power_btn"):
+                self.st_power.set_label(f"Alacsony táp ({volt:.2f} V)".replace(".", ","))
+                self.st_power_btn.set_visible(low)
             self.power_info = (volt, thr)
             # a látható kategóriát a keret 5 mp-es ütemezője frissíti; itt csak a sáv
             if self.stack.get_visible_child_name() == "settings":
@@ -2642,6 +2806,8 @@ class Launcher(Gtk.Application):
             muted = "MUTED" in out
             self.muted = muted
             self.st_vol.set_label("Néma" if muted else f"{self.volume}%")
+            if hasattr(self, "st_vol_btn"):
+                pth_ds.set_class(self.st_vol_btn, "is-dim", muted or self.volume == 0)
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()
                 snd = self.settings_frame.impl("hang")

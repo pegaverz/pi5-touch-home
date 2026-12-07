@@ -19,7 +19,7 @@ MONO = "Ubuntu Sans Mono"     # csak gépi szövegekhez (parancs, IP, ujjlenyoma
 TYPE = {
     # név: (méret, súly, keskeny) – arány ~1,15 a 18-as törzsszöveg körül; a szürke
     # magyarázó sorok is legalább 15–16 dp-sek, hogy a konyhapulttól is olvashatók legyenek
-    "clock": (168, 700, True),     # kezdőlap nagy órája (tnum, konyhából olvasható, sűrűbb)
+    "clock": (144, 700, True),      # kezdőlap nagy órája (tnum, konyhából olvasható)
     "display_big": (96, 700, True), # tisztítási és időzítő-visszaszámláló szám (tnum)
     "title": (34, 700, True),       # kategória- és aloldalcím (a kezdőlap órájának hangja)
     "value_big": (26, 700, True),   # csúszka értéke (pl. 100%)
@@ -31,6 +31,8 @@ TYPE = {
     "section": (16, 600, False),    # szakaszcím: mondatkezdő, nem csupa nagybetű
     "sub": (16, 400, False),        # sor alcíme, megjegyzés, állapotsor
     "rail_sub": (15, 400, False),   # kategória élő összefoglalója
+    "dock_name": (14, 600, False),  # app neve az alsó dokkban
+    "dock_sub": (13, 400, False),   # dokk élő alcím / apró időjárás-sor (min. 13 dp)
 }
 SPACE = (2, 4, 8, 12, 16, 20, 24, 32, 40)
 SIZE = {
@@ -57,13 +59,15 @@ SIZE = {
     "plate_gap": 1,       # sorok közti rés (a lap színe látszik át)
     "home_bar_pad_x": 24,
     "home_pad_x": 36,
-    "home_timer_w": 408,
-    "home_tile_h": 112,   # kezdőlapi csempe 1 sorban (1–6 csempe)
-    "home_tile_small_h": 68,  # 7–12 csempe két sorban (megegyezik a row2-vel)
-    "home_band_h": 44,
+    "home_card_w": 432,       # jobb oldali időjárás + időzítő üvegkártyák szélessége
+    "home_dock_icon": 44,     # alsó dokk app-ikon (1–6 appnál)
+    "home_dock_icon_mid": 38, # 7–9 appnál
+    "home_dock_icon_sm": 34,  # 10–12 appnál
+    "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
 }
 RADIUS = {
     "surface": 0,         # lap és sáv: a képernyő széléig érő felület
+    "glass": 18,          # áttetsző üvegkártya és alsó dokk a kezdőlapon
     "group": 10,          # sorlemez (szakasz) külső sarkai, kiválasztott kategória
     "control": 8,         # amit ujjal nyomsz: gomb, kapcsoló, választó
     "inner": 6,           # elem az elemen belül: választó opció, kapcsoló gombja
@@ -87,6 +91,17 @@ _BASE = {
     # rail = az égbolt (a kezdőlap alapszíne), sheet = a lap, plate = a sorok lemeze
     "light": {"rail": "#c4cfd8", "sheet": "#e9eef2", "plate": "#f8fafb", "fg": "#0d131a"},
     "dark": {"rail": "#0b121c", "sheet": "#17222f", "plate": "#1f2b3a", "fg": "#e8edf2"},
+}
+
+# Előre elmosott háttérre tett üvegkártya-színezés (RGB + színezési arány) és keret:
+# a háttérkép fényességétől függetlenül biztosítja a ≥ 4,5:1 / ≥ 7:1 szövegkontrasztot.
+GLASS_TINT = {
+    "light": ((244, 248, 251), 0.80),
+    "dark": ((18, 28, 40), 0.78),
+}
+GLASS_BORDER = {
+    "light": (255, 255, 255, 0.70),
+    "dark": (255, 255, 255, 0.16),
 }
 
 
@@ -159,6 +174,17 @@ def palette(name, accent=None):
         "danger": "#b3392b" if light else "#a83a2f",
         "danger_fg": "#f5f8fb",
         "coil": pth_theme.COIL,
+        "coil_text": "#b53204" if light else "#ff7038",
+        "glass_fg": fg,
+        "glass_dim": mix(fg, sheet, 0.25 if light else 0.22),
+        "glass_inner": "rgba(13, 19, 26, 0.06)" if light else "rgba(255, 255, 255, 0.08)",
+        "glass_inner_press": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.16)",
+        "glass_line": "rgba(13, 19, 26, 0.10)" if light else "rgba(255, 255, 255, 0.11)",
+        "sky_fg": "#f8fafb",
+        "sky_dim": "#dce4ec",
+        "scrim_btn": "rgba(12, 18, 28, 0.52)",
+        "scrim_btn_press": "rgba(12, 18, 28, 0.72)",
+        "scrim_border": "rgba(255, 255, 255, 0.20)",
         "warn": pth_theme.WARN,
         "warn_fg": "#111111",
         "dot_linux": pth_theme.DOT_LINUX,
@@ -245,7 +271,7 @@ STATIC = """
 .ds .ds-plate > :first-child { border-top-left-radius: 10px; border-top-right-radius: 10px; }
 .ds .ds-plate > :last-child { border-bottom-left-radius: 10px;
                               border-bottom-right-radius: 10px; }
-.ds .ds-plate-scroll { border-radius: 10px; overflow: hidden; }
+.ds .ds-plate-scroll { border-radius: 10px; }
 .ds .ds-foot { padding: 12px 36px 14px 36px; border-top: 1px solid transparent; }
 .ds .ds-row { min-height: 56px; padding: 6px 20px; }
 .ds .ds-row.has-sub { min-height: 68px; }
@@ -261,25 +287,45 @@ STATIC = """
 .ds .ds-cell { padding: 12px 20px 16px 20px; }
 
 .ds .ds-home-bar { padding: 8px 24px 0 24px; }
-.ds .ds-home-stat { min-height: 44px; padding: 4px 10px; border-radius: 8px; }
-.ds .ds-home-clock { font-size: 168px; font-weight: 700; font-stretch: condensed;
-    font-feature-settings: "tnum"; letter-spacing: -4px; margin-top: -16px; margin-bottom: -18px; }
-.ds .ds-home-tbtn { min-height: 68px; padding: 6px 8px; border-radius: 0; }
-.ds .ds-home-tbtn.tl { border-top-left-radius: 10px; }
-.ds .ds-home-tbtn.tr { border-top-right-radius: 10px; }
-.ds .ds-home-tbtn.bl { border-bottom-left-radius: 10px; }
-.ds .ds-home-tbtn.br { border-bottom-right-radius: 10px; }
-.ds .ds-home-tact { min-height: 56px; padding: 0 12px; border-radius: 0; }
+.ds .ds-home-pill { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 999px;
+                    border: 1px solid transparent; }
+.ds .ds-home-pill.is-icon { padding: 0; }
+.ds .ds-home-pill.is-dim { opacity: 0.6; }
+.ds .ds-home-pill label { font-size: 15px; font-weight: 600; }
+.ds .ds-home-clock { font-size: 144px; font-weight: 700; font-stretch: condensed;
+    font-feature-settings: "tnum"; letter-spacing: -3px; margin-top: -12px; margin-bottom: -10px; }
+.ds .ds-home-now-wx { margin-top: 10px; }
+.ds .ds-home-now-wx label { font-size: 18px; font-weight: 500; }
+.ds .ds-home-now-wx .ds-wx-temp { font-size: 26px; font-weight: 700; font-stretch: condensed;
+                                  font-feature-settings: "tnum"; }
+.ds .ds-glass-wrap { border-radius: 18px; }
+.ds .ds-glass-card { padding: 10px 14px; }
+.ds .ds-glass-dock { padding: 6px 10px; }
+.ds .ds-wx-big { font-size: 32px; font-weight: 700; font-stretch: condensed;
+                 font-feature-settings: "tnum"; }
+.ds .ds-wx-hi { font-size: 14px; font-weight: 500; font-feature-settings: "tnum"; }
+.ds .ds-wx-sep { min-height: 1px; margin: 4px 0; }
+.ds .ds-wx-hr-time { font-size: 13px; font-feature-settings: "tnum"; }
+.ds .ds-wx-hr-temp { font-size: 14px; font-weight: 600; font-feature-settings: "tnum"; }
+.ds .ds-wx-day-name { font-size: 14px; font-weight: 600; }
+.ds .ds-wx-day-val { font-size: 13px; font-feature-settings: "tnum"; }
+.ds .ds-home-tbtn { min-height: 48px; padding: 3px 6px; border-radius: 10px; }
+.ds .ds-home-tbtn-num { font-size: 28px; font-weight: 700; font-stretch: condensed;
+                        font-feature-settings: "tnum"; }
+.ds .ds-home-tbtn-unit { font-size: 14px; }
+.ds .ds-home-timer-num { font-size: 72px; font-weight: 700; font-stretch: condensed;
+                         font-feature-settings: "tnum"; margin-top: -10px; margin-bottom: -8px; }
+.ds .ds-home-tact { min-height: 44px; padding: 0 12px; border-radius: 10px; }
 .ds .ds-home-tact label { font-size: 17px; font-weight: 600; }
-.ds .ds-home-tact:first-child { border-top-left-radius: 10px; border-bottom-left-radius: 10px; }
-.ds .ds-home-tact:last-child { border-top-right-radius: 10px; border-bottom-right-radius: 10px; }
-.ds .ds-home-tile { border-radius: 0; padding: 12px 16px; }
-.ds .ds-home-tile.is-compact { padding: 10px 14px; }
-.ds .ds-home-tile.is-small { padding: 8px 14px; }
-.ds .ds-home-tile-name { font-size: 34px; font-weight: 700; font-stretch: condensed; }
-.ds .ds-home-tile.is-compact .ds-home-tile-name { font-size: 26px; }
-.ds .ds-home-tile.is-small .ds-home-tile-name { font-size: 24px; }
-.ds .ds-home-tile-sub { font-size: 15px; }
+.ds .ds-dock-btn { min-height: 64px; min-width: 68px; padding: 5px 8px; border-radius: 12px; }
+.ds .ds-dock-btn.is-compact { min-height: 58px; min-width: 58px; padding: 4px 6px; border-radius: 10px; }
+.ds .ds-dock-btn.is-dense { min-height: 52px; min-width: 48px; padding: 4px 4px; border-radius: 10px; }
+.ds .ds-dock-name { font-size: 14px; font-weight: 600; }
+.ds .ds-dock-sub { font-size: 13px; }
+.ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
+.ds .ds-wp-card { padding: 6px; border-radius: 10px; border: 2px solid transparent; }
+.ds .ds-wp-title { font-size: 15px; font-weight: 500; margin-top: 6px; }
+.ds .ds-wp-card.is-sel .ds-wp-title { font-weight: 700; }
 
 .ds .ds-btn { font-size: 17px; font-weight: 600; min-height: 44px; padding: 0 20px;
               border-radius: 8px; }
@@ -375,34 +421,54 @@ COLORS = """
 {T} entry.ds-entry text, {T} passwordentry.ds-entry text {{ color: {fg}; }}
 {T} entry.ds-entry image, {T} passwordentry.ds-entry image {{ color: {dim}; }}
 
-{T}.ds-home {{ background: {rail}; color: {rail_fg}; }}
-{T}.ds-home .ds-sky-fg {{ color: {rail_fg}; }}
-{T}.ds-home .ds-sky-dim {{ color: {rail_dim}; }}
-{T} .ds-home-stat, {T} .ds-home-stat:hover, {T} .ds-home-stat:focus, {T} .ds-home-stat:focus-visible {{ background: transparent; }}
-{T} .ds-home-stat:active {{ background: {rail_press}; }}
-{T} .ds-home-stat.is-warn, {T} .ds-home-stat.is-warn:hover, {T} .ds-home-stat.is-warn:focus, {T} .ds-home-stat.is-warn:active {{ background: {warn}; }}
-{T} .ds-home-stat.is-warn label, {T} .ds-home-stat.is-warn .ds-sky-dim {{ color: {warn_fg}; }}
+{T}.ds-home {{ background: {rail}; color: {sky_fg}; }}
+{T}.ds-home .ds-sky-fg {{ color: {sky_fg}; }}
+{T}.ds-home .ds-sky-dim {{ color: {sky_dim}; }}
+{T}.ds-home .ds-home-pill, {T}.ds-home .ds-home-pill:hover, {T}.ds-home .ds-home-pill:focus,
+{T}.ds-home .ds-home-pill:focus-visible {{ background: {scrim_btn}; color: {sky_fg}; border-color: {scrim_border}; }}
+{T}.ds-home .ds-home-pill:active {{ background: {scrim_btn_press}; }}
+{T}.ds-home .ds-home-pill.is-warn, {T}.ds-home .ds-home-pill.is-warn:hover,
+{T}.ds-home .ds-home-pill.is-warn:focus, {T}.ds-home .ds-home-pill.is-warn:active {{ background: {warn}; border-color: {warn}; color: {warn_fg}; }}
+{T}.ds-home .ds-home-pill.is-warn label {{ color: {warn_fg}; }}
+{T}.ds-home .ds-home-pill.is-accent, {T}.ds-home .ds-home-pill.is-accent:hover,
+{T}.ds-home .ds-home-pill.is-accent:focus, {T}.ds-home .ds-home-pill.is-accent:active {{ background: {accent}; border-color: {accent}; color: {accent_fg}; }}
+{T}.ds-home .ds-home-pill.is-accent label {{ color: {accent_fg}; }}
+{T} .ds-glass-body {{ color: {glass_fg}; }}
+{T} .ds-glass-body .ds-dim {{ color: {glass_dim}; }}
+{T} .ds-glass-body .ds-wx-sep {{ background: {glass_line}; }}
 {T} .ds-home-tbtn, {T} .ds-home-tbtn:hover, {T} .ds-home-tbtn:focus,
-{T} .ds-home-tact, {T} .ds-home-tact:hover, {T} .ds-home-tact:focus,
-{T} .ds-home-tile, {T} .ds-home-tile:hover, {T} .ds-home-tile:focus {{ background: {plate}; color: {fg}; }}
-{T} .ds-home-tbtn:active, {T} .ds-home-tact:active, {T} .ds-home-tile:active {{ background: {plate_press}; }}
-{T} .ds-home-tile-sub {{ color: {dim}; }}
-{T} .ds-coil {{ color: {coil}; }}
+{T} .ds-home-tact, {T} .ds-home-tact:hover, {T} .ds-home-tact:focus {{ background: {glass_inner}; color: {glass_fg}; }}
+{T} .ds-home-tbtn:active, {T} .ds-home-tact:active {{ background: {glass_inner_press}; }}
+{T} .ds-home-tact.is-danger, {T} .ds-home-tact.is-danger:hover, {T} .ds-home-tact.is-danger:focus {{ background: {danger}; color: {danger_fg}; }}
+{T} .ds-home-tact.is-danger label {{ color: {danger_fg}; }}
+{T} .ds-dock-btn, {T} .ds-dock-btn:hover, {T} .ds-dock-btn:focus {{ background: transparent; color: {glass_fg}; }}
+{T} .ds-dock-btn:active {{ background: {glass_inner_press}; }}
+{T} .ds-dock-sub {{ color: {glass_dim}; }}
+{T} .ds-coil {{ color: {coil_text}; }}
+{T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}
+{T} .ds-wp-card:active {{ background: {fill_press}; }}
+{T} .ds-wp-card.is-sel, {T} .ds-wp-card.is-sel:hover, {T} .ds-wp-card.is-sel:focus {{ background: {rail_sel}; border-color: {accent_mark}; }}
+{T} .ds-wp-title {{ color: {fg}; }}
+{T} .ds-wp-card.is-sel .ds-wp-title {{ color: {rail_mark}; }}
 @keyframes ds-tile-pulse-{name} {{
   0% {{ background-color: {accent}; }}
   50% {{ background-color: {accent_press}; }}
   100% {{ background-color: {accent}; }}
 }}
-{T} .ds-home-tile.launching, {T} .ds-home-tile.launching:hover, {T} .ds-home-tile.launching:focus, {T} .ds-home-tile.launching:active {{ background: {accent}; color: {accent_fg}; }}
-{T} .ds-home-tile.launching label, {T} .ds-home-tile.launching .ds-home-tile-sub {{ color: {accent_fg}; }}
-{T} .ds-home-tile.launching .ds-spinner {{ color: {accent_fg}; }}
-window:not(.no-anim) {T} .ds-home-tile.launching {{ animation: ds-tile-pulse-{name} 1.1s ease-in-out infinite; }}
-{T} .ds-home-tile.launch-err, {T} .ds-home-tile.launch-err:hover, {T} .ds-home-tile.launch-err:focus, {T} .ds-home-tile.launch-err:active {{ background: {danger}; color: {danger_fg}; }}
-{T} .ds-home-tile.launch-err label, {T} .ds-home-tile.launch-err .ds-home-tile-sub {{ color: {danger_fg}; }}
+{T} .ds-dock-btn.launching, {T} .ds-dock-btn.launching:hover, {T} .ds-dock-btn.launching:focus, {T} .ds-dock-btn.launching:active {{ background: {accent}; color: {accent_fg}; }}
+{T} .ds-dock-btn.launching label, {T} .ds-dock-btn.launching .ds-dock-sub {{ color: {accent_fg}; }}
+{T} .ds-dock-btn.launching .ds-spinner {{ color: {accent_fg}; }}
+window:not(.no-anim) {T} .ds-dock-btn.launching {{ animation: ds-tile-pulse-{name} 1.1s ease-in-out infinite; }}
+{T} .ds-dock-btn.launch-err, {T} .ds-dock-btn.launch-err:hover, {T} .ds-dock-btn.launch-err:focus, {T} .ds-dock-btn.launch-err:active {{ background: {danger}; color: {danger_fg}; }}
+{T} .ds-dock-btn.launch-err label, {T} .ds-dock-btn.launch-err .ds-dock-sub {{ color: {danger_fg}; }}
 window.alarm {T}.ds-home {{ background: {coil}; color: #111111; }}
-window.alarm {T}.ds-home label {{ color: #111111; }}
-window.alarm {T}.ds-home button, window.alarm {T}.ds-home button:hover, window.alarm {T}.ds-home button:focus {{ background: #111111; color: {coil}; }}
-window.alarm {T}.ds-home button label {{ color: {coil}; }}
+window.alarm {T}.ds-home label, window.alarm {T}.ds-home .ds-sky-fg, window.alarm {T}.ds-home .ds-sky-dim,
+window.alarm {T}.ds-home .ds-glass-body, window.alarm {T}.ds-home .ds-dim,
+window.alarm {T}.ds-home .ds-coil {{ color: #111111; }}
+window.alarm {T}.ds-home .ds-home-pill, window.alarm {T}.ds-home .ds-home-tact,
+window.alarm {T}.ds-home .ds-dock-btn {{ background: rgba(17, 17, 17, 0.14); color: #111111; border-color: rgba(17, 17, 17, 0.25); }}
+window.alarm {T}.ds-home .ds-home-tact.is-danger {{ background: #111111; color: {coil}; }}
+window.alarm {T}.ds-home .ds-home-tact.is-danger label {{ color: {coil}; }}
 """
 
 

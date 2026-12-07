@@ -11,18 +11,21 @@ Funkciók:
   - Mentés a settings.json-ba + azonnali labwc gyorsbillentyű (W-1..12), dokk-ikon és
     .desktop szinkron a root segéden (pi5-touch-home-root tiles-sync) + display.py-n keresztül.
 """
+import math
 import os
 import queue
 import re
 import threading
 import time
+import urllib.parse
 import uuid
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import android as pth_android  # noqa: E402
 import design as pth_design  # noqa: E402
@@ -278,8 +281,154 @@ class TilesManager:
         overlay.add_overlay(self.ctx_menu.backdrop)
 
     # ------------------------------------------------------------------
-    # KEZDŐLAPI CSEMPERÁCS (1..6 egy sor, 7..12 két sor, Összes mindig ott)
+    # KEZDŐLAPI ALSÓ DOKK (1..12 valódi app-ikon + Összes app, iPad-dokk stílus)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _brand_style(name, url=""):
+        key = (name + " " + url).lower()
+        if "youtube" in key and "music" in key:
+            return ((217, 37, 37), "YM")
+        if "youtube" in key:
+            return ((204, 34, 34), "▶")
+        if "homeassistant" in key or "home assistant" in key:
+            return ((24, 144, 208), "HA")
+        if "spotify" in key:
+            return ((29, 185, 84), "Sp")
+        if "netflix" in key:
+            return ((184, 29, 36), "N")
+        if "disney" in key:
+            return ((28, 72, 168), "D+")
+        if "böngésző" in key or "chromium" in key or url.rstrip("/").endswith("://www.google.com"):
+            return ((45, 114, 198), "Bö")
+        # Determinisztikus harmonikus árnyalat a névből
+        palette = (
+            (38, 108, 128), (46, 116, 86), (132, 74, 126),
+            (168, 92, 46), (56, 88, 146), (112, 98, 48),
+        )
+        col = palette[sum(ord(c) for c in (name or "A")) % len(palette)]
+        words = [w for w in re.split(r"[\s._-]+", (name or "A").strip()) if w]
+        if len(words) >= 2:
+            mono = (words[0][0] + words[1][0]).upper()
+        else:
+            mono = (words[0][:2] if words else "A").capitalize()
+        return (col, mono)
+
+    def _find_webapp_icon_path(self, url):
+        host = (urllib.parse.urlparse(url or "").hostname or "").lower().removeprefix("www.")
+        if not host:
+            return None
+        apps_dir = getattr(self.m, "USER_APPS", os.path.expanduser("~/.local/share/applications"))
+        icons_dir = getattr(self.m, "USER_ICONS", os.path.expanduser("~/.local/share/icons/hicolor"))
+        try:
+            names = [f for f in os.listdir(apps_dir)
+                     if f.startswith("chrome-") and f.endswith(".desktop")]
+        except OSError:
+            return None
+        for fn in names:
+            if host not in fn.lower():
+                continue
+            stem = fn[:-len(".desktop")]
+            for sz in ("128x128", "256x256", "512x512", "48x48"):
+                cand = os.path.join(icons_dir, sz, "apps", f"{stem}.png")
+                if os.path.isfile(cand):
+                    return cand
+        return None
+
+    def _dock_icon_widget(self, tile_cfg, name, size_px):
+        ttype = (tile_cfg or {}).get("type", "webapp")
+        if ttype == "app":
+            did = (tile_cfg or {}).get("desktop_id") or ""
+            try:
+                info = Gio.DesktopAppInfo.new(did) if did else None
+                gi_icon = info.get_icon() if info else None
+                if gi_icon is not None:
+                    return Gtk.Image(gicon=gi_icon, pixel_size=size_px)
+            except Exception:
+                pass
+        elif ttype == "browser":
+            for cand in ("chromium.desktop", "chromium_chromium.desktop", "chromium-browser.desktop"):
+                try:
+                    info = Gio.DesktopAppInfo.new(cand)
+                    gi_icon = info.get_icon() if info else None
+                    if gi_icon is not None:
+                        return Gtk.Image(gicon=gi_icon, pixel_size=size_px)
+                except Exception:
+                    pass
+            disp = Gdk.Display.get_default()
+            theme = Gtk.IconTheme.get_for_display(disp) if disp else None
+            for iname in ("chromium", "chromium-browser", "web-browser"):
+                if theme is not None and theme.has_icon(iname):
+                    return Gtk.Image(icon_name=iname, pixel_size=size_px)
+        elif ttype == "android":
+            pkg = str((tile_cfg or {}).get("package") or "").strip()
+            if pkg:
+                try:
+                    info = Gio.DesktopAppInfo.new(f"waydroid.{pkg}.desktop")
+                    gi_icon = info.get_icon() if info else None
+                    if gi_icon is not None:
+                        return Gtk.Image(gicon=gi_icon, pixel_size=size_px)
+                except Exception:
+                    pass
+                png = os.path.expanduser(f"~/.local/share/waydroid/data/icons/{pkg}.png")
+                if os.path.isfile(png):
+                    pic = Gtk.Picture(width_request=size_px, height_request=size_px,
+                                      content_fit=Gtk.ContentFit.CONTAIN)
+                    pic.set_filename(png)
+                    return pic
+        elif ttype == "webapp":
+            url = (tile_cfg or {}).get("url") or ""
+            png = self._find_webapp_icon_path(url)
+            if png:
+                pic = Gtk.Picture(width_request=size_px, height_request=size_px,
+                                  content_fit=Gtk.ContentFit.CONTAIN)
+                pic.set_filename(png)
+                return pic
+
+        # Szép kerekített ikon-lap monogrammal / jellel, ha nincs telepített PNG ikon
+        url = (tile_cfg or {}).get("url") or ""
+        col, mono = self._brand_style(name, url)
+        area = Gtk.DrawingArea(width_request=size_px, height_request=size_px,
+                               halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+
+        def draw(_a, cr, w, h, rgb=col, txt=mono):
+            s = min(w, h)
+            x0, y0 = (w - s) / 2.0, (h - s) / 2.0
+            r = s * 0.24
+            cr.new_sub_path()
+            cr.arc(x0 + s - r, y0 + r, r, -math.pi / 2, 0)
+            cr.arc(x0 + s - r, y0 + s - r, r, 0, math.pi / 2)
+            cr.arc(x0 + r, y0 + s - r, r, math.pi / 2, math.pi)
+            cr.arc(x0 + r, y0 + r, r, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+            pat = cairo.LinearGradient(x0, y0, x0, y0 + s)
+            pat.add_color_stop_rgb(0.0, min(1.0, rgb[0] / 255.0 * 1.15),
+                                   min(1.0, rgb[1] / 255.0 * 1.15),
+                                   min(1.0, rgb[2] / 255.0 * 1.15))
+            pat.add_color_stop_rgb(1.0, rgb[0] / 255.0 * 0.85,
+                                   rgb[1] / 255.0 * 0.85,
+                                   rgb[2] / 255.0 * 0.85)
+            cr.set_source(pat)
+            cr.fill()
+            cr.set_source_rgb(1.0, 1.0, 1.0)
+            if txt == "▶":
+                cx, cy = x0 + s * 0.52, y0 + s * 0.50
+                d = s * 0.22
+                cr.move_to(cx - d * 0.72, cy - d)
+                cr.line_to(cx + d * 1.05, cy)
+                cr.line_to(cx - d * 0.72, cy + d)
+                cr.close_path()
+                cr.fill()
+            else:
+                cr.select_font_face("Ubuntu Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                cr.set_font_size(s * (0.40 if len(txt) > 1 else 0.48))
+                ext = cr.text_extents(txt)
+                cr.move_to(x0 + (s - ext.width) / 2.0 - ext.x_bearing,
+                           y0 + (s - ext.height) / 2.0 - ext.y_bearing)
+                cr.show_text(txt)
+
+        area.set_draw_func(draw)
+        return area
+
     def populate_home_grid(self, container):
         dp = pth_ds.dp
         S = pth_design.SIZE
@@ -290,69 +439,92 @@ class TilesManager:
         apps = self.m.APPS[:pth_settings.MAX_TILES]
         n = len(apps)
 
-        # Az aktív csempék indexei a SETTINGS["tiles"] listában (szerkesztés/törléshez)
+        enabled_cfgs = [t for t in cfg.get("tiles", []) if t.get("enabled", True)][:pth_settings.MAX_TILES]
         raw_indices = [
             idx for idx, t in enumerate(cfg.get("tiles", []))
             if t.get("enabled", True)
         ][:pth_settings.MAX_TILES]
 
-        two_rows = n >= 7
-        compact = n >= 5
+        # Sok appnál sűrűbb ikonok és kisebb gomb-szélesség, így 12 app + Összes is befér 1 sorba
+        if n <= 6:
+            icon_dp = S["home_dock_icon"]
+            mode_cls = None
+            gap = dp(6)
+        elif n <= 9:
+            icon_dp = S["home_dock_icon_mid"]
+            mode_cls = "is-compact"
+            gap = dp(4)
+        else:
+            icon_dp = S["home_dock_icon_sm"]
+            mode_cls = "is-dense"
+            gap = dp(2)
 
-        def make_btn(pos):
+        row = Gtk.Box(spacing=gap, homogeneous=True)
+        for pos in range(n):
             name, sub, _cmd, state, _match = apps[pos]
             raw_idx = raw_indices[pos] if pos < len(raw_indices) else None
-            return self._home_tile_button(name, sub, pos, state, raw_idx, two_rows, compact)
+            tcfg = enabled_cfgs[pos] if pos < len(enabled_cfgs) else {}
+            row.append(self._home_tile_button(name, sub, pos, state, raw_idx,
+                                              tcfg, icon_dp, mode_cls))
+        row.append(self._home_tile_button("Összes app", "", None, "drawer", None,
+                                          None, icon_dp, mode_cls))
+        container.append(row)
 
-        all_btn = self._home_tile_button("Összes", "Minden app", None, "drawer", None, two_rows, compact)
-        gap = dp(S["plate_gap"])
-
-        if not two_rows:
-            row = Gtk.Box(spacing=gap, homogeneous=True, height_request=dp(S["home_tile_h"]))
-            for i in range(n):
-                row.append(make_btn(i))
-            row.append(all_btn)
-            container.append(row)
-        else:
-            total = n + 1  # + Összes
-            top_n = (total + 1) // 2
-            h = dp(S["home_tile_small_h"])
-            row1 = Gtk.Box(spacing=gap, homogeneous=True, height_request=h)
-            row2 = Gtk.Box(spacing=gap, homogeneous=True, height_request=h)
-            for i in range(n):
-                (row1 if i < top_n else row2).append(make_btn(i))
-            row2.append(all_btn)
-            container.append(row1)
-            container.append(row2)
-
-    def _home_tile_button(self, name, sub, index, state, raw_idx, two_rows, compact):
+    def _home_tile_button(self, name, sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls):
         dp = pth_ds.dp
-        css = ["ds-home-tile"]
-        if two_rows:
-            css.append("is-small")
-        elif compact:
-            css.append("is-compact")
+        icon_sz = dp(icon_dp)
+        css = ["ds-dock-btn"]
+        if mode_cls:
+            css.append(mode_cls)
         if index is None:
             css.append("is-all")
         b = Gtk.Button(css_classes=css)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        top = Gtk.Box(spacing=dp(6))
-        s = pth_ds.label(sub, ("ds-home-tile-sub",), hexpand=True)
-        top.append(s)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(4),
+                      halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+
         if index is None:
-            icon = pth_ds.Icon("kezdolap")
-            icon.set_color(pth_design.palette(self.app.current_ds_theme())["dim"])
+            icon = pth_ds.Icon("kezdolap", size_dp=max(16, round(icon_dp * 0.68)))
+            icon.set_color(pth_design.palette(self.app.current_ds_theme())["glass_fg"])
             self.app.all_tile_icon = icon
-            top.append(icon.widget)
+            icon_box = Gtk.Box(width_request=icon_sz, height_request=icon_sz,
+                               halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            icon_box.append(icon.widget)
+            icon.widget.set_halign(Gtk.Align.CENTER)
+            icon.widget.set_valign(Gtk.Align.CENTER)
+            icon.widget.set_hexpand(True)
+            icon.widget.set_vexpand(True)
+            box.append(icon_box)
+            spin = None
         else:
-            spin = Gtk.Spinner(css_classes=["ds-spinner"], width_request=dp(18),
-                               height_request=dp(18))
+            icon_wrap = Gtk.Box(width_request=icon_sz, height_request=icon_sz,
+                                halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            icon_wrap.append(self._dock_icon_widget(tile_cfg, name, icon_sz))
+            box.append(icon_wrap)
+            spin = Gtk.Spinner(css_classes=["ds-spinner"], width_request=dp(16),
+                               height_request=dp(16))
             spin.set_visible(False)
-            top.append(spin)
-        n_lbl = pth_ds.label(name, ("ds-home-tile-name",), valign=Gtk.Align.END, vexpand=True)
-        box.append(top)
+
+        n_lbl = pth_ds.label(name, ("ds-dock-name",), xalign=0.5,
+                             halign=Gtk.Align.CENTER, ellipsize=False)
+        if mode_cls == "is-dense" and len(name) > 10:
+            n_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            n_lbl.set_max_width_chars(10)
         box.append(n_lbl)
+
+        # Az alcím csak élő állapotnál (Android) vagy .launching / .launch-err alatt jelenik meg,
+        # így a dokk tiszta és kompakt marad.
+        sub_row = Gtk.Box(spacing=dp(4), halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        s = pth_ds.label("", ("ds-dock-sub",), xalign=0.5)
+        if spin is not None:
+            sub_row.append(spin)
+        sub_row.append(s)
+        show_sub = bool(state == "android" and sub)
+        if show_sub:
+            s.set_label(sub)
+        sub_row.set_visible(show_sub)
+        box.append(sub_row)
         b.set_child(box)
+        b._sub_row = sub_row
 
         if state:
             self.app.app_subs[state] = (s, sub)
@@ -372,9 +544,10 @@ class TilesManager:
                 return
             if btn.has_css_class("launching"):
                 return
+            sub_row.set_visible(True)
             if state == "android":
-                tile_cfg = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
-                pkg = str(tile_cfg.get("package") or "").strip()
+                tile = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
+                pkg = str(tile.get("package") or "").strip()
                 if not pkg:
                     cmd = self.m.APPS[index][2]
                     if isinstance(cmd, list) and len(cmd) >= 4:

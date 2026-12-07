@@ -40,6 +40,7 @@ import settings_services  # noqa: E402
 import settings_sound  # noqa: E402
 import settings_system  # noqa: E402
 import theme as pth_theme  # noqa: E402
+import wallpaper as pth_wallpaper  # noqa: E402
 
 # (kulcs, név) – a sáv sorrendje
 CATEGORIES = [
@@ -409,7 +410,7 @@ class SettingsFrame:
             "hang": vol_txt + ", " + (
                 f"billentyűhang {aud.get('keyclick_volume', 10)}%"
                 if aud.get("keyclick_enabled", True) else "billentyűhang ki"),
-            "megjelenes": mode_name,
+            "megjelenes": f"{mode_name}, {self._wp_title()}",
             "kezdolap": f"{tiles} csempe",
             "hely_ido": self._place_summary(loc),
             "fejlesztoi": "Csak teszteléshez",
@@ -673,7 +674,99 @@ class SettingsFrame:
         cell.append(ds.text("A kiválasztott és bekapcsolt elemek színe az egész felületen; "
                             "az időzítő narancsa nem változik.", ("ds-row-sub",)))
         plate.append(cell)
+
+        self._wp_cards = {}
+        self._wp_builtin_thumbs = {}
+        self._wp_thumbs_loaded = False
+        self._wp_user_sig = None
+
+        plate = page.section("Háttérkép")
+        wp_cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                          spacing=ds.dp(10))
+        wp_grid = Gtk.Grid(column_spacing=ds.dp(10), row_spacing=ds.dp(10),
+                           column_homogeneous=True)
+        for idx, b in enumerate(pth_wallpaper.BUILTINS):
+            card, pic = self._wp_card_widget(b["key"], b["title"])
+            self._wp_cards[b["key"]] = card
+            self._wp_builtin_thumbs[b["key"]] = pic
+            wp_grid.attach(card, idx % 4, idx // 4, 1, 1)
+        wp_cell.append(wp_grid)
+        plate.append(wp_cell)
+
+        plate = page.section(f"Saját képek ({pth_settings.LIBRARY_NAME}/Képek)")
+        self.wp_user_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                                   spacing=ds.dp(8))
+        plate.append(self.wp_user_box)
         return ds.NavStack("root", page.widget)
+
+    def _wp_card_widget(self, key, title):
+        btn = Gtk.Button(css_classes=["ds-wp-card"])
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(4))
+        pic = Gtk.Picture(width_request=ds.dp(156), height_request=ds.dp(88),
+                          content_fit=Gtk.ContentFit.COVER)
+        pic.set_overflow(Gtk.Overflow.HIDDEN)
+        pic.add_css_class("ds-wp-pic")
+        lbl = ds.label(title, ("ds-wp-title",), xalign=0.5)
+        box.append(pic)
+        box.append(lbl)
+        btn.set_child(box)
+        btn.connect("clicked", lambda *_, k=key, t=title: self._wp_set(k, t))
+        return btn, pic
+
+    def _wp_key(self):
+        raw = (self.m.SETTINGS.get("display") or {}).get("wallpaper")
+        return pth_wallpaper.resolve_spec(raw)[0]
+
+    def _wp_title(self, key=None):
+        k = key or self._wp_key()
+        if k in pth_wallpaper.BUILTIN_MAP:
+            return pth_wallpaper.BUILTIN_MAP[k]["title"]
+        if k.startswith("picture:"):
+            base = os.path.basename(k[len("picture:"):])
+            return os.path.splitext(base)[0].replace("_", " ").replace("-", " ")[:24] or base
+        return pth_wallpaper.BUILTIN_MAP[pth_wallpaper.DEFAULT_WALLPAPER]["title"]
+
+    def _wp_refresh_thumbs(self):
+        tw, th = ds.dp(224), ds.dp(126)
+        if not self._wp_thumbs_loaded:
+            self._wp_thumbs_loaded = True
+            for key, pic in self._wp_builtin_thumbs.items():
+                p = pth_wallpaper.thumbnail_path(key, width=tw, height=th)
+                pic.set_filename(p)
+        pics = pth_wallpaper.list_user_pictures()
+        sig = tuple((p["key"], p["title"]) for p in pics)
+        if sig != self._wp_user_sig:
+            self._wp_user_sig = sig
+            # Csak a saját képek kártyáit cseréljük
+            for k in [k for k in self._wp_cards if k.startswith("picture:")]:
+                self._wp_cards.pop(k, None)
+            ds.clear_box(self.wp_user_box)
+            if not pics:
+                self.wp_user_box.append(
+                    ds.text(f"Még nincs saját kép. Másold a fotókat a ~/{pth_settings.LIBRARY_NAME}"
+                            "/Képek mappába (pl. fájlmegosztással).", ("ds-row-sub",)))
+            else:
+                grid = Gtk.Grid(column_spacing=ds.dp(10), row_spacing=ds.dp(10),
+                                column_homogeneous=True)
+                for idx, item in enumerate(pics):
+                    card, pic = self._wp_card_widget(item["key"], item["title"])
+                    self._wp_cards[item["key"]] = card
+                    pic.set_filename(pth_wallpaper.thumbnail_path(item["key"], width=tw, height=th))
+                    grid.attach(card, idx % 4, idx // 4, 1, 1)
+                self.wp_user_box.append(grid)
+        cur = self._wp_key()
+        for k, card in self._wp_cards.items():
+            ds.set_class(card, "is-sel", k == cur)
+
+    def _wp_set(self, key, title):
+        self.m.SETTINGS.setdefault("display", {})["wallpaper"] = key
+        pth_settings.save(self.m.SETTINGS)
+        for k, card in self._wp_cards.items():
+            ds.set_class(card, "is-sel", k == key)
+        if hasattr(self.app, "apply_wallpaper"):
+            self.app.apply_wallpaper(force=True)
+        self.refresh_rail()
+        self.app_page.set_status("Háttérkép: " + title)
 
     def _accent_setting(self):
         """A mentett kiemelőszín (None, ha nincs: akkor a theme.py a PTH_ACCENT-et nézi)."""
@@ -692,14 +785,15 @@ class SettingsFrame:
             rise, sset = self.m.sun_events(self.m.now().date())
             if rise and sset:
                 txt = (f"Napkeltétől napnyugtáig világos (ma {self.m.hm(rise)}–{self.m.hm(sset)}), "
-                       "utána sötét. A kezdőlap háttere közben az égboltot követi.")
+                       "utána sötét. A háttérkép és az üvegkártyák követik a napszakot.")
             else:
                 txt = "A nap állása szerint világos vagy sötét (ma nincs napkelte / napnyugta)."
         elif mode == "light":
-            txt = "Mindig világos; a kezdőlap a nappali égbolt színét kapja."
+            txt = "Mindig világos téma és világos áttetsző kártyák a háttérképen."
         else:
-            txt = "Mindig sötét; a kezdőlap az éjszakai égbolt színét kapja."
+            txt = "Mindig sötét téma és sötét áttetsző kártyák a háttérképen."
         self.theme_note.set_label(txt)
+        self._wp_refresh_thumbs()
 
     def _theme_set(self, mode):
         self.m.SETTINGS.setdefault("display", {})["theme"] = mode
