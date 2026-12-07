@@ -2,6 +2,11 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 felület – Kezdőlap javítókör:**
+  - Egységes iPad-stílusú kerekített app-ikonkeretek (`64 / 56 / 48 dp` app-számtól függően, pixelpontos méretezés `GdkPixbuf`-fal), átlátszó szélű ikonokhoz egységes fehér alátét és belső margó, monogramok kivezetése (semleges `webapp_fallback.svg` hálózati/hiányzó ikon esetére) és kétsoros app-nevek vágás nélkül.
+  - Webes alkalmazások valódi márkaikonjainak feloldása (`src/app_icons.py`): előbb a Chromium / `tiles-sync` PNG-k, majd aszinkron HTML (`apple-touch-icon`, `icon`), Web Manifest és Google favicon gyorsítótárazással (`~/.cache/pi5-touch-home/app-icons/`).
+  - Vízszintesen középre zárt dokk (az időjáráskártya elrejtésekor is), alsó élre hozott óra és dátum (a duplikált időjárássor törölve), valamint az üvegkártyák felső felesleges margójának eltüntetése.
+  - Állapotjelző felső sáv ikonok saját SVG-kből (`wifi_off`, `wifi_0..3`, `hang_mute`, `hang_low`, `hang_1`, illetve kiemelt `bluetooth`), évszakhoz és `sun_events`-hez igazított teszt-időjárás, valamint javított Megjelenés › Kiemelőszín színminták kijelölt állapotban is.
 - **v0.3 felület – Kezdőlap újratervezése (tablet-elrendezés, 1. lépcső):**
   - Teljes képernyős háttérkép és előre elmosott üvegkártya-gyorsítótár (`src/wallpaper.py`,
     `ds.WallpaperView`, `ds.GlassCard`, `python3-pil` a `packages.txt`-ben): 4 kódból rajzolt

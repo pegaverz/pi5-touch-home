@@ -271,33 +271,64 @@ def fetch_open_meteo(lat, lon, timeout=6, cache_path=None, now=None):
     return parsed
 
 
-def demo_weather(mode="1", now=None):
-    """Fej nélküli tesztadat a képernyőképekhez (PTH_DEMO_WEATHER=1|offline)."""
+def demo_weather(mode="1", now=None, sunrise="", sunset=""):
+    """Fej nélküli tesztadat a képernyőképekhez (PTH_DEMO_WEATHER=1|offline):
+    igazodik az aktuális dátumhoz / évszakhoz és a Hely és idő napkelte/napnyugta adataihoz."""
     if str(mode).lower() in ("offline", "0", "none", "off"):
         return None
-    base = now if isinstance(now, datetime.datetime) else datetime.datetime(2026, 5, 14, 9, 41)
+    base = now if isinstance(now, datetime.datetime) else datetime.datetime.now()
     if getattr(base, "tzinfo", None) is not None:
         base = base.replace(tzinfo=None)
     day0 = base.date()
-    hourly_t = []
-    hourly_v = []
-    hourly_c = []
-    hourly_d = []
-    sample = [(0, 16, 2, 1), (3, 19, 1, 1), (6, 21, 0, 1), (9, 18, 2, 1),
-              (12, 13, 3, 0), (15, 11, 2, 0)]
-    for h_off, temp, code, is_d in sample:
-        dt = base.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=h_off)
+    m = day0.month
+    # Évszakos életszerű értékek + napszakfüggő nappal/éjszaka ikonok
+    if m in (12, 1, 2):
+        sr_def, ss_def = "07:17", "15:53"
+        cur_t, cur_c, wind = 3.2, 2, 14.0
+        hi0, lo0 = 5, -1
+        d_codes, d_hi, d_lo = [2, 3, 61, 1], [5, 3, 4, 6], [-1, -2, 0, -1]
+        h_deltas, h_codes = (0, 2, 2, -1, -3, -4), (2, 1, 3, 3, 2, 1)
+    elif m in (6, 7, 8):
+        sr_def, ss_def = "04:50", "20:40"
+        cur_t, cur_c, wind = 25.4, 0, 9.0
+        hi0, lo0 = 29, 17
+        d_codes, d_hi, d_lo = [0, 0, 2, 95], [29, 31, 27, 25], [17, 18, 16, 15]
+        h_deltas, h_codes = (0, 3, 4, 1, -4, -7), (0, 0, 1, 2, 0, 0)
+    else:
+        sr_def, ss_def = "06:15", "18:30"
+        cur_t, cur_c, wind = 14.2, 2, 11.0
+        hi0, lo0 = 17, 8
+        d_codes, d_hi, d_lo = [2, 1, 61, 3], [17, 19, 15, 16], [8, 9, 7, 6]
+        h_deltas, h_codes = (0, 2, 3, 0, -3, -5), (2, 1, 0, 2, 3, 2)
+
+    sr_hm = sunrise or sr_def
+    ss_hm = sunset or ss_def
+    try:
+        sr_h = int(sr_hm.split(":")[0]) + int(sr_hm.split(":")[1]) / 60.0
+        ss_h = int(ss_hm.split(":")[0]) + int(ss_hm.split(":")[1]) / 60.0
+    except (ValueError, IndexError):
+        sr_h, ss_h = 7.0, 16.0
+
+    def _is_day(dt):
+        h = dt.hour + dt.minute / 60.0
+        return 1 if sr_h <= h < ss_h else 0
+
+    hourly_t, hourly_v, hourly_c, hourly_d = [], [], [], []
+    base_hr = base.replace(minute=0, second=0, microsecond=0)
+    for idx, (tdelta, code) in enumerate(zip(h_deltas, h_codes)):
+        dt = base_hr + datetime.timedelta(hours=idx * 3)
         hourly_t.append(dt.strftime("%Y-%m-%dT%H:%M"))
-        hourly_v.append(temp)
+        hourly_v.append(round(cur_t + tdelta))
         hourly_c.append(code)
-        hourly_d.append(is_d)
+        hourly_d.append(_is_day(dt))
+
     raw = {
         "current": {
             "time": base.strftime("%Y-%m-%dT%H:%M"),
-            "temperature_2m": 16.4,
-            "weather_code": 2,
-            "is_day": 1,
-            "wind_speed_10m": 11.2,
+            "temperature_2m": cur_t,
+            "weather_code": cur_c,
+            "is_day": _is_day(base),
+            "wind_speed_10m": wind,
         },
         "hourly": {
             "time": hourly_t,
@@ -307,11 +338,11 @@ def demo_weather(mode="1", now=None):
         },
         "daily": {
             "time": [(day0 + datetime.timedelta(days=i)).isoformat() for i in range(4)],
-            "weather_code": [2, 1, 61, 3],
-            "temperature_2m_max": [21, 23, 18, 20],
-            "temperature_2m_min": [11, 12, 10, 9],
-            "sunrise": [f"{day0.isoformat()}T05:18"],
-            "sunset": [f"{day0.isoformat()}T20:14"],
+            "weather_code": d_codes,
+            "temperature_2m_max": [hi0] + d_hi[1:],
+            "temperature_2m_min": [lo0] + d_lo[1:],
+            "sunrise": [f"{day0.isoformat()}T{sr_hm}"],
+            "sunset": [f"{day0.isoformat()}T{ss_hm}"],
         },
     }
     return parse_open_meteo(raw, now=base)

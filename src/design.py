@@ -60,9 +60,9 @@ SIZE = {
     "home_bar_pad_x": 24,
     "home_pad_x": 36,
     "home_card_w": 432,       # jobb oldali időjárás + időzítő üvegkártyák szélessége
-    "home_dock_icon": 44,     # alsó dokk app-ikon (1–6 appnál)
-    "home_dock_icon_mid": 38, # 7–9 appnál
-    "home_dock_icon_sm": 34,  # 10–12 appnál
+    "home_dock_icon": 64,     # alsó dokk app-ikon iPad-keretben (1–6 appnál)
+    "home_dock_icon_mid": 56, # 7–9 appnál
+    "home_dock_icon_sm": 48,  # 10–12 appnál
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
 }
 RADIUS = {
@@ -182,6 +182,7 @@ def palette(name, accent=None):
         "glass_line": "rgba(13, 19, 26, 0.10)" if light else "rgba(255, 255, 255, 0.11)",
         "sky_fg": "#f8fafb",
         "sky_dim": "#dce4ec",
+        "dock_frame_bg": "rgba(255, 255, 255, 0.92)" if light else "rgba(255, 255, 255, 0.90)",
         "scrim_btn": "rgba(12, 18, 28, 0.52)",
         "scrim_btn_press": "rgba(12, 18, 28, 0.72)",
         "scrim_border": "rgba(255, 255, 255, 0.20)",
@@ -299,8 +300,9 @@ STATIC = """
 .ds .ds-home-now-wx .ds-wx-temp { font-size: 26px; font-weight: 700; font-stretch: condensed;
                                   font-feature-settings: "tnum"; }
 .ds .ds-glass-wrap { border-radius: 18px; }
-.ds .ds-glass-card { padding: 10px 14px; }
-.ds .ds-glass-dock { padding: 6px 10px; }
+.ds .ds-glass-body .ds-section { margin: 0; }
+.ds .ds-glass-card { padding: 12px 16px; }
+.ds .ds-glass-dock { padding: 8px 12px; }
 .ds .ds-wx-big { font-size: 32px; font-weight: 700; font-stretch: condensed;
                  font-feature-settings: "tnum"; }
 .ds .ds-wx-hi { font-size: 14px; font-weight: 500; font-feature-settings: "tnum"; }
@@ -317,9 +319,12 @@ STATIC = """
                          font-feature-settings: "tnum"; margin-top: -10px; margin-bottom: -8px; }
 .ds .ds-home-tact { min-height: 44px; padding: 0 12px; border-radius: 10px; }
 .ds .ds-home-tact label { font-size: 17px; font-weight: 600; }
-.ds .ds-dock-btn { min-height: 64px; min-width: 68px; padding: 5px 8px; border-radius: 12px; }
-.ds .ds-dock-btn.is-compact { min-height: 58px; min-width: 58px; padding: 4px 6px; border-radius: 10px; }
-.ds .ds-dock-btn.is-dense { min-height: 52px; min-width: 48px; padding: 4px 4px; border-radius: 10px; }
+.ds .ds-dock-btn { min-height: 88px; min-width: 82px; padding: 6px 6px; border-radius: 14px; }
+.ds .ds-dock-btn.is-compact { min-height: 78px; min-width: 76px; padding: 5px 5px; border-radius: 12px; }
+.ds .ds-dock-btn.is-dense { min-height: 70px; min-width: 78px; padding: 4px 3px; border-radius: 11px; }
+.ds .ds-dock-frame { border-radius: 15px; }
+.ds .ds-dock-btn.is-compact .ds-dock-frame { border-radius: 13px; }
+.ds .ds-dock-btn.is-dense .ds-dock-frame { border-radius: 11px; }
 .ds .ds-dock-name { font-size: 14px; font-weight: 600; }
 .ds .ds-dock-sub { font-size: 13px; }
 .ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
@@ -343,13 +348,13 @@ STATIC = """
 .ds switch.ds-switch image { opacity: 0; }
 
 .ds .ds-choice { border-radius: 8px; padding: 3px; }
-.ds .ds-choice-opt { min-height: 42px; padding: 0 18px; border-radius: 6px; }
+.ds .ds-choice-opt { min-height: 42px; padding: 0 18px; border-radius: 6px; border: 2px solid transparent; }
 .ds .ds-choice-opt label { font-size: 17px; font-weight: 500; }
 .ds .ds-choice-opt.is-sel label { font-weight: 700; }
 .ds .ds-choice.is-compact .ds-choice-opt { min-height: 36px; padding: 0 14px; }
 .ds .ds-choice.is-compact .ds-choice-opt label { font-size: 16px; }
-.ds .ds-swatch { min-width: 12px; min-height: 12px; border-radius: 4px;
-               border: 2px solid transparent; }
+.ds .ds-swatch { min-width: 14px; min-height: 14px; border-radius: 4px;
+               border: 1px solid rgba(13, 19, 26, 0.14); }
 
 .ds .ds-radio { min-width: 22px; min-height: 22px; border-radius: 999px; }
 .ds .ds-radio-in { min-width: 12px; min-height: 12px; border-radius: 999px; margin: 5px; }
@@ -404,7 +409,9 @@ COLORS = """
 {T} .ds-choice-opt:active {{ background: {fill_press}; }}
 {T} .ds-choice-opt.is-sel, {T} .ds-choice-opt.is-sel:active {{ background: {accent}; }}
 {T} .ds-choice-opt.is-sel label {{ color: {accent_fg}; }}
-{T} .ds-choice-opt.is-sel .ds-swatch {{ border-color: {accent_fg}; }}
+{T} .ds-choice-opt.has-swatch.is-sel,
+{T} .ds-choice-opt.has-swatch.is-sel:active {{ background: {rail_sel}; border-color: {accent_mark}; }}
+{T} .ds-choice-opt.has-swatch.is-sel label {{ color: {rail_fg}; }}
 {T} .ds-radio {{ background: {plate}; border: 2px solid {track_off}; }}
 {T} .ds-radio.is-sel {{ border-color: {accent_mark}; }}
 {T} .ds-radio.is-sel .ds-radio-in {{ background: {accent_mark}; }}
@@ -443,6 +450,8 @@ COLORS = """
 {T} .ds-home-tact.is-danger label {{ color: {danger_fg}; }}
 {T} .ds-dock-btn, {T} .ds-dock-btn:hover, {T} .ds-dock-btn:focus {{ background: transparent; color: {glass_fg}; }}
 {T} .ds-dock-btn:active {{ background: {glass_inner_press}; }}
+{T} .ds-dock-frame.is-cutout {{ background: {dock_frame_bg}; }}
+{T} .ds-dock-frame.is-neutral {{ background: {glass_inner}; border: 1px solid {glass_line}; }}
 {T} .ds-dock-sub {{ color: {glass_dim}; }}
 {T} .ds-coil {{ color: {coil_text}; }}
 {T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}

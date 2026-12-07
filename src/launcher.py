@@ -1631,11 +1631,24 @@ class Launcher(Gtk.Application):
 
     def set_wifi_state(self, ssid, sig):
         """Közös WiFi-állapot: kezdőlap állapotsora, Beállítások bal sáv és Hálózat oldal."""
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_WIFI") is not None:
+            dw = os.environ["PTH_DEMO_WIFI"].strip().lower()
+            if dw in ("off", "none", "0", ""):
+                ssid, sig = None, 0
+            else:
+                ssid = "KonyhaWiFi"
+                sig = int(dw) if dw.isdigit() else 85
         self.wifi_state = (ssid, int(sig or 0)) if ssid else (None, 0)
         if hasattr(self, "st_wifi"):
             self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
-        if hasattr(self, "st_wifi_btn"):
+        if hasattr(self, "st_wifi_btn") and hasattr(self, "st_wifi_icon"):
             connected = bool(ssid)
+            if not connected:
+                self.st_wifi_icon.set_name("wifi_off")
+            else:
+                bars = pth_netops.signal_bars(sig)
+                ic_map = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3", 4: "halozat"}
+                self.st_wifi_icon.set_name(ic_map.get(bars, "halozat"))
             pth_ds.set_class(self.st_wifi_btn, "is-dim", not connected)
         fr = getattr(self, "settings_frame", None)
         if fr is not None and self.stack.get_visible_child_name() == "settings":
@@ -1733,6 +1746,11 @@ class Launcher(Gtk.Application):
             self._css_load(self.dyn, DYN_CSS.format(**c))
         if getattr(self, "all_tile_icon", None) is not None:
             self.all_tile_icon.set_color(ds_pal["glass_fg"])
+        for ic in getattr(self, "dock_fallback_icons", ()):
+            ic.set_color(ds_pal["glass_fg"])
+        if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):
+            bt_on = self.st_bt_btn.has_css_class("is-accent")
+            self.st_bt_icon.set_color(ds_pal["accent_fg"] if bt_on else "#f8fafb")
         if hasattr(self, "_wx_icons"):
             for ic in self._wx_icons:
                 ic.set_color(ds_pal["glass_fg"])
@@ -2128,39 +2146,28 @@ class Launcher(Gtk.Application):
         ov.add_overlay(root)
         root.append(self._build_statusbar())
 
-        mid = Gtk.Box(spacing=dp(28), vexpand=True,
+        mid = Gtk.Box(spacing=dp(28), vexpand=True, valign=Gtk.Align.FILL,
                       margin_start=dp(S["home_pad_x"]), margin_end=dp(S["home_pad_x"]))
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
-                       valign=Gtk.Align.CENTER)
+                       valign=Gtk.Align.END, margin_bottom=dp(18))
         self.clock = pth_ds.label("", ("ds-home-clock", "ds-sky-fg"), ellipsize=False)
         self.date = pth_ds.label("", ("ds-value-big", "ds-sky-fg"), ellipsize=False)
-        self.now_wx_row = Gtk.Box(spacing=dp(8), css_classes=["ds-home-now-wx"],
-                                  valign=Gtk.Align.CENTER)
-        self.now_wx_icon = pth_ds.Icon("weather_partly", size_dp=24)
-        self.now_wx_icon.set_color("#f8fafb")
-        self.now_wx_temp = pth_ds.label("", ("ds-wx-temp", "ds-sky-fg"), ellipsize=False)
-        self.now_wx_desc = pth_ds.label("", ("ds-sky-dim",), valign=Gtk.Align.CENTER,
-                                        ellipsize=False)
-        self.now_wx_row.append(self.now_wx_icon.widget)
-        self.now_wx_row.append(self.now_wx_temp)
-        self.now_wx_row.append(self.now_wx_desc)
-        self.now_wx_row.set_visible(False)
-        for w in (self.clock, self.date, self.now_wx_row):
+        for w in (self.clock, self.date):
             left.append(w)
         mid.append(left)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8),
-                        valign=Gtk.Align.CENTER, width_request=dp(S["home_card_w"]),
-                        hexpand=False)
+                        valign=Gtk.Align.END, margin_bottom=dp(14),
+                        width_request=dp(S["home_card_w"]), hexpand=False)
         right.append(self._build_weather_card())
         right.append(self._build_timer())
         mid.append(right)
         root.append(mid)
 
-        dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER, vexpand=False,
+        dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER, hexpand=False, vexpand=False,
                             margin_start=dp(S["home_bar_pad_x"]),
                             margin_end=dp(S["home_bar_pad_x"]),
-                            margin_bottom=dp(12))
+                            margin_bottom=dp(10))
         self.dock_card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-dock"])
         self.apps_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self.dock_card.body.append(self.apps_container)
@@ -2186,9 +2193,12 @@ class Launcher(Gtk.Application):
             bar.append(b)
             return b, ic
 
-        self.st_wifi_btn, _ = pill_icon("halozat", lambda: self.open_settings("halozat/wifi"))
-        self.st_bt_btn, _ = pill_icon("bluetooth", lambda: self.open_settings("halozat/bluetooth"))
-        self.st_vol_btn, self.st_vol_icon = pill_icon("hang", lambda: self.open_settings("hang"))
+        self.st_wifi_btn, self.st_wifi_icon = pill_icon(
+            "halozat", lambda: self.open_settings("halozat/wifi"))
+        self.st_bt_btn, self.st_bt_icon = pill_icon(
+            "bluetooth", lambda: self.open_settings("halozat/bluetooth"))
+        self.st_vol_btn, self.st_vol_icon = pill_icon(
+            "hang", lambda: self.open_settings("hang"))
 
         # Belső állapotcímkék a Beállítások sávjához és aloldalaihoz (nem látszanak a kezdőlapon)
         self.st_wifi = Gtk.Label(label="…")
@@ -2296,7 +2306,11 @@ class Launcher(Gtk.Application):
     def _init_weather(self):
         demo = os.environ.get("PTH_DEMO_WEATHER")
         if demo:
-            self._apply_weather(pth_weather.demo_weather(demo, now=now()))
+            n_dt = now()
+            r_dt, s_dt = sun_events(n_dt.date())
+            sr = hm(r_dt) if r_dt else ""
+            ss = hm(s_dt) if s_dt else ""
+            self._apply_weather(pth_weather.demo_weather(demo, now=n_dt, sunrise=sr, sunset=ss))
             return
         lat, lon, _name = self._wx_coords()
         self._wx_coord = (lat, lon)
@@ -2336,7 +2350,6 @@ class Launcher(Gtk.Application):
         dp = pth_ds.dp
         self._wx_data = wx
         if wx is None:
-            self.now_wx_row.set_visible(False)
             self.wx_card.widget.set_visible(False)
             return
         pal = pth_design.palette(self.current_ds_theme(),
@@ -2344,19 +2357,12 @@ class Launcher(Gtk.Application):
         cur = wx["current"]
         _lat, _lon, loc_name = self._wx_coords()
 
-        self.now_wx_icon.set_name(cur["icon"])
-        self.now_wx_icon.set_color("#f8fafb")
-        self.now_wx_temp.set_label(f"{cur['temp']}°")
-        self.now_wx_desc.set_label(f"{cur['label']} · {loc_name}" if loc_name else cur["label"])
-        self.now_wx_row.set_visible(True)
-
         self._wx_icons = [self.wx_cur_icon]
         self.wx_loc_lbl.set_label(loc_name or "Időjárás")
-        sr, ss = wx.get("sunrise"), wx.get("sunset")
-        if not (sr and ss):
-            r_dt, s_dt = sun_events(now().date())
-            sr = hm(r_dt) if r_dt else ""
-            ss = hm(s_dt) if s_dt else ""
+        # Egységes napkelte/napnyugta forrás a Hely és idő oldallal (sun_events)
+        r_dt, s_dt = sun_events(now().date())
+        sr = hm(r_dt) if r_dt else (wx.get("sunrise") or "")
+        ss = hm(s_dt) if s_dt else (wx.get("sunset") or "")
         self.wx_sun_lbl.set_label(f"↑ {sr}   {ss} ↓" if (sr and ss) else "")
 
         self.wx_cur_icon.set_name(cur["icon"])
@@ -2635,9 +2641,17 @@ class Launcher(Gtk.Application):
         def bt_done(_rc, out, _err):
             names = [ln.split(" ", 2)[2] for ln in out.splitlines()
                      if ln.startswith("Device ") and len(ln.split(" ", 2)) == 3]
+            if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_BT") is not None:
+                dbt = os.environ["PTH_DEMO_BT"].strip()
+                names = [dbt] if dbt and dbt not in ("0", "off", "none") else []
             self.st_bt.set_label(names[0] if names else "Nincs csatlakoztatva")
-            if hasattr(self, "st_bt_btn"):
-                pth_ds.set_class(self.st_bt_btn, "is-dim", not bool(names))
+            if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):
+                bt_on = bool(names)
+                pth_ds.set_class(self.st_bt_btn, "is-accent", bt_on)
+                pth_ds.set_class(self.st_bt_btn, "is-dim", not bt_on)
+                pal = pth_design.palette(self.current_ds_theme(),
+                                         (SETTINGS.get("display") or {}).get("accent"))
+                self.st_bt_icon.set_color(pal["accent_fg"] if bt_on else "#f8fafb")
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
@@ -2796,17 +2810,35 @@ class Launcher(Gtk.Application):
 
     def _vol_read(self):
         def done(_rc, out, _err):
+            muted = "MUTED" in out
             try:
                 self.volume = round(float(out.split()[1]) * 100)
             except (IndexError, ValueError):
-                # pl. épp váltó hangkimenet: a legutóbbi ismert érték marad kint
-                if self.volume is None:
-                    self.st_vol.set_label("…")
-                return
-            muted = "MUTED" in out
+                if os.environ.get("PTH_TEST") and (
+                        os.environ.get("PTH_DEMO_VOL") or os.environ.get("PTH_DEMO_MUTED") is not None):
+                    self.volume = 50
+                else:
+                    # pl. épp váltó hangkimenet: a legutóbbi ismert érték marad kint
+                    if self.volume is None:
+                        self.st_vol.set_label("…")
+                    return
+            if os.environ.get("PTH_TEST"):
+                if os.environ.get("PTH_DEMO_VOL") and os.environ["PTH_DEMO_VOL"].isdigit():
+                    self.volume = max(0, min(100, int(os.environ["PTH_DEMO_VOL"])))
+                if os.environ.get("PTH_DEMO_MUTED") is not None:
+                    muted = os.environ["PTH_DEMO_MUTED"].strip().lower() in ("1", "true", "yes", "on")
             self.muted = muted
             self.st_vol.set_label("Néma" if muted else f"{self.volume}%")
-            if hasattr(self, "st_vol_btn"):
+            if hasattr(self, "st_vol_btn") and hasattr(self, "st_vol_icon"):
+                if muted:
+                    vname = "hang_mute"
+                elif self.volume <= 5:
+                    vname = "hang_low"
+                elif self.volume <= 50:
+                    vname = "hang_1"
+                else:
+                    vname = "hang"
+                self.st_vol_icon.set_name(vname)
                 pth_ds.set_class(self.st_vol_btn, "is-dim", muted or self.volume == 0)
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()

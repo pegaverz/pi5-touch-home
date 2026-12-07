@@ -87,6 +87,7 @@ class TestPalette(unittest.TestCase):
         self.assertIn(".ds.ds-dark.ds-home", css)
         self.assertIn(".ds .ds-home-clock", css)
         self.assertIn(".ds .ds-dock-btn", css)
+        self.assertIn(".ds .ds-dock-frame", css)
         self.assertIn(".ds .ds-glass-wrap", css)
         self.assertIn(".ds .ds-wp-card", css)
         self.assertIn(".ds .ds-foot", css)

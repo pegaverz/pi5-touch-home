@@ -25,9 +25,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import android as pth_android  # noqa: E402
+import app_icons as pth_app_icons  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -281,84 +283,127 @@ class TilesManager:
         overlay.add_overlay(self.ctx_menu.backdrop)
 
     # ------------------------------------------------------------------
-    # KEZDŐLAPI ALSÓ DOKK (1..12 valódi app-ikon + Összes app, iPad-dokk stílus)
+    # KEZDŐLAPI ALSÓ DOKK (1..12 valódi app-ikon iPad-keretben + Összes app)
     # ------------------------------------------------------------------
-    @staticmethod
-    def _brand_style(name, url=""):
-        key = (name + " " + url).lower()
-        if "youtube" in key and "music" in key:
-            return ((217, 37, 37), "YM")
-        if "youtube" in key:
-            return ((204, 34, 34), "▶")
-        if "homeassistant" in key or "home assistant" in key:
-            return ((24, 144, 208), "HA")
-        if "spotify" in key:
-            return ((29, 185, 84), "Sp")
-        if "netflix" in key:
-            return ((184, 29, 36), "N")
-        if "disney" in key:
-            return ((28, 72, 168), "D+")
-        if "böngésző" in key or "chromium" in key or url.rstrip("/").endswith("://www.google.com"):
-            return ((45, 114, 198), "Bö")
-        # Determinisztikus harmonikus árnyalat a névből
-        palette = (
-            (38, 108, 128), (46, 116, 86), (132, 74, 126),
-            (168, 92, 46), (56, 88, 146), (112, 98, 48),
+    def _set_frame_content(self, frame, icon_sz, icon_dp, pad_px, kind, payload=None):
+        self.m.clear(frame)
+        frame.remove_css_class("is-cutout")
+        frame.remove_css_class("is-neutral")
+        if kind == "gicon" and payload is not None:
+            frame.add_css_class("is-cutout")
+            img = Gtk.Image(
+                gicon=payload,
+                pixel_size=max(20, icon_sz - 2 * pad_px),
+                halign=Gtk.Align.CENTER,
+                valign=Gtk.Align.CENTER,
+            )
+            frame.append(img)
+            return
+        if kind == "icon_name" and payload:
+            frame.add_css_class("is-cutout")
+            img = Gtk.Image(
+                icon_name=payload,
+                pixel_size=max(20, icon_sz - 2 * pad_px),
+                halign=Gtk.Align.CENTER,
+                valign=Gtk.Align.CENTER,
+            )
+            frame.append(img)
+            return
+        if kind == "file" and payload and os.path.isfile(payload):
+            need_pad = pth_app_icons.image_needs_padding(payload)
+            target_sz = max(20, icon_sz - 2 * pad_px) if need_pad else icon_sz
+            tex = None
+            try:
+                if payload.lower().endswith(".svg"):
+                    with open(payload, "rb") as f:
+                        tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(f.read()))
+                else:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(payload, target_sz, target_sz, True)
+                    tex = Gdk.Texture.new_for_pixbuf(pb)
+            except Exception:
+                tex = None
+            if tex is not None:
+                if need_pad:
+                    frame.add_css_class("is-cutout")
+                    pic = Gtk.Picture.new_for_paintable(tex)
+                    pic.set_size_request(target_sz, target_sz)
+                    pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+                    pic.set_halign(Gtk.Align.CENTER)
+                    pic.set_valign(Gtk.Align.CENTER)
+                    frame.append(pic)
+                else:
+                    pic = Gtk.Picture.new_for_paintable(tex)
+                    pic.set_size_request(icon_sz, icon_sz)
+                    pic.set_content_fit(Gtk.ContentFit.COVER)
+                    pic.set_halign(Gtk.Align.FILL)
+                    pic.set_valign(Gtk.Align.FILL)
+                    frame.append(pic)
+                return
+
+        # Egységes semleges tartalék ikon a src/icons készletből (monogram nélkül)
+        frame.add_css_class("is-neutral")
+        svg_name = payload if isinstance(payload, str) else "webapp_fallback"
+        ic = pth_ds.Icon(svg_name, size_dp=max(18, round(icon_dp * 0.54)))
+        pal = pth_design.palette(self.app.current_ds_theme())
+        ic.set_color(pal["glass_fg"])
+        ic.widget.set_halign(Gtk.Align.CENTER)
+        ic.widget.set_valign(Gtk.Align.CENTER)
+        if hasattr(self.app, "dock_fallback_icons"):
+            self.app.dock_fallback_icons.append(ic)
+        frame.append(ic.widget)
+
+    def _dock_icon_frame(self, tile_cfg, icon_sz, icon_dp, pad_px):
+        frame = Gtk.Box(
+            width_request=icon_sz,
+            height_request=icon_sz,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            css_classes=["ds-dock-frame"],
         )
-        col = palette[sum(ord(c) for c in (name or "A")) % len(palette)]
-        words = [w for w in re.split(r"[\s._-]+", (name or "A").strip()) if w]
-        if len(words) >= 2:
-            mono = (words[0][0] + words[1][0]).upper()
-        else:
-            mono = (words[0][:2] if words else "A").capitalize()
-        return (col, mono)
-
-    def _find_webapp_icon_path(self, url):
-        host = (urllib.parse.urlparse(url or "").hostname or "").lower().removeprefix("www.")
-        if not host:
-            return None
-        apps_dir = getattr(self.m, "USER_APPS", os.path.expanduser("~/.local/share/applications"))
-        icons_dir = getattr(self.m, "USER_ICONS", os.path.expanduser("~/.local/share/icons/hicolor"))
-        try:
-            names = [f for f in os.listdir(apps_dir)
-                     if f.startswith("chrome-") and f.endswith(".desktop")]
-        except OSError:
-            return None
-        for fn in names:
-            if host not in fn.lower():
-                continue
-            stem = fn[:-len(".desktop")]
-            for sz in ("128x128", "256x256", "512x512", "48x48"):
-                cand = os.path.join(icons_dir, sz, "apps", f"{stem}.png")
-                if os.path.isfile(cand):
-                    return cand
-        return None
-
-    def _dock_icon_widget(self, tile_cfg, name, size_px):
+        frame.set_overflow(Gtk.Overflow.HIDDEN)
         ttype = (tile_cfg or {}).get("type", "webapp")
+
         if ttype == "app":
             did = (tile_cfg or {}).get("desktop_id") or ""
             try:
                 info = Gio.DesktopAppInfo.new(did) if did else None
                 gi_icon = info.get_icon() if info else None
                 if gi_icon is not None:
-                    return Gtk.Image(gicon=gi_icon, pixel_size=size_px)
+                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
+                    return frame
             except Exception:
                 pass
         elif ttype == "browser":
+            for df in ("/var/lib/snapd/desktop/applications/chromium_chromium.desktop",):
+                if os.path.isfile(df):
+                    try:
+                        info = Gio.DesktopAppInfo.new_from_filename(df)
+                        gi_icon = info.get_icon() if info else None
+                        if gi_icon is not None:
+                            self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
+                            return frame
+                    except Exception:
+                        pass
             for cand in ("chromium.desktop", "chromium_chromium.desktop", "chromium-browser.desktop"):
                 try:
                     info = Gio.DesktopAppInfo.new(cand)
                     gi_icon = info.get_icon() if info else None
                     if gi_icon is not None:
-                        return Gtk.Image(gicon=gi_icon, pixel_size=size_px)
+                        self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
+                        return frame
                 except Exception:
                     pass
+            for png in ("/snap/chromium/current/chromium.png",
+                        "/snap/chromium/current/meta/gui/icon.png"):
+                if os.path.isfile(png):
+                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", png)
+                    return frame
             disp = Gdk.Display.get_default()
             theme = Gtk.IconTheme.get_for_display(disp) if disp else None
             for iname in ("chromium", "chromium-browser", "web-browser"):
                 if theme is not None and theme.has_icon(iname):
-                    return Gtk.Image(icon_name=iname, pixel_size=size_px)
+                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "icon_name", iname)
+                    return frame
         elif ttype == "android":
             pkg = str((tile_cfg or {}).get("package") or "").strip()
             if pkg:
@@ -366,68 +411,42 @@ class TilesManager:
                     info = Gio.DesktopAppInfo.new(f"waydroid.{pkg}.desktop")
                     gi_icon = info.get_icon() if info else None
                     if gi_icon is not None:
-                        return Gtk.Image(gicon=gi_icon, pixel_size=size_px)
+                        self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
+                        return frame
                 except Exception:
                     pass
                 png = os.path.expanduser(f"~/.local/share/waydroid/data/icons/{pkg}.png")
                 if os.path.isfile(png):
-                    pic = Gtk.Picture(width_request=size_px, height_request=size_px,
-                                      content_fit=Gtk.ContentFit.CONTAIN)
-                    pic.set_filename(png)
-                    return pic
+                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", png)
+                    return frame
+            self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "fallback", "android")
+            return frame
         elif ttype == "webapp":
-            url = (tile_cfg or {}).get("url") or ""
-            png = self._find_webapp_icon_path(url)
-            if png:
-                pic = Gtk.Picture(width_request=size_px, height_request=size_px,
-                                  content_fit=Gtk.ContentFit.CONTAIN)
-                pic.set_filename(png)
-                return pic
+            url = pth_settings.resolve_tile_url(tile_cfg or {}, self.m.SETTINGS) or ""
+            local_png = pth_app_icons.find_local_webapp_icon(url)
+            if local_png:
+                self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", local_png)
+                return frame
+            cached = pth_app_icons.cached_icon_path(url)
+            if cached:
+                self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", cached)
+                return frame
+            self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "fallback", "webapp_fallback")
+            if url and not os.environ.get("PTH_DEMO_NO_ICON_NET"):
+                def work(u=url, fr=frame, sz=icon_sz, idp=icon_dp, pd=pad_px):
+                    path = pth_app_icons.fetch_and_cache_webapp_icon(u)
+                    if not path:
+                        return
+                    def apply_it():
+                        if fr.get_parent() is not None:
+                            self._set_frame_content(fr, sz, idp, pd, "file", path)
+                        return False
+                    GLib.idle_add(apply_it)
+                threading.Thread(target=work, daemon=True).start()
+            return frame
 
-        # Szép kerekített ikon-lap monogrammal / jellel, ha nincs telepített PNG ikon
-        url = (tile_cfg or {}).get("url") or ""
-        col, mono = self._brand_style(name, url)
-        area = Gtk.DrawingArea(width_request=size_px, height_request=size_px,
-                               halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-
-        def draw(_a, cr, w, h, rgb=col, txt=mono):
-            s = min(w, h)
-            x0, y0 = (w - s) / 2.0, (h - s) / 2.0
-            r = s * 0.24
-            cr.new_sub_path()
-            cr.arc(x0 + s - r, y0 + r, r, -math.pi / 2, 0)
-            cr.arc(x0 + s - r, y0 + s - r, r, 0, math.pi / 2)
-            cr.arc(x0 + r, y0 + s - r, r, math.pi / 2, math.pi)
-            cr.arc(x0 + r, y0 + r, r, math.pi, 3 * math.pi / 2)
-            cr.close_path()
-            pat = cairo.LinearGradient(x0, y0, x0, y0 + s)
-            pat.add_color_stop_rgb(0.0, min(1.0, rgb[0] / 255.0 * 1.15),
-                                   min(1.0, rgb[1] / 255.0 * 1.15),
-                                   min(1.0, rgb[2] / 255.0 * 1.15))
-            pat.add_color_stop_rgb(1.0, rgb[0] / 255.0 * 0.85,
-                                   rgb[1] / 255.0 * 0.85,
-                                   rgb[2] / 255.0 * 0.85)
-            cr.set_source(pat)
-            cr.fill()
-            cr.set_source_rgb(1.0, 1.0, 1.0)
-            if txt == "▶":
-                cx, cy = x0 + s * 0.52, y0 + s * 0.50
-                d = s * 0.22
-                cr.move_to(cx - d * 0.72, cy - d)
-                cr.line_to(cx + d * 1.05, cy)
-                cr.line_to(cx - d * 0.72, cy + d)
-                cr.close_path()
-                cr.fill()
-            else:
-                cr.select_font_face("Ubuntu Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-                cr.set_font_size(s * (0.40 if len(txt) > 1 else 0.48))
-                ext = cr.text_extents(txt)
-                cr.move_to(x0 + (s - ext.width) / 2.0 - ext.x_bearing,
-                           y0 + (s - ext.height) / 2.0 - ext.y_bearing)
-                cr.show_text(txt)
-
-        area.set_draw_func(draw)
-        return area
+        self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "fallback", "webapp_fallback")
+        return frame
 
     def populate_home_grid(self, container):
         dp = pth_ds.dp
@@ -435,6 +454,7 @@ class TilesManager:
         self.m.clear(container)
         self.app.app_subs = {}
         self.app.all_tile_icon = None
+        self.app.dock_fallback_icons = []
         cfg = self.m.SETTINGS
         apps = self.m.APPS[:pth_settings.MAX_TILES]
         n = len(apps)
@@ -445,11 +465,11 @@ class TilesManager:
             if t.get("enabled", True)
         ][:pth_settings.MAX_TILES]
 
-        # Sok appnál sűrűbb ikonok és kisebb gomb-szélesség, így 12 app + Összes is befér 1 sorba
+        # Egységes iPad-stílusú keret: 64 dp (1–6), 56 dp (7–9), 48 dp (10–12)
         if n <= 6:
             icon_dp = S["home_dock_icon"]
             mode_cls = None
-            gap = dp(6)
+            gap = dp(8)
         elif n <= 9:
             icon_dp = S["home_dock_icon_mid"]
             mode_cls = "is-compact"
@@ -457,7 +477,7 @@ class TilesManager:
         else:
             icon_dp = S["home_dock_icon_sm"]
             mode_cls = "is-dense"
-            gap = dp(2)
+            gap = dp(3)
 
         row = Gtk.Box(spacing=gap, homogeneous=True)
         for pos in range(n):
@@ -473,42 +493,47 @@ class TilesManager:
     def _home_tile_button(self, name, sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls):
         dp = pth_ds.dp
         icon_sz = dp(icon_dp)
+        pad_px = dp(max(3, round(icon_dp * 0.08)))
         css = ["ds-dock-btn"]
         if mode_cls:
             css.append(mode_cls)
         if index is None:
             css.append("is-all")
         b = Gtk.Button(css_classes=css)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(4),
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(5),
                       halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
 
         if index is None:
-            icon = pth_ds.Icon("kezdolap", size_dp=max(16, round(icon_dp * 0.68)))
+            frame = Gtk.Box(width_request=icon_sz, height_request=icon_sz,
+                            halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                            css_classes=["ds-dock-frame", "is-neutral"])
+            frame.set_overflow(Gtk.Overflow.HIDDEN)
+            icon = pth_ds.Icon("kezdolap", size_dp=max(18, round(icon_dp * 0.54)))
             icon.set_color(pth_design.palette(self.app.current_ds_theme())["glass_fg"])
             self.app.all_tile_icon = icon
-            icon_box = Gtk.Box(width_request=icon_sz, height_request=icon_sz,
-                               halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-            icon_box.append(icon.widget)
             icon.widget.set_halign(Gtk.Align.CENTER)
             icon.widget.set_valign(Gtk.Align.CENTER)
-            icon.widget.set_hexpand(True)
-            icon.widget.set_vexpand(True)
-            box.append(icon_box)
+            frame.append(icon.widget)
+            box.append(frame)
             spin = None
         else:
-            icon_wrap = Gtk.Box(width_request=icon_sz, height_request=icon_sz,
-                                halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-            icon_wrap.append(self._dock_icon_widget(tile_cfg, name, icon_sz))
-            box.append(icon_wrap)
+            box.append(self._dock_icon_frame(tile_cfg, icon_sz, icon_dp, pad_px))
             spin = Gtk.Spinner(css_classes=["ds-spinner"], width_request=dp(16),
                                height_request=dp(16))
             spin.set_visible(False)
 
-        n_lbl = pth_ds.label(name, ("ds-dock-name",), xalign=0.5,
-                             halign=Gtk.Align.CENTER, ellipsize=False)
-        if mode_cls == "is-dense" and len(name) > 10:
-            n_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            n_lbl.set_max_width_chars(10)
+        n_lbl = Gtk.Label(
+            label=name,
+            css_classes=["ds-dock-name"],
+            xalign=0.5,
+            halign=Gtk.Align.CENTER,
+            justify=Gtk.Justification.CENTER,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD,
+            lines=2,
+            ellipsize=Pango.EllipsizeMode.END,
+            max_width_chars=12,
+        )
         box.append(n_lbl)
 
         # Az alcím csak élő állapotnál (Android) vagy .launching / .launch-err alatt jelenik meg,

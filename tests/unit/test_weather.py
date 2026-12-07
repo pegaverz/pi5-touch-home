@@ -74,9 +74,12 @@ class TestWeatherParser(unittest.TestCase):
             self.assertIsNone(weather.parse_open_meteo(bad))
 
     def test_demo_weather_modes(self):
-        d = weather.demo_weather("1")
+        dec = datetime.datetime(2026, 12, 7, 11, 15)
+        d = weather.demo_weather("1", now=dec, sunrise="07:17", sunset="15:53")
         self.assertIsNotNone(d)
         self.assertEqual(len(d["daily"]), 3)
+        self.assertLess(d["current"]["temp"], 10)
+        self.assertEqual((d["sunrise"], d["sunset"]), ("07:17", "15:53"))
         self.assertIsNone(weather.demo_weather("offline"))
 
 

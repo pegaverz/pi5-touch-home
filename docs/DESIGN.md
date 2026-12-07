@@ -93,7 +93,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | Szakaszcím | 16 | 600 | mondatkezdő, halvány |
 | Alcím, megjegyzés, állapotsor | 16 | 400 | halvány (1. lépcsőben 14 volt) |
 | Kategória összefoglalója | 15 | 400 | halvány (1. lépcsőben 13 volt) |
-| Dokk appnév | 14 | 600 | alkalmazás rövid neve az alsó dokkban (újonnan felvéve a tablet dokkhoz) |
+| Dokk appnév | 14 | 600 | alkalmazás rövid neve a dokkban (10–12 appnál `13 dp`, max. 2 sor) |
 | Dokk alcím | 13 | 400 | élő állapot (pl. Android) vagy napnevek, a legkisebb olvasható méret |
 
 ### Térköz és méretek
@@ -143,6 +143,7 @@ Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
 | Üvegkártya áttetsző felülete | `sheet` 80% átlátszatlansággal az elmosott háttérképen | `#121c28` (`rail`/`sheet` közti) 78% átlátszatlansággal |
 | Üvegkártya keret / elválasztó | `#ffffff` 65% / `#0d131a` 10% | `#ffffff` 14% / `#ffffff` 10% |
 | Háttérkép fölötti tinta (óra, felső ikon) | `#f8fafb` (`sky_fg`), másodlagos `#dce5ec` (`sky_dim`) lágy sötétítő rétegen | ugyanígy |
+| Dokk ikon-keret (átlátszó szélű ikonhoz) | `#ffffff` 92% (`dock_frame_bg`), semleges / Összes keret: `#0d131a` 8% (`glass_inner`) | `#ffffff` 90% (`dock_frame_bg`), semleges keret: `#ffffff` 12% |
 
 Kontraszt (unittesztben ellenőrizve, mindkét témában, mindhárom kiemelőszínnel): szöveg ≥ 7:1,
 halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név ≥ 7:1, az összefoglaló
@@ -447,35 +448,45 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
     18 dp`) a pontos képernyőpozíciójuk alapján rajzolják ki az elmosott hátteret – futás
     közben nincs elmosási CPU/GPU-terhelés.
 - **Felső ikon-sáv (`44 dp` érintési cél, `24 dp` oldalmargó):**
-  - Bal oldalon kis áttetsző kapszulagombok (`wifi`, `bluetooth`, `hang` `20 dp` ikonok) –
-    koppintásra közvetlenül a megfelelő Beállítások-oldal nyílik (`halozat/wifi`,
-    `halozat/bluetooth`, `hang`). Technikai adatok (tápfeszültség, CPU, RAM, hőmérséklet)
-    **nem** szerepelnek a kezdőlapon (elérhetők a Rendszer / Névjegy oldalakon).
+  - Bal oldalon kis áttetsző kapszulagombok (`20 dp` állapotjelző saját ikonok):
+    - *WiFi:* jelerősség 0–4 fokozatban (`wifi_0`…`wifi_3`, `halozat`), kapcsolat nélkül
+      áthúzott (`wifi_off`), koppintásra `halozat/wifi`.
+    - *Bluetooth:* `bluetooth.svg`; csatlakoztatott eszköznél kiemelőszínű (`is-accent`) kapszula,
+      koppintásra `halozat/bluetooth`.
+    - *Hang:* hangerő-fokozat (`hang_low`, `hang_1`, `hang`), némítva áthúzott (`hang_mute`),
+      koppintásra `hang`.
+    - Technikai adatok (tápfeszültség, CPU, RAM, hőmérséklet) **nem** szerepelnek a kezdőlapon
+      (elérhetők a Rendszer / Névjegy oldalakon).
   - Jobb oldalon csak akkor jelenik meg figyelmeztető jelzés, ha valódi esemény van
     (alacsony tápfeszültség `warn`, aktív Távoli képernyő `accent`), mellette a Beállítások
     gomb (sarokban a `dot_linux` / `dot_app` frissítés-pöttyökkel) és a Bekapcsoló gomb.
-- **Középső rész (`36 dp` oldalmargó, függőlegesen középen):**
+- **Középső rész (`36 dp` oldalmargó, alulra igazítva a dokk fölé, hogy ne maradjon üres közép):**
   - **Bal oldal:** nagy óra (`clock`: `144 dp` 700 keskeny `tnum`), alatta dátum (`value_big`:
-    `26 dp`), alatta egy sorban az aktuális időjárás (`24 dp` vonalas időjárás-ikon + fok +
-    rövid magyar leírás).
-  - **Jobb oldal (`home_card_w = 432 dp` széles üvegkártyák, `12 dp` köz):**
+    `26 dp`). Az óra alatti dupla időjárás-sor megszűnt (az időjárás csak a jobb oldali
+    üvegkártyán szerepel).
+  - **Jobb oldal (`home_card_w = 432 dp` széles üvegkártyák, `8 dp` köz):**
     - *Időjárás üvegkártya (`src/weather.py`):* Open-Meteo (kulcs nélkül) a *Hely és idő*
       koordinátái alapján, 30 perces lemezes gyorsítótárral és saját `src/icons/weather_*.svg`
-      ikonokkal; jelenlegi adatok, napkelte / napnyugta (offline a `sun_events`-ből),
-      következő órák (3 órás lépéssel) és 3 napos előrejelzés. Net nélkül és gyorsítótár nélkül
-      a kártya és a hőfok-sor hibamentesen rejtőzik el (az utolsó mentett adat megmarad).
+      ikonokkal; jelenlegi adatok, napkelte / napnyugta (egységesen a `sun_events` forrásból,
+      így pontosan megegyezik a *Hely és idő* oldallal), következő órák (3 órás lépéssel) és
+      3 napos előrejelzés. Net nélkül és gyorsítótár nélkül a kártya hibamentesen rejtőzik el
+      (az utolsó mentett adat megmarad). A kártya fejléce közvetlenül a felső belső margónál
+      indul (`.ds-glass-body .ds-section` felső margója `0`).
     - *Időzítő üvegkártya:* megmarad minden meglévő funkció (`3, 5, 10, 15, 20, 30 perc`
       előbeállítások, futó állapotban `72 dp`-s `coil` visszaszámláló + `+1 perc`, `+5 perc`,
       `Leállítás`, `state.json` mentés, hang + `window.alarm` riasztás, `PTH_DEMO_TIMER` /
       `PTH_DEMO_ALARM`).
-- **Alsó üveg app-dokk (`GlassCard`, középre rendezve, `18 dp` sarok):**
-  - 1–12 kitűzött app valódi ikonokkal (`Gio.DesktopAppInfo`, Android ikon, webes ikon /
-    generált monogram-ikon) + max. `14 dp`-s rövid név (Androidnál opcionális `13 dp`-s élő
-    állapotsor) + jobb szélen az „Összes app” (`kezdolap.svg`) gomb.
-  - Sok appnál az ikonméret (`44 → 38 → 34 dp`) és a cellaszélesség alkalmazkodik, így
-    legfeljebb 12 app + Összes app is rendezetten befér túlcsordulás nélkül.
-  - Megmarad a hosszú nyomás (`Szerkesztés` / `Eltávolítás`), a `.launching` pulzálás +
-    forgó jel és a `.launch-err` hibajelzés.
+- **Alsó üveg app-dokk (`GlassCard`, képernyő vízszintes közepén a waybar fölött, `18 dp` sarok):**
+  - 1–12 kitűzött app + jobb szélen `Összes app`, egységes kerekített négyzet (iPad-stílusú)
+    keretben: `64 dp` (1–6 app), `56 dp` (7–9 app), `48 dp` (10–12 app).
+  - Valódi app-ikonok (`src/app_icons.py`): `.desktop` / Waydroid ikonok, webes appoknál a
+    Chromium ikonja vagy a weboldalról gyorsítótárazott legnagyobb elérhető márkaikon (`manifest`,
+    `apple-touch-icon`, `favicon`); monogram nincs, ikon hiányában semleges `webapp_fallback.svg`
+    látszik. Átlátszó szélű ikonok egységes belső margót és fehér hátlapot kapnak a keretben.
+  - Alatta max. 2 soros név (`14 dp`, sok appnál `13 dp`), így a hosszabb magyar nevek (pl.
+    `Jegyzettömb`) is csonkolás nélkül olvashatók.
+  - Megmarad az Android élő állapotsor, a hosszú nyomás (`Szerkesztés` / `Eltávolítás`), a
+    `.launching` pulzálás + forgó jel és a `.launch-err` hibajelzés.
 - **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) `170 ms` áttűnés (`0 ms`, ha az
   animációk ki vannak kapcsolva).
 
@@ -568,3 +579,10 @@ Kezdőlap újratervezése (tablet-elrendezés, `tests/out/v03g/`): `01-kezdolap-
 `04-kezdolap-light-oboly-10app-720`, `05-kezdolap-dark-offline-720`,
 `06-kezdolap-light-terrakotta-1080`, `07-kezdolap-dark-erdos-10app-1080`, valamint
 `08-megjelenes-dark-720`, `09-megjelenes-light-720` (4 beépített + `~/Könyvtár/Képek` háttérválasztó).
+
+Kezdőlap javítókör (`tests/out/v03h/`): `01-kezdolap-dark-3app-720`,
+`02-kezdolap-light-10app-720`, `03-kezdolap-dark-timer-720`,
+`04-kezdolap-dark-offline-720`, `05-kezdolap-light-3app-1080`,
+`06-kezdolap-dark-10app-1080`, valamint `07-megjelenes-dark-sage-720` és
+`08-megjelenes-light-teal-720` (egységes iPad-ikonkeretek, középre zárt dokk,
+alsó óra, kártyamargó-javítás, állapotos felső sáv és kiemelőszín-minták).

@@ -619,9 +619,11 @@ class Choice:
         self.opts = {}
         for opt in options:
             key, text = opt[0], opt[1]
-            b = Gtk.Button(css_classes=["ds-choice-opt"])
+            has_sw = len(opt) > 2 and bool(opt[2])
+            css = ["ds-choice-opt", "has-swatch"] if has_sw else ["ds-choice-opt"]
+            b = Gtk.Button(css_classes=css)
             hb = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER)
-            if len(opt) > 2 and opt[2]:
+            if has_sw:
                 sw = Gtk.Box(css_classes=["ds-swatch"], valign=Gtk.Align.CENTER)
                 _swatch(sw, opt[2])
                 hb.append(sw)
@@ -810,8 +812,9 @@ class GlassCard:
         self._radius_dp = design.RADIUS["glass"] if radius_dp is None else radius_dp
         self.overlay = Gtk.Overlay(css_classes=["ds-glass-wrap"])
         self.overlay.set_overflow(Gtk.Overflow.HIDDEN)
+        self.overlay.set_hexpand(False)
         self.overlay.set_vexpand(False)
-        self.area = Gtk.DrawingArea(hexpand=True, vexpand=True)
+        self.area = Gtk.DrawingArea()
         self.area.set_draw_func(self._draw)
         self.overlay.set_child(self.area)
         self.body = Gtk.Box(orientation=orientation, spacing=spacing,
