@@ -25,6 +25,8 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 import android as pth_android  # noqa: E402
+import design as pth_design  # noqa: E402
+import ds as pth_ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 
@@ -279,9 +281,11 @@ class TilesManager:
     # KEZDŐLAPI CSEMPERÁCS (1..6 egy sor, 7..12 két sor, Összes mindig ott)
     # ------------------------------------------------------------------
     def populate_home_grid(self, container):
-        px = self.px
+        dp = pth_ds.dp
+        S = pth_design.SIZE
         self.m.clear(container)
         self.app.app_subs = {}
+        self.app.all_tile_icon = None
         cfg = self.m.SETTINGS
         apps = self.m.APPS[:pth_settings.MAX_TILES]
         n = len(apps)
@@ -300,10 +304,11 @@ class TilesManager:
             raw_idx = raw_indices[pos] if pos < len(raw_indices) else None
             return self._home_tile_button(name, sub, pos, state, raw_idx, two_rows, compact)
 
-        all_btn = self._home_tile_button("Összes", "minden app", None, "drawer", None, two_rows, compact)
+        all_btn = self._home_tile_button("Összes", "Minden app", None, "drawer", None, two_rows, compact)
+        gap = dp(S["plate_gap"])
 
         if not two_rows:
-            row = Gtk.Box(spacing=px(2), homogeneous=True, height_request=px(220))
+            row = Gtk.Box(spacing=gap, homogeneous=True, height_request=dp(S["home_tile_h"]))
             for i in range(n):
                 row.append(make_btn(i))
             row.append(all_btn)
@@ -311,8 +316,9 @@ class TilesManager:
         else:
             total = n + 1  # + Összes
             top_n = (total + 1) // 2
-            row1 = Gtk.Box(spacing=px(2), homogeneous=True, height_request=px(124))
-            row2 = Gtk.Box(spacing=px(2), homogeneous=True, height_request=px(124))
+            h = dp(S["home_tile_small_h"])
+            row1 = Gtk.Box(spacing=gap, homogeneous=True, height_request=h)
+            row2 = Gtk.Box(spacing=gap, homogeneous=True, height_request=h)
             for i in range(n):
                 (row1 if i < top_n else row2).append(make_btn(i))
             row2.append(all_btn)
@@ -320,26 +326,30 @@ class TilesManager:
             container.append(row2)
 
     def _home_tile_button(self, name, sub, index, state, raw_idx, two_rows, compact):
-        css = ["app"]
+        dp = pth_ds.dp
+        css = ["ds-home-tile"]
         if two_rows:
-            css.append("app-small")
+            css.append("is-small")
         elif compact:
-            css.append("app-compact")
+            css.append("is-compact")
+        if index is None:
+            css.append("is-all")
         b = Gtk.Button(css_classes=css)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        top = Gtk.Box(spacing=self.px(6))
-        s = self.m.label(
-            sub, ["app-sub", "mono"], ellipsize=Pango.EllipsizeMode.END,
-            width_chars=1, max_width_chars=1, hexpand=True,
-        )
-        spin = Gtk.Spinner(css_classes=["tile-spin"])
-        spin.set_visible(False)
+        top = Gtk.Box(spacing=dp(6))
+        s = pth_ds.label(sub, ("ds-home-tile-sub",), hexpand=True)
         top.append(s)
-        top.append(spin)
-        n_lbl = self.m.label(
-            name, ["app-name"], valign=Gtk.Align.END, vexpand=True,
-            ellipsize=Pango.EllipsizeMode.END, width_chars=1, max_width_chars=1,
-        )
+        if index is None:
+            icon = pth_ds.Icon("kezdolap")
+            icon.set_color(pth_design.palette(self.app.current_ds_theme())["dim"])
+            self.app.all_tile_icon = icon
+            top.append(icon.widget)
+        else:
+            spin = Gtk.Spinner(css_classes=["ds-spinner"], width_request=dp(18),
+                               height_request=dp(18))
+            spin.set_visible(False)
+            top.append(spin)
+        n_lbl = pth_ds.label(name, ("ds-home-tile-name",), valign=Gtk.Align.END, vexpand=True)
         box.append(top)
         box.append(n_lbl)
         b.set_child(box)

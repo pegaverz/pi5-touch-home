@@ -238,6 +238,7 @@ import audio as pth_audio  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
+import netops as pth_netops  # noqa: E402
 import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
@@ -1291,7 +1292,11 @@ class Launcher(Gtk.Application):
         self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
         self._press_releases = 0
         self.dyn = None
+        self.home_sky_css = None
         self.colors = {}
+        self.ds_theme = "light"
+        self.all_tile_icon = None
+        self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
         self.timer_end = None      # datetime, ha fut
         self.timer_len = 0         # perc
         self.alarm_on = False
@@ -1367,6 +1372,9 @@ class Launcher(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), self.ds_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
         self.apply_design_css()
+        self.home_sky_css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), self.home_sky_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 3)
         _t_css_ms = (time.perf_counter() - _t_css0) * 1000.0
         pth_perf.mark("css_load", _t_css_ms)
 
@@ -1609,6 +1617,21 @@ class Launcher(Gtk.Application):
         demo = os.environ.get("PTH_DEMO_THEME")  # csak teszteléshez: light | dark | auto
         return demo if demo in ("light", "dark", "auto") else pth_design.theme_mode(SETTINGS)
 
+    def current_ds_theme(self):
+        return getattr(self, "ds_theme", "light")
+
+    def set_wifi_state(self, ssid, sig):
+        """Közös WiFi-állapot: kezdőlap állapotsora, Beállítások bal sáv és Hálózat oldal."""
+        self.wifi_state = (ssid, int(sig or 0)) if ssid else (None, 0)
+        if hasattr(self, "st_wifi"):
+            self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
+        fr = getattr(self, "settings_frame", None)
+        if fr is not None and self.stack.get_visible_child_name() == "settings":
+            fr.refresh_rail()
+            net = fr.impl("halozat")
+            if net is not None:
+                net.on_status()
+
     def _recolor(self):
         n = now()
         mode = self.theme_mode()
@@ -1616,19 +1639,44 @@ class Launcher(Gtk.Application):
         # Automatikusan a régi oldalak és a kezdőlap az élő égboltot követik (mint eddig),
         # rögzített témánál a nappali / éjszakai égbolt színét kapják.
         ground = sky_color(elev) if mode == "auto" else pth_design.FIXED_GROUND[mode]
+        rise, sset = sun_events(n.date())
+        ds_theme = pth_design.resolve_theme(mode, n, rise, sset, sun_up=elev > 0)
+        self.ds_theme = ds_theme
         if getattr(self, "settings_frame", None) is not None:
-            rise, sset = sun_events(n.date())
-            ds_theme = pth_design.resolve_theme(mode, n, rise, sset, sun_up=elev > 0)
             self.settings_frame.set_theme(ds_theme)
             if getattr(self, "first_run", None) is not None:
                 self.first_run.set_theme(ds_theme)
+        if hasattr(self, "home_page"):
+            for t in ("light", "dark"):
+                pth_ds.set_class(self.home_page, f"ds-{t}", t == ds_theme)
+            pth_ds.set_class(self.home_page, "is-auto", mode == "auto")
         preset = (SETTINGS.get("display") or {}).get("accent")
         c = pth_theme.build_palette(ground, preset)
+        ds_pal = pth_design.palette(ds_theme, preset)
+        if mode == "auto":
+            sky_light = pth_theme.luminance(ground) > 0.28
+            sky_dim = pth_theme.mix(c["fg"], ground, 0.30 if sky_light else 0.38)
+            sky_css = (
+                f"window:not(.alarm) .ds.ds-home.is-auto {{ background: {ground}; color: {c['fg']}; }}\n"
+                f"window:not(.alarm) .ds.ds-home.is-auto .ds-sky-fg {{ color: {c['fg']}; }}\n"
+                f"window:not(.alarm) .ds.ds-home.is-auto .ds-sky-dim {{ color: {sky_dim}; }}\n"
+                f"window:not(.alarm) .ds.ds-home.is-auto .ds-home-stat:active {{ background: {c['press']}; }}"
+            )
+        else:
+            sky_css = ""
+        if getattr(self, "home_sky_css", None) is not None and sky_css != getattr(self, "_home_sky_css", None):
+            self._home_sky_css = sky_css
+            self._css_load(self.home_sky_css, sky_css)
         if c != self.colors:
             self.colors = c
             self._css_load(self.dyn, DYN_CSS.format(**c))
-            if hasattr(self, "power_btn"):
-                self.power_btn.set_child(pth_power_menu.make_power_icon(c["fg"], px(40)))
+        if hasattr(self, "power_btn"):
+            key = (ds_theme, ds_pal["fg"])
+            if key != getattr(self, "_power_icon_key", None):
+                self._power_icon_key = key
+                self.power_btn.set_child(pth_power_menu.make_power_icon(ds_pal["fg"], pth_ds.dp(22)))
+        if getattr(self, "all_tile_icon", None) is not None:
+            self.all_tile_icon.set_color(ds_pal["dim"])
         if hasattr(self, "band"):
             if self.stack.get_visible_child_name() == "home":
                 self.band.queue_draw()
@@ -2006,42 +2054,52 @@ class Launcher(Gtk.Application):
 
     # ---------- kezdőlap ----------
     def _build_home(self):
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["page"])
+        dp = pth_ds.dp
+        S = pth_design.SIZE
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                       css_classes=["ds", "ds-home", f"ds-{self.current_ds_theme()}"],
+                       hexpand=True, vexpand=True)
+        self.home_page = page
 
         page.append(self._build_statusbar())
 
-        mid = Gtk.Box(spacing=0, vexpand=True)
+        mid = Gtk.Box(spacing=dp(24), vexpand=True,
+                      margin_start=dp(S["home_pad_x"]), margin_end=dp(S["home_pad_x"]))
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
-                       valign=Gtk.Align.CENTER, margin_start=px(64))
-        self.clock = label("", ["clock"])
-        self.date = label("", ["date"])
-        self.sun = label("", ["sun", "mono", "dim"], margin_top=px(14))
+                       valign=Gtk.Align.CENTER)
+        self.clock = pth_ds.label("", ("ds-home-clock", "ds-sky-fg"), ellipsize=False)
+        self.date = pth_ds.label("", ("ds-value-big", "ds-sky-fg"), ellipsize=False)
+        self.sun = pth_ds.label("", ("ds-row-sub", "ds-sky-dim"), margin_top=dp(6), ellipsize=False)
         for w in (self.clock, self.date, self.sun):
             left.append(w)
         mid.append(left)
         mid.append(self._build_timer())
         page.append(mid)
 
-        self.band = Gtk.DrawingArea(content_height=px(74), hexpand=True,
-                                    margin_start=0, margin_end=0, margin_top=px(18))
+        self.band = Gtk.DrawingArea(content_height=dp(S["home_band_h"]), hexpand=True,
+                                    margin_start=0, margin_end=0, margin_top=dp(8))
         self.band.set_draw_func(self._draw_band)
         page.append(self.band)
 
         self.apps_container = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL, spacing=px(2), margin_top=px(2))
+            orientation=Gtk.Orientation.VERTICAL, spacing=dp(S["plate_gap"]),
+            margin_top=dp(S["plate_gap"]))
         self.app_subs = {}
         self.rebuild_home_tiles()
         page.append(self.apps_container)
         return page
 
     def _build_statusbar(self):
-        bar = Gtk.Box(spacing=0, margin_top=px(8), margin_start=px(38), margin_end=px(38))
+        dp = pth_ds.dp
+        S = pth_design.SIZE
+        bar = Gtk.Box(spacing=dp(4), css_classes=["ds-home-bar"])
 
-        def stat(key, cb):
-            b = Gtk.Button(css_classes=["stat"])
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            k = label(key, ["key", "mono"])
-            v = label("…", ["val"], ellipsize=Pango.EllipsizeMode.END, max_width_chars=18)
+        def stat(key, cb, max_ch=20):
+            b = Gtk.Button(css_classes=["ds-home-stat"])
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            k = pth_ds.label(key, ("ds-rail-sum", "ds-sky-dim"), ellipsize=False)
+            v = pth_ds.label("…", ("ds-value", "ds-sky-fg"))
+            v.set_max_width_chars(max_ch)
             box.append(k)
             box.append(v)
             b.set_child(box)
@@ -2049,61 +2107,56 @@ class Launcher(Gtk.Application):
             bar.append(b)
             return b, v
 
-        _, self.st_wifi = stat("WIFI", lambda: self.open_settings("halozat/wifi"))
-        _, self.st_bt = stat("HANGSZÓRÓ", lambda: self.open_settings("halozat/bluetooth"))
+        _, self.st_wifi = stat("WiFi", lambda: self.open_settings("halozat/wifi"), max_ch=22)
+        _, self.st_bt = stat("Hangszóró", lambda: self.open_settings("halozat/bluetooth"), max_ch=18)
 
-        vol = Gtk.Box(spacing=0, margin_start=px(10), css_classes=["stat"])
-        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_end=px(20))
-        vbox.append(label("HANGERŐ", ["key", "mono"]))
-        self.st_vol = label("…", ["val"], width_chars=5)
-        vbox.append(self.st_vol)
-        vol.append(vbox)
+        vol = Gtk.Box(spacing=dp(4), valign=Gtk.Align.CENTER)
+        _, self.st_vol = stat("Hangerő", lambda: self.open_settings("hang"), max_ch=6)
+        self.st_vol.set_width_chars(5)
         for txt, step in (("−", -5), ("+", 5)):
-            b = Gtk.Button(label=txt, css_classes=["vol-btn"], width_request=px(84),
-                           margin_start=px(2))
-            b.connect("clicked", lambda _b, st=step: self._vol_step(st))
+            b = pth_ds.button(txt, lambda st=step: self._vol_step(st), valign=Gtk.Align.CENTER)
+            b.add_css_class("is-square")
             vol.append(b)
         bar.append(vol)
 
         bar.append(Gtk.Box(hexpand=True))
 
-        self.st_vnc_btn = Gtk.Button(css_classes=["vnc-live"], margin_end=px(8))
-        vnc_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        vnc_box.append(label("TÁVOLI", ["key", "mono"]))
-        self.st_vnc = label("VNC aktív", ["val"])
-        vnc_box.append(self.st_vnc)
-        self.st_vnc_btn.set_child(vnc_box)
-        self.st_vnc_btn.connect("clicked", lambda *_: self.open_settings("szolgaltatasok/vnc"))
+        self.st_vnc_btn = pth_ds.button("VNC aktív", lambda: self.open_settings("szolgaltatasok/vnc"),
+                                        kind="primary", valign=Gtk.Align.CENTER)
+        self.st_vnc = self.st_vnc_btn.get_child()
         self.st_vnc_btn.set_visible(False)
         bar.append(self.st_vnc_btn)
 
-        self.st_power_btn, self.st_power = stat("TÁP", lambda: self.open_settings("rendszer"))
-        _, self.st_load = stat("CPU · RAM · HŐ", lambda: self.open_settings("rendszer/nevjegy"))
+        self.st_power_btn, self.st_power = stat("Táp", lambda: self.open_settings("rendszer"), max_ch=8)
+        _, self.st_load = stat("CPU, RAM, hő", lambda: self.open_settings("rendszer/nevjegy"), max_ch=24)
 
-        self.st_settings_btn = Gtk.Button(css_classes=["settings-btn"], margin_start=px(8))
+        self.st_settings_btn = pth_ds.button("Beállítások", lambda: self.show("settings"),
+                                             valign=Gtk.Align.CENTER)
         st_ov = Gtk.Overlay()
-        st_ov.set_child(label("Beállítások", ["val"], xalign=0.5,
-                              margin_start=px(28), margin_end=px(28)))
-        st_dots = Gtk.Box(spacing=px(6), halign=Gtk.Align.END, valign=Gtk.Align.START,
-                          margin_top=px(10), margin_end=px(10))
-        self.st_dot_linux = pth_updates.make_dot("upd-dot-linux", px)
-        self.st_dot_app = pth_updates.make_dot("upd-dot-app", px)
+        st_ov.set_child(pth_ds.label("Beállítások", xalign=0.5, ellipsize=False))
+        st_dots = Gtk.Box(spacing=dp(4), halign=Gtk.Align.END, valign=Gtk.Align.START,
+                          margin_top=dp(4), margin_end=dp(4), can_target=False)
+        self.st_dot_linux = Gtk.Box(css_classes=["ds-dot", "ds-dot-linux"], can_target=False)
+        self.st_dot_app = Gtk.Box(css_classes=["ds-dot", "ds-dot-app"], can_target=False)
+        self.st_dot_linux.set_visible(False)
+        self.st_dot_app.set_visible(False)
         st_dots.append(self.st_dot_linux)
         st_dots.append(self.st_dot_app)
         st_ov.add_overlay(st_dots)
         self.st_settings_btn.set_child(st_ov)
-        self.st_settings_btn.connect("clicked", lambda *_: self.show("settings"))
         bar.append(self.st_settings_btn)
 
-        self.power_btn = Gtk.Button(css_classes=["power-btn"], margin_start=px(4),
-                                    width_request=px(88), height_request=px(80))
-        self.power_btn.set_child(pth_power_menu.make_power_icon("#e8edf2", px(40)))
-        self.power_btn.connect("clicked", lambda *_: self.power_menu.toggle())
+        self.power_btn = pth_ds.button("", lambda: self.power_menu.toggle(),
+                                       valign=Gtk.Align.CENTER)
+        self.power_btn.add_css_class("is-square")
+        self.power_btn.set_child(pth_power_menu.make_power_icon(
+            pth_design.palette(self.current_ds_theme())["fg"], dp(S["icon"] - 2)))
         bar.append(self.power_btn)
         return bar
 
     # ---------- fénysáv ----------
     def _draw_band(self, _area, cr, w, h):
+        dp = pth_ds.dp
         n = now()
         day = n.date()
         midnight = datetime.datetime(day.year, day.month, day.day).astimezone()
@@ -2111,7 +2164,7 @@ class Launcher(Gtk.Application):
         if self._band_cache is None or self._band_cache[0] != key:
             surf = cairo.ImageSurface(cairo.FORMAT_RGB24, max(1, w), max(1, h))
             scr = cairo.Context(surf)
-            step = px(4)
+            step = max(2, dp(3))
             for x in range(0, w, step):
                 t = midnight + datetime.timedelta(hours=24 * x / w)
                 scr.set_source_rgb(*_rgb(sky_color(sun_elevation(t))))
@@ -2133,15 +2186,15 @@ class Launcher(Gtk.Application):
                     ink_memo[x] = ink
             return ink
 
-        def text(s, x, y, size=20, align=0.0):
-            size, x, y = px(size), x, px(y)
+        def text(s, x, y, size_dp=15, align=0.0):
+            size_px = dp(size_dp)
             layout = PangoCairo.create_layout(cr)
             layout.set_font_description(
-                Pango.FontDescription.from_string(f"Ubuntu Sans Mono {size}px"))
+                Pango.FontDescription.from_string(f"Ubuntu Sans {size_px}px"))
             layout.set_text(s, -1)
             tw, _th = layout.get_pixel_size()
-            x0 = max(px(4), min(w - tw - px(4), x - tw * align))
-            cr.move_to(x0, y)
+            x0 = max(dp(4), min(w - tw - dp(4), x - tw * align))
+            cr.move_to(x0, dp(y))
             cr.set_source_rgb(*_rgb(ink_at(x0 + tw / 2)))
             PangoCairo.show_layout(cr, layout)
 
@@ -2152,18 +2205,18 @@ class Launcher(Gtk.Application):
         for hh in (6, 12, 18):
             x = w * hh / 24
             cr.set_source_rgba(*_rgb(ink_at(x)), 0.5)
-            cr.rectangle(x, h - px(12), px(2), px(12))
+            cr.rectangle(x, h - dp(8), max(1, dp(1)), dp(8))
             cr.fill()
 
         rise, sset = sun_events(day)
         if rise and sset:
-            text(f"↑ {hm(rise)}", xof(rise) + px(10), 10)
-            text(f"{hm(sset)} ↓", xof(sset) - px(10), 10, align=1.0)
+            text(f"↑ {hm(rise)}", xof(rise) + dp(8), 7)
+            text(f"{hm(sset)} ↓", xof(sset) - dp(8), 7, align=1.0)
 
         # most
         x = xof(n)
         cr.set_source_rgb(*_rgb(COIL if self.timer_end else "#ffffff"))
-        cr.rectangle(x - px(2), 0, px(4), h)
+        cr.rectangle(x - dp(1), 0, max(2, dp(3)), h)
         cr.fill()
 
     def _sun_text(self, n):
@@ -2172,44 +2225,52 @@ class Launcher(Gtk.Application):
             self.sun.set_label("")
             return
         if n < rise:
-            txt = f"napkelte {hm(rise)} · {dur((rise - n).total_seconds() / 60)} múlva"
+            txt = f"Napkelte {hm(rise)}, {dur((rise - n).total_seconds() / 60)} múlva"
         elif n < sset:
-            txt = f"naplemente {hm(sset)} · még {dur((sset - n).total_seconds() / 60)} világos"
+            txt = f"Naplemente {hm(sset)}, még {dur((sset - n).total_seconds() / 60)} világos"
         else:
             r2, _ = sun_events(n.date() + datetime.timedelta(days=1))
-            txt = (f"lement {hm(sset)}-kor · holnap kel {hm(r2)}" if r2
-                   else f"naplemente {hm(sset)}")
+            txt = (f"Lement {hm(sset)}-kor, holnap kel {hm(r2)}" if r2
+                   else f"Naplemente {hm(sset)}")
         self.sun.set_label(txt)
 
     # ---------- időzítő ----------
     def _build_timer(self):
-        self.tstack = Gtk.Stack(width_request=px(660), margin_end=px(56), hexpand=False,
-                                valign=Gtk.Align.CENTER,
+        dp = pth_ds.dp
+        S = pth_design.SIZE
+        self.tstack = Gtk.Stack(width_request=dp(S["home_timer_w"]), hexpand=False,
+                                valign=Gtk.Align.CENTER, hhomogeneous=True, vhomogeneous=True,
                                 transition_type=Gtk.StackTransitionType.CROSSFADE)
 
-        idle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
-        idle.append(label("IDŐZÍTŐ", ["t-title", "mono"], margin_bottom=px(10)))
-        grid = Gtk.Grid(row_spacing=px(2), column_spacing=px(2),
+        idle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8),
+                       valign=Gtk.Align.CENTER)
+        idle.append(pth_ds.label("Időzítő", ("ds-section", "ds-sky-dim"),
+                                 margin_top=0, margin_bottom=0, ellipsize=False))
+        gap = dp(S["plate_gap"])
+        grid = Gtk.Grid(row_spacing=gap, column_spacing=gap,
                         column_homogeneous=True, row_homogeneous=True)
+        corners = {0: "tl", 2: "tr", 3: "bl", 5: "br"}
         for i, m in enumerate(TIMER_PRESETS):
-            b = Gtk.Button(height_request=px(132))
+            css = ["ds-home-tbtn"] + ([corners[i]] if i in corners else [])
+            b = Gtk.Button(css_classes=css, height_request=dp(S["row2"]))
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-            box.append(label(str(m), ["t-preset"], xalign=0.5))
-            box.append(label("perc", ["t-unit", "mono"], xalign=0.5))
+            box.append(pth_ds.label(str(m), ("ds-title",), xalign=0.5, ellipsize=False))
+            box.append(pth_ds.label("perc", ("ds-row-sub",), xalign=0.5, ellipsize=False))
             b.set_child(box)
             b.connect("clicked", lambda _b, mm=m: self._timer_start(mm))
             grid.attach(b, i % 3, i // 3, 1, 1)
         idle.append(grid)
         self.tstack.add_named(idle, "idle")
 
-        run_ = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["t-run"])
-        self.t_title = label("", ["t-title", "mono"])
-        self.t_left = label("", ["t-big"])
-        row = Gtk.Box(spacing=px(2), margin_top=px(6))
+        run_ = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.t_title = pth_ds.label("", ("ds-section", "ds-coil"), margin_top=0, margin_bottom=dp(4))
+        self.t_left = pth_ds.label("", ("ds-display-big", "ds-coil"), ellipsize=False)
+        row = Gtk.Box(spacing=gap, homogeneous=True, margin_top=dp(8))
         for txt, cb in (("+1 perc", lambda: self._timer_add(1)),
                         ("+5 perc", lambda: self._timer_add(5)),
                         ("Leállítás", self._timer_stop)):
-            b = Gtk.Button(label=txt, css_classes=["t-btn"], hexpand=True)
+            b = Gtk.Button(css_classes=["ds-home-tact"], height_request=dp(S["row"]), hexpand=True)
+            b.set_child(pth_ds.label(txt, xalign=0.5, ellipsize=False))
             b.connect("clicked", lambda *_a, f=cb: f())
             row.append(b)
         run_.append(self.t_title)
@@ -2217,11 +2278,12 @@ class Launcher(Gtk.Application):
         run_.append(row)
         self.tstack.add_named(run_, "run")
 
-        alarm = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.a_title = label("", ["t-title", "mono"])
+        alarm = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.a_title = pth_ds.label("", ("ds-section",), margin_top=0, margin_bottom=dp(4))
         alarm.append(self.a_title)
-        alarm.append(label("Lejárt.", ["t-big"]))
-        ok = Gtk.Button(label="Rendben", css_classes=["t-btn"], height_request=px(120))
+        alarm.append(pth_ds.label("Lejárt.", ("ds-display-big",), ellipsize=False))
+        ok = Gtk.Button(css_classes=["ds-home-tact"], height_request=dp(S["row"]), margin_top=dp(8))
+        ok.set_child(pth_ds.label("Rendben", xalign=0.5, ellipsize=False))
         ok.connect("clicked", lambda *_: self._alarm_stop())
         alarm.append(ok)
         self.tstack.add_named(alarm, "alarm")
@@ -2230,7 +2292,7 @@ class Launcher(Gtk.Application):
     def _timer_start(self, minutes):
         self.timer_len = minutes
         self.timer_end = now() + datetime.timedelta(minutes=minutes)
-        self.t_title.set_label(f"IDŐZÍTŐ · {minutes} PERC · KÉSZ {hm(self.timer_end)}")
+        self.t_title.set_label(f"Időzítő, {minutes} perc, kész {hm(self.timer_end)}")
         self.tstack.set_visible_child_name("run")
         self._timer_persist()
         self._tick()
@@ -2241,7 +2303,7 @@ class Launcher(Gtk.Application):
             self.timer_end += datetime.timedelta(minutes=minutes)
             self.timer_len += minutes
             self.t_title.set_label(
-                f"IDŐZÍTŐ · {self.timer_len} PERC · KÉSZ {hm(self.timer_end)}")
+                f"Időzítő, {self.timer_len} perc, kész {hm(self.timer_end)}")
             self._timer_persist()
             self._tick()
 
@@ -2285,7 +2347,7 @@ class Launcher(Gtk.Application):
             self._alarm_start()
             return
         self.timer_end = datetime.datetime.fromtimestamp(end).astimezone()
-        self.t_title.set_label(f"IDŐZÍTŐ · {length} PERC · KÉSZ {hm(self.timer_end)}")
+        self.t_title.set_label(f"Időzítő, {length} perc, kész {hm(self.timer_end)}")
         self.tstack.set_visible_child_name("run")
         self.band.queue_draw()
 
@@ -2293,7 +2355,7 @@ class Launcher(Gtk.Application):
         self.timer_end = None
         self._timer_persist()
         self.alarm_on = True
-        self.a_title.set_label(f"IDŐZÍTŐ · {self.timer_len} PERC")
+        self.a_title.set_label(f"Időzítő, {self.timer_len} perc")
         self.tstack.set_visible_child_name("alarm")
         self.show("home")
         # a launchert előre hozza (Kezdőlap gyorsbillentyű)
@@ -2401,21 +2463,15 @@ class Launcher(Gtk.Application):
         self._last_status_poll = time.monotonic()
 
         def wifi_done(_rc, out, _err):
-            ssid, sig = None, 0
-            for line in out.splitlines():
-                p = line.split(":")
-                if len(p) >= 3 and p[0] == "yes":
-                    ssid, sig = ":".join(p[1:-1]), int(p[-1] or 0)
-            self.st_wifi.set_label(f"{ssid}  {sig}%" if ssid else "nincs kapcsolat")
-            if self.stack.get_visible_child_name() == "settings":
-                self.settings_frame.refresh_rail()
-        run_async(["nmcli", "-t", "--escape", "no", "-f", "ACTIVE,SSID,SIGNAL",
+            nets = pth_netops.parse_wifi_list(out)
+            self.set_wifi_state(*pth_netops.active_wifi(nets))
+        run_async(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID",
                    "dev", "wifi", "list", "--rescan", "no"], wifi_done)
 
         def bt_done(_rc, out, _err):
             names = [ln.split(" ", 2)[2] for ln in out.splitlines()
                      if ln.startswith("Device ") and len(ln.split(" ", 2)) == 3]
-            self.st_bt.set_label(names[0] if names else "nincs csatlakoztatva")
+            self.st_bt.set_label(names[0] if names else "Nincs csatlakoztatva")
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
@@ -2491,16 +2547,13 @@ class Launcher(Gtk.Application):
             t = f"{temp / 1000:.0f} °C" if temp else "? °C"
             cpu = self._cpu_load()
             c = f"{cpu:.0f}%" if cpu is not None else "?%"
-            self.st_load.set_label(f"{c} · {self._ram()} · {t}")
+            self.st_load.set_label(f"{c}, {self._ram()}, {t}")
             if volt is None:
                 self.st_power.set_label("? V")
                 return
             self.st_power.set_label(f"{volt:.2f} V".replace(".", ","))
             low = volt < LOW_VOLT or (thr is not None and thr & 0x1)
-            if low:
-                self.st_power_btn.add_css_class("warn")
-            else:
-                self.st_power_btn.remove_css_class("warn")
+            pth_ds.set_class(self.st_power_btn, "is-warn", low)
             self.power_info = (volt, thr)
             # a látható kategóriát a keret 5 mp-es ütemezője frissíti; itt csak a sáv
             if self.stack.get_visible_child_name() == "settings":
@@ -2588,7 +2641,7 @@ class Launcher(Gtk.Application):
                 return
             muted = "MUTED" in out
             self.muted = muted
-            self.st_vol.set_label("néma" if muted else f"{self.volume}%")
+            self.st_vol.set_label("Néma" if muted else f"{self.volume}%")
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()
                 snd = self.settings_frame.impl("hang")

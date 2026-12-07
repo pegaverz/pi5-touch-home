@@ -19,6 +19,8 @@ MONO = "Ubuntu Sans Mono"     # csak gépi szövegekhez (parancs, IP, ujjlenyoma
 TYPE = {
     # név: (méret, súly, keskeny) – arány ~1,15 a 18-as törzsszöveg körül; a szürke
     # magyarázó sorok is legalább 15–16 dp-sek, hogy a konyhapulttól is olvashatók legyenek
+    "clock": (168, 700, True),     # kezdőlap nagy órája (tnum, konyhából olvasható, sűrűbb)
+    "display_big": (96, 700, True), # tisztítási és időzítő-visszaszámláló szám (tnum)
     "title": (34, 700, True),       # kategória- és aloldalcím (a kezdőlap órájának hangja)
     "value_big": (26, 700, True),   # csúszka értéke (pl. 100%)
     "rail_title": (24, 700, True),  # „Beállítások” a sáv tetején
@@ -53,6 +55,12 @@ SIZE = {
     "seg_gap": 3,
     "level": 44,          # a csúszka érintési sávja
     "plate_gap": 1,       # sorok közti rés (a lap színe látszik át)
+    "home_bar_pad_x": 24,
+    "home_pad_x": 36,
+    "home_timer_w": 408,
+    "home_tile_h": 112,   # kezdőlapi csempe 1 sorban (1–6 csempe)
+    "home_tile_small_h": 68,  # 7–12 csempe két sorban (megegyezik a row2-vel)
+    "home_band_h": 44,
 }
 RADIUS = {
     "surface": 0,         # lap és sáv: a képernyő széléig érő felület
@@ -150,6 +158,9 @@ def palette(name, accent=None):
         "accent_mark": acc_mark,
         "danger": "#b3392b" if light else "#a83a2f",
         "danger_fg": "#f5f8fb",
+        "coil": pth_theme.COIL,
+        "warn": pth_theme.WARN,
+        "warn_fg": "#111111",
         "dot_linux": pth_theme.DOT_LINUX,
         "dot_app": pth_theme.DOT_APP,
     }
@@ -245,8 +256,30 @@ STATIC = """
 .ds .ds-value-big { font-size: 26px; font-weight: 700; font-stretch: condensed;
                     font-feature-settings: "tnum"; }
 .ds .ds-chev { font-size: 24px; font-weight: 400; margin-left: 4px; }
-.ds.ds-clean .ds-value-big { font-size: 96px; }
+.ds .ds-display-big, .ds.ds-clean .ds-value-big { font-size: 96px; font-weight: 700;
+    font-stretch: condensed; font-feature-settings: "tnum"; }
 .ds .ds-cell { padding: 12px 20px 16px 20px; }
+
+.ds .ds-home-bar { padding: 8px 24px 0 24px; }
+.ds .ds-home-stat { min-height: 44px; padding: 4px 10px; border-radius: 8px; }
+.ds .ds-home-clock { font-size: 168px; font-weight: 700; font-stretch: condensed;
+    font-feature-settings: "tnum"; letter-spacing: -4px; margin-top: -16px; margin-bottom: -18px; }
+.ds .ds-home-tbtn { min-height: 68px; padding: 6px 8px; border-radius: 0; }
+.ds .ds-home-tbtn.tl { border-top-left-radius: 10px; }
+.ds .ds-home-tbtn.tr { border-top-right-radius: 10px; }
+.ds .ds-home-tbtn.bl { border-bottom-left-radius: 10px; }
+.ds .ds-home-tbtn.br { border-bottom-right-radius: 10px; }
+.ds .ds-home-tact { min-height: 56px; padding: 0 12px; border-radius: 0; }
+.ds .ds-home-tact label { font-size: 17px; font-weight: 600; }
+.ds .ds-home-tact:first-child { border-top-left-radius: 10px; border-bottom-left-radius: 10px; }
+.ds .ds-home-tact:last-child { border-top-right-radius: 10px; border-bottom-right-radius: 10px; }
+.ds .ds-home-tile { border-radius: 0; padding: 12px 16px; }
+.ds .ds-home-tile.is-compact { padding: 10px 14px; }
+.ds .ds-home-tile.is-small { padding: 8px 14px; }
+.ds .ds-home-tile-name { font-size: 34px; font-weight: 700; font-stretch: condensed; }
+.ds .ds-home-tile.is-compact .ds-home-tile-name { font-size: 26px; }
+.ds .ds-home-tile.is-small .ds-home-tile-name { font-size: 24px; }
+.ds .ds-home-tile-sub { font-size: 15px; }
 
 .ds .ds-btn { font-size: 17px; font-weight: 600; min-height: 44px; padding: 0 20px;
               border-radius: 8px; }
@@ -341,6 +374,35 @@ COLORS = """
     border-color: {accent_mark}; }}
 {T} entry.ds-entry text, {T} passwordentry.ds-entry text {{ color: {fg}; }}
 {T} entry.ds-entry image, {T} passwordentry.ds-entry image {{ color: {dim}; }}
+
+{T}.ds-home {{ background: {rail}; color: {rail_fg}; }}
+{T}.ds-home .ds-sky-fg {{ color: {rail_fg}; }}
+{T}.ds-home .ds-sky-dim {{ color: {rail_dim}; }}
+{T} .ds-home-stat, {T} .ds-home-stat:hover, {T} .ds-home-stat:focus, {T} .ds-home-stat:focus-visible {{ background: transparent; }}
+{T} .ds-home-stat:active {{ background: {rail_press}; }}
+{T} .ds-home-stat.is-warn, {T} .ds-home-stat.is-warn:hover, {T} .ds-home-stat.is-warn:focus, {T} .ds-home-stat.is-warn:active {{ background: {warn}; }}
+{T} .ds-home-stat.is-warn label, {T} .ds-home-stat.is-warn .ds-sky-dim {{ color: {warn_fg}; }}
+{T} .ds-home-tbtn, {T} .ds-home-tbtn:hover, {T} .ds-home-tbtn:focus,
+{T} .ds-home-tact, {T} .ds-home-tact:hover, {T} .ds-home-tact:focus,
+{T} .ds-home-tile, {T} .ds-home-tile:hover, {T} .ds-home-tile:focus {{ background: {plate}; color: {fg}; }}
+{T} .ds-home-tbtn:active, {T} .ds-home-tact:active, {T} .ds-home-tile:active {{ background: {plate_press}; }}
+{T} .ds-home-tile-sub {{ color: {dim}; }}
+{T} .ds-coil {{ color: {coil}; }}
+@keyframes ds-tile-pulse-{name} {{
+  0% {{ background-color: {accent}; }}
+  50% {{ background-color: {accent_press}; }}
+  100% {{ background-color: {accent}; }}
+}}
+{T} .ds-home-tile.launching, {T} .ds-home-tile.launching:hover, {T} .ds-home-tile.launching:focus, {T} .ds-home-tile.launching:active {{ background: {accent}; color: {accent_fg}; }}
+{T} .ds-home-tile.launching label, {T} .ds-home-tile.launching .ds-home-tile-sub {{ color: {accent_fg}; }}
+{T} .ds-home-tile.launching .ds-spinner {{ color: {accent_fg}; }}
+window:not(.no-anim) {T} .ds-home-tile.launching {{ animation: ds-tile-pulse-{name} 1.1s ease-in-out infinite; }}
+{T} .ds-home-tile.launch-err, {T} .ds-home-tile.launch-err:hover, {T} .ds-home-tile.launch-err:focus, {T} .ds-home-tile.launch-err:active {{ background: {danger}; color: {danger_fg}; }}
+{T} .ds-home-tile.launch-err label, {T} .ds-home-tile.launch-err .ds-home-tile-sub {{ color: {danger_fg}; }}
+window.alarm {T}.ds-home {{ background: {coil}; color: #111111; }}
+window.alarm {T}.ds-home label {{ color: #111111; }}
+window.alarm {T}.ds-home button, window.alarm {T}.ds-home button:hover, window.alarm {T}.ds-home button:focus {{ background: #111111; color: {coil}; }}
+window.alarm {T}.ds-home button label {{ color: {coil}; }}
 """
 
 
@@ -367,5 +429,5 @@ def build_css(ui_scale, accent=None):
     újratöltés nélkül). Kiemelőszín-váltáskor kell újraépíteni."""
     out = [scale_css(STATIC, dp_factor(ui_scale))]
     for name in ("light", "dark"):
-        out.append(COLORS.format(T=f".ds.ds-{name}", **palette(name, accent)))
+        out.append(COLORS.format(T=f".ds.ds-{name}", name=name, **palette(name, accent)))
     return "\n".join(out)

@@ -81,6 +81,8 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 
 | Szerep | Méret (dp) | Súly | Megjegyzés |
 | --- | ---: | --- | --- |
+| Kezdőlap órája | 168 | 700, keskeny | táblázatos számjegyek (`tnum`), konyhából olvasható |
+| Nagy kijelzőszám | 96 | 700, keskeny | tisztítási visszaszámláló és időzítő-számláló (`tnum`) |
 | Cím (kategória, aloldal) | 34 | 700, keskeny | a kezdőlap órájának hangja |
 | Csúszka értéke | 26 | 700, keskeny | táblázatos számjegyek |
 | Sáv címe („Beállítások”) | 24 | 700, keskeny | |
@@ -133,7 +135,8 @@ Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
 | Kiválasztott kategória foltja | sáv + 16% nappali kiemelőszín | lap + 24% éjszakai kiemelőszín |
 | Jelzőcsík és kiválasztott ikon | nappali kiemelőszín 20%-ban a szöveg felé | éjszakai kiemelőszín 40%-ban fehér felé |
 | Veszély | `#b3392b` | `#a83a2f` |
-| Időzítő (COIL) | `#ff5b1f` – nem a rendszer része, az időzítőé marad | |
+| Időzítő (`coil`) | `#ff5b1f` | `#ff5b1f` |
+| Figyelmeztetés (`warn`) | `#ffcc00` | `#ffcc00` |
 
 Kontraszt (unittesztben ellenőrizve, mindkét témában, mindhárom kiemelőszínnel): szöveg ≥ 7:1,
 halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név ≥ 7:1, az összefoglaló
@@ -416,14 +419,73 @@ maradt ki.
 
 ## 9. Kiterjesztés a többi felületre (következő lépcsők)
 
-- **Kezdőlap:** a háttér marad az élő égbolt (ez a rendszer forrása). Az állapotsor és az
-  időzítőrács a rendszer tipográfiáját kapja (mondatkezdő, monospace nélkül); a csempék szögletes
-  `surface` blokkok maradnak, a lenyomás `plate_press`. Rögzített témánál a nappali / éjszakai
-  égbolt (már most így működik).
-- **Összes app:** két panel ugyanezzel a sávval: bal oldalon kategóriák (Android, Linux, webappok)
-  élő darabszámmal, jobbra a rács; a kiválasztott kategória ugyanúgy fül.
-- **Alsó sáv (waybar):** a sáv színe = az éjszakai égbolt (`#0b121c`), feliratok a 16 dp-es
-  gombstílusban; a CSS-t a `design.py` palettájából lehet generálni (`config.sh` sablon).
+A cél egységes, sűrűbb, konyhai berendezéshez illő elrendezés `1280×720`-as alapméreten (nem
+telefonos óriásgombok), kizárólag a rendszer meglévő tokenjeivel és `src/icons/` ikonjaival.
+
+### 1. lépcső – Kezdőlap (megvalósítva)
+
+- **Háttér és téma:** az élő égbolt a forrás. `Automatikus` módban a háttér `sky_color(elev)`,
+  közvetlenül rajta `theme.build_palette(ground)` tinta (így szürkületben is olvasható);
+  `Világos` / `Sötét` módban a rendszer rögzített égboltja (`rail`: `#c4cfd8` / `#0b121c`)
+  `rail_fg` / `rail_dim` tintával. A kártyák és gombok a feloldott `ds-light` / `ds-dark`
+  palettából jönnek (`plate`, `plate_press`, `fill`, `fill_press`, `accent`, `danger`).
+- **Felső állapotsor (`44 dp` érintési magasság, `24 dp` oldalmargó, `8 dp` felső margó):**
+  mondatkezdő magyar címkék monospace nélkül (`rail_sub` 15 dp halvány felirat + `value`
+  18 dp `tnum` érték). Bal oldalon `WiFi`, `Hangszóró` és `Hangerő` (+ `−` / `+` `44×44 dp`
+  `ds-btn is-square` gombok); jobb oldalon opcionális `VNC aktív` (`accent` / `accent_fg`),
+  `Táp` (alacsony feszültségnél `warn` `#ffcc00`), `CPU, RAM, hő`, `Beállítások` (`ds-btn` a
+  sarokban lévő `dot_linux` / `dot_app` frissítés-pöttyökkel) és a `44×44 dp` bekapcsoló gomb.
+- **Középső rész (`36 dp` oldalmargó, függőlegesen középen):**
+  - Bal oldalon az óra (`clock`: `168 dp`, 700 keskeny `tnum` – konyhatávolságból olvasható,
+    de 130%-os skálán és két csempesorral is elfér), a dátum (`value_big`: `26 dp`, 700
+    keskeny) és a napinfó (`sub`: `16 dp`, halvány, vesszővel, nem monospace).
+  - Jobb oldalon a főzőlap-időzítő (`408 dp` széles): mondatkezdő `Időzítő` cím (`section`:
+    `16 dp`), alatta 3×2-es `plate` rács `1 dp` résekkel és `10 dp` (`group`) külső
+    sarkokkal; egy preset `68 dp` (`row2`) magas, rajta `34 dp` (`title`) szám + `16 dp`
+    `perc`. Futó állapotban `96 dp` (`display_big`) visszaszámláló `coil` (`#ff5b1f`) színnel
+    és `56 dp` (`row`) magas `+1 perc` / `+5 perc` / `Leállítás` gombok `1 dp` réssel; riasztáskor
+    a teljes oldal `coil` háttérrel és `#111111` tintával villog, `Rendben` gombbal.
+- **Napi fénysáv (`44 dp` = `touch`, teljes szélességű `surface`):** az eddigi 24 órás
+  napállás-sáv, `15 dp` (`rail_sub`, normál `Ubuntu Sans`, nem monospace) `↑ HH:MM` / `HH:MM ↓`
+  feliratokkal.
+- **Alsó csempesor (`1–12 csempe + Összes`, `1 dp` rések, `surface` 0 sarok):** `1–6` csempénél
+  egy `112 dp` magas sor, `7–12` csempénél két `68 dp` (`row2`) magas sor (sűrűbb a korábbi
+  `147 / 83 dp`-nél). Felül `15 dp` (`rail_sub`) alcím + `Gtk.Spinner` (`.launching` közben),
+  alul a név (`title` 34 dp 1–4-nél, `value_big` 26 dp 5–6-nál, `rail_title` 24 dp 7–12-nél);
+  az `Összes` csempén a `kezdolap.svg` (`24 dp`) ikon. Indításkor `accent` / `accent_fg`
+  pulzálás (`accent` ↔ `accent_press`, hogy a szövegvégig olvasható maradjon), hibánál
+  `danger` / `danger_fg`; hosszú nyomásra a csempemenü (`Szerkesztés` / `Eltávolítás`).
+- **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) marad `170 ms` áttűnés (kikapcsolt
+  animációnál `0 ms`).
+
+### 2. lépcső – Összes app (terv)
+
+- **Két paneles elrendezés (mint a Beállítások):** bal oldalon a `316 dp`-s égboltsáv (`ds-rail`)
+  `Összes app` (`24 dp`) címmel és kategóriákkal (`Minden app`, `Android`, `Weboldalak`,
+  `Programok`), élő darabszámmal (`rail_sub` `15 dp`) és `src/icons/` ikonokkal (`kezdolap`,
+  `android`, `halozat`, `rendszer`). A kiválasztott kategória ugyanúgy kapja a `rail_sel` foltot,
+  a `4 dp`-s `rail_mark` jelzőcsíkot és a színezett ikont.
+- **Jobb lap (`ds-sheet`):** fejléc (`ds-title` 34 dp + jobbra a darabszám és hosszú-nyomás
+  súgó `16 dp`-ben), alatta 4–5 oszlopos görgethető kártyarács (`plate`, `plate_press`,
+  `group` `10 dp` saroksugár, `8 dp` térköz; `180×112 dp` sűrűbb gombok, `48 dp` app-ikon,
+  max. 2 soros `17 dp` név).
+- **Kiemelés és átmenet:** kategóriaváltás `150 ms` áttűnés (`MOTION["category"]`), hosszú
+  nyomás → `ds`-stílusú műveletmenü (`Kezdőlapra`).
+
+### 3. lépcső – Alsó sáv / dokk (terv)
+
+- **Paletta (`design.py` sötét sáv):** a `waybar` CSS-e (`config.sh` sablon) a rendszer sötét
+  palettájából épül: alap `rail` (`#0b121c`), szöveg `fg` (`#e8edf2`), inaktív ablak `rail_dim`,
+  elválasztó `seg_off`, aktív ablak jelzése `rail_sel` háttérrel és alul `3 dp`-s `accent_mark`
+  csíkkal, `Bezárás` gomb `danger` (`#a83a2f`) színnel.
+- **Méret és sűrűség:** a jelenlegi `88 px` (FullHD) helyett sűrűbb `52 dp` (`UI_SCALE`
+  alapján skálázva: ~`52 px` 720p-n, ~`78 px` FullHD-n), `17 dp` (`button`) felirat, `24 dp`
+  (`icon`) taskbar-ikonok, `20 dp` oldalsó belső margó.
+- **Funkciók:** minden meglévő gomb (`← Vissza`, `Kezdőlap`, nyitott ablakok, `Billentyűzet`,
+  `Bezárás`) és gyorsbillentyű változatlan marad.
+
+### Új felületi szabvány (általános)
+
 - Minden új oldal: `ds.Page` + szakaszok; régi `chip`-rácsok helyett `Choice` / `RadioRow`,
   `Gtk.Scale` helyett `LevelCell`, „Be / Ki” gombpár helyett `SwitchRow`.
 
@@ -465,3 +527,11 @@ Javítókör (`tests/out/v03e/`, 1280×720, ál `nmcli` adatokkal): `01-wifi-dar
 lépése (`03-varazslo-1-dark` … `07-varazslo-5-dark`, egységes „N. lépés, összesen 5”
 számlálóval és `.ds-foot` gombsávval), valamint `08-varazslo-wifi-jelszo-light` (felül
 nyíló jelszómezővel és belső görgetésű WiFi-kártyával).
+
+Kezdőlap a dizájnrendszerben, 1. lépcső (`tests/out/v03f/`, ál `nmcli` / `bluetoothctl`
+adatokkal): `01-kezdolap-dark-sage-720`, `02-kezdolap-light-teal-720`,
+`03-kezdolap-dark-slate-1080`, `04-kezdolap-light-sage-1080`, `05-kezdolap-timer-dark-720`,
+`06-kezdolap-10tiles-light-720`, `07-kezdolap-auto-twilight-720`, valamint a két javítás:
+`08-halozat-wifi-dark-720`, `09-halozat-root-light-720` (egységes Hálózat-összefoglaló) és
+`10-varazslo-5-dark-720`, `11-varazslo-5-light-720` (barátságos tápszöveg + másodlagos
+monospace `usb_max_current_enable=1` sor).

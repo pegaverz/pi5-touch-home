@@ -33,6 +33,8 @@ class TestPalette(unittest.TestCase):
                     self.assertGreaterEqual(design.contrast(p["rail_dim"], p["rail"]), 4.5)
                     self.assertGreaterEqual(design.contrast(p["accent_fg"], p["accent"]), 4.5)
                     self.assertGreaterEqual(design.contrast(p["danger_fg"], p["danger"]), 4.5)
+                    self.assertGreaterEqual(design.contrast(p["warn_fg"], p["warn"]), 4.5)
+                    self.assertGreaterEqual(design.contrast("#111111", p["coil"]), 4.5)
                     # a kiválasztott fül (= lap) elválik a sávtól
                     self.assertGreater(design.contrast(p["rail"], p["sheet"]), 1.15)
 
@@ -71,6 +73,10 @@ class TestPalette(unittest.TestCase):
         css = design.build_css(2 / 3, "teal")
         self.assertIn(".ds.ds-light .ds-rail", css)
         self.assertIn(".ds.ds-dark .ds-rail", css)
+        self.assertIn(".ds.ds-light.ds-home", css)
+        self.assertIn(".ds.ds-dark.ds-home", css)
+        self.assertIn(".ds .ds-home-clock", css)
+        self.assertIn(".ds .ds-home-tile", css)
         self.assertIn(".ds .ds-foot", css)
         self.assertIn(".ds .ds-plate-scroll", css)
         self.assertNotIn(".ds-back", css)
