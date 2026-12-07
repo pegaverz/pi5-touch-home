@@ -25,6 +25,7 @@ import hashlib
 from html.parser import HTMLParser
 import io
 import json
+import math
 import os
 import re
 import tempfile
@@ -34,7 +35,7 @@ import settings
 import wallpaper as pth_wallpaper
 
 MIN_RASTER_PX = 96
-_COMPOSITOR_VER = 3
+_COMPOSITOR_VER = 5
 _MAX_HTML = 131072
 _MAX_ICON_BYTES = 2 * 1024 * 1024
 _RENDERED_MEM = {}
@@ -533,11 +534,13 @@ def extract_dominant_color(im):
     px = small.load()
     chroma_bins = {}
     all_bins = {}
+    total_opaque = 0
     for y in range(h):
         for x in range(w):
             r, g, b, a = px[x, y]
             if a < 128:
                 continue
+            total_opaque += 1
             key = (r >> 4, g >> 4, b >> 4)
             bucket = all_bins.get(key)
             if bucket is None:
@@ -563,7 +566,9 @@ def extract_dominant_color(im):
     if chroma_bins:
         best = max(chroma_bins.values(), key=lambda v: v[0])
         n = best[4]
-        return (int(best[1] / n), int(best[2] / n), int(best[3] / n))
+        # Apró (<8%-os) színes részlet (pl. óra piros másodpercmutatója) ne színezze át a semleges logót
+        if n >= max(6, int(total_opaque * 0.08)):
+            return (int(best[1] / n), int(best[2] / n), int(best[3] / n))
     if all_bins:
         # Leggyakoribb nem-tiszta-fehér árnyalat
         nonwhite = [v for v in all_bins.values()
@@ -618,6 +623,59 @@ def derived_logo_bg(cropped_im, dominant_rgb=None):
     return soft
 
 
+def _detect_monochrome_circle_badge(cropped):
+    """Ha a logó egyszínű kerek korongban ül (pl. Receptek/Nosalty), visszaadja a
+    `(kör_rgb, belső_kivágás_Image)` párt, különben `None`-t."""
+    cw, ch = cropped.size
+    if cw < 32 or ch < 32 or abs(cw - ch) > max(cw, ch) * 0.15:
+        return None
+    px = cropped.load()
+    cx, cy = cw / 2.0, ch / 2.0
+    r_base = min(cw, ch) / 2.0
+    samples = []
+    for r_frac, steps in ((0.84, 24), (0.70, 16)):
+        rad = r_base * r_frac
+        for k in range(steps):
+            ang = 2.0 * math.pi * k / steps
+            x = min(cw - 1, max(0, int(round(cx + rad * math.cos(ang)))))
+            y = min(ch - 1, max(0, int(round(cy + rad * math.sin(ang)))))
+            p = px[x, y]
+            if p[3] < 220:
+                return None
+            samples.append(p[:3])
+    rs = sorted(c[0] for c in samples)
+    gs = sorted(c[1] for c in samples)
+    bs = sorted(c[2] for c in samples)
+    mid = len(samples) // 2
+    ring_rgb = (rs[mid], gs[mid], bs[mid])
+    matches = sum(
+        1 for c in samples
+        if max(abs(c[0] - ring_rgb[0]), abs(c[1] - ring_rgb[1]), abs(c[2] - ring_rgb[2])) <= 32
+    )
+    if matches < len(samples) * 0.92:
+        return None
+
+    from PIL import Image
+    flat = Image.new("RGBA", (cw, ch), (*ring_rgb, 255))
+    flat.paste(cropped, (0, 0), cropped)
+    fpx = flat.load()
+    pts = []
+    for y in range(ch):
+        for x in range(cw):
+            r, g, b, _a = fpx[x, y]
+            if abs(r - ring_rgb[0]) + abs(g - ring_rgb[1]) + abs(b - ring_rgb[2]) > 55:
+                pts.append((x, y))
+    if not pts:
+        return None
+    ix0 = min(p[0] for p in pts)
+    iy0 = min(p[1] for p in pts)
+    ix1 = max(p[0] for p in pts) + 1
+    iy1 = max(p[1] for p in pts) + 1
+    if (ix1 - ix0) >= cw * 0.88 and (iy1 - iy0) >= ch * 0.88:
+        return None
+    return ring_rgb, flat.crop((ix0, iy0, ix1, iy1))
+
+
 def composite_dock_icon(im, target_px, allow_white_badge=False):
     """Egységes target_px × target_px ikon + típus ('kitöltő' | 'logó-háttér') előállítása."""
     from PIL import Image
@@ -636,6 +694,22 @@ def composite_dock_icon(im, target_px, allow_white_badge=False):
         ly = (ch - side) // 2
         sq = cropped.crop((lx, ly, lx + side, ly + side))
         return sq.resize((target_px, target_px), Image.Resampling.LANCZOS), "kitöltő"
+
+    if not allow_white_badge:
+        circle_badge = _detect_monochrome_circle_badge(cropped)
+        if circle_badge is not None:
+            ring_rgb, inner_im = circle_badge
+            iw, ih = inner_im.size
+            max_side = max(12, round(target_px * 0.62))
+            scale = min(max_side / iw, max_side / ih)
+            nw = max(1, round(iw * scale))
+            nh = max(1, round(ih * scale))
+            scaled = inner_im.resize((nw, nh), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGBA", (target_px, target_px), (*ring_rgb, 255))
+            ox = round((target_px - nw) / 2)
+            oy = round((target_px - nh) / 2)
+            canvas.paste(scaled, (ox, oy), scaled)
+            return canvas, "kitöltő"
 
     cw, ch = cropped.size
     ratio = 0.78 if allow_white_badge else 0.65

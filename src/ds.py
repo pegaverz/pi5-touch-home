@@ -768,10 +768,10 @@ def _rounded_rect(cr, x, y, w, h, r):
 
 
 class WallpaperView:
-    """Teljes képernyős, gyorsítótárazott éles háttérkép + az üvegkártyákhoz előre
-    elmosott réteg tárolója."""
+    """Teljes képernyős, gyorsítótárazott éles vagy elmosott háttérkép-felület."""
 
-    def __init__(self):
+    def __init__(self, use_blur=False):
+        self.use_blur = bool(use_blur)
         self.widget = Gtk.DrawingArea(hexpand=True, vexpand=True)
         self.widget.set_draw_func(self._draw)
         self.sharp = None
@@ -810,7 +810,9 @@ class WallpaperView:
             cr.set_source_rgb(1.0, 0.357, 0.122)  # coil #ff5b1f
             cr.paint()
             return
-        surf = self.sharp
+        surf = self.blur if self.use_blur else self.sharp
+        if surf is None:
+            surf = self.sharp
         if surf is not None:
             sw, sh = surf.get_width(), surf.get_height()
             if sw > 0 and sh > 0:

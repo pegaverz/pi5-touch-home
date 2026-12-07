@@ -108,6 +108,7 @@ REQ_FILES=(
     "$APP/wallpaper.py"
     "$APP/weather.py"
     "$APP/app_icons.py"
+    "$APP/apps_page.py"
     "$APP/audio.py"
     "$APP/power_menu.py"
     "$APP/preload.py"

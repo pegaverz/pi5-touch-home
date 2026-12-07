@@ -224,6 +224,7 @@ class TileContextMenu:
             orientation=Gtk.Orientation.VERTICAL, spacing=px(4),
             css_classes=["modal-panel"],
             halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+            vexpand=True,
             width_request=px(620),
         )
         self.title_lbl = _line("", ("menu-title",), margin_bottom=px(2))
@@ -628,29 +629,60 @@ class TilesManager:
     def was_just_long_pressed(self):
         return (time.monotonic() - self._long_press_ts) < 0.8
 
+    def _find_pinned_index(self, app_info):
+        aid = app_info.get_id() or ""
+        cmd = app_info.get_commandline() if hasattr(app_info, "get_commandline") else ""
+        tiles = self.m.SETTINGS.get("tiles", [])
+        for raw_idx, t in enumerate(tiles):
+            if not t.get("enabled", True):
+                continue
+            ttype = t.get("type", "webapp")
+            if ttype == "app" and t.get("desktop_id") == aid:
+                return raw_idx
+            if ttype == "android" and aid.startswith("waydroid.") and (
+                    t.get("package") == aid[len("waydroid."):].removesuffix(".desktop")):
+                return raw_idx
+            if ttype == "browser" and any(b in aid.lower() for b in ("chromium", "chrome")):
+                return raw_idx
+            if ttype == "webapp" and cmd and f"--app={pth_settings.resolve_tile_url(t, self.m.SETTINGS)}" in cmd:
+                return raw_idx
+        return None
+
     def _on_drawer_long_press(self, app_info):
         self._long_press_ts = time.monotonic()
         name = app_info.get_display_name() or "Alkalmazás"
-        aid = app_info.get_id() or ""
         cur_active = active_tiles(self.m.SETTINGS)
         full = len(cur_active) >= pth_settings.MAX_TILES
-        already = any(
-            (t.get("type") == "app" and t.get("desktop_id") == aid)
-            or (t.get("type") == "android" and aid.startswith("waydroid.")
-                and t.get("package") == aid[len("waydroid."):].removesuffix(".desktop"))
-            for t in cur_active
-        )
+        pinned_idx = self._find_pinned_index(app_info)
+        already = pinned_idx is not None
         if already:
             sub = "Ez az alkalmazás már szerepel a kezdőlapon."
+            can_remove = len(cur_active) > pth_settings.MIN_TILES
+            actions = [
+                ("Eltávolítás a kezdőlapról", "danger", can_remove,
+                 lambda r=pinned_idx: self._remove_from_drawer(r)),
+            ]
         elif full:
             sub = f"Elérted a maximumot ({pth_settings.MAX_TILES} csempe)."
+            actions = [("Kezdőlapra", "on", False, lambda: None)]
         else:
             sub = "Hozzáadás a kezdőlapi csempékhez."
-        self.ctx_menu.show_actions(
-            name, sub,
-            [("Kezdőlapra", "on", (not full and not already),
-              lambda: self._pin_app_to_home(app_info))],
-        )
+            actions = [("Kezdőlapra", "on", True, lambda: self._pin_app_to_home(app_info))]
+        self.ctx_menu.show_actions(name, sub, actions)
+
+    def _remove_from_drawer(self, raw_idx):
+        tiles = self.m.SETTINGS.get("tiles", [])
+        if len(active_tiles(self.m.SETTINGS)) <= pth_settings.MIN_TILES:
+            return
+        if 0 <= raw_idx < len(tiles):
+            removed = tiles.pop(raw_idx)
+            self._save_and_sync(
+                f"Eltávolítva a kezdőlapról: {removed.get('name', '')}",
+                status_lbl=self.app.drawer_status,
+            )
+            home = self.app.settings_frame.impl("kezdolap")
+            if home is not None:
+                home.refresh_list(force=True)
 
     def _pin_app_to_home(self, app_info):
         if len(active_tiles(self.m.SETTINGS)) >= pth_settings.MAX_TILES:

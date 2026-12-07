@@ -2,6 +2,9 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 felület – Összes app oldal és kör-logó javítás:**
+  - Új `Összes app` felület (`src/apps_page.py`, `src/design.py`, `src/ds.py`): elmosott háttérkép-vászon (`WallpaperView(use_blur=True)`), felső keresőmező azonnali, ékezetmentes szűréssel (pl. `idojaras` → `Időjárás`), `Mind / Linux / Android / Web` szűrők (`Gio.AppInfo` alapján), hivatalos magyar ábécérend (`hungarian_sort_key`), egységes `76 dp`-s adaptív ikonrács két soros nevekkel, barátságos üres találati nézettel, `.launching` / `.launch-err` indítással és hosszú nyomás menüvel (`Kezdőlapra` / `Eltávolítás a kezdőlapról`).
+  - Egyszínű körben ülő logók (pl. Receptek / Nosalty) teljes keretet kitöltő kompozitálása és apró színes részletek szűrése (`app_icons.py`), valamint a hosszú nyomásos felugró panel pontos függőleges középre igazítása (`tiles.py`).
 - **v0.3 felület – Kezdőlap app-ikonok javítása:**
   - Egységes adaptív ikonkompozitor (`src/app_icons.py`) és `>= 96 px` minőségi kapu (a 32–76 px-es webes faviconok nagyítása megszűnt, helyettük beépített vagy semleges ikon jelenik meg). Kerek és átlátszó szélű logók látható tartalmi keretre vágva, ~65%-os méretben pontosan középre igazítva jelennek meg a fő színükből képzett lágy (vagy kontrasztos mély) háttéren – fehér matricahatás és fakó/kilógó Chromium ikon nélkül.
   - 8 beépített egységes app-ikon (`Google Naptár`, `Google Térkép`, `YouTube Music`, `Jegyzettömb`, `Rádió`, `Időjárás`, `Hírek`, `Böngésző` – URL/app-id alapján elsőbbséggel a közös domainikonokkal szemben), valamint tömör kiemelőszínű `Összes app` keret középre igazított fehér 3×3 pöttyráccsal (`app_dots.svg`).

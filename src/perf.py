@@ -126,7 +126,7 @@ def run_benchmark(app, timings):
         "ds:fejlesztoi", "apps",
     ]
     scroll_pages = ["ds:szolgaltatasok/bemondasok", "ds:szolgaltatasok/ssh", "ds:kijelzo",
-                    "ds:hang", "ds:android/gyari", "ds:rendszer/orajel", "ds:fejlesztoi"]
+                    "ds:hang", "ds:android/gyari", "ds:rendszer/orajel", "ds:fejlesztoi", "apps"]
 
     # a Fejlesztői kategória a mérés idejére látszik (csak memóriában, nem mentjük)
     frame = getattr(app, "settings_frame", None)
@@ -184,6 +184,12 @@ def run_benchmark(app, timings):
         name = scroll_pages[sidx["i"]]
         sidx["i"] += 1
         _show(name, animate=False)
+
+        if name == "apps" and getattr(app, "apps_page", None) is not None:
+            t_s0 = time.perf_counter()
+            for q in ("i", "id", "ido", "idojaras", "nincsilyenapp", ""):
+                app.apps_page.search_entry.set_text(q)
+            mark("apps_search_typing", (time.perf_counter() - t_s0) * 1000.0, "6 lépés")
 
         def begin_scroll():
             cur = app.stack.get_visible_child()
@@ -261,6 +267,8 @@ def run_benchmark(app, timings):
         for _rep in range(3):
             trans += [
                 ("Beállítások → kezdőlap (fő oldalváltás, áttűnés)", lambda: app.show("home"), 170),
+                ("Kezdőlap → Összes app (fő oldalváltás, áttűnés)", lambda: app.show("apps"), 170),
+                ("Összes app → Kezdőlap (fő oldalváltás, áttűnés)", lambda: app.show("home"), 170),
                 ("Kezdőlap → Beállítások (fő oldalváltás, áttűnés)", lambda: app.show("settings"), 170),
                 ("Kategóriaváltás (áttűnés)", lambda: frame.select("megjelenes"), 150),
                 ("Kategóriaváltás vissza (áttűnés)", lambda: frame.select("kijelzo"), 150),

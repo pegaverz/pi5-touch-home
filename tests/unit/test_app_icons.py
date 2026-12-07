@@ -153,15 +153,36 @@ class TestAdaptiveCompositor(unittest.TestCase):
         self.assertTrue(38 <= (max(xs) - min(xs) + 1) <= 45)
 
     def test_white_mat_round_logo_strips_white_sticker_border(self):
-        # Fehér négyzetre ragasztott kék kör logó
+        # Fehér négyzetre ragasztott szivárvány/többszínű kör logó -> lágy háttér (nem fehér)
         im = Image.new("RGBA", (180, 180), (255, 255, 255, 255))
         dr = ImageDraw.Draw(im)
-        dr.ellipse((24, 24, 156, 156), fill=(25, 105, 210, 255))
+        dr.pieslice((24, 24, 156, 156), 0, 180, fill=(25, 105, 210, 255))
+        dr.pieslice((24, 24, 156, 156), 180, 360, fill=(240, 160, 20, 255))
         out, kind = app_icons.composite_dock_icon(im, 64)
         self.assertEqual(kind, "logó-háttér")
         bg = out.getpixel((0, 0))
         self.assertNotEqual(bg[:3], (255, 255, 255))
-        self.assertGreater(bg[2], bg[0])  # kékes lágy háttér
+
+    def test_monochrome_circle_logo_fills_frame_and_centers_inner_glyph(self):
+        # Egyszínű vörös körben fehér kereszt/logó (Nosalty/Receptek minta)
+        im = Image.new("RGBA", (180, 180), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(im)
+        dr.ellipse((4, 4, 176, 176), fill=(242, 0, 0, 255))
+        # Fehér belső jel balra-felül kicsit eltolva sem (középre kell igazodnia)
+        dr.rectangle((56, 48, 120, 128), fill=(255, 255, 255, 255))
+
+        out, kind = app_icons.composite_dock_icon(im, 64)
+        self.assertEqual(kind, "kitöltő")
+        self.assertEqual(out.size, (64, 64))
+        # A kör színe tölti ki a teljes kerekített keretet
+        self.assertEqual(out.getpixel((0, 0)), (242, 0, 0, 255))
+        self.assertEqual(out.getpixel((63, 63)), (242, 0, 0, 255))
+        # A fehér jel pontosan középen ül (<= 1 px)
+        pts = [(x, y) for y in range(64) for x in range(64) if out.getpixel((x, y)) != (242, 0, 0, 255)]
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        self.assertLessEqual(abs(((min(xs) + max(xs)) / 2.0) - 31.5), 1.0)
+        self.assertLessEqual(abs(((min(ys) + max(ys)) / 2.0) - 31.5), 1.0)
 
 
 if __name__ == "__main__":

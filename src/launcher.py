@@ -234,6 +234,7 @@ _PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 # BEÁLLÍTÁSOK (settings.json – általános alapértékek, személyes adat nélkül)
 # ------------------------------------------------------------------
 _PERF_T_MOD0 = time.perf_counter()
+import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
@@ -1215,8 +1216,6 @@ progressbar.upd-progress trough { min-height: 36px; border-radius: 0; }
 progressbar.upd-progress progress { min-height: 36px; border-radius: 0; }
 .clean-lock { background: #090e16; }
 button:disabled label { opacity: 0.45; }
-.drawer-btn { padding: 18px 12px; }
-.drawer-name{ font-size: 24px; }
 passwordentry, entry { font-size: 34px; min-height: 80px; padding: 0 20px; border-radius: 0; }
 """
 
@@ -1330,14 +1329,11 @@ class Launcher(Gtk.Application):
         self._wx_coord = None
         self._wx_fetched_at = 0.0
         self._wx_busy = False
-        self._drawer_sig = None
-        self._drawer_gen = 0
         self.nav_stack = []
         self._active_launch = None
         # Közös jelző: egyszerre csak egy Android indítás / leállítás / ébresztés fusson
         # (Beállítások › Android, Kikapcsolás menü, automatikus indítás)
         self._android_op_busy = False
-        self._desk_sync_src = 0
         self._vcg_prefix = None
         self._clk_static_cfg = None
 
@@ -1594,9 +1590,14 @@ class Launcher(Gtk.Application):
             self._alarm_start()
         if os.environ.get("PTH_DEMO_POWER"):
             GLib.timeout_add(800, lambda: (self.power_menu.show(), False)[1])
-        if os.environ.get("PTH_DEMO_LONGPRESS"):
-            GLib.timeout_add(800, lambda: (
-                self.tiles_mgr._on_home_tile_long_press(0, APPS[0][0] if APPS else "Csempe"), False)[1])
+        lp_demo = os.environ.get("PTH_DEMO_LONGPRESS")
+        if lp_demo:
+            if lp_demo == "apps":
+                GLib.timeout_add(1100, lambda: (
+                    self.apps_page.trigger_long_press_demo(0), False)[1])
+            else:
+                GLib.timeout_add(800, lambda: (
+                    self.tiles_mgr._on_home_tile_long_press(0, APPS[0][0] if APPS else "Csempe"), False)[1])
         if os.environ.get("PTH_TEST_BOUNDS"):  # csak teszteléshez
             def bounds():
                 cur = self.stack.get_visible_child()
@@ -1696,6 +1697,8 @@ class Launcher(Gtk.Application):
                 s = cairo.ImageSurface.create_from_png(sharp_p)
                 b = cairo.ImageSurface.create_from_png(blur_p)
                 self.wallpaper_view.set_surfaces(s, b, theme)
+                if getattr(self, "apps_page", None) is not None:
+                    self.apps_page.set_surfaces(s, b, theme)
                 return
             except Exception:
                 pass
@@ -1708,6 +1711,8 @@ class Launcher(Gtk.Application):
             def apply_it():
                 if self._wp_gen == gen:
                     self.wallpaper_view.set_surfaces(s, b, theme)
+                    if getattr(self, "apps_page", None) is not None:
+                        self.apps_page.set_surfaces(s, b, theme)
                 return False
             GLib.idle_add(apply_it)
 
@@ -1738,6 +1743,8 @@ class Launcher(Gtk.Application):
         if hasattr(self, "home_page"):
             for t in ("light", "dark"):
                 pth_ds.set_class(self.home_page, f"ds-{t}", t == ds_theme)
+        if getattr(self, "apps_page", None) is not None:
+            self.apps_page.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
         c = pth_theme.build_palette(ground, preset)
         ds_pal = pth_design.palette(ds_theme, preset)
@@ -1797,7 +1804,7 @@ class Launcher(Gtk.Application):
         elif push and cur and cur != name and cur not in ("clean", "ask", "first_run"):
             if not self.nav_stack or self.nav_stack[-1] != cur:
                 self.nav_stack.append(cur)
-        if cur == "settings" and name != "settings":
+        if cur in ("settings", "apps") and name != cur:
             set_osk_visible(False)
         self.stack.set_visible_child_name(name)
         if self.win:
@@ -1815,10 +1822,7 @@ class Launcher(Gtk.Application):
         elif name == "settings":
             self.settings_frame.on_show()
         elif name == "apps":
-            if not os.environ.get("PTH_TEST"):
-                threading.Thread(target=sync_webapps, daemon=True).start()
-            if self.drawer_dirty:
-                self._fill_drawer()
+            self.apps_page.on_show()
 
     # ---------- érintés: csak rövid lenyomás-visszajelzés, tartós kijelölés nincs ----------
     # Érintőképernyőn a GTK a megérintett gombon bent hagyhatja a :active / :hover állapotot
@@ -2567,10 +2571,14 @@ class Launcher(Gtk.Application):
             self.win.remove_css_class("alarm")
             if hasattr(self, "wallpaper_view"):
                 self.wallpaper_view.set_alarm(False)
+            if getattr(self, "apps_page", None) is not None:
+                self.apps_page.set_alarm(False)
         else:
             self.win.add_css_class("alarm")
             if hasattr(self, "wallpaper_view"):
                 self.wallpaper_view.set_alarm(True)
+            if getattr(self, "apps_page", None) is not None:
+                self.apps_page.set_alarm(True)
         return True
 
     def _alarm_timeout(self):
@@ -2593,6 +2601,8 @@ class Launcher(Gtk.Application):
         self.win.remove_css_class("alarm")
         if hasattr(self, "wallpaper_view"):
             self.wallpaper_view.set_alarm(False)
+        if getattr(self, "apps_page", None) is not None:
+            self.apps_page.set_alarm(False)
         self.tstack.set_visible_child_name("idle")
 
     # ---------- óra ----------
@@ -3413,115 +3423,9 @@ class Launcher(Gtk.Application):
 
     # ---------- összes app ----------
     def _build_drawer(self):
-        page, content, self.drawer_status = self._page("Összes app")
-        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
-                                min_children_per_line=4, max_children_per_line=6,
-                                row_spacing=px(2), column_spacing=px(2), homogeneous=True)
-        content.append(self.flow)
-        # A lista a háttérben épül fel induláskor; megnyitáskor csak akkor újra,
-        # ha közben változtak a telepített appok (Gio.AppInfoMonitor "changed").
-        self.drawer_dirty = True
-        self.app_monitor = Gio.AppInfoMonitor.get()
-        self.app_monitor.connect("changed", self._drawer_changed)
-        GLib.timeout_add_seconds(2, lambda: (threading.Thread(target=sync_webapps, daemon=True).start(), False)[1])
-        GLib.timeout_add_seconds(3, self._drawer_bg)
-        # új / törölt Chromium webapp (Asztal mappa) → másolat frissítése (debounce)
-        self.desk_mon = Gio.File.new_for_path(desktop_dir()).monitor_directory(
-            Gio.FileMonitorFlags.NONE, None)
-        self.desk_mon.connect("changed", self._on_desktop_dir_changed)
-        return page
-
-    def _on_desktop_dir_changed(self, *_):
-        if self._desk_sync_src:
-            GLib.source_remove(self._desk_sync_src)
-        def fire():
-            self._desk_sync_src = 0
-            threading.Thread(target=sync_webapps, daemon=True).start()
-            return False
-        self._desk_sync_src = GLib.timeout_add_seconds(2, fire)
-
-    def _drawer_bg(self):
-        if self.drawer_dirty:
-            self._fill_drawer()
-        return False
-
-    def _drawer_changed(self, *_):
-        self.drawer_dirty = True
-        if self.stack.get_visible_child_name() == "apps":
-            GLib.timeout_add_seconds(1, self._drawer_bg)
-
-    def _fill_drawer(self):
-        self.drawer_dirty = False
-        apps = [a for a in Gio.AppInfo.get_all()
-                if pth_app_filter.should_show_app_info(a, SETTINGS)]
-        apps.sort(key=lambda a: a.get_display_name().lower())
-        sig = [(a.get_id() or "", a.get_display_name() or "") for a in apps]
-        if sig == self._drawer_sig:
-            return
-        self._drawer_sig = sig
-        self._drawer_gen += 1
-        gen = self._drawer_gen
-        clear(self.flow)
-        self.drawer_status.set_label(f"{len(apps)} alkalmazás · hosszan nyomva: Kezdőlapra")
-
-        pos = {"i": 0}
-
-        def add_batch():
-            if gen != self._drawer_gen:
-                return False
-            end = min(len(apps), pos["i"] + 12)
-            for idx in range(pos["i"], end):
-                a = apps[idx]
-                b = Gtk.Button(css_classes=["drawer-btn"], width_request=px(260),
-                               height_request=px(170))
-                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
-                icon = a.get_icon()
-                img = (Gtk.Image.new_from_gicon(icon) if icon
-                       else Gtk.Image.new_from_icon_name("application-x-executable"))
-                img.set_pixel_size(px(80))
-                box.append(img)
-                box.append(label(a.get_display_name(), ["drawer-name"], xalign=0.5,
-                                 ellipsize=Pango.EllipsizeMode.END, max_width_chars=16))
-                b.set_child(box)
-                self.tiles_mgr.attach_drawer_long_press(b, a)
-                b.connect("clicked", lambda _b, app=a: self._launch(app))
-                self.flow.append(b)
-            pos["i"] = end
-            return pos["i"] < len(apps)
-
-        if add_batch():
-            GLib.idle_add(add_batch)
-
-    def _launch(self, app):
-        if self.tiles_mgr.was_just_long_pressed():
-            return
-        aid = app.get_id() or ""
-        if aid.startswith("waydroid.") and aid.count(".") > 1:
-            pkg = aid[len("waydroid."):].removesuffix(".desktop")
-            self.drawer_status.set_label("Android indítása…")
-
-            def work():
-                ok, msg = pth_android.launch_app(
-                    pkg,
-                    on_progress=lambda m: GLib.idle_add(self.drawer_status.set_label, m),
-                )
-                def done():
-                    if ok:
-                        self.drawer_status.set_label(f"{len(self._drawer_sig or [])} alkalmazás · hosszan nyomva: Kezdőlapra")
-                        self.show("home")
-                    else:
-                        self.drawer_status.set_label(msg)
-                    return False
-                GLib.idle_add(done)
-            threading.Thread(target=work, daemon=True).start()
-            return
-        else:
-            try:
-                app.launch([], Gdk.Display.get_default().get_app_launch_context())
-            except GLib.Error as e:
-                self.drawer_status.set_label(f"nem indult: {e.message}")
-                return
-        self.show("home")
+        self.apps_page = pth_apps_page.AppsPage(self, sys.modules[__name__])
+        self.drawer_status = self.apps_page.status_lbl
+        return self.apps_page.widget
 
     # ---------- egyéb ----------
     def update_summary_text(self):

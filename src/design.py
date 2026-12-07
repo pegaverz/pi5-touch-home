@@ -63,6 +63,7 @@ SIZE = {
     "home_dock_icon": 64,     # alsó dokk app-ikon iPad-keretben (1–6 appnál)
     "home_dock_icon_mid": 56, # 7–9 appnál
     "home_dock_icon_sm": 48,  # 10–12 appnál
+    "apps_icon": 76,          # Összes app ikonrács nagyobb kerete
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
 }
 RADIUS = {
@@ -326,6 +327,21 @@ STATIC = """
 .ds .ds-dock-btn.is-compact .ds-dock-frame { border-radius: 13px; }
 .ds .ds-dock-btn.is-dense .ds-dock-frame { border-radius: 11px; }
 .ds .ds-dock-frame.is-badge { border-radius: 8px; }
+.ds .ds-dock-frame.is-lg { border-radius: 18px; }
+.ds .ds-apps-head { padding: 18px 36px 8px 36px; }
+.ds .ds-apps-bar { padding: 0 36px 12px 36px; }
+.ds .ds-apps-grid { padding: 4px 36px 28px 36px; }
+.ds searchentry.ds-apps-search { min-height: 46px; min-width: 380px; padding: 0 14px;
+    border-radius: 12px; border: 2px solid transparent; box-shadow: none;
+    background-image: none; font-size: 17px; outline: none; }
+.ds searchentry.ds-apps-search text { font-size: 17px; }
+.ds .ds-apps-filter { border-radius: 10px; padding: 3px; border: 1px solid transparent; }
+.ds .ds-apps-filter-btn { min-height: 44px; padding: 0 18px; border-radius: 8px; }
+.ds .ds-apps-filter-btn label { font-size: 16px; font-weight: 600; }
+.ds .ds-apps-tile { padding: 10px 8px; border-radius: 16px; }
+.ds .ds-apps-name { font-size: 15px; font-weight: 600; }
+.ds .ds-apps-sub { font-size: 13px; }
+.ds .ds-apps-empty { padding: 28px 36px; border-radius: 18px; }
 .ds .ds-dock-frame.is-app-calendar { background: #1967d2; }
 .ds .ds-dock-frame.is-app-maps { background: #1e8e3e; }
 .ds .ds-dock-frame.is-app-yt_music { background: #d91e36; }
@@ -463,6 +479,31 @@ COLORS = """
 {T} .ds-dock-frame.is-neutral {{ background: {glass_inner}; border: 1px solid {glass_line}; }}
 {T} .ds-dock-frame.is-all {{ background: {accent}; }}
 {T} .ds-dock-sub {{ color: {glass_dim}; }}
+{T}.ds-apps {{ background: {rail}; color: {glass_fg}; }}
+{T}.ds-apps .ds-title, {T}.ds-apps .ds-apps-name {{ color: {glass_fg}; }}
+{T}.ds-apps .ds-apps-status, {T}.ds-apps .ds-apps-sub {{ color: {glass_dim}; }}
+{T} searchentry.ds-apps-search {{ background: {glass_inner}; border-color: {glass_line};
+    color: {glass_fg}; caret-color: {glass_fg}; }}
+{T} searchentry.ds-apps-search:focus-within {{ border-color: {accent_mark}; }}
+{T} searchentry.ds-apps-search text {{ color: {glass_fg}; }}
+{T} searchentry.ds-apps-search image {{ color: {glass_dim}; }}
+{T} .ds-apps-filter {{ background: {glass_inner}; border-color: {glass_line}; }}
+{T} .ds-apps-filter-btn, {T} .ds-apps-filter-btn:hover, {T} .ds-apps-filter-btn:focus {{ background: transparent; color: {glass_fg}; }}
+{T} .ds-apps-filter-btn:active {{ background: {glass_inner_press}; }}
+{T} .ds-apps-filter-btn.is-sel, {T} .ds-apps-filter-btn.is-sel:hover,
+{T} .ds-apps-filter-btn.is-sel:focus {{ background: {accent}; color: {accent_fg}; }}
+{T} .ds-apps-filter-btn.is-sel label {{ color: {accent_fg}; }}
+{T} .ds-apps-tile, {T} .ds-apps-tile:hover, {T} .ds-apps-tile:focus {{ background: transparent; color: {glass_fg}; }}
+{T} .ds-apps-tile:active {{ background: {glass_inner_press}; }}
+{T} .ds-apps-tile.launching, {T} .ds-apps-tile.launching:hover,
+{T} .ds-apps-tile.launching:focus, {T} .ds-apps-tile.launching:active {{ background: {accent}; color: {accent_fg}; }}
+{T} .ds-apps-tile.launching label, {T} .ds-apps-tile.launching .ds-apps-sub {{ color: {accent_fg}; }}
+{T} .ds-apps-tile.launching .ds-spinner {{ color: {accent_fg}; }}
+window:not(.no-anim) {T} .ds-apps-tile.launching {{ animation: ds-tile-pulse-{name} 1.1s ease-in-out infinite; }}
+{T} .ds-apps-tile.launch-err, {T} .ds-apps-tile.launch-err:hover,
+{T} .ds-apps-tile.launch-err:focus, {T} .ds-apps-tile.launch-err:active {{ background: {danger}; color: {danger_fg}; }}
+{T} .ds-apps-tile.launch-err label, {T} .ds-apps-tile.launch-err .ds-apps-sub {{ color: {danger_fg}; }}
+{T} .ds-apps-empty {{ background: {glass_inner}; border: 1px solid {glass_line}; color: {glass_fg}; }}
 {T} .ds-coil {{ color: {coil_text}; }}
 {T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}
 {T} .ds-wp-card:active {{ background: {fill_press}; }}

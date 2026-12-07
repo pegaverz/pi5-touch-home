@@ -483,10 +483,11 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
   - **Egységes ikonkompozíció és minimum 96 px minőségi kapu (`src/app_icons.py`):**
     - *Kitöltő (teljes négyzetes) ikonok:* élről élre kitöltik a kerekített négyzet keretet.
     - *Kerek vagy átlátszó szélű logók:* előbb eltávolítjuk a fölösleges átlátszó / fehér
-      külső keretet (`visible_bbox`), a látható tartalmat ~`65%`-os méretre skálázzuk és
-      vízszintesen + függőlegesen pontosan középre igazítjuk; hátterük **nem** sima fehér
-      matrica, hanem a logó kinyert fő színéből képzett lágy árnyalat (vagy sötét kontrasztos
-      tónus világos logónál), minden ikonnál azonos belső margóval.
+      külső keretet (`visible_bbox`); ha a logó egy **egyszínű körben ül** (pl. Receptek /
+      Nosalty piros köre fehér „n”-nel), a teljes kerekített négyzet keretet a kör tömör
+      színével töltjük ki, közepén a kivont belső logóval (~`62%`). Minden más átlátszó szélű
+      vagy kivágott logó ~`65%`-os méretben, pontosan középre igazítva jelenik meg a fő
+      színéből képzett lágy (vagy világos logónál mély) háttéren – soha nem fehér matrica.
     - *Élességvédelem:* külső raszterforrásnál csak `>= 96 px` élhosszúságú kép (vagy vektoros
       SVG) használható; kis (pl. 32–76 px) favicon felnagyítása tilos, helyette a beépített
       vagy semleges ikon jelenik meg.
@@ -516,19 +517,40 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
 > `glass_line`, `sky_fg`, `sky_dim`, `scrim_btn` a háttérképre épülő áttetsző felületek és
 > kontrasztgaranciák miatt (unittesztben ellenőrizve mindkét témában, mindhárom kiemelőszínnel).
 
-### 2. lépcső – Összes app (terv)
+### 2. lépcső – Összes app (megvalósítva, tablet-üveg elrendezés)
 
-- **Két paneles elrendezés (mint a Beállítások):** bal oldalon a `316 dp`-s égboltsáv (`ds-rail`)
-  `Összes app` (`24 dp`) címmel és kategóriákkal (`Minden app`, `Android`, `Weboldalak`,
-  `Programok`), élő darabszámmal (`rail_sub` `15 dp`) és `src/icons/` ikonokkal (`kezdolap`,
-  `android`, `halozat`, `rendszer`). A kiválasztott kategória ugyanúgy kapja a `rail_sel` foltot,
-  a `4 dp`-s `rail_mark` jelzőcsíkot és a színezett ikont.
-- **Jobb lap (`ds-sheet`):** fejléc (`ds-title` 34 dp + jobbra a darabszám és hosszú-nyomás
-  súgó `16 dp`-ben), alatta 4–5 oszlopos görgethető kártyarács (`plate`, `plate_press`,
-  `group` `10 dp` saroksugár, `8 dp` térköz; `180×112 dp` sűrűbb gombok, `48 dp` app-ikon,
-  max. 2 soros `17 dp` név).
-- **Kiemelés és átmenet:** kategóriaváltás `150 ms` áttűnés (`MOTION["category"]`), hosszú
-  nyomás → `ds`-stílusú műveletmenü (`Kezdőlapra`).
+A Kezdőlap stílusához illeszkedő teljes képernyős alkalmazástár (`src/apps_page.py`),
+`1280×720`-as alapon (`1920×1080`-on is arányosan `dp`-vel skálázva), közvetlen beépített
+kereséssel és szűréssel:
+
+- **Elmosott háttérkép-vászon (`ds.WallpaperView(use_blur=True)`):** a Kezdőlaphoz már
+  előre elkészített és gyorsítótárazott elmosott, témához színezett háttérképfelületet
+  használja nulla többlet CPU- és memóriaigénnyel. Emiatt a világos/sötét témák kontrasztja
+  (`glass_fg` / `glass_dim`, ≥ 7:1 és ≥ 4,5:1) minden háttérkép fölött garantált, a
+  kinetikus görgetés (~60 FPS) és a Kezdőlap ↔ Összes app `170 ms`-os áttűnés pedig
+  villanásmentes.
+- **Felső vezérlősáv (`36 dp` oldalmargó, `18 dp` felső margó):**
+  - Bal oldalon cím (`Összes app`, `34 dp`) és egyértelmű állapotsor (`N alkalmazás ·
+    hosszan nyomva: Kezdőlapra`, illetve Android-indítási vagy hibaüzenet).
+  - Jobb oldalon nagyméretű (`48 dp` magas) érintőbarát keresőmező (`Gtk.SearchEntry`,
+    `.ds-apps-search`), amely a magyar `squeekboard` képernyő-billentyűzettel is könnyen
+    érinthető; azonnal, ékezetérzéketlenül is szűr (`fold_hungarian`: pl. `idojaras` →
+    `Időjárás`), és kisegítő újrajelölés nélkül csak a rács elemeinek láthatóságát állítja.
+  - Alatta érintésbarát (`>= 44 dp` magas) szűrőkapcsolók (`Mind`, `Linux`, `Android`, `Web`),
+    amelyek kizárólag a `Gio.AppInfo` egyértelmű azonosítói (`waydroid.*`, `chrome-*` /
+    `--app=`) alapján válogatnak; aktív állapotban `accent` kitöltéssel.
+- **Ikonrács és magyar rendezés:**
+  - Hivatalos magyar ábécérend (`hungarian_sort_key`: `Á, É, Ö, Ő, Ü, Ű` és a kétjegyű
+    betűk helyes sorrendben, nem az ABC végére sorolva).
+  - Fix méretarányú rács (`186×148 dp` kártyák, legfeljebb 6 oszlop, `3` és `40+` app
+    esetén is egyenletes): `apps_icon = 76 dp` (`18 dp` saroksugár, `.ds-dock-frame.is-lg`)
+    ugyanabból az `app_icons` adaptív kompozitorból és beépített ikonokból, alatta max.
+    2 soros, levágás nélküli középre igazított `15 dp` névvel.
+  - Koppintás → azonnali indítás (`.launching` / `.launch-err` jelzéssel, Androidnál élő
+    állapotkövetéssel); hosszú nyomás → launcheren belüli műveletmenü (`Kezdőlapra` /
+    `Eltávolítás a kezdőlapról`). Visszalépés a waybar `← Vissza` / `Esc` / `Kezdőlap`
+    gombjával (képernyő-billentyűzet automatikus elrejtésével).
+  - Üres keresési vagy szűrőeredménynél barátságos üres kártya („Nincs találat”).
 
 ### 3. lépcső – Alsó sáv / dokk (terv)
 
@@ -614,3 +636,10 @@ dokk-kivágással): `01-kezdolap-dark-3app-sage-720`, `02-kezdolap-light-10app-s
 8 beépített app-ikonnal, mindhárom kiemelőszínnel az `Összes app` fehér 3×3 pöttyrácson,
 és pontos felső/alapvonal-igazítással), valamint `06-ikon-csere-dark-720` (*Beállítások ›
 Kezdőlap › Csempe › Ikon cseréje* választó).
+
+Összes app oldal és kör-logó javítás (`tests/out/v03j/`, `01z` + `02s/02z`, `03s/03z`,
+`07s/07z`, `09s/09z` 3× nagyított kivágásokkal): `01-kezdolap-dokk-receptek-720` (tömör
+piros keretet kitöltő Receptek ikon), `02-apps-dark-42app-720`, `03-apps-light-10app-720`,
+`04-apps-dark-3app-720`, `05-apps-light-search-hit-720` (`idojaras` → `Időjárás`),
+`06-apps-dark-search-empty-720`, `07-apps-light-filter-android-720`,
+`08-apps-dark-longpress-720`, `09-apps-light-42app-1080`, `10-apps-dark-10app-1080`.
