@@ -75,6 +75,22 @@ def sorted_networks(nets, saved_ssids=()):
                                                 -kv[1]["signal"], kv[0].lower()))
 
 
+def active_wifi(nets):
+    """Aktív (ssid, signal) a parse_wifi_list szótárából, vagy (None, 0)."""
+    best = None
+    for ssid, info in (nets or {}).items():
+        if info.get("active"):
+            sig = int(info.get("signal") or 0)
+            if best is None or sig > best[1]:
+                best = (ssid, sig)
+    return best if best is not None else (None, 0)
+
+
+def wifi_summary(ssid, signal):
+    """Egysoros magyar WiFi-összefoglaló (kezdőlap és Beállítások bal sáv)."""
+    return f"{ssid} {int(signal or 0)}%" if ssid else "Nincs kapcsolat"
+
+
 def wifi_scan(run, rescan=True):
     """(hálózatok, {ssid: uuid} mentett profilok, hibaszöveg). Háttérszálon hívandó."""
     _rc, out, err = run(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "dev", "wifi",

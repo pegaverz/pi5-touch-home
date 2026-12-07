@@ -687,10 +687,17 @@ class FirstRunWizard:
         self.fr_psu = ds.Choice([("official", "Gyári (USB-PD 5 A)"),
                                  ("non_official", "Nem gyári (DC-DC)")], cur_psu, self._fr_set_psu)
         cell.append(self.fr_psu.widget)
-        cell.append(ds.text("A config.txt-ben megvan az usb_max_current_enable=1 sor, ezért a "
-                            "nem gyári tápot javasoljuk." if detected == "non_official" else
-                            "A config.txt-ben nincs usb_max_current_enable=1 sor, ezért a gyári "
-                            "tápot javasoljuk.", ("ds-row-sub",)))
+        cell.append(ds.text(
+            "A rendszer jelenleg nem gyári táphoz van beállítva, ezért ezt választottuk ki."
+            if detected == "non_official" else
+            "A rendszer jelenleg gyári táphoz van beállítva, ezért ezt javasoljuk. "
+            "Ha külön tápegységről (DC-DC) megy, válts át rá.",
+            ("ds-row-sub",)))
+        cell.append(ds.text(
+            "Részlet: config.txt (usb_max_current_enable=1 aktív)"
+            if detected == "non_official" else
+            "Részlet: config.txt (usb_max_current_enable=1 nincs bekapcsolva)",
+            ("ds-rail-sum", "ds-dim", "ds-mono")))
         plate.append(cell)
 
         plate = page.section("Otthon-hangszóró (:8124)")

@@ -2,6 +2,23 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 felület – Kezdőlap a dizájnrendszerben (1. lépcső) és két javítás:**
+  - `docs/DESIGN.md` 9. fejezet: az új Kezdőlap, a két paneles Összes app és a kompaktabb alsó
+    dokk (waybar) terve `1280×720`-as alapra.
+  - Új Kezdőlap (`src/design.py`, `src/launcher.py`, `src/tiles.py`): mondatkezdő, monospace
+    nélküli állapotsor (`44 dp` elemekkel, frissítés-pöttyökkel, VNC jelzővel), sűrűbb
+    konyhai óra (`168 dp`) és főzőlap-időzítő (`68 dp` presetek, `96 dp` futó visszaszámláló),
+    `44 dp` napfénysáv és kompaktabb szögletes csempesor (`112 dp` 1 sorban, `68 dp` 2 sorban,
+    `kezdolap.svg` ikon az `Összes` csempén, `.launching` pulzálás és hosszú nyomás menü).
+    `Automatikus` módban az élő égboltot követi szürkületi kontraszttal, `Világos` / `Sötét`
+    módban és mindhárom kiemelőszínnel a dizájnrendszer palettáját használja.
+  - **Hálózat összefoglaló:** a bal kategóriasáv, a kezdőlap állapotsora és a Hálózat / WiFi
+    oldal ugyanabból a közös WiFi-állapotból és `netops` feldolgozóból dolgozik (`set_wifi_state`),
+    így nem mondanak ellent egymásnak.
+  - **Első indítás varázsló 5. lépés:** barátságos, nem technikai tápmagyarázat; a
+    `config.txt (usb_max_current_enable=1 …)` részlet külön apró, monospace sorba került, így
+    az `=1` is tisztán olvasható.
+
 - **v0.3 felület – javítókör (aloldal-fejléc és első indítás varázsló):**
   - Az aloldalak fejlécéből kikerült a fölösleges vissza gomb („← Hálózat”, „← Kijelző” stb.,
     `ds.Page` és `design.py` `.ds-back` törölve); csak az aloldal címe látszik, a visszalépést

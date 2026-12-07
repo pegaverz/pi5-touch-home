@@ -29,6 +29,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 import android_ui  # noqa: E402
 import design  # noqa: E402
 import ds  # noqa: E402
+import netops  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import settings_android  # noqa: E402
 import settings_dev  # noqa: E402
@@ -382,9 +383,10 @@ class SettingsFrame:
             w = getattr(app, name, None)
             return w.get_label() if w is not None else "…"
 
-        wifi = " ".join(lbl("st_wifi").split())     # az állapotsor dupla szóközét a sáv nem kéri
+        ws = getattr(app, "wifi_state", None)
+        wifi = "…" if ws is None else netops.wifi_summary(*ws)
         bt = lbl("st_bt")
-        net = wifi if bt in ("…", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
+        net = wifi if bt in ("…", "Nincs csatlakoztatva", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
         ds_ = self.m.display_state()
         mode = str(ds_.get("mode", "1280x720")).replace("x", "×")
         sf = round(float(ds_.get("scale_factor") or 1.0) * 100)

@@ -76,9 +76,9 @@ class NetworkCategory:
         return page.widget
 
     def on_status(self):
-        """A kezdőlap állapotsorából (st_wifi, st_bt) – a launcher 8 mp-enként frissíti."""
-        wifi = self.app.st_wifi.get_label() if hasattr(self.app, "st_wifi") else "…"
-        self.wifi_row.set_value(wifi.split("  ")[0] if wifi else "…")
+        """A közös WiFi- és BT-állapotból (a kezdőlap és a bal sáv is ezt használja)."""
+        ws = getattr(self.app, "wifi_state", None)
+        self.wifi_row.set_value("…" if ws is None else (ws[0] or "Nincs kapcsolat"))
         bt = self.app.st_bt.get_label() if hasattr(self.app, "st_bt") else "…"
         self.bt_row.set_value(bt)
         aud = self.m.SETTINGS.get("audio") or {}
@@ -153,11 +153,13 @@ class NetworkCategory:
             self.wifi_plate.append(ds.Row("Nincs látható hálózat",
                                           (err[:120] if err else "Próbáld újra a Keresés gombbal"))
                                    .widget)
-        active = [s for s, n in self.nets.items() if n["active"]]
+        ssid_act, sig_act = netops.active_wifi(self.nets)
+        if hasattr(self.app, "set_wifi_state"):
+            self.app.set_wifi_state(ssid_act, sig_act)
         if msg and not self.busy:
             self.wifi_page.set_status(msg)
         elif not self.busy:
-            self.wifi_page.set_status(f"Csatlakozva: {active[0]}" if active
+            self.wifi_page.set_status(f"Csatlakozva: {ssid_act}" if ssid_act
                                       else f"{len(items)} hálózat")
 
     def _wifi_tap(self, ssid):

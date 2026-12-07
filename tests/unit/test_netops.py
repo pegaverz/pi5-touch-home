@@ -36,6 +36,13 @@ class WifiList(unittest.TestCase):
         self.assertEqual(netops.parse_wifi_list(""), {})
         self.assertEqual(netops.parse_wifi_list(None), {})
 
+    def test_active_wifi_and_summary(self):
+        nets = netops.parse_wifi_list(self.OUT)
+        self.assertEqual(netops.active_wifi(nets), ("Otthon", 72))
+        self.assertEqual(netops.wifi_summary(*netops.active_wifi(nets)), "Otthon 72%")
+        self.assertEqual(netops.active_wifi({}), (None, 0))
+        self.assertEqual(netops.wifi_summary(None, 0), "Nincs kapcsolat")
+
 
 class SavedWifi(unittest.TestCase):
     def test_only_wifi_profiles(self):
