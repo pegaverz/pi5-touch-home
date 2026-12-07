@@ -35,22 +35,6 @@ import ds as pth_ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 
-def _line(text="", css=("info-s", "mono"), xalign=0.0, **kw):
-    return Gtk.Label(
-        label=text, css_classes=list(css), xalign=xalign,
-        ellipsize=Pango.EllipsizeMode.END,
-        width_chars=1, max_width_chars=1, **kw,
-    )
-
-
-def _wrap(text="", css=("info-s", "mono"), xalign=0.0, **kw):
-    return Gtk.Label(
-        label=text, css_classes=list(css), xalign=xalign,
-        wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
-        width_chars=1, max_width_chars=1, **kw,
-    )
-
-
 def build_tile(kind, name, sub="", url="", desktop_id="", package="", icon=None, orig=None):
     """Egy csempe szótára a szerkesztő mezőiből → (csempe, None) vagy (None, hibaüzenet).
     kind: webapp | app | android. orig: a szerkesztett csempe (id és böngésző-típus marad).
@@ -208,73 +192,46 @@ class TileContextMenu:
         self._build()
 
     def _build(self):
-        px = self.px
-        self.backdrop = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            hexpand=True, vexpand=True,
-            css_classes=["modal-backdrop"],
-        )
-        self.backdrop.set_visible(False)
+        self.modal = pth_ds.Modal(on_dismiss=self.hide)
+        self.backdrop = self.modal.backdrop
+        self.panel = self.modal.panel
 
-        click = Gtk.GestureClick()
-        click.connect("released", self._on_backdrop_click)
-        self.backdrop.add_controller(click)
+    def set_theme(self, ds_theme):
+        self.modal.set_theme(ds_theme)
 
-        self.panel = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL, spacing=px(4),
-            css_classes=["modal-panel"],
-            halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
-            vexpand=True,
-            width_request=px(620),
-        )
-        self.title_lbl = _line("", ("menu-title",), margin_bottom=px(2))
-        self.sub_lbl = _wrap("", ("info-s", "mono", "dim"), margin_bottom=px(10))
-        self.btn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4))
-        self.panel.append(self.title_lbl)
-        self.panel.append(self.sub_lbl)
-        self.panel.append(self.btn_box)
-        self.backdrop.append(self.panel)
-
-    def _on_backdrop_click(self, _gesture, _n, x, y):
-        ok, rect = self.panel.compute_bounds(self.backdrop)
-        if ok:
-            if (rect.get_x() <= x <= rect.get_x() + rect.get_width()
-                    and rect.get_y() <= y <= rect.get_y() + rect.get_height()):
-                return
-        self.hide()
+    def set_animations(self, on):
+        self.modal.set_animations(on)
 
     def show_actions(self, title, subtitle, actions):
         """actions: list of (label_text, css_extra_or_None, enabled_bool, callback)."""
-        self.title_lbl.set_label(title)
-        self.sub_lbl.set_label(subtitle)
-        self.sub_lbl.set_visible(bool(subtitle))
-
-        # Töröljük a régi gombokat
-        ch = self.btn_box.get_first_child()
-        while ch:
-            nxt = ch.get_next_sibling()
-            self.btn_box.remove(ch)
-            ch = nxt
+        self.modal.set_theme(self.app.current_ds_theme())
+        self.modal.set_header(title, subtitle)
+        self.modal.clear_actions()
 
         for text, extra, enabled, cb in actions:
-            css = ["row", "modal-btn"] + ([extra] if extra else [])
-            b = Gtk.Button(css_classes=css)
-            b.set_child(_line(text, (), xalign=0.0))
+            kind = "danger" if extra == "danger" else ("primary" if extra == "on" else "secondary")
+            b = self.modal.add_button(
+                text,
+                lambda f=cb: (self.hide(), f()),
+                kind=kind,
+                xalign=0.0,
+            )
             b.set_sensitive(enabled)
-            b.connect("clicked", lambda _b, f=cb: (self.hide(), f()))
-            self.btn_box.append(b)
 
-        cancel = Gtk.Button(css_classes=["row", "modal-btn"], margin_top=self.px(6))
-        cancel.set_child(_line("Mégse", (), xalign=0.5))
-        cancel.connect("clicked", lambda *_: self.hide())
-        self.btn_box.append(cancel)
+        self.modal.add_button(
+            "Mégse",
+            self.hide,
+            kind="secondary",
+            xalign=0.5,
+            margin_top=pth_ds.dp(4),
+        )
 
         self.visible = True
-        self.backdrop.set_visible(True)
+        self.modal.open()
 
     def hide(self):
         self.visible = False
-        self.backdrop.set_visible(False)
+        self.modal.close()
 
 
 class TilesManager:
@@ -295,12 +252,17 @@ class TilesManager:
     # ------------------------------------------------------------------
     # KEZDŐLAPI ALSÓ DOKK (1..12 valódi app-ikon iPad-keretben + Összes app)
     # ------------------------------------------------------------------
-    def _set_frame_picture(self, frame, icon_sz, rendered_path):
-        self.m.clear(frame)
+    def _clear_frame_classes(self, frame):
         for c in ("is-cutout", "is-neutral", "is-all"):
             frame.remove_css_class(c)
         for item in pth_app_icons.BUILTIN_APPS:
             frame.remove_css_class(item["css"])
+        for i in range(len(pth_design.WEBAPP_FALLBACK_COLORS)):
+            frame.remove_css_class(f"is-wg-{i}")
+
+    def _set_frame_picture(self, frame, icon_sz, rendered_path):
+        self.m.clear(frame)
+        self._clear_frame_classes(frame)
         try:
             pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(rendered_path, icon_sz, icon_sz, False)
             tex = Gdk.Texture.new_for_pixbuf(pb)
@@ -314,10 +276,7 @@ class TilesManager:
 
     def _set_frame_builtin(self, frame, icon_dp, key, theme_name=None):
         self.m.clear(frame)
-        for c in ("is-cutout", "is-neutral", "is-all"):
-            frame.remove_css_class(c)
-        for item in pth_app_icons.BUILTIN_APPS:
-            frame.remove_css_class(item["css"])
+        self._clear_frame_classes(frame)
         meta = pth_app_icons.BUILTIN_MAP.get(key) or pth_app_icons.BUILTIN_MAP["fallback"]
         frame.add_css_class(meta["css"])
         pal = pth_design.palette(theme_name or self.app.current_ds_theme())
@@ -329,12 +288,23 @@ class TilesManager:
             self.app.dock_fallback_icons.append(ic)
         return ic
 
+    def _set_frame_webapp_fallback(self, frame, icon_dp, tile_cfg):
+        """Barátságos helyettesítő webapp-ikon: a névből képzett harmonizáló háttér + fehér földgömb."""
+        self.m.clear(frame)
+        self._clear_frame_classes(frame)
+        idx = pth_app_icons.webapp_fallback_idx(
+            (tile_cfg or {}).get("name", ""),
+            (tile_cfg or {}).get("url", ""),
+        )
+        frame.add_css_class(f"is-wg-{idx}")
+        ic = pth_ds.Icon("webapp_fallback", size_dp=max(18, round(icon_dp * 0.72)))
+        ic.set_color("#ffffff")
+        pth_ds.center_in_frame(frame, ic.widget)
+        return ic
+
     def _set_frame_svg(self, frame, icon_dp, svg_name, theme_name=None):
         self.m.clear(frame)
-        for c in ("is-cutout", "is-neutral", "is-all"):
-            frame.remove_css_class(c)
-        for item in pth_app_icons.BUILTIN_APPS:
-            frame.remove_css_class(item["css"])
+        self._clear_frame_classes(frame)
         frame.add_css_class("is-neutral")
         pal = pth_design.palette(theme_name or self.app.current_ds_theme())
         ic = pth_ds.Icon(svg_name, size_dp=max(18, round(icon_dp * 0.72)))
@@ -438,7 +408,7 @@ class TilesManager:
             if cached and self._prepare_source_to_frame(
                     frame, icon_sz, cached, allow_white_badge=allow_white):
                 return frame
-            self._set_frame_builtin(frame, icon_dp, "fallback", theme_name=theme_name)
+            self._set_frame_webapp_fallback(frame, icon_dp, tcfg)
             if async_fetch and url and not os.environ.get("PTH_DEMO_NO_ICON_NET"):
                 def work(u=url, fr=frame, sz=icon_sz, aw=allow_white):
                     path = pth_app_icons.fetch_and_cache_webapp_icon(u)

@@ -74,6 +74,143 @@ _HU_SINGLE = {
 }
 
 _APP_FLAG_RE = re.compile(r"--app=([^\s\"']+)")
+_VOWELS = set("aáeéiíoóöőuúüűAÁEÉIÍOÓÖŐUÚÜŰ")
+_DIGRAPHS_3 = ("dzs",)
+_DIGRAPHS_2 = ("cs", "dz", "gy", "ly", "ny", "sz", "ty", "zs")
+_HU_COMPOUND_PARTS = (
+    "dokumentum", "rendszer", "képernyő", "beállítás", "megjelenítő",
+    "szerkesztő", "árfolyam", "bevásárló", "alkalmazás", "számológép",
+    "hangszer", "szöveg", "figyelő", "lejátszó", "böngésző", "kapcsolat",
+    "megosztás", "útmutató", "emlékeztető", "időzítő", "kezelő", "olvasó",
+    "mérő", "lista", "főző",
+)
+
+
+def _tokenize_hu_letters(word):
+    """Magyar szó felbontása betűegységekre (a két-/háromjegyűeket nem vágja ketté)."""
+    units = []
+    i = 0
+    low = word.lower()
+    n = len(word)
+    while i < n:
+        hit = False
+        for d in _DIGRAPHS_3 + _DIGRAPHS_2:
+            if low.startswith(d, i):
+                units.append(word[i:i + len(d)])
+                i += len(d)
+                hit = True
+                break
+        if not hit:
+            units.append(word[i])
+            i += 1
+    return units
+
+
+def split_hungarian_syllables(word):
+    """Helyes magyar szótagolás (többtagú hosszú szavakhoz)."""
+    units = _tokenize_hu_letters(word)
+    vowel_idx = [i for i, u in enumerate(units) if u in _VOWELS]
+    if len(vowel_idx) < 2:
+        return [word]
+    breaks = []
+    for k in range(len(vowel_idx) - 1):
+        v1 = vowel_idx[k]
+        v2 = vowel_idx[k + 1]
+        c_count = v2 - v1 - 1
+        # A két magánhangzó közötti utolsó mássalhangzó a következő szótaghoz tartozik
+        b = v2 if c_count == 0 else v2 - 1
+        breaks.append(b)
+    parts = []
+    prev = 0
+    for b in breaks:
+        parts.append("".join(units[prev:b]))
+        prev = b
+    parts.append("".join(units[prev:]))
+    return parts
+
+
+def _split_long_hu_word(word, max_line_chars=14):
+    """Hosszú, szóköz nélküli magyar szó elválasztása összetétel- vagy szótaghatáron."""
+    low = word.lower()
+    n = len(word)
+    # 1. Kötőjel esetén annál törjük
+    if "-" in word:
+        idx = word.find("-", 2)
+        if 2 <= idx < n - 2:
+            return word[:idx + 1] + "\n" + word[idx + 1:]
+
+    # 2. Összetett magyar előtag / utótag határ keresése
+    compound_splits = set()
+    for part in _HU_COMPOUND_PARTS:
+        start = 0
+        while True:
+            pos = low.find(part, start)
+            if pos < 0:
+                break
+            if pos >= 3:
+                compound_splits.add(pos)
+            end = pos + len(part)
+            if 3 <= end <= n - 3:
+                compound_splits.add(end)
+            start = pos + 1
+
+    # 3. Magyar szótaghatárok (mindig érvényes tartalék)
+    syl_splits = set()
+    syls = split_hungarian_syllables(word)
+    acc = 0
+    for s in syls[:-1]:
+        acc += len(s)
+        if 3 <= acc <= n - 3:
+            syl_splits.add(acc)
+
+    cand_splits = compound_splits | syl_splits
+    if not cand_splits:
+        return word
+
+    def score(pos):
+        l1 = pos + 1  # kötőjellel együtt
+        l2 = n - pos
+        over = max(0, l1 - max_line_chars) + max(0, l2 - max_line_chars)
+        return (over, 0 if pos in compound_splits else 1, abs(pos - n / 2.0))
+
+    best = min(cand_splits, key=score)
+    return f"{word[:best]}-\n{word[best:]}"
+
+
+def format_app_label(name, max_line_chars=13):
+    """Két soros magyar app-címke: csak szó-, kötőjel- vagy helyes szótaghatáron tör.
+
+    Visszaadja a `(megjelenítendő_szöveg, szoros_betű_bool)` párt.
+    """
+    s = " ".join(str(name or "").split())
+    if not s:
+        return "", False
+    if len(s) <= max_line_chars:
+        return s, False
+
+    words = s.split(" ")
+    if len(words) >= 2:
+        # Legkiegyensúlyozottabb szóközös törés két sorba
+        best = None
+        for i in range(1, len(words)):
+            a = " ".join(words[:i])
+            b = " ".join(words[i:])
+            if len(words) == 2 and len(b) > max_line_chars and len(a) <= 4:
+                # Ha a második szó maga túl hosszú (pl. 'Új képmegjelenítő'), törjük ha kell
+                pass
+            over = max(0, len(a) - max_line_chars) + max(0, len(b) - max_line_chars)
+            cand = (over, abs(len(a) - len(b)), a, b)
+            if best is None or cand[:2] < best[:2]:
+                best = cand
+        _ov, _diff, a, b = best
+        out = f"{a}\n{b}"
+        tight = max(len(a), len(b)) > max_line_chars
+        return out, tight
+
+    out = _split_long_hu_word(s, max_line_chars=max_line_chars)
+    lines = out.splitlines()
+    tight = bool(lines) and max(len(ln) for ln in lines) > max_line_chars
+    return out, tight
 
 
 def fold_hungarian(text):
@@ -192,25 +329,25 @@ _DEMO_EXTRA_APPS = (
     ("waydroid.com.spotify.music.desktop", "Spotify", "waydroid app launch com.spotify.music", ""),
     ("waydroid.com.google.android.deskclock.desktop", "Óra", "waydroid app launch com.google.android.deskclock", ""),
     ("waydroid.com.whatsapp.desktop", "Üzenetek", "waydroid app launch com.whatsapp", ""),
-    ("demo_lin_arfolyam.desktop", "Árfolyamfigyelő", "arfolyam", ""),
+    ("chrome-arfolyam.desktop", "Árfolyamfigyelő", "", "https://arfolyam.example.hu"),
     ("demo_lin_alarm.desktop", "Ébresztőóra", "alarm", ""),
-    ("demo_lin_cikkek.desktop", "Családi jegyzetek", "notes", ""),
+    ("chrome-jegyzetek.desktop", "Családi jegyzetek", "", "https://jegyzet.example.hu"),
     ("demo_lin_ora.desktop", "Konyhai mérleg", "scale", ""),
-    ("demo_lin_osz.desktop", "Őszi menüterv", "menu", ""),
-    ("demo_lin_otlet.desktop", "Ötletfüzet", "ideas", ""),
+    ("chrome-etlap.desktop", "Őszi menüterv", "", "https://etlap.example.hu"),
+    ("chrome-otlet.desktop", "Ötletfüzet", "", "https://otlet.example.hu"),
     ("demo_lin_urlap.desktop", "Űrlapok", "forms", ""),
     ("demo_lin_ujsag.desktop", "Újságolvasó", "reader", ""),
-    ("demo_lin_recept.desktop", "Szakácskönyv", "cookbook", ""),
+    ("chrome-receptbazis.desktop", "Szakácskönyv", "", "https://receptbazis.example.hu"),
     ("demo_lin_szam.desktop", "Számológép pro", "calc", ""),
     ("demo_lin_video.desktop", "Videólejátszó", "vlc", ""),
     ("demo_lin_zene.desktop", "Zenelejátszó", "music", ""),
     ("demo_lin_kamera.desktop", "Kamera nézet", "cam", ""),
-    ("demo_lin_terv.desktop", "Bevásárlólista", "shop", ""),
+    ("chrome-bevasarlas.desktop", "Bevásárlólista", "", "https://bevasarlas.example.hu"),
     ("demo_lin_naptar.desktop", "Heti beosztás", "sched", ""),
     ("demo_lin_ido.desktop", "Kávés időzítő", "coffee", ""),
-    ("demo_lin_foto.desktop", "Fotóalbum", "photos", ""),
+    ("chrome-fotoalbum.desktop", "Fotóalbum", "", "https://fotoalbum.example.hu"),
     ("demo_lin_radi.desktop", "Konyhai Rádió+", "radiop", ""),
-    ("demo_lin_suto.desktop", "Sütő útmutató", "oven", ""),
+    ("chrome-suto.desktop", "Sütő útmutató", "", "https://suto.example.hu"),
     ("demo_lin_gaz.desktop", "Energiamérő", "energy", ""),
 )
 
@@ -247,27 +384,36 @@ class AppsPage:
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         self.widget.add_overlay(root)
 
-        # 1. Felső fejléc: cím + állapot + keresőmező
-        head = Gtk.Box(spacing=dp(16), css_classes=["ds-apps-head"], valign=Gtk.Align.CENTER)
-        title_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2), hexpand=True,
-                            valign=Gtk.Align.CENTER)
-        title_col.append(pth_ds.label("Összes app", ("ds-title",), ellipsize=False))
-        self.status_lbl = pth_ds.label("", ("ds-apps-status",), ellipsize=True)
-        title_col.append(self.status_lbl)
-        head.append(title_col)
+        # 1. Egysoros, kiegyensúlyozott vezérlősáv: cím + szűrők + (opcionális számláló) + kerekített keresőmező
+        head = Gtk.Box(spacing=dp(12), css_classes=["ds-apps-head"], valign=Gtk.Align.CENTER)
+        head.append(pth_ds.label("Összes app", ("ds-apps-title",), ellipsize=False))
+
+        fbox = Gtk.Box(spacing=dp(3), css_classes=["ds-apps-filter"], valign=Gtk.Align.CENTER)
+        for key, lbl in APP_FILTERS:
+            b = Gtk.Button(css_classes=["ds-apps-filter-btn"])
+            b.set_child(pth_ds.label(lbl, xalign=0.5, ellipsize=False))
+            b.connect("clicked", lambda _b, k=key: self.set_filter(k))
+            self._filter_btns[key] = b
+            fbox.append(b)
+        head.append(fbox)
+
+        self.status_lbl = pth_ds.label("", ("ds-apps-status",), xalign=1.0, hexpand=True)
+        self.status_lbl.set_visible(False)
+        self.status_lbl.connect("notify::label", lambda lb, _p: lb.set_visible(bool(lb.get_label())))
+        head.append(self.status_lbl)
 
         self.search_entry = Gtk.SearchEntry(
             css_classes=["ds-apps-search"],
             placeholder_text="App keresése…",
-            width_request=dp(360),
+            width_request=dp(280),
             valign=Gtk.Align.CENTER,
         )
         # A GTK4 Gtk.SearchEntry belső Gtk.Text eleme alapból szűk char-szélességet használ:
-        # kiterjesztjük, hogy a helyőrző szöveg se 720p-n, se 1080p-n ne csonkuljon „...”–ra.
+        # beállítjuk, hogy a helyőrző szöveg se 720p-n, se 1080p-n ne csonkuljon „...”–ra.
         ch = self.search_entry.get_first_child()
         while ch is not None:
             if isinstance(ch, Gtk.Text):
-                ch.set_width_chars(22)
+                ch.set_width_chars(17)
                 ch.set_hexpand(True)
             ch = ch.get_next_sibling()
         if hasattr(self.search_entry, "set_search_delay"):
@@ -278,31 +424,17 @@ class AppsPage:
         self.search_entry.add_controller(fctl)
         head.append(self.search_entry)
         root.append(head)
-
-        # 2. Kategóriaszűrő sáv
-        bar = Gtk.Box(spacing=dp(12), css_classes=["ds-apps-bar"], valign=Gtk.Align.CENTER)
-        fbox = Gtk.Box(spacing=dp(3), css_classes=["ds-apps-filter"])
-        for key, lbl in APP_FILTERS:
-            b = Gtk.Button(css_classes=["ds-apps-filter-btn"])
-            b.set_child(pth_ds.label(lbl, xalign=0.5, ellipsize=False))
-            b.connect("clicked", lambda _b, k=key: self.set_filter(k))
-            self._filter_btns[key] = b
-            fbox.append(b)
-        bar.append(fbox)
-        self.filter_info_lbl = pth_ds.label("", ("ds-apps-status",), xalign=1.0, hexpand=True)
-        bar.append(self.filter_info_lbl)
-        root.append(bar)
         self._paint_filter_buttons()
 
-        # 3. Görgethető rács + barátságos üres állapot
+        # 2. Görgethető, sűrű (7–8 oszlopos) rács + barátságos üres állapot
         grid_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-apps-grid"],
                             vexpand=True)
         self.flow = Gtk.FlowBox(
             selection_mode=Gtk.SelectionMode.NONE,
-            min_children_per_line=5,
-            max_children_per_line=6,
-            row_spacing=dp(12),
-            column_spacing=dp(10),
+            min_children_per_line=7,
+            max_children_per_line=8,
+            row_spacing=dp(4),
+            column_spacing=dp(6),
             homogeneous=True,
             halign=Gtk.Align.START,
             valign=Gtk.Align.START,
@@ -520,12 +652,12 @@ class AppsPage:
 
                 b = Gtk.Button(
                     css_classes=["ds-apps-tile"],
-                    width_request=dp(186),
-                    height_request=dp(146),
+                    width_request=dp(140),
+                    height_request=dp(102),
                 )
                 box = Gtk.Box(
                     orientation=Gtk.Orientation.VERTICAL,
-                    spacing=dp(8),
+                    spacing=dp(5),
                     halign=Gtk.Align.CENTER,
                     valign=Gtk.Align.START,
                 )
@@ -534,17 +666,19 @@ class AppsPage:
                     tcfg, icon_dp, extra_css=("is-lg",))
                 box.append(badge)
 
+                fmt_name, tight = format_app_label(disp, max_line_chars=13)
+                n_cls = ["ds-apps-name"] + (["is-compact"] if tight else [])
                 n_lbl = Gtk.Label(
-                    label=disp,
-                    css_classes=["ds-apps-name"],
+                    label=fmt_name,
+                    css_classes=n_cls,
                     xalign=0.5,
                     halign=Gtk.Align.CENTER,
                     justify=Gtk.Justification.CENTER,
                     wrap=True,
-                    wrap_mode=Pango.WrapMode.WORD_CHAR,
+                    wrap_mode=Pango.WrapMode.WORD,
                     lines=2,
                     ellipsize=Pango.EllipsizeMode.END,
-                    max_width_chars=18,
+                    max_width_chars=15,
                 )
                 box.append(n_lbl)
 
@@ -616,13 +750,15 @@ class AppsPage:
                 kind = lbl_map.get(self._filter, "")
                 self.empty_title.set_label(f"Nincs {kind} alkalmazás" if kind else "Nincs alkalmazás")
 
+    def _set_status(self, msg):
+        self.status_lbl.set_label(msg or "")
+        self.status_lbl.set_visible(bool(msg))
+
     def _update_status_text(self, shown, total):
         if self._filter == "all" and not self._query.strip():
-            self.status_lbl.set_label(f"{total} alkalmazás · hosszan nyomva: Kezdőlapra")
-            self.filter_info_lbl.set_label("")
+            self._set_status("")
         else:
-            self.status_lbl.set_label("Hosszan nyomva: Kezdőlapra")
-            self.filter_info_lbl.set_label(f"Látható: {shown} / {total}")
+            self._set_status(f"Látható: {shown} / {total}")
 
     def trigger_long_press_demo(self, idx=0):
         """Teszt / képernyőkép segéd: az Összes app rács idx-edik elemének hosszú nyomása."""
@@ -638,7 +774,7 @@ class AppsPage:
         aid = app.get_id() or ""
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
-            self.status_lbl.set_label("Android indítása…")
+            self._set_status("Android indítása…")
             if btn is not None and sub_lbl is not None:
                 self.app.begin_tile_launch(btn, sub_lbl, "", spin, keep_until_ready=True, timeout_s=95)
                 self.app.update_tile_launch(btn, "Indítás…")
@@ -646,7 +782,7 @@ class AppsPage:
             def work():
                 ok, msg = pth_android.launch_app(
                     pkg,
-                    on_progress=lambda m: GLib.idle_add(self.status_lbl.set_label, m),
+                    on_progress=lambda m: GLib.idle_add(self._set_status, m),
                 )
 
                 def done():
@@ -661,7 +797,7 @@ class AppsPage:
                     else:
                         if btn is not None:
                             self.app.finish_tile_launch(btn, msg)
-                        self.status_lbl.set_label(msg)
+                        self._set_status(msg)
                     return False
 
                 GLib.idle_add(done)
@@ -677,6 +813,6 @@ class AppsPage:
         except GLib.Error as e:
             if btn is not None:
                 self.app.finish_tile_launch(btn, "Indítási hiba")
-            self.status_lbl.set_label(f"nem indult: {e.message}")
+            self._set_status(f"nem indult: {e.message}")
             return
         self.app.show("home")

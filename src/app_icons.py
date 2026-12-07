@@ -30,12 +30,16 @@ import os
 import re
 import tempfile
 import urllib.parse
+import zlib
 
+import design
 import settings
 import wallpaper as pth_wallpaper
 
 MIN_RASTER_PX = 96
-_COMPOSITOR_VER = 5
+_COMPOSITOR_VER = 8
+LIGHT_NEUTRAL_CARD = (224, 231, 238)
+DARK_NEUTRAL_CARD = (36, 49, 66)
 _MAX_HTML = 131072
 _MAX_ICON_BYTES = 2 * 1024 * 1024
 _RENDERED_MEM = {}
@@ -139,7 +143,8 @@ def match_builtin_icon(tile, url=""):
             or "index.hu" in host or "news.google." in host or "bbc." in host
             or "news" in tid or "hirek" in tid):
         return "news"
-    if any(b in did for b in ("chromium", "chrome", "firefox", "brave", "epiphany")):
+    if ttype != "webapp" and not did.startswith("chrome-") and any(
+            b in did for b in ("chromium", "chrome", "firefox", "brave", "epiphany")):
         return "browser"
     return None
 
@@ -445,11 +450,60 @@ def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
 
 
 # ---------------------------------------------------------------- adaptív kompozitor
-def visible_content_bbox(im, alpha_thresh=20):
+def webapp_fallback_idx(name="", url=""):
+    """Webapp névből/URL-ből determinisztikus paletta-index (0..len-1) a harmonizáló háttérhez."""
+    key = (name or url or "").strip().lower()
+    if not key:
+        return 0
+    return zlib.crc32(key.encode("utf-8")) % len(design.WEBAPP_FALLBACK_COLORS)
+
+
+def webapp_fallback_hex(name="", url=""):
+    return design.WEBAPP_FALLBACK_COLORS[webapp_fallback_idx(name, url)]
+
+
+def visible_content_bbox(im, alpha_thresh=32):
     """A kép ténylegesen látható pixeleinek határoló téglalapja (alpha > alpha_thresh)."""
     rgba = im.convert("RGBA")
     mask = rgba.getchannel("A").point(lambda a: 255 if a > alpha_thresh else 0)
     return mask.getbbox()
+
+
+def _trim_faint_edges(cropped, min_edge_opacity=48):
+    """Levágja az ikon szélén maradt halvány 1–3 px árnyékcsíkokat (pl. SVG árnyéksáv)."""
+    cw, ch = cropped.size
+    if cw < 16 or ch < 16:
+        return cropped
+    px = cropped.load()
+    y0, y1 = 0, ch
+    while y1 - y0 > 12:
+        row_a = sorted(px[x, y1 - 1][3] for x in range(cw))
+        if row_a[len(row_a) * 3 // 4] < min_edge_opacity:
+            y1 -= 1
+        else:
+            break
+    while y1 - y0 > 12:
+        row_a = sorted(px[x, y0][3] for x in range(cw))
+        if row_a[len(row_a) * 3 // 4] < min_edge_opacity:
+            y0 += 1
+        else:
+            break
+    x0, x1 = 0, cw
+    while x1 - x0 > 12:
+        col_a = sorted(px[x1 - 1, y][3] for y in range(y0, y1))
+        if col_a[len(col_a) * 3 // 4] < min_edge_opacity:
+            x1 -= 1
+        else:
+            break
+    while x1 - x0 > 12:
+        col_a = sorted(px[x0, y][3] for y in range(y0, y1))
+        if col_a[len(col_a) * 3 // 4] < min_edge_opacity:
+            x0 += 1
+        else:
+            break
+    if (x0, y0, x1, y1) != (0, 0, cw, ch):
+        return cropped.crop((x0, y0, x1, y1))
+    return cropped
 
 
 def _is_white_mat_px(rgba_px):
@@ -510,19 +564,20 @@ def _is_full_bleed_square(cropped):
     cw, ch = cropped.size
     if cw <= 0 or ch <= 0:
         return False
-    if abs(cw - ch) > max(cw, ch) * 0.15:
+    # Valódi négyzetes csempe (pl. YouTube), nem lekerekített sarkú ablakikon (pl. Konzol)
+    if abs(cw - ch) > max(cw, ch) * 0.06:
         return False
     pts = [
-        (int(cw * 0.10), int(ch * 0.10)),
-        (min(cw - 1, int(cw * 0.90)), int(ch * 0.10)),
-        (int(cw * 0.10), min(ch - 1, int(ch * 0.90))),
-        (min(cw - 1, int(cw * 0.90)), min(ch - 1, int(ch * 0.90))),
-        (cw // 2, min(ch - 1, max(1, int(ch * 0.04)))),
-        (cw // 2, max(0, min(ch - 1, int(ch * 0.96)))),
-        (min(cw - 1, max(1, int(cw * 0.04))), ch // 2),
-        (max(0, min(cw - 1, int(cw * 0.96))), ch // 2),
+        (min(cw - 1, 1), min(ch - 1, 1)),
+        (max(0, cw - 2), min(ch - 1, 1)),
+        (min(cw - 1, 1), max(0, ch - 2)),
+        (max(0, cw - 2), max(0, ch - 2)),
+        (cw // 2, min(ch - 1, max(1, int(ch * 0.03)))),
+        (cw // 2, max(0, min(ch - 1, int(ch * 0.97)))),
+        (min(cw - 1, max(1, int(cw * 0.03))), ch // 2),
+        (max(0, min(cw - 1, int(cw * 0.97))), ch // 2),
     ]
-    return min(cropped.getpixel(pt)[3] for pt in pts) >= 225
+    return min(cropped.getpixel(pt)[3] for pt in pts) >= 230
 
 
 def extract_dominant_color(im):
@@ -592,35 +647,68 @@ def _contrast_rgb(a, b):
 
 
 def derived_logo_bg(cropped_im, dominant_rgb=None):
-    """A logó fő színéből képzett nem-fehér lágy (vagy világos logónál mély) háttér RGB."""
-    dom = dominant_rgb or extract_dominant_color(cropped_im)
-    r, g, b = dom
-    # Semleges szürke logónál kellemes lágy palaszürke (nem fehér)
-    if max(r, g, b) - min(r, g, b) < 20:
-        soft = (218, 226, 234)
-    else:
-        soft = (int(r * 0.20 + 255 * 0.80),
-                int(g * 0.20 + 255 * 0.80),
-                int(b * 0.20 + 255 * 0.80))
-    # Ellenőrizzük a logó olvashatóságát a lágy háttér előtt
+    """Egységes, kontrasztos keretháttér RGB a logó körvonala és fényessége alapján.
+
+    - Sötét vagy közepes tónusú ikonok (pl. Számológép, Konzol, Órák, mpv): tiszta
+      világos semleges háttér (#e8edf2), így nem olvadnak bele a sötét keretbe és nincs
+      véletlenszerű pasztell árnyalat.
+    - Világos szélű / fehér ikonok (pl. fehér piktogramok, Dokumentummegjelenítő):
+      mély palakék (#243142) vagy erősen telített márkás sötét tónus.
+    """
     small = cropped_im.convert("RGBA")
     small.thumbnail((32, 32))
-    pixels = [(p[0], p[1], p[2]) for p in small.getdata() if p[3] >= 128]
-    if pixels:
-        avg_fg = (
-            sum(p[0] for p in pixels) // len(pixels),
-            sum(p[1] for p in pixels) // len(pixels),
-            sum(p[2] for p in pixels) // len(pixels),
-        )
-        if _contrast_rgb(avg_fg, soft) >= 2.6 and _rel_lum(avg_fg) <= 0.62:
-            return soft
-        # Világos vagy fehér logónál mély kontrasztos márkatónus
-        if max(r, g, b) - min(r, g, b) < 20:
-            return (36, 48, 62)
-        return (int(r * 0.42 + 14 * 0.58),
-                int(g * 0.42 + 22 * 0.58),
-                int(b * 0.42 + 32 * 0.58))
-    return soft
+    sw, sh = small.size
+    px = small.load()
+
+    opaque = []
+    outer_lums = []
+    chroma_n = 0
+    for y in range(sh):
+        row_op = [px[x, y][:3] for x in range(sw) if px[x, y][3] >= 128]
+        if row_op:
+            outer_lums.append(_rel_lum(row_op[0]))
+            outer_lums.append(_rel_lum(row_op[-1]))
+        for x in range(sw):
+            r, g, b, a = px[x, y]
+            if a < 128:
+                continue
+            opaque.append((r, g, b))
+            if (max(r, g, b) - min(r, g, b)) >= 26:
+                chroma_n += 1
+
+    if not opaque:
+        return LIGHT_NEUTRAL_CARD
+
+    dark_n = sum(1 for p in opaque if _rel_lum(p) <= 0.25)
+    dark_frac = dark_n / len(opaque)
+    chroma_frac = chroma_n / len(opaque)
+    outer_median = sorted(outer_lums)[len(outer_lums) // 2] if outer_lums else 0.5
+    dom = dominant_rgb or extract_dominant_color(cropped_im)
+    r, g, b = dom
+    vivid = chroma_frac >= 0.45 and max(r, g, b) >= 175
+
+    # Semleges / sötét / tompított ikonok (Számológép, Konzol, Órák, mpv): egységes világos kártya
+    if (outer_median < 0.44 or dark_frac >= 0.03) and not vivid:
+        return LIGHT_NEUTRAL_CARD
+
+    avg_fg = (
+        sum(p[0] for p in opaque) // len(opaque),
+        sum(p[1] for p in opaque) // len(opaque),
+        sum(p[2] for p in opaque) // len(opaque),
+    )
+    if vivid and _contrast_rgb(avg_fg, (240, 242, 245)) >= 2.6 and outer_median < 0.65:
+        return (int(r * 0.18 + 255 * 0.82),
+                int(g * 0.18 + 255 * 0.82),
+                int(b * 0.18 + 255 * 0.82))
+    if _contrast_rgb(avg_fg, LIGHT_NEUTRAL_CARD) >= 3.2 and outer_median < 0.72:
+        return LIGHT_NEUTRAL_CARD
+
+    # Világos vagy fehér külső szélű ikon: mély semleges vagy élénk márkás tónus
+    if max(r, g, b) - min(r, g, b) >= 24 and chroma_frac >= 0.22:
+        return (int(r * 0.44 + 14 * 0.56),
+                int(g * 0.44 + 22 * 0.56),
+                int(b * 0.44 + 32 * 0.56))
+    return DARK_NEUTRAL_CARD
 
 
 def _detect_monochrome_circle_badge(cropped):
@@ -686,7 +774,7 @@ def composite_dock_icon(im, target_px, allow_white_badge=False):
     if bbox is None:
         return rgba.resize((target_px, target_px), Image.Resampling.LANCZOS), "kitöltő"
 
-    cropped = rgba.crop(bbox)
+    cropped = _trim_faint_edges(rgba.crop(bbox))
     if _is_full_bleed_square(cropped):
         cw, ch = cropped.size
         side = min(cw, ch)

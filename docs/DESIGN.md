@@ -525,32 +525,58 @@ kereséssel és szűréssel:
 
 - **Elmosott háttérkép-vászon (`ds.WallpaperView(use_blur=True)`):** a Kezdőlaphoz már
   előre elkészített és gyorsítótárazott elmosott, témához színezett háttérképfelületet
-  használja nulla többlet CPU- és memóriaigénnyel. Emiatt a világos/sötét témák kontrasztja
-  (`glass_fg` / `glass_dim`, ≥ 7:1 és ≥ 4,5:1) minden háttérkép fölött garantált, a
-  kinetikus görgetés (~60 FPS) és a Kezdőlap ↔ Összes app `170 ms`-os áttűnés pedig
-  villanásmentes.
-- **Felső vezérlősáv (`36 dp` oldalmargó, `18 dp` felső margó):**
-  - Bal oldalon cím (`Összes app`, `34 dp`) és egyértelmű állapotsor (`N alkalmazás ·
-    hosszan nyomva: Kezdőlapra`, illetve Android-indítási vagy hibaüzenet).
-  - Jobb oldalon nagyméretű (`48 dp` magas) érintőbarát keresőmező (`Gtk.SearchEntry`,
-    `.ds-apps-search`), amely a magyar `squeekboard` képernyő-billentyűzettel is könnyen
-    érinthető; azonnal, ékezetérzéketlenül is szűr (`fold_hungarian`: pl. `idojaras` →
-    `Időjárás`), és kisegítő újrajelölés nélkül csak a rács elemeinek láthatóságát állítja.
-  - Alatta érintésbarát (`>= 44 dp` magas) szűrőkapcsolók (`Mind`, `Linux`, `Android`, `Web`),
-    amelyek kizárólag a `Gio.AppInfo` egyértelmű azonosítói (`waydroid.*`, `chrome-*` /
-    `--app=`) alapján válogatnak; aktív állapotban `accent` kitöltéssel.
-- **Ikonrács és magyar rendezés:**
+  használja nulla többlet CPU- és memóriaigénnyel. A világos témában enyhébb elmosással
+  és halványabb üvegréteggel (`GLASS_TINT["light"]` α = `0,68`, `GaussianBlur` sugár `4 px`,
+  kontrasztos `#8f2502` hőfokszöveggel) a háttérkép színátmenetei áttetszenek, nem sík
+  szürke; a `glass_fg` (`≥ 7:1`) és `glass_dim` (`≥ 4,5:1`) kontraszt továbbra is garantált,
+  a kinetikus görgetés és a Kezdőlap ↔ Összes app `170 ms`-os áttűnés pedig villanásmentes.
+- **Kiegyensúlyozott egysoros felső vezérlősáv (`14 dp`–`18 dp` margó, `32 dp` oldalmargó):**
+  - Bal oldalon cím (`Összes app`, `28 dp`), mellette az érintésbarát szegmentált
+    kategóriaszűrő (`Mind`, `Linux`, `Android`, `Web` – `44 dp` magas, aktív állapotban
+    `accent` kitöltéssel). Nincs felesleges „N alkalmazás · hosszan nyomva…” alcím.
+  - Közöttük az opcionális `Látható: x / y` számláló (`14 dp` ≥ `13 dp`), amely
+    kizárólag aktív keresés vagy kategóriaszűrés közben látszik (illetve hiba/indítási állapot).
+  - Jobb oldalon ugyanabban a sorban, vele összhangban a kerekített (`border-radius: 999 dp`,
+    `44 dp` magas, `16 dp` betű) érintőbarát keresőmező (`Gtk.SearchEntry`, `.ds-apps-search`),
+    amely a magyar `squeekboard` billentyűzettel is kényelmes, és azonnal, ékezetmentesen
+    szűr (`fold_hungarian`: pl. `idojaras` → `Időjárás`).
+- **Sűrűbb ikonrács, magyar elválasztás és egységes keretek:**
   - Hivatalos magyar ábécérend (`hungarian_sort_key`: `Á, É, Ö, Ő, Ü, Ű` és a kétjegyű
-    betűk helyes sorrendben, nem az ABC végére sorolva).
-  - Fix méretarányú rács (`186×148 dp` kártyák, legfeljebb 6 oszlop, `3` és `40+` app
-    esetén is egyenletes): `apps_icon = 76 dp` (`18 dp` saroksugár, `.ds-dock-frame.is-lg`)
-    ugyanabból az `app_icons` adaptív kompozitorból és beépített ikonokból, alatta max.
-    2 soros, levágás nélküli középre igazított `15 dp` névvel.
-  - Koppintás → azonnali indítás (`.launching` / `.launch-err` jelzéssel, Androidnál élő
-    állapotkövetéssel); hosszú nyomás → launcheren belüli műveletmenü (`Kezdőlapra` /
-    `Eltávolítás a kezdőlapról`). Visszalépés a waybar `← Vissza` / `Esc` / `Kezdőlap`
-    gombjával (képernyő-billentyűzet automatikus elrejtésével).
-  - Üres keresési vagy szűrőeredménynél barátságos üres kártya („Nincs találat”).
+    betűk helyes sorrendben).
+  - Sűrűbb rács (`140×108 dp` kártyák, 7–8 oszlop 720p-n, `6 dp` sorköz, `1080p`-n
+    arányosan skálázva; egyszerre 35–40 app látható 720p-n): `apps_icon = 60 dp` (≥ `56 dp`,
+    `14 dp` saroksugár) ugyanabból az `app_icons` adaptív kompozitorból.
+  - Szabályozott magyar szóelválasztás (`format_app_label`): csak szóhatáron, kötőjelnél
+    vagy valós magyar összetett szóhatáron / szótagolva törik (`Dokumentum-\nmegjelenítő`),
+    önkényes Pango karaktervágás (`Dokumentu-mmegjelenítő`) nélkül.
+  - Kompozitor és helyettesítő webapp-ikon: a körvonal-sziluett alapján választott
+    tiszta semleges keretháttér (sötét ikon – pl. `Számológép`, `Konzol`, `mpv` – világos
+    semleges lapra kerül, nincs sötétbe olvadás, nincs alsó vágott csík és véletlenszerű
+    halvány háttér); hiányzó webapp-ikon esetén a névből determinisztikusan képzett,
+    kiemelőszínekkel harmonizáló színes keret + fehér földgömb (élesben a favicon-letöltés
+    marad az elsődleges, monogram nincs).
+  - Koppintás → azonnali indítás (`.launching` / `.launch-err`), hosszú nyomás → egységes
+    `ds.Modal` műveletmenü (`Kezdőlapra` / `Eltávolítás a kezdőlapról`). Visszalépés a
+    waybar `← Vissza` / `Esc` / `Kezdőlap` gombjával; üres találatnál barátságos üres kártya.
+
+### Egységes felugró párbeszédablak (`ds.Modal`, v0.3)
+
+Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`PowerMenu` kikapcsoló
+menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerősítő ablaka) egységes
+`ds.Modal` komponensre épül:
+
+- **Megjelenés:** `RGBA` elsötétített háttér (`scrim_modal`), középre igazított `RADIUS["glass"]`
+  (`18 dp`) lekerekített üvegpanel (`modal_bg`, `modal_border`, finom árnyék, `modal_w = 460 dp`).
+- **Tipográfia:** kizárólag normál `Ubuntu Sans` (soha nem `mono` és nem csupa nagybetű):
+  `22 dp` vastag cím, `16 dp` sortört leírás, opcionális `64 dp` `tnum` visszaszámláló.
+- **Gombok:** a dizájnrendszer gombjai (`ds.button`, `48 dp` érintőmagasság, `Elsődleges` /
+  `Másodlagos` / `Veszélyes`), kéényelmes érintéssel, túlméretezett óriásgombok nélkül.
+- **Animáció:** `MOTION["modal"] = 160 ms` finom átmenet (`opacity` + enyhe skálázás),
+  amely az „Animációk” kapcsolóval (`ds-no-anim`) letiltható.
+
+> Új/módosított tokenek indoklása: `modal_w` (`460 dp`), `modal_btn` (`48 dp`), `MOTION["modal"]`
+> (`160 ms`), `scrim_modal`, `modal_bg`, `modal_border` az egységes kerekített üveg-párbeszédablakokhoz;
+> `apps_icon = 60 dp` a sűrűbb, 7–8 oszlopos `Összes app` rácshoz (továbbra is `>= 56 dp`).
 
 ### 3. lépcső – Alsó sáv / dokk (terv)
 
@@ -643,3 +669,13 @@ piros keretet kitöltő Receptek ikon), `02-apps-dark-42app-720`, `03-apps-light
 `04-apps-dark-3app-720`, `05-apps-light-search-hit-720` (`idojaras` → `Időjárás`),
 `06-apps-dark-search-empty-720`, `07-apps-light-filter-android-720`,
 `08-apps-dark-longpress-720`, `09-apps-light-42app-1080`, `10-apps-dark-10app-1080`.
+
+Összes app javítókör + egységes `ds.Modal` párbeszédablakok (`tests/out/v03k/`):
+`01-apps-dark-10app-720` .. `10-apps-dark-42app-1080` (egysoros vezérlősáv kerekített
+`entry.ds-apps-search` kapszulával, 7–8 oszlopos `60 dp` sűrű rács, magyar szóelválasztás,
+átlátszó világos háttér, színes webapp földgömbök, `Számológép` és `Konzol` ikonkeret-javítás),
+továbbá minden lecserélt felugró ablak sötét + világos témában (`11-modal-tile-apps-dark-720`,
+`12-modal-tile-apps-light-720`, `13-modal-tile-home-dark-720`, `14-modal-tile-home-light-720`,
+`15-modal-power-dark-720`, `16-modal-power-light-720`, `17-modal-ask-dark-720`,
+`18-modal-ask-light-720`), valamint 3× nagyított kivágások (`01z`, `03s/03z`, `04s/04z`,
+`09s/09z`, `11z`, `15z`, `17z`).

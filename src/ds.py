@@ -908,3 +908,115 @@ class GlassCard:
         cr.set_source_rgba(br / 255.0, bg_ / 255.0, bb / 255.0, ba)
         cr.set_line_width(1.0)
         cr.stroke()
+
+
+# ------------------------------------------------------------ egységes felugró párbeszédablak
+class Modal:
+    """Egységes, lekerekített üveg-párbeszédablak a dizájnrendszer elemeiből.
+
+    A fő ablak overlay-ébe vagy saját oldal hátterébe is beágyazható (`embedded=True`).
+    Nem használ régi `theme.py` keretet, csupa nagybetűs vagy monospace szöveget.
+    """
+
+    def __init__(self, width_dp=None, on_dismiss=None, dismiss_on_scrim=True,
+                 embedded=False, actions_orientation=Gtk.Orientation.VERTICAL):
+        self._on_dismiss = on_dismiss
+        self.embedded = bool(embedded)
+        self.visible = bool(embedded)
+        self.backdrop = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            hexpand=True, vexpand=True,
+            css_classes=["ds", "ds-light", "ds-modal-backdrop"],
+        )
+        if not self.embedded:
+            self.backdrop.set_visible(False)
+        else:
+            self.backdrop.add_css_class("is-open")
+
+        if dismiss_on_scrim and not self.embedded:
+            click = Gtk.GestureClick()
+            click.connect("released", self._on_scrim_click)
+            self.backdrop.add_controller(click)
+
+        w_dp = width_dp if width_dp is not None else design.SIZE["modal_w"]
+        self.panel = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=dp(8),
+            css_classes=["ds-modal-panel"],
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            vexpand=True,
+            width_request=dp(w_dp),
+        )
+        self.title_lbl = label("", ("ds-modal-title",), xalign=0.0, wrap=True)
+        self.sub_lbl = label("", ("ds-modal-sub",), xalign=0.0, wrap=True)
+        self.sub_lbl.set_visible(False)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6))
+        self.body.set_visible(False)
+        self.actions = Gtk.Box(
+            orientation=actions_orientation,
+            spacing=dp(8),
+            margin_top=dp(6),
+            homogeneous=(actions_orientation == Gtk.Orientation.HORIZONTAL),
+        )
+        self.panel.append(self.title_lbl)
+        self.panel.append(self.sub_lbl)
+        self.panel.append(self.body)
+        self.panel.append(self.actions)
+        self.backdrop.append(self.panel)
+
+    def _on_scrim_click(self, _gesture, _n, x, y):
+        ok, rect = self.panel.compute_bounds(self.backdrop)
+        if ok:
+            if (rect.get_x() <= x <= rect.get_x() + rect.get_width()
+                    and rect.get_y() <= y <= rect.get_y() + rect.get_height()):
+                return
+        if self._on_dismiss is not None:
+            self._on_dismiss()
+        else:
+            self.close()
+
+    def set_theme(self, ds_theme):
+        for t in ("light", "dark"):
+            set_class(self.backdrop, f"ds-{t}", t == ds_theme)
+
+    def set_animations(self, on):
+        set_class(self.backdrop, "no-anim", not bool(on))
+
+    def set_header(self, title, subtitle="", center=False):
+        xa = 0.5 if center else 0.0
+        self.title_lbl.set_xalign(xa)
+        self.title_lbl.set_justify(Gtk.Justification.CENTER if center else Gtk.Justification.LEFT)
+        self.title_lbl.set_label(title or "")
+        self.sub_lbl.set_xalign(xa)
+        self.sub_lbl.set_justify(Gtk.Justification.CENTER if center else Gtk.Justification.LEFT)
+        self.sub_lbl.set_label(subtitle or "")
+        self.sub_lbl.set_visible(bool(subtitle))
+
+    def clear_actions(self):
+        ch = self.actions.get_first_child()
+        while ch is not None:
+            nxt = ch.get_next_sibling()
+            self.actions.remove(ch)
+            ch = nxt
+
+    def add_button(self, text, on_tap=None, kind="secondary", xalign=0.5, **kw):
+        b = button(text, on_tap=on_tap, kind=kind, **kw)
+        b.add_css_class("ds-modal-btn")
+        ch = b.get_child()
+        if isinstance(ch, Gtk.Label):
+            ch.set_xalign(xalign)
+        self.actions.append(b)
+        return b
+
+    def open(self):
+        self.visible = True
+        self.backdrop.remove_css_class("is-open")
+        self.backdrop.set_visible(True)
+        self.backdrop.add_css_class("is-open")
+
+    def close(self):
+        self.visible = False
+        self.backdrop.remove_css_class("is-open")
+        if not self.embedded:
+            self.backdrop.set_visible(False)

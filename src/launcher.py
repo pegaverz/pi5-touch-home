@@ -1193,28 +1193,17 @@ button { background-image: none; border: none; box-shadow: none; border-radius: 
 .back       { font-size: 30px; font-weight: 600; padding: 20px 30px; min-height: 80px; }
 .row        { font-size: 32px; padding: 22px 30px; min-height: 80px; }
 .status     { font-size: 26px; min-height: 36px; }
-.ask-title  { font-size: 64px; font-weight: 700; font-stretch: condensed; }
-.ask-count  { font-size: 190px; font-weight: 700; font-stretch: condensed; }
-.ask-btn    { font-size: 40px; font-weight: 600; padding: 34px 40px; min-height: 88px; }
 .info       { font-size: 28px; }
 .info-s     { font-size: 24px; }
 .sect       { margin-top: 30px; margin-bottom: 8px; }
 .chip       { font-size: 30px; font-weight: 600; padding: 22px 12px; min-height: 80px; }
 .opt-val    { font-size: 32px; font-weight: 600; min-width: 190px; }
-popover > contents { padding: 6px; border-radius: 0; box-shadow: 0 6px 28px rgba(0,0,0,0.55); }
-.modal-backdrop { background: rgba(0, 0, 0, 0.52); }
-.modal-panel { padding: 24px; box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55); }
-.modal-btn { font-size: 30px; padding: 22px 28px; min-height: 84px; }
-.menu-row { padding: 18px 28px; min-height: 88px; }
-.menu-title { font-size: 34px; font-weight: 600; }
-.menu-arrow { font-size: 40px; font-weight: 400; }
 scale.touch-scale { padding: 18px 8px; }
 scale.touch-scale trough { min-height: 14px; border-radius: 0; }
 scale.touch-scale slider { min-width: 52px; min-height: 52px; margin: -20px 0; border-radius: 0; }
 progressbar.upd-progress { font-size: 24px; }
 progressbar.upd-progress trough { min-height: 36px; border-radius: 0; }
 progressbar.upd-progress progress { min-height: 36px; border-radius: 0; }
-.clean-lock { background: #090e16; }
 button:disabled label { opacity: 0.45; }
 passwordentry, entry { font-size: 34px; min-height: 80px; padding: 0 20px; border-radius: 0; }
 """
@@ -1238,7 +1227,6 @@ scale.touch-scale highlight {{ background: {accent}; }}
 scale.touch-scale slider {{ background: {accent}; border: 2px solid {ground}; }}
 progressbar.upd-progress trough {{ background: {block}; border: 1px solid {line}; }}
 progressbar.upd-progress progress {{ background: {accent}; }}
-.clean-lock {{ background: #090e16; }}
 .clean-lock label {{ color: #e8edf2; }}
 .stat, .stat:hover, .stat:focus, .stat:focus-visible {{ background: transparent; }}
 .stat:active {{ background: {block}; }}
@@ -1270,8 +1258,6 @@ window:not(.no-anim) .app.launching label, window:not(.no-anim) .app.launching .
 .danger label {{ color: {danger_fg}; }}
 .upd-dot-linux {{ background: {dot_linux}; }}
 .upd-dot-app {{ background: {dot_app}; }}
-popover > contents {{ background: {ground}; color: {fg}; }}
-.modal-panel {{ background: {ground}; color: {fg}; border: 2px solid {line}; }}
 window.alarm, window.alarm .page {{ background: {coil}; }}
 window.alarm label {{ color: #111111; }}
 window.alarm button {{ background: #111111; color: {coil}; }}
@@ -1536,6 +1522,8 @@ class Launcher(Gtk.Application):
                     svc._smb_ask(False)
             elif dp == "clean":
                 self.settings_frame.start_clean_lock()
+            elif dp == "ask":
+                self._demo_ask()
             elif dp.startswith("settings:"):      # pl. settings:kijelzo/felbontas
                 self.open_settings(dp.split(":", 1)[1])
             else:
@@ -1699,6 +1687,8 @@ class Launcher(Gtk.Application):
                 self.wallpaper_view.set_surfaces(s, b, theme)
                 if getattr(self, "apps_page", None) is not None:
                     self.apps_page.set_surfaces(s, b, theme)
+                if getattr(self, "ask_wp", None) is not None:
+                    self.ask_wp.set_surfaces(s, b, theme)
                 return
             except Exception:
                 pass
@@ -1713,6 +1703,8 @@ class Launcher(Gtk.Application):
                     self.wallpaper_view.set_surfaces(s, b, theme)
                     if getattr(self, "apps_page", None) is not None:
                         self.apps_page.set_surfaces(s, b, theme)
+                    if getattr(self, "ask_wp", None) is not None:
+                        self.ask_wp.set_surfaces(s, b, theme)
                 return False
             GLib.idle_add(apply_it)
 
@@ -1745,6 +1737,12 @@ class Launcher(Gtk.Application):
                 pth_ds.set_class(self.home_page, f"ds-{t}", t == ds_theme)
         if getattr(self, "apps_page", None) is not None:
             self.apps_page.set_theme(ds_theme)
+        if getattr(self, "ask_modal", None) is not None:
+            self.ask_modal.set_theme(ds_theme)
+        if getattr(self, "power_menu", None) is not None:
+            self.power_menu.set_theme(ds_theme)
+        if getattr(self, "tiles_mgr", None) is not None:
+            self.tiles_mgr.ctx_menu.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
         c = pth_theme.build_palette(ground, preset)
         ds_pal = pth_design.palette(ds_theme, preset)
@@ -1775,6 +1773,12 @@ class Launcher(Gtk.Application):
             self.tstack.set_transition_duration(160 if on else 0)
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.apply_animations(on)
+        if getattr(self, "power_menu", None) is not None:
+            self.power_menu.set_animations(on)
+        if getattr(self, "tiles_mgr", None) is not None:
+            self.tiles_mgr.ctx_menu.set_animations(on)
+        if getattr(self, "ask_modal", None) is not None:
+            self.ask_modal.set_animations(on)
         if self.win:
             if on:
                 self.win.remove_css_class("no-anim")
@@ -2867,39 +2871,6 @@ class Launcher(Gtk.Application):
                f"{self.volume / 100:.2f}"])
 
     # ---------- közös oldalváz ----------
-    def _page(self, title, action=None, back_to="home"):
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(18),
-                       css_classes=["page"], margin_start=px(56), margin_end=px(56),
-                       margin_top=px(34), margin_bottom=px(24))
-        head = Gtk.Box(spacing=px(2))
-        back = Gtk.Button(label="← Vissza", css_classes=["back"])
-        back.connect("clicked", lambda *_: self.go_back(back_to))
-        head.append(back)
-        head.append(label(title, ["page-title"], hexpand=True, margin_start=px(34),
-                          ellipsize=Pango.EllipsizeMode.END, width_chars=1, max_width_chars=1))
-        if action:
-            act_lbl, act_cb = action
-            ab = Gtk.Button(label=act_lbl, css_classes=["back"])
-            ab.connect("clicked", lambda *_: act_cb())
-            head.append(ab)
-        page.append(head)
-        # egy sor, fix magasság: a hosszú üzenet nem tolja le és nem feszíti szét az oldalt
-        status = label("", ["status", "mono"], ellipsize=Pango.EllipsizeMode.END,
-                       width_chars=1, max_width_chars=1)
-        page.append(status)
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
-        scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                    propagate_natural_width=False)
-        scroll.set_kinetic_scrolling(True)
-        scroll.set_overlay_scrolling(True)
-        scroll.set_child(content)
-        page.append(scroll)
-        return page, content, status
-
-    # ---------- WiFi (NetworkManager / nmcli) ----------
-    # ---------- beépített jelszóoldal (WiFi + SMB, külön ablak nélkül) ----------
-    # ---------- Bluetooth ----------
-    # --- ventilátor (Teljesítmény és hűtés oldal) ---
     def _fan_show(self):
         """A ventilátor állapota a Rendszer kategóriában (ha már felépült)."""
         sysc = self.settings_frame.impl("rendszer")
@@ -2908,37 +2879,50 @@ class Launcher(Gtk.Application):
 
     # --- kijelző felbontás-próba oldal ---
     def _build_ask(self):
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["page"],
-                       spacing=px(18), valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        page.append(label("Megtartod az új felbontást?", ["ask-title"], xalign=0.5))
-        self.ask_sub = label("", ["info", "mono", "dim"], xalign=0.5)
-        page.append(self.ask_sub)
-        self.ask_count = label("", ["ask-count"], xalign=0.5)
-        page.append(self.ask_count)
-        row = Gtk.Box(spacing=px(2), homogeneous=True)
-        keep = Gtk.Button(label="Megtartom", css_classes=["ask-btn", "on"],
-                          width_request=px(460))
-        back = Gtk.Button(label="Vissza", css_classes=["ask-btn"], width_request=px(460))
-        keep.connect("clicked", lambda *_: self._ask_answer(True))
-        back.connect("clicked", lambda *_: self._ask_answer(False))
-        row.append(keep)
-        row.append(back)
-        page.append(row)
-        page.append(label("Nyitott Chromium ablakok: zárd be és nyisd meg újra őket,"
-                          " hogy az új méretet kapják.",
-                          ["info-s", "mono", "dim"], xalign=0.5, margin_top=px(18),
-                          wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=52))
+        self.ask_wp = pth_ds.WallpaperView(use_blur=True)
+        self.ask_modal = pth_ds.Modal(
+            width_dp=480,
+            embedded=True,
+            actions_orientation=Gtk.Orientation.HORIZONTAL,
+        )
+        self.ask_modal.set_header("Megtartod az új felbontást?", "", center=True)
+        self.ask_sub = self.ask_modal.sub_lbl
+        self.ask_count = pth_ds.label("", ("ds-modal-count",), xalign=0.5, ellipsize=False)
+        self.ask_modal.body.append(self.ask_count)
+        self.ask_modal.body.set_visible(True)
+        self.ask_modal.add_button("Megtartom", lambda: self._ask_answer(True), kind="primary")
+        self.ask_modal.add_button("Vissza", lambda: self._ask_answer(False), kind="secondary")
+        note = pth_ds.label(
+            "Nyitott Chromium ablakok: zárd be és nyisd meg újra őket, hogy az új méretet kapják.",
+            ("ds-modal-note",), xalign=0.5, wrap=True, margin_top=pth_ds.dp(6),
+        )
+        note.set_justify(Gtk.Justification.CENTER)
+        self.ask_modal.panel.append(note)
+
+        ov = Gtk.Overlay(hexpand=True, vexpand=True)
+        ov.set_child(self.ask_wp.widget)
+        ov.add_overlay(self.ask_modal.backdrop)
         self.ask_src = 0
         self.ask_trial = None
-        return page
+        return ov
+
+    def _demo_ask(self):
+        self.ask_modal.set_theme(self.current_ds_theme())
+        self.ask_trial = {"new": "1920x1080", "old": "1280x720", "deadline": time.time() + 14.0}
+        self.ask_sub.set_label("1920×1080 · ha nem válaszolsz, visszaáll erre: 1280×720")
+        self.ask_sub.set_visible(True)
+        self.ask_count.set_label("14")
+        self.show("ask")
 
     def _ask_check(self):
         t = load_json(DISPLAY_TRIAL, None)
         if not t or t.get("deadline", 0) <= time.time():
             return
+        self.ask_modal.set_theme(self.current_ds_theme())
         self.ask_trial = t
         self.ask_sub.set_label(f"{t['new'].replace('x', '×')} · ha nem válaszolsz,"
                                f" visszaáll erre: {t['old'].replace('x', '×')}")
+        self.ask_sub.set_visible(True)
         self.show("ask")
         self._ask_tick()
         self.ask_src = GLib.timeout_add(250, self._ask_tick)
@@ -2963,6 +2947,9 @@ class Launcher(Gtk.Application):
         if self.ask_src:
             GLib.source_remove(self.ask_src)
             self.ask_src = 0
+        if os.environ.get("PTH_TEST"):
+            self.show("home")
+            return
         if keep:
             run_async(["python3", DISPLAY_SCRIPT, "keep"])
             self.open_settings("kijelzo")

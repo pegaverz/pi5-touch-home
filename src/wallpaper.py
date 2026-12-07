@@ -21,16 +21,16 @@ import design
 import settings
 
 HAS_PIL = importlib.util.find_spec("PIL") is not None
-Image = ImageChops = ImageDraw = ImageFilter = ImageOps = None
+Image = ImageChops = ImageDraw = ImageEnhance = ImageFilter = ImageOps = None
 
 
 def _ensure_pil():
-    global Image, ImageChops, ImageDraw, ImageFilter, ImageOps, HAS_PIL
+    global Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps, HAS_PIL
     if Image is not None:
         return True
     try:
-        from PIL import Image as _I, ImageChops as _IC, ImageDraw as _ID, ImageFilter as _IF, ImageOps as _IO
-        Image, ImageChops, ImageDraw, ImageFilter, ImageOps = _I, _IC, _ID, _IF, _IO
+        from PIL import Image as _I, ImageChops as _IC, ImageDraw as _ID, ImageEnhance as _IE, ImageFilter as _IF, ImageOps as _IO
+        Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps = _I, _IC, _ID, _IE, _IF, _IO
         HAS_PIL = True
         return True
     except ImportError:  # pragma: no cover
@@ -38,7 +38,7 @@ def _ensure_pil():
         return False
 
 DEFAULT_WALLPAPER = "builtin:konyha_hajnali"
-_VER = 2
+_VER = 5
 _IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
 BUILTINS = (
@@ -258,11 +258,16 @@ def _apply_readability_scrim_pil(base):
 
 
 def _make_blur_pil(base, w, h, theme):
-    dw = max(48, w // 6)
-    dh = max(27, h // 6)
+    dw = max(48, w // 5)
+    dh = max(27, h // 5)
     small = base.resize((dw, dh), Image.Resampling.BILINEAR)
-    small = small.filter(ImageFilter.GaussianBlur(radius=9))
+    # Világos témában finomabb elmosás, hogy a háttérkép színfoltjai és fényei átlátszanak
+    blur_r = 3 if theme == "light" else 8
+    small = small.filter(ImageFilter.GaussianBlur(radius=blur_r))
     blurred = small.resize((w, h), Image.Resampling.BICUBIC)
+    if theme == "light" and ImageEnhance is not None:
+        blurred = ImageEnhance.Color(blurred).enhance(1.45)
+        blurred = ImageEnhance.Brightness(blurred).enhance(1.38)
     rgb, alpha = design.GLASS_TINT.get(theme, design.GLASS_TINT["dark"])
     tint = Image.new("RGB", (w, h), rgb)
     return Image.blend(blurred, tint, alpha)

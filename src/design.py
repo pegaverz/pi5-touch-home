@@ -63,12 +63,14 @@ SIZE = {
     "home_dock_icon": 64,     # alsó dokk app-ikon iPad-keretben (1–6 appnál)
     "home_dock_icon_mid": 56, # 7–9 appnál
     "home_dock_icon_sm": 48,  # 10–12 appnál
-    "apps_icon": 76,          # Összes app ikonrács nagyobb kerete
+    "apps_icon": 60,          # Összes app sűrű rács ikonkerete (≥ 56 dp érinthető)
+    "modal_w": 460,           # egységes üveg párbeszédpanel szélessége
+    "modal_btn": 48,          # érintőbarát, kompakt dialógusgomb magassága
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
 }
 RADIUS = {
     "surface": 0,         # lap és sáv: a képernyő széléig érő felület
-    "glass": 18,          # áttetsző üvegkártya és alsó dokk a kezdőlapon
+    "glass": 18,          # áttetsző üvegkártya, párbeszédpanel és alsó dokk
     "group": 10,          # sorlemez (szakasz) külső sarkai, kiválasztott kategória
     "control": 8,         # amit ujjal nyomsz: gomb, kapcsoló, választó
     "inner": 6,           # elem az elemen belül: választó opció, kapcsoló gombja
@@ -78,6 +80,7 @@ RADIUS = {
 MOTION = {
     "category": 150,      # kategóriaváltás: áttűnés
     "subpage": 180,       # aloldal: rácsúszik / visszacsúszik
+    "modal": 160,         # párbeszédpanel finom megjelenése
     "press": 60,
 }
 
@@ -95,15 +98,27 @@ _BASE = {
 }
 
 # Előre elmosott háttérre tett üvegkártya-színezés (RGB + színezési arány) és keret:
-# a háttérkép fényességétől függetlenül biztosítja a ≥ 4,5:1 / ≥ 7:1 szövegkontrasztot.
+# világos témában halványabb üveggel átlátszik a háttérkép színátmenete, miközben a ≥ 4,5:1 / ≥ 7:1 kontraszt megmarad.
 GLASS_TINT = {
-    "light": ((244, 248, 251), 0.80),
+    "light": ((250, 252, 254), 0.64),
     "dark": ((18, 28, 40), 0.78),
 }
 GLASS_BORDER = {
-    "light": (255, 255, 255, 0.70),
+    "light": (255, 255, 255, 0.72),
     "dark": (255, 255, 255, 0.16),
 }
+
+# Hiányzó webapp-ikonok névből képzett, kiemelőszínekkel harmonizáló hátterei (fehér földgömb >= 4.5:1)
+WEBAPP_FALLBACK_COLORS = (
+    "#2e6e58",  # mély zsálya
+    "#2f5d8a",  # palakék
+    "#1b7375",  # mély türkiz
+    "#a44e39",  # meleg terrakotta
+    "#46568b",  # indigó
+    "#8e5f1c",  # meleg okker
+    "#6d4973",  # tompított szilva
+    "#356847",  # erdőzöld
+)
 
 
 def dp_factor(ui_scale):
@@ -175,12 +190,15 @@ def palette(name, accent=None):
         "danger": "#b3392b" if light else "#a83a2f",
         "danger_fg": "#f5f8fb",
         "coil": pth_theme.COIL,
-        "coil_text": "#b53204" if light else "#ff7038",
+        "coil_text": "#7a1f00" if light else "#ff7038",
         "glass_fg": fg,
-        "glass_dim": mix(fg, sheet, 0.25 if light else 0.22),
-        "glass_inner": "rgba(13, 19, 26, 0.06)" if light else "rgba(255, 255, 255, 0.08)",
-        "glass_inner_press": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.16)",
-        "glass_line": "rgba(13, 19, 26, 0.10)" if light else "rgba(255, 255, 255, 0.11)",
+        "glass_dim": mix(fg, sheet, 0.14 if light else 0.22),
+        "glass_inner": "rgba(13, 19, 26, 0.08)" if light else "rgba(255, 255, 255, 0.08)",
+        "glass_inner_press": "rgba(13, 19, 26, 0.15)" if light else "rgba(255, 255, 255, 0.16)",
+        "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
+        "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
+        "modal_bg": "rgba(248, 250, 252, 0.95)" if light else "rgba(23, 34, 48, 0.95)",
+        "modal_border": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.14)",
         "sky_fg": "#f8fafb",
         "sky_dim": "#dce4ec",
         "dock_frame_bg": "rgba(255, 255, 255, 0.92)" if light else "rgba(255, 255, 255, 0.90)",
@@ -327,21 +345,49 @@ STATIC = """
 .ds .ds-dock-btn.is-compact .ds-dock-frame { border-radius: 13px; }
 .ds .ds-dock-btn.is-dense .ds-dock-frame { border-radius: 11px; }
 .ds .ds-dock-frame.is-badge { border-radius: 8px; }
-.ds .ds-dock-frame.is-lg { border-radius: 18px; }
-.ds .ds-apps-head { padding: 18px 36px 8px 36px; }
-.ds .ds-apps-bar { padding: 0 36px 12px 36px; }
-.ds .ds-apps-grid { padding: 4px 36px 28px 36px; }
-.ds searchentry.ds-apps-search { min-height: 46px; min-width: 380px; padding: 0 14px;
-    border-radius: 12px; border: 2px solid transparent; box-shadow: none;
-    background-image: none; font-size: 17px; outline: none; }
-.ds searchentry.ds-apps-search text { font-size: 17px; }
+.ds .ds-dock-frame.is-lg { border-radius: 14px; }
+.ds .ds-apps-head { padding: 12px 32px 8px 32px; }
+.ds .ds-apps-grid { padding: 2px 32px 10px 32px; }
+.ds .ds-apps-title { font-size: 28px; font-weight: 700; font-stretch: condensed; }
+.ds entry.ds-apps-search { min-height: 44px; min-width: 280px; padding: 0 16px;
+    border-radius: 999px; border: 1px solid transparent; box-shadow: none;
+    background-image: none; font-size: 16px; outline: none; }
+.ds entry.ds-apps-search text { font-size: 16px; }
 .ds .ds-apps-filter { border-radius: 10px; padding: 3px; border: 1px solid transparent; }
-.ds .ds-apps-filter-btn { min-height: 44px; padding: 0 18px; border-radius: 8px; }
-.ds .ds-apps-filter-btn label { font-size: 16px; font-weight: 600; }
-.ds .ds-apps-tile { padding: 10px 8px; border-radius: 16px; }
-.ds .ds-apps-name { font-size: 15px; font-weight: 600; }
+.ds .ds-apps-filter-btn { min-height: 38px; padding: 0 14px; border-radius: 8px; }
+.ds .ds-apps-filter-btn label { font-size: 15px; font-weight: 600; }
+.ds .ds-apps-tile { padding: 4px 4px; border-radius: 14px; }
+.ds .ds-apps-name { font-size: 14px; font-weight: 600; }
+.ds .ds-apps-name.is-compact { font-size: 13px; }
+.ds .ds-apps-status { font-size: 14px; font-weight: 500; }
 .ds .ds-apps-sub { font-size: 13px; }
 .ds .ds-apps-empty { padding: 28px 36px; border-radius: 18px; }
+
+.ds.ds-modal-backdrop { background: transparent; padding: 24px; }
+.ds .ds-modal-panel { min-width: 400px; padding: 22px 24px; border-radius: 18px;
+    border: 1px solid transparent; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+@keyframes ds-modal-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-modal-panel {
+    animation: ds-modal-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ds .ds-modal-title { font-size: 22px; font-weight: 700; }
+.ds .ds-modal-sub { font-size: 16px; }
+.ds .ds-modal-count { font-size: 64px; font-weight: 700; font-stretch: condensed;
+    font-feature-settings: "tnum"; margin: 2px 0 4px 0; }
+.ds .ds-modal-btn { min-height: 48px; padding: 0 18px; border-radius: 8px; }
+.ds .ds-modal-btn label { font-size: 17px; font-weight: 600; }
+.ds .ds-modal-note { font-size: 14px; }
+
+.ds .ds-dock-frame.is-wg-0 { background: #2e6e58; }
+.ds .ds-dock-frame.is-wg-1 { background: #2f5d8a; }
+.ds .ds-dock-frame.is-wg-2 { background: #1b7375; }
+.ds .ds-dock-frame.is-wg-3 { background: #a44e39; }
+.ds .ds-dock-frame.is-wg-4 { background: #46568b; }
+.ds .ds-dock-frame.is-wg-5 { background: #8e5f1c; }
+.ds .ds-dock-frame.is-wg-6 { background: #6d4973; }
+.ds .ds-dock-frame.is-wg-7 { background: #356847; }
 .ds .ds-dock-frame.is-app-calendar { background: #1967d2; }
 .ds .ds-dock-frame.is-app-maps { background: #1e8e3e; }
 .ds .ds-dock-frame.is-app-yt_music { background: #d91e36; }
@@ -480,13 +526,18 @@ COLORS = """
 {T} .ds-dock-frame.is-all {{ background: {accent}; }}
 {T} .ds-dock-sub {{ color: {glass_dim}; }}
 {T}.ds-apps {{ background: {rail}; color: {glass_fg}; }}
-{T}.ds-apps .ds-title, {T}.ds-apps .ds-apps-name {{ color: {glass_fg}; }}
+{T}.ds-apps .ds-title, {T}.ds-apps .ds-apps-title, {T}.ds-apps .ds-apps-name {{ color: {glass_fg}; }}
 {T}.ds-apps .ds-apps-status, {T}.ds-apps .ds-apps-sub {{ color: {glass_dim}; }}
-{T} searchentry.ds-apps-search {{ background: {glass_inner}; border-color: {glass_line};
+{T}.ds-modal-backdrop {{ background: {scrim_modal}; }}
+{T} .ds-modal-panel {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
+{T} .ds-modal-title {{ color: {fg}; }}
+{T} .ds-modal-sub, {T} .ds-modal-note {{ color: {dim}; }}
+{T} .ds-modal-count {{ color: {accent_mark}; }}
+{T} entry.ds-apps-search {{ background: {glass_inner}; border-color: {glass_line};
     color: {glass_fg}; caret-color: {glass_fg}; }}
-{T} searchentry.ds-apps-search:focus-within {{ border-color: {accent_mark}; }}
-{T} searchentry.ds-apps-search text {{ color: {glass_fg}; }}
-{T} searchentry.ds-apps-search image {{ color: {glass_dim}; }}
+{T} entry.ds-apps-search:focus-within {{ border-color: {accent_mark}; }}
+{T} entry.ds-apps-search text {{ color: {glass_fg}; }}
+{T} entry.ds-apps-search image {{ color: {glass_dim}; }}
 {T} .ds-apps-filter {{ background: {glass_inner}; border-color: {glass_line}; }}
 {T} .ds-apps-filter-btn, {T} .ds-apps-filter-btn:hover, {T} .ds-apps-filter-btn:focus {{ background: transparent; color: {glass_fg}; }}
 {T} .ds-apps-filter-btn:active {{ background: {glass_inner_press}; }}

@@ -184,6 +184,55 @@ class TestAdaptiveCompositor(unittest.TestCase):
         self.assertLessEqual(abs(((min(xs) + max(xs)) / 2.0) - 31.5), 1.0)
         self.assertLessEqual(abs(((min(ys) + max(ys)) / 2.0) - 31.5), 1.0)
 
+    def test_dark_window_and_neutral_icons_never_melt_or_stripe(self):
+        # Számológép-minta: sötét szürke test sok világos/fehér gombbal
+        calc = Image.new("RGBA", (160, 160), (0, 0, 0, 0))
+        cd = ImageDraw.Draw(calc)
+        cd.rounded_rectangle((28, 14, 132, 146), radius=14, fill=(44, 48, 54, 255))
+        cd.rectangle((40, 28, 120, 60), fill=(242, 245, 248, 255))
+        cd.rectangle((40, 72, 118, 134), fill=(235, 238, 242, 255))
+        out_calc, kind_c = app_icons.composite_dock_icon(calc, 60)
+        self.assertEqual(kind_c, "logó-háttér")
+        self.assertEqual(out_calc.getpixel((0, 0))[:3], app_icons.LIGHT_NEUTRAL_CARD)
+
+        # Konzol-minta: téglalap ablakikon alul 3 px halvány árnyékcsíkkal
+        term = Image.new("RGBA", (180, 160), (0, 0, 0, 0))
+        td = ImageDraw.Draw(term)
+        td.rounded_rectangle((10, 20, 170, 134), radius=12, fill=(36, 40, 48, 255))
+        td.rectangle((14, 135, 166, 138), fill=(150, 150, 150, 38))  # halvány árnyéksáv
+        out_term, kind_t = app_icons.composite_dock_icon(term, 60)
+        self.assertEqual(kind_t, "logó-háttér")
+        self.assertEqual(out_term.getpixel((0, 0))[:3], app_icons.LIGHT_NEUTRAL_CARD)
+        self.assertEqual(out_term.getpixel((30, 59))[:3], app_icons.LIGHT_NEUTRAL_CARD)
+
+        # mpv-minta: átmenetes / többtónusú sötétlila korong -> tiszta világos semleges keret, nem rózsaszín pasztell
+        mpv = Image.new("RGBA", (160, 160), (0, 0, 0, 0))
+        md = ImageDraw.Draw(mpv)
+        md.ellipse((14, 14, 146, 146), fill=(68, 26, 74, 255))
+        md.pieslice((14, 14, 146, 146), 180, 360, fill=(132, 62, 138, 255))
+        md.ellipse((46, 46, 114, 114), fill=(230, 224, 236, 255))
+        out_mpv, _ = app_icons.composite_dock_icon(mpv, 60)
+        self.assertEqual(out_mpv.getpixel((0, 0))[:3], app_icons.LIGHT_NEUTRAL_CARD)
+
+    def test_webapp_fallback_colors_deterministic_and_accessible(self):
+        import design
+        i1 = app_icons.webapp_fallback_idx("Receptek")
+        i2 = app_icons.webapp_fallback_idx("Receptek")
+        self.assertEqual(i1, i2)
+        for col in design.WEBAPP_FALLBACK_COLORS:
+            self.assertGreaterEqual(design.contrast("#ffffff", col), 4.5)
+        # chrome-*.desktop webapp ne kapjon tévesen 'browser' beépített ikont
+        self.assertIsNone(app_icons.match_builtin_icon({
+            "id": "chrome-arfolyam.desktop",
+            "desktop_id": "chrome-arfolyam.desktop",
+            "type": "webapp",
+            "url": "https://arfolyam.example.hu",
+        }))
+        self.assertEqual(app_icons.match_builtin_icon({
+            "desktop_id": "chromium.desktop",
+            "type": "app",
+        }), "browser")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,6 +37,25 @@ class TestHungarianSearchAndSort(unittest.TestCase):
             "https://telex.hu",
         )
 
+    def test_hungarian_label_wrapping_avoids_broken_splits(self):
+        cases = (
+            ("Dokumentummegjelenítő", "Dokumentum-\nmegjelenítő"),
+            ("Szövegszerkesztő", "Szöveg-\nszerkesztő"),
+            ("Árfolyamfigyelő", "Árfolyam-\nfigyelő"),
+            ("Bevásárlólista", "Bevásárló-\nlista"),
+            ("Rendszerbeállítások", "Rendszer-\nbeállítások"),
+            ("Képernyőmegosztás", "Képernyő-\nmegosztás"),
+        )
+        for src, expected in cases:
+            with self.subTest(src=src):
+                txt, _tight = apps_page.format_app_label(src, max_line_chars=13)
+                self.assertEqual(txt, expected)
+                self.assertNotIn("Dokumentu-m", txt)
+        # Szóközös több szavas név mindig szóhatáron törik
+        txt_sp, _ = apps_page.format_app_label("mpv Media Player", max_line_chars=13)
+        self.assertIn("\n", txt_sp)
+        self.assertFalse(any(line.endswith("-") for line in txt_sp.splitlines()))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,9 +7,10 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 import android as pth_android  # noqa: E402
+import ds as pth_ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 # Tiszta, vastag vonalú SVG bekapcsoló ikon (a téma előtérszínével színezve)
@@ -66,39 +67,14 @@ class PowerMenu:
         self._build()
 
     def _build(self):
-        px = self.px
-        self.backdrop = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                                hexpand=True, vexpand=True,
-                                css_classes=["modal-backdrop"])
-        self.backdrop.set_visible(False)
-
-        # Háttérre koppintva bezáródik
-        click = Gtk.GestureClick()
-        click.connect("released", self._on_backdrop_click)
-        self.backdrop.add_controller(click)
-
-        # Jobb felülről / középre igazított menüpanel
-        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4),
-                             css_classes=["modal-panel"],
-                             halign=Gtk.Align.END, valign=Gtk.Align.START,
-                             margin_top=px(96), margin_end=px(38),
-                             width_request=px(560))
-
         has_gnome = pth_settings.has_gnome_desktop()
-        head = Gtk.Box(spacing=px(8), margin_bottom=px(8))
-        title = Gtk.Label(label=("KIKAPCSOLÁS ÉS MÓDVÁLTÁS" if has_gnome else "KIKAPCSOLÁS"),
-                          css_classes=["key", "mono"], xalign=0.0, hexpand=True,
-                          ellipsize=Pango.EllipsizeMode.END,
-                          width_chars=1, max_width_chars=1)
-        head.append(title)
-        self.panel.append(head)
-
-        self.notice = Gtk.Label(label="", css_classes=["info-s", "mono", "dim"],
-                                xalign=0.0, wrap=True,
-                                wrap_mode=Pango.WrapMode.WORD_CHAR,
-                                width_chars=1, max_width_chars=1)
-        self.notice.set_visible(False)
-        self.panel.append(self.notice)
+        self.modal = pth_ds.Modal(on_dismiss=self.hide)
+        self.backdrop = self.modal.backdrop
+        self.panel = self.modal.panel
+        self.modal.set_header(
+            "Kikapcsolás és módváltás" if has_gnome else "Kikapcsolás",
+            "",
+        )
 
         self.buttons = {}
         items = [
@@ -106,37 +82,30 @@ class PowerMenu:
             ("reboot", "Újraindítás", "danger", True, self._do_reboot),
         ]
         if has_gnome:
-            items.append(("desktop", "Asztal (GNOME)", None, False, self._do_desktop))
-        items.append(("android", "Android indítása", None, False, self._do_android_toggle))
-        for key, text, extra, confirm, cb in items:
-            css = ["row", "modal-btn"] + ([extra] if extra else [])
-            btn = Gtk.Button(css_classes=css)
-            lbl = Gtk.Label(label=text, xalign=0.0,
-                            ellipsize=Pango.EllipsizeMode.END,
-                            width_chars=1, max_width_chars=1)
-            btn.set_child(lbl)
-            btn.connect("clicked", lambda _b, k=key, c=confirm, f=cb:
-                        self._clicked(k, c, f))
-            self.buttons[key] = [btn, lbl, text]
-            self.panel.append(btn)
+            items.append(("desktop", "Asztal (GNOME)", "secondary", False, self._do_desktop))
+        items.append(("android", "Android indítása", "secondary", False, self._do_android_toggle))
+        for key, text, kind, confirm, cb in items:
+            btn = self.modal.add_button(
+                text,
+                lambda k=key, c=confirm, f=cb: self._clicked(k, c, f),
+                kind=kind,
+                xalign=0.0,
+            )
+            self.buttons[key] = [btn, text]
 
-        close_btn = Gtk.Button(css_classes=["row", "modal-btn"], margin_top=px(8))
-        close_lbl = Gtk.Label(label="Mégse", xalign=0.5,
-                              ellipsize=Pango.EllipsizeMode.END,
-                              width_chars=1, max_width_chars=1)
-        close_btn.set_child(close_lbl)
-        close_btn.connect("clicked", lambda *_: self.hide())
-        self.panel.append(close_btn)
+        self.modal.add_button(
+            "Mégse",
+            self.hide,
+            kind="secondary",
+            xalign=0.5,
+            margin_top=pth_ds.dp(4),
+        )
 
-        self.backdrop.append(self.panel)
+    def set_theme(self, ds_theme):
+        self.modal.set_theme(ds_theme)
 
-    def _on_backdrop_click(self, _gesture, _n, x, y):
-        ok, rect = self.panel.compute_bounds(self.backdrop)
-        if ok:
-            if (rect.get_x() <= x <= rect.get_x() + rect.get_width()
-                    and rect.get_y() <= y <= rect.get_y() + rect.get_height()):
-                return
-        self.hide()
+    def set_animations(self, on):
+        self.modal.set_animations(on)
 
     def _reset_armed(self):
         for tid in list(self._arm_timers.values()):
@@ -144,12 +113,12 @@ class PowerMenu:
                 GLib.source_remove(tid)
         self._arm_timers.clear()
         self._armed.clear()
-        for _key, (_btn, lbl, text) in self.buttons.items():
-            lbl.set_label(text)
+        for _key, (btn, text) in self.buttons.items():
+            pth_ds.set_button_text(btn, text)
 
     def _apply_android_state(self, st):
         self._android_state = st
-        btn, lbl, _old = self.buttons["android"]
+        btn, _old = self.buttons["android"]
         if st == "running":
             txt = "Android leállítása"
             btn.set_sensitive(True)
@@ -166,20 +135,19 @@ class PowerMenu:
         else:
             txt = "Android indítása"
             btn.set_sensitive(True)
-        self.buttons["android"][2] = txt
+        self.buttons["android"][1] = txt
         if not self._armed.get("android"):
-            lbl.set_label(txt)
+            pth_ds.set_button_text(btn, txt)
         return False
 
     def show(self):
         self._reset_armed()
+        self.modal.set_theme(self.app.current_ds_theme())
         timer_running = bool(getattr(self.app, "timer_end", None))
-        if timer_running:
-            self.notice.set_label("Fut az időzítő – az újraindítás addig le van tiltva.")
-            self.notice.set_visible(True)
-        else:
-            self.notice.set_label("")
-            self.notice.set_visible(False)
+        has_gnome = pth_settings.has_gnome_desktop()
+        title = "Kikapcsolás és módváltás" if has_gnome else "Kikapcsolás"
+        sub = "Fut az időzítő – az újraindítás addig le van tiltva." if timer_running else ""
+        self.modal.set_header(title, sub)
         self.buttons["reboot"][0].set_sensitive(not timer_running)
         cached = getattr(self.app, "android", "?")
         if cached in ("running", "frozen", "stopped", "not_installed", "unknown"):
@@ -187,7 +155,7 @@ class PowerMenu:
         else:
             self._apply_android_state("stopped")
         self.visible = True
-        self.backdrop.set_visible(True)
+        self.modal.open()
 
         # Ismétlés-védelem: gyors nyitás/zárásnál ne halmozódjanak a lekérdező szálak;
         # a még futó lekérdezés eredménye a mostani megnyitásra is érvényes.
@@ -211,7 +179,7 @@ class PowerMenu:
     def hide(self):
         self._reset_armed()
         self.visible = False
-        self.backdrop.set_visible(False)
+        self.modal.close()
 
     def toggle(self):
         if self.visible:
@@ -220,16 +188,16 @@ class PowerMenu:
             self.show()
 
     def _clicked(self, key, confirm, cb):
-        base_text = self.buttons[key][2]
+        base_text = self.buttons[key][1]
         if confirm and not self._armed.get(key):
             self._reset_armed()
             self._armed[key] = True
-            self.buttons[key][1].set_label(f"{base_text} – biztos? koppints újra")
+            pth_ds.set_button_text(self.buttons[key][0], f"{base_text} – biztos? Koppints újra")
 
             def disarm(k=key, t=base_text):
                 self._arm_timers.pop(k, None)
                 if self._armed.pop(k, False):
-                    self.buttons[k][1].set_label(t)
+                    pth_ds.set_button_text(self.buttons[k][0], t)
                 return False
 
             self._arm_timers[key] = GLib.timeout_add_seconds(4, disarm)
