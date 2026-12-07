@@ -63,6 +63,7 @@ SIZE = {
     "home_dock_icon": 64,     # alsó dokk app-ikon iPad-keretben (1–6 appnál)
     "home_dock_icon_mid": 56, # 7–9 appnál
     "home_dock_icon_sm": 48,  # 10–12 appnál
+    "dock_dot": 6,            # futó alkalmazás pöttyjelzője az ikon alatt
     "apps_icon": 60,          # Összes app sűrű rács ikonkerete (≥ 56 dp érinthető)
     "modal_w": 460,           # egységes üveg párbeszédpanel szélessége
     "modal_btn": 48,          # érintőbarát, kompakt dialógusgomb magassága
@@ -187,6 +188,7 @@ def palette(name, accent=None):
         "accent_fg": acc_fg,
         "accent_press": acc_press,
         "accent_mark": acc_mark,
+        "dock_dot_fg": acc_text if light else mix(night, "#ffffff", 0.35),
         "danger": "#b3392b" if light else "#a83a2f",
         "danger_fg": "#f5f8fb",
         "coil": pth_theme.COIL,
@@ -346,6 +348,23 @@ STATIC = """
 .ds .ds-dock-btn.is-dense .ds-dock-frame { border-radius: 11px; }
 .ds .ds-dock-frame.is-badge { border-radius: 8px; }
 .ds .ds-dock-frame.is-lg { border-radius: 14px; }
+.ds .ds-dock-dot { min-width: 6px; min-height: 6px; border-radius: 999px; background: transparent; }
+.ds .ds-icon-state { border-radius: 15px; background: transparent; }
+.ds .ds-dock-btn.is-compact .ds-icon-state { border-radius: 13px; }
+.ds .ds-dock-btn.is-dense .ds-icon-state { border-radius: 11px; }
+.ds .ds-icon-state.is-lg { border-radius: 14px; }
+.ds .ds-icon-state.is-launch { background: rgba(12, 18, 28, 0.44); }
+.ds .ds-icon-state.is-err { background: rgba(168, 58, 47, 0.88); }
+.ds .ds-icon-spin { color: #ffffff; min-width: 22px; min-height: 22px; }
+.ds .ds-dock-btn.is-dense .ds-icon-spin { min-width: 18px; min-height: 18px; }
+@keyframes ds-icon-pulse {
+  0% { opacity: 1.0; }
+  50% { opacity: 0.56; }
+  100% { opacity: 1.0; }
+}
+window:not(.no-anim) .ds .ds-dock-btn.launching .ds-dock-frame,
+window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
+    animation: ds-icon-pulse 1.1s ease-in-out infinite; }
 .ds .ds-apps-head { padding: 12px 32px 8px 32px; }
 .ds .ds-apps-grid { padding: 2px 32px 10px 32px; }
 .ds .ds-apps-title { font-size: 28px; font-weight: 700; font-stretch: condensed; }
@@ -360,7 +379,6 @@ STATIC = """
 .ds .ds-apps-name { font-size: 14px; font-weight: 600; }
 .ds .ds-apps-name.is-compact { font-size: 13px; }
 .ds .ds-apps-status { font-size: 14px; font-weight: 500; }
-.ds .ds-apps-sub { font-size: 13px; }
 .ds .ds-apps-empty { padding: 28px 36px; border-radius: 18px; }
 
 .ds.ds-modal-backdrop { background: transparent; padding: 24px; }
@@ -397,7 +415,6 @@ STATIC = """
 .ds .ds-dock-frame.is-app-news { background: #0f766e; }
 .ds .ds-dock-frame.is-app-browser { background: #1a73e8; }
 .ds .ds-dock-name { font-size: 14px; font-weight: 600; }
-.ds .ds-dock-sub { font-size: 13px; }
 .ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
 .ds .ds-wp-card { padding: 6px; border-radius: 10px; border: 2px solid transparent; }
 .ds .ds-wp-title { font-size: 15px; font-weight: 500; margin-top: 6px; }
@@ -524,10 +541,9 @@ COLORS = """
 {T} .ds-dock-frame.is-cutout {{ background: {dock_frame_bg}; }}
 {T} .ds-dock-frame.is-neutral {{ background: {glass_inner}; border: 1px solid {glass_line}; }}
 {T} .ds-dock-frame.is-all {{ background: {accent}; }}
-{T} .ds-dock-sub {{ color: {glass_dim}; }}
 {T}.ds-apps {{ background: {rail}; color: {glass_fg}; }}
 {T}.ds-apps .ds-title, {T}.ds-apps .ds-apps-title, {T}.ds-apps .ds-apps-name {{ color: {glass_fg}; }}
-{T}.ds-apps .ds-apps-status, {T}.ds-apps .ds-apps-sub {{ color: {glass_dim}; }}
+{T}.ds-apps .ds-apps-status {{ color: {glass_dim}; }}
 {T}.ds-modal-backdrop {{ background: {scrim_modal}; }}
 {T} .ds-modal-panel {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-modal-title {{ color: {fg}; }}
@@ -546,14 +562,6 @@ COLORS = """
 {T} .ds-apps-filter-btn.is-sel label {{ color: {accent_fg}; }}
 {T} .ds-apps-tile, {T} .ds-apps-tile:hover, {T} .ds-apps-tile:focus {{ background: transparent; color: {glass_fg}; }}
 {T} .ds-apps-tile:active {{ background: {glass_inner_press}; }}
-{T} .ds-apps-tile.launching, {T} .ds-apps-tile.launching:hover,
-{T} .ds-apps-tile.launching:focus, {T} .ds-apps-tile.launching:active {{ background: {accent}; color: {accent_fg}; }}
-{T} .ds-apps-tile.launching label, {T} .ds-apps-tile.launching .ds-apps-sub {{ color: {accent_fg}; }}
-{T} .ds-apps-tile.launching .ds-spinner {{ color: {accent_fg}; }}
-window:not(.no-anim) {T} .ds-apps-tile.launching {{ animation: ds-tile-pulse-{name} 1.1s ease-in-out infinite; }}
-{T} .ds-apps-tile.launch-err, {T} .ds-apps-tile.launch-err:hover,
-{T} .ds-apps-tile.launch-err:focus, {T} .ds-apps-tile.launch-err:active {{ background: {danger}; color: {danger_fg}; }}
-{T} .ds-apps-tile.launch-err label, {T} .ds-apps-tile.launch-err .ds-apps-sub {{ color: {danger_fg}; }}
 {T} .ds-apps-empty {{ background: {glass_inner}; border: 1px solid {glass_line}; color: {glass_fg}; }}
 {T} .ds-coil {{ color: {coil_text}; }}
 {T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}
@@ -561,23 +569,15 @@ window:not(.no-anim) {T} .ds-apps-tile.launching {{ animation: ds-tile-pulse-{na
 {T} .ds-wp-card.is-sel, {T} .ds-wp-card.is-sel:hover, {T} .ds-wp-card.is-sel:focus {{ background: {rail_sel}; border-color: {accent_mark}; }}
 {T} .ds-wp-title {{ color: {fg}; }}
 {T} .ds-wp-card.is-sel .ds-wp-title {{ color: {rail_mark}; }}
-@keyframes ds-tile-pulse-{name} {{
-  0% {{ background-color: {accent}; }}
-  50% {{ background-color: {accent_press}; }}
-  100% {{ background-color: {accent}; }}
-}}
-{T} .ds-dock-btn.launching, {T} .ds-dock-btn.launching:hover, {T} .ds-dock-btn.launching:focus, {T} .ds-dock-btn.launching:active {{ background: {accent}; color: {accent_fg}; }}
-{T} .ds-dock-btn.launching label, {T} .ds-dock-btn.launching .ds-dock-sub {{ color: {accent_fg}; }}
-{T} .ds-dock-btn.launching .ds-spinner {{ color: {accent_fg}; }}
-window:not(.no-anim) {T} .ds-dock-btn.launching {{ animation: ds-tile-pulse-{name} 1.1s ease-in-out infinite; }}
-{T} .ds-dock-btn.launch-err, {T} .ds-dock-btn.launch-err:hover, {T} .ds-dock-btn.launch-err:focus, {T} .ds-dock-btn.launch-err:active {{ background: {danger}; color: {danger_fg}; }}
-{T} .ds-dock-btn.launch-err label, {T} .ds-dock-btn.launch-err .ds-dock-sub {{ color: {danger_fg}; }}
+{T} .ds-dock-btn.is-running .ds-dock-dot,
+{T} .ds-apps-tile.is-running .ds-dock-dot {{ background: {dock_dot_fg}; }}
 window.alarm {T}.ds-home {{ background: {coil}; color: #111111; }}
 window.alarm {T}.ds-home label, window.alarm {T}.ds-home .ds-sky-fg, window.alarm {T}.ds-home .ds-sky-dim,
 window.alarm {T}.ds-home .ds-glass-body, window.alarm {T}.ds-home .ds-dim,
 window.alarm {T}.ds-home .ds-coil {{ color: #111111; }}
 window.alarm {T}.ds-home .ds-home-pill, window.alarm {T}.ds-home .ds-home-tact,
 window.alarm {T}.ds-home .ds-dock-btn {{ background: rgba(17, 17, 17, 0.14); color: #111111; border-color: rgba(17, 17, 17, 0.25); }}
+window.alarm {T}.ds-home .ds-dock-btn.is-running .ds-dock-dot {{ background: #111111; }}
 window.alarm {T}.ds-home .ds-home-tact.is-danger {{ background: #111111; color: {coil}; }}
 window.alarm {T}.ds-home .ds-home-tact.is-danger label {{ color: {coil}; }}
 """

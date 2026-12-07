@@ -244,6 +244,7 @@ import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
+import running_apps as pth_running_apps  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings_frame as pth_settings_frame  # noqa: E402
 import theme as pth_theme  # noqa: E402
@@ -1578,6 +1579,14 @@ class Launcher(Gtk.Application):
             self._alarm_start()
         if os.environ.get("PTH_DEMO_POWER"):
             GLib.timeout_add(800, lambda: (self.power_menu.show(), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_RUNNING"):
+            GLib.idle_add(lambda: (self.apply_running_states(), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_LAUNCH"):
+            GLib.timeout_add(900, lambda: (self._apply_demo_tile_state(
+                os.environ["PTH_DEMO_LAUNCH"], "launching"), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_LAUNCH_ERR"):
+            GLib.timeout_add(900, lambda: (self._apply_demo_tile_state(
+                os.environ["PTH_DEMO_LAUNCH_ERR"], "error"), False)[1])
         lp_demo = os.environ.get("PTH_DEMO_LONGPRESS")
         if lp_demo:
             if lp_demo == "apps":
@@ -1592,6 +1601,38 @@ class Launcher(Gtk.Application):
                 if cur is not None:
                     ok, r = cur.compute_bounds(self.win)
                     print(f"BOUNDS page x={r.get_x():.0f} w={r.get_width():.0f}", flush=True)
+                if cur is self.home_page and getattr(self, "dock_card", None) is not None:
+                    ok_d, dr = self.dock_card.widget.compute_bounds(self.win)
+                    if ok_d:
+                        print(f"BOUNDS dock x={dr.get_x():.0f} y={dr.get_y():.0f} "
+                              f"w={dr.get_width():.0f} h={dr.get_height():.0f}", flush=True)
+                    row = self.apps_container.get_first_child() if hasattr(self, "apps_container") else None
+                    idx = 0
+                    ch = row.get_first_child() if row is not None else None
+                    while ch is not None:
+                        ok_i, ir = ch.compute_bounds(self.win)
+                        fr = getattr(ch, "_frame", None)
+                        fw = fh = 0.0
+                        if fr is not None:
+                            ok_f, fr_r = fr.compute_bounds(self.win)
+                            if ok_f:
+                                fw, fh = fr_r.get_width(), fr_r.get_height()
+                        if ok_i:
+                            print(f"BOUNDS dock_item i={idx} w={ir.get_width():.0f} h={ir.get_height():.0f} "
+                                  f"frame_w={fw:.0f} frame_h={fh:.0f}", flush=True)
+                        idx += 1
+                        ch = ch.get_next_sibling()
+                elif getattr(self, "apps_page", None) is not None and cur is self.apps_page.widget:
+                    se = self.apps_page.search_entry
+                    ok_s, sr = se.compute_bounds(self.win)
+                    vis_s = int(se.get_visible() and se.get_mapped() and ok_s and sr.get_width() > 0)
+                    print(f"BOUNDS apps_search visible={vis_s} x={sr.get_x():.0f} y={sr.get_y():.0f} "
+                          f"w={sr.get_width():.0f} h={sr.get_height():.0f}", flush=True)
+                    vis_items = [it for it in self.apps_page._items if it["child"].get_visible()][:5]
+                    for idx, it in enumerate(vis_items):
+                        ok_i, ir = it["btn"].compute_bounds(self.win)
+                        if ok_i:
+                            print(f"BOUNDS apps_item i={idx} w={ir.get_width():.0f} h={ir.get_height():.0f}", flush=True)
                 return False
             GLib.timeout_add(4000, bounds)
         if os.environ.get("PTH_TEST_PRESS"):  # csak teszteléshez: nem marad kiemelt sor
@@ -1794,6 +1835,7 @@ class Launcher(Gtk.Application):
     def rebuild_home_tiles(self):
         if hasattr(self, "apps_container") and getattr(self, "tiles_mgr", None) is not None:
             self.tiles_mgr.populate_home_grid(self.apps_container)
+            self.apply_running_states()
 
     def show(self, name, push=True):
         if getattr(self, "power_menu", None) and self.power_menu.visible:
@@ -2053,31 +2095,68 @@ class Launcher(Gtk.Application):
         self.show(fallback, push=False)
 
     # ---------- csempe indítási visszajelzés és fókusz ----------
-    def begin_tile_launch(self, btn, sub_lbl, old_sub, spinner, keep_until_ready=False, timeout_s=10):
+    def _find_demo_tile_btn(self, target):
+        tok = str(target or "").strip().lower()
+        if not tok:
+            return None
+        cur = self.stack.get_visible_child_name()
+        if cur == "apps" and getattr(self, "apps_page", None) is not None:
+            vis = [it for it in self.apps_page._items if it["child"].get_visible()]
+            if tok.isdigit() and int(tok) < len(vis):
+                return vis[int(tok)]["btn"]
+            for it in vis:
+                tc = it.get("tile_cfg") or {}
+                if tok in (
+                    it["name"].lower(),
+                    str(tc.get("id") or "").lower(),
+                    str(tc.get("package") or "").lower(),
+                    str(tc.get("desktop_id") or "").lower(),
+                ):
+                    return it["btn"]
+        btns = getattr(self, "dock_buttons", [])
+        if tok.isdigit() and int(tok) < len(btns):
+            return btns[int(tok)]
+        for b in btns:
+            tc = getattr(b, "_tile_cfg", None) or {}
+            if tok in (
+                str(tc.get("name") or "").lower(),
+                str(tc.get("id") or "").lower(),
+                str(tc.get("package") or "").lower(),
+                str(tc.get("desktop_id") or "").lower(),
+            ):
+                return b
+        return btns[0] if btns else None
+
+    def _apply_demo_tile_state(self, target, mode):
+        b = self._find_demo_tile_btn(target)
+        if b is None:
+            return
+        if mode == "launching":
+            b.remove_css_class("launch-err")
+            b.add_css_class("launching")
+            pth_tiles.set_badge_state(getattr(b, "_badge", None), "launching")
+        elif mode == "error":
+            b.remove_css_class("launching")
+            b.add_css_class("launch-err")
+            pth_tiles.set_badge_state(getattr(b, "_badge", None), "error")
+
+    def begin_tile_launch(self, btn, keep_until_ready=False, timeout_s=10):
         self.finish_tile_launch()
         if self.win:
             self.win.set_focus(None)
+        err_tid = getattr(btn, "_launch_err_tid", 0)
+        if err_tid:
+            GLib.source_remove(err_tid)
+            btn._launch_err_tid = 0
         btn.remove_css_class("launch-err")
         btn.add_css_class("launching")
-        if spinner is not None:
-            spinner.set_visible(True)
-            spinner.start()
-        sub_lbl.set_label("megnyitás…")
+        pth_tiles.set_badge_state(getattr(btn, "_badge", None), "launching")
         tid = GLib.timeout_add_seconds(timeout_s, lambda: (self.finish_tile_launch(btn), False)[1])
         self._active_launch = {
             "btn": btn,
-            "sub_lbl": sub_lbl,
-            "old_sub": old_sub,
-            "spinner": spinner,
             "tid": tid,
             "keep_until_ready": keep_until_ready,
-            "err_tid": 0,
         }
-
-    def update_tile_launch(self, btn, text):
-        al = self._active_launch
-        if al and al["btn"] is btn:
-            al["sub_lbl"].set_label(text)
 
     def finish_tile_launch(self, btn=None, error_msg=None):
         al = self._active_launch
@@ -2089,39 +2168,20 @@ class Launcher(Gtk.Application):
         b = al["btn"]
         b.remove_css_class("launching")
         b.remove_css_class("on")
-        sp = al.get("spinner")
-        if sp is not None:
-            sp.stop()
-            sp.set_visible(False)
         if error_msg:
             b.add_css_class("launch-err")
-            if getattr(b, "_sub_row", None) is not None:
-                b._sub_row.set_visible(True)
-            al["sub_lbl"].set_label(error_msg)
+            pth_tiles.set_badge_state(getattr(b, "_badge", None), "error")
 
             def clear_err():
+                b._launch_err_tid = 0
                 b.remove_css_class("launch-err")
-                if al["sub_lbl"].get_label() == error_msg:
-                    al["sub_lbl"].set_label(al["old_sub"])
-                    if (getattr(b, "_sub_row", None) is not None
-                            and not al["old_sub"]):
-                        b._sub_row.set_visible(False)
+                if not b.has_css_class("launching"):
+                    pth_tiles.set_badge_state(getattr(b, "_badge", None), "idle")
                 return False
 
-            GLib.timeout_add_seconds(6, clear_err)
+            b._launch_err_tid = GLib.timeout_add_seconds(4, clear_err)
         else:
-            if al["sub_lbl"].get_label() != al["old_sub"] and not any(
-                al["sub_lbl"] is pair[0] for pair in self.app_subs.values()
-            ):
-                al["sub_lbl"].set_label(al["old_sub"])
-            elif al["sub_lbl"] is self.app_subs.get("android", (None,))[0]:
-                # Az Android alcímet a valós állapotra frissítjük vagy visszaállítjuk
-                al["sub_lbl"].set_label(al["old_sub"])
-                self._poll_status(force=True)
-            if (getattr(b, "_sub_row", None) is not None
-                    and al["sub_lbl"] is not self.app_subs.get("android", (None,))[0]
-                    and not al["old_sub"]):
-                b._sub_row.set_visible(False)
+            pth_tiles.set_badge_state(getattr(b, "_badge", None), "idle")
         if self.win:
             self.win.set_focus(None)
 
@@ -2130,6 +2190,7 @@ class Launcher(Gtk.Application):
         win.set_focus(None)
         if not active and getattr(self, "android_sleep", None) is not None:
             self.android_sleep.wake_if_needed()
+        self._poll_running_apps()
         al = self._active_launch
         if not al:
             return
@@ -2180,7 +2241,9 @@ class Launcher(Gtk.Application):
         self.apps_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self.dock_card.body.append(self.apps_container)
         dock_wrap.append(self.dock_card.widget)
-        self.app_subs = {}
+        self.dock_buttons = []
+        self._toplevels = []
+        self._android_active_pkg = None
         self.rebuild_home_tiles()
         root.append(dock_wrap)
         return ov
@@ -2673,30 +2736,34 @@ class Launcher(Gtk.Application):
         if self.volume is None or not getattr(self, "audio_monitor", None):
             self._vol_read()
 
-        if "android" in self.app_subs:
-            def wd_work():
-                st_code = pth_android.detailed_status()
-                if st_code == "not_installed":
-                    st = "Android nincs telepítve"
-                elif st_code == "frozen":
-                    st = "Android alszik"
-                elif st_code == "running":
-                    st = "Android fut"
-                elif st_code == "unknown":
-                    st = "Android nem válaszol"
-                else:
-                    st = "Android áll · első indítás ~20 mp"
-                lab, _base = self.app_subs["android"]
-                def apply_lbl():
-                    # Ha épp indítás folyik ezen a csempén, ne írjuk felül a haladásüzenetet
-                    al = self._active_launch
-                    if al and al["sub_lbl"] is lab:
-                        return False
-                    lab.set_label(st)
-                    return False
-                GLib.idle_add(apply_lbl)
-            threading.Thread(target=wd_work, daemon=True).start()
+        self._poll_running_apps()
         return True
+
+    def apply_running_states(self):
+        toplevels = getattr(self, "_toplevels", ())
+        apkg = getattr(self, "_android_active_pkg", None)
+        demo = pth_running_apps.demo_running_tokens()
+        for b in getattr(self, "dock_buttons", ()):
+            on = pth_running_apps.is_tile_running(
+                getattr(b, "_tile_cfg", None), SETTINGS, toplevels,
+                android_active_pkg=apkg, demo_tokens=demo,
+            )
+            pth_ds.set_class(b, "is-running", on)
+        if getattr(self, "apps_page", None) is not None:
+            self.apps_page.update_running_states(
+                toplevels, android_active_pkg=apkg, demo_tokens=demo)
+
+    def _poll_running_apps(self):
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_RUNNING"):
+            self.apply_running_states()
+            return
+
+        def done(rc, out, _err):
+            self._toplevels = pth_running_apps.parse_toplevels(out) if rc == 0 else []
+            self._android_active_pkg = (pth_android.get_runtime_state() or {}).get("package")
+            self.apply_running_states()
+
+        run_async(["wlrctl", "toplevel", "list"], done, 2)
 
     def _poll_power(self, force=False):
         cur_p = self.stack.get_visible_child_name()
@@ -3307,32 +3374,14 @@ class Launcher(Gtk.Application):
         if not self.android_op_begin():
             return
         self._android_status("Android indítása…")
-        lab_pair = self.app_subs.get("android")
-        if lab_pair:
-            lab_pair[0].set_label("Android indítása…")
-
-        def progress(m):
-            def apply():
-                # Csempés indítás közben a csempe saját visszajelzése az irányadó
-                al = self._active_launch
-                if lab_pair and not (al and al["sub_lbl"] is lab_pair[0]):
-                    lab_pair[0].set_label(m)
-                return False
-            GLib.idle_add(apply)
 
         def work():
             try:
-                ok, msg = pth_android.start_session_and_wait(
-                    on_progress=progress if lab_pair else None,
-                )
+                ok, msg = pth_android.start_session_and_wait()
             except Exception as e:  # noqa: BLE001
                 ok, msg = False, f"Android indítási hiba: {e}"
 
             def done():
-                # Az utolsó haladásüzenet („Android betöltése…”) ne ragadjon be a csempén
-                al = self._active_launch
-                if lab_pair and not (al and al["sub_lbl"] is lab_pair[0]):
-                    lab_pair[0].set_label(lab_pair[1])
                 self._android_status(msg)
                 if getattr(self, "android_sleep", None) is not None and ok:
                     self.android_sleep.reset_activity()

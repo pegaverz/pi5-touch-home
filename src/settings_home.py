@@ -312,12 +312,14 @@ class HomeCategory:
             aid = a.get_id() or ""
             if aid.startswith("waydroid.") and aid.count(".") > 1:
                 pkg = aid[len("waydroid."):].removesuffix(".desktop")
-                found[pkg] = {"name": a.get_display_name() or pkg, "icon": "",
-                              "gicon": a.get_icon()}
+                found[pkg] = {"name": pth_android.display_name_for(pkg, a.get_display_name() or pkg),
+                              "icon": "", "gicon": a.get_icon()}
         for it in pth_android.list_installed_apps(query_waydroid=False):
             prev = found.get(it["package"]) or {}
-            found[it["package"]] = {"name": it.get("name") or prev.get("name") or it["package"],
-                                    "icon": it.get("icon") or "", "gicon": prev.get("gicon")}
+            found[it["package"]] = {
+                "name": pth_android.display_name_for(it["package"], it.get("name") or prev.get("name") or it["package"]),
+                "icon": it.get("icon") or "", "gicon": prev.get("gicon"),
+            }
         keep = set((self.m.SETTINGS.get("android") or {}).get("keep_enabled_apps") or [])
         cur = self.ed_pkg.get_text().strip()
         return {p: v for p, v in found.items()

@@ -77,9 +77,46 @@ KEPT_CORE_APPS = (
     ("com.android.vending", "Google Play Áruház"),
     ("com.google.android.gms", "Google Play szolgáltatások"),
     ("com.google.android.gsf", "Google Services Framework"),
-    ("com.android.settings", "Beállítások"),
+    ("com.android.settings", "Android beállítások"),
     ("com.android.documentsui", "Fájlok"),
 )
+
+
+def display_name_for(pkg, raw_name=None):
+    """Megjelenített appnév Android csomaghoz (a Beállítások ne keveredjen a launcherével)."""
+    p = str(pkg or "").strip()
+    if p == "com.android.settings":
+        return "Android beállítások"
+    return str(raw_name or p).strip() or p
+
+
+def resolve_app_icon_path(pkg, home_dir=None):
+    """Waydroid app valódi ikonfájljának feloldása (.desktop [Desktop Entry] Icon= vagy data/icons/*.png)."""
+    p = str(pkg or "").strip()
+    if not p or not valid_package(p):
+        return None
+    home = home_dir or _user_home()
+    desktop_p = os.path.join(home, ".local/share/applications", f"waydroid.{p}.desktop")
+    if os.path.isfile(desktop_p):
+        try:
+            with open(desktop_p, encoding="utf-8", errors="replace") as f:
+                in_entry = False
+                for ln in f:
+                    s = ln.strip()
+                    if s.startswith("["):
+                        in_entry = (s == "[Desktop Entry]")
+                        continue
+                    if in_entry and s.startswith("Icon="):
+                        ic = s.split("=", 1)[1].strip()
+                        if ic and os.path.isfile(ic):
+                            return ic
+                        break
+        except OSError:
+            pass
+    cand = os.path.join(home, ".local/share/waydroid/data/icons", f"{p}.png")
+    if os.path.isfile(cand):
+        return cand
+    return None
 
 
 def _run(cmd, timeout=10):
@@ -899,7 +936,7 @@ def list_installed_apps(home_dir=None, query_waydroid=False):
                 icon = cand if os.path.isfile(cand) else ""
             found[pkg] = {
                 "package": pkg,
-                "name": name,
+                "name": display_name_for(pkg, name),
                 "icon": icon,
                 "no_display": no_disp,
             }
@@ -920,7 +957,7 @@ def list_installed_apps(home_dir=None, query_waydroid=False):
                         icon = prev.get("icon") or (cand if os.path.isfile(cand) else "")
                         found[pkg] = {
                             "package": pkg,
-                            "name": cur_name or prev.get("name") or pkg,
+                            "name": display_name_for(pkg, cur_name or prev.get("name") or pkg),
                             "icon": icon,
                             "no_display": prev.get("no_display", False),
                         }

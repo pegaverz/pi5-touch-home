@@ -7,6 +7,7 @@ pi5-touch-home-check is.
 """
 import copy
 import getpass
+import ipaddress
 import json
 import math
 import os
@@ -470,6 +471,36 @@ _URL_BAD_RE = re.compile("[\x00-\x20\x7f-\x9f  \"'`\\\\<>]")
 _NAME_CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f  ]")
 
 
+_LOCAL_HOST_SUFFIXES = (".local", ".lan", ".home", ".internal", ".arpa")
+
+
+def is_local_host(host):
+    """Igaz, ha a hostnév vagy IP-cím helyi hálózati cím (.local, privát/loopback IP, localhost)."""
+    h = str(host or "").strip().lower().strip("[]").rstrip(".")
+    if not h:
+        return False
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    if any(h.endswith(sfx) for sfx in _LOCAL_HOST_SUFFIXES):
+        return True
+    if "." not in h:
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+    except ValueError:
+        return False
+
+
+def is_local_url(url):
+    """Igaz, ha az URL célpontja helyi hálózati cím."""
+    u = str(url or "").strip()
+    if not u:
+        return False
+    parsed = urlsplit(u if "://" in u else f"http://{u}")
+    return is_local_host(parsed.hostname or "")
+
+
 def safe_url(u):
     """Igaz, ha u biztonságosan átadható http(s) URL (a csempe dokk-ikonjához / .desktop-hoz)."""
     return (isinstance(u, str) and len(u) <= 2048 and bool(_URL_START_RE.match(u))
@@ -507,6 +538,8 @@ def webapp_entries(cfg):
         elif not icon_url:
             if t.get("id") == "home_assistant":
                 icon_url = f"{ha}/static/icons/favicon-192x192.png"
+            elif is_local_host(host):
+                icon_url = f"{parts.scheme}://{parts.netloc}/apple-touch-icon.png"
             else:
                 icon_url = f"https://www.google.com/s2/favicons?domain={host}&sz=128"
             if not safe_url(icon_url):

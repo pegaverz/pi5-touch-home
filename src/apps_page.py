@@ -19,6 +19,7 @@ import android as pth_android
 import app_filter as pth_app_filter
 import app_icons as pth_app_icons
 import design as pth_design
+import running_apps as pth_running_apps
 import settings as pth_settings
 
 try:
@@ -271,6 +272,16 @@ def extract_webapp_url(commandline):
     return m.group(1) if m else ""
 
 
+def app_display_name(app_info):
+    """Megjelenített alkalmazásnév (az Android Beállítások neve 'Android beállítások')."""
+    aid = app_info.get_id() or ""
+    raw = app_info.get_display_name() or aid
+    if aid.startswith("waydroid.") and aid.count(".") > 1:
+        pkg = aid[len("waydroid."):].removesuffix(".desktop")
+        return pth_android.display_name_for(pkg, raw)
+    return raw
+
+
 def app_matches_filter(item_cat, item_hay, active_filter, query):
     """Eldönti, hogy egy alkalmazás beletartozik-e az aktív szűrőbe és keresésbe."""
     if active_filter and active_filter != "all" and item_cat != active_filter:
@@ -397,15 +408,22 @@ class AppsPage:
             fbox.append(b)
         head.append(fbox)
 
-        self.status_lbl = pth_ds.label("", ("ds-apps-status",), xalign=1.0, hexpand=True)
-        self.status_lbl.set_visible(False)
-        self.status_lbl.connect("notify::label", lambda lb, _p: lb.set_visible(bool(lb.get_label())))
+        self.status_lbl = Gtk.Label(
+            label="",
+            css_classes=["ds-apps-status"],
+            xalign=1.0,
+            hexpand=True,
+            valign=Gtk.Align.CENTER,
+            ellipsize=Pango.EllipsizeMode.END,
+        )
         head.append(self.status_lbl)
 
         self.search_entry = Gtk.SearchEntry(
             css_classes=["ds-apps-search"],
             placeholder_text="App keresése…",
             width_request=dp(280),
+            hexpand=False,
+            halign=Gtk.Align.END,
             valign=Gtk.Align.CENTER,
         )
         # A GTK4 Gtk.SearchEntry belső Gtk.Text eleme alapból szűk char-szélességet használ:
@@ -433,7 +451,7 @@ class AppsPage:
             selection_mode=Gtk.SelectionMode.NONE,
             min_children_per_line=7,
             max_children_per_line=8,
-            row_spacing=dp(4),
+            row_spacing=dp(2),
             column_spacing=dp(6),
             homogeneous=True,
             halign=Gtk.Align.START,
@@ -560,6 +578,9 @@ class AppsPage:
             q = os.environ.get("PTH_DEMO_APPS_QUERY")
             if q is not None and self.search_entry.get_text() != q:
                 self.search_entry.set_text(q)
+        self.search_entry.set_visible(True)
+        if hasattr(self.app, "_poll_running_apps"):
+            self.app._poll_running_apps()
         adj = self.scroll.get_vadjustment()
         if adj is not None:
             adj.set_value(adj.get_lower())
@@ -583,12 +604,12 @@ class AppsPage:
                     if aid not in have:
                         apps.append(_DemoAppInfo(aid, nm, cmd=cmd, url=url))
                         have.add(aid)
-        apps.sort(key=lambda a: hungarian_sort_key(a.get_display_name() or a.get_id() or ""))
+        apps.sort(key=lambda a: hungarian_sort_key(app_display_name(a)))
         return apps
 
     def _tile_cfg_for_app(self, app_info, cat):
         aid = app_info.get_id() or ""
-        name = app_info.get_display_name() or aid
+        name = app_display_name(app_info)
         cmd = app_info.get_commandline() if hasattr(app_info, "get_commandline") else ""
         cfg = self.m.SETTINGS
         manual_icon = ""
@@ -621,7 +642,7 @@ class AppsPage:
     def refresh(self):
         self.dirty = False
         apps = self._collect_apps()
-        sig = [(a.get_id() or "", a.get_display_name() or "") for a in apps]
+        sig = [(a.get_id() or "", app_display_name(a)) for a in apps]
         if sig == self._sig:
             self._apply_filter()
             return
@@ -636,6 +657,7 @@ class AppsPage:
         dp = pth_ds.dp
         S = pth_design.SIZE
         icon_dp = S["apps_icon"]
+        dot_px = dp(S["dock_dot"])
         pos = {"i": 0}
 
         def add_batch():
@@ -648,16 +670,17 @@ class AppsPage:
                 cmd = a.get_commandline() if hasattr(a, "get_commandline") else ""
                 fn = a.get_filename() if hasattr(a, "get_filename") else ""
                 cat = classify_app(aid, cmd, fn)
-                disp = a.get_display_name() or aid
+                raw_name = a.get_display_name() or aid
+                disp = app_display_name(a)
 
                 b = Gtk.Button(
                     css_classes=["ds-apps-tile"],
                     width_request=dp(140),
-                    height_request=dp(102),
+                    height_request=dp(112),
                 )
                 box = Gtk.Box(
                     orientation=Gtk.Orientation.VERTICAL,
-                    spacing=dp(5),
+                    spacing=dp(3),
                     halign=Gtk.Align.CENTER,
                     valign=Gtk.Align.START,
                 )
@@ -665,6 +688,18 @@ class AppsPage:
                 badge = self.app.tiles_mgr.build_tile_badge(
                     tcfg, icon_dp, extra_css=("is-lg",))
                 box.append(badge)
+
+                dot = Gtk.Box(
+                    css_classes=["ds-dock-dot"],
+                    width_request=dot_px,
+                    height_request=dot_px,
+                    margin_top=dp(1),
+                    halign=Gtk.Align.CENTER,
+                    valign=Gtk.Align.CENTER,
+                    hexpand=False,
+                    vexpand=False,
+                )
+                box.append(dot)
 
                 fmt_name, tight = format_app_label(disp, max_line_chars=13)
                 n_cls = ["ds-apps-name"] + (["is-compact"] if tight else [])
@@ -682,20 +717,12 @@ class AppsPage:
                 )
                 box.append(n_lbl)
 
-                sub_row = Gtk.Box(spacing=dp(4), halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-                spin = Gtk.Spinner(css_classes=["ds-spinner"], width_request=dp(14), height_request=dp(14))
-                spin.set_visible(False)
-                sub_lbl = pth_ds.label("", ("ds-apps-sub",), xalign=0.5)
-                sub_row.append(spin)
-                sub_row.append(sub_lbl)
-                sub_row.set_visible(False)
-                box.append(sub_row)
-
-                b._sub_row = sub_row
+                b._badge = badge
+                b._tile_cfg = tcfg
                 b.set_child(box)
                 self.app.tiles_mgr.attach_drawer_long_press(b, a)
-                b.connect("clicked", lambda _b, app_item=a, btn=b, sl=sub_lbl, sp=spin:
-                          self._launch(app_item, btn, sl, sp))
+                b.connect("clicked", lambda _b, app_item=a, btn=b:
+                          self._launch(app_item, btn))
 
                 child = Gtk.FlowBoxChild()
                 child.set_child(b)
@@ -704,6 +731,7 @@ class AppsPage:
 
                 hay = " ".join((
                     fold_hungarian(disp),
+                    fold_hungarian(raw_name),
                     fold_hungarian(aid.removesuffix(".desktop")),
                     fold_hungarian(extract_webapp_url(cmd)),
                 ))
@@ -716,15 +744,28 @@ class AppsPage:
                     "hay": hay,
                     "name": disp,
                     "app": a,
+                    "tile_cfg": tcfg,
                 })
             pos["i"] = end
             self._refresh_empty_state()
+            if pos["i"] >= len(apps) and hasattr(self.app, "apply_running_states"):
+                self.app.apply_running_states()
             return pos["i"] < len(apps)
 
         if add_batch():
             GLib.idle_add(add_batch)
         else:
             self._refresh_empty_state()
+
+    def update_running_states(self, toplevels, android_active_pkg=None, demo_tokens=None):
+        cfg = self.m.SETTINGS
+        for it in self._items:
+            on = pth_running_apps.is_tile_running(
+                it.get("tile_cfg"), cfg, toplevels,
+                android_active_pkg=android_active_pkg,
+                demo_tokens=demo_tokens,
+            )
+            pth_ds.set_class(it["btn"], "is-running", on)
 
     def _apply_filter(self):
         shown = 0
@@ -752,7 +793,6 @@ class AppsPage:
 
     def _set_status(self, msg):
         self.status_lbl.set_label(msg or "")
-        self.status_lbl.set_visible(bool(msg))
 
     def _update_status_text(self, shown, total):
         if self._filter == "all" and not self._query.strip():
@@ -766,7 +806,7 @@ class AppsPage:
         if 0 <= int(idx) < len(vis):
             self.app.tiles_mgr._on_drawer_long_press(vis[int(idx)]["app"])
 
-    def _launch(self, app, btn=None, sub_lbl=None, spin=None):
+    def _launch(self, app, btn=None):
         if self.app.tiles_mgr.was_just_long_pressed():
             return
         if btn is not None and btn.has_css_class("launching"):
@@ -775,9 +815,8 @@ class AppsPage:
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
             self._set_status("Android indítása…")
-            if btn is not None and sub_lbl is not None:
-                self.app.begin_tile_launch(btn, sub_lbl, "", spin, keep_until_ready=True, timeout_s=95)
-                self.app.update_tile_launch(btn, "Indítás…")
+            if btn is not None:
+                self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
             def work():
                 ok, msg = pth_android.launch_app(
@@ -805,8 +844,8 @@ class AppsPage:
             threading.Thread(target=work, daemon=True).start()
             return
 
-        if btn is not None and sub_lbl is not None:
-            self.app.begin_tile_launch(btn, sub_lbl, "", spin, keep_until_ready=False, timeout_s=8)
+        if btn is not None:
+            self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=8)
         try:
             disp = Gdk.Display.get_default()
             app.launch([], disp.get_app_launch_context() if disp else None)

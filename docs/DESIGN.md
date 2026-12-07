@@ -506,13 +506,24 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
       alól; előnézettel, a csempe `icon` mezőjében mentve és előrenderelve gyorsítótárazva.
   - Alatta max. 2 soros, pontosan az ikon alá középre igazított név (`14 dp`, sok appnál `13 dp`),
     így a hosszabb magyar nevek (pl. `Jegyzettömb`) is csonkolás nélkül olvashatók.
-  - Megmarad az Android élő állapotsor, a hosszú nyomás (`Szerkesztés` / `Eltávolítás`), a
-    `.launching` pulzálás + forgó jel és a `.launch-err` hibajelzés.
+  - **Fix magasságú dokkelemek és ikonon belüli állapotjelzés:** a név alatti „…” szövegsor
+    megszűnt; az ikonkeret és a név között előre lefoglalt `6 dp`-s helyen ül a futó alkalmazást
+    jelző kiemelőszínű pötty (`dock_dot_fg`, `running_apps.py` + `wlrctl toplevel list`). Indításkor
+    kizárólag az ikonkeret pulzál finoman és az ikonon belül forog a `Gtk.Spinner` (`.ds-icon-state.is-launch`,
+    zöld csempeháttér-folt nélkül); hiba esetén rövid (4 mp) ikonon belüli jelzés jelenik meg
+    (`launch_err.svg`). A dokk és minden eleme alap, induló, futó és hibás állapotban pixelre azonos méretű.
+  - **Android és helyi webapp ikonok:** a Waydroid appok valódi PNG-ikonjai (`~/.local/share/waydroid/data/icons/*.png`
+    és `waydroid.*.desktop` `[Desktop Entry] Icon=`, `>= 48 px` küszöbbel) ugyanazon a kompozitoron
+    mennek át, a `com.android.settings` megjelenített neve `Android beállítások`. Helyi címekre
+    (`.local`, privát IP, `localhost`) a favicon-lekérés közvetlenül a szerverről megy (`manifest.json`,
+    `apple-touch-icon`, Home Assistant `/static/icons/favicon-192x192.png` stb.) `2 mp`-es időkorláttal
+    és 5 perces hiba-gyorsítótárral, Google favicon-szolgáltatás nélkül.
+  - Megmarad a hosszú nyomás (`Szerkesztés` / `Eltávolítás`).
 - **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) `170 ms` áttűnés (`0 ms`, ha az
   animációk ki vannak kapcsolva).
 
-> Újonnan felvett tokenek indoklása: `dock_name` (`14 dp`) és `dock_sub` (`13 dp`) a tablet
-> dokk ikon alatti sűrű, de `>= 13 dp`-vel továbbra is olvasható felirataihoz; `glass` (`18 dp`)
+> Újonnan felvett tokenek indoklása: `dock_name` (`14 dp`), `dock_dot` (`6 dp`), `dock_dot_fg` a tablet
+> dokk és Összes app ikon alatti felirataihoz és előre lefoglalt helyű futó-jelző pöttyéhez; `glass` (`18 dp`)
 > a kártyák és a dokk tablet-jellegű kerekítéséhez; `GLASS_TINT`, `glass_border`, `glass_inner`,
 > `glass_line`, `sky_fg`, `sky_dim`, `scrim_btn` a háttérképre épülő áttetsző felületek és
 > kontrasztgaranciák miatt (unittesztben ellenőrizve mindkét témában, mindhárom kiemelőszínnel).
@@ -534,18 +545,19 @@ kereséssel és szűréssel:
   - Bal oldalon cím (`Összes app`, `28 dp`), mellette az érintésbarát szegmentált
     kategóriaszűrő (`Mind`, `Linux`, `Android`, `Web` – `44 dp` magas, aktív állapotban
     `accent` kitöltéssel). Nincs felesleges „N alkalmazás · hosszan nyomva…” alcím.
-  - Közöttük az opcionális `Látható: x / y` számláló (`14 dp` ≥ `13 dp`), amely
-    kizárólag aktív keresés vagy kategóriaszűrés közben látszik (illetve hiba/indítási állapot).
-  - Jobb oldalon ugyanabban a sorban, vele összhangban a kerekített (`border-radius: 999 dp`,
+  - Közöttük a `Látható: x / y` számláló (`14 dp` ≥ `13 dp`, üresen is fenntartott hellyel, így a
+    keresőmező helyzete szűrőváltáskor sem változik), amely csak keresés vagy szűrés közben kap szöveget.
+  - Jobb oldalon ugyanabban a sorban, mindig láthatóan a kerekített (`border-radius: 999 dp`,
     `44 dp` magas, `16 dp` betű) érintőbarát keresőmező (`Gtk.SearchEntry`, `.ds-apps-search`),
-    amely a magyar `squeekboard` billentyűzettel is kényelmes, és azonnal, ékezetmentesen
-    szűr (`fold_hungarian`: pl. `idojaras` → `Időjárás`).
+    amely a magyar `squeekboard` billentyűzettel is kényelmes, szűrőtől függetlenül látható, és a
+    szűrőkkel együtt azonnal, ékezetmentesen szűr (`fold_hungarian`: pl. `idojaras` → `Időjárás`).
 - **Sűrűbb ikonrács, magyar elválasztás és egységes keretek:**
   - Hivatalos magyar ábécérend (`hungarian_sort_key`: `Á, É, Ö, Ő, Ü, Ű` és a kétjegyű
     betűk helyes sorrendben).
-  - Sűrűbb rács (`140×108 dp` kártyák, 7–8 oszlop 720p-n, `6 dp` sorköz, `1080p`-n
+  - Sűrűbb rács (`140×112 dp` fix kártyák, 7–8 oszlop 720p-n, `2 dp` sorköz, `1080p`-n
     arányosan skálázva; egyszerre 35–40 app látható 720p-n): `apps_icon = 60 dp` (≥ `56 dp`,
-    `14 dp` saroksugár) ugyanabból az `app_icons` adaptív kompozitorból.
+    `14 dp` saroksugár) ugyanabból az `app_icons` adaptív kompozitorból. A dokkhoz hasonlóan itt sincs
+    „…” szövegsor a név alatt: a `6 dp`-s futó pötty az ikon alatt fix helyen ül, indítás és hiba az ikonon belül jelenik meg.
   - Szabályozott magyar szóelválasztás (`format_app_label`): csak szóhatáron, kötőjelnél
     vagy valós magyar összetett szóhatáron / szótagolva törik (`Dokumentum-\nmegjelenítő`),
     önkényes Pango karaktervágás (`Dokumentu-mmegjelenítő`) nélkül.
@@ -679,3 +691,10 @@ továbbá minden lecserélt felugró ablak sötét + világos témában (`11-mod
 `15-modal-power-dark-720`, `16-modal-power-light-720`, `17-modal-ask-dark-720`,
 `18-modal-ask-light-720`), valamint 3× nagyított kivágások (`01z`, `03s/03z`, `04s/04z`,
 `09s/09z`, `11z`, `15z`, `17z`).
+
+Élesben talált hibák javítva (v0.3, `tests/out/v03l/`, 720p, valódi Waydroid-ikonokkal és helyi
+HA-kiszolgálóval): `01-kezdolap-dokk-alap-dark-720`, `02-kezdolap-dokk-indulo-dark-720`,
+`03-kezdolap-dokk-futo-dark-720`, `04-kezdolap-dokk-hibas-dark-720`,
+`05-kezdolap-dokk-futo-light-720`, `06-kezdolap-dokk-indulo-light-720` (és 3× nagyításuk `01z`–`06z`),
+`07-apps-mind-dark-720`, `08-apps-android-light-720`, `09-apps-android-kereses-dark-720`,
+`10-apps-indulo-dark-720` (fejléc `07s`–`10s` és 3× rács `07z`–`10z`).

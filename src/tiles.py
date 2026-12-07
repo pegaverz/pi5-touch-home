@@ -234,6 +234,89 @@ class TileContextMenu:
         self.modal.close()
 
 
+def wrap_badge_state(frame, icon_sz, icon_dp, extra_css=()):
+    """Fix méretű ikonkeretet állapot-overlay-be csomagol (indítási spinner + hiba ikon nélkülözve a külső méretváltozást)."""
+    ov = Gtk.Overlay(
+        width_request=icon_sz,
+        height_request=icon_sz,
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+        hexpand=False,
+        vexpand=False,
+    )
+    ov.set_child(frame)
+
+    st_css = ["ds-icon-state"] + [c for c in extra_css if c == "is-lg"]
+    state_box = Gtk.Box(
+        css_classes=st_css,
+        can_target=False,
+        halign=Gtk.Align.FILL,
+        valign=Gtk.Align.FILL,
+    )
+    state_box.set_visible(False)
+
+    spin_dp = max(16, round(icon_dp * 0.36))
+    spin = Gtk.Spinner(
+        css_classes=["ds-icon-spin"],
+        width_request=pth_ds.dp(spin_dp),
+        height_request=pth_ds.dp(spin_dp),
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+        hexpand=True,
+        vexpand=True,
+    )
+    spin.set_visible(False)
+
+    err_ic = pth_ds.Icon("launch_err", size_dp=max(18, round(icon_dp * 0.44)))
+    err_ic.set_color("#ffffff")
+    err_ic.widget.set_hexpand(True)
+    err_ic.widget.set_vexpand(True)
+    err_ic.widget.set_halign(Gtk.Align.CENTER)
+    err_ic.widget.set_valign(Gtk.Align.CENTER)
+    err_ic.widget.set_visible(False)
+
+    state_box.append(spin)
+    state_box.append(err_ic.widget)
+    ov.add_overlay(state_box)
+    ov.set_measure_overlay(state_box, False)
+
+    ov._frame = frame
+    ov._state_box = state_box
+    ov._spin = spin
+    ov._err_icon = err_ic.widget
+    return ov
+
+
+def set_badge_state(badge, mode):
+    """Ikonkeret belső állapotjelzésének váltása: 'idle' | 'launching' | 'error'."""
+    if badge is None or not hasattr(badge, "_state_box"):
+        return
+    sb = badge._state_box
+    sp = badge._spin
+    er = badge._err_icon
+    if mode == "launching":
+        sb.remove_css_class("is-err")
+        sb.add_css_class("is-launch")
+        er.set_visible(False)
+        sp.set_visible(True)
+        sp.start()
+        sb.set_visible(True)
+    elif mode == "error":
+        sb.remove_css_class("is-launch")
+        sb.add_css_class("is-err")
+        sp.stop()
+        sp.set_visible(False)
+        er.set_visible(True)
+        sb.set_visible(True)
+    else:
+        sb.set_visible(False)
+        sb.remove_css_class("is-launch")
+        sb.remove_css_class("is-err")
+        sp.stop()
+        sp.set_visible(False)
+        er.set_visible(False)
+
+
 class TilesManager:
     """Kezdőlapi csemperács, hosszú nyomásos menü, „Kezdőlapra” az Összes appból, mentés és
     rendszerszinkron. (A szerkesztő a v0.3-tól a Beállítások › Kezdőlap kategóriában van.)"""
@@ -330,7 +413,8 @@ class TilesManager:
         f = paintable.get_file()
         return f.get_path() if f else None
 
-    def _prepare_source_to_frame(self, frame, icon_sz, src_path, allow_white_badge=False):
+    def _prepare_source_to_frame(self, frame, icon_sz, src_path, allow_white_badge=False,
+                                 min_px=pth_app_icons.MIN_RASTER_PX):
         if not src_path or not os.path.isfile(src_path):
             return False
         rendered = None
@@ -344,7 +428,7 @@ class TilesManager:
                 rendered = None
         else:
             rendered, _k = pth_app_icons.prepare_dock_icon(
-                src_path, icon_sz, allow_white_badge=allow_white_badge)
+                src_path, icon_sz, allow_white_badge=allow_white_badge, min_px=min_px)
         if rendered:
             return self._set_frame_picture(frame, icon_sz, rendered)
         return False
@@ -361,53 +445,55 @@ class TilesManager:
         # 1. Kézi saját kép (~/Könyvtár/Képek)
         pic_path = pth_app_icons.resolve_custom_picture(tcfg.get("icon"))
         if pic_path and self._prepare_source_to_frame(frame, icon_sz, pic_path):
-            return frame
+            return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
         # 2. Beépített gyakori appok (vagy kézi builtin:... felülbírálás)
         b_key = pth_app_icons.match_builtin_icon(tcfg, url)
         if b_key:
             self._set_frame_builtin(frame, icon_dp, b_key, theme_name=theme_name)
-            return frame
+            return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
-        # 3. Külső forrás (>= 96 px raszter vagy vektoros SVG)
+        # 3. Külső forrás (>= 96 px raszter vagy vektoros SVG; Androidnál >= 48 px)
         if ttype == "app":
             did = str(tcfg.get("desktop_id") or "").strip()
             try:
                 info = Gio.DesktopAppInfo.new(did) if did else None
                 src = self._resolve_gicon_file(info.get_icon() if info else None)
                 if src and self._prepare_source_to_frame(frame, icon_sz, src):
-                    return frame
+                    return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
             except Exception:
                 pass
             self._set_frame_builtin(frame, icon_dp, "fallback", theme_name=theme_name)
-            return frame
+            return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
         if ttype == "android":
             pkg = str(tcfg.get("package") or "").strip()
             if pkg:
+                src = pth_android.resolve_app_icon_path(pkg)
+                if src and self._prepare_source_to_frame(
+                        frame, icon_sz, src, min_px=pth_app_icons.MIN_ANDROID_RASTER_PX):
+                    return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
                 try:
                     info = Gio.DesktopAppInfo.new(f"waydroid.{pkg}.desktop")
                     src = self._resolve_gicon_file(info.get_icon() if info else None)
-                    if src and self._prepare_source_to_frame(frame, icon_sz, src):
-                        return frame
+                    if src and self._prepare_source_to_frame(
+                            frame, icon_sz, src, min_px=pth_app_icons.MIN_ANDROID_RASTER_PX):
+                        return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
                 except Exception:
                     pass
-                png = os.path.expanduser(f"~/.local/share/waydroid/data/icons/{pkg}.png")
-                if self._prepare_source_to_frame(frame, icon_sz, png):
-                    return frame
             self._set_frame_svg(frame, icon_dp, "android", theme_name=theme_name)
-            return frame
+            return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
         if ttype == "webapp":
             allow_white = pth_app_icons.is_youtube_main_url(url)
             local_png = pth_app_icons.find_local_webapp_icon(url)
             if local_png and self._prepare_source_to_frame(
                     frame, icon_sz, local_png, allow_white_badge=allow_white):
-                return frame
+                return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
             cached = pth_app_icons.cached_icon_path(url)
             if cached and self._prepare_source_to_frame(
                     frame, icon_sz, cached, allow_white_badge=allow_white):
-                return frame
+                return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
             self._set_frame_webapp_fallback(frame, icon_dp, tcfg)
             if async_fetch and url and not os.environ.get("PTH_DEMO_NO_ICON_NET"):
                 def work(u=url, fr=frame, sz=icon_sz, aw=allow_white):
@@ -420,16 +506,16 @@ class TilesManager:
                         return False
                     GLib.idle_add(apply_it)
                 threading.Thread(target=work, daemon=True).start()
-            return frame
+            return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
         self._set_frame_builtin(frame, icon_dp, "fallback", theme_name=theme_name)
-        return frame
+        return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
     def populate_home_grid(self, container):
         dp = pth_ds.dp
         S = pth_design.SIZE
         self.m.clear(container)
-        self.app.app_subs = {}
+        self.app.dock_buttons = []
         self.app.all_tile_icon = None
         self.app.dock_fallback_icons = []
         cfg = self.m.SETTINGS
@@ -467,8 +553,9 @@ class TilesManager:
                                           None, icon_dp, mode_cls))
         container.append(row)
 
-    def _home_tile_button(self, name, sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls):
+    def _home_tile_button(self, name, _sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls):
         dp = pth_ds.dp
+        S = pth_design.SIZE
         icon_sz = dp(icon_dp)
         css = ["ds-dock-btn"]
         if mode_cls:
@@ -476,7 +563,7 @@ class TilesManager:
         if index is None:
             css.append("is-all")
         b = Gtk.Button(css_classes=css)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(5),
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2),
                       halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
 
         if index is None:
@@ -487,19 +574,31 @@ class TilesManager:
             icon.set_color(pal["accent_fg"])
             self.app.all_tile_icon = icon
             pth_ds.center_in_frame(frame, icon.widget)
-            box.append(frame)
-            spin = None
+            badge = wrap_badge_state(frame, icon_sz, icon_dp)
         else:
-            box.append(self.build_tile_badge(tile_cfg, icon_dp))
-            spin = Gtk.Spinner(css_classes=["ds-spinner"], width_request=dp(16),
-                               height_request=dp(16))
-            spin.set_visible(False)
+            badge = self.build_tile_badge(tile_cfg, icon_dp)
+
+        box.append(badge)
+
+        dot_px = dp(S["dock_dot"])
+        dot = Gtk.Box(
+            css_classes=["ds-dock-dot"],
+            width_request=dot_px,
+            height_request=dot_px,
+            margin_top=dp(1),
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            hexpand=False,
+            vexpand=False,
+        )
+        box.append(dot)
 
         n_lbl = Gtk.Label(
             label=name,
             css_classes=["ds-dock-name"],
             xalign=0.5,
             halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.START,
             justify=Gtk.Justification.CENTER,
             wrap=True,
             wrap_mode=Pango.WrapMode.WORD,
@@ -508,28 +607,16 @@ class TilesManager:
             max_width_chars=12,
         )
         box.append(n_lbl)
-
-        # Az alcím csak élő állapotnál (Android) vagy .launching / .launch-err alatt jelenik meg,
-        # így a dokk tiszta és kompakt marad.
-        sub_row = Gtk.Box(spacing=dp(4), halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        s = pth_ds.label("", ("ds-dock-sub",), xalign=0.5)
-        if spin is not None:
-            sub_row.append(spin)
-        sub_row.append(s)
-        show_sub = bool(state == "android" and sub)
-        if show_sub:
-            s.set_label(sub)
-        sub_row.set_visible(show_sub)
-        box.append(sub_row)
         b.set_child(box)
-        b._sub_row = sub_row
-
-        if state:
-            self.app.app_subs[state] = (s, sub)
+        b._badge = badge
+        b._frame = getattr(badge, "_frame", badge)
+        b._tile_cfg = tile_cfg or {}
 
         if index is None:
             b.connect("clicked", lambda *_: self.app.show("apps"))
             return b
+
+        self.app.dock_buttons.append(b)
 
         # Hosszú nyomás → Szerkesztés / Eltávolítás (launcheren belüli menü)
         lp = Gtk.GestureLongPress()
@@ -542,7 +629,6 @@ class TilesManager:
                 return
             if btn.has_css_class("launching"):
                 return
-            sub_row.set_visible(True)
             if state == "android":
                 tile = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
                 pkg = str(tile.get("package") or "").strip()
@@ -550,20 +636,16 @@ class TilesManager:
                     cmd = self.m.APPS[index][2]
                     if isinstance(cmd, list) and len(cmd) >= 4:
                         pkg = str(cmd[3])
-                self.app.begin_tile_launch(btn, s, sub, spin, keep_until_ready=True, timeout_s=95)
-                self.app.update_tile_launch(btn, "Android indítása…")
+                self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
                 def work():
-                    ok, msg = pth_android.launch_app(
-                        pkg,
-                        on_progress=lambda m: GLib.idle_add(self.app.update_tile_launch, btn, m),
-                    )
+                    ok, msg = pth_android.launch_app(pkg)
                     GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
 
                 threading.Thread(target=work, daemon=True).start()
                 return
 
-            self.app.begin_tile_launch(btn, s, sub, spin, keep_until_ready=False, timeout_s=10)
+            self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=10)
             key = pth_settings.tile_keybind_key(index)
             launched = False
             if key:
@@ -620,7 +702,11 @@ class TilesManager:
 
     def _on_drawer_long_press(self, app_info):
         self._long_press_ts = time.monotonic()
+        aid = app_info.get_id() or ""
         name = app_info.get_display_name() or "Alkalmazás"
+        if aid.startswith("waydroid.") and aid.count(".") > 1:
+            pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            name = pth_android.display_name_for(pkg, name)
         cur_active = active_tiles(self.m.SETTINGS)
         full = len(cur_active) >= pth_settings.MAX_TILES
         pinned_idx = self._find_pinned_index(app_info)
@@ -661,6 +747,7 @@ class TilesManager:
         aid = app_info.get_id() or ""
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            name = pth_android.display_name_for(pkg, name)
             tile = {
                 "id": f"android_{uuid.uuid4().hex[:8]}",
                 "name": name,

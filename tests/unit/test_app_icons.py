@@ -232,6 +232,131 @@ class TestAdaptiveCompositor(unittest.TestCase):
             "desktop_id": "chromium.desktop",
             "type": "app",
         }), "browser")
+        # Android app ne kapjon 'browser' felülbírálást (valódi Waydroid ikont használjon)
+        self.assertIsNone(app_icons.match_builtin_icon({
+            "id": "waydroid.com.android.chrome.desktop",
+            "type": "android",
+            "package": "com.android.chrome",
+        }))
+
+
+class TestLocalUrlsAndAndroidIcons(unittest.TestCase):
+    def test_is_local_host_and_url(self):
+        for u in (
+            "http://homeassistant.local:8123",
+            "https://nas.local/app",
+            "http://localhost:8080",
+            "http://127.0.0.1:8123",
+            "http://192.168.1.50:8123",
+            "http://10.0.0.10/",
+            "http://172.16.5.4:3000",
+            "http://[::1]:8123",
+            "http://router.lan",
+            "http://homeassistant",
+        ):
+            with self.subTest(local=u):
+                self.assertTrue(app_icons.is_local_url(u))
+                self.assertTrue(settings.is_local_url(u))
+        for u in (
+            "https://www.youtube.com",
+            "https://calendar.google.com",
+            "http://8.8.8.8/",
+            "http://172.32.0.1/",
+        ):
+            with self.subTest(remote=u):
+                self.assertFalse(app_icons.is_local_url(u))
+                self.assertFalse(settings.is_local_url(u))
+
+    def test_local_webapp_never_uses_google_and_uses_server_directly(self):
+        with tempfile.TemporaryDirectory() as d:
+            buf = io.BytesIO()
+            Image.new("RGBA", (192, 192), (3, 169, 244, 255)).save(buf, format="PNG")
+            called_urls = []
+
+            def fake_get(url, timeout=5, max_bytes=0, allow_truncate=False):
+                called_urls.append(url)
+                if url.endswith("/static/icons/favicon-192x192.png"):
+                    return buf.getvalue(), "image/png", url
+                return None, "", url
+
+            with mock.patch("app_icons._http_get", side_effect=fake_get):
+                saved = app_icons.fetch_and_cache_webapp_icon(
+                    "http://homeassistant.local:8123", cache_root=d)
+            self.assertIsNotNone(saved)
+            self.assertTrue(all("google.com" not in u for u in called_urls))
+            self.assertIn("http://homeassistant.local:8123/manifest.json", called_urls)
+            self.assertIn("http://homeassistant.local:8123/static/icons/favicon-192x192.png", called_urls)
+
+    def test_local_webapp_stops_fast_on_network_error_and_caches_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            calls = []
+
+            def fail_get(url, timeout=5, max_bytes=0, allow_truncate=False):
+                calls.append(url)
+                app_icons._NET_STATE.last_err = True
+                return None, "", url
+
+            with mock.patch("app_icons._http_get", side_effect=fail_get):
+                self.assertIsNone(app_icons.fetch_and_cache_webapp_icon(
+                    "http://homeassistant.local:8123", cache_root=d))
+                # Csak az első hálózati kérésig megy el, nem várja ki mind a 12 végpontot
+                self.assertEqual(len(calls), 1)
+                # Második hívás a negatív gyorsítótárból azonnal None-t ad, újabb hálózati kérés nélkül
+                self.assertIsNone(app_icons.fetch_and_cache_webapp_icon(
+                    "http://homeassistant.local:8123", cache_root=d))
+                self.assertEqual(len(calls), 1)
+
+    def test_settings_webapp_entries_local_never_google(self):
+        cfg = settings.defaults()
+        cfg["tiles"] = [
+            {"id": "ha", "name": "HA", "type": "webapp", "url": "http://192.168.1.50:8123", "enabled": True},
+            {"id": "yt", "name": "YT", "type": "webapp", "url": "https://www.youtube.com", "enabled": True},
+        ]
+        entries = settings.webapp_entries(cfg)
+        self.assertNotIn("google.com", entries[0][3])
+        self.assertTrue(entries[0][3].startswith("http://192.168.1.50:8123/"))
+        self.assertIn("google.com/s2/favicons", entries[1][3])
+
+    def test_android_icon_resolution_and_settings_display_name(self):
+        import android
+        with tempfile.TemporaryDirectory() as home:
+            apps_dir = os.path.join(home, ".local/share/applications")
+            icons_dir = os.path.join(home, ".local/share/waydroid/data/icons")
+            os.makedirs(apps_dir)
+            os.makedirs(icons_dir)
+            vending_png = os.path.join(icons_dir, "com.android.vending.png")
+            settings_png = os.path.join(icons_dir, "com.android.settings.png")
+            Image.new("RGBA", (72, 72), (20, 140, 220, 255)).save(vending_png, "PNG")
+            Image.new("RGBA", (72, 72), (100, 110, 120, 255)).save(settings_png, "PNG")
+            # A [Desktop Action] másodlagos Icon= sora nem írhatja felül a [Desktop Entry] ikont
+            with open(os.path.join(apps_dir, "waydroid.com.android.vending.desktop"), "w", encoding="utf-8") as f:
+                f.write(
+                    "[Desktop Entry]\n"
+                    "Name=Google Play Áruház\n"
+                    f"Icon={vending_png}\n"
+                    "[Desktop Action app-settings]\n"
+                    f"Icon={settings_png}\n"
+                )
+            with open(os.path.join(apps_dir, "waydroid.com.android.settings.desktop"), "w", encoding="utf-8") as f:
+                f.write(f"[Desktop Entry]\nName=Beállítások\nIcon={settings_png}\n")
+
+            self.assertEqual(android.resolve_app_icon_path("com.android.vending", home_dir=home), vending_png)
+            # .desktop nélkül közvetlenül a data/icons/<pkg>.png-ből is megtalálja
+            extra_png = os.path.join(icons_dir, "com.example.app.png")
+            Image.new("RGBA", (72, 72), (40, 180, 90, 255)).save(extra_png, "PNG")
+            self.assertEqual(android.resolve_app_icon_path("com.example.app", home_dir=home), extra_png)
+
+            # 72x72 Android ikon elfogadva a kompozitor által
+            rendered, _k = app_icons.prepare_dock_icon(
+                vending_png, 64, cache_root=home, min_px=app_icons.MIN_ANDROID_RASTER_PX)
+            self.assertIsNotNone(rendered)
+
+            # Csak a megjelenített név lesz „Android beállítások”
+            self.assertEqual(android.display_name_for("com.android.settings", "Beállítások"), "Android beállítások")
+            self.assertEqual(android.display_name_for("com.android.vending", "Google Play Áruház"), "Google Play Áruház")
+            listed = {it["package"]: it["name"] for it in android.list_installed_apps(home_dir=home)}
+            self.assertEqual(listed["com.android.settings"], "Android beállítások")
+            self.assertEqual(listed["com.android.vending"], "Google Play Áruház")
 
 
 if __name__ == "__main__":

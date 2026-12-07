@@ -29,6 +29,8 @@ import math
 import os
 import re
 import tempfile
+import threading
+import time
 import urllib.parse
 import zlib
 
@@ -37,12 +39,15 @@ import settings
 import wallpaper as pth_wallpaper
 
 MIN_RASTER_PX = 96
+MIN_ANDROID_RASTER_PX = 48
 _COMPOSITOR_VER = 8
 LIGHT_NEUTRAL_CARD = (224, 231, 238)
 DARK_NEUTRAL_CARD = (36, 49, 66)
 _MAX_HTML = 131072
 _MAX_ICON_BYTES = 2 * 1024 * 1024
+_LOCAL_FAIL_TTL = 300
 _RENDERED_MEM = {}
+_NET_STATE = threading.local()
 
 BUILTIN_APPS = (
     {"key": "calendar", "label": "Google Naptár", "svg": "app_calendar",
@@ -95,6 +100,10 @@ def is_sharp_raster(path, min_px=MIN_RASTER_PX):
     return sz is not None and min(sz[0], sz[1]) >= min_px
 
 
+is_local_host = settings.is_local_host
+is_local_url = settings.is_local_url
+
+
 def match_builtin_icon(tile, url=""):
     """Beépített app-ikon kulcsának feloldása manuális beállítás vagy URL/app-id alapján.
     Kézi `picture:...` esetén None, `builtin:<kulcs>` esetén a kulcs."""
@@ -108,6 +117,8 @@ def match_builtin_icon(tile, url=""):
         return None
 
     ttype = t.get("type", "webapp")
+    if ttype == "android":
+        return None
     if ttype == "browser":
         return "browser"
 
@@ -382,6 +393,7 @@ def _save_icon_bytes(data, ctype, dest_base):
 def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False):
     import urllib.error
     import urllib.request
+    _NET_STATE.last_err = False
     req = urllib.request.Request(
         url,
         headers={
@@ -397,55 +409,141 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False):
             if not allow_truncate and len(data) > max_bytes:
                 return None, ctype, final_url
             return data, ctype, final_url
+    except urllib.error.HTTPError:
+        return None, "", url
     except (OSError, urllib.error.URLError, ValueError):
+        _NET_STATE.last_err = True
         return None, "", url
 
 
+def _fail_marker_path(url, cache_root=None):
+    return os.path.join(cache_dir(cache_root), _url_key(url) + ".fail")
+
+
+def _local_fail_fresh(url, cache_root=None, ttl=_LOCAL_FAIL_TTL):
+    p = _fail_marker_path(url, cache_root)
+    try:
+        st = os.stat(p)
+        return (time.time() - st.st_mtime) < ttl
+    except OSError:
+        return False
+
+
+def _mark_local_fail(url, cache_root=None):
+    p = _fail_marker_path(url, cache_root)
+    try:
+        _atomic_write(b"1", p)
+    except OSError:
+        pass
+
+
+def _clear_local_fail(url, cache_root=None):
+    p = _fail_marker_path(url, cache_root)
+    try:
+        os.unlink(p)
+    except OSError:
+        pass
+
+
 def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
-    """Letölti és elmenti egy webes app legalább 96 px-es valódi ikonját (háttérszálon)."""
+    """Letölti és elmenti egy webes app legalább 96 px-es valódi ikonját (háttérszálon).
+
+    Helyi címekre (.local, privát IP, localhost) közvetlenül a szerverről próbálkozik
+    (HTML, manifest.json, apple-touch-icon, Home Assistant /static/icons/…), soha nem
+    a Google favicon-szolgáltatáson át, rövidebb időkorláttal és hiba-gyorsítótárral.
+    """
     if not settings.safe_url(url):
         return None
     existing = cached_icon_path(url, cache_root=cache_root)
     if existing:
         return existing
 
+    local = is_local_url(url)
+    if local and _local_fail_fresh(url, cache_root=cache_root):
+        return None
+
+    eff_timeout = min(float(timeout), 2.0) if local else timeout
     parsed = urllib.parse.urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     host = (parsed.hostname or "").lower()
     candidates = []
+    manifest_urls = []
 
-    html_bytes, ctype, final_url = _http_get(url, timeout=timeout, max_bytes=_MAX_HTML, allow_truncate=True)
+    _NET_STATE.last_err = False
+    html_bytes, ctype, final_url = _http_get(
+        url, timeout=eff_timeout, max_bytes=_MAX_HTML, allow_truncate=True)
+    if local and not html_bytes and getattr(_NET_STATE, "last_err", False):
+        _mark_local_fail(url, cache_root=cache_root)
+        return None
+
     if html_bytes and ("html" in ctype.lower() or b"<link" in html_bytes[:8192].lower()):
         html_txt = html_bytes.decode("utf-8", errors="ignore")
         html_icons, manifest_url = parse_html_icons(html_txt, final_url or url)
         if manifest_url:
-            m_bytes, _mc, m_final = _http_get(
-                manifest_url, timeout=timeout, max_bytes=_MAX_HTML, allow_truncate=True)
-            if m_bytes:
-                try:
-                    m_obj = json.loads(m_bytes.decode("utf-8", errors="ignore"))
-                    candidates.extend(parse_manifest_icons(m_obj, m_final or manifest_url))
-                except ValueError:
-                    pass
+            manifest_urls.append(manifest_url)
         candidates.extend(html_icons)
 
-    for rel in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+    if local:
+        for mrel in ("/manifest.json", "/manifest.webmanifest"):
+            mcand = origin + mrel
+            if settings.safe_url(mcand) and mcand not in manifest_urls:
+                manifest_urls.append(mcand)
+
+    for m_url in manifest_urls[:2]:
+        m_bytes, _mc, m_final = _http_get(
+            m_url, timeout=eff_timeout, max_bytes=_MAX_HTML, allow_truncate=True)
+        if m_bytes:
+            try:
+                m_obj = json.loads(m_bytes.decode("utf-8", errors="ignore"))
+                for u in parse_manifest_icons(m_obj, m_final or m_url):
+                    if u not in candidates:
+                        candidates.append(u)
+            except ValueError:
+                pass
+        if manifest_urls and m_url == manifest_urls[0] and candidates:
+            break
+
+    direct_rels = (
+        (
+            "/static/icons/favicon-192x192.png",
+            "/static/icons/favicon-512x512.png",
+            "/static/icons/apple-touch-icon.png",
+            "/apple-touch-icon.png",
+            "/apple-touch-icon-precomposed.png",
+            "/favicon-192x192.png",
+            "/favicon.svg",
+            "/icon-192.png",
+            "/icon-512.png",
+            "/icon.svg",
+        )
+        if local
+        else ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png")
+    )
+    for rel in direct_rels:
         cand = origin + rel
         if settings.safe_url(cand) and cand not in candidates:
             candidates.append(cand)
-    if host:
+    if host and not local:
         g = f"https://www.google.com/s2/favicons?domain={urllib.parse.quote(host)}&sz=128"
         if g not in candidates:
             candidates.append(g)
 
     dest_base = os.path.join(cache_dir(cache_root), _url_key(url))
-    for cand in candidates[:8]:
-        data, ict, _u = _http_get(cand, timeout=timeout, max_bytes=_MAX_ICON_BYTES)
+    for cand in candidates[:12]:
+        _NET_STATE.last_err = False
+        data, ict, _u = _http_get(cand, timeout=eff_timeout, max_bytes=_MAX_ICON_BYTES)
         if not data:
+            if local and getattr(_NET_STATE, "last_err", False):
+                _mark_local_fail(url, cache_root=cache_root)
+                return None
             continue
         saved = _save_icon_bytes(data, ict, dest_base)
         if saved:
+            if local:
+                _clear_local_fail(url, cache_root=cache_root)
             return saved
+    if local:
+        _mark_local_fail(url, cache_root=cache_root)
     return None
 
 
