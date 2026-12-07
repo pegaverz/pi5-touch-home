@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – valódi alkalmazás- és webes app-ikonok feloldása és gyorsítótára.
+"""Pi5 Touch Home – egységes app-ikon feloldás, 96 px élességkapu és adaptív kompozitor.
 
-Források sorrendje:
-  - Linux app (`type == "app"`): `Gio.DesktopAppInfo.new(desktop_id)`
-  - Böngésző (`type == "browser"`): Chromium .desktop / ikontéma
-  - Android (`type == "android"`): `waydroid.<pkg>.desktop` vagy
-    `~/.local/share/waydroid/data/icons/<pkg>.png`
-  - Weboldal (`type == "webapp"`):
-      1. Chromium által létrehozott helyi PNG (`~/.local/share/icons/hicolor/...`
-         vagy `/opt/pi5-touch-home/icons/<app_id>.png` – az SVG monogramokat kihagyva),
-      2. Helyi gyorsítótár (`~/.cache/pi5-touch-home/app-icons/`),
-      3. Háttérszálas letöltés a céloldal HTML `<link rel="apple-touch-icon|icon|manifest">`
-         és Web Manifest `icons` listájából (a legnagyobb elérhető felbontással), majd
-         `/apple-touch-icon.png`, `/favicon.ico`, végül Google Favicon tartalék.
-  - Ha nincs ikon: egységes semleges `webapp_fallback` SVG a saját ikonkészletből (monogram nélkül).
+Prioritási sorrend dokk- és választó-ikonokhoz:
+  1. Kézi felülbírálás a csempén (`tile["icon"]`):
+       - `builtin:<kulcs>`: beépített egységes vektorikon színes márkakeretben
+       - `picture:<relatív>`: felhasználó saját képe a ~/Könyvtár/Képek alól
+  2. Beépített gyakori appok párosítása URL / app-id alapján
+     (Naptár, Térkép, YouTube Music, Jegyzettömb, Rádió, Időjárás, Hírek, Böngésző) –
+     elsőbbséget kapnak a webes faviconokkal szemben (pl. közös Google „G” elkerülése).
+  3. Valódi külső forrás (`min >= 96 px` vagy vektoros SVG):
+       - Linux `.desktop` (`Gio.DesktopAppInfo` legnagyobb témaikon vagy SVG)
+       - Android (`waydroid.<pkg>.desktop` vagy helyi Waydroid PNG)
+       - Weboldal (Chromium helyi PNG -> gyorsítótár -> HTML/Web Manifest letöltés)
+     Minden külső ikon átesik az adaptív kompozitoron:
+       - Kitöltő négyzet: szélétől széléig kitölti a keretet.
+       - Kerek / átlátszó szélű logó: látható tartalmi keretre vágva (`visible_content_bbox`),
+         ~65%-os méretben pontosan vízszintesen és függőlegesen középre téve, a logó fő
+         színéből képzett lágy (vagy világos logónál mély) háttéren – soha nem fehér matrica.
+  4. Tartalék: ha nincs legalább 96 px-es forrás (vagy offline/nincs kép), a saját
+     beépített semleges SVG (`webapp_fallback` / `android`) jelenik meg.
 """
+from collections import deque
 import hashlib
 from html.parser import HTMLParser
 import io
@@ -25,10 +31,35 @@ import tempfile
 import urllib.parse
 
 import settings
+import wallpaper as pth_wallpaper
 
+MIN_RASTER_PX = 96
+_COMPOSITOR_VER = 3
 _MAX_HTML = 131072
 _MAX_ICON_BYTES = 2 * 1024 * 1024
-_PADDING_CACHE = {}
+_RENDERED_MEM = {}
+
+BUILTIN_APPS = (
+    {"key": "calendar", "label": "Google Naptár", "svg": "app_calendar",
+     "bg": "#1967d2", "fg": "#ffffff", "css": "is-app-calendar"},
+    {"key": "maps", "label": "Google Térkép", "svg": "app_maps",
+     "bg": "#1e8e3e", "fg": "#ffffff", "css": "is-app-maps"},
+    {"key": "yt_music", "label": "YouTube Music", "svg": "app_music",
+     "bg": "#d91e36", "fg": "#ffffff", "css": "is-app-yt_music"},
+    {"key": "notes", "label": "Jegyzettömb", "svg": "app_notes",
+     "bg": "#d97706", "fg": "#ffffff", "css": "is-app-notes"},
+    {"key": "radio", "label": "Rádió", "svg": "app_radio",
+     "bg": "#6d28d9", "fg": "#ffffff", "css": "is-app-radio"},
+    {"key": "weather", "label": "Időjárás", "svg": "app_weather",
+     "bg": "#0284c7", "fg": "#ffffff", "css": "is-app-weather"},
+    {"key": "news", "label": "Hírek", "svg": "app_news",
+     "bg": "#0f766e", "fg": "#ffffff", "css": "is-app-news"},
+    {"key": "browser", "label": "Böngésző", "svg": "app_browser",
+     "bg": "#1a73e8", "fg": "#ffffff", "css": "is-app-browser"},
+    {"key": "fallback", "label": "Semleges webikon", "svg": "webapp_fallback",
+     "bg": None, "fg": None, "css": "is-neutral"},
+)
+BUILTIN_MAP = {item["key"]: item for item in BUILTIN_APPS}
 
 
 def cache_dir(root=None):
@@ -42,18 +73,124 @@ def _url_key(url):
     return hashlib.sha256(str(url or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
-def cached_icon_path(url, cache_root=None):
-    cdir = cache_dir(cache_root)
-    stem = _url_key(url)
-    for ext in (".png", ".svg"):
-        cand = os.path.join(cdir, stem + ext)
-        if os.path.isfile(cand):
-            return cand
+def raster_size(path):
+    """Visszaadja a raszterkép (szélesség, magasság) méretét, vagy None-t (pl. SVG/hiba)."""
+    if not path or str(path).lower().endswith(".svg") or not os.path.isfile(path):
+        return None
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return None
+
+
+def is_sharp_raster(path, min_px=MIN_RASTER_PX):
+    sz = raster_size(path)
+    return sz is not None and min(sz[0], sz[1]) >= min_px
+
+
+def match_builtin_icon(tile, url=""):
+    """Beépített app-ikon kulcsának feloldása manuális beállítás vagy URL/app-id alapján.
+    Kézi `picture:...` esetén None, `builtin:<kulcs>` esetén a kulcs."""
+    t = tile or {}
+    manual = settings.clean_tile_icon(t.get("icon"))
+    if manual.startswith("builtin:"):
+        k = manual[8:]
+        if k in BUILTIN_MAP:
+            return k
+    if manual.startswith("picture:"):
+        return None
+
+    ttype = t.get("type", "webapp")
+    if ttype == "browser":
+        return "browser"
+
+    eff_url = (url or t.get("url") or "").strip().lower()
+    parsed = urllib.parse.urlparse(eff_url if "://" in eff_url else f"https://{eff_url}" if eff_url else "")
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    path = (parsed.path or "").lower()
+    did = str(t.get("desktop_id") or "").lower()
+    tid = str(t.get("id") or "").lower()
+    sub = str(t.get("subtitle") or "").lower()
+
+    if ("calendar.google." in host or (host.endswith("google.com") and "/calendar" in path)
+            or "calendar" in did or tid in ("calendar", "naptar")):
+        return "calendar"
+    if ("maps.google." in host or "maps.app.goo.gl" in host
+            or (host.endswith("google.com") and "/maps" in path)
+            or "openstreetmap." in host or "waze.com" in host or tid in ("maps", "terkep")):
+        return "maps"
+    if ("music.youtube.com" in host or "open.spotify.com" in host or "spotify.com" in host
+            or "tidal.com" in host or "deezer.com" in host or "ytmusic" in tid):
+        return "yt_music"
+    if ("keep.google." in host or "notion.so" in host or "evernote.com" in host
+            or "notes" in tid or "jegyzet" in tid or "notes" in did):
+        return "notes"
+    if ("radio.garden" in host or "tunein.com" in host or host.startswith("radio.")
+            or "radio" in host or "radio" in sub or "radio" in tid):
+        return "radio"
+    if ("idokep.hu" in host or "met.hu" in host or "koponyeg.hu" in host
+            or "accuweather.com" in host or "weather.com" in host or "yr.no" in host
+            or "weather" in tid or "idojaras" in tid):
+        return "weather"
+    if ("telex.hu" in host or "444.hu" in host or "hvg.hu" in host or "24.hu" in host
+            or "index.hu" in host or "news.google." in host or "bbc." in host
+            or "news" in tid or "hirek" in tid):
+        return "news"
+    if any(b in did for b in ("chromium", "chrome", "firefox", "brave", "epiphany")):
+        return "browser"
     return None
 
 
-def find_local_webapp_icon(url, extra_icon_dirs=()):
-    """Megkeresi a Chromium vagy a tiles-sync által letöltött helyi PNG ikont."""
+def resolve_custom_picture(spec, pic_root=None):
+    """Biztonságos útvonal ~/Könyvtár/Képek alatti egyedi csempeikonhoz, vagy None."""
+    cleaned = settings.clean_tile_icon(spec)
+    if not cleaned.startswith("picture:"):
+        return None
+    rel = cleaned[len("picture:"):]
+    root = os.path.realpath(pth_wallpaper.pictures_dir(pic_root))
+    cand = os.path.realpath(os.path.join(root, rel))
+    if cand.startswith(root + os.sep) and os.path.isfile(cand):
+        return cand
+    return None
+
+
+def tile_icon_label(tile):
+    """Emberileg olvasható ikonnev a Beállítások › Kezdőlap csempeszerkesztőjéhez."""
+    spec = settings.clean_tile_icon((tile or {}).get("icon"))
+    if spec.startswith("builtin:"):
+        meta = BUILTIN_MAP.get(spec[8:])
+        if meta:
+            return meta["label"]
+    if spec.startswith("picture:"):
+        name = os.path.basename(spec[8:])
+        return name[:28] if name else "Saját kép"
+    return "Alapértelmezett"
+
+
+def is_youtube_main_url(url):
+    u = str(url or "").strip().lower()
+    host = (urllib.parse.urlparse(u if "://" in u else f"https://{u}").hostname or "").lower()
+    host = host.removeprefix("www.").removeprefix("m.")
+    return host in ("youtube.com", "youtu.be")
+
+
+def cached_icon_path(url, cache_root=None, min_px=MIN_RASTER_PX):
+    cdir = cache_dir(cache_root)
+    stem = _url_key(url)
+    for ext in (".svg", ".png"):
+        cand = os.path.join(cdir, stem + ext)
+        if not os.path.isfile(cand):
+            continue
+        if ext == ".png" and not is_sharp_raster(cand, min_px=min_px):
+            continue
+        return cand
+    return None
+
+
+def find_local_webapp_icon(url, extra_icon_dirs=(), min_px=MIN_RASTER_PX):
+    """Megkeresi a Chromium vagy tiles-sync legalább min_px-es helyi PNG ikonját."""
     if not url:
         return None
     app_id = settings.webapp_app_id(url)
@@ -62,24 +199,23 @@ def find_local_webapp_icon(url, extra_icon_dirs=()):
     opt_icons = "/opt/pi5-touch-home/icons"
 
     if app_id:
-        for sz in ("512x512", "256x256", "128x128", "48x48"):
+        for sz in ("512x512", "256x256", "128x128", "96x96"):
             cand = os.path.join(hicolor, sz, "apps", f"{app_id}.png")
-            if os.path.isfile(cand):
+            if is_sharp_raster(cand, min_px=min_px):
                 return cand
         for d in (opt_icons, *extra_icon_dirs):
             cand = os.path.join(d, f"{app_id}.png")
-            if os.path.isfile(cand):
+            if is_sharp_raster(cand, min_px=min_px):
                 return cand
 
-    # Általánosabb keresés ugyanarra a hostra (pl. ha a Chromium Asztal-ikon eltérő útvonallal mentette)
     if host:
-        for sz in ("512x512", "256x256", "128x128", "48x48"):
+        for sz in ("512x512", "256x256", "128x128", "96x96"):
             d = os.path.join(hicolor, sz, "apps")
             try:
-                for fn in os.listdir(d):
+                for fn in sorted(os.listdir(d)):
                     if fn.startswith("chrome-") and host in fn.lower() and fn.endswith(".png"):
                         p = os.path.join(d, fn)
-                        if os.path.isfile(p):
+                        if is_sharp_raster(p, min_px=min_px):
                             return p
             except OSError:
                 pass
@@ -137,17 +273,15 @@ def parse_html_icons(html_text, base_url):
         if not (is_apple or is_icon):
             continue
         px = _parse_sizes(sizes)
+        is_svg = "svg" in itype.lower() or full.lower().endswith(".svg")
+        if px and px < MIN_RASTER_PX and not is_svg:
+            continue
         if not px:
-            px = 180 if is_apple else 32
-        score = px
-        if is_apple:
-            score += 1000
-        elif px >= 128:
-            score += 500
-        low = full.lower()
-        if "svg" in itype.lower() or low.endswith(".svg"):
-            score += 150
-        elif not low.endswith(".ico"):
+            px = 180 if is_apple else (512 if is_svg else 32)
+        score = px + (1000 if is_apple else (500 if px >= 128 else 0))
+        if is_svg:
+            score += 200
+        elif not full.lower().endswith(".ico"):
             score += 100
         scored.append((score, full))
     scored.sort(key=lambda x: x[0], reverse=True)
@@ -161,7 +295,7 @@ def parse_html_icons(html_text, base_url):
 
 
 def parse_manifest_icons(manifest_obj, manifest_url):
-    """Web App Manifest `icons` listájából a legnagyobb megfelelő URL-ek."""
+    """Web App Manifest `icons` listájából a legnagyobb (>= 96 px vagy SVG) URL-ek."""
     if not isinstance(manifest_obj, dict):
         return []
     icons = manifest_obj.get("icons")
@@ -181,6 +315,9 @@ def parse_manifest_icons(manifest_obj, manifest_url):
         if not settings.safe_url(full):
             continue
         px = _parse_sizes(item.get("sizes", "")) or 128
+        is_svg = "svg" in str(item.get("type") or "").lower() or full.lower().endswith(".svg")
+        if px < MIN_RASTER_PX and not is_svg:
+            continue
         score = px + (200 if "any" in purpose or "maskable" not in purpose else 0)
         scored.append((score, full))
     scored.sort(key=lambda x: x[0], reverse=True)
@@ -216,7 +353,6 @@ def _save_icon_bytes(data, ctype, dest_base):
     try:
         from PIL import Image
         with Image.open(io.BytesIO(data)) as im:
-            # ICO esetén válasszuk a legnagyobb felbontást, ha a Pillow listázza
             ico = getattr(im, "ico", None)
             if ico is not None and hasattr(ico, "sizes"):
                 sizes = sorted(ico.sizes(), key=lambda s: s[0] * s[1], reverse=True)
@@ -224,7 +360,7 @@ def _save_icon_bytes(data, ctype, dest_base):
                     im = ico.getimage(sizes[0])
             im = im.convert("RGBA")
             w, h = im.size
-            if min(w, h) < 16:
+            if min(w, h) < MIN_RASTER_PX:
                 return None
             if max(w, h) > 256:
                 im.thumbnail((256, 256), Image.Resampling.LANCZOS)
@@ -260,8 +396,7 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False):
 
 
 def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
-    """Letölti és elmenti egy webes app valódi ikonját (háttérszálon hívandó).
-    Sikertelenségnél None."""
+    """Letölti és elmenti egy webes app legalább 96 px-es valódi ikonját (háttérszálon)."""
     if not settings.safe_url(url):
         return None
     existing = cached_icon_path(url, cache_root=cache_root)
@@ -288,7 +423,7 @@ def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
                     pass
         candidates.extend(html_icons)
 
-    for rel in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico"):
+    for rel in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
         cand = origin + rel
         if settings.safe_url(cand) and cand not in candidates:
             candidates.append(cand)
@@ -308,38 +443,274 @@ def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
     return None
 
 
-def image_needs_padding(path):
-    """Igaz, ha a kép széle átlátszó (kivágott ikon → egységes keret-háttér és margó kell)."""
-    if not path:
-        return True
-    if path.lower().endswith(".svg"):
-        return True
+# ---------------------------------------------------------------- adaptív kompozitor
+def visible_content_bbox(im, alpha_thresh=20):
+    """A kép ténylegesen látható pixeleinek határoló téglalapja (alpha > alpha_thresh)."""
+    rgba = im.convert("RGBA")
+    mask = rgba.getchannel("A").point(lambda a: 255 if a > alpha_thresh else 0)
+    return mask.getbbox()
+
+
+def _is_white_mat_px(rgba_px):
+    r, g, b, a = rgba_px
+    return a >= 230 and min(r, g, b) >= 236 and (max(r, g, b) - min(r, g, b)) <= 24
+
+
+def _strip_white_mat(rgba):
+    """Ha a kép négy sarka átlátszatlan fehér keret egy színes középpont körül,
+    eltávolítja a szélhez kapcsolódó fehér hátteret (hogy ne fehér matrica legyen)."""
+    w, h = rgba.size
+    if w < 16 or h < 16:
+        return rgba
+    px = rgba.load()
+    corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+    if not all(_is_white_mat_px(px[cx, cy]) for cx, cy in corners):
+        return rgba
+    # Van-e belül nem-fehér tartalom?
+    x0, y0, x1, y1 = int(w * 0.2), int(h * 0.2), int(w * 0.8), int(h * 0.8)
+    has_dark = False
+    for yy in range(y0, y1, max(1, (y1 - y0) // 16)):
+        for xx in range(x0, x1, max(1, (x1 - x0) // 16)):
+            if not _is_white_mat_px(px[xx, yy]) and px[xx, yy][3] > 30:
+                has_dark = True
+                break
+        if has_dark:
+            break
+    if not has_dark:
+        return rgba
+
+    out = rgba.copy()
+    opx = out.load()
+    seen = bytearray(w * h)
+    q = deque()
+    for xx in range(w):
+        for yy in (0, h - 1):
+            if _is_white_mat_px(opx[xx, yy]):
+                seen[yy * w + xx] = 1
+                q.append((xx, yy))
+    for yy in range(h):
+        for xx in (0, w - 1):
+            if not seen[yy * w + xx] and _is_white_mat_px(opx[xx, yy]):
+                seen[yy * w + xx] = 1
+                q.append((xx, yy))
+    while q:
+        x, y = q.popleft()
+        opx[x, y] = (opx[x, y][0], opx[x, y][1], opx[x, y][2], 0)
+        for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            if 0 <= nx < w and 0 <= ny < h:
+                idx = ny * w + nx
+                if not seen[idx] and _is_white_mat_px(opx[nx, ny]):
+                    seen[idx] = 1
+                    q.append((nx, ny))
+    return out
+
+
+def _is_full_bleed_square(cropped):
+    cw, ch = cropped.size
+    if cw <= 0 or ch <= 0:
+        return False
+    if abs(cw - ch) > max(cw, ch) * 0.15:
+        return False
+    pts = [
+        (int(cw * 0.10), int(ch * 0.10)),
+        (min(cw - 1, int(cw * 0.90)), int(ch * 0.10)),
+        (int(cw * 0.10), min(ch - 1, int(ch * 0.90))),
+        (min(cw - 1, int(cw * 0.90)), min(ch - 1, int(ch * 0.90))),
+        (cw // 2, min(ch - 1, max(1, int(ch * 0.04)))),
+        (cw // 2, max(0, min(ch - 1, int(ch * 0.96)))),
+        (min(cw - 1, max(1, int(cw * 0.04))), ch // 2),
+        (max(0, min(cw - 1, int(cw * 0.96))), ch // 2),
+    ]
+    return min(cropped.getpixel(pt)[3] for pt in pts) >= 225
+
+
+def extract_dominant_color(im):
+    """Kinyeri a látható logó domináns (élénk) márkaszínét `(r, g, b)` formában."""
+    rgba = im.convert("RGBA")
+    small = rgba.copy()
+    small.thumbnail((40, 40))
+    w, h = small.size
+    px = small.load()
+    chroma_bins = {}
+    all_bins = {}
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a < 128:
+                continue
+            key = (r >> 4, g >> 4, b >> 4)
+            bucket = all_bins.get(key)
+            if bucket is None:
+                all_bins[key] = [0, 0, 0, 0]
+                bucket = all_bins[key]
+            bucket[0] += r
+            bucket[1] += g
+            bucket[2] += b
+            bucket[3] += 1
+
+            spread = max(r, g, b) - min(r, g, b)
+            luma = (r * 299 + g * 587 + b * 114) // 1000
+            if spread >= 24 and 22 <= luma <= 242:
+                cb = chroma_bins.get(key)
+                if cb is None:
+                    chroma_bins[key] = [0.0, 0, 0, 0, 0]
+                    cb = chroma_bins[key]
+                cb[0] += spread * (a / 255.0)
+                cb[1] += r
+                cb[2] += g
+                cb[3] += b
+                cb[4] += 1
+    if chroma_bins:
+        best = max(chroma_bins.values(), key=lambda v: v[0])
+        n = best[4]
+        return (int(best[1] / n), int(best[2] / n), int(best[3] / n))
+    if all_bins:
+        # Leggyakoribb nem-tiszta-fehér árnyalat
+        nonwhite = [v for v in all_bins.values()
+                    if min(v[0] / v[3], v[1] / v[3], v[2] / v[3]) < 238]
+        best = max(nonwhite or all_bins.values(), key=lambda v: v[3])
+        n = best[3]
+        return (int(best[0] / n), int(best[1] / n), int(best[2] / n))
+    return (45, 75, 110)
+
+
+def _rel_lum(rgb):
+    def ch(c):
+        v = c / 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2])
+
+
+def _contrast_rgb(a, b):
+    la, lb = _rel_lum(a), _rel_lum(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def derived_logo_bg(cropped_im, dominant_rgb=None):
+    """A logó fő színéből képzett nem-fehér lágy (vagy világos logónál mély) háttér RGB."""
+    dom = dominant_rgb or extract_dominant_color(cropped_im)
+    r, g, b = dom
+    # Semleges szürke logónál kellemes lágy palaszürke (nem fehér)
+    if max(r, g, b) - min(r, g, b) < 20:
+        soft = (218, 226, 234)
+    else:
+        soft = (int(r * 0.20 + 255 * 0.80),
+                int(g * 0.20 + 255 * 0.80),
+                int(b * 0.20 + 255 * 0.80))
+    # Ellenőrizzük a logó olvashatóságát a lágy háttér előtt
+    small = cropped_im.convert("RGBA")
+    small.thumbnail((32, 32))
+    pixels = [(p[0], p[1], p[2]) for p in small.getdata() if p[3] >= 128]
+    if pixels:
+        avg_fg = (
+            sum(p[0] for p in pixels) // len(pixels),
+            sum(p[1] for p in pixels) // len(pixels),
+            sum(p[2] for p in pixels) // len(pixels),
+        )
+        if _contrast_rgb(avg_fg, soft) >= 2.6 and _rel_lum(avg_fg) <= 0.62:
+            return soft
+        # Világos vagy fehér logónál mély kontrasztos márkatónus
+        if max(r, g, b) - min(r, g, b) < 20:
+            return (36, 48, 62)
+        return (int(r * 0.42 + 14 * 0.58),
+                int(g * 0.42 + 22 * 0.58),
+                int(b * 0.42 + 32 * 0.58))
+    return soft
+
+
+def composite_dock_icon(im, target_px, allow_white_badge=False):
+    """Egységes target_px × target_px ikon + típus ('kitöltő' | 'logó-háttér') előállítása."""
+    from PIL import Image
+    rgba = im.convert("RGBA")
+    if not allow_white_badge:
+        rgba = _strip_white_mat(rgba)
+    bbox = visible_content_bbox(rgba)
+    if bbox is None:
+        return rgba.resize((target_px, target_px), Image.Resampling.LANCZOS), "kitöltő"
+
+    cropped = rgba.crop(bbox)
+    if _is_full_bleed_square(cropped):
+        cw, ch = cropped.size
+        side = min(cw, ch)
+        lx = (cw - side) // 2
+        ly = (ch - side) // 2
+        sq = cropped.crop((lx, ly, lx + side, ly + side))
+        return sq.resize((target_px, target_px), Image.Resampling.LANCZOS), "kitöltő"
+
+    cw, ch = cropped.size
+    ratio = 0.78 if allow_white_badge else 0.65
+    max_side = max(12, round(target_px * ratio))
+    scale = min(max_side / cw, max_side / ch)
+    nw = max(1, round(cw * scale))
+    nh = max(1, round(ch * scale))
+    scaled = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+
+    bg_rgb = (255, 255, 255) if allow_white_badge else derived_logo_bg(cropped)
+    canvas = Image.new("RGBA", (target_px, target_px), (*bg_rgb, 255))
+    ox = round((target_px - nw) / 2)
+    oy = round((target_px - nh) / 2)
+    canvas.paste(scaled, (ox, oy), scaled)
+    return canvas, "logó-háttér"
+
+
+def prepare_dock_icon(src_path, target_px, cache_root=None, allow_white_badge=False,
+                      min_px=MIN_RASTER_PX):
+    """Raszter ikon előkészítése és lemezes gyorsítótárazása -> (png_útvonal, típus) vagy (None, None)."""
+    if not src_path or not os.path.isfile(src_path):
+        return None, None
     try:
-        mtime = os.stat(path).st_mtime_ns
+        st = os.stat(src_path)
     except OSError:
-        return True
-    key = (path, mtime)
-    if key in _PADDING_CACHE:
-        return _PADDING_CACHE[key]
-    res = True
+        return None, None
+    sig = f"{_COMPOSITOR_VER}|{os.path.realpath(src_path)}|{st.st_mtime_ns}|{target_px}|{int(allow_white_badge)}"
+    if sig in _RENDERED_MEM and os.path.isfile(_RENDERED_MEM[sig][0]):
+        return _RENDERED_MEM[sig]
+
+    rdir = os.path.join(cache_dir(cache_root), "rendered")
+    digest = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:20]
+    dest = os.path.join(rdir, f"{digest}.png")
+
     try:
         from PIL import Image
-        with Image.open(path) as im:
-            im = im.convert("RGBA")
+        with Image.open(src_path) as im:
             w, h = im.size
-            if w > 0 and h > 0:
-                if abs(w - h) > max(w, h) * 0.15:
-                    res = True
-                else:
-                    pts = [
-                        (0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
-                        (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2),
-                    ]
-                    min_a = min(im.getpixel(pt)[3] for pt in pts)
-                    res = min_a < 230
+            if min(w, h) < min_px:
+                return None, None
+            if os.path.isfile(dest):
+                kind = "kitöltő" if (w == h and min(w, h) >= min_px and _is_full_bleed_square(im.convert("RGBA"))) else "logó-háttér"
+                _RENDERED_MEM[sig] = (dest, kind)
+                return dest, kind
+            out_im, kind = composite_dock_icon(im, target_px, allow_white_badge=allow_white_badge)
+            buf = io.BytesIO()
+            out_im.save(buf, format="PNG")
+            _atomic_write(buf.getvalue(), dest)
+            _RENDERED_MEM[sig] = (dest, kind)
+            return dest, kind
     except Exception:
-        res = True
-    if len(_PADDING_CACHE) > 128:
-        _PADDING_CACHE.clear()
-    _PADDING_CACHE[key] = res
-    return res
+        return None, None
+
+
+def prepare_dock_icon_bytes(png_bytes, key_tag, target_px, cache_root=None):
+    """Elő-raszterezett (pl. Linux .desktop SVG) ikon kompozitálása és gyorsítótárazása."""
+    if not png_bytes:
+        return None, None
+    sig = f"{_COMPOSITOR_VER}|bytes|{key_tag}|{target_px}"
+    if sig in _RENDERED_MEM and os.path.isfile(_RENDERED_MEM[sig][0]):
+        return _RENDERED_MEM[sig]
+    rdir = os.path.join(cache_dir(cache_root), "rendered")
+    digest = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:20]
+    dest = os.path.join(rdir, f"{digest}.png")
+    if os.path.isfile(dest):
+        _RENDERED_MEM[sig] = (dest, "logó-háttér")
+        return dest, "logó-háttér"
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(png_bytes)) as im:
+            out_im, kind = composite_dock_icon(im, target_px, allow_white_badge=False)
+            buf = io.BytesIO()
+            out_im.save(buf, format="PNG")
+            _atomic_write(buf.getvalue(), dest)
+            _RENDERED_MEM[sig] = (dest, kind)
+            return dest, kind
+    except Exception:
+        return None, None

@@ -17,9 +17,11 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 import android as pth_android  # noqa: E402
 import app_filter as pth_app_filter  # noqa: E402
+import app_icons as pth_app_icons  # noqa: E402
 import ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
+import wallpaper as pth_wallpaper  # noqa: E402
 
 TYPES = (("webapp", "Weboldal"), ("app", "Program"), ("android", "Android app"))
 
@@ -33,11 +35,13 @@ class HomeCategory:
         self._edit_index = None
         self._edit_type = "webapp"
         self._desktop_id = ""
+        self._edit_icon = ""
         self._android_items = {}
         self._auto_name = ""
         root = self._build_root()
         self.nav = ds.NavStack("root", root)
         self.nav.add("csempe", self._build_edit())
+        self.nav.add("ikon", self._build_icon_picker())
 
     def _mgr(self):
         return getattr(self.app, "tiles_mgr", None)
@@ -95,7 +99,7 @@ class HomeCategory:
         tiles = cfg.get("tiles", [])
         act = [i for i, t in enumerate(tiles) if t.get("enabled", True)]
         sig = tuple((i, tiles[i].get("id"), tiles[i].get("name"), tiles[i].get("type"),
-                     pth_tiles.tile_detail_text(tiles[i], cfg)) for i in act)
+                     tiles[i].get("icon", ""), pth_tiles.tile_detail_text(tiles[i], cfg)) for i in act)
         if sig == self._list_sig and not force:
             return
         self._list_sig = sig
@@ -193,6 +197,27 @@ class HomeCategory:
         self.del_row = ds.Row("Csempe törlése", "Csak a kezdőlapról tűnik el, az app marad",
                               trailing=self.del_btn.widget)
         self.del_plate.append(self.del_row.widget)
+
+        # „Ikon” szakasz a törlés előtt marad – a kézi cseréhez előnézettel
+        self.icon_plate = page.section("Ikon")
+        self.icon_preview = Gtk.Box(valign=Gtk.Align.CENTER)
+        self.icon_row = ds.Row(
+            "Ikon cseréje",
+            "Alapértelmezett, beépített ikon vagy saját kép",
+            on_tap=self._open_icon_picker,
+            value="Alapértelmezett",
+            chevron=True,
+            leading=self.icon_preview,
+        )
+        self.icon_plate.append(self.icon_row.widget)
+        # Helyezzük az Ikon szakaszt a Törlés elé a jobb olvashatóságért
+        page.content.reorder_child_after(self.del_plate, self.icon_plate)
+        del_head = page._titles.get(self.del_plate)
+        icon_head = page._titles.get(self.icon_plate)
+        if del_head is not None and icon_head is not None:
+            page.content.reorder_child_after(self.icon_plate, icon_head)
+            page.content.reorder_child_after(del_head, self.icon_plate)
+            page.content.reorder_child_after(self.del_plate, del_head)
         for e in (self.ed_name, self.ed_sub, self.ed_url, self.ed_pkg):
             focus = Gtk.EventControllerFocus()
             focus.connect("enter", lambda *_: self._osk(True))
@@ -212,6 +237,7 @@ class HomeCategory:
             self.ed_url.set_text("https://")
             self.ed_pkg.set_text("")
             self._desktop_id = ""
+            self._edit_icon = ""
             kind = "webapp"
         else:
             t = self.m.SETTINGS.get("tiles", [])[raw_idx]
@@ -221,6 +247,7 @@ class HomeCategory:
             self.ed_url.set_text(str(t.get("url") or ""))
             self.ed_pkg.set_text(str(t.get("package") or ""))
             self._desktop_id = str(t.get("desktop_id") or "")
+            self._edit_icon = pth_settings.clean_tile_icon(t.get("icon"))
             kind = t.get("type", "webapp")
             kind = "webapp" if kind == "browser" else kind
             if kind not in ("webapp", "app", "android"):
@@ -233,6 +260,7 @@ class HomeCategory:
                                   else "Legalább egy csempének maradnia kell")
         self.type_choice.set_selected(kind)
         self._set_type(kind)
+        self._refresh_icon_row()
         self.f.push("csempe")
 
     def _set_type(self, kind):
@@ -349,7 +377,8 @@ class HomeCategory:
         tile, err = pth_tiles.build_tile(self._edit_type, self.ed_name.get_text(),
                                          self.ed_sub.get_text(), url=self.ed_url.get_text(),
                                          desktop_id=self._desktop_id,
-                                         package=self.ed_pkg.get_text(), orig=orig)
+                                         package=self.ed_pkg.get_text(),
+                                         icon=self._edit_icon, orig=orig)
         if err:
             self.page_edit.set_status(err)
             return
@@ -359,6 +388,111 @@ class HomeCategory:
             tiles[self._edit_index] = tile
         self.f.back()
         self._save(f"Mentve: {tile['name']}")
+
+    # ------------------------------------------------------------------ ikonválasztó
+    def _preview_tile(self, icon_spec=None):
+        tiles = self.m.SETTINGS.get("tiles", [])
+        orig = dict(tiles[self._edit_index]) if (self._edit_index is not None and 0 <= self._edit_index < len(tiles)) else {}
+        t = {
+            "id": orig.get("id", "preview"),
+            "name": self.ed_name.get_text().strip() or orig.get("name", "Csempe"),
+            "type": "browser" if orig.get("type") == "browser" and self._edit_type == "webapp" else self._edit_type,
+            "url": self.ed_url.get_text().strip() or orig.get("url", ""),
+            "desktop_id": self._desktop_id or orig.get("desktop_id", ""),
+            "package": self.ed_pkg.get_text().strip() or orig.get("package", ""),
+        }
+        spec = self._edit_icon if icon_spec is None else pth_settings.clean_tile_icon(icon_spec)
+        if spec:
+            t["icon"] = spec
+        return t
+
+    def _badge_widget(self, tile_cfg):
+        mgr = self._mgr()
+        if mgr is not None:
+            return mgr.build_tile_badge(
+                tile_cfg, 36, extra_css=("is-badge",),
+                theme_name=self.app.current_ds_theme(), async_fetch=False)
+        return ds.dock_frame_box(ds.dp(36), ("is-badge", "is-neutral"))
+
+    def _refresh_icon_row(self):
+        ds.clear_box(self.icon_preview)
+        preview = self._preview_tile()
+        self.icon_preview.append(self._badge_widget(preview))
+        self.icon_row.set_value(pth_app_icons.tile_icon_label(preview))
+
+    def _build_icon_picker(self):
+        page = ds.Page("Ikon cseréje")
+        self.page_icon = page
+        return page.widget
+
+    def _fill_icon_picker(self):
+        page = self.page_icon
+        page.clear()
+        page.scroll_top()
+
+        cur = pth_settings.clean_tile_icon(self._edit_icon)
+        plate_def = page.section()
+        def_tile = self._preview_tile(icon_spec="")
+        rr_def = ds.RadioRow(
+            "Alapértelmezett",
+            "Automatikusan feloldott ikon (weboldal / app)",
+            selected=(cur == ""),
+            leading=self._badge_widget(def_tile),
+            on_tap=lambda: self._pick_icon(""),
+        )
+        plate_def.append(rr_def.widget)
+
+        plate_bi = page.section("Beépített ikonok")
+        for item in pth_app_icons.BUILTIN_APPS:
+            spec = f"builtin:{item['key']}"
+            badge = self._badge_widget({"type": "webapp", "icon": spec})
+            rr = ds.RadioRow(
+                item["label"],
+                "Egységes beépített ikon",
+                selected=(cur == spec),
+                leading=badge,
+                on_tap=lambda s=spec: self._pick_icon(s),
+            )
+            plate_bi.append(rr.widget)
+
+        plate_pic = page.section("Saját képek (~/Könyvtár/Képek)")
+        pics = pth_wallpaper.list_user_pictures()
+        if not pics:
+            plate_pic.append(ds.Row(
+                "Nincs saját kép",
+                "Másold a képeket a ~/Könyvtár/Képek mappába (legalább 96×96 px)",
+            ).widget)
+        else:
+            for pic in pics:
+                spec = pic["key"]
+                sz = pth_app_icons.raster_size(pic["path"])
+                sharp = sz is not None and min(sz[0], sz[1]) >= pth_app_icons.MIN_RASTER_PX
+                sub = (f"{sz[0]}×{sz[1]} px" if sharp
+                       else (f"{sz[0]}×{sz[1]} px – túl kicsi (min. 96×96 px)" if sz else "Nem olvasható kép"))
+                badge = self._badge_widget({"type": "webapp", "icon": spec if sharp else "builtin:fallback"})
+                rr = ds.RadioRow(
+                    pic["title"],
+                    sub,
+                    selected=(cur == spec),
+                    leading=badge,
+                    on_tap=lambda s=spec: self._pick_icon(s),
+                )
+                rr.widget.set_sensitive(sharp)
+                plate_pic.append(rr.widget)
+
+    def _open_icon_picker(self):
+        self._fill_icon_picker()
+        self.f.push("ikon")
+
+    def _pick_icon(self, spec):
+        self._edit_icon = pth_settings.clean_tile_icon(spec)
+        self._refresh_icon_row()
+        self.f.back()
+
+    def open_icons_demo(self, raw_idx=0):
+        """Teszt / képernyőkép segéd: megnyitja az Ikon cseréje aloldalt (csak PTH_TEST)."""
+        self.open_edit(int(raw_idx))
+        self._open_icon_picker()
 
     def _edit_delete(self):
         cfg = self.m.SETTINGS

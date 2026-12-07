@@ -1745,7 +1745,7 @@ class Launcher(Gtk.Application):
             self.colors = c
             self._css_load(self.dyn, DYN_CSS.format(**c))
         if getattr(self, "all_tile_icon", None) is not None:
-            self.all_tile_icon.set_color(ds_pal["glass_fg"])
+            self.all_tile_icon.set_color(ds_pal["accent_fg"])
         for ic in getattr(self, "dock_fallback_icons", ()):
             ic.set_color(ds_pal["glass_fg"])
         if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):

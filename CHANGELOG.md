@@ -2,6 +2,10 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 felület – Kezdőlap app-ikonok javítása:**
+  - Egységes adaptív ikonkompozitor (`src/app_icons.py`) és `>= 96 px` minőségi kapu (a 32–76 px-es webes faviconok nagyítása megszűnt, helyettük beépített vagy semleges ikon jelenik meg). Kerek és átlátszó szélű logók látható tartalmi keretre vágva, ~65%-os méretben pontosan középre igazítva jelennek meg a fő színükből képzett lágy (vagy kontrasztos mély) háttéren – fehér matricahatás és fakó/kilógó Chromium ikon nélkül.
+  - 8 beépített egységes app-ikon (`Google Naptár`, `Google Térkép`, `YouTube Music`, `Jegyzettömb`, `Rádió`, `Időjárás`, `Hírek`, `Böngésző` – URL/app-id alapján elsőbbséggel a közös domainikonokkal szemben), valamint tömör kiemelőszínű `Összes app` keret középre igazított fehér 3×3 pöttyráccsal (`app_dots.svg`).
+  - Kézi „Ikon cseréje” választó a **Beállítások › Kezdőlap › Csempe** szerkesztőben (`Alapértelmezett`, beépített ikonok, illetve saját kép `~/Könyvtár/Képek` alól, gyorsítótárazva a csempe `icon` mezőjében), valamint egységes `Gtk.Image` + felső-alapvonalas dokk-igazítás.
 - **v0.3 felület – Kezdőlap javítókör:**
   - Egységes iPad-stílusú kerekített app-ikonkeretek (`64 / 56 / 48 dp` app-számtól függően, pixelpontos méretezés `GdkPixbuf`-fal), átlátszó szélű ikonokhoz egységes fehér alátét és belső margó, monogramok kivezetése (semleges `webapp_fallback.svg` hálózati/hiányzó ikon esetére) és kétsoros app-nevek vágás nélkül.
   - Webes alkalmazások valódi márkaikonjainak feloldása (`src/app_icons.py`): előbb a Chromium / `tiles-sync` PNG-k, majd aszinkron HTML (`apple-touch-icon`, `icon`), Web Manifest és Google favicon gyorsítótárazással (`~/.cache/pi5-touch-home/app-icons/`).

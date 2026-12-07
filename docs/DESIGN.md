@@ -477,14 +477,34 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
       `Leállítás`, `state.json` mentés, hang + `window.alarm` riasztás, `PTH_DEMO_TIMER` /
       `PTH_DEMO_ALARM`).
 - **Alsó üveg app-dokk (`GlassCard`, képernyő vízszintes közepén a waybar fölött, `18 dp` sarok):**
-  - 1–12 kitűzött app + jobb szélen `Összes app`, egységes kerekített négyzet (iPad-stílusú)
-    keretben: `64 dp` (1–6 app), `56 dp` (7–9 app), `48 dp` (10–12 app).
-  - Valódi app-ikonok (`src/app_icons.py`): `.desktop` / Waydroid ikonok, webes appoknál a
-    Chromium ikonja vagy a weboldalról gyorsítótárazott legnagyobb elérhető márkaikon (`manifest`,
-    `apple-touch-icon`, `favicon`); monogram nincs, ikon hiányában semleges `webapp_fallback.svg`
-    látszik. Átlátszó szélű ikonok egységes belső margót és fehér hátlapot kapnak a keretben.
-  - Alatta max. 2 soros név (`14 dp`, sok appnál `13 dp`), így a hosszabb magyar nevek (pl.
-    `Jegyzettömb`) is csonkolás nélkül olvashatók.
+  - 1–12 kitűzött app + jobb szélen `Összes app`, minden gomb azonos méretű kerekített négyzet
+    (iPad/Android adaptív ikon elv) keretben: `64 dp` (1–6 app, `15 dp` sarok), `56 dp` (7–9 app,
+    `13 dp` sarok), `48 dp` (10–12 app, `11 dp` sarok).
+  - **Egységes ikonkompozíció és minimum 96 px minőségi kapu (`src/app_icons.py`):**
+    - *Kitöltő (teljes négyzetes) ikonok:* élről élre kitöltik a kerekített négyzet keretet.
+    - *Kerek vagy átlátszó szélű logók:* előbb eltávolítjuk a fölösleges átlátszó / fehér
+      külső keretet (`visible_bbox`), a látható tartalmat ~`65%`-os méretre skálázzuk és
+      vízszintesen + függőlegesen pontosan középre igazítjuk; hátterük **nem** sima fehér
+      matrica, hanem a logó kinyert fő színéből képzett lágy árnyalat (vagy sötét kontrasztos
+      tónus világos logónál), minden ikonnál azonos belső margóval.
+    - *Élességvédelem:* külső raszterforrásnál csak `>= 96 px` élhosszúságú kép (vagy vektoros
+      SVG) használható; kis (pl. 32–76 px) favicon felnagyítása tilos, helyette a beépített
+      vagy semleges ikon jelenik meg.
+    - *Beépített ikonok (`src/icons/app_*.svg`, saját vonalas MIT készlet, tömör márkaszínű
+      keretben fehér piktogrammal):* `Google Naptár` (`app_calendar`), `Google Térkép`
+      (`app_maps`), `YouTube Music` (`app_music`), `Jegyzettömb` (`app_notes`), `Rádió`
+      (`app_radio`), `Időjárás` (`app_weather`), `Hírek` (`app_news`), `Böngésző`
+      (`app_browser`), valamint ikon hiányában semleges `webapp_fallback` / `android`. Ezek
+      URL / app-id alapján elsőbbséget kapnak a közös vagy alacsony felbontású webes
+      faviconokkal (pl. sima Google „G”) szemben.
+    - *Összes app ikon:* megegyező méretű és sarkú keret tömör kiemelőszínű háttérrel
+      (`.ds-dock-frame.is-all`: követi a `Zsályazöld` / `Palakék` / `Mély türkiz`
+      beállítást), rajta középre igazított fehér 3×3-as pöttyrács (`app_dots.svg`).
+    - *Kézi ikoncsere:* **Beállítások › Kezdőlap › Csempe › Ikon cseréje** – választható
+      `Alapértelmezett`, a beépített ikonok listája, vagy saját kép `~/Könyvtár/Képek`
+      alól; előnézettel, a csempe `icon` mezőjében mentve és előrenderelve gyorsítótárazva.
+  - Alatta max. 2 soros, pontosan az ikon alá középre igazított név (`14 dp`, sok appnál `13 dp`),
+    így a hosszabb magyar nevek (pl. `Jegyzettömb`) is csonkolás nélkül olvashatók.
   - Megmarad az Android élő állapotsor, a hosszú nyomás (`Szerkesztés` / `Eltávolítás`), a
     `.launching` pulzálás + forgó jel és a `.launch-err` hibajelzés.
 - **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) `170 ms` áttűnés (`0 ms`, ha az
@@ -586,3 +606,11 @@ Kezdőlap javítókör (`tests/out/v03h/`): `01-kezdolap-dark-3app-720`,
 `06-kezdolap-dark-10app-1080`, valamint `07-megjelenes-dark-sage-720` és
 `08-megjelenes-light-teal-720` (egységes iPad-ikonkeretek, középre zárt dokk,
 alsó óra, kártyamargó-javítás, állapotos felső sáv és kiemelőszín-minták).
+
+Kezdőlap app-ikonok javítása (`tests/out/v03i/`, minden dokkesethez 3× nagyított `01z`–`05z`
+dokk-kivágással): `01-kezdolap-dark-3app-sage-720`, `02-kezdolap-light-10app-slate-720`,
+`03-kezdolap-dark-10app-teal-720`, `04-kezdolap-light-3app-teal-1080`,
+`05-kezdolap-dark-10app-sage-1080` (egységes adaptív kompozitor `>= 96 px` minőségi kapuval,
+8 beépített app-ikonnal, mindhárom kiemelőszínnel az `Összes app` fehér 3×3 pöttyrácson,
+és pontos felső/alapvonal-igazítással), valamint `06-ikon-csere-dark-720` (*Beállítások ›
+Kezdőlap › Csempe › Ikon cseréje* választó).

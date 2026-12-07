@@ -1,12 +1,16 @@
-"""app_icons.py: HTML/Manifest webes ikonok feloldása, átlátszó szél detektálás és cache."""
-import json
+"""app_icons.py: beépített app-ikonok, >=96px minőségi kapu, látható tartalmi
+középre igazítás, fő szín kinyerése és kézi ikonbeállítás tesztjei."""
+import io
 import os
 import tempfile
 import unittest
 from unittest import mock
 
+from PIL import Image, ImageDraw
+
 import _helpers  # noqa: F401
 import app_icons
+import settings
 
 
 class TestHtmlAndManifestParsing(unittest.TestCase):
@@ -26,49 +30,138 @@ class TestHtmlAndManifestParsing(unittest.TestCase):
         self.assertIn("https://example.com/static/icon-192.png", urls)
         self.assertTrue(all(u.startswith("https://") for u in urls))
 
-    def test_parse_manifest_icons_orders_by_size_and_skips_monochrome(self):
+    def test_parse_html_skips_small_explicit_icons(self):
+        html = """
+        <html><head>
+          <link rel="icon" href="/tiny.png" sizes="32x32">
+          <link rel="icon" href="/small.png" sizes="64x64">
+          <link rel="icon" href="/ok.png" sizes="128x128">
+        </head></html>
+        """
+        urls, _ = app_icons.parse_html_icons(html, "https://example.com")
+        self.assertEqual(urls, ["https://example.com/ok.png"])
+
+    def test_parse_manifest_icons_orders_by_size_and_skips_small_and_mono(self):
         man = {
             "icons": [
                 {"src": "/mono.svg", "sizes": "512x512", "purpose": "monochrome"},
                 {"src": "/small.png", "sizes": "48x48"},
                 {"src": "/big.png", "sizes": "512x512", "purpose": "any"},
+                {"src": "/mid.png", "sizes": "192x192"},
             ]
         }
         urls = app_icons.parse_manifest_icons(man, "https://example.com/sub/manifest.json")
-        self.assertEqual(urls[0], "https://example.com/big.png")
-        self.assertEqual(urls[1], "https://example.com/small.png")
-        self.assertEqual(len(urls), 2)
+        self.assertEqual(urls, ["https://example.com/big.png", "https://example.com/mid.png"])
 
 
-class TestCacheAndPadding(unittest.TestCase):
-    def test_find_local_webapp_icon_ignores_svg_monograms(self):
+class TestBuiltinAndResolution(unittest.TestCase):
+    def test_builtin_matches_common_apps_over_domain_favicon(self):
+        cases = [
+            ({"type": "webapp", "url": "https://calendar.google.com/calendar/r"}, "calendar"),
+            ({"type": "webapp", "url": "https://maps.google.com/?hl=hu"}, "maps"),
+            ({"type": "webapp", "url": "https://music.youtube.com/"}, "yt_music"),
+            ({"type": "webapp", "url": "https://keep.google.com/"}, "notes"),
+            ({"type": "webapp", "url": "https://radio.garden/visit"}, "radio"),
+            ({"type": "webapp", "url": "https://www.idokep.hu"}, "weather"),
+            ({"type": "webapp", "url": "https://telex.hu"}, "news"),
+            ({"type": "browser", "url": "https://www.google.com"}, "browser"),
+        ]
+        for tile, want in cases:
+            with self.subTest(want=want):
+                self.assertEqual(app_icons.match_builtin_icon(tile), want)
+        # Main YouTube marad valódi YouTube (nem YT Music!)
+        self.assertIsNone(app_icons.match_builtin_icon(
+            {"type": "webapp", "url": "https://www.youtube.com"}))
+
+    def test_manual_override_wins_over_url_and_sanitization(self):
+        t = {"type": "webapp", "url": "https://calendar.google.com", "icon": "builtin:notes"}
+        self.assertEqual(app_icons.match_builtin_icon(t), "notes")
+        t_pic = {"type": "webapp", "url": "https://calendar.google.com", "icon": "picture:logo.png"}
+        self.assertIsNone(app_icons.match_builtin_icon(t_pic))
+        self.assertEqual(settings.clean_tile_icon("picture:../../etc/passwd"), "")
+        self.assertEqual(settings.clean_tile_icon("picture:sub/my_icon.png"), "picture:sub/my_icon.png")
+
+    def test_small_raster_rejected_and_falls_back(self):
         with tempfile.TemporaryDirectory() as d:
-            import settings
-            app_id = settings.webapp_app_id("https://example.com")
-            with open(os.path.join(d, f"{app_id}.svg"), "w", encoding="utf-8") as f:
-                f.write("<svg/>")
-            self.assertIsNone(app_icons.find_local_webapp_icon("https://example.com", extra_icon_dirs=(d,)))
-            png = os.path.join(d, f"{app_id}.png")
-            from PIL import Image
-            Image.new("RGBA", (64, 64), (200, 30, 30, 255)).save(png, "PNG")
-            self.assertEqual(app_icons.find_local_webapp_icon("https://example.com", extra_icon_dirs=(d,)), png)
+            # 32x32 -> elutasítva
+            buf = io.BytesIO()
+            Image.new("RGBA", (32, 32), (20, 90, 200, 255)).save(buf, format="PNG")
+            with mock.patch("app_icons._http_get", return_value=(buf.getvalue(), "image/png", "")):
+                self.assertIsNone(app_icons.fetch_and_cache_webapp_icon(
+                    "https://tiny.example.com", cache_root=d))
+            # 128x128 -> mentve és visszatér
+            buf2 = io.BytesIO()
+            Image.new("RGBA", (128, 128), (20, 90, 200, 255)).save(buf2, format="PNG")
+            with mock.patch("app_icons._http_get", side_effect=[
+                (None, "", ""),  # HTML
+                (buf2.getvalue(), "image/png", ""),
+            ]):
+                saved = app_icons.fetch_and_cache_webapp_icon(
+                    "https://sharp.example.com", cache_root=d)
+                self.assertIsNotNone(saved)
+                self.assertTrue(app_icons.is_sharp_raster(saved))
 
-    def test_image_needs_padding_opaque_vs_transparent(self):
-        with tempfile.TemporaryDirectory() as d:
-            from PIL import Image
-            op = os.path.join(d, "opaque.png")
-            tr = os.path.join(d, "transp.png")
-            Image.new("RGBA", (64, 64), (20, 120, 200, 255)).save(op, "PNG")
-            im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-            im.paste((255, 0, 0, 255), (12, 12, 52, 52))
-            im.save(tr, "PNG")
-            self.assertFalse(app_icons.image_needs_padding(op))
-            self.assertTrue(app_icons.image_needs_padding(tr))
+            # Helyi 48x48 PNG elutasítva, 128x128 elfogadva
+            app_id = settings.webapp_app_id("https://example.org")
+            small_p = os.path.join(d, f"{app_id}.png")
+            Image.new("RGBA", (48, 48), (200, 30, 30, 255)).save(small_p, "PNG")
+            self.assertIsNone(app_icons.find_local_webapp_icon(
+                "https://example.org", extra_icon_dirs=(d,)))
+            Image.new("RGBA", (128, 128), (200, 30, 30, 255)).save(small_p, "PNG")
+            self.assertEqual(app_icons.find_local_webapp_icon(
+                "https://example.org", extra_icon_dirs=(d,)), small_p)
 
-    def test_fetch_offline_returns_none_gracefully(self):
+    def test_resolve_custom_picture_safe_boundary(self):
         with tempfile.TemporaryDirectory() as d:
-            with mock.patch("app_icons._http_get", return_value=(None, "", "")):
-                self.assertIsNone(app_icons.fetch_and_cache_webapp_icon("https://example.com", cache_root=d))
+            pic = os.path.join(d, "test.png")
+            Image.new("RGBA", (128, 128), (10, 120, 80, 255)).save(pic, "PNG")
+            self.assertEqual(app_icons.resolve_custom_picture("picture:test.png", pic_root=d), pic)
+            self.assertIsNone(app_icons.resolve_custom_picture("picture:../secret.png", pic_root=d))
+
+
+class TestAdaptiveCompositor(unittest.TestCase):
+    def test_full_bleed_square_fills_frame(self):
+        im = Image.new("RGBA", (128, 128), (210, 40, 40, 255))
+        out, kind = app_icons.composite_dock_icon(im, 64)
+        self.assertEqual(kind, "kitöltő")
+        self.assertEqual(out.size, (64, 64))
+        self.assertEqual(out.getpixel((0, 0)), (210, 40, 40, 255))
+
+    def test_asymmetric_cutout_logo_centers_by_visible_content_and_nonwhite_bg(self):
+        # Szándékosan balra-felülre tolt kör alakú vörös logó 160x160 átlátszó vásznon
+        im = Image.new("RGBA", (160, 160), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(im)
+        dr.ellipse((8, 12, 88, 92), fill=(220, 30, 40, 255))
+
+        out, kind = app_icons.composite_dock_icon(im, 64)
+        self.assertEqual(kind, "logó-háttér")
+        self.assertEqual(out.size, (64, 64))
+        bg = out.getpixel((0, 0))
+        # A háttér nem fehér matrica, hanem a vörösből származtatott lágy árnyalat
+        self.assertLess(min(bg[:3]), 245)
+        self.assertGreater(bg[0], bg[1])
+        # A kimeneti logó közepe pontosan a 64x64 közepén ül (eltérés <= 1 px)
+        # Határoljuk el a hátterétől eltérő pixeleket
+        pts = [(x, y) for y in range(64) for x in range(64) if out.getpixel((x, y)) != bg]
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        cx = (min(xs) + max(xs)) / 2.0
+        cy = (min(ys) + max(ys)) / 2.0
+        self.assertLessEqual(abs(cx - 31.5), 1.0)
+        self.assertLessEqual(abs(cy - 31.5), 1.0)
+        # ~65%-os méret (~42 px)
+        self.assertTrue(38 <= (max(xs) - min(xs) + 1) <= 45)
+
+    def test_white_mat_round_logo_strips_white_sticker_border(self):
+        # Fehér négyzetre ragasztott kék kör logó
+        im = Image.new("RGBA", (180, 180), (255, 255, 255, 255))
+        dr = ImageDraw.Draw(im)
+        dr.ellipse((24, 24, 156, 156), fill=(25, 105, 210, 255))
+        out, kind = app_icons.composite_dock_icon(im, 64)
+        self.assertEqual(kind, "logó-háttér")
+        bg = out.getpixel((0, 0))
+        self.assertNotEqual(bg[:3], (255, 255, 255))
+        self.assertGreater(bg[2], bg[0])  # kékes lágy háttér
 
 
 if __name__ == "__main__":

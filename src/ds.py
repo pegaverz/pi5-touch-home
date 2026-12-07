@@ -360,6 +360,32 @@ def clear_box(box):
         c = n
 
 
+def center_in_frame(frame, child):
+    """Egyetlen elemet pontosan a kerekített ikonkeret közepébe tesz (az alapból
+    vízszintes Gtk.Box hexpand=True nélkül balra/felülre húzná a kisebb ikont)."""
+    child.set_hexpand(True)
+    child.set_vexpand(True)
+    child.set_halign(Gtk.Align.CENTER)
+    child.set_valign(Gtk.Align.CENTER)
+    frame.append(child)
+
+
+def dock_frame_box(size_px, extra_css=()):
+    """Egységes méretű, túlcsordulás-vágású lekerekített négyzet app-ikon keret."""
+    css = ["ds-dock-frame", *extra_css]
+    frame = Gtk.Box(
+        width_request=size_px,
+        height_request=size_px,
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+        hexpand=False,
+        vexpand=False,
+        css_classes=css,
+    )
+    frame.set_overflow(Gtk.Overflow.HIDDEN)
+    return frame
+
+
 def nav_row(title, subtitle=None, value=None, on_tap=None):
     """Aloldalt nyitó sor (› nyíllal)."""
     return Row(title, subtitle, on_tap=on_tap, value=value, chevron=True)
@@ -671,14 +697,15 @@ def _swatch(w, color):
 class RadioRow(Row):
     """Egy lehetőség egy egyválasztós listában (kör alakú jelölő a jobb szélen)."""
 
-    def __init__(self, title, subtitle=None, selected=False, on_tap=None):
+    def __init__(self, title, subtitle=None, selected=False, on_tap=None, leading=None):
         self.radio = Gtk.Box(css_classes=["ds-radio"], halign=Gtk.Align.CENTER,
                              valign=Gtk.Align.CENTER)
         self.radio.set_hexpand(False)
         self.radio.set_vexpand(False)
         self.radio.append(Gtk.Box(css_classes=["ds-radio-in"], halign=Gtk.Align.CENTER,
                                   valign=Gtk.Align.CENTER))
-        super().__init__(title, subtitle, on_tap=on_tap or (lambda: None), trailing=self.radio)
+        super().__init__(title, subtitle, on_tap=on_tap or (lambda: None),
+                         trailing=self.radio, leading=leading)
         self.set_selected(selected)
 
     def set_selected(self, on):

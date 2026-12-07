@@ -51,7 +51,7 @@ def _wrap(text="", css=("info-s", "mono"), xalign=0.0, **kw):
     )
 
 
-def build_tile(kind, name, sub="", url="", desktop_id="", package="", orig=None):
+def build_tile(kind, name, sub="", url="", desktop_id="", package="", icon=None, orig=None):
     """Egy csempe szótára a szerkesztő mezőiből → (csempe, None) vagy (None, hibaüzenet).
     kind: webapp | app | android. orig: a szerkesztett csempe (id és böngésző-típus marad).
     A Beállítások › Kezdőlap csempeszerkesztője használja."""
@@ -61,6 +61,7 @@ def build_tile(kind, name, sub="", url="", desktop_id="", package="", orig=None)
     if not name:
         return None, "Add meg a csempe nevét"
     orig_id = orig.get("id") or f"{kind}_{uuid.uuid4().hex[:8]}"
+    ic = pth_settings.clean_tile_icon(orig.get("icon") if icon is None else icon)
     if kind == "webapp":
         url = (url or "").strip()
         if not url or url in ("http://", "https://"):
@@ -80,18 +81,26 @@ def build_tile(kind, name, sub="", url="", desktop_id="", package="", orig=None)
         }
         if keep_browser:
             tile["match"] = "chromium*"
+        if ic:
+            tile["icon"] = ic
         return tile, None
     if kind == "app":
         did = (desktop_id or "").strip()
         if not did:
             return None, "Válassz egy telepített programot a listából"
-        return {"id": orig_id, "name": name, "subtitle": sub or "Program", "type": "app",
-                "desktop_id": did, "enabled": True}, None
+        tile = {"id": orig_id, "name": name, "subtitle": sub or "Program", "type": "app",
+                "desktop_id": did, "enabled": True}
+        if ic:
+            tile["icon"] = ic
+        return tile, None
     pkg = (package or "").strip()
     if not pkg or not pth_settings.valid_package(pkg):
         return None, "Adj meg érvényes Android csomagnevet (pl. com.xiaomi.smarthome)"
-    return {"id": orig_id, "name": name, "subtitle": sub or "Android", "type": "android",
-            "package": pkg, "enabled": True}, None
+    tile = {"id": orig_id, "name": name, "subtitle": sub or "Android", "type": "android",
+            "package": pkg, "enabled": True}
+    if ic:
+        tile["icon"] = ic
+    return tile, None
 
 
 def active_tiles(cfg):
@@ -285,167 +294,164 @@ class TilesManager:
     # ------------------------------------------------------------------
     # KEZDŐLAPI ALSÓ DOKK (1..12 valódi app-ikon iPad-keretben + Összes app)
     # ------------------------------------------------------------------
-    def _set_frame_content(self, frame, icon_sz, icon_dp, pad_px, kind, payload=None):
+    def _set_frame_picture(self, frame, icon_sz, rendered_path):
         self.m.clear(frame)
-        frame.remove_css_class("is-cutout")
-        frame.remove_css_class("is-neutral")
-        if kind == "gicon" and payload is not None:
-            frame.add_css_class("is-cutout")
-            img = Gtk.Image(
-                gicon=payload,
-                pixel_size=max(20, icon_sz - 2 * pad_px),
-                halign=Gtk.Align.CENTER,
-                valign=Gtk.Align.CENTER,
-            )
-            frame.append(img)
-            return
-        if kind == "icon_name" and payload:
-            frame.add_css_class("is-cutout")
-            img = Gtk.Image(
-                icon_name=payload,
-                pixel_size=max(20, icon_sz - 2 * pad_px),
-                halign=Gtk.Align.CENTER,
-                valign=Gtk.Align.CENTER,
-            )
-            frame.append(img)
-            return
-        if kind == "file" and payload and os.path.isfile(payload):
-            need_pad = pth_app_icons.image_needs_padding(payload)
-            target_sz = max(20, icon_sz - 2 * pad_px) if need_pad else icon_sz
-            tex = None
-            try:
-                if payload.lower().endswith(".svg"):
-                    with open(payload, "rb") as f:
-                        tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(f.read()))
-                else:
-                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(payload, target_sz, target_sz, True)
-                    tex = Gdk.Texture.new_for_pixbuf(pb)
-            except Exception:
-                tex = None
-            if tex is not None:
-                if need_pad:
-                    frame.add_css_class("is-cutout")
-                    pic = Gtk.Picture.new_for_paintable(tex)
-                    pic.set_size_request(target_sz, target_sz)
-                    pic.set_content_fit(Gtk.ContentFit.CONTAIN)
-                    pic.set_halign(Gtk.Align.CENTER)
-                    pic.set_valign(Gtk.Align.CENTER)
-                    frame.append(pic)
-                else:
-                    pic = Gtk.Picture.new_for_paintable(tex)
-                    pic.set_size_request(icon_sz, icon_sz)
-                    pic.set_content_fit(Gtk.ContentFit.COVER)
-                    pic.set_halign(Gtk.Align.FILL)
-                    pic.set_valign(Gtk.Align.FILL)
-                    frame.append(pic)
-                return
+        for c in ("is-cutout", "is-neutral", "is-all"):
+            frame.remove_css_class(c)
+        for item in pth_app_icons.BUILTIN_APPS:
+            frame.remove_css_class(item["css"])
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(rendered_path, icon_sz, icon_sz, False)
+            tex = Gdk.Texture.new_for_pixbuf(pb)
+        except Exception:
+            return False
+        img = Gtk.Image.new_from_paintable(tex)
+        img.set_pixel_size(icon_sz)
+        img.set_size_request(icon_sz, icon_sz)
+        pth_ds.center_in_frame(frame, img)
+        return True
 
-        # Egységes semleges tartalék ikon a src/icons készletből (monogram nélkül)
+    def _set_frame_builtin(self, frame, icon_dp, key, theme_name=None):
+        self.m.clear(frame)
+        for c in ("is-cutout", "is-neutral", "is-all"):
+            frame.remove_css_class(c)
+        for item in pth_app_icons.BUILTIN_APPS:
+            frame.remove_css_class(item["css"])
+        meta = pth_app_icons.BUILTIN_MAP.get(key) or pth_app_icons.BUILTIN_MAP["fallback"]
+        frame.add_css_class(meta["css"])
+        pal = pth_design.palette(theme_name or self.app.current_ds_theme())
+        fg = meta["fg"] or pal["glass_fg"]
+        ic = pth_ds.Icon(meta["svg"], size_dp=max(18, round(icon_dp * 0.88)))
+        ic.set_color(fg)
+        pth_ds.center_in_frame(frame, ic.widget)
+        if meta["fg"] is None and hasattr(self.app, "dock_fallback_icons"):
+            self.app.dock_fallback_icons.append(ic)
+        return ic
+
+    def _set_frame_svg(self, frame, icon_dp, svg_name, theme_name=None):
+        self.m.clear(frame)
+        for c in ("is-cutout", "is-neutral", "is-all"):
+            frame.remove_css_class(c)
+        for item in pth_app_icons.BUILTIN_APPS:
+            frame.remove_css_class(item["css"])
         frame.add_css_class("is-neutral")
-        svg_name = payload if isinstance(payload, str) else "webapp_fallback"
-        ic = pth_ds.Icon(svg_name, size_dp=max(18, round(icon_dp * 0.54)))
-        pal = pth_design.palette(self.app.current_ds_theme())
+        pal = pth_design.palette(theme_name or self.app.current_ds_theme())
+        ic = pth_ds.Icon(svg_name, size_dp=max(18, round(icon_dp * 0.72)))
         ic.set_color(pal["glass_fg"])
-        ic.widget.set_halign(Gtk.Align.CENTER)
-        ic.widget.set_valign(Gtk.Align.CENTER)
+        pth_ds.center_in_frame(frame, ic.widget)
         if hasattr(self.app, "dock_fallback_icons"):
             self.app.dock_fallback_icons.append(ic)
-        frame.append(ic.widget)
+        return ic
 
-    def _dock_icon_frame(self, tile_cfg, icon_sz, icon_dp, pad_px):
-        frame = Gtk.Box(
-            width_request=icon_sz,
-            height_request=icon_sz,
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
-            css_classes=["ds-dock-frame"],
-        )
-        frame.set_overflow(Gtk.Overflow.HIDDEN)
-        ttype = (tile_cfg or {}).get("type", "webapp")
+    def _resolve_gicon_file(self, gicon):
+        if gicon is None:
+            return None
+        if isinstance(gicon, Gio.FileIcon):
+            f = gicon.get_file()
+            return f.get_path() if f else None
+        disp = Gdk.Display.get_default()
+        theme = Gtk.IconTheme.get_for_display(disp) if disp else None
+        if theme is None:
+            return None
+        paintable = theme.lookup_by_gicon(gicon, 256, 1, Gtk.TextDirection.NONE, Gtk.IconLookupFlags.NONE)
+        if paintable is None:
+            return None
+        f = paintable.get_file()
+        return f.get_path() if f else None
 
+    def _prepare_source_to_frame(self, frame, icon_sz, src_path, allow_white_badge=False):
+        if not src_path or not os.path.isfile(src_path):
+            return False
+        rendered = None
+        if src_path.lower().endswith(".svg"):
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(src_path, 192, 192, True)
+                ok, buf = pb.save_to_bufferv("png", [], [])
+                if ok and buf:
+                    rendered, _k = pth_app_icons.prepare_dock_icon_bytes(buf, src_path, icon_sz)
+            except Exception:
+                rendered = None
+        else:
+            rendered, _k = pth_app_icons.prepare_dock_icon(
+                src_path, icon_sz, allow_white_badge=allow_white_badge)
+        if rendered:
+            return self._set_frame_picture(frame, icon_sz, rendered)
+        return False
+
+    def build_tile_badge(self, tile_cfg, icon_dp, extra_css=(), theme_name=None, async_fetch=True):
+        """Egységes lekerekített app-ikon keret (kezdőlapi dokkhoz és a Beállítások választóhoz)."""
+        icon_sz = pth_ds.dp(icon_dp)
+        frame = pth_ds.dock_frame_box(icon_sz, extra_css=extra_css)
+        tcfg = tile_cfg or {}
+        cfg = self.m.SETTINGS
+        ttype = tcfg.get("type", "webapp")
+        url = pth_settings.resolve_tile_url(tcfg, cfg) or ""
+
+        # 1. Kézi saját kép (~/Könyvtár/Képek)
+        pic_path = pth_app_icons.resolve_custom_picture(tcfg.get("icon"))
+        if pic_path and self._prepare_source_to_frame(frame, icon_sz, pic_path):
+            return frame
+
+        # 2. Beépített gyakori appok (vagy kézi builtin:... felülbírálás)
+        b_key = pth_app_icons.match_builtin_icon(tcfg, url)
+        if b_key:
+            self._set_frame_builtin(frame, icon_dp, b_key, theme_name=theme_name)
+            return frame
+
+        # 3. Külső forrás (>= 96 px raszter vagy vektoros SVG)
         if ttype == "app":
-            did = (tile_cfg or {}).get("desktop_id") or ""
+            did = str(tcfg.get("desktop_id") or "").strip()
             try:
                 info = Gio.DesktopAppInfo.new(did) if did else None
-                gi_icon = info.get_icon() if info else None
-                if gi_icon is not None:
-                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
+                src = self._resolve_gicon_file(info.get_icon() if info else None)
+                if src and self._prepare_source_to_frame(frame, icon_sz, src):
                     return frame
             except Exception:
                 pass
-        elif ttype == "browser":
-            for df in ("/var/lib/snapd/desktop/applications/chromium_chromium.desktop",):
-                if os.path.isfile(df):
-                    try:
-                        info = Gio.DesktopAppInfo.new_from_filename(df)
-                        gi_icon = info.get_icon() if info else None
-                        if gi_icon is not None:
-                            self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
-                            return frame
-                    except Exception:
-                        pass
-            for cand in ("chromium.desktop", "chromium_chromium.desktop", "chromium-browser.desktop"):
-                try:
-                    info = Gio.DesktopAppInfo.new(cand)
-                    gi_icon = info.get_icon() if info else None
-                    if gi_icon is not None:
-                        self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
-                        return frame
-                except Exception:
-                    pass
-            for png in ("/snap/chromium/current/chromium.png",
-                        "/snap/chromium/current/meta/gui/icon.png"):
-                if os.path.isfile(png):
-                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", png)
-                    return frame
-            disp = Gdk.Display.get_default()
-            theme = Gtk.IconTheme.get_for_display(disp) if disp else None
-            for iname in ("chromium", "chromium-browser", "web-browser"):
-                if theme is not None and theme.has_icon(iname):
-                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "icon_name", iname)
-                    return frame
-        elif ttype == "android":
-            pkg = str((tile_cfg or {}).get("package") or "").strip()
+            self._set_frame_builtin(frame, icon_dp, "fallback", theme_name=theme_name)
+            return frame
+
+        if ttype == "android":
+            pkg = str(tcfg.get("package") or "").strip()
             if pkg:
                 try:
                     info = Gio.DesktopAppInfo.new(f"waydroid.{pkg}.desktop")
-                    gi_icon = info.get_icon() if info else None
-                    if gi_icon is not None:
-                        self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "gicon", gi_icon)
+                    src = self._resolve_gicon_file(info.get_icon() if info else None)
+                    if src and self._prepare_source_to_frame(frame, icon_sz, src):
                         return frame
                 except Exception:
                     pass
                 png = os.path.expanduser(f"~/.local/share/waydroid/data/icons/{pkg}.png")
-                if os.path.isfile(png):
-                    self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", png)
+                if self._prepare_source_to_frame(frame, icon_sz, png):
                     return frame
-            self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "fallback", "android")
+            self._set_frame_svg(frame, icon_dp, "android", theme_name=theme_name)
             return frame
-        elif ttype == "webapp":
-            url = pth_settings.resolve_tile_url(tile_cfg or {}, self.m.SETTINGS) or ""
+
+        if ttype == "webapp":
+            allow_white = pth_app_icons.is_youtube_main_url(url)
             local_png = pth_app_icons.find_local_webapp_icon(url)
-            if local_png:
-                self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", local_png)
+            if local_png and self._prepare_source_to_frame(
+                    frame, icon_sz, local_png, allow_white_badge=allow_white):
                 return frame
             cached = pth_app_icons.cached_icon_path(url)
-            if cached:
-                self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "file", cached)
+            if cached and self._prepare_source_to_frame(
+                    frame, icon_sz, cached, allow_white_badge=allow_white):
                 return frame
-            self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "fallback", "webapp_fallback")
-            if url and not os.environ.get("PTH_DEMO_NO_ICON_NET"):
-                def work(u=url, fr=frame, sz=icon_sz, idp=icon_dp, pd=pad_px):
+            self._set_frame_builtin(frame, icon_dp, "fallback", theme_name=theme_name)
+            if async_fetch and url and not os.environ.get("PTH_DEMO_NO_ICON_NET"):
+                def work(u=url, fr=frame, sz=icon_sz, aw=allow_white):
                     path = pth_app_icons.fetch_and_cache_webapp_icon(u)
                     if not path:
                         return
                     def apply_it():
                         if fr.get_parent() is not None:
-                            self._set_frame_content(fr, sz, idp, pd, "file", path)
+                            self._prepare_source_to_frame(fr, sz, path, allow_white_badge=aw)
                         return False
                     GLib.idle_add(apply_it)
                 threading.Thread(target=work, daemon=True).start()
             return frame
 
-        self._set_frame_content(frame, icon_sz, icon_dp, pad_px, "fallback", "webapp_fallback")
+        self._set_frame_builtin(frame, icon_dp, "fallback", theme_name=theme_name)
         return frame
 
     def populate_home_grid(self, container):
@@ -493,7 +499,6 @@ class TilesManager:
     def _home_tile_button(self, name, sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls):
         dp = pth_ds.dp
         icon_sz = dp(icon_dp)
-        pad_px = dp(max(3, round(icon_dp * 0.08)))
         css = ["ds-dock-btn"]
         if mode_cls:
             css.append(mode_cls)
@@ -501,23 +506,20 @@ class TilesManager:
             css.append("is-all")
         b = Gtk.Button(css_classes=css)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(5),
-                      halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+                      halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
 
         if index is None:
-            frame = Gtk.Box(width_request=icon_sz, height_request=icon_sz,
-                            halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
-                            css_classes=["ds-dock-frame", "is-neutral"])
-            frame.set_overflow(Gtk.Overflow.HIDDEN)
-            icon = pth_ds.Icon("kezdolap", size_dp=max(18, round(icon_dp * 0.54)))
-            icon.set_color(pth_design.palette(self.app.current_ds_theme())["glass_fg"])
+            frame = pth_ds.dock_frame_box(icon_sz, extra_css=("is-all",))
+            icon = pth_ds.Icon("app_dots", size_dp=max(20, round(icon_dp * 0.90)))
+            preset = (self.m.SETTINGS.get("display") or {}).get("accent")
+            pal = pth_design.palette(self.app.current_ds_theme(), preset)
+            icon.set_color(pal["accent_fg"])
             self.app.all_tile_icon = icon
-            icon.widget.set_halign(Gtk.Align.CENTER)
-            icon.widget.set_valign(Gtk.Align.CENTER)
-            frame.append(icon.widget)
+            pth_ds.center_in_frame(frame, icon.widget)
             box.append(frame)
             spin = None
         else:
-            box.append(self._dock_icon_frame(tile_cfg, icon_sz, icon_dp, pad_px))
+            box.append(self.build_tile_badge(tile_cfg, icon_dp))
             spin = Gtk.Spinner(css_classes=["ds-spinner"], width_request=dp(16),
                                height_request=dp(16))
             spin.set_visible(False)

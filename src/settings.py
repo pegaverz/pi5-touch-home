@@ -154,6 +154,23 @@ def defaults(fw_path=None):
     }
 
 
+def clean_tile_icon(spec):
+    """Csempe egyedi ikonjának ellenőrzése: '', 'builtin:<kulcs>' vagy 'picture:<relatív>'."""
+    if not isinstance(spec, str):
+        return ""
+    s = spec.strip()
+    if not s or s == "default":
+        return ""
+    if s.startswith("builtin:"):
+        k = s[8:]
+        return s if re.fullmatch(r"[a-z0-9_]+", k) else ""
+    if s.startswith("picture:"):
+        rel = s[8:]
+        if rel and ".." not in rel and "\\" not in rel and not rel.startswith("/"):
+            return s
+    return ""
+
+
 def coord(v, limit):
     """Véges szám (a bool nem számít annak) a [-limit, limit] tartományba szorítva,
     különben None. A szélesség határa 89.9 (±90°-nál a napkelte-képlet 0-val osztana)."""
@@ -257,7 +274,17 @@ def _merge(base, data):
                         cleaned_keep.append(pkg)
             out["android"]["keep_enabled_apps"] = cleaned_keep
     if isinstance(data.get("tiles"), list):
-        tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
+        tiles = []
+        for raw_t in data["tiles"]:
+            if not isinstance(raw_t, dict) or not raw_t.get("name"):
+                continue
+            t = dict(raw_t)
+            ic = clean_tile_icon(t.get("icon"))
+            if ic:
+                t["icon"] = ic
+            else:
+                t.pop("icon", None)
+            tiles.append(t)
         if tiles:
             # Legalább egy aktív csempe mindig legyen
             if not any(t.get("enabled", True) for t in tiles):

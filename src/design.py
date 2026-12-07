@@ -325,6 +325,15 @@ STATIC = """
 .ds .ds-dock-frame { border-radius: 15px; }
 .ds .ds-dock-btn.is-compact .ds-dock-frame { border-radius: 13px; }
 .ds .ds-dock-btn.is-dense .ds-dock-frame { border-radius: 11px; }
+.ds .ds-dock-frame.is-badge { border-radius: 8px; }
+.ds .ds-dock-frame.is-app-calendar { background: #1967d2; }
+.ds .ds-dock-frame.is-app-maps { background: #1e8e3e; }
+.ds .ds-dock-frame.is-app-yt_music { background: #d91e36; }
+.ds .ds-dock-frame.is-app-notes { background: #d97706; }
+.ds .ds-dock-frame.is-app-radio { background: #6d28d9; }
+.ds .ds-dock-frame.is-app-weather { background: #0284c7; }
+.ds .ds-dock-frame.is-app-news { background: #0f766e; }
+.ds .ds-dock-frame.is-app-browser { background: #1a73e8; }
 .ds .ds-dock-name { font-size: 14px; font-weight: 600; }
 .ds .ds-dock-sub { font-size: 13px; }
 .ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
@@ -452,6 +461,7 @@ COLORS = """
 {T} .ds-dock-btn:active {{ background: {glass_inner_press}; }}
 {T} .ds-dock-frame.is-cutout {{ background: {dock_frame_bg}; }}
 {T} .ds-dock-frame.is-neutral {{ background: {glass_inner}; border: 1px solid {glass_line}; }}
+{T} .ds-dock-frame.is-all {{ background: {accent}; }}
 {T} .ds-dock-sub {{ color: {glass_dim}; }}
 {T} .ds-coil {{ color: {coil_text}; }}
 {T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}
