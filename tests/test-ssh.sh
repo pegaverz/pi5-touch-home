@@ -4,7 +4,7 @@
 set -u
 T=$HOME/.cache/pi5-touch-home-test/ssh
 rm -rf "$T"
-mkdir -p "$T/state" "$T/sshd.d" "$T/home/.ssh" "$T/bin"
+mkdir -p "$T/state" "$T/sshd.d" "$T/home/.ssh" "$T/bin" "$T/run_sshd"
 
 echo "1" > "$T/ssh_active"
 echo "0" > "$T/sshd_t_fail"
@@ -15,13 +15,17 @@ cat > "$T/bin/systemctl" <<EOF
 echo "systemctl \$*" >> "$T/log"
 case "\$1" in
     is-active)
+        if [ -f "$T/socket_only" ] && [ "\$3" = "ssh.service" ]; then exit 3; fi
         [ "\$(cat "$T/ssh_active")" = "1" ] && exit 0 || exit 3 ;;
     cat)
+        [ -f "$T/no_ssh_socket" ] && [ "\$2" = "ssh.socket" ] && exit 1
         exit 0 ;;
     enable)
         echo "1" > "$T/ssh_active"; exit 0 ;;
     disable)
-        echo "0" > "$T/ssh_active"; exit 0 ;;
+        echo "0" > "$T/ssh_active"
+        rm -rf "$T/run_sshd"
+        exit 0 ;;
     reload|restart|stop|reset-failed)
         exit 0 ;;
 esac
@@ -33,8 +37,10 @@ cat > "$T/bin/sshd" <<EOF
 echo "sshd \$*" >> "$T/log"
 case "\$1" in
     -t)
+        [ -d "$T/run_sshd" ] || { echo "Missing privilege separation directory: $T/run_sshd" >&2; exit 255; }
         [ "\$(cat "$T/sshd_t_fail")" = "1" ] && exit 1 || exit 0 ;;
     -T)
+        [ -d "$T/run_sshd" ] || { echo "Missing privilege separation directory: $T/run_sshd" >&2; exit 255; }
         echo "passwordauthentication yes"
         exit 0 ;;
 esac
@@ -57,6 +63,7 @@ ROOT_SRC="$(dirname "$0")/src/pi5-touch-home-root"
 sed -e "s#^STATE=.*#STATE=$T/state#" \
     -e "s#^SSHD_DROPIN=.*#SSHD_DROPIN=$T/sshd.d/10-pi5-touch-home.conf#" \
     -e "s#^SSHD_BIN=.*#SSHD_BIN=$T/bin/sshd#" \
+    -e "s#^SSHD_RUN_DIR=.*#SSHD_RUN_DIR=$T/run_sshd#" \
     -e "s#^SYSCTL=.*#SYSCTL=$T/bin/systemctl#" \
     -e "s#^SYSRUN=.*#SYSRUN=$T/bin/systemd-run#" \
     -e "s#^SSH_HOME_OVERRIDE=.*#SSH_HOME_OVERRIDE=$T/home#" \
@@ -108,14 +115,30 @@ check "grep -q '^PasswordAuthentication no$' $T/sshd.d/10-pi5-touch-home.conf" "
 check "[ ! -f $T/state/ssh-pairing ]" "párosítási állapot törölve"
 
 step "ssh disable" 0 ssh disable
+check "[ ! -d $T/run_sshd ]" "leállításkor a RuntimeDirectory (/run/sshd) eltűnik"
 step "ssh status (kikapcsolva)" 0 ssh status
 check "echo '$out' | grep -q 'active=0'" "SSH kikapcsolva"
 
 step "ssh pair-start (kikapcsolt SSH mellett → hiba)" 3 ssh pair-start testuser
 
-step "ssh enable" 0 ssh enable
+: > "$T/log"
+step "ssh enable (hiányzó /run/sshd + ssh.socket)" 0 ssh enable
 step "ssh status (visszakapcsolva)" 0 ssh status
 check "echo '$out' | grep -q 'active=1'" "SSH visszakapcsolva"
+check "[ -d $T/run_sshd ]" "/run/sshd létrehozva az sshd -t előtt"
+check "grep -q 'systemctl enable --now ssh.socket' $T/log && ! grep -q 'systemctl enable --now ssh.service' $T/log" "ssh.socket-tel kapcsolt (nem kényszeríti az ssh.service-t)"
+
+step "ssh disable" 0 ssh disable
+touch "$T/no_ssh_socket"; : > "$T/log"
+step "ssh enable (ssh.socket nélkül → ssh.service)" 0 ssh enable
+check "grep -q 'systemctl enable --now ssh.service' $T/log" "ssh.socket hiányában ssh.service tartalék"
+rm -f "$T/no_ssh_socket"
+
+touch "$T/socket_only"; : > "$T/log"
+step "ssh password on (csak ssh.socket aktív)" 0 ssh password on testuser
+check "! grep -qE 'systemctl (reload|restart) ssh.service' $T/log" "csak ssh.socket mellett nem indít feleslegesen ssh.service-t"
+step "ssh password off (visszaállítás)" 0 ssh password off testuser
+rm -f "$T/socket_only"
 
 echo "1" > "$T/sshd_t_fail"
 step "ssh password on (hibás sshd -t → visszaáll)" 2 ssh password on testuser

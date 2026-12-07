@@ -424,6 +424,7 @@ fi
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
 if [ -f "$SSHD_DROPIN" ]; then
     if [ "$EUID" -eq 0 ] && command -v sshd >/dev/null 2>&1; then
+        [ -d /run/sshd ] || install -d -m 755 /run/sshd 2>/dev/null || true
         if sshd -t >/dev/null 2>&1; then
             ok "SSH drop-in érvényes ($SSHD_DROPIN)"
         else

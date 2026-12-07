@@ -176,5 +176,118 @@ class TestTilesSync(unittest.TestCase):
                          "a törölt csempe .desktop-ja eltűnt, a nem saját fájl maradt")
 
 
+@needs_bash
+class TestSsh(unittest.TestCase):
+    def setUp(self):
+        base = _helpers.RootSandbox()
+        self.addCleanup(base.cleanup)
+        d = base.dir
+        self.d = d
+        self.run_dir = os.path.join(d, "run_sshd")
+        self.dropin = os.path.join(d, "sshd.d", "10-pi5-touch-home.conf")
+        self.active_f = os.path.join(d, "ssh_active")
+        self.socket_only_f = os.path.join(d, "socket_only")
+        self.no_socket_f = os.path.join(d, "no_socket")
+        self.sshd_fail_f = os.path.join(d, "sshd_fail")
+        self.log = os.path.join(d, "ssh.log")
+        write(self.active_f, "1\n")
+        self.sb = _helpers.RootSandbox(
+            subs={
+                "STATE": posix(os.path.join(d, "state")),
+                "SSHD_DROPIN": posix(self.dropin),
+                "SSHD_BIN": posix(os.path.join(d, "bin", "sshd")),
+                "SSHD_RUN_DIR": posix(self.run_dir),
+                "SYSCTL": posix(os.path.join(d, "bin", "systemctl")),
+                "SYSRUN": posix(os.path.join(d, "bin", "systemd-run")),
+                "SSH_HOME_OVERRIDE": posix(os.path.join(d, "home")),
+                "SELF_BIN": posix(os.path.join(d, "rt")),
+            },
+            raw=[("install -d -m 755", "mkdir -p")],
+        )
+        self.addCleanup(self.sb.cleanup)
+        os.makedirs(os.path.join(d, "home", ".ssh"), exist_ok=True)
+        os.makedirs(self.run_dir, exist_ok=True)
+        # Másoljuk a mock binárisokat a sb.bin helyett a d/bin-be, mert a sb subs oda mutat
+        os.makedirs(os.path.join(d, "bin"), exist_ok=True)
+        for name, body in (
+            ("systemctl", f"""#!/bin/sh
+echo "systemctl $*" >> "{posix(self.log)}"
+case "$1" in
+  is-active)
+    if [ -f "{posix(self.socket_only_f)}" ] && [ "$3" = "ssh.service" ]; then exit 3; fi
+    [ "$(cat "{posix(self.active_f)}")" = "1" ] && exit 0 || exit 3 ;;
+  cat)
+    [ -f "{posix(self.no_socket_f)}" ] && [ "$2" = "ssh.socket" ] && exit 1
+    exit 0 ;;
+  enable)
+    echo "1" > "{posix(self.active_f)}" ;;
+  disable)
+    echo "0" > "{posix(self.active_f)}"
+    rm -rf "{posix(self.run_dir)}" ;;
+esac
+exit 0
+"""),
+            ("sshd", f"""#!/bin/sh
+echo "sshd $*" >> "{posix(self.log)}"
+case "$1" in
+  -t)
+    [ -d "{posix(self.run_dir)}" ] || {{ echo "Missing privilege separation directory: {posix(self.run_dir)}" >&2; exit 255; }}
+    [ -f "{posix(self.sshd_fail_f)}" ] && {{ echo "Bad configuration option" >&2; exit 255; }} ;;
+  -T)
+    [ -d "{posix(self.run_dir)}" ] || {{ echo "Missing privilege separation directory: {posix(self.run_dir)}" >&2; exit 255; }}
+    echo "passwordauthentication yes" ;;
+esac
+exit 0
+"""),
+            ("systemd-run", "#!/bin/sh\nexit 0\n"),
+        ):
+            p = os.path.join(d, "bin", name)
+            write(p, body)
+            os.chmod(p, 0o755)
+
+    def test_enable_recreates_missing_run_dir_and_uses_socket(self):
+        rc, _o, err = self.sb.run("ssh", "disable")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(self.run_dir), "disable eltünteti a /run/sshd-t")
+
+        write(self.log, "")
+        rc, out, err = self.sb.run("ssh", "enable")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "enabled")
+        self.assertTrue(os.path.isdir(self.run_dir), "enable pótolja a /run/sshd-t az sshd -t előtt")
+        log = read(self.log)
+        self.assertIn("systemctl enable --now ssh.socket", log)
+        self.assertNotIn("systemctl enable --now ssh.service", log)
+
+    def test_enable_falls_back_to_service_without_socket(self):
+        self.sb.run("ssh", "disable")
+        write(self.no_socket_f, "1\n")
+        write(self.log, "")
+        rc, out, err = self.sb.run("ssh", "enable")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "enabled")
+        self.assertIn("systemctl enable --now ssh.service", read(self.log))
+
+    def test_status_and_dropin_recreate_run_dir_and_skip_service_start_on_socket_only(self):
+        shutil.rmtree(self.run_dir)
+        rc, out, err = self.sb.run("ssh", "status")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("password_auth=yes", out)
+        self.assertTrue(os.path.isdir(self.run_dir), "status (sshd -T) is pótolja a /run/sshd-t")
+
+        write(self.socket_only_f, "1\n")
+        write(self.log, "")
+        rc, _o, err = self.sb.run("ssh", "sync")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("reload ssh.service", read(self.log))
+        self.assertNotIn("restart ssh.service", read(self.log))
+
+    def test_real_sshd_t_error_reported(self):
+        write(self.sshd_fail_f, "1\n")
+        rc, _o, err = self.sb.run("ssh", "enable")
+        self.assertEqual(rc, 2)
+        self.assertIn("Bad configuration option", err)
+
+
 if __name__ == "__main__":
     unittest.main()

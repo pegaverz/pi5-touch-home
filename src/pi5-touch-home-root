@@ -85,6 +85,7 @@ SPEAKER_FW_STATE=$STATE/speaker-fw-port
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
 SSH_PAIR=$STATE/ssh-pairing
 SSHD_BIN=/usr/sbin/sshd
+SSHD_RUN_DIR=/run/sshd
 SYSCTL=systemctl
 SYSRUN=systemd-run
 SSH_HOME_OVERRIDE=""
@@ -297,6 +298,30 @@ fan_cdev() {
     return 1
 }
 
+ssh_ensure_run_dir() {
+    # A RuntimeDirectory=sshd miatt leállított ssh.service törli a /run/sshd mappát;
+    # az sshd -t / -T pedig enélkül „Missing privilege separation directory” hibával elbukik.
+    if { [ "$(id -u)" -eq 0 ] || [ "$SSHD_RUN_DIR" != "/run/sshd" ]; } && [ ! -d "$SSHD_RUN_DIR" ]; then
+        install -d -m 755 "$SSHD_RUN_DIR" 2>/dev/null || mkdir -p "$SSHD_RUN_DIR" 2>/dev/null || true
+    fi
+}
+
+sshd_check_config() {
+    [ -x "$SSHD_BIN" ] || return 0
+    ssh_ensure_run_dir
+    local err
+    if ! err="$("$SSHD_BIN" -t 2>&1 >/dev/null)"; then
+        err="${err##*$'\n'}"
+        if [ -n "$err" ]; then
+            echo "érvénytelen sshd beállítás (sshd -t: $err)" >&2
+        else
+            echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2
+        fi
+        return 2
+    fi
+    return 0
+}
+
 ssh_is_active() {
     "$SYSCTL" is-active -q ssh.service 2>/dev/null || "$SYSCTL" is-active -q ssh.socket 2>/dev/null
 }
@@ -307,6 +332,7 @@ ssh_pw_auth_state() {
         v="$(awk 'tolower($1)=="passwordauthentication" { print tolower($2); exit }' "$SSHD_DROPIN" 2>/dev/null)"
     fi
     if [ -z "$v" ] && [ -x "$SSHD_BIN" ]; then
+        ssh_ensure_run_dir
         v="$("$SSHD_BIN" -T 2>/dev/null | awk 'tolower($1)=="passwordauthentication" { print tolower($2); exit }')"
     fi
     [ "$v" = "no" ] && echo "no" || echo "yes"
@@ -376,18 +402,18 @@ ssh_write_dropin() {
         return 0
     fi
     mv -f "$tmp" "$SSHD_DROPIN"
-    if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
+    if ! sshd_check_config; then
         if [ "$had_prev" = 1 ]; then
             mv -f "$bak" "$SSHD_DROPIN"
         else
             rm -f "$SSHD_DROPIN"
         fi
-        echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2
         return 2
     fi
     rm -f "$bak"
-    # reload: a meglévő (kulcsos) kapcsolatok megmaradnak, csak az újakra hat
-    if ssh_is_active; then
+    # reload: a meglévő (kulcsos) kapcsolatok megmaradnak, csak az újakra hat;
+    # ha csak az ssh.socket figyel (ssh.service még áll), a következő belépés már az újat olvassa
+    if "$SYSCTL" is-active -q ssh.service 2>/dev/null; then
         "$SYSCTL" reload ssh.service >/dev/null 2>&1 || "$SYSCTL" restart ssh.service >/dev/null 2>&1 || true
     fi
     return 0
@@ -1513,9 +1539,7 @@ ssh)
         ;;
     enable)
         [ "$#" -le 3 ] || exit 64
-        if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
-            echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2; exit 2
-        fi
+        sshd_check_config || exit $?
         # Alapból kulcsos belépés: ha még nincs saját jelszó-beállítás és van érvényes kulcs,
         # a jelszavas belépés kikapcsolva indul (a felületen visszakapcsolható)
         PW_MODE=keep
@@ -1528,9 +1552,10 @@ ssh)
         if "$SYSCTL" cat ssh.socket >/dev/null 2>&1; then
             "$SYSCTL" enable --now ssh.socket >/dev/null 2>&1 || true
         fi
-        "$SYSCTL" enable --now ssh.service >/dev/null 2>&1 || {
-            ssh_is_active || { echo "az SSH szolgáltatás nem indult el" >&2; exit 2; }
-        }
+        if ! ssh_is_active; then
+            "$SYSCTL" enable --now ssh.service >/dev/null 2>&1 || true
+        fi
+        ssh_is_active || { echo "az SSH szolgáltatás nem indult el" >&2; exit 2; }
         echo "enabled" ;;
     disable)
         # Párosítás közben: a korábbi (jelszó nélküli) állapot visszaáll, mielőtt leáll
