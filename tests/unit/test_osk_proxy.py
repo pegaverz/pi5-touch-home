@@ -103,3 +103,38 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         m = re.search(r"^OSK_SHARE\s*=\s*([0-9.]+)", txt, re.M)
         self.assertIsNotNone(m)
         self.assertGreaterEqual(float(m.group(1)), 0.54)
+
+    def test_window_avoider_does_not_restore_while_osk_open(self):
+        av = osk_proxy.WindowAvoider()
+        sent = []
+        av._run_wtype_key = lambda k: sent.append(k)
+        orig_tp = osk_proxy.pth_toplevels
+        class _FakeTop:
+            def __init__(self, wins):
+                self._wins = wins
+            def list_windows(self):
+                return self._wins
+        try:
+            # Zsugorított aktív ablak OSK közben: deferred restore NEM maxolhatja vissza!
+            av.shrunk_app_id = "chromium"
+            av.orig_h = 621
+            osk_proxy.pth_toplevels = _FakeTop([
+                {"app_id": "chromium", "active": True, "minimized": False, "maximized": False}
+            ])
+            av.check_deferred_restore()
+            self.assertEqual(sent, [])
+
+            # Ha OSK zárásakor minimalizált volt -> deferred_app_id beáll, visszaállítva aktiváláskor
+            osk_proxy.pth_toplevels = _FakeTop([
+                {"app_id": "chromium", "active": False, "minimized": True, "maximized": False}
+            ])
+            self.assertFalse(av.start_restore())
+            self.assertEqual(av.deferred_app_id, "chromium")
+            osk_proxy.pth_toplevels = _FakeTop([
+                {"app_id": "chromium", "active": True, "minimized": False, "maximized": False}
+            ])
+            av.check_deferred_restore()
+            self.assertEqual(sent, ["j"])
+            self.assertIsNone(av.deferred_app_id)
+        finally:
+            osk_proxy.pth_toplevels = orig_tp

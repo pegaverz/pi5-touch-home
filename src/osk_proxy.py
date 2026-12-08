@@ -474,6 +474,7 @@ class WindowAvoider:
 
     def __init__(self):
         self.shrunk_app_id = None
+        self.deferred_app_id = None
         self.orig_h = 0
         self.shrunk_at = 0.0
         self.restore_started_at = 0.0
@@ -510,6 +511,7 @@ class WindowAvoider:
             orig_h = int(sz[1]) if sz else 0
             with self._lock:
                 self.shrunk_app_id = aid
+                self.deferred_app_id = None
                 self.orig_h = orig_h
                 self.shrunk_at = time.monotonic()
             self._run_wtype_key("k")
@@ -542,8 +544,17 @@ class WindowAvoider:
         except Exception:
             return False
         w = next((x for x in wins if x.get("app_id") == aid), None)
-        if not w or w.get("minimized") or not w.get("active"):
-            # Másik ablak aktív vagy minimalizálva lett: ne késleltessük a bezárást
+        if not w:
+            with self._lock:
+                self.shrunk_app_id = None
+                self.orig_h = 0
+            return False
+        if w.get("minimized") or not w.get("active"):
+            # Másik ablak aktív vagy minimalizálva lett: halasztott visszaállítás az OSK bezárása utánra
+            with self._lock:
+                self.shrunk_app_id = None
+                self.orig_h = 0
+                self.deferred_app_id = aid
             return False
         with self._lock:
             self.shrunk_app_id = None
@@ -578,9 +589,9 @@ class WindowAvoider:
         return (time.monotonic() - self.restore_started_at) >= AVOID_RESTORE_TIMEOUT_S
 
     def check_deferred_restore(self):
-        """Ha az ablak az OSK közben lett minimalizálva, és most újra aktív, visszaállítja."""
+        """Ha az ablak az OSK zárásakor minimalizált/inaktív volt, újrafókuszáláskor visszaállítja."""
         with self._lock:
-            aid = self.shrunk_app_id
+            aid = self.deferred_app_id
         if not aid or pth_toplevels is None:
             return
         try:
@@ -588,13 +599,13 @@ class WindowAvoider:
         except Exception:
             return
         w = next((x for x in wins if x.get("app_id") == aid), None)
-        if w is None:
+        if w is None or w.get("maximized"):
             with self._lock:
-                self.shrunk_app_id = None
+                self.deferred_app_id = None
             return
         if w.get("active") and not w.get("minimized") and not w.get("maximized"):
             with self._lock:
-                self.shrunk_app_id = None
+                self.deferred_app_id = None
             self._run_wtype_key("j")
 
 
@@ -1018,7 +1029,8 @@ def run_proxy():
             if now - last_deferred_check >= 0.8:
                 last_deferred_check = now
                 for s in sessions:
-                    s.avoider.check_deferred_restore()
+                    if s.state == "IDLE":
+                        s.avoider.check_deferred_restore()
     finally:
         for s in sessions:
             s.close()
