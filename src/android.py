@@ -593,9 +593,26 @@ def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4):
         sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.4)
         if sz is None:
             saw_none += 1
-            if saw_none >= 2:
+            if saw_none >= 3:
                 return True  # pl. protokoll hiányában ne blokkoljon feleslegesen
         elif abs(sz[0] - int(want_w)) <= tol and abs(sz[1] - int(want_h)) <= tol:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.06)
+
+
+def _wait_waydroid_mapped(timeout_s=1.2):
+    """Megvárja, amíg az új/váltott Waydroid ablak első tényleges puffere elkészül."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    try:
+        import toplevels as pth_toplevels
+    except Exception:
+        return True
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    while True:
+        if pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.35) is not None:
             return True
         if time.monotonic() >= deadline:
             return False
@@ -629,15 +646,20 @@ def _apply_labwc_mode(mode, home_dir=None):
         return False
 
     want_w, want_h, _want_max = expected_dimensions(mode, home_dir=home_dir)
+    nudge_w = max(240, want_w - 8)
     nudge_k = "q" if mode == "portrait" else "d"
     final_k = "p" if mode == "portrait" else "l"
-    for _attempt in range(2):
+    for _attempt in range(3):
         _send_labwc_key(nudge_k)
-        time.sleep(0.22)
+        # Megvárjuk a tényleges nudge puffert, hogy a labwc SSD varmegbízhatóan újrarajzolódjon
+        if not _wait_waydroid_size(nudge_w, want_h, timeout_s=0.85, tol=2):
+            time.sleep(0.18)
+        else:
+            time.sleep(0.05)
         if not _labwc_keys_safe(wait_s=0.2):
             break
         ok = _send_labwc_key(final_k)
-        if ok and _wait_waydroid_size(want_w, want_h, timeout_s=0.75):
+        if ok and _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=2):
             return True
     if mode == "landscape":
         return _send_labwc_key("r")
@@ -653,13 +675,17 @@ def prepare_fullscreen_geometry(wait_s=0.4):
     if not _labwc_keys_safe(wait_s=wait_s):
         return False
     sw, sh, _dock_h = window_dimensions()
+    fw_nudge = max(240, sw - 8)
     _send_labwc_key("f")
-    time.sleep(0.22)
+    if not _wait_waydroid_size(fw_nudge, sh, timeout_s=0.85, tol=2):
+        time.sleep(0.18)
+    else:
+        time.sleep(0.05)
     if not _labwc_keys_safe(wait_s=0.2):
         return False
     ok = _send_labwc_key("0")
     if ok:
-        _wait_waydroid_size(sw, sh, timeout_s=1.0)
+        _wait_waydroid_size(sw, sh, timeout_s=1.0, tol=2)
     return ok
 
 
@@ -917,6 +943,7 @@ def _focus_window(pkg, wait_s=0.0, mode=None):
                 target = ids[0]
             _run(["wlrctl", "toplevel", "focus", target], 2)
             if mode in ("landscape", "portrait"):
+                _wait_waydroid_mapped(timeout_s=1.2)
                 _apply_labwc_mode(mode)
                 time.sleep(0.06)
                 _run(["wlrctl", "toplevel", "focus", target], 2)

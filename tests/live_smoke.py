@@ -78,7 +78,7 @@ def header_bg_colors():
     def rgb(hx):
         h = hx.lstrip("#")
         return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-    return rgb(pal["wm_bg"]), rgb(pal["wm_inactive_bg"])
+    return rgb(pal["wm_active_bg"]), rgb(pal["wm_bg"])
 
 
 def near(px, rgb, tol=16):
@@ -156,10 +156,11 @@ def check_step(step_name, out_dir, expect_size=None, expect_x=None,
               f"[{step_name}] teljes képernyőn nincs alsó dokk (px={bot_px})")
     elif tl_sz:
         x0 = 0 if expect_x is None else expect_x
-        # A fejléc jobb széle pont az ablak jobb széléig ér (nincs 60%-os csonka fejléc)
+        # A fejléc jobb széle pont az ablak jobb széléig ér (nincs 60%-os csonka fejléc);
+        # y=3 a felső margósávon van (gombikonokat elkerüli még 374 px álló módban is)
         right_hdr_x = min(sw - 6, x0 + tl_sz[0] - 8)
         mid_hdr_x = min(sw - 6, x0 + tl_sz[0] // 2)
-        py = min(bar_h - 4, max(4, bar_h // 2))
+        py = 3
         p_mid = img.getpixel((mid_hdr_x, py))
         p_right = img.getpixel((right_hdr_x, py))
         check(is_header_pixel(p_mid, act_rgb, ina_rgb) and is_header_pixel(p_right, act_rgb, ina_rgb),
@@ -270,8 +271,8 @@ def run_smoke(out_dir=None):
     android.toggle_window()
     time.sleep(0.5)
     sp_alive = any(w.get("app_id") == "io.pi5touchhome.Splitter" for w in toplevels.list_windows())
-    check(not sp_alive, "[15-yt-osztott-toggle-allo] toggle-window után az osztó bezárult")
-    check_step("15-yt-osztott-toggle-allo", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x, expect_fs=False, expect_max=False)
+    check(not sp_alive, "[15-yt-osztott-ki-teljes] toggle-window után az osztó bezárult")
+    check_step("15-yt-osztott-ki-teljes", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
     subprocess.run(["wlrctl", "toplevel", "close", "org.gnome.TextEditor"],
                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -279,7 +280,7 @@ def run_smoke(out_dir=None):
     except OSError:
         pass
     android.toggle_window()
-    check_step("16-yt-teljes-vissza", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
+    check_step("16-yt-teljesbol-allo", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x, expect_fs=False, expect_max=False)
 
     # 12. Play Áruház ↔ YouTube appváltás
     android.launch_app("com.android.vending")

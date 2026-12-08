@@ -261,10 +261,10 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
 def android_keybinds_xml(w, h, dock_h, bar_h=54):
     """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló/teljes képernyő váltásához."""
     pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
-    rw = max(240, int(w) - 2)
-    pw_nudge = max(240, int(pw) - 2)
+    rw = max(240, int(w) - 8)
+    pw_nudge = max(240, int(pw) - 8)
     fw, fh = max(240, int(w)), max(200, int(h))
-    fw_nudge = max(240, fw - 2)
+    fw_nudge = max(240, fw - 8)
     return (
         '    <keybind key="W-A-f" overrideInhibition="yes">\n'
         '      <action name="ForEach">\n'
