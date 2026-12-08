@@ -46,7 +46,7 @@ fh = os.path.join(tmp, "h1")
 os.makedirs(os.path.join(fh, ".config/pi5-touch-home/waybar"), exist_ok=True)
 open(os.path.join(fh, ".config/pi5-touch-home/display.json"), "w").write('{"mode": "1920x1080", "scale_factor": 1.0}')
 open(os.path.join(fh, ".config/pi5-touch-home/waybar/config.jsonc"), "w").write('{"height": 88}')
-assert android.recommended_density(fh) == 242
+assert android.recommended_density(fh) == 246
 
 cfg_p = os.path.join(tmp, "waydroid.cfg")
 prop_p = os.path.join(tmp, "waydroid_base.prop")
@@ -56,13 +56,29 @@ assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is True
 assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is False
 prop_txt = open(prop_p).read()
 assert "qemu.hw.mainkeys=1\n" in prop_txt
-assert "ro.sf.lcd_density=242\n" in prop_txt
+assert "ro.sf.lcd_density=246\n" in prop_txt
 assert "persist.waydroid.multi_windows=false\n" in prop_txt
 assert "persist.waydroid.no_background_subsurface=true\n" in prop_txt
+assert "ro.surface_flinger.has_wide_color_display=false\n" in prop_txt
+assert "ro.surface_flinger.use_color_management=false\n" in prop_txt
+assert "ro.surface_flinger.has_HDR_display=false\n" in prop_txt
+assert "persist.sys.timezone=" in prop_txt
 cfg_txt = open(cfg_p).read()
 assert "persist.waydroid.multi_windows = false\n" in cfg_txt
 assert "persist.waydroid.no_background_subsurface = true\n" in cfg_txt
-print("  OK: dinamikus sűrűség (1080p->242) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
+assert "ro.surface_flinger.has_wide_color_display = false\n" in cfg_txt
+assert "ro.surface_flinger.has_hdr_display = false\n" in cfg_txt
+
+# Duplikált kis-/nagybetűs kulcs (pl. korábbi has_HDR_display + has_hdr_display) javítása
+dup_cfg = os.path.join(tmp, "dup_waydroid.cfg")
+open(dup_cfg, "w").write(cfg_txt + "ro.surface_flinger.has_HDR_display = false\n")
+assert android.ensure_waydroid_props(dup_cfg, prop_p, home_dir=fh) is True
+assert android.ensure_waydroid_props(dup_cfg, prop_p, home_dir=fh) is False
+import configparser as _cp
+_strict = _cp.ConfigParser()
+_strict.read(dup_cfg, encoding="utf-8")
+assert _strict["properties"]["ro.surface_flinger.has_hdr_display"] == "false"
+print("  OK: dinamikus sűrűség (1080p->246) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
 
 # 1b. settings.py validálás (sleep_minutes, app_modes, keep_enabled_apps)
 sf = os.path.join(fh, ".config/pi5-touch-home/settings.json")
@@ -86,12 +102,12 @@ assert settings.load(sf)["android"]["sleep_minutes"] == 30
 print("  OK: settings.py android mezők validálása")
 
 # 1c. labwc álló/fekvő ablakgeometria, felső sáv magasság és ideiglenes toggle_window
-assert display.titlebar_height(0.6667) == 54
-assert display.titlebar_height(1.0) == 80
+assert display.titlebar_height(0.6667) == 44
+assert display.titlebar_height(1.0) == 66
 assert display.portrait_geometry(1280, 720, 59, bar_h=54) == (372, 607, 454)
 assert display.portrait_geometry(1920, 1080, 88, bar_h=80) == (558, 912, 681)
-assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("portrait", 558, 912)
-assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 912)
+assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("portrait", 558, 926)
+assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 926)
 kb_720 = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
 assert 'key="W-A-l"' in kb_720 and 'key="W-A-r"' in kb_720 and 'key="W-A-p"' in kb_720
 assert '<query identifier="waydroid*" />' in kb_720
@@ -117,10 +133,12 @@ print("  OK: labwc és Android egyablakos geometria, felső sáv, toggle_window 
 dis, keep = android.tune_plan(sf)
 assert "com.android.deskclock" not in dis
 assert "com.google.android.googlequicksearchbox" in dis
+assert "com.google.android.projection.gearhead" in dis
+assert "com.google.android.apps.turbo" in dis
 assert "com.android.vending" not in dis
 assert "com.google.android.gms" not in dis
 assert keep == ["com.android.deskclock"]
-print("  OK: android.tune_plan tiszteletben tartja a keep_enabled_apps listát")
+print("  OK: android.tune_plan tiszteletben tartja a keep_enabled_apps, gearhead és turbo listát")
 
 # 1e. list_installed_apps (.desktop + ikon PNG)
 app_dir = os.path.join(fh, ".local/share/applications")
@@ -144,6 +162,7 @@ def freeze():
 def unfreeze():
     state["cstate"] = "RUNNING"; state["unfrozen_cnt"] += 1; return True
 
+wake_heals = []
 mgr = android_sleep.AndroidSleepManager(
     get_sleep_minutes=lambda: state["sleep_m"],
     active_window_fn=lambda: state["win"],
@@ -151,6 +170,7 @@ mgr = android_sleep.AndroidSleepManager(
     is_playing_fn=lambda: state["playing"],
     freeze_fn=freeze,
     unfreeze_fn=unfreeze,
+    wake_heal_fn=lambda: wake_heals.append(1),
     now_fn=lambda: fake_time[0],
 )
 assert mgr.step() == "idle_waiting"
@@ -167,6 +187,8 @@ assert state["cstate"] == "FROZEN" and state["frozen_cnt"] == 1
 state["win"] = "waydroid.com.google.android.youtube"
 assert mgr.step() == "unfrozen"
 assert state["cstate"] == "RUNNING" and state["unfrozen_cnt"] == 1
+__import__("time").sleep(0.05)
+assert len(wake_heals) == 1
 state["sleep_m"] = 0
 state["win"] = None
 fake_time[0] += 1200
@@ -267,6 +289,31 @@ with android.SessionLock(wait_s=0, path=lk_p) as c:
     assert c.ok
 print("  OK: SessionLock (második indítás vár / időkorlát után feladja)")
 
+# 1f6. netd_broken helyreállító újraindítás korlát (legfeljebb 1x, utána csak naplóz)
+orig_st = (android.detailed_status, android.is_boot_completed, android.heal_network,
+           android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home)
+nh_home = os.path.join(tmp, "nh_home")
+nh_flag = os.path.join(tmp, "nh_restart.flag")
+stops = [0]
+android.detailed_status = lambda: "running"
+android.is_boot_completed = lambda: True
+android.heal_network = lambda timeout=20: "netd_broken"
+android._stop_session_locked = lambda: (stops.__setitem__(0, stops[0] + 1), (True, ""))[1]
+android.sync_tune = lambda *a, **k: True
+android._net_restart_flag_path = lambda home_dir=None: nh_flag
+android._user_home = lambda: nh_home
+os.environ["XDG_RUNTIME_DIR"] = tmp
+try:
+    ok1, _ = android._start_session_locked(12, None)
+    ok2, msg2 = android._start_session_locked(12, None)
+    assert ok1 is True and ok2 is True and stops[0] == 1, f"stops={stops[0]} várható=1"
+    log_txt = open(os.path.join(nh_home, ".cache/pi5-touch-home/android-net.log"), encoding="utf-8").read()
+    assert "kihagyva" in log_txt
+finally:
+    (android.detailed_status, android.is_boot_completed, android.heal_network,
+     android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home) = orig_st
+print("  OK: netd_broken helyreállító újraindítás legfeljebb 1x fut, utána naplóz")
+
 # 1g. Közös vágólap (waydroid_pyclip mock wl-copy/wl-paste)
 clip_file = os.path.join(tmp, "clip.txt")
 mime_file = os.path.join(tmp, "mime.txt")
@@ -349,6 +396,7 @@ for bad_cmd in \
     "waydroid-state extra" \
     "waydroid-freeze extra" \
     "waydroid-unfreeze extra" \
+    "waydroid-net-heal extra" \
     "waydroid-playing extra" \
     "android-app-enable" \
     "android-app-enable bad;pkg" \
@@ -384,7 +432,8 @@ import display
 s = open(cfg, encoding="utf-8").read()
 rc_m = re.search(r"(?:cat > |put_file )\"\$APP/labwc/rc\.xml(?:\.tpl)?\"[^\n]*<<'EOF'\n(.*?)\nEOF\n", s, re.S)
 assert rc_m and "<!--ANDROID-WINDOW-RULES-->" in rc_m.group(1) and "<!--ANDROID-KEYBINDS-->" in rc_m.group(1)
-assert "<layout>:iconify,max,close</layout>" in rc_m.group(1)
+assert "<layout>icon:shade,desk,max,iconify,menu,close</layout>" in rc_m.group(1)
+assert "<name>pi5-touch-home</name>" in rc_m.group(1)
 assert '<context name="Iconify">' in rc_m.group(1)
 assert '<context name="Maximize">' in rc_m.group(1)
 assert '<context name="Close">' in rc_m.group(1)
@@ -437,6 +486,8 @@ printf '[waydroid]\narch = arm64\n\n[properties]\npersist.waydroid.multi_windows
 printf 'sys.use_memfd=true\npersist.waydroid.multi_windows=true\n' > "$AT/wd/waydroid_base.prop"
 
 # Mock Android belső állapot fájlok
+printf 'en-US\n' > "$AT/data/system_locales"
+printf 'en-US\n' > "$AT/data/persist_sys_locale"
 printf '1.0\n' > "$AT/data/window_animation_scale"
 printf '1.0\n' > "$AT/data/transition_animation_scale"
 printf '1.0\n' > "$AT/data/animator_duration_scale"
@@ -461,11 +512,26 @@ cat > "$AT/bin/lxc-attach" <<EOF
 last=""
 for arg in "\$@"; do last="\$arg"; done
 case "\$last" in
-    *getprop*|sys.boot_completed) echo "1"; exit 0 ;;
+    sys.boot_completed) echo "1"; exit 0 ;;
 esac
 # Futtassuk a belső shell scriptet mock Android parancsokkal
 MOCK_BIN="$AT/android_bin"
 mkdir -p "\$MOCK_BIN"
+cat > "\$MOCK_BIN/getprop" <<'MS'
+#!/bin/bash
+case "\$1" in
+    sys.boot_completed) echo "1" ;;
+    persist.sys.locale) cat "$AT/data/persist_sys_locale" 2>/dev/null || echo "" ;;
+    *) echo "" ;;
+esac
+MS
+cat > "\$MOCK_BIN/setprop" <<'MS'
+#!/bin/bash
+if [ "\$1" = "persist.sys.locale" ]; then
+    echo "setprop \$1 \$2" >> "$AT/data/ops.log"
+    printf '%s\n' "\$2" > "$AT/data/persist_sys_locale"
+fi
+MS
 cat > "\$MOCK_BIN/settings" <<'MS'
 #!/bin/bash
 if [ "\$1" = "get" ]; then
@@ -512,7 +578,7 @@ cat > "\$MOCK_BIN/am" <<'MS'
 #!/bin/bash
 exit 0
 MS
-chmod +x "\$MOCK_BIN/settings" "\$MOCK_BIN/wm" "\$MOCK_BIN/pm" "\$MOCK_BIN/am"
+chmod +x "\$MOCK_BIN/getprop" "\$MOCK_BIN/setprop" "\$MOCK_BIN/settings" "\$MOCK_BIN/wm" "\$MOCK_BIN/pm" "\$MOCK_BIN/am"
 PATH="\$MOCK_BIN:\$PATH" /bin/bash -c "\$last"
 EOF
 chmod +x "$AT/bin/waydroid" "$AT/bin/lxc-info" "$AT/bin/lxc-attach"
@@ -543,17 +609,21 @@ TUNE_RC=$?
 if [ "$TUNE_RC" -eq 0 ] &&
    [ -f "$AT/state/waydroid-tuned" ] &&
    [ -f "$AT/data/.pth-tuned" ] &&
-   grep -q 'ro.sf.lcd_density=242' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'ro.sf.lcd_density=246' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'persist.sys.locale=hu-HU' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.multi_windows=false' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.no_background_subsurface=true' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'persist.sys.locale = hu-HU' "$AT/wd/waydroid.cfg" &&
    grep -q 'persist.waydroid.multi_windows = false' "$AT/wd/waydroid.cfg" &&
    grep -q 'persist.waydroid.no_background_subsurface = true' "$AT/wd/waydroid.cfg" &&
+   [ "$(cat "$AT/data/persist_sys_locale")" = "hu-HU" ] &&
+   [ "$(cat "$AT/data/system_locales")" = "hu-HU" ] &&
    [ "$(cat "$AT/data/display_size_forced")" = "null" ] &&
-   [ "$(cat "$AT/data/density")" = "242" ] &&
+   [ "$(cat "$AT/data/density")" = "246" ] &&
    [ "$(cat "$AT/data/window_animation_scale")" = "0.5" ] &&
    grep -q 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs" &&
    grep -q 'package:com.android.deskclock' "$AT/data/enabled_pkgs"; then
-    ok "android-tune friss adatkönyvtáron (242 dpi, multi_windows=false, 0.5x anim, takarítás)"
+    ok "android-tune friss adatkönyvtáron (246 dpi, hu-HU, multi_windows=false, 0.5x anim, takarítás)"
 else
     bad "android-tune friss adatkönyvtáron (rc=$TUNE_RC)"
 fi

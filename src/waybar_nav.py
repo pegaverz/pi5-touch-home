@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – alsó navigációs sáv (waybar) állapotfigyelő és műveletek.
+
+GTK nélkül importálható és tesztelhető.
+
+Alparancsok:
+  waybar_nav.py watch <home|switcher|close|rotate|quick>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
+  waybar_nav.py switcher                      Appváltó panel nyitása / zárása
+  waybar_nav.py quick-settings                Gyorsbeállítások központ nyitása / zárása
+"""
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import toplevels as pth_toplevels
+
+
+def state_path():
+    rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rdir, "pi5-touch-home", "nav-state.json")
+
+
+def read_launcher_state(path=None):
+    p = path or state_path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return {
+                "page": str(d.get("page") or "home"),
+                "switcher_open": bool(d.get("switcher_open", False)),
+                "qs_open": bool(d.get("qs_open", False)),
+            }
+    except (OSError, ValueError):
+        pass
+    return {"page": "home", "switcher_open": False, "qs_open": False}
+
+
+def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, notify=True):
+    p = path or state_path()
+    d = {
+        "page": str(page or "home"),
+        "switcher_open": bool(switcher_open),
+        "qs_open": bool(qs_open),
+    }
+    parent = os.path.dirname(p) or "."
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".nav-state.", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if notify and not os.environ.get("PTH_TEST_NO_SIGNAL"):
+        notify_watchers()
+    return d
+
+
+def notify_watchers():
+    """Ébreszti a futó waybar_nav.py watch folyamatokat (azonnali UI frissítés)."""
+    try:
+        subprocess.Popen(
+            ["pkill", "-USR1", "-u", str(os.getuid()), "-f", r"waybar_nav\.py watch"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        pass
+
+
+def module_payload(kind, launcher_state, windows):
+    """Előállítja a waybar custom modul JSON objektumát."""
+    if kind == "home":
+        vis = pth_toplevels.is_home_visible(launcher_state, windows)
+        return {"text": "\u200b", "tooltip": "Kezdőlap", "class": "active" if vis else "inactive"}
+    if kind == "switcher":
+        is_open = bool((launcher_state or {}).get("switcher_open"))
+        return {"text": "\u200b", "tooltip": "Appváltó", "class": "active" if is_open else "inactive"}
+    if kind == "quick":
+        is_qs = bool((launcher_state or {}).get("qs_open"))
+        return {"text": "\u200b", "tooltip": "Gyorsbeállítások", "class": "active" if is_qs else "inactive"}
+    if kind == "rotate":
+        w = pth_toplevels.active_window(windows)
+        vis = bool(w) and pth_toplevels.is_android_app_id(w.get("app_id"))
+        return {"text": "​" if vis else "", "tooltip": "Álló / fekvő",
+                "class": "visible" if vis else "hidden"}
+    if kind == "close":
+        act = pth_toplevels.has_active_app_window(windows)
+        return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
+    raise ValueError(f"ismeretlen modul: {kind}")
+
+
+def format_module_line(kind, launcher_state, windows):
+    return json.dumps(module_payload(kind, launcher_state, windows), ensure_ascii=False)
+
+
+def _emit(last_line, kind, launcher_state, windows):
+    line = format_module_line(kind, launcher_state, windows)
+    if line != last_line:
+        print(line, flush=True)
+        return line
+    return last_line
+
+
+def cmd_watch(kind):
+    if kind not in ("home", "switcher", "close", "rotate", "quick"):
+        print(f"Ismeretlen modul: {kind}", file=sys.stderr)
+        return 64
+
+    demo = os.environ.get("PTH_TEST_TOPLEVELS")
+    if demo is not None or not os.environ.get("WAYLAND_DISPLAY"):
+        wins = pth_toplevels.list_windows()
+        print(format_module_line(kind, read_launcher_state(), wins), flush=True)
+        if demo is not None:
+            # Fej nélküli tesztben maradjon életben a folyamat amíg a waybar fut, és figyelje a SIGUSR1-et
+            r_fd, w_fd = os.pipe()
+            os.set_blocking(r_fd, False)
+            os.set_blocking(w_fd, False)
+            signal.set_wakeup_fd(w_fd, warn_on_full_buffer=False)
+            signal.signal(signal.SIGUSR1, lambda *_: None)
+            last = format_module_line(kind, read_launcher_state(), wins)
+            while True:
+                try:
+                    select.select([r_fd], [], [], 10.0)
+                    try:
+                        os.read(r_fd, 256)
+                    except BlockingIOError:
+                        pass
+                    last = _emit(last, kind, read_launcher_state(), pth_toplevels.list_windows())
+                except (InterruptedError, OSError):
+                    break
+        return 0
+
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    os.set_blocking(w_fd, False)
+    signal.set_wakeup_fd(w_fd, warn_on_full_buffer=False)
+    signal.signal(signal.SIGUSR1, lambda *_: None)
+
+    cli = pth_toplevels.WaylandToplevelClient()
+    try:
+        cli.connect(timeout=2.0)
+    except OSError:
+        print(format_module_line(kind, read_launcher_state(), []), flush=True)
+        return 1
+
+    last = _emit(None, kind, read_launcher_state(), cli.snapshot())
+    wl_fd = cli.sock.fileno()
+    try:
+        while not cli.finished:
+            try:
+                readable, _, _ = select.select([wl_fd, r_fd], [], [], 30.0)
+            except InterruptedError:
+                continue
+            if r_fd in readable:
+                try:
+                    os.read(r_fd, 256)
+                except BlockingIOError:
+                    pass
+            if wl_fd in readable:
+                cli.pump_nonblocking()
+            last = _emit(last, kind, read_launcher_state(), cli.snapshot())
+    finally:
+        cli.close_conn()
+        for fd in (r_fd, w_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return 0
+
+
+def _activate_launcher_action(action):
+    try:
+        r = subprocess.run(
+            [
+                "busctl", "--user", "call",
+                "io.pi5touchhome.Launcher",
+                "/io/pi5touchhome/Launcher",
+                "org.gtk.Actions", "Activate",
+                "sava{sv}", action, "0", "0",
+            ],
+            capture_output=True, text=True, timeout=3.0,
+        )
+        return r.returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+
+
+def cmd_switcher():
+    return _activate_launcher_action("app-switcher")
+
+
+def cmd_quick_settings():
+    """Megnyitja / bezárja a Gyorsbeállítások központot (OVERLAY réteg, az appok maradnak)."""
+    return _activate_launcher_action("quick-settings")
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "watch":
+        return cmd_watch(argv[2])
+    if len(argv) >= 2 and argv[1] == "switcher":
+        return cmd_switcher()
+    if len(argv) >= 2 and argv[1] == "quick-settings":
+        return cmd_quick_settings()
+    print("Használat: waybar_nav.py watch <home|switcher|close|rotate|quick> | switcher | quick-settings", file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,5 +1,26 @@
 # Változásnapló
 
+## v0.3.0 – 2026-12-08
+
+### Újdonságok és felület
+- **Új dizájnrendszer és témák:** érintésre méretezett kezelőszervek (nagy gombok, főzőlap-csúszkák, saját vonalas ikonkészlet), *Világos*, *Sötét* és napkelte–napnyugta alapú *Automatikus* téma, választható kiemelőszínek.
+- **Két paneles Beállítások és új első indítási varázsló:** bal oldalon élő összefoglalóval ellátott kategóriasáv (*Kijelző*, *Megjelenés*, *Hálózat*, *Hang*, *Kezdőlap*, *Szolgáltatások*, *Hely és idő*, *Android*, *Rendszer*, *Fejlesztői*), jobb oldalon a részletes beállítások és aloldalak. Alapértelmezésben GNOME nélküli könnyű rendszer önálló GTK alkalmazásokkal.
+- **Tablet-elrendezésű Kezdőlap és Összes app:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), nagy óra és dátum, időjárás- és időzítő üvegkártya, egységes kerekített csempék (`1–12` db) indítási visszajelzéssel. A kereshető *Összes app* oldal ékezetmentes szűréssel, kategóriaszűrőkkel (*Mind / Linux / Android / Web*) és magyar ábécérenddel működik.
+- **Alsó navigációs sáv és kártyás Appváltó:** kompakt ikon-alapú alsó sáv (*Vissza*, *Kezdőlap*, *Appváltó*, *Billentyűzet*, feltételes *Forgatás* Androidhoz, *Bezárás*, *Gyorsbeállítások*), választható elrendezéssel (*Bal / Közép / Jobb*). Az alulról felcsúszó *Appváltó* kártyákon mutatja a futó appokat és a memóriahasználatot, felfelé söpréssel bezárható ablakokkal.
+- **Ablakkezelés, osztott nézet és valódi teljes képernyő:** érintésbarát `44 dp`-s ablakfejléc (teljes képernyő, félképernyő, teljes méret, kicsinyítés, bezárás, ablakmenü). A kétablakos *Osztott nézet* áthúzható elválasztóval (`30 / 50 / 70 %` pattanás, duplakoppra oldalcsere), a teljes képernyős mód (pl. videólejátszásnál) pedig kilép fentről/alulról húzásra, *Vissza* gombra vagy egérmozgatásra is.
+- **Gyorsbeállítások központ és takarítási zár:** az alsó sáv fölé nyíló átlátszó panel *Hangerő* és (támogatott kijelzőn) *Fényerő* csúszkával, *WiFi*, *Bluetooth*, *Némítás*, *Esti fény* és *Takarítási zár* gyorsgombokkal, valamint aktív médialejátszó (*Most szól*) vezérléssel. A **30 másodperces takarítási zár** az egész képernyőt, az alsó sávot és a teljes képernyős appokat is védi a véletlen érintéstől.
+
+### Stabilitás, Android, PWA és billentyűzet
+- **Android (Waydroid) stabilitás:** megbízhatóbb hálózat-helyreállítás alvás/ébresztés után, magyar rendszernyelv, automatikus `~/Könyvtár` megosztás (`bindfs` támogatással), felesleges gyári háttércsomagok tiltása, valamint valódi Android-ikonok az Appváltóban.
+- **Webalkalmazások (PWA):** Chrome/Chromium PWA-k automatikus felismerése saját ikonnal és egységes ablakfejléccel, a felbukkanó „Ott folytathatja…” sáv elrejtésével.
+- **Képernyő-billentyűzet:** villogás- és ugrásmentes magyar képernyő-billentyűzet (`squeekboard`), sima felcsúszó animációval és a beviteli mezők automatikus elkerülésével (ablakokban és a Beállításokban egyaránt).
+- **Biztonsági mód:** ha a fő felület egymás után 3 alkalommal leáll indításkor, automatikusan elindul a *Biztonságos mód*, ahonnan a frissítés, a hibanapló és a normál indítás újrapróbálása is elérhető.
+
+### Ismert hibák és korlátok
+- **Fényerő-állítás HDMI-n:** ha a kijelző nem támogatja a DDC/CI vezérlést (és nincs hardveres háttérvilágítás- vagy gamma-vezérlés), a fényerő-állítás és az esti fény nem érhető el.
+- **Waydroid ablak:** az Android ritkán indításkor nem nyit ablakot (megoldás: az Android leállítása és újraindítása a *Beállítások › Android* menüben, vagy a Pi újraindítása).
+- **Tápegység:** a Raspberry Pi 5 stabil működéséhez legalább 5,0 V szükséges; alacsony tápfeszültségnél figyelmeztetés jelenik meg.
+
 ## v0.2.0 – 2026-12
 
 ### Újdonságok

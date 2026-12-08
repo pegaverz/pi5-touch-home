@@ -1,0 +1,945 @@
+# Pi5 Touch Home – dizájnrendszer (v0.3)
+
+Kód: [`src/design.py`](../src/design.py) (tokenek, paletták, téma, CSS – GTK nélkül is importálható),
+[`src/ds.py`](../src/ds.py) (GTK-elemek), mintaoldal: [`src/settings_frame.py`](../src/settings_frame.py).
+Tesztek: [`tests/unit/test_design.py`](../tests/unit/test_design.py).
+
+## 1. Irány
+
+Egy 15,6"-es konyhai érintőkijelző, amit ujjal, gyakran félig odafigyelve, menet közben kezelnek. A
+felületnek nem telefonosnak, hanem a konyha egy berendezésének kell hatnia. Ezért a saját
+kezdőlapjából építkezik, nem egy általános beállításkészletből.
+
+**Ami megmaradt a kezdőlapról (ez a rendszer gyökere):**
+
+- **Az égbolt az alap.** A kezdőlap háttere a valódi napállást követi. A Beállítások kategóriasávja
+  ugyanez a szín (világosban a nappali, sötétben az éjszakai égbolt), a tartalom pedig egy
+  világosabb lap rajta.
+- **Lapos blokkok, 1 dp-es résekkel**, mint a kezdőlap időzítő-rácsa és csempesora. Nincs árnyék,
+  nincs színátmenet, nincs elmosás. A szakaszok (sorlemezek) külső sarka mértékkel kerekített.
+- **Ubuntu Sans Condensed Bold** a címekhez, ugyanaz a hang, mint az óráé és a csempéké. A
+  törzsszöveg Ubuntu Sans (változó betűtípus, a `fonts-ubuntu` csomagból, új függőség nélkül).
+
+**Két új motívum, mindkettő a konyhából:**
+
+1. **A kiválasztott kategória saját kiemelést kap** (1. lépcső javítása, a gazda kérésére). Az első
+   változatban a kiválasztott sor a lap színét kapta, és beleolvadt a tartalomba: ez a sávban
+   olvashatatlannak bizonyult. Most halvány kiemelőszínű, lekerekített folt (világosban a
+   sávnál sötétebb, sötétben a lapnál világosabb, így egyikbe sem olvad bele), a bal szélén
+   vékony kiemelőszínű csík, és az ikon is kiemelőszínű lesz.
+2. **Főzőlap-csúszka.** A fokozatos értékeket (felületméret, később hangerő, ventilátor) az
+   indukciós főzőlap teljesítményskálája mutatja: minden fokozat egy külön szegmens, a
+   bekapcsoltak a kiemelőszínnel égnek, az aktuális magasabb. Így a lépésköz (5%) látszik, és
+   ujjal egy szegmensre koppintani pontosabb, mint egy vékony csúszkát húzni.
+
+**Amit elvetettem (az „első, mindenkinek ezt adnám” ötlet):** a GNOME / Android / iPadOS
+beállítások mintája egy az egyben: lekerekített kártyák egyforma lágy árnyékkal, pirula alakú
+kapcsolók, csupa nagybetűs szakaszcímek, átvett ikontéma. Elvetettem még a sötét sávot egyetlen
+élénk kiemelőszínnel (a második leggyakoribb válasz).
+
+**Ikonok (1. lépcső javítása):** saját, a tárolóban lévő vonalas készlet (`src/icons/`, MIT, lásd
+`src/icons/LICENSE.md`), nem átvett ikontéma. Ahol lehetett, a ház saját tárgyát rajzolja: a
+Kezdőlap ikonja a kezdőképernyő csempesora (két kicsi, egy széles), a Hely és időé napkelte a
+horizonton (a hely adja a napkelte idejét, abból jön az Automatikus téma), a Megjelenésé félig
+telt korong. 24-es rács, 2 egységnyi vonal, lekerekített végek, egy szín.
+
+**Saroklekerekítés hierarchia szerint, mértékkel:** a nagy felületek (sáv, lap) a képernyő széléig
+érnek, szögletesek; a szakasz (sorlemez) és a kiválasztott kategória 10 dp; amit ujjal megnyomsz
+(gomb, kapcsoló, választó) 8 dp, a benne ülő elem (választó opció, kapcsológomb) 6 dp; a rádió, a
+jelzőcsík és az állapotpötty kerek.
+
+## 2. Alapelvek
+
+1. **Egy oldal, egy kérdés.** A kategória lapja egy kérdésre felel (pl. „mekkora és milyen éles a
+   kép?”); ami ritka vagy részletes, aloldalra kerül.
+2. **Az érték látszik, mielőtt megnyitod.** A sáv minden kategóriája élő összefoglalót mutat
+   (pl. „1280×720, felületméret 100%”), a sor jobb oldalán az aktuális érték áll.
+3. **Az egész sor a gomb.** Kapcsoló, aloldal és rádió esetén a teljes ≥ 56 dp magas sor
+   koppintható, nem csak a kis jelölő.
+4. **Mondatkezdő magyar szöveg**, csupa nagybetű és monospace nélkül (a monospace csak gépi
+   szövegnek jár: parancs, IP, ujjlenyomat). Felsorolásnál vessző, nem középpont.
+5. **Nincs általános „Frissítés” gomb** (CLAUDE.md 7.): a lapok maguktól frissülnek, amíg
+   látszanak.
+6. **60 FPS a Pi 5-ön** (lásd 8. fejezet).
+7. **Konyhatávolságból is olvasható:** a szürke magyarázó sorok 16 dp-sek (a kategória-
+   összefoglaló 15 dp), a halvány szöveg is ≥ 4,5:1 kontrasztú.
+8. **A tartalom kitölti a jobb panelt**, üres sáv nélkül; csak a hosszú magyarázó szöveg
+   sorhossza korlátos (88 karakter, `ds.text()`).
+9. **Egy vissza gomb:** sem a sáv tetején, sem az aloldalak fejlécében nincs külön „←”
+   visszalépő gomb; az aloldal fejlécében csak a cím áll. A visszalépést az alsó dokk
+   „← Vissza” gombja (és az Esc) intézi: előbb a nyitott aloldalról a kategória gyökerére
+   lép, onnan az előző oldalra (jellemzően a kezdőlapra). Az aktív kategóriára újra koppintva
+   is visszaáll a gyökérre.
+
+## 3. Tokenek
+
+**Mértékegység: dp = képpont 1280×720-on, 100%-os felületméretnél.** A kód
+`dp × UI_SCALE × 1,5`-tel számol (a launcher `UI_SCALE`-je FullHD-hoz viszonyít), így FullHD-n
+ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan nagyít.
+
+### Betűméret-skála (Ubuntu Sans, ~1,15-ös arány a 18-as törzs körül)
+
+| Szerep | Méret (dp) | Súly | Megjegyzés |
+| --- | ---: | --- | --- |
+| Kezdőlap órája | 144 | 700, keskeny | táblázatos számjegyek (`tnum`), konyhából olvasható |
+| Nagy kijelzőszám | 96 | 700, keskeny | tisztítási visszaszámláló és időzítő-számláló (`tnum`) |
+| Cím (kategória, aloldal) | 34 | 700, keskeny | a kezdőlap órájának hangja |
+| Csúszka értéke | 26 | 700, keskeny | táblázatos számjegyek |
+| Sáv címe („Beállítások”) | 24 | 700, keskeny | |
+| Sor címe | 18 | 400 | |
+| Kategória neve | 18 | 500 (kiválasztva 700) | |
+| Sor értéke | 18 | 500 | táblázatos számjegyek (`tnum`) |
+| Gomb | 17 | 600 | |
+| Szakaszcím | 16 | 600 | mondatkezdő, halvány |
+| Alcím, megjegyzés, állapotsor | 16 | 400 | halvány (1. lépcsőben 14 volt) |
+| Kategória összefoglalója | 15 | 400 | halvány (1. lépcsőben 13 volt) |
+| Dokk appnév | 14 | 600 | alkalmazás rövid neve a dokkban (10–12 appnál `13 dp`, max. 2 sor) |
+| Dokk alcím | 13 | 400 | élő állapot (pl. Android) vagy napnevek, a legkisebb olvasható méret |
+
+### Térköz és méretek
+
+- Térközlépcső: 2, 4, 8, 12, 16, 20, 24, 32, 40 dp.
+- Érintési cél: **min. 44 dp** (gomb, vissza, választó). Listasor: **56 dp**, alcímmel **68 dp**.
+  Sávelem: 66 dp, a sáv szélétől 10 dp-re beljebb. Csúszka érintési sávja: 44 dp.
+- Kategóriasáv: 316 dp széles; ikon 24 dp, jelzőcsík 4 dp. Lap belső margója: 36 dp oldalt, 18 dp
+  felül. Szakaszok között 36 dp. A sorok a teljes panelszélességet kitöltik; a hosszú szöveg
+  legfeljebb 88 karakteres sorokban tördelődik.
+- Kapcsoló: 52 × 30 dp, gomb 24 dp. Főzőlap-szegmens: 14 dp magas, az aktuális 30 dp, köztük 3 dp.
+- Sorok közti rés a lemezben: 1 dp (a lap színe látszik át, nem vonal).
+
+### Sarkok és mozgás
+
+| Token | Érték | Használat |
+| --- | --- | --- |
+| `surface` | 0 | sáv, lap |
+| `glass` | 18 dp | áttetsző „üveg” kártya és alsó app-dokk a kezdőlapon (újonnan felvéve) |
+| `wb_btn` | 12 dp | az alsó navigációs sáv (waybar) gombjai |
+| `group` | 10 dp | sorlemez külső sarkai (`:first-child` / `:last-child`, vágás nélkül), kiválasztott kategória |
+| `control` | 8 dp | gomb, kapcsolósín, választó |
+| `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / csúszkaszegmens |
+| `round` | kör | rádió, jelzőcsík, állapotpötty |
+| `category` | 150 ms áttűnés | kategóriaváltás a jobb panelen |
+| `subpage` | 180 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
+| `popover` | 160 ms | kezdőlapi gyorspanel (`opacity` + finom függőleges csúszás) |
+| fő oldalváltás | 170 ms áttűnés | a launcher Stack-je (változatlan) |
+
+Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
+
+### Színek
+
+| Szerep | Világos | Sötét |
+| --- | --- | --- |
+| Sáv (égbolt) | `#c4cfd8` | `#0b121c` |
+| Lap | `#e9eef2` | `#17222f` |
+| Sorlemez | `#f8fafb` | `#1f2b3a` |
+| Szöveg | `#0d131a` | `#e8edf2` |
+| Halvány szöveg | szöveg 38%-ban a lemez felé | 42% |
+| Kiemelőszín (kitöltés, felirattal) | a preset nappali árnyalata (zsálya: `#236b4e`) | ugyanaz (fehér felirat ≥ 4,5:1) |
+| Kiemelőszín (jel, felirat nélkül) | nappali | éjszakai, élénkebb (zsálya: `#2d8662`) |
+| Sáv ikonja | szöveg 22%-ban a sáv felé | ugyanígy |
+| Kiválasztott kategória foltja | sáv + 16% nappali kiemelőszín | lap + 24% éjszakai kiemelőszín |
+| Jelzőcsík és kiválasztott ikon | nappali kiemelőszín 20%-ban a szöveg felé | éjszakai kiemelőszín 40%-ban fehér felé |
+| Veszély | `#b3392b` | `#a83a2f` |
+| Időzítő (`coil`) | `#ff5b1f` | `#ff5b1f` |
+| Figyelmeztetés (`warn`) | `#ffcc00` | `#ffcc00` |
+| Üvegkártya áttetsző felülete | `sheet` 80% átlátszatlansággal az elmosott háttérképen | `#121c28` (`rail`/`sheet` közti) 78% átlátszatlansággal |
+| Üvegkártya keret / elválasztó | `#ffffff` 65% / `#0d131a` 10% | `#ffffff` 14% / `#ffffff` 10% |
+| Háttérkép fölötti tinta (óra, felső ikon) | `#f8fafb` (`sky_fg`), másodlagos `#dce5ec` (`sky_dim`) lágy sötétítő rétegen | ugyanígy |
+| Dokk ikon-keret (átlátszó szélű ikonhoz) | `#ffffff` 92% (`dock_frame_bg`), semleges / Összes keret: `#0d131a` 8% (`glass_inner`) | `#ffffff` 90% (`dock_frame_bg`), semleges keret: `#ffffff` 12% |
+
+Kontraszt (unittesztben ellenőrizve, mindkét témában, mindhárom kiemelőszínnel): szöveg ≥ 7:1,
+halvány szöveg és gombfelirat ≥ 4,5:1; a kiválasztott kategórián a név ≥ 7:1, az összefoglaló
+≥ 4,5:1, a csík és az ikon ≥ 3:1 (WCAG 1.4.11); a folt elválik a laptól (≥ 1,2:1) és a sávtól
+(≥ 1,15:1), és valóban színes (nem szürke). Mért értékek: név 9,7–10,4:1, összefoglaló
+5,0–5,3:1, ikon 4,0–5,4:1, folt a laptól 1,3–1,65:1.
+
+## 4. Elemek (`src/ds.py`)
+
+| Elem | Osztály / függvény | Leírás |
+| --- | --- | --- |
+| Oldalváz | `Page(title)` | fejléc: cím, jobbra halvány állapotsor (+ opcionális folyamatjelző és művelet); alatta görgethető, a panelt kitöltő tartalom |
+| Szakaszcím + sorlemez | `Page.section(cím)` | a visszaadott lemezbe kerülnek a sorok, 1 dp réssel; `set_section_visible(lemez, on)` a címmel együtt rejti |
+| Hosszú szöveg | `text(szöveg)`, `Page.note(szöveg)` | tördelt, balra igazított, legfeljebb 88 karakteres sor |
+| Ikon | `Icon(név)`, `icon_texture(név, szín, méret)` | `src/icons/<név>.svg`, a szín az SVG-be írva, pontos képpontméretű textúra (gyorsítótárral) |
+| Listasor | `Row(cím, alcím, value=…, on_tap=…)` | cím / alcím balra, érték jobbra; `on_tap`-pal az egész sor gomb |
+| Aloldal-sor | `nav_row(…)` | mint a sor, `›` jellel |
+| Kapcsoló | `SwitchRow(cím, alcím, active, on_toggle)` | az egész sor kapcsol, a `Gtk.Switch` csak kijelez (8 dp-s sín, 6 dp-s gomb) |
+| Csúszka | `Level`, `LevelCell(cím, lo, hi, step, érték, fmt, on_change)` | főzőlap-skála koppintással és húzással; a cellában nagy érték és opcionális gombsor (`add_action`) |
+| Választó | `Choice([(kulcs, felirat[, színminta])], kiválasztott, on_select)` | 2–4 elemű szegmentált választó, a kiválasztott kiemelőszínű |
+| Rádió | `RadioRow(cím, alcím, selected, on_tap)` | egyválasztós lista egy sora |
+| Gomb | `button(szöveg, on_tap, kind)` | `secondary` (semleges), `primary` (kiemelőszín), `danger` |
+| Művelet-sor | `action_row(cím, alcím, gomb, on_tap)` | sor jobb oldali gombbal (pl. „Zárolás”) |
+| Aloldal-verem | `NavStack(root, widget)` | `push` / `pop` / `reset`, a fenti mozgással |
+| Fejléc-művelet, folyamatjelző | `Page.add_action(gomb)`, `Page.set_busy(on, szöveg)` | jobbra fent pl. „Keresés” / „Mentés”; a forgó jel mutatja, hogy háttérben dolgozik valami, a felület közben használható |
+| Szövegmező | `entry(helyőrző, password=…)`, `entry_cell(cím, mező, alcím)` | 48 dp magas, 18-as betű; jelszónál felfedő szem; fókuszra a képernyő-billentyűzet (magyar) feljön |
+| Jelszint | `Meter(4, szint)` | 4 kis szegmens a főzőlap nyelvén (WiFi-jelerősség), nem érinthető |
+| Megerősítő gomb | `ConfirmButton(szöveg, művelet)` | veszélyes művelet: első koppintásra „Biztosan? Koppints újra”, 4 mp-ig élesítve, a második hajtja végre |
+| Sor bal elemmel | `Row(…, leading=ikon)` | pl. app-ikon a lista elején |
+| Háttérkép-réteg | `WallpaperView()` | teljes képernyős, gyorsítótárazott éles háttérkép sötétítő réteggel és előre elmosott „üveg” felülettel |
+| Üvegkártya | `GlassCard(radius)` | `18 dp` kerekített kártya, amely futásidőben 0 költséggel az előre elmosott háttérkép pontos képernyőrészletét rajzolja ki |
+
+Az elemek CSS-osztályai `ds-` előtagúak, és minden szabály a `.ds` gyökér alá van szűkítve, így a
+még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
+
+## 5. Téma: Világos / Sötét / Automatikus
+
+- Beállítás: `settings.json` → `display.theme` = `light` | `dark` | `auto` (alap: `auto`), a
+  kiemelőszín `display.accent` = `sage` | `slate_blue` | `teal` (eddig is olvasta a launcher, de
+  nem volt mentve – most a Megjelenés oldalon választható).
+- **Automatikus:** napkeltétől napnyugtáig világos, utána sötét, a meglévő `sun_events` számítással
+  (a beállított helyre). Sarki nap / éjszaka esetén (nincs napkelte) a nap magassága dönt. A
+  kezdőlap és a régi oldalak háttere közben – mint eddig – folyamatosan az égboltot követi.
+- **Világos / Sötét:** a dizájnrendszer rögzített palettája, és a kezdőlap meg a régi oldalak is a
+  nappali (`#c4cfd8`) / éjszakai (`#0b121c`) égbolt színét kapják.
+- Megvalósítás: mindkét téma CSS-e egyszerre betöltve (`.ds.ds-light …` / `.ds.ds-dark …`), a
+  váltás egyetlen osztálycsere a gyökéren, CSS-újratöltés nélkül. A launcher `_recolor()`-ja
+  (percenként) dönt. Kiemelőszín-váltáskor a dizájnrendszer CSS-e újraépül (ritka).
+- Teszteléshez: `PTH_DEMO_THEME=light|dark|auto`, kiemelőszín: `PTH_ACCENT=sage|slate_blue|teal`
+  (ha nincs mentett `display.accent`).
+- Az ikonok színe a témával, a kiemelőszínnel és a kiválasztással együtt vált
+  (`SettingsFrame.paint_icons()`); a textúrák gyorsítótárból jönnek.
+
+## 6. A Beállítások új szerkezete
+
+```
+┌────────────────┬────────────────────────────────────────────┐
+│ Beállítások    │ Kijelző                       (állapotsor) │
+│                │ Felbontás és méret                         │
+│ ≋ Hálózat      │ ╭────────────────────────────────────────╮ │
+│   Otthon, 82%  │ │ Felbontás                   1280×720 › │ │
+│╭──────────────╮│ ├────────────────────────────────────────┤ │
+││┃▭ Kijelző    ││ │ Felületméret                     100%  │ │
+││   1280×720, …││ │ ▬ ▬ ▬ ▬ █ ▬ ▬ ▬ ▬ ▬ ▬                  │ │
+│╰──────────────╯│ │ [Alap (100%)] [Alkalmazás]             │ │
+│ ◁ Hang         │ ╰────────────────────────────────────────╯ │
+├────────────────┴────────────────────────────────────────────┤
+│ ← Vissza │ Kezdőlap              (alsó dokk)      │ Bezárás │
+└─────────────────────────────────────────────────────────────┘
+  sáv = égbolt; kiválasztva: halvány kiemelőszínű folt + ┃ csík + színes ikon
+```
+
+- Bal oldalon **mindig** a kategóriasáv (élő összefoglalóval; a Rendszer mellett a frissítés-
+  pöttyök), jobb oldalon a kategória lapja.
+- Mélyebb részletek **aloldalon, a jobb panelen belül**, saját címmel (fejlécbeli vissza
+  gomb nélkül). A kategóriára újra koppintva a gyökérre ugrik vissza; másik kategóriára
+  váltáskor az előző visszaáll a gyökerére.
+- A launcher Stack-jében a keret neve `settings`, és ez az egyetlen beállítás-nézet: a régi
+  egy oszlopos oldalak (`settings_old`, `wifi`, `bt`, `audio`, `display`, `home_cfg`, `tiles`,
+  `services`, `svc_*`, `perf`, `sys_cfg`, `about`, `dev`, `android_cfg`, `password`, `tile_edit`)
+  a 2. lépcső B körében megszűntek. Kívülről `open_settings("kategória/aloldal")` nyit meg egy
+  helyet (pl. az állapotsor TÁP gombja: `rendszer`, a VNC jelzés: `szolgaltatasok/vnc`).
+- Kilépés: az alsó dokk „← Vissza” gombja (Esc) – nyitott aloldalnál előbb a kategória gyökerére,
+  onnan az előző oldalra (a kezdőlapra, ha onnan jöttél). A dokk „Kezdőlap” gombja mindig a
+  kezdőlapra visz. A sáv tetején nincs külön vissza gomb.
+- A Fejlesztői kategória csak fejlesztői módban látszik (Rendszer › Névjegy › Verzió 7 koppintás,
+  mint eddig).
+
+### Kategóriák
+
+| Kategória | Tartalom | Modul |
+| --- | --- | --- |
+| **Hálózat** | WiFi, Bluetooth (aloldalak) | `settings_net.py` |
+| **Kijelző** | felbontás (aloldal), felületméret, animációk, képernyő tisztítása | `settings_frame.py` |
+| **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | `settings_sound.py` |
+| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín, háttérkép | `settings_frame.py` |
+| **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | `settings_home.py` |
+| **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | `settings_android.py` |
+| **Szolgáltatások** | Bemondások (+ Token), Fájlmegosztás (+ SMB-jelszó), SSH, Távoli képernyő | `settings_services.py` (háttér: `services_ui.py`) |
+| **Hely és idő** | dátum és idő, hely (aloldal), a nap ma (24 szegmens), napkelte / napnyugta, időzóna (aloldal) | `settings_place.py` (háttér: `locate.py`) |
+| **Rendszer** | frissítés (aloldal), ventilátor, órajel (aloldal), táp, névjegy (aloldal), GNOME | `settings_system.py`, `updates.py` |
+| **Fejlesztői** | a „csak teszteléshez” adatok, tényleges méretarány | `settings_dev.py` |
+
+Mind a tíz kategória az új rendszerben van (2. lépcső, B kör). A Kijelző és a Megjelenés
+induláskor épül, a többi lustán (első látogatáskor, vagy induláskor 4 mp után tétlen időben).
+
+A „Kezdőlap” kategória a javasolt listához képest új: a csempeszerkesztő és a Home Assistant címe
+se a Kijelzőbe, se a Rendszerbe nem illik, és a kezdőlap a készülék fő képernyője.
+
+## 7. Funkcióellenőrző lista (a régi Beállítások minden eleme, és hol van most)
+
+A régi, egy oszlopos Beállítások oldalai a 2. lépcső B körében megszűntek. Minden régi elemhez
+oda van írva, hol érhető el most; ami a régiben nem a Beállításokból nyílt (állapotsor,
+kikapcsoló menü, Esc), az is szerepel, mert ezek a régi oldalakra mutattak. Mind ✓: semmi nem
+maradt ki.
+
+| Régi hely | Elem | Most itt | ✓ |
+| --- | --- | --- | --- |
+| Főlista | 11 sor összefoglalóval, frissítés-pöttyök a Rendszeren | Kategóriasáv (élő összefoglaló, pöttyök a Rendszer sorában) | ✓ |
+| Főlista | Fejlesztői sor (rejtett) | Fejlesztői kategória, csak fejlesztői módban | ✓ |
+| Főlista lábléce | „Régi Beállítások nézet” | megszűnt (nincs mire visszaváltani) | ✓ |
+| WiFi | hálózatok keresése, lista, csatlakozás, jelszó | Hálózat › WiFi (jelszó: saját aloldal billentyűzettel) | ✓ |
+| Bluetooth | keresés, párosítás / csatlakozás, megjegyzett eszköz elfelejtése | Hálózat › Bluetooth | ✓ |
+| Hang | hangerő, −5% / +5% / némítás | Hang › Hangerő (főzőlap-csúszka) + Némítás | ✓ |
+| Hang | kimenet: Bluetooth / Kijelző (HDMI); BT-re váltás csatlakozáskor | Hang › Kimenet | ✓ |
+| Hang | billentyűhang be/ki, próbahang, hangerő (5–50%) | Hang › Billentyűhang | ✓ |
+| Kijelző | felbontás (1920×1080 / 1280×720), info | Kijelző › Felbontás | ✓ |
+| Kijelző | „Megtartod az új felbontást?” visszaszámlálás | marad a teljes képernyős kérdés; „Megtartom” után a Kijelző kategória nyílik, fejlécében az üzenettel | ✓ |
+| Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | ✓ |
+| Kijelző | felületméret 80–130%, Alap, Alkalmazás | Kijelző › Felületméret | ✓ |
+| Kijelző | animációk be/ki | Kijelző › Mozgás | ✓ |
+| Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás (30 szegmenses visszaszámláló, utána vissza a Kijelzőre) | ✓ |
+| – | téma, kiemelőszín | Megjelenés | ✓ |
+| Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék (+ Csempe aloldal) | ✓ |
+| Kezdőlap | Home Assistant címe | Kezdőlap › Home Assistant | ✓ |
+| Kezdőlap | hely: 6 város, név + koordináták, mentés | Hely és idő › Hely (gyorsválasztás, kézzel) | ✓ |
+| Kezdőlap | hely IP alapján / Home Assistantból (jóváhagyással) | Hely és idő › Hely › Lekérdezés jóváhagyással → Javaslat (Elfogadás / Elvetés) | ✓ |
+| Kezdőlap + Rendszer | időzóna (6 gyakori, két helyen is) | Hely és idő › Időzóna: egyetlen helyen | ✓ |
+| Kezdőlap | napkelte / napnyugta | Hely és idő › A nap ma (24 szegmens) + Napkelte / Napnyugta | ✓ |
+| Rendszer | dátum és idő | Hely és idő › Dátum, Idő | ✓ |
+| Rendszer | Linux frissítés (ellenőrzés, frissítés és újraindítás) | Rendszer › Frissítés | ✓ |
+| Rendszer | Pi5 Touch Home frissítés (ellenőrzés, frissítés, újratelepítés, újraindítás most / később) | Rendszer › Frissítés (haladás: 20 szegmens) | ✓ |
+| Rendszer | fejlesztői csatorna (dev ág) | Rendszer › Frissítés › Fejlesztői csatorna kapcsoló | ✓ |
+| Rendszer | Asztal (GNOME), csak ha telepítve | Rendszer › Műveletek (és a kikapcsoló menü, változatlanul) | ✓ |
+| Rendszer | sérült settings.json üzenete | Rendszer kategória tetején, külön sorban | ✓ |
+| Teljesítmény és hűtés | ventilátor: automatikus, 20–100% | Rendszer › Ventilátor (kapcsoló + főzőlap-csúszka); hibaüzenet a Rendszer fejlécében | ✓ |
+| Teljesítmény és hűtés | CPU / GPU órajel próbával, mentés és újraindítás | Rendszer › Órajel (rádiólista fokozatonként, két koppintásos mentés); a próba üzenetei és a próba vége ide nyitnak | ✓ |
+| Teljesítmény és hűtés | táptípus, `usb_max_current_enable` | Rendszer › Táp (választó; a védelem és a root segéd hívása változatlan) | ✓ |
+| Teljesítmény és hűtés | feszültség | Rendszer › Órajel › Táp és próba; Fejlesztői › Feszültség (EXT5V) | ✓ |
+| Android | állapot, indítás / ébresztés / leállítás, automatikus indítás, alvás, ablakmód, közös mappa, gyári appok | Android (A kör) | ✓ |
+| Szolgáltatások | főlista (4 szolgáltatás, Fut / Áll) | Szolgáltatások gyökér: Ezen a hálózaton / Távoli elérés | ✓ |
+| Szolgáltatások | Bemondások: be/ki, kapcsolódási adatok, utolsó bemondás, próbahang | Szolgáltatások › Bemondások | ✓ |
+| Szolgáltatások | Bemondások: zene szünetel / lehalkul, lehalkítás szintje, hangerő | Szolgáltatások › Bemondások (Zene bemondás alatt, Hangerő: főzőlap-csúszkák) | ✓ |
+| Szolgáltatások | Bemondások: biztonsági token (nem kötelező): megadás, módosítás, törlés | Szolgáltatások › Bemondások › Token aloldal | ✓ |
+| Szolgáltatások | SMB: be/ki jelszóval (min. 8 karakter), jelszó módosítása, adatok, megosztott mappa | Szolgáltatások › Fájlmegosztás (+ SMB-jelszó aloldal, karakterszámlálóval) | ✓ |
+| Szolgáltatások | VNC: be/ki (csak SSH mellett), adatok SSH-alagúton, biztonság, élő jelzés | Szolgáltatások › Távoli képernyő | ✓ |
+| Szolgáltatások | SSH: be/ki, ujjlenyomatok, jelszavas belépés, kulcs beolvasása, 10 perces párosítás, kulcsok törlése | Szolgáltatások › SSH (párosítás: 10 szegmens = 10 perc; utolsó kulcs nem törölhető, ha a jelszavas belépés ki van kapcsolva) | ✓ |
+| Névjegy | verzió és rendszerállapot (7 koppintás → fejlesztői mód) | Rendszer › Névjegy › Verzió | ✓ |
+| Névjegy | IP, CPU, hőmérséklet, memória, üzemidő | Rendszer › Névjegy › Gép | ✓ |
+| Névjegy | SSD / tárhely | Rendszer › Névjegy › Tárhely | ✓ |
+| Névjegy | indulási idő | Rendszer › Névjegy › Indulás (részletek: Fejlesztői) | ✓ |
+| Fejlesztői | elrejtés | Fejlesztői › Fejlesztői mód › Elrejtés | ✓ |
+| Fejlesztői | feszültség, throttled magyarázat, VDD_CORE, táptípus | Fejlesztői › Feszültség | ✓ |
+| Fejlesztői | hibanapló + törlés | Fejlesztői › Hibanapló (két koppintásos törlés) | ✓ |
+| Fejlesztői | SSD-sebességmérés | Fejlesztői › SSD-sebesség | ✓ |
+| Fejlesztői | terhelésmérés 15 / 60 mp | Fejlesztői › Terhelésmérés | ✓ |
+| Fejlesztői | SSH / VNC parancsok | Fejlesztői › SSH és VNC (monospace) | ✓ |
+| Fejlesztői | indulási részletek | Fejlesztői › Indulási részletek | ✓ |
+| Kezdőlap állapotsora | WIFI, HANGSZÓRÓ | Hálózat › WiFi / Bluetooth | ✓ |
+| Kezdőlap állapotsora | VNC aktív | Szolgáltatások › Távoli képernyő | ✓ |
+| Kezdőlap állapotsora | TÁP | Rendszer | ✓ |
+| Kezdőlap állapotsora | CPU · RAM · HŐ | Rendszer › Névjegy | ✓ |
+| Kezdőlapi csempe, hosszú nyomás | Szerkesztés / Eltávolítás | Kezdőlap › Csempe aloldal / változatlan | ✓ |
+| Kikapcsoló menü | Kikapcsolás, Újraindítás, Asztal (GNOME), Android indítás / leállítás | változatlan (a launcher függvényei) | ✓ |
+| Esc / dokk „← Vissza” | vissza | aloldalról a kategóriára, onnan az előző oldalra; tisztításnál feloldás; a varázslóban az előző lépésre | ✓ |
+| Tesztkapcsolók | `PTH_DEMO_PAGE=system`, `perf`, `about`, `svc_*` stb. | a régi nevek az új útvonalakra mutatnak (`DEMO_PAGE_ALIASES`), pl. `system` → `settings:rendszer/orajel` | ✓ |
+| Első indítás | varázsló (WiFi, hely + időzóna, Home Assistant, csempék, táp + hangszóró) | ugyanezek a lépések, a dizájnrendszerben (lásd lent) | ✓ |
+
+### Döntések (2. lépcső, A kör)
+
+- **Hangerő = főzőlap-csúszka** (0–100%, 5%-os fokozat, 21 szegmens), nem vékony `Gtk.Scale`:
+  vizes vagy lisztes ujjal egy széles szegmenst eltalálni könnyebb, mint egy gombot megfogni, és
+  a fokozat látszik is. Ugyanaz az elem, mint a Felületméret, így a két „mennyi” beállítás
+  egyformán működik. Húzás közben a `wpctl` legfeljebb 80 ms-enként kap új értéket, és 1,5 mp-ig
+  a háttérből jövő hangerő nem írja felül a csúszkát. Alatta külön Némítás kapcsoló (a
+  hangerő megmarad, a csúszka halványul).
+- **WiFi-jelerősség = 4 szegmenses jelszint** (`Meter`), a csúszka nyelvén, nem a szokásos
+  lépcsős „antenna” ikon: a lista így ugyanazt a vizuális szót használja, és a százalék mellette
+  pontos.
+- **Koppintás iránya:** ismeretlen hálózatra / új Bluetooth-eszközre koppintás azonnal csatlakozik
+  (párosít), mert ez a gyakori eset; ami már ismert (mentett hálózat, párosított eszköz), arra
+  koppintva részletek nyílnak, mert ott több művelet közül kell választani. A törlés jellegű
+  műveletek (elfelejtés, eltávolítás, csempe törlése) két koppintásosak (`ConfirmButton`).
+- **Jelszó a jobb panelben, nem felugró ablakban:** a jelszó-aloldal a mezőt felülre teszi, így a
+  lentről felugró magyar billentyűzet nem takarja; a dokk „← Vissza” és a „Mégse” is visszavisz.
+- **Hosszú műveletek háttérszálon:** keresés, csatlakozás, párosítás, kimenetváltás, app-lista; a
+  fejlécben forgó jel és állapotszöveg, a lista addig nem fogad koppintást, a többi oldal
+  használható.
+- **Kezdőlap:** csempesor ↑ / ↓ gombokkal (húzásos rendezés érintőn könnyen görgetéssel
+  keveredik); a szerkesztő ugyanabban a panelben nyílik. A hely és időzóna a Hely és idő
+  kategóriába mutat (B kör), hogy egy beállítás egy helyen legyen.
+- **Android › Alkalmazások:** soronként kompakt Fekvő / Álló választó, a futó appon azonnal
+  érvényes. **Gyári alkalmazások:** kapcsolók; a bekapcsolt app megmarad a következő
+  takarításnál is, kikapcsolva újra letiltódik.
+- A régi oldalak (WiFi, Bluetooth, Hang, Kezdőlap, Csempék, Android) a „Régi Beállítások nézet”
+  miatt a B kör végéig megmaradtak (a B körben törölve); a kezdőlap állapotsorának WIFI és
+  HANGSZÓRÓ gombja már az A körben az új Hálózat › WiFi / Bluetooth aloldalt nyitotta.
+
+### Döntések (2. lépcső, B kör)
+
+- **Szolgáltatások gyökere két csoport:** „Ezen a hálózaton” (Bemondások, SMB) és „Távoli
+  elérés” (SSH, VNC), soronként Fut / Áll értékkel. A sáv összefoglalója az élő állapotból jön
+  („Fut: Bemondások, SSH, VNC”), ugyanabból, amiből a sorok értéke, így a kettő nem mondhat
+  ellent egymásnak.
+- **SSH-párosítás = 10 szegmens, egy szegmens egy perc:** a hátralévő idő a főzőlap nyelvén
+  fogy, nem egy pörgő szám; a kulcstörlés két koppintásos, az utolsó kulcs zárolt, ha a jelszavas
+  belépés ki van kapcsolva (a biztonsági viselkedés változatlan).
+- **SMB-jelszó saját aloldalon,** a fejlécben karakterszámlálóval („5 / 8 karakter”), a mező
+  felül; 8 karakter alatt a mentés üzenettel megáll. A jelszó stdin-en megy a root segédnek,
+  mint eddig.
+- **VNC kapcsolója követi az SSH-t:** SSH nélkül a sor halvány, és megmondja, miért („SSH kell
+  hozzá”); a VNC jelszót nem kap, csak SSH-alagúton érhető el.
+- **A nap ma = 24 szegmens, egy szegmens egy óra:** a világos órák világítanak, a mostani óra
+  magasabb. Ugyanaz a sáv, mint a hangerőé, ezért egy pillantással olvasható, mennyi van még a
+  napból. A sávban a Hely és idő összefoglalója a mai napnyugta (este a holnapi napkelte helyett
+  a mai napkelte), mert a konyhában ez a kérdés.
+- **Időzóna egy helyen** (Hely és idő › Időzóna, rádiólista város + magyarázat, pl. „Bukarest,
+  Kelet-európai idő, egy órával több”); a Hely lekérdezése (IP / Home Assistant) javaslatként
+  jelenik meg Elfogadás / Elvetés gombbal, elfogadáskor az időzónát is átveszi.
+- **Rendszer:** a frissítés-haladás 20 szegmens; az órajel fokozatonként rádiósor (bevált /
+  próba / előbb az előző fokozat), a mentés két koppintásos; a próba üzenetei és a próba vége az
+  Órajel aloldalt nyitják. A ventilátor kapcsoló (automatikus) + főzőlap-csúszka.
+- **Fejlesztői:** minden gépi szöveg (parancsok, naplók, throttled) monospace; a tényleges
+  méretarány itt van.
+- **Első indítás:** ugyanaz a két panel, mint a Beállításoké, mert a varázsló is beállítás. Bal
+  oldalt a lépések sávja: felül annyi főzőlap-szegmens, ahány lépés (a mostani magasabb), alatta
+  a lépésszámláló („N. lépés, összesen M”) és a lépések a már választott értékkel
+  („Budapest, Budapest ideje”, „4 csempe”) – az utolsó lépésnél így a sáv maga az
+  összefoglaló, és a már látott lépésekre vissza lehet koppintani. Jobbra a lépés lapja, alul
+  elkülönített gombsáv (`.ds-foot`, sorlemez-háttér és 1 dp elválasztó a görgethető terület
+  alatt) az „Előző” és „Tovább” / „Befejezés és indítás” gombokkal. A WiFi-lista a saját
+  kártyáján belül görgethető, és a jelszómező felül nyílik meg a billentyűzet fölött, hogy a
+  lista teteje és a mező se csússzon ki. A lépések, a vázlat és a mentés logikája változatlan.
+- **Régi nézet megszüntetése:** `settings_ui.py` törölve, a `services_ui.py`-ban csak a GTK
+  nélküli háttérlogika maradt, a launcher régi WiFi- / Bluetooth- / jelszóoldalai törölve; a régi
+  oldalnevek (`PTH_DEMO_PAGE=system` stb.) az új útvonalakra mutatnak.
+
+## 8. Teljesítmény (60 FPS, GSK `gl`)
+
+- Nincs `box-shadow`, `filter`, `blur`, átlátszó réteg és színátmenet a rendszerben; minden felület
+  egyszínű téglalap (a GL renderelő egy draw-hívásban rajzolja).
+- A főzőlap-csúszka szegmensei sima `Gtk.Box`-ok CSS-háttérrel (nincs Cairo-rajzolás, nincs
+  textúrafeltöltés húzás közben); a sorok közti „vonal” valójában 1 dp rés.
+- Téma = osztálycsere; a CSS egyszer töltődik be (kiemelőszín-váltáskor újra).
+- Átmenetek: áttűnés (150 ms) és egyoldali rácsúszás (180 ms, `OVER_LEFT` / `UNDER_RIGHT`: csak az
+  egyik lap mozog).
+- Lekerekítés vágás (`overflow: hidden`) nélkül: a sorlemez első és utolsó sora kapja a sarkot.
+- Ikonok: indításkor egyszer a librsvg rajzolja meg a 10 SVG-t a pontos képpontméretben
+  (720p-n 24, FullHD-n 36 px), utána szín / méret szerint gyorsítótárból jönnek; váltáskor csak a
+  kép cserélődik, nincs átméretezés.
+- Mérés: `tests/perf.sh` 3b. fejezete (az átmenet alatti képkockák). 2026-12-06, Pi 5, valódi
+  `wayland-0`, `gl`, a javított 1. lépcsővel: minden oldalváltó animáció ~60 FPS (átlag 63,1,
+  legrosszabb 58,5, leghosszabb képkocka 31,3 ms), oldalváltás átlag 3,2 ms + 9,5 ms az első
+  frame-ig; indulás első frame-ig 526 ms (az ikonok ~+14 ms az 1. lépcső 511 ms-éhez képest).
+  Részletek: `tests/out/perf-v03b.md` (helyben).
+- 2. lépcső, A kör: a négy új kategória **lustán épül** (első látogatáskor, vagy induláskor 4 mp
+  után tétlen időben egyenként, 250 ms-os közökkel), így a kezdőlap első képkockáját nem
+  késlelteti. Mérés 2026-12-06 (a Pi-n közben egy Chrome ~30% CPU-val futott, ezért az indulási
+  idő zajos: 622–871 ms, ugyanekkor a régi e4a4819 808 ms): átmenetek átlag 62,2–63,3 FPS, az
+  új „Android → Gyári alkalmazások” rácsúszás 61–64 FPS; görgetés: Hang 60,2, Gyári
+  alkalmazások (hosszú lista) 60,4 FPS. Új oldalak első képkockáig 4–29 ms. Részletek:
+  `tests/out/perf-v03c.md`, `perf-v03c-2.md`, összevetés: `perf-v03c-regi-e4a4819.md` (helyben).
+- 2. lépcső, B kör: a Szolgáltatások, Hely és idő, Rendszer és Fejlesztői is lustán épül, a régi
+  oldalak (`settings_old`, `wifi`, `bt`, `svc_*` …) nem épülnek fel induláskor. Mérés 2026-12-06,
+  csendes Pi (a Chrome nyitva, de tétlen): indulás első frame-ig 658 ms (A kör: 622–871 ms,
+  zajos), „összes oldal felépítése” 114 ms (A kör: 221 ms), modulimport 183 ms (223 ms).
+  Átmenetek átlag 63,6 FPS, legrosszabb 56,8 (egy kategóriaváltás 27 ms-os képkockával),
+  p95 jellemzően 16,8–17,7 ms (A kör: 25–27 ms). Görgetés 60,0–61,8 FPS, köztük az új
+  Bemondások, SSH, Órajel és Fejlesztői oldal. Új oldalak első képkockáig 3–38 ms (a leglassabb
+  a Szolgáltatások első megnyitása, 37,8 ms). Nincs 50 ms feletti fő szálas `subprocess.run`.
+  Részletek: `tests/out/perf-v03d.md` (helyben).
+
+## 9. Kiterjesztés a többi felületre (következő lépcsők)
+
+A cél egységes, sűrűbb, konyhai berendezéshez illő elrendezés `1280×720`-as alapméreten (nem
+telefonos óriásgombok), kizárólag a rendszer meglévő tokenjeivel és `src/icons/` ikonjaival.
+
+### 1. lépcső – Kezdőlap (tablet-elrendezés, megvalósítva)
+
+A korábbi tömör „óriásgombos” próba helyett teljes képernyős háttérképre épülő, kétoszlopos
+tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre méretezett):
+
+- **Háttérkép és előre elmosott „üveg” gyorsítótár (`src/wallpaper.py`):**
+  - 4 kódból rajzolt, szabad (CC0) beépített háttér (`Reggeli pára`, `Erdei csend`, `Esti öböl`,
+    `Naplemente` – nincs nagy bináris fájl a tárolóban), valamint saját képek `~/Könyvtár/Képek`
+    mappából. Alapértelmezés (`builtin:konyha_hajnali`) friss telepítés után azonnal aktív.
+  - Kiválasztás és 16:9-es előnézet: **Beállítások › Megjelenés**.
+  - A GTK4-ben nincs valódi futásidejű backdrop-blur, ezért háttérkép-, téma- vagy
+    felbontásváltáskor egyszer elkészül az aktuális képernyőmérethez igazított éles kép
+    (beégetett lágy sötétítő olvashatósági réteggel) és az elmosott, témához színezett „üveg”
+    felület (`~/.cache/pi5-touch-home/wallpapers/`). A `GlassCard` elemek (`RADIUS["glass"] =
+    18 dp`) a pontos képernyőpozíciójuk alapján rajzolják ki az elmosott hátteret – futás
+    közben nincs elmosási CPU/GPU-terhelés.
+- **Felső ikon-sáv (`44 dp` érintési cél, `24 dp` oldalmargó):**
+  - Bal oldalon kis áttetsző kapszulagombok (`20 dp` állapotjelző saját ikonok):
+    - *WiFi:* jelerősség 0–4 fokozatban (`wifi_0`…`wifi_3`, `halozat`), kapcsolat nélkül
+      áthúzott (`wifi_off`), koppintásra `halozat/wifi`.
+    - *Bluetooth:* `bluetooth.svg`; csatlakoztatott eszköznél kiemelőszínű (`is-accent`) kapszula,
+      koppintásra `halozat/bluetooth`.
+    - *Hang:* hangerő-fokozat (`hang_low`, `hang_1`, `hang`), némítva áthúzott (`hang_mute`),
+      koppintásra közvetlenül alatta nyílik a **Hangerő gyorspanel** (`src/volume_popover.py`,
+      `vol_panel_w = 340 dp` széles `ds.GlassCard` kártya, `160 ms`-os megjelenési animációval),
+      hosszú nyomásra pedig a **Beállítások › Hang** oldal.
+      - *Hangerő gyorspanel:* fejlécben a hangszóró-ikon és „Hangerő” cím, alatta (ha ismert) az
+        aktuális hangkimenet neve (`14 dp`, pl. `Konyhai hangszóró`, `Kijelző (HDMI)`), jobbra
+        táblázatos `value_big` (`26 dp`, `tnum`) százalék vagy `Néma`; középen `48 dp`-s érintési
+        sávú, 21 szegmenses főzőlap-csúszka (`ds.Level(0, 100, 5)`, `18/36 dp` szegmensek); alul
+        `44 dp`-s **Némítás** gomb (`is-muted` állapotban `danger` kitöltéssel).
+      - *Bezárás és vezérlés:* bezáródik mellé koppintásra, a dokk `← Vissza` / `Esc` gombjára, a
+        hangszóró-ikon újbóli megérintésére vagy `5 mp` tétlenség után (húzás közben nem). A
+        `wpctl` parancsok aszinkron, sorosított háttérszálon futnak `80 ms`-os ritkítással; a
+        külső változásokat (Hang oldal, Bluetooth-gombok) élőben követi, a bemondás közbeni
+        halkítást (`speaker.py`) nem írja felül, csúszka-lépésnél nem szól billentyűhang.
+    - Technikai adatok (tápfeszültség, CPU, RAM, hőmérséklet) **nem** szerepelnek a kezdőlapon
+      (elérhetők a Rendszer / Névjegy oldalakon).
+  - Jobb oldalon csak akkor jelenik meg figyelmeztető jelzés, ha valódi esemény van
+    (alacsony tápfeszültség `warn`, aktív Távoli képernyő `accent`), mellette a Beállítások
+    gomb (sarokban a `dot_linux` / `dot_app` frissítés-pöttyökkel) és a Bekapcsoló gomb.
+- **Középső rész (`36 dp` oldalmargó, alulra igazítva a dokk fölé, hogy ne maradjon üres közép):**
+  - **Bal oldal:** nagy óra (`clock`: `144 dp` 700 keskeny `tnum`), alatta dátum (`value_big`:
+    `26 dp`). Az óra alatti dupla időjárás-sor megszűnt (az időjárás csak a jobb oldali
+    üvegkártyán szerepel).
+  - **Jobb oldal (`home_card_w = 432 dp` széles üvegkártyák, `8 dp` köz):**
+    - *Időjárás üvegkártya (`src/weather.py`):* Open-Meteo (kulcs nélkül) a *Hely és idő*
+      koordinátái alapján, 30 perces lemezes gyorsítótárral és saját `src/icons/weather_*.svg`
+      ikonokkal; jelenlegi adatok, napkelte / napnyugta (egységesen a `sun_events` forrásból,
+      így pontosan megegyezik a *Hely és idő* oldallal), következő órák (3 órás lépéssel) és
+      3 napos előrejelzés. Net nélkül és gyorsítótár nélkül a kártya hibamentesen rejtőzik el
+      (az utolsó mentett adat megmarad). A kártya fejléce közvetlenül a felső belső margónál
+      indul (`.ds-glass-body .ds-section` felső margója `0`).
+    - *Időzítő üvegkártya:* megmarad minden meglévő funkció (`3, 5, 10, 15, 20, 30 perc`
+      előbeállítások, futó állapotban `72 dp`-s `coil` visszaszámláló + `+1 perc`, `+5 perc`,
+      `Leállítás`, `state.json` mentés, hang + `window.alarm` riasztás, `PTH_DEMO_TIMER` /
+      `PTH_DEMO_ALARM`).
+- **Alsó üveg app-dokk (`GlassCard`, képernyő vízszintes közepén a waybar fölött, `18 dp` sarok):**
+  - 1–12 kitűzött app + jobb szélen `Összes app`, minden gomb azonos méretű kerekített négyzet
+    (iPad/Android adaptív ikon elv) keretben: `64 dp` (1–6 app, `15 dp` sarok), `56 dp` (7–9 app,
+    `13 dp` sarok), `48 dp` (10–12 app, `11 dp` sarok).
+  - **Egységes ikonkompozíció és minimum 96 px minőségi kapu (`src/app_icons.py`):**
+    - *Kitöltő (teljes négyzetes) ikonok:* élről élre kitöltik a kerekített négyzet keretet.
+    - *Kerek vagy átlátszó szélű logók:* előbb eltávolítjuk a fölösleges átlátszó / fehér
+      külső keretet (`visible_bbox`); ha a logó egy **egyszínű körben ül** (pl. Receptek /
+      Nosalty piros köre fehér „n”-nel), a teljes kerekített négyzet keretet a kör tömör
+      színével töltjük ki, közepén a kivont belső logóval (~`62%`). Minden más átlátszó szélű
+      vagy kivágott logó ~`65%`-os méretben, pontosan középre igazítva jelenik meg a fő
+      színéből képzett lágy (vagy világos logónál mély) háttéren – soha nem fehér matrica.
+    - *Élességvédelem:* külső raszterforrásnál csak `>= 96 px` élhosszúságú kép (vagy vektoros
+      SVG) használható; kis (pl. 32–76 px) favicon felnagyítása tilos, helyette a beépített
+      vagy semleges ikon jelenik meg.
+    - *Beépített ikonok (`src/icons/app_*.svg`, saját vonalas MIT készlet, tömör márkaszínű
+      keretben fehér piktogrammal):* `Google Naptár` (`app_calendar`), `Google Térkép`
+      (`app_maps`), `YouTube Music` (`app_music`), `Jegyzettömb` (`app_notes`), `Rádió`
+      (`app_radio`), `Időjárás` (`app_weather`), `Hírek` (`app_news`), `Böngésző`
+      (`app_browser`), valamint ikon hiányában semleges `webapp_fallback` / `android`. Ezek
+      URL / app-id alapján elsőbbséget kapnak a közös vagy alacsony felbontású webes
+      faviconokkal (pl. sima Google „G”) szemben.
+    - *Összes app ikon:* megegyező méretű és sarkú keret tömör kiemelőszínű háttérrel
+      (`.ds-dock-frame.is-all`: követi a `Zsályazöld` / `Palakék` / `Mély türkiz`
+      beállítást), rajta középre igazított fehér 3×3-as pöttyrács (`app_dots.svg`).
+    - *Kézi ikoncsere:* **Beállítások › Kezdőlap › Csempe › Ikon cseréje** – választható
+      `Alapértelmezett`, a beépített ikonok listája, vagy saját kép `~/Könyvtár/Képek`
+      alól; előnézettel, a csempe `icon` mezőjében mentve és előrenderelve gyorsítótárazva.
+  - Alatta max. 2 soros, pontosan az ikon alá középre igazított név (`14 dp`, sok appnál `13 dp`),
+    így a hosszabb magyar nevek (pl. `Jegyzettömb`) is csonkolás nélkül olvashatók.
+  - **Fix magasságú dokkelemek és ikonon belüli állapotjelzés:** a név alatti „…” szövegsor
+    megszűnt; az ikonkeret és a név között előre lefoglalt `6 dp`-s helyen ül a futó alkalmazást
+    jelző kiemelőszínű pötty (`dock_dot_fg`, `running_apps.py` + `wlrctl toplevel list`). Indításkor
+    kizárólag az ikonkeret pulzál finoman és az ikonon belül forog a `Gtk.Spinner` (`.ds-icon-state.is-launch`,
+    zöld csempeháttér-folt nélkül); hiba esetén rövid (4 mp) ikonon belüli jelzés jelenik meg
+    (`launch_err.svg`). A dokk és minden eleme alap, induló, futó és hibás állapotban pixelre azonos méretű.
+  - **Android és helyi webapp ikonok:** a Waydroid appok valódi PNG-ikonjai (`~/.local/share/waydroid/data/icons/*.png`
+    és `waydroid.*.desktop` `[Desktop Entry] Icon=`, `>= 48 px` küszöbbel) ugyanazon a kompozitoron
+    mennek át, a `com.android.settings` megjelenített neve `Android beállítások`. Helyi címekre
+    (`.local`, privát IP, `localhost`) a favicon-lekérés közvetlenül a szerverről megy (`manifest.json`,
+    `apple-touch-icon`, Home Assistant `/static/icons/favicon-192x192.png` stb.) `2 mp`-es időkorláttal
+    és 5 perces hiba-gyorsítótárral, Google favicon-szolgáltatás nélkül.
+  - Megmarad a hosszú nyomás (`Szerkesztés` / `Eltávolítás`).
+- **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) `170 ms` áttűnés (`0 ms`, ha az
+  animációk ki vannak kapcsolva).
+
+> Újonnan felvett tokenek indoklása: `dock_name` (`14 dp`), `dock_dot` (`6 dp`), `dock_dot_fg` a tablet
+> dokk és Összes app ikon alatti felirataihoz és előre lefoglalt helyű futó-jelző pöttyéhez; `glass` (`18 dp`)
+> a kártyák és a dokk tablet-jellegű kerekítéséhez; `vol_panel_w` (`340 dp`), `vol_level` (`48 dp`),
+> `vol_seg` (`18 dp`), `vol_seg_cur` (`36 dp`), `vol_seg_off`, `MOTION["popover"]` (`160 ms`) a kezdőlapi
+> hangerő gyorspanelhez; `GLASS_TINT`, `glass_border`, `glass_inner`,
+> `glass_line`, `sky_fg`, `sky_dim`, `scrim_btn` a háttérképre épülő áttetsző felületek és
+> kontrasztgaranciák miatt (unittesztben ellenőrizve mindkét témában, mindhárom kiemelőszínnel).
+
+### 2. lépcső – Összes app (megvalósítva, tablet-üveg elrendezés)
+
+A Kezdőlap stílusához illeszkedő teljes képernyős alkalmazástár (`src/apps_page.py`),
+`1280×720`-as alapon (`1920×1080`-on is arányosan `dp`-vel skálázva), közvetlen beépített
+kereséssel és szűréssel:
+
+- **Elmosott háttérkép-vászon (`ds.WallpaperView(use_blur=True)`):** a Kezdőlaphoz már
+  előre elkészített és gyorsítótárazott elmosott, témához színezett háttérképfelületet
+  használja nulla többlet CPU- és memóriaigénnyel. A világos témában enyhébb elmosással
+  és halványabb üvegréteggel (`GLASS_TINT["light"]` α = `0,68`, `GaussianBlur` sugár `4 px`,
+  kontrasztos `#8f2502` hőfokszöveggel) a háttérkép színátmenetei áttetszenek, nem sík
+  szürke; a `glass_fg` (`≥ 7:1`) és `glass_dim` (`≥ 4,5:1`) kontraszt továbbra is garantált,
+  a kinetikus görgetés és a Kezdőlap ↔ Összes app `170 ms`-os áttűnés pedig villanásmentes.
+- **Kiegyensúlyozott egysoros felső vezérlősáv (`14 dp`–`18 dp` margó, `32 dp` oldalmargó):**
+  - Bal oldalon cím (`Összes app`, `28 dp`), mellette az érintésbarát szegmentált
+    kategóriaszűrő (`Mind`, `Linux`, `Android`, `Web` – `44 dp` magas, aktív állapotban
+    `accent` kitöltéssel). Nincs felesleges „N alkalmazás · hosszan nyomva…” alcím.
+  - Közöttük a `Látható: x / y` számláló (`14 dp` ≥ `13 dp`, üresen is fenntartott hellyel, így a
+    keresőmező helyzete szűrőváltáskor sem változik), amely csak keresés vagy szűrés közben kap szöveget.
+  - Jobb oldalon ugyanabban a sorban, mindig láthatóan a kerekített (`border-radius: 999 dp`,
+    `44 dp` magas, `16 dp` betű) érintőbarát keresőmező (`Gtk.SearchEntry`, `.ds-apps-search`),
+    amely a magyar `squeekboard` billentyűzettel is kényelmes, szűrőtől függetlenül látható, és a
+    szűrőkkel együtt azonnal, ékezetmentesen szűr (`fold_hungarian`: pl. `idojaras` → `Időjárás`).
+- **Sűrűbb ikonrács, magyar elválasztás és egységes keretek:**
+  - Hivatalos magyar ábécérend (`hungarian_sort_key`: `Á, É, Ö, Ő, Ü, Ű` és a kétjegyű
+    betűk helyes sorrendben).
+  - Sűrűbb rács (`140×112 dp` fix kártyák, 7–8 oszlop 720p-n, `2 dp` sorköz, `1080p`-n
+    arányosan skálázva; egyszerre 35–40 app látható 720p-n): `apps_icon = 60 dp` (≥ `56 dp`,
+    `14 dp` saroksugár) ugyanabból az `app_icons` adaptív kompozitorból. A dokkhoz hasonlóan itt sincs
+    „…” szövegsor a név alatt: a `6 dp`-s futó pötty az ikon alatt fix helyen ül, indítás és hiba az ikonon belül jelenik meg.
+  - Szabályozott magyar szóelválasztás (`format_app_label`): csak szóhatáron, kötőjelnél
+    vagy valós magyar összetett szóhatáron / szótagolva törik (`Dokumentum-\nmegjelenítő`),
+    önkényes Pango karaktervágás (`Dokumentu-mmegjelenítő`) nélkül.
+  - Kompozitor és helyettesítő webapp-ikon: a körvonal-sziluett alapján választott
+    tiszta semleges keretháttér (sötét ikon – pl. `Számológép`, `Konzol`, `mpv` – világos
+    semleges lapra kerül, nincs sötétbe olvadás, nincs alsó vágott csík és véletlenszerű
+    halvány háttér); hiányzó webapp-ikon esetén a névből determinisztikusan képzett,
+    kiemelőszínekkel harmonizáló színes keret + fehér földgömb (élesben a favicon-letöltés
+    marad az elsődleges, monogram nincs).
+  - Koppintás → azonnali indítás (`.launching` / `.launch-err`), hosszú nyomás → egységes
+    `ds.Modal` műveletmenü (`Kezdőlapra` / `Eltávolítás a kezdőlapról`). Visszalépés a
+    waybar `← Vissza` / `Esc` / `Kezdőlap` gombjával; üres találatnál barátságos üres kártya.
+
+### Egységes felugró párbeszédablak (`ds.Modal`, v0.3)
+
+Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`PowerMenu` kikapcsoló
+menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerősítő ablaka) egységes
+`ds.Modal` komponensre épül:
+
+- **Megjelenés:** `RGBA` elsötétített háttér (`scrim_modal`), középre igazított `RADIUS["glass"]`
+  (`18 dp`) lekerekített üvegpanel (`modal_bg`, `modal_border`, finom árnyék, `modal_w = 460 dp`).
+- **Tipográfia:** kizárólag normál `Ubuntu Sans` (soha nem `mono` és nem csupa nagybetű):
+  `22 dp` vastag cím, `16 dp` sortört leírás, opcionális `64 dp` `tnum` visszaszámláló.
+- **Gombok:** a dizájnrendszer gombjai (`ds.button`, `48 dp` érintőmagasság, `Elsődleges` /
+  `Másodlagos` / `Veszélyes`), kéényelmes érintéssel, túlméretezett óriásgombok nélkül.
+- **Animáció:** `MOTION["modal"] = 160 ms` finom átmenet (`opacity` + enyhe skálázás),
+  amely az „Animációk” kapcsolóval (`ds-no-anim`) letiltható.
+
+> Új/módosított tokenek indoklása: `modal_w` (`460 dp`), `modal_btn` (`48 dp`), `MOTION["modal"]`
+> (`160 ms`), `scrim_modal`, `modal_bg`, `modal_border` az egységes kerekített üveg-párbeszédablakokhoz;
+> `apps_icon = 60 dp` a sűrűbb, 7–8 oszlopos `Összes app` rácshoz (továbbra is `>= 56 dp`).
+
+### 3. lépcső – Alsó navigációs sáv (waybar) és ideiglenes Appváltó
+
+- **Ikon-központú elrendezés (`56 dp` magas sáv, `68×52 dp` érintési cél, `28 dp` ikonok):**
+  - Bal/közép/jobb (választható `nav_align`): `Vissza` (`nav_back.svg`, ablakfüggő `nav.py back`), `Kezdőlap` (`nav_home.svg` körvonalas házikó, jól elkülönül az `Összes app` 3×3 pöttyrácsától és az `Otthon` tömör ikonjától; `W-h` + kiemelt `.active` állapot, ha a Kezdőlap látszik), `Appváltó` (`nav_switcher.svg`, alul felcsúszó ablaklista + aktív kiemelés), `Billentyűzet` (`nav_keyboard.svg`, `osk-toggle.sh`).
+  - Másik szél (`Bal` és `Közép` elrendezésnél jobbra, `Jobb` elrendezésnél balra): `Bezárás` (`nav_close.svg`, csak nyitott app ablaknál jelenik meg, `W-F4`, finom semleges színben – a figyelmeztető `danger` szín a valódi veszélyhez marad), valamint `Gyorsbeállítások` (`nav_quick.svg`, egyelőre a kezdőlapi hangerő-gyorspanelt nyitja; a következő körben bővül).
+  - Felirat nélkül, csak tiszta `28 dp` saját vonalas SVG ikonokkal (`\u200b` + `color: transparent` szöveghelyőrzővel), érintéses téves felugrások elkerülésére kikapcsolt `waybar` buboréksúgóval (`"tooltip": false`). A régi szöveges ablaklista (`wlr/taskbar`) megszűnt.
+  - A launcher gombjainak (`set_mouse_tooltip`) buboréksúgója `TOUCHSCREEN` esemény után elnyomódik, így érintésre sosem ugrik fel, csak egérrel rámutatáskor.
+- **Választható elrendezés (`Beállítások › Megjelenés` › *Navigációs gombok helye*):**
+  - `Bal` (alapértelmezett) | `Közép` | `Jobb` (`design.NAV_ALIGNS`). Azonnal érvényesül a `waybar` `config.jsonc` + `style.css` újragenerálásával és `SIGUSR2` újratöltésével, friss telepítésen is (`display.sync_waybar_style()`).
+  - A `lisgd` szélgesztusok (bal szélről `Vissza`, alulról `Kezdőlap`, felülről `Escape`) függetlenek a gombok helyzetétől; a `Vissza` gomb elrendezéstől függetlenül az aktuális ablakhoz igazodik (`nav.py back`).
+- **Téma- és kiemelőszín-követés (`design.build_waybar_css`, `waybar` `SIGUSR2`):**
+  - `Világos` módban a sáv világos fagyott üveglap (`wb_bg = #eef2f5` a `sheet`/`plate` között, `1 dp` `wb_border` elválasztóval – mivel a waybar kizárólagos zónája mögött a kompozitor fekete háttere van, tömör háttérszín garantálja a világos hatást és a `≥ 7:1` kontrasztot), `Sötét` módban a kezdőlap üvegkártyájával egyező mély pala (`wb_bg = #121c28`). `Automatikus` módban napkelte–napnyugta szerint vált.
+  - Az aktív `Kezdőlap` (és nyitott `Appváltó`) gomb a kiválasztott kiemelőszín (`sage` / `slate_blue` / `teal`) lágy színezett kapszuláját (`wb_active_bg`, `wb_active_border`, `wb_active_fg`) és újraszínezett `*_active.svg` ikont kap. Téma-, kiemelőszín-, elrendezés-, felbontás- vagy méretarány-váltáskor `display.sync_waybar_style()` újragenerálja a konfigurációt, a CSS-t és az SVG ikonokat, majd `SIGUSR2`-vel azonnal újratölti a waybart.
+- **Alulról nyíló ideiglenes Appváltó (`src/app_switcher.py` + `src/toplevels.py`):**
+  - Közvetlenül az alsó navigációs sáv fölött nyílik (`160 ms` `ds-switcher-in` felcsúszó animációval), vízszintesen az `Appváltó` gombhoz igazítva (követve a `Bal` / `Közép` / `Jobb` elrendezést). Később kártyás áttekintőre cserélhető moduláris ablaklista (`zwlr_foreign_toplevel_manager_v1` / `wlrctl`, koppintás = `activate`, `×` = `close`).
+- **Gesztusok (`lisgd`):**
+  - Megmarad a bal szélről jobbra = `Vissza`, alulról fel = `Kezdőlap` (`1,DU,B,*,R`), felülről le = `Escape`. A „felhúzva tartás = Appváltó” gesztus nem került be `lisgd` alá, mert a `lisgd` nem ismer tartás/időzítéses gesztust (a `P` mód azonnal elsül mozdításra, így ütközik a `Kezdőlap` `R` gesztussal), a `labwc` pedig nem tudja kizárólagosan elkapni a `waybar` gombjaira eső alsó él-érintéseket; az `Appváltó` egyetlen `68×52 dp`-s koppintással elérhető.
+- **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + osztó + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.
+
+> Új/finomított tokenek indoklása: `wb_height` (`56 dp`), `wb_btn_h` (`52 dp`), `wb_btn_min_w` (`68 dp`),
+> `wb_icon` (`28 dp`), `NAV_ALIGNS` (`left` / `center` / `right`), `RADIUS["wb_btn"]` (`12 dp`),
+> `switcher_w` (`500 dp`), `switcher_row_h` (`68 dp`), `switcher_icon` (`40 dp`), valamint a `wb_*`
+> paletta-színek a téma-, kiemelőszín- és elrendezéskövető alsó navigációs sávhoz és az alulról
+> nyíló Appváltóhoz.
+
+### 4. lépcső – Ablakfejléc (labwc) és valódi teljes képernyő (v0.3, A + B)
+
+Megmaradó ablakkezelési funkciók (egyik sem változott): címsor-húzás, duplakopp a címsoron
+(teljes méret ki / be), szélre pattintás (`snapping`, felülre = teljes méret), `minimumArea`,
+`W-A-r` / `W-A-l` / `W-A-p` álló / fekvő váltás, kicsinyítés / teljes méret / bezárás (Androidnál
+a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher alul rögzítve
+(`ToggleAlwaysOnBottom` + `fixedPosition`), az egyablakos Android (`multi_windows=false`,
+`no_background_subsurface=true`, a SurfaceView-hibák miatt) és a `waydroid*` illesztés.
+
+- **Saját labwc téma (`pi5-touch-home`), a dizájnrendszerből generálva:** `design.build_labwc_themerc`
+  + `design.wm_button_files` → `~/.local/share/themes/pi5-touch-home/labwc/` (`themerc` + SVG
+  gombképek) és `~/.config/pi5-touch-home/labwc/themerc-override`. Téma- és kiemelőszín-váltáskor a
+  `display.sync_waybar_theme` a waybarral együtt újragenerálja, és változáskor `labwc --reconfigure`-t
+  hív; friss telepítésen a `display.py prepare` / `apply` készíti el (tartalék: a `config.sh`
+  statikus `themerc-override`-ja). Betű: `Ubuntu Sans` félkövér (`wm_title`, `15 dp`).
+- **Elrendezés (`WM_LAYOUT = icon:shade,desk,max,iconify,menu,close`):** balra az app ikonja és a
+  címe, jobbra `⛶` Teljes képernyő, `▭` Félképernyő (balra, újabb koppintásra jobbra), `▢` Teljes
+  méret (teljes méretben `win_restore`), `_` Kicsinyítés, egy üres rés, és a jobb szélen az `X`.
+- **Miért nem 7 egyedi gomb:** a labwc fejléce csak a beépített gombtípusokat ismeri (`icon`, `menu`,
+  `iconify`, `max`, `close`, `shade`, `desk`), saját gombot nem. A ki nem használt típusokat
+  átkötöttük: `shade` → `ToggleFullscreen`, `desk` (`AllDesktops`) → `SnapToEdge` bal/jobb, `menu`
+  (`WindowMenu`) → semmi. Ez utóbbi adja a Bezárás előtti biztonsági távolságot, egy `1 egység`
+  vékony, halvány jellel (`win_gap.svg`). Az ikonra koppintva kis ablakmenü (`pth-window`: Bal
+  oldali félre, Jobb oldali félre, Teljes méret, Teljes képernyő, Kicsinyítés) nyílik. Az Android
+  **Álló / fekvő** váltója nem fér a fejlécbe (nincs több gombtípus), ezért az alsó sáv kapott rá egy
+  feltételes gombot (`custom/rotate`, `nav_rotate.svg`): csak akkor látszik, ha Android-ablak van elöl.
+  A `W-A-r` billentyű is megmaradt.
+- **Egységes `44 dp` fejléc teljes méretben is:** a labwc témának egyetlen fejlécmagassága van, a
+  teljes méretű ablakra nem adható külön, vékonyabb (`32 dp`) fejléc. A `44 dp` az érintési minimum,
+  ezért az összes állapotban ez marad.
+- **Alapból teljes méret:** az első `windowRule` (`identifier="*" type="normal"`) minden ablakot
+  teljes méretre nyit (tablet-szerűen). Az Android-ablakok és a Launcher kivételek, mert azok a saját
+  álló / fekvő szabályukat kapják.
+- **Valódi teljes képernyő (`src/fullscreen_watch.py`):** az elöl lévő Android-app immerzív módját
+  (pl. YouTube-videó) a root segéd `waydroid-fswatch` alparancsa figyeli. A meglévő tartós
+  `lxc-attach` csatornán `1,2 mp`-enként `dumpsys window displays` fut (`mTopIsFullscreen`,
+  `mForceShowSystemBars`), és csak változáskor küld sort. A figyelő erre `zwlr_foreign_toplevel`
+  `set_fullscreen`-t hív: se fejléc, se alsó sáv, és az ablak nem méreteződik át, így nincs fekete
+  sáv. Kilépéskor visszaállítja. A lekérdezés csak akkor fut, ha Android-ablak van elöl, alvó
+  (fagyasztott) Androidot nem ébreszt, az eseményhurok pedig `select`-alapú (üresjáratban 0 tick
+  CPU). Teljes képernyőre váltás előtt a `W-A-0` (`UnMaximize` + `MoveTo 0 0` + `ResizeTo`) + `0,4 mp` előkészítés biztosítja, hogy maximalizált vagy álló Android-ablakból is rés és eltolás nélkül (`1280×720`, `(0, 0)`) töltse ki a képernyőt; kilépéskor a `restore_window_mode()` állítja vissza a normál méretet. Kézi `⛶` minden ablakon működik (`fullscreen_watch.py toggle`), a Chromium F11-je is (arra nincs labwc-kötés).
+- **Kilépés:** felső szélről lehúzás vagy alsó szélről felhúzás (`lisgd` → `nav.py edge-top` /
+  `edge-bottom`: teljes képernyőben kilép, egyébként a régi `Escape` / `Kezdőlap`), VNC/egér használatakor a teljes képernyős ablak alatt aktív `2 px`-es átlátszó `fullscreen_edge.py` (`Layer.OVERLAY`) alsó szélére vitt egér (`edge-bottom`), illetve az `Esc` vagy a
+  `Vissza`. Az app által kért teljes képernyőnél az Android is megkapja a Vissza-t. A kézi kilépést
+  az állapotfájl (`$XDG_RUNTIME_DIR/pi5-touch-home/fullscreen.json`, `suppressed`) jegyzi meg: amíg
+  az app teljes képernyős marad, ablakváltás után sem ugrik vissza.
+- **Átmenet-zár (v0.3 fix3, `enter_blocked()`):** az app `fs=0 → 1` váltását a figyelő csak
+  nyugalmi állapotban követi. Ablakmód-váltás közben és után `3,5 mp`-ig (az Android állapotfájl
+  időbélyege, amit minden mód- és teljes képernyő-művelet és az osztó leállítása is frissít), futó
+  osztónál, illetve ha az Android kijelzőmérete nem a nyugalmi ablakméret (pl. a `W-A-f` előkészítő
+  `W×(H-4)`), az `fs=1` csak új alapállapot. Ok: a videóoldalon álló YouTube elforgatáskor magától
+  teljes képernyős videóra vált – ez a mi átméretezésünk mellékhatása, nem felhasználói kérés.
+- **Osztott nézet és Waydroid:** a Waydroid a következő configure-nál a megelőző (nudge) méretre ugrik
+  vissza, ezért az osztó az Android ablakot utolsóként méretezi, és ő marad fókuszban
+  (`splitter.placement_steps()`). Az OSK-ablakelkerülő (`osk_proxy.WindowAvoider`) futó osztónál nem
+  méretez, és csak a saját zsugorítását állítja vissza (`still_shrunk()`).
+- **Egeres kilépő csík:** minden bekapcsoláskor új `Gtk.Window`; kiváltáskor nem rejtjük el a mutató
+  alatt (a GTK a mutató alatt elrejtett, majd újra megjelenő felületnél nem ad belépési eseményt).
+
+> Új tokenek indoklása: `wm_bar = 44 dp` (érintési minimum, egyben a fejléc magassága),
+> `wm_btn_w = 48 dp` (a gomb szélesebb, mint magas, így könnyebb eltalálni. `52 dp`-vel az álló,
+> 9:16-os Android-ablakon (`372 px` 720p-n, `558 px` 1080p-n) a labwc elhagyta a `⛶` gombot; `48 dp`-vel
+> az ikon és mind a 6 gombhely kifér, ezt egységteszt őrzi), `wm_btn_gap = 2 dp`, `wm_pad_x = 4 dp`,
+> `wm_glyph = 22 dp` (a `28 dp`-s alsó sávnál kisebb, mert a fejléc másodlagos), `wm_title`
+> (`15 dp` / 600), `RADIUS["wm_window"] = 10 dp` (`cornerRadius`). Színek: `wm_bg` = `wb_bg` (az
+> inaktív fejléc az alsó sávval egy anyag), `wm_active_bg` = `wb_active_bg` (az aktív ablakot a
+> kiemelőszín jelöli), `wm_dim` (inaktív szöveg / ikon, `≥ 4,5:1`), `wm_active_border` (a
+> kiemelőszín nappali / éjszakai árnyalata), `wm_menu_*` (az ablakmenü a `plate` / `sel` színekből).
+> Mért kontraszt: aktív cím `10,9–13,3 : 1`, inaktív cím `4,71 : 1` (Világos) / `5,97 : 1` (Sötét).
+
+### 5. lépcső – Osztó és kártyás Appváltó (v0.3, C + D)
+
+**Osztó (`src/splitter.py`).** A `▭` (vagy az ablakmenü *Osztott nézet* pontja) a két legutóbbi
+ablakot egymás mellé teszi, közéjük `DIV_DP = 24 dp` széles fogantyút (`wm_bg` sáv, `wm_dim`
+pirula, húzás közben `accent_mark`). Húzás a legközelebbi arányra pattan: `30 / 50 / 70 %`;
+duplakopp (< 0,45 mp) = a két oldal cseréje. Az elhelyezés labwc-billentyűparancsokkal megy
+(`UnMaximize` + `ResizeTo` + `MoveTo` a fókuszban lévő ablakra, `display.split_keybinds_xml()`),
+mert a Pi-n nincs `gtk-layer-shell`, és új csomagot nem telepítünk. Az osztó `AlwaysOnTop`
+(különben a szomszéd ablakok átméretező sávja elnyeli az érintést), és kilép, ha a pár egyik
+ablaka eltűnik, teljes méretre vált, vagy egy harmadik app kerül előtérbe. Napló:
+`~/.cache/pi5-touch-home/splitter.log` (64 KB).
+
+**Kártyás Appváltó (`src/app_switcher.py`).** Teljes szélességű alsó panel az alsó sáv fölött:
+fejlécben cím + ablakszám, RAM-sáv (`/proc/meminfo`, `RAM: 3,9 / 8 GB`, `accent_mark` kitöltés),
+`Mind bezárása` (`ds.ConfirmButton`, második koppintásra hat) és tőle elválasztva az `56 dp`-s
+kerek X. Alatta vízszintesen görgethető kártyák (`232 dp` széles, `200 dp` törzs): fej = ikon +
+cím + „forrás, memória”, törzs = az app színe (`is-tint-0..7`, a csempék 8 színe) nagy ikonnal.
+Élőkép nincs: a foreign-toplevel nem ad ablakonkénti képet, a `grim` teljes képernyős mentése
+pedig drága és rossz ablakot mutatna. Kézmozdulatok: koppintás = előtérbe, felfelé söprés
+(> `90 dp`, közben halványul) = bezárás, hosszú nyomás = „Újraindítás?” lap a kártyán. Memória:
+az app folyamatának RSS-e + leszármazottai; Android (közös konténer) és webapp (közös Chromium)
+esetén nem írunk számot, mert félrevezető lenne. Az aktív ablak kártyája `accent_mark` keretet kap.
+Android-ablakoknál (`waydroid.*` és egyablakos `Waydroid` + aktív csomag) az Appváltó szintén a
+dokk/Összes app `android` ikonfeloldását használja (`>= 48 px`), így valódi alkalmazásikon jelenik
+meg általános földgömb helyett.
+
+### 6. lépcső – Gyorsbeállítások központ, fényerő, Most szól, pirula és takarítási zár (v0.3)
+
+**Gyorsbeállítások központ (`src/quick_settings.py`, `gtk4-layer-shell`).** Az alsó `waybar` jobb
+szélén lévő *Gyorsbeállítások* gomb alulról, az alsó sáv fölé nyitja a felületet
+`Gtk4LayerShell.Layer.OVERLAY` rétegen (`KeyboardMode.ON_DEMAND`, `exclusive_zone = -1`), így a háttér-sötétítés (`ds-modal-backdrop`) a teljes képernyőt egyenletesen elsötétíti az alsó sáv (`waybar`) fölött a dokk sávjában is, miközben a `waybar` érintetlen marad, a `.ds-qs-panel` pedig kétlépcsős `box-shadow`-val válik el az időjárás-kártyától és a dokktól.
+Így a panel nem ablak (`toplevel`), nem jelenik meg az Appváltóban, nem zavarja az osztott
+nézetet és a `waydroid-fswatch`-ot, és valódi teljes képernyős Android/Linux appok fölött is
+látszik. *(Fontos technikai szabály: `libgtk4-layer-shell.so.0` betöltése `ctypes.CDLL` +
+`RTLD_GLOBAL` útján, szigorúan a `import gi` előtt történik a `launcher.py` és a `clean_lock.py`
+folyamatokban; globális `LD_PRELOAD` tilos, mert a GTK3-as `waybar` összeomlik tőle.)*
+Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsbeállítások* gomb újbóli
+érintése. Fölépítése fentről lefelé:
+
+1. **21 szegmenses főzőlap-csúszkák (`0..100 %`, `5 %` lépés):** *Hangerő* (`wpctl`, aktív hangkimenet neve),
+   valamint feltételesen a *Fényerő* (csak akkor látszik, ha a kijelzőn van valódi módszer).
+2. **Gyors csempék (`2 + 3` vagy támogatás nélküli Esti fénynél `2 + 2` tabletrács, ≥ 48 dp érintési célpont):**
+   *WiFi* (csatlakozott SSID) és *Bluetooth* (csatlakoztatott eszköz) felül, alul *Némítás*,
+   feltételesen *Esti fény* (csak működő `wlr gamma` esetén) és *Takarítási zár (`30 mp`)*. Rövid koppintás =
+   be/ki váltás, hosszú nyomás = ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`,
+   `hang`, `kijelzo`).
+3. **Feltételes „Most szól” kártya (`src/mpris.py`):** D-Bus MPRIS2 figyelővel cím, előadó és
+   Előző / Lejátszás-Szünet (`media_pause.svg` tömör két egyenes csík) / Következő gombok; csak
+   aktív lejátszónál látszik (`playerctld` és üres/megállított forrás kiszűrve; a Waydroid nem ad
+   MPRIS2 felületet, így Android-média közben rejtve marad).
+
+**Egységes fényerő + esti fény (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
+Automatikus felismerés Pi-függetlenül, kizárólag valódi módszerekkel: `/sys/class/backlight` → DDC/CI
+(`ddcutil`) → `zwlr_gamma_control_manager_v1` (`wlr gamma`). Szoftveres előtét-réteg (`overlay`)
+nincs; ha a kijelző egyik módszert sem támogatja (`method = None`), a korábbi mentett szoftveres
+értékek visszaállnak (`brightness = 100`, `night_light = False`), a Gyorsbeállítások elrejti a
+*Fényerő* csúszkát és az *Esti fény* csempét, a *Beállítások › Kijelző* oldal pedig egyetlen sort
+mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr gamma` működik, az *Esti fény*
+(`3400 K`) és a fényerő közös `compute_combined_factors()` számításon át érvényesül, ezért sosem
+írják felül egymást.
+
+**Közös rendszer-pirula (`src/toast.py`), felső sáv és takarítási zár (`src/clean_lock.py`).**
+- `.ds-toast-win` / `.ds-toast-pill`: `Layer.OVERLAY`, középre igazítva közvetlenül az alsó sáv
+  fölött (`~2 mp`, egyszerre egy, kattintás-/érintés-áteresztő üres `cairo.Region()`-nel és külső
+  margóval a körbefutó árnyék levágása ellen). Jelzések: külső hangerő-változás, WiFi/BT
+  csatlakozás és bontás, takarítási zár feloldása, frissítés kész.
+- **Felső sáv:** a WiFi ikon (`st_wifi_btn`) csatlakozáskor a Bluetooth-hoz hasonló `is-accent`
+  kiemelőszínt kap.
+- **Takarítási zár (`src/clean_lock.py`):** külön `gtk4-layer-shell` folyamat `Layer.OVERLAY`,
+  `exclusive_zone = -1` és `KeyboardMode.EXCLUSIVE` beállítással: a `waybar`-t, az ablakfejléceket
+  és a teljes képernyős Androidot is lezárja `30 mp`-re. Ha a folyamat leáll, a zárfelület
+  azonnal eltűnik (az érintés letiltása sosem ragadhat bent); a végén automatikus feloldás +
+  toast.
+
+**Indítási védelem, biztonságos mód és Chromium PWA-k (`src/safe_mode.py`, `src/launcher-watchdog.sh`, `packages.txt`):**
+- `packages.txt`: `gir1.2-gtk4layershell-1.0` mellett a `libgtk4-layer-shell0` is külön szerepel (Ubuntu 26.10-ben a typelib csomag nem függ tőle közvetlenül).
+- Opcionális modulok (`display_brightness`, `quick_settings`, `toast`, `mpris`, `clean_lock`, `gtk4-layer-shell`) hibája vagy hiánya esetén a launcher naplóz és biztonságosan tovább fut (pl. belső toast-overlay, régi hangerő-panel, belső tisztítási oldal).
+- `pi5-touch-home-launcher.service` (`Restart=on-failure`, `RestartForceExitStatus=SIGTERM`) + `launcher-watchdog.sh`: összeomláskor újraindít, 3 egymást követő sikertelen indítás után pedig a minimális `safe_mode.py` ablakot indítja (elérhető benne a *Beállítások › Rendszer › Frissítés*, a hibanapló, az újrapróbálás és az újraindítás).
+- Chromium PWA (`chrome-*.desktop` a `~/Desktop`, `~/snap/chromium/current/Desktop` és `~/snap/chromium/current/.local/share/applications` mappákból): a `chromium_pwa.ensure_chromium_prefs()` friss telepítésen is beállítja a `custom_chrome_frame=false` értéket (`preload.py` és `config.sh`), a `sync_webapps()` pedig átemeli, kijavítja az ikont, és a `Sync Data/LevelDB`-ből kiolvasott `--app=<start_url>` + `StartupWMClass=chrome-<host>__-Default` (+ rejtett alias `.desktop`) alakba írja át a parancsot, így a PWA-ablak is dupla sáv nélkül a egységes `44 dp`-s `labwc` fejlécet kapja; az *Appváltó* és az *Összes app › Web* szűrő is a PWA saját 512 px-es ikonját jeleníti meg (`music.youtube.*` nem ütközik a `*youtube*` mintával). Chromium policy (`RestoreOnStartup: 5`) + flag-ek (`--disable-features=SessionRestoreInfobar`, `--hide-crash-restore-bubble`) és a `chromium-prefs.py` tiltják a „Ott folytathatja, ahol abbahagyta…” sávot.
+- Magyar ékezetes helynév (`locate.py`, `launcher.py`, `settings.py`, `settings_place.py`, `first_run.py`): az `ip-api.com/?lang=hu` megelőzi az ékezetlen IP-forrásokat, és a nem kézzel (`!manual`) mentett ékezetlen városneveket az Open-Meteo geokódoló (`language=hu`) induláskor ékezetesre javítja.
+
+### Új felületi szabvány (általános)
+
+- Minden új oldal: `ds.Page` + szakaszok; régi `chip`-rácsok helyett `Choice` / `RadioRow`,
+  `Gtk.Scale` helyett `LevelCell`, „Be / Ki” gombpár helyett `SwitchRow`.
+
+## 10. Képernyőképek
+
+Fej nélkül a Pi-n (`~/.cache/pi5-touch-home-test/`), helyben `tests/out/v03b/` (a `tests/out/` és a
+`*.png` a `.gitignore`-ban van: a képeken WiFi- és Bluetooth-nevek látszanak, nem kerülhetnek a
+nyilvános tárolóba). Javított 1. lépcső, 1280×720:
+`b-kijelzo-light-sage.png`, `b-kijelzo-dark-slate.png`, `b-megjelenes-light-teal.png`,
+`b-megjelenes-dark-sage.png`, `b-felbontas-light-slate.png`, `b-felbontas-dark-teal.png`,
+`b-hang-hid-light-teal.png`, `b-hang-hid-dark-slate.png` (híd), `b-fejlesztoi-dark-teal.png`,
+valamint `b-kijelzo-1080-light-teal.png` (FullHD, azonos fizikai méret, éles ikonok).
+
+```
+bash run-headless.sh 1280x720 b-kijelzo-light-sage.png PTH_DEMO_PAGE=settings:kijelzo PTH_DEMO_THEME=light PTH_ACCENT=sage
+```
+
+2. lépcső, A kör (`tests/out/v03c/`, ál `nmcli` / `bluetoothctl` adatokkal): `01-halozat`,
+`02-wifi-lista`, `03-wifi-jelszo`, `04-bluetooth`, `05-wifi-mentett`, `06-hang`,
+`07-hang-vilagos`, `08-kezdolap`, `09-kezdolap-sotet`, `10-csempe-szerkeszto`, `11-android`,
+`12-android-appok`, `13-android-gyari`, `14-rail-fejlesztoi` (a sáv alján lévő kategória is
+látható helyre görgetődik). Egy aloldal-művelet kiváltása képhez: `PTH_DEMO_CALL="halozat._open_password Hálózatnév"`
+(csak `PTH_TEST` mellett).
+
+2. lépcső, B kör (`tests/out/v03d/`, ál `nmcli` / `bluetoothctl` adatokkal, világos és sötét
+vegyesen): `01-szolgaltatasok`, `02-bemondasok`, `03-smb`, `04-smb-jelszo`, `05-ssh`, `06-vnc`,
+`07-hely-ido`, `08-hely`, `09-idozona`, `10-rendszer`, `11-frissites`, `12-orajel`,
+`13-nevjegy`, `14-hang`, `15-halozat` (az A kör apró javításai), `16-fejlesztoi`,
+`17-fejlesztoi-vilagos`, a varázsló öt lépése (`20-varazslo-1-dark` … `24-varazslo-5-dark`,
+váltakozó témával) és `25-varazslo-wifi-jelszo-light` (jelszavas hálózatra koppintva).
+
+```
+bash run-headless.sh 1280x720 21.png PI5TH_FIRST_RUN=1 PI5TH_FIRST_RUN_NOWIFI=1 PI5TH_FIRST_RUN_STEP=1 PTH_DEMO_THEME=light
+bash run-headless.sh 1280x720 25.png PI5TH_FIRST_RUN=1 PI5TH_FIRST_RUN_NOWIFI=1 PTH_DEMO_FR_WIFI_PW=Hálózatnév
+```
+
+Javítókör (`tests/out/v03e/`, 1280×720, ál `nmcli` adatokkal): `01-wifi-dark`,
+`02-felbontas-light` (aloldalak fejlécében csak a cím, nincs vissza gomb), a varázsló öt
+lépése (`03-varazslo-1-dark` … `07-varazslo-5-dark`, egységes „N. lépés, összesen 5”
+számlálóval és `.ds-foot` gombsávval), valamint `08-varazslo-wifi-jelszo-light` (felül
+nyíló jelszómezővel és belső görgetésű WiFi-kártyával).
+
+Kezdőlap a dizájnrendszerben, 1. lépcső (`tests/out/v03f/`, ál `nmcli` / `bluetoothctl`
+adatokkal): `01-kezdolap-dark-sage-720`, `02-kezdolap-light-teal-720`,
+`03-kezdolap-dark-slate-1080`, `04-kezdolap-light-sage-1080`, `05-kezdolap-timer-dark-720`,
+`06-kezdolap-10tiles-light-720`, `07-kezdolap-auto-twilight-720`, valamint a két javítás:
+`08-halozat-wifi-dark-720`, `09-halozat-root-light-720` (egységes Hálózat-összefoglaló) és
+`10-varazslo-5-dark-720`, `11-varazslo-5-light-720` (barátságos tápszöveg + másodlagos
+monospace `usb_max_current_enable=1` sor).
+
+Kezdőlap újratervezése (tablet-elrendezés, `tests/out/v03g/`): `01-kezdolap-dark-hajnali-720`,
+`02-kezdolap-light-erdos-720`, `03-kezdolap-dark-terrakotta-timer-720`,
+`04-kezdolap-light-oboly-10app-720`, `05-kezdolap-dark-offline-720`,
+`06-kezdolap-light-terrakotta-1080`, `07-kezdolap-dark-erdos-10app-1080`, valamint
+`08-megjelenes-dark-720`, `09-megjelenes-light-720` (4 beépített + `~/Könyvtár/Képek` háttérválasztó).
+
+Kezdőlap javítókör (`tests/out/v03h/`): `01-kezdolap-dark-3app-720`,
+`02-kezdolap-light-10app-720`, `03-kezdolap-dark-timer-720`,
+`04-kezdolap-dark-offline-720`, `05-kezdolap-light-3app-1080`,
+`06-kezdolap-dark-10app-1080`, valamint `07-megjelenes-dark-sage-720` és
+`08-megjelenes-light-teal-720` (egységes iPad-ikonkeretek, középre zárt dokk,
+alsó óra, kártyamargó-javítás, állapotos felső sáv és kiemelőszín-minták).
+
+Kezdőlap app-ikonok javítása (`tests/out/v03i/`, minden dokkesethez 3× nagyított `01z`–`05z`
+dokk-kivágással): `01-kezdolap-dark-3app-sage-720`, `02-kezdolap-light-10app-slate-720`,
+`03-kezdolap-dark-10app-teal-720`, `04-kezdolap-light-3app-teal-1080`,
+`05-kezdolap-dark-10app-sage-1080` (egységes adaptív kompozitor `>= 96 px` minőségi kapuval,
+8 beépített app-ikonnal, mindhárom kiemelőszínnel az `Összes app` fehér 3×3 pöttyrácson,
+és pontos felső/alapvonal-igazítással), valamint `06-ikon-csere-dark-720` (*Beállítások ›
+Kezdőlap › Csempe › Ikon cseréje* választó).
+
+Összes app oldal és kör-logó javítás (`tests/out/v03j/`, `01z` + `02s/02z`, `03s/03z`,
+`07s/07z`, `09s/09z` 3× nagyított kivágásokkal): `01-kezdolap-dokk-receptek-720` (tömör
+piros keretet kitöltő Receptek ikon), `02-apps-dark-42app-720`, `03-apps-light-10app-720`,
+`04-apps-dark-3app-720`, `05-apps-light-search-hit-720` (`idojaras` → `Időjárás`),
+`06-apps-dark-search-empty-720`, `07-apps-light-filter-android-720`,
+`08-apps-dark-longpress-720`, `09-apps-light-42app-1080`, `10-apps-dark-10app-1080`.
+
+Összes app javítókör + egységes `ds.Modal` párbeszédablakok (`tests/out/v03k/`):
+`01-apps-dark-10app-720` .. `10-apps-dark-42app-1080` (egysoros vezérlősáv kerekített
+`entry.ds-apps-search` kapszulával, 7–8 oszlopos `60 dp` sűrű rács, magyar szóelválasztás,
+átlátszó világos háttér, színes webapp földgömbök, `Számológép` és `Konzol` ikonkeret-javítás),
+továbbá minden lecserélt felugró ablak sötét + világos témában (`11-modal-tile-apps-dark-720`,
+`12-modal-tile-apps-light-720`, `13-modal-tile-home-dark-720`, `14-modal-tile-home-light-720`,
+`15-modal-power-dark-720`, `16-modal-power-light-720`, `17-modal-ask-dark-720`,
+`18-modal-ask-light-720`), valamint 3× nagyított kivágások (`01z`, `03s/03z`, `04s/04z`,
+`09s/09z`, `11z`, `15z`, `17z`).
+
+Élesben talált hibák javítva (v0.3, `tests/out/v03l/`, 720p, valódi Waydroid-ikonokkal és helyi
+HA-kiszolgálóval): `01-kezdolap-dokk-alap-dark-720`, `02-kezdolap-dokk-indulo-dark-720`,
+`03-kezdolap-dokk-futo-dark-720`, `04-kezdolap-dokk-hibas-dark-720`,
+`05-kezdolap-dokk-futo-light-720`, `06-kezdolap-dokk-indulo-light-720` (és 3× nagyításuk `01z`–`06z`),
+`07-apps-mind-dark-720`, `08-apps-android-light-720`, `09-apps-android-kereses-dark-720`,
+`10-apps-indulo-dark-720` (fejléc `07s`–`10s` és 3× rács `07z`–`10z`).
+
+Kezdőlap – hangerő gyorspanel (v0.3 A változat, `tests/out/v03m/`, 720p és 1080p):
+`01-vol-panel-dark-720`, `02-vol-panel-light-720`, `03-vol-panel-muted-dark-720`,
+`04-vol-panel-muted-light-720`, `05-vol-panel-drag-slate-720`, `06-vol-panel-teal-light-720`,
+`07-vol-panel-dark-1080`, `08-vol-panel-light-1080`, valamint 3× nagyított kivágások (`01z`, `02z`, `03z`, `05z`, `07z`).
+
+Alsó navigációs sáv (waybar) és ideiglenes Appváltó (v0.3, `tests/out/v03n/`, 720p és 1080p):
+`01-kezdolap-dark-sage-720`, `02-kezdolap-light-slate-720`, `03-kezdolap-dark-teal-720`,
+`04-chromium-dark-sage-720`, `05-chromium-light-teal-720`, `06-appvalto-dark-sage-720`,
+`07-appvalto-light-slate-720`, `08-kezdolap-light-sage-1080`, `09-chromium-dark-slate-1080`,
+valamint 3× nagyított alsó sáv kivágások (`01z`–`05z`, `08z`, `09z`).
+
+Alsó navigáció finomítás – ikon-központú sáv, Bal/Közép/Jobb elrendezés, körvonalas házikó és alulról nyíló Appváltó (v0.3, `tests/out/v03o/`, 720p és 1080p):
+`01-kezdolap-bal-dark-sage-720`, `02-kezdolap-kozep-light-slate-720`, `03-kezdolap-jobb-dark-teal-720`,
+`04-chromium-bal-dark-sage-720`, `05-chromium-kozep-light-teal-720`, `06-chromium-jobb-dark-slate-720`,
+`07-appvalto-bal-dark-sage-720`, `08-appvalto-kozep-light-slate-720`, `09-appvalto-jobb-dark-teal-720`,
+`10-megjelenes-light-sage-720`, `11-kezdolap-kozep-light-sage-1080`, `12-chromium-jobb-dark-slate-1080`,
+valamint 3× nagyított alsó sáv kivágások (`01z`–`06z`, `11z`, `12z`).
+
+Ablakfejléc és valódi teljes képernyő (v0.3 A + B, `tests/out/v03p/`, 720p és 1080p, Világos és
+Sötét, előtag: `720p-light-`, `720p-dark-`, `1080p-light-`, `1080p-dark-`). Fej nélküli labwc a
+generált konfiggal, GTK3 próbaablakokkal: `pth-demo` (Linux, szerveroldali fejléc) és
+`waydroid.com.android.vending` (szimulált Android, valódi álló 9:16-os mérettel):
+`android-ablakos` (álló Android elöl, mögötte inaktív Linux fejléc, alul az álló / fekvő gomb),
+`linux-max`, `linux-ablakos` (duplakopp után), `res-utan`, `linux-fs` és `linux-fs-utan`
+(teljes képernyő előtte / utána), `linux-fel-bal`, `linux-fel-jobb`, `ikonmenu-elott`, `ikonmenu`,
+`android-max`, `android-auto-fs` (az app kérte), `android-fs`, `android-fs-utan`, valamint
+3× nagyított fejlécek: `linux-max-fejlec3x`, `linux-inaktiv-fejlec3x`, `linux-fel-jobb-fejlec3x`,
+`android-max-fejlec3x`, `android-allo-fejlec3x`.
+Osztó és Appváltó (C + D, ugyanott): `oszto-50`, `oszto-csere` (duplakopp után), `oszto-30`,
+`oszto-70`, 3× kivágás `oszto-50-3x` / `oszto-30-3x`, `oszto-30-android-fejlec3x`, valamint
+`appvalto` és `appvalto-3x` (kártyás Appváltó, Linux + Android kártya).
+
+Gyorsbeállítások központ, pirula, takarítási zár és Kijelző (v0.3, `tests/out/v03-qs/`, 1280×720,
+Világos és Sötét): `qs-light`, `qs-dark` (látható alsó `waybar`-ral és kiemelt Gyorsbeállítások
+gombbal), `qs-nomedia-dark` (MPRIS nélküli rejtett médialap), `qs-toast-light` (WiFi rendszer-pirula),
+`kijelzo-dark` (*Fényerő és esti fény* szakasz aktív módszerrel), `clean-lock-dark` (teljes
+képernyős takarítási zár), valamint 3× nagyított kivágások (`qs-light-3x`, `qs-dark-3x`,
+`qs-light-tiles-3x`, `qs-dark-tiles-3x`, `qs-toast-light-3x`).
+
+v0.3 javító kör 1 (éles `wayland-0` `grim` képek és 3× kivágások: `tests/out/v03-fix1/`):
+nyitott Gyorsbeállítások (egyenletes sötétítés az alsó sáv fölött, finom panelárnyék, ékezetes
+városnév), teljes képernyős Android (`1280×720`, `(0, 0)`, felső rés és eltolás nélkül),
+Chromium PWA egységes `44 dp` `labwc` fejléccel és dupla sáv nélkül, valamint Appváltó a PWA
+saját ikonjával.
+
+v0.3 javító kör 2 (`tests/out/v03-fix2/`, `tests/live_smoke.py`):
+Android + `labwc` SSD keret- és fejléc-összehangolás kétlépcsős (`h-4` magasság-előkészítés + célméret)
+újrarajzolással minden módváltásnál (`landscape`, `portrait`, `split_left`/`split_right`, teljes
+képernyő előkészítés és duplakopp `title-double-click`), `fullscreen_watch.py` + `fswatch`
+korlátozott geometriai helyreállítással (`cur=WxH`, max 3 próbálkozás), élő
+`ext_image_copy_capture_manager_v1` toplevel-méret ellenőrzés a `live_smoke.py`-ban, valamint
+FreeDesktop `Exec` idézőjelezés (`quote_exec_arg`) a YouTube Music PWA fejlécikonjához.
+
+v0.3 javító kör 3 (`tests/out/v03-fix3/`, `tests/live_smoke.py`): a füstteszt tiszta állapotból
+indul (minden ablak bezárva), és a videóoldalas forgatást (`20b–20e`) is ellenőrzi; két egymás
+utáni éles futás `176 OK, 0 HIBA`.
+
+Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/display.py`, `src/launcher.py`, `tests/out/v03-kb/`):
+- **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
+- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad).
+
+```
+bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
+```

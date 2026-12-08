@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – ideiglenes Appváltó (futó ablakok listája).
+
+Tiszta, moduláris komponens: a későbbi Opus körben a kártyás áttekintőre
+cserélhető a toplevels.py és a waybar érintése nélkül.
+
+GTK nélküli rész (clean_app_label, build_window_entries, find_matching_tile)
+közvetlenül importálható és unittesztelhető.
+"""
+import os
+
+import android as pth_android
+import running_apps as pth_running
+import settings as pth_settings
+import toplevels as pth_toplevels
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+    import app_icons as pth_app_icons  # noqa: E402
+    import design as pth_design  # noqa: E402
+    import ds as pth_ds  # noqa: E402
+    import waybar_nav as pth_waybar_nav  # noqa: E402
+except Exception:  # pragma: no cover - unit tesztek GTK nélkül
+    Gdk = None
+    Gio = None
+    GLib = None
+    Gtk = None
+    pth_app_icons = None
+    pth_design = None
+    pth_ds = None
+    pth_waybar_nav = None
+
+APP_LABELS = {
+    "chromium": "Chromium",
+    "chromium-browser": "Chromium",
+    "google-chrome": "Böngésző",
+    "org.gnome.nautilus": "Fájlok",
+    "nautilus": "Fájlok",
+    "org.gnome.console": "Konzol",
+    "kgx": "Konzol",
+    "org.gnome.calculator": "Számológép",
+    "gnome-calculator": "Számológép",
+    "org.gnome.texteditor": "Szövegszerkesztő",
+    "gnome-text-editor": "Szövegszerkesztő",
+    "org.gnome.loupe": "Képek",
+    "loupe": "Képek",
+    "org.gnome.papers": "Dokumentumok",
+    "papers": "Dokumentumok",
+    "mpv": "Videólejátszó",
+    "waydroid": "Android",
+}
+
+
+def clean_app_label(app_id, title="", matched_tile=None, minimized=False, active=False):
+    """Olvasható magyar másodlagos címke egy futó ablakhoz."""
+    parts = []
+    if matched_tile and matched_tile.get("name"):
+        parts.append(str(matched_tile["name"]))
+    else:
+        aid = str(app_id or "").strip().lower()
+        if aid in APP_LABELS:
+            parts.append(APP_LABELS[aid])
+        elif pth_toplevels.is_android_app_id(aid):
+            parts.append("Android")
+        elif aid.startswith("chrome-"):
+            parts.append("Webalkalmazás")
+        elif aid:
+            parts.append(str(app_id).strip())
+        elif title:
+            parts.append("Alkalmazás")
+    if active:
+        parts.append("Előtérben")
+    elif minimized:
+        parts.append("Háttérben")
+    return " · ".join(parts)
+
+
+def resolve_android_package(app_id, active_pkg=None):
+    """Kinyeri a Waydroid csomagnevet az ablak app_id-ből (vagy az aktív egyablakos csomagból)."""
+    aid = str(app_id or "").strip()
+    low = aid.lower()
+    if low.startswith("waydroid."):
+        return aid.split(".", 1)[1].strip()
+    if low == "waydroid":
+        return str(active_pkg or "").strip()
+    return ""
+
+
+def synthetic_tile_for_entry(entry):
+    """Szintetikus Android csempe-metaadat az Appváltó ikonfeloldásához (nem kitűzött appokhoz is)."""
+    if not entry:
+        return None
+    aid = str(entry.get("app_id") or "").strip()
+    if not pth_toplevels.is_android_app_id(aid):
+        return None
+    pkg = str(entry.get("android_pkg") or "").strip() or resolve_android_package(aid)
+    return {"type": "android", "package": pkg, "name": str(entry.get("title") or "")}
+
+
+def find_matching_tile(win, cfg, android_active_pkg=None):
+    """Megkeresi a futó ablakhoz tartozó kitűzött csempét (ikonhoz/névhez).
+    Pontos egyezés (desktop_id / app_id) előnyt élvez a wildcard mintával szemben."""
+    cfg = cfg or {}
+    tiles = cfg.get("tiles") or []
+    one = [(str(win.get("app_id") or ""), str(win.get("title") or ""))]
+    for exact in (True, False):
+        for t in tiles:
+            if pth_running.is_tile_running(t, cfg, one, android_active_pkg=android_active_pkg, exact_only=exact):
+                return t
+    return None
+
+
+PROC_ALIASES = {
+    "org.gnome.texteditor": "gnome-text-editor",
+    "org.gnome.calculator": "gnome-calculator",
+    "org.gnome.console": "kgx",
+    "org.gnome.nautilus": "nautilus",
+    "org.gnome.loupe": "loupe",
+    "org.gnome.papers": "papers",
+    "chromium-browser": "chromium",
+}
+CARD_TINTS = 8
+
+
+def _hu_num(v, digits=1):
+    return f"{v:.{digits}f}".replace(".", ",")
+
+
+def ram_summary(meminfo_text):
+    """/proc/meminfo → {"label": "RAM: 2,9 / 8 GB", "frac": 0.36} (None, ha nem olvasható)."""
+    vals = {}
+    for line in str(meminfo_text or "").splitlines():
+        key, _, rest = line.partition(":")
+        parts = rest.split()
+        if parts and parts[0].isdigit():
+            vals[key.strip()] = int(parts[0])
+    tot, avail = vals.get("MemTotal"), vals.get("MemAvailable")
+    if not tot or avail is None:
+        return None
+    used_g = (tot - avail) / 1048576.0
+    tot_g = tot / 1048576.0
+    tot_s = str(int(round(tot_g))) if abs(tot_g - round(tot_g)) < 0.35 else _hu_num(tot_g)
+    return {"label": f"RAM: {_hu_num(used_g)} / {tot_s} GB", "frac": max(0.0, min(1.0, (tot - avail) / tot))}
+
+
+def fmt_mem(mb):
+    if mb is None:
+        return ""
+    return f"{_hu_num(mb / 1024.0)} GB" if mb >= 1024 else f"{int(round(mb))} MB"
+
+
+def app_memory_mb(app_id, proc_root="/proc"):
+    """Egy Linux app memóriája (RSS, MB) a folyamatfából: a nevére (comm / program / argumentum)
+    illeszkedő folyamatok és leszármazottaik összege. Android (közös konténer) és webapp
+    (közös Chromium) esetén None – ott appankénti szám nem adható olcsón."""
+    aid = str(app_id or "").strip().lower()
+    if not aid or pth_toplevels.is_android_app_id(aid) or aid.startswith("chrome-"):
+        return None
+    names = {aid, aid.split(".")[-1]}
+    if aid in PROC_ALIASES:
+        names.add(PROC_ALIASES[aid])
+    procs = {}
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return None
+    for d in entries:
+        if not d.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, d, "stat"), encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            with open(os.path.join(proc_root, d, "cmdline"), "rb") as f:
+                args = [a.decode("utf-8", "replace").lower() for a in f.read().split(b"\0") if a]
+            comm = stat[stat.index("(") + 1:stat.rindex(")")].lower()
+            rest = stat[stat.rindex(")") + 2:].split()
+            procs[int(d)] = (int(rest[1]), int(rest[21]), comm, args)
+        except (OSError, ValueError, IndexError):
+            continue
+    roots = set()
+    for pid, (_pp, _rss, comm, args) in procs.items():
+        exe = os.path.basename(args[0]) if args else ""
+        if comm in names or exe in names or any(a in names for a in args[1:4]):
+            roots.add(pid)
+    if not roots:
+        return None
+    tree, grew = set(roots), True
+    while grew:
+        grew = False
+        for pid, (pp, _rss, _c, _a) in procs.items():
+            if pid not in tree and pp in tree:
+                tree.add(pid)
+                grew = True
+    try:
+        page_kb = os.sysconf("SC_PAGE_SIZE") // 1024
+    except (AttributeError, ValueError, OSError):
+        page_kb = 4
+    return sum(procs[p][1] for p in tree) * page_kb / 1024.0
+
+
+def card_tint(app_id):
+    """Az app színkártyájának állandó árnyalata (0..7) az app_id-ből."""
+    return sum(str(app_id or "").encode("utf-8")) % CARD_TINTS
+
+
+def restart_plan(app_id):
+    """Hogyan indítható újra: ("android", csomag) | ("desktop", app_id) | (None, None)."""
+    aid = str(app_id or "").strip()
+    if pth_toplevels.is_android_app_id(aid):
+        pkg = aid.split(".", 1)[1] if aid.lower().startswith("waydroid.") else ""
+        return ("android", pkg) if pkg else (None, None)
+    if aid:
+        return ("desktop", aid)
+    return (None, None)
+
+
+def build_window_entries(windows, cfg=None, android_active_pkg=None):
+    """Előállítja az Appváltó sorait (kiszűrve a Launchert, aktív ablakkal elöl)."""
+    cfg = cfg or {}
+    out = []
+    for w in pth_toplevels.sort_windows(windows or ()):
+        aid = str(w.get("app_id") or "").strip()
+        title = str(w.get("title") or "").strip()
+        if pth_toplevels.is_ignored_window(aid, title):
+            continue
+        tile = find_matching_tile(w, cfg, android_active_pkg=android_active_pkg)
+        display_title = title or (tile.get("name") if tile else "") or APP_LABELS.get(aid.lower()) or aid or "Ablak"
+        sub = clean_app_label(
+            aid,
+            title=display_title,
+            matched_tile=tile,
+            minimized=bool(w.get("minimized")),
+            active=bool(w.get("active")),
+        )
+        out.append({
+            "id": w.get("id"),
+            "app_id": aid,
+            "android_pkg": resolve_android_package(aid, android_active_pkg),
+            "title": display_title,
+            "subtitle": sub,
+            "active": bool(w.get("active")),
+            "minimized": bool(w.get("minimized")),
+            "tile": tile,
+        })
+    return out
+
+
+class AppSwitcher:
+    """Egyszerű, dizájnrendszeres ideiglenes Appváltó ablak."""
+
+    def __init__(self, launcher):
+        self.app = launcher
+        self.visible = False
+        self.win = None
+        self._build()
+
+    def _build(self):
+        dp = pth_ds.dp
+        theme = self.app.current_ds_theme()
+        self.win = Gtk.Window(
+            application=self.app,
+            title="Appváltó",
+            decorated=False,
+            css_classes=["ds", f"ds-{theme}", "ds-switcher-win"],
+        )
+        self.win.set_hide_on_close(True)
+        self.win.connect("close-request", self._on_close_req)
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.win.add_controller(keys)
+
+        self.backdrop = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            hexpand=True,
+            vexpand=True,
+            css_classes=["ds", f"ds-{theme}", "ds-modal-backdrop"],
+        )
+        click = Gtk.GestureClick()
+        click.connect("released", self._on_scrim_click)
+        self.backdrop.add_controller(click)
+
+        # Alulról nyíló, teljes szélességű kártyás panel
+        self.panel = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=dp(14),
+            css_classes=["ds-switcher-panel", "is-cards"],
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.END,
+            vexpand=True,
+        )
+        head = Gtk.Box(spacing=dp(16), valign=Gtk.Align.CENTER)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2))
+        self.title_lbl = pth_ds.label("Futó alkalmazások", ("ds-modal-title",), xalign=0.0, ellipsize=False)
+        self.count_lbl = pth_ds.label("", ("ds-switcher-sub",), xalign=0.0, ellipsize=False)
+        title_box.append(self.title_lbl)
+        title_box.append(self.count_lbl)
+        head.append(title_box)
+
+        # RAM-sáv: „RAM: 2,9 / 8 GB” + vékony szint
+        ram_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6),
+                          hexpand=True, valign=Gtk.Align.CENTER, margin_start=dp(12))
+        self.ram_lbl = pth_ds.label("", ("ds-ram",), xalign=0.0, ellipsize=False)
+        self.ram_bar = Gtk.ProgressBar(css_classes=["ds-ram-bar"], hexpand=True)
+        self.ram_bar.set_size_request(dp(160), -1)
+        ram_box.append(self.ram_lbl)
+        ram_box.append(self.ram_bar)
+        head.append(ram_box)
+
+        self.close_all = pth_ds.ConfirmButton("Mind bezárása", self._close_all,
+                                              confirm_text="Biztosan? Koppints újra")
+        self.close_all.widget.set_valign(Gtk.Align.CENTER)
+        head.append(self.close_all.widget)
+
+        # A panel X-e jól elkülönül a „Mind bezárása” gombtól (nagy rés + semleges kitöltés)
+        self.close_hdr_btn = Gtk.Button(css_classes=["ds-switcher-close", "is-panel-close"],
+                                        valign=Gtk.Align.CENTER, margin_start=dp(28))
+        pth_ds.set_mouse_tooltip(self.win, self.close_hdr_btn, "Appváltó bezárása")
+        self.close_hdr_icon = pth_ds.Icon("nav_close", size_dp=22)
+        self.close_hdr_btn.set_child(self.close_hdr_icon.widget)
+        self.close_hdr_btn.connect("clicked", lambda *_: self.close())
+        head.append(self.close_hdr_btn)
+        self.panel.append(head)
+
+        self.scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            vscrollbar_policy=Gtk.PolicyType.NEVER,
+            propagate_natural_height=True,
+            css_classes=["ds-switcher-scroll", "is-cards"],
+        )
+        self.scroll.set_kinetic_scrolling(True)
+        self.plate = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=dp(14),
+                             css_classes=["ds-card-row"])
+        self.scroll.set_child(self.plate)
+        self.panel.append(self.scroll)
+        self.hint_lbl = pth_ds.label(
+            "Koppints az előtérbe hozáshoz, söpörd felfelé a bezáráshoz, nyomd hosszan az újraindításhoz.",
+            ("ds-switcher-sub",), xalign=0.5, ellipsize=False)
+        self.panel.append(self.hint_lbl)
+
+        self.empty_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=dp(6),
+            css_classes=["ds-switcher-empty"],
+            halign=Gtk.Align.CENTER,
+        )
+        self.empty_title = pth_ds.label("Nincs futó alkalmazás", ("ds-row-title", "ds-strong"),
+                                        xalign=0.5, ellipsize=False)
+        self.empty_sub = pth_ds.label(
+            "Nyiss meg egy alkalmazást a Kezdőlapról vagy az Összes appból.",
+            ("ds-switcher-sub",),
+            xalign=0.5,
+            wrap=True,
+        )
+        self.empty_box.append(self.empty_title)
+        self.empty_box.append(self.empty_sub)
+        self.empty_box.set_visible(False)
+        self.panel.append(self.empty_box)
+
+        self.backdrop.append(self.panel)
+        self.win.set_child(self.backdrop)
+        self.win.set_visible(False)
+        self._paint_colors()
+
+    def _on_close_req(self, *_):
+        self.close()
+        return True
+
+    def _on_key(self, _ctl, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def _on_scrim_click(self, _gesture, _n, x, y):
+        ok, rect = self.panel.compute_bounds(self.backdrop)
+        if ok:
+            if (rect.get_x() <= x <= rect.get_x() + rect.get_width()
+                    and rect.get_y() <= y <= rect.get_y() + rect.get_height()):
+                return
+        self.close()
+
+    def _paint_colors(self):
+        theme = self.app.current_ds_theme()
+        accent = (self.app.settings_dict().get("display") or {}).get("accent")
+        pal = pth_design.palette(theme, accent)
+        self.close_hdr_icon.set_color(pal["fg"])
+        for ic in getattr(self, "_row_close_icons", ()):
+            ic.set_color(pal["fg"])
+
+    def set_theme(self, ds_theme):
+        for target in (self.win, self.backdrop):
+            if target is not None:
+                for t in ("light", "dark"):
+                    pth_ds.set_class(target, f"ds-{t}", t == ds_theme)
+        self._paint_colors()
+
+    def set_animations(self, on):
+        for target in (self.win, self.backdrop):
+            if target is not None:
+                pth_ds.set_class(target, "no-anim", not bool(on))
+
+    def is_visible(self):
+        return bool(self.visible)
+
+    def _resolve_icon_widget(self, entry, icon_dp):
+        dp = pth_ds.dp
+        px = dp(icon_dp)
+        tile = entry.get("tile")
+        aid = entry.get("app_id") or ""
+        tmgr = getattr(self.app, "tiles_mgr", None)
+        if tile is not None and tmgr is not None:
+            return tmgr.build_tile_badge(tile, icon_dp, async_fetch=False)
+        syn_android = synthetic_tile_for_entry(entry)
+        if syn_android is not None and tmgr is not None:
+            return tmgr.build_tile_badge(syn_android, icon_dp, async_fetch=False)
+        if Gio is not None and aid:
+            cand_ids = [aid + ".desktop", aid]
+            # Egyes GTK/GNOME appoknál (pl. kgx ↔ org.gnome.Console) a desktop név eltér
+            alias_map = {
+                "kgx": "org.gnome.Console.desktop",
+                "nautilus": "org.gnome.Nautilus.desktop",
+                "gnome-calculator": "org.gnome.Calculator.desktop",
+                "gnome-text-editor": "org.gnome.TextEditor.desktop",
+                "loupe": "org.gnome.Loupe.desktop",
+                "papers": "org.gnome.Papers.desktop",
+            }
+            if aid.lower() in alias_map:
+                cand_ids.insert(0, alias_map[aid.lower()])
+            for cand in cand_ids:
+                try:
+                    info = Gio.DesktopAppInfo.new(cand)
+                except Exception:
+                    info = None
+                if info is not None and tmgr is not None:
+                    syn_tile = {"type": "app", "desktop_id": info.get_id() or cand, "name": entry["title"]}
+                    return tmgr.build_tile_badge(syn_tile, icon_dp, async_fetch=False)
+                if info is not None and info.get_icon() is not None:
+                    img = Gtk.Image.new_from_gicon(info.get_icon())
+                    img.set_pixel_size(px)
+                    img.set_size_request(px, px)
+                    return img
+        if aid.lower() in ("chromium", "chromium-browser", "google-chrome") and tmgr is not None:
+            return tmgr.build_tile_badge({"type": "browser", "name": entry["title"]}, icon_dp, async_fetch=False)
+        if pth_toplevels.is_android_app_id(aid):
+            ic_name = "android"
+        elif aid.startswith("chrome-"):
+            ic_name = "app_browser"
+        else:
+            ic_name = "nav_switcher"
+        frame = pth_ds.dock_frame_box(px, extra_css=("is-neutral",))
+        ic = pth_ds.Icon(ic_name, size_dp=max(18, round(icon_dp * 0.65)))
+        pal = pth_design.palette(
+            self.app.current_ds_theme(),
+            (self.app.settings_dict().get("display") or {}).get("accent"),
+        )
+        ic.set_color(pal["glass_fg"])
+        pth_ds.center_in_frame(frame, ic.widget)
+        return frame
+
+    def _populate(self):
+        dp = pth_ds.dp
+        ch = self.plate.get_first_child()
+        while ch is not None:
+            nxt = ch.get_next_sibling()
+            self.plate.remove(ch)
+            ch = nxt
+        self._row_close_icons = []
+        self.close_all.reset()
+
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as f:
+                ram = ram_summary(f.read())
+        except OSError:
+            ram = None
+        self.ram_lbl.set_label(ram["label"] if ram else "RAM: –")
+        self.ram_bar.set_fraction(ram["frac"] if ram else 0.0)
+
+        wins = pth_toplevels.list_windows()
+        active_pkg = ""
+        if any(str(w.get("app_id") or "").strip().lower() == "waydroid" for w in wins):
+            active_pkg = (pth_android.get_runtime_state() or {}).get("package") or ""
+        entries = build_window_entries(wins, self.app.settings_dict(), android_active_pkg=active_pkg)
+        n = len(entries)
+        self.count_lbl.set_label(f"{n} nyitott ablak" if n > 0 else "Nincs nyitott alkalmazásablak")
+        self.scroll.set_visible(n > 0)
+        self.hint_lbl.set_visible(n > 0)
+        self.close_all.widget.set_visible(n > 1)
+        self.empty_box.set_visible(n == 0)
+        for e in entries:
+            self.plate.append(self._build_card(e))
+
+    def _build_card(self, e):
+        dp = pth_ds.dp
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(10),
+                       css_classes=["ds-card"] + (["is-active"] if e["active"] else []),
+                       width_request=dp(232))
+        head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER)
+        head.append(self._resolve_icon_widget(e, 32))
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1), hexpand=True)
+        txt.append(pth_ds.label(e["title"], ("ds-card-title",), xalign=0.0))
+        mem = fmt_mem(app_memory_mb(e["app_id"]))
+        sub = e["subtitle"] + (f", {mem}" if mem else "")
+        txt.append(pth_ds.label(sub, ("ds-card-sub",), xalign=0.0))
+        head.append(txt)
+        card.append(head)
+
+        # Színkártya + nagy ikon (élőkép helyett: olcsó, és Androidon sem fekete)
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                       css_classes=["ds-card-body", f"is-tint-{card_tint(e['app_id'])}"],
+                       height_request=dp(200))
+        big = self._resolve_icon_widget(e, 72)
+        big.set_halign(Gtk.Align.CENTER)
+        big.set_valign(Gtk.Align.CENTER)
+        big.set_vexpand(True)
+        body.append(big)
+        stack.add_named(body, "card")
+
+        kind, _arg = restart_plan(e["app_id"])
+        ask = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(10),
+                      css_classes=["ds-card-body", "is-ask"], valign=Gtk.Align.FILL)
+        ask_lbl = pth_ds.label("Újraindítod az appot?" if kind else "Ez az app innen nem indítható újra.",
+                               ("ds-card-title",), xalign=0.5, wrap=True, ellipsize=False)
+        ask_lbl.set_vexpand(True)
+        ask_lbl.set_valign(Gtk.Align.END)
+        ask.append(ask_lbl)
+        btns = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER, vexpand=True, valign=Gtk.Align.START)
+        if kind:
+            btns.append(pth_ds.button("Újraindítás", lambda ent=e: self._restart(ent), kind="primary"))
+        btns.append(pth_ds.button("Mégse", lambda st=stack: st.set_visible_child_name("card")))
+        ask.append(btns)
+        stack.add_named(ask, "ask")
+        stack.set_visible_child_name("card")
+        card.append(stack)
+
+        state = {"moved": False}
+        drag = Gtk.GestureDrag()
+
+        def on_update(_g, dx, dy):
+            if abs(dy) > dp(10) or abs(dx) > dp(10):
+                state["moved"] = True
+            if dy < 0 and abs(dy) > abs(dx):
+                _g.set_state(Gtk.EventSequenceState.CLAIMED)
+                card.set_opacity(max(0.25, 1.0 + dy / float(dp(260))))
+
+        def on_end(_g, dx, dy):
+            if dy < -dp(90) and abs(dy) > abs(dx):
+                card.set_opacity(0.0)
+                self._on_close_entry(e)
+            else:
+                card.set_opacity(1.0)
+        drag.connect("drag-update", on_update)
+        drag.connect("drag-end", on_end)
+        body.add_controller(drag)
+
+        tap = Gtk.GestureClick()
+
+        def on_tap_begin(*_):
+            state["moved"] = False
+
+        def on_tap(*_):
+            if not state["moved"] and stack.get_visible_child_name() == "card":
+                self._on_pick(e)
+        tap.connect("pressed", on_tap_begin)
+        tap.connect("released", on_tap)
+        body.add_controller(tap)
+
+        lp = Gtk.GestureLongPress()
+        lp.connect("pressed", lambda *_: (state.update(moved=True), stack.set_visible_child_name("ask")))
+        body.add_controller(lp)
+        return card
+
+    def _close_all(self):
+        for e in build_window_entries(pth_toplevels.list_windows(), self.app.settings_dict()):
+            pth_toplevels.close_window(e)
+        GLib.timeout_add(300, lambda: (self.close(), False)[1])
+
+    def _restart(self, entry):
+        """Hosszú nyomás → Újraindítás: Androidon force-stop + indítás, Linuxon bezárás és
+        újraindítás a .desktop bejegyzésből, amint az ablak eltűnt."""
+        kind, arg = restart_plan(entry.get("app_id"))
+        here = os.path.dirname(os.path.abspath(__file__))
+        self.close()
+        if kind == "android":
+            andr = os.path.join(here, "android.py")
+            import subprocess
+            subprocess.Popen(["sh", "-c", 'python3 "$1" close-active; sleep 1; python3 "$1" launch "$2"',
+                              "pth-restart", andr, arg],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return
+        info = None
+        for cand in (arg + ".desktop", PROC_ALIASES.get(arg.lower(), arg) + ".desktop"):
+            try:
+                info = Gio.DesktopAppInfo.new(cand)
+            except Exception:
+                info = None
+            if info is not None:
+                break
+        pth_toplevels.close_window(entry)
+        if info is None:
+            return
+        tries = {"n": 0}
+
+        def relaunch():
+            tries["n"] += 1
+            still = any(w.get("app_id") == arg for w in pth_toplevels.list_windows())
+            if still and tries["n"] < 30:
+                return True
+            try:
+                info.launch([], None)
+            except Exception:
+                pass
+            return False
+        GLib.timeout_add(200, relaunch)
+
+    def _on_pick(self, entry):
+        self.close()
+        pth_toplevels.activate_window(entry)
+
+    def _on_close_entry(self, entry):
+        pth_toplevels.close_window(entry)
+
+        def after_close():
+            if not self.visible:
+                return False
+            if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+                # Tesztben PTH_TEST_TOPLEVELS statikus – azonnal frissítünk / zárunk
+                self.close()
+                return False
+            wins = pth_toplevels.list_windows()
+            if not build_window_entries(wins, self.app.settings_dict()):
+                self.close()
+            else:
+                self._populate()
+            return False
+
+        GLib.timeout_add(140, after_close)
+
+    def apply_nav_align(self, align=None):
+        """A kártyás panel teljes szélességű (alul, a sáv fölött): az elrendezés nem mozgatja."""
+        if self.panel is not None:
+            self.panel.set_halign(Gtk.Align.FILL)
+
+    def open(self):
+        self.set_theme(self.app.current_ds_theme())
+        self.apply_nav_align()
+        self.visible = True
+        self._populate()
+        self.backdrop.remove_css_class("is-open")
+        size = os.environ.get("PTH_SIZE")
+        if size and "x" in size:
+            w, h = (int(v) for v in size.split("x"))
+            self.win.set_default_size(w, h)
+        else:
+            self.win.maximize()
+        self.win.set_visible(True)
+        self.win.present()
+        self.backdrop.add_css_class("is-open")
+        if hasattr(self.app, "sync_nav_state"):
+            self.app.sync_nav_state()
+
+    def close(self):
+        self.visible = False
+        self.backdrop.remove_css_class("is-open")
+        if self.win is not None:
+            self.win.set_visible(False)
+        if hasattr(self.app, "sync_nav_state"):
+            self.app.sync_nav_state()
+
+    def toggle(self):
+        if self.visible:
+            self.close()
+        else:
+            self.open()

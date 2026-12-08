@@ -4,10 +4,10 @@
 #  Alap: Ubuntu Server 64 bit (Pi 5), Pi Imagerrel írva (WiFi + SSH + felhasználó).
 #
 #  Futtatás (a Pi-n, SSH-n keresztül):
-#     sudo bash ~/pi5-touch-home/setup.sh [--non-official-psu]
+#     sudo bash ~/pi5-touch-home/setup.sh [--non-official-psu] [--with-desktop]
 #
 #  Mit csinál:
-#   - packages.txt csomagjainak telepítése (GNOME, labwc, greetd, waybar, stb.)
+#   - packages.txt csomagjainak telepítése (labwc, greetd, waybar, stb.; --with-desktop: + GNOME)
 #   - Chromium (snap) és Waydroid (Android, opcionális)
 #   - Pi5 Touch Home felület beállítása (config.sh)
 #   - automatikus belépés (greetd), NetworkManager, Bluetooth, SSH
@@ -21,12 +21,15 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 export DEBIAN_FRONTEND=noninteractive
 
 NON_OFFICIAL_PSU=0
+WITH_DESKTOP=0
 for arg in "$@"; do
     case "$arg" in
         --non-official-psu) NON_OFFICIAL_PSU=1 ;;
+        --with-desktop) WITH_DESKTOP=1 ;;
         -h|--help)
-            echo "Használat: sudo bash $0 [--non-official-psu]"
+            echo "Használat: sudo bash $0 [--non-official-psu] [--with-desktop]"
             echo "  --non-official-psu  beírja az usb_max_current_enable=1 sort a config.txt-be"
+            echo "  --with-desktop      telepíti a GNOME asztali környezetet is (ubuntu-desktop-minimal)"
             exit 0 ;;
         *) echo "Ismeretlen kapcsoló: $arg" >&2; exit 64 ;;
     esac
@@ -97,16 +100,32 @@ if command -v cloud-init >/dev/null 2>&1; then
     timeout 900 cloud-init status --wait >/dev/null 2>&1 || true
 fi
 APT_LOCK_WAIT=(-o DPkg::Lock::Timeout=900)
-apt-get "${APT_LOCK_WAIT[@]}" update
-apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade
+if ! apt-get "${APT_LOCK_WAIT[@]}" update; then
+    echo "!! HIBA: a csomaglista frissítése sikertelen – ellenőrizd a hálózatot." >&2
+    exit 1
+fi
+if ! apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade; then
+    echo "!! HIBA: a teljes rendszerfrissítés sikertelen." >&2
+    exit 1
+fi
 timedatectl set-timezone Europe/Budapest || true
 
 # ---------------------------------------------------------------------
 log "2/8 Csomagok telepítése (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
 PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
+EXTRA_APT=""
+if [ "$WITH_DESKTOP" = 1 ]; then
+    PKGS="$PKGS ubuntu-desktop-minimal"
+elif ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
+    # A nautilus ajánlja az xdg-desktop-portal-gnome csomagot, ami behúzná a gnome-shell/gdm3-at.
+    EXTRA_APT="xdg-desktop-portal-gnome-"
+fi
 # shellcheck disable=SC2086  # szándékos szóbontás: a csomaglista elemei külön argumentumok
-apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS
+if ! apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT; then
+    echo "!! HIBA: a packages.txt csomagjainak telepítése sikertelen – a telepítés megállt." >&2
+    exit 1
+fi
 
 log "3/8 Chromium"
 # Friss image-en a snapd első indításkori „seed” folyamata még tarthat
@@ -180,9 +199,13 @@ esac
 # telepítésnél nem maradna grafikus belépő)
 if [ "$DM_OK" = 1 ] && grep -qF '/opt/pi5-touch-home/start-session' /etc/greetd/config.toml &&
    [ "$(systemctl is-enabled greetd 2>/dev/null)" = enabled ]; then
-    systemctl disable gdm3 2>/dev/null || true
+    if systemctl cat gdm3.service >/dev/null 2>&1; then
+        systemctl disable gdm3 2>/dev/null || true
+    fi
 else
-    warn "A greetd beállítása nem ellenőrizhető – a gdm3 bekapcsolva marad"
+    if systemctl cat gdm3.service >/dev/null 2>&1; then
+        warn "A greetd beállítása nem ellenőrizhető – a gdm3 bekapcsolva marad"
+    fi
 fi
 
 # ---------------------------------------------------------------------

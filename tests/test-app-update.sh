@@ -303,12 +303,12 @@ import os, sys, types
 sys.path.insert(0, sys.argv[1])
 import updates
 
-class Lbl:
-    def set_label(self, _t): pass
-
+said = []
 p = updates.UpdatesPanel.__new__(updates.UpdatesPanel)
 p.m = types.SimpleNamespace(SETTINGS={"updates": {"dev_channel": False}})
-p.app = types.SimpleNamespace(settings_ui=types.SimpleNamespace(sys_cfg_status=Lbl()))
+p.app = types.SimpleNamespace()
+p.page = None
+p.say = said.append          # a Rendszer › Frissítés lap fejléce helyett
 p.refresh = lambda: None
 p.app_state = None
 p.app_checking = True

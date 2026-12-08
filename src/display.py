@@ -32,7 +32,15 @@ import sys
 import tempfile
 import time
 
+try:
+    import design as pth_design
+    import settings as pth_settings
+except ImportError:  # pragma: no cover - izolált tesztkörnyezet
+    pth_design = None
+    pth_settings = None
+
 BASE_W = 1920
+DEFAULT_MODE = "1280x720"
 CHOICES = [(1920, 1080), (1280, 720)]
 CHROME_BASE = 1.25
 SQUEEK_BASE = 0.62
@@ -126,7 +134,7 @@ def run(cmd, timeout=10):
 
 def state():
     s = load(STATE, {})
-    s.setdefault("mode", "1920x1080")
+    s.setdefault("mode", DEFAULT_MODE)
     s.setdefault("scale_factor", 1.0)
     return s
 
@@ -136,7 +144,7 @@ def parse_mode(m):
         w, h = (int(v) for v in str(m).split("x"))
         return w, h
     except ValueError:
-        return BASE_W, 1080
+        return 1280, 720
 
 
 def ui_scale(width, factor):
@@ -224,14 +232,18 @@ def gsettings_get(schema, key):
     return out.strip() if rc == 0 else None
 
 
-TITLEBAR_BTN_W = 96
-TITLEBAR_BTN_H = 72
-TITLEBAR_PAD_H = 4
-MIN_BTN_H = 48
+# Az ablakfejléc (labwc) méretei FullHD-képpontban (= dp × 1,5); a pontos értékeket a
+# design.wm_metrics() adja, ez csak tartalék, ha a design modul nem tölthető be.
+TITLEBAR_BTN_W = 72
+TITLEBAR_BTN_H = 66
+TITLEBAR_PAD_H = 0
+MIN_BTN_H = 44
 
 
 def titlebar_height(s):
-    """A labwc felső sáv (3 gomb) teljes magassága px-ben az aktuális UI_SCALE mellett."""
+    """A labwc fejléc teljes magassága px-ben az aktuális UI_SCALE mellett."""
+    if pth_design is not None:
+        return pth_design.wm_metrics(s)["bar"]
     btn_h = max(MIN_BTN_H, px(TITLEBAR_BTN_H, s))
     pad_h = px(TITLEBAR_PAD_H, s)
     return btn_h + 2 * pad_h
@@ -247,10 +259,43 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
 
 
 def android_keybinds_xml(w, h, dock_h, bar_h=54):
-    """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló váltásához."""
+    """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló/teljes képernyő váltásához."""
     pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
-    rw = max(240, int(w) - 2)
+    ww = max(240, int(w))
+    ch_nudge = max(200, int(client_h) - 4)
+    fw, fh = max(240, int(w)), max(200, int(h))
+    fh_nudge = max(200, fh - 4)
     return (
+        '    <keybind key="W-A-f" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{fw}" height="{fh_nudge}" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-0" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{fw}" height="{fh}" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-d" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{ch_nudge}" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
         '    <keybind key="W-A-l" overrideInhibition="yes">\n'
         '      <action name="ForEach">\n'
         '        <query identifier="waydroid*" />\n'
@@ -262,8 +307,18 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
-        f'          <action name="ResizeTo" width="{rw}" height="{client_h}" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{ch_nudge}" />\n'
         '          <action name="Maximize" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-q" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        f'          <action name="ResizeTo" width="{pw}" height="{ch_nudge}" />\n'
+        f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
         '        </then>\n'
         '      </action>\n'
         '    </keybind>\n'
@@ -280,6 +335,48 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
     )
 
 
+def osk_keybinds_xml(s, w, h, dock_h, bar_h, factor=1.0):
+    """labwc billentyűparancsok normál Linux/Chromium ablak átméretezéséhez az OSK fölé (W-C-A-k / j)."""
+    border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
+    usable_h = max(200, int(h) - int(dock_h))
+    kb_h = round(int(h) * 0.50 * max(0.8, min(1.3, float(factor))))
+    osk_client_h = max(120, usable_h - kb_h - max(0, int(bar_h)) - 2 * border)
+    ww = max(240, int(w))
+    return (
+        '    <keybind key="W-C-A-k" overrideInhibition="yes">\n'
+        '      <action name="If">\n'
+        '        <query identifier="io.pi5touchhome.Launcher" />\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <else>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{osk_client_h}" />\n'
+        '        </else>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-C-A-j" overrideInhibition="yes">\n'
+        '      <action name="If">\n'
+        '        <query identifier="io.pi5touchhome.Launcher" />\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <else><action name="Maximize" /></else>\n'
+        '      </action>\n'
+        '    </keybind>'
+    )
+
+
+def split_keybinds_xml(s, w, h, dock_h, bar_h):
+    """Az osztó (splitter.py) rejtett elhelyezési billentyűi; üres, ha a modul nem tölthető be."""
+    try:
+        import splitter as pth_splitter
+    except Exception:
+        return ""
+    border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
+    div_w = pth_design.dp(pth_splitter.DIV_DP, s) if pth_design is not None else 24
+    kb = pth_splitter.keybinds_xml(w, h, dock_h, bar_h, border, div_w)
+    nudge = pth_splitter.nudge_keybinds_xml(w, h, dock_h, bar_h, border, div_w) if hasattr(pth_splitter, "nudge_keybinds_xml") else ""
+    return (kb + "\n" + nudge) if nudge else kb
+
+
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
     """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz (szerver oldali felső sávval)."""
     return '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
@@ -294,6 +391,148 @@ def _active_dims(st, cur=None):
     return parse_mode(st["mode"])
 
 
+def _waybar_theme_and_accent():
+    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a waybarhoz."""
+    cfg = pth_settings.load() if pth_settings is not None else {}
+    demo_t = os.environ.get("PTH_DEMO_THEME")
+    mode = demo_t if demo_t in ("light", "dark", "auto") else (
+        pth_design.theme_mode(cfg) if pth_design is not None else "auto"
+    )
+    if mode in ("light", "dark"):
+        tname = mode
+    else:
+        # Gyors becslés indításkor; a launcher _recolor() a valódi napállással finomítja
+        hr = time.localtime().tm_hour
+        tname = "light" if 7 <= hr < 18 else "dark"
+    disp = (cfg.get("display") or {}) if isinstance(cfg, dict) else {}
+    accent = os.environ.get("PTH_ACCENT") or disp.get("accent")
+    demo_align = os.environ.get("PTH_DEMO_NAV_ALIGN")
+    align = (demo_align if demo_align in ("left", "center", "right")
+             else (pth_design.nav_align_mode(cfg) if pth_design is not None else "left"))
+    return tname, accent, align
+
+
+def _icon_source_dir():
+    tpl_icons = os.path.join(TPL, "icons")
+    if os.path.isdir(tpl_icons):
+        return tpl_icons
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
+
+
+def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None):
+    """Legenerálja a téma-, szín- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
+
+    Visszaadja, hogy változott-e bármelyik fájl.
+    """
+    if pth_design is None:
+        return False
+    def_t, def_acc, def_align = _waybar_theme_and_accent()
+    if theme_name not in ("light", "dark"):
+        theme_name = def_t
+    if accent is None:
+        accent = def_acc
+    if nav_align not in ("left", "center", "right"):
+        nav_align = def_align
+    dst = os.path.join(CFG_DIR, "waybar")
+    icons_dst = os.path.join(dst, "icons")
+    os.makedirs(icons_dst, exist_ok=True)
+    src_icons = _icon_source_dir()
+    icon_px = max(1, int(pth_design.SIZE["wb_icon"] * pth_design.dp_factor(s) + 0.5))
+    changed = False
+    app_dir = os.environ.get("PTH_APP_DIR", "/opt/pi5-touch-home")
+    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir),
+                      ensure_ascii=False, indent=2) + "\n"
+    changed |= write(os.path.join(dst, "config.jsonc"), conf)
+    for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name, accent):
+        src_p = os.path.join(src_icons, f"{svg_name}.svg")
+        try:
+            svg_src = _read_text(src_p)
+            rendered = pth_design.icon_svg(svg_src, color, icon_px)
+            changed |= write(os.path.join(icons_dst, out_name), rendered)
+        except (OSError, ValueError):
+            pass
+    css = pth_design.build_waybar_css(s, theme_name, accent, icon_dir=icons_dst, nav_align=nav_align)
+    changed |= write(os.path.join(dst, "style.css"), css)
+    return changed
+
+
+def _data_home():
+    return os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+
+
+def labwc_theme_dir():
+    """A saját labwc téma mappája (themerc + gombképek); az rc.xml <theme><name> erre mutat."""
+    name = pth_design.WM_THEME_NAME if pth_design is not None else "pi5-touch-home"
+    return os.path.join(_data_home(), "themes", name, "labwc")
+
+
+def sync_labwc_style(s, theme_name=None, accent=None):
+    """Legenerálja a dizájnrendszert követő labwc témát: themerc-override (méretek, színek)
+    a konfigurációs mappába, themerc + saját vonalas gombképek a témamappába.
+
+    Visszaadja, hogy változott-e bármelyik fájl (akkor labwc --reconfigure kell)."""
+    if pth_design is None:
+        return False
+    def_t, def_acc, _align = _waybar_theme_and_accent()
+    if theme_name not in ("light", "dark"):
+        theme_name = def_t
+    if accent is None:
+        accent = def_acc
+    themerc = pth_design.build_labwc_themerc(s, theme_name, accent)
+    changed = write(os.path.join(CFG_DIR, "labwc", "themerc-override"), themerc)
+    tdir = labwc_theme_dir()
+    os.makedirs(tdir, exist_ok=True)
+    changed |= write(os.path.join(tdir, "themerc"), themerc)
+    src_icons = _icon_source_dir()
+    sources = {}
+    for _name, icon in pth_design.WM_BUTTONS:
+        if icon in sources:
+            continue
+        try:
+            sources[icon] = _read_text(os.path.join(src_icons, f"{icon}.svg"))
+        except OSError as e:
+            log(f"labwc gombikon hiányzik: {e}")
+            return changed
+    try:
+        files = pth_design.wm_button_files(sources, s, theme_name, accent)
+    except ValueError as e:
+        log(f"labwc gombikon: {e}")
+        return changed
+    for fname, svg in files.items():
+        changed |= write(os.path.join(tdir, fname), svg)
+    return changed
+
+
+def _no_reload():
+    return bool(os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"))
+
+
+def reload_waybar():
+    """Újratölti a futó waybar stílusát és ikonjait (SIGUSR2)."""
+    if os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
+        return
+    run(["pkill", "-USR2", "-u", str(os.getuid()), "-x", "waybar"], 3)
+
+
+def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
+    """Téma-, szín- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
+    st = state()
+    cur = current()
+    w, _h = _active_dims(st, cur=cur)
+    s = ui_scale(w, st["scale_factor"])
+    changed = False
+    if sync_waybar_style(s, theme_name=theme_name, accent=accent, nav_align=nav_align):
+        if reload_bar:
+            reload_waybar()
+        changed = True
+    # Ugyanaz a téma és kiemelőszín az ablakfejlécen (labwc); csak változáskor tölt újra
+    if sync_labwc_style(s, theme_name=theme_name, accent=accent):
+        if reload_bar and not _no_reload():
+            reconfigure_labwc()
+        changed = True
+    return changed
+
+
 def generate(s, factor, width=None, height=None):
     """Minden méretfüggő beállítás a megadott UI_SCALE-hez. Visszaadja, hogy a
     labwc beállításai változtak-e (akkor labwc --reconfigure kell)."""
@@ -306,36 +545,58 @@ def generate(s, factor, width=None, height=None):
         w, h = int(width), int(height)
 
     # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
-    dock_h = max(1, round(88 * s))
+    dock_h = (pth_design.dp(pth_design.SIZE["wb_height"], s)
+              if pth_design is not None else max(1, round(84 * s)))
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
-        conf = _read_text(os.path.join(src, "config.jsonc"))
-        conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
-                      lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
-        write(os.path.join(dst, "config.jsonc"), conf)
-        write(os.path.join(dst, "style.css"),
-              scale_px(_read_text(os.path.join(src, "style.css")), s))
-        try:
-            wb = json.loads(conf)
-            if isinstance(wb.get("height"), int) and wb["height"] > 0:
-                dock_h = wb["height"]
-        except ValueError:
-            pass
+        if pth_design is not None:
+            tname, accent, align = _waybar_theme_and_accent()
+            sync_waybar_style(s, theme_name=tname, accent=accent, nav_align=align)
+            try:
+                wb = json.loads(_read_text(os.path.join(dst, "config.jsonc")))
+                if isinstance(wb.get("height"), int) and wb["height"] > 0:
+                    dock_h = wb["height"]
+            except (OSError, ValueError):
+                pass
+        else:
+            conf = _read_text(os.path.join(src, "config.jsonc"))
+            app_dir = os.environ.get("PTH_APP_DIR")
+            if app_dir:
+                for mod in ("nav.py", "waybar_nav.py"):
+                    conf = conf.replace(f"/opt/pi5-touch-home/{mod}", os.path.join(app_dir, mod))
+            conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
+                          lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
+            write(os.path.join(dst, "config.jsonc"), conf)
+            write(os.path.join(dst, "style.css"),
+                  scale_px(_read_text(os.path.join(src, "style.css")), s))
+            try:
+                wb = json.loads(conf)
+                if isinstance(wb.get("height"), int) and wb["height"] > 0:
+                    dock_h = wb["height"]
+            except ValueError:
+                pass
     except OSError as e:
         log(f"waybar sablon: {e}")
 
     # labwc: a /opt/pi5-touch-home/labwc sablonból
     src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
     try:
-        theme = _read_text(os.path.join(src, "themerc-override"))
-        def _scale_theme(m):
-            key, val = m.group(1), px(int(m.group(2)), s)
-            if key in ("window.button.height", "window.button.width"):
-                val = max(MIN_BTN_H, val)
-            return f"{key}: {val}"
-        theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
-                       r"\.(?:height|width)):\s*(\d+)",
-                       _scale_theme, theme, flags=re.M)
+        if pth_design is not None:
+            # A dizájnrendszer témája (méretek + színek); a gombképek a témamappába kerülnek
+            tname, accent, _align = _waybar_theme_and_accent()
+            changed |= sync_labwc_style(s, theme_name=tname, accent=accent)
+            theme = pth_design.build_labwc_themerc(s, tname, accent)
+        else:
+            theme = _read_text(os.path.join(src, "themerc-override"))
+
+            def _scale_theme(m):
+                key, val = m.group(1), px(int(m.group(2)), s)
+                if key in ("window.button.height", "window.button.width"):
+                    val = max(MIN_BTN_H, val)
+                return f"{key}: {val}"
+            theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
+                           r"\.(?:height|width)):\s*(\d+)",
+                           _scale_theme, theme, flags=re.M)
         bar_h = titlebar_height(s)
         m_bh = re.search(r"^window\.button\.height:\s*(\d+)", theme, flags=re.M)
         m_ph = re.search(r"^window\.titlebar\.padding\.height:\s*(\d+)", theme, flags=re.M)
@@ -345,7 +606,7 @@ def generate(s, factor, width=None, height=None):
         rc_xml = _read_text(os.path.join(src, "rc.xml"))
         rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
                         rc_xml)
-        rc_xml = re.sub(r"<(cornerRange|minimumArea)>(\d+)</\1>",
+        rc_xml = re.sub(r"<(cornerRange|minimumArea|cornerRadius)>(\d+)</\1>",
                         lambda m: (f"<{m.group(1)}>{px(int(m.group(2)), s)}</{m.group(1)}>"
                                    if int(m.group(2)) > 0 else m.group(0)),
                         rc_xml)
@@ -353,6 +614,12 @@ def generate(s, factor, width=None, height=None):
                         lambda m: f'<range inner="{px(int(m.group(1)), s)}" outer="{px(int(m.group(2)), s)}" />',
                         rc_xml)
         android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h)
+        split_kb = split_keybinds_xml(s, w, h, dock_h, bar_h)
+        if split_kb:
+            android_kb = android_kb + "\n" + split_kb
+        osk_kb = osk_keybinds_xml(s, w, h, dock_h, bar_h, factor=factor)
+        if osk_kb:
+            android_kb = android_kb + "\n" + osk_kb
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h)
@@ -363,6 +630,12 @@ def generate(s, factor, width=None, height=None):
         changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
         changed |= write(os.path.join(dst, "autostart"),
                          _read_text(os.path.join(src, "autostart")))
+        menu_src = os.path.join(src, "menu.xml")
+        if os.path.isfile(menu_src):
+            changed |= write(os.path.join(dst, "menu.xml"), _read_text(menu_src))
+        env_src = os.path.join(src, "environment")
+        if os.path.isfile(env_src):
+            changed |= write(os.path.join(dst, "environment"), _read_text(env_src))
         changed |= write(os.path.join(dst, "themerc-override"), theme)
     except OSError as e:
         log(f"labwc sablon: {e}")

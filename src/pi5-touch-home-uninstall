@@ -62,7 +62,7 @@ echo "================================================================"
 echo
 echo "Visszavett rendszerbeállítások:"
 echo "  - $APP és /usr/local/bin/pi5-touch-home-*"
-echo "  - greetd automatikus belépés (/etc/greetd/config.toml [initial_session]) és gdm3 vissza"
+echo "  - greetd automatikus belépés (/etc/greetd/config.toml [initial_session]) és gdm3 vissza (ha van)"
 echo "  - display manager védő apt-hook (/etc/apt/apt.conf.d/99pi5-touch-home-display-manager)"
 echo "  - /etc/pam.d/greetd PAM sor és /etc/greetd/pi5-touch-home-pam-env.conf"
 echo "  - /etc/sudoers.d/pi5-touch-home"
@@ -182,15 +182,21 @@ systemctl disable pi5-touch-home-ssh-sync.service 2>/dev/null || true
 systemctl disable pi5-touch-home-update-recover.service 2>/dev/null || true
 systemctl disable --now pi5-touch-home-update-check.timer 2>/dev/null || true
 systemctl disable --now pi5-touch-home-update-check.service 2>/dev/null || true
-rm -f /etc/systemd/system/pi5-touch-home-clock-guard.service       /etc/systemd/system/pi5-touch-home-ssh-sync.service \
+rm -f /etc/systemd/system/pi5-touch-home-clock-guard.service \
+      /etc/systemd/system/pi5-touch-home-ssh-sync.service \
+      /etc/systemd/system/pi5-touch-home-update-recover.service \
       /etc/systemd/system/pi5-touch-home-update-check.service \
-      /etc/systemd/system/pi5-touch-home-update-check.timer
+      /etc/systemd/system/pi5-touch-home-update-check.timer \
+      /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf \
+      /etc/sysctl.d/99-pi5-touch-home-waydroid.conf
+rmdir /etc/systemd/system/waydroid-container.service.d 2>/dev/null || true
 rm -f /etc/systemd/user/pi5-touch-home-speaker.service \
       /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service \
       "$H/.config/systemd/user/default.target.wants/pi5-touch-home-speaker.service" \
       /etc/systemd/user/pi5-touch-home-bt-reconnect.service \
       /etc/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service \
-      "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service"
+      "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service" \
+      /etc/systemd/user/pi5-touch-home-launcher.service
 systemctl daemon-reload
 
 # SMB megosztás, WS-Discovery és Samba-felhasználó
@@ -267,6 +273,12 @@ if systemctl cat gdm3.service >/dev/null 2>&1; then
     if grep -q 'gdm3/daemon_name' <<< "$GDM_DC"; then
         echo "gdm3 shared/default-x-display-manager select gdm3" | debconf-set-selections 2>/dev/null || true
     fi
+else
+    # GNOME / gdm3 nélküli telepítés: ha a display-manager alias még a greetd-re mutat, vegyük le
+    if [ -L /etc/systemd/system/display-manager.service ] &&
+       [ "$(basename "$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || true)")" = greetd.service ]; then
+        rm -f /etc/systemd/system/display-manager.service
+    fi
 fi
 
 rm -f /etc/sudoers.d/pi5-touch-home
@@ -335,9 +347,12 @@ fi
 echo "==> Felhasználói fájlok és projekt adatok törlése"
 # Futó panel-folyamatok leállítása (a program-fájlok törlése előtt)
 systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
+systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
 pkill -f "$APP/speaker.py" 2>/dev/null || true
 pkill -u "$U" -x wayvnc 2>/dev/null || true
 pkill -f "$APP/launcher.py" 2>/dev/null || true
+pkill -f "$APP/safe_mode.py" 2>/dev/null || true
+pkill -f "$APP/launcher-watchdog.sh" 2>/dev/null || true
 pkill -f "$APP/keyclick.py" 2>/dev/null || true
 pkill -f "$APP/bt-reconnect.py" 2>/dev/null || true
 if [ -f "$H/.chromium-browser.init" ] && grep -q 'pi5-touch-home' "$H/.chromium-browser.init"; then
@@ -353,6 +368,11 @@ if [ -d "$H/.local/share/applications" ]; then
 fi
 rm -f "$H/.local/share/squeekboard/keyboards/hu.yaml" \
       "$H/.local/share/squeekboard/keyboards/hu_wide.yaml"
+for _sq_sub in url email terminal; do
+    rm -f "$H/.local/share/squeekboard/keyboards/$_sq_sub/hu.yaml" \
+          "$H/.local/share/squeekboard/keyboards/$_sq_sub/hu_wide.yaml"
+    rmdir "$H/.local/share/squeekboard/keyboards/$_sq_sub" 2>/dev/null || true
+done
 rm -f "$H/.pi5-touch-home-mode"
 rm -rf "$H/.config/pi5-touch-home" \
        "$H/.cache/pi5-touch-home" \

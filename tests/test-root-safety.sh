@@ -213,7 +213,7 @@ TS_OUT="$(SUDO_USER="$UCUR" bash "$T/rt" tiles-sync "$UCUR" 2>&1)"; rc=$?
 kill "$WWW_PID" 2>/dev/null; wait "$WWW_PID" 2>/dev/null
 AD="$TH/.local/share/applications"
 check "[ $rc -eq 0 ]" "tiles-sync lefutott (rc=0)"
-check "grep -qx 'Exec=/snap/bin/chromium --app=https://jo.example/a?q=%%41' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban a % duplázva"
+check "grep -qx 'Exec=/snap/bin/chromium \"--app=https://jo.example/a?q=%%41\"' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban idézőjel és a % duplázva"
 check "[ -s '$TA/icons/chrome-jo.example__a_-Default.png' ]" "ikon letöltve (http, PNG)"
 check "[ ! -e '$TA/icons/chrome-redir.example__-Default.png' ] && [ -s '$TA/icons/chrome-redir.example__-Default.svg' ]" "file://-ra irányítás elutasítva (betűs ikon)"
 check "[ ! -e '$TA/icons/chrome-big.example__-Default.png' ]" "2 MB feletti ikon elutasítva"
@@ -303,7 +303,7 @@ check "[ $rc -ne 64 ]" "root segéd: android-window apply Waydroid továbbra is 
 echo "== 3.8 sudoers és root környezet: nincs nyers vcgencmd, fix lekérdezések, tiszta env =="
 check "grep -q 'NOPASSWD: \$APP/pi5-touch-home-root\" >' '$C' && ! grep -q 'NOPASSWD: /usr/bin/vcgencmd' '$C'" "sudoers: csak a root segéd (nyers vcgencmd nélkül)"
 check "! grep -rn \"sudo -n vcgencmd\\|sudo -n /usr/bin/vcgencmd\" '$S'/*.py '$S/pi5-touch-home-measure' | grep -q ." "sehol nincs nyers 'sudo -n vcgencmd' hívás"
-check "grep -q 'VCG_ROOT = f\"sudo -n {ROOT_HELPER} vcgencmd\"' '$S/launcher.py' && grep -q \"V='{VCG_ROOT}'\" '$S/launcher.py' && grep -q \"V='{self.m.VCG_ROOT}'\" '$S/settings_ui.py'" "launcher / settings_ui: a root segéd vcgencmd alparancsa a tartalék"
+check "grep -q 'VCG_ROOT = f\"sudo -n {ROOT_HELPER} vcgencmd\"' '$S/launcher.py' && grep -q \"V='{VCG_ROOT}'\" '$S/launcher.py' && grep -q \"V='{self.m.VCG_ROOT}'\" '$S/settings_dev.py'" "launcher / Fejlesztői kategória: a root segéd vcgencmd alparancsa a tartalék"
 cat > "$T/vc" <<'EOF'
 #!/bin/bash
 echo "ARGS=$*"

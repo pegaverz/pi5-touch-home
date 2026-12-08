@@ -118,6 +118,7 @@ if __name__ == "__main__":
         pol = {
             "ExtensionInstallForcelist": [f"{eid};file://{out_d.rstrip('/')}/update.xml"],
             "ExtensionInstallSources": [f"file://{out_d.rstrip('/')}/*"],
+            "RestoreOnStartup": 5,
         }
         with open(pol_path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(pol, f, indent=2)

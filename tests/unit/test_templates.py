@@ -44,7 +44,28 @@ class TestTemplates(unittest.TestCase):
 
     def test_waybar_config_json(self):
         cfg = json.loads(template("waybar/config.jsonc"))
-        self.assertIsInstance(cfg, (dict, list))
+        self.assertIsInstance(cfg, dict)
+        self.assertEqual(cfg.get("position"), "bottom")
+        self.assertEqual(cfg.get("height"), 84)
+        self.assertEqual(cfg.get("modules-center"), [])
+        self.assertEqual(cfg.get("modules-left"),
+                         ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
+        self.assertEqual(cfg.get("modules-right"), ["custom/rotate", "custom/close", "custom/quick"])
+        for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb",
+                    "custom/rotate", "custom/close", "custom/quick"):
+            self.assertFalse(cfg[mod]["tooltip"])
+        self.assertEqual(cfg["custom/back"]["format"], "\u200b")
+
+    def test_rc_xml_switcher_rule(self):
+        tpl = template("labwc/rc.xml")
+        root = ET.fromstring(tpl.replace("<!--APP-KEYBINDS-->", ""))
+        rules = [el for el in root.iter() if el.tag.endswith("windowRule")
+                 and el.get("identifier") == "io.pi5touchhome.Launcher"]
+        titles = {r.get("title"): r for r in rules}
+        self.assertIn("Kezdőképernyő", titles)
+        self.assertIn("Appváltó", titles)
+        sw_actions = [a.get("name") for a in titles["Appváltó"] if a.tag.endswith("action")]
+        self.assertNotIn("ToggleAlwaysOnBottom", sw_actions)
 
     def test_yt_manifest_json(self):
         with open(os.path.join(_helpers.SRC, "yt-ext", "manifest.json"), encoding="utf-8") as f:

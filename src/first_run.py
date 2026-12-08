@@ -2,11 +2,17 @@
 """Pi5 Touch Home – Első indítás beállító varázsló (amíg setup_done nincs true-ra állítva).
 
 Lépések:
-  - WiFi (csak ha nincs aktív hálózati kapcsolat)
-  - Hely és napkelte (IP-alapú javaslat jóváhagyással / Home Assistant / időzóna városa / kézi) + időzóna
+  - WiFi (csak ha nincs aktív hálózati kapcsolat; a jelszó a lépésen belül kérhető)
+  - Hely és időzóna (IP-alapú javaslat jóváhagyással / Home Assistant / gyorsválasztás /
+    kézi); az időzóna csak itt szerepel
   - Home Assistant címe
-  - Kezdőlapi csempék (alapkészlet ki/be + részletes szerkesztés)
+  - Kezdőlapi csempék (alapkészlet ki/be)
   - Táptípus (config.txt usb_max_current_enable=1 felismerés) + Otthon-hangszóró ki/be
+
+Felület (v0.3): a Beállítások két paneles rendszerében (ds), a témát követi. Bal oldalt a
+lépések sávja: a főzőlap-szegmensek mutatják, hol tartasz (egy szegmens = egy lépés), alattuk
+a lépések a már választott értékkel. A beviteli mezőket a képernyő-billentyűzet nem takarja.
+A vázlat (draft) csak a „Befejezés és indítás” után mentődik, a mentés logikája változatlan.
 
 Tesztkapcsolók:
   PI5TH_FIRST_RUN=1 (vagy PTH_FIRST_RUN=1)  – megjeleníti akkor is, ha setup_done már true
@@ -14,33 +20,30 @@ Tesztkapcsolók:
   PI5TH_FIRST_RUN_STEP=N                   – rögtön az N. (0-alapú) lépésre ugrik
 """
 import copy
-import json
 import os
 import threading
-import time
-import urllib.error
-import urllib.request
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
 
+import design  # noqa: E402
+import ds  # noqa: E402
+import locate  # noqa: E402
 import settings as pth_settings  # noqa: E402
-import settings_ui as pth_settings_ui  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 
-# Internet nélküli alapjavaslat az időzóna alapján
-TZ_CITIES = {
-    "Europe/Budapest": ("Budapest", 47.4979, 19.0402),
-    "Europe/Vienna": ("Bécs", 48.2082, 16.3738),
-    "Europe/Berlin": ("Berlin", 52.5200, 13.4050),
-    "Europe/London": ("London", 51.5074, -0.1278),
-    "Europe/Bucharest": ("Bukarest", 44.4268, 26.1025),
-    "Europe/Prague": ("Prága", 50.0755, 14.4378),
-    "Europe/Bratislava": ("Pozsony", 48.1486, 17.1077),
-    "UTC": ("Budapest", 47.4979, 19.0402),
+# Internet nélküli alapjavaslat az időzóna alapján (a locate modulban, egy helyen)
+TZ_CITIES = locate.TZ_CITIES
+
+STEP_TITLES = {
+    "wifi": "WiFi kapcsolat",
+    "location": "Hely és időzóna",
+    "ha": "Home Assistant",
+    "tiles": "Kezdőlap csempék",
+    "power": "Táp és hangszóró",
 }
 
 
@@ -50,22 +53,6 @@ def should_show_first_run(cfg):
     if os.environ.get("PTH_DEMO_PAGE") or os.environ.get("PTH_DEMO_POWER") or os.environ.get("PTH_DEMO_LONGPRESS"):
         return False
     return not bool(cfg.get("setup_done", False))
-
-
-def _line(text="", css=("info-s", "mono"), xalign=0.0, **kw):
-    return Gtk.Label(
-        label=text, css_classes=list(css), xalign=xalign,
-        ellipsize=Pango.EllipsizeMode.END,
-        width_chars=1, max_width_chars=1, **kw,
-    )
-
-
-def _wrap(text="", css=("info-s", "mono"), xalign=0.0, **kw):
-    return Gtk.Label(
-        label=text, css_classes=list(css), xalign=xalign,
-        wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
-        width_chars=1, max_width_chars=1, **kw,
-    )
 
 
 def _has_network(m):
@@ -78,63 +65,149 @@ def _has_network(m):
     return bool(ips.split())
 
 
+def _coord(v):
+    return f"{float(v):.4f}".replace(".", ",")
+
+
+def _signal_level(sig):
+    return 4 if sig >= 75 else 3 if sig >= 50 else 2 if sig >= 25 else 1
+
+
 class FirstRunWizard:
     """Első indítás beállító képernyő (többlépéses, érintésre méretezve)."""
 
     def __init__(self, launcher, m):
         self.app = launcher
         self.m = m
-        self.px = m.px
         self.steps = []
         self.step_idx = 0
+        self._seen = 0             # a legtávolabbi meglátogatott lépés (a sávról visszaugorható)
         self.draft = {}
+        self.theme = None
+        self.cur_page = None       # az aktuális lépés ds.Page-e
+        self._wifi_pw_ssid = None
+        self._proposal = None
+        self._asking = False
         self.page = self._build()
+        self.set_theme("light")
 
+    # ------------------------------------------------------------------ váz
     def _build(self):
-        px = self.px
-        page = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL, spacing=px(16),
-            css_classes=["page"], margin_start=px(56), margin_end=px(56),
-            margin_top=px(30), margin_bottom=px(24),
-        )
+        S = design.SIZE
+        root = Gtk.Box(css_classes=["ds"], hexpand=True, vexpand=True)
 
-        # Fejléc: lépésszám + cím
-        head = Gtk.Box(spacing=px(16))
-        self.step_badge = _line("ELSŐ INDÍTÁS", ("key", "mono"))
-        self.title_lbl = _line("Üdvözöl a Pi5 Touch Home", ("page-title",), hexpand=True)
-        head_v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2), hexpand=True)
-        head_v.append(self.step_badge)
-        head_v.append(self.title_lbl)
-        head.append(head_v)
-        page.append(head)
+        rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-rail"],
+                       width_request=ds.dp(S["rail"]))
+        rail.set_hexpand(False)
+        head = Gtk.Box(css_classes=["ds-rail-head"])
+        head.append(ds.label("Első indítás", ("ds-rail-title",), valign=Gtk.Align.CENTER,
+                             ellipsize=False))
+        rail.append(head)
+        # a haladás a főzőlap nyelvén: egy szegmens = egy lépés, a mostani magasabb
+        prog = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(4),
+                       margin_start=ds.dp(32), margin_end=ds.dp(24), margin_bottom=ds.dp(14))
+        self.progress = ds.Progress(5)
+        prog.append(self.progress.widget)
+        self.progress_lbl = ds.label("", ("ds-rail-sum",))
+        prog.append(self.progress_lbl)
+        rail.append(prog)
+        self.rail_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                                 css_classes=["ds-rail-list"])
+        rail.append(self.rail_list)
+        self.rail_items = []
+        root.append(rail)
 
-        self.status_lbl = _line("", ("status", "mono"))
-        page.append(self.status_lbl)
+        sheet = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-sheet"],
+                        hexpand=True, vexpand=True)
+        self.body = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=True, vhomogeneous=True)
+        sheet.append(self.body)
+        foot = Gtk.Box(spacing=ds.dp(10), css_classes=["ds-foot"])
+        self.btn_prev = ds.button("Előző", lambda: self._go(-1))
+        foot.append(self.btn_prev)
+        foot.append(Gtk.Box(hexpand=True))
+        self.btn_next = ds.button("Tovább", lambda: self._go(1), kind="primary")
+        foot.append(self.btn_next)
+        sheet.append(foot)
+        root.append(sheet)
+        return root
 
-        # Tartalom görgethető
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
-        scroll = Gtk.ScrolledWindow(
-            vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
-            propagate_natural_width=False,
-        )
-        scroll.set_kinetic_scrolling(True)
-        scroll.set_overlay_scrolling(True)
-        scroll.set_child(self.body)
-        page.append(scroll)
+    def set_theme(self, theme):
+        """A launcher _recolor-ja hívja (ugyanaz a téma, mint a Beállításoké)."""
+        if theme == self.theme:
+            return
+        if self.theme:
+            self.page.remove_css_class(f"ds-{self.theme}")
+        self.theme = theme
+        self.page.add_css_class(f"ds-{theme}")
 
-        # Alsó navigációs sor (nagy érinthető gombok)
-        nav = Gtk.Box(spacing=px(8), homogeneous=True)
-        self.btn_prev = Gtk.Button(css_classes=["back"])
-        self.m.btn_label(self.btn_prev, "← Előző")
-        self.btn_prev.connect("clicked", lambda *_: self._go(-1))
-        self.btn_next = Gtk.Button(css_classes=["back", "on"])
-        self.m.btn_label(self.btn_next, "Tovább →")
-        self.btn_next.connect("clicked", lambda *_: self._go(1))
-        nav.append(self.btn_prev)
-        nav.append(self.btn_next)
-        page.append(nav)
-        return page
+    def _build_rail_items(self):
+        ds.clear_box(self.rail_list)
+        self.rail_items = []
+        for i, (key, title) in enumerate(self.steps):
+            b = Gtk.Button(css_classes=["ds-rail-item"])
+            hb = Gtk.Box(spacing=ds.dp(12))
+            hb.append(Gtk.Box(css_classes=["ds-rail-bar"], valign=Gtk.Align.FILL))
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(2), hexpand=True,
+                         valign=Gtk.Align.CENTER, margin_start=ds.dp(6))
+            vb.append(ds.label(title, ("ds-rail-name",)))
+            sub = ds.label("", ("ds-rail-sum",))
+            vb.append(sub)
+            hb.append(vb)
+            b.set_child(hb)
+            b.connect("clicked", lambda _b, k=i: self._jump(k))
+            self.rail_list.append(b)
+            self.rail_items.append((b, sub))
+        self.progress.widget.get_parent().remove(self.progress.widget)
+        self.progress = ds.Progress(len(self.steps))
+        self.progress_lbl.get_parent().prepend(self.progress.widget)
 
+    def _summary(self, key, i):
+        if i > self._seen:
+            return "Még hátravan"
+        d = self.draft
+        if key == "wifi":
+            return getattr(self, "_wifi_now", None) or "Nincs kapcsolat"
+        if key == "location":
+            tz = d.get("timezone") or "Europe/Budapest"
+            return f"{(d.get('location') or {}).get('name', '?')}, {locate.tz_label(tz)[0]} ideje"
+        if key == "ha":
+            on = any(t.get("id") == "home_assistant" and t.get("enabled", True)
+                     for t in d.get("tiles", []))
+            return "Otthon csempe be" if on else "Kihagyva"
+        if key == "tiles":
+            n = sum(1 for t in d.get("tiles", []) if t.get("enabled", True))
+            return f"{n} csempe"
+        if key == "power":
+            psu = "Gyári táp" if d.get("power_supply", "official") == "official" else "Nem gyári táp"
+            spk = "bemondások be" if (d.get("speaker") or {}).get("enabled") else "bemondások ki"
+            return f"{psu}, {spk}"
+        return ""
+
+    def _paint_rail(self):
+        total = len(self.steps)
+        self.progress.set_steps(self.step_idx + 1, total)
+        self.progress_lbl.set_label(f"{self.step_idx + 1}. lépés, összesen {total}")
+        for i, ((key, _t), (b, sub)) in enumerate(zip(self.steps, self.rail_items)):
+            ds.set_class(b, "is-open", i == self.step_idx)
+            b.set_sensitive(i <= self._seen)
+            sub.set_label(self._summary(key, i))
+
+    def say(self, msg):
+        if self.cur_page is not None:
+            self.cur_page.set_status(msg)
+
+    def _osk(self, on):
+        if not os.environ.get("PTH_TEST"):
+            self.m.set_osk_visible(on)
+
+    def _watch(self, page, ent):
+        """A mező fölé gördül, ha a billentyűzet feljön (és fókuszkor fel is hozza)."""
+        page.watch_entry(ent)
+        fc = Gtk.EventControllerFocus()
+        fc.connect("enter", lambda *_: self._osk(True))
+        ent.add_controller(fc)
+
+    # ------------------------------------------------------------------ indulás
     def start(self):
         cfg = self.m.SETTINGS
         self.draft = copy.deepcopy(cfg)
@@ -161,29 +234,27 @@ class FirstRunWizard:
     def _start_steps(self, gen, has_net):
         if gen != self._start_gen:
             return False    # közben újraindították: az elavult eredményt eldobjuk
-        self.steps = []
-        if not has_net:
-            self.steps.append(("wifi", "WiFi kapcsolat"))
-        self.steps.extend([
-            ("location", "Hely, napkelte és időzóna"),
-            ("ha", "Home Assistant"),
-            ("tiles", "Kezdőlap csempék"),
-            ("power", "Táp és hangszóró"),
-        ])
+        keys = ([] if has_net else ["wifi"]) + ["location", "ha", "tiles", "power"]
+        self.steps = [(k, STEP_TITLES[k]) for k in keys]
+        self._build_rail_items()
 
         env_step = os.environ.get("PI5TH_FIRST_RUN_STEP")
         if env_step and env_step.isdigit():
             self.step_idx = max(0, min(len(self.steps) - 1, int(env_step)))
         else:
             self.step_idx = 0
+        self._seen = self.step_idx
 
         self.app.show("first_run")
         self._render_step()
+        demo_pw = os.environ.get("PTH_DEMO_FR_WIFI_PW")   # képernyőképhez: jelszómező nyitva
+        if demo_pw and os.environ.get("PTH_TEST") and self.steps[self.step_idx][0] == "wifi":
+            GLib.timeout_add(2500, lambda: (self._fr_wifi_pick(demo_pw, True), False)[1])
         return False
 
     def _go(self, delta):
         self._collect_current_step()
-        self.m.set_osk_visible(False)
+        self._osk(False)
         nxt = self.step_idx + delta
         if nxt < 0:
             return
@@ -191,6 +262,15 @@ class FirstRunWizard:
             self._finish()
             return
         self.step_idx = nxt
+        self._seen = max(self._seen, nxt)
+        self._render_step()
+
+    def _jump(self, idx):
+        if idx == self.step_idx or idx > self._seen:
+            return
+        self._collect_current_step()
+        self._osk(False)
+        self.step_idx = idx
         self._render_step()
 
     def _collect_current_step(self):
@@ -198,14 +278,13 @@ class FirstRunWizard:
             return
         key = self.steps[self.step_idx][0]
         if key == "location" and hasattr(self, "fr_city"):
-            name = self.fr_city.get_text().strip() or self.draft["location"]["name"]
-            try:
-                lat = float(self.fr_lat.get_text().strip().replace(",", "."))
-                lon = float(self.fr_lon.get_text().strip().replace(",", "."))
-                if -90 <= lat <= 90 and -180 <= lon <= 180:
-                    self.draft["location"] = {"name": name, "lat": lat, "lon": lon}
-            except ValueError:
-                pass
+            prev = self.draft.get("location") or {}
+            name = self.fr_city.get_text().strip() or prev.get("name", "")
+            loc, _err = locate.parse_location(name, self.fr_lat.get_text(), self.fr_lon.get_text())
+            if loc is not None:
+                if prev.get("manual") or (name != prev.get("name")):
+                    loc["manual"] = True
+                self.draft["location"] = loc
         elif key == "ha" and hasattr(self, "fr_ha_url"):
             url = self.fr_ha_url.get_text().strip().rstrip("/")
             if url and not url.startswith(("http://", "https://")):
@@ -214,46 +293,77 @@ class FirstRunWizard:
                 self.draft["home_assistant_url"] = url
 
     def _render_step(self):
-        self.m.clear(self.body)
-        self.status_lbl.set_label("")
         key, title = self.steps[self.step_idx]
         total = len(self.steps)
-        self.step_badge.set_label(f"ELSŐ INDÍTÁS · {self.step_idx + 1} / {total}. LÉPÉS")
-        self.title_lbl.set_label(title)
+        page = ds.Page(title)
+        self.cur_page = page
+        builder = {"wifi": self._render_wifi, "location": self._render_location,
+                   "ha": self._render_ha, "tiles": self._render_tiles,
+                   "power": self._render_power}[key]
+        builder(page)
+        old = self.body.get_visible_child()
+        name = f"step{self.step_idx}-{GLib.get_monotonic_time()}"
+        self.body.add_named(page.widget, name)
+        self.body.set_visible_child_name(name)
+        if old is not None:
+            self.body.remove(old)
 
-        self.btn_prev.set_sensitive(self.step_idx > 0)
-        is_last = (self.step_idx == total - 1)
-        self.m.btn_label(self.btn_next, "Befejezés és indítás" if is_last else "Tovább →")
-
-        if key == "wifi":
-            self._render_wifi()
-        elif key == "location":
-            self._render_location()
-        elif key == "ha":
-            self._render_ha()
-        elif key == "tiles":
-            self._render_tiles()
-        elif key == "power":
-            self._render_power()
+        self.btn_prev.set_visible(self.step_idx > 0)
+        ds.set_button_text(self.btn_next,
+                           "Befejezés és indítás" if self.step_idx == total - 1 else "Tovább")
+        self._paint_rail()
 
     # ---------- WiFi lépés (csak ha nincs kapcsolat) ----------
-    def _render_wifi(self):
-        px = self.px
-        self.body.append(_wrap(
-            "Nincs aktív hálózati kapcsolat. Csatlakozz egy WiFi hálózathoz, vagy lépj tovább internet nélkül.",
-            ("info-s", "mono", "dim"),
-        ))
-        scan_btn = Gtk.Button(css_classes=["chip"])
-        self.m.btn_label(scan_btn, "Hálózatok keresése")
-        scan_btn.connect("clicked", lambda *_: self._fr_wifi_scan())
-        self.body.append(scan_btn)
-        self.fr_wifi_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4))
-        self.body.append(self.fr_wifi_list)
+    def _render_wifi(self, page):
+        page.add_action(ds.button("Keresés", self._fr_wifi_scan))
+        # A jelszómező felül nyílik meg, így a képernyő-billentyűzet sem takarja el, és
+        # nem görgeti el a hálózatlista tetejét.
+        self.fr_pw_plate = page.section("Jelszó")
+        self.fr_pw_entry = ds.entry("A hálózat jelszava", password=True)
+        self.fr_pw_entry.connect("activate", lambda *_: self._fr_pw_submit())
+        self.fr_pw_cell = ds.entry_cell("…", self.fr_pw_entry)
+        acts = Gtk.Box(spacing=ds.dp(8), halign=Gtk.Align.START)
+        acts.append(ds.button("Mégse", self._fr_pw_cancel))
+        acts.append(ds.button("Csatlakozás", self._fr_pw_submit, kind="primary"))
+        self.fr_pw_cell.append(acts)
+        self.fr_pw_plate.append(self.fr_pw_cell)
+        page.set_section_visible(self.fr_pw_plate, False)
+
+        self._wifi_note = page.note(
+            "Nincs aktív hálózati kapcsolat. Válassz egy hálózatot, vagy lépj tovább "
+            "internet nélkül: később a Beállítások › Hálózat alatt is megadhatod.")
+        self.fr_wifi_plate = page.section("Elérhető hálózatok")
+        page.content.remove(self.fr_wifi_plate)
+        self.fr_wifi_scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            propagate_natural_height=True,
+            css_classes=["ds-plate-scroll"],
+        )
+        self.fr_wifi_scroll.set_kinetic_scrolling(True)
+        self.fr_wifi_scroll.set_overlay_scrolling(True)
+        self._wifi_scroll_bounds(False)
+        self.fr_wifi_scroll.set_child(self.fr_wifi_plate)
+        page.content.append(self.fr_wifi_scroll)
+        self._watch(page, self.fr_pw_entry)
         self._fr_wifi_scan()
 
+    def _wifi_scroll_bounds(self, pw_open):
+        if not hasattr(self, "fr_wifi_scroll"):
+            return
+        if pw_open:
+            n = max(1, min(2, getattr(self, "_fr_wifi_count", 2)))
+            h = ds.dp(80 * n + max(0, n - 1))
+            self.fr_wifi_scroll.set_min_content_height(h)
+            self.fr_wifi_scroll.set_max_content_height(h)
+        else:
+            self.fr_wifi_scroll.set_min_content_height(0)
+            self.fr_wifi_scroll.set_max_content_height(ds.dp(323))
+
     def _fr_wifi_scan(self):
-        self.status_lbl.set_label("WiFi hálózatok keresése…")
-        self.m.clear(self.fr_wifi_list)
+        if self.steps[self.step_idx][0] != "wifi":
+            return
+        self.cur_page.set_busy(True, "Hálózatok keresése…")
 
         def work():
             _, out, err = self.m.run(
@@ -275,320 +385,342 @@ class FirstRunWizard:
         threading.Thread(target=work, daemon=True).start()
 
     def _fr_wifi_show(self, nets, err):
-        if self.steps[self.step_idx][0] != "wifi":
-            return
-        self.m.clear(self.fr_wifi_list)
-        for ssid, (sig, sec, act) in sorted(nets.items(), key=lambda kv: (not kv[1][2], -kv[1][0]))[:10]:
-            txt = f"{ssid}   {sig}%{'   jelszavas' if sec else ''}{'   csatlakozva' if act else ''}"
-            b = Gtk.Button(css_classes=["row"] + (["on"] if act else []))
-            self.m.btn_label(b, txt, xalign=0.0)
-            b.connect("clicked", lambda _b, s=ssid, sc=sec: self._fr_wifi_pick(s, sc))
-            self.fr_wifi_list.append(b)
-        if nets:
-            self.status_lbl.set_label(f"{len(nets)} hálózat – koppints a csatlakozáshoz, vagy Tovább")
-        else:
-            self.status_lbl.set_label("Nem található hálózat " + err.strip()[:80])
+        if not self.steps or self.steps[self.step_idx][0] != "wifi":
+            return False
+        ds.clear_box(self.fr_wifi_plate)
+        ordered = sorted(nets.items(), key=lambda kv: (not kv[1][2], -kv[1][0]))[:10]
+        self._fr_wifi_count = len(ordered)
+        self._wifi_scroll_bounds(bool(self._wifi_pw_ssid))
+        for ssid, (sig, sec, act) in ordered:
+            meter = ds.Meter(4, _signal_level(sig))
+            sub = ("Jelszavas" if sec else "Nyílt") + f", {sig}%"
+            row = ds.Row(ssid, sub, on_tap=lambda s=ssid, sc=sec: self._fr_wifi_pick(s, sc),
+                         value="Csatlakozva" if act else None, trailing=meter.widget)
+            self.fr_wifi_plate.append(row.widget)
+            if act:
+                self._wifi_now = ssid
+        if not ordered:
+            self.fr_wifi_plate.append(ds.Row("Nem található hálózat",
+                                             (err or "").strip()[:80] or "Próbáld újra a Keresés "
+                                             "gombbal").widget)
+        self.cur_page.set_busy(False, f"{len(ordered)} hálózat" if ordered else "")
+        self._paint_rail()
+        return False
 
     def _fr_wifi_pick(self, ssid, secured):
         if secured:
-            self.app._open_password(
-                f"WiFi: {ssid}", "Add meg a hálózat jelszavát",
-                "Csatlakozás", "first_run", lambda pw: self._fr_wifi_connect(ssid, pw),
-            )
+            self._wifi_pw_ssid = ssid
+            self.fr_pw_cell.get_first_child().get_first_child().set_label(f"{ssid} jelszava")
+            self.fr_pw_entry.set_text("")
+            self._wifi_note.set_visible(False)
+            self._wifi_scroll_bounds(True)
+            self.cur_page.set_section_visible(self.fr_pw_plate, True)
+            self.cur_page.scroll_top()
+            self.fr_pw_entry.grab_focus()
         else:
             self._fr_wifi_connect(ssid, None)
 
+    def _fr_pw_cancel(self):
+        self._wifi_pw_ssid = None
+        self.fr_pw_entry.set_text("")
+        self.cur_page.set_section_visible(self.fr_pw_plate, False)
+        self._wifi_note.set_visible(True)
+        self._wifi_scroll_bounds(False)
+        self.cur_page.scroll_top()
+        self._osk(False)
+        self.cur_page.scroll.grab_focus()
+
+    def _fr_pw_submit(self):
+        ssid, pw = self._wifi_pw_ssid, self.fr_pw_entry.get_text()
+        if not ssid:
+            return
+        if not pw:
+            self.say("Add meg a jelszót")
+            return
+        self._fr_pw_cancel()
+        self._fr_wifi_connect(ssid, pw)
+
     def _fr_wifi_connect(self, ssid, pw):
-        self.status_lbl.set_label(f"Csatlakozás: {ssid}…")
+        page = self.cur_page
+        page.set_busy(True, f"Csatlakozás: {ssid}…")
 
         def done(rc, out, err):
+            if self.cur_page is not page:
+                return
             if rc == 0:
-                self.status_lbl.set_label(f"Csatlakozva: {ssid}")
+                self._wifi_now = ssid
+                page.set_busy(False, f"Csatlakozva: {ssid}")
                 self._fr_wifi_scan()
             else:
-                self.status_lbl.set_label("Nem sikerült: " + (err.strip() or out.strip())[:100])
+                page.set_busy(False, "Nem sikerült: " + (err.strip() or out.strip())[:100])
         self.m.wifi_connect_async(ssid, pw, done, 45)
 
-    # ---------- Hely, napkelte és időzóna ----------
-    def _render_location(self):
-        px = self.px
+    # ---------- Hely és időzóna ----------
+    def _render_location(self, page):
         loc = self.draft["location"]
         tz = self.draft.get("timezone", "Europe/Budapest")
+        page.note("A kezdőlap égboltszíne, a 24 órás fénysáv és az automatikus téma a megadott "
+                  "hely napkeltéjét és napnyugtáját követi.")
 
-        self.body.append(_wrap(
-            "A kezdőlap háttérszíne és a 24 órás fénysáv a megadott hely napkeltéjét és napnyugtáját követi. "
-            "Internet nélkül az időzóna városa az alapjavaslat; jóváhagyással lekérdezhető IP alapján vagy Home Assistantból is.",
-            ("info-s", "mono", "dim"),
-        ))
+        plate = page.section("Lekérdezés jóváhagyással")
+        self.ask_ip, self.ask_ip_btn = ds.action_row(
+            "IP-cím alapján", "Egy internetes szolgáltatás a nyilvános címből becsüli",
+            "Lekérdezés", self._suggest_by_ip)
+        ha = (self.draft.get("home_assistant_url") or locate.DEFAULT_HA).rstrip("/")
+        self.ask_ha, self.ask_ha_btn = ds.action_row(
+            "Home Assistantból", f"Az otthon helye innen: {ha}", "Lekérdezés", self._suggest_by_ha)
+        plate.append(self.ask_ip.widget)
+        plate.append(self.ask_ha.widget)
+        self.prop_plate = page.section("Javaslat")
+        self.prop_row = ds.Row("…", "…")
+        self.prop_plate.append(self.prop_row.widget)
+        acts = Gtk.Box(spacing=ds.dp(8), css_classes=["ds-cell"])
+        acts.append(ds.button("Elvetés", self._prop_drop))
+        acts.append(ds.button("Elfogadás", self._prop_take, kind="primary"))
+        self.prop_plate.append(acts)
+        page.set_section_visible(self.prop_plate, False)
 
-        # Automatikus javaslat gombok (jóváhagyásos!)
-        auto_row = Gtk.Box(spacing=px(4), homogeneous=True)
-        b_ip = Gtk.Button(css_classes=["chip"])
-        self.m.btn_label(b_ip, "Hely lekérdezése IP alapján")
-        b_ip.connect("clicked", lambda *_: self._suggest_by_ip())
-        b_ha = Gtk.Button(css_classes=["chip"])
-        self.m.btn_label(b_ha, "Home Assistant otthon-helye")
-        b_ha.connect("clicked", lambda *_: self._suggest_by_ha())
-        b_tz = Gtk.Button(css_classes=["chip"])
-        self.m.btn_label(b_tz, "Időzóna városa (offline)")
-        b_tz.connect("clicked", lambda *_: self._suggest_by_tz())
-        for b in (b_ip, b_ha, b_tz):
-            auto_row.append(b)
-        self.body.append(auto_row)
+        plate = page.section("Gyorsválasztás")
+        self.fr_city_rows = {}
+        for cname, lat, lon in locate.COMMON_CITIES:
+            rr = ds.RadioRow(cname, f"{_coord(lat)}, {_coord(lon)}",
+                             selected=cname == loc.get("name"),
+                             on_tap=lambda n=cname, a=lat, o=lon: self._apply_loc(
+                                 n, a, o, f"Kiválasztva: {n}"))
+            self.fr_city_rows[cname] = rr
+            plate.append(rr.widget)
 
-        # Kézi mezők
-        form = Gtk.Box(spacing=px(6), margin_top=px(4))
-        self.fr_city = Gtk.Entry(placeholder_text="Város", hexpand=True)
-        self.fr_city.set_text(str(loc.get("name", "Budapest")))
-        self.fr_lat = Gtk.Entry(placeholder_text="Szélesség", width_chars=11)
-        self.fr_lat.set_text(f"{float(loc.get('lat', 47.4979)):.4f}")
-        self.fr_lon = Gtk.Entry(placeholder_text="Hosszúság", width_chars=11)
-        self.fr_lon.set_text(f"{float(loc.get('lon', 19.0402)):.4f}")
-        for w in (self.fr_city, self.fr_lat, self.fr_lon):
-            form.append(w)
-        self.body.append(form)
+        plate = page.section("Kézzel")
+        self.fr_city = ds.entry("Város vagy hely neve", str(loc.get("name", "Budapest")))
+        self.fr_lat = ds.entry("pl. 47,4979", _coord(loc.get("lat", 47.4979)),
+                               purpose=Gtk.InputPurpose.NUMBER)
+        self.fr_lon = ds.entry("pl. 19,0402", _coord(loc.get("lon", 19.0402)),
+                               purpose=Gtk.InputPurpose.NUMBER)
+        plate.append(ds.entry_cell("Név", self.fr_city))
+        coords = Gtk.Box(spacing=ds.dp(12), homogeneous=True, css_classes=["ds-cell"])
+        for title, e in (("Szélesség", self.fr_lat), ("Hosszúság", self.fr_lon)):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(8))
+            col.append(ds.label(title, ("ds-row-title",)))
+            col.append(e)
+            coords.append(col)
+        plate.append(coords)
+        for e in (self.fr_city, self.fr_lat, self.fr_lon):
+            e.connect("activate", lambda *_: self._manual_check())
+            self._watch(page, e)
 
-        # Magyar város gyorsválasztók
-        self.body.append(_line("GYORSVÁLASZTÁS", ("key", "mono", "sect")))
-        c1 = Gtk.Box(spacing=px(2), homogeneous=True)
-        c2 = Gtk.Box(spacing=px(2), homogeneous=True)
-        for i, (cn, la, lo) in enumerate(pth_settings_ui.COMMON_CITIES):
-            b = Gtk.Button(css_classes=["chip"])
-            self.m.btn_label(b, cn)
-            b.connect("clicked", lambda _b, n=cn, a=la, o=lo: self._apply_loc(n, a, o, f"Kiválasztva: {n}"))
-            (c1 if i < 3 else c2).append(b)
-        self.body.append(c1)
-        self.body.append(c2)
+        # Időzóna: a varázslóban csak itt
+        plate = page.section("Időzóna")
+        self.fr_tz_rows = {}
+        zones = list(locate.COMMON_TIMEZONES)
+        if tz not in zones:
+            zones.insert(0, tz)
+        for z in zones:
+            city, desc = locate.tz_label(z)
+            rr = ds.RadioRow(city, desc if z == "UTC" else f"{desc}, {z}", selected=z == tz,
+                             on_tap=lambda zz=z: self._pick_tz(zz))
+            self.fr_tz_rows[z] = rr
+            plate.append(rr.widget)
 
-        # Időzóna
-        self.body.append(_line("IDŐZÓNA", ("key", "mono", "sect")))
-        tz1 = Gtk.Box(spacing=px(2), homogeneous=True)
-        tz2 = Gtk.Box(spacing=px(2), homogeneous=True)
-        self.fr_tz_btns = {}
-        for i, z in enumerate(pth_settings_ui.COMMON_TIMEZONES):
-            b = Gtk.Button(css_classes=["chip"] + (["on"] if z == tz else []))
-            self.m.btn_label(b, z.replace("Europe/", ""))
-            b.connect("clicked", lambda _b, zz=z: self._pick_tz(zz))
-            self.fr_tz_btns[z] = b
-            (tz1 if i < 3 else tz2).append(b)
-        self.body.append(tz1)
-        self.body.append(tz2)
+    def _manual_check(self):
+        loc, err = locate.parse_location(self.fr_city.get_text(), self.fr_lat.get_text(),
+                                         self.fr_lon.get_text())
+        self._osk(False)
+        self.cur_page.scroll.grab_focus()
+        if err:
+            self.say(err)
+            return
+        self._apply_loc(loc["name"], loc["lat"], loc["lon"], f"Kiválasztva: {loc['name']}", manual=True)
 
-    def _apply_loc(self, name, lat, lon, msg):
-        self.draft["location"] = {"name": name, "lat": float(lat), "lon": float(lon)}
+    def _apply_loc(self, name, lat, lon, msg, manual=False):
+        loc = {"name": name, "lat": float(lat), "lon": float(lon)}
+        if manual:
+            loc["manual"] = True
+        self.draft["location"] = loc
         if hasattr(self, "fr_city"):
             self.fr_city.set_text(name)
-            self.fr_lat.set_text(f"{float(lat):.4f}")
-            self.fr_lon.set_text(f"{float(lon):.4f}")
-        self.status_lbl.set_label(msg)
+            self.fr_lat.set_text(_coord(lat))
+            self.fr_lon.set_text(_coord(lon))
+            for cname, rr in self.fr_city_rows.items():
+                rr.set_selected(cname == name)
+        self.say(msg)
+        self._paint_rail()
 
     def _pick_tz(self, tz):
         self.draft["timezone"] = tz
-        for z, b in self.fr_tz_btns.items():
-            if z == tz:
-                b.add_css_class("on")
-            else:
-                b.remove_css_class("on")
-        self.status_lbl.set_label(f"Időzóna: {tz}")
-
-    def _suggest_by_tz(self):
-        tz = self.draft.get("timezone", "Europe/Budapest")
-        cn, la, lo = TZ_CITIES.get(tz, ("Budapest", 47.4979, 19.0402))
-        self._apply_loc(cn, la, lo, f"Időzóna alapján javasolva: {cn}")
-
-    def _suggest_by_ip(self):
-        self.status_lbl.set_label("Hely lekérdezése IP-cím alapján…")
-
-        def work():
-            for url in ("https://ipwho.is/", "http://ip-api.com/json/?fields=status,city,lat,lon,timezone"):
-                try:
-                    req = urllib.request.Request(url, headers={"User-Agent": "pi5-touch-home"})
-                    with urllib.request.urlopen(req, timeout=6) as resp:
-                        d = json.loads(resp.read().decode("utf-8", errors="replace"))
-                    lat = d.get("latitude", d.get("lat"))
-                    lon = d.get("longitude", d.get("lon"))
-                    city = d.get("city") or "Helyi város"
-                    tz = d.get("timezone")
-                    if isinstance(tz, dict):
-                        tz = tz.get("id")
-                    if lat is not None and lon is not None:
-                        GLib.idle_add(self._on_ip_loc, str(city), float(lat), float(lon), tz)
-                        return
-                except (OSError, ValueError, urllib.error.URLError):
-                    continue
-            GLib.idle_add(self._loc_status,
-                          "IP-alapú helymeghatározás nem érhető el – maradj a kézi vagy időzónás javaslatnál")
-        threading.Thread(target=work, daemon=True).start()
+        for z, rr in getattr(self, "fr_tz_rows", {}).items():
+            rr.set_selected(z == tz)
+        self.say(f"Időzóna: {locate.tz_label(tz)[0]}")
+        self._paint_rail()
 
     def _on_location_step(self):
         return bool(self.steps) and self.steps[self.step_idx][0] == "location"
 
-    def _loc_status(self, msg):
-        if self._on_location_step():
-            self.status_lbl.set_label(msg)
-        return False
+    def _ask(self, work, src):
+        if self._asking:
+            return
+        self._asking = True
+        page = self.cur_page
+        for b in (self.ask_ip_btn, self.ask_ha_btn):
+            b.set_sensitive(False)
+        page.set_busy(True, f"Lekérdezés: {src}…")
 
-    def _on_ip_loc(self, city, lat, lon, tz):
-        # A lekérdezés háttérben fut: ha közben továbbléptek, ne írja felül a vázlatot
-        if not self._on_location_step():
+        def run():
+            res = work()
+            GLib.idle_add(done, res)
+
+        def done(res):
+            self._asking = False
+            # A lekérdezés háttérben fut: ha közben továbbléptek, ne írja felül a vázlatot
+            if self.cur_page is not page or not self._on_location_step():
+                return False
+            for b in (self.ask_ip_btn, self.ask_ha_btn):
+                b.set_sensitive(True)
+            if res is None:
+                page.set_busy(False, "IP alapján most nem érhető el; válassz vagy add meg kézzel"
+                              if src == "IP-cím" else
+                              "A Home Assistant bejelentkezés nélkül nem adta ki; add meg kézzel")
+                return False
+            page.set_busy(False, "Nézd át a javaslatot")
+            self._proposal = (res, src)
+            name, lat, lon, tz = res
+            self.prop_row.title.set_label(name)
+            sub = f"{_coord(lat)}, {_coord(lon)}, forrás: {src}"
+            if tz and tz != self.draft.get("timezone"):
+                sub += f"; időzóna: {tz}"
+            self.prop_row.set_subtitle(sub)
+            page.set_section_visible(self.prop_plate, True)
+            page.scroll_top()
             return False
-        self._apply_loc(city, lat, lon, f"IP alapján javasolva: {city} ({lat:.2f}, {lon:.2f})")
-        if isinstance(tz, str) and tz in getattr(self, "fr_tz_btns", {}):
-            self._pick_tz(tz)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _suggest_by_ip(self):
+        self._ask(locate.by_ip, "IP-cím")
 
     def _suggest_by_ha(self):
-        ha_url = self.draft.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
-        self.status_lbl.set_label(f"Home Assistant lekérdezése ({ha_url})…")
+        self._collect_current_step()
+        url = self.draft.get("home_assistant_url") or locate.DEFAULT_HA
+        self._ask(lambda: locate.by_home_assistant(url), "Home Assistant")
 
-        def work():
-            try:
-                req = urllib.request.Request(f"{ha_url}/api/config", headers={"User-Agent": "pi5-touch-home"})
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    d = json.loads(resp.read().decode("utf-8", errors="replace"))
-                lat, lon = d.get("latitude"), d.get("longitude")
-                name = d.get("location_name") or "Otthon"
-                tz = d.get("time_zone")
-                if lat is not None and lon is not None:
-                    GLib.idle_add(self._on_ip_loc, str(name), float(lat), float(lon), tz)
-                    return
-            except (OSError, ValueError, urllib.error.URLError):
-                pass
-            GLib.idle_add(self._loc_status,
-                          "Home Assistant hely nem kérdezhető le bejelentkezés nélkül – add meg kézzel")
-        threading.Thread(target=work, daemon=True).start()
+    def _prop_drop(self):
+        self._proposal = None
+        self.cur_page.set_section_visible(self.prop_plate, False)
+        self.say("Javaslat elvetve")
+
+    def _prop_take(self):
+        if not self._proposal:
+            return
+        (name, lat, lon, tz), src = self._proposal
+        self._proposal = None
+        self.cur_page.set_section_visible(self.prop_plate, False)
+        self._apply_loc(name, lat, lon, f"{src} alapján: {name}")
+        if isinstance(tz, str) and tz in self.fr_tz_rows:
+            self._pick_tz(tz)
 
     # ---------- Home Assistant címe ----------
-    def _render_ha(self):
-        px = self.px
-        self.body.append(_wrap(
-            "Ha használsz Home Assistantot a helyi hálózaton, add meg a címét. "
-            "Ha nincs, nyugodtan hagyd ki – később bármikor beállítható a Beállítások › Kezdőlap menüben.",
-            ("info-s", "mono", "dim"),
-        ))
-        self.fr_ha_url = Gtk.Entry(placeholder_text="http://homeassistant.local:8123", hexpand=True)
-        self.fr_ha_url.set_text(str(self.draft.get("home_assistant_url") or "http://homeassistant.local:8123"))
-        self.body.append(self.fr_ha_url)
+    def _render_ha(self, page):
+        page.note("Ha használsz Home Assistantot a helyi hálózaton, add meg a címét. Ha nincs, "
+                  "hagyd ki: később a Beállítások › Kezdőlap alatt is beállítható.")
+        plate = page.section("Cím")
+        self.fr_ha_url = ds.entry(locate.DEFAULT_HA,
+                                  str(self.draft.get("home_assistant_url") or locate.DEFAULT_HA),
+                                  purpose=Gtk.InputPurpose.URL)
+        self.fr_ha_url.connect("activate", lambda *_: (self._osk(False),
+                                                       self.cur_page.scroll.grab_focus()))
+        plate.append(ds.entry_cell("A Home Assistant címe", self.fr_ha_url,
+                                   "Az Otthon csempe ezt a címet nyitja meg"))
+        self._watch(page, self.fr_ha_url)
 
         has_ha = any(t.get("id") == "home_assistant" and t.get("enabled", True)
                      for t in self.draft.get("tiles", []))
-        row = Gtk.Box(spacing=px(4), homogeneous=True, margin_top=px(6))
-        self.fr_ha_yes = Gtk.Button(css_classes=["chip"] + (["on"] if has_ha else []))
-        self.m.btn_label(self.fr_ha_yes, "Otthon csempe bekapcsolása")
-        self.fr_ha_yes.connect("clicked", lambda *_: self._fr_ha_toggle(True))
-        self.fr_ha_no = Gtk.Button(css_classes=["chip"] + ([] if has_ha else ["on"]))
-        self.m.btn_label(self.fr_ha_no, "Nincs Home Assistant (kihagyás)")
-        self.fr_ha_no.connect("clicked", lambda *_: self._fr_ha_toggle(False))
-        row.append(self.fr_ha_yes)
-        row.append(self.fr_ha_no)
-        self.body.append(row)
+        plate = page.section("Kezdőlap")
+        self.fr_ha_sw = ds.SwitchRow("Otthon csempe", "A Home Assistant a kezdőlapon",
+                                     active=has_ha, on_toggle=self._fr_ha_toggle)
+        plate.append(self.fr_ha_sw.widget)
 
     def _fr_ha_toggle(self, on):
         for t in self.draft.get("tiles", []):
             if t.get("id") == "home_assistant":
                 t["enabled"] = bool(on)
-        for b, act in ((self.fr_ha_yes, on), (self.fr_ha_no, not on)):
-            if act:
-                b.add_css_class("on")
-            else:
-                b.remove_css_class("on")
-        self.status_lbl.set_label("Otthon csempe bekapcsolva" if on else "Otthon csempe kihagyva")
+        self.say("Otthon csempe bekapcsolva" if on else "Otthon csempe kihagyva")
+        self._paint_rail()
 
     # ---------- Kezdőlapi csempék ----------
-    def _render_tiles(self):
-        px = self.px
-        self.body.append(_wrap(
-            "Válaszd ki, mely csempék jelenjenek meg a kezdőlapon (legalább 1, legfeljebb 12). "
-            "Később bármikor szerkesztheted, vagy új weboldalt / programot adhatsz hozzá.",
-            ("info-s", "mono", "dim"),
-        ))
-        self.fr_tiles_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4))
-        self.body.append(self.fr_tiles_box)
-        self._fr_refresh_tiles()
-
-    def _fr_refresh_tiles(self):
-        self.m.clear(self.fr_tiles_box)
-        tiles = self.draft.get("tiles", [])
-        act_cnt = sum(1 for t in tiles if t.get("enabled", True))
-        for idx, t in enumerate(tiles):
-            en = bool(t.get("enabled", True))
-            b = Gtk.Button(css_classes=["row"] + (["on"] if en else []))
-            st = "BE" if en else "KI"
+    def _render_tiles(self, page):
+        page.note("Mely csempék legyenek a kezdőlapon? Legalább 1, legfeljebb "
+                  f"{pth_settings.MAX_TILES}; az „Összes” gomb mindig ott van. Később a "
+                  "Beállítások › Kezdőlap alatt szerkesztheted vagy bővítheted őket.")
+        self.fr_tiles_plate = page.section("Csempék")
+        self.fr_tile_rows = []
+        for idx, t in enumerate(self.draft.get("tiles", [])):
             sub = pth_tiles.tile_detail_text(t, self.draft)
-            self.m.btn_label(b, f"[{st}]  {t.get('name', '?')}   ·   {pth_tiles.tile_type_label(t)}"
-                             + (f" ({sub})" if sub else ""), xalign=0.0)
-            b.connect("clicked", lambda _b, i=idx: self._fr_toggle_tile(i))
-            self.fr_tiles_box.append(b)
-        self.status_lbl.set_label(f"{act_cnt} aktív csempe kiválasztva (az „Összes” gomb mindig megjelenik)")
+            row = ds.SwitchRow(t.get("name", "?"),
+                               pth_tiles.tile_type_label(t) + (f", {sub}" if sub else ""),
+                               active=bool(t.get("enabled", True)),
+                               on_toggle=lambda on, i=idx: self._fr_toggle_tile(i, on))
+            self.fr_tile_rows.append(row)
+            self.fr_tiles_plate.append(row.widget)
+        self._fr_tiles_status()
 
-    def _fr_toggle_tile(self, idx):
+    def _fr_tiles_status(self):
+        n = sum(1 for t in self.draft.get("tiles", []) if t.get("enabled", True))
+        self.say(f"{n} csempe a kezdőlapon")
+        self._paint_rail()
+
+    def _fr_toggle_tile(self, idx, on):
         tiles = self.draft.get("tiles", [])
         if not (0 <= idx < len(tiles)):
             return
-        cur = bool(tiles[idx].get("enabled", True))
         act_cnt = sum(1 for t in tiles if t.get("enabled", True))
-        if cur and act_cnt <= 1:
-            self.status_lbl.set_label("Legalább 1 csempének aktívnak kell maradnia")
+        if not on and act_cnt <= 1:
+            self.fr_tile_rows[idx].set_active(True)
+            self.say("Legalább 1 csempének maradnia kell")
             return
-        if not cur and act_cnt >= pth_settings.MAX_TILES:
-            self.status_lbl.set_label(f"Legfeljebb {pth_settings.MAX_TILES} csempe lehet aktív")
+        if on and act_cnt >= pth_settings.MAX_TILES:
+            self.fr_tile_rows[idx].set_active(False)
+            self.say(f"Legfeljebb {pth_settings.MAX_TILES} csempe lehet aktív")
             return
-        tiles[idx]["enabled"] = not cur
-        self._fr_refresh_tiles()
+        tiles[idx]["enabled"] = bool(on)
+        self._fr_tiles_status()
 
     # ---------- Táptípus és Hangszóró ----------
-    def _render_power(self):
-        px = self.px
+    def _render_power(self, page):
         detected = pth_settings.detect_power_supply()
         cur_psu = self.draft.get("power_supply", detected)
-        det_txt = ("usb_max_current_enable=1 megtalálva a config.txt-ben → „Nem gyári táp” javasolva."
-                   if detected == "non_official"
-                   else "usb_max_current_enable=1 nincs a config.txt-ben → „Gyári táp” javasolva.")
-        self.body.append(_line("TÁPTÍPUS", ("key", "mono")))
-        self.body.append(_wrap(det_txt, ("info-s", "mono", "dim")))
+        plate = page.section("Táp")
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                       spacing=ds.dp(10))
+        cell.append(ds.label("Milyen táp hajtja a Pi-t?", ("ds-row-title",)))
+        self.fr_psu = ds.Choice([("official", "Gyári (USB-PD 5 A)"),
+                                 ("non_official", "Nem gyári (DC-DC)")], cur_psu, self._fr_set_psu)
+        cell.append(self.fr_psu.widget)
+        cell.append(ds.text(
+            "A rendszer jelenleg nem gyári táphoz van beállítva, ezért ezt választottuk ki."
+            if detected == "non_official" else
+            "A rendszer jelenleg gyári táphoz van beállítva, ezért ezt javasoljuk. "
+            "Ha külön tápegységről (DC-DC) megy, válts át rá.",
+            ("ds-row-sub",)))
+        cell.append(ds.text(
+            "Részlet: config.txt (usb_max_current_enable=1 aktív)"
+            if detected == "non_official" else
+            "Részlet: config.txt (usb_max_current_enable=1 nincs bekapcsolva)",
+            ("ds-rail-sum", "ds-dim", "ds-mono")))
+        plate.append(cell)
 
-        prow = Gtk.Box(spacing=px(4), homogeneous=True)
-        self.fr_psu_off = Gtk.Button(css_classes=["chip"] + (["on"] if cur_psu == "official" else []))
-        self.m.btn_label(self.fr_psu_off, "Gyári táp (USB-PD 5 A)")
-        self.fr_psu_off.connect("clicked", lambda *_: self._fr_set_psu("official"))
-        self.fr_psu_non = Gtk.Button(css_classes=["chip"] + (["on"] if cur_psu == "non_official" else []))
-        self.m.btn_label(self.fr_psu_non, "Nem gyári táp (DC-DC)")
-        self.fr_psu_non.connect("clicked", lambda *_: self._fr_set_psu("non_official"))
-        prow.append(self.fr_psu_off)
-        prow.append(self.fr_psu_non)
-        self.body.append(prow)
-
-        self.body.append(_line("OTTHON-HANGSZÓRÓ SZOLGÁLTATÁS (:8124)", ("key", "mono", "sect")))
-        self.body.append(_wrap(
-            "Hálózati hangbemondás fogadása a Home Assistant / Otthon szervertől. Alapból kikapcsolható, ha nem használod.",
-            ("info-s", "mono", "dim"),
-        ))
+        plate = page.section("Otthon-hangszóró (:8124)")
         sp_on = bool((self.draft.get("speaker") or {}).get("enabled"))
-        srow = Gtk.Box(spacing=px(4), homogeneous=True)
-        self.fr_spk_on = Gtk.Button(css_classes=["chip"] + (["on"] if sp_on else []))
-        self.m.btn_label(self.fr_spk_on, "Hangszóró bekapcsolva")
-        self.fr_spk_on.connect("clicked", lambda *_: self._fr_set_spk(True))
-        self.fr_spk_off = Gtk.Button(css_classes=["chip"] + ([] if sp_on else ["on"]))
-        self.m.btn_label(self.fr_spk_off, "Hangszóró kikapcsolva")
-        self.fr_spk_off.connect("clicked", lambda *_: self._fr_set_spk(False))
-        srow.append(self.fr_spk_on)
-        srow.append(self.fr_spk_off)
-        self.body.append(srow)
+        self.fr_spk = ds.SwitchRow("Bemondások fogadása",
+                                   "Hangbemondás a Home Assistant / Otthon szervertől",
+                                   active=sp_on, on_toggle=self._fr_set_spk)
+        plate.append(self.fr_spk.widget)
+        page.note("A „Befejezés és indítás” menti a választásaidat, és megnyitja a kezdőlapot.")
 
     def _fr_set_psu(self, mode):
         self.draft["power_supply"] = mode
-        for b, act in ((self.fr_psu_off, mode == "official"), (self.fr_psu_non, mode == "non_official")):
-            if act:
-                b.add_css_class("on")
-            else:
-                b.remove_css_class("on")
+        self._paint_rail()
 
     def _fr_set_spk(self, on):
         self.draft.setdefault("speaker", {})["enabled"] = bool(on)
-        for b, act in ((self.fr_spk_on, on), (self.fr_spk_off, not on)):
-            if act:
-                b.add_css_class("on")
-            else:
-                b.remove_css_class("on")
+        self._paint_rail()
 
     # ---------- Befejezés és mentés ----------
     def _finish(self):

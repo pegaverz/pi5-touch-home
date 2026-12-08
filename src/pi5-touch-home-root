@@ -45,6 +45,8 @@
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
+#   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
+#   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / netd ellenőrzése és gyógyítása
 #   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
 #                                                    throttled, órajel, config, hő); a nyers vcgencmd
 #                                                    nincs a sudoersben
@@ -85,6 +87,7 @@ SPEAKER_FW_STATE=$STATE/speaker-fw-port
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
 SSH_PAIR=$STATE/ssh-pairing
 SSHD_BIN=/usr/sbin/sshd
+SSHD_RUN_DIR=/run/sshd
 SYSCTL=systemctl
 SYSRUN=systemd-run
 SSH_HOME_OVERRIDE=""
@@ -297,6 +300,30 @@ fan_cdev() {
     return 1
 }
 
+ssh_ensure_run_dir() {
+    # A RuntimeDirectory=sshd miatt leállított ssh.service törli a /run/sshd mappát;
+    # az sshd -t / -T pedig enélkül „Missing privilege separation directory” hibával elbukik.
+    if { [ "$(id -u)" -eq 0 ] || [ "$SSHD_RUN_DIR" != "/run/sshd" ]; } && [ ! -d "$SSHD_RUN_DIR" ]; then
+        install -d -m 755 "$SSHD_RUN_DIR" 2>/dev/null || mkdir -p "$SSHD_RUN_DIR" 2>/dev/null || true
+    fi
+}
+
+sshd_check_config() {
+    [ -x "$SSHD_BIN" ] || return 0
+    ssh_ensure_run_dir
+    local err
+    if ! err="$("$SSHD_BIN" -t 2>&1 >/dev/null)"; then
+        err="${err##*$'\n'}"
+        if [ -n "$err" ]; then
+            echo "érvénytelen sshd beállítás (sshd -t: $err)" >&2
+        else
+            echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2
+        fi
+        return 2
+    fi
+    return 0
+}
+
 ssh_is_active() {
     "$SYSCTL" is-active -q ssh.service 2>/dev/null || "$SYSCTL" is-active -q ssh.socket 2>/dev/null
 }
@@ -307,6 +334,7 @@ ssh_pw_auth_state() {
         v="$(awk 'tolower($1)=="passwordauthentication" { print tolower($2); exit }' "$SSHD_DROPIN" 2>/dev/null)"
     fi
     if [ -z "$v" ] && [ -x "$SSHD_BIN" ]; then
+        ssh_ensure_run_dir
         v="$("$SSHD_BIN" -T 2>/dev/null | awk 'tolower($1)=="passwordauthentication" { print tolower($2); exit }')"
     fi
     [ "$v" = "no" ] && echo "no" || echo "yes"
@@ -376,18 +404,18 @@ ssh_write_dropin() {
         return 0
     fi
     mv -f "$tmp" "$SSHD_DROPIN"
-    if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
+    if ! sshd_check_config; then
         if [ "$had_prev" = 1 ]; then
             mv -f "$bak" "$SSHD_DROPIN"
         else
             rm -f "$SSHD_DROPIN"
         fi
-        echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2
         return 2
     fi
     rm -f "$bak"
-    # reload: a meglévő (kulcsos) kapcsolatok megmaradnak, csak az újakra hat
-    if ssh_is_active; then
+    # reload: a meglévő (kulcsos) kapcsolatok megmaradnak, csak az újakra hat;
+    # ha csak az ssh.socket figyel (ssh.service még áll), a következő belépés már az újat olvassa
+    if "$SYSCTL" is-active -q ssh.service 2>/dev/null; then
         "$SYSCTL" reload ssh.service >/dev/null 2>&1 || "$SYSCTL" restart ssh.service >/dev/null 2>&1 || true
     fi
     return 0
@@ -864,20 +892,70 @@ android_umount_library() {
     return 0
 }
 
+android_fw_apply() {
+    # Aktív ufw esetén a waydroid0 híd DHCP (67), DNS (53) és továbbítási szabályai
+    # ne akadjanak el a tűzfalon (inaktív ufw-nél semmit nem ír).
+    if ufw_active; then
+        local st
+        st="$(LC_ALL=C "$UFW_BIN" status 2>/dev/null || true)"
+        if ! grep -q 'pi5-touch-home-waydroid' <<< "$st"; then
+            "$UFW_BIN" route allow in on waydroid0 comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" route allow out on waydroid0 comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 53 proto udp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 53 proto tcp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 67 proto udp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 67 proto tcp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+android_net_heal_inner() {
+    android_attach_sh '
+NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
+case "$NETD" in
+    running) ;;
+    *) echo "netd_broken:${NETD:-unknown}"; exit 2 ;;
+esac
+if ip route 2>/dev/null | grep -q "^default "; then
+    echo "ok"
+    exit 0
+fi
+ip link set eth0 down >/dev/null 2>&1 || true
+sleep 0.2
+ip link set eth0 up >/dev/null 2>&1 || true
+i=0
+while [ "$i" -lt 20 ]; do
+    if ip route 2>/dev/null | grep -q "^default "; then
+        echo "healed"
+        exit 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+done
+echo "no_default"
+exit 1
+'
+}
+
 android_tune_run() {
-    local u uh sf target_dpi st was_frozen=0 t0 plan_out want_dis keep_en
+    local u uh sf target_dpi st was_frozen=0 t0 plan_out want_dis keep_en host_tz
     u="$(resolve_target_user "${1:-}")" || exit $?
     uh="$(ssh_user_home "$u")" || exit $?
     command -v waydroid >/dev/null 2>&1 || return 0
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
 
-    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop) és közös mappa (ha data/media/0 létezik)
+    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
     # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
+    sf="$uh/.config/pi5-touch-home/settings.json"
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
         python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
+    android_fw_apply
     android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
+    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
+    host_tz="$(cat /etc/timezone 2>/dev/null | tr -d '[:space:]' || true)"
+    [ -n "$host_tz" ] || host_tz="Europe/Budapest"
 
     # 2. Online beállítások (ha a konténer fut és betöltött) – a közös zár alatt, hogy közben
     #    ne fagyassza le az alvó Android, és ne fusson egy másik ablak-/app-művelettel egyszerre
@@ -904,6 +982,7 @@ android_tune_run() {
 
     android_attach_sh "
 TARGET_DPI='$target_dpi'
+HOST_TZ='$host_tz'
 WANT_DIS='$want_dis'
 KEEP_EN='$keep_en'
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do
@@ -914,6 +993,16 @@ done
 [ \"\$(settings get system user_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system user_rotation 0 >/dev/null 2>&1
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
 [ \"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\" = \"immersive.full=*\" ] || settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+[ \"\$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put global captive_portal_mode 0 >/dev/null 2>&1 || true
+[ \"\$(settings get global auto_time 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time 1 >/dev/null 2>&1 || true
+[ \"\$(settings get global auto_time_zone 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time_zone 1 >/dev/null 2>&1 || true
+[ \"\$(getprop persist.sys.timezone 2>/dev/null | tr -d '\r\n')\" = \"\$HOST_TZ\" ] || setprop persist.sys.timezone \"\$HOST_TZ\" >/dev/null 2>&1 || true
+[ \"\$(getprop persist.sys.locale 2>/dev/null | tr -d '\r\n')\" = \"hu-HU\" ] || setprop persist.sys.locale hu-HU >/dev/null 2>&1 || true
+CUR_SLOC=\"\$(settings get system system_locales 2>/dev/null | tr -d '\r\n')\"
+case \"\$CUR_SLOC\" in
+    hu-HU|hu-HU,*) ;;
+    *) settings put system system_locales hu-HU >/dev/null 2>&1 || true ;;
+esac
 
 FORCED_SZ=\"\$(settings get global display_size_forced 2>/dev/null | tr -d '\r\n')\"
 if [ -n \"\$FORCED_SZ\" ] && [ \"\$FORCED_SZ\" != \"null\" ]; then
@@ -933,11 +1022,19 @@ elif [ -n \"\$PHY\" ] && [ \"\$PHY\" != \"\$TARGET_DPI\" ]; then
     wm density \"\$TARGET_DPI\" >/dev/null 2>&1
 fi
 
-EN_PKGS=\"\$(pm list packages -e --user 0 2>/dev/null | tr -d '\r')\"
+EN_PKGS=\"\"
+for _pm_try in 1 2 3 4 5; do
+    EN_PKGS=\"\$(pm list packages -e --user 0 2>/dev/null | tr -d '\r')\"
+    case \"\$EN_PKGS\" in *package:*) break ;; esac
+    sleep 1
+done
 DIS_PKGS=\"\$(pm list packages -d --user 0 2>/dev/null | tr -d '\r')\"
 for p in \$WANT_DIS; do
     case \"\$EN_PKGS\" in
-        *\"package:\$p\"*) pm disable-user --user 0 \"\$p\" >/dev/null 2>&1 || true ;;
+        *\"package:\$p\"*)
+            pm disable-user --user 0 \"\$p\" >/dev/null 2>&1 || true
+            am force-stop \"\$p\" >/dev/null 2>&1 || true
+            ;;
     esac
 done
 for p in \$KEEP_EN; do
@@ -948,6 +1045,7 @@ done
 printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/null || true
 " >/dev/null 2>&1 || true
 
+    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
     # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
@@ -1499,9 +1597,7 @@ ssh)
         ;;
     enable)
         [ "$#" -le 3 ] || exit 64
-        if [ -x "$SSHD_BIN" ] && ! "$SSHD_BIN" -t >/dev/null 2>&1; then
-            echo "érvénytelen sshd beállítás (sshd -t hiba)" >&2; exit 2
-        fi
+        sshd_check_config || exit $?
         # Alapból kulcsos belépés: ha még nincs saját jelszó-beállítás és van érvényes kulcs,
         # a jelszavas belépés kikapcsolva indul (a felületen visszakapcsolható)
         PW_MODE=keep
@@ -1514,9 +1610,10 @@ ssh)
         if "$SYSCTL" cat ssh.socket >/dev/null 2>&1; then
             "$SYSCTL" enable --now ssh.socket >/dev/null 2>&1 || true
         fi
-        "$SYSCTL" enable --now ssh.service >/dev/null 2>&1 || {
-            ssh_is_active || { echo "az SSH szolgáltatás nem indult el" >&2; exit 2; }
-        }
+        if ! ssh_is_active; then
+            "$SYSCTL" enable --now ssh.service >/dev/null 2>&1 || true
+        fi
+        ssh_is_active || { echo "az SSH szolgáltatás nem indult el" >&2; exit 2; }
         echo "enabled" ;;
     disable)
         # Párosítás közben: a korábbi (jelszó nélküli) állapot visszaáll, mielőtt leáll
@@ -1694,12 +1791,17 @@ SVG
             chmod 644 "$icon.tmp"; mv -f "$icon.tmp" "$icon"
         fi
         chmod 644 "$icon"
-        # A .desktop Exec sorában a % mezőkód-jel: a valódi % duplázva
+        # A .desktop Exec sorában a % mezőkód-jel (duplázva), és a ?, &, stb. miatt idézőjel kell
+        url_exec="${url//%/%%}"
+        url_exec="${url_exec//\\/\\\\}"
+        url_exec="${url_exec//\"/\\\"}"
+        url_exec="${url_exec//\$/\\\$}"
+        url_exec="${url_exec//\`/\\\`}"
         user_put "$U" "$APPDIR/$app_id.desktop" 644 <<DESK || echo "a $app_id.desktop nem írható" >&2
 [Desktop Entry]
 Type=Application
 Name=$name
-Exec=/snap/bin/chromium --app=${url//%/%%}
+Exec=/snap/bin/chromium "--app=$url_exec"
 Icon=$icon
 StartupWMClass=$app_id
 NoDisplay=true
@@ -2172,7 +2274,13 @@ android-app-enable|android-app-disable)
     else
         U_APP="$(resolve_target_user 2>/dev/null || true)"
     fi
-    [ "$(android_lxc_state)" = "STOPPED" ] && exit 0
+    UH_APP=""
+    [ -n "$U_APP" ] && UH_APP="$(ssh_user_home "$U_APP" 2>/dev/null || true)"
+    if [ "$(android_lxc_state)" = "STOPPED" ]; then
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
+        exit 0
+    fi
     wd_lock 25 || { echo "a Waydroid zár foglalt" >&2; exit 75; }
     T0_APP="$(date +%s)"
     ST_APP="$(android_lxc_state)"
@@ -2189,6 +2297,8 @@ android-app-enable|android-app-disable)
             android_attach_sh "pm disable-user --user 0 '$PKG'" >/dev/null 2>&1
         fi
         RC_APP=$?
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
         # Visszafagyasztás csak akkor, ha közben nem indult app és nincs elöl Android ablak
         [ "$WAS_FRZ" = 1 ] && android_refreeze_if_allowed "$U_APP" "$T0_APP"
         [ "$RC_APP" -eq 0 ] || exit 1
@@ -2199,6 +2309,21 @@ waydroid-back)
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
     exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" send back
     ;;
+waydroid-fswatch)
+    # Csak olvas: a tartós lxc-attach csatornán ritkítva figyeli, hogy az előtérbeli
+    # Android app teljes képernyős-e. Alvó (FROZEN) konténert nem ébreszt fel.
+    [ "$#" -eq 1 ] || exit 64
+    [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
+    exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" watch-fs
+    ;;
+waydroid-net-heal)
+    [ "$#" -eq 1 ] || exit 64
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    wd_lock 10 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    android_boot_completed || exit 1
+    android_net_heal_inner
+    ;;
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64
     command -v waydroid >/dev/null 2>&1 || exit 1
@@ -2208,7 +2333,7 @@ waydroid-info)
     wd_lxc waydroid shell wm size 2>/dev/null | tr -d '\r'
     wd_lxc waydroid shell wm density 2>/dev/null | tr -d '\r'
     wd_lxc waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
-        grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
+        grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId|mTopIsFullscreen|mForceShowSystemBars|mTopFullscreenOpaqueWindowState' | head -n 24
     ;;
 dm-guard)
     # Csak egy irányba hat (vissza a greetd-re), ezért a sudoers alatt is ártalmatlan
@@ -2275,8 +2400,28 @@ vcgencmd)
     esac
     exec "$VC" "$@"
     ;;
+backlight)
+    [ "$#" -eq 2 ] && [[ "$2" =~ ^[0-9]{1,3}$ ]] && [ "$2" -ge 0 ] && [ "$2" -le 100 ] || {
+        echo "használat: pi5-touch-home-root backlight 0..100" >&2; exit 64
+    }
+    PCT_BL="$2"
+    OK_BL=0
+    for BL_DIR in /sys/class/backlight/*; do
+        [ -d "$BL_DIR" ] && [ ! -L "$BL_DIR/brightness" ] && [ -f "$BL_DIR/brightness" ] && [ -f "$BL_DIR/max_brightness" ] || continue
+        MAX_BL="$(cat "$BL_DIR/max_brightness" 2>/dev/null || echo 0)"
+        [[ "$MAX_BL" =~ ^[0-9]+$ ]] && [ "$MAX_BL" -gt 0 ] || continue
+        VAL_BL=$(( (MAX_BL * PCT_BL + 50) / 100 ))
+        [ "$VAL_BL" -lt 1 ] && VAL_BL=1
+        [ "$VAL_BL" -gt "$MAX_BL" ] && VAL_BL="$MAX_BL"
+        if printf '%s\n' "$VAL_BL" > "$BL_DIR/brightness" 2>/dev/null; then
+            OK_BL=1
+        fi
+    done
+    [ "$OK_BL" = 1 ] || { echo "nincs írható háttérvilágítás (/sys/class/backlight)" >&2; exit 2; }
+    echo "ok $PCT_BL"
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

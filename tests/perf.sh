@@ -243,6 +243,22 @@ if def_res and def_res.get("pages"):
         lines.append(f"| `{p['page']}` | {p['show_ms']:.1f} | {p['to_frame_ms']:.1f} |")
     lines.append("")
 
+# 3b. Oldalváltó animációk
+if def_res and def_res.get("transitions"):
+    tr = def_res["transitions"]
+    lines.append("## 3b. Oldalváltó animációk (képkockák az átmenet alatt)")
+    lines.append("")
+    lines.append(f"- **Átlag FPS:** {statistics.mean(t['fps'] for t in tr):.1f} · "
+                 f"**legrosszabb:** {min(t['fps'] for t in tr):.1f} · "
+                 f"**leghosszabb képkocka:** {max(t['max_ms'] for t in tr):.1f} ms")
+    lines.append("")
+    lines.append("| Átmenet | Hossz (ms) | Első frame (ms) | Képkocka | FPS | p95 (ms) | Max (ms) |")
+    lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for t in tr:
+        lines.append(f"| {t['label']} | {t['duration_ms']} | {t['first_frame_ms']:.1f} | {t['frames']} | "
+                     f"{t['fps']:.1f} | {t['p95_ms']:.1f} | {t['max_ms']:.1f} |")
+    lines.append("")
+
 # 4. Görgetés FPS
 lines.append("## 4. Görgetés (FPS és CPU-terhelés)")
 lines.append("")

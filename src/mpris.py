@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – MPRIS2 D-Bus médialejátszó-figyelő és vezérlő.
+
+Csak valódi D-Bus MPRIS lejátszókat mutat (a Waydroid Android-konténer nem tesz közzé
+MPRIS-t a Linux session buson, így Android-médiánál automatikusan rejtve marad).
+A tiszta segédfüggvények GTK nélkül is importálhatók és unittesztelhetők.
+"""
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib  # noqa: E402
+except Exception:  # pragma: no cover - unit tesztek Gio nélkül
+    Gio = None
+    GLib = None
+
+MPRIS_PREFIX = "org.mpris.MediaPlayer2."
+MPRIS_PATH = "/org/mpris/MediaPlayer2"
+PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
+ROOT_IFACE = "org.mpris.MediaPlayer2"
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+
+IGNORED_PLAYERS = {
+    "org.mpris.MediaPlayer2.playerctld",
+}
+
+
+def pick_active_player(candidates):
+    """Kiválasztja a legjobb aktív lejátszót a listából (`Playing` előnyt élvez `Paused`-dal szemben)."""
+    valid = []
+    for c in candidates or ():
+        if not c or c.get("bus_name") in IGNORED_PLAYERS:
+            continue
+        title = str(c.get("title") or "").strip()
+        st = str(c.get("status") or "").strip()
+        if not title or st == "Stopped":
+            continue
+        valid.append(c)
+    if not valid:
+        return None
+    for c in valid:
+        if c.get("status") == "Playing":
+            return c
+    return valid[0]
+
+
+def parse_mpris_snapshot(bus_name, identity, props):
+    """MPRIS2 Properties dict-ből egységes „Most szól” adatszerkezet."""
+    if not bus_name or bus_name in IGNORED_PLAYERS or not isinstance(props, dict):
+        return None
+    status = str(props.get("PlaybackStatus") or "Stopped")
+    meta = props.get("Metadata") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    title = str(meta.get("xesam:title") or "").strip()
+    if not title or status == "Stopped":
+        return None
+    raw_artist = meta.get("xesam:artist")
+    if isinstance(raw_artist, (list, tuple)):
+        artist = ", ".join(str(a).strip() for a in raw_artist if str(a or "").strip())
+    else:
+        artist = str(raw_artist or "").strip()
+    player_name = str(identity or "").strip()
+    if not player_name and bus_name.startswith(MPRIS_PREFIX):
+        player_name = bus_name[len(MPRIS_PREFIX):].split(".", 1)[0].capitalize()
+    return {
+        "bus_name": bus_name,
+        "title": title,
+        "artist": artist,
+        "player": player_name,
+        "status": status,
+        "playing": status == "Playing",
+        "can_next": bool(props.get("CanGoNext", True)),
+        "can_prev": bool(props.get("CanGoPrevious", True)),
+    }
+
+
+class MprisWatcher:
+    """D-Bus MPRIS2 lejátszó figyelő Gio.DBusConnection-ön át."""
+
+    def __init__(self, on_change):
+        self._on_change = on_change
+        self._conn = None
+        self._subs = []
+        self._active = None
+        self._refreshing = False
+
+    def start(self):
+        if Gio is None:
+            return
+        try:
+            self._conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except Exception:
+            self._conn = None
+            return
+        self._subs.append(self._conn.signal_subscribe(
+            "org.freedesktop.DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            "/org/freedesktop/DBus",
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_name_changed,
+        ))
+        self._subs.append(self._conn.signal_subscribe(
+            None,
+            PROPS_IFACE,
+            "PropertiesChanged",
+            MPRIS_PATH,
+            PLAYER_IFACE,
+            Gio.DBusSignalFlags.NONE,
+            self._on_props_changed,
+        ))
+        self.refresh()
+
+    def stop(self):
+        if self._conn is not None:
+            for sid in self._subs:
+                try:
+                    self._conn.signal_unsubscribe(sid)
+                except Exception:
+                    pass
+        self._subs.clear()
+
+    def _on_name_changed(self, _conn, _sender, _path, _iface, _signal, params):
+        try:
+            name = params.unpack()[0]
+        except Exception:
+            return
+        if isinstance(name, str) and name.startswith(MPRIS_PREFIX):
+            self.refresh()
+
+    def _on_props_changed(self, *_args):
+        self.refresh()
+
+    def refresh(self):
+        if self._conn is None or self._refreshing:
+            return
+        self._refreshing = True
+
+        def on_names(conn, res):
+            self._refreshing = False
+            try:
+                names = conn.call_finish(res).unpack()[0]
+            except Exception:
+                names = []
+            players = [n for n in names if isinstance(n, str) and n.startswith(MPRIS_PREFIX) and n not in IGNORED_PLAYERS]
+            if not players:
+                self._emit(None)
+                return
+            self._query_players(players)
+
+        self._conn.call(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "ListNames",
+            None,
+            GLib.VariantType("(as)"),
+            Gio.DBusCallFlags.NONE,
+            1500,
+            None,
+            on_names,
+        )
+
+    def _query_players(self, names):
+        pending = {"left": len(names), "cands": []}
+
+        def finish_one():
+            pending["left"] -= 1
+            if pending["left"] <= 0:
+                self._emit(pick_active_player(pending["cands"]))
+
+        for bus_name in names:
+            def got_props(conn, res, bn=bus_name):
+                try:
+                    props = conn.call_finish(res).unpack()[0]
+                except Exception:
+                    props = None
+                if not props:
+                    finish_one()
+                    return
+                try:
+                    id_res = conn.call_sync(
+                        bn, MPRIS_PATH, PROPS_IFACE, "Get",
+                        GLib.Variant("(ss)", (ROOT_IFACE, "Identity")),
+                        GLib.VariantType("(v)"),
+                        Gio.DBusCallFlags.NONE, 600, None,
+                    )
+                    identity = id_res.unpack()[0]
+                except Exception:
+                    identity = ""
+                snap = parse_mpris_snapshot(bn, identity, props)
+                if snap is not None:
+                    pending["cands"].append(snap)
+                finish_one()
+
+            self._conn.call(
+                bus_name, MPRIS_PATH, PROPS_IFACE, "GetAll",
+                GLib.Variant("(s)", (PLAYER_IFACE,)),
+                GLib.VariantType("(a{sv})"),
+                Gio.DBusCallFlags.NONE,
+                800,
+                None,
+                got_props,
+            )
+
+    def _emit(self, snap):
+        if snap != self._active:
+            self._active = snap
+            if self._on_change is not None:
+                self._on_change(snap)
+
+    def active(self):
+        return self._active
+
+    def control(self, action):
+        method_map = {
+            "play_pause": "PlayPause",
+            "next": "Next",
+            "prev": "Previous",
+        }
+        m = method_map.get(action)
+        if not m or self._conn is None or not self._active:
+            return False
+        bn = self._active.get("bus_name")
+        if not bn:
+            return False
+        self._conn.call(
+            bn, MPRIS_PATH, PLAYER_IFACE, m,
+            None, None, Gio.DBusCallFlags.NONE, 1500, None, None,
+        )
+        return True

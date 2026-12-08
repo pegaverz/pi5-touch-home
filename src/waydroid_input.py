@@ -5,8 +5,19 @@ A root segédből (pi5-touch-home-root waydroid-back) hívva egy tartós
 lxc-attach munkameneten és 0600-s root Unix socketen át küldi a
 KEYCODE_BACK (4) eseményt (/system/bin/cmd input keyevent 4), így nincs
 ismételt Python/waydroid-CLI/lxc-attach indítási késés.
+
+Ugyanez a héj szolgálja ki a teljes képernyő figyelést (pi5-touch-home-root
+waydroid-fswatch): amíg legalább egy figyelő kapcsolódik, FS_POLL_S-enként
+lekérdezi, hogy az előtérben lévő Android app elrejtette-e a rendszersávokat
+(immerzív / teljes képernyős mód, pl. YouTube videó), és csak változáskor küld
+egy sort ("fs=1" / "fs=0" / "fs=?"). Figyelő nélkül nincs lekérdezés, és a
+figyelés soha nem ébreszt fel fagyasztott (alvó) konténert.
 """
-import fcntl
+import re
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import os
 import select
 import signal
@@ -20,6 +31,14 @@ LXC_DIR = "/var/lib/waydroid/lxc"
 LXC_NAME = "waydroid"
 KEYCODES = {"back": "4"}
 MARKER = b"__PTH_OK__"
+# Teljes képernyő figyelés: ritkított lekérdezés, csak amíg figyelő kapcsolódik
+FS_POLL_S = 1.2
+FS_QUERY_TIMEOUT_S = 2.5
+FS_QUERY = ("dumpsys window displays 2>/dev/null | "
+            "grep -E 'cur=|mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
+_FS_RE = re.compile(r"\bmTopIsFullscreen=(true|false)\b")
+_FORCE_RE = re.compile(r"\bmForceShowSystemBars=(true|false)\b")
+_CUR_SZ_RE = re.compile(r"\bcur=(\d+)x(\d+)\b")
 
 # Időkorlátok: a kliens (12 mp) mindig tovább vár, mint a démon egy kérésre adott legrosszabb válaszideje
 # (küldés + egy újraindított héjjal megismételt küldés), így nem küld kétszer Vissza-t.
@@ -29,7 +48,7 @@ CLIENT_TIMEOUT_S = 12.0
 IDLE_EXIT_S = 300.0
 STATE_CHECK_S = 5.0
 
-if os.geteuid() != 0 and os.environ.get("PTH_TEST"):
+if getattr(os, "geteuid", lambda: 1000)() != 0 and os.environ.get("PTH_TEST"):
     SOCK_PATH = os.environ.get("PTH_WD_SOCK", "/tmp/pth-wd-input.sock")
     LOCK_PATH = os.environ.get("PTH_WD_LOCK", "/tmp/pth-wd-input.lock")
     WD_LOCK_PATH = os.environ.get("PTH_WD_SHARED_LOCK", "/tmp/pth-waydroid.lock")
@@ -129,15 +148,17 @@ def _spawn_shell(attach_argv=None):
     )
 
 
-def _send_via_shell(proc, code, timeout=SERVER_SEND_TIMEOUT_S):
+def _run_in_shell(proc, command, timeout):
+    """Parancs a tartós héjban; visszaadja a kimenetét a jelzőig (bytes), vagy None-t
+    hiba / időtúllépés esetén (akkor a héjat újra kell indítani)."""
     if proc is None or proc.poll() is not None:
-        return False
-    cmd = f"/system/bin/cmd input keyevent {code}; echo {MARKER.decode()}\n".encode()
+        return None
+    cmd = f"{command}; echo {MARKER.decode()}\n".encode()
     try:
         proc.stdin.write(cmd)
         proc.stdin.flush()
     except OSError:
-        return False
+        return None
     fd = proc.stdout.fileno()
     buf = b""
     deadline = time.monotonic() + timeout
@@ -147,15 +168,62 @@ def _send_via_shell(proc, code, timeout=SERVER_SEND_TIMEOUT_S):
         if not r:
             continue
         try:
-            chunk = os.read(fd, 4096)
+            chunk = os.read(fd, 65536)
         except OSError:
-            return False
+            return None
         if not chunk:
-            return False
+            return None
         buf += chunk
-        if MARKER in buf:
-            return True
-    return False
+        i = buf.find(MARKER)
+        if i >= 0:
+            return buf[:i]
+    return None
+
+
+def _send_via_shell(proc, code, timeout=SERVER_SEND_TIMEOUT_S):
+    return _run_in_shell(proc, f"/system/bin/cmd input keyevent {code}", timeout) is not None
+
+
+def parse_fullscreen(text):
+    """A dumpsys kimenetéből: True = az előtérbeli app elrejtette a rendszersávokat
+    (teljes képernyő), False = nem, None = nem állapítható meg (ismeretlen formátum).
+
+    Android 10+ (DisplayPolicy): mTopIsFullscreen = a legfelső teljes ablak nem kéri a
+    státuszsávot; ha a rendszer kényszeríti a sávokat (mForceShowSystemBars=true, pl.
+    többablakos mód), az nem teljes képernyő."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    t = str(text or "")
+    m = _FS_RE.search(t)
+    if not m:
+        return None
+    if m.group(1) != "true":
+        return False
+    f = _FORCE_RE.search(t)
+    if f and f.group(1) == "true":
+        return False
+    return True
+
+
+def parse_display_size(text):
+    """Kiolvassa a dumpsys window displays cur=WxH értékét, vagy None-t."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    m = _CUR_SZ_RE.search(str(text or ""))
+    if not m:
+        return None
+    try:
+        w, h = int(m.group(1)), int(m.group(2))
+        return (w, h) if w > 0 and h > 0 else None
+    except ValueError:
+        return None
+
+
+def fs_line(state, size=None):
+    base = {True: "fs=1", False: "fs=0"}.get(state, "fs=?")
+    if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
+        return f"{base} sz={int(size[0])}x{int(size[1])}\n".encode("utf-8")
+    return (base + "\n").encode("utf-8")
 
 
 def _close_proc(proc):
@@ -221,10 +289,62 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     proc = _spawn_shell(attach_argv)
     last_req = time.monotonic()
     last_check = last_req
+    watchers = []          # teljes képernyő figyelők (nyitva tartott kapcsolatok)
+    fs_state = "init"      # utoljára küldött állapot (True / False / None)
+    next_poll = 0.0
+
+    def _drop(conn):
+        try:
+            watchers.remove(conn)
+        except ValueError:
+            pass
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def _broadcast(line):
+        for c in list(watchers):
+            try:
+                c.sendall(line)
+            except OSError:
+                _drop(c)
+
     try:
         while not stop:
-            r, _, _ = select.select([srv], [], [], 1.0)
-            if not r:
+            now = time.monotonic()
+            wait = 1.0
+            if watchers:
+                wait = max(0.05, min(wait, next_poll - now))
+            r, _, _ = select.select([srv] + watchers, [], [], wait)
+            # Lezárt figyelő-kapcsolatok takarítása
+            for c in [c for c in r if c is not srv]:
+                try:
+                    data = c.recv(64)
+                except OSError:
+                    data = b""
+                if not data:
+                    _drop(c)
+            if watchers and time.monotonic() >= next_poll:
+                last_req = time.monotonic()
+                st = state_fn()
+                if st != "RUNNING":
+                    # Fagyasztott / leállt konténert a figyelés nem ébreszt fel
+                    break
+                out = _run_in_shell(proc, FS_QUERY, FS_QUERY_TIMEOUT_S)
+                if out is None:
+                    _close_proc(proc)
+                    proc = _spawn_shell(attach_argv)
+                    new_state, new_size = None, None
+                else:
+                    new_state = parse_fullscreen(out)
+                    new_size = parse_display_size(out)
+                new_pair = (new_state, new_size)
+                if new_pair != fs_state:
+                    fs_state = new_pair
+                    _broadcast(fs_line(new_state, new_size))
+                next_poll = time.monotonic() + FS_POLL_S
+            if srv not in r:
                 now = time.monotonic()
                 if idle_exit_s and now - last_req >= idle_exit_s:
                     break
@@ -248,6 +368,24 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                 except OSError:
                     continue
                 action = raw.decode("utf-8", errors="replace").strip()
+                if action == "fswatch":
+                    # Csak futó konténernél (a figyelés nem ébreszt); az első állapot a
+                    # következő lekérdezéskor megy ki
+                    if state_fn() != "RUNNING":
+                        try:
+                            conn.sendall(b"frozen\n")
+                        except OSError:
+                            pass
+                        continue
+                    # A „with” a kapcsolatot lezárja: a figyelő egy másolatot kap (rövid
+                    # küldési időkorláttal, hogy egy beragadt olvasó ne állítsa meg a démont)
+                    w = conn.dup()
+                    w.settimeout(1.0)
+                    watchers.append(w)
+                    fs_state = "init"
+                    next_poll = 0.0
+                    last_req = time.monotonic()
+                    continue
                 code = KEYCODES.get(action)
                 if not code:
                     try:
@@ -290,6 +428,8 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
             os.unlink(sock_path)
         except OSError:
             pass
+        for c in list(watchers):
+            _drop(c)
         srv.close()
         _close_proc(proc)
         lock_fd.close()
@@ -347,12 +487,75 @@ def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
     return 0 if direct_keyevent(code) else 1
 
 
+def watch_fullscreen(sock_path=SOCK_PATH, state_fn=None, out=None):
+    """A teljes képernyő figyelés kliense (a root segéd waydroid-fswatch alparancsa):
+    a démontól kapott sorokat (fs=1 / fs=0 / fs=?) továbbítja a stdout-ra, amíg a
+    kapcsolat él. Fagyasztott konténert nem ébreszt: akkor "frozen" és kilépési kód 3."""
+    state_fn = state_fn or container_state
+    out = out or sys.stdout.buffer
+    if state_fn() != "RUNNING":
+        out.write(b"frozen\n")
+        out.flush()
+        return 3
+
+    def _connect():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(sock_path)
+            s.sendall(b"fswatch\n")
+            return s
+        except OSError:
+            s.close()
+            return None
+
+    s = _connect()
+    if s is None:
+        try:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "daemon"],
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
+            )
+        except OSError:
+            return 1
+        deadline = time.monotonic() + 2.0
+        while s is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+            if os.path.exists(sock_path):
+                s = _connect()
+        if s is None:
+            return 1
+    try:
+        while True:
+            try:
+                chunk = s.recv(256)
+            except OSError:
+                break
+            if not chunk:
+                break
+            try:
+                out.write(chunk)
+                out.flush()
+            except (OSError, ValueError):
+                break
+            if chunk.strip() == b"frozen":
+                return 3
+    finally:
+        s.close()
+    return 0
+
+
 def main(argv):
     if len(argv) == 2 and argv[1] == "daemon":
         return run_daemon()
+    if len(argv) == 2 and argv[1] == "watch-fs":
+        return watch_fullscreen()
     if len(argv) == 3 and argv[1] == "send" and argv[2] in KEYCODES:
         return send_action(argv[2])
-    print("Használat: waydroid_input.py send back | daemon", file=sys.stderr)
+    print("Használat: waydroid_input.py send back | watch-fs | daemon", file=sys.stderr)
     return 64
 
 

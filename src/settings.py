@@ -7,10 +7,12 @@ pi5-touch-home-check is.
 """
 import copy
 import getpass
+import ipaddress
 import json
 import math
 import os
 import re
+import shutil
 import socket
 import sys
 import tempfile
@@ -31,7 +33,20 @@ PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
 def valid_package(pkg):
     return isinstance(pkg, str) and len(pkg) <= 255 and bool(PKG_RE.fullmatch(pkg))
+
+
+def has_gnome_desktop():
+    """Igaz, ha a rendszeren telepítve van a GNOME munkamenet (gnome-session)."""
+    if os.environ.get("PTH_WITH_DESKTOP") == "0":
+        return False
+    if os.environ.get("PTH_WITH_DESKTOP") == "1":
+        return True
+    return bool(shutil.which("gnome-session"))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
+THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
+ACCENT_KEYS = ("sage", "slate_blue", "teal")       # theme.ACCENT_PRESETS kulcsai
+NAV_ALIGNS = ("left", "center", "right")           # alsó navigációs gombok helye
+DEFAULT_NAV_ALIGN = "left"
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
 TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
@@ -117,6 +132,12 @@ def defaults(fw_path=None):
         },
         "display": {
             "animations": True,
+            "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
+            "nav_align": DEFAULT_NAV_ALIGN,
+            "wallpaper": "builtin:konyha_hajnali",
+            "brightness": 100,
+            "night_light": False,
+            "night_light_kelvin": 3400,
         },
         "speaker": {
             "enabled": False,
@@ -138,6 +159,23 @@ def defaults(fw_path=None):
         },
         "tiles": copy.deepcopy(DEFAULT_TILES),
     }
+
+
+def clean_tile_icon(spec):
+    """Csempe egyedi ikonjának ellenőrzése: '', 'builtin:<kulcs>' vagy 'picture:<relatív>'."""
+    if not isinstance(spec, str):
+        return ""
+    s = spec.strip()
+    if not s or s == "default":
+        return ""
+    if s.startswith("builtin:"):
+        k = s[8:]
+        return s if re.fullmatch(r"[a-z0-9_]+", k) else ""
+    if s.startswith("picture:"):
+        rel = s[8:]
+        if rel and ".." not in rel and "\\" not in rel and not rel.startswith("/"):
+            return s
+    return ""
 
 
 def coord(v, limit):
@@ -168,6 +206,8 @@ def _merge(base, data):
             out["location"]["lat"] = lat
         if lon is not None:
             out["location"]["lon"] = lon
+        if isinstance(loc.get("manual"), bool):
+            out["location"]["manual"] = loc["manual"]
     tz = data.get("timezone")
     if isinstance(tz, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_./+-]{0,63}", tz.strip()) and ".." not in tz:
         out["timezone"] = tz.strip()
@@ -197,6 +237,28 @@ def _merge(base, data):
     if isinstance(disp, dict):
         if isinstance(disp.get("animations"), bool):
             out["display"]["animations"] = disp["animations"]
+        if disp.get("theme") in THEME_MODES:
+            out["display"]["theme"] = disp["theme"]
+        if disp.get("accent") in ACCENT_KEYS:
+            out["display"]["accent"] = disp["accent"]
+        if disp.get("nav_align") in NAV_ALIGNS:
+            out["display"]["nav_align"] = disp["nav_align"]
+        if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):
+            out["display"]["brightness"] = max(0, min(100, int(round(disp["brightness"]))))
+        if isinstance(disp.get("night_light"), bool):
+            out["display"]["night_light"] = disp["night_light"]
+        if isinstance(disp.get("night_light_kelvin"), (int, float)) and not isinstance(disp.get("night_light_kelvin"), bool):
+            out["display"]["night_light_kelvin"] = max(1800, min(6500, int(round(disp["night_light_kelvin"]))))
+        wp = disp.get("wallpaper")
+        if isinstance(wp, str):
+            wp = wp.strip()
+            if (wp.startswith("builtin:") and len(wp) > 8
+                    and "/" not in wp and "\\" not in wp and ".." not in wp):
+                out["display"]["wallpaper"] = wp
+            elif (wp.startswith("picture:") and len(wp) > 8
+                    and ".." not in wp and "\\" not in wp
+                    and not wp[8:].startswith("/")):
+                out["display"]["wallpaper"] = wp
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]
@@ -229,7 +291,17 @@ def _merge(base, data):
                         cleaned_keep.append(pkg)
             out["android"]["keep_enabled_apps"] = cleaned_keep
     if isinstance(data.get("tiles"), list):
-        tiles = [t for t in data["tiles"] if isinstance(t, dict) and t.get("name")]
+        tiles = []
+        for raw_t in data["tiles"]:
+            if not isinstance(raw_t, dict) or not raw_t.get("name"):
+                continue
+            t = dict(raw_t)
+            ic = clean_tile_icon(t.get("icon"))
+            if ic:
+                t["icon"] = ic
+            else:
+                t.pop("icon", None)
+            tiles.append(t)
         if tiles:
             # Legalább egy aktív csempe mindig legyen
             if not any(t.get("enabled", True) for t in tiles):
@@ -415,6 +487,36 @@ _URL_BAD_RE = re.compile("[\x00-\x20\x7f-\x9f  \"'`\\\\<>]")
 _NAME_CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f  ]")
 
 
+_LOCAL_HOST_SUFFIXES = (".local", ".lan", ".home", ".internal", ".arpa")
+
+
+def is_local_host(host):
+    """Igaz, ha a hostnév vagy IP-cím helyi hálózati cím (.local, privát/loopback IP, localhost)."""
+    h = str(host or "").strip().lower().strip("[]").rstrip(".")
+    if not h:
+        return False
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    if any(h.endswith(sfx) for sfx in _LOCAL_HOST_SUFFIXES):
+        return True
+    if "." not in h:
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+    except ValueError:
+        return False
+
+
+def is_local_url(url):
+    """Igaz, ha az URL célpontja helyi hálózati cím."""
+    u = str(url or "").strip()
+    if not u:
+        return False
+    parsed = urlsplit(u if "://" in u else f"http://{u}")
+    return is_local_host(parsed.hostname or "")
+
+
 def safe_url(u):
     """Igaz, ha u biztonságosan átadható http(s) URL (a csempe dokk-ikonjához / .desktop-hoz)."""
     return (isinstance(u, str) and len(u) <= 2048 and bool(_URL_START_RE.match(u))
@@ -452,6 +554,8 @@ def webapp_entries(cfg):
         elif not icon_url:
             if t.get("id") == "home_assistant":
                 icon_url = f"{ha}/static/icons/favicon-192x192.png"
+            elif is_local_host(host):
+                icon_url = f"{parts.scheme}://{parts.netloc}/apple-touch-icon.png"
             else:
                 icon_url = f"https://www.google.com/s2/favicons?domain={host}&sz=128"
             if not safe_url(icon_url):

@@ -97,6 +97,7 @@ waydroid init -f
 install -d "$STATE"
 date +%F > "$STATE/android"
 rm -f "$STATE/waydroid-tuned"
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then
     SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
 else

@@ -116,25 +116,31 @@ def run_benchmark(app, timings):
     from gi.repository import GLib
 
     pages = [
-        "settings",
-        "wifi", "bt", "audio", "display", "home_cfg",
-        "services", "perf", "android_cfg", "sys_cfg", "about", "dev",
-        "tiles", "apps",
-        "svc_speaker", "svc_smb", "svc_vnc", "svc_ssh",
+        "settings", "ds:megjelenes", "ds:kijelzo", "ds:kijelzo/felbontas", "ds:hang",
+        "ds:halozat", "ds:halozat/wifi", "ds:halozat/bluetooth", "ds:kezdolap",
+        "ds:android", "ds:android/alkalmazasok", "ds:android/gyari",
+        "ds:szolgaltatasok", "ds:szolgaltatasok/bemondasok", "ds:szolgaltatasok/smb",
+        "ds:szolgaltatasok/vnc", "ds:szolgaltatasok/ssh",
+        "ds:hely_ido", "ds:hely_ido/hely", "ds:hely_ido/idozona",
+        "ds:rendszer", "ds:rendszer/frissites", "ds:rendszer/orajel", "ds:rendszer/nevjegy",
+        "ds:fejlesztoi", "apps",
     ]
-    scroll_pages = ["svc_speaker", "svc_ssh", "settings"]
+    scroll_pages = ["ds:szolgaltatasok/bemondasok", "ds:szolgaltatasok/ssh", "ds:kijelzo",
+                    "ds:hang", "ds:android/gyari", "ds:rendszer/orajel", "ds:fejlesztoi", "apps"]
 
-    app._perf_saved_dev = bool(app.settings_ui.m.SETTINGS.get("developer_mode")) if hasattr(app, "settings_ui") else False
-    if hasattr(app, "settings_ui"):
-        app.settings_ui.m.SETTINGS["developer_mode"] = True
-        if app.settings_ui._dev_row_btn is not None:
-            app.settings_ui._dev_row_btn.set_visible(True)
+    # a Fejlesztői kategória a mérés idejére látszik (csak memóriában, nem mentjük)
+    frame = getattr(app, "settings_frame", None)
+    app._perf_saved_dev = bool(frame.m.SETTINGS.get("developer_mode")) if frame else False
+    if frame is not None:
+        frame.m.SETTINGS["developer_mode"] = True
+        frame.refresh_rail()
 
     results = {
         "renderer": os.environ.get("GSK_RENDERER", "(alap)"),
         "timings": dict(timings),
         "pages": [],
         "scroll": [],
+        "transitions": [],
         "blocks": [],
         "events": [],
     }
@@ -150,7 +156,7 @@ def run_benchmark(app, timings):
         idx["i"] += 1
 
         t_show_0 = time.perf_counter()
-        app.show(name)
+        _show(name)
         show_ms = (time.perf_counter() - t_show_0) * 1000.0
 
         drawn = {"done": False}
@@ -173,15 +179,24 @@ def run_benchmark(app, timings):
 
     def start_scroll_tests():
         if sidx["i"] >= len(scroll_pages):
-            GLib.idle_add(finish)
+            GLib.timeout_add(300, start_transitions)
             return False
         name = scroll_pages[sidx["i"]]
         sidx["i"] += 1
-        app.show(name)
+        _show(name, animate=False)
+
+        if name == "apps" and getattr(app, "apps_page", None) is not None:
+            t_s0 = time.perf_counter()
+            for q in ("i", "id", "ido", "idojaras", "nincsilyenapp", ""):
+                app.apps_page.search_entry.set_text(q)
+            mark("apps_search_typing", (time.perf_counter() - t_s0) * 1000.0, "6 lépés")
 
         def begin_scroll():
             cur = app.stack.get_visible_child()
-            sw = _find_scrolled_window(cur) if cur is not None else None
+            if name.startswith("ds:"):
+                sw = app.settings_frame.current_scroller()
+            else:
+                sw = _find_scrolled_window(cur) if cur is not None else None
             if sw is None:
                 results["scroll"].append({"page": name, "error": "nincs ScrolledWindow"})
                 GLib.timeout_add(100, start_scroll_tests)
@@ -246,14 +261,73 @@ def run_benchmark(app, timings):
         GLib.timeout_add(300, begin_scroll)
         return False
 
+    # --- oldalváltó animációk: képkockák a teljes átmenet alatt (v0.3 dizájnrendszer) ---
+    trans = []
+    if frame is not None:
+        for _rep in range(3):
+            trans += [
+                ("Beállítások → kezdőlap (fő oldalváltás, áttűnés)", lambda: app.show("home"), 170),
+                ("Kezdőlap → Összes app (fő oldalváltás, áttűnés)", lambda: app.show("apps"), 170),
+                ("Összes app → Kezdőlap (fő oldalváltás, áttűnés)", lambda: app.show("home"), 170),
+                ("Kezdőlap → Beállítások (fő oldalváltás, áttűnés)", lambda: app.show("settings"), 170),
+                ("Kategóriaváltás (áttűnés)", lambda: frame.select("megjelenes"), 150),
+                ("Kategóriaváltás vissza (áttűnés)", lambda: frame.select("kijelzo"), 150),
+                ("Aloldal be (rácsúszás)", lambda: frame.push("felbontas"), 180),
+                ("Aloldal vissza (lecsúszás)", lambda: frame.back(), 180),
+                ("Kategóriaváltás: Android (áttűnés)", lambda: frame.select("android"), 150),
+                ("Aloldal be: Gyári alkalmazások (hosszú lista)", lambda: frame.push("gyari"), 180),
+                ("Aloldal vissza (lecsúszás)", lambda: frame.back(), 180),
+                ("Kategóriaváltás vissza (áttűnés)", lambda: frame.select("kijelzo"), 150),
+            ]
+    tidx = {"i": 0}
+
+    def start_transitions():
+        if tidx["i"] >= len(trans):
+            GLib.idle_add(finish)
+            return False
+        label, action, dur_ms = trans[tidx["i"]]
+        tidx["i"] += 1
+        st = {"t0": time.perf_counter(), "ticks": []}
+
+        def tick(_w, _clock):
+            now = time.perf_counter()
+            st["ticks"].append(now)
+            if (now - st["t0"]) * 1000.0 < dur_ms + 60:
+                return True
+            tk = st["ticks"]
+            dts = [(b - a) * 1000.0 for a, b in zip(tk, tk[1:])]
+            span = tk[-1] - tk[0]
+            results["transitions"].append({
+                "label": label,
+                "duration_ms": dur_ms,
+                "first_frame_ms": round((tk[0] - st["t0"]) * 1000.0, 2),
+                "frames": len(tk),
+                "fps": round((len(tk) - 1) / span, 1) if span > 0 else 0.0,
+                "p95_ms": round(_percentile(dts, 95), 2),
+                "max_ms": round(max(dts), 2) if dts else 0.0,
+            })
+            GLib.timeout_add(350, start_transitions)
+            return False
+
+        app.win.add_tick_callback(tick)
+        action()
+        return False
+
     def finish():
-        if hasattr(app, "settings_ui"):
-            app.settings_ui.m.SETTINGS["developer_mode"] = app._perf_saved_dev
+        if frame is not None:
+            frame.m.SETTINGS["developer_mode"] = app._perf_saved_dev
         with _LOCK:
             results["blocks"] = list(_BLOCKS)
             results["events"] = list(_EVENTS)
         print("PERF_RESULT: " + json.dumps(results, ensure_ascii=False), flush=True)
         app.quit()
         return False
+
+    def _show(name, animate=True):
+        if name.startswith("ds:"):
+            app.show("settings")
+            app.settings_frame.open(name[3:], animate=animate)
+        else:
+            app.show(name)
 
     GLib.timeout_add(500, measure_next_page)

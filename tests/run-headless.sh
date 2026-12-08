@@ -11,7 +11,7 @@ set -euo pipefail
 T=$HOME/.cache/pi5-touch-home-test; MODE=$1; OUT=$2; shift 2
 W=${MODE%x*}
 H=$T/home; mkdir -p "$H/.config/pi5-touch-home" "$H/.cache/pi5-touch-home"
-# A kért mód a display.json-ba: enélkül a display.py apply az alap 1920x1080-at állítaná be
+# A kért mód a display.json-ba: enélkül a display.py apply az alap 1280x720-at állítaná be
 printf '{"mode": "%s"}\n' "$MODE" > "$H/.config/pi5-touch-home/display.json"
 [ -f "$H/.config/pi5-touch-home/state.json" ] || cp ~/.config/pi5-touch-home/state.json "$H/.config/pi5-touch-home/" 2>/dev/null || true
 cp ~/.cache/pi5-touch-home/boots.json "$H/.cache/pi5-touch-home/" 2>/dev/null || true
@@ -37,11 +37,11 @@ for _ in $(seq 60); do [ -s "$T/sock" ] && break; sleep 0.1; done
 WAYLAND_DISPLAY=$(cat "$T/sock")
 export WAYLAND_DISPLAY GSETTINGS_BACKEND=memory
 "$T/wr/usr/bin/wlr-randr" --output HEADLESS-1 --custom-mode "$MODE"
-export HOME=$H PTH_TPL=$T/tpl PTH_WLR_RANDR=$T/wr/usr/bin/wlr-randr PTH_TEST_MODES=1 \
+export HOME=$H PTH_TPL=$T/tpl PTH_APP_DIR=$T/src PTH_WLR_RANDR=$T/wr/usr/bin/wlr-randr PTH_TEST_MODES=1 \
        PTH_DISPLAY=$T/src/display.py PTH_TEST=1
-python3 "$T/src/display.py" apply
+env "$@" python3 "$T/src/display.py" apply
 if [ -n "${PRE:-}" ]; then eval "$PRE"; fi
-waybar -c "$H/.config/pi5-touch-home/waybar/config.jsonc" -s "$H/.config/pi5-touch-home/waybar/style.css" >"$T/waybar.log" 2>&1 &
+env "$@" waybar -c "$H/.config/pi5-touch-home/waybar/config.jsonc" -s "$H/.config/pi5-touch-home/waybar/style.css" >"$T/waybar.log" 2>&1 &
 WP=$!
 env "$@" python3 "$T/src/launcher.py" > "$T/launcher.log" 2>&1 &
 PP=$!

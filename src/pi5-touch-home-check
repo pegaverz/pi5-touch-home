@@ -92,21 +92,114 @@ fi
 sect "Fájlok és parancsok"
 REQ_FILES=(
     "$APP/launcher.py"
+    "$APP/safe_mode.py"
+    "$APP/launcher-watchdog.sh"
     "$APP/settings.py"
+    "$APP/chromium_pwa.py"
     "$APP/pth_fwcfg.py"
     "$APP/android.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
+    "$APP/app_filter.py"
+    "$APP/mime_defaults.py"
     "$APP/nav.py"
     "$APP/waydroid_input.py"
     "$APP/waydroid_pyclip.py"
     "$APP/theme.py"
+    "$APP/design.py"
+    "$APP/ds.py"
+    "$APP/wallpaper.py"
+    "$APP/weather.py"
+    "$APP/app_icons.py"
+    "$APP/apps_page.py"
+    "$APP/running_apps.py"
+    "$APP/toplevels.py"
+    "$APP/waybar_nav.py"
+    "$APP/fullscreen_watch.py"
+    "$APP/fullscreen_edge.py"
+    "$APP/splitter.py"
+    "$APP/app_switcher.py"
     "$APP/audio.py"
+    "$APP/volume_popover.py"
     "$APP/power_menu.py"
     "$APP/preload.py"
     "$APP/post_update.py"
     "$APP/perf.py"
-    "$APP/settings_ui.py"
+    "$APP/settings_frame.py"
+    "$APP/netops.py"
+    "$APP/settings_net.py"
+    "$APP/settings_sound.py"
+    "$APP/settings_home.py"
+    "$APP/settings_android.py"
+    "$APP/settings_services.py"
+    "$APP/settings_place.py"
+    "$APP/settings_system.py"
+    "$APP/settings_dev.py"
+    "$APP/locate.py"
+    "$APP/icons/halozat.svg"
+    "$APP/icons/kijelzo.svg"
+    "$APP/icons/hang.svg"
+    "$APP/icons/megjelenes.svg"
+    "$APP/icons/kezdolap.svg"
+    "$APP/icons/android.svg"
+    "$APP/icons/szolgaltatasok.svg"
+    "$APP/icons/hely_ido.svg"
+    "$APP/icons/rendszer.svg"
+    "$APP/icons/fejlesztoi.svg"
+    "$APP/icons/bluetooth.svg"
+    "$APP/icons/beallitasok.svg"
+    "$APP/icons/power.svg"
+    "$APP/icons/weather_sun.svg"
+    "$APP/icons/weather_moon.svg"
+    "$APP/icons/weather_partly.svg"
+    "$APP/icons/weather_cloud.svg"
+    "$APP/icons/weather_fog.svg"
+    "$APP/icons/weather_rain.svg"
+    "$APP/icons/weather_snow.svg"
+    "$APP/icons/weather_storm.svg"
+    "$APP/icons/wifi_off.svg"
+    "$APP/icons/wifi_0.svg"
+    "$APP/icons/wifi_1.svg"
+    "$APP/icons/wifi_2.svg"
+    "$APP/icons/wifi_3.svg"
+    "$APP/icons/hang_mute.svg"
+    "$APP/icons/hang_low.svg"
+    "$APP/icons/hang_1.svg"
+    "$APP/icons/webapp_fallback.svg"
+    "$APP/icons/app_dots.svg"
+    "$APP/icons/app_browser.svg"
+    "$APP/icons/app_calendar.svg"
+    "$APP/icons/app_maps.svg"
+    "$APP/icons/app_music.svg"
+    "$APP/icons/app_notes.svg"
+    "$APP/icons/app_radio.svg"
+    "$APP/icons/app_weather.svg"
+    "$APP/icons/app_news.svg"
+    "$APP/icons/launch_err.svg"
+    "$APP/icons/nav_back.svg"
+    "$APP/icons/nav_home.svg"
+    "$APP/icons/nav_switcher.svg"
+    "$APP/icons/nav_keyboard.svg"
+    "$APP/icons/nav_close.svg"
+    "$APP/icons/nav_quick.svg"
+    "$APP/icons/nav_rotate.svg"
+    "$APP/icons/win_fullscreen.svg"
+    "$APP/icons/win_half.svg"
+    "$APP/icons/win_max.svg"
+    "$APP/icons/win_restore.svg"
+    "$APP/icons/win_min.svg"
+    "$APP/icons/win_gap.svg"
+    "$APP/icons/win_close.svg"
+    "$APP/icons/qs_clean.svg"
+    "$APP/icons/media_prev.svg"
+    "$APP/icons/media_play.svg"
+    "$APP/icons/media_pause.svg"
+    "$APP/icons/media_next.svg"
+    "$APP/display_brightness.py"
+    "$APP/mpris.py"
+    "$APP/clean_lock.py"
+    "$APP/toast.py"
+    "$APP/quick_settings.py"
     "$APP/services_ui.py"
     "$APP/tiles.py"
     "$APP/first_run.py"
@@ -114,6 +207,7 @@ REQ_FILES=(
     "$APP/app_update.py"
     "$APP/keyclick.py"
     "$APP/keyclick_feedback.py"
+    "$APP/osk_proxy.py"
     "$APP/bt-reconnect.py"
     "$APP/display.py"
     "$APP/speaker.py"
@@ -127,8 +221,10 @@ REQ_FILES=(
     "$APP/labwc/rc.xml.tpl"
     "$APP/labwc/autostart"
     "$APP/labwc/themerc-override"
+    "$APP/labwc/menu.xml"
     "$APP/waybar/config.jsonc"
     "$APP/waybar/style.css"
+    "/etc/systemd/user/pi5-touch-home-launcher.service"
     "/usr/local/bin/pi5-touch-home-measure"
     "/usr/local/bin/pi5-touch-home-check"
     "/usr/local/bin/pi5-touch-home-uninstall"
@@ -227,12 +323,30 @@ sect "Beállítások és Könyvtár"
 [ -f /etc/dconf/db/local.d/00-pi5-touch-home ] && ok "dconf beállítás rendben" || err "Hiányzik: /etc/dconf/db/local.d/00-pi5-touch-home"
 # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ -f /etc/modules-load.d/pi5-touch-home.conf ] && ok "drivetemp modul beállítva" || err "Hiányzik: /etc/modules-load.d/pi5-touch-home.conf"
-# shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
-[ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
-if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ]; then
+if command -v gnome-session >/dev/null 2>&1; then
+    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
+    [ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
+else
+    ok "GNOME nincs telepítve (csak érintőfelület)"
+fi
+if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ] &&
+   [ -f "$H/.local/share/squeekboard/keyboards/url/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/email/hu.yaml" ] &&
+   [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu_wide.yaml" ]; then
     ok "Magyar képernyő-billentyűzet (squeekboard) rendben"
 else
     err "Hiányzik a magyar squeekboard kiosztás ($H/.local/share/squeekboard/keyboards/)"
+fi
+if command -v xdg-mime >/dev/null 2>&1; then
+    if [ "$EUID" -eq 0 ]; then
+        DIR_MIME="$(runuser -u "$U" -- env HOME="$H" XDG_CONFIG_HOME="$H/.config" xdg-mime query default inode/directory 2>/dev/null || true)"
+    else
+        DIR_MIME="$(HOME="$H" XDG_CONFIG_HOME="$H/.config" xdg-mime query default inode/directory 2>/dev/null || true)"
+    fi
+    if [ "$DIR_MIME" = "org.gnome.Nautilus.desktop" ]; then
+        ok "Alapértelmezett mappakezelő (inode/directory): org.gnome.Nautilus.desktop"
+    else
+        warn "Az alapértelmezett mappakezelő nem Nautilus (${DIR_MIME:-nincs}) – a config.sh beállítja"
+    fi
 fi
 LIB_MISS=0
 [ -d "$LIB_DIR" ] && [ "$(stat -c %U "$LIB_DIR" 2>/dev/null)" = "$U" ] || LIB_MISS=1
@@ -347,6 +461,7 @@ fi
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-pi5-touch-home.conf
 if [ -f "$SSHD_DROPIN" ]; then
     if [ "$EUID" -eq 0 ] && command -v sshd >/dev/null 2>&1; then
+        [ -d /run/sshd ] || install -d -m 755 /run/sshd 2>/dev/null || true
         if sshd -t >/dev/null 2>&1; then
             ok "SSH drop-in érvényes ($SSHD_DROPIN)"
         else
@@ -424,12 +539,24 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
         if [ -f /var/lib/waydroid/waydroid_base.prop ]; then
             if grep -qx 'qemu.hw.mainkeys=1' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -q '^ro\.sf\.lcd_density=' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
+               grep -qx 'persist.sys.locale=hu-HU' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -qx 'persist.waydroid.multi_windows=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
-               grep -qx 'persist.waydroid.no_background_subsurface=true' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
-                ok "Android navigációs sáv, egyablakos mód és DPI beállítva (waydroid_base.prop)"
+               grep -qx 'persist.waydroid.no_background_subsurface=true' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
+               grep -qx 'ro.surface_flinger.has_wide_color_display=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
+                ok "Android navigációs sáv, magyar nyelv, egyablakos mód, WCG és DPI beállítva (waydroid_base.prop)"
             else
-                warn "Hiányzik a qemu.hw.mainkeys=1 / multi_windows=false / no_background_subsurface=true / ro.sf.lcd_density a waydroid_base.prop-ból (config.sh pótolja)"
+                warn "Hiányzó Pi5 Touch Home tulajdonság a waydroid_base.prop-ból (config.sh pótolja)"
             fi
+        fi
+        if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" = 1 ]; then
+            ok "Android hálózati IP-továbbítás aktív (net.ipv4.ip_forward=1)"
+        else
+            warn "A net.ipv4.ip_forward nincs bekapcsolva (config.sh pótolja)"
+        fi
+        if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ]; then
+            ok "waydroid-container tiszta leállítási drop-in a helyén"
+        else
+            warn "Hiányzik a waydroid-container leállítási drop-in (config.sh pótolja)"
         fi
         if [ -e /usr/lib/python3/dist-packages/pyclip.py ] && command -v wl-copy >/dev/null 2>&1; then
             ok "Android közös vágólap (pyclip + wl-clipboard) rendben"
