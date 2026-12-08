@@ -4,9 +4,9 @@
 GTK nélkül importálható és tesztelhető.
 
 Alparancsok:
-  waybar_nav.py watch <home|switcher|close|rotate>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
+  waybar_nav.py watch <home|switcher|close|rotate|quick>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
   waybar_nav.py switcher                      Appváltó panel nyitása / zárása
-  waybar_nav.py quick-settings                Gyorsbeállítások (egyelőre hangerő-gyorspanel)
+  waybar_nav.py quick-settings                Gyorsbeállítások központ nyitása / zárása
 """
 import json
 import os
@@ -34,15 +34,20 @@ def read_launcher_state(path=None):
             return {
                 "page": str(d.get("page") or "home"),
                 "switcher_open": bool(d.get("switcher_open", False)),
+                "qs_open": bool(d.get("qs_open", False)),
             }
     except (OSError, ValueError):
         pass
-    return {"page": "home", "switcher_open": False}
+    return {"page": "home", "switcher_open": False, "qs_open": False}
 
 
-def write_launcher_state(page, switcher_open=False, path=None, notify=True):
+def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, notify=True):
     p = path or state_path()
-    d = {"page": str(page or "home"), "switcher_open": bool(switcher_open)}
+    d = {
+        "page": str(page or "home"),
+        "switcher_open": bool(switcher_open),
+        "qs_open": bool(qs_open),
+    }
     parent = os.path.dirname(p) or "."
     os.makedirs(parent, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".nav-state.", suffix=".tmp", dir=parent)
@@ -83,6 +88,9 @@ def module_payload(kind, launcher_state, windows):
     if kind == "switcher":
         is_open = bool((launcher_state or {}).get("switcher_open"))
         return {"text": "\u200b", "tooltip": "Appváltó", "class": "active" if is_open else "inactive"}
+    if kind == "quick":
+        is_qs = bool((launcher_state or {}).get("qs_open"))
+        return {"text": "\u200b", "tooltip": "Gyorsbeállítások", "class": "active" if is_qs else "inactive"}
     if kind == "rotate":
         w = pth_toplevels.active_window(windows)
         vis = bool(w) and pth_toplevels.is_android_app_id(w.get("app_id"))
@@ -107,7 +115,7 @@ def _emit(last_line, kind, launcher_state, windows):
 
 
 def cmd_watch(kind):
-    if kind not in ("home", "switcher", "close", "rotate"):
+    if kind not in ("home", "switcher", "close", "rotate", "quick"):
         print(f"Ismeretlen modul: {kind}", file=sys.stderr)
         return 64
 
@@ -196,15 +204,7 @@ def cmd_switcher():
 
 
 def cmd_quick_settings():
-    """Megnyitja a hangerő gyorspanelt; ha külső ablak fedi a Kezdőlapot, előbb hazahozza."""
-    wins = pth_toplevels.list_windows()
-    covered = any(not w.get("minimized") for w in wins)
-    if covered:
-        try:
-            subprocess.run(["wtype", "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
-            time.sleep(0.08)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    """Megnyitja / bezárja a Gyorsbeállítások központot (OVERLAY réteg, az appok maradnak)."""
     return _activate_launcher_action("quick-settings")
 
 
@@ -215,7 +215,7 @@ def main(argv):
         return cmd_switcher()
     if len(argv) >= 2 and argv[1] == "quick-settings":
         return cmd_quick_settings()
-    print("Használat: waybar_nav.py watch <home|switcher|close|rotate> | switcher | quick-settings", file=sys.stderr)
+    print("Használat: waybar_nav.py watch <home|switcher|close|rotate|quick> | switcher | quick-settings", file=sys.stderr)
     return 64
 
 

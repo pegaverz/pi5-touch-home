@@ -643,6 +643,10 @@ class LevelCell:
         self.level.set_value(v)
         self.value_lbl.set_label(self.fmt(self.level.value))
 
+    def set_subtitle(self, txt):
+        self.sub.set_label(txt or "")
+        self.sub.set_visible(bool(txt))
+
     def add_action(self, w):
         self.actions.append(w)
         self.actions.set_visible(True)

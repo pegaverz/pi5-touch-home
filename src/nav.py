@@ -18,9 +18,11 @@ import time
 try:
     import fullscreen_watch as pth_fs
     import toplevels as pth_toplevels
+    import waybar_nav as pth_waybar_nav
 except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_fs = None
     pth_toplevels = None
+    pth_waybar_nav = None
 
 WLRCTL = os.environ.get("PTH_WLRCTL", "wlrctl")
 WTYPE = os.environ.get("PTH_WTYPE", "wtype")
@@ -115,6 +117,13 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     újrapróbálja, és ha akkor sem tudni, mi van elöl, nem küld semmit (rossz ablakba
     küldött Escape / Alt+Left / Android Vissza rosszabb, mint egy elmaradt lépés).
     """
+    if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
+        try:
+            if pth_waybar_nav.read_launcher_state().get("qs_open"):
+                if pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
+                    return 0
+        except OSError:
+            pass
     st, app_id, _ = active_toplevel_ex(wlrctl_bin=wlrctl_bin)
     if st == "error":
         time.sleep(0.1)

@@ -135,6 +135,9 @@ def defaults(fw_path=None):
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
             "nav_align": DEFAULT_NAV_ALIGN,
             "wallpaper": "builtin:konyha_hajnali",
+            "brightness": 100,
+            "night_light": False,
+            "night_light_kelvin": 3400,
         },
         "speaker": {
             "enabled": False,
@@ -238,6 +241,12 @@ def _merge(base, data):
             out["display"]["accent"] = disp["accent"]
         if disp.get("nav_align") in NAV_ALIGNS:
             out["display"]["nav_align"] = disp["nav_align"]
+        if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):
+            out["display"]["brightness"] = max(0, min(100, int(round(disp["brightness"]))))
+        if isinstance(disp.get("night_light"), bool):
+            out["display"]["night_light"] = disp["night_light"]
+        if isinstance(disp.get("night_light_kelvin"), (int, float)) and not isinstance(disp.get("night_light_kelvin"), bool):
+            out["display"]["night_light_kelvin"] = max(1800, min(6500, int(round(disp["night_light_kelvin"]))))
         wp = disp.get("wallpaper")
         if isinstance(wp, str):
             wp = wp.strip()

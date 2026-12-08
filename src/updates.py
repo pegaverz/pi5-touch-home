@@ -659,11 +659,15 @@ class UpdatesPanel:
             self._reboot_prompt = True
             self._prog_show("app", None, "Kész, újraindítás javasolt")
             self._say("Frissítés kész! Rendszercsomag változott, újraindítod most?")
+            if hasattr(self.app, "show_toast"):
+                self.app.show_toast("Frissítés kész", "rendszer")
             self.refresh()
             return False
 
         self._prog_show("app", None, "Kész, a felület újraindul…")
         self._say("Frissítés kész, a felület újraindul…")
+        if hasattr(self.app, "show_toast"):
+            self.app.show_toast("Frissítés kész", "rendszer")
         self.refresh()
         if not os.environ.get("PTH_TEST"):
             # A labwc/autostart hurok azonnal elindítja az új launchert
@@ -776,9 +780,13 @@ class UpdatesPanel:
         if getattr(self.app, "timer_end", None):
             self._prog_show("linux", None, "Kész, az újraindítás elhalasztva (fut az időzítő)")
             self._say("Frissítés kész! Fut az időzítő: indítsd újra kézzel, ha lejárt.")
+            if hasattr(self.app, "show_toast"):
+                self.app.show_toast("Frissítés kész", "rendszer")
             self.refresh()
             return
-        self._prog_show("linux", None, "Kész, újraindítás 3 mp múlva…")
+        self._prog_show("linux", None, "Kész, újraindítás 3 mp múva…")
         self._say("Frissítés kész, a gép újraindul…")
+        if hasattr(self.app, "show_toast"):
+            self.app.show_toast("Frissítés kész", "rendszer")
         GLib.timeout_add_seconds(3, lambda: (self.app.do_reboot(), False)[1])
         return False

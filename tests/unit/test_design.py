@@ -148,7 +148,7 @@ class TestPalette(unittest.TestCase):
                             elif align == "left":
                                 self.assertIn("#custom-back { margin-left:", css)
         specs = design.waybar_icon_specs("dark", "teal")
-        self.assertEqual(len(specs), 9)
+        self.assertEqual(len(specs), 10)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
                 rendered = design.icon_svg(f.read(), color, 28)
@@ -336,6 +336,9 @@ class TestSettingsFields(unittest.TestCase):
             "accent": "teal",
             "nav_align": "center",
             "wallpaper": "builtin:erdos_zold",
+            "brightness": 100,
+            "night_light": False,
+            "night_light_kelvin": 3400,
         })
 
     def test_invalid_values_dropped(self):

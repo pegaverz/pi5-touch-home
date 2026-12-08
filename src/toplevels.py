@@ -16,7 +16,7 @@ import subprocess
 import time
 
 LAUNCHER_APP_ID = "io.pi5touchhome.Launcher"
-IGNORED_TITLES = {"Kezdőképernyő", "Appváltó"}
+IGNORED_TITLES = {"Kezdőképernyő", "Appváltó", "Gyorsbeállítások"}
 
 STATE_MAXIMIZED = 0
 STATE_MINIMIZED = 1

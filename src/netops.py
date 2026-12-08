@@ -86,6 +86,21 @@ def active_wifi(nets):
     return best if best is not None else (None, 0)
 
 
+def wifi_radio_enabled():
+    """Igaz, ha a WiFi rádió be van kapcsolva (`nmcli radio wifi`)."""
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["nmcli", "radio", "wifi"],
+            capture_output=True, text=True, timeout=2.0,
+        )
+        if r.returncode == 0:
+            return r.stdout.strip().lower() == "enabled"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return True
+
+
 def wifi_summary(ssid, signal):
     """Egysoros magyar WiFi-összefoglaló (kezdőlap és Beállítások bal sáv)."""
     return f"{ssid} {int(signal or 0)}%" if ssid else "Nincs kapcsolat"

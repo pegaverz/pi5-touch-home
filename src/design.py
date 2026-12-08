@@ -73,6 +73,7 @@ SIZE = {
     "vol_level": 48,          # gyorspanel hangerő-csúszka érintési magassága
     "vol_seg": 18,            # gyorspanel csúszka szegmensmagasság
     "vol_seg_cur": 36,        # gyorspanel aktív csúszka-szegmens magassága
+    "qs_panel_w": 568,        # Gyorsbeállítások központ szélessége (tabletes 2+3 rács)
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
     "wb_height": 56,          # alsó navigációs sáv (waybar) magassága (csak ikonok)
     "wb_btn_h": 52,           # alsó sáv gomb vizuális magassága (68×52 dp)
@@ -514,6 +515,50 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
 .ds:not(.no-anim) .ds-vol-wrap.is-open {
     animation: ds-vol-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 
+window.ds-qs-win,
+window.ds-qs-win.ds.ds-light,
+window.ds-qs-win.ds.ds-dark { background: transparent; background-image: none; }
+window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 10px 16px; }
+.ds .ds-qs-panel { padding: 10px 18px 18px 18px; border-radius: 18px;
+    border: 1px solid transparent; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+@keyframes ds-qs-in {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-qs-panel {
+    animation: ds-qs-in 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ds .ds-qs-handle { min-width: 40px; min-height: 4px; border-radius: 999px; margin-bottom: 2px; }
+.ds .ds-qs-title { font-size: 18px; font-weight: 700; }
+.ds .ds-qs-hint { font-size: 13px; }
+.ds .ds-qs-card { border-radius: 12px; border: 1px solid transparent; padding: 12px 14px; }
+.ds .ds-qs-sep { min-height: 1px; margin: 8px 0; }
+.ds .ds-qs-lbl { font-size: 15px; font-weight: 600; }
+.ds .ds-qs-sub { font-size: 13px; }
+.ds .ds-qs-pct { font-size: 18px; font-weight: 700; font-stretch: condensed;
+                 font-feature-settings: "tnum"; }
+.ds .ds-qs-tile { min-height: 62px; padding: 10px 14px; border-radius: 12px;
+                  border: 1px solid transparent; }
+.ds .ds-qs-tile-title { font-size: 15px; font-weight: 600; }
+.ds .ds-qs-tile-sub { font-size: 13px; }
+.ds .ds-qs-media { min-height: 68px; border-radius: 12px; border: 1px solid transparent;
+                   padding: 10px 12px 10px 14px; }
+.ds .ds-qs-media-art { min-width: 44px; min-height: 44px; border-radius: 10px; }
+.ds .ds-qs-mbtn { min-width: 48px; min-height: 48px; border-radius: 10px; padding: 0; }
+
+window.ds-toast-win,
+window.ds-toast-win.ds.ds-light,
+window.ds-toast-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
+.ds .ds-toast-pill { min-height: 36px; padding: 7px 15px; margin: 14px 20px 10px 20px;
+                     border-radius: 999px; border: 1px solid transparent;
+                     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28); }
+.ds .ds-toast-lbl { font-size: 14px; font-weight: 600; font-feature-settings: "tnum"; }
+@keyframes ds-toast-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+window.ds-toast-win:not(.no-anim) .ds-toast-pill.is-open {
+    animation: ds-toast-in 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
 .ds .ds-dock-frame.is-wg-0 { background: #2e6e58; }
 .ds .ds-dock-frame.is-wg-1 { background: #2f5d8a; }
 .ds .ds-dock-frame.is-wg-2 { background: #1b7375; }
@@ -692,6 +737,30 @@ COLORS = """
 {T} .ds-vol-mute.is-muted, {T} .ds-vol-mute.is-muted:hover,
 {T} .ds-vol-mute.is-muted:focus {{ background: {danger}; color: {danger_fg}; }}
 {T} .ds-vol-mute.is-muted label {{ color: {danger_fg}; }}
+{T} .ds-qs-panel {{ background: {sheet}; color: {fg}; border-color: {modal_border}; }}
+{T} .ds-qs-handle {{ background: {track_off}; }}
+{T} .ds-qs-title, {T} .ds-qs-lbl, {T} .ds-qs-pct {{ color: {fg}; }}
+{T} .ds-qs-hint, {T} .ds-qs-sub {{ color: {dim}; }}
+{T} .ds-qs-card, {T} .ds-qs-media {{ background: {plate}; border-color: {seg_off}; }}
+{T} .ds-qs-sep {{ background: {seg_off}; }}
+{T} .ds-qs-tile {{ background: {plate}; color: {fg}; border-color: {seg_off}; }}
+{T} .ds-qs-tile:active {{ background: {plate_press}; }}
+{T} .ds-qs-tile-title {{ color: {fg}; }}
+{T} .ds-qs-tile-sub {{ color: {dim}; }}
+{T} .ds-qs-tile.is-on {{ background: {accent}; border-color: {accent}; color: {accent_fg}; }}
+{T} .ds-qs-tile.is-on:active {{ background: {accent_press}; }}
+{T} .ds-qs-tile.is-on .ds-qs-tile-title {{ color: {accent_fg}; }}
+{T} .ds-qs-tile.is-on .ds-qs-tile-sub {{ color: {accent_fg}; opacity: 0.88; }}
+{T} .ds-qs-tile.is-danger {{ background: {danger}; border-color: {danger}; color: {danger_fg}; }}
+{T} .ds-qs-tile.is-danger .ds-qs-tile-title {{ color: {danger_fg}; }}
+{T} .ds-qs-tile.is-danger .ds-qs-tile-sub {{ color: {danger_fg}; opacity: 0.88; }}
+{T} .ds-qs-media-art {{ background: {rail_sel}; }}
+{T} .ds-qs-mbtn {{ background: {fill}; color: {fg}; }}
+{T} .ds-qs-mbtn:active {{ background: {fill_press}; }}
+{T} .ds-qs-mbtn.is-play {{ background: {accent}; color: {accent_fg}; }}
+{T} .ds-qs-mbtn.is-play:active {{ background: {accent_press}; }}
+{T} .ds-toast-pill {{ background: {modal_bg}; border-color: {modal_border}; color: {fg}; }}
+{T} .ds-toast-lbl {{ color: {fg}; }}
 {T} entry.ds-apps-search {{ background: {glass_inner}; border-color: {glass_line};
     color: {glass_fg}; caret-color: {glass_fg}; }}
 {T} entry.ds-apps-search:focus-within {{ border-color: {accent_mark}; }}
@@ -833,6 +902,11 @@ tooltip label {{
     border-color: {wb_active_border};
     background-image: url("{icon_dir}/nav_switcher_active.svg");
 }}
+#custom-quick.active, #custom-quick.active:hover {{
+    background-color: {wb_active_bg};
+    border-color: {wb_active_border};
+    background-image: url("{icon_dir}/nav_quick_active.svg");
+}}
 """
 
 
@@ -849,6 +923,7 @@ def waybar_icon_specs(theme_name, accent=None):
         ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
         ("nav_rotate.svg", "nav_rotate", pal["wb_fg"]),
         ("nav_quick.svg", "nav_quick", pal["wb_fg"]),
+        ("nav_quick_active.svg", "nav_quick", pal["wb_active_fg"]),
     )
 
 
@@ -915,9 +990,10 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "on-click": "wtype -M logo -k F4 -m logo",
         },
         "custom/quick": {
-            "format": "\u200b",
+            "exec": f"python3 {app_dir}/waybar_nav.py watch quick",
+            "return-type": "json",
+            "format": "{}",
             "tooltip": True,
-            "tooltip-format": "Gyorsbeállítások",
             "on-click": f"python3 {app_dir}/waybar_nav.py quick-settings",
         },
     }

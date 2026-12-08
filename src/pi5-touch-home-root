@@ -2395,8 +2395,28 @@ vcgencmd)
     esac
     exec "$VC" "$@"
     ;;
+backlight)
+    [ "$#" -eq 2 ] && [[ "$2" =~ ^[0-9]{1,3}$ ]] && [ "$2" -ge 0 ] && [ "$2" -le 100 ] || {
+        echo "használat: pi5-touch-home-root backlight 0..100" >&2; exit 64
+    }
+    PCT_BL="$2"
+    OK_BL=0
+    for BL_DIR in /sys/class/backlight/*; do
+        [ -d "$BL_DIR" ] && [ ! -L "$BL_DIR/brightness" ] && [ -f "$BL_DIR/brightness" ] && [ -f "$BL_DIR/max_brightness" ] || continue
+        MAX_BL="$(cat "$BL_DIR/max_brightness" 2>/dev/null || echo 0)"
+        [[ "$MAX_BL" =~ ^[0-9]+$ ]] && [ "$MAX_BL" -gt 0 ] || continue
+        VAL_BL=$(( (MAX_BL * PCT_BL + 50) / 100 ))
+        [ "$VAL_BL" -lt 1 ] && VAL_BL=1
+        [ "$VAL_BL" -gt "$MAX_BL" ] && VAL_BL="$MAX_BL"
+        if printf '%s\n' "$VAL_BL" > "$BL_DIR/brightness" 2>/dev/null; then
+            OK_BL=1
+        fi
+    done
+    [ "$OK_BL" = 1 ] || { echo "nincs írható háttérvilágítás (/sys/class/backlight)" >&2; exit 2; }
+    echo "ok $PCT_BL"
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

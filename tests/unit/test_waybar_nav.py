@@ -55,9 +55,10 @@ class TestToplevelsAndHomeVisibility(unittest.TestCase):
 
 class TestWaybarNav(unittest.TestCase):
     def test_module_payloads(self):
-        st_home = {"page": "home", "switcher_open": False}
-        st_set = {"page": "settings", "switcher_open": False}
-        st_sw = {"page": "home", "switcher_open": True}
+        st_home = {"page": "home", "switcher_open": False, "qs_open": False}
+        st_set = {"page": "settings", "switcher_open": False, "qs_open": False}
+        st_sw = {"page": "home", "switcher_open": True, "qs_open": False}
+        st_qs = {"page": "home", "switcher_open": False, "qs_open": True}
         wins_open = [{"id": 1, "app_id": "chromium", "title": "YouTube", "active": True, "minimized": False}]
 
         self.assertEqual(waybar_nav.module_payload("home", st_home, []), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "active"})
@@ -65,6 +66,8 @@ class TestWaybarNav(unittest.TestCase):
         self.assertEqual(waybar_nav.module_payload("home", st_home, wins_open), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"})
         self.assertEqual(waybar_nav.module_payload("switcher", st_sw, []), {"text": "\u200b", "tooltip": "Appváltó", "class": "active"})
         self.assertEqual(waybar_nav.module_payload("switcher", st_home, []), {"text": "\u200b", "tooltip": "Appváltó", "class": "inactive"})
+        self.assertEqual(waybar_nav.module_payload("quick", st_qs, []), {"text": "\u200b", "tooltip": "Gyorsbeállítások", "class": "active"})
+        self.assertEqual(waybar_nav.module_payload("quick", st_home, []), {"text": "\u200b", "tooltip": "Gyorsbeállítások", "class": "inactive"})
         self.assertEqual(waybar_nav.module_payload("close", st_home, []), {"text": "", "tooltip": "Bezárás", "class": "hidden"})
         self.assertEqual(waybar_nav.module_payload("close", st_home, wins_open), {"text": "\u200b", "tooltip": "Bezárás", "class": "visible"})
 
@@ -74,9 +77,9 @@ class TestWaybarNav(unittest.TestCase):
             old = os.environ.get("PTH_TEST_NO_SIGNAL")
             os.environ["PTH_TEST_NO_SIGNAL"] = "1"
             try:
-                waybar_nav.write_launcher_state("apps", switcher_open=True, path=p)
+                waybar_nav.write_launcher_state("apps", switcher_open=True, qs_open=True, path=p)
                 st = waybar_nav.read_launcher_state(path=p)
-                self.assertEqual(st, {"page": "apps", "switcher_open": True})
+                self.assertEqual(st, {"page": "apps", "switcher_open": True, "qs_open": True})
             finally:
                 if old is None:
                     os.environ.pop("PTH_TEST_NO_SIGNAL", None)

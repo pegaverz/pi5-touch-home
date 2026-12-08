@@ -28,6 +28,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 import android_ui  # noqa: E402
 import design  # noqa: E402
+import display_brightness as pth_bright  # noqa: E402
 import ds  # noqa: E402
 import netops  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -456,13 +457,24 @@ class SettingsFrame:
         self.scale_cell.add_action(self.scale_note)
         plate.append(self.scale_cell.widget)
 
+        plate = page.section("Fényerő és esti fény")
+        self.bright_cell = ds.LevelCell(
+            "Fényerő", 0, 100, 5, 100, fmt=_pct,
+            on_change=self._bright_changed,
+            subtitle="Aktív módszer: felismerés…")
+        plate.append(self.bright_cell.widget)
+        self.night_row = ds.SwitchRow(
+            "Esti fény", "Melegebb képernyőszínek este (3400 K)",
+            on_toggle=self._night_set)
+        plate.append(self.night_row.widget)
+
         plate = page.section("Mozgás")
         self.anim_row = ds.SwitchRow("Animációk", "Oldalváltás, gombnyomás és az időzítő átmenete",
                                      on_toggle=self._anim_set)
         plate.append(self.anim_row.widget)
 
         plate = page.section("Tisztítás")
-        row, _btn = ds.action_row("Képernyő tisztítása", "30 másodpercig nem reagál érintésre",
+        row, _btn = ds.action_row("Képernyő tisztítása", "30 másodpercig az egész képernyőt zárolja",
                                   "Zárolás", self._clean)
         plate.append(row.widget)
 
@@ -502,7 +514,31 @@ class SettingsFrame:
         self.scale_cell.set_value(round(cur_f * 100))
         self._scale_ui()
         self._anim_on_ui()
+        self.sync_brightness_ui()
         self._disp_read()
+
+    def sync_brightness_ui(self):
+        bctl = getattr(self.app, "brightness_ctl", None)
+        if bctl is not None and hasattr(self, "bright_cell"):
+            self.bright_cell.set_value(bctl.brightness)
+            self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
+            self.night_row.set_active(bool(bctl.night_light))
+
+    def _bright_changed(self, v):
+        bctl = getattr(self.app, "brightness_ctl", None)
+        if bctl is not None:
+            bctl.set_state(brightness=int(v), save=True)
+            self.disp_page.set_status(f"Fényerő: {bctl.brightness}%")
+        if getattr(self.app, "quick_settings", None) is not None:
+            self.app.quick_settings.on_brightness()
+
+    def _night_set(self, on):
+        bctl = getattr(self.app, "brightness_ctl", None)
+        if bctl is not None:
+            bctl.set_state(night_light=bool(on), save=True)
+            self.disp_page.set_status("Esti fény bekapcsolva" if on else "Esti fény kikapcsolva")
+        if getattr(self.app, "quick_settings", None) is not None:
+            self.app.quick_settings.on_brightness()
 
     def _anim_on_ui(self):
         self.anim_row.set_active(bool((self.m.SETTINGS.get("display") or {}).get("animations", True)))
@@ -611,6 +647,26 @@ class SettingsFrame:
         self.start_clean_lock()
 
     def start_clean_lock(self):
+        if not os.environ.get("PTH_TEST_CLEAN_PAGE"):
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clean_lock.py")
+            if os.path.isfile(script):
+                import subprocess
+                import sys
+                preset = (self.m.SETTINGS.get("display") or {}).get("accent") or pth_theme.DEFAULT_ACCENT
+                ui_sc = float(getattr(self.m, "UI_SCALE", 2.0 / 3.0))
+                cmd = [
+                    sys.executable, script,
+                    "--seconds", str(CLEAN_SECONDS),
+                    "--theme", self.theme or "dark",
+                    "--accent", preset,
+                    "--ui-scale", f"{ui_sc:.4f}",
+                ]
+                try:
+                    proc = subprocess.Popen(cmd, start_new_session=True)
+                    GLib.child_watch_add(proc.pid, self._on_clean_proc_exit)
+                    return
+                except OSError:
+                    pass
         for t in ("light", "dark"):
             ds.set_class(self.clean_page, f"ds-{t}", t == (self.theme or "light"))
         self._clean_left = CLEAN_SECONDS
@@ -619,6 +675,13 @@ class SettingsFrame:
         if self._clean_src:
             GLib.source_remove(self._clean_src)
         self._clean_src = GLib.timeout_add_seconds(1, self._clean_tick)
+
+    def _on_clean_proc_exit(self, _pid, _status):
+        if self.app.stack.get_visible_child_name() == "settings":
+            self.disp_page.set_status("Érintészár feloldva")
+        if hasattr(self.app, "show_toast"):
+            self.app.show_toast("Képernyő feloldva", "qs_clean")
+        return False
 
     def _clean_paint(self):
         self.clean_count.set_label(str(self._clean_left))

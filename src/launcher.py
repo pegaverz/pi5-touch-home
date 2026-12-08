@@ -222,6 +222,18 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--keybinds"
 
 _PERF_T_GI0 = time.perf_counter()
 import cairo  # noqa: E402
+import ctypes  # noqa: E402
+import ctypes.util  # noqa: E402
+
+if not (os.environ.get("PTH_TEST") and os.environ.get("PTH_NO_LAYER_PRELOAD")):
+    for _ls_lib in ("libgtk4-layer-shell.so.0", ctypes.util.find_library("gtk4-layer-shell")):
+        if _ls_lib:
+            try:
+                ctypes.CDLL(_ls_lib, mode=ctypes.RTLD_GLOBAL)
+                break
+            except OSError:
+                continue
+
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
@@ -239,18 +251,22 @@ import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import design as pth_design  # noqa: E402
 import display as pth_display  # noqa: E402
+import display_brightness as pth_brightness  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
+import mpris as pth_mpris  # noqa: E402
 import netops as pth_netops  # noqa: E402
 import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
+import quick_settings as pth_quick_settings  # noqa: E402
 import running_apps as pth_running_apps  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings_frame as pth_settings_frame  # noqa: E402
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
+import toast as pth_toast  # noqa: E402
 import updates as pth_updates  # noqa: E402
 import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
@@ -1386,6 +1402,14 @@ class Launcher(Gtk.Application):
         quick = Gio.SimpleAction.new("quick-settings", None)
         quick.connect("activate", lambda *_: self._open_quick_settings())
         self.add_action(quick)
+        close_qs = Gio.SimpleAction.new("close-quick-settings", None)
+        close_qs.connect("activate", lambda *_: (
+            getattr(self, "quick_settings", None) and self.quick_settings.close()))
+        self.add_action(close_qs)
+        toast_act = Gio.SimpleAction.new("show-toast", GLib.VariantType.new("s"))
+        toast_act.connect("activate", lambda _a, param: (
+            param and self.show_toast(param.get_string())))
+        self.add_action(toast_act)
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False,
                                transition_type=Gtk.StackTransitionType.CROSSFADE,
                                transition_duration=120)
@@ -1414,6 +1438,20 @@ class Launcher(Gtk.Application):
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
         self.app_switcher = pth_app_switcher.AppSwitcher(self)
+        self.dimmer_overlay = pth_brightness.make_dimmer_overlay(self)
+        self.brightness_ctl = pth_brightness.BrightnessController(
+            SETTINGS,
+            on_overlay=(self.dimmer_overlay["set_rgba"] if self.dimmer_overlay is not None else None),
+        )
+        self.brightness_ctl.apply()
+        self.toast = pth_toast.SystemToast(self)
+        self.quick_settings = pth_quick_settings.QuickSettingsPanel(
+            self, getattr(self, "wallpaper_view", None))
+        self.mpris = pth_mpris.MprisWatcher(
+            lambda snap: GLib.idle_add(lambda s=snap: (
+                getattr(self, "quick_settings", None) and self.quick_settings.set_media(s), False)[1]))
+        if not os.environ.get("PTH_TEST"):
+            self.mpris.start()
         self.sync_nav_state(notify=False)
         self.win.set_child(self.root_overlay)
         _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
@@ -1603,6 +1641,12 @@ class Launcher(Gtk.Application):
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_SWITCHER"):
             GLib.timeout_add(900, lambda: (
                 getattr(self, "app_switcher", None) and self.app_switcher.open(), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_QS"):
+            GLib.timeout_add(900, lambda: (
+                getattr(self, "quick_settings", None) and self.quick_settings.open(), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_TOAST"):
+            GLib.timeout_add(950, lambda: (
+                self.show_toast(os.environ["PTH_DEMO_TOAST"], "halozat"), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_RUNNING"):
             GLib.idle_add(lambda: (self.apply_running_states(), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_LAUNCH"):
@@ -1687,6 +1731,10 @@ class Launcher(Gtk.Application):
             self.vol_popover._paint_colors()
         if getattr(self, "app_switcher", None) is not None:
             self.app_switcher._paint_colors()
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings._paint_colors()
+        if getattr(self, "toast", None) is not None:
+            self.toast._paint_colors()
         self._sync_waybar_style(self.current_ds_theme(), preset)
 
     def _sync_waybar_style(self, ds_theme, preset=None):
@@ -1718,6 +1766,8 @@ class Launcher(Gtk.Application):
         self._sync_waybar_style(self.current_ds_theme(), preset)
         if getattr(self, "app_switcher", None) is not None:
             self.app_switcher.apply_nav_align(self.current_nav_align())
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.apply_nav_align(self.current_nav_align())
 
     def theme_mode(self):
         demo = os.environ.get("PTH_DEMO_THEME")  # csak teszteléshez: light | dark | auto
@@ -1735,7 +1785,15 @@ class Launcher(Gtk.Application):
             else:
                 ssid = "KonyhaWiFi"
                 sig = int(dw) if dw.isdigit() else 85
+        prev_ssid = self.wifi_state[0] if getattr(self, "wifi_state", None) else None
         self.wifi_state = (ssid, int(sig or 0)) if ssid else (None, 0)
+        if not getattr(self, "_wifi_seen", False):
+            self._wifi_seen = True
+        elif prev_ssid != self.wifi_state[0]:
+            if self.wifi_state[0]:
+                self.show_toast(f"WiFi csatlakozva: {self.wifi_state[0]}", "halozat")
+            else:
+                self.show_toast("WiFi kapcsolat bontva", "wifi_off")
         if hasattr(self, "st_wifi"):
             self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
         if hasattr(self, "st_wifi_btn") and hasattr(self, "st_wifi_icon"):
@@ -1746,7 +1804,18 @@ class Launcher(Gtk.Application):
                 bars = pth_netops.signal_bars(sig)
                 ic_map = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3", 4: "halozat"}
                 self.st_wifi_icon.set_name(ic_map.get(bars, "halozat"))
+            pth_ds.set_class(self.st_wifi_btn, "is-accent", connected)
             pth_ds.set_class(self.st_wifi_btn, "is-dim", not connected)
+            pal = pth_design.palette(self.current_ds_theme(),
+                                     (SETTINGS.get("display") or {}).get("accent"))
+            self.st_wifi_icon.set_color(pal["accent_fg"] if connected else "#f8fafb")
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.wifi_ssid = self.wifi_state[0]
+            self.quick_settings.wifi_signal = self.wifi_state[1]
+            if self.wifi_state[0]:
+                self.quick_settings.wifi_enabled = True
+            if self.quick_settings.is_visible():
+                self.quick_settings._sync_ui(update_sliders=False)
         fr = getattr(self, "settings_frame", None)
         if fr is not None and self.stack.get_visible_child_name() == "settings":
             fr.refresh_rail()
@@ -1855,6 +1924,10 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.ctx_menu.set_theme(ds_theme)
         if getattr(self, "app_switcher", None) is not None:
             self.app_switcher.set_theme(ds_theme)
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.set_theme(ds_theme)
+        if getattr(self, "toast", None) is not None:
+            self.toast.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._sync_waybar_style(ds_theme, preset)
         c = pth_theme.build_palette(ground, preset)
@@ -1866,6 +1939,9 @@ class Launcher(Gtk.Application):
             self.all_tile_icon.set_color(ds_pal["accent_fg"])
         for ic in getattr(self, "dock_fallback_icons", ()):
             ic.set_color(ds_pal["glass_fg"])
+        if hasattr(self, "st_wifi_btn") and hasattr(self, "st_wifi_icon"):
+            w_on = self.st_wifi_btn.has_css_class("is-accent")
+            self.st_wifi_icon.set_color(ds_pal["accent_fg"] if w_on else "#f8fafb")
         if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):
             bt_on = self.st_bt_btn.has_css_class("is-accent")
             self.st_bt_icon.set_color(ds_pal["accent_fg"] if bt_on else "#f8fafb")
@@ -1896,6 +1972,10 @@ class Launcher(Gtk.Application):
             self.ask_modal.set_animations(on)
         if getattr(self, "app_switcher", None) is not None:
             self.app_switcher.set_animations(on)
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.set_animations(on)
+        if getattr(self, "toast", None) is not None:
+            self.toast.set_animations(on)
         if self.win:
             if on:
                 self.win.remove_css_class("no-anim")
@@ -1913,14 +1993,20 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.populate_home_grid(self.apps_container)
             self.apply_running_states()
 
+    def show_toast(self, message, icon_name=None):
+        """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp)."""
+        if getattr(self, "toast", None) is not None:
+            self.toast.show(message, icon_name=icon_name)
+
     def sync_nav_state(self, notify=True):
-        """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó kiemelése)."""
+        """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó / Gyorsbeállítások)."""
         if not hasattr(self, "stack"):
             return
         cur = self.stack.get_visible_child_name() or "home"
         sw_open = bool(getattr(self, "app_switcher", None) and self.app_switcher.is_visible())
+        qs_open = bool(getattr(self, "quick_settings", None) and self.quick_settings.is_visible())
         try:
-            pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, notify=notify)
+            pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify)
         except OSError:
             pass
 
@@ -1929,6 +2015,8 @@ class Launcher(Gtk.Application):
             self.power_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
             self.vol_popover.close()
+        if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
+            self.quick_settings.close()
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "app_switcher", None) is not None:
@@ -1939,18 +2027,18 @@ class Launcher(Gtk.Application):
             self.app_switcher.close()
         if getattr(self, "power_menu", None) and self.power_menu.visible:
             self.power_menu.hide()
+        if getattr(self, "vol_popover", None) and self.vol_popover.visible:
+            self.vol_popover.close()
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
-        if self.stack.get_visible_child_name() != "home":
-            self.show("home")
-            if getattr(self, "vol_popover", None) is not None:
-                self.vol_popover.open()
-        elif getattr(self, "vol_popover", None) is not None:
-            self.vol_popover.toggle()
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.toggle()
 
     def show(self, name, push=True):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
             self.app_switcher.close()
+        if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
+            self.quick_settings.close()
         if getattr(self, "power_menu", None) and self.power_menu.visible:
             self.power_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
@@ -2849,7 +2937,16 @@ class Launcher(Gtk.Application):
             if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_BT") is not None:
                 dbt = os.environ["PTH_DEMO_BT"].strip()
                 names = [dbt] if dbt and dbt not in ("0", "off", "none") else []
-            self.st_bt.set_label(names[0] if names else "Nincs csatlakoztatva")
+            bt_lbl = names[0] if names else "Nincs csatlakoztatva"
+            prev_bt = self.st_bt.get_label()
+            self.st_bt.set_label(bt_lbl)
+            if not getattr(self, "_bt_seen", False):
+                self._bt_seen = True
+            elif prev_bt != bt_lbl and bt_lbl != "…":
+                if names:
+                    self.show_toast(f"Bluetooth csatlakozva: {names[0]}", "bluetooth")
+                else:
+                    self.show_toast("Bluetooth bontva", "bluetooth")
             if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):
                 bt_on = bool(names)
                 pth_ds.set_class(self.st_bt_btn, "is-accent", bt_on)
@@ -2857,6 +2954,12 @@ class Launcher(Gtk.Application):
                 pal = pth_design.palette(self.current_ds_theme(),
                                          (SETTINGS.get("display") or {}).get("accent"))
                 self.st_bt_icon.set_color(pal["accent_fg"] if bt_on else "#f8fafb")
+            if getattr(self, "quick_settings", None) is not None:
+                self.quick_settings.bt_device = names[0] if names else ""
+                if names:
+                    self.quick_settings.bt_powered = True
+                if self.quick_settings.is_visible():
+                    self.quick_settings._sync_ui(update_sliders=False)
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
@@ -3034,9 +3137,17 @@ class Launcher(Gtk.Application):
 
     def apply_volume_ui(self, vol, muted, from_popover=False, from_sound=False):
         """Élő hangerő- és némítás-frissítés a felső sávra, gyorspanelre és Hang oldalra."""
+        prev_v, prev_m = self.volume, self.muted
         if vol is not None:
             self.volume = pth_volume_popover.clamp_volume(vol)
         self.muted = bool(muted)
+        if not getattr(self, "_vol_seen", False):
+            if self.volume is not None:
+                self._vol_seen = True
+        elif (not from_popover) and (self.volume != prev_v or self.muted != prev_m):
+            txt = "Hangerő: Néma" if self.muted else f"Hangerő: {self.volume}%"
+            v_now = self.volume if self.volume is not None else 50
+            self.show_toast(txt, pth_volume_popover.volume_icon_name(v_now, self.muted))
         if hasattr(self, "st_vol"):
             if self.volume is None:
                 self.st_vol.set_label("…")
@@ -3048,6 +3159,8 @@ class Launcher(Gtk.Application):
             pth_ds.set_class(self.st_vol_btn, "is-dim", self.muted or (self.volume == 0))
         if not from_popover and getattr(self, "vol_popover", None) is not None:
             self.vol_popover.on_volume()
+        if not from_popover and getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.on_volume()
         if not from_sound and self.stack.get_visible_child_name() == "settings":
             self.settings_frame.refresh_rail()
             snd = self.settings_frame.impl("hang")
@@ -3641,6 +3754,9 @@ class Launcher(Gtk.Application):
                 return True
             if getattr(self, "vol_popover", None) and self.vol_popover.visible:
                 self.vol_popover.close()
+                return True
+            if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
+                self.quick_settings.close()
                 return True
             if self.alarm_on:
                 self._alarm_stop()

@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – közös rendszer-pirula (toast).
+
+Alul, az alsó navigációs sáv fölött megjelenő apró, kattinthatatlan (áteresztő) értesítés:
+egyszerre egy üzenet, ~2 mp múlva magától eltűnik, nem takar ki gombot és nem vesz el fókuszt.
+gtk4-layer-shell elérhetősége esetén OVERLAY rétegen, különben belső tartalékablakban fut.
+"""
+import os
+
+import design as pth_design
+
+try:
+    import cairo
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # noqa: E402
+    import ds as pth_ds  # noqa: E402
+    try:
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+    except Exception:
+        LS = None
+except Exception:  # pragma: no cover - unit tesztek GTK nélkül
+    cairo = None
+    GLib = None
+    Gtk = None
+    pth_ds = None
+    LS = None
+
+TOAST_DURATION_MS = 2200
+
+
+class SystemToast:
+    """Egységes, apró rendszer-pirula az alsó navigációs sáv fölött."""
+
+    def __init__(self, launcher):
+        self.app = launcher
+        self.win = None
+        self.pill = None
+        self.icon = None
+        self.lbl = None
+        self._tid = 0
+        self._layer_mode = False
+        self._build()
+
+    def _build(self):
+        dp = pth_ds.dp
+        theme = self.app.current_ds_theme()
+        self.win = Gtk.Window(
+            application=self.app,
+            title="Értesítés",
+            decorated=False,
+            css_classes=["ds", f"ds-{theme}", "ds-toast-win"],
+        )
+        self.win.set_can_focus(False)
+        self.win.set_can_target(False)
+        self.win.set_hide_on_close(True)
+
+        if LS is not None and LS.is_supported():
+            self._layer_mode = True
+            LS.init_for_window(self.win)
+            LS.set_layer(self.win, LS.Layer.OVERLAY)
+            LS.set_anchor(self.win, LS.Edge.BOTTOM, True)
+            LS.set_exclusive_zone(self.win, 0)
+            LS.set_keyboard_mode(self.win, LS.KeyboardMode.NONE)
+            LS.set_margin(self.win, LS.Edge.BOTTOM, dp(pth_design.SIZE["wb_height"]))
+            LS.set_namespace(self.win, "pi5-touch-home-toast")
+
+        self.pill = Gtk.Box(
+            spacing=dp(8),
+            css_classes=["ds-toast-pill"],
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.END,
+        )
+        self.pill.set_can_target(False)
+        self.icon = pth_ds.Icon("beallitasok", size_dp=18)
+        self.icon.widget.set_visible(False)
+        self.lbl = pth_ds.label("", ("ds-toast-lbl",), xalign=0.5, ellipsize=False)
+        self.pill.append(self.icon.widget)
+        self.pill.append(self.lbl)
+
+        self.win.set_child(self.pill)
+        self.win.connect("map", self._clear_input_region)
+        self.win.connect("realize", self._clear_input_region)
+        self.win.set_visible(False)
+        self._paint_colors()
+
+    def _clear_input_region(self, *_):
+        if cairo is None or self.win is None:
+            return
+        surf = self.win.get_surface()
+        if surf is not None and hasattr(surf, "set_input_region"):
+            surf.set_input_region(cairo.Region())
+
+    def _paint_colors(self):
+        pal = pth_design.palette(
+            self.app.current_ds_theme(),
+            (self.app.settings_dict().get("display") or {}).get("accent")
+            if hasattr(self.app, "settings_dict") else None,
+        )
+        if self.icon is not None:
+            self.icon.set_color(pal["accent_mark"])
+
+    def set_theme(self, ds_theme):
+        if self.win is None:
+            return
+        for t in ("light", "dark"):
+            pth_ds.set_class(self.win, f"ds-{t}", t == ds_theme)
+        self._paint_colors()
+
+    def set_animations(self, on):
+        if self.win is not None:
+            pth_ds.set_class(self.win, "no-anim", not bool(on))
+
+    def show(self, message, icon_name=None, duration_ms=TOAST_DURATION_MS):
+        txt = str(message or "").strip()
+        if not txt or self.win is None:
+            return
+        if self._tid:
+            GLib.source_remove(self._tid)
+            self._tid = 0
+        self.set_theme(self.app.current_ds_theme())
+        self.lbl.set_label(txt)
+        if icon_name:
+            self.icon.set_name(icon_name)
+            self.icon.widget.set_visible(True)
+        else:
+            self.icon.widget.set_visible(False)
+        self._paint_colors()
+        self.pill.remove_css_class("is-open")
+        self.win.set_visible(True)
+        self.pill.add_css_class("is-open")
+        self._clear_input_region()
+        if not os.environ.get("PTH_DEMO_TOAST"):
+            self._tid = GLib.timeout_add(max(600, int(duration_ms)), self._hide)
+
+    def _hide(self):
+        self._tid = 0
+        self.hide()
+        return False
+
+    def hide(self):
+        if self._tid:
+            GLib.source_remove(self._tid)
+            self._tid = 0
+        if self.pill is not None:
+            self.pill.remove_css_class("is-open")
+        if self.win is not None:
+            self.win.set_visible(False)

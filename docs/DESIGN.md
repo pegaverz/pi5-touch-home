@@ -714,6 +714,52 @@ Android-ablakoknál (`waydroid.*` és egyablakos `Waydroid` + aktív csomag) az 
 dokk/Összes app `android` ikonfeloldását használja (`>= 48 px`), így valódi alkalmazásikon jelenik
 meg általános földgömb helyett.
 
+### 6. lépcső – Gyorsbeállítások központ, fényerő, Most szól, pirula és takarítási zár (v0.3)
+
+**Gyorsbeállítások központ (`src/quick_settings.py`, `gtk4-layer-shell`).** Az alsó `waybar` jobb
+szélén lévő *Gyorsbeállítások* gomb alulról, az alsó sáv fölé nyitja a felületet
+`Gtk4LayerShell.Layer.OVERLAY` rétegen (`KeyboardMode.ON_DEMAND`, `exclusive_zone = 0`).
+Így a panel nem ablak (`toplevel`), nem jelenik meg az Appváltóban, nem zavarja az osztott
+nézetet és a `waydroid-fswatch`-ot, és valódi teljes képernyős Android/Linux appok fölött is
+látszik. *(Fontos technikai szabály: `libgtk4-layer-shell.so.0` betöltése `ctypes.CDLL` +
+`RTLD_GLOBAL` útján, szigorúan a `import gi` előtt történik a `launcher.py` és a `clean_lock.py`
+folyamatokban; globális `LD_PRELOAD` tilos, mert a GTK3-as `waybar` összeomlik tőle.)*
+Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsbeállítások* gomb újbóli
+érintése. Fölépítése fentről lefelé:
+
+1. **Két azonos szélességű, 21 szegmenses főzőlap-csúszka (`0..100 %`, `5 %` lépés):** *Hangerő*
+   (`wpctl`, aktív hangkimenet neve) és *Fényerő* (felismert aktív módszer felirata).
+2. **Gyors csempék (`2 + 3` sűrű tabletrács, ≥ 48 dp érintési célpont):** *WiFi* (csatlakozott
+   SSID) és *Bluetooth* (csatlakoztatott eszköz) felül kiemelt kapszulaként, alul *Némítás*,
+   *Esti fény* és *Takarítási zár (`30 mp`)*. Rövid koppintás = be/ki váltás, hosszú nyomás =
+   ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`, `hang`, `kijelzo`).
+3. **Feltételes „Most szól” kártya (`src/mpris.py`):** D-Bus MPRIS2 figyelővel cím, előadó és
+   Előző / Lejátszás-Szünet (`media_pause.svg` tömör két egyenes csík) / Következő gombok; csak
+   aktív lejátszónál látszik (`playerctld` és üres/megállított forrás kiszűrve; a Waydroid nem ad
+   MPRIS2 felületet, így Android-média közben rejtve marad).
+
+**Egységes fényerő + esti fény (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
+Automatikus felismerés Pi-függetlenül, rögzített sorrendben: `/sys/class/backlight` → DDC/CI
+(`ddcutil`) → `zwlr_gamma_control_manager_v1` (`wlr gamma`) → szoftveres átlátszó előtét-fátyol
+(`gtk4-layer-shell` `Layer.OVERLAY`, üres `cairo.Region()` áteresztéssel; VC4 DRM alatt ez lép
+életbe, ha a gamma-vezérlő elutasítja a műveletet). A fényerő (`10..100 %`) és az *Esti fény*
+(`3400 K`) közös `compute_combined_factors()` számításon át érvényesül, ezért sosem írják felül
+egymást. A *Beállítások › Kijelző* oldal a *Fényerő és esti fény* szakaszban mutatja a csúszkát, az
+aktív módszert és a kapcsolót.
+
+**Közös rendszer-pirula (`src/toast.py`), felső sáv és takarítási zár (`src/clean_lock.py`).**
+- `.ds-toast-win` / `.ds-toast-pill`: `Layer.OVERLAY`, középre igazítva közvetlenül az alsó sáv
+  fölött (`~2 mp`, egyszerre egy, kattintás-/érintés-áteresztő üres `cairo.Region()`-nel és külső
+  margóval a körbefutó árnyék levágása ellen). Jelzések: külső hangerő-változás, WiFi/BT
+  csatlakozás és bontás, takarítási zár feloldása, frissítés kész.
+- **Felső sáv:** a WiFi ikon (`st_wifi_btn`) csatlakozáskor a Bluetooth-hoz hasonló `is-accent`
+  kiemelőszínt kap.
+- **Takarítási zár (`src/clean_lock.py`):** külön `gtk4-layer-shell` folyamat `Layer.OVERLAY`,
+  `exclusive_zone = -1` és `KeyboardMode.EXCLUSIVE` beállítással: a `waybar`-t, az ablakfejléceket
+  és a teljes képernyős Androidot is lezárja `30 mp`-re. Ha a folyamat leáll, a zárfelület
+  azonnal eltűnik (az érintés letiltása sosem ragadhat bent); a végén automatikus feloldás +
+  toast.
+
 ### Új felületi szabvány (általános)
 
 - Minden új oldal: `ds.Page` + szakaszok; régi `chip`-rácsok helyett `Choice` / `RadioRow`,
@@ -842,6 +888,13 @@ generált konfiggal, GTK3 próbaablakokkal: `pth-demo` (Linux, szerveroldali fej
 Osztó és Appváltó (C + D, ugyanott): `oszto-50`, `oszto-csere` (duplakopp után), `oszto-30`,
 `oszto-70`, 3× kivágás `oszto-50-3x` / `oszto-30-3x`, `oszto-30-android-fejlec3x`, valamint
 `appvalto` és `appvalto-3x` (kártyás Appváltó, Linux + Android kártya).
+
+Gyorsbeállítások központ, pirula, takarítási zár és Kijelző (v0.3, `tests/out/v03-qs/`, 1280×720,
+Világos és Sötét): `qs-light`, `qs-dark` (látható alsó `waybar`-ral és kiemelt Gyorsbeállítások
+gombbal), `qs-nomedia-dark` (MPRIS nélküli rejtett médialap), `qs-toast-light` (WiFi rendszer-pirula),
+`kijelzo-dark` (*Fényerő és esti fény* szakasz aktív módszerrel), `clean-lock-dark` (teljes
+képernyős takarítási zár), valamint 3× nagyított kivágások (`qs-light-3x`, `qs-dark-3x`,
+`qs-light-tiles-3x`, `qs-dark-tiles-3x`, `qs-toast-light-3x`).
 
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
