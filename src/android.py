@@ -572,6 +572,9 @@ def _labwc_keys_safe(wait_s=0.0, active_fn=None, windows_fn=None):
 def _stop_splitter():
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return
+    # Előbb a grace-időbélyeg: az osztó leállása és az új mód beállítása közti résben a
+    # fswatch geometria-helyreállítása különben a régi split méretre húzná vissza az ablakot
+    touch_runtime_state()
     try:
         import splitter as pth_splitter
         pth_splitter.stop_if_running(wait_s=0.5)

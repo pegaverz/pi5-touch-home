@@ -78,6 +78,27 @@ def nudge_key_for(side, ratio):
     return "abcdef"[base + RATIOS.index(ratio)]
 
 
+def placement_steps(handles, a, b, div, ratio):
+    """Az osztott elhelyezés (hid, billentyű, szünet_ms) lépései; az utolsó lépés csak fókuszál.
+
+    Az Android (Waydroid) ablak mindig UTOLSÓKÉNT kapja a nudge (w-2) + végső méretet, és a
+    végén ő marad fókuszban: a Waydroid a következő configure-nál (fókuszvesztés, másik ablak
+    áthelyezése) a megelőző, nudge méretre ugrik vissza (élesben 626 → 624, rés az osztó előtt).
+    Android nélküli párnál a bal ablak marad fókuszban, mint eddig."""
+    other, droid = [], []
+    for hid, side in ((a, "left"), (b, "right"), (div, "div")):
+        if hid is None:
+            continue
+        aid = (handles.get(hid) or {}).get("app_id") or ""
+        if side in ("left", "right") and pth_toplevels.is_android_app_id(aid):
+            droid.append((hid, nudge_key_for(side, ratio), 220))
+            droid.append((hid, key_for(side, ratio), 80))
+        else:
+            other.append((hid, key_for(side, ratio), 80))
+    focus = droid[0][0] if droid else a
+    return other + droid + [(focus, None, 0)]
+
+
 def layout(width, height, dock_h, bar_h, border, div_w):
     """Képpont-geometria arányonként: {ratio: {"left": (x, y, w, h), "right": …, "div": …}}.
     A bal / jobb w, h a tartalom mérete (a labwc ResizeTo a tartalmat méretezi); a fejléc
@@ -351,18 +372,11 @@ class Splitter:
         self.ratio = ratio
         div = self.handle_of(SPLIT_APP_ID)
         log(f"elhelyezés {int(ratio * 100)}%: bal={self.a} jobb={self.b} osztó={div}")
-        steps = []
-        for hid, side in ((self.a, "left"), (self.b, "right"), (div, "div")):
-            if hid is None:
-                continue
-            h = self.cli.handles.get(hid) or {}
-            aid = h.get("app_id") or ""
-            if side in ("left", "right") and pth_toplevels.is_android_app_id(aid):
+        self._steps = placement_steps(self.cli.handles, self.a, self.b, div, ratio)
+        for hid, side in ((self.a, "left"), (self.b, "right")):
+            aid = (self.cli.handles.get(hid) or {}).get("app_id") or ""
+            if hid is not None and pth_toplevels.is_android_app_id(aid):
                 _update_android_split_state(aid, side, ratio)
-                steps.append((hid, nudge_key_for(side, ratio), 220))
-            steps.append((hid, key_for(side, ratio), 80))
-        steps.append((self.a, None, 0))
-        self._steps = steps
         self._step()
 
     def _step(self):

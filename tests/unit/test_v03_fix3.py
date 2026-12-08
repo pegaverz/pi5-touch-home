@@ -5,6 +5,7 @@ import _helpers  # noqa: F401
 import fullscreen_edge
 import fullscreen_watch
 import osk_proxy
+import splitter
 
 
 class TestEnterBlocked(unittest.TestCase):
@@ -81,6 +82,34 @@ class TestOskStillShrunk(unittest.TestCase):
 
     def test_splitter_running_is_safe_without_runtime(self):
         self.assertIsInstance(osk_proxy.splitter_running(), bool)
+
+
+class TestSplitterAndroidLast(unittest.TestCase):
+    HANDLES = {1: {"app_id": "waydroid.com.google.android.youtube"},
+               2: {"app_id": "org.gnome.TextEditor"},
+               3: {"app_id": splitter.SPLIT_APP_ID}}
+
+    def test_android_left_is_placed_last_and_keeps_focus(self):
+        steps = splitter.placement_steps(self.HANDLES, 1, 2, 3, 0.5)
+        self.assertEqual(steps, [
+            (2, splitter.key_for("right", 0.5), 80),
+            (3, splitter.key_for("div", 0.5), 80),
+            (1, splitter.nudge_key_for("left", 0.5), 220),
+            (1, splitter.key_for("left", 0.5), 80),
+            (1, None, 0),
+        ])
+
+    def test_android_right_also_last(self):
+        steps = splitter.placement_steps(self.HANDLES, 2, 1, 3, 0.3)
+        self.assertEqual([s[0] for s in steps], [2, 3, 1, 1, 1])
+        self.assertEqual(steps[2][1], splitter.nudge_key_for("right", 0.3))
+        self.assertEqual(steps[3][1], splitter.key_for("right", 0.3))
+
+    def test_without_android_left_keeps_focus(self):
+        handles = {2: {"app_id": "org.gnome.TextEditor"}, 4: {"app_id": "chromium"}, 3: {}}
+        steps = splitter.placement_steps(handles, 2, 4, 3, 0.7)
+        self.assertEqual([s[0] for s in steps], [2, 4, 3, 2])
+        self.assertTrue(all(s[1] in "123456789" for s in steps[:3]))
 
 
 class TestEdgeStripFresh(unittest.TestCase):
