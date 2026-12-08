@@ -675,6 +675,18 @@ class SettingsFrame:
                             "az időzítő narancsa nem változik.", ("ds-row-sub",)))
         plate.append(cell)
 
+        plate = page.section("Navigációs sáv")
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                       spacing=ds.dp(10))
+        cell.append(ds.label("Navigációs gombok helye", ("ds-row-title",), ellipsize=False))
+        self.nav_align_choice = ds.Choice(design.NAV_ALIGNS, self._nav_align_key(),
+                                          self._nav_align_set)
+        cell.append(self.nav_align_choice.widget)
+        cell.append(ds.text(
+            "A Vissza, Kezdőlap, Appváltó és Billentyűzet gombok helyzete az alsó sávban; "
+            "a Bezárás és Gyorsbeállítások mindig a másik szélre kerül.", ("ds-row-sub",)))
+        plate.append(cell)
+
         self._wp_cards = {}
         self._wp_builtin_thumbs = {}
         self._wp_thumbs_loaded = False
@@ -777,10 +789,14 @@ class SettingsFrame:
         k = self._accent_setting() or os.environ.get("PTH_ACCENT")
         return k if k in pth_theme.ACCENT_PRESETS else pth_theme.DEFAULT_ACCENT
 
+    def _nav_align_key(self):
+        return design.nav_align_mode(self.m.SETTINGS)
+
     def _appearance_refresh(self):
         mode = design.theme_mode(self.m.SETTINGS)
         self.theme_choice.set_selected(mode)
         self.accent_choice.set_selected(self._accent_key())
+        self.nav_align_choice.set_selected(self._nav_align_key())
         if mode == "auto":
             rise, sset = self.m.sun_events(self.m.now().date())
             if rise and sset:
@@ -811,3 +827,11 @@ class SettingsFrame:
                                self.paint_icons(), False)[3])
         self.app_page.set_status("Kiemelőszín: " + pth_theme.ACCENT_PRESETS[key][2]
                                  .replace(" (alapértelmezett)", ""))
+
+    def _nav_align_set(self, align):
+        self.m.SETTINGS.setdefault("display", {})["nav_align"] = align
+        pth_settings.save(self.m.SETTINGS)
+        if hasattr(self.app, "apply_nav_align"):
+            self.app.apply_nav_align()
+        self._appearance_refresh()
+        self.app_page.set_status("Navigációs gombok helye: " + dict(design.NAV_ALIGNS)[align])

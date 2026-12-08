@@ -73,11 +73,11 @@ SIZE = {
     "vol_seg": 18,            # gyorspanel csúszka szegmensmagasság
     "vol_seg_cur": 36,        # gyorspanel aktív csúszka-szegmens magassága
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
-    "wb_height": 62,          # alsó navigációs sáv (waybar) magassága
-    "wb_btn_h": 56,           # alsó sáv gomb magassága (≥ 56 dp érintési cél)
-    "wb_btn_min_w": 88,       # alsó sáv gomb minimális szélessége
-    "wb_icon": 22,            # alsó sáv saját vonalas ikonméret
-    "switcher_w": 580,        # ideiglenes Appváltó panel szélessége
+    "wb_height": 56,          # alsó navigációs sáv (waybar) magassága (csak ikonok)
+    "wb_btn_h": 52,           # alsó sáv gomb vizuális magassága (68×52 dp)
+    "wb_btn_min_w": 68,       # alsó sáv gomb minimális szélessége (≥ 56 dp érintési cél)
+    "wb_icon": 28,            # alsó sáv nagy saját vonalas ikonméret
+    "switcher_w": 500,        # ideiglenes Appváltó panel szélessége
     "switcher_row_h": 68,     # Appváltó ablak-sor magassága
     "switcher_icon": 40,      # Appváltó sor ikon-keret mérete
 }
@@ -101,6 +101,8 @@ MOTION = {
 
 THEME_MODES = (("light", "Világos"), ("dark", "Sötét"), ("auto", "Automatikus"))
 DEFAULT_THEME = "auto"
+NAV_ALIGNS = (("left", "Bal"), ("center", "Közép"), ("right", "Jobb"))
+DEFAULT_NAV_ALIGN = "left"
 
 # A rögzített téma alapszíne a régi (még át nem írt) oldalaknak és a kezdőlapnak:
 # világosban a nappali égbolt, sötétben az éjszakai (launcher.SKY), automatikusan az élő égbolt.
@@ -263,6 +265,11 @@ def resolve_theme(mode, now=None, sunrise=None, sunset=None, sun_up=None):
 def theme_mode(cfg):
     mode = ((cfg or {}).get("display") or {}).get("theme")
     return mode if mode in ("light", "dark", "auto") else DEFAULT_THEME
+
+
+def nav_align_mode(cfg):
+    align = ((cfg or {}).get("display") or {}).get("nav_align")
+    return align if align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
 
 
 # ---------------------------------------------------------------- főzőlap-csúszka
@@ -432,8 +439,16 @@ window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
 window.ds-switcher-win,
 window.ds-switcher-win.ds.ds-light,
 window.ds-switcher-win.ds.ds-dark { background: transparent; background-image: none; }
-.ds .ds-switcher-panel { min-width: 580px; padding: 20px 22px; border-radius: 18px;
-    border: 1px solid transparent; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
+.ds .ds-switcher-panel { min-width: 500px; padding: 18px 20px; border-radius: 18px;
+    border: 1px solid transparent;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+@keyframes ds-switcher-in {
+  from { opacity: 0; transform: translateY(18px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-switcher-panel {
+    animation: ds-switcher-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .ds .ds-switcher-scroll { border-radius: 10px; }
 .ds .ds-switcher-row { min-height: 68px; padding: 8px 10px 8px 14px; }
 .ds .ds-switcher-title { font-size: 18px; font-weight: 600; }
@@ -708,25 +723,36 @@ window#waybar {{
     color: {wb_fg};
     border-top: {border_px}px solid {wb_border};
 }}
+tooltip {{
+    background-color: {modal_bg};
+    color: {fg};
+    border: {border_px}px solid {wb_border};
+    border-radius: {rad_px}px;
+}}
+tooltip label {{
+    color: {fg};
+    font-size: {tip_px}px;
+    font-weight: 600;
+    padding: {tip_pad_y}px {tip_pad_x}px;
+}}
 #custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-close, #custom-quick {{
     min-height: {btn_h}px;
     min-width: {btn_min_w}px;
     margin: {margin_y}px {margin_x}px;
-    padding: {pad_top}px {pad_x}px {pad_bot}px {pad_x}px;
+    padding: 0;
     border-radius: {rad_px}px;
     border: {border_px}px solid transparent;
-    color: {wb_fg};
+    color: transparent;
     background-color: transparent;
     background-repeat: no-repeat;
-    background-position: center {icon_top}px;
+    background-position: center center;
     background-size: {icon_px}px {icon_px}px;
 }}
 #custom-back {{
-    margin-left: {edge_x}px;
     background-image: url("{icon_dir}/nav_back.svg");
 }}
 #custom-home {{
-    background-image: url("{icon_dir}/kezdolap.svg");
+    background-image: url("{icon_dir}/nav_home.svg");
 }}
 #custom-switcher {{
     background-image: url("{icon_dir}/nav_switcher.svg");
@@ -736,15 +762,12 @@ window#waybar {{
 }}
 #custom-close {{
     background-color: {wb_close_bg};
-    color: {wb_close_fg};
     background-image: url("{icon_dir}/nav_close.svg");
 }}
 #custom-quick {{
-    margin-right: {edge_x}px;
-    padding-left: {quick_pad_x}px;
-    padding-right: {quick_pad_x}px;
     background-image: url("{icon_dir}/nav_quick.svg");
 }}
+{edge_rules}
 #custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover {{
     background-color: {wb_press};
 }}
@@ -753,16 +776,12 @@ window#waybar {{
 }}
 #custom-home.active, #custom-home.active:hover {{
     background-color: {wb_active_bg};
-    color: {wb_active_fg};
     border-color: {wb_active_border};
-    font-weight: 700;
-    background-image: url("{icon_dir}/kezdolap_active.svg");
+    background-image: url("{icon_dir}/nav_home_active.svg");
 }}
 #custom-switcher.active, #custom-switcher.active:hover {{
     background-color: {wb_active_bg};
-    color: {wb_active_fg};
     border-color: {wb_active_border};
-    font-weight: 700;
     background-image: url("{icon_dir}/nav_switcher_active.svg");
 }}
 """
@@ -773,8 +792,8 @@ def waybar_icon_specs(theme_name, accent=None):
     pal = palette("light" if theme_name == "light" else "dark", accent)
     return (
         ("nav_back.svg", "nav_back", pal["wb_fg"]),
-        ("kezdolap.svg", "kezdolap", pal["wb_fg"]),
-        ("kezdolap_active.svg", "kezdolap", pal["wb_active_fg"]),
+        ("nav_home.svg", "nav_home", pal["wb_fg"]),
+        ("nav_home_active.svg", "nav_home", pal["wb_active_fg"]),
         ("nav_switcher.svg", "nav_switcher", pal["wb_fg"]),
         ("nav_switcher_active.svg", "nav_switcher", pal["wb_active_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["wb_fg"]),
@@ -783,9 +802,72 @@ def waybar_icon_specs(theme_name, accent=None):
     )
 
 
-def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons"):
-    """A téma- és kiemelőszín-követő waybar CSS előállítása az adott UI_SCALE-hez."""
+def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home"):
+    """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel."""
+    align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
+    nav_mods = ["custom/back", "custom/home", "custom/switcher", "custom/kb"]
+    if align == "center":
+        m_left, m_center, m_right = [], nav_mods, ["custom/close", "custom/quick"]
+    elif align == "right":
+        m_left, m_center, m_right = ["custom/quick", "custom/close"], [], nav_mods
+    else:
+        m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/quick"]
+    app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
+    bar_h = dp(SIZE["wb_height"], ui_scale)
+    return {
+        "layer": "top",
+        "position": "bottom",
+        "height": bar_h,
+        "spacing": 0,
+        "modules-left": m_left,
+        "modules-center": m_center,
+        "modules-right": m_right,
+        "custom/back": {
+            "format": "\u200b",
+            "tooltip": True,
+            "tooltip-format": "Vissza",
+            "on-click": f"python3 {app_dir}/nav.py back",
+        },
+        "custom/home": {
+            "exec": f"python3 {app_dir}/waybar_nav.py watch home",
+            "return-type": "json",
+            "format": "{}",
+            "tooltip": True,
+            "on-click": "wtype -M logo -k h -m logo",
+        },
+        "custom/switcher": {
+            "exec": f"python3 {app_dir}/waybar_nav.py watch switcher",
+            "return-type": "json",
+            "format": "{}",
+            "tooltip": True,
+            "on-click": f"python3 {app_dir}/waybar_nav.py switcher",
+        },
+        "custom/kb": {
+            "format": "\u200b",
+            "tooltip": True,
+            "tooltip-format": "Billentyűzet",
+            "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
+        },
+        "custom/close": {
+            "exec": f"python3 {app_dir}/waybar_nav.py watch close",
+            "return-type": "json",
+            "format": "{}",
+            "tooltip": True,
+            "on-click": "wtype -M logo -k F4 -m logo",
+        },
+        "custom/quick": {
+            "format": "\u200b",
+            "tooltip": True,
+            "tooltip-format": "Gyorsbeállítások",
+            "on-click": f"python3 {app_dir}/waybar_nav.py quick-settings",
+        },
+    }
+
+
+def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons", nav_align="left"):
+    """A téma-, kiemelőszín- és elrendezéskövető waybar CSS előállítása az adott UI_SCALE-hez."""
     tname = "light" if theme_name == "light" else "dark"
+    align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
     pal = palette(tname, accent)
     f = dp_factor(ui_scale)
 
@@ -793,31 +875,38 @@ def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons")
         return max(1, int(abs(v) * f + 0.5)) if v > 0 else 0
 
     bar_h = sc(SIZE["wb_height"])
-    btn_h = max(sc(SIZE["wb_btn_h"]), bar_h - 2 * sc(3))
+    btn_h = min(sc(SIZE["wb_btn_h"]), bar_h - 2 * sc(2))
     margin_y = max(1, (bar_h - btn_h) // 2)
     border_px = sc(1)
     icon_px = sc(SIZE["wb_icon"])
-    icon_top = sc(6)
-    pad_top = icon_top + icon_px + sc(3)
-    pad_bot = sc(5)
-    # GTK3 CSS-ben a min-height a tartalomdobozra vonatkozik (a padding/border külön adódik hozzá),
-    # így a gomb külső magassága lesz pontosan btn_h (56 dp), a teljes sáv pedig bar_h (62 dp).
-    content_min_h = max(1, btn_h - pad_top - pad_bot - 2 * border_px)
+    # GTK3 CSS-ben a min-height a tartalomdobozra vonatkozik (a 2×border külön adódik hozzá)
+    content_min_h = max(1, btn_h - 2 * border_px)
+    edge_x = sc(12)
+    if align == "right":
+        edge_rules = (
+            f"#custom-quick {{ margin-left: {edge_x}px; }}\n"
+            f"#custom-kb {{ margin-right: {edge_x}px; }}"
+        )
+    elif align == "center":
+        edge_rules = f"#custom-quick {{ margin-right: {edge_x}px; }}"
+    else:
+        edge_rules = (
+            f"#custom-back {{ margin-left: {edge_x}px; }}\n"
+            f"#custom-quick {{ margin-right: {edge_x}px; }}"
+        )
     return WAYBAR_STATIC.format(
-        lbl_px=sc(TYPE["wb_label"][0]),
+        lbl_px=sc(12),
+        tip_px=sc(14),
+        tip_pad_y=sc(4),
+        tip_pad_x=sc(8),
         border_px=border_px,
         btn_h=content_min_h,
         btn_min_w=sc(SIZE["wb_btn_min_w"]),
         margin_y=margin_y,
         margin_x=sc(4),
-        pad_top=pad_top,
-        pad_x=sc(12),
-        quick_pad_x=sc(14),
-        pad_bot=pad_bot,
         rad_px=sc(RADIUS["wb_btn"]),
-        icon_top=icon_top,
         icon_px=icon_px,
-        edge_x=sc(12),
+        edge_rules=edge_rules,
         icon_dir=str(icon_dir).rstrip("/"),
         **pal,
     )

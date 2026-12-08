@@ -303,7 +303,7 @@ def _active_dims(st, cur=None):
 
 
 def _waybar_theme_and_accent():
-    """Feloldja az aktuális (theme_name, accent) párt a waybar stílusához."""
+    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a waybarhoz."""
     cfg = pth_settings.load() if pth_settings is not None else {}
     demo_t = os.environ.get("PTH_DEMO_THEME")
     mode = demo_t if demo_t in ("light", "dark", "auto") else (
@@ -317,7 +317,10 @@ def _waybar_theme_and_accent():
         tname = "light" if 7 <= hr < 18 else "dark"
     disp = (cfg.get("display") or {}) if isinstance(cfg, dict) else {}
     accent = os.environ.get("PTH_ACCENT") or disp.get("accent")
-    return tname, accent
+    demo_align = os.environ.get("PTH_DEMO_NAV_ALIGN")
+    align = (demo_align if demo_align in ("left", "center", "right")
+             else (pth_design.nav_align_mode(cfg) if pth_design is not None else "left"))
+    return tname, accent, align
 
 
 def _icon_source_dir():
@@ -327,23 +330,30 @@ def _icon_source_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 
-def sync_waybar_style(s, theme_name=None, accent=None):
-    """Legenerálja a téma- és kiemelőszín-követő waybar style.css-t és az SVG ikonokat.
+def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None):
+    """Legenerálja a téma-, szín- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
 
     Visszaadja, hogy változott-e bármelyik fájl.
     """
     if pth_design is None:
         return False
+    def_t, def_acc, def_align = _waybar_theme_and_accent()
     if theme_name not in ("light", "dark"):
-        theme_name, def_acc = _waybar_theme_and_accent()
-        if accent is None:
-            accent = def_acc
+        theme_name = def_t
+    if accent is None:
+        accent = def_acc
+    if nav_align not in ("left", "center", "right"):
+        nav_align = def_align
     dst = os.path.join(CFG_DIR, "waybar")
     icons_dst = os.path.join(dst, "icons")
     os.makedirs(icons_dst, exist_ok=True)
     src_icons = _icon_source_dir()
     icon_px = max(1, int(pth_design.SIZE["wb_icon"] * pth_design.dp_factor(s) + 0.5))
     changed = False
+    app_dir = os.environ.get("PTH_APP_DIR", "/opt/pi5-touch-home")
+    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir),
+                      ensure_ascii=False, indent=2) + "\n"
+    changed |= write(os.path.join(dst, "config.jsonc"), conf)
     for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name, accent):
         src_p = os.path.join(src_icons, f"{svg_name}.svg")
         try:
@@ -352,7 +362,7 @@ def sync_waybar_style(s, theme_name=None, accent=None):
             changed |= write(os.path.join(icons_dst, out_name), rendered)
         except (OSError, ValueError):
             pass
-    css = pth_design.build_waybar_css(s, theme_name, accent, icon_dir=icons_dst)
+    css = pth_design.build_waybar_css(s, theme_name, accent, icon_dir=icons_dst, nav_align=nav_align)
     changed |= write(os.path.join(dst, "style.css"), css)
     return changed
 
@@ -364,13 +374,13 @@ def reload_waybar():
     run(["pkill", "-USR2", "-u", str(os.getuid()), "-x", "waybar"], 3)
 
 
-def sync_waybar_theme(theme_name, accent=None, reload_bar=True):
-    """Téma- vagy kiemelőszín-váltáskor frissíti a waybar CSS-t és újratölti a sávot."""
+def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
+    """Téma-, szín- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
     st = state()
     cur = current()
     w, _h = _active_dims(st, cur=cur)
     s = ui_scale(w, st["scale_factor"])
-    if sync_waybar_style(s, theme_name=theme_name, accent=accent):
+    if sync_waybar_style(s, theme_name=theme_name, accent=accent, nav_align=nav_align):
         if reload_bar:
             reload_waybar()
         return True
@@ -390,29 +400,35 @@ def generate(s, factor, width=None, height=None):
 
     # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
     dock_h = (pth_design.dp(pth_design.SIZE["wb_height"], s)
-              if pth_design is not None else max(1, round(93 * s)))
+              if pth_design is not None else max(1, round(84 * s)))
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
-        conf = _read_text(os.path.join(src, "config.jsonc"))
-        app_dir = os.environ.get("PTH_APP_DIR")
-        if app_dir:
-            for mod in ("nav.py", "waybar_nav.py"):
-                conf = conf.replace(f"/opt/pi5-touch-home/{mod}", os.path.join(app_dir, mod))
-        conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
-                      lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
-        write(os.path.join(dst, "config.jsonc"), conf)
         if pth_design is not None:
-            tname, accent = _waybar_theme_and_accent()
-            sync_waybar_style(s, theme_name=tname, accent=accent)
+            tname, accent, align = _waybar_theme_and_accent()
+            sync_waybar_style(s, theme_name=tname, accent=accent, nav_align=align)
+            try:
+                wb = json.loads(_read_text(os.path.join(dst, "config.jsonc")))
+                if isinstance(wb.get("height"), int) and wb["height"] > 0:
+                    dock_h = wb["height"]
+            except (OSError, ValueError):
+                pass
         else:
+            conf = _read_text(os.path.join(src, "config.jsonc"))
+            app_dir = os.environ.get("PTH_APP_DIR")
+            if app_dir:
+                for mod in ("nav.py", "waybar_nav.py"):
+                    conf = conf.replace(f"/opt/pi5-touch-home/{mod}", os.path.join(app_dir, mod))
+            conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
+                          lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
+            write(os.path.join(dst, "config.jsonc"), conf)
             write(os.path.join(dst, "style.css"),
                   scale_px(_read_text(os.path.join(src, "style.css")), s))
-        try:
-            wb = json.loads(conf)
-            if isinstance(wb.get("height"), int) and wb["height"] > 0:
-                dock_h = wb["height"]
-        except ValueError:
-            pass
+            try:
+                wb = json.loads(conf)
+                if isinstance(wb.get("height"), int) and wb["height"] > 0:
+                    dock_h = wb["height"]
+            except ValueError:
+                pass
     except OSError as e:
         log(f"waybar sablon: {e}")
 

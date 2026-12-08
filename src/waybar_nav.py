@@ -79,13 +79,13 @@ def module_payload(kind, launcher_state, windows):
     """Előállítja a waybar custom modul JSON objektumát."""
     if kind == "home":
         vis = pth_toplevels.is_home_visible(launcher_state, windows)
-        return {"text": "Kezdőlap", "class": "active" if vis else "inactive"}
+        return {"text": "\u200b", "tooltip": "Kezdőlap", "class": "active" if vis else "inactive"}
     if kind == "switcher":
         is_open = bool((launcher_state or {}).get("switcher_open"))
-        return {"text": "Appváltó", "class": "active" if is_open else "inactive"}
+        return {"text": "\u200b", "tooltip": "Appváltó", "class": "active" if is_open else "inactive"}
     if kind == "close":
         act = pth_toplevels.has_active_app_window(windows)
-        return {"text": "Bezárás" if act else "", "class": "visible" if act else "hidden"}
+        return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
     raise ValueError(f"ismeretlen modul: {kind}")
 
 

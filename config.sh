@@ -715,25 +715,26 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 {
   "layer": "top",
   "position": "bottom",
-  "height": 93,
+  "height": 84,
   "spacing": 0,
   "modules-left": ["custom/back", "custom/home", "custom/switcher", "custom/kb"],
+  "modules-center": [],
   "modules-right": ["custom/close", "custom/quick"],
 
-  "custom/back":     { "format": "Vissza", "tooltip": false,
+  "custom/back":     { "format": "\u200b", "tooltip": true, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
   "custom/home":     { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch home",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+                       "return-type": "json", "format": "{}", "tooltip": true,
                        "on-click": "wtype -M logo -k h -m logo" },
   "custom/switcher": { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+                       "return-type": "json", "format": "{}", "tooltip": true,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
-  "custom/kb":       { "format": "Billentyűzet", "tooltip": false,
+  "custom/kb":       { "format": "\u200b", "tooltip": true, "tooltip-format": "Billentyűzet",
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
   "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+                       "return-type": "json", "format": "{}", "tooltip": true,
                        "on-click": "wtype -M logo -k F4 -m logo" },
-  "custom/quick":    { "format": "Gyorsbeállítások", "tooltip": false,
+  "custom/quick":    { "format": "\u200b", "tooltip": true, "tooltip-format": "Gyorsbeállítások",
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }
 }
 EOF

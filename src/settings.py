@@ -45,6 +45,8 @@ def has_gnome_desktop():
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
 ACCENT_KEYS = ("sage", "slate_blue", "teal")       # theme.ACCENT_PRESETS kulcsai
+NAV_ALIGNS = ("left", "center", "right")           # alsó navigációs gombok helye
+DEFAULT_NAV_ALIGN = "left"
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
 TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
@@ -131,6 +133,7 @@ def defaults(fw_path=None):
         "display": {
             "animations": True,
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
+            "nav_align": DEFAULT_NAV_ALIGN,
             "wallpaper": "builtin:konyha_hajnali",
         },
         "speaker": {
@@ -233,6 +236,8 @@ def _merge(base, data):
             out["display"]["theme"] = disp["theme"]
         if disp.get("accent") in ACCENT_KEYS:
             out["display"]["accent"] = disp["accent"]
+        if disp.get("nav_align") in NAV_ALIGNS:
+            out["display"]["nav_align"] = disp["nav_align"]
         wp = disp.get("wallpaper")
         if isinstance(wp, str):
             wp = wp.strip()

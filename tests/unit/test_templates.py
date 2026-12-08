@@ -46,11 +46,13 @@ class TestTemplates(unittest.TestCase):
         cfg = json.loads(template("waybar/config.jsonc"))
         self.assertIsInstance(cfg, dict)
         self.assertEqual(cfg.get("position"), "bottom")
-        self.assertEqual(cfg.get("height"), 93)
-        self.assertNotIn("wlr/taskbar", cfg.get("modules-center", []))
+        self.assertEqual(cfg.get("height"), 84)
+        self.assertEqual(cfg.get("modules-center"), [])
         self.assertEqual(cfg.get("modules-left"),
                          ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
         self.assertEqual(cfg.get("modules-right"), ["custom/close", "custom/quick"])
+        self.assertTrue(cfg["custom/back"]["tooltip"])
+        self.assertEqual(cfg["custom/back"]["format"], "\u200b")
 
     def test_rc_xml_switcher_rule(self):
         tpl = template("labwc/rc.xml")

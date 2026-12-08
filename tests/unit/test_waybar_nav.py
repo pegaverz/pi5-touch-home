@@ -60,13 +60,13 @@ class TestWaybarNav(unittest.TestCase):
         st_sw = {"page": "home", "switcher_open": True}
         wins_open = [{"id": 1, "app_id": "chromium", "title": "YouTube", "active": True, "minimized": False}]
 
-        self.assertEqual(waybar_nav.module_payload("home", st_home, []), {"text": "Kezdőlap", "class": "active"})
-        self.assertEqual(waybar_nav.module_payload("home", st_set, []), {"text": "Kezdőlap", "class": "inactive"})
-        self.assertEqual(waybar_nav.module_payload("home", st_home, wins_open), {"text": "Kezdőlap", "class": "inactive"})
-        self.assertEqual(waybar_nav.module_payload("switcher", st_sw, []), {"text": "Appváltó", "class": "active"})
-        self.assertEqual(waybar_nav.module_payload("switcher", st_home, []), {"text": "Appváltó", "class": "inactive"})
-        self.assertEqual(waybar_nav.module_payload("close", st_home, []), {"text": "", "class": "hidden"})
-        self.assertEqual(waybar_nav.module_payload("close", st_home, wins_open), {"text": "Bezárás", "class": "visible"})
+        self.assertEqual(waybar_nav.module_payload("home", st_home, []), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "active"})
+        self.assertEqual(waybar_nav.module_payload("home", st_set, []), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"})
+        self.assertEqual(waybar_nav.module_payload("home", st_home, wins_open), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"})
+        self.assertEqual(waybar_nav.module_payload("switcher", st_sw, []), {"text": "\u200b", "tooltip": "Appváltó", "class": "active"})
+        self.assertEqual(waybar_nav.module_payload("switcher", st_home, []), {"text": "\u200b", "tooltip": "Appváltó", "class": "inactive"})
+        self.assertEqual(waybar_nav.module_payload("close", st_home, []), {"text": "", "tooltip": "Bezárás", "class": "hidden"})
+        self.assertEqual(waybar_nav.module_payload("close", st_home, wins_open), {"text": "\u200b", "tooltip": "Bezárás", "class": "visible"})
 
     def test_state_file_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:

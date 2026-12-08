@@ -113,6 +113,7 @@ class TestPalette(unittest.TestCase):
         self.assertIn(".ds .ds-plate-scroll", css)
         self.assertIn("window.ds-switcher-win", css)
         self.assertIn(".ds .ds-switcher-panel", css)
+        self.assertIn("ds-switcher-in", css)
         self.assertNotIn(".ds-back", css)
         self.assertNotIn("{", css.replace("{ ", "").split("}")[-1])   # nincs formázatlan maradék
         self.assertEqual(css.count("{"), css.count("}"))
@@ -120,30 +121,59 @@ class TestPalette(unittest.TestCase):
     def test_waybar_css_themes_accents_and_scales(self):
         for name in ("light", "dark"):
             for acc in theme.ACCENT_PRESETS:
-                for scale, want_w, want_icon in (
-                    (2 / 3, "min-width: 88px;", "background-size: 22px 22px;"),
-                    (1.0, "min-width: 132px;", "background-size: 33px 33px;"),
-                ):
-                    with self.subTest(theme=name, accent=acc, scale=scale):
-                        css = design.build_waybar_css(scale, name, acc, icon_dir="/tmp/wb-icons")
-                        self.assertEqual(css.count("{"), css.count("}"))
-                        self.assertIn(want_w, css)
-                        self.assertIn(want_icon, css)
-                        for mod in ("#custom-back", "#custom-home", "#custom-switcher",
-                                    "#custom-kb", "#custom-close", "#custom-quick"):
-                            self.assertIn(mod, css)
-                        self.assertIn("#custom-home.active", css)
-                        self.assertIn("/tmp/wb-icons/kezdolap_active.svg", css)
-                        pal = design.palette(name, acc)
-                        self.assertIn(pal["wb_bg"], css)
-                        self.assertIn(pal["wb_active_bg"], css)
+                for align in ("left", "center", "right"):
+                    for scale, want_w, want_icon in (
+                        (2 / 3, "min-width: 68px;", "background-size: 28px 28px;"),
+                        (1.0, "min-width: 102px;", "background-size: 42px 42px;"),
+                    ):
+                        with self.subTest(theme=name, accent=acc, align=align, scale=scale):
+                            css = design.build_waybar_css(
+                                scale, name, acc, icon_dir="/tmp/wb-icons", nav_align=align)
+                            self.assertEqual(css.count("{"), css.count("}"))
+                            self.assertIn(want_w, css)
+                            self.assertIn(want_icon, css)
+                            self.assertIn("color: transparent;", css)
+                            self.assertIn("tooltip {", css)
+                            for mod in ("#custom-back", "#custom-home", "#custom-switcher",
+                                        "#custom-kb", "#custom-close", "#custom-quick"):
+                                self.assertIn(mod, css)
+                            self.assertIn("#custom-home.active", css)
+                            self.assertIn("/tmp/wb-icons/nav_home_active.svg", css)
+                            pal = design.palette(name, acc)
+                            self.assertIn(pal["wb_bg"], css)
+                            self.assertIn(pal["wb_active_bg"], css)
+                            if align == "right":
+                                self.assertIn("#custom-quick { margin-left:", css)
+                                self.assertIn("#custom-kb { margin-right:", css)
+                            elif align == "left":
+                                self.assertIn("#custom-back { margin-left:", css)
         specs = design.waybar_icon_specs("dark", "teal")
         self.assertEqual(len(specs), 8)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
-                rendered = design.icon_svg(f.read(), color, 22)
+                rendered = design.icon_svg(f.read(), color, 28)
             self.assertNotIn("currentColor", rendered)
             self.assertIn(color, rendered)
+
+    def test_waybar_config_all_alignments(self):
+        c_left = design.build_waybar_config(2 / 3, "left")
+        self.assertEqual(c_left["height"], 56)
+        self.assertEqual(c_left["modules-left"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
+        self.assertEqual(c_left["modules-center"], [])
+        self.assertEqual(c_left["modules-right"], ["custom/close", "custom/quick"])
+        c_ctr = design.build_waybar_config(2 / 3, "center")
+        self.assertEqual(c_ctr["modules-left"], [])
+        self.assertEqual(c_ctr["modules-center"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
+        self.assertEqual(c_ctr["modules-right"], ["custom/close", "custom/quick"])
+        c_right = design.build_waybar_config(1.0, "right")
+        self.assertEqual(c_right["height"], 84)
+        self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/close"])
+        self.assertEqual(c_right["modules-center"], [])
+        self.assertEqual(c_right["modules-right"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
+        for c in (c_left, c_ctr, c_right):
+            self.assertTrue(c["custom/back"]["tooltip"])
+            self.assertEqual(c["custom/back"]["tooltip-format"], "Vissza")
+            self.assertEqual(c["custom/back"]["format"], "\u200b")
 
     def test_no_subpage_back_button_in_settings(self):
         """Az aloldalak fejlécében nincs külön vissza gomb (a dokk „← Vissza” intézi)."""
@@ -285,6 +315,7 @@ class TestSettingsFields(unittest.TestCase):
     def test_defaults(self):
         cfg = self._load({})
         self.assertEqual(cfg["display"]["theme"], "auto")
+        self.assertEqual(cfg["display"]["nav_align"], "left")
         self.assertEqual(cfg["display"]["wallpaper"], "builtin:konyha_hajnali")
         self.assertTrue(cfg["display"]["animations"])
         self.assertNotIn("accent", cfg["display"])
@@ -294,6 +325,7 @@ class TestSettingsFields(unittest.TestCase):
             "display": {
                 "theme": "dark",
                 "accent": "teal",
+                "nav_align": "center",
                 "animations": False,
                 "wallpaper": "builtin:erdos_zold",
             },
@@ -302,6 +334,7 @@ class TestSettingsFields(unittest.TestCase):
             "animations": False,
             "theme": "dark",
             "accent": "teal",
+            "nav_align": "center",
             "wallpaper": "builtin:erdos_zold",
         })
 
@@ -310,16 +343,19 @@ class TestSettingsFields(unittest.TestCase):
             "display": {
                 "theme": "Sötét",
                 "accent": "#ff00ff",
+                "nav_align": "top",
                 "wallpaper": "picture:../../etc/passwd",
             },
         })
         self.assertEqual(cfg["display"]["theme"], "auto")
+        self.assertEqual(cfg["display"]["nav_align"], "left")
         self.assertEqual(cfg["display"]["wallpaper"], "builtin:konyha_hajnali")
         self.assertNotIn("accent", cfg["display"])
 
     def test_keys_match_design_and_theme(self):
         self.assertEqual(set(settings.THEME_MODES), {k for k, _ in design.THEME_MODES})
         self.assertEqual(set(settings.ACCENT_KEYS), set(theme.ACCENT_PRESETS))
+        self.assertEqual(set(settings.NAV_ALIGNS), {k for k, _ in design.NAV_ALIGNS})
 
 
 if __name__ == "__main__":

@@ -171,6 +171,7 @@ REQ_FILES=(
     "$APP/icons/app_news.svg"
     "$APP/icons/launch_err.svg"
     "$APP/icons/nav_back.svg"
+    "$APP/icons/nav_home.svg"
     "$APP/icons/nav_switcher.svg"
     "$APP/icons/nav_keyboard.svg"
     "$APP/icons/nav_close.svg"

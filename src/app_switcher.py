@@ -158,8 +158,9 @@ class AppSwitcher:
             orientation=Gtk.Orientation.VERTICAL,
             spacing=dp(12),
             css_classes=["ds-switcher-panel"],
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.END,
+            vexpand=True,
             width_request=dp(S["switcher_w"]),
         )
         head = Gtk.Box(spacing=dp(12), valign=Gtk.Align.CENTER)
@@ -388,8 +389,29 @@ class AppSwitcher:
 
         GLib.timeout_add(140, after_close)
 
+    def apply_nav_align(self, align=None):
+        """A panel vízszintes igazítása a választott navigációs gombcsoporthoz (alul, a sáv fölött)."""
+        if self.panel is None:
+            return
+        dp = pth_ds.dp
+        if align not in ("left", "center", "right"):
+            align = self.app.current_nav_align() if hasattr(self.app, "current_nav_align") else "left"
+        if align == "center":
+            self.panel.set_halign(Gtk.Align.CENTER)
+            self.panel.set_margin_start(0)
+            self.panel.set_margin_end(0)
+        elif align == "right":
+            self.panel.set_halign(Gtk.Align.END)
+            self.panel.set_margin_start(0)
+            self.panel.set_margin_end(0)
+        else:
+            self.panel.set_halign(Gtk.Align.START)
+            self.panel.set_margin_start(0)
+            self.panel.set_margin_end(0)
+
     def open(self):
         self.set_theme(self.app.current_ds_theme())
+        self.apply_nav_align()
         self.visible = True
         self._populate()
         self.backdrop.remove_css_class("is-open")

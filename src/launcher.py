@@ -1689,20 +1689,34 @@ class Launcher(Gtk.Application):
         self._sync_waybar_style(self.current_ds_theme(), preset)
 
     def _sync_waybar_style(self, ds_theme, preset=None):
-        """Frissíti a waybar CSS-t és ikonjait témához/színhez igazítva, és újratölti a sávot."""
+        """Frissíti a waybar konfigot, CSS-t és ikonokat, és újratölti a sávot."""
+        align = self.current_nav_align()
         if getattr(self, "_wb_style_init", False):
-            key = (ds_theme, preset)
+            key = (ds_theme, preset, align)
             if key == getattr(self, "_wb_style_key", None):
                 return
             self._wb_style_key = key
             threading.Thread(
-                target=lambda: pth_display.sync_waybar_theme(ds_theme, preset, reload_bar=True),
+                target=lambda: pth_display.sync_waybar_theme(
+                    ds_theme, preset, nav_align=align, reload_bar=True),
                 daemon=True,
             ).start()
         else:
             self._wb_style_init = True
-            self._wb_style_key = (ds_theme, preset)
-            pth_display.sync_waybar_theme(ds_theme, preset, reload_bar=True)
+            self._wb_style_key = (ds_theme, preset, align)
+            pth_display.sync_waybar_theme(
+                ds_theme, preset, nav_align=align, reload_bar=True)
+
+    def current_nav_align(self):
+        demo = os.environ.get("PTH_DEMO_NAV_ALIGN")
+        return demo if demo in ("left", "center", "right") else pth_design.nav_align_mode(SETTINGS)
+
+    def apply_nav_align(self):
+        """Navigációs gombok helyének azonnali frissítése (waybar + Appváltó)."""
+        preset = (SETTINGS.get("display") or {}).get("accent")
+        self._sync_waybar_style(self.current_ds_theme(), preset)
+        if getattr(self, "app_switcher", None) is not None:
+            self.app_switcher.apply_nav_align(self.current_nav_align())
 
     def theme_mode(self):
         demo = os.environ.get("PTH_DEMO_THEME")  # csak teszteléshez: light | dark | auto
