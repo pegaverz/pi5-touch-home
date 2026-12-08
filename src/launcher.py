@@ -1531,19 +1531,16 @@ class Launcher(Gtk.Application):
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
         self.app_switcher = pth_app_switcher.AppSwitcher(self)
-        self.dimmer_overlay = None
         self.brightness_ctl = None
         if pth_brightness is not None:
             try:
-                self.dimmer_overlay = pth_brightness.make_dimmer_overlay(self)
                 self.brightness_ctl = pth_brightness.BrightnessController(
                     SETTINGS,
-                    on_overlay=(self.dimmer_overlay["set_rgba"] if self.dimmer_overlay is not None else None),
+                    persist_reset=not os.environ.get("PTH_TEST"),
                 )
                 self.brightness_ctl.apply()
             except Exception:
                 log_exception(*sys.exc_info())
-                self.dimmer_overlay = None
                 self.brightness_ctl = None
         self.toast = None
         if pth_toast is not None:

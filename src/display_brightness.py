@@ -5,10 +5,12 @@ Automatikus fényerő-módszer felismerés ebben a sorrendben:
   1. /sys/class/backlight/* (hardveres háttérvilágítás)
   2. DDC/CI (ddcutil, VCP 0x10)
   3. wlr gamma (zwlr_gamma_control_manager_v1)
-  4. szoftveres sötétítő réteg (gtk4-layer-shell áteresztő OVERLAY, labwc / VC4 DRM tartalék)
 
-Az esti fény (3400 K) és a fényerő közös állapotból dolgozik: sem gamma-, sem overlay-módban
-nem írják felül egymást. A GTK nélküli részek közvetlenül importálhatók és unittesztelhetők.
+Ha egyik valódi módszer sem elérhető a kijelzőn, a fényerő-állítás és az esti fény
+nem támogatott (`method = None`); szoftveres előtét-réteg nincs.
+Az esti fény (3400 K, csak működő wlr gamma mellett) és a fényerő közös állapotból
+dolgozik, így nem írják felül egymást. A GTK nélküli részek közvetlenül importálhatók
+és unittesztelhetők.
 """
 import glob
 import math
@@ -23,16 +25,13 @@ import settings as pth_settings
 DEFAULT_BRIGHTNESS = 100
 DEFAULT_NIGHT_KELVIN = 3400
 GAMMA_MIN_SCALE = 0.20      # 0%-nál is olvasható maradjon a kijelző
-OVERLAY_MAX_DARK_ALPHA = 0.72
-OVERLAY_WARM_ALPHA = 0.18
-OVERLAY_WARM_RGB = (255, 138, 36)
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
 
+METHOD_UNSUPPORTED = "Ez a kijelző nem támogatja a fényerő állítását."
 METHOD_LABELS = {
     "backlight": "Háttérvilágítás (/sys/class/backlight)",
     "ddc": "Képernyő (DDC/CI)",
-    "gamma": "Szoftveres sötétítés (wlr gamma)",
-    "overlay": "Szoftveres sötétítés (labwc)",
+    "gamma": "Képernyőszínek (wlr gamma)",
 }
 
 
@@ -51,7 +50,7 @@ def clamp_kelvin(val):
 
 
 def method_label(method):
-    return METHOD_LABELS.get(str(method or "").strip().lower(), METHOD_LABELS["overlay"])
+    return METHOD_LABELS.get(str(method or "").strip().lower(), METHOD_UNSUPPORTED)
 
 
 def kelvin_rgb_multipliers(kelvin):
@@ -71,11 +70,14 @@ def kelvin_rgb_multipliers(kelvin):
 
 
 def compute_combined_factors(brightness_pct, night_light, method, kelvin=DEFAULT_NIGHT_KELVIN):
-    """Kiszámolja a közös (r, g, b) gamma-szorzót ÉS az overlay RGBA rétegszínt.
+    """Kiszámolja a közös (r, g, b) gamma-szorzót és a hardveres fényerőt.
 
     Hardveres fényerőnél (`backlight` / `ddc`) a gamma csak 1.0 × esti_fény szorzót ad,
-    így nem sötétít duplán. Szoftveres módban együttesen számolja mindkettőt.
+    így nem sötétít duplán. Működő `gamma` módban együttesen számolja mindkettőt.
+    Ha nincs támogatott módszer (`None`), változatlan (1.0, 1.0, 1.0) / 100%-ot ad.
     """
+    if method not in ("backlight", "ddc", "gamma"):
+        return {"gamma_rgb": (1.0, 1.0, 1.0), "hw_pct": DEFAULT_BRIGHTNESS}
     pct = clamp_brightness(brightness_pct)
     nl = bool(night_light)
     kr, kg, kb = kelvin_rgb_multipliers(kelvin if nl else 6500)
@@ -84,31 +86,7 @@ def compute_combined_factors(brightness_pct, night_light, method, kelvin=DEFAULT
     else:
         bscale = GAMMA_MIN_SCALE + (1.0 - GAMMA_MIN_SCALE) * (pct / 100.0)
     gamma_mult = (bscale * kr, bscale * kg, bscale * kb)
-
-    if method == "overlay":
-        dark_alpha = (1.0 - (pct / 100.0)) * OVERLAY_MAX_DARK_ALPHA
-        warm_alpha = OVERLAY_WARM_ALPHA if nl else 0.0
-        # Egyetlen RGBA réteg: összevont sötétítő + meleg fátyol (egyetlen rajzolási kör)
-        total_alpha = 1.0 - (1.0 - dark_alpha) * (1.0 - warm_alpha)
-        if total_alpha <= 0.004:
-            overlay_rgba = (0.0, 0.0, 0.0, 0.0)
-        else:
-            wr, wg, wb = (c / 255.0 for c in OVERLAY_WARM_RGB)
-            contrib_w = warm_alpha * (1.0 - dark_alpha)
-            overlay_rgba = (
-                (wr * contrib_w) / total_alpha,
-                (wg * contrib_w) / total_alpha,
-                (wb * contrib_w) / total_alpha,
-                max(0.0, min(0.85, total_alpha)),
-            )
-    elif method in ("backlight", "ddc") and not gamma_supported_cache():
-        warm_alpha = OVERLAY_WARM_ALPHA if nl else 0.0
-        wr, wg, wb = (c / 255.0 for c in OVERLAY_WARM_RGB)
-        overlay_rgba = (wr, wg, wb, warm_alpha)
-    else:
-        overlay_rgba = (0.0, 0.0, 0.0, 0.0)
-
-    return {"gamma_rgb": gamma_mult, "overlay_rgba": overlay_rgba, "hw_pct": pct}
+    return {"gamma_rgb": gamma_mult, "hw_pct": pct}
 
 
 _GAMMA_STATE = {"supported": None}
@@ -346,12 +324,11 @@ class WlrGammaClient:
 
 
 class BrightnessController:
-    """Egységes háttérvilágítás + DDC/CI + közös wlr gamma / szoftveres sötétítő vezérlő."""
+    """Egységes háttérvilágítás + DDC/CI + wlr gamma vezérlő (előtét-réteg nélkül)."""
 
-    def __init__(self, settings_dict=None, on_overlay=None):
+    def __init__(self, settings_dict=None, persist_reset=False):
         self.settings = settings_dict if settings_dict is not None else pth_settings.defaults()
-        self.on_overlay = on_overlay
-        self.method = "overlay"
+        self.method = None
         self.backlight_path = None
         self.gamma = WlrGammaClient()
         self._ddc_lock = threading.Lock()
@@ -362,8 +339,40 @@ class BrightnessController:
         self.night_light = bool(disp.get("night_light", False))
         self.kelvin = clamp_kelvin(disp.get("night_light_kelvin", DEFAULT_NIGHT_KELVIN))
         self._detect_method()
+        self._sanitize_unsupported(save=persist_reset)
+
+    def supports_brightness(self):
+        return self.method in ("backlight", "ddc", "gamma")
+
+    def supports_night_light(self):
+        return self.method == "gamma" or bool(self.gamma.supported)
+
+    def _sanitize_unsupported(self, save=False):
+        """A korábbi szoftveres fényerő/esti fény mentett értékeit visszaállítja, ha nincs támogatás."""
+        changed = False
+        disp = self.settings.setdefault("display", {})
+        if not self.supports_brightness():
+            self.brightness = DEFAULT_BRIGHTNESS
+            if disp.get("brightness", DEFAULT_BRIGHTNESS) != DEFAULT_BRIGHTNESS:
+                disp["brightness"] = DEFAULT_BRIGHTNESS
+                changed = True
+        if not self.supports_night_light():
+            self.night_light = False
+            if disp.get("night_light", False):
+                disp["night_light"] = False
+                changed = True
+        if save and changed:
+            pth_settings.save(self.settings)
 
     def _detect_method(self):
+        self.backlight_path = None
+        if os.environ.get("PTH_TEST"):
+            demo_m = os.environ.get("PTH_DEMO_BRIGHT_METHOD", "").strip().lower()
+            if demo_m in ("backlight", "ddc", "gamma"):
+                self.method = demo_m
+                if demo_m == "gamma":
+                    self.gamma.supported = True
+                return self.method
         bl = find_backlight_dir()
         if bl is not None:
             self.backlight_path = bl
@@ -377,26 +386,27 @@ class BrightnessController:
         if self.gamma.probe_and_bind():
             self.method = "gamma"
             return self.method
-        self.method = "overlay"
+        self.method = None
         return self.method
 
     def detect_async(self, done_cb=None):
         """Újraellenőrzi a kijelző módszereket háttérszálon (nem blokkolja az UI-t)."""
         def work():
             m = self._detect_method()
+            self._sanitize_unsupported(save=False)
             if done_cb is not None:
                 done_cb(m)
         threading.Thread(target=work, daemon=True).start()
 
     def set_state(self, brightness=None, night_light=None, save=True):
-        if brightness is not None:
+        if brightness is not None and self.supports_brightness():
             self.brightness = clamp_brightness(brightness)
-        if night_light is not None:
+        if night_light is not None and self.supports_night_light():
             self.night_light = bool(night_light)
         if save:
             disp = self.settings.setdefault("display", {})
-            disp["brightness"] = self.brightness
-            disp["night_light"] = self.night_light
+            disp["brightness"] = self.brightness if self.supports_brightness() else DEFAULT_BRIGHTNESS
+            disp["night_light"] = self.night_light if self.supports_night_light() else False
             disp["night_light_kelvin"] = self.kelvin
             pth_settings.save(self.settings)
         self.apply()
@@ -409,8 +419,6 @@ class BrightnessController:
             self._apply_ddc_async(res["hw_pct"])
         if self.gamma.supported:
             self.gamma.set_rgb_multipliers(res["gamma_rgb"])
-        if self.on_overlay is not None:
-            self.on_overlay(res["overlay_rgba"])
         return res
 
     def _apply_backlight(self, pct):
@@ -453,71 +461,3 @@ class BrightnessController:
                 _run_cmd(["ddcutil", "setvcp", "10", str(v)], timeout=4.0)
 
         threading.Thread(target=work, daemon=True).start()
-
-
-def make_dimmer_overlay(launcher):
-    """Létrehozza a teljes képernyős, áteresztő gtk4-layer-shell sötétítő / esti fény réteget."""
-    import cairo
-    import gi
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk  # noqa: E402
-    import ds as pth_ds  # noqa: E402
-    try:
-        gi.require_version("Gtk4LayerShell", "1.0")
-        from gi.repository import Gtk4LayerShell as LS  # noqa: E402
-    except Exception:
-        LS = None
-
-    if not pth_ds.layer_shell_supported(LS):
-        return None
-
-    win = Gtk.Window(application=launcher, title="DimmerOverlay", decorated=False)
-    win.set_can_focus(False)
-    win.set_can_target(False)
-    try:
-        LS.init_for_window(win)
-        LS.set_layer(win, LS.Layer.OVERLAY)
-        for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
-            LS.set_anchor(win, edge, True)
-        LS.set_exclusive_zone(win, -1)
-        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
-        LS.set_namespace(win, "pi5-touch-home-dimmer")
-    except Exception:
-        win.destroy()
-        return None
-
-    rgba_state = {"rgba": (0.0, 0.0, 0.0, 0.0)}
-    area = Gtk.DrawingArea(hexpand=True, vexpand=True)
-    area.set_can_target(False)
-
-    def draw(_a, cr, w, h):
-        r, g, b, a = rgba_state["rgba"]
-        cr.set_source_rgba(r, g, b, a)
-        cr.paint()
-
-    area.set_draw_func(draw)
-    win.set_child(area)
-
-    def clear_input(*_):
-        surf = win.get_surface()
-        if surf is not None and hasattr(surf, "set_input_region"):
-            surf.set_input_region(cairo.Region())
-
-    win.connect("map", clear_input)
-    win.connect("realize", clear_input)
-    win.set_visible(False)
-
-    def set_rgba(rgba):
-        rgba_state["rgba"] = rgba
-        a = rgba[3] if len(rgba) >= 4 else 0.0
-        if a <= 0.004:
-            if win.get_visible():
-                win.set_visible(False)
-            return
-        if not win.get_visible():
-            win.set_visible(True)
-            win.present()
-        clear_input()
-        area.queue_draw()
-
-    return {"win": win, "set_rgba": set_rgba}

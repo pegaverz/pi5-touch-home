@@ -96,7 +96,9 @@ class QuickSettingsPanel:
         self.win = None
         self._layer_mode = False
         self.brightness = 100
-        self.bright_method = "overlay"
+        self.bright_method = None
+        self.bright_supported = False
+        self.night_supported = False
         self.night_light = False
         self.night_kelvin = pth_bright.DEFAULT_NIGHT_KELVIN
         self.wifi_enabled = True
@@ -212,11 +214,13 @@ class QuickSettingsPanel:
         self.vol_level.widget.set_margin_top(dp(4))
         sliders_card.append(self.vol_level.widget)
 
-        sliders_card.append(Gtk.Box(css_classes=["ds-qs-sep"]))
+        self.bright_sep = Gtk.Box(css_classes=["ds-qs-sep"])
+        sliders_card.append(self.bright_sep)
 
+        self.bright_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         bh, self.bright_icon, _bt, self.bright_sub, self.bright_pct = self._slider_header(
-            "weather_sun", "Fényerő", brightness_method_label("overlay"), "100%")
-        sliders_card.append(bh)
+            "weather_sun", "Fényerő", "", "100%")
+        self.bright_box.append(bh)
         self.bright_level = pth_ds.Level(
             BRIGHT_LO, BRIGHT_HI, BRIGHT_STEP, self.brightness,
             on_change=self._on_bright_change,
@@ -225,7 +229,8 @@ class QuickSettingsPanel:
             height_dp=S["vol_level"],
         )
         self.bright_level.widget.set_margin_top(dp(4))
-        sliders_card.append(self.bright_level.widget)
+        self.bright_box.append(self.bright_level.widget)
+        sliders_card.append(self.bright_box)
         self.panel.append(sliders_card)
 
         # 2. Gyors csempék: 2+3 tabletes rács
@@ -434,11 +439,14 @@ class QuickSettingsPanel:
         self.vol_sub.set_label(out_txt)
         self.vol_sub.set_visible(bool(out_txt))
 
-        b = clamp_brightness(self.brightness)
-        if update_sliders and not self._bright_dragging:
-            self.bright_level.set_value(b)
-        self.bright_pct.set_label(f"{b}%")
-        self.bright_sub.set_label(brightness_method_label(self.bright_method))
+        self.bright_sep.set_visible(self.bright_supported)
+        self.bright_box.set_visible(self.bright_supported)
+        if self.bright_supported:
+            b = clamp_brightness(self.brightness)
+            if update_sliders and not self._bright_dragging:
+                self.bright_level.set_value(b)
+            self.bright_pct.set_label(f"{b}%")
+            self.bright_sub.set_label(brightness_method_label(self.bright_method))
 
         if self.wifi_enabled and self.wifi_ssid:
             bars = pth_netops.signal_bars(self.wifi_signal)
@@ -459,6 +467,7 @@ class QuickSettingsPanel:
             "danger" if self.muted else "off",
             "Bekapcsolva" if self.muted else "Ki",
         )
+        self.night_tile["btn"].set_visible(self.night_supported)
         self._set_tile_state(
             self.night_tile,
             "on" if self.night_light else "off",
@@ -498,6 +507,8 @@ class QuickSettingsPanel:
         if bctl is not None and not self._bright_dragging:
             self.brightness = clamp_brightness(bctl.brightness)
             self.bright_method = bctl.method
+            self.bright_supported = bool(bctl.supports_brightness())
+            self.night_supported = bool(bctl.supports_night_light())
             self.night_light = bool(bctl.night_light)
             self.night_kelvin = bctl.kelvin
             self._sync_ui(update_sliders=True)
@@ -546,6 +557,8 @@ class QuickSettingsPanel:
         if bctl is not None:
             self.brightness = clamp_brightness(bctl.brightness)
             self.bright_method = bctl.method
+            self.bright_supported = bool(bctl.supports_brightness())
+            self.night_supported = bool(bctl.supports_night_light())
             self.night_light = bool(bctl.night_light)
             self.night_kelvin = bctl.kelvin
         ws = getattr(self.app, "wifi_state", None)
@@ -580,9 +593,13 @@ class QuickSettingsPanel:
                 self.media = None
             dn = os.environ.get("PTH_DEMO_QS_NIGHT", "").strip().lower()
             if dn in ("1", "true", "yes", "on"):
+                self.night_supported = True
                 self.night_light = True
             db = os.environ.get("PTH_DEMO_QS_BRIGHT", "").strip()
             if db.isdigit():
+                self.bright_supported = True
+                if not self.bright_method:
+                    self.bright_method = "gamma"
                 self.brightness = clamp_brightness(db)
             do = os.environ.get("PTH_DEMO_OUTPUT")
             if do is not None:

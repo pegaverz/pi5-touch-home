@@ -461,16 +461,18 @@ class SettingsFrame:
         self.scale_cell.add_action(self.scale_note)
         plate.append(self.scale_cell.widget)
 
-        plate = page.section("Fényerő és esti fény")
+        self.bright_plate = page.section("Fényerő")
         self.bright_cell = ds.LevelCell(
             "Fényerő", 0, 100, 5, 100, fmt=_pct,
             on_change=self._bright_changed,
             subtitle="Aktív módszer: felismerés…")
-        plate.append(self.bright_cell.widget)
+        self.bright_plate.append(self.bright_cell.widget)
         self.night_row = ds.SwitchRow(
             "Esti fény", "Melegebb képernyőszínek este (3400 K)",
             on_toggle=self._night_set)
-        plate.append(self.night_row.widget)
+        self.bright_plate.append(self.night_row.widget)
+        self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
+        self.bright_plate.append(self.bright_unsupported_row.widget)
 
         plate = page.section("Mozgás")
         self.anim_row = ds.SwitchRow("Animációk", "Oldalváltás, gombnyomás és az időzítő átmenete",
@@ -525,16 +527,19 @@ class SettingsFrame:
         bctl = getattr(self.app, "brightness_ctl", None)
         if not hasattr(self, "bright_cell"):
             return
-        if bctl is not None and pth_bright is not None:
-            self.bright_cell.widget.set_sensitive(True)
-            self.night_row.widget.set_sensitive(True)
+        has_bright = bool(bctl is not None and pth_bright is not None and bctl.supports_brightness())
+        has_night = bool(bctl is not None and pth_bright is not None and bctl.supports_night_light())
+        self.bright_cell.widget.set_visible(has_bright)
+        self.night_row.widget.set_visible(has_night)
+        self.bright_unsupported_row.widget.set_visible(not has_bright and not has_night)
+        head = self.disp_page._titles.get(self.bright_plate)
+        if head is not None:
+            head.set_label("Fényerő és esti fény" if has_night else "Fényerő")
+        if has_bright:
             self.bright_cell.set_value(bctl.brightness)
             self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
+        if has_night:
             self.night_row.set_active(bool(bctl.night_light))
-        else:
-            self.bright_cell.widget.set_sensitive(False)
-            self.bright_cell.set_subtitle("Nem elérhető (opcionális fényerő-modul hiba)")
-            self.night_row.widget.set_sensitive(False)
 
     def _bright_changed(self, v):
         bctl = getattr(self.app, "brightness_ctl", None)

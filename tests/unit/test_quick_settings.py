@@ -45,18 +45,12 @@ class TestQuickSettingsPure(unittest.TestCase):
 
 
 class TestBrightnessAndNightLight(unittest.TestCase):
-    def test_gamma_and_overlay_combine_without_overwriting(self):
-        # 50% fényerő + Esti fény BE (overlay): mindkettő hozzájárul, nem nullázódik
-        res_both = dbright.compute_combined_factors(50, True, "overlay", 3400)
-        res_dim_only = dbright.compute_combined_factors(50, False, "overlay", 3400)
-        res_nl_only = dbright.compute_combined_factors(100, True, "overlay", 3400)
-        res_off = dbright.compute_combined_factors(100, False, "overlay", 3400)
-
-        self.assertEqual(res_off["overlay_rgba"], (0.0, 0.0, 0.0, 0.0))
-        self.assertGreater(res_both["overlay_rgba"][3], res_dim_only["overlay_rgba"][3])
-        self.assertGreater(res_both["overlay_rgba"][3], res_nl_only["overlay_rgba"][3])
-        # A vörös komponens esti fénynél nagyobb, mint a kék
-        self.assertGreater(res_nl_only["overlay_rgba"][0], res_nl_only["overlay_rgba"][2])
+    def test_gamma_and_hw_combine_without_overlay(self):
+        # Támogatás nélküli kijelzőnél (None) nincs szoftveres előtét és nincs változtatás
+        res_none = dbright.compute_combined_factors(45, True, None, 3400)
+        self.assertEqual(res_none, {"gamma_rgb": (1.0, 1.0, 1.0), "hw_pct": 100})
+        self.assertNotIn("overlay_rgba", res_none)
+        self.assertEqual(dbright.method_label(None), dbright.METHOD_UNSUPPORTED)
 
         # wlr gamma módban mindkét szorzó együtt érvényesül, és hardveresnél nincs dupla sötétítés
         g_both = dbright.compute_combined_factors(50, True, "gamma", 3400)["gamma_rgb"]
@@ -65,6 +59,42 @@ class TestBrightnessAndNightLight(unittest.TestCase):
         self.assertLess(g_both[2], g_dim[2])
         g_hw = dbright.compute_combined_factors(50, False, "backlight", 3400)["gamma_rgb"]
         self.assertEqual(g_hw, (1.0, 1.0, 1.0))
+
+    def test_unsupported_resets_saved_software_brightness(self):
+        with tempfile.TemporaryDirectory() as d:
+            sf = os.path.join(d, "settings.json")
+            orig_sp = settings.settings_path
+            try:
+                settings.settings_path = lambda path=None: path or sf
+                cfg = settings.defaults()
+                cfg["display"]["brightness"] = 45
+                cfg["display"]["night_light"] = True
+                settings.save(cfg, sf)
+                orig_bl = dbright.find_backlight_dir
+                orig_ddc = dbright.detect_ddc
+                orig_env = os.environ.get("PTH_TEST")
+                try:
+                    os.environ["PTH_TEST"] = "1"
+                    dbright.find_backlight_dir = lambda *a, **kw: None
+                    dbright.detect_ddc = lambda *a, **kw: False
+                    ctl = dbright.BrightnessController(cfg, persist_reset=True)
+                finally:
+                    dbright.find_backlight_dir = orig_bl
+                    dbright.detect_ddc = orig_ddc
+                    if orig_env is None:
+                        os.environ.pop("PTH_TEST", None)
+                    else:
+                        os.environ["PTH_TEST"] = orig_env
+                self.assertIsNone(ctl.method)
+                self.assertFalse(ctl.supports_brightness())
+                self.assertFalse(ctl.supports_night_light())
+                self.assertEqual(ctl.brightness, 100)
+                self.assertIs(ctl.night_light, False)
+                reloaded = settings.load(sf)
+                self.assertEqual(reloaded["display"]["brightness"], 100)
+                self.assertIs(reloaded["display"]["night_light"], False)
+            finally:
+                settings.settings_path = orig_sp
 
     def test_backlight_detection(self):
         with tempfile.TemporaryDirectory() as d:

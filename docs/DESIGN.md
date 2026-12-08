@@ -727,25 +727,27 @@ folyamatokban; globális `LD_PRELOAD` tilos, mert a GTK3-as `waybar` összeomlik
 Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsbeállítások* gomb újbóli
 érintése. Fölépítése fentről lefelé:
 
-1. **Két azonos szélességű, 21 szegmenses főzőlap-csúszka (`0..100 %`, `5 %` lépés):** *Hangerő*
-   (`wpctl`, aktív hangkimenet neve) és *Fényerő* (felismert aktív módszer felirata).
-2. **Gyors csempék (`2 + 3` sűrű tabletrács, ≥ 48 dp érintési célpont):** *WiFi* (csatlakozott
-   SSID) és *Bluetooth* (csatlakoztatott eszköz) felül kiemelt kapszulaként, alul *Némítás*,
-   *Esti fény* és *Takarítási zár (`30 mp`)*. Rövid koppintás = be/ki váltás, hosszú nyomás =
-   ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`, `hang`, `kijelzo`).
+1. **21 szegmenses főzőlap-csúszkák (`0..100 %`, `5 %` lépés):** *Hangerő* (`wpctl`, aktív hangkimenet neve),
+   valamint feltételesen a *Fényerő* (csak akkor látszik, ha a kijelzőn van valódi módszer).
+2. **Gyors csempék (`2 + 3` vagy támogatás nélküli Esti fénynél `2 + 2` tabletrács, ≥ 48 dp érintési célpont):**
+   *WiFi* (csatlakozott SSID) és *Bluetooth* (csatlakoztatott eszköz) felül, alul *Némítás*,
+   feltételesen *Esti fény* (csak működő `wlr gamma` esetén) és *Takarítási zár (`30 mp`)*. Rövid koppintás =
+   be/ki váltás, hosszú nyomás = ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`,
+   `hang`, `kijelzo`).
 3. **Feltételes „Most szól” kártya (`src/mpris.py`):** D-Bus MPRIS2 figyelővel cím, előadó és
    Előző / Lejátszás-Szünet (`media_pause.svg` tömör két egyenes csík) / Következő gombok; csak
    aktív lejátszónál látszik (`playerctld` és üres/megállított forrás kiszűrve; a Waydroid nem ad
    MPRIS2 felületet, így Android-média közben rejtve marad).
 
 **Egységes fényerő + esti fény (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
-Automatikus felismerés Pi-függetlenül, rögzített sorrendben: `/sys/class/backlight` → DDC/CI
-(`ddcutil`) → `zwlr_gamma_control_manager_v1` (`wlr gamma`) → szoftveres átlátszó előtét-fátyol
-(`gtk4-layer-shell` `Layer.OVERLAY`, üres `cairo.Region()` áteresztéssel; VC4 DRM alatt ez lép
-életbe, ha a gamma-vezérlő elutasítja a műveletet). A fényerő (`10..100 %`) és az *Esti fény*
-(`3400 K`) közös `compute_combined_factors()` számításon át érvényesül, ezért sosem írják felül
-egymást. A *Beállítások › Kijelző* oldal a *Fényerő és esti fény* szakaszban mutatja a csúszkát, az
-aktív módszert és a kapcsolót.
+Automatikus felismerés Pi-függetlenül, kizárólag valódi módszerekkel: `/sys/class/backlight` → DDC/CI
+(`ddcutil`) → `zwlr_gamma_control_manager_v1` (`wlr gamma`). Szoftveres előtét-réteg (`overlay`)
+nincs; ha a kijelző egyik módszert sem támogatja (`method = None`), a korábbi mentett szoftveres
+értékek visszaállnak (`brightness = 100`, `night_light = False`), a Gyorsbeállítások elrejti a
+*Fényerő* csúszkát és az *Esti fény* csempét, a *Beállítások › Kijelző* oldal pedig egyetlen sort
+mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr gamma` működik, az *Esti fény*
+(`3400 K`) és a fényerő közös `compute_combined_factors()` számításon át érvényesül, ezért sosem
+írják felül egymást.
 
 **Közös rendszer-pirula (`src/toast.py`), felső sáv és takarítási zár (`src/clean_lock.py`).**
 - `.ds-toast-win` / `.ds-toast-pill`: `Layer.OVERLAY`, középre igazítva közvetlenül az alsó sáv
