@@ -760,6 +760,12 @@ aktív módszert és a kapcsolót.
   azonnal eltűnik (az érintés letiltása sosem ragadhat bent); a végén automatikus feloldás +
   toast.
 
+**Indítási védelem, biztonságos mód és Chromium PWA-k (`src/safe_mode.py`, `src/launcher-watchdog.sh`, `packages.txt`):**
+- `packages.txt`: `gir1.2-gtk4layershell-1.0` mellett a `libgtk4-layer-shell0` is külön szerepel (Ubuntu 26.10-ben a typelib csomag nem függ tőle közvetlenül).
+- Opcionális modulok (`display_brightness`, `quick_settings`, `toast`, `mpris`, `clean_lock`, `gtk4-layer-shell`) hibája vagy hiánya esetén a launcher naplóz és biztonságosan tovább fut (pl. belső toast-overlay, régi hangerő-panel, belső tisztítási oldal).
+- `pi5-touch-home-launcher.service` (`Restart=on-failure`, `RestartForceExitStatus=SIGTERM`) + `launcher-watchdog.sh`: összeomláskor újraindít, 3 egymást követő sikertelen indítás után pedig a minimális `safe_mode.py` ablakot indítja (elérhető benne a *Beállítások › Rendszer › Frissítés*, a hibanapló, az újrapróbálás és az újraindítás).
+- Chromium PWA (`chrome-*.desktop` a `~/Desktop`, `~/snap/chromium/current/Desktop` és `~/snap/chromium/current/.local/share/applications` mappákból): a `sync_webapps()` átemeli és kijavítja az ikont, az `Összes app › Web` szűrőben saját ikonnal jelenik meg; a Chromium policy (`RestoreOnStartup: 5`) + flag-ek (`--disable-features=SessionRestoreInfobar`, `--hide-crash-restore-bubble`) és a `chromium-prefs.py` tiltják a „Ott folytathatja, ahol abbahagyta…” sávot.
+
 ### Új felületi szabvány (általános)
 
 - Minden új oldal: `ds.Page` + szakaszok; régi `chip`-rácsok helyett `Choice` / `RadioRow`,

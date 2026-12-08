@@ -486,7 +486,15 @@ class TilesManager:
 
         if ttype == "webapp":
             allow_white = pth_app_icons.is_youtube_main_url(url)
-            local_png = pth_app_icons.find_local_webapp_icon(url)
+            did = str(tcfg.get("desktop_id") or "").strip()
+            ic_path = str(tcfg.get("icon_path") or "").strip()
+            if not ic_path and did:
+                try:
+                    info = Gio.DesktopAppInfo.new(did)
+                    ic_path = self._resolve_gicon_file(info.get_icon() if info else None) or ""
+                except Exception:
+                    ic_path = ""
+            local_png = pth_app_icons.find_local_webapp_icon(url, desktop_id=did, icon_path=ic_path)
             if local_png and self._prepare_source_to_frame(
                     frame, icon_sz, local_png, allow_white_badge=allow_white):
                 return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)

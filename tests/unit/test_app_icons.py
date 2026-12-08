@@ -110,6 +110,12 @@ class TestBuiltinAndResolution(unittest.TestCase):
             Image.new("RGBA", (128, 128), (200, 30, 30, 255)).save(small_p, "PNG")
             self.assertEqual(app_icons.find_local_webapp_icon(
                 "https://example.org", extra_icon_dirs=(d,)), small_p)
+            # Chromium PWA (--app-id=..., url üres): desktop_id alapján is megtalálja az ikont
+            pwa_id = "chrome-testpwaid123456-Default.desktop"
+            pwa_png = os.path.join(d, "chrome-testpwaid123456-Default.png")
+            Image.new("RGBA", (128, 128), (210, 20, 40, 255)).save(pwa_png, "PNG")
+            self.assertEqual(app_icons.find_local_webapp_icon(
+                "", extra_icon_dirs=(d,), desktop_id=pwa_id), pwa_png)
 
     def test_resolve_custom_picture_safe_boundary(self):
         with tempfile.TemporaryDirectory() as d:

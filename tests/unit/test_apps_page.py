@@ -30,6 +30,9 @@ class TestHungarianSearchAndSort(unittest.TestCase):
     def test_classify_app_reliable_ids(self):
         self.assertEqual(apps_page.classify_app("waydroid.com.android.vending.desktop"), "android")
         self.assertEqual(apps_page.classify_app("chrome-www.youtube.com__-Default.desktop"), "web")
+        self.assertEqual(apps_page.classify_app("chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default.desktop",
+                                                "/snap/bin/chromium --app-id=cinhimbnkkaeohfgghhklpknlkffjgod"), "web")
+        self.assertEqual(apps_page.classify_app("pwa.desktop", "chromium --app-id=abcdef"), "web")
         self.assertEqual(apps_page.classify_app("custom.desktop", "chromium --app=https://telex.hu"), "web")
         self.assertEqual(apps_page.classify_app("org.gnome.Calculator.desktop", "gnome-calculator"), "linux")
         self.assertEqual(

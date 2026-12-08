@@ -109,10 +109,20 @@ def is_tile_running(tile_cfg, cfg, toplevels, android_active_pkg=None, demo_toke
     if ttype == "webapp":
         url = pth_settings.resolve_tile_url(t, cfg or {})
         app_id = pth_settings.webapp_app_id(url) if url else None
+        did = str(t.get("desktop_id") or "").strip().removesuffix(".desktop").lower()
+        crx_id = ""
+        if did.startswith("chrome-"):
+            core = did[len("chrome-"):].rsplit("-", 1)[0]
+            if core and "_" not in core and "." not in core:
+                crx_id = f"crx_{core}"
         match = pth_settings.tile_match(t, cfg or {})
         for aid, _title in toplevels:
             la = aid.lower()
             if app_id and la == app_id.lower():
+                return True
+            if did and la == did:
+                return True
+            if crx_id and la == crx_id:
                 return True
             if match and la not in ("chromium", "chromium-browser") and fnmatch.fnmatchcase(la, match.lower()):
                 return True

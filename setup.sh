@@ -100,8 +100,14 @@ if command -v cloud-init >/dev/null 2>&1; then
     timeout 900 cloud-init status --wait >/dev/null 2>&1 || true
 fi
 APT_LOCK_WAIT=(-o DPkg::Lock::Timeout=900)
-apt-get "${APT_LOCK_WAIT[@]}" update
-apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade
+if ! apt-get "${APT_LOCK_WAIT[@]}" update; then
+    echo "!! HIBA: a csomaglista frissítése sikertelen – ellenőrizd a hálózatot." >&2
+    exit 1
+fi
+if ! apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade; then
+    echo "!! HIBA: a teljes rendszerfrissítés sikertelen." >&2
+    exit 1
+fi
 timedatectl set-timezone Europe/Budapest || true
 
 # ---------------------------------------------------------------------
@@ -116,7 +122,10 @@ elif ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
     EXTRA_APT="xdg-desktop-portal-gnome-"
 fi
 # shellcheck disable=SC2086  # szándékos szóbontás: a csomaglista elemei külön argumentumok
-apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT
+if ! apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT; then
+    echo "!! HIBA: a packages.txt csomagjainak telepítése sikertelen – a telepítés megállt." >&2
+    exit 1
+fi
 
 log "3/8 Chromium"
 # Friss image-en a snapd első indításkori „seed” folyamata még tarthat

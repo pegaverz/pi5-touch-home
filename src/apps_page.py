@@ -262,7 +262,7 @@ def classify_app(desktop_id, commandline="", filename=""):
     cmd = str(commandline or "").strip().lower()
     if lid.startswith("waydroid."):
         return "android"
-    if lid.startswith("chrome-") or lid.startswith("webapp_") or "--app=" in cmd:
+    if lid.startswith("chrome-") or lid.startswith("webapp_") or "--app=" in cmd or "--app-id=" in cmd:
         return "web"
     return "linux"
 
@@ -491,18 +491,33 @@ class AppsPage:
         self.scroll.set_child(grid_wrap)
         root.append(self.scroll)
 
+    def _sync_webapps_async(self):
+        def work():
+            if self.m.sync_webapps():
+                def on_done():
+                    self.dirty = True
+                    if self.app.stack.get_visible_child_name() == "apps":
+                        self.refresh()
+                    return False
+                GLib.idle_add(on_done)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _connect_monitors(self):
         self.app_monitor = Gio.AppInfoMonitor.get()
         self.app_monitor.connect("changed", self._on_app_monitor_changed)
-        GLib.timeout_add_seconds(
-            2, lambda: (threading.Thread(target=self.m.sync_webapps, daemon=True).start(), False)[1])
+        GLib.timeout_add_seconds(2, lambda: (self._sync_webapps_async(), False)[1])
         GLib.timeout_add_seconds(3, self._bg_refresh)
-        try:
-            self.desk_mon = Gio.File.new_for_path(self.m.desktop_dir()).monitor_directory(
-                Gio.FileMonitorFlags.NONE, None)
-            self.desk_mon.connect("changed", self._on_desktop_dir_changed)
-        except Exception:
-            self.desk_mon = None
+        self.desk_mons = []
+        dirs = (self.m.webapp_desktop_dirs() if hasattr(self.m, "webapp_desktop_dirs")
+                else [self.m.desktop_dir()])
+        for d in dirs:
+            try:
+                mon = Gio.File.new_for_path(d).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                mon.connect("changed", self._on_desktop_dir_changed)
+                self.desk_mons.append(mon)
+            except Exception:
+                pass
 
     def _on_desktop_dir_changed(self, *_):
         if self._desk_sync_src:
@@ -510,7 +525,7 @@ class AppsPage:
 
         def fire():
             self._desk_sync_src = 0
-            threading.Thread(target=self.m.sync_webapps, daemon=True).start()
+            self._sync_webapps_async()
             return False
 
         self._desk_sync_src = GLib.timeout_add_seconds(2, fire)
@@ -568,7 +583,7 @@ class AppsPage:
 
     def on_show(self):
         if not os.environ.get("PTH_TEST"):
-            threading.Thread(target=self.m.sync_webapps, daemon=True).start()
+            self._sync_webapps_async()
         if self.dirty:
             self.refresh()
         if os.environ.get("PTH_TEST"):
@@ -629,7 +644,11 @@ class AppsPage:
                 if t.get("type") in ("webapp", "browser") and url and pth_settings.resolve_tile_url(t, cfg) == url:
                     manual_icon = manual_icon or pth_settings.clean_tile_icon(t.get("icon"))
                     break
-            out = {"id": aid, "name": name, "type": "webapp", "url": url, "desktop_id": aid}
+            icon_path = ""
+            if hasattr(app_info, "get_icon") and hasattr(self.app, "tiles_mgr"):
+                icon_path = self.app.tiles_mgr._resolve_gicon_file(app_info.get_icon()) or ""
+            out = {"id": aid, "name": name, "type": "webapp", "url": url,
+                   "desktop_id": aid, "icon_path": icon_path}
         else:
             if any(b in aid.lower() for b in ("chromium", "chrome", "firefox")):
                 out = {"id": aid, "name": name, "type": "browser", "desktop_id": aid}

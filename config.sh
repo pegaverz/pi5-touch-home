@@ -83,18 +83,33 @@ fi
 log "Hiányzó csomagok (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
 PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
+pkg_installed() {
+    [ "$(dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null || true)" = "install ok installed" ]
+}
 MISSING=""
-for p in $PKGS; do dpkg -s "$p" >/dev/null 2>&1 || MISSING="$MISSING $p"; done
+for p in $PKGS; do pkg_installed "$p" || MISSING="$MISSING $p"; done
 if [ -n "$MISSING" ]; then
     EXTRA_APT=""
-    if [ "$HAS_GNOME" = 0 ] && ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
+    if [ "$HAS_GNOME" = 0 ] && ! pkg_installed xdg-desktop-portal-gnome; then
         # A nautilus ajánlja az xdg-desktop-portal-gnome csomagot, ami behúzná a gnome-shell/gdm3-at.
         EXTRA_APT="xdg-desktop-portal-gnome-"
     fi
     # dpkg zár: egy éppen futó unattended-upgrades megvárása (legfeljebb 15 perc)
-    apt-get -o DPkg::Lock::Timeout=900 update
+    if ! apt-get -o DPkg::Lock::Timeout=900 update; then
+        echo "!! HIBA: a csomaglista frissítése sikertelen – a frissítés megállt, a rendszer változatlan maradt." >&2
+        exit 1
+    fi
     # shellcheck disable=SC2086  # szándékos szóbontás: a hiányzó csomagok külön argumentumok
-    apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING $EXTRA_APT
+    if ! apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING $EXTRA_APT; then
+        echo "!! HIBA: a csomagtelepítés sikertelen ($MISSING ) – a frissítés megállt, hogy ne maradjon félkész rendszer." >&2
+        exit 1
+    fi
+    STILL_MISSING=""
+    for p in $PKGS; do pkg_installed "$p" || STILL_MISSING="$STILL_MISSING $p"; done
+    if [ -n "$STILL_MISSING" ]; then
+        echo "!! HIBA: a csomagtelepítés után is hiányzik:$STILL_MISSING – a frissítés megállt." >&2
+        exit 1
+    fi
 fi
 locale-gen hu_HU.UTF-8 >/dev/null || true
 update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en
@@ -107,6 +122,8 @@ usermod -aG input,video "$U"
 log "Launcher és munkamenet ($APP)"
 install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext" "$APP/icons"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
+install -m 755 "$SRC/src/safe_mode.py" "$APP/safe_mode.py"
+install -m 755 "$SRC/src/launcher-watchdog.sh" "$APP/launcher-watchdog.sh"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
 install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
@@ -320,11 +337,14 @@ mkdir -p "$CACHE"
 ME="$(id -un 2>/dev/null || id -u)"
 cleanup() {
     local hit=0
+    systemctl --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
     pkill -u "$ME" -x waybar && hit=1
     pkill -u "$ME" -x squeekboard && hit=1
     pkill -u "$ME" -x lisgd && hit=1
     pkill -u "$ME" -x wayvnc && hit=1
     pkill -u "$ME" -f "$APP/launcher.py" && hit=1
+    pkill -u "$ME" -f "$APP/safe_mode.py" && hit=1
+    pkill -u "$ME" -f "$APP/launcher-watchdog.sh" && hit=1
     pkill -u "$ME" -f "$APP/keyclick.py" && hit=1
     pkill -u "$ME" -f "$APP/waybar_nav.py" && hit=1
     pkill -u "$ME" -f "$APP/gestures.sh" && hit=1
@@ -342,6 +362,7 @@ run_panel() {
 --wayland-text-input-version=3 --touch-events=enabled \
 --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
 --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading \
+--disable-features=SessionRestoreInfobar --hide-crash-restore-bubble \
 --disk-cache-dir=$CHROMIUM_CACHE_DIR --disk-cache-size=134217728"
     unset DESKTOP_SESSION GNOME_SHELL_SESSION_MODE
     LCFG="$APP/labwc"
@@ -453,6 +474,20 @@ EOF
 user_mkdir "$USER_WANTS"
 as_user ln -sfn /etc/systemd/user/pi5-touch-home-bt-reconnect.service "$USER_WANTS/pi5-touch-home-bt-reconnect.service"
 
+# Launcher felügyelet (Restart=on-failure + 3 hiba után biztonságos mód)
+cat > /etc/systemd/user/pi5-touch-home-launcher.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home kezdokepernyo
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/opt/pi5-touch-home/launcher-watchdog.sh --once
+Restart=on-failure
+RestartSec=1
+RestartForceExitStatus=SIGTERM
+StartLimitIntervalSec=0
+EOF
+
 # Chromium Preferences javítása (snap profil)
 put_file "$APP/chromium-prefs.py" 755 <<'EOF'
 #!/usr/bin/env python3
@@ -468,6 +503,9 @@ try:
 except (OSError, ValueError):
     sys.exit(0)
 d.setdefault("browser", {})["custom_chrome_frame"] = False
+d["browser"]["session_restore_infobar_times_shown"] = 99
+d.setdefault("profile", {})["exit_type"] = "Normal"
+d.setdefault("session", {})["restore_on_startup"] = 5
 intl = d.setdefault("intl", {})
 intl["accept_languages"] = "hu-HU,hu,en-US,en"
 intl["selected_languages"] = "hu-HU,hu,en-US,en"
@@ -477,17 +515,26 @@ with open(tmp, "w", encoding="utf-8") as f:
 os.replace(tmp, p)
 EOF
 
-# YouTube VP9 (AV1 tiltás) + max 720p bővítmény snap Chromium policy-val
-if [ -d /var/snap/chromium/common ]; then
+# YouTube VP9 (AV1 tiltás) + max 720p bővítmény és munkamenet-visszaállítás tiltása snap Chromium policy-val
+if [ -d /var/snap/chromium/common ] || [ -d /var/snap/chromium/current ]; then
+    POL_OK=0
     if ! command -v openssl >/dev/null 2>&1; then
         warn "Az openssl nincs telepítve – a YouTube VP9 kiegészítő nem csomagolható"
     elif EXT_ID="$(python3 "$APP/pack-crx.py" "$APP/yt-ext" \
             /var/snap/chromium/common/pi5-touch-home \
             /var/snap/chromium/current/policies/managed/pi5-touch-home.json 2>"$APP/.pack-crx.err")" &&
          [ -n "$EXT_ID" ]; then
-        echo "  YouTube VP9 kiegészítő telepítve (policy: $EXT_ID)"
+        echo "  YouTube VP9 kiegészítő és Chromium policy telepítve (policy: $EXT_ID)"
+        POL_OK=1
     else
         warn "A YouTube VP9 kiegészítő csomagolása nem sikerült (pack-crx.py): $(tail -n1 "$APP/.pack-crx.err" 2>/dev/null)"
+    fi
+    if [ "$POL_OK" = 0 ]; then
+        install -d -m 755 /var/snap/chromium/current/policies/managed
+        printf '{\n  "RestoreOnStartup": 5\n}\n' > /var/snap/chromium/current/policies/managed/pi5-touch-home.json.new
+        chmod 644 /var/snap/chromium/current/policies/managed/pi5-touch-home.json.new
+        mv -f /var/snap/chromium/current/policies/managed/pi5-touch-home.json.new \
+              /var/snap/chromium/current/policies/managed/pi5-touch-home.json
     fi
     rm -f "$APP/.pack-crx.err"
 fi
@@ -536,7 +583,7 @@ EOF
 put_file "$APP/labwc/autostart" 644 <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
-sh -c 'while kill -0 $LABWC_PID 2>/dev/null && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do GTK_A11Y=none python3 /opt/pi5-touch-home/launcher.py; sleep 1; done' >/dev/null 2>&1 &
+sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
 sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
 (sleep 3; exec squeekboard) >/dev/null 2>&1 &
 sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &

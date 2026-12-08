@@ -20,6 +20,7 @@ tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor) és on_status()
 import json
 import os
 import threading
+import time
 
 import gi
 
@@ -28,7 +29,10 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 import android_ui  # noqa: E402
 import design  # noqa: E402
-import display_brightness as pth_bright  # noqa: E402
+try:
+    import display_brightness as pth_bright  # noqa: E402
+except Exception:
+    pth_bright = None
 import ds  # noqa: E402
 import netops  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -519,10 +523,18 @@ class SettingsFrame:
 
     def sync_brightness_ui(self):
         bctl = getattr(self.app, "brightness_ctl", None)
-        if bctl is not None and hasattr(self, "bright_cell"):
+        if not hasattr(self, "bright_cell"):
+            return
+        if bctl is not None and pth_bright is not None:
+            self.bright_cell.widget.set_sensitive(True)
+            self.night_row.widget.set_sensitive(True)
             self.bright_cell.set_value(bctl.brightness)
             self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
             self.night_row.set_active(bool(bctl.night_light))
+        else:
+            self.bright_cell.widget.set_sensitive(False)
+            self.bright_cell.set_subtitle("Nem elérhető (opcionális fényerő-modul hiba)")
+            self.night_row.widget.set_sensitive(False)
 
     def _bright_changed(self, v):
         bctl = getattr(self.app, "brightness_ctl", None)
@@ -662,11 +674,15 @@ class SettingsFrame:
                     "--ui-scale", f"{ui_sc:.4f}",
                 ]
                 try:
+                    self._clean_proc_t0 = time.monotonic()
                     proc = subprocess.Popen(cmd, start_new_session=True)
                     GLib.child_watch_add(proc.pid, self._on_clean_proc_exit)
                     return
                 except OSError:
                     pass
+        self._start_clean_page_fallback()
+
+    def _start_clean_page_fallback(self):
         for t in ("light", "dark"):
             ds.set_class(self.clean_page, f"ds-{t}", t == (self.theme or "light"))
         self._clean_left = CLEAN_SECONDS
@@ -676,7 +692,16 @@ class SettingsFrame:
             GLib.source_remove(self._clean_src)
         self._clean_src = GLib.timeout_add_seconds(1, self._clean_tick)
 
-    def _on_clean_proc_exit(self, _pid, _status):
+    def _on_clean_proc_exit(self, _pid, status):
+        dt = time.monotonic() - getattr(self, "_clean_proc_t0", 0.0)
+        rc = 0
+        try:
+            rc = os.waitstatus_to_exitcode(status)
+        except Exception:
+            rc = 1 if status else 0
+        if rc != 0 and dt < 5.0:
+            self._start_clean_page_fallback()
+            return False
         if self.app.stack.get_visible_child_name() == "settings":
             self.disp_page.set_status("Érintészár feloldva")
         if hasattr(self.app, "show_toast"):

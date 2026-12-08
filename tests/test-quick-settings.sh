@@ -76,6 +76,100 @@ if [ -f "$T/ls/usr/lib/aarch64-linux-gnu/libgtk4-layer-shell.so.0" ] && command 
         fi
         kill "$QSP" 2>/dev/null || true
         wait "$QSP" 2>/dev/null || true
+
+        echo "== 3. Hiányzó layer-shell szimuláció: launcher + clean_lock nem omlik össze =="
+        HOME="$T/home" GSETTINGS_BACKEND=memory PTH_TEST=1 PTH_NO_LAYER_PRELOAD=1 PTH_TEST_BOUNDS=1 PTH_SIZE=1280x720 \
+            python3 - "$SRC_ROOT" > "$T/qs-nols.log" 2>&1 <<'PY' &
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib
+try:
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gtk4LayerShell as LS
+    def _boom():
+        raise GLib.GError("libgtk4-layer-shell.so.0: simulated missing shared library")
+    LS.is_supported = _boom
+except Exception:
+    pass
+import launcher
+app = launcher.Launcher()
+sys.exit(app.run(None))
+PY
+        NOLS_P=$!
+        ok_nols=0
+        for _ in $(seq 60); do
+            if grep -q '^BOUNDS page ' "$T/qs-nols.log" 2>/dev/null && kill -0 "$NOLS_P" 2>/dev/null; then
+                ok_nols=1
+                break
+            fi
+            kill -0 "$NOLS_P" 2>/dev/null || break
+            sleep 0.25
+        done
+        if [ "$ok_nols" -eq 1 ] && ! grep -q '^Traceback' "$T/qs-nols.log" 2>/dev/null; then
+            ok "launcher elindul hiányzó/hibás layer-shell csomag mellett is"
+        else
+            bad "launcher nem nyílt meg hiányzó layer-shell mellett ($(tail -n 5 "$T/qs-nols.log" 2>/dev/null))"
+        fi
+        kill "$NOLS_P" 2>/dev/null || true
+        wait "$NOLS_P" 2>/dev/null || true
+
+        echo "== 4. launcher-watchdog: 3 hiba után biztonságos mód (safe_mode.py) =="
+        WD_D="$T/wd-test"
+        rm -rf "$WD_D"; mkdir -p "$WD_D"
+        cat > "$WD_D/fail_launcher.py" <<'PY'
+import sys
+sys.exit(1)
+PY
+        cat > "$WD_D/fake_safe.py" <<'PY'
+import os, sys
+open(os.environ["PTH_WD_MARK"], "w").write("safe_started\n")
+sys.exit(42)
+PY
+        WD_ENV=(
+            PTH_WATCHDOG_NO_WAYLAND=1
+            PTH_CRASH_FILE="$WD_D/crashes"
+            PTH_ERROR_LOG="$WD_D/errors.log"
+            PTH_LAUNCHER_SCRIPT="$WD_D/fail_launcher.py"
+            PTH_SAFE_MODE_SCRIPT="$WD_D/fake_safe.py"
+            PTH_WD_MARK="$WD_D/safe_mark"
+        )
+        for _ in 1 2 3; do
+            env "${WD_ENV[@]}" bash "$SRC_ROOT/launcher-watchdog.sh" --once >/dev/null 2>&1 || true
+        done
+        if [ "$(tr -d '\r\n' < "$WD_D/crashes" 2>/dev/null)" = "3" ]; then
+            ok "watchdog 3 összeomlás után rögzítette a számlálót (3)"
+        else
+            bad "watchdog számláló hibás: $(cat "$WD_D/crashes" 2>/dev/null)"
+        fi
+        env "${WD_ENV[@]}" bash "$SRC_ROOT/launcher-watchdog.sh" --once >/dev/null 2>&1 || true
+        if [ -f "$WD_D/safe_mark" ] && [ "$(tr -d '\r\n' < "$WD_D/crashes" 2>/dev/null)" = "0" ]; then
+            ok "3 hiba után biztonságos mód indult, majd újrapróbáláskor nullázott"
+        else
+            bad "watchdog nem indított biztonságos módot"
+        fi
+
+        # Valódi safe_mode.py elindul-e headless labwc-n
+        HOME="$T/home" GSETTINGS_BACKEND=memory PTH_TEST=1 PTH_SIZE=1280x720 \
+            python3 "$SRC_ROOT/safe_mode.py" > "$T/qs-safe.log" 2>&1 &
+        SMP=$!
+        ok_sm=0
+        for _ in $(seq 60); do
+            if wlrctl toplevel list 2>/dev/null | grep -qi 'Biztonságos mód'; then
+                ok_sm=1
+                break
+            fi
+            kill -0 "$SMP" 2>/dev/null || break
+            sleep 0.25
+        done
+        if [ "$ok_sm" -eq 1 ]; then
+            ok "safe_mode.py ablak elindult (Beállítások › Rendszer › Frissítés)"
+        else
+            bad "safe_mode.py nem nyílt meg ($(tail -n 5 "$T/qs-safe.log" 2>/dev/null))"
+        fi
+        kill "$SMP" 2>/dev/null || true
+        wait "$SMP" 2>/dev/null || true
     else
         bad "headless labwc nem indult el"
     fi

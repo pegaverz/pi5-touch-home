@@ -195,7 +195,8 @@ rm -f /etc/systemd/user/pi5-touch-home-speaker.service \
       "$H/.config/systemd/user/default.target.wants/pi5-touch-home-speaker.service" \
       /etc/systemd/user/pi5-touch-home-bt-reconnect.service \
       /etc/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service \
-      "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service"
+      "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service" \
+      /etc/systemd/user/pi5-touch-home-launcher.service
 systemctl daemon-reload
 
 # SMB megosztás, WS-Discovery és Samba-felhasználó
@@ -346,9 +347,12 @@ fi
 echo "==> Felhasználói fájlok és projekt adatok törlése"
 # Futó panel-folyamatok leállítása (a program-fájlok törlése előtt)
 systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
+systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
 pkill -f "$APP/speaker.py" 2>/dev/null || true
 pkill -u "$U" -x wayvnc 2>/dev/null || true
 pkill -f "$APP/launcher.py" 2>/dev/null || true
+pkill -f "$APP/safe_mode.py" 2>/dev/null || true
+pkill -f "$APP/launcher-watchdog.sh" 2>/dev/null || true
 pkill -f "$APP/keyclick.py" 2>/dev/null || true
 pkill -f "$APP/bt-reconnect.py" 2>/dev/null || true
 if [ -f "$H/.chromium-browser.init" ] && grep -q 'pi5-touch-home' "$H/.chromium-browser.init"; then

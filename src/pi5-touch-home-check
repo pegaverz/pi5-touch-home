@@ -92,6 +92,8 @@ fi
 sect "Fájlok és parancsok"
 REQ_FILES=(
     "$APP/launcher.py"
+    "$APP/safe_mode.py"
+    "$APP/launcher-watchdog.sh"
     "$APP/settings.py"
     "$APP/pth_fwcfg.py"
     "$APP/android.py"
@@ -219,6 +221,7 @@ REQ_FILES=(
     "$APP/labwc/menu.xml"
     "$APP/waybar/config.jsonc"
     "$APP/waybar/style.css"
+    "/etc/systemd/user/pi5-touch-home-launcher.service"
     "/usr/local/bin/pi5-touch-home-measure"
     "/usr/local/bin/pi5-touch-home-check"
     "/usr/local/bin/pi5-touch-home-uninstall"

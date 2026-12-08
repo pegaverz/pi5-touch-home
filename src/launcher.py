@@ -8,6 +8,7 @@ Külön oldalak: WiFi, Bluetooth, Rendszer, Összes app.
 """
 import datetime
 import glob
+import importlib
 import json
 import math
 import os
@@ -74,6 +75,8 @@ CHROME = [
     "--ignore-gpu-blocklist", "--enable-gpu-rasterization",     # GPU-s rajzolás
     "--enable-zero-copy",
     "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading",
+    "--disable-features=SessionRestoreInfobar",
+    "--hide-crash-restore-bubble",
     # RAM-gyorsítótár a snap privát futásidejű könyvtárában (nem a közös /tmp alatt)
     "--disk-cache-dir=" + os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(),
                                        "snap.chromium", "chromium-cache"),
@@ -245,28 +248,37 @@ _PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 # ------------------------------------------------------------------
 # BEÁLLÍTÁSOK (settings.json – általános alapértékek, személyes adat nélkül)
 # ------------------------------------------------------------------
+def _optional_import(mod_name):
+    """Opcionális modul betöltése: hiba esetén naplóz, de nem állítja le a launchert."""
+    try:
+        return importlib.import_module(mod_name)
+    except Exception:
+        log_exception(*sys.exc_info())
+        return None
+
+
 _PERF_T_MOD0 = time.perf_counter()
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import design as pth_design  # noqa: E402
 import display as pth_display  # noqa: E402
-import display_brightness as pth_brightness  # noqa: E402
+pth_brightness = _optional_import("display_brightness")
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
-import mpris as pth_mpris  # noqa: E402
+pth_mpris = _optional_import("mpris")
 import netops as pth_netops  # noqa: E402
 import perf as pth_perf  # noqa: E402
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
-import quick_settings as pth_quick_settings  # noqa: E402
+pth_quick_settings = _optional_import("quick_settings")
 import running_apps as pth_running_apps  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings_frame as pth_settings_frame  # noqa: E402
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
-import toast as pth_toast  # noqa: E402
+pth_toast = _optional_import("toast")
 import updates as pth_updates  # noqa: E402
 import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
@@ -558,6 +570,7 @@ def _make_alarm_wav_locked(path, seconds):
 # ~/.local/share/icons/hicolor alól vesszük.
 USER_APPS = os.path.expanduser("~/.local/share/applications")
 USER_ICONS = os.path.expanduser("~/.local/share/icons/hicolor")
+SNAP_CHROMIUM_ICONS = os.path.expanduser("~/snap/chromium/current/.local/share/icons/hicolor")
 SYNC_MARK = "X-Pi5TouchHome-Sync=true"
 
 
@@ -566,56 +579,106 @@ def desktop_dir():
     return d or os.path.expanduser("~/Desktop")
 
 
-def sync_webapps():
-    src = desktop_dir()
-    seen = set()
+def webapp_desktop_dirs():
+    """Könyvtárak, ahová a Chromium (natív vagy snap) a PWA .desktop fájlokat menti."""
+    cands = [
+        desktop_dir(),
+        os.path.expanduser("~/snap/chromium/current/Desktop"),
+        os.path.expanduser("~/snap/chromium/current/.local/share/applications"),
+    ]
+    out, seen = [], set()
+    for p in cands:
+        norm = os.path.normpath(p)
+        if norm not in seen:
+            seen.add(norm)
+            out.append(p)
+    return out
+
+
+def _find_webapp_png(stem):
+    for root in (USER_ICONS, SNAP_CHROMIUM_ICONS):
+        for s in ("512x512", "256x256", "128x128", "96x96", "48x48"):
+            p = os.path.join(root, s, "apps", f"{stem}.png")
+            if os.path.exists(p):
+                return p
+    return None
+
+
+def _atomic_write_if_changed(path, text):
     try:
-        names = [f for f in os.listdir(src)
-                 if f.startswith("chrome-") and f.endswith(".desktop")]
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return False
     except OSError:
-        names = []
+        pass
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+def sync_webapps():
+    seen = set()
+    changed = False
     os.makedirs(USER_APPS, exist_ok=True)
-    for fn in names:
+    for src in webapp_desktop_dirs():
         try:
-            with open(os.path.join(src, fn), encoding="utf-8") as f:
+            names = [f for f in os.listdir(src)
+                     if f.startswith("chrome-") and f.endswith(".desktop")]
+        except OSError:
+            names = []
+        for fn in names:
+            if fn in seen:
+                continue
+            try:
+                with open(os.path.join(src, fn), encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue
+            stem = fn[:-len(".desktop")]
+            icon = _find_webapp_png(stem)
+            out = []
+            for ln in lines:
+                if icon and ln.startswith("Icon="):
+                    ln = "Icon=" + icon
+                if ln != SYNC_MARK:
+                    out.append(ln)
+                if ln == "[Desktop Entry]":
+                    out.append(SYNC_MARK)
+            text = "\n".join(out) + "\n"
+            dst = os.path.join(USER_APPS, fn)
+            seen.add(fn)
+            if _atomic_write_if_changed(dst, text):
+                changed = True
+    # A már USER_APPS-ban lévő, közvetlen Chromium PWA-k törött snap ikonjának javítása,
+    # illetve a Chromiumból törölt szinkronizált webappok eltávolítása
+    try:
+        user_files = os.listdir(USER_APPS)
+    except OSError:
+        user_files = []
+    for fn in user_files:
+        if not (fn.startswith("chrome-") and fn.endswith(".desktop")):
+            continue
+        p = os.path.join(USER_APPS, fn)
+        try:
+            with open(p, encoding="utf-8") as f:
                 lines = f.read().splitlines()
         except OSError:
             continue
-        stem = fn[:-len(".desktop")]
-        icon = next((p for p in (f"{USER_ICONS}/{s}/apps/{stem}.png"
-                                 for s in ("128x128", "256x256", "512x512", "48x48"))
-                     if os.path.exists(p)), None)
-        out = []
-        for ln in lines:
-            if icon and ln.startswith("Icon="):
-                ln = "Icon=" + icon
-            if ln != SYNC_MARK:
-                out.append(ln)
-            if ln == "[Desktop Entry]":
-                out.append(SYNC_MARK)
-        text = "\n".join(out) + "\n"
-        dst = os.path.join(USER_APPS, fn)
-        seen.add(fn)
-        try:
-            with open(dst, encoding="utf-8") as f:
-                if f.read() == text:
-                    continue
-        except OSError:
-            pass
-        with open(dst + ".tmp", "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(dst + ".tmp", dst)
-    # a Chromiumból törölt webappok másolata is menjen
-    for fn in os.listdir(USER_APPS):
-        if fn.startswith("chrome-") and fn.endswith(".desktop") and fn not in seen:
-            p = os.path.join(USER_APPS, fn)
+        if SYNC_MARK in lines and fn not in seen:
             try:
-                with open(p, encoding="utf-8") as f:
-                    if SYNC_MARK in f.read().splitlines():
-                        os.remove(p)
+                os.remove(p)
+                changed = True
             except OSError:
                 pass
-    return False
+        elif SYNC_MARK not in lines and "X-Pi5TouchHome-Tile=true" not in lines:
+            icon = _find_webapp_png(fn[:-len(".desktop")])
+            if icon:
+                new_lines = [("Icon=" + icon if ln.startswith("Icon=") and not os.path.exists(ln[5:]) else ln)
+                             for ln in lines]
+                if new_lines != lines and _atomic_write_if_changed(p, "\n".join(new_lines) + "\n"):
+                    changed = True
+    return changed
 
 
 def read_int(path):
@@ -1366,6 +1429,36 @@ class Launcher(Gtk.Application):
             sys.stderr.write("launcher: nincs kijelző (Wayland), kilépés\n")
             self.quit()
             return
+        try:
+            self._activate_inner(settings)
+        except Exception:
+            log_exception(*sys.exc_info())
+            if getattr(self, "win", None) is not None:
+                try:
+                    self.win.destroy()
+                except Exception:
+                    pass
+                self.win = None
+            self._fatal_error = True
+            self.quit()
+
+    @staticmethod
+    def _mark_stable():
+        crash_file = os.environ.get(
+            "PTH_CRASH_FILE",
+            os.path.expanduser("~/.cache/pi5-touch-home/launcher-crashes"),
+        )
+        try:
+            os.makedirs(os.path.dirname(crash_file), exist_ok=True)
+            tmp = crash_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("0\n")
+            os.replace(tmp, crash_file)
+        except OSError:
+            pass
+        return False
+
+    def _activate_inner(self, settings):
         settings.set_property("gtk-application-prefer-dark-theme", False)
         global UI_SCALE
         UI_SCALE = detect_scale()
@@ -1440,40 +1533,44 @@ class Launcher(Gtk.Application):
         self.app_switcher = pth_app_switcher.AppSwitcher(self)
         self.dimmer_overlay = None
         self.brightness_ctl = None
-        try:
-            self.dimmer_overlay = pth_brightness.make_dimmer_overlay(self)
-            self.brightness_ctl = pth_brightness.BrightnessController(
-                SETTINGS,
-                on_overlay=(self.dimmer_overlay["set_rgba"] if self.dimmer_overlay is not None else None),
-            )
-            self.brightness_ctl.apply()
-        except Exception:
-            log_exception(*sys.exc_info())
-            self.dimmer_overlay = None
-            self.brightness_ctl = None
+        if pth_brightness is not None:
+            try:
+                self.dimmer_overlay = pth_brightness.make_dimmer_overlay(self)
+                self.brightness_ctl = pth_brightness.BrightnessController(
+                    SETTINGS,
+                    on_overlay=(self.dimmer_overlay["set_rgba"] if self.dimmer_overlay is not None else None),
+                )
+                self.brightness_ctl.apply()
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.dimmer_overlay = None
+                self.brightness_ctl = None
         self.toast = None
-        try:
-            self.toast = pth_toast.SystemToast(self)
-        except Exception:
-            log_exception(*sys.exc_info())
-            self.toast = None
+        if pth_toast is not None:
+            try:
+                self.toast = pth_toast.SystemToast(self)
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.toast = None
         self.quick_settings = None
-        try:
-            self.quick_settings = pth_quick_settings.QuickSettingsPanel(
-                self, getattr(self, "wallpaper_view", None))
-        except Exception:
-            log_exception(*sys.exc_info())
-            self.quick_settings = None
+        if pth_quick_settings is not None:
+            try:
+                self.quick_settings = pth_quick_settings.QuickSettingsPanel(
+                    self, getattr(self, "wallpaper_view", None))
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.quick_settings = None
         self.mpris = None
-        try:
-            self.mpris = pth_mpris.MprisWatcher(
-                lambda snap: GLib.idle_add(lambda s=snap: (
-                    getattr(self, "quick_settings", None) and self.quick_settings.set_media(s), False)[1]))
-            if not os.environ.get("PTH_TEST"):
-                self.mpris.start()
-        except Exception:
-            log_exception(*sys.exc_info())
-            self.mpris = None
+        if pth_mpris is not None:
+            try:
+                self.mpris = pth_mpris.MprisWatcher(
+                    lambda snap: GLib.idle_add(lambda s=snap: (
+                        getattr(self, "quick_settings", None) and self.quick_settings.set_media(s), False)[1]))
+                if not os.environ.get("PTH_TEST"):
+                    self.mpris.start()
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.mpris = None
         self.sync_nav_state(notify=False)
         self.win.set_child(self.root_overlay)
         _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
@@ -1522,6 +1619,7 @@ class Launcher(Gtk.Application):
         test = bool(os.environ.get("PTH_TEST"))
         if not test:
             GLib.idle_add(self._boot_mark, priority=GLib.PRIORITY_LOW)
+            GLib.timeout_add_seconds(5, self._mark_stable)
             if isinstance(self.cfg.get("fan"), int):
                 GLib.timeout_add_seconds(4, lambda: self._fan_set(self.cfg["fan"]) and False)
             self.audio_monitor = pth_audio.AudioMonitor(
@@ -3795,4 +3893,9 @@ class Launcher(Gtk.Application):
 
 
 if __name__ == "__main__":
-    Launcher().run(None)
+    if os.environ.get("PTH_SAFE_MODE") == "1" or "--safe-mode" in sys.argv[1:]:
+        import safe_mode as pth_safe_mode
+        sys.exit(pth_safe_mode.main())
+    _app = Launcher()
+    _rc = _app.run(None)
+    sys.exit(1 if getattr(_app, "_fatal_error", False) else _rc)

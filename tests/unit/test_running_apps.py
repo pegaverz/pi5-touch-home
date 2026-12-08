@@ -20,6 +20,8 @@ class TestRunningApps(unittest.TestCase):
         cfg = settings.defaults()
 
         yt = {"id": "youtube", "name": "YouTube", "type": "webapp", "url": "https://www.youtube.com"}
+        pwa = {"id": "ytm", "name": "YouTube Music", "type": "webapp", "url": "",
+               "desktop_id": "chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default.desktop"}
         ha = {"id": "home_assistant", "name": "Otthon", "type": "webapp", "url": "http://homeassistant.local:8123"}
         br = {"id": "browser", "name": "Böngésző", "type": "browser", "url": "https://www.google.com"}
         calc = {"id": "calc", "name": "Számológép", "type": "app", "desktop_id": "org.gnome.Calculator.desktop"}
@@ -27,6 +29,8 @@ class TestRunningApps(unittest.TestCase):
         and_play = {"id": "a2", "name": "Play Áruház", "type": "android", "package": "com.android.vending"}
 
         self.assertTrue(running_apps.is_tile_running(yt, cfg, tops))
+        self.assertTrue(running_apps.is_tile_running(
+            pwa, cfg, [("crx_cinhimbnkkaeohfgghhklpknlkffjgod", "YouTube Music")]))
         self.assertFalse(running_apps.is_tile_running(ha, cfg, tops))
         self.assertTrue(running_apps.is_tile_running(br, cfg, tops))
         self.assertTrue(running_apps.is_tile_running(calc, cfg, tops))
