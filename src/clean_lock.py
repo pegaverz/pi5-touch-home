@@ -81,15 +81,20 @@ class CleanLockApp(Gtk.Application):
             css_classes=["ds", f"ds-{self.opts.theme}", "ds-clean"],
         )
 
-        if LS is not None and LS.is_supported():
-            LS.init_for_window(self.win)
-            LS.set_layer(self.win, LS.Layer.OVERLAY)
-            for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
-                LS.set_anchor(self.win, edge, True)
-            LS.set_exclusive_zone(self.win, -1)
-            LS.set_keyboard_mode(self.win, LS.KeyboardMode.EXCLUSIVE)
-            LS.set_namespace(self.win, "pi5-touch-home-clean")
-        else:
+        ls_ok = False
+        if pth_ds.layer_shell_supported(LS):
+            try:
+                LS.init_for_window(self.win)
+                LS.set_layer(self.win, LS.Layer.OVERLAY)
+                for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+                    LS.set_anchor(self.win, edge, True)
+                LS.set_exclusive_zone(self.win, -1)
+                LS.set_keyboard_mode(self.win, LS.KeyboardMode.EXCLUSIVE)
+                LS.set_namespace(self.win, "pi5-touch-home-clean")
+                ls_ok = True
+            except Exception:
+                ls_ok = False
+        if not ls_ok:
             self.win.fullscreen()
 
         # Minden érintés és billentyű elnyelése

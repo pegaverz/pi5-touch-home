@@ -65,6 +65,7 @@ feedbackd
 wayvnc
 waybar
 gir1.2-gtk4layershell-1.0
+libgtk4-layer-shell0
 lisgd
 wtype
 wlrctl

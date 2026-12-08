@@ -30,6 +30,16 @@ def init(ui_scale):
     _SCALE["ui"] = float(ui_scale)
 
 
+def layer_shell_supported(ls_mod):
+    """Igaz, ha a Gtk4LayerShell typelib és a natív megosztott könyvtár is elérhető."""
+    if ls_mod is None:
+        return False
+    try:
+        return bool(ls_mod.is_supported())
+    except Exception:
+        return False
+
+
 def dp(v):
     return design.dp(v, _SCALE["ui"])
 

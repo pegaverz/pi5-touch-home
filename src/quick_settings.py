@@ -140,16 +140,19 @@ class QuickSettingsPanel:
         self.win.set_hide_on_close(True)
         self.win.connect("close-request", self._on_close_req)
 
-        if LS is not None and LS.is_supported():
-            self._layer_mode = True
-            LS.init_for_window(self.win)
-            LS.set_layer(self.win, LS.Layer.OVERLAY)
-            for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
-                LS.set_anchor(self.win, edge, True)
-            LS.set_exclusive_zone(self.win, 0)
-            LS.set_keyboard_mode(self.win, LS.KeyboardMode.ON_DEMAND)
-            LS.set_margin(self.win, LS.Edge.BOTTOM, dp(S["wb_height"]))
-            LS.set_namespace(self.win, "pi5-touch-home-qs")
+        if pth_ds.layer_shell_supported(LS):
+            try:
+                LS.init_for_window(self.win)
+                LS.set_layer(self.win, LS.Layer.OVERLAY)
+                for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+                    LS.set_anchor(self.win, edge, True)
+                LS.set_exclusive_zone(self.win, 0)
+                LS.set_keyboard_mode(self.win, LS.KeyboardMode.ON_DEMAND)
+                LS.set_margin(self.win, LS.Edge.BOTTOM, dp(S["wb_height"]))
+                LS.set_namespace(self.win, "pi5-touch-home-qs")
+                self._layer_mode = True
+            except Exception:
+                self._layer_mode = False
 
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)

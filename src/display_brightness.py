@@ -461,25 +461,30 @@ def make_dimmer_overlay(launcher):
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gtk  # noqa: E402
+    import ds as pth_ds  # noqa: E402
     try:
         gi.require_version("Gtk4LayerShell", "1.0")
         from gi.repository import Gtk4LayerShell as LS  # noqa: E402
     except Exception:
         LS = None
 
-    if LS is None or not LS.is_supported():
+    if not pth_ds.layer_shell_supported(LS):
         return None
 
     win = Gtk.Window(application=launcher, title="DimmerOverlay", decorated=False)
     win.set_can_focus(False)
     win.set_can_target(False)
-    LS.init_for_window(win)
-    LS.set_layer(win, LS.Layer.OVERLAY)
-    for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
-        LS.set_anchor(win, edge, True)
-    LS.set_exclusive_zone(win, -1)
-    LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
-    LS.set_namespace(win, "pi5-touch-home-dimmer")
+    try:
+        LS.init_for_window(win)
+        LS.set_layer(win, LS.Layer.OVERLAY)
+        for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+            LS.set_anchor(win, edge, True)
+        LS.set_exclusive_zone(win, -1)
+        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
+        LS.set_namespace(win, "pi5-touch-home-dimmer")
+    except Exception:
+        win.destroy()
+        return None
 
     rgba_state = {"rgba": (0.0, 0.0, 0.0, 0.0)}
     area = Gtk.DrawingArea(hexpand=True, vexpand=True)

@@ -1438,20 +1438,42 @@ class Launcher(Gtk.Application):
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
         self.app_switcher = pth_app_switcher.AppSwitcher(self)
-        self.dimmer_overlay = pth_brightness.make_dimmer_overlay(self)
-        self.brightness_ctl = pth_brightness.BrightnessController(
-            SETTINGS,
-            on_overlay=(self.dimmer_overlay["set_rgba"] if self.dimmer_overlay is not None else None),
-        )
-        self.brightness_ctl.apply()
-        self.toast = pth_toast.SystemToast(self)
-        self.quick_settings = pth_quick_settings.QuickSettingsPanel(
-            self, getattr(self, "wallpaper_view", None))
-        self.mpris = pth_mpris.MprisWatcher(
-            lambda snap: GLib.idle_add(lambda s=snap: (
-                getattr(self, "quick_settings", None) and self.quick_settings.set_media(s), False)[1]))
-        if not os.environ.get("PTH_TEST"):
-            self.mpris.start()
+        self.dimmer_overlay = None
+        self.brightness_ctl = None
+        try:
+            self.dimmer_overlay = pth_brightness.make_dimmer_overlay(self)
+            self.brightness_ctl = pth_brightness.BrightnessController(
+                SETTINGS,
+                on_overlay=(self.dimmer_overlay["set_rgba"] if self.dimmer_overlay is not None else None),
+            )
+            self.brightness_ctl.apply()
+        except Exception:
+            log_exception(*sys.exc_info())
+            self.dimmer_overlay = None
+            self.brightness_ctl = None
+        self.toast = None
+        try:
+            self.toast = pth_toast.SystemToast(self)
+        except Exception:
+            log_exception(*sys.exc_info())
+            self.toast = None
+        self.quick_settings = None
+        try:
+            self.quick_settings = pth_quick_settings.QuickSettingsPanel(
+                self, getattr(self, "wallpaper_view", None))
+        except Exception:
+            log_exception(*sys.exc_info())
+            self.quick_settings = None
+        self.mpris = None
+        try:
+            self.mpris = pth_mpris.MprisWatcher(
+                lambda snap: GLib.idle_add(lambda s=snap: (
+                    getattr(self, "quick_settings", None) and self.quick_settings.set_media(s), False)[1]))
+            if not os.environ.get("PTH_TEST"):
+                self.mpris.start()
+        except Exception:
+            log_exception(*sys.exc_info())
+            self.mpris = None
         self.sync_nav_state(notify=False)
         self.win.set_child(self.root_overlay)
         _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
@@ -2033,6 +2055,8 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.toggle()
+        elif getattr(self, "vol_popover", None) is not None:
+            self.vol_popover.toggle()
 
     def show(self, name, push=True):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():

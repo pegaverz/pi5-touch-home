@@ -41,31 +41,12 @@ class SystemToast:
         self.lbl = None
         self._tid = 0
         self._layer_mode = False
+        self._overlay_mode = False
         self._build()
 
     def _build(self):
         dp = pth_ds.dp
         theme = self.app.current_ds_theme()
-        self.win = Gtk.Window(
-            application=self.app,
-            title="Értesítés",
-            decorated=False,
-            css_classes=["ds", f"ds-{theme}", "ds-toast-win"],
-        )
-        self.win.set_can_focus(False)
-        self.win.set_can_target(False)
-        self.win.set_hide_on_close(True)
-
-        if LS is not None and LS.is_supported():
-            self._layer_mode = True
-            LS.init_for_window(self.win)
-            LS.set_layer(self.win, LS.Layer.OVERLAY)
-            LS.set_anchor(self.win, LS.Edge.BOTTOM, True)
-            LS.set_exclusive_zone(self.win, 0)
-            LS.set_keyboard_mode(self.win, LS.KeyboardMode.NONE)
-            LS.set_margin(self.win, LS.Edge.BOTTOM, dp(pth_design.SIZE["wb_height"]))
-            LS.set_namespace(self.win, "pi5-touch-home-toast")
-
         self.pill = Gtk.Box(
             spacing=dp(8),
             css_classes=["ds-toast-pill"],
@@ -79,10 +60,44 @@ class SystemToast:
         self.pill.append(self.icon.widget)
         self.pill.append(self.lbl)
 
-        self.win.set_child(self.pill)
-        self.win.connect("map", self._clear_input_region)
-        self.win.connect("realize", self._clear_input_region)
-        self.win.set_visible(False)
+        if pth_ds.layer_shell_supported(LS):
+            win = Gtk.Window(
+                application=self.app,
+                title="Értesítés",
+                decorated=False,
+                css_classes=["ds", f"ds-{theme}", "ds-toast-win"],
+            )
+            win.set_can_focus(False)
+            win.set_can_target(False)
+            win.set_hide_on_close(True)
+            try:
+                LS.init_for_window(win)
+                LS.set_layer(win, LS.Layer.OVERLAY)
+                LS.set_anchor(win, LS.Edge.BOTTOM, True)
+                LS.set_exclusive_zone(win, 0)
+                LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
+                LS.set_margin(win, LS.Edge.BOTTOM, dp(pth_design.SIZE["wb_height"]))
+                LS.set_namespace(win, "pi5-touch-home-toast")
+                self._layer_mode = True
+                self.win = win
+                self.win.set_child(self.pill)
+                self.win.connect("map", self._clear_input_region)
+                self.win.connect("realize", self._clear_input_region)
+                self.win.set_visible(False)
+            except Exception:
+                win.destroy()
+                self.win = None
+                self._layer_mode = False
+
+        if not self._layer_mode:
+            # Tartalék: ha nincs layer-shell, a launcher belső overlay-én jelenik meg
+            root_ov = getattr(self.app, "root_overlay", None)
+            if root_ov is not None:
+                self.pill.set_margin_bottom(dp(pth_design.SIZE["wb_height"]))
+                self.pill.set_visible(False)
+                root_ov.add_overlay(self.pill)
+                self._overlay_mode = True
+        self._paint_colors()
         self._paint_colors()
 
     def _clear_input_region(self, *_):
@@ -102,19 +117,21 @@ class SystemToast:
             self.icon.set_color(pal["accent_mark"])
 
     def set_theme(self, ds_theme):
-        if self.win is None:
+        target = self.win if self.win is not None else (self.pill if self._overlay_mode else None)
+        if target is None:
             return
         for t in ("light", "dark"):
-            pth_ds.set_class(self.win, f"ds-{t}", t == ds_theme)
+            pth_ds.set_class(target, f"ds-{t}", t == ds_theme)
         self._paint_colors()
 
     def set_animations(self, on):
-        if self.win is not None:
-            pth_ds.set_class(self.win, "no-anim", not bool(on))
+        target = self.win if self.win is not None else (self.pill if self._overlay_mode else None)
+        if target is not None:
+            pth_ds.set_class(target, "no-anim", not bool(on))
 
     def show(self, message, icon_name=None, duration_ms=TOAST_DURATION_MS):
         txt = str(message or "").strip()
-        if not txt or self.win is None:
+        if not txt or (self.win is None and not self._overlay_mode):
             return
         if self._tid:
             GLib.source_remove(self._tid)
@@ -128,7 +145,10 @@ class SystemToast:
             self.icon.widget.set_visible(False)
         self._paint_colors()
         self.pill.remove_css_class("is-open")
-        self.win.set_visible(True)
+        if self.win is not None:
+            self.win.set_visible(True)
+        else:
+            self.pill.set_visible(True)
         self.pill.add_css_class("is-open")
         self._clear_input_region()
         if not os.environ.get("PTH_DEMO_TOAST"):
@@ -145,5 +165,7 @@ class SystemToast:
             self._tid = 0
         if self.pill is not None:
             self.pill.remove_css_class("is-open")
+            if self._overlay_mode:
+                self.pill.set_visible(False)
         if self.win is not None:
             self.win.set_visible(False)
