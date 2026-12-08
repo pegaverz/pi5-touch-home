@@ -1519,6 +1519,13 @@ class Launcher(Gtk.Application):
         toast_act.connect("activate", lambda _a, param: (
             param and self.show_toast(param.get_string())))
         self.add_action(toast_act)
+        apps_act = Gio.SimpleAction.new("apps", None)
+        apps_act.connect("activate", lambda *_: self.show("apps"))
+        self.add_action(apps_act)
+        settings_act = Gio.SimpleAction.new("open-settings", GLib.VariantType.new("s"))
+        settings_act.connect("activate", lambda _a, param: (
+            self.open_settings(param.get_string()) if (param and param.get_string()) else self.show("settings")))
+        self.add_action(settings_act)
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False,
                                transition_type=Gtk.StackTransitionType.CROSSFADE,
                                transition_duration=120)
@@ -1652,6 +1659,7 @@ class Launcher(Gtk.Application):
             )
             if not _PERF_BENCH:
                 self.android_sleep.start()
+            self._watch_osk_dbus()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
         self._ask_check()
@@ -2150,6 +2158,32 @@ class Launcher(Gtk.Application):
         except OSError:
             pass
 
+    def _watch_osk_dbus(self):
+        """Figyeli az OSK D-Bus Visible tulajdonságát a watch_entry mezők görgetéséhez."""
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            self._osk_bus = bus
+
+            def on_props(_conn, _sender, _path, _iface, _sig, params):
+                try:
+                    iface_name, changed, _inv = params.unpack()
+                    if iface_name == "sm.puri.OSK0" and "Visible" in changed:
+                        pth_ds.notify_osk_visible(bool(changed["Visible"]))
+                except Exception:
+                    pass
+
+            self._osk_sub_id = bus.signal_subscribe(
+                "sm.puri.OSK0",
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                "/sm/puri/OSK0",
+                None,
+                Gio.DBusSignalFlags.NONE,
+                on_props,
+            )
+        except Exception:
+            pass
+
     def _toggle_app_switcher(self):
         if getattr(self, "power_menu", None) and self.power_menu.visible:
             self.power_menu.hide()
@@ -2195,7 +2229,7 @@ class Launcher(Gtk.Application):
         elif push and cur and cur != name and cur not in ("clean", "ask", "first_run"):
             if not self.nav_stack or self.nav_stack[-1] != cur:
                 self.nav_stack.append(cur)
-        if cur in ("settings", "apps") and name != cur:
+        if cur in ("home", "settings", "apps", "first_run") and name != cur:
             set_osk_visible(False)
         self.stack.set_visible_child_name(name)
         self.sync_nav_state()

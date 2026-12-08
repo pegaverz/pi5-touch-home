@@ -920,6 +920,10 @@ korlátozott geometriai helyreállítással (`cur=WxH`, max 3 próbálkozás), �
 `ext_image_copy_capture_manager_v1` toplevel-méret ellenőrzés a `live_smoke.py`-ban, valamint
 FreeDesktop `Exec` idézőjelezés (`quote_exec_arg`) a YouTube Music PWA fejlécikonjához.
 
+Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/display.py`, `src/launcher.py`, `tests/out/v03-kb/`):
+- **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
+- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad).
+
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
 ```

@@ -186,6 +186,7 @@ install -m 644 "$SRC/src/updates.py" "$APP/updates.py"
 install -m 644 "$SRC/src/app_update.py" "$APP/app_update.py"
 install -m 755 "$SRC/src/keyclick.py" "$APP/keyclick.py"
 install -m 644 "$SRC/src/keyclick_feedback.py" "$APP/keyclick_feedback.py"
+install -m 755 "$SRC/src/osk_proxy.py" "$APP/osk_proxy.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
 install -m 755 "$SRC/src/speaker.py" "$APP/speaker.py"
@@ -341,6 +342,7 @@ cleanup() {
     local hit=0
     systemctl --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
     pkill -u "$ME" -x waybar && hit=1
+    pkill -u "$ME" -f "$APP/osk_proxy.py" && hit=1
     pkill -u "$ME" -x squeekboard && hit=1
     pkill -u "$ME" -x lisgd && hit=1
     pkill -u "$ME" -x wayvnc && hit=1
@@ -578,7 +580,7 @@ dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
 sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
-(sleep 3; exec squeekboard) >/dev/null 2>&1 &
+sh -c 'sleep 3; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/osk_proxy.py; sleep 2; done' >/dev/null 2>&1 &
 sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
 sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
 sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &

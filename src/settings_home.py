@@ -69,6 +69,7 @@ class HomeCategory:
         focus = Gtk.EventControllerFocus()
         focus.connect("enter", lambda *_: self._osk(True))
         self.ha_entry.add_controller(focus)
+        page.watch_entry(self.ha_entry)
         plate = page.section("Hely és idő")
         self.loc_row = ds.nav_row("Hely, napkelte és időzóna", "A Hely és idő kategóriában",
                                   value="…", on_tap=lambda: self.f.select("hely_ido"))
@@ -219,6 +220,7 @@ class HomeCategory:
             page.content.reorder_child_after(del_head, self.icon_plate)
             page.content.reorder_child_after(self.del_plate, del_head)
         for e in (self.ed_name, self.ed_sub, self.ed_url, self.ed_pkg):
+            page.watch_entry(e)
             focus = Gtk.EventControllerFocus()
             focus.connect("enter", lambda *_: self._osk(True))
             e.add_controller(focus)

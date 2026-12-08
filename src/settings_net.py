@@ -207,6 +207,7 @@ class NetworkCategory:
         self.pw_page = page
         plate = page.section()
         self.pw_entry = ds.entry("A hálózat jelszava", password=True)
+        page.watch_entry(self.pw_entry)
         self.pw_entry.connect("activate", lambda *_: self._pw_submit())
         self.pw_cell = ds.entry_cell("Hálózat", self.pw_entry,
                                      "A jelszó nem jelenik meg sehol, csak a hálózati profilba kerül")

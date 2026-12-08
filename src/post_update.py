@@ -125,6 +125,9 @@ def reload_session():
     _run(["pkill", "-u", uid, "-x", "waybar"], 5)
     # Csak maga a python folyamat (az autostart „sh -c … keyclick.py” hurka marad, újraindítja)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "keyclick[.]py")], 5)
+    if _run(["pgrep", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5) == 0:
+        _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5)
+        _run(["pkill", "-u", uid, "-x", "squeekboard"], 5)
     _run(["pkill", "-u", uid, "-x", "lisgd"], 5)
     _log("frissítés után: labwc, waybar, billentyűhang, kézmozdulatok és hangszóró újratöltve")
 

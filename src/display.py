@@ -335,6 +335,35 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
     )
 
 
+def osk_keybinds_xml(s, w, h, dock_h, bar_h, factor=1.0):
+    """labwc billentyűparancsok normál Linux/Chromium ablak átméretezéséhez az OSK fölé (W-C-A-k / j)."""
+    border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
+    usable_h = max(200, int(h) - int(dock_h))
+    kb_h = round(int(h) * 0.50 * max(0.8, min(1.3, float(factor))))
+    osk_client_h = max(120, usable_h - kb_h - max(0, int(bar_h)) - 2 * border)
+    ww = max(240, int(w))
+    return (
+        '    <keybind key="W-C-A-k" overrideInhibition="yes">\n'
+        '      <action name="If">\n'
+        '        <query identifier="io.pi5touchhome.Launcher" />\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <else>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{osk_client_h}" />\n'
+        '        </else>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-C-A-j" overrideInhibition="yes">\n'
+        '      <action name="If">\n'
+        '        <query identifier="io.pi5touchhome.Launcher" />\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <else><action name="Maximize" /></else>\n'
+        '      </action>\n'
+        '    </keybind>'
+    )
+
+
 def split_keybinds_xml(s, w, h, dock_h, bar_h):
     """Az osztó (splitter.py) rejtett elhelyezési billentyűi; üres, ha a modul nem tölthető be."""
     try:
@@ -588,6 +617,9 @@ def generate(s, factor, width=None, height=None):
         split_kb = split_keybinds_xml(s, w, h, dock_h, bar_h)
         if split_kb:
             android_kb = android_kb + "\n" + split_kb
+        osk_kb = osk_keybinds_xml(s, w, h, dock_h, bar_h, factor=factor)
+        if osk_kb:
+            android_kb = android_kb + "\n" + osk_kb
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h)

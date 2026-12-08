@@ -199,7 +199,156 @@ def check_ytm_pwa_icon(out_dir):
     time.sleep(0.5)
 
 
-def run_smoke(out_dir=None):
+def _osk_set(vis):
+    subprocess.run(
+        ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
+         "sm.puri.OSK0", "SetVisible", "b", "true" if vis else "false"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+    )
+
+
+def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18, wait_after=0.35):
+    """50 ms-os gyors sorozatképekkel figyeli a fekete villanást billentyűzet-váltáskor."""
+    from PIL import Image
+    subprocess.Popen(
+        ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
+         "sm.puri.OSK0", "SetVisible", "b", "true" if vis else "false"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    max_black_ratio = 0.0
+    worst_name = ""
+    t0 = time.monotonic()
+    for i in range(10):
+        p = f"/tmp/_live_smoke_kb_{label}_{i}.ppm"
+        t_shot = time.monotonic()
+        subprocess.run(["grim", "-t", "ppm", p], check=True, timeout=5)
+        im = Image.open(p).convert("RGB")
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        pxs = im.load()
+        black = 0
+        tot = 0
+        for y in range(60, sh - dock_h - 4, 12):
+            for x in range(20, sw - 20, 24):
+                tot += 1
+                r, g, b = pxs[x, y]
+                if r < 12 and g < 12 and b < 12:
+                    black += 1
+        ratio = black / max(1, tot)
+        if ratio > max_black_ratio:
+            max_black_ratio = ratio
+            worst_name = f"frame{i}@{int((t_shot - t0) * 1000)}ms"
+        rem = 0.05 - (time.monotonic() - t_shot)
+        if rem > 0:
+            time.sleep(rem)
+    time.sleep(wait_after)
+    check(max_black_ratio <= black_thresh,
+          f"[{label}] nincs fekete villanás (max={max_black_ratio:.1%} @ {worst_name})")
+    if out_dir:
+        return grim_shot(out_dir, label, zoom_box=(0, int(sh * 0.35), sw, sh))
+    return None
+
+
+def _launcher_activate(action, arg=None):
+    cmd = ["busctl", "--user", "call", "io.pi5touchhome.Launcher", "/io/pi5touchhome/Launcher",
+           "org.gtk.Actions", "Activate", "sava{sv}", action]
+    if arg is not None:
+        cmd += ["1", "s", arg, "0"]
+    else:
+        cmd += ["0", "0"]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+
+
+def _pixels_same(img_a, img_b, box, tol=10, min_match=0.98):
+    x0, y0, x1, y1 = box
+    pa, pb = img_a.load(), img_b.load()
+    same = tot = 0
+    for y in range(y0, y1, 4):
+        for x in range(x0, x1, 4):
+            tot += 1
+            if all(abs(int(pa[x, y][c]) - int(pb[x, y][c])) <= tol for c in range(3)):
+                same += 1
+    return (same / max(1, tot)) >= min_match, (same / max(1, tot))
+
+
+def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
+    """Ellenőrzi a képernyő-billentyűzetet Kezdőlapon, Összes appban, Beállításokban, Chromiumban és Androidban."""
+    # 1. Kezdőlap (nem rendeződhet át)
+    subprocess.run(["wtype", "-M", "logo", "-k", "h", "-m", "logo"], check=False)
+    time.sleep(0.6)
+    home_before = grim_shot(out_dir, "kb-01-home-before", zoom_box=(0, int(sh * 0.3), sw // 2, sh - dock_h))
+    home_open = _osk_burst_and_check("kb-02-home-open", out_dir, True, sh, dock_h, sw)
+    if home_before is not None and home_open is not None:
+        # A billentyűzet fölötti rész (óra feletti háttér + felső ikonsáv + időjárás teteje) nem mozdulhat el
+        ok_top, ratio = _pixels_same(home_before, home_open, (0, 0, sw, int(sh * 0.42)))
+        check(ok_top, f"[kb-home] a Kezdőlap elrendezése nem mozdul meg nyitáskor (egyezés={ratio:.1%})")
+    _osk_burst_and_check("kb-03-home-closed", out_dir, False, sh, dock_h, sw)
+
+    # 2. Összes app kereső
+    _launcher_activate("apps")
+    time.sleep(0.5)
+    grim_shot(out_dir, "kb-04-apps-before", zoom_box=(0, 0, sw, int(sh * 0.45)))
+    _osk_burst_and_check("kb-04-apps-open", out_dir, True, sh, dock_h, sw)
+    _osk_burst_and_check("kb-04-apps-closed", out_dir, False, sh, dock_h, sw)
+
+    # 3. Beállítások szövegmező (Kezdőlap › Home Assistant URL)
+    _launcher_activate("open-settings", "kezdolap")
+    time.sleep(0.5)
+    grim_shot(out_dir, "kb-05-settings-before", zoom_box=(int(sw * 0.25), 0, sw, sh - dock_h))
+    _osk_burst_and_check("kb-05-settings-open", out_dir, True, sh, dock_h, sw)
+    _osk_burst_and_check("kb-05-settings-closed", out_dir, False, sh, dock_h, sw)
+    _launcher_activate("home")
+    time.sleep(0.4)
+
+    # 4. Chromium / PWA (YouTube Music vagy Chromium)
+    desktop_p = os.path.expanduser(
+        "~/.local/share/applications/chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default.desktop"
+    )
+    if os.path.isfile(desktop_p):
+        subprocess.Popen(["gio", "launch", desktop_p],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(2.5)
+        grim_shot(out_dir, "kb-06-chromium-before", zoom_box=(0, 0, sw, sh - dock_h))
+        _osk_burst_and_check("kb-06-chromium-open", out_dir, True, sh, dock_h, sw, wait_after=0.45)
+        ws = {w.get("app_id"): w for w in toplevels.list_windows()}
+        cw = next((w for aid, w in ws.items() if "chrome" in (aid or "").lower() and not w.get("minimized")), None)
+        if cw:
+            sz = toplevels.query_toplevel_size(app_id=cw["app_id"], timeout=1.0)
+            check(sz is not None and sz[1] <= sh - dock_h - 300,
+                  f"[kb-chromium] az ablak átméreteződik a billentyűzet fölé (sz={sz})")
+        _osk_burst_and_check("kb-07-chromium-closed", out_dir, False, sh, dock_h, sw, wait_after=0.45)
+        ws2 = {w.get("app_id"): w for w in toplevels.list_windows()}
+        cw2 = next((w for aid, w in ws2.items() if "chrome" in (aid or "").lower() and not w.get("minimized")), None)
+        if cw2:
+            sz2 = toplevels.query_toplevel_size(app_id=cw2["app_id"], timeout=1.0)
+            check(sz2 is not None and sz2[1] >= sh - dock_h - bar_h - 16,
+                  f"[kb-chromium] bezáráskor visszaáll teljes magasságra (sz={sz2})")
+        close_id = (cw or cw2 or {}).get("app_id") or "chrome-music.youtube.com__-Default"
+        subprocess.run(["wlrctl", "toplevel", "close", close_id],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.4)
+
+    # 5. Android app (Beállítások: nem zsugorodik össze, nincs fekete villanás)
+    ok_and, _msg_and = android.launch_app("com.android.settings")
+    if ok_and:
+        time.sleep(1.5)
+        grim_shot(out_dir, "kb-08-android-before", zoom_box=(0, 0, sw, sh // 2))
+        _osk_burst_and_check("kb-08-android-open", out_dir, True, sh, dock_h, sw, wait_after=0.45)
+        ws_a = {w.get("app_id"): w for w in toplevels.list_windows()}
+        aw = next((w for aid, w in ws_a.items() if toplevels.is_android_app_id(aid)), None)
+        if aw:
+            sz_a = toplevels.query_toplevel_size(app_id=aw["app_id"], timeout=1.0)
+            land_w, land_h = android.mode_dimensions("landscape")
+            check(sz_a is not None and abs(sz_a[0] - land_w) <= 6 and abs(sz_a[1] - land_h) <= 6,
+                  f"[kb-android] megtartja a teljes {land_w}x{land_h} méretet (sz={sz_a})")
+        _osk_burst_and_check("kb-09-android-closed", out_dir, False, sh, dock_h, sw, wait_after=0.45)
+        android.close_active()
+        time.sleep(0.5)
+
+
+def run_smoke(out_dir=None, kb_only=False):
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     sw, sh, dock_h = android.window_dimensions()
@@ -209,6 +358,13 @@ def run_smoke(out_dir=None):
     half_w, half_ch, _ = android.expected_dimensions("split_left")
 
     print(f"== Pi5 Touch Home live_smoke ({sw}x{sh}, dock={dock_h}, bar={bar_h}) ==", flush=True)
+
+    if kb_only:
+        check_keyboard(out_dir, sw, sh, dock_h, bar_h)
+        p_cnt = RESULTS.count(True)
+        f_cnt = RESULTS.count(False)
+        print(f"Eredmény: {p_cnt} OK, {f_cnt} HIBA", flush=True)
+        return 0 if f_cnt == 0 else 1
 
     # 1. YouTube Music PWA fejlécikon
     check_ytm_pwa_icon(out_dir)
@@ -315,6 +471,9 @@ def run_smoke(out_dir=None):
     time.sleep(0.6)
     check_step("20-yt-visszahozva", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
 
+    # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium)
+    check_keyboard(out_dir, sw, sh, dock_h, bar_h)
+
     # Tiszta lezárás → Kezdőlap kép
     android.close_active()
     time.sleep(0.8)
@@ -329,8 +488,9 @@ def run_smoke(out_dir=None):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None, help="Képek + 3x kivágások mentési mappája")
+    ap.add_argument("--kb-only", action="store_true", help="Csak a billentyűzet tesztek futtatása")
     args = ap.parse_args(argv[1:])
-    return run_smoke(out_dir=args.out)
+    return run_smoke(out_dir=args.out, kb_only=args.kb_only)
 
 
 if __name__ == "__main__":

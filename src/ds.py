@@ -259,7 +259,17 @@ class Page:
 
 
 # ------------------------------------------------------------------ billentyűzet
-OSK_SHARE = 0.46     # a squeekboard fekvő módban nagyjából a kijelző ennyi része
+OSK_SHARE = 0.56     # a squeekboard fekvő módban (+ kicsi ráhagyás) a kijelző ennyi része
+_OSK_LISTENERS = weakref.WeakSet()
+
+
+def notify_osk_visible(visible):
+    """Értesíti a figyelt szövegmezőket, ha a billentyűzet D-Bus láthatósága változik."""
+    for cb in list(_OSK_LISTENERS):
+        try:
+            cb(bool(visible))
+        except Exception:
+            pass
 
 
 def keep_above_keyboard(scroll, content, ent):
@@ -272,6 +282,22 @@ def keep_above_keyboard(scroll, content, ent):
         content._osk_entries = []
     content._osk_entries.append(ent)
 
+    def scroll_now():
+        if not ent.get_mapped() or not (ent.has_focus() or ent.get_focus_child() is not None):
+            return False
+        root = ent.get_root()
+        if root is None:
+            return False
+        kb = int(root.get_height() * OSK_SHARE)
+        ok, r = ent.compute_bounds(content)
+        if ok:
+            adj = scroll.get_vadjustment()
+            visible = max(dp(80), adj.get_page_size() - kb)  # a billentyűzet fölötti rész
+            y = r.get_y()
+            if y < adj.get_value() or y + r.get_height() > adj.get_value() + visible:
+                adj.set_value(max(adj.get_lower(), y - max(dp(24), visible / 3)))
+        return False
+
     def place():
         root = ent.get_root()
         if root is None or not ent.get_mapped():
@@ -280,13 +306,9 @@ def keep_above_keyboard(scroll, content, ent):
         if content.get_last_child() is not spacer:
             content.reorder_child_after(spacer, content.get_last_child())
         spacer.set_size_request(-1, kb)
-        ok, r = ent.compute_bounds(content)
-        if ok:
-            adj = scroll.get_vadjustment()
-            visible = adj.get_page_size() - kb      # a billentyűzet fölötti rész
-            y = r.get_y()
-            if y < adj.get_value() or y + r.get_height() > adj.get_value() + visible:
-                adj.set_value(max(adj.get_lower(), y - max(dp(24), visible / 3)))
+        scroll_now()
+        # Második kör a GTK4 elrendezés után, amikor az adj.upper már megnőtt a spacerrel
+        GLib.timeout_add(35, scroll_now)
         return False
 
     def enter(*_):
@@ -299,6 +321,16 @@ def keep_above_keyboard(scroll, content, ent):
                 spacer.set_size_request(-1, 0)
             return False
         GLib.timeout_add(180, later)
+
+    def on_osk_changed(vis):
+        if vis:
+            if ent.has_focus() or ent.get_focus_child() is not None:
+                GLib.idle_add(place)
+        else:
+            spacer.set_size_request(-1, 0)
+
+    content._osk_cb = on_osk_changed
+    _OSK_LISTENERS.add(on_osk_changed)
 
     fc = Gtk.EventControllerFocus()
     fc.connect("enter", enter)

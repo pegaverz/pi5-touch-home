@@ -207,6 +207,7 @@ REQ_FILES=(
     "$APP/app_update.py"
     "$APP/keyclick.py"
     "$APP/keyclick_feedback.py"
+    "$APP/osk_proxy.py"
     "$APP/bt-reconnect.py"
     "$APP/display.py"
     "$APP/speaker.py"
