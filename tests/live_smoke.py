@@ -210,6 +210,15 @@ def _osk_set(vis):
 def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18, wait_after=0.35):
     """50 ms-os gyors sorozatképekkel figyeli a fekete villanást billentyűzet-váltáskor."""
     from PIL import Image
+    # Alapkép a váltás előtt: villanás csak az, ami ehhez képest lesz fekete (egy eleve sötét
+    # tartalom, pl. Android hibapárbeszéd elsötétített háttere, nem villanás)
+    p0 = f"/tmp/_live_smoke_kb_{label}_base.ppm"
+    subprocess.run(["grim", "-t", "ppm", p0], check=True, timeout=5)
+    base = Image.open(p0).convert("RGB").load()
+    try:
+        os.remove(p0)
+    except OSError:
+        pass
     subprocess.Popen(
         ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
          "sm.puri.OSK0", "SetVisible", "b", "true" if vis else "false"],
@@ -234,7 +243,8 @@ def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18,
             for x in range(20, sw - 20, 24):
                 tot += 1
                 r, g, b = pxs[x, y]
-                if r < 12 and g < 12 and b < 12:
+                r0, g0, b0 = base[x, y]
+                if r < 12 and g < 12 and b < 12 and not (r0 < 12 and g0 < 12 and b0 < 12):
                     black += 1
         ratio = black / max(1, tot)
         if ratio > max_black_ratio:
@@ -383,13 +393,21 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
 
     # 5. Android app (Beállítások: nem zsugorodik össze, nincs fekete villanás)
     ok_and, _msg_and = android.launch_app("com.android.settings")
+    check(ok_and, f"[kb-android] Android Beállítások indítása: {_msg_and}")
     if ok_and:
-        time.sleep(1.5)
+        # Az ablak megjelenésére várunk (bezárt app után a hideg indulás 1,5 mp-nél tovább tarthat);
+        # ha nincs ablak, az hiba, nem csendes kihagyás
+        aw = None
+        for _ in range(30):
+            aw = next((w for w in toplevels.list_windows()
+                       if toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")), None)
+            if aw:
+                break
+            time.sleep(0.2)
+        time.sleep(1.0)
         grim_shot(out_dir, "kb-08-android-before", zoom_box=(0, 0, sw, sh // 2))
         _osk_burst_and_check("kb-08-android-open", out_dir, True, sh, dock_h, sw, wait_after=0.45)
-        ws_a = {w.get("app_id"): w for w in toplevels.list_windows()}
-        aw = next((w for aid, w in ws_a.items() if toplevels.is_android_app_id(aid)), None)
-        if aw:
+        if check(aw is not None, "[kb-android] látható Android ablak"):
             sz_a = toplevels.query_toplevel_size(app_id=aw["app_id"], timeout=1.0)
             land_w, land_h = android.mode_dimensions("landscape")
             check(sz_a is not None and abs(sz_a[0] - land_w) <= 6 and abs(sz_a[1] - land_h) <= 6,

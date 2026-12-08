@@ -677,6 +677,18 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   `Vissza`. Az app által kért teljes képernyőnél az Android is megkapja a Vissza-t. A kézi kilépést
   az állapotfájl (`$XDG_RUNTIME_DIR/pi5-touch-home/fullscreen.json`, `suppressed`) jegyzi meg: amíg
   az app teljes képernyős marad, ablakváltás után sem ugrik vissza.
+- **Átmenet-zár (v0.3 fix3, `enter_blocked()`):** az app `fs=0 → 1` váltását a figyelő csak
+  nyugalmi állapotban követi. Ablakmód-váltás közben és után `3,5 mp`-ig (az Android állapotfájl
+  időbélyege, amit minden mód- és teljes képernyő-művelet és az osztó leállítása is frissít), futó
+  osztónál, illetve ha az Android kijelzőmérete nem a nyugalmi ablakméret (pl. a `W-A-f` előkészítő
+  `W×(H-4)`), az `fs=1` csak új alapállapot. Ok: a videóoldalon álló YouTube elforgatáskor magától
+  teljes képernyős videóra vált – ez a mi átméretezésünk mellékhatása, nem felhasználói kérés.
+- **Osztott nézet és Waydroid:** a Waydroid a következő configure-nál a megelőző (nudge) méretre ugrik
+  vissza, ezért az osztó az Android ablakot utolsóként méretezi, és ő marad fókuszban
+  (`splitter.placement_steps()`). Az OSK-ablakelkerülő (`osk_proxy.WindowAvoider`) futó osztónál nem
+  méretez, és csak a saját zsugorítását állítja vissza (`still_shrunk()`).
+- **Egeres kilépő csík:** minden bekapcsoláskor új `Gtk.Window`; kiváltáskor nem rejtjük el a mutató
+  alatt (a GTK a mutató alatt elrejtett, majd újra megjelenő felületnél nem ad belépési eseményt).
 
 > Új tokenek indoklása: `wm_bar = 44 dp` (érintési minimum, egyben a fejléc magassága),
 > `wm_btn_w = 48 dp` (a gomb szélesebb, mint magas, így könnyebb eltalálni. `52 dp`-vel az álló,
@@ -919,6 +931,10 @@ képernyő előkészítés és duplakopp `title-double-click`), `fullscreen_watc
 korlátozott geometriai helyreállítással (`cur=WxH`, max 3 próbálkozás), élő
 `ext_image_copy_capture_manager_v1` toplevel-méret ellenőrzés a `live_smoke.py`-ban, valamint
 FreeDesktop `Exec` idézőjelezés (`quote_exec_arg`) a YouTube Music PWA fejlécikonjához.
+
+v0.3 javító kör 3 (`tests/out/v03-fix3/`, `tests/live_smoke.py`): a füstteszt tiszta állapotból
+indul (minden ablak bezárva), és a videóoldalas forgatást (`20b–20e`) is ellenőrzi; két egymás
+utáni éles futás `176 OK, 0 HIBA`.
 
 Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/display.py`, `src/launcher.py`, `tests/out/v03-kb/`):
 - **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
