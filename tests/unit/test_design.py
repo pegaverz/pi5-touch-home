@@ -35,6 +35,13 @@ class TestPalette(unittest.TestCase):
                     self.assertGreaterEqual(design.contrast(p["danger_fg"], p["danger"]), 4.5)
                     self.assertGreaterEqual(design.contrast(p["warn_fg"], p["warn"]), 4.5)
                     self.assertGreaterEqual(design.contrast("#111111", p["coil"]), 4.5)
+                    # Alsó navigációs sáv (waybar) kontraszt és aktív állapot
+                    self.assertGreaterEqual(design.contrast(p["wb_fg"], p["wb_bg"]), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["wb_dim"], p["wb_bg"]), 4.5)
+                    self.assertGreaterEqual(design.contrast(p["wb_close_fg"], p["wb_bg"]), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["wb_active_fg"], p["wb_active_bg"]), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["wb_active_border"], p["wb_bg"]), 3.0)
+                    self.assertGreaterEqual(design.contrast(p["wb_active_bg"], p["wb_bg"]), 1.15)
                     # a kiválasztott fül (= lap) elválik a sávtól
                     self.assertGreater(design.contrast(p["rail"], p["sheet"]), 1.15)
                     # Üvegkártya legrosszabb esetű háttér fölötti kontrasztja (tiszta fekete / fehér fölött is)
@@ -104,9 +111,39 @@ class TestPalette(unittest.TestCase):
         self.assertIn(".ds .ds-wp-card", css)
         self.assertIn(".ds .ds-foot", css)
         self.assertIn(".ds .ds-plate-scroll", css)
+        self.assertIn("window.ds-switcher-win", css)
+        self.assertIn(".ds .ds-switcher-panel", css)
         self.assertNotIn(".ds-back", css)
         self.assertNotIn("{", css.replace("{ ", "").split("}")[-1])   # nincs formázatlan maradék
         self.assertEqual(css.count("{"), css.count("}"))
+
+    def test_waybar_css_themes_accents_and_scales(self):
+        for name in ("light", "dark"):
+            for acc in theme.ACCENT_PRESETS:
+                for scale, want_w, want_icon in (
+                    (2 / 3, "min-width: 88px;", "background-size: 22px 22px;"),
+                    (1.0, "min-width: 132px;", "background-size: 33px 33px;"),
+                ):
+                    with self.subTest(theme=name, accent=acc, scale=scale):
+                        css = design.build_waybar_css(scale, name, acc, icon_dir="/tmp/wb-icons")
+                        self.assertEqual(css.count("{"), css.count("}"))
+                        self.assertIn(want_w, css)
+                        self.assertIn(want_icon, css)
+                        for mod in ("#custom-back", "#custom-home", "#custom-switcher",
+                                    "#custom-kb", "#custom-close", "#custom-quick"):
+                            self.assertIn(mod, css)
+                        self.assertIn("#custom-home.active", css)
+                        self.assertIn("/tmp/wb-icons/kezdolap_active.svg", css)
+                        pal = design.palette(name, acc)
+                        self.assertIn(pal["wb_bg"], css)
+                        self.assertIn(pal["wb_active_bg"], css)
+        specs = design.waybar_icon_specs("dark", "teal")
+        self.assertEqual(len(specs), 8)
+        for _out_fn, svg_name, color in specs:
+            with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
+                rendered = design.icon_svg(f.read(), color, 22)
+            self.assertNotIn("currentColor", rendered)
+            self.assertIn(color, rendered)
 
     def test_no_subpage_back_button_in_settings(self):
         """Az aloldalak fejlécében nincs külön vissza gomb (a dokk „← Vissza” intézi)."""

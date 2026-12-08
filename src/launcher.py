@@ -234,9 +234,11 @@ _PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 # BEÁLLÍTÁSOK (settings.json – általános alapértékek, személyes adat nélkül)
 # ------------------------------------------------------------------
 _PERF_T_MOD0 = time.perf_counter()
+import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import design as pth_design  # noqa: E402
+import display as pth_display  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 import netops as pth_netops  # noqa: E402
@@ -252,6 +254,7 @@ import tiles as pth_tiles  # noqa: E402
 import updates as pth_updates  # noqa: E402
 import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
+import waybar_nav as pth_waybar_nav  # noqa: E402
 import weather as pth_weather  # noqa: E402
 _PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
 pth_perf.install_subprocess_hook()
@@ -1376,6 +1379,12 @@ class Launcher(Gtk.Application):
         home = Gio.SimpleAction.new("home", None)
         home.connect("activate", lambda *_: self.show("home"))
         self.add_action(home)
+        switcher = Gio.SimpleAction.new("app-switcher", None)
+        switcher.connect("activate", lambda *_: self._toggle_app_switcher())
+        self.add_action(switcher)
+        quick = Gio.SimpleAction.new("quick-settings", None)
+        quick.connect("activate", lambda *_: self._open_quick_settings())
+        self.add_action(quick)
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False,
                                transition_type=Gtk.StackTransitionType.CROSSFADE,
                                transition_duration=120)
@@ -1403,6 +1412,8 @@ class Launcher(Gtk.Application):
         self.stack.add_named(self.first_run.page, "first_run")
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
+        self.app_switcher = pth_app_switcher.AppSwitcher(self)
+        self.sync_nav_state(notify=False)
         self.win.set_child(self.root_overlay)
         _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
         pth_perf.mark("build_home", _t_home_ms)
@@ -1588,6 +1599,9 @@ class Launcher(Gtk.Application):
                         self.vol_popover._on_drag_state(True)
                 return False
             GLib.timeout_add(900, open_vol_demo)
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_SWITCHER"):
+            GLib.timeout_add(900, lambda: (
+                getattr(self, "app_switcher", None) and self.app_switcher.open(), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_RUNNING"):
             GLib.idle_add(lambda: (self.apply_running_states(), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_LAUNCH"):
@@ -1670,6 +1684,25 @@ class Launcher(Gtk.Application):
             self.settings_frame.paint_icons()
         if getattr(self, "vol_popover", None) is not None:
             self.vol_popover._paint_colors()
+        if getattr(self, "app_switcher", None) is not None:
+            self.app_switcher._paint_colors()
+        self._sync_waybar_style(self.current_ds_theme(), preset)
+
+    def _sync_waybar_style(self, ds_theme, preset=None):
+        """Frissíti a waybar CSS-t és ikonjait témához/színhez igazítva, és újratölti a sávot."""
+        if getattr(self, "_wb_style_init", False):
+            key = (ds_theme, preset)
+            if key == getattr(self, "_wb_style_key", None):
+                return
+            self._wb_style_key = key
+            threading.Thread(
+                target=lambda: pth_display.sync_waybar_theme(ds_theme, preset, reload_bar=True),
+                daemon=True,
+            ).start()
+        else:
+            self._wb_style_init = True
+            self._wb_style_key = (ds_theme, preset)
+            pth_display.sync_waybar_theme(ds_theme, preset, reload_bar=True)
 
     def theme_mode(self):
         demo = os.environ.get("PTH_DEMO_THEME")  # csak teszteléshez: light | dark | auto
@@ -1805,7 +1838,10 @@ class Launcher(Gtk.Application):
             self.vol_popover.set_theme(ds_theme)
         if getattr(self, "tiles_mgr", None) is not None:
             self.tiles_mgr.ctx_menu.set_theme(ds_theme)
+        if getattr(self, "app_switcher", None) is not None:
+            self.app_switcher.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
+        self._sync_waybar_style(ds_theme, preset)
         c = pth_theme.build_palette(ground, preset)
         ds_pal = pth_design.palette(ds_theme, preset)
         if c != self.colors:
@@ -1843,6 +1879,8 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.ctx_menu.set_animations(on)
         if getattr(self, "ask_modal", None) is not None:
             self.ask_modal.set_animations(on)
+        if getattr(self, "app_switcher", None) is not None:
+            self.app_switcher.set_animations(on)
         if self.win:
             if on:
                 self.win.remove_css_class("no-anim")
@@ -1860,7 +1898,44 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.populate_home_grid(self.apps_container)
             self.apply_running_states()
 
+    def sync_nav_state(self, notify=True):
+        """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó kiemelése)."""
+        if not hasattr(self, "stack"):
+            return
+        cur = self.stack.get_visible_child_name() or "home"
+        sw_open = bool(getattr(self, "app_switcher", None) and self.app_switcher.is_visible())
+        try:
+            pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, notify=notify)
+        except OSError:
+            pass
+
+    def _toggle_app_switcher(self):
+        if getattr(self, "power_menu", None) and self.power_menu.visible:
+            self.power_menu.hide()
+        if getattr(self, "vol_popover", None) and self.vol_popover.visible:
+            self.vol_popover.close()
+        if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
+            self.tiles_mgr.ctx_menu.hide()
+        if getattr(self, "app_switcher", None) is not None:
+            self.app_switcher.toggle()
+
+    def _open_quick_settings(self):
+        if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
+            self.app_switcher.close()
+        if getattr(self, "power_menu", None) and self.power_menu.visible:
+            self.power_menu.hide()
+        if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
+            self.tiles_mgr.ctx_menu.hide()
+        if self.stack.get_visible_child_name() != "home":
+            self.show("home")
+            if getattr(self, "vol_popover", None) is not None:
+                self.vol_popover.open()
+        elif getattr(self, "vol_popover", None) is not None:
+            self.vol_popover.toggle()
+
     def show(self, name, push=True):
+        if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
+            self.app_switcher.close()
         if getattr(self, "power_menu", None) and self.power_menu.visible:
             self.power_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
@@ -1878,6 +1953,7 @@ class Launcher(Gtk.Application):
         if cur in ("settings", "apps") and name != cur:
             set_osk_visible(False)
         self.stack.set_visible_child_name(name)
+        self.sync_nav_state()
         if self.win:
             self.win.set_focus(None)
         self.schedule_press_reset()

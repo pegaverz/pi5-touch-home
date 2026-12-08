@@ -95,6 +95,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | Kategória összefoglalója | 15 | 400 | halvány (1. lépcsőben 13 volt) |
 | Dokk appnév | 14 | 600 | alkalmazás rövid neve a dokkban (10–12 appnál `13 dp`, max. 2 sor) |
 | Dokk alcím | 13 | 400 | élő állapot (pl. Android) vagy napnevek, a legkisebb olvasható méret |
+| Alsó navigációs sáv felirat | 13 | 600 | waybar ikon+felirat gombok (`wb_label`) |
 
 ### Térköz és méretek
 
@@ -113,6 +114,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | --- | --- | --- |
 | `surface` | 0 | sáv, lap |
 | `glass` | 18 dp | áttetsző „üveg” kártya és alsó app-dokk a kezdőlapon (újonnan felvéve) |
+| `wb_btn` | 12 dp | az alsó navigációs sáv (waybar) gombjai |
 | `group` | 10 dp | sorlemez külső sarkai (`:first-child` / `:last-child`, vágás nélkül), kiválasztott kategória |
 | `control` | 8 dp | gomb, kapcsolósín, választó |
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / csúszkaszegmens |
@@ -605,17 +607,26 @@ menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerős
 > (`160 ms`), `scrim_modal`, `modal_bg`, `modal_border` az egységes kerekített üveg-párbeszédablakokhoz;
 > `apps_icon = 60 dp` a sűrűbb, 7–8 oszlopos `Összes app` rácshoz (továbbra is `>= 56 dp`).
 
-### 3. lépcső – Alsó sáv / dokk (terv)
+### 3. lépcső – Alsó navigációs sáv (waybar) és ideiglenes Appváltó
 
-- **Paletta (`design.py` sötét sáv):** a `waybar` CSS-e (`config.sh` sablon) a rendszer sötét
-  palettájából épül: alap `rail` (`#0b121c`), szöveg `fg` (`#e8edf2`), inaktív ablak `rail_dim`,
-  elválasztó `seg_off`, aktív ablak jelzése `rail_sel` háttérrel és alul `3 dp`-s `accent_mark`
-  csíkkal, `Bezárás` gomb `danger` (`#a83a2f`) színnel.
-- **Méret és sűrűség:** a jelenlegi `88 px` (FullHD) helyett sűrűbb `52 dp` (`UI_SCALE`
-  alapján skálázva: ~`52 px` 720p-n, ~`78 px` FullHD-n), `17 dp` (`button`) felirat, `24 dp`
-  (`icon`) taskbar-ikonok, `20 dp` oldalsó belső margó.
-- **Funkciók:** minden meglévő gomb (`← Vissza`, `Kezdőlap`, nyitott ablakok, `Billentyűzet`,
-  `Bezárás`) és gyorsbillentyű változatlan marad.
+- **Elrendezés és érintési cél (`62 dp` magas sáv, `≥ 56 dp` magas gombok):**
+  - Bal/közép: `Vissza` (`nav_back.svg`, ablakfüggő `nav.py back`), `Kezdőlap` (`kezdolap.svg`, `W-h` + kiemelt `.active` állapot, ha a Kezdőlap látszik), `Appváltó` (`nav_switcher.svg`, futó ablakok panelje), `Billentyűzet` (`nav_keyboard.svg`, `osk-toggle.sh`).
+  - Jobb: `Bezárás` (`nav_close.svg`, csak nyitott app ablaknál jelenik meg, `W-F4`, finom semleges színben – a figyelmeztető `danger` szín a valódi veszélyhez marad), valamint `Gyorsbeállítások` (`nav_quick.svg`, egyelőre a kezdőlapi hangerő-gyorspanelt nyitja; a következő körben bővül).
+  - A régi szöveges ablaklista (`wlr/taskbar`: `homeassistant.local`, `YouTube`, `Google – Chromium`) megszűnt; szerepét az `Appváltó` gomb vette át.
+  - Minden gomb `wb_btn_h = 56 dp` magas, `>= 88 dp` széles érintési cél, felül `22 dp` saját vonalas SVG ikonnal (`src/icons/nav_*.svg`, `kezdolap.svg`), alul `13 dp` (`wb_label`) félkövér `Ubuntu Sans` felirattal, `RADIUS["wb_btn"] = 12 dp` kerekítéssel.
+- **Téma- és kiemelőszín-követés (`design.build_waybar_css`, `waybar` `SIGUSR2`):**
+  - `Világos` módban a sáv világos fagyott üveglap (`wb_bg = #eef2f5` a `sheet`/`plate` között, `1 dp` `wb_border` elválasztóval – mivel a waybar kizárólagos zónája mögött a kompozitor fekete háttere van, tömör háttérszín garantálja a világos hatást és a `≥ 7:1` kontrasztot), `Sötét` módban a kezdőlap üvegkártyájával egyező mély pala (`wb_bg = #121c28`). `Automatikus` módban napkelte–napnyugta szerint vált.
+  - Az aktív `Kezdőlap` (és nyitott `Appváltó`) gomb a kiválasztott kiemelőszín (`sage` / `slate_blue` / `teal`) lágy színezett kapszuláját (`wb_active_bg`, `wb_active_border`, `wb_active_fg`) és újraszínezett `*_active.svg` ikont kap. Téma-, kiemelőszín-, felbontás- vagy méretarány-váltáskor `display.sync_waybar_style()` újragenerálja a CSS-t és az SVG ikonokat, majd `SIGUSR2`-vel azonnal újratölti a waybart.
+- **Ideiglenes Appváltó (`src/app_switcher.py` + `src/toplevels.py`):**
+  - Egyszerű, moduláris, később kártyás áttekintőre könnyen cserélhető futóablak-lista/rács: a `zwlr_foreign_toplevel_manager_v1` Wayland-protokollon (vagy `wlrctl`-en) keresztül kérdezi le a nyitott ablakokat, az `app_icons` / `.desktop` / Android feloldóval mutatja az app ikont és ablakcímet; koppintás = előtérbe hozás (`activate`), `×` = azonnali bezárás (`close`, Waydroidnál `android.py close-active` is).
+- **Gesztusok (`lisgd`):**
+  - Megmarad a bal szélről jobbra = `Vissza`, alulról fel = `Kezdőlap` (`1,DU,B,*,R`), felülről le = `Escape`. A „felhúzva tartás = Appváltó” gesztus nem került be `lisgd` alá, mert a `lisgd` nem ismer tartás/időzítéses gesztust (a `P` mód azonnal elsül mozdításra, így ütközik a `Kezdőlap` `R` gesztussal), a `labwc` pedig nem tudja kizárólagosan elkapni a `waybar` gombjaira eső alsó él-érintéseket; az `Appváltó` egyetlen `≥ 56 dp`-s koppintással elérhető.
+- **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + osztó + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.
+
+> Új tokenek indoklása: `wb_height` (`62 dp`), `wb_btn_h` (`56 dp`), `wb_btn_min_w` (`88 dp`),
+> `wb_icon` (`22 dp`), `wb_label` (`13 dp`), `RADIUS["wb_btn"]` (`12 dp`), `switcher_w` (`580 dp`),
+> `switcher_row_h` (`68 dp`), `switcher_icon` (`40 dp`), valamint a `wb_*` paletta-színek a téma-
+> és kiemelőszín-követő alsó navigációs sávhoz és az ideiglenes Appváltóhoz.
 
 ### Új felületi szabvány (általános)
 
@@ -718,3 +729,9 @@ Kezdőlap – hangerő gyorspanel (v0.3 A változat, `tests/out/v03m/`, 720p és
 `01-vol-panel-dark-720`, `02-vol-panel-light-720`, `03-vol-panel-muted-dark-720`,
 `04-vol-panel-muted-light-720`, `05-vol-panel-drag-slate-720`, `06-vol-panel-teal-light-720`,
 `07-vol-panel-dark-1080`, `08-vol-panel-light-1080`, valamint 3× nagyított kivágások (`01z`, `02z`, `03z`, `05z`, `07z`).
+
+Alsó navigációs sáv (waybar) és ideiglenes Appváltó (v0.3, `tests/out/v03n/`, 720p és 1080p):
+`01-kezdolap-dark-sage-720`, `02-kezdolap-light-slate-720`, `03-kezdolap-dark-teal-720`,
+`04-chromium-dark-sage-720`, `05-chromium-light-teal-720`, `06-appvalto-dark-sage-720`,
+`07-appvalto-light-slate-720`, `08-kezdolap-light-sage-1080`, `09-chromium-dark-slate-1080`,
+valamint 3× nagyított alsó sáv kivágások (`01z`–`05z`, `08z`, `09z`).

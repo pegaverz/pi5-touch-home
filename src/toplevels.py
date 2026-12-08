@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – Wayland ablaklista és ablakvezérlés (zwlr_foreign_toplevel_manager_v1).
+
+GTK nélkül importálható. Kezeli az ablakok listázását, előtérbe hozását
+(activate) és bezárását (close), valamint a valósidejű eseményfigyelést 0%
+üresjárati CPU-terheléssel. Teszteléshez PTH_TEST_TOPLEVELS és PTH_WLRCTL is
+támogatott.
+"""
+import errno
+import json
+import os
+import select
+import socket
+import struct
+import subprocess
+import time
+
+LAUNCHER_APP_ID = "io.pi5touchhome.Launcher"
+IGNORED_TITLES = {"Kezdőképernyő", "Appváltó"}
+
+STATE_MAXIMIZED = 0
+STATE_MINIMIZED = 1
+STATE_ACTIVATED = 2
+STATE_FULLSCREEN = 3
+
+ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
+
+
+def is_ignored_window(app_id, title=""):
+    """Igaz, ha az ablak a saját Launcher / Appváltó (nem jelenik meg az ablaklistában)."""
+    aid = str(app_id or "").strip().lower()
+    ttl = str(title or "").strip()
+    if aid == LAUNCHER_APP_ID.lower():
+        return True
+    if not aid and ttl in IGNORED_TITLES:
+        return True
+    return False
+
+
+def is_android_app_id(app_id):
+    aid = str(app_id or "").strip().lower()
+    return aid == "waydroid" or aid.startswith("waydroid.")
+
+
+def sort_windows(windows):
+    """Aktív elöl, majd nem minimalizáltak, végül minimalizáltak (eredeti sorrenddel)."""
+    return sorted(
+        list(windows),
+        key=lambda w: (
+            0 if w.get("active") else 1,
+            1 if w.get("minimized") else 0,
+        ),
+    )
+
+
+def has_active_app_window(windows):
+    """Igaz, ha van aktív, nem figyelmen kívül hagyott ablak."""
+    for w in windows or ():
+        if is_ignored_window(w.get("app_id"), w.get("title")):
+            continue
+        if w.get("active"):
+            return True
+    return False
+
+
+def is_home_visible(launcher_state, windows):
+    """Igaz, ha a Kezdőlap látszik (a Launcher a home lapon van, nincs nyitott Appváltó,
+    és nincs nem-minimalizált külső ablak előtte)."""
+    st = launcher_state or {}
+    if st.get("page", "home") != "home":
+        return False
+    if st.get("switcher_open"):
+        return False
+    for w in windows or ():
+        if is_ignored_window(w.get("app_id"), w.get("title")):
+            continue
+        if not w.get("minimized"):
+            return False
+    return True
+
+
+def parse_demo_windows(raw):
+    """Teszt ablaklista feldolgozása (JSON lista vagy `app_id:title[:flags]` sorok)."""
+    if not raw:
+        return []
+    txt = str(raw).strip()
+    if txt.startswith("["):
+        try:
+            items = json.loads(txt)
+            out = []
+            for idx, it in enumerate(items):
+                if not isinstance(it, dict):
+                    continue
+                out.append({
+                    "id": int(it.get("id", idx + 1)),
+                    "app_id": str(it.get("app_id") or ""),
+                    "title": str(it.get("title") or ""),
+                    "active": bool(it.get("active", False)),
+                    "minimized": bool(it.get("minimized", False)),
+                    "maximized": bool(it.get("maximized", False)),
+                    "fullscreen": bool(it.get("fullscreen", False)),
+                })
+            return out
+        except ValueError:
+            return []
+    out = []
+    for idx, line in enumerate(txt.splitlines(), 1):
+        s = line.strip()
+        if not s:
+            continue
+        parts = s.split("|")
+        if len(parts) >= 2:
+            aid, ttl = parts[0].strip(), parts[1].strip()
+            flags = {f.strip().lower() for f in (parts[2].split(",") if len(parts) > 2 else ())}
+        elif ":" in s:
+            aid, ttl = (p.strip() for p in s.split(":", 1))
+            flags = set()
+        else:
+            aid, ttl, flags = s, "", set()
+        out.append({
+            "id": idx,
+            "app_id": aid,
+            "title": ttl,
+            "active": "active" in flags,
+            "minimized": "minimized" in flags,
+            "maximized": "maximized" in flags,
+            "fullscreen": "fullscreen" in flags,
+        })
+    return out
+
+
+def _pack_str(text):
+    b = str(text or "").encode("utf-8") + b"\x00"
+    pad = (4 - (len(b) % 4)) % 4
+    return struct.pack("<I", len(b)) + b + (b"\x00" * pad)
+
+
+def _unpack_str(buf, off):
+    if off + 4 > len(buf):
+        return "", len(buf)
+    ln = struct.unpack_from("<I", buf, off)[0]
+    end = off + 4 + ((ln + 3) & ~3)
+    if ln == 0 or off + 4 + ln > len(buf):
+        return "", min(end, len(buf))
+    val = buf[off + 4:off + 4 + ln - 1].decode("utf-8", "replace")
+    return val, min(end, len(buf))
+
+
+def _wl_msg(oid, op, payload=b""):
+    return struct.pack("<II", oid, ((8 + len(payload)) << 16) | op) + payload
+
+
+class WaylandToplevelClient:
+    """Minimális Wayland zwlr_foreign_toplevel_manager_v1 kliens."""
+
+    def __init__(self, socket_path=None):
+        if socket_path is None:
+            rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+            wdisp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
+            socket_path = wdisp if os.path.isabs(wdisp) else os.path.join(rdir, wdisp)
+        self.socket_path = socket_path
+        self.sock = None
+        self._buf = bytearray()
+        self._next_id = 2
+        self._mgr_id = None
+        self._seat_id = None
+        self._sync_done = set()
+        self.handles = {}
+        self._order = []
+        self.finished = False
+
+    def connect(self, timeout=2.0):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
+        self.sock.connect(self.socket_path)
+        reg_id = self._alloc_id()
+        sync1 = self._alloc_id()
+        self.sock.sendall(
+            _wl_msg(1, 1, struct.pack("<I", reg_id))
+            + _wl_msg(1, 0, struct.pack("<I", sync1))
+        )
+        self._wait_sync(sync1, reg_id=reg_id, timeout=timeout)
+        if self._mgr_id:
+            sync2 = self._alloc_id()
+            self.sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
+            self._wait_sync(sync2, reg_id=reg_id, timeout=timeout)
+
+    def close_conn(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def _alloc_id(self):
+        oid = self._next_id
+        self._next_id += 1
+        return oid
+
+    def _wait_sync(self, sync_id, reg_id=None, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while sync_id not in self._sync_done:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            self.sock.settimeout(rem)
+            try:
+                chunk = self.sock.recv(8192)
+            except socket.timeout:
+                break
+            if not chunk:
+                self.finished = True
+                break
+            self._buf.extend(chunk)
+            self._process_buf(reg_id=reg_id)
+
+    def pump_nonblocking(self):
+        """Beolvassa a beérkezett Wayland eseményeket. Visszaadja, változott-e valami."""
+        changed = False
+        self.sock.setblocking(False)
+        try:
+            while True:
+                try:
+                    chunk = self.sock.recv(16384)
+                except BlockingIOError:
+                    break
+                except OSError as e:
+                    if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        break
+                    self.finished = True
+                    return True
+                if not chunk:
+                    self.finished = True
+                    return True
+                self._buf.extend(chunk)
+                changed |= self._process_buf()
+        finally:
+            try:
+                self.sock.setblocking(True)
+            except OSError:
+                pass
+        return changed
+
+    def _process_buf(self, reg_id=None):
+        changed = False
+        buf = self._buf
+        i = 0
+        while i + 8 <= len(buf):
+            oid, sop = struct.unpack_from("<II", buf, i)
+            sz, op = sop >> 16, sop & 0xFFFF
+            if sz < 8 or i + sz > len(buf):
+                break
+            end = i + sz
+            if oid == 1 and op == 1:
+                pass  # wl_display::delete_id
+            elif reg_id is not None and oid == reg_id and op == 0 and i + 12 <= end:
+                name = struct.unpack_from("<I", buf, i + 8)[0]
+                iface, off = _unpack_str(buf, i + 12)
+                ver = struct.unpack_from("<I", buf, off)[0] if off + 4 <= end else 1
+                if iface == "zwlr_foreign_toplevel_manager_v1" and self._mgr_id is None:
+                    self._mgr_id = self._alloc_id()
+                    self.sock.sendall(
+                        _wl_msg(
+                            reg_id,
+                            0,
+                            struct.pack("<I", name)
+                            + _pack_str(iface)
+                            + struct.pack("<II", min(ver, 3), self._mgr_id),
+                        )
+                    )
+                elif iface == "wl_seat" and self._seat_id is None:
+                    self._seat_id = self._alloc_id()
+                    self.sock.sendall(
+                        _wl_msg(
+                            reg_id,
+                            0,
+                            struct.pack("<I", name)
+                            + _pack_str(iface)
+                            + struct.pack("<II", min(ver, 5), self._seat_id),
+                        )
+                    )
+            elif oid in self._sync_done or (oid != 1 and oid != self._mgr_id and oid not in self.handles and op == 0 and sz == 12):
+                # wl_callback::done(serial)
+                self._sync_done.add(oid)
+            elif self._mgr_id is not None and oid == self._mgr_id:
+                if op == 0 and i + 12 <= end:
+                    hid = struct.unpack_from("<I", buf, i + 8)[0]
+                    self.handles[hid] = {
+                        "id": hid,
+                        "app_id": "",
+                        "title": "",
+                        "maximized": False,
+                        "minimized": False,
+                        "active": False,
+                        "fullscreen": False,
+                        "ready": False,
+                    }
+                    self._order.append(hid)
+                elif op == 1:
+                    self.finished = True
+                    changed = True
+            elif oid in self.handles:
+                h = self.handles[oid]
+                if op == 0:
+                    h["title"], _ = _unpack_str(buf, i + 8)
+                elif op == 1:
+                    h["app_id"], _ = _unpack_str(buf, i + 8)
+                elif op == 4 and i + 12 <= end:
+                    alen = struct.unpack_from("<I", buf, i + 8)[0]
+                    cnt = min(alen // 4, (end - (i + 12)) // 4)
+                    states = set(struct.unpack_from(f"<{cnt}I", buf, i + 12))
+                    h["maximized"] = STATE_MAXIMIZED in states
+                    h["minimized"] = STATE_MINIMIZED in states
+                    h["active"] = STATE_ACTIVATED in states
+                    h["fullscreen"] = STATE_FULLSCREEN in states
+                elif op == 5:
+                    h["ready"] = True
+                    changed = True
+                elif op == 6:
+                    self.handles.pop(oid, None)
+                    if oid in self._order:
+                        self._order.remove(oid)
+                    try:
+                        self.sock.sendall(_wl_msg(oid, 7))  # destroy
+                    except OSError:
+                        pass
+                    changed = True
+            i = end
+        if i:
+            del buf[:i]
+        return changed
+
+    def snapshot(self):
+        """A jelenlegi, kész ablakok listája (a Launchert kiszűrve)."""
+        out = []
+        for hid in self._order:
+            h = self.handles.get(hid)
+            if not h or not h.get("ready"):
+                continue
+            if is_ignored_window(h.get("app_id"), h.get("title")):
+                continue
+            out.append(dict(h))
+        return sort_windows(out)
+
+    def activate(self, handle_id, timeout=1.0):
+        if handle_id not in self.handles or self._seat_id is None:
+            return False
+        h = self.handles[handle_id]
+        pkt = b""
+        if h.get("minimized"):
+            pkt += _wl_msg(handle_id, 3)  # unset_minimized
+        pkt += _wl_msg(handle_id, 4, struct.pack("<I", self._seat_id))  # activate
+        sync = self._alloc_id()
+        pkt += _wl_msg(1, 0, struct.pack("<I", sync))
+        self.sock.sendall(pkt)
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
+    def close_handle(self, handle_id, timeout=1.0):
+        if handle_id not in self.handles:
+            return False
+        h = self.handles[handle_id]
+        if is_android_app_id(h.get("app_id")):
+            try:
+                subprocess.run(
+                    ["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "android.py"), "close-active"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5.0,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        sync = self._alloc_id()
+        self.sock.sendall(_wl_msg(handle_id, 5) + _wl_msg(1, 0, struct.pack("<I", sync)))
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
+
+def list_windows():
+    """Lekérdezi a futó ablakokat (kivéve Launchert). Tesztben PTH_TEST_TOPLEVELS-t használ."""
+    demo = os.environ.get("PTH_TEST_TOPLEVELS")
+    if demo is not None:
+        return sort_windows([w for w in parse_demo_windows(demo)
+                             if not is_ignored_window(w.get("app_id"), w.get("title"))])
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return []
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        return cli.snapshot()
+    except OSError:
+        return []
+    finally:
+        cli.close_conn()
+
+
+def _find_handle_id(cli, target):
+    """Megkeresi a célablak élő Wayland handle ID-ját (id vagy app_id + title alapján)."""
+    tid = target.get("id")
+    if tid in cli.handles and not is_ignored_window(cli.handles[tid].get("app_id"), cli.handles[tid].get("title")):
+        return tid
+    want_aid = str(target.get("app_id") or "")
+    want_title = str(target.get("title") or "")
+    for hid, h in cli.handles.items():
+        if is_ignored_window(h.get("app_id"), h.get("title")):
+            continue
+        if h.get("app_id") == want_aid and h.get("title") == want_title:
+            return hid
+    for hid, h in cli.handles.items():
+        if is_ignored_window(h.get("app_id"), h.get("title")):
+            continue
+        if want_aid and h.get("app_id") == want_aid:
+            return hid
+    return None
+
+
+def activate_window(target):
+    """Előtérbe hozza a kiválasztott ablakot."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return True
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        hid = _find_handle_id(cli, target)
+        if hid is None:
+            return False
+        return cli.activate(hid)
+    except OSError:
+        return False
+    finally:
+        cli.close_conn()
+
+
+def close_window(target):
+    """Bezárja a kiválasztott ablakot."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return True
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        hid = _find_handle_id(cli, target)
+        if hid is None:
+            return False
+        return cli.close_handle(hid)
+    except OSError:
+        return False
+    finally:
+        cli.close_conn()

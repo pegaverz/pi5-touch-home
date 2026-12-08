@@ -37,11 +37,11 @@ for _ in $(seq 60); do [ -s "$T/sock" ] && break; sleep 0.1; done
 WAYLAND_DISPLAY=$(cat "$T/sock")
 export WAYLAND_DISPLAY GSETTINGS_BACKEND=memory
 "$T/wr/usr/bin/wlr-randr" --output HEADLESS-1 --custom-mode "$MODE"
-export HOME=$H PTH_TPL=$T/tpl PTH_WLR_RANDR=$T/wr/usr/bin/wlr-randr PTH_TEST_MODES=1 \
+export HOME=$H PTH_TPL=$T/tpl PTH_APP_DIR=$T/src PTH_WLR_RANDR=$T/wr/usr/bin/wlr-randr PTH_TEST_MODES=1 \
        PTH_DISPLAY=$T/src/display.py PTH_TEST=1
-python3 "$T/src/display.py" apply
+env "$@" python3 "$T/src/display.py" apply
 if [ -n "${PRE:-}" ]; then eval "$PRE"; fi
-waybar -c "$H/.config/pi5-touch-home/waybar/config.jsonc" -s "$H/.config/pi5-touch-home/waybar/style.css" >"$T/waybar.log" 2>&1 &
+env "$@" waybar -c "$H/.config/pi5-touch-home/waybar/config.jsonc" -s "$H/.config/pi5-touch-home/waybar/style.css" >"$T/waybar.log" 2>&1 &
 WP=$!
 env "$@" python3 "$T/src/launcher.py" > "$T/launcher.log" 2>&1 &
 PP=$!

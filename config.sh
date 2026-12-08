@@ -10,7 +10,7 @@
 #   - hiányzó csomagok telepítése (packages.txt)
 #   - launcher.py, display.py, speaker.py, pi5-touch-home-root (/opt/pi5-touch-home)
 #   - labwc: nagy ablakgombok, ablakszabályok, gyorsbillentyűk a dokkhoz
-#   - alsó dokk (waybar): Vissza, Kezdőlap, nyitott appok, billentyűzet, Bezárás
+#   - alsó navigációs sáv (waybar): Vissza, Kezdőlap, Appváltó, Billentyűzet, Bezárás, Gyorsbeállítások
 #   - kézmozdulatok (lisgd), magyar képernyő-billentyűzet (squeekboard)
 #   - magyar nyelv (felület, Chromium, opcionális GNOME appok)
 # =====================================================================
@@ -129,6 +129,9 @@ install -m 644 "$SRC/src/weather.py" "$APP/weather.py"
 install -m 644 "$SRC/src/app_icons.py" "$APP/app_icons.py"
 install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
+install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
+install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
+install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
 install -m 644 "$SRC/src/volume_popover.py" "$APP/volume_popover.py"
 install -m 644 "$SRC/src/power_menu.py" "$APP/power_menu.py"
@@ -316,6 +319,7 @@ cleanup() {
     pkill -u "$ME" -x wayvnc && hit=1
     pkill -u "$ME" -f "$APP/launcher.py" && hit=1
     pkill -u "$ME" -f "$APP/keyclick.py" && hit=1
+    pkill -u "$ME" -f "$APP/waybar_nav.py" && hit=1
     pkill -u "$ME" -f "$APP/gestures.sh" && hit=1
     pkill -u "$ME" -f "$APP/close-visible.sh" && hit=1
     [ "$hit" = 1 ] && sleep 0.5 || true
@@ -488,19 +492,8 @@ fi
 $B call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b "$V"
 EOF
 
-# Dokk "Bezárás": csak akkor látszik, ha egy app ablak aktív.
-cat > "$APP/close-visible.sh.new" <<'EOF'
-#!/bin/sh
-if ! command -v wlrctl >/dev/null 2>&1; then echo "Bezárás"; exec sleep infinity; fi
-prev=x
-while [ -n "${LABWC_PID:-}" ] && kill -0 "$LABWC_PID" 2>/dev/null; do
-    if wlrctl toplevel find state:active >/dev/null 2>&1; then cur="Bezárás"; else cur=""; fi
-    if [ "$cur" != "$prev" ]; then echo "$cur"; prev="$cur"; fi
-    sleep 0.5
-done
-EOF
-chmod 755 "$APP/close-visible.sh.new"
-mv -f "$APP/close-visible.sh.new" "$APP/close-visible.sh"
+# Régi close-visible.sh eltávolítása (v0.3-tól waybar_nav.py figyeli a Wayland topleveleket)
+rm -f "$APP/close-visible.sh"
 
 # Kézmozdulatok (lisgd az érintőképernyőn)
 put_file "$APP/gestures.sh" 755 <<'EOF'
@@ -685,10 +678,14 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   </mouse>
 
   <windowRules>
-    <windowRule identifier="io.pi5touchhome.Launcher" serverDecoration="no"
+    <windowRule identifier="io.pi5touchhome.Launcher" title="Kezdőképernyő" serverDecoration="no"
                 skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">
       <action name="Maximize" />
       <action name="ToggleAlwaysOnBottom" />
+    </windowRule>
+    <windowRule identifier="io.pi5touchhome.Launcher" title="Appváltó" serverDecoration="no"
+                skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">
+      <action name="Maximize" />
     </windowRule>
     <windowRule identifier="chrom*"><action name="Maximize" /></windowRule>
 <!--ANDROID-WINDOW-RULES-->
@@ -713,53 +710,42 @@ chmod 644 "$APP/labwc/rc.xml.new"
 mv -f "$APP/labwc/rc.xml.new" "$APP/labwc/rc.xml"
 
 # ---------------------------------------------------------------------
-log "Alsó dokk (waybar)"
+log "Alsó navigációs sáv (waybar)"
 put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 {
   "layer": "top",
   "position": "bottom",
-  "height": 88,
+  "height": 93,
   "spacing": 0,
-  "modules-left": ["custom/back", "custom/home"],
-  "modules-center": ["wlr/taskbar"],
-  "modules-right": ["custom/kb", "custom/close"],
+  "modules-left": ["custom/back", "custom/home", "custom/switcher", "custom/kb"],
+  "modules-right": ["custom/close", "custom/quick"],
 
-  "custom/back":  { "format": "← Vissza",     "tooltip": false,
-                    "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
-  "custom/home":  { "format": "Kezdőlap",     "tooltip": false,
-                    "on-click": "wtype -M logo -k h -m logo" },
-  "custom/kb":    { "format": "Billentyűzet", "tooltip": false,
-                    "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
-  "custom/close": { "exec": "/opt/pi5-touch-home/close-visible.sh", "format": "{}",
-                    "tooltip": false,
-                    "on-click": "wtype -M logo -k F4 -m logo" },
-
-  "wlr/taskbar": {
-    "format": "{icon} {title:.22}",
-    "icon-size": 34,
-    "tooltip": false,
-    "on-click": "minimize-raise",
-    "on-click-middle": "close",
-    "ignore-list": ["io.pi5touchhome.Launcher", "Kezdőképernyő"]
-  }
+  "custom/back":     { "format": "Vissza", "tooltip": false,
+                       "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
+  "custom/home":     { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch home",
+                       "return-type": "json", "format": "{}", "tooltip": false,
+                       "on-click": "wtype -M logo -k h -m logo" },
+  "custom/switcher": { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
+                       "return-type": "json", "format": "{}", "tooltip": false,
+                       "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
+  "custom/kb":       { "format": "Billentyűzet", "tooltip": false,
+                       "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
+  "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
+                       "return-type": "json", "format": "{}", "tooltip": false,
+                       "on-click": "wtype -M logo -k F4 -m logo" },
+  "custom/quick":    { "format": "Gyorsbeállítások", "tooltip": false,
+                       "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }
 }
 EOF
 
-put_file "$APP/waybar/style.css" 644 <<'EOF'
-* { font-family: "Ubuntu Sans", sans-serif; font-size: 30px; font-weight: 600;
-    border: none; border-radius: 0; min-height: 0; box-shadow: none; }
-window#waybar { background: #0b0f14; color: #e8edf2; }
-#custom-back, #custom-home, #custom-kb, #custom-close {
-    padding: 0 40px; color: #e8edf2; background: transparent; }
-#custom-back:hover, #custom-home:hover, #custom-kb:hover, #custom-close:hover {
-    background: #1b232d; }
-#custom-home, #custom-kb { border-left: 2px solid #1e2732; }
-#custom-close { border-left: 2px solid #1e2732; color: #ff7a52; }
-#taskbar button { padding: 0 26px; color: #7d8894; background: transparent;
-                  border-bottom: 5px solid transparent; }
-#taskbar button.active { color: #e8edf2; border-bottom: 5px solid #e8edf2; }
-#taskbar button:hover { background: #1b232d; }
+PYTHONPATH="$APP" python3 - "$APP/waybar/style.css.new" "$APP/icons" <<'EOF'
+import sys
+import design
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(design.build_waybar_css(1.0, "dark", icon_dir=sys.argv[2]) + "\n")
 EOF
+chmod 644 "$APP/waybar/style.css.new"
+mv -f "$APP/waybar/style.css.new" "$APP/waybar/style.css"
 
 # ---------------------------------------------------------------------
 log "dconf / squeekboard alapbeállítások"

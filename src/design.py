@@ -33,6 +33,7 @@ TYPE = {
     "rail_sub": (15, 400, False),   # kategória élő összefoglalója
     "dock_name": (14, 600, False),  # app neve az alsó dokkban
     "dock_sub": (13, 400, False),   # dokk élő alcím / apró időjárás-sor (min. 13 dp)
+    "wb_label": (13, 600, False),   # alsó navigációs sáv (waybar) gomb-felirat
 }
 SPACE = (2, 4, 8, 12, 16, 20, 24, 32, 40)
 SIZE = {
@@ -72,10 +73,18 @@ SIZE = {
     "vol_seg": 18,            # gyorspanel csúszka szegmensmagasság
     "vol_seg_cur": 36,        # gyorspanel aktív csúszka-szegmens magassága
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
+    "wb_height": 62,          # alsó navigációs sáv (waybar) magassága
+    "wb_btn_h": 56,           # alsó sáv gomb magassága (≥ 56 dp érintési cél)
+    "wb_btn_min_w": 88,       # alsó sáv gomb minimális szélessége
+    "wb_icon": 22,            # alsó sáv saját vonalas ikonméret
+    "switcher_w": 580,        # ideiglenes Appváltó panel szélessége
+    "switcher_row_h": 68,     # Appváltó ablak-sor magassága
+    "switcher_icon": 40,      # Appváltó sor ikon-keret mérete
 }
 RADIUS = {
     "surface": 0,         # lap és sáv: a képernyő széléig érő felület
     "glass": 18,          # áttetsző üvegkártya, párbeszédpanel és alsó dokk
+    "wb_btn": 12,         # alsó navigációs sáv gombjai
     "group": 10,          # sorlemez (szakasz) külső sarkai, kiválasztott kategória
     "control": 8,         # amit ujjal nyomsz: gomb, kapcsoló, választó
     "inner": 6,           # elem az elemen belül: választó opció, kapcsoló gombja
@@ -167,6 +176,9 @@ def palette(name, accent=None):
     day = acc_text
     night = pth_theme.accent_colors(False, accent)[0]
     sel = mix(rail, day, 0.16) if light else mix(sheet, night, 0.24)
+    wb_bg = mix(sheet, plate, 0.35) if light else "#121c28"
+    wb_active_bg = mix(wb_bg, day, 0.16) if light else mix(wb_bg, night, 0.24)
+    wb_active_fg = mix(day, fg, 0.48) if light else mix(night, "#ffffff", 0.70)
     return {
         "rail": rail,
         "rail_fg": fg,
@@ -217,6 +229,19 @@ def palette(name, accent=None):
         "warn_fg": "#111111",
         "dot_linux": pth_theme.DOT_LINUX,
         "dot_app": pth_theme.DOT_APP,
+        # Alsó navigációs sáv (waybar)
+        "wb_bg": wb_bg,
+        "wb_border": mix(sheet, fg, 0.14) if light else "#253344",
+        "wb_fg": fg,
+        "wb_dim": mix(fg, wb_bg, 0.38),
+        "wb_press": mix(wb_bg, fg, 0.10),
+        "wb_active_bg": wb_active_bg,
+        "wb_active_fg": wb_active_fg,
+        "wb_active_border": day if light else night,
+        "wb_active_press": mix(wb_active_bg, fg, 0.08 if light else 0.10),
+        "wb_close_bg": mix(wb_bg, fg, 0.06 if light else 0.07),
+        "wb_close_fg": mix(fg, wb_bg, 0.14 if light else 0.16),
+        "wb_close_press": mix(wb_bg, fg, 0.14),
     }
 
 
@@ -404,6 +429,18 @@ window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
 .ds .ds-modal-btn label { font-size: 17px; font-weight: 600; }
 .ds .ds-modal-note { font-size: 14px; }
 
+window.ds-switcher-win,
+window.ds-switcher-win.ds.ds-light,
+window.ds-switcher-win.ds.ds-dark { background: transparent; background-image: none; }
+.ds .ds-switcher-panel { min-width: 580px; padding: 20px 22px; border-radius: 18px;
+    border: 1px solid transparent; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+.ds .ds-switcher-scroll { border-radius: 10px; }
+.ds .ds-switcher-row { min-height: 68px; padding: 8px 10px 8px 14px; }
+.ds .ds-switcher-title { font-size: 18px; font-weight: 600; }
+.ds .ds-switcher-sub { font-size: 14px; }
+.ds .ds-switcher-close { min-width: 48px; min-height: 48px; border-radius: 10px; }
+.ds .ds-switcher-empty { padding: 24px 16px; }
+
 .ds.ds-vol-backdrop { background: transparent; }
 .ds .ds-vol-wrap { border-radius: 18px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28); }
 .ds .ds-vol-card { padding: 14px 16px; }
@@ -575,6 +612,16 @@ COLORS = """
 {T} .ds-modal-title {{ color: {fg}; }}
 {T} .ds-modal-sub, {T} .ds-modal-note {{ color: {dim}; }}
 {T} .ds-modal-count {{ color: {accent_mark}; }}
+{T} .ds-switcher-panel {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
+{T} .ds-switcher-scroll {{ background: {sheet}; }}
+{T} .ds-switcher-row {{ background: {plate}; }}
+{T} button.ds-switcher-row-btn {{ background: transparent; color: {fg}; }}
+{T} button.ds-switcher-row-btn:active {{ background: {plate_press}; }}
+{T} .ds-switcher-title {{ color: {fg}; }}
+{T} .ds-switcher-sub {{ color: {dim}; }}
+{T} .ds-switcher-close {{ background: {fill}; color: {fg}; }}
+{T} .ds-switcher-close:active {{ background: {fill_press}; }}
+{T} .ds-switcher-badge-active {{ color: {accent_mark}; }}
 {T} .ds-vol-title, {T} .ds-vol-pct {{ color: {glass_fg}; }}
 {T} .ds-vol-out {{ color: {glass_dim}; }}
 {T} .ds-vol-level .ds-seg {{ background: {vol_seg_off}; }}
@@ -643,3 +690,134 @@ def build_css(ui_scale, accent=None):
     for name in ("light", "dark"):
         out.append(COLORS.format(T=f".ds.ds-{name}", name=name, **palette(name, accent)))
     return "\n".join(out)
+
+
+WAYBAR_STATIC = """
+* {{
+    font-family: "Ubuntu Sans", sans-serif;
+    font-size: {lbl_px}px;
+    font-weight: 600;
+    border: none;
+    border-radius: 0;
+    min-height: 0;
+    box-shadow: none;
+    text-shadow: none;
+}}
+window#waybar {{
+    background-color: {wb_bg};
+    color: {wb_fg};
+    border-top: {border_px}px solid {wb_border};
+}}
+#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-close, #custom-quick {{
+    min-height: {btn_h}px;
+    min-width: {btn_min_w}px;
+    margin: {margin_y}px {margin_x}px;
+    padding: {pad_top}px {pad_x}px {pad_bot}px {pad_x}px;
+    border-radius: {rad_px}px;
+    border: {border_px}px solid transparent;
+    color: {wb_fg};
+    background-color: transparent;
+    background-repeat: no-repeat;
+    background-position: center {icon_top}px;
+    background-size: {icon_px}px {icon_px}px;
+}}
+#custom-back {{
+    margin-left: {edge_x}px;
+    background-image: url("{icon_dir}/nav_back.svg");
+}}
+#custom-home {{
+    background-image: url("{icon_dir}/kezdolap.svg");
+}}
+#custom-switcher {{
+    background-image: url("{icon_dir}/nav_switcher.svg");
+}}
+#custom-kb {{
+    background-image: url("{icon_dir}/nav_keyboard.svg");
+}}
+#custom-close {{
+    background-color: {wb_close_bg};
+    color: {wb_close_fg};
+    background-image: url("{icon_dir}/nav_close.svg");
+}}
+#custom-quick {{
+    margin-right: {edge_x}px;
+    padding-left: {quick_pad_x}px;
+    padding-right: {quick_pad_x}px;
+    background-image: url("{icon_dir}/nav_quick.svg");
+}}
+#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover {{
+    background-color: {wb_press};
+}}
+#custom-close:hover {{
+    background-color: {wb_close_press};
+}}
+#custom-home.active, #custom-home.active:hover {{
+    background-color: {wb_active_bg};
+    color: {wb_active_fg};
+    border-color: {wb_active_border};
+    font-weight: 700;
+    background-image: url("{icon_dir}/kezdolap_active.svg");
+}}
+#custom-switcher.active, #custom-switcher.active:hover {{
+    background-color: {wb_active_bg};
+    color: {wb_active_fg};
+    border-color: {wb_active_border};
+    font-weight: 700;
+    background-image: url("{icon_dir}/nav_switcher_active.svg");
+}}
+"""
+
+
+def waybar_icon_specs(theme_name, accent=None):
+    """A waybar saját vonalas SVG-ikonjainak (kimeneti fájlnév, forrás SVG név, szín) listája."""
+    pal = palette("light" if theme_name == "light" else "dark", accent)
+    return (
+        ("nav_back.svg", "nav_back", pal["wb_fg"]),
+        ("kezdolap.svg", "kezdolap", pal["wb_fg"]),
+        ("kezdolap_active.svg", "kezdolap", pal["wb_active_fg"]),
+        ("nav_switcher.svg", "nav_switcher", pal["wb_fg"]),
+        ("nav_switcher_active.svg", "nav_switcher", pal["wb_active_fg"]),
+        ("nav_keyboard.svg", "nav_keyboard", pal["wb_fg"]),
+        ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
+        ("nav_quick.svg", "nav_quick", pal["wb_fg"]),
+    )
+
+
+def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons"):
+    """A téma- és kiemelőszín-követő waybar CSS előállítása az adott UI_SCALE-hez."""
+    tname = "light" if theme_name == "light" else "dark"
+    pal = palette(tname, accent)
+    f = dp_factor(ui_scale)
+
+    def sc(v):
+        return max(1, int(abs(v) * f + 0.5)) if v > 0 else 0
+
+    bar_h = sc(SIZE["wb_height"])
+    btn_h = max(sc(SIZE["wb_btn_h"]), bar_h - 2 * sc(3))
+    margin_y = max(1, (bar_h - btn_h) // 2)
+    border_px = sc(1)
+    icon_px = sc(SIZE["wb_icon"])
+    icon_top = sc(6)
+    pad_top = icon_top + icon_px + sc(3)
+    pad_bot = sc(5)
+    # GTK3 CSS-ben a min-height a tartalomdobozra vonatkozik (a padding/border külön adódik hozzá),
+    # így a gomb külső magassága lesz pontosan btn_h (56 dp), a teljes sáv pedig bar_h (62 dp).
+    content_min_h = max(1, btn_h - pad_top - pad_bot - 2 * border_px)
+    return WAYBAR_STATIC.format(
+        lbl_px=sc(TYPE["wb_label"][0]),
+        border_px=border_px,
+        btn_h=content_min_h,
+        btn_min_w=sc(SIZE["wb_btn_min_w"]),
+        margin_y=margin_y,
+        margin_x=sc(4),
+        pad_top=pad_top,
+        pad_x=sc(12),
+        quick_pad_x=sc(14),
+        pad_bot=pad_bot,
+        rad_px=sc(RADIUS["wb_btn"]),
+        icon_top=icon_top,
+        icon_px=icon_px,
+        edge_x=sc(12),
+        icon_dir=str(icon_dir).rstrip("/"),
+        **pal,
+    )

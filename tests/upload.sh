@@ -8,11 +8,9 @@ TMP="$(mktemp -d)"
 python - "$D/config.sh" "$TMP" <<'PY'
 import re, sys, os
 s = open(sys.argv[1], encoding="utf-8").read(); out = sys.argv[2]
-for path in ["labwc/rc.xml", "labwc/themerc-override", "labwc/autostart", "waybar/config.jsonc", "waybar/style.css"]:
+for path in ["labwc/rc.xml", "labwc/themerc-override", "labwc/autostart", "waybar/config.jsonc"]:
     pat = r'(?:cat > |put_file )"\$APP/' + re.escape(path) + r'(?:\.tpl)?"[^\n]*<<' + "'EOF'\n(.*?)\nEOF\n"
     t = re.search(pat, s, re.S).group(1) + "\n"
-    if path.endswith("config.jsonc"):
-        t = t.replace('"exec": "/opt/pi5-touch-home/close-visible.sh"', '"exec": "echo Bezárás"')
     os.makedirs(os.path.join(out, os.path.dirname(path)), exist_ok=True)
     open(os.path.join(out, path), "w", encoding="utf-8", newline="\n").write(t)
 PY
@@ -32,6 +30,6 @@ scp -q "$D/tests/run-headless.sh" "$D/tests/perf.sh" "$D/tests/test-clock.sh" "$
 scp -q "$D"/tests/unit/*.py "$PI":.cache/pi5-touch-home-test/unit/
 scp -q "$D"/src/yt-ext/* "$PI":.cache/pi5-touch-home-test/src/yt-ext/
 scp -q "$D"/src/icons/*.svg "$D/src/icons/LICENSE.md" "$PI":.cache/pi5-touch-home-test/src/icons/
-scp -q "$D/src/launcher.py" "$D/src/settings.py" "$D/src/pth_fwcfg.py" "$D/src/android.py" "$D/src/android_sleep.py" "$D/src/android_ui.py" "$D/src/app_filter.py" "$D/src/mime_defaults.py" "$D/src/nav.py" "$D/src/waydroid_input.py" "$D/src/waydroid_pyclip.py" "$D/src/theme.py" "$D/src/design.py" "$D/src/ds.py" "$D/src/wallpaper.py" "$D/src/weather.py" "$D/src/app_icons.py" "$D/src/apps_page.py" "$D/src/running_apps.py" "$D/src/settings_frame.py" "$D/src/netops.py" "$D/src/settings_net.py" "$D/src/settings_sound.py" "$D/src/settings_home.py" "$D/src/settings_android.py" "$D/src/settings_services.py" "$D/src/settings_place.py" "$D/src/settings_system.py" "$D/src/settings_dev.py" "$D/src/locate.py" "$D/src/audio.py" "$D/src/volume_popover.py" "$D/src/power_menu.py" "$D/src/preload.py" "$D/src/post_update.py" "$D/src/perf.py" "$D/src/services_ui.py" "$D/src/speaker.py" "$D/src/tiles.py" "$D/src/first_run.py" "$D/src/updates.py" "$D/src/app_update.py" "$D/src/keyclick.py" "$D/src/keyclick_feedback.py" "$D/src/bt-reconnect.py" "$D/src/display.py" "$D/src/pi5-touch-home-root" "$D/src/pi5-touch-home-check" "$D/src/pi5-touch-home-uninstall" "$D/src/pi5-touch-home-measure" "$PI":.cache/pi5-touch-home-test/src/
+scp -q "$D/src/launcher.py" "$D/src/settings.py" "$D/src/pth_fwcfg.py" "$D/src/android.py" "$D/src/android_sleep.py" "$D/src/android_ui.py" "$D/src/app_filter.py" "$D/src/mime_defaults.py" "$D/src/nav.py" "$D/src/waydroid_input.py" "$D/src/waydroid_pyclip.py" "$D/src/theme.py" "$D/src/design.py" "$D/src/ds.py" "$D/src/wallpaper.py" "$D/src/weather.py" "$D/src/app_icons.py" "$D/src/apps_page.py" "$D/src/running_apps.py" "$D/src/toplevels.py" "$D/src/waybar_nav.py" "$D/src/app_switcher.py" "$D/src/settings_frame.py" "$D/src/netops.py" "$D/src/settings_net.py" "$D/src/settings_sound.py" "$D/src/settings_home.py" "$D/src/settings_android.py" "$D/src/settings_services.py" "$D/src/settings_place.py" "$D/src/settings_system.py" "$D/src/settings_dev.py" "$D/src/locate.py" "$D/src/audio.py" "$D/src/volume_popover.py" "$D/src/power_menu.py" "$D/src/preload.py" "$D/src/post_update.py" "$D/src/perf.py" "$D/src/services_ui.py" "$D/src/speaker.py" "$D/src/tiles.py" "$D/src/first_run.py" "$D/src/updates.py" "$D/src/app_update.py" "$D/src/keyclick.py" "$D/src/keyclick_feedback.py" "$D/src/bt-reconnect.py" "$D/src/display.py" "$D/src/pi5-touch-home-root" "$D/src/pi5-touch-home-check" "$D/src/pi5-touch-home-uninstall" "$D/src/pi5-touch-home-measure" "$PI":.cache/pi5-touch-home-test/src/
 ssh "$PI" 'chmod +x ~/.cache/pi5-touch-home-test/*.sh ~/.cache/pi5-touch-home-test/src/pi5-touch-home-root'
 rm -rf "$TMP"; echo "kész"

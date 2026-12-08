@@ -32,6 +32,13 @@ import sys
 import tempfile
 import time
 
+try:
+    import design as pth_design
+    import settings as pth_settings
+except ImportError:  # pragma: no cover - izolált tesztkörnyezet
+    pth_design = None
+    pth_settings = None
+
 BASE_W = 1920
 DEFAULT_MODE = "1280x720"
 CHOICES = [(1920, 1080), (1280, 720)]
@@ -295,6 +302,81 @@ def _active_dims(st, cur=None):
     return parse_mode(st["mode"])
 
 
+def _waybar_theme_and_accent():
+    """Feloldja az aktuális (theme_name, accent) párt a waybar stílusához."""
+    cfg = pth_settings.load() if pth_settings is not None else {}
+    demo_t = os.environ.get("PTH_DEMO_THEME")
+    mode = demo_t if demo_t in ("light", "dark", "auto") else (
+        pth_design.theme_mode(cfg) if pth_design is not None else "auto"
+    )
+    if mode in ("light", "dark"):
+        tname = mode
+    else:
+        # Gyors becslés indításkor; a launcher _recolor() a valódi napállással finomítja
+        hr = time.localtime().tm_hour
+        tname = "light" if 7 <= hr < 18 else "dark"
+    disp = (cfg.get("display") or {}) if isinstance(cfg, dict) else {}
+    accent = os.environ.get("PTH_ACCENT") or disp.get("accent")
+    return tname, accent
+
+
+def _icon_source_dir():
+    tpl_icons = os.path.join(TPL, "icons")
+    if os.path.isdir(tpl_icons):
+        return tpl_icons
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
+
+
+def sync_waybar_style(s, theme_name=None, accent=None):
+    """Legenerálja a téma- és kiemelőszín-követő waybar style.css-t és az SVG ikonokat.
+
+    Visszaadja, hogy változott-e bármelyik fájl.
+    """
+    if pth_design is None:
+        return False
+    if theme_name not in ("light", "dark"):
+        theme_name, def_acc = _waybar_theme_and_accent()
+        if accent is None:
+            accent = def_acc
+    dst = os.path.join(CFG_DIR, "waybar")
+    icons_dst = os.path.join(dst, "icons")
+    os.makedirs(icons_dst, exist_ok=True)
+    src_icons = _icon_source_dir()
+    icon_px = max(1, int(pth_design.SIZE["wb_icon"] * pth_design.dp_factor(s) + 0.5))
+    changed = False
+    for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name, accent):
+        src_p = os.path.join(src_icons, f"{svg_name}.svg")
+        try:
+            svg_src = _read_text(src_p)
+            rendered = pth_design.icon_svg(svg_src, color, icon_px)
+            changed |= write(os.path.join(icons_dst, out_name), rendered)
+        except (OSError, ValueError):
+            pass
+    css = pth_design.build_waybar_css(s, theme_name, accent, icon_dir=icons_dst)
+    changed |= write(os.path.join(dst, "style.css"), css)
+    return changed
+
+
+def reload_waybar():
+    """Újratölti a futó waybar stílusát és ikonjait (SIGUSR2)."""
+    if os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
+        return
+    run(["pkill", "-USR2", "-u", str(os.getuid()), "-x", "waybar"], 3)
+
+
+def sync_waybar_theme(theme_name, accent=None, reload_bar=True):
+    """Téma- vagy kiemelőszín-váltáskor frissíti a waybar CSS-t és újratölti a sávot."""
+    st = state()
+    cur = current()
+    w, _h = _active_dims(st, cur=cur)
+    s = ui_scale(w, st["scale_factor"])
+    if sync_waybar_style(s, theme_name=theme_name, accent=accent):
+        if reload_bar:
+            reload_waybar()
+        return True
+    return False
+
+
 def generate(s, factor, width=None, height=None):
     """Minden méretfüggő beállítás a megadott UI_SCALE-hez. Visszaadja, hogy a
     labwc beállításai változtak-e (akkor labwc --reconfigure kell)."""
@@ -307,15 +389,24 @@ def generate(s, factor, width=None, height=None):
         w, h = int(width), int(height)
 
     # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
-    dock_h = max(1, round(88 * s))
+    dock_h = (pth_design.dp(pth_design.SIZE["wb_height"], s)
+              if pth_design is not None else max(1, round(93 * s)))
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
         conf = _read_text(os.path.join(src, "config.jsonc"))
+        app_dir = os.environ.get("PTH_APP_DIR")
+        if app_dir:
+            for mod in ("nav.py", "waybar_nav.py"):
+                conf = conf.replace(f"/opt/pi5-touch-home/{mod}", os.path.join(app_dir, mod))
         conf = re.sub(r'("(?:height|icon-size)":\s*)(\d+)',
                       lambda m: f"{m.group(1)}{px(int(m.group(2)), s)}", conf)
         write(os.path.join(dst, "config.jsonc"), conf)
-        write(os.path.join(dst, "style.css"),
-              scale_px(_read_text(os.path.join(src, "style.css")), s))
+        if pth_design is not None:
+            tname, accent = _waybar_theme_and_accent()
+            sync_waybar_style(s, theme_name=tname, accent=accent)
+        else:
+            write(os.path.join(dst, "style.css"),
+                  scale_px(_read_text(os.path.join(src, "style.css")), s))
         try:
             wb = json.loads(conf)
             if isinstance(wb.get("height"), int) and wb["height"] > 0:
