@@ -479,13 +479,13 @@ cat > /etc/systemd/user/pi5-touch-home-launcher.service <<'EOF'
 [Unit]
 Description=Pi5 Touch Home kezdokepernyo
 PartOf=graphical-session.target
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/opt/pi5-touch-home/launcher-watchdog.sh --once
 Restart=on-failure
 RestartSec=1
 RestartForceExitStatus=SIGTERM
-StartLimitIntervalSec=0
 EOF
 
 # Chromium Preferences javítása (snap profil)
