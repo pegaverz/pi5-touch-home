@@ -4,7 +4,7 @@
 GTK nélkül importálható és tesztelhető.
 
 Alparancsok:
-  waybar_nav.py watch <home|switcher|close>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
+  waybar_nav.py watch <home|switcher|close|rotate>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
   waybar_nav.py switcher                      Appváltó panel nyitása / zárása
   waybar_nav.py quick-settings                Gyorsbeállítások (egyelőre hangerő-gyorspanel)
 """
@@ -83,6 +83,11 @@ def module_payload(kind, launcher_state, windows):
     if kind == "switcher":
         is_open = bool((launcher_state or {}).get("switcher_open"))
         return {"text": "\u200b", "tooltip": "Appváltó", "class": "active" if is_open else "inactive"}
+    if kind == "rotate":
+        w = pth_toplevels.active_window(windows)
+        vis = bool(w) and pth_toplevels.is_android_app_id(w.get("app_id"))
+        return {"text": "​" if vis else "", "tooltip": "Álló / fekvő",
+                "class": "visible" if vis else "hidden"}
     if kind == "close":
         act = pth_toplevels.has_active_app_window(windows)
         return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
@@ -102,7 +107,7 @@ def _emit(last_line, kind, launcher_state, windows):
 
 
 def cmd_watch(kind):
-    if kind not in ("home", "switcher", "close"):
+    if kind not in ("home", "switcher", "close", "rotate"):
         print(f"Ismeretlen modul: {kind}", file=sys.stderr)
         return 64
 
@@ -210,7 +215,7 @@ def main(argv):
         return cmd_switcher()
     if len(argv) >= 2 and argv[1] == "quick-settings":
         return cmd_quick_settings()
-    print("Használat: waybar_nav.py watch <home|switcher|close> | switcher | quick-settings", file=sys.stderr)
+    print("Használat: waybar_nav.py watch <home|switcher|close|rotate> | switcher | quick-settings", file=sys.stderr)
     return 64
 
 

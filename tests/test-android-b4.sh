@@ -46,7 +46,7 @@ fh = os.path.join(tmp, "h1")
 os.makedirs(os.path.join(fh, ".config/pi5-touch-home/waybar"), exist_ok=True)
 open(os.path.join(fh, ".config/pi5-touch-home/display.json"), "w").write('{"mode": "1920x1080", "scale_factor": 1.0}')
 open(os.path.join(fh, ".config/pi5-touch-home/waybar/config.jsonc"), "w").write('{"height": 88}')
-assert android.recommended_density(fh) == 242
+assert android.recommended_density(fh) == 246
 
 cfg_p = os.path.join(tmp, "waydroid.cfg")
 prop_p = os.path.join(tmp, "waydroid_base.prop")
@@ -56,13 +56,13 @@ assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is True
 assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is False
 prop_txt = open(prop_p).read()
 assert "qemu.hw.mainkeys=1\n" in prop_txt
-assert "ro.sf.lcd_density=242\n" in prop_txt
+assert "ro.sf.lcd_density=246\n" in prop_txt
 assert "persist.waydroid.multi_windows=false\n" in prop_txt
 assert "persist.waydroid.no_background_subsurface=true\n" in prop_txt
 cfg_txt = open(cfg_p).read()
 assert "persist.waydroid.multi_windows = false\n" in cfg_txt
 assert "persist.waydroid.no_background_subsurface = true\n" in cfg_txt
-print("  OK: dinamikus sűrűség (1080p->242) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
+print("  OK: dinamikus sűrűség (1080p->246) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
 
 # 1b. settings.py validálás (sleep_minutes, app_modes, keep_enabled_apps)
 sf = os.path.join(fh, ".config/pi5-touch-home/settings.json")
@@ -86,12 +86,12 @@ assert settings.load(sf)["android"]["sleep_minutes"] == 30
 print("  OK: settings.py android mezők validálása")
 
 # 1c. labwc álló/fekvő ablakgeometria, felső sáv magasság és ideiglenes toggle_window
-assert display.titlebar_height(0.6667) == 54
-assert display.titlebar_height(1.0) == 80
+assert display.titlebar_height(0.6667) == 44
+assert display.titlebar_height(1.0) == 66
 assert display.portrait_geometry(1280, 720, 59, bar_h=54) == (372, 607, 454)
 assert display.portrait_geometry(1920, 1080, 88, bar_h=80) == (558, 912, 681)
-assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("portrait", 558, 912)
-assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 912)
+assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("portrait", 558, 926)
+assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 926)
 kb_720 = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
 assert 'key="W-A-l"' in kb_720 and 'key="W-A-r"' in kb_720 and 'key="W-A-p"' in kb_720
 assert '<query identifier="waydroid*" />' in kb_720
@@ -384,7 +384,8 @@ import display
 s = open(cfg, encoding="utf-8").read()
 rc_m = re.search(r"(?:cat > |put_file )\"\$APP/labwc/rc\.xml(?:\.tpl)?\"[^\n]*<<'EOF'\n(.*?)\nEOF\n", s, re.S)
 assert rc_m and "<!--ANDROID-WINDOW-RULES-->" in rc_m.group(1) and "<!--ANDROID-KEYBINDS-->" in rc_m.group(1)
-assert "<layout>:iconify,max,close</layout>" in rc_m.group(1)
+assert "<layout>icon:shade,desk,max,iconify,menu,close</layout>" in rc_m.group(1)
+assert "<name>pi5-touch-home</name>" in rc_m.group(1)
 assert '<context name="Iconify">' in rc_m.group(1)
 assert '<context name="Maximize">' in rc_m.group(1)
 assert '<context name="Close">' in rc_m.group(1)
@@ -560,7 +561,7 @@ TUNE_RC=$?
 if [ "$TUNE_RC" -eq 0 ] &&
    [ -f "$AT/state/waydroid-tuned" ] &&
    [ -f "$AT/data/.pth-tuned" ] &&
-   grep -q 'ro.sf.lcd_density=242' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'ro.sf.lcd_density=246' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.sys.locale=hu-HU' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.multi_windows=false' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.no_background_subsurface=true' "$AT/wd/waydroid_base.prop" &&
@@ -570,11 +571,11 @@ if [ "$TUNE_RC" -eq 0 ] &&
    [ "$(cat "$AT/data/persist_sys_locale")" = "hu-HU" ] &&
    [ "$(cat "$AT/data/system_locales")" = "hu-HU" ] &&
    [ "$(cat "$AT/data/display_size_forced")" = "null" ] &&
-   [ "$(cat "$AT/data/density")" = "242" ] &&
+   [ "$(cat "$AT/data/density")" = "246" ] &&
    [ "$(cat "$AT/data/window_animation_scale")" = "0.5" ] &&
    grep -q 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs" &&
    grep -q 'package:com.android.deskclock' "$AT/data/enabled_pkgs"; then
-    ok "android-tune friss adatkönyvtáron (242 dpi, hu-HU, multi_windows=false, 0.5x anim, takarítás)"
+    ok "android-tune friss adatkönyvtáron (246 dpi, hu-HU, multi_windows=false, 0.5x anim, takarítás)"
 else
     bad "android-tune friss adatkönyvtáron (rc=$TUNE_RC)"
 fi

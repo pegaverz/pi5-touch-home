@@ -357,6 +357,21 @@ class WaylandToplevelClient:
         self._wait_sync(sync, timeout=timeout)
         return True
 
+    def set_fullscreen(self, handle_id, on=True, timeout=1.0):
+        """Valódi (kompozitor-szintű) teljes képernyő be / ki: a labwc ilyenkor a fejlécet és
+        az alsó sávot is elrejti. zwlr_foreign_toplevel_handle_v1 v2+: set_fullscreen(8)
+        (kimenet nélkül = az ablak saját kimenete) / unset_fullscreen(9)."""
+        if handle_id not in self.handles:
+            return False
+        if on:
+            pkt = _wl_msg(handle_id, 8, struct.pack("<I", 0))
+        else:
+            pkt = _wl_msg(handle_id, 9)
+        sync = self._alloc_id()
+        self.sock.sendall(pkt + _wl_msg(1, 0, struct.pack("<I", sync)))
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
     def close_handle(self, handle_id, timeout=1.0):
         if handle_id not in self.handles:
             return False
@@ -447,6 +462,35 @@ def close_window(target):
         if hid is None:
             return False
         return cli.close_handle(hid)
+    except OSError:
+        return False
+    finally:
+        cli.close_conn()
+
+
+def active_window(windows):
+    """Az aktív, nem Launcher ablak (vagy None)."""
+    for w in windows or ():
+        if is_ignored_window(w.get("app_id"), w.get("title")):
+            continue
+        if w.get("active"):
+            return w
+    return None
+
+
+def set_window_fullscreen(target, on=True):
+    """Teljes képernyő be / ki a kiválasztott ablakon (id vagy app_id + title alapján)."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return True
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        hid = _find_handle_id(cli, target)
+        if hid is None:
+            return False
+        return cli.set_fullscreen(hid, on=on)
     except OSError:
         return False
     finally:

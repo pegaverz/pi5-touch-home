@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – Android teljes képernyő követése (valódi labwc fullscreen).
+
+Ha az előtérben lévő Android app teljes képernyős (immerzív) módba vált – például a
+YouTube videó teljes képernyőre kapcsol –, a Waydroid ablakot valódi kompozitor-szintű
+teljes képernyőre teszi (a labwc ilyenkor a fejlécet és az alsó sávot is elrejti), és
+kilépéskor visszaállítja.
+
+Terhelés: a Wayland ablaklistát eseményvezérelten figyeli (zwlr_foreign_toplevel, 0%
+üresjárati CPU). Az Androidot csak akkor kérdezi, ha Android-ablak van elöl: ilyenkor a
+root segéd `waydroid-fswatch` alparancsa a meglévő tartós lxc-attach csatornán ~1,2 mp-
+enként lekérdezi az állapotot, és csak változáskor küld sort. Alvó (fagyasztott)
+Androidot nem ébreszt.
+
+Kézi kilépés (felső / alsó szélről húzás, Vissza) után nem lép vissza magától, amíg az
+app ki nem lép a saját teljes képernyős módjából (a nav.py ezt az állapotfájlból látja).
+
+Parancsok:
+  fullscreen_watch.py            a figyelő (a labwc autostart indítja)
+  fullscreen_watch.py state      a jelenlegi állapotfájl kiírása (hibakereséshez)
+"""
+import json
+import os
+import select
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import toplevels as pth_toplevels
+
+ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
+RETRY_S = 10.0          # a figyelés újraindítása előtt (pl. alvó Android, hiba)
+# Csak a fej nélküli teszthez (PTH_TEST=1): a root segéd helyett ez a parancs adja a sorokat
+TEST_CMD = os.environ.get("PTH_FSWATCH_CMD") if os.environ.get("PTH_TEST") == "1" else None
+LOG_MAX = 64 * 1024
+
+
+def state_path():
+    rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rdir, "pi5-touch-home", "fullscreen.json")
+
+
+def log_path():
+    return os.path.join(os.path.expanduser("~"), ".cache/pi5-touch-home/fullscreen.log")
+
+
+def log(msg):
+    p = log_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.exists(p) and os.path.getsize(p) > LOG_MAX:
+            os.replace(p, p + ".1")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%F %T ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def read_state(path=None):
+    """{"auto": bool, "app_id": str, "android_fs": True/False/None, "suppressed": bool}"""
+    try:
+        with open(path or state_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return {
+                "auto": bool(d.get("auto", False)),
+                "app_id": str(d.get("app_id") or ""),
+                "android_fs": d.get("android_fs") if d.get("android_fs") in (True, False) else None,
+                "suppressed": bool(d.get("suppressed", False)),
+            }
+    except (OSError, ValueError):
+        pass
+    return {"auto": False, "app_id": "", "android_fs": None, "suppressed": False}
+
+
+def write_state(st, path=None):
+    p = path or state_path()
+    parent = os.path.dirname(p) or "."
+    try:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".fullscreen.", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def parse_line(line):
+    """A root segéd egy sora → True / False / None (ismeretlen), vagy "frozen"."""
+    s = (line or b"").strip() if isinstance(line, bytes) else str(line or "").strip().encode()
+    if s == b"fs=1":
+        return True
+    if s == b"fs=0":
+        return False
+    if s == b"frozen":
+        return "frozen"
+    return None
+
+
+def decide(st, android_fs, window_fs):
+    """Tiszta döntési függvény: mit tegyen a figyelő egy új Android-állapotnál.
+
+    st: az eddigi állapot (read_state), android_fs: az app most teljes képernyős-e
+    (True / False / None), window_fs: a Waydroid ablak most labwc-fullscreen-e.
+    Visszaad: (művelet, új állapot), ahol a művelet "enter" | "exit" | None.
+
+    - Az app teljes képernyőre vált → enter (hacsak a felhasználó kézzel ki nem lépett,
+      amíg az app még teljes képernyős volt: „suppressed”).
+    - Az app kilép → exit, de csak ha a teljes képernyőt mi kapcsoltuk be („auto”);
+      a kézzel (⛶) bekapcsoltat nem bántja.
+    - Ismeretlen állapot (None) → semmi.
+    """
+    new = dict(st)
+    prev = st.get("android_fs")
+    if android_fs is None:
+        return None, new
+    new["android_fs"] = android_fs
+    if android_fs is True:
+        if prev is True:
+            return None, new
+        if st.get("suppressed"):
+            return None, new
+        if window_fs:
+            return None, new
+        new["auto"] = True
+        return "enter", new
+    # android_fs is False
+    new["suppressed"] = False
+    if st.get("auto") and window_fs:
+        new["auto"] = False
+        return "exit", new
+    new["auto"] = False
+    return None, new
+
+
+def note_manual_exit(st):
+    """A felhasználó kilépett a teljes képernyőből (gesztus / Vissza): amíg az app maga
+    is teljes képernyős, ne lépjen vissza magától."""
+    new = dict(st)
+    if new.get("android_fs") is True:
+        new["suppressed"] = True
+    new["auto"] = False
+    return new
+
+
+class _Stream:
+    """A root segéd `waydroid-fswatch` folyamata (sorokat ad: fs=1 / fs=0 / fs=? / frozen)."""
+
+    def __init__(self):
+        self.proc = None
+        self.buf = b""
+
+    def start(self):
+        try:
+            cmd = shlex.split(TEST_CMD) if TEST_CMD else ["sudo", "-n", ROOT_HELPER, "waydroid-fswatch"]
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.buf = b""
+            return True
+        except OSError:
+            self.proc = None
+            return False
+
+    def fileno(self):
+        return self.proc.stdout.fileno() if self.proc else -1
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def read_lines(self):
+        """Visszaadja a beolvasott teljes sorokat; üres lista + EOF esetén None."""
+        try:
+            chunk = os.read(self.fileno(), 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            return None
+        self.buf += chunk
+        lines = self.buf.split(b"\n")
+        self.buf = lines.pop()
+        return lines
+
+    def stop(self):
+        if self.proc is None:
+            return
+        try:
+            if self.proc.poll() is None:
+                # sudo a jelzést továbbadja a root segéd python kliensének
+                self.proc.terminate()
+                self.proc.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+        try:
+            self.proc.stdout.close()
+        except (OSError, AttributeError):
+            pass
+        self.proc = None
+
+
+def _android_front(cli):
+    """Az elöl lévő Android ablak handle-je (dict), ha van."""
+    w = pth_toplevels.active_window(cli.snapshot())
+    if w and pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized"):
+        return w
+    return None
+
+
+def run():
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        print("fullscreen_watch: nincs WAYLAND_DISPLAY", file=sys.stderr)
+        return 1
+    if not TEST_CMD and not os.path.isfile(ROOT_HELPER):
+        return 0
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+
+    cli = pth_toplevels.WaylandToplevelClient()
+    try:
+        cli.connect(timeout=2.0)
+    except OSError:
+        return 1
+    stream = _Stream()
+    retry_at = 0.0
+    st = read_state()
+    st.update({"auto": False, "android_fs": None})
+    write_state(st)
+    try:
+        while not cli.finished and not stop:
+            front = _android_front(cli)
+            now = time.monotonic()
+            if front is not None and not stream.alive() and now >= retry_at:
+                if stream.start():
+                    log("figyelés indul: " + str(front.get("app_id")))
+            elif front is None and stream.alive():
+                stream.stop()
+                # A fájlból újra: a nav.py közben jelezhetett kézi kilépést („suppressed”),
+                # azt a memóriabeli másolat nem írhatja felül
+                st = read_state()
+                st["android_fs"] = None
+                write_state(st)
+            fds = [cli.sock.fileno()]
+            if stream.alive():
+                fds.append(stream.fileno())
+            timeout = None
+            if front is not None and not stream.alive():
+                timeout = max(0.2, retry_at - now)
+            try:
+                r, _, _ = select.select(fds, [], [], timeout)
+            except InterruptedError:
+                continue
+            if cli.sock.fileno() in r:
+                cli.pump_nonblocking()
+            if stream.alive() and stream.fileno() in r:
+                lines = stream.read_lines()
+                if lines is None:
+                    stream.stop()
+                    retry_at = time.monotonic() + RETRY_S
+                    continue
+                for ln in lines:
+                    val = parse_line(ln)
+                    if val == "frozen":
+                        stream.stop()
+                        retry_at = time.monotonic() + RETRY_S
+                        break
+                    front = _android_front(cli)
+                    if front is None:
+                        continue
+                    cur = read_state()   # a nav.py közben jelezhetett kézi kilépést
+                    st.update({"suppressed": cur.get("suppressed", False), "auto": cur.get("auto", st.get("auto"))})
+                    action, st = decide(st, val, bool(front.get("fullscreen")))
+                    st["app_id"] = str(front.get("app_id") or "")
+                    if action:
+                        ok = cli.set_fullscreen(front["id"], on=(action == "enter"))
+                        log(f"{action} {'ok' if ok else 'hiba'}: {st['app_id']}")
+                    elif val is None:
+                        log("ismeretlen dumpsys formátum (fs=?) – lásd: pi5-touch-home-root waydroid-info")
+                    write_state(st)
+    finally:
+        stream.stop()
+        cli.close_conn()
+    return 0
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "state":
+        print(json.dumps(read_state(), ensure_ascii=False))
+        return 0
+    if len(argv) == 1:
+        return run()
+    print("Használat: fullscreen_watch.py [state]", file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

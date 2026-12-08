@@ -286,11 +286,10 @@ def titlebar_height(home_dir=None):
             return int(m_bh.group(1)) + 2 * int(m_ph.group(1))
     except OSError:
         pass
+    # Tartalék (nincs még generált téma): a dizájnrendszer 44 dp-s fejléce, padding nélkül
     w, _h, _dock_h, factor = _display_base(home)
     s = round(w / 1920.0 * factor, 4)
-    btn_h = max(48, round(72 * s))
-    pad_h = max(1, round(4 * s))
-    return btn_h + 2 * pad_h
+    return max(44, int(44 * s * 1.5 + 0.5))
 
 
 def _display_base(home_dir=None):

@@ -45,6 +45,7 @@
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
+#   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
 #   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
 #                                                    throttled, órajel, config, hő); a nyers vcgencmd
 #                                                    nincs a sudoersben
@@ -2246,6 +2247,13 @@ waydroid-back)
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
     exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" send back
     ;;
+waydroid-fswatch)
+    # Csak olvas: a tartós lxc-attach csatornán ritkítva figyeli, hogy az előtérbeli
+    # Android app teljes képernyős-e. Alvó (FROZEN) konténert nem ébreszt fel.
+    [ "$#" -eq 1 ] || exit 64
+    [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
+    exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" watch-fs
+    ;;
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64
     command -v waydroid >/dev/null 2>&1 || exit 1
@@ -2255,7 +2263,7 @@ waydroid-info)
     wd_lxc waydroid shell wm size 2>/dev/null | tr -d '\r'
     wd_lxc waydroid shell wm density 2>/dev/null | tr -d '\r'
     wd_lxc waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
-        grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId' | head -n 20
+        grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId|mTopIsFullscreen|mForceShowSystemBars|mTopFullscreenOpaqueWindowState' | head -n 24
     ;;
 dm-guard)
     # Csak egy irányba hat (vissza a greetd-re), ezért a sudoers alatt is ártalmatlan
@@ -2323,7 +2331,7 @@ vcgencmd)
     exec "$VC" "$@"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

@@ -231,14 +231,15 @@ class TestDefaultDisplayResolution(unittest.TestCase):
                 st = display.state()
                 self.assertEqual(st["mode"], "1280x720")
                 self.assertEqual(display.ui_scale(1280, st["scale_factor"]), 0.6667)
-                # Android DPI friss 1280x720-ra: 607 px kliensmagassággal 161 dpi (>= 600 dp)
-                self.assertEqual(android.recommended_density(home), 161)
+                # Android DPI friss 1280x720-ra: a 44 dp-s fejléccel 617 px kliensmagasság →
+                # 164 dpi (>= 600 dp; a v0.3 előtti 54 px-es fejléccel 607 px / 161 dpi volt)
+                self.assertEqual(android.recommended_density(home), 164)
 
                 # Meglévő 1920x1080 beállítás megmarad
                 display.save(display.STATE, {"mode": "1920x1080", "scale_factor": 1.0})
                 st2 = display.state()
                 self.assertEqual(st2["mode"], "1920x1080")
-                self.assertEqual(android.recommended_density(home), 242)
+                self.assertEqual(android.recommended_density(home), 246)  # 926 px kliens (66 px fejléc)
             finally:
                 display.HOME = old_home
                 display.CFG_DIR = old_cfg

@@ -34,6 +34,7 @@ TYPE = {
     "dock_name": (14, 600, False),  # app neve az alsó dokkban
     "dock_sub": (13, 400, False),   # dokk élő alcím / apró időjárás-sor (min. 13 dp)
     "wb_label": (13, 600, False),   # alsó navigációs sáv (waybar) gomb-felirat
+    "wm_title": (15, 600, False),   # ablakfejléc (labwc) címe, Ubuntu Sans félkövér
 }
 SPACE = (2, 4, 8, 12, 16, 20, 24, 32, 40)
 SIZE = {
@@ -80,11 +81,19 @@ SIZE = {
     "switcher_w": 500,        # ideiglenes Appváltó panel szélessége
     "switcher_row_h": 68,     # Appváltó ablak-sor magassága
     "switcher_icon": 40,      # Appváltó sor ikon-keret mérete
+    # Ablakfejléc (labwc): egyetlen magasság minden állapotban (a labwc témája nem tud
+    # külön magasságot a teljes méretű ablaknak), ezért az érintési minimumhoz igazodik
+    "wm_bar": 44,             # fejléc magassága = gombmagasság (≥ 44 dp érintési cél)
+    "wm_btn_w": 48,           # fejlécgomb szélessége (≥ 44 dp; így álló Android-ablakon is kifér mind a 6 gomb)
+    "wm_btn_gap": 2,          # gombok közti rés (a „lapos blokkok, kis réssel” motívum)
+    "wm_pad_x": 4,            # a fejléc széle és az első / utolsó gomb között
+    "wm_glyph": 22,           # vonalas ikon a gomb közepén
 }
 RADIUS = {
     "surface": 0,         # lap és sáv: a képernyő széléig érő felület
     "glass": 18,          # áttetsző üvegkártya, párbeszédpanel és alsó dokk
     "wb_btn": 12,         # alsó navigációs sáv gombjai
+    "wm_window": 10,      # ablakos (nem teljes méretű) ablak felső sarkai a labwc-ben
     "group": 10,          # sorlemez (szakasz) külső sarkai, kiválasztott kategória
     "control": 8,         # amit ujjal nyomsz: gomb, kapcsoló, választó
     "inner": 6,           # elem az elemen belül: választó opció, kapcsoló gombja
@@ -244,6 +253,18 @@ def palette(name, accent=None):
         "wb_close_bg": mix(wb_bg, fg, 0.06 if light else 0.07),
         "wb_close_fg": mix(fg, wb_bg, 0.14 if light else 0.16),
         "wb_close_press": mix(wb_bg, fg, 0.14),
+        # Ablakfejléc (labwc): ugyanaz az anyag, mint az alsó sáv, így az app felül és alul
+        # ugyanabba a keretbe kerül; az aktív ablak fejléce a sáv aktív gombjának
+        # kiemelőszínes árnyalatát kapja (félképernyőn így látszik, melyik ablak a fókuszos)
+        "wm_bg": wb_bg,
+        "wm_active_bg": wb_active_bg,
+        "wm_fg": fg,
+        "wm_dim": mix(fg, wb_bg, 0.40),
+        "wm_border": mix(sheet, fg, 0.14) if light else "#253344",
+        "wm_active_border": day if light else night,
+        "wm_menu_bg": plate,
+        "wm_menu_sel": sel,
+        "wm_menu_line": mix(plate, fg, 0.14),
     }
 
 
@@ -735,7 +756,7 @@ tooltip label {{
     font-weight: 600;
     padding: {tip_pad_y}px {tip_pad_x}px;
 }}
-#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-close, #custom-quick {{
+#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-rotate, #custom-close, #custom-quick {{
     min-height: {btn_h}px;
     min-width: {btn_min_w}px;
     margin: {margin_y}px {margin_x}px;
@@ -767,8 +788,11 @@ tooltip label {{
 #custom-quick {{
     background-image: url("{icon_dir}/nav_quick.svg");
 }}
+#custom-rotate {{
+    background-image: url("{icon_dir}/nav_rotate.svg");
+}}
 {edge_rules}
-#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover {{
+#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-rotate:hover, #custom-quick:hover {{
     background-color: {wb_press};
 }}
 #custom-close:hover {{
@@ -798,6 +822,7 @@ def waybar_icon_specs(theme_name, accent=None):
         ("nav_switcher_active.svg", "nav_switcher", pal["wb_active_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["wb_fg"]),
         ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
+        ("nav_rotate.svg", "nav_rotate", pal["wb_fg"]),
         ("nav_quick.svg", "nav_quick", pal["wb_fg"]),
     )
 
@@ -807,11 +832,11 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
     nav_mods = ["custom/back", "custom/home", "custom/switcher", "custom/kb"]
     if align == "center":
-        m_left, m_center, m_right = [], nav_mods, ["custom/close", "custom/quick"]
+        m_left, m_center, m_right = [], nav_mods, ["custom/rotate", "custom/close", "custom/quick"]
     elif align == "right":
-        m_left, m_center, m_right = ["custom/quick", "custom/close"], [], nav_mods
+        m_left, m_center, m_right = ["custom/quick", "custom/close", "custom/rotate"], [], nav_mods
     else:
-        m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/quick"]
+        m_left, m_center, m_right = nav_mods, [], ["custom/rotate", "custom/close", "custom/quick"]
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
     bar_h = dp(SIZE["wb_height"], ui_scale)
     return {
@@ -847,6 +872,15 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "tooltip": True,
             "tooltip-format": "Billentyűzet",
             "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
+        },
+        # Álló / fekvő: csak Android ablak előtt látszik (a labwc fejléce minden ablakon
+        # ugyanaz, ott nem lehet csak Androidhoz gombot tenni)
+        "custom/rotate": {
+            "exec": f"python3 {app_dir}/waybar_nav.py watch rotate",
+            "return-type": "json",
+            "format": "{}",
+            "tooltip": True,
+            "on-click": f"python3 {app_dir}/android.py toggle-window",
         },
         "custom/close": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch close",
@@ -910,3 +944,130 @@ def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons",
         icon_dir=str(icon_dir).rstrip("/"),
         **pal,
     )
+
+
+# ---------------------------------------------------------------- ablakfejléc (labwc téma)
+# A labwc 0.20 fejlécében hét elem lehet (icon, menu, iconify, max, close, shade, desk), egy
+# közös gombkészlettel minden ablakra. A kiosztás (rc.xml <layout>):
+#   icon : shade, desk, max, iconify, menu, close
+# shade = Teljes képernyő, desk = Félképernyő (bal ↔ jobb), max = Teljes méret,
+# iconify = Kicsinyítés, menu = szándékosan üres, nem reagáló rés a Bezárás előtt (a
+# véletlen bezárás ellen), close = Bezárás a jobb szélen. A gombok funkcióit az rc.xml
+# egérkötései adják (Shade → ToggleFullscreen, AllDesktops → félképernyő, WindowMenu → semmi).
+WM_THEME_NAME = "pi5-touch-home"
+WM_LAYOUT = "icon:shade,desk,max,iconify,menu,close"
+WM_BUTTONS = (
+    # (labwc gombnév, forrás ikon) – a *_toggled változat a gomb másik állapota
+    ("shade", "win_fullscreen"),
+    ("shade_toggled", "win_fullscreen"),
+    ("desk", "win_half"),
+    ("desk_toggled", "win_half"),
+    ("max", "win_max"),
+    ("max_toggled", "win_restore"),
+    ("iconify", "win_min"),
+    ("menu", "win_gap"),
+    ("close", "win_close"),
+)
+
+
+def wm_metrics(ui_scale):
+    """A fejléc képpontméretei az adott UI_SCALE-nél (a labwc themerc egész képpontot vár)."""
+    bar = dp(SIZE["wm_bar"], ui_scale)
+    return {
+        "bar": bar,
+        "btn_w": dp(SIZE["wm_btn_w"], ui_scale),
+        "btn_h": bar,
+        "gap": dp(SIZE["wm_btn_gap"], ui_scale),
+        "pad_x": dp(SIZE["wm_pad_x"], ui_scale),
+        "glyph": dp(SIZE["wm_glyph"], ui_scale),
+        "border": dp(1, ui_scale),
+    }
+
+
+def wm_button_svg(src, color, width, height, glyph):
+    """Egy 24-es rácsú src/icons/*.svg a gomb méretű vászon közepére, adott színnel.
+
+    A vászon pontosan a gomb képpontmérete, így a labwc nem nagyít / torzít, és a
+    vonalvastagság a többi saját ikonnal arányos marad (2 egység a 24-es rácson)."""
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color or ""):
+        raise ValueError(f"érvénytelen szín: {color!r}")
+    m = re.search(r"<svg\b[^>]*>(.*)</svg>", src, re.S)
+    if not m:
+        raise ValueError("nem SVG")
+    inner = m.group(1).replace("currentColor", color)
+    w, h, g = max(1, int(width)), max(1, int(height)), max(1, int(glyph))
+    k = g / 24.0
+    tx, ty = (w - g) / 2.0, (h - g) / 2.0
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+        f'viewBox="0 0 {w} {h}"><g transform="translate({tx:.2f} {ty:.2f}) scale({k:.4f})" '
+        f'fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" '
+        f'stroke-linejoin="round">{inner}</g></svg>\n'
+    )
+
+
+def wm_button_files(icon_sources, ui_scale, theme_name="dark", accent=None):
+    """A labwc téma gombfájljai: {fájlnév: SVG szöveg}.
+
+    icon_sources: {ikonnév: SVG forrás}. Aktív ablakon a szöveg színe, inaktívon a halvány.
+    A *_hover-* fájlok megegyeznek az alappal: így a labwc nem rajzol rá kiemelést, ami
+    érintésnél (az ujj helyén maradó mutató miatt) beragadna."""
+    pal = palette("light" if theme_name == "light" else "dark", accent)
+    met = wm_metrics(ui_scale)
+    out = {}
+    for name, icon in WM_BUTTONS:
+        src = icon_sources[icon]
+        for state, color in (("active", pal["wm_fg"]), ("inactive", pal["wm_dim"])):
+            svg = wm_button_svg(src, color, met["btn_w"], met["btn_h"], met["glyph"])
+            out[f"{name}-{state}.svg"] = svg
+            if name.endswith("_toggled"):
+                out[f"{name}_hover-{state}.svg"] = svg
+                out[f"{name[:-len('_toggled')]}_toggle_hover-{state}.svg"] = svg
+            else:
+                out[f"{name}_hover-{state}.svg"] = svg
+    return out
+
+
+def build_labwc_themerc(ui_scale, theme_name="dark", accent=None):
+    """A labwc themerc-override: méretek a dp-skálából, színek a dizájnrendszer palettájából."""
+    tname = "light" if theme_name == "light" else "dark"
+    pal = palette(tname, accent)
+    met = wm_metrics(ui_scale)
+    rows = [
+        ("border.width", met["border"]),
+        ("window.titlebar.padding.width", met["pad_x"]),
+        ("window.titlebar.padding.height", 0),
+        ("window.button.width", met["btn_w"]),
+        ("window.button.height", met["btn_h"]),
+        ("window.button.spacing", met["gap"]),
+        ("window.button.hover.bg.color", "#00000000"),
+        ("window.button.hover.bg.corner-radius", 0),
+        ("window.label.text.justify", "left"),
+        ("window.active.border.color", pal["wm_active_border"]),
+        ("window.inactive.border.color", pal["wm_border"]),
+        ("window.active.title.bg", "Solid"),
+        ("window.active.title.bg.color", pal["wm_active_bg"]),
+        ("window.inactive.title.bg", "Solid"),
+        ("window.inactive.title.bg.color", pal["wm_bg"]),
+        ("window.active.label.text.color", pal["wm_fg"]),
+        ("window.inactive.label.text.color", pal["wm_dim"]),
+        ("window.active.button.unpressed.image.color", pal["wm_fg"]),
+        ("window.inactive.button.unpressed.image.color", pal["wm_dim"]),
+        # Ablakmenü (az app ikonjára koppintva): érintésre méretezett sorok
+        ("menu.width.min", dp(240, ui_scale)),
+        ("menu.border.width", met["border"]),
+        ("menu.border.color", pal["wm_border"]),
+        ("menu.items.padding.x", dp(16, ui_scale)),
+        ("menu.items.padding.y", dp(13, ui_scale)),
+        ("menu.items.bg.color", pal["wm_menu_bg"]),
+        ("menu.items.text.color", pal["fg"]),
+        ("menu.items.active.bg.color", pal["wm_menu_sel"]),
+        ("menu.items.active.text.color", pal["fg"]),
+        ("menu.separator.width", met["border"]),
+        ("menu.separator.padding.width", dp(12, ui_scale)),
+        ("menu.separator.padding.height", dp(4, ui_scale)),
+        ("menu.separator.color", pal["wm_menu_line"]),
+    ]
+    head = ("# Pi5 Touch Home – a display.py generálja a dizájnrendszerből (design.py), "
+            f"téma: {tname}. Kézzel ne szerkeszd.\n")
+    return head + "".join(f"{k}: {v}\n" for k, v in rows)

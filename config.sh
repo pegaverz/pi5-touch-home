@@ -130,6 +130,7 @@ install -m 644 "$SRC/src/app_icons.py" "$APP/app_icons.py"
 install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
+install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
 install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
@@ -510,8 +511,8 @@ if [ -z "$DEV" ] || [ ! -r "$DEV" ]; then
 fi
 exec lisgd -d "$DEV" -w 1920 -h 1080 \
     -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back" \
-    -g "1,DU,B,*,R,wtype -M logo -k h -m logo" \
-    -g "1,UD,T,*,R,wtype -k Escape"
+    -g "1,DU,B,*,R,python3 /opt/pi5-touch-home/nav.py edge-bottom" \
+    -g "1,UD,T,*,R,python3 /opt/pi5-touch-home/nav.py edge-top"
 EOF
 
 # ---------------------------------------------------------------------
@@ -530,24 +531,44 @@ sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-t
 sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
 sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
 sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'sleep 5; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/fullscreen_watch.py; sleep 5; done' >/dev/null 2>&1 &
 EOF
 
+# Tartalék téma (FullHD-képpontban): a display.py a dizájnrendszerből (design.py) generálja
+# a valódit a felbontáshoz, témához és kiemelőszínhez, a gombképekkel együtt
+# (~/.local/share/themes/pi5-touch-home/labwc/); ez csak akkor él, ha az nem fut le.
 put_file "$APP/labwc/themerc-override" 644 <<'EOF'
-window.button.width: 96
-window.button.height: 72
-window.button.spacing: 6
-window.titlebar.padding.height: 4
-window.titlebar.padding.width: 8
+window.button.width: 72
+window.button.height: 66
+window.button.spacing: 3
+window.titlebar.padding.height: 0
+window.titlebar.padding.width: 6
 border.width: 1
-window.active.border.color: #263140
-window.inactive.border.color: #161d26
-window.active.title.bg.color: #0b0f14
-window.inactive.title.bg.color: #0b0f14
+window.label.text.justify: left
+window.active.border.color: #2d8662
+window.inactive.border.color: #253344
+window.active.title.bg.color: #1a3330
+window.inactive.title.bg.color: #121c28
 window.active.label.text.color: #e8edf2
-window.inactive.label.text.color: #7d8894
+window.inactive.label.text.color: #8f979f
 window.active.button.unpressed.image.color: #e8edf2
-window.inactive.button.unpressed.image.color: #7d8894
-window.button.hover.bg.color: #263140
+window.inactive.button.unpressed.image.color: #8f979f
+window.button.hover.bg.color: #00000000
+EOF
+
+# Ablakmenü: az ablak ikonjára koppintva (a fejléc bal szélén)
+put_file "$APP/labwc/menu.xml" 644 <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu>
+  <menu id="pth-window" label="Ablak">
+    <item label="Bal oldali félre"><action name="SnapToEdge" direction="left" /></item>
+    <item label="Jobb oldali félre"><action name="SnapToEdge" direction="right" /></item>
+    <item label="Teljes méret"><action name="Maximize" /></item>
+    <item label="Teljes képernyő"><action name="ToggleFullscreen" /></item>
+    <separator />
+    <item label="Kicsinyítés"><action name="Iconify" /></item>
+  </menu>
+</openbox_menu>
 EOF
 
 # rc.xml: sablon (.tpl) → gyorsbillentyűk beillesztése → XML-ellenőrzés → atomi csere
@@ -555,14 +576,18 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
 <?xml version="1.0"?>
 <labwc_config>
   <theme>
-    <font place="ActiveWindow"><size>20</size></font>
-    <font place="InactiveWindow"><size>20</size></font>
+    <name>pi5-touch-home</name>
+    <font place="ActiveWindow"><name>Ubuntu Sans</name><size>17</size><weight>semibold</weight></font>
+    <font place="InactiveWindow"><name>Ubuntu Sans</name><size>17</size><weight>semibold</weight></font>
+    <font place="MenuItem"><name>Ubuntu Sans</name><size>17</size></font>
+    <!-- Fejléc (design.py WM_LAYOUT): bal: app ikon + cím; jobb: teljes képernyő (shade),
+         félképernyő (desk), teljes méret, kicsinyítés, üres rés (menu), bezárás -->
     <titlebar>
-      <layout>:iconify,max,close</layout>
-      <showTitle>no</showTitle>
+      <layout>icon:shade,desk,max,iconify,menu,close</layout>
+      <showTitle>yes</showTitle>
     </titlebar>
     <maximizedDecoration>titlebar</maximizedDecoration>
-    <cornerRadius>0</cornerRadius>
+    <cornerRadius>15</cornerRadius>
   </theme>
 
   <resistance>
@@ -637,6 +662,32 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
         <action name="ToggleMaximize" />
       </mousebind>
     </context>
+    <!-- Az app ikonja: kis ablakmenü (félképernyő, teljes méret, teljes képernyő) -->
+    <context name="Icon">
+      <mousebind button="Left" action="Click">
+        <action name="ShowMenu" menu="pth-window"><atCursor>no</atCursor></action>
+      </mousebind>
+      <mousebind button="Right" action="Click"><action name="None" /></mousebind>
+    </context>
+    <!-- ⛶ Teljes képernyő (a „shade” gombhely): sáv és fejléc nélkül -->
+    <context name="Shade">
+      <mousebind button="Left" action="Click"><action name="ToggleFullscreen" /></mousebind>
+    </context>
+    <!-- ▭ Félképernyő (a „desk” gombhely): balra, újabb koppintásra jobbra, majd vissza balra -->
+    <context name="AllDesktops">
+      <mousebind button="Left" action="Click">
+        <action name="If">
+          <query tiled="left" />
+          <then><action name="SnapToEdge" direction="right" /></then>
+          <else><action name="SnapToEdge" direction="left" /></else>
+        </action>
+      </mousebind>
+    </context>
+    <!-- Üres rés a Bezárás előtt (a „menu” gombhely): szándékosan nem csinál semmit -->
+    <context name="WindowMenu">
+      <mousebind button="Left" action="Click"><action name="None" /></mousebind>
+      <mousebind button="Right" action="Click"><action name="None" /></mousebind>
+    </context>
     <context name="Iconify">
       <mousebind button="Left" action="Click">
         <action name="If">
@@ -678,6 +729,15 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   </mouse>
 
   <windowRules>
+    <!-- Tablet-szerűen minden normál app teljes méretben nyílik (párbeszédablak nem); az
+         Android ablak méretét az android.py kezeli (fekvő / álló), azt ez nem érinti -->
+    <windowRule identifier="*" type="normal">
+      <action name="If">
+        <query identifier="waydroid*" />
+        <query identifier="io.pi5touchhome.Launcher" />
+        <else><action name="Maximize" /></else>
+      </action>
+    </windowRule>
     <windowRule identifier="io.pi5touchhome.Launcher" title="Kezdőképernyő" serverDecoration="no"
                 skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">
       <action name="Maximize" />
@@ -687,7 +747,6 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
                 skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">
       <action name="Maximize" />
     </windowRule>
-    <windowRule identifier="chrom*"><action name="Maximize" /></windowRule>
 <!--ANDROID-WINDOW-RULES-->
   </windowRules>
 </labwc_config>
@@ -719,7 +778,7 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "spacing": 0,
   "modules-left": ["custom/back", "custom/home", "custom/switcher", "custom/kb"],
   "modules-center": [],
-  "modules-right": ["custom/close", "custom/quick"],
+  "modules-right": ["custom/rotate", "custom/close", "custom/quick"],
 
   "custom/back":     { "format": "\u200b", "tooltip": true, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
@@ -731,6 +790,9 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
   "custom/kb":       { "format": "\u200b", "tooltip": true, "tooltip-format": "Billentyűzet",
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
+  "custom/rotate":   { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch rotate",
+                       "return-type": "json", "format": "{}", "tooltip": true,
+                       "on-click": "python3 /opt/pi5-touch-home/android.py toggle-window" },
   "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
                        "return-type": "json", "format": "{}", "tooltip": true,
                        "on-click": "wtype -M logo -k F4 -m logo" },

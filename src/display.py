@@ -232,14 +232,18 @@ def gsettings_get(schema, key):
     return out.strip() if rc == 0 else None
 
 
-TITLEBAR_BTN_W = 96
-TITLEBAR_BTN_H = 72
-TITLEBAR_PAD_H = 4
-MIN_BTN_H = 48
+# Az ablakfejléc (labwc) méretei FullHD-képpontban (= dp × 1,5); a pontos értékeket a
+# design.wm_metrics() adja, ez csak tartalék, ha a design modul nem tölthető be.
+TITLEBAR_BTN_W = 72
+TITLEBAR_BTN_H = 66
+TITLEBAR_PAD_H = 0
+MIN_BTN_H = 44
 
 
 def titlebar_height(s):
-    """A labwc felső sáv (3 gomb) teljes magassága px-ben az aktuális UI_SCALE mellett."""
+    """A labwc fejléc teljes magassága px-ben az aktuális UI_SCALE mellett."""
+    if pth_design is not None:
+        return pth_design.wm_metrics(s)["bar"]
     btn_h = max(MIN_BTN_H, px(TITLEBAR_BTN_H, s))
     pad_h = px(TITLEBAR_PAD_H, s)
     return btn_h + 2 * pad_h
@@ -367,6 +371,57 @@ def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None):
     return changed
 
 
+def _data_home():
+    return os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+
+
+def labwc_theme_dir():
+    """A saját labwc téma mappája (themerc + gombképek); az rc.xml <theme><name> erre mutat."""
+    name = pth_design.WM_THEME_NAME if pth_design is not None else "pi5-touch-home"
+    return os.path.join(_data_home(), "themes", name, "labwc")
+
+
+def sync_labwc_style(s, theme_name=None, accent=None):
+    """Legenerálja a dizájnrendszert követő labwc témát: themerc-override (méretek, színek)
+    a konfigurációs mappába, themerc + saját vonalas gombképek a témamappába.
+
+    Visszaadja, hogy változott-e bármelyik fájl (akkor labwc --reconfigure kell)."""
+    if pth_design is None:
+        return False
+    def_t, def_acc, _align = _waybar_theme_and_accent()
+    if theme_name not in ("light", "dark"):
+        theme_name = def_t
+    if accent is None:
+        accent = def_acc
+    themerc = pth_design.build_labwc_themerc(s, theme_name, accent)
+    changed = write(os.path.join(CFG_DIR, "labwc", "themerc-override"), themerc)
+    tdir = labwc_theme_dir()
+    os.makedirs(tdir, exist_ok=True)
+    changed |= write(os.path.join(tdir, "themerc"), themerc)
+    src_icons = _icon_source_dir()
+    sources = {}
+    for _name, icon in pth_design.WM_BUTTONS:
+        if icon in sources:
+            continue
+        try:
+            sources[icon] = _read_text(os.path.join(src_icons, f"{icon}.svg"))
+        except OSError as e:
+            log(f"labwc gombikon hiányzik: {e}")
+            return changed
+    try:
+        files = pth_design.wm_button_files(sources, s, theme_name, accent)
+    except ValueError as e:
+        log(f"labwc gombikon: {e}")
+        return changed
+    for fname, svg in files.items():
+        changed |= write(os.path.join(tdir, fname), svg)
+    return changed
+
+
+def _no_reload():
+    return bool(os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"))
+
+
 def reload_waybar():
     """Újratölti a futó waybar stílusát és ikonjait (SIGUSR2)."""
     if os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
@@ -380,11 +435,17 @@ def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
     cur = current()
     w, _h = _active_dims(st, cur=cur)
     s = ui_scale(w, st["scale_factor"])
+    changed = False
     if sync_waybar_style(s, theme_name=theme_name, accent=accent, nav_align=nav_align):
         if reload_bar:
             reload_waybar()
-        return True
-    return False
+        changed = True
+    # Ugyanaz a téma és kiemelőszín az ablakfejlécen (labwc); csak változáskor tölt újra
+    if sync_labwc_style(s, theme_name=theme_name, accent=accent):
+        if reload_bar and not _no_reload():
+            reconfigure_labwc()
+        changed = True
+    return changed
 
 
 def generate(s, factor, width=None, height=None):
@@ -435,15 +496,22 @@ def generate(s, factor, width=None, height=None):
     # labwc: a /opt/pi5-touch-home/labwc sablonból
     src, dst = os.path.join(TPL, "labwc"), os.path.join(CFG_DIR, "labwc")
     try:
-        theme = _read_text(os.path.join(src, "themerc-override"))
-        def _scale_theme(m):
-            key, val = m.group(1), px(int(m.group(2)), s)
-            if key in ("window.button.height", "window.button.width"):
-                val = max(MIN_BTN_H, val)
-            return f"{key}: {val}"
-        theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
-                       r"\.(?:height|width)):\s*(\d+)",
-                       _scale_theme, theme, flags=re.M)
+        if pth_design is not None:
+            # A dizájnrendszer témája (méretek + színek); a gombképek a témamappába kerülnek
+            tname, accent, _align = _waybar_theme_and_accent()
+            changed |= sync_labwc_style(s, theme_name=tname, accent=accent)
+            theme = pth_design.build_labwc_themerc(s, tname, accent)
+        else:
+            theme = _read_text(os.path.join(src, "themerc-override"))
+
+            def _scale_theme(m):
+                key, val = m.group(1), px(int(m.group(2)), s)
+                if key in ("window.button.height", "window.button.width"):
+                    val = max(MIN_BTN_H, val)
+                return f"{key}: {val}"
+            theme = re.sub(r"^(window\.button\.(?:width|height|spacing)|window\.titlebar\.padding"
+                           r"\.(?:height|width)):\s*(\d+)",
+                           _scale_theme, theme, flags=re.M)
         bar_h = titlebar_height(s)
         m_bh = re.search(r"^window\.button\.height:\s*(\d+)", theme, flags=re.M)
         m_ph = re.search(r"^window\.titlebar\.padding\.height:\s*(\d+)", theme, flags=re.M)
@@ -453,7 +521,7 @@ def generate(s, factor, width=None, height=None):
         rc_xml = _read_text(os.path.join(src, "rc.xml"))
         rc_xml = re.sub(r"<size>(\d+)</size>", lambda m: f"<size>{px(int(m.group(1)), s)}</size>",
                         rc_xml)
-        rc_xml = re.sub(r"<(cornerRange|minimumArea)>(\d+)</\1>",
+        rc_xml = re.sub(r"<(cornerRange|minimumArea|cornerRadius)>(\d+)</\1>",
                         lambda m: (f"<{m.group(1)}>{px(int(m.group(2)), s)}</{m.group(1)}>"
                                    if int(m.group(2)) > 0 else m.group(0)),
                         rc_xml)
@@ -471,6 +539,9 @@ def generate(s, factor, width=None, height=None):
         changed |= write(os.path.join(dst, "rc.xml"), rc_xml)
         changed |= write(os.path.join(dst, "autostart"),
                          _read_text(os.path.join(src, "autostart")))
+        menu_src = os.path.join(src, "menu.xml")
+        if os.path.isfile(menu_src):
+            changed |= write(os.path.join(dst, "menu.xml"), _read_text(menu_src))
         env_src = os.path.join(src, "environment")
         if os.path.isfile(env_src):
             changed |= write(os.path.join(dst, "environment"), _read_text(env_src))

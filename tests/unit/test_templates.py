@@ -50,7 +50,7 @@ class TestTemplates(unittest.TestCase):
         self.assertEqual(cfg.get("modules-center"), [])
         self.assertEqual(cfg.get("modules-left"),
                          ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
-        self.assertEqual(cfg.get("modules-right"), ["custom/close", "custom/quick"])
+        self.assertEqual(cfg.get("modules-right"), ["custom/rotate", "custom/close", "custom/quick"])
         self.assertTrue(cfg["custom/back"]["tooltip"])
         self.assertEqual(cfg["custom/back"]["format"], "\u200b")
 

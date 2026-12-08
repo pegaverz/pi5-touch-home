@@ -630,6 +630,64 @@ menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerős
 > paletta-színek a téma-, kiemelőszín- és elrendezéskövető alsó navigációs sávhoz és az alulról
 > nyíló Appváltóhoz.
 
+### 4. lépcső – Ablakfejléc (labwc) és valódi teljes képernyő (v0.3, A + B)
+
+Megmaradó ablakkezelési funkciók (egyik sem változott): címsor-húzás, duplakopp a címsoron
+(teljes méret ki / be), szélre pattintás (`snapping`, felülre = teljes méret), `minimumArea`,
+`W-A-r` / `W-A-l` / `W-A-p` álló / fekvő váltás, kicsinyítés / teljes méret / bezárás (Androidnál
+a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher alul rögzítve
+(`ToggleAlwaysOnBottom` + `fixedPosition`), az egyablakos Android (`multi_windows=false`,
+`no_background_subsurface=true`, a SurfaceView-hibák miatt) és a `waydroid*` illesztés.
+
+- **Saját labwc téma (`pi5-touch-home`), a dizájnrendszerből generálva:** `design.build_labwc_themerc`
+  + `design.wm_button_files` → `~/.local/share/themes/pi5-touch-home/labwc/` (`themerc` + SVG
+  gombképek) és `~/.config/pi5-touch-home/labwc/themerc-override`. Téma- és kiemelőszín-váltáskor a
+  `display.sync_waybar_theme` a waybarral együtt újragenerálja, és változáskor `labwc --reconfigure`-t
+  hív; friss telepítésen a `display.py prepare` / `apply` készíti el (tartalék: a `config.sh`
+  statikus `themerc-override`-ja). Betű: `Ubuntu Sans` félkövér (`wm_title`, `15 dp`).
+- **Elrendezés (`WM_LAYOUT = icon:shade,desk,max,iconify,menu,close`):** balra az app ikonja és a
+  címe, jobbra `⛶` Teljes képernyő, `▭` Félképernyő (balra, újabb koppintásra jobbra), `▢` Teljes
+  méret (teljes méretben `win_restore`), `_` Kicsinyítés, egy üres rés, és a jobb szélen az `X`.
+- **Miért nem 7 egyedi gomb:** a labwc fejléce csak a beépített gombtípusokat ismeri (`icon`, `menu`,
+  `iconify`, `max`, `close`, `shade`, `desk`), saját gombot nem. A ki nem használt típusokat
+  átkötöttük: `shade` → `ToggleFullscreen`, `desk` (`AllDesktops`) → `SnapToEdge` bal/jobb, `menu`
+  (`WindowMenu`) → semmi. Ez utóbbi adja a Bezárás előtti biztonsági távolságot, egy `1 egység`
+  vékony, halvány jellel (`win_gap.svg`). Az ikonra koppintva kis ablakmenü (`pth-window`: Bal
+  oldali félre, Jobb oldali félre, Teljes méret, Teljes képernyő, Kicsinyítés) nyílik. Az Android
+  **Álló / fekvő** váltója nem fér a fejlécbe (nincs több gombtípus), ezért az alsó sáv kapott rá egy
+  feltételes gombot (`custom/rotate`, `nav_rotate.svg`): csak akkor látszik, ha Android-ablak van elöl.
+  A `W-A-r` billentyű is megmaradt.
+- **Egységes `44 dp` fejléc teljes méretben is:** a labwc témának egyetlen fejlécmagassága van, a
+  teljes méretű ablakra nem adható külön, vékonyabb (`32 dp`) fejléc. A `44 dp` az érintési minimum,
+  ezért az összes állapotban ez marad.
+- **Alapból teljes méret:** az első `windowRule` (`identifier="*" type="normal"`) minden ablakot
+  teljes méretre nyit (tablet-szerűen). Az Android-ablakok és a Launcher kivételek, mert azok a saját
+  álló / fekvő szabályukat kapják.
+- **Valódi teljes képernyő (`src/fullscreen_watch.py`):** az elöl lévő Android-app immerzív módját
+  (pl. YouTube-videó) a root segéd `waydroid-fswatch` alparancsa figyeli. A meglévő tartós
+  `lxc-attach` csatornán `1,2 mp`-enként `dumpsys window displays` fut (`mTopIsFullscreen`,
+  `mForceShowSystemBars`), és csak változáskor küld sort. A figyelő erre `zwlr_foreign_toplevel`
+  `set_fullscreen`-t hív: se fejléc, se alsó sáv, és az ablak nem méreteződik át, így nincs fekete
+  sáv. Kilépéskor visszaállítja. A lekérdezés csak akkor fut, ha Android-ablak van elöl, alvó
+  (fagyasztott) Androidot nem ébreszt, az eseményhurok pedig `select`-alapú (üresjáratban 0 tick
+  CPU). Kézi `⛶` minden ablakon működik, a Chromium F11-je is (arra nincs labwc-kötés).
+- **Kilépés:** felső szélről lehúzás vagy alsó szélről felhúzás (`lisgd` → `nav.py edge-top` /
+  `edge-bottom`: teljes képernyőben kilép, egyébként a régi `Escape` / `Kezdőlap`), illetve a
+  `Vissza`. Az app által kért teljes képernyőnél az Android is megkapja a Vissza-t. A kézi kilépést
+  az állapotfájl (`$XDG_RUNTIME_DIR/pi5-touch-home/fullscreen.json`, `suppressed`) jegyzi meg: amíg
+  az app teljes képernyős marad, ablakváltás után sem ugrik vissza.
+
+> Új tokenek indoklása: `wm_bar = 44 dp` (érintési minimum, egyben a fejléc magassága),
+> `wm_btn_w = 48 dp` (a gomb szélesebb, mint magas, így könnyebb eltalálni. `52 dp`-vel az álló,
+> 9:16-os Android-ablakon (`372 px` 720p-n, `558 px` 1080p-n) a labwc elhagyta a `⛶` gombot; `48 dp`-vel
+> az ikon és mind a 6 gombhely kifér, ezt egységteszt őrzi), `wm_btn_gap = 2 dp`, `wm_pad_x = 4 dp`,
+> `wm_glyph = 22 dp` (a `28 dp`-s alsó sávnál kisebb, mert a fejléc másodlagos), `wm_title`
+> (`15 dp` / 600), `RADIUS["wm_window"] = 10 dp` (`cornerRadius`). Színek: `wm_bg` = `wb_bg` (az
+> inaktív fejléc az alsó sávval egy anyag), `wm_active_bg` = `wb_active_bg` (az aktív ablakot a
+> kiemelőszín jelöli), `wm_dim` (inaktív szöveg / ikon, `≥ 4,5:1`), `wm_active_border` (a
+> kiemelőszín nappali / éjszakai árnyalata), `wm_menu_*` (az ablakmenü a `plate` / `sel` színekből).
+> Mért kontraszt: aktív cím `10,9–13,3 : 1`, inaktív cím `4,71 : 1` (Világos) / `5,97 : 1` (Sötét).
+
 ### Új felületi szabvány (általános)
 
 - Minden új oldal: `ds.Page` + szakaszok; régi `chip`-rácsok helyett `Choice` / `RadioRow`,
@@ -744,3 +802,18 @@ Alsó navigáció finomítás – ikon-központú sáv, Bal/Közép/Jobb elrende
 `07-appvalto-bal-dark-sage-720`, `08-appvalto-kozep-light-slate-720`, `09-appvalto-jobb-dark-teal-720`,
 `10-megjelenes-light-sage-720`, `11-kezdolap-kozep-light-sage-1080`, `12-chromium-jobb-dark-slate-1080`,
 valamint 3× nagyított alsó sáv kivágások (`01z`–`06z`, `11z`, `12z`).
+
+Ablakfejléc és valódi teljes képernyő (v0.3 A + B, `tests/out/v03p/`, 720p és 1080p, Világos és
+Sötét, előtag: `720p-light-`, `720p-dark-`, `1080p-light-`, `1080p-dark-`). Fej nélküli labwc a
+generált konfiggal, GTK3 próbaablakokkal: `pth-demo` (Linux, szerveroldali fejléc) és
+`waydroid.com.android.vending` (szimulált Android, valódi álló 9:16-os mérettel):
+`android-ablakos` (álló Android elöl, mögötte inaktív Linux fejléc, alul az álló / fekvő gomb),
+`linux-max`, `linux-ablakos` (duplakopp után), `res-utan`, `linux-fs` és `linux-fs-utan`
+(teljes képernyő előtte / utána), `linux-fel-bal`, `linux-fel-jobb`, `ikonmenu-elott`, `ikonmenu`,
+`android-max`, `android-auto-fs` (az app kérte), `android-fs`, `android-fs-utan`, valamint
+3× nagyított fejlécek: `linux-max-fejlec3x`, `linux-inaktiv-fejlec3x`, `linux-fel-jobb-fejlec3x`,
+`android-max-fejlec3x`, `android-allo-fejlec3x`.
+
+```
+bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
+```

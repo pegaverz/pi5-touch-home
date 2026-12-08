@@ -148,7 +148,7 @@ class TestPalette(unittest.TestCase):
                             elif align == "left":
                                 self.assertIn("#custom-back { margin-left:", css)
         specs = design.waybar_icon_specs("dark", "teal")
-        self.assertEqual(len(specs), 8)
+        self.assertEqual(len(specs), 9)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
                 rendered = design.icon_svg(f.read(), color, 28)
@@ -160,14 +160,14 @@ class TestPalette(unittest.TestCase):
         self.assertEqual(c_left["height"], 56)
         self.assertEqual(c_left["modules-left"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
         self.assertEqual(c_left["modules-center"], [])
-        self.assertEqual(c_left["modules-right"], ["custom/close", "custom/quick"])
+        self.assertEqual(c_left["modules-right"], ["custom/rotate", "custom/close", "custom/quick"])
         c_ctr = design.build_waybar_config(2 / 3, "center")
         self.assertEqual(c_ctr["modules-left"], [])
         self.assertEqual(c_ctr["modules-center"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
-        self.assertEqual(c_ctr["modules-right"], ["custom/close", "custom/quick"])
+        self.assertEqual(c_ctr["modules-right"], ["custom/rotate", "custom/close", "custom/quick"])
         c_right = design.build_waybar_config(1.0, "right")
         self.assertEqual(c_right["height"], 84)
-        self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/close"])
+        self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/close", "custom/rotate"])
         self.assertEqual(c_right["modules-center"], [])
         self.assertEqual(c_right["modules-right"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
         for c in (c_left, c_ctr, c_right):

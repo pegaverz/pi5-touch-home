@@ -53,7 +53,7 @@ fake_home = os.path.join(tmp, "fake_home")
 os.makedirs(os.path.join(fake_home, ".config/pi5-touch-home/waybar"), exist_ok=True)
 open(os.path.join(fake_home, ".config/pi5-touch-home/display.json"), "w").write('{"mode": "1280x720"}')
 open(os.path.join(fake_home, ".config/pi5-touch-home/waybar/config.jsonc"), "w").write('{"height": 59}')
-assert android.recommended_density(fake_home) == 161
+assert android.recommended_density(fake_home) == 164
 
 assert android.ensure_waydroid_props(cfg_p, prop_p, density=175) is True
 assert android.ensure_waydroid_props(cfg_p, prop_p, density=175) is False, "idempotens"
