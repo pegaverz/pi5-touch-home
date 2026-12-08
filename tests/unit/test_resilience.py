@@ -52,12 +52,15 @@ class TestResilienceAndPolicy(unittest.TestCase):
     def test_chromium_policy_and_flags_disable_session_restore_prompt(self):
         with open(CONFIG_SH, encoding="utf-8") as f:
             cfg_txt = f.read()
+        with open(os.path.join(_helpers.SRC, "chromium_pwa.py"), encoding="utf-8") as f:
+            pwa_txt = f.read()
         self.assertIn("pi5-touch-home-launcher.service", cfg_txt)
         self.assertIn("launcher-watchdog.sh", cfg_txt)
         self.assertIn("a csomagtelepítés sikertelen", cfg_txt)
         self.assertIn("--disable-features=SessionRestoreInfobar", cfg_txt)
         self.assertIn("--hide-crash-restore-bubble", cfg_txt)
-        self.assertIn("session_restore_infobar_times_shown", cfg_txt)
+        self.assertIn("chromium_pwa.py", cfg_txt)
+        self.assertIn("session_restore_infobar_times_shown", pwa_txt)
         self.assertIn("RestoreOnStartup", cfg_txt)
 
         if os.path.isfile(PACK_CRX):

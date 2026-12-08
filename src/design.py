@@ -518,9 +518,10 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
 window.ds-qs-win,
 window.ds-qs-win.ds.ds-light,
 window.ds-qs-win.ds.ds-dark { background: transparent; background-image: none; }
-window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 10px 16px; }
+window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-panel { padding: 10px 18px 18px 18px; border-radius: 18px;
-    border: 1px solid transparent; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+    border: 1px solid transparent;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44), 0 3px 10px rgba(0, 0, 0, 0.24); }
 @keyframes ds-qs-in {
   from { opacity: 0; transform: translateY(28px); }
   to { opacity: 1; transform: translateY(0); }
@@ -548,6 +549,9 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 10px 16px; }
 window.ds-toast-win,
 window.ds-toast-win.ds.ds-light,
 window.ds-toast-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
+window.ds-edge-win,
+window.ds-edge-win.ds.ds-light,
+window.ds-edge-win.ds.ds-dark { background: rgba(0, 0, 0, 0.004); background-image: none; min-height: 2px; }
 .ds .ds-toast-pill { min-height: 36px; padding: 7px 15px; margin: 14px 20px 10px 20px;
                      border-radius: 999px; border: 1px solid transparent;
                      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28); }
@@ -949,7 +953,7 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
         "modules-right": m_right,
         "custom/back": {
             "format": "\u200b",
-            "tooltip": True,
+            "tooltip": False,
             "tooltip-format": "Vissza",
             "on-click": f"python3 {app_dir}/nav.py back",
         },
@@ -957,19 +961,19 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "exec": f"python3 {app_dir}/waybar_nav.py watch home",
             "return-type": "json",
             "format": "{}",
-            "tooltip": True,
+            "tooltip": False,
             "on-click": "wtype -M logo -k h -m logo",
         },
         "custom/switcher": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch switcher",
             "return-type": "json",
             "format": "{}",
-            "tooltip": True,
+            "tooltip": False,
             "on-click": f"python3 {app_dir}/waybar_nav.py switcher",
         },
         "custom/kb": {
             "format": "\u200b",
-            "tooltip": True,
+            "tooltip": False,
             "tooltip-format": "Billentyűzet",
             "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
         },
@@ -979,21 +983,21 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "exec": f"python3 {app_dir}/waybar_nav.py watch rotate",
             "return-type": "json",
             "format": "{}",
-            "tooltip": True,
+            "tooltip": False,
             "on-click": f"python3 {app_dir}/android.py toggle-window",
         },
         "custom/close": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch close",
             "return-type": "json",
             "format": "{}",
-            "tooltip": True,
+            "tooltip": False,
             "on-click": "wtype -M logo -k F4 -m logo",
         },
         "custom/quick": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch quick",
             "return-type": "json",
             "format": "{}",
-            "tooltip": True,
+            "tooltip": False,
             "on-click": f"python3 {app_dir}/waybar_nav.py quick-settings",
         },
     }

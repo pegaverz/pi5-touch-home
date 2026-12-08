@@ -611,7 +611,8 @@ menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerős
 - **Ikon-központú elrendezés (`56 dp` magas sáv, `68×52 dp` érintési cél, `28 dp` ikonok):**
   - Bal/közép/jobb (választható `nav_align`): `Vissza` (`nav_back.svg`, ablakfüggő `nav.py back`), `Kezdőlap` (`nav_home.svg` körvonalas házikó, jól elkülönül az `Összes app` 3×3 pöttyrácsától és az `Otthon` tömör ikonjától; `W-h` + kiemelt `.active` állapot, ha a Kezdőlap látszik), `Appváltó` (`nav_switcher.svg`, alul felcsúszó ablaklista + aktív kiemelés), `Billentyűzet` (`nav_keyboard.svg`, `osk-toggle.sh`).
   - Másik szél (`Bal` és `Közép` elrendezésnél jobbra, `Jobb` elrendezésnél balra): `Bezárás` (`nav_close.svg`, csak nyitott app ablaknál jelenik meg, `W-F4`, finom semleges színben – a figyelmeztető `danger` szín a valódi veszélyhez marad), valamint `Gyorsbeállítások` (`nav_quick.svg`, egyelőre a kezdőlapi hangerő-gyorspanelt nyitja; a következő körben bővül).
-  - Felirat nélkül, csak tiszta `28 dp` saját vonalas SVG ikonokkal (`\u200b` + `color: transparent` szöveghelyőrzővel), fölé húzáskor / hosszú nyomáskor stílusos buboréksúgóval (`tooltip`: gomb neve). A régi szöveges ablaklista (`wlr/taskbar`) megszűnt.
+  - Felirat nélkül, csak tiszta `28 dp` saját vonalas SVG ikonokkal (`\u200b` + `color: transparent` szöveghelyőrzővel), érintéses téves felugrások elkerülésére kikapcsolt `waybar` buboréksúgóval (`"tooltip": false`). A régi szöveges ablaklista (`wlr/taskbar`) megszűnt.
+  - A launcher gombjainak (`set_mouse_tooltip`) buboréksúgója `TOUCHSCREEN` esemény után elnyomódik, így érintésre sosem ugrik fel, csak egérrel rámutatáskor.
 - **Választható elrendezés (`Beállítások › Megjelenés` › *Navigációs gombok helye*):**
   - `Bal` (alapértelmezett) | `Közép` | `Jobb` (`design.NAV_ALIGNS`). Azonnal érvényesül a `waybar` `config.jsonc` + `style.css` újragenerálásával és `SIGUSR2` újratöltésével, friss telepítésen is (`display.sync_waybar_style()`).
   - A `lisgd` szélgesztusok (bal szélről `Vissza`, alulról `Kezdőlap`, felülről `Escape`) függetlenek a gombok helyzetétől; a `Vissza` gomb elrendezéstől függetlenül az aktuális ablakhoz igazodik (`nav.py back`).
@@ -670,9 +671,9 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   `set_fullscreen`-t hív: se fejléc, se alsó sáv, és az ablak nem méreteződik át, így nincs fekete
   sáv. Kilépéskor visszaállítja. A lekérdezés csak akkor fut, ha Android-ablak van elöl, alvó
   (fagyasztott) Androidot nem ébreszt, az eseményhurok pedig `select`-alapú (üresjáratban 0 tick
-  CPU). Kézi `⛶` minden ablakon működik, a Chromium F11-je is (arra nincs labwc-kötés).
+  CPU). Teljes képernyőre váltás előtt a `W-A-0` (`UnMaximize` + `MoveTo 0 0` + `ResizeTo`) + `0,4 mp` előkészítés biztosítja, hogy maximalizált vagy álló Android-ablakból is rés és eltolás nélkül (`1280×720`, `(0, 0)`) töltse ki a képernyőt; kilépéskor a `restore_window_mode()` állítja vissza a normál méretet. Kézi `⛶` minden ablakon működik (`fullscreen_watch.py toggle`), a Chromium F11-je is (arra nincs labwc-kötés).
 - **Kilépés:** felső szélről lehúzás vagy alsó szélről felhúzás (`lisgd` → `nav.py edge-top` /
-  `edge-bottom`: teljes képernyőben kilép, egyébként a régi `Escape` / `Kezdőlap`), illetve a
+  `edge-bottom`: teljes képernyőben kilép, egyébként a régi `Escape` / `Kezdőlap`), VNC/egér használatakor a teljes képernyős ablak alatt aktív `2 px`-es átlátszó `fullscreen_edge.py` (`Layer.OVERLAY`) alsó szélére vitt egér (`edge-bottom`), illetve az `Esc` vagy a
   `Vissza`. Az app által kért teljes képernyőnél az Android is megkapja a Vissza-t. A kézi kilépést
   az állapotfájl (`$XDG_RUNTIME_DIR/pi5-touch-home/fullscreen.json`, `suppressed`) jegyzi meg: amíg
   az app teljes képernyős marad, ablakváltás után sem ugrik vissza.
@@ -718,7 +719,7 @@ meg általános földgömb helyett.
 
 **Gyorsbeállítások központ (`src/quick_settings.py`, `gtk4-layer-shell`).** Az alsó `waybar` jobb
 szélén lévő *Gyorsbeállítások* gomb alulról, az alsó sáv fölé nyitja a felületet
-`Gtk4LayerShell.Layer.OVERLAY` rétegen (`KeyboardMode.ON_DEMAND`, `exclusive_zone = 0`).
+`Gtk4LayerShell.Layer.OVERLAY` rétegen (`KeyboardMode.ON_DEMAND`, `exclusive_zone = -1`), így a háttér-sötétítés (`ds-modal-backdrop`) a teljes képernyőt egyenletesen elsötétíti az alsó sáv (`waybar`) fölött a dokk sávjában is, miközben a `waybar` érintetlen marad, a `.ds-qs-panel` pedig kétlépcsős `box-shadow`-val válik el az időjárás-kártyától és a dokktól.
 Így a panel nem ablak (`toplevel`), nem jelenik meg az Appváltóban, nem zavarja az osztott
 nézetet és a `waydroid-fswatch`-ot, és valódi teljes képernyős Android/Linux appok fölött is
 látszik. *(Fontos technikai szabály: `libgtk4-layer-shell.so.0` betöltése `ctypes.CDLL` +
@@ -766,7 +767,8 @@ mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr
 - `packages.txt`: `gir1.2-gtk4layershell-1.0` mellett a `libgtk4-layer-shell0` is külön szerepel (Ubuntu 26.10-ben a typelib csomag nem függ tőle közvetlenül).
 - Opcionális modulok (`display_brightness`, `quick_settings`, `toast`, `mpris`, `clean_lock`, `gtk4-layer-shell`) hibája vagy hiánya esetén a launcher naplóz és biztonságosan tovább fut (pl. belső toast-overlay, régi hangerő-panel, belső tisztítási oldal).
 - `pi5-touch-home-launcher.service` (`Restart=on-failure`, `RestartForceExitStatus=SIGTERM`) + `launcher-watchdog.sh`: összeomláskor újraindít, 3 egymást követő sikertelen indítás után pedig a minimális `safe_mode.py` ablakot indítja (elérhető benne a *Beállítások › Rendszer › Frissítés*, a hibanapló, az újrapróbálás és az újraindítás).
-- Chromium PWA (`chrome-*.desktop` a `~/Desktop`, `~/snap/chromium/current/Desktop` és `~/snap/chromium/current/.local/share/applications` mappákból): a `sync_webapps()` átemeli és kijavítja az ikont, az `Összes app › Web` szűrőben saját ikonnal jelenik meg; a Chromium policy (`RestoreOnStartup: 5`) + flag-ek (`--disable-features=SessionRestoreInfobar`, `--hide-crash-restore-bubble`) és a `chromium-prefs.py` tiltják a „Ott folytathatja, ahol abbahagyta…” sávot.
+- Chromium PWA (`chrome-*.desktop` a `~/Desktop`, `~/snap/chromium/current/Desktop` és `~/snap/chromium/current/.local/share/applications` mappákból): a `chromium_pwa.ensure_chromium_prefs()` friss telepítésen is beállítja a `custom_chrome_frame=false` értéket (`preload.py` és `config.sh`), a `sync_webapps()` pedig átemeli, kijavítja az ikont, és a `Sync Data/LevelDB`-ből kiolvasott `--app=<start_url>` + `StartupWMClass=chrome-<host>__-Default` (+ rejtett alias `.desktop`) alakba írja át a parancsot, így a PWA-ablak is dupla sáv nélkül a egységes `44 dp`-s `labwc` fejlécet kapja; az *Appváltó* és az *Összes app › Web* szűrő is a PWA saját 512 px-es ikonját jeleníti meg (`music.youtube.*` nem ütközik a `*youtube*` mintával). Chromium policy (`RestoreOnStartup: 5`) + flag-ek (`--disable-features=SessionRestoreInfobar`, `--hide-crash-restore-bubble`) és a `chromium-prefs.py` tiltják a „Ott folytathatja, ahol abbahagyta…” sávot.
+- Magyar ékezetes helynév (`locate.py`, `launcher.py`, `settings.py`, `settings_place.py`, `first_run.py`): az `ip-api.com/?lang=hu` megelőzi az ékezetlen IP-forrásokat, és a nem kézzel (`!manual`) mentett ékezetlen városneveket az Open-Meteo geokódoló (`language=hu`) induláskor ékezetesre javítja.
 
 ### Új felületi szabvány (általános)
 
@@ -903,6 +905,12 @@ gombbal), `qs-nomedia-dark` (MPRIS nélküli rejtett médialap), `qs-toast-light
 `kijelzo-dark` (*Fényerő és esti fény* szakasz aktív módszerrel), `clean-lock-dark` (teljes
 képernyős takarítási zár), valamint 3× nagyított kivágások (`qs-light-3x`, `qs-dark-3x`,
 `qs-light-tiles-3x`, `qs-dark-tiles-3x`, `qs-toast-light-3x`).
+
+v0.3 javító kör 1 (éles `wayland-0` `grim` képek és 3× kivágások: `tests/out/v03-fix1/`):
+nyitott Gyorsbeállítások (egyenletes sötétítés az alsó sáv fölött, finom panelárnyék, ékezetes
+városnév), teljes képernyős Android (`1280×720`, `(0, 0)`, felső rés és eltolás nélkül),
+Chromium PWA egységes `44 dp` `labwc` fejléccel és dupla sáv nélkül, valamint Appváltó a PWA
+saját ikonjával.
 
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/

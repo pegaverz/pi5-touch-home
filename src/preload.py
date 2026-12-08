@@ -57,6 +57,11 @@ def preload_chromium(chrome_cmd):
     """Elindítja a Chromiumot ablak nélkül a háttérben, ha még nem fut."""
     if not chrome_cmd or is_chromium_running():
         return False
+    try:
+        import chromium_pwa as pth_chromium_pwa
+        pth_chromium_pwa.ensure_chromium_prefs()
+    except Exception:  # noqa: BLE001
+        pass
     cmd = ["nice", "-n", "10", *chrome_cmd, "--no-startup-window", "--keep-alive-for-test"]
     try:
         subprocess.Popen(

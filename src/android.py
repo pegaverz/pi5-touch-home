@@ -542,6 +542,27 @@ def _apply_labwc_mode(mode):
     return False
 
 
+def prepare_fullscreen_geometry(wait_s=0.4):
+    """Teljes képernyő előtt az egyetlen Waydroid ablakot UnMaximize + (0,0) + W×H-ra
+    állítja (W-A-0), hogy a labwc ne tartsa meg a címsor / álló ablak eltolását."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    if not _labwc_keys_safe(wait_s=wait_s):
+        return False
+    rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", "0", "-m", "alt", "-m", "logo"], 3)
+    return rc == 0
+
+
+def restore_window_mode(home_dir=None):
+    """Teljes képernyőből kilépve visszaállítja az Android ablak normál (fekvő / álló) méretét."""
+    st = get_runtime_state(home_dir)
+    mode = st.get("mode")
+    if mode not in ("landscape", "portrait"):
+        pkg = str(st.get("package") or "").strip()
+        mode = app_window_mode(pkg, home_dir=home_dir) if valid_package(pkg) else "landscape"
+    return _apply_labwc_mode(mode)
+
+
 def waydroid_window_ids():
     """Visszaadja az összes nyitott Waydroid ablak app_id-jét."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):

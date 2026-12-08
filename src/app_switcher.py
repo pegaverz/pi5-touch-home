@@ -101,13 +101,15 @@ def synthetic_tile_for_entry(entry):
 
 
 def find_matching_tile(win, cfg, android_active_pkg=None):
-    """Megkeresi a futó ablakhoz tartozó kitűzött csempét (ikonhoz/névhez)."""
+    """Megkeresi a futó ablakhoz tartozó kitűzött csempét (ikonhoz/névhez).
+    Pontos egyezés (desktop_id / app_id) előnyt élvez a wildcard mintával szemben."""
     cfg = cfg or {}
     tiles = cfg.get("tiles") or []
     one = [(str(win.get("app_id") or ""), str(win.get("title") or ""))]
-    for t in tiles:
-        if pth_running.is_tile_running(t, cfg, one, android_active_pkg=android_active_pkg):
-            return t
+    for exact in (True, False):
+        for t in tiles:
+            if pth_running.is_tile_running(t, cfg, one, android_active_pkg=android_active_pkg, exact_only=exact):
+                return t
     return None
 
 
@@ -316,7 +318,7 @@ class AppSwitcher:
         # A panel X-e jól elkülönül a „Mind bezárása” gombtól (nagy rés + semleges kitöltés)
         self.close_hdr_btn = Gtk.Button(css_classes=["ds-switcher-close", "is-panel-close"],
                                         valign=Gtk.Align.CENTER, margin_start=dp(28))
-        self.close_hdr_btn.set_tooltip_text("Appváltó bezárása")
+        pth_ds.set_mouse_tooltip(self.win, self.close_hdr_btn, "Appváltó bezárása")
         self.close_hdr_icon = pth_ds.Icon("nav_close", size_dp=22)
         self.close_hdr_btn.set_child(self.close_hdr_icon.widget)
         self.close_hdr_btn.connect("clicked", lambda *_: self.close())

@@ -29,10 +29,12 @@ import sys
 import tempfile
 import time
 
+import android as pth_android
 import toplevels as pth_toplevels
 
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
 RETRY_S = 10.0          # a figyelés újraindítása előtt (pl. alvó Android, hiba)
+FS_PREPARE_WAIT_S = 0.4  # várakozás W-A-0 után, hogy a hwcomposer leadja az új W×H buffert
 # Csak a fej nélküli teszthez (PTH_TEST=1): a root segéd helyett ez a parancs adja a sorokat
 TEST_CMD = os.environ.get("PTH_FSWATCH_CMD") if os.environ.get("PTH_TEST") == "1" else None
 LOG_MAX = 64 * 1024
@@ -211,6 +213,68 @@ class _Stream:
         self.proc = None
 
 
+def enter_android_fullscreen(cli, win):
+    """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra), előzetes W-A-0
+    előkészítéssel, hogy a labwc ne tartsa meg a címsor / álló ablak eltolását."""
+    if win is None:
+        return False
+    if not os.environ.get("PTH_TEST") and pth_android.prepare_fullscreen_geometry(wait_s=0.4):
+        deadline = time.monotonic() + FS_PREPARE_WAIT_S
+        while time.monotonic() < deadline:
+            if hasattr(cli, "pump_nonblocking"):
+                try:
+                    cli.pump_nonblocking()
+                except Exception:
+                    pass
+            time.sleep(0.05)
+    return cli.set_fullscreen(win["id"], on=True)
+
+
+def exit_android_fullscreen(cli, win):
+    """Kilép a teljes képernyőből és visszaállítja a mentett fekvő / álló ablakmódot."""
+    if win is None:
+        return False
+    ok = cli.set_fullscreen(win["id"], on=False)
+    if ok and not os.environ.get("PTH_TEST"):
+        time.sleep(0.1)
+        pth_android.restore_window_mode()
+    return ok
+
+
+def toggle_active_fullscreen():
+    """Kézi teljes képernyő ki/be az aktív ablakra (labwc fejléc ⛶ gomb / menü)."""
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return 1
+    cli = pth_toplevels.WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+    except OSError:
+        return 1
+    try:
+        win = pth_toplevels.active_window(cli.snapshot())
+        if win is None:
+            return 1
+        is_android = pth_toplevels.is_android_app_id(win.get("app_id"))
+        if win.get("fullscreen"):
+            if is_android:
+                write_state(note_manual_exit(read_state()))
+                ok = exit_android_fullscreen(cli, win)
+            else:
+                ok = cli.set_fullscreen(win["id"], on=False)
+        else:
+            if is_android:
+                st = read_state()
+                st["suppressed"] = False
+                st["auto"] = False
+                write_state(st)
+                ok = enter_android_fullscreen(cli, win)
+            else:
+                ok = cli.set_fullscreen(win["id"], on=True)
+        return 0 if ok else 1
+    finally:
+        cli.close_conn()
+
+
 def _android_front(cli):
     """Az elöl lévő Android ablak handle-je (dict), ha van."""
     w = pth_toplevels.active_window(cli.snapshot())
@@ -284,7 +348,10 @@ def run():
                     action, st = decide(st, val, bool(front.get("fullscreen")))
                     st["app_id"] = str(front.get("app_id") or "")
                     if action:
-                        ok = cli.set_fullscreen(front["id"], on=(action == "enter"))
+                        if action == "enter":
+                            ok = enter_android_fullscreen(cli, front)
+                        else:
+                            ok = exit_android_fullscreen(cli, front)
                         log(f"{action} {'ok' if ok else 'hiba'}: {st['app_id']}")
                     elif val is None:
                         log("ismeretlen dumpsys formátum (fs=?) – lásd: pi5-touch-home-root waydroid-info")
@@ -299,9 +366,11 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "state":
         print(json.dumps(read_state(), ensure_ascii=False))
         return 0
+    if len(argv) >= 2 and argv[1] == "toggle":
+        return toggle_active_fullscreen()
     if len(argv) == 1:
         return run()
-    print("Használat: fullscreen_watch.py [state]", file=sys.stderr)
+    print("Használat: fullscreen_watch.py [state | toggle]", file=sys.stderr)
     return 64
 
 

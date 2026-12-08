@@ -148,7 +148,7 @@ class QuickSettingsPanel:
                 LS.set_layer(self.win, LS.Layer.OVERLAY)
                 for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
                     LS.set_anchor(self.win, edge, True)
-                LS.set_exclusive_zone(self.win, 0)
+                LS.set_exclusive_zone(self.win, -1)
                 LS.set_keyboard_mode(self.win, LS.KeyboardMode.ON_DEMAND)
                 LS.set_margin(self.win, LS.Edge.BOTTOM, dp(S["wb_height"]))
                 LS.set_namespace(self.win, "pi5-touch-home-qs")
@@ -371,7 +371,7 @@ class QuickSettingsPanel:
     def _media_btn(self, icon_name, tip, cb, primary=False):
         css = ["ds-qs-mbtn"] + (["is-play"] if primary else [])
         btn = Gtk.Button(css_classes=css, valign=Gtk.Align.CENTER)
-        btn.set_tooltip_text(tip)
+        pth_ds.set_mouse_tooltip(self.win, btn, tip)
         ic = pth_ds.Icon(icon_name, size_dp=20)
         btn.set_child(ic.widget)
         btn.connect("clicked", lambda *_: cb())

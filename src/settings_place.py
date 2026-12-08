@@ -208,8 +208,11 @@ class PlaceCategory:
         self.ask_ha.set_subtitle(f"Az otthon helye innen: {ha}")
         self.place_page.set_status(f"Most: {name}")
 
-    def _save_location(self, name, lat, lon, msg):
-        self.m.SETTINGS["location"] = {"name": name, "lat": float(lat), "lon": float(lon)}
+    def _save_location(self, name, lat, lon, msg, manual=False):
+        loc = {"name": name, "lat": float(lat), "lon": float(lon)}
+        if manual:
+            loc["manual"] = True
+        self.m.SETTINGS["location"] = loc
         pth_settings.save(self.m.SETTINGS)
         self.app._recolor()
         self._refresh_place()
@@ -227,7 +230,7 @@ class PlaceCategory:
             return
         self.m.set_osk_visible(False)
         self.place_page.scroll.grab_focus()
-        self._save_location(loc["name"], loc["lat"], loc["lon"], f"Hely mentve: {loc['name']}")
+        self._save_location(loc["name"], loc["lat"], loc["lon"], f"Hely mentve: {loc['name']}", manual=True)
 
     def _ask(self, work, src):
         if self._asking:

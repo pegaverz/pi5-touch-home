@@ -206,6 +206,8 @@ def _merge(base, data):
             out["location"]["lat"] = lat
         if lon is not None:
             out["location"]["lon"] = lon
+        if isinstance(loc.get("manual"), bool):
+            out["location"]["manual"] = loc["manual"]
     tz = data.get("timezone")
     if isinstance(tz, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_./+-]{0,63}", tz.strip()) and ".." not in tz:
         out["timezone"] = tz.strip()

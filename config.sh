@@ -125,6 +125,7 @@ install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 755 "$SRC/src/safe_mode.py" "$APP/safe_mode.py"
 install -m 755 "$SRC/src/launcher-watchdog.sh" "$APP/launcher-watchdog.sh"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
+install -m 644 "$SRC/src/chromium_pwa.py" "$APP/chromium_pwa.py"
 install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
 install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
@@ -148,6 +149,7 @@ install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
+install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
 install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
 install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
 install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
@@ -492,28 +494,19 @@ EOF
 put_file "$APP/chromium-prefs.py" 755 <<'EOF'
 #!/usr/bin/env python3
 """Chromium: rendszer címsor (labwc nagy gombjai) + magyar oldalnyelv."""
-import json
 import os
 import sys
 
-p = os.path.expanduser("~/snap/chromium/common/chromium/Default/Preferences")
-try:
-    with open(p, encoding="utf-8") as f:
-        d = json.load(f)
-except (OSError, ValueError):
-    sys.exit(0)
-d.setdefault("browser", {})["custom_chrome_frame"] = False
-d["browser"]["session_restore_infobar_times_shown"] = 99
-d.setdefault("profile", {})["exit_type"] = "Normal"
-d.setdefault("session", {})["restore_on_startup"] = 5
-intl = d.setdefault("intl", {})
-intl["accept_languages"] = "hu-HU,hu,en-US,en"
-intl["selected_languages"] = "hu-HU,hu,en-US,en"
-tmp = p + ".pth-tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(d, f)
-os.replace(tmp, p)
+here = os.path.dirname(os.path.abspath(__file__))
+if here not in sys.path:
+    sys.path.insert(0, here)
+import chromium_pwa  # noqa: E402
+
+chromium_pwa.ensure_chromium_prefs()
 EOF
+if ! pgrep -u "$U" -x chrome >/dev/null 2>&1; then
+    as_user python3 "$APP/chromium-prefs.py" >/dev/null 2>&1 || true
+fi
 
 # YouTube VP9 (AV1 tiltás) + max 720p bővítmény és munkamenet-visszaállítás tiltása snap Chromium policy-val
 if [ -d /var/snap/chromium/common ] || [ -d /var/snap/chromium/current ]; then
@@ -623,7 +616,13 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
     <item label="Bal oldali félre"><action name="SnapToEdge" direction="left" /></item>
     <item label="Jobb oldali félre"><action name="SnapToEdge" direction="right" /></item>
     <item label="Teljes méret"><action name="Maximize" /></item>
-    <item label="Teljes képernyő"><action name="ToggleFullscreen" /></item>
+    <item label="Teljes képernyő">
+      <action name="If">
+        <query identifier="waydroid*" />
+        <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
+        <else><action name="ToggleFullscreen" /></else>
+      </action>
+    </item>
     <separator />
     <item label="Kicsinyítés"><action name="Iconify" /></item>
   </menu>
@@ -730,7 +729,13 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     </context>
     <!-- ⛶ Teljes képernyő (a „shade” gombhely): sáv és fejléc nélkül -->
     <context name="Shade">
-      <mousebind button="Left" action="Click"><action name="ToggleFullscreen" /></mousebind>
+      <mousebind button="Left" action="Click">
+        <action name="If">
+          <query identifier="waydroid*" />
+          <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
+          <else><action name="ToggleFullscreen" /></else>
+        </action>
+      </mousebind>
     </context>
     <!-- ▭ Osztott nézet (a „desk” gombhely): ez az ablak balra, a másik nyitott jobbra, köztük
          húzható osztó (splitter.py; újabb koppintás = csere). Egyetlen ablaknál bal fél. -->
@@ -843,23 +848,23 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "modules-center": [],
   "modules-right": ["custom/rotate", "custom/close", "custom/quick"],
 
-  "custom/back":     { "format": "\u200b", "tooltip": true, "tooltip-format": "Vissza",
+  "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
   "custom/home":     { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch home",
-                       "return-type": "json", "format": "{}", "tooltip": true,
+                       "return-type": "json", "format": "{}", "tooltip": false,
                        "on-click": "wtype -M logo -k h -m logo" },
   "custom/switcher": { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
-                       "return-type": "json", "format": "{}", "tooltip": true,
+                       "return-type": "json", "format": "{}", "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
-  "custom/kb":       { "format": "\u200b", "tooltip": true, "tooltip-format": "Billentyűzet",
+  "custom/kb":       { "format": "\u200b", "tooltip": false, "tooltip-format": "Billentyűzet",
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
   "custom/rotate":   { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch rotate",
-                       "return-type": "json", "format": "{}", "tooltip": true,
+                       "return-type": "json", "format": "{}", "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/android.py toggle-window" },
   "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
-                       "return-type": "json", "format": "{}", "tooltip": true,
+                       "return-type": "json", "format": "{}", "tooltip": false,
                        "on-click": "wtype -M logo -k F4 -m logo" },
-  "custom/quick":    { "format": "\u200b", "tooltip": true, "tooltip-format": "Gyorsbeállítások",
+  "custom/quick":    { "format": "\u200b", "tooltip": false, "tooltip-format": "Gyorsbeállítások",
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }
 }
 EOF

@@ -171,7 +171,9 @@ class TestPalette(unittest.TestCase):
         self.assertEqual(c_right["modules-center"], [])
         self.assertEqual(c_right["modules-right"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
         for c in (c_left, c_ctr, c_right):
-            self.assertTrue(c["custom/back"]["tooltip"])
+            for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb",
+                        "custom/rotate", "custom/close", "custom/quick"):
+                self.assertFalse(c[mod]["tooltip"])
             self.assertEqual(c["custom/back"]["tooltip-format"], "Vissza")
             self.assertEqual(c["custom/back"]["format"], "\u200b")
 

@@ -278,9 +278,12 @@ class FirstRunWizard:
             return
         key = self.steps[self.step_idx][0]
         if key == "location" and hasattr(self, "fr_city"):
-            name = self.fr_city.get_text().strip() or self.draft["location"]["name"]
+            prev = self.draft.get("location") or {}
+            name = self.fr_city.get_text().strip() or prev.get("name", "")
             loc, _err = locate.parse_location(name, self.fr_lat.get_text(), self.fr_lon.get_text())
             if loc is not None:
+                if prev.get("manual") or (name != prev.get("name")):
+                    loc["manual"] = True
                 self.draft["location"] = loc
         elif key == "ha" and hasattr(self, "fr_ha_url"):
             url = self.fr_ha_url.get_text().strip().rstrip("/")
@@ -526,10 +529,13 @@ class FirstRunWizard:
         if err:
             self.say(err)
             return
-        self._apply_loc(loc["name"], loc["lat"], loc["lon"], f"Kiválasztva: {loc['name']}")
+        self._apply_loc(loc["name"], loc["lat"], loc["lon"], f"Kiválasztva: {loc['name']}", manual=True)
 
-    def _apply_loc(self, name, lat, lon, msg):
-        self.draft["location"] = {"name": name, "lat": float(lat), "lon": float(lon)}
+    def _apply_loc(self, name, lat, lon, msg, manual=False):
+        loc = {"name": name, "lat": float(lat), "lon": float(lon)}
+        if manual:
+            loc["manual"] = True
+        self.draft["location"] = loc
         if hasattr(self, "fr_city"):
             self.fr_city.set_text(name)
             self.fr_lat.set_text(_coord(lat))

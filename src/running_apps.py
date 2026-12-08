@@ -73,7 +73,17 @@ def _matches_desktop_app_id(win_aid, desktop_id):
     return False
 
 
-def is_tile_running(tile_cfg, cfg, toplevels, android_active_pkg=None, demo_tokens=None):
+def _match_wildcard_webapp(la, match, url):
+    if not match or la in ("chromium", "chromium-browser") or not fnmatch.fnmatchcase(la, match.lower()):
+        return False
+    # A sima YouTube csempe (*youtube*) ne nyelje el a YouTube Music PWA-t (music.youtube.com)
+    if "music.youtube." in la and "music.youtube." not in (url or "").lower():
+        return False
+    return True
+
+
+def is_tile_running(tile_cfg, cfg, toplevels, android_active_pkg=None, demo_tokens=None,
+                    exact_only=False):
     """Igaz, ha a csempe / app éppen fut a megadott ablaklista (vagy demó-jelölő) alapján."""
     t = tile_cfg or {}
     if demo_tokens is None:
@@ -124,7 +134,7 @@ def is_tile_running(tile_cfg, cfg, toplevels, android_active_pkg=None, demo_toke
                 return True
             if crx_id and la == crx_id:
                 return True
-            if match and la not in ("chromium", "chromium-browser") and fnmatch.fnmatchcase(la, match.lower()):
+            if not exact_only and _match_wildcard_webapp(la, match, url):
                 return True
         return False
 

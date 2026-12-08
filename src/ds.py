@@ -10,6 +10,7 @@ Használat előtt: ds.init(ui_scale) – a launcher UI_SCALE-jével.
 """
 import math
 import os
+import time
 import weakref
 
 import cairo
@@ -1049,3 +1050,60 @@ class Modal:
         self.backdrop.remove_css_class("is-open")
         if not self.embedded:
             self.backdrop.set_visible(False)
+
+
+def _install_touch_guard(win):
+    if getattr(win, "_pth_touch_guard", False):
+        return
+    win._pth_touch_guard = True
+    win._pth_last_touch = 0.0
+    win._pth_mouse_ok = False
+    ctl = Gtk.EventControllerLegacy()
+    ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def on_ev(_c, ev):
+        if ev is None:
+            return False
+        etype = ev.get_event_type()
+        dev = ev.get_device()
+        is_touch = False
+        try:
+            if dev is not None and dev.get_source() == Gdk.InputSource.TOUCHSCREEN:
+                is_touch = True
+        except Exception:
+            pass
+        if etype in (Gdk.EventType.TOUCH_BEGIN, Gdk.EventType.TOUCH_UPDATE, Gdk.EventType.TOUCH_END):
+            is_touch = True
+        if is_touch:
+            win._pth_last_touch = time.monotonic()
+            win._pth_mouse_ok = False
+        elif etype == Gdk.EventType.MOTION_NOTIFY:
+            if (time.monotonic() - win._pth_last_touch) >= 0.4:
+                win._pth_mouse_ok = True
+        elif etype in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
+            if (time.monotonic() - win._pth_last_touch) < 0.4:
+                win._pth_mouse_ok = False
+        return False
+
+    ctl.connect("event", on_ev)
+    win.add_controller(ctl)
+
+
+def set_mouse_tooltip(win, widget, text):
+    """Csak valódi egér-rámutatásnál mutat súgó-buborékot; érintőképernyős koppintásra
+    nem ugrik fel (GTK4 query-tooltip + érintés-szűrő)."""
+    if not text or widget is None:
+        return
+    if win is not None:
+        _install_touch_guard(win)
+    widget.set_has_tooltip(True)
+
+    def on_query(_w, _x, _y, keyboard_mode, tooltip):
+        if keyboard_mode:
+            return False
+        if win is not None and not getattr(win, "_pth_mouse_ok", False):
+            return False
+        tooltip.set_text(text)
+        return True
+
+    widget.connect("query-tooltip", on_query)

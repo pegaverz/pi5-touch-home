@@ -261,11 +261,14 @@ _PERF_T_MOD0 = time.perf_counter()
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
+import chromium_pwa as pth_chromium_pwa  # noqa: E402
 import design as pth_design  # noqa: E402
 import display as pth_display  # noqa: E402
 pth_brightness = _optional_import("display_brightness")
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
+pth_fullscreen_edge = _optional_import("fullscreen_edge")
+import locate as pth_locate  # noqa: E402
 pth_mpris = _optional_import("mpris")
 import netops as pth_netops  # noqa: E402
 import perf as pth_perf  # noqa: E402
@@ -621,6 +624,10 @@ def sync_webapps():
     seen = set()
     changed = False
     os.makedirs(USER_APPS, exist_ok=True)
+    pwa = globals().get("pth_chromium_pwa")
+    if pwa is None:
+        import chromium_pwa as pwa
+    start_urls = pwa.read_pwa_start_urls()
     for src in webapp_desktop_dirs():
         try:
             names = [f for f in os.listdir(src)
@@ -637,19 +644,22 @@ def sync_webapps():
                 continue
             stem = fn[:-len(".desktop")]
             icon = _find_webapp_png(stem)
-            out = []
-            for ln in lines:
-                if icon and ln.startswith("Icon="):
-                    ln = "Icon=" + icon
-                if ln != SYNC_MARK:
-                    out.append(ln)
-                if ln == "[Desktop Entry]":
-                    out.append(SYNC_MARK)
+            out, url_app_id = pwa.rewrite_pwa_desktop_lines(
+                lines, start_urls, icon_path=icon, sync_mark=SYNC_MARK)
             text = "\n".join(out) + "\n"
             dst = os.path.join(USER_APPS, fn)
             seen.add(fn)
             if _atomic_write_if_changed(dst, text):
                 changed = True
+            if url_app_id:
+                alias_fn = f"{url_app_id}.desktop"
+                if alias_fn != fn and alias_fn not in seen:
+                    alias_lines = pwa.build_alias_desktop_lines(
+                        out, url_app_id, sync_mark=SYNC_MARK)
+                    seen.add(alias_fn)
+                    if _atomic_write_if_changed(
+                            os.path.join(USER_APPS, alias_fn), "\n".join(alias_lines) + "\n"):
+                        changed = True
     # A már USER_APPS-ban lévő, közvetlen Chromium PWA-k törött snap ikonjának javítása,
     # illetve a Chromiumból törölt szinkronizált webappok eltávolítása
     try:
@@ -665,13 +675,13 @@ def sync_webapps():
                 lines = f.read().splitlines()
         except OSError:
             continue
-        if SYNC_MARK in lines and fn not in seen:
+        if (SYNC_MARK in lines or "X-Pi5TouchHome-Alias=true" in lines) and fn not in seen:
             try:
                 os.remove(p)
                 changed = True
             except OSError:
                 pass
-        elif SYNC_MARK not in lines and "X-Pi5TouchHome-Tile=true" not in lines:
+        elif SYNC_MARK not in lines and "X-Pi5TouchHome-Alias=true" not in lines and "X-Pi5TouchHome-Tile=true" not in lines:
             icon = _find_webapp_png(fn[:-len(".desktop")])
             if icon:
                 new_lines = [("Icon=" + icon if ln.startswith("Icon=") and not os.path.exists(ln[5:]) else ln)
@@ -1557,6 +1567,13 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.quick_settings = None
+        self.fullscreen_edge = None
+        if pth_fullscreen_edge is not None:
+            try:
+                self.fullscreen_edge = pth_fullscreen_edge.FullscreenEdgeWatch(self)
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.fullscreen_edge = None
         self.mpris = None
         if pth_mpris is not None:
             try:
@@ -2725,7 +2742,43 @@ class Launcher(Gtk.Application):
             self._wx_fetched_at = float(cached.get("fetched_at") or 0.0)
             self._apply_weather(cached)
         if not os.environ.get("PTH_TEST") and not _PERF_BENCH:
-            GLib.timeout_add(900, lambda: (self._maybe_refresh_weather(), False)[1])
+            GLib.timeout_add(900, lambda: (self._maybe_refresh_weather(), self._maybe_localize_saved_location(), False)[2])
+
+    def _maybe_localize_saved_location(self):
+        if getattr(self, "_loc_checked", False) or os.environ.get("PTH_TEST") or _PERF_BENCH:
+            return
+        self._loc_checked = True
+        loc = SETTINGS.get("location")
+        if not isinstance(loc, dict) or loc.get("manual"):
+            return
+        name = str(loc.get("name") or "").strip()
+        if not name or not name.isascii():
+            return
+        lat, lon = loc.get("lat"), loc.get("lon")
+
+        def work():
+            better = pth_locate.localize_city_hu(name, lat=lat, lon=lon)
+            if not better or better == name:
+                return
+
+            def apply():
+                cur = SETTINGS.get("location")
+                if isinstance(cur, dict) and str(cur.get("name") or "").strip() == name and not cur.get("manual"):
+                    cur["name"] = better
+                    pth_settings.save(SETTINGS)
+                    if getattr(self, "_wx_data", None) is not None:
+                        self._apply_weather(self._wx_data)
+                    fr = getattr(self, "settings_frame", None)
+                    if fr is not None:
+                        fr.refresh_rail()
+                        pl = fr.impl("hely_ido")
+                        if pl is not None and fr.current == "hely_ido":
+                            pl.on_show()
+                return False
+
+            GLib.idle_add(apply)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _maybe_refresh_weather(self):
         if os.environ.get("PTH_DEMO_WEATHER") or os.environ.get("PTH_TEST") or _PERF_BENCH:

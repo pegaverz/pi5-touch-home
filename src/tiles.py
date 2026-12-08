@@ -447,7 +447,18 @@ class TilesManager:
         if pic_path and self._prepare_source_to_frame(frame, icon_sz, pic_path):
             return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
-        # 2. Beépített gyakori appok (vagy kézi builtin:... felülbírálás)
+        # 2. Beépített gyakori appok (vagy kézi builtin:... felülbírálás).
+        # Telepített Chromium PWA-nál (chrome-*.desktop) a saját éles 96+ px PWA-ikon
+        # elsőbbséget élvez a beépített általános ikonnal szemben, ha nincs kézi felülbírálás.
+        did = str(tcfg.get("desktop_id") or "").strip()
+        ic_path = str(tcfg.get("icon_path") or "").strip()
+        manual_spec = pth_settings.clean_tile_icon(tcfg.get("icon"))
+        if ttype == "webapp" and did.startswith("chrome-") and not manual_spec:
+            local_pwa = pth_app_icons.find_local_webapp_icon(url, desktop_id=did, icon_path=ic_path)
+            if local_pwa and self._prepare_source_to_frame(
+                    frame, icon_sz, local_pwa, allow_white_badge=pth_app_icons.is_youtube_main_url(url)):
+                return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
+
         b_key = pth_app_icons.match_builtin_icon(tcfg, url)
         if b_key:
             self._set_frame_builtin(frame, icon_dp, b_key, theme_name=theme_name)

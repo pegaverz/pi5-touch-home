@@ -7,7 +7,9 @@ lekérdezés IP-cím alapján vagy a Home Assistantból. A hálózati hívások 
 felület háttérszálon hívja őket.
 """
 import json
+import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 
 COMMON_CITIES = [
@@ -50,8 +52,11 @@ TZ_CITIES = {
     "UTC": ("Budapest", 47.4979, 19.0402),
 }
 
-IP_SERVICES = ("https://ipwho.is/",
-               "http://ip-api.com/json/?fields=status,city,lat,lon,timezone")
+IP_SERVICES = (
+    "http://ip-api.com/json/?lang=hu&fields=status,city,lat,lon,timezone",
+    "https://ipwho.is/",
+)
+GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 USER_AGENT = "pi5-touch-home"
 DEFAULT_HA = "http://homeassistant.local:8123"
 
@@ -127,6 +132,47 @@ def from_ha_answer(d):
         return None
 
 
+def _fold_hu(text):
+    """Kisbetűs, ékezetmentes forma összehasonlításhoz."""
+    s = unicodedata.normalize("NFKD", str(text or "").strip())
+    return "".join(ch for ch in s if not unicodedata.combining(ch)).casefold()
+
+
+def localize_city_hu(name, lat=None, lon=None, timeout=5, fetch=_fetch_json):
+    """Magyar ékezetes városnév feloldása Open-Meteo geocodinggal (`language=hu`).
+    Ha a kapott találat ékezetmentesen megegyezik (és a koordináta is közel esik),
+    a magyar ékezetes nevet adja vissza; különben az eredeti nevet."""
+    raw = str(name or "").strip()
+    if not raw:
+        return raw
+    q = urllib.parse.quote(raw)
+    url = f"{GEOCODE_URL}?name={q}&count=5&language=hu"
+    try:
+        data = fetch(url, timeout)
+    except (OSError, ValueError, urllib.error.URLError):
+        return raw
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return raw
+    want_fold = _fold_hu(raw)
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        cand = str(item.get("name") or "").strip()
+        if not cand or _fold_hu(cand) != want_fold:
+            continue
+        if lat is not None and lon is not None:
+            try:
+                rlat = float(item.get("latitude"))
+                rlon = float(item.get("longitude"))
+                if abs(rlat - float(lat)) > 0.4 or abs(rlon - float(lon)) > 0.4:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        return cand
+    return raw
+
+
 def by_ip(timeout=6, fetch=_fetch_json):
     """Hely IP-cím alapján (csak a felhasználó jóváhagyása után hívható)."""
     for url in IP_SERVICES:
@@ -135,7 +181,10 @@ def by_ip(timeout=6, fetch=_fetch_json):
         except (OSError, ValueError, urllib.error.URLError):
             continue
         if res is not None:
-            return res
+            city, lat, lon, tz = res
+            if city and city != "Helyi város" and city.isascii():
+                city = localize_city_hu(city, lat=lat, lon=lon, timeout=timeout, fetch=fetch)
+            return (city, lat, lon, tz)
     return None
 
 

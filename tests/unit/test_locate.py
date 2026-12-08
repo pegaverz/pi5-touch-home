@@ -85,6 +85,30 @@ class TestFetch(unittest.TestCase):
         locate.by_home_assistant("", fetch=fetch)
         self.assertEqual(seen[-1], locate.DEFAULT_HA + "/api/config")
 
+    def test_localize_city_hu_and_ascii_ip_fallback(self):
+        self.assertIn("lang=hu", locate.IP_SERVICES[0])
+        seen = []
+
+        def fetch(url, _timeout):
+            seen.append(url)
+            if "geocoding-api.open-meteo.com" in url:
+                self.assertIn("language=hu", url)
+                return {
+                    "results": [
+                        {"name": "Győr", "latitude": 47.6875, "longitude": 17.6504},
+                    ]
+                }
+            return {"status": "success", "city": "Gyor", "lat": 47.68, "lon": 17.65, "timezone": "Europe/Budapest"}
+
+        res = locate.by_ip(fetch=fetch)
+        self.assertEqual(res[0], "Győr")
+        self.assertTrue(any("geocoding-api.open-meteo.com" in u for u in seen))
+
+    def test_localize_city_hu_rejects_far_mismatch(self):
+        def fetch(_url, _timeout):
+            return {"results": [{"name": "Győr", "latitude": 10.0, "longitude": 10.0}]}
+        self.assertEqual(locate.localize_city_hu("Gyor", lat=47.68, lon=17.65, fetch=fetch), "Gyor")
+
 
 class TestLabels(unittest.TestCase):
     def test_known_and_unknown(self):
