@@ -710,6 +710,9 @@ pedig drága és rossz ablakot mutatna. Kézmozdulatok: koppintás = előtérbe,
 (> `90 dp`, közben halványul) = bezárás, hosszú nyomás = „Újraindítás?” lap a kártyán. Memória:
 az app folyamatának RSS-e + leszármazottai; Android (közös konténer) és webapp (közös Chromium)
 esetén nem írunk számot, mert félrevezető lenne. Az aktív ablak kártyája `accent_mark` keretet kap.
+Android-ablakoknál (`waydroid.*` és egyablakos `Waydroid` + aktív csomag) az Appváltó szintén a
+dokk/Összes app `android` ikonfeloldását használja (`>= 48 px`), így valódi alkalmazásikon jelenik
+meg általános földgömb helyett.
 
 ### Új felületi szabvány (általános)
 

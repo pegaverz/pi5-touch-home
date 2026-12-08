@@ -65,6 +65,7 @@ class AndroidSleepManager:
         unfreeze_fn=None,
         now_fn=None,
         activity_age_fn=None,
+        wake_heal_fn=None,
     ):
         self._get_sleep_minutes = get_sleep_minutes
         self._on_state_change = on_state_change
@@ -75,8 +76,10 @@ class AndroidSleepManager:
         self._unfreeze_fn = unfreeze_fn or pth_android.unfreeze
         self._now = now_fn or time.monotonic
         self._activity_age_fn = activity_age_fn or _default_activity_age
+        self._wake_heal_fn = wake_heal_fn
 
         self._lock = threading.Lock()
+        self._heal_lock = threading.Lock()
         self.last_fg_ts = None
         self._playing_grace_until = 0.0
         self._assumed_frozen = False
@@ -84,6 +87,26 @@ class AndroidSleepManager:
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread = None
+
+    def _spawn_wake_heal(self):
+        if os.environ.get("PTH_TEST") and self._wake_heal_fn is None:
+            return
+        fn = self._wake_heal_fn or pth_android.heal_network
+        if not self._heal_lock.acquire(blocking=False):
+            return
+
+        def work():
+            try:
+                res = fn()
+                if res == "netd_broken" and self._wake_heal_fn is None:
+                    pth_android.stop_session()
+                    pth_android.start_session_and_wait()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._heal_lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _notify(self, state_str):
         if self._on_state_change:
@@ -117,6 +140,7 @@ class AndroidSleepManager:
                         self._assumed_frozen = False
                         self._last_state = "RUNNING"
                         self._notify("running")
+                        self._spawn_wake_heal()
                         return "unfrozen"
                 return "active_fg"
 

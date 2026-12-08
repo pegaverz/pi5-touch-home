@@ -9,6 +9,7 @@ közvetlenül importálható és unittesztelhető.
 """
 import os
 
+import android as pth_android
 import running_apps as pth_running
 import settings as pth_settings
 import toplevels as pth_toplevels
@@ -77,13 +78,35 @@ def clean_app_label(app_id, title="", matched_tile=None, minimized=False, active
     return " · ".join(parts)
 
 
-def find_matching_tile(win, cfg):
+def resolve_android_package(app_id, active_pkg=None):
+    """Kinyeri a Waydroid csomagnevet az ablak app_id-ből (vagy az aktív egyablakos csomagból)."""
+    aid = str(app_id or "").strip()
+    low = aid.lower()
+    if low.startswith("waydroid."):
+        return aid.split(".", 1)[1].strip()
+    if low == "waydroid":
+        return str(active_pkg or "").strip()
+    return ""
+
+
+def synthetic_tile_for_entry(entry):
+    """Szintetikus Android csempe-metaadat az Appváltó ikonfeloldásához (nem kitűzött appokhoz is)."""
+    if not entry:
+        return None
+    aid = str(entry.get("app_id") or "").strip()
+    if not pth_toplevels.is_android_app_id(aid):
+        return None
+    pkg = str(entry.get("android_pkg") or "").strip() or resolve_android_package(aid)
+    return {"type": "android", "package": pkg, "name": str(entry.get("title") or "")}
+
+
+def find_matching_tile(win, cfg, android_active_pkg=None):
     """Megkeresi a futó ablakhoz tartozó kitűzött csempét (ikonhoz/névhez)."""
     cfg = cfg or {}
     tiles = cfg.get("tiles") or []
     one = [(str(win.get("app_id") or ""), str(win.get("title") or ""))]
     for t in tiles:
-        if pth_running.is_tile_running(t, cfg, one):
+        if pth_running.is_tile_running(t, cfg, one, android_active_pkg=android_active_pkg):
             return t
     return None
 
@@ -192,7 +215,7 @@ def restart_plan(app_id):
     return (None, None)
 
 
-def build_window_entries(windows, cfg=None):
+def build_window_entries(windows, cfg=None, android_active_pkg=None):
     """Előállítja az Appváltó sorait (kiszűrve a Launchert, aktív ablakkal elöl)."""
     cfg = cfg or {}
     out = []
@@ -201,7 +224,7 @@ def build_window_entries(windows, cfg=None):
         title = str(w.get("title") or "").strip()
         if pth_toplevels.is_ignored_window(aid, title):
             continue
-        tile = find_matching_tile(w, cfg)
+        tile = find_matching_tile(w, cfg, android_active_pkg=android_active_pkg)
         display_title = title or (tile.get("name") if tile else "") or APP_LABELS.get(aid.lower()) or aid or "Ablak"
         sub = clean_app_label(
             aid,
@@ -213,6 +236,7 @@ def build_window_entries(windows, cfg=None):
         out.append({
             "id": w.get("id"),
             "app_id": aid,
+            "android_pkg": resolve_android_package(aid, android_active_pkg),
             "title": display_title,
             "subtitle": sub,
             "active": bool(w.get("active")),
@@ -388,6 +412,9 @@ class AppSwitcher:
         tmgr = getattr(self.app, "tiles_mgr", None)
         if tile is not None and tmgr is not None:
             return tmgr.build_tile_badge(tile, icon_dp, async_fetch=False)
+        syn_android = synthetic_tile_for_entry(entry)
+        if syn_android is not None and tmgr is not None:
+            return tmgr.build_tile_badge(syn_android, icon_dp, async_fetch=False)
         if Gio is not None and aid:
             cand_ids = [aid + ".desktop", aid]
             # Egyes GTK/GNOME appoknál (pl. kgx ↔ org.gnome.Console) a desktop név eltér
@@ -451,7 +478,10 @@ class AppSwitcher:
         self.ram_bar.set_fraction(ram["frac"] if ram else 0.0)
 
         wins = pth_toplevels.list_windows()
-        entries = build_window_entries(wins, self.app.settings_dict())
+        active_pkg = ""
+        if any(str(w.get("app_id") or "").strip().lower() == "waydroid" for w in wins):
+            active_pkg = (pth_android.get_runtime_state() or {}).get("package") or ""
+        entries = build_window_entries(wins, self.app.settings_dict(), android_active_pkg=active_pkg)
         n = len(entries)
         self.count_lbl.set_label(f"{n} nyitott ablak" if n > 0 else "Nincs nyitott alkalmazásablak")
         self.scroll.set_visible(n > 0)

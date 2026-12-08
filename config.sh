@@ -324,6 +324,11 @@ cleanup() {
     pkill -u "$ME" -f "$APP/waybar_nav.py" && hit=1
     pkill -u "$ME" -f "$APP/gestures.sh" && hit=1
     pkill -u "$ME" -f "$APP/close-visible.sh" && hit=1
+    if command -v waydroid >/dev/null 2>&1 && systemctl is-active -q waydroid-container.service 2>/dev/null; then
+        sudo -n "$APP/pi5-touch-home-root" waydroid-unfreeze >/dev/null 2>&1 || true
+        timeout -k 2 10 waydroid session stop >/dev/null 2>&1 || true
+        hit=1
+    fi
     [ "$hit" = 1 ] && sleep 0.5 || true
 }
 run_panel() {
@@ -1091,6 +1096,18 @@ android_images_present() {
 }
 if systemctl cat waydroid-container.service >/dev/null 2>&1; then
     pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
+    # IP-továbbítás és tiszta konténerleállítás (fagyasztott konténernél is lxc-unfreeze előtte)
+    install -d /etc/sysctl.d /etc/systemd/system/waydroid-container.service.d
+    put_file /etc/sysctl.d/99-pi5-touch-home-waydroid.conf 644 <<'EOF'
+# Pi5 Touch Home: Waydroid NAT hálózat továbbítása
+net.ipv4.ip_forward = 1
+EOF
+    sysctl -p /etc/sysctl.d/99-pi5-touch-home-waydroid.conf >/dev/null 2>&1 || true
+    put_file /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf 644 <<'EOF'
+[Service]
+ExecStop=/bin/sh -c 'lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true'
+EOF
+    systemctl daemon-reload
     if android_images_present; then
         if [ ! -f "$STATE/android" ]; then
             install -d "$STATE"
@@ -1099,11 +1116,18 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
         if SUDO_USER="$U" "$APP/pi5-touch-home-root" android-tune "$U" 2>/dev/null; then
             echo "  Waydroid beállítások szinkronizálva (android-tune)"
         fi
-        if [ "$(timeout -k 1 5 lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null)" = "RUNNING" ] &&
-           { [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null | tr -d '\r\n')" = "true" ] ||
-             [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null | tr -d '\r\n')" != "true" ]; }; then
-            timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
-            echo "  Waydroid munkamenet leállítva az új egyablakos módhoz"
+        WD_LXC_ST="$(timeout -k 1 5 lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null || true)"
+        if [ "$WD_LXC_ST" = "RUNNING" ] || [ "$WD_LXC_ST" = "FROZEN" ]; then
+            [ "$WD_LXC_ST" = "FROZEN" ] && timeout -k 3 15 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+            if [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null | tr -d '\r\n')" = "true" ] ||
+               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null | tr -d '\r\n')" != "true" ] ||
+               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop ro.surface_flinger.has_wide_color_display 2>/dev/null | tr -d '\r\n')" != "false" ] ||
+               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop init.svc.netd 2>/dev/null | tr -d '\r\n')" != "running" ]; then
+                timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+                echo "  Waydroid munkamenet leállítva az új beállításokhoz / hálózat-helyreállításhoz"
+            elif [ "$WD_LXC_ST" = "FROZEN" ]; then
+                timeout -k 3 15 lxc-freeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+            fi
         fi
         if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
             if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then

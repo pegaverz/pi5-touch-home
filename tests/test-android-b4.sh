@@ -59,9 +59,14 @@ assert "qemu.hw.mainkeys=1\n" in prop_txt
 assert "ro.sf.lcd_density=246\n" in prop_txt
 assert "persist.waydroid.multi_windows=false\n" in prop_txt
 assert "persist.waydroid.no_background_subsurface=true\n" in prop_txt
+assert "ro.surface_flinger.has_wide_color_display=false\n" in prop_txt
+assert "ro.surface_flinger.use_color_management=false\n" in prop_txt
+assert "ro.surface_flinger.has_HDR_display=false\n" in prop_txt
+assert "persist.sys.timezone=" in prop_txt
 cfg_txt = open(cfg_p).read()
 assert "persist.waydroid.multi_windows = false\n" in cfg_txt
 assert "persist.waydroid.no_background_subsurface = true\n" in cfg_txt
+assert "ro.surface_flinger.has_wide_color_display = false\n" in cfg_txt
 print("  OK: dinamikus sűrűség (1080p->246) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
 
 # 1b. settings.py validálás (sleep_minutes, app_modes, keep_enabled_apps)
@@ -117,10 +122,12 @@ print("  OK: labwc és Android egyablakos geometria, felső sáv, toggle_window 
 dis, keep = android.tune_plan(sf)
 assert "com.android.deskclock" not in dis
 assert "com.google.android.googlequicksearchbox" in dis
+assert "com.google.android.projection.gearhead" in dis
+assert "com.google.android.apps.turbo" in dis
 assert "com.android.vending" not in dis
 assert "com.google.android.gms" not in dis
 assert keep == ["com.android.deskclock"]
-print("  OK: android.tune_plan tiszteletben tartja a keep_enabled_apps listát")
+print("  OK: android.tune_plan tiszteletben tartja a keep_enabled_apps, gearhead és turbo listát")
 
 # 1e. list_installed_apps (.desktop + ikon PNG)
 app_dir = os.path.join(fh, ".local/share/applications")
@@ -144,6 +151,7 @@ def freeze():
 def unfreeze():
     state["cstate"] = "RUNNING"; state["unfrozen_cnt"] += 1; return True
 
+wake_heals = []
 mgr = android_sleep.AndroidSleepManager(
     get_sleep_minutes=lambda: state["sleep_m"],
     active_window_fn=lambda: state["win"],
@@ -151,6 +159,7 @@ mgr = android_sleep.AndroidSleepManager(
     is_playing_fn=lambda: state["playing"],
     freeze_fn=freeze,
     unfreeze_fn=unfreeze,
+    wake_heal_fn=lambda: wake_heals.append(1),
     now_fn=lambda: fake_time[0],
 )
 assert mgr.step() == "idle_waiting"
@@ -167,6 +176,8 @@ assert state["cstate"] == "FROZEN" and state["frozen_cnt"] == 1
 state["win"] = "waydroid.com.google.android.youtube"
 assert mgr.step() == "unfrozen"
 assert state["cstate"] == "RUNNING" and state["unfrozen_cnt"] == 1
+__import__("time").sleep(0.05)
+assert len(wake_heals) == 1
 state["sleep_m"] = 0
 state["win"] = None
 fake_time[0] += 1200
@@ -349,6 +360,7 @@ for bad_cmd in \
     "waydroid-state extra" \
     "waydroid-freeze extra" \
     "waydroid-unfreeze extra" \
+    "waydroid-net-heal extra" \
     "waydroid-playing extra" \
     "android-app-enable" \
     "android-app-enable bad;pkg" \

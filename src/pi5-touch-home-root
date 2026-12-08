@@ -46,6 +46,7 @@
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 #   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
+#   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / netd ellenőrzése és gyógyítása
 #   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
 #                                                    throttled, órajel, config, hő); a nyers vcgencmd
 #                                                    nincs a sudoersben
@@ -891,22 +892,70 @@ android_umount_library() {
     return 0
 }
 
+android_fw_apply() {
+    # Aktív ufw esetén a waydroid0 híd DHCP (67), DNS (53) és továbbítási szabályai
+    # ne akadjanak el a tűzfalon (inaktív ufw-nél semmit nem ír).
+    if ufw_active; then
+        local st
+        st="$(LC_ALL=C "$UFW_BIN" status 2>/dev/null || true)"
+        if ! grep -q 'pi5-touch-home-waydroid' <<< "$st"; then
+            "$UFW_BIN" route allow in on waydroid0 comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" route allow out on waydroid0 comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 53 proto udp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 53 proto tcp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 67 proto udp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+            "$UFW_BIN" allow in on waydroid0 to any port 67 proto tcp comment pi5-touch-home-waydroid >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+android_net_heal_inner() {
+    android_attach_sh '
+NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
+case "$NETD" in
+    running) ;;
+    *) echo "netd_broken:${NETD:-unknown}"; exit 2 ;;
+esac
+if ip route 2>/dev/null | grep -q "^default "; then
+    echo "ok"
+    exit 0
+fi
+ip link set eth0 down >/dev/null 2>&1 || true
+sleep 0.2
+ip link set eth0 up >/dev/null 2>&1 || true
+i=0
+while [ "$i" -lt 20 ]; do
+    if ip route 2>/dev/null | grep -q "^default "; then
+        echo "healed"
+        exit 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+done
+echo "no_default"
+exit 1
+'
+}
+
 android_tune_run() {
-    local u uh sf target_dpi st was_frozen=0 t0 plan_out want_dis keep_en
+    local u uh sf target_dpi st was_frozen=0 t0 plan_out want_dis keep_en host_tz
     u="$(resolve_target_user "${1:-}")" || exit $?
     uh="$(ssh_user_home "$u")" || exit $?
     command -v waydroid >/dev/null 2>&1 || return 0
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
 
-    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), közös mappa és .desktop láthatóság
+    # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
     # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
     sf="$uh/.config/pi5-touch-home/settings.json"
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
         python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
+    android_fw_apply
     android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
     as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
+    host_tz="$(cat /etc/timezone 2>/dev/null | tr -d '[:space:]' || true)"
+    [ -n "$host_tz" ] || host_tz="Europe/Budapest"
 
     # 2. Online beállítások (ha a konténer fut és betöltött) – a közös zár alatt, hogy közben
     #    ne fagyassza le az alvó Android, és ne fusson egy másik ablak-/app-művelettel egyszerre
@@ -933,6 +982,7 @@ android_tune_run() {
 
     android_attach_sh "
 TARGET_DPI='$target_dpi'
+HOST_TZ='$host_tz'
 WANT_DIS='$want_dis'
 KEEP_EN='$keep_en'
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do
@@ -943,6 +993,10 @@ done
 [ \"\$(settings get system user_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system user_rotation 0 >/dev/null 2>&1
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
 [ \"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\" = \"immersive.full=*\" ] || settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+[ \"\$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put global captive_portal_mode 0 >/dev/null 2>&1 || true
+[ \"\$(settings get global auto_time 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time 1 >/dev/null 2>&1 || true
+[ \"\$(settings get global auto_time_zone 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time_zone 1 >/dev/null 2>&1 || true
+[ \"\$(getprop persist.sys.timezone 2>/dev/null | tr -d '\r\n')\" = \"\$HOST_TZ\" ] || setprop persist.sys.timezone \"\$HOST_TZ\" >/dev/null 2>&1 || true
 [ \"\$(getprop persist.sys.locale 2>/dev/null | tr -d '\r\n')\" = \"hu-HU\" ] || setprop persist.sys.locale hu-HU >/dev/null 2>&1 || true
 CUR_SLOC=\"\$(settings get system system_locales 2>/dev/null | tr -d '\r\n')\"
 case \"\$CUR_SLOC\" in
@@ -977,7 +1031,10 @@ done
 DIS_PKGS=\"\$(pm list packages -d --user 0 2>/dev/null | tr -d '\r')\"
 for p in \$WANT_DIS; do
     case \"\$EN_PKGS\" in
-        *\"package:\$p\"*) pm disable-user --user 0 \"\$p\" >/dev/null 2>&1 || true ;;
+        *\"package:\$p\"*)
+            pm disable-user --user 0 \"\$p\" >/dev/null 2>&1 || true
+            am force-stop \"\$p\" >/dev/null 2>&1 || true
+            ;;
     esac
 done
 for p in \$KEEP_EN; do
@@ -2254,6 +2311,14 @@ waydroid-fswatch)
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
     exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" watch-fs
     ;;
+waydroid-net-heal)
+    [ "$#" -eq 1 ] || exit 64
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    wd_lock 10 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    android_boot_completed || exit 1
+    android_net_heal_inner
+    ;;
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64
     command -v waydroid >/dev/null 2>&1 || exit 1
@@ -2331,7 +2396,7 @@ vcgencmd)
     exec "$VC" "$@"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

@@ -68,6 +68,7 @@ lisgd
 wtype
 wlrctl
 wl-clipboard
+bindfs
 grim
 wlr-randr
 mpv

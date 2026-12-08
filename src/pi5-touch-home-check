@@ -525,11 +525,22 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
                grep -q '^ro\.sf\.lcd_density=' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -qx 'persist.sys.locale=hu-HU' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -qx 'persist.waydroid.multi_windows=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
-               grep -qx 'persist.waydroid.no_background_subsurface=true' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
-                ok "Android navigációs sáv, magyar nyelv, egyablakos mód és DPI beállítva (waydroid_base.prop)"
+               grep -qx 'persist.waydroid.no_background_subsurface=true' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
+               grep -qx 'ro.surface_flinger.has_wide_color_display=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null; then
+                ok "Android navigációs sáv, magyar nyelv, egyablakos mód, WCG és DPI beállítva (waydroid_base.prop)"
             else
-                warn "Hiányzik a qemu.hw.mainkeys=1 / persist.sys.locale=hu-HU / multi_windows=false / no_background_subsurface=true / ro.sf.lcd_density a waydroid_base.prop-ból (config.sh pótolja)"
+                warn "Hiányzó Pi5 Touch Home tulajdonság a waydroid_base.prop-ból (config.sh pótolja)"
             fi
+        fi
+        if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" = 1 ]; then
+            ok "Android hálózati IP-továbbítás aktív (net.ipv4.ip_forward=1)"
+        else
+            warn "A net.ipv4.ip_forward nincs bekapcsolva (config.sh pótolja)"
+        fi
+        if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ]; then
+            ok "waydroid-container tiszta leállítási drop-in a helyén"
+        else
+            warn "Hiányzik a waydroid-container leállítási drop-in (config.sh pótolja)"
         fi
         if [ -e /usr/lib/python3/dist-packages/pyclip.py ] && command -v wl-copy >/dev/null 2>&1; then
             ok "Android közös vágólap (pyclip + wl-clipboard) rendben"

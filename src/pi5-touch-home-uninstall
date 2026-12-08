@@ -182,9 +182,14 @@ systemctl disable pi5-touch-home-ssh-sync.service 2>/dev/null || true
 systemctl disable pi5-touch-home-update-recover.service 2>/dev/null || true
 systemctl disable --now pi5-touch-home-update-check.timer 2>/dev/null || true
 systemctl disable --now pi5-touch-home-update-check.service 2>/dev/null || true
-rm -f /etc/systemd/system/pi5-touch-home-clock-guard.service       /etc/systemd/system/pi5-touch-home-ssh-sync.service \
+rm -f /etc/systemd/system/pi5-touch-home-clock-guard.service \
+      /etc/systemd/system/pi5-touch-home-ssh-sync.service \
+      /etc/systemd/system/pi5-touch-home-update-recover.service \
       /etc/systemd/system/pi5-touch-home-update-check.service \
-      /etc/systemd/system/pi5-touch-home-update-check.timer
+      /etc/systemd/system/pi5-touch-home-update-check.timer \
+      /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf \
+      /etc/sysctl.d/99-pi5-touch-home-waydroid.conf
+rmdir /etc/systemd/system/waydroid-container.service.d 2>/dev/null || true
 rm -f /etc/systemd/user/pi5-touch-home-speaker.service \
       /etc/systemd/user/default.target.wants/pi5-touch-home-speaker.service \
       "$H/.config/systemd/user/default.target.wants/pi5-touch-home-speaker.service" \

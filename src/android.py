@@ -45,7 +45,7 @@ TUNE_TIMEOUT = 75
 ROOT_LXC_TIMEOUT = 50
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
-# A Play Áruház, Google Play szolgáltatások (gms, gsf), Beállítások és Fájlok megmarad.
+# A Play Áruház, Google Play szolgáltatások (gms, gsf), WebView, Beállítások és Fájlok megmarad.
 DEFAULT_DISABLED_APPS = (
     ("com.google.android.googlequicksearchbox", "Google kereső"),
     ("com.google.android.apps.messaging", "Üzenetek"),
@@ -59,6 +59,27 @@ DEFAULT_DISABLED_APPS = (
     ("com.android.deskclock", "Óra"),
     ("com.android.calculator2", "Számológép"),
     ("com.android.gallery3d", "Galéria"),
+    ("com.google.android.projection.gearhead", "Android Auto"),
+    ("com.google.android.apps.turbo", "Eszköz-egészség"),
+    ("com.google.android.as", "Android System Intelligence"),
+    ("com.google.android.as.oss", "Private Compute Services"),
+    ("com.google.android.tts", "Google Szövegfelolvasó"),
+    ("com.google.android.feedback", "Google Visszajelzés"),
+    ("com.google.android.apps.googlecamera.fishfood", "Google Kamera"),
+    ("org.lineageos.waydroidupdater", "Waydroid Rendszerfrissítő"),
+    ("com.stevesoltys.seedvault", "Seedvault mentés"),
+    ("org.calyxos.backup.contacts", "Névjegy mentés"),
+    ("com.android.printspooler", "Nyomtatási sor"),
+    ("com.google.android.printservice.recommendation", "Nyomtatási ajánló"),
+    ("com.android.bips", "Beépített nyomtatás"),
+    ("com.android.dynsystem", "Dinamikus rendszerfrissítés"),
+    ("com.android.dreams.basic", "Képernyővédő"),
+    ("com.android.dreams.phototable", "Fotó képernyővédő"),
+    ("com.android.wallpaper.livepicker", "Élő háttérképek"),
+    ("com.android.egg", "Android Easter Egg"),
+    ("com.android.emergency", "Vészhelyzeti adatok"),
+    ("com.android.managedprovisioning", "Vállalati eszközkezelés"),
+    ("com.google.android.gms.location.history", "Helyelőzmények"),
 )
 DEFAULT_DISABLED_MAP = dict(DEFAULT_DISABLED_APPS)
 CORE_LAUNCHER_PACKAGES = (
@@ -215,6 +236,19 @@ def is_boot_completed():
     """Igaz, ha az Android rendszer befejezte az indulást (sys.boot_completed == 1)."""
     rc, out, _ = _run(["waydroid", "prop", "get", "sys.boot_completed"], 4)
     return rc == 0 and out.strip() == "1"
+
+
+def heal_network(timeout=20):
+    """Ellenőrzi a futó Android hálózatát (netd + alapértelmezett útvonal), és szükség esetén
+    újraindítja az eth0-t. Visszaad: 'ok' | 'netd_broken' | 'error'."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return "ok"
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
+    if rc == 0:
+        return "ok"
+    if rc == 2 or "netd_broken" in out:
+        return "netd_broken"
+    return "error"
 
 
 def sync_tune(user=None, timeout=TUNE_TIMEOUT):
@@ -529,13 +563,26 @@ def waydroid_window_id():
 
 
 def _close_other_waydroid_windows(keep_pkg=None):
-    """Bezárja a többi Waydroid ablakot, hogy mindig csak egyetlen Android ablak legyen."""
+    """Bezárja a felesleges többlet Waydroid ablakokat, hogy egyetlen Android ablak maradjon.
+    Egyetlen meglévő Waydroid ablakot nem zár be feleslegesen, így elkerüli a hwcomposer
+    Wayland-felület újranyitásából eredő VSync-összeomlást."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return
+    wids = waydroid_window_ids()
+    if len(wids) <= 1:
+        return
     keep_id = f"waydroid.{keep_pkg}".lower() if keep_pkg and keep_pkg != "Waydroid" else "waydroid"
-    for aid in waydroid_window_ids():
-        if aid.lower() != keep_id:
-            _run(["wlrctl", "toplevel", "close", aid], 2)
+    has_match = any(aid.lower() == keep_id for aid in wids)
+    kept = False
+    for aid in wids:
+        if has_match:
+            if not kept and aid.lower() == keep_id:
+                kept = True
+                continue
+        elif not kept:
+            kept = True
+            continue
+        _run(["wlrctl", "toplevel", "close", aid], 2)
 
 
 def active_android_package(home_dir=None):
@@ -601,6 +648,19 @@ def close_active(home_dir=None):
     return rc == 0
 
 
+def _host_timezone():
+    """Gazda időzóna (/etc/timezone), alapértelmezett: Europe/Budapest."""
+    tz = ""
+    try:
+        with open("/etc/timezone", encoding="utf-8", errors="replace") as f:
+            tz = f.read().strip()
+    except OSError:
+        pass
+    if tz and re.fullmatch(r"[A-Za-z][A-Za-z0-9_./+-]{0,63}", tz) and ".." not in tz:
+        return tz
+    return "Europe/Budapest"
+
+
 def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP,
                           density=None, home_dir=None):
     """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, dinamikus DPI, egyablakos mód).
@@ -613,8 +673,12 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
         "qemu.hw.mainkeys": "1",
         "ro.sf.lcd_density": dpi,
         "persist.sys.locale": "hu-HU",
+        "persist.sys.timezone": _host_timezone(),
         "persist.waydroid.multi_windows": "false",
         "persist.waydroid.no_background_subsurface": "true",
+        "ro.surface_flinger.has_wide_color_display": "false",
+        "ro.surface_flinger.use_color_management": "false",
+        "ro.surface_flinger.has_HDR_display": "false",
     }
     changed = False
 
@@ -778,8 +842,15 @@ def _start_session_locked(timeout, on_progress):
         st = detailed_status()
 
     if st == "running" and is_boot_completed():
-        sync_tune()
-        return True, "Android kész"
+        net_st = heal_network()
+        if net_st == "netd_broken":
+            if on_progress:
+                on_progress("Android hálózat újraindítása…")
+            _stop_session_locked()
+            st = "stopped"
+        else:
+            sync_tune()
+            return True, "Android kész"
 
     deadline = time.monotonic() + max(10, int(timeout))
 
@@ -813,6 +884,7 @@ def _start_session_locked(timeout, on_progress):
                     on_progress("Android betöltése…")
         if saw_running and is_boot_completed():
             sync_tune()
+            heal_network()
             return True, "Android kész"
         time.sleep(1.0)
 

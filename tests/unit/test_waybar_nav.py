@@ -100,6 +100,31 @@ class TestAppSwitcherPure(unittest.TestCase):
         self.assertIn("Android", entries[1]["subtitle"])
         self.assertIn("Háttérben", entries[2]["subtitle"])
 
+    def test_android_icon_package_resolution(self):
+        cfg = {
+            "tiles": [
+                {"id": "play", "type": "android", "name": "Play Áruház", "package": "com.android.vending"},
+            ]
+        }
+        self.assertEqual(app_switcher.resolve_android_package("waydroid.com.android.vending"), "com.android.vending")
+        self.assertEqual(app_switcher.resolve_android_package("Waydroid", "com.android.vending"), "com.android.vending")
+        self.assertEqual(app_switcher.resolve_android_package("chromium", "com.android.vending"), "")
+
+        wins = [
+            {"id": 1, "app_id": "waydroid.com.android.settings", "title": "Beállítások", "active": False, "minimized": False},
+            {"id": 2, "app_id": "Waydroid", "title": "Play Áruház", "active": True, "minimized": False},
+        ]
+        entries = app_switcher.build_window_entries(wins, cfg, android_active_pkg="com.android.vending")
+        self.assertEqual(entries[0]["tile"]["id"], "play")
+        self.assertEqual(app_switcher.synthetic_tile_for_entry(entries[0]), {
+            "type": "android", "package": "com.android.vending", "name": "Play Áruház",
+        })
+        self.assertIsNone(entries[1]["tile"])
+        self.assertEqual(app_switcher.synthetic_tile_for_entry(entries[1]), {
+            "type": "android", "package": "com.android.settings", "name": "Beállítások",
+        })
+        self.assertIsNone(app_switcher.synthetic_tile_for_entry({"app_id": "chromium", "title": "Chromium"}))
+
 
 if __name__ == "__main__":
     unittest.main()
