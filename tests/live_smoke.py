@@ -399,6 +399,66 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         time.sleep(0.5)
 
 
+KEEP_APP_IDS = ("io.pi5touchhome.Launcher",)
+
+
+def close_all_windows(timeout_s=8.0):
+    """Tiszta kiinduló állapot: minden nyitott alkalmazásablak bezárása (Android appok
+    force-stoppal, osztó leállítva, billentyűzet elrejtve), csak a Launcher marad.
+
+    A futás előtt nyitva hagyott ablak (pl. YouTube PWA, egy videóoldalon álló Android
+    YouTube) korábban hamis hibákat okozott: fókuszt lopott, és más állapotból indult az
+    ablakkezelés."""
+    import splitter
+    splitter.stop_if_running()
+    _osk_set(False)
+    if any(toplevels.is_android_app_id(w.get("app_id")) for w in toplevels.list_windows()):
+        android.close_active()
+    deadline = time.monotonic() + timeout_s
+    left = []
+    while True:
+        left = [w for w in toplevels.list_windows()
+                if (w.get("app_id") or "") not in KEEP_APP_IDS
+                and not toplevels.is_ignored_window(w.get("app_id"), w.get("title"))]
+        if not left or time.monotonic() >= deadline:
+            break
+        for w in left:
+            aid = w.get("app_id") or ""
+            if toplevels.is_android_app_id(aid):
+                android.close_active()
+            if aid:
+                subprocess.run(["wlrctl", "toplevel", "close", aid], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        time.sleep(0.6)
+    android.clear_runtime_state()
+    subprocess.run(["wtype", "-M", "logo", "-k", "h", "-m", "logo"], check=False)
+    time.sleep(0.6)
+    check(not left, "[00-tiszta] minden ablak bezárva a futás előtt"
+          + (f" (maradt: {[w.get('app_id') for w in left]})" if left else ""))
+
+
+def check_video_rotation(out_dir, land_sz, port_dims):
+    """Regresszió (v0.3 fix3): videóoldalon álló YouTube-nál az álló ↔ fekvő váltás után az
+    app maga teljes képernyős videóra vált (fs=0 → 1). Ezt a saját átméretezésünk okozza,
+    ezért a figyelő nem kapcsolhat labwc teljes képernyőre (korábban 1280×716-on ragadt)."""
+    port_pw, port_ch, port_x = port_dims
+    subprocess.run(["timeout", "15", "waydroid", "app", "intent", "android.intent.action.VIEW",
+                    "https://www.youtube.com/watch?v=jNQXAC9IVRw"],
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(5.0)
+    check_step("20b-yt-video", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
+    android.toggle_window()
+    time.sleep(2.5)
+    check_step("20c-yt-video-allo", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x,
+               expect_fs=False, expect_max=False)
+    android.toggle_window()
+    check_step("20d-yt-video-fekvo", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
+    # A figyelő 1,2 mp-enként kérdez, a YouTube ~1–2 mp alatt vált: a késői hamis belépést is el kell kapni
+    time.sleep(4.0)
+    check_step("20e-yt-video-fekvo-utana", out_dir, expect_size=land_sz, expect_x=0,
+               expect_fs=False, expect_max=True)
+
+
 def run_smoke(out_dir=None, kb_only=False):
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -406,9 +466,12 @@ def run_smoke(out_dir=None, kb_only=False):
     bar_h = android.titlebar_height()
     land_sz = android.mode_dimensions("landscape")
     port_pw, port_ch, port_x = display.portrait_geometry(sw, sh, dock_h, bar_h=bar_h)
-    half_w, half_ch, _ = android.expected_dimensions("split_left")
 
     print(f"== Pi5 Touch Home live_smoke ({sw}x{sh}, dock={dock_h}, bar={bar_h}) ==", flush=True)
+
+    # 0. Tiszta állapot (a futás előtt nyitva hagyott ablakok bezárása)
+    close_all_windows()
+    half_w, half_ch, _ = android.expected_dimensions("split_left")
 
     if kb_only:
         check_keyboard(out_dir, sw, sh, dock_h, bar_h)
@@ -521,6 +584,11 @@ def run_smoke(out_dir=None, kb_only=False):
         toplevels.activate_window(w_yt)
     time.sleep(0.6)
     check_step("20-yt-visszahozva", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
+
+    # 13b. Videóoldal + forgatás: az app saját teljes képernyője nem kapcsolhat labwc fullscreent
+    check_video_rotation(out_dir, land_sz, (port_pw, port_ch, port_x))
+    android.close_active()
+    time.sleep(0.8)
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium)
     check_keyboard(out_dir, sw, sh, dock_h, bar_h)

@@ -66,6 +66,7 @@ class FullscreenEdgeWatch:
         self._cli = None
         self._watch_id = 0
         self._active = False
+        self._supported = False
         self._last_trigger = 0.0
         self._build()
 
@@ -74,6 +75,13 @@ class FullscreenEdgeWatch:
             return
         if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
             return
+        self._supported = True
+        self._connect_toplevels()
+
+    def _make_win(self):
+        """Friss, láthatatlan alsó csík-ablak. Minden bekapcsoláskor újat épít: ha a régit
+        a mutató alatt rejtettük el, a GTK annál a következő megjelenéskor nem kap
+        belépési / mozgási eseményt (élesben minden második egeres kilépés elmaradt)."""
         try:
             win = Gtk.Window(
                 application=self.app,
@@ -97,15 +105,12 @@ class FullscreenEdgeWatch:
             motion.connect("motion", self._on_pointer)
             win.add_controller(motion)
 
-            win.set_visible(False)
-            self.win = win
+            return win
         except Exception:
-            self.win = None
-            return
-        self._connect_toplevels()
+            return None
 
     def _connect_toplevels(self):
-        if self.win is None or GLib is None:
+        if not self._supported or GLib is None:
             return
         cli = pth_toplevels.WaylandToplevelClient()
         try:
@@ -150,8 +155,17 @@ class FullscreenEdgeWatch:
         if on == self._active:
             return
         self._active = on
-        if self.win is not None:
-            self.win.set_visible(on)
+        old, self.win = self.win, None
+        if old is not None:
+            try:
+                old.set_visible(False)
+                old.destroy()
+            except Exception:
+                pass
+        if on and self._supported:
+            self.win = self._make_win()
+            if self.win is not None:
+                self.win.set_visible(True)
 
     def _on_pointer(self, ctl, _x, _y):
         if not self._active:
@@ -163,7 +177,8 @@ class FullscreenEdgeWatch:
         if (now - self._last_trigger) < TRIGGER_COOLDOWN_S:
             return
         self._last_trigger = now
-        self._set_active(False)
+        # A csíkot nem rejtjük el a mutató alatt: a teljes képernyő tényleges vége (toplevel
+        # esemény) szünteti meg, addig a TRIGGER_COOLDOWN_S véd az ismételt kiváltás ellen
         try:
             subprocess.Popen(
                 ["python3", os.path.join(HERE, "nav.py"), "edge-bottom"],

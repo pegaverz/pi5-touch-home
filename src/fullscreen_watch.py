@@ -38,6 +38,11 @@ FS_PREPARE_WAIT_S = 0.4  # várakozás W-A-0 után, hogy a hwcomposer leadja az 
 MAX_RECOVER = 3
 RECOVER_COOLDOWN_S = 1.5
 MODE_GRACE_S = 1.8      # ennyi ideig nem szól bele a friss módváltás után
+# Ennyi ideig a saját ablakmód-váltásunk (fekvő / álló / felezés / teljes képernyő előkészítés)
+# után az app fs=0 → fs=1 váltását nem fordítjuk teljes képernyőre: a YouTube videóoldala
+# elforgatáskor magától teljes képernyős videóra vált (~1–2 mp), és a figyelő 1,2 mp-enként kérdez
+FS_ENTER_GRACE_S = 3.5
+FS_SIZE_TOL = 6
 # Csak a fej nélküli teszthez (PTH_TEST=1): a root segéd helyett ez a parancs adja a sorokat
 TEST_CMD = os.environ.get("PTH_FSWATCH_CMD") if os.environ.get("PTH_TEST") == "1" else None
 LOG_MAX = 64 * 1024
@@ -174,15 +179,36 @@ def decide_geometry_recovery(window_fs, window_max, tl_size, android_size, expec
     return "restore", attempts + 1, False
 
 
-def decide(st, android_fs, window_fs):
+def enter_blocked(state_age_s, splitter_active, android_size, expected, tol=FS_SIZE_TOL):
+    """Tiszta döntés: (blokkolva, ok) – szabad-e az app fs=0 → fs=1 váltását most labwc
+    teljes képernyőre fordítani.
+
+    Blokkolt, ha ablakmód-átmenet tart vagy épp véget ért (az Android ablak állapotfájlja
+    FS_ENTER_GRACE_S-nél frissebb), ha az osztó fut, vagy ha az Android által jelentett
+    kijelzőméret nem a nyugalmi ablakméret (pl. a W-A-f előkészítő W×(H-4) vagy egy
+    félbemaradt nudge-méret): ezek a saját átméretezésünk mellékhatásai, nem felhasználói kérés.
+    """
+    if splitter_active:
+        return True, "osztó fut"
+    if state_age_s is not None and 0 <= float(state_age_s) < FS_ENTER_GRACE_S:
+        return True, f"ablakmód-váltás {float(state_age_s):.1f} mp-e"
+    if android_size is not None and expected and len(expected) >= 2:
+        ew, eh = int(expected[0]), int(expected[1])
+        if ew > 0 and eh > 0 and _size_mismatch(android_size, (ew, eh), tol=tol):
+            return True, f"átmeneti méret {android_size[0]}x{android_size[1]} (nyugalmi {ew}x{eh})"
+    return False, ""
+
+
+def decide(st, android_fs, window_fs, transition=False):
     """Tiszta döntési függvény: mit tegyen a figyelő egy új Android-állapotnál.
 
     st: az eddigi állapot (read_state), android_fs: az app most teljes képernyős-e
-    (True / False / None), window_fs: a Waydroid ablak most labwc-fullscreen-e.
+    (True / False / None), window_fs: a Waydroid ablak most labwc-fullscreen-e,
+    transition: ablakmód-átmenet tart (enter_blocked) – ekkor az fs=1 csak új alapállapot.
     Visszaad: (művelet, új állapot), ahol a művelet "enter" | "exit" | None.
 
     - Az app teljes képernyőre vált (az előző ismert állapot fs=0 volt) → enter (hacsak a felhasználó kézzel ki nem lépett,
-      amíg az app még teljes képernyős volt: „suppressed”).
+      amíg az app még teljes képernyős volt: „suppressed”, vagy átmenet közben történt).
     - Az app kilép → exit, de csak ha a teljes képernyőt mi kapcsoltuk be („auto”);
       a kézzel (⛶) bekapcsoltat nem bántja.
     - Ismeretlen állapot (None) → semmi.
@@ -193,6 +219,8 @@ def decide(st, android_fs, window_fs):
         return None, new
     new["android_fs"] = android_fs
     if android_fs is True:
+        if transition:
+            return None, new
         # Csak valódi átmenetre (fs=0 → fs=1 ugyanannál az előtérbeli appnál): a Waydroidban
         # nincs státuszsáv, így a mTopIsFullscreen sok appnál (pl. Play Áruház) már induláskor
         # igaz – a kezdeti állapotra (prev = None) nem kapcsolunk (élesben téves bekapcsolás volt)
@@ -349,6 +377,27 @@ def toggle_active_fullscreen():
         cli.close_conn()
 
 
+def _enter_blocked_now(android_sz):
+    """enter_blocked() a futó rendszer adataival (állapotfájl kora, osztó, nyugalmi méret)."""
+    age = None
+    try:
+        p = pth_android._runtime_state_path()
+        if os.path.exists(p):
+            age = time.time() - os.path.getmtime(p)
+    except OSError:
+        pass
+    try:
+        import splitter as pth_splitter
+        sp_active = bool(pth_splitter.is_running())
+    except Exception:
+        sp_active = False
+    try:
+        exp = pth_android.expected_dimensions()
+    except Exception:
+        exp = None
+    return enter_blocked(age, sp_active, android_sz, exp)
+
+
 def _android_front(cli):
     """Az elöl lévő Android ablak handle-je (dict), ha van."""
     w = pth_toplevels.active_window(cli.snapshot())
@@ -479,7 +528,12 @@ def run():
                         continue
                     cur = read_state()   # a nav.py közben jelezhetett kézi kilépést
                     st.update({"suppressed": cur.get("suppressed", False), "auto": cur.get("auto", st.get("auto"))})
-                    action, st = decide(st, val, bool(front.get("fullscreen")))
+                    transition, why = False, ""
+                    if val is True and st.get("android_fs") is False and not front.get("fullscreen"):
+                        transition, why = _enter_blocked_now(sz_val or last_android_sz)
+                    action, st = decide(st, val, bool(front.get("fullscreen")), transition=transition)
+                    if transition:
+                        log(f"app teljes képernyő átmenet közben ({why}) – nem követjük: {front.get('app_id')}")
                     st["app_id"] = str(front.get("app_id") or "")
                     if action:
                         last_rec_t = time.monotonic()

@@ -190,6 +190,30 @@ def should_avoid_window(win):
     return bool(win.get("maximized"))
 
 
+def splitter_running():
+    """Igaz, ha az osztó (splitter.py) fut: akkor ő helyezi el az ablakokat, az OSK nem méretez."""
+    try:
+        import splitter as pth_splitter
+        return bool(pth_splitter.is_running())
+    except Exception:
+        return False
+
+
+def still_shrunk(cur_size, orig_size, tol=8, min_drop=40):
+    """Igaz, ha az ablak még abban az OSK-zsugorított állapotban van, amibe mi tettük:
+    a szélessége a régi (a W-C-A-k teljes szélességet tart), a magassága érezhetően kisebb.
+
+    Ha közben más méretezte át (osztó: fél szélesség, felhasználó: maximalizálás vagy
+    húzás), a visszaállítás (W-C-A-j = Maximize) már ártana, ezért elmarad."""
+    if not cur_size or not orig_size:
+        return False
+    cw, ch = int(cur_size[0]), int(cur_size[1])
+    ow, oh = int(orig_size[0]), int(orig_size[1])
+    if ow <= 0 or oh <= 0:
+        return False
+    return abs(cw - ow) <= tol and ch <= oh - min_drop
+
+
 def animations_enabled():
     """Igaz, ha a felhasználói beállításokban az animációk engedélyezve vannak."""
     if pth_settings is None:
@@ -476,6 +500,8 @@ class WindowAvoider:
         self.shrunk_app_id = None
         self.deferred_app_id = None
         self.orig_h = 0
+        self.orig_w = 0
+        self.deferred_orig = None
         self.shrunk_at = 0.0
         self.restore_started_at = 0.0
         self.restore_done_ev = threading.Event()
@@ -500,7 +526,7 @@ class WindowAvoider:
                 act = pth_toplevels.active_window(wins)
             except Exception:
                 return
-            if not should_avoid_window(act):
+            if not should_avoid_window(act) or splitter_running():
                 return
             aid = act["app_id"]
             sz = None
@@ -512,7 +538,9 @@ class WindowAvoider:
             with self._lock:
                 self.shrunk_app_id = aid
                 self.deferred_app_id = None
+                self.deferred_orig = None
                 self.orig_h = orig_h
+                self.orig_w = int(sz[0]) if sz else 0
                 self.shrunk_at = time.monotonic()
             self._run_wtype_key("k")
             # Ellenőrzés nagy terhelés esetére (ha a labwc eldobta a virtuális billentyűt)
@@ -537,32 +565,48 @@ class WindowAvoider:
         with self._lock:
             aid = self.shrunk_app_id
             orig_h = self.orig_h
+            orig_w = self.orig_w
         if not aid or pth_toplevels is None:
+            return False
+        if splitter_running():
+            # Az osztó közben átvette az ablakok elhelyezését: a Maximize szétverné az osztást
+            with self._lock:
+                self.shrunk_app_id = None
+                self.orig_h = self.orig_w = 0
             return False
         try:
             wins = pth_toplevels.list_windows()
         except Exception:
             return False
         w = next((x for x in wins if x.get("app_id") == aid), None)
-        if not w:
+        if not w or w.get("maximized") or w.get("fullscreen"):
             with self._lock:
                 self.shrunk_app_id = None
-                self.orig_h = 0
+                self.orig_h = self.orig_w = 0
             return False
         if w.get("minimized") or not w.get("active"):
             # Másik ablak aktív vagy minimalizálva lett: halasztott visszaállítás az OSK bezárása utánra
             with self._lock:
                 self.shrunk_app_id = None
-                self.orig_h = 0
+                self.orig_h = self.orig_w = 0
                 self.deferred_app_id = aid
+                self.deferred_orig = (orig_w, orig_h)
             return False
         with self._lock:
             self.shrunk_app_id = None
-            self.orig_h = 0
+            self.orig_h = self.orig_w = 0
             self.restore_started_at = time.monotonic()
             self.restore_done_ev.clear()
 
         def watch():
+            # Csak ha még a mi zsugorított méretünkön áll (közben senki más nem méretezte át)
+            try:
+                cur = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.08)
+            except Exception:
+                cur = None
+            if cur is not None and orig_w > 0 and not still_shrunk(cur, (orig_w, orig_h)):
+                self.restore_done_ev.set()
+                return
             self._run_wtype_key("j")
             retried = False
             deadline = time.monotonic() + AVOID_RESTORE_TIMEOUT_S
@@ -592,20 +636,35 @@ class WindowAvoider:
         """Ha az ablak az OSK zárásakor minimalizált/inaktív volt, újrafókuszáláskor visszaállítja."""
         with self._lock:
             aid = self.deferred_app_id
+            orig = self.deferred_orig
         if not aid or pth_toplevels is None:
+            return
+        if splitter_running():
+            with self._lock:
+                self.deferred_app_id = None
+                self.deferred_orig = None
             return
         try:
             wins = pth_toplevels.list_windows()
         except Exception:
             return
         w = next((x for x in wins if x.get("app_id") == aid), None)
-        if w is None or w.get("maximized"):
+        if w is None or w.get("maximized") or w.get("fullscreen"):
             with self._lock:
                 self.deferred_app_id = None
+                self.deferred_orig = None
             return
         if w.get("active") and not w.get("minimized") and not w.get("maximized"):
             with self._lock:
                 self.deferred_app_id = None
+                self.deferred_orig = None
+            if orig and orig[0] > 0:
+                try:
+                    cur = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.15)
+                except Exception:
+                    cur = None
+                if cur is not None and not still_shrunk(cur, orig):
+                    return
             self._run_wtype_key("j")
 
 
