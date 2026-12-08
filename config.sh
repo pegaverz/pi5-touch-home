@@ -613,9 +613,27 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
 <openbox_menu>
   <menu id="pth-window" label="Ablak">
     <item label="Osztott nézet (két ablak)"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></item>
-    <item label="Bal oldali félre"><action name="SnapToEdge" direction="left" /></item>
-    <item label="Jobb oldali félre"><action name="SnapToEdge" direction="right" /></item>
-    <item label="Teljes méret"><action name="Maximize" /></item>
+    <item label="Bal oldali félre">
+      <action name="If">
+        <query identifier="waydroid*" />
+        <then><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half left" /></then>
+        <else><action name="SnapToEdge" direction="left" /></else>
+      </action>
+    </item>
+    <item label="Jobb oldali félre">
+      <action name="If">
+        <query identifier="waydroid*" />
+        <then><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half right" /></then>
+        <else><action name="SnapToEdge" direction="right" /></else>
+      </action>
+    </item>
+    <item label="Teljes méret">
+      <action name="If">
+        <query identifier="waydroid*" />
+        <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py apply landscape" /></then>
+        <else><action name="Maximize" /></else>
+      </action>
+    </item>
     <item label="Teljes képernyő">
       <action name="If">
         <query identifier="waydroid*" />
@@ -717,7 +735,11 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
         <action name="Move" />
       </mousebind>
       <mousebind button="Left" action="DoubleClick">
-        <action name="ToggleMaximize" />
+        <action name="If">
+          <query identifier="waydroid*" />
+          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py title-double-click" /></then>
+          <else><action name="ToggleMaximize" /></else>
+        </action>
       </mousebind>
     </context>
     <!-- Az app ikonja: kis ablakmenü (félképernyő, teljes méret, teljes képernyő) -->

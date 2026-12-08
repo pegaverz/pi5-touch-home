@@ -912,6 +912,14 @@ városnév), teljes képernyős Android (`1280×720`, `(0, 0)`, felső rés és 
 Chromium PWA egységes `44 dp` `labwc` fejléccel és dupla sáv nélkül, valamint Appváltó a PWA
 saját ikonjával.
 
+v0.3 javító kör 2 (`tests/out/v03-fix2/`, `tests/live_smoke.py`):
+Android + `labwc` SSD keret- és fejléc-összehangolás kétlépcsős (`W-2` → ~0,22 s → célméret)
+újrarajzolással minden módváltásnál (`landscape`, `portrait`, `split_left`/`split_right`, teljes
+képernyő előkészítés és duplakopp `title-double-click`), `fullscreen_watch.py` + `fswatch`
+korlátozott geometriai helyreállítással (`cur=WxH`, max 3 próbálkozás), élő
+`ext_image_copy_capture_manager_v1` toplevel-méret ellenőrzés a `live_smoke.py`-ban, valamint
+FreeDesktop `Exec` idézőjelezés (`quote_exec_arg`) a YouTube Music PWA fejlécikonjához.
+
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
 ```

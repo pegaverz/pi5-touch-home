@@ -15,7 +15,6 @@ GTK nélkül importálható és egységtesztelhető:
 import json
 import os
 import re
-import shlex
 import tempfile
 
 import settings as pth_settings
@@ -29,6 +28,17 @@ DEFAULT_PROFILE_BASE = os.path.expanduser(
 _APP_ID_FLAG_RE = re.compile(r"--app-id=([a-z]{32})\b")
 _PROFILE_FLAG_RE = re.compile(r"--profile-directory=(\S+)")
 _KEY_RE = re.compile(rb"web_apps-dt-([a-z]{32})")
+# FreeDesktop Desktop Entry Exec fenntartott karakterek (idézőjelbe teendő, ha előfordul)
+_EXEC_RESERVED = set(" \t\n\"'\\><~|&;$*?#()`")
+
+
+def quote_exec_arg(arg):
+    """Desktop Entry Exec argumentum szabványos idézőjelezése (pl. '?' miatt a libsfdo-nak)."""
+    s = str(arg or "").replace("%", "%%")
+    if not s or any(c in _EXEC_RESERVED for c in s):
+        escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+        return f'"{escaped}"'
+    return s
 
 
 def ensure_chromium_prefs(pref_path=None):
@@ -191,8 +201,8 @@ def rewrite_pwa_desktop_lines(lines, start_urls, icon_path=None, sync_mark="X-Pi
         if icon_path and ln.startswith("Icon="):
             ln = "Icon=" + icon_path
         elif start_url and ln.startswith("Exec="):
-            escaped_url = shlex.quote(start_url) if any(c in start_url for c in " \t'\"$&;|<>") else start_url
-            ln = _APP_ID_FLAG_RE.sub(f"--app={escaped_url}", ln, count=1)
+            arg = quote_exec_arg(f"--app={start_url}")
+            ln = _APP_ID_FLAG_RE.sub(lambda _m: arg, ln, count=1)
         elif url_app_id and ln.startswith("StartupWMClass="):
             ln = f"StartupWMClass={url_app_id}"
             has_wm_class = True

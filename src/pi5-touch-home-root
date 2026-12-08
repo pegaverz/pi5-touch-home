@@ -1791,12 +1791,17 @@ SVG
             chmod 644 "$icon.tmp"; mv -f "$icon.tmp" "$icon"
         fi
         chmod 644 "$icon"
-        # A .desktop Exec sorában a % mezőkód-jel: a valódi % duplázva
+        # A .desktop Exec sorában a % mezőkód-jel (duplázva), és a ?, &, stb. miatt idézőjel kell
+        url_exec="${url//%/%%}"
+        url_exec="${url_exec//\\/\\\\}"
+        url_exec="${url_exec//\"/\\\"}"
+        url_exec="${url_exec//\$/\\\$}"
+        url_exec="${url_exec//\`/\\\`}"
         user_put "$U" "$APPDIR/$app_id.desktop" 644 <<DESK || echo "a $app_id.desktop nem írható" >&2
 [Desktop Entry]
 Type=Application
 Name=$name
-Exec=/snap/bin/chromium --app=${url//%/%%}
+Exec=/snap/bin/chromium "--app=$url_exec"
 Icon=$icon
 StartupWMClass=$app_id
 NoDisplay=true

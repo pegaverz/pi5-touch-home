@@ -470,19 +470,67 @@ def _atomic_write(path, text, mode=None):
         raise
 
 
-def set_runtime_state(pkg, mode, home_dir=None):
+def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None):
     p = _runtime_state_path(home_dir)
+    norm_mode = str(mode or "landscape")
+    if norm_mode not in ("landscape", "portrait", "split_left", "split_right"):
+        norm_mode = "landscape"
+    data = {"package": str(pkg or ""), "mode": norm_mode}
+    if width and height:
+        try:
+            data["width"] = int(width)
+            data["height"] = int(height)
+        except (TypeError, ValueError):
+            pass
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        _atomic_write(p, json.dumps({"package": str(pkg or ""),
-                                     "mode": "portrait" if mode == "portrait" else "landscape"}))
+        _atomic_write(p, json.dumps(data))
     except OSError:
         pass
+
+
+def expected_dimensions(mode=None, home_dir=None):
+    """Visszaadja (szélesség, magasság, maximized_bool) hármast az adott vagy mentett módhoz."""
+    st = get_runtime_state(home_dir)
+    if mode is None:
+        mode = st.get("mode")
+    if mode not in ("landscape", "portrait", "split_left", "split_right"):
+        pkg = str(st.get("package") or "").strip()
+        mode = app_window_mode(pkg, home_dir=home_dir) if valid_package(pkg) else "landscape"
+    w, client_h, dock_h, bar_h = client_dimensions(home_dir)
+    if mode == "portrait":
+        pw, ch = mode_dimensions("portrait", home_dir=home_dir)
+        return pw, ch, False
+    if mode in ("split_left", "split_right"):
+        sw, sh = st.get("width"), st.get("height")
+        if isinstance(sw, int) and isinstance(sh, int) and sw >= 120 and sh >= 120:
+            return sw, sh, False
+        try:
+            import splitter as pth_splitter
+            side = "left" if mode == "split_left" else "right"
+            _x, _y, cw, ch = pth_splitter.layout(
+                w, client_h + dock_h + bar_h, dock_h, bar_h, 1,
+                max(12, round(pth_splitter.DIV_DP * w / 1920.0)),
+            )[0.5][side]
+            return cw, ch, False
+        except Exception:
+            pass
+    return w, client_h, True
 
 
 def clear_runtime_state(home_dir=None):
     try:
         os.remove(_runtime_state_path(home_dir))
+    except OSError:
+        pass
+
+
+def touch_runtime_state(home_dir=None):
+    """Frissíti az állapotfájl időbélyegét átmenet előtt (grace-ablak a fswatch számára)."""
+    p = _runtime_state_path(home_dir)
+    try:
+        if os.path.exists(p):
+            os.utime(p, None)
     except OSError:
         pass
 
@@ -521,46 +569,108 @@ def _labwc_keys_safe(wait_s=0.0, active_fn=None, windows_fn=None):
         time.sleep(0.05)
 
 
-def _apply_labwc_mode(mode):
-    """Az egyetlen Waydroid ablak méretét és pozícióját állítja be labwc alatt."""
+def _stop_splitter():
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return
+    try:
+        import splitter as pth_splitter
+        pth_splitter.stop_if_running(wait_s=0.5)
+    except Exception:
+        pass
+
+
+def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4):
+    """Megvárja, amíg a kompozitor szerinti Waydroid toplevel eléri a kért méretet."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True
-    key = "p" if mode == "portrait" else "l"
-    rc = 1
-    # wtype előtt: tényleg a Waydroid / Launcher van-e elöl (fókusz-verseny ellen)
-    if _labwc_keys_safe(wait_s=0.4):
-        rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
-    if rc == 0:
-        if mode == "landscape":
-            time.sleep(0.15)
-            if _labwc_keys_safe():
-                _run(["wtype", "-M", "logo", "-M", "alt", "-k", "r", "-m", "alt", "-m", "logo"], 3)
+    try:
+        import toplevels as pth_toplevels
+    except Exception:
         return True
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    saw_none = 0
+    while True:
+        sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.4)
+        if sz is None:
+            saw_none += 1
+            if saw_none >= 2:
+                return True  # pl. protokoll hiányában ne blokkoljon feleslegesen
+        elif abs(sz[0] - int(want_w)) <= tol and abs(sz[1] - int(want_h)) <= tol:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.06)
+
+
+def _send_labwc_key(key):
+    rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
+    return rc == 0
+
+
+def _apply_labwc_mode(mode, home_dir=None):
+    """Az egyetlen Waydroid ablak méretét és pozícióját állítja be labwc alatt,
+    kétlépéses SSD-nudge szinkronnal, hogy a fejléc mindig a tartalomhoz igazodjon."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    if mode in ("split_left", "split_right"):
+        side = "left" if mode == "split_left" else "right"
+        try:
+            import splitter as pth_splitter
+            return pth_splitter.place_single_half(side=side) == 0
+        except Exception:
+            return False
+
+    _stop_splitter()
+    # wtype előtt: tényleg a Waydroid / Launcher van-e elöl (fókusz-verseny ellen)
+    if not _labwc_keys_safe(wait_s=0.4):
+        if mode == "landscape":
+            rc2, _, _ = _run(["wlrctl", "toplevel", "maximize", "Waydroid"], 2)
+            return rc2 == 0
+        return False
+
+    want_w, want_h, _want_max = expected_dimensions(mode, home_dir=home_dir)
+    nudge_k = "q" if mode == "portrait" else "d"
+    final_k = "p" if mode == "portrait" else "l"
+    for _attempt in range(2):
+        _send_labwc_key(nudge_k)
+        time.sleep(0.22)
+        if not _labwc_keys_safe(wait_s=0.2):
+            break
+        ok = _send_labwc_key(final_k)
+        if ok and _wait_waydroid_size(want_w, want_h, timeout_s=0.75):
+            return True
     if mode == "landscape":
-        rc2, _, _ = _run(["wlrctl", "toplevel", "maximize", "Waydroid"], 2)
-        return rc2 == 0
-    return False
+        return _send_labwc_key("r")
+    return True
 
 
 def prepare_fullscreen_geometry(wait_s=0.4):
-    """Teljes képernyő előtt az egyetlen Waydroid ablakot UnMaximize + (0,0) + W×H-ra
-    állítja (W-A-0), hogy a labwc ne tartsa meg a címsor / álló ablak eltolását."""
+    """Teljes képernyő előtt az egyetlen Waydroid ablakot két lépésben (W-A-f → W-A-0)
+    UnMaximize + (0,0) + W×H-ra állítja és megvárja a valós toplevel méretét."""
+    _stop_splitter()
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return False
     if not _labwc_keys_safe(wait_s=wait_s):
         return False
-    rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", "0", "-m", "alt", "-m", "logo"], 3)
-    return rc == 0
+    sw, sh, _dock_h = window_dimensions()
+    _send_labwc_key("f")
+    time.sleep(0.22)
+    if not _labwc_keys_safe(wait_s=0.2):
+        return False
+    ok = _send_labwc_key("0")
+    if ok:
+        _wait_waydroid_size(sw, sh, timeout_s=1.0)
+    return ok
 
 
 def restore_window_mode(home_dir=None):
-    """Teljes képernyőből kilépve visszaállítja az Android ablak normál (fekvő / álló) méretét."""
+    """Teljes képernyőből kilépve visszaállítja az Android ablak mentett méretét."""
     st = get_runtime_state(home_dir)
     mode = st.get("mode")
-    if mode not in ("landscape", "portrait"):
+    if mode not in ("landscape", "portrait", "split_left", "split_right"):
         pkg = str(st.get("package") or "").strip()
         mode = app_window_mode(pkg, home_dir=home_dir) if valid_package(pkg) else "landscape"
-    return _apply_labwc_mode(mode)
+    return _apply_labwc_mode(mode, home_dir=home_dir)
 
 
 def waydroid_window_ids():
@@ -625,6 +735,7 @@ def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=Fa
         return False
     if mode not in ("landscape", "portrait"):
         mode = app_window_mode(pkg, settings_path=settings_path, home_dir=home_dir)
+    _stop_splitter()
     cw, ch = mode_dimensions(mode, home_dir=home_dir)
     set_runtime_state(pkg, mode, home_dir=home_dir)
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
@@ -633,7 +744,7 @@ def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=Fa
         ["sudo", "-n", ROOT_HELPER, "android-window", "apply", pkg, mode, str(cw), str(ch)],
         timeout=ROOT_LXC_TIMEOUT,
     )
-    _apply_labwc_mode(mode)
+    _apply_labwc_mode(mode, home_dir=home_dir)
     if focus:
         _focus_window(pkg, wait_s=0.5, mode=mode)
     return rc == 0
@@ -641,13 +752,25 @@ def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=Fa
 
 def toggle_window(home_dir=None):
     """Ideiglenes fekvő ↔ álló váltás az éppen futó appon (a settings.json-t nem menti)."""
+    _stop_splitter()
     st = get_runtime_state(home_dir)
     pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
     cur_mode = st.get("mode")
-    if cur_mode not in ("landscape", "portrait"):
+    if cur_mode not in ("landscape", "portrait", "split_left", "split_right"):
         cur_mode = app_window_mode(pkg, home_dir=home_dir) if _valid_pkg(pkg) else "landscape"
     new_mode = "portrait" if cur_mode == "landscape" else "landscape"
     return apply_app_window(pkg, mode=new_mode, home_dir=home_dir, focus=True)
+
+
+def title_double_click(home_dir=None):
+    """Fejléc duplakopp Androidnál: nem-teljes (álló/felezett) állapotból teljes méret, különben álló."""
+    _stop_splitter()
+    st = get_runtime_state(home_dir)
+    pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
+    cur_mode = st.get("mode")
+    if cur_mode != "landscape":
+        return apply_app_window(pkg, mode="landscape", home_dir=home_dir, focus=True)
+    return toggle_window(home_dir=home_dir)
 
 
 def close_active(home_dir=None):
@@ -1333,6 +1456,12 @@ def _cli(argv):
         return 0 if ok else 1
     if cmd == "toggle-window":
         return 0 if toggle_window() else 1
+    if cmd == "title-double-click":
+        return 0 if title_double_click() else 1
+    if cmd == "apply" and len(argv) >= 3 and argv[2] in ("landscape", "portrait"):
+        st = get_runtime_state()
+        pkg = active_android_package() or str(st.get("package") or "").strip() or "Waydroid"
+        return 0 if apply_app_window(pkg, mode=argv[2], focus=True) else 1
     if cmd == "close-active":
         return 0 if close_active() else 1
     if cmd == "active-package":

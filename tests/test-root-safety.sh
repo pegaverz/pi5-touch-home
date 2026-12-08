@@ -213,7 +213,7 @@ TS_OUT="$(SUDO_USER="$UCUR" bash "$T/rt" tiles-sync "$UCUR" 2>&1)"; rc=$?
 kill "$WWW_PID" 2>/dev/null; wait "$WWW_PID" 2>/dev/null
 AD="$TH/.local/share/applications"
 check "[ $rc -eq 0 ]" "tiles-sync lefutott (rc=0)"
-check "grep -qx 'Exec=/snap/bin/chromium --app=https://jo.example/a?q=%%41' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban a % duplázva"
+check "grep -qx 'Exec=/snap/bin/chromium \"--app=https://jo.example/a?q=%%41\"' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban idézőjel és a % duplázva"
 check "[ -s '$TA/icons/chrome-jo.example__a_-Default.png' ]" "ikon letöltve (http, PNG)"
 check "[ ! -e '$TA/icons/chrome-redir.example__-Default.png' ] && [ -s '$TA/icons/chrome-redir.example__-Default.svg' ]" "file://-ra irányítás elutasítva (betűs ikon)"
 check "[ ! -e '$TA/icons/chrome-big.example__-Default.png' ]" "2 MB feletti ikon elutasítva"

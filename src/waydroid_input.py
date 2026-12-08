@@ -14,7 +14,10 @@ egy sort ("fs=1" / "fs=0" / "fs=?"). Figyelő nélkül nincs lekérdezés, és a
 figyelés soha nem ébreszt fel fagyasztott (alvó) konténert.
 """
 import re
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import os
 import select
 import signal
@@ -32,9 +35,10 @@ MARKER = b"__PTH_OK__"
 FS_POLL_S = 1.2
 FS_QUERY_TIMEOUT_S = 2.5
 FS_QUERY = ("dumpsys window displays 2>/dev/null | "
-            "grep -E 'mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
+            "grep -E 'cur=|mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
 _FS_RE = re.compile(r"\bmTopIsFullscreen=(true|false)\b")
 _FORCE_RE = re.compile(r"\bmForceShowSystemBars=(true|false)\b")
+_CUR_SZ_RE = re.compile(r"\bcur=(\d+)x(\d+)\b")
 
 # Időkorlátok: a kliens (12 mp) mindig tovább vár, mint a démon egy kérésre adott legrosszabb válaszideje
 # (küldés + egy újraindított héjjal megismételt küldés), így nem küld kétszer Vissza-t.
@@ -44,7 +48,7 @@ CLIENT_TIMEOUT_S = 12.0
 IDLE_EXIT_S = 300.0
 STATE_CHECK_S = 5.0
 
-if os.geteuid() != 0 and os.environ.get("PTH_TEST"):
+if getattr(os, "geteuid", lambda: 1000)() != 0 and os.environ.get("PTH_TEST"):
     SOCK_PATH = os.environ.get("PTH_WD_SOCK", "/tmp/pth-wd-input.sock")
     LOCK_PATH = os.environ.get("PTH_WD_LOCK", "/tmp/pth-wd-input.lock")
     WD_LOCK_PATH = os.environ.get("PTH_WD_SHARED_LOCK", "/tmp/pth-waydroid.lock")
@@ -201,8 +205,25 @@ def parse_fullscreen(text):
     return True
 
 
-def fs_line(state):
-    return {True: b"fs=1\n", False: b"fs=0\n"}.get(state, b"fs=?\n")
+def parse_display_size(text):
+    """Kiolvassa a dumpsys window displays cur=WxH értékét, vagy None-t."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    m = _CUR_SZ_RE.search(str(text or ""))
+    if not m:
+        return None
+    try:
+        w, h = int(m.group(1)), int(m.group(2))
+        return (w, h) if w > 0 and h > 0 else None
+    except ValueError:
+        return None
+
+
+def fs_line(state, size=None):
+    base = {True: "fs=1", False: "fs=0"}.get(state, "fs=?")
+    if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
+        return f"{base} sz={int(size[0])}x{int(size[1])}\n".encode("utf-8")
+    return (base + "\n").encode("utf-8")
 
 
 def _close_proc(proc):
@@ -314,12 +335,14 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                 if out is None:
                     _close_proc(proc)
                     proc = _spawn_shell(attach_argv)
-                    new_state = None
+                    new_state, new_size = None, None
                 else:
                     new_state = parse_fullscreen(out)
-                if new_state != fs_state:
-                    fs_state = new_state
-                    _broadcast(fs_line(new_state))
+                    new_size = parse_display_size(out)
+                new_pair = (new_state, new_size)
+                if new_pair != fs_state:
+                    fs_state = new_pair
+                    _broadcast(fs_line(new_state, new_size))
                 next_poll = time.monotonic() + FS_POLL_S
             if srv not in r:
                 now = time.monotonic()

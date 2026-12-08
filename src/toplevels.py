@@ -495,3 +495,198 @@ def set_window_fullscreen(target, on=True):
         return False
     finally:
         cli.close_conn()
+
+
+def parse_demo_sizes(raw):
+    """Tesztméret-válasz feldolgozása (PTH_TEST_TOPLEVEL_SIZES JSON dict vagy lista)."""
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return []
+    out = []
+    if isinstance(data, dict):
+        for aid, dims in data.items():
+            if isinstance(dims, (list, tuple)) and len(dims) >= 2:
+                try:
+                    out.append({"app_id": str(aid), "title": "", "width": int(dims[0]), "height": int(dims[1])})
+                except (TypeError, ValueError):
+                    pass
+    elif isinstance(data, list):
+        for it in data:
+            if isinstance(it, dict) and "width" in it and "height" in it:
+                try:
+                    out.append({
+                        "app_id": str(it.get("app_id") or ""),
+                        "title": str(it.get("title") or ""),
+                        "width": int(it["width"]),
+                        "height": int(it["height"]),
+                    })
+                except (TypeError, ValueError):
+                    pass
+    return out
+
+
+def _matches_filter(aid, app_id=None, app_id_prefix=None):
+    if is_ignored_window(aid):
+        return False
+    if app_id and aid != app_id:
+        return False
+    if app_id_prefix and not str(aid or "").lower().startswith(app_id_prefix.lower()):
+        return False
+    return True
+
+
+def query_toplevel_sizes(app_id=None, app_id_prefix=None, socket_path=None, timeout=1.0):
+    """Lekérdezi a nyitott toplevel ablakok valódi kompozitor-szintű (width, height) méretét
+    az ext_foreign_toplevel_list_v1 + ext_image_copy_capture_manager_v1 segítségével (buffer nélkül).
+    """
+    demo = os.environ.get("PTH_TEST_TOPLEVEL_SIZES")
+    if demo is not None:
+        return [it for it in parse_demo_sizes(demo)
+                if _matches_filter(it.get("app_id"), app_id=app_id, app_id_prefix=app_id_prefix)]
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None or not os.environ.get("WAYLAND_DISPLAY"):
+        return []
+    if socket_path is None:
+        rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        wdisp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
+        socket_path = wdisp if os.path.isabs(wdisp) else os.path.join(rdir, wdisp)
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(socket_path)
+    except OSError:
+        sock.close()
+        return []
+
+    nid = 2
+    buf = bytearray()
+    sync_done = set()
+    list_id = None
+    src_mgr_id = None
+    cap_mgr_id = None
+    handles = {}
+    sessions = {}
+
+    def alloc():
+        nonlocal nid
+        x = nid
+        nid += 1
+        return x
+
+    def dispatch(oid, op, pl):
+        nonlocal list_id, src_mgr_id, cap_mgr_id
+        if oid == 1:
+            return
+        if oid == reg_id and op == 0 and len(pl) >= 8:
+            name = struct.unpack_from("<I", pl, 0)[0]
+            iface, off = _unpack_str(pl, 4)
+            ver = struct.unpack_from("<I", pl, off)[0] if off + 4 <= len(pl) else 1
+            if iface == "ext_foreign_toplevel_list_v1" and list_id is None:
+                list_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), list_id)))
+            elif iface == "ext_foreign_toplevel_image_capture_source_manager_v1" and src_mgr_id is None:
+                src_mgr_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), src_mgr_id)))
+            elif iface == "ext_image_copy_capture_manager_v1" and cap_mgr_id is None:
+                cap_mgr_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), cap_mgr_id)))
+        elif oid in sync_ids:
+            sync_done.add(oid)
+        elif oid == list_id and op == 0 and len(pl) >= 4:
+            hid = struct.unpack_from("<I", pl, 0)[0]
+            handles[hid] = {"app_id": "", "title": "", "done": False}
+        elif oid in handles:
+            if op == 0:
+                handles.pop(oid, None)
+            elif op == 1:
+                handles[oid]["done"] = True
+            elif op == 2:
+                handles[oid]["title"], _ = _unpack_str(pl, 0)
+            elif op == 3:
+                handles[oid]["app_id"], _ = _unpack_str(pl, 0)
+        elif oid in sessions:
+            if op == 0 and len(pl) >= 8:
+                w, h = struct.unpack_from("<II", pl, 0)
+                sessions[oid]["width"], sessions[oid]["height"] = int(w), int(h)
+            elif op == 3:
+                sessions[oid]["done"] = True
+
+    def pump(wait_sid):
+        deadline = time.monotonic() + timeout
+        while wait_sid not in sync_done:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            sock.settimeout(rem)
+            try:
+                chunk = sock.recv(8192)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            i = 0
+            while i + 8 <= len(buf):
+                oid, sop = struct.unpack_from("<II", buf, i)
+                sz, op = sop >> 16, sop & 0xFFFF
+                if sz < 8 or i + sz > len(buf):
+                    break
+                dispatch(oid, op, buf[i + 8:i + sz])
+                i += sz
+            if i:
+                del buf[:i]
+
+    try:
+        reg_id = alloc()
+        sync1 = alloc()
+        sync_ids = {sync1}
+        sock.sendall(_wl_msg(1, 1, struct.pack("<I", reg_id)) + _wl_msg(1, 0, struct.pack("<I", sync1)))
+        pump(sync1)
+        if not (list_id and src_mgr_id and cap_mgr_id):
+            return []
+        sync2 = alloc()
+        sync_ids.add(sync2)
+        sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
+        pump(sync2)
+
+        reqs = b""
+        for hid, info in list(handles.items()):
+            aid = info.get("app_id") or ""
+            if not _matches_filter(aid, app_id=app_id, app_id_prefix=app_id_prefix):
+                continue
+            src = alloc()
+            sess = alloc()
+            sessions[sess] = {"app_id": aid, "title": info.get("title") or "", "width": 0, "height": 0, "done": False}
+            reqs += _wl_msg(src_mgr_id, 0, struct.pack("<II", src, hid))
+            reqs += _wl_msg(cap_mgr_id, 0, struct.pack("<III", sess, src, 0))
+        if not reqs:
+            return []
+        sync3 = alloc()
+        sync_ids.add(sync3)
+        sock.sendall(reqs + _wl_msg(1, 0, struct.pack("<I", sync3)))
+        pump(sync3)
+        return [
+            {"app_id": s["app_id"], "title": s["title"], "width": s["width"], "height": s["height"]}
+            for s in sessions.values()
+            if s["width"] > 0 and s["height"] > 0
+        ]
+    except OSError:
+        return []
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def query_toplevel_size(app_id=None, app_id_prefix=None, socket_path=None, timeout=1.0):
+    """Az első illeszkedő toplevel (width, height) párja, vagy None."""
+    items = query_toplevel_sizes(
+        app_id=app_id, app_id_prefix=app_id_prefix, socket_path=socket_path, timeout=timeout,
+    )
+    if not items:
+        return None
+    return items[0]["width"], items[0]["height"]

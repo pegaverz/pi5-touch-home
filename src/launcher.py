@@ -688,6 +688,12 @@ def sync_webapps():
                              for ln in lines]
                 if new_lines != lines and _atomic_write_if_changed(p, "\n".join(new_lines) + "\n"):
                     changed = True
+    if changed and not os.environ.get("PTH_TEST"):
+        try:
+            import display as pth_display
+            pth_display.reconfigure_labwc()
+        except Exception:  # noqa: BLE001
+            pass
     return changed
 
 

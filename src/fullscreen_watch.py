@@ -35,6 +35,9 @@ import toplevels as pth_toplevels
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
 RETRY_S = 10.0          # a figyelés újraindítása előtt (pl. alvó Android, hiba)
 FS_PREPARE_WAIT_S = 0.4  # várakozás W-A-0 után, hogy a hwcomposer leadja az új W×H buffert
+MAX_RECOVER = 3
+RECOVER_COOLDOWN_S = 1.5
+MODE_GRACE_S = 1.2      # ennyi ideig nem szól bele a friss módváltás után
 # Csak a fej nélküli teszthez (PTH_TEST=1): a root segéd helyett ez a parancs adja a sorokat
 TEST_CMD = os.environ.get("PTH_FSWATCH_CMD") if os.environ.get("PTH_TEST") == "1" else None
 LOG_MAX = 64 * 1024
@@ -92,16 +95,83 @@ def write_state(st, path=None):
         pass
 
 
+def parse_event(line):
+    """A root segéd egy sora → (fs_val, size_tuple_vagy_None).
+    fs_val: True / False / None (ismeretlen) / 'frozen'.
+    size_tuple: (w, h) ha szerepel sz=WxH token, különben None.
+    """
+    raw = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line or "")
+    parts = raw.strip().split()
+    if not parts:
+        return None, None
+    first = parts[0]
+    if first == "frozen":
+        return "frozen", None
+    fs_val = True if first == "fs=1" else (False if first == "fs=0" else None)
+    sz = None
+    for tok in parts[1:]:
+        if tok.startswith("sz=") and "x" in tok[3:]:
+            try:
+                w, h = (int(v) for v in tok[3:].split("x", 1))
+                if w > 0 and h > 0:
+                    sz = (w, h)
+            except ValueError:
+                pass
+    return fs_val, sz
+
+
 def parse_line(line):
     """A root segéd egy sora → True / False / None (ismeretlen), vagy "frozen"."""
-    s = (line or b"").strip() if isinstance(line, bytes) else str(line or "").strip().encode()
-    if s == b"fs=1":
-        return True
-    if s == b"fs=0":
+    return parse_event(line)[0]
+
+
+def _size_mismatch(a, b, tol=4):
+    if a is None or b is None:
         return False
-    if s == b"frozen":
-        return "frozen"
-    return None
+    return abs(int(a[0]) - int(b[0])) > tol or abs(int(a[1]) - int(b[1])) > tol
+
+
+def decide_geometry_recovery(window_fs, window_max, tl_size, android_size, expected,
+                             splitter_active=False, attempts=0, last_recover_t=0.0,
+                             now=0.0, tol=4):
+    """Dönt a Waydroid ablak és a labwc toplevel közötti geometria-eltérés helyreállításáról.
+
+    Visszaad: (action, new_attempts, give_up_bool), ahol action:
+      None | "restore" | "re_fullscreen" | "give_up".
+    Legfeljebb MAX_RECOVER (3) próbálkozást enged, utána "give_up" (nincs végtelen ciklus).
+    """
+    if splitter_active or not expected or len(expected) < 3:
+        return None, 0, False
+    ew, eh, emax = int(expected[0]), int(expected[1]), bool(expected[2])
+    if ew <= 0 or eh <= 0:
+        return None, attempts, False
+
+    if window_fs:
+        mismatch = _size_mismatch(tl_size, (ew, eh), tol=tol) or _size_mismatch(android_size, (ew, eh), tol=tol)
+        if not mismatch:
+            return None, 0, False
+        if now - float(last_recover_t) < RECOVER_COOLDOWN_S:
+            return None, attempts, False
+        if attempts >= MAX_RECOVER:
+            return "give_up", attempts, True
+        return "re_fullscreen", attempts + 1, False
+
+    if tl_size is None and android_size is None:
+        return None, attempts, False
+
+    mismatch = (
+        (emax and not window_max)
+        or _size_mismatch(tl_size, (ew, eh), tol=tol)
+        or _size_mismatch(android_size, (ew, eh), tol=tol)
+        or _size_mismatch(tl_size, android_size, tol=tol)
+    )
+    if not mismatch:
+        return None, 0, False
+    if now - float(last_recover_t) < RECOVER_COOLDOWN_S:
+        return None, attempts, False
+    if attempts >= MAX_RECOVER:
+        return "give_up", attempts, True
+    return "restore", attempts + 1, False
 
 
 def decide(st, android_fs, window_fs):
@@ -214,26 +284,30 @@ class _Stream:
 
 
 def enter_android_fullscreen(cli, win):
-    """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra), előzetes W-A-0
+    """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra), előzetes kétlépéses
     előkészítéssel, hogy a labwc ne tartsa meg a címsor / álló ablak eltolását."""
     if win is None:
         return False
-    if not os.environ.get("PTH_TEST") and pth_android.prepare_fullscreen_geometry(wait_s=0.4):
-        deadline = time.monotonic() + FS_PREPARE_WAIT_S
-        while time.monotonic() < deadline:
-            if hasattr(cli, "pump_nonblocking"):
-                try:
-                    cli.pump_nonblocking()
-                except Exception:
-                    pass
-            time.sleep(0.05)
+    if not os.environ.get("PTH_TEST"):
+        pth_android.touch_runtime_state()
+        if pth_android.prepare_fullscreen_geometry(wait_s=0.4):
+            deadline = time.monotonic() + FS_PREPARE_WAIT_S
+            while time.monotonic() < deadline:
+                if hasattr(cli, "pump_nonblocking"):
+                    try:
+                        cli.pump_nonblocking()
+                    except Exception:
+                        pass
+                time.sleep(0.05)
     return cli.set_fullscreen(win["id"], on=True)
 
 
 def exit_android_fullscreen(cli, win):
-    """Kilép a teljes képernyőből és visszaállítja a mentett fekvő / álló ablakmódot."""
+    """Kilép a teljes képernyőből és visszaállítja a mentett ablakmódot."""
     if win is None:
         return False
+    if not os.environ.get("PTH_TEST"):
+        pth_android.touch_runtime_state()
     ok = cli.set_fullscreen(win["id"], on=False)
     if ok and not os.environ.get("PTH_TEST"):
         time.sleep(0.1)
@@ -299,9 +373,60 @@ def run():
         return 1
     stream = _Stream()
     retry_at = 0.0
+    last_android_sz = None
+    rec_attempts = 0
+    last_rec_t = 0.0
+    logged_give_up = False
     st = read_state()
     st.update({"auto": False, "android_fs": None})
     write_state(st)
+
+    def _maybe_recover(front_win, android_sz):
+        nonlocal rec_attempts, last_rec_t, logged_give_up
+        if front_win is None or os.environ.get("PTH_TEST"):
+            return
+        try:
+            state_file = pth_android._runtime_state_path()
+            if os.path.exists(state_file) and (time.time() - os.path.getmtime(state_file)) < MODE_GRACE_S:
+                return
+        except OSError:
+            pass
+        try:
+            import splitter as pth_splitter
+            sp_active = pth_splitter.is_running()
+        except Exception:
+            sp_active = False
+        if front_win.get("fullscreen"):
+            sw, sh, _ = pth_android.window_dimensions()
+            exp = (sw, sh, False)
+        else:
+            exp = pth_android.expected_dimensions()
+        tl_sz = pth_toplevels.query_toplevel_size(app_id=front_win.get("app_id"), timeout=0.4)
+        act, rec_attempts, gave_up = decide_geometry_recovery(
+            bool(front_win.get("fullscreen")),
+            bool(front_win.get("maximized")),
+            tl_sz,
+            android_sz,
+            exp,
+            splitter_active=sp_active,
+            attempts=rec_attempts,
+            last_recover_t=last_rec_t,
+            now=time.monotonic(),
+        )
+        if act == "restore":
+            last_rec_t = time.monotonic()
+            ok = pth_android.restore_window_mode()
+            log(f"geometria-helyreállítás ({rec_attempts}/{MAX_RECOVER}) tl={tl_sz} android={android_sz} elvart={exp}: {'ok' if ok else 'hiba'}")
+        elif act == "re_fullscreen":
+            last_rec_t = time.monotonic()
+            ok = enter_android_fullscreen(cli, front_win)
+            log(f"fs-geometria-helyreállítás ({rec_attempts}/{MAX_RECOVER}) tl={tl_sz} android={android_sz} elvart={exp}: {'ok' if ok else 'hiba'}")
+        elif gave_up and not logged_give_up:
+            logged_give_up = True
+            log(f"geometria-helyreállítás korlát elérve ({MAX_RECOVER}×): tl={tl_sz} android={android_sz} elvart={exp}")
+        elif rec_attempts == 0:
+            logged_give_up = False
+
     try:
         while not cli.finished and not stop:
             front = _android_front(cli)
@@ -309,25 +434,32 @@ def run():
             if front is not None and not stream.alive() and now >= retry_at:
                 if stream.start():
                     log("figyelés indul: " + str(front.get("app_id")))
-            elif front is None and stream.alive():
-                stream.stop()
-                # A fájlból újra: a nav.py közben jelezhetett kézi kilépést („suppressed”),
-                # azt a memóriabeli másolat nem írhatja felül
-                st = read_state()
-                st["android_fs"] = None
-                write_state(st)
+            elif front is None:
+                last_android_sz = None
+                rec_attempts = 0
+                logged_give_up = False
+                if stream.alive():
+                    stream.stop()
+                    # A fájlból újra: a nav.py közben jelezhetett kézi kilépést („suppressed”),
+                    # azt a memóriabeli másolat nem írhatja felül
+                    st = read_state()
+                    st["android_fs"] = None
+                    write_state(st)
             fds = [cli.sock.fileno()]
             if stream.alive():
                 fds.append(stream.fileno())
             timeout = None
             if front is not None and not stream.alive():
                 timeout = max(0.2, retry_at - now)
+            elif front is not None and rec_attempts > 0 and not logged_give_up:
+                timeout = max(0.2, RECOVER_COOLDOWN_S - (now - last_rec_t))
             try:
                 r, _, _ = select.select(fds, [], [], timeout)
             except InterruptedError:
                 continue
+            wl_changed = False
             if cli.sock.fileno() in r:
-                cli.pump_nonblocking()
+                wl_changed = cli.pump_nonblocking()
             if stream.alive() and stream.fileno() in r:
                 lines = stream.read_lines()
                 if lines is None:
@@ -335,11 +467,13 @@ def run():
                     retry_at = time.monotonic() + RETRY_S
                     continue
                 for ln in lines:
-                    val = parse_line(ln)
+                    val, sz_val = parse_event(ln)
                     if val == "frozen":
                         stream.stop()
                         retry_at = time.monotonic() + RETRY_S
                         break
+                    if sz_val is not None:
+                        last_android_sz = sz_val
                     front = _android_front(cli)
                     if front is None:
                         continue
@@ -348,6 +482,8 @@ def run():
                     action, st = decide(st, val, bool(front.get("fullscreen")))
                     st["app_id"] = str(front.get("app_id") or "")
                     if action:
+                        last_rec_t = time.monotonic()
+                        pth_android.touch_runtime_state()
                         if action == "enter":
                             ok = enter_android_fullscreen(cli, front)
                         else:
@@ -356,6 +492,13 @@ def run():
                     elif val is None:
                         log("ismeretlen dumpsys formátum (fs=?) – lásd: pi5-touch-home-root waydroid-info")
                     write_state(st)
+                    _maybe_recover(front, last_android_sz)
+            elif wl_changed:
+                front = _android_front(cli)
+                if front is not None:
+                    _maybe_recover(front, last_android_sz)
+            elif not r and front is not None and rec_attempts > 0 and not logged_give_up:
+                _maybe_recover(front, last_android_sz)
     finally:
         stream.stop()
         cli.close_conn()

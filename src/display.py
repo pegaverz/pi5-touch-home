@@ -262,8 +262,20 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
     """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló/teljes képernyő váltásához."""
     pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
     rw = max(240, int(w) - 2)
+    pw_nudge = max(240, int(pw) - 2)
     fw, fh = max(240, int(w)), max(200, int(h))
+    fw_nudge = max(240, fw - 2)
     return (
+        '    <keybind key="W-A-f" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{fw_nudge}" height="{fh}" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
         '    <keybind key="W-A-0" overrideInhibition="yes">\n'
         '      <action name="ForEach">\n'
         '        <query identifier="waydroid*" />\n'
@@ -271,6 +283,16 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '          <action name="UnMaximize" />\n'
         '          <action name="MoveTo" x="0" y="0" />\n'
         f'          <action name="ResizeTo" width="{fw}" height="{fh}" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-d" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{rw}" height="{client_h}" />\n'
         '        </then>\n'
         '      </action>\n'
         '    </keybind>\n'
@@ -287,6 +309,16 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '          <action name="UnMaximize" />\n'
         f'          <action name="ResizeTo" width="{rw}" height="{client_h}" />\n'
         '          <action name="Maximize" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-q" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        f'          <action name="ResizeTo" width="{pw_nudge}" height="{client_h}" />\n'
+        f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
         '        </then>\n'
         '      </action>\n'
         '    </keybind>\n'
@@ -311,7 +343,9 @@ def split_keybinds_xml(s, w, h, dock_h, bar_h):
         return ""
     border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
     div_w = pth_design.dp(pth_splitter.DIV_DP, s) if pth_design is not None else 24
-    return pth_splitter.keybinds_xml(w, h, dock_h, bar_h, border, div_w)
+    kb = pth_splitter.keybinds_xml(w, h, dock_h, bar_h, border, div_w)
+    nudge = pth_splitter.nudge_keybinds_xml(w, h, dock_h, bar_h, border, div_w) if hasattr(pth_splitter, "nudge_keybinds_xml") else ""
+    return (kb + "\n" + nudge) if nudge else kb
 
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):

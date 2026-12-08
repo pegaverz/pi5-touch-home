@@ -93,8 +93,10 @@ def active_fullscreen_window():
 def exit_fullscreen(win):
     """Kilépés a teljes képernyőből (az ablak marad); az Android figyelő tudomásul veszi,
     hogy a felhasználó lépett ki, így az nem kapcsolja vissza magától."""
-    ok = pth_toplevels.set_window_fullscreen(win, on=False)
     is_android = is_android_app_id(win.get("app_id"))
+    if is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
+        pth_android.touch_runtime_state()
+    ok = pth_toplevels.set_window_fullscreen(win, on=False)
     if pth_fs is not None and is_android:
         pth_fs.write_state(pth_fs.note_manual_exit(pth_fs.read_state()))
     if ok and is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
