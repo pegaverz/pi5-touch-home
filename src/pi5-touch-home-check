@@ -113,6 +113,7 @@ REQ_FILES=(
     "$APP/toplevels.py"
     "$APP/waybar_nav.py"
     "$APP/fullscreen_watch.py"
+    "$APP/splitter.py"
     "$APP/app_switcher.py"
     "$APP/audio.py"
     "$APP/volume_popover.py"

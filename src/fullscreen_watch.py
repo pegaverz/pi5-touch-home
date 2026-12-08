@@ -109,7 +109,7 @@ def decide(st, android_fs, window_fs):
     (True / False / None), window_fs: a Waydroid ablak most labwc-fullscreen-e.
     Visszaad: (művelet, új állapot), ahol a művelet "enter" | "exit" | None.
 
-    - Az app teljes képernyőre vált → enter (hacsak a felhasználó kézzel ki nem lépett,
+    - Az app teljes képernyőre vált (az előző ismert állapot fs=0 volt) → enter (hacsak a felhasználó kézzel ki nem lépett,
       amíg az app még teljes képernyős volt: „suppressed”).
     - Az app kilép → exit, de csak ha a teljes képernyőt mi kapcsoltuk be („auto”);
       a kézzel (⛶) bekapcsoltat nem bántja.
@@ -121,7 +121,10 @@ def decide(st, android_fs, window_fs):
         return None, new
     new["android_fs"] = android_fs
     if android_fs is True:
-        if prev is True:
+        # Csak valódi átmenetre (fs=0 → fs=1 ugyanannál az előtérbeli appnál): a Waydroidban
+        # nincs státuszsáv, így a mTopIsFullscreen sok appnál (pl. Play Áruház) már induláskor
+        # igaz – a kezdeti állapotra (prev = None) nem kapcsolunk (élesben téves bekapcsolás volt)
+        if prev is not False:
             return None, new
         if st.get("suppressed"):
             return None, new

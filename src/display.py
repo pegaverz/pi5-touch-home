@@ -292,6 +292,17 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
     )
 
 
+def split_keybinds_xml(s, w, h, dock_h, bar_h):
+    """Az osztó (splitter.py) rejtett elhelyezési billentyűi; üres, ha a modul nem tölthető be."""
+    try:
+        import splitter as pth_splitter
+    except Exception:
+        return ""
+    border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
+    div_w = pth_design.dp(pth_splitter.DIV_DP, s) if pth_design is not None else 24
+    return pth_splitter.keybinds_xml(w, h, dock_h, bar_h, border, div_w)
+
+
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
     """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz (szerver oldali felső sávval)."""
     return '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
@@ -529,6 +540,9 @@ def generate(s, factor, width=None, height=None):
                         lambda m: f'<range inner="{px(int(m.group(1)), s)}" outer="{px(int(m.group(2)), s)}" />',
                         rc_xml)
         android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h)
+        split_kb = split_keybinds_xml(s, w, h, dock_h, bar_h)
+        if split_kb:
+            android_kb = android_kb + "\n" + split_kb
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h)

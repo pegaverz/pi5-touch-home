@@ -1276,8 +1276,9 @@ button:disabled, button:disabled label {{ opacity: 0.35; }}
 class Launcher(Gtk.Application):
     def __init__(self):
         # Tesztpéldány (PTH_TEST / PTH_PERF_BENCH) a futó launcher mellett: ne vegye át a nevét.
+        # PTH_TEST_BUS=1: saját (dbus-run-session) buszon fut, ott felveheti (tests/test-wm.sh).
         flags = (Gio.ApplicationFlags.NON_UNIQUE
-                 if (os.environ.get("PTH_TEST") or _PERF_BENCH)
+                 if ((os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_BUS") != "1") or _PERF_BENCH)
                  else Gio.ApplicationFlags(0))
         super().__init__(application_id="io.pi5touchhome.Launcher", flags=flags)
         self.win = None

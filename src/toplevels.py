@@ -30,7 +30,7 @@ def is_ignored_window(app_id, title=""):
     """Igaz, ha az ablak a saját Launcher / Appváltó (nem jelenik meg az ablaklistában)."""
     aid = str(app_id or "").strip().lower()
     ttl = str(title or "").strip()
-    if aid == LAUNCHER_APP_ID.lower():
+    if aid in (LAUNCHER_APP_ID.lower(), "io.pi5touchhome.splitter"):
         return True
     if not aid and ttl in IGNORED_TITLES:
         return True

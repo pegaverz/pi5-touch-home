@@ -688,6 +688,29 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
 > kiemelőszín nappali / éjszakai árnyalata), `wm_menu_*` (az ablakmenü a `plate` / `sel` színekből).
 > Mért kontraszt: aktív cím `10,9–13,3 : 1`, inaktív cím `4,71 : 1` (Világos) / `5,97 : 1` (Sötét).
 
+### 5. lépcső – Osztó és kártyás Appváltó (v0.3, C + D)
+
+**Osztó (`src/splitter.py`).** A `▭` (vagy az ablakmenü *Osztott nézet* pontja) a két legutóbbi
+ablakot egymás mellé teszi, közéjük `DIV_DP = 24 dp` széles fogantyút (`wm_bg` sáv, `wm_dim`
+pirula, húzás közben `accent_mark`). Húzás a legközelebbi arányra pattan: `30 / 50 / 70 %`;
+duplakopp (< 0,45 mp) = a két oldal cseréje. Az elhelyezés labwc-billentyűparancsokkal megy
+(`UnMaximize` + `ResizeTo` + `MoveTo` a fókuszban lévő ablakra, `display.split_keybinds_xml()`),
+mert a Pi-n nincs `gtk-layer-shell`, és új csomagot nem telepítünk. Az osztó `AlwaysOnTop`
+(különben a szomszéd ablakok átméretező sávja elnyeli az érintést), és kilép, ha a pár egyik
+ablaka eltűnik, teljes méretre vált, vagy egy harmadik app kerül előtérbe. Napló:
+`~/.cache/pi5-touch-home/splitter.log` (64 KB).
+
+**Kártyás Appváltó (`src/app_switcher.py`).** Teljes szélességű alsó panel az alsó sáv fölött:
+fejlécben cím + ablakszám, RAM-sáv (`/proc/meminfo`, `RAM: 3,9 / 8 GB`, `accent_mark` kitöltés),
+`Mind bezárása` (`ds.ConfirmButton`, második koppintásra hat) és tőle elválasztva az `56 dp`-s
+kerek X. Alatta vízszintesen görgethető kártyák (`232 dp` széles, `200 dp` törzs): fej = ikon +
+cím + „forrás, memória”, törzs = az app színe (`is-tint-0..7`, a csempék 8 színe) nagy ikonnal.
+Élőkép nincs: a foreign-toplevel nem ad ablakonkénti képet, a `grim` teljes képernyős mentése
+pedig drága és rossz ablakot mutatna. Kézmozdulatok: koppintás = előtérbe, felfelé söprés
+(> `90 dp`, közben halványul) = bezárás, hosszú nyomás = „Újraindítás?” lap a kártyán. Memória:
+az app folyamatának RSS-e + leszármazottai; Android (közös konténer) és webapp (közös Chromium)
+esetén nem írunk számot, mert félrevezető lenne. Az aktív ablak kártyája `accent_mark` keretet kap.
+
 ### Új felületi szabvány (általános)
 
 - Minden új oldal: `ds.Page` + szakaszok; régi `chip`-rácsok helyett `Choice` / `RadioRow`,
@@ -813,6 +836,9 @@ generált konfiggal, GTK3 próbaablakokkal: `pth-demo` (Linux, szerveroldali fej
 `android-max`, `android-auto-fs` (az app kérte), `android-fs`, `android-fs-utan`, valamint
 3× nagyított fejlécek: `linux-max-fejlec3x`, `linux-inaktiv-fejlec3x`, `linux-fel-jobb-fejlec3x`,
 `android-max-fejlec3x`, `android-allo-fejlec3x`.
+Osztó és Appváltó (C + D, ugyanott): `oszto-50`, `oszto-csere` (duplakopp után), `oszto-30`,
+`oszto-70`, 3× kivágás `oszto-50-3x` / `oszto-30-3x`, `oszto-30-android-fejlec3x`, valamint
+`appvalto` és `appvalto-3x` (kártyás Appváltó, Linux + Android kártya).
 
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/

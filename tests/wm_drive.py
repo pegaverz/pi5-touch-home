@@ -273,18 +273,62 @@ def main():
         cli.set_fullscreen(windows()[LINUX_ID]["id"], on=False)
         wait_for(lambda ws: not ws[LINUX_ID].get("fullscreen"))
 
-    # 8. ▭ Félképernyő: balra, újabb koppintásra jobbra
+    # 8. ▭ Osztott nézet: Linux balra, Android jobbra, köztük az osztó (C rész)
+    andr = CONTENT_BG[("android", THEME)]
+    div = pth_design.dp(24, S)
+
+    def at(img, fx):
+        return img.getpixel((int(fx * W), H // 2))
+
+    def split_ready(want_left, want_right, timeout=6.0):
+        end = time.monotonic() + timeout
+        img = None
+        while time.monotonic() < end:
+            time.sleep(0.5)
+            p = os.path.join(OUT, f"{PREFIX}-_tmp.png")
+            subprocess.run(["grim", p], check=True)
+            img = Image.open(p).convert("RGB")
+            os.remove(p)
+            if near(at(img, 0.12), want_left) and near(at(img, 0.88), want_right):
+                return True
+        return False
+
+    def div_zoom(img, name, ratio):
+        x = int(ratio * W)
+        crop = img.crop((x - 4 * div, 0, x + 4 * div, H))
+        crop.resize((crop.width * 3, crop.height * 3), Image.NEAREST).save(
+            os.path.join(OUT, f"{PREFIX}-{name}-3x.png"))
+
     tap(slot_x(W, 4), BAR_Y)
-    time.sleep(0.4)
-    img = shot("linux-fel-bal")
-    check(near(img.getpixel((W // 4, H // 2)), lin) and not near(img.getpixel((W * 3 // 4, H // 2)), lin),
-          "▭ gomb: a bal felére pattint")
-    tap(slot_x(W // 2, 4), BAR_Y)
-    time.sleep(0.4)
-    img = shot("linux-fel-jobb")
-    check(near(img.getpixel((W * 3 // 4, H // 2)), lin) and not near(img.getpixel((W // 4, H // 2)), lin),
-          "▭ újra: a jobb felére pattint")
-    zoom_bar(img, "linux-fel-jobb", W // 2, W)
+    ok50 = split_ready(lin, andr)
+    time.sleep(1.5)          # az osztó is a helyére kerül
+    img = shot("oszto-50")
+    check(ok50 and not near(at(img, 0.5), lin) and not near(at(img, 0.5), andr),
+          "▭: Linux balra, Android jobbra, középen az osztó (50%)")
+    div_zoom(img, "oszto-50", 0.5)
+    tap(W / 2, H // 2, double=True)
+    okx = split_ready(andr, lin)
+    time.sleep(1.5)
+    shot("oszto-csere")
+    check(okx, "duplakopp az osztón: a két ablak helyet cserél")
+    split_cmd = [sys.executable, os.path.join(SRC, "splitter.py"), "set"]
+    subprocess.run(split_cmd + ["30"], check=False, timeout=10)
+    time.sleep(2.5)
+    img = shot("oszto-30")
+    check(near(at(img, 0.15), andr) and near(at(img, 0.6), lin) and not near(at(img, 0.3), andr),
+          "osztó 30%-on: az álló Android a bal 30%-ban")
+    zoom_bar(img, "oszto-30-android", 0, int(0.3 * W) + div)
+    div_zoom(img, "oszto-30", 0.3)
+    subprocess.run(split_cmd + ["70"], check=False, timeout=10)
+    time.sleep(2.5)
+    img = shot("oszto-70")
+    check(near(at(img, 0.6), andr) and near(at(img, 0.85), lin), "osztó 70%-on")
+    handle_req(LINUX_ID, 0)
+    time.sleep(1.5)
+    windows()
+    gone = not any(h.get("app_id") == "io.pi5touchhome.Splitter" and h.get("ready")
+                   for h in cli.handles.values())
+    check(gone, "teljes méretre váltáskor az osztó eltűnik")
 
     # 9. App ikon: kis ablakmenü
     handle_req(LINUX_ID, 0)
@@ -307,6 +351,23 @@ def main():
     handle_req(LINUX_ID, 0)
     wait_for(lambda ws: ws[LINUX_ID].get("maximized") and not ws[LINUX_ID].get("minimized"))
 
+    # 10b. Kártyás Appváltó (D rész): az alsó sáv Appváltó gombjának parancsa
+    subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    time.sleep(3.0)
+    img = shot("appvalto")
+    # Az Appváltó-ablak skipTaskbar (a foreign-toplevel lista nem mutatja): az indító állapotfájlja szól
+    sys.path.insert(0, SRC)
+    import waybar_nav
+    sw_open = bool(waybar_nav.read_launcher_state().get("switcher_open"))
+    check(sw_open, "a kártyás Appváltó megnyílik")
+    top = int(H * 0.30)
+    crop = img.crop((0, top, W // 2, min(H, top + int(H * 0.36))))
+    crop.resize((crop.width * 3, crop.height * 3), Image.NEAREST).save(
+        os.path.join(OUT, f"{PREFIX}-appvalto-3x.png"))
+    subprocess.run(["wtype", "-s", "150", "-k", "Escape"], check=False)
+    time.sleep(0.8)
+
     # 11. Android ablak: fejléc teljes méretben, ⛶, kilépés a Vissza / alsó szél felől
     activate(ANDROID_ID)
     handle_req(ANDROID_ID, 0)
@@ -328,6 +389,10 @@ def main():
         return wait_for(lambda ws: bool(ws[ANDROID_ID].get("fullscreen")) == want, timeout)
 
     time.sleep(1.2)          # a figyelő elindítja a csatornát, ha Android van elöl
+    push("fs=1")             # kezdeti állapot (Play Áruház-eset élesben): nem kapcsolhat
+    time.sleep(1.0)
+    check(not windows()[ANDROID_ID].get("fullscreen"),
+          "a kezdeti fs=1 nem kapcsol teljes képernyőre (élesben téves volt a Play Áruháznál)")
     push("fs=0")
     push("fs=1")
     ws = android_fs(True)

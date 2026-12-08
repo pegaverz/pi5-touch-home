@@ -131,6 +131,7 @@ install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
+install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
 install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
 install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
@@ -561,6 +562,7 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu>
   <menu id="pth-window" label="Ablak">
+    <item label="Osztott nézet (két ablak)"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></item>
     <item label="Bal oldali félre"><action name="SnapToEdge" direction="left" /></item>
     <item label="Jobb oldali félre"><action name="SnapToEdge" direction="right" /></item>
     <item label="Teljes méret"><action name="Maximize" /></item>
@@ -673,14 +675,11 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <context name="Shade">
       <mousebind button="Left" action="Click"><action name="ToggleFullscreen" /></mousebind>
     </context>
-    <!-- ▭ Félképernyő (a „desk” gombhely): balra, újabb koppintásra jobbra, majd vissza balra -->
+    <!-- ▭ Osztott nézet (a „desk” gombhely): ez az ablak balra, a másik nyitott jobbra, köztük
+         húzható osztó (splitter.py; újabb koppintás = csere). Egyetlen ablaknál bal fél. -->
     <context name="AllDesktops">
       <mousebind button="Left" action="Click">
-        <action name="If">
-          <query tiled="left" />
-          <then><action name="SnapToEdge" direction="right" /></then>
-          <else><action name="SnapToEdge" direction="left" /></else>
-        </action>
+        <action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" />
       </mousebind>
     </context>
     <!-- Üres rés a Bezárás előtt (a „menu” gombhely): szándékosan nem csinál semmit -->
@@ -735,8 +734,15 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <action name="If">
         <query identifier="waydroid*" />
         <query identifier="io.pi5touchhome.Launcher" />
+        <query identifier="io.pi5touchhome.Splitter" />
         <else><action name="Maximize" /></else>
       </action>
+    </windowRule>
+    <!-- Az osztó (splitter.py): skipTaskbar nélkül, mert a labwc azt a foreign-toplevel
+         listából is kihagyná, és az osztó nem találná a saját ablakát. Mindig felül, mert a
+         két szomszéd ablak átméretező sávja (minimumArea) különben lefedné az érintést. -->
+    <windowRule identifier="io.pi5touchhome.Splitter" serverDecoration="no" skipWindowSwitcher="yes">
+      <action name="ToggleAlwaysOnTop" />
     </windowRule>
     <windowRule identifier="io.pi5touchhome.Launcher" title="Kezdőképernyő" serverDecoration="no"
                 skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">

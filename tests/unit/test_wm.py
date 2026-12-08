@@ -140,8 +140,8 @@ class TestWmTemplates(unittest.TestCase):
         acts = lambda c: [a.get("name") for a in c.iter("action")]
         self.assertIn("ToggleFullscreen", acts(self._ctx("Shade")))
         half = self._ctx("AllDesktops")
-        self.assertIn("SnapToEdge", acts(half))
-        self.assertEqual(half.find(".//query").get("tiled"), "left")
+        self.assertEqual(acts(half), ["Execute"])
+        self.assertIn("splitter.py split", half.find(".//action").get("command"))
         self.assertEqual(set(acts(self._ctx("WindowMenu"))), {"None"})
         self.assertIn("ShowMenu", acts(self._ctx("Icon")))
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő
@@ -191,7 +191,8 @@ class TestFullscreenDecide(unittest.TestCase):
         self.st = {"auto": False, "app_id": "", "android_fs": None, "suppressed": False}
 
     def test_enter_and_exit(self):
-        a, st = fullscreen_watch.decide(self.st, True, False)
+        _a, st0 = fullscreen_watch.decide(self.st, False, False)
+        a, st = fullscreen_watch.decide(st0, True, False)
         self.assertEqual(a, "enter")
         self.assertTrue(st["auto"])
         a, st2 = fullscreen_watch.decide(st, True, True)
@@ -199,6 +200,14 @@ class TestFullscreenDecide(unittest.TestCase):
         a, st3 = fullscreen_watch.decide(st2, False, True)
         self.assertEqual(a, "exit")
         self.assertFalse(st3["auto"])
+
+    def test_initial_fullscreen_state_is_ignored(self):
+        # élesben: a Play Áruház már induláskor fs=1-et adott (Waydroidban nincs státuszsáv)
+        a, st = fullscreen_watch.decide(self.st, True, False)
+        self.assertIsNone(a)
+        self.assertFalse(st["auto"])
+        a, _ = fullscreen_watch.decide(st, True, False)
+        self.assertIsNone(a)
 
     def test_unknown_does_nothing(self):
         a, st = fullscreen_watch.decide(self.st, None, False)
@@ -212,7 +221,7 @@ class TestFullscreenDecide(unittest.TestCase):
         self.assertIsNone(a)
 
     def test_manual_exit_suppresses_until_app_leaves(self):
-        _a, st = fullscreen_watch.decide(self.st, True, False)
+        _a, st = fullscreen_watch.decide(dict(self.st, android_fs=False), True, False)
         st = fullscreen_watch.note_manual_exit(st)
         self.assertTrue(st["suppressed"])
         self.assertFalse(st["auto"])
@@ -291,3 +300,106 @@ class TestEdgeGestures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSplitter(unittest.TestCase):
+    def setUp(self):
+        import splitter
+        self.sp = splitter
+
+    def test_nearest_ratio_snaps(self):
+        self.assertEqual(self.sp.nearest_ratio(100, 1280), 0.3)
+        self.assertEqual(self.sp.nearest_ratio(700, 1280), 0.5)
+        self.assertEqual(self.sp.nearest_ratio(1200, 1280), 0.7)
+
+    def test_layout_no_overlap_and_portrait_fits(self):
+        import display
+        for (w, h, dock), s in (((1280, 720, 59), 2 / 3), ((1920, 1080, 88), 1.0)):
+            m = design.wm_metrics(s)
+            div = design.dp(self.sp.DIV_DP, s)
+            geo = self.sp.layout(w, h, dock, m["bar"], m["border"], div)
+            for r, g in geo.items():
+                lx, _, lw, _ = g["left"]
+                dx, _, dw, dh = g["div"]
+                rx, _, rw, _ = g["right"]
+                self.assertLessEqual(lx + lw + 2 * m["border"], dx)
+                self.assertEqual(dx + dw, rx)
+                self.assertLessEqual(rx + rw + 2 * m["border"], w)
+                self.assertEqual(dh, h - dock)
+            # álló Android 30%-on: a bal oldali hely nem keskenyebb, mint az álló ablak
+            pw = display.portrait_geometry(w, h, dock, bar_h=m["bar"])[0]
+            self.assertGreaterEqual(geo[0.3]["left"][2] + 2 * m["border"] + div // 2, pw)
+
+    def test_keybinds_xml_valid_and_unique(self):
+        xml = self.sp.keybinds_xml(1280, 720, 59, 44, 1, 24)
+        root = ET.fromstring("<k>" + xml + "</k>")
+        keys = [k.get("key") for k in root.iter("keybind")]
+        self.assertEqual(len(keys), 9)
+        self.assertEqual(len(set(keys)), 9)
+        self.assertTrue(all(k.startswith("W-C-A-") for k in keys))
+
+    def test_pick_partner_and_broken_pair(self):
+        wins = [{"id": 1, "app_id": "a"}, {"id": 2, "app_id": "b", "minimized": True},
+                {"id": 3, "app_id": "c"}, {"id": 4, "app_id": "io.pi5touchhome.Splitter"}]
+        self.assertEqual(self.sp.pick_partner(wins, 1)["id"], 3)
+        self.assertIsNone(self.sp.pick_partner(wins[:2], 1))
+        h = {1: {"ready": True}, 3: {"ready": True}}
+        self.assertFalse(self.sp.broken_pair(h, 1, 3))
+        self.assertTrue(self.sp.broken_pair({1: {}, 3: {"maximized": True}}, 1, 3))
+        self.assertTrue(self.sp.broken_pair({1: {}}, 1, 3))
+
+    def test_third_app_ends_split(self):
+        h = {1: {"active": False, "app_id": "a"}, 3: {"active": False, "app_id": "c"},
+             9: {"active": True, "app_id": "io.pi5touchhome.Launcher", "title": "Appváltó"}}
+        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
+        h[9] = {"active": True, "app_id": "chromium"}
+        self.assertEqual(self.sp.third_app_active(h, 1, 3), "chromium")
+
+    def test_generated_rc_has_split_keys(self):
+        import display
+        xml = display.split_keybinds_xml(2 / 3, 1280, 720, 59, 44)
+        self.assertIn('key="W-C-A-9"', xml)
+
+
+class TestCardSwitcherHelpers(unittest.TestCase):
+    def setUp(self):
+        import app_switcher
+        self.sw = app_switcher
+
+    def test_ram_summary(self):
+        txt = "MemTotal:        8245000 kB\nMemFree:  100 kB\nMemAvailable:    5204000 kB\n"
+        r = self.sw.ram_summary(txt)
+        self.assertEqual(r["label"], "RAM: 2,9 / 8 GB")
+        self.assertAlmostEqual(r["frac"], (8245000 - 5204000) / 8245000)
+        self.assertIsNone(self.sw.ram_summary("MemTotal: 10 kB\n"))
+
+    def test_fmt_mem(self):
+        self.assertEqual(self.sw.fmt_mem(312.4), "312 MB")
+        self.assertEqual(self.sw.fmt_mem(1536), "1,5 GB")
+        self.assertEqual(self.sw.fmt_mem(None), "")
+
+    def test_app_memory_from_proc_tree(self):
+        root = tempfile.mkdtemp()
+
+        def mk(pid, ppid, comm, args, rss_pages):
+            d = os.path.join(root, str(pid))
+            os.makedirs(d)
+            fields = ["S", str(ppid)] + ["0"] * 19 + [str(rss_pages)] + ["0"] * 10
+            open(os.path.join(d, "stat"), "w").write(f"{pid} ({comm}) " + " ".join(fields))
+            open(os.path.join(d, "cmdline"), "wb").write(b"\0".join(a.encode() for a in args) + b"\0")
+        mk(10, 1, "gnome-text-edit", ["/usr/bin/gnome-text-editor"], 25600)   # 100 MB
+        mk(11, 10, "helper", ["/usr/libexec/helper"], 2560)                   # 10 MB, gyermek
+        mk(20, 1, "python3", ["python3", "demo.py", "pth-demo"], 5120)        # 20 MB
+        mk(30, 1, "bash", ["bash"], 9999)
+        self.assertAlmostEqual(self.sw.app_memory_mb("org.gnome.TextEditor", root), 110.0, delta=1)
+        self.assertAlmostEqual(self.sw.app_memory_mb("pth-demo", root), 20.0, delta=1)
+        self.assertIsNone(self.sw.app_memory_mb("waydroid.com.android.vending", root))
+        self.assertIsNone(self.sw.app_memory_mb("chrome-youtube", root))
+        self.assertIsNone(self.sw.app_memory_mb("nincs-ilyen", root))
+
+    def test_card_tint_and_restart_plan(self):
+        self.assertEqual(self.sw.card_tint("chromium"), self.sw.card_tint("chromium"))
+        self.assertTrue(0 <= self.sw.card_tint("x") < 8)
+        self.assertEqual(self.sw.restart_plan("waydroid.com.android.vending"), ("android", "com.android.vending"))
+        self.assertEqual(self.sw.restart_plan("org.gnome.TextEditor"), ("desktop", "org.gnome.TextEditor"))
+        self.assertEqual(self.sw.restart_plan(""), (None, None))

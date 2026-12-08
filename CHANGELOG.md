@@ -2,6 +2,12 @@
 
 ## Fejlesztés alatt (dev)
 
+- **v0.3 – Ablakkezelés érintésre, 2. lépcső: osztó és kártyás Appváltó (`src/splitter.py`, `src/app_switcher.py`, `src/design.py`, `src/display.py`, `config.sh`, `src/toplevels.py`, `src/fullscreen_watch.py`, `src/launcher.py`):**
+  - **Osztott nézet:** a `▭` gomb (és az ablakmenü *Osztott nézet* pontja) a két legutóbbi ablakot egymás mellé teszi, köztük `24 dp`-s fogantyúval; húzásra `30 / 50 / 70 %`-ra pattan, duplakoppra a két oldal helyet cserél. Harmadik app előtérbe kerülésekor, teljes méretnél vagy egy ablak bezárásakor az osztó eltűnik.
+  - **Kártyás Appváltó:** teljes szélességű alsó panel ikonos színkártyákkal, RAM-sávval és appankénti memóriával (Linux-appoknál), koppintás = előtérbe, felfelé söprés = bezárás, hosszú nyomás = app újraindítása megerősítéssel, `Mind bezárása` második koppintásra.
+  - **Javítás:** az automatikus teljes képernyő nem kapcsol be tévesen Android-app indulásakor (a Waydroidban nincs státuszsáv, ezért az induló „teljes képernyő” jelzést figyelmen kívül hagyjuk, csak a valódi átváltást követjük); labwc téma `menu.width.max` hiba megszűnt.
+  - **Ellenőrzés:** `tests/test-wm.sh` 152 OK (720p / 1080p × Világos / Sötét), 200 unittest, `test-android-b4.sh` és `test-android-nav.sh` zöld; képek és 3× kivágások: `tests/out/v03p/`.
+
 - **v0.3 – Ablakkezelés érintésre, 1. lépcső: ablakfejléc és valódi teljes képernyő (`src/design.py`, `src/display.py`, `config.sh`, `src/fullscreen_watch.py`, `src/waydroid_input.py`, `src/pi5-touch-home-root`, `src/nav.py`, `src/toplevels.py`, `src/waybar_nav.py`, `src/icons/win_*.svg`, `src/icons/nav_rotate.svg`):**
   - **Saját labwc téma a dizájnrendszerből (`pi5-touch-home`):** a fejléc színei a Világos / Sötét témát és a kiemelőszínt követik (az aktív ablak fejléce a kiemelőszín lágy árnyalata), `Ubuntu Sans` félkövér címmel. Téma- vagy színváltáskor a téma újragenerálódik, és `labwc --reconfigure` fut; friss telepítésen magától elkészül.
   - **`44 dp` érintéses fejléc saját vonalas ikonokkal:** balra az app ikonja és neve, jobbra `⛶` Teljes képernyő, `▭` Félképernyő (balra, újra koppintva jobbra), `▢` Teljes méret, `_` Kicsinyítés, és a nagyobb távolsággal elválasztott `X`. A gombok `48×44 dp`-sek. Az app ikonjára koppintva kis ablakmenü nyílik. Az Android álló / fekvő váltója az alsó sávba került, feltételes gombként (csak Android-ablaknál látszik). Minden ablak teljes méretben nyílik; a húzás, a pattintás és a duplakopp megmaradt.

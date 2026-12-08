@@ -62,7 +62,8 @@ if [ "${1:-}" = "--inner" ]; then
     env "${BASE_ENV[@]}" waybar -c "$HM/.config/pi5-touch-home/waybar/config.jsonc" \
         -s "$HM/.config/pi5-touch-home/waybar/style.css" > "$T/wm-waybar.log" 2>&1 &
     PIDS="$PIDS $!"
-    env "${BASE_ENV[@]}" python3 "$T/src/launcher.py" > "$T/wm-launcher.log" 2>&1 &
+    # A saját D-Bus munkamenetben a teszt-Launcher felveheti a nevét (Appváltó a waybar gombról)
+    env "${BASE_ENV[@]}" PTH_TEST_BUS=1 python3 "$T/src/launcher.py" > "$T/wm-launcher.log" 2>&1 &
     PIDS="$PIDS $!"
     sleep "${WAIT:-8}"
     env "${BASE_ENV[@]}" python3 "$T/wm_demo_win.py" pth-demo "bevásárlás.txt – Jegyzet" linux "$THEME" \
@@ -103,7 +104,7 @@ rm -f "$T"/out-wm/*.png
 MODES=("$@"); [ "${#MODES[@]}" -gt 0 ] || MODES=(1280x720 1920x1080)
 PASS=0; FAIL=0
 for MODE in "${MODES[@]}"; do
-    for THEME in light dark; do
+    for THEME in ${THEMES:-light dark}; do
         echo "== $MODE, $THEME =="
         OUTP=$(dbus-run-session -- bash "$0" --inner "$MODE" "$THEME" 2>>"$T/wm-stderr.log")
         RC=$?

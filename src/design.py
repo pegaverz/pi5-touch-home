@@ -476,6 +476,24 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
 .ds .ds-switcher-sub { font-size: 14px; }
 .ds .ds-switcher-close { min-width: 48px; min-height: 48px; border-radius: 10px; }
 .ds .ds-switcher-empty { padding: 24px 16px; }
+.ds .ds-switcher-panel.is-cards { min-width: 0; }
+.ds .ds-switcher-close.is-panel-close { min-width: 56px; min-height: 56px; border-radius: 28px; }
+.ds .ds-ram { font-size: 14px; font-feature-settings: "tnum"; }
+.ds progressbar.ds-ram-bar trough { min-height: 6px; border-radius: 3px; }
+.ds progressbar.ds-ram-bar progress { min-height: 6px; border-radius: 3px; }
+.ds .ds-switcher-scroll.is-cards { background: transparent; }
+.ds .ds-card { padding: 12px; border-radius: 16px; border: 2px solid transparent; }
+.ds .ds-card-title { font-size: 16px; font-weight: 600; }
+.ds .ds-card-sub { font-size: 13px; }
+.ds .ds-card-body { border-radius: 12px; padding: 10px; }
+.ds .ds-card-body.is-tint-0 { background: #2e6e58; }
+.ds .ds-card-body.is-tint-1 { background: #2f5d8a; }
+.ds .ds-card-body.is-tint-2 { background: #1b7375; }
+.ds .ds-card-body.is-tint-3 { background: #a44e39; }
+.ds .ds-card-body.is-tint-4 { background: #46568b; }
+.ds .ds-card-body.is-tint-5 { background: #8e5f1c; }
+.ds .ds-card-body.is-tint-6 { background: #6d4973; }
+.ds .ds-card-body.is-tint-7 { background: #356847; }
 
 .ds.ds-vol-backdrop { background: transparent; }
 .ds .ds-vol-wrap { border-radius: 18px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28); }
@@ -658,6 +676,13 @@ COLORS = """
 {T} .ds-switcher-close {{ background: {fill}; color: {fg}; }}
 {T} .ds-switcher-close:active {{ background: {fill_press}; }}
 {T} .ds-switcher-badge-active {{ color: {accent_mark}; }}
+{T} .ds-card {{ background: {plate}; color: {fg}; }}
+{T} .ds-card.is-active {{ border-color: {accent_mark}; }}
+{T} .ds-card-title {{ color: {fg}; }}
+{T} .ds-card-sub, {T} .ds-ram {{ color: {dim}; }}
+{T} .ds-card-body.is-ask {{ background: {sheet}; }}
+{T} progressbar.ds-ram-bar trough {{ background: {fill}; }}
+{T} progressbar.ds-ram-bar progress {{ background: {accent_mark}; }}
 {T} .ds-vol-title, {T} .ds-vol-pct {{ color: {glass_fg}; }}
 {T} .ds-vol-out {{ color: {glass_dim}; }}
 {T} .ds-vol-level .ds-seg {{ background: {vol_seg_off}; }}
@@ -1055,6 +1080,7 @@ def build_labwc_themerc(ui_scale, theme_name="dark", accent=None):
         ("window.inactive.button.unpressed.image.color", pal["wm_dim"]),
         # Ablakmenü (az app ikonjára koppintva): érintésre méretezett sorok
         ("menu.width.min", dp(240, ui_scale)),
+        ("menu.width.max", dp(360, ui_scale)),
         ("menu.border.width", met["border"]),
         ("menu.border.color", pal["wm_border"]),
         ("menu.items.padding.x", dp(16, ui_scale)),
