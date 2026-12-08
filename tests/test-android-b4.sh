@@ -67,6 +67,17 @@ cfg_txt = open(cfg_p).read()
 assert "persist.waydroid.multi_windows = false\n" in cfg_txt
 assert "persist.waydroid.no_background_subsurface = true\n" in cfg_txt
 assert "ro.surface_flinger.has_wide_color_display = false\n" in cfg_txt
+assert "ro.surface_flinger.has_hdr_display = false\n" in cfg_txt
+
+# Duplikált kis-/nagybetűs kulcs (pl. korábbi has_HDR_display + has_hdr_display) javítása
+dup_cfg = os.path.join(tmp, "dup_waydroid.cfg")
+open(dup_cfg, "w").write(cfg_txt + "ro.surface_flinger.has_HDR_display = false\n")
+assert android.ensure_waydroid_props(dup_cfg, prop_p, home_dir=fh) is True
+assert android.ensure_waydroid_props(dup_cfg, prop_p, home_dir=fh) is False
+import configparser as _cp
+_strict = _cp.ConfigParser()
+_strict.read(dup_cfg, encoding="utf-8")
+assert _strict["properties"]["ro.surface_flinger.has_hdr_display"] == "false"
 print("  OK: dinamikus sűrűség (1080p->246) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
 
 # 1b. settings.py validálás (sleep_minutes, app_modes, keep_enabled_apps)
@@ -277,6 +288,31 @@ with android.SessionLock(wait_s=0, path=lk_p) as a:
 with android.SessionLock(wait_s=0, path=lk_p) as c:
     assert c.ok
 print("  OK: SessionLock (második indítás vár / időkorlát után feladja)")
+
+# 1f6. netd_broken helyreállító újraindítás korlát (legfeljebb 1x, utána csak naplóz)
+orig_st = (android.detailed_status, android.is_boot_completed, android.heal_network,
+           android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home)
+nh_home = os.path.join(tmp, "nh_home")
+nh_flag = os.path.join(tmp, "nh_restart.flag")
+stops = [0]
+android.detailed_status = lambda: "running"
+android.is_boot_completed = lambda: True
+android.heal_network = lambda timeout=20: "netd_broken"
+android._stop_session_locked = lambda: (stops.__setitem__(0, stops[0] + 1), (True, ""))[1]
+android.sync_tune = lambda *a, **k: True
+android._net_restart_flag_path = lambda home_dir=None: nh_flag
+android._user_home = lambda: nh_home
+os.environ["XDG_RUNTIME_DIR"] = tmp
+try:
+    ok1, _ = android._start_session_locked(12, None)
+    ok2, msg2 = android._start_session_locked(12, None)
+    assert ok1 is True and ok2 is True and stops[0] == 1, f"stops={stops[0]} várható=1"
+    log_txt = open(os.path.join(nh_home, ".cache/pi5-touch-home/android-net.log"), encoding="utf-8").read()
+    assert "kihagyva" in log_txt
+finally:
+    (android.detailed_status, android.is_boot_completed, android.heal_network,
+     android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home) = orig_st
+print("  OK: netd_broken helyreállító újraindítás legfeljebb 1x fut, utána naplóz")
 
 # 1g. Közös vágólap (waydroid_pyclip mock wl-copy/wl-paste)
 clip_file = os.path.join(tmp, "clip.txt")

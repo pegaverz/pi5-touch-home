@@ -683,15 +683,38 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
     changed = False
 
     if cfg_path and os.path.isfile(cfg_path):
-        cp = configparser.ConfigParser()
-        cp.optionxform = str
-        cp.read(cfg_path, encoding="utf-8")
+        # A waydroid saját tools.config.load() kisbetűs (optionxform=str.lower, strict=True)
+        # ConfigParser-t használ: kisbetűs kulcsokkal és strict=False olvasással javítjuk a
+        # meglévő kis-/nagybetűs duplikátumokat (pl. has_HDR_display / has_hdr_display) is.
+        raw_before = ""
+        try:
+            with open(cfg_path, encoding="utf-8", errors="replace") as f:
+                raw_before = f.read()
+        except OSError:
+            raw_before = ""
+        cp = configparser.ConfigParser(strict=False)
+        cp.read_string(raw_before)
         if "properties" not in cp:
             cp["properties"] = {}
-        cfg_changed = False
+        props = cp["properties"]
+        had_case_dup = False
+        in_props = False
+        seen_low = set()
+        for ln in raw_before.splitlines():
+            s = ln.strip()
+            if s.startswith("[") and s.endswith("]"):
+                in_props = (s[1:-1].strip().lower() == "properties")
+                continue
+            if in_props and "=" in s and not s.startswith(("#", ";")):
+                k_raw = s.split("=", 1)[0].strip()
+                if k_raw != k_raw.lower() or k_raw.lower() in seen_low:
+                    had_case_dup = True
+                seen_low.add(k_raw.lower())
+        cfg_changed = had_case_dup
         for k, v in want.items():
-            if cp["properties"].get(k) != v:
-                cp["properties"][k] = v
+            kl = k.lower()
+            if props.get(kl) != v:
+                props[kl] = v
                 cfg_changed = True
         if cfg_changed:
             buf = io.StringIO()
@@ -704,10 +727,15 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
             lines = f.read().splitlines()
         out = []
         seen = set()
+        want_low = {k.lower(): k for k in want}
         file_changed = False
         for ln in lines:
             s = ln.strip()
-            matched = next((k for k in want if s.startswith(k + "=")), None)
+            if "=" in s and not s.startswith("#"):
+                k_cur = s.split("=", 1)[0].strip()
+                matched = want_low.get(k_cur.lower())
+            else:
+                matched = None
             if matched:
                 if matched not in seen:
                     target = f"{matched}={want[matched]}"
@@ -833,6 +861,26 @@ def start_session_and_wait(timeout=DEFAULT_TIMEOUT, on_progress=None):
         return _start_session_locked(left, on_progress)
 
 
+def _net_restart_flag_path(home_dir=None):
+    rd = os.environ.get("XDG_RUNTIME_DIR")
+    if rd and os.path.isdir(rd):
+        return os.path.join(rd, "pi5-touch-home", "android-net-restart-attempted")
+    home = home_dir or _user_home()
+    return os.path.join(home, ".cache/pi5-touch-home/android-net-restart-attempted")
+
+
+def _log_net_heal(msg, home_dir=None):
+    home = home_dir or _user_home()
+    log_p = os.path.join(home, ".cache/pi5-touch-home/android-net.log")
+    try:
+        os.makedirs(os.path.dirname(log_p), exist_ok=True)
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_p, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] {msg}\n")
+    except OSError:
+        pass
+
+
 def _start_session_locked(timeout, on_progress):
     st = detailed_status()
     if st == "frozen":
@@ -844,6 +892,18 @@ def _start_session_locked(timeout, on_progress):
     if st == "running" and is_boot_completed():
         net_st = heal_network()
         if net_st == "netd_broken":
+            flag_p = _net_restart_flag_path()
+            if os.path.exists(flag_p):
+                _log_net_heal("netd_broken: a helyreállító újraindítás már lefutott egyszer ebben a munkamenetben, újabb újraindítás kihagyva")
+                sync_tune()
+                return True, "Android kész"
+            try:
+                os.makedirs(os.path.dirname(flag_p), exist_ok=True)
+                with open(flag_p, "w", encoding="utf-8") as f:
+                    f.write(str(int(time.time())) + "\n")
+            except OSError:
+                pass
+            _log_net_heal("netd_broken: egyszeri helyreállító újraindítás indítása")
             if on_progress:
                 on_progress("Android hálózat újraindítása…")
             _stop_session_locked()
@@ -955,6 +1015,10 @@ def _stop_session_locked():
         unfreeze()
     rc, out, err = _run(["waydroid", "session", "stop"], 15)
     if rc == 0:
+        try:
+            os.remove(_net_restart_flag_path())
+        except OSError:
+            pass
         if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER):
             _run(["sudo", "-n", ROOT_HELPER, "android-umount"], 5)
         return True, "Android leállítva"
