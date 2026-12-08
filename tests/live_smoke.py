@@ -247,7 +247,7 @@ def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18,
     check(max_black_ratio <= black_thresh,
           f"[{label}] nincs fekete villanás (max={max_black_ratio:.1%} @ {worst_name})")
     if out_dir:
-        return grim_shot(out_dir, label, zoom_box=(0, int(sh * 0.35), sw, sh))
+        return grim_shot(out_dir, label, zoom_box=(0, int(sh * 0.30), sw, sh))
     return None
 
 
@@ -302,7 +302,57 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     _launcher_activate("home")
     time.sleep(0.4)
 
-    # 4. Chromium / PWA (YouTube Music vagy Chromium)
+    # 4. Chromium böngésző (világos oldal alul lévő szövegmezővel: villanás- és átméretezés-teszt)
+    import urllib.parse
+    html = (
+        "<!doctype html><html><body style='margin:0;background:#f4f6f8;height:100vh;"
+        "display:flex;flex-direction:column;justify-content:space-between;padding:18px;"
+        "box-sizing:border-box;font-family:sans-serif'>"
+        "<div style='color:#111827;font-size:20px;font-weight:600'>Chromium OSK teszt</div>"
+        "<input id='q' value='Alul lévő beviteli mező' "
+        "style='font-size:22px;padding:12px 16px;border:3px solid #0b66c3;border-radius:10px;"
+        "background:#ffffff;color:#111827;width:70%'>"
+        "</body></html>"
+    )
+    data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
+    before_cids = {w.get("app_id") for w in toplevels.list_windows() if "chrom" in (w.get("app_id") or "").lower()}
+    subprocess.Popen(["chromium", "--new-window", data_url],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    cwin = None
+    for _ in range(30):
+        time.sleep(0.2)
+        wins = toplevels.list_windows()
+        cwin = next((w for w in wins if "chrom" in (w.get("app_id") or "").lower()
+                     and (w.get("app_id") not in before_cids or w.get("active"))), None)
+        if cwin:
+            break
+    time.sleep(0.8)
+    if cwin:
+        toplevels.activate_window(cwin)
+        _osk_set(False)
+        time.sleep(0.4)
+        grim_shot(out_dir, "kb-06-chromium-before", zoom_box=(0, 0, sw, sh - dock_h))
+        _osk_burst_and_check("kb-06-chromium-open", out_dir, True, sh, dock_h, sw, wait_after=0.5)
+        ws = toplevels.list_windows()
+        cw = next((w for w in ws if w.get("app_id") == cwin["app_id"] and not w.get("minimized")), None)
+        if cw:
+            sz = toplevels.query_toplevel_size(app_id=cw["app_id"], timeout=1.0)
+            check(sz is not None and sz[1] <= sh - dock_h - 300,
+                  f"[kb-chromium] az ablak átméreteződik a billentyűzet fölé (sz={sz})")
+        _osk_burst_and_check("kb-07-chromium-closed", out_dir, False, sh, dock_h, sw, wait_after=0.5)
+        ws2 = toplevels.list_windows()
+        cw2 = next((w for w in ws2 if w.get("app_id") == cwin["app_id"] and not w.get("minimized")), None)
+        if cw2:
+            sz2 = toplevels.query_toplevel_size(app_id=cw2["app_id"], timeout=1.0)
+            check(sz2 is not None and sz2[1] >= sh - dock_h - bar_h - 16,
+                  f"[kb-chromium] bezáráskor visszaáll teljes magasságra (sz={sz2})")
+        subprocess.run(["wlrctl", "toplevel", "close", cwin["app_id"]],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.4)
+    else:
+        bad("[kb-chromium] Chromium ablak megnyitása sikertelen")
+
+    # 4b. YouTube Music PWA átméretezés + visszaállítás
     desktop_p = os.path.expanduser(
         "~/.local/share/applications/chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default.desktop"
     )
@@ -310,22 +360,23 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         subprocess.Popen(["gio", "launch", desktop_p],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         time.sleep(2.5)
-        grim_shot(out_dir, "kb-06-chromium-before", zoom_box=(0, 0, sw, sh - dock_h))
-        _osk_burst_and_check("kb-06-chromium-open", out_dir, True, sh, dock_h, sw, wait_after=0.45)
+        _osk_set(True)
+        time.sleep(0.55)
         ws = {w.get("app_id"): w for w in toplevels.list_windows()}
-        cw = next((w for aid, w in ws.items() if "chrome" in (aid or "").lower() and not w.get("minimized")), None)
-        if cw:
-            sz = toplevels.query_toplevel_size(app_id=cw["app_id"], timeout=1.0)
+        pw = next((w for aid, w in ws.items() if "youtube" in (aid or "").lower() and not w.get("minimized")), None)
+        if pw:
+            sz = toplevels.query_toplevel_size(app_id=pw["app_id"], timeout=1.0)
             check(sz is not None and sz[1] <= sh - dock_h - 300,
-                  f"[kb-chromium] az ablak átméreteződik a billentyűzet fölé (sz={sz})")
-        _osk_burst_and_check("kb-07-chromium-closed", out_dir, False, sh, dock_h, sw, wait_after=0.45)
+                  f"[kb-ytm] a PWA átméreteződik a billentyűzet fölé (sz={sz})")
+        _osk_set(False)
+        time.sleep(0.55)
         ws2 = {w.get("app_id"): w for w in toplevels.list_windows()}
-        cw2 = next((w for aid, w in ws2.items() if "chrome" in (aid or "").lower() and not w.get("minimized")), None)
-        if cw2:
-            sz2 = toplevels.query_toplevel_size(app_id=cw2["app_id"], timeout=1.0)
+        pw2 = next((w for aid, w in ws2.items() if "youtube" in (aid or "").lower() and not w.get("minimized")), None)
+        if pw2:
+            sz2 = toplevels.query_toplevel_size(app_id=pw2["app_id"], timeout=1.0)
             check(sz2 is not None and sz2[1] >= sh - dock_h - bar_h - 16,
-                  f"[kb-chromium] bezáráskor visszaáll teljes magasságra (sz={sz2})")
-        close_id = (cw or cw2 or {}).get("app_id") or "chrome-music.youtube.com__-Default"
+                  f"[kb-ytm] bezáráskor visszaáll teljes magasságra (sz={sz2})")
+        close_id = (pw or pw2 or {}).get("app_id") or "chrome-music.youtube.com__-Default"
         subprocess.run(["wlrctl", "toplevel", "close", close_id],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.4)

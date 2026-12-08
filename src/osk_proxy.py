@@ -483,8 +483,8 @@ class WindowAvoider:
     def _run_wtype_key(self, key):
         try:
             subprocess.run(
-                ["wtype", "-M", "logo", "-M", "ctrl", "-M", "alt", "-k", key,
-                 "-m", "alt", "-m", "ctrl", "-m", "logo"],
+                ["wtype", "-M", "logo", "-M", "ctrl", "-M", "alt", "-s", "20", "-k", key,
+                 "-s", "20", "-m", "alt", "-m", "ctrl", "-m", "logo"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
             )
         except Exception:
@@ -507,11 +507,23 @@ class WindowAvoider:
                 sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.3)
             except Exception:
                 pass
+            orig_h = int(sz[1]) if sz else 0
             with self._lock:
                 self.shrunk_app_id = aid
-                self.orig_h = int(sz[1]) if sz else 0
+                self.orig_h = orig_h
                 self.shrunk_at = time.monotonic()
             self._run_wtype_key("k")
+            # Ellenőrzés nagy terhelés esetére (ha a labwc eldobta a virtuális billentyűt)
+            time.sleep(0.09)
+            try:
+                act2 = pth_toplevels.active_window(pth_toplevels.list_windows())
+                if not act2 or act2.get("app_id") != aid:
+                    return
+                sz2 = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.15)
+                if sz2 and sz2[1] >= max(350, (orig_h or 620) - 40):
+                    self._run_wtype_key("k")
+            except Exception:
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def start_restore(self):
@@ -541,6 +553,7 @@ class WindowAvoider:
 
         def watch():
             self._run_wtype_key("j")
+            retried = False
             deadline = time.monotonic() + AVOID_RESTORE_TIMEOUT_S
             while time.monotonic() < deadline:
                 if time.monotonic() - self.restore_started_at >= AVOID_RESTORE_MIN_S:
@@ -548,6 +561,9 @@ class WindowAvoider:
                         sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.06)
                         if sz and sz[1] >= max(360, orig_h - 16):
                             break
+                        if not retried and (time.monotonic() - self.restore_started_at) >= 0.14:
+                            retried = True
+                            self._run_wtype_key("j")
                     except Exception:
                         pass
                 time.sleep(0.025)
