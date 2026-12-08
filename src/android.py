@@ -638,6 +638,7 @@ def _apply_labwc_mode(mode, home_dir=None):
             return False
 
     _stop_splitter()
+    touch_runtime_state(home_dir=home_dir)
     # wtype előtt: tényleg a Waydroid / Launcher van-e elöl (fókusz-verseny ellen)
     if not _labwc_keys_safe(wait_s=0.4):
         if mode == "landscape":
@@ -646,23 +647,28 @@ def _apply_labwc_mode(mode, home_dir=None):
         return False
 
     want_w, want_h, _want_max = expected_dimensions(mode, home_dir=home_dir)
-    nudge_w = max(240, want_w - 8)
+    nudge_h = max(200, want_h - 4)
     nudge_k = "q" if mode == "portrait" else "d"
     final_k = "p" if mode == "portrait" else "l"
     for _attempt in range(3):
+        touch_runtime_state(home_dir=home_dir)
         _send_labwc_key(nudge_k)
-        # Megvárjuk a tényleges nudge puffert, hogy a labwc SSD varmegbízhatóan újrarajzolódjon
-        if not _wait_waydroid_size(nudge_w, want_h, timeout_s=0.85, tol=2):
+        # Magasság-nudge (want_w × (want_h-4)): a labwc SSD pontosan want_w szélesre rajzol
+        if not _wait_waydroid_size(want_w, nudge_h, timeout_s=0.85, tol=1):
             time.sleep(0.18)
         else:
             time.sleep(0.05)
         if not _labwc_keys_safe(wait_s=0.2):
             break
         ok = _send_labwc_key(final_k)
-        if ok and _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=2):
+        if ok and _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=1):
+            touch_runtime_state(home_dir=home_dir)
             return True
     if mode == "landscape":
-        return _send_labwc_key("r")
+        ok = _send_labwc_key("r")
+        touch_runtime_state(home_dir=home_dir)
+        return ok
+    touch_runtime_state(home_dir=home_dir)
     return True
 
 
@@ -670,14 +676,15 @@ def prepare_fullscreen_geometry(wait_s=0.4):
     """Teljes képernyő előtt az egyetlen Waydroid ablakot két lépésben (W-A-f → W-A-0)
     UnMaximize + (0,0) + W×H-ra állítja és megvárja a valós toplevel méretét."""
     _stop_splitter()
+    touch_runtime_state()
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return False
     if not _labwc_keys_safe(wait_s=wait_s):
         return False
     sw, sh, _dock_h = window_dimensions()
-    fw_nudge = max(240, sw - 8)
+    fh_nudge = max(200, sh - 4)
     _send_labwc_key("f")
-    if not _wait_waydroid_size(fw_nudge, sh, timeout_s=0.85, tol=2):
+    if not _wait_waydroid_size(sw, fh_nudge, timeout_s=0.85, tol=1):
         time.sleep(0.18)
     else:
         time.sleep(0.05)
@@ -685,7 +692,8 @@ def prepare_fullscreen_geometry(wait_s=0.4):
         return False
     ok = _send_labwc_key("0")
     if ok:
-        _wait_waydroid_size(sw, sh, timeout_s=1.0, tol=2)
+        _wait_waydroid_size(sw, sh, timeout_s=1.0, tol=1)
+    touch_runtime_state()
     return ok
 
 

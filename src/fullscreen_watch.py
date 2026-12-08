@@ -37,7 +37,7 @@ RETRY_S = 10.0          # a figyelés újraindítása előtt (pl. alvó Android,
 FS_PREPARE_WAIT_S = 0.4  # várakozás W-A-0 után, hogy a hwcomposer leadja az új W×H buffert
 MAX_RECOVER = 3
 RECOVER_COOLDOWN_S = 1.5
-MODE_GRACE_S = 1.2      # ennyi ideig nem szól bele a friss módváltás után
+MODE_GRACE_S = 1.8      # ennyi ideig nem szól bele a friss módváltás után
 # Csak a fej nélküli teszthez (PTH_TEST=1): a root segéd helyett ez a parancs adja a sorokat
 TEST_CMD = os.environ.get("PTH_FSWATCH_CMD") if os.environ.get("PTH_TEST") == "1" else None
 LOG_MAX = 64 * 1024

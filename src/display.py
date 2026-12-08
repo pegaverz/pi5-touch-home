@@ -261,10 +261,10 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
 def android_keybinds_xml(w, h, dock_h, bar_h=54):
     """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló/teljes képernyő váltásához."""
     pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
-    rw = max(240, int(w) - 8)
-    pw_nudge = max(240, int(pw) - 8)
+    ww = max(240, int(w))
+    ch_nudge = max(200, int(client_h) - 4)
     fw, fh = max(240, int(w)), max(200, int(h))
-    fw_nudge = max(240, fw - 8)
+    fh_nudge = max(200, fh - 4)
     return (
         '    <keybind key="W-A-f" overrideInhibition="yes">\n'
         '      <action name="ForEach">\n'
@@ -272,7 +272,7 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
         '          <action name="MoveTo" x="0" y="0" />\n'
-        f'          <action name="ResizeTo" width="{fw_nudge}" height="{fh}" />\n'
+        f'          <action name="ResizeTo" width="{fw}" height="{fh_nudge}" />\n'
         '        </then>\n'
         '      </action>\n'
         '    </keybind>\n'
@@ -292,7 +292,7 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
         '          <action name="MoveTo" x="0" y="0" />\n'
-        f'          <action name="ResizeTo" width="{rw}" height="{client_h}" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{ch_nudge}" />\n'
         '        </then>\n'
         '      </action>\n'
         '    </keybind>\n'
@@ -307,7 +307,7 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
-        f'          <action name="ResizeTo" width="{rw}" height="{client_h}" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{ch_nudge}" />\n'
         '          <action name="Maximize" />\n'
         '        </then>\n'
         '      </action>\n'
@@ -317,7 +317,7 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
-        f'          <action name="ResizeTo" width="{pw_nudge}" height="{client_h}" />\n'
+        f'          <action name="ResizeTo" width="{pw}" height="{ch_nudge}" />\n'
         f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
         '        </then>\n'
         '      </action>\n'

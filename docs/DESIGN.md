@@ -913,7 +913,7 @@ Chromium PWA egységes `44 dp` `labwc` fejléccel és dupla sáv nélkül, valam
 saját ikonjával.
 
 v0.3 javító kör 2 (`tests/out/v03-fix2/`, `tests/live_smoke.py`):
-Android + `labwc` SSD keret- és fejléc-összehangolás kétlépcsős (`W-2` → ~0,22 s → célméret)
+Android + `labwc` SSD keret- és fejléc-összehangolás kétlépcsős (`h-4` magasság-előkészítés + célméret)
 újrarajzolással minden módváltásnál (`landscape`, `portrait`, `split_left`/`split_right`, teljes
 képernyő előkészítés és duplakopp `title-double-click`), `fullscreen_watch.py` + `fswatch`
 korlátozott geometriai helyreállítással (`cur=WxH`, max 3 próbálkozás), élő
