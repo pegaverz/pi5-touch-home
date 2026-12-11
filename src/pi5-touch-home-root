@@ -115,12 +115,22 @@ APP_LOCK_FILE=/run/pi5-touch-home-update.lock
 APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője (helyreállításhoz)
 APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
 UPD_LOG=$STATE/update-run.log           # az apt / snap teljes kimenete (előző futás: .1)
+UPD_STATUS=$STATE/update-run.json       # futó / utolsó Linux-frissítés állapota (launcher újrainduláshoz)
+UPD_UNIT=pi5-touch-home-linux-update.service
 # Időkorlátok (mp): a hálózati lépések nem akadhatnak el örökre. A csomagtelepítés (dpkg) és a
 # config.sh szándékosan NEM kap felső korlátot: félbeszakítva több kárt okozna, mint a várakozás.
 GIT_NET_TIMEOUT=600                     # git clone / fetch (a lowSpeed a kapcsolódást nem fedi)
 APT_LIST_TIMEOUT=900                    # apt-get update
+APT_LOCK_TIMEOUT=300                    # dpkg / apt zár várakozás (pl. futó unattended-upgrades mellett)
+APT_CHECK_LOCK_TIMEOUT=60               # update check: belefér a 90 mp-es felületi időkorlátba
 SNAP_TIMEOUT=3600                       # snap refresh (a snapd a háttérben befejezi)
 APT_NET_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
+APT_LOCK_OPTS="-o DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT"
+APT_GET_BIN=apt-get
+DPKG_BIN=dpkg
+APT_BIN=apt
+SNAP_BIN=snap
+DPKG_LOCK_FILES="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock"
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
 CPU_DEFAULT=2400
@@ -1206,6 +1216,124 @@ log_open() {
 }
 log_tail() { tail -n 1 "$1" 2>/dev/null | tr -d '\r' | cut -c1-200; }
 
+# Az apt / dpkg valódi hibaokának kinyerése a naplóból: a semmitmondó
+# „E: Sub-process /usr/bin/dpkg returned an error code (1)” helyett a felette lévő
+# tényleges dpkg / csomag / zár / E: hibasort (és a behúzott részletsort) adja vissza.
+log_apt_error() {
+    local f="$1"
+    [ -r "$f" ] || return 0
+    tail -n 120 "$f" 2>/dev/null | tr -d '\r' | awk '
+        /^[[:space:]]*$/ { next }
+        /^E: Sub-process \/usr\/bin\/dpkg returned an error code/ { fallback = $0; want_detail = 0; next }
+        /^Errors were encountered while processing:/ { want_detail = 0; next }
+        want_detail && /^[[:space:]]+/ {
+            sub(/^[[:space:]]+/, "")
+            best = best " " $0
+            want_detail = 0
+            next
+        }
+        { want_detail = 0 }
+        /^dpkg: error processing / { best = $0; want_detail = 1; next }
+        /^dpkg: dependency problems/ || /^dpkg: error:/ || /^E: / || /^!! / || /is locked by another process/ || /Could not get lock/ || /Unable to acquire the dpkg/ { best = $0; next }
+        { last = $0 }
+        END {
+            if (best != "") print best
+            else if (fallback != "") print fallback
+            else print last
+        }' | cut -c1-200
+}
+
+# Várakozás a dpkg fcntl-zárak felszabadulására (pl. futó unattended-upgrades mellett),
+# még a „dpkg --configure -a” előtt, mivel a dpkg magától nem várakozik a zárra.
+dpkg_wait_lock() {
+    local wait_s="${1:-$APT_LOCK_TIMEOUT}"
+    # shellcheck disable=SC2086  # szándékos szófelosztás: több zárfájl útvonala
+    python3 -I - "$wait_s" $DPKG_LOCK_FILES <<'PY'
+import fcntl, os, sys, time
+timeout = max(0, int(sys.argv[1]))
+paths = [p for p in sys.argv[2:] if p and os.path.exists(p)]
+if not paths:
+    sys.exit(0)
+deadline = time.monotonic() + timeout
+warned = False
+while True:
+    busy = False
+    for p in paths:
+        try:
+            fd = os.open(p, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_UN)
+        except OSError:
+            busy = True
+        finally:
+            os.close(fd)
+        if busy:
+            break
+    if not busy:
+        sys.exit(0)
+    if not warned:
+        print("Várakozás a dpkg zár felszabadulására…", flush=True)
+        warned = True
+    if time.monotonic() >= deadline:
+        print("Időtúllépés a dpkg zárra várva.", flush=True)
+        sys.exit(1)
+    time.sleep(2)
+PY
+}
+
+# Atomi állapotfájl a Linux-frissítéshez ($UPD_STATUS): a felület újrainduláskor vagy a
+# sudo kapcsolat megszakadásakor innen olvassa vissza a futó / befejezett eredményt.
+upd_status_write() {
+    local st="$1" pct="$2" msg="$3" rc="$4" err="$5" started="$6" finished="$7" pid="$8"
+    install -d -m 755 "$STATE" 2>/dev/null || return 0
+    python3 -I - "$UPD_STATUS" "$st" "$pct" "$msg" "$rc" "$err" "$UPD_LOG" "$started" "$finished" "$pid" "$UPD_UNIT" <<'PY' 2>/dev/null || true
+import json, os, sys
+path, st, pct, msg, rc, err, log, started, finished, pid, unit = sys.argv[1:12]
+data = {
+    "state": st,
+    "progress": int(pct),
+    "message": msg,
+    "rc": int(rc) if rc != "" else None,
+    "error": err,
+    "log": log,
+    "started": int(started) if started else 0,
+    "finished": int(finished) if finished else 0,
+    "pid": int(pid) if pid else 0,
+    "unit": unit,
+}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+    f.write("\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+}
+
+# $UPD_STATUS mezőinek kiolvasása nem-szóköz elválasztóval (\x1f), hogy az üres mezők ne csússzanak el.
+upd_status_read() {
+    python3 -I - "$UPD_STATUS" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(0)
+def clean(v):
+    return str(v if v is not None else "").replace("\x1f", " ").replace("\n", " ").replace("\r", "")
+print("\x1f".join([
+    clean(d.get("state", "")),
+    clean(d.get("progress", 0)),
+    clean(d.get("message", "")),
+    clean(d.get("rc", "")),
+    clean(d.get("error", "")),
+]))
+PY
+}
+
 gitsafe() {
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
         -c protocol.file.allow="$APP_GIT_FILE_PROTO" \
@@ -1833,10 +1961,10 @@ update)
     install -d -m 755 "$STATE"
     # Frissíthető csomagok valódi megszámolása és az állapot mentése
     upd_count_and_save() {
-        APT_CNT="$(apt list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
+        APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
         SNAP_CNT=0
-        if command -v snap >/dev/null 2>&1; then
-            SNAP_OUT="$(timeout -k 5 120 snap refresh --list 2>/dev/null 9>&- || true)"
+        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
+            SNAP_OUT="$(timeout -k 5 120 "$SNAP_BIN" refresh --list </dev/null 2>/dev/null 9>&- || true)"
             if [ -n "$SNAP_OUT" ]; then
                 SNAP_CNT="$(printf '%s\n' "$SNAP_OUT" | awk 'NR>1 && NF>0{c++} END{print c+0}')"
             fi
@@ -1853,49 +1981,171 @@ update)
     check)
         # Futó frissítés alatt nem ellenőriz (az apt zárja miatt a frissítés hibára futhatna)
         upd_lock 0
-        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
+        export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true LC_ALL=C LANG=C
         # Hibás csomaglista-frissítésnél nem írjuk felül az állapotot (epoch), különben
         # a régi listákból számolt 0 hamis „naprakész” jelzést adna
         # shellcheck disable=SC2086
-        timeout -k 10 "$APT_LIST_TIMEOUT" apt-get $APT_NET_OPTS update -qq >/dev/null 2>&1 9>&- ||
-            { echo "apt-get update hiba (nincs hálózat?)" >&2; exit 2; }
+        timeout -k 10 "$APT_LIST_TIMEOUT" "$APT_GET_BIN" $APT_NET_OPTS \
+            -o "DPkg::Lock::Timeout=$APT_CHECK_LOCK_TIMEOUT" update -qq </dev/null >/dev/null 2>&1 9>&- ||
+            { echo "apt-get update hiba (nincs hálózat vagy az apt foglalt?)" >&2; exit 2; }
         upd_count_and_save
         printf '%s\n' "$JSON"
         ;;
-    run)
-        # A hívó kilépése (SIGPIPE) ne állítsa le az apt-ot félúton; a kimenet a naplóba megy
-        trap '' PIPE
+    run-worker)
+        # Maga a tényleges csomagfrissítés: külön systemd egységben (grafikus munkameneten
+        # kívül) fut, hogy a dbus / libc6 / gdm3 / sudo-rs frissítése ne szakíthassa meg.
+        trap '' HUP PIPE
         upd_lock 0
         log_open "$UPD_LOG"
-        # Megszakításkor (pl. leállítás) nincs mit visszaállítani: a következő futás az elején
-        # befejezi a félbemaradt csomagtelepítést (dpkg --configure -a)
-        trap 'echo "Linux frissítés megszakítva – a következő frissítés befejezi." >&2; exit 130' INT TERM HUP
-        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
-        echo "PROGRESS 5 Félbemaradt csomagtelepítés befejezése (ha van)…"
-        dpkg --configure -a >>"$UPD_LOG" 2>&1 9>&- || echo "!! dpkg --configure -a hiba" >>"$UPD_LOG"
-        echo "PROGRESS 10 Csomaglisták frissítése (apt)…"
+        UPD_STARTED="$(date +%s)"
+        UPD_LAST_PCT=5
+        upd_emit() {
+            UPD_LAST_PCT="$1"
+            upd_status_write "running" "$1" "$2" "" "" "$UPD_STARTED" "0" "$$"
+            echo "PROGRESS $1 $2"
+        }
+        upd_fail() {
+            local rc="$1" msg="$2" fin
+            fin="$(date +%s)"
+            upd_status_write "error" "$UPD_LAST_PCT" "$msg" "$rc" "$msg" "$UPD_STARTED" "$fin" "$$"
+            echo "$msg (napló: $UPD_LOG)" >&2
+            exit "$rc"
+        }
+        # Teljes nem-interaktív környezet: debconf, ucf és needrestart nem kérdezhet és nem
+        # indíthat újra szolgáltatásokat (dbus, greetd) csomagtelepítés közben.
+        export DEBIAN_FRONTEND=noninteractive \
+               DEBCONF_NONINTERACTIVE_SEEN=true \
+               UCF_FORCE_CONFFOLD=1 \
+               NEEDRESTART_SUSPEND=1 \
+               NEEDRESTART_MODE=l \
+               LC_ALL=C LANG=C
+
+        upd_emit 5 "Félbemaradt csomagtelepítés befejezése (ha van)…"
+        dpkg_wait_lock "$APT_LOCK_TIMEOUT" >>"$UPD_LOG" 2>&1 || true
+        "$DPKG_BIN" --configure -a --force-confdef --force-confold </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
+            echo "!! dpkg --configure -a hiba" >>"$UPD_LOG"
+
+        upd_emit 10 "Csomaglisták frissítése (apt)…"
         # shellcheck disable=SC2086
-        timeout -k 10 "$APT_LIST_TIMEOUT" apt-get $APT_NET_OPTS update -qq >>"$UPD_LOG" 2>&1 9>&- ||
-            { echo "apt-get update hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
-        echo "PROGRESS 30 Linux csomagok telepítése (apt)…"
+        timeout -k 10 "$APT_LIST_TIMEOUT" "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS update -qq \
+            </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
+            upd_fail 2 "apt-get update hiba: $(log_apt_error "$UPD_LOG")"
+
+        upd_emit 30 "Linux csomagok telepítése (apt)…"
         # shellcheck disable=SC2086
-        apt-get $APT_NET_OPTS -y -o DPkg::Lock::Timeout=120 \
+        "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS -y \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
-            >>"$UPD_LOG" 2>&1 9>&- ||
-            { echo "apt-get full-upgrade hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
-        echo "PROGRESS 75 Snap csomagok frissítése…"
+            </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
+            upd_fail 2 "apt-get full-upgrade hiba: $(log_apt_error "$UPD_LOG")"
+
+        upd_emit 75 "Snap csomagok frissítése…"
         SNAP_RC=0
-        if command -v snap >/dev/null 2>&1; then
-            timeout -k 30 "$SNAP_TIMEOUT" snap refresh >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
+        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
+            timeout -k 30 "$SNAP_TIMEOUT" "$SNAP_BIN" refresh </dev/null >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
         fi
-        echo "PROGRESS 90 Takarítás és állapot mentése…"
-        apt-get -y autoremove >>"$UPD_LOG" 2>&1 9>&- || true
+
+        upd_emit 90 "Takarítás és állapot mentése…"
+        # shellcheck disable=SC2086
+        "$APT_GET_BIN" $APT_LOCK_OPTS -y autoremove </dev/null >>"$UPD_LOG" 2>&1 9>&- || true
         upd_count_and_save
+
+        UPD_FIN="$(date +%s)"
         if [ "$SNAP_RC" -ne 0 ]; then
-            echo "snap refresh hiba (kód: $SNAP_RC)" >&2
+            UPD_ERR="snap refresh hiba (kód: $SNAP_RC): $(log_apt_error "$UPD_LOG")"
+            upd_status_write "error" 90 "$UPD_ERR" 3 "$UPD_ERR" "$UPD_STARTED" "$UPD_FIN" "$$"
+            echo "$UPD_ERR (napló: $UPD_LOG)" >&2
             exit 3
         fi
+        upd_status_write "ok" 100 "Frissítés kész" 0 "" "$UPD_STARTED" "$UPD_FIN" "$$"
         echo "PROGRESS 100 Frissítés kész"
+        ;;
+    run)
+        # A hívó kilépése (SIGPIPE) ne törje meg a figyelőt; maga a frissítés (run-worker)
+        # saját systemd egységben fut tovább, így a launcher / sudo leállása sem érinti.
+        trap '' PIPE
+        # Gyors zárellenőrzés: ha már fut frissítés, azonnal 75-tel térünk vissza.
+        exec 9>>"$APP_LOCK_FILE" || { echo "a frissítési zár nem nyitható meg ($APP_LOCK_FILE)" >&2; exit 2; }
+        if ! flock -n 9; then
+            echo "Már fut egy frissítés – várd meg a végét, utána próbáld újra." >&2
+            exit 75
+        fi
+        flock -u 9 2>/dev/null || true
+        exec 9>&-
+
+        USE_SYSRUN=0
+        if [ -x "$SELF_BIN" ] && command -v "$SYSRUN" >/dev/null 2>&1; then
+            if [ -d /run/systemd/system ] || [ "$SYSRUN" != "systemd-run" ]; then
+                USE_SYSRUN=1
+            fi
+        fi
+
+upd_unit_alive() {
+    local st
+    st="$("$SYSCTL" is-active "$UPD_UNIT" 2>/dev/null || true)"
+    [ "$st" = "active" ] || [ "$st" = "activating" ]
+}
+
+        if [ "$USE_SYSRUN" = 1 ]; then
+            if upd_unit_alive; then
+                echo "Már fut egy frissítés – várd meg a végét, utána próbáld újra." >&2
+                exit 75
+            fi
+            "$SYSCTL" reset-failed "$UPD_UNIT" >/dev/null 2>&1 || true
+            LAUNCH_TS="$(date +%s)"
+            upd_status_write "running" 5 "Frissítés indítása…" "" "" "$LAUNCH_TS" "0" "0"
+            if "$SYSRUN" --quiet --unit="$UPD_UNIT" --collect --no-block \
+                --description="Pi5 Touch Home Linux frissítés" \
+                --property=Type=exec \
+                --property=TimeoutStartSec=infinity \
+                --property=SendSIGHUP=no \
+                --property=StandardInput=null \
+                "$SELF_BIN" update run-worker </dev/null >/dev/null 2>&1; then
+                echo "PROGRESS 5 Frissítés indítása…"
+                LAST_EMIT="5|Frissítés indítása…"
+                IDLE_DEAD=0
+                while true; do
+                    sleep 1
+                    S_ST=""; S_PCT=""; S_MSG=""; S_RC=""; S_ERR=""
+                    IFS=$'\x1f' read -r S_ST S_PCT S_MSG S_RC S_ERR <<< "$(upd_status_read)"
+                    if [ -n "$S_PCT" ] && [ -n "$S_MSG" ] && [ "$S_PCT|$S_MSG" != "$LAST_EMIT" ]; then
+                        echo "PROGRESS $S_PCT $S_MSG"
+                        LAST_EMIT="$S_PCT|$S_MSG"
+                    fi
+                    case "$S_ST" in
+                        ok)
+                            exit 0
+                            ;;
+                        error)
+                            echo "${S_ERR:-Frissítés sikertelen} (napló: $UPD_LOG)" >&2
+                            exit "${S_RC:-2}"
+                            ;;
+                    esac
+                    if ! upd_unit_alive; then
+                        IDLE_DEAD=$((IDLE_DEAD + 1))
+                        if [ "$IDLE_DEAD" -ge 3 ]; then
+                            S_ST=""; S_PCT=""; S_MSG=""; S_RC=""; S_ERR=""
+                            IFS=$'\x1f' read -r S_ST S_PCT S_MSG S_RC S_ERR <<< "$(upd_status_read)"
+                            if [ "$S_ST" = "ok" ]; then
+                                [ "$LAST_EMIT" != "100|Frissítés kész" ] && echo "PROGRESS 100 Frissítés kész"
+                                exit 0
+                            fi
+                            if [ "$S_ST" = "error" ]; then
+                                echo "${S_ERR:-Frissítés sikertelen} (napló: $UPD_LOG)" >&2
+                                exit "${S_RC:-2}"
+                            fi
+                            ERR_M="A frissítő szolgáltatás váratlanul leállt"
+                            upd_status_write "error" "${S_PCT:-30}" "$ERR_M" 2 "$ERR_M" "$LAUNCH_TS" "$(date +%s)" "0"
+                            echo "$ERR_M (napló: $UPD_LOG)" >&2
+                            exit 2
+                        fi
+                    else
+                        IDLE_DEAD=0
+                    fi
+                done
+            fi
+        fi
+        # Fallback (pl. systemd nélküli környezet): közvetlen futtatás azonos védelemmel
+        exec "$0" update run-worker
         ;;
     *)
         echo "használat: pi5-touch-home-root update check | run" >&2; exit 64 ;;

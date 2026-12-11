@@ -29,6 +29,12 @@ import ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 UPDATES_FILE = os.environ.get("PTH_UPDATES_FILE", "/var/lib/pi5-touch-home/updates.json")
+UPD_STATUS_FILE = os.environ.get("PTH_UPD_STATUS_FILE", "/var/lib/pi5-touch-home/update-run.json")
+UPD_LOG_FILE = os.environ.get("PTH_UPD_LOG_FILE", "/var/lib/pi5-touch-home/update-run.log")
+UPD_SEEN_FILE = os.environ.get(
+    "PTH_UPD_SEEN_FILE",
+    os.path.join(os.path.expanduser("~"), ".cache", "pi5-touch-home", "linux-update-seen"),
+)
 CHECK_INTERVAL_SEC = 24 * 3600
 # Őr a felület workerében: ennyi idő után a felület nem vár tovább (a frissítés saját
 # munkamenetben, a háttérben fut tovább; a root oldali zár miatt kétszer nem indulhat)
@@ -48,12 +54,20 @@ def parse_progress(ln):
     return pct, (parts[2] if len(parts) > 2 else "Frissítés…")
 
 
+def _reap_later(proc):
+    """A háttérben tovább futó folyamat learatása kilépésekor (ne maradjon zombi)."""
+    try:
+        proc.wait()
+    except OSError:
+        pass
+
+
 def stream_root_cmd(cmd, on_line, limit_sec):
     """Elindítja a parancsot saját munkamenetben (a launcher kilépése / jelei nem érik el),
     és soronként átadja a kimenetét. Visszaad: a kilépési kód, vagy None, ha limit_sec alatt
     nem végzett (őr) – ekkor a felület nem vár tovább, a folyamat a háttérben fut tovább."""
     p = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
         env=dict(os.environ, LC_ALL="C", LANG="C"),
         start_new_session=True,
     )
@@ -66,6 +80,7 @@ def stream_root_cmd(cmd, on_line, limit_sec):
             left = deadline - time.monotonic()
             if left <= 0:
                 p.stdout.close()
+                threading.Thread(target=_reap_later, args=(p,), daemon=True).start()
                 return None
             if not sel.select(timeout=min(left, 5.0)):
                 continue
@@ -82,7 +97,108 @@ def stream_root_cmd(cmd, on_line, limit_sec):
     try:
         return p.wait(timeout=max(1.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
+        threading.Thread(target=_reap_later, args=(p,), daemon=True).start()
         return None
+
+
+def boot_epoch():
+    """Az aktuális rendszerindítás Unix-időpontja (/proc/uptime alapján), vagy 0.0."""
+    try:
+        with open("/proc/uptime", encoding="utf-8") as f:
+            up = float(f.read().split()[0])
+        return max(0.0, time.time() - up)
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def read_linux_run_state(path=None):
+    """Beolvassa a Linux-frissítés állapotfájlját (update-run.json)."""
+    p = path or os.environ.get("PTH_UPD_STATUS_FILE") or UPD_STATUS_FILE
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            return d
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def read_seen_run(path=None):
+    """A már feldolgozott Linux-frissítés időbélyege (0, ha nincs)."""
+    p = path or os.environ.get("PTH_UPD_SEEN_FILE") or UPD_SEEN_FILE
+    try:
+        with open(p, encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def write_seen_run(ts, path=None):
+    """Elmenti, hogy a ts időbélyegű Linux-frissítés eredményét már megjelenítettük."""
+    p = path or os.environ.get("PTH_UPD_SEEN_FILE") or UPD_SEEN_FILE
+    try:
+        ts_i = int(ts or 0)
+        if ts_i <= 0:
+            return
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(f"{ts_i}\n")
+        os.replace(tmp, p)
+    except (OSError, ValueError):
+        pass
+
+
+def is_linux_run_alive(st, boot_ts=None):
+    """Eldönti (sudo nélkül), hogy a „running” állapotú Linux-frissítés valóban fut-e még."""
+    if not isinstance(st, dict) or st.get("state") != "running":
+        return False
+    started = int(st.get("started") or 0)
+    b_ts = boot_epoch() if boot_ts is None else float(boot_ts)
+    if started and b_ts and started < b_ts - 5:
+        return False
+    unit = str(st.get("unit") or "").strip()
+    if unit:
+        try:
+            r = subprocess.run(
+                ["systemctl", "is-active", unit],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, timeout=3,
+            )
+            state = (r.stdout or "").strip()
+            if r.returncode == 0 or state in ("active", "activating"):
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    pid = int(st.get("pid") or 0)
+    if pid > 1 and os.path.exists(f"/proc/{pid}"):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().decode("utf-8", "replace")
+            if not cmd or "pi5-touch-home-root" in cmd:
+                return True
+        except PermissionError:
+            return True
+        except OSError:
+            pass
+    # Indítás után néhány másodperces türelmi idő, amíg a systemd egység felveszi a PID-et
+    if started and 0 <= time.time() - started < 5:
+        return True
+    return False
+
+
+def format_linux_error(err, log_path=None):
+    """(haladás-felirat, állapotsor) pár valódi hibaüzenettel és naplóútvonallal."""
+    log_p = (log_path or UPD_LOG_FILE).strip()
+    raw = (err or "").strip()
+    marker = f"(napló: {log_p})"
+    if raw.endswith(marker):
+        raw = raw[: -len(marker)].strip()
+    detail = raw or "ismeretlen hiba"
+    prog_txt = f"Frissítés sikertelen: {detail}\nNapló: {log_p}"
+    say_txt = f"Frissítés hiba: {detail} (napló: {log_p})"
+    return prog_txt, say_txt
 
 
 def make_dot(css_class, px):
@@ -146,9 +262,16 @@ class UpdatesPanel:
         self._reinst_armed = False
         self._reinst_arm_src = 0
         self._reboot_prompt = False
+        self._linux_reboot_prompt = False
+        self._linux_poll_src = 0
+        self._linux_reattached = False
+        self._linux_run_started = 0
+        self._linux_prog_frac = None
+        self._linux_prog_text = ""
 
         # Háttérben: induláskor és naponta egyszer ellenőrzi (teszt módban nem)
         if not os.environ.get("PTH_TEST"):
+            GLib.timeout_add_seconds(2, self._recover_linux_run)
             GLib.timeout_add_seconds(8, self._startup_app_check)
             GLib.timeout_add_seconds(20, self._daily_check_if_stale)
             GLib.timeout_add_seconds(3600, self._poll_file)
@@ -245,17 +368,33 @@ class UpdatesPanel:
         acts.append(self.btn_check)
         acts.append(self.btn_run)
         plate.append(acts)
+        # Újraindítás rákérdezés (ha a háttérben futó Linux-frissítés a launcher újraindulása közben végzett)
+        self.lx_reboot_cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                                      spacing=ds.dp(10))
+        self.lx_reboot_cell.append(ds.text("A Linux-frissítés befejeződött, újraindítás szükséges.",
+                                           ("ds-row-sub",)))
+        lrb = Gtk.Box(spacing=ds.dp(8))
+        self.btn_lx_rb_now = ds.button("Újraindítás most", self._do_reboot_after_linux, kind="danger")
+        lrb.append(self.btn_lx_rb_now)
+        lrb.append(ds.button("Később", self._dismiss_linux_reboot))
+        self.lx_reboot_cell.append(lrb)
+        self.lx_reboot_cell.set_visible(False)
+        plate.append(self.lx_reboot_cell)
         self.timer_warn = page.note("Fut az időzítő: az újraindítás addig le van tiltva.")
         self.timer_warn.set_visible(False)
         page.note("Magától sosem frissít: naponta egyszer (és induláskor) csak ellenőriz, a "
                   "pötty jelzi, ha van új. A frissítés közben ne kapcsold ki a gépet.")
+        if self._linux_prog_text:
+            self._prog_show("linux", self._linux_prog_frac, self._linux_prog_text)
+        elif not os.environ.get("PTH_TEST"):
+            self._recover_linux_run(notify=False)
         self.refresh()
 
     def _progress_cell(self):
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(6))
         bar = ds.Progress(20)
-        lbl = ds.label("", ("ds-row-sub",))
+        lbl = ds.label("", ("ds-row-sub",), wrap=True)
         cell.append(bar.widget)
         cell.append(lbl)
         cell.set_visible(False)
@@ -461,6 +600,10 @@ class UpdatesPanel:
         self.btn_run.set_sensitive(
             not self.running and not self.checking and not self.app_running and tot > 0
             and not timer_on)
+        if hasattr(self, "lx_reboot_cell"):
+            self.lx_reboot_cell.set_visible(self._linux_reboot_prompt)
+            if self._linux_reboot_prompt:
+                self.btn_lx_rb_now.set_sensitive(not timer_on)
         self._update_badges()
 
     def check_all_now(self):
@@ -729,12 +872,139 @@ class UpdatesPanel:
         self._disarm("_armed", "_arm_src")
         self._start_upgrade()
 
+    def _stop_linux_poll(self):
+        if getattr(self, "_linux_poll_src", 0):
+            GLib.source_remove(self._linux_poll_src)
+            self._linux_poll_src = 0
+
+    def _start_linux_poll(self):
+        if not getattr(self, "_linux_poll_src", 0):
+            self._linux_poll_src = GLib.timeout_add_seconds(2, self._poll_linux_run)
+
+    def _set_linux_progress(self, frac, text):
+        if frac is not None:
+            self._linux_prog_frac = frac
+        if text is not None:
+            self._linux_prog_text = text
+        self._prog_show("linux", frac, text)
+
+    def _recover_linux_run(self, notify=True):
+        """Induláskor / lap megnyitásakor visszaolvassa a háttérben futó vagy a launcher
+        újraindulása közben befejeződött Linux-frissítés állapotát (update-run.json)."""
+        if self.running and not getattr(self, "_linux_reattached", False):
+            return False
+        st = read_linux_run_state()
+        if not st:
+            return False
+        state = st.get("state") or ""
+        log_p = st.get("log") or UPD_LOG_FILE
+        b_ts = boot_epoch()
+        seen = read_seen_run()
+
+        if state == "running":
+            if is_linux_run_alive(st, boot_ts=b_ts):
+                self.running = True
+                self._linux_reattached = True
+                pct = max(0, min(100, int(st.get("progress") or 5))) / 100.0
+                msg = st.get("message") or "Linux-frissítés folyamatban…"
+                self._set_linux_progress(pct, msg)
+                self._say(f"{msg} (a háttérben fut)")
+                self._start_linux_poll()
+                self.refresh()
+                return False
+            started = int(st.get("started") or 0)
+            if started and (not b_ts or started >= b_ts - 5):
+                prog_txt, say_txt = format_linux_error(
+                    "A frissítés megszakadt – a következő indítás befejezi", log_p)
+                self._set_linux_progress(None, prog_txt)
+                self._say(say_txt)
+                if notify and started != seen:
+                    write_seen_run(started)
+                    if hasattr(self.app, "show_toast"):
+                        self.app.show_toast("Linux-frissítés megszakadt", "rendszer")
+                self.refresh()
+            return False
+
+        finished = int(st.get("finished") or 0)
+        if b_ts and finished and finished < b_ts:
+            return False
+
+        if state == "error":
+            prog_txt, say_txt = format_linux_error(st.get("error") or "", log_p)
+            self._set_linux_progress(None, prog_txt)
+            self._say(say_txt)
+            if notify and finished and finished != seen:
+                write_seen_run(finished)
+                if hasattr(self.app, "show_toast"):
+                    self.app.show_toast("Linux-frissítés sikertelen", "rendszer")
+            self.refresh()
+            return False
+
+        if state == "ok" and finished and finished != seen:
+            self.state = read_updates_state() or {
+                "apt": 0, "snap": 0, "total": 0, "checked": "most", "epoch": int(time.time()),
+            }
+            self._linux_reboot_prompt = True
+            self._set_linux_progress(1.0, "Frissítés kész – újraindítás szükséges")
+            self._say("A Linux-frissítés befejeződött, indítsd újra a gépet.")
+            if notify:
+                write_seen_run(finished)
+                if hasattr(self.app, "show_toast"):
+                    self.app.show_toast("Linux-frissítés kész – újraindítás javasolt", "rendszer")
+            self.refresh()
+        return False
+
+    def _poll_linux_run(self):
+        """A háttérben (systemd-run egységben) futó Linux-frissítés állapotának követése."""
+        st = read_linux_run_state()
+        if not st:
+            self._linux_poll_src = 0
+            self.running = False
+            self._linux_reattached = False
+            self.refresh()
+            return False
+        state = st.get("state") or ""
+        log_p = st.get("log") or UPD_LOG_FILE
+        if state == "running":
+            if is_linux_run_alive(st):
+                pct = max(0, min(100, int(st.get("progress") or 5))) / 100.0
+                msg = st.get("message") or "Linux-frissítés folyamatban…"
+                self._set_linux_progress(pct, msg)
+                self._say(msg)
+                return True
+            self._linux_poll_src = 0
+            self._linux_reattached = False
+            self._on_upgrade_done(2, f"A frissítő folyamat váratlanul leállt (napló: {log_p})")
+            return False
+        self._linux_poll_src = 0
+        self._linux_reattached = False
+        if state == "ok":
+            self._on_upgrade_done(0, "")
+        else:
+            rc = int(st.get("rc") or 2)
+            self._on_upgrade_done(rc, st.get("error") or "")
+        return False
+
+    def _do_reboot_after_linux(self):
+        if getattr(self.app, "timer_end", None):
+            self._say("Fut az időzítő: előbb állítsd le az újraindítás előtt")
+            return
+        self.app.do_reboot()
+
+    def _dismiss_linux_reboot(self):
+        self._linux_reboot_prompt = False
+        self.refresh()
+
     def _start_upgrade(self):
+        self._stop_linux_poll()
         self.running = True
+        self._linux_reattached = False
+        self._linux_reboot_prompt = False
+        self._linux_run_started = int(time.time())
         if self.page is not None:
             self.btn_check.set_sensitive(False)
             self.btn_run.set_sensitive(False)
-        self._prog_show("linux", 0.05, "Frissítés indítása…")
+        self._set_linux_progress(0.05, "Frissítés indítása…")
         self._say("Linux-frissítés folyamatban, ne kapcsold ki a gépet…")
 
         def worker():
@@ -745,7 +1015,7 @@ class UpdatesPanel:
                 if prog:
                     GLib.idle_add(self._on_progress, *prog)
                 elif ln:
-                    st["last_err"] = ln[-140:]
+                    st["last_err"] = ln[-240:]
 
             try:
                 rc = stream_root_cmd(self.m.root_cmd("update", "run"), on_line, LINUX_UPDATE_LIMIT_SEC)
@@ -756,35 +1026,69 @@ class UpdatesPanel:
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_progress(self, frac, msg):
-        self._prog_show("linux", frac, msg)
+        self._set_linux_progress(frac, msg)
         self._say(msg)
         return False
 
     def _on_upgrade_done(self, rc, last_err):
+        st = read_linux_run_state()
+        log_p = (st or {}).get("log") or UPD_LOG_FILE
+        run_min_ts = max(0, int(getattr(self, "_linux_run_started", 0) or 0) - 2)
+        st_fin = int((st or {}).get("finished") or 0)
+        st_from_this_run = bool(st and (run_min_ts == 0 or st_fin >= run_min_ts))
+
+        # Ha a sudo / figyelő kapcsolat megszakadt vagy túllépte az időt, de a leválasztott
+        # systemd egység még fut a háttérben: nem jelzünk hibát, hanem tovább követjük.
+        if (rc is None or (rc != 0 and rc != 75)) and st:
+            if st.get("state") == "running" and is_linux_run_alive(st):
+                self.running = True
+                self._linux_reattached = True
+                pct = max(0, min(100, int(st.get("progress") or 5))) / 100.0
+                msg = st.get("message") or "A frissítés a háttérben fut tovább…"
+                self._set_linux_progress(pct, f"{msg} (háttérben fut)")
+                self._say(f"A Linux-frissítés a háttérben fut tovább (napló: {log_p})")
+                self._start_linux_poll()
+                self.refresh()
+                return False
+            if st.get("state") == "ok" and st_from_this_run and st_fin > 0:
+                rc = 0
+
         self.running = False
+        self._linux_reattached = False
         if rc is None:
-            self._prog_show("linux", None, "Túl sokáig tart, a háttérben fut tovább")
-            self._say("A Linux-frissítés még fut a háttérben (napló: /var/lib/pi5-touch-home/"
-                      "update-run.log)")
+            self._set_linux_progress(None, f"Túl sokáig tart, a háttérben fut tovább\nNapló: {log_p}")
+            self._say(f"A Linux-frissítés még fut a háttérben (napló: {log_p})")
             self.refresh()
-            return
+            return False
         if rc != 0:
-            self._prog_show("linux", None, "Már fut egy frissítés" if rc == 75
-                            else "Frissítés sikertelen")
-            self._say(f"Frissítés hiba: {last_err or 'ismeretlen hiba'}")
+            if rc == 75:
+                self._set_linux_progress(None, "Már fut egy frissítés")
+                self._say("Már fut egy frissítés – várd meg a végét, utána próbáld újra.")
+            else:
+                err_src = last_err
+                if st_from_this_run and st.get("state") == "error" and st.get("error"):
+                    err_src = st["error"]
+                if st_from_this_run and st_fin > 0:
+                    write_seen_run(st_fin)
+                prog_txt, say_txt = format_linux_error(err_src, log_p)
+                self._set_linux_progress(None, prog_txt)
+                self._say(say_txt)
             self.refresh()
-            return
-        self._prog_show("linux", 1.0, None)
+            return False
+
+        if st_from_this_run and st_fin > 0:
+            write_seen_run(st_fin)
+        self._set_linux_progress(1.0, None)
         self.state = read_updates_state() or {"apt": 0, "snap": 0, "total": 0, "checked": "most",
                                               "epoch": int(time.time())}
         if getattr(self.app, "timer_end", None):
-            self._prog_show("linux", None, "Kész, az újraindítás elhalasztva (fut az időzítő)")
+            self._set_linux_progress(None, "Kész, az újraindítás elhalasztva (fut az időzítő)")
             self._say("Frissítés kész! Fut az időzítő: indítsd újra kézzel, ha lejárt.")
             if hasattr(self.app, "show_toast"):
                 self.app.show_toast("Frissítés kész", "rendszer")
             self.refresh()
-            return
-        self._prog_show("linux", None, "Kész, újraindítás 3 mp múva…")
+            return False
+        self._set_linux_progress(None, "Kész, újraindítás 3 mp múlva…")
         self._say("Frissítés kész, a gép újraindul…")
         if hasattr(self.app, "show_toast"):
             self.app.show_toast("Frissítés kész", "rendszer")
