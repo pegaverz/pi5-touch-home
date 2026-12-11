@@ -15,7 +15,17 @@ set -euo pipefail
 
 [ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo bash $0"; exit 1; }
 U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
+[[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$U" != "root" ] || {
+    echo "Érvénytelen felhasználónév: $U" >&2; exit 1
+}
 H="$(getent passwd "$U" | cut -d: -f6)"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ ! -L "$H" ] && [ -d "$H" ] || {
+    echo "Érvénytelen felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
+H="$(realpath -e -- "$H")"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ -d "$H" ] || {
+    echo "Érvénytelen kanonikus felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
 IMG=/etc/waydroid-extra/images
 STATE=/var/lib/pi5-touch-home
 

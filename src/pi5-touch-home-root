@@ -175,6 +175,8 @@ num() { [[ "${1:-}" =~ ^[0-9]+$ ]] && echo "$1" || echo "${2:-0}"; }
 # betűvel kezdődik (kötőjellel soha), legalább két pontokkal tagolt rész, max 255 karakter
 PKG_RE='^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$'
 valid_pkg() { [ "${#1}" -le 255 ] && [[ "$1" =~ $PKG_RE ]]; }
+# Időzóna: betűvel kezdődik (nem lehet kapcsoló), nincs benne '..'
+tz_valid() { [[ "${1:-}" =~ ^[A-Za-z][A-Za-z0-9_./+-]{0,63}$ && "${1:-}" != *..* ]]; }
 
 # A felhasználó mappájába a felhasználó jogán írunk (runuser): rootként egy felhasználói
 # symlink tetszőleges rendszerfájlra mutathatna. (Homokozóban, nem rootként közvetlenül fut.)
@@ -351,7 +353,7 @@ ssh_pw_auth_state() {
 }
 
 ssh_user_home() {
-    local u="$1" uh=""
+    local u="$1" uh="" uh_real=""
     [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "rossz felhasználónév" >&2; return 64; }
     if [ -n "${SUDO_USER:-}" ] && [ "$u" != "$SUDO_USER" ]; then
         echo "csak a saját felhasználódhoz engedélyezett" >&2; return 64
@@ -361,7 +363,13 @@ ssh_user_home() {
     else
         uh="$(getent passwd "$u" | cut -d: -f6)"
     fi
-    [ -n "$uh" ] && [ -d "$uh" ] || { echo "ismeretlen felhasználó: $u" >&2; return 64; }
+    [ -n "$uh" ] && [[ "$uh" = /* ]] && [ "$uh" != "/" ] && [ ! -L "$uh" ] && [ -d "$uh" ] || {
+        echo "ismeretlen vagy érvénytelen felhasználói mappa: $u" >&2; return 64
+    }
+    uh_real="$(realpath -e -- "$uh" 2>/dev/null || true)"
+    [ -n "$uh_real" ] && [ "$uh_real" != "/" ] || {
+        echo "érvénytelen kanonikus felhasználói mappa: $u" >&2; return 64
+    }
     printf '%s\n' "$uh"
 }
 
@@ -552,7 +560,7 @@ smb_conf_user() {
     [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$u" != root ] && printf '%s\n' "$u"
 }
 
-# smb_write_conf USER LIB: a megosztás beállítása (SMB2 minimum, titkosítás ha a kliens tudja)
+# smb_write_conf USER LIB: a megosztás beállítása (SMB2 minimum, titkosítás, symlink-tiltás)
 smb_write_conf() {
     local u="$1" lib="$2" share
     share="$(basename "$lib")"
@@ -571,12 +579,42 @@ smb_write_conf() {
    force user = $u
    create mask = 0644
    directory mask = 0755
+   follow symlinks = no
+   wide links = no
    smb encrypt = desired
    hosts allow = 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
    hosts deny = ALL
 EOF
     chmod 644 "$SMB_INC.tmp" || return 2
     mv -f "$SMB_INC.tmp" "$SMB_INC"
+}
+
+# Atomi smb.conf include hozzáadás / eltávolítás (közvetlen >> és sed -i helyett)
+smb_conf_add_include() {
+    local tmp
+    [ -f "$SMB_CONF" ] && [ ! -L "$SMB_CONF" ] || return 0
+    [ -f "$SMB_CONF.pi5-touch-home-backup" ] || cp -p "$SMB_CONF" "$SMB_CONF.pi5-touch-home-backup" || return 2
+    grep -qF "include = $SMB_INC" "$SMB_CONF" && return 0
+    tmp="$(mktemp "$SMB_CONF.pth-tmp.XXXXXX")" || return 2
+    if { cat "$SMB_CONF"; printf '\ninclude = %s\n' "$SMB_INC"; } > "$tmp"; then
+        chmod --reference="$SMB_CONF" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+        mv -f "$tmp" "$SMB_CONF" && return 0
+    fi
+    rm -f "$tmp"
+    return 2
+}
+
+smb_conf_remove_include() {
+    local tmp
+    [ -f "$SMB_CONF" ] && [ ! -L "$SMB_CONF" ] || return 0
+    grep -qF "include = $SMB_INC" "$SMB_CONF" || return 0
+    tmp="$(mktemp "$SMB_CONF.pth-tmp.XXXXXX")" || return 2
+    if { grep -vF "include = $SMB_INC" "$SMB_CONF" || true; } > "$tmp"; then
+        chmod --reference="$SMB_CONF" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+        mv -f "$tmp" "$SMB_CONF" && return 0
+    fi
+    rm -f "$tmp"
+    return 2
 }
 
 resolve_target_user() {
@@ -744,10 +782,13 @@ fi
 # egy symlinkkel máshová, pl. /etc alá irányíthatná a csatolást). Hiba: 1.
 home_path() {
     local base cur part rel="$2"
+    local -a parts=()
+    case "$rel" in *[$'\n\r']*) return 1 ;; esac
     base="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+    [ -n "$base" ] && [ "$base" != "/" ] || return 1
     cur="$base"
-    local IFS=/
-    for part in $rel; do
+    IFS=/ read -r -a parts <<< "$rel"
+    for part in "${parts[@]}"; do
         [ -n "$part" ] || continue
         case "$part" in .|..) return 1 ;; esac
         cur="$cur/$part"
@@ -956,16 +997,18 @@ android_tune_run() {
 
     # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
     # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
-    sf="$uh/.config/pi5-touch-home/settings.json"
+    sf="$(home_path "$uh" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
         python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
     android_fw_apply
     android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
-    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
-    target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
+    if [ -n "$sf" ]; then
+        as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
+    fi
+    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
     host_tz="$(cat /etc/timezone 2>/dev/null | tr -d '[:space:]' || true)"
-    [ -n "$host_tz" ] || host_tz="Europe/Budapest"
+    tz_valid "$host_tz" || host_tz="Europe/Budapest"
 
     # 2. Online beállítások (ha a konténer fut és betöltött) – a közös zár alatt, hogy közben
     #    ne fagyassza le az alvó Android, és ne fusson egy másik ablak-/app-művelettel egyszerre
@@ -985,10 +1028,17 @@ android_tune_run() {
         return 0
     fi
 
-    sf="$uh/.config/pi5-touch-home/settings.json"
-    plan_out="$(python3 "$APP_DIR/android.py" tune-plan "$sf" 2>/dev/null || true)"
-    want_dis="$(printf '%s\n' "$plan_out" | sed -n '1p')"
-    keep_en="$(printf '%s\n' "$plan_out" | sed -n '2p')"
+    plan_out=""
+    if [ -n "$sf" ] && [ -f "$sf" ] && [ ! -L "$sf" ]; then
+        plan_out="$(as_user "$u" python3 "$APP_DIR/android.py" tune-plan "$sf" 2>/dev/null || true)"
+    fi
+    local _p raw_dis raw_en
+    raw_dis="$(printf '%s\n' "$plan_out" | sed -n '1p')"
+    raw_en="$(printf '%s\n' "$plan_out" | sed -n '2p')"
+    want_dis=""
+    for _p in $raw_dis; do valid_pkg "$_p" && want_dis="${want_dis:+$want_dis }$_p"; done
+    keep_en=""
+    for _p in $raw_en; do valid_pkg "$_p" && keep_en="${keep_en:+$keep_en }$_p"; done
 
     android_attach_sh "
 TARGET_DPI='$target_dpi'
@@ -1055,7 +1105,9 @@ done
 printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/null || true
 " >/dev/null 2>&1 || true
 
-    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
+    if [ -n "$sf" ]; then
+        as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
+    fi
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
     # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
@@ -1084,7 +1136,7 @@ android_window_apply() {
             { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
         case "$mode" in landscape|portrait) ;; *) echo "érvénytelen ablakmód: $mode" >&2; return 64 ;; esac
         for v in "$w" "$h"; do
-            [[ "$v" =~ ^[0-9]{3,4}$ ]] && [ "$v" -ge 200 ] && [ "$v" -le 7680 ] || {
+            [[ "$v" =~ ^[1-9][0-9]{2,3}$ ]] && [ "$v" -ge 200 ] && [ "$v" -le 7680 ] || {
                 echo "érvénytelen ablakméret: $v" >&2; return 64
             }
         done
@@ -1359,6 +1411,50 @@ repo_ok() {
     rgit rev-parse --git-dir >/dev/null 2>&1
 }
 
+# SemVer összehasonlítás (azonos az app_update.py logikájával): -1 ha A < B, 0 ha A == B, 1 ha A > B
+app_semver_cmp() {
+    python3 -I - "$1" "$2" <<'PY' 2>/dev/null || echo "invalid"
+import re, sys
+R = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-.]([A-Za-z0-9.]+))?$")
+def parse(s):
+    m = R.match((s or "").strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or "") if m else None
+def pre_key(pre):
+    key = []
+    for ident in pre.split("."):
+        for tok in re.findall(r"\d+|\D+", ident):
+            key.append((0, int(tok), "") if tok.isdigit() else (1, 0, tok))
+        key.append((-1, 0, ""))
+    return key
+a, b = parse(sys.argv[1]), parse(sys.argv[2])
+if a is None or b is None:
+    print("invalid")
+elif a[:3] != b[:3]:
+    print(-1 if a[:3] < b[:3] else 1)
+elif a[3] == b[3]:
+    print(0)
+elif not a[3] and b[3]:
+    print(1)
+elif a[3] and not b[3]:
+    print(-1)
+else:
+    ka, kb = pre_key(a[3]), pre_key(b[3])
+    print(-1 if ka < kb else (1 if ka > kb else 0))
+PY
+}
+
+# Első érvényes SemVer token kiolvasása egy VERSION sorból (pl. "v0.3.0 abc1234 2026-12-08" -> "v0.3.0")
+app_version_token() {
+    local tok
+    for tok in $1; do
+        if [[ "$tok" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+            printf '%s\n' "$tok"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # A /opt visszaállítása egy mentésből: a mentés másolata a /opt mellé kerül, majd egyetlen
 # atomi cserével (renameat2 RENAME_EXCHANGE: exch, util-linux) a helyére – a régi /opt
 # egészében kikerül, nem csak felülíródik. exch híján két mv (rövid rés, lásd leftovers).
@@ -1528,11 +1624,14 @@ fan)
     ARG="${2:-}"
     if [ "$ARG" = auto ]; then
         POL="$(cat "$SAVED" 2>/dev/null || echo step_wise)"
-        grep -qw "$POL" "$TZ/available_policies" || POL=step_wise
+        [ -n "$POL" ] && grep -qw -- "$POL" "$TZ/available_policies" 2>/dev/null || POL=step_wise
         if C="$(fan_cdev)"; then
-            S="$(cat "$C/cur_state")"
-            if [ "$S" -gt 0 ]; then echo 0 > "$C/cur_state"; else echo 1 > "$C/cur_state"; fi
-            echo "$S" > "$C/cur_state"
+            S="$(cat "$C/cur_state" 2>/dev/null || true)"
+            if [[ "$S" =~ ^[0-9]+$ ]]; then
+                if [ "$S" -gt 0 ]; then echo 0 > "$C/cur_state" 2>/dev/null || true
+                else echo 1 > "$C/cur_state" 2>/dev/null || true; fi
+                echo "$S" > "$C/cur_state" 2>/dev/null || true
+            fi
         fi
         echo "$POL" > "$TZ/policy"
         exit 0
@@ -1543,10 +1642,20 @@ fan)
     PWM=$(( 10#$ARG * 255 / 100 ))
     grep -qw user_space "$TZ/available_policies" \
         || { echo "a kernelben nincs kézi (user_space) szabályozó" >&2; exit 3; }
-    CUR="$(cat "$TZ/policy")"
+    CUR="$(cat "$TZ/policy" 2>/dev/null || echo step_wise)"
+    [ -n "$CUR" ] || CUR=step_wise
     [ "$CUR" = user_space ] || echo "$CUR" > "$SAVED"
-    echo user_space > "$TZ/policy"
-    echo "$PWM" > "$H/pwm1"
+    if ! echo user_space > "$TZ/policy" 2>/dev/null; then
+        echo "a ventilátor szabályozó nem állítható user_space módra" >&2
+        exit 2
+    fi
+    if ! echo "$PWM" > "$H/pwm1" 2>/dev/null; then
+        RESTORE_POL="$(cat "$SAVED" 2>/dev/null || echo "$CUR")"
+        [ -n "$RESTORE_POL" ] && grep -qw -- "$RESTORE_POL" "$TZ/available_policies" 2>/dev/null || RESTORE_POL=step_wise
+        echo "$RESTORE_POL" > "$TZ/policy" 2>/dev/null || true
+        echo "nem írható a ventilátor sebessége ($H/pwm1) – visszaállítva: $RESTORE_POL" >&2
+        exit 2
+    fi
     ;;
 smart)
     DEV="${2:-}"; TYP="${3:-auto}"
@@ -1623,22 +1732,19 @@ smb)
         [ -n "$PW" ] || { echo "üres jelszó nem engedélyezett" >&2; exit 64; }
         [ "${#PW}" -ge "$SMB_MIN_PW" ] || { echo "a jelszó legalább $SMB_MIN_PW karakter legyen" >&2; exit 64; }
         SHARE="Könyvtár"
-        LIB="$UH/$SHARE"
+        LIB="$(home_path "$UH" "$SHARE")" || { echo "a $SHARE útvonala nem biztonságos (symlink)" >&2; exit 2; }
         for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+            home_path "$UH" "$SHARE/$sub" >/dev/null || { echo "a $SHARE/$sub útvonala nem biztonságos (symlink)" >&2; exit 2; }
             user_mkdir "$U" "$LIB/$sub" || { echo "a $LIB mappa nem hozható létre" >&2; exit 2; }
         done
+        [ -d "$LIB" ] && [ ! -L "$LIB" ] || { echo "a $LIB nem biztonságos mappa" >&2; exit 2; }
         printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { echo "smbpasswd hiba" >&2; exit 2; }
         smbpasswd -e "$U" >/dev/null || true
         smb_write_conf "$U" "$LIB" || { echo "a Samba beállítás nem írható" >&2; exit 2; }
-        if [ -f "$SMB_CONF" ]; then
-            [ -f "$SMB_CONF.pi5-touch-home-backup" ] || cp "$SMB_CONF" "$SMB_CONF.pi5-touch-home-backup"
-            if ! grep -qF "include = $SMB_INC" "$SMB_CONF"; then
-                printf '\ninclude = %s\n' "$SMB_INC" >> "$SMB_CONF"
-            fi
-        fi
+        smb_conf_add_include || { rm -f "$SMB_INC"; echo "az smb.conf nem módosítható" >&2; exit 2; }
         if command -v testparm >/dev/null 2>&1 && ! testparm -s >/dev/null 2>&1; then
             rm -f "$SMB_INC"
-            [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+            smb_conf_remove_include || true
             echo "érvénytelen Samba beállítás (testparm hiba)" >&2; exit 2
         fi
         wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
@@ -1651,14 +1757,14 @@ smb)
            ! "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1; then
             smb_stop_services
             rm -f "$SMB_INC"
-            [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+            smb_conf_remove_include || true
             echo "wsdd nem indult el" >&2; exit 2
         fi
         echo "enabled" ;;
     disable)
         U_SMB="$(smb_conf_user)" || U_SMB=""
         rm -f "$SMB_INC"
-        [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+        smb_conf_remove_include || true
         smb_stop_services
         # A Samba-fiók is tiltva (a jelszó megmarad, újrabekapcsoláskor újat kér a felület)
         if [ -n "$U_SMB" ] && command -v smbpasswd >/dev/null 2>&1; then
@@ -1669,13 +1775,19 @@ smb)
         if [ -f "$SMB_INC" ] && ( "$SYSCTL" is-active -q smbd.service 2>/dev/null ||
            [ "$("$SYSCTL" is-enabled smbd.service 2>/dev/null)" = enabled ] ); then
             # Meglévő telepítés átállása: a megosztás beállítása az aktuális formára
-            # (SMB2 minimum, titkosítás); hibás eredménynél a régi marad
+            # (SMB2 minimum, titkosítás, symlink-tiltás); hibás eredménynél a régi marad
             U_SMB="$(smb_conf_user)" || U_SMB=""
             LIB_SMB="$(sed -n 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*//p' "$SMB_INC" | head -n1)"
-            if [ -n "$U_SMB" ] && UH_SMB="$(ssh_user_home "$U_SMB" 2>/dev/null)" &&
-               [ "$LIB_SMB" = "$UH_SMB/Könyvtár" ] && ! grep -q '^[[:space:]]*smb encrypt' "$SMB_INC"; then
+            LIB_WANT=""
+            if [ -n "$U_SMB" ] && UH_SMB="$(ssh_user_home "$U_SMB" 2>/dev/null)"; then
+                LIB_WANT="$(home_path "$UH_SMB" "Könyvtár" 2>/dev/null || true)"
+            fi
+            if [ -n "$LIB_WANT" ] && [ "$LIB_SMB" = "$LIB_WANT" ] &&
+               { ! grep -q '^[[:space:]]*smb encrypt' "$SMB_INC" ||
+                 ! grep -q '^[[:space:]]*follow symlinks[[:space:]]*=[[:space:]]*no' "$SMB_INC" ||
+                 ! grep -q '^[[:space:]]*wide links[[:space:]]*=[[:space:]]*no' "$SMB_INC"; }; then
                 cp -p "$SMB_INC" "$SMB_INC.pth-bak"
-                if smb_write_conf "$U_SMB" "$LIB_SMB" &&
+                if smb_write_conf "$U_SMB" "$LIB_WANT" &&
                    { ! command -v testparm >/dev/null 2>&1 || testparm -s >/dev/null 2>&1; }; then
                     rm -f "$SMB_INC.pth-bak"
                     "$SYSCTL" reload-or-restart smbd.service >/dev/null 2>&1 || true
@@ -1812,7 +1924,7 @@ speaker-fw)
     OLD_P="$(num "$(cat "$SPEAKER_FW_STATE" 2>/dev/null)" 8124)"
     case "$MODE" in
     on)
-        [ "$#" -eq 3 ] && [[ "$3" =~ ^[0-9]{4,5}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
+        [ "$#" -eq 3 ] && [[ "$3" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
             { echo "használat: pi5-touch-home-root speaker-fw on PORT (1024-65535)" >&2; exit 64; }
         lan_fw_clear speaker "$OLD_P/tcp"
         lan_fw_apply speaker "$3/tcp"
@@ -1831,8 +1943,7 @@ speaker-fw)
 timezone)
     [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root timezone TZ" >&2; exit 64; }
     TZ_NEW="$2"
-    # Betűvel kezdődik (nem lehet kapcsoló), nincs benne '..'; a listában szó szerinti egyezés
-    [[ "$TZ_NEW" =~ ^[A-Za-z][A-Za-z0-9_./+-]{0,63}$ && "$TZ_NEW" != *..* ]] || { echo "rossz időzóna" >&2; exit 64; }
+    tz_valid "$TZ_NEW" || { echo "rossz időzóna" >&2; exit 64; }
     if timedatectl list-timezones 2>/dev/null | grep -Fqx -- "$TZ_NEW"; then
         timedatectl set-timezone -- "$TZ_NEW" || { echo "időzóna beállítása sikertelen" >&2; exit 2; }
         echo "$TZ_NEW"
@@ -1860,8 +1971,10 @@ tiles-sync)
     U="$2"
     # Felhasználónév-minta, csak a saját (sudo) felhasználó, létező home
     UH="$(ssh_user_home "$U")" || exit $?
-    SF="$UH/.config/pi5-touch-home/settings.json"
-    [ -f "$SF" ] || { echo "nincs settings.json" >&2; exit 2; }
+    SF="$(home_path "$UH" ".config/pi5-touch-home/settings.json")" || {
+        echo "a settings.json útvonala nem biztonságos (symlink)" >&2; exit 2
+    }
+    [ -f "$SF" ] && [ ! -L "$SF" ] || { echo "nincs settings.json" >&2; exit 2; }
     WARN_F="$(mktemp)"   # kihagyott / javított csempék (a végén a naplóba kerül)
     trap 'rm -f "$WARN_F"' EXIT
 
@@ -1869,7 +1982,7 @@ tiles-sync)
     TPL="$APP_DIR/labwc/rc.xml.tpl"
     DST="$APP_DIR/labwc/rc.xml"
     if [ -f "$TPL" ]; then
-        KB="$(PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds 2>>"$WARN_F")" || { echo "keybinds hiba" >&2; exit 2; }
+        KB="$(as_user "$U" env PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds 2>>"$WARN_F")" || { echo "keybinds hiba" >&2; exit 2; }
         python3 - "$TPL" "$DST.tmp" "$KB" <<'PY' || { rm -f "$DST.tmp"; echo "rc.xml hiba" >&2; exit 2; }
 import sys, xml.etree.ElementTree as ET
 tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -1883,7 +1996,9 @@ PY
 
     # 2. Webapp dokk-ikonok (/opt/pi5-touch-home/icons) és .desktop fájlok (~/.local/share/applications)
     ICONS="$APP_DIR/icons"
-    APPDIR="$UH/.local/share/applications"
+    APPDIR="$(home_path "$UH" ".local/share/applications")" || {
+        echo "az applications mappa útvonala nem biztonságos (symlink)" >&2; exit 2
+    }
     install -d "$ICONS"
     user_mkdir "$U" "$APPDIR" || { echo "a $APPDIR mappa nem hozható létre" >&2; exit 2; }
     SEEN_LIST=""
@@ -1935,13 +2050,16 @@ StartupWMClass=$app_id
 NoDisplay=true
 X-Pi5TouchHome-Tile=true
 DESK
-    done < <(python3 "$APP_DIR/settings.py" webapps "$SF" 2>>"$WARN_F")
+    done < <(as_user "$U" python3 "$APP_DIR/settings.py" webapps "$SF" 2>>"$WARN_F")
     # A kihagyott csempék jelzése: kimenet + a felhasználó hibanaplója (a felhasználó jogán)
     if [ -s "$WARN_F" ]; then
         cat "$WARN_F" >&2
-        # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
-        { echo "--- $(date '+%Y-%m-%d %H:%M:%S') (tiles-sync)"; cat "$WARN_F"; } |
-            as_user "$U" sh -c 'mkdir -p "${1%/*}" && cat >> "$1"' sh "$UH/.cache/pi5-touch-home/errors.log" 2>/dev/null || true
+        ERR_LOG="$(home_path "$UH" ".cache/pi5-touch-home/errors.log" 2>/dev/null || true)"
+        if [ -n "$ERR_LOG" ]; then
+            # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
+            { echo "--- $(date '+%Y-%m-%d %H:%M:%S') (tiles-sync)"; cat "$WARN_F"; } |
+                as_user "$U" sh -c 'mkdir -p "${1%/*}" && [ ! -L "$1" ] && cat >> "$1"' sh "$ERR_LOG" 2>/dev/null || true
+        fi
     fi
     rm -f "$WARN_F"
 
@@ -2190,7 +2308,10 @@ app-update)
         id "$TARGET_U" >/dev/null 2>&1 || { echo "nem létező felhasználó: $TARGET_U" >&2; exit 64; }
         TARGET_H="$(getent passwd "$TARGET_U" | cut -d: -f6)"
     fi
-    [ -n "$TARGET_H" ] && [ -d "$TARGET_H" ] || { echo "nem található a felhasználó mappája" >&2; exit 2; }
+    [ -n "$TARGET_H" ] && [[ "$TARGET_H" = /* ]] && [ "$TARGET_H" != "/" ] && [ ! -L "$TARGET_H" ] && [ -d "$TARGET_H" ] &&
+        [ "$(realpath -e -- "$TARGET_H" 2>/dev/null || true)" != "/" ] || {
+        echo "nem található vagy érvénytelen a felhasználó mappája" >&2; exit 2
+    }
     command -v git >/dev/null 2>&1 || { echo "a git parancs nem elérhető" >&2; exit 2; }
     cd / || exit 2
     # A hívó (launcher) kilépése vagy összeomlása ne állítsa le a frissítést félúton
@@ -2335,16 +2456,26 @@ app-update)
     if [ "$CHAN" = "stable" ]; then
         NEW_SHA="$(rgit rev-parse -q --verify "refs/tags/$REF^{commit}" 2>/dev/null)" ||
             app_fail "nem található a verziócímke: $REF"
-    elif [ "$REF" = "dev" ]; then
-        NEW_SHA="$(rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' 2>/dev/null)" ||
-            app_fail "nem található az origin/dev ág"
+        rgit rev-parse -q --verify 'refs/remotes/origin/main^{commit}' >/dev/null 2>&1 ||
+            app_fail "nem található az origin/main ág"
+        rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/main' 2>/dev/null ||
+            app_fail "a kiadási címke nincs az origin/main ágon: $REF"
     else
-        NEW_SHA="$(rgit rev-parse -q --verify "$REF^{commit}" 2>/dev/null)" ||
-            app_fail "nem található a commit: $REF"
+        rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' >/dev/null 2>&1 ||
+            app_fail "nem található az origin/dev ág"
+        if [ "$REF" = "dev" ]; then
+            NEW_SHA="$(rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' 2>/dev/null)" ||
+                app_fail "nem található az origin/dev ág"
+        else
+            NEW_SHA="$(rgit rev-parse -q --verify "$REF^{commit}" 2>/dev/null)" ||
+                app_fail "nem található a commit: $REF"
+            rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/dev' 2>/dev/null ||
+                app_fail "a commit nincs az origin/dev ágon: $REF"
+        fi
     fi
 
-    # A most telepített commit (rollbackhez): ha már a saját tárolóból települt, az ott
-    # feljegyzett sha; különben (első átállás) a /opt VERSION commitja, ha nincs helyben módosítva.
+    # A most telepített commit (rollbackhez és verzió-visszalépés ellenőrzéséhez): ha már a
+    # saját tárolóból települt, az ott feljegyzett sha; különben a /opt VERSION commitja.
     CUR_SRC="$(head -n1 "$APP_DIR/source-dir" 2>/dev/null || true)"
     if [ "$CUR_SRC" = "$APP_REPO" ] && [ "$INST_BEFORE" != none ]; then
         PREV_SHA="$(rgit rev-parse -q --verify "$INST_BEFORE^{commit}" 2>/dev/null || true)"
@@ -2356,6 +2487,36 @@ app-update)
                 break
             fi
         done
+    fi
+
+    # Verzió-visszalépés tiltása a jelszó nélküli úton (azonos verzió / commit újratelepítése engedélyezett)
+    CUR_VER=""
+    if [ -f "$APP_DIR/VERSION" ]; then
+        CUR_VER="$(app_version_token "$(head -n1 "$APP_DIR/VERSION" 2>/dev/null || true)" 2>/dev/null || true)"
+    fi
+    if [ "$CHAN" = "stable" ]; then
+        if [ -n "$CUR_VER" ]; then
+            VER_CMP="$(app_semver_cmp "$REF" "$CUR_VER")"
+            if [ "$VER_CMP" = "-1" ]; then
+                app_fail "verzió-visszalépés nem engedélyezett ($CUR_VER → $REF)"
+            fi
+        elif [ -n "$PREV_SHA" ] && [ "$NEW_SHA" != "$PREV_SHA" ] &&
+             rgit merge-base --is-ancestor "$PREV_SHA" 'refs/remotes/origin/main' 2>/dev/null &&
+             rgit merge-base --is-ancestor "$NEW_SHA" "$PREV_SHA" 2>/dev/null; then
+            app_fail "verzió-visszalépés nem engedélyezett ($REF)"
+        fi
+    else
+        if [ -n "$PREV_SHA" ] && [ "$NEW_SHA" != "$PREV_SHA" ] &&
+           rgit merge-base --is-ancestor "$NEW_SHA" "$PREV_SHA" 2>/dev/null; then
+            app_fail "verzió-visszalépés nem engedélyezett a dev ágon ($REF)"
+        fi
+        NEW_REPO_VER="$(app_version_token "$(rgit show "$NEW_SHA:VERSION" 2>/dev/null | head -n1 || true)" 2>/dev/null || true)"
+        if [ -n "$CUR_VER" ] && [ -n "$NEW_REPO_VER" ]; then
+            VER_CMP="$(app_semver_cmp "$NEW_REPO_VER" "$CUR_VER")"
+            if [ "$VER_CMP" = "-1" ]; then
+                app_fail "verzió-visszalépés nem engedélyezett ($CUR_VER → $NEW_REPO_VER)"
+            fi
+        fi
     fi
 
     if ! { rgit checkout -q --force --detach "$NEW_SHA" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1; }; then
@@ -2525,10 +2686,13 @@ android-app-enable|android-app-disable)
         U_APP="$(resolve_target_user 2>/dev/null || true)"
     fi
     UH_APP=""
-    [ -n "$U_APP" ] && UH_APP="$(ssh_user_home "$U_APP" 2>/dev/null || true)"
+    SF_APP=""
+    if [ -n "$U_APP" ] && UH_APP="$(ssh_user_home "$U_APP" 2>/dev/null || true)" && [ -n "$UH_APP" ]; then
+        SF_APP="$(home_path "$UH_APP" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
+    fi
     if [ "$(android_lxc_state)" = "STOPPED" ]; then
-        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
-            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] && [ -n "$SF_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$SF_APP" >/dev/null 2>&1 || true
         exit 0
     fi
     wd_lock 25 || { echo "a Waydroid zár foglalt" >&2; exit 75; }
@@ -2547,8 +2711,8 @@ android-app-enable|android-app-disable)
             android_attach_sh "pm disable-user --user 0 '$PKG'" >/dev/null 2>&1
         fi
         RC_APP=$?
-        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
-            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] && [ -n "$SF_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$SF_APP" >/dev/null 2>&1 || true
         # Visszafagyasztás csak akkor, ha közben nem indult app és nincs elöl Android ablak
         [ "$WAS_FRZ" = 1 ] && android_refreeze_if_allowed "$U_APP" "$T0_APP"
         [ "$RC_APP" -eq 0 ] || exit 1
@@ -2651,7 +2815,8 @@ vcgencmd)
     exec "$VC" "$@"
     ;;
 backlight)
-    [ "$#" -eq 2 ] && [[ "$2" =~ ^[0-9]{1,3}$ ]] && [ "$2" -ge 0 ] && [ "$2" -le 100 ] || {
+    # Csak kanonikus decimális 0..100 (vezető nulla nélkül: a "08"/"050" oktálisként értelmeződne)
+    [ "$#" -eq 2 ] && [[ "$2" =~ ^(0|[1-9][0-9]?|100)$ ]] || {
         echo "használat: pi5-touch-home-root backlight 0..100" >&2; exit 64
     }
     PCT_BL="$2"
@@ -2659,8 +2824,8 @@ backlight)
     for BL_DIR in /sys/class/backlight/*; do
         [ -d "$BL_DIR" ] && [ ! -L "$BL_DIR/brightness" ] && [ -f "$BL_DIR/brightness" ] && [ -f "$BL_DIR/max_brightness" ] || continue
         MAX_BL="$(cat "$BL_DIR/max_brightness" 2>/dev/null || echo 0)"
-        [[ "$MAX_BL" =~ ^[0-9]+$ ]] && [ "$MAX_BL" -gt 0 ] || continue
-        VAL_BL=$(( (MAX_BL * PCT_BL + 50) / 100 ))
+        [[ "$MAX_BL" =~ ^[1-9][0-9]*$ ]] || continue
+        VAL_BL=$(( (10#$MAX_BL * 10#$PCT_BL + 50) / 100 ))
         [ "$VAL_BL" -lt 1 ] && VAL_BL=1
         [ "$VAL_BL" -gt "$MAX_BL" ] && VAL_BL="$MAX_BL"
         if printf '%s\n' "$VAL_BL" > "$BL_DIR/brightness" 2>/dev/null; then
