@@ -7,6 +7,7 @@ docs/AUDIT-*.md
 tools/remove-old-*.sh
 .agents/
 skills-lock.json
+_atadas/
 
 # Python
 __pycache__/
