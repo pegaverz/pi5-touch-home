@@ -305,6 +305,8 @@ class AnimClient:
         self.pending_on_mapped = None
         self.src_frame = None
         self.sync_cbs = {}
+        self._retry_after = 0.0
+        self._retry_delay = 0.5
 
     def _alloc(self):
         oid = self.next_id
@@ -312,10 +314,15 @@ class AnimClient:
         return oid
 
     def connect(self):
+        self._disconnect(fire_callbacks=False)
         rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
         path = self.real_display if os.path.isabs(self.real_display) else os.path.join(rt, self.real_display)
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(path)
+        try:
+            s.connect(path)
+        except OSError:
+            s.close()
+            raise
         self.sock = s
         reg_id = self._alloc()
         sync_id = self._alloc()
@@ -323,8 +330,11 @@ class AnimClient:
         _send_wl(s, wl_msg(WL_DISPLAY_ID, WL_DISPLAY_GET_REGISTRY, struct.pack("<I", reg_id))
                  + wl_msg(WL_DISPLAY_ID, WL_DISPLAY_SYNC, struct.pack("<I", sync_id)))
         deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and "init" in self.sync_cbs.values():
-            self.pump(timeout=0.1)
+        while self.sock is not None and time.monotonic() < deadline and "init" in self.sync_cbs.values():
+            if not self.pump(timeout=0.1):
+                break
+        if self.sock is None:
+            raise OSError("AnimClient kapcsolat megszakadt inicializáláskor")
         for name, (iface, ver) in self.globals.items():
             if iface == "wl_compositor":
                 self.compositor_id = self._alloc()
@@ -342,6 +352,24 @@ class AnimClient:
             self.empty_region_id = self._alloc()
             _send_wl(s, wl_msg(self.compositor_id, WL_COMPOSITOR_CREATE_REGION,
                                struct.pack("<I", self.empty_region_id)))
+        self._retry_delay = 0.5
+        self._retry_after = 0.0
+
+    def maybe_reconnect(self, now=None):
+        """Exponenciális backoff-os újracsatlakozás bontott AnimClient socket után."""
+        if self.sock is not None:
+            return True
+        now = time.monotonic() if now is None else float(now)
+        if now < self._retry_after:
+            return False
+        try:
+            self.connect()
+            return True
+        except OSError:
+            self._disconnect(fire_callbacks=False)
+            self._retry_after = now + self._retry_delay
+            self._retry_delay = min(10.0, self._retry_delay * 2.0)
+            return False
 
     def _ensure_pool(self, w, h, stride):
         frame_bytes = h * stride
@@ -378,37 +406,44 @@ class AnimClient:
     def show(self, frame, vis_h, on_mapped=None):
         """Megjeleníti vagy frissíti az animációs rétegfelületet adott látható magassággal."""
         if not self.sock or not self.layer_shell_id or not self.shm_id or not frame:
+            if callable(on_mapped):
+                on_mapped()
             return
         w, h, stride, _fmt, data = frame
         self.src_frame = frame
-        self._ensure_pool(w, h, stride)
-        self.pending_vis_h = int(vis_h)
-        if self.surf_id is None:
-            self.configured = False
-            self.pending_on_mapped = on_mapped
-            self.surf_id = self._alloc()
-            self.ls_id = self._alloc()
-            pkt = (wl_msg(self.compositor_id, WL_COMPOSITOR_CREATE_SURFACE, struct.pack("<I", self.surf_id))
-                   + wl_msg(self.layer_shell_id, LAYER_SHELL_GET_LAYER_SURFACE,
-                            struct.pack("<IIII", self.ls_id, self.surf_id, 0, LAYER_TOP) + wl_str("pth-osk-anim"))
-                   + wl_msg(self.ls_id, LAYER_SURFACE_SET_SIZE, struct.pack("<II", 0, h))
-                   + wl_msg(self.ls_id, LAYER_SURFACE_SET_ANCHOR, struct.pack("<I", ANCHOR_BOTTOM_LR))
-                   + wl_msg(self.ls_id, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", 0))
-                   + wl_msg(self.ls_id, LAYER_SURFACE_SET_MARGIN, struct.pack("<iiii", 0, 0, 0, 0))
-                   + wl_msg(self.ls_id, LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, struct.pack("<I", 0))
-                   + wl_msg(self.surf_id, WL_SURFACE_SET_INPUT_REGION, struct.pack("<I", self.empty_region_id or 0))
-                   + wl_msg(self.surf_id, WL_SURFACE_SET_OPAQUE_REGION, struct.pack("<I", 0))
-                   + wl_msg(self.surf_id, WL_SURFACE_COMMIT))
-            _send_wl(self.sock, pkt)
-        elif self.configured:
-            self.pending_on_mapped = None
-            self._commit_frame(vis_h, on_mapped=on_mapped)
-        else:
-            if on_mapped is not None:
+        try:
+            self._ensure_pool(w, h, stride)
+            self.pending_vis_h = int(vis_h)
+            if self.surf_id is None:
+                self.configured = False
                 self.pending_on_mapped = on_mapped
+                self.surf_id = self._alloc()
+                self.ls_id = self._alloc()
+                pkt = (wl_msg(self.compositor_id, WL_COMPOSITOR_CREATE_SURFACE, struct.pack("<I", self.surf_id))
+                       + wl_msg(self.layer_shell_id, LAYER_SHELL_GET_LAYER_SURFACE,
+                                struct.pack("<IIII", self.ls_id, self.surf_id, 0, LAYER_TOP) + wl_str("pth-osk-anim"))
+                       + wl_msg(self.ls_id, LAYER_SURFACE_SET_SIZE, struct.pack("<II", 0, h))
+                       + wl_msg(self.ls_id, LAYER_SURFACE_SET_ANCHOR, struct.pack("<I", ANCHOR_BOTTOM_LR))
+                       + wl_msg(self.ls_id, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", 0))
+                       + wl_msg(self.ls_id, LAYER_SURFACE_SET_MARGIN, struct.pack("<iiii", 0, 0, 0, 0))
+                       + wl_msg(self.ls_id, LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, struct.pack("<I", 0))
+                       + wl_msg(self.surf_id, WL_SURFACE_SET_INPUT_REGION, struct.pack("<I", self.empty_region_id or 0))
+                       + wl_msg(self.surf_id, WL_SURFACE_SET_OPAQUE_REGION, struct.pack("<I", 0))
+                       + wl_msg(self.surf_id, WL_SURFACE_COMMIT))
+                _send_wl(self.sock, pkt)
+            elif self.configured:
+                self.pending_on_mapped = None
+                self._commit_frame(vis_h, on_mapped=on_mapped)
+            else:
+                if on_mapped is not None:
+                    self.pending_on_mapped = on_mapped
+        except OSError:
+            self._disconnect()
+            if callable(on_mapped):
+                on_mapped()
 
     def _commit_frame(self, vis_h, on_mapped=None):
-        if self.surf_id is None or self.src_frame is None or self.mm is None:
+        if self.surf_id is None or self.src_frame is None or self.mm is None or self.sock is None:
             return
         w, h, stride, _fmt, data = self.src_frame
         idx = self.buf_idx
@@ -440,14 +475,22 @@ class AnimClient:
         self.pending_vis_h = None
         self.pending_on_mapped = None
 
-    def close(self):
-        self.hide()
+    def _disconnect(self, fire_callbacks=True):
+        """Kapcsolat és erőforrások tiszta lezárása (EOF / hiba esetén nem pörög a select)."""
+        pending_cbs = []
+        if fire_callbacks:
+            if callable(self.pending_on_mapped):
+                pending_cbs.append(self.pending_on_mapped)
+            for cb in self.sync_cbs.values():
+                if callable(cb):
+                    pending_cbs.append(cb)
         if self.mm is not None:
             try:
                 self.mm.close()
             except Exception:
                 pass
             self.mm = None
+        self.mm_size = 0
         if self.memfd >= 0:
             try:
                 os.close(self.memfd)
@@ -460,37 +503,76 @@ class AnimClient:
             except OSError:
                 pass
             self.sock = None
+        self.buf = b""
+        self.next_id = 2
+        self.globals.clear()
+        self.compositor_id = None
+        self.shm_id = None
+        self.layer_shell_id = None
+        self.empty_region_id = None
+        self.pool_id = None
+        self.buf_ids = [None, None]
+        self.buf_w = self.buf_h = self.buf_stride = 0
+        self.buf_idx = 0
+        self.surf_id = None
+        self.ls_id = None
+        self.configured = False
+        self.pending_vis_h = None
+        self.pending_on_mapped = None
+        self.sync_cbs.clear()
+        for cb in pending_cbs:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def close(self):
+        self.hide()
+        self._disconnect(fire_callbacks=False)
 
     def pump(self, timeout=0.0):
         if not self.sock:
-            return
-        r, _, _ = select.select([self.sock], [], [], timeout)
-        if not r:
-            return
-        data, fds = _recv_wl(self.sock)
+            return False
+        try:
+            r, _, _ = select.select([self.sock], [], [], timeout)
+            if not r:
+                return True
+            data, fds = _recv_wl(self.sock)
+        except OSError:
+            self._disconnect()
+            return False
         for fd in fds:
-            os.close(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         if not data:
-            return
+            self._disconnect()
+            return False
         self.buf += data
-        pkts, self.buf = iter_wl_messages(self.buf)
-        for oid, op, pkt in pkts:
-            if oid == 2 and op == WL_REGISTRY_EV_GLOBAL:
-                g = parse_registry_global(pkt)
-                if g:
-                    self.globals[g[0]] = (g[1], g[2])
-            elif oid == self.ls_id and op == LAYER_SURFACE_EV_CONFIGURE:
-                serial = struct.unpack_from("<I", pkt, 8)[0]
-                _send_wl(self.sock, wl_msg(self.ls_id, LAYER_SURFACE_ACK_CONFIGURE, struct.pack("<I", serial)))
-                self.configured = True
-                if self.pending_vis_h is not None:
-                    cb = self.pending_on_mapped
-                    self.pending_on_mapped = None
-                    self._commit_frame(self.pending_vis_h, on_mapped=cb)
-            elif oid in self.sync_cbs and op == 0:
-                cb = self.sync_cbs.pop(oid)
-                if callable(cb):
-                    cb()
+        try:
+            pkts, self.buf = iter_wl_messages(self.buf)
+            for oid, op, pkt in pkts:
+                if oid == 2 and op == WL_REGISTRY_EV_GLOBAL:
+                    g = parse_registry_global(pkt)
+                    if g:
+                        self.globals[g[0]] = (g[1], g[2])
+                elif oid == self.ls_id and op == LAYER_SURFACE_EV_CONFIGURE:
+                    serial = struct.unpack_from("<I", pkt, 8)[0]
+                    _send_wl(self.sock, wl_msg(self.ls_id, LAYER_SURFACE_ACK_CONFIGURE, struct.pack("<I", serial)))
+                    self.configured = True
+                    if self.pending_vis_h is not None:
+                        cb = self.pending_on_mapped
+                        self.pending_on_mapped = None
+                        self._commit_frame(self.pending_vis_h, on_mapped=cb)
+                elif oid in self.sync_cbs and op == 0:
+                    cb = self.sync_cbs.pop(oid)
+                    if callable(cb):
+                        cb()
+        except (OSError, ValueError):
+            self._disconnect()
+            return False
+        return True
 
 
 class WindowAvoider:
@@ -506,6 +588,8 @@ class WindowAvoider:
         self.restore_started_at = 0.0
         self.restore_done_ev = threading.Event()
         self._lock = threading.Lock()
+        self._gen = 0
+        self._open_cancel = threading.Event()
 
     def _run_wtype_key(self, key):
         try:
@@ -517,9 +601,22 @@ class WindowAvoider:
         except Exception:
             pass
 
+    def cancel_open(self):
+        """Érvényteleníti a még futó nyitási / 90 ms-os újrapróbálkozó szálat."""
+        with self._lock:
+            self._gen += 1
+            self._open_cancel.set()
+
     def on_osk_opened(self):
         if pth_toplevels is None:
             return
+        with self._lock:
+            self._gen += 1
+            gen = self._gen
+            self._open_cancel.set()
+            cancel_ev = threading.Event()
+            self._open_cancel = cancel_ev
+
         def work():
             try:
                 wins = pth_toplevels.list_windows()
@@ -536,6 +633,8 @@ class WindowAvoider:
                 pass
             orig_h = int(sz[1]) if sz else 0
             with self._lock:
+                if self._gen != gen or cancel_ev.is_set():
+                    return
                 self.shrunk_app_id = aid
                 self.deferred_app_id = None
                 self.deferred_orig = None
@@ -543,14 +642,19 @@ class WindowAvoider:
                 self.orig_w = int(sz[0]) if sz else 0
                 self.shrunk_at = time.monotonic()
             self._run_wtype_key("k")
-            # Ellenőrzés nagy terhelés esetére (ha a labwc eldobta a virtuális billentyűt)
-            time.sleep(0.09)
+            # Ellenőrzés nagy terhelés esetére (ha a labwc eldobta a virtuális billentyűt);
+            # start_restore / cancel_open azonnal megszakítja a 90 ms-os várakozást.
+            if cancel_ev.wait(0.09):
+                return
             try:
                 act2 = pth_toplevels.active_window(pth_toplevels.list_windows())
                 if not act2 or act2.get("app_id") != aid:
                     return
                 sz2 = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.15)
                 if sz2 and sz2[1] >= max(350, (orig_h or 620) - 40):
+                    with self._lock:
+                        if self._gen != gen or cancel_ev.is_set() or self.shrunk_app_id != aid:
+                            return
                     self._run_wtype_key("k")
             except Exception:
                 pass
@@ -563,6 +667,8 @@ class WindowAvoider:
         addig takarásban marad), különben False-t.
         """
         with self._lock:
+            self._gen += 1
+            self._open_cancel.set()
             aid = self.shrunk_app_id
             orig_h = self.orig_h
             orig_w = self.orig_w
@@ -696,19 +802,31 @@ class SqueekboardProxySession:
         self.state = "IDLE"
         self.held_open = []      # list of bytes
         self.held_close = []     # list of bytes
+        self.held_close_pools = set()    # held_close-ban váró WL_SHM_POOL_DESTROY azonosítók
+        self.held_close_buffers = set()  # held_close-ban váró WL_BUFFER_DESTROY azonosítók
         self.anim_start = 0.0
         self.anim_dur = 0.0
         self.anim_from_h = 0
         self.swap_at = 0.0
         self.last_vis_h = 0
 
-    def close(self):
-        for p in self.shm_pools.values():
+    def _close_pool(self, pool_id):
+        p = self.shm_pools.pop(pool_id, None)
+        if p:
             try:
                 os.close(p["fd"])
             except OSError:
                 pass
-        self.shm_pools.clear()
+
+    def close(self):
+        self.avoider.cancel_open()
+        for pid in list(self.shm_pools):
+            self._close_pool(pid)
+        self.shm_buffers.clear()
+        self.held_open.clear()
+        self.held_close.clear()
+        self.held_close_pools.clear()
+        self.held_close_buffers.clear()
         for s in (self.cs, self.ss):
             try:
                 s.close()
@@ -740,11 +858,19 @@ class SqueekboardProxySession:
         if self.held_close:
             _send_wl(self.ss, b"".join(self.held_close))
             self.held_close.clear()
+        if self.held_close_pools:
+            for pid in list(self.held_close_pools):
+                self._close_pool(pid)
+            self.held_close_pools.clear()
+        if self.held_close_buffers:
+            for bid in list(self.held_close_buffers):
+                self.shm_buffers.pop(bid, None)
+            self.held_close_buffers.clear()
 
     def _begin_open_anim(self):
         self.anim_dur = OPEN_ANIM_S if animations_enabled() else 0.0
         self.anim_start = time.monotonic()
-        if self.anim_dur <= 0.0 or not self.last_frame:
+        if self.anim_dur <= 0.0 or not self.last_frame or not self.anim.sock:
             self._flush_held_open()
             self.state = "OPEN"
             self.last_vis_h = self.kb_h
@@ -755,7 +881,8 @@ class SqueekboardProxySession:
         self.anim.show(self.last_frame, self.last_vis_h)
 
     def _begin_close_anim(self):
-        if not self.last_frame or self.kb_h <= 0 or not animations_enabled():
+        self.avoider.cancel_open()
+        if not self.last_frame or self.kb_h <= 0 or not animations_enabled() or not self.anim.sock:
             self._flush_held_close()
             self.anim.hide()
             self.state = "IDLE"
@@ -767,6 +894,11 @@ class SqueekboardProxySession:
         self._start_close_cover()
 
     def _start_close_cover(self):
+        if not self.anim.sock or not self.anim.layer_shell_id:
+            self._flush_held_close()
+            self.state = "IDLE"
+            self.last_vis_h = 0
+            return
         self.state = "CLOSE_WAIT_ANIM"
         self.last_vis_h = self.kb_h
 
@@ -805,6 +937,8 @@ class SqueekboardProxySession:
             if oid in self.shm_ids and op == WL_SHM_CREATE_POOL and fd_q:
                 fd = fd_q.popleft()
                 pool_id, size = struct.unpack_from("<Ii", pkt, 8)
+                self._close_pool(pool_id)
+                self.held_close_pools.discard(pool_id)
                 try:
                     dup_fd = os.dup(fd)
                     self.shm_pools[pool_id] = {"fd": dup_fd, "size": size}
@@ -844,6 +978,7 @@ class SqueekboardProxySession:
             elif oid in self.shm_pools:
                 if op == WL_SHM_POOL_CREATE_BUFFER and len(pkt) >= 32:
                     buf_id, off, w, h, stride, fmt = struct.unpack_from("<IiIIII", pkt, 8)
+                    self.held_close_buffers.discard(buf_id)
                     self.shm_buffers[buf_id] = (oid, off, w, h, stride, fmt)
                 elif op == WL_SHM_POOL_RESIZE and len(pkt) >= 12:
                     self.shm_pools[oid]["size"] = struct.unpack_from("<i", pkt, 8)[0]
@@ -851,17 +986,14 @@ class SqueekboardProxySession:
                     if self.state in ("CLOSE_AVOID", "CLOSE_WAIT_ANIM"):
                         flush_direct()
                         self.held_close.append(pkt)
+                        self.held_close_pools.add(oid)
                         continue
-                    p = self.shm_pools.pop(oid, None)
-                    if p:
-                        try:
-                            os.close(p["fd"])
-                        except OSError:
-                            pass
+                    self._close_pool(oid)
             elif oid in self.shm_buffers and op == WL_BUFFER_DESTROY:
                 if self.state in ("CLOSE_AVOID", "CLOSE_WAIT_ANIM"):
                     flush_direct()
                     self.held_close.append(pkt)
+                    self.held_close_buffers.add(oid)
                     continue
                 self.shm_buffers.pop(oid, None)
 
@@ -878,6 +1010,7 @@ class SqueekboardProxySession:
                         # Gyors próba vagy azonnali megszakítás: a held_open-ben lévő
                         # new_id-k (pl. wl_surface.frame) miatt ki kell üríteni a
                         # várakozó csomagokat közvetlenül a destroy előtt.
+                        self.avoider.cancel_open()
                         self._flush_held_open()
                         elapsed = time.monotonic() - self.anim_start
                         if elapsed < PROBE_CUTOFF_S:
@@ -991,9 +1124,11 @@ class SqueekboardProxySession:
                 self.state = "IDLE"
                 self.last_vis_h = 0
                 self.anim_from_h = 0
-                for pid in list(self.shm_pools):
-                    if pid not in {b[0] for b in self.shm_buffers.values()}:
-                        pass
+                if self.held_close or self.held_close_pools or self.held_close_buffers:
+                    self._flush_held_close()
+                for bid, info in list(self.shm_buffers.items()):
+                    if info[0] not in self.shm_pools:
+                        self.shm_buffers.pop(bid, None)
             else:
                 vh = visible_slide_height(start_h, p, opening=False)
                 if vh != self.last_vis_h:
@@ -1044,8 +1179,10 @@ def run_proxy():
         while running:
             if sq.poll() is not None:
                 break
+            if anim.sock is None:
+                anim.maybe_reconnect()
             rlist = [srv]
-            if anim.sock:
+            if anim.sock is not None:
                 rlist.append(anim.sock)
             for s in sessions:
                 rlist.extend([s.cs, s.ss])
@@ -1062,7 +1199,7 @@ def run_proxy():
                 ss.connect(real_path)
                 sessions.append(SqueekboardProxySession(cs, ss, anim))
 
-            if anim.sock in rd:
+            if anim.sock is not None and anim.sock in rd:
                 anim.pump(timeout=0.0)
 
             dead = []

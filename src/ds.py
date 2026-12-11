@@ -256,6 +256,9 @@ class Page:
             c = n
         self._sections = 0
         self._titles = {}
+        self.content._osk_spacer = None
+        self.content._osk_entries = []
+        self.content._osk_cbs = []
 
 
 # ------------------------------------------------------------------ billentyűzet
@@ -280,6 +283,7 @@ def keep_above_keyboard(scroll, content, ent):
         content.append(spacer)
         content._osk_spacer = spacer
         content._osk_entries = []
+        content._osk_cbs = []
     content._osk_entries.append(ent)
 
     def scroll_now():
@@ -329,7 +333,11 @@ def keep_above_keyboard(scroll, content, ent):
         else:
             spacer.set_size_request(-1, 0)
 
-    content._osk_cb = on_osk_changed
+    cbs = getattr(content, "_osk_cbs", None)
+    if cbs is None:
+        cbs = []
+        content._osk_cbs = cbs
+    cbs.append(on_osk_changed)
     _OSK_LISTENERS.add(on_osk_changed)
 
     fc = Gtk.EventControllerFocus()
