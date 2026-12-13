@@ -151,6 +151,7 @@ if [ -d /usr/lib/python3/dist-packages ] &&
 fi
 install -m 644 "$SRC/src/theme.py" "$APP/theme.py"
 install -m 644 "$SRC/src/design.py" "$APP/design.py"
+install -m 755 "$SRC/src/system_theme.py" "$APP/system_theme.py"
 install -m 644 "$SRC/src/ds.py" "$APP/ds.py"
 install -m 644 "$SRC/src/wallpaper.py" "$APP/wallpaper.py"
 install -m 644 "$SRC/src/weather.py" "$APP/weather.py"
@@ -997,6 +998,26 @@ if [ -f "$H/.config/dconf/user" ]; then
         as_user dbus-run-session -- \
             dconf reset -f /org/gnome/desktop/input-sources/ >/dev/null 2>&1 || true
     fi
+fi
+
+# xdg-desktop-portal: labwc alatt a gtk portal szolgáltassa a Settings (color-scheme) felületet
+# (Chromium és PWA-k sötét/világos módja és prefers-color-scheme követése)
+install -d -m 755 /etc/xdg-desktop-portal
+put_file /etc/xdg-desktop-portal/labwc-portals.conf 644 <<'EOF'
+# Pi5 Touch Home – xdg-desktop-portal backend labwc alatt (color-scheme követés)
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.Settings=gtk
+EOF
+
+U_UID="$(id -u "$U")"
+if [ -S "/run/user/$U_UID/bus" ]; then
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID/bus" \
+        XDG_RUNTIME_DIR="/run/user/$U_UID" \
+        systemctl --user try-restart xdg-desktop-portal.service >/dev/null 2>&1 || true
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID/bus" \
+        PTH_SETTINGS="$SETTINGS_FILE" \
+        python3 "$APP/system_theme.py" sync --no-android >/dev/null 2>&1 || true
 fi
 
 # Magyar képernyő-billentyűzet (alapértelmezett + url / email / terminal cél-nézetek)

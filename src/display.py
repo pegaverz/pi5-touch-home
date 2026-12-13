@@ -38,6 +38,10 @@ try:
 except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_design = None
     pth_settings = None
+try:
+    import system_theme as pth_system_theme
+except ImportError:  # pragma: no cover - izolált tesztkörnyezet
+    pth_system_theme = None
 
 BASE_W = 1920
 DEFAULT_MODE = "1280x720"
@@ -755,6 +759,9 @@ def cmd_prepare():
 
 def cmd_window_rules():
     apply_current()
+    if pth_system_theme is not None:
+        tname, _acc, _al = resolved_appearance()
+        pth_system_theme.apply_gtk_theme(tname)
 
 
 def cmd_apply():
@@ -775,6 +782,9 @@ def cmd_apply():
     factor = st["scale_factor"]
     if generate(ui_scale(width, factor), factor, width=width, height=height):
         reconfigure_labwc()
+    if pth_system_theme is not None:
+        tname, _acc, _al = resolved_appearance()
+        pth_system_theme.apply_gtk_theme(tname)
     sync_android_density(async_if_stopped=True)
 
 

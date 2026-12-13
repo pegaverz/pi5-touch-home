@@ -1429,6 +1429,26 @@ def library_mount_active(home_dir=None):
     return library_mount_state(home_dir) in ("idmap", "bindfs", "plain")
 
 
+def night_mode_for_settings(settings_path=None, home_dir=None):
+    """Visszaadja az Android éjszakai mód elvárt értékét ('yes' | 'no') a közös témaforrásból."""
+    sp = _settings_file(settings_path, home_dir)
+    cfg = pth_settings.load(sp) if sp and os.path.isfile(sp) else {}
+    try:
+        import design as pth_design
+        return "yes" if pth_design.resolve_current_theme(cfg) == "dark" else "no"
+    except Exception:
+        return "no"
+
+
+def sync_night_mode(settings_path=None, home_dir=None):
+    """Szinkronizálja a futó Android éjszakai módját a közös témaforrással."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER) or not is_installed():
+        return True
+    arg = night_mode_for_settings(settings_path=settings_path, home_dir=home_dir)
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-night", arg], timeout=20)
+    return rc == 0
+
+
 def set_app_enabled(pkg, enabled):
     """Root segéden keresztül engedélyezi vagy tiltja a csomagot (ha fut az Android)."""
     pkg = str(pkg or "").strip()
@@ -1447,7 +1467,7 @@ def _cli(argv):
             "Használat: android.py status | detailed-status | start [timeout] | stop | "
             "launch <pkg> [timeout] | toggle-window | close-active | active-package | "
             "ensure-props [--home DIR] | density-for W H | recommended-density [HOME] | "
-            "disabled-list | tune-plan [SETTINGS]",
+            "disabled-list | tune-plan [SETTINGS] | night-mode [SETTINGS]",
             file=sys.stderr,
         )
         return 64
@@ -1515,6 +1535,10 @@ def _cli(argv):
         dis, keep = tune_plan(sp)
         print(" ".join(dis))
         print(" ".join(keep))
+        return 0
+    if cmd == "night-mode":
+        sp = argv[2] if len(argv) > 2 else None
+        print(night_mode_for_settings(settings_path=sp))
         return 0
     if cmd == "sync-desktops":
         home, sp = None, None

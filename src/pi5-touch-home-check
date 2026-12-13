@@ -107,6 +107,7 @@ REQ_FILES=(
     "$APP/waydroid_pyclip.py"
     "$APP/theme.py"
     "$APP/design.py"
+    "$APP/system_theme.py"
     "$APP/ds.py"
     "$APP/wallpaper.py"
     "$APP/weather.py"
@@ -323,6 +324,12 @@ sect "Beállítások és Könyvtár"
 [ -f /etc/dconf/db/local.d/00-pi5-touch-home ] && ok "dconf beállítás rendben" || err "Hiányzik: /etc/dconf/db/local.d/00-pi5-touch-home"
 # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ -f /etc/modules-load.d/pi5-touch-home.conf ] && ok "drivetemp modul beállítva" || err "Hiányzik: /etc/modules-load.d/pi5-touch-home.conf"
+if [ -f /etc/xdg-desktop-portal/labwc-portals.conf ] &&
+   grep -q 'org\.freedesktop\.impl\.portal\.Settings=gtk' /etc/xdg-desktop-portal/labwc-portals.conf; then
+    ok "xdg-desktop-portal labwc beállítás rendben"
+else
+    err "Hiányzik vagy hibás: /etc/xdg-desktop-portal/labwc-portals.conf (a config.sh pótolja)"
+fi
 if command -v gnome-session >/dev/null 2>&1; then
     # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
     [ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"

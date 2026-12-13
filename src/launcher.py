@@ -279,6 +279,7 @@ pth_quick_settings = _optional_import("quick_settings")
 import running_apps as pth_running_apps  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings_frame as pth_settings_frame  # noqa: E402
+pth_system_theme = _optional_import("system_theme")
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 pth_toast = _optional_import("toast")
@@ -2105,6 +2106,13 @@ class Launcher(Gtk.Application):
             for ic in self._wx_icons:
                 ic.set_color(ds_pal["glass_fg"])
         self.apply_wallpaper()
+        if (
+            pth_system_theme is not None
+            and not os.environ.get("PTH_TEST")
+            and ds_theme != getattr(self, "_last_sys_theme", None)
+        ):
+            self._last_sys_theme = ds_theme
+            pth_system_theme.sync_system_theme_async(ds_theme)
         return True
 
     def apply_animations(self):

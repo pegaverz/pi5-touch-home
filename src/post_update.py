@@ -118,7 +118,11 @@ def reload_session():
     uid = str(os.getuid())
     _run(["systemctl", "--user", "daemon-reload"])
     _run(["systemctl", "--user", "try-restart", "pi5-touch-home-speaker.service"], 30)
+    if _run(["systemctl", "--user", "is-active", "-q", "xdg-desktop-portal.service"], 5) == 0:
+        _run(["systemctl", "--user", "try-restart", "xdg-desktop-portal.service"], 15)
     _run([sys.executable, os.path.join(APP, "display.py"), "window-rules"], 30)
+    if os.path.isfile(os.path.join(APP, "system_theme.py")):
+        _run([sys.executable, os.path.join(APP, "system_theme.py"), "sync"], 25)
     pid = _labwc_pid()
     if pid:
         _run(["labwc", "--reconfigure"], 5, env=dict(os.environ, LABWC_PID=str(pid)))

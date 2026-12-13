@@ -47,6 +47,7 @@
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 #   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
 #   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / netd ellenőrzése és gyógyítása
+#   pi5-touch-home-root waydroid-night yes|no        Futó Waydroid éjszakai mód (cmd uimode night yes/no)
 #   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
 #                                                    throttled, órajel, config, hő); a nyers vcgencmd
 #                                                    nincs a sudoersben
@@ -1033,19 +1034,27 @@ android_tune_run() {
     if [ -n "$sf" ] && [ -f "$sf" ] && [ ! -L "$sf" ]; then
         plan_out="$(as_user "$u" python3 "$APP_DIR/android.py" tune-plan "$sf" 2>/dev/null || true)"
     fi
-    local _p raw_dis raw_en
+    local _p raw_dis raw_en want_night
     raw_dis="$(printf '%s\n' "$plan_out" | sed -n '1p')"
     raw_en="$(printf '%s\n' "$plan_out" | sed -n '2p')"
     want_dis=""
     for _p in $raw_dis; do valid_pkg "$_p" && want_dis="${want_dis:+$want_dis }$_p"; done
     keep_en=""
     for _p in $raw_en; do valid_pkg "$_p" && keep_en="${keep_en:+$keep_en }$_p"; done
+    want_night="no"
+    if [ -n "$sf" ] && [ -f "$sf" ] && [ ! -L "$sf" ]; then
+        want_night="$(as_user "$u" python3 "$APP_DIR/android.py" night-mode "$sf" 2>/dev/null || echo no)"
+    else
+        want_night="$(as_user "$u" python3 "$APP_DIR/android.py" night-mode /dev/null 2>/dev/null || echo no)"
+    fi
+    case "$want_night" in yes|no) ;; *) want_night="no" ;; esac
 
     android_attach_sh "
 TARGET_DPI='$target_dpi'
 HOST_TZ='$host_tz'
 WANT_DIS='$want_dis'
 KEEP_EN='$keep_en'
+WANT_NIGHT='$want_night'
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do
     cur=\"\$(settings get global \"\$k\" 2>/dev/null | tr -d '\r\n')\"
     [ \"\$cur\" = \"0.5\" ] || settings put global \"\$k\" 0.5 >/dev/null 2>&1
@@ -1063,6 +1072,11 @@ CUR_SLOC=\"\$(settings get system system_locales 2>/dev/null | tr -d '\r\n')\"
 case \"\$CUR_SLOC\" in
     hu-HU|hu-HU,*) ;;
     *) settings put system system_locales hu-HU >/dev/null 2>&1 || true ;;
+esac
+CUR_NIGHT=\"\$(cmd uimode night 2>/dev/null | tr -d '\r\n')\"
+case \"\$CUR_NIGHT\" in
+    *\": \$WANT_NIGHT\"*) ;;
+    *) cmd uimode night \"\$WANT_NIGHT\" >/dev/null 2>&1 || true ;;
 esac
 
 FORCED_SZ=\"\$(settings get global display_size_forced 2>/dev/null | tr -d '\r\n')\"
@@ -2751,6 +2765,27 @@ waydroid-net-heal)
     android_boot_completed || exit 1
     android_net_heal_inner
     ;;
+waydroid-night)
+    [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root waydroid-night yes|no" >&2; exit 64; }
+    NIGHT_ARG="$2"
+    case "$NIGHT_ARG" in
+        yes|no) ;;
+        *) echo "használat: pi5-touch-home-root waydroid-night yes|no" >&2; exit 64 ;;
+    esac
+    command -v waydroid >/dev/null 2>&1 || exit 0
+    [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || exit 0
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    wd_lock 10 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    android_boot_completed || exit 0
+    android_attach_sh "
+CUR_NIGHT=\"\$(cmd uimode night 2>/dev/null | tr -d '\r\n')\"
+case \"\$CUR_NIGHT\" in
+    *\": $NIGHT_ARG\"*) ;;
+    *) cmd uimode night '$NIGHT_ARG' >/dev/null 2>&1 || true ;;
+esac
+" >/dev/null 2>&1 || exit 0
+    ;;
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64
     command -v waydroid >/dev/null 2>&1 || exit 1
@@ -2865,7 +2900,7 @@ backlight)
     echo "ok $PCT_BL"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-night yes|no | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

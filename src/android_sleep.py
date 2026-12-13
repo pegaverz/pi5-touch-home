@@ -175,6 +175,8 @@ class AndroidSleepManager:
                 if res == "netd_broken" and self._wake_heal_fn is None:
                     pth_android.stop_session()
                     pth_android.start_session_and_wait()
+                if self._wake_heal_fn is None:
+                    pth_android.sync_night_mode()
             except Exception:  # noqa: BLE001
                 pass
             finally:

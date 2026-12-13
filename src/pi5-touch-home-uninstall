@@ -78,6 +78,7 @@ echo "  - /etc/pam.d/greetd PAM sor és /etc/greetd/pi5-touch-home-pam-env.conf"
 echo "  - /etc/sudoers.d/pi5-touch-home"
 echo "  - /etc/dconf/db/local.d/00-pi5-touch-home (+ dconf update)"
 echo "  - /etc/modules-load.d/pi5-touch-home.conf"
+echo "  - xdg-desktop-portal labwc beállítás (/etc/xdg-desktop-portal/labwc-portals.conf)"
 echo "  - WiFi energiatakarékosság tiltó NetworkManager drop-in (/etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf)"
 echo "  - pi5-touch-home-clock-guard.service, pi5-touch-home-ssh-sync.service, pi5-touch-home-update-recover.service, pi5-touch-home-update-check.timer/.service, pi5-touch-home-speaker.service és pi5-touch-home-bt-reconnect.service"
 echo "  - /usr/share/applications/pi5-touch-home-return.desktop"
@@ -311,6 +312,8 @@ elif [ -f "$CHANGES_LIST" ] && grep -qx 'dconf-profile created' "$CHANGES_LIST" 
 fi
 command -v dconf >/dev/null 2>&1 && dconf update || true
 rm -f /etc/modules-load.d/pi5-touch-home.conf
+rm -f /etc/xdg-desktop-portal/labwc-portals.conf
+rmdir /etc/xdg-desktop-portal 2>/dev/null || true
 rm -f /etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
 rm -f /run/pi5-touch-home-fan-policy
