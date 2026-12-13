@@ -308,7 +308,7 @@ class HomeCategory:
         if not self.ed_sub.get_text().strip():
             self.ed_sub.set_text("Program")
 
-    def _collect_android(self):
+    def _collect_android(self, cur_pkg=None, keep_enabled=None):
         found = {}
         for a in Gio.AppInfo.get_all():
             aid = a.get_id() or ""
@@ -322,8 +322,8 @@ class HomeCategory:
                 "name": pth_android.display_name_for(it["package"], it.get("name") or prev.get("name") or it["package"]),
                 "icon": it.get("icon") or "", "gicon": prev.get("gicon"),
             }
-        keep = set((self.m.SETTINGS.get("android") or {}).get("keep_enabled_apps") or [])
-        cur = self.ed_pkg.get_text().strip()
+        keep = set((self.m.SETTINGS.get("android") or {}).get("keep_enabled_apps") or []) if keep_enabled is None else set(keep_enabled)
+        cur = self.ed_pkg.get_text().strip() if cur_pkg is None else str(cur_pkg).strip()
         return {p: v for p, v in found.items()
                 if p == cur or (p not in pth_android.HIDDEN_INTERNAL_PACKAGES
                                 and not (p in pth_android.DEFAULT_DISABLED_MAP and p not in keep))}
@@ -332,9 +332,11 @@ class HomeCategory:
         ds.clear_box(self.and_plate)
         self.and_plate.append(self.and_pkg_cell)
         self.and_plate.append(ds.Row("Keresés…", "Android appok listázása").widget)
+        cur_pkg = self.ed_pkg.get_text().strip()
+        keep_enabled = tuple((self.m.SETTINGS.get("android") or {}).get("keep_enabled_apps") or ())
 
         def work():
-            items = self._collect_android()
+            items = self._collect_android(cur_pkg=cur_pkg, keep_enabled=keep_enabled)
             GLib.idle_add(self._show_android, items)
         threading.Thread(target=work, daemon=True).start()
 

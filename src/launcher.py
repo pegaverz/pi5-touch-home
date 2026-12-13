@@ -1557,11 +1557,29 @@ class Launcher(Gtk.Application):
         self.brightness_ctl = None
         if pth_brightness is not None:
             try:
+                is_test = bool(os.environ.get("PTH_TEST"))
                 self.brightness_ctl = pth_brightness.BrightnessController(
                     SETTINGS,
-                    persist_reset=not os.environ.get("PTH_TEST"),
+                    persist_reset=not is_test,
+                    defer_detect=not is_test,
                 )
-                self.brightness_ctl.apply()
+                if is_test:
+                    self.brightness_ctl.apply()
+                else:
+                    def _on_brightness_detected(_method):
+                        if self.brightness_ctl is not None:
+                            self.brightness_ctl.apply()
+                        qs = getattr(self, "quick_settings", None)
+                        if qs is not None and hasattr(qs, "on_brightness"):
+                            qs.on_brightness()
+                        sf = getattr(self, "settings_frame", None)
+                        if sf is not None and hasattr(sf, "sync_brightness_ui"):
+                            sf.sync_brightness_ui()
+
+                    self.brightness_ctl.detect_async(
+                        done_cb=_on_brightness_detected,
+                        persist_reset=True,
+                    )
             except Exception:
                 log_exception(*sys.exc_info())
                 self.brightness_ctl = None
@@ -3692,12 +3710,11 @@ class Launcher(Gtk.Application):
         return True
 
     # --- SSD ---
-    def _ssd_collect_text(self):
-        if not self.disk:
-            self.disk = root_disk()
-        d = self.disk
+    def _ssd_collect_snapshot(self, disk_hint=None, smart_type_hint=None):
+        """Háttérszálon is biztonságos SSD-lekérdezés (nem ír self.disk / self.cfg / lemez állapotot)."""
+        d = disk_hint or root_disk()
         if not d:
-            return "a rendszerlemez nem található"
+            return "a rendszerlemez nem található", None, smart_type_hint
         _, out, _ = run(["lsblk", "-dno", "MODEL,SIZE,TRAN", f"/dev/{d}"], 5)
         desc = " ".join(out.split()) or d
         lines = [f"{desc}  (/dev/{d})"]
@@ -3705,16 +3722,29 @@ class Launcher(Gtk.Application):
         if link:
             lines.append(link)
         lines += usb_where(d)[0]
-        before = self.cfg.get("smart_type")
-        t = ssd_temp(d, self.cfg)
-        if self.cfg.get("smart_type") != before:
-            save_json(STATE_PATH, self.cfg)
+        probe_cfg = {"smart_type": smart_type_hint}
+        t = ssd_temp(d, probe_cfg)
         st = os.statvfs(os.path.expanduser("~"))
         free = st.f_bavail * st.f_frsize / 1e9
         tot = st.f_blocks * st.f_frsize / 1e9
         lines.append((f"{num(t, 0)} °C" if t is not None else "hőmérséklet nem olvasható")
                      + f" · szabad {free:.0f} / {tot:.0f} GB")
-        return "\n".join(lines)
+        return "\n".join(lines), d, probe_cfg.get("smart_type")
+
+    def _ssd_apply_snapshot(self, disk, smart_type):
+        """Az SSD-lekérdezés mellékhatásait a GTK főszálán menti."""
+        if disk:
+            self.disk = disk
+        if smart_type != self.cfg.get("smart_type"):
+            self.cfg["smart_type"] = smart_type
+            save_json(STATE_PATH, self.cfg)
+
+    def _ssd_collect_text(self):
+        txt, disk, smart_type = self._ssd_collect_snapshot(
+            disk_hint=self.disk, smart_type_hint=self.cfg.get("smart_type"),
+        )
+        self._ssd_apply_snapshot(disk, smart_type)
+        return txt
 
     def _speed_text(self):
         r = self.cfg.get("speed")
@@ -3736,7 +3766,12 @@ class Launcher(Gtk.Application):
         dev.speed_row.set_subtitle("Mérés indul…")
 
         def prog(txt):
-            GLib.idle_add(dev.speed_row.set_subtitle, txt)
+            def apply_prog():
+                d = self.settings_frame.impl("fejlesztoi")
+                if d is not None:
+                    d.speed_row.set_subtitle(txt)
+                return False
+            GLib.idle_add(apply_prog)
 
         def work():
             try:
@@ -3749,15 +3784,19 @@ class Launcher(Gtk.Application):
     def _speed_done(self, res):
         dev = self.settings_frame.impl("fejlesztoi")
         self.speed_running = False
-        dev.speed_btn.set_sensitive(True)
+        if dev is not None:
+            dev.speed_btn.set_sensitive(True)
         if isinstance(res, Exception):
-            dev.speed_row.set_subtitle(f"A mérés nem sikerült: {res}")
-            return
+            if dev is not None:
+                dev.speed_row.set_subtitle(f"A mérés nem sikerült: {res}")
+            return False
         w, r = res
         self.cfg["speed"] = {"write": w, "read": r,
                              "when": now().strftime("%m.%d. %H:%M")}
         save_json(STATE_PATH, self.cfg)
-        dev.speed_row.set_subtitle(self._speed_text())
+        if dev is not None:
+            dev.speed_row.set_subtitle(self._speed_text())
+        return False
 
     # --- indulás ---
     def _boot_mark(self):
@@ -3804,12 +3843,16 @@ class Launcher(Gtk.Application):
         lines.append("(a Pi saját indítója az SSD-ről ebben nincs benne)")
         return "\n".join(lines)
 
+    def _boot_apply(self, txt):
+        dev = self.settings_frame.impl("fejlesztoi")
+        if dev is not None:
+            dev.boot_info.set_label(txt)
+        return False
+
     def _boot_read(self):
         def work():
             txt = self._boot_text(boot_phases())
-            dev = self.settings_frame.impl("fejlesztoi")
-            if dev is not None:
-                GLib.idle_add(dev.boot_info.set_label, txt)
+            GLib.idle_add(self._boot_apply, txt)
         threading.Thread(target=work, daemon=True).start()
 
     def _to_desktop(self):

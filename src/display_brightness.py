@@ -326,7 +326,7 @@ class WlrGammaClient:
 class BrightnessController:
     """Egységes háttérvilágítás + DDC/CI + wlr gamma vezérlő (előtét-réteg nélkül)."""
 
-    def __init__(self, settings_dict=None, persist_reset=False):
+    def __init__(self, settings_dict=None, persist_reset=False, defer_detect=False):
         self.settings = settings_dict if settings_dict is not None else pth_settings.defaults()
         self.method = None
         self.backlight_path = None
@@ -334,12 +334,16 @@ class BrightnessController:
         self._ddc_lock = threading.Lock()
         self._ddc_pending = None
         self._ddc_busy = False
+        self._bl_lock = threading.Lock()
+        self._bl_pending = None
+        self._bl_busy = False
         disp = self.settings.get("display") or {}
         self.brightness = clamp_brightness(disp.get("brightness", DEFAULT_BRIGHTNESS))
         self.night_light = bool(disp.get("night_light", False))
         self.kelvin = clamp_kelvin(disp.get("night_light_kelvin", DEFAULT_NIGHT_KELVIN))
-        self._detect_method()
-        self._sanitize_unsupported(save=persist_reset)
+        if not defer_detect:
+            self._detect_method()
+            self._sanitize_unsupported(save=persist_reset)
 
     def supports_brightness(self):
         return self.method in ("backlight", "ddc", "gamma")
@@ -364,38 +368,80 @@ class BrightnessController:
         if save and changed:
             pth_settings.save(self.settings)
 
-    def _detect_method(self):
-        self.backlight_path = None
+    def _probe_hardware(self):
+        """Háttérszálon is biztonságosan futtatható kijelző-felderítés (nem módosít self állapotot)."""
+        gamma = WlrGammaClient()
         if os.environ.get("PTH_TEST"):
             demo_m = os.environ.get("PTH_DEMO_BRIGHT_METHOD", "").strip().lower()
             if demo_m in ("backlight", "ddc", "gamma"):
-                self.method = demo_m
                 if demo_m == "gamma":
-                    self.gamma.supported = True
-                return self.method
+                    gamma.supported = True
+                return {"method": demo_m, "backlight_path": None, "gamma": gamma}
         bl = find_backlight_dir()
         if bl is not None:
-            self.backlight_path = bl
-            self.method = "backlight"
-            self.gamma.probe_and_bind()
-            return self.method
+            gamma.probe_and_bind()
+            return {"method": "backlight", "backlight_path": bl, "gamma": gamma}
         if detect_ddc():
-            self.method = "ddc"
-            self.gamma.probe_and_bind()
-            return self.method
-        if self.gamma.probe_and_bind():
-            self.method = "gamma"
-            return self.method
-        self.method = None
+            gamma.probe_and_bind()
+            return {"method": "ddc", "backlight_path": None, "gamma": gamma}
+        if gamma.probe_and_bind():
+            return {"method": "gamma", "backlight_path": None, "gamma": gamma}
+        return {"method": None, "backlight_path": None, "gamma": gamma}
+
+    def _commit_detection(self, probe, persist_reset=False):
+        """A felderítés eredményét a főszálon alkalmazza a vezérlőre és a beállításokra."""
+        old_gamma = self.gamma
+        new_gamma = probe.get("gamma")
+        if new_gamma is not None and new_gamma is not old_gamma:
+            if old_gamma is not None:
+                old_gamma.close()
+            self.gamma = new_gamma
+        self.backlight_path = probe.get("backlight_path")
+        self.method = probe.get("method")
+        disp = self.settings.get("display") or {}
+        self.brightness = clamp_brightness(disp.get("brightness", self.brightness))
+        self.night_light = bool(disp.get("night_light", self.night_light))
+        self.kelvin = clamp_kelvin(disp.get("night_light_kelvin", self.kelvin))
+        self._sanitize_unsupported(save=persist_reset)
         return self.method
 
-    def detect_async(self, done_cb=None):
-        """Újraellenőrzi a kijelző módszereket háttérszálon (nem blokkolja az UI-t)."""
+    def _detect_method(self):
+        probe = self._probe_hardware()
+        old_gamma = self.gamma
+        new_gamma = probe.get("gamma")
+        if new_gamma is not None and new_gamma is not old_gamma:
+            if old_gamma is not None:
+                old_gamma.close()
+            self.gamma = new_gamma
+        self.backlight_path = probe.get("backlight_path")
+        self.method = probe.get("method")
+        return self.method
+
+    @staticmethod
+    def _dispatch_main(fn, dispatch_fn=None):
+        if dispatch_fn is not None:
+            dispatch_fn(fn)
+            return
+        try:
+            from gi.repository import GLib
+            GLib.idle_add(lambda: (fn(), False)[1])
+            return
+        except Exception:
+            pass
+        fn()
+
+    def detect_async(self, done_cb=None, persist_reset=False, dispatch_fn=None):
+        """Újraellenőrzi a kijelző módszereket háttérszálon; az állapotot és a callbacket főszálon frissíti."""
         def work():
-            m = self._detect_method()
-            self._sanitize_unsupported(save=False)
-            if done_cb is not None:
-                done_cb(m)
+            probe = self._probe_hardware()
+
+            def finish():
+                m = self._commit_detection(probe, persist_reset=persist_reset)
+                if done_cb is not None:
+                    done_cb(m)
+
+            self._dispatch_main(finish, dispatch_fn=dispatch_fn)
+
         threading.Thread(target=work, daemon=True).start()
 
     def set_state(self, brightness=None, night_light=None, save=True):
@@ -435,11 +481,30 @@ class BrightnessController:
         except (OSError, ValueError):
             pass
         if os.path.isfile(ROOT_HELPER):
-            subprocess.Popen(
-                ["sudo", "-n", ROOT_HELPER, "backlight", str(int(pct))],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            self._apply_backlight_async(pct)
+
+    def _apply_backlight_async(self, pct, run_fn=None):
+        """A root segédprogramon keresztüli háttérvilágítás-írást sorosítja (csak a legutolsó érték fut le)."""
+        if os.environ.get("PTH_TEST"):
+            return
+        rf = run_fn or _run_cmd
+        with self._bl_lock:
+            self._bl_pending = int(pct)
+            if self._bl_busy:
+                return
+            self._bl_busy = True
+
+        def work():
+            while True:
+                with self._bl_lock:
+                    v = self._bl_pending
+                    self._bl_pending = None
+                    if v is None:
+                        self._bl_busy = False
+                        return
+                rf(["sudo", "-n", ROOT_HELPER, "backlight", str(v)], timeout=4.0)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _apply_ddc_async(self, pct):
         if os.environ.get("PTH_TEST"):

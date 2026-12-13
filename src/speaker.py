@@ -323,15 +323,38 @@ class MediaRejected(Exception):
     """A hangfájl-cím vagy a válasz nem fogadható el (nem helyi cím, nem hangfájl…)."""
 
 
-def lan_connect(host, port, timeout, require_private=True):
+class MediaCancelled(Exception):
+    """A letöltést vagy lejátszást új kérés vagy leállítás megszakította."""
+
+
+def _close_sock_quiet(s):
+    if s is None:
+        return
+    try:
+        s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        s.close()
+    except OSError:
+        pass
+
+
+def lan_connect(host, port, timeout, require_private=True, cancel_ev=None, on_sock=None):
     """Kapcsolódás a név feloldott címei közül az első engedélyezetthez. Az ellenőrzés a
     tényleges kapcsolódáskor történik, így DNS-trükkel sem vezethet loopbackra / kifelé."""
+    if cancel_ev is not None and cancel_ev.is_set():
+        raise MediaCancelled("megszakítva")
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as e:
+        if cancel_ev is not None and cancel_ev.is_set():
+            raise MediaCancelled("megszakítva") from None
         raise MediaRejected(f"névfeloldási hiba: {host}: {e}") from None
     last = None
     for fam, stype, proto, _cn, sa in infos:
+        if cancel_ev is not None and cancel_ev.is_set():
+            raise MediaCancelled("megszakítva")
         try:
             ip = ipaddress.ip_address(sa[0].split("%", 1)[0])
         except ValueError:
@@ -340,29 +363,61 @@ def lan_connect(host, port, timeout, require_private=True):
             last = MediaRejected(f"nem helyi cím: {host} → {ip}")
             continue
         s = socket.socket(fam, stype, proto)
+        if on_sock is not None:
+            on_sock(s)
+        if cancel_ev is not None and cancel_ev.is_set():
+            _close_sock_quiet(s)
+            raise MediaCancelled("megszakítva")
         try:
             s.settimeout(timeout)
             s.connect(sa)
+            if cancel_ev is not None and cancel_ev.is_set():
+                _close_sock_quiet(s)
+                raise MediaCancelled("megszakítva")
             return s
         except OSError as e:
-            s.close()
+            _close_sock_quiet(s)
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise MediaCancelled("megszakítva") from None
             last = e
     raise last or MediaRejected(f"nincs elérhető helyi cím: {host}")
 
 
 class _LanHTTPConnection(http.client.HTTPConnection):
     require_private = True
+    cancel_ev = None
+    on_sock = None
 
     def connect(self):
-        self.sock = lan_connect(self.host, self.port, self.timeout, self.require_private)
+        self.sock = lan_connect(
+            self.host, self.port, self.timeout, self.require_private,
+            cancel_ev=self.cancel_ev, on_sock=self.on_sock,
+        )
 
 
 class _LanHTTPSConnection(http.client.HTTPSConnection):
     require_private = True
+    cancel_ev = None
+    on_sock = None
 
     def connect(self):
-        sock = lan_connect(self.host, self.port, self.timeout, self.require_private)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        sock = lan_connect(
+            self.host, self.port, self.timeout, self.require_private,
+            cancel_ev=self.cancel_ev, on_sock=self.on_sock,
+        )
+        try:
+            wrapped = self._context.wrap_socket(sock, server_hostname=self.host)
+        except OSError:
+            _close_sock_quiet(sock)
+            if self.cancel_ev is not None and self.cancel_ev.is_set():
+                raise MediaCancelled("megszakítva") from None
+            raise
+        if self.on_sock is not None:
+            self.on_sock(wrapped)
+        if self.cancel_ev is not None and self.cancel_ev.is_set():
+            _close_sock_quiet(wrapped)
+            raise MediaCancelled("megszakítva")
+        self.sock = wrapped
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -372,10 +427,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _make_opener(require_private):
+def _make_opener(require_private, cancel_ev=None, on_sock=None):
+    sock_cb = staticmethod(on_sock) if on_sock is not None else None
+
     class H(urllib.request.HTTPHandler):
         def http_open(self, req):
-            conn = type("C", (_LanHTTPConnection,), {"require_private": require_private})
+            conn = type("C", (_LanHTTPConnection,), {
+                "require_private": require_private,
+                "cancel_ev": cancel_ev,
+                "on_sock": sock_cb,
+            })
             return self.do_open(conn, req)
 
     # Az mpv sem ellenőrizte a tanúsítványt (tls-verify=no): helyi HA önaláírt tanúsítvánnyal
@@ -385,29 +446,45 @@ def _make_opener(require_private):
 
     class HS(urllib.request.HTTPSHandler):
         def https_open(self, req):
-            conn = type("C", (_LanHTTPSConnection,), {"require_private": require_private})
+            conn = type("C", (_LanHTTPSConnection,), {
+                "require_private": require_private,
+                "cancel_ev": cancel_ev,
+                "on_sock": sock_cb,
+            })
             return self.do_open(conn, req, context=ctx)
 
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), H(), HS())
 
 
-def open_media(url, extra_hosts=()):
+def open_media(url, extra_hosts=(), cancel_ev=None, on_sock=None):
     """Megnyitja a hangfájl-címet; minden átirányítási lépés újra ellenőrizve
     (helyi cím, feloldott IP), legfeljebb MAX_REDIRECTS lépés."""
     for _ in range(MAX_REDIRECTS + 1):
+        if cancel_ev is not None and cancel_ev.is_set():
+            raise MediaCancelled("megszakítva")
         if not local_url(url, extra_hosts):
             raise MediaRejected(f"nem helyi hangfájl-cím: {url}")
         host = (urlsplit(url).hostname or "").lower().rstrip(".")
-        opener = _make_opener(require_private=host not in extra_hosts)
+        opener = _make_opener(
+            require_private=host not in extra_hosts,
+            cancel_ev=cancel_ev,
+            on_sock=on_sock,
+        )
         req = urllib.request.Request(url, headers={"User-Agent": "Pi5TouchHomeSpeaker/1.0"})
         try:
             return opener.open(req, timeout=NET_TIMEOUT)
         except urllib.error.HTTPError as e:
             loc = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
             e.close()
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise MediaCancelled("megszakítva") from None
             if not loc:
                 raise
             url = urljoin(url, loc.strip())
+        except (OSError, http.client.HTTPException):
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise MediaCancelled("megszakítva") from None
+            raise
     raise MediaRejected("túl sok átirányítás")
 
 
@@ -487,10 +564,17 @@ class Player:
     def __init__(self, cfg):
         self.cfg = cfg
         self.lock = threading.Lock()
+        self._cond = threading.Condition(self.lock)
         self.proc = None
         self.state = "SPEAKER_READY"
         self.gen = 0
-        self.threads = set()   # futó lejátszó szálak (leállításkor megvárjuk őket)
+        self.threads = set()   # aktív munkaszál (leállításkor megvárjuk)
+        self._worker = None
+        self._pending = None
+        self._stopping = False
+        self._active_cancel = None
+        self._active_socks = set()
+        self._active_resp = None
 
     def _effective_volume(self, volume, raw=False):
         base = max(5, min(100, int(self.cfg.get("volume", 80))))
@@ -499,16 +583,67 @@ class Player:
         req = max(0, min(100, int(volume)))
         return max(0, min(100, round(req * base / 100)))
 
+    def _cancel_active_locked(self):
+        """A folyamatban lévő letöltést és lejátszást megszakítja (lock alatt hívandó)."""
+        if self._active_cancel is not None:
+            self._active_cancel.set()
+        for s in list(self._active_socks):
+            _close_sock_quiet(s)
+        self._active_socks.clear()
+        if self._active_resp is not None:
+            try:
+                self._active_resp.close()
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            self._active_resp = None
+        self._kill()
+
     def play(self, url, volume, raw_volume=False, local_file=False):
-        with self.lock:
-            self._kill()
+        with self._cond:
+            self._stopping = False
             self.gen += 1
             gen = self.gen
+            self._cancel_active_locked()
+            self._pending = (gen, url, volume, raw_volume, local_file)
             self.state = "STATE_PLAYING_TTS"
-            t = threading.Thread(target=self._run, args=(gen, url, volume, raw_volume, local_file),
-                                 daemon=True)
-            self.threads.add(t)
-            t.start()
+            if self._worker is None or not self._worker.is_alive():
+                t = threading.Thread(target=self._worker_loop, daemon=True)
+                self._worker = t
+                self.threads.add(t)
+                t.start()
+            self._cond.notify_all()
+
+    def _worker_loop(self):
+        """Egyetlen sorosított lejátszó szál: két Ducker vagy mpv soha nem futhat egyszerre."""
+        try:
+            while True:
+                with self._cond:
+                    while self._pending is None and not self._stopping:
+                        self._cond.wait()
+                    if self._stopping and self._pending is None:
+                        return
+                    job = self._pending
+                    self._pending = None
+                    if job is None or job[0] != self.gen:
+                        continue
+                    cancel_ev = threading.Event()
+                    self._active_cancel = cancel_ev
+                    self._active_socks.clear()
+                    self._active_resp = None
+                try:
+                    self._run_one(*job, cancel_ev=cancel_ev)
+                finally:
+                    with self._cond:
+                        if self._active_cancel is cancel_ev:
+                            self._active_cancel = None
+                        self._active_socks.clear()
+                        self._active_resp = None
+        finally:
+            with self._cond:
+                cur = threading.current_thread()
+                self.threads.discard(cur)
+                if self._worker is cur:
+                    self._worker = None
 
     @staticmethod
     def _mpv_cmd(eff_vol, source):
@@ -551,34 +686,64 @@ class Player:
                 except (OSError, ValueError, http.client.HTTPException):
                     pass
 
-    def _run(self, gen, url, volume, raw_volume=False, local_file=False):
-        ducker = Ducker(self.cfg["duck_mode"], self.cfg["duck_level"])
-        ducker.start()
+    def _run_one(self, gen, url, volume, raw_volume=False, local_file=False, cancel_ev=None):
+        ducker = None
+        ducked = False
         resp = None
+        proc = None
+        feed_t = None
+        err_t = None
+
+        def reg_sock(s):
+            with self.lock:
+                if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
+                    _close_sock_quiet(s)
+                    return
+                self._active_socks.add(s)
+
         try:
-            if IPC_PATH:
-                try:
-                    os.unlink(IPC_PATH)
-                except FileNotFoundError:
-                    pass
             eff_vol = self._effective_volume(volume, raw=raw_volume)
             head = b""
             if not local_file:
                 try:
-                    resp = open_media(url, self.cfg.get("allowed_hosts") or ())
+                    resp = open_media(
+                        url,
+                        self.cfg.get("allowed_hosts") or (),
+                        cancel_ev=cancel_ev,
+                        on_sock=reg_sock,
+                    )
+                    with self.lock:
+                        if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
+                            raise MediaCancelled("megszakítva")
+                        self._active_resp = resp
                     head = resp.read(512)
+                except MediaCancelled:
+                    return
                 except MediaRejected as e:
                     log.warning("Elutasított hangfájl-cím: %s", e)
                     return
                 except (OSError, ValueError, http.client.HTTPException) as e:
+                    if cancel_ev is not None and cancel_ev.is_set():
+                        return
                     log.warning("A hangfájl nem tölthető le (%s): %s", url, e)
                     return
                 if not looks_like_audio(head):
                     log.warning("Nem hangfájl (lejátszási lista vagy szöveg?), elutasítva: %s", url)
                     return
+            with self.lock:
+                if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
+                    return
+            ducker = Ducker(self.cfg["duck_mode"], self.cfg["duck_level"])
+            ducker.start()
+            ducked = True
+            if IPC_PATH:
+                try:
+                    os.unlink(IPC_PATH)
+                except FileNotFoundError:
+                    pass
             cmd = self._mpv_cmd(eff_vol, url if local_file else "-")
             with self.lock:
-                if gen != self.gen:
+                if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
                     return
                 self.proc = subprocess.Popen(
                     cmd, stdin=(subprocess.DEVNULL if local_file else subprocess.PIPE),
@@ -589,17 +754,33 @@ class Player:
             err_t = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
             err_t.start()
             if not local_file:
-                threading.Thread(target=self._feed, args=(gen, resp, head, proc), daemon=True).start()
+                feed_t = threading.Thread(target=self._feed, args=(gen, resp, head, proc), daemon=True)
+                feed_t.start()
                 resp = None   # innentől a _feed zárja
-            try:
-                proc.wait(timeout=MAX_PLAY_SECONDS)
-            except subprocess.TimeoutExpired:
-                log.warning("A bemondás túllépte a %d mp-et, leállítva", MAX_PLAY_SECONDS)
-                proc.kill()
-                proc.wait()
-            else:
+            deadline = time.monotonic() + MAX_PLAY_SECONDS
+            timed_out = False
+            while proc.poll() is None:
+                if cancel_ev is not None and cancel_ev.is_set():
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    break
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    timed_out = True
+                    log.warning("A bemondás túllépte a %d mp-et, leállítva", MAX_PLAY_SECONDS)
+                    proc.kill()
+                    proc.wait()
+                    break
+                try:
+                    proc.wait(timeout=min(0.25, rem))
+                except subprocess.TimeoutExpired:
+                    continue
+            if not timed_out:
                 err_t.join(2)
-                if proc.returncode not in (0, -signal.SIGTERM):
+                if proc.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
                     err = b"".join(e for e in errs if e)
                     log.warning("mpv hiba (%s): %s", proc.returncode, err.decode(errors="replace")[-300:])
         except OSError as e:
@@ -608,18 +789,24 @@ class Player:
             if resp is not None:
                 try:
                     resp.close()
-                except (OSError, http.client.HTTPException):
+                except (OSError, ValueError, http.client.HTTPException):
                     pass
-            ducker.stop()
-            with self.lock:
-                self.threads.discard(threading.current_thread())
-                if gen == self.gen:
+            if feed_t is not None:
+                feed_t.join(2)
+            if ducked and ducker is not None:
+                ducker.stop()
+            with self._cond:
+                if proc is not None and self.proc is proc:
                     self.proc = None
+                if gen == self.gen and self._pending is None:
                     self.state = "SPEAKER_READY"
 
     def _kill(self):
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
 
     def _ipc(self, command):
         if not IPC_PATH:
@@ -644,23 +831,29 @@ class Player:
                 self.state = "STATE_PLAYING_TTS"
 
     def stop(self):
-        with self.lock:
+        with self._cond:
             self.gen += 1
-            self._kill()
+            self._pending = None
+            self._cancel_active_locked()
             self.state = "SPEAKER_READY"
+            self._cond.notify_all()
 
     def volume(self, vol):
         self._ipc(["set_property", "volume", vol])
 
     def shutdown(self, timeout=15):
-        """Leállításkor: a lejátszás vége, és megvárjuk, hogy a lejátszó szálak
-        visszaállítsák a lehalkított/megállított hangokat (Ducker.stop)."""
-        self.stop()
-        deadline = time.monotonic() + timeout
-        with self.lock:
-            threads = list(self.threads)
-        for t in threads:
-            t.join(max(0.0, deadline - time.monotonic()))
+        """Leállításkor: a lejátszás vége, és megvárjuk, hogy a munkaszál
+        visszaállítsa a lehalkított/megállított hangokat (Ducker.stop)."""
+        with self._cond:
+            self._stopping = True
+            self.gen += 1
+            self._pending = None
+            self._cancel_active_locked()
+            self.state = "SPEAKER_READY"
+            self._cond.notify_all()
+            worker = self._worker
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(max(0.0, timeout))
 
 
 def play_test_sample(cfg=None):

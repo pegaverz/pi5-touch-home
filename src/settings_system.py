@@ -506,9 +506,21 @@ class SystemCategory:
         self.ab["up"].set_value(uptime_text(m.uptime()))
 
     def _ssd_read(self):
+        disk_hint = getattr(self.app, "disk", None)
+        smart_hint = (getattr(self.app, "cfg", None) or {}).get("smart_type")
+
         def work():
-            txt = self.app._ssd_collect_text().replace(" · ", ", ")
-            GLib.idle_add(lambda: (self.ssd_lbl.set_label(txt), False)[1])
+            txt, disk, smart_type = self.app._ssd_collect_snapshot(
+                disk_hint=disk_hint, smart_type_hint=smart_hint,
+            )
+            label_txt = txt.replace(" · ", ", ")
+
+            def apply_ui():
+                self.app._ssd_apply_snapshot(disk, smart_type)
+                self.ssd_lbl.set_label(label_txt)
+                return False
+
+            GLib.idle_add(apply_ui)
         threading.Thread(target=work, daemon=True).start()
 
     def _boot_read(self):

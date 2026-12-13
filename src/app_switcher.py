@@ -7,7 +7,10 @@ cserélhető a toplevels.py és a waybar érintése nélkül.
 GTK nélküli rész (clean_app_label, build_window_entries, find_matching_tile)
 közvetlenül importálható és unittesztelhető.
 """
+import copy
 import os
+import threading
+import time
 
 import android as pth_android
 import running_apps as pth_running
@@ -152,16 +155,8 @@ def fmt_mem(mb):
     return f"{_hu_num(mb / 1024.0)} GB" if mb >= 1024 else f"{int(round(mb))} MB"
 
 
-def app_memory_mb(app_id, proc_root="/proc"):
-    """Egy Linux app memóriája (RSS, MB) a folyamatfából: a nevére (comm / program / argumentum)
-    illeszkedő folyamatok és leszármazottaik összege. Android (közös konténer) és webapp
-    (közös Chromium) esetén None – ott appankénti szám nem adható olcsón."""
-    aid = str(app_id or "").strip().lower()
-    if not aid or pth_toplevels.is_android_app_id(aid) or aid.startswith("chrome-"):
-        return None
-    names = {aid, aid.split(".")[-1]}
-    if aid in PROC_ALIASES:
-        names.add(PROC_ALIASES[aid])
+def snapshot_procs(proc_root="/proc"):
+    """Egyszeri bejárással beolvassa a folyamatfát: {pid: (ppid, rss_pages, comm, args)}."""
     procs = {}
     try:
         entries = os.listdir(proc_root)
@@ -180,6 +175,23 @@ def app_memory_mb(app_id, proc_root="/proc"):
             procs[int(d)] = (int(rest[1]), int(rest[21]), comm, args)
         except (OSError, ValueError, IndexError):
             continue
+    return procs
+
+
+def app_memory_mb(app_id, proc_root="/proc", procs=None):
+    """Egy Linux app memóriája (RSS, MB) a folyamatfából: a nevére (comm / program / argumentum)
+    illeszkedő folyamatok és leszármazottaik összege. Android (közös konténer) és webapp
+    (közös Chromium) esetén None – ott appankénti szám nem adható olcsón."""
+    aid = str(app_id or "").strip().lower()
+    if not aid or pth_toplevels.is_android_app_id(aid) or aid.startswith("chrome-"):
+        return None
+    names = {aid, aid.split(".")[-1]}
+    if aid in PROC_ALIASES:
+        names.add(PROC_ALIASES[aid])
+    if procs is None:
+        procs = snapshot_procs(proc_root)
+    if procs is None:
+        return None
     roots = set()
     for pid, (_pp, _rss, comm, args) in procs.items():
         exe = os.path.basename(args[0]) if args else ""
@@ -199,6 +211,33 @@ def app_memory_mb(app_id, proc_root="/proc"):
     except (AttributeError, ValueError, OSError):
         page_kb = 4
     return sum(procs[p][1] for p in tree) * page_kb / 1024.0
+
+
+def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
+                              meminfo_path="/proc/meminfo", runtime_state_fn=None):
+    """Háttérszálon futtatható adatgyűjtés az Appváltóhoz: RAM + ablaklista + egyszeri /proc bejárás."""
+    try:
+        with open(meminfo_path, encoding="utf-8") as f:
+            ram = ram_summary(f.read())
+    except OSError:
+        ram = None
+    lw = list_windows_fn or pth_toplevels.list_windows
+    wins = lw()
+    active_pkg = ""
+    if any(str(w.get("app_id") or "").strip().lower() == "waydroid" for w in wins):
+        rt_fn = runtime_state_fn or pth_android.get_runtime_state
+        active_pkg = (rt_fn() or {}).get("package") or ""
+    entries = build_window_entries(wins, cfg, android_active_pkg=active_pkg)
+    needs_proc = any(
+        (e.get("app_id") or "").strip()
+        and not pth_toplevels.is_android_app_id(e.get("app_id"))
+        and not str(e.get("app_id") or "").strip().lower().startswith("chrome-")
+        for e in entries
+    )
+    procs = snapshot_procs(proc_root) if needs_proc else None
+    for e in entries:
+        e["mem_mb"] = app_memory_mb(e["app_id"], proc_root=proc_root, procs=procs) if procs is not None else None
+    return ram, entries
 
 
 def card_tint(app_id):
@@ -255,6 +294,7 @@ class AppSwitcher:
         self.app = launcher
         self.visible = False
         self.win = None
+        self._load_gen = 0
         self._build()
 
     def _build(self):
@@ -461,29 +501,42 @@ class AppSwitcher:
         pth_ds.center_in_frame(frame, ic.widget)
         return frame
 
-    def _populate(self):
-        dp = pth_ds.dp
+    def _clear_plate(self):
         ch = self.plate.get_first_child()
         while ch is not None:
             nxt = ch.get_next_sibling()
             self.plate.remove(ch)
             ch = nxt
         self._row_close_icons = []
-        self.close_all.reset()
 
-        try:
-            with open("/proc/meminfo", encoding="utf-8") as f:
-                ram = ram_summary(f.read())
-        except OSError:
-            ram = None
+    def _populate(self):
+        self._clear_plate()
+        self.close_all.reset()
+        self._load_gen += 1
+        gen = self._load_gen
+        if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+            ram, entries = collect_switcher_snapshot(self.app.settings_dict())
+            self._apply_populated(gen, ram, entries)
+            return
+        self.count_lbl.set_label("Ablakok betöltése…")
+        self.scroll.set_visible(False)
+        self.hint_lbl.set_visible(False)
+        self.close_all.widget.set_visible(False)
+        self.empty_box.set_visible(False)
+        cfg_snap = copy.deepcopy(self.app.settings_dict())
+
+        def work():
+            ram, entries = collect_switcher_snapshot(cfg_snap)
+            GLib.idle_add(self._apply_populated, gen, ram, entries)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_populated(self, gen, ram, entries):
+        if gen != self._load_gen or not self.visible:
+            return False
+        self._clear_plate()
         self.ram_lbl.set_label(ram["label"] if ram else "RAM: –")
         self.ram_bar.set_fraction(ram["frac"] if ram else 0.0)
-
-        wins = pth_toplevels.list_windows()
-        active_pkg = ""
-        if any(str(w.get("app_id") or "").strip().lower() == "waydroid" for w in wins):
-            active_pkg = (pth_android.get_runtime_state() or {}).get("package") or ""
-        entries = build_window_entries(wins, self.app.settings_dict(), android_active_pkg=active_pkg)
         n = len(entries)
         self.count_lbl.set_label(f"{n} nyitott ablak" if n > 0 else "Nincs nyitott alkalmazásablak")
         self.scroll.set_visible(n > 0)
@@ -492,6 +545,7 @@ class AppSwitcher:
         self.empty_box.set_visible(n == 0)
         for e in entries:
             self.plate.append(self._build_card(e))
+        return False
 
     def _build_card(self, e):
         dp = pth_ds.dp
@@ -502,7 +556,8 @@ class AppSwitcher:
         head.append(self._resolve_icon_widget(e, 32))
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1), hexpand=True)
         txt.append(pth_ds.label(e["title"], ("ds-card-title",), xalign=0.0))
-        mem = fmt_mem(app_memory_mb(e["app_id"]))
+        mem_mb = e["mem_mb"] if "mem_mb" in e else app_memory_mb(e["app_id"])
+        mem = fmt_mem(mem_mb)
         sub = e["subtitle"] + (f", {mem}" if mem else "")
         txt.append(pth_ds.label(sub, ("ds-card-sub",), xalign=0.0))
         head.append(txt)
@@ -575,9 +630,15 @@ class AppSwitcher:
         return card
 
     def _close_all(self):
-        for e in build_window_entries(pth_toplevels.list_windows(), self.app.settings_dict()):
-            pth_toplevels.close_window(e)
-        GLib.timeout_add(300, lambda: (self.close(), False)[1])
+        cfg_snap = copy.deepcopy(self.app.settings_dict())
+
+        def work():
+            for e in build_window_entries(pth_toplevels.list_windows(), cfg_snap):
+                pth_toplevels.close_window(e)
+            time.sleep(0.3)
+            GLib.idle_add(lambda: (self.close(), False)[1])
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _restart(self, entry):
         """Hosszú nyomás → Újraindítás: Androidon force-stop + indítás, Linuxon bezárás és
@@ -603,42 +664,53 @@ class AppSwitcher:
         pth_toplevels.close_window(entry)
         if info is None:
             return
-        tries = {"n": 0}
 
-        def relaunch():
-            tries["n"] += 1
-            still = any(w.get("app_id") == arg for w in pth_toplevels.list_windows())
-            if still and tries["n"] < 30:
-                return True
+        def do_launch():
             try:
                 info.launch([], None)
             except Exception:
                 pass
             return False
-        GLib.timeout_add(200, relaunch)
+
+        def wait_and_relaunch():
+            for _ in range(30):
+                time.sleep(0.2)
+                if not any(w.get("app_id") == arg for w in pth_toplevels.list_windows()):
+                    break
+            GLib.idle_add(do_launch)
+
+        threading.Thread(target=wait_and_relaunch, daemon=True).start()
 
     def _on_pick(self, entry):
         self.close()
         pth_toplevels.activate_window(entry)
 
     def _on_close_entry(self, entry):
-        pth_toplevels.close_window(entry)
+        if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+            pth_toplevels.close_window(entry)
+            GLib.timeout_add(140, lambda: (self.close() if self.visible else None, False)[1])
+            return
+        cfg_snap = copy.deepcopy(self.app.settings_dict())
+        self._load_gen += 1
+        gen = self._load_gen
 
-        def after_close():
-            if not self.visible:
-                return False
-            if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
-                # Tesztben PTH_TEST_TOPLEVELS statikus – azonnal frissítünk / zárunk
-                self.close()
-                return False
-            wins = pth_toplevels.list_windows()
-            if not build_window_entries(wins, self.app.settings_dict()):
-                self.close()
-            else:
-                self._populate()
-            return False
+        def work():
+            pth_toplevels.close_window(entry)
+            time.sleep(0.14)
+            ram, entries = collect_switcher_snapshot(cfg_snap)
 
-        GLib.timeout_add(140, after_close)
+            def finish():
+                if not self.visible or gen != self._load_gen:
+                    return False
+                if not entries:
+                    self.close()
+                else:
+                    self._apply_populated(gen, ram, entries)
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def apply_nav_align(self, align=None):
         """A kártyás panel teljes szélességű (alul, a sáv fölött): az elrendezés nem mozgatja."""
