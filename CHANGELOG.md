@@ -8,6 +8,7 @@
 - **Waybar védelem és egységes Kezdőlap gomb:** a rendszer gyári `waybar.service` user unitja maszkolva van (`/etc/systemd/user/waybar.service → /dev/null`), és a `display.py` / `post_update.py` / `config.sh` / `check` / `live_smoke.py` leállítja az idegen `waybar` folyamatokat; a `waybar` *Kezdőlap* gombja nem kap állandó aktív kiemelést (`design.py`, `waybar_nav.py`), csak a nyomáskori visszajelzés marad meg.
 - **Android belső médiahangero maxon:** a `pi5-touch-home-root waydroid-volume [max]` és az `android-tune` Android-indításkor, ébredéskor (`android_sleep.py`) és a launcher indulásakor (`launcher.py`) maximumra állítja a média streamet (`cmd media_session volume --stream 3`), fagyasztott/leállított konténer ébresztése nélkül.
 - **Telepítő üzenet:** a `setup.sh` és az `app-update` alól `PTH_NO_REBOOT_HINT=1`-gyel futó `config.sh` már nem ír ki közbenső `sudo reboot` sort (kritikus `usb_max_current_enable=1` figyelmeztetésnél és önálló futásnál megmarad).
+- **Megbízható VNC (`src/vnc_guard.py`):** az egyszeri `autostart`-hívás (`exec wayvnc`) helyett egypéldányos figyelő tartja életben a `wayvnc 127.0.0.1:5900` kiszolgálót a `vnc.enabled` és az SSH állapota szerint; indítási versenyhelyzet, leállás vagy RFB-beragadás esetén exponenciális várakozással automatikusan újraindítja (`vnc.log` rotált naplóval), `launcher` / `post_update` is biztosítja, a `pi5-touch-home-check` pedig jelzi, ha bekapcsolva sem érhető el.
 
 ## Fejlesztői ág (`dev`) – Audit-javítások (2026-12-13)
 
