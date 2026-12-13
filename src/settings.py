@@ -157,6 +157,7 @@ def defaults(fw_path=None):
         "android": {
             "autostart": False,
             "sleep_minutes": 10,
+            "fixed_window": False,
             "app_modes": {},
             "keep_enabled_apps": [],
         },
@@ -272,6 +273,8 @@ def _merge(base, data):
     if isinstance(and_cfg, dict):
         if isinstance(and_cfg.get("autostart"), bool):
             out["android"]["autostart"] = and_cfg["autostart"]
+        if isinstance(and_cfg.get("fixed_window"), bool):
+            out["android"]["fixed_window"] = and_cfg["fixed_window"]
         sm = and_cfg.get("sleep_minutes")
         if isinstance(sm, int) and not isinstance(sm, bool) and sm in ANDROID_SLEEP_OPTIONS:
             out["android"]["sleep_minutes"] = sm

@@ -396,8 +396,23 @@ def _settings_file(settings_path=None, home_dir=None):
     )
 
 
+def is_fixed_window(settings_path=None, home_dir=None):
+    """Igaz, ha az 'android.fixed_window' (fix, mindig teljes méretű ablak) mód be van kapcsolva."""
+    sp = _settings_file(settings_path, home_dir)
+    try:
+        with open(sp, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return bool((data.get("android") or {}).get("fixed_window", False))
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def app_window_mode(pkg, settings_path=None, home_dir=None):
     """Visszaadja a csomaghoz mentett módot ('landscape' | 'portrait')."""
+    if is_fixed_window(settings_path=settings_path, home_dir=home_dir):
+        return "landscape"
     sp = _settings_file(settings_path, home_dir)
     try:
         with open(sp, encoding="utf-8") as f:
@@ -471,8 +486,11 @@ def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None):
         pass
 
 
-def expected_dimensions(mode=None, home_dir=None):
+def expected_dimensions(mode=None, home_dir=None, settings_path=None):
     """Visszaadja (szélesség, magasság, maximized_bool) hármast az adott vagy mentett módhoz."""
+    if is_fixed_window(settings_path=settings_path, home_dir=home_dir):
+        w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
+        return w, client_h, False
     st = get_runtime_state(home_dir)
     if mode is None:
         mode = st.get("mode")
@@ -658,6 +676,8 @@ def _apply_labwc_mode(mode, home_dir=None):
 def prepare_fullscreen_geometry(wait_s=0.4):
     """Teljes képernyő előtt az egyetlen Waydroid ablakot két lépésben (W-A-f → W-A-0)
     UnMaximize + (0,0) + W×H-ra állítja és megvárja a valós toplevel méretét."""
+    if is_fixed_window():
+        return False
     _stop_splitter()
     touch_runtime_state()
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -682,6 +702,8 @@ def prepare_fullscreen_geometry(wait_s=0.4):
 
 def restore_window_mode(home_dir=None):
     """Teljes képernyőből kilépve visszaállítja az Android ablak mentett méretét."""
+    if is_fixed_window(home_dir=home_dir):
+        return True
     st = get_runtime_state(home_dir)
     mode = st.get("mode")
     if mode not in ("landscape", "portrait", "split_left", "split_right"):
@@ -750,9 +772,13 @@ def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=Fa
     pkg = str(pkg or "").strip() or "Waydroid"
     if not _valid_pkg(pkg):
         return False
-    if mode not in ("landscape", "portrait"):
+    fixed = is_fixed_window(settings_path=settings_path, home_dir=home_dir)
+    if fixed:
+        mode = "landscape"
+    elif mode not in ("landscape", "portrait"):
         mode = app_window_mode(pkg, settings_path=settings_path, home_dir=home_dir)
-    _stop_splitter()
+    if not fixed:
+        _stop_splitter()
     cw, ch = mode_dimensions(mode, home_dir=home_dir)
     set_runtime_state(pkg, mode, home_dir=home_dir)
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
@@ -761,7 +787,8 @@ def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=Fa
         ["sudo", "-n", ROOT_HELPER, "android-window", "apply", pkg, mode, str(cw), str(ch)],
         timeout=ROOT_LXC_TIMEOUT,
     )
-    _apply_labwc_mode(mode, home_dir=home_dir)
+    if not fixed:
+        _apply_labwc_mode(mode, home_dir=home_dir)
     if focus:
         _focus_window(pkg, wait_s=0.5, mode=mode)
     return rc == 0
@@ -781,6 +808,8 @@ def toggle_window(home_dir=None):
 
 def title_double_click(home_dir=None):
     """Fejléc duplakopp Androidnál: nem-teljes (álló/felezett) állapotból teljes méret, különben álló."""
+    if is_fixed_window(home_dir=home_dir):
+        return True
     _stop_splitter()
     st = get_runtime_state(home_dir)
     pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
@@ -933,7 +962,7 @@ def _focus_window(pkg, wait_s=0.0, mode=None):
             if target is None:
                 target = ids[0]
             _run(["wlrctl", "toplevel", "focus", target], 2)
-            if mode in ("landscape", "portrait"):
+            if not is_fixed_window() and mode in ("landscape", "portrait"):
                 _wait_waydroid_mapped(timeout_s=1.2)
                 _apply_labwc_mode(mode)
                 time.sleep(0.06)

@@ -150,12 +150,24 @@ def nudge_keybinds_xml(width, height, dock_h, bar_h, border, div_w):
     return "\n".join(parts)
 
 
-def pick_partner(windows, active_id):
+def _android_fixed_window():
+    """Igaz, ha az android.fixed_window mód aktív (osztott nézetben Android nem használható)."""
+    try:
+        import android as pth_android
+        return bool(pth_android.is_fixed_window())
+    except Exception:
+        return False
+
+
+def pick_partner(windows, active_id, allow_android=None):
     """A pár másik tagja: a legutóbb megnyílt, nem kicsinyített másik app-ablak."""
+    if allow_android is None:
+        allow_android = not _android_fixed_window()
     cands = [w for w in windows
              if w.get("id") != active_id and not w.get("minimized")
              and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
-             and w.get("app_id") != SPLIT_APP_ID]
+             and w.get("app_id") != SPLIT_APP_ID
+             and (allow_android or not pth_toplevels.is_android_app_id(w.get("app_id")))]
     return cands[-1] if cands else None
 
 
@@ -293,6 +305,8 @@ def place_single_half(side=None):
             return 0
         aid = act.get("app_id") or ""
         is_android = pth_toplevels.is_android_app_id(aid)
+        if is_android and _android_fixed_window():
+            return 0
         if side not in ("left", "right"):
             side = "left"
             if is_android:
@@ -446,6 +460,8 @@ class Splitter:
             self.apply(min(RATIOS, key=lambda v: abs(v - r)))
         else:
             act = pth_toplevels.active_window(self.cli.snapshot())
+            if act and pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
+                return True
             if act and act.get("id") in (self.a, self.b):
                 self.swap()
             elif act:
@@ -538,6 +554,8 @@ class Splitter:
         snap = self.cli.snapshot()
         act = pth_toplevels.active_window(snap)
         if not act:
+            return 0
+        if pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
             return 0
         partner = pick_partner(snap, act["id"])
         if partner is None:

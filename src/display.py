@@ -390,8 +390,34 @@ def split_keybinds_xml(s, w, h, dock_h, bar_h):
     return (kb + "\n" + nudge) if nudge else kb
 
 
+def _android_fixed_window(settings_path=None):
+    """Igaz, ha a fix, mindig teljes méretű Android-ablak mód be van kapcsolva."""
+    if settings_path is None:
+        settings_path = pth_settings.settings_path() if pth_settings is not None else os.environ.get("PTH_SETTINGS") or os.path.join(CFG_DIR, "settings.json")
+    try:
+        with open(os.path.expanduser(settings_path), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return bool((data.get("android") or {}).get("fixed_window", False))
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
-    """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz (szerver oldali felső sávval)."""
+    """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz."""
+    if _android_fixed_window(settings_path=settings_path):
+        ww = max(240, int(w or 1280))
+        hh = max(200, int(h or 720))
+        dh = max(1, int(dock_h or 56))
+        bh = max(1, int(bar_h or 44))
+        ch = max(200, hh - dh - bh)
+        return (
+            '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
+            f'      <action name="MoveTo" x="0" y="{bh}" />\n'
+            f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
+            '    </windowRule>'
+        )
     return '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
 
 

@@ -321,10 +321,15 @@ class _Stream:
 
 
 def enter_android_fullscreen(cli, win):
-    """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra), előzetes kétlépéses
-    előkészítéssel, hogy a labwc ne tartsa meg a címsor / álló ablak eltolását."""
+    """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra).
+
+    Fix módban közvetlen set_fullscreen hívás (a labwc deklaratívan kezeli); régi módban
+    előzetes kétlépéses előkészítés, hogy a labwc ne tartsa meg a címsor / álló eltolást.
+    """
     if win is None:
         return False
+    if pth_android.is_fixed_window():
+        return cli.set_fullscreen(win["id"], on=True)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
         if pth_android.prepare_fullscreen_geometry(wait_s=0.4):
@@ -343,6 +348,8 @@ def exit_android_fullscreen(cli, win):
     """Kilép a teljes képernyőből és visszaállítja a mentett ablakmódot."""
     if win is None:
         return False
+    if pth_android.is_fixed_window():
+        return cli.set_fullscreen(win["id"], on=False)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
     ok = cli.set_fullscreen(win["id"], on=False)
@@ -388,6 +395,8 @@ def toggle_active_fullscreen():
 
 def _enter_blocked_now(android_sz):
     """enter_blocked() a futó rendszer adataival (állapotfájl kora, osztó, nyugalmi méret)."""
+    if pth_android.is_fixed_window():
+        return False, ""
     age = None
     try:
         p = pth_android._runtime_state_path()
@@ -442,7 +451,7 @@ def run():
 
     def _maybe_recover(front_win, android_sz):
         nonlocal rec_attempts, last_rec_t, logged_give_up
-        if front_win is None or os.environ.get("PTH_TEST"):
+        if front_win is None or os.environ.get("PTH_TEST") or pth_android.is_fixed_window():
             return
         try:
             state_file = pth_android._runtime_state_path()

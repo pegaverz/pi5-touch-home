@@ -1,5 +1,11 @@
 # Változásnapló
 
+## Fejlesztői ág (`dev`) – Fix, mindig teljes méretű Android-ablak mód (1. lépés, 2026-12-13)
+
+- **Új kapcsoló (`android.fixed_window`, alapértelmezés KI):** a *Beállítások › Android › Megjelenés* alatt bekapcsolható a fix, mindig teljes méretű Android-ablak mód. Kikapcsolt állásban minden pontosan a korábbiak szerint működik.
+- **Deklaratív ablakkezelés `wtype` nélkül (`display.py`, `android.py`, `fullscreen_watch.py`, `nav.py`, `splitter.py`):** bekapcsolt módban a `labwc` `windowRule` deklaratívan kényszeríti a Waydroid ablak helyét és méretét (`serverDecoration="no"`, `fixedPosition="yes"`, `MoveTo(0, bar_h)`, `ResizeTo(W, client_h)`), így megszűnik a szimulált billentyűs (`wtype`) és időzítéses méretezés, az osztott nézet (`splitter.py`) pedig nem fogad el Android-ablakot.
+- **Dedikált Android-fejléc (`src/android_header.py`):** a felső `gtk4-layer-shell` fejléc kizárólag aktív, nem teljes képernyős Android-ablaknál jelenik meg, és csak az alkalmazás nevét/ikonját, a *Teljes képernyő* (`⛶`) és a *Bezárás* (`X`) gombot tartalmazza (kicsinyítés, átméretezés és osztott nézet gomb nélkül). A valódi teljes képernyő (pl. YouTube videó) a fejlécet és az alsó sávot is elrejti, majd kilépéskor pontosan visszaáll.
+
 ## Fejlesztői ág (`dev`) – WiFi-stabilitás, téma-összehangolás és sötét mód az appokban (2026-12-13)
 
 - **WiFi energiatakarékosság kikapcsolása:** a `config.sh` idempotens NetworkManager drop-int ír (`/etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf`, `wifi.powersave = 2`) a rendszer alapfájljának felülírása nélkül, élőben kapcsolatbontás nélkül kikapcsolja (`iw dev wlan0 set power_save off`), az eltávolító törli, a `pi5-touch-home-check` pedig ellenőrzi.
