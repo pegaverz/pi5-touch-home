@@ -282,6 +282,52 @@ class TestTheme(unittest.TestCase):
         self.assertEqual(design.theme_mode({"display": {"theme": "neon"}}), "auto")
         self.assertEqual(design.theme_mode({"display": {"theme": "dark"}}), "dark")
 
+    def test_resolve_current_theme_follows_real_sunset_and_fallback(self):
+        cet = datetime.timezone(datetime.timedelta(hours=1))
+        cest = datetime.timezone(datetime.timedelta(hours=2))
+        budapest = {"location": {"lat": 47.4979, "lon": 19.0402}, "display": {"theme": "auto"}}
+        # Télen 16:04 CET-kor Budapesten már sötét van (napnyugta ~15:54), nem 18 óráig világos
+        winter_after_sunset = datetime.datetime(2026, 12, 13, 16, 4, tzinfo=cet)
+        self.assertEqual(design.resolve_current_theme(budapest, now=winter_after_sunset, demo=""), "dark")
+        self.assertTrue(design.is_dark_now(budapest, now=winter_after_sunset, demo=""))
+
+        # Nyáron 19:30 CEST-kor Budapesten még világos van (napnyugta ~20:45)
+        summer_before_sunset = datetime.datetime(2026, 6, 21, 19, 30, tzinfo=cest)
+        self.assertEqual(design.resolve_current_theme(budapest, now=summer_before_sunset, demo=""), "light")
+        self.assertFalse(design.is_dark_now(budapest, now=summer_before_sunset, demo=""))
+
+        # Hiányzó / hibás hely esetén ésszerű tartalékkal (Budapest) számol
+        self.assertEqual(
+            design.resolve_current_theme({"location": {"lat": "rossz"}}, now=winter_after_sunset, demo=""),
+            "dark",
+        )
+        # Kézi felülírás
+        self.assertEqual(
+            design.resolve_current_theme({"display": {"theme": "light"}}, now=winter_after_sunset, demo=""),
+            "light",
+        )
+        self.assertEqual(design.resolve_current_theme(budapest, now=summer_before_sunset, demo="dark"), "dark")
+
+    def test_display_and_live_smoke_use_common_theme_source(self):
+        import os
+        from unittest import mock
+        import display
+
+        cet = datetime.timezone(datetime.timedelta(hours=1))
+        winter_after_sunset = datetime.datetime(2026, 12, 13, 16, 4, tzinfo=cet)
+        cfg = {"location": {"lat": 47.4979, "lon": 19.0402}, "display": {"theme": "auto", "accent": "teal"}}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PTH_DEMO_THEME", None)
+            os.environ.pop("PTH_ACCENT", None)
+            tname, accent, _align = display._waybar_theme_and_accent(cfg=cfg, now=winter_after_sunset)
+            self.assertEqual(tname, "dark")
+            self.assertEqual(accent, "teal")
+            pal = design.palette("dark", "teal")
+            self.assertIn(
+                f"window.active.title.bg.color: {pal['wm_active_bg']}",
+                design.build_labwc_themerc(1.0, tname, accent),
+            )
+
 
 class TestLevel(unittest.TestCase):
     def test_counts(self):

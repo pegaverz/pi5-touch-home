@@ -72,8 +72,8 @@ def query_waydroid_size():
     return parse_waydroid_cur_size(r.stdout), r.stdout
 
 
-def header_bg_colors():
-    tname, accent, _align = display._waybar_theme_and_accent()
+def header_bg_colors(cfg=None, now=None):
+    tname, accent, _align = display.resolved_appearance(cfg=cfg, now=now)
     pal = design.palette(tname, accent)
     def rgb(hx):
         h = hx.lstrip("#")

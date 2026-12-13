@@ -399,25 +399,29 @@ def _active_dims(st, cur=None):
     return parse_mode(st["mode"])
 
 
-def _waybar_theme_and_accent():
-    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a waybarhoz."""
-    cfg = pth_settings.load() if pth_settings is not None else {}
+def resolved_appearance(cfg=None, now=None):
+    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a közös témaforrásból."""
+    if cfg is None:
+        cfg = pth_settings.load() if pth_settings is not None else {}
     demo_t = os.environ.get("PTH_DEMO_THEME")
-    mode = demo_t if demo_t in ("light", "dark", "auto") else (
-        pth_design.theme_mode(cfg) if pth_design is not None else "auto"
-    )
-    if mode in ("light", "dark"):
-        tname = mode
+    if pth_design is not None:
+        tname = pth_design.resolve_current_theme(cfg, now=now, demo=demo_t)
+    elif demo_t in ("light", "dark"):
+        tname = demo_t
     else:
-        # Gyors becslés indításkor; a launcher _recolor() a valódi napállással finomítja
-        hr = time.localtime().tm_hour
-        tname = "light" if 7 <= hr < 18 else "dark"
+        mode = ((cfg.get("display") or {}) if isinstance(cfg, dict) else {}).get("theme")
+        tname = mode if mode in ("light", "dark") else "light"
     disp = (cfg.get("display") or {}) if isinstance(cfg, dict) else {}
     accent = os.environ.get("PTH_ACCENT") or disp.get("accent")
     demo_align = os.environ.get("PTH_DEMO_NAV_ALIGN")
     align = (demo_align if demo_align in ("left", "center", "right")
              else (pth_design.nav_align_mode(cfg) if pth_design is not None else "left"))
     return tname, accent, align
+
+
+def _waybar_theme_and_accent(cfg=None, now=None):
+    """Visszafelé kompatibilis név a közös téma-/szín-/elrendezés-feloldásra."""
+    return resolved_appearance(cfg=cfg, now=now)
 
 
 def _icon_source_dir():

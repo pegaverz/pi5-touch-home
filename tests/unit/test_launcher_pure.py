@@ -8,14 +8,21 @@ import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr
 
 import _helpers
+import design
 import settings
 
 UTC = datetime.timezone.utc
 
 
 def load_sun(lat, lon):
-    ns = _helpers.load_defs("launcher.py", ["_solar", "_SUN_EVENTS_CACHE", "sun_events", "_sun_events_calc"],
-                            extra={"_latlon": lambda: (lat, lon)})
+    design._SUN_EVENTS_CACHE.clear()
+    ns = _helpers.load_defs(
+        "launcher.py",
+        ["_latlon", "sun_elevation", "sun_events"],
+        extra={"pth_design": design, "SETTINGS": {"location": {"lat": lat, "lon": lon}}},
+    )
+    ns["_sun_events_calc"] = design._sun_events_calc
+    ns["_SUN_EVENTS_CACHE"] = design._SUN_EVENTS_CACHE
     return ns
 
 
@@ -62,18 +69,22 @@ class TestSunEvents(unittest.TestCase):
     def test_cache_per_day_and_place(self):
         ns = load_sun(47.5, 19.0)
         calls = []
-        real = ns["_sun_events_calc"]
-        ns["_sun_events_calc"] = lambda *a: calls.append(a) or real(*a)
-        d = datetime.date(2026, 5, 1)
-        a = ns["sun_events"](d)
-        b = ns["sun_events"](d)
-        self.assertIs(a, b)
-        self.assertEqual(len(calls), 1, "ugyanarra a napra egyszer számol")
-        ns["sun_events"](d + datetime.timedelta(days=1))
-        self.assertEqual(len(calls), 2)
-        for i in range(30):                   # a gyorsítótár nem nő korlátlanul
-            ns["sun_events"](d + datetime.timedelta(days=2 + i))
-        self.assertLessEqual(len(ns["_SUN_EVENTS_CACHE"]), 17)
+        real = design._sun_events_calc
+        orig_calc = design._sun_events_calc
+        design._sun_events_calc = lambda *a: calls.append(a) or real(*a)
+        try:
+            d = datetime.date(2026, 5, 1)
+            a = ns["sun_events"](d)
+            b = ns["sun_events"](d)
+            self.assertIs(a, b)
+            self.assertEqual(len(calls), 1, "ugyanarra a napra egyszer számol")
+            ns["sun_events"](d + datetime.timedelta(days=1))
+            self.assertEqual(len(calls), 2)
+            for i in range(30):                   # a gyorsítótár nem nő korlátlanul
+                ns["sun_events"](d + datetime.timedelta(days=2 + i))
+            self.assertLessEqual(len(design._SUN_EVENTS_CACHE), 17)
+        finally:
+            design._sun_events_calc = orig_calc
 
 
 class TestKeybinds(unittest.TestCase):

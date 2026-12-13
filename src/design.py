@@ -8,9 +8,16 @@ Mértékegység: dp = képpont 1280×720-as kijelzőn, 100%-os felületméretné
 UI_SCALE-je FullHD-hoz viszonyít (1280-nál 0,667), ezért a CSS-ben és a kódban
 dp × UI_SCALE × 1,5 lesz a valódi képpont – így FullHD-n is ugyanakkora a fizikai méret.
 """
+import datetime
+import math
+import os
 import re
+import time
 
 import theme as pth_theme
+
+DEFAULT_LAT = 47.4979
+DEFAULT_LON = 19.0402
 
 FONT = "Ubuntu Sans"          # változó betűtípus (wdth 75–100, wght 100–800), fonts-ubuntu
 MONO = "Ubuntu Sans Mono"     # csak gépi szövegekhez (parancs, IP, ujjlenyomat)
@@ -269,11 +276,84 @@ def palette(name, accent=None):
     }
 
 
+def _coord(v, limit):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    if not math.isfinite(v):
+        return None
+    return max(-limit, min(limit, v))
+
+
+def coords_from_cfg(cfg=None):
+    """A beállított hely (lat, lon) fokban; hiányzó vagy hibás hely esetén ésszerű tartalék."""
+    loc = (cfg or {}).get("location") if isinstance(cfg, dict) else None
+    loc = loc if isinstance(loc, dict) else {}
+    lat = _coord(loc.get("lat"), 89.9)
+    lon = _coord(loc.get("lon"), 180.0)
+    return (DEFAULT_LAT if lat is None else lat), (DEFAULT_LON if lon is None else lon)
+
+
+def _solar(dt_utc):
+    doy = dt_utc.timetuple().tm_yday
+    hour = dt_utc.hour + dt_utc.minute / 60 + dt_utc.second / 3600
+    g = 2 * math.pi / 365 * (doy - 1 + (hour - 12) / 24)
+    eqt = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
+                    - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    decl = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g)
+            - 0.006758 * math.cos(2 * g) + 0.000907 * math.sin(2 * g)
+            - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    return eqt, decl, hour
+
+
+def sun_elevation(dt, lat_d=DEFAULT_LAT, lon_d=DEFAULT_LON):
+    """Nap magassága fokban egy (időzónás) időpontban."""
+    eqt, decl, hour = _solar(dt.astimezone(datetime.timezone.utc))
+    ha = math.radians((hour * 60 + eqt + 4 * lon_d) / 4 - 180)
+    lat = math.radians(lat_d)
+    cz = (math.sin(lat) * math.sin(decl)
+          + math.cos(lat) * math.cos(decl) * math.cos(ha))
+    return 90 - math.degrees(math.acos(max(-1.0, min(1.0, cz))))
+
+
+_SUN_EVENTS_CACHE = {}
+
+
+def _sun_events_calc(day, lat_d, lon_d):
+    noon = datetime.datetime(day.year, day.month, day.day, 12,
+                             tzinfo=datetime.timezone.utc)
+    eqt, decl, _ = _solar(noon)
+    lat = math.radians(lat_d)
+    denom = math.cos(lat) * math.cos(decl)
+    if abs(denom) < 1e-9:
+        return None, None
+    c = (math.cos(math.radians(90.833)) - math.sin(lat) * math.sin(decl)) / denom
+    if not -1 <= c <= 1:
+        return None, None
+    ha = math.degrees(math.acos(c))
+    base = datetime.datetime(day.year, day.month, day.day,
+                             tzinfo=datetime.timezone.utc)
+    rise = base + datetime.timedelta(minutes=720 - 4 * (lon_d + ha) - eqt)
+    sset = base + datetime.timedelta(minutes=720 - 4 * (lon_d - ha) - eqt)
+    return rise.astimezone(), sset.astimezone()
+
+
+def sun_events(day, lat_d=DEFAULT_LAT, lon_d=DEFAULT_LON):
+    """(napkelte, napnyugta) helyi időben az adott napon és koordinátán, vagy (None, None)."""
+    key = (day, lat_d, lon_d, time.timezone, time.daylight)
+    hit = _SUN_EVENTS_CACHE.get(key)
+    if hit is None:
+        if len(_SUN_EVENTS_CACHE) > 16:
+            _SUN_EVENTS_CACHE.clear()
+        hit = _SUN_EVENTS_CACHE[key] = _sun_events_calc(day, lat_d, lon_d)
+    return hit
+
+
 def resolve_theme(mode, now=None, sunrise=None, sunset=None, sun_up=None):
     """A ténylegesen használt téma ("light" / "dark").
 
     mode: "light" | "dark" | "auto". Automatikusan napkeltétől napnyugtáig világos
-    (a launcher sun_events számításával); sarki nap / éjszaka esetén (nincs napkelte)
+    (a közös sun_events számításával); sarki nap / éjszaka esetén (nincs napkelte)
     a nap magassága dönt (sun_up)."""
     if mode in ("light", "dark"):
         return mode
@@ -282,6 +362,31 @@ def resolve_theme(mode, now=None, sunrise=None, sunset=None, sun_up=None):
     if sun_up is not None:
         return "light" if sun_up else "dark"
     return "light"
+
+
+def resolve_current_theme(cfg=None, now=None, demo=None):
+    """Egyetlen közös forrás a 'most sötét van-e' / aktuális téma ('light' | 'dark') döntéshez.
+
+    Ugyanazt a napkelte/napnyugta számítást és helyet (hiányzó hely esetén alapértelmezett
+    koordinátát) használja, mint a launcher, a labwc fejléc és a waybar.
+    """
+    if demo is None:
+        demo = os.environ.get("PTH_DEMO_THEME")
+    mode = demo if demo in ("light", "dark", "auto") else theme_mode(cfg)
+    if mode in ("light", "dark"):
+        return mode
+    n = now if now is not None else datetime.datetime.now().astimezone()
+    if n.tzinfo is None:
+        n = n.astimezone()
+    lat_d, lon_d = coords_from_cfg(cfg)
+    rise, sset = sun_events(n.date(), lat_d, lon_d)
+    elev = sun_elevation(n, lat_d, lon_d)
+    return resolve_theme("auto", n, rise, sset, sun_up=(elev > 0))
+
+
+def is_dark_now(cfg=None, now=None, demo=None):
+    """Igaz, ha a közös témaforrás szerint jelenleg sötét téma aktív."""
+    return resolve_current_theme(cfg=cfg, now=now, demo=demo) == "dark"
 
 
 def theme_mode(cfg):

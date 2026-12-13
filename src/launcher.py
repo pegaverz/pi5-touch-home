@@ -369,74 +369,20 @@ COIL = "#ff5b1f"     # időzítő: a forró főzőlap színe
 WARN = "#ffcc00"     # táp figyelmeztetés
 
 
-# ---------------- nap ----------------
-def _solar(dt_utc):
-    doy = dt_utc.timetuple().tm_yday
-    hour = dt_utc.hour + dt_utc.minute / 60 + dt_utc.second / 3600
-    g = 2 * math.pi / 365 * (doy - 1 + (hour - 12) / 24)
-    eqt = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
-                    - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
-    decl = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g)
-            - 0.006758 * math.cos(2 * g) + 0.000907 * math.sin(2 * g)
-            - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
-    return eqt, decl, hour
-
-
+# ---------------- nap (közös forrás: design.py) ----------------
 def _latlon():
-    """A beállított hely (fok), véges és tartományon belüli értékekkel
-    (szélesség ±89.9°); hibás értéknél a gyári alapérték."""
-    loc = SETTINGS.get("location") or {}
-    lat = pth_settings.coord(loc.get("lat"), 89.9)
-    lon = pth_settings.coord(loc.get("lon"), 180.0)
-    return (47.4979 if lat is None else lat), (19.0402 if lon is None else lon)
+    """A beállított hely (fok); hibás vagy hiányzó hely esetén a design.py tartaléka."""
+    return pth_design.coords_from_cfg(SETTINGS)
 
 
 def sun_elevation(dt):
     """Nap magassága fokban egy (időzónás) időpontban."""
-    lat_d, lon_d = _latlon()
-    eqt, decl, hour = _solar(dt.astimezone(datetime.timezone.utc))
-    ha = math.radians((hour * 60 + eqt + 4 * lon_d) / 4 - 180)
-    lat = math.radians(lat_d)
-    cz = (math.sin(lat) * math.sin(decl)
-          + math.cos(lat) * math.cos(decl) * math.cos(ha))
-    return 90 - math.degrees(math.acos(max(-1.0, min(1.0, cz))))
-
-
-_SUN_EVENTS_CACHE = {}
+    return pth_design.sun_elevation(dt, *_latlon())
 
 
 def sun_events(day):
-    """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None).
-
-    Napi gyorsítótárban (nap + hely + időzóna szerint): a fénysáv, a napkelte-felirat
-    és a Kezdőlap beállítások oldal percenként többször is kéri."""
-    lat_d, lon_d = _latlon()
-    key = (day, lat_d, lon_d, time.timezone, time.daylight)
-    hit = _SUN_EVENTS_CACHE.get(key)
-    if hit is None:
-        if len(_SUN_EVENTS_CACHE) > 16:
-            _SUN_EVENTS_CACHE.clear()
-        hit = _SUN_EVENTS_CACHE[key] = _sun_events_calc(day, lat_d, lon_d)
-    return hit
-
-
-def _sun_events_calc(day, lat_d, lon_d):
-    noon = datetime.datetime(day.year, day.month, day.day, 12,
-                             tzinfo=datetime.timezone.utc)
-    eqt, decl, _ = _solar(noon)
-    lat = math.radians(lat_d)
-    denom = math.cos(lat) * math.cos(decl)
-    if abs(denom) < 1e-9:
-        return None, None
-    c = (math.cos(math.radians(90.833)) - math.sin(lat) * math.sin(decl)) / denom
-    if not -1 <= c <= 1:
-        return None, None
-    ha = math.degrees(math.acos(c))
-    base = datetime.datetime(day.year, day.month, day.day,
-                             tzinfo=datetime.timezone.utc)
-    rise = base + datetime.timedelta(minutes=720 - 4 * (lon_d + ha) - eqt)
-    sset = base + datetime.timedelta(minutes=720 - 4 * (lon_d - ha) - eqt)
-    return rise.astimezone(), sset.astimezone()
+    """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None)."""
+    return pth_design.sun_events(day, *_latlon())
 
 
 # ---------------- szín ----------------
@@ -2111,8 +2057,9 @@ class Launcher(Gtk.Application):
         elev = sun_elevation(n)
         # Régi oldalak (pl. Összes app) továbbra is a palettából élnek
         ground = sky_color(elev) if mode == "auto" else pth_design.FIXED_GROUND[mode]
-        rise, sset = sun_events(n.date())
-        ds_theme = pth_design.resolve_theme(mode, n, rise, sset, sun_up=elev > 0)
+        ds_theme = pth_design.resolve_current_theme(
+            SETTINGS, now=n, demo=os.environ.get("PTH_DEMO_THEME")
+        )
         self.ds_theme = ds_theme
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.set_theme(ds_theme)
