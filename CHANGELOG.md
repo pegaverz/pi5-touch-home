@@ -1,5 +1,11 @@
 # Változásnapló
 
+## Fejlesztői ág (`dev`) – WiFi-stabilitás, téma-összehangolás és sötét mód az appokban (2026-12-13)
+
+- **WiFi energiatakarékosság kikapcsolása:** a `config.sh` idempotens NetworkManager drop-int ír (`/etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf`, `wifi.powersave = 2`) a rendszer alapfájljának felülírása nélkül, élőben kapcsolatbontás nélkül kikapcsolja (`iw dev wlan0 set power_save off`), az eltávolító törli, a `pi5-touch-home-check` pedig ellenőrzi.
+- **Közös napállás-alapú témaforrás:** a `design.py` közös `resolve_current_theme` / `sun_events` feloldása határozza meg a témát a launcher, a `labwc` ablakfejléc, a `waybar` alsó sáv, az osztó és a `live_smoke.py` számára (a korábbi `7 <= hr < 18` becslés megszűnt).
+- **Sötét mód az appokban:** új `src/system_theme.py` modul szinkronizálja a `gsettings` (`color-scheme`, `gtk-theme`), az `xdg-desktop-portal` (`labwc-portals.conf` a Chromium/PWA-k számára, erőltetett sötétítés nélkül) és a futó/induló Android (`pi5-touch-home-root waydroid-night yes|no`, `android-tune`, ébresztés) sötét/világos állapotát indításkor, frissítés után és témaváltáskor.
+
 ## Fejlesztői ág (`dev`) – Audit-javítások (2026-12-13)
 
 ### Stabilitás, biztonság és erőforrások (1–7. audit-kör)

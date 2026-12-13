@@ -186,11 +186,21 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 - Beállítás: `settings.json` → `display.theme` = `light` | `dark` | `auto` (alap: `auto`), a
   kiemelőszín `display.accent` = `sage` | `slate_blue` | `teal` (eddig is olvasta a launcher, de
   nem volt mentve – most a Megjelenés oldalon választható).
-- **Automatikus:** napkeltétől napnyugtáig világos, utána sötét, a meglévő `sun_events` számítással
-  (a beállított helyre). Sarki nap / éjszaka esetén (nincs napkelte) a nap magassága dönt. A
-  kezdőlap és a régi oldalak háttere közben – mint eddig – folyamatosan az égboltot követi.
+- **Automatikus:** napkeltétől napnyugtáig világos, utána sötét, a közös `design.sun_events`
+  számítással (a beállított helyre; hiányzó hely esetén alapértelmezett tartalék koordinátával).
+  Sarki nap / éjszaka esetén (nincs napkelte) a nap magassága dönt. Egyetlen közös forrás
+  (`design.resolve_current_theme` / `display.resolved_appearance`) szolgálja ki a launchert, a
+  `labwc` ablakfejlécet, az alsó sávot (`waybar`) és az osztót (`splitter.py`) is. A kezdőlap
+  háttere közben folyamatosan az égboltot követi.
 - **Világos / Sötét:** a dizájnrendszer rögzített palettája, és a kezdőlap meg a régi oldalak is a
   nappali (`#c4cfd8`) / éjszakai (`#0b121c`) égbolt színét kapják.
+- **Rendszer és alkalmazások (`src/system_theme.py`):** indításkor, frissítés után és témaváltáskor
+  a felbontott téma szinkronizálódik a GTK/Linux appok (`org.gnome.desktop.interface`
+  `color-scheme`: `prefer-dark` / `default`, `gtk-theme`: `Adwaita-dark` / `Adwaita`), az
+  `xdg-desktop-portal` (`/etc/xdg-desktop-portal/labwc-portals.conf` → `gtk` backend a
+  Chromium / PWA-k számára, `WebContentsForceDark` nélkül) és a futó Android (`pi5-touch-home-root
+  waydroid-night yes|no`, indításkor/ébredéskor az `android-tune` és az alváskezelő is
+  szinkronizálja) felé.
 - Megvalósítás: mindkét téma CSS-e egyszerre betöltve (`.ds.ds-light …` / `.ds.ds-dark …`), a
   váltás egyetlen osztálycsere a gyökéren, CSS-újratöltés nélkül. A launcher `_recolor()`-ja
   (percenként) dönt. Kiemelőszín-váltáskor a dizájnrendszer CSS-e újraépül (ritka).
