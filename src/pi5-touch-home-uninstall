@@ -376,6 +376,7 @@ echo "==> Felhasználói fájlok és projekt adatok törlése"
 systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
 systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
 pkill -f "$APP/speaker.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/vnc_guard.py" 2>/dev/null || true
 pkill -u "$U" -x wayvnc 2>/dev/null || true
 pkill -f "$APP/launcher.py" 2>/dev/null || true
 pkill -f "$APP/safe_mode.py" 2>/dev/null || true

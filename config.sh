@@ -198,6 +198,7 @@ install -m 644 "$SRC/src/app_update.py" "$APP/app_update.py"
 install -m 755 "$SRC/src/keyclick.py" "$APP/keyclick.py"
 install -m 644 "$SRC/src/keyclick_feedback.py" "$APP/keyclick_feedback.py"
 install -m 755 "$SRC/src/osk_proxy.py" "$APP/osk_proxy.py"
+install -m 755 "$SRC/src/vnc_guard.py" "$APP/vnc_guard.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
 install -m 755 "$SRC/src/speaker.py" "$APP/speaker.py"
@@ -356,6 +357,7 @@ cleanup() {
     pkill -u "$ME" -f "$APP/osk_proxy.py" && hit=1
     pkill -u "$ME" -x squeekboard && hit=1
     pkill -u "$ME" -x lisgd && hit=1
+    pkill -u "$ME" -f "$APP/vnc_guard.py" && hit=1
     pkill -u "$ME" -x wayvnc && hit=1
     pkill -u "$ME" -f "$APP/launcher.py" && hit=1
     pkill -u "$ME" -f "$APP/safe_mode.py" && hit=1
@@ -613,7 +615,7 @@ python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
 sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 -c "import sys; sys.path.insert(0, \"/opt/pi5-touch-home\"); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true; W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 3; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/osk_proxy.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
-sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
+sh -c 'sleep 2; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/vnc_guard.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); /opt/pi5-touch-home/gestures.sh; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/keyclick.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 5; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/fullscreen_watch.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &

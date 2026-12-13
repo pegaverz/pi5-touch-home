@@ -125,6 +125,7 @@ REQ_FILES=(
     "$APP/power_menu.py"
     "$APP/preload.py"
     "$APP/post_update.py"
+    "$APP/vnc_guard.py"
     "$APP/perf.py"
     "$APP/settings_frame.py"
     "$APP/netops.py"
@@ -549,18 +550,30 @@ fi
 VNC_ON="$(sget vnc.enabled true)"
 VNC_RUN=0
 pgrep -u "$U" -x wayvnc >/dev/null 2>&1 && VNC_RUN=1
+VNC_LISTEN=0
+ss -H -tln 'sport = :5900' 2>/dev/null | grep -qE '(127\.0\.0\.1|\[::1\]):5900' && VNC_LISTEN=1
+VNC_REACH=0
+if [ "$VNC_LISTEN" = 1 ]; then
+    if [ -f "$APP/vnc_guard.py" ]; then
+        python3 "$APP/vnc_guard.py" --probe >/dev/null 2>&1 && VNC_REACH=1
+    else
+        VNC_REACH=1
+    fi
+fi
 VNC_BAD_LISTEN="$(ss -H -tln 'sport = :5900' 2>/dev/null | awk '$4 !~ /^(127\.0\.0\.1|\[::1\]):5900$/ {print $4}')"
 if [ -n "$VNC_BAD_LISTEN" ]; then
     err "VNC nem csak 127.0.0.1:5900 címen figyel: $VNC_BAD_LISTEN"
 elif [ "$SSH_ACT" = 0 ] && [ "$VNC_RUN" = 1 ]; then
     warn "VNC (wayvnc) fut, de az SSH ki van kapcsolva"
 elif [ "$VNC_ON" = "true" ]; then
-    if [ "$VNC_RUN" = 1 ]; then
-        ok "Távoli képernyő (VNC) fut (csak 127.0.0.1:5900, SSH-alagúton)"
+    if [ "$VNC_RUN" = 1 ] && [ "$VNC_REACH" = 1 ]; then
+        ok "Távoli képernyő (VNC) fut és elérhető (csak 127.0.0.1:5900, SSH-alagúton)"
+    elif [ "$VNC_RUN" = 1 ]; then
+        err "VNC (wayvnc) fut, de nem érhető el a 127.0.0.1:5900 címen"
     elif [ "$SSH_ACT" = 0 ]; then
         ok "Távoli képernyő (VNC) áll (SSH kikapcsolva)"
     elif pgrep -u "$U" -x labwc >/dev/null 2>&1; then
-        warn "VNC be van kapcsolva a settings.json-ban, de a wayvnc nem fut"
+        err "VNC be van kapcsolva a settings.json-ban, de nem érhető el (a wayvnc nem fut)"
     else
         ok "Távoli képernyő (VNC) engedélyezve (labwc munkamenetben indul)"
     fi

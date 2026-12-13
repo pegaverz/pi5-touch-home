@@ -136,7 +136,9 @@ def reload_session():
         _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5)
         _run(["pkill", "-u", uid, "-x", "squeekboard"], 5)
     _run(["pkill", "-u", uid, "-x", "lisgd"], 5)
-    _log("frissítés után: labwc, waybar, billentyűhang, teljes képernyő figyelő, kézmozdulatok és hangszóró újratöltve")
+    if os.path.isfile(os.path.join(APP, "vnc_guard.py")):
+        _run([sys.executable, os.path.join(APP, "vnc_guard.py"), "--ensure"], 10)
+    _log("frissítés után: labwc, waybar, billentyűhang, teljes képernyő figyelő, kézmozdulatok, VNC figyelő és hangszóró újratöltve")
 
 
 def maybe_reload_async():

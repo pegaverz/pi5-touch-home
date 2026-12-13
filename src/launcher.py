@@ -284,6 +284,7 @@ import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 pth_toast = _optional_import("toast")
 import updates as pth_updates  # noqa: E402
+pth_vnc_guard = _optional_import("vnc_guard")
 import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
@@ -1692,6 +1693,8 @@ class Launcher(Gtk.Application):
             GLib.timeout_add_seconds(7, self._run_preload)
             # Frissítés után a többi komponens (labwc, waybar, billentyűhang, hangszóró) is újratöltődik
             GLib.timeout_add_seconds(3, lambda: (pth_post_update.maybe_reload_async(), False)[1])
+            if pth_vnc_guard is not None:
+                GLib.timeout_add_seconds(5, lambda: (pth_vnc_guard.ensure_guard_running_async(), False)[1])
             if pth_android.is_installed():
                 pth_android.sync_media_volume_async()
             if bool((SETTINGS.get("android") or {}).get("autostart", False)) and pth_android.is_installed():
