@@ -2409,7 +2409,7 @@ app-update)
            rgit clean -q -ffdx >/dev/null 2>&1; then
             if [ -f "$APP_REPO/config.sh" ] && bash -n "$APP_REPO/config.sh" 2>/dev/null; then
                 echo "== visszaállítás: $PREV_SHA config.sh ==" >>"$APP_LOG"
-                ( cd / && SUDO_USER="$TARGET_U" bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- || rb_ok=0
+                ( cd / && SUDO_USER="$TARGET_U" PTH_NO_REBOOT_HINT=1 bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- || rb_ok=0
             fi
             printf '%s\n' "$PREV_SHA" > "$APP_INSTALLED"; chmod 644 "$APP_INSTALLED"
         else
@@ -2586,7 +2586,7 @@ app-update)
     echo "== $(date '+%F %T') config.sh: $CHAN $REF ($NEW_SHA) ==" >>"$APP_LOG"
     # Saját munkamenetben (setsid), háttérben: a megszakítás így azonnal kezelhető (wait),
     # és az egész config.sh folyamatcsoport leállítható; a zárat (9) nem örökli.
-    ( cd / && SUDO_USER="$TARGET_U" exec setsid bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- &
+    ( cd / && SUDO_USER="$TARGET_U" PTH_NO_REBOOT_HINT=1 exec setsid bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- &
     CFG_PID=$!
     CFG_RC=0
     wait "$CFG_PID" || CFG_RC=$?

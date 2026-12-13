@@ -247,7 +247,7 @@ CLOUD_DISABLED_BEFORE=0
 if [ -f "$CLOUD_DISABLED_FILE" ]; then
     CLOUD_DISABLED_BEFORE=1
 fi
-bash "$SRC/config.sh"
+PTH_NO_REBOOT_HINT=1 bash "$SRC/config.sh"
 if [ "$CLOUD_DISABLED_BEFORE" = 0 ] && [ -f "$CLOUD_DISABLED_FILE" ]; then
     SETUP_CREATED_CLOUD_DISABLED=1
 fi

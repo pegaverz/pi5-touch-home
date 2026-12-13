@@ -1432,12 +1432,17 @@ if [ -s "$ERR_TMP" ]; then
 fi
 rm -f "$ERR_TMP"
 
-echo
-echo "================================================================"
 if [ "$USB_OK" = 1 ]; then
-    echo " Felület beállítva. Indítsd újra:   sudo reboot"
+    if [ "${PTH_NO_REBOOT_HINT:-0}" != 1 ]; then
+        echo
+        echo "================================================================"
+        echo " Felület beállítva. Indítsd újra:   sudo reboot"
+        echo "================================================================"
+    fi
 else
+    echo
+    echo "================================================================"
     warn "Felület beállítva, de NE indítsd újra: hiányzik az usb_max_current_enable=1"
     warn "a $FW_CFG-ből: sudo nano $FW_CFG → az utolsó [all] részbe."
+    echo "================================================================"
 fi
-echo "================================================================"
