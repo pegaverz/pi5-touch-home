@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import nav as pth_nav
@@ -1447,6 +1448,23 @@ def sync_night_mode(settings_path=None, home_dir=None):
     arg = night_mode_for_settings(settings_path=settings_path, home_dir=home_dir)
     rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-night", arg], timeout=20)
     return rc == 0
+
+
+def sync_media_volume():
+    """Maximumra állítja a futó Android belső médiahangerejét (nem indít és nem ébreszt)."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER) or not is_installed():
+        return True
+    rc, _, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-volume", "max"], timeout=20)
+    return rc == 0
+
+
+def sync_media_volume_async():
+    """Háttérszálon maximumra állítja a futó Android belső médiahangerejét."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER) or not is_installed():
+        return None
+    t = threading.Thread(target=sync_media_volume, daemon=True)
+    t.start()
+    return t
 
 
 def set_app_enabled(pkg, enabled):

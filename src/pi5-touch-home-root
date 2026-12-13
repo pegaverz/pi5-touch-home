@@ -48,6 +48,7 @@
 #   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
 #   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / netd ellenőrzése és gyógyítása
 #   pi5-touch-home-root waydroid-night yes|no        Futó Waydroid éjszakai mód (cmd uimode night yes/no)
+#   pi5-touch-home-root waydroid-volume [max]      Futó Waydroid médiahangereje maximumra (STREAM_MUSIC)
 #   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
 #                                                    throttled, órajel, config, hő); a nyers vcgencmd
 #                                                    nincs a sudoersben
@@ -990,6 +991,17 @@ exit 1
 '
 }
 
+android_media_max_snippet() {
+    cat <<'EOF'
+VOL_PAIR="$(cmd media_session volume --stream 3 --get 2>/dev/null | tr -d '\r' | sed -n 's/.*volume is \([0-9][0-9]*\) in range \[[0-9][0-9]*\.\.\([0-9][0-9]*\)\].*/\1 \2/p' | head -n1)"
+CUR_VOL="${VOL_PAIR%% *}"
+MAX_VOL="${VOL_PAIR##* }"
+if [ -n "$MAX_VOL" ] && [ "$CUR_VOL" != "$MAX_VOL" ]; then
+    cmd media_session volume --stream 3 --set "$MAX_VOL" >/dev/null 2>&1 || true
+fi
+EOF
+}
+
 android_tune_run() {
     local u uh sf target_dpi st was_frozen=0 t0 plan_out want_dis keep_en host_tz
     u="$(resolve_target_user "${1:-}")" || exit $?
@@ -1078,6 +1090,7 @@ case \"\$CUR_NIGHT\" in
     *\": \$WANT_NIGHT\"*) ;;
     *) cmd uimode night \"\$WANT_NIGHT\" >/dev/null 2>&1 || true ;;
 esac
+$(android_media_max_snippet)
 
 FORCED_SZ=\"\$(settings get global display_size_forced 2>/dev/null | tr -d '\r\n')\"
 if [ -n \"\$FORCED_SZ\" ] && [ \"\$FORCED_SZ\" != \"null\" ]; then
@@ -2786,6 +2799,21 @@ case \"\$CUR_NIGHT\" in
 esac
 " >/dev/null 2>&1 || exit 0
     ;;
+waydroid-volume)
+    [ "$#" -le 2 ] || { echo "használat: pi5-touch-home-root waydroid-volume [max]" >&2; exit 64; }
+    VOL_ARG="${2:-max}"
+    case "$VOL_ARG" in
+        max) ;;
+        *) echo "használat: pi5-touch-home-root waydroid-volume [max]" >&2; exit 64 ;;
+    esac
+    command -v waydroid >/dev/null 2>&1 || exit 0
+    [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || exit 0
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    wd_lock 10 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    android_boot_completed || exit 0
+    android_attach_sh "$(android_media_max_snippet)" >/dev/null 2>&1 || exit 0
+    ;;
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64
     command -v waydroid >/dev/null 2>&1 || exit 1
@@ -2900,7 +2928,7 @@ backlight)
     echo "ok $PCT_BL"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-night yes|no | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac
