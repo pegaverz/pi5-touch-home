@@ -308,6 +308,8 @@ class AppSwitcher:
         )
         self.win.set_hide_on_close(True)
         self.win.connect("close-request", self._on_close_req)
+        self._activated_once = False
+        self.win.connect("notify::is-active", self._on_active_changed)
 
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
@@ -408,6 +410,19 @@ class AppSwitcher:
     def _on_close_req(self, *_):
         self.close()
         return True
+
+    def _on_active_changed(self, *_):
+        if self.win is None:
+            return
+        if self.win.is_active():
+            self._activated_once = True
+        elif self.visible and self._activated_once:
+            GLib.timeout_add(120, self._close_if_inactive)
+
+    def _close_if_inactive(self):
+        if self.visible and self.win is not None and not self.win.is_active():
+            self.close()
+        return False
 
     def _on_key(self, _ctl, keyval, _code, _state):
         if keyval == Gdk.KEY_Escape:
@@ -721,6 +736,7 @@ class AppSwitcher:
         self.set_theme(self.app.current_ds_theme())
         self.apply_nav_align()
         self.visible = True
+        self._activated_once = False
         self._populate()
         self.backdrop.remove_css_class("is-open")
         size = os.environ.get("PTH_SIZE")

@@ -420,7 +420,8 @@ class AndroidHeader:
     def refresh(self):
         if not self._layer_mode or self.win is None:
             return
-        sw_open = bool(getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible())
+        sw = getattr(self.app, "app_switcher", None)
+        sw_open = bool(sw and sw.is_visible() and (sw.win is None or sw.win.is_active()))
         wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
         show = should_show_header(self._enabled, wins, switcher_open=sw_open)
         if not show:
