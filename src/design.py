@@ -996,11 +996,6 @@ tooltip label {{
 #custom-close:hover {{
     background-color: {wb_close_press};
 }}
-#custom-home.active, #custom-home.active:hover {{
-    background-color: {wb_active_bg};
-    border-color: {wb_active_border};
-    background-image: url("{icon_dir}/nav_home_active.svg");
-}}
 #custom-switcher.active, #custom-switcher.active:hover {{
     background-color: {wb_active_bg};
     border-color: {wb_active_border};
@@ -1020,7 +1015,6 @@ def waybar_icon_specs(theme_name, accent=None):
     return (
         ("nav_back.svg", "nav_back", pal["wb_fg"]),
         ("nav_home.svg", "nav_home", pal["wb_fg"]),
-        ("nav_home_active.svg", "nav_home", pal["wb_active_fg"]),
         ("nav_switcher.svg", "nav_switcher", pal["wb_fg"]),
         ("nav_switcher_active.svg", "nav_switcher", pal["wb_active_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["wb_fg"]),

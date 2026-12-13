@@ -83,8 +83,9 @@ def notify_watchers():
 def module_payload(kind, launcher_state, windows):
     """Előállítja a waybar custom modul JSON objektumát."""
     if kind == "home":
-        vis = pth_toplevels.is_home_visible(launcher_state, windows)
-        return {"text": "\u200b", "tooltip": "Kezdőlap", "class": "active" if vis else "inactive"}
+        # A Kezdőlap gomb nem kap állandó aktív kiemelést, hogy megjelenése
+        # egységes maradjon a Vissza / Appváltó / Billentyűzet gombokkal.
+        return {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"}
     if kind == "switcher":
         is_open = bool((launcher_state or {}).get("switcher_open"))
         return {"text": "\u200b", "tooltip": "Appváltó", "class": "active" if is_open else "inactive"}

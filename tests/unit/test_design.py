@@ -137,8 +137,10 @@ class TestPalette(unittest.TestCase):
                             for mod in ("#custom-back", "#custom-home", "#custom-switcher",
                                         "#custom-kb", "#custom-close", "#custom-quick"):
                                 self.assertIn(mod, css)
-                            self.assertIn("#custom-home.active", css)
-                            self.assertIn("/tmp/wb-icons/nav_home_active.svg", css)
+                            self.assertNotIn("#custom-home.active", css)
+                            self.assertNotIn("/tmp/wb-icons/nav_home_active.svg", css)
+                            self.assertIn("#custom-home:hover", css)
+                            self.assertIn("#custom-switcher.active", css)
                             pal = design.palette(name, acc)
                             self.assertIn(pal["wb_bg"], css)
                             self.assertIn(pal["wb_active_bg"], css)
@@ -148,7 +150,7 @@ class TestPalette(unittest.TestCase):
                             elif align == "left":
                                 self.assertIn("#custom-back { margin-left:", css)
         specs = design.waybar_icon_specs("dark", "teal")
-        self.assertEqual(len(specs), 10)
+        self.assertEqual(len(specs), 9)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
                 rendered = design.icon_svg(f.read(), color, 28)

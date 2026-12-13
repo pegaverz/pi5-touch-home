@@ -61,7 +61,7 @@ class TestWaybarNav(unittest.TestCase):
         st_qs = {"page": "home", "switcher_open": False, "qs_open": True}
         wins_open = [{"id": 1, "app_id": "chromium", "title": "YouTube", "active": True, "minimized": False}]
 
-        self.assertEqual(waybar_nav.module_payload("home", st_home, []), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "active"})
+        self.assertEqual(waybar_nav.module_payload("home", st_home, []), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"})
         self.assertEqual(waybar_nav.module_payload("home", st_set, []), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"})
         self.assertEqual(waybar_nav.module_payload("home", st_home, wins_open), {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"})
         self.assertEqual(waybar_nav.module_payload("switcher", st_sw, []), {"text": "\u200b", "tooltip": "Appváltó", "class": "active"})
