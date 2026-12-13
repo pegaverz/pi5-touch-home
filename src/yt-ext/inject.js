@@ -50,22 +50,78 @@
     );
   } catch (_) {}
 
+  const hookedPlayers = new WeakSet();
+  let capTimer = 0;
+
   const capPlayer = () => {
     try {
       const p = document.getElementById("movie_player");
-      if (p && typeof p.setPlaybackQualityRange === "function") {
+      if (!p) {
+        return false;
+      }
+      if (typeof p.setPlaybackQualityRange === "function") {
         p.setPlaybackQualityRange("small", "hd720");
       }
-      if (p && typeof p.getPlaybackQuality === "function" && typeof p.setPlaybackQuality === "function") {
+      if (typeof p.getPlaybackQuality === "function" && typeof p.setPlaybackQuality === "function") {
         const q = p.getPlaybackQuality();
         if (q === "hd1080" || q === "hd1440" || q === "hd2160" || q === "highres") {
           p.setPlaybackQuality("hd720");
         }
       }
-    } catch (_) {}
+      if (!hookedPlayers.has(p) && typeof p.addEventListener === "function") {
+        hookedPlayers.add(p);
+        p.addEventListener("onStateChange", (st) => {
+          // -1: unstarted, 1: playing, 3: buffering, 5: cued
+          if (st === -1 || st === 1 || st === 3 || st === 5) {
+            capPlayer();
+          }
+        });
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   };
 
-  window.addEventListener("yt-navigate-finish", capPlayer, true);
-  window.addEventListener("DOMContentLoaded", capPlayer, true);
-  setInterval(capPlayer, 3000);
+  let observer = null;
+  const watchForPlayer = () => {
+    if (capPlayer()) {
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      return;
+    }
+    if (observer || typeof MutationObserver === "undefined") {
+      return;
+    }
+    const root = document.documentElement || document.body;
+    if (!root) {
+      return;
+    }
+    observer = new MutationObserver(() => {
+      if (capPlayer() && observer) {
+        observer.disconnect();
+        observer = null;
+      }
+    });
+    observer.observe(root, { childList: true, subtree: true });
+  };
+
+  const scheduleCap = () => {
+    watchForPlayer();
+    if (capTimer) {
+      clearTimeout(capTimer);
+    }
+    capTimer = setTimeout(() => {
+      capTimer = 0;
+      watchForPlayer();
+    }, 1000);
+  };
+
+  window.addEventListener("yt-navigate-finish", scheduleCap, true);
+  window.addEventListener("yt-page-data-updated", scheduleCap, true);
+  window.addEventListener("yt-player-updated", scheduleCap, true);
+  window.addEventListener("DOMContentLoaded", scheduleCap, true);
+  scheduleCap();
 })();

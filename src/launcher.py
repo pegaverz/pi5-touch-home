@@ -92,8 +92,7 @@ def android_app(pkg):
 
 def spawn(cmd):
     try:
-        subprocess.Popen(cmd, start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pth_settings.spawn_detached(cmd)
         return True
     except FileNotFoundError:
         return False
@@ -1423,12 +1422,59 @@ class Launcher(Gtk.Application):
         self._android_op_busy = False
         self._vcg_prefix = None
         self._clk_static_cfg = None
+        self._power_low = False
 
     def do_shutdown(self):
-        # kilépéskor a háttérfigyelő pactl subscribe folyamata se maradjon árván
-        mon = getattr(self, "audio_monitor", None)
-        if mon is not None:
-            mon.stop(timeout=0.5)
+        # Kilépéskor minden háttérfigyelőt, futtatót és gyermekfolyamatot tisztán leállítunk
+        for fn in (
+            lambda: getattr(self, "audio_monitor", None) and self.audio_monitor.stop(timeout=0.5),
+            lambda: getattr(self, "android_sleep", None) and self.android_sleep.stop(timeout=0.5),
+            lambda: getattr(self, "mpris", None) and self.mpris.stop(),
+            lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
+            lambda: (
+                getattr(self, "brightness_ctl", None)
+                and getattr(self.brightness_ctl, "gamma", None)
+                and self.brightness_ctl.gamma.close()
+            ),
+        ):
+            try:
+                fn()
+            except Exception:
+                pass
+        for comp_name in ("vol_popover", "quick_settings"):
+            comp = getattr(self, comp_name, None)
+            if comp is None:
+                continue
+            for step in (
+                lambda c=comp: getattr(c, "throttler", None) and c.throttler.cancel(),
+                lambda c=comp: getattr(c, "runner", None) and c.runner.stop(timeout=0.5),
+            ):
+                try:
+                    step()
+                except Exception:
+                    pass
+        try:
+            self._trial_stop_load()
+        except Exception:
+            pass
+        alarm_p = getattr(self, "alarm_proc", None)
+        self.alarm_proc = None
+        if alarm_p is not None and alarm_p.poll() is None:
+            try:
+                alarm_p.terminate()
+                alarm_p.wait(timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    alarm_p.kill()
+                except OSError:
+                    pass
+        sf = getattr(self, "settings_frame", None)
+        clean_p = getattr(sf, "_clean_proc", None) if sf is not None else None
+        if clean_p is not None and clean_p.poll() is None:
+            try:
+                clean_p.terminate()
+            except OSError:
+                pass
         Gtk.Application.do_shutdown(self)
 
     # ---------- indulás ----------
@@ -3227,6 +3273,8 @@ class Launcher(Gtk.Application):
 
         run_async(["wlrctl", "toplevel", "list"], done, 2)
 
+    HOME_POWER_POLL_S = 15.0
+
     def _poll_power(self, force=False):
         cur_p = self.stack.get_visible_child_name()
         temp = read_int("/sys/class/thermal/thermal_zone0/temp")
@@ -3236,7 +3284,16 @@ class Launcher(Gtk.Application):
                                   "visszaállt automatikusra")
         if not force and cur_p not in ("home", "settings"):
             return True
-        self._last_power_poll = time.monotonic()
+        now_m = time.monotonic()
+        if (
+            not force
+            and cur_p == "home"
+            and not getattr(self, "_power_low", False)
+            and self._last_power_poll > 0.0
+            and (now_m - self._last_power_poll) < self.HOME_POWER_POLL_S
+        ):
+            return True
+        self._last_power_poll = now_m
 
         def done(_rc, out, _err):
             volt, thr = None, None
@@ -3268,10 +3325,13 @@ class Launcher(Gtk.Application):
             self.gpu_clock = (int(gnow_hz) // 1_000_000 if gnow_hz.isdigit() else None,
                               int(gset_mhz) if gset_mhz.isdigit() else None)
             if volt is None:
+                low_thr = bool(thr is not None and thr & 0x1)
+                self._power_low = low_thr
                 if hasattr(self, "st_power_btn"):
-                    self.st_power_btn.set_visible(bool(thr is not None and thr & 0x1))
+                    self.st_power_btn.set_visible(low_thr)
                 return
             low = volt < LOW_VOLT or (thr is not None and thr & 0x1)
+            self._power_low = bool(low)
             if hasattr(self, "st_power_btn"):
                 self.st_power.set_label(f"Alacsony táp ({volt:.2f} V)".replace(".", ","))
                 self.st_power_btn.set_visible(low)
@@ -3279,16 +3339,22 @@ class Launcher(Gtk.Application):
             # a látható kategóriát a keret 5 mp-es ütemezője frissíti; itt csak a sáv
             if self.stack.get_visible_child_name() == "settings":
                 self.settings_frame.refresh_rail()
+        if self._vcg_prefix == VCG_ROOT:
+            run_async(["sudo", "-n", ROOT_HELPER, "vcgencmd", "poll"], done, 10)
+            return True
         if self._vcg_prefix:
             vcmd = (f"V='{self._vcg_prefix}'; $V pmic_read_adc EXT5V_V; $V get_throttled; "
                     "$V measure_clock arm | sed s/^/arm_/; $V measure_clock v3d | sed s/^/v3d_/")
         else:
             # A /dev/vcio sokszor csak rootnak írható: akkor a root segéd fix, csak olvasó
-            # vcgencmd lekérdezései (a nyers vcgencmd nincs a sudoersben)
+            # vcgencmd lekérdezései egyetlen kötegelt hívásban (a nyers vcgencmd nincs a sudoersben)
             vcmd = (f"V=vcgencmd; $V get_throttled >/dev/null 2>&1 || V='{VCG_ROOT}'; "
-                    "echo PTH_VCG=$V; $V pmic_read_adc EXT5V_V; $V get_throttled; "
+                    'echo "PTH_VCG=$V"; '
+                    'if [ "$V" = "vcgencmd" ]; then '
+                    "$V pmic_read_adc EXT5V_V; $V get_throttled; "
                     "$V measure_clock arm | sed s/^/arm_/; $V get_config arm_freq; "
-                    "$V measure_clock v3d | sed s/^/v3d_/; $V get_config v3d_freq")
+                    "$V measure_clock v3d | sed s/^/v3d_/; $V get_config v3d_freq; "
+                    "else $V poll_init; fi")
         run_async(["sh", "-c", vcmd], done, 10)
         return True
 

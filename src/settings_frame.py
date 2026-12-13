@@ -681,7 +681,16 @@ class SettingsFrame:
                 try:
                     self._clean_proc_t0 = time.monotonic()
                     proc = subprocess.Popen(cmd, start_new_session=True)
-                    GLib.child_watch_add(proc.pid, self._on_clean_proc_exit)
+                    self._clean_proc = proc
+
+                    def _wait_clean(p=proc):
+                        try:
+                            rc = p.wait()
+                        except OSError:
+                            rc = 1
+                        GLib.idle_add(self._on_clean_proc_done, p, rc)
+
+                    threading.Thread(target=_wait_clean, daemon=True).start()
                     return
                 except OSError:
                     pass
@@ -697,13 +706,10 @@ class SettingsFrame:
             GLib.source_remove(self._clean_src)
         self._clean_src = GLib.timeout_add_seconds(1, self._clean_tick)
 
-    def _on_clean_proc_exit(self, _pid, status):
+    def _on_clean_proc_done(self, proc, rc):
+        if getattr(self, "_clean_proc", None) is proc:
+            self._clean_proc = None
         dt = time.monotonic() - getattr(self, "_clean_proc_t0", 0.0)
-        rc = 0
-        try:
-            rc = os.waitstatus_to_exitcode(status)
-        except Exception:
-            rc = 1 if status else 0
         if rc != 0 and dt < 5.0:
             self._start_clean_page_fallback()
             return False
@@ -712,6 +718,13 @@ class SettingsFrame:
         if hasattr(self.app, "show_toast"):
             self.app.show_toast("Képernyő feloldva", "qs_clean")
         return False
+
+    def _on_clean_proc_exit(self, _pid, status):
+        try:
+            rc = os.waitstatus_to_exitcode(status)
+        except Exception:
+            rc = 1 if status else 0
+        return self._on_clean_proc_done(getattr(self, "_clean_proc", None), rc)
 
     def _clean_paint(self):
         self.clean_count.set_label(str(self._clean_left))
@@ -733,6 +746,12 @@ class SettingsFrame:
         if self._clean_src:
             GLib.source_remove(self._clean_src)
             self._clean_src = 0
+        proc = getattr(self, "_clean_proc", None)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
         self._clean_finish()
 
     def _clean_finish(self):

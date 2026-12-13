@@ -2819,6 +2819,22 @@ vcgencmd)
     shift
     for _a in "$@"; do [[ "$_a" =~ ^[A-Za-z0-9_]{1,32}$ ]] || { echo "érvénytelen vcgencmd paraméter" >&2; exit 64; }; done
     case "$*" in
+        "poll")
+            "$VC" pmic_read_adc EXT5V_V || true
+            "$VC" get_throttled || true
+            "$VC" measure_clock arm 2>/dev/null | sed 's/^/arm_/' || true
+            "$VC" measure_clock v3d 2>/dev/null | sed 's/^/v3d_/' || true
+            exit 0
+            ;;
+        "poll_init")
+            "$VC" pmic_read_adc EXT5V_V || true
+            "$VC" get_throttled || true
+            "$VC" measure_clock arm 2>/dev/null | sed 's/^/arm_/' || true
+            "$VC" get_config arm_freq || true
+            "$VC" measure_clock v3d 2>/dev/null | sed 's/^/v3d_/' || true
+            "$VC" get_config v3d_freq || true
+            exit 0
+            ;;
         "get_throttled"|"measure_temp"|"pmic_read_adc"|"pmic_read_adc EXT5V_V"|"pmic_read_adc VDD_CORE_V"|\
         "measure_clock arm"|"measure_clock v3d"|"measure_clock core"|"measure_volts core"|\
         "get_config arm_freq"|"get_config v3d_freq"|"get_config over_voltage_delta") ;;

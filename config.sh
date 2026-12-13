@@ -390,6 +390,9 @@ FIRST=1
 while true; do
     MODE="$(cat "$HOME/.pi5-touch-home-mode" 2>/dev/null || echo panel)"
     echo panel > "$HOME/.pi5-touch-home-mode"
+    if [ -f "$CACHE/session.log" ] && [ "$(wc -c < "$CACHE/session.log" 2>/dev/null || echo 0)" -ge 1048576 ]; then
+        mv -f "$CACHE/session.log" "$CACHE/session.log.1" 2>/dev/null || true
+    fi
     echo "$(date '+%F %T') indul: $MODE" >> "$CACHE/session.log"
     if [ "$FIRST" = 1 ]; then
         FIRST=0
@@ -589,12 +592,12 @@ put_file "$APP/labwc/autostart" 644 <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
-sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
-sh -c 'sleep 3; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/osk_proxy.py; sleep 2; done' >/dev/null 2>&1 &
+sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 3; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/osk_proxy.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
-sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
-sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
-sh -c 'sleep 5; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/fullscreen_watch.py; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); /opt/pi5-touch-home/gestures.sh; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/keyclick.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 5; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/fullscreen_watch.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 EOF
 
 # Tartalék téma (FullHD-képpontban): a display.py a dizájnrendszerből (design.py) generálja

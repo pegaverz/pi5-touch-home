@@ -34,7 +34,16 @@ import toplevels as pth_toplevels
 
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
 RETRY_S = 10.0          # a figyelés újraindítása előtt (pl. alvó Android, hiba)
+RETRY_BACKOFF_STEPS = (1.0, 2.0, 5.0, 15.0, 30.0)
 FS_PREPARE_WAIT_S = 0.4  # várakozás W-A-0 után, hogy a hwcomposer leadja az új W×H buffert
+
+
+def next_retry_delay(failures):
+    """Exponenciális várakozás (1→2→5→15→30 mp), ha a stream.start() hibázik."""
+    idx = max(0, int(failures) - 1)
+    if idx >= len(RETRY_BACKOFF_STEPS):
+        return RETRY_BACKOFF_STEPS[-1]
+    return RETRY_BACKOFF_STEPS[idx]
 MAX_RECOVER = 3
 RECOVER_COOLDOWN_S = 1.5
 MODE_GRACE_S = 1.8      # ennyi ideig nem szól bele a friss módváltás után
@@ -422,6 +431,7 @@ def run():
         return 1
     stream = _Stream()
     retry_at = 0.0
+    start_failures = 0
     last_android_sz = None
     rec_attempts = 0
     last_rec_t = 0.0
@@ -482,8 +492,16 @@ def run():
             now = time.monotonic()
             if front is not None and not stream.alive() and now >= retry_at:
                 if stream.start():
+                    start_failures = 0
                     log("figyelés indul: " + str(front.get("app_id")))
+                else:
+                    start_failures += 1
+                    delay = next_retry_delay(start_failures)
+                    retry_at = now + delay
+                    if start_failures <= len(RETRY_BACKOFF_STEPS):
+                        log(f"figyelés indítása sikertelen ({start_failures}. próba), újrapróbálás {delay:.0f} mp múlva")
             elif front is None:
+                start_failures = 0
                 last_android_sz = None
                 rec_attempts = 0
                 logged_give_up = False

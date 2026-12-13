@@ -648,10 +648,13 @@ class AppSwitcher:
         self.close()
         if kind == "android":
             andr = os.path.join(here, "android.py")
-            import subprocess
-            subprocess.Popen(["sh", "-c", 'python3 "$1" close-active; sleep 1; python3 "$1" launch "$2"',
-                              "pth-restart", andr, arg],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                pth_settings.spawn_detached(
+                    ["sh", "-c", 'python3 "$1" close-active; sleep 1; python3 "$1" launch "$2"',
+                     "pth-restart", andr, arg],
+                )
+            except OSError:
+                pass
             return
         info = None
         for cand in (arg + ".desktop", PROC_ALIASES.get(arg.lower(), arg) + ".desktop"):

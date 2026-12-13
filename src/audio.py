@@ -222,22 +222,64 @@ class AudioMonitor:
     - Sink/server változáskor meghívja az on_change callbacket (UI élő frissítés).
     """
 
-    def __init__(self, get_auto_switch, on_change=None):
+    def __init__(self, get_auto_switch, on_change=None, debounce_s=0.25, max_wait_s=1.0):
         self._get_auto_switch = get_auto_switch
         self._on_change = on_change
+        self._debounce_s = max(0.01, float(debounce_s))
+        self._max_wait_s = max(self._debounce_s, float(max_wait_s))
         self._stop_evt = threading.Event()
         self._proc = None
         self._known_bt_sinks = set()
         self._lock = threading.Lock()
+        self._debounce_cond = threading.Condition()
+        self._dirty_at = None
+        self._first_dirty = None
         self._last_notify = 0.0
+        self._check_thread = threading.Thread(target=self._debounce_loop, daemon=True)
+        self._check_thread.start()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
     def stop(self, timeout=2.0):
-        """Leállítja a figyelést: a `pactl subscribe` folyamat is kilép."""
+        """Leállítja a figyelést: a `pactl subscribe` folyamat és a munkaszálak is kilépnek."""
         self._stop_evt.set()
+        with self._debounce_cond:
+            self._debounce_cond.notify_all()
         _stop_proc(self._proc)
-        self._thread.join(timeout=timeout)
+        half = max(0.1, float(timeout) / 2.0)
+        self._thread.join(timeout=half)
+        self._check_thread.join(timeout=half)
+
+    def _schedule_check(self):
+        """Összevonja a gyorsan egymás után érkező pactl eseményeket egyetlen lekérdezéssé."""
+        now_t = time.monotonic()
+        with self._debounce_cond:
+            if self._first_dirty is None:
+                self._first_dirty = now_t
+            self._dirty_at = now_t + self._debounce_s
+            self._debounce_cond.notify()
+
+    def _debounce_loop(self):
+        while True:
+            with self._debounce_cond:
+                while not self._stop_evt.is_set() and self._dirty_at is None:
+                    self._debounce_cond.wait()
+                if self._stop_evt.is_set():
+                    break
+                while not self._stop_evt.is_set() and self._dirty_at is not None:
+                    deadline = min(self._dirty_at, self._first_dirty + self._max_wait_s)
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._debounce_cond.wait(timeout=rem)
+                if self._stop_evt.is_set():
+                    break
+                self._dirty_at = None
+                self._first_dirty = None
+            try:
+                self._check_transitions()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _notify(self):
         if self._on_change:
@@ -283,9 +325,7 @@ class AudioMonitor:
                         break
                     ln = raw.lower()
                     if " on sink " in ln or " on server " in ln or " on card " in ln:
-                        # Rövid összevonás, hogy a sink/card esemény-sorozat lecsengjen
-                        time.sleep(0.25)
-                        self._check_transitions()
+                        self._schedule_check()
                 _stop_proc(p)
                 p.stdout.close()
             except OSError:

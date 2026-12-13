@@ -58,10 +58,18 @@ TPL = os.environ.get("PTH_TPL", "/opt/pi5-touch-home")
 WLR_RANDR = os.environ.get("PTH_WLR_RANDR", "wlr-randr")
 
 
+LOG_MAX_BYTES = 1024 * 1024
+
+
 # ---------------- segédek ----------------
 def log(msg):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        try:
+            if os.path.getsize(LOG) >= LOG_MAX_BYTES:
+                os.replace(LOG, LOG + ".1")
+        except OSError:
+            pass
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(time.strftime("%F %T ") + msg + "\n")
     except OSError:
@@ -703,8 +711,14 @@ def sync_android_density(async_if_stopped=False):
         return
     cmd = ["sudo", "-n", root_helper, "android-tune"]
     if async_if_stopped:
-        subprocess.Popen(cmd, start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            if pth_settings is not None:
+                pth_settings.spawn_detached(cmd)
+            else:
+                subprocess.Popen(cmd, start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
     else:
         run(cmd, 15)
 

@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -583,6 +584,35 @@ def safe_hostname():
 
 def library_dir(home=None):
     return os.path.join(home or os.path.expanduser("~"), LIBRARY_NAME)
+
+
+def _reap_child(proc):
+    try:
+        proc.wait()
+    except OSError:
+        pass
+
+
+def spawn_detached(
+    cmd,
+    *,
+    start_new_session=True,
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    env=None,
+):
+    """Indít egy háttérfolyamatot és egy daemon-szálon el is takarítja (nincs <defunct> zombi)."""
+    proc = subprocess.Popen(
+        cmd,
+        start_new_session=start_new_session,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        env=env,
+    )
+    threading.Thread(target=_reap_child, args=(proc,), daemon=True).start()
+    return proc
 
 
 def _cli(argv):

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import settings as pth_settings
 import toplevels as pth_toplevels
 
 
@@ -71,10 +72,9 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
 def notify_watchers():
     """Ébreszti a futó waybar_nav.py watch folyamatokat (azonnali UI frissítés)."""
     try:
-        subprocess.Popen(
+        pth_settings.spawn_detached(
             ["pkill", "-USR1", "-u", str(os.getuid()), "-f", r"waybar_nav\.py watch"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            start_new_session=False,
         )
     except OSError:
         pass

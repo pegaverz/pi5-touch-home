@@ -24,6 +24,7 @@ import tempfile
 import time
 
 import nav as pth_nav
+import settings as pth_settings
 
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
@@ -1051,11 +1052,19 @@ def _net_restart_flag_path(home_dir=None):
     return os.path.join(home, ".cache/pi5-touch-home/android-net-restart-attempted")
 
 
+NET_LOG_MAX_BYTES = 1024 * 1024
+
+
 def _log_net_heal(msg, home_dir=None):
     home = home_dir or _user_home()
     log_p = os.path.join(home, ".cache/pi5-touch-home/android-net.log")
     try:
         os.makedirs(os.path.dirname(log_p), exist_ok=True)
+        try:
+            if os.path.getsize(log_p) >= NET_LOG_MAX_BYTES:
+                os.replace(log_p, log_p + ".1")
+        except OSError:
+            pass
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         with open(log_p, "a", encoding="utf-8") as f:
             f.write(f"[{ts}] {msg}\n")
@@ -1101,12 +1110,7 @@ def _start_session_locked(timeout, on_progress):
         if on_progress:
             on_progress("Android indítása…")
         try:
-            subprocess.Popen(
-                ["waydroid", "session", "start"],
-                start_new_session=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            pth_settings.spawn_detached(["waydroid", "session", "start"])
         except OSError as e:
             return False, f"Android indítási hiba: {e}"
 
