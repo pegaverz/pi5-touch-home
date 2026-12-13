@@ -1,5 +1,13 @@
 # Változásnapló
 
+## Fejlesztői ág (`dev`) – Audit-javítások (2026-12-13)
+
+### Stabilitás, biztonság és erőforrások (1–7. audit-kör)
+- **Linux- és alkalmazásfrissítő:** izolált `systemd-run` (`Type=exec`) háttérfolyamat, `activating` állapot-követés, érthető hibanapló és újraindulás utáni állapot-visszaolvasás; `app-update` downgrade-tiltás és ág-ellenőrzés; `sys_fingerprint` bővítése a rendszer-unitokkal.
+- **Telepítő és rendszervédelem:** friss telepítő (`setup.sh`) `ERR` hibakezelés és visszagörgetés, `universe` és `snapd` ellenőrzés, atomi `greetd`/PAM-írás, `gir1.2-gtk-3.0` és `ddcutil` felvétele a `packages.txt`-be, dinamikus `lisgd`-felbontás és időzóna-megőrzés, szigorúbb root-segéd és symlink-védelem az eltávolítóban.
+- **Képernyő-billentyűzet és szálbiztonság:** `osk_proxy.py` FD-/buffer- és EOF CPU-javítások; `BrightnessController`, `AppSwitcher`, `MprisWatcher` és a beállításoldalak főszál-tehermentesítése; sorosított, megszakítható hangszóró-lejátszás (`speaker.py`) két gyors bemondásnál is biztos hangerő-visszaállítással.
+- **Háttér-erőforrások és biztonság:** `sudo`-mentes cgroup v2 `android_sleep` + eseményvezérelt Wayland ébresztés, zombi-takarítás (`spawn_detached`), kötegelt `vcgencmd poll`, tiszta `do_shutdown()`, eseményvezérelt `keyclick`/`audio`/`yt-ext`, naplórotáció, `speaker` TLS/CIDR és `app_icons` SSRF-védelem, `waydroid_input` dupla-BACK védelem, illetve időzítő futása alatti kikapcsolás- és újraindítás-tiltás.
+
 ## v0.3.0 – 2026-12-08
 
 ### Újdonságok és felület
