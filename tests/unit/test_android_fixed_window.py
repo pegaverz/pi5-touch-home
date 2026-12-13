@@ -99,6 +99,7 @@ class TestDisplayWindowRules(unittest.TestCase):
             on_xml_720 = display.android_window_rules_xml(1280, 720, 56, bar_h=44, settings_path=sp)
             self.assertIn('serverDecoration="no"', on_xml_720)
             self.assertIn('fixedPosition="yes"', on_xml_720)
+            self.assertIn('<action name="UnMaximize" />', on_xml_720)
             self.assertIn('<action name="MoveTo" x="0" y="44" />', on_xml_720)
             self.assertIn('<action name="ResizeTo" width="1280" height="620" />', on_xml_720)
 

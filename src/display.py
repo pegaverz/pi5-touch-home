@@ -414,6 +414,7 @@ def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_pat
         ch = max(200, hh - dh - bh)
         return (
             '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
+            '      <action name="UnMaximize" />\n'
             f'      <action name="MoveTo" x="0" y="{bh}" />\n'
             f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
             '    </windowRule>'
