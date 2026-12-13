@@ -399,6 +399,36 @@ else
     err "Hiányzik a pi5-touch-home-bt-reconnect.service felhasználói szolgáltatás"
 fi
 
+if [ -f /usr/lib/systemd/user/waybar.service ]; then
+    if [ -L /etc/systemd/user/waybar.service ] &&
+       [ "$(readlink /etc/systemd/user/waybar.service 2>/dev/null || true)" = /dev/null ]; then
+        ok "Rendszer waybar.service maszkolva (nem indul konfig nélküli felső sáv)"
+    else
+        err "A rendszer waybar.service nincs maszkolva (/etc/systemd/user/waybar.service – a config.sh javítja)"
+    fi
+fi
+if [ -f "$APP/display.py" ] && pgrep -u "$U" -x waybar >/dev/null 2>&1; then
+    WB_INFO="$(python3 - "$APP" "$(id -u "$U")" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import display
+procs = display.find_waybar_processes(uid=int(sys.argv[2]))
+own = [p for p in procs if p[1]]
+foreign = [p for p in procs if not p[1]]
+print(f"{len(own)} {len(foreign)}")
+PY
+)"
+    WB_OWN="${WB_INFO%% *}"
+    WB_FOR="${WB_INFO##* }"
+    if [ "${WB_FOR:-0}" -gt 0 ]; then
+        err "Idegen / konfig nélküli waybar folyamat fut ($WB_FOR db)"
+    elif [ "${WB_OWN:-0}" = 1 ]; then
+        ok "Pontosan egy saját waybar folyamat fut (alsó navigációs sáv)"
+    elif [ "${WB_OWN:-0}" -gt 1 ]; then
+        err "Több saját waybar folyamat fut egyszerre ($WB_OWN db)"
+    fi
+fi
+
 if [ -f "$SETTINGS_FILE" ] && python3 "$APP/settings.py" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
     ok "Beállításfájl érvényes ($SETTINGS_FILE)"
 else

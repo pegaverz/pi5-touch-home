@@ -611,7 +611,7 @@ put_file "$APP/labwc/autostart" 644 <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
-sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 -c "import sys; sys.path.insert(0, \"/opt/pi5-touch-home\"); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true; W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 3; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/osk_proxy.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
 sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); /opt/pi5-touch-home/gestures.sh; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
@@ -933,6 +933,23 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 EOF
 chmod 644 "$APP/waybar/style.css.new"
 mv -f "$APP/waybar/style.css.new" "$APP/waybar/style.css"
+
+# A rendszer alapértelmezett waybar.service user unitja (-c/-s nélkül, felül indítana
+# gyári sávot) ne indulhasson el a Pi5 Touch Home alsó navigációs sávja mellett.
+install -d -m 755 /etc/systemd/user
+ln -sfn /dev/null /etc/systemd/user/waybar.service
+rm -f "$H/.config/systemd/user/graphical-session.target.wants/waybar.service" \
+      "$H/.config/systemd/user/default.target.wants/waybar.service"
+U_UID_WB="$(id -u "$U")"
+if [ -S "/run/user/$U_UID_WB/bus" ]; then
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID_WB/bus" \
+        XDG_RUNTIME_DIR="/run/user/$U_UID_WB" \
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID_WB/bus" \
+        XDG_RUNTIME_DIR="/run/user/$U_UID_WB" \
+        systemctl --user stop waybar.service >/dev/null 2>&1 || true
+fi
+as_user python3 -c "import sys; sys.path.insert(0, '$APP'); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------
 log "dconf / squeekboard alapbeállítások"

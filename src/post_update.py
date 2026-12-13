@@ -120,6 +120,7 @@ def reload_session():
     _run(["systemctl", "--user", "try-restart", "pi5-touch-home-speaker.service"], 30)
     if _run(["systemctl", "--user", "is-active", "-q", "xdg-desktop-portal.service"], 5) == 0:
         _run(["systemctl", "--user", "try-restart", "xdg-desktop-portal.service"], 15)
+    _run(["systemctl", "--user", "stop", "waybar.service"], 5)
     _run([sys.executable, os.path.join(APP, "display.py"), "window-rules"], 30)
     if os.path.isfile(os.path.join(APP, "system_theme.py")):
         _run([sys.executable, os.path.join(APP, "system_theme.py"), "sync"], 25)
@@ -127,6 +128,7 @@ def reload_session():
     if pid:
         _run(["labwc", "--reconfigure"], 5, env=dict(os.environ, LABWC_PID=str(pid)))
     _run(["pkill", "-u", uid, "-x", "waybar"], 5)
+    _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "waybar_nav[.]py")], 5)
     # Csak maga a python folyamat (az autostart „sh -c … keyclick.py” hurka marad, újraindítja)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "keyclick[.]py")], 5)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "fullscreen_watch[.]py")], 5)

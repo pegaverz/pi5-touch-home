@@ -5,6 +5,7 @@
 - **WiFi energiatakarékosság kikapcsolása:** a `config.sh` idempotens NetworkManager drop-int ír (`/etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf`, `wifi.powersave = 2`) a rendszer alapfájljának felülírása nélkül, élőben kapcsolatbontás nélkül kikapcsolja (`iw dev wlan0 set power_save off`), az eltávolító törli, a `pi5-touch-home-check` pedig ellenőrzi.
 - **Közös napállás-alapú témaforrás:** a `design.py` közös `resolve_current_theme` / `sun_events` feloldása határozza meg a témát a launcher, a `labwc` ablakfejléc, a `waybar` alsó sáv, az osztó és a `live_smoke.py` számára (a korábbi `7 <= hr < 18` becslés megszűnt).
 - **Sötét mód az appokban:** új `src/system_theme.py` modul szinkronizálja a `gsettings` (`color-scheme`, `gtk-theme`), az `xdg-desktop-portal` (`labwc-portals.conf` a Chromium/PWA-k számára, erőltetett sötétítés nélkül) és a futó/induló Android (`pi5-touch-home-root waydroid-night yes|no`, `android-tune`, ébresztés) sötét/világos állapotát indításkor, frissítés után és témaváltáskor.
+- **Waybar védelem:** a rendszer gyári `waybar.service` user unitja maszkolva van (`/etc/systemd/user/waybar.service → /dev/null`), és a `display.py` / `post_update.py` / `config.sh` / `check` / `live_smoke.py` leállítja, illetve jelzi az esetleges konfig nélküli vagy idegen `waybar` folyamatokat, hogy mindig csak egyetlen saját alsó sáv fusson.
 
 ## Fejlesztői ág (`dev`) – Audit-javítások (2026-12-13)
 

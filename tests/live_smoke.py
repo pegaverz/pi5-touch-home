@@ -81,6 +81,15 @@ def header_bg_colors(cfg=None, now=None):
     return rgb(pal["wm_active_bg"]), rgb(pal["wm_bg"])
 
 
+def check_waybar_process():
+    """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával."""
+    procs = display.find_waybar_processes()
+    own = [p for p in procs if p[1]]
+    foreign = [p for p in procs if not p[1]]
+    check(len(foreign) == 0, f"nincs idegen / konfig nélküli waybar (talált: {[p[2] for p in foreign]})")
+    check(len(own) == 1, f"pontosan 1 saját waybar folyamat fut (db={len(own)})")
+
+
 def near(px, rgb, tol=16):
     return all(abs(int(a) - int(b)) <= tol for a, b in zip(px[:3], rgb[:3]))
 
@@ -493,6 +502,7 @@ def run_smoke(out_dir=None, kb_only=False):
 
     if kb_only:
         check_keyboard(out_dir, sw, sh, dock_h, bar_h)
+        check_waybar_process()
         p_cnt = RESULTS.count(True)
         f_cnt = RESULTS.count(False)
         print(f"Eredmény: {p_cnt} OK, {f_cnt} HIBA", flush=True)
@@ -614,6 +624,7 @@ def run_smoke(out_dir=None, kb_only=False):
     # Tiszta lezárás → Kezdőlap kép
     android.close_active()
     time.sleep(0.8)
+    check_waybar_process()
     grim_shot(out_dir, "21-kezdolap", zoom_box=(0, sh - dock_h - 4, sw // 2, sh))
 
     p_cnt = RESULTS.count(True)

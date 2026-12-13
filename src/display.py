@@ -27,6 +27,7 @@ Parancsok:
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -523,11 +524,91 @@ def _no_reload():
     return bool(os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"))
 
 
-def reload_waybar():
-    """Újratölti a futó waybar stílusát és ikonjait (SIGUSR2)."""
-    if os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
+def is_own_waybar_cmdline(args):
+    """Igaz, ha a waybar parancssor a Pi5 Touch Home konfigjával és CSS-ével indul."""
+    if not args:
+        return False
+    if os.path.basename(str(args[0] or "")) != "waybar":
+        return False
+    has_cfg = False
+    has_css = False
+    for i, a in enumerate(args):
+        s = str(a)
+        if s in ("-c", "--config") and i + 1 < len(args):
+            if str(args[i + 1]).endswith("/pi5-touch-home/waybar/config.jsonc"):
+                has_cfg = True
+        elif s.startswith(("--config=", "-c=")) and s.endswith("/pi5-touch-home/waybar/config.jsonc"):
+            has_cfg = True
+        elif s in ("-s", "--style") and i + 1 < len(args):
+            if str(args[i + 1]).endswith("/pi5-touch-home/waybar/style.css"):
+                has_css = True
+        elif s.startswith(("--style=", "-s=")) and s.endswith("/pi5-touch-home/waybar/style.css"):
+            has_css = True
+    return has_cfg and has_css
+
+
+def find_waybar_processes(uid=None, proc_dir="/proc"):
+    """Visszaadja az adott felhasználó futó waybar folyamatait: [(pid, is_own, args), ...]."""
+    if uid is None and hasattr(os, "getuid"):
+        uid = os.getuid()
+    out = []
+    try:
+        entries = os.listdir(proc_dir)
+    except OSError:
+        return out
+    for ent in entries:
+        if not ent.isdigit():
+            continue
+        pdir = os.path.join(proc_dir, ent)
+        try:
+            if uid is not None and os.stat(pdir).st_uid != uid:
+                continue
+            with open(os.path.join(pdir, "cmdline"), "rb") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        args = [p.decode("utf-8", "replace") for p in raw.split(b"\x00") if p]
+        if not args or os.path.basename(args[0]) != "waybar":
+            continue
+        out.append((int(ent), is_own_waybar_cmdline(args), args))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def stop_foreign_waybars(uid=None, proc_dir="/proc", kill_fn=None):
+    """Leállítja az esetleges konfig nélküli vagy idegen waybar folyamatokat."""
+    if kill_fn is None:
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
+            return []
+        kill_fn = os.kill
+    stopped = []
+    for pid, is_own, _args in find_waybar_processes(uid=uid, proc_dir=proc_dir):
+        if is_own:
+            continue
+        try:
+            kill_fn(pid, signal.SIGTERM)
+            stopped.append(pid)
+        except OSError:
+            pass
+    return stopped
+
+
+def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
+    """Leállítja az idegen waybar folyamatokat, és újratölti a sajátunkat (SIGUSR2)."""
+    if kill_fn is None and os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
         return
-    run(["pkill", "-USR2", "-u", str(os.getuid()), "-x", "waybar"], 3)
+    stop_foreign_waybars(uid=uid, proc_dir=proc_dir, kill_fn=kill_fn)
+    sig_fn = kill_fn or os.kill
+    usr2 = getattr(signal, "SIGUSR2", 12)
+    for pid, is_own, _args in find_waybar_processes(uid=uid, proc_dir=proc_dir):
+        if not is_own:
+            continue
+        try:
+            sig_fn(pid, usr2)
+        except OSError:
+            pass
 
 
 def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
@@ -758,6 +839,7 @@ def cmd_prepare():
 
 
 def cmd_window_rules():
+    stop_foreign_waybars()
     apply_current()
     if pth_system_theme is not None:
         tname, _acc, _al = resolved_appearance()
@@ -765,6 +847,7 @@ def cmd_window_rules():
 
 
 def cmd_apply():
+    stop_foreign_waybars()
     st = state()
     try:
         os.remove(TRIAL)
