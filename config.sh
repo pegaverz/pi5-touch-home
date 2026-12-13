@@ -575,7 +575,25 @@ if [ -z "$DEV" ] || [ ! -r "$DEV" ]; then
     echo "gestures: nincs olvasható érintőképernyő (input csoport? újraindítás?)" >&2
     sleep 60; exit 1
 fi
-exec lisgd -d "$DEV" -w 1920 -h 1080 \
+W=""; H=""
+if command -v wlr-randr >/dev/null 2>&1; then
+    read -r W H < <(wlr-randr 2>/dev/null | awk '/current/ {split($1,a,"x"); if (a[1]+0>0 && a[2]+0>0) {print a[1], a[2]; exit}}')
+fi
+if [ -z "$W" ] || [ -z "$H" ]; then
+    read -r W H < <(python3 -c '
+import json, os
+try:
+    m = json.load(open(os.path.expanduser("~/.config/pi5-touch-home/display.json"))).get("mode", "")
+    w, h = m.split("x", 1)
+    if int(w) > 0 and int(h) > 0:
+        print(int(w), int(h))
+except Exception:
+    pass
+' 2>/dev/null || true)
+fi
+W="${W:-1280}"
+H="${H:-720}"
+exec lisgd -d "$DEV" -w "$W" -h "$H" \
     -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back" \
     -g "1,DU,B,*,R,python3 /opt/pi5-touch-home/nav.py edge-bottom" \
     -g "1,UD,T,*,R,python3 /opt/pi5-touch-home/nav.py edge-top"

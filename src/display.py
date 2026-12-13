@@ -553,8 +553,9 @@ def generate(s, factor, width=None, height=None):
         w, h = int(width), int(height)
 
     # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
-    dock_h = (pth_design.dp(pth_design.SIZE["wb_height"], s)
-              if pth_design is not None else max(1, round(84 * s)))
+    base_dock = pth_design.SIZE["wb_height"] if pth_design is not None else 84
+    dock_h = (pth_design.dp(base_dock, s)
+              if pth_design is not None else max(1, round(base_dock * s)))
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
         if pth_design is not None:
@@ -799,27 +800,46 @@ def cmd_set(mode):
         print("a kijelző ezt a módot nem tudja", file=sys.stderr)
         return 3
     deadline = time.time() + TRIAL_SECONDS
-    save(TRIAL, {"old": old, "new": f"{w}x{h}", "deadline": deadline})
+    mono_deadline = time.monotonic() + TRIAL_SECONDS
+    save(TRIAL, {
+        "old": old,
+        "new": f"{w}x{h}",
+        "deadline": deadline,
+        "mono_deadline": mono_deadline,
+        "duration": TRIAL_SECONDS,
+    })
     log(f"próba: {old} -> {w}x{h}")
     apply_current()
     sync_android_density()
     restart_panels()
-    if os.fork() == 0:
-        os.setsid()
-        try:
-            devnull = os.open(os.devnull, os.O_RDWR)
-            for fd in (0, 1, 2):
-                os.dup2(devnull, fd)
-            if devnull > 2:
-                os.close(devnull)
-        except OSError:
-            pass
-        time.sleep(max(1.0, deadline - time.time()) + 1)
-        t = load(TRIAL, None)
-        if t and t.get("deadline") == deadline:
-            log("nincs válasz – visszaállítás")
-            cmd_revert()
-        os._exit(0)
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "_trial-watch",
+         str(deadline), str(TRIAL_SECONDS)],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return 0
+
+
+def cmd_trial_watch(deadline_str, duration_str):
+    """Monoton órával méri a felbontás-próba idejét (NTP-ugrás ne szakítsa meg / nyújtsa el)."""
+    try:
+        deadline = float(deadline_str)
+        duration = max(1.0, min(120.0, float(duration_str)))
+    except ValueError:
+        return 64
+    end = time.monotonic() + duration + 1.0
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(0.5, left))
+    t = load(TRIAL, None)
+    if t and t.get("deadline") == deadline:
+        log("nincs válasz – visszaállítás")
+        cmd_revert()
     return 0
 
 
@@ -905,6 +925,8 @@ def main(argv):
         return cmd_set(argv[2])
     if len(argv) == 3 and argv[1] == "scale":
         return cmd_scale(argv[2])
+    if len(argv) == 4 and argv[1] == "_trial-watch":
+        return cmd_trial_watch(argv[2], argv[3])
     if len(argv) == 2 and argv[1] in cmds:
         return cmds[argv[1]]() or 0
     print(__doc__, file=sys.stderr)

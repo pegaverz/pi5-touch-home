@@ -24,10 +24,12 @@ from collections import deque
 import hashlib
 from html.parser import HTMLParser
 import io
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
 import tempfile
 import threading
 import time
@@ -409,30 +411,97 @@ def _save_icon_bytes(data, ctype, dest_base):
         return None
 
 
-def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False):
+_MAX_REDIRECTS = 5
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_public_ip(ip):
+    """Igaz, ha az IP-cím nyilvánosan irányítható (nem loopback, privát, link-local, CGNAT stb.)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast
+            or ip.is_unspecified or ip.is_reserved or not ip.is_global):
+        return False
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET:
+        return False
+    return True
+
+
+def _url_allowed(url, allow_local=True):
+    """SSRF-védelem: nyilvános webapp ikon-letöltésnél (allow_local=False) tiltja a
+    helyi/belső neveket és minden nem-nyilvános IP-re oldódó címet."""
+    if not settings.safe_url(url):
+        return False
+    if allow_local:
+        return True
+    if is_local_url(url):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").strip().rstrip(".")
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+        return _is_public_ip(ip)
+    except ValueError:
+        pass
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%", 1)[0])
+        except ValueError:
+            return False
+        if not _is_public_ip(ip):
+            return False
+    return True
+
+
+def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, allow_local=True):
     import urllib.error
     import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
     _NET_STATE.last_err = False
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (X11; Linux aarch64) Pi5TouchHome/0.3",
-            "Accept": "text/html,application/manifest+json,application/json,image/*,*/*;q=0.8",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ctype = resp.headers.get("Content-Type", "") or ""
-            final_url = resp.geturl() or url
-            data = resp.read(max_bytes if allow_truncate else (max_bytes + 1))
-            if not allow_truncate and len(data) > max_bytes:
-                return None, ctype, final_url
-            return data, ctype, final_url
-    except urllib.error.HTTPError:
-        return None, "", url
-    except (OSError, urllib.error.URLError, ValueError):
-        _NET_STATE.last_err = True
-        return None, "", url
+    opener = urllib.request.build_opener(_NoRedirect())
+    cur_url = url
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux aarch64) Pi5TouchHome/0.3",
+        "Accept": "text/html,application/manifest+json,application/json,image/*,*/*;q=0.8",
+    }
+    for _ in range(_MAX_REDIRECTS + 1):
+        if not _url_allowed(cur_url, allow_local=allow_local):
+            return None, "", cur_url
+        req = urllib.request.Request(cur_url, headers=headers)
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                ctype = resp.headers.get("Content-Type", "") or ""
+                final_url = resp.geturl() or cur_url
+                data = resp.read(max_bytes if allow_truncate else (max_bytes + 1))
+                if not allow_truncate and len(data) > max_bytes:
+                    return None, ctype, final_url
+                return data, ctype, final_url
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
+            e.close()
+            if not loc:
+                return None, "", cur_url
+            cur_url = urllib.parse.urljoin(cur_url, loc.strip())
+        except (OSError, urllib.error.URLError, ValueError):
+            _NET_STATE.last_err = True
+            return None, "", cur_url
+    return None, "", cur_url
 
 
 def _fail_marker_path(url, cache_root=None):
@@ -490,7 +559,7 @@ def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
 
     _NET_STATE.last_err = False
     html_bytes, ctype, final_url = _http_get(
-        url, timeout=eff_timeout, max_bytes=_MAX_HTML, allow_truncate=True)
+        url, timeout=eff_timeout, max_bytes=_MAX_HTML, allow_truncate=True, allow_local=local)
     if local and not html_bytes and getattr(_NET_STATE, "last_err", False):
         _mark_local_fail(url, cache_root=cache_root)
         return None
@@ -498,9 +567,9 @@ def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
     if html_bytes and ("html" in ctype.lower() or b"<link" in html_bytes[:8192].lower()):
         html_txt = html_bytes.decode("utf-8", errors="ignore")
         html_icons, manifest_url = parse_html_icons(html_txt, final_url or url)
-        if manifest_url:
+        if manifest_url and (local or not is_local_url(manifest_url)):
             manifest_urls.append(manifest_url)
-        candidates.extend(html_icons)
+        candidates.extend(u for u in html_icons if local or not is_local_url(u))
 
     if local:
         for mrel in ("/manifest.json", "/manifest.webmanifest"):
@@ -510,12 +579,12 @@ def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
 
     for m_url in manifest_urls[:2]:
         m_bytes, _mc, m_final = _http_get(
-            m_url, timeout=eff_timeout, max_bytes=_MAX_HTML, allow_truncate=True)
+            m_url, timeout=eff_timeout, max_bytes=_MAX_HTML, allow_truncate=True, allow_local=local)
         if m_bytes:
             try:
                 m_obj = json.loads(m_bytes.decode("utf-8", errors="ignore"))
                 for u in parse_manifest_icons(m_obj, m_final or m_url):
-                    if u not in candidates:
+                    if (local or not is_local_url(u)) and u not in candidates:
                         candidates.append(u)
             except ValueError:
                 pass
@@ -549,8 +618,11 @@ def fetch_and_cache_webapp_icon(url, cache_root=None, timeout=5):
 
     dest_base = os.path.join(cache_dir(cache_root), _url_key(url))
     for cand in candidates[:12]:
+        if not local and is_local_url(cand):
+            continue
         _NET_STATE.last_err = False
-        data, ict, _u = _http_get(cand, timeout=eff_timeout, max_bytes=_MAX_ICON_BYTES)
+        data, ict, _u = _http_get(
+            cand, timeout=eff_timeout, max_bytes=_MAX_ICON_BYTES, allow_local=local)
         if not data:
             if local and getattr(_NET_STATE, "last_err", False):
                 _mark_local_fail(url, cache_root=cache_root)

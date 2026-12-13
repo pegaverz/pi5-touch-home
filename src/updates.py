@@ -201,17 +201,6 @@ def format_linux_error(err, log_path=None):
     return prog_txt, say_txt
 
 
-def make_dot(css_class, px):
-    """Kis kör alakú frissítés-pötty (piros = Linux, zöld = pi5-touch-home)."""
-    d = Gtk.Box(
-        css_classes=["upd-dot", css_class],
-        width_request=px(14), height_request=px(14),
-        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
-    )
-    d.set_visible(False)
-    return d
-
-
 def read_updates_state():
     """Beolvassa az utolsó Linux frissítés-ellenőrzés eredményét."""
     demo = os.environ.get("PTH_DEMO_UPDATES")

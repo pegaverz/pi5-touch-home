@@ -142,7 +142,7 @@ class FullscreenEdgeWatch:
             self._cli = None
             self._watch_id = 0
             return False
-        if changed or True:
+        if changed:
             self._set_active(has_fullscreen_window(self._cli.snapshot()))
         if self._cli.finished:
             self._cli.close_conn()

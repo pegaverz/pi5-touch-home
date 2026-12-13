@@ -98,7 +98,6 @@ class SystemToast:
                 root_ov.add_overlay(self.pill)
                 self._overlay_mode = True
         self._paint_colors()
-        self._paint_colors()
 
     def _clear_input_region(self, *_):
         if cairo is None or self.win is None:

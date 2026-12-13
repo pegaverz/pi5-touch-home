@@ -363,7 +363,7 @@ def _display_base(home_dir=None):
     except (OSError, ValueError):
         pass
     if dock_h is None:
-        dock_h = max(1, round(88 * (w / 1920.0) * factor))
+        dock_h = max(1, round(pth_settings.DEFAULT_DOCK_H * (w / 1920.0) * factor))
     return w, h, dock_h, factor
 
 
@@ -447,28 +447,8 @@ def get_runtime_state(home_dir=None):
 
 
 def _atomic_write(path, text, mode=None):
-    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
-    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
-    if mode is None:
-        try:
-            mode = os.stat(path).st_mode & 0o7777
-        except OSError:
-            mode = 0o644
-    d = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Közös atomi fájlírás (settings.atomic_write)."""
+    pth_settings.atomic_write(path, text, mode=mode)
 
 
 def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None):
@@ -536,14 +516,12 @@ def touch_runtime_state(home_dir=None):
         pass
 
 
-# Android csomagnév – egységes minta (root segéd, settings.py, android.py, tiles.py):
-# betűvel kezdődik (kötőjellel soha), legalább két pontokkal tagolt rész, max 255 karakter
-PKG_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+")
+# Android csomagnév – közös szabály a settings.py-ból
+PKG_RE = pth_settings.PKG_RE
 
 
 def valid_package(pkg):
-    s = str(pkg or "").strip()
-    return len(s) <= 255 and bool(PKG_RE.fullmatch(s))
+    return pth_settings.valid_package(str(pkg or "").strip())
 
 
 def _valid_pkg(pkg):

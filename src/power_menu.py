@@ -56,9 +56,8 @@ class PowerMenu:
     így 1080p-n és 720p-n is biztosan látható és érinthető marad.
     """
 
-    def __init__(self, launcher, px):
+    def __init__(self, launcher, px=None):
         self.app = launcher
-        self.px = px
         self.visible = False
         self._armed = {}
         self._arm_timers = {}
@@ -146,8 +145,10 @@ class PowerMenu:
         timer_running = bool(getattr(self.app, "timer_end", None))
         has_gnome = pth_settings.has_gnome_desktop()
         title = "Kikapcsolás és módváltás" if has_gnome else "Kikapcsolás"
-        sub = "Fut az időzítő – az újraindítás addig le van tiltva." if timer_running else ""
+        sub = ("Fut az időzítő – a kikapcsolás és az újraindítás addig le van tiltva."
+               if timer_running else "")
         self.modal.set_header(title, sub)
+        self.buttons["poweroff"][0].set_sensitive(not timer_running)
         self.buttons["reboot"][0].set_sensitive(not timer_running)
         cached = getattr(self.app, "android", "?")
         if cached in ("running", "frozen", "stopped", "not_installed", "unknown"):
@@ -206,6 +207,8 @@ class PowerMenu:
         cb()
 
     def _do_poweroff(self):
+        if getattr(self.app, "timer_end", None):
+            return
         self.app.do_poweroff()
 
     def _do_reboot(self):

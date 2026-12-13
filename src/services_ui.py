@@ -439,8 +439,3 @@ def read_ssh_status(m):
     except ValueError:
         pass
     return {"active": active, "password_auth": pw_auth, "pairing_until": p_until, "pairing_restore": p_restore}
-
-
-# ======================================================================
-# UI – Szolgáltatások (hub + 4 aloldal)
-# ======================================================================

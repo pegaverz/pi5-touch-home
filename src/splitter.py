@@ -181,10 +181,26 @@ def third_app_active(handles, a_id, b_id):
 
 
 # ---------------- Futó példány ----------------
+def _pid_is_splitter(pid):
+    """Igaz, ha a PID ténylegesen a splitter.py folyamathoz tartozik (újrahasznosított PID ellen)."""
+    proc_cmd = f"/proc/{pid}/cmdline"
+    if not os.path.exists("/proc"):
+        return True
+    try:
+        with open(proc_cmd, "rb") as f:
+            raw = f.read()
+        return b"splitter.py" in raw
+    except OSError:
+        return False
+
+
 def _running_pid():
     try:
-        pid = int(open(pid_path(), encoding="utf-8").read().strip())
+        with open(pid_path(), encoding="utf-8") as f:
+            pid = int(f.read().strip())
         os.kill(pid, 0)
+        if not _pid_is_splitter(pid):
+            return None
         return pid
     except (OSError, ValueError):
         return None
@@ -315,8 +331,13 @@ class Splitter:
         self.col_pill = pal.get("wm_dim") or pal["dim"]
         self.col_drag = pal.get("accent_mark") or pal["accent"]
         scale = float(os.environ.get("PTH_UI_SCALE") or 0) or None
-        mon = Gdk.Display.get_default().get_monitor(0).get_geometry()
-        self.W, self.H = mon.width, mon.height
+        disp = Gdk.Display.get_default()
+        mon_obj = disp.get_monitor(0) if disp is not None else None
+        if mon_obj is not None:
+            mon = mon_obj.get_geometry()
+            self.W, self.H = mon.width, mon.height
+        else:
+            self.W, self.H = 1280, 720
         if scale is None:
             scale = round(self.W / 1920.0, 4)
         self.div_w = design.dp(DIV_DP, scale)

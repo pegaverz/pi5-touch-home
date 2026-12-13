@@ -86,7 +86,8 @@ class TestFetch(unittest.TestCase):
         self.assertEqual(seen[-1], locate.DEFAULT_HA + "/api/config")
 
     def test_localize_city_hu_and_ascii_ip_fallback(self):
-        self.assertIn("lang=hu", locate.IP_SERVICES[0])
+        self.assertTrue(locate.IP_SERVICES[0].startswith("https://"))
+        self.assertTrue(any("lang=hu" in u for u in locate.IP_SERVICES))
         seen = []
 
         def fetch(url, _timeout):

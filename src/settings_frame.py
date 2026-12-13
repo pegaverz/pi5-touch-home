@@ -228,7 +228,9 @@ class SettingsFrame:
     def open(self, path, animate=False):
         """Pl. "kijelzo", "kijelzo/felbontas" vagy "halozat/wifi" (teszt, mérés, és a
         kezdőlap állapotsora: WiFi → Hálózat › WiFi)."""
-        parts = path.split("/")
+        parts = [p for p in str(path or "").split("/") if p]
+        if not parts or parts[0] not in self.cats:
+            return
         self.select(parts[0], animate=animate)   # azonos kategóriánál: vissza a gyökérre
         if len(parts) > 1:
             self.cats[parts[0]]["nav"].push(parts[1], animate=animate and self._anim_on)

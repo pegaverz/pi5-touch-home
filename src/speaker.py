@@ -67,6 +67,7 @@ DEFAULTS = {
     "duck_level": 10,
     "volume": 80,
     "allowed_hosts": [],
+    "tls_verify": None,
 }
 MAX_BODY = 64 * 1024
 # Kapcsolatonkénti socket-időkorlát (lassú / félbehagyott kérés ne tartson fel szálat)
@@ -155,10 +156,7 @@ def load_config(path=None):
     except FileNotFoundError:
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "w", encoding="utf-8") as f:
-                json.dump(DEFAULTS, f, indent=2)
-                f.write("\n")
-            os.chmod(p, 0o600)
+            _atomic_write(p, json.dumps(DEFAULTS, indent=2) + "\n", 0o600)
         except OSError:
             pass
     except (OSError, ValueError) as e:
@@ -178,6 +176,8 @@ def load_config(path=None):
     except (TypeError, ValueError):
         cfg["volume"] = 80
     cfg["allowed_hosts"] = [str(h).lower() for h in (cfg.get("allowed_hosts") or [])]
+    tv = cfg.get("tls_verify", None)
+    cfg["tls_verify"] = None if tv is None else bool(tv)
     return cfg
 
 
@@ -191,6 +191,8 @@ def save_config(cfg, path=None):
     clean["duck_level"] = max(0, min(100, int(round(float(clean.get("duck_level", 10))))))
     clean["volume"] = max(5, min(100, int(round(float(clean.get("volume", 80))))))
     clean["allowed_hosts"] = [str(h).lower() for h in (clean.get("allowed_hosts") or [])]
+    tv = clean.get("tls_verify", None)
+    clean["tls_verify"] = None if tv is None else bool(tv)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     _atomic_write(p, json.dumps(clean, ensure_ascii=False, indent=2) + "\n", 0o600)
     return clean
@@ -283,14 +285,29 @@ def addr_allowed(ip, require_private=True):
     return ip.is_private or not require_private
 
 
+CLIENT_ALLOWED_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale / CGNAT VPN
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
 def client_allowed(addr):
-    """Kérés csak helyi hálózatról jöhet: privát, loopback, link-local vagy megosztott
-    (CGNAT / VPN) forráscím – nyilvános internetes cím soha."""
+    """Kérés csak kifejezetten engedett helyi / VPN tartományból jöhet –
+    nyilvános, fenntartott vagy dokumentációs tartományból soha."""
     try:
         ip = _norm_ip(ipaddress.ip_address(str(addr).split("%", 1)[0]))
     except ValueError:
         return False
-    return not ip.is_global and not ip.is_multicast and not ip.is_unspecified
+    if ip.is_multicast or ip.is_unspecified:
+        return False
+    return any(ip in net for net in CLIENT_ALLOWED_NETS)
 
 
 def local_url(url, extra_hosts=()):
@@ -427,7 +444,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _make_opener(require_private, cancel_ev=None, on_sock=None):
+def _tls_context(require_private, verify_tls=None):
+    """TLS-környezet: nyilvános (allowed_hosts) kiszolgálónál alapból ellenőrzött
+    tanúsítvány, helyi LAN-on alapból engedi az önaláírt HA-tanúsítványt, hacsak
+    a tls_verify=True beállítás nem kér szigorú ellenőrzést."""
+    verify = (not require_private) if verify_tls is None else bool(verify_tls)
+    ctx = ssl.create_default_context()
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _make_opener(require_private, cancel_ev=None, on_sock=None, verify_tls=None):
     sock_cb = staticmethod(on_sock) if on_sock is not None else None
 
     class H(urllib.request.HTTPHandler):
@@ -439,10 +468,7 @@ def _make_opener(require_private, cancel_ev=None, on_sock=None):
             })
             return self.do_open(conn, req)
 
-    # Az mpv sem ellenőrizte a tanúsítványt (tls-verify=no): helyi HA önaláírt tanúsítvánnyal
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+    ctx = _tls_context(require_private, verify_tls=verify_tls)
 
     class HS(urllib.request.HTTPSHandler):
         def https_open(self, req):
@@ -456,7 +482,7 @@ def _make_opener(require_private, cancel_ev=None, on_sock=None):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), H(), HS())
 
 
-def open_media(url, extra_hosts=(), cancel_ev=None, on_sock=None):
+def open_media(url, extra_hosts=(), cancel_ev=None, on_sock=None, verify_tls=None):
     """Megnyitja a hangfájl-címet; minden átirányítási lépés újra ellenőrizve
     (helyi cím, feloldott IP), legfeljebb MAX_REDIRECTS lépés."""
     for _ in range(MAX_REDIRECTS + 1):
@@ -469,6 +495,7 @@ def open_media(url, extra_hosts=(), cancel_ev=None, on_sock=None):
             require_private=host not in extra_hosts,
             cancel_ev=cancel_ev,
             on_sock=on_sock,
+            verify_tls=verify_tls,
         )
         req = urllib.request.Request(url, headers={"User-Agent": "Pi5TouchHomeSpeaker/1.0"})
         try:
@@ -711,6 +738,7 @@ class Player:
                         self.cfg.get("allowed_hosts") or (),
                         cancel_ev=cancel_ev,
                         on_sock=reg_sock,
+                        verify_tls=self.cfg.get("tls_verify"),
                     )
                     with self.lock:
                         if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
@@ -1035,6 +1063,8 @@ def main():
     log.info("Hangszóró fut a :%s porton (%s, hangerő: %d%%, bemondás alatt: %s %d%%)", cfg["port"],
              "Bearer tokennel" if cfg["token"] else "token nélkül",
              cfg["volume"], cfg["duck_mode"], cfg["duck_level"])
+    if not cfg["token"]:
+        log.warning("A hangszóró API Bearer token nélkül fut – megbízhatatlan helyi hálózaton állíts be tokent!")
     # A serve_forever() a fő szálon fut, ezért a shutdown()-t külön szálról kérjük;
     # utána a Player megvárja, hogy a lehalkítás/megállítás visszaálljon.
     signal.signal(signal.SIGTERM,

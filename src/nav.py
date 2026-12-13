@@ -37,6 +37,8 @@ WAYDROID_BACK_TIMEOUT_S = 16.0
 
 def is_android_app_id(app_id):
     """Igaz, ha az app_id Waydroid / Android ablakot jelöl."""
+    if pth_toplevels is not None:
+        return pth_toplevels.is_android_app_id(app_id)
     aid = str(app_id or "").strip().lower()
     return aid == "waydroid" or aid.startswith("waydroid.")
 

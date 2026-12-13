@@ -472,7 +472,6 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
 .ds.ds-modal-backdrop:not(.no-anim).is-open .ds-switcher-panel {
     animation: ds-switcher-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .ds .ds-switcher-scroll { border-radius: 10px; }
-.ds .ds-switcher-row { min-height: 68px; padding: 8px 10px 8px 14px; }
 .ds .ds-switcher-title { font-size: 18px; font-weight: 600; }
 .ds .ds-switcher-sub { font-size: 14px; }
 .ds .ds-switcher-close { min-width: 48px; min-height: 48px; border-radius: 10px; }
@@ -717,14 +716,10 @@ COLORS = """
 {T} .ds-modal-count {{ color: {accent_mark}; }}
 {T} .ds-switcher-panel {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-switcher-scroll {{ background: {sheet}; }}
-{T} .ds-switcher-row {{ background: {plate}; }}
-{T} button.ds-switcher-row-btn {{ background: transparent; color: {fg}; }}
-{T} button.ds-switcher-row-btn:active {{ background: {plate_press}; }}
 {T} .ds-switcher-title {{ color: {fg}; }}
 {T} .ds-switcher-sub {{ color: {dim}; }}
 {T} .ds-switcher-close {{ background: {fill}; color: {fg}; }}
 {T} .ds-switcher-close:active {{ background: {fill_press}; }}
-{T} .ds-switcher-badge-active {{ color: {accent_mark}; }}
 {T} .ds-card {{ background: {plate}; color: {fg}; }}
 {T} .ds-card.is-active {{ border-color: {accent_mark}; }}
 {T} .ds-card-title {{ color: {fg}; }}

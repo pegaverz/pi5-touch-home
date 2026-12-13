@@ -61,6 +61,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android as pth_android  # noqa: E402
 import android_sleep as pth_android_sleep  # noqa: E402
 import app_filter as pth_app_filter  # noqa: E402
+import pth_fwcfg  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 # A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
@@ -1014,23 +1015,19 @@ def boot_id():
 
 
 def fw_cfg(key):
-    """KEY értéke a config.txt [all] részéből (egész), vagy None."""
+    """KEY érvényes értéke a config.txt-ből a közös pth_fwcfg elemzővel (egész), vagy None."""
     try:
-        with open(FW_CONFIG, encoding="utf-8", errors="replace") as f:
-            text = f.read()
+        with open(FW_CONFIG, "rb") as f:
+            text = f.read().decode("utf-8", errors="surrogateescape")
     except OSError:
         return None
-    sect, val = "all", None
-    for ln in text.splitlines():
-        ln = ln.strip()
-        if ln.startswith("[") and ln.endswith("]"):
-            sect = ln[1:-1].strip().lower()
-        elif sect == "all" and ln.startswith(key + "="):
-            try:
-                val = int(ln.split("=", 1)[1].split("#")[0])
-            except ValueError:
-                pass
-    return val
+    raw = pth_fwcfg.effective_value(text, key)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
 
 
 SMART_TYPES = ["auto", "sat", "sntrealtek", "sntjmicron", "sntasmedia"]
@@ -3306,7 +3303,10 @@ class Launcher(Gtk.Application):
                     except ValueError:
                         pass
                 if line.startswith("throttled="):
-                    thr = int(line.split("=")[1], 16)
+                    try:
+                        thr = int(line.split("=", 1)[1], 16)
+                    except ValueError:
+                        pass
                 elif line.startswith("arm_frequency(") and "=" in line:
                     now_hz = line.split("=")[-1]
                 elif line.startswith("v3d_frequency(") and "=" in line:
@@ -3483,15 +3483,6 @@ class Launcher(Gtk.Application):
             self.apply_volume_ui(vol, muted)
         run_async(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], done)
 
-    def _vol_step(self, step):
-        if self.volume is None:
-            self._vol_read()
-            return
-        self.volume = max(0, min(100, self.volume + step))
-        self.st_vol.set_label(f"{self.volume}%")
-        spawn(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@",
-               f"{self.volume / 100:.2f}"])
-
     # ---------- közös oldalváz ----------
     def _fan_show(self):
         """A ventilátor állapota a Rendszer kategóriában (ha már felépült)."""
@@ -3538,8 +3529,20 @@ class Launcher(Gtk.Application):
 
     def _ask_check(self):
         t = load_json(DISPLAY_TRIAL, None)
-        if not t or t.get("deadline", 0) <= time.time():
+        if not t:
             return
+        now_m = time.monotonic()
+        mono_dl = t.get("mono_deadline")
+        if isinstance(mono_dl, (int, float)):
+            if mono_dl <= now_m:
+                return
+            t = dict(t, _mono_deadline=float(mono_dl))
+        else:
+            left = float(t.get("deadline", 0)) - time.time()
+            if left <= 0:
+                return
+            dur = float(t.get("duration") or 15.0)
+            t = dict(t, _mono_deadline=now_m + min(left, dur))
         self.ask_modal.set_theme(self.current_ds_theme())
         self.ask_trial = t
         self.ask_sub.set_label(f"{t['new'].replace('x', '×')} · ha nem válaszolsz,"
@@ -3554,7 +3557,11 @@ class Launcher(Gtk.Application):
         if not t:
             self.ask_src = 0
             return False
-        left = t["deadline"] - time.time()
+        mono_dl = t.get("_mono_deadline")
+        if isinstance(mono_dl, (int, float)):
+            left = mono_dl - time.monotonic()
+        else:
+            left = t["deadline"] - time.time()
         if left <= 0:
             self.ask_src = 0
             self._ask_answer(False)
@@ -3707,9 +3714,16 @@ class Launcher(Gtk.Application):
                     self._trial_busy = False
                     self._trial_forget()
                     self.open_settings("rendszer/orajel")
+                    if "nice" in cmd and cmd.index("nice") + 3 < len(cmd):
+                        missing_bin = cmd[cmd.index("nice") + 3]
+                    elif len(cmd) > 2:
+                        missing_bin = cmd[2]
+                    elif cmd:
+                        missing_bin = cmd[0]
+                    else:
+                        missing_bin = "terhelésteszt"
                     self._clock_say(
-                        "A terhelésteszt nem futott (hiányzik: "
-                        f"{cmd[cmd.index('nice') + 3] if 'nice' in cmd else cmd[2]}), "
+                        f"A terhelésteszt nem futott (hiányzik: {missing_bin}), "
                         "a próba megszakítva; futtasd a config.sh-t")
                 run_async(root_cmd("clock", "abort"), aborted, 20)
             else:
@@ -3930,8 +3944,12 @@ class Launcher(Gtk.Application):
         if not os.environ.get("LABWC_PID"):
             say("Csak a panel (labwc) módban működik")
             return
-        with open(MODE_FILE, "w") as f:
-            f.write("desktop\n")
+        try:
+            with open(MODE_FILE, "w", encoding="utf-8") as f:
+                f.write("desktop\n")
+        except OSError as e:
+            say(f"Módváltás hiba: {e}")
+            return
         say("Váltás GNOME-ra…")
         spawn(["labwc", "--exit"])
 
@@ -4050,6 +4068,8 @@ class Launcher(Gtk.Application):
         return "Frissítés, GNOME" if pth_settings.has_gnome_desktop() else "Frissítés"
 
     def do_poweroff(self):
+        if self.timer_end:
+            return
         spawn(["systemctl", "poweroff"])
 
     def do_reboot(self):

@@ -203,7 +203,10 @@ if ! apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade; then
     echo "!! HIBA: a teljes rendszerfrissítés sikertelen." >&2
     exit 1
 fi
-timedatectl set-timezone Europe/Budapest || true
+CUR_TZ="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+if [ -z "$CUR_TZ" ] || [ "$CUR_TZ" = "UTC" ] || [ "$CUR_TZ" = "Etc/UTC" ]; then
+    timedatectl set-timezone Europe/Budapest || true
+fi
 
 # ---------------------------------------------------------------------
 log "2/8 Csomagok telepítése (packages.txt)"

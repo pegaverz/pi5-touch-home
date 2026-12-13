@@ -53,8 +53,8 @@ TZ_CITIES = {
 }
 
 IP_SERVICES = (
-    "http://ip-api.com/json/?lang=hu&fields=status,city,lat,lon,timezone",
     "https://ipwho.is/",
+    "http://ip-api.com/json/?lang=hu&fields=status,city,lat,lon,timezone",
 )
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 USER_AGENT = "pi5-touch-home"

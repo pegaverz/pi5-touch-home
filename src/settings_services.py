@@ -184,7 +184,6 @@ class ServicesCategory:
         else:
             self.row_vnc.set_value("Áll")
             self.row_vnc.set_subtitle("Csak SSH-alagúton")
-        self.f.refresh_rail()
 
     # ------------------------------------------------------------------ keret-felület
     def on_show(self):

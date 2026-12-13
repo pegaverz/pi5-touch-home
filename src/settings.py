@@ -22,6 +22,8 @@ import time
 from urllib.parse import urlsplit
 
 FW_CONFIG = os.environ.get("PTH_FW_CONFIG", "/boot/firmware/config.txt")
+DEFAULT_GITHUB_REPO = os.environ.get("PTH_GITHUB_REPO", "pegaverz/pi5-touch-home")
+DEFAULT_DOCK_H = 84
 LIBRARY_NAME = "Könyvtár"
 LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
 
@@ -386,6 +388,9 @@ def _atomic_write(path, text, mode=None):
         except OSError:
             pass
         raise
+
+
+atomic_write = _atomic_write
 
 
 _SAVE_LOCK = threading.Lock()

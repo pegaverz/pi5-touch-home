@@ -20,6 +20,7 @@ except ImportError:
     fcntl = None
 import os
 import select
+import selectors
 import signal
 import socket
 import subprocess
@@ -80,6 +81,8 @@ def container_state():
 def _shared_lock(wait_s):
     """A root segéd közös Waydroid zárja (flock), legfeljebb wait_s várakozással.
     Visszaadja a nyitott fájlt (zárva tartva) vagy None-t, ha nem sikerült."""
+    if fcntl is None:
+        return None
     try:
         fd = os.open(WD_LOCK_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     except OSError:
@@ -256,11 +259,12 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     if state_fn is None:
         state_fn = container_state if real else (lambda: "RUNNING")
     lock_fd = open(lock_path, "w", encoding="utf-8")
-    try:
-        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        lock_fd.close()
-        return 0
+    if fcntl is not None:
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_fd.close()
+            return 0
 
     try:
         os.unlink(sock_path)
@@ -290,10 +294,17 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     last_req = time.monotonic()
     last_check = last_req
     watchers = []          # teljes képernyő figyelők (nyitva tartott kapcsolatok)
+    max_watchers = 64
     fs_state = "init"      # utoljára küldött állapot (True / False / None)
     next_poll = 0.0
+    sel = selectors.DefaultSelector()
+    sel.register(srv, selectors.EVENT_READ, data="srv")
 
     def _drop(conn):
+        try:
+            sel.unregister(conn)
+        except (KeyError, ValueError, OSError):
+            pass
         try:
             watchers.remove(conn)
         except ValueError:
@@ -316,9 +327,14 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
             wait = 1.0
             if watchers:
                 wait = max(0.05, min(wait, next_poll - now))
-            r, _, _ = select.select([srv] + watchers, [], [], wait)
+            events = sel.select(timeout=wait)
+            srv_ready = False
             # Lezárt figyelő-kapcsolatok takarítása
-            for c in [c for c in r if c is not srv]:
+            for key, _mask in events:
+                if key.fileobj is srv:
+                    srv_ready = True
+                    continue
+                c = key.fileobj
                 try:
                     data = c.recv(64)
                 except OSError:
@@ -331,20 +347,29 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                 if st != "RUNNING":
                     # Fagyasztott / leállt konténert a figyelés nem ébreszt fel
                     break
-                out = _run_in_shell(proc, FS_QUERY, FS_QUERY_TIMEOUT_S)
-                if out is None:
-                    _close_proc(proc)
-                    proc = _spawn_shell(attach_argv)
-                    new_state, new_size = None, None
+                wlock = _shared_lock(0.25) if real else None
+                if real and fcntl is not None and wlock is None:
+                    # A root segéd épp fagyaszt/ébreszt – kihagyjuk ezt a kört
+                    next_poll = time.monotonic() + FS_POLL_S
                 else:
-                    new_state = parse_fullscreen(out)
-                    new_size = parse_display_size(out)
-                new_pair = (new_state, new_size)
-                if new_pair != fs_state:
-                    fs_state = new_pair
-                    _broadcast(fs_line(new_state, new_size))
-                next_poll = time.monotonic() + FS_POLL_S
-            if srv not in r:
+                    try:
+                        out = _run_in_shell(proc, FS_QUERY, FS_QUERY_TIMEOUT_S)
+                    finally:
+                        if wlock is not None:
+                            os.close(wlock)
+                    if out is None:
+                        _close_proc(proc)
+                        proc = _spawn_shell(attach_argv)
+                        new_state, new_size = None, None
+                    else:
+                        new_state = parse_fullscreen(out)
+                        new_size = parse_display_size(out)
+                    new_pair = (new_state, new_size)
+                    if new_pair != fs_state:
+                        fs_state = new_pair
+                        _broadcast(fs_line(new_state, new_size))
+                    next_poll = time.monotonic() + FS_POLL_S
+            if not srv_ready:
                 now = time.monotonic()
                 if idle_exit_s and now - last_req >= idle_exit_s:
                     break
@@ -377,11 +402,18 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                         except OSError:
                             pass
                         continue
+                    if len(watchers) >= max_watchers:
+                        try:
+                            conn.sendall(b"err\n")
+                        except OSError:
+                            pass
+                        continue
                     # A „with” a kapcsolatot lezárja: a figyelő egy másolatot kap (rövid
                     # küldési időkorláttal, hogy egy beragadt olvasó ne állítsa meg a démont)
                     w = conn.dup()
                     w.settimeout(1.0)
                     watchers.append(w)
+                    sel.register(w, selectors.EVENT_READ, data="watcher")
                     fs_state = "init"
                     next_poll = 0.0
                     last_req = time.monotonic()
@@ -406,18 +438,23 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                     except OSError:
                         pass
                     break
-                ok = _send_via_shell(proc, code)
-                if not ok:
-                    _close_proc(proc)
-                    proc = None
-                    if attach_argv is None and not ensure_running():
-                        try:
-                            conn.sendall(b"err\n")
-                        except OSError:
-                            pass
-                        break
-                    proc = _spawn_shell(attach_argv)
+                wlock = _shared_lock(2.0) if real else None
+                try:
                     ok = _send_via_shell(proc, code)
+                    if not ok:
+                        _close_proc(proc)
+                        proc = None
+                        if attach_argv is None and not ensure_running():
+                            try:
+                                conn.sendall(b"err\n")
+                            except OSError:
+                                pass
+                            break
+                        proc = _spawn_shell(attach_argv)
+                        ok = _send_via_shell(proc, code)
+                finally:
+                    if wlock is not None:
+                        os.close(wlock)
                 try:
                     conn.sendall(b"ok\n" if ok else b"err\n")
                 except OSError:
@@ -430,24 +467,39 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
             pass
         for c in list(watchers):
             _drop(c)
+        try:
+            sel.close()
+        except OSError:
+            pass
         srv.close()
         _close_proc(proc)
         lock_fd.close()
     return 0
 
 
-def _try_socket(action, sock_path=SOCK_PATH, timeout=CLIENT_TIMEOUT_S):
+def _try_socket_ex(action, sock_path=SOCK_PATH, timeout=CLIENT_TIMEOUT_S):
+    """Visszatérés: 'ok', 'connect_failed', 'timeout' vagy 'err'.
+    A 'timeout' azt jelenti, hogy a kérés elment a démonhoz, csak a válasz késett –
+    ilyenkor nem szabad újraküldeni (elkerüli a dupla Vissza-t)."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
+    connected = False
     try:
         s.connect(sock_path)
+        connected = True
         s.sendall(f"{action}\n".encode("utf-8"))
         resp = s.recv(64)
-        return resp.strip() == b"ok"
+        return "ok" if resp.strip() == b"ok" else "err"
+    except (socket.timeout, TimeoutError):
+        return "timeout" if connected else "connect_failed"
     except OSError:
-        return False
+        return "err" if connected else "connect_failed"
     finally:
         s.close()
+
+
+def _try_socket(action, sock_path=SOCK_PATH, timeout=CLIENT_TIMEOUT_S):
+    return _try_socket_ex(action, sock_path=sock_path, timeout=timeout) == "ok"
 
 
 def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
@@ -463,8 +515,12 @@ def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
             return 1
     elif st != "RUNNING":
         return 1
-    if _try_socket(action, sock_path=sock_path):
+    res = _try_socket_ex(action, sock_path=sock_path)
+    if res == "ok":
         return 0
+    if res == "timeout":
+        # A démon már átvette a kérést; az ismétlés dupla Vissza-t okozna
+        return 1
     if not ensure_fn():
         return 1
     try:
@@ -481,8 +537,12 @@ def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
 
     deadline = time.monotonic() + 1.5
     while time.monotonic() < deadline:
-        if os.path.exists(sock_path) and _try_socket(action, sock_path=sock_path):
-            return 0
+        if os.path.exists(sock_path):
+            res2 = _try_socket_ex(action, sock_path=sock_path)
+            if res2 == "ok":
+                return 0
+            if res2 == "timeout":
+                return 1
         time.sleep(0.02)
     return 0 if direct_keyevent(code) else 1
 

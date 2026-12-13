@@ -428,8 +428,6 @@ class AppSwitcher:
         accent = (self.app.settings_dict().get("display") or {}).get("accent")
         pal = pth_design.palette(theme, accent)
         self.close_hdr_icon.set_color(pal["fg"])
-        for ic in getattr(self, "_row_close_icons", ()):
-            ic.set_color(pal["fg"])
 
     def set_theme(self, ds_theme):
         for target in (self.win, self.backdrop):
@@ -507,7 +505,6 @@ class AppSwitcher:
             nxt = ch.get_next_sibling()
             self.plate.remove(ch)
             ch = nxt
-        self._row_close_icons = []
 
     def _populate(self):
         self._clear_plate()

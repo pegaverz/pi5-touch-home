@@ -74,6 +74,7 @@ wl-clipboard
 bindfs
 grim
 wlr-randr
+ddcutil
 mpv
 playerctl
 smartmontools
