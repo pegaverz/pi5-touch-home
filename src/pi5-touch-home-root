@@ -993,11 +993,17 @@ exit 1
 
 android_media_max_snippet() {
     cat <<'EOF'
-VOL_PAIR="$(cmd media_session volume --stream 3 --get 2>/dev/null | tr -d '\r' | sed -n 's/.*volume is \([0-9][0-9]*\) in range \[[0-9][0-9]*\.\.\([0-9][0-9]*\)\].*/\1 \2/p' | head -n1)"
+VOL_RAW="$(cmd media_session volume --stream 3 --get 2>&1 | tr -d '\r')"
+VOL_PAIR="$(printf '%s\n' "$VOL_RAW" | sed -n 's/.*volume is \([0-9][0-9]*\) in range \[[0-9][0-9]*\.\.\([0-9][0-9]*\)\].*/\1 \2/p' | head -n1)"
 CUR_VOL="${VOL_PAIR%% *}"
 MAX_VOL="${VOL_PAIR##* }"
 if [ -n "$MAX_VOL" ] && [ "$CUR_VOL" != "$MAX_VOL" ]; then
     cmd media_session volume --stream 3 --set "$MAX_VOL" >/dev/null 2>&1 || true
+    printf 'volume=%s->%s/%s\n' "$CUR_VOL" "$MAX_VOL" "$MAX_VOL"
+elif [ -n "$MAX_VOL" ]; then
+    printf 'volume=%s/%s\n' "$CUR_VOL" "$MAX_VOL"
+else
+    printf 'volume=unknown %s\n' "$VOL_RAW"
 fi
 EOF
 }
@@ -2812,7 +2818,7 @@ waydroid-volume)
     wd_lock 10 || exit 75
     [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
     android_boot_completed || exit 0
-    android_attach_sh "$(android_media_max_snippet)" >/dev/null 2>&1 || exit 0
+    android_attach_sh "$(android_media_max_snippet)" 2>/dev/null || exit 0
     ;;
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64

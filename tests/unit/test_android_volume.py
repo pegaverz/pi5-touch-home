@@ -112,8 +112,9 @@ class TestRootWaydroidVolume(unittest.TestCase):
         for args in ((), ("max",)):
             if os.path.exists(self.cmd_log):
                 os.remove(self.cmd_log)
-            rc, _out, err = self.sb.run("waydroid-volume", *args)
+            rc, out, err = self.sb.run("waydroid-volume", *args)
             self.assertEqual(rc, 0, err)
+            self.assertEqual(out.strip(), "volume=7->15/15")
             with open(self.cmd_log, encoding="utf-8") as f:
                 lines = [ln.strip() for ln in f if ln.strip()]
             self.assertEqual(
@@ -129,8 +130,9 @@ class TestRootWaydroidVolume(unittest.TestCase):
             f.write("RUNNING\n")
         with open(self.vol_file, "w", encoding="utf-8") as f:
             f.write("[V] volume is 25 in range [0..25]\n")
-        rc, _out, err = self.sb.run("waydroid-volume", "max")
+        rc, out, err = self.sb.run("waydroid-volume", "max")
         self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "volume=25/25")
         with open(self.cmd_log, encoding="utf-8") as f:
             lines = [ln.strip() for ln in f if ln.strip()]
         self.assertEqual(lines, ["media_session volume --stream 3 --get"])
