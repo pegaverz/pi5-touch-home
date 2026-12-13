@@ -1539,6 +1539,7 @@ sys_fingerprint() {
              "$SYS_ETC_DIR/pam.d/greetd" \
              "$SYS_ETC_DIR/dconf/db/local.d/00-pi5-touch-home" \
              "$SYS_ETC_DIR/modules-load.d/pi5-touch-home.conf" \
+             "$SYS_ETC_DIR/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf" \
              "$SYS_ETC_DIR/sysctl.d/99-pi5-touch-home-waydroid.conf" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-clock-guard.service" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-ssh-sync.service" \

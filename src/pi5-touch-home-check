@@ -450,6 +450,29 @@ else
     fi
 fi
 
+# WiFi energiatakarékosság (brcmfmac bontások ellen)
+check_wifi_powersave() {
+    local nm_dir="${1:-/etc/NetworkManager/conf.d}"
+    local wlan_sys="${2:-/sys/class/net/wlan0}"
+    local nm_conf="$nm_dir/zz-pi5-touch-home-wifi-powersave.conf"
+    if command -v NetworkManager >/dev/null 2>&1 || [ -d "$nm_dir" ]; then
+        if [ -f "$nm_conf" ] && grep -Eq '^[[:space:]]*wifi\.powersave[[:space:]]*=[[:space:]]*2[[:space:]]*$' "$nm_conf"; then
+            ok "WiFi energiatakarékosság tiltó NM drop-in rendben ($nm_conf)"
+        else
+            err "Hiányzik vagy hibás a WiFi energiatakarékosság-tiltó drop-in ($nm_conf – a config.sh pótolja)"
+        fi
+    fi
+    if command -v iw >/dev/null 2>&1 && [ -d "$wlan_sys" ]; then
+        local ps
+        ps="$(iw dev "$(basename "$wlan_sys")" get power_save 2>/dev/null | awk '/[Pp]ower save:/ {print tolower($NF); exit}')"
+        case "$ps" in
+            off) ok "WiFi energiatakarékosság kikapcsolva ($(basename "$wlan_sys") power_save: off)" ;;
+            on)  err "WiFi energiatakarékosság be van kapcsolva ($(basename "$wlan_sys") power_save: on – a config.sh kikapcsolja)" ;;
+        esac
+    fi
+}
+check_wifi_powersave
+
 # SSH és sshd drop-in
 SSH_ACT=0
 if systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null; then

@@ -1019,6 +1019,27 @@ as_user python3 "$APP/mime_defaults.py" apply --home "$H" >/dev/null ||
 SUDO_USER="$U" "$APP/pi5-touch-home-root" tiles-sync "$U" >/dev/null ||
     warn "A webapp ikonok / .desktop fájlok szinkronizálása nem sikerült (tiles-sync) – a következő mentés újra próbálja"
 
+# WiFi energiatakarékosság kikapcsolása (brcmfmac bontások ellen; a rendszer saját fájlját
+# nem írja felül, és élőben sem bontja a kapcsolatot). NetworkManager / wlan0 hiányában átlép.
+configure_wifi_powersave() {
+    local nm_dir="${1:-/etc/NetworkManager/conf.d}" wlan_sys="${2:-/sys/class/net/wlan0}"
+    local nm_conf="$nm_dir/zz-pi5-touch-home-wifi-powersave.conf"
+    if command -v NetworkManager >/dev/null 2>&1 || [ -d "$nm_dir" ]; then
+        install -d -m 755 "$nm_dir"
+        put_file "$nm_conf" 644 <<'EOF'
+# Pi5 Touch Home – WiFi energiatakarékosság kikapcsolása (brcmfmac bontások ellen)
+# A rendszer saját default-wifi-powersave-on.conf fájlját nem írja felül.
+[connection]
+wifi.powersave = 2
+EOF
+    fi
+    if command -v iw >/dev/null 2>&1 && [ -d "$wlan_sys" ]; then
+        # Élő kikapcsolás kapcsolatbontás nélkül (nincs nmcli restart / WiFi ki-be)
+        iw dev "$(basename "$wlan_sys")" set power_save off >/dev/null 2>&1 || true
+    fi
+}
+configure_wifi_powersave
+
 # Sudoers: csak a szigorúan ellenőrzött root segéd fut jelszó nélkül (a vcgencmd lekérdezések
 # is rajta át, fix alparancsként: pi5-touch-home-root vcgencmd …; nyers vcgencmd nincs)
 SUDO_FILE=/etc/sudoers.d/pi5-touch-home
