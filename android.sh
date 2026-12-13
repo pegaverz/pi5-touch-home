@@ -113,7 +113,21 @@ if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then
 else
     python3 "$(cd "$(dirname "$0")" && pwd)/src/android.py" ensure-props --home "$H" >/dev/null 2>&1 || true
 fi
-systemctl enable --now waydroid-container
+# Ugyanaz a feltétel, mint a setup.sh-ban és a config.sh-ban: D-Bus aktiválásnál első
+# használatkor indul (gyorsabb boot), különben marad a rendszerindításkori indulás.
+if [ -f "${PTH_WAYDROID_DBUS_SVC:-/usr/share/dbus-1/system-services/id.waydro.Container.service}" ]; then
+    if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null || true)" = enabled ]; then
+        systemctl disable waydroid-container.service >/dev/null 2>&1 || true
+        CHANGES_LIST="$STATE/disabled-units"
+        if [ -f "$CHANGES_LIST" ]; then
+            grep -qxF -- "disable waydroid-container.service" "$CHANGES_LIST" ||
+                echo "disable waydroid-container.service" >> "$CHANGES_LIST"
+        fi
+    fi
+    echo "  waydroid-container: első használatkor indul (D-Bus aktiválás, gyorsabb boot)"
+else
+    systemctl enable --now waydroid-container.service
+fi
 
 echo
 echo "Kész. A zip fájlokat törölheted:  rm ~/lineage-*.zip"

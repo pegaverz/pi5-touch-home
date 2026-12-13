@@ -195,10 +195,16 @@ def apply_mimeapps(mimeapps_path=None, home_dir=None, app_dirs=None):
     if not want:
         return False
 
-    cp = configparser.ConfigParser(interpolation=None)
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
     cp.optionxform = str
     if os.path.isfile(path):
-        cp.read(path, encoding="utf-8")
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                cp.read_file(f, source=path)
+        except (configparser.Error, OSError) as e:
+            print(f"mime_defaults: hibás {path} ({e}), alapállapotról újraépítve", file=sys.stderr)
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            cp.optionxform = str
 
     sec = "Default Applications"
     if not cp.has_section(sec):

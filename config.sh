@@ -1207,19 +1207,31 @@ EOF
         if SUDO_USER="$U" "$APP/pi5-touch-home-root" android-tune "$U" 2>/dev/null; then
             echo "  Waydroid beállítások szinkronizálva (android-tune)"
         fi
-        WD_LXC_ST="$(timeout -k 1 5 lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null || true)"
-        if [ "$WD_LXC_ST" = "RUNNING" ] || [ "$WD_LXC_ST" = "FROZEN" ]; then
-            [ "$WD_LXC_ST" = "FROZEN" ] && timeout -k 3 15 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
-            if [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null | tr -d '\r\n')" = "true" ] ||
-               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null | tr -d '\r\n')" != "true" ] ||
-               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop ro.surface_flinger.has_wide_color_display 2>/dev/null | tr -d '\r\n')" != "false" ] ||
-               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop init.svc.netd 2>/dev/null | tr -d '\r\n')" != "running" ]; then
-                timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
-                echo "  Waydroid munkamenet leállítva az új beállításokhoz / hálózat-helyreállításhoz"
-            elif [ "$WD_LXC_ST" = "FROZEN" ]; then
-                timeout -k 3 15 lxc-freeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+        WAYDROID_LOCK=/run/pi5-touch-home-waydroid.lock
+        (
+            if command -v flock >/dev/null 2>&1; then
+                [ -e "$WAYDROID_LOCK" ] || ( umask 077; : >> "$WAYDROID_LOCK" ) 2>/dev/null
+                if { exec 9>>"$WAYDROID_LOCK"; } 2>/dev/null; then
+                    if ! flock -w 20 9; then
+                        warn "Waydroid zár foglalt (20 mp) – a futó konténer ellenőrzése kimaradt"
+                        exit 0
+                    fi
+                fi
             fi
-        fi
+            WD_LXC_ST="$(timeout -k 1 5 lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null 9>&- || true)"
+            if [ "$WD_LXC_ST" = "RUNNING" ] || [ "$WD_LXC_ST" = "FROZEN" ]; then
+                [ "$WD_LXC_ST" = "FROZEN" ] && timeout -k 3 15 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
+                if [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null 9>&- | tr -d '\r\n')" = "true" ] ||
+                   [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null 9>&- | tr -d '\r\n')" != "true" ] ||
+                   [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop ro.surface_flinger.has_wide_color_display 2>/dev/null 9>&- | tr -d '\r\n')" != "false" ] ||
+                   [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop init.svc.netd 2>/dev/null 9>&- | tr -d '\r\n')" != "running" ]; then
+                    timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 9>&- || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
+                    echo "  Waydroid munkamenet leállítva az új beállításokhoz / hálózat-helyreállításhoz"
+                elif [ "$WD_LXC_ST" = "FROZEN" ]; then
+                    timeout -k 3 15 lxc-freeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
+                fi
+            fi
+        )
         if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
             if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
                 systemctl disable waydroid-container.service >/dev/null 2>&1 &&
@@ -1249,16 +1261,39 @@ fi
 
 # greetd belépés "wayland" típusú logind munkamenet legyen
 install -d /etc/greetd
-echo 'XDG_SESSION_TYPE OVERRIDE=wayland' > /etc/greetd/pi5-touch-home-pam-env.conf
-chmod 644 /etc/greetd/pi5-touch-home-pam-env.conf
+put_file /etc/greetd/pi5-touch-home-pam-env.conf 644 <<'EOF'
+XDG_SESSION_TYPE OVERRIDE=wayland
+EOF
 PAM_LINE='session required pam_env.so readenv=0 user_readenv=0 conffile=/etc/greetd/pi5-touch-home-pam-env.conf'
-if [ -f /etc/pam.d/greetd ] && ! grep -qF 'pi5-touch-home-pam-env.conf' /etc/pam.d/greetd; then
-    if grep -q '^@include common-session$' /etc/pam.d/greetd; then
-        sed -i "/^@include common-session\$/i $PAM_LINE" /etc/pam.d/greetd
-    else
-        warn "/etc/pam.d/greetd-ben nincs '@include common-session' sor, a PAM sort nem tettem be."
+pam_ensure_greetd_env() {
+    local pam_file="$1" bak_file="$2" pam_line="$3" tmp=""
+    [ -f "$pam_file" ] || return 0
+    grep -qF 'pi5-touch-home-pam-env.conf' "$pam_file" && return 0
+    if ! grep -q '^@include common-session$' "$pam_file"; then
+        warn "$pam_file fájlban nincs '@include common-session' sor, a PAM sort nem tettem be."
+        return 0
     fi
-fi
+    if [ -n "$bak_file" ] && [ ! -f "$bak_file" ]; then
+        install -d -m 755 "$(dirname "$bak_file")"
+        cp -p "$pam_file" "$bak_file"
+    fi
+    tmp="$(mktemp "$(dirname "$pam_file")/.$(basename "$pam_file").pth-XXXXXX")" || return 1
+    if awk -v line="$pam_line" '
+        !done && $0 == "@include common-session" { print line; done = 1 }
+        { print }
+    ' "$pam_file" > "$tmp" &&
+       [ -s "$tmp" ] &&
+       grep -qF 'pi5-touch-home-pam-env.conf' "$tmp" &&
+       grep -q '^@include common-session$' "$tmp" &&
+       chmod --reference="$pam_file" "$tmp" &&
+       mv -f -- "$tmp" "$pam_file"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    warn "$pam_file atomi frissítése sikertelen – az eredeti fájl változatlan maradt."
+    return 1
+}
+pam_ensure_greetd_env /etc/pam.d/greetd "$STATE/pam-greetd.bak" "$PAM_LINE" || true
 
 [ -e "$H/.pi5-touch-home-mode" ] || echo panel | user_put "$H/.pi5-touch-home-mode" 644
 

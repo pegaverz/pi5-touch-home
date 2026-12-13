@@ -102,6 +102,7 @@ DEBCONF_SHOW=debconf-show
 DEBCONF_SET=debconf-set-selections
 LOGGER="logger"
 APP_DIR=/opt/pi5-touch-home
+SYS_ETC_DIR=/etc
 APP_REPO_URL=https://github.com/pegaverz/pi5-touch-home.git
 APP_BACKUPS=$STATE/backups
 # A frissítő saját, root:root 0700 git tárolója: csak ebből fut rootként kód (config.sh),
@@ -1528,14 +1529,25 @@ for p in sys.argv[1:]:
 }
 
 # Újraindítást / újrabelépést igénylő rendszerfájlok ujjlenyomata (a config.sh előtt és után):
-# munkamenet-indító, labwc autostart, greetd / PAM, dconf, kernelmodul, config.txt / cmdline.txt.
-# A labwc, waybar, billentyűhang és a felhasználói szolgáltatások újratöltését a launcher
-# végzi az indulásakor (post_update.py), ahhoz nem kell újraindítás.
+# munkamenet-indító, labwc autostart, greetd / PAM, dconf, kernelmodul, sysctl, systemd unitok,
+# config.txt / cmdline.txt. A labwc, waybar, billentyűhang, teljes képernyő figyelő és a hangszóró
+# újratöltését a launcher végzi az indulásakor (post_update.py), ahhoz nem kell újraindítás.
 sys_fingerprint() {
     local f
     for f in "$APP_DIR/start-session" "$APP_DIR/labwc/autostart" \
-             /etc/greetd/config.toml /etc/greetd/pi5-touch-home-pam-env.conf /etc/pam.d/greetd \
-             /etc/dconf/db/local.d/00-pi5-touch-home /etc/modules-load.d/pi5-touch-home.conf \
+             "$SYS_ETC_DIR/greetd/config.toml" "$SYS_ETC_DIR/greetd/pi5-touch-home-pam-env.conf" \
+             "$SYS_ETC_DIR/pam.d/greetd" \
+             "$SYS_ETC_DIR/dconf/db/local.d/00-pi5-touch-home" \
+             "$SYS_ETC_DIR/modules-load.d/pi5-touch-home.conf" \
+             "$SYS_ETC_DIR/sysctl.d/99-pi5-touch-home-waydroid.conf" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-clock-guard.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-ssh-sync.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-recover.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-check.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-check.timer" \
+             "$SYS_ETC_DIR/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-launcher.service" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bt-reconnect.service" \
              /boot/firmware/config.txt /boot/firmware/cmdline.txt; do
         [ -f "$f" ] && printf '%s %s\n' "$f" "$(sha256sum < "$f" 2>/dev/null)"
     done

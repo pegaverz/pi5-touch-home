@@ -57,6 +57,48 @@ class TestMimeDefaults(unittest.TestCase):
             self.assertEqual(m["image/png"], "org.gnome.eog.desktop")
             self.assertEqual(m["application/pdf"], "org.gnome.Evince.desktop")
 
+    def test_duplicate_options_and_sections_do_not_crash(self):
+        """M11: duplikált kulcsok / szekciók a mimeapps.list-ben nem dobhatnak kivételt."""
+        with tempfile.TemporaryDirectory() as d:
+            apps = os.path.join(d, "apps")
+            _write_desktop(apps, "org.gnome.Nautilus.desktop", "inode/directory;")
+            _write_desktop(apps, "org.gnome.TextEditor.desktop", "text/plain;")
+            ma = os.path.join(d, "home/.config/mimeapps.list")
+            os.makedirs(os.path.dirname(ma), exist_ok=True)
+            with open(ma, "w", encoding="utf-8") as f:
+                f.write(
+                    "[Default Applications]\n"
+                    "text/plain=gedit.desktop\n"
+                    "text/plain=leafpad.desktop\n"
+                    "x-scheme-handler/http=chromium.desktop\n"
+                    "[Default Applications]\n"
+                    "x-scheme-handler/https=chromium.desktop\n"
+                )
+            self.assertTrue(mime_defaults.apply_mimeapps(mimeapps_path=ma, app_dirs=[apps]))
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            cp.optionxform = str
+            cp.read(ma, encoding="utf-8")
+            da = cp["Default Applications"]
+            self.assertEqual(da["inode/directory"], "org.gnome.Nautilus.desktop")
+            self.assertEqual(da["text/plain"], "org.gnome.TextEditor.desktop")
+            self.assertEqual(da["x-scheme-handler/http"], "chromium.desktop")
+            self.assertEqual(da["x-scheme-handler/https"], "chromium.desktop")
+
+    def test_corrupted_mimeapps_rebuilds_cleanly(self):
+        """M11: szekciófejléc nélküli / sérült mimeapps.list helyreáll hiba nélkül."""
+        with tempfile.TemporaryDirectory() as d:
+            apps = os.path.join(d, "apps")
+            _write_desktop(apps, "org.gnome.Nautilus.desktop", "inode/directory;")
+            ma = os.path.join(d, "home/.config/mimeapps.list")
+            os.makedirs(os.path.dirname(ma), exist_ok=True)
+            with open(ma, "wb") as f:
+                f.write(b"szekcio_nelkuli_hibas_sor=abc\n\xff\xfe\n")
+            self.assertTrue(mime_defaults.apply_mimeapps(mimeapps_path=ma, app_dirs=[apps]))
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            cp.optionxform = str
+            cp.read(ma, encoding="utf-8")
+            self.assertEqual(cp["Default Applications"]["inode/directory"], "org.gnome.Nautilus.desktop")
+
 
 if __name__ == "__main__":
     unittest.main()
