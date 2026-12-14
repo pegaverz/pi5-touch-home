@@ -98,7 +98,6 @@ REQ_FILES=(
     "$APP/chromium_pwa.py"
     "$APP/pth_fwcfg.py"
     "$APP/android.py"
-    "$APP/android_header.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
     "$APP/app_filter.py"

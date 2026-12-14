@@ -7,12 +7,12 @@ import xml.etree.ElementTree as ET
 
 import _helpers  # noqa: F401
 import android
-import android_header
 import display
 import fullscreen_watch
 import nav
 import settings
 import splitter
+import toast
 from test_templates import template
 
 
@@ -97,15 +97,15 @@ class TestDisplayWindowRules(unittest.TestCase):
             with open(sp, "w", encoding="utf-8") as f:
                 json.dump({"android": {"fixed_window": True}}, f)
             on_xml_720 = display.android_window_rules_xml(1280, 720, 56, bar_h=44, settings_path=sp)
-            self.assertIn('serverDecoration="no"', on_xml_720)
+            self.assertIn('serverDecoration="yes"', on_xml_720)
             self.assertIn('fixedPosition="yes"', on_xml_720)
             self.assertIn('<action name="UnMaximize" />', on_xml_720)
-            self.assertIn('<action name="MoveTo" x="0" y="44" />', on_xml_720)
-            self.assertIn('<action name="ResizeTo" width="1280" height="620" />', on_xml_720)
+            self.assertIn('<action name="MoveTo" x="0" y="0" />', on_xml_720)
+            self.assertIn('<action name="ResizeTo" width="1280" height="619" />', on_xml_720)
 
-            on_xml_1080 = display.android_window_rules_xml(1920, 1080, 84, bar_h=66, settings_path=sp)
-            self.assertIn('<action name="MoveTo" x="0" y="66" />', on_xml_1080)
-            self.assertIn('<action name="ResizeTo" width="1920" height="930" />', on_xml_1080)
+            on_xml_1080 = display.android_window_rules_xml(1920, 1080, 84, bar_h=66, border_px=2, settings_path=sp)
+            self.assertIn('<action name="MoveTo" x="0" y="0" />', on_xml_1080)
+            self.assertIn('<action name="ResizeTo" width="1920" height="928" />', on_xml_1080)
 
             tpl = template("labwc/rc.xml")
             full = (
@@ -116,7 +116,7 @@ class TestDisplayWindowRules(unittest.TestCase):
             root = ET.fromstring(full)
             rules = [r for r in root.iter("windowRule") if r.get("identifier") == "waydroid*"]
             self.assertEqual(len(rules), 1)
-            self.assertEqual(rules[0].get("serverDecoration"), "no")
+            self.assertEqual(rules[0].get("serverDecoration"), "yes")
             self.assertEqual(rules[0].get("fixedPosition"), "yes")
 
 
@@ -214,43 +214,41 @@ class TestSplitterExcludesAndroid(unittest.TestCase):
         self.assertEqual(splitter.pick_partner(wins, 1, allow_android=False)["id"], 3)
 
 
-class TestAndroidHeaderLogic(unittest.TestCase):
-    def test_should_show_header(self):
-        and_act = [{"id": 1, "app_id": "waydroid.com.android.vending", "title": "Play",
-                    "active": True, "minimized": False, "fullscreen": False}]
-        and_fs = [{"id": 1, "app_id": "waydroid", "title": "YouTube",
-                   "active": True, "minimized": False, "fullscreen": True}]
-        and_min = [{"id": 1, "app_id": "waydroid", "title": "Play",
-                    "active": False, "minimized": True, "fullscreen": False}]
-        lin_act = [{"id": 2, "app_id": "chromium", "title": "Chromium",
-                    "active": True, "minimized": False, "fullscreen": False}]
+class TestFixedModeButtonsAndToast(unittest.TestCase):
+    def test_maximize_btn_both_states_and_toast(self):
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, "settings.json")
+            toasts = []
+            toggles = []
+            orig_toast = toast.show_remote
+            orig_toggle = android.toggle_window
+            toast.show_remote = lambda msg, timeout=2.0: toasts.append(msg) or True
+            android.toggle_window = lambda home_dir=None: toggles.append(home_dir) or True
+            try:
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump({"android": {"fixed_window": False}}, f)
+                self.assertTrue(android.maximize_btn(home_dir=d, settings_path=sp))
+                self.assertEqual(toggles, [d])
+                self.assertEqual(toasts, [])
 
-        self.assertFalse(android_header.should_show_header(False, and_act))
-        self.assertTrue(android_header.should_show_header(True, and_act))
-        self.assertFalse(android_header.should_show_header(True, and_act, switcher_open=True))
-        self.assertFalse(android_header.should_show_header(True, and_fs))
-        self.assertFalse(android_header.should_show_header(True, and_min))
-        self.assertFalse(android_header.should_show_header(True, lin_act))
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump({"android": {"fixed_window": True}}, f)
+                self.assertTrue(android.maximize_btn(home_dir=d, settings_path=sp))
+                self.assertEqual(toggles, [d])
+                self.assertEqual(toasts, [toast.ANDROID_FIXED_UNAVAILABLE_MSG])
+            finally:
+                toast.show_remote = orig_toast
+                android.toggle_window = orig_toggle
 
-    def test_header_info_and_css(self):
-        info = android_header.header_info({"app_id": "waydroid.com.android.settings", "title": ""})
-        self.assertEqual(info["package"], "com.android.settings")
-        self.assertEqual(info["title"], "Android beállítások")
-
-        info2 = android_header.header_info(
-            {"app_id": "Waydroid", "title": "Waydroid"},
-            active_pkg="com.android.vending",
-            cfg={"tiles": [{"type": "android", "package": "com.android.vending", "name": "Play Áruház"}]},
-        )
-        self.assertEqual(info2["package"], "com.android.vending")
-        self.assertEqual(info2["title"], "Play Áruház")
-
-        info3 = android_header.header_info({"app_id": "Waydroid", "title": "Waydroid"})
-        self.assertEqual(info3["title"], "Android")
-
-        css = android_header.build_header_css(2 / 3, "dark", "sage")
-        self.assertIn(".ds-android-hdr", css)
-        self.assertIn("44px", css)
+    def test_splitter_notify_unavailable(self):
+        toasts = []
+        orig_toast = toast.show_remote
+        toast.show_remote = lambda msg, timeout=2.0: toasts.append(msg) or True
+        try:
+            self.assertTrue(splitter._notify_android_unavailable())
+            self.assertEqual(toasts, [toast.ANDROID_FIXED_UNAVAILABLE_MSG])
+        finally:
+            toast.show_remote = orig_toast
 
 
 if __name__ == "__main__":

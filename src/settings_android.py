@@ -278,8 +278,6 @@ class AndroidCategory:
         pth_settings.save(self.m.SETTINGS)
         self.apps_row.widget.set_sensitive(not on)
         self.apps_row.set_value("Fix teljes méret" if on else f"{len(self._visible_apps())} app")
-        if hasattr(self.app, "sync_android_header"):
-            self.app.sync_android_header()
         self.page.set_status("Fix, teljes méretű Android-ablak bekapcsolva" if on
                              else "Fix Android-ablak kikapcsolva (appankénti ablakmód)")
         if os.environ.get("PTH_TEST"):

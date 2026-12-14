@@ -6,6 +6,7 @@ egyszerre egy üzenet, ~2 mp múlva magától eltűnik, nem takar ki gombot és 
 gtk4-layer-shell elérhetősége esetén OVERLAY rétegen, különben belső tartalékablakban fut.
 """
 import os
+import subprocess
 
 import design as pth_design
 
@@ -28,6 +29,28 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     LS = None
 
 TOAST_DURATION_MS = 2200
+ANDROID_FIXED_UNAVAILABLE_MSG = "Android-appoknál nem elérhető"
+
+
+def show_remote(message, timeout=2.0):
+    """Üzenet küldése a futó Launcher `show-toast` akciójának D-Bus-on keresztül."""
+    txt = str(message or "").strip()
+    if not txt or os.environ.get("PTH_TEST"):
+        return False
+    try:
+        r = subprocess.run(
+            [
+                "busctl", "--user", "call",
+                "io.pi5touchhome.Launcher",
+                "/io/pi5touchhome/Launcher",
+                "org.gtk.Actions", "Activate",
+                "sava{sv}", "show-toast", "1", "s", txt, "0",
+            ],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 class SystemToast:

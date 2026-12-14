@@ -150,6 +150,15 @@ def nudge_keybinds_xml(width, height, dock_h, bar_h, border, div_w):
     return "\n".join(parts)
 
 
+def _notify_android_unavailable():
+    """Értesítést küld a Launchernek, hogy fix Android-ablaknál az osztott nézet nem elérhető."""
+    try:
+        import toast as pth_toast
+        return bool(pth_toast.show_remote(pth_toast.ANDROID_FIXED_UNAVAILABLE_MSG))
+    except Exception:
+        return False
+
+
 def _android_fixed_window():
     """Igaz, ha az android.fixed_window mód aktív (osztott nézetben Android nem használható)."""
     try:
@@ -306,6 +315,7 @@ def place_single_half(side=None):
         aid = act.get("app_id") or ""
         is_android = pth_toplevels.is_android_app_id(aid)
         if is_android and _android_fixed_window():
+            _notify_android_unavailable()
             return 0
         if side not in ("left", "right"):
             side = "left"
@@ -461,6 +471,7 @@ class Splitter:
         else:
             act = pth_toplevels.active_window(self.cli.snapshot())
             if act and pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
+                _notify_android_unavailable()
                 return True
             if act and act.get("id") in (self.a, self.b):
                 self.swap()
@@ -556,6 +567,7 @@ class Splitter:
         if not act:
             return 0
         if pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
+            _notify_android_unavailable()
             return 0
         partner = pick_partner(snap, act["id"])
         if partner is None:

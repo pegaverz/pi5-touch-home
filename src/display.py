@@ -404,18 +404,21 @@ def _android_fixed_window(settings_path=None):
     return False
 
 
-def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
+def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):
     """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz."""
     if _android_fixed_window(settings_path=settings_path):
         ww = max(240, int(w or 1280))
         hh = max(200, int(h or 720))
         dh = max(1, int(dock_h or 56))
         bh = max(1, int(bar_h or 44))
-        ch = max(200, hh - dh - bh)
+        bw = max(0, int(border_px or 0))
+        # MoveTo(0, 0) a felső kerettel együtt teszi a helyére az ablakot, így a fejléc
+        # y=bw..(bw+bh-1), a kliens pedig (hh-dh-1)-ig ér (hézag és waybar-átfedés nélkül).
+        ch = max(200, hh - dh - bh - bw)
         return (
-            '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
+            '    <windowRule identifier="waydroid*" serverDecoration="yes" fixedPosition="yes">\n'
             '      <action name="UnMaximize" />\n'
-            f'      <action name="MoveTo" x="0" y="{bh}" />\n'
+            '      <action name="MoveTo" x="0" y="0" />\n'
             f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
             '    </windowRule>'
         )
@@ -747,7 +750,8 @@ def generate(s, factor, width=None, height=None):
             android_kb = android_kb + "\n" + osk_kb
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
-        android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h)
+        border_px = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
+        android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
         if "<!--ANDROID-WINDOW-RULES-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-WINDOW-RULES-->", android_rules)
         elif android_rules:

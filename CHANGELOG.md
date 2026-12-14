@@ -1,5 +1,10 @@
 # Változásnapló
 
+## Fejlesztői ág (`dev`) – Fix Android-ablak javítása: normál `labwc` fejléc és toast (2026-12-14)
+
+- **`android_header.py` eltávolítva, normál `labwc` ablakfejléc visszaállítva (`display.py`, `launcher.py`, `settings_android.py`, `config.sh`):** a külön `gtk4-layer-shell` fejléc helyett az Android-ablak fix módban is a `labwc` saját fejlécét (`serverDecoration="yes"`) kapja a deklaratív `fixedPosition="yes"`, `UnMaximize`, `MoveTo(0, 0)` és `ResizeTo(W, hh - dh - bh - border)` szabályokkal, így a fejléc és a kliens hézag és `waybar`-átfedés nélkül tölti ki a használható területet.
+- **Lerakás megmarad, tiltott gomboknál toast (`android.py`, `splitter.py`, `toast.py`, `config.sh`):** fix módban működik a teljes képernyő (`⛶` és YouTube-videó saját teljes képernyője is), a kicsinyítés/lerakás (`_`, visszaálláskor pontosan a fix helyre tér vissza) és a bezárás (`X`); az osztott nézet (`▭` és menü félképernyő) és a nagyítás/átméretezés (`▢`, *Teljes méret*) nem mozdítja az ablakot, csak a `„Android-appoknál nem elérhető”` rendszer-pirulát mutatja (`toast.show_remote()`).
+
 ## Fejlesztői ág (`dev`) – Fix, mindig teljes méretű Android-ablak mód (1. lépés, 2026-12-13)
 
 - **Új kapcsoló (`android.fixed_window`, alapértelmezés KI):** a *Beállítások › Android › Megjelenés* alatt bekapcsolható a fix, mindig teljes méretű Android-ablak mód. Kikapcsolt állásban minden pontosan a korábbiak szerint működik.

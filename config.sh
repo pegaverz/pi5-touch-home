@@ -138,7 +138,6 @@ install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
 install -m 644 "$SRC/src/chromium_pwa.py" "$APP/chromium_pwa.py"
 install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
-install -m 644 "$SRC/src/android_header.py" "$APP/android_header.py"
 install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
 install -m 644 "$SRC/src/android_ui.py" "$APP/android_ui.py"
 install -m 644 "$SRC/src/app_filter.py" "$APP/app_filter.py"
@@ -188,7 +187,7 @@ install -m 644 "$SRC/src/settings_system.py" "$APP/settings_system.py"
 install -m 644 "$SRC/src/settings_dev.py" "$APP/settings_dev.py"
 install -m 644 "$SRC/src/locate.py" "$APP/locate.py"
 # v0.3: a régi, egy oszlopos Beállítások oldalkódja megszűnt (a két paneles nézet váltotta)
-rm -f "$APP/settings_ui.py"
+rm -f "$APP/settings_ui.py" "$APP/android_header.py"
 # saját vonalas ikonkészlet (a Beállítások kategóriái), licence: src/icons/LICENSE.md
 install -m 644 "$SRC"/src/icons/*.svg "$SRC/src/icons/LICENSE.md" "$APP/icons/"
 install -m 644 "$SRC/src/services_ui.py" "$APP/services_ui.py"
@@ -829,7 +828,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <mousebind button="Left" action="Click">
         <action name="If">
           <query identifier="waydroid*" />
-          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py toggle-window" /></then>
+          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py maximize-btn" /></then>
           <else><action name="ToggleMaximize" /></else>
         </action>
       </mousebind>

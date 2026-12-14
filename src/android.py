@@ -806,6 +806,23 @@ def toggle_window(home_dir=None):
     return apply_app_window(pkg, mode=new_mode, home_dir=home_dir, focus=True)
 
 
+def _notify_fixed_unavailable():
+    """Rövid magyar értesítést küld, ha a művelet fix Android-ablak módban nem elérhető."""
+    try:
+        import toast as pth_toast
+        return bool(pth_toast.show_remote(pth_toast.ANDROID_FIXED_UNAVAILABLE_MSG))
+    except Exception:
+        return False
+
+
+def maximize_btn(home_dir=None, settings_path=None):
+    """Fejléc nagyítás/átméretezés (▢) gomb: fix módban csak értesítés, különben álló ↔ fekvő."""
+    if is_fixed_window(settings_path=settings_path, home_dir=home_dir):
+        _notify_fixed_unavailable()
+        return True
+    return toggle_window(home_dir=home_dir)
+
+
 def title_double_click(home_dir=None):
     """Fejléc duplakopp Androidnál: nem-teljes (álló/felezett) állapotból teljes méret, különben álló."""
     if is_fixed_window(home_dir=home_dir):
@@ -1512,7 +1529,7 @@ def _cli(argv):
     if len(argv) < 2:
         print(
             "Használat: android.py status | detailed-status | start [timeout] | stop | "
-            "launch <pkg> [timeout] | toggle-window | close-active | active-package | "
+            "launch <pkg> [timeout] | toggle-window | maximize-btn | close-active | active-package | "
             "ensure-props [--home DIR] | density-for W H | recommended-density [HOME] | "
             "disabled-list | tune-plan [SETTINGS] | night-mode [SETTINGS]",
             file=sys.stderr,
@@ -1543,9 +1560,14 @@ def _cli(argv):
         return 0 if ok else 1
     if cmd == "toggle-window":
         return 0 if toggle_window() else 1
+    if cmd == "maximize-btn":
+        return 0 if maximize_btn() else 1
     if cmd == "title-double-click":
         return 0 if title_double_click() else 1
     if cmd == "apply" and len(argv) >= 3 and argv[2] in ("landscape", "portrait"):
+        if is_fixed_window():
+            _notify_fixed_unavailable()
+            return 0
         st = get_runtime_state()
         pkg = active_android_package() or str(st.get("package") or "").strip() or "Waydroid"
         return 0 if apply_app_window(pkg, mode=argv[2], focus=True) else 1
