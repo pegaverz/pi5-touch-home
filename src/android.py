@@ -838,8 +838,46 @@ def title_double_click(home_dir=None):
     return toggle_window(home_dir=home_dir)
 
 
+def close_app(pkg, home_dir=None):
+    """Bezár egy konkrét Android alkalmazást (csak azt az egyet, a többi futva marad)."""
+    pkg = str(pkg or "").strip()
+    if not valid_package(pkg):
+        return False
+    st = get_runtime_state(home_dir)
+    if str(st.get("package") or "").strip() == pkg:
+        clear_runtime_state(home_dir)
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return True
+    if _fast_container_state() != "running":
+        return True
+    rc, _, _ = _run(
+        ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
+        timeout=ROOT_LXC_TIMEOUT,
+    )
+    want_id = f"waydroid.{pkg}".lower()
+    for aid in waydroid_window_ids():
+        if aid.lower() == want_id:
+            _run(["wlrctl", "toplevel", "close", aid], 2)
+    return rc == 0
+
+
 def close_active(home_dir=None):
     """Bezárja az éppen futó Android appot (force-stop), a konténer futva marad."""
+    if is_fixed_window(home_dir=home_dir):
+        pkg = ""
+        try:
+            import toplevels as pth_toplevels
+            w = pth_toplevels.active_window(pth_toplevels.list_windows())
+            aid = str((w or {}).get("app_id") or "").strip()
+            if aid.lower().startswith("waydroid."):
+                pkg = aid.split(".", 1)[1].strip()
+        except Exception:
+            pass
+        if not pkg:
+            st = get_runtime_state(home_dir)
+            pkg = str(st.get("package") or "").strip()
+        if valid_package(pkg):
+            return close_app(pkg, home_dir=home_dir)
     st = get_runtime_state(home_dir)
     pkg = active_android_package(home_dir) or str(st.get("package") or "").strip()
     clear_runtime_state(home_dir)
@@ -871,19 +909,22 @@ def _host_timezone():
 
 
 def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PROP,
-                          density=None, home_dir=None):
-    """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, dinamikus DPI, egyablakos mód).
+                          density=None, home_dir=None, settings_path=None):
+    """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, dinamikus DPI, ablakmód).
 
+    Fix módban (android.fixed_window=True) engedélyezi a multi_windows módot, hogy
+    egyszerre több Android-app is futhasson külön ablakkal a háttérben.
     Mind a waydroid.cfg [properties] szakaszába (upgrade-biztos), mind a
     waydroid_base.prop fájlba beírja, ha léteznek. Visszaadja, hogy változott-e fájl.
     """
     dpi = str(int(density) if density is not None else recommended_density(home_dir))
+    multi = "true" if is_fixed_window(settings_path=settings_path, home_dir=home_dir) else "false"
     want = {
         "qemu.hw.mainkeys": "1",
         "ro.sf.lcd_density": dpi,
         "persist.sys.locale": "hu-HU",
         "persist.sys.timezone": _host_timezone(),
-        "persist.waydroid.multi_windows": "false",
+        "persist.waydroid.multi_windows": multi,
         "persist.waydroid.no_background_subsurface": "true",
         "ro.surface_flinger.has_wide_color_display": "false",
         "ro.surface_flinger.use_color_management": "false",
@@ -966,30 +1007,141 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
     return changed
 
 
-def _focus_window(pkg, wait_s=0.0, mode=None):
+def _fast_container_state():
+    """Gyors konténer-állapot olvasás (cgroup v2, 0 sudo), visszaeséssel detailed_status()-ra."""
+    if not os.environ.get("PTH_TEST"):
+        try:
+            import android_sleep as pth_sleep
+            cg = pth_sleep.read_cgroup_waydroid_state()
+            if cg in ("RUNNING", "FROZEN", "STOPPED"):
+                return cg.lower()
+        except Exception:
+            pass
+    return detailed_status()
+
+
+def _session_tuned_flag_path(home_dir=None):
+    rd = os.environ.get("XDG_RUNTIME_DIR")
+    if rd and os.path.isdir(rd):
+        return os.path.join(rd, "pi5-touch-home", "android-session-tuned")
+    home = home_dir or _user_home()
+    return os.path.join(home, ".cache/pi5-touch-home/android-session-tuned")
+
+
+def _mark_session_tuned(home_dir=None):
+    p = _session_tuned_flag_path(home_dir)
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())) + "\n")
+    except OSError:
+        pass
+
+
+def _is_session_tuned(home_dir=None):
+    return os.path.isfile(_session_tuned_flag_path(home_dir))
+
+
+def _clear_session_tuned(home_dir=None):
+    try:
+        os.remove(_session_tuned_flag_path(home_dir))
+    except OSError:
+        pass
+
+
+def _spawn_wake_maintenance():
+    """Ébredés utáni háttér-karbantartás (hálózat, sötét mód, hangerő) blokkolás nélkül."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return
+
+    def _work():
+        try:
+            heal_network()
+            sync_night_mode()
+            sync_media_volume()
+        except Exception:
+            pass
+
+    threading.Thread(target=_work, daemon=True).start()
+
+
+def find_existing_window(pkg, wins=None, home_dir=None):
+    """Visszaadja a csomaghoz tartozó meglévő Wayland toplevel dict-et, vagy None-t."""
+    pkg = str(pkg or "").strip()
+    if not valid_package(pkg):
+        return None
+    if wins is None:
+        if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+            return None
+        try:
+            import toplevels as pth_toplevels
+            wins = pth_toplevels.list_windows()
+        except Exception:
+            return None
+    want = f"waydroid.{pkg}".lower()
+    for w in wins or ():
+        if str(w.get("app_id") or "").strip().lower() == want:
+            return w
+    st_pkg = str((get_runtime_state(home_dir) or {}).get("package") or "").strip()
+    if st_pkg == pkg:
+        for w in wins or ():
+            if str(w.get("app_id") or "").strip().lower() == "waydroid":
+                return w
+    return None
+
+
+def activate_existing_window(pkg, wins=None, home_dir=None):
+    """Ha a kért Android-app ablaka már létezik (lerakva vagy háttérben), azonnal aktiválja.
+
+    Fagyasztott konténernél előbb felébreszti (~77 ms) és háttérben ellenőrzi a hálózatot.
+    Visszaadja, hogy talált és aktivált-e meglévő ablakot.
+    """
+    win = find_existing_window(pkg, wins=wins, home_dir=home_dir)
+    if not win:
+        return False
+    if _fast_container_state() == "frozen":
+        unfreeze()
+        _spawn_wake_maintenance()
+    ok = False
+    try:
+        import toplevels as pth_toplevels
+        ok = bool(pth_toplevels.activate_window(win))
+    except Exception:
+        ok = False
+    if not ok and win.get("app_id"):
+        rc, _, _ = _run(["wlrctl", "toplevel", "focus", str(win["app_id"])], 2)
+        ok = rc == 0
+    if ok:
+        set_runtime_state(pkg, "landscape", home_dir=home_dir)
+    return ok
+
+
+def _focus_window(pkg, wait_s=0.0, mode=None, exact_pkg=False):
     """Ha a Waydroid ablak létezik (pl. minimalizálva), előrehozza és alkalmazza a módot."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return False
     want_pkg = f"waydroid.{pkg}".lower()
+    fixed = is_fixed_window()
     deadline = time.monotonic() + max(0.0, float(wait_s))
     while True:
         ids = waydroid_window_ids()
         if ids:
             target = next((aid for aid in ids if aid.lower() == want_pkg), None)
-            if target is None:
+            if target is None and not exact_pkg:
                 target = next((aid for aid in ids if aid.lower() == "waydroid"), None)
-            if target is None:
+            if target is None and not exact_pkg:
                 target = ids[0]
-            _run(["wlrctl", "toplevel", "focus", target], 2)
-            if not is_fixed_window() and mode in ("landscape", "portrait"):
-                _wait_waydroid_mapped(timeout_s=1.2)
-                _apply_labwc_mode(mode)
-                time.sleep(0.06)
+            if target is not None:
                 _run(["wlrctl", "toplevel", "focus", target], 2)
-            return True
+                if not fixed and mode in ("landscape", "portrait"):
+                    _wait_waydroid_mapped(timeout_s=1.2)
+                    _apply_labwc_mode(mode)
+                    time.sleep(0.06)
+                    _run(["wlrctl", "toplevel", "focus", target], 2)
+                return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.05)
+        time.sleep(0.04 if fixed else 0.05)
 
 
 def _session_lock_path(home_dir=None):
@@ -1100,39 +1252,55 @@ def _log_net_heal(msg, home_dir=None):
 
 
 def _start_session_locked(timeout, on_progress):
-    st = detailed_status()
+    fixed = is_fixed_window()
+    st = _fast_container_state() if fixed else detailed_status()
+    woke_from_frozen = False
     if st == "frozen":
         if on_progress:
             on_progress("Android ébresztése…")
         unfreeze()
-        st = detailed_status()
+        woke_from_frozen = True
+        st = _fast_container_state() if fixed else detailed_status()
 
-    if st == "running" and is_boot_completed():
-        net_st = heal_network()
-        if net_st == "netd_broken":
-            flag_p = _net_restart_flag_path()
-            if os.path.exists(flag_p):
-                _log_net_heal("netd_broken: a helyreállító újraindítás már lefutott egyszer ebben a munkamenetben, újabb újraindítás kihagyva")
-                sync_tune()
-                return True, "Android kész"
-            try:
-                os.makedirs(os.path.dirname(flag_p), exist_ok=True)
-                with open(flag_p, "w", encoding="utf-8") as f:
-                    f.write(str(int(time.time())) + "\n")
-            except OSError:
-                pass
-            _log_net_heal("netd_broken: egyszeri helyreállító újraindítás indítása")
-            if on_progress:
-                on_progress("Android hálózat újraindítása…")
-            _stop_session_locked()
-            st = "stopped"
-        else:
-            sync_tune()
+    if st == "running":
+        if fixed and _is_session_tuned():
+            if woke_from_frozen:
+                _spawn_wake_maintenance()
             return True, "Android kész"
+        if is_boot_completed():
+            if fixed and woke_from_frozen:
+                _mark_session_tuned()
+                _spawn_wake_maintenance()
+                return True, "Android kész"
+            net_st = heal_network()
+            if net_st == "netd_broken":
+                flag_p = _net_restart_flag_path()
+                if os.path.exists(flag_p):
+                    _log_net_heal("netd_broken: a helyreállító újraindítás már lefutott egyszer ebben a munkamenetben, újabb újraindítás kihagyva")
+                    sync_tune()
+                    _mark_session_tuned()
+                    return True, "Android kész"
+                try:
+                    os.makedirs(os.path.dirname(flag_p), exist_ok=True)
+                    with open(flag_p, "w", encoding="utf-8") as f:
+                        f.write(str(int(time.time())) + "\n")
+                except OSError:
+                    pass
+                _log_net_heal("netd_broken: egyszeri helyreállító újraindítás indítása")
+                if on_progress:
+                    on_progress("Android hálózat újraindítása…")
+                _stop_session_locked()
+                st = "stopped"
+            else:
+                if not fixed or not _is_session_tuned():
+                    sync_tune()
+                _mark_session_tuned()
+                return True, "Android kész"
 
     deadline = time.monotonic() + max(10, int(timeout))
 
     if st == "stopped":
+        _clear_session_tuned()
         sync_tune()
         if on_progress:
             on_progress("Android indítása…")
@@ -1141,22 +1309,23 @@ def _start_session_locked(timeout, on_progress):
         except OSError as e:
             return False, f"Android indítási hiba: {e}"
 
-    saw_running = (detailed_status() == "running")
+    saw_running = ((_fast_container_state() if fixed else detailed_status()) == "running")
     if saw_running and on_progress:
         on_progress("Android betöltése…")
 
     while time.monotonic() < deadline:
         if not saw_running:
-            cur = detailed_status()
+            cur = _fast_container_state() if fixed else detailed_status()
             if cur == "frozen":
                 unfreeze()
-                cur = detailed_status()
+                cur = _fast_container_state() if fixed else detailed_status()
             if cur == "running":
                 saw_running = True
                 if on_progress:
                     on_progress("Android betöltése…")
         if saw_running and is_boot_completed():
             sync_tune()
+            _mark_session_tuned()
             heal_network()
             return True, "Android kész"
         time.sleep(1.0)
@@ -1173,8 +1342,18 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         return False, "Hiányzó Android csomagnév"
     if not valid_package(pkg):
         return False, "Érvénytelen Android csomagnév"
-    st_before = detailed_status()
-    was_ready = (st_before == "running" and is_boot_completed()) or st_before == "frozen"
+
+    fixed = is_fixed_window()
+    if fixed:
+        # Ha már létezik az app ablaka (lerakva vagy háttérben), csak aktiváljuk (< 0,5 mp).
+        if activate_existing_window(pkg):
+            return True, "Előtérbe hozva"
+        st_before = _fast_container_state()
+        was_ready = st_before in ("running", "frozen")
+    else:
+        st_before = detailed_status()
+        was_ready = (st_before == "running" and is_boot_completed()) or st_before == "frozen"
+
     ok, msg = start_session_and_wait(timeout=timeout, on_progress=on_progress)
     if not ok:
         return False, msg
@@ -1184,8 +1363,10 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
 
     mode, cw, ch = app_window_geometry(pkg)
     set_runtime_state(pkg, mode)
-    _close_other_waydroid_windows(pkg)
+    if not fixed:
+        _close_other_waydroid_windows(pkg)
     use_helper = (not os.environ.get("PTH_TEST")) and os.path.isfile(ROOT_HELPER)
+    launch_sub = "launch-keep" if fixed else "launch"
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
     attempts = 1 if was_ready else 3
@@ -1193,19 +1374,19 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     for i in range(attempts):
         if use_helper:
             cmd = [
-                "sudo", "-n", ROOT_HELPER, "android-window", "launch", pkg,
+                "sudo", "-n", ROOT_HELPER, "android-window", launch_sub, pkg,
                 mode, str(cw), str(ch),
             ]
         else:
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if rc == 0:
-            _focus_window(pkg, wait_s=3.5, mode=mode)
+            _focus_window(pkg, wait_s=3.5, mode=None if fixed else mode, exact_pkg=fixed)
             return True, "Elindítva"
         if use_helper and i == 0:
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if rc2 == 0:
-                _focus_window(pkg, wait_s=3.5, mode=mode)
+                _focus_window(pkg, wait_s=3.5, mode=None if fixed else mode, exact_pkg=fixed)
                 return True, "Elindítva"
             out, err = out2 or out, err2 or err
         last_err = (err or out).strip().splitlines()
@@ -1228,6 +1409,7 @@ def _stop_session_locked():
         unfreeze()
     rc, out, err = _run(["waydroid", "session", "stop"], 15)
     if rc == 0:
+        _clear_session_tuned()
         try:
             os.remove(_net_restart_flag_path())
         except OSError:
@@ -1575,6 +1757,8 @@ def _cli(argv):
         return 0 if apply_app_window(pkg, mode=argv[2], focus=True) else 1
     if cmd == "close-active":
         return 0 if close_active() else 1
+    if cmd == "close-app" and len(argv) >= 3:
+        return 0 if close_app(argv[2]) else 1
     if cmd == "active-package":
         pkg = active_android_package()
         if pkg:

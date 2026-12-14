@@ -655,6 +655,13 @@ class TilesManager:
                     cmd = self.m.APPS[index][2]
                     if isinstance(cmd, list) and len(cmd) >= 4:
                         pkg = str(cmd[3])
+                if pth_android.is_fixed_window() and pth_android.find_existing_window(pkg):
+                    def _activate_work():
+                        if not pth_android.activate_existing_window(pkg):
+                            pth_android.launch_app(pkg)
+
+                    threading.Thread(target=_activate_work, daemon=True).start()
+                    return
                 self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
                 def work():

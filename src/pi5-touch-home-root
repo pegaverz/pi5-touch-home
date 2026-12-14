@@ -970,7 +970,7 @@ case "$NETD" in
     running) ;;
     *) echo "netd_broken:${NETD:-unknown}"; exit 2 ;;
 esac
-if ip route 2>/dev/null | grep -q "^default "; then
+if ip route show table all 2>/dev/null | grep -q "^default "; then
     echo "ok"
     exit 0
 fi
@@ -979,7 +979,7 @@ sleep 0.2
 ip link set eth0 up >/dev/null 2>&1 || true
 i=0
 while [ "$i" -lt 20 ]; do
-    if ip route 2>/dev/null | grep -q "^default "; then
+    if ip route show table all 2>/dev/null | grep -q "^default "; then
         echo "healed"
         exit 0
     fi
@@ -1163,8 +1163,8 @@ done
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
-    case "$act" in launch|apply|close|active) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
-    if [ "$act" = "launch" ] || [ "$act" = "apply" ]; then
+    case "$act" in launch|launch-keep|apply|close|close-only|active) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    if [ "$act" = "launch" ] || [ "$act" = "launch-keep" ] || [ "$act" = "apply" ]; then
         # „Waydroid” = a teljes Android-ablak (csak ablakmód-váltáshoz)
         valid_pkg "$pkg" || { [ "$act" = apply ] && [ "$pkg" = Waydroid ]; } ||
             { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
@@ -1174,7 +1174,7 @@ android_window_apply() {
                 echo "érvénytelen ablakméret: $v" >&2; return 64
             }
         done
-    elif [ "$act" = "close" ]; then
+    elif [ "$act" = "close" ] || [ "$act" = "close-only" ]; then
         valid_pkg "$pkg" || [ "$pkg" = Waydroid ] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
     fi
 
@@ -1186,7 +1186,7 @@ android_window_apply() {
     st="$(android_lxc_state)"
     if [ "$st" = "FROZEN" ]; then
         case "$act" in
-            launch|apply)
+            launch|launch-keep|apply)
                 wd_lxc lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
                 was_frozen=1
                 st="$(android_lxc_state)"
@@ -1222,6 +1222,17 @@ esac
         return $?
     fi
 
+    if [ "$act" = "close-only" ]; then
+        android_attach_sh "
+PKG='$pkg'
+case \"\$PKG\" in
+    ''|none|Waydroid|android|com.android.systemui|com.android.launcher*|org.lineageos.trebuchet) ;;
+    *) am force-stop \"\$PKG\" >/dev/null 2>&1 || true ;;
+esac
+" >/dev/null 2>&1 || true
+        return 0
+    fi
+
     if [ "$act" = "close" ]; then
         android_attach_sh "
 PKG='$pkg'
@@ -1235,6 +1246,30 @@ done
 setprop waydroid.active_apps none >/dev/null 2>&1 || true
 " >/dev/null 2>&1 || true
         return 0
+    fi
+
+    if [ "$act" = "launch-keep" ]; then
+        android_attach_sh "
+PKG='$pkg'
+MODE='$mode'
+WANT_SZ='${w}x${h}'
+[ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
+COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
+    am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
+        am start -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+else
+    am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+fi
+echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
+"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            android_wake_mark
+        elif [ "$was_frozen" = 1 ]; then
+            android_refreeze_if_allowed "$u" "$t0"
+        fi
+        return "$rc"
     fi
 
     android_attach_sh "
@@ -2647,12 +2682,12 @@ android-window)
             [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
             android_window_apply active
             ;;
-        close)
+        close|close-only)
             [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 64
             [ -z "${4:-}" ] || resolve_target_user "$4" >/dev/null || exit $?
-            android_window_apply close "$3"
+            android_window_apply "$2" "$3"
             ;;
-        launch|apply)
+        launch|launch-keep|apply)
             [ "$#" -ge 6 ] && [ "$#" -le 7 ] || exit 64
             U_WIN=""
             if [ -n "${7:-}" ]; then

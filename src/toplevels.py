@@ -372,14 +372,30 @@ class WaylandToplevelClient:
         self._wait_sync(sync, timeout=timeout)
         return True
 
+    def minimize(self, handle_id, timeout=1.0):
+        """Lerakja (minimalizálja) az ablakot: zwlr_foreign_toplevel_handle_v1::set_minimized(2)."""
+        if handle_id not in self.handles:
+            return False
+        sync = self._alloc_id()
+        self.sock.sendall(_wl_msg(handle_id, 2) + _wl_msg(1, 0, struct.pack("<I", sync)))
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
     def close_handle(self, handle_id, timeout=1.0):
         if handle_id not in self.handles:
             return False
         h = self.handles[handle_id]
-        if is_android_app_id(h.get("app_id")):
+        aid = str(h.get("app_id") or "").strip()
+        if is_android_app_id(aid):
+            cmd = ["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "android.py")]
+            if aid.lower().startswith("waydroid."):
+                pkg = aid.split(".", 1)[1].strip()
+                cmd += ["close-app", pkg]
+            else:
+                cmd += ["close-active"]
             try:
                 subprocess.run(
-                    ["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "android.py"), "close-active"],
+                    cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=5.0,
@@ -443,6 +459,25 @@ def activate_window(target):
         if hid is None:
             return False
         return cli.activate(hid)
+    except OSError:
+        return False
+    finally:
+        cli.close_conn()
+
+
+def minimize_window(target):
+    """Lerakja (minimalizálja) a kiválasztott ablakot."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return True
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        hid = _find_handle_id(cli, target)
+        if hid is None:
+            return False
+        return cli.minimize(hid)
     except OSError:
         return False
     finally:

@@ -833,6 +833,19 @@ class AppsPage:
         aid = app.get_id() or ""
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            if pth_android.is_fixed_window() and pth_android.find_existing_window(pkg):
+                def _activate_work():
+                    if pth_android.activate_existing_window(pkg):
+                        GLib.idle_add(lambda: (self.app.show("home"), False)[1])
+                        return
+                    ok, msg = pth_android.launch_app(pkg)
+                    if ok:
+                        GLib.idle_add(lambda: (self.app.show("home"), False)[1])
+                    else:
+                        GLib.idle_add(self._set_status, msg)
+
+                threading.Thread(target=_activate_work, daemon=True).start()
+                return
             self._set_status("Android indítása…")
             if btn is not None:
                 self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
