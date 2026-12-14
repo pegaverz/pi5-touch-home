@@ -436,6 +436,50 @@ PY
         err "Több saját waybar folyamat fut egyszerre ($WB_OWN db)"
     fi
 fi
+EV_LOG="$H/.cache/pi5-touch-home/events.log"
+if [ -f "$APP/event_log.py" ] && [ -f "$EV_LOG" ] && pgrep -u "$U" -f 'launcher\.py' >/dev/null 2>&1; then
+    DOCK_CHK="$(python3 - "$APP" "$EV_LOG" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import event_log
+recs = event_log.read_events(path=sys.argv[2], limit=400)
+last_start = -1
+for i, r in enumerate(recs):
+    if r.get("cat") == "sys" and r.get("ev") == "start" and r.get("src") == "launcher":
+        last_start = i
+if last_start >= 0:
+    recs = recs[last_start:]
+geoms = [r for r in recs if r.get("cat") == "ui" and r.get("ev") == "launcher_geom" and (r.get("d") or {}).get("page") == "home"]
+overlaps = [r for r in recs if r.get("cat") == "ui" and r.get("ev") == "dock_overlap"]
+if not geoms and not overlaps:
+    print("none")
+elif geoms:
+    d = geoms[-1].get("d") or {}
+    h = int(d.get("h") or 0)
+    eh = int(d.get("expected_h") or 0)
+    db = d.get("dock_bottom")
+    wbv = bool(d.get("wb_vis"))
+    if wbv and eh > 0 and abs(h - eh) <= 2 and (db is None or float(db) <= eh + 2):
+        if overlaps and float(overlaps[-1].get("ts") or 0) > float(geoms[-1].get("ts") or 0):
+            print(f"err dock_overlap h={h} expected={eh} dock_bottom={db}")
+        else:
+            print(f"ok h={h} expected={eh} dock_bottom={db} overlaps={len(overlaps)}")
+    else:
+        print(f"err h={h} expected={eh} dock_bottom={db} wb_vis={wbv}")
+else:
+    d = overlaps[-1].get("d") or {}
+    print(f"err only_overlap h={d.get('h')} expected={d.get('expected_h')} reason={d.get('reason')}")
+PY
+)"
+    case "$DOCK_CHK" in
+        ok\ *)
+            ok "Kezdőlap dokkja teljesen látszik az alsó sáv fölött (${DOCK_CHK#ok })"
+            ;;
+        err\ *)
+            err "Kezdőlap dokkja az alsó sáv alá csúszhat (${DOCK_CHK#err })"
+            ;;
+    esac
+fi
 
 if [ -f "$SETTINGS_FILE" ] && python3 "$APP/settings.py" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
     ok "Beállításfájl érvényes ($SETTINGS_FILE)"

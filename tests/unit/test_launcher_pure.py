@@ -133,5 +133,41 @@ class TestKeybinds(unittest.TestCase):
         self.assertEqual(keys[-3:], ["W-0", "W-minus", "W-equal"])
 
 
+class TestHomeDockGeometry(unittest.TestCase):
+    def setUp(self):
+        self.ns = _helpers.load_defs(
+            "launcher.py",
+            ["evaluate_home_dock_geometry"],
+        )
+        self.eval = self.ns["evaluate_home_dock_geometry"]
+
+    def test_valid_home_above_waybar(self):
+        r = self.eval("home", 1280, 664, 720, True, 56, dock_bottom=654)
+        self.assertFalse(r["overlap"])
+        self.assertEqual(r["expected_h"], 664)
+        self.assertEqual(r["reason"], "ok")
+
+    def test_launcher_expanded_into_waybar_is_overlap(self):
+        r = self.eval("home", 1280, 720, 720, True, 56, dock_bottom=710)
+        self.assertTrue(r["overlap"])
+        self.assertEqual(r["reason"], "height_mismatch")
+
+    def test_waybar_missing_on_home_is_overlap(self):
+        r = self.eval("home", 1280, 720, 720, False, 0, wb_cfg_h=56)
+        self.assertTrue(r["overlap"])
+        self.assertEqual(r["reason"], "waybar_not_running")
+
+    def test_dock_widget_overflowing_bottom_is_overlap(self):
+        r = self.eval("home", 1280, 664, 720, True, 56, dock_bottom=680)
+        self.assertTrue(r["overlap"])
+        self.assertEqual(r["reason"], "dock_below_expected")
+
+    def test_other_page_and_custom_size_ignored(self):
+        r1 = self.eval("settings", 1280, 720, 720, True, 56)
+        r2 = self.eval("home", 1280, 720, 720, True, 56, custom_size=True)
+        self.assertFalse(r1["overlap"])
+        self.assertFalse(r2["overlap"])
+
+
 if __name__ == "__main__":
     unittest.main()

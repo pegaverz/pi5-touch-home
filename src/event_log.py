@@ -524,6 +524,7 @@ _PROBLEM_EV_PARTS = (
     "fallback",
     "recover",
     "denied",
+    "overlap",
 )
 _PROBLEM_RESULT_VALS = frozenset({"error", "netd_broken", "timeout", "failed", "broken", "denied"})
 _JOURNAL_PROBLEM_RE = re.compile(

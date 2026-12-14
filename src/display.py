@@ -43,6 +43,10 @@ try:
     import system_theme as pth_system_theme
 except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_system_theme = None
+try:
+    import event_log as pth_event_log
+except ImportError:  # pragma: no cover - izolált tesztkörnyezet
+    pth_event_log = None
 
 BASE_W = 1920
 DEFAULT_MODE = "1280x720"
@@ -652,16 +656,20 @@ def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
     """Leállítja az idegen waybar folyamatokat, és újratölti a sajátunkat (SIGUSR2)."""
     if kill_fn is None and os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
         return
-    stop_foreign_waybars(uid=uid, proc_dir=proc_dir, kill_fn=kill_fn)
+    stopped = stop_foreign_waybars(uid=uid, proc_dir=proc_dir, kill_fn=kill_fn)
     sig_fn = kill_fn or os.kill
     usr2 = getattr(signal, "SIGUSR2", 12)
+    reloaded = []
     for pid, is_own, _args in find_waybar_processes(uid=uid, proc_dir=proc_dir):
         if not is_own:
             continue
         try:
             sig_fn(pid, usr2)
+            reloaded.append(pid)
         except OSError:
             pass
+    if pth_event_log is not None and kill_fn is None and not os.environ.get("PTH_TEST"):
+        pth_event_log.log_event("ui", "waybar_reload", "display", pids=reloaded, stopped=len(stopped))
 
 
 def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):

@@ -29,6 +29,7 @@ sys.path.insert(0, SRC)
 import android  # noqa: E402
 import design  # noqa: E402
 import display  # noqa: E402
+import event_log  # noqa: E402
 import fullscreen_watch  # noqa: E402
 import nav  # noqa: E402
 import toplevels  # noqa: E402
@@ -486,7 +487,45 @@ def check_video_rotation(out_dir, land_sz, port_dims):
                expect_fs=False, expect_max=True)
 
 
+def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
+    """Ellenőrzi, hogy a Kezdőlapon a dokk teljesen a waybar fölött van és 0 dock_overlap történt."""
+    bar_top = max(0, int(sh) - int(dock_h))
+    expected_h = bar_top
+    if img is not None and img.height >= sh and bar_top + 10 < sh:
+        above_y = max(0, bar_top - 4)
+        in_bar_y = min(sh - 1, bar_top + 10)
+        xs = [int(sw * 0.12), int(sw * 0.5), int(sw * 0.88)]
+        diffs = [
+            max(abs(img.getpixel((x, above_y))[c] - img.getpixel((x, in_bar_y))[c]) for c in range(3))
+            for x in xs
+        ]
+        check(
+            max(diffs) >= 8,
+            f"a Kezdőlap képernyőképen elkülönül az alsó sáv ({bar_top}px, kontraszt={max(diffs)})",
+        )
+    recs = event_log.read_events(since=since_ts) if since_ts else event_log.read_events(limit=200)
+    overlaps = [r for r in recs if r.get("cat") == "ui" and r.get("ev") == "dock_overlap"]
+    check(len(overlaps) == 0, f"nincs dock_overlap az eseménynaplóban (db={len(overlaps)})")
+    geoms = [
+        r for r in recs
+        if r.get("cat") == "ui" and r.get("ev") == "launcher_geom" and (r.get("d") or {}).get("page") == "home"
+    ]
+    if geoms:
+        d = geoms[-1].get("d") or {}
+        h = int(d.get("h") or 0)
+        dbot = d.get("dock_bottom")
+        wb_vis = bool(d.get("wb_vis"))
+        geom_ok = wb_vis and abs(h - expected_h) <= 2 and (dbot is None or float(dbot) <= expected_h + 2)
+        check(
+            geom_ok,
+            f"Kezdőlap dokk az alsó sáv fölött (h={h}, elvárt={expected_h}, dock_bottom={dbot}, wb_vis={wb_vis})",
+        )
+    else:
+        check(False, "van friss launcher_geom bejegyzés a Kezdőlapról")
+
+
 def run_smoke(out_dir=None, kb_only=False):
+    started_ts = time.time()
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     sw, sh, dock_h = android.window_dimensions()
@@ -625,7 +664,8 @@ def run_smoke(out_dir=None, kb_only=False):
     android.close_active()
     time.sleep(0.8)
     check_waybar_process()
-    grim_shot(out_dir, "21-kezdolap", zoom_box=(0, sh - dock_h - 4, sw // 2, sh))
+    home_img = grim_shot(out_dir, "21-kezdolap", zoom_box=(0, sh - dock_h - 4, sw // 2, sh))
+    check_home_dock_visible(home_img, sw, sh, dock_h, since_ts=started_ts)
 
     p_cnt = RESULTS.count(True)
     f_cnt = RESULTS.count(False)

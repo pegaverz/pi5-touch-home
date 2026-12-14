@@ -194,6 +194,7 @@ class TestEventLogProblemsAndSince(unittest.TestCase):
             event_log.make_record("app", "launch_err", "android", {"pkg": "com.example", "ok": False}),
             event_log.make_record("android", "splash_timeout", "android_splash", {"pkg": "com.example"}),
             event_log.make_record("net", "android_net_heal", "android", {"result": "netd_broken"}),
+            event_log.make_record("ui", "dock_overlap", "launcher", {"ok": False, "h": 720, "expected_h": 664}),
             event_log.make_record("sys", "start", "launcher"),
             event_log.make_record("sys", "start", "launcher"),
         ]
@@ -202,6 +203,7 @@ class TestEventLogProblemsAndSince(unittest.TestCase):
         self.assertIn("launch_err", evs)
         self.assertIn("splash_timeout", evs)
         self.assertIn("android_net_heal", evs)
+        self.assertIn("dock_overlap", evs)
         self.assertIn("multiple_starts", evs)
 
     def test_cli_problems_and_errors_log(self):

@@ -34,10 +34,11 @@ if HERE not in sys.path:
 try:
     import design as pth_design
     import display as pth_display
+    import event_log as pth_event_log
     import settings as pth_settings
     import toplevels as pth_toplevels
 except Exception:  # pragma: no cover - izolált tesztben opcionális
-    pth_design = pth_display = pth_settings = pth_toplevels = None
+    pth_design = pth_display = pth_event_log = pth_settings = pth_toplevels = None
 
 
 OPEN_ANIM_S = 0.165
@@ -999,11 +1000,25 @@ class SqueekboardProxySession:
 
             if oid == self.active_ls_id:
                 if op == LAYER_SURFACE_SET_EXCLUSIVE_ZONE:
+                    raw_z = struct.unpack_from("<i", pkt, 8)[0] if len(pkt) >= 12 else 0
                     pkt = patch_exclusive_zone(pkt, 0)
+                    z_key = (raw_z, self.kb_h, self.state)
+                    if pth_event_log is not None and z_key != getattr(self, "_last_zone_log", None):
+                        self._last_zone_log = z_key
+                        pth_event_log.log_event(
+                            "ui", "osk_zone", "osk_proxy",
+                            raw_zone=raw_z, patched_zone=0, kb_h=self.kb_h, state=self.state,
+                        )
                 elif op == LAYER_SURFACE_SET_SIZE and len(pkt) >= 16:
                     _w, h = struct.unpack_from("<II", pkt, 8)
                     if h > 0:
                         self.kb_h = h
+                        if pth_event_log is not None and h != getattr(self, "_last_kb_h_log", None):
+                            self._last_kb_h_log = h
+                            pth_event_log.log_event(
+                                "ui", "osk_zone", "osk_proxy",
+                                raw_zone=0, patched_zone=0, kb_h=h, state=self.state,
+                            )
                 elif op == LAYER_SURFACE_DESTROY:
                     flush_direct()
                     if self.state == "HOLD_OPEN":
