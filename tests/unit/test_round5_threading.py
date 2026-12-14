@@ -7,7 +7,6 @@ import ast
 import os
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -19,10 +18,10 @@ import _helpers
 
 SRC_DIR = _helpers.SRC
 
-import app_switcher
-import display_brightness as db
-import mpris
-import speaker
+import app_switcher  # noqa: E402
+import display_brightness as db  # noqa: E402
+import mpris  # noqa: E402
+import speaker  # noqa: E402
 
 
 def _load_class_methods(rel_path, class_name, method_names, extra_globals=None):
@@ -43,7 +42,7 @@ def _load_class_methods(rel_path, class_name, method_names, extra_globals=None):
     mod = ast.Module(body=fns, type_ignores=[])
     ast.fix_missing_locations(mod)
     ns = dict(extra_globals or {})
-    exec(compile(mod, full, "exec"), ns)
+    exec(compile(mod, full, "exec"), ns)  # noqa: S102  # AST-ből kiemelt szimulált metódusok futtatása tesztben
     return {name: ns[name] for name in method_names}
 
 

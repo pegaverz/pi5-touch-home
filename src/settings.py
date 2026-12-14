@@ -607,11 +607,11 @@ def spawn_detached(
     start_new_session=True,
     stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
     env=None,
 ):
     """Indít egy háttérfolyamatot és egy daemon-szálon el is takarítja (nincs <defunct> zombi)."""
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: S603  # belső démon-indító wrapper, nem felhasználói shell
         cmd,
         start_new_session=start_new_session,
         stdin=stdin,

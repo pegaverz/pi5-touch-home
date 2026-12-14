@@ -138,6 +138,7 @@ class TestSystemThemeUnit(unittest.TestCase):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestRootWaydroidNight(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pth-wd-night-")

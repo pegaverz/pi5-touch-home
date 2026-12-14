@@ -34,7 +34,7 @@ LATENCY_KEEP = 256   # a késésmérésből legfeljebb ennyi utolsó érték mar
 
 def _run(cmd, timeout=5):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )
@@ -189,7 +189,7 @@ class ClickMixer:
             cmd.append(f"--device={sink}")
         env = dict(os.environ, LC_ALL="C", LANG="C")
         try:
-            self._proc = subprocess.Popen(
+            self._proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
@@ -360,7 +360,7 @@ class SinkWatcher:
                 self._proc = p
                 if self._stop_evt.is_set():   # a stop() az indítás közben jött
                     stop_subscriber(p)
-                assert p.stdout is not None
+                assert p.stdout is not None  # noqa: S101  # subprocess.PIPE garantálja p.stdout értékét
                 for raw in p.stdout:
                     if self._stop_evt.is_set():
                         break
@@ -411,7 +411,7 @@ def _play_click_blocking(volume_pct, sink):
     cmd, pcm = _click_play_cmd(volume_pct, sink or get_default_sink())
     env = dict(os.environ, LC_ALL="C", LANG="C")
     try:
-        p = subprocess.Popen(
+        p = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd,
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
         )

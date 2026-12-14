@@ -65,7 +65,7 @@ class _SafeModuleBridge:
 
         def work():
             try:
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 rc, out, err = p.returncode, p.stdout, p.stderr
             except (OSError, subprocess.TimeoutExpired) as e:
                 rc, out, err = 1, "", str(e)
@@ -254,11 +254,18 @@ def main(argv=None):
                 user = getpass.getuser()
 
                 def work():
-                    p = subprocess.run(
-                        ["sudo", "-n", ROOT_HELPER, "app-update", "dev", "dev", user],
-                        capture_output=True, text=True,
-                    )
-                    msg = f"Kész (rc={p.returncode})" if p.returncode == 0 else (p.stderr or p.stdout or f"Hiba ({p.returncode})")
+                    try:
+                        p = subprocess.run(  # noqa: S603  # fix root segéd parancslista
+                            ["sudo", "-n", ROOT_HELPER, "app-update", "dev", "dev", user],
+                            capture_output=True, text=True, timeout=600,
+                        )
+                        msg = (
+                            f"Kész (rc={p.returncode})"
+                            if p.returncode == 0
+                            else (p.stderr or p.stdout or f"Hiba ({p.returncode})")
+                        )
+                    except (OSError, subprocess.TimeoutExpired) as e:
+                        msg = f"Frissítési hiba: {e}"
                     GLib.idle_add(lambda: (status.set_label(msg[-300:]), False)[1])
 
                 threading.Thread(target=work, daemon=True).start()

@@ -17,10 +17,7 @@ import threading
 import time
 
 sys.path.insert(0, "/opt/pi5-touch-home")
-import android as pth_android  # noqa: E402
-import navigation as pth_nav  # noqa: E402
 import settings as pth_settings  # noqa: E402
-import toplevels as pth_toplevels  # noqa: E402
 
 try:
     from PIL import Image

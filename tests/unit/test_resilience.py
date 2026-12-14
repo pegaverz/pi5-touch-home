@@ -1,5 +1,4 @@
 """Tartós indítási védelem, opcionális modulok, PWA-szinkron és Chromium policy tesztjei."""
-import json
 import os
 import tempfile
 import unittest

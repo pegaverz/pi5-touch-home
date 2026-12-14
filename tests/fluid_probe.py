@@ -100,7 +100,7 @@ def pixel_diff(a, b):
     if not a or not b or len(a) != len(b):
         return 1.0
     tot = 0
-    for (r1, g1, b1), (r2, g2, b2) in zip(a, b):
+    for (r1, g1, b1), (r2, g2, b2) in zip(a, b, strict=True):
         tot += abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2)
     return round(tot / (len(a) * 3 * 255.0), 4)
 

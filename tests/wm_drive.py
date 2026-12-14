@@ -141,7 +141,7 @@ def zoom_bar(img, name, x0=0, x1=None, y0=0):
 
 
 def near(px, rgb, tol=6):
-    return all(abs(a - b) <= tol for a, b in zip(px, rgb))
+    return all(abs(a - b) <= tol for a, b in zip(px, rgb, strict=True))
 
 
 # ---------------- A teszt ----------------
@@ -168,8 +168,8 @@ def main():
 
     # 1b. perf: a teljes képernyő figyelő üresjáratban nem fogyaszt CPU-t (select, időzítő
     # nélkül) – Android elöl (álcsatorna fut) és Linux ablak elöl is
-    def watcher_ticks(pat=os.path.join(SRC, "fullscreen_watch.py")):
-        r = subprocess.run(["pgrep", "-f", pat], capture_output=True, text=True)
+    def watcher_ticks(pat=os.path.join(SRC, "fullscreen_watch.py")):  # noqa: B008  # tesztsegéd alapértelmezett útvonal
+        r = subprocess.run(["pgrep", "-f", pat], capture_output=True, text=True, timeout=5)
         tot = 0
         for pid in r.stdout.split():
             try:

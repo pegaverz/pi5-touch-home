@@ -59,7 +59,7 @@ def thumb_path(key, home_dir=None):
     k = str(key or "").strip()
     if not k:
         return ""
-    h = hashlib.sha1(k.encode("utf-8")).hexdigest()[:16]
+    h = hashlib.sha1(k.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     return os.path.join(thumbs_dir(home_dir=home_dir), f"{h}.png")
 
 
@@ -234,7 +234,7 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
         fd, tmp = tempfile.mkstemp(prefix=".th.", suffix=".png", dir=d)
         os.close(fd)
         try:
-            r = subprocess.run(
+            r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 ["grim", *args, tmp],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

@@ -261,7 +261,7 @@ def _send_request(req):
 
 def _wtype_key(key):
     try:
-        subprocess.run(["wtype", "-s", "40"] + KEY_MODS[1] + ["-k", key] + KEY_MODS[2],
+        subprocess.run(["wtype", "-s", "40"] + KEY_MODS[1] + ["-k", key] + KEY_MODS[2],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                        timeout=3, check=False)
     except (OSError, subprocess.SubprocessError):
         pass

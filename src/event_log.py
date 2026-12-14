@@ -724,7 +724,7 @@ def _sanitize_log_text(text):
 
 def _run_safe(cmd, timeout=8.0):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )
@@ -778,7 +778,7 @@ def export_diagnostic_bundle(out_dir=None, home_dir=None, include_system=True):
         with tarfile.open(tmp, "w:gz") as tf:
             # 1. events.log + tömörített archívumok
             ev_p = log_path(home_dir=home)
-            for fp, is_gz in _iter_log_files(ev_p):
+            for fp, _is_gz in _iter_log_files(ev_p):
                 if os.path.isfile(fp):
                     tf.add(fp, arcname=os.path.basename(fp))
 

@@ -258,9 +258,9 @@ def fetch_open_meteo(lat, lon, timeout=6, cache_path=None, now=None):
         "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset"
         "&timezone=auto&forecast_days=4"
     )
-    req = urllib.request.Request(url, headers={"User-Agent": "pi5-touch-home/0.3"})
+    req = urllib.request.Request(url, headers={"User-Agent": "pi5-touch-home/0.3"})  # noqa: S310  # kizárólag fix https://api.open-meteo.com végpont
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # kizárólag fix https://api.open-meteo.com végpont  # nosec B310
             raw = json.loads(resp.read().decode("utf-8"))
     except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
         return None
@@ -315,7 +315,7 @@ def demo_weather(mode="1", now=None, sunrise="", sunset=""):
 
     hourly_t, hourly_v, hourly_c, hourly_d = [], [], [], []
     base_hr = base.replace(minute=0, second=0, microsecond=0)
-    for idx, (tdelta, code) in enumerate(zip(h_deltas, h_codes)):
+    for idx, (tdelta, code) in enumerate(zip(h_deltas, h_codes, strict=True)):
         dt = base_hr + datetime.timedelta(hours=idx * 3)
         hourly_t.append(dt.strftime("%Y-%m-%dT%H:%M"))
         hourly_v.append(round(cur_t + tdelta))

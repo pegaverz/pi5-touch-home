@@ -49,7 +49,7 @@ def is_chromium_running():
         user = ""
     cmd = ["pgrep", "-u", user, "-x", "chrome"] if user else ["pgrep", "-x", "chrome"]
     try:
-        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         return r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False

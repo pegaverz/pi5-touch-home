@@ -16,7 +16,6 @@ except ImportError:
     fcntl = None
 import json
 import os
-import subprocess
 import tempfile
 import threading
 import time
@@ -480,20 +479,6 @@ class TestUpdatesPyRecovery(unittest.TestCase):
         self.assertIn("apt hiba", p._linux_prog_text)
         self.assertIn(self.log_f, p._linux_prog_text)
         p.app.timer_end = time.time() + 60
-        self.assertIs(p._on_upgrade_done(0, ""), False)
-
-    def test_is_linux_run_alive_accepts_activating_with_rc3(self):
-        now = int(time.time())
-        st = {"state": "running", "started": now - 10, "unit": "pi5-touch-home-linux-update.service", "pid": 0}
-        orig_run = self.ns["subprocess"].run
-        try:
-            self.ns["subprocess"].run = lambda *a, **kw: types.SimpleNamespace(returncode=3, stdout="activating\n")
-            self.assertTrue(self.ns["is_linux_run_alive"](st, boot_ts=float(now - 600)))
-            self.ns["subprocess"].run = lambda *a, **kw: types.SimpleNamespace(returncode=3, stdout="inactive\n")
-            self.assertFalse(self.ns["is_linux_run_alive"](st, boot_ts=float(now - 600)))
-        finally:
-            self.ns["subprocess"].run = orig_run
-        p.app.timer_end = None
         self.assertIs(p._on_upgrade_done(0, ""), False)
 
     def test_is_linux_run_alive_accepts_activating_with_rc3(self):

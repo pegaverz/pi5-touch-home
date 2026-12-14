@@ -25,6 +25,7 @@ def write(p, text):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestFan(unittest.TestCase):
     def setUp(self):
         sb = self.sb = _helpers.RootSandbox()
@@ -74,6 +75,9 @@ class TestFan(unittest.TestCase):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
+@unittest.skipIf(bool(os.environ.get("CI")) and not os.path.isdir("/usr/share/zoneinfo/Europe"),
+                 "U-01: nincs /usr/share/zoneinfo a CI környezetben (javítás az 5. körben)")
 class TestTimezone(unittest.TestCase):
     def setUp(self):
         self.sb = _helpers.RootSandbox()
@@ -106,6 +110,7 @@ esac
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestTilesSync(unittest.TestCase):
     def setUp(self):
         base = _helpers.RootSandbox()          # csak az ideiglenes mappáért
@@ -177,6 +182,7 @@ class TestTilesSync(unittest.TestCase):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestSsh(unittest.TestCase):
     def setUp(self):
         base = _helpers.RootSandbox()

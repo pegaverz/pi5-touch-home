@@ -48,7 +48,7 @@ def _default_run(cmd, timeout=5, env=None):
     if env:
         merged_env.update(env)
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout, env=merged_env,
         )
         return r.returncode, r.stdout or "", r.stderr or ""

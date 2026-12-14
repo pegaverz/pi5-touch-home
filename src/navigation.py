@@ -627,7 +627,7 @@ class NavigationController:
         if not os.environ.get("PTH_TEST") and os.environ.get("WAYLAND_DISPLAY"):
             try:
                 import subprocess
-                subprocess.Popen(
+                subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     ["wlrctl", "toplevel", "focus", pth_toplevels.LAUNCHER_APP_ID],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )

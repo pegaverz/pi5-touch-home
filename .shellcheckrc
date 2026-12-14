@@ -1,0 +1,3 @@
+# Egyetlen globális kivétel: futás közben generált vagy rendszer-útvonalú
+# fájlokat töltenek be a szkriptek (source), amelyeket a shellcheck nem láthat.
+disable=SC1091

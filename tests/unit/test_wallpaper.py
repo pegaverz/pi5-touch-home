@@ -1,4 +1,5 @@
 """wallpaper.py: beépített hátterek, ~/Könyvtár/Képek és gyorsítótárazott üvegréteg."""
+import importlib.util
 import os
 import tempfile
 import unittest
@@ -8,8 +9,14 @@ try:
 except ImportError:
     cairo = None
 
-import _helpers  # noqa: F401
-import wallpaper
+import _helpers  # noqa: F401, E402
+import wallpaper  # noqa: E402
+
+HAS_PIL = importlib.util.find_spec("PIL") is not None
+needs_graphics = unittest.skipUnless(
+    cairo is not None or HAS_PIL,
+    "U-01 / CI: nincs pycairo vagy Pillow – javítás az 5. körben",
+)
 
 
 class TestWallpaperSpecs(unittest.TestCase):
@@ -28,6 +35,7 @@ class TestWallpaperSpecs(unittest.TestCase):
                     self.assertEqual(key, wallpaper.DEFAULT_WALLPAPER)
                     self.assertEqual(kind, "builtin")
 
+    @needs_graphics
     def test_list_user_pictures_and_resolve(self):
         with tempfile.TemporaryDirectory() as pics:
             with open(os.path.join(pics, ".rejtett.jpg"), "wb") as f:
@@ -48,6 +56,7 @@ class TestWallpaperSpecs(unittest.TestCase):
             self.assertEqual((key, kind, path), ("picture:konyha_foto.png", "picture", os.path.realpath(p1)))
 
 
+@needs_graphics
 class TestWallpaperCache(unittest.TestCase):
     def test_ensure_cache_hits_and_produces_cairo_surfaces(self):
         with tempfile.TemporaryDirectory() as cache_dir:

@@ -798,7 +798,6 @@ class AppSwitcher:
         return False
 
     def _fill_preview_box(self, box, entry, thumb_path=None):
-        dp = pth_ds.dp
         ch = box.get_first_child()
         while ch is not None:
             nxt = ch.get_next_sibling()

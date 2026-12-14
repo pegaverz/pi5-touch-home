@@ -5,7 +5,6 @@ Lefedett találatok: M9, M10, KO5, KO6, KO7, KO18, KO20, A3, A4, A5.
 GTK / gi nélkül futtatható.
 """
 import ast
-import io
 import os
 import stat
 import subprocess
@@ -57,7 +56,7 @@ def _extract_method(py_path, class_name, method_name, extra_globals):
     mod_ast = ast.Module(body=[target], type_ignores=[])
     ast.fix_missing_locations(mod_ast)
     ns = dict(extra_globals)
-    exec(compile(mod_ast, py_path, "exec"), ns)
+    exec(compile(mod_ast, py_path, "exec"), ns)  # noqa: S102  # AST-ből kiemelt metódus futtatása tesztben
     return ns[method_name]
 
 

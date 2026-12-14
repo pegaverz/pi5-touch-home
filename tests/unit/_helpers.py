@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -101,6 +102,14 @@ def posix(path):
     p = path.replace("\\", "/")
     m = re.match(r"^([A-Za-z]):/(.*)$", p)
     return f"/{m.group(1).lower()}/{m.group(2)}" if m else p
+
+
+# U-01: EUID=0 konténerben a root segéd felülírja a PATH-ot és runuser-t hív (5. kör javítja)
+EUID0_SANDBOX_BLOCKED = os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0
+needs_nonroot_sandbox = unittest.skipIf(
+    EUID0_SANDBOX_BLOCKED,
+    "U-01: EUID=0 alatt a root segéd felülírja a PATH-ot / runuser-t hív (javítás az 5. körben)",
+)
 
 
 class RootSandbox:

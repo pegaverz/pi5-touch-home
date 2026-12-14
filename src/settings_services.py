@@ -593,7 +593,7 @@ class ServicesCategory:
 
         def work():
             try:
-                r = subprocess.run(cmd, input=pw + "\n", capture_output=True, text=True,
+                r = subprocess.run(cmd, input=pw + "\n", capture_output=True, text=True,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                                    timeout=30, env=dict(os.environ, LC_ALL="C", LANG="C"))
                 return r.returncode, r.stdout, r.stderr
             except Exception as e:  # noqa: BLE001

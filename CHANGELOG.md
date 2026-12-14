@@ -1,5 +1,13 @@
 # Változásnapló
 
+## Fejlesztés alatt (dev)
+
+### Javítások
+- **Waydroid-bezárás stabilitása (S-01):** a `toplevels.py:close_handle()` Waydroid-ablakra (`is_android_app_id`) a `close-app` / `close-active` futtatása után azonnal visszatér, többé nem küld Wayland `close` (opcode 5) kérést (`hwcomposer` `SIGSEGV` megelőzése).
+
+### Belső
+- **Automatikus kódellenőrzés és CI (0. kör):** `pyproject.toml` (`ruff`, `bandit`, `vulture`), `.shellcheckrc` és `.gitleaks.toml` konfigurációk; kibővített `tests/run-static.sh` (beleértve a `subprocess` `timeout` AST-ellenőrzést); GitHub Actions (`.github/workflows/check.yml`) statikus ellenőrzésekkel, Pi nélküli egységtesztekkel és Python CodeQL-lel; nyilvánvaló kódtisztítások (fel nem használt importok/változók, duplikált tesztmetódus, `sha1(..., usedforsecurity=False)`).
+
 ## v0.4.0 – 2026-12-14
 
 ### Újdonságok

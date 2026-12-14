@@ -995,6 +995,7 @@ add rule ip lxc postrouting ip saddr 192.168.240.0/24 ip daddr != 192.168.240.0/
 
 android_net_check_inner() {
     # Csak olvasó, valódi IP + DNS ellenőrzés az Android konténeren belül (~25-40 ms ha rendben)
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
 case "$NETD" in
@@ -1034,6 +1035,7 @@ android_net_diag_inner() {
         LC_ALL=C "$UFW_BIN" status verbose 2>/dev/null | grep -iE 'Status:|Default:|waydroid' || true
     fi
     echo "=== ANDROID ==="
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 echo "netd=$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
 echo "--- ip -4 addr show eth0 ---"
@@ -1079,6 +1081,7 @@ android_net_heal_inner() {
     fi
 
     # 3. Android oldali eth0 újraindítás + valódi IP & DNS megvárása
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 ip link set eth0 down >/dev/null 2>&1 || true
 sleep 0.3

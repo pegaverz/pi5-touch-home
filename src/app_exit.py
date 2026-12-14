@@ -14,10 +14,8 @@ import os
 import time
 
 import android as pth_android
-import android_splash as pth_splash
 import design as pth_design
 import event_log as pth_event_log
-import window_thumbs as pth_thumbs
 
 try:
     import gi

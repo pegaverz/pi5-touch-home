@@ -12,7 +12,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 
 try:
     import settings as _pth_settings
@@ -188,9 +188,9 @@ def _http_get_json(url, timeout=10, etags=None):
         headers["If-None-Match"] = str(ent["etag"])
     else:
         ent = None
-    req = urllib.request.Request(url, headers=headers)
+    req = urllib.request.Request(url, headers=headers)  # noqa: S310  # kizárólag konstans https://api.github.com URL
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # kizárólag konstans https://api.github.com URL  # nosec B310
             # Méretkorlát: egy hibás / rosszindulatú válasz ne töltse fel a memóriát
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
@@ -206,7 +206,7 @@ def _http_get_json(url, timeout=10, etags=None):
             return 200, ent["data"]
         return e.code, None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
-        raise RuntimeError(str(e))
+        raise RuntimeError(str(e)) from e
 
 
 def read_cached_state(cache_path=None):

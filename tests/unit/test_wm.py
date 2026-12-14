@@ -1,8 +1,6 @@
 """Ablakkezelés (v0.3): labwc téma a dizájnrendszerből, fejléc-kiosztás és egérkötések,
 Android teljes képernyő döntési logika, szélgesztusok – Pi és Wayland nélkül."""
-import glob
 import importlib
-import json
 import os
 import re
 import tempfile
@@ -137,7 +135,8 @@ class TestWmTemplates(unittest.TestCase):
         self.fail(f"nincs <context name={name!r}>")
 
     def test_button_bindings(self):
-        acts = lambda c: [a.get("name") for a in c.iter("action")]
+        def acts(c):
+            return [a.get("name") for a in c.iter("action")]
         self.assertIn("ToggleFullscreen", acts(self._ctx("Shade")))
         half = self._ctx("AllDesktops")
         self.assertEqual(acts(half), ["Execute"])
@@ -319,7 +318,7 @@ class TestSplitter(unittest.TestCase):
             m = design.wm_metrics(s)
             div = design.dp(self.sp.DIV_DP, s)
             geo = self.sp.layout(w, h, dock, m["bar"], m["border"], div)
-            for r, g in geo.items():
+            for _r, g in geo.items():
                 lx, _, lw, _ = g["left"]
                 dx, _, dw, dh = g["div"]
                 rx, _, rw, _ = g["right"]

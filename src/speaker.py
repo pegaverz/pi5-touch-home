@@ -259,7 +259,7 @@ def make_test_wav(path=TEST_WAV):
 
 def sh(cmd, timeout=5):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                            env=dict(os.environ, LC_ALL="C"))
         return r.returncode, r.stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -441,6 +441,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Az átirányítást nem követi magától: open_media lépésenként ellenőrzi."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _ = newurl
         return None
 
 
@@ -497,7 +498,7 @@ def open_media(url, extra_hosts=(), cancel_ev=None, on_sock=None, verify_tls=Non
             on_sock=on_sock,
             verify_tls=verify_tls,
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "Pi5TouchHomeSpeaker/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Pi5TouchHomeSpeaker/1.0"})  # noqa: S310  # validate_media_url() előzetesen ellenőrzi a sémát és IP-t
         try:
             return opener.open(req, timeout=NET_TIMEOUT)
         except urllib.error.HTTPError as e:
@@ -773,7 +774,7 @@ class Player:
             with self.lock:
                 if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
                     return
-                self.proc = subprocess.Popen(
+                self.proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     cmd, stdin=(subprocess.DEVNULL if local_file else subprocess.PIPE),
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 proc = self.proc
@@ -897,7 +898,7 @@ def play_test_sample(cfg=None):
             "--audio-client-name=pi5-touch-home-speaker",
             f"--volume={vol}", wav,
         ]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         if r.returncode != 0:
             err = (r.stderr or "").strip().splitlines()
             return False, err[-1] if err else f"mpv hiba ({r.returncode})"
@@ -1059,7 +1060,7 @@ def main():
         print(msg, file=sys.stderr)
         sys.exit(1)
     player = Player(cfg)
-    server = SpeakerHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))
+    server = SpeakerHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))  # noqa: S104  # LAN hangszóró HTTP szerver, tűzfal védi  # nosec B104
     log.info("Hangszóró fut a :%s porton (%s, hangerő: %d%%, bemondás alatt: %s %d%%)", cfg["port"],
              "Bearer tokennel" if cfg["token"] else "token nélkül",
              cfg["volume"], cfg["duck_mode"], cfg["duck_level"])

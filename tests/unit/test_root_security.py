@@ -29,6 +29,7 @@ def read(path):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestK1AppUpdateSecurity(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pth-k1-")
@@ -169,6 +170,7 @@ printf '%s\\n' "$HERE_SRC" > "{posix(self.opt)}/source-dir"
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestK3AndA2AndM7(unittest.TestCase):
     def test_k3_root_scripts_have_home_guards(self):
         for rel in ("src/pi5-touch-home-uninstall", "config.sh", "android.sh"):
@@ -264,6 +266,7 @@ echo "OK"
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestM8SmbHardening(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pth-m8-")
@@ -333,6 +336,7 @@ class TestM8SmbHardening(unittest.TestCase):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestKO1AndKO13(unittest.TestCase):
     def test_ko1_backlight_speaker_window_reject_leading_zeros(self):
         d = tempfile.mkdtemp(prefix="pth-ko1-")

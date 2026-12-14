@@ -138,7 +138,7 @@ def write(path, text, mode=0o644):
 
 def run(cmd, timeout=10):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                            env=dict(os.environ, LC_ALL="C", LANG="C"))
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -859,7 +859,7 @@ def sync_android_density(async_if_stopped=False):
             if pth_settings is not None:
                 pth_settings.spawn_detached(cmd)
             else:
-                subprocess.Popen(cmd, start_new_session=True,
+                subprocess.Popen(cmd, start_new_session=True,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
@@ -963,7 +963,7 @@ def cmd_set(mode):
     apply_current()
     sync_android_density()
     restart_panels()
-    subprocess.Popen(
+    subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         [sys.executable, os.path.abspath(__file__), "_trial-watch",
          str(deadline), str(TRIAL_SECONDS)],
         start_new_session=True,

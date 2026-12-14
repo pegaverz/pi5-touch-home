@@ -37,7 +37,7 @@ def _hex(c):
 
 def mix(a, b, t):
     a, b = _rgb(a), _rgb(b)
-    return _hex(tuple(x + (y - x) * t for x, y in zip(a, b)))
+    return _hex(tuple(x + (y - x) * t for x, y in zip(a, b, strict=True)))
 
 
 def luminance(h):

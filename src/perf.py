@@ -295,7 +295,7 @@ def run_benchmark(app, timings):
             if (now - st["t0"]) * 1000.0 < dur_ms + 60:
                 return True
             tk = st["ticks"]
-            dts = [(b - a) * 1000.0 for a, b in zip(tk, tk[1:])]
+            dts = [(b - a) * 1000.0 for a, b in zip(tk, tk[1:], strict=False)]
             span = tk[-1] - tk[0]
             results["transitions"].append({
                 "label": label,

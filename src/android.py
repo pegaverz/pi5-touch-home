@@ -20,7 +20,6 @@ except ImportError:
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -145,7 +144,7 @@ def resolve_app_icon_path(pkg, home_dir=None):
 
 def _run(cmd, timeout=10):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )

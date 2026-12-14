@@ -14,7 +14,6 @@ import math
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -70,7 +69,6 @@ os.environ.setdefault("GSK_RENDERER", "gl")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android as pth_android  # noqa: E402
 import android_sleep as pth_android_sleep  # noqa: E402
-import app_filter as pth_app_filter  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import pth_fwcfg  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -264,7 +262,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 _PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 
 # ------------------------------------------------------------------
@@ -286,7 +284,6 @@ pth_app_exit = _optional_import("app_exit")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
-import chromium_pwa as pth_chromium_pwa  # noqa: E402
 import design as pth_design  # noqa: E402
 import display as pth_display  # noqa: E402
 pth_brightness = _optional_import("display_brightness")
@@ -429,11 +426,11 @@ def _hex(c):
 
 def mix(a, b, t):
     a, b = _rgb(a), _rgb(b)
-    return _hex(tuple(x + (y - x) * t for x, y in zip(a, b)))
+    return _hex(tuple(x + (y - x) * t for x, y in zip(a, b, strict=True)))
 
 
 def sky_color(elev):
-    for (e0, c0), (e1, c1) in zip(SKY, SKY[1:]):
+    for (e0, c0), (e1, c1) in zip(SKY, SKY[1:], strict=False):
         if elev <= e1:
             return mix(c0, c1, (elev - e0) / (e1 - e0))
     return SKY[-1][1]
@@ -456,7 +453,7 @@ def now():
 # ---------------- segédfüggvények ----------------
 def run(cmd, timeout=30, input=None):  # noqa: A002
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                            env=dict(os.environ, LC_ALL="C", LANG="C"))
         return r.returncode, r.stdout, r.stderr
     except Exception as e:  # noqa: BLE001
@@ -3454,7 +3451,6 @@ class Launcher(Gtk.Application):
     # ---------- időzítő ----------
     def _build_timer(self):
         dp = pth_ds.dp
-        S = pth_design.SIZE
         card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-card"])
         self.timer_card = card
         self.tstack = Gtk.Stack(hexpand=True, valign=Gtk.Align.CENTER,
@@ -3597,7 +3593,7 @@ class Launcher(Gtk.Application):
         if not path or not self.alarm_on or self.alarm_proc is not None:
             return False
         try:  # egyetlen hosszú lejátszó folyamat, leállításkor ezt lőjük le
-            self.alarm_proc = subprocess.Popen(
+            self.alarm_proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 ["pw-play", path], start_new_session=True,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
@@ -4169,7 +4165,7 @@ class Launcher(Gtk.Application):
 
         def worker():
             try:
-                p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                                      text=True, start_new_session=True)
             except OSError:
                 GLib.idle_add(finish, 127, "")

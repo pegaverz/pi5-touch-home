@@ -133,7 +133,7 @@ def find_wayvnc_pids(user=None):
     u = user or pth_settings.login_user()
     cmd = ["pgrep", "-u", u, "-x", "wayvnc"] if u else ["pgrep", "-x", "wayvnc"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=4)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         if r.returncode != 0:
             return []
         return [int(tok) for tok in r.stdout.split() if tok.isdigit()]
@@ -218,7 +218,7 @@ def _spawn_wayvnc():
             pass
     out_f = _open_rotated_log()
     try:
-        return subprocess.Popen(
+        return subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             ["wayvnc", VNC_HOST, str(VNC_PORT)],
             stdin=subprocess.DEVNULL,
             stdout=out_f,

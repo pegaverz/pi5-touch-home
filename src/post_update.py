@@ -53,7 +53,7 @@ def _labwc_pid():
     if pid.isdigit():
         return int(pid)
     try:
-        out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "labwc"],
+        out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "labwc"],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                              capture_output=True, text=True, timeout=3).stdout.split()
         return int(out[0]) if out else None
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -107,7 +107,7 @@ def needs_reload():
 
 def _run(cmd, timeout=15, env=None):
     try:
-        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                               timeout=timeout, env=env).returncode
     except (OSError, subprocess.SubprocessError):
         return -1

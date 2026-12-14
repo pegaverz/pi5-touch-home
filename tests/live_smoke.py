@@ -91,7 +91,7 @@ def check_waybar_process():
 
 
 def near(px, rgb, tol=16):
-    return all(abs(int(a) - int(b)) <= tol for a, b in zip(px[:3], rgb[:3]))
+    return all(abs(int(a) - int(b)) <= tol for a, b in zip(px[:3], rgb[:3], strict=True))
 
 
 def is_header_pixel(px, active_rgb, inactive_rgb):

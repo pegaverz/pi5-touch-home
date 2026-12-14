@@ -17,7 +17,6 @@ import unicodedata
 
 import android as pth_android
 import app_filter as pth_app_filter
-import app_icons as pth_app_icons
 import design as pth_design
 import event_log as pth_event_log
 import navigation as pth_navigation

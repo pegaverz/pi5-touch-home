@@ -15,7 +15,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 import event_log as pth_event_log
 import settings as pth_settings
@@ -202,7 +201,7 @@ def _activate_launcher_action(action, str_param=None):
                 "org.gtk.Actions", "Activate",
                 "sava{sv}", action, "0", "0",
             ]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         return r.returncode
     except (OSError, subprocess.TimeoutExpired):
         return 1

@@ -43,11 +43,12 @@ def _ensure_key(key_path):
         os.chmod(key_path, 0o600)
     else:
         os.makedirs(os.path.dirname(os.path.abspath(key_path)), exist_ok=True)
-        pem = subprocess.run(
+        pem = subprocess.run(  # noqa: S603  # fix openssl genrsa parancslista
             ["openssl", "genrsa", "2048"],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            timeout=30,
         ).stdout
         tmp = f"{key_path}.{os.getpid()}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -64,9 +65,10 @@ def _ensure_key(key_path):
             except OSError:
                 pass
             raise
-    pub_der = subprocess.check_output(
+    pub_der = subprocess.check_output(  # noqa: S603  # fix openssl rsa parancslista
         ["openssl", "rsa", "-in", key_path, "-pubout", "-outform", "DER"],
         stderr=subprocess.DEVNULL,
+        timeout=30,
     )
     return pub_der
 
@@ -98,9 +100,9 @@ def build_crx3(src_dir, out_dir, codebase_url):
         + signed_header_data
         + zip_bytes
     )
-    sig = subprocess.run(
+    sig = subprocess.run(  # noqa: S603  # fix openssl dgst parancslista
         ["openssl", "dgst", "-sha256", "-sign", key_path],
-        input=to_sign, capture_output=True, check=True,
+        input=to_sign, capture_output=True, check=True, timeout=30,
     ).stdout
 
     proof = _pb_bytes(1, pub_der) + _pb_bytes(2, sig)

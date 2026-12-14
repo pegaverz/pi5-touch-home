@@ -41,7 +41,7 @@ SPEAKER_SCRIPT = os.environ.get("PTH_SPEAKER_SCRIPT", "/opt/pi5-touch-home/speak
 # ======================================================================
 def _run(cmd, timeout=8, input_text=None):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, input=input_text, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )

@@ -58,7 +58,7 @@ def active_toplevel_ex(wlrctl_bin=None):
     Launcher vagy az asztal van elöl) vagy "error" (a wlrctl hibázott / nem válaszolt).
     """
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [wlrctl_bin or WLRCTL, "toplevel", "list", "state:active"],
             capture_output=True, text=True, timeout=2.0,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
@@ -86,7 +86,7 @@ def active_toplevel(wlrctl_bin=None):
 
 def _run_cmd(cmd, timeout=3.0):
     try:
-        r = subprocess.run(cmd, timeout=timeout)
+        r = subprocess.run(cmd, timeout=timeout)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         return r.returncode
     except (OSError, subprocess.TimeoutExpired):
         return 1
@@ -104,7 +104,7 @@ def _signal_android_splash(cmd):
     if os.environ.get("PTH_TEST"):
         return
     try:
-        subprocess.run(
+        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",

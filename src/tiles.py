@@ -11,16 +11,13 @@ Funkciók:
   - Mentés a settings.json-ba + azonnali labwc gyorsbillentyű (W-1..12), dokk-ikon és
     .desktop szinkron a root segéden (pi5-touch-home-root tiles-sync) + display.py-n keresztül.
 """
-import math
 import os
 import queue
 import re
 import threading
 import time
-import urllib.parse
 import uuid
 
-import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")

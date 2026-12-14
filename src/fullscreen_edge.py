@@ -9,7 +9,6 @@ ugyanazt a kilépést indítja el, mint érintésnél az alulról felhúzás (`n
 inaktív marad.
 """
 import os
-import subprocess
 import time
 
 import settings as pth_settings

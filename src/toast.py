@@ -38,7 +38,7 @@ def show_remote(message, timeout=2.0):
     if not txt or os.environ.get("PTH_TEST"):
         return False
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",

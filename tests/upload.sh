@@ -24,8 +24,8 @@ if git -C "$D" show "$OLD_REF:src/pi5-touch-home-root" > "$TMP/old-root" 2>/dev/
     ssh "$PI" 'mkdir -p ~/.cache/pi5-touch-home-test/old'
     scp -q "$TMP/old-root" "$PI":.cache/pi5-touch-home-test/old/pi5-touch-home-root
 fi
-scp -q "$D/config.sh" "$D/setup.sh" "$D/android.sh" "$D/packages.txt" "$PI":.cache/pi5-touch-home-test/
-scp -q "$D/scripts/version.sh" "$PI":.cache/pi5-touch-home-test/scripts/
+scp -q "$D/config.sh" "$D/setup.sh" "$D/android.sh" "$D/packages.txt" "$D/pyproject.toml" "$D/.shellcheckrc" "$D/.gitleaks.toml" "$PI":.cache/pi5-touch-home-test/
+scp -q "$D/scripts/version.sh" "$D/scripts/pack-crx.py" "$PI":.cache/pi5-touch-home-test/scripts/
 scp -q "$D/tests/run-headless.sh" "$D/tests/perf.sh" "$D/tests/test-clock.sh" "$D/tests/test-trial.sh" "$D/tests/test-ssh.sh" "$D/tests/test-smb.sh" "$D/tests/test-speaker.sh" "$D/tests/test-app-update.sh" "$D/tests/test-android-nav.sh" "$D/tests/test-android-b4.sh" "$D/tests/test-quick-settings.sh" "$D/tests/test-fwcfg.sh" "$D/tests/test-install.sh" "$D/tests/test-root-safety.sh" "$D/tests/test-ssh-sync-order.sh" "$D/tests/test-display-manager.sh" "$D/tests/test-keyclick.sh" "$D/tests/keyclick-mem.py" "$D/tests/test-tiles-save.sh" "$D/tests/test-press-state.sh" "$D/tests/run-static.sh" "$D/tests/test-wm.sh" "$D/tests/wm_drive.py" "$D/tests/wm_demo_win.py" "$D/tests/live_smoke.py" "$PI":.cache/pi5-touch-home-test/
 scp -q "$D"/tests/unit/*.py "$PI":.cache/pi5-touch-home-test/unit/
 scp -q "$D"/src/yt-ext/* "$PI":.cache/pi5-touch-home-test/src/yt-ext/

@@ -687,7 +687,7 @@ class SettingsFrame:
                 ]
                 try:
                     self._clean_proc_t0 = time.monotonic()
-                    proc = subprocess.Popen(cmd, start_new_session=True)
+                    proc = subprocess.Popen(cmd, start_new_session=True)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     self._clean_proc = proc
 
                     def _wait_clean(p=proc):

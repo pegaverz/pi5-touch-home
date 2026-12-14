@@ -593,7 +593,7 @@ class WindowAvoider:
 
     def _run_wtype_key(self, key):
         try:
-            subprocess.run(
+            subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 ["wtype", "-M", "logo", "-M", "ctrl", "-M", "alt", "-s", "20", "-k", key,
                  "-s", "20", "-m", "alt", "-m", "ctrl", "-m", "logo"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,

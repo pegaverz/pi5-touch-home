@@ -56,12 +56,18 @@ if [ -f "$T/ls/usr/lib/aarch64-linux-gnu/libgtk4-layer-shell.so.0" ] && command 
         else
             ok "clean_lock layer-shell felületként fut (nem toplevel ablak)"
         fi
-        grim "$OUT_D/clean-lock-dark.png" >/dev/null 2>&1 && [ -s "$OUT_D/clean-lock-dark.png" ] \
-            && ok "clean_lock képernyőkép elkészült" || bad "clean_lock képernyőkép sikertelen"
+        if grim "$OUT_D/clean-lock-dark.png" >/dev/null 2>&1 && [ -s "$OUT_D/clean-lock-dark.png" ]; then
+            ok "clean_lock képernyőkép elkészült"
+        else
+            bad "clean_lock képernyőkép sikertelen"
+        fi
         wait "$CP"; rc_c=$?
         dt=$(( $(date +%s) - t0 ))
-        [ "$rc_c" -eq 0 ] && [ "$dt" -ge 1 ] && [ "$dt" -le 6 ] \
-            && ok "clean_lock 2 mp után magától feloldott (${dt} mp)" || bad "clean_lock kilépés rc=$rc_c dt=${dt}s"
+        if [ "$rc_c" -eq 0 ] && [ "$dt" -ge 1 ] && [ "$dt" -le 6 ]; then
+            ok "clean_lock 2 mp után magától feloldott (${dt} mp)"
+        else
+            bad "clean_lock kilépés rc=$rc_c dt=${dt}s"
+        fi
 
         # Gyorsbeállítások (layer-shell OVERLAY): nem szerepel a toplevel ablakok között
         PTH_TEST=1 PTH_DEMO_QS=1 PTH_DEMO_QS_MEDIA=1 python3 "$SRC_ROOT/launcher.py" \

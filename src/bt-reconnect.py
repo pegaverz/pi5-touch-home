@@ -19,7 +19,7 @@ import settings as pth_settings  # noqa: E402
 
 def run(cmd, timeout=15):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )

@@ -270,7 +270,7 @@ class _Stream:
     def start(self):
         try:
             cmd = shlex.split(TEST_CMD) if TEST_CMD else ["sudo", "-n", ROOT_HELPER, "waydroid-fswatch"]
-            self.proc = subprocess.Popen(
+            self.proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 cmd,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 start_new_session=True,
@@ -324,7 +324,7 @@ def _signal_splash(cmd):
     if os.environ.get("PTH_TEST"):
         return
     try:
-        subprocess.run(
+        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",

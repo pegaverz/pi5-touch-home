@@ -471,6 +471,7 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, a
 
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
+            _ = newurl
             return None
 
     _NET_STATE.last_err = False
@@ -483,7 +484,7 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, a
     for _ in range(_MAX_REDIRECTS + 1):
         if not _url_allowed(cur_url, allow_local=allow_local):
             return None, "", cur_url
-        req = urllib.request.Request(cur_url, headers=headers)
+        req = urllib.request.Request(cur_url, headers=headers)  # noqa: S310  # _url_allowed() ellenőrzi a http/https sémát és IP-t
         try:
             with opener.open(req, timeout=timeout) as resp:
                 ctype = resp.headers.get("Content-Type", "") or ""

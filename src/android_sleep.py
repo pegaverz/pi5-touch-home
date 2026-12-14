@@ -127,7 +127,7 @@ def _default_container_state():
     if not pth_android.container_active():
         return "STOPPED"
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             ["sudo", "-n", ROOT_HELPER, "waydroid-state"],
             capture_output=True, text=True, timeout=8.0,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
@@ -274,7 +274,7 @@ class AndroidSleepManager:
 
         def work():
             try:
-                r = subprocess.run(
+                r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     ["sudo", "-n", ROOT_HELPER, "waydroid-crashes"],
                     capture_output=True, text=True, timeout=6.0,
                     env=dict(os.environ, LC_ALL="C", LANG="C"),

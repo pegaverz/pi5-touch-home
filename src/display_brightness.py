@@ -126,7 +126,7 @@ def detect_ddc(run_fn=None):
 
 def _run_cmd(cmd, timeout=3.0):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd,
             capture_output=True,
             text=True,

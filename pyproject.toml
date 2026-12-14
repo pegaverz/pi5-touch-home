@@ -1,0 +1,57 @@
+[project]
+name = "pi5-touch-home"
+version = "0.4.0"
+description = "Pi5 Touch Home érintőkijelzős Raspberry Pi 5 felület"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = [
+    ".git",
+    "__pycache__",
+    "tests/out",
+    "konyha-launcher",
+]
+
+[tool.ruff.lint]
+# E/W: pycodestyle, F: Pyflakes (F401 unused-import, F841 unused-variable, F821 undefined-name)
+# B: flake8-bugbear
+# S: flake8-bandit (S110/S112 lenyelt kivételek, S113 timeout, S602/S604/S605 shell=True, S603 stb.)
+select = ["E", "F", "W", "B", "S"]
+ignore = [
+    "E501",  # hosszú sorok (magyar UI-szövegek, regexek, docstringek)
+    "S607",  # rendszerparancsok PATH-ból (systemctl, wlrctl, sudo, pkill stb.)
+]
+
+[tool.ruff.lint.per-file-ignores]
+# A tesztekben az assert, a /tmp tesztfájlok és a tesztsegéd subprocess/XML-hívások természetesek;
+# az F401, F841, F821, S110, S602 (shell=True), B* itt is éles marad.
+# A Pi homokozójában a tesztfájlok közvetlenül a gyökérben / unit/ alatt vannak.
+"tests/*.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"tests/**/*.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"unit/*.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"test_*.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"_helpers.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"live_*.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"wm_*.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"fluid_probe.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+"keyclick-mem.py" = ["S101", "S103", "S104", "S106", "S108", "S311", "S314", "S603"]
+
+[tool.bandit]
+exclude_dirs = [".git", "__pycache__", "tests", "tests/out", "konyha-launcher"]
+# B404: import subprocess önmagában nem hiba; B607: rendszerparancsok PATH-ból
+skips = ["B404", "B607"]
+
+[tool.vulture]
+min_confidence = 80
+paths = ["src", "scripts"]
+ignore_names = [
+    "do_activate",
+    "do_startup",
+    "do_shutdown",
+    "do_command_line",
+    "do_GET",
+    "do_POST",
+    "log_message",
+]

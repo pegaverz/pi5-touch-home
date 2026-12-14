@@ -66,7 +66,7 @@ def stream_root_cmd(cmd, on_line, limit_sec):
     """Elindítja a parancsot saját munkamenetben (a launcher kilépése / jelei nem érik el),
     és soronként átadja a kimenetét. Visszaad: a kilépési kód, vagy None, ha limit_sec alatt
     nem végzett (őr) – ekkor a felület nem vár tovább, a folyamat a háttérben fut tovább."""
-    p = subprocess.Popen(
+    p = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
         env=dict(os.environ, LC_ALL="C", LANG="C"),
         start_new_session=True,
@@ -161,7 +161,7 @@ def is_linux_run_alive(st, boot_ts=None):
     unit = str(st.get("unit") or "").strip()
     if unit:
         try:
-            r = subprocess.run(
+            r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 ["systemctl", "is-active", unit],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, timeout=3,
