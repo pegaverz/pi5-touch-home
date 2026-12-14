@@ -82,6 +82,27 @@ class TestWindowThumbs(unittest.TestCase):
             ["YouTube", "Fájlok", "Play", "Chromium"],
         )
 
+    def test_is_loading_screen_filters_splash_and_preserves_previous(self):
+        try:
+            from PIL import Image, ImageDraw
+        except Exception:
+            self.skipTest("Pillow nincs telepítve")
+        with tempfile.TemporaryDirectory() as d:
+            splash_p = os.path.join(d, "splash.png")
+            im = Image.new("RGB", (320, 180), (255, 255, 255))
+            dr = ImageDraw.Draw(im)
+            dr.rectangle((146, 76, 174, 104), fill=(230, 0, 20))
+            im.save(splash_p)
+            self.assertTrue(window_thumbs.is_loading_screen(splash_p, key="android:com.google.android.youtube", has_previous=False))
+            self.assertTrue(window_thumbs.is_loading_screen(splash_p, key="win:org.gnome.nautilus", has_previous=True))
+            # Sötét terminál (nem Android/Web) elsőre menthető
+            term_p = os.path.join(d, "term.png")
+            im_t = Image.new("RGB", (320, 180), (24, 24, 24))
+            dr_t = ImageDraw.Draw(im_t)
+            dr_t.rectangle((8, 6, 140, 18), fill=(180, 220, 190))
+            im_t.save(term_p)
+            self.assertFalse(window_thumbs.is_loading_screen(term_p, key="win:org.gnome.console", has_previous=False))
+
 
 if __name__ == "__main__":
     unittest.main()

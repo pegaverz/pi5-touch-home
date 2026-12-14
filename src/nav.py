@@ -172,13 +172,13 @@ def go_home(source="waybar", from_wh=False):
         _log_ev("gesture", "swipe", dir=source, action="home")
     else:
         _log_ev("bar", "click", btn="home", source=source)
-    if not from_wh and pth_toplevels is not None and not os.environ.get("PTH_TEST"):
-        pth_toplevels.minimize_all_app_windows()
     if not os.environ.get("PTH_TEST"):
         _hide_osk()
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
         if pth_waybar_nav._activate_launcher_action("home") == 0:
             return 0
+    if not from_wh and pth_toplevels is not None and not os.environ.get("PTH_TEST"):
+        pth_toplevels.minimize_all_app_windows()
     return _run_cmd([WTYPE, "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
 
 

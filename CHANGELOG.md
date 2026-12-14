@@ -1,5 +1,13 @@
 # Változásnapló
 
+## Fejlesztői ág (`dev`) – Waydroid bezárás-stabilitás és háttérbe kerüléskori Appváltó-előnézetek (2026-12-14)
+
+- **`hwcomposer.waydroid.so` `SIGSEGV` megelőzése és szellem-kártyák szűrése (`src/android.py`, `src/app_switcher.py`, `src/navigation.py`):**
+  - Az `android.close_app()` és `android.close_active()` többé nem hív `wlrctl toplevel close`-t Android ablakokra (ez okozhatta az `xdg_toplevel_handle_close`-ban bekövetkező `hwcomposer.waydroid.so` összeomlást). Helyette az `am force-stop` után az utolsó Android-appnál megvárja, míg a Waydroid magától lezárja a felületet (tartalékként minimalizálással), az `Appváltó` (`collect_switcher_snapshot`, `build_window_entries`), `find_existing_window` és `navigation._live_app_keys` pedig `open_packages` alapján kiszűri a már lezárt Wayland szellem-ablakokat. A munkamenet-újraindító helyreállítás vészhelyzeti tartalékként megmaradt.
+- **Appváltó-előnézet csak háttérbe kerüléskor és töltőképernyő-védelem (`src/android_header.py`, `src/navigation.py`, `src/nav.py`, `src/app_switcher.py`, `src/window_thumbs.py`):**
+  - Eltávolítva az indítás utáni `1500 ms`-os korai pillanatkép-időzítő (`android_header.py`); az előnézet csak akkor készül szinkronban a háttérbe rakás/minimalizálás/váltás/Kezdőlap előtt (`navigation.go_home`, `nav.go_home`, `navigation.minimize_active`, `android_header._on_minimize`, `note_app_launch`, `Appváltó`), és aktív indítókép alatt nem rögzít képet.
+  - A `window_thumbs.is_loading_screen` / `_save_tmp_if_valid` szűri az egyszínű vagy töltőképernyős (`bg_ratio >= 0.87` és `mid_non_bg <= 0.05`) képeket, és meglévő jó előnézetnél megtartja a korábbit.
+
 ## Fejlesztői ág (`dev`) – Appváltó 2. lépés és Android lassú indulás / összeomlás-kezelés (2026-12-14)
 
 - **Android indítási hiba és lassú indulás javítása (`src/android.py`, `src/android_splash.py`, `src/launcher.py`, `src/pi5-touch-home-root`):**

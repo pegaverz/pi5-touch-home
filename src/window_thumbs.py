@@ -75,6 +75,36 @@ def get_thumb_path(key, home_dir=None):
     return None
 
 
+def _image_bg_metrics(path):
+    """Visszaadja (span, mean_luma, bg_ratio, mid_non_bg) mérőszámokat a 32×18-as mintán."""
+    with Image.open(path) as im:
+        small = im.convert("RGB").resize((32, 18))
+        px = list(small.getdata())
+    if not px:
+        return None
+    rs = [p[0] for p in px]
+    gs = [p[1] for p in px]
+    bs = [p[2] for p in px]
+    span = max(max(rs) - min(rs), max(gs) - min(gs), max(bs) - min(bs))
+    mean_luma = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in px) / len(px)
+    buckets = {}
+    for r, g, b in px:
+        bkey = (r // 16, g // 16, b // 16)
+        buckets[bkey] = buckets.get(bkey, 0) + 1
+    dom_key = max(buckets, key=buckets.get)
+    dom_rgb = tuple(c * 16 + 8 for c in dom_key)
+    bg_cnt = sum(
+        1 for r, g, b in px
+        if max(abs(r - dom_rgb[0]), abs(g - dom_rgb[1]), abs(b - dom_rgb[2])) <= 18
+    )
+    mid_rows = px[3 * 32 : 14 * 32]
+    mid_non_bg = sum(
+        1 for r, g, b in mid_rows
+        if max(abs(r - dom_rgb[0]), abs(g - dom_rgb[1]), abs(b - dom_rgb[2])) > 18
+    )
+    return span, mean_luma, bg_cnt / len(px), mid_non_bg / max(1, len(mid_rows))
+
+
 def is_blank_png(path):
     """Igaz, ha a kép túl kicsi, olvashatatlan, vagy egyszínű/fekete (nem érdemes menteni)."""
     if not path or not os.path.isfile(path):
@@ -91,23 +121,42 @@ def is_blank_png(path):
     if Image is None:
         return False
     try:
-        with Image.open(path) as im:
-            small = im.convert("RGB").resize((32, 18))
-            px = list(small.getdata())
-        if not px:
+        m = _image_bg_metrics(path)
+        if m is None:
             return True
-        rs = [p[0] for p in px]
-        gs = [p[1] for p in px]
-        bs = [p[2] for p in px]
-        span = max(max(rs) - min(rs), max(gs) - min(gs), max(bs) - min(bs))
+        span, mean_luma, _bg_ratio, _mid_non_bg = m
         if span < 10:
             return True
-        mean_luma = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in px) / len(px)
         if mean_luma < 5.0 and span < 24:
             return True
         return False
     except Exception:
         return True
+
+
+def is_loading_screen(path, key="", has_previous=False):
+    """Igaz, ha a kép egy töltőképernyőre hasonlít (egyszínű háttér közepén pici logó/spinner).
+
+    Ha már van korábbi jó pillanatkép (`has_previous=True`), szigorúbban őrzi azt;
+    első képként Android/Web appoknál szűri ki a tipikus töltőképernyőket (a sötét
+    Linux terminált nem téveszti össze velük).
+    """
+    if Image is None or not path or not os.path.isfile(path):
+        return False
+    try:
+        m = _image_bg_metrics(path)
+        if m is None:
+            return True
+        _span, _mean_luma, bg_ratio, mid_non_bg = m
+        if bg_ratio >= 0.87 and mid_non_bg <= 0.05:
+            if has_previous:
+                return True
+            k = str(key or "").strip().lower()
+            if k.startswith("android:") or k.startswith("win:chrome-"):
+                return True
+        return False
+    except Exception:
+        return False
 
 
 def _ensure_dir(home_dir=None):
@@ -138,7 +187,8 @@ def _resolve_identifier(app_id):
 
 
 def _save_tmp_if_valid(tmp_path, final_path, key):
-    if is_blank_png(tmp_path):
+    has_prev = bool(final_path and os.path.isfile(final_path))
+    if is_blank_png(tmp_path) or is_loading_screen(tmp_path, key=key, has_previous=has_prev):
         try:
             os.unlink(tmp_path)
         except OSError:

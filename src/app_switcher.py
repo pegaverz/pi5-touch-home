@@ -260,8 +260,12 @@ def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
         rt_fn = runtime_state_fn or pth_android.get_runtime_state
         rt = rt_fn() or {}
         active_pkg = str(rt.get("package") or "").strip()
-        if isinstance(rt.get("open_packages"), list) and len(rt.get("open_packages")) >= 1:
+        if isinstance(rt.get("open_packages"), list):
             open_pkgs = [str(p).strip() for p in rt["open_packages"] if pth_android.valid_package(p)]
+        elif not rt and pth_android.is_fixed_window():
+            # Fix módban üres android-window.json = minden Android app be lett zárva;
+            # ne jelenjen meg hátramaradt Wayland szellem-ablak.
+            open_pkgs = []
     entries = build_window_entries(wins, cfg, android_active_pkg=active_pkg, android_open_pkgs=open_pkgs)
     needs_proc = any(
         (e.get("app_id") or "").strip()
@@ -292,18 +296,49 @@ def restart_plan(app_id):
 
 
 def build_window_entries(windows, cfg=None, android_active_pkg=None, android_open_pkgs=None):
-    """Előállítja az Appváltó sorait (kiszűrve a Launchert, aktív ablakkal elöl)."""
+    """Előállítja az Appváltó sorait (kiszűrve a Launchert és a bezárt Android szellem-ablakokat)."""
     cfg = cfg or {}
     out = []
     sorted_wins = pth_toplevels.sort_windows(windows or ())
-    android_win_count = sum(1 for w in sorted_wins if pth_toplevels.is_android_app_id(w.get("app_id")))
+    open_set = set(android_open_pkgs) if android_open_pkgs is not None else None
+    all_android = [w for w in sorted_wins if pth_toplevels.is_android_app_id(w.get("app_id"))]
+    if open_set is not None:
+        live_android = []
+        for w in all_android:
+            wp = resolve_android_package(w.get("app_id"), "")
+            if wp:
+                if wp in open_set:
+                    live_android.append(w)
+            elif open_set:
+                live_android.append(w)
+        android_win_count = len(live_android)
+        carrier = live_android[0] if live_android else (all_android[0] if (all_android and open_set) else None)
+    else:
+        live_android = all_android
+        android_win_count = len(all_android)
+        carrier = all_android[0] if all_android else None
+
+    expanded_virtual = False
     for w in sorted_wins:
         aid = str(w.get("app_id") or "").strip()
         title = str(w.get("title") or "").strip()
         if pth_toplevels.is_ignored_window(aid, title):
             continue
+        if pth_toplevels.is_android_app_id(aid) and open_set is not None:
+            if not open_set:
+                continue
+            wp = resolve_android_package(aid, "")
+            is_live_win = (wp in open_set) if wp else True
+            if android_win_count <= 1:
+                # Egy vagy nulla élő Android ablak: az open_packages listából építjük a kártyákat
+                if w is not carrier or expanded_virtual:
+                    continue
+                expanded_virtual = True
+            elif not is_live_win:
+                # Több élő Android ablaknál a már bezárt csomag szellem-felületét kiszűrjük
+                continue
         if (
-            android_win_count == 1
+            android_win_count <= 1
             and pth_toplevels.is_android_app_id(aid)
             and android_open_pkgs
             and len(android_open_pkgs) >= 1
@@ -728,11 +763,17 @@ class AppSwitcher:
             str(it.get("app_id") or "").strip().lower(): str(it.get("identifier") or "")
             for it in idents if it.get("identifier")
         }
+        splash = getattr(self.app, "android_splash", None)
+        splash_pkg = splash.sm.pkg if (splash is not None and splash.sm.is_active()) else ""
         for e in entries:
             if gen != self._load_gen or not self.visible:
                 return
             k = pth_thumbs.entry_thumb_key(e)
             if not k:
+                continue
+            pkg = str(e.get("android_pkg") or "").strip()
+            if splash_pkg and pkg == splash_pkg:
+                # Éppen töltődik (splash alatt van): ne fotózzunk töltőképernyőt
                 continue
             has_cached = pth_thumbs.get_thumb_path(k) is not None
             if has_cached and not e.get("active"):

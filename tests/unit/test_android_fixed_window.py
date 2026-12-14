@@ -370,10 +370,21 @@ class TestMultiWindowAndFastActivate(unittest.TestCase):
             {"id": 2, "app_id": "waydroid.com.android.chrome", "title": "Chrome",
              "minimized": False, "active": True},
         ]
-        found = android.find_existing_window("com.google.android.youtube", wins=wins)
-        self.assertIsNotNone(found)
-        self.assertEqual(found["id"], 1)
-        self.assertIsNone(android.find_existing_window("com.android.vending", wins=wins))
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                android.record_open_package("com.google.android.youtube", home_dir=d)
+                android.record_open_package("com.android.chrome", home_dir=d)
+                found = android.find_existing_window("com.google.android.youtube", wins=wins, home_dir=d)
+                self.assertIsNotNone(found)
+                self.assertEqual(found["id"], 1)
+                self.assertIsNone(android.find_existing_window("com.android.vending", wins=wins, home_dir=d))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
 
 
 class TestAndroidNetWatchdog(unittest.TestCase):
@@ -502,7 +513,7 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
         self.assertIsNotNone(win)
         self.assertEqual(win["app_id"], "waydroid.com.google.android.youtube")
 
-    def test_close_app_closes_only_matching_waydroid_toplevel_when_others_remain(self):
+    def test_close_app_avoids_wayland_close_and_filters_ghost_cards(self):
         from unittest import mock
 
         with tempfile.TemporaryDirectory() as d:
@@ -537,15 +548,29 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
 
                 self.assertTrue(ok)
                 self.assertEqual(android.get_open_packages(home_dir=d), ["com.android.vending"])
-                self.assertIn(
-                    ["wlrctl", "toplevel", "close", "waydroid.com.google.android.youtube"],
-                    calls,
-                )
-                self.assertNotIn(
-                    ["wlrctl", "toplevel", "close", "waydroid.com.android.vending"],
-                    calls,
-                )
+                # Soha nem küld wlrctl toplevel close-t (hwcomposer SIGSEGV ellen)
+                self.assertFalse(any(len(c) >= 3 and c[:3] == ["wlrctl", "toplevel", "close"] for c in calls))
                 self.assertEqual(len(min_calls), 1)
+
+                # A Waylandben maradt szellem waydroid.youtube toplevel nem jelenhet meg az Appváltóban
+                wins_with_ghost = [
+                    {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube", "active": False, "minimized": True},
+                    {"id": 2, "app_id": "waydroid.com.android.vending", "title": "Play", "active": False, "minimized": True},
+                ]
+                entries = app_switcher.build_window_entries(
+                    wins_with_ghost, {}, android_active_pkg="com.android.vending", android_open_pkgs=["com.android.vending"],
+                )
+                self.assertEqual([e["android_pkg"] for e in entries], ["com.android.vending"])
+
+                # Ha nincs több nyitott csomag (open_pkgs=[]), a szellem-ablak teljesen eltűnik
+                entries_empty = app_switcher.build_window_entries(
+                    wins_with_ghost, {}, android_active_pkg="", android_open_pkgs=[],
+                )
+                self.assertEqual(entries_empty, [])
+
+                # find_existing_window sem adhatja vissza a bezárt szellem-ablakot
+                self.assertIsNone(android.find_existing_window("com.google.android.youtube", wins=wins_with_ghost, home_dir=d))
+                self.assertIsNotNone(android.find_existing_window("com.android.vending", wins=wins_with_ghost, home_dir=d))
             finally:
                 if old_st is None:
                     os.environ.pop("PTH_ANDROID_STATE", None)

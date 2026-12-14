@@ -1230,8 +1230,10 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
     előtérbe magától, hanem a Waydroid ablakot lerakja, hogy a többi app a háttérben
     éljen tovább (Appváltóból bármikor visszahozható) és a felhasználó az originre térjen.
-    A bezárt csomaghoz tartozó `waydroid.<pkg>` Wayland toplevel-t is lezárja
-    (több `waydroid.*` felületnél csak a megfelelőt), hogy ne maradjon szellem-kártya.
+    A Wayland-felületet SOHA nem zárja be erőszakkal (`wlrctl toplevel close`), mert
+    az `xdg_toplevel_handle_close` kiválthatja a `hwcomposer.waydroid.so` SIGSEGV-jét:
+    az utolsó app leállásakor a Waydroid maga zárja be a felületet; ha háttérben
+    maradt szellem `waydroid.<pkg>` felület látszik, azt a launcher szűri ki.
     """
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
@@ -1251,14 +1253,7 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
         ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
         timeout=ROOT_LXC_TIMEOUT,
     )
-    time.sleep(0.06)
-    wids = waydroid_window_ids()
-    want_aid = f"waydroid.{pkg}".lower()
-    matching = [aid for aid in wids if aid.lower() == want_aid]
     if rem:
-        if matching:
-            for aid in matching:
-                _run(["wlrctl", "toplevel", "close", aid], 2)
         if keep_hidden:
             try:
                 import toplevels as pth_toplevels
@@ -1272,8 +1267,17 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
                 timeout=ROOT_LXC_TIMEOUT,
             )
     else:
-        for aid in wids:
-            _run(["wlrctl", "toplevel", "close", aid], 2)
+        # Utolsó appnál megvárjuk, amíg a Waydroid maga szünteti meg a Wayland felületet (~0,5 mp)
+        for _ in range(16):
+            if not waydroid_window_ids():
+                break
+            time.sleep(0.05)
+        if waydroid_window_ids():
+            try:
+                import toplevels as pth_toplevels
+                pth_toplevels.minimize_android_windows()
+            except Exception:
+                pass
     return rc == 0
 
 
@@ -1305,8 +1309,16 @@ def close_active(home_dir=None):
         ["sudo", "-n", ROOT_HELPER, "android-window", "close", target],
         timeout=ROOT_LXC_TIMEOUT,
     )
-    for aid in waydroid_window_ids():
-        _run(["wlrctl", "toplevel", "close", aid], 2)
+    for _ in range(16):
+        if not waydroid_window_ids():
+            break
+        time.sleep(0.05)
+    if waydroid_window_ids():
+        try:
+            import toplevels as pth_toplevels
+            pth_toplevels.minimize_android_windows()
+        except Exception:
+            pass
     return rc == 0
 
 
@@ -1496,7 +1508,13 @@ def find_existing_window(pkg, wins=None, home_dir=None):
         except Exception:
             return None
     want = f"waydroid.{pkg}".lower()
-    st_pkg = str((get_runtime_state(home_dir) or {}).get("package") or "").strip()
+    rt = get_runtime_state(home_dir) or {}
+    if isinstance(rt.get("open_packages"), list):
+        if pkg not in rt["open_packages"]:
+            return None
+    elif not rt and is_fixed_window(home_dir=home_dir):
+        return None
+    st_pkg = str(rt.get("package") or "").strip()
     waydroid_wins = [
         w for w in (wins or ())
         if str(w.get("app_id") or "").strip().lower() == "waydroid"

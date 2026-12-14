@@ -638,6 +638,7 @@ class TestKO4AppSwitcherSingleProcScan(unittest.TestCase):
                     ],
                     proc_root=proc_root,
                     meminfo_path=meminfo,
+                    runtime_state_fn=lambda: {"package": "com.foo", "open_packages": ["com.foo"]},
                 )
             self.assertEqual(len(calls), 0)
             self.assertEqual(len(entries2), 1)

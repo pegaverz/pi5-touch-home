@@ -580,14 +580,22 @@ class NavigationController:
         keys = set()
         rt = pth_android.get_runtime_state() or {}
         apkg = str(rt.get("package") or "").strip()
+        fixed = pth_android.is_fixed_window()
+        open_pkgs = pth_android.get_open_packages()
+        open_set = set(open_pkgs)
         for w in wins or ():
             if pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title")):
                 continue
+            aid = str(w.get("app_id") or "").strip()
+            if fixed and pth_toplevels.is_android_app_id(aid):
+                wp = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+                if not wp or wp not in open_set:
+                    continue
             k, _aid, _pkg = app_key_for_window(w, android_active_pkg=apkg)
             if k:
                 keys.add(k)
         if any(pth_toplevels.is_android_app_id(w.get("app_id")) for w in (wins or ())):
-            for p in pth_android.get_open_packages():
+            for p in open_pkgs:
                 keys.add(make_app_key("android", p))
         return keys
 
@@ -674,10 +682,13 @@ class NavigationController:
         self.persist_state()
 
     # ---- nyilvános hívási pontok ----
-    def _capture_fg_thumb(self, wins=None):
+    def _capture_fg_thumb(self, wins=None, sync=False):
         if os.environ.get("PTH_TEST"):
             return
         try:
+            splash = getattr(self.app, "android_splash", None)
+            if splash is not None and splash.is_active():
+                return
             w = pth_toplevels.active_window(wins if wins is not None else self._current_windows())
             if not w or w.get("minimized"):
                 return
@@ -687,27 +698,33 @@ class NavigationController:
             k = pth_thumbs.thumb_key(aid)
             if k:
                 pth_thumbs.record_mru(k)
-                pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
+                if sync:
+                    pth_thumbs.capture_window(k, app_id=aid, is_active=True)
+                else:
+                    pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
         except Exception:
             pass
 
     def go_home(self, reason="home_btn", minimize_windows=True):
-        self._capture_fg_thumb()
         self._cancel_android_splash()
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
+        wins = self._current_windows() if (minimize_windows and not os.environ.get("PTH_TEST")) else None
         self.state.go_home(reason=reason)
         if getattr(self.app, "android_header", None) is not None:
             self.app.android_header.hide_immediate()
         self.app._show_raw("home", push=False, preserve_scroll=False)
         if minimize_windows and not os.environ.get("PTH_TEST"):
             def work():
+                # Előbb pillanatkép a még látható ablakról, csak utána minimalizálás
+                self._capture_fg_thumb(wins=wins, sync=True)
                 pth_toplevels.minimize_all_app_windows()
                 if GLib is not None:
                     GLib.idle_add(lambda: (self._focus_launcher_window(), False)[1])
             threading.Thread(target=work, daemon=True).start()
         else:
+            self._capture_fg_thumb()
             self._focus_launcher_window()
         self.persist_state()
 
@@ -794,7 +811,6 @@ class NavigationController:
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
-        self._capture_fg_thumb(wins)
         fg = self._detect_foreground_app(wins)
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         live = self._live_app_keys(wins)
@@ -805,6 +821,7 @@ class NavigationController:
             self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
             if not os.environ.get("PTH_TEST"):
                 def work():
+                    self._capture_fg_thumb(wins=wins, sync=True)
                     pth_toplevels.minimize_all_app_windows()
                     if GLib is not None:
                         GLib.idle_add(lambda: (self._focus_launcher_window(), False)[1])
@@ -813,6 +830,7 @@ class NavigationController:
             # Vissza az origin appra (pl. Appváltóból váltottunk másik appra)
             if not os.environ.get("PTH_TEST") and fg:
                 def work_switch():
+                    self._capture_fg_thumb(wins=wins, sync=True)
                     if fg["app_key"].startswith("android:") and not res["dest"]["app_key"].startswith("android:"):
                         pth_toplevels.minimize_android_windows()
                     elif fg.get("app_id"):

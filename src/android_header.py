@@ -515,6 +515,14 @@ class AndroidHeader:
             return
 
         def work():
+            if self._active_win is not None and not os.environ.get("PTH_TEST"):
+                splash = getattr(self.app, "android_splash", None)
+                if splash is None or not splash.is_active():
+                    aa = str(self._active_win.get("app_id") or "").strip()
+                    kk = pth_thumbs.thumb_key(aa)
+                    if kk:
+                        pth_thumbs.record_mru(kk)
+                        pth_thumbs.capture_window(kk, app_id=aa, is_active=True)
             pth_toplevels.minimize_android_windows()
 
         threading.Thread(target=work, daemon=True).start()
@@ -647,7 +655,7 @@ class AndroidHeader:
             return
         if wins is None:
             wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
-        # MRU + pillanatkép előmelegítés bármely aktív ablakra (Android és Linux is)
+        # MRU rögzítés az aktív ablakra (pillanatkép csak háttérbe kerüléskor / Appváltó nyitásakor)
         try:
             act_w = pth_toplevels.active_window(wins)
             if act_w and not act_w.get("minimized"):
@@ -656,21 +664,6 @@ class AndroidHeader:
                 if k and k != getattr(self, "_last_thumb_key", ""):
                     self._last_thumb_key = k
                     pth_thumbs.record_mru(k)
-                    if GLib is not None and not os.environ.get("PTH_TEST"):
-                        old_tid = getattr(self, "_thumb_tid", 0)
-                        if old_tid:
-                            try:
-                                GLib.source_remove(old_tid)
-                            except Exception:
-                                pass
-                        self._thumb_tid = GLib.timeout_add(
-                            1500,
-                            lambda kk=k, aa=act_aid: (
-                                setattr(self, "_thumb_tid", 0),
-                                pth_thumbs.capture_window_async(kk, app_id=aa, is_active=True),
-                                False,
-                            )[2],
-                        )
         except Exception:
             pass
         splash = getattr(self.app, "android_splash", None)
