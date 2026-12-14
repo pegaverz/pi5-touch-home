@@ -258,6 +258,7 @@ def _optional_import(mod_name):
 
 
 _PERF_T_MOD0 = time.perf_counter()
+pth_android_header = _optional_import("android_header")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
@@ -1376,6 +1377,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "android_sleep", None) and self.android_sleep.stop(timeout=0.5),
             lambda: getattr(self, "mpris", None) and self.mpris.stop(),
             lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
+            lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: (
                 getattr(self, "brightness_ctl", None)
                 and getattr(self.brightness_ctl, "gamma", None)
@@ -1596,6 +1598,14 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.fullscreen_edge = None
+        self.android_header = None
+        if pth_android_header is not None:
+            try:
+                self.android_header = pth_android_header.AndroidHeader(self)
+                self.android_header.sync_enabled()
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.android_header = None
         self.mpris = None
         if pth_mpris is not None:
             try:
@@ -2090,6 +2100,8 @@ class Launcher(Gtk.Application):
             self.quick_settings.set_theme(ds_theme)
         if getattr(self, "toast", None) is not None:
             self.toast.set_theme(ds_theme)
+        if getattr(self, "android_header", None) is not None:
+            self.android_header.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._sync_waybar_style(ds_theme, preset)
         c = pth_theme.build_palette(ground, preset)
@@ -2167,6 +2179,11 @@ class Launcher(Gtk.Application):
         if getattr(self, "toast", None) is not None:
             self.toast.show(message, icon_name=icon_name)
 
+    def sync_android_header(self):
+        """Szinkronizálja a fix módú Android fejlécet a beállítással."""
+        if getattr(self, "android_header", None) is not None:
+            self.android_header.sync_enabled()
+
     def sync_nav_state(self, notify=True):
         """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó / Gyorsbeállítások)."""
         if not hasattr(self, "stack"):
@@ -2178,6 +2195,8 @@ class Launcher(Gtk.Application):
             pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify)
         except OSError:
             pass
+        if getattr(self, "android_header", None) is not None:
+            self.android_header.refresh()
 
     def _watch_osk_dbus(self):
         """Figyeli az OSK D-Bus Visible tulajdonságát a watch_entry mezők görgetéséhez."""

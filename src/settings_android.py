@@ -280,6 +280,8 @@ class AndroidCategory:
         self.apps_row.set_value("Fix teljes méret" if on else f"{len(self._visible_apps())} app")
         self.page.set_status("Fix, teljes méretű Android-ablak bekapcsolva" if on
                              else "Fix Android-ablak kikapcsolva (appankénti ablakmód)")
+        if hasattr(self.app, "sync_android_header"):
+            self.app.sync_android_header()
         if os.environ.get("PTH_TEST"):
             return
 
@@ -287,6 +289,7 @@ class AndroidCategory:
             try:
                 import display as pth_display
                 pth_display.cmd_window_rules()
+                pth_android.sync_tune()
             except Exception:  # noqa: BLE001
                 pass
 

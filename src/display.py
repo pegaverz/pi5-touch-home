@@ -271,17 +271,28 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
     return pw, client_h, px_x
 
 
-def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1):
-    """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló/teljes képernyő váltásához."""
+def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None):
+    """labwc billentyűparancsok a Waydroid ablak(ok) fekvő/álló/teljes képernyő váltásához."""
     pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
     ww = max(240, int(w))
     ch_nudge = max(200, int(client_h) - 4)
-    fixed_ch = max(200, int(h) - int(dock_h) - max(0, int(bar_h)) - max(0, int(border_px or 0)))
+    bh = max(0, int(bar_h))
+    fixed = _android_fixed_window(settings_path=settings_path)
+    if fixed:
+        fixed_y = bh
+        fixed_ch = max(200, int(h) - int(dock_h) - bh)
+        fixed_dec = "none"
+        fs_act = "If"
+    else:
+        fixed_y = 0
+        fixed_ch = max(200, int(h) - int(dock_h) - bh - max(0, int(border_px or 0)))
+        fixed_dec = "full"
+        fs_act = "ForEach"
     fw, fh = max(240, int(w)), max(200, int(h))
     fh_nudge = max(200, fh - 4)
     return (
         '    <keybind key="W-A-f" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
+        f'      <action name="{fs_act}">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
@@ -291,7 +302,7 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1):
         '      </action>\n'
         '    </keybind>\n'
         '    <keybind key="W-A-0" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
+        f'      <action name="{fs_act}">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="SetDecorations" decorations="none" />\n'
@@ -351,9 +362,9 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1):
         '      <action name="ForEach">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
-        '          <action name="SetDecorations" decorations="full" />\n'
+        f'          <action name="SetDecorations" decorations="{fixed_dec}" />\n'
         '          <action name="UnMaximize" />\n'
-        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="MoveTo" x="0" y="{fixed_y}" />\n'
         f'          <action name="ResizeTo" width="{ww}" height="{fixed_ch}" />\n'
         '        </then>\n'
         '      </action>\n'
@@ -418,20 +429,19 @@ def _android_fixed_window(settings_path=None):
 
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):
-    """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz."""
+    """labwc <windowRule> blokk a Waydroid ablak(ok)hoz."""
     if _android_fixed_window(settings_path=settings_path):
         ww = max(240, int(w or 1280))
         hh = max(200, int(h or 720))
         dh = max(1, int(dock_h or 56))
         bh = max(1, int(bar_h or 44))
-        bw = max(0, int(border_px or 0))
-        # MoveTo(0, 0) a felső kerettel együtt teszi a helyére az ablakot, így a fejléc
-        # y=bw..(bw+bh-1), a kliens pedig (hh-dh-1)-ig ér (hézag és waybar-átfedés nélkül).
-        ch = max(200, hh - dh - bh - bw)
+        # Fix módban a 3 gombos saját Android-fejléc (android_header.py) 0..(bh-1)-en áll,
+        # a dekoráció nélküli Waydroid ablak pedig bh..(hh-dh-1)-et tölti ki hézag nélkül.
+        ch = max(200, hh - dh - bh)
         return (
-            '    <windowRule identifier="waydroid*" serverDecoration="yes" fixedPosition="yes">\n'
+            '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
             '      <action name="UnMaximize" />\n'
-            '      <action name="MoveTo" x="0" y="0" />\n'
+            f'      <action name="MoveTo" x="0" y="{bh}" />\n'
             f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
             '    </windowRule>'
         )

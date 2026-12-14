@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – 3 gombos fejléc Android (Waydroid) ablakokhoz fix módban.
+
+Amikor az `android.fixed_window` beállítás be van kapcsolva, a labwc a Waydroid
+ablakokat dekoráció nélkül (`serverDecoration="no"`), fix pozícióval és teljes
+használható mérettel (`MoveTo(0, bar_h)` + `ResizeTo(W, H - dock_h - bar_h)`)
+jeleníti meg. Ez a modul adja a felül megjelenő, `bar_h` magas `gtk4-layer-shell`
+fejlécet, amelynek láthatósága NEM a fókuszhoz, hanem a legfelső látható
+(nem lerakott, nem teljes képernyős) ablakhoz igazodik:
+  - Bal oldalon: alkalmazás ikonja + neve
+  - Jobb oldalon: csak a 3 működő gomb: Teljes képernyő (⛶), Lerakás (_), rés, Bezárás (X)
+
+A fejléc akkor látszik, amikor Android-ablak a legfelső látható ablak, és sem
+a Kezdőlap (minden ablak lerakva), sem az Appváltó, sem a Gyorsbeállítások nincs
+elöl. Fókuszvesztéskor (pl. waybar, toast, launcher-újraindítás) megmarad, így
+nem látszik ki alóla a Kezdőlap.
+"""
+import os
+import threading
+
+import android as pth_android
+import design as pth_design
+import toplevels as pth_toplevels
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+    import ds as pth_ds  # noqa: E402
+    try:
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+    except Exception:
+        LS = None
+except Exception:  # pragma: no cover - unit tesztek GTK nélkül
+    Gdk = None
+    Gio = None
+    GLib = None
+    Gtk = None
+    Pango = None
+    pth_ds = None
+    LS = None
+
+
+def _win_key(w):
+    """Stabil azonosító egy toplevel dict-hez (id vagy app_id)."""
+    if not w:
+        return None
+    wid = w.get("id")
+    if wid is not None:
+        return ("id", wid)
+    aid = str(w.get("app_id") or "").strip().lower()
+    return ("aid", aid) if aid else None
+
+
+def resolve_header_window(fixed_enabled, windows, last_top_key=None,
+                          switcher_open=False, qs_open=False):
+    """Eldönti, hogy látszódjon-e az Android-fejléc, és melyik ablakhoz.
+
+    Visszaadja: (megjelenítendő_android_ablak_vagy_None, új_last_top_key).
+    Nem a fókuszhoz kötődik: ha egy Android-ablak nem lerakott és nem teljes
+    képernyős, fókuszvesztés (waybar, toast, launcher-újraindulás) esetén is
+    megmarad a fejléc.
+    """
+    if not fixed_enabled:
+        return None, None
+
+    visible = [
+        w for w in (windows or ())
+        if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
+        and not w.get("minimized")
+    ]
+    if not visible:
+        return None, None
+
+    active = next((w for w in visible if w.get("active")), None)
+    if active is not None:
+        top = active
+        new_key = _win_key(top)
+    else:
+        # Fókuszvesztés (pl. waybar, toast, launcher-újraindulás): keressük a
+        # legutóbb ismert legfelső látható ablakot, ha az még nem lerakott.
+        top = None
+        if last_top_key is not None:
+            for w in visible:
+                if _win_key(w) == last_top_key:
+                    top = w
+                    break
+        if top is None:
+            # Pl. launcher-újraindítás után: ha nincs elöl nem-lerakott Linux
+            # ablak, vagy a lista elején Android ablak áll, válasszuk azt.
+            android_vis = [w for w in visible if pth_toplevels.is_android_app_id(w.get("app_id"))]
+            linux_vis = [w for w in visible if not pth_toplevels.is_android_app_id(w.get("app_id"))]
+            if android_vis and not linux_vis:
+                top = android_vis[0]
+            elif visible and pth_toplevels.is_android_app_id(visible[0].get("app_id")):
+                top = visible[0]
+            else:
+                top = visible[0]
+        new_key = _win_key(top)
+
+    if switcher_open or qs_open:
+        return None, new_key
+    if any(w.get("fullscreen") for w in visible):
+        return None, new_key
+    if top is None or top.get("fullscreen"):
+        return None, new_key
+    if not pth_toplevels.is_android_app_id(top.get("app_id")):
+        return None, new_key
+    return top, new_key
+
+
+def should_show_header(fixed_enabled, windows, last_top_key=None,
+                       switcher_open=False, qs_open=False):
+    """Bool segéd: látszódjon-e az Android-fejléc az aktuális ablakállapotban."""
+    win, _ = resolve_header_window(
+        fixed_enabled,
+        windows,
+        last_top_key=last_top_key,
+        switcher_open=switcher_open,
+        qs_open=qs_open,
+    )
+    return win is not None
+
+
+def header_info(win, active_pkg="", cfg=None):
+    """Visszaadja az Android-ablak fejlécéhez tartozó {"app_id", "package", "title"} adatokat."""
+    aid = str((win or {}).get("app_id") or "").strip()
+    low = aid.lower()
+    pkg = ""
+    if low.startswith("waydroid."):
+        pkg = aid.split(".", 1)[1].strip()
+    elif low == "waydroid":
+        pkg = str(active_pkg or "").strip()
+
+    title = str((win or {}).get("title") or "").strip()
+    if not title or title.lower() == "waydroid":
+        if pkg:
+            title = pth_android.display_name_for(pkg, pkg)
+        else:
+            title = "Android"
+
+    if pkg and cfg:
+        for t in (cfg.get("tiles") or []):
+            if t.get("type") == "android" and str(t.get("package") or "").strip() == pkg:
+                if t.get("name") and (not title or title == pkg):
+                    title = str(t["name"])
+                break
+
+    if pkg and title == pkg:
+        dp = os.path.join(pth_android._user_home(), ".local/share/applications", f"waydroid.{pkg}.desktop")
+        try:
+            with open(dp, encoding="utf-8", errors="replace") as f:
+                in_entry = False
+                for ln in f:
+                    s = ln.strip()
+                    if s.startswith("["):
+                        in_entry = (s == "[Desktop Entry]")
+                        continue
+                    if in_entry and s.startswith("Name="):
+                        nm = s.split("=", 1)[1].strip()
+                        if nm:
+                            title = pth_android.display_name_for(pkg, nm)
+                        break
+        except OSError:
+            pass
+
+    return {"app_id": aid, "package": pkg, "title": title}
+
+
+def build_header_css(ui_scale, theme_name="dark", accent=None):
+    """A labwc `pi5-touch-home` aktív fejléccel megegyező GTK4 CSS az Android-fejléchez."""
+    if pth_design is None:
+        return ""
+    pal = pth_design.palette("light" if theme_name == "light" else "dark", accent)
+    met = pth_design.wm_metrics(ui_scale)
+    font_px = max(12, round(15 * pth_design.dp_factor(ui_scale)))
+    return f"""
+.ds-android-hdr-win {{
+    background: transparent;
+}}
+.ds-android-hdr {{
+    background: {pal["wm_active_bg"]};
+    border-top: {met["border"]}px solid {pal["wm_active_border"]};
+    border-left: {met["border"]}px solid {pal["wm_active_border"]};
+    border-right: {met["border"]}px solid {pal["wm_active_border"]};
+    border-bottom: none;
+    padding-left: {met["pad_x"]}px;
+    padding-right: {met["pad_x"]}px;
+    min-height: {met["bar"]}px;
+}}
+.ds-android-hdr-title {{
+    font-family: "Ubuntu Sans", sans-serif;
+    font-size: {font_px}px;
+    font-weight: 600;
+    color: {pal["wm_fg"]};
+}}
+.ds-android-hdr-btn {{
+    min-width: {met["btn_w"]}px;
+    min-height: {met["btn_h"]}px;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+}}
+.ds-android-hdr-btn:hover,
+.ds-android-hdr-btn:focus,
+.ds-android-hdr-btn:active {{
+    background: transparent;
+    box-shadow: none;
+}}
+.ds-android-hdr-gap {{
+    min-width: {met["btn_w"]}px;
+    min-height: {met["btn_h"]}px;
+}}
+"""
+
+
+class AndroidHeader:
+    """Fix módú Android-ablakok felső 3 gombos fejléce (gtk4-layer-shell Layer.TOP)."""
+
+    def __init__(self, launcher):
+        self.app = launcher
+        self.win = None
+        self.visible = False
+        self._enabled = False
+        self._layer_mode = False
+        self._cli = None
+        self._watch_id = 0
+        self._retry_id = 0
+        self._active_win = None
+        self._last_top_key = None
+        self._last_icon_key = None
+        self._css_prov = None
+        self._build()
+
+    def _build(self):
+        if Gtk is None or pth_ds is None or pth_design is None:
+            return
+        if not pth_ds.layer_shell_supported(LS):
+            return
+        dp = pth_ds.dp
+        ui_scale = getattr(self.app, "ui_scale", 2 / 3)
+        met = pth_design.wm_metrics(ui_scale)
+
+        self.win = Gtk.Window(
+            application=self.app,
+            title="AndroidFejlec",
+            decorated=False,
+            css_classes=["ds-android-hdr-win"],
+        )
+        self.win.set_hide_on_close(True)
+        self.win.set_size_request(-1, met["bar"])
+        self.win.set_default_size(-1, met["bar"])
+
+        try:
+            LS.init_for_window(self.win)
+            LS.set_layer(self.win, LS.Layer.TOP)
+            for edge in (LS.Edge.TOP, LS.Edge.LEFT, LS.Edge.RIGHT):
+                LS.set_anchor(self.win, edge, True)
+            LS.set_anchor(self.win, LS.Edge.BOTTOM, False)
+            LS.set_exclusive_zone(self.win, 0)
+            LS.set_keyboard_mode(self.win, LS.KeyboardMode.NONE)
+            LS.set_namespace(self.win, "pi5-touch-home-android-header")
+            self._layer_mode = True
+        except Exception:
+            self._layer_mode = False
+            self.win = None
+            return
+
+        self._css_prov = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            self._css_prov,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        )
+
+        self.bar = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=dp(8),
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+            css_classes=["ds-android-hdr"],
+        )
+        self.bar.set_size_request(-1, met["bar"])
+
+        self.icon_slot = Gtk.Box(valign=Gtk.Align.CENTER)
+        self.bar.append(self.icon_slot)
+
+        self.title_lbl = Gtk.Label(
+            label="Android",
+            xalign=0.0,
+            hexpand=True,
+            css_classes=["ds-android-hdr-title"],
+        )
+        if Pango is not None:
+            self.title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        self.bar.append(self.title_lbl)
+
+        btn_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=met["gap"],
+            valign=Gtk.Align.CENTER,
+        )
+        glyph_dp = pth_design.SIZE["wm_glyph"]
+
+        # 1. Teljes képernyő (⛶)
+        self.fs_btn = Gtk.Button(css_classes=["ds-android-hdr-btn"], valign=Gtk.Align.CENTER)
+        self.fs_btn.set_can_focus(False)
+        self.fs_icon = pth_ds.Icon("win_fullscreen", size_dp=glyph_dp)
+        self.fs_btn.set_child(self.fs_icon.widget)
+        self.fs_btn.connect("clicked", self._on_fullscreen)
+        btn_box.append(self.fs_btn)
+
+        # 2. Lerakás (_)
+        self.min_btn = Gtk.Button(css_classes=["ds-android-hdr-btn"], valign=Gtk.Align.CENTER)
+        self.min_btn.set_can_focus(False)
+        self.min_icon = pth_ds.Icon("win_min", size_dp=glyph_dp)
+        self.min_btn.set_child(self.min_icon.widget)
+        self.min_btn.connect("clicked", self._on_minimize)
+        btn_box.append(self.min_btn)
+
+        # Véletlen bezárás elleni rés
+        gap = Gtk.Box(css_classes=["ds-android-hdr-gap"])
+        btn_box.append(gap)
+
+        # 3. Bezárás (X)
+        self.close_btn = Gtk.Button(css_classes=["ds-android-hdr-btn"], valign=Gtk.Align.CENTER)
+        self.close_btn.set_can_focus(False)
+        self.close_icon = pth_ds.Icon("win_close", size_dp=glyph_dp)
+        self.close_btn.set_child(self.close_icon.widget)
+        self.close_btn.connect("clicked", self._on_close)
+        btn_box.append(self.close_btn)
+
+        self.bar.append(btn_box)
+        self.win.set_child(self.bar)
+        self.win.set_visible(False)
+        self._paint_colors()
+
+    def _paint_colors(self):
+        if self.win is None or pth_design is None:
+            return
+        theme = self.app.current_ds_theme()
+        accent = (self.app.settings_dict().get("display") or {}).get("accent")
+        ui_scale = getattr(self.app, "ui_scale", 2 / 3)
+        pal = pth_design.palette(theme, accent)
+        css = build_header_css(ui_scale, theme, accent)
+        if self._css_prov is not None:
+            self._css_prov.load_from_data(css.encode("utf-8"))
+        for ic in (self.fs_icon, self.min_icon, self.close_icon):
+            ic.set_color(pal["wm_fg"])
+
+    def set_theme(self, _theme=None):
+        self._paint_colors()
+
+    def _update_content(self, win):
+        cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
+        rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
+        info = header_info(win, active_pkg=rt_pkg, cfg=cfg)
+        self.title_lbl.set_text(info["title"])
+        icon_key = info["package"] or info["app_id"]
+        if icon_key == self._last_icon_key:
+            return
+        self._last_icon_key = icon_key
+        child = self.icon_slot.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.icon_slot.remove(child)
+            child = nxt
+        icon_px = max(20, pth_ds.dp(24))
+        icon_path = pth_android.resolve_app_icon_path(info["package"]) if info["package"] else None
+        if icon_path and os.path.isfile(icon_path):
+            try:
+                img = Gtk.Image.new_from_file(icon_path)
+                img.set_pixel_size(icon_px)
+                self.icon_slot.append(img)
+                return
+            except Exception:
+                pass
+        ic = pth_ds.Icon("android", size_dp=22)
+        theme = self.app.current_ds_theme()
+        accent = (cfg.get("display") or {}).get("accent")
+        ic.set_color(pth_design.palette(theme, accent)["wm_fg"])
+        self.icon_slot.append(ic.widget)
+
+    def _on_fullscreen(self, *_):
+        """Teljes képernyő gomb: ugyanaz a bevált út (W-A-f → W-A-0 + set_fullscreen)."""
+        w = self._active_win
+        if w is None:
+            return
+        if self.win is not None:
+            self.win.set_visible(False)
+            self.visible = False
+
+        def work():
+            try:
+                import fullscreen_watch as pth_fs
+                st = pth_fs.read_state()
+                st["suppressed"] = False
+                st["auto"] = False
+                pth_fs.write_state(st)
+            except Exception:
+                pass
+            pth_toplevels.activate_window(w)
+            pth_android.prepare_fullscreen_geometry(wait_s=0.4)
+            pth_toplevels.set_window_fullscreen(w, on=True)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_minimize(self, *_):
+        """Lerakás gomb: minimalizálja a jelenlegi Android-ablakot."""
+        w = self._active_win
+        if w is None:
+            return
+
+        def work():
+            pth_toplevels.minimize_window(w)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_close(self, *_):
+        """Bezárás gomb: csak az adott Android-appot zárja be teljesen."""
+        w = self._active_win
+        if w is None:
+            return
+        aid = str(w.get("app_id") or "").strip()
+        pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+
+        def work():
+            if pkg and pth_android.valid_package(pkg):
+                pth_android.close_app(pkg)
+            else:
+                pth_android.close_active()
+            pth_toplevels.close_window(w)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_watch(self):
+        if self._cli is not None or not os.environ.get("WAYLAND_DISPLAY") or os.environ.get("PTH_TEST"):
+            return
+        cli = pth_toplevels.WaylandToplevelClient()
+        try:
+            cli.connect(timeout=1.5)
+        except OSError:
+            cli.close_conn()
+            self._schedule_retry()
+            return
+        self._cli = cli
+        self._watch_id = GLib.io_add_watch(
+            cli.sock.fileno(),
+            GLib.PRIORITY_DEFAULT,
+            GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+            self._on_wl_event,
+        )
+
+    def _stop_watch(self):
+        if self._retry_id:
+            GLib.source_remove(self._retry_id)
+            self._retry_id = 0
+        if self._watch_id:
+            GLib.source_remove(self._watch_id)
+            self._watch_id = 0
+        if self._cli is not None:
+            self._cli.close_conn()
+            self._cli = None
+
+    def _schedule_retry(self):
+        if self._retry_id or not self._enabled or GLib is None:
+            return
+
+        def retry():
+            self._retry_id = 0
+            if self._enabled:
+                self._start_watch()
+                self.refresh()
+            return False
+
+        self._retry_id = GLib.timeout_add_seconds(2, retry)
+
+    def _on_wl_event(self, _fd, cond):
+        if self._cli is None:
+            self._watch_id = 0
+            return False
+        changed = False
+        if cond & GLib.IO_IN:
+            try:
+                changed = self._cli.pump_nonblocking()
+            except OSError:
+                self._cli.finished = True
+        if (cond & (GLib.IO_HUP | GLib.IO_ERR)) or self._cli.finished:
+            self._watch_id = 0
+            self._cli.close_conn()
+            self._cli = None
+            self.refresh()
+            self._schedule_retry()
+            return False
+        if changed:
+            self.refresh()
+        return True
+
+    def sync_enabled(self):
+        """Szinkronizálja a figyelőt az `android.fixed_window` beállítással."""
+        if not self._layer_mode or self.win is None:
+            return
+        cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
+        enabled = bool((cfg.get("android") or {}).get("fixed_window", False))
+        self._enabled = enabled
+        if enabled:
+            self._start_watch()
+            self.refresh()
+        else:
+            self._stop_watch()
+            self._active_win = None
+            self._last_top_key = None
+            self.win.set_visible(False)
+            self.visible = False
+
+    def refresh(self):
+        if not self._layer_mode or self.win is None:
+            return
+        sw_open = bool(getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible())
+        qs_open = bool(getattr(self.app, "quick_settings", None) and self.app.quick_settings.is_visible())
+        wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
+        w, self._last_top_key = resolve_header_window(
+            self._enabled,
+            wins,
+            last_top_key=self._last_top_key,
+            switcher_open=sw_open,
+            qs_open=qs_open,
+        )
+        if w is None:
+            self._active_win = None
+            if self.visible:
+                self.win.set_visible(False)
+                self.visible = False
+            return
+        self._active_win = w
+        self._update_content(w)
+        if not self.visible:
+            self.win.set_visible(True)
+            self.visible = True
+
+    def close(self):
+        self._enabled = False
+        self._stop_watch()
+        if self.win is not None:
+            self.win.set_visible(False)
+            self.visible = False
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+            self.win = None
