@@ -2074,7 +2074,7 @@ class Launcher(Gtk.Application):
             def _sync_wb():
                 pth_display.sync_waybar_theme(
                     ds_theme, preset, nav_align=align, reload_bar=True)
-                GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 260), False)[1])
+                GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
             threading.Thread(target=_sync_wb, daemon=True).start()
         else:
@@ -2082,7 +2082,7 @@ class Launcher(Gtk.Application):
             self._wb_style_key = (ds_theme, preset, align)
             pth_display.sync_waybar_theme(
                 ds_theme, preset, nav_align=align, reload_bar=True)
-            self._schedule_layout_check("waybar_sync_init", 260)
+            self._schedule_layout_check("waybar_sync_init", 350)
 
     def current_nav_align(self):
         demo = os.environ.get("PTH_DEMO_NAV_ALIGN")
@@ -2225,7 +2225,7 @@ class Launcher(Gtk.Application):
             self.apply_wallpaper(),
             False,
         )[-1])
-        self._schedule_layout_check("home_resize", 140)
+        self._schedule_layout_check("home_resize", 320)
 
     def _recolor(self):
         n = now()
@@ -3206,8 +3206,8 @@ class Launcher(Gtk.Application):
         if surf is None:
             return
         self._surface_geom_connected = True
-        surf.connect("notify::width", lambda *_: self._schedule_layout_check("surface_width", 120))
-        surf.connect("notify::height", lambda *_: self._schedule_layout_check("surface_height", 120))
+        surf.connect("notify::width", lambda *_: self._schedule_layout_check("surface_width", 320))
+        surf.connect("notify::height", lambda *_: self._schedule_layout_check("surface_height", 320))
         surf.connect("enter-monitor", lambda *_: self._schedule_layout_check("enter_monitor", 160))
         disp = Gdk.Display.get_default()
         if disp is not None:
