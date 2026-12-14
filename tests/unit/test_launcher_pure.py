@@ -169,5 +169,62 @@ class TestHomeDockGeometry(unittest.TestCase):
         self.assertFalse(r2["overlap"])
 
 
+class TestHomeRepairLimit(unittest.TestCase):
+    def setUp(self):
+        self.ns = _helpers.load_defs(
+            "launcher.py",
+            ["evaluate_home_repair_limit"],
+        )
+        self.limit = self.ns["evaluate_home_repair_limit"]
+
+    def test_enforces_2s_cooldown_and_5_per_minute_with_single_limit_log(self):
+        ts = []
+        cnt = 0
+        logged = False
+
+        # 1. javítás t=100.0 -> engedélyezve
+        r = self.limit(ts, 100.0, count=cnt, limit_logged=logged)
+        self.assertTrue(r["allow"])
+        self.assertEqual(r["count"], 1)
+        self.assertFalse(r["log_limit"])
+        ts, cnt, logged = r["timestamps"], r["count"], r["limit_logged"]
+
+        # 2 mp-en belül (t=101.5) -> elutasítva cooldown miatt, nincs limit esemény
+        r = self.limit(ts, 101.5, count=cnt, limit_logged=logged)
+        self.assertFalse(r["allow"])
+        self.assertEqual(r["reason"], "cooldown")
+        self.assertFalse(r["log_limit"])
+        ts, cnt, logged = r["timestamps"], r["count"], r["limit_logged"]
+
+        # További 4 javítás 2 mp-es közökkel (t=102, 104, 106, 108) -> összesen 5/perc
+        for t in (102.0, 104.0, 106.0, 108.0):
+            r = self.limit(ts, t, count=cnt, limit_logged=logged)
+            self.assertTrue(r["allow"])
+            self.assertFalse(r["log_limit"])
+            ts, cnt, logged = r["timestamps"], r["count"], r["limit_logged"]
+        self.assertEqual(cnt, 5)
+
+        # 6. próbálkozás percen belül (t=110.0) -> túllépés, egyszer naplózza a dock_repair_limit-et
+        r = self.limit(ts, 110.0, count=cnt, limit_logged=logged)
+        self.assertFalse(r["allow"])
+        self.assertEqual(r["reason"], "rate_limit")
+        self.assertTrue(r["log_limit"])
+        self.assertEqual(r["count"], 5)
+        ts, cnt, logged = r["timestamps"], r["count"], r["limit_logged"]
+
+        # További próbálkozások a percen belül (t=115, t=125) -> nem javít és nem spammeli a limit eseményt
+        for t in (115.0, 125.0):
+            r = self.limit(ts, t, count=cnt, limit_logged=logged)
+            self.assertFalse(r["allow"])
+            self.assertFalse(r["log_limit"])
+            ts, cnt, logged = r["timestamps"], r["count"], r["limit_logged"]
+
+        # 60 mp eltelte után (t=160.1) az első kikerül az ablakból -> újra engedélyezett (count=6)
+        r = self.limit(ts, 160.1, count=cnt, limit_logged=logged)
+        self.assertTrue(r["allow"])
+        self.assertEqual(r["count"], 6)
+        self.assertFalse(r["log_limit"])
+
+
 if __name__ == "__main__":
     unittest.main()

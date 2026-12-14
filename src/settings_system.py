@@ -561,7 +561,7 @@ class SystemCategory:
                 self.diag_btn.set_sensitive(True)
                 if ok:
                     bn = os.path.basename(res)
-                    self.page.set_busy(False, f"Mentve: Könyvtár/{bn}")
+                    self.page.set_busy(False, f"Mentve: Könyvtár/Hibanaplók/{bn}")
                     if hasattr(self.app, "show_toast"):
                         self.app.show_toast(f"Hibanapló mentve: {bn}", "rendszer")
                 else:

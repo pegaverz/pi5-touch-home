@@ -4,6 +4,7 @@ import gzip
 import io
 import json
 import os
+import stat
 import tarfile
 import tempfile
 import unittest
@@ -45,6 +46,82 @@ class TestEventLogSanitize(unittest.TestCase):
         )
         self.assertEqual(clean, {"connected": True, "signal": 82, "iface": "wlan0"})
 
+    def test_sanitize_data_filters_inline_secrets_in_msg(self):
+        rec = event_log.make_record(
+            "android",
+            "crash",
+            "logcat",
+            {
+                "msg": (
+                    "Exception for user@example.com from 203.0.113.45 "
+                    "mac 11:22:33:44:55:66 https://192.168.1.5:8123/tts?authSig=tok999"
+                ),
+            },
+        )
+        msg = rec["d"]["msg"]
+        self.assertNotIn("user@example.com", msg)
+        self.assertNotIn("203.0.113.45", msg)
+        self.assertNotIn("11:22:33:44:55:66", msg)
+        self.assertNotIn("tok999", msg)
+        self.assertIn("[REJTVE:email]", msg)
+        self.assertIn("[REJTVE:ip]", msg)
+        self.assertIn("[REJTVE:mac]", msg)
+        self.assertIn("192.168.1.5:8123", msg)
+
+    def test_sanitize_log_text_realistic_lines_and_keeps_debug_info(self):
+        samples = [
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig123",
+            "Cookie: session_id=abc123; csrf=xyz",
+            "Set-Cookie: sid=topsecret; HttpOnly",
+            "X-API-Key: sk-live-1234567890abcdef123456",
+            "password=MySecretPass! passwd='AnotherPass1' passphrase=\"Phrase 99\"",
+            "api_key=AIzaSyDummyApiKeyValue1234567890 token=ghp_1234567890abcdefghij1234567890",
+            "https://admin:hunter2@192.168.1.5:8123/api/tts?authSig=s3cr3t&token=tok1&key=k9&password=pw1#frag",
+            'nmcli: ssid="OtthoniWiFi" psk="wifi_titok_123"',
+            "wpa_supplicant: wlan0: Trying to associate with SSID 'LakásNet' (aa:bb:cc:dd:ee:ff)",
+            "NetworkManager: device (wlan0): Activation: starting connection 'VendegWiFi' (11111111-2222-3333-4444-555555555555)",
+            "Config: added 'ssid' value 'RejtettHalozat'",
+            "Config: added 'psk' value 'NagyonTitkosJelszo'",
+            "bt mac AA-BB-CC-DD-EE-FF és külső IP 8.8.8.8 valamint 2a00:1450:4001:828::200e",
+            "Felhasználó: konyha.teszt@example.com küldte 203.0.113.99 címről",
+            '{"ts":"2026-12-14T12:00:00.123+01:00","cat":"sys","ev":"err","d":{"msg":"Bearer abcdef123456","ssid":"TitokNet"}}',
+        ]
+        keep_debug = [
+            "2026-12-14 12:00:01 Traceback (most recent call last): File \"/opt/pi5-touch-home/launcher.py\", line 42",
+            "GLib-CRITICAL: g_variant_unref: assertion failed on user@1000.service",
+            "Waydroid 192.168.240.112 -> LAN 192.168.1.31 (10.0.0.5 / 172.16.0.1 / 127.0.0.1 / fe80::1)",
+            "app=com.google.android.youtube rc=0 exit=ok",
+        ]
+        cleaned = event_log.sanitize_log_text("\n".join(samples + keep_debug) + "\n")
+        for secret in (
+            "eyJhbGciOiJIUzI1NiJ9", "sig123", "abc123", "topsecret",
+            "sk-live-1234567890abcdef123456", "MySecretPass!", "AnotherPass1", "Phrase 99",
+            "AIzaSyDummyApiKeyValue1234567890", "ghp_1234567890abcdefghij1234567890",
+            "hunter2", "s3cr3t", "tok1", "k9", "pw1",
+            "OtthoniWiFi", "wifi_titok_123", "LakásNet", "VendegWiFi",
+            "RejtettHalozat", "NagyonTitkosJelszo", "TitokNet",
+            "aa:bb:cc:dd:ee:ff", "AA-BB-CC-DD-EE-FF",
+            "8.8.8.8", "2a00:1450:4001:828::200e", "203.0.113.99",
+            "konyha.teszt@example.com", "abcdef123456",
+        ):
+            self.assertNotIn(secret, cleaned, f"kiszivárgott: {secret}")
+
+        for marker in ("[REJTVE:header]", "[REJTVE:password]", "[REJTVE:token]", "[REJTVE:ssid]",
+                       "[REJTVE:psk]", "[REJTVE:mac]", "[REJTVE:ip]", "[REJTVE:email]"):
+            self.assertIn(marker, cleaned)
+
+        for ok_part in (
+            "192.168.1.5:8123/api/tts", "192.168.240.112", "192.168.1.31",
+            "10.0.0.5", "172.16.0.1", "127.0.0.1", "fe80::1",
+            "user@1000.service", "Traceback", "GLib-CRITICAL", "com.google.android.youtube",
+        ):
+            self.assertIn(ok_part, cleaned)
+
+        # Az utolsó JSONL sor továbbra is érvényes JSON maradt
+        last_json = [ln for ln in cleaned.splitlines() if ln.startswith("{")][-1]
+        parsed = json.loads(last_json)
+        self.assertEqual(parsed["d"]["ssid"], "[REJTVE:ssid]")
+
 
 class TestEventLogWriterAndRotation(unittest.TestCase):
     def test_async_writer_batches_flushes_and_rotates_with_gzip(self):
@@ -68,6 +145,8 @@ class TestEventLogWriterAndRotation(unittest.TestCase):
             self.assertTrue(os.path.isfile(p))
             gz1 = p + ".1.gz"
             self.assertTrue(os.path.isfile(gz1), "rotált tömörített archívum elvárt")
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(os.stat(gz1).st_mode), 0o600)
             with gzip.open(gz1, "rt", encoding="utf-8") as f:
                 first_line = f.readline().strip()
             self.assertTrue(first_line.startswith("{"))
@@ -174,6 +253,74 @@ class TestDiagnosticBundleExport(unittest.TestCase):
             self.assertIn("errors.log", names)
             self.assertIn("summary.txt", names)
 
+    def test_export_default_subfolder_sanitizes_all_logs_and_keeps_max_10(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = os.path.join(d, ".cache", "pi5-touch-home")
+            os.makedirs(cache, exist_ok=True)
+            ev_p = os.path.join(cache, "events.log")
+            with open(ev_p, "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "ts": "2026-12-14T12:00:00+01:00", "cat": "net", "ev": "err",
+                    "src": "test", "pid": 1,
+                    "d": {"msg": "Authorization: Bearer secret_ev_tok 8.8.4.4 a@b.hu"},
+                }) + "\n")
+            with gzip.open(ev_p + ".1.gz", "wt", encoding="utf-8") as gf:
+                gf.write(json.dumps({
+                    "ts": "2026-12-14T11:00:00+01:00", "cat": "net", "ev": "err",
+                    "src": "test", "pid": 1,
+                    "d": {"msg": "ssid=OldSecretWifi mac=00:11:22:33:44:55"},
+                }) + "\n")
+            with open(os.path.join(cache, "errors.log"), "w", encoding="utf-8") as f:
+                f.write("Traceback line 10 password=ErrSecretPass 93.184.216.34\n")
+            with open(os.path.join(cache, "vnc.log"), "w", encoding="utf-8") as f:
+                f.write("client user@domain.org connected from 198.51.100.77\n")
+
+            sub_dir = os.path.join(d, "Könyvtár", "Hibanaplók")
+            os.makedirs(sub_dir, exist_ok=True)
+            for idx in range(12):
+                old_p = os.path.join(sub_dir, f"hibanaplo-20260101-0000{idx:02d}.tar.gz")
+                with open(old_p, "wb") as bf:
+                    bf.write(b"old")
+
+            old_env = os.environ.get("PTH_EVENTS_LOG")
+            os.environ["PTH_EVENTS_LOG"] = ev_p
+            try:
+                ok, path = event_log.export_diagnostic_bundle(
+                    out_dir=None, home_dir=d, include_system=False,
+                )
+            finally:
+                if old_env is None:
+                    os.environ.pop("PTH_EVENTS_LOG", None)
+                else:
+                    os.environ["PTH_EVENTS_LOG"] = old_env
+
+            self.assertTrue(ok, path)
+            self.assertEqual(os.path.dirname(path), sub_dir)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+            bundles = sorted(n for n in os.listdir(sub_dir) if n.startswith("hibanaplo-"))
+            self.assertEqual(len(bundles), 10)
+            self.assertIn(os.path.basename(path), bundles)
+            self.assertNotIn("hibanaplo-20260101-000000.tar.gz", bundles)
+            self.assertNotIn("hibanaplo-20260101-000002.tar.gz", bundles)
+
+            with tarfile.open(path, "r:gz") as tf:
+                ev_txt = tf.extractfile("events.log").read().decode("utf-8")
+                gz_txt = gzip.decompress(tf.extractfile("events.log.1.gz").read()).decode("utf-8")
+                err_txt = tf.extractfile("errors.log").read().decode("utf-8")
+                vnc_txt = tf.extractfile("vnc.log").read().decode("utf-8")
+
+            combined = ev_txt + "\n" + gz_txt + "\n" + err_txt + "\n" + vnc_txt
+            for leak in (
+                "secret_ev_tok", "8.8.4.4", "a@b.hu",
+                "OldSecretWifi", "00:11:22:33:44:55",
+                "ErrSecretPass", "93.184.216.34",
+                "user@domain.org", "198.51.100.77",
+            ):
+                self.assertNotIn(leak, combined)
+            self.assertIn("Traceback line 10", err_txt)
+
 
 class TestEventLogProblemsAndSince(unittest.TestCase):
     def test_parse_since_relative_and_absolute(self):
@@ -195,6 +342,7 @@ class TestEventLogProblemsAndSince(unittest.TestCase):
             event_log.make_record("android", "splash_timeout", "android_splash", {"pkg": "com.example"}),
             event_log.make_record("net", "android_net_heal", "android", {"result": "netd_broken"}),
             event_log.make_record("ui", "dock_overlap", "launcher", {"ok": False, "h": 720, "expected_h": 664}),
+            event_log.make_record("ui", "dock_repair_limit", "launcher", {"count": 5, "reason": "height_mismatch"}),
             event_log.make_record("sys", "start", "launcher"),
             event_log.make_record("sys", "start", "launcher"),
         ]
@@ -204,6 +352,7 @@ class TestEventLogProblemsAndSince(unittest.TestCase):
         self.assertIn("splash_timeout", evs)
         self.assertIn("android_net_heal", evs)
         self.assertIn("dock_overlap", evs)
+        self.assertIn("dock_repair_limit", evs)
         self.assertIn("multiple_starts", evs)
 
     def test_cli_problems_and_errors_log(self):

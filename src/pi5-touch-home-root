@@ -162,15 +162,28 @@ cfg_set() {
 }
 
 kv_get() { [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -n1; }
-# kv_set KULCS ÉRTÉK FÁJL – zár alatt (flock), ideiglenes fájlba, ellenőrzött mv-vel
+# atomic_put CÉL MÓD < tartalom: mktemp + chmod + atomi mv (áramkimaradás-biztos)
+atomic_put() {
+    local dst="$1" mode="${2:-644}" dir tmp
+    dir="$(dirname "$dst")"
+    [ -d "$dir" ] || install -d -m 755 "$dir" 2>/dev/null || return 2
+    tmp="$(mktemp "$dst.tmp.XXXXXX")" || return 2
+    if cat > "$tmp" && chmod "$mode" "$tmp" && mv -f -- "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    return 2
+}
+# kv_set KULCS ÉRTÉK FÁJL – zár alatt (flock), szó szerinti kulcsegyezéssel, mktemp + mv
 kv_set() {
-    local tmp="$3.tmp" lock rc=0
+    local tmp lock rc=0
     lock="$(dirname "$3")/.pth-kv.lock"
     {
         command -v flock >/dev/null 2>&1 && { flock -w 10 8 || { echo "kv zár foglalt: $3" >&2; return 2; }; }
+        tmp="$(mktemp "$3.tmp.XXXXXX")" || { echo "kv írási hiba: $3" >&2; return 2; }
         # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
-        { [ -f "$3" ] && grep -v "^$1=" "$3"; echo "$1=$2"; } > "$tmp" &&
-            chmod 644 "$tmp" && mv -f "$tmp" "$3" || { rm -f "$tmp"; echo "kv írási hiba: $3" >&2; rc=2; }
+        { [ -f "$3" ] && awk -v k="$1" 'index($0, k "=") != 1' "$3"; printf '%s=%s\n' "$1" "$2"; } > "$tmp" &&
+            chmod 644 "$tmp" && mv -f -- "$tmp" "$3" || { rm -f -- "$tmp"; echo "kv írási hiba: $3" >&2; rc=2; }
     } 8>>"$lock"
     return "$rc"
 }
@@ -216,7 +229,7 @@ cpu_cur() { num "$(cfg_get arm_freq)" "$CPU_DEFAULT"; }
 gpu_cur() { num "$(cfg_get v3d_freq)" "$GPU_DEFAULT"; }
 ovd_cur() { num "$(cfg_get over_voltage_delta)" 0; }
 mv_txt() { local r=$(( ($1 % 1000) / 100 )); [ "$r" = 0 ] && echo $(( $1 / 1000 )) || echo "$(( $1 / 1000 )),$r"; }
-say() { echo "$(date '+%m.%d. %H:%M') $*" > "$MSG"; chmod 644 "$MSG"; }
+say() { printf '%s %s\n' "$(date '+%m.%d. %H:%M')" "$*" | atomic_put "$MSG" 644 || true; }
 
 # Első futás: a config.txt aktuális arm_freq / v3d_freq értéke számít bevált értéknek.
 clock_init() {
@@ -255,8 +268,8 @@ set_clock() {
     fi
     rm -f "$MSG"
     if [ "$f" -gt "$ver" ]; then
-        printf 'type=%s\nnew=%s\nprev=%s\nprev_ovd=%s\nnew_ovd=%s\nn=0\n' "$t" "$f" "$cur" "$cur_o" "$o" > "$TRIAL"
-        chmod 644 "$TRIAL"
+        printf 'type=%s\nnew=%s\nprev=%s\nprev_ovd=%s\nnew_ovd=%s\nn=0\n' "$t" "$f" "$cur" "$cur_o" "$o" |
+            atomic_put "$TRIAL" 644 || exit 2
     fi
 }
 
@@ -479,12 +492,11 @@ wsdd_write_defaults() {
        ! grep -q 'Pi5 Touch Home' "$WSDD_DEF" 2>/dev/null; then
         cp -p "$WSDD_DEF" "$WSDD_DEF.pi5-touch-home-backup" || return 2
     fi
-    cat > "$WSDD_DEF.tmp" <<'EOF'
+    cat <<'EOF' | atomic_put "$WSDD_DEF" 644 || return 2
 # Pi5 Touch Home – WS-Discovery (a gazda hostneve, WORKGROUP munkacsoport)
 WSDD_PARAMS="-w WORKGROUP -p"
 EOF
-    chmod 644 "$WSDD_DEF.tmp"
-    mv -f "$WSDD_DEF.tmp" "$WSDD_DEF"
+    return 0
 }
 
 # Helyi hálózati tűzfalszabályok (ufw / firewalld), a megjegyzés (ufw) azonosítja őket:
@@ -570,7 +582,7 @@ smb_write_conf() {
     local u="$1" lib="$2" share
     share="$(basename "$lib")"
     install -d "$(dirname "$SMB_INC")" || return 2
-    cat > "$SMB_INC.tmp" <<EOF
+    cat <<EOF | atomic_put "$SMB_INC" 644 || return 2
 # Pi5 Touch Home – automatikusan generált SMB megosztás (csak helyi hálózat)
 [global]
    server min protocol = SMB2
@@ -590,8 +602,7 @@ smb_write_conf() {
    hosts allow = 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
    hosts deny = ALL
 EOF
-    chmod 644 "$SMB_INC.tmp" || return 2
-    mv -f "$SMB_INC.tmp" "$SMB_INC"
+    return 0
 }
 
 # Atomi smb.conf include hozzáadás / eltávolítás (közvetlen >> és sed -i helyett)
@@ -928,9 +939,7 @@ library_mount_verify() {
 
 # A Könyvtár csatolás utolsó eredménye a felületnek (ok | plain | failed)
 android_library_status() {
-    install -d "$STATE" 2>/dev/null || true
-    printf '%s %s\n' "$1" "$(date +%s)" > "$STATE/android-library" 2>/dev/null && \
-        chmod 0644 "$STATE/android-library" 2>/dev/null
+    printf '%s %s\n' "$1" "$(date +%s)" | atomic_put "$STATE/android-library" 644 2>/dev/null || true
     return 0
 }
 
@@ -1575,7 +1584,7 @@ upd_status_write() {
     local st="$1" pct="$2" msg="$3" rc="$4" err="$5" started="$6" finished="$7" pid="$8"
     install -d -m 755 "$STATE" 2>/dev/null || return 0
     python3 -I - "$UPD_STATUS" "$st" "$pct" "$msg" "$rc" "$err" "$UPD_LOG" "$started" "$finished" "$pid" "$UPD_UNIT" <<'PY' 2>/dev/null || true
-import json, os, sys
+import json, os, sys, tempfile
 path, st, pct, msg, rc, err, log, started, finished, pid, unit = sys.argv[1:12]
 data = {
     "state": st,
@@ -1589,12 +1598,19 @@ data = {
     "pid": int(pid) if pid else 0,
     "unit": unit,
 }
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False)
-    f.write("\n")
-os.chmod(tmp, 0o644)
-os.replace(tmp, path)
+fd, tmp = tempfile.mkstemp(prefix=".upd.", suffix=".tmp", dir=os.path.dirname(path) or ".")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PY
 }
 
@@ -1792,8 +1808,7 @@ sys_fingerprint() {
 # pi5-touch-home-update-recover.service, vagy legkésőbb a következő frissítés helyreállít.
 app_pending_write() {   # MENTÉS ELŐZŐ_SHA RÉGI_HEAD TELEPÍTETT_ELŐTTE
     printf 'backup=%s\nprev=%s\nold_head=%s\ninstalled=%s\nstarted=%s\n' \
-        "$1" "$2" "$3" "$4" "$(date +%s)" > "$APP_PENDING.tmp" &&
-        chmod 644 "$APP_PENDING.tmp" && mv -f -- "$APP_PENDING.tmp" "$APP_PENDING" && sync
+        "$1" "$2" "$3" "$4" "$(date +%s)" | atomic_put "$APP_PENDING" 644 && sync
 }
 
 # Helyreállítás a jelző alapján: /opt a mentésből, a tároló és az app-installed az előző
@@ -1818,8 +1833,7 @@ app_recover_pending() {
         rgit checkout -q --force --detach "$to" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1
     fi
     if [[ "$inst" =~ ^[0-9a-f]{40}$ ]]; then
-        printf '%s\n' "$inst" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
-            mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
+        printf '%s\n' "$inst" | atomic_put "$APP_INSTALLED" 644
     elif [ "$inst" = none ]; then
         rm -f -- "$APP_INSTALLED"
     fi
@@ -1840,7 +1854,7 @@ dm_log() {
     [ -L "$DM_LOG" ] && rm -f -- "$DM_LOG"
     printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$DM_LOG" 2>/dev/null || return 0
     if [ "$(wc -l < "$DM_LOG" 2>/dev/null || echo 0)" -gt 200 ]; then
-        tail -n 100 "$DM_LOG" > "$DM_LOG.tmp" 2>/dev/null && mv -f -- "$DM_LOG.tmp" "$DM_LOG"
+        tail -n 100 "$DM_LOG" 2>/dev/null | atomic_put "$DM_LOG" 644 || true
     fi
     return 0
 }
@@ -2140,9 +2154,7 @@ ssh)
         if [ "$(ssh_pw_auth_state)" != "yes" ]; then
             ssh_write_dropin on || exit $?
         fi
-        printf 'until=%s\nrestore=%s\nuser=%s\n' "$UNTIL" "$RESTORE" "$U" > "$SSH_PAIR.tmp"
-        chmod 644 "$SSH_PAIR.tmp"
-        mv -f "$SSH_PAIR.tmp" "$SSH_PAIR"
+        printf 'until=%s\nrestore=%s\nuser=%s\n' "$UNTIL" "$RESTORE" "$U" | atomic_put "$SSH_PAIR" 644 || exit 2
         if ! ssh_pair_arm 600; then
             # Nincs automatikus visszazárás → a párosítás nem maradhat nyitva
             ssh_pair_close >/dev/null 2>&1 || true
@@ -2175,12 +2187,46 @@ speaker-fw)
     OLD_P="$(num "$(cat "$SPEAKER_FW_STATE" 2>/dev/null)" 8124)"
     case "$MODE" in
     on)
-        [ "$#" -eq 3 ] && [[ "$3" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
+        { [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } && [[ "$3" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
             { echo "használat: pi5-touch-home-root speaker-fw on PORT (1024-65535)" >&2; exit 64; }
+        [ "$3" -eq 5900 ] && { echo "tiltott port (5900)" >&2; exit 64; }
+        SPK_U="$(resolve_target_user "${4:-}")" || exit $?
+        SPK_UH="$(ssh_user_home "$SPK_U")" || exit $?
+        SPK_STATE="$(as_user "$SPK_U" python3 -I - "$SPK_UH/.config/pi5-touch-home/settings.json" "$SPK_UH/.config/pi5-touch-home/speaker.json" <<'PY' 2>/dev/null || echo "0 8124"
+import json, os, sys
+en = False
+port = 8124
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+    en = bool((d.get("speaker") or {}).get("enabled"))
+except Exception:
+    en = False
+try:
+    if os.path.isfile(sys.argv[2]):
+        with open(sys.argv[2], encoding="utf-8") as f:
+            s = json.load(f)
+        p = int(s.get("port", 8124))
+        if 1024 <= p <= 65535:
+            port = p
+except Exception:
+    port = 8124
+print(("1" if en else "0"), port)
+PY
+)"
+        SPK_EN="${SPK_STATE%% *}"
+        SPK_CFG_PORT="${SPK_STATE##* }"
+        if [ "$SPK_EN" != "1" ]; then
+            echo "a hangszóró nincs engedélyezve (speaker.enabled=false)" >&2
+            exit 3
+        fi
+        if [ "$3" != "$SPK_CFG_PORT" ]; then
+            echo "a kért port ($3) nem egyezik a beállított hangszóró-porttal ($SPK_CFG_PORT)" >&2
+            exit 3
+        fi
         lan_fw_clear speaker "$OLD_P/tcp"
         lan_fw_apply speaker "$3/tcp"
-        install -d -m 755 "$STATE"
-        echo "$3" > "$SPEAKER_FW_STATE"
+        printf '%s\n' "$3" | atomic_put "$SPEAKER_FW_STATE" 644 || exit 2
         echo "on $3" ;;
     off)
         [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root speaker-fw off" >&2; exit 64; }
@@ -2234,15 +2280,16 @@ tiles-sync)
     DST="$APP_DIR/labwc/rc.xml"
     if [ -f "$TPL" ]; then
         KB="$(as_user "$U" env PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds 2>>"$WARN_F")" || { echo "keybinds hiba" >&2; exit 2; }
-        python3 - "$TPL" "$DST.tmp" "$KB" <<'PY' || { rm -f "$DST.tmp"; echo "rc.xml hiba" >&2; exit 2; }
+        DST_TMP="$(mktemp "$DST.tmp.XXXXXX")" || { echo "rc.xml tmp hiba" >&2; exit 2; }
+        python3 - "$TPL" "$DST_TMP" "$KB" <<'PY' || { rm -f -- "$DST_TMP"; echo "rc.xml hiba" >&2; exit 2; }
 import sys, xml.etree.ElementTree as ET
 tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(tpl, encoding="utf-8").read().replace("<!--APP-KEYBINDS-->", kb.rstrip())
 ET.fromstring(text)
 open(out, "w", encoding="utf-8").write(text)
 PY
-        chmod 644 -- "$DST.tmp"
-        mv -f -- "$DST.tmp" "$DST"
+        chmod 644 -- "$DST_TMP"
+        mv -f -- "$DST_TMP" "$DST"
     fi
 
     # 2. Webapp dokk-ikonok (/opt/pi5-touch-home/icons) és .desktop fájlok (~/.local/share/applications)
@@ -2267,11 +2314,12 @@ PY
         SEEN_LIST="$SEEN_LIST $app_id.desktop "
         base="$ICONS/$app_id"
         if [ ! -s "$base.png" ] && [ -n "$iurl" ]; then
-            if tile_fetch_icon "$U" "$iurl" "$base.tmp" &&
-               [ "$(file -b --mime-type "$base.tmp" 2>/dev/null)" = image/png ]; then
-                chmod 644 -- "$base.tmp"; mv -f -- "$base.tmp" "$base.png"
+            BASE_TMP="$(mktemp "$base.tmp.XXXXXX" 2>/dev/null || true)"
+            if [ -n "$BASE_TMP" ] && tile_fetch_icon "$U" "$iurl" "$BASE_TMP" &&
+               [ "$(file -b --mime-type "$BASE_TMP" 2>/dev/null)" = image/png ]; then
+                chmod 644 -- "$BASE_TMP"; mv -f -- "$BASE_TMP" "$base.png"
             else
-                rm -f -- "$base.tmp"
+                [ -n "$BASE_TMP" ] && rm -f -- "$BASE_TMP"
             fi
         fi
         if [ -s "$base.png" ]; then
@@ -2279,10 +2327,9 @@ PY
         else
             icon="$base.svg"
             ch_safe="${ch:0:1}"
-            cat > "$icon.tmp" <<SVG
+            atomic_put "$icon" 644 <<SVG || true
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Ubuntu Sans, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
 SVG
-            chmod 644 -- "$icon.tmp"; mv -f -- "$icon.tmp" "$icon"
         fi
         chmod 644 -- "$icon"
         # A .desktop Exec sorában a % mezőkód-jel (duplázva), és a ?, &, stb. miatt idézőjel kell
@@ -2342,9 +2389,7 @@ update)
         NOW_STR="$(date '+%Y-%m-%d %H:%M')"
         NOW_EP="$(date +%s)"
         JSON="{\"apt\": $APT_CNT, \"snap\": $SNAP_CNT, \"total\": $TOTAL, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
-        printf '%s\n' "$JSON" > "$UPD_JSON.tmp"
-        chmod 644 "$UPD_JSON.tmp"
-        mv -f "$UPD_JSON.tmp" "$UPD_JSON"
+        printf '%s\n' "$JSON" | atomic_put "$UPD_JSON" 644 || exit 2
     }
     case "$SUB" in
     check)
@@ -2809,8 +2854,7 @@ app-update)
     HEALTH="$(app_health)" || app_rollback "az új telepítés hibás: $HEALTH"
     [ "$(sys_fingerprint)" = "$FP_BEFORE" ] || REBOOT_NEEDED=1
     trap '' INT TERM HUP
-    printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
-        mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
+    printf '%s\n' "$NEW_SHA" | atomic_put "$APP_INSTALLED" 644 || true
     rm -f -- "$APP_PENDING"
     PHASE="done"
     sync

@@ -121,8 +121,61 @@ def grim_shot(out_dir, name, zoom_box=None):
     return img
 
 
+def _ui_scale_for_display():
+    w, _h, _dock_h, factor = android._display_base()
+    return round(w / 1920.0 * factor, 4)
+
+
+def _header_button_rects(sw, ui_scale):
+    """Visszaadja az android_header 3 gombjának és a biztonsági résnek a képernyő-téglalapjait."""
+    met = design.wm_metrics(ui_scale)
+    right_edge = sw - met["border"] - met["pad_x"]
+    close_x0 = right_edge - met["btn_w"]
+    gap_x0 = close_x0 - met["gap"] - met["btn_w"]
+    min_x0 = gap_x0 - met["gap"] - met["btn_w"]
+    fs_x0 = min_x0 - met["gap"] - met["btn_w"]
+    return {
+        "fullscreen": (fs_x0, 0, fs_x0 + met["btn_w"], met["bar"]),
+        "minimize": (min_x0, 0, min_x0 + met["btn_w"], met["bar"]),
+        "gap": (gap_x0, 0, gap_x0 + met["btn_w"], met["bar"]),
+        "close": (close_x0, 0, close_x0 + met["btn_w"], met["bar"]),
+    }
+
+
+def _click_screen(x, y):
+    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
+    time.sleep(0.05)
+    subprocess.run(["wlrctl", "pointer", "move", str(int(x)), str(int(y))], check=False, timeout=3)
+    time.sleep(0.05)
+    subprocess.run(["wlrctl", "pointer", "click", "left"], check=False, timeout=3)
+    time.sleep(0.05)
+    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
+
+
+def check_fixed_header_buttons(img, step_name, sw, ui_scale):
+    """Ellenőrzi, hogy a fix módú 3 gombos fejlécen látszik mindhárom gomb és a rés tiszta."""
+    act_rgb, _ina_rgb = header_bg_colors()
+    rects = _header_button_rects(sw, ui_scale)
+    for name in ("fullscreen", "minimize", "close"):
+        x0, y0, x1, y1 = rects[name]
+        glyph_px = 0
+        for y in range(max(y0 + 4, 2), min(img.height, y1 - 4)):
+            for x in range(max(x0 + 6, 0), min(img.width, x1 - 6)):
+                px = img.getpixel((x, y))
+                if not near(px, act_rgb, 24):
+                    glyph_px += 1
+        check(glyph_px >= 8, f"[{step_name}] látszik a fejléc '{name}' gombja ({glyph_px} px)")
+    gx0, gy0, gx1, gy1 = rects["gap"]
+    dirty_gap = 0
+    for y in range(max(gy0 + 4, 2), min(img.height, gy1 - 4)):
+        for x in range(max(gx0 + 6, 0), min(img.width, gx1 - 6)):
+            if not near(img.getpixel((x, y)), act_rgb, 22):
+                dirty_gap += 1
+    check(dirty_gap == 0, f"[{step_name}] a lerakás és az X közti rés tiszta (dirty={dirty_gap} px)")
+
+
 def check_step(step_name, out_dir, expect_size=None, expect_x=None,
-               expect_fs=False, expect_max=None, tol=4):
+               expect_fs=False, expect_max=None, tol=4, fixed_ui_scale=None):
     """Ellenőrzi a Waydroid ablak geometriáját (toplevel == Waydroid == grim fejléc)."""
     time.sleep(0.5)
     ws = {w.get("app_id"): w for w in toplevels.list_windows()}
@@ -176,6 +229,14 @@ def check_step(step_name, out_dir, expect_size=None, expect_x=None,
         p_right = img.getpixel((right_hdr_x, py))
         check(is_header_pixel(p_mid, act_rgb, ina_rgb) and is_header_pixel(p_right, act_rgb, ina_rgb),
               f"[{step_name}] a fejléc végigér x={x0}..{x0 + tl_sz[0]} (mid={p_mid}, right={p_right})")
+        if fixed_ui_scale is not None:
+            check_fixed_header_buttons(img, step_name, sw, fixed_ui_scale)
+            tname, accent, _align = display.resolved_appearance()
+            wb_hx = design.palette(tname, accent)["wb_bg"].lstrip("#")
+            wb_rgb = tuple(int(wb_hx[i:i + 2], 16) for i in (0, 2, 4))
+            bot_left_px = img.getpixel((10, sh - 6))
+            check(near(bot_left_px, wb_rgb, 24),
+                  f"[{step_name}] az alsó sáv (waybar) látszik a fix ablak alatt (px={bot_left_px}, elvárt={wb_rgb})")
     return img
 
 
@@ -441,6 +502,9 @@ def close_all_windows(timeout_s=8.0):
     import splitter
     splitter.stop_if_running()
     _osk_set(False)
+    if android.is_fixed_window():
+        for pkg in list(android.get_open_packages()):
+            android.close_app(pkg, keep_hidden=True)
     if any(toplevels.is_android_app_id(w.get("app_id")) for w in toplevels.list_windows()):
         android.close_active()
     deadline = time.monotonic() + timeout_s
@@ -454,8 +518,12 @@ def close_all_windows(timeout_s=8.0):
         for w in left:
             aid = w.get("app_id") or ""
             if toplevels.is_android_app_id(aid):
-                android.close_active()
-            if aid:
+                if aid.lower().startswith("waydroid."):
+                    android.close_app(aid.split(".", 1)[1].strip(), keep_hidden=True)
+                else:
+                    android.close_active()
+            elif aid:
+                # S-01: Android-ablakra SOHA nem küldünk Wayland close-t
                 subprocess.run(["wlrctl", "toplevel", "close", aid], check=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         time.sleep(0.6)
@@ -526,31 +594,180 @@ def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
         check(False, "van friss launcher_geom bejegyzés a Kezdőlapról")
 
 
-def run_smoke(out_dir=None, kb_only=False):
-    started_ts = time.time()
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-    sw, sh, dock_h = android.window_dimensions()
-    bar_h = android.titlebar_height()
+def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
+    """Android füstteszt az aktuális fix ablak módban (android.fixed_window=True)."""
+    cw, ch, _dh, _bh = android.client_dimensions()
+    land_sz = (cw, ch)
+    ui_scale = _ui_scale_for_display()
+    btn_rects = _header_button_rects(sw, ui_scale)
+
+    def _btn_center(name):
+        x0, y0, x1, y1 = btn_rects[name]
+        return (x0 + x1) // 2, (y0 + y1) // 2
+
+    # 2. YouTube Android app indítása → fix ablakméret (0, bar_h) + saját 3 gombos fejléc
+    ok_launch, msg = android.launch_app("com.google.android.youtube")
+    check(ok_launch, f"[02-yt-inditas] YouTube indítása (fix mód): {msg}")
+    time.sleep(2.5)
+    check_step(
+        "02-yt-inditas", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+
+    # 3. Saját 3 gombos fejléc: Teljes képernyő gomb (⛶) megnyomása
+    _click_screen(*_btn_center("fullscreen"))
+    time.sleep(1.5)
+    check_step("03-yt-fs-felejc-gomb", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
+
+    # 4. Kilépés alulról felhúzással (nav.py edge-bottom) → vissza fix ablakmódba
+    nav.edge_gesture("bottom")
+    time.sleep(1.2)
+    check_step(
+        "04-yt-fs-ki-edge", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+
+    # 5. Teljes képernyő és kilépés az alsó szélre vitt egérrel (fullscreen_edge)
+    fullscreen_watch.toggle_active_fullscreen()
+    time.sleep(1.2)
+    check_step("05-yt-fs-toggle", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
+    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
+    time.sleep(0.08)
+    subprocess.run(["wlrctl", "pointer", "move", "300", "500"], check=False, timeout=3)
+    time.sleep(0.08)
+    subprocess.run(["wlrctl", "pointer", "move", "0", "500"], check=False, timeout=3)
+    time.sleep(0.08)
+    subprocess.run(["wlrctl", "pointer", "move", "0", "200"], check=False, timeout=3)
+    time.sleep(1.2)
+    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
+    check_step(
+        "06-yt-fs-ki-eger", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+
+    # 6. Teljes képernyő és kilépés Vissza gombbal (nav.go_back)
+    fullscreen_watch.toggle_active_fullscreen()
+    time.sleep(1.2)
+    check_step("07-yt-fs-back-elott", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
+    nav.go_back()
+    time.sleep(1.2)
+    check_step(
+        "08-yt-fs-ki-back", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+
+    # 7. Több párhuzamos Android app (Play Áruház ↔ YouTube): fix módban mindkettő teljes szélességű
+    ok_play, msg_play = android.launch_app("com.android.vending")
+    check(ok_play, f"[09-play-aruhaz] Play Áruház indítása (fix mód): {msg_play}")
+    time.sleep(2.0)
+    check_step(
+        "09-play-aruhaz", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+    android.launch_app("com.google.android.youtube")
+    time.sleep(1.5)
+    check_step(
+        "10-yt-play-utan", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+    open_set = set(android.get_open_packages())
+    check(
+        {"com.android.vending", "com.google.android.youtube"}.issubset(open_set),
+        f"[10-nyitott-appok] mindkét Android app a háttérben marad (open={sorted(open_set)})",
+    )
+
+    # 8. Saját 3 gombos fejléc: Lerakás (_) gomb és visszahozás az Appváltóból
+    _click_screen(*_btn_center("minimize"))
+    time.sleep(1.0)
+    vis_after_min = [
+        w for w in toplevels.list_windows()
+        if toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")
+    ]
+    check(not vis_after_min, f"[11-yt-lerakas] a '_' fejlécgomb lerakta az ablakot (maradt={vis_after_min})")
+    check(
+        "com.google.android.youtube" in android.get_open_packages(),
+        "[11-yt-lerakas] lerakás után a csomag nyitva marad az open_packages listában",
+    )
+    subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    time.sleep(1.0)
+    grim_shot(out_dir, "11-appvalto", zoom_box=(0, int(sh * 0.3), sw // 2, int(sh * 0.7)))
+    subprocess.run(["wtype", "-k", "Escape"], check=False, timeout=3)
+    time.sleep(0.4)
+    android.launch_app("com.google.android.youtube")
+    time.sleep(1.0)
+    check_step(
+        "12-yt-visszahozva", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+
+    # 9. Saját 3 gombos fejléc: Bezárás (X) gomb + S-01 ellenőrzés (nincs Wayland close Androidra)
+    t_close = time.time()
+    _click_screen(*_btn_center("close"))
+    time.sleep(1.2)
+    open_after_x = android.get_open_packages()
+    check(
+        "com.google.android.youtube" not in open_after_x,
+        f"[13-yt-bezaras-x] a fejléc 'X' gombja bezárta a YouTube-ot (open={open_after_x})",
+    )
+    check(
+        "com.android.vending" in open_after_x,
+        f"[13-yt-bezaras-x] a másik háttérapp (Play Áruház) nyitva maradt (open={open_after_x})",
+    )
+    vis_after_x = [
+        w for w in toplevels.list_windows()
+        if toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")
+    ]
+    check(
+        not vis_after_x,
+        f"[13-yt-bezaras-x] bezárás után nem ugrik elő váratlan háttérapp (vis={vis_after_x})",
+    )
+    sdt_close = datetime.datetime.fromtimestamp(t_close - 1.0).astimezone()
+    close_evs = [
+        r for r in event_log.read_events(start_dt=sdt_close, limit=100)
+        if r.get("cat") == "app" and r.get("ev") == "close"
+        and (r.get("d") or {}).get("pkg") == "com.google.android.youtube"
+    ]
+    check(bool(close_evs), "[13-yt-bezaras-x] az app/close esemény naplózódott az X gomb után")
+
+    # Play Áruház előtérbe hozása, majd bezárás toplevels.close_window-val (S-01: Wayland opcode 5 nélkül)
+    android.launch_app("com.android.vending")
+    time.sleep(1.5)
+    check_step(
+        "14-play-ujra", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+    w_play = next(
+        (w for w in toplevels.list_windows() if toplevels.is_android_app_id(w.get("app_id"))),
+        None,
+    )
+    closed_via_tl = toplevels.close_window(w_play) if w_play else False
+    check(closed_via_tl, "[15-play-s01-bezaras] toplevels.close_window sikeres Waydroid ablakra (S-01)")
+    time.sleep(1.5)
+    check(
+        not android.get_open_packages(),
+        f"[15-play-s01-bezaras] minden Android csomag bezárva (open={android.get_open_packages()})",
+    )
+    r_wd = subprocess.run(["waydroid", "status"], capture_output=True, text=True, timeout=10, check=False)
+    check(
+        r_wd.returncode == 0 and "running" in (r_wd.stdout or "").lower(),
+        f"[15-play-s01-bezaras] Waydroid konténer él bezárás után (hwcomposer SIGSEGV nélkül, rc={r_wd.returncode})",
+    )
+
+
+def _run_android_legacy_smoke(out_dir, sw, sh, dock_h, bar_h):
+    """Régi (android.fixed_window=False) Android füstteszt – a mód kivezetéséig megtartva."""
     land_sz = android.mode_dimensions("landscape")
     port_pw, port_ch, port_x = display.portrait_geometry(sw, sh, dock_h, bar_h=bar_h)
-
-    print(f"== Pi5 Touch Home live_smoke ({sw}x{sh}, dock={dock_h}, bar={bar_h}) ==", flush=True)
-
-    # 0. Tiszta állapot (a futás előtt nyitva hagyott ablakok bezárása)
-    close_all_windows()
     half_w, half_ch, _ = android.expected_dimensions("split_left")
-
-    if kb_only:
-        check_keyboard(out_dir, sw, sh, dock_h, bar_h)
-        check_waybar_process()
-        p_cnt = RESULTS.count(True)
-        f_cnt = RESULTS.count(False)
-        print(f"Eredmény: {p_cnt} OK, {f_cnt} HIBA", flush=True)
-        return 0 if f_cnt == 0 else 1
-
-    # 1. YouTube Music PWA fejlécikon
-    check_ytm_pwa_icon(out_dir)
 
     # 2. YouTube Android app indítása → normál teljes méret
     ok_launch, msg = android.launch_app("com.google.android.youtube")
@@ -563,7 +780,7 @@ def run_smoke(out_dir=None, kb_only=False):
     check_step("03-yt-allo", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x, expect_fs=False, expect_max=False)
 
     # 4. Állóból közvetlenül felezés (a korábbi 60%-os csonka fejléc hiba!)
-    subprocess.run([sys.executable, os.path.join(SRC, "splitter.py"), "half", "left"], check=False)
+    subprocess.run([sys.executable, os.path.join(SRC, "splitter.py"), "half", "left"], check=False, timeout=5)
     check_step("04-yt-felezes-allobol", out_dir, expect_size=(half_w, half_ch), expect_x=0, expect_fs=False, expect_max=False)
 
     # 5. Felezésből teljes képernyő (a korábbi elcsúszott tartalom hiba!)
@@ -581,15 +798,15 @@ def run_smoke(out_dir=None, kb_only=False):
     # 8. Teljes képernyő gombbal és kilépés az alsó szélre vitt egérrel (fullscreen_edge)
     fullscreen_watch.toggle_active_fullscreen()
     check_step("08-yt-fs-teljesbol", out_dir, expect_size=(sw, sh), expect_fs=True)
-    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False)
+    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
     time.sleep(0.08)
-    subprocess.run(["wlrctl", "pointer", "move", "300", "500"], check=False)
+    subprocess.run(["wlrctl", "pointer", "move", "300", "500"], check=False, timeout=3)
     time.sleep(0.08)
-    subprocess.run(["wlrctl", "pointer", "move", "0", "500"], check=False)
+    subprocess.run(["wlrctl", "pointer", "move", "0", "500"], check=False, timeout=3)
     time.sleep(0.08)
-    subprocess.run(["wlrctl", "pointer", "move", "0", "200"], check=False)
+    subprocess.run(["wlrctl", "pointer", "move", "0", "200"], check=False, timeout=3)
     time.sleep(1.0)
-    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False)
+    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
     check_step("09-yt-fs-ki-eger", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
 
     # 10. Állóból → teljes képernyő → kilépés Vissza gombbal → vissza fekvőbe
@@ -618,7 +835,7 @@ def run_smoke(out_dir=None, kb_only=False):
     check(not sp_alive, "[15-yt-osztott-ki-teljes] toggle-window után az osztó bezárult")
     check_step("15-yt-osztott-ki-teljes", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
     subprocess.run(["wlrctl", "toplevel", "close", "org.gnome.TextEditor"],
-                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
     try:
         ed.terminate()
     except OSError:
@@ -640,13 +857,13 @@ def run_smoke(out_dir=None, kb_only=False):
 
     # 13. Kicsinyítés és visszahozás az Appváltóból
     subprocess.run(["wlrctl", "toplevel", "minimize", "waydroid.com.google.android.youtube"],
-                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
     time.sleep(0.8)
     subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
-                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
     time.sleep(1.0)
     grim_shot(out_dir, "19-appvalto", zoom_box=(0, int(sh * 0.3), sw // 2, int(sh * 0.7)))
-    subprocess.run(["wtype", "-k", "Escape"], check=False)
+    subprocess.run(["wtype", "-k", "Escape"], check=False, timeout=3)
     time.sleep(0.4)
     w_yt = next((w for w in toplevels.list_windows() if toplevels.is_android_app_id(w.get("app_id"))), None)
     if w_yt:
@@ -659,7 +876,36 @@ def run_smoke(out_dir=None, kb_only=False):
     android.close_active()
     time.sleep(0.8)
 
-    # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium)
+
+def run_smoke(out_dir=None, kb_only=False):
+    started_ts = time.time()
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    sw, sh, dock_h = android.window_dimensions()
+    bar_h = android.titlebar_height()
+
+    print(f"== Pi5 Touch Home live_smoke ({sw}x{sh}, dock={dock_h}, bar={bar_h}, fixed={android.is_fixed_window()}) ==", flush=True)
+
+    # 0. Tiszta állapot (a futás előtt nyitva hagyott ablakok bezárása)
+    close_all_windows()
+
+    if kb_only:
+        check_keyboard(out_dir, sw, sh, dock_h, bar_h)
+        check_waybar_process()
+        p_cnt = RESULTS.count(True)
+        f_cnt = RESULTS.count(False)
+        print(f"Eredmény: {p_cnt} OK, {f_cnt} HIBA", flush=True)
+        return 0 if f_cnt == 0 else 1
+
+    # 1. YouTube Music PWA fejlécikon
+    check_ytm_pwa_icon(out_dir)
+
+    if android.is_fixed_window():
+        _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h)
+    else:
+        _run_android_legacy_smoke(out_dir, sw, sh, dock_h, bar_h)
+
+    # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     check_keyboard(out_dir, sw, sh, dock_h, bar_h)
 
     # Tiszta lezárás → Kezdőlap kép

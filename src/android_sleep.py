@@ -234,8 +234,8 @@ class AndroidSleepManager:
                     pth_event_log.log_event("android", "session_restart", "android_sleep", reason="netd_broken")
                     pth_android.stop_session()
                     pth_android.start_session_and_wait()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                pth_event_log.log_event("net", "net_check_err", "android_sleep", ok=False, err=str(e))
             finally:
                 self._heal_lock.release()
 
@@ -257,8 +257,8 @@ class AndroidSleepManager:
                 if self._wake_heal_fn is None:
                     pth_android.sync_night_mode()
                     pth_android.sync_media_volume()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                pth_event_log.log_event("net", "wake_heal_err", "android_sleep", ok=False, err=str(e))
             finally:
                 self._heal_lock.release()
 
@@ -292,9 +292,9 @@ class AndroidSleepManager:
                     if len(self._seen_crashes) > 200:
                         self._seen_crashes.clear()
                     ev = "anr" if "ANR in " in s else "crash"
-                    pth_event_log.log_event("android", ev, "logcat", msg=s[:220])
-            except Exception:
-                pass
+                    pth_event_log.log_event("android", ev, "logcat", msg=pth_event_log.sanitize_log_text(s[:220]))
+            except Exception as e:
+                pth_event_log.log_event("android", "crash_check_err", "android_sleep", ok=False, err=str(e))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -302,8 +302,8 @@ class AndroidSleepManager:
         if self._on_state_change:
             try:
                 self._on_state_change(state_str)
-            except Exception:
-                pass
+            except Exception as e:
+                pth_event_log.log_event("android", "sleep_notify_err", "android_sleep", ok=False, err=str(e))
 
     def reset_activity(self):
         with self._lock:
@@ -474,7 +474,7 @@ class AndroidSleepManager:
             finally:
                 try:
                     cli.close_conn()
-                except Exception:
+                except Exception:  # noqa: S110  # kapcsolat-lezárási takarítás a figyelőszál végén
                     pass
             if not self._stop_evt.is_set():
                 self._stop_evt.wait(2.0)
@@ -499,8 +499,8 @@ class AndroidSleepManager:
         while not self._stop_evt.is_set():
             try:
                 self.step()
-            except Exception:
-                pass
+            except Exception as e:
+                pth_event_log.log_event("android", "sleep_loop_err", "android_sleep", ok=False, err=str(e))
             wait_s = FROZEN_POLL_S if self._assumed_frozen else IDLE_POLL_S
             self._wake_evt.wait(wait_s)
             self._wake_evt.clear()

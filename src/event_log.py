@@ -9,7 +9,7 @@ Tulajdonságok:
   - SSD-kímélő (kötegelt O_APPEND írás, 2 MB rotálás, max. 3 tömörített archívum).
   - Személyes adat (jelszó, WiFi-jelszó, SSID, token, gépelt szöveg) automatikusan kiszűrve.
   - CLI: pi5-touch-home-events 07:10-07:15 | --last 10m | --cat nav,app | --json
-  - Diagnosztikai csomag: export_diagnostic_bundle() -> ~/Könyvtár/hibanaplo-*.tar.gz
+  - Diagnosztikai csomag: export_diagnostic_bundle() -> ~/Könyvtár/Hibanaplók/hibanaplo-*.tar.gz
 """
 import atexit
 import datetime
@@ -19,6 +19,7 @@ except ImportError:  # Windows unittest
     fcntl = None
 import gzip
 import io
+import ipaddress
 import json
 import os
 import queue
@@ -33,6 +34,7 @@ import time
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVES = 3
+MAX_DIAG_BUNDLES = 10
 QUEUE_MAX = 2048
 FLUSH_INTERVAL_S = 2.0
 FLUSH_BATCH = 16
@@ -62,13 +64,187 @@ _SENSITIVE_KEY_PARTS = (
     "authorization",
     "cookie",
     "credential",
+    "authsig",
+    "api_key",
+    "apikey",
 )
 _SENSITIVE_EXACT_KEYS = frozenset({"pw", "pwd", "pass", "text", "key"})
 
 _SENSITIVE_LINE_RE = re.compile(
-    r"(password|passwd|passphrase|psk|bearer\s+\S+|authorization:|token=)",
+    r"(password|passwd|passphrase|psk|bearer\s+\S+|authorization:|token=|authsig|api_key|apikey)",
     re.IGNORECASE,
 )
+
+_LOCAL_IPV4_NETS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("255.0.0.0/8"),
+)
+_LOCAL_IPV6_NETS = (
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("::/128"),
+    ipaddress.IPv6Network("fe80::/10"),
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("ff00::/8"),
+)
+_NON_EMAIL_SUFFIXES = (
+    ".service", ".socket", ".target", ".timer", ".mount",
+    ".device", ".slice", ".scope", ".path", ".automount", ".swap",
+)
+
+_HDR_BEARER_RE = re.compile(
+    r"(?i)\b(authorization|proxy-authorization)\s*([:=])\s*(?!\[REJTVE:)(?:bearer|basic)\s+[^\s\"',;\)\]}]+"
+)
+_HDR_JSON_RE = re.compile(
+    r'(?i)(")(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)'
+    r'(")(\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")'
+)
+_HDR_PLAIN_RE = re.compile(
+    r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)"
+    r"\s*([:=])\s*(?!\[REJTVE:)([^\r\n\"\}\]]+)"
+)
+_BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+(?!\[REJTVE:)[A-Za-z0-9._~+/=-]{6,}")
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)(?!\[REJTVE:)([^/\s:@?#]+:[^/\s@?#]+)@")
+_URL_PARAM_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|refresh_token|id_token|auth|authsig|api_key|apikey|"
+    r"key|secret|password|passwd|pwd|pw|pass|session|sid|sig|signature|cookie|credential|"
+    r"code|psk)=)(?!\[REJTVE:)([^&\s\"'<>#\]\)\}]+)"
+)
+_NM_SSID_RE = re.compile(
+    r"(?i)(Config:\s*added\s*'ssid'\s*value\s*|Trying to associate with SSID\s*|"
+    r"Activation:\s*starting connection\s*)([\'\"])(?!\[REJTVE:)([^\'\"]+)\2"
+)
+_NM_PSK_RE = re.compile(
+    r"(?i)(Config:\s*added\s*'psk'\s*value\s*)([\'\"])(?!\[REJTVE:)([^\'\"]+)\2"
+)
+_SENSITIVE_KV_KEYS = (
+    r"password|passwd|passphrase|pwd|pw|wifi_pw|smb_pw|wpa_passphrase|"
+    r"psk|wpa_psk|ssid|essid|wifi_ssid|ap_ssid|"
+    r"api_key|apikey|secret_key|client_secret|auth_key|access_key|signing_key|private_key|"
+    r"token|access_token|refresh_token|id_token|auth_token|authsig|secret|credential"
+)
+_JSON_KV_RE = re.compile(
+    rf'(?i)(")({_SENSITIVE_KV_KEYS})(")(\s*:\s*")(?!\[REJTVE:)([^"\\]*(?:\\.[^"\\]*)*)(")'
+)
+_QUOTED_KV_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_])({_SENSITIVE_KV_KEYS})(\s*[:=]\s*)([\'\"])(?!\[REJTVE:)([^\'\"\r\n]*)\3"
+)
+_PLAIN_KV_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_])({_SENSITIVE_KV_KEYS})(\s*[:=]\s*)(?!\[REJTVE:)([^\s,;)\]\}}\'\"&]+)"
+)
+_KNOWN_TOKEN_RE = re.compile(
+    r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|"
+    r"sk-(?:live|test|proj)-[A-Za-z0-9_-]{16,}|"
+    r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,})\b"
+)
+_MAC_RE = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+_IPV4_RE = re.compile(
+    r"(?<![0-9A-Za-z._-])"
+    r"((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})"
+    r"(?![0-9A-Za-z._-])"
+)
+_IPV6_RE = re.compile(r"(?<![0-9A-Fa-f:])((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4})(?![0-9A-Za-z:])")
+
+
+def _tag_for_key(key):
+    kl = str(key or "").lower()
+    if "psk" in kl:
+        return "psk"
+    if "ssid" in kl:
+        return "ssid"
+    if any(p in kl for p in ("password", "passwd", "passphrase", "pwd", "pw", "pass")):
+        return "password"
+    if "key" in kl:
+        return "api_key"
+    return "token"
+
+
+def _is_local_ip_obj(ip):
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_local_ip_obj(ip.ipv4_mapped)
+        return any(ip in net for net in _LOCAL_IPV6_NETS)
+    return any(ip in net for net in _LOCAL_IPV4_NETS)
+
+
+def _sanitize_line(ln):
+    s = str(ln or "")
+    if not s:
+        return s
+    s = _HDR_JSON_RE.sub(r'\1\2\3\4[REJTVE:header]\6', s)
+    s = _HDR_BEARER_RE.sub(r"\1\2 [REJTVE:header]", s)
+    s = _HDR_PLAIN_RE.sub(r"\1\2 [REJTVE:header]", s)
+    s = _BEARER_RE.sub(r"\1 [REJTVE:token]", s)
+    s = _URL_USERINFO_RE.sub(r"\1[REJTVE:auth]@", s)
+
+    def _url_param_sub(m):
+        name = m.group(1).lstrip("?&").rstrip("=").lower()
+        tag = _tag_for_key(name) if name != "key" else "key"
+        return f"{m.group(1)}[REJTVE:{tag}]"
+
+    s = _URL_PARAM_RE.sub(_url_param_sub, s)
+    s = _NM_SSID_RE.sub(r"\1\2[REJTVE:ssid]\2", s)
+    s = _NM_PSK_RE.sub(r"\1\2[REJTVE:psk]\2", s)
+    s = _JSON_KV_RE.sub(
+        lambda m: f'{m.group(1)}{m.group(2)}{m.group(3)}{m.group(4)}[REJTVE:{_tag_for_key(m.group(2))}]{m.group(6)}',
+        s,
+    )
+    s = _QUOTED_KV_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}[REJTVE:{_tag_for_key(m.group(1))}]{m.group(3)}",
+        s,
+    )
+    s = _PLAIN_KV_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}[REJTVE:{_tag_for_key(m.group(1))}]",
+        s,
+    )
+    s = _KNOWN_TOKEN_RE.sub("[REJTVE:token]", s)
+    s = _MAC_RE.sub("[REJTVE:mac]", s)
+
+    def _email_sub(m):
+        dom = m.group(1).lower()
+        if dom.endswith(_NON_EMAIL_SUFFIXES):
+            return m.group(0)
+        return "[REJTVE:email]"
+
+    s = _EMAIL_RE.sub(_email_sub, s)
+
+    def _ipv4_sub(m):
+        raw_ip = m.group(1)
+        try:
+            ip = ipaddress.IPv4Address(raw_ip)
+        except ValueError:
+            return raw_ip
+        return raw_ip if _is_local_ip_obj(ip) else "[REJTVE:ip]"
+
+    def _ipv6_sub(m):
+        raw_ip = m.group(1)
+        try:
+            ip = ipaddress.IPv6Address(raw_ip)
+        except ValueError:
+            return raw_ip
+        return raw_ip if _is_local_ip_obj(ip) else "[REJTVE:ip]"
+
+    s = _IPV4_RE.sub(_ipv4_sub, s)
+    s = _IPV6_RE.sub(_ipv6_sub, s)
+    return s
+
+
+def sanitize_log_text(text):
+    """Kiszűri az érzékeny adatokat (jelszó, token, kulcs, fejléc, SSID, MAC, külső IP, email)."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    ends_nl = raw.endswith("\n")
+    out = [_sanitize_line(ln) for ln in raw.splitlines()]
+    joined = "\n".join(out)
+    return joined + ("\n" if ends_nl and joined else "")
 
 
 def log_path(home_dir=None):
@@ -95,6 +271,7 @@ def _is_sensitive_key(k):
 
 def _clean_str(val):
     s = str(val).replace("\r", " ").replace("\n", " ")
+    s = sanitize_log_text(s)
     if len(s) > MAX_STR_LEN:
         s = s[:MAX_STR_LEN - 1] + "…"
     return s
@@ -172,7 +349,9 @@ def _rotate_locked(path, max_bytes=MAX_BYTES, max_archives=MAX_ARCHIVES):
     tmp_gz = f"{path}.1.gz.tmp.{os.getpid()}"
     dst_gz = f"{path}.1.gz"
     try:
-        with open(path, "rb") as fin, gzip.open(tmp_gz, "wb", compresslevel=6) as fout:
+        fd_gz = os.open(tmp_gz, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(path, "rb") as fin, os.fdopen(fd_gz, "wb") as raw_out, \
+                gzip.GzipFile(filename="", mode="wb", compresslevel=6, fileobj=raw_out) as fout:
             shutil.copyfileobj(fin, fout, length=65536)
         os.replace(tmp_gz, dst_gz)
         # Aktív napló ürítése (O_APPEND írók a következő sorral újat kezdenek)
@@ -373,7 +552,7 @@ def log_event(cat, ev, src="", immediate=False, **data):
     """Biztonságos, kivételmentes eseménynaplózás bármely modulból."""
     try:
         _GLOBAL_LOGGER.emit(cat, ev, src=src, data=data, immediate=immediate)
-    except Exception:
+    except Exception:  # noqa: S110  # a naplózó belső hibája nem okozhat rekurziót vagy összeomlást
         pass
 
 
@@ -525,6 +704,7 @@ _PROBLEM_EV_PARTS = (
     "recover",
     "denied",
     "overlap",
+    "repair_limit",
 )
 _PROBLEM_RESULT_VALS = frozenset({"error", "netd_broken", "timeout", "failed", "broken", "denied"})
 _JOURNAL_PROBLEM_RE = re.compile(
@@ -714,13 +894,34 @@ def format_problems_report(report):
 
 # ------------------------------------------------------------------ diagnosztikai csomag
 def _sanitize_log_text(text):
-    out = []
-    for ln in str(text or "").splitlines():
-        if _SENSITIVE_LINE_RE.search(ln):
-            out.append("[érzékeny sor kihagyva]")
-        else:
-            out.append(ln)
-    return "\n".join(out) + ("\n" if out else "")
+    return sanitize_log_text(text)
+
+
+def _prune_old_bundles(out_dir, keep=MAX_DIAG_BUNDLES, keep_name=None):
+    """Megtartja legfeljebb az utolsó `keep` db hibanaplo-*.tar.gz fájlt."""
+    try:
+        names = [
+            n for n in os.listdir(out_dir)
+            if n.startswith("hibanaplo-") and n.endswith(".tar.gz")
+            and os.path.isfile(os.path.join(out_dir, n))
+        ]
+    except OSError:
+        return
+    if len(names) <= keep:
+        return
+    names.sort(key=lambda n: (n, os.path.getmtime(os.path.join(out_dir, n))))
+    to_remove = len(names) - keep
+    removed = 0
+    for old_n in names:
+        if removed >= to_remove:
+            break
+        if keep_name and old_n == keep_name:
+            continue
+        try:
+            os.unlink(os.path.join(out_dir, old_n))
+            removed += 1
+        except OSError:
+            pass
 
 
 def _run_safe(cmd, timeout=8.0):
@@ -750,21 +951,21 @@ def _add_tar_bytes(tf, arcname, data_bytes):
     info = tarfile.TarInfo(name=arcname)
     info.size = len(data_bytes)
     info.mtime = int(time.time())
-    info.mode = 0o644
+    info.mode = 0o600
     tf.addfile(info, io.BytesIO(data_bytes))
 
 
 def export_diagnostic_bundle(out_dir=None, home_dir=None, include_system=True):
-    """Összecsomagolja az events.log, errors.log, journal és logcat kivonatát a Könyvtár mappába.
+    """Összecsomagolja a szűrt naplók kivonatát a Könyvtár/Hibanaplók mappába.
 
     Visszaadja: (siker_bool, mentett_utvonal_vagy_hibauzenet).
     """
     home = home_dir or os.path.expanduser("~")
     cache_dir = os.path.join(home, ".cache", "pi5-touch-home")
     if out_dir is None:
-        out_dir = os.path.join(home, "Könyvtár")
+        out_dir = os.path.join(home, "Könyvtár", "Hibanaplók")
     try:
-        os.makedirs(out_dir, exist_ok=True)
+        os.makedirs(out_dir, mode=0o700, exist_ok=True)
     except OSError as e:
         return False, f"Nem hozható létre a célmappa: {e}"
 
@@ -777,13 +978,30 @@ def export_diagnostic_bundle(out_dir=None, home_dir=None, include_system=True):
 
     try:
         with tarfile.open(tmp, "w:gz") as tf:
-            # 1. events.log + tömörített archívumok
+            # 1. events.log + tömörített archívumok (minden sor szűrve)
             ev_p = log_path(home_dir=home)
-            for fp, _is_gz in _iter_log_files(ev_p):
-                if os.path.isfile(fp):
-                    tf.add(fp, arcname=os.path.basename(fp))
+            for fp, is_gz in _iter_log_files(ev_p):
+                if not os.path.isfile(fp):
+                    continue
+                try:
+                    if is_gz:
+                        with gzip.open(fp, "rt", encoding="utf-8", errors="replace") as gf:
+                            raw_txt = gf.read()
+                    else:
+                        with open(fp, encoding="utf-8", errors="replace") as pf:
+                            raw_txt = pf.read()
+                except OSError:
+                    continue
+                clean_bytes = sanitize_log_text(raw_txt).encode("utf-8", errors="replace")
+                if is_gz:
+                    buf = io.BytesIO()
+                    with gzip.GzipFile(filename="", mode="wb", compresslevel=6, fileobj=buf) as g_out:
+                        g_out.write(clean_bytes)
+                    _add_tar_bytes(tf, os.path.basename(fp), buf.getvalue())
+                else:
+                    _add_tar_bytes(tf, os.path.basename(fp), clean_bytes)
 
-            # 2. errors.log + egyéb belső naplók
+            # 2. errors.log + egyéb belső naplók (szűrve)
             for name in (
                 "errors.log", "errors.log.1", "session.log", "display.log",
                 "fullscreen.log", "android-net.log", "clipboard.log", "vnc.log",
@@ -792,14 +1010,16 @@ def export_diagnostic_bundle(out_dir=None, home_dir=None, include_system=True):
                 fp = os.path.join(cache_dir, name)
                 raw = _read_tail_bytes(fp)
                 if raw is not None:
-                    _add_tar_bytes(tf, name, raw)
+                    clean = sanitize_log_text(raw.decode("utf-8", errors="replace")).encode("utf-8", errors="replace")
+                    _add_tar_bytes(tf, name, clean)
 
             # nav-controller.json ($XDG_RUNTIME_DIR)
             rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid() if hasattr(os, 'getuid') else 1000}"
             nav_p = os.path.join(rdir, "pi5-touch-home", "nav-controller.json")
             raw_nav = _read_tail_bytes(nav_p, 65536)
             if raw_nav is not None:
-                _add_tar_bytes(tf, "nav-controller.json", raw_nav)
+                clean_nav = sanitize_log_text(raw_nav.decode("utf-8", errors="replace")).encode("utf-8", errors="replace")
+                _add_tar_bytes(tf, "nav-controller.json", clean_nav)
 
             # 3. Összefoglaló (érzékeny adatok nélkül)
             summary_lines = [
@@ -858,10 +1078,12 @@ def export_diagnostic_bundle(out_dir=None, home_dir=None, include_system=True):
                     lc_txt = _sanitize_log_text(out_lc or err_lc or f"rc={rc_lc}")
                     _add_tar_bytes(tf, "logcat.txt", lc_txt.encode("utf-8", errors="replace"))
 
-            _add_tar_bytes(tf, "summary.txt", ("\n".join(summary_lines) + "\n").encode("utf-8", errors="replace"))
+            summary_txt = sanitize_log_text("\n".join(summary_lines) + "\n")
+            _add_tar_bytes(tf, "summary.txt", summary_txt.encode("utf-8", errors="replace"))
 
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, 0o600)
         os.replace(tmp, dst)
+        _prune_old_bundles(out_dir, keep=MAX_DIAG_BUNDLES, keep_name=fname)
         log_event("sys", "diag_export", "event_log", file=fname, ok=True)
         return True, dst
     except Exception as e:

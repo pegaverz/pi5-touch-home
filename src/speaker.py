@@ -588,6 +588,32 @@ class Ducker:
 
 
 # ---------------- lejátszás (mpv) ----------------
+def _safe_log_url(url):
+    """Eltávolítja az URL userinfo, query és fragment részeit naplózás előtt."""
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    try:
+        p = urlsplit(s)
+    except ValueError:
+        return "<érvénytelen-url>"
+    if not p.scheme or not p.netloc:
+        base = p.path or s.split("?", 1)[0].split("#", 1)[0]
+        return f"{base}?[REJTVE:query]" if "?" in s else base
+    host = p.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = p.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port else host
+    out = f"{p.scheme}://{netloc}{p.path}"
+    if p.query:
+        out += "?[REJTVE:query]"
+    return out
+
+
 class Player:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -754,10 +780,10 @@ class Player:
                 except (OSError, ValueError, http.client.HTTPException) as e:
                     if cancel_ev is not None and cancel_ev.is_set():
                         return
-                    log.warning("A hangfájl nem tölthető le (%s): %s", url, e)
+                    log.warning("A hangfájl nem tölthető le (%s): %s", _safe_log_url(url), e)
                     return
                 if not looks_like_audio(head):
-                    log.warning("Nem hangfájl (lejátszási lista vagy szöveg?), elutasítva: %s", url)
+                    log.warning("Nem hangfájl (lejátszási lista vagy szöveg?), elutasítva: %s", _safe_log_url(url))
                     return
             with self.lock:
                 if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
@@ -778,7 +804,7 @@ class Player:
                     cmd, stdin=(subprocess.DEVNULL if local_file else subprocess.PIPE),
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 proc = self.proc
-            log.info("Bemondás: %s (hangerő %s%%)", url, eff_vol)
+            log.info("Bemondás: %s (hangerő %s%%)", _safe_log_url(url), eff_vol)
             errs = []
             err_t = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
             err_t.start()
@@ -976,7 +1002,7 @@ def make_handler(cfg, player):
                 if not url:
                     return self._send(200, {"status": "error", "message": "Hiányzó media_url mező"})
                 if not local_url(url, cfg["allowed_hosts"]):
-                    log.warning("Elutasított hangfájl-cím (nem helyi): %s", url)
+                    log.warning("Elutasított hangfájl-cím (nem helyi): %s", _safe_log_url(url))
                     return self._send(400, {"status": "error", "message": "Csak helyi hálózati hangfájl-cím fogadható el"})
                 vol = body.get("volume")
                 record_last_play(self.client_address[0], kind="play")

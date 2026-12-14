@@ -237,9 +237,19 @@ check "grep -q 'smbpasswd -d' $T/log || true" "kikapcsolt SMB: a fiók tiltása 
 echo "== hangszóró (:8124) tűzfalszabálya =="
 echo "1" > "$T/ufw_active"
 printf '3702/udp ALLOW IN 10.0.0.0/8 # pi5-touch-home-wsdd\n' > "$T/ufw_rules"
+mkdir -p "$T/home/.config/pi5-touch-home"
+printf '{"speaker": {"enabled": false}}\n' > "$T/home/.config/pi5-touch-home/settings.json"
+printf '{"port": 8124}\n' > "$T/home/.config/pi5-touch-home/speaker.json"
+export SUDO_USER=testuser
+step "speaker-fw letiltva, ha speaker.enabled=false" 3 speaker-fw on 8124
+check "! grep -q 'pi5-touch-home-speaker' $T/ufw_rules" "kikapcsolt hangszórónál nem nyit portot"
+printf '{"speaker": {"enabled": true}}\n' > "$T/home/.config/pi5-touch-home/settings.json"
+step "speaker-fw eltérő port (9999) elutasítva" 3 speaker-fw on 9999
+step "speaker-fw tiltott VNC port (5900) elutasítva" 64 speaker-fw on 5900
 step "speaker-fw on 8124" 0 speaker-fw on 8124
 check "[ \$(grep -c '^8124/tcp .*# pi5-touch-home-speaker\$' $T/ufw_rules) -eq 5 ]" "5 helyi hálózati szabály a 8124/tcp-re (5 CIDR)"
 check "! grep -q 'Anywhere' $T/ufw_rules && grep -q '192.168.0.0/16' $T/ufw_rules" "csak helyi hálózati forrás"
+printf '{"port": 8125}\n' > "$T/home/.config/pi5-touch-home/speaker.json"
 step "speaker-fw on 8125 (portváltás)" 0 speaker-fw on 8125
 check "[ \$(grep -c 'pi5-touch-home-speaker' $T/ufw_rules) -eq 5 ] && ! grep -q '^8124/' $T/ufw_rules" "a régi port szabályai törölve, nincs duplázás"
 step "speaker-fw rossz port (80)" 64 speaker-fw on 80
@@ -247,6 +257,7 @@ step "speaker-fw rossz port (injekció)" 64 speaker-fw on '8124;id'
 step "speaker-fw off" 0 speaker-fw off
 check "! grep -q 'pi5-touch-home-speaker' $T/ufw_rules" "hangszóró szabályok törölve"
 check "grep -q 'pi5-touch-home-wsdd' $T/ufw_rules" "más (wsdd) szabály érintetlen"
+unset SUDO_USER
 echo "0" > "$T/ufw_active"; : > "$T/ufw_rules"
 
 echo

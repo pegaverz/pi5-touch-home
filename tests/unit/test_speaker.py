@@ -124,5 +124,17 @@ class TestToken(unittest.TestCase):
         self.assertEqual(speaker.load_config(p)["token"], "", "sérült fájl: alapértékek, token nélkül")
 
 
+class TestSafeLogUrl(unittest.TestCase):
+    def test_strips_query_userinfo_and_fragment(self):
+        out = speaker._safe_log_url(
+            "http://user:pw123@192.168.1.5:8123/api/tts_proxy/abc.mp3?authSig=secret&token=tok#part"
+        )
+        self.assertEqual(out, "http://192.168.1.5:8123/api/tts_proxy/abc.mp3?[REJTVE:query]")
+        self.assertNotIn("secret", out)
+        self.assertNotIn("tok", out)
+        self.assertNotIn("pw123", out)
+        self.assertEqual(speaker._safe_log_url("http://192.168.1.5:8123/ok.wav"), "http://192.168.1.5:8123/ok.wav")
+
+
 if __name__ == "__main__":
     unittest.main()

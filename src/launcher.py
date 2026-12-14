@@ -45,7 +45,7 @@ def log_exception(exc_type, exc, tb):
                 exc_type=getattr(exc_type, "__name__", str(exc_type)),
                 msg=str(exc)[:200],
             )
-    except Exception:
+    except Exception:  # noqa: S110  # kivételnaplózó belső ág: a hibakezelő maga nem dobhat tovább
         pass
     try:
         os.makedirs(os.path.dirname(ERR_LOG), exist_ok=True)
@@ -176,7 +176,7 @@ def launch_tile_entry(entry):
                 fname = info.get_filename()
                 if fname and shutil.which("gio"):
                     return spawn(["gio", "launch", fname])
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110  # Gio/Gdk indítás opcionális: a gtk-launch tartalék ág fut
             pass
         if shutil.which("gtk-launch"):
             return spawn(["gtk-launch", did.removesuffix(".desktop")])
@@ -238,7 +238,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--keybinds"
                 else:
                     _ak = f"win:{str(ent[4] or ent[0]).lower()}"
                 _wbn._activate_launcher_action("nav-app-launched", str_param=_ak)
-            except Exception:
+            except Exception:  # noqa: S110  # opcionális D-Bus értesítés: az appindítás nem állhat meg rajta
                 pass
             launch_tile_entry(ent)
     sys.exit(0)
@@ -415,6 +415,50 @@ def configured_waybar_height(cfg_path=None, scale=None):
         return max(1, int(pth_design.dp(pth_design.SIZE["wb_height"], sc)))
     except Exception:
         return 56
+
+
+def evaluate_home_repair_limit(
+    timestamps,
+    now,
+    count=0,
+    limit_logged=False,
+    min_interval_s=2.0,
+    window_s=60.0,
+    max_per_window=5,
+):
+    """Tiszta korlátfüggvény a Kezdőlap geometria-javításához (max 1/2 mp és 5/60 mp)."""
+    t = float(now)
+    win = float(window_s)
+    recent = [float(x) for x in (timestamps or ()) if (t - float(x)) < win]
+    cur_count = int(count or 0)
+    if recent and (t - recent[-1]) < float(min_interval_s):
+        return {
+            "allow": False,
+            "timestamps": recent,
+            "count": cur_count,
+            "reason": "cooldown",
+            "log_limit": False,
+            "limit_logged": bool(limit_logged),
+        }
+    if len(recent) >= int(max_per_window):
+        should_log = not bool(limit_logged)
+        return {
+            "allow": False,
+            "timestamps": recent,
+            "count": cur_count,
+            "reason": "rate_limit",
+            "log_limit": should_log,
+            "limit_logged": True,
+        }
+    recent.append(t)
+    return {
+        "allow": True,
+        "timestamps": recent,
+        "count": cur_count + 1,
+        "reason": "ok",
+        "log_limit": False,
+        "limit_logged": False,
+    }
 
 
 def evaluate_home_dock_geometry(
@@ -718,8 +762,8 @@ def sync_webapps():
         try:
             import display as pth_display
             pth_display.reconfigure_labwc()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            pth_event_log.log_event("ui", "reconfigure_err", "launcher", ok=False, err=str(e))
     return changed
 
 
@@ -1458,7 +1502,9 @@ class Launcher(Gtk.Application):
         self._last_overlap_ts = 0.0
         self._geom_check_src = 0
         self._geom_fix_src = 0
-        self._geom_fix_ts = 0.0
+        self._geom_repair_times = []
+        self._geom_repair_count = 0
+        self._geom_repair_limit_logged = False
         self._osk_visible = False
         self._surface_geom_connected = False
 
@@ -1481,7 +1527,7 @@ class Launcher(Gtk.Application):
         ):
             try:
                 fn()
-            except Exception:
+            except Exception:  # noqa: S110  # leállítási takarítás: a többi komponens leállítása folytatódjon
                 pass
         for comp_name in ("vol_popover", "quick_settings"):
             comp = getattr(self, comp_name, None)
@@ -1493,11 +1539,11 @@ class Launcher(Gtk.Application):
             ):
                 try:
                     step()
-                except Exception:
+                except Exception:  # noqa: S110  # leállítási takarítás: a komponens leállítása folytatódjon
                     pass
         try:
             self._trial_stop_load()
-        except Exception:
+        except Exception:  # noqa: S110  # leállítási takarítás: terhelés-leállítás hibája nem blokkolhatja a kilépést
             pass
         alarm_p = getattr(self, "alarm_proc", None)
         self.alarm_proc = None
@@ -1522,7 +1568,7 @@ class Launcher(Gtk.Application):
             try:
                 evlog.log_event("sys", "shutdown", "launcher", pid=os.getpid())
                 evlog.flush_and_stop(timeout=1.0)
-            except Exception:
+            except Exception:  # noqa: S110  # leállítási takarítás: naplózás hibája nem akadályozhatja a shutdownot
                 pass
         Gtk.Application.do_shutdown(self)
 
@@ -1547,7 +1593,7 @@ class Launcher(Gtk.Application):
             if getattr(self, "win", None) is not None:
                 try:
                     self.win.destroy()
-                except Exception:
+                except Exception:  # noqa: S110  # összeomlási takarítás: ablak-eldobás hibája nem blokkolhatja a kilépést
                     pass
                 self.win = None
             self._fatal_error = True
@@ -2197,7 +2243,7 @@ class Launcher(Gtk.Application):
                 if getattr(self, "ask_wp", None) is not None:
                     self.ask_wp.set_surfaces(s, b, theme)
                 return
-            except Exception:
+            except Exception:  # noqa: S110  # sérült PNG-cache esetén a háttérszál újragenerálja
                 pass
 
         def work():
@@ -2382,7 +2428,7 @@ class Launcher(Gtk.Application):
                 info = pth_android_header.header_info({"app_id": f"waydroid.{pkg}"}, active_pkg=pkg, cfg=SETTINGS)
                 if info.get("title"):
                     return str(info["title"])
-            except Exception:
+            except Exception:  # noqa: S110  # fejléccím-feloldási tartalék: a csempe- vagy csomagnévre esik vissza
                 pass
         for tile in (SETTINGS.get("tiles") or []):
             if tile.get("type") == "android" and str(tile.get("package") or "").strip() == pkg and tile.get("name"):
@@ -2643,8 +2689,8 @@ class Launcher(Gtk.Application):
                         pth_event_log.log_event("osk", "visible", "dbus", visible=vis)
                         pth_ds.notify_osk_visible(vis)
                         self._schedule_layout_check("osk_visible", 160)
-                except Exception:
-                    pass
+                except Exception as e:
+                    pth_event_log.log_event("osk", "dbus_prop_err", "launcher", ok=False, err=str(e))
 
             self._osk_sub_id = bus.signal_subscribe(
                 "sm.puri.OSK0",
@@ -2655,8 +2701,8 @@ class Launcher(Gtk.Application):
                 Gio.DBusSignalFlags.NONE,
                 on_props,
             )
-        except Exception:
-            pass
+        except Exception as e:
+            pth_event_log.log_event("osk", "dbus_watch_err", "launcher", ok=False, err=str(e))
 
     def _toggle_app_switcher(self):
         if getattr(self, "power_menu", None) and self.power_menu.visible:
@@ -3291,13 +3337,42 @@ class Launcher(Gtk.Application):
         if getattr(self, "dock_wrap", None) is not None:
             self.dock_wrap.queue_resize()
 
-    def _repair_home_geometry(self, m, res):
+    def _repair_home_geometry(self, m, res, trigger=""):
         if not self.win or os.environ.get("PTH_SIZE"):
             return
         now_m = time.monotonic()
-        if now_m - self._geom_fix_ts < 0.8:
+        dec = evaluate_home_repair_limit(
+            self._geom_repair_times,
+            now_m,
+            count=self._geom_repair_count,
+            limit_logged=self._geom_repair_limit_logged,
+        )
+        self._geom_repair_times = dec["timestamps"]
+        self._geom_repair_count = dec["count"]
+        self._geom_repair_limit_logged = dec["limit_logged"]
+        if not dec["allow"]:
+            if dec["log_limit"]:
+                pth_event_log.log_event(
+                    "ui",
+                    "dock_repair_limit",
+                    "launcher",
+                    ok=False,
+                    count=dec["count"],
+                    reason=res.get("reason", ""),
+                    trigger=trigger,
+                )
             return
-        self._geom_fix_ts = now_m
+        pth_event_log.log_event(
+            "ui",
+            "dock_repair",
+            "launcher",
+            count=dec["count"],
+            reason=res.get("reason", ""),
+            trigger=trigger,
+            w=m["win_w"],
+            h=m["win_h"],
+            expected_h=int(res.get("expected_h") or 0),
+        )
         exp_h = int(res.get("expected_h") or 0)
         if self.win.is_fullscreen():
             self.win.unfullscreen()
@@ -3413,7 +3488,7 @@ class Launcher(Gtk.Application):
                     dock_bottom=m["dock_bottom"],
                 )
             if auto_fix:
-                self._repair_home_geometry(m, res)
+                self._repair_home_geometry(m, res, trigger=reason)
         elif not res["overlap"]:
             self._last_overlap_key = None
         return res
@@ -4814,8 +4889,8 @@ class Launcher(Gtk.Application):
             try:
                 if not pth_android.is_running():
                     pth_android.start_session_and_wait()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                pth_event_log.log_event("android", "autostart_err", "launcher", ok=False, err=str(e))
 
             def done():
                 self.android_op_end()

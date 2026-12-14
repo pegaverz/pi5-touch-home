@@ -63,7 +63,7 @@ echo "== 4.3 Könyvtár/SSH: Androidból rejtett (üres, csak olvasható tmpfs a
 {
     extract_fn "$ROOT" home_path; echo "MOUNTINFO=$T/mi43"; echo "STATE=$T/state43"
     echo "SSH_HIDE_SRC=pi5-touch-home-ssh-hidden"
-    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" ssh_hide_mounts; extract_fn "$ROOT" android_library_status
+    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" ssh_hide_mounts; extract_fn "$ROOT" atomic_put; extract_fn "$ROOT" android_library_status
     extract_fn "$ROOT" android_hide_ssh; extract_fn "$ROOT" android_hide_ssh_or_unmount
     cat <<EOF
 # hamis mount / umount: a mountinfo-t írja, a célt a kernelhez hasonlóan symlinken át oldja fel
@@ -325,12 +325,12 @@ done
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 O="$(env PTH_X=1 PYTHONPATH=/tmp/evil PYTHONSTARTUP=/tmp/x GIT_DIR=/tmp/g LD_PRELOAD= bash "$T/rtv" vcgencmd get_throttled 2>&1)"
 check "echo \"\$O\" | grep -qx 'ENV=0'" "PTH_* / PYTHON* / GIT_* / LD_* változók törölve"
-check "head -60 '$ROOT' | grep -q '^umask 022' && head -60 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
+check "head -n 80 '$ROOT' | grep -q '^umask 022' && head -n 80 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
 
 echo "== 7.2 android-mount: hibás mount → nincs csendes visszaesés sima bindre =="
 {
     extract_fn "$ROOT" home_path; echo "MOUNTINFO=$T/mi72"; echo "STATE=$T/state72"
-    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" android_library_status
+    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" atomic_put; extract_fn "$ROOT" android_library_status
     extract_fn "$ROOT" library_mount_verify; extract_fn "$ROOT" android_mount_library
     cat <<EOF
 user_mkdir() { shift; mkdir -p -- "\$@"; }

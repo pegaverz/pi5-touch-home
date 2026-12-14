@@ -472,5 +472,86 @@ class TestKO1AndKO13(unittest.TestCase):
             self.assertEqual(read(pol).strip(), "step_wise", "pwm1 hiba után nem maradhat user_space-ben")
 
 
+@needs_bash
+@_helpers.needs_nonroot_sandbox
+class TestB04SpeakerFwAndB07AtomicKv(unittest.TestCase):
+    def test_speaker_fw_requires_enabled_and_matching_port_and_blocks_5900(self):
+        d = tempfile.mkdtemp(prefix="pth-b04-")
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        home = os.path.join(d, "home")
+        state = os.path.join(d, "state")
+        ufw_log = os.path.join(d, "ufw.log")
+        sb = _helpers.RootSandbox(
+            subs={
+                "STATE": posix(state),
+                "SSH_HOME_OVERRIDE": posix(home),
+                "UFW_BIN": posix(os.path.join(d, "bin", "ufw")),
+            }
+        )
+        self.addCleanup(sb.cleanup)
+        write(
+            os.path.join(d, "bin", "ufw"),
+            f"""#!/bin/sh
+if [ "$1" = "status" ]; then
+    echo "Status: active"
+    exit 0
+fi
+echo "$*" >> "{posix(ufw_log)}"
+exit 0
+""",
+            mode=0o755,
+        )
+        cfg_dir = os.path.join(home, ".config", "pi5-touch-home")
+        write(os.path.join(cfg_dir, "settings.json"), json.dumps({"speaker": {"enabled": False}}))
+        write(os.path.join(cfg_dir, "speaker.json"), json.dumps({"port": 8124}))
+
+        # 1. Kikapcsolt hangszórónál nem nyit portot (B-04)
+        rc, _o, err = sb.run("speaker-fw", "on", "8124", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc, 3, err)
+        self.assertFalse(os.path.exists(ufw_log))
+        self.assertFalse(os.path.exists(os.path.join(state, "speaker-fw-port")))
+
+        # 2. Bekapcsolva, de eltérő porttal vagy tiltott 5900-zal elutasítva
+        write(os.path.join(cfg_dir, "settings.json"), json.dumps({"speaker": {"enabled": True}}))
+        rc_mismatch, _o, _e = sb.run("speaker-fw", "on", "9999", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc_mismatch, 3)
+        rc_vnc, _o, _e = sb.run("speaker-fw", "on", "5900", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc_vnc, 64)
+        self.assertFalse(os.path.exists(ufw_log))
+
+        # 3. Bekapcsolva és egyező porttal megnyitja, majd atomi állapotfájlt hagy
+        rc_ok, out_ok, err_ok = sb.run("speaker-fw", "on", "8124", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc_ok, 0, err_ok)
+        self.assertEqual(out_ok.strip(), "on 8124")
+        self.assertTrue(os.path.isfile(ufw_log))
+        self.assertEqual(read(os.path.join(state, "speaker-fw-port")).strip(), "8124")
+        self.assertEqual([n for n in os.listdir(state) if ".tmp" in n], [])
+
+    def test_kv_set_dotted_key_and_atomic_put_without_tmp_leftovers(self):
+        d = tempfile.mkdtemp(prefix="pth-b07-")
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        kv_f = os.path.join(d, "kv")
+        out_f = os.path.join(d, "status")
+        write(kv_f, "axb=keep\na.b=old\n")
+
+        root_sh = posix(os.path.join(_helpers.SRC, "pi5-touch-home-root"))
+        script = f"""set -e
+STATE="{posix(os.path.join(d, 'state'))}"
+kv_get() {{ [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -n1; }}
+eval "$(sed -n '/^atomic_put()/,/^}}/p; /^kv_set()/,/^}}/p' '{root_sh}')"
+kv_set "a.b" "new" "{posix(kv_f)}"
+printf 'ok 123\\n' | atomic_put "{posix(out_f)}" 644
+"""
+        bash = _helpers.find_bash()
+        r = subprocess.run([bash, "-c", script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = read(kv_f).splitlines()
+        self.assertIn("axb=keep", lines, "a pont nem lehet regex wildcard a kv_set-ben")
+        self.assertIn("a.b=new", lines)
+        self.assertNotIn("a.b=old", lines)
+        self.assertEqual(read(out_f).strip(), "ok 123")
+        self.assertEqual([n for n in os.listdir(d) if ".tmp" in n], [])
+
+
 if __name__ == "__main__":
     unittest.main()
