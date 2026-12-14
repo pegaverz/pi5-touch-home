@@ -156,5 +156,74 @@ class TestDiagnosticBundleExport(unittest.TestCase):
             self.assertIn("summary.txt", names)
 
 
+class TestEventLogProblemsAndSince(unittest.TestCase):
+    def test_parse_since_relative_and_absolute(self):
+        ref = datetime.datetime(2026, 12, 14, 10, 30, 0, tzinfo=datetime.timezone.utc)
+        dt_rel = event_log.parse_since_spec("15m", ref_now=ref)
+        self.assertEqual(dt_rel, datetime.datetime(2026, 12, 14, 10, 15, 0, tzinfo=datetime.timezone.utc))
+        dt_abs = event_log.parse_since_spec("08:05:10", ref_now=ref)
+        self.assertEqual(dt_abs, datetime.datetime(2026, 12, 14, 8, 5, 10, tzinfo=datetime.timezone.utc))
+
+    def test_detect_event_problems_clean_and_errors(self):
+        clean = [
+            event_log.make_record("nav", "transition", "navigation", {"from": "home", "to": "apps"}),
+            event_log.make_record("app", "launch", "android", {"pkg": "com.android.vending", "ok": True}),
+        ]
+        self.assertEqual(event_log.detect_event_problems(clean), [])
+
+        bad = [
+            event_log.make_record("app", "launch_err", "android", {"pkg": "com.example", "ok": False}),
+            event_log.make_record("android", "splash_timeout", "android_splash", {"pkg": "com.example"}),
+            event_log.make_record("net", "android_net_heal", "android", {"result": "netd_broken"}),
+            event_log.make_record("sys", "start", "launcher"),
+            event_log.make_record("sys", "start", "launcher"),
+        ]
+        probs = event_log.detect_event_problems(bad)
+        evs = [p["ev"] for p in probs]
+        self.assertIn("launch_err", evs)
+        self.assertIn("splash_timeout", evs)
+        self.assertIn("android_net_heal", evs)
+        self.assertIn("multiple_starts", evs)
+
+    def test_cli_problems_and_errors_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            ev_p = os.path.join(d, "events.log")
+            err_p = os.path.join(d, "errors.log")
+            now = datetime.datetime.now().astimezone()
+            ts_old = (now - datetime.timedelta(hours=2)).isoformat(timespec="milliseconds")
+            ts_new = (now - datetime.timedelta(minutes=2)).isoformat(timespec="milliseconds")
+            with open(ev_p, "w", encoding="utf-8") as f:
+                f.write(json.dumps(event_log.make_record("app", "launch_err", "android", {"ok": False}, ts=ts_old)) + "\n")
+                f.write(json.dumps(event_log.make_record("android", "splash_timeout", "splash", {"pkg": "com.x"}, ts=ts_new)) + "\n")
+            old_ts_str = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
+            new_ts_str = (now - datetime.timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+            with open(err_p, "w", encoding="utf-8") as f:
+                f.write(f"[{old_ts_str}] régi hiba\n[{new_ts_str}] friss traceback hiba\n")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = event_log.main([
+                    "--problems", "--since", "10m",
+                    "--file", ev_p, "--errors-log", err_p, "--no-system",
+                ])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("splash_timeout", out)
+            self.assertIn("friss traceback hiba", out)
+            self.assertNotIn("régi hiba", out)
+
+            buf_j = io.StringIO()
+            with redirect_stdout(buf_j):
+                rc2 = event_log.main([
+                    "--problems", "--since", "10m", "--json",
+                    "--file", ev_p, "--errors-log", err_p, "--no-system",
+                ])
+            self.assertEqual(rc2, 0)
+            rep = json.loads(buf_j.getvalue())
+            self.assertEqual(rep["total_problems"], 2)
+            self.assertEqual(len(rep["events"]), 1)
+            self.assertEqual(len(rep["errors_log"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

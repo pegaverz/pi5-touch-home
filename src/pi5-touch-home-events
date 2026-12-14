@@ -1,5 +1,5 @@
 #!/bin/bash
 # Pi5 Touch Home – „fekete doboz” eseménynapló olvasó parancs.
-# Használat: pi5-touch-home-events [07:10-07:15] [--last 10m] [--cat nav,app] [--json]
+# Használat: pi5-touch-home-events [07:10-07:15] [--since IDŐ] [--last 10m] [--cat nav,app] [--problems] [--json]
 set -euo pipefail
 exec python3 /opt/pi5-touch-home/event_log.py "$@"

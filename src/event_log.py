@@ -504,6 +504,206 @@ def format_event(rec):
     return f"{time_part:<12} [{cat:<7}] {ev:<16} {tail}".rstrip()
 
 
+# ------------------------------------------------------------------ probléma-összegző (--problems)
+_PROBLEM_EV_PARTS = (
+    "err",
+    "fail",
+    "timeout",
+    "crash",
+    "stuck",
+    "abort",
+    "broken",
+    "watchdog",
+    "fallback",
+    "recover",
+    "denied",
+)
+_PROBLEM_RESULT_VALS = frozenset({"error", "netd_broken", "timeout", "failed", "broken", "denied"})
+_JOURNAL_PROBLEM_RE = re.compile(
+    r"(Traceback|ERROR|CRITICAL|Gtk-CRITICAL|GLib-CRITICAL|Gdk-CRITICAL|Failed|Assertion|Exception|segfault|killed)",
+    re.IGNORECASE,
+)
+_LOGCAT_PROBLEM_RE = re.compile(
+    r"(FATAL EXCEPTION|ANR in|Fatal signal|SIGABRT|SIGSEGV|Tombstone|Abort message)",
+    re.IGNORECASE,
+)
+_ERR_TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})")
+
+
+def parse_since_spec(spec, ref_now=None):
+    """Értelmez egy --since értéket: relatív ('10m', '30s', '2h', '1d') vagy abszolút ('07:10', ISO)."""
+    s = str(spec or "").strip()
+    if not s:
+        return None
+    ref = ref_now or datetime.datetime.now().astimezone()
+    if re.fullmatch(r"\d+\s*[smhdSMHD]", s):
+        return ref - parse_last_duration(s)
+    return _parse_time_bound(s, ref_now=ref, is_end=False)
+
+
+def detect_event_problems(recs):
+    """Kiszűri az eseménynapló problémás vagy gyanús bejegyzéseit."""
+    problems = []
+    start_ts = []
+    for rec in recs or ():
+        cat = str(rec.get("cat") or "").lower()
+        ev = str(rec.get("ev") or "").lower()
+        d = rec.get("d") if isinstance(rec.get("d"), dict) else {}
+        reasons = []
+        if cat in ("err", "error"):
+            reasons.append("hiba kategória")
+        if any(part in ev for part in _PROBLEM_EV_PARTS):
+            reasons.append(f"esemény: {ev}")
+        if d.get("ok") is False:
+            reasons.append("ok=False")
+        res = str(d.get("result") or "").strip().lower()
+        if res in _PROBLEM_RESULT_VALS:
+            reasons.append(f"result={res}")
+        if cat in ("sys", "launcher") and ev in ("start", "launcher_start"):
+            start_ts.append(rec)
+        if reasons:
+            problems.append({
+                "ts": rec.get("ts") or "",
+                "cat": cat,
+                "ev": rec.get("ev") or "",
+                "src": rec.get("src") or "",
+                "reason": ", ".join(dict.fromkeys(reasons)),
+                "line": format_event(rec),
+            })
+    if len(start_ts) > 1:
+        problems.append({
+            "ts": start_ts[-1].get("ts") or "",
+            "cat": "sys",
+            "ev": "multiple_starts",
+            "src": "event_log",
+            "reason": f"{len(start_ts)} launcher-indítás a megadott időablakban",
+            "line": f"Többszöri indítás ({len(start_ts)}×) a vizsgált időablakban",
+        })
+    return problems
+
+
+def scan_errors_log(path=None, since_dt=None, home_dir=None, max_lines=40):
+    """Beolvassa az errors.log since_dt utáni sorait / blokkjait."""
+    if path is None:
+        home = home_dir or os.path.expanduser("~")
+        path = os.path.join(home, ".cache", "pi5-touch-home", "errors.log")
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        st = os.stat(path)
+        if st.st_size == 0:
+            return []
+        if since_dt is not None:
+            mtime_dt = datetime.datetime.fromtimestamp(st.st_mtime, tz=since_dt.tzinfo)
+            if mtime_dt < since_dt - datetime.timedelta(seconds=2):
+                return []
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+
+    if since_dt is None:
+        return [ln for ln in lines if ln.strip()][-max_lines:]
+
+    out = []
+    cur_keep = None
+    tz = since_dt.tzinfo
+    for ln in lines:
+        m = _ERR_TS_RE.search(ln)
+        if m:
+            try:
+                dt = datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}")
+                if tz is not None:
+                    dt = dt.replace(tzinfo=tz)
+                cur_keep = (dt >= since_dt)
+            except ValueError:
+                pass
+        if cur_keep is True and ln.strip():
+            out.append(ln)
+    if cur_keep is None:
+        # Nincs időbélyeg a fájlban, de mtime >= since_dt
+        return [ln for ln in lines if ln.strip()][-max_lines:]
+    return out[-max_lines:]
+
+
+def scan_journal_problems(since_dt=None, max_lines=40):
+    """A pi5-touch-home-launcher.service user journal hiba/figyelmeztető sorai."""
+    cmd = ["journalctl", "--user", "-u", "pi5-touch-home-launcher.service", "--no-pager"]
+    if since_dt is not None:
+        cmd += ["--since", since_dt.strftime("%Y-%m-%d %H:%M:%S")]
+    else:
+        cmd += ["-b", "-n", "200"]
+    rc, out, _ = _run_safe(cmd, timeout=6.0)
+    if rc != 0 or not out:
+        return []
+    hits = [ln for ln in out.splitlines() if _JOURNAL_PROBLEM_RE.search(ln)]
+    return hits[-max_lines:]
+
+
+def scan_logcat_problems(max_lines=40):
+    """Waydroid logcat FATAL / ANR / crash sorok (nem ébreszti a fagyasztott konténert)."""
+    if not os.path.isfile(ROOT_HELPER):
+        return []
+    rc, out, _ = _run_safe(["sudo", "-n", ROOT_HELPER, "waydroid-logcat"], timeout=10.0)
+    if rc != 0 or not out:
+        return []
+    hits = [ln for ln in out.splitlines() if _LOGCAT_PROBLEM_RE.search(ln)]
+    return hits[-max_lines:]
+
+
+def collect_problems(path=None, start_dt=None, end_dt=None, categories=None,
+                     errors_log_path=None, home_dir=None, include_system=True):
+    """Összegyűjti a vizsgált időablak összes problémáját a 4 forrásból."""
+    recs = read_events(path=path, start_dt=start_dt, end_dt=end_dt, categories=categories)
+    ev_probs = detect_event_problems(recs)
+    err_lines = scan_errors_log(path=errors_log_path, since_dt=start_dt, home_dir=home_dir)
+    if include_system and not os.environ.get("PTH_TEST"):
+        j_lines = scan_journal_problems(since_dt=start_dt)
+        lc_lines = scan_logcat_problems()
+    else:
+        j_lines = []
+        lc_lines = []
+    total = len(ev_probs) + len(err_lines) + len(j_lines) + len(lc_lines)
+    return {
+        "since": start_dt.isoformat(timespec="seconds") if start_dt is not None else None,
+        "until": end_dt.isoformat(timespec="seconds") if end_dt is not None else None,
+        "event_count": len(recs),
+        "total_problems": total,
+        "events": ev_probs,
+        "errors_log": err_lines,
+        "journal": j_lines,
+        "logcat": lc_lines,
+    }
+
+
+def format_problems_report(report):
+    """Emberi olvasásra szánt rövid magyar probléma-összefoglaló."""
+    tot = int(report.get("total_problems") or 0)
+    since = report.get("since") or "kezdettől"
+    head = (
+        f"Összegzés ({since}, {report.get('event_count', 0)} esemény vizsgálva): "
+        + (f"{tot} probléma / figyelmeztetés észlelve." if tot else "Nincs észlelt probléma.")
+    )
+    lines = [head]
+    if report.get("events"):
+        lines.append("\n[Eseménynapló]")
+        for p in report["events"]:
+            lines.append(f"  - {p['line']} ({p['reason']})")
+    if report.get("errors_log"):
+        lines.append("\n[errors.log]")
+        for ln in report["errors_log"]:
+            lines.append(f"  - {ln}")
+    if report.get("journal"):
+        lines.append("\n[Launcher journal]")
+        for ln in report["journal"]:
+            lines.append(f"  - {ln}")
+    if report.get("logcat"):
+        lines.append("\n[Waydroid logcat FATAL/ANR]")
+        for ln in report["logcat"]:
+            lines.append(f"  - {ln}")
+    return "\n".join(lines)
+
+
 # ------------------------------------------------------------------ diagnosztikai csomag
 def _sanitize_log_text(text):
     out = []
@@ -672,6 +872,9 @@ def main(argv=None):
     end_dt = None
     cats = None
     as_json = False
+    problems_mode = False
+    include_system = True
+    errors_log_path = None
     limit = None
     window_pos = None
 
@@ -680,8 +883,9 @@ def main(argv=None):
         a = args[i]
         if a in ("-h", "--help"):
             print(
-                "Használat: pi5-touch-home-events [07:10-07:15] [--from IDŐ] [--to IDŐ] "
-                "[--last 10m] [--cat nav,app,win] [--limit N] [--json] [--file ÚTVONAL]\n"
+                "Használat: pi5-touch-home-events [07:10-07:15] [--since IDŐ] [--from IDŐ] [--to IDŐ]\n"
+                "                                 [--last 10m] [--cat nav,app,win] [--limit N] [--json] [--file ÚTVONAL]\n"
+                "           pi5-touch-home-events --problems [--since IDŐ] [--last 10m] [--cat ...] [--json] [--no-system]\n"
                 "           pi5-touch-home-events --emit CAT EV [SRC] [k=v ...]\n"
                 "           pi5-touch-home-events --export [CÉLMAPPA]"
             )
@@ -704,8 +908,28 @@ def main(argv=None):
             ok, msg = export_diagnostic_bundle(out_dir=out_dir)
             print(msg)
             return 0 if ok else 1
+        if a == "--problems":
+            problems_mode = True
+            i += 1
+            continue
+        if a == "--no-system":
+            include_system = False
+            i += 1
+            continue
+        if a == "--errors-log" and i + 1 < len(args):
+            errors_log_path = args[i + 1]
+            i += 2
+            continue
         if a == "--file" and i + 1 < len(args):
             path = args[i + 1]
+            i += 2
+            continue
+        if a == "--since" and i + 1 < len(args):
+            try:
+                start_dt = parse_since_spec(args[i + 1])
+            except ValueError as e:
+                print(str(e), file=sys.stderr)
+                return 64
             i += 2
             continue
         if a == "--from" and i + 1 < len(args):
@@ -764,6 +988,21 @@ def main(argv=None):
         except ValueError as e:
             print(str(e), file=sys.stderr)
             return 64
+
+    if problems_mode:
+        report = collect_problems(
+            path=path,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            categories=cats,
+            errors_log_path=errors_log_path,
+            include_system=include_system,
+        )
+        if as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_problems_report(report))
+        return 0
 
     recs = read_events(path=path, start_dt=start_dt, end_dt=end_dt, categories=cats, limit=limit)
     for rec in recs:
