@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 
 import _helpers  # noqa: F401
 import android
+import android_header
 import display
 import fullscreen_watch
 import nav
@@ -97,15 +98,15 @@ class TestDisplayWindowRules(unittest.TestCase):
             with open(sp, "w", encoding="utf-8") as f:
                 json.dump({"android": {"fixed_window": True}}, f)
             on_xml_720 = display.android_window_rules_xml(1280, 720, 56, bar_h=44, settings_path=sp)
-            self.assertIn('serverDecoration="yes"', on_xml_720)
+            self.assertIn('serverDecoration="no"', on_xml_720)
             self.assertIn('fixedPosition="yes"', on_xml_720)
             self.assertIn('<action name="UnMaximize" />', on_xml_720)
-            self.assertIn('<action name="MoveTo" x="0" y="0" />', on_xml_720)
-            self.assertIn('<action name="ResizeTo" width="1280" height="619" />', on_xml_720)
+            self.assertIn('<action name="MoveTo" x="0" y="44" />', on_xml_720)
+            self.assertIn('<action name="ResizeTo" width="1280" height="620" />', on_xml_720)
 
             on_xml_1080 = display.android_window_rules_xml(1920, 1080, 84, bar_h=66, border_px=2, settings_path=sp)
-            self.assertIn('<action name="MoveTo" x="0" y="0" />', on_xml_1080)
-            self.assertIn('<action name="ResizeTo" width="1920" height="928" />', on_xml_1080)
+            self.assertIn('<action name="MoveTo" x="0" y="66" />', on_xml_1080)
+            self.assertIn('<action name="ResizeTo" width="1920" height="930" />', on_xml_1080)
 
             tpl = template("labwc/rc.xml")
             full = (
@@ -116,13 +117,20 @@ class TestDisplayWindowRules(unittest.TestCase):
             root = ET.fromstring(full)
             rules = [r for r in root.iter("windowRule") if r.get("identifier") == "waydroid*"]
             self.assertEqual(len(rules), 1)
-            self.assertEqual(rules[0].get("serverDecoration"), "yes")
+            self.assertEqual(rules[0].get("serverDecoration"), "no")
             self.assertEqual(rules[0].get("fixedPosition"), "yes")
-            kb = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1)
+            kb = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1, settings_path=sp)
             self.assertIn('key="W-A-x"', kb)
-            self.assertIn('<action name="SetDecorations" decorations="full" />', kb)
             self.assertIn('<action name="SetDecorations" decorations="none" />', kb)
-            self.assertIn('<action name="ResizeTo" width="1280" height="619" />', kb)
+            self.assertIn('<action name="MoveTo" x="0" y="44" />', kb)
+            self.assertIn('<action name="ResizeTo" width="1280" height="620" />', kb)
+            self.assertIn('<action name="If">', kb)
+
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": False}}, f)
+            kb_off = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1, settings_path=sp)
+            self.assertIn('<action name="SetDecorations" decorations="full" />', kb_off)
+            self.assertIn('<action name="ResizeTo" width="1280" height="619" />', kb_off)
 
 
 class TestFullscreenAndNavInFixedMode(unittest.TestCase):
@@ -254,6 +262,94 @@ class TestFixedModeButtonsAndToast(unittest.TestCase):
             self.assertEqual(toasts, [toast.ANDROID_FIXED_UNAVAILABLE_MSG])
         finally:
             toast.show_remote = orig_toast
+
+
+class TestAndroidHeaderVisibility(unittest.TestCase):
+    def test_stays_visible_on_focus_loss_and_after_restart(self):
+        yt_act = {"id": 10, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+                  "active": True, "minimized": False, "fullscreen": False}
+        yt_nofocus = dict(yt_act, active=False)
+        yt_min = dict(yt_act, active=False, minimized=True)
+        yt_fs = dict(yt_act, active=True, fullscreen=True)
+        lin_act = {"id": 20, "app_id": "chromium", "title": "Chromium",
+                   "active": True, "minimized": False, "fullscreen": False}
+        lin_nofocus = dict(lin_act, active=False)
+
+        # 1. Aktív Android → látszik
+        w, key = android_header.resolve_header_window(True, [yt_act])
+        self.assertIsNotNone(w)
+        self.assertEqual(w["id"], 10)
+
+        # 2. Fókuszvesztés (pl. waybar, toast): nem tűnik el!
+        w2, key2 = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=key)
+        self.assertIsNotNone(w2)
+        self.assertEqual(w2["id"], 10)
+
+        # 3. Launcher-újraindítás (last_top_key=None), Android nincs lerakva → azonnal visszajön!
+        w3, _ = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=None)
+        self.assertIsNotNone(w3)
+        self.assertEqual(w3["id"], 10)
+
+        # 4. Kezdőlap (minden ablak lerakva) → eltűnik
+        w4, _ = android_header.resolve_header_window(True, [yt_min], last_top_key=key2)
+        self.assertIsNone(w4)
+
+        # 5. Appváltó vagy Gyorsbeállítások elöl → eltűnik, de last_top_key megmarad
+        w5, k5 = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=key2, switcher_open=True)
+        self.assertIsNone(w5)
+        self.assertEqual(k5, key2)
+        w6, _ = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=key2, qs_open=True)
+        self.assertIsNone(w6)
+
+        # 6. Teljes képernyős Android → eltűnik
+        w7, _ = android_header.resolve_header_window(True, [yt_fs], last_top_key=key2)
+        self.assertIsNone(w7)
+
+        # 7. Linux ablak elöl (és annak fókuszvesztése) → eltűnik
+        w8, k8 = android_header.resolve_header_window(True, [lin_act, yt_nofocus], last_top_key=key2)
+        self.assertIsNone(w8)
+        w9, _ = android_header.resolve_header_window(True, [lin_nofocus, yt_nofocus], last_top_key=k8)
+        self.assertIsNone(w9)
+
+        # 8. Kikapcsolt fix mód → sosem jelenik meg
+        w10, _ = android_header.resolve_header_window(False, [yt_act])
+        self.assertIsNone(w10)
+
+
+class TestMultiWindowAndFastActivate(unittest.TestCase):
+    def test_ensure_waydroid_props_multi_windows_follows_fixed_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "waydroid.cfg")
+            base = os.path.join(d, "waydroid_base.prop")
+            sp = os.path.join(d, "settings.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                f.write("[properties]\n")
+            with open(base, "w", encoding="utf-8") as f:
+                f.write("persist.waydroid.multi_windows=false\n")
+
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": True}}, f)
+            android.ensure_waydroid_props(cfg_path=cfg, base_prop_path=base, density=175, home_dir=d, settings_path=sp)
+            with open(base, encoding="utf-8") as f:
+                self.assertIn("persist.waydroid.multi_windows=true", f.read())
+
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": False}}, f)
+            android.ensure_waydroid_props(cfg_path=cfg, base_prop_path=base, density=175, home_dir=d, settings_path=sp)
+            with open(base, encoding="utf-8") as f:
+                self.assertIn("persist.waydroid.multi_windows=false", f.read())
+
+    def test_find_and_activate_existing_window_skips_relaunch(self):
+        wins = [
+            {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+             "minimized": True, "active": False},
+            {"id": 2, "app_id": "waydroid.com.android.chrome", "title": "Chrome",
+             "minimized": False, "active": True},
+        ]
+        found = android.find_existing_window("com.google.android.youtube", wins=wins)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], 1)
+        self.assertIsNone(android.find_existing_window("com.android.vending", wins=wins))
 
 
 if __name__ == "__main__":
