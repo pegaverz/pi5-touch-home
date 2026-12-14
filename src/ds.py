@@ -515,6 +515,70 @@ class ConfirmButton:
         self._disarm()
 
 
+def _set_entry_focusable(ent, on):
+    """Beállítja a beviteli mező és belső Gtk.Text eleme fókuszálhatóságát."""
+    try:
+        ent.set_can_focus(bool(on))
+    except Exception:
+        pass
+    ch = ent.get_first_child()
+    while ch is not None:
+        if isinstance(ch, Gtk.Text):
+            try:
+                ch.set_can_focus(bool(on))
+            except Exception:
+                pass
+        ch = ch.get_next_sibling()
+
+
+def disarm_entry(ent):
+    """Leveszi a fókuszt egy beviteli mezőről és letiltja az automatikus fókuszt."""
+    if ent is None:
+        return
+    try:
+        root = ent.get_root()
+        if root is not None and (ent.has_focus() or ent.get_focus_child() is not None):
+            root.set_focus(None)
+    except Exception:
+        pass
+    _set_entry_focusable(ent, False)
+
+
+def tap_only_entry(ent, on_tap_osk=None):
+    """Beviteli mező, amely SOHA nem kap automatikus fókuszt oldalváltáskor (így a
+    képernyő-billentyűzet csak akkor jelenik meg, ha a felhasználó valóban bele koppint)."""
+    _set_entry_focusable(ent, False)
+
+    click = Gtk.GestureClick()
+    click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def on_press(*_):
+        _set_entry_focusable(ent, True)
+        ent.grab_focus()
+        if callable(on_tap_osk) and not os.environ.get("PTH_TEST"):
+            on_tap_osk(True)
+
+    click.connect("pressed", on_press)
+    ent.add_controller(click)
+
+    fc = Gtk.EventControllerFocus()
+
+    def on_leave(*_):
+        def _later():
+            try:
+                if not ent.has_focus() and ent.get_focus_child() is None:
+                    _set_entry_focusable(ent, False)
+            except Exception:
+                pass
+            return False
+
+        GLib.idle_add(_later)
+
+    fc.connect("leave", on_leave)
+    ent.add_controller(fc)
+    return ent
+
+
 def entry(placeholder="", text="", password=False, purpose=None):
     """Beviteli mező a rendszer stílusában (jelszónál felfedő ikonnal). A képernyő-
     billentyűzetet a hívó kapcsolja (launcher.set_osk_visible)."""
@@ -820,6 +884,12 @@ class NavStack:
         return self.path[-1]
 
     def _go(self, name, ttype, animate):
+        try:
+            root = self.stack.get_root()
+            if root is not None:
+                root.set_focus(None)
+        except Exception:
+            pass
         on = animate and self.duration > 0
         self.stack.set_transition_type(ttype if on else Gtk.StackTransitionType.NONE)
         self.stack.set_transition_duration(self.duration if on else 0)

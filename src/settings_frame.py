@@ -214,10 +214,14 @@ class SettingsFrame:
             ds.set_class(c["item"], "is-open", k == key)
         self.paint_icons()
         on = animate and self._anim_on
+        if getattr(self.app, "win", None) is not None:
+            self.app.win.set_focus(None)
         self.sheet.set_transition_type(
             Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE)
         self.sheet.set_transition_duration(design.MOTION["category"] if on else 0)
         self.sheet.set_visible_child_name(key)
+        if getattr(self.app, "nav", None) is not None:
+            self.app.nav.state.set_settings_path(key)
         if prev is not None:
             self._leave_all(prev)
             self.cats[prev]["nav"].reset()
@@ -237,7 +241,11 @@ class SettingsFrame:
             self._on_sub(parts[0], parts[1])
 
     def push(self, sub):
+        if getattr(self.app, "win", None) is not None:
+            self.app.win.set_focus(None)
         self.cats[self.current]["nav"].push(sub, animate=self._anim_on)
+        if getattr(self.app, "nav", None) is not None:
+            self.app.nav.state.set_settings_path(f"{self.current}/{sub}")
         self._on_sub(self.current, sub)
 
     def back(self, animate=True):
@@ -246,6 +254,9 @@ class SettingsFrame:
         left = nav.current()
         if not nav.pop(animate=animate and self._anim_on):
             return False
+        if getattr(self.app, "nav", None) is not None:
+            cur = nav.current()
+            self.app.nav.state.set_settings_path(self.current if cur == nav.root else f"{self.current}/{cur}")
         impl = self.cats[self.current].get("impl")
         if impl is not None and hasattr(impl, "on_leave"):
             impl.on_leave(left)

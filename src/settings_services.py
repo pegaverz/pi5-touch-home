@@ -448,6 +448,7 @@ class ServicesCategory:
         acts.append(ds.button("Mégse", self.f.back))
         acts.append(ds.button("Mentés", self._token_submit, kind="primary"))
         page.content.append(acts)
+        ds.tap_only_entry(self.tok_entry, on_tap_osk=lambda on: self.m.set_osk_visible(on))
         page.watch_entry(self.tok_entry)
         return page.widget
 

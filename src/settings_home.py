@@ -66,9 +66,7 @@ class HomeCategory:
         acts.append(ds.button("Mentés", self._ha_save, kind="primary"))
         cell.append(acts)
         plate.append(cell)
-        focus = Gtk.EventControllerFocus()
-        focus.connect("enter", lambda *_: self._osk(True))
-        self.ha_entry.add_controller(focus)
+        ds.tap_only_entry(self.ha_entry, on_tap_osk=self._osk)
         page.watch_entry(self.ha_entry)
         plate = page.section("Hely és idő")
         self.loc_row = ds.nav_row("Hely, napkelte és időzóna", "A Hely és idő kategóriában",
@@ -77,6 +75,7 @@ class HomeCategory:
         return page.widget
 
     def on_show(self):
+        ds.disarm_entry(self.ha_entry)
         self.refresh_list(force=True)
         self.ha_entry.set_text(self.m.SETTINGS.get("home_assistant_url", ""))
         loc = (self.m.SETTINGS.get("location") or {}).get("name", "Budapest")
@@ -84,10 +83,14 @@ class HomeCategory:
 
     def on_sub(self, sub):
         if sub == "csempe":
+            for e in (self.ed_name, self.ed_sub, self.ed_url, self.ed_pkg):
+                ds.disarm_entry(e)
             self.page_edit.scroll_top()
 
     def on_leave(self, sub):
         if sub == "csempe":
+            for e in (self.ed_name, self.ed_sub, self.ed_url, self.ed_pkg):
+                ds.disarm_entry(e)
             self._osk(False)
             self.del_btn.reset()
 
@@ -221,9 +224,7 @@ class HomeCategory:
             page.content.reorder_child_after(self.del_plate, del_head)
         for e in (self.ed_name, self.ed_sub, self.ed_url, self.ed_pkg):
             page.watch_entry(e)
-            focus = Gtk.EventControllerFocus()
-            focus.connect("enter", lambda *_: self._osk(True))
-            e.add_controller(focus)
+            ds.tap_only_entry(e, on_tap_osk=self._osk)
         return page.widget
 
     def open_edit(self, raw_idx):
