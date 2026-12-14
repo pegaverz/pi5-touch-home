@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import _helpers  # noqa: F401
 import android
 import android_header
+import android_sleep
 import app_switcher
 import display
 import fullscreen_watch
@@ -373,6 +374,67 @@ class TestMultiWindowAndFastActivate(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertEqual(found["id"], 1)
         self.assertIsNone(android.find_existing_window("com.android.vending", wins=wins))
+
+
+class TestAndroidNetWatchdog(unittest.TestCase):
+    def test_sleep_manager_checks_and_heals_when_running_and_on_route_change(self):
+        import time as _time
+        checks = []
+        heals = []
+        now_t = [100.0]
+        route = [("wlan0", "0101A8C0")]
+        net_state = ["ok"]
+
+        def do_check():
+            checks.append(now_t[0])
+            return net_state[0]
+
+        def do_heal():
+            heals.append(now_t[0])
+            net_state[0] = "ok"
+            return "ok"
+
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 10,
+            active_window_fn=lambda: None,
+            container_state_fn=lambda: "RUNNING",
+            is_playing_fn=lambda: False,
+            freeze_fn=lambda: True,
+            unfreeze_fn=lambda: True,
+            now_fn=lambda: now_t[0],
+            activity_age_fn=lambda: None,
+            wake_heal_fn=do_heal,
+            net_check_fn=do_check,
+            net_check_interval_s=45.0,
+            host_route_fn=lambda: tuple(route),
+        )
+        # 1. Első futás: ellenőriz, ok -> nem gyógyít
+        mgr.step()
+        _time.sleep(0.05)
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(len(heals), 0)
+
+        # 2. 10 mp múlva még nem esedékes, route változatlan -> nem ellenőriz
+        now_t[0] = 110.0
+        mgr.step()
+        _time.sleep(0.05)
+        self.assertEqual(len(checks), 1)
+
+        # 3. WiFi route változik + net elment (no_dns) -> azonnal ellenőriz és gyógyít!
+        net_state[0] = "no_dns"
+        route[0] = ("wlan0", "0201A8C0")
+        now_t[0] = 115.0
+        mgr.step()
+        _time.sleep(0.08)
+        self.assertEqual(len(checks), 2)
+        self.assertEqual(len(heals), 1)
+
+        # 4. 46 mp múlva periodikusan újra ellenőriz
+        now_t[0] = 162.0
+        mgr.step()
+        _time.sleep(0.05)
+        self.assertEqual(len(checks), 3)
+        self.assertEqual(len(heals), 1)
 
 
 if __name__ == "__main__":

@@ -240,16 +240,38 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
-def heal_network(timeout=20):
-    """Ellenőrzi a futó Android hálózatát (netd + alapértelmezett útvonal), és szükség esetén
-    újraindítja az eth0-t. Visszaad: 'ok' | 'netd_broken' | 'error'."""
+def check_network(timeout=10):
+    """Csak olvasó, valódi IP + DNS ellenőrzés a futó Android konténerben (nem ébreszt).
+    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'error'."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return "ok"
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-check"], timeout=timeout)
+    val = (out or "").strip().splitlines()
+    tok = val[-1].strip() if val else ""
+    if rc == 0 and tok in ("ok", "frozen", "stopped"):
+        return tok
+    if rc == 2 or tok.startswith("netd_broken"):
+        return "netd_broken"
+    if tok in ("no_ip", "no_ping", "no_dns", "booting"):
+        return tok
+    return "error"
+
+
+def heal_network(timeout=25):
+    """Ellenőrzi a futó Android valódi hálózatát (netd + IP + DNS + host NAT/UFW), és szükség esetén
+    javítja. Visszaad: 'ok' | 'netd_broken' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
     rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
+    tok = ((out or "").strip().splitlines() or [""])[-1].strip()
     if rc == 0:
+        if tok and tok != "ok":
+            _log_net_heal(f"waydroid-net-heal: {tok}")
         return "ok"
     if rc == 2 or "netd_broken" in out:
+        _log_net_heal(f"waydroid-net-heal: {tok or 'netd_broken'}")
         return "netd_broken"
+    _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {tok or 'error'}")
     return "error"
 
 

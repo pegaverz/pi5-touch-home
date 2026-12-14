@@ -46,7 +46,8 @@
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 #   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
-#   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / netd ellenőrzése és gyógyítása
+#   pi5-touch-home-root waydroid-net-check [diag]    Futó Waydroid valódi internet/DNS ellenőrzése (csak olvasás)
+#   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / NAT / DNS ellenőrzése és gyógyítása
 #   pi5-touch-home-root waydroid-night yes|no        Futó Waydroid éjszakai mód (cmd uimode night yes/no)
 #   pi5-touch-home-root waydroid-volume [max]      Futó Waydroid médiahangereje maximumra (STREAM_MUSIC)
 #   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
@@ -963,30 +964,147 @@ android_fw_apply() {
     fi
 }
 
-android_net_heal_inner() {
+android_host_net_ensure() {
+    # Host-oldali hálózat biztosítása: ip_forward, UFW szabályok, nftables/iptables NAT + forward
+    if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" != "1" ]; then
+        echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
+    fi
+    android_fw_apply
+    if command -v nft >/dev/null 2>&1; then
+        local rules
+        rules="$(nft list table ip lxc 2>/dev/null || true)"
+        if ! grep -q 'masquerade' <<< "$rules"; then
+            nft "
+add table inet lxc;
+flush table inet lxc;
+add chain inet lxc input { type filter hook input priority 0; };
+add rule inet lxc input iifname waydroid0 udp dport { 53, 67 } accept;
+add rule inet lxc input iifname waydroid0 tcp dport { 53, 67 } accept;
+add chain inet lxc forward { type filter hook forward priority 0; };
+add rule inet lxc forward iifname waydroid0 accept;
+add rule inet lxc forward oifname waydroid0 accept;
+add table ip lxc;
+flush table ip lxc;
+add chain ip lxc postrouting { type nat hook postrouting priority 100; };
+add rule ip lxc postrouting ip saddr 192.168.240.0/24 ip daddr != 192.168.240.0/24 counter masquerade;
+" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+android_net_check_inner() {
+    # Csak olvasó, valódi IP + DNS ellenőrzés az Android konténeren belül (~25-40 ms ha rendben)
     android_attach_sh '
 NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
 case "$NETD" in
     running) ;;
     *) echo "netd_broken:${NETD:-unknown}"; exit 2 ;;
 esac
-if ip route show table all 2>/dev/null | grep -q "^default "; then
+if ! ip -4 addr show eth0 2>/dev/null | grep -q "inet "; then
+    echo "no_ip"
+    exit 1
+fi
+if ping -c 1 -W 2 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
+   ping -c 1 -W 2 google.com >/dev/null 2>&1; then
     echo "ok"
     exit 0
 fi
+if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || \
+   ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+    echo "no_dns"
+    exit 1
+fi
+echo "no_ping"
+exit 1
+'
+}
+
+android_net_diag_inner() {
+    echo "=== HOST ==="
+    echo "ip_forward=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo ?)"
+    if command -v nft >/dev/null 2>&1; then
+        echo "--- nft ip lxc ---"
+        nft list table ip lxc 2>/dev/null || echo "(nincs ip lxc)"
+        echo "--- nft inet lxc ---"
+        nft list table inet lxc 2>/dev/null || echo "(nincs inet lxc)"
+    fi
+    if ufw_active; then
+        echo "--- ufw status (waydroid) ---"
+        LC_ALL=C "$UFW_BIN" status verbose 2>/dev/null | grep -iE 'Status:|Default:|waydroid' || true
+    fi
+    echo "=== ANDROID ==="
+    android_attach_sh '
+echo "netd=$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
+echo "--- ip -4 addr show eth0 ---"
+ip -4 addr show eth0 2>&1 || true
+echo "--- ip route show table all ---"
+ip route show table all 2>&1 | head -n 30 || true
+echo "--- ip rule ---"
+ip rule 2>&1 || true
+echo "--- dns props ---"
+getprop 2>/dev/null | grep -iE "dns|waydroid\.active" | head -n 15 || true
+echo "--- ping 192.168.240.1 ---"
+ping -c 1 -W 2 192.168.240.1 2>&1 | tail -n 3 || true
+echo "--- ping 1.1.1.1 ---"
+ping -c 1 -W 2 1.1.1.1 2>&1 | tail -n 3 || true
+echo "--- ping google.com ---"
+ping -c 1 -W 2 google.com 2>&1 | tail -n 3 || true
+echo "--- dumpsys connectivity (rövid) ---"
+dumpsys connectivity 2>/dev/null | grep -iE "Active default|NetworkAgentInfo|VALIDATED|DNS|eth0" | head -n 15 || true
+'
+}
+
+android_net_heal_inner() {
+    # 1. Gyors valódi ellenőrzés: ha a DNS + IP ping megy, azonnal ok (~25-40 ms)
+    local chk rc
+    chk="$(android_net_check_inner 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ "$chk" = "ok" ]; then
+        echo "ok"
+        return 0
+    fi
+    if [ "$rc" -eq 2 ]; then
+        echo "$chk"
+        return 2
+    fi
+
+    # 2. Host oldali NAT / UFW / ip_forward biztosítása
+    android_host_net_ensure
+    chk="$(android_net_check_inner 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ "$chk" = "ok" ]; then
+        echo "healed_host"
+        return 0
+    fi
+
+    # 3. Android oldali eth0 újraindítás + valódi IP & DNS megvárása
+    android_attach_sh '
 ip link set eth0 down >/dev/null 2>&1 || true
-sleep 0.2
+sleep 0.3
 ip link set eth0 up >/dev/null 2>&1 || true
 i=0
-while [ "$i" -lt 20 ]; do
-    if ip route show table all 2>/dev/null | grep -q "^default "; then
+while [ "$i" -lt 15 ]; do
+    if ping -c 1 -W 1 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
+       ping -c 1 -W 1 google.com >/dev/null 2>&1; then
         echo "healed"
         exit 0
     fi
-    sleep 0.2
+    sleep 0.3
     i=$((i + 1))
 done
-echo "no_default"
+if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+    setprop net.dns1 192.168.240.1 >/dev/null 2>&1 || true
+    setprop net.dns2 1.1.1.1 >/dev/null 2>&1 || true
+    ndc resolver flushdefaultif >/dev/null 2>&1 || true
+    if ping -c 1 -W 2 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
+       ping -c 1 -W 2 google.com >/dev/null 2>&1; then
+        echo "healed_dns"
+        exit 0
+    fi
+    echo "no_dns"
+    exit 1
+fi
+echo "no_ping"
 exit 1
 '
 }
@@ -2811,6 +2929,27 @@ waydroid-fswatch)
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
     exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" watch-fs
     ;;
+waydroid-net-check)
+    [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "${2:-}" = "diag" ]; } || exit 64
+    ST_NC="$(android_lxc_state)"
+    if [ "$ST_NC" = "STOPPED" ]; then
+        echo "stopped"
+        exit 0
+    fi
+    if [ "$ST_NC" = "FROZEN" ]; then
+        echo "frozen"
+        exit 0
+    fi
+    [ "$ST_NC" = "RUNNING" ] || { echo "unknown"; exit 1; }
+    wd_lock 5 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || { echo "frozen"; exit 0; }
+    android_boot_completed || { echo "booting"; exit 1; }
+    if [ "${2:-}" = "diag" ]; then
+        android_net_diag_inner
+        exit 0
+    fi
+    android_net_check_inner
+    ;;
 waydroid-net-heal)
     [ "$#" -eq 1 ] || exit 64
     [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
@@ -2969,7 +3108,7 @@ backlight)
     echo "ok $PCT_BL"
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

@@ -627,6 +627,24 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
         else
             warn "A net.ipv4.ip_forward nincs bekapcsolva (config.sh pótolja)"
         fi
+        if [ -x "$APP/pi5-touch-home-root" ]; then
+            if [ "$(id -u)" -eq 0 ]; then
+                WD_NET="$("$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null | tail -n1 || echo error)"
+            else
+                WD_NET="$(sudo -n "$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null | tail -n1 || echo error)"
+            fi
+            case "$WD_NET" in
+                ok)
+                    ok "Android (Waydroid) belső internetkapcsolat és DNS rendben"
+                    ;;
+                frozen|stopped)
+                    ok "Android (Waydroid) konténer nem aktív ($WD_NET)"
+                    ;;
+                *)
+                    err "Az Androidban nincs internetkapcsolat ($WD_NET)"
+                    ;;
+            esac
+        fi
         if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ]; then
             ok "waydroid-container tiszta leállítási drop-in a helyén"
         else

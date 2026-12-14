@@ -20,6 +20,7 @@ ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 IDLE_POLL_S = 10.0
 FROZEN_POLL_S = 10.0
 PLAYING_GRACE_S = 30.0
+NET_CHECK_INTERVAL_S = 45.0
 # A root segéd ébresztési jelzője: appindítás / ablakmód / ébresztés frissíti (más
 # folyamatból is, pl. gyorsbillentyűs „android.py launch”). Friss jelző = Android aktivitás.
 AWAKE_MARKER = "/run/pi5-touch-home-waydroid.awake"
@@ -89,6 +90,21 @@ def read_cgroup_waydroid_state(cgroup_root="/sys/fs/cgroup"):
     return None
 
 
+def _host_default_route_sig(route_path="/proc/net/route"):
+    """A host alapértelmezett útvonalának aláírása (0 alfolyamat; WiFi-bontás észleléséhez)."""
+    try:
+        out = []
+        with open(route_path, encoding="utf-8", errors="replace") as f:
+            next(f, None)
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 4 and parts[1] == "00000000":
+                    out.append((parts[0], parts[2]))
+        return tuple(sorted(out))
+    except OSError:
+        return ()
+
+
 def _default_activity_age():
     """Hány mp-e volt az utolsó ébresztés / appindítás (None, ha nincs jelző)."""
     if os.environ.get("PTH_TEST"):
@@ -136,6 +152,9 @@ class AndroidSleepManager:
         now_fn=None,
         activity_age_fn=None,
         wake_heal_fn=None,
+        net_check_fn=None,
+        net_check_interval_s=NET_CHECK_INTERVAL_S,
+        host_route_fn=None,
     ):
         self._get_sleep_minutes = get_sleep_minutes
         self._on_state_change = on_state_change
@@ -148,6 +167,9 @@ class AndroidSleepManager:
         self._now = now_fn or time.monotonic
         self._activity_age_fn = activity_age_fn or _default_activity_age
         self._wake_heal_fn = wake_heal_fn
+        self._net_check_fn = net_check_fn
+        self._net_check_interval_s = max(5.0, float(net_check_interval_s))
+        self._host_route_fn = host_route_fn or _host_default_route_sig
 
         self._lock = threading.Lock()
         self._heal_lock = threading.Lock()
@@ -155,12 +177,60 @@ class AndroidSleepManager:
         self._playing_grace_until = 0.0
         self._assumed_frozen = False
         self._last_state = None
+        self._last_net_check_ts = None
+        self._last_host_route = None
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread = None
         self._wl_thread = None
         self._wl_pipe_r = None
         self._wl_pipe_w = None
+
+    def _maybe_check_network(self, now):
+        """Menet közbeni Android internet-figyelés (csak RUNNING konténernél, soha nem ébreszt)."""
+        if os.environ.get("PTH_TEST") and self._net_check_fn is None:
+            return
+        cur_route = None
+        try:
+            cur_route = self._host_route_fn()
+        except Exception:
+            cur_route = None
+        route_changed = (
+            self._last_host_route is not None
+            and cur_route is not None
+            and cur_route != self._last_host_route
+            and bool(cur_route)  # csak ha már visszajött a host kapcsolat
+        )
+        if cur_route is not None:
+            self._last_host_route = cur_route
+        due = (
+            self._last_net_check_ts is None
+            or (now - self._last_net_check_ts) >= self._net_check_interval_s
+        )
+        if not route_changed and not due:
+            return
+        self._last_net_check_ts = now
+        if not self._heal_lock.acquire(blocking=False):
+            return
+        check_fn = self._net_check_fn or pth_android.check_network
+        heal_fn = self._wake_heal_fn or pth_android.heal_network
+
+        def work():
+            try:
+                st = check_fn()
+                if st in ("ok", "frozen", "stopped", "booting"):
+                    return
+                pth_android._log_net_heal(f"menet közbeni figyelő: Android hálózat hibás ({st}), javítás indítása")
+                res = heal_fn()
+                if res == "netd_broken" and self._wake_heal_fn is None:
+                    pth_android.stop_session()
+                    pth_android.start_session_and_wait()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._heal_lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _spawn_wake_heal(self):
         if os.environ.get("PTH_TEST") and self._wake_heal_fn is None:
@@ -219,6 +289,7 @@ class AndroidSleepManager:
                         self._notify("running")
                         self._spawn_wake_heal()
                         return "unfrozen"
+                self._maybe_check_network(now)
                 return "active_fg"
 
             st = self._container_state_fn()
@@ -241,6 +312,7 @@ class AndroidSleepManager:
                 self._playing_grace_until = 0.0
             self._assumed_frozen = False
             self._note_external_activity(now)
+            self._maybe_check_network(now)
             if mins <= 0:
                 return "disabled"
 
