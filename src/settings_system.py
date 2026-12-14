@@ -16,6 +16,7 @@ Aloldalak:
 A táptípusnál a nem gyári tápra váltás a root segéddel biztosítja az usb_max_current_enable=1
 sort; a gyári tápra váltás csak elmenti a beállítást, a sort sosem törli (változatlan).
 """
+import os
 import threading
 import time
 
@@ -25,6 +26,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 import ds  # noqa: E402
+import event_log as pth_event_log  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 FAN_SEND_MS = 450      # húzás közben legfeljebb ennyi ms-enként megy root hívás
@@ -121,6 +123,15 @@ class SystemCategory:
         self.about_row = ds.nav_row("Névjegy", "Verzió, gép, tárhely, indulás", value="…",
                                     on_tap=lambda: self.f.push("nevjegy"))
         plate.append(self.about_row.widget)
+
+        plate = page.section("Hibakeresés")
+        self.diag_row, self.diag_btn = ds.action_row(
+            "Hibanapló mentése",
+            "Eseménynapló, hibák, journal és logcat mentése a Könyvtár mappába",
+            "Mentés",
+            self._export_diag,
+        )
+        plate.append(self.diag_row.widget)
 
         self.gnome_plate = page.section("Műveletek")
         row, _b = ds.action_row("Asztal (GNOME)", "Kilépés után ide jössz vissza", "Váltás",
@@ -532,4 +543,32 @@ class SystemCategory:
         else:
             self.boot_row.set_value("–")
             self.boot_row.set_subtitle("Még nincs rögzített indulási idő")
+
+    # ------------------------------------------------------------------ hibanapló mentése
+    def _export_diag(self):
+        if getattr(self, "_diag_busy", False):
+            return
+        self._diag_busy = True
+        self.diag_btn.set_sensitive(False)
+        self.page.set_busy(True, "Hibanapló mentése…")
+        pth_event_log.log_event("ui", "tap", "settings_system", btn="export_diag", screen="settings:rendszer")
+
+        def work():
+            ok, res = pth_event_log.export_diagnostic_bundle()
+
+            def done():
+                self._diag_busy = False
+                self.diag_btn.set_sensitive(True)
+                if ok:
+                    bn = os.path.basename(res)
+                    self.page.set_busy(False, f"Mentve: Könyvtár/{bn}")
+                    if hasattr(self.app, "show_toast"):
+                        self.app.show_toast(f"Hibanapló mentve: {bn}", "rendszer")
+                else:
+                    self.page.set_busy(False, res)
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=work, daemon=True).start()
 

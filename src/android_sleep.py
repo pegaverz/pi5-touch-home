@@ -13,6 +13,7 @@ import threading
 import time
 
 import android as pth_android
+import event_log as pth_event_log
 import nav as pth_nav
 import toplevels as pth_toplevels
 
@@ -21,6 +22,7 @@ IDLE_POLL_S = 10.0
 FROZEN_POLL_S = 10.0
 PLAYING_GRACE_S = 30.0
 NET_CHECK_INTERVAL_S = 45.0
+CRASH_CHECK_INTERVAL_S = 30.0
 # A root segéd ébresztési jelzője: appindítás / ablakmód / ébresztés frissíti (más
 # folyamatból is, pl. gyorsbillentyűs „android.py launch”). Friss jelző = Android aktivitás.
 AWAKE_MARKER = "/run/pi5-touch-home-waydroid.awake"
@@ -178,6 +180,8 @@ class AndroidSleepManager:
         self._assumed_frozen = False
         self._last_state = None
         self._last_net_check_ts = None
+        self._last_crash_check_ts = 0.0
+        self._seen_crashes = set()
         self._last_host_route = None
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
@@ -201,6 +205,8 @@ class AndroidSleepManager:
             and cur_route != self._last_host_route
             and bool(cur_route)  # csak ha már visszajött a host kapcsolat
         )
+        if route_changed:
+            pth_event_log.log_event("net", "route_change", "android_sleep", routes=len(cur_route or ()))
         if cur_route is not None:
             self._last_host_route = cur_route
         due = (
@@ -221,8 +227,11 @@ class AndroidSleepManager:
                 if st in ("ok", "frozen", "stopped", "booting"):
                     return
                 pth_android._log_net_heal(f"menet közbeni figyelő: Android hálózat hibás ({st}), javítás indítása")
+                pth_event_log.log_event("net", "android_net_heal", "android_sleep", reason=st)
                 res = heal_fn()
+                pth_event_log.log_event("net", "android_net_heal_done", "android_sleep", result=res)
                 if res == "netd_broken" and self._wake_heal_fn is None:
+                    pth_event_log.log_event("android", "session_restart", "android_sleep", reason="netd_broken")
                     pth_android.stop_session()
                     pth_android.start_session_and_wait()
             except Exception:  # noqa: BLE001
@@ -252,6 +261,40 @@ class AndroidSleepManager:
                 pass
             finally:
                 self._heal_lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _maybe_check_crashes(self, now):
+        """Periodikus FATAL/ANR figyelés csak RUNNING konténernél (soha nem ébreszt)."""
+        if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+            return
+        if (now - self._last_crash_check_ts) < CRASH_CHECK_INTERVAL_S:
+            return
+        self._last_crash_check_ts = now
+
+        def work():
+            try:
+                r = subprocess.run(
+                    ["sudo", "-n", ROOT_HELPER, "waydroid-crashes"],
+                    capture_output=True, text=True, timeout=6.0,
+                    env=dict(os.environ, LC_ALL="C", LANG="C"),
+                )
+                if r.returncode != 0 or not r.stdout:
+                    return
+                for ln in r.stdout.splitlines():
+                    s = ln.strip()
+                    if not s:
+                        continue
+                    sig = s[:120]
+                    if sig in self._seen_crashes:
+                        continue
+                    self._seen_crashes.add(sig)
+                    if len(self._seen_crashes) > 200:
+                        self._seen_crashes.clear()
+                    ev = "anr" if "ANR in " in s else "crash"
+                    pth_event_log.log_event("android", ev, "logcat", msg=s[:220])
+            except Exception:
+                pass
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -286,15 +329,19 @@ class AndroidSleepManager:
                     if self._unfreeze_fn():
                         self._assumed_frozen = False
                         self._last_state = "RUNNING"
+                        pth_event_log.log_event("android", "state", "android_sleep", state="RUNNING", prev="FROZEN", reason="fg_unfreeze")
                         self._notify("running")
                         self._spawn_wake_heal()
                         return "unfrozen"
                 self._maybe_check_network(now)
+                self._maybe_check_crashes(now)
                 return "active_fg"
 
             st = self._container_state_fn()
             prev = self._last_state
             self._last_state = st
+            if prev is not None and st != prev:
+                pth_event_log.log_event("android", "state", "android_sleep", state=st, prev=prev)
             if st == "STOPPED":
                 self._assumed_frozen = False
                 self.last_fg_ts = now
@@ -313,6 +360,7 @@ class AndroidSleepManager:
             self._assumed_frozen = False
             self._note_external_activity(now)
             self._maybe_check_network(now)
+            self._maybe_check_crashes(now)
             if mins <= 0:
                 return "disabled"
 
@@ -342,6 +390,7 @@ class AndroidSleepManager:
             if self._freeze_fn():
                 self._assumed_frozen = True
                 self._last_state = "FROZEN"
+                pth_event_log.log_event("android", "state", "android_sleep", state="FROZEN", prev="RUNNING", reason="idle_freeze")
                 self._notify("frozen")
                 return "frozen_now"
             return "freeze_failed"
