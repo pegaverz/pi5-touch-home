@@ -127,43 +127,42 @@ def header_info(win, active_pkg="", cfg=None):
     """Visszaadja az Android-ablak fejlécéhez tartozó {"app_id", "package", "title"} adatokat."""
     aid = str((win or {}).get("app_id") or "").strip()
     low = aid.lower()
-    pkg = ""
-    if low.startswith("waydroid."):
+    pkg = str(active_pkg or "").strip() if pth_android.valid_package(active_pkg) else ""
+    if not pkg and low.startswith("waydroid."):
         pkg = aid.split(".", 1)[1].strip()
-    elif low == "waydroid":
-        pkg = str(active_pkg or "").strip()
 
-    title = str((win or {}).get("title") or "").strip()
-    if not title or title.lower() == "waydroid":
-        if pkg:
-            title = pth_android.display_name_for(pkg, pkg)
-        else:
+    title = ""
+    if not pkg:
+        title = str((win or {}).get("title") or "").strip()
+        if not title or title.lower() == "waydroid":
             title = "Android"
-
-    if pkg and cfg:
-        for t in (cfg.get("tiles") or []):
-            if t.get("type") == "android" and str(t.get("package") or "").strip() == pkg:
-                if t.get("name") and (not title or title == pkg):
-                    title = str(t["name"])
-                break
-
-    if pkg and title == pkg:
-        dp = os.path.join(pth_android._user_home(), ".local/share/applications", f"waydroid.{pkg}.desktop")
-        try:
-            with open(dp, encoding="utf-8", errors="replace") as f:
-                in_entry = False
-                for ln in f:
-                    s = ln.strip()
-                    if s.startswith("["):
-                        in_entry = (s == "[Desktop Entry]")
-                        continue
-                    if in_entry and s.startswith("Name="):
-                        nm = s.split("=", 1)[1].strip()
-                        if nm:
-                            title = pth_android.display_name_for(pkg, nm)
-                        break
-        except OSError:
-            pass
+    else:
+        if cfg:
+            for t in (cfg.get("tiles") or []):
+                if t.get("type") == "android" and str(t.get("package") or "").strip() == pkg:
+                    if t.get("name"):
+                        title = str(t["name"])
+                    break
+        if not title:
+            dp = os.path.join(pth_android._user_home(), ".local/share/applications", f"waydroid.{pkg}.desktop")
+            try:
+                with open(dp, encoding="utf-8", errors="replace") as f:
+                    in_entry = False
+                    for ln in f:
+                        s = ln.strip()
+                        if s.startswith("["):
+                            in_entry = (s == "[Desktop Entry]")
+                            continue
+                        if in_entry and s.startswith("Name="):
+                            nm = s.split("=", 1)[1].strip()
+                            if nm:
+                                title = pth_android.display_name_for(pkg, nm)
+                            break
+            except OSError:
+                pass
+        if not title:
+            raw_t = str((win or {}).get("title") or "").strip()
+            title = raw_t if raw_t and raw_t.lower() != "waydroid" else pth_android.display_name_for(pkg, pkg)
 
     return {"app_id": aid, "package": pkg, "title": title}
 
@@ -426,15 +425,19 @@ class AndroidHeader:
         w = self._active_win
         if w is None:
             return
+        rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
         aid = str(w.get("app_id") or "").strip()
-        pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+        pkg = rt_pkg if pth_android.valid_package(rt_pkg) else (
+            aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+        )
 
         def work():
             if pkg and pth_android.valid_package(pkg):
                 pth_android.close_app(pkg)
             else:
                 pth_android.close_active()
-            pth_toplevels.close_window(w)
+            if GLib is not None:
+                GLib.idle_add(self.refresh)
 
         threading.Thread(target=work, daemon=True).start()
 

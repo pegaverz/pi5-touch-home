@@ -833,14 +833,21 @@ class AppsPage:
         aid = app.get_id() or ""
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
-            if pth_android.is_fixed_window() and pth_android.find_existing_window(pkg):
+            if pth_android.is_fixed_window() and (
+                pth_android.find_existing_window(pkg) or pkg in pth_android.get_open_packages()
+            ):
                 def _activate_work():
-                    if pth_android.activate_existing_window(pkg):
-                        GLib.idle_add(lambda: (self.app.show("home"), False)[1])
-                        return
-                    ok, msg = pth_android.launch_app(pkg)
+                    ok = pth_android.activate_existing_window(pkg)
+                    if not ok:
+                        ok, msg = pth_android.launch_app(pkg)
+                    else:
+                        msg = ""
                     if ok:
-                        GLib.idle_add(lambda: (self.app.show("home"), False)[1])
+                        GLib.idle_add(lambda: (
+                            self.app.android_header.refresh() if getattr(self.app, "android_header", None) else None,
+                            self.app.show("home"),
+                            False,
+                        )[2])
                     else:
                         GLib.idle_add(self._set_status, msg)
 

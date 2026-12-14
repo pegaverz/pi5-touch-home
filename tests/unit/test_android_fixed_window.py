@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import _helpers  # noqa: F401
 import android
 import android_header
+import app_switcher
 import display
 import fullscreen_watch
 import nav
@@ -317,7 +318,7 @@ class TestAndroidHeaderVisibility(unittest.TestCase):
 
 
 class TestMultiWindowAndFastActivate(unittest.TestCase):
-    def test_ensure_waydroid_props_multi_windows_follows_fixed_mode(self):
+    def test_ensure_waydroid_props_keeps_single_window_hwcomposer(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "waydroid.cfg")
             base = os.path.join(d, "waydroid_base.prop")
@@ -325,19 +326,41 @@ class TestMultiWindowAndFastActivate(unittest.TestCase):
             with open(cfg, "w", encoding="utf-8") as f:
                 f.write("[properties]\n")
             with open(base, "w", encoding="utf-8") as f:
-                f.write("persist.waydroid.multi_windows=false\n")
+                f.write("persist.waydroid.multi_windows=true\n")
 
             with open(sp, "w", encoding="utf-8") as f:
                 json.dump({"android": {"fixed_window": True}}, f)
             android.ensure_waydroid_props(cfg_path=cfg, base_prop_path=base, density=175, home_dir=d, settings_path=sp)
             with open(base, encoding="utf-8") as f:
-                self.assertIn("persist.waydroid.multi_windows=true", f.read())
-
-            with open(sp, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": False}}, f)
-            android.ensure_waydroid_props(cfg_path=cfg, base_prop_path=base, density=175, home_dir=d, settings_path=sp)
-            with open(base, encoding="utf-8") as f:
                 self.assertIn("persist.waydroid.multi_windows=false", f.read())
+
+    def test_open_packages_and_switcher_cards(self):
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                android.record_open_package("com.google.android.youtube", home_dir=d)
+                android.record_open_package("com.android.chrome", home_dir=d)
+                android.record_open_package("com.android.vending", home_dir=d)
+                pkgs = android.get_open_packages(home_dir=d)
+                self.assertEqual(pkgs, ["com.android.vending", "com.android.chrome", "com.google.android.youtube"])
+
+                wins = [{"id": 1, "app_id": "waydroid.com.android.vending", "title": "Play", "active": True, "minimized": False}]
+                entries = app_switcher.build_window_entries(
+                    wins, {}, android_active_pkg="com.android.vending", android_open_pkgs=pkgs
+                )
+                self.assertEqual(len(entries), 3)
+                self.assertEqual([e["android_pkg"] for e in entries], pkgs)
+                self.assertTrue(entries[0]["active"])
+                self.assertFalse(entries[1]["active"])
+
+                rem = android.remove_open_package("com.android.chrome", home_dir=d)
+                self.assertEqual(rem, ["com.android.vending", "com.google.android.youtube"])
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
 
     def test_find_and_activate_existing_window_skips_relaunch(self):
         wins = [

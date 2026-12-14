@@ -213,6 +213,29 @@ def app_memory_mb(app_id, proc_root="/proc", procs=None):
     return sum(procs[p][1] for p in tree) * page_kb / 1024.0
 
 
+def _android_pkg_title(pkg, tile=None):
+    """Olvasható magyar appnév egy Android csomaghoz (csempe → .desktop → display_name_for)."""
+    if tile and tile.get("name"):
+        return str(tile["name"])
+    dp = os.path.join(pth_android._user_home(), ".local/share/applications", f"waydroid.{pkg}.desktop")
+    try:
+        with open(dp, encoding="utf-8", errors="replace") as f:
+            in_entry = False
+            for ln in f:
+                s = ln.strip()
+                if s.startswith("["):
+                    in_entry = (s == "[Desktop Entry]")
+                    continue
+                if in_entry and s.startswith("Name="):
+                    nm = s.split("=", 1)[1].strip()
+                    if nm:
+                        return pth_android.display_name_for(pkg, nm)
+                    break
+    except OSError:
+        pass
+    return pth_android.display_name_for(pkg, pkg)
+
+
 def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
                               meminfo_path="/proc/meminfo", runtime_state_fn=None):
     """Háttérszálon futtatható adatgyűjtés az Appváltóhoz: RAM + ablaklista + egyszeri /proc bejárás."""
@@ -224,10 +247,14 @@ def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
     lw = list_windows_fn or pth_toplevels.list_windows
     wins = lw()
     active_pkg = ""
-    if any(str(w.get("app_id") or "").strip().lower() == "waydroid" for w in wins):
+    open_pkgs = None
+    if any(pth_toplevels.is_android_app_id(w.get("app_id")) for w in wins):
         rt_fn = runtime_state_fn or pth_android.get_runtime_state
-        active_pkg = (rt_fn() or {}).get("package") or ""
-    entries = build_window_entries(wins, cfg, android_active_pkg=active_pkg)
+        rt = rt_fn() or {}
+        active_pkg = str(rt.get("package") or "").strip()
+        if isinstance(rt.get("open_packages"), list) and len(rt.get("open_packages")) > 1:
+            open_pkgs = [str(p).strip() for p in rt["open_packages"] if pth_android.valid_package(p)]
+    entries = build_window_entries(wins, cfg, android_active_pkg=active_pkg, android_open_pkgs=open_pkgs)
     needs_proc = any(
         (e.get("app_id") or "").strip()
         and not pth_toplevels.is_android_app_id(e.get("app_id"))
@@ -256,14 +283,55 @@ def restart_plan(app_id):
     return (None, None)
 
 
-def build_window_entries(windows, cfg=None, android_active_pkg=None):
+def build_window_entries(windows, cfg=None, android_active_pkg=None, android_open_pkgs=None):
     """Előállítja az Appváltó sorait (kiszűrve a Launchert, aktív ablakkal elöl)."""
     cfg = cfg or {}
     out = []
-    for w in pth_toplevels.sort_windows(windows or ()):
+    sorted_wins = pth_toplevels.sort_windows(windows or ())
+    android_win_count = sum(1 for w in sorted_wins if pth_toplevels.is_android_app_id(w.get("app_id")))
+    for w in sorted_wins:
         aid = str(w.get("app_id") or "").strip()
         title = str(w.get("title") or "").strip()
         if pth_toplevels.is_ignored_window(aid, title):
+            continue
+        if (
+            android_win_count == 1
+            and pth_toplevels.is_android_app_id(aid)
+            and android_open_pkgs
+            and len(android_open_pkgs) > 1
+        ):
+            cur_pkg = str(android_active_pkg or "").strip() or resolve_android_package(aid, android_active_pkg)
+            ordered = []
+            if cur_pkg and cur_pkg in android_open_pkgs:
+                ordered.append(cur_pkg)
+            for p in android_open_pkgs:
+                if p not in ordered:
+                    ordered.append(p)
+            for p in ordered:
+                is_cur = (p == cur_pkg)
+                virt_aid = f"waydroid.{p}"
+                virt_win = dict(w, app_id=virt_aid, active=bool(w.get("active")) if is_cur else False,
+                                minimized=bool(w.get("minimized")) if is_cur else True)
+                tile = find_matching_tile(virt_win, cfg, android_active_pkg=p)
+                dtitle = _android_pkg_title(p, tile=tile)
+                sub = clean_app_label(
+                    virt_aid,
+                    title=dtitle,
+                    matched_tile=tile,
+                    minimized=virt_win["minimized"],
+                    active=virt_win["active"],
+                )
+                out.append({
+                    "id": w.get("id"),
+                    "app_id": virt_aid,
+                    "real_app_id": aid,
+                    "android_pkg": p,
+                    "title": dtitle,
+                    "subtitle": sub,
+                    "active": virt_win["active"],
+                    "minimized": virt_win["minimized"],
+                    "tile": tile,
+                })
             continue
         tile = find_matching_tile(w, cfg, android_active_pkg=android_active_pkg)
         display_title = title or (tile.get("name") if tile else "") or APP_LABELS.get(aid.lower()) or aid or "Ablak"
@@ -698,6 +766,21 @@ class AppSwitcher:
 
     def _on_pick(self, entry):
         self.close()
+        pkg = str(entry.get("android_pkg") or "").strip()
+        if pkg and pth_android.is_fixed_window():
+            cur_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
+            if cur_pkg == pkg:
+                target = dict(entry, app_id=entry.get("real_app_id") or entry.get("app_id"))
+                pth_toplevels.activate_window(target)
+                return
+
+            def _switch():
+                pth_android.launch_app(pkg)
+                if hasattr(self.app, "android_header") and self.app.android_header is not None and GLib is not None:
+                    GLib.idle_add(self.app.android_header.refresh)
+
+            threading.Thread(target=_switch, daemon=True).start()
+            return
         pth_toplevels.activate_window(entry)
 
     def _on_close_entry(self, entry):
@@ -710,7 +793,11 @@ class AppSwitcher:
         gen = self._load_gen
 
         def work():
-            pth_toplevels.close_window(entry)
+            pkg = str(entry.get("android_pkg") or "").strip()
+            if pkg and pth_android.is_fixed_window():
+                pth_android.close_app(pkg)
+            else:
+                pth_toplevels.close_window(entry)
             time.sleep(0.14)
             ram, entries = collect_switcher_snapshot(cfg_snap)
 
