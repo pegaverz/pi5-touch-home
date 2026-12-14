@@ -2293,6 +2293,13 @@ class Launcher(Gtk.Application):
         t = str(title or "").strip()
         if t:
             return t
+        if pth_android_header is not None:
+            try:
+                info = pth_android_header.header_info({"app_id": f"waydroid.{pkg}"}, active_pkg=pkg, cfg=SETTINGS)
+                if info.get("title"):
+                    return str(info["title"])
+            except Exception:
+                pass
         for tile in (SETTINGS.get("tiles") or []):
             if tile.get("type") == "android" and str(tile.get("package") or "").strip() == pkg and tile.get("name"):
                 return str(tile["name"])

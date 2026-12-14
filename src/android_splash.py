@@ -208,7 +208,7 @@ class AndroidSplash:
             LS.set_layer(self.win, LS.Layer.OVERLAY)
             for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
                 LS.set_anchor(self.win, edge, True)
-            LS.set_exclusive_zone(self.win, 0)
+            LS.set_exclusive_zone(self.win, -1)
             LS.set_keyboard_mode(self.win, LS.KeyboardMode.NONE)
             LS.set_namespace(self.win, "pi5-touch-home-android-splash")
             self._layer_mode = True
