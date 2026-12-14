@@ -17,6 +17,7 @@ import event_log as pth_event_log
 import running_apps as pth_running
 import settings as pth_settings
 import toplevels as pth_toplevels
+import window_thumbs as pth_thumbs
 
 try:
     import gi
@@ -27,6 +28,11 @@ try:
     import design as pth_design  # noqa: E402
     import ds as pth_ds  # noqa: E402
     import waybar_nav as pth_waybar_nav  # noqa: E402
+    try:
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+    except Exception:
+        LS = None
 except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     Gdk = None
     Gio = None
@@ -36,6 +42,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     pth_design = None
     pth_ds = None
     pth_waybar_nav = None
+    LS = None
 
 APP_LABELS = {
     "chromium": "Chromium",
@@ -362,16 +369,33 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
     return out
 
 
+def entry_kind_label(entry):
+    """Kis platform-címke a kártya fejlécébe: 'Android' | 'Web' | 'Linux'."""
+    aid = str((entry or {}).get("app_id") or "").strip().lower()
+    if pth_toplevels.is_android_app_id(aid) or (entry or {}).get("android_pkg"):
+        return "Android"
+    if aid.startswith("chrome-"):
+        return "Web"
+    return "Linux"
+
+
 class AppSwitcher:
-    """Egyszerű, dizájnrendszeres ideiglenes Appváltó ablak."""
+    """Teljes szélességű, tabletes Appváltó (`gtk4-layer-shell` `Layer.OVERLAY`, 16:9 kártyák)."""
+
+    CARD_W_DP = 376
+    PREVIEW_W_DP = 356
+    PREVIEW_H_DP = 200
 
     def __init__(self, launcher):
         self.app = launcher
         self.visible = False
         self.win = None
+        self._layer_mode = False
         self._load_gen = 0
         self._anim_gen = 0
         self._close_tid = 0
+        self._preview_slots = {}   # thumb_key -> (preview_box, fallback_entry)
+        self._card_x_icons = []
         self._build()
 
     def _build(self):
@@ -388,6 +412,21 @@ class AppSwitcher:
         self._activated_once = False
         self.win.connect("notify::is-active", self._on_active_changed)
 
+        # Layer.OVERLAY az alsó sáv fölé: garantált 100% szélesség (soha nem vágódik le ~60%-on)
+        if pth_ds.layer_shell_supported(LS) and not os.environ.get("PTH_TEST"):
+            try:
+                LS.init_for_window(self.win)
+                LS.set_layer(self.win, LS.Layer.OVERLAY)
+                for edge in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+                    LS.set_anchor(self.win, edge, True)
+                LS.set_exclusive_zone(self.win, -1)
+                LS.set_margin(self.win, LS.Edge.BOTTOM, dp(pth_design.SIZE["wb_height"]))
+                LS.set_keyboard_mode(self.win, LS.KeyboardMode.ON_DEMAND)
+                LS.set_namespace(self.win, "pi5-touch-home-app-switcher")
+                self._layer_mode = True
+            except Exception:
+                self._layer_mode = False
+
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.win.add_controller(keys)
@@ -396,75 +435,106 @@ class AppSwitcher:
             orientation=Gtk.Orientation.VERTICAL,
             hexpand=True,
             vexpand=True,
-            css_classes=["ds", f"ds-{theme}", "ds-modal-backdrop"],
+            css_classes=["ds", f"ds-{theme}", "ds-modal-backdrop", "ds-switcher-scrim"],
         )
         click = Gtk.GestureClick()
         click.connect("released", self._on_scrim_click)
         self.backdrop.add_controller(click)
 
-        # Alulról nyíló, teljes szélességű kártyás panel
+        # Teljes szélességű belső elrendezés: szerény felső sáv + középre igazított 16:9 kártyasor
         self.panel = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=dp(14),
-            css_classes=["ds-switcher-panel", "is-cards"],
+            spacing=dp(10),
+            css_classes=["ds-switcher-content"],
             halign=Gtk.Align.FILL,
-            valign=Gtk.Align.END,
+            valign=Gtk.Align.FILL,
+            hexpand=True,
             vexpand=True,
         )
-        head = Gtk.Box(spacing=dp(16), valign=Gtk.Align.CENTER)
-        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2))
-        self.title_lbl = pth_ds.label("Futó alkalmazások", ("ds-modal-title",), xalign=0.0, ellipsize=False)
-        self.count_lbl = pth_ds.label("", ("ds-switcher-sub",), xalign=0.0, ellipsize=False)
-        title_box.append(self.title_lbl)
-        title_box.append(self.count_lbl)
-        head.append(title_box)
 
-        # RAM-sáv: „RAM: 2,9 / 8 GB” + vékony szint
-        ram_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6),
-                          hexpand=True, valign=Gtk.Align.CENTER, margin_start=dp(12))
+        # Felső szerény sor: „Futó appok” + darabszám + RAM + másodlagos „Mind bezárása”
+        self.topbar = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=dp(12),
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+            css_classes=["ds-switcher-topbar"],
+        )
+        self.title_lbl = pth_ds.label("Futó appok", ("ds-switcher-heading",), xalign=0.0, ellipsize=False)
+        self.count_lbl = pth_ds.label("0", ("ds-switcher-count",), xalign=0.5, ellipsize=False)
+        self.count_lbl.set_valign(Gtk.Align.CENTER)
+        self.topbar.append(self.title_lbl)
+        self.topbar.append(self.count_lbl)
+
+        ram_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=dp(10),
+            valign=Gtk.Align.CENTER,
+            css_classes=["ds-switcher-ram-wrap"],
+        )
         self.ram_lbl = pth_ds.label("", ("ds-ram",), xalign=0.0, ellipsize=False)
-        self.ram_bar = Gtk.ProgressBar(css_classes=["ds-ram-bar"], hexpand=True)
-        self.ram_bar.set_size_request(dp(160), -1)
+        self.ram_bar = Gtk.ProgressBar(css_classes=["ds-ram-bar"], valign=Gtk.Align.CENTER)
+        self.ram_bar.set_size_request(dp(116), -1)
         ram_box.append(self.ram_lbl)
         ram_box.append(self.ram_bar)
-        head.append(ram_box)
+        self.topbar.append(ram_box)
 
-        self.close_all = pth_ds.ConfirmButton("Mind bezárása", self._close_all,
-                                              confirm_text="Biztosan? Koppints újra")
+        spacer = Gtk.Box(hexpand=True)
+        self.topbar.append(spacer)
+
+        self.close_all = pth_ds.ConfirmButton(
+            "Mind bezárása",
+            self._close_all,
+            confirm_text="Biztosan? Koppints újra",
+            kind="secondary",
+            armed_kind="danger",
+        )
         self.close_all.widget.set_valign(Gtk.Align.CENTER)
-        head.append(self.close_all.widget)
+        self.topbar.append(self.close_all.widget)
+        self.panel.append(self.topbar)
 
-        # A panel X-e jól elkülönül a „Mind bezárása” gombtól (nagy rés + semleges kitöltés)
-        self.close_hdr_btn = Gtk.Button(css_classes=["ds-switcher-close", "is-panel-close"],
-                                        valign=Gtk.Align.CENTER, margin_start=dp(28))
-        pth_ds.set_mouse_tooltip(self.win, self.close_hdr_btn, "Appváltó bezárása")
-        self.close_hdr_icon = pth_ds.Icon("nav_close", size_dp=22)
-        self.close_hdr_btn.set_child(self.close_hdr_icon.widget)
-        self.close_hdr_btn.connect("clicked", lambda *_: self.close())
-        head.append(self.close_hdr_btn)
-        self.panel.append(head)
-
+        # Középső terület: 16:9 kártyasor függőlegesen és vízszintesen is középre igazítva
+        self.center_area = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+            vexpand=True,
+        )
         self.scroll = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
             vscrollbar_policy=Gtk.PolicyType.NEVER,
             propagate_natural_height=True,
+            hexpand=True,
+            valign=Gtk.Align.CENTER,
             css_classes=["ds-switcher-scroll", "is-cards"],
         )
         self.scroll.set_kinetic_scrolling(True)
-        self.plate = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=dp(14),
-                             css_classes=["ds-card-row"])
-        self.scroll.set_child(self.plate)
-        self.panel.append(self.scroll)
-        self.hint_lbl = pth_ds.label(
-            "Koppints az előtérbe hozáshoz, söpörd felfelé a bezáráshoz, nyomd hosszan az újraindításhoz.",
-            ("ds-switcher-sub",), xalign=0.5, ellipsize=False)
-        self.panel.append(self.hint_lbl)
+
+        # Belső központosító keret: 1–2 kártyánál középre igazít, 3+-nál simán görgethető
+        self.row_wrap = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
+        self.plate = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=dp(20),
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            css_classes=["ds-card-row"],
+        )
+        self.row_wrap.append(self.plate)
+        self.scroll.set_child(self.row_wrap)
+        self.center_area.append(self.scroll)
 
         self.empty_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=dp(6),
             css_classes=["ds-switcher-empty"],
             halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
         )
         self.empty_title = pth_ds.label("Nincs futó alkalmazás", ("ds-row-title", "ds-strong"),
                                         xalign=0.5, ellipsize=False)
@@ -477,7 +547,14 @@ class AppSwitcher:
         self.empty_box.append(self.empty_title)
         self.empty_box.append(self.empty_sub)
         self.empty_box.set_visible(False)
-        self.panel.append(self.empty_box)
+        self.center_area.append(self.empty_box)
+        self.panel.append(self.center_area)
+
+        self.hint_lbl = pth_ds.label(
+            "Koppints a megnyitáshoz · söpörd felfelé a bezáráshoz · hosszú nyomás: újraindítás",
+            ("ds-switcher-sub",), xalign=0.5, ellipsize=False,
+        )
+        self.panel.append(self.hint_lbl)
 
         self.backdrop.append(self.panel)
         self.win.set_child(self.backdrop)
@@ -489,7 +566,7 @@ class AppSwitcher:
         return True
 
     def _on_active_changed(self, *_):
-        if self.win is None:
+        if self.win is None or self._layer_mode:
             return
         if self.win.is_active():
             self._activated_once = True
@@ -508,18 +585,32 @@ class AppSwitcher:
         return False
 
     def _on_scrim_click(self, _gesture, _n, x, y):
-        ok, rect = self.panel.compute_bounds(self.backdrop)
-        if ok:
-            if (rect.get_x() <= x <= rect.get_x() + rect.get_width()
-                    and rect.get_y() <= y <= rect.get_y() + rect.get_height()):
-                return
+        # Üres területre koppintás bezárja; a felső sáv gombjai és a kártyák saját belseje nem
+        for w in (self.topbar,):
+            if w is not None and w.get_visible():
+                ok, rect = w.compute_bounds(self.backdrop)
+                if ok and (rect.get_x() <= x <= rect.get_x() + rect.get_width()
+                           and rect.get_y() <= y <= rect.get_y() + rect.get_height()):
+                    return
+        ch = self.plate.get_first_child()
+        while ch is not None:
+            if ch.get_visible():
+                ok, rect = ch.compute_bounds(self.backdrop)
+                if ok and (rect.get_x() <= x <= rect.get_x() + rect.get_width()
+                           and rect.get_y() <= y <= rect.get_y() + rect.get_height()):
+                    return
+            ch = ch.get_next_sibling()
         self.close()
 
     def _paint_colors(self):
         theme = self.app.current_ds_theme()
         accent = (self.app.settings_dict().get("display") or {}).get("accent")
         pal = pth_design.palette(theme, accent)
-        self.close_hdr_icon.set_color(pal["fg"])
+        for ic in self._card_x_icons:
+            try:
+                ic.set_color(pal["dim"])
+            except Exception:
+                pass
 
     def set_theme(self, ds_theme):
         for target in (self.win, self.backdrop):
@@ -549,7 +640,6 @@ class AppSwitcher:
             return tmgr.build_tile_badge(syn_android, icon_dp, async_fetch=False)
         if Gio is not None and aid:
             cand_ids = [aid + ".desktop", aid]
-            # Egyes GTK/GNOME appoknál (pl. kgx ↔ org.gnome.Console) a desktop név eltér
             alias_map = {
                 "kgx": "org.gnome.Console.desktop",
                 "nautilus": "org.gnome.Nautilus.desktop",
@@ -592,6 +682,8 @@ class AppSwitcher:
         return frame
 
     def _clear_plate(self):
+        self._preview_slots.clear()
+        self._card_x_icons.clear()
         ch = self.plate.get_first_child()
         while ch is not None:
             nxt = ch.get_next_sibling()
@@ -607,7 +699,7 @@ class AppSwitcher:
             ram, entries = collect_switcher_snapshot(self.app.settings_dict())
             self._apply_populated(gen, ram, entries)
             return
-        self.count_lbl.set_label("Ablakok betöltése…")
+        self.count_lbl.set_label("…")
         self.scroll.set_visible(False)
         self.hint_lbl.set_visible(False)
         self.close_all.widget.set_visible(False)
@@ -616,9 +708,84 @@ class AppSwitcher:
 
         def work():
             ram, entries = collect_switcher_snapshot(cfg_snap)
-            GLib.idle_add(self._apply_populated, gen, ram, entries)
+            ordered = pth_thumbs.sort_entries_mru(entries)
+            GLib.idle_add(self._apply_populated, gen, ram, ordered)
+            if ordered and not os.environ.get("PTH_TEST"):
+                self._refresh_thumbs_bg(gen, ordered)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _refresh_thumbs_bg(self, gen, entries):
+        """Háttérszálon frissíti az aktív és még kép nélküli ablakok pillanatképeit."""
+        try:
+            idents = pth_toplevels.list_toplevel_identifiers(timeout=0.5)
+        except Exception:
+            idents = []
+        id_map = {
+            str(it.get("app_id") or "").strip().lower(): str(it.get("identifier") or "")
+            for it in idents if it.get("identifier")
+        }
+        for e in entries:
+            if gen != self._load_gen or not self.visible:
+                return
+            k = pth_thumbs.entry_thumb_key(e)
+            if not k:
+                continue
+            has_cached = pth_thumbs.get_thumb_path(k) is not None
+            if has_cached and not e.get("active"):
+                continue
+            real_aid = str(e.get("real_app_id") or e.get("app_id") or "").strip()
+            ident = id_map.get(real_aid.lower(), "")
+            if not ident:
+                continue
+            path = pth_thumbs.capture_window(k, app_id=real_aid, identifier=ident, is_active=False)
+            if path and gen == self._load_gen and self.visible and GLib is not None:
+                GLib.idle_add(self._update_card_preview, gen, k, path)
+
+    def _update_card_preview(self, gen, key, path):
+        if gen != self._load_gen or not self.visible:
+            return False
+        slot = self._preview_slots.get(key)
+        if not slot:
+            return False
+        box, entry = slot
+        self._fill_preview_box(box, entry, thumb_path=path)
+        return False
+
+    def _fill_preview_box(self, box, entry, thumb_path=None):
+        dp = pth_ds.dp
+        ch = box.get_first_child()
+        while ch is not None:
+            nxt = ch.get_next_sibling()
+            box.remove(ch)
+            ch = nxt
+        if thumb_path and os.path.isfile(thumb_path):
+            try:
+                pic = Gtk.Picture.new_for_filename(thumb_path)
+                pic.set_content_fit(Gtk.ContentFit.COVER)
+                pic.set_can_shrink(True)
+                pic.set_hexpand(True)
+                pic.set_vexpand(True)
+                box.append(pic)
+                return
+            except Exception:
+                pass
+        # Tartalék: témához illő lágy felületi háttér + középen app ikon
+        fb = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            hexpand=True,
+            vexpand=True,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.FILL,
+            css_classes=["ds-card-fallback"],
+        )
+        big = self._resolve_icon_widget(entry, 64)
+        big.set_halign(Gtk.Align.CENTER)
+        big.set_valign(Gtk.Align.CENTER)
+        big.set_hexpand(True)
+        big.set_vexpand(True)
+        fb.append(big)
+        box.append(fb)
 
     def _apply_populated(self, gen, ram, entries):
         if gen != self._load_gen or not self.visible:
@@ -627,48 +794,97 @@ class AppSwitcher:
         self.ram_lbl.set_label(ram["label"] if ram else "RAM: –")
         self.ram_bar.set_fraction(ram["frac"] if ram else 0.0)
         n = len(entries)
-        self.count_lbl.set_label(f"{n} nyitott ablak" if n > 0 else "Nincs nyitott alkalmazásablak")
+        self.count_lbl.set_label(str(n))
         self.scroll.set_visible(n > 0)
         self.hint_lbl.set_visible(n > 0)
         self.close_all.widget.set_visible(n > 1)
         self.empty_box.set_visible(n == 0)
+        live_keys = []
         for e in entries:
+            k = pth_thumbs.entry_thumb_key(e)
+            if k:
+                live_keys.append(k)
             self.plate.append(self._build_card(e))
+        if not os.environ.get("PTH_TEST"):
+            pth_thumbs.prune_thumbs(live_keys)
         return False
 
     def _build_card(self, e):
         dp = pth_ds.dp
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(10),
-                       css_classes=["ds-card"] + (["is-active"] if e["active"] else []),
-                       width_request=dp(232))
-        head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER)
-        head.append(self._resolve_icon_widget(e, 32))
-        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1), hexpand=True)
-        txt.append(pth_ds.label(e["title"], ("ds-card-title",), xalign=0.0))
+        theme = self.app.current_ds_theme()
+        accent = (self.app.settings_dict().get("display") or {}).get("accent")
+        pal = pth_design.palette(theme, accent)
+
+        card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=dp(6),
+            css_classes=["ds-card"] + (["is-active"] if e["active"] else []),
+            width_request=dp(self.CARD_W_DP),
+        )
+
+        # Felső kártya-fejléc: ikon + név + platform címke (Android/Linux/Web) + sarok X
+        head = Gtk.Box(spacing=dp(8), valign=Gtk.Align.CENTER, css_classes=["ds-card-head"])
+        head.append(self._resolve_icon_widget(e, 26))
+
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1), hexpand=True, valign=Gtk.Align.CENTER)
+        title_row = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
+        if e["active"]:
+            dot = Gtk.Box(css_classes=["ds-card-dot"], valign=Gtk.Align.CENTER)
+            title_row.append(dot)
+        title_row.append(pth_ds.label(e["title"], ("ds-card-title",), xalign=0.0))
+        txt.append(title_row)
+
+        meta_row = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
+        tag_lbl = pth_ds.label(entry_kind_label(e), ("ds-card-tag",), xalign=0.0, ellipsize=False)
+        meta_row.append(tag_lbl)
         mem_mb = e["mem_mb"] if "mem_mb" in e else app_memory_mb(e["app_id"])
         mem = fmt_mem(mem_mb)
-        sub = e["subtitle"] + (f", {mem}" if mem else "")
-        txt.append(pth_ds.label(sub, ("ds-card-sub",), xalign=0.0))
+        if mem:
+            meta_row.append(pth_ds.label(mem, ("ds-card-sub",), xalign=0.0, ellipsize=False))
+        elif e["active"]:
+            meta_row.append(pth_ds.label("Előtérben", ("ds-card-sub",), xalign=0.0, ellipsize=False))
+        txt.append(meta_row)
         head.append(txt)
+
+        x_btn = Gtk.Button(css_classes=["ds-card-x"], valign=Gtk.Align.CENTER)
+        x_btn.set_can_focus(False)
+        x_ic = pth_ds.Icon("nav_close", size_dp=16)
+        x_ic.set_color(pal["dim"])
+        self._card_x_icons.append(x_ic)
+        x_btn.set_child(x_ic.widget)
+        x_btn.connect("clicked", lambda *_a, ent=e, c=card: self._on_close_entry(ent, card=c))
+        head.append(x_btn)
         card.append(head)
 
-        # Színkártya + nagy ikon (élőkép helyett: olcsó, és Androidon sem fekete)
-        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                       css_classes=["ds-card-body", f"is-tint-{card_tint(e['app_id'])}"],
-                       height_request=dp(200))
-        big = self._resolve_icon_widget(e, 72)
-        big.set_halign(Gtk.Align.CENTER)
-        big.set_valign(Gtk.Align.CENTER)
-        big.set_vexpand(True)
-        body.append(big)
-        stack.add_named(body, "card")
+        # Fekvő 16:9 előnézet (valódi pillanatkép vagy témázott ikon-tartalék) + hosszú nyomás újraindítás
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        preview = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            css_classes=["ds-card-preview"],
+            width_request=dp(self.PREVIEW_W_DP),
+            height_request=dp(self.PREVIEW_H_DP),
+        )
+        preview.set_overflow(Gtk.Overflow.HIDDEN)
+        key = pth_thumbs.entry_thumb_key(e)
+        cached = pth_thumbs.get_thumb_path(key) if key else None
+        self._fill_preview_box(preview, e, thumb_path=cached)
+        if key:
+            self._preview_slots[key] = (preview, e)
+        stack.add_named(preview, "card")
 
         kind, _arg = restart_plan(e["app_id"])
-        ask = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(10),
-                      css_classes=["ds-card-body", "is-ask"], valign=Gtk.Align.FILL)
-        ask_lbl = pth_ds.label("Újraindítod az appot?" if kind else "Ez az app innen nem indítható újra.",
-                               ("ds-card-title",), xalign=0.5, wrap=True, ellipsize=False)
+        ask = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=dp(12),
+            css_classes=["ds-card-body", "is-ask"],
+            width_request=dp(self.PREVIEW_W_DP),
+            height_request=dp(self.PREVIEW_H_DP),
+            valign=Gtk.Align.FILL,
+        )
+        ask_lbl = pth_ds.label(
+            "Újraindítod az appot?" if kind else "Ez az app innen nem indítható újra.",
+            ("ds-card-title",), xalign=0.5, wrap=True, ellipsize=False,
+        )
         ask_lbl.set_vexpand(True)
         ask_lbl.set_valign(Gtk.Align.END)
         ask.append(ask_lbl)
@@ -689,16 +905,16 @@ class AppSwitcher:
                 state["moved"] = True
             if dy < 0 and abs(dy) > abs(dx):
                 _g.set_state(Gtk.EventSequenceState.CLAIMED)
-                card.set_opacity(max(0.25, 1.0 + dy / float(dp(260))))
+                card.set_opacity(max(0.25, 1.0 + dy / float(dp(220))))
 
         def on_end(_g, dx, dy):
-            if dy < -dp(90) and abs(dy) > abs(dx):
+            if dy < -dp(80) and abs(dy) > abs(dx):
                 self._on_close_entry(e, card=card)
             else:
                 card.set_opacity(1.0)
         drag.connect("drag-update", on_update)
         drag.connect("drag-end", on_end)
-        body.add_controller(drag)
+        preview.add_controller(drag)
 
         tap = Gtk.GestureClick()
 
@@ -710,15 +926,16 @@ class AppSwitcher:
                 self._on_pick(e)
         tap.connect("pressed", on_tap_begin)
         tap.connect("released", on_tap)
-        body.add_controller(tap)
+        preview.add_controller(tap)
 
         lp = Gtk.GestureLongPress()
         lp.connect("pressed", lambda *_: (state.update(moved=True), stack.set_visible_child_name("ask")))
-        body.add_controller(lp)
+        preview.add_controller(lp)
         return card
 
     def _close_all(self):
         cfg_snap = copy.deepcopy(self.app.settings_dict())
+        pth_thumbs.clear_all()
 
         def work():
             for e in build_window_entries(pth_toplevels.list_windows(), cfg_snap):
@@ -777,6 +994,9 @@ class AppSwitcher:
             "ui", "tap", "app_switcher", btn="pick_card", screen="app_switcher",
             app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",
         )
+        k = pth_thumbs.entry_thumb_key(entry)
+        if k:
+            pth_thumbs.record_mru(k)
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.activate_from_switcher(entry)
         pkg = str(entry.get("android_pkg") or "").strip()
@@ -802,6 +1022,10 @@ class AppSwitcher:
             "ui", "tap", "app_switcher", btn="close_card", screen="app_switcher",
             app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",
         )
+        k = pth_thumbs.entry_thumb_key(entry)
+        if k:
+            pth_thumbs.delete_thumb(k)
+            self._preview_slots.pop(k, None)
         anim_on = self.backdrop is not None and not self.backdrop.has_css_class("no-anim")
         if card is not None:
             card.set_sensitive(False)
@@ -829,14 +1053,15 @@ class AppSwitcher:
             if rem_s > 0.01:
                 time.sleep(rem_s)
             ram, entries = collect_switcher_snapshot(cfg_snap)
+            ordered = pth_thumbs.sort_entries_mru(entries)
 
             def finish():
                 if not self.visible or gen != self._load_gen:
                     return False
-                if not entries:
+                if not ordered:
                     self.close()
                 else:
-                    self._apply_populated(gen, ram, entries)
+                    self._apply_populated(gen, ram, ordered)
                 return False
 
             GLib.idle_add(finish)
@@ -844,9 +1069,12 @@ class AppSwitcher:
         threading.Thread(target=work, daemon=True).start()
 
     def apply_nav_align(self, align=None):
-        """A kártyás panel teljes szélességű (alul, a sáv fölött): az elrendezés nem mozgatja."""
-        if self.panel is not None:
-            self.panel.set_halign(Gtk.Align.FILL)
+        """A tabletes Appváltó mindig teljes szélességű az alsó sáv fölött."""
+        if self._layer_mode and self.win is not None and LS is not None:
+            try:
+                LS.set_margin(self.win, LS.Edge.BOTTOM, pth_ds.dp(pth_design.SIZE["wb_height"]))
+            except Exception:
+                pass
 
     def open(self):
         self._anim_gen += 1
@@ -856,18 +1084,20 @@ class AppSwitcher:
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.on_switcher_open()
         self.set_theme(self.app.current_ds_theme())
+        self.set_animations(bool((self.app.settings_dict().get("display") or {}).get("animations", True)))
         self.apply_nav_align()
         self.visible = True
         self._activated_once = False
         self._populate()
         self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
-        size = os.environ.get("PTH_SIZE")
-        if size and "x" in size:
-            w, h = (int(v) for v in size.split("x"))
-            self.win.set_default_size(w, h)
-        else:
-            self.win.maximize()
+        if not self._layer_mode:
+            size = os.environ.get("PTH_SIZE")
+            if size and "x" in size:
+                w, h = (int(v) for v in size.split("x"))
+                self.win.set_default_size(w, h)
+            else:
+                self.win.maximize()
         self.win.set_visible(True)
         self.win.present()
         self.backdrop.add_css_class("is-open")

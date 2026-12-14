@@ -22,6 +22,7 @@ import android as pth_android
 import design as pth_design
 import event_log as pth_event_log
 import toplevels as pth_toplevels
+import window_thumbs as pth_thumbs
 
 try:
     import gi
@@ -644,13 +645,39 @@ class AndroidHeader:
     def refresh(self, wins=None):
         if not self._layer_mode or self.win is None:
             return
+        if wins is None:
+            wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
+        # MRU + pillanatkép előmelegítés bármely aktív ablakra (Android és Linux is)
+        try:
+            act_w = pth_toplevels.active_window(wins)
+            if act_w and not act_w.get("minimized"):
+                act_aid = str(act_w.get("app_id") or "").strip()
+                k = pth_thumbs.thumb_key(act_aid)
+                if k and k != getattr(self, "_last_thumb_key", ""):
+                    self._last_thumb_key = k
+                    pth_thumbs.record_mru(k)
+                    if GLib is not None and not os.environ.get("PTH_TEST"):
+                        old_tid = getattr(self, "_thumb_tid", 0)
+                        if old_tid:
+                            try:
+                                GLib.source_remove(old_tid)
+                            except Exception:
+                                pass
+                        self._thumb_tid = GLib.timeout_add(
+                            1500,
+                            lambda kk=k, aa=act_aid: (
+                                setattr(self, "_thumb_tid", 0),
+                                pth_thumbs.capture_window_async(kk, app_id=aa, is_active=True),
+                                False,
+                            )[2],
+                        )
+        except Exception:
+            pass
         splash = getattr(self.app, "android_splash", None)
         if splash is not None and splash.is_blocking_header():
             return
         sw_open = bool(getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible())
         qs_open = bool(getattr(self.app, "quick_settings", None) and self.app.quick_settings.is_visible())
-        if wins is None:
-            wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
         w, self._last_top_key = resolve_header_window(
             self._enabled,
             wins,

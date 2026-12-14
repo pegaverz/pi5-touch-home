@@ -315,6 +315,9 @@ import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 import weather as pth_weather  # noqa: E402
+import window_thumbs as pth_window_thumbs  # noqa: E402
+if not os.environ.get("PTH_TEST"):
+    pth_window_thumbs.clear_all()
 _PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
 pth_perf.install_subprocess_hook()
 pth_perf.mark("import_gi", _PERF_T_GI_MS)

@@ -1143,6 +1143,11 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
         return False
+    try:
+        import window_thumbs as pth_thumbs
+        pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
+    except Exception:
+        pass
     rem = remove_open_package(pkg, home_dir=home_dir)
     pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):

@@ -488,25 +488,40 @@ class ConfirmButton:
     """Veszélyes művelet két koppintással: az első átírja a feliratot („Biztosan?
     Koppints újra”), a második végrehajtja; 4 mp után visszaáll."""
 
-    def __init__(self, text, on_confirm, confirm_text="Biztosan? Koppints újra"):
+    def __init__(self, text, on_confirm, confirm_text="Biztosan? Koppints újra",
+                 kind="danger", armed_kind=None):
         self.text, self.confirm_text = text, confirm_text
         self.on_confirm = on_confirm
-        self.widget = button(text, self._tap, kind="danger")
+        self._kind = kind
+        self._armed_kind = armed_kind
+        self.widget = button(text, self._tap, kind=kind)
         self._armed = 0
+
+    def _apply_kind(self, k):
+        if not self._armed_kind:
+            return
+        for cls in ("is-primary", "is-danger", "is-secondary"):
+            self.widget.remove_css_class(cls)
+        if k in ("primary", "danger", "secondary"):
+            self.widget.add_css_class(f"is-{k}")
 
     def _tap(self):
         if self._armed:
             GLib.source_remove(self._armed)
             self._armed = 0
             set_button_text(self.widget, self.text)
+            self._apply_kind(self._kind)
             self.on_confirm()
             return
         set_button_text(self.widget, self.confirm_text)
+        if self._armed_kind:
+            self._apply_kind(self._armed_kind)
         self._armed = GLib.timeout_add_seconds(4, self._disarm)
 
     def _disarm(self):
         self._armed = 0
         set_button_text(self.widget, self.text)
+        self._apply_kind(self._kind)
         return False
 
     def reset(self):

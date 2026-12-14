@@ -27,6 +27,7 @@ import time
 import android as pth_android
 import event_log as pth_event_log
 import toplevels as pth_toplevels
+import window_thumbs as pth_thumbs
 
 try:
     import gi
@@ -673,7 +674,25 @@ class NavigationController:
         self.persist_state()
 
     # ---- nyilvános hívási pontok ----
+    def _capture_fg_thumb(self, wins=None):
+        if os.environ.get("PTH_TEST"):
+            return
+        try:
+            w = pth_toplevels.active_window(wins if wins is not None else self._current_windows())
+            if not w or w.get("minimized"):
+                return
+            aid = str(w.get("app_id") or "").strip()
+            if not aid or pth_toplevels.is_ignored_window(aid, w.get("title")):
+                return
+            k = pth_thumbs.thumb_key(aid)
+            if k:
+                pth_thumbs.record_mru(k)
+                pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
+        except Exception:
+            pass
+
     def go_home(self, reason="home_btn", minimize_windows=True):
+        self._capture_fg_thumb()
         self._cancel_android_splash()
         self._pending_launch = None
         self._seen_active_window = False
@@ -722,6 +741,10 @@ class NavigationController:
         self.persist_state()
 
     def note_app_launch(self, app_key, app_id="", package="", source="ui", scroll_y=None):
+        self._capture_fg_thumb()
+        k = pth_thumbs.thumb_key(app_id, package)
+        if k:
+            pth_thumbs.record_mru(k)
         if scroll_y is None and self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
             scroll_y = self.app.apps_page.get_scroll_y()
         self.state.launch_app(
@@ -771,6 +794,7 @@ class NavigationController:
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
+        self._capture_fg_thumb(wins)
         fg = self._detect_foreground_app(wins)
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         live = self._live_app_keys(wins)
@@ -808,6 +832,8 @@ class NavigationController:
         wins = self._current_windows()
         fg = self._detect_foreground_app(wins)
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
+        if app_key:
+            pth_thumbs.delete_thumb(app_key)
         live = self._live_app_keys(wins)
         res = self.state.close_app(app_key=app_key, live_app_keys=live, reason=f"close:{source}")
         if getattr(self.app, "android_header", None) is not None:

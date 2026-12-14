@@ -274,6 +274,7 @@ def palette(name, accent=None):
         "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
         "vol_seg_off": "rgba(13, 19, 26, 0.20)" if light else "rgba(255, 255, 255, 0.20)",
         "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
+        "switcher_scrim": "rgba(232, 238, 236, 0.86)" if light else "rgba(11, 17, 15, 0.84)",
         "modal_bg": "rgba(248, 250, 252, 0.95)" if light else "rgba(23, 34, 48, 0.95)",
         "modal_border": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.14)",
         "sky_fg": "#f8fafb",
@@ -597,25 +598,43 @@ window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
 window.ds-switcher-win,
 window.ds-switcher-win.ds.ds-light,
 window.ds-switcher-win.ds.ds-dark { background: transparent; background-image: none; }
-window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
+window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
+.ds .ds-switcher-scrim { padding: 20px 0 14px 0; }
+.ds .ds-switcher-topbar { padding: 0 36px 8px 36px; min-height: 44px; }
+.ds .ds-switcher-heading { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.ds .ds-switcher-count { font-size: 13px; font-weight: 700; min-width: 24px; min-height: 24px;
+    padding: 2px 8px; border-radius: 999px; font-feature-settings: "tnum"; }
+.ds .ds-switcher-ram-wrap { margin-left: 16px; }
 .ds .ds-switcher-panel { min-width: 500px; padding: 18px 20px; border-radius: 18px;
     border: 1px solid transparent;
     box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
-.ds .ds-switcher-scroll { border-radius: 10px; }
+.ds .ds-switcher-scroll { border-radius: 0; background: transparent; }
 .ds .ds-switcher-title { font-size: 18px; font-weight: 600; }
 .ds .ds-switcher-sub { font-size: 14px; }
 .ds .ds-switcher-close { min-width: 48px; min-height: 48px; border-radius: 10px; }
-.ds .ds-switcher-empty { padding: 24px 16px; }
+.ds .ds-switcher-empty { padding: 36px 28px; border-radius: 20px; border: 1px solid transparent; }
 .ds .ds-switcher-panel.is-cards { min-width: 0; }
 .ds .ds-switcher-close.is-panel-close { min-width: 56px; min-height: 56px; border-radius: 28px; }
-.ds .ds-ram { font-size: 14px; font-feature-settings: "tnum"; }
-.ds progressbar.ds-ram-bar trough { min-height: 6px; border-radius: 3px; }
-.ds progressbar.ds-ram-bar progress { min-height: 6px; border-radius: 3px; }
+.ds .ds-ram { font-size: 13px; font-weight: 500; font-feature-settings: "tnum"; }
+.ds progressbar.ds-ram-bar trough { min-height: 5px; border-radius: 999px; }
+.ds progressbar.ds-ram-bar progress { min-height: 5px; border-radius: 999px; }
 .ds .ds-switcher-scroll.is-cards { background: transparent; }
-.ds .ds-card { padding: 12px; border-radius: 16px; border: 2px solid transparent; }
-.ds .ds-card-title { font-size: 16px; font-weight: 600; }
-.ds .ds-card-sub { font-size: 13px; }
-.ds .ds-card-body { border-radius: 12px; padding: 10px; }
+.ds .ds-card-row { padding: 14px 36px 18px 36px; }
+.ds .ds-card { padding: 10px; border-radius: 18px; border: 2px solid transparent;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28); }
+.ds .ds-card.is-active { box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38); }
+.ds .ds-card-head { padding: 2px 4px 6px 4px; }
+.ds .ds-card-title { font-size: 15px; font-weight: 600; }
+.ds .ds-card-sub { font-size: 12px; }
+.ds .ds-card-tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; }
+.ds .ds-card-dot { min-width: 7px; min-height: 7px; border-radius: 999px; }
+.ds .ds-card-x { min-width: 34px; min-height: 34px; border-radius: 999px; padding: 0; border: none;
+    box-shadow: none; }
+.ds .ds-card-preview { border-radius: 12px; border: 1px solid transparent; }
+.ds .ds-card-body { border-radius: 12px; padding: 0; }
+.ds .ds-card-fallback { border-radius: 12px; }
+.ds .ds-btn.is-secondary { min-height: 38px; padding: 6px 16px; border-radius: 999px;
+    font-size: 14px; font-weight: 600; border: 1px solid transparent; }
 .ds .ds-card-body.is-tint-0 { background: #2e6e58; }
 .ds .ds-card-body.is-tint-1 { background: #2f5d8a; }
 .ds .ds-card-body.is-tint-2 { background: #1b7375; }
@@ -832,16 +851,29 @@ COLORS = """
 {T} .ds-modal-title {{ color: {fg}; }}
 {T} .ds-modal-sub, {T} .ds-modal-note {{ color: {dim}; }}
 {T} .ds-modal-count {{ color: {accent_mark}; }}
+{T} .ds-switcher-scrim {{ background: {switcher_scrim}; }}
+{T} .ds-switcher-heading {{ color: {fg}; }}
+{T} .ds-switcher-count {{ background: {rail_sel}; color: {accent_mark}; }}
 {T} .ds-switcher-panel {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
-{T} .ds-switcher-scroll {{ background: {sheet}; }}
+{T} .ds-switcher-scroll {{ background: transparent; }}
 {T} .ds-switcher-title {{ color: {fg}; }}
 {T} .ds-switcher-sub {{ color: {dim}; }}
+{T} .ds-switcher-empty {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-switcher-close {{ background: {fill}; color: {fg}; }}
 {T} .ds-switcher-close:active {{ background: {fill_press}; }}
-{T} .ds-card {{ background: {plate}; color: {fg}; }}
+{T} .ds-btn.is-secondary {{ background: {fill}; color: {fg}; border-color: {modal_border}; }}
+{T} .ds-btn.is-secondary:active {{ background: {fill_press}; }}
+{T} .ds-card {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-card.is-active {{ border-color: {accent_mark}; }}
 {T} .ds-card-title {{ color: {fg}; }}
 {T} .ds-card-sub, {T} .ds-ram {{ color: {dim}; }}
+{T} .ds-card-tag {{ background: {fill}; color: {dim}; }}
+{T} .ds-card.is-active .ds-card-tag {{ background: {rail_sel}; color: {accent_mark}; }}
+{T} .ds-card-dot {{ background: {accent_mark}; }}
+{T} .ds-card-x {{ background: {fill}; color: {dim}; }}
+{T} .ds-card-x:active {{ background: {fill_press}; color: {fg}; }}
+{T} .ds-card-preview {{ border-color: {modal_border}; background: {sheet}; }}
+{T} .ds-card-fallback {{ background: linear-gradient(145deg, {sheet}, {fill}); }}
 {T} .ds-card-body.is-ask {{ background: {sheet}; }}
 {T} progressbar.ds-ram-bar trough {{ background: {fill}; }}
 {T} progressbar.ds-ram-bar progress {{ background: {accent_mark}; }}
@@ -1035,9 +1067,11 @@ window:not(.no-anim) .ds switch.ds-switch slider {{
   from {{ opacity: 1; transform: translateY(0) scale(1); }}
   to {{ opacity: 0; transform: translateY(-48px) scale(0.94); }}
 }}
-.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-switcher-panel {{
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-switcher-panel,
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-switcher-content {{
     animation: ds-switcher-in {m["switcher"]}ms {eo} forwards; }}
-.ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-switcher-panel {{
+.ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-switcher-panel,
+.ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-switcher-content {{
     animation: ds-switcher-out {m["switcher_out"]}ms {ei} forwards; }}
 window:not(.no-anim) .ds .ds-card.is-closing,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-card.is-closing {{
