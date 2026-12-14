@@ -427,22 +427,61 @@ def list_windows():
 
 
 def _find_handle_id(cli, target):
-    """Megkeresi a célablak élő Wayland handle ID-ját (id vagy app_id + title alapján)."""
+    """Megkeresi a célablak élő Wayland handle ID-ját.
+
+    Fontos: a Wayland objektum-ID kapcsolat-specifikus, ezért csak akkor fogadjuk el
+    önmagában `tid` alapján, ha az `app_id` is egyezik (vagy mindkettő Android ablak),
+    különben egy tartós kapcsolat régi ID-ja egy friss kapcsolatban más ablakra mutathat!
+    """
     tid = target.get("id")
-    if tid in cli.handles and not is_ignored_window(cli.handles[tid].get("app_id"), cli.handles[tid].get("title")):
-        return tid
-    want_aid = str(target.get("app_id") or "")
-    want_title = str(target.get("title") or "")
+    want_aid = str(target.get("app_id") or "").strip()
+    want_title = str(target.get("title") or "").strip()
+    want_android = is_android_app_id(want_aid)
+
+    # 1. ID + app_id egyezés (ugyanazon ablak)
+    if tid in cli.handles:
+        h = cli.handles[tid]
+        haid = str(h.get("app_id") or "").strip()
+        if not is_ignored_window(haid, h.get("title")):
+            if not want_aid or haid == want_aid or (want_android and is_android_app_id(haid)):
+                return tid
+
+    # 2. Pontos app_id + title egyezés
     for hid, h in cli.handles.items():
-        if is_ignored_window(h.get("app_id"), h.get("title")):
+        haid = str(h.get("app_id") or "").strip()
+        if is_ignored_window(haid, h.get("title")):
             continue
-        if h.get("app_id") == want_aid and h.get("title") == want_title:
+        if want_aid and haid == want_aid and str(h.get("title") or "").strip() == want_title:
             return hid
+
+    # 3. Pontos app_id egyezés (nem minimalizált előnyben)
+    cand = None
     for hid, h in cli.handles.items():
-        if is_ignored_window(h.get("app_id"), h.get("title")):
+        haid = str(h.get("app_id") or "").strip()
+        if is_ignored_window(haid, h.get("title")):
             continue
-        if want_aid and h.get("app_id") == want_aid:
-            return hid
+        if want_aid and haid == want_aid:
+            if not h.get("minimized"):
+                return hid
+            if cand is None:
+                cand = hid
+    if cand is not None:
+        return cand
+
+    # 4. Egyablakos Waydroid (multi_windows=false): bármelyik Android toplevel
+    if want_android:
+        cand_a = None
+        for hid, h in cli.handles.items():
+            haid = str(h.get("app_id") or "").strip()
+            if is_ignored_window(haid, h.get("title")):
+                continue
+            if is_android_app_id(haid):
+                if not h.get("minimized"):
+                    return hid
+                if cand_a is None:
+                    cand_a = hid
+        if cand_a is not None:
+            return cand_a
     return None
 
 
@@ -482,6 +521,84 @@ def minimize_window(target):
         return False
     finally:
         cli.close_conn()
+
+
+def minimize_matching_windows(predicate, verify=True):
+    """Egyetlen friss Wayland kapcsolaton lerak minden feltételnek megfelelő nem-minimalizált ablakot.
+
+    `verify=True` esetén rövid ellenőrzéssel biztosítja, hogy valóban minimalizálódott
+    (szükség esetén egyszer újrapróbálva wlrctl tartalékkal). Visszaadja a lerakott ablakok számát.
+    """
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return 1
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return 0
+    minimized_aids = []
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        for hid in list(cli._order):
+            h = cli.handles.get(hid)
+            if not h or not h.get("ready"):
+                continue
+            aid = str(h.get("app_id") or "").strip()
+            if is_ignored_window(aid, h.get("title")):
+                continue
+            if h.get("minimized"):
+                continue
+            if predicate(h):
+                if cli.minimize(hid):
+                    minimized_aids.append(aid)
+    except OSError:
+        return 0
+    finally:
+        cli.close_conn()
+
+    if verify and minimized_aids:
+        time.sleep(0.08)
+        still = [
+            w for w in list_windows()
+            if not w.get("minimized")
+            and not is_ignored_window(w.get("app_id"), w.get("title"))
+            and predicate(w)
+        ]
+        if still:
+            cli2 = WaylandToplevelClient()
+            try:
+                cli2.connect(timeout=1.0)
+                for hid in list(cli2._order):
+                    h = cli2.handles.get(hid)
+                    if h and h.get("ready") and not h.get("minimized") and predicate(h):
+                        cli2.minimize(hid)
+            except OSError:
+                pass
+            finally:
+                cli2.close_conn()
+            for w in still:
+                aid = str(w.get("app_id") or "").strip()
+                if aid:
+                    try:
+                        subprocess.run(
+                            ["wlrctl", "toplevel", "minimize", aid],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+    return len(minimized_aids)
+
+
+def minimize_android_windows():
+    """Minimalizálja az összes látható Waydroid / Android toplevel ablakot."""
+    return minimize_matching_windows(lambda h: is_android_app_id(h.get("app_id")), verify=True)
+
+
+def minimize_all_app_windows(exclude_app_id=None):
+    """Minimalizálja az összes látható nem-Launcher alkalmazásablakot (hogy más app ne ugorjon elő)."""
+    excl = str(exclude_app_id or "").strip().lower()
+    return minimize_matching_windows(
+        lambda h: not excl or str(h.get("app_id") or "").strip().lower() != excl,
+        verify=True,
+    )
 
 
 def close_window(target):

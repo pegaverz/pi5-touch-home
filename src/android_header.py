@@ -20,6 +20,7 @@ import threading
 
 import android as pth_android
 import design as pth_design
+import event_log as pth_event_log
 import toplevels as pth_toplevels
 
 try:
@@ -127,9 +128,10 @@ def header_info(win, active_pkg="", cfg=None):
     """Visszaadja az Android-ablak fejlécéhez tartozó {"app_id", "package", "title"} adatokat."""
     aid = str((win or {}).get("app_id") or "").strip()
     low = aid.lower()
+    win_pkg = aid.split(".", 1)[1].strip() if low.startswith("waydroid.") else ""
     pkg = str(active_pkg or "").strip() if pth_android.valid_package(active_pkg) else ""
-    if not pkg and low.startswith("waydroid."):
-        pkg = aid.split(".", 1)[1].strip()
+    if not pkg and win_pkg:
+        pkg = win_pkg
 
     title = ""
     if not pkg:
@@ -161,8 +163,13 @@ def header_info(win, active_pkg="", cfg=None):
             except OSError:
                 pass
         if not title:
+            known = pth_android.display_name_for(pkg, "")
+            if known:
+                title = known
+        if not title:
             raw_t = str((win or {}).get("title") or "").strip()
-            title = raw_t if raw_t and raw_t.lower() != "waydroid" else pth_android.display_name_for(pkg, pkg)
+            same_pkg = (not win_pkg) or (win_pkg == pkg)
+            title = raw_t if (same_pkg and raw_t and raw_t.lower() != "waydroid") else pth_android.display_name_for(pkg, pkg)
 
     return {"app_id": aid, "package": pkg, "title": title}
 
@@ -233,6 +240,8 @@ class AndroidHeader:
         self._active_win = None
         self._last_top_key = None
         self._last_icon_key = None
+        self._rt_poll_id = 0
+        self._last_rt_mtime = 0
         self._css_prov = None
         self._build()
 
@@ -390,6 +399,7 @@ class AndroidHeader:
         w = self._active_win
         if w is None:
             return
+        pth_event_log.log_event("ui", "tap", "android_header", btn="fullscreen", screen="android_header")
         if self.win is not None:
             self.win.set_visible(False)
             self.visible = False
@@ -409,37 +419,69 @@ class AndroidHeader:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def hide_immediate(self):
+        """Azonnali vizuális elrejtés (lerakás/bezárás/Ház gomb pillanatában)."""
+        self._active_win = None
+        if self.win is not None and self.visible:
+            self.win.set_visible(False)
+            self.visible = False
+        self._stop_rt_poll()
+
     def _on_minimize(self, *_):
-        """Lerakás gomb: minimalizálja a jelenlegi Android-ablakot."""
-        w = self._active_win
-        if w is None:
+        """Lerakás gomb: központi navigáción át lerakja az Android-ablakot és az originre tér vissza."""
+        pth_event_log.log_event("ui", "tap", "android_header", btn="minimize", screen="android_header")
+        self.hide_immediate()
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.minimize_active(source="android_header")
             return
 
         def work():
-            pth_toplevels.minimize_window(w)
+            pth_toplevels.minimize_android_windows()
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_close(self, *_):
-        """Bezárás gomb: csak az adott Android-appot zárja be teljesen."""
-        w = self._active_win
-        if w is None:
+        """Bezárás gomb: csak az adott Android-appot zárja be és az originre tér vissza."""
+        pth_event_log.log_event("ui", "tap", "android_header", btn="close", screen="android_header")
+        self.hide_immediate()
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.close_active(source="android_header")
             return
         rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
-        aid = str(w.get("app_id") or "").strip()
-        pkg = rt_pkg if pth_android.valid_package(rt_pkg) else (
-            aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
-        )
 
         def work():
-            if pkg and pth_android.valid_package(pkg):
-                pth_android.close_app(pkg)
+            if rt_pkg and pth_android.valid_package(rt_pkg):
+                pth_android.close_app(rt_pkg, keep_hidden=True)
             else:
                 pth_android.close_active()
             if GLib is not None:
                 GLib.idle_add(self.refresh)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _start_rt_poll(self):
+        if self._rt_poll_id or GLib is None or os.environ.get("PTH_TEST"):
+            return
+
+        def tick():
+            if not self.visible or self._active_win is None:
+                self._rt_poll_id = 0
+                return False
+            try:
+                mt = os.stat(pth_android._runtime_state_path()).st_mtime_ns
+            except OSError:
+                mt = 0
+            if mt != self._last_rt_mtime:
+                self._last_rt_mtime = mt
+                self._update_content(self._active_win)
+            return True
+
+        self._rt_poll_id = GLib.timeout_add(1200, tick)
+
+    def _stop_rt_poll(self):
+        if self._rt_poll_id and GLib is not None:
+            GLib.source_remove(self._rt_poll_id)
+            self._rt_poll_id = 0
 
     def _start_watch(self):
         if self._cli is not None or not os.environ.get("WAYLAND_DISPLAY") or os.environ.get("PTH_TEST"):
@@ -521,12 +563,13 @@ class AndroidHeader:
             self.win.set_visible(False)
             self.visible = False
 
-    def refresh(self):
+    def refresh(self, wins=None):
         if not self._layer_mode or self.win is None:
             return
         sw_open = bool(getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible())
         qs_open = bool(getattr(self.app, "quick_settings", None) and self.app.quick_settings.is_visible())
-        wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
+        if wins is None:
+            wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
         w, self._last_top_key = resolve_header_window(
             self._enabled,
             wins,
@@ -536,18 +579,25 @@ class AndroidHeader:
         )
         if w is None:
             self._active_win = None
+            self._stop_rt_poll()
             if self.visible:
                 self.win.set_visible(False)
                 self.visible = False
             return
         self._active_win = w
         self._update_content(w)
+        try:
+            self._last_rt_mtime = os.stat(pth_android._runtime_state_path()).st_mtime_ns
+        except OSError:
+            self._last_rt_mtime = 0
         if not self.visible:
             self.win.set_visible(True)
             self.visible = True
+        self._start_rt_poll()
 
     def close(self):
         self._enabled = False
+        self._stop_rt_poll()
         self._stop_watch()
         if self.win is not None:
             self.win.set_visible(False)

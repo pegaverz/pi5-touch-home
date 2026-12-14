@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 
+import event_log as pth_event_log
 import nav as pth_nav
 import settings as pth_settings
 
@@ -267,11 +268,14 @@ def heal_network(timeout=25):
     if rc == 0:
         if tok and tok != "ok":
             _log_net_heal(f"waydroid-net-heal: {tok}")
+            pth_event_log.log_event("net", "android_net_heal", "android", result=tok)
         return "ok"
     if rc == 2 or "netd_broken" in out:
         _log_net_heal(f"waydroid-net-heal: {tok or 'netd_broken'}")
+        pth_event_log.log_event("net", "android_net_heal", "android", result="netd_broken")
         return "netd_broken"
     _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {tok or 'error'}")
+    pth_event_log.log_event("net", "android_net_heal", "android", result="error", rc=rc)
     return "error"
 
 
@@ -905,12 +909,31 @@ def title_double_click(home_dir=None):
     return toggle_window(home_dir=home_dir)
 
 
-def close_app(pkg, home_dir=None):
-    """Bezár egy konkrét Android alkalmazást (csak azt az egyet, a többi futva marad)."""
+def top_android_package():
+    """Nyers előtérbeli Android csomagnév (fallback nélkül, gyökér-Vissza felismeréshez)."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return None
+    if _fast_container_state() != "running":
+        return None
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "android-window", "top"], timeout=6)
+    if rc != 0:
+        return None
+    val = (out or "").strip().splitlines()
+    return val[-1].strip() if val else "none"
+
+
+def close_app(pkg, home_dir=None, keep_hidden=True):
+    """Bezár egy konkrét Android alkalmazást (csak azt az egyet, a többi futva marad).
+
+    `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
+    előtérbe magától, hanem a Waydroid ablakot lerakja, hogy a többi app a háttérben
+    éljen tovább (Appváltóból bármikor visszahozható) és a felhasználó az originre térjen.
+    """
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
         return False
     rem = remove_open_package(pkg, home_dir=home_dir)
+    pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
     if _fast_container_state() != "running":
@@ -920,12 +943,18 @@ def close_app(pkg, home_dir=None):
         timeout=ROOT_LXC_TIMEOUT,
     )
     if rem:
-        # Maradt még nyitott háttér Android-app: hozzuk előre a legutóbbit, ne maradjon üres ablak
-        mode, cw, ch = app_window_geometry(rem[0], home_dir=home_dir)
-        _run(
-            ["sudo", "-n", ROOT_HELPER, "android-window", "launch-keep", rem[0], mode, str(cw), str(ch)],
-            timeout=ROOT_LXC_TIMEOUT,
-        )
+        if keep_hidden:
+            try:
+                import toplevels as pth_toplevels
+                pth_toplevels.minimize_android_windows()
+            except Exception:
+                pass
+        else:
+            mode, cw, ch = app_window_geometry(rem[0], home_dir=home_dir)
+            _run(
+                ["sudo", "-n", ROOT_HELPER, "android-window", "launch-keep", rem[0], mode, str(cw), str(ch)],
+                timeout=ROOT_LXC_TIMEOUT,
+            )
     else:
         for aid in waydroid_window_ids():
             _run(["wlrctl", "toplevel", "close", aid], 2)
@@ -1195,7 +1224,8 @@ def activate_existing_window(pkg, wins=None, home_dir=None):
         rc, _, _ = _run(["wlrctl", "toplevel", "focus", str(win["app_id"])], 2)
         ok = rc == 0
     if ok:
-        set_runtime_state(pkg, "landscape", home_dir=home_dir)
+        record_open_package(pkg, home_dir=home_dir)
+        pth_event_log.log_event("app", "activate", "android", kind="android", pkg=pkg, fast=True)
     return ok
 
 
@@ -1387,6 +1417,7 @@ def _start_session_locked(timeout, on_progress):
         sync_tune()
         if on_progress:
             on_progress("Android indítása…")
+        pth_event_log.log_event("android", "session_start", "android")
         try:
             pth_settings.spawn_detached(["waydroid", "session", "start"])
         except OSError as e:
@@ -1467,17 +1498,20 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if rc == 0:
             _focus_window(pkg, wait_s=3.5, mode=None if fixed else mode, exact_pkg=False)
+            pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"
         if use_helper and i == 0:
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if rc2 == 0:
                 _focus_window(pkg, wait_s=3.5, mode=None if fixed else mode, exact_pkg=False)
+                pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True, fallback=True)
                 return True, "Elindítva"
             out, err = out2 or out, err2 or err
         last_err = (err or out).strip().splitlines()
         last_err = last_err[-1] if last_err else "ismeretlen hiba"
         if i + 1 < attempts:
             time.sleep(1.5)
+    pth_event_log.log_event("app", "launch_err", "android", kind="android", pkg=pkg, ok=False, msg=last_err[:80])
     return False, f"Nem sikerült megnyitni ({pkg}): {last_err[:80]}"
 
 
@@ -1492,6 +1526,7 @@ def _stop_session_locked():
     # Fagyasztott (vagy épp nem válaszoló) konténernél előbb ébresztés, különben a stop beragad
     if detailed_status() in ("frozen", "unknown"):
         unfreeze()
+    pth_event_log.log_event("android", "session_stop", "android")
     rc, out, err = _run(["waydroid", "session", "stop"], 15)
     if rc == 0:
         _clear_session_tuned()

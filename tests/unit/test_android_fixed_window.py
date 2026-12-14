@@ -437,5 +437,41 @@ class TestAndroidNetWatchdog(unittest.TestCase):
         self.assertEqual(len(heals), 1)
 
 
+class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
+    def test_find_handle_id_avoids_stale_id_collision_across_connections(self):
+        import toplevels
+
+        class FakeCli:
+            def __init__(self, handles):
+                self.handles = handles
+
+        # Egy friss Wayland-kapcsolaton az ID=10 már a Chromiumé, míg a Waydroid ID=11!
+        cli = FakeCli({
+            10: {"id": 10, "app_id": "chromium", "title": "Chromium", "minimized": True},
+            11: {"id": 11, "app_id": "waydroid.com.android.chrome", "title": "Chrome", "minimized": False},
+        })
+        # Az AndroidHeader régi kapcsolatából származó target még id=10 és régi app_id!
+        stale_target = {"id": 10, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}
+        hid = toplevels._find_handle_id(cli, stale_target)
+        self.assertEqual(hid, 11)
+
+    def test_minimized_waydroid_marks_all_switcher_cards_minimized(self):
+        wins = [{"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+                 "active": False, "minimized": True}]
+        pkgs = ["com.android.vending", "com.android.chrome", "com.google.android.youtube"]
+        entries = app_switcher.build_window_entries(
+            wins, {}, android_active_pkg="com.android.vending", android_open_pkgs=pkgs
+        )
+        self.assertEqual(len(entries), 3)
+        self.assertTrue(all(e["minimized"] and not e["active"] for e in entries))
+
+    def test_header_info_tracks_foreground_package_over_stale_toplevel_appid(self):
+        # multi_windows=false: a toplevel app_id még az első appé, de runtime_state már a második!
+        win = {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}
+        info = android_header.header_info(win, active_pkg="com.android.settings", cfg={})
+        self.assertEqual(info["package"], "com.android.settings")
+        self.assertEqual(info["title"], "Android beállítások")
+
+
 if __name__ == "__main__":
     unittest.main()

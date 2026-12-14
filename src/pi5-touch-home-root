@@ -1281,7 +1281,7 @@ done
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
-    case "$act" in launch|launch-keep|apply|close|close-only|active) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    case "$act" in launch|launch-keep|apply|close|close-only|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
     if [ "$act" = "launch" ] || [ "$act" = "launch-keep" ] || [ "$act" = "apply" ]; then
         # „Waydroid” = a teljes Android-ablak (csak ablakmód-váltáshoz)
         valid_pkg "$pkg" || { [ "$act" = apply ] && [ "$pkg" = Waydroid ]; } ||
@@ -1297,7 +1297,7 @@ android_window_apply() {
     fi
 
     case "$act" in
-        active) wd_lock 5 || return 1 ;;
+        active|top) wd_lock 5 || return 1 ;;
         *) wd_lock 25 || { echo "android-window: a Waydroid zár foglalt" >&2; return 75; } ;;
     esac
     t0="$(date +%s)"
@@ -1318,6 +1318,19 @@ android_window_apply() {
         # Hibaágon ne maradjon feloldva, ha előtte alvó volt
         [ "$was_frozen" = 1 ] && android_refreeze_if_allowed "$u" "$t0"
         return 1
+    fi
+
+    if [ "$act" = "top" ]; then
+        # Nyers előtérbeli csomagnév (fallback nélkül – gyökér-Vissza felismeréséhez)
+        # shellcheck disable=SC2016  # szándékosan szó szerinti: az Android shellben bomlik ki
+        android_attach_sh '
+CUR="$(dumpsys activity activities 2>/dev/null | tr -d "\r" | sed -n "s/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+if [ -z "$CUR" ]; then
+    CUR="$(dumpsys window windows 2>/dev/null | tr -d "\r" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+fi
+printf "%s\n" "${CUR:-none}"
+'
+        return $?
     fi
 
     if [ "$act" = "active" ]; then
@@ -1372,12 +1385,15 @@ PKG='$pkg'
 MODE='$mode'
 WANT_SZ='${w}x${h}'
 [ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
-COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
-if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-    am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
-        am start -p \"\$PKG\" >/dev/null 2>&1 || exit 1
-else
-    am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+CUR=\"\$(dumpsys activity activities 2>/dev/null | tr -d '\r' | sed -n 's/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p' | head -n1)\"
+if [ \"\$CUR\" != \"\$PKG\" ]; then
+    COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+    if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
+        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n \"\$COMP\" >/dev/null 2>&1 || \
+            am start -f 0x10200000 -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+    else
+        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+    fi
 fi
 echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
 "
@@ -2795,10 +2811,10 @@ android-tune|waydroid-tune)
     ;;
 android-window)
     case "${2:-}" in
-        active)
+        active|top)
             [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
             [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
-            android_window_apply active
+            android_window_apply "$2"
             ;;
         close|close-only)
             [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 64
@@ -3107,8 +3123,41 @@ backlight)
     [ "$OK_BL" = 1 ] || { echo "nincs írható háttérvilágítás (/sys/class/backlight)" >&2; exit 2; }
     echo "ok $PCT_BL"
     ;;
+waydroid-crashes)
+    [ "$#" -eq 1 ] || exit 64
+    ST_CR="$(android_lxc_state)"
+    [ "$ST_CR" = "RUNNING" ] || exit 0
+    wd_lock 4 || exit 0
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    # shellcheck disable=SC2016  # az Android shellben fut
+    android_attach_sh '
+logcat -d -b crash -v time -t 40 2>/dev/null | grep -E "FATAL EXCEPTION|Process:|Abort message|signal [0-9]|Build fingerprint" | tail -n 40
+logcat -d -b main -v time -t 120 -s AndroidRuntime:E ActivityManager:E DEBUG:F 2>/dev/null | grep -E "FATAL EXCEPTION|ANR in |Process .* has died|Abort message|signal [0-9]" | tail -n 40
+' 2>/dev/null || true
+    exit 0
+    ;;
+waydroid-logcat)
+    [ "$#" -eq 1 ] || exit 64
+    ST_LC="$(android_lxc_state)"
+    if [ "$ST_LC" != "RUNNING" ]; then
+        printf 'container=%s\n' "$ST_LC"
+        exit 0
+    fi
+    wd_lock 5 || { echo "busy"; exit 0; }
+    [ "$(android_lxc_state)" = "RUNNING" ] || { printf 'container=%s\n' "$(android_lxc_state)"; exit 0; }
+    # shellcheck disable=SC2016  # az Android shellben fut
+    android_attach_sh '
+echo "=== logcat crash ==="
+logcat -d -b crash -v time -t 120 2>/dev/null | tail -n 120
+echo "=== logcat errors ==="
+logcat -d -b main -v time -t 250 "*:E" 2>/dev/null | tail -n 250
+echo "=== window displays ==="
+dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFocus=" | head -n 20
+' 2>/dev/null || true
+    exit 0
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

@@ -13,6 +13,7 @@ import threading
 import time
 
 import android as pth_android
+import event_log as pth_event_log
 import running_apps as pth_running
 import settings as pth_settings
 import toplevels as pth_toplevels
@@ -298,7 +299,7 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
             android_win_count == 1
             and pth_toplevels.is_android_app_id(aid)
             and android_open_pkgs
-            and len(android_open_pkgs) > 1
+            and len(android_open_pkgs) >= 1
         ):
             cur_pkg = str(android_active_pkg or "").strip() or resolve_android_package(aid, android_active_pkg)
             ordered = []
@@ -307,11 +308,17 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
             for p in android_open_pkgs:
                 if p not in ordered:
                     ordered.append(p)
+            wd_min = bool(w.get("minimized"))
+            wd_act = bool(w.get("active")) and not wd_min
             for p in ordered:
                 is_cur = (p == cur_pkg)
                 virt_aid = f"waydroid.{p}"
-                virt_win = dict(w, app_id=virt_aid, active=bool(w.get("active")) if is_cur else False,
-                                minimized=bool(w.get("minimized")) if is_cur else True)
+                virt_win = dict(
+                    w,
+                    app_id=virt_aid,
+                    active=wd_act if is_cur else False,
+                    minimized=True if wd_min else (False if is_cur else True),
+                )
                 tile = find_matching_tile(virt_win, cfg, android_active_pkg=p)
                 dtitle = _android_pkg_title(p, tile=tile)
                 sub = clean_app_label(
@@ -765,17 +772,18 @@ class AppSwitcher:
         threading.Thread(target=wait_and_relaunch, daemon=True).start()
 
     def _on_pick(self, entry):
-        self.close()
+        pth_event_log.log_event(
+            "ui", "tap", "app_switcher", btn="pick_card", screen="app_switcher",
+            app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",
+        )
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.activate_from_switcher(entry)
+        self.close(notify_nav=False)
         pkg = str(entry.get("android_pkg") or "").strip()
         if pkg and pth_android.is_fixed_window():
-            cur_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
-            if cur_pkg == pkg:
-                target = dict(entry, app_id=entry.get("real_app_id") or entry.get("app_id"))
-                pth_toplevels.activate_window(target)
-                return
-
             def _switch():
-                pth_android.launch_app(pkg)
+                if not pth_android.activate_existing_window(pkg):
+                    pth_android.launch_app(pkg)
                 if hasattr(self.app, "android_header") and self.app.android_header is not None and GLib is not None:
                     GLib.idle_add(self.app.android_header.refresh)
 
@@ -784,6 +792,10 @@ class AppSwitcher:
         pth_toplevels.activate_window(entry)
 
     def _on_close_entry(self, entry):
+        pth_event_log.log_event(
+            "ui", "tap", "app_switcher", btn="close_card", screen="app_switcher",
+            app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",
+        )
         if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
             pth_toplevels.close_window(entry)
             GLib.timeout_add(140, lambda: (self.close() if self.visible else None, False)[1])
@@ -795,7 +807,7 @@ class AppSwitcher:
         def work():
             pkg = str(entry.get("android_pkg") or "").strip()
             if pkg and pth_android.is_fixed_window():
-                pth_android.close_app(pkg)
+                pth_android.close_app(pkg, keep_hidden=True)
             else:
                 pth_toplevels.close_window(entry)
             time.sleep(0.14)
@@ -820,6 +832,8 @@ class AppSwitcher:
             self.panel.set_halign(Gtk.Align.FILL)
 
     def open(self):
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.on_switcher_open()
         self.set_theme(self.app.current_ds_theme())
         self.apply_nav_align()
         self.visible = True
@@ -838,11 +852,14 @@ class AppSwitcher:
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
 
-    def close(self):
+    def close(self, notify_nav=True):
+        was_vis = self.visible
         self.visible = False
         self.backdrop.remove_css_class("is-open")
         if self.win is not None:
             self.win.set_visible(False)
+        if notify_nav and was_vis and hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.on_switcher_close()
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
 
