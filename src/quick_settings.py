@@ -117,6 +117,8 @@ class QuickSettingsPanel:
         self._vol_toast_tid = 0
         self._out_loading = False
         self._swipe_dy = 0.0
+        self._anim_gen = 0
+        self._close_tid = 0
 
         self.runner = pth_vp.AsyncWpctlRunner(
             on_mute_done=lambda: GLib.idle_add(self._after_mute),
@@ -409,8 +411,9 @@ class QuickSettingsPanel:
         self._paint_colors()
 
     def set_animations(self, on):
-        if self.backdrop is not None:
-            pth_ds.set_class(self.backdrop, "no-anim", not bool(on))
+        for target in (self.win, self.backdrop):
+            if target is not None:
+                pth_ds.set_class(target, "no-anim", not bool(on))
 
     def apply_nav_align(self, align=None):
         a = align if align is not None else (
@@ -767,6 +770,10 @@ class QuickSettingsPanel:
         return bool(self.visible)
 
     def open(self):
+        self._anim_gen += 1
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.set_theme(self.app.current_ds_theme())
         self.apply_nav_align()
         self._load_initial_state()
@@ -774,6 +781,7 @@ class QuickSettingsPanel:
         self._refresh_live_async()
         self.app._vol_read()
         self.visible = True
+        self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
         if not self._layer_mode:
             size = os.environ.get("PTH_SIZE")
@@ -788,14 +796,34 @@ class QuickSettingsPanel:
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
 
-    def close(self):
+    def close(self, immediate=False):
+        was_vis = self.visible
         self.visible = False
+        self._anim_gen += 1
+        gen = self._anim_gen
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.panel.set_opacity(1.0)
         self.backdrop.remove_css_class("is-open")
-        if self.win is not None:
-            self.win.set_visible(False)
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
+        if self.win is None:
+            return
+        if immediate or not was_vis or self.backdrop.has_css_class("no-anim"):
+            self.backdrop.remove_css_class("is-closing")
+            self.win.set_visible(False)
+            return
+        self.backdrop.add_css_class("is-closing")
+
+        def finish():
+            self._close_tid = 0
+            if gen == self._anim_gen and not self.visible and self.win is not None:
+                self.backdrop.remove_css_class("is-closing")
+                self.win.set_visible(False)
+            return False
+
+        self._close_tid = GLib.timeout_add(pth_design.MOTION["qs_out"] + 20, finish)
 
     def toggle(self):
         if self.visible:

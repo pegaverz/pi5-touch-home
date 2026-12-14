@@ -108,13 +108,51 @@ RADIUS = {
     "seg": 2,
     "round": 999,         # rádiógomb, pötty, jelzőcsík
 }
-MOTION = {
-    "category": 150,      # kategóriaváltás: áttűnés
-    "subpage": 180,       # aloldal: rácsúszik / visszacsúszik
-    "modal": 160,         # párbeszédpanel finom megjelenése
-    "popover": 160,       # kezdőlapi gyorspanel finom megjelenése
-    "press": 60,
+EASING = {
+    "out": "cubic-bezier(0.22, 1, 0.36, 1)",     # finom, gyors lassuló (nyitás, beúszás)
+    "in": "cubic-bezier(0.4, 0, 1, 1)",          # gyors, tiszta zárás / eltűnés
+    "in_out": "cubic-bezier(0.4, 0, 0.2, 1)",    # gombnyomás, szín- és állapotváltás
 }
+MOTION = {
+    "page": 200,          # fő oldalváltás (Kezdőlap ↔ Összes app, Beállítások): irányhelyes csúszás
+    "category": 160,      # Beállítások kategóriaváltás: áttűnés
+    "subpage": 190,       # Beállítások aloldal: előre OVER_LEFT / vissza UNDER_RIGHT
+    "modal": 170,         # párbeszédpanel, bekapcsoló menü nyitása
+    "modal_out": 150,     # párbeszédpanel, bekapcsoló menü zárása
+    "popover": 160,       # kezdőlapi hangerő gyorspanel nyitása
+    "popover_out": 140,   # kezdőlapi hangerő gyorspanel zárása
+    "qs": 190,            # Gyorsbeállítások központ nyitása
+    "qs_out": 150,        # Gyorsbeállítások központ zárása
+    "switcher": 180,      # Appváltó nyitása
+    "switcher_out": 150,  # Appváltó zárása
+    "card_close": 170,    # Appváltó kártya-bezárás (felúszás + elhalványulás)
+    "toast": 160,         # rendszer-pirula (toast) beúszása
+    "toast_out": 150,     # rendszer-pirula (toast) elhalványulása
+    "home_in": 220,       # Kezdőlap ikonok/csempék első finom megjelenése
+    "press": 90,          # gombnyomás-effekt (enyhe zsugorodás/kiemelés)
+    "splash_in": 150,     # Android indítókép beúszása
+    "splash_fade": 180,   # Android indítókép elhalványulása
+}
+
+
+def page_transition(prev_page, next_page):
+    """Fő launcher oldalváltás iránya a navigációhoz illően.
+
+    Visszaad: 'over_up' | 'under_down' | 'over_left' | 'under_right' | 'crossfade'.
+    """
+    a = str(prev_page or "")
+    b = str(next_page or "")
+    if not a or a == b:
+        return "crossfade"
+    if a == "home" and b == "apps":
+        return "over_up"
+    if a == "apps" and b == "home":
+        return "under_down"
+    if b == "settings" and a in ("home", "apps"):
+        return "over_left"
+    if a == "settings" and b in ("home", "apps"):
+        return "under_right"
+    return "crossfade"
 
 THEME_MODES = (("light", "Világos"), ("dark", "Sötét"), ("auto", "Automatikus"))
 DEFAULT_THEME = "auto"
@@ -432,7 +470,6 @@ STATIC = """
 .ds .ds-mono { font-family: "Ubuntu Sans Mono", monospace; }
 .ds button { padding: 0; min-height: 0; min-width: 0; border: none; box-shadow: none;
              background-image: none; outline: none; }
-.ds button:active { transform: none; }
 
 .ds .ds-rail-head { min-height: 68px; padding: 0 20px 0 32px; }
 .ds .ds-rail-title { font-size: 24px; font-weight: 700; font-stretch: condensed; }
@@ -549,12 +586,6 @@ window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
 .ds.ds-modal-backdrop { background: transparent; padding: 24px; }
 .ds .ds-modal-panel { min-width: 400px; padding: 22px 24px; border-radius: 18px;
     border: 1px solid transparent; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
-@keyframes ds-modal-in {
-  from { opacity: 0; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1); }
-}
-.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-modal-panel {
-    animation: ds-modal-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .ds .ds-modal-title { font-size: 22px; font-weight: 700; }
 .ds .ds-modal-sub { font-size: 16px; }
 .ds .ds-modal-count { font-size: 64px; font-weight: 700; font-stretch: condensed;
@@ -570,12 +601,6 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
 .ds .ds-switcher-panel { min-width: 500px; padding: 18px 20px; border-radius: 18px;
     border: 1px solid transparent;
     box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
-@keyframes ds-switcher-in {
-  from { opacity: 0; transform: translateY(18px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-switcher-panel {
-    animation: ds-switcher-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .ds .ds-switcher-scroll { border-radius: 10px; }
 .ds .ds-switcher-title { font-size: 18px; font-weight: 600; }
 .ds .ds-switcher-sub { font-size: 14px; }
@@ -612,12 +637,6 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 16px 14px 10px 14px; }
 .ds .ds-vol-level .ds-seg.is-cur { min-height: 36px; }
 .ds .ds-vol-mute { min-height: 44px; padding: 0 16px; border-radius: 10px; }
 .ds .ds-vol-mute label { font-size: 16px; font-weight: 600; }
-@keyframes ds-vol-in {
-  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-.ds:not(.no-anim) .ds-vol-wrap.is-open {
-    animation: ds-vol-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 
 window.ds-qs-win,
 window.ds-qs-win.ds.ds-light,
@@ -626,12 +645,6 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-panel { padding: 10px 18px 18px 18px; border-radius: 18px;
     border: 1px solid transparent;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44), 0 3px 10px rgba(0, 0, 0, 0.24); }
-@keyframes ds-qs-in {
-  from { opacity: 0; transform: translateY(28px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-qs-panel {
-    animation: ds-qs-in 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .ds .ds-qs-handle { min-width: 40px; min-height: 4px; border-radius: 999px; margin-bottom: 2px; }
 .ds .ds-qs-title { font-size: 18px; font-weight: 700; }
 .ds .ds-qs-hint { font-size: 13px; }
@@ -660,12 +673,12 @@ window.ds-edge-win.ds.ds-dark { background: rgba(0, 0, 0, 0.004); background-ima
                      border-radius: 999px; border: 1px solid transparent;
                      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28); }
 .ds .ds-toast-lbl { font-size: 14px; font-weight: 600; font-feature-settings: "tnum"; }
-@keyframes ds-toast-in {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-window.ds-toast-win:not(.no-anim) .ds-toast-pill.is-open {
-    animation: ds-toast-in 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
+window.ds-splash-win,
+window.ds-splash-win.ds.ds-light,
+window.ds-splash-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
+.ds .ds-splash-title { font-size: 26px; font-weight: 700; font-stretch: condensed; }
+.ds .ds-splash-sub { font-size: 16px; font-weight: 400; }
 
 .ds .ds-dock-frame.is-wg-0 { background: #2e6e58; }
 .ds .ds-dock-frame.is-wg-1 { background: #2f5d8a; }
@@ -865,6 +878,9 @@ COLORS = """
 {T} .ds-qs-mbtn.is-play:active {{ background: {accent_press}; }}
 {T} .ds-toast-pill {{ background: {modal_bg}; border-color: {modal_border}; color: {fg}; }}
 {T} .ds-toast-lbl {{ color: {fg}; }}
+{T} .ds-splash-bg {{ background: {sheet}; color: {fg}; }}
+{T} .ds-splash-title {{ color: {fg}; }}
+{T} .ds-splash-sub {{ color: {dim}; }}
 {T} entry.ds-apps-search {{ background: {glass_inner}; border-color: {glass_line};
     color: {glass_fg}; caret-color: {glass_fg}; }}
 {T} entry.ds-apps-search:focus-within {{ border-color: {accent_mark}; }}
@@ -917,10 +933,211 @@ def icon_colors(name, accent=None):
     return p["rail_icon"], p["rail_mark"]
 
 
+def build_motion_css():
+    """Minden animációs keyframe, átmenet és nyomás-effekt a központi MOTION/EASING konstansokból."""
+    m = MOTION
+    eo = EASING["out"]
+    ei = EASING["in"]
+    eio = EASING["in_out"]
+    return f"""
+/* Egységes gombnyomás-effekt (csak animációk BE mellett; GPU-barát transform + szín) */
+window:not(.no-anim) .ds .ds-btn,
+window:not(.no-anim) .ds .ds-modal-btn,
+window:not(.no-anim) .ds .ds-home-pill,
+window:not(.no-anim) .ds .ds-home-tbtn,
+window:not(.no-anim) .ds .ds-home-tact,
+window:not(.no-anim) .ds .ds-qs-tile,
+window:not(.no-anim) .ds .ds-qs-mbtn,
+window:not(.no-anim) .ds .ds-choice-opt,
+window:not(.no-anim) .ds .ds-switcher-close,
+window:not(.no-anim) .ds .ds-wp-card,
+window:not(.no-anim) .ds .ds-apps-filter-btn,
+window:not(.no-anim) .ds .ds-vol-mute,
+window:not(.no-anim) .ds .ds-dock-btn,
+window:not(.no-anim) .ds .ds-apps-tile,
+window:not(.no-anim) .ds button.ds-row,
+window:not(.no-anim) .ds .ds-rail-item,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-btn,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-modal-btn,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-tile,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-mbtn,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-switcher-close {{
+    transition: transform {m["press"]}ms {eio}, background-color {m["press"]}ms {eio}, opacity {m["press"]}ms {eio};
+}}
+window:not(.no-anim) .ds .ds-btn:active,
+window:not(.no-anim) .ds .ds-modal-btn:active,
+window:not(.no-anim) .ds .ds-home-pill:active,
+window:not(.no-anim) .ds .ds-home-tbtn:active,
+window:not(.no-anim) .ds .ds-home-tact:active,
+window:not(.no-anim) .ds .ds-qs-tile:active,
+window:not(.no-anim) .ds .ds-qs-mbtn:active,
+window:not(.no-anim) .ds .ds-choice-opt:active,
+window:not(.no-anim) .ds .ds-switcher-close:active,
+window:not(.no-anim) .ds .ds-wp-card:active,
+window:not(.no-anim) .ds .ds-apps-filter-btn:active,
+window:not(.no-anim) .ds .ds-vol-mute:active,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-btn:active,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-modal-btn:active,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-tile:active,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-mbtn:active,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-switcher-close:active {{
+    transform: scale(0.96);
+}}
+window:not(.no-anim) .ds .ds-dock-btn:active,
+window:not(.no-anim) .ds .ds-apps-tile:active {{
+    transform: scale(0.94);
+}}
+window:not(.no-anim) .ds button.ds-row:active,
+window:not(.no-anim) .ds .ds-rail-item:active {{
+    transform: scale(0.99);
+}}
+window:not(.no-anim) .ds switch.ds-switch,
+window:not(.no-anim) .ds switch.ds-switch slider {{
+    transition: all 140ms {eio};
+}}
+
+/* Modal / párbeszédablak / bekapcsoló menü nyitás + zárás */
+@keyframes ds-scrim-in {{
+  from {{ opacity: 0; }}
+  to {{ opacity: 1; }}
+}}
+@keyframes ds-scrim-out {{
+  from {{ opacity: 1; }}
+  to {{ opacity: 0; }}
+}}
+@keyframes ds-modal-in {{
+  from {{ opacity: 0; transform: translateY(10px) scale(0.96); }}
+  to {{ opacity: 1; transform: translateY(0) scale(1); }}
+}}
+@keyframes ds-modal-out {{
+  from {{ opacity: 1; transform: translateY(0) scale(1); }}
+  to {{ opacity: 0; transform: translateY(8px) scale(0.96); }}
+}}
+.ds.ds-modal-backdrop:not(.no-anim).is-open {{
+    animation: ds-scrim-in {m["modal"]}ms {eo} forwards; }}
+.ds.ds-modal-backdrop:not(.no-anim).is-closing {{
+    animation: ds-scrim-out {m["modal_out"]}ms {ei} forwards; }}
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-modal-panel {{
+    animation: ds-modal-in {m["modal"]}ms {eo} forwards; }}
+.ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-modal-panel {{
+    animation: ds-modal-out {m["modal_out"]}ms {ei} forwards; }}
+
+/* Appváltó nyitás, zárás és kártya-bezárás */
+@keyframes ds-switcher-in {{
+  from {{ opacity: 0; transform: translateY(22px) scale(0.98); }}
+  to {{ opacity: 1; transform: translateY(0) scale(1); }}
+}}
+@keyframes ds-switcher-out {{
+  from {{ opacity: 1; transform: translateY(0) scale(1); }}
+  to {{ opacity: 0; transform: translateY(20px) scale(0.98); }}
+}}
+@keyframes ds-card-out {{
+  from {{ opacity: 1; transform: translateY(0) scale(1); }}
+  to {{ opacity: 0; transform: translateY(-48px) scale(0.94); }}
+}}
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-switcher-panel {{
+    animation: ds-switcher-in {m["switcher"]}ms {eo} forwards; }}
+.ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-switcher-panel {{
+    animation: ds-switcher-out {m["switcher_out"]}ms {ei} forwards; }}
+window:not(.no-anim) .ds .ds-card.is-closing,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-card.is-closing {{
+    animation: ds-card-out {m["card_close"]}ms {ei} forwards; }}
+
+/* Gyorsbeállítások panel nyitás + zárás */
+@keyframes ds-qs-in {{
+  from {{ opacity: 0; transform: translateY(28px); }}
+  to {{ opacity: 1; transform: translateY(0); }}
+}}
+@keyframes ds-qs-out {{
+  from {{ opacity: 1; transform: translateY(0); }}
+  to {{ opacity: 0; transform: translateY(24px); }}
+}}
+.ds.ds-modal-backdrop:not(.no-anim).is-open .ds-qs-panel {{
+    animation: ds-qs-in {m["qs"]}ms {eo} forwards; }}
+.ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-qs-panel {{
+    animation: ds-qs-out {m["qs_out"]}ms {ei} forwards; }}
+
+/* Kezdőlapi hangerő gyorspanel nyitás + zárás */
+@keyframes ds-vol-in {{
+  from {{ opacity: 0; transform: translateY(-6px) scale(0.97); }}
+  to {{ opacity: 1; transform: translateY(0) scale(1); }}
+}}
+@keyframes ds-vol-out {{
+  from {{ opacity: 1; transform: translateY(0) scale(1); }}
+  to {{ opacity: 0; transform: translateY(-6px) scale(0.97); }}
+}}
+.ds:not(.no-anim) .ds-vol-wrap.is-open {{
+    animation: ds-vol-in {m["popover"]}ms {eo} forwards; }}
+.ds:not(.no-anim) .ds-vol-wrap.is-closing {{
+    animation: ds-vol-out {m["popover_out"]}ms {ei} forwards; }}
+
+/* Toast beúszás + elhalványulás */
+@keyframes ds-toast-in {{
+  from {{ opacity: 0; transform: translateY(10px); }}
+  to {{ opacity: 1; transform: translateY(0); }}
+}}
+@keyframes ds-toast-out {{
+  from {{ opacity: 1; transform: translateY(0); }}
+  to {{ opacity: 0; transform: translateY(8px); }}
+}}
+window.ds-toast-win:not(.no-anim) .ds-toast-pill.is-open,
+window:not(.no-anim) .ds-toast-pill.is-open {{
+    animation: ds-toast-in {m["toast"]}ms {eo} forwards; }}
+window.ds-toast-win:not(.no-anim) .ds-toast-pill.is-closing,
+window:not(.no-anim) .ds-toast-pill.is-closing {{
+    animation: ds-toast-out {m["toast_out"]}ms {ei} forwards; }}
+
+/* Kezdőlap csempék / kártyák első finom megjelenése */
+@keyframes ds-home-in {{
+  from {{ opacity: 0; transform: translateY(8px) scale(0.97); }}
+  to {{ opacity: 1; transform: translateY(0) scale(1); }}
+}}
+window:not(.no-anim) .ds-home.ds-home-intro .ds-dock-btn,
+window:not(.no-anim) .ds-home.ds-home-intro .ds-home-appear {{
+    animation: ds-home-in {m["home_in"]}ms {eo} both;
+}}
+window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-0 {{ animation-delay: 0ms; }}
+window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-1 {{ animation-delay: 25ms; }}
+window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-2 {{ animation-delay: 50ms; }}
+window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-3 {{ animation-delay: 75ms; }}
+window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-4 {{ animation-delay: 100ms; }}
+window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-5 {{ animation-delay: 125ms; }}
+
+/* Android indítókép beúszása és elhalványulása */
+@keyframes ds-splash-bg-in {{
+  from {{ opacity: 0; }}
+  to {{ opacity: 1; }}
+}}
+@keyframes ds-splash-center-in {{
+  from {{ opacity: 0; transform: scale(0.95); }}
+  to {{ opacity: 1; transform: scale(1); }}
+}}
+@keyframes ds-splash-out {{
+  from {{ opacity: 1; }}
+  to {{ opacity: 0; }}
+}}
+window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open {{
+    animation: ds-splash-bg-in {m["splash_in"]}ms {eo} forwards; }}
+window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open .ds-splash-center {{
+    animation: ds-splash-center-in {m["splash_in"]}ms {eo} forwards; }}
+window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-fading {{
+    animation: ds-splash-out {m["splash_fade"]}ms {eo} forwards; }}
+
+/* Animációk kikapcsolva: minden azonnali */
+.no-anim, .no-anim * {{
+    transition: none;
+    animation: none;
+}}
+.no-anim button:active {{
+    transform: none;
+}}
+"""
+
+
 def build_css(ui_scale, accent=None):
     """A teljes dizájnrendszer-CSS mindkét témára (téma = osztály a gyökéren, csere
     újratöltés nélkül). Kiemelőszín-váltáskor kell újraépíteni."""
-    out = [scale_css(STATIC, dp_factor(ui_scale))]
+    out = [scale_css(STATIC, dp_factor(ui_scale)), build_motion_css()]
     for name in ("light", "dark"):
         out.append(COLORS.format(T=f".ds.ds-{name}", name=name, **palette(name, accent)))
     return "\n".join(out)

@@ -118,12 +118,22 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | `control` | 8 dp | gomb, kapcsolósín, választó |
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / csúszkaszegmens |
 | `round` | kör | rádió, jelzőcsík, állapotpötty |
-| `category` | 150 ms áttűnés | kategóriaváltás a jobb panelen |
-| `subpage` | 180 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
-| `popover` | 160 ms | kezdőlapi gyorspanel (`opacity` + finom függőleges csúszás) |
-| fő oldalváltás | 170 ms áttűnés | a launcher Stack-je (változatlan) |
+| `page` | 200 ms | fő oldalváltás irányhelyesen: Kezdőlap ↔ Összes app (`OVER_UP` / `UNDER_DOWN`), Beállítások (`OVER_LEFT` / `UNDER_RIGHT`), egyéb `CROSSFADE` |
+| `category` | 160 ms áttűnés | kategóriaváltás a Beállítások jobb panelén |
+| `subpage` | 190 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
+| `modal` / `modal_out` | 170 / 150 ms | párbeszédpanel és bekapcsoló menü be- és kiúszása (`opacity` + `scale(0.96)`) |
+| `popover` / `popover_out` | 160 / 140 ms | kezdőlapi hangerő gyorspanel (`opacity` + finom függőleges csúszás) |
+| `qs` / `qs_out` | 190 / 150 ms | Gyorsbeállítások központ alulról felúszása / zárása |
+| `switcher` / `switcher_out` | 180 / 150 ms | Appváltó nyitása / zárása |
+| `card_close` | 170 ms | Appváltó kártya-bezárás (felfelé kiúszás + elhalványulás) |
+| `toast` / `toast_out` | 160 / 150 ms | rendszer-pirula (toast) beúszása / elhalványulása |
+| `home_in` | 220 ms | Kezdőlap csempék és kártyák első finom megjelenése (25 ms lépcsőzéssel, egyszer) |
+| `press` | 90 ms | egységes gombnyomás-effekt (gombok `scale(0.96)`, csempék `0.94`, sorok `0.99`) |
+| `splash_in` / `splash_fade` | 150 / 180 ms | Android indítókép (`Layer.OVERLAY`) beúszása és elhalványulása a kész ablak + fejléc fölül |
 
-Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
+Görbék (`design.EASING`): `out` = `cubic-bezier(0.22, 1, 0.36, 1)` (nyitás / beúszás), `in` = `cubic-bezier(0.4, 0, 1, 1)` (zárás / eltűnés), `in_out` = `cubic-bezier(0.4, 0, 0.2, 1)` (gombnyomás / állapotváltás). Kizárólag GPU-kompozitált tulajdonságokat (`opacity`, `transform`, `background-color`) animálunk.
+
+A *Beállítások › Megjelenés › „Animációk”* kapcsoló (alapból BE, `display.animations`) kikapcsolva minden átmenetet 0 ms-ra és azonnali megjelenésre állít (`.no-anim`).
 
 ### Színek
 
@@ -249,9 +259,9 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 | Kategória | Tartalom | Modul |
 | --- | --- | --- |
 | **Hálózat** | WiFi, Bluetooth (aloldalak) | `settings_net.py` |
-| **Kijelző** | felbontás (aloldal), felületméret, animációk, képernyő tisztítása | `settings_frame.py` |
+| **Kijelző** | felbontás (aloldal), felületméret, képernyő tisztítása | `settings_frame.py` |
 | **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | `settings_sound.py` |
-| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín, háttérkép | `settings_frame.py` |
+| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín, navigációs gombok helye, animációk, háttérkép | `settings_frame.py` |
 | **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | `settings_home.py` |
 | **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | `settings_android.py` |
 | **Szolgáltatások** | Bemondások (+ Token), Fájlmegosztás (+ SMB-jelszó), SSH, Távoli képernyő | `settings_services.py` (háttér: `services_ui.py`) |
@@ -286,7 +296,7 @@ maradt ki.
 | Kijelző | „Megtartod az új felbontást?” visszaszámlálás | marad a teljes képernyős kérdés; „Megtartom” után a Kijelző kategória nyílik, fejlécében az üzenettel | ✓ |
 | Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | ✓ |
 | Kijelző | felületméret 80–130%, Alap, Alkalmazás | Kijelző › Felületméret | ✓ |
-| Kijelző | animációk be/ki | Kijelző › Mozgás | ✓ |
+| Kijelző | animációk be/ki | Megjelenés › Animációk | ✓ |
 | Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás (30 szegmenses visszaszámláló, utána vissza a Kijelzőre) | ✓ |
 | – | téma, kiemelőszín | Megjelenés | ✓ |
 | Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék (+ Csempe aloldal) | ✓ |

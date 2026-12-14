@@ -370,6 +370,8 @@ class AppSwitcher:
         self.visible = False
         self.win = None
         self._load_gen = 0
+        self._anim_gen = 0
+        self._close_tid = 0
         self._build()
 
     def _build(self):
@@ -691,8 +693,7 @@ class AppSwitcher:
 
         def on_end(_g, dx, dy):
             if dy < -dp(90) and abs(dy) > abs(dx):
-                card.set_opacity(0.0)
-                self._on_close_entry(e)
+                self._on_close_entry(e, card=card)
             else:
                 card.set_opacity(1.0)
         drag.connect("drag-update", on_update)
@@ -796,11 +797,18 @@ class AppSwitcher:
             return
         pth_toplevels.activate_window(entry)
 
-    def _on_close_entry(self, entry):
+    def _on_close_entry(self, entry, card=None):
         pth_event_log.log_event(
             "ui", "tap", "app_switcher", btn="close_card", screen="app_switcher",
             app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",
         )
+        anim_on = self.backdrop is not None and not self.backdrop.has_css_class("no-anim")
+        if card is not None:
+            card.set_sensitive(False)
+            if anim_on:
+                card.add_css_class("is-closing")
+            else:
+                card.set_opacity(0.0)
         if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
             pth_toplevels.close_window(entry)
             GLib.timeout_add(140, lambda: (self.close() if self.visible else None, False)[1])
@@ -808,6 +816,8 @@ class AppSwitcher:
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         self._load_gen += 1
         gen = self._load_gen
+        t0 = time.monotonic()
+        min_wait_s = (pth_design.MOTION["card_close"] / 1000.0) if (anim_on and card is not None) else 0.14
 
         def work():
             pkg = str(entry.get("android_pkg") or "").strip()
@@ -815,7 +825,9 @@ class AppSwitcher:
                 pth_android.close_app(pkg, keep_hidden=True)
             else:
                 pth_toplevels.close_window(entry)
-            time.sleep(0.14)
+            rem_s = min_wait_s - (time.monotonic() - t0)
+            if rem_s > 0.01:
+                time.sleep(rem_s)
             ram, entries = collect_switcher_snapshot(cfg_snap)
 
             def finish():
@@ -837,6 +849,10 @@ class AppSwitcher:
             self.panel.set_halign(Gtk.Align.FILL)
 
     def open(self):
+        self._anim_gen += 1
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.on_switcher_open()
         self.set_theme(self.app.current_ds_theme())
@@ -844,6 +860,7 @@ class AppSwitcher:
         self.visible = True
         self._activated_once = False
         self._populate()
+        self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
         size = os.environ.get("PTH_SIZE")
         if size and "x" in size:
@@ -860,13 +877,32 @@ class AppSwitcher:
     def close(self, notify_nav=True, immediate=False):
         was_vis = self.visible
         self.visible = False
+        self._anim_gen += 1
+        gen = self._anim_gen
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.backdrop.remove_css_class("is-open")
-        if self.win is not None:
-            self.win.set_visible(False)
         if notify_nav and was_vis and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.on_switcher_close()
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
+        if self.win is None:
+            return
+        if immediate or not was_vis or self.backdrop.has_css_class("no-anim"):
+            self.backdrop.remove_css_class("is-closing")
+            self.win.set_visible(False)
+            return
+        self.backdrop.add_css_class("is-closing")
+
+        def finish():
+            self._close_tid = 0
+            if gen == self._anim_gen and not self.visible and self.win is not None:
+                self.backdrop.remove_css_class("is-closing")
+                self.win.set_visible(False)
+            return False
+
+        self._close_tid = GLib.timeout_add(pth_design.MOTION["switcher_out"] + 20, finish)
 
     def toggle(self):
         if self.visible:

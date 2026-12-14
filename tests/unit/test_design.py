@@ -411,5 +411,52 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(set(settings.NAV_ALIGNS), {k for k, _ in design.NAV_ALIGNS})
 
 
+class TestMotionAndTransitions(unittest.TestCase):
+    def test_motion_and_easing_tokens(self):
+        for k in ("out", "in", "in_out"):
+            self.assertIn(k, design.EASING)
+            self.assertIn("cubic-bezier", design.EASING[k])
+        for k in (
+            "page", "category", "subpage", "modal", "modal_out",
+            "popover", "popover_out", "qs", "qs_out",
+            "switcher", "switcher_out", "card_close",
+            "toast", "toast_out", "home_in", "press",
+            "splash_in", "splash_fade",
+        ):
+            self.assertIn(k, design.MOTION)
+            self.assertGreater(design.MOTION[k], 0)
+            self.assertLessEqual(design.MOTION[k], 250)
+
+    def test_page_transition_directions(self):
+        self.assertEqual(design.page_transition("home", "apps"), "over_up")
+        self.assertEqual(design.page_transition("apps", "home"), "under_down")
+        self.assertEqual(design.page_transition("home", "settings"), "over_left")
+        self.assertEqual(design.page_transition("apps", "settings"), "over_left")
+        self.assertEqual(design.page_transition("settings", "home"), "under_right")
+        self.assertEqual(design.page_transition("settings", "apps"), "under_right")
+        self.assertEqual(design.page_transition("home", "home"), "crossfade")
+        self.assertEqual(design.page_transition("", "home"), "crossfade")
+
+    def test_build_css_contains_motion_keyframes_and_no_anim_guard(self):
+        css = design.build_css(2 / 3)
+        for token in (
+            "@keyframes ds-modal-in",
+            "@keyframes ds-modal-out",
+            "@keyframes ds-switcher-in",
+            "@keyframes ds-switcher-out",
+            "@keyframes ds-card-out",
+            "@keyframes ds-qs-in",
+            "@keyframes ds-qs-out",
+            "@keyframes ds-toast-in",
+            "@keyframes ds-toast-out",
+            "@keyframes ds-home-in",
+            "@keyframes ds-splash-out",
+            ".no-anim, .no-anim *",
+            "transform: scale(0.96)",
+            "transform: scale(0.94)",
+        ):
+            self.assertIn(token, css)
+
+
 if __name__ == "__main__":
     unittest.main()

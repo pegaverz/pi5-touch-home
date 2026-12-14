@@ -569,16 +569,16 @@ class TilesManager:
             raw_idx = raw_indices[pos] if pos < len(raw_indices) else None
             tcfg = enabled_cfgs[pos] if pos < len(enabled_cfgs) else {}
             row.append(self._home_tile_button(name, sub, pos, state, raw_idx,
-                                              tcfg, icon_dp, mode_cls))
+                                              tcfg, icon_dp, mode_cls, stagger=min(pos, 5)))
         row.append(self._home_tile_button("Összes app", "", None, "drawer", None,
-                                          None, icon_dp, mode_cls))
+                                          None, icon_dp, mode_cls, stagger=min(n, 5)))
         container.append(row)
 
-    def _home_tile_button(self, name, _sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls):
+    def _home_tile_button(self, name, _sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls, stagger=0):
         dp = pth_ds.dp
         S = pth_design.SIZE
         icon_sz = dp(icon_dp)
-        css = ["ds-dock-btn"]
+        css = ["ds-dock-btn", f"is-stagger-{min(5, max(0, int(stagger)))}"]
         if mode_cls:
             css.append(mode_cls)
         if index is None:

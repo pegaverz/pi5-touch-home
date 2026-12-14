@@ -1063,6 +1063,8 @@ class Modal:
         self._on_dismiss = on_dismiss
         self.embedded = bool(embedded)
         self.visible = bool(embedded)
+        self._anim_gen = 0
+        self._close_tid = 0
         self.backdrop = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             hexpand=True, vexpand=True,
@@ -1150,16 +1152,41 @@ class Modal:
         return b
 
     def open(self):
+        self._anim_gen += 1
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.visible = True
+        self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
         self.backdrop.set_visible(True)
         self.backdrop.add_css_class("is-open")
 
-    def close(self):
+    def close(self, immediate=False):
+        was = self.visible
         self.visible = False
+        self._anim_gen += 1
+        gen = self._anim_gen
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.backdrop.remove_css_class("is-open")
-        if not self.embedded:
+        if self.embedded:
+            return
+        if immediate or not was or self.backdrop.has_css_class("no-anim"):
+            self.backdrop.remove_css_class("is-closing")
             self.backdrop.set_visible(False)
+            return
+        self.backdrop.add_css_class("is-closing")
+
+        def finish():
+            self._close_tid = 0
+            if gen == self._anim_gen and not self.visible:
+                self.backdrop.remove_css_class("is-closing")
+                self.backdrop.set_visible(False)
+            return False
+
+        self._close_tid = GLib.timeout_add(design.MOTION["modal_out"] + 20, finish)
 
 
 def _install_touch_guard(win):

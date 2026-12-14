@@ -177,10 +177,10 @@ class PowerMenu:
                 GLib.idle_add(apply)
         threading.Thread(target=check_android, daemon=True).start()
 
-    def hide(self):
+    def hide(self, immediate=False):
         self._reset_armed()
         self.visible = False
-        self.modal.close()
+        self.modal.close(immediate=immediate)
 
     def toggle(self):
         if self.visible:

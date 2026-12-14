@@ -487,11 +487,6 @@ class SettingsFrame:
         self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
         self.bright_plate.append(self.bright_unsupported_row.widget)
 
-        plate = page.section("Mozgás")
-        self.anim_row = ds.SwitchRow("Animációk", "Oldalváltás, gombnyomás és az időzítő átmenete",
-                                     on_toggle=self._anim_set)
-        plate.append(self.anim_row.widget)
-
         plate = page.section("Tisztítás")
         row, _btn = ds.action_row("Képernyő tisztítása", "30 másodpercig az egész képernyőt zárolja",
                                   "Zárolás", self._clean)
@@ -532,7 +527,6 @@ class SettingsFrame:
         self._scale_pending = cur_f
         self.scale_cell.set_value(round(cur_f * 100))
         self._scale_ui()
-        self._anim_on_ui()
         self.sync_brightness_ui()
         self._disp_read()
 
@@ -647,7 +641,7 @@ class SettingsFrame:
         self.m.SETTINGS.setdefault("display", {})["animations"] = bool(on)
         pth_settings.save(self.m.SETTINGS)
         self.app.apply_animations()
-        self.disp_page.set_status("Animációk bekapcsolva" if on else "Animációk kikapcsolva")
+        self.app_page.set_status("Animációk bekapcsolva" if on else "Animációk kikapcsolva")
 
     # ------------------------------------------------------------------ tisztítás (zárlap)
     def add_pages(self, stack):
@@ -812,6 +806,14 @@ class SettingsFrame:
             "a Bezárás és Gyorsbeállítások mindig a másik szélre kerül.", ("ds-row-sub",)))
         plate.append(cell)
 
+        plate = page.section("Animációk")
+        self.anim_row = ds.SwitchRow(
+            "Animációk",
+            "Oldalváltások, panelek, gombnyomás és Android-indítás átmenetei",
+            on_toggle=self._anim_set,
+        )
+        plate.append(self.anim_row.widget)
+
         self._wp_cards = {}
         self._wp_builtin_thumbs = {}
         self._wp_thumbs_loaded = False
@@ -934,6 +936,7 @@ class SettingsFrame:
         else:
             txt = "Mindig sötét téma és sötét áttetsző kártyák a háttérképen."
         self.theme_note.set_label(txt)
+        self._anim_on_ui()
         self._wp_refresh_thumbs()
 
     def _theme_set(self, mode):

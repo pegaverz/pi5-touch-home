@@ -2217,12 +2217,12 @@ class Launcher(Gtk.Application):
     def apply_animations(self):
         on = bool((SETTINGS.get("display") or {}).get("animations", True))
         ttype = Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE
-        dur_ms = 170 if on else 0
+        dur_ms = pth_design.MOTION["page"] if on else 0
         self.stack.set_transition_type(ttype)
         self.stack.set_transition_duration(dur_ms)
         if hasattr(self, "tstack"):
             self.tstack.set_transition_type(ttype)
-            self.tstack.set_transition_duration(160 if on else 0)
+            self.tstack.set_transition_duration(pth_design.MOTION["category"] if on else 0)
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.apply_animations(on)
         if getattr(self, "power_menu", None) is not None:
@@ -2580,13 +2580,13 @@ class Launcher(Gtk.Application):
 
     def _show_raw(self, name, push=True, preserve_scroll=False, scroll_y=None):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
-            self.app_switcher.close(notify_nav=False)
+            self.app_switcher.close(notify_nav=False, immediate=True)
         if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
-            self.quick_settings.close()
+            self.quick_settings.close(immediate=True)
         if getattr(self, "power_menu", None) and self.power_menu.visible:
-            self.power_menu.hide()
+            self.power_menu.hide(immediate=True)
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
-            self.vol_popover.close()
+            self.vol_popover.close(immediate=True)
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         cur = self.stack.get_visible_child_name()
@@ -2599,6 +2599,22 @@ class Launcher(Gtk.Application):
                 self.nav_stack.append(cur)
         if cur in ("home", "settings", "apps", "first_run") and name != cur:
             set_osk_visible(False)
+        # Irányhelyes, gyors oldalváltó animáció (Kezdőlap ↔ Összes app, Beállítások)
+        anim_on = bool((SETTINGS.get("display") or {}).get("animations", True))
+        if anim_on:
+            t_map = {
+                "over_up": Gtk.StackTransitionType.OVER_UP,
+                "under_down": Gtk.StackTransitionType.UNDER_DOWN,
+                "over_left": Gtk.StackTransitionType.OVER_LEFT,
+                "under_right": Gtk.StackTransitionType.UNDER_RIGHT,
+                "crossfade": Gtk.StackTransitionType.CROSSFADE,
+            }
+            tk = pth_design.page_transition(cur, name)
+            self.stack.set_transition_type(t_map.get(tk, Gtk.StackTransitionType.CROSSFADE))
+            self.stack.set_transition_duration(pth_design.MOTION["page"])
+        else:
+            self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+            self.stack.set_transition_duration(0)
         # Kritikus: fókusz törlése a stack-váltás ELŐTT is, különben a GTK4 azonnal
         # az új lap első beviteli mezőjére dobhatja a fókuszt (pl. Összes app kereső -> OSK)!
         if self.win:
@@ -2963,9 +2979,10 @@ class Launcher(Gtk.Application):
     def _build_home(self):
         dp = pth_ds.dp
         S = pth_design.SIZE
-        ov = Gtk.Overlay(css_classes=["ds", "ds-home", f"ds-{self.current_ds_theme()}"],
+        ov = Gtk.Overlay(css_classes=["ds", "ds-home", "ds-home-intro", f"ds-{self.current_ds_theme()}"],
                          hexpand=True, vexpand=True)
         self.home_page = ov
+        GLib.timeout_add(450, lambda: (ov.remove_css_class("ds-home-intro"), False)[1])
         self.wallpaper_view = pth_ds.WallpaperView()
         ov.set_child(self.wallpaper_view.widget)
         ov.connect("notify::width", self._on_home_resize)
@@ -2988,8 +3005,14 @@ class Launcher(Gtk.Application):
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8),
                         valign=Gtk.Align.END, margin_bottom=dp(14),
                         width_request=dp(S["home_card_w"]), hexpand=False)
-        right.append(self._build_weather_card())
-        right.append(self._build_timer())
+        wx_card = self._build_weather_card()
+        wx_card.add_css_class("ds-home-appear")
+        wx_card.add_css_class("is-stagger-0")
+        tm_card = self._build_timer()
+        tm_card.add_css_class("ds-home-appear")
+        tm_card.add_css_class("is-stagger-1")
+        right.append(wx_card)
+        right.append(tm_card)
         mid.append(right)
         root.append(mid)
 
