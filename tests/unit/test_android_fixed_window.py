@@ -20,23 +20,29 @@ from test_templates import template
 
 
 class TestAndroidFixedWindowSettings(unittest.TestCase):
-    def test_default_is_off_and_merge(self):
+    def test_default_is_on_and_preserves_existing(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "settings.json")
             cfg = settings.load(p)
-            self.assertFalse(cfg["android"]["fixed_window"])
+            self.assertTrue(cfg["android"]["fixed_window"])
+            self.assertTrue(android.is_fixed_window(settings_path=p))
+
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": False}}, f)
+            cfg2 = settings.load(p)
+            self.assertFalse(cfg2["android"]["fixed_window"])
             self.assertFalse(android.is_fixed_window(settings_path=p))
 
             with open(p, "w", encoding="utf-8") as f:
                 json.dump({"android": {"fixed_window": True}}, f)
-            cfg2 = settings.load(p)
-            self.assertTrue(cfg2["android"]["fixed_window"])
+            cfg_on = settings.load(p)
+            self.assertTrue(cfg_on["android"]["fixed_window"])
             self.assertTrue(android.is_fixed_window(settings_path=p))
 
             with open(p, "w", encoding="utf-8") as f:
                 json.dump({"android": {"fixed_window": "yes"}}, f)
             cfg3 = settings.load(p)
-            self.assertFalse(cfg3["android"]["fixed_window"])
+            self.assertTrue(cfg3["android"]["fixed_window"])
 
 
 class TestAndroidWindowModes(unittest.TestCase):

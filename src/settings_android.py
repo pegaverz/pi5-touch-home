@@ -167,7 +167,7 @@ class AndroidCategory:
             self._apps_sig = None
         self._state_ui()
         self._share_ui()
-        fixed = bool(((self.m.SETTINGS.get("android") or {}).get("fixed_window", False)))
+        fixed = bool(((self.m.SETTINGS.get("android") or {}).get("fixed_window", True)))
         self.apps_row.set_value("Fix teljes méret" if fixed else f"{len(self._visible_apps())} app")
         if self.nav.current() == "alkalmazasok":
             self._render_apps()
@@ -207,7 +207,7 @@ class AndroidCategory:
     def _settings_ui(self):
         cfg = self.m.SETTINGS.get("android") or {}
         self.auto_row.set_active(bool(cfg.get("autostart", False)))
-        fixed = bool(cfg.get("fixed_window", False))
+        fixed = bool(cfg.get("fixed_window", True))
         self.fixed_row.set_active(fixed)
         self.apps_row.widget.set_sensitive(not fixed)
         sm = int(cfg.get("sleep_minutes", 10))

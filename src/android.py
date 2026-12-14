@@ -429,10 +429,10 @@ def is_fixed_window(settings_path=None, home_dir=None):
         with open(sp, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return bool((data.get("android") or {}).get("fixed_window", False))
+            return bool((data.get("android") or {}).get("fixed_window", True))
     except (OSError, ValueError):
         pass
-    return False
+    return True
 
 
 def app_window_mode(pkg, settings_path=None, home_dir=None):

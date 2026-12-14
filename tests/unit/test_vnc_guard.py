@@ -239,7 +239,7 @@ class TestVncCheckAndInstallWiring(unittest.TestCase):
                 prelude = (
                     f"export PATH='{_helpers.posix(bin_dir)}':\"$PATH\"\n"
                     f"APP='{_helpers.posix(app_dir)}'\n"
-                    "U=pegaverzum\nSSH_ACT=1\n"
+                    "U=testuser\nSSH_ACT=1\n"
                     "sget() { echo true; }\n"
                     "ok() { echo \"OK: $*\"; }\n"
                     "warn() { echo \"WARN: $*\"; }\n"

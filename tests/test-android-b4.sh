@@ -85,6 +85,7 @@ sf = os.path.join(fh, ".config/pi5-touch-home/settings.json")
 raw = {
     "android": {
         "autostart": True,
+        "fixed_window": False,
         "sleep_minutes": 999,  # érvénytelen -> visszaáll 10-re
         "app_modes": {"com.android.vending": "portrait", "bad;pkg": "portrait", "com.google.android.youtube": "invalid"},
         "keep_enabled_apps": ["com.android.deskclock", "bad/pkg", "com.android.deskclock"],
@@ -446,7 +447,7 @@ assert '<minimumArea>36</minimumArea>' in rc_m.group(1)
 kb = subprocess.check_output([sys.executable, os.path.join(src_root, "launcher.py"), "--keybinds"],
                              text=True, env=dict(os.environ, PTH_SETTINGS="/nonexistent"))
 sf = os.path.join(tmp, "s.json")
-open(sf, "w").write('{"android": {"app_modes": {"com.android.vending": "portrait"}}}')
+open(sf, "w").write('{"android": {"fixed_window": false, "app_modes": {"com.android.vending": "portrait"}}}')
 akb = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
 rules = display.android_window_rules_xml(1280, 720, 59, bar_h=54, settings_path=sf)
 rc_xml = (rc_m.group(1)

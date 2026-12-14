@@ -157,7 +157,7 @@ def defaults(fw_path=None):
         "android": {
             "autostart": False,
             "sleep_minutes": 10,
-            "fixed_window": False,
+            "fixed_window": True,
             "app_modes": {},
             "keep_enabled_apps": [],
         },

@@ -422,10 +422,10 @@ def _android_fixed_window(settings_path=None):
         with open(os.path.expanduser(settings_path), encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return bool((data.get("android") or {}).get("fixed_window", False))
+            return bool((data.get("android") or {}).get("fixed_window", True))
     except (OSError, ValueError):
         pass
-    return False
+    return True
 
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):

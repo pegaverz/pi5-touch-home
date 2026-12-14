@@ -15,6 +15,7 @@ __pycache__/
 
 # Teszt-kimenetek (képernyőképek, naplók)
 *.png
+!docs/screenshots/*.png
 *.log
 *.log.*
 tests/out/

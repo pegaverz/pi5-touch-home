@@ -638,7 +638,7 @@ class AndroidHeader:
         if not self._layer_mode or self.win is None:
             return
         cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
-        enabled = bool((cfg.get("android") or {}).get("fixed_window", False))
+        enabled = bool((cfg.get("android") or {}).get("fixed_window", True))
         self._enabled = enabled
         if enabled:
             self._start_watch()
