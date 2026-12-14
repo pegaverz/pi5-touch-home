@@ -292,6 +292,45 @@ class TestNavigationTransitions(unittest.TestCase):
             else:
                 os.environ["PTH_TEST"] = old_test
 
+    # 26. Lerakás közbeni közbenső Wayland esemény nem válthat ki hamis win_vanished -> home ugrást
+    def test_17_minimize_suppresses_stale_wayland_win_vanished_race(self):
+        calls = []
+
+        class _FakeLauncher:
+            apps_page = None
+            win = None
+            android_header = None
+            _toplevel_monitor_wins = []
+
+            def _show_raw(self, page, push=False, preserve_scroll=False, scroll_y=None):
+                calls.append((page, preserve_scroll, scroll_y))
+
+        old_test = os.environ.get("PTH_TEST")
+        os.environ["PTH_TEST"] = "1"
+        try:
+            app = _FakeLauncher()
+            ctl = nav.NavigationController(app)
+            ctl.show_page("apps", reason="ui")
+            ctl.note_app_launch("android:com.google.android.youtube", package="com.google.android.youtube", source="apps", scroll_y=180.0)
+            vis = [{"id": 20, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube", "active": True, "minimized": False}]
+            app._toplevel_monitor_wins = vis
+            ctl.on_windows_changed(vis)
+
+            # Lerakás elindul: átáll apps-ra, de az aszinkron minimize még nem ért véget
+            ctl.minimize_active(source="android_header")
+            self.assertEqual(ctl.state.launcher_page, "apps")
+
+            # Közbenső Wayland esemény még láthatónak mutatja, majd eltűnik (minimized=True)
+            ctl.on_windows_changed(vis)
+            ctl.on_windows_changed([dict(vis[0], active=False, minimized=True)])
+            self.assertEqual(ctl.state.launcher_page, "apps")
+            self.assertEqual(calls[-1][0], "apps")
+        finally:
+            if old_test is None:
+                os.environ.pop("PTH_TEST", None)
+            else:
+                os.environ["PTH_TEST"] = old_test
+
 
 if __name__ == "__main__":
     unittest.main()

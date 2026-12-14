@@ -543,6 +543,7 @@ class NavigationController:
         self._busy_transition = False
         self._pending_launch = None
         self._seen_active_window = False
+        self._suppress_win_until = 0.0
 
     def persist_state(self):
         """Kiírja a navigációs állapot pillanatképét ($XDG_RUNTIME_DIR/pi5-touch-home/nav-controller.json)."""
@@ -662,6 +663,7 @@ class NavigationController:
     def go_home(self, reason="home_btn", minimize_windows=True):
         self._pending_launch = None
         self._seen_active_window = False
+        self._suppress_win_until = time.monotonic() + 2.0
         self.state.go_home(reason=reason)
         if getattr(self.app, "android_header", None) is not None:
             self.app.android_header.hide_immediate()
@@ -717,6 +719,7 @@ class NavigationController:
             copy.deepcopy(self.state.app_origins.get(app_key)),
         )
         self._seen_active_window = False
+        self._suppress_win_until = 0.0
         self.persist_state()
 
     def on_switcher_open(self):
@@ -744,11 +747,13 @@ class NavigationController:
             copy.deepcopy(self.state.app_origins.get(app_key)),
         )
         self._seen_active_window = False
+        self._suppress_win_until = 0.0
         self.persist_state()
 
     def minimize_active(self, source="ui"):
         self._pending_launch = None
         self._seen_active_window = False
+        self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
         fg = self._detect_foreground_app(wins)
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
@@ -782,6 +787,7 @@ class NavigationController:
     def close_active(self, source="ui"):
         self._pending_launch = None
         self._seen_active_window = False
+        self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
         fg = self._detect_foreground_app(wins)
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
@@ -824,6 +830,7 @@ class NavigationController:
         """Külső esemény (pl. Android gyökér-Vissza) után visszatér az app originjére."""
         self._pending_launch = None
         self._seen_active_window = False
+        self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
         live = self._live_app_keys(wins)
         key = str(app_key or (self.state.active_app or {}).get("app_key") or "").strip()
@@ -892,6 +899,8 @@ class NavigationController:
 
     def on_windows_changed(self, wins):
         """A közös Wayland toplevel-figyelő visszahívása: szinkronizálja az aktív appot."""
+        if time.monotonic() < self._suppress_win_until:
+            return
         fg = self._detect_foreground_app(wins)
         prev_app = self.state.active_app
         if fg is not None:
