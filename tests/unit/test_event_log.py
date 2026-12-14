@@ -81,6 +81,25 @@ class TestEventLogWriterAndRotation(unittest.TestCase):
             self.assertEqual(steps, sorted(steps))
             self.assertEqual(steps[-1], 24)
 
+    def test_partial_batch_does_not_busy_spin(self):
+        import time as _t
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "events.log")
+            logger = event_log.EventLogger(path=p, flush_interval_s=0.4, flush_batch=16)
+            logger.start()
+            try:
+                t_cpu0 = _t.process_time()
+                logger.emit("nav", "transition", src="test", data={"to": "apps"})
+                _t.sleep(0.25)
+                t_cpu1 = _t.process_time()
+                logger.flush(timeout=2.0)
+            finally:
+                logger.stop(timeout=2.0)
+            # 0,25 s alvás alatt a háttérszál ne pörögjön 100% CPU-n
+            self.assertLess(t_cpu1 - t_cpu0, 0.12)
+            recs = event_log.read_events(path=p)
+            self.assertEqual(len(recs), 1)
+
 
 class TestEventLogTimeWindowAndCli(unittest.TestCase):
     def test_time_window_dash_and_endash_and_category_filter(self):

@@ -301,13 +301,20 @@ class EventLogger:
         buf = []
         last_flush = time.monotonic()
         while True:
-            wait_s = max(0.05, self._flush_interval_s - (time.monotonic() - last_flush))
             if not buf:
                 try:
-                    item = self._q.get(timeout=min(0.25, wait_s))
+                    item = self._q.get(timeout=0.5)
                     buf.append(item)
                 except queue.Empty:
                     pass
+            elif len(buf) < self._flush_batch and not self._flush_ev.is_set() and not self._stop.is_set():
+                rem = self._flush_interval_s - (time.monotonic() - last_flush)
+                if rem > 0:
+                    try:
+                        item = self._q.get(timeout=min(0.25, rem))
+                        buf.append(item)
+                    except queue.Empty:
+                        pass
             self._drain_batch(buf)
             now_m = time.monotonic()
             want_flush = (

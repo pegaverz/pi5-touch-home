@@ -64,7 +64,7 @@ def frame_stats(img_path, bar_h=44, dock_h=56):
     w, h = im.size
     # Felső sáv (fejléc helye: y=4..bar_h-4)
     hdr = im.crop((0, 4, w, min(bar_h - 2, h))).resize((64, 8))
-    hpix = list(hdr.getdata())
+    hpix = list(hdr.get_flattened_data()) if hasattr(hdr, "get_flattened_data") else list(hdr.getdata())
     # Egyszerű szín-egységesség a fejléc sávban (egyszínű fejléc -> alacsony szórás a középső sávon)
     mid_hdr = hpix[16:48]
     hr = [p[0] for p in mid_hdr]
@@ -77,7 +77,7 @@ def frame_stats(img_path, bar_h=44, dock_h=56):
 
     # Kliens terület (y=bar_h..h-dock_h) -> 64x36 rács
     client = im.crop((0, bar_h, w, max(bar_h + 10, h - dock_h))).resize((64, 36))
-    cpix = list(client.getdata())
+    cpix = list(client.get_flattened_data()) if hasattr(client, "get_flattened_data") else list(client.getdata())
     dark_frac = sum(1 for r, g, b in cpix if r < 18 and g < 18 and b < 18) / len(cpix)
     white_frac = sum(1 for r, g, b in cpix if r > 240 and g > 240 and b > 240) / len(cpix)
     # Kliens alsó fele vs felső fele különbség (részleges kirajzolás jelzésére)
