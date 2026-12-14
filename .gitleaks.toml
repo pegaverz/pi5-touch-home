@@ -2,3 +2,11 @@ title = "Pi5 Touch Home – gitleaks konfiguráció"
 
 [extend]
 useDefault = true
+
+[allowlist]
+description = "Szintetikus teszttokenek a Hibanapló-szűrő egységtesztjében"
+paths = ['''^tests/unit/test_event_log\.py$''']
+regexes = [
+    '''sk-live-1234567890abcdef123456''',
+    '''ghp_1234567890abcdefghij1234567890''',
+]
