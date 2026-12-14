@@ -120,6 +120,8 @@ class TestDisplayWindowRules(unittest.TestCase):
             self.assertEqual(rules[0].get("fixedPosition"), "yes")
             kb = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1)
             self.assertIn('key="W-A-x"', kb)
+            self.assertIn('<action name="SetDecorations" decorations="full" />', kb)
+            self.assertIn('<action name="SetDecorations" decorations="none" />', kb)
             self.assertIn('<action name="ResizeTo" width="1280" height="619" />', kb)
 
 
