@@ -767,21 +767,92 @@ def is_app_drawn(pkg, timeout=2.0):
     return rc == 0 and (out or "").strip() == "drawn"
 
 
+_LOGCAT_TS_RE = re.compile(r"^(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\b")
+
+
+def _parse_logcat_line_epoch(line, now_epoch=None):
+    m = _LOGCAT_TS_RE.match(str(line or "").strip())
+    if not m:
+        return None
+    now = time.time() if now_epoch is None else float(now_epoch)
+    lt = time.localtime(now)
+    mon, day, hr, mn, sec = (int(x) for x in m.groups())
+    year = lt.tm_year
+    if mon == 12 and lt.tm_mon == 1:
+        year -= 1
+    elif mon == 1 and lt.tm_mon == 12:
+        year += 1
+    try:
+        return time.mktime((year, mon, day, hr, mn, sec, 0, 0, -1))
+    except (OverflowError, ValueError):
+        return None
+
+
+def parse_recent_crash_for_pkg(logcat_text, pkg, since_epoch=None, now_epoch=None):
+    """Igaz, ha a waydroid-crashes kimenetben friss összeomlás vagy ANR szerepel a csomagra."""
+    want = str(pkg or "").strip().lower()
+    if not want or not logcat_text:
+        return False
+    lines = str(logcat_text).splitlines()
+    cutoff = (float(since_epoch) - 2.0) if since_epoch is not None else None
+    recent_fatal_ts = None
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            continue
+        ts = _parse_logcat_line_epoch(s, now_epoch=now_epoch)
+        if cutoff is not None and ts is not None and ts < cutoff:
+            continue
+        low = s.lower()
+        if "fatal exception" in low:
+            recent_fatal_ts = ts if ts is not None else 0.0
+            continue
+        if recent_fatal_ts is not None and "process:" in low and want in low:
+            return True
+        if want in low and (
+            f"anr in {want}" in low
+            or f"process {want} has died" in low
+            or f"process: {want}," in low
+            or f"process: {want} " in low
+            or low.endswith(f"process: {want}")
+        ):
+            return True
+    return False
+
+
+def check_recent_crash(pkg, since_epoch=None, timeout=2.5):
+    """Lekérdezi a waydroid-crashes kimenetet, és jelzi, ha a csomag frissen összeomlott."""
+    p = str(pkg or "").strip()
+    if not valid_package(p) or os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False
+    if _fast_container_state() != "running":
+        return False
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-crashes"], timeout=timeout)
+    if rc != 0 or not out:
+        return False
+    return parse_recent_crash_for_pkg(out, p, since_epoch=since_epoch)
+
+
 def wait_app_visual_ready(
     pkg,
     want_size=None,
     *,
     require_fullscreen=False,
-    timeout_s=8.0,
+    timeout_s=35.0,
     settle_ms=100,
     check_drawn=True,
-    drawn_fallback_s=2.2,
+    drawn_fallback_s=5.0,
+    slow_notify_s=6.5,
+    on_slow=None,
+    since_epoch=None,
     cancel_ev=None,
 ):
     """Megvárja, amíg a Waydroid ablak végleges méretben van ÉS az app kirajzolta a tartalmát.
 
+    Lassú indulásnál nem szakad meg korán; csak valódi hiba (leállt Waydroid, app-összeomlás)
+    vagy a hosszú biztonsági időkorlát esetén tér vissza hibával.
     Visszaadja: (ready_bool, reason_str):
-      'drawn' | 'size_ready' | 'fallback' | 'cancelled' | 'timeout'
+      'drawn' | 'size_ready' | 'fallback' | 'cancelled' | 'waydroid_stopped' | 'app_crashed' | 'timeout'
     """
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True, "drawn"
@@ -800,9 +871,12 @@ def wait_app_visual_ready(
     want_w, want_h = int(want_size[0]), int(want_size[1])
     want_pkg_aid = f"waydroid.{pkg}".lower() if valid_package(pkg) else ""
 
-    deadline = time.monotonic() + max(0.2, float(timeout_s))
+    t_start = time.monotonic()
+    deadline = t_start + max(0.2, float(timeout_s))
     size_ok_since = None
     saw_no_proto = 0
+    slow_notified = False
+    last_health_check = t_start
 
     while True:
         if cancel_ev is not None and cancel_ev.is_set():
@@ -858,7 +932,24 @@ def wait_app_visual_ready(
         else:
             size_ok_since = None
 
+        if not slow_notified and slow_notify_s > 0 and (now - t_start) >= float(slow_notify_s):
+            slow_notified = True
+            if callable(on_slow):
+                try:
+                    on_slow()
+                except Exception:
+                    pass
+
+        if now - last_health_check >= 2.0:
+            last_health_check = now
+            if _fast_container_state() == "stopped":
+                return False, "waydroid_stopped"
+            if since_epoch is not None and (now - t_start) >= 2.0 and check_recent_crash(pkg, since_epoch=since_epoch):
+                return False, "app_crashed"
+
         if now >= deadline:
+            if valid_package(pkg) and is_app_drawn(pkg, timeout=1.2):
+                return True, "drawn"
             return False, "timeout"
         time.sleep(0.05)
 
@@ -1139,6 +1230,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
     előtérbe magától, hanem a Waydroid ablakot lerakja, hogy a többi app a háttérben
     éljen tovább (Appváltóból bármikor visszahozható) és a felhasználó az originre térjen.
+    A bezárt csomaghoz tartozó `waydroid.<pkg>` Wayland toplevel-t is lezárja
+    (több `waydroid.*` felületnél csak a megfelelőt), hogy ne maradjon szellem-kártya.
     """
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
@@ -1158,7 +1251,14 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
         ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
         timeout=ROOT_LXC_TIMEOUT,
     )
+    time.sleep(0.06)
+    wids = waydroid_window_ids()
+    want_aid = f"waydroid.{pkg}".lower()
+    matching = [aid for aid in wids if aid.lower() == want_aid]
     if rem:
+        if matching:
+            for aid in matching:
+                _run(["wlrctl", "toplevel", "close", aid], 2)
         if keep_hidden:
             try:
                 import toplevels as pth_toplevels
@@ -1172,7 +1272,7 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
                 timeout=ROOT_LXC_TIMEOUT,
             )
     else:
-        for aid in waydroid_window_ids():
+        for aid in wids:
             _run(["wlrctl", "toplevel", "close", aid], 2)
     return rc == 0
 
@@ -1665,6 +1765,22 @@ def _start_session_locked(timeout, on_progress):
     return False, f"Az Android nem töltött be időben ({timeout} mp)"
 
 
+def _waydroid_cli_launch_ok(rc, out, err):
+    """Igaz, ha a `waydroid app launch` valóban sikerült (nem dobott Python/session hibát)."""
+    if rc != 0:
+        return False
+    combined = f"{out or ''}\n{err or ''}".lower()
+    for bad in ("runtimeerror", "traceback", "already tracking a session", "error:"):
+        if bad in combined:
+            return False
+    return True
+
+
+def _is_missing_pkg_error(text):
+    low = str(text or "").lower()
+    return any(tok in low for tok in ("does not exist", "unable to resolve", "no activity found", "not found"))
+
+
 def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot."""
     pkg = str(pkg or "").strip()
@@ -1702,8 +1818,10 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
     attempts = 1 if was_ready else 3
+    retried_session = False
     last_err = ""
-    for i in range(attempts):
+    i = 0
+    while i < attempts:
         if use_helper:
             cmd = [
                 "sudo", "-n", ROOT_HELPER, "android-window", launch_sub, pkg,
@@ -1712,23 +1830,53 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         else:
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
-        if rc == 0:
-            _focus_window(pkg, wait_s=3.5, mode=None if fixed else mode, exact_pkg=False)
+        if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
+            _focus_window(pkg, wait_s=0.6 if fixed else 3.5, mode=None if fixed else mode, exact_pkg=False)
             pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"
-        if use_helper and i == 0:
+        combined_err = f"{err or ''}\n{out or ''}".strip()
+        if use_helper and i == 0 and not _is_missing_pkg_error(combined_err):
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
-            if rc2 == 0:
-                _focus_window(pkg, wait_s=3.5, mode=None if fixed else mode, exact_pkg=False)
+            if _waydroid_cli_launch_ok(rc2, out2, err2):
+                _focus_window(pkg, wait_s=0.6 if fixed else 3.5, mode=None if fixed else mode, exact_pkg=False)
                 pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True, fallback=True)
                 return True, "Elindítva"
-            out, err = out2 or out, err2 or err
-        last_err = (err or out).strip().splitlines()
-        last_err = last_err[-1] if last_err else "ismeretlen hiba"
-        if i + 1 < attempts:
+            combined_err = f"{err2 or ''}\n{out2 or ''}\n{combined_err}".strip()
+        lines = [ln.strip() for ln in combined_err.splitlines() if ln.strip()]
+        last_err = lines[-1] if lines else "ismeretlen hiba"
+        # Ha futó/sérült Waydroid sessionben (pl. hwcomposer crash / Broken pipe / Already tracking)
+        # elbukott az indítás, egyszer próbáljuk újraindítani a Waydroid munkamenetet.
+        if (
+            use_helper
+            and not retried_session
+            and not _is_missing_pkg_error(combined_err)
+            and (was_ready or "already tracking" in combined_err.lower() or "broken pipe" in combined_err.lower())
+        ):
+            retried_session = True
+            pth_event_log.log_event("android", "session_recover", "android", pkg=pkg, msg=last_err[:80])
+            if on_progress:
+                on_progress("Android újraindítása…")
+            with SessionLock(wait_s=15) as lk:
+                if lk.ok:
+                    _stop_session_locked()
+            ok_r, msg_r = start_session_and_wait(timeout=timeout, on_progress=on_progress)
+            if not ok_r:
+                remove_open_package(pkg)
+                return False, msg_r
+            if on_progress:
+                on_progress("Alkalmazás megnyitása…")
+            i = 0
+            attempts = 2
+            continue
+        i += 1
+        if i < attempts:
             time.sleep(1.5)
+    if fixed:
+        remove_open_package(pkg)
     pth_event_log.log_event("app", "launch_err", "android", kind="android", pkg=pkg, ok=False, msg=last_err[:80])
-    return False, f"Nem sikerült megnyitni ({pkg}): {last_err[:80]}"
+    if _is_missing_pkg_error(last_err):
+        return False, f"Az alkalmazás nem található az Androidban ({pkg})"
+    return False, f"Nem sikerült elindítani ({pkg}): {last_err[:80]}"
 
 
 def stop_session():

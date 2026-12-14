@@ -25,7 +25,7 @@ except Exception:  # pragma: no cover
     pth_toplevels = None
 
 THUMBS_SUBDIR = ".cache/pi5-touch-home/thumbs"
-CAPTURE_SCALE = "0.32"
+CAPTURE_SCALE = "0.40"
 MIN_NONBLANK_BYTES = 3500
 
 _lock = threading.Lock()

@@ -1,5 +1,17 @@
 # Változásnapló
 
+## Fejlesztői ág (`dev`) – Appváltó 2. lépés és Android lassú indulás / összeomlás-kezelés (2026-12-14)
+
+- **Android indítási hiba és lassú indulás javítása (`src/android.py`, `src/android_splash.py`, `src/launcher.py`, `src/pi5-touch-home-root`):**
+  - Az `android-window launch` / `launch-keep` többé nem nyeli el az `am start` hibakimenetét, és a `waydroid app launch` fallback elutasítja a `RuntimeError: Already tracking a session` ál-sikert.
+  - Ha egy futó Waydroid munkamenetben a grafikus alrendszer (`hwcomposer`/`SurfaceFlinger`) összeomlása (`Broken pipe`) miatt az indítás elbukik, a `launch_app()` egyszer automatikusan újraindítja a Waydroid munkamenetet.
+  - A `SplashStateMachine` és `wait_app_visual_ready` többé nem szakad meg téves hibával a 8. másodpercnél lassú ébredés/hidegindítás alatt (45 mp védőkorlát, 6,5 mp után *„Az alkalmazás még töltődik…”* alcím), és folyamatosan figyeli a valódi hibákat (`waydroid_stopped`, friss `logcat` `FATAL`/`ANR` összeomlás). Végső időkorlátnál ellenőrzi, nem jelent-e meg mégis az app, hiba esetén pedig leállítja a félbemaradt indítást, hogy a hibaüzenet után soha ne ugorjon fel az ablak. A gyors egymás utáni ismételt koppintás ugyanarra az appra deduplikálva van.
+- **Appváltó 2. lépés és szellem-kártyák megszüntetése (`src/app_switcher.py`, `src/design.py`, `src/window_thumbs.py`, `src/android.py`):**
+  - Erősen fedő (`92%`) `switcher_scrim` és a felső sor mögött `99%`-ról kifutó `switcher_top_scrim` gradiens világos és sötét módban is, így a Kezdőlap felső gombjai, az „Alacsony táp” jelzés és az alatta futó appok nem ütnek át.
+  - Javított felső padding (`window.ds-switcher-win .ds-modal-backdrop` felülírás nélkül, `18 dp` felső margó) és függőlegesen egy vonalba igazított fejléc-elemek („Futó appok”, számláló, RAM-sáv, „Mind bezárása”).
+  - Nagyobb `494 dp`-s kártyák (`464×261 dp` 16:9 előnézet `0.40` méretarányú pillanatképekkel, `1–2` appnál középen, `3+` appnál balról ~2,5 kártya látszik a görgetés jelzéséhez), vastagabb `3 px` akcent kerettel és kiemeléssel az aktív kártyán, valamint kapszulázott, kontrasztos alsó tipp-sorral.
+  - Az `android.close_app(pkg, keep_hidden=True)` a csomag leállítása után a hozzá tartozó `waydroid.<pkg>` Wayland toplevel-t is lezárja (több `waydroid.*` felületnél csak a megfelelőt), így az Appváltóban nem marad szellem-kártya; a „Mind bezárása” Androidon is tisztán `close_app`-ot hív.
+
 ## Fejlesztői ág (`dev`) – Android teljes képernyő javítása és tabletes Appváltó (2026-12-14)
 
 - **Android teljes képernyő pontos ablakcélzása (`src/toplevels.py`, `src/android.py`, `src/android_header.py`, `src/fullscreen_watch.py`, `src/nav.py`):** javítva a kapcsolatközi `handle_id` felcserélődés (`_find_handle_id` több `waydroid.*` ablaknál többé nem fogad el más Android-csomagot), az `app_id`-alapú méret-ellenőrzés (`_wait_waydroid_size`, `prepare_fullscreen_geometry`), a valódi Android top activity feloldása (`resolve_front_android_window`), a háttér-ablakok hibás fejléc-elrejtése (`resolve_header_window`) és az appváltáskori `android_fs` állapot-törlés (`fullscreen_watch.py`). Teljes képernyőben mindig pontosan az elöl lévő app fedi le a teljes `1280×720`-at a Kezdőlap sávjának kilátszása nélkül, kilépéskor pedig ugyanaz az app marad elöl.

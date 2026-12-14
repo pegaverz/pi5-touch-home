@@ -114,5 +114,43 @@ class TestWaydroidDrawnParser(unittest.TestCase):
         self.assertFalse(waydroid_input.parse_window_drawn(ready_dump, "com.android.chrome"))
 
 
+class TestSlowLaunchAndCrashDetection(unittest.TestCase):
+    def test_default_timeout_allows_slow_android_start(self):
+        self.assertGreaterEqual(android_splash.DEFAULT_TIMEOUT_S, 30.0)
+        sm = android_splash.SplashStateMachine(animations=True)
+        g = sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=1.0)
+        self.assertEqual(g, 1)
+        self.assertGreaterEqual(sm.timeout_s, 30.0)
+
+    def test_parse_recent_crash_filters_old_and_detects_fresh_pkg_crash(self):
+        import time as _time
+        import android
+
+        now = _time.mktime((2026, 12, 14, 11, 20, 0, 0, 0, -1))
+        since = _time.mktime((2026, 12, 14, 11, 19, 40, 0, 0, -1))
+        old_crash = (
+            "12-14 11:10:00.100 E/AndroidRuntime(123): FATAL EXCEPTION: main\n"
+            "12-14 11:10:00.101 E/AndroidRuntime(123): Process: com.google.android.youtube, PID: 123\n"
+        )
+        self.assertFalse(android.parse_recent_crash_for_pkg(old_crash, "com.google.android.youtube", since_epoch=since, now_epoch=now))
+
+        fresh_crash = (
+            "12-14 11:19:45.100 E/AndroidRuntime(456): FATAL EXCEPTION: main\n"
+            "12-14 11:19:45.101 E/AndroidRuntime(456): Process: com.google.android.youtube, PID: 456\n"
+        )
+        self.assertTrue(android.parse_recent_crash_for_pkg(fresh_crash, "com.google.android.youtube", since_epoch=since, now_epoch=now))
+        self.assertFalse(android.parse_recent_crash_for_pkg(fresh_crash, "com.android.vending", since_epoch=since, now_epoch=now))
+
+        anr_log = "12-14 11:19:50.000 E/ActivityManager(294): ANR in com.google.android.youtube\n"
+        self.assertTrue(android.parse_recent_crash_for_pkg(anr_log, "com.google.android.youtube", since_epoch=since, now_epoch=now))
+
+    def test_waydroid_cli_launch_ok_rejects_session_errors(self):
+        import android
+
+        self.assertTrue(android._waydroid_cli_launch_ok(0, "Starting app", ""))
+        self.assertFalse(android._waydroid_cli_launch_ok(0, "RuntimeError: Already tracking a session", ""))
+        self.assertFalse(android._waydroid_cli_launch_ok(1, "", "Error"))
+
+
 if __name__ == "__main__":
     unittest.main()

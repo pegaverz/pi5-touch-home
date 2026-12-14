@@ -37,7 +37,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     pth_ds = None
     LS = None
 
-DEFAULT_TIMEOUT_S = 8.0
+DEFAULT_TIMEOUT_S = 45.0
 TRANSITION_TIMEOUT_S = 2.5
 MIN_SHOW_LAUNCH_MS = 120
 MIN_SHOW_SWITCH_MS = 80
@@ -492,6 +492,17 @@ class AndroidSplash:
 
     def _on_timeout(self, gen):
         self._timeout_tid = 0
+        if gen != self.sm.gen or self.sm.state != "showing":
+            return False
+        # Végső védőkorlát lejárta előtt ellenőrizzük, nem jelent-e meg mégis az app
+        if self.sm.mode not in ("fs_enter", "fs_exit") and self.sm.pkg:
+            cb = getattr(self.app, "_on_android_splash_before_timeout", None)
+            if callable(cb):
+                try:
+                    if cb(self.sm.pkg, gen):
+                        return False
+                except Exception:
+                    pass
         act = self.sm.on_timeout(gen)
         if act["action"] != "timeout":
             return False

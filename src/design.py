@@ -274,7 +274,19 @@ def palette(name, accent=None):
         "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
         "vol_seg_off": "rgba(13, 19, 26, 0.20)" if light else "rgba(255, 255, 255, 0.20)",
         "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
-        "switcher_scrim": "rgba(232, 238, 236, 0.86)" if light else "rgba(11, 17, 15, 0.84)",
+        "switcher_scrim": "rgba(235, 240, 242, 0.92)" if light else "rgba(11, 16, 23, 0.92)",
+        "switcher_top_scrim": (
+            "linear-gradient(to bottom, rgba(235, 240, 242, 0.99) 0%, "
+            "rgba(235, 240, 242, 0.96) 72%, rgba(235, 240, 242, 0.0) 100%)"
+            if light else
+            "linear-gradient(to bottom, rgba(11, 16, 23, 0.99) 0%, "
+            "rgba(11, 16, 23, 0.96) 72%, rgba(11, 16, 23, 0.0) 100%)"
+        ),
+        "switcher_active_glow": (
+            f"0 0 0 1px {acc_mark}, 0 16px 36px rgba(13, 19, 26, 0.22)"
+            if light else
+            f"0 0 0 1px {acc_mark}, 0 18px 40px rgba(0, 0, 0, 0.54)"
+        ),
         "modal_bg": "rgba(248, 250, 252, 0.95)" if light else "rgba(23, 34, 48, 0.95)",
         "modal_border": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.14)",
         "sky_fg": "#f8fafb",
@@ -599,9 +611,9 @@ window.ds-switcher-win,
 window.ds-switcher-win.ds.ds-light,
 window.ds-switcher-win.ds.ds-dark { background: transparent; background-image: none; }
 window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
-.ds .ds-switcher-scrim { padding: 20px 0 14px 0; }
-.ds .ds-switcher-topbar { padding: 0 36px 8px 36px; min-height: 44px; }
-.ds .ds-switcher-heading { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.ds .ds-switcher-scrim { padding: 0 0 14px 0; }
+.ds .ds-switcher-topbar { padding: 18px 36px 14px 36px; min-height: 52px; }
+.ds .ds-switcher-heading { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
 .ds .ds-switcher-count { font-size: 13px; font-weight: 700; min-width: 24px; min-height: 24px;
     padding: 2px 8px; border-radius: 999px; font-feature-settings: "tnum"; }
 .ds .ds-switcher-ram-wrap { margin-left: 16px; }
@@ -611,6 +623,8 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 .ds .ds-switcher-scroll { border-radius: 0; background: transparent; }
 .ds .ds-switcher-title { font-size: 18px; font-weight: 600; }
 .ds .ds-switcher-sub { font-size: 14px; }
+.ds .ds-switcher-hint { font-size: 14px; font-weight: 500; padding: 7px 18px;
+    border-radius: 999px; border: 1px solid transparent; }
 .ds .ds-switcher-close { min-width: 48px; min-height: 48px; border-radius: 10px; }
 .ds .ds-switcher-empty { padding: 36px 28px; border-radius: 20px; border: 1px solid transparent; }
 .ds .ds-switcher-panel.is-cards { min-width: 0; }
@@ -619,16 +633,16 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 .ds progressbar.ds-ram-bar trough { min-height: 5px; border-radius: 999px; }
 .ds progressbar.ds-ram-bar progress { min-height: 5px; border-radius: 999px; }
 .ds .ds-switcher-scroll.is-cards { background: transparent; }
-.ds .ds-card-row { padding: 14px 36px 18px 36px; }
-.ds .ds-card { padding: 10px; border-radius: 18px; border: 2px solid transparent;
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28); }
-.ds .ds-card.is-active { box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38); }
-.ds .ds-card-head { padding: 2px 4px 6px 4px; }
-.ds .ds-card-title { font-size: 15px; font-weight: 600; }
-.ds .ds-card-sub { font-size: 12px; }
-.ds .ds-card-tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; }
-.ds .ds-card-dot { min-width: 7px; min-height: 7px; border-radius: 999px; }
-.ds .ds-card-x { min-width: 34px; min-height: 34px; border-radius: 999px; padding: 0; border: none;
+.ds .ds-card-row { padding: 10px 36px 14px 36px; }
+.ds .ds-card { padding: 12px; border-radius: 20px; border: 2px solid transparent;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24); }
+.ds .ds-card.is-active { border-width: 3px; }
+.ds .ds-card-head { padding: 2px 4px 8px 4px; }
+.ds .ds-card-title { font-size: 17px; font-weight: 700; }
+.ds .ds-card-sub { font-size: 13px; }
+.ds .ds-card-tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.ds .ds-card-dot { min-width: 9px; min-height: 9px; border-radius: 999px; }
+.ds .ds-card-x { min-width: 38px; min-height: 38px; border-radius: 999px; padding: 0; border: none;
     box-shadow: none; }
 .ds .ds-card-preview { border-radius: 12px; border: 1px solid transparent; }
 .ds .ds-card-body { border-radius: 12px; padding: 0; }
@@ -852,19 +866,21 @@ COLORS = """
 {T} .ds-modal-sub, {T} .ds-modal-note {{ color: {dim}; }}
 {T} .ds-modal-count {{ color: {accent_mark}; }}
 {T} .ds-switcher-scrim {{ background: {switcher_scrim}; }}
+{T} .ds-switcher-topbar {{ background-image: {switcher_top_scrim}; }}
 {T} .ds-switcher-heading {{ color: {fg}; }}
 {T} .ds-switcher-count {{ background: {rail_sel}; color: {accent_mark}; }}
 {T} .ds-switcher-panel {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-switcher-scroll {{ background: transparent; }}
 {T} .ds-switcher-title {{ color: {fg}; }}
 {T} .ds-switcher-sub {{ color: {dim}; }}
+{T} .ds-switcher-hint {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-switcher-empty {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-switcher-close {{ background: {fill}; color: {fg}; }}
 {T} .ds-switcher-close:active {{ background: {fill_press}; }}
 {T} .ds-btn.is-secondary {{ background: {fill}; color: {fg}; border-color: {modal_border}; }}
 {T} .ds-btn.is-secondary:active {{ background: {fill_press}; }}
 {T} .ds-card {{ background: {modal_bg}; color: {fg}; border-color: {modal_border}; }}
-{T} .ds-card.is-active {{ border-color: {accent_mark}; }}
+{T} .ds-card.is-active {{ border-color: {accent_mark}; box-shadow: {switcher_active_glow}; }}
 {T} .ds-card-title {{ color: {fg}; }}
 {T} .ds-card-sub, {T} .ds-ram {{ color: {dim}; }}
 {T} .ds-card-tag {{ background: {fill}; color: {dim}; }}

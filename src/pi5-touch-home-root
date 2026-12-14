@@ -1318,6 +1318,7 @@ android_window_apply() {
     if [ "$st" != "RUNNING" ] || ! android_boot_completed; then
         # Hibaágon ne maradjon feloldva, ha előtte alvó volt
         [ "$was_frozen" = 1 ] && android_refreeze_if_allowed "$u" "$t0"
+        echo "Waydroid konténer nem áll készen ($st)" >&2
         return 1
     fi
 
@@ -1389,11 +1390,23 @@ WANT_SZ='${w}x${h}'
 CUR=\"\$(dumpsys activity activities 2>/dev/null | tr -d '\r' | sed -n 's/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p' | head -n1)\"
 if [ \"\$CUR\" != \"\$PKG\" ]; then
     COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+    AM_OUT=\"\"
+    AM_RC=1
     if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n \"\$COMP\" >/dev/null 2>&1 || \
-            am start -f 0x10200000 -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n \"\$COMP\" 2>&1)\"
+        AM_RC=\$?
+        if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+            AM_OUT2=\"\$(am start -f 0x10200000 -p \"\$PKG\" 2>&1)\"
+            AM_RC=\$?
+            [ -n \"\$AM_OUT2\" ] && AM_OUT=\"\$AM_OUT2\"
+        fi
     else
-        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -p \"\$PKG\" 2>&1)\"
+        AM_RC=\$?
+    fi
+    if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+        [ -n \"\$AM_OUT\" ] && printf '%s\n' \"\$AM_OUT\" >&2
+        exit 1
     fi
 fi
 echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
@@ -1430,11 +1443,23 @@ if [ \"\$ACT\" = 'launch' ]; then
     esac
     [ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
     COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+    AM_OUT=\"\"
+    AM_RC=1
     if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
-            am start -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" 2>&1)\"
+        AM_RC=\$?
+        if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+            AM_OUT2=\"\$(am start -p \"\$PKG\" 2>&1)\"
+            AM_RC=\$?
+            [ -n \"\$AM_OUT2\" ] && AM_OUT=\"\$AM_OUT2\"
+        fi
     else
-        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" 2>&1)\"
+        AM_RC=\$?
+    fi
+    if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+        [ -n \"\$AM_OUT\" ] && printf '%s\n' \"\$AM_OUT\" >&2
+        exit 1
     fi
 fi
 echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"

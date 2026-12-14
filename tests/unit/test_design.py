@@ -458,5 +458,24 @@ class TestMotionAndTransitions(unittest.TestCase):
             self.assertIn(token, css)
 
 
+class TestTabletSwitcherStyle(unittest.TestCase):
+    def test_switcher_scrim_and_card_dimensions(self):
+        import app_switcher
+
+        for t in ("light", "dark"):
+            pal = design.palette(t)
+            self.assertIn("0.92", pal["switcher_scrim"])
+            self.assertIn("linear-gradient", pal["switcher_top_scrim"])
+            self.assertIn("switcher_active_glow", pal)
+        # 2 teljes kártya + 3. belóg 1280-on, és 2 kártya kényelmesen elfér középen
+        cw = app_switcher.AppSwitcher.CARD_W_DP
+        pw = app_switcher.AppSwitcher.PREVIEW_W_DP
+        ph = app_switcher.AppSwitcher.PREVIEW_H_DP
+        self.assertGreaterEqual(cw, 460)
+        self.assertLess(36 + 2 * cw + 22 + 36, 1280)
+        self.assertGreater(36 + 3 * cw + 44, 1280)
+        self.assertAlmostEqual(pw / ph, 16 / 9, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()

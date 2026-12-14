@@ -502,6 +502,58 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
         self.assertIsNotNone(win)
         self.assertEqual(win["app_id"], "waydroid.com.google.android.youtube")
 
+    def test_close_app_closes_only_matching_waydroid_toplevel_when_others_remain(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            old_test = os.environ.get("PTH_TEST")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            os.environ.pop("PTH_TEST", None)
+            try:
+                android.record_open_package("com.google.android.youtube", home_dir=d)
+                android.record_open_package("com.android.vending", home_dir=d)
+
+                calls = []
+                min_calls = []
+
+                def fake_run(cmd, timeout=15):
+                    calls.append(list(cmd))
+                    return 0, "", ""
+
+                import toplevels
+                with (
+                    mock.patch.object(android, "_fast_container_state", return_value="running"),
+                    mock.patch.object(os.path, "isfile", return_value=True),
+                    mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(
+                        android,
+                        "waydroid_window_ids",
+                        return_value=["waydroid.com.google.android.youtube", "waydroid.com.android.vending"],
+                    ),
+                    mock.patch.object(toplevels, "minimize_android_windows", side_effect=lambda: min_calls.append(True)),
+                ):
+                    ok = android.close_app("com.google.android.youtube", home_dir=d, keep_hidden=True)
+
+                self.assertTrue(ok)
+                self.assertEqual(android.get_open_packages(home_dir=d), ["com.android.vending"])
+                self.assertIn(
+                    ["wlrctl", "toplevel", "close", "waydroid.com.google.android.youtube"],
+                    calls,
+                )
+                self.assertNotIn(
+                    ["wlrctl", "toplevel", "close", "waydroid.com.android.vending"],
+                    calls,
+                )
+                self.assertEqual(len(min_calls), 1)
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+
 
 if __name__ == "__main__":
     unittest.main()

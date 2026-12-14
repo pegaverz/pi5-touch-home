@@ -2308,6 +2308,39 @@ class Launcher(Gtk.Application):
                 return str(tile["name"])
         return pth_android.display_name_for(pkg, pkg)
 
+    def _on_android_splash_before_timeout(self, pkg, sgen):
+        """Végső splash időkorlát előtt ellenőrzi, nem jelent-e meg mégis az app.
+        Ha megjelent, felfedi hiba nélkül; ha nem, leállítja a félbemaradt indítást,
+        hogy a hibaüzenet után már semmiképp ne jelenhessen meg."""
+        splash = getattr(self, "android_splash", None)
+        if splash is None or sgen != splash.sm.gen:
+            return False
+        if pth_android.find_existing_window(pkg) is not None or pth_android.is_app_drawn(pkg, timeout=1.0):
+            def _rev():
+                if getattr(self, "android_header", None) is not None:
+                    self.android_header.reveal_for_package(pkg)
+            splash.reveal(sgen, on_reveal=_rev, reason="late_ready")
+            st = getattr(self, "_android_launch_state", None)
+            if isinstance(st, dict) and st.get("pkg") == pkg:
+                st["active"] = False
+                if st.get("cancel_ev") is not None:
+                    st["cancel_ev"].set()
+                if st.get("spinner") and st.get("btn") is not None:
+                    self.finish_tile_launch(st["btn"], None)
+            return True
+        st = getattr(self, "_android_launch_state", None)
+        if isinstance(st, dict) and st.get("pkg") == pkg:
+            st["active"] = False
+            if st.get("cancel_ev") is not None:
+                st["cancel_ev"].set()
+            if st.get("spinner") and st.get("btn") is not None:
+                self.finish_tile_launch(st["btn"], "Időkorlát")
+        threading.Thread(
+            target=lambda: pth_android.close_app(pkg, keep_hidden=True),
+            daemon=True,
+        ).start()
+        return False
+
     def launch_android_app(self, pkg, title=None, source="home", btn=None, on_progress=None, on_done=None):
         """Központi Android-indítás/váltás/visszahozás indítóképpel és szinkron fejléccel."""
         pkg = str(pkg or "").strip()
@@ -2318,6 +2351,19 @@ class Launcher(Gtk.Application):
         disp_title = self._resolve_android_title(pkg, title)
         fixed = pth_android.is_fixed_window()
 
+        # Gyors egymás utáni ismételt koppintás ugyanarra az appra: ne indítsunk párhuzamos szálakat
+        cur_state = getattr(self, "_android_launch_state", None)
+        if (
+            isinstance(cur_state, dict)
+            and cur_state.get("active")
+            and cur_state.get("pkg") == pkg
+            and cur_state.get("cancel_ev") is not None
+            and not cur_state["cancel_ev"].is_set()
+        ):
+            if callable(on_done):
+                cur_state.setdefault("extra_on_done", []).append(on_done)
+            return
+
         if hasattr(self, "nav") and self.nav is not None and source != "switcher":
             self.nav.note_app_launch(
                 pth_navigation.make_app_key("android", pkg),
@@ -2326,7 +2372,13 @@ class Launcher(Gtk.Application):
                 source=source,
             )
 
-        # Előző folyamatban lévő indítás megszakítása
+        # Előző, másik appra irányuló indítás tiszta megszakítása
+        if isinstance(cur_state, dict):
+            cur_state["active"] = False
+            if cur_state.get("cancel_ev") is not None:
+                cur_state["cancel_ev"].set()
+            if cur_state.get("spinner") and cur_state.get("btn") is not None:
+                self.finish_tile_launch(cur_state["btn"], None)
         prev_cancel = getattr(self, "_android_launch_cancel", None)
         if prev_cancel is not None:
             prev_cancel.set()
@@ -2343,12 +2395,26 @@ class Launcher(Gtk.Application):
             mode = "launch"
         is_fs = bool(fixed and mode == "resume" and existing and existing.get("fullscreen"))
 
+        started_spinner = bool(btn is not None and mode == "launch")
+        launch_state = {
+            "pkg": pkg,
+            "active": True,
+            "btn": btn,
+            "spinner": started_spinner,
+            "cancel_ev": cancel_ev,
+            "extra_on_done": [],
+        }
+        self._android_launch_state = launch_state
+
         splash = getattr(self, "android_splash", None) if fixed else None
         sgen = None
         if splash is not None:
-            sgen = splash.show_app(pkg, disp_title, mode=mode, timeout_s=8.0, full_cover=is_fs)
-        if btn is not None and mode == "launch":
-            self.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
+            sgen = splash.show_app(
+                pkg, disp_title, mode=mode,
+                timeout_s=pth_android_splash.DEFAULT_TIMEOUT_S, full_cover=is_fs,
+            )
+        if started_spinner:
+            self.begin_tile_launch(btn, keep_until_ready=True, timeout_s=110)
 
         def _prog(msg):
             if cancel_ev.is_set():
@@ -2361,6 +2427,7 @@ class Launcher(Gtk.Application):
         def work():
             ok = False
             msg = ""
+            t_wall = time.time()
             cw, ch, _dh, _bh = pth_android.client_dimensions()
             want_sz = (cw, ch)
             if fixed and mode == "resume":
@@ -2368,29 +2435,54 @@ class Launcher(Gtk.Application):
                 if not ok:
                     ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
                 if ok and not cancel_ev.is_set():
-                    pth_android.wait_app_visual_ready(
+                    vis_ok, vis_reason = pth_android.wait_app_visual_ready(
                         pkg, want_size=None if is_fs else want_sz, require_fullscreen=is_fs,
-                        timeout_s=4.0, settle_ms=60, check_drawn=False, cancel_ev=cancel_ev,
+                        timeout_s=15.0, settle_ms=60, check_drawn=False,
+                        slow_notify_s=6.0, on_slow=lambda: _prog("Az alkalmazás még töltődik…"),
+                        since_epoch=t_wall, cancel_ev=cancel_ev,
                     )
+                    if not vis_ok and vis_reason != "cancelled":
+                        if vis_reason == "waydroid_stopped":
+                            ok, msg = False, "A Waydroid munkamenet váratlanul leállt"
+                        elif vis_reason == "app_crashed":
+                            ok, msg = False, f"A(z) {disp_title} alkalmazás összeomlott"
             else:
                 st_before = pth_android._fast_container_state() if fixed else pth_android.detailed_status()
                 if st_before == "stopped" and splash is not None and sgen is not None:
-                    GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 65.0), False)[1])
+                    GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 110.0), False)[1])
                 ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
                 if ok and fixed and not cancel_ev.is_set():
-                    if st_before == "stopped" and splash is not None and sgen is not None:
-                        GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 8.0), False)[1])
-                    pth_android.wait_app_visual_ready(
+                    if splash is not None and sgen is not None:
+                        GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 45.0), False)[1])
+                    vis_ok, vis_reason = pth_android.wait_app_visual_ready(
                         pkg, want_size=want_sz, require_fullscreen=False,
-                        timeout_s=7.5, settle_ms=100, check_drawn=True, cancel_ev=cancel_ev,
+                        timeout_s=40.0, settle_ms=100, check_drawn=True,
+                        drawn_fallback_s=5.0, slow_notify_s=6.5,
+                        on_slow=lambda: _prog("Az alkalmazás még töltődik…"),
+                        since_epoch=t_wall, cancel_ev=cancel_ev,
                     )
+                    if not vis_ok and vis_reason != "cancelled":
+                        if vis_reason == "waydroid_stopped":
+                            ok, msg = False, "A Waydroid munkamenet váratlanul leállt"
+                        elif vis_reason == "app_crashed":
+                            ok, msg = False, f"A(z) {disp_title} alkalmazás összeomlott"
+                        elif vis_reason == "timeout":
+                            # Utolsó ellenőrzés: ha az app időközben mégis megjelent, ne hibázzunk
+                            if pth_android.find_existing_window(pkg) is not None or pth_android.is_app_drawn(pkg, timeout=1.0):
+                                ok = True
+                            else:
+                                ok, msg = False, f"A(z) {disp_title} alkalmazás nem indult el időben"
+                                pth_android.close_app(pkg, keep_hidden=True)
 
             def finish():
-                if btn is not None and mode == "launch":
+                launch_state["active"] = False
+                if started_spinner:
                     self.finish_tile_launch(btn, None if ok else msg)
                 if cancel_ev.is_set():
                     if callable(on_done):
                         on_done(False, "")
+                    for cb in launch_state.get("extra_on_done", ()):
+                        cb(False, "")
                     return False
                 if ok:
                     if splash is not None and sgen is not None:
@@ -2408,6 +2500,8 @@ class Launcher(Gtk.Application):
                         splash.abort(sgen, toast_msg=msg or f"Nem sikerült megnyitni: {disp_title}")
                 if callable(on_done):
                     on_done(ok, msg)
+                for cb in launch_state.get("extra_on_done", ()):
+                    cb(ok, msg)
                 return False
 
             GLib.idle_add(finish)

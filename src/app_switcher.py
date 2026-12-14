@@ -260,7 +260,7 @@ def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
         rt_fn = runtime_state_fn or pth_android.get_runtime_state
         rt = rt_fn() or {}
         active_pkg = str(rt.get("package") or "").strip()
-        if isinstance(rt.get("open_packages"), list) and len(rt.get("open_packages")) > 1:
+        if isinstance(rt.get("open_packages"), list) and len(rt.get("open_packages")) >= 1:
             open_pkgs = [str(p).strip() for p in rt["open_packages"] if pth_android.valid_package(p)]
     entries = build_window_entries(wins, cfg, android_active_pkg=active_pkg, android_open_pkgs=open_pkgs)
     needs_proc = any(
@@ -382,9 +382,9 @@ def entry_kind_label(entry):
 class AppSwitcher:
     """Teljes szélességű, tabletes Appváltó (`gtk4-layer-shell` `Layer.OVERLAY`, 16:9 kártyák)."""
 
-    CARD_W_DP = 376
-    PREVIEW_W_DP = 356
-    PREVIEW_H_DP = 200
+    CARD_W_DP = 494
+    PREVIEW_W_DP = 464
+    PREVIEW_H_DP = 261
 
     def __init__(self, launcher):
         self.app = launcher
@@ -456,11 +456,12 @@ class AppSwitcher:
         self.topbar = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=dp(12),
-            valign=Gtk.Align.CENTER,
+            valign=Gtk.Align.START,
             hexpand=True,
             css_classes=["ds-switcher-topbar"],
         )
         self.title_lbl = pth_ds.label("Futó appok", ("ds-switcher-heading",), xalign=0.0, ellipsize=False)
+        self.title_lbl.set_valign(Gtk.Align.CENTER)
         self.count_lbl = pth_ds.label("0", ("ds-switcher-count",), xalign=0.5, ellipsize=False)
         self.count_lbl.set_valign(Gtk.Align.CENTER)
         self.topbar.append(self.title_lbl)
@@ -473,6 +474,7 @@ class AppSwitcher:
             css_classes=["ds-switcher-ram-wrap"],
         )
         self.ram_lbl = pth_ds.label("", ("ds-ram",), xalign=0.0, ellipsize=False)
+        self.ram_lbl.set_valign(Gtk.Align.CENTER)
         self.ram_bar = Gtk.ProgressBar(css_classes=["ds-ram-bar"], valign=Gtk.Align.CENTER)
         self.ram_bar.set_size_request(dp(116), -1)
         ram_box.append(self.ram_lbl)
@@ -511,7 +513,7 @@ class AppSwitcher:
         )
         self.scroll.set_kinetic_scrolling(True)
 
-        # Belső központosító keret: 1–2 kártyánál középre igazít, 3+-nál simán görgethető
+        # Belső központosító keret: 1–2 kártyánál középre igazít, 3+-nál balról indul és görgethető
         self.row_wrap = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             halign=Gtk.Align.CENTER,
@@ -520,7 +522,7 @@ class AppSwitcher:
         )
         self.plate = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=dp(20),
+            spacing=dp(22),
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
             css_classes=["ds-card-row"],
@@ -552,8 +554,9 @@ class AppSwitcher:
 
         self.hint_lbl = pth_ds.label(
             "Koppints a megnyitáshoz · söpörd felfelé a bezáráshoz · hosszú nyomás: újraindítás",
-            ("ds-switcher-sub",), xalign=0.5, ellipsize=False,
+            ("ds-switcher-hint",), xalign=0.5, ellipsize=False,
         )
+        self.hint_lbl.set_halign(Gtk.Align.CENTER)
         self.panel.append(self.hint_lbl)
 
         self.backdrop.append(self.panel)
@@ -779,7 +782,7 @@ class AppSwitcher:
             valign=Gtk.Align.FILL,
             css_classes=["ds-card-fallback"],
         )
-        big = self._resolve_icon_widget(entry, 64)
+        big = self._resolve_icon_widget(entry, 76)
         big.set_halign(Gtk.Align.CENTER)
         big.set_valign(Gtk.Align.CENTER)
         big.set_hexpand(True)
@@ -795,6 +798,12 @@ class AppSwitcher:
         self.ram_bar.set_fraction(ram["frac"] if ram else 0.0)
         n = len(entries)
         self.count_lbl.set_label(str(n))
+        align = Gtk.Align.CENTER if n <= 2 else Gtk.Align.START
+        self.row_wrap.set_halign(align)
+        self.plate.set_halign(align)
+        adj = self.scroll.get_hadjustment()
+        if adj is not None:
+            adj.set_value(0.0)
         self.scroll.set_visible(n > 0)
         self.hint_lbl.set_visible(n > 0)
         self.close_all.widget.set_visible(n > 1)
@@ -817,16 +826,16 @@ class AppSwitcher:
 
         card = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=dp(6),
+            spacing=dp(8),
             css_classes=["ds-card"] + (["is-active"] if e["active"] else []),
             width_request=dp(self.CARD_W_DP),
         )
 
         # Felső kártya-fejléc: ikon + név + platform címke (Android/Linux/Web) + sarok X
-        head = Gtk.Box(spacing=dp(8), valign=Gtk.Align.CENTER, css_classes=["ds-card-head"])
-        head.append(self._resolve_icon_widget(e, 26))
+        head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER, css_classes=["ds-card-head"])
+        head.append(self._resolve_icon_widget(e, 32))
 
-        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1), hexpand=True, valign=Gtk.Align.CENTER)
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2), hexpand=True, valign=Gtk.Align.CENTER)
         title_row = Gtk.Box(spacing=dp(6), hexpand=True, valign=Gtk.Align.CENTER)
         if e["active"]:
             dot = Gtk.Box(css_classes=["ds-card-dot"], valign=Gtk.Align.CENTER)
@@ -850,7 +859,7 @@ class AppSwitcher:
 
         x_btn = Gtk.Button(css_classes=["ds-card-x"], valign=Gtk.Align.CENTER)
         x_btn.set_can_focus(False)
-        x_ic = pth_ds.Icon("nav_close", size_dp=16)
+        x_ic = pth_ds.Icon("nav_close", size_dp=18)
         x_ic.set_color(pal["dim"])
         self._card_x_icons.append(x_ic)
         x_btn.set_child(x_ic.widget)
@@ -938,10 +947,17 @@ class AppSwitcher:
     def _close_all(self):
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         pth_thumbs.clear_all()
+        pth_event_log.log_event("ui", "tap", "app_switcher", btn="close_all", screen="app_switcher")
 
         def work():
-            for e in build_window_entries(pth_toplevels.list_windows(), cfg_snap):
-                pth_toplevels.close_window(e)
+            _ram, entries = collect_switcher_snapshot(cfg_snap)
+            fixed = pth_android.is_fixed_window()
+            for e in entries:
+                pkg = str(e.get("android_pkg") or "").strip()
+                if pkg and fixed:
+                    pth_android.close_app(pkg, keep_hidden=True)
+                else:
+                    pth_toplevels.close_window(e)
             time.sleep(0.3)
             GLib.idle_add(lambda: (self.close(), False)[1])
 
