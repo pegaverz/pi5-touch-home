@@ -132,6 +132,7 @@ MOTION = {
     "press": 90,          # gombnyomás-effekt (enyhe zsugorodás/kiemelés)
     "splash_in": 150,     # Android indítókép beúszása
     "splash_fade": 180,   # Android indítókép elhalványulása
+    "app_exit": 200,      # Alkalmazás kilépési takaróréteg zsugorodása és elhalványulása
 }
 
 
@@ -713,6 +714,13 @@ window.ds-splash-win.ds.ds-dark { background: transparent; background-image: non
 .ds .ds-splash-title { font-size: 26px; font-weight: 700; font-stretch: condensed; }
 .ds .ds-splash-sub { font-size: 16px; font-weight: 400; }
 
+window.ds-exit-win,
+window.ds-exit-win.ds.ds-light,
+window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
+.ds .ds-exit-card { border-radius: 0px; }
+.ds .ds-exit-hdr { padding: 0px 14px; border-bottom: 1px solid transparent; }
+.ds .ds-exit-hdr-title { font-size: 16px; font-weight: 600; font-stretch: condensed; }
+
 .ds .ds-dock-frame.is-wg-0 { background: #2e6e58; }
 .ds .ds-dock-frame.is-wg-1 { background: #2f5d8a; }
 .ds .ds-dock-frame.is-wg-2 { background: #1b7375; }
@@ -929,6 +937,9 @@ COLORS = """
 {T} .ds-splash-bg {{ background: {sheet}; color: {fg}; }}
 {T} .ds-splash-title {{ color: {fg}; }}
 {T} .ds-splash-sub {{ color: {dim}; }}
+{T} .ds-exit-card {{ background: {sheet}; color: {fg}; }}
+{T} .ds-exit-hdr {{ background: {wm_active_bg}; color: {wm_fg}; border-top: 1px solid {wm_active_border}; border-left: 1px solid {wm_active_border}; border-right: 1px solid {wm_active_border}; border-bottom: none; }}
+{T} .ds-exit-hdr-title {{ color: {wm_fg}; }}
 {T} entry.ds-apps-search {{ background: {glass_inner}; border-color: {glass_line};
     color: {glass_fg}; caret-color: {glass_fg}; }}
 {T} entry.ds-apps-search:focus-within {{ border-color: {accent_mark}; }}
@@ -1172,6 +1183,14 @@ window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open .ds-splash-center {{
     animation: ds-splash-center-in {m["splash_in"]}ms {eo} forwards; }}
 window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-fading {{
     animation: ds-splash-out {m["splash_fade"]}ms {eo} forwards; }}
+
+/* Alkalmazás kilépési takaróréteg zsugorodása és elhalványulása */
+@keyframes ds-app-exit-out {{
+  from {{ opacity: 1; transform: translateY(0) scale(1); border-radius: 0px; }}
+  to {{ opacity: 0; transform: translateY(28px) scale(0.86); border-radius: 18px; }}
+}}
+window.ds-exit-win:not(.no-anim) .ds-exit-card.is-exiting {{
+    animation: ds-app-exit-out {m["app_exit"]}ms {ei} forwards; }}
 
 /* Animációk kikapcsolva: minden azonnali */
 .no-anim, .no-anim * {{

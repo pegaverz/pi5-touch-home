@@ -728,13 +728,14 @@ class AppSwitcher:
             self.plate.remove(ch)
             ch = nxt
 
-    def _populate(self):
+    def _populate(self, wins_snapshot=None):
         self._clear_plate()
         self.close_all.reset()
         self._load_gen += 1
         gen = self._load_gen
+        lw_fn = (lambda: list(wins_snapshot)) if wins_snapshot is not None else None
         if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
-            ram, entries = collect_switcher_snapshot(self.app.settings_dict())
+            ram, entries = collect_switcher_snapshot(self.app.settings_dict(), list_windows_fn=lw_fn)
             self._apply_populated(gen, ram, entries)
             return
         self.count_lbl.set_label("…")
@@ -745,7 +746,7 @@ class AppSwitcher:
         cfg_snap = copy.deepcopy(self.app.settings_dict())
 
         def work():
-            ram, entries = collect_switcher_snapshot(cfg_snap)
+            ram, entries = collect_switcher_snapshot(cfg_snap, list_windows_fn=lw_fn)
             ordered = pth_thumbs.sort_entries_mru(entries)
             GLib.idle_add(self._apply_populated, gen, ram, ordered)
             if ordered and not os.environ.get("PTH_TEST"):
@@ -1135,19 +1136,19 @@ class AppSwitcher:
             except Exception:
                 pass
 
-    def open(self):
+    def open(self, wins_snapshot=None, notify_nav=True):
         self._anim_gen += 1
         if self._close_tid:
             GLib.source_remove(self._close_tid)
             self._close_tid = 0
-        if hasattr(self.app, "nav") and self.app.nav is not None:
+        if notify_nav and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.on_switcher_open()
         self.set_theme(self.app.current_ds_theme())
         self.set_animations(bool((self.app.settings_dict().get("display") or {}).get("animations", True)))
         self.apply_nav_align()
         self.visible = True
         self._activated_once = False
-        self._populate()
+        self._populate(wins_snapshot=wins_snapshot)
         self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
         if not self._layer_mode:

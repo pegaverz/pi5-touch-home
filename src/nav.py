@@ -230,20 +230,20 @@ def _check_android_root_back(pkg_before):
     """Vissza küldése után ellenőrzi, hogy az Android app a gyökerén háttérbe lépett-e."""
     if os.environ.get("PTH_TEST") or pth_android is None or pth_toplevels is None:
         return False
-    time.sleep(0.28)
-    wins = pth_toplevels.list_windows()
-    wd_vis = [w for w in wins if is_android_app_id(w.get("app_id")) and not w.get("minimized")]
-    if not wd_vis:
-        return True
-    top_after = pth_android.top_android_package()
-    if top_after is None:
-        return False
-    top_l = str(top_after).strip().lower()
-    if top_l in _ANDROID_HOME_PKGS:
-        return True
-    if pkg_before and top_l != str(pkg_before).strip().lower():
-        open_pkgs = {p.lower() for p in pth_android.get_open_packages()}
-        if top_l in open_pkgs:
+    open_pkgs = {p.lower() for p in pth_android.get_open_packages()}
+    for _ in range(6):
+        time.sleep(0.045)
+        wins = pth_toplevels.list_windows()
+        wd_vis = [w for w in wins if is_android_app_id(w.get("app_id")) and not w.get("minimized")]
+        if not wd_vis:
+            return True
+        top_after = pth_android.top_android_package()
+        if top_after is None:
+            continue
+        top_l = str(top_after).strip().lower()
+        if top_l in _ANDROID_HOME_PKGS:
+            return True
+        if pkg_before and top_l != str(pkg_before).strip().lower() and top_l in open_pkgs:
             return True
     return False
 

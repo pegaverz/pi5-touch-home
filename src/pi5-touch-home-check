@@ -102,6 +102,7 @@ REQ_FILES=(
     "$APP/android.py"
     "$APP/android_header.py"
     "$APP/android_splash.py"
+    "$APP/app_exit.py"
     "$APP/window_thumbs.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"

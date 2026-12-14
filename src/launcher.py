@@ -282,6 +282,7 @@ def _optional_import(mod_name):
 _PERF_T_MOD0 = time.perf_counter()
 pth_android_header = _optional_import("android_header")
 pth_android_splash = _optional_import("android_splash")
+pth_app_exit = _optional_import("app_exit")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
@@ -1415,6 +1416,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
+            lambda: getattr(self, "app_exit", None) and self.app_exit.close(),
             lambda: (
                 getattr(self, "brightness_ctl", None)
                 and getattr(self.brightness_ctl, "gamma", None)
@@ -1686,6 +1688,13 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.android_splash = None
+        self.app_exit = None
+        if pth_app_exit is not None:
+            try:
+                self.app_exit = pth_app_exit.AppExitCover(self)
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.app_exit = None
         self.mpris = None
         if pth_mpris is not None:
             try:
@@ -2187,6 +2196,8 @@ class Launcher(Gtk.Application):
             self.android_header.set_theme(ds_theme)
         if getattr(self, "android_splash", None) is not None:
             self.android_splash.set_theme(ds_theme)
+        if getattr(self, "app_exit", None) is not None:
+            self.app_exit.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._sync_waybar_style(ds_theme, preset)
         c = pth_theme.build_palette(ground, preset)
@@ -2244,6 +2255,8 @@ class Launcher(Gtk.Application):
             self.toast.set_animations(on)
         if getattr(self, "android_splash", None) is not None:
             self.android_splash.set_animations(on)
+        if getattr(self, "app_exit", None) is not None:
+            self.app_exit.set_animations(on)
         if self.win:
             if on:
                 self.win.remove_css_class("no-anim")
@@ -2406,6 +2419,8 @@ class Launcher(Gtk.Application):
         }
         self._android_launch_state = launch_state
 
+        if getattr(self, "app_exit", None) is not None:
+            self.app_exit.cancel()
         splash = getattr(self, "android_splash", None) if fixed else None
         sgen = None
         if splash is not None:
@@ -2568,7 +2583,10 @@ class Launcher(Gtk.Application):
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "app_switcher", None) is not None:
-            self.app_switcher.toggle()
+            if not self.app_switcher.is_visible() and getattr(self, "nav", None) is not None:
+                self.nav.open_switcher_with_cover()
+            else:
+                self.app_switcher.toggle()
 
     def _open_quick_settings(self):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():

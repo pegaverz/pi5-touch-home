@@ -25,6 +25,7 @@ import threading
 import time
 
 import android as pth_android
+import app_exit as pth_app_exit
 import event_log as pth_event_log
 import toplevels as pth_toplevels
 import window_thumbs as pth_thumbs
@@ -656,6 +657,12 @@ class NavigationController:
         if splash is not None:
             splash.cancel()
 
+    def _cancel_exit_cover(self):
+        self._exit_seq = getattr(self, "_exit_seq", 0) + 1
+        exit_cover = getattr(self.app, "app_exit", None)
+        if exit_cover is not None:
+            exit_cover.cancel()
+
     def _activate_app_dest(self, dest):
         app_key = str(dest.get("app_key") or "")
         pkg = str(dest.get("package") or "")
@@ -684,26 +691,128 @@ class NavigationController:
     # ---- nyilvános hívási pontok ----
     def _capture_fg_thumb(self, wins=None, sync=False):
         if os.environ.get("PTH_TEST"):
-            return
+            return ""
         try:
             splash = getattr(self.app, "android_splash", None)
             if splash is not None and splash.is_active():
-                return
+                return ""
             w = pth_toplevels.active_window(wins if wins is not None else self._current_windows())
             if not w or w.get("minimized"):
-                return
+                return ""
             aid = str(w.get("app_id") or "").strip()
             if not aid or pth_toplevels.is_ignored_window(aid, w.get("title")):
-                return
+                return ""
             k = pth_thumbs.thumb_key(aid)
             if k:
                 pth_thumbs.record_mru(k)
                 if sync:
-                    pth_thumbs.capture_window(k, app_id=aid, is_active=True)
-                else:
-                    pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
+                    return pth_thumbs.capture_window(k, app_id=aid, is_active=True) or ""
+                pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
         except Exception:
             pass
+        return ""
+
+    def _exit_info_for_fg(self, fg, app_key="", wins=None):
+        w = None
+        for cand in (wins or ()):
+            if not pth_toplevels.is_ignored_window(cand.get("app_id"), cand.get("title")) and not cand.get("minimized"):
+                if cand.get("active"):
+                    w = cand
+                    break
+                if w is None:
+                    w = cand
+        aid = str((fg or {}).get("app_id") or (w or {}).get("app_id") or "").strip()
+        pkg = str((fg or {}).get("package") or "").strip()
+        if not pkg and app_key.startswith("android:"):
+            pkg = app_key.split(":", 1)[1].strip()
+        if not pkg and aid.lower().startswith("waydroid."):
+            pkg = aid.split(".", 1)[1].strip()
+        k = pth_thumbs.thumb_key(aid, pkg) or app_key
+        is_andr = bool(pkg or pth_toplevels.is_android_app_id(aid))
+        has_hdr = bool(is_andr and pth_android.is_fixed_window())
+        full_cov = bool((w or {}).get("fullscreen", False))
+        title = str((w or {}).get("title") or "").strip()
+        return {
+            "key": k, "app_id": aid, "pkg": pkg, "title": title,
+            "has_header": has_hdr, "full_cover": full_cov,
+        }
+
+    def _run_with_exit_cover(self, fg, app_key="", wins=None, action_name="exit",
+                             capture_before=True, allow_cached=True, pre_texture=None,
+                             on_covered=None, hide_fn=None, on_done=None):
+        """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés."""
+        exit_cover = getattr(self.app, "app_exit", None)
+        use_cover = (
+            fg is not None
+            and exit_cover is not None
+            and getattr(exit_cover, "_layer_mode", False)
+            and not os.environ.get("PTH_TEST")
+            and GLib is not None
+        )
+        if not use_cover:
+            if callable(on_covered):
+                on_covered()
+            if callable(hide_fn):
+                def _plain():
+                    if capture_before:
+                        self._capture_fg_thumb(wins=wins, sync=True)
+                    hide_fn()
+                    if callable(on_done) and GLib is not None:
+                        GLib.idle_add(lambda: (on_done(), False)[1])
+                if not os.environ.get("PTH_TEST"):
+                    threading.Thread(target=_plain, daemon=True).start()
+                else:
+                    _plain()
+            elif callable(on_done):
+                on_done()
+            return
+
+        info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
+        seq = getattr(self, "_exit_seq", 0) + 1
+        self._exit_seq = seq
+
+        def _present_cover(cap_path=""):
+            if seq != getattr(self, "_exit_seq", 0):
+                return
+            pv_path = cap_path or (pth_thumbs.get_thumb_path(info["key"]) if (allow_cached and info["key"]) else "")
+
+            def _after_commit(egen):
+                if callable(on_covered):
+                    on_covered()
+                if callable(hide_fn):
+                    def _bg_hide():
+                        hide_fn()
+                        GLib.idle_add(lambda: (
+                            on_done() if callable(on_done) else None,
+                            exit_cover.reveal(egen),
+                            False,
+                        )[2])
+                    threading.Thread(target=_bg_hide, daemon=True).start()
+                else:
+                    if callable(on_done):
+                        on_done()
+                    exit_cover.reveal(egen)
+
+            exit_cover.show_cover(
+                app_key=info["key"],
+                app_id=info["app_id"],
+                pkg=info["pkg"],
+                title=info["title"],
+                texture=pre_texture,
+                preview_path=pv_path,
+                has_header=info["has_header"],
+                full_cover=info["full_cover"],
+                action=action_name,
+                on_committed=_after_commit,
+            )
+
+        if capture_before:
+            def _bg_cap():
+                cap = self._capture_fg_thumb(wins=wins, sync=True)
+                GLib.idle_add(lambda: (_present_cover(cap), False)[1])
+            threading.Thread(target=_bg_cap, daemon=True).start()
+        else:
+            _present_cover("")
 
     def go_home(self, reason="home_btn", minimize_windows=True):
         self._cancel_android_splash()
@@ -711,21 +820,32 @@ class NavigationController:
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows() if (minimize_windows and not os.environ.get("PTH_TEST")) else None
+        fg = self._detect_foreground_app(wins) if wins is not None else None
         self.state.go_home(reason=reason)
-        if getattr(self.app, "android_header", None) is not None:
-            self.app.android_header.hide_immediate()
-        self.app._show_raw("home", push=False, preserve_scroll=False)
-        if minimize_windows and not os.environ.get("PTH_TEST"):
-            def work():
-                # Előbb pillanatkép a még látható ablakról, csak utána minimalizálás
-                self._capture_fg_thumb(wins=wins, sync=True)
-                pth_toplevels.minimize_all_app_windows()
-                if GLib is not None:
-                    GLib.idle_add(lambda: (self._focus_launcher_window(), False)[1])
-            threading.Thread(target=work, daemon=True).start()
-        else:
+        if not minimize_windows or os.environ.get("PTH_TEST"):
+            if getattr(self.app, "android_header", None) is not None:
+                self.app.android_header.hide_immediate()
+            self.app._show_raw("home", push=False, preserve_scroll=False)
             self._capture_fg_thumb()
             self._focus_launcher_window()
+            self.persist_state()
+            return
+
+        def _covered():
+            if getattr(self.app, "android_header", None) is not None:
+                self.app.android_header.hide_immediate()
+            self.app._show_raw("home", push=False, preserve_scroll=False)
+
+        self._run_with_exit_cover(
+            fg,
+            app_key=(fg or {}).get("app_key") or "",
+            wins=wins,
+            action_name=f"home:{reason}",
+            capture_before=True,
+            on_covered=_covered,
+            hide_fn=pth_toplevels.minimize_all_app_windows,
+            on_done=self._focus_launcher_window,
+        )
         self.persist_state()
 
     def show_page(self, page, path="", push=True, reason="ui", preserve_scroll=False, scroll_y=None):
@@ -758,6 +878,7 @@ class NavigationController:
         self.persist_state()
 
     def note_app_launch(self, app_key, app_id="", package="", source="ui", scroll_y=None):
+        self._cancel_exit_cover()
         self._capture_fg_thumb()
         k = pth_thumbs.thumb_key(app_id, package)
         if k:
@@ -776,6 +897,37 @@ class NavigationController:
         self._suppress_win_until = 0.0
         self.persist_state()
 
+    def open_switcher_with_cover(self):
+        """Appváltó megnyitása: előtér-appnál közös kilépési takarással és animációval."""
+        self._cancel_android_splash()
+        if getattr(self.app, "app_switcher", None) is None:
+            return
+        if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
+            self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
+        wins = self._current_windows() if not os.environ.get("PTH_TEST") else None
+        fg = self._detect_foreground_app(wins) if wins is not None else self._detect_foreground_app()
+        if fg is None or os.environ.get("PTH_TEST"):
+            self.app.app_switcher.open(wins_snapshot=wins)
+            return
+        self._suppress_win_until = time.monotonic() + 2.0
+        self.state.open_overlay("app_switcher", active_app_override=fg)
+        self.persist_state()
+
+        def _covered():
+            if getattr(self.app, "android_header", None) is not None:
+                self.app.android_header.hide_immediate()
+            self.app.app_switcher.open(wins_snapshot=wins, notify_nav=False)
+
+        self._run_with_exit_cover(
+            fg,
+            app_key=fg.get("app_key") or "",
+            wins=wins,
+            action_name="app_switcher",
+            capture_before=True,
+            on_covered=_covered,
+            hide_fn=pth_toplevels.minimize_all_app_windows,
+        )
+
     def on_switcher_open(self):
         self._cancel_android_splash()
         if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
@@ -785,10 +937,12 @@ class NavigationController:
         self.persist_state()
 
     def on_switcher_close(self):
+        self._cancel_exit_cover()
         self.state.close_overlay("app_switcher")
         self.persist_state()
 
     def activate_from_switcher(self, entry):
+        self._cancel_exit_cover()
         pkg = str(entry.get("android_pkg") or "").strip()
         aid = str(entry.get("real_app_id") or entry.get("app_id") or "").strip()
         if pkg:
@@ -815,32 +969,55 @@ class NavigationController:
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         live = self._live_app_keys(wins)
         res = self.state.minimize_app(app_key=app_key, live_app_keys=live, reason=f"minimize:{source}")
-        if getattr(self.app, "android_header", None) is not None:
-            self.app.android_header.hide_immediate()
-        if res["dest"]["kind"] == "launcher":
-            self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
-            if not os.environ.get("PTH_TEST"):
-                def work():
-                    self._capture_fg_thumb(wins=wins, sync=True)
-                    pth_toplevels.minimize_all_app_windows()
-                    if GLib is not None:
-                        GLib.idle_add(lambda: (self._focus_launcher_window(), False)[1])
-                threading.Thread(target=work, daemon=True).start()
-        else:
-            # Vissza az origin appra (pl. Appváltóból váltottunk másik appra)
-            if not os.environ.get("PTH_TEST") and fg:
-                def work_switch():
-                    self._capture_fg_thumb(wins=wins, sync=True)
-                    if fg["app_key"].startswith("android:") and not res["dest"]["app_key"].startswith("android:"):
-                        pth_toplevels.minimize_android_windows()
-                    elif fg.get("app_id"):
-                        pth_toplevels.minimize_window({"app_id": fg["app_id"]})
-                    self._activate_app_dest(res["dest"])
-                threading.Thread(target=work_switch, daemon=True).start()
-            else:
-                self._activate_app_dest(res["dest"])
         if hasattr(self.app, "m") and hasattr(self.app.m, "set_osk_visible"):
             self.app.m.set_osk_visible(False)
+
+        if res["dest"]["kind"] == "launcher":
+            def _covered():
+                if getattr(self.app, "android_header", None) is not None:
+                    self.app.android_header.hide_immediate()
+                self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
+
+            if os.environ.get("PTH_TEST"):
+                _covered()
+                return
+            self._run_with_exit_cover(
+                fg,
+                app_key=app_key,
+                wins=wins,
+                action_name=f"minimize:{source}",
+                capture_before=True,
+                on_covered=_covered,
+                hide_fn=pth_toplevels.minimize_all_app_windows,
+                on_done=self._focus_launcher_window,
+            )
+        else:
+            # Vissza az origin appra (pl. Appváltóból váltottunk másik appra)
+            if os.environ.get("PTH_TEST") or not fg:
+                if getattr(self.app, "android_header", None) is not None:
+                    self.app.android_header.hide_immediate()
+                self._activate_app_dest(res["dest"])
+                return
+
+            def _hide_fg():
+                if fg["app_key"].startswith("android:") and not res["dest"]["app_key"].startswith("android:"):
+                    pth_toplevels.minimize_android_windows()
+                elif fg.get("app_id"):
+                    pth_toplevels.minimize_window({"app_id": fg["app_id"]})
+
+            self._run_with_exit_cover(
+                fg,
+                app_key=app_key,
+                wins=wins,
+                action_name=f"minimize_switch:{source}",
+                capture_before=True,
+                on_covered=lambda: (
+                    self.app.android_header.hide_immediate()
+                    if getattr(self.app, "android_header", None) is not None else None
+                ),
+                hide_fn=_hide_fg,
+                on_done=lambda: self._activate_app_dest(res["dest"]),
+            )
 
     def close_active(self, source="ui"):
         self._cancel_android_splash()
@@ -850,63 +1027,97 @@ class NavigationController:
         wins = self._current_windows()
         fg = self._detect_foreground_app(wins)
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
+        info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
+        pre_tex = None
+        if info["key"] and not os.environ.get("PTH_TEST"):
+            pre_tex = pth_app_exit.load_texture_from_path(pth_thumbs.get_thumb_path(info["key"]))
         if app_key:
             pth_thumbs.delete_thumb(app_key)
         live = self._live_app_keys(wins)
         res = self.state.close_app(app_key=app_key, live_app_keys=live, reason=f"close:{source}")
-        if getattr(self.app, "android_header", None) is not None:
-            self.app.android_header.hide_immediate()
-
         dest = res["dest"]
         going_launcher = (dest.get("kind") == "launcher")
-        if going_launcher:
-            self._apply_launcher_dest(dest, preserve_scroll=res["preserve_scroll"])
 
-        if not os.environ.get("PTH_TEST"):
-            def work():
-                if app_key.startswith("android:"):
-                    pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
-                    if pth_android.valid_package(pkg):
-                        pth_android.close_app(pkg, keep_hidden=True)
-                    else:
-                        pth_android.close_active()
-                elif fg and fg.get("app_id"):
-                    pth_toplevels.close_window({"app_id": fg["app_id"]})
-                if going_launcher:
-                    pth_toplevels.minimize_all_app_windows()
-                    if GLib is not None:
-                        GLib.idle_add(lambda: (
-                            self._focus_launcher_window(),
-                            self.app.android_header.refresh() if getattr(self.app, "android_header", None) else None,
-                            False,
-                        )[2])
+        def _covered():
+            if getattr(self.app, "android_header", None) is not None:
+                self.app.android_header.hide_immediate()
+            if going_launcher:
+                self._apply_launcher_dest(dest, preserve_scroll=res["preserve_scroll"])
+
+        if os.environ.get("PTH_TEST"):
+            _covered()
+            if not going_launcher:
+                self._activate_app_dest(dest)
+            return
+
+        def _do_close():
+            if app_key.startswith("android:"):
+                pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
+                if pth_android.valid_package(pkg):
+                    pth_android.close_app(pkg, keep_hidden=True)
                 else:
-                    self._activate_app_dest(dest)
+                    pth_android.close_active()
+            elif fg and fg.get("app_id"):
+                pth_toplevels.close_window({"app_id": fg["app_id"]})
+            if going_launcher:
+                pth_toplevels.minimize_all_app_windows()
 
-            threading.Thread(target=work, daemon=True).start()
-        elif not going_launcher:
-            self._activate_app_dest(dest)
+        def _done():
+            if going_launcher:
+                self._focus_launcher_window()
+                if getattr(self.app, "android_header", None) is not None:
+                    self.app.android_header.refresh()
+            else:
+                self._activate_app_dest(dest)
+
+        self._run_with_exit_cover(
+            fg,
+            app_key=app_key,
+            wins=wins,
+            action_name=f"close:{source}",
+            capture_before=False,
+            allow_cached=(pre_tex is not None),
+            pre_texture=pre_tex,
+            on_covered=_covered,
+            hide_fn=_do_close,
+            on_done=_done,
+        )
 
     def return_to_origin_for(self, app_key, reason="app_back_root"):
         """Külső esemény (pl. Android gyökér-Vissza) után visszatér az app originjére."""
+        self._cancel_android_splash()
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
+        fg = self._detect_foreground_app(wins)
         live = self._live_app_keys(wins)
         key = str(app_key or (self.state.active_app or {}).get("app_key") or "").strip()
         res = self.state.app_back_root(app_key=key, live_app_keys=live)
-        if getattr(self.app, "android_header", None) is not None:
-            self.app.android_header.hide_immediate()
+
         if res["dest"]["kind"] == "launcher":
-            self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
-            if not os.environ.get("PTH_TEST"):
-                def work():
-                    pth_toplevels.minimize_all_app_windows()
-                    if GLib is not None:
-                        GLib.idle_add(lambda: (self._focus_launcher_window(), False)[1])
-                threading.Thread(target=work, daemon=True).start()
+            def _covered():
+                if getattr(self.app, "android_header", None) is not None:
+                    self.app.android_header.hide_immediate()
+                self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
+
+            if os.environ.get("PTH_TEST"):
+                _covered()
+                return
+            self._run_with_exit_cover(
+                fg or {"app_key": key, "app_id": ""},
+                app_key=key,
+                wins=wins,
+                action_name=reason,
+                capture_before=False,
+                allow_cached=True,
+                on_covered=_covered,
+                hide_fn=pth_toplevels.minimize_all_app_windows,
+                on_done=self._focus_launcher_window,
+            )
         else:
+            if getattr(self.app, "android_header", None) is not None:
+                self.app.android_header.hide_immediate()
             self._activate_app_dest(res["dest"])
 
     def handle_launcher_back(self, reason="back"):

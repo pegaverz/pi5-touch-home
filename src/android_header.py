@@ -509,10 +509,10 @@ class AndroidHeader:
     def _on_minimize(self, *_):
         """Lerakás gomb: központi navigáción át lerakja az Android-ablakot és az originre tér vissza."""
         pth_event_log.log_event("ui", "tap", "android_header", btn="minimize", screen="android_header")
-        self.hide_immediate()
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.minimize_active(source="android_header")
             return
+        self.hide_immediate()
 
         def work():
             if self._active_win is not None and not os.environ.get("PTH_TEST"):
@@ -530,10 +530,10 @@ class AndroidHeader:
     def _on_close(self, *_):
         """Bezárás gomb: csak az adott Android-appot zárja be és az originre tér vissza."""
         pth_event_log.log_event("ui", "tap", "android_header", btn="close", screen="android_header")
-        self.hide_immediate()
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.close_active(source="android_header")
             return
+        self.hide_immediate()
         rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
 
         def work():
@@ -667,7 +667,8 @@ class AndroidHeader:
         except Exception:
             pass
         splash = getattr(self.app, "android_splash", None)
-        if splash is not None and splash.is_blocking_header():
+        exit_cover = getattr(self.app, "app_exit", None)
+        if (splash is not None and splash.is_blocking_header()) or (exit_cover is not None and exit_cover.is_active()):
             return
         sw_open = bool(getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible())
         qs_open = bool(getattr(self.app, "quick_settings", None) and self.app.quick_settings.is_visible())
