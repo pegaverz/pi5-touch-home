@@ -12,6 +12,7 @@ import os
 import subprocess
 import time
 
+import settings as pth_settings
 import toplevels as pth_toplevels
 
 try:
@@ -141,7 +142,7 @@ class FullscreenEdgeWatch:
             self._cli = None
             self._watch_id = 0
             return False
-        if changed or True:
+        if changed:
             self._set_active(has_fullscreen_window(self._cli.snapshot()))
         if self._cli.finished:
             self._cli.close_conn()
@@ -167,6 +168,22 @@ class FullscreenEdgeWatch:
             if self.win is not None:
                 self.win.set_visible(True)
 
+    def stop(self):
+        """Leállítja a Wayland figyelőt és bezárja az élcsík ablakát (tiszta leállítás)."""
+        wid, self._watch_id = self._watch_id, 0
+        if wid and GLib is not None:
+            try:
+                GLib.source_remove(wid)
+            except Exception:
+                pass
+        cli, self._cli = self._cli, None
+        if cli is not None:
+            try:
+                cli.close_conn()
+            except Exception:
+                pass
+        self._set_active(False)
+
     def _on_pointer(self, ctl, _x, _y):
         if not self._active:
             return
@@ -180,12 +197,8 @@ class FullscreenEdgeWatch:
         # A csíkot nem rejtjük el a mutató alatt: a teljes képernyő tényleges vége (toplevel
         # esemény) szünteti meg, addig a TRIGGER_COOLDOWN_S véd az ismételt kiváltás ellen
         try:
-            subprocess.Popen(
+            pth_settings.spawn_detached(
                 ["python3", os.path.join(HERE, "nav.py"), "edge-bottom"],
-                start_new_session=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
             )
         except OSError:
             pass

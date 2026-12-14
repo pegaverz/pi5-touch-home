@@ -15,7 +15,17 @@ set -euo pipefail
 
 [ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo bash $0"; exit 1; }
 U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
+[[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$U" != "root" ] || {
+    echo "Érvénytelen felhasználónév: $U" >&2; exit 1
+}
 H="$(getent passwd "$U" | cut -d: -f6)"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ ! -L "$H" ] && [ -d "$H" ] || {
+    echo "Érvénytelen felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
+H="$(realpath -e -- "$H")"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ -d "$H" ] || {
+    echo "Érvénytelen kanonikus felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
 IMG=/etc/waydroid-extra/images
 STATE=/var/lib/pi5-touch-home
 
@@ -103,7 +113,21 @@ if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then
 else
     python3 "$(cd "$(dirname "$0")" && pwd)/src/android.py" ensure-props --home "$H" >/dev/null 2>&1 || true
 fi
-systemctl enable --now waydroid-container
+# Ugyanaz a feltétel, mint a setup.sh-ban és a config.sh-ban: D-Bus aktiválásnál első
+# használatkor indul (gyorsabb boot), különben marad a rendszerindításkori indulás.
+if [ -f "${PTH_WAYDROID_DBUS_SVC:-/usr/share/dbus-1/system-services/id.waydro.Container.service}" ]; then
+    if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null || true)" = enabled ]; then
+        systemctl disable waydroid-container.service >/dev/null 2>&1 || true
+        CHANGES_LIST="$STATE/disabled-units"
+        if [ -f "$CHANGES_LIST" ]; then
+            grep -qxF -- "disable waydroid-container.service" "$CHANGES_LIST" ||
+                echo "disable waydroid-container.service" >> "$CHANGES_LIST"
+        fi
+    fi
+    echo "  waydroid-container: első használatkor indul (D-Bus aktiválás, gyorsabb boot)"
+else
+    systemctl enable --now waydroid-container.service
+fi
 
 echo
 echo "Kész. A zip fájlokat törölheted:  rm ~/lineage-*.zip"

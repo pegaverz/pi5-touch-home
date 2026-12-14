@@ -1,0 +1,644 @@
+"""Az android.fixed_window (fix, mindig teljes méretű ablak) logika egységtesztjei – mindkét állásra."""
+import json
+import os
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+import _helpers  # noqa: F401
+import android
+import android_header
+import android_sleep
+import app_switcher
+import display
+import fullscreen_watch
+import nav
+import settings
+import splitter
+import toast
+from test_templates import template
+
+
+class TestAndroidFixedWindowSettings(unittest.TestCase):
+    def test_default_is_on_and_preserves_existing(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "settings.json")
+            cfg = settings.load(p)
+            self.assertTrue(cfg["android"]["fixed_window"])
+            self.assertTrue(android.is_fixed_window(settings_path=p))
+
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": False}}, f)
+            cfg2 = settings.load(p)
+            self.assertFalse(cfg2["android"]["fixed_window"])
+            self.assertFalse(android.is_fixed_window(settings_path=p))
+
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": True}}, f)
+            cfg_on = settings.load(p)
+            self.assertTrue(cfg_on["android"]["fixed_window"])
+            self.assertTrue(android.is_fixed_window(settings_path=p))
+
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": "yes"}}, f)
+            cfg3 = settings.load(p)
+            self.assertTrue(cfg3["android"]["fixed_window"])
+
+
+class TestAndroidWindowModes(unittest.TestCase):
+    def test_app_mode_and_expected_dimensions_both_states(self):
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, "settings.json")
+            os.makedirs(os.path.join(d, ".config/pi5-touch-home/labwc"), exist_ok=True)
+            os.makedirs(os.path.join(d, ".config/pi5-touch-home/waybar"), exist_ok=True)
+            with open(os.path.join(d, ".config/pi5-touch-home/display.json"), "w", encoding="utf-8") as f:
+                json.dump({"mode": "1280x720", "scale_factor": 1.0}, f)
+            with open(os.path.join(d, ".config/pi5-touch-home/waybar/config.jsonc"), "w", encoding="utf-8") as f:
+                json.dump({"height": 56}, f)
+            with open(os.path.join(d, ".config/pi5-touch-home/labwc/themerc-override"), "w", encoding="utf-8") as f:
+                f.write("window.button.height: 44\nwindow.titlebar.padding.height: 0\n")
+
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            old_sp = os.environ.get("PTH_SETTINGS")
+            st_p = os.path.join(d, "android-window.json")
+            os.environ["PTH_ANDROID_STATE"] = st_p
+            os.environ["PTH_SETTINGS"] = sp
+            try:
+                # 1. Kapcsoló KI: tiszteli a portrait módot
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump({"android": {"fixed_window": False, "app_modes": {"com.example.app": "portrait"}}}, f)
+                android.set_runtime_state("com.example.app", "portrait", home_dir=d)
+                self.assertEqual(android.app_window_mode("com.example.app", settings_path=sp, home_dir=d), "portrait")
+                mode, cw, ch = android.app_window_geometry("com.example.app", settings_path=sp, home_dir=d)
+                self.assertEqual(mode, "portrait")
+                self.assertLess(cw, 1280)
+                self.assertEqual(ch, 620)
+                self.assertEqual(android.expected_dimensions(home_dir=d), (cw, 620, False))
+
+                # 2. Kapcsoló BE: mindig teljes méret, nem maximalizált (declarative MoveTo+ResizeTo)
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump({"android": {"fixed_window": True, "app_modes": {"com.example.app": "portrait"}}}, f)
+                self.assertEqual(android.app_window_mode("com.example.app", settings_path=sp, home_dir=d), "landscape")
+                mode2, cw2, ch2 = android.app_window_geometry("com.example.app", settings_path=sp, home_dir=d)
+                self.assertEqual((mode2, cw2, ch2), ("landscape", 1280, 620))
+                self.assertEqual(android.expected_dimensions(home_dir=d, settings_path=sp), (1280, 620, False))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+                if old_sp is None:
+                    os.environ.pop("PTH_SETTINGS", None)
+                else:
+                    os.environ["PTH_SETTINGS"] = old_sp
+
+
+class TestDisplayWindowRules(unittest.TestCase):
+    def test_window_rules_both_states_and_valid_rc_xml(self):
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, "settings.json")
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": False}}, f)
+            off_xml = display.android_window_rules_xml(1280, 720, 56, bar_h=44, settings_path=sp)
+            self.assertIn('serverDecoration="yes"', off_xml)
+            self.assertNotIn("fixedPosition", off_xml)
+
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": True}}, f)
+            on_xml_720 = display.android_window_rules_xml(1280, 720, 56, bar_h=44, settings_path=sp)
+            self.assertIn('serverDecoration="no"', on_xml_720)
+            self.assertIn('fixedPosition="yes"', on_xml_720)
+            self.assertIn('<action name="UnMaximize" />', on_xml_720)
+            self.assertIn('<action name="MoveTo" x="0" y="44" />', on_xml_720)
+            self.assertIn('<action name="ResizeTo" width="1280" height="620" />', on_xml_720)
+
+            on_xml_1080 = display.android_window_rules_xml(1920, 1080, 84, bar_h=66, border_px=2, settings_path=sp)
+            self.assertIn('<action name="MoveTo" x="0" y="66" />', on_xml_1080)
+            self.assertIn('<action name="ResizeTo" width="1920" height="930" />', on_xml_1080)
+
+            tpl = template("labwc/rc.xml")
+            full = (
+                tpl.replace("<!--APP-KEYBINDS-->", "")
+                   .replace("<!--ANDROID-KEYBINDS-->", "")
+                   .replace("<!--ANDROID-WINDOW-RULES-->", on_xml_720)
+            )
+            root = ET.fromstring(full)
+            rules = [r for r in root.iter("windowRule") if r.get("identifier") == "waydroid*"]
+            self.assertEqual(len(rules), 1)
+            self.assertEqual(rules[0].get("serverDecoration"), "no")
+            self.assertEqual(rules[0].get("fixedPosition"), "yes")
+            kb = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1, settings_path=sp)
+            self.assertIn('key="W-A-x"', kb)
+            self.assertIn('<action name="SetDecorations" decorations="none" />', kb)
+            self.assertIn('<action name="MoveTo" x="0" y="44" />', kb)
+            self.assertIn('<action name="ResizeTo" width="1280" height="620" />', kb)
+            self.assertIn('<action name="If">', kb)
+
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": False}}, f)
+            kb_off = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1, settings_path=sp)
+            self.assertIn('<action name="SetDecorations" decorations="full" />', kb_off)
+            self.assertIn('<action name="ResizeTo" width="1280" height="619" />', kb_off)
+
+
+class TestFullscreenAndNavInFixedMode(unittest.TestCase):
+    def test_fullscreen_uses_prep_and_restore_when_fixed(self):
+        class DummyCli:
+            def __init__(self):
+                self.calls = []
+
+            def set_fullscreen(self, wid, on=True):
+                self.calls.append((wid, on))
+                return True
+
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, "settings.json")
+            old_sp = os.environ.get("PTH_SETTINGS")
+            old_test = os.environ.get("PTH_TEST")
+            os.environ["PTH_SETTINGS"] = sp
+            os.environ.pop("PTH_TEST", None)
+            prep_calls = []
+            rest_calls = []
+            orig_prep = android.prepare_fullscreen_geometry
+            orig_rest = android.restore_window_mode
+            android.prepare_fullscreen_geometry = lambda wait_s=0.4, app_id=None: prep_calls.append(wait_s) or True
+            android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
+            try:
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump({"android": {"fixed_window": True}}, f)
+                cli = DummyCli()
+                win = {"id": 7, "app_id": "waydroid.com.android.vending"}
+                self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
+                self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
+                self.assertEqual(cli.calls, [(7, True), (7, False)])
+                self.assertEqual(prep_calls, [0.4])
+                self.assertEqual(rest_calls, [True])
+                self.assertEqual(fullscreen_watch._enter_blocked_now((1280, 620)), (False, ""))
+            finally:
+                android.prepare_fullscreen_geometry = orig_prep
+                android.restore_window_mode = orig_rest
+                if old_sp is None:
+                    os.environ.pop("PTH_SETTINGS", None)
+                else:
+                    os.environ["PTH_SETTINGS"] = old_sp
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+
+    def test_nav_exit_fullscreen_restores_fixed_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, "settings.json")
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": True}}, f)
+            old_sp = os.environ.get("PTH_SETTINGS")
+            old_test = os.environ.get("PTH_TEST")
+            old_rd = os.environ.get("XDG_RUNTIME_DIR")
+            os.environ["PTH_SETTINGS"] = sp
+            os.environ["XDG_RUNTIME_DIR"] = d
+            os.environ.pop("PTH_TEST", None)
+            rest_calls = []
+            fs_calls = []
+            orig_rest = android.restore_window_mode
+            orig_set_fs = nav.pth_toplevels.set_window_fullscreen
+            android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
+            nav.pth_toplevels.set_window_fullscreen = lambda win, on=False: fs_calls.append((win.get("app_id"), on)) or True
+            try:
+                rc = nav.exit_fullscreen({"id": 1, "app_id": "waydroid.com.google.android.youtube"})
+                self.assertEqual(rc, 0)
+                self.assertEqual(fs_calls, [("waydroid.com.google.android.youtube", False)])
+                self.assertEqual(rest_calls, [True])
+            finally:
+                android.restore_window_mode = orig_rest
+                nav.pth_toplevels.set_window_fullscreen = orig_set_fs
+                if old_sp is None:
+                    os.environ.pop("PTH_SETTINGS", None)
+                else:
+                    os.environ["PTH_SETTINGS"] = old_sp
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+                if old_rd is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = old_rd
+
+
+class TestSplitterExcludesAndroid(unittest.TestCase):
+    def test_pick_partner_respects_allow_android(self):
+        wins = [
+            {"id": 1, "app_id": "chromium", "title": "Böngésző", "active": True, "minimized": False},
+            {"id": 2, "app_id": "waydroid.com.android.vending", "title": "Play", "active": False, "minimized": False},
+            {"id": 3, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": False, "minimized": False},
+        ]
+        self.assertEqual(splitter.pick_partner(wins, 1, allow_android=True)["id"], 3)
+        wins_no_lin = [wins[0], wins[1]]
+        self.assertEqual(splitter.pick_partner(wins_no_lin, 1, allow_android=True)["id"], 2)
+        self.assertIsNone(splitter.pick_partner(wins_no_lin, 1, allow_android=False))
+        self.assertEqual(splitter.pick_partner(wins, 1, allow_android=False)["id"], 3)
+
+
+class TestFixedModeButtonsAndToast(unittest.TestCase):
+    def test_maximize_btn_both_states_and_toast(self):
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, "settings.json")
+            toasts = []
+            toggles = []
+            orig_toast = toast.show_remote
+            orig_toggle = android.toggle_window
+            toast.show_remote = lambda msg, timeout=2.0: toasts.append(msg) or True
+            android.toggle_window = lambda home_dir=None: toggles.append(home_dir) or True
+            try:
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump({"android": {"fixed_window": False}}, f)
+                self.assertTrue(android.maximize_btn(home_dir=d, settings_path=sp))
+                self.assertEqual(toggles, [d])
+                self.assertEqual(toasts, [])
+
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump({"android": {"fixed_window": True}}, f)
+                self.assertTrue(android.maximize_btn(home_dir=d, settings_path=sp))
+                self.assertEqual(toggles, [d])
+                self.assertEqual(toasts, [toast.ANDROID_FIXED_UNAVAILABLE_MSG])
+            finally:
+                toast.show_remote = orig_toast
+                android.toggle_window = orig_toggle
+
+    def test_splitter_notify_unavailable(self):
+        toasts = []
+        orig_toast = toast.show_remote
+        toast.show_remote = lambda msg, timeout=2.0: toasts.append(msg) or True
+        try:
+            self.assertTrue(splitter._notify_android_unavailable())
+            self.assertEqual(toasts, [toast.ANDROID_FIXED_UNAVAILABLE_MSG])
+        finally:
+            toast.show_remote = orig_toast
+
+
+class TestAndroidHeaderVisibility(unittest.TestCase):
+    def test_stays_visible_on_focus_loss_and_after_restart(self):
+        yt_act = {"id": 10, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+                  "active": True, "minimized": False, "fullscreen": False}
+        yt_nofocus = dict(yt_act, active=False)
+        yt_min = dict(yt_act, active=False, minimized=True)
+        yt_fs = dict(yt_act, active=True, fullscreen=True)
+        lin_act = {"id": 20, "app_id": "chromium", "title": "Chromium",
+                   "active": True, "minimized": False, "fullscreen": False}
+        lin_nofocus = dict(lin_act, active=False)
+
+        # 1. Aktív Android → látszik
+        w, key = android_header.resolve_header_window(True, [yt_act])
+        self.assertIsNotNone(w)
+        self.assertEqual(w["id"], 10)
+
+        # 2. Fókuszvesztés (pl. waybar, toast): nem tűnik el!
+        w2, key2 = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=key)
+        self.assertIsNotNone(w2)
+        self.assertEqual(w2["id"], 10)
+
+        # 3. Launcher-újraindítás (last_top_key=None), Android nincs lerakva → azonnal visszajön!
+        w3, _ = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=None)
+        self.assertIsNotNone(w3)
+        self.assertEqual(w3["id"], 10)
+
+        # 4. Kezdőlap (minden ablak lerakva) → eltűnik
+        w4, _ = android_header.resolve_header_window(True, [yt_min], last_top_key=key2)
+        self.assertIsNone(w4)
+
+        # 5. Appváltó vagy Gyorsbeállítások elöl → eltűnik, de last_top_key megmarad
+        w5, k5 = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=key2, switcher_open=True)
+        self.assertIsNone(w5)
+        self.assertEqual(k5, key2)
+        w6, _ = android_header.resolve_header_window(True, [yt_nofocus], last_top_key=key2, qs_open=True)
+        self.assertIsNone(w6)
+
+        # 6. Teljes képernyős Android → eltűnik
+        w7, _ = android_header.resolve_header_window(True, [yt_fs], last_top_key=key2)
+        self.assertIsNone(w7)
+
+        # 7. Linux ablak elöl (és annak fókuszvesztése) → eltűnik
+        w8, k8 = android_header.resolve_header_window(True, [lin_act, yt_nofocus], last_top_key=key2)
+        self.assertIsNone(w8)
+        w9, _ = android_header.resolve_header_window(True, [lin_nofocus, yt_nofocus], last_top_key=k8)
+        self.assertIsNone(w9)
+
+        # 8. Kikapcsolt fix mód → sosem jelenik meg
+        w10, _ = android_header.resolve_header_window(False, [yt_act])
+        self.assertIsNone(w10)
+
+
+class TestMultiWindowAndFastActivate(unittest.TestCase):
+    def test_ensure_waydroid_props_keeps_single_window_hwcomposer(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "waydroid.cfg")
+            base = os.path.join(d, "waydroid_base.prop")
+            sp = os.path.join(d, "settings.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                f.write("[properties]\n")
+            with open(base, "w", encoding="utf-8") as f:
+                f.write("persist.waydroid.multi_windows=true\n")
+
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": True}}, f)
+            android.ensure_waydroid_props(cfg_path=cfg, base_prop_path=base, density=175, home_dir=d, settings_path=sp)
+            with open(base, encoding="utf-8") as f:
+                self.assertIn("persist.waydroid.multi_windows=false", f.read())
+
+    def test_open_packages_and_switcher_cards(self):
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                android.record_open_package("com.google.android.youtube", home_dir=d)
+                android.record_open_package("com.android.chrome", home_dir=d)
+                android.record_open_package("com.android.vending", home_dir=d)
+                pkgs = android.get_open_packages(home_dir=d)
+                self.assertEqual(pkgs, ["com.android.vending", "com.android.chrome", "com.google.android.youtube"])
+
+                wins = [{"id": 1, "app_id": "waydroid.com.android.vending", "title": "Play", "active": True, "minimized": False}]
+                entries = app_switcher.build_window_entries(
+                    wins, {}, android_active_pkg="com.android.vending", android_open_pkgs=pkgs
+                )
+                self.assertEqual(len(entries), 3)
+                self.assertEqual([e["android_pkg"] for e in entries], pkgs)
+                self.assertTrue(entries[0]["active"])
+                self.assertFalse(entries[1]["active"])
+
+                rem = android.remove_open_package("com.android.chrome", home_dir=d)
+                self.assertEqual(rem, ["com.android.vending", "com.google.android.youtube"])
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+
+    def test_find_and_activate_existing_window_skips_relaunch(self):
+        wins = [
+            {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+             "minimized": True, "active": False},
+            {"id": 2, "app_id": "waydroid.com.android.chrome", "title": "Chrome",
+             "minimized": False, "active": True},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                android.record_open_package("com.google.android.youtube", home_dir=d)
+                android.record_open_package("com.android.chrome", home_dir=d)
+                found = android.find_existing_window("com.google.android.youtube", wins=wins, home_dir=d)
+                self.assertIsNotNone(found)
+                self.assertEqual(found["id"], 1)
+                self.assertIsNone(android.find_existing_window("com.android.vending", wins=wins, home_dir=d))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+
+
+class TestAndroidNetWatchdog(unittest.TestCase):
+    def test_sleep_manager_checks_and_heals_when_running_and_on_route_change(self):
+        import time as _time
+        checks = []
+        heals = []
+        now_t = [100.0]
+        route = [("wlan0", "0101A8C0")]
+        net_state = ["ok"]
+
+        def do_check():
+            checks.append(now_t[0])
+            return net_state[0]
+
+        def do_heal():
+            heals.append(now_t[0])
+            net_state[0] = "ok"
+            return "ok"
+
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 10,
+            active_window_fn=lambda: None,
+            container_state_fn=lambda: "RUNNING",
+            is_playing_fn=lambda: False,
+            freeze_fn=lambda: True,
+            unfreeze_fn=lambda: True,
+            now_fn=lambda: now_t[0],
+            activity_age_fn=lambda: None,
+            wake_heal_fn=do_heal,
+            net_check_fn=do_check,
+            net_check_interval_s=45.0,
+            host_route_fn=lambda: tuple(route),
+        )
+        # 1. Első futás: ellenőriz, ok -> nem gyógyít
+        mgr.step()
+        _time.sleep(0.05)
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(len(heals), 0)
+
+        # 2. 10 mp múlva még nem esedékes, route változatlan -> nem ellenőriz
+        now_t[0] = 110.0
+        mgr.step()
+        _time.sleep(0.05)
+        self.assertEqual(len(checks), 1)
+
+        # 3. WiFi route változik + net elment (no_dns) -> azonnal ellenőriz és gyógyít!
+        net_state[0] = "no_dns"
+        route[0] = ("wlan0", "0201A8C0")
+        now_t[0] = 115.0
+        mgr.step()
+        _time.sleep(0.08)
+        self.assertEqual(len(checks), 2)
+        self.assertEqual(len(heals), 1)
+
+        # 4. 46 mp múlva periodikusan újra ellenőriz
+        now_t[0] = 162.0
+        mgr.step()
+        _time.sleep(0.05)
+        self.assertEqual(len(checks), 3)
+        self.assertEqual(len(heals), 1)
+
+
+class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
+    def test_find_handle_id_avoids_stale_id_collision_across_connections(self):
+        import toplevels
+
+        class FakeCli:
+            def __init__(self, handles):
+                self.handles = handles
+
+        # Egy friss Wayland-kapcsolaton az ID=10 már a Chromiumé, míg a Waydroid ID=11!
+        cli = FakeCli({
+            10: {"id": 10, "app_id": "chromium", "title": "Chromium", "minimized": True},
+            11: {"id": 11, "app_id": "waydroid.com.android.chrome", "title": "Chrome", "minimized": False},
+        })
+        # Az AndroidHeader régi kapcsolatából származó target még id=10 és régi app_id!
+        stale_target = {"id": 10, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}
+        hid = toplevels._find_handle_id(cli, stale_target)
+        self.assertEqual(hid, 11)
+
+    def test_minimized_waydroid_marks_all_switcher_cards_minimized(self):
+        wins = [{"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+                 "active": False, "minimized": True}]
+        pkgs = ["com.android.vending", "com.android.chrome", "com.google.android.youtube"]
+        entries = app_switcher.build_window_entries(
+            wins, {}, android_active_pkg="com.android.vending", android_open_pkgs=pkgs
+        )
+        self.assertEqual(len(entries), 3)
+        self.assertTrue(all(e["minimized"] and not e["active"] for e in entries))
+
+    def test_header_info_tracks_foreground_package_over_stale_toplevel_appid(self):
+        # multi_windows=false: a toplevel app_id még az első appé, de runtime_state már a második!
+        win = {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}
+        info = android_header.header_info(win, active_pkg="com.android.settings", cfg={})
+        self.assertEqual(info["package"], "com.android.settings")
+        self.assertEqual(info["title"], "Android beállítások")
+
+    def test_find_handle_id_never_swaps_two_android_apps_on_stale_id(self):
+        import toplevels
+
+        class FakeCli:
+            def __init__(self, handles):
+                self.handles = handles
+
+        # Friss kapcsolaton az ID=10 a Play Áruházé, ID=11 a YouTube-é
+        cli = FakeCli({
+            10: {"id": 10, "app_id": "waydroid.com.android.vending", "title": "Google Play Áruház", "minimized": False, "active": False},
+            11: {"id": 11, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube", "minimized": False, "active": True},
+        })
+        # Régi kapcsolatról jövő target: id=10 volt a YouTube! Nem keverheti össze a Play Áruházzal!
+        yt_target = {"id": 10, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}
+        self.assertEqual(toplevels._find_handle_id(cli, yt_target), 11)
+        # Hiányzó harmadik csomagra több Android ablak mellett None-t ad, nem más appot
+        missing = {"id": 10, "app_id": "waydroid.com.android.chrome", "title": "Chrome"}
+        self.assertIsNone(toplevels._find_handle_id(cli, missing))
+
+    def test_resolve_header_window_shows_for_non_fs_active_even_if_bg_is_fs(self):
+        wins = [
+            {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+             "minimized": False, "active": True, "fullscreen": False},
+            {"id": 2, "app_id": "waydroid.com.android.vending", "title": "Google Play Áruház",
+             "minimized": False, "active": False, "fullscreen": True},
+        ]
+        win, _ = android_header.resolve_header_window(True, wins)
+        self.assertIsNotNone(win)
+        self.assertEqual(win["app_id"], "waydroid.com.google.android.youtube")
+
+    def test_close_app_avoids_wayland_close_and_filters_ghost_cards(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            old_test = os.environ.get("PTH_TEST")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            os.environ.pop("PTH_TEST", None)
+            try:
+                android.record_open_package("com.google.android.youtube", home_dir=d)
+                android.record_open_package("com.android.vending", home_dir=d)
+
+                calls = []
+                min_calls = []
+
+                def fake_run(cmd, timeout=15):
+                    calls.append(list(cmd))
+                    return 0, "", ""
+
+                import toplevels
+                with (
+                    mock.patch.object(android, "_fast_container_state", return_value="running"),
+                    mock.patch.object(os.path, "isfile", return_value=True),
+                    mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(
+                        android,
+                        "waydroid_window_ids",
+                        return_value=["waydroid.com.google.android.youtube", "waydroid.com.android.vending"],
+                    ),
+                    mock.patch.object(toplevels, "minimize_android_windows", side_effect=lambda: min_calls.append(True)),
+                ):
+                    ok = android.close_app("com.google.android.youtube", home_dir=d, keep_hidden=True)
+
+                self.assertTrue(ok)
+                self.assertEqual(android.get_open_packages(home_dir=d), ["com.android.vending"])
+                # Soha nem küld wlrctl toplevel close-t (hwcomposer SIGSEGV ellen)
+                self.assertFalse(any(len(c) >= 3 and c[:3] == ["wlrctl", "toplevel", "close"] for c in calls))
+                self.assertEqual(len(min_calls), 1)
+
+                # A Waylandben maradt szellem waydroid.youtube toplevel nem jelenhet meg az Appváltóban
+                wins_with_ghost = [
+                    {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube", "active": False, "minimized": True},
+                    {"id": 2, "app_id": "waydroid.com.android.vending", "title": "Play", "active": False, "minimized": True},
+                ]
+                entries = app_switcher.build_window_entries(
+                    wins_with_ghost, {}, android_active_pkg="com.android.vending", android_open_pkgs=["com.android.vending"],
+                )
+                self.assertEqual([e["android_pkg"] for e in entries], ["com.android.vending"])
+
+                # Ha nincs több nyitott csomag (open_pkgs=[]), a szellem-ablak teljesen eltűnik
+                entries_empty = app_switcher.build_window_entries(
+                    wins_with_ghost, {}, android_active_pkg="", android_open_pkgs=[],
+                )
+                self.assertEqual(entries_empty, [])
+
+                # find_existing_window sem adhatja vissza a bezárt szellem-ablakot
+                self.assertIsNone(android.find_existing_window("com.google.android.youtube", wins=wins_with_ghost, home_dir=d))
+                self.assertIsNotNone(android.find_existing_window("com.android.vending", wins=wins_with_ghost, home_dir=d))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+
+    def test_launch_app_dead_object_skips_cli_fallback_and_recovers_session(self):
+        from unittest import mock
+        calls = []
+        stop_calls = []
+
+        class FakeLock:
+            ok = True
+            def __init__(self, **_kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        helper_results = [
+            (1, "Exception occurred while executing 'start':\nandroid.view.Surface$OutOfResourcesException: DEAD_OBJECT\n\tat android.os.Binder.execTransact(Binder.java:1244)\n", ""),
+            (0, "Starting: Intent { pkg=com.google.android.youtube }\n", ""),
+        ]
+
+        def fake_run(cmd, _timeout=10):
+            calls.append(list(cmd))
+            if "android-window" in cmd:
+                return helper_results.pop(0)
+            return (0, "", "")
+
+        old_test = os.environ.pop("PTH_TEST", None)
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                with (
+                    mock.patch.object(android, "is_fixed_window", return_value=True),
+                    mock.patch.object(android, "activate_existing_window", return_value=False),
+                    mock.patch.object(android, "_fast_container_state", return_value="running"),
+                    mock.patch.object(android, "start_session_and_wait", return_value=(True, "Android kész")),
+                    mock.patch.object(android, "_stop_session_locked", side_effect=lambda: stop_calls.append(True)),
+                    mock.patch.object(android, "SessionLock", FakeLock),
+                    mock.patch.object(android, "_focus_window", return_value=None),
+                    mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(android.os.path, "isfile", return_value=True),
+                ):
+                    ok, msg = android.launch_app("com.google.android.youtube")
+                self.assertTrue(ok)
+                self.assertEqual(msg, "Elindítva")
+                self.assertEqual(len(stop_calls), 1)
+                self.assertFalse(any(c[:3] == ["waydroid", "app", "launch"] for c in calls))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+
+
+if __name__ == "__main__":
+    unittest.main()

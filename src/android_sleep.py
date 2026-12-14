@@ -7,20 +7,104 @@ előtérben és nem szól lejátszás, lefagyasztja a Waydroid konténert (lxc-f
 felébreszti (lxc-unfreeze).
 """
 import os
+import select
 import subprocess
 import threading
 import time
 
 import android as pth_android
+import event_log as pth_event_log
 import nav as pth_nav
+import toplevels as pth_toplevels
 
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 IDLE_POLL_S = 10.0
-FROZEN_POLL_S = 0.4
+FROZEN_POLL_S = 10.0
 PLAYING_GRACE_S = 30.0
+NET_CHECK_INTERVAL_S = 45.0
+CRASH_CHECK_INTERVAL_S = 30.0
 # A root segéd ébresztési jelzője: appindítás / ablakmód / ébresztés frissíti (más
 # folyamatból is, pl. gyorsbillentyűs „android.py launch”). Friss jelző = Android aktivitás.
 AWAKE_MARKER = "/run/pi5-touch-home-waydroid.awake"
+
+
+def _find_waydroid_cgroup_dir(cgroup_root="/sys/fs/cgroup"):
+    """Megkeresi a Waydroid LXC payload cgroup v2 könyvtárát (sudo nélküli olvasáshoz)."""
+    if not cgroup_root or not os.path.isdir(cgroup_root):
+        return None
+    direct = (
+        os.path.join(cgroup_root, "lxc.payload.waydroid"),
+        os.path.join(cgroup_root, "system.slice", "waydroid-container.service", "lxc.payload.waydroid"),
+        os.path.join(cgroup_root, "system.slice", "lxc.payload.waydroid"),
+    )
+    for cand in direct:
+        if os.path.isdir(cand):
+            return cand
+    # Sekély keresés (max. 2 szint) a system.slice/waydroid-container.service vagy gyökér alatt
+    bases = [cgroup_root, os.path.join(cgroup_root, "system.slice")]
+    for base in bases:
+        try:
+            with os.scandir(base) as it:
+                for entry in it:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name == "lxc.payload.waydroid":
+                        return entry.path
+                    if "waydroid" in entry.name or entry.name.startswith("lxc."):
+                        sub = os.path.join(entry.path, "lxc.payload.waydroid")
+                        if os.path.isdir(sub):
+                            return sub
+        except OSError:
+            continue
+    return None
+
+
+def read_cgroup_waydroid_state(cgroup_root="/sys/fs/cgroup"):
+    """Kiolvasa a Waydroid konténer állapotát cgroup v2 fájlokból (0 sudo hívás).
+
+    Visszatérés: "FROZEN", "RUNNING", "STOPPED" vagy None (ha cgroup v2 nem elérhető).
+    """
+    cg_dir = _find_waydroid_cgroup_dir(cgroup_root)
+    if not cg_dir:
+        return None
+    try:
+        freeze_p = os.path.join(cg_dir, "cgroup.freeze")
+        if os.path.isfile(freeze_p):
+            with open(freeze_p, encoding="utf-8") as f:
+                if f.read().strip() == "1":
+                    return "FROZEN"
+        events_p = os.path.join(cg_dir, "cgroup.events")
+        if os.path.isfile(events_p):
+            vals = {}
+            with open(events_p, encoding="utf-8") as f:
+                for ln in f:
+                    parts = ln.strip().split()
+                    if len(parts) == 2:
+                        vals[parts[0]] = parts[1]
+            if vals.get("frozen") == "1":
+                return "FROZEN"
+            if vals.get("populated") == "1":
+                return "RUNNING"
+            if vals.get("populated") == "0":
+                return "STOPPED"
+    except OSError:
+        return None
+    return None
+
+
+def _host_default_route_sig(route_path="/proc/net/route"):
+    """A host alapértelmezett útvonalának aláírása (0 alfolyamat; WiFi-bontás észleléséhez)."""
+    try:
+        out = []
+        with open(route_path, encoding="utf-8", errors="replace") as f:
+            next(f, None)
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 4 and parts[1] == "00000000":
+                    out.append((parts[0], parts[2]))
+        return tuple(sorted(out))
+    except OSError:
+        return ()
 
 
 def _default_activity_age():
@@ -36,6 +120,10 @@ def _default_activity_age():
 def _default_container_state():
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "STOPPED"
+    # Először sudo nélküli cgroup v2 olvasás (0 alfolyamat, 0 auth.log sor)
+    cg_state = read_cgroup_waydroid_state()
+    if cg_state is not None:
+        return cg_state
     if not pth_android.container_active():
         return "STOPPED"
     try:
@@ -66,9 +154,13 @@ class AndroidSleepManager:
         now_fn=None,
         activity_age_fn=None,
         wake_heal_fn=None,
+        net_check_fn=None,
+        net_check_interval_s=NET_CHECK_INTERVAL_S,
+        host_route_fn=None,
     ):
         self._get_sleep_minutes = get_sleep_minutes
         self._on_state_change = on_state_change
+        self._custom_active_window = active_window_fn is not None
         self._active_window_fn = active_window_fn or (lambda: pth_nav.active_toplevel()[0])
         self._container_state_fn = container_state_fn or _default_container_state
         self._is_playing_fn = is_playing_fn or pth_android.is_playing
@@ -77,6 +169,9 @@ class AndroidSleepManager:
         self._now = now_fn or time.monotonic
         self._activity_age_fn = activity_age_fn or _default_activity_age
         self._wake_heal_fn = wake_heal_fn
+        self._net_check_fn = net_check_fn
+        self._net_check_interval_s = max(5.0, float(net_check_interval_s))
+        self._host_route_fn = host_route_fn or _host_default_route_sig
 
         self._lock = threading.Lock()
         self._heal_lock = threading.Lock()
@@ -84,9 +179,67 @@ class AndroidSleepManager:
         self._playing_grace_until = 0.0
         self._assumed_frozen = False
         self._last_state = None
+        self._last_net_check_ts = None
+        self._last_crash_check_ts = 0.0
+        self._seen_crashes = set()
+        self._last_host_route = None
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread = None
+        self._wl_thread = None
+        self._wl_pipe_r = None
+        self._wl_pipe_w = None
+
+    def _maybe_check_network(self, now):
+        """Menet közbeni Android internet-figyelés (csak RUNNING konténernél, soha nem ébreszt)."""
+        if os.environ.get("PTH_TEST") and self._net_check_fn is None:
+            return
+        cur_route = None
+        try:
+            cur_route = self._host_route_fn()
+        except Exception:
+            cur_route = None
+        route_changed = (
+            self._last_host_route is not None
+            and cur_route is not None
+            and cur_route != self._last_host_route
+            and bool(cur_route)  # csak ha már visszajött a host kapcsolat
+        )
+        if route_changed:
+            pth_event_log.log_event("net", "route_change", "android_sleep", routes=len(cur_route or ()))
+        if cur_route is not None:
+            self._last_host_route = cur_route
+        due = (
+            self._last_net_check_ts is None
+            or (now - self._last_net_check_ts) >= self._net_check_interval_s
+        )
+        if not route_changed and not due:
+            return
+        self._last_net_check_ts = now
+        if not self._heal_lock.acquire(blocking=False):
+            return
+        check_fn = self._net_check_fn or pth_android.check_network
+        heal_fn = self._wake_heal_fn or pth_android.heal_network
+
+        def work():
+            try:
+                st = check_fn()
+                if st in ("ok", "frozen", "stopped", "booting"):
+                    return
+                pth_android._log_net_heal(f"menet közbeni figyelő: Android hálózat hibás ({st}), javítás indítása")
+                pth_event_log.log_event("net", "android_net_heal", "android_sleep", reason=st)
+                res = heal_fn()
+                pth_event_log.log_event("net", "android_net_heal_done", "android_sleep", result=res)
+                if res == "netd_broken" and self._wake_heal_fn is None:
+                    pth_event_log.log_event("android", "session_restart", "android_sleep", reason="netd_broken")
+                    pth_android.stop_session()
+                    pth_android.start_session_and_wait()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._heal_lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _spawn_wake_heal(self):
         if os.environ.get("PTH_TEST") and self._wake_heal_fn is None:
@@ -101,10 +254,47 @@ class AndroidSleepManager:
                 if res == "netd_broken" and self._wake_heal_fn is None:
                     pth_android.stop_session()
                     pth_android.start_session_and_wait()
+                if self._wake_heal_fn is None:
+                    pth_android.sync_night_mode()
+                    pth_android.sync_media_volume()
             except Exception:  # noqa: BLE001
                 pass
             finally:
                 self._heal_lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _maybe_check_crashes(self, now):
+        """Periodikus FATAL/ANR figyelés csak RUNNING konténernél (soha nem ébreszt)."""
+        if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+            return
+        if (now - self._last_crash_check_ts) < CRASH_CHECK_INTERVAL_S:
+            return
+        self._last_crash_check_ts = now
+
+        def work():
+            try:
+                r = subprocess.run(
+                    ["sudo", "-n", ROOT_HELPER, "waydroid-crashes"],
+                    capture_output=True, text=True, timeout=6.0,
+                    env=dict(os.environ, LC_ALL="C", LANG="C"),
+                )
+                if r.returncode != 0 or not r.stdout:
+                    return
+                for ln in r.stdout.splitlines():
+                    s = ln.strip()
+                    if not s:
+                        continue
+                    sig = s[:120]
+                    if sig in self._seen_crashes:
+                        continue
+                    self._seen_crashes.add(sig)
+                    if len(self._seen_crashes) > 200:
+                        self._seen_crashes.clear()
+                    ev = "anr" if "ANR in " in s else "crash"
+                    pth_event_log.log_event("android", ev, "logcat", msg=s[:220])
+            except Exception:
+                pass
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -139,14 +329,19 @@ class AndroidSleepManager:
                     if self._unfreeze_fn():
                         self._assumed_frozen = False
                         self._last_state = "RUNNING"
+                        pth_event_log.log_event("android", "state", "android_sleep", state="RUNNING", prev="FROZEN", reason="fg_unfreeze")
                         self._notify("running")
                         self._spawn_wake_heal()
                         return "unfrozen"
+                self._maybe_check_network(now)
+                self._maybe_check_crashes(now)
                 return "active_fg"
 
             st = self._container_state_fn()
             prev = self._last_state
             self._last_state = st
+            if prev is not None and st != prev:
+                pth_event_log.log_event("android", "state", "android_sleep", state=st, prev=prev)
             if st == "STOPPED":
                 self._assumed_frozen = False
                 self.last_fg_ts = now
@@ -164,6 +359,8 @@ class AndroidSleepManager:
                 self._playing_grace_until = 0.0
             self._assumed_frozen = False
             self._note_external_activity(now)
+            self._maybe_check_network(now)
+            self._maybe_check_crashes(now)
             if mins <= 0:
                 return "disabled"
 
@@ -193,6 +390,7 @@ class AndroidSleepManager:
             if self._freeze_fn():
                 self._assumed_frozen = True
                 self._last_state = "FROZEN"
+                pth_event_log.log_event("android", "state", "android_sleep", state="FROZEN", prev="RUNNING", reason="idle_freeze")
                 self._notify("frozen")
                 return "frozen_now"
             return "freeze_failed"
@@ -225,10 +423,77 @@ class AndroidSleepManager:
         self._stop_evt.clear()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
+        if not self._custom_active_window and os.environ.get("WAYLAND_DISPLAY"):
+            try:
+                self._wl_pipe_r, self._wl_pipe_w = os.pipe()
+                self._wl_thread = threading.Thread(target=self._wl_watch_loop, daemon=True)
+                self._wl_thread.start()
+            except OSError:
+                self._close_wl_pipe()
 
-    def stop(self):
+    def _close_wl_pipe(self):
+        for attr in ("_wl_pipe_r", "_wl_pipe_w"):
+            fd = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def _wl_watch_loop(self):
+        """0% CPU-s Wayland toplevel-figyelő: Android ablak aktiválásakor azonnal ébreszt."""
+        while not self._stop_evt.is_set():
+            pipe_r = self._wl_pipe_r
+            if pipe_r is None:
+                break
+            cli = pth_toplevels.WaylandToplevelClient()
+            try:
+                cli.connect(timeout=2.0)
+            except OSError:
+                self._stop_evt.wait(5.0)
+                continue
+            try:
+                while not self._stop_evt.is_set() and not cli.finished:
+                    if cli.sock is None or self._wl_pipe_r is None:
+                        break
+                    try:
+                        r, _, _ = select.select([cli.sock.fileno(), pipe_r], [], [], 30.0)
+                    except (OSError, ValueError):
+                        break
+                    if pipe_r in r or self._stop_evt.is_set():
+                        break
+                    if cli.sock.fileno() in r:
+                        try:
+                            cli.pump_nonblocking()
+                        except OSError:
+                            break
+                        w = pth_toplevels.active_window(cli.snapshot())
+                        if w and pth_nav.is_android_app_id(w.get("app_id")):
+                            self.wake_if_needed()
+            finally:
+                try:
+                    cli.close_conn()
+                except Exception:
+                    pass
+            if not self._stop_evt.is_set():
+                self._stop_evt.wait(2.0)
+
+    def stop(self, timeout=1.0):
         self._stop_evt.set()
         self._wake_evt.set()
+        pipe_w = self._wl_pipe_w
+        if pipe_w is not None:
+            try:
+                os.write(pipe_w, b"x")
+            except OSError:
+                pass
+        half = max(0.1, float(timeout) / 2.0)
+        if self._thread is not None:
+            self._thread.join(timeout=half)
+        if self._wl_thread is not None:
+            self._wl_thread.join(timeout=half)
+        self._close_wl_pipe()
 
     def _run_loop(self):
         while not self._stop_evt.is_set():

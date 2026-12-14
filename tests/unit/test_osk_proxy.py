@@ -138,3 +138,249 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
             self.assertIsNone(av.deferred_app_id)
         finally:
             osk_proxy.pth_toplevels = orig_tp
+
+
+class TestOskProxyRound2Fixes(unittest.TestCase):
+    def test_k2_u1_held_close_and_pool_reuse_close_fds_and_clear_buffers(self):
+        import socket
+        import tempfile
+
+        c_peer, c_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_sock, s_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        anim = osk_proxy.AnimClient("dummy-wayland")
+        sess = osk_proxy.SqueekboardProxySession(c_sock, s_sock, anim)
+        sess.shm_ids.add(5)
+        try:
+            # 1. Pool létrehozása (id=10) + buffer (id=20)
+            tf1 = tempfile.TemporaryFile()
+            tf2 = tempfile.TemporaryFile()
+            try:
+                p1 = osk_proxy.wl_msg(5, osk_proxy.WL_SHM_CREATE_POOL, struct.pack("<Ii", 10, 4096))
+                b1 = osk_proxy.wl_msg(10, osk_proxy.WL_SHM_POOL_CREATE_BUFFER,
+                                      struct.pack("<IiIIII", 20, 0, 16, 16, 64, 0))
+                osk_proxy._send_wl(c_peer, p1 + b1, [tf1.fileno()])
+                self.assertTrue(sess.handle_client())
+                self.assertIn(10, sess.shm_pools)
+                self.assertIn(20, sess.shm_buffers)
+                fd1 = sess.shm_pools[10]["fd"]
+                ino1 = os.fstat(fd1).st_ino
+                # Szerver oldalról kiürítjük a továbbított FD-t
+                _, sfds = osk_proxy._recv_wl(s_peer)
+                for _fd in sfds:
+                    os.close(_fd)
+                open_fds_before = len(os.listdir("/proc/self/fd"))
+
+                # 2. Azonos pool_id (10) újrahasználása → a régi dup_fd (fd1) bezáródik,
+                # az open FD szám nem nő, és a pool már tf2 inode-jára mutat
+                p1_reuse = osk_proxy.wl_msg(5, osk_proxy.WL_SHM_CREATE_POOL, struct.pack("<Ii", 10, 8192))
+                osk_proxy._send_wl(c_peer, p1_reuse, [tf2.fileno()])
+                self.assertTrue(sess.handle_client())
+                _, sfds = osk_proxy._recv_wl(s_peer)
+                for _fd in sfds:
+                    os.close(_fd)
+                fd2 = sess.shm_pools[10]["fd"]
+                self.assertEqual(os.fstat(fd2).st_ino, os.fstat(tf2.fileno()).st_ino)
+                self.assertNotEqual(os.fstat(fd2).st_ino, ino1)
+                self.assertEqual(len(os.listdir("/proc/self/fd")), open_fds_before)
+
+                # 3. CLOSE_WAIT_ANIM alatt érkező destroy csomagok held_close-ba kerülnek,
+                # majd _flush_held_close() bezárja az FD-t és törli mindkét szótárból
+                sess.state = "CLOSE_WAIT_ANIM"
+                d_buf = osk_proxy.wl_msg(20, osk_proxy.WL_BUFFER_DESTROY)
+                d_pool = osk_proxy.wl_msg(10, osk_proxy.WL_SHM_POOL_DESTROY)
+                osk_proxy._send_wl(c_peer, d_buf + d_pool)
+                self.assertTrue(sess.handle_client())
+                self.assertIn(10, sess.held_close_pools)
+                self.assertIn(20, sess.held_close_buffers)
+
+                sess._flush_held_close()
+                self.assertEqual(sess.shm_pools, {})
+                self.assertEqual(sess.shm_buffers, {})
+                self.assertEqual(sess.held_close_pools, set())
+                self.assertEqual(sess.held_close_buffers, set())
+                with self.assertRaises(OSError):
+                    os.fstat(fd2)
+            finally:
+                tf1.close()
+                tf2.close()
+        finally:
+            sess.close()
+            c_peer.close()
+            s_peer.close()
+
+    def test_m4_anim_client_eof_disconnects_and_backoff_reconnects(self):
+        import socket
+
+        a_sock, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        anim = osk_proxy.AnimClient("/nonexistent/pth-osk-test-wayland")
+        anim.sock = a_sock
+        mapped_called = []
+        anim.pending_on_mapped = lambda: mapped_called.append(True)
+        peer.close()  # EOF a szerver oldaláról
+
+        self.assertFalse(anim.pump(timeout=0.1))
+        self.assertIsNone(anim.sock, "EOF után a socket bezárva és None-ra állítva")
+        self.assertEqual(mapped_called, [True], "függő on_mapped callback lefutott, nem ragadt be")
+        self.assertFalse(anim.pump(timeout=0.0))
+
+        # Exponenciális backoff újracsatlakozási hibánál
+        self.assertFalse(anim.maybe_reconnect(now=100.0))
+        self.assertAlmostEqual(anim._retry_after, 100.5)
+        self.assertAlmostEqual(anim._retry_delay, 1.0)
+        # Határidő előtt nem próbálkozik újra
+        self.assertFalse(anim.maybe_reconnect(now=100.2))
+        self.assertAlmostEqual(anim._retry_delay, 1.0)
+        # Határidő után megduplázza a backoffot
+        self.assertFalse(anim.maybe_reconnect(now=100.6))
+        self.assertAlmostEqual(anim._retry_after, 101.6)
+        self.assertAlmostEqual(anim._retry_delay, 2.0)
+
+    def test_ko12_fast_close_cancels_90ms_open_retry(self):
+        import threading
+        import time
+
+        av = osk_proxy.WindowAvoider()
+        sent = []
+        first_k = threading.Event()
+
+        def fake_wtype(k):
+            sent.append(k)
+            if k == "k":
+                first_k.set()
+
+        av._run_wtype_key = fake_wtype
+        orig_tp = osk_proxy.pth_toplevels
+        orig_sp = osk_proxy.splitter_running
+
+        class _FakeTop:
+            def __init__(self):
+                self.maximized = True
+                self.h = 621
+
+            def list_windows(self):
+                return [{"app_id": "chromium", "active": True, "minimized": False,
+                         "fullscreen": False, "maximized": self.maximized}]
+
+            def active_window(self, wins):
+                return wins[0] if wins else None
+
+            def is_android_app_id(self, aid):
+                return False
+
+            def query_toplevel_size(self, app_id=None, timeout=0.2):
+                return (1280, self.h)
+
+        ft = _FakeTop()
+        try:
+            osk_proxy.pth_toplevels = ft
+            osk_proxy.splitter_running = lambda: False
+            av.on_osk_opened()
+            self.assertTrue(first_k.wait(timeout=1.0), "első 'k' elküldve")
+            # Gyors bezárás (<90 ms): a window már nem maximized (zsugorított)
+            ft.maximized = False
+            ft.h = 280
+            self.assertTrue(av.start_restore())
+            time.sleep(0.18)  # hosszabb, mint a 90 ms-os újrapróbálkozás
+            self.assertEqual(sent.count("k"), 1, f"nem szabad másodszor 'k'-t küldeni restore után: {sent}")
+            self.assertIn("j", sent)
+        finally:
+            av.cancel_open()
+            osk_proxy.pth_toplevels = orig_tp
+            osk_proxy.splitter_running = orig_sp
+
+    def test_ko2_ds_keep_above_keyboard_retains_all_entry_callbacks(self):
+        import gc
+        import types
+
+        idle_q = []
+
+        class _FakeBox:
+            def __init__(self, **_kw):
+                self.children = []
+                self.size_req = None
+
+            def append(self, ch):
+                self.children.append(ch)
+
+            def get_last_child(self):
+                return self.children[-1] if self.children else None
+
+            def reorder_child_after(self, ch, _after):
+                if ch in self.children:
+                    self.children.remove(ch)
+                self.children.append(ch)
+
+            def set_size_request(self, w, h):
+                self.size_req = (w, h)
+
+        class _FakeFocus:
+            def connect(self, *_a):
+                pass
+
+        class _FakeAdj:
+            def __init__(self):
+                self.val = 0.0
+
+            def get_page_size(self):
+                return 720.0
+
+            def get_value(self):
+                return self.val
+
+            def get_lower(self):
+                return 0.0
+
+            def set_value(self, v):
+                self.val = v
+
+        class _FakeEntry:
+            def __init__(self, y):
+                self.focused = False
+                self.y = y
+
+            def get_mapped(self):
+                return True
+
+            def has_focus(self):
+                return self.focused
+
+            def get_focus_child(self):
+                return None
+
+            def get_root(self):
+                return types.SimpleNamespace(get_height=lambda: 720)
+
+            def compute_bounds(self, _c):
+                return True, types.SimpleNamespace(get_y=lambda: self.y, get_height=lambda: 40)
+
+            def add_controller(self, _fc):
+                pass
+
+        fake_gtk = types.SimpleNamespace(Box=_FakeBox, EventControllerFocus=_FakeFocus)
+        fake_glib = types.SimpleNamespace(
+            idle_add=lambda fn, *a: (idle_q.append(lambda: fn(*a)), 1)[1],
+            timeout_add=lambda _ms, fn, *a: 1,
+        )
+        ns = _helpers.load_defs(
+            "ds.py",
+            ["OSK_SHARE", "_OSK_LISTENERS", "notify_osk_visible", "keep_above_keyboard"],
+            extra={"Gtk": fake_gtk, "GLib": fake_glib, "dp": lambda x: int(x)},
+        )
+        scroll = types.SimpleNamespace(get_vadjustment=lambda: _FakeAdj())
+        content = _FakeBox()
+        e1, e2, e3 = _FakeEntry(500), _FakeEntry(560), _FakeEntry(620)
+        for e in (e1, e2, e3):
+            ns["keep_above_keyboard"](scroll, content, e)
+
+        gc.collect()
+        self.assertEqual(len(content._osk_cbs), 3)
+        self.assertEqual(len(ns["_OSK_LISTENERS"]), 3, "minden szövegmező callbackje megmaradt GC után is")
+
+        # Az ELSŐ mezőre fókuszálva a D-Bus notify_osk_visible(True) tényleg megemeli a spacert
+        e1.focused = True
+        ns["notify_osk_visible"](True)
+        for fn in idle_q:
+            fn()
+        self.assertIsNotNone(content._osk_spacer.size_req)
+        self.assertGreater(content._osk_spacer.size_req[1], 350)
+

@@ -150,12 +150,33 @@ def nudge_keybinds_xml(width, height, dock_h, bar_h, border, div_w):
     return "\n".join(parts)
 
 
-def pick_partner(windows, active_id):
+def _notify_android_unavailable():
+    """Értesítést küld a Launchernek, hogy fix Android-ablaknál az osztott nézet nem elérhető."""
+    try:
+        import toast as pth_toast
+        return bool(pth_toast.show_remote(pth_toast.ANDROID_FIXED_UNAVAILABLE_MSG))
+    except Exception:
+        return False
+
+
+def _android_fixed_window():
+    """Igaz, ha az android.fixed_window mód aktív (osztott nézetben Android nem használható)."""
+    try:
+        import android as pth_android
+        return bool(pth_android.is_fixed_window())
+    except Exception:
+        return False
+
+
+def pick_partner(windows, active_id, allow_android=None):
     """A pár másik tagja: a legutóbb megnyílt, nem kicsinyített másik app-ablak."""
+    if allow_android is None:
+        allow_android = not _android_fixed_window()
     cands = [w for w in windows
              if w.get("id") != active_id and not w.get("minimized")
              and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
-             and w.get("app_id") != SPLIT_APP_ID]
+             and w.get("app_id") != SPLIT_APP_ID
+             and (allow_android or not pth_toplevels.is_android_app_id(w.get("app_id")))]
     return cands[-1] if cands else None
 
 
@@ -181,10 +202,26 @@ def third_app_active(handles, a_id, b_id):
 
 
 # ---------------- Futó példány ----------------
+def _pid_is_splitter(pid):
+    """Igaz, ha a PID ténylegesen a splitter.py folyamathoz tartozik (újrahasznosított PID ellen)."""
+    proc_cmd = f"/proc/{pid}/cmdline"
+    if not os.path.exists("/proc"):
+        return True
+    try:
+        with open(proc_cmd, "rb") as f:
+            raw = f.read()
+        return b"splitter.py" in raw
+    except OSError:
+        return False
+
+
 def _running_pid():
     try:
-        pid = int(open(pid_path(), encoding="utf-8").read().strip())
+        with open(pid_path(), encoding="utf-8") as f:
+            pid = int(f.read().strip())
         os.kill(pid, 0)
+        if not _pid_is_splitter(pid):
+            return None
         return pid
     except (OSError, ValueError):
         return None
@@ -277,6 +314,9 @@ def place_single_half(side=None):
             return 0
         aid = act.get("app_id") or ""
         is_android = pth_toplevels.is_android_app_id(aid)
+        if is_android and _android_fixed_window():
+            _notify_android_unavailable()
+            return 0
         if side not in ("left", "right"):
             side = "left"
             if is_android:
@@ -315,8 +355,13 @@ class Splitter:
         self.col_pill = pal.get("wm_dim") or pal["dim"]
         self.col_drag = pal.get("accent_mark") or pal["accent"]
         scale = float(os.environ.get("PTH_UI_SCALE") or 0) or None
-        mon = Gdk.Display.get_default().get_monitor(0).get_geometry()
-        self.W, self.H = mon.width, mon.height
+        disp = Gdk.Display.get_default()
+        mon_obj = disp.get_monitor(0) if disp is not None else None
+        if mon_obj is not None:
+            mon = mon_obj.get_geometry()
+            self.W, self.H = mon.width, mon.height
+        else:
+            self.W, self.H = 1280, 720
         if scale is None:
             scale = round(self.W / 1920.0, 4)
         self.div_w = design.dp(DIV_DP, scale)
@@ -425,6 +470,9 @@ class Splitter:
             self.apply(min(RATIOS, key=lambda v: abs(v - r)))
         else:
             act = pth_toplevels.active_window(self.cli.snapshot())
+            if act and pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
+                _notify_android_unavailable()
+                return True
             if act and act.get("id") in (self.a, self.b):
                 self.swap()
             elif act:
@@ -517,6 +565,9 @@ class Splitter:
         snap = self.cli.snapshot()
         act = pth_toplevels.active_window(snap)
         if not act:
+            return 0
+        if pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
+            _notify_android_unavailable()
             return 0
         partner = pick_partner(snap, act["id"])
         if partner is None:

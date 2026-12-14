@@ -27,6 +27,7 @@ Parancsok:
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,10 @@ try:
 except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_design = None
     pth_settings = None
+try:
+    import system_theme as pth_system_theme
+except ImportError:  # pragma: no cover - izolált tesztkörnyezet
+    pth_system_theme = None
 
 BASE_W = 1920
 DEFAULT_MODE = "1280x720"
@@ -58,10 +63,18 @@ TPL = os.environ.get("PTH_TPL", "/opt/pi5-touch-home")
 WLR_RANDR = os.environ.get("PTH_WLR_RANDR", "wlr-randr")
 
 
+LOG_MAX_BYTES = 1024 * 1024
+
+
 # ---------------- segédek ----------------
 def log(msg):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        try:
+            if os.path.getsize(LOG) >= LOG_MAX_BYTES:
+                os.replace(LOG, LOG + ".1")
+        except OSError:
+            pass
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(time.strftime("%F %T ") + msg + "\n")
     except OSError:
@@ -258,16 +271,28 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
     return pw, client_h, px_x
 
 
-def android_keybinds_xml(w, h, dock_h, bar_h=54):
-    """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló/teljes képernyő váltásához."""
+def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None):
+    """labwc billentyűparancsok a Waydroid ablak(ok) fekvő/álló/teljes képernyő váltásához."""
     pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
     ww = max(240, int(w))
     ch_nudge = max(200, int(client_h) - 4)
+    bh = max(0, int(bar_h))
+    fixed = _android_fixed_window(settings_path=settings_path)
+    if fixed:
+        fixed_y = bh
+        fixed_ch = max(200, int(h) - int(dock_h) - bh)
+        fixed_dec = "none"
+        fs_act = "If"
+    else:
+        fixed_y = 0
+        fixed_ch = max(200, int(h) - int(dock_h) - bh - max(0, int(border_px or 0)))
+        fixed_dec = "full"
+        fs_act = "ForEach"
     fw, fh = max(240, int(w)), max(200, int(h))
     fh_nudge = max(200, fh - 4)
     return (
         '    <keybind key="W-A-f" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
+        f'      <action name="{fs_act}">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
@@ -277,9 +302,10 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '      </action>\n'
         '    </keybind>\n'
         '    <keybind key="W-A-0" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
+        f'      <action name="{fs_act}">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
+        '          <action name="SetDecorations" decorations="none" />\n'
         '          <action name="UnMaximize" />\n'
         '          <action name="MoveTo" x="0" y="0" />\n'
         f'          <action name="ResizeTo" width="{fw}" height="{fh}" />\n'
@@ -331,6 +357,17 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
         '        </then>\n'
         '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-x" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        f'          <action name="SetDecorations" decorations="{fixed_dec}" />\n'
+        '          <action name="UnMaximize" />\n'
+        f'          <action name="MoveTo" x="0" y="{fixed_y}" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{fixed_ch}" />\n'
+        '        </then>\n'
+        '      </action>\n'
         '    </keybind>'
     )
 
@@ -377,8 +414,37 @@ def split_keybinds_xml(s, w, h, dock_h, bar_h):
     return (kb + "\n" + nudge) if nudge else kb
 
 
-def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, settings_path=None):
-    """labwc <windowRule> blokk az egyetlen Waydroid ablakhoz (szerver oldali felső sávval)."""
+def _android_fixed_window(settings_path=None):
+    """Igaz, ha a fix, mindig teljes méretű Android-ablak mód be van kapcsolva."""
+    if settings_path is None:
+        settings_path = pth_settings.settings_path() if pth_settings is not None else os.environ.get("PTH_SETTINGS") or os.path.join(CFG_DIR, "settings.json")
+    try:
+        with open(os.path.expanduser(settings_path), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return bool((data.get("android") or {}).get("fixed_window", True))
+    except (OSError, ValueError):
+        pass
+    return True
+
+
+def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):
+    """labwc <windowRule> blokk a Waydroid ablak(ok)hoz."""
+    if _android_fixed_window(settings_path=settings_path):
+        ww = max(240, int(w or 1280))
+        hh = max(200, int(h or 720))
+        dh = max(1, int(dock_h or 56))
+        bh = max(1, int(bar_h or 44))
+        # Fix módban a 3 gombos saját Android-fejléc (android_header.py) 0..(bh-1)-en áll,
+        # a dekoráció nélküli Waydroid ablak pedig bh..(hh-dh-1)-et tölti ki hézag nélkül.
+        ch = max(200, hh - dh - bh)
+        return (
+            '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
+            '      <action name="UnMaximize" />\n'
+            f'      <action name="MoveTo" x="0" y="{bh}" />\n'
+            f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
+            '    </windowRule>'
+        )
     return '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
 
 
@@ -391,25 +457,29 @@ def _active_dims(st, cur=None):
     return parse_mode(st["mode"])
 
 
-def _waybar_theme_and_accent():
-    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a waybarhoz."""
-    cfg = pth_settings.load() if pth_settings is not None else {}
+def resolved_appearance(cfg=None, now=None):
+    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a közös témaforrásból."""
+    if cfg is None:
+        cfg = pth_settings.load() if pth_settings is not None else {}
     demo_t = os.environ.get("PTH_DEMO_THEME")
-    mode = demo_t if demo_t in ("light", "dark", "auto") else (
-        pth_design.theme_mode(cfg) if pth_design is not None else "auto"
-    )
-    if mode in ("light", "dark"):
-        tname = mode
+    if pth_design is not None:
+        tname = pth_design.resolve_current_theme(cfg, now=now, demo=demo_t)
+    elif demo_t in ("light", "dark"):
+        tname = demo_t
     else:
-        # Gyors becslés indításkor; a launcher _recolor() a valódi napállással finomítja
-        hr = time.localtime().tm_hour
-        tname = "light" if 7 <= hr < 18 else "dark"
+        mode = ((cfg.get("display") or {}) if isinstance(cfg, dict) else {}).get("theme")
+        tname = mode if mode in ("light", "dark") else "light"
     disp = (cfg.get("display") or {}) if isinstance(cfg, dict) else {}
     accent = os.environ.get("PTH_ACCENT") or disp.get("accent")
     demo_align = os.environ.get("PTH_DEMO_NAV_ALIGN")
     align = (demo_align if demo_align in ("left", "center", "right")
              else (pth_design.nav_align_mode(cfg) if pth_design is not None else "left"))
     return tname, accent, align
+
+
+def _waybar_theme_and_accent(cfg=None, now=None):
+    """Visszafelé kompatibilis név a közös téma-/szín-/elrendezés-feloldásra."""
+    return resolved_appearance(cfg=cfg, now=now)
 
 
 def _icon_source_dir():
@@ -507,11 +577,91 @@ def _no_reload():
     return bool(os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"))
 
 
-def reload_waybar():
-    """Újratölti a futó waybar stílusát és ikonjait (SIGUSR2)."""
-    if os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
+def is_own_waybar_cmdline(args):
+    """Igaz, ha a waybar parancssor a Pi5 Touch Home konfigjával és CSS-ével indul."""
+    if not args:
+        return False
+    if os.path.basename(str(args[0] or "")) != "waybar":
+        return False
+    has_cfg = False
+    has_css = False
+    for i, a in enumerate(args):
+        s = str(a)
+        if s in ("-c", "--config") and i + 1 < len(args):
+            if str(args[i + 1]).endswith("/pi5-touch-home/waybar/config.jsonc"):
+                has_cfg = True
+        elif s.startswith(("--config=", "-c=")) and s.endswith("/pi5-touch-home/waybar/config.jsonc"):
+            has_cfg = True
+        elif s in ("-s", "--style") and i + 1 < len(args):
+            if str(args[i + 1]).endswith("/pi5-touch-home/waybar/style.css"):
+                has_css = True
+        elif s.startswith(("--style=", "-s=")) and s.endswith("/pi5-touch-home/waybar/style.css"):
+            has_css = True
+    return has_cfg and has_css
+
+
+def find_waybar_processes(uid=None, proc_dir="/proc"):
+    """Visszaadja az adott felhasználó futó waybar folyamatait: [(pid, is_own, args), ...]."""
+    if uid is None and hasattr(os, "getuid"):
+        uid = os.getuid()
+    out = []
+    try:
+        entries = os.listdir(proc_dir)
+    except OSError:
+        return out
+    for ent in entries:
+        if not ent.isdigit():
+            continue
+        pdir = os.path.join(proc_dir, ent)
+        try:
+            if uid is not None and os.stat(pdir).st_uid != uid:
+                continue
+            with open(os.path.join(pdir, "cmdline"), "rb") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        args = [p.decode("utf-8", "replace") for p in raw.split(b"\x00") if p]
+        if not args or os.path.basename(args[0]) != "waybar":
+            continue
+        out.append((int(ent), is_own_waybar_cmdline(args), args))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def stop_foreign_waybars(uid=None, proc_dir="/proc", kill_fn=None):
+    """Leállítja az esetleges konfig nélküli vagy idegen waybar folyamatokat."""
+    if kill_fn is None:
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
+            return []
+        kill_fn = os.kill
+    stopped = []
+    for pid, is_own, _args in find_waybar_processes(uid=uid, proc_dir=proc_dir):
+        if is_own:
+            continue
+        try:
+            kill_fn(pid, signal.SIGTERM)
+            stopped.append(pid)
+        except OSError:
+            pass
+    return stopped
+
+
+def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
+    """Leállítja az idegen waybar folyamatokat, és újratölti a sajátunkat (SIGUSR2)."""
+    if kill_fn is None and os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
         return
-    run(["pkill", "-USR2", "-u", str(os.getuid()), "-x", "waybar"], 3)
+    stop_foreign_waybars(uid=uid, proc_dir=proc_dir, kill_fn=kill_fn)
+    sig_fn = kill_fn or os.kill
+    usr2 = getattr(signal, "SIGUSR2", 12)
+    for pid, is_own, _args in find_waybar_processes(uid=uid, proc_dir=proc_dir):
+        if not is_own:
+            continue
+        try:
+            sig_fn(pid, usr2)
+        except OSError:
+            pass
 
 
 def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
@@ -545,8 +695,9 @@ def generate(s, factor, width=None, height=None):
         w, h = int(width), int(height)
 
     # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
-    dock_h = (pth_design.dp(pth_design.SIZE["wb_height"], s)
-              if pth_design is not None else max(1, round(84 * s)))
+    base_dock = pth_design.SIZE["wb_height"] if pth_design is not None else 84
+    dock_h = (pth_design.dp(base_dock, s)
+              if pth_design is not None else max(1, round(base_dock * s)))
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
         if pth_design is not None:
@@ -613,7 +764,8 @@ def generate(s, factor, width=None, height=None):
         rc_xml = re.sub(r'<range inner="(\d+)" outer="(\d+)" />',
                         lambda m: f'<range inner="{px(int(m.group(1)), s)}" outer="{px(int(m.group(2)), s)}" />',
                         rc_xml)
-        android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h)
+        border_px = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
+        android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
         split_kb = split_keybinds_xml(s, w, h, dock_h, bar_h)
         if split_kb:
             android_kb = android_kb + "\n" + split_kb
@@ -622,7 +774,7 @@ def generate(s, factor, width=None, height=None):
             android_kb = android_kb + "\n" + osk_kb
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
-        android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h)
+        android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
         if "<!--ANDROID-WINDOW-RULES-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-WINDOW-RULES-->", android_rules)
         elif android_rules:
@@ -703,8 +855,14 @@ def sync_android_density(async_if_stopped=False):
         return
     cmd = ["sudo", "-n", root_helper, "android-tune"]
     if async_if_stopped:
-        subprocess.Popen(cmd, start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            if pth_settings is not None:
+                pth_settings.spawn_detached(cmd)
+            else:
+                subprocess.Popen(cmd, start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
     else:
         run(cmd, 15)
 
@@ -735,10 +893,15 @@ def cmd_prepare():
 
 
 def cmd_window_rules():
+    stop_foreign_waybars()
     apply_current()
+    if pth_system_theme is not None:
+        tname, _acc, _al = resolved_appearance()
+        pth_system_theme.apply_gtk_theme(tname)
 
 
 def cmd_apply():
+    stop_foreign_waybars()
     st = state()
     try:
         os.remove(TRIAL)
@@ -756,6 +919,9 @@ def cmd_apply():
     factor = st["scale_factor"]
     if generate(ui_scale(width, factor), factor, width=width, height=height):
         reconfigure_labwc()
+    if pth_system_theme is not None:
+        tname, _acc, _al = resolved_appearance()
+        pth_system_theme.apply_gtk_theme(tname)
     sync_android_density(async_if_stopped=True)
 
 
@@ -785,27 +951,46 @@ def cmd_set(mode):
         print("a kijelző ezt a módot nem tudja", file=sys.stderr)
         return 3
     deadline = time.time() + TRIAL_SECONDS
-    save(TRIAL, {"old": old, "new": f"{w}x{h}", "deadline": deadline})
+    mono_deadline = time.monotonic() + TRIAL_SECONDS
+    save(TRIAL, {
+        "old": old,
+        "new": f"{w}x{h}",
+        "deadline": deadline,
+        "mono_deadline": mono_deadline,
+        "duration": TRIAL_SECONDS,
+    })
     log(f"próba: {old} -> {w}x{h}")
     apply_current()
     sync_android_density()
     restart_panels()
-    if os.fork() == 0:
-        os.setsid()
-        try:
-            devnull = os.open(os.devnull, os.O_RDWR)
-            for fd in (0, 1, 2):
-                os.dup2(devnull, fd)
-            if devnull > 2:
-                os.close(devnull)
-        except OSError:
-            pass
-        time.sleep(max(1.0, deadline - time.time()) + 1)
-        t = load(TRIAL, None)
-        if t and t.get("deadline") == deadline:
-            log("nincs válasz – visszaállítás")
-            cmd_revert()
-        os._exit(0)
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "_trial-watch",
+         str(deadline), str(TRIAL_SECONDS)],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return 0
+
+
+def cmd_trial_watch(deadline_str, duration_str):
+    """Monoton órával méri a felbontás-próba idejét (NTP-ugrás ne szakítsa meg / nyújtsa el)."""
+    try:
+        deadline = float(deadline_str)
+        duration = max(1.0, min(120.0, float(duration_str)))
+    except ValueError:
+        return 64
+    end = time.monotonic() + duration + 1.0
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(0.5, left))
+    t = load(TRIAL, None)
+    if t and t.get("deadline") == deadline:
+        log("nincs válasz – visszaállítás")
+        cmd_revert()
     return 0
 
 
@@ -891,6 +1076,8 @@ def main(argv):
         return cmd_set(argv[2])
     if len(argv) == 3 and argv[1] == "scale":
         return cmd_scale(argv[2])
+    if len(argv) == 4 and argv[1] == "_trial-watch":
+        return cmd_trial_watch(argv[2], argv[3])
     if len(argv) == 2 and argv[1] in cmds:
         return cmds[argv[1]]() or 0
     print(__doc__, file=sys.stderr)

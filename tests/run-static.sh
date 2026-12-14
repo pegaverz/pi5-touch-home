@@ -31,7 +31,8 @@ done
 
 SH_FILES=()
 for f in setup.sh config.sh android.sh src/pi5-touch-home-root src/pi5-touch-home-check \
-         src/pi5-touch-home-uninstall src/pi5-touch-home-measure scripts/*.sh git-hooks/* "$T"/*.sh; do
+         src/pi5-touch-home-events src/pi5-touch-home-uninstall src/pi5-touch-home-measure \
+         scripts/*.sh git-hooks/* "$T"/*.sh; do
     [ -f "$f" ] && SH_FILES+=("$f")
 done
 

@@ -372,14 +372,30 @@ class WaylandToplevelClient:
         self._wait_sync(sync, timeout=timeout)
         return True
 
+    def minimize(self, handle_id, timeout=1.0):
+        """Lerakja (minimalizálja) az ablakot: zwlr_foreign_toplevel_handle_v1::set_minimized(2)."""
+        if handle_id not in self.handles:
+            return False
+        sync = self._alloc_id()
+        self.sock.sendall(_wl_msg(handle_id, 2) + _wl_msg(1, 0, struct.pack("<I", sync)))
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
     def close_handle(self, handle_id, timeout=1.0):
         if handle_id not in self.handles:
             return False
         h = self.handles[handle_id]
-        if is_android_app_id(h.get("app_id")):
+        aid = str(h.get("app_id") or "").strip()
+        if is_android_app_id(aid):
+            cmd = ["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "android.py")]
+            if aid.lower().startswith("waydroid."):
+                pkg = aid.split(".", 1)[1].strip()
+                cmd += ["close-app", pkg]
+            else:
+                cmd += ["close-active"]
             try:
                 subprocess.run(
-                    ["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "android.py"), "close-active"],
+                    cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=5.0,
@@ -411,22 +427,72 @@ def list_windows():
 
 
 def _find_handle_id(cli, target):
-    """Megkeresi a célablak élő Wayland handle ID-ját (id vagy app_id + title alapján)."""
+    """Megkeresi a célablak élő Wayland handle ID-ját.
+
+    Fontos: a Wayland objektum-ID kapcsolat-specifikus, ezért csak akkor fogadjuk el
+    önmagában `tid` alapján, ha az `app_id` is egyezik (vagy mindkettő Android ablak),
+    különben egy tartós kapcsolat régi ID-ja egy friss kapcsolatban más ablakra mutathat!
+    """
     tid = target.get("id")
-    if tid in cli.handles and not is_ignored_window(cli.handles[tid].get("app_id"), cli.handles[tid].get("title")):
-        return tid
-    want_aid = str(target.get("app_id") or "")
-    want_title = str(target.get("title") or "")
+    want_aid = str(target.get("app_id") or "").strip()
+    want_title = str(target.get("title") or "").strip()
+    want_android = is_android_app_id(want_aid)
+
+    # 1. ID + pontos app_id egyezés (ugyanazon ablak; több waydroid.* ablaknál SOHA nem
+    # keverjük össze a különböző csomagokat egy friss Wayland-kapcsolaton!)
+    if tid in cli.handles:
+        h = cli.handles[tid]
+        haid = str(h.get("app_id") or "").strip()
+        if not is_ignored_window(haid, h.get("title")):
+            if not want_aid or haid == want_aid:
+                return tid
+
+    # 2. Pontos app_id + title egyezés
     for hid, h in cli.handles.items():
-        if is_ignored_window(h.get("app_id"), h.get("title")):
+        haid = str(h.get("app_id") or "").strip()
+        if is_ignored_window(haid, h.get("title")):
             continue
-        if h.get("app_id") == want_aid and h.get("title") == want_title:
+        if want_aid and haid == want_aid and str(h.get("title") or "").strip() == want_title:
             return hid
+
+    # 3. Pontos app_id egyezés (aktív, majd nem minimalizált előnyben)
+    cand = None
+    cand_vis = None
     for hid, h in cli.handles.items():
-        if is_ignored_window(h.get("app_id"), h.get("title")):
+        haid = str(h.get("app_id") or "").strip()
+        if is_ignored_window(haid, h.get("title")):
             continue
-        if want_aid and h.get("app_id") == want_aid:
-            return hid
+        if want_aid and haid == want_aid:
+            if h.get("active") and not h.get("minimized"):
+                return hid
+            if not h.get("minimized") and cand_vis is None:
+                cand_vis = hid
+            if cand is None:
+                cand = hid
+    if cand_vis is not None:
+        return cand_vis
+    if cand is not None:
+        return cand
+
+    # 4. Egyablakos Waydroid tartalék: CSAK akkor ad vissza más Android toplevel-t,
+    # ha valóban egyetlen Android ablak létezik (multi_windows=false), vagy ha az általános
+    # "Waydroid" nevet kérték. Több waydroid.<pkg> ablaknál SOHA nem céloz másik appot!
+    if want_android:
+        android_hs = [
+            (hid, h) for hid, h in cli.handles.items()
+            if not is_ignored_window(str(h.get("app_id") or "").strip(), h.get("title"))
+            and is_android_app_id(str(h.get("app_id") or "").strip())
+        ]
+        if len(android_hs) == 1:
+            return android_hs[0][0]
+        if len(android_hs) > 1 and want_aid.lower() == "waydroid":
+            for hid, h in android_hs:
+                if h.get("active") and not h.get("minimized"):
+                    return hid
+            for hid, h in android_hs:
+                if not h.get("minimized"):
+                    return hid
+            return android_hs[0][0]
     return None
 
 
@@ -447,6 +513,103 @@ def activate_window(target):
         return False
     finally:
         cli.close_conn()
+
+
+def minimize_window(target):
+    """Lerakja (minimalizálja) a kiválasztott ablakot."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return True
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        hid = _find_handle_id(cli, target)
+        if hid is None:
+            return False
+        return cli.minimize(hid)
+    except OSError:
+        return False
+    finally:
+        cli.close_conn()
+
+
+def minimize_matching_windows(predicate, verify=True):
+    """Egyetlen friss Wayland kapcsolaton lerak minden feltételnek megfelelő nem-minimalizált ablakot.
+
+    `verify=True` esetén rövid ellenőrzéssel biztosítja, hogy valóban minimalizálódott
+    (szükség esetén egyszer újrapróbálva wlrctl tartalékkal). Visszaadja a lerakott ablakok számát.
+    """
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return 1
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return 0
+    minimized_aids = []
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        for hid in list(cli._order):
+            h = cli.handles.get(hid)
+            if not h or not h.get("ready"):
+                continue
+            aid = str(h.get("app_id") or "").strip()
+            if is_ignored_window(aid, h.get("title")):
+                continue
+            if h.get("minimized"):
+                continue
+            if predicate(h):
+                if cli.minimize(hid):
+                    minimized_aids.append(aid)
+    except OSError:
+        return 0
+    finally:
+        cli.close_conn()
+
+    if verify and minimized_aids:
+        time.sleep(0.08)
+        still = [
+            w for w in list_windows()
+            if not w.get("minimized")
+            and not is_ignored_window(w.get("app_id"), w.get("title"))
+            and predicate(w)
+        ]
+        if still:
+            cli2 = WaylandToplevelClient()
+            try:
+                cli2.connect(timeout=1.0)
+                for hid in list(cli2._order):
+                    h = cli2.handles.get(hid)
+                    if h and h.get("ready") and not h.get("minimized") and predicate(h):
+                        cli2.minimize(hid)
+            except OSError:
+                pass
+            finally:
+                cli2.close_conn()
+            for w in still:
+                aid = str(w.get("app_id") or "").strip()
+                if aid:
+                    try:
+                        subprocess.run(
+                            ["wlrctl", "toplevel", "minimize", aid],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+    return len(minimized_aids)
+
+
+def minimize_android_windows():
+    """Minimalizálja az összes látható Waydroid / Android toplevel ablakot."""
+    return minimize_matching_windows(lambda h: is_android_app_id(h.get("app_id")), verify=True)
+
+
+def minimize_all_app_windows(exclude_app_id=None):
+    """Minimalizálja az összes látható nem-Launcher alkalmazásablakot (hogy más app ne ugorjon elő)."""
+    excl = str(exclude_app_id or "").strip().lower()
+    return minimize_matching_windows(
+        lambda h: not excl or str(h.get("app_id") or "").strip().lower() != excl,
+        verify=True,
+    )
 
 
 def close_window(target):
@@ -690,3 +853,116 @@ def query_toplevel_size(app_id=None, app_id_prefix=None, socket_path=None, timeo
     if not items:
         return None
     return items[0]["width"], items[0]["height"]
+
+
+def list_toplevel_identifiers(socket_path=None, timeout=0.6):
+    """Lekérdezi az ext_foreign_toplevel_list_v1 handle-ök `identifier` mezőit (`grim -T`-hez).
+
+    Visszaadja: [{"app_id": str, "title": str, "identifier": str}, ...] (Launchert kiszűrve).
+    """
+    if os.environ.get("PTH_TEST") or os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return []
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return []
+    if socket_path is None:
+        rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        wdisp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
+        socket_path = wdisp if os.path.isabs(wdisp) else os.path.join(rdir, wdisp)
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(socket_path)
+    except OSError:
+        sock.close()
+        return []
+
+    nid = 2
+    buf = bytearray()
+    sync_done = set()
+    list_id = None
+    handles = {}
+
+    def alloc():
+        nonlocal nid
+        x = nid
+        nid += 1
+        return x
+
+    def dispatch(oid, op, pl):
+        nonlocal list_id
+        if oid == 1:
+            return
+        if oid == reg_id and op == 0 and len(pl) >= 8:
+            name = struct.unpack_from("<I", pl, 0)[0]
+            iface, off = _unpack_str(pl, 4)
+            ver = struct.unpack_from("<I", pl, off)[0] if off + 4 <= len(pl) else 1
+            if iface == "ext_foreign_toplevel_list_v1" and list_id is None:
+                list_id = alloc()
+                sock.sendall(
+                    _wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), list_id))
+                )
+        elif oid in sync_ids:
+            sync_done.add(oid)
+        elif oid == list_id and op == 0 and len(pl) >= 4:
+            hid = struct.unpack_from("<I", pl, 0)[0]
+            handles[hid] = {"app_id": "", "title": "", "identifier": ""}
+        elif oid in handles:
+            if op == 0:
+                handles.pop(oid, None)
+            elif op == 2:
+                handles[oid]["title"], _ = _unpack_str(pl, 0)
+            elif op == 3:
+                handles[oid]["app_id"], _ = _unpack_str(pl, 0)
+            elif op == 4:
+                handles[oid]["identifier"], _ = _unpack_str(pl, 0)
+
+    def pump(wait_sid):
+        deadline = time.monotonic() + timeout
+        while wait_sid not in sync_done:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            sock.settimeout(rem)
+            try:
+                chunk = sock.recv(8192)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            i = 0
+            while i + 8 <= len(buf):
+                oid, sop = struct.unpack_from("<II", buf, i)
+                sz, op = sop >> 16, sop & 0xFFFF
+                if sz < 8 or i + sz > len(buf):
+                    break
+                dispatch(oid, op, buf[i + 8:i + sz])
+                i += sz
+            if i:
+                del buf[:i]
+
+    try:
+        reg_id = alloc()
+        sync1 = alloc()
+        sync_ids = {sync1}
+        sock.sendall(_wl_msg(1, 1, struct.pack("<I", reg_id)) + _wl_msg(1, 0, struct.pack("<I", sync1)))
+        pump(sync1)
+        if not list_id:
+            return []
+        sync2 = alloc()
+        sync_ids.add(sync2)
+        sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
+        pump(sync2)
+        return [
+            dict(h)
+            for h in handles.values()
+            if h.get("identifier") and not is_ignored_window(h.get("app_id"), h.get("title"))
+        ]
+    except OSError:
+        return []
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass

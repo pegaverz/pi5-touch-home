@@ -60,5 +60,17 @@ class TestHungarianSearchAndSort(unittest.TestCase):
         self.assertFalse(any(line.endswith("-") for line in txt_sp.splitlines()))
 
 
+class TestAppsPageNavigationAndKeyboardContracts(unittest.TestCase):
+    def test_apps_page_no_show_home_and_uses_tap_only_entry(self):
+        import os
+        src_p = os.path.join(_helpers.SRC, "apps_page.py")
+        with open(src_p, encoding="utf-8") as f:
+            code = f.read()
+        self.assertNotIn('self.app.show("home")', code)
+        self.assertIn("tap_only_entry(self.search_entry", code)
+        self.assertIn("disarm_entry(self.search_entry)", code)
+        self.assertNotIn("EventControllerFocus", code)
+
+
 if __name__ == "__main__":
     unittest.main()

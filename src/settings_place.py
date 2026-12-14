@@ -134,12 +134,16 @@ class PlaceCategory:
 
     def on_sub(self, sub):
         if sub == "hely":
+            for e in (self.e_name, self.e_lat, self.e_lon):
+                ds.disarm_entry(e)
             self._refresh_place()
         elif sub == "idozona":
             self._refresh_tz()
 
     def on_leave(self, sub):
         if sub == "hely":
+            for e in (self.e_name, self.e_lat, self.e_lon):
+                ds.disarm_entry(e)
             self.m.set_osk_visible(False)
         if self.nav.current() == "root":
             self._refresh_root()
@@ -191,6 +195,7 @@ class PlaceCategory:
         plate.append(coords)
         for e in (self.e_name, self.e_lat, self.e_lon):
             e.connect("activate", lambda *_: self._save_manual())
+            ds.tap_only_entry(e, on_tap_osk=lambda on: self.m.set_osk_visible(on))
             page.watch_entry(e)
         acts = Gtk.Box(spacing=ds.dp(8), margin_top=ds.dp(12))
         acts.append(ds.button("Mentés", self._save_manual, kind="primary"))

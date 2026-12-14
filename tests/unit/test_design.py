@@ -137,8 +137,10 @@ class TestPalette(unittest.TestCase):
                             for mod in ("#custom-back", "#custom-home", "#custom-switcher",
                                         "#custom-kb", "#custom-close", "#custom-quick"):
                                 self.assertIn(mod, css)
-                            self.assertIn("#custom-home.active", css)
-                            self.assertIn("/tmp/wb-icons/nav_home_active.svg", css)
+                            self.assertNotIn("#custom-home.active", css)
+                            self.assertNotIn("/tmp/wb-icons/nav_home_active.svg", css)
+                            self.assertIn("#custom-home:hover", css)
+                            self.assertIn("#custom-switcher.active", css)
                             pal = design.palette(name, acc)
                             self.assertIn(pal["wb_bg"], css)
                             self.assertIn(pal["wb_active_bg"], css)
@@ -148,7 +150,7 @@ class TestPalette(unittest.TestCase):
                             elif align == "left":
                                 self.assertIn("#custom-back { margin-left:", css)
         specs = design.waybar_icon_specs("dark", "teal")
-        self.assertEqual(len(specs), 10)
+        self.assertEqual(len(specs), 9)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
                 rendered = design.icon_svg(f.read(), color, 28)
@@ -282,6 +284,52 @@ class TestTheme(unittest.TestCase):
         self.assertEqual(design.theme_mode({"display": {"theme": "neon"}}), "auto")
         self.assertEqual(design.theme_mode({"display": {"theme": "dark"}}), "dark")
 
+    def test_resolve_current_theme_follows_real_sunset_and_fallback(self):
+        cet = datetime.timezone(datetime.timedelta(hours=1))
+        cest = datetime.timezone(datetime.timedelta(hours=2))
+        budapest = {"location": {"lat": 47.4979, "lon": 19.0402}, "display": {"theme": "auto"}}
+        # Télen 16:04 CET-kor Budapesten már sötét van (napnyugta ~15:54), nem 18 óráig világos
+        winter_after_sunset = datetime.datetime(2026, 12, 13, 16, 4, tzinfo=cet)
+        self.assertEqual(design.resolve_current_theme(budapest, now=winter_after_sunset, demo=""), "dark")
+        self.assertTrue(design.is_dark_now(budapest, now=winter_after_sunset, demo=""))
+
+        # Nyáron 19:30 CEST-kor Budapesten még világos van (napnyugta ~20:45)
+        summer_before_sunset = datetime.datetime(2026, 6, 21, 19, 30, tzinfo=cest)
+        self.assertEqual(design.resolve_current_theme(budapest, now=summer_before_sunset, demo=""), "light")
+        self.assertFalse(design.is_dark_now(budapest, now=summer_before_sunset, demo=""))
+
+        # Hiányzó / hibás hely esetén ésszerű tartalékkal (Budapest) számol
+        self.assertEqual(
+            design.resolve_current_theme({"location": {"lat": "rossz"}}, now=winter_after_sunset, demo=""),
+            "dark",
+        )
+        # Kézi felülírás
+        self.assertEqual(
+            design.resolve_current_theme({"display": {"theme": "light"}}, now=winter_after_sunset, demo=""),
+            "light",
+        )
+        self.assertEqual(design.resolve_current_theme(budapest, now=summer_before_sunset, demo="dark"), "dark")
+
+    def test_display_and_live_smoke_use_common_theme_source(self):
+        import os
+        from unittest import mock
+        import display
+
+        cet = datetime.timezone(datetime.timedelta(hours=1))
+        winter_after_sunset = datetime.datetime(2026, 12, 13, 16, 4, tzinfo=cet)
+        cfg = {"location": {"lat": 47.4979, "lon": 19.0402}, "display": {"theme": "auto", "accent": "teal"}}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PTH_DEMO_THEME", None)
+            os.environ.pop("PTH_ACCENT", None)
+            tname, accent, _align = display._waybar_theme_and_accent(cfg=cfg, now=winter_after_sunset)
+            self.assertEqual(tname, "dark")
+            self.assertEqual(accent, "teal")
+            pal = design.palette("dark", "teal")
+            self.assertIn(
+                f"window.active.title.bg.color: {pal['wm_active_bg']}",
+                design.build_labwc_themerc(1.0, tname, accent),
+            )
+
 
 class TestLevel(unittest.TestCase):
     def test_counts(self):
@@ -361,6 +409,72 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(set(settings.THEME_MODES), {k for k, _ in design.THEME_MODES})
         self.assertEqual(set(settings.ACCENT_KEYS), set(theme.ACCENT_PRESETS))
         self.assertEqual(set(settings.NAV_ALIGNS), {k for k, _ in design.NAV_ALIGNS})
+
+
+class TestMotionAndTransitions(unittest.TestCase):
+    def test_motion_and_easing_tokens(self):
+        for k in ("out", "in", "in_out"):
+            self.assertIn(k, design.EASING)
+            self.assertIn("cubic-bezier", design.EASING[k])
+        for k in (
+            "page", "category", "subpage", "modal", "modal_out",
+            "popover", "popover_out", "qs", "qs_out",
+            "switcher", "switcher_out", "card_close",
+            "toast", "toast_out", "home_in", "press",
+            "splash_in", "splash_fade",
+        ):
+            self.assertIn(k, design.MOTION)
+            self.assertGreater(design.MOTION[k], 0)
+            self.assertLessEqual(design.MOTION[k], 250)
+
+    def test_page_transition_directions(self):
+        self.assertEqual(design.page_transition("home", "apps"), "over_up")
+        self.assertEqual(design.page_transition("apps", "home"), "under_down")
+        self.assertEqual(design.page_transition("home", "settings"), "over_left")
+        self.assertEqual(design.page_transition("apps", "settings"), "over_left")
+        self.assertEqual(design.page_transition("settings", "home"), "under_right")
+        self.assertEqual(design.page_transition("settings", "apps"), "under_right")
+        self.assertEqual(design.page_transition("home", "home"), "crossfade")
+        self.assertEqual(design.page_transition("", "home"), "crossfade")
+
+    def test_build_css_contains_motion_keyframes_and_no_anim_guard(self):
+        css = design.build_css(2 / 3)
+        for token in (
+            "@keyframes ds-modal-in",
+            "@keyframes ds-modal-out",
+            "@keyframes ds-switcher-in",
+            "@keyframes ds-switcher-out",
+            "@keyframes ds-card-out",
+            "@keyframes ds-qs-in",
+            "@keyframes ds-qs-out",
+            "@keyframes ds-toast-in",
+            "@keyframes ds-toast-out",
+            "@keyframes ds-home-in",
+            "@keyframes ds-splash-out",
+            ".no-anim, .no-anim *",
+            "transform: scale(0.96)",
+            "transform: scale(0.94)",
+        ):
+            self.assertIn(token, css)
+
+
+class TestTabletSwitcherStyle(unittest.TestCase):
+    def test_switcher_scrim_and_card_dimensions(self):
+        import app_switcher
+
+        for t in ("light", "dark"):
+            pal = design.palette(t)
+            self.assertIn("0.92", pal["switcher_scrim"])
+            self.assertIn("linear-gradient", pal["switcher_top_scrim"])
+            self.assertIn("switcher_active_glow", pal)
+        # 2 teljes kártya + 3. belóg 1280-on, és 2 kártya kényelmesen elfér középen
+        cw = app_switcher.AppSwitcher.CARD_W_DP
+        pw = app_switcher.AppSwitcher.PREVIEW_W_DP
+        ph = app_switcher.AppSwitcher.PREVIEW_H_DP
+        self.assertGreaterEqual(cw, 460)
+        self.assertLess(36 + 2 * cw + 22 + 36, 1280)
+        self.assertGreater(36 + 3 * cw + 44, 1280)
+        self.assertAlmostEqual(pw / ph, 16 / 9, places=1)
 
 
 if __name__ == "__main__":

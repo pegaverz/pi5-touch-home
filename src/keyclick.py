@@ -121,6 +121,7 @@ class ClickMixer:
 
     def __init__(self, keep_open_idle=3.0, forced_sink=None, track_latency=True):
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._active = []          # lista: [minta_index, gain, t0, counted]
         self._want_open = False
         self._last_needed = 0.0
@@ -138,24 +139,27 @@ class ClickMixer:
         self._thread.start()
 
     def set_open(self, should_be_open):
-        with self._lock:
+        with self._cond:
             self._want_open = bool(should_be_open)
             if should_be_open:
                 self._last_needed = time.monotonic()
+            self._cond.notify_all()
 
     def set_target_sink(self, sink_name):
         """Új cél-kimenet; a nyitott streamet a keverő szál állítja át (_ensure_proc)."""
         if self._forced_sink:
             return
-        with self._lock:
+        with self._cond:
             self._target_sink = sink_name
+            self._cond.notify_all()
 
     def trigger(self, volume_pct=10, t0=None):
         gain = max(0.01, min(1.0, float(volume_pct) / 100.0))
         now_t = time.monotonic() if t0 is None else t0
-        with self._lock:
+        with self._cond:
             self._last_needed = time.monotonic()
             self._active.append([0, gain, now_t, False])
+            self._cond.notify_all()
 
     def _ensure_proc(self):
         # csak a keverő szál hívja
@@ -250,22 +254,36 @@ class ClickMixer:
             self._active = still + self._active
         return buf.tobytes()
 
+    def _need_locked(self, now_t):
+        return (
+            self._want_open
+            or bool(self._active)
+            or (self._last_needed > 0.0 and (now_t - self._last_needed) < self._keep_open_idle)
+        )
+
     def _loop(self):
         next_tick = time.monotonic()
-        while not self._stop:
-            now_t = time.monotonic()
-            with self._lock:
-                need = self._want_open or bool(self._active) or (now_t - self._last_needed < self._keep_open_idle)
+        while True:
+            with self._cond:
+                if self._stop:
+                    break
+                need = self._need_locked(time.monotonic())
             if not need:
                 if self._proc is not None:
                     self._close_proc()
-                time.sleep(0.03)
+                with self._cond:
+                    while not self._stop and not self._need_locked(time.monotonic()):
+                        self._cond.wait()
+                    if self._stop:
+                        break
                 next_tick = time.monotonic()
                 continue
 
             proc = self._ensure_proc()
             if proc is None or proc.stdin is None:
-                time.sleep(0.2)
+                with self._cond:
+                    if not self._stop:
+                        self._cond.wait(timeout=0.2)
                 next_tick = time.monotonic()
                 continue
 
@@ -276,7 +294,9 @@ class ClickMixer:
             except (OSError, ValueError):
                 # ValueError: lezárt cső (a folyamat közben kilépett)
                 self._close_proc()
-                time.sleep(0.1)
+                with self._cond:
+                    if not self._stop:
+                        self._cond.wait(timeout=0.1)
                 next_tick = time.monotonic()
                 continue
 
@@ -288,7 +308,9 @@ class ClickMixer:
                 next_tick = time.monotonic()
 
     def close(self):
-        self._stop = True
+        with self._cond:
+            self._stop = True
+            self._cond.notify_all()
         self._thread.join(timeout=2.0)
         if not self._thread.is_alive():
             self._close_proc()   # a szál már nem használja a folyamatot
@@ -442,6 +464,9 @@ def _exit_on_term(_signum, _frame):
     raise SystemExit(0)
 
 
+SINK_FALLBACK_POLL_S = 60.0
+
+
 def daemon():
     signal.signal(signal.SIGTERM, _exit_on_term)
     sc = SettingsCache()
@@ -466,14 +491,18 @@ def daemon():
     mon = pth_kcfb.FeedbackKeyMonitor(on_keypress, on_osk_visible)
     mon.start()
 
+    last_sink_poll = time.monotonic()
     try:
         while True:
             time.sleep(2.0)
             enabled, _vol = sc.reload()
             mixer.set_open(osk_vis["val"] and enabled)
-            cur_sink = get_default_sink()
-            if cur_sink:
-                mixer.set_target_sink(cur_sink)
+            now_t = time.monotonic()
+            if (now_t - last_sink_poll) >= SINK_FALLBACK_POLL_S:
+                last_sink_poll = now_t
+                cur_sink = get_default_sink()
+                if cur_sink:
+                    mixer.set_target_sink(cur_sink)
     except KeyboardInterrupt:
         pass
     finally:

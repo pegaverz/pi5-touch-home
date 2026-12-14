@@ -19,7 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 SRC = os.path.join(REPO, "src")
 if not os.path.isdir(SRC):              # homokozó a Pi-n: tests/unit mellett src/
-    SRC = os.path.abspath(os.path.join(HERE, "..", "src"))
+    REPO = os.path.abspath(os.path.join(HERE, ".."))
+    SRC = os.path.join(REPO, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 ROOT_HELPER = os.path.join(SRC, "pi5-touch-home-root")

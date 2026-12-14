@@ -129,6 +129,8 @@ class TestLabwcKeybindsAndToplevelSizes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cfg_d = os.path.join(d, ".config/pi5-touch-home")
             os.makedirs(os.path.join(cfg_d, "waybar"), exist_ok=True)
+            with open(os.path.join(cfg_d, "settings.json"), "w", encoding="utf-8") as f:
+                json.dump({"android": {"fixed_window": False}}, f)
             with open(os.path.join(cfg_d, "waybar/config.jsonc"), "w", encoding="utf-8") as f:
                 json.dump({"height": 56}, f)
             android.set_runtime_state("com.google.android.youtube", "landscape", home_dir=d)

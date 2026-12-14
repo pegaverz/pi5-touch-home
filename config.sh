@@ -18,7 +18,17 @@ set -euo pipefail
 
 [ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo bash $0"; exit 1; }
 U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
+[[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$U" != "root" ] || {
+    echo "Érvénytelen felhasználónév: $U" >&2; exit 1
+}
 H="$(getent passwd "$U" | cut -d: -f6)"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ ! -L "$H" ] && [ -d "$H" ] || {
+    echo "Érvénytelen felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
+H="$(realpath -e -- "$H")"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ -d "$H" ] || {
+    echo "Érvénytelen kanonikus felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
 SRC="$(cd "$(dirname "$0")" && pwd)"
 APP=/opt/pi5-touch-home
 STATE=/var/lib/pi5-touch-home
@@ -125,9 +135,15 @@ install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 755 "$SRC/src/safe_mode.py" "$APP/safe_mode.py"
 install -m 755 "$SRC/src/launcher-watchdog.sh" "$APP/launcher-watchdog.sh"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
+install -m 755 "$SRC/src/event_log.py" "$APP/event_log.py"
+install -m 644 "$SRC/src/navigation.py" "$APP/navigation.py"
 install -m 644 "$SRC/src/chromium_pwa.py" "$APP/chromium_pwa.py"
 install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
+install -m 644 "$SRC/src/android_header.py" "$APP/android_header.py"
+install -m 644 "$SRC/src/android_splash.py" "$APP/android_splash.py"
+install -m 644 "$SRC/src/app_exit.py" "$APP/app_exit.py"
+install -m 644 "$SRC/src/window_thumbs.py" "$APP/window_thumbs.py"
 install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
 install -m 644 "$SRC/src/android_ui.py" "$APP/android_ui.py"
 install -m 644 "$SRC/src/app_filter.py" "$APP/app_filter.py"
@@ -141,6 +157,7 @@ if [ -d /usr/lib/python3/dist-packages ] &&
 fi
 install -m 644 "$SRC/src/theme.py" "$APP/theme.py"
 install -m 644 "$SRC/src/design.py" "$APP/design.py"
+install -m 755 "$SRC/src/system_theme.py" "$APP/system_theme.py"
 install -m 644 "$SRC/src/ds.py" "$APP/ds.py"
 install -m 644 "$SRC/src/wallpaper.py" "$APP/wallpaper.py"
 install -m 644 "$SRC/src/weather.py" "$APP/weather.py"
@@ -187,6 +204,7 @@ install -m 644 "$SRC/src/app_update.py" "$APP/app_update.py"
 install -m 755 "$SRC/src/keyclick.py" "$APP/keyclick.py"
 install -m 644 "$SRC/src/keyclick_feedback.py" "$APP/keyclick_feedback.py"
 install -m 755 "$SRC/src/osk_proxy.py" "$APP/osk_proxy.py"
+install -m 755 "$SRC/src/vnc_guard.py" "$APP/vnc_guard.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
 install -m 755 "$SRC/src/speaker.py" "$APP/speaker.py"
@@ -232,6 +250,7 @@ done
 # Parancssori eszközök
 install -m 755 "$SRC/src/pi5-touch-home-measure" /usr/local/bin/pi5-touch-home-measure
 install -m 755 "$SRC/src/pi5-touch-home-check" /usr/local/bin/pi5-touch-home-check
+install -m 755 "$SRC/src/pi5-touch-home-events" /usr/local/bin/pi5-touch-home-events
 install -m 755 "$SRC/src/pi5-touch-home-uninstall" /usr/local/bin/pi5-touch-home-uninstall
 
 # Verzió a Rendszer oldalra: a verziókezelt VERSION fájl + opcionális .build-version / git HEAD.
@@ -345,6 +364,7 @@ cleanup() {
     pkill -u "$ME" -f "$APP/osk_proxy.py" && hit=1
     pkill -u "$ME" -x squeekboard && hit=1
     pkill -u "$ME" -x lisgd && hit=1
+    pkill -u "$ME" -f "$APP/vnc_guard.py" && hit=1
     pkill -u "$ME" -x wayvnc && hit=1
     pkill -u "$ME" -f "$APP/launcher.py" && hit=1
     pkill -u "$ME" -f "$APP/safe_mode.py" && hit=1
@@ -380,6 +400,9 @@ FIRST=1
 while true; do
     MODE="$(cat "$HOME/.pi5-touch-home-mode" 2>/dev/null || echo panel)"
     echo panel > "$HOME/.pi5-touch-home-mode"
+    if [ -f "$CACHE/session.log" ] && [ "$(wc -c < "$CACHE/session.log" 2>/dev/null || echo 0)" -ge 1048576 ]; then
+        mv -f "$CACHE/session.log" "$CACHE/session.log.1" 2>/dev/null || true
+    fi
     echo "$(date '+%F %T') indul: $MODE" >> "$CACHE/session.log"
     if [ "$FIRST" = 1 ]; then
         FIRST=0
@@ -543,6 +566,7 @@ if $B get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null |
 else
     V=true
 fi
+python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
 $B call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b "$V"
 EOF
 
@@ -562,8 +586,26 @@ if [ -z "$DEV" ] || [ ! -r "$DEV" ]; then
     echo "gestures: nincs olvasható érintőképernyő (input csoport? újraindítás?)" >&2
     sleep 60; exit 1
 fi
-exec lisgd -d "$DEV" -w 1920 -h 1080 \
-    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back" \
+W=""; H=""
+if command -v wlr-randr >/dev/null 2>&1; then
+    read -r W H < <(wlr-randr 2>/dev/null | awk '/current/ {split($1,a,"x"); if (a[1]+0>0 && a[2]+0>0) {print a[1], a[2]; exit}}')
+fi
+if [ -z "$W" ] || [ -z "$H" ]; then
+    read -r W H < <(python3 -c '
+import json, os
+try:
+    m = json.load(open(os.path.expanduser("~/.config/pi5-touch-home/display.json"))).get("mode", "")
+    w, h = m.split("x", 1)
+    if int(w) > 0 and int(h) > 0:
+        print(int(w), int(h))
+except Exception:
+    pass
+' 2>/dev/null || true)
+fi
+W="${W:-1280}"
+H="${H:-720}"
+exec lisgd -d "$DEV" -w "$W" -h "$H" \
+    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back --source gesture-left" \
     -g "1,DU,B,*,R,python3 /opt/pi5-touch-home/nav.py edge-bottom" \
     -g "1,UD,T,*,R,python3 /opt/pi5-touch-home/nav.py edge-top"
 EOF
@@ -579,12 +621,12 @@ put_file "$APP/labwc/autostart" 644 <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
-sh -c 'sleep 0.8; while kill -0 $LABWC_PID 2>/dev/null; do W=$HOME/.config/pi5-touch-home/waybar; [ -f $W/config.jsonc ] || W=/opt/pi5-touch-home/waybar; waybar -c $W/config.jsonc -s $W/style.css; sleep 2; done' >/dev/null 2>&1 &
-sh -c 'sleep 3; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/osk_proxy.py; sleep 2; done' >/dev/null 2>&1 &
-sh -c 'sleep 3; if [ "$(python3 /opt/pi5-touch-home/settings.py get vnc.enabled 2>/dev/null || echo true)" = "true" ] && (systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null); then exec wayvnc 127.0.0.1 5900; fi' >/dev/null 2>&1 &
-sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do /opt/pi5-touch-home/gestures.sh; sleep 5; done' >/dev/null 2>&1 &
-sh -c 'sleep 4; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/keyclick.py; sleep 5; done' >/dev/null 2>&1 &
-sh -c 'sleep 5; while kill -0 $LABWC_PID 2>/dev/null; do python3 /opt/pi5-touch-home/fullscreen_watch.py; sleep 5; done' >/dev/null 2>&1 &
+sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 -c "import sys; sys.path.insert(0, \"/opt/pi5-touch-home\"); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true; W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 3; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/osk_proxy.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 2; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/vnc_guard.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); /opt/pi5-touch-home/gestures.sh; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/keyclick.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'sleep 5; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/fullscreen_watch.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 EOF
 
 # Tartalék téma (FullHD-képpontban): a display.py a dizájnrendszerből (design.py) generálja
@@ -644,7 +686,7 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
       </action>
     </item>
     <separator />
-    <item label="Kicsinyítés"><action name="Iconify" /></item>
+    <item label="Kicsinyítés"><action name="Execute" command="python3 /opt/pi5-touch-home/nav.py minimize --source menu" /></item>
   </menu>
 </openbox_menu>
 EOF
@@ -704,8 +746,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
         <query identifier="io.pi5touchhome.Launcher" />
         <then><action name="Focus" /></then>
       </action>
-      <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
-      <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
+      <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py home --from-wh --source keybind" />
     </keybind>
     <keybind key="W-BackSpace" overrideInhibition="yes">
       <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py back --from-keybind" />
@@ -716,14 +757,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <action name="If">
         <query identifier="io.pi5touchhome.Launcher" />
         <else>
-          <action name="If">
-            <query identifier="waydroid*" />
-            <then>
-              <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
-              <action name="Close" />
-            </then>
-            <else><action name="Close" /></else>
-          </action>
+          <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py close --source keybind" />
         </else>
       </action>
     </keybind>
@@ -775,40 +809,21 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     </context>
     <context name="Iconify">
       <mousebind button="Left" action="Click">
-        <action name="If">
-          <query identifier="waydroid*" />
-          <then>
-            <action name="Iconify" />
-            <action name="ForEach">
-              <query identifier="io.pi5touchhome.Launcher" />
-              <then><action name="Focus" /></then>
-            </action>
-            <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
-            <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
-          </then>
-          <else><action name="Iconify" /></else>
-        </action>
+        <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py minimize --source titlebar" />
       </mousebind>
     </context>
     <context name="Maximize">
       <mousebind button="Left" action="Click">
         <action name="If">
           <query identifier="waydroid*" />
-          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py toggle-window" /></then>
+          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py maximize-btn" /></then>
           <else><action name="ToggleMaximize" /></else>
         </action>
       </mousebind>
     </context>
     <context name="Close">
       <mousebind button="Left" action="Click">
-        <action name="If">
-          <query identifier="waydroid*" />
-          <then>
-            <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
-            <action name="Close" />
-          </then>
-          <else><action name="Close" /></else>
-        </action>
+        <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py close --source titlebar" />
       </mousebind>
     </context>
   </mouse>
@@ -873,10 +888,10 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "modules-right": ["custom/rotate", "custom/close", "custom/quick"],
 
   "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
-                       "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
+                       "on-click": "python3 /opt/pi5-touch-home/nav.py back --source waybar" },
   "custom/home":     { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch home",
                        "return-type": "json", "format": "{}", "tooltip": false,
-                       "on-click": "wtype -M logo -k h -m logo" },
+                       "on-click": "python3 /opt/pi5-touch-home/nav.py home --source waybar" },
   "custom/switcher": { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
                        "return-type": "json", "format": "{}", "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
@@ -887,7 +902,7 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
                        "on-click": "python3 /opt/pi5-touch-home/android.py toggle-window" },
   "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
                        "return-type": "json", "format": "{}", "tooltip": false,
-                       "on-click": "wtype -M logo -k F4 -m logo" },
+                       "on-click": "python3 /opt/pi5-touch-home/nav.py close --source waybar" },
   "custom/quick":    { "format": "\u200b", "tooltip": false, "tooltip-format": "Gyorsbeállítások",
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }
 }
@@ -901,6 +916,23 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 EOF
 chmod 644 "$APP/waybar/style.css.new"
 mv -f "$APP/waybar/style.css.new" "$APP/waybar/style.css"
+
+# A rendszer alapértelmezett waybar.service user unitja (-c/-s nélkül, felül indítana
+# gyári sávot) ne indulhasson el a Pi5 Touch Home alsó navigációs sávja mellett.
+install -d -m 755 /etc/systemd/user
+ln -sfn /dev/null /etc/systemd/user/waybar.service
+rm -f "$H/.config/systemd/user/graphical-session.target.wants/waybar.service" \
+      "$H/.config/systemd/user/default.target.wants/waybar.service"
+U_UID_WB="$(id -u "$U")"
+if [ -S "/run/user/$U_UID_WB/bus" ]; then
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID_WB/bus" \
+        XDG_RUNTIME_DIR="/run/user/$U_UID_WB" \
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID_WB/bus" \
+        XDG_RUNTIME_DIR="/run/user/$U_UID_WB" \
+        systemctl --user stop waybar.service >/dev/null 2>&1 || true
+fi
+as_user python3 -c "import sys; sys.path.insert(0, '$APP'); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------
 log "dconf / squeekboard alapbeállítások"
@@ -968,6 +1000,26 @@ if [ -f "$H/.config/dconf/user" ]; then
     fi
 fi
 
+# xdg-desktop-portal: labwc alatt a gtk portal szolgáltassa a Settings (color-scheme) felületet
+# (Chromium és PWA-k sötét/világos módja és prefers-color-scheme követése)
+install -d -m 755 /etc/xdg-desktop-portal
+put_file /etc/xdg-desktop-portal/labwc-portals.conf 644 <<'EOF'
+# Pi5 Touch Home – xdg-desktop-portal backend labwc alatt (color-scheme követés)
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.Settings=gtk
+EOF
+
+U_UID="$(id -u "$U")"
+if [ -S "/run/user/$U_UID/bus" ]; then
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID/bus" \
+        XDG_RUNTIME_DIR="/run/user/$U_UID" \
+        systemctl --user try-restart xdg-desktop-portal.service >/dev/null 2>&1 || true
+    as_user env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$U_UID/bus" \
+        PTH_SETTINGS="$SETTINGS_FILE" \
+        python3 "$APP/system_theme.py" sync --no-android >/dev/null 2>&1 || true
+fi
+
 # Magyar képernyő-billentyűzet (alapértelmezett + url / email / terminal cél-nézetek)
 KB="$H/.local/share/squeekboard/keyboards"
 user_mkdir "$KB"
@@ -987,6 +1039,27 @@ as_user python3 "$APP/mime_defaults.py" apply --home "$H" >/dev/null ||
 # segédben (tiles-sync: URL-ellenőrzés, ikonletöltés a felhasználó jogán, rc.xml gyorsbillentyűk)
 SUDO_USER="$U" "$APP/pi5-touch-home-root" tiles-sync "$U" >/dev/null ||
     warn "A webapp ikonok / .desktop fájlok szinkronizálása nem sikerült (tiles-sync) – a következő mentés újra próbálja"
+
+# WiFi energiatakarékosság kikapcsolása (brcmfmac bontások ellen; a rendszer saját fájlját
+# nem írja felül, és élőben sem bontja a kapcsolatot). NetworkManager / wlan0 hiányában átlép.
+configure_wifi_powersave() {
+    local nm_dir="${1:-/etc/NetworkManager/conf.d}" wlan_sys="${2:-/sys/class/net/wlan0}"
+    local nm_conf="$nm_dir/zz-pi5-touch-home-wifi-powersave.conf"
+    if command -v NetworkManager >/dev/null 2>&1 || [ -d "$nm_dir" ]; then
+        install -d -m 755 "$nm_dir"
+        put_file "$nm_conf" 644 <<'EOF'
+# Pi5 Touch Home – WiFi energiatakarékosság kikapcsolása (brcmfmac bontások ellen)
+# A rendszer saját default-wifi-powersave-on.conf fájlját nem írja felül.
+[connection]
+wifi.powersave = 2
+EOF
+    fi
+    if command -v iw >/dev/null 2>&1 && [ -d "$wlan_sys" ]; then
+        # Élő kikapcsolás kapcsolatbontás nélkül (nincs nmcli restart / WiFi ki-be)
+        iw dev "$(basename "$wlan_sys")" set power_save off >/dev/null 2>&1 || true
+    fi
+}
+configure_wifi_powersave
 
 # Sudoers: csak a szigorúan ellenőrzött root segéd fut jelszó nélkül (a vcgencmd lekérdezések
 # is rajta át, fix alparancsként: pi5-touch-home-root vcgencmd …; nyers vcgencmd nincs)
@@ -1197,19 +1270,31 @@ EOF
         if SUDO_USER="$U" "$APP/pi5-touch-home-root" android-tune "$U" 2>/dev/null; then
             echo "  Waydroid beállítások szinkronizálva (android-tune)"
         fi
-        WD_LXC_ST="$(timeout -k 1 5 lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null || true)"
-        if [ "$WD_LXC_ST" = "RUNNING" ] || [ "$WD_LXC_ST" = "FROZEN" ]; then
-            [ "$WD_LXC_ST" = "FROZEN" ] && timeout -k 3 15 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
-            if [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null | tr -d '\r\n')" = "true" ] ||
-               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null | tr -d '\r\n')" != "true" ] ||
-               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop ro.surface_flinger.has_wide_color_display 2>/dev/null | tr -d '\r\n')" != "false" ] ||
-               [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop init.svc.netd 2>/dev/null | tr -d '\r\n')" != "running" ]; then
-                timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
-                echo "  Waydroid munkamenet leállítva az új beállításokhoz / hálózat-helyreállításhoz"
-            elif [ "$WD_LXC_ST" = "FROZEN" ]; then
-                timeout -k 3 15 lxc-freeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+        WAYDROID_LOCK=/run/pi5-touch-home-waydroid.lock
+        (
+            if command -v flock >/dev/null 2>&1; then
+                [ -e "$WAYDROID_LOCK" ] || ( umask 077; : >> "$WAYDROID_LOCK" ) 2>/dev/null
+                if { exec 9>>"$WAYDROID_LOCK"; } 2>/dev/null; then
+                    if ! flock -w 20 9; then
+                        warn "Waydroid zár foglalt (20 mp) – a futó konténer ellenőrzése kimaradt"
+                        exit 0
+                    fi
+                fi
             fi
-        fi
+            WD_LXC_ST="$(timeout -k 1 5 lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null 9>&- || true)"
+            if [ "$WD_LXC_ST" = "RUNNING" ] || [ "$WD_LXC_ST" = "FROZEN" ]; then
+                [ "$WD_LXC_ST" = "FROZEN" ] && timeout -k 3 15 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
+                if [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.multi_windows 2>/dev/null 9>&- | tr -d '\r\n')" = "true" ] ||
+                   [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null 9>&- | tr -d '\r\n')" != "true" ] ||
+                   [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop ro.surface_flinger.has_wide_color_display 2>/dev/null 9>&- | tr -d '\r\n')" != "false" ] ||
+                   [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop init.svc.netd 2>/dev/null 9>&- | tr -d '\r\n')" != "running" ]; then
+                    timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 9>&- || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
+                    echo "  Waydroid munkamenet leállítva az új beállításokhoz / hálózat-helyreállításhoz"
+                elif [ "$WD_LXC_ST" = "FROZEN" ]; then
+                    timeout -k 3 15 lxc-freeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
+                fi
+            fi
+        )
         if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
             if [ "$(systemctl is-enabled waydroid-container.service 2>/dev/null)" = enabled ]; then
                 systemctl disable waydroid-container.service >/dev/null 2>&1 &&
@@ -1239,16 +1324,39 @@ fi
 
 # greetd belépés "wayland" típusú logind munkamenet legyen
 install -d /etc/greetd
-echo 'XDG_SESSION_TYPE OVERRIDE=wayland' > /etc/greetd/pi5-touch-home-pam-env.conf
-chmod 644 /etc/greetd/pi5-touch-home-pam-env.conf
+put_file /etc/greetd/pi5-touch-home-pam-env.conf 644 <<'EOF'
+XDG_SESSION_TYPE OVERRIDE=wayland
+EOF
 PAM_LINE='session required pam_env.so readenv=0 user_readenv=0 conffile=/etc/greetd/pi5-touch-home-pam-env.conf'
-if [ -f /etc/pam.d/greetd ] && ! grep -qF 'pi5-touch-home-pam-env.conf' /etc/pam.d/greetd; then
-    if grep -q '^@include common-session$' /etc/pam.d/greetd; then
-        sed -i "/^@include common-session\$/i $PAM_LINE" /etc/pam.d/greetd
-    else
-        warn "/etc/pam.d/greetd-ben nincs '@include common-session' sor, a PAM sort nem tettem be."
+pam_ensure_greetd_env() {
+    local pam_file="$1" bak_file="$2" pam_line="$3" tmp=""
+    [ -f "$pam_file" ] || return 0
+    grep -qF 'pi5-touch-home-pam-env.conf' "$pam_file" && return 0
+    if ! grep -q '^@include common-session$' "$pam_file"; then
+        warn "$pam_file fájlban nincs '@include common-session' sor, a PAM sort nem tettem be."
+        return 0
     fi
-fi
+    if [ -n "$bak_file" ] && [ ! -f "$bak_file" ]; then
+        install -d -m 755 "$(dirname "$bak_file")"
+        cp -p "$pam_file" "$bak_file"
+    fi
+    tmp="$(mktemp "$(dirname "$pam_file")/.$(basename "$pam_file").pth-XXXXXX")" || return 1
+    if awk -v line="$pam_line" '
+        !done && $0 == "@include common-session" { print line; done = 1 }
+        { print }
+    ' "$pam_file" > "$tmp" &&
+       [ -s "$tmp" ] &&
+       grep -qF 'pi5-touch-home-pam-env.conf' "$tmp" &&
+       grep -q '^@include common-session$' "$tmp" &&
+       chmod --reference="$pam_file" "$tmp" &&
+       mv -f -- "$tmp" "$pam_file"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    warn "$pam_file atomi frissítése sikertelen – az eredeti fájl változatlan maradt."
+    return 1
+}
+pam_ensure_greetd_env /etc/pam.d/greetd "$STATE/pam-greetd.bak" "$PAM_LINE" || true
 
 [ -e "$H/.pi5-touch-home-mode" ] || echo panel | user_put "$H/.pi5-touch-home-mode" 644
 
@@ -1307,12 +1415,17 @@ if [ -s "$ERR_TMP" ]; then
 fi
 rm -f "$ERR_TMP"
 
-echo
-echo "================================================================"
 if [ "$USB_OK" = 1 ]; then
-    echo " Felület beállítva. Indítsd újra:   sudo reboot"
+    if [ "${PTH_NO_REBOOT_HINT:-0}" != 1 ]; then
+        echo
+        echo "================================================================"
+        echo " Felület beállítva. Indítsd újra:   sudo reboot"
+        echo "================================================================"
+    fi
 else
+    echo
+    echo "================================================================"
     warn "Felület beállítva, de NE indítsd újra: hiányzik az usb_max_current_enable=1"
     warn "a $FW_CFG-ből: sudo nano $FW_CFG → az utolsó [all] részbe."
+    echo "================================================================"
 fi
-echo "================================================================"

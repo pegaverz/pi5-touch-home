@@ -23,7 +23,17 @@ set -euo pipefail
 
 [ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo pi5-touch-home-uninstall [--yes] [--full] [--delete-library]"; exit 1; }
 U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
+[[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$U" != "root" ] || {
+    echo "Érvénytelen felhasználónév: $U" >&2; exit 1
+}
 H="$(getent passwd "$U" | cut -d: -f6)"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ ! -L "$H" ] && [ -d "$H" ] || {
+    echo "Érvénytelen felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
+H="$(realpath -e -- "$H")"
+[ -n "$H" ] && [[ "$H" = /* ]] && [ "$H" != "/" ] && [ -d "$H" ] || {
+    echo "Érvénytelen kanonikus felhasználói mappa ($U): '${H:-<üres>}'" >&2; exit 1
+}
 APP=/opt/pi5-touch-home
 STATE=/var/lib/pi5-touch-home
 LIB_DIR="$H/Könyvtár"
@@ -68,6 +78,9 @@ echo "  - /etc/pam.d/greetd PAM sor és /etc/greetd/pi5-touch-home-pam-env.conf"
 echo "  - /etc/sudoers.d/pi5-touch-home"
 echo "  - /etc/dconf/db/local.d/00-pi5-touch-home (+ dconf update)"
 echo "  - /etc/modules-load.d/pi5-touch-home.conf"
+echo "  - waybar.service maszk visszaállítása (/etc/systemd/user/waybar.service)"
+echo "  - xdg-desktop-portal labwc beállítás (/etc/xdg-desktop-portal/labwc-portals.conf)"
+echo "  - WiFi energiatakarékosság tiltó NetworkManager drop-in (/etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf)"
 echo "  - pi5-touch-home-clock-guard.service, pi5-touch-home-ssh-sync.service, pi5-touch-home-update-recover.service, pi5-touch-home-update-check.timer/.service, pi5-touch-home-speaker.service és pi5-touch-home-bt-reconnect.service"
 echo "  - /usr/share/applications/pi5-touch-home-return.desktop"
 echo "  - SMB megosztás (/etc/samba/pi5-touch-home-share.conf, smb.conf include, smbd/nmbd/wsdd-server ki, tűzfalszabályok vissza, Samba-felhasználó: $U)"
@@ -205,8 +218,15 @@ if [ -x "$APP/pi5-touch-home-root" ]; then
     "$APP/pi5-touch-home-root" speaker-fw off >/dev/null 2>&1 || true
 fi
 rm -f /etc/samba/pi5-touch-home-share.conf
-if [ -f /etc/samba/smb.conf ]; then
-    sed -i '\|include = /etc/samba/pi5-touch-home-share.conf|d' /etc/samba/smb.conf
+if [ -f /etc/samba/smb.conf ] && [ ! -L /etc/samba/smb.conf ] &&
+   grep -qF "include = /etc/samba/pi5-touch-home-share.conf" /etc/samba/smb.conf; then
+    SMB_TMP="$(mktemp /etc/samba/smb.conf.pth-tmp.XXXXXX)"
+    if { grep -vF "include = /etc/samba/pi5-touch-home-share.conf" /etc/samba/smb.conf || true; } > "$SMB_TMP"; then
+        chmod --reference=/etc/samba/smb.conf "$SMB_TMP" 2>/dev/null || chmod 644 "$SMB_TMP"
+        mv -f "$SMB_TMP" /etc/samba/smb.conf
+    else
+        rm -f "$SMB_TMP"
+    fi
 fi
 systemctl disable --now smbd.service nmbd.service wsdd-server.service 2>/dev/null || true
 if [ -f /etc/wsdd-server/defaults.pi5-touch-home-backup ]; then
@@ -293,6 +313,13 @@ elif [ -f "$CHANGES_LIST" ] && grep -qx 'dconf-profile created' "$CHANGES_LIST" 
 fi
 command -v dconf >/dev/null 2>&1 && dconf update || true
 rm -f /etc/modules-load.d/pi5-touch-home.conf
+if [ -L /etc/systemd/user/waybar.service ] &&
+   [ "$(readlink /etc/systemd/user/waybar.service 2>/dev/null || true)" = /dev/null ]; then
+    rm -f /etc/systemd/user/waybar.service
+fi
+rm -f /etc/xdg-desktop-portal/labwc-portals.conf
+rmdir /etc/xdg-desktop-portal 2>/dev/null || true
+rm -f /etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
 rm -f /run/pi5-touch-home-fan-policy
 rm -f /run/pi5-touch-home-waydroid-input.sock /run/pi5-touch-home-waydroid-input.lock
@@ -349,6 +376,7 @@ echo "==> Felhasználói fájlok és projekt adatok törlése"
 systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
 systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
 pkill -f "$APP/speaker.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/vnc_guard.py" 2>/dev/null || true
 pkill -u "$U" -x wayvnc 2>/dev/null || true
 pkill -f "$APP/launcher.py" 2>/dev/null || true
 pkill -f "$APP/safe_mode.py" 2>/dev/null || true
@@ -410,6 +438,7 @@ fi
 rm -rf "$APP"
 rm -f /usr/local/bin/pi5-touch-home-measure \
       /usr/local/bin/pi5-touch-home-check \
+      /usr/local/bin/pi5-touch-home-events \
       /usr/local/bin/pi5-touch-home-uninstall
 
 echo

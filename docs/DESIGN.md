@@ -118,12 +118,22 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | `control` | 8 dp | gomb, kapcsolósín, választó |
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / csúszkaszegmens |
 | `round` | kör | rádió, jelzőcsík, állapotpötty |
-| `category` | 150 ms áttűnés | kategóriaváltás a jobb panelen |
-| `subpage` | 180 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
-| `popover` | 160 ms | kezdőlapi gyorspanel (`opacity` + finom függőleges csúszás) |
-| fő oldalváltás | 170 ms áttűnés | a launcher Stack-je (változatlan) |
+| `page` | 200 ms | fő oldalváltás irányhelyesen: Kezdőlap ↔ Összes app (`OVER_UP` / `UNDER_DOWN`), Beállítások (`OVER_LEFT` / `UNDER_RIGHT`), egyéb `CROSSFADE` |
+| `category` | 160 ms áttűnés | kategóriaváltás a Beállítások jobb panelén |
+| `subpage` | 190 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
+| `modal` / `modal_out` | 170 / 150 ms | párbeszédpanel és bekapcsoló menü be- és kiúszása (`opacity` + `scale(0.96)`) |
+| `popover` / `popover_out` | 160 / 140 ms | kezdőlapi hangerő gyorspanel (`opacity` + finom függőleges csúszás) |
+| `qs` / `qs_out` | 190 / 150 ms | Gyorsbeállítások központ alulról felúszása / zárása |
+| `switcher` / `switcher_out` | 180 / 150 ms | Appváltó nyitása / zárása |
+| `card_close` | 170 ms | Appváltó kártya-bezárás (felfelé kiúszás + elhalványulás) |
+| `toast` / `toast_out` | 160 / 150 ms | rendszer-pirula (toast) beúszása / elhalványulása |
+| `home_in` | 220 ms | Kezdőlap csempék és kártyák első finom megjelenése (25 ms lépcsőzéssel, egyszer) |
+| `press` | 90 ms | egységes gombnyomás-effekt (gombok `scale(0.96)`, csempék `0.94`, sorok `0.99`) |
+| `splash_in` / `splash_fade` | 150 / 180 ms | Android indítókép (`Layer.OVERLAY`) beúszása és elhalványulása a kész ablak + fejléc fölül |
 
-Az „Animációk” kapcsoló kikapcsolva minden átmenetet 0 ms-ra állít.
+Görbék (`design.EASING`): `out` = `cubic-bezier(0.22, 1, 0.36, 1)` (nyitás / beúszás), `in` = `cubic-bezier(0.4, 0, 1, 1)` (zárás / eltűnés), `in_out` = `cubic-bezier(0.4, 0, 0.2, 1)` (gombnyomás / állapotváltás). Kizárólag GPU-kompozitált tulajdonságokat (`opacity`, `transform`, `background-color`) animálunk.
+
+A *Beállítások › Megjelenés › „Animációk”* kapcsoló (alapból BE, `display.animations`) kikapcsolva minden átmenetet 0 ms-ra és azonnali megjelenésre állít (`.no-anim`).
 
 ### Színek
 
@@ -186,11 +196,21 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 - Beállítás: `settings.json` → `display.theme` = `light` | `dark` | `auto` (alap: `auto`), a
   kiemelőszín `display.accent` = `sage` | `slate_blue` | `teal` (eddig is olvasta a launcher, de
   nem volt mentve – most a Megjelenés oldalon választható).
-- **Automatikus:** napkeltétől napnyugtáig világos, utána sötét, a meglévő `sun_events` számítással
-  (a beállított helyre). Sarki nap / éjszaka esetén (nincs napkelte) a nap magassága dönt. A
-  kezdőlap és a régi oldalak háttere közben – mint eddig – folyamatosan az égboltot követi.
+- **Automatikus:** napkeltétől napnyugtáig világos, utána sötét, a közös `design.sun_events`
+  számítással (a beállított helyre; hiányzó hely esetén alapértelmezett tartalék koordinátával).
+  Sarki nap / éjszaka esetén (nincs napkelte) a nap magassága dönt. Egyetlen közös forrás
+  (`design.resolve_current_theme` / `display.resolved_appearance`) szolgálja ki a launchert, a
+  `labwc` ablakfejlécet, az alsó sávot (`waybar`) és az osztót (`splitter.py`) is. A kezdőlap
+  háttere közben folyamatosan az égboltot követi.
 - **Világos / Sötét:** a dizájnrendszer rögzített palettája, és a kezdőlap meg a régi oldalak is a
   nappali (`#c4cfd8`) / éjszakai (`#0b121c`) égbolt színét kapják.
+- **Rendszer és alkalmazások (`src/system_theme.py`):** indításkor, frissítés után és témaváltáskor
+  a felbontott téma szinkronizálódik a GTK/Linux appok (`org.gnome.desktop.interface`
+  `color-scheme`: `prefer-dark` / `default`, `gtk-theme`: `Adwaita-dark` / `Adwaita`), az
+  `xdg-desktop-portal` (`/etc/xdg-desktop-portal/labwc-portals.conf` → `gtk` backend a
+  Chromium / PWA-k számára, `WebContentsForceDark` nélkül) és a futó Android (`pi5-touch-home-root
+  waydroid-night yes|no`, indításkor/ébredéskor az `android-tune` és az alváskezelő is
+  szinkronizálja) felé.
 - Megvalósítás: mindkét téma CSS-e egyszerre betöltve (`.ds.ds-light …` / `.ds.ds-dark …`), a
   váltás egyetlen osztálycsere a gyökéren, CSS-újratöltés nélkül. A launcher `_recolor()`-ja
   (percenként) dönt. Kiemelőszín-váltáskor a dizájnrendszer CSS-e újraépül (ritka).
@@ -239,9 +259,9 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 | Kategória | Tartalom | Modul |
 | --- | --- | --- |
 | **Hálózat** | WiFi, Bluetooth (aloldalak) | `settings_net.py` |
-| **Kijelző** | felbontás (aloldal), felületméret, animációk, képernyő tisztítása | `settings_frame.py` |
+| **Kijelző** | felbontás (aloldal), felületméret, képernyő tisztítása | `settings_frame.py` |
 | **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | `settings_sound.py` |
-| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín, háttérkép | `settings_frame.py` |
+| **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín, navigációs gombok helye, animációk, háttérkép | `settings_frame.py` |
 | **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | `settings_home.py` |
 | **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | `settings_android.py` |
 | **Szolgáltatások** | Bemondások (+ Token), Fájlmegosztás (+ SMB-jelszó), SSH, Távoli képernyő | `settings_services.py` (háttér: `services_ui.py`) |
@@ -276,7 +296,7 @@ maradt ki.
 | Kijelző | „Megtartod az új felbontást?” visszaszámlálás | marad a teljes képernyős kérdés; „Megtartom” után a Kijelző kategória nyílik, fejlécében az üzenettel | ✓ |
 | Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | ✓ |
 | Kijelző | felületméret 80–130%, Alap, Alkalmazás | Kijelző › Felületméret | ✓ |
-| Kijelző | animációk be/ki | Kijelző › Mozgás | ✓ |
+| Kijelző | animációk be/ki | Megjelenés › Animációk | ✓ |
 | Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás (30 szegmenses visszaszámláló, utána vissza a Kijelzőre) | ✓ |
 | – | téma, kiemelőszín | Megjelenés | ✓ |
 | Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék (+ Csempe aloldal) | ✓ |
@@ -939,6 +959,79 @@ utáni éles futás `176 OK, 0 HIBA`.
 Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/display.py`, `src/launcher.py`, `tests/out/v03-kb/`):
 - **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
 - **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad).
+
+---
+
+## Központi navigáció, több Android-app lerakása és fekete doboz napló
+
+### 1. Központi navigációs vezérlő (`src/navigation.py`)
+
+A launcher teljes navigációját egyetlen állapotgép (`NavigationState`) és GTK/Wayland/Android illesztő (`NavigationController`) irányítja. Minden belépési pont (Kezdőlap, dokk, Összes app, Appváltó, keresés, alsó sáv gombjai, ablakfejléc gombjai, Android-fejléc, szélről húzás) ezen megy keresztül; szétszórt `show("home")` hívások nincsenek.
+
+A vezérlő nyilvántartja:
+- a jelenlegi helyet (`current_place`: `home`, `apps`, `settings`, `app`),
+- a futó app indítási helyét (`origin`: `Origin(place, settings_path, scroll_y)`),
+- a `Beállítások` aloldal-útvonalát (`settings_path`),
+- az `Appváltó` nyitási előzményét (`switcher_open`, `switcher_prev_place`, `switcher_prev_app`),
+- és az `Összes app` utolsó görgetési pozícióját (`apps_scroll_y`).
+
+#### Állapot-átmenet táblázat
+
+| # | Kiinduló állapot | Esemény / gomb | Célállapot | Megjegyzés / `origin` szabály |
+|---|---|---|---|---|
+| 1 | Bármely képernyő / app | **Ház** (alsó sáv, `W-h`, alsó szélről húzás) | `home` | Minden aktív/háttérben lévő app-ablak lerakása (`minimize_all_app_windows`), Appváltó zárása, `origin` törlése. |
+| 2 | `home` | Dokk / csempe indítás | `app` | `origin = home`. |
+| 3 | `home` | Összes app gomb | `apps` | Keresőmező fókusz nélkül nyílik (OSK nem jön fel). |
+| 4 | `home` | Beállítások gomb | `settings` (`[]`) | Főoldal. |
+| 5 | `apps` | App indítása (Android / Linux / webapp) | `app` | `origin = apps (scroll_y = aktuális görgetés)`. A launcher nem ugrik `home`-ra. |
+| 6 | `apps` | **Vissza** | `home` | Egy szinttel vissza. |
+| 7 | `settings` (aloldal `["system", ...]`) | **Vissza** | `settings` (szülő) | Egy szinttel vissza a `settings_path` veremben. |
+| 8 | `settings` (gyökér `[]`) | **Vissza** | `home` | Beállítások bezárása, vissza a Kezdőlapra. |
+| 9 | `app` (`origin = apps`) | **Lerakás (`_`)** | `apps` | Az app a háttérben él tovább; több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); az `Összes app` ugyanazzal a `scroll_y` pozícióval tér vissza. |
+| 10 | `app` (`origin = apps`) | **Bezárás (`X`)** | `apps` | Csak az aktív app zárul be; a többi háttérben lévő app nem ugrik elő; vissza az `Összes app`-ba ugyanazzal a görgetéssel. |
+| 11 | `app` (`origin = home`) | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Vissza a Kezdőlapra; más háttérben lévő app nem ugrik elő. |
+| 12 | `app` (Android, mélyebb nézet) | **Vissza** | `app` | `waydroid shell input keyevent 4` az appnak; ha nem lépett ki a gyökeréből, elöl marad. |
+| 13 | `app` (Android, gyökéroldal) | **Vissza** | `origin` | Ha `mResumedActivity` üresre / Android-launcherre vált, a `nav.py` meghívja a `nav-return-origin` D-Bus műveletet → Waydroid lerakva, vissza az `origin`-re. |
+| 14 | `app` (Linux, ablak él) | **Vissza** | `app` | `Alt+Left` az appnak. |
+| 15 | `app` (Linux, ablak bezárult) | Ablak eltűnik | `origin` | A Wayland toplevel-figyelő észleli, hogy nincs aktív/fókuszált app, és az `origin`-re tér vissza (más app nem ugrik elő). |
+| 16 | `home` / `apps` / `settings` | **Appváltó** gomb | `switcher` | `switcher_prev_place` elmentve (`home` / `apps` / `settings` + `scroll_y`). |
+| 17 | `app` | **Appváltó** gomb | `switcher` | `switcher_prev_place = app`, `switcher_prev_app` elmentve. |
+| 18 | `switcher` | App kártya választása | `app` | Az aktivált app `origin`-je az Appváltó megnyitása előtti hely (`home`/`apps`/`settings` vagy előző futó app; ciklus vagy megszűnt app esetén szülő `origin` / `home`). |
+| 19 | `switcher` | **Vissza** vagy Appváltó bezárása | `switcher_prev_place` | Vissza oda, ahol az Appváltó megnyitása előtt voltunk. |
+| 20 | `switcher` | App kártya `X` gomb | `switcher` | Csak az adott app zárul be; az Appváltó nyitva marad és frissül. |
+| 21 | `app` (`origin` érvénytelen / megszűnt) | **Lerakás (`_`)** / **Bezárás (`X`)** / gyökér **Vissza** | `home` | Tartalék mindig a Kezdőlap (`fallback = home`). |
+| 22 | `apps` / `home` (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van, `origin` frissül; lerakásakor az előző háttér-app **nem** ugrik elő. |
+| 23 | Bármely `app` | Külső / CLI indítás (`--open N`, ismeretlen forrás) | `app` | `origin = home` alapértelmezett. |
+
+### 2. Egyablakos Waydroid (`multi_windows=false`) több-appos lerakás és fejléc
+
+- A Waydroid `multi_windows=false` módban egyetlen Wayland-felületet (`waydroid.*`) tart fenn, amelyen belül az Android-appok váltanak.
+- **Lerakás (`_`):** a `toplevels.py` többé nem támaszkodik vakon másik Wayland-kapcsolatból származó `handle_id`-re (ami 2. appnál elcsúszhatott), hanem azonosító + `app_id`/Android-osztály alapján keresi meg a látható Android-ablakot, és `minimize_all_app_windows()` hívással minden nem-launcher ablakot lerak (így a háttérben maradt appok sem ugranak elő). A futó Android-appok a `waydroid.open_packages` listában maradnak és az Appváltóban kártyaként látszanak.
+- **Bezárás (`X`):** `android.close_app(pkg, keep_hidden=True)` csak a megadott csomagot állítja le (`am force-stop`), eltávolítja a nyitottak közül, és a Waydroid felületet lerakja ahelyett, hogy egy másik háttér-appot automatikusan előrehozna.
+- **Android-fejléc szinkron:** az `AndroidHeader` figyeli a Wayland toplevel-változásokat és látható állapotban az `android-window.json` módosítását is, így mindig az éppen elöl lévő csomag nevét és ikonját mutatja.
+
+### 3. Képernyő-billentyűzet automatikus fókusz tiltása (`ds.tap_only_entry`)
+
+- **Gyökérok:** az `Összes app` megnyitásakor a `stack.set_visible_child_name("apps")` elvette a fókuszt a Kezdőlap gombjáról, és a GTK4 még a `set_focus(None)` előtt átadta az `apps_page.search_entry`-nek, ami egyszerre sütötte el a Wayland `text-input-v3` engedélyezést és a fókuszkezelő OSK-nyitását.
+- **Megoldás:** a `launcher._show_raw()` oldalváltás **előtt és után** törli a fókuszt (`win.set_focus(None)`), továbbá a `ds.tap_only_entry(entry)` segéd alaphelyzetben `can_focus=False` állapotban tartja magát a `Gtk.Entry`-t és a belső `Gtk.Text` widgetet is; csak közvetlen koppintásra (`GestureClick`, `CAPTURE`) engedélyezi a fókuszt, elhagyáskor pedig újra hatástalanítja. Ugyanezt a védelmet kapta az összes nem-jelszavas beviteli mező a Beállításokban és az Első indítás varázslóban is.
+
+### 4. „Fekete doboz” eseménynapló (`src/event_log.py`)
+
+- **Fájl:** `~/.cache/pi5-touch-home/events.log`, soronként egy JSON objektum (`{"ts", "mono", "cat", "ev", "data"}`), 2 MB-nál rotálva és `.1.gz`–`.3.gz`-be tömörítve (összesen legfeljebb néhány MB).
+- **Teljesítmény és SSD-védelem:** a launcherben háttérszálú, pufferelt író gyűjti az eseményeket (`2,0 s` vagy `16` sor után egyben `O_APPEND` kiírás), a rövid életű segédszkriptek közvetlenül fűznek hozzá `flock` alatt.
+- **Adatvédelem:** a `sanitize_data()` minden érzékeny kulcsot (`password`, `passwd`, `secret`, `token`, `ssid`, `psk`, `query`, `text`, `_pw`, `pw_` stb.) kiszűr; a billentyűzetnél kizárólag a megjelenés/eltűnés (`visible: true|false`) kerül be, gépelt szöveg soha.
+- **Kiolvasás és mentés:**
+  - `pi5-touch-home-events 07:10-07:15` (vagy `07:10–07:15`, `--last 10m`, `--cat nav`, `--json`)
+  - **Beállítások › Rendszer › „Hibanapló mentése”:** a `~/Könyvtár/hibanaplo-YYYYMMDD-HHMMSS.tar.gz` csomagba menti az `events.log` (+ rotált archívumok), `errors.log`, releváns `journalctl` és futó Waydroid esetén `logcat` kivonatot.
+
+### 5. Tabletes Appváltó (`src/app_switcher.py`, `src/window_thumbs.py`)
+
+- **Réteg és háttér:** teljes szélességű `gtk4-layer-shell` (`Layer.OVERLAY`) az alsó `waybar` fölött (`margin_bottom = dp(SIZE["wb_height"])`, `exclusive_zone = -1`, `KeyboardMode.ON_DEMAND`), erősen fedő (`92%`-os `switcher_scrim`) háttérrel és a felső sor mögött `99%`-ról kifutó `switcher_top_scrim` átmenettel, így a felső sáv gombjai/figyelmeztetései és az alsó appok nem ütnek át. Üres területre koppintás, `Escape`, `Ház` és `Vissza` bezárja.
+- **Felső sor:** `18 dp` felső margóval, függőlegesen egy vonalba igazítva: balra „Futó appok” + kerek darabszám-jelvény + kompakt RAM kiírás és vékony (`5 px`) sáv; jobbra másodlagos stílusú (nem harsány piros) kétkoppintásos „Mind bezárása” gomb (`ConfirmButton(..., kind="secondary", armed_kind="danger")`, csak 2+ appnál).
+- **Nagyobb fekvő 16:9 kártyák:** `494 dp` széles kártyák (`464×261 dp` előnézet, `32 dp` ikon, `17 px` cím), `1–2` appnál középre igazítva, `3+` appnál balról indulva úgy, hogy `1280 px`-en ~`2,5` kártya látszódjon (a 3. kártya belóg jobb szélen, jelezve a görgetést). Sorrend: aktív app elöl (`3 px` akcentszínű keret + külső akcent ragyogás + aktív pötty), többi legutóbb használt balra (MRU).
+- **Alsó tipp-sor:** lekerekített, jó kontrasztú kapszulában (`ds-switcher-hint`) jelenik meg alul középen.
+- **Valódi pillanatképek (`src/window_thumbs.py`):** háttérszálon, `0.40` méretarányban (`grim -T <ext_identifier> -s 0.40 -l 1`), üres/fekete képkockák kiszűrésével (`is_blank_png`), csak `~/.cache/pi5-touch-home/thumbs/` alatt (`0o700`/`0o600`), bezáráskor és induláskor törölve, hibanaplóba nem naplózva. Kép hiányában témához illő lágy felületi háttéren `76 dp` app ikon jelenik meg.
+- **Gesztusok:** koppintás = előhozás (Androidon splash-sel), sarok `×` (`38 dp`) vagy felfelé söprés = animált bezárás (`MOTION["card_close"]`, Androidon `close_app` az adott `waydroid.<pkg>` Wayland toplevel-t is lezárja), hosszú nyomás = inline újraindítás-megerősítés.
 
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/

@@ -13,6 +13,8 @@ import os
 import subprocess
 import threading
 
+import settings as pth_settings
+
 
 def _read_into_page_cache(paths):
     for p in paths:
@@ -64,12 +66,7 @@ def preload_chromium(chrome_cmd):
         pass
     cmd = ["nice", "-n", "10", *chrome_cmd, "--no-startup-window", "--keep-alive-for-test"]
     try:
-        subprocess.Popen(
-            cmd,
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        pth_settings.spawn_detached(cmd)
         return True
     except OSError:
         return False

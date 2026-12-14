@@ -201,11 +201,9 @@ class FirstRunWizard:
             self.m.set_osk_visible(on)
 
     def _watch(self, page, ent):
-        """A mező fölé gördül, ha a billentyűzet feljön (és fókuszkor fel is hozza)."""
+        """A mező fölé gördül, ha a billentyűzet feljön (csak koppintásra fókuszál)."""
         page.watch_entry(ent)
-        fc = Gtk.EventControllerFocus()
-        fc.connect("enter", lambda *_: self._osk(True))
-        ent.add_controller(fc)
+        ds.tap_only_entry(ent, on_tap_osk=self._osk)
 
     # ------------------------------------------------------------------ indulás
     def start(self):

@@ -19,6 +19,8 @@ import android as pth_android
 import app_filter as pth_app_filter
 import app_icons as pth_app_icons
 import design as pth_design
+import event_log as pth_event_log
+import navigation as pth_navigation
 import running_apps as pth_running_apps
 import settings as pth_settings
 
@@ -437,9 +439,8 @@ class AppsPage:
         if hasattr(self.search_entry, "set_search_delay"):
             self.search_entry.set_search_delay(0)
         self.search_entry.connect("changed", self._on_search_changed)
-        fctl = Gtk.EventControllerFocus()
-        fctl.connect("enter", self._on_search_focus)
-        self.search_entry.add_controller(fctl)
+        # Megnyitáskor NE kapjon automatikus fókuszt: csak valódi koppintásra jöjjön fel a billentyűzet
+        pth_ds.tap_only_entry(self.search_entry, on_tap_osk=self._set_search_osk)
         head.append(self.search_entry)
         root.append(head)
         self._paint_filter_buttons()
@@ -540,9 +541,29 @@ class AppsPage:
         if self.app.stack.get_visible_child_name() == "apps":
             GLib.timeout_add_seconds(1, self._bg_refresh)
 
-    def _on_search_focus(self, *_):
+    def _set_search_osk(self, visible):
         if not os.environ.get("PTH_TEST"):
-            self.m.set_osk_visible(True)
+            self.m.set_osk_visible(bool(visible))
+
+    def get_scroll_y(self):
+        adj = self.scroll.get_vadjustment() if getattr(self, "scroll", None) is not None else None
+        return float(adj.get_value()) if adj is not None else 0.0
+
+    def restore_scroll_y(self, y):
+        adj = self.scroll.get_vadjustment() if getattr(self, "scroll", None) is not None else None
+        if adj is None:
+            return
+        val = max(float(adj.get_lower()), float(y or 0.0))
+        adj.set_value(val)
+
+        def _apply_after_layout():
+            a = self.scroll.get_vadjustment()
+            if a is not None:
+                hi = max(float(a.get_lower()), float(a.get_upper()) - float(a.get_page_size()))
+                a.set_value(min(val, hi) if hi > a.get_lower() else val)
+            return False
+
+        GLib.idle_add(_apply_after_layout)
 
     def set_theme(self, ds_theme):
         for t in ("light", "dark"):
@@ -562,6 +583,9 @@ class AppsPage:
     def set_filter(self, key):
         if key not in self._filter_btns:
             return
+        pth_ds.disarm_entry(self.search_entry)
+        self._set_search_osk(False)
+        pth_event_log.log_event("ui", "tap", "apps_page", btn=f"filter_{key}", screen="apps")
         self._filter = key
         self._paint_filter_buttons()
         self._apply_filter()
@@ -581,7 +605,9 @@ class AppsPage:
         if t0:
             pth_perf.mark("apps_search_filter", (pth_perf.time.perf_counter() - t0) * 1000.0, self._query)
 
-    def on_show(self):
+    def on_show(self, preserve_scroll=False, scroll_y=None):
+        pth_ds.disarm_entry(self.search_entry)
+        self._set_search_osk(False)
         if not os.environ.get("PTH_TEST"):
             self._sync_webapps_async()
         if self.dirty:
@@ -596,11 +622,16 @@ class AppsPage:
         self.search_entry.set_visible(True)
         if hasattr(self.app, "_poll_running_apps"):
             self.app._poll_running_apps()
-        adj = self.scroll.get_vadjustment()
-        if adj is not None:
-            adj.set_value(adj.get_lower())
+        if preserve_scroll:
+            if scroll_y is not None:
+                self.restore_scroll_y(scroll_y)
+        else:
+            adj = self.scroll.get_vadjustment()
+            if adj is not None:
+                adj.set_value(adj.get_lower())
 
     def on_leave(self):
+        pth_ds.disarm_entry(self.search_entry)
         self.m.set_osk_visible(False)
 
     def _collect_apps(self):
@@ -830,9 +861,39 @@ class AppsPage:
             return
         if btn is not None and btn.has_css_class("launching"):
             return
+        pth_ds.disarm_entry(self.search_entry)
+        self._set_search_osk(False)
+        scroll_y = self.get_scroll_y()
         aid = app.get_id() or ""
+        pth_event_log.log_event("ui", "tap", "apps_page", btn="app_tile", screen="apps", app_id=aid)
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            app_name = app.get_display_name() or app.get_name() or pkg
+            if hasattr(self.app, "launch_android_app"):
+                if hasattr(self.app, "nav") and self.app.nav is not None:
+                    self.app.nav.state.set_apps_scroll(scroll_y)
+
+                def _on_done(ok, msg):
+                    if ok:
+                        self._update_status_text(
+                            sum(1 for it in self._items if it["child"].get_visible()),
+                            self._total_count,
+                        )
+                    elif msg:
+                        self._set_status(msg)
+
+                self.app.launch_android_app(
+                    pkg,
+                    title=app_name,
+                    source="apps",
+                    btn=btn,
+                    on_progress=self._set_status,
+                    on_done=_on_done,
+                )
+                return
+            app_key = pth_navigation.make_app_key("android", pkg)
+            if hasattr(self.app, "nav") and self.app.nav is not None:
+                self.app.nav.note_app_launch(app_key, app_id=f"waydroid.{pkg}", package=pkg, source="apps", scroll_y=scroll_y)
             self._set_status("Android indítása…")
             if btn is not None:
                 self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
@@ -851,7 +912,8 @@ class AppsPage:
                             sum(1 for it in self._items if it["child"].get_visible()),
                             self._total_count,
                         )
-                        self.app.show("home")
+                        if getattr(self.app, "android_header", None) is not None:
+                            self.app.android_header.refresh()
                     else:
                         if btn is not None:
                             self.app.finish_tile_launch(btn, msg)
@@ -863,14 +925,18 @@ class AppsPage:
             threading.Thread(target=work, daemon=True).start()
             return
 
+        app_key = pth_navigation.make_app_key("win", aid)
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.note_app_launch(app_key, app_id=aid.removesuffix(".desktop"), source="apps", scroll_y=scroll_y)
         if btn is not None:
             self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=8)
         try:
             disp = Gdk.Display.get_default()
             app.launch([], disp.get_app_launch_context() if disp else None)
+            pth_event_log.log_event("app", "launch", "apps_page", kind="linux", app_id=aid, origin="apps", ok=True)
         except GLib.Error as e:
             if btn is not None:
                 self.app.finish_tile_launch(btn, "Indítási hiba")
             self._set_status(f"nem indult: {e.message}")
+            pth_event_log.log_event("app", "launch_err", "apps_page", kind="linux", app_id=aid, ok=False, msg=str(e.message))
             return
-        self.app.show("home")

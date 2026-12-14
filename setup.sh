@@ -13,10 +13,13 @@
 #   - automatikus belépés (greetd), NetworkManager, Bluetooth, SSH
 #  Többször is lefuttatható (idempotens).
 # =====================================================================
-set -euo pipefail
+set -eEuo pipefail
 
 [ "$EUID" -eq 0 ] || { echo "Így futtasd: sudo bash $0"; exit 1; }
 U="${SUDO_USER:?Futtasd sudo-val a saját felhasználóddal}"
+[[ "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$U" != "root" ] || {
+    echo "Érvénytelen felhasználónév: $U" >&2; exit 1
+}
 SRC="$(cd "$(dirname "$0")" && pwd)"
 export DEBIAN_FRONTEND=noninteractive
 
@@ -35,14 +38,60 @@ for arg in "$@"; do
     esac
 done
 
-log() { echo -e "\n\e[1;32m==> $*\e[0m"; }
+SETUP_STEP="előkészítés"
+SETUP_MASKED_UNITS=()
+SETUP_CREATED_CLOUD_DISABLED=0
+GREETD_CFG_TOUCHED=0
+GREETD_CFG_EXISTED=0
+GREETD_CFG="${PTH_GREETD_CFG:-/etc/greetd/config.toml}"
+GREETD_CFG_BAK="${GREETD_CFG}.pth-bak"
+CLOUD_DISABLED_FILE="${PTH_CLOUD_DISABLED:-/etc/cloud/cloud-init.disabled}"
+
+log() { SETUP_STEP="$*"; echo -e "\n\e[1;32m==> $*\e[0m"; }
 warn() { echo -e "\e[1;33m!!  $*\e[0m"; }
+
+# Félbeszakadt telepítés takarítása: csak a jelenlegi futás félkész lépéseit vonja vissza
+# (a /boot/firmware/config.txt és az usb_max_current_enable=1 soha nem törlődik).
+on_setup_err() {
+    local line="$1" rc="$2" u
+    trap - ERR
+    set +e
+    echo >&2
+    echo "!! HIBA: a telepítés megszakadt ($SETUP_STEP, sor $line, kód $rc)." >&2
+    rm -f "${GREETD_CFG}.tmp" \
+          /etc/netplan/90-pi5-touch-home-network-manager.yaml.tmp \
+          /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg.tmp 2>/dev/null
+    if [ "$GREETD_CFG_TOUCHED" = 1 ]; then
+        if [ "$GREETD_CFG_EXISTED" = 1 ] && [ -f "$GREETD_CFG_BAK" ]; then
+            mv -f "$GREETD_CFG_BAK" "$GREETD_CFG" 2>/dev/null &&
+                echo "   visszaállítva: $GREETD_CFG" >&2
+        elif [ "$GREETD_CFG_EXISTED" = 0 ]; then
+            rm -f "$GREETD_CFG" 2>/dev/null &&
+                echo "   eltávolítva a félkész $GREETD_CFG" >&2
+        fi
+    fi
+    if [ "${#SETUP_MASKED_UNITS[@]}" -gt 0 ]; then
+        for u in "${SETUP_MASKED_UNITS[@]}"; do
+            systemctl unmask "$u" >/dev/null 2>&1 || true
+        done
+        echo "   visszaállítva az ebben a futásban maszkolt alvás-célok: ${SETUP_MASKED_UNITS[*]}" >&2
+    fi
+    if [ "$SETUP_CREATED_CLOUD_DISABLED" = 1 ] && [ -f "$CLOUD_DISABLED_FILE" ]; then
+        rm -f "$CLOUD_DISABLED_FILE" 2>/dev/null &&
+            echo "   eltávolítva: $CLOUD_DISABLED_FILE" >&2
+    fi
+    echo "   A telepítés biztonságosan újrafuttatható: sudo bash $0" >&2
+    exit "$rc"
+}
+trap 'on_setup_err "$LINENO" "$?"' ERR
 
 # ---------------------------------------------------------------------
 # Hardver-ellenőrzés: kizárólag Raspberry Pi 5 támogatott.
 MODEL_FILE="${PTH_MODEL_FILE:-/proc/device-tree/model}"
 PI_MODEL=""
-[ -r "$MODEL_FILE" ] && PI_MODEL="$(tr -d '\0\r\n' < "$MODEL_FILE" 2>/dev/null || true)"
+if [ -r "$MODEL_FILE" ]; then
+    PI_MODEL="$(tr -d '\0\r\n' < "$MODEL_FILE" 2>/dev/null || true)"
+fi
 case "$PI_MODEL" in
     *"Raspberry Pi 5"*)
         log "Hardver ellenőrizve: $PI_MODEL"
@@ -91,6 +140,51 @@ record_change() {
     grep -qxF -- "$1" "$CHANGES_LIST" || echo "$1" >> "$CHANGES_LIST"
 }
 
+ensure_universe_repo() {
+    local apt_sources="${PTH_APT_SOURCES:-/etc/apt/sources.list}"
+    local apt_sources_d="${PTH_APT_SOURCES_D:-/etc/apt/sources.list.d}"
+    local files=() f
+    if [ -f "$apt_sources" ]; then
+        files+=("$apt_sources")
+    fi
+    if [ -d "$apt_sources_d" ]; then
+        for f in "$apt_sources_d"/*.list "$apt_sources_d"/*.sources; do
+            if [ -f "$f" ]; then
+                files+=("$f")
+            fi
+        done
+    fi
+    if [ "${#files[@]}" -gt 0 ] &&
+       grep -qE '^[[:space:]]*(deb|Components:).*\buniverse\b' "${files[@]}" 2>/dev/null; then
+        return 0
+    fi
+    echo "  Ubuntu universe tároló engedélyezése…"
+    if command -v add-apt-repository >/dev/null 2>&1; then
+        add-apt-repository -y universe >/dev/null 2>&1 && return 0
+    fi
+    if [ -f "$apt_sources_d/ubuntu.sources" ]; then
+        python3 - "$apt_sources_d/ubuntu.sources" <<'PY' && return 0
+import os, re, sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+def add_u(m):
+    line = m.group(0)
+    return line if re.search(r'\buniverse\b', line) else line.rstrip() + " universe"
+new = re.sub(r'(?m)^Components:.*$', add_u, txt)
+if new != txt:
+    tmp = p + ".pth-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+PY
+    fi
+    warn "Az Ubuntu universe tároló nem kapcsolható be automatikusan – ha a csomagtelepítés elbukik, engedélyezd kézzel."
+    return 0
+}
+
 # ---------------------------------------------------------------------
 log "1/8 Rendszer frissítése"
 # Friss image első indítása után a cloud-init (felhasználó, WiFi) és az unattended-upgrades
@@ -100,6 +194,7 @@ if command -v cloud-init >/dev/null 2>&1; then
     timeout 900 cloud-init status --wait >/dev/null 2>&1 || true
 fi
 APT_LOCK_WAIT=(-o DPkg::Lock::Timeout=900)
+ensure_universe_repo
 if ! apt-get "${APT_LOCK_WAIT[@]}" update; then
     echo "!! HIBA: a csomaglista frissítése sikertelen – ellenőrizd a hálózatot." >&2
     exit 1
@@ -108,7 +203,10 @@ if ! apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade; then
     echo "!! HIBA: a teljes rendszerfrissítés sikertelen." >&2
     exit 1
 fi
-timedatectl set-timezone Europe/Budapest || true
+CUR_TZ="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+if [ -z "$CUR_TZ" ] || [ "$CUR_TZ" = "UTC" ] || [ "$CUR_TZ" = "Etc/UTC" ]; then
+    timedatectl set-timezone Europe/Budapest || true
+fi
 
 # ---------------------------------------------------------------------
 log "2/8 Csomagok telepítése (packages.txt)"
@@ -128,6 +226,15 @@ if ! apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT; then
 fi
 
 log "3/8 Chromium"
+# Minimális image-en a snapd hiányozhat: telepítjük és elindítjuk a socketjét
+if ! command -v snap >/dev/null 2>&1; then
+    echo "  snapd telepítése…"
+    if ! apt-get "${APT_LOCK_WAIT[@]}" -y install snapd; then
+        echo "!! HIBA: a snapd telepítése sikertelen (a Chromiumhoz szükséges)." >&2
+        exit 1
+    fi
+fi
+systemctl enable --now snapd.socket >/dev/null 2>&1 || true
 # Friss image-en a snapd első indításkori „seed” folyamata még tarthat
 timeout 600 snap wait system seed.loaded >/dev/null 2>&1 || true
 snap list chromium >/dev/null 2>&1 || snap install chromium
@@ -136,7 +243,14 @@ snap list chromium >/dev/null 2>&1 || snap install chromium
 log "4/8 Érintőfelület beállítása (config.sh)"
 # Külön fájlban, hogy önmagában is bármikor újrafuttatható legyen:
 #   sudo bash ~/pi5-touch-home/config.sh
-bash "$SRC/config.sh"
+CLOUD_DISABLED_BEFORE=0
+if [ -f "$CLOUD_DISABLED_FILE" ]; then
+    CLOUD_DISABLED_BEFORE=1
+fi
+PTH_NO_REBOOT_HINT=1 bash "$SRC/config.sh"
+if [ "$CLOUD_DISABLED_BEFORE" = 0 ] && [ -f "$CLOUD_DISABLED_FILE" ]; then
+    SETUP_CREATED_CLOUD_DISABLED=1
+fi
 
 # Képernyő nem alhat el (érintésre sok kijelző nem ébred)
 CMDLINE=/boot/firmware/cmdline.txt
@@ -147,33 +261,74 @@ if [ -f "$CMDLINE" ]; then
 fi
 for t in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
     if [ "$(systemctl is-enabled "$t" 2>/dev/null)" != masked ]; then
-        systemctl mask "$t" && record_change "mask $t"
+        systemctl mask "$t" && { SETUP_MASKED_UNITS+=("$t"); record_change "mask $t"; }
     fi
 done
 
+write_greetd_config() {
+    local cfg="$1" user="$2"
+    install -d -m 755 "$(dirname "$cfg")"
+    python3 - "$cfg" "$user" <<'EOF'
+import os, pwd, re, sys, tempfile
+
+path, user = sys.argv[1], sys.argv[2]
+txt = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+
+def _has_section(text, name):
+    return bool(re.search(rf'(?m)^\[{re.escape(name)}\]\s*$', text))
+
+def _greeter_user(fallback):
+    for cand in ("_greetd", "greeter"):
+        try:
+            pwd.getpwnam(cand)
+            return cand
+        except KeyError:
+            pass
+    return fallback
+
+prefix_parts = []
+if not _has_section(txt, "terminal"):
+    prefix_parts.append("[terminal]\nvt = 7\n")
+if not _has_section(txt, "default_session"):
+    cmd = "agreety --cmd /bin/sh" if os.path.exists("/usr/bin/agreety") else "/opt/pi5-touch-home/start-session"
+    prefix_parts.append(f'[default_session]\ncommand = "{cmd}"\nuser = "{_greeter_user(user)}"\n')
+
+if prefix_parts:
+    txt = "\n".join(prefix_parts) + ("\n" + txt.lstrip("\n") if txt.strip() else "")
+
+block = f'[initial_session]\ncommand = "/opt/pi5-touch-home/start-session"\nuser = "{user}"\n'
+if _has_section(txt, "initial_session"):
+    new = re.sub(r'(?ms)^\[initial_session\]\s*\n.*?(?=^\[|\Z)', block, txt)
+else:
+    sep = "" if (not txt or txt.endswith("\n\n")) else ("\n" if txt.endswith("\n") else "\n\n")
+    new = txt + sep + block
+
+d = os.path.dirname(path) or "."
+fd, tmp = tempfile.mkstemp(prefix=".config.toml.", suffix=".tmp", dir=d)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(new)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+EOF
+}
+
 # ---------------------------------------------------------------------
 log "5/8 Automatikus bejelentkezés (greetd), GDM ki"
-if grep -q '^\[initial_session\]' /etc/greetd/config.toml 2>/dev/null; then
-    # Frissítjük, ha régi parancsra mutatott
-    python3 - /etc/greetd/config.toml "$U" <<'EOF'
-import re, sys
-p, u = sys.argv[1], sys.argv[2]
-txt = open(p, encoding="utf-8").read()
-block = f'[initial_session]\ncommand = "/opt/pi5-touch-home/start-session"\nuser = "{u}"\n'
-new = re.sub(r'(?ms)^\[initial_session\]\n.*?(?=^\[|\Z)', block, txt)
-with open(p + ".tmp", "w", encoding="utf-8") as f:
-    f.write(new)
-import os
-os.replace(p + ".tmp", p)
-EOF
-else
-    cat >> /etc/greetd/config.toml <<EOF
-
-[initial_session]
-command = "/opt/pi5-touch-home/start-session"
-user = "$U"
-EOF
+if [ -f /etc/greetd/config.toml ]; then
+    GREETD_CFG_EXISTED=1
+    cp -p /etc/greetd/config.toml "$GREETD_CFG_BAK"
 fi
+GREETD_CFG_TOUCHED=1
+write_greetd_config /etc/greetd/config.toml "$U"
 # --force: a display-manager.service alias már a gdm3-ra mutathat (sima enable ilyenkor elbukik).
 # A /etc/X11/default-display-manager és a debconf alapérték is a greetd legyen, különben egy
 # későbbi gdm3-frissítés postinst-je visszaírja az aliast. (A config.sh a dm-guard apt-hookot is
@@ -199,6 +354,8 @@ esac
 # telepítésnél nem maradna grafikus belépő)
 if [ "$DM_OK" = 1 ] && grep -qF '/opt/pi5-touch-home/start-session' /etc/greetd/config.toml &&
    [ "$(systemctl is-enabled greetd 2>/dev/null)" = enabled ]; then
+    GREETD_CFG_TOUCHED=0
+    rm -f "$GREETD_CFG_BAK"
     if systemctl cat gdm3.service >/dev/null 2>&1; then
         systemctl disable gdm3 2>/dev/null || true
     fi
@@ -310,6 +467,8 @@ else
 fi
 
 # ---------------------------------------------------------------------
+trap - ERR
+rm -f "$GREETD_CFG_BAK"
 IP="$(hostname -I | awk '{print $1}')"
 HOST="$(hostname -s 2>/dev/null || hostname)"
 echo

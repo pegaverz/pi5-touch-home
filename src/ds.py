@@ -256,6 +256,9 @@ class Page:
             c = n
         self._sections = 0
         self._titles = {}
+        self.content._osk_spacer = None
+        self.content._osk_entries = []
+        self.content._osk_cbs = []
 
 
 # ------------------------------------------------------------------ billentyűzet
@@ -280,6 +283,7 @@ def keep_above_keyboard(scroll, content, ent):
         content.append(spacer)
         content._osk_spacer = spacer
         content._osk_entries = []
+        content._osk_cbs = []
     content._osk_entries.append(ent)
 
     def scroll_now():
@@ -329,7 +333,11 @@ def keep_above_keyboard(scroll, content, ent):
         else:
             spacer.set_size_request(-1, 0)
 
-    content._osk_cb = on_osk_changed
+    cbs = getattr(content, "_osk_cbs", None)
+    if cbs is None:
+        cbs = []
+        content._osk_cbs = cbs
+    cbs.append(on_osk_changed)
     _OSK_LISTENERS.add(on_osk_changed)
 
     fc = Gtk.EventControllerFocus()
@@ -480,31 +488,110 @@ class ConfirmButton:
     """Veszélyes művelet két koppintással: az első átírja a feliratot („Biztosan?
     Koppints újra”), a második végrehajtja; 4 mp után visszaáll."""
 
-    def __init__(self, text, on_confirm, confirm_text="Biztosan? Koppints újra"):
+    def __init__(self, text, on_confirm, confirm_text="Biztosan? Koppints újra",
+                 kind="danger", armed_kind=None):
         self.text, self.confirm_text = text, confirm_text
         self.on_confirm = on_confirm
-        self.widget = button(text, self._tap, kind="danger")
+        self._kind = kind
+        self._armed_kind = armed_kind
+        self.widget = button(text, self._tap, kind=kind)
         self._armed = 0
+
+    def _apply_kind(self, k):
+        if not self._armed_kind:
+            return
+        for cls in ("is-primary", "is-danger", "is-secondary"):
+            self.widget.remove_css_class(cls)
+        if k in ("primary", "danger", "secondary"):
+            self.widget.add_css_class(f"is-{k}")
 
     def _tap(self):
         if self._armed:
             GLib.source_remove(self._armed)
             self._armed = 0
             set_button_text(self.widget, self.text)
+            self._apply_kind(self._kind)
             self.on_confirm()
             return
         set_button_text(self.widget, self.confirm_text)
+        if self._armed_kind:
+            self._apply_kind(self._armed_kind)
         self._armed = GLib.timeout_add_seconds(4, self._disarm)
 
     def _disarm(self):
         self._armed = 0
         set_button_text(self.widget, self.text)
+        self._apply_kind(self._kind)
         return False
 
     def reset(self):
         if self._armed:
             GLib.source_remove(self._armed)
         self._disarm()
+
+
+def _set_entry_focusable(ent, on):
+    """Beállítja a beviteli mező és belső Gtk.Text eleme fókuszálhatóságát."""
+    try:
+        ent.set_can_focus(bool(on))
+    except Exception:
+        pass
+    ch = ent.get_first_child()
+    while ch is not None:
+        if isinstance(ch, Gtk.Text):
+            try:
+                ch.set_can_focus(bool(on))
+            except Exception:
+                pass
+        ch = ch.get_next_sibling()
+
+
+def disarm_entry(ent):
+    """Leveszi a fókuszt egy beviteli mezőről és letiltja az automatikus fókuszt."""
+    if ent is None:
+        return
+    try:
+        root = ent.get_root()
+        if root is not None and (ent.has_focus() or ent.get_focus_child() is not None):
+            root.set_focus(None)
+    except Exception:
+        pass
+    _set_entry_focusable(ent, False)
+
+
+def tap_only_entry(ent, on_tap_osk=None):
+    """Beviteli mező, amely SOHA nem kap automatikus fókuszt oldalváltáskor (így a
+    képernyő-billentyűzet csak akkor jelenik meg, ha a felhasználó valóban bele koppint)."""
+    _set_entry_focusable(ent, False)
+
+    click = Gtk.GestureClick()
+    click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def on_press(*_):
+        _set_entry_focusable(ent, True)
+        ent.grab_focus()
+        if callable(on_tap_osk) and not os.environ.get("PTH_TEST"):
+            on_tap_osk(True)
+
+    click.connect("pressed", on_press)
+    ent.add_controller(click)
+
+    fc = Gtk.EventControllerFocus()
+
+    def on_leave(*_):
+        def _later():
+            try:
+                if not ent.has_focus() and ent.get_focus_child() is None:
+                    _set_entry_focusable(ent, False)
+            except Exception:
+                pass
+            return False
+
+        GLib.idle_add(_later)
+
+    fc.connect("leave", on_leave)
+    ent.add_controller(fc)
+    return ent
 
 
 def entry(placeholder="", text="", password=False, purpose=None):
@@ -812,6 +899,12 @@ class NavStack:
         return self.path[-1]
 
     def _go(self, name, ttype, animate):
+        try:
+            root = self.stack.get_root()
+            if root is not None:
+                root.set_focus(None)
+        except Exception:
+            pass
         on = animate and self.duration > 0
         self.stack.set_transition_type(ttype if on else Gtk.StackTransitionType.NONE)
         self.stack.set_transition_duration(self.duration if on else 0)
@@ -985,6 +1078,8 @@ class Modal:
         self._on_dismiss = on_dismiss
         self.embedded = bool(embedded)
         self.visible = bool(embedded)
+        self._anim_gen = 0
+        self._close_tid = 0
         self.backdrop = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             hexpand=True, vexpand=True,
@@ -1072,16 +1167,41 @@ class Modal:
         return b
 
     def open(self):
+        self._anim_gen += 1
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.visible = True
+        self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
         self.backdrop.set_visible(True)
         self.backdrop.add_css_class("is-open")
 
-    def close(self):
+    def close(self, immediate=False):
+        was = self.visible
         self.visible = False
+        self._anim_gen += 1
+        gen = self._anim_gen
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.backdrop.remove_css_class("is-open")
-        if not self.embedded:
+        if self.embedded:
+            return
+        if immediate or not was or self.backdrop.has_css_class("no-anim"):
+            self.backdrop.remove_css_class("is-closing")
             self.backdrop.set_visible(False)
+            return
+        self.backdrop.add_css_class("is-closing")
+
+        def finish():
+            self._close_tid = 0
+            if gen == self._anim_gen and not self.visible:
+                self.backdrop.remove_css_class("is-closing")
+                self.backdrop.set_visible(False)
+            return False
+
+        self._close_tid = GLib.timeout_add(design.MOTION["modal_out"] + 20, finish)
 
 
 def _install_touch_guard(win):

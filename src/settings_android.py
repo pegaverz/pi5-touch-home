@@ -78,6 +78,12 @@ class AndroidCategory:
         self.dpi_row = ds.Row("Képsűrűség", "A kijelző mérete és felbontása alapján számolva",
                               value="…")
         plate.append(self.dpi_row.widget)
+        self.fixed_row = ds.SwitchRow(
+            "Fix, mindig teljes méretű ablak",
+            "Az Android mindig teljes méretben fut; kicsinyítés és osztott nézet nélkül",
+            on_toggle=self._fixed_set,
+        )
+        plate.append(self.fixed_row.widget)
         self.apps_row = ds.nav_row("Alkalmazások ablakmódja",
                                    "Appanként fekvő (teljes) vagy álló (telefon, 9:16)",
                                    value="…", on_tap=lambda: self.f.push("alkalmazasok"))
@@ -161,7 +167,8 @@ class AndroidCategory:
             self._apps_sig = None
         self._state_ui()
         self._share_ui()
-        self.apps_row.set_value(f"{len(self._visible_apps())} app")
+        fixed = bool(((self.m.SETTINGS.get("android") or {}).get("fixed_window", True)))
+        self.apps_row.set_value("Fix teljes méret" if fixed else f"{len(self._visible_apps())} app")
         if self.nav.current() == "alkalmazasok":
             self._render_apps()
         return False
@@ -200,6 +207,9 @@ class AndroidCategory:
     def _settings_ui(self):
         cfg = self.m.SETTINGS.get("android") or {}
         self.auto_row.set_active(bool(cfg.get("autostart", False)))
+        fixed = bool(cfg.get("fixed_window", True))
+        self.fixed_row.set_active(fixed)
+        self.apps_row.widget.set_sensitive(not fixed)
         sm = int(cfg.get("sleep_minutes", 10))
         self.sleep_choice.set_selected(sm if sm in dict(SLEEP_CHOICES) else None)
 
@@ -261,6 +271,29 @@ class AndroidCategory:
         pth_settings.save(self.m.SETTINGS)
         self.page.set_status("A kezdőlap után magától elindul" if on
                              else "Csak kérésre indul (csempe vagy Indítás gomb)")
+
+    def _fixed_set(self, on):
+        on = bool(on)
+        self.m.SETTINGS.setdefault("android", {})["fixed_window"] = on
+        pth_settings.save(self.m.SETTINGS)
+        self.apps_row.widget.set_sensitive(not on)
+        self.apps_row.set_value("Fix teljes méret" if on else f"{len(self._visible_apps())} app")
+        self.page.set_status("Fix, teljes méretű Android-ablak bekapcsolva" if on
+                             else "Fix Android-ablak kikapcsolva (appankénti ablakmód)")
+        if hasattr(self.app, "sync_android_header"):
+            self.app.sync_android_header()
+        if os.environ.get("PTH_TEST"):
+            return
+
+        def work():
+            try:
+                import display as pth_display
+                pth_display.cmd_window_rules()
+                pth_android.sync_tune()
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _sleep_set(self, mins):
         self.m.SETTINGS.setdefault("android", {})["sleep_minutes"] = int(mins)

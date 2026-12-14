@@ -118,18 +118,27 @@ def reload_session():
     uid = str(os.getuid())
     _run(["systemctl", "--user", "daemon-reload"])
     _run(["systemctl", "--user", "try-restart", "pi5-touch-home-speaker.service"], 30)
+    if _run(["systemctl", "--user", "is-active", "-q", "xdg-desktop-portal.service"], 5) == 0:
+        _run(["systemctl", "--user", "try-restart", "xdg-desktop-portal.service"], 15)
+    _run(["systemctl", "--user", "stop", "waybar.service"], 5)
     _run([sys.executable, os.path.join(APP, "display.py"), "window-rules"], 30)
+    if os.path.isfile(os.path.join(APP, "system_theme.py")):
+        _run([sys.executable, os.path.join(APP, "system_theme.py"), "sync"], 25)
     pid = _labwc_pid()
     if pid:
         _run(["labwc", "--reconfigure"], 5, env=dict(os.environ, LABWC_PID=str(pid)))
     _run(["pkill", "-u", uid, "-x", "waybar"], 5)
+    _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "waybar_nav[.]py")], 5)
     # Csak maga a python folyamat (az autostart „sh -c … keyclick.py” hurka marad, újraindítja)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "keyclick[.]py")], 5)
+    _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "fullscreen_watch[.]py")], 5)
     if _run(["pgrep", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5) == 0:
         _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5)
         _run(["pkill", "-u", uid, "-x", "squeekboard"], 5)
     _run(["pkill", "-u", uid, "-x", "lisgd"], 5)
-    _log("frissítés után: labwc, waybar, billentyűhang, kézmozdulatok és hangszóró újratöltve")
+    if os.path.isfile(os.path.join(APP, "vnc_guard.py")):
+        _run([sys.executable, os.path.join(APP, "vnc_guard.py"), "--ensure"], 10)
+    _log("frissítés után: labwc, waybar, billentyűhang, teljes képernyő figyelő, kézmozdulatok, VNC figyelő és hangszóró újratöltve")
 
 
 def maybe_reload_async():

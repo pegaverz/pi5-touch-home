@@ -95,9 +95,15 @@ REQ_FILES=(
     "$APP/safe_mode.py"
     "$APP/launcher-watchdog.sh"
     "$APP/settings.py"
+    "$APP/event_log.py"
+    "$APP/navigation.py"
     "$APP/chromium_pwa.py"
     "$APP/pth_fwcfg.py"
     "$APP/android.py"
+    "$APP/android_header.py"
+    "$APP/android_splash.py"
+    "$APP/app_exit.py"
+    "$APP/window_thumbs.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
     "$APP/app_filter.py"
@@ -107,6 +113,7 @@ REQ_FILES=(
     "$APP/waydroid_pyclip.py"
     "$APP/theme.py"
     "$APP/design.py"
+    "$APP/system_theme.py"
     "$APP/ds.py"
     "$APP/wallpaper.py"
     "$APP/weather.py"
@@ -124,6 +131,7 @@ REQ_FILES=(
     "$APP/power_menu.py"
     "$APP/preload.py"
     "$APP/post_update.py"
+    "$APP/vnc_guard.py"
     "$APP/perf.py"
     "$APP/settings_frame.py"
     "$APP/netops.py"
@@ -227,6 +235,7 @@ REQ_FILES=(
     "/etc/systemd/user/pi5-touch-home-launcher.service"
     "/usr/local/bin/pi5-touch-home-measure"
     "/usr/local/bin/pi5-touch-home-check"
+    "/usr/local/bin/pi5-touch-home-events"
     "/usr/local/bin/pi5-touch-home-uninstall"
 )
 MISS_FILES=0
@@ -323,6 +332,12 @@ sect "Beállítások és Könyvtár"
 [ -f /etc/dconf/db/local.d/00-pi5-touch-home ] && ok "dconf beállítás rendben" || err "Hiányzik: /etc/dconf/db/local.d/00-pi5-touch-home"
 # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ -f /etc/modules-load.d/pi5-touch-home.conf ] && ok "drivetemp modul beállítva" || err "Hiányzik: /etc/modules-load.d/pi5-touch-home.conf"
+if [ -f /etc/xdg-desktop-portal/labwc-portals.conf ] &&
+   grep -q 'org\.freedesktop\.impl\.portal\.Settings=gtk' /etc/xdg-desktop-portal/labwc-portals.conf; then
+    ok "xdg-desktop-portal labwc beállítás rendben"
+else
+    err "Hiányzik vagy hibás: /etc/xdg-desktop-portal/labwc-portals.conf (a config.sh pótolja)"
+fi
 if command -v gnome-session >/dev/null 2>&1; then
     # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
     [ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
@@ -392,6 +407,36 @@ else
     err "Hiányzik a pi5-touch-home-bt-reconnect.service felhasználói szolgáltatás"
 fi
 
+if [ -f /usr/lib/systemd/user/waybar.service ]; then
+    if [ -L /etc/systemd/user/waybar.service ] &&
+       [ "$(readlink /etc/systemd/user/waybar.service 2>/dev/null || true)" = /dev/null ]; then
+        ok "Rendszer waybar.service maszkolva (nem indul konfig nélküli felső sáv)"
+    else
+        err "A rendszer waybar.service nincs maszkolva (/etc/systemd/user/waybar.service – a config.sh javítja)"
+    fi
+fi
+if [ -f "$APP/display.py" ] && pgrep -u "$U" -x waybar >/dev/null 2>&1; then
+    WB_INFO="$(python3 - "$APP" "$(id -u "$U")" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import display
+procs = display.find_waybar_processes(uid=int(sys.argv[2]))
+own = [p for p in procs if p[1]]
+foreign = [p for p in procs if not p[1]]
+print(f"{len(own)} {len(foreign)}")
+PY
+)"
+    WB_OWN="${WB_INFO%% *}"
+    WB_FOR="${WB_INFO##* }"
+    if [ "${WB_FOR:-0}" -gt 0 ]; then
+        err "Idegen / konfig nélküli waybar folyamat fut ($WB_FOR db)"
+    elif [ "${WB_OWN:-0}" = 1 ]; then
+        ok "Pontosan egy saját waybar folyamat fut (alsó navigációs sáv)"
+    elif [ "${WB_OWN:-0}" -gt 1 ]; then
+        err "Több saját waybar folyamat fut egyszerre ($WB_OWN db)"
+    fi
+fi
+
 if [ -f "$SETTINGS_FILE" ] && python3 "$APP/settings.py" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
     ok "Beállításfájl érvényes ($SETTINGS_FILE)"
 else
@@ -450,6 +495,29 @@ else
     fi
 fi
 
+# WiFi energiatakarékosság (brcmfmac bontások ellen)
+check_wifi_powersave() {
+    local nm_dir="${1:-/etc/NetworkManager/conf.d}"
+    local wlan_sys="${2:-/sys/class/net/wlan0}"
+    local nm_conf="$nm_dir/zz-pi5-touch-home-wifi-powersave.conf"
+    if command -v NetworkManager >/dev/null 2>&1 || [ -d "$nm_dir" ]; then
+        if [ -f "$nm_conf" ] && grep -Eq '^[[:space:]]*wifi\.powersave[[:space:]]*=[[:space:]]*2[[:space:]]*$' "$nm_conf"; then
+            ok "WiFi energiatakarékosság tiltó NM drop-in rendben ($nm_conf)"
+        else
+            err "Hiányzik vagy hibás a WiFi energiatakarékosság-tiltó drop-in ($nm_conf – a config.sh pótolja)"
+        fi
+    fi
+    if command -v iw >/dev/null 2>&1 && [ -d "$wlan_sys" ]; then
+        local ps
+        ps="$(iw dev "$(basename "$wlan_sys")" get power_save 2>/dev/null | awk '/[Pp]ower save:/ {print tolower($NF); exit}')"
+        case "$ps" in
+            off) ok "WiFi energiatakarékosság kikapcsolva ($(basename "$wlan_sys") power_save: off)" ;;
+            on)  err "WiFi energiatakarékosság be van kapcsolva ($(basename "$wlan_sys") power_save: on – a config.sh kikapcsolja)" ;;
+        esac
+    fi
+}
+check_wifi_powersave
+
 # SSH és sshd drop-in
 SSH_ACT=0
 if systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null; then
@@ -489,18 +557,30 @@ fi
 VNC_ON="$(sget vnc.enabled true)"
 VNC_RUN=0
 pgrep -u "$U" -x wayvnc >/dev/null 2>&1 && VNC_RUN=1
+VNC_LISTEN=0
+ss -H -tln 'sport = :5900' 2>/dev/null | grep -qE '(127\.0\.0\.1|\[::1\]):5900' && VNC_LISTEN=1
+VNC_REACH=0
+if [ "$VNC_LISTEN" = 1 ]; then
+    if [ -f "$APP/vnc_guard.py" ]; then
+        python3 "$APP/vnc_guard.py" --probe >/dev/null 2>&1 && VNC_REACH=1
+    else
+        VNC_REACH=1
+    fi
+fi
 VNC_BAD_LISTEN="$(ss -H -tln 'sport = :5900' 2>/dev/null | awk '$4 !~ /^(127\.0\.0\.1|\[::1\]):5900$/ {print $4}')"
 if [ -n "$VNC_BAD_LISTEN" ]; then
     err "VNC nem csak 127.0.0.1:5900 címen figyel: $VNC_BAD_LISTEN"
 elif [ "$SSH_ACT" = 0 ] && [ "$VNC_RUN" = 1 ]; then
     warn "VNC (wayvnc) fut, de az SSH ki van kapcsolva"
 elif [ "$VNC_ON" = "true" ]; then
-    if [ "$VNC_RUN" = 1 ]; then
-        ok "Távoli képernyő (VNC) fut (csak 127.0.0.1:5900, SSH-alagúton)"
+    if [ "$VNC_RUN" = 1 ] && [ "$VNC_REACH" = 1 ]; then
+        ok "Távoli képernyő (VNC) fut és elérhető (csak 127.0.0.1:5900, SSH-alagúton)"
+    elif [ "$VNC_RUN" = 1 ]; then
+        err "VNC (wayvnc) fut, de nem érhető el a 127.0.0.1:5900 címen"
     elif [ "$SSH_ACT" = 0 ]; then
         ok "Távoli képernyő (VNC) áll (SSH kikapcsolva)"
     elif pgrep -u "$U" -x labwc >/dev/null 2>&1; then
-        warn "VNC be van kapcsolva a settings.json-ban, de a wayvnc nem fut"
+        err "VNC be van kapcsolva a settings.json-ban, de nem érhető el (a wayvnc nem fut)"
     else
         ok "Távoli képernyő (VNC) engedélyezve (labwc munkamenetben indul)"
     fi
@@ -552,6 +632,24 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             ok "Android hálózati IP-továbbítás aktív (net.ipv4.ip_forward=1)"
         else
             warn "A net.ipv4.ip_forward nincs bekapcsolva (config.sh pótolja)"
+        fi
+        if [ -x "$APP/pi5-touch-home-root" ]; then
+            if [ "$(id -u)" -eq 0 ]; then
+                WD_NET="$("$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null | tail -n1 || echo error)"
+            else
+                WD_NET="$(sudo -n "$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null | tail -n1 || echo error)"
+            fi
+            case "$WD_NET" in
+                ok)
+                    ok "Android (Waydroid) belső internetkapcsolat és DNS rendben"
+                    ;;
+                frozen|stopped)
+                    ok "Android (Waydroid) konténer nem aktív ($WD_NET)"
+                    ;;
+                *)
+                    err "Az Androidban nincs internetkapcsolat ($WD_NET)"
+                    ;;
+            esac
         fi
         if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ]; then
             ok "waydroid-container tiszta leállítási drop-in a helyén"

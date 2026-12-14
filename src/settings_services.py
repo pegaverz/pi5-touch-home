@@ -29,6 +29,10 @@ import ds  # noqa: E402
 import services_ui as svc  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import speaker as pth_speaker  # noqa: E402
+try:
+    import vnc_guard as pth_vnc_guard  # noqa: E402
+except ImportError:
+    pth_vnc_guard = None
 
 SPEAKER_UNIT = "pi5-touch-home-speaker.service"
 PAIR_MINUTES = 10
@@ -184,7 +188,6 @@ class ServicesCategory:
         else:
             self.row_vnc.set_value("Áll")
             self.row_vnc.set_subtitle("Csak SSH-alagúton")
-        self.f.refresh_rail()
 
     # ------------------------------------------------------------------ keret-felület
     def on_show(self):
@@ -445,6 +448,7 @@ class ServicesCategory:
         acts.append(ds.button("Mégse", self.f.back))
         acts.append(ds.button("Mentés", self._token_submit, kind="primary"))
         page.content.append(acts)
+        ds.tap_only_entry(self.tok_entry, on_tap_osk=lambda on: self.m.set_osk_visible(on))
         page.watch_entry(self.tok_entry)
         return page.widget
 
@@ -673,14 +677,19 @@ class ServicesCategory:
 
         def work():
             running = svc.is_wayvnc_running()
-            if ssh_active and en and not running:
-                self.m.spawn(["wayvnc", "127.0.0.1", "5900"])
+            if ssh_active and en:
+                if pth_vnc_guard is not None:
+                    pth_vnc_guard.ensure_guard_running()
+                elif not running:
+                    self.m.spawn(["wayvnc", "127.0.0.1", "5900"])
             elif not ssh_active and running:
                 svc._run(["pkill", "-u", user, "-x", "wayvnc"] if user else
                          ["pkill", "-x", "wayvnc"], 4)
+                if pth_vnc_guard is not None:
+                    pth_vnc_guard.wake_guard()
             else:
                 return
-            GLib.timeout_add(450, lambda: (self.refresh_vnc(), False)[1])
+            GLib.timeout_add(650, lambda: (self.refresh_vnc(), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
     def _vnc_apply(self, ssh_st, running, clients, ip=Ellipsis):
@@ -726,16 +735,20 @@ class ServicesCategory:
         user = pth_settings.login_user()
         if enable:
             def work():
-                if not svc.is_wayvnc_running():
+                if pth_vnc_guard is not None:
+                    pth_vnc_guard.ensure_guard_running()
+                elif not svc.is_wayvnc_running():
                     self.m.spawn(["wayvnc", "127.0.0.1", "5900"])
                 return ()
 
             def done(*_):
                 st("Távoli képernyő elindítva (127.0.0.1:5900)")
-                GLib.timeout_add(450, lambda: (self.refresh_vnc(), False)[1])
+                GLib.timeout_add(650, lambda: (self.refresh_vnc(), False)[1])
             self._bg(work, done)
         else:
             def done(_rc, _o, _e):
+                if pth_vnc_guard is not None:
+                    pth_vnc_guard.wake_guard()
                 st("Távoli képernyő leállítva")
                 GLib.timeout_add(450, lambda: (self.refresh_vnc(), False)[1])
             self.m.run_async(["pkill", "-u", user, "-x", "wayvnc"] if user else

@@ -46,7 +46,11 @@
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 #   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
-#   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / netd ellenőrzése és gyógyítása
+#   pi5-touch-home-root waydroid-drawn PKG           Megkérdezi, kirajzolta-e az app a valódi ablakát (nem ébreszt)
+#   pi5-touch-home-root waydroid-net-check [diag]    Futó Waydroid valódi internet/DNS ellenőrzése (csak olvasás)
+#   pi5-touch-home-root waydroid-net-heal            Futó Waydroid hálózat / DHCP / NAT / DNS ellenőrzése és gyógyítása
+#   pi5-touch-home-root waydroid-night yes|no        Futó Waydroid éjszakai mód (cmd uimode night yes/no)
+#   pi5-touch-home-root waydroid-volume [max]      Futó Waydroid médiahangereje maximumra (STREAM_MUSIC)
 #   pi5-touch-home-root vcgencmd LEKÉRDEZÉS         fix, csak olvasó vcgencmd lekérdezések (feszültség,
 #                                                    throttled, órajel, config, hő); a nyers vcgencmd
 #                                                    nincs a sudoersben
@@ -102,6 +106,7 @@ DEBCONF_SHOW=debconf-show
 DEBCONF_SET=debconf-set-selections
 LOGGER="logger"
 APP_DIR=/opt/pi5-touch-home
+SYS_ETC_DIR=/etc
 APP_REPO_URL=https://github.com/pegaverz/pi5-touch-home.git
 APP_BACKUPS=$STATE/backups
 # A frissítő saját, root:root 0700 git tárolója: csak ebből fut rootként kód (config.sh),
@@ -115,12 +120,22 @@ APP_LOCK_FILE=/run/pi5-touch-home-update.lock
 APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője (helyreállításhoz)
 APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
 UPD_LOG=$STATE/update-run.log           # az apt / snap teljes kimenete (előző futás: .1)
+UPD_STATUS=$STATE/update-run.json       # futó / utolsó Linux-frissítés állapota (launcher újrainduláshoz)
+UPD_UNIT=pi5-touch-home-linux-update.service
 # Időkorlátok (mp): a hálózati lépések nem akadhatnak el örökre. A csomagtelepítés (dpkg) és a
 # config.sh szándékosan NEM kap felső korlátot: félbeszakítva több kárt okozna, mint a várakozás.
 GIT_NET_TIMEOUT=600                     # git clone / fetch (a lowSpeed a kapcsolódást nem fedi)
 APT_LIST_TIMEOUT=900                    # apt-get update
+APT_LOCK_TIMEOUT=300                    # dpkg / apt zár várakozás (pl. futó unattended-upgrades mellett)
+APT_CHECK_LOCK_TIMEOUT=60               # update check: belefér a 90 mp-es felületi időkorlátba
 SNAP_TIMEOUT=3600                       # snap refresh (a snapd a háttérben befejezi)
 APT_NET_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
+APT_LOCK_OPTS="-o DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT"
+APT_GET_BIN=apt-get
+DPKG_BIN=dpkg
+APT_BIN=apt
+SNAP_BIN=snap
+DPKG_LOCK_FILES="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock"
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
 CPU_DEFAULT=2400
@@ -165,6 +180,8 @@ num() { [[ "${1:-}" =~ ^[0-9]+$ ]] && echo "$1" || echo "${2:-0}"; }
 # betűvel kezdődik (kötőjellel soha), legalább két pontokkal tagolt rész, max 255 karakter
 PKG_RE='^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$'
 valid_pkg() { [ "${#1}" -le 255 ] && [[ "$1" =~ $PKG_RE ]]; }
+# Időzóna: betűvel kezdődik (nem lehet kapcsoló), nincs benne '..'
+tz_valid() { [[ "${1:-}" =~ ^[A-Za-z][A-Za-z0-9_./+-]{0,63}$ && "${1:-}" != *..* ]]; }
 
 # A felhasználó mappájába a felhasználó jogán írunk (runuser): rootként egy felhasználói
 # symlink tetszőleges rendszerfájlra mutathatna. (Homokozóban, nem rootként közvetlenül fut.)
@@ -341,7 +358,7 @@ ssh_pw_auth_state() {
 }
 
 ssh_user_home() {
-    local u="$1" uh=""
+    local u="$1" uh="" uh_real=""
     [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "rossz felhasználónév" >&2; return 64; }
     if [ -n "${SUDO_USER:-}" ] && [ "$u" != "$SUDO_USER" ]; then
         echo "csak a saját felhasználódhoz engedélyezett" >&2; return 64
@@ -351,7 +368,13 @@ ssh_user_home() {
     else
         uh="$(getent passwd "$u" | cut -d: -f6)"
     fi
-    [ -n "$uh" ] && [ -d "$uh" ] || { echo "ismeretlen felhasználó: $u" >&2; return 64; }
+    [ -n "$uh" ] && [[ "$uh" = /* ]] && [ "$uh" != "/" ] && [ ! -L "$uh" ] && [ -d "$uh" ] || {
+        echo "ismeretlen vagy érvénytelen felhasználói mappa: $u" >&2; return 64
+    }
+    uh_real="$(realpath -e -- "$uh" 2>/dev/null || true)"
+    [ -n "$uh_real" ] && [ "$uh_real" != "/" ] || {
+        echo "érvénytelen kanonikus felhasználói mappa: $u" >&2; return 64
+    }
     printf '%s\n' "$uh"
 }
 
@@ -542,7 +565,7 @@ smb_conf_user() {
     [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$u" != root ] && printf '%s\n' "$u"
 }
 
-# smb_write_conf USER LIB: a megosztás beállítása (SMB2 minimum, titkosítás ha a kliens tudja)
+# smb_write_conf USER LIB: a megosztás beállítása (SMB2 minimum, titkosítás, symlink-tiltás)
 smb_write_conf() {
     local u="$1" lib="$2" share
     share="$(basename "$lib")"
@@ -561,12 +584,42 @@ smb_write_conf() {
    force user = $u
    create mask = 0644
    directory mask = 0755
+   follow symlinks = no
+   wide links = no
    smb encrypt = desired
    hosts allow = 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
    hosts deny = ALL
 EOF
     chmod 644 "$SMB_INC.tmp" || return 2
     mv -f "$SMB_INC.tmp" "$SMB_INC"
+}
+
+# Atomi smb.conf include hozzáadás / eltávolítás (közvetlen >> és sed -i helyett)
+smb_conf_add_include() {
+    local tmp
+    [ -f "$SMB_CONF" ] && [ ! -L "$SMB_CONF" ] || return 0
+    [ -f "$SMB_CONF.pi5-touch-home-backup" ] || cp -p "$SMB_CONF" "$SMB_CONF.pi5-touch-home-backup" || return 2
+    grep -qF "include = $SMB_INC" "$SMB_CONF" && return 0
+    tmp="$(mktemp "$SMB_CONF.pth-tmp.XXXXXX")" || return 2
+    if { cat "$SMB_CONF"; printf '\ninclude = %s\n' "$SMB_INC"; } > "$tmp"; then
+        chmod --reference="$SMB_CONF" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+        mv -f "$tmp" "$SMB_CONF" && return 0
+    fi
+    rm -f "$tmp"
+    return 2
+}
+
+smb_conf_remove_include() {
+    local tmp
+    [ -f "$SMB_CONF" ] && [ ! -L "$SMB_CONF" ] || return 0
+    grep -qF "include = $SMB_INC" "$SMB_CONF" || return 0
+    tmp="$(mktemp "$SMB_CONF.pth-tmp.XXXXXX")" || return 2
+    if { grep -vF "include = $SMB_INC" "$SMB_CONF" || true; } > "$tmp"; then
+        chmod --reference="$SMB_CONF" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+        mv -f "$tmp" "$SMB_CONF" && return 0
+    fi
+    rm -f "$tmp"
+    return 2
 }
 
 resolve_target_user() {
@@ -734,10 +787,13 @@ fi
 # egy symlinkkel máshová, pl. /etc alá irányíthatná a csatolást). Hiba: 1.
 home_path() {
     local base cur part rel="$2"
+    local -a parts=()
+    case "$rel" in *[$'\n\r']*) return 1 ;; esac
     base="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+    [ -n "$base" ] && [ "$base" != "/" ] || return 1
     cur="$base"
-    local IFS=/
-    for part in $rel; do
+    IFS=/ read -r -a parts <<< "$rel"
+    for part in "${parts[@]}"; do
         [ -n "$part" ] || continue
         case "$part" in .|..) return 1 ;; esac
         cur="$cur/$part"
@@ -909,32 +965,166 @@ android_fw_apply() {
     fi
 }
 
-android_net_heal_inner() {
+android_host_net_ensure() {
+    # Host-oldali hálózat biztosítása: ip_forward, UFW szabályok, nftables/iptables NAT + forward
+    if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" != "1" ]; then
+        echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
+    fi
+    android_fw_apply
+    if command -v nft >/dev/null 2>&1; then
+        local rules
+        rules="$(nft list table ip lxc 2>/dev/null || true)"
+        if ! grep -q 'masquerade' <<< "$rules"; then
+            nft "
+add table inet lxc;
+flush table inet lxc;
+add chain inet lxc input { type filter hook input priority 0; };
+add rule inet lxc input iifname waydroid0 udp dport { 53, 67 } accept;
+add rule inet lxc input iifname waydroid0 tcp dport { 53, 67 } accept;
+add chain inet lxc forward { type filter hook forward priority 0; };
+add rule inet lxc forward iifname waydroid0 accept;
+add rule inet lxc forward oifname waydroid0 accept;
+add table ip lxc;
+flush table ip lxc;
+add chain ip lxc postrouting { type nat hook postrouting priority 100; };
+add rule ip lxc postrouting ip saddr 192.168.240.0/24 ip daddr != 192.168.240.0/24 counter masquerade;
+" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+android_net_check_inner() {
+    # Csak olvasó, valódi IP + DNS ellenőrzés az Android konténeren belül (~25-40 ms ha rendben)
     android_attach_sh '
 NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
 case "$NETD" in
     running) ;;
     *) echo "netd_broken:${NETD:-unknown}"; exit 2 ;;
 esac
-if ip route 2>/dev/null | grep -q "^default "; then
+if ! ip -4 addr show eth0 2>/dev/null | grep -q "inet "; then
+    echo "no_ip"
+    exit 1
+fi
+if ping -c 1 -W 2 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
+   ping -c 1 -W 2 google.com >/dev/null 2>&1; then
     echo "ok"
     exit 0
 fi
+if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || \
+   ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+    echo "no_dns"
+    exit 1
+fi
+echo "no_ping"
+exit 1
+'
+}
+
+android_net_diag_inner() {
+    echo "=== HOST ==="
+    echo "ip_forward=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo ?)"
+    if command -v nft >/dev/null 2>&1; then
+        echo "--- nft ip lxc ---"
+        nft list table ip lxc 2>/dev/null || echo "(nincs ip lxc)"
+        echo "--- nft inet lxc ---"
+        nft list table inet lxc 2>/dev/null || echo "(nincs inet lxc)"
+    fi
+    if ufw_active; then
+        echo "--- ufw status (waydroid) ---"
+        LC_ALL=C "$UFW_BIN" status verbose 2>/dev/null | grep -iE 'Status:|Default:|waydroid' || true
+    fi
+    echo "=== ANDROID ==="
+    android_attach_sh '
+echo "netd=$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
+echo "--- ip -4 addr show eth0 ---"
+ip -4 addr show eth0 2>&1 || true
+echo "--- ip route show table all ---"
+ip route show table all 2>&1 | head -n 30 || true
+echo "--- ip rule ---"
+ip rule 2>&1 || true
+echo "--- dns props ---"
+getprop 2>/dev/null | grep -iE "dns|waydroid\.active" | head -n 15 || true
+echo "--- ping 192.168.240.1 ---"
+ping -c 1 -W 2 192.168.240.1 2>&1 | tail -n 3 || true
+echo "--- ping 1.1.1.1 ---"
+ping -c 1 -W 2 1.1.1.1 2>&1 | tail -n 3 || true
+echo "--- ping google.com ---"
+ping -c 1 -W 2 google.com 2>&1 | tail -n 3 || true
+echo "--- dumpsys connectivity (rövid) ---"
+dumpsys connectivity 2>/dev/null | grep -iE "Active default|NetworkAgentInfo|VALIDATED|DNS|eth0" | head -n 15 || true
+'
+}
+
+android_net_heal_inner() {
+    # 1. Gyors valódi ellenőrzés: ha a DNS + IP ping megy, azonnal ok (~25-40 ms)
+    local chk rc
+    chk="$(android_net_check_inner 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ "$chk" = "ok" ]; then
+        echo "ok"
+        return 0
+    fi
+    if [ "$rc" -eq 2 ]; then
+        echo "$chk"
+        return 2
+    fi
+
+    # 2. Host oldali NAT / UFW / ip_forward biztosítása
+    android_host_net_ensure
+    chk="$(android_net_check_inner 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ "$chk" = "ok" ]; then
+        echo "healed_host"
+        return 0
+    fi
+
+    # 3. Android oldali eth0 újraindítás + valódi IP & DNS megvárása
+    android_attach_sh '
 ip link set eth0 down >/dev/null 2>&1 || true
-sleep 0.2
+sleep 0.3
 ip link set eth0 up >/dev/null 2>&1 || true
 i=0
-while [ "$i" -lt 20 ]; do
-    if ip route 2>/dev/null | grep -q "^default "; then
+while [ "$i" -lt 15 ]; do
+    if ping -c 1 -W 1 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
+       ping -c 1 -W 1 google.com >/dev/null 2>&1; then
         echo "healed"
         exit 0
     fi
-    sleep 0.2
+    sleep 0.3
     i=$((i + 1))
 done
-echo "no_default"
+if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+    setprop net.dns1 192.168.240.1 >/dev/null 2>&1 || true
+    setprop net.dns2 1.1.1.1 >/dev/null 2>&1 || true
+    ndc resolver flushdefaultif >/dev/null 2>&1 || true
+    if ping -c 1 -W 2 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
+       ping -c 1 -W 2 google.com >/dev/null 2>&1; then
+        echo "healed_dns"
+        exit 0
+    fi
+    echo "no_dns"
+    exit 1
+fi
+echo "no_ping"
 exit 1
 '
+}
+
+android_media_max_snippet() {
+    cat <<'EOF'
+VOL_RAW="$(cmd media_session volume --stream 3 --get 2>&1 | tr -d '\r')"
+VOL_PAIR="$(printf '%s\n' "$VOL_RAW" | sed -n 's/.*volume is \([0-9][0-9]*\) in range \[[0-9][0-9]*\.\.\([0-9][0-9]*\)\].*/\1 \2/p' | head -n1)"
+CUR_VOL="${VOL_PAIR%% *}"
+MAX_VOL="${VOL_PAIR##* }"
+if [ -n "$MAX_VOL" ] && [ "$CUR_VOL" != "$MAX_VOL" ]; then
+    cmd media_session volume --stream 3 --set "$MAX_VOL" >/dev/null 2>&1 || true
+    printf 'volume=%s->%s/%s\n' "$CUR_VOL" "$MAX_VOL" "$MAX_VOL"
+elif [ -n "$MAX_VOL" ]; then
+    printf 'volume=%s/%s\n' "$CUR_VOL" "$MAX_VOL"
+else
+    printf 'volume=unknown %s\n' "$VOL_RAW"
+fi
+EOF
 }
 
 android_tune_run() {
@@ -946,16 +1136,18 @@ android_tune_run() {
 
     # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
     # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
-    sf="$uh/.config/pi5-touch-home/settings.json"
+    sf="$(home_path "$uh" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
         python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
     android_fw_apply
     android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
-    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
-    target_dpi="$(python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
+    if [ -n "$sf" ]; then
+        as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
+    fi
+    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
     host_tz="$(cat /etc/timezone 2>/dev/null | tr -d '[:space:]' || true)"
-    [ -n "$host_tz" ] || host_tz="Europe/Budapest"
+    tz_valid "$host_tz" || host_tz="Europe/Budapest"
 
     # 2. Online beállítások (ha a konténer fut és betöltött) – a közös zár alatt, hogy közben
     #    ne fagyassza le az alvó Android, és ne fusson egy másik ablak-/app-művelettel egyszerre
@@ -975,16 +1167,31 @@ android_tune_run() {
         return 0
     fi
 
-    sf="$uh/.config/pi5-touch-home/settings.json"
-    plan_out="$(python3 "$APP_DIR/android.py" tune-plan "$sf" 2>/dev/null || true)"
-    want_dis="$(printf '%s\n' "$plan_out" | sed -n '1p')"
-    keep_en="$(printf '%s\n' "$plan_out" | sed -n '2p')"
+    plan_out=""
+    if [ -n "$sf" ] && [ -f "$sf" ] && [ ! -L "$sf" ]; then
+        plan_out="$(as_user "$u" python3 "$APP_DIR/android.py" tune-plan "$sf" 2>/dev/null || true)"
+    fi
+    local _p raw_dis raw_en want_night
+    raw_dis="$(printf '%s\n' "$plan_out" | sed -n '1p')"
+    raw_en="$(printf '%s\n' "$plan_out" | sed -n '2p')"
+    want_dis=""
+    for _p in $raw_dis; do valid_pkg "$_p" && want_dis="${want_dis:+$want_dis }$_p"; done
+    keep_en=""
+    for _p in $raw_en; do valid_pkg "$_p" && keep_en="${keep_en:+$keep_en }$_p"; done
+    want_night="no"
+    if [ -n "$sf" ] && [ -f "$sf" ] && [ ! -L "$sf" ]; then
+        want_night="$(as_user "$u" python3 "$APP_DIR/android.py" night-mode "$sf" 2>/dev/null || echo no)"
+    else
+        want_night="$(as_user "$u" python3 "$APP_DIR/android.py" night-mode /dev/null 2>/dev/null || echo no)"
+    fi
+    case "$want_night" in yes|no) ;; *) want_night="no" ;; esac
 
     android_attach_sh "
 TARGET_DPI='$target_dpi'
 HOST_TZ='$host_tz'
 WANT_DIS='$want_dis'
 KEEP_EN='$keep_en'
+WANT_NIGHT='$want_night'
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do
     cur=\"\$(settings get global \"\$k\" 2>/dev/null | tr -d '\r\n')\"
     [ \"\$cur\" = \"0.5\" ] || settings put global \"\$k\" 0.5 >/dev/null 2>&1
@@ -1003,6 +1210,12 @@ case \"\$CUR_SLOC\" in
     hu-HU|hu-HU,*) ;;
     *) settings put system system_locales hu-HU >/dev/null 2>&1 || true ;;
 esac
+CUR_NIGHT=\"\$(cmd uimode night 2>/dev/null | tr -d '\r\n')\"
+case \"\$CUR_NIGHT\" in
+    *\": \$WANT_NIGHT\"*) ;;
+    *) cmd uimode night \"\$WANT_NIGHT\" >/dev/null 2>&1 || true ;;
+esac
+$(android_media_max_snippet)
 
 FORCED_SZ=\"\$(settings get global display_size_forced 2>/dev/null | tr -d '\r\n')\"
 if [ -n \"\$FORCED_SZ\" ] && [ \"\$FORCED_SZ\" != \"null\" ]; then
@@ -1045,7 +1258,9 @@ done
 printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/null || true
 " >/dev/null 2>&1 || true
 
-    as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
+    if [ -n "$sf" ]; then
+        as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
+    fi
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
     # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
@@ -1067,30 +1282,30 @@ done
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
-    case "$act" in launch|apply|close|active) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
-    if [ "$act" = "launch" ] || [ "$act" = "apply" ]; then
+    case "$act" in launch|launch-keep|apply|close|close-only|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    if [ "$act" = "launch" ] || [ "$act" = "launch-keep" ] || [ "$act" = "apply" ]; then
         # „Waydroid” = a teljes Android-ablak (csak ablakmód-váltáshoz)
         valid_pkg "$pkg" || { [ "$act" = apply ] && [ "$pkg" = Waydroid ]; } ||
             { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
         case "$mode" in landscape|portrait) ;; *) echo "érvénytelen ablakmód: $mode" >&2; return 64 ;; esac
         for v in "$w" "$h"; do
-            [[ "$v" =~ ^[0-9]{3,4}$ ]] && [ "$v" -ge 200 ] && [ "$v" -le 7680 ] || {
+            [[ "$v" =~ ^[1-9][0-9]{2,3}$ ]] && [ "$v" -ge 200 ] && [ "$v" -le 7680 ] || {
                 echo "érvénytelen ablakméret: $v" >&2; return 64
             }
         done
-    elif [ "$act" = "close" ]; then
+    elif [ "$act" = "close" ] || [ "$act" = "close-only" ]; then
         valid_pkg "$pkg" || [ "$pkg" = Waydroid ] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
     fi
 
     case "$act" in
-        active) wd_lock 5 || return 1 ;;
+        active|top) wd_lock 5 || return 1 ;;
         *) wd_lock 25 || { echo "android-window: a Waydroid zár foglalt" >&2; return 75; } ;;
     esac
     t0="$(date +%s)"
     st="$(android_lxc_state)"
     if [ "$st" = "FROZEN" ]; then
         case "$act" in
-            launch|apply)
+            launch|launch-keep|apply)
                 wd_lxc lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
                 was_frozen=1
                 st="$(android_lxc_state)"
@@ -1103,7 +1318,21 @@ android_window_apply() {
     if [ "$st" != "RUNNING" ] || ! android_boot_completed; then
         # Hibaágon ne maradjon feloldva, ha előtte alvó volt
         [ "$was_frozen" = 1 ] && android_refreeze_if_allowed "$u" "$t0"
+        echo "Waydroid konténer nem áll készen ($st)" >&2
         return 1
+    fi
+
+    if [ "$act" = "top" ]; then
+        # Nyers előtérbeli csomagnév (fallback nélkül – gyökér-Vissza felismeréséhez)
+        # shellcheck disable=SC2016  # szándékosan szó szerinti: az Android shellben bomlik ki
+        android_attach_sh '
+CUR="$(dumpsys activity activities 2>/dev/null | tr -d "\r" | sed -n "s/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+if [ -z "$CUR" ]; then
+    CUR="$(dumpsys window windows 2>/dev/null | tr -d "\r" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+fi
+printf "%s\n" "${CUR:-none}"
+'
+        return $?
     fi
 
     if [ "$act" = "active" ]; then
@@ -1126,6 +1355,17 @@ esac
         return $?
     fi
 
+    if [ "$act" = "close-only" ]; then
+        android_attach_sh "
+PKG='$pkg'
+case \"\$PKG\" in
+    ''|none|Waydroid|android|com.android.systemui|com.android.launcher*|org.lineageos.trebuchet) ;;
+    *) am force-stop \"\$PKG\" >/dev/null 2>&1 || true ;;
+esac
+" >/dev/null 2>&1 || true
+        return 0
+    fi
+
     if [ "$act" = "close" ]; then
         android_attach_sh "
 PKG='$pkg'
@@ -1139,6 +1379,45 @@ done
 setprop waydroid.active_apps none >/dev/null 2>&1 || true
 " >/dev/null 2>&1 || true
         return 0
+    fi
+
+    if [ "$act" = "launch-keep" ]; then
+        android_attach_sh "
+PKG='$pkg'
+MODE='$mode'
+WANT_SZ='${w}x${h}'
+[ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
+CUR=\"\$(dumpsys activity activities 2>/dev/null | tr -d '\r' | sed -n 's/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p' | head -n1)\"
+if [ \"\$CUR\" != \"\$PKG\" ]; then
+    COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+    AM_OUT=\"\"
+    AM_RC=1
+    if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n \"\$COMP\" 2>&1)\"
+        AM_RC=\$?
+        if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+            AM_OUT2=\"\$(am start -f 0x10200000 -p \"\$PKG\" 2>&1)\"
+            AM_RC=\$?
+            [ -n \"\$AM_OUT2\" ] && AM_OUT=\"\$AM_OUT2\"
+        fi
+    else
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -p \"\$PKG\" 2>&1)\"
+        AM_RC=\$?
+    fi
+    if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+        [ -n \"\$AM_OUT\" ] && printf '%s\n' \"\$AM_OUT\" >&2
+        exit 1
+    fi
+fi
+echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
+"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            android_wake_mark
+        elif [ "$was_frozen" = 1 ]; then
+            android_refreeze_if_allowed "$u" "$t0"
+        fi
+        return "$rc"
     fi
 
     android_attach_sh "
@@ -1164,11 +1443,23 @@ if [ \"\$ACT\" = 'launch' ]; then
     esac
     [ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
     COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
+    AM_OUT=\"\"
+    AM_RC=1
     if [ -n \"\$COMP\" ] && [ \"\${COMP#*/}\" != \"\$COMP\" ]; then
-        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" >/dev/null 2>&1 || \
-            am start -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\" 2>&1)\"
+        AM_RC=\$?
+        if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+            AM_OUT2=\"\$(am start -p \"\$PKG\" 2>&1)\"
+            AM_RC=\$?
+            [ -n \"\$AM_OUT2\" ] && AM_OUT=\"\$AM_OUT2\"
+        fi
     else
-        am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" >/dev/null 2>&1 || exit 1
+        AM_OUT=\"\$(am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"\$PKG\" 2>&1)\"
+        AM_RC=\$?
+    fi
+    if [ \"\$AM_RC\" -ne 0 ] || printf '%s\n' \"\$AM_OUT\" | grep -qiE '(^Error|Exception|Broken pipe)'; then
+        [ -n \"\$AM_OUT\" ] && printf '%s\n' \"\$AM_OUT\" >&2
+        exit 1
     fi
 fi
 echo \"PKG=\$PKG MODE=\$MODE SIZE=\$WANT_SZ\"
@@ -1206,6 +1497,124 @@ log_open() {
 }
 log_tail() { tail -n 1 "$1" 2>/dev/null | tr -d '\r' | cut -c1-200; }
 
+# Az apt / dpkg valódi hibaokának kinyerése a naplóból: a semmitmondó
+# „E: Sub-process /usr/bin/dpkg returned an error code (1)” helyett a felette lévő
+# tényleges dpkg / csomag / zár / E: hibasort (és a behúzott részletsort) adja vissza.
+log_apt_error() {
+    local f="$1"
+    [ -r "$f" ] || return 0
+    tail -n 120 "$f" 2>/dev/null | tr -d '\r' | awk '
+        /^[[:space:]]*$/ { next }
+        /^E: Sub-process \/usr\/bin\/dpkg returned an error code/ { fallback = $0; want_detail = 0; next }
+        /^Errors were encountered while processing:/ { want_detail = 0; next }
+        want_detail && /^[[:space:]]+/ {
+            sub(/^[[:space:]]+/, "")
+            best = best " " $0
+            want_detail = 0
+            next
+        }
+        { want_detail = 0 }
+        /^dpkg: error processing / { best = $0; want_detail = 1; next }
+        /^dpkg: dependency problems/ || /^dpkg: error:/ || /^E: / || /^!! / || /is locked by another process/ || /Could not get lock/ || /Unable to acquire the dpkg/ { best = $0; next }
+        { last = $0 }
+        END {
+            if (best != "") print best
+            else if (fallback != "") print fallback
+            else print last
+        }' | cut -c1-200
+}
+
+# Várakozás a dpkg fcntl-zárak felszabadulására (pl. futó unattended-upgrades mellett),
+# még a „dpkg --configure -a” előtt, mivel a dpkg magától nem várakozik a zárra.
+dpkg_wait_lock() {
+    local wait_s="${1:-$APT_LOCK_TIMEOUT}"
+    # shellcheck disable=SC2086  # szándékos szófelosztás: több zárfájl útvonala
+    python3 -I - "$wait_s" $DPKG_LOCK_FILES <<'PY'
+import fcntl, os, sys, time
+timeout = max(0, int(sys.argv[1]))
+paths = [p for p in sys.argv[2:] if p and os.path.exists(p)]
+if not paths:
+    sys.exit(0)
+deadline = time.monotonic() + timeout
+warned = False
+while True:
+    busy = False
+    for p in paths:
+        try:
+            fd = os.open(p, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_UN)
+        except OSError:
+            busy = True
+        finally:
+            os.close(fd)
+        if busy:
+            break
+    if not busy:
+        sys.exit(0)
+    if not warned:
+        print("Várakozás a dpkg zár felszabadulására…", flush=True)
+        warned = True
+    if time.monotonic() >= deadline:
+        print("Időtúllépés a dpkg zárra várva.", flush=True)
+        sys.exit(1)
+    time.sleep(2)
+PY
+}
+
+# Atomi állapotfájl a Linux-frissítéshez ($UPD_STATUS): a felület újrainduláskor vagy a
+# sudo kapcsolat megszakadásakor innen olvassa vissza a futó / befejezett eredményt.
+upd_status_write() {
+    local st="$1" pct="$2" msg="$3" rc="$4" err="$5" started="$6" finished="$7" pid="$8"
+    install -d -m 755 "$STATE" 2>/dev/null || return 0
+    python3 -I - "$UPD_STATUS" "$st" "$pct" "$msg" "$rc" "$err" "$UPD_LOG" "$started" "$finished" "$pid" "$UPD_UNIT" <<'PY' 2>/dev/null || true
+import json, os, sys
+path, st, pct, msg, rc, err, log, started, finished, pid, unit = sys.argv[1:12]
+data = {
+    "state": st,
+    "progress": int(pct),
+    "message": msg,
+    "rc": int(rc) if rc != "" else None,
+    "error": err,
+    "log": log,
+    "started": int(started) if started else 0,
+    "finished": int(finished) if finished else 0,
+    "pid": int(pid) if pid else 0,
+    "unit": unit,
+}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+    f.write("\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+}
+
+# $UPD_STATUS mezőinek kiolvasása nem-szóköz elválasztóval (\x1f), hogy az üres mezők ne csússzanak el.
+upd_status_read() {
+    python3 -I - "$UPD_STATUS" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(0)
+def clean(v):
+    return str(v if v is not None else "").replace("\x1f", " ").replace("\n", " ").replace("\r", "")
+print("\x1f".join([
+    clean(d.get("state", "")),
+    clean(d.get("progress", 0)),
+    clean(d.get("message", "")),
+    clean(d.get("rc", "")),
+    clean(d.get("error", "")),
+]))
+PY
+}
+
 gitsafe() {
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
         -c protocol.file.allow="$APP_GIT_FILE_PROTO" \
@@ -1229,6 +1638,50 @@ repo_ok() {
         [ "$(stat -c %u "$APP_REPO")" = 0 ] && [ "$(stat -c %u "$APP_REPO/.git")" = 0 ] || return 1
     fi
     rgit rev-parse --git-dir >/dev/null 2>&1
+}
+
+# SemVer összehasonlítás (azonos az app_update.py logikájával): -1 ha A < B, 0 ha A == B, 1 ha A > B
+app_semver_cmp() {
+    python3 -I - "$1" "$2" <<'PY' 2>/dev/null || echo "invalid"
+import re, sys
+R = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-.]([A-Za-z0-9.]+))?$")
+def parse(s):
+    m = R.match((s or "").strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or "") if m else None
+def pre_key(pre):
+    key = []
+    for ident in pre.split("."):
+        for tok in re.findall(r"\d+|\D+", ident):
+            key.append((0, int(tok), "") if tok.isdigit() else (1, 0, tok))
+        key.append((-1, 0, ""))
+    return key
+a, b = parse(sys.argv[1]), parse(sys.argv[2])
+if a is None or b is None:
+    print("invalid")
+elif a[:3] != b[:3]:
+    print(-1 if a[:3] < b[:3] else 1)
+elif a[3] == b[3]:
+    print(0)
+elif not a[3] and b[3]:
+    print(1)
+elif a[3] and not b[3]:
+    print(-1)
+else:
+    ka, kb = pre_key(a[3]), pre_key(b[3])
+    print(-1 if ka < kb else (1 if ka > kb else 0))
+PY
+}
+
+# Első érvényes SemVer token kiolvasása egy VERSION sorból (pl. "v0.3.0 abc1234 2026-12-08" -> "v0.3.0")
+app_version_token() {
+    local tok
+    for tok in $1; do
+        if [[ "$tok" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+            printf '%s\n' "$tok"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # A /opt visszaállítása egy mentésből: a mentés másolata a /opt mellé kerül, majd egyetlen
@@ -1304,14 +1757,26 @@ for p in sys.argv[1:]:
 }
 
 # Újraindítást / újrabelépést igénylő rendszerfájlok ujjlenyomata (a config.sh előtt és után):
-# munkamenet-indító, labwc autostart, greetd / PAM, dconf, kernelmodul, config.txt / cmdline.txt.
-# A labwc, waybar, billentyűhang és a felhasználói szolgáltatások újratöltését a launcher
-# végzi az indulásakor (post_update.py), ahhoz nem kell újraindítás.
+# munkamenet-indító, labwc autostart, greetd / PAM, dconf, kernelmodul, sysctl, systemd unitok,
+# config.txt / cmdline.txt. A labwc, waybar, billentyűhang, teljes képernyő figyelő és a hangszóró
+# újratöltését a launcher végzi az indulásakor (post_update.py), ahhoz nem kell újraindítás.
 sys_fingerprint() {
     local f
     for f in "$APP_DIR/start-session" "$APP_DIR/labwc/autostart" \
-             /etc/greetd/config.toml /etc/greetd/pi5-touch-home-pam-env.conf /etc/pam.d/greetd \
-             /etc/dconf/db/local.d/00-pi5-touch-home /etc/modules-load.d/pi5-touch-home.conf \
+             "$SYS_ETC_DIR/greetd/config.toml" "$SYS_ETC_DIR/greetd/pi5-touch-home-pam-env.conf" \
+             "$SYS_ETC_DIR/pam.d/greetd" \
+             "$SYS_ETC_DIR/dconf/db/local.d/00-pi5-touch-home" \
+             "$SYS_ETC_DIR/modules-load.d/pi5-touch-home.conf" \
+             "$SYS_ETC_DIR/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf" \
+             "$SYS_ETC_DIR/sysctl.d/99-pi5-touch-home-waydroid.conf" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-clock-guard.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-ssh-sync.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-recover.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-check.service" \
+             "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-check.timer" \
+             "$SYS_ETC_DIR/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-launcher.service" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bt-reconnect.service" \
              /boot/firmware/config.txt /boot/firmware/cmdline.txt; do
         [ -f "$f" ] && printf '%s %s\n' "$f" "$(sha256sum < "$f" 2>/dev/null)"
     done
@@ -1400,11 +1865,14 @@ fan)
     ARG="${2:-}"
     if [ "$ARG" = auto ]; then
         POL="$(cat "$SAVED" 2>/dev/null || echo step_wise)"
-        grep -qw "$POL" "$TZ/available_policies" || POL=step_wise
+        [ -n "$POL" ] && grep -qw -- "$POL" "$TZ/available_policies" 2>/dev/null || POL=step_wise
         if C="$(fan_cdev)"; then
-            S="$(cat "$C/cur_state")"
-            if [ "$S" -gt 0 ]; then echo 0 > "$C/cur_state"; else echo 1 > "$C/cur_state"; fi
-            echo "$S" > "$C/cur_state"
+            S="$(cat "$C/cur_state" 2>/dev/null || true)"
+            if [[ "$S" =~ ^[0-9]+$ ]]; then
+                if [ "$S" -gt 0 ]; then echo 0 > "$C/cur_state" 2>/dev/null || true
+                else echo 1 > "$C/cur_state" 2>/dev/null || true; fi
+                echo "$S" > "$C/cur_state" 2>/dev/null || true
+            fi
         fi
         echo "$POL" > "$TZ/policy"
         exit 0
@@ -1415,10 +1883,20 @@ fan)
     PWM=$(( 10#$ARG * 255 / 100 ))
     grep -qw user_space "$TZ/available_policies" \
         || { echo "a kernelben nincs kézi (user_space) szabályozó" >&2; exit 3; }
-    CUR="$(cat "$TZ/policy")"
+    CUR="$(cat "$TZ/policy" 2>/dev/null || echo step_wise)"
+    [ -n "$CUR" ] || CUR=step_wise
     [ "$CUR" = user_space ] || echo "$CUR" > "$SAVED"
-    echo user_space > "$TZ/policy"
-    echo "$PWM" > "$H/pwm1"
+    if ! echo user_space > "$TZ/policy" 2>/dev/null; then
+        echo "a ventilátor szabályozó nem állítható user_space módra" >&2
+        exit 2
+    fi
+    if ! echo "$PWM" > "$H/pwm1" 2>/dev/null; then
+        RESTORE_POL="$(cat "$SAVED" 2>/dev/null || echo "$CUR")"
+        [ -n "$RESTORE_POL" ] && grep -qw -- "$RESTORE_POL" "$TZ/available_policies" 2>/dev/null || RESTORE_POL=step_wise
+        echo "$RESTORE_POL" > "$TZ/policy" 2>/dev/null || true
+        echo "nem írható a ventilátor sebessége ($H/pwm1) – visszaállítva: $RESTORE_POL" >&2
+        exit 2
+    fi
     ;;
 smart)
     DEV="${2:-}"; TYP="${3:-auto}"
@@ -1495,22 +1973,19 @@ smb)
         [ -n "$PW" ] || { echo "üres jelszó nem engedélyezett" >&2; exit 64; }
         [ "${#PW}" -ge "$SMB_MIN_PW" ] || { echo "a jelszó legalább $SMB_MIN_PW karakter legyen" >&2; exit 64; }
         SHARE="Könyvtár"
-        LIB="$UH/$SHARE"
+        LIB="$(home_path "$UH" "$SHARE")" || { echo "a $SHARE útvonala nem biztonságos (symlink)" >&2; exit 2; }
         for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+            home_path "$UH" "$SHARE/$sub" >/dev/null || { echo "a $SHARE/$sub útvonala nem biztonságos (symlink)" >&2; exit 2; }
             user_mkdir "$U" "$LIB/$sub" || { echo "a $LIB mappa nem hozható létre" >&2; exit 2; }
         done
+        [ -d "$LIB" ] && [ ! -L "$LIB" ] || { echo "a $LIB nem biztonságos mappa" >&2; exit 2; }
         printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { echo "smbpasswd hiba" >&2; exit 2; }
         smbpasswd -e "$U" >/dev/null || true
         smb_write_conf "$U" "$LIB" || { echo "a Samba beállítás nem írható" >&2; exit 2; }
-        if [ -f "$SMB_CONF" ]; then
-            [ -f "$SMB_CONF.pi5-touch-home-backup" ] || cp "$SMB_CONF" "$SMB_CONF.pi5-touch-home-backup"
-            if ! grep -qF "include = $SMB_INC" "$SMB_CONF"; then
-                printf '\ninclude = %s\n' "$SMB_INC" >> "$SMB_CONF"
-            fi
-        fi
+        smb_conf_add_include || { rm -f "$SMB_INC"; echo "az smb.conf nem módosítható" >&2; exit 2; }
         if command -v testparm >/dev/null 2>&1 && ! testparm -s >/dev/null 2>&1; then
             rm -f "$SMB_INC"
-            [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+            smb_conf_remove_include || true
             echo "érvénytelen Samba beállítás (testparm hiba)" >&2; exit 2
         fi
         wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
@@ -1523,14 +1998,14 @@ smb)
            ! "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1; then
             smb_stop_services
             rm -f "$SMB_INC"
-            [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+            smb_conf_remove_include || true
             echo "wsdd nem indult el" >&2; exit 2
         fi
         echo "enabled" ;;
     disable)
         U_SMB="$(smb_conf_user)" || U_SMB=""
         rm -f "$SMB_INC"
-        [ -f "$SMB_CONF" ] && sed -i "\|include = $SMB_INC|d" "$SMB_CONF"
+        smb_conf_remove_include || true
         smb_stop_services
         # A Samba-fiók is tiltva (a jelszó megmarad, újrabekapcsoláskor újat kér a felület)
         if [ -n "$U_SMB" ] && command -v smbpasswd >/dev/null 2>&1; then
@@ -1541,13 +2016,19 @@ smb)
         if [ -f "$SMB_INC" ] && ( "$SYSCTL" is-active -q smbd.service 2>/dev/null ||
            [ "$("$SYSCTL" is-enabled smbd.service 2>/dev/null)" = enabled ] ); then
             # Meglévő telepítés átállása: a megosztás beállítása az aktuális formára
-            # (SMB2 minimum, titkosítás); hibás eredménynél a régi marad
+            # (SMB2 minimum, titkosítás, symlink-tiltás); hibás eredménynél a régi marad
             U_SMB="$(smb_conf_user)" || U_SMB=""
             LIB_SMB="$(sed -n 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*//p' "$SMB_INC" | head -n1)"
-            if [ -n "$U_SMB" ] && UH_SMB="$(ssh_user_home "$U_SMB" 2>/dev/null)" &&
-               [ "$LIB_SMB" = "$UH_SMB/Könyvtár" ] && ! grep -q '^[[:space:]]*smb encrypt' "$SMB_INC"; then
+            LIB_WANT=""
+            if [ -n "$U_SMB" ] && UH_SMB="$(ssh_user_home "$U_SMB" 2>/dev/null)"; then
+                LIB_WANT="$(home_path "$UH_SMB" "Könyvtár" 2>/dev/null || true)"
+            fi
+            if [ -n "$LIB_WANT" ] && [ "$LIB_SMB" = "$LIB_WANT" ] &&
+               { ! grep -q '^[[:space:]]*smb encrypt' "$SMB_INC" ||
+                 ! grep -q '^[[:space:]]*follow symlinks[[:space:]]*=[[:space:]]*no' "$SMB_INC" ||
+                 ! grep -q '^[[:space:]]*wide links[[:space:]]*=[[:space:]]*no' "$SMB_INC"; }; then
                 cp -p "$SMB_INC" "$SMB_INC.pth-bak"
-                if smb_write_conf "$U_SMB" "$LIB_SMB" &&
+                if smb_write_conf "$U_SMB" "$LIB_WANT" &&
                    { ! command -v testparm >/dev/null 2>&1 || testparm -s >/dev/null 2>&1; }; then
                     rm -f "$SMB_INC.pth-bak"
                     "$SYSCTL" reload-or-restart smbd.service >/dev/null 2>&1 || true
@@ -1684,7 +2165,7 @@ speaker-fw)
     OLD_P="$(num "$(cat "$SPEAKER_FW_STATE" 2>/dev/null)" 8124)"
     case "$MODE" in
     on)
-        [ "$#" -eq 3 ] && [[ "$3" =~ ^[0-9]{4,5}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
+        [ "$#" -eq 3 ] && [[ "$3" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
             { echo "használat: pi5-touch-home-root speaker-fw on PORT (1024-65535)" >&2; exit 64; }
         lan_fw_clear speaker "$OLD_P/tcp"
         lan_fw_apply speaker "$3/tcp"
@@ -1703,8 +2184,7 @@ speaker-fw)
 timezone)
     [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root timezone TZ" >&2; exit 64; }
     TZ_NEW="$2"
-    # Betűvel kezdődik (nem lehet kapcsoló), nincs benne '..'; a listában szó szerinti egyezés
-    [[ "$TZ_NEW" =~ ^[A-Za-z][A-Za-z0-9_./+-]{0,63}$ && "$TZ_NEW" != *..* ]] || { echo "rossz időzóna" >&2; exit 64; }
+    tz_valid "$TZ_NEW" || { echo "rossz időzóna" >&2; exit 64; }
     if timedatectl list-timezones 2>/dev/null | grep -Fqx -- "$TZ_NEW"; then
         timedatectl set-timezone -- "$TZ_NEW" || { echo "időzóna beállítása sikertelen" >&2; exit 2; }
         echo "$TZ_NEW"
@@ -1732,8 +2212,10 @@ tiles-sync)
     U="$2"
     # Felhasználónév-minta, csak a saját (sudo) felhasználó, létező home
     UH="$(ssh_user_home "$U")" || exit $?
-    SF="$UH/.config/pi5-touch-home/settings.json"
-    [ -f "$SF" ] || { echo "nincs settings.json" >&2; exit 2; }
+    SF="$(home_path "$UH" ".config/pi5-touch-home/settings.json")" || {
+        echo "a settings.json útvonala nem biztonságos (symlink)" >&2; exit 2
+    }
+    [ -f "$SF" ] && [ ! -L "$SF" ] || { echo "nincs settings.json" >&2; exit 2; }
     WARN_F="$(mktemp)"   # kihagyott / javított csempék (a végén a naplóba kerül)
     trap 'rm -f "$WARN_F"' EXIT
 
@@ -1741,7 +2223,7 @@ tiles-sync)
     TPL="$APP_DIR/labwc/rc.xml.tpl"
     DST="$APP_DIR/labwc/rc.xml"
     if [ -f "$TPL" ]; then
-        KB="$(PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds 2>>"$WARN_F")" || { echo "keybinds hiba" >&2; exit 2; }
+        KB="$(as_user "$U" env PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds 2>>"$WARN_F")" || { echo "keybinds hiba" >&2; exit 2; }
         python3 - "$TPL" "$DST.tmp" "$KB" <<'PY' || { rm -f "$DST.tmp"; echo "rc.xml hiba" >&2; exit 2; }
 import sys, xml.etree.ElementTree as ET
 tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -1755,7 +2237,9 @@ PY
 
     # 2. Webapp dokk-ikonok (/opt/pi5-touch-home/icons) és .desktop fájlok (~/.local/share/applications)
     ICONS="$APP_DIR/icons"
-    APPDIR="$UH/.local/share/applications"
+    APPDIR="$(home_path "$UH" ".local/share/applications")" || {
+        echo "az applications mappa útvonala nem biztonságos (symlink)" >&2; exit 2
+    }
     install -d "$ICONS"
     user_mkdir "$U" "$APPDIR" || { echo "a $APPDIR mappa nem hozható létre" >&2; exit 2; }
     SEEN_LIST=""
@@ -1807,13 +2291,16 @@ StartupWMClass=$app_id
 NoDisplay=true
 X-Pi5TouchHome-Tile=true
 DESK
-    done < <(python3 "$APP_DIR/settings.py" webapps "$SF" 2>>"$WARN_F")
+    done < <(as_user "$U" python3 "$APP_DIR/settings.py" webapps "$SF" 2>>"$WARN_F")
     # A kihagyott csempék jelzése: kimenet + a felhasználó hibanaplója (a felhasználó jogán)
     if [ -s "$WARN_F" ]; then
         cat "$WARN_F" >&2
-        # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
-        { echo "--- $(date '+%Y-%m-%d %H:%M:%S') (tiles-sync)"; cat "$WARN_F"; } |
-            as_user "$U" sh -c 'mkdir -p "${1%/*}" && cat >> "$1"' sh "$UH/.cache/pi5-touch-home/errors.log" 2>/dev/null || true
+        ERR_LOG="$(home_path "$UH" ".cache/pi5-touch-home/errors.log" 2>/dev/null || true)"
+        if [ -n "$ERR_LOG" ]; then
+            # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
+            { echo "--- $(date '+%Y-%m-%d %H:%M:%S') (tiles-sync)"; cat "$WARN_F"; } |
+                as_user "$U" sh -c 'mkdir -p "${1%/*}" && [ ! -L "$1" ] && cat >> "$1"' sh "$ERR_LOG" 2>/dev/null || true
+        fi
     fi
     rm -f "$WARN_F"
 
@@ -1833,10 +2320,10 @@ update)
     install -d -m 755 "$STATE"
     # Frissíthető csomagok valódi megszámolása és az állapot mentése
     upd_count_and_save() {
-        APT_CNT="$(apt list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
+        APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
         SNAP_CNT=0
-        if command -v snap >/dev/null 2>&1; then
-            SNAP_OUT="$(timeout -k 5 120 snap refresh --list 2>/dev/null 9>&- || true)"
+        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
+            SNAP_OUT="$(timeout -k 5 120 "$SNAP_BIN" refresh --list </dev/null 2>/dev/null 9>&- || true)"
             if [ -n "$SNAP_OUT" ]; then
                 SNAP_CNT="$(printf '%s\n' "$SNAP_OUT" | awk 'NR>1 && NF>0{c++} END{print c+0}')"
             fi
@@ -1853,49 +2340,171 @@ update)
     check)
         # Futó frissítés alatt nem ellenőriz (az apt zárja miatt a frissítés hibára futhatna)
         upd_lock 0
-        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
+        export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true LC_ALL=C LANG=C
         # Hibás csomaglista-frissítésnél nem írjuk felül az állapotot (epoch), különben
         # a régi listákból számolt 0 hamis „naprakész” jelzést adna
         # shellcheck disable=SC2086
-        timeout -k 10 "$APT_LIST_TIMEOUT" apt-get $APT_NET_OPTS update -qq >/dev/null 2>&1 9>&- ||
-            { echo "apt-get update hiba (nincs hálózat?)" >&2; exit 2; }
+        timeout -k 10 "$APT_LIST_TIMEOUT" "$APT_GET_BIN" $APT_NET_OPTS \
+            -o "DPkg::Lock::Timeout=$APT_CHECK_LOCK_TIMEOUT" update -qq </dev/null >/dev/null 2>&1 9>&- ||
+            { echo "apt-get update hiba (nincs hálózat vagy az apt foglalt?)" >&2; exit 2; }
         upd_count_and_save
         printf '%s\n' "$JSON"
         ;;
-    run)
-        # A hívó kilépése (SIGPIPE) ne állítsa le az apt-ot félúton; a kimenet a naplóba megy
-        trap '' PIPE
+    run-worker)
+        # Maga a tényleges csomagfrissítés: külön systemd egységben (grafikus munkameneten
+        # kívül) fut, hogy a dbus / libc6 / gdm3 / sudo-rs frissítése ne szakíthassa meg.
+        trap '' HUP PIPE
         upd_lock 0
         log_open "$UPD_LOG"
-        # Megszakításkor (pl. leállítás) nincs mit visszaállítani: a következő futás az elején
-        # befejezi a félbemaradt csomagtelepítést (dpkg --configure -a)
-        trap 'echo "Linux frissítés megszakítva – a következő frissítés befejezi." >&2; exit 130' INT TERM HUP
-        export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
-        echo "PROGRESS 5 Félbemaradt csomagtelepítés befejezése (ha van)…"
-        dpkg --configure -a >>"$UPD_LOG" 2>&1 9>&- || echo "!! dpkg --configure -a hiba" >>"$UPD_LOG"
-        echo "PROGRESS 10 Csomaglisták frissítése (apt)…"
+        UPD_STARTED="$(date +%s)"
+        UPD_LAST_PCT=5
+        upd_emit() {
+            UPD_LAST_PCT="$1"
+            upd_status_write "running" "$1" "$2" "" "" "$UPD_STARTED" "0" "$$"
+            echo "PROGRESS $1 $2"
+        }
+        upd_fail() {
+            local rc="$1" msg="$2" fin
+            fin="$(date +%s)"
+            upd_status_write "error" "$UPD_LAST_PCT" "$msg" "$rc" "$msg" "$UPD_STARTED" "$fin" "$$"
+            echo "$msg (napló: $UPD_LOG)" >&2
+            exit "$rc"
+        }
+        # Teljes nem-interaktív környezet: debconf, ucf és needrestart nem kérdezhet és nem
+        # indíthat újra szolgáltatásokat (dbus, greetd) csomagtelepítés közben.
+        export DEBIAN_FRONTEND=noninteractive \
+               DEBCONF_NONINTERACTIVE_SEEN=true \
+               UCF_FORCE_CONFFOLD=1 \
+               NEEDRESTART_SUSPEND=1 \
+               NEEDRESTART_MODE=l \
+               LC_ALL=C LANG=C
+
+        upd_emit 5 "Félbemaradt csomagtelepítés befejezése (ha van)…"
+        dpkg_wait_lock "$APT_LOCK_TIMEOUT" >>"$UPD_LOG" 2>&1 || true
+        "$DPKG_BIN" --configure -a --force-confdef --force-confold </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
+            echo "!! dpkg --configure -a hiba" >>"$UPD_LOG"
+
+        upd_emit 10 "Csomaglisták frissítése (apt)…"
         # shellcheck disable=SC2086
-        timeout -k 10 "$APT_LIST_TIMEOUT" apt-get $APT_NET_OPTS update -qq >>"$UPD_LOG" 2>&1 9>&- ||
-            { echo "apt-get update hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
-        echo "PROGRESS 30 Linux csomagok telepítése (apt)…"
+        timeout -k 10 "$APT_LIST_TIMEOUT" "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS update -qq \
+            </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
+            upd_fail 2 "apt-get update hiba: $(log_apt_error "$UPD_LOG")"
+
+        upd_emit 30 "Linux csomagok telepítése (apt)…"
         # shellcheck disable=SC2086
-        apt-get $APT_NET_OPTS -y -o DPkg::Lock::Timeout=120 \
+        "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS -y \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
-            >>"$UPD_LOG" 2>&1 9>&- ||
-            { echo "apt-get full-upgrade hiba: $(log_tail "$UPD_LOG")" >&2; exit 2; }
-        echo "PROGRESS 75 Snap csomagok frissítése…"
+            </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
+            upd_fail 2 "apt-get full-upgrade hiba: $(log_apt_error "$UPD_LOG")"
+
+        upd_emit 75 "Snap csomagok frissítése…"
         SNAP_RC=0
-        if command -v snap >/dev/null 2>&1; then
-            timeout -k 30 "$SNAP_TIMEOUT" snap refresh >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
+        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
+            timeout -k 30 "$SNAP_TIMEOUT" "$SNAP_BIN" refresh </dev/null >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
         fi
-        echo "PROGRESS 90 Takarítás és állapot mentése…"
-        apt-get -y autoremove >>"$UPD_LOG" 2>&1 9>&- || true
+
+        upd_emit 90 "Takarítás és állapot mentése…"
+        # shellcheck disable=SC2086
+        "$APT_GET_BIN" $APT_LOCK_OPTS -y autoremove </dev/null >>"$UPD_LOG" 2>&1 9>&- || true
         upd_count_and_save
+
+        UPD_FIN="$(date +%s)"
         if [ "$SNAP_RC" -ne 0 ]; then
-            echo "snap refresh hiba (kód: $SNAP_RC)" >&2
+            UPD_ERR="snap refresh hiba (kód: $SNAP_RC): $(log_apt_error "$UPD_LOG")"
+            upd_status_write "error" 90 "$UPD_ERR" 3 "$UPD_ERR" "$UPD_STARTED" "$UPD_FIN" "$$"
+            echo "$UPD_ERR (napló: $UPD_LOG)" >&2
             exit 3
         fi
+        upd_status_write "ok" 100 "Frissítés kész" 0 "" "$UPD_STARTED" "$UPD_FIN" "$$"
         echo "PROGRESS 100 Frissítés kész"
+        ;;
+    run)
+        # A hívó kilépése (SIGPIPE) ne törje meg a figyelőt; maga a frissítés (run-worker)
+        # saját systemd egységben fut tovább, így a launcher / sudo leállása sem érinti.
+        trap '' PIPE
+        # Gyors zárellenőrzés: ha már fut frissítés, azonnal 75-tel térünk vissza.
+        exec 9>>"$APP_LOCK_FILE" || { echo "a frissítési zár nem nyitható meg ($APP_LOCK_FILE)" >&2; exit 2; }
+        if ! flock -n 9; then
+            echo "Már fut egy frissítés – várd meg a végét, utána próbáld újra." >&2
+            exit 75
+        fi
+        flock -u 9 2>/dev/null || true
+        exec 9>&-
+
+        USE_SYSRUN=0
+        if [ -x "$SELF_BIN" ] && command -v "$SYSRUN" >/dev/null 2>&1; then
+            if [ -d /run/systemd/system ] || [ "$SYSRUN" != "systemd-run" ]; then
+                USE_SYSRUN=1
+            fi
+        fi
+
+upd_unit_alive() {
+    local st
+    st="$("$SYSCTL" is-active "$UPD_UNIT" 2>/dev/null || true)"
+    [ "$st" = "active" ] || [ "$st" = "activating" ]
+}
+
+        if [ "$USE_SYSRUN" = 1 ]; then
+            if upd_unit_alive; then
+                echo "Már fut egy frissítés – várd meg a végét, utána próbáld újra." >&2
+                exit 75
+            fi
+            "$SYSCTL" reset-failed "$UPD_UNIT" >/dev/null 2>&1 || true
+            LAUNCH_TS="$(date +%s)"
+            upd_status_write "running" 5 "Frissítés indítása…" "" "" "$LAUNCH_TS" "0" "0"
+            if "$SYSRUN" --quiet --unit="$UPD_UNIT" --collect --no-block \
+                --description="Pi5 Touch Home Linux frissítés" \
+                --property=Type=exec \
+                --property=TimeoutStartSec=infinity \
+                --property=SendSIGHUP=no \
+                --property=StandardInput=null \
+                "$SELF_BIN" update run-worker </dev/null >/dev/null 2>&1; then
+                echo "PROGRESS 5 Frissítés indítása…"
+                LAST_EMIT="5|Frissítés indítása…"
+                IDLE_DEAD=0
+                while true; do
+                    sleep 1
+                    S_ST=""; S_PCT=""; S_MSG=""; S_RC=""; S_ERR=""
+                    IFS=$'\x1f' read -r S_ST S_PCT S_MSG S_RC S_ERR <<< "$(upd_status_read)"
+                    if [ -n "$S_PCT" ] && [ -n "$S_MSG" ] && [ "$S_PCT|$S_MSG" != "$LAST_EMIT" ]; then
+                        echo "PROGRESS $S_PCT $S_MSG"
+                        LAST_EMIT="$S_PCT|$S_MSG"
+                    fi
+                    case "$S_ST" in
+                        ok)
+                            exit 0
+                            ;;
+                        error)
+                            echo "${S_ERR:-Frissítés sikertelen} (napló: $UPD_LOG)" >&2
+                            exit "${S_RC:-2}"
+                            ;;
+                    esac
+                    if ! upd_unit_alive; then
+                        IDLE_DEAD=$((IDLE_DEAD + 1))
+                        if [ "$IDLE_DEAD" -ge 3 ]; then
+                            S_ST=""; S_PCT=""; S_MSG=""; S_RC=""; S_ERR=""
+                            IFS=$'\x1f' read -r S_ST S_PCT S_MSG S_RC S_ERR <<< "$(upd_status_read)"
+                            if [ "$S_ST" = "ok" ]; then
+                                [ "$LAST_EMIT" != "100|Frissítés kész" ] && echo "PROGRESS 100 Frissítés kész"
+                                exit 0
+                            fi
+                            if [ "$S_ST" = "error" ]; then
+                                echo "${S_ERR:-Frissítés sikertelen} (napló: $UPD_LOG)" >&2
+                                exit "${S_RC:-2}"
+                            fi
+                            ERR_M="A frissítő szolgáltatás váratlanul leállt"
+                            upd_status_write "error" "${S_PCT:-30}" "$ERR_M" 2 "$ERR_M" "$LAUNCH_TS" "$(date +%s)" "0"
+                            echo "$ERR_M (napló: $UPD_LOG)" >&2
+                            exit 2
+                        fi
+                    else
+                        IDLE_DEAD=0
+                    fi
+                done
+            fi
+        fi
+        # Fallback (pl. systemd nélküli környezet): közvetlen futtatás azonos védelemmel
+        exec "$0" update run-worker
         ;;
     *)
         echo "használat: pi5-touch-home-root update check | run" >&2; exit 64 ;;
@@ -1940,7 +2549,10 @@ app-update)
         id "$TARGET_U" >/dev/null 2>&1 || { echo "nem létező felhasználó: $TARGET_U" >&2; exit 64; }
         TARGET_H="$(getent passwd "$TARGET_U" | cut -d: -f6)"
     fi
-    [ -n "$TARGET_H" ] && [ -d "$TARGET_H" ] || { echo "nem található a felhasználó mappája" >&2; exit 2; }
+    [ -n "$TARGET_H" ] && [[ "$TARGET_H" = /* ]] && [ "$TARGET_H" != "/" ] && [ ! -L "$TARGET_H" ] && [ -d "$TARGET_H" ] &&
+        [ "$(realpath -e -- "$TARGET_H" 2>/dev/null || true)" != "/" ] || {
+        echo "nem található vagy érvénytelen a felhasználó mappája" >&2; exit 2
+    }
     command -v git >/dev/null 2>&1 || { echo "a git parancs nem elérhető" >&2; exit 2; }
     cd / || exit 2
     # A hívó (launcher) kilépése vagy összeomlása ne állítsa le a frissítést félúton
@@ -1998,7 +2610,7 @@ app-update)
            rgit clean -q -ffdx >/dev/null 2>&1; then
             if [ -f "$APP_REPO/config.sh" ] && bash -n "$APP_REPO/config.sh" 2>/dev/null; then
                 echo "== visszaállítás: $PREV_SHA config.sh ==" >>"$APP_LOG"
-                ( cd / && SUDO_USER="$TARGET_U" bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- || rb_ok=0
+                ( cd / && SUDO_USER="$TARGET_U" PTH_NO_REBOOT_HINT=1 bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- || rb_ok=0
             fi
             printf '%s\n' "$PREV_SHA" > "$APP_INSTALLED"; chmod 644 "$APP_INSTALLED"
         else
@@ -2085,16 +2697,26 @@ app-update)
     if [ "$CHAN" = "stable" ]; then
         NEW_SHA="$(rgit rev-parse -q --verify "refs/tags/$REF^{commit}" 2>/dev/null)" ||
             app_fail "nem található a verziócímke: $REF"
-    elif [ "$REF" = "dev" ]; then
-        NEW_SHA="$(rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' 2>/dev/null)" ||
-            app_fail "nem található az origin/dev ág"
+        rgit rev-parse -q --verify 'refs/remotes/origin/main^{commit}' >/dev/null 2>&1 ||
+            app_fail "nem található az origin/main ág"
+        rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/main' 2>/dev/null ||
+            app_fail "a kiadási címke nincs az origin/main ágon: $REF"
     else
-        NEW_SHA="$(rgit rev-parse -q --verify "$REF^{commit}" 2>/dev/null)" ||
-            app_fail "nem található a commit: $REF"
+        rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' >/dev/null 2>&1 ||
+            app_fail "nem található az origin/dev ág"
+        if [ "$REF" = "dev" ]; then
+            NEW_SHA="$(rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' 2>/dev/null)" ||
+                app_fail "nem található az origin/dev ág"
+        else
+            NEW_SHA="$(rgit rev-parse -q --verify "$REF^{commit}" 2>/dev/null)" ||
+                app_fail "nem található a commit: $REF"
+            rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/dev' 2>/dev/null ||
+                app_fail "a commit nincs az origin/dev ágon: $REF"
+        fi
     fi
 
-    # A most telepített commit (rollbackhez): ha már a saját tárolóból települt, az ott
-    # feljegyzett sha; különben (első átállás) a /opt VERSION commitja, ha nincs helyben módosítva.
+    # A most telepített commit (rollbackhez és verzió-visszalépés ellenőrzéséhez): ha már a
+    # saját tárolóból települt, az ott feljegyzett sha; különben a /opt VERSION commitja.
     CUR_SRC="$(head -n1 "$APP_DIR/source-dir" 2>/dev/null || true)"
     if [ "$CUR_SRC" = "$APP_REPO" ] && [ "$INST_BEFORE" != none ]; then
         PREV_SHA="$(rgit rev-parse -q --verify "$INST_BEFORE^{commit}" 2>/dev/null || true)"
@@ -2106,6 +2728,36 @@ app-update)
                 break
             fi
         done
+    fi
+
+    # Verzió-visszalépés tiltása a jelszó nélküli úton (azonos verzió / commit újratelepítése engedélyezett)
+    CUR_VER=""
+    if [ -f "$APP_DIR/VERSION" ]; then
+        CUR_VER="$(app_version_token "$(head -n1 "$APP_DIR/VERSION" 2>/dev/null || true)" 2>/dev/null || true)"
+    fi
+    if [ "$CHAN" = "stable" ]; then
+        if [ -n "$CUR_VER" ]; then
+            VER_CMP="$(app_semver_cmp "$REF" "$CUR_VER")"
+            if [ "$VER_CMP" = "-1" ]; then
+                app_fail "verzió-visszalépés nem engedélyezett ($CUR_VER → $REF)"
+            fi
+        elif [ -n "$PREV_SHA" ] && [ "$NEW_SHA" != "$PREV_SHA" ] &&
+             rgit merge-base --is-ancestor "$PREV_SHA" 'refs/remotes/origin/main' 2>/dev/null &&
+             rgit merge-base --is-ancestor "$NEW_SHA" "$PREV_SHA" 2>/dev/null; then
+            app_fail "verzió-visszalépés nem engedélyezett ($REF)"
+        fi
+    else
+        if [ -n "$PREV_SHA" ] && [ "$NEW_SHA" != "$PREV_SHA" ] &&
+           rgit merge-base --is-ancestor "$NEW_SHA" "$PREV_SHA" 2>/dev/null; then
+            app_fail "verzió-visszalépés nem engedélyezett a dev ágon ($REF)"
+        fi
+        NEW_REPO_VER="$(app_version_token "$(rgit show "$NEW_SHA:VERSION" 2>/dev/null | head -n1 || true)" 2>/dev/null || true)"
+        if [ -n "$CUR_VER" ] && [ -n "$NEW_REPO_VER" ]; then
+            VER_CMP="$(app_semver_cmp "$NEW_REPO_VER" "$CUR_VER")"
+            if [ "$VER_CMP" = "-1" ]; then
+                app_fail "verzió-visszalépés nem engedélyezett ($CUR_VER → $NEW_REPO_VER)"
+            fi
+        fi
     fi
 
     if ! { rgit checkout -q --force --detach "$NEW_SHA" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1; }; then
@@ -2135,7 +2787,7 @@ app-update)
     echo "== $(date '+%F %T') config.sh: $CHAN $REF ($NEW_SHA) ==" >>"$APP_LOG"
     # Saját munkamenetben (setsid), háttérben: a megszakítás így azonnal kezelhető (wait),
     # és az egész config.sh folyamatcsoport leállítható; a zárat (9) nem örökli.
-    ( cd / && SUDO_USER="$TARGET_U" exec setsid bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- &
+    ( cd / && SUDO_USER="$TARGET_U" PTH_NO_REBOOT_HINT=1 exec setsid bash "$APP_REPO/config.sh" ) </dev/null >>"$APP_LOG" 2>&1 9>&- &
     CFG_PID=$!
     CFG_RC=0
     wait "$CFG_PID" || CFG_RC=$?
@@ -2185,17 +2837,17 @@ android-tune|waydroid-tune)
     ;;
 android-window)
     case "${2:-}" in
-        active)
+        active|top)
             [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
             [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
-            android_window_apply active
+            android_window_apply "$2"
             ;;
-        close)
+        close|close-only)
             [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 64
             [ -z "${4:-}" ] || resolve_target_user "$4" >/dev/null || exit $?
-            android_window_apply close "$3"
+            android_window_apply "$2" "$3"
             ;;
-        launch|apply)
+        launch|launch-keep|apply)
             [ "$#" -ge 6 ] && [ "$#" -le 7 ] || exit 64
             U_WIN=""
             if [ -n "${7:-}" ]; then
@@ -2275,10 +2927,13 @@ android-app-enable|android-app-disable)
         U_APP="$(resolve_target_user 2>/dev/null || true)"
     fi
     UH_APP=""
-    [ -n "$U_APP" ] && UH_APP="$(ssh_user_home "$U_APP" 2>/dev/null || true)"
+    SF_APP=""
+    if [ -n "$U_APP" ] && UH_APP="$(ssh_user_home "$U_APP" 2>/dev/null || true)" && [ -n "$UH_APP" ]; then
+        SF_APP="$(home_path "$UH_APP" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
+    fi
     if [ "$(android_lxc_state)" = "STOPPED" ]; then
-        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
-            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] && [ -n "$SF_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$SF_APP" >/dev/null 2>&1 || true
         exit 0
     fi
     wd_lock 25 || { echo "a Waydroid zár foglalt" >&2; exit 75; }
@@ -2297,8 +2952,8 @@ android-app-enable|android-app-disable)
             android_attach_sh "pm disable-user --user 0 '$PKG'" >/dev/null 2>&1
         fi
         RC_APP=$?
-        [ -n "$U_APP" ] && [ -n "$UH_APP" ] &&
-            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$UH_APP/.config/pi5-touch-home/settings.json" >/dev/null 2>&1 || true
+        [ -n "$U_APP" ] && [ -n "$UH_APP" ] && [ -n "$SF_APP" ] &&
+            as_user "$U_APP" python3 "$APP_DIR/android.py" sync-desktops --home "$UH_APP" --settings "$SF_APP" >/dev/null 2>&1 || true
         # Visszafagyasztás csak akkor, ha közben nem indult app és nincs elöl Android ablak
         [ "$WAS_FRZ" = 1 ] && android_refreeze_if_allowed "$U_APP" "$T0_APP"
         [ "$RC_APP" -eq 0 ] || exit 1
@@ -2316,6 +2971,33 @@ waydroid-fswatch)
     [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
     exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" watch-fs
     ;;
+waydroid-drawn)
+    [ "$#" -eq 2 ] || exit 64
+    valid_pkg "$2" || { echo "érvénytelen csomagnév: $2" >&2; exit 64; }
+    [ -f "$APP_DIR/waydroid_input.py" ] || exit 1
+    exec /usr/bin/python3 "$APP_DIR/waydroid_input.py" drawn "$2"
+    ;;
+waydroid-net-check)
+    [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "${2:-}" = "diag" ]; } || exit 64
+    ST_NC="$(android_lxc_state)"
+    if [ "$ST_NC" = "STOPPED" ]; then
+        echo "stopped"
+        exit 0
+    fi
+    if [ "$ST_NC" = "FROZEN" ]; then
+        echo "frozen"
+        exit 0
+    fi
+    [ "$ST_NC" = "RUNNING" ] || { echo "unknown"; exit 1; }
+    wd_lock 5 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || { echo "frozen"; exit 0; }
+    android_boot_completed || { echo "booting"; exit 1; }
+    if [ "${2:-}" = "diag" ]; then
+        android_net_diag_inner
+        exit 0
+    fi
+    android_net_check_inner
+    ;;
 waydroid-net-heal)
     [ "$#" -eq 1 ] || exit 64
     [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
@@ -2323,6 +3005,42 @@ waydroid-net-heal)
     [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
     android_boot_completed || exit 1
     android_net_heal_inner
+    ;;
+waydroid-night)
+    [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root waydroid-night yes|no" >&2; exit 64; }
+    NIGHT_ARG="$2"
+    case "$NIGHT_ARG" in
+        yes|no) ;;
+        *) echo "használat: pi5-touch-home-root waydroid-night yes|no" >&2; exit 64 ;;
+    esac
+    command -v waydroid >/dev/null 2>&1 || exit 0
+    [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || exit 0
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    wd_lock 10 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    android_boot_completed || exit 0
+    android_attach_sh "
+CUR_NIGHT=\"\$(cmd uimode night 2>/dev/null | tr -d '\r\n')\"
+case \"\$CUR_NIGHT\" in
+    *\": $NIGHT_ARG\"*) ;;
+    *) cmd uimode night '$NIGHT_ARG' >/dev/null 2>&1 || true ;;
+esac
+" >/dev/null 2>&1 || exit 0
+    ;;
+waydroid-volume)
+    [ "$#" -le 2 ] || { echo "használat: pi5-touch-home-root waydroid-volume [max]" >&2; exit 64; }
+    VOL_ARG="${2:-max}"
+    case "$VOL_ARG" in
+        max) ;;
+        *) echo "használat: pi5-touch-home-root waydroid-volume [max]" >&2; exit 64 ;;
+    esac
+    command -v waydroid >/dev/null 2>&1 || exit 0
+    [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || exit 0
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    wd_lock 10 || exit 75
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    android_boot_completed || exit 0
+    android_attach_sh "$(android_media_max_snippet)" 2>/dev/null || exit 0
     ;;
 waydroid-info)
     [ "$#" -eq 1 ] || exit 64
@@ -2393,6 +3111,22 @@ vcgencmd)
     shift
     for _a in "$@"; do [[ "$_a" =~ ^[A-Za-z0-9_]{1,32}$ ]] || { echo "érvénytelen vcgencmd paraméter" >&2; exit 64; }; done
     case "$*" in
+        "poll")
+            "$VC" pmic_read_adc EXT5V_V || true
+            "$VC" get_throttled || true
+            "$VC" measure_clock arm 2>/dev/null | sed 's/^/arm_/' || true
+            "$VC" measure_clock v3d 2>/dev/null | sed 's/^/v3d_/' || true
+            exit 0
+            ;;
+        "poll_init")
+            "$VC" pmic_read_adc EXT5V_V || true
+            "$VC" get_throttled || true
+            "$VC" measure_clock arm 2>/dev/null | sed 's/^/arm_/' || true
+            "$VC" get_config arm_freq || true
+            "$VC" measure_clock v3d 2>/dev/null | sed 's/^/v3d_/' || true
+            "$VC" get_config v3d_freq || true
+            exit 0
+            ;;
         "get_throttled"|"measure_temp"|"pmic_read_adc"|"pmic_read_adc EXT5V_V"|"pmic_read_adc VDD_CORE_V"|\
         "measure_clock arm"|"measure_clock v3d"|"measure_clock core"|"measure_volts core"|\
         "get_config arm_freq"|"get_config v3d_freq"|"get_config over_voltage_delta") ;;
@@ -2401,7 +3135,8 @@ vcgencmd)
     exec "$VC" "$@"
     ;;
 backlight)
-    [ "$#" -eq 2 ] && [[ "$2" =~ ^[0-9]{1,3}$ ]] && [ "$2" -ge 0 ] && [ "$2" -le 100 ] || {
+    # Csak kanonikus decimális 0..100 (vezető nulla nélkül: a "08"/"050" oktálisként értelmeződne)
+    [ "$#" -eq 2 ] && [[ "$2" =~ ^(0|[1-9][0-9]?|100)$ ]] || {
         echo "használat: pi5-touch-home-root backlight 0..100" >&2; exit 64
     }
     PCT_BL="$2"
@@ -2409,8 +3144,8 @@ backlight)
     for BL_DIR in /sys/class/backlight/*; do
         [ -d "$BL_DIR" ] && [ ! -L "$BL_DIR/brightness" ] && [ -f "$BL_DIR/brightness" ] && [ -f "$BL_DIR/max_brightness" ] || continue
         MAX_BL="$(cat "$BL_DIR/max_brightness" 2>/dev/null || echo 0)"
-        [[ "$MAX_BL" =~ ^[0-9]+$ ]] && [ "$MAX_BL" -gt 0 ] || continue
-        VAL_BL=$(( (MAX_BL * PCT_BL + 50) / 100 ))
+        [[ "$MAX_BL" =~ ^[1-9][0-9]*$ ]] || continue
+        VAL_BL=$(( (10#$MAX_BL * 10#$PCT_BL + 50) / 100 ))
         [ "$VAL_BL" -lt 1 ] && VAL_BL=1
         [ "$VAL_BL" -gt "$MAX_BL" ] && VAL_BL="$MAX_BL"
         if printf '%s\n' "$VAL_BL" > "$BL_DIR/brightness" 2>/dev/null; then
@@ -2420,8 +3155,41 @@ backlight)
     [ "$OK_BL" = 1 ] || { echo "nincs írható háttérvilágítás (/sys/class/backlight)" >&2; exit 2; }
     echo "ok $PCT_BL"
     ;;
+waydroid-crashes)
+    [ "$#" -eq 1 ] || exit 64
+    ST_CR="$(android_lxc_state)"
+    [ "$ST_CR" = "RUNNING" ] || exit 0
+    wd_lock 4 || exit 0
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    # shellcheck disable=SC2016  # az Android shellben fut
+    android_attach_sh '
+logcat -d -b crash -v time -t 40 2>/dev/null | grep -E "FATAL EXCEPTION|Process:|Abort message|signal [0-9]|Build fingerprint" | tail -n 40
+logcat -d -b main -v time -t 120 -s AndroidRuntime:E ActivityManager:E DEBUG:F 2>/dev/null | grep -E "FATAL EXCEPTION|ANR in |Process .* has died|Abort message|signal [0-9]" | tail -n 40
+' 2>/dev/null || true
+    exit 0
+    ;;
+waydroid-logcat)
+    [ "$#" -eq 1 ] || exit 64
+    ST_LC="$(android_lxc_state)"
+    if [ "$ST_LC" != "RUNNING" ]; then
+        printf 'container=%s\n' "$ST_LC"
+        exit 0
+    fi
+    wd_lock 5 || { echo "busy"; exit 0; }
+    [ "$(android_lxc_state)" = "RUNNING" ] || { printf 'container=%s\n' "$(android_lxc_state)"; exit 0; }
+    # shellcheck disable=SC2016  # az Android shellben fut
+    android_attach_sh '
+echo "=== logcat crash ==="
+logcat -d -b crash -v time -t 120 2>/dev/null | tail -n 120
+echo "=== logcat errors ==="
+logcat -d -b main -v time -t 250 "*:E" 2>/dev/null | tail -n 250
+echo "=== window displays ==="
+dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFocus=" | head -n 20
+' 2>/dev/null || true
+    exit 0
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-net-heal | waydroid-info | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

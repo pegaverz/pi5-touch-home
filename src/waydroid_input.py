@@ -20,6 +20,7 @@ except ImportError:
     fcntl = None
 import os
 import select
+import selectors
 import signal
 import socket
 import subprocess
@@ -36,9 +37,15 @@ FS_POLL_S = 1.2
 FS_QUERY_TIMEOUT_S = 2.5
 FS_QUERY = ("dumpsys window displays 2>/dev/null | "
             "grep -E 'cur=|mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
+DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
+               "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
+DRAWN_QUERY_TIMEOUT_S = 1.5
+_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 _FS_RE = re.compile(r"\bmTopIsFullscreen=(true|false)\b")
 _FORCE_RE = re.compile(r"\bmForceShowSystemBars=(true|false)\b")
 _CUR_SZ_RE = re.compile(r"\bcur=(\d+)x(\d+)\b")
+_FOCUS_PKG_RE = re.compile(r"mCurrentFocus=Window\{[^\}]*\s+([A-Za-z][A-Za-z0-9_.-]*)/")
+_WIN_HDR_RE = re.compile(r"Window\s+#\d+\s+Window\{\S+\s+\S+\s+([^\}]+)\}")
 
 # Időkorlátok: a kliens (12 mp) mindig tovább vár, mint a démon egy kérésre adott legrosszabb válaszideje
 # (küldés + egy újraindított héjjal megismételt küldés), így nem küld kétszer Vissza-t.
@@ -80,6 +87,8 @@ def container_state():
 def _shared_lock(wait_s):
     """A root segéd közös Waydroid zárja (flock), legfeljebb wait_s várakozással.
     Visszaadja a nyitott fájlt (zárva tartva) vagy None-t, ha nem sikerült."""
+    if fcntl is None:
+        return None
     try:
         fd = os.open(WD_LOCK_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     except OSError:
@@ -226,6 +235,68 @@ def fs_line(state, size=None):
     return (base + "\n").encode("utf-8")
 
 
+def parse_focus_pkg(text):
+    """Kiolvassa az mCurrentFocus csomagnevét a dumpsys window windows kimenetéből."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    m = _FOCUS_PKG_RE.search(str(text or ""))
+    return m.group(1).strip() if m else ""
+
+
+def parse_window_drawn(text, pkg):
+    """Igaz, ha a kért csomag valódi (nem Splash/Starting) ablaka elöl van és HAS_DRAWN.
+
+    Ellenőrzi, hogy:
+      - ha van mCurrentFocus, az a kért csomagra (vagy annak ablakára) mutat,
+      - a csomaghoz tartozó Window blokk NEM 'Splash Screen' / 'Starting ',
+      - mDrawState=HAS_DRAWN, mHasSurface!=false, és mViewVisibility==0x0 (ha szerepel).
+    """
+    want = str(pkg or "").strip()
+    if not want:
+        return False
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    raw = str(text or "")
+    if not raw.strip():
+        return False
+
+    focus_pkg = parse_focus_pkg(raw)
+    if focus_pkg and focus_pkg != want:
+        return False
+
+    blocks = []
+    cur_name = None
+    cur_lines = []
+    for ln in raw.splitlines():
+        m = _WIN_HDR_RE.search(ln)
+        if m:
+            if cur_name is not None:
+                blocks.append((cur_name, "\n".join(cur_lines)))
+            cur_name = m.group(1).strip()
+            cur_lines = [ln]
+        elif cur_name is not None:
+            cur_lines.append(ln)
+    if cur_name is not None:
+        blocks.append((cur_name, "\n".join(cur_lines)))
+
+    for wname, body in blocks:
+        low = wname.lower()
+        if "splash screen" in low or low.startswith("starting "):
+            continue
+        if f"{want}/" not in wname and wname != want:
+            continue
+        if "mDrawState=HAS_DRAWN" not in body:
+            continue
+        if "mHasSurface=false" in body:
+            continue
+        if "mViewVisibility=" in body and "mViewVisibility=0x0" not in body:
+            continue
+        if "isReadyForDisplay()=false" in body:
+            continue
+        return True
+    return False
+
+
 def _close_proc(proc):
     if proc is None:
         return
@@ -256,11 +327,12 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     if state_fn is None:
         state_fn = container_state if real else (lambda: "RUNNING")
     lock_fd = open(lock_path, "w", encoding="utf-8")
-    try:
-        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        lock_fd.close()
-        return 0
+    if fcntl is not None:
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_fd.close()
+            return 0
 
     try:
         os.unlink(sock_path)
@@ -290,10 +362,17 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     last_req = time.monotonic()
     last_check = last_req
     watchers = []          # teljes képernyő figyelők (nyitva tartott kapcsolatok)
+    max_watchers = 64
     fs_state = "init"      # utoljára küldött állapot (True / False / None)
     next_poll = 0.0
+    sel = selectors.DefaultSelector()
+    sel.register(srv, selectors.EVENT_READ, data="srv")
 
     def _drop(conn):
+        try:
+            sel.unregister(conn)
+        except (KeyError, ValueError, OSError):
+            pass
         try:
             watchers.remove(conn)
         except ValueError:
@@ -316,9 +395,14 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
             wait = 1.0
             if watchers:
                 wait = max(0.05, min(wait, next_poll - now))
-            r, _, _ = select.select([srv] + watchers, [], [], wait)
+            events = sel.select(timeout=wait)
+            srv_ready = False
             # Lezárt figyelő-kapcsolatok takarítása
-            for c in [c for c in r if c is not srv]:
+            for key, _mask in events:
+                if key.fileobj is srv:
+                    srv_ready = True
+                    continue
+                c = key.fileobj
                 try:
                     data = c.recv(64)
                 except OSError:
@@ -331,20 +415,29 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                 if st != "RUNNING":
                     # Fagyasztott / leállt konténert a figyelés nem ébreszt fel
                     break
-                out = _run_in_shell(proc, FS_QUERY, FS_QUERY_TIMEOUT_S)
-                if out is None:
-                    _close_proc(proc)
-                    proc = _spawn_shell(attach_argv)
-                    new_state, new_size = None, None
+                wlock = _shared_lock(0.25) if real else None
+                if real and fcntl is not None and wlock is None:
+                    # A root segéd épp fagyaszt/ébreszt – kihagyjuk ezt a kört
+                    next_poll = time.monotonic() + FS_POLL_S
                 else:
-                    new_state = parse_fullscreen(out)
-                    new_size = parse_display_size(out)
-                new_pair = (new_state, new_size)
-                if new_pair != fs_state:
-                    fs_state = new_pair
-                    _broadcast(fs_line(new_state, new_size))
-                next_poll = time.monotonic() + FS_POLL_S
-            if srv not in r:
+                    try:
+                        out = _run_in_shell(proc, FS_QUERY, FS_QUERY_TIMEOUT_S)
+                    finally:
+                        if wlock is not None:
+                            os.close(wlock)
+                    if out is None:
+                        _close_proc(proc)
+                        proc = _spawn_shell(attach_argv)
+                        new_state, new_size = None, None
+                    else:
+                        new_state = parse_fullscreen(out)
+                        new_size = parse_display_size(out)
+                    new_pair = (new_state, new_size)
+                    if new_pair != fs_state:
+                        fs_state = new_pair
+                        _broadcast(fs_line(new_state, new_size))
+                    next_poll = time.monotonic() + FS_POLL_S
+            if not srv_ready:
                 now = time.monotonic()
                 if idle_exit_s and now - last_req >= idle_exit_s:
                     break
@@ -377,14 +470,58 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                         except OSError:
                             pass
                         continue
+                    if len(watchers) >= max_watchers:
+                        try:
+                            conn.sendall(b"err\n")
+                        except OSError:
+                            pass
+                        continue
                     # A „with” a kapcsolatot lezárja: a figyelő egy másolatot kap (rövid
                     # küldési időkorláttal, hogy egy beragadt olvasó ne állítsa meg a démont)
                     w = conn.dup()
                     w.settimeout(1.0)
                     watchers.append(w)
+                    sel.register(w, selectors.EVENT_READ, data="watcher")
                     fs_state = "init"
                     next_poll = 0.0
                     last_req = time.monotonic()
+                    continue
+                if action.startswith("drawn "):
+                    pkg = action.split(" ", 1)[1].strip()
+                    if not _PKG_RE.fullmatch(pkg):
+                        try:
+                            conn.sendall(b"err\n")
+                        except OSError:
+                            pass
+                        continue
+                    last_req = time.monotonic()
+                    if state_fn() != "RUNNING":
+                        try:
+                            conn.sendall(b"frozen\n")
+                        except OSError:
+                            pass
+                        continue
+                    wlock = _shared_lock(0.4) if real else None
+                    if real and fcntl is not None and wlock is None:
+                        try:
+                            conn.sendall(b"wait\n")
+                        except OSError:
+                            pass
+                        continue
+                    try:
+                        out = _run_in_shell(proc, DRAWN_QUERY, DRAWN_QUERY_TIMEOUT_S)
+                        if out is None:
+                            _close_proc(proc)
+                            proc = _spawn_shell(attach_argv)
+                            out = _run_in_shell(proc, DRAWN_QUERY, DRAWN_QUERY_TIMEOUT_S)
+                    finally:
+                        if wlock is not None:
+                            os.close(wlock)
+                    resp_b = b"drawn\n" if (out is not None and parse_window_drawn(out, pkg)) else b"wait\n"
+                    try:
+                        conn.sendall(resp_b)
+                    except OSError:
+                        pass
                     continue
                 code = KEYCODES.get(action)
                 if not code:
@@ -406,18 +543,23 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                     except OSError:
                         pass
                     break
-                ok = _send_via_shell(proc, code)
-                if not ok:
-                    _close_proc(proc)
-                    proc = None
-                    if attach_argv is None and not ensure_running():
-                        try:
-                            conn.sendall(b"err\n")
-                        except OSError:
-                            pass
-                        break
-                    proc = _spawn_shell(attach_argv)
+                wlock = _shared_lock(2.0) if real else None
+                try:
                     ok = _send_via_shell(proc, code)
+                    if not ok:
+                        _close_proc(proc)
+                        proc = None
+                        if attach_argv is None and not ensure_running():
+                            try:
+                                conn.sendall(b"err\n")
+                            except OSError:
+                                pass
+                            break
+                        proc = _spawn_shell(attach_argv)
+                        ok = _send_via_shell(proc, code)
+                finally:
+                    if wlock is not None:
+                        os.close(wlock)
                 try:
                     conn.sendall(b"ok\n" if ok else b"err\n")
                 except OSError:
@@ -430,24 +572,39 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
             pass
         for c in list(watchers):
             _drop(c)
+        try:
+            sel.close()
+        except OSError:
+            pass
         srv.close()
         _close_proc(proc)
         lock_fd.close()
     return 0
 
 
-def _try_socket(action, sock_path=SOCK_PATH, timeout=CLIENT_TIMEOUT_S):
+def _try_socket_ex(action, sock_path=SOCK_PATH, timeout=CLIENT_TIMEOUT_S):
+    """Visszatérés: 'ok', 'connect_failed', 'timeout' vagy 'err'.
+    A 'timeout' azt jelenti, hogy a kérés elment a démonhoz, csak a válasz késett –
+    ilyenkor nem szabad újraküldeni (elkerüli a dupla Vissza-t)."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
+    connected = False
     try:
         s.connect(sock_path)
+        connected = True
         s.sendall(f"{action}\n".encode("utf-8"))
         resp = s.recv(64)
-        return resp.strip() == b"ok"
+        return "ok" if resp.strip() == b"ok" else "err"
+    except (socket.timeout, TimeoutError):
+        return "timeout" if connected else "connect_failed"
     except OSError:
-        return False
+        return "err" if connected else "connect_failed"
     finally:
         s.close()
+
+
+def _try_socket(action, sock_path=SOCK_PATH, timeout=CLIENT_TIMEOUT_S):
+    return _try_socket_ex(action, sock_path=sock_path, timeout=timeout) == "ok"
 
 
 def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
@@ -463,8 +620,12 @@ def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
             return 1
     elif st != "RUNNING":
         return 1
-    if _try_socket(action, sock_path=sock_path):
+    res = _try_socket_ex(action, sock_path=sock_path)
+    if res == "ok":
         return 0
+    if res == "timeout":
+        # A démon már átvette a kérést; az ismétlés dupla Vissza-t okozna
+        return 1
     if not ensure_fn():
         return 1
     try:
@@ -481,8 +642,12 @@ def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
 
     deadline = time.monotonic() + 1.5
     while time.monotonic() < deadline:
-        if os.path.exists(sock_path) and _try_socket(action, sock_path=sock_path):
-            return 0
+        if os.path.exists(sock_path):
+            res2 = _try_socket_ex(action, sock_path=sock_path)
+            if res2 == "ok":
+                return 0
+            if res2 == "timeout":
+                return 1
         time.sleep(0.02)
     return 0 if direct_keyevent(code) else 1
 
@@ -548,14 +713,67 @@ def watch_fullscreen(sock_path=SOCK_PATH, state_fn=None, out=None):
     return 0
 
 
+def query_drawn(pkg, sock_path=SOCK_PATH, state_fn=None, timeout=2.0):
+    """Lekérdezi a tartós démonon át, hogy a kért Android csomag ablaka kirajzolódott-e.
+
+    Nem ébreszt fagyasztott konténert. Kiírja: 'drawn' | 'wait' | 'frozen' | 'err'.
+    """
+    p = str(pkg or "").strip()
+    if not _PKG_RE.fullmatch(p):
+        return 64
+    state_fn = state_fn or container_state
+    if state_fn() != "RUNNING":
+        print("frozen")
+        return 0
+
+    def _ask():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(sock_path)
+            s.sendall(f"drawn {p}\n".encode("utf-8"))
+            return s.recv(64).decode("utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        finally:
+            s.close()
+
+    ans = _ask()
+    if ans is None:
+        try:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "daemon"],
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
+            )
+        except OSError:
+            print("err")
+            return 1
+        deadline = time.monotonic() + 1.5
+        while ans is None and time.monotonic() < deadline:
+            time.sleep(0.03)
+            if os.path.exists(sock_path):
+                ans = _ask()
+    if ans in ("drawn", "wait", "frozen"):
+        print(ans)
+        return 0
+    print("err")
+    return 1
+
+
 def main(argv):
     if len(argv) == 2 and argv[1] == "daemon":
         return run_daemon()
     if len(argv) == 2 and argv[1] == "watch-fs":
         return watch_fullscreen()
+    if len(argv) == 3 and argv[1] == "drawn":
+        return query_drawn(argv[2])
     if len(argv) == 3 and argv[1] == "send" and argv[2] in KEYCODES:
         return send_action(argv[2])
-    print("Használat: waydroid_input.py send back | watch-fs | daemon", file=sys.stderr)
+    print("Használat: waydroid_input.py send back | watch-fs | drawn PKG | daemon", file=sys.stderr)
     return 64
 
 

@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,6 +22,8 @@ import time
 from urllib.parse import urlsplit
 
 FW_CONFIG = os.environ.get("PTH_FW_CONFIG", "/boot/firmware/config.txt")
+DEFAULT_GITHUB_REPO = os.environ.get("PTH_GITHUB_REPO", "pegaverz/pi5-touch-home")
+DEFAULT_DOCK_H = 84
 LIBRARY_NAME = "Könyvtár"
 LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
 
@@ -154,6 +157,7 @@ def defaults(fw_path=None):
         "android": {
             "autostart": False,
             "sleep_minutes": 10,
+            "fixed_window": True,
             "app_modes": {},
             "keep_enabled_apps": [],
         },
@@ -269,6 +273,8 @@ def _merge(base, data):
     if isinstance(and_cfg, dict):
         if isinstance(and_cfg.get("autostart"), bool):
             out["android"]["autostart"] = and_cfg["autostart"]
+        if isinstance(and_cfg.get("fixed_window"), bool):
+            out["android"]["fixed_window"] = and_cfg["fixed_window"]
         sm = and_cfg.get("sleep_minutes")
         if isinstance(sm, int) and not isinstance(sm, bool) and sm in ANDROID_SLEEP_OPTIONS:
             out["android"]["sleep_minutes"] = sm
@@ -385,6 +391,9 @@ def _atomic_write(path, text, mode=None):
         except OSError:
             pass
         raise
+
+
+atomic_write = _atomic_write
 
 
 _SAVE_LOCK = threading.Lock()
@@ -583,6 +592,35 @@ def safe_hostname():
 
 def library_dir(home=None):
     return os.path.join(home or os.path.expanduser("~"), LIBRARY_NAME)
+
+
+def _reap_child(proc):
+    try:
+        proc.wait()
+    except OSError:
+        pass
+
+
+def spawn_detached(
+    cmd,
+    *,
+    start_new_session=True,
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    env=None,
+):
+    """Indít egy háttérfolyamatot és egy daemon-szálon el is takarítja (nincs <defunct> zombi)."""
+    proc = subprocess.Popen(
+        cmd,
+        start_new_session=start_new_session,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        env=env,
+    )
+    threading.Thread(target=_reap_child, args=(proc,), daemon=True).start()
+    return proc
 
 
 def _cli(argv):

@@ -39,10 +39,31 @@ def _zip_dir(src_dir):
 
 
 def _ensure_key(key_path):
-    if not os.path.isfile(key_path):
-        subprocess.run(["openssl", "genrsa", "-out", key_path, "2048"],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.path.isfile(key_path):
         os.chmod(key_path, 0o600)
+    else:
+        os.makedirs(os.path.dirname(os.path.abspath(key_path)), exist_ok=True)
+        pem = subprocess.run(
+            ["openssl", "genrsa", "2048"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ).stdout
+        tmp = f"{key_path}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(pem)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, key_path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     pub_der = subprocess.check_output(
         ["openssl", "rsa", "-in", key_path, "-pubout", "-outform", "DER"],
         stderr=subprocess.DEVNULL,

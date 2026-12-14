@@ -215,6 +215,8 @@ class VolumePopover:
         self._dragging = False
         self._user_ts = 0.0
         self._idle_tid = 0
+        self._close_tid = 0
+        self._anim_gen = 0
         self._out_loading = False
         self._output_text = ""
 
@@ -343,24 +345,48 @@ class VolumePopover:
         self.card_wrap.set_margin_top(top)
 
     def open(self):
+        self._anim_gen += 1
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.set_theme(self.app.current_ds_theme())
         self.visible = True
         self._position()
         self.on_volume(force=True)
         self._refresh_output()
         self.app._vol_read()
+        self.card_wrap.remove_css_class("is-closing")
         self.card_wrap.remove_css_class("is-open")
         self.backdrop.set_visible(True)
         self.card_wrap.add_css_class("is-open")
         self.card.queue_draw()
         self._reset_idle()
 
-    def close(self):
+    def close(self, immediate=False):
         self._cancel_idle()
         self._dragging = False
+        was = self.visible
         self.visible = False
+        self._anim_gen += 1
+        gen = self._anim_gen
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
         self.card_wrap.remove_css_class("is-open")
-        self.backdrop.set_visible(False)
+        if immediate or not was or self.backdrop.has_css_class("no-anim"):
+            self.card_wrap.remove_css_class("is-closing")
+            self.backdrop.set_visible(False)
+            return
+        self.card_wrap.add_css_class("is-closing")
+
+        def finish():
+            self._close_tid = 0
+            if gen == self._anim_gen and not self.visible:
+                self.card_wrap.remove_css_class("is-closing")
+                self.backdrop.set_visible(False)
+            return False
+
+        self._close_tid = GLib.timeout_add(pth_design.MOTION["popover_out"] + 20, finish)
 
     def toggle(self):
         if self.visible:

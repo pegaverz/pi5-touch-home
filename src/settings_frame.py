@@ -214,10 +214,14 @@ class SettingsFrame:
             ds.set_class(c["item"], "is-open", k == key)
         self.paint_icons()
         on = animate and self._anim_on
+        if getattr(self.app, "win", None) is not None:
+            self.app.win.set_focus(None)
         self.sheet.set_transition_type(
             Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE)
         self.sheet.set_transition_duration(design.MOTION["category"] if on else 0)
         self.sheet.set_visible_child_name(key)
+        if getattr(self.app, "nav", None) is not None:
+            self.app.nav.state.set_settings_path(key)
         if prev is not None:
             self._leave_all(prev)
             self.cats[prev]["nav"].reset()
@@ -228,14 +232,20 @@ class SettingsFrame:
     def open(self, path, animate=False):
         """Pl. "kijelzo", "kijelzo/felbontas" vagy "halozat/wifi" (teszt, mérés, és a
         kezdőlap állapotsora: WiFi → Hálózat › WiFi)."""
-        parts = path.split("/")
+        parts = [p for p in str(path or "").split("/") if p]
+        if not parts or parts[0] not in self.cats:
+            return
         self.select(parts[0], animate=animate)   # azonos kategóriánál: vissza a gyökérre
         if len(parts) > 1:
             self.cats[parts[0]]["nav"].push(parts[1], animate=animate and self._anim_on)
             self._on_sub(parts[0], parts[1])
 
     def push(self, sub):
+        if getattr(self.app, "win", None) is not None:
+            self.app.win.set_focus(None)
         self.cats[self.current]["nav"].push(sub, animate=self._anim_on)
+        if getattr(self.app, "nav", None) is not None:
+            self.app.nav.state.set_settings_path(f"{self.current}/{sub}")
         self._on_sub(self.current, sub)
 
     def back(self, animate=True):
@@ -244,6 +254,9 @@ class SettingsFrame:
         left = nav.current()
         if not nav.pop(animate=animate and self._anim_on):
             return False
+        if getattr(self.app, "nav", None) is not None:
+            cur = nav.current()
+            self.app.nav.state.set_settings_path(self.current if cur == nav.root else f"{self.current}/{cur}")
         impl = self.cats[self.current].get("impl")
         if impl is not None and hasattr(impl, "on_leave"):
             impl.on_leave(left)
@@ -474,11 +487,6 @@ class SettingsFrame:
         self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
         self.bright_plate.append(self.bright_unsupported_row.widget)
 
-        plate = page.section("Mozgás")
-        self.anim_row = ds.SwitchRow("Animációk", "Oldalváltás, gombnyomás és az időzítő átmenete",
-                                     on_toggle=self._anim_set)
-        plate.append(self.anim_row.widget)
-
         plate = page.section("Tisztítás")
         row, _btn = ds.action_row("Képernyő tisztítása", "30 másodpercig az egész képernyőt zárolja",
                                   "Zárolás", self._clean)
@@ -519,7 +527,6 @@ class SettingsFrame:
         self._scale_pending = cur_f
         self.scale_cell.set_value(round(cur_f * 100))
         self._scale_ui()
-        self._anim_on_ui()
         self.sync_brightness_ui()
         self._disp_read()
 
@@ -634,7 +641,7 @@ class SettingsFrame:
         self.m.SETTINGS.setdefault("display", {})["animations"] = bool(on)
         pth_settings.save(self.m.SETTINGS)
         self.app.apply_animations()
-        self.disp_page.set_status("Animációk bekapcsolva" if on else "Animációk kikapcsolva")
+        self.app_page.set_status("Animációk bekapcsolva" if on else "Animációk kikapcsolva")
 
     # ------------------------------------------------------------------ tisztítás (zárlap)
     def add_pages(self, stack):
@@ -681,7 +688,16 @@ class SettingsFrame:
                 try:
                     self._clean_proc_t0 = time.monotonic()
                     proc = subprocess.Popen(cmd, start_new_session=True)
-                    GLib.child_watch_add(proc.pid, self._on_clean_proc_exit)
+                    self._clean_proc = proc
+
+                    def _wait_clean(p=proc):
+                        try:
+                            rc = p.wait()
+                        except OSError:
+                            rc = 1
+                        GLib.idle_add(self._on_clean_proc_done, p, rc)
+
+                    threading.Thread(target=_wait_clean, daemon=True).start()
                     return
                 except OSError:
                     pass
@@ -697,13 +713,10 @@ class SettingsFrame:
             GLib.source_remove(self._clean_src)
         self._clean_src = GLib.timeout_add_seconds(1, self._clean_tick)
 
-    def _on_clean_proc_exit(self, _pid, status):
+    def _on_clean_proc_done(self, proc, rc):
+        if getattr(self, "_clean_proc", None) is proc:
+            self._clean_proc = None
         dt = time.monotonic() - getattr(self, "_clean_proc_t0", 0.0)
-        rc = 0
-        try:
-            rc = os.waitstatus_to_exitcode(status)
-        except Exception:
-            rc = 1 if status else 0
         if rc != 0 and dt < 5.0:
             self._start_clean_page_fallback()
             return False
@@ -712,6 +725,13 @@ class SettingsFrame:
         if hasattr(self.app, "show_toast"):
             self.app.show_toast("Képernyő feloldva", "qs_clean")
         return False
+
+    def _on_clean_proc_exit(self, _pid, status):
+        try:
+            rc = os.waitstatus_to_exitcode(status)
+        except Exception:
+            rc = 1 if status else 0
+        return self._on_clean_proc_done(getattr(self, "_clean_proc", None), rc)
 
     def _clean_paint(self):
         self.clean_count.set_label(str(self._clean_left))
@@ -733,6 +753,12 @@ class SettingsFrame:
         if self._clean_src:
             GLib.source_remove(self._clean_src)
             self._clean_src = 0
+        proc = getattr(self, "_clean_proc", None)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
         self._clean_finish()
 
     def _clean_finish(self):
@@ -779,6 +805,14 @@ class SettingsFrame:
             "A Vissza, Kezdőlap, Appváltó és Billentyűzet gombok helyzete az alsó sávban; "
             "a Bezárás és Gyorsbeállítások mindig a másik szélre kerül.", ("ds-row-sub",)))
         plate.append(cell)
+
+        plate = page.section("Animációk")
+        self.anim_row = ds.SwitchRow(
+            "Animációk",
+            "Oldalváltások, panelek, gombnyomás és Android-indítás átmenetei",
+            on_toggle=self._anim_set,
+        )
+        plate.append(self.anim_row.widget)
 
         self._wp_cards = {}
         self._wp_builtin_thumbs = {}
@@ -902,6 +936,7 @@ class SettingsFrame:
         else:
             txt = "Mindig sötét téma és sötét áttetsző kártyák a háttérképen."
         self.theme_note.set_label(txt)
+        self._anim_on_ui()
         self._wp_refresh_thumbs()
 
     def _theme_set(self, mode):

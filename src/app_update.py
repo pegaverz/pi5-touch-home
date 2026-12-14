@@ -14,7 +14,15 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-GITHUB_REPO = os.environ.get("PTH_GITHUB_REPO", "pegaverz/pi5-touch-home")
+try:
+    import settings as _pth_settings
+except ImportError:  # pragma: no cover - izolált futtatás
+    _pth_settings = None
+
+GITHUB_REPO = os.environ.get(
+    "PTH_GITHUB_REPO",
+    _pth_settings.DEFAULT_GITHUB_REPO if _pth_settings is not None else "pegaverz/pi5-touch-home",
+)
 GITHUB_API = os.environ.get("PTH_GITHUB_API", "https://api.github.com").rstrip("/")
 VERSION_FILE = os.environ.get("PTH_VERSION", "/opt/pi5-touch-home/VERSION")
 APP_UPDATE_FILE = os.environ.get(
@@ -248,8 +256,10 @@ def read_cached_state(cache_path=None):
 
 
 def _atomic_write(path, text, mode=None):
-    """Egyedi tmp fájl + fsync + os.replace: párhuzamos mentés vagy áramszünet sem
-    hagy félkész/összekevert fájlt. A jogosultság a meglévő fájlé (új fájlnál 0644)."""
+    """Egyedi tmp fájl + fsync + os.replace (settings.atomic_write közös segéd)."""
+    if _pth_settings is not None:
+        _pth_settings.atomic_write(path, text, mode=mode)
+        return
     if mode is None:
         try:
             mode = os.stat(path).st_mode & 0o7777

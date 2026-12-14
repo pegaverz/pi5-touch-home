@@ -150,7 +150,7 @@ E_FULL="$(git -C "$WORK" rev-parse HEAD)"
 
 # Lassú változat külön ágon (megszakítás / félbemaradt frissítés teszthez)
 git -C "$WORK" checkout -q -b slow v0.2.0
-make_config_sh "v0.4.0-slow" slow
+make_config_sh "v0.2.0-slow" slow
 commit_all "Lassú config.sh"
 SLOW_SHA="$(git -C "$WORK" rev-parse HEAD)"
 # Hibás root segéd (szintaxishiba) külön ágon: a config.sh lefut, de az ellenőrzés elbukik
@@ -158,14 +158,15 @@ git -C "$WORK" checkout -q -b broken v0.2.0
 printf '
 if then (
 ' >> "$WORK/src/pi5-touch-home-root"
-make_config_sh "v0.5.0-broken" 0
+make_config_sh "v0.2.0-broken" 0
 commit_all "Hibás root segéd"
 BROKEN_SHA="$(git -C "$WORK" rev-parse HEAD)"
 git -C "$WORK" checkout -q -b autostart v0.2.0
-make_config_sh "v0.6.0-autostart" autostart
+make_config_sh "v0.2.0-autostart" autostart
 commit_all "Új autostart"
 AUTO_SHA="$(git -C "$WORK" rev-parse HEAD)"
 git -C "$WORK" checkout -q dev
+git -C "$WORK" tag v0.2.9-devonly
 
 git -C "$WORK" remote add origin "$BARE"
 git -C "$WORK" push -q origin main dev slow broken autostart --tags
@@ -513,7 +514,9 @@ check "[ $NB -le 2 ]" "legfeljebb 2 biztonsági mentés marad ($NB)"
 
 no_pending() { [ ! -e "$FAKE_STATE/app-update-pending" ]; }
 wait_file() { local i=0; while [ ! -e "$1" ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done; [ -e "$1" ]; }
+set_remote_dev() { git -C "$BARE" update-ref refs/heads/dev "$1"; }
 start_slow() {
+    set_remote_dev "$SLOW_SHA"
     rm -f "$T/CFG_RUNNING" "$T/cfg.pid"
     SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$SLOW_SHA" testuser >"$T/slow.out" 2>&1 &
     SLOW_PID=$!
@@ -535,7 +538,7 @@ CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
 kill -TERM "$SLOW_PID"; wait "$SLOW_PID"; rc=$?
 check "[ $rc -eq 3 ]" "megszakított frissítés: rc=3 (visszaállítva)"
 check "ver_is v0.2.0" "megszakítás után v0.2.0 maradt"
-check "[ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "a félig telepített fájlok eltűntek a /opt-ból"
+check "[ ! -e '$FAKE_OPT/only-in-v0.2.0-slow' ]" "a félig telepített fájlok eltűntek a /opt-ból"
 check "no_pending" "nincs félbemaradt-jelző"
 check "[ -n '$CFGP' ] && ! kill -0 '$CFGP' 2>/dev/null" "a config.sh is leállt"
 check "grep -q 'megszakítva' '$T/slow.out'" "magyar üzenet: megszakítva"
@@ -545,10 +548,10 @@ echo "== 10d. Áramszünet (KILL mindenre) a config.sh alatt -> indításkori he
 start_slow
 CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
 kill -KILL "$SLOW_PID" 2>/dev/null; kill -KILL -- "-$CFGP" 2>/dev/null; wait "$SLOW_PID" 2>/dev/null
-check "[ -e '$FAKE_STATE/app-update-pending' ] && [ -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "félbemaradt állapot: jelző + félig új /opt"
+check "[ -e '$FAKE_STATE/app-update-pending' ] && [ -e '$FAKE_OPT/only-in-v0.2.0-slow' ]" "félbemaradt állapot: jelző + félig új /opt"
 "$FAKE_OPT/pi5-touch-home-root" app-update-recover >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 0 ]" "app-update-recover: rc=0"
-check "ver_is v0.2.0 && [ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "helyreállítás: v0.2.0 vissza a mentésből"
+check "ver_is v0.2.0 && [ ! -e '$FAKE_OPT/only-in-v0.2.0-slow' ]" "helyreállítás: v0.2.0 vissza a mentésből"
 check "no_pending" "helyreállítás után nincs jelző"
 check "[ \"\$(cat '$FAKE_STATE/app-installed')\" = '$B_SHA' ]" "helyreállítás: telepített commit = v0.2.0"
 "$FAKE_OPT/pi5-touch-home-root" app-update-recover >/dev/null 2>&1; rc=$?
@@ -558,11 +561,12 @@ echo "== 10e. Áramszünet után közvetlenül a következő frissítés javít 
 start_slow
 CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
 kill -KILL "$SLOW_PID" 2>/dev/null; kill -KILL -- "-$CFGP" 2>/dev/null; wait "$SLOW_PID" 2>/dev/null
+set_remote_dev "$E_FULL"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_N2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "következő frissítés sikeres (rc=0)"
 check "echo \"\$OUT_N2\" | grep -q 'Félbemaradt frissítés helyreállítása'" "előbb a félbemaradt frissítést állította helyre"
-check "ver_is v0.2.0-dev2 && [ ! -e '$FAKE_OPT/only-in-v0.4.0-slow' ]" "dev2 települt, nincs maradék"
+check "ver_is v0.2.0-dev2 && [ ! -e '$FAKE_OPT/only-in-v0.2.0-slow' ]" "dev2 települt, nincs maradék"
 check "no_pending" "nincs jelző"
 # shellcheck disable=SC2012  # kötött, a program által adott fájlnevek; az időrendhez / listázáshoz ls kell
 NB="$(ls -1d "$FAKE_STATE"/backups/prev-* 2>/dev/null | wc -l)"
@@ -571,8 +575,10 @@ SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.0 test
 check "[ $rc -eq 0 ] && ver_is v0.2.0" "a háttérben maradt démon nem tartja a zárat (újabb frissítés megy)"
 
 echo "== 10f. Az új telepítés hibás (root segéd szintaxishiba) -> visszaállítás =="
+set_remote_dev "$BROKEN_SHA"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_B="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$BROKEN_SHA" testuser 2>&1)"; rc=$?
+set_remote_dev "$E_FULL"
 check "[ $rc -eq 3 ]" "hibás telepítés: rc=3"
 check "ver_is v0.2.0 && bash -n '$FAKE_OPT/pi5-touch-home-root'" "a működő v0.2.0 és root segéd visszaállt"
 check "echo \"\$OUT_B\" | grep -q 'root segéd'" "üzenet: a root segéd hibás"
@@ -624,11 +630,13 @@ check "ver_is v0.2.0 && no_pending" "elakadó szerver: a telepítés változatla
 check "echo \"\$OUT_H\" | grep -q 'nem változott'" "elakadó szerver: magyar üzenet"
 
 echo "== 10k. Munkamenet-fájl (labwc autostart) változott -> REBOOT_REQUIRED=1 =="
+set_remote_dev "$AUTO_SHA"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_A="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$AUTO_SHA" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ] && echo \"\$OUT_A\" | grep -qx 'REBOOT_REQUIRED=1'" "autostart változás: REBOOT_REQUIRED=1"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_A2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$AUTO_SHA" testuser 2>&1)"; rc=$?
+set_remote_dev "$E_FULL"
 check "[ $rc -eq 0 ] && echo \"\$OUT_A2\" | grep -qx 'REBOOT_REQUIRED=0'" "ugyanaz újratelepítve: REBOOT_REQUIRED=0"
 
 echo "== 10l. Piszkos saját tároló (módosított fájl, idegen fájl, mérgezett config.sh) -> tiszta checkout =="
@@ -640,6 +648,17 @@ check "[ $rc -eq 0 ] && ver_is v0.2.0" "piszkos tárolóval is a kiadás telepü
 check "[ ! -e '$T/POISON_REPO' ]" "a tárolóban átírt config.sh nem futott"
 check "[ -z \"\$(git -C '$REPO' status --porcelain --ignored 2>/dev/null)\" ] && [ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$B_SHA' ]" "a tároló tiszta és a v0.2.0-n áll"
 check "grep -qx 'pkg-a' '$FAKE_OPT/packages.txt'" "a telepített packages.txt a commitból jött"
+
+echo "== 10m. K1 biztonság: downgrade-tiltás és ág-ellenőrzés (main / dev) =="
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
+OUT_DG="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.1.0 testuser 2>&1)"; rc=$?
+check "[ $rc -eq 2 ] && echo \"\$OUT_DG\" | grep -q 'visszalépés' && ver_is v0.2.0" "stabil downgrade (v0.2.0 -> v0.1.0) elutasítva"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
+OUT_NM="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.2.9-devonly testuser 2>&1)"; rc=$?
+check "[ $rc -eq 2 ] && echo \"\$OUT_NM\" | grep -q 'origin/main' && ver_is v0.2.0" "nem main ági tag (v0.2.9-devonly) elutasítva stabil csatornán"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
+OUT_ND="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$SLOW_SHA" testuser 2>&1)"; rc=$?
+check "[ $rc -eq 2 ] && echo \"\$OUT_ND\" | grep -q 'origin/dev' && ver_is v0.2.0" "nem origin/dev ági commit elutasítva dev csatornán"
 
 echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"

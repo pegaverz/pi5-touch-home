@@ -7,6 +7,7 @@ docs/AUDIT-*.md
 tools/remove-old-*.sh
 .agents/
 skills-lock.json
+_atadas/
 
 # Python
 __pycache__/
@@ -14,6 +15,7 @@ __pycache__/
 
 # Teszt-kimenetek (képernyőképek, naplók)
 *.png
+!docs/screenshots/*.png
 *.log
 *.log.*
 tests/out/

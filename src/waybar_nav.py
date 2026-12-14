@@ -17,6 +17,8 @@ import sys
 import tempfile
 import time
 
+import event_log as pth_event_log
+import settings as pth_settings
 import toplevels as pth_toplevels
 
 
@@ -71,10 +73,9 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
 def notify_watchers():
     """Ébreszti a futó waybar_nav.py watch folyamatokat (azonnali UI frissítés)."""
     try:
-        subprocess.Popen(
+        pth_settings.spawn_detached(
             ["pkill", "-USR1", "-u", str(os.getuid()), "-f", r"waybar_nav\.py watch"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            start_new_session=False,
         )
     except OSError:
         pass
@@ -83,8 +84,9 @@ def notify_watchers():
 def module_payload(kind, launcher_state, windows):
     """Előállítja a waybar custom modul JSON objektumát."""
     if kind == "home":
-        vis = pth_toplevels.is_home_visible(launcher_state, windows)
-        return {"text": "\u200b", "tooltip": "Kezdőlap", "class": "active" if vis else "inactive"}
+        # A Kezdőlap gomb nem kap állandó aktív kiemelést, hogy megjelenése
+        # egységes maradjon a Vissza / Appváltó / Billentyűzet gombokkal.
+        return {"text": "\u200b", "tooltip": "Kezdőlap", "class": "inactive"}
     if kind == "switcher":
         is_open = bool((launcher_state or {}).get("switcher_open"))
         return {"text": "\u200b", "tooltip": "Appváltó", "class": "active" if is_open else "inactive"}
@@ -182,29 +184,38 @@ def cmd_watch(kind):
     return 0
 
 
-def _activate_launcher_action(action):
+def _activate_launcher_action(action, str_param=None):
     try:
-        r = subprocess.run(
-            [
+        if str_param is not None:
+            cmd = [
+                "busctl", "--user", "call",
+                "io.pi5touchhome.Launcher",
+                "/io/pi5touchhome/Launcher",
+                "org.gtk.Actions", "Activate",
+                "sava{sv}", action, "1", "s", str(str_param), "0",
+            ]
+        else:
+            cmd = [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",
                 "/io/pi5touchhome/Launcher",
                 "org.gtk.Actions", "Activate",
                 "sava{sv}", action, "0", "0",
-            ],
-            capture_output=True, text=True, timeout=3.0,
-        )
+            ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)
         return r.returncode
     except (OSError, subprocess.TimeoutExpired):
         return 1
 
 
 def cmd_switcher():
+    pth_event_log.log_event("bar", "click", "waybar", btn="switcher")
     return _activate_launcher_action("app-switcher")
 
 
 def cmd_quick_settings():
     """Megnyitja / bezárja a Gyorsbeállítások központot (OVERLAY réteg, az appok maradnak)."""
+    pth_event_log.log_event("bar", "click", "waybar", btn="quick")
     return _activate_launcher_action("quick-settings")
 
 

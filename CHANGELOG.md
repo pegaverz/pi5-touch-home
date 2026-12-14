@@ -1,5 +1,24 @@
 # Változásnapló
 
+## v0.4.0 – 2026-12-14
+
+### Újdonságok
+- **Fix Android-ablak (alapértelmezett új telepítésen) és 3 gombos fejléc:** új telepítésen alapból bekapcsolt a fix, teljes képernyőszélességű Android-mód (`android.fixed_window`, a *Beállítások › Android* alatt továbbra is kikapcsolható az egyéni ablakméretezéshez; a meglévő beállítás megmarad). Saját `44 dp`-s fejléc nyílik az ablak fölött (*Teljes képernyő*, *Lerakás*, *Bezárás*), amely fókuszvesztésnél és újraindítás után is stabilan a legfelső Android-ablakhoz igazodik.
+- **Több párhuzamos Android-alkalmazás és villanásmentes indítás/kilépés:** egyszerre több Android-alkalmazás futhat a háttérben; meglévő app újranyitása `< 0,5 mp` alatt előtérbe ugrik. Indításkor, váltáskor és teljes képernyőre lépéskor témás indítókép (`android_splash`) fedi az ablakot és csak a végleges méret + első kirajzolás (`HAS_DRAWN`) után fedi fel együtt a fejlécet és az appot; elhagyáskor, lerakáskor, bezáráskor, Appváltó nyitásakor és gyökér-Vissza esetén atomi kilépő réteg (`app_exit`) zsugorítja és halványítja le egyben a fejlécet és az ablakot (kikapcsolt animációknál is egy lépésben).
+- **Tabletes 16:9 Appváltó élő előnézetekkel:** teljes szélességű `Layer.OVERLAY` váltó vízszintesen görgethető, 16:9-es kártyákkal, aktív kiemeléssel, RAM-jelzővel, kártyánkénti bezárással / felfelé söpréssel, hosszú nyomásra *Újraindítás* lehetőséggel és *Mind bezárása* gombbal. A pillanatképek kizárólag háttérbe kerüléskor / Appváltó nyitásakor készülnek, a fehér vagy töltőképernyős képek szűrésével.
+- **Központi tablet-navigáció:** egységes *origin*-követés a Kezdőlap, *Összes app* (görgetési pozícióval), *Beállítások*, Appváltó és Android gyökér-Vissza között; több nyitott appnál lerakás/bezárás után nem ugrik elő váratlan háttérapp.
+- **Sötét mód szinkronizálása az appokkal és finom animációk:** közös napállás-alapú témakezelés (`system_theme`) a GTK-appokhoz, az `xdg-desktop-portal`/Chromium felületekhez és a Waydroid éjszakai módjához; egységes 60 FPS-es mozgások (`Beállítások › Megjelenés › Animációk` kapcsolóval).
+- **„Fekete doboz” napló és Hibanapló mentése:** rotált, tömörített JSONL eseménynapló jelszó/SSID nélkül (`pi5-touch-home-events` és `--problems --since`), valamint egyérintéses *Hibanapló mentése* (`~/Könyvtár/hibanaplo-*.tar.gz`) a *Beállítások › Rendszer* menüben.
+
+### Javítások
+- **Android-hálózat és indítás/bezárás stabilitás:** valódi IP/DNS-próba (`waydroid-net-check`), gyorsított `waydroid-net-heal` az újraindítás nélküli önjavítással, maximális belső Android médiahangero megtartása, lassú Android-indulás hibamentes kezelése (45 mp védőkorlát, összeomlás-figyelés, `DEAD_OBJECT`/`Broken pipe` észlelése és egyszeri automatikus munkamenet-helyreállítás), valamint a `wlrctl toplevel close` elhagyása Android-bezárásnál (`hwcomposer.waydroid.so` `SIGSEGV` megelőzése) szellem-kártya szűréssel.
+- **Megbízható VNC és WiFi-stabilitás:** külön figyelőszolgáltatás (`vnc_guard`) védi és szükség esetén újraindítja a `wayvnc`-t; NetworkManager `wifi.powersave = 2` az alvásmentes WiFi-kapcsolatért; gyári `waybar.service` maszkolása és állandó aktív jelölés eltávolítása a Kezdőlap sávgombról.
+- **Összes app és képernyő-billentyűzet:** az *Összes app* megnyitásakor megszűnt a kéretlen billentyűzet-felugrás (fókusz-audit, `tap_only_entry`); `osk_proxy` fájlleíró- és CPU-terhelés-javítások.
+- **Teljes képernyő és ablakkezelés:** pontos `app_id`-célzás több nyitott Android-appnál, felső sáv átfedés nélküli teljes képernyő és megbízható visszaállás.
+
+### Belső
+- **Audit 1–7. kör és erőforrás-biztonság:** izolált `systemd-run` Linux-frissítő, biztonságosabb `setup.sh` és `app-update` visszaállítás/zár/ág-ellenőrzés, szálbiztos háttérhívások, sorosított hangszóró-lejátszás, eseményvezérelt `event_log` író (0% üresjárati CPU) és bővített egység- valamint élő káosztesztek.
+
 ## v0.3.0 – 2026-12-08
 
 ### Újdonságok és felület

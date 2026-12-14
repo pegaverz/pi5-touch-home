@@ -32,6 +32,8 @@ import android as pth_android  # noqa: E402
 import app_icons as pth_app_icons  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
+import event_log as pth_event_log  # noqa: E402
+import navigation as pth_navigation  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 
@@ -567,16 +569,16 @@ class TilesManager:
             raw_idx = raw_indices[pos] if pos < len(raw_indices) else None
             tcfg = enabled_cfgs[pos] if pos < len(enabled_cfgs) else {}
             row.append(self._home_tile_button(name, sub, pos, state, raw_idx,
-                                              tcfg, icon_dp, mode_cls))
+                                              tcfg, icon_dp, mode_cls, stagger=min(pos, 5)))
         row.append(self._home_tile_button("Összes app", "", None, "drawer", None,
-                                          None, icon_dp, mode_cls))
+                                          None, icon_dp, mode_cls, stagger=min(n, 5)))
         container.append(row)
 
-    def _home_tile_button(self, name, _sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls):
+    def _home_tile_button(self, name, _sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls, stagger=0):
         dp = pth_ds.dp
         S = pth_design.SIZE
         icon_sz = dp(icon_dp)
-        css = ["ds-dock-btn"]
+        css = ["ds-dock-btn", f"is-stagger-{min(5, max(0, int(stagger)))}"]
         if mode_cls:
             css.append(mode_cls)
         if index is None:
@@ -632,7 +634,10 @@ class TilesManager:
         b._tile_cfg = tile_cfg or {}
 
         if index is None:
-            b.connect("clicked", lambda *_: self.app.show("apps"))
+            def _open_apps(*_):
+                pth_event_log.log_event("ui", "tap", "tiles", btn="all_apps", screen="home")
+                self.app.show("apps")
+            b.connect("clicked", _open_apps)
             return b
 
         self.app.dock_buttons.append(b)
@@ -648,6 +653,7 @@ class TilesManager:
                 return
             if btn.has_css_class("launching"):
                 return
+            pth_event_log.log_event("ui", "tap", "tiles", btn="dock_tile", screen="home", tile=name, kind=state or tile_cfg.get("type", ""))
             if state == "android":
                 tile = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
                 pkg = str(tile.get("package") or "").strip()
@@ -655,15 +661,35 @@ class TilesManager:
                     cmd = self.m.APPS[index][2]
                     if isinstance(cmd, list) and len(cmd) >= 4:
                         pkg = str(cmd[3])
+                if hasattr(self.app, "launch_android_app") and pkg:
+                    self.app.launch_android_app(pkg, title=name, source="home", btn=btn)
+                    return
+                if hasattr(self.app, "nav") and self.app.nav is not None and pkg:
+                    self.app.nav.note_app_launch(
+                        pth_navigation.make_app_key("android", pkg),
+                        app_id=f"waydroid.{pkg}",
+                        package=pkg,
+                        source="home",
+                    )
                 self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
                 def work():
                     ok, msg = pth_android.launch_app(pkg)
                     GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
+                    if ok and getattr(self.app, "android_header", None) is not None:
+                        GLib.idle_add(self.app.android_header.refresh)
 
                 threading.Thread(target=work, daemon=True).start()
                 return
 
+            did = str((tile_cfg or {}).get("desktop_id") or (tile_cfg or {}).get("match") or name)
+            if hasattr(self.app, "nav") and self.app.nav is not None:
+                self.app.nav.note_app_launch(
+                    pth_navigation.make_app_key("win", did),
+                    app_id=did.removesuffix(".desktop"),
+                    source="home",
+                )
+            pth_event_log.log_event("app", "launch", "tiles", kind=tile_cfg.get("type", "linux"), tile=name, origin="home")
             self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=10)
             key = pth_settings.tile_keybind_key(index)
             launched = False

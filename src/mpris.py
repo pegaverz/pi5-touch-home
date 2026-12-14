@@ -83,6 +83,7 @@ class MprisWatcher:
         self._subs = []
         self._active = None
         self._refreshing = False
+        self._query_gen = 0
 
     def start(self):
         if Gio is None:
@@ -119,6 +120,7 @@ class MprisWatcher:
                     self._conn.signal_unsubscribe(sid)
                 except Exception:
                     pass
+        self._query_gen += 1
         self._subs.clear()
 
     def _on_name_changed(self, _conn, _sender, _path, _iface, _signal, params):
@@ -145,6 +147,7 @@ class MprisWatcher:
                 names = []
             players = [n for n in names if isinstance(n, str) and n.startswith(MPRIS_PREFIX) and n not in IGNORED_PLAYERS]
             if not players:
+                self._query_gen += 1
                 self._emit(None)
                 return
             self._query_players(players)
@@ -163,15 +166,21 @@ class MprisWatcher:
         )
 
     def _query_players(self, names):
+        self._query_gen += 1
+        gen = self._query_gen
         pending = {"left": len(names), "cands": []}
 
         def finish_one():
+            if gen != self._query_gen:
+                return
             pending["left"] -= 1
             if pending["left"] <= 0:
                 self._emit(pick_active_player(pending["cands"]))
 
         for bus_name in names:
             def got_props(conn, res, bn=bus_name):
+                if gen != self._query_gen:
+                    return
                 try:
                     props = conn.call_finish(res).unpack()[0]
                 except Exception:
@@ -179,20 +188,34 @@ class MprisWatcher:
                 if not props:
                     finish_one()
                     return
+
+                def got_identity(conn2, id_res, bn2=bn, pr=props):
+                    if gen != self._query_gen:
+                        return
+                    try:
+                        identity = conn2.call_finish(id_res).unpack()[0]
+                    except Exception:
+                        identity = ""
+                    snap = parse_mpris_snapshot(bn2, identity, pr)
+                    if snap is not None:
+                        pending["cands"].append(snap)
+                    finish_one()
+
                 try:
-                    id_res = conn.call_sync(
+                    conn.call(
                         bn, MPRIS_PATH, PROPS_IFACE, "Get",
                         GLib.Variant("(ss)", (ROOT_IFACE, "Identity")),
                         GLib.VariantType("(v)"),
-                        Gio.DBusCallFlags.NONE, 600, None,
+                        Gio.DBusCallFlags.NONE,
+                        600,
+                        None,
+                        got_identity,
                     )
-                    identity = id_res.unpack()[0]
                 except Exception:
-                    identity = ""
-                snap = parse_mpris_snapshot(bn, identity, props)
-                if snap is not None:
-                    pending["cands"].append(snap)
-                finish_one()
+                    snap = parse_mpris_snapshot(bn, "", props)
+                    if snap is not None:
+                        pending["cands"].append(snap)
+                    finish_one()
 
             self._conn.call(
                 bus_name, MPRIS_PATH, PROPS_IFACE, "GetAll",

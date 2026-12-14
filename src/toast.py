@@ -6,6 +6,7 @@ egyszerre egy üzenet, ~2 mp múlva magától eltűnik, nem takar ki gombot és 
 gtk4-layer-shell elérhetősége esetén OVERLAY rétegen, különben belső tartalékablakban fut.
 """
 import os
+import subprocess
 
 import design as pth_design
 
@@ -28,6 +29,28 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     LS = None
 
 TOAST_DURATION_MS = 2200
+ANDROID_FIXED_UNAVAILABLE_MSG = "Android-appoknál nem elérhető"
+
+
+def show_remote(message, timeout=2.0):
+    """Üzenet küldése a futó Launcher `show-toast` akciójának D-Bus-on keresztül."""
+    txt = str(message or "").strip()
+    if not txt or os.environ.get("PTH_TEST"):
+        return False
+    try:
+        r = subprocess.run(
+            [
+                "busctl", "--user", "call",
+                "io.pi5touchhome.Launcher",
+                "/io/pi5touchhome/Launcher",
+                "org.gtk.Actions", "Activate",
+                "sava{sv}", "show-toast", "1", "s", txt, "0",
+            ],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 class SystemToast:
@@ -40,6 +63,8 @@ class SystemToast:
         self.icon = None
         self.lbl = None
         self._tid = 0
+        self._close_tid = 0
+        self._anim_gen = 0
         self._layer_mode = False
         self._overlay_mode = False
         self._build()
@@ -98,7 +123,6 @@ class SystemToast:
                 root_ov.add_overlay(self.pill)
                 self._overlay_mode = True
         self._paint_colors()
-        self._paint_colors()
 
     def _clear_input_region(self, *_):
         if cairo is None or self.win is None:
@@ -136,6 +160,10 @@ class SystemToast:
         if self._tid:
             GLib.source_remove(self._tid)
             self._tid = 0
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
+        self._anim_gen += 1
         self.set_theme(self.app.current_ds_theme())
         self.lbl.set_label(txt)
         if icon_name:
@@ -144,6 +172,7 @@ class SystemToast:
         else:
             self.icon.widget.set_visible(False)
         self._paint_colors()
+        self.pill.remove_css_class("is-closing")
         self.pill.remove_css_class("is-open")
         if self.win is not None:
             self.win.set_visible(True)
@@ -156,16 +185,42 @@ class SystemToast:
 
     def _hide(self):
         self._tid = 0
-        self.hide()
+        self.hide(immediate=False)
         return False
 
-    def hide(self):
+    def hide(self, immediate=False):
         if self._tid:
             GLib.source_remove(self._tid)
             self._tid = 0
+        if self._close_tid:
+            GLib.source_remove(self._close_tid)
+            self._close_tid = 0
+        self._anim_gen += 1
+        gen = self._anim_gen
+        target = self.win if self.win is not None else (self.pill if self._overlay_mode else None)
+        no_anim = target is None or target.has_css_class("no-anim")
+        is_vis = (self.win.get_visible() if self.win is not None else (self.pill.get_visible() if self.pill is not None else False))
         if self.pill is not None:
             self.pill.remove_css_class("is-open")
-            if self._overlay_mode:
-                self.pill.set_visible(False)
-        if self.win is not None:
-            self.win.set_visible(False)
+        if immediate or not is_vis or no_anim or self.pill is None:
+            if self.pill is not None:
+                self.pill.remove_css_class("is-closing")
+                if self._overlay_mode:
+                    self.pill.set_visible(False)
+            if self.win is not None:
+                self.win.set_visible(False)
+            return
+        self.pill.add_css_class("is-closing")
+
+        def finish():
+            self._close_tid = 0
+            if gen == self._anim_gen:
+                if self.pill is not None:
+                    self.pill.remove_css_class("is-closing")
+                    if self._overlay_mode:
+                        self.pill.set_visible(False)
+                if self.win is not None:
+                    self.win.set_visible(False)
+            return False
+
+        self._close_tid = GLib.timeout_add(pth_design.MOTION["toast_out"] + 20, finish)

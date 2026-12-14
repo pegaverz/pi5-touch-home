@@ -1,0 +1,344 @@
+"""4. kör egységtesztek: friss Ubuntu Server telepítés és alkalmazásfrissítés (M1, M12, KO15, KO19, A7)."""
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import _helpers
+import post_update
+
+REPO = _helpers.REPO
+SETUP_SH = os.path.join(REPO, "setup.sh")
+CONFIG_SH = os.path.join(REPO, "config.sh")
+ANDROID_SH = os.path.join(REPO, "android.sh")
+PACKAGES_TXT = os.path.join(REPO, "packages.txt")
+ROOT_HELPER = os.path.join(_helpers.SRC, "pi5-touch-home-root")
+
+
+def _extract_fn(path, fn_name):
+    """Kivág egy oszlop 0-s bash függvényt (fn_name() { ... }) a szkriptből."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.readlines()
+    out = []
+    inside = False
+    for ln in lines:
+        if not inside and ln.startswith(f"{fn_name}() {{"):
+            inside = True
+        if inside:
+            out.append(ln)
+            if ln.strip() == "}" and not ln.startswith(" "):
+                break
+    if not out:
+        raise AssertionError(f"Nem található a függvény: {fn_name} ({path})")
+    return "".join(out)
+
+
+class TestM1Packages(unittest.TestCase):
+    def test_packages_txt_contains_gtk3_gir_for_splitter(self):
+        with open(PACKAGES_TXT, encoding="utf-8") as f:
+            pkgs = [ln.split("#", 1)[0].strip() for ln in f if ln.split("#", 1)[0].strip()]
+        self.assertIn("gir1.2-gtk-3.0", pkgs)
+        self.assertIn("gir1.2-gtk-4.0", pkgs)
+        self.assertIn("gir1.2-gtk4layershell-1.0", pkgs)
+
+
+class TestM12SetupAndConfig(unittest.TestCase):
+    def test_setup_ensure_universe_repo_enables_ubuntu_sources(self):
+        fn = _extract_fn(SETUP_SH, "ensure_universe_repo")
+        with tempfile.TemporaryDirectory() as d:
+            sources_d = os.path.join(d, "sources.list.d")
+            os.makedirs(sources_d)
+            ubuntu_src = os.path.join(sources_d, "ubuntu.sources")
+            with open(ubuntu_src, "w", encoding="utf-8") as f:
+                f.write(
+                    "Types: deb\n"
+                    "URIs: http://ports.ubuntu.com/ubuntu-ports/\n"
+                    "Suites: noble noble-updates\n"
+                    "Components: main restricted\n"
+                )
+            # Nincs add-apt-repository a PATH-on → az ubuntu.sources atomi bővítése fut
+            script = (
+                "set -eEuo pipefail\n"
+                "warn() { echo \"WARN: $*\" >&2; }\n"
+                + fn
+                + "\nensure_universe_repo\n"
+            )
+            env = dict(os.environ, PTH_APT_SOURCES=os.path.join(d, "missing.list"),
+                       PTH_APT_SOURCES_D=sources_d, PATH="/usr/bin:/bin")
+            r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(ubuntu_src, encoding="utf-8") as f:
+                txt = f.read()
+            self.assertIn("Components: main restricted universe", txt)
+
+            # Második futás idempotens: nem duplázza a universe szót
+            r2 = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            with open(ubuntu_src, encoding="utf-8") as f:
+                txt2 = f.read()
+            self.assertEqual(txt2.count("universe"), 1)
+
+    def test_setup_write_greetd_config_from_scratch_and_update(self):
+        fn = _extract_fn(SETUP_SH, "write_greetd_config")
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "greetd", "config.toml")
+            script = "set -eEuo pipefail\n" + fn + '\nwrite_greetd_config "$1" "$2"\n'
+
+            # 1. Hiányzó config.toml → teljes, érvényes greetd konfiguráció
+            r = subprocess.run(["bash", "-c", script, "sh", cfg, "tesztuser"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(cfg, encoding="utf-8") as f:
+                txt = f.read()
+            self.assertIn("[terminal]\nvt = 7\n", txt)
+            self.assertIn("[default_session]\n", txt)
+            self.assertIn('[initial_session]\ncommand = "/opt/pi5-touch-home/start-session"\nuser = "tesztuser"\n', txt)
+            self.assertEqual(stat.S_IMODE(os.stat(cfg).st_mode), 0o644)
+
+            # 2. Meglévő config.toml egyedi [terminal]-lal → megőrzi, csak [initial_session] frissül
+            with open(cfg, "w", encoding="utf-8") as f:
+                f.write(
+                    "[terminal]\nvt = 1\n\n"
+                    '[default_session]\ncommand = "agreety --cmd /bin/sh"\nuser = "_greetd"\n\n'
+                    '[initial_session]\ncommand = "/regi/parancs"\nuser = "regi"\n'
+                )
+            r2 = subprocess.run(["bash", "-c", script, "sh", cfg, "ujuser"],
+                                capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            with open(cfg, encoding="utf-8") as f:
+                txt2 = f.read()
+            self.assertIn("[terminal]\nvt = 1\n", txt2)
+            self.assertIn('user = "_greetd"', txt2)
+            self.assertIn('command = "/opt/pi5-touch-home/start-session"\nuser = "ujuser"\n', txt2)
+            self.assertNotIn("/regi/parancs", txt2)
+            # Nincs hátramaradt ideiglenes fájl
+            self.assertEqual(os.listdir(os.path.dirname(cfg)), ["config.toml"])
+
+    def test_setup_err_trap_rolls_back_partial_changes(self):
+        fn = _extract_fn(SETUP_SH, "on_setup_err")
+        with tempfile.TemporaryDirectory() as d:
+            bin_d = os.path.join(d, "bin")
+            os.makedirs(bin_d)
+            sc_log = os.path.join(d, "systemctl.log")
+            sc_bin = os.path.join(bin_d, "systemctl")
+            with open(sc_bin, "w", encoding="utf-8") as f:
+                f.write(f"#!/bin/sh\necho \"$*\" >> '{sc_log}'\nexit 0\n")
+            os.chmod(sc_bin, 0o755)
+
+            gcfg = os.path.join(d, "config.toml")
+            gbak = gcfg + ".pth-bak"
+            cloud_dis = os.path.join(d, "cloud-init.disabled")
+            with open(gcfg, "w", encoding="utf-8") as f:
+                f.write("FELKESZ\n")
+            with open(gbak, "w", encoding="utf-8") as f:
+                f.write("EREDETI\n")
+            with open(cloud_dis, "w", encoding="utf-8") as f:
+                f.write("disabled\n")
+
+            script = (
+                "set -eEuo pipefail\n"
+                'SETUP_STEP="5/8 Teszt"\n'
+                "SETUP_MASKED_UNITS=(sleep.target suspend.target)\n"
+                "SETUP_CREATED_CLOUD_DISABLED=1\n"
+                "GREETD_CFG_TOUCHED=1\n"
+                "GREETD_CFG_EXISTED=1\n"
+                f'GREETD_CFG="{gcfg}"\n'
+                f'GREETD_CFG_BAK="{gbak}"\n'
+                f'CLOUD_DISABLED_FILE="{cloud_dis}"\n'
+                + fn
+                + '\ntrap \'on_setup_err "$LINENO" "$?"\' ERR\n'
+                "false\n"
+            )
+            env = dict(os.environ, PATH=f"{bin_d}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+            r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("5/8 Teszt", r.stderr)
+            with open(gcfg, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "EREDETI\n")
+            self.assertFalse(os.path.exists(cloud_dis))
+            with open(sc_log, encoding="utf-8") as f:
+                sc_out = f.read()
+            self.assertIn("unmask sleep.target", sc_out)
+            self.assertIn("unmask suspend.target", sc_out)
+
+    def test_config_pam_ensure_greetd_env_atomic_and_backup(self):
+        fn = _extract_fn(CONFIG_SH, "pam_ensure_greetd_env")
+        with tempfile.TemporaryDirectory() as d:
+            pam_f = os.path.join(d, "greetd")
+            bak_f = os.path.join(d, "state", "pam-greetd.bak")
+            orig = "#%PAM-1.0\n@include common-auth\n@include common-session\nsession optional pam_keyinit.so\n"
+            with open(pam_f, "w", encoding="utf-8") as f:
+                f.write(orig)
+            os.chmod(pam_f, 0o644)
+
+            pam_line = "session required pam_env.so readenv=0 user_readenv=0 conffile=/etc/greetd/pi5-touch-home-pam-env.conf"
+            script = (
+                "set -euo pipefail\n"
+                'warn() { echo "WARN: $*" >&2; }\n'
+                + fn
+                + '\npam_ensure_greetd_env "$1" "$2" "$3"\n'
+            )
+            r = subprocess.run(["bash", "-c", script, "sh", pam_f, bak_f, pam_line],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(pam_f, encoding="utf-8") as f:
+                updated = f.read()
+            self.assertIn(pam_line + "\n@include common-session\n", updated)
+            self.assertTrue(os.path.isfile(bak_f))
+            with open(bak_f, encoding="utf-8") as f:
+                self.assertEqual(f.read(), orig)
+            self.assertEqual(stat.S_IMODE(os.stat(pam_f).st_mode), 0o644)
+
+            # Második futás idempotens (nem dupláz, backup eredeti marad)
+            r2 = subprocess.run(["bash", "-c", script, "sh", pam_f, bak_f, pam_line],
+                                capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            with open(pam_f, encoding="utf-8") as f:
+                self.assertEqual(f.read().count("pi5-touch-home-pam-env.conf"), 1)
+            # Nincs hátramaradt ideiglenes fájl
+            self.assertEqual(sorted(os.listdir(d)), ["greetd", "state"])
+
+    def test_setup_checks_snapd_and_no_sed_i_on_pam_greetd(self):
+        with open(SETUP_SH, encoding="utf-8") as f:
+            setup_txt = f.read()
+        with open(CONFIG_SH, encoding="utf-8") as f:
+            cfg_txt = f.read()
+        self.assertIn("install snapd", setup_txt)
+        self.assertIn("snapd.socket", setup_txt)
+        self.assertIn("usb_max_current_enable=1", setup_txt)
+        self.assertIn("usb_max_current_enable=1", cfg_txt)
+        self.assertNotIn("sed -i", cfg_txt[cfg_txt.index("pam_ensure_greetd_env"):])
+
+
+class TestKO15PostUpdate(unittest.TestCase):
+    def test_reload_session_restarts_fullscreen_watch(self):
+        calls = []
+        logs = []
+        with mock.patch.object(post_update, "_run", side_effect=lambda cmd, *a, **kw: (calls.append(cmd), 0)[1]), \
+             mock.patch.object(post_update, "_labwc_pid", return_value=4242), \
+             mock.patch.object(post_update, "_log", side_effect=logs.append):
+            post_update.reload_session()
+        pkill_patterns = [
+            cmd[-1] for cmd in calls
+            if len(cmd) >= 2 and cmd[0] == "pkill"
+        ]
+        self.assertTrue(
+            any("fullscreen_watch[.]py" in pat for pat in pkill_patterns),
+            f"fullscreen_watch.py nem szerepel a pkill hívásokban: {pkill_patterns}",
+        )
+        self.assertTrue(any("keyclick[.]py" in pat for pat in pkill_patterns))
+        self.assertIn("waybar", pkill_patterns)
+        self.assertIn("lisgd", pkill_patterns)
+        self.assertTrue(any("teljes képernyő figyelő" in msg for msg in logs))
+
+
+class TestKO19FingerprintAndWaydroidLock(unittest.TestCase):
+    def test_sys_fingerprint_detects_systemd_unit_and_sysctl_changes(self):
+        fn = _extract_fn(ROOT_HELPER, "sys_fingerprint")
+        with tempfile.TemporaryDirectory() as d:
+            app_d = os.path.join(d, "opt")
+            etc_d = os.path.join(d, "etc")
+            os.makedirs(os.path.join(etc_d, "sysctl.d"))
+            os.makedirs(os.path.join(etc_d, "systemd", "system", "waydroid-container.service.d"))
+            os.makedirs(os.path.join(etc_d, "systemd", "user"))
+
+            sysctl_f = os.path.join(etc_d, "sysctl.d", "99-pi5-touch-home-waydroid.conf")
+            unit_f = os.path.join(etc_d, "systemd", "system", "pi5-touch-home-update-recover.service")
+            dropin_f = os.path.join(etc_d, "systemd", "system", "waydroid-container.service.d", "10-pi5-touch-home.conf")
+            with open(sysctl_f, "w", encoding="utf-8") as f:
+                f.write("net.ipv4.ip_forward = 1\n")
+            with open(unit_f, "w", encoding="utf-8") as f:
+                f.write("[Unit]\nDescription=v1\n")
+            with open(dropin_f, "w", encoding="utf-8") as f:
+                f.write("[Service]\nExecStop=/bin/true\n")
+
+            def fp():
+                script = f'APP_DIR="{app_d}"\nSYS_ETC_DIR="{etc_d}"\n' + fn + "\nsys_fingerprint\n"
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+                return r.stdout
+
+            fp1 = fp()
+            self.assertIn("99-pi5-touch-home-waydroid.conf", fp1)
+            self.assertIn("pi5-touch-home-update-recover.service", fp1)
+            self.assertIn("10-pi5-touch-home.conf", fp1)
+
+            # systemd unit módosítás → megváltozik az ujjlenyomat
+            with open(unit_f, "w", encoding="utf-8") as f:
+                f.write("[Unit]\nDescription=v2\n")
+            fp2 = fp()
+            self.assertNotEqual(fp1, fp2)
+
+            # sysctl fájl módosítás → megváltozik az ujjlenyomat
+            with open(sysctl_f, "w", encoding="utf-8") as f:
+                f.write("net.ipv4.ip_forward = 1\n# mod\n")
+            fp3 = fp()
+            self.assertNotEqual(fp2, fp3)
+
+    def test_config_sh_waydroid_block_uses_waydroid_lock(self):
+        with open(CONFIG_SH, encoding="utf-8") as f:
+            txt = f.read()
+        m = re.search(r'WAYDROID_LOCK=/run/pi5-touch-home-waydroid\.lock.*?lxc-freeze', txt, re.S)
+        self.assertIsNotNone(m, "A config.sh Waydroid blokkja nem használ WAYDROID_LOCK zárat")
+        block = m.group(0)
+        self.assertIn("flock -w 20 9", block)
+        self.assertIn("9>&-", block)
+
+
+class TestA7AndroidShOnDemand(unittest.TestCase):
+    def test_android_sh_respects_dbus_on_demand_activation(self):
+        with open(ANDROID_SH, encoding="utf-8") as f:
+            txt = f.read()
+        m = re.search(r'(if \[ -f "\$\{PTH_WAYDROID_DBUS_SVC.*?^fi)', txt, re.M | re.S)
+        self.assertIsNotNone(m, "Hiányzik a D-Bus on-demand blokk az android.sh-ból")
+        snippet = m.group(1)
+
+        with tempfile.TemporaryDirectory() as d:
+            bin_d = os.path.join(d, "bin")
+            os.makedirs(bin_d)
+            sc_log = os.path.join(d, "sc.log")
+            sc_bin = os.path.join(bin_d, "systemctl")
+            with open(sc_bin, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/sh\n"
+                    f"echo \"$*\" >> '{sc_log}'\n"
+                    'if [ "$1" = is-enabled ]; then echo enabled; exit 0; fi\n'
+                    "exit 0\n"
+                )
+            os.chmod(sc_bin, 0o755)
+            dbus_f = os.path.join(d, "id.waydro.Container.service")
+            with open(dbus_f, "w", encoding="utf-8") as f:
+                f.write("[D-BUS Service]\n")
+            state_d = os.path.join(d, "state")
+            os.makedirs(state_d)
+            dis_f = os.path.join(state_d, "disabled-units")
+            with open(dis_f, "w", encoding="utf-8") as f:
+                f.write("# lista\n")
+
+            env = dict(os.environ, PATH=f"{bin_d}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                       PTH_WAYDROID_DBUS_SVC=dbus_f)
+            r = subprocess.run(["bash", "-c", f'set -euo pipefail\nSTATE="{state_d}"\n' + snippet],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(sc_log, encoding="utf-8") as f:
+                log1 = f.read()
+            self.assertIn("disable waydroid-container.service", log1)
+            self.assertNotIn("enable --now", log1)
+            with open(dis_f, encoding="utf-8") as f:
+                self.assertIn("disable waydroid-container.service", f.read())
+
+            # D-Bus aktiválási fájl hiányában visszaáll enable --now-ra
+            os.unlink(sc_log)
+            env2 = dict(env, PTH_WAYDROID_DBUS_SVC=os.path.join(d, "missing"))
+            r2 = subprocess.run(["bash", "-c", f'set -euo pipefail\nSTATE="{state_d}"\n' + snippet],
+                                env=env2, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            with open(sc_log, encoding="utf-8") as f:
+                log2 = f.read()
+            self.assertIn("enable --now waydroid-container.service", log2)
+
+
+if __name__ == "__main__":
+    unittest.main()

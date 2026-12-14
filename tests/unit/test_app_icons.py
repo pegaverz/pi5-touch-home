@@ -279,7 +279,7 @@ class TestLocalUrlsAndAndroidIcons(unittest.TestCase):
             Image.new("RGBA", (192, 192), (3, 169, 244, 255)).save(buf, format="PNG")
             called_urls = []
 
-            def fake_get(url, timeout=5, max_bytes=0, allow_truncate=False):
+            def fake_get(url, timeout=5, max_bytes=0, allow_truncate=False, allow_local=True):
                 called_urls.append(url)
                 if url.endswith("/static/icons/favicon-192x192.png"):
                     return buf.getvalue(), "image/png", url
@@ -297,7 +297,7 @@ class TestLocalUrlsAndAndroidIcons(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             calls = []
 
-            def fail_get(url, timeout=5, max_bytes=0, allow_truncate=False):
+            def fail_get(url, timeout=5, max_bytes=0, allow_truncate=False, allow_local=True):
                 calls.append(url)
                 app_icons._NET_STATE.last_err = True
                 return None, "", url
