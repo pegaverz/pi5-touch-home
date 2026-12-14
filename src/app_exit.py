@@ -205,7 +205,7 @@ class AppExitCover:
         self.hdr_box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=dp(10),
-            height_request=dp(pth_design.SIZE["bar_height"]),
+            height_request=dp(pth_design.SIZE["wm_bar"]),
             css_classes=["ds-exit-hdr"],
         )
         self.hdr_icon_slot = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)

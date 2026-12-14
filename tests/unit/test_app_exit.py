@@ -21,6 +21,8 @@ class TestExitStateMachine(unittest.TestCase):
         self.assertIn("app_exit", design.MOTION)
         self.assertGreaterEqual(design.MOTION["app_exit"], 180)
         self.assertLessEqual(design.MOTION["app_exit"], 220)
+        self.assertIn("wm_bar", design.SIZE)
+        self.assertIn("wb_height", design.SIZE)
 
     def test_animations_on_covering_exiting_idle_and_stale_gen(self):
         sm = app_exit.ExitStateMachine(animations=True, exit_ms=200)
