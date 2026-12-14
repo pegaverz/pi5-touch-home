@@ -339,20 +339,22 @@ def _signal_splash(cmd):
 
 
 def enter_android_fullscreen(cli, win):
-    """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra).
+    """Teljes képernyőre teszi a megadott Android ablakot (0,0-tól W×H-ra).
 
     Előzetes kétlépéses előkészítés (W-A-f → W-A-0), hogy a labwc ne tartsa meg
     az ablakfejléc / álló mód eltolását teljes képernyőben.
     """
     if win is None:
         return False
+    aid = str(win.get("app_id") or "").strip()
+    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
     use_splash = (not os.environ.get("PTH_TEST")) and pth_android.is_fixed_window()
     if use_splash:
         _signal_splash("fs_enter")
-        time.sleep(0.04)
+        time.sleep(0.05)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
-        if pth_android.prepare_fullscreen_geometry(wait_s=0.4):
+        if pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid):
             deadline = time.monotonic() + FS_PREPARE_WAIT_S
             while time.monotonic() < deadline:
                 if hasattr(cli, "pump_nonblocking"):
@@ -365,7 +367,7 @@ def enter_android_fullscreen(cli, win):
     if use_splash:
         sw, sh, _dh = pth_android.window_dimensions()
         pth_android.wait_app_visual_ready(
-            "", want_size=(sw, sh), require_fullscreen=True,
+            pkg, want_size=(sw, sh), require_fullscreen=True,
             timeout_s=1.8, settle_ms=60, check_drawn=False,
         )
         _signal_splash("ready")
@@ -376,20 +378,27 @@ def exit_android_fullscreen(cli, win):
     """Kilép a teljes képernyőből és visszaállítja a mentett vagy fix ablakméretet."""
     if win is None:
         return False
+    aid = str(win.get("app_id") or "").strip()
+    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
     use_splash = (not os.environ.get("PTH_TEST")) and pth_android.is_fixed_window()
     if use_splash:
         _signal_splash("fs_exit")
-        time.sleep(0.04)
+        time.sleep(0.05)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
     ok = cli.set_fullscreen(win["id"], on=False)
     if ok and not os.environ.get("PTH_TEST"):
         time.sleep(0.1)
-        pth_android.restore_window_mode()
+        pth_android.restore_window_mode(app_id=aid)
+        if hasattr(cli, "activate"):
+            try:
+                cli.activate(win["id"])
+            except Exception:
+                pass
         if use_splash:
             cw, ch, _dh, _bh = pth_android.client_dimensions()
             pth_android.wait_app_visual_ready(
-                "", want_size=(cw, ch), require_fullscreen=False,
+                pkg, want_size=(cw, ch), require_fullscreen=False,
                 timeout_s=1.8, settle_ms=60, check_drawn=False,
             )
     if use_splash:
@@ -591,8 +600,16 @@ def run():
                     front = _android_front(cli)
                     if front is None:
                         continue
+                    front_aid = str(front.get("app_id") or "")
                     cur = read_state()   # a nav.py közben jelezhetett kézi kilépést
-                    st.update({"suppressed": cur.get("suppressed", False), "auto": cur.get("auto", st.get("auto"))})
+                    if front_aid and st.get("app_id") and front_aid != st.get("app_id"):
+                        # Másik Android-app került előtérbe: ne szivárogjon át az előző fs állapota
+                        st["android_fs"] = None
+                        st["suppressed"] = False
+                        st["auto"] = bool(front.get("fullscreen"))
+                        st["app_id"] = front_aid
+                    else:
+                        st.update({"suppressed": cur.get("suppressed", False), "auto": cur.get("auto", st.get("auto"))})
                     transition, why = False, ""
                     if val is True and st.get("android_fs") is False and not front.get("fullscreen"):
                         transition, why = _enter_blocked_now(sz_val or last_android_sz)

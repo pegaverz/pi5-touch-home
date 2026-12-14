@@ -155,8 +155,8 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
             rest_calls = []
             orig_prep = android.prepare_fullscreen_geometry
             orig_rest = android.restore_window_mode
-            android.prepare_fullscreen_geometry = lambda wait_s=0.4: prep_calls.append(wait_s) or True
-            android.restore_window_mode = lambda home_dir=None: rest_calls.append(True) or True
+            android.prepare_fullscreen_geometry = lambda wait_s=0.4, app_id=None: prep_calls.append(wait_s) or True
+            android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
             try:
                 with open(sp, "w", encoding="utf-8") as f:
                     json.dump({"android": {"fixed_window": True}}, f)
@@ -193,7 +193,7 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
             fs_calls = []
             orig_rest = android.restore_window_mode
             orig_set_fs = nav.pth_toplevels.set_window_fullscreen
-            android.restore_window_mode = lambda home_dir=None: rest_calls.append(True) or True
+            android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
             nav.pth_toplevels.set_window_fullscreen = lambda win, on=False: fs_calls.append((win.get("app_id"), on)) or True
             try:
                 rc = nav.exit_fullscreen({"id": 1, "app_id": "waydroid.com.google.android.youtube"})
@@ -471,6 +471,36 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
         info = android_header.header_info(win, active_pkg="com.android.settings", cfg={})
         self.assertEqual(info["package"], "com.android.settings")
         self.assertEqual(info["title"], "Android beállítások")
+
+    def test_find_handle_id_never_swaps_two_android_apps_on_stale_id(self):
+        import toplevels
+
+        class FakeCli:
+            def __init__(self, handles):
+                self.handles = handles
+
+        # Friss kapcsolaton az ID=10 a Play Áruházé, ID=11 a YouTube-é
+        cli = FakeCli({
+            10: {"id": 10, "app_id": "waydroid.com.android.vending", "title": "Google Play Áruház", "minimized": False, "active": False},
+            11: {"id": 11, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube", "minimized": False, "active": True},
+        })
+        # Régi kapcsolatról jövő target: id=10 volt a YouTube! Nem keverheti össze a Play Áruházzal!
+        yt_target = {"id": 10, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}
+        self.assertEqual(toplevels._find_handle_id(cli, yt_target), 11)
+        # Hiányzó harmadik csomagra több Android ablak mellett None-t ad, nem más appot
+        missing = {"id": 10, "app_id": "waydroid.com.android.chrome", "title": "Chrome"}
+        self.assertIsNone(toplevels._find_handle_id(cli, missing))
+
+    def test_resolve_header_window_shows_for_non_fs_active_even_if_bg_is_fs(self):
+        wins = [
+            {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube",
+             "minimized": False, "active": True, "fullscreen": False},
+            {"id": 2, "app_id": "waydroid.com.android.vending", "title": "Google Play Áruház",
+             "minimized": False, "active": False, "fullscreen": True},
+        ]
+        win, _ = android_header.resolve_header_window(True, wins)
+        self.assertIsNotNone(win)
+        self.assertEqual(win["app_id"], "waydroid.com.google.android.youtube")
 
 
 if __name__ == "__main__":

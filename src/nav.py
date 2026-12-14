@@ -121,7 +121,10 @@ def _signal_android_splash(cmd):
 def exit_fullscreen(win):
     """Kilépés a teljes képernyőből (az ablak marad); az Android figyelő tudomásul veszi,
     hogy a felhasználó lépett ki, így az nem kapcsolja vissza magától."""
-    is_android = is_android_app_id(win.get("app_id"))
+    aid = str((win or {}).get("app_id") or "").strip()
+    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+    is_android = is_android_app_id(aid)
+    target = {"app_id": aid, "title": str((win or {}).get("title") or "")} if aid else win
     use_splash = (
         is_android
         and pth_android is not None
@@ -130,19 +133,20 @@ def exit_fullscreen(win):
     )
     if use_splash:
         _signal_android_splash("fs_exit")
-        time.sleep(0.04)
+        time.sleep(0.05)
     if is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
-    ok = pth_toplevels.set_window_fullscreen(win, on=False)
+    ok = pth_toplevels.set_window_fullscreen(target, on=False)
     if pth_fs is not None and is_android:
         pth_fs.write_state(pth_fs.note_manual_exit(pth_fs.read_state()))
     if ok and is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         time.sleep(0.1)
-        pth_android.restore_window_mode()
+        pth_android.restore_window_mode(app_id=aid)
+        pth_toplevels.activate_window(target)
         if use_splash:
             cw, ch, _dh, _bh = pth_android.client_dimensions()
             pth_android.wait_app_visual_ready(
-                "", want_size=(cw, ch), require_fullscreen=False,
+                pkg, want_size=(cw, ch), require_fullscreen=False,
                 timeout_s=1.8, settle_ms=60, check_drawn=False,
             )
     if use_splash:

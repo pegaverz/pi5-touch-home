@@ -102,8 +102,6 @@ def resolve_header_window(fixed_enabled, windows, last_top_key=None,
 
     if switcher_open or qs_open:
         return None, new_key
-    if any(w.get("fullscreen") for w in visible):
-        return None, new_key
     if top is None or top.get("fullscreen"):
         return None, new_key
     if not pth_toplevels.is_android_app_id(top.get("app_id")):
@@ -364,9 +362,19 @@ class AndroidHeader:
     def set_theme(self, _theme=None):
         self._paint_colors()
 
-    def _update_content(self, win, force_pkg=""):
+    def _update_content(self, win, force_pkg="", wins=None):
         cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
-        rt_pkg = str(force_pkg or "").strip() or str((pth_android.get_runtime_state() or {}).get("package") or "")
+        aid = str((win or {}).get("app_id") or "").strip()
+        win_pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+        if wins is None and self._cli is not None:
+            wins = self._cli.snapshot()
+        android_cnt = sum(1 for w in (wins or ()) if pth_toplevels.is_android_app_id(w.get("app_id")))
+        if force_pkg:
+            rt_pkg = str(force_pkg).strip()
+        elif android_cnt > 1 and pth_android.valid_package(win_pkg):
+            rt_pkg = win_pkg
+        else:
+            rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
         info = header_info(win, active_pkg=rt_pkg, cfg=cfg)
         self.title_lbl.set_text(info["title"])
         icon_key = info["package"] or info["app_id"]
@@ -395,11 +403,14 @@ class AndroidHeader:
         self.icon_slot.append(ic.widget)
 
     def _on_fullscreen(self, *_):
-        """Teljes képernyő gomb: rövid takarással W-A-f → W-A-0 + set_fullscreen."""
+        """Teljes képernyő gomb: rövid takarással pontosan az elöl lévő Android-appra."""
         w = self._active_win
         if w is None:
             return
-        pth_event_log.log_event("ui", "tap", "android_header", btn="fullscreen", screen="android_header")
+        prefer_aid = str(w.get("app_id") or "").strip()
+        pth_event_log.log_event(
+            "ui", "tap", "android_header", btn="fullscreen", screen="android_header", app_id=prefer_aid
+        )
         splash = getattr(self.app, "android_splash", None)
         sgen = splash.show_transition("fs_enter") if splash is not None else None
 
@@ -412,12 +423,32 @@ class AndroidHeader:
                 pth_fs.write_state(st)
             except Exception:
                 pass
-            pth_toplevels.activate_window(w)
-            pth_android.prepare_fullscreen_geometry(wait_s=0.4)
-            pth_toplevels.set_window_fullscreen(w, on=True)
+            wins_now = pth_toplevels.list_windows()
+            front = pth_android.resolve_front_android_window(
+                wins=wins_now, prefer_app_id=prefer_aid, query_top=True
+            )
+            aid = (front or {}).get("app_id") or prefer_aid
+            pkg = (front or {}).get("package") or (
+                aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+            )
+            target = {"app_id": aid, "title": (front or {}).get("title") or ""}
+            # Háttérben maradt más Android ablakról vegyük le az esetleges fullscreen jelzőt
+            for ow in wins_now:
+                oaid = str(ow.get("app_id") or "").strip()
+                if (
+                    pth_toplevels.is_android_app_id(oaid)
+                    and oaid != aid
+                    and ow.get("fullscreen")
+                ):
+                    pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
+            pth_toplevels.activate_window(target)
+            pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid)
+            pth_toplevels.set_window_fullscreen(target, on=True)
+            if pth_android.valid_package(pkg):
+                pth_android.record_open_package(pkg)
             sw, sh, _dh = pth_android.window_dimensions()
             pth_android.wait_app_visual_ready(
-                "",
+                pkg,
                 want_size=(sw, sh),
                 require_fullscreen=True,
                 timeout_s=2.0,

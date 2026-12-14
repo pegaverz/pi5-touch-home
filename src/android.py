@@ -651,18 +651,22 @@ def _stop_splitter():
         pass
 
 
-def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4):
-    """Megvárja, amíg a kompozitor szerinti Waydroid toplevel eléri a kért méretet."""
+def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4, app_id=None):
+    """Megvárja, amíg a kompozitor szerinti cél Waydroid toplevel eléri a kért méretet."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True
     try:
         import toplevels as pth_toplevels
     except Exception:
         return True
+    aid = str(app_id or "").strip() or None
     deadline = time.monotonic() + max(0.0, float(timeout_s))
     saw_none = 0
     while True:
-        sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.4)
+        if aid:
+            sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.4)
+        else:
+            sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.4)
         if sz is None:
             saw_none += 1
             if saw_none >= 3:
@@ -672,6 +676,67 @@ def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.06)
+
+
+def get_live_top_package(timeout=1.5):
+    """Lekérdezi a valódi Android-oldali legfelső (fókuszált) csomagnevet, nem cache-ből."""
+    if os.environ.get("PTH_TEST"):
+        return ""
+    if not os.path.isfile(ROOT_HELPER):
+        return ""
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "android-window", "top"], timeout=timeout)
+    if rc != 0 or not out:
+        return ""
+    pkg = out.strip().splitlines()[-1].strip()
+    return pkg if valid_package(pkg) else ""
+
+
+def resolve_front_android_window(wins=None, prefer_app_id=None, query_top=True):
+    """Feloldja a valóban elöl lévő Android-ablakot friss Wayland-listából és Android top-ból.
+
+    Visszaadja: {"app_id": str, "title": str, "package": str, "fullscreen": bool} vagy None.
+    """
+    try:
+        import toplevels as pth_toplevels
+    except Exception:
+        return None
+    if wins is None:
+        wins = pth_toplevels.list_windows()
+    vis = [
+        w for w in (wins or ())
+        if pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")
+    ]
+    if not vis:
+        return None
+
+    chosen = None
+    pref = str(prefer_app_id or "").strip().lower()
+    active_vis = [w for w in vis if w.get("active")]
+
+    if len(vis) == 1:
+        chosen = vis[0]
+    else:
+        top_pkg = get_live_top_package(timeout=1.2) if query_top else ""
+        if top_pkg:
+            want_aid = f"waydroid.{top_pkg}".lower()
+            chosen = next((w for w in vis if str(w.get("app_id") or "").strip().lower() == want_aid), None)
+        if chosen is None and active_vis:
+            chosen = active_vis[0]
+        if chosen is None and pref:
+            chosen = next((w for w in vis if str(w.get("app_id") or "").strip().lower() == pref), None)
+        if chosen is None:
+            chosen = vis[0]
+
+    aid = str(chosen.get("app_id") or "").strip()
+    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+    if not valid_package(pkg):
+        pkg = get_live_top_package(timeout=1.2) if query_top else ""
+    return {
+        "app_id": aid,
+        "title": str(chosen.get("title") or "").strip(),
+        "package": pkg,
+        "fullscreen": bool(chosen.get("fullscreen")),
+    }
 
 
 def _wait_waydroid_mapped(timeout_s=1.2):
@@ -851,39 +916,78 @@ def _apply_labwc_mode(mode, home_dir=None):
     return True
 
 
-def prepare_fullscreen_geometry(wait_s=0.4):
-    """Teljes képernyő előtt az egyetlen Waydroid ablakot két lépésben (W-A-f → W-A-0)
+def _ensure_android_focused(app_id, wait_s=0.35):
+    """Gondoskodik róla, hogy a megadott `app_id`-jű Waydroid ablak legyen aktív/fókuszált."""
+    aid = str(app_id or "").strip()
+    if not aid or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    try:
+        import toplevels as pth_toplevels
+    except Exception:
+        return True
+    w = pth_toplevels.active_window(pth_toplevels.list_windows())
+    if w and str(w.get("app_id") or "").strip() == aid:
+        return True
+    pth_toplevels.activate_window({"app_id": aid})
+    deadline = time.monotonic() + max(0.05, float(wait_s))
+    while time.monotonic() < deadline:
+        w = pth_toplevels.active_window(pth_toplevels.list_windows())
+        if w and str(w.get("app_id") or "").strip() == aid:
+            return True
+        time.sleep(0.03)
+    return False
+
+
+def prepare_fullscreen_geometry(wait_s=0.4, app_id=None):
+    """Teljes képernyő előtt a cél Waydroid ablakot két lépésben (W-A-f → W-A-0)
     UnMaximize + (0,0) + W×H-ra állítja és megvárja a valós toplevel méretét."""
     _stop_splitter()
     touch_runtime_state()
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return False
+    aid = str(app_id or "").strip() or None
+    if aid:
+        _ensure_android_focused(aid, wait_s=max(0.3, float(wait_s)))
     if not _labwc_keys_safe(wait_s=wait_s):
         return False
     sw, sh, _dock_h = window_dimensions()
     fh_nudge = max(200, sh - 4)
     _send_labwc_key("f")
-    if not _wait_waydroid_size(sw, fh_nudge, timeout_s=0.85, tol=1):
+    if not _wait_waydroid_size(sw, fh_nudge, timeout_s=0.85, tol=1, app_id=aid):
         time.sleep(0.18)
     else:
         time.sleep(0.05)
+    if aid:
+        _ensure_android_focused(aid, wait_s=0.25)
     if not _labwc_keys_safe(wait_s=0.2):
         return False
     ok = _send_labwc_key("0")
-    if ok:
-        _wait_waydroid_size(sw, sh, timeout_s=1.0, tol=1)
+    if ok and not _wait_waydroid_size(sw, sh, timeout_s=0.85, tol=1, app_id=aid):
+        if aid:
+            _ensure_android_focused(aid, wait_s=0.2)
+        ok = _send_labwc_key("0")
+        if ok:
+            _wait_waydroid_size(sw, sh, timeout_s=0.8, tol=1, app_id=aid)
     touch_runtime_state()
     return ok
 
 
-def restore_window_mode(home_dir=None):
+def restore_window_mode(home_dir=None, app_id=None):
     """Teljes képernyőből kilépve visszaállítja az Android ablak mentett méretét."""
     if is_fixed_window(home_dir=home_dir):
         if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
             return True
         if not _labwc_keys_safe(wait_s=0.3):
             return False
-        return _send_labwc_key("x")
+        ok = _send_labwc_key("x")
+        aid = str(app_id or "").strip()
+        if aid:
+            try:
+                import toplevels as pth_toplevels
+                pth_toplevels.activate_window({"app_id": aid})
+            except Exception:
+                pass
+        return ok
     st = get_runtime_state(home_dir)
     mode = st.get("mode")
     if mode not in ("landscape", "portrait", "split_left", "split_right"):
