@@ -359,7 +359,7 @@ class AndroidSplash:
     def is_blocking_header(self):
         return self.sm.is_blocking_header()
 
-    def show_app(self, pkg, title="", mode="launch", timeout_s=DEFAULT_TIMEOUT_S):
+    def show_app(self, pkg, title="", mode="launch", timeout_s=DEFAULT_TIMEOUT_S, full_cover=False):
         """Megjeleníti az indítóképet a kért Android-app ikonjával és nevével."""
         self._clear_timers()
         gen = self.sm.begin(pkg=pkg, title=title, mode=mode, timeout_s=timeout_s)
@@ -369,11 +369,12 @@ class AndroidSplash:
 
         self.set_theme(self.app.current_ds_theme())
         self.set_animations(bool((self.app.settings_dict().get("display") or {}).get("animations", True)))
-        full_cover = mode in ("fs_enter", "fs_exit")
-        self._set_bottom_margin(0 if full_cover else pth_ds.dp(pth_design.SIZE["wb_height"]))
+        neutral = mode in ("fs_enter", "fs_exit")
+        cover_bottom = bool(full_cover) or neutral
+        self._set_bottom_margin(0 if cover_bottom else pth_ds.dp(pth_design.SIZE["wb_height"]))
 
         self._populate_icon(pkg, title, mode)
-        if full_cover:
+        if neutral:
             self.title_lbl.set_visible(False)
             self.sub_lbl.set_visible(False)
         else:
@@ -393,7 +394,7 @@ class AndroidSplash:
         self.bg.add_css_class("is-open")
 
         self._arm_timeout(gen, self.sm.timeout_s)
-        if not full_cover and GLib is not None:
+        if not neutral and GLib is not None:
             self._spin_tid = GLib.timeout_add(SPINNER_DELAY_MS, self._show_spinner, gen)
         return gen
 

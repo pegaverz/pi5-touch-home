@@ -402,9 +402,6 @@ class AndroidHeader:
         pth_event_log.log_event("ui", "tap", "android_header", btn="fullscreen", screen="android_header")
         splash = getattr(self.app, "android_splash", None)
         sgen = splash.show_transition("fs_enter") if splash is not None else None
-        if self.win is not None:
-            self.win.set_visible(False)
-            self.visible = False
 
         def work():
             try:
@@ -430,7 +427,17 @@ class AndroidHeader:
             if splash is not None and GLib is not None:
                 GLib.idle_add(lambda: (splash.reveal(sgen, reason="fs_enter"), False)[1])
 
-        threading.Thread(target=work, daemon=True).start()
+        def _start_fs():
+            if self.win is not None:
+                self.win.set_visible(False)
+                self.visible = False
+            threading.Thread(target=work, daemon=True).start()
+            return False
+
+        if splash is not None and GLib is not None:
+            GLib.timeout_add(55, _start_fs)
+        else:
+            _start_fs()
 
     def reveal_for_package(self, pkg=""):
         """Az indítókép ALATT szinkronban megjeleníti a fejlécet a kért Android-csomaghoz."""

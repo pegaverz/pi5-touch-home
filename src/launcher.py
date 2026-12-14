@@ -2338,11 +2338,12 @@ class Launcher(Gtk.Application):
             mode = "switch"
         else:
             mode = "launch"
+        is_fs = bool(fixed and mode == "resume" and existing and existing.get("fullscreen"))
 
         splash = getattr(self, "android_splash", None) if fixed else None
         sgen = None
         if splash is not None:
-            sgen = splash.show_app(pkg, disp_title, mode=mode, timeout_s=8.0)
+            sgen = splash.show_app(pkg, disp_title, mode=mode, timeout_s=8.0, full_cover=is_fs)
         if btn is not None and mode == "launch":
             self.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
@@ -2365,7 +2366,7 @@ class Launcher(Gtk.Application):
                     ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
                 if ok and not cancel_ev.is_set():
                     pth_android.wait_app_visual_ready(
-                        pkg, want_size=want_sz, require_fullscreen=False,
+                        pkg, want_size=None if is_fs else want_sz, require_fullscreen=is_fs,
                         timeout_s=4.0, settle_ms=60, check_drawn=False, cancel_ev=cancel_ev,
                     )
             else:
@@ -2392,7 +2393,10 @@ class Launcher(Gtk.Application):
                     if splash is not None and sgen is not None:
                         def _reveal_hdr():
                             if getattr(self, "android_header", None) is not None:
-                                self.android_header.reveal_for_package(pkg)
+                                if is_fs:
+                                    self.android_header.refresh()
+                                else:
+                                    self.android_header.reveal_for_package(pkg)
                         splash.reveal(sgen, on_reveal=_reveal_hdr, reason=mode)
                     elif getattr(self, "android_header", None) is not None:
                         self.android_header.refresh()
@@ -2405,7 +2409,15 @@ class Launcher(Gtk.Application):
 
             GLib.idle_add(finish)
 
-        threading.Thread(target=work, daemon=True).start()
+        def _start_work():
+            if not cancel_ev.is_set():
+                threading.Thread(target=work, daemon=True).start()
+            return False
+
+        if splash is not None and mode in ("resume", "switch"):
+            GLib.timeout_add(55, _start_work)
+        else:
+            _start_work()
 
     def sync_nav_state(self, notify=True):
         """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó / Gyorsbeállítások)."""
