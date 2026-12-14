@@ -639,6 +639,47 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
                 if old_test is not None:
                     os.environ["PTH_TEST"] = old_test
 
+    def test_close_handle_android_returns_without_wayland_opcode_5(self):
+        from unittest import mock
+
+        import toplevels
+
+        class FakeSock:
+            def __init__(self):
+                self.sent = []
+
+            def sendall(self, data):
+                self.sent.append(data)
+
+        for aid, expected_args in (
+            ("waydroid.com.google.android.youtube", ["close-app", "com.google.android.youtube"]),
+            ("Waydroid", ["close-active"]),
+        ):
+            cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+            cli.sock = FakeSock()
+            cli.handles[42] = {"id": 42, "app_id": aid, "title": "Android"}
+            with mock.patch.object(toplevels.subprocess, "run") as m_run:
+                res = cli.close_handle(42)
+            self.assertTrue(res)
+            self.assertEqual(cli.sock.sent, [], f"Opcode 5 elküldve Android ablakra ({aid})!")
+            m_run.assert_called_once()
+            cmd = m_run.call_args[0][0]
+            self.assertTrue(cmd[1].endswith("android.py"))
+            self.assertEqual(cmd[2:], expected_args)
+
+        # Nem-Android ablak továbbra is elküldi a Wayland close-t (opcode 5)
+        cli_lin = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli_lin.sock = FakeSock()
+        cli_lin.handles[99] = {"id": 99, "app_id": "chromium", "title": "Chromium"}
+        with mock.patch.object(cli_lin, "_wait_sync") as m_sync, \
+             mock.patch.object(toplevels.subprocess, "run") as m_run:
+            res_lin = cli_lin.close_handle(99)
+        self.assertTrue(res_lin)
+        m_run.assert_not_called()
+        self.assertEqual(len(cli_lin.sock.sent), 1)
+        self.assertEqual(cli_lin.sock.sent[0][:8], toplevels._wl_msg(99, 5))
+        m_sync.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

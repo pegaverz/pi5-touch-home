@@ -9,7 +9,6 @@ támogatott.
 import errno
 import json
 import os
-import select
 import socket
 import struct
 import subprocess
@@ -394,7 +393,7 @@ class WaylandToplevelClient:
             else:
                 cmd += ["close-active"]
             try:
-                subprocess.run(
+                subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -402,6 +401,7 @@ class WaylandToplevelClient:
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
+            return True
         sync = self._alloc_id()
         self.sock.sendall(_wl_msg(handle_id, 5) + _wl_msg(1, 0, struct.pack("<I", sync)))
         self._wait_sync(sync, timeout=timeout)
@@ -589,7 +589,7 @@ def minimize_matching_windows(predicate, verify=True):
                 aid = str(w.get("app_id") or "").strip()
                 if aid:
                     try:
-                        subprocess.run(
+                        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                             ["wlrctl", "toplevel", "minimize", aid],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5,
                         )
