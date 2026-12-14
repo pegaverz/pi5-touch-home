@@ -579,6 +579,60 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
                 if old_test is not None:
                     os.environ["PTH_TEST"] = old_test
 
+    def test_launch_app_dead_object_skips_cli_fallback_and_recovers_session(self):
+        from unittest import mock
+        calls = []
+        stop_calls = []
+
+        class FakeLock:
+            ok = True
+            def __init__(self, **_kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        helper_results = [
+            (1, "Exception occurred while executing 'start':\nandroid.view.Surface$OutOfResourcesException: DEAD_OBJECT\n\tat android.os.Binder.execTransact(Binder.java:1244)\n", ""),
+            (0, "Starting: Intent { pkg=com.google.android.youtube }\n", ""),
+        ]
+
+        def fake_run(cmd, _timeout=10):
+            calls.append(list(cmd))
+            if "android-window" in cmd:
+                return helper_results.pop(0)
+            return (0, "", "")
+
+        old_test = os.environ.pop("PTH_TEST", None)
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                with (
+                    mock.patch.object(android, "is_fixed_window", return_value=True),
+                    mock.patch.object(android, "activate_existing_window", return_value=False),
+                    mock.patch.object(android, "_fast_container_state", return_value="running"),
+                    mock.patch.object(android, "start_session_and_wait", return_value=(True, "Android kész")),
+                    mock.patch.object(android, "_stop_session_locked", side_effect=lambda: stop_calls.append(True)),
+                    mock.patch.object(android, "SessionLock", FakeLock),
+                    mock.patch.object(android, "_focus_window", return_value=None),
+                    mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(android.os.path, "isfile", return_value=True),
+                ):
+                    ok, msg = android.launch_app("com.google.android.youtube")
+                self.assertTrue(ok)
+                self.assertEqual(msg, "Elindítva")
+                self.assertEqual(len(stop_calls), 1)
+                self.assertFalse(any(c[:3] == ["waydroid", "app", "launch"] for c in calls))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+
 
 if __name__ == "__main__":
     unittest.main()

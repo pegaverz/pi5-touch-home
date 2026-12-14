@@ -1799,6 +1799,19 @@ def _is_missing_pkg_error(text):
     return any(tok in low for tok in ("does not exist", "unable to resolve", "no activity found", "not found"))
 
 
+def _is_session_broken_error(text):
+    """Igaz, ha a hibakimenet törött SurfaceFlinger/hwcomposer vagy session állapotra utal."""
+    low = str(text or "").lower()
+    return any(tok in low for tok in (
+        "dead_object",
+        "outofresourcesexception",
+        "broken pipe",
+        "deadsystemexception",
+        "failed to transact",
+        "already tracking",
+    ))
+
+
 def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot."""
     pkg = str(pkg or "").strip()
@@ -1853,22 +1866,27 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"
         combined_err = f"{err or ''}\n{out or ''}".strip()
-        if use_helper and i == 0 and not _is_missing_pkg_error(combined_err):
+        broken = _is_session_broken_error(combined_err)
+        if use_helper and i == 0 and not _is_missing_pkg_error(combined_err) and not broken:
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if _waydroid_cli_launch_ok(rc2, out2, err2):
                 _focus_window(pkg, wait_s=0.6 if fixed else 3.5, mode=None if fixed else mode, exact_pkg=False)
                 pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True, fallback=True)
                 return True, "Elindítva"
             combined_err = f"{err2 or ''}\n{out2 or ''}\n{combined_err}".strip()
+            broken = _is_session_broken_error(combined_err)
         lines = [ln.strip() for ln in combined_err.splitlines() if ln.strip()]
-        last_err = lines[-1] if lines else "ismeretlen hiba"
-        # Ha futó/sérült Waydroid sessionben (pl. hwcomposer crash / Broken pipe / Already tracking)
+        last_err = next(
+            (ln for ln in lines if any(k in ln.lower() for k in ("dead_object", "exception", "error:"))),
+            lines[-1] if lines else "ismeretlen hiba",
+        )
+        # Ha futó/sérült Waydroid sessionben (pl. SurfaceFlinger DEAD_OBJECT / Broken pipe / Already tracking)
         # elbukott az indítás, egyszer próbáljuk újraindítani a Waydroid munkamenetet.
         if (
             use_helper
             and not retried_session
             and not _is_missing_pkg_error(combined_err)
-            and (was_ready or "already tracking" in combined_err.lower() or "broken pipe" in combined_err.lower())
+            and (was_ready or broken)
         ):
             retried_session = True
             pth_event_log.log_event("android", "session_recover", "android", pkg=pkg, msg=last_err[:80])
