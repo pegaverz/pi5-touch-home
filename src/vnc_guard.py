@@ -34,9 +34,12 @@ import settings as pth_settings  # noqa: E402
 
 VNC_HOST = "127.0.0.1"
 VNC_PORT = 5900
-POLL_S = 5.0
+POLL_S = 15.0
+STOPPED_POLL_S = 30.0
 START_GRACE_S = 4.0
-PROBE_INTERVAL_S = 20.0
+PROBE_INTERVAL_S = 120.0
+SSH_CHECK_INTERVAL_S = 30.0
+STOPPED_PGREP_INTERVAL_S = 60.0
 PROBE_RETRY_S = 2.0
 PROBE_TIMEOUT_S = 1.5
 FAIL_THRESHOLD = 2
@@ -89,9 +92,46 @@ def next_retry_delay(failures):
     return BACKOFF_STEPS[idx]
 
 
+_VNC_ENABLED_CACHE = None
+
+
 def is_vnc_enabled(settings_path=None):
-    cfg = pth_settings.load(settings_path)
+    """Visszaadja, engedélyezve van-e a VNC (mtime + méret alapú gyorsítótárral)."""
+    global _VNC_ENABLED_CACHE
+    path = settings_path or pth_settings.settings_path()
+    load_fn = pth_settings.load
+    if path:
+        try:
+            st = os.stat(path)
+            key = (path, st.st_mtime_ns, st.st_size, load_fn)
+            if _VNC_ENABLED_CACHE is not None and _VNC_ENABLED_CACHE[0] == key:
+                return _VNC_ENABLED_CACHE[1]
+            cfg = load_fn(settings_path)
+            val = bool((cfg.get("vnc") or {}).get("enabled", True))
+            _VNC_ENABLED_CACHE = (key, val)
+            return val
+        except OSError:
+            pass
+    cfg = load_fn(settings_path)
     return bool((cfg.get("vnc") or {}).get("enabled", True))
+
+
+def is_port_listening(host=VNC_HOST, port=VNC_PORT, tcp_path="/proc/net/tcp"):
+    """Ellenőrzi /proc/net/tcp-ből (0 fork), hogy a TCP port LISTEN állapotban van-e."""
+    try:
+        parts = [int(x) for x in host.split(".")]
+        if len(parts) != 4 or any(x < 0 or x > 255 for x in parts):
+            return None
+        target = f"{parts[3]:02X}{parts[2]:02X}{parts[1]:02X}{parts[0]:02X}:{int(port):04X}"
+        with open(tcp_path, encoding="utf-8", errors="replace") as f:
+            next(f, None)
+            for ln in f:
+                cols = ln.split()
+                if len(cols) >= 4 and cols[1].upper() == target and cols[3].upper() == "0A":
+                    return True
+        return False
+    except (OSError, ValueError):
+        return None
 
 
 def is_ssh_active(run_fn=None):
@@ -109,6 +149,14 @@ def is_ssh_active(run_fn=None):
         except (OSError, subprocess.SubprocessError):
             continue
     return False
+
+
+def _default_probe_health():
+    """Portellenőrzés /proc/net/tcp-ből (0 fork), csak LISTEN esetén RFB kézfogás."""
+    listening = is_port_listening(VNC_HOST, VNC_PORT)
+    if listening is False:
+        return False
+    return probe_rfb(VNC_HOST, VNC_PORT)
 
 
 def probe_rfb(host=VNC_HOST, port=VNC_PORT, timeout=PROBE_TIMEOUT_S):
@@ -250,10 +298,12 @@ class VncSupervisor:
         start_grace_s=START_GRACE_S,
         probe_interval_s=PROBE_INTERVAL_S,
         fail_threshold=FAIL_THRESHOLD,
+        ssh_check_interval_s=None,
+        stopped_pgrep_interval_s=None,
     ):
         self._is_enabled = is_enabled_fn or is_vnc_enabled
         self._is_ssh = is_ssh_fn or is_ssh_active
-        self._probe = probe_fn or probe_rfb
+        self._probe = probe_fn or _default_probe_health
         self._find_pids = find_pids_fn or find_wayvnc_pids
         self._spawn = spawn_fn or _spawn_wayvnc
         self._stop = stop_fn or stop_wayvnc
@@ -263,10 +313,24 @@ class VncSupervisor:
         self._start_grace_s = float(start_grace_s)
         self._probe_interval_s = float(probe_interval_s)
         self._fail_threshold = max(1, int(fail_threshold))
+        self._ssh_check_interval_s = (
+            SSH_CHECK_INTERVAL_S
+            if (ssh_check_interval_s is None and is_ssh_fn is None)
+            else float(ssh_check_interval_s or 0.0)
+        )
+        self._stopped_pgrep_interval_s = (
+            STOPPED_PGREP_INTERVAL_S
+            if (stopped_pgrep_interval_s is None and find_pids_fn is None)
+            else float(stopped_pgrep_interval_s or 0.0)
+        )
 
         self._child = None
+        self._ext_pids = []
         self._last_start_ts = 0.0
         self._last_probe_ts = 0.0
+        self._last_ssh_check_ts = None
+        self._cached_ssh_on = None
+        self._last_stopped_pgrep_ts = None
         self._probe_failures = 0
         self._crash_streak = 0
         self._next_start_after = 0.0
@@ -275,6 +339,8 @@ class VncSupervisor:
     def next_wait_seconds(self):
         if self._probe_failures > 0:
             return PROBE_RETRY_S
+        if self._prev_want is False:
+            return STOPPED_POLL_S
         if self._next_start_after > 0:
             rem = self._next_start_after - self._now()
             if 0 < rem < POLL_S:
@@ -285,8 +351,23 @@ class VncSupervisor:
         if self._child is not None:
             self._stop(self._child)
             self._child = None
+        self._ext_pids = []
 
-    def step(self):
+    def _check_ssh_cached(self, now, force=False):
+        if (
+            not force
+            and self._cached_ssh_on is not None
+            and self._last_ssh_check_ts is not None
+            and self._ssh_check_interval_s > 0
+            and (now - self._last_ssh_check_ts) < self._ssh_check_interval_s
+        ):
+            return self._cached_ssh_on
+        val = bool(self._is_ssh())
+        self._cached_ssh_on = val
+        self._last_ssh_check_ts = now
+        return val
+
+    def step(self, force_refresh=False):
         if not self._session_alive():
             if self._child is not None:
                 self._stop(self._child)
@@ -298,18 +379,36 @@ class VncSupervisor:
             en = bool(self._is_enabled())
         except Exception:  # noqa: BLE001
             en = True
-        ssh_on = bool(self._is_ssh())
+        ssh_on = self._check_ssh_cached(now, force=force_refresh) if en else False
         want = en and ssh_on
 
         if not want:
-            ext = self._find_pids()
-            had_proc = (self._child is not None and self._child.poll() is None) or bool(ext)
+            child_alive = self._child is not None and self._child.poll() is None
+            ext_alive = [p for p in self._ext_pids if _pid_alive(p)]
+            need_scan = (
+                force_refresh
+                or self._prev_want is not False
+                or self._last_stopped_pgrep_ts is None
+                or self._stopped_pgrep_interval_s <= 0
+                or (now - self._last_stopped_pgrep_ts) >= self._stopped_pgrep_interval_s
+            )
+            if child_alive or ext_alive:
+                ext = self._find_pids()
+                self._last_stopped_pgrep_ts = now
+                had_proc = child_alive or bool(ext)
+            elif need_scan:
+                ext = self._find_pids()
+                self._last_stopped_pgrep_ts = now
+                had_proc = bool(ext)
+            else:
+                had_proc = False
             if had_proc:
                 self._stop(self._child)
                 self._log(f"wayvnc leállítva (vnc.enabled={en}, ssh={ssh_on})")
             elif self._prev_want is not False:
                 self._log(f"wayvnc várakozik (vnc.enabled={en}, ssh={ssh_on})")
             self._child = None
+            self._ext_pids = []
             self._probe_failures = 0
             self._crash_streak = 0
             self._next_start_after = 0.0
@@ -333,7 +432,11 @@ class VncSupervisor:
                 self._child = None
                 self._probe_failures = 0
 
-        running = (self._child is not None and self._child.poll() is None) or bool(self._find_pids())
+        child_alive = self._child is not None and self._child.poll() is None
+        self._ext_pids = [p for p in self._ext_pids if _pid_alive(p)]
+        if not child_alive and not self._ext_pids:
+            self._ext_pids = list(self._find_pids())
+        running = child_alive or bool(self._ext_pids)
         if not running:
             if now < self._next_start_after:
                 return "backoff"
@@ -494,10 +597,11 @@ def run_loop():
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, _on_wake)
 
+    force_next = True
     try:
         while not stop_evt.is_set():
             wake_evt.clear()
-            res = sup.step()
+            res = sup.step(force_refresh=force_next)
             if res == "exit":
                 break
             if res == "started":
@@ -505,7 +609,7 @@ def run_loop():
                 wait_s = sup._start_grace_s
             else:
                 wait_s = sup.next_wait_seconds()
-            wake_evt.wait(wait_s)
+            force_next = wake_evt.wait(wait_s)
     finally:
         sup.shutdown()
         _remove_pid_file()

@@ -583,8 +583,8 @@ def expected_dimensions(mode=None, home_dir=None, settings_path=None):
                 max(12, round(pth_splitter.DIV_DP * w / 1920.0)),
             )[0.5][side]
             return cw, ch, False
-        except Exception:
-            pass
+        except Exception as e:
+            pth_event_log.log_event("android", "split_layout_err", "android", ok=False, err=str(e))
     return w, client_h, True
 
 
@@ -646,8 +646,8 @@ def _stop_splitter():
     try:
         import splitter as pth_splitter
         pth_splitter.stop_if_running(wait_s=0.5)
-    except Exception:
-        pass
+    except Exception as e:
+        pth_event_log.log_event("android", "stop_splitter_err", "android", ok=False, err=str(e))
 
 
 def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4, app_id=None):
@@ -845,6 +845,7 @@ def wait_app_visual_ready(
     on_slow=None,
     since_epoch=None,
     cancel_ev=None,
+    drawn_check_interval_s=0.25,
 ):
     """Megvárja, amíg a Waydroid ablak végleges méretben van ÉS az app kirajzolta a tartalmát.
 
@@ -876,81 +877,129 @@ def wait_app_visual_ready(
     saw_no_proto = 0
     slow_notified = False
     last_health_check = t_start
+    last_drawn_check = None
+    drawn_interval = max(0.05, float(drawn_check_interval_s))
 
-    while True:
-        if cancel_ev is not None and cancel_ev.is_set():
-            return False, "cancelled"
+    # Tartós Wayland toplevel-kapcsolat a ciklus idejére (ha nem mockolt a list_windows)
+    list_fn = pth_toplevels.list_windows
+    use_persistent_wl = (
+        not os.environ.get("PTH_TEST_TOPLEVELS")
+        and getattr(list_fn, "__module__", "") == getattr(pth_toplevels, "__name__", "")
+        and getattr(list_fn, "__name__", "") == "list_windows"
+        and hasattr(pth_toplevels, "WaylandToplevelClient")
+    )
+    wl_cli = None
+    if use_persistent_wl:
+        try:
+            c = pth_toplevels.WaylandToplevelClient()
+            c.connect(timeout=0.5)
+            wl_cli = c
+        except OSError:
+            try:
+                c.close_conn()
+            except Exception:  # noqa: S110  # sikertelen Wayland kliens takarítása
+                pass
+            wl_cli = None
 
-        wins = pth_toplevels.list_windows()
-        wd_vis = [
-            w for w in wins
-            if pth_toplevels.is_android_app_id(w.get("app_id"))
-            and not w.get("minimized")
-            and bool(w.get("fullscreen")) == bool(require_fullscreen)
-        ]
-        # Ha több Waydroid ablak van és ismert a csomag, a célcsomag ablaka legyen elöl/aktív
-        target_vis = None
-        if wd_vis:
-            if want_pkg_aid:
-                target_vis = next(
-                    (w for w in wd_vis if str(w.get("app_id") or "").strip().lower() == want_pkg_aid),
-                    None,
-                )
-            if target_vis is None:
-                target_vis = next((w for w in wd_vis if w.get("active")), wd_vis[0])
+    try:
+        while True:
+            if cancel_ev is not None and cancel_ev.is_set():
+                return False, "cancelled"
 
-        size_ok = False
-        if target_vis is not None:
-            aid = target_vis.get("app_id")
-            sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.25)
-            if sz is None:
-                sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
-            if sz is None:
-                saw_no_proto += 1
-                if saw_no_proto >= 4:
-                    size_ok = True
-            elif abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
-                size_ok = True
-
-        now = time.monotonic()
-        if size_ok:
-            if size_ok_since is None:
-                size_ok_since = now
-            drawn_ok = (not check_drawn) or (not valid_package(pkg)) or is_app_drawn(pkg, timeout=1.5)
-            if drawn_ok:
-                reason = "drawn" if check_drawn else "size_ready"
-                if settle_ms > 0:
-                    end_settle = time.monotonic() + (settle_ms / 1000.0)
-                    while time.monotonic() < end_settle:
-                        if cancel_ev is not None and cancel_ev.is_set():
-                            return False, "cancelled"
-                        time.sleep(0.02)
-                return True, reason
-            if drawn_fallback_s > 0 and (now - size_ok_since) >= drawn_fallback_s:
-                return True, "fallback"
-        else:
-            size_ok_since = None
-
-        if not slow_notified and slow_notify_s > 0 and (now - t_start) >= float(slow_notify_s):
-            slow_notified = True
-            if callable(on_slow):
+            if wl_cli is not None:
                 try:
-                    on_slow()
-                except Exception:
-                    pass
+                    wl_cli.pump_nonblocking()
+                    wins = wl_cli.snapshot()
+                except OSError:
+                    try:
+                        wl_cli.close_conn()
+                    except Exception:  # noqa: S110  # hibás Wayland socket bezárása
+                        pass
+                    wl_cli = None
+                    wins = pth_toplevels.list_windows()
+            else:
+                wins = pth_toplevels.list_windows()
+            wd_vis = [
+                w for w in wins
+                if pth_toplevels.is_android_app_id(w.get("app_id"))
+                and not w.get("minimized")
+                and bool(w.get("fullscreen")) == bool(require_fullscreen)
+            ]
+            # Ha több Waydroid ablak van és ismert a csomag, a célcsomag ablaka legyen elöl/aktív
+            target_vis = None
+            if wd_vis:
+                if want_pkg_aid:
+                    target_vis = next(
+                        (w for w in wd_vis if str(w.get("app_id") or "").strip().lower() == want_pkg_aid),
+                        None,
+                    )
+                if target_vis is None:
+                    target_vis = next((w for w in wd_vis if w.get("active")), wd_vis[0])
 
-        if now - last_health_check >= 2.0:
-            last_health_check = now
-            if _fast_container_state() == "stopped":
-                return False, "waydroid_stopped"
-            if since_epoch is not None and (now - t_start) >= 2.0 and check_recent_crash(pkg, since_epoch=since_epoch):
-                return False, "app_crashed"
+            size_ok = False
+            if target_vis is not None:
+                aid = target_vis.get("app_id")
+                sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.25)
+                if sz is None:
+                    sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
+                if sz is None:
+                    saw_no_proto += 1
+                    if saw_no_proto >= 4:
+                        size_ok = True
+                elif abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
+                    size_ok = True
 
-        if now >= deadline:
-            if valid_package(pkg) and is_app_drawn(pkg, timeout=1.2):
-                return True, "drawn"
-            return False, "timeout"
-        time.sleep(0.05)
+            now = time.monotonic()
+            if size_ok:
+                if size_ok_since is None:
+                    size_ok_since = now
+                if (not check_drawn) or (not valid_package(pkg)):
+                    drawn_ok = True
+                elif last_drawn_check is None or (now - last_drawn_check) >= drawn_interval:
+                    last_drawn_check = now
+                    drawn_ok = is_app_drawn(pkg, timeout=1.5)
+                else:
+                    drawn_ok = False
+                if drawn_ok:
+                    reason = "drawn" if check_drawn else "size_ready"
+                    if settle_ms > 0:
+                        end_settle = time.monotonic() + (settle_ms / 1000.0)
+                        while time.monotonic() < end_settle:
+                            if cancel_ev is not None and cancel_ev.is_set():
+                                return False, "cancelled"
+                            time.sleep(0.02)
+                    return True, reason
+                if drawn_fallback_s > 0 and (now - size_ok_since) >= drawn_fallback_s:
+                    return True, "fallback"
+            else:
+                size_ok_since = None
+
+            if not slow_notified and slow_notify_s > 0 and (now - t_start) >= float(slow_notify_s):
+                slow_notified = True
+                if callable(on_slow):
+                    try:
+                        on_slow()
+                    except Exception as e:
+                        pth_event_log.log_event("android", "on_slow_err", "android", ok=False, err=str(e))
+
+            if now - last_health_check >= 2.0:
+                last_health_check = now
+                if _fast_container_state() == "stopped":
+                    return False, "waydroid_stopped"
+                if since_epoch is not None and (now - t_start) >= 2.0 and check_recent_crash(pkg, since_epoch=since_epoch):
+                    return False, "app_crashed"
+
+            if now >= deadline:
+                if check_drawn and valid_package(pkg) and is_app_drawn(pkg, timeout=1.2):
+                    return True, "drawn"
+                return False, "timeout"
+            time.sleep(0.05)
+    finally:
+        if wl_cli is not None:
+            try:
+                wl_cli.close_conn()
+            except Exception:  # noqa: S110  # kilépési Wayland kliens takarítás
+                pass
 
 
 def _send_labwc_key(key):
@@ -1075,8 +1124,8 @@ def restore_window_mode(home_dir=None, app_id=None):
             try:
                 import toplevels as pth_toplevels
                 pth_toplevels.activate_window({"app_id": aid})
-            except Exception:
-                pass
+            except Exception as e:
+                pth_event_log.log_event("android", "activate_err", "android", ok=False, err=str(e))
         return ok
     st = get_runtime_state(home_dir)
     mode = st.get("mode")
@@ -1240,7 +1289,7 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     try:
         import window_thumbs as pth_thumbs
         pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
-    except Exception:
+    except Exception:  # noqa: S110  # opcionális bélyegkép-takarítás bezáráskor
         pass
     rem = remove_open_package(pkg, home_dir=home_dir)
     pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
@@ -1257,8 +1306,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
             try:
                 import toplevels as pth_toplevels
                 pth_toplevels.minimize_android_windows()
-            except Exception:
-                pass
+            except Exception as e:
+                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
         else:
             mode, cw, ch = app_window_geometry(rem[0], home_dir=home_dir)
             _run(
@@ -1275,8 +1324,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
             try:
                 import toplevels as pth_toplevels
                 pth_toplevels.minimize_android_windows()
-            except Exception:
-                pass
+            except Exception as e:
+                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
     return rc == 0
 
 
@@ -1292,7 +1341,7 @@ def close_active(home_dir=None):
                 aid = str((w or {}).get("app_id") or "").strip()
                 if aid.lower().startswith("waydroid."):
                     pkg = aid.split(".", 1)[1].strip()
-            except Exception:
+            except Exception:  # noqa: S110  # legjobb erőfeszítéses toplevel-lekérdezés
                 pass
         if valid_package(pkg):
             return close_app(pkg, home_dir=home_dir)
@@ -1316,8 +1365,8 @@ def close_active(home_dir=None):
         try:
             import toplevels as pth_toplevels
             pth_toplevels.minimize_android_windows()
-        except Exception:
-            pass
+        except Exception as e:
+            pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
     return rc == 0
 
 
@@ -1443,7 +1492,7 @@ def _fast_container_state():
             cg = pth_sleep.read_cgroup_waydroid_state()
             if cg in ("RUNNING", "FROZEN", "STOPPED"):
                 return cg.lower()
-        except Exception:
+        except Exception:  # noqa: S110  # cgroup nem kötelező, lentebb van visszaesési ág
             pass
     return detailed_status()
 
@@ -1487,8 +1536,8 @@ def _spawn_wake_maintenance():
             heal_network()
             sync_night_mode()
             sync_media_volume()
-        except Exception:
-            pass
+        except Exception as e:
+            pth_event_log.log_event("android", "wake_maint_err", "android", ok=False, err=str(e))
 
     threading.Thread(target=_work, daemon=True).start()
 
@@ -1632,7 +1681,7 @@ class SessionLock:
                     waited = True
                     try:
                         self.on_wait()
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: S110  # legjobb erőfeszítéses várakozási jelzés
                         pass
                 if time.monotonic() >= deadline:
                     return self

@@ -153,18 +153,18 @@ def fake_ensure():
     cstate["st"] = "RUNNING"
     return True
 sent = []
-orig_try = waydroid_input._try_socket
+orig_try = waydroid_input._try_socket_ex
 def counting_try(action, sock_path=None, timeout=None):
-    ok = orig_try(action, sock_path=sock_path)
-    sent.append(ok)
-    return ok
-waydroid_input._try_socket = counting_try
+    res = orig_try(action, sock_path=sock_path)
+    sent.append(res)
+    return res
+waydroid_input._try_socket_ex = counting_try
 assert waydroid_input.send_action("back", sock_path=sock_p, state_fn=fake_state, ensure_fn=fake_ensure) == 0
-assert cstate["wakes"] == 1 and sent == [True], (cstate, sent)
+assert cstate["wakes"] == 1 and sent == ["ok"], (cstate, sent)
 cstate["st"] = "STOPPED"; sent.clear()
 assert waydroid_input.send_action("back", sock_path=sock_p, state_fn=fake_state, ensure_fn=fake_ensure) == 1
 assert sent == [], sent
-waydroid_input._try_socket = orig_try
+waydroid_input._try_socket_ex = orig_try
 print("  OK: waydroid_input fagyott Androidnál ébreszt és egyszer küld, leállt Androidnál nem küld")
 
 # 1f. A démon leáll, ha a konténer nem RUNNING (kérésre 'err'), a zárfájlt pedig NEM törli

@@ -1879,8 +1879,6 @@ class Launcher(Gtk.Application):
             self._start_toplevel_monitor()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
-        if not test:
-            GLib.timeout_add_seconds(3, self._geom_watch)
         self._ask_check()
         if not self.ask_trial and pth_first_run.should_show_first_run(SETTINGS):
             self.first_run.start()
@@ -3324,11 +3322,6 @@ class Launcher(Gtk.Application):
 
         self._geom_check_src = GLib.timeout_add(max(10, int(delay_ms)), _run)
 
-    def _geom_watch(self):
-        if self.win:
-            self._check_launcher_layout(reason="watch", auto_fix=True)
-        return True
-
     def _queue_home_relayout(self):
         if getattr(self, "stack", None) is not None:
             self.stack.queue_resize()
@@ -4154,7 +4147,7 @@ class Launcher(Gtk.Application):
 
         run_async(["wlrctl", "toplevel", "list"], done, 2)
 
-    HOME_POWER_POLL_S = 15.0
+    HOME_POWER_POLL_S = 60.0
 
     def _poll_power(self, force=False):
         cur_p = self.stack.get_visible_child_name()

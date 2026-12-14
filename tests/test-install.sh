@@ -58,7 +58,7 @@ check "grep -q 'Figyelem: nincs pontos lista' '$U'" "lista nélkül (régi telep
 check "grep -q 'record_change \"disable \$u\"' '$R/config.sh'" "config.sh feljegyzi a ténylegesen kikapcsolt unitot"
 check "grep -q 'record_change \"mask \$t\"' '$R/setup.sh'" "setup.sh feljegyzi a maszkolt sleep targeteket"
 check "grep -qF '# pi5-touch-home-[a-z]*' '$U'" "tűzfalszabályok törlése a root segéd nélkül is (minden pi5-touch-home-* szabály)"
-check "grep -q 'pkill -f \"\$APP/speaker.py\"' '$U' && grep -q 'pkill -u \"\$U\" -x wayvnc' '$U' && grep -q 'pkill -f \"\$APP/launcher.py\"' '$U'" "futó speaker / wayvnc / launcher leállítása"
+check "grep -q 'pkill -u \"\$U\" -f \"\$APP/speaker.py\"' '$U' && grep -q 'pkill -u \"\$U\" -x wayvnc' '$U' && grep -q 'pkill -u \"\$U\" -f \"\$APP/launcher.py\"' '$U'" "futó speaker / wayvnc / launcher leállítása"
 check "grep -q 'dconf-profile' '$U'" "dconf profil: jelölő-alapú visszaállítás"
 # a listafeldolgozó ciklus kipróbálása álsystemctl-lel
 mkdir -p "$T/bin"

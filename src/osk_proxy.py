@@ -488,7 +488,7 @@ class AnimClient:
         if self.mm is not None:
             try:
                 self.mm.close()
-            except Exception:
+            except Exception:  # noqa: S110  # mmap lezárási takarítás bontáskor
                 pass
             self.mm = None
         self.mm_size = 0
@@ -524,7 +524,7 @@ class AnimClient:
         for cb in pending_cbs:
             try:
                 cb()
-            except Exception:
+            except Exception:  # noqa: S110  # függő szinkron callback legjobb erőfeszítéssel
                 pass
 
     def close(self):
@@ -599,7 +599,7 @@ class WindowAvoider:
                  "-s", "20", "-m", "alt", "-m", "ctrl", "-m", "logo"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
 
     def cancel_open(self):
@@ -630,7 +630,7 @@ class WindowAvoider:
             sz = None
             try:
                 sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.3)
-            except Exception:
+            except Exception:  # noqa: S110  # opcionális méretlekérdezés elkerüléshez
                 pass
             orig_h = int(sz[1]) if sz else 0
             with self._lock:
@@ -657,7 +657,7 @@ class WindowAvoider:
                         if self._gen != gen or cancel_ev.is_set() or self.shrunk_app_id != aid:
                             return
                     self._run_wtype_key("k")
-            except Exception:
+            except Exception:  # noqa: S110  # opcionális késleltetett OSK-méretezési javítás
                 pass
         threading.Thread(target=work, daemon=True).start()
 
@@ -726,7 +726,7 @@ class WindowAvoider:
                         if not retried and (time.monotonic() - self.restore_started_at) >= 0.14:
                             retried = True
                             self._run_wtype_key("j")
-                    except Exception:
+                    except Exception:  # noqa: S110  # visszaállítás-figyelő ciklus legjobb erőfeszítéssel
                         pass
                 time.sleep(0.025)
             self.restore_done_ev.set()
@@ -1155,7 +1155,9 @@ class SqueekboardProxySession:
             return 0.015
         if self.state in ("OPEN_SWAP", "CLOSE_AVOID", "CLOSE_WAIT_ANIM"):
             return 0.02
-        return 0.5
+        if self.avoider.deferred_app_id is not None:
+            return 0.8
+        return None
 
 
 def run_proxy():
@@ -1201,7 +1203,14 @@ def run_proxy():
                 rlist.append(anim.sock)
             for s in sessions:
                 rlist.extend([s.cs, s.ss])
-            tmo = min([s.next_timeout() for s in sessions] or [0.5])
+            if not sessions:
+                tmo = None
+            else:
+                finite = [t for t in (s.next_timeout() for s in sessions) if t is not None]
+                tmo = min(finite) if finite else None
+            if anim.sock is None:
+                rem = max(0.05, anim._retry_after - time.monotonic())
+                tmo = rem if tmo is None else min(tmo, rem)
             try:
                 rd, _, _ = select.select(rlist, [], [], tmo)
             except (InterruptedError, OSError):
@@ -1240,7 +1249,7 @@ def run_proxy():
             if now - last_deferred_check >= 0.8:
                 last_deferred_check = now
                 for s in sessions:
-                    if s.state == "IDLE":
+                    if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
                         s.avoider.check_deferred_restore()
     finally:
         for s in sessions:

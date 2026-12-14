@@ -546,10 +546,14 @@ class NavigationController:
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = 0.0
+        self._last_persisted_payload = None
 
     def persist_state(self):
         """Kiírja a navigációs állapot pillanatképét ($XDG_RUNTIME_DIR/pi5-touch-home/nav-controller.json)."""
         if os.environ.get("PTH_TEST") and not os.environ.get("XDG_RUNTIME_DIR"):
+            return
+        payload = json.dumps(self.state.to_dict(), ensure_ascii=False) + "\n"
+        if payload == self._last_persisted_payload:
             return
         p = controller_state_path()
         parent = os.path.dirname(p) or "."
@@ -558,10 +562,10 @@ class NavigationController:
             fd, tmp = tempfile.mkstemp(prefix=".nav-ctl.", suffix=".tmp", dir=parent)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(self.state.to_dict(), f, ensure_ascii=False)
-                    f.write("\n")
+                    f.write(payload)
                 os.chmod(tmp, 0o600)
                 os.replace(tmp, p)
+                self._last_persisted_payload = payload
             except BaseException:
                 try:
                     os.unlink(tmp)
@@ -622,7 +626,7 @@ class NavigationController:
             try:
                 self.app.win.present()
                 self.app.win.set_focus(None)
-            except Exception:
+            except Exception:  # noqa: S110  # ablaktálcára emelés legjobb erőfeszítéssel
                 pass
         if not os.environ.get("PTH_TEST") and os.environ.get("WAYLAND_DISPLAY"):
             try:
@@ -712,8 +716,8 @@ class NavigationController:
                 if sync:
                     return pth_thumbs.capture_window(k, app_id=aid, is_active=True) or ""
                 pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
-        except Exception:
-            pass
+        except Exception as e:
+            pth_event_log.log_event("nav", "thumb_capture_err", "navigation", ok=False, err=str(e))
         return ""
 
     def _exit_info_for_fg(self, fg, app_key="", wins=None):

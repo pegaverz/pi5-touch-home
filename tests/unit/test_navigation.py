@@ -1,6 +1,8 @@
 """Központi navigációs logika (src/navigation.py) egységtesztjei – a DESIGN.md táblázat minden átmenetére."""
 import os
+import tempfile
 import unittest
+from unittest import mock
 
 import _helpers  # noqa: F401
 import navigation as nav
@@ -325,6 +327,21 @@ class TestNavigationTransitions(unittest.TestCase):
             ctl.on_windows_changed([dict(vis[0], active=False, minimized=True)])
             self.assertEqual(ctl.state.launcher_page, "apps")
             self.assertEqual(calls[-1][0], "apps")
+
+            # Ugyanarra az állapotra a persist_state() nem ír feleslegesen újra
+            with tempfile.TemporaryDirectory() as td, \
+                 mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td}):
+                ctl._last_persisted_payload = None
+                ctl.persist_state()
+                nav_p = nav.controller_state_path()
+                st0 = os.stat(nav_p)
+                with open(nav_p, "w", encoding="utf-8") as f:
+                    f.write("marker")
+                ctl.persist_state()
+                with open(nav_p, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "marker")
+                if os.name == "posix":
+                    self.assertEqual(st0.st_mode & 0o777, 0o600)
         finally:
             if old_test is None:
                 os.environ.pop("PTH_TEST", None)

@@ -56,10 +56,12 @@ def _default_run(cmd, timeout=5, env=None):
         return 1, "", ""
 
 
-def _android_state():
-    st = pth_android_sleep.read_cgroup_waydroid_state()
+def _android_state(cgroup_root="/sys/fs/cgroup"):
+    st = pth_android_sleep.read_cgroup_waydroid_state(cgroup_root)
     if st in ("RUNNING", "FROZEN", "STOPPED"):
         return st
+    if cgroup_root and os.path.isdir(cgroup_root):
+        return "STOPPED"
     return None
 
 
@@ -143,8 +145,8 @@ def sync_system_theme_async(theme_name, include_android=True, sync_fn=None):
             t_cur, inc_and, run_sync = job
             try:
                 run_sync(t_cur, include_android=inc_and)
-            except Exception:
-                pass
+            except Exception as e:
+                sys.stderr.write(f"system_theme worker hiba: {e}\n")
 
     threading.Thread(target=_worker, daemon=True).start()
 

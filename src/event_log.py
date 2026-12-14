@@ -459,6 +459,10 @@ class EventLogger:
             return
         self._flushed_ev.clear()
         self._flush_ev.set()
+        try:
+            self._q.put_nowait(None)
+        except queue.Full:
+            pass
         self._flushed_ev.wait(timeout=timeout)
 
     def stop(self, timeout=2.0):
@@ -467,12 +471,18 @@ class EventLogger:
             return
         self._stop.set()
         self._flush_ev.set()
+        try:
+            self._q.put_nowait(None)
+        except queue.Full:
+            pass
         t.join(timeout=timeout)
 
     def _drain_batch(self, buf):
         while len(buf) < self._flush_batch:
             try:
-                buf.append(self._q.get_nowait())
+                item = self._q.get_nowait()
+                if item is not None:
+                    buf.append(item)
             except queue.Empty:
                 break
 
@@ -481,17 +491,19 @@ class EventLogger:
         last_flush = time.monotonic()
         while True:
             if not buf:
-                try:
-                    item = self._q.get(timeout=0.5)
-                    buf.append(item)
-                except queue.Empty:
-                    pass
+                if self._stop.is_set() or self._flush_ev.is_set():
+                    self._drain_batch(buf)
+                else:
+                    item = self._q.get()
+                    if item is not None:
+                        buf.append(item)
             elif len(buf) < self._flush_batch and not self._flush_ev.is_set() and not self._stop.is_set():
                 rem = self._flush_interval_s - (time.monotonic() - last_flush)
                 if rem > 0:
                     try:
-                        item = self._q.get(timeout=min(0.25, rem))
-                        buf.append(item)
+                        item = self._q.get(timeout=rem)
+                        if item is not None:
+                            buf.append(item)
                     except queue.Empty:
                         pass
             self._drain_batch(buf)
@@ -506,7 +518,9 @@ class EventLogger:
                 if self._flush_ev.is_set() or self._stop.is_set():
                     while True:
                         try:
-                            buf.append(self._q.get_nowait())
+                            item = self._q.get_nowait()
+                            if item is not None:
+                                buf.append(item)
                         except queue.Empty:
                             break
                 if buf:

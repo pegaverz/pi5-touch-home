@@ -179,6 +179,22 @@ class TestEventLogWriterAndRotation(unittest.TestCase):
             recs = event_log.read_events(path=p)
             self.assertEqual(len(recs), 1)
 
+    def test_idle_blocks_without_polling_and_stop_flush_wake_immediately(self):
+        import time as _t
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "events.log")
+            logger = event_log.EventLogger(path=p, flush_interval_s=0.4, flush_batch=16)
+            logger.start()
+            t0 = _t.monotonic()
+            try:
+                _t.sleep(0.1)
+                logger.flush(timeout=1.0)
+            finally:
+                logger.stop(timeout=1.0)
+            # Üres sorral is azonnal ébred a None sentinelre (< 0.4s)
+            self.assertLess(_t.monotonic() - t0, 0.35)
+            self.assertFalse(logger.is_running())
+
 
 class TestEventLogTimeWindowAndCli(unittest.TestCase):
     def test_time_window_dash_and_endash_and_category_filter(self):

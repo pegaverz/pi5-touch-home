@@ -139,6 +139,21 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         finally:
             osk_proxy.pth_toplevels = orig_tp
 
+    def test_session_next_timeout_idle_vs_deferred(self):
+        import socket
+        s1, s2 = socket.socketpair()
+        try:
+            sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None)
+            self.assertIsNone(sess.next_timeout())
+            sess.avoider.deferred_app_id = "chromium"
+            self.assertIsNotNone(sess.next_timeout())
+            sess.avoider.deferred_app_id = None
+            sess.state = "HOLD_OPEN"
+            self.assertEqual(sess.next_timeout(), 0.015)
+        finally:
+            s1.close()
+            s2.close()
+
 
 class TestOskProxyRound2Fixes(unittest.TestCase):
     def test_k2_u1_held_close_and_pool_reuse_close_fds_and_clear_buffers(self):
