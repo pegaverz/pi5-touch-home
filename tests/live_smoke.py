@@ -12,6 +12,7 @@ Használat a Pi-n:
   WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 python3 live_smoke.py [--out DIR]
 """
 import argparse
+import datetime
 import os
 import re
 import subprocess
@@ -503,7 +504,8 @@ def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
             max(diffs) >= 8,
             f"a Kezdőlap képernyőképen elkülönül az alsó sáv ({bar_top}px, kontraszt={max(diffs)})",
         )
-    recs = event_log.read_events(since=since_ts) if since_ts else event_log.read_events(limit=200)
+    sdt = datetime.datetime.fromtimestamp(since_ts).astimezone() if since_ts else None
+    recs = event_log.read_events(start_dt=sdt, limit=400)
     overlaps = [r for r in recs if r.get("cat") == "ui" and r.get("ev") == "dock_overlap"]
     check(len(overlaps) == 0, f"nincs dock_overlap az eseménynaplóban (db={len(overlaps)})")
     geoms = [
