@@ -3,9 +3,12 @@
 ## Fejlesztés alatt (dev)
 
 ### Javítások
+- **Kezdőlap dokk-átlógás figyelése és önjavítása:** `event_log` események a `launcher_geom` geometriához, a `waybar` újratöltéséhez és az `osk_proxy` zónaváltozásához; `dock_overlap` hibaészlelés (`pi5-touch-home-events --problems`), `Gtk.Stack` `vhomogeneous=False`, automatikus méret-helyreállítás (unmaximize/maximize) `Home` visszatéréskor és `waybar`/kimenet változáskor, valamint dokk-láthatósági ellenőrzés a `live_smoke.py`-ban és a `pi5-touch-home-check`-ben.
 - **Waydroid-bezárás stabilitása (S-01):** a `toplevels.py:close_handle()` Waydroid-ablakra (`is_android_app_id`) a `close-app` / `close-active` futtatása után azonnal visszatér, többé nem küld Wayland `close` (opcode 5) kérést (`hwcomposer` `SIGSEGV` megelőzése).
+- **Háttérszálak és átmeneti takarás védelme (S-02, S-04):** `try`/`except`/`finally` burkolás a `launcher.py`, `android_header.py`, `fullscreen_watch.py` és `navigation.py` háttérszálaiban; teljes képernyőre lépés közbeni azonnali appbezáráskor a folyamatban lévő `fs_enter`/`fs_exit` splash azonnali megszakítása; `android_header._on_minimize` elmenti az `_active_win`-t `hide_immediate()` előtt.
 
 ### Belső
+- **Audit 1. kör biztonsági és telepítő-keményítés (B-02, B-03, B-05, B-06):** `android_tune_run` és `android.sh` a `target_dpi`-t felhasználói joggal számolja (`ensure-props --density`, `--home` nélkül); `tiles-sync` szigorított `app_id` regex (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`) és `--` opciózáró; `smb enable` rollback (`smbpasswd -d`) és sorrendváltás `testparm` utánra; `config.sh` `as_user` + `runuser -u`, valamint `pi5-touch-home-uninstall` `[ ! -L ]` és `pkill -u` védelem az új egységtesztekkel együtt.
 - **Automatikus kódellenőrzés és CI (0. kör):** `pyproject.toml` (`ruff`, `bandit`, `vulture`), `.shellcheckrc` és `.gitleaks.toml` konfigurációk; kibővített `tests/run-static.sh` (beleértve a `subprocess` `timeout` AST-ellenőrzést); GitHub Actions (`.github/workflows/check.yml`) statikus ellenőrzésekkel, Pi nélküli egységtesztekkel és Python CodeQL-lel; nyilvánvaló kódtisztítások (fel nem használt importok/változók, duplikált tesztmetódus, `sha1(..., usedforsecurity=False)`).
 
 ## v0.4.0 – 2026-12-14

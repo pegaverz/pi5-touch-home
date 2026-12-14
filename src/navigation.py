@@ -674,16 +674,20 @@ class NavigationController:
             return
 
         def work():
-            if app_key.startswith("android:"):
-                p = pkg or app_key.split(":", 1)[1]
-                if not pth_android.activate_existing_window(p):
-                    pth_android.launch_app(p)
+            try:
+                if app_key.startswith("android:"):
+                    p = pkg or app_key.split(":", 1)[1]
+                    if not pth_android.activate_existing_window(p):
+                        pth_android.launch_app(p)
+                elif aid:
+                    pth_toplevels.activate_window({"app_id": aid})
+                elif app_key.startswith("win:"):
+                    pth_toplevels.activate_window({"app_id": app_key.split(":", 1)[1]})
+            except Exception as e:
+                pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="activate_app_place", err=str(e))
+            finally:
                 if GLib is not None and getattr(self.app, "android_header", None) is not None:
                     GLib.idle_add(self.app.android_header.refresh)
-            elif aid:
-                pth_toplevels.activate_window({"app_id": aid})
-            elif app_key.startswith("win:"):
-                pth_toplevels.activate_window({"app_id": app_key.split(":", 1)[1]})
 
         threading.Thread(target=work, daemon=True).start()
         self.persist_state()
@@ -754,11 +758,15 @@ class NavigationController:
                 on_covered()
             if callable(hide_fn):
                 def _plain():
-                    if capture_before:
-                        self._capture_fg_thumb(wins=wins, sync=True)
-                    hide_fn()
-                    if callable(on_done) and GLib is not None:
-                        GLib.idle_add(lambda: (on_done(), False)[1])
+                    try:
+                        if capture_before:
+                            self._capture_fg_thumb(wins=wins, sync=True)
+                        hide_fn()
+                    except Exception as e:
+                        pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_plain", err=str(e))
+                    finally:
+                        if callable(on_done) and GLib is not None:
+                            GLib.idle_add(lambda: (on_done(), False)[1])
                 if not os.environ.get("PTH_TEST"):
                     threading.Thread(target=_plain, daemon=True).start()
                 else:
@@ -781,12 +789,16 @@ class NavigationController:
                     on_covered()
                 if callable(hide_fn):
                     def _bg_hide():
-                        hide_fn()
-                        GLib.idle_add(lambda: (
-                            on_done() if callable(on_done) else None,
-                            exit_cover.reveal(egen),
-                            False,
-                        )[2])
+                        try:
+                            hide_fn()
+                        except Exception as e:
+                            pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_bg_hide", err=str(e))
+                        finally:
+                            GLib.idle_add(lambda: (
+                                on_done() if callable(on_done) else None,
+                                exit_cover.reveal(egen),
+                                False,
+                            )[2])
                     threading.Thread(target=_bg_hide, daemon=True).start()
                 else:
                     if callable(on_done):
@@ -808,8 +820,14 @@ class NavigationController:
 
         if capture_before:
             def _bg_cap():
-                cap = self._capture_fg_thumb(wins=wins, sync=True)
-                GLib.idle_add(lambda: (_present_cover(cap), False)[1])
+                cap = ""
+                try:
+                    cap = self._capture_fg_thumb(wins=wins, sync=True)
+                except Exception as e:
+                    pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_bg_cap", err=str(e))
+                    cap = ""
+                finally:
+                    GLib.idle_add(lambda: (_present_cover(cap), False)[1])
             threading.Thread(target=_bg_cap, daemon=True).start()
         else:
             _present_cover("")
@@ -1171,6 +1189,17 @@ class NavigationController:
 
     def on_windows_changed(self, wins):
         """A közös Wayland toplevel-figyelő visszahívása: szinkronizálja az aktív appot."""
+        splash = getattr(self.app, "android_splash", None)
+        if (
+            splash is not None
+            and splash.is_active()
+            and splash.sm.mode in ("fs_enter", "fs_exit")
+            and not any(
+                pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")
+                for w in (wins or ())
+            )
+        ):
+            splash.cancel()
         if time.monotonic() < self._suppress_win_until:
             return
         fg = self._detect_foreground_app(wins)
@@ -1198,6 +1227,8 @@ class NavigationController:
             # Az app külsőleg (pl. saját menüből / Ctrl+Q) bezárult: vissza az originre
             self._seen_active_window = False
             self._pending_launch = None
+            self._cancel_android_splash()
+            self._cancel_exit_cover()
             res = self.state.close_app(
                 app_key=prev_app.get("app_key"),
                 live_app_keys=self._live_app_keys(wins),

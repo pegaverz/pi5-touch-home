@@ -352,25 +352,29 @@ def enter_android_fullscreen(cli, win):
     if use_splash:
         _signal_splash("fs_enter")
         time.sleep(0.05)
-    if not os.environ.get("PTH_TEST"):
-        pth_android.touch_runtime_state()
-        if pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid):
-            deadline = time.monotonic() + FS_PREPARE_WAIT_S
-            while time.monotonic() < deadline:
-                if hasattr(cli, "pump_nonblocking"):
-                    try:
-                        cli.pump_nonblocking()
-                    except Exception:
-                        pass
-                time.sleep(0.05)
-    ok = cli.set_fullscreen(win["id"], on=True)
-    if use_splash:
-        sw, sh, _dh = pth_android.window_dimensions()
-        pth_android.wait_app_visual_ready(
-            pkg, want_size=(sw, sh), require_fullscreen=True,
-            timeout_s=1.8, settle_ms=60, check_drawn=False,
-        )
-        _signal_splash("ready")
+    ok = False
+    try:
+        if not os.environ.get("PTH_TEST"):
+            pth_android.touch_runtime_state()
+            if pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid):
+                deadline = time.monotonic() + FS_PREPARE_WAIT_S
+                while time.monotonic() < deadline:
+                    if hasattr(cli, "pump_nonblocking"):
+                        try:
+                            cli.pump_nonblocking()
+                        except Exception as e:
+                            print(f"fullscreen_watch: pump_nonblocking hiba: {e}", file=sys.stderr)
+                    time.sleep(0.05)
+        ok = bool(cli.set_fullscreen(win["id"], on=True))
+        if ok and use_splash:
+            sw, sh, _dh = pth_android.window_dimensions()
+            pth_android.wait_app_visual_ready(
+                pkg, want_size=(sw, sh), require_fullscreen=True,
+                timeout_s=1.8, settle_ms=60, check_drawn=False,
+            )
+    finally:
+        if use_splash:
+            _signal_splash("ready")
     return ok
 
 
@@ -384,25 +388,28 @@ def exit_android_fullscreen(cli, win):
     if use_splash:
         _signal_splash("fs_exit")
         time.sleep(0.05)
-    if not os.environ.get("PTH_TEST"):
-        pth_android.touch_runtime_state()
-    ok = cli.set_fullscreen(win["id"], on=False)
-    if ok and not os.environ.get("PTH_TEST"):
-        time.sleep(0.1)
-        pth_android.restore_window_mode(app_id=aid)
-        if hasattr(cli, "activate"):
-            try:
-                cli.activate(win["id"])
-            except Exception:
-                pass
+    ok = False
+    try:
+        if not os.environ.get("PTH_TEST"):
+            pth_android.touch_runtime_state()
+        ok = bool(cli.set_fullscreen(win["id"], on=False))
+        if ok and not os.environ.get("PTH_TEST"):
+            time.sleep(0.1)
+            pth_android.restore_window_mode(app_id=aid)
+            if hasattr(cli, "activate"):
+                try:
+                    cli.activate(win["id"])
+                except Exception as e:
+                    print(f"fullscreen_watch: activate hiba: {e}", file=sys.stderr)
+            if use_splash:
+                cw, ch, _dh, _bh = pth_android.client_dimensions()
+                pth_android.wait_app_visual_ready(
+                    pkg, want_size=(cw, ch), require_fullscreen=False,
+                    timeout_s=1.8, settle_ms=60, check_drawn=False,
+                )
+    finally:
         if use_splash:
-            cw, ch, _dh, _bh = pth_android.client_dimensions()
-            pth_android.wait_app_visual_ready(
-                pkg, want_size=(cw, ch), require_fullscreen=False,
-                timeout_s=1.8, settle_ms=60, check_drawn=False,
-            )
-    if use_splash:
-        _signal_splash("ready")
+            _signal_splash("ready")
     return ok
 
 

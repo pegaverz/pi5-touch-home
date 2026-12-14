@@ -111,7 +111,10 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then
     SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
 else
-    python3 "$(cd "$(dirname "$0")" && pwd)/src/android.py" ensure-props --home "$H" >/dev/null 2>&1 || true
+    _AND_PY="$(cd "$(dirname "$0")" && pwd)/src/android.py"
+    TARGET_DPI="$(runuser -u "$U" -- env HOME="$H" python3 "$_AND_PY" recommended-density "$H" 2>/dev/null || echo 175)"
+    [[ "$TARGET_DPI" =~ ^[0-9]+$ ]] || TARGET_DPI=175
+    python3 "$_AND_PY" ensure-props --density "$TARGET_DPI" >/dev/null 2>&1 || true
 fi
 # Ugyanaz a feltétel, mint a setup.sh-ban és a config.sh-ban: D-Bus aktiválásnál első
 # használatkor indul (gyorsabb boot), különben marad a rendszerindításkori indulás.

@@ -180,6 +180,21 @@ class TestTilesSync(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.apps)), ["chrome-a.org__-Default.desktop", "sajat.desktop"],
                          "a törölt csempe .desktop-ja eltűnt, a nem saját fájl maradt")
 
+    def test_b03_rejects_dot_leading_dash_or_overlong_app_id(self):
+        self.settings([])
+        stub = (
+            "import sys\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == 'webapps':\n"
+            "    for aid in ('.', '..', '-evil', '.hidden', 'a' * 129, 'good_app-1.0'):\n"
+            "        print(f'{aid}\\tTeszt\\thttps://example.org/{aid}\\t\\tT')\n"
+        )
+        write(os.path.join(self.opt, "settings.py"), stub)
+        rc, out, err = self.sb.run("tiles-sync", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "ok")
+        self.assertEqual(sorted(os.listdir(self.apps)), ["good_app-1.0.desktop"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.opt, "icons"))), ["good_app-1.0.svg"])
+
 
 @needs_bash
 @_helpers.needs_nonroot_sandbox

@@ -223,10 +223,10 @@ user_mkdir "$SETTINGS_DIR"
 as_user python3 "$APP/settings.py" ensure "$SETTINGS_FILE" >/dev/null
 as_user chmod 644 "$SETTINGS_FILE" 2>/dev/null || chown -h "$U:$U" "$SETTINGS_FILE"
 
-TZ_VAL="$(python3 "$APP/settings.py" get timezone "$SETTINGS_FILE" 2>/dev/null || echo Europe/Budapest)"
+TZ_VAL="$(as_user python3 "$APP/settings.py" get timezone "$SETTINGS_FILE" 2>/dev/null || echo Europe/Budapest)"
 [ -n "$TZ_VAL" ] && timedatectl set-timezone -- "$TZ_VAL" 2>/dev/null || true
 
-PSU_MODE="$(python3 "$APP/settings.py" get power_supply "$SETTINGS_FILE" 2>/dev/null || echo official)"
+PSU_MODE="$(as_user python3 "$APP/settings.py" get power_supply "$SETTINGS_FILE" 2>/dev/null || echo official)"
 FW_CFG=/boot/firmware/config.txt
 USB_OK=1
 # Szekciótudatos ellenőrzés (közös logika: pth_fwcfg.py – [all] / [pi5] / fejléc előtti rész)
@@ -461,7 +461,7 @@ if [ ! -f "$SETTINGS_DIR/speaker.json" ]; then
     printf '{\n  "port": 8124,\n  "token": "",\n  "duck_mode": "pause",\n  "duck_level": 10,\n  "volume": 80,\n  "allowed_hosts": []\n}\n' \
         | user_put "$SETTINGS_DIR/speaker.json" 600
 fi
-SPEAKER_ON="$(python3 "$APP/settings.py" get speaker.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
+SPEAKER_ON="$(as_user python3 "$APP/settings.py" get speaker.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
 USER_WANTS="$H/.config/systemd/user/default.target.wants"
 if [ "$SPEAKER_ON" = "true" ]; then
     user_mkdir "$USER_WANTS"
@@ -1222,7 +1222,7 @@ if [ -f /etc/default/apport ] && grep -q '^enabled=1' /etc/default/apport; then
 fi
 
 # SMB és WS-Discovery alapból kikapcsolva (settings.json: smb.enabled = false)
-SMB_ON="$(python3 "$APP/settings.py" get smb.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
+SMB_ON="$(as_user python3 "$APP/settings.py" get smb.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
 if [ "$SMB_ON" != "true" ] || [ ! -f /etc/samba/pi5-touch-home-share.conf ]; then
     for u in smbd.service nmbd.service wsdd-server.service; do
         if [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] ||
@@ -1288,7 +1288,7 @@ EOF
                    [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop persist.waydroid.no_background_subsurface 2>/dev/null 9>&- | tr -d '\r\n')" != "true" ] ||
                    [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop ro.surface_flinger.has_wide_color_display 2>/dev/null 9>&- | tr -d '\r\n')" != "false" ] ||
                    [ "$(timeout -k 3 15 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/getprop init.svc.netd 2>/dev/null 9>&- | tr -d '\r\n')" != "running" ]; then
-                    timeout -k 3 30 su - "$U" -c 'waydroid session stop' >/dev/null 2>&1 9>&- || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
+                    timeout -k 3 30 runuser -u "$U" -- waydroid session stop >/dev/null 2>&1 9>&- || timeout -k 3 30 lxc-stop -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true
                     echo "  Waydroid munkamenet leállítva az új beállításokhoz / hálózat-helyreállításhoz"
                 elif [ "$WD_LXC_ST" = "FROZEN" ]; then
                     timeout -k 3 15 lxc-freeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 9>&- || true

@@ -2233,7 +2233,7 @@ def _cli(argv):
         print(
             "Használat: android.py status | detailed-status | start [timeout] | stop | "
             "launch <pkg> [timeout] | toggle-window | maximize-btn | close-active | active-package | "
-            "ensure-props [--home DIR] | density-for W H | recommended-density [HOME] | "
+            "ensure-props [--density DPI] [--home DIR] | density-for W H | recommended-density [HOME] | "
             "disabled-list | tune-plan [SETTINGS] | night-mode [SETTINGS]",
             file=sys.stderr,
         )
@@ -2286,9 +2286,21 @@ def _cli(argv):
         return 1
     if cmd == "ensure-props":
         home = None
-        if len(argv) >= 4 and argv[2] == "--home":
-            home = argv[3]
-        print("changed" if ensure_waydroid_props(home_dir=home) else "unchanged")
+        density = None
+        i = 2
+        while i < len(argv):
+            if argv[i] == "--home" and i + 1 < len(argv):
+                home = argv[i + 1]
+                i += 2
+            elif argv[i] == "--density" and i + 1 < len(argv):
+                try:
+                    density = int(argv[i + 1])
+                except ValueError:
+                    return 64
+                i += 2
+            else:
+                i += 1
+        print("changed" if ensure_waydroid_props(density=density, home_dir=home) else "unchanged")
         return 0
     if cmd == "density-for" and len(argv) >= 4:
         try:

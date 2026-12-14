@@ -154,7 +154,7 @@ for t in sorted(res, key=len, reverse=True):
 EOF
 }
 echo "==> Androidba csatolt mappák leválasztása"
-pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
+pkill -u "$U" -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
 if [ -x "$APP/pi5-touch-home-root" ]; then
     SUDO_USER="$U" "$APP/pi5-touch-home-root" android-umount "$U" >/dev/null 2>&1 || true
 fi
@@ -375,20 +375,20 @@ echo "==> Felhasználói fájlok és projekt adatok törlése"
 # Futó panel-folyamatok leállítása (a program-fájlok törlése előtt)
 systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
 systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
-pkill -f "$APP/speaker.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/speaker.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/vnc_guard.py" 2>/dev/null || true
 pkill -u "$U" -x wayvnc 2>/dev/null || true
-pkill -f "$APP/launcher.py" 2>/dev/null || true
-pkill -f "$APP/safe_mode.py" 2>/dev/null || true
-pkill -f "$APP/launcher-watchdog.sh" 2>/dev/null || true
-pkill -f "$APP/keyclick.py" 2>/dev/null || true
-pkill -f "$APP/bt-reconnect.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/launcher.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/safe_mode.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/launcher-watchdog.sh" 2>/dev/null || true
+pkill -u "$U" -f "$APP/keyclick.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/bt-reconnect.py" 2>/dev/null || true
 if [ -f "$H/.chromium-browser.init" ] && grep -q 'pi5-touch-home' "$H/.chromium-browser.init"; then
     rm -f "$H/.chromium-browser.init"
 fi
 if [ -d "$H/.local/share/applications" ]; then
     for df in "$H/.local/share/applications"/*.desktop; do
-        [ -f "$df" ] || continue
+        [ ! -L "$df" ] && [ -f "$df" ] || continue
         if grep -qE 'X-Pi5TouchHome-Sync=true|X-Pi5TouchHome-Tile=true|Icon=/opt/pi5-touch-home/icons/' "$df"; then
             rm -f "$df"
         fi

@@ -1138,17 +1138,18 @@ android_tune_run() {
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
 
     # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
-    # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
+    # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve);
+    # a cél-DPI-t felhasználói joggal számoljuk ki, majd csak --density értékkel írunk rootként (--home nélkül).
     sf="$(home_path "$uh" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
+    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
+    [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
-        python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
+        python3 "$APP_DIR/android.py" ensure-props --density "$target_dpi" >/dev/null 2>&1 || true
     android_fw_apply
     android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
     if [ -n "$sf" ]; then
         as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     fi
-    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
-    [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
     host_tz="$(cat /etc/timezone 2>/dev/null | tr -d '[:space:]' || true)"
     tz_valid "$host_tz" || host_tz="Europe/Budapest"
 
@@ -1954,6 +1955,15 @@ clock)
     esac
     ;;
 smb)
+    smb_rollback() {
+        local ru="${1:-}"
+        smb_stop_services
+        rm -f -- "$SMB_INC"
+        smb_conf_remove_include || true
+        if [ -n "$ru" ] && command -v smbpasswd >/dev/null 2>&1; then
+            smbpasswd -d "$ru" >/dev/null 2>&1 || true
+        fi
+    }
     SUB="${2:-}"
     case "$SUB" in
     status)
@@ -1982,26 +1992,23 @@ smb)
             user_mkdir "$U" "$LIB/$sub" || { echo "a $LIB mappa nem hozható létre" >&2; exit 2; }
         done
         [ -d "$LIB" ] && [ ! -L "$LIB" ] || { echo "a $LIB nem biztonságos mappa" >&2; exit 2; }
-        printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { echo "smbpasswd hiba" >&2; exit 2; }
-        smbpasswd -e "$U" >/dev/null || true
-        smb_write_conf "$U" "$LIB" || { echo "a Samba beállítás nem írható" >&2; exit 2; }
-        smb_conf_add_include || { rm -f "$SMB_INC"; echo "az smb.conf nem módosítható" >&2; exit 2; }
+        smb_write_conf "$U" "$LIB" || { smb_rollback ""; echo "a Samba beállítás nem írható" >&2; exit 2; }
+        smb_conf_add_include || { smb_rollback ""; echo "az smb.conf nem módosítható" >&2; exit 2; }
         if command -v testparm >/dev/null 2>&1 && ! testparm -s >/dev/null 2>&1; then
-            rm -f "$SMB_INC"
-            smb_conf_remove_include || true
+            smb_rollback ""
             echo "érvénytelen Samba beállítás (testparm hiba)" >&2; exit 2
         fi
-        wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
+        printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { smb_rollback "$U"; echo "smbpasswd hiba" >&2; exit 2; }
+        smbpasswd -e "$U" >/dev/null || true
+        wsdd_write_defaults || { smb_rollback "$U"; echo "wsdd beállítási hiba" >&2; exit 2; }
         wsdd_fw_apply
         lan_fw_apply smb "$SMB_PORTS"
-        "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || { echo "smbd nem indult el" >&2; exit 2; }
+        "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || { smb_rollback "$U"; echo "smbd nem indult el" >&2; exit 2; }
         "$SYSCTL" restart smbd.service >/dev/null 2>&1 || true
         "$SYSCTL" cat nmbd.service >/dev/null 2>&1 && "$SYSCTL" enable --now nmbd.service >/dev/null 2>&1 || true
         if ! "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 ||
            ! "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1; then
-            smb_stop_services
-            rm -f "$SMB_INC"
-            smb_conf_remove_include || true
+            smb_rollback "$U"
             echo "wsdd nem indult el" >&2; exit 2
         fi
         echo "enabled" ;;
@@ -2234,8 +2241,8 @@ text = open(tpl, encoding="utf-8").read().replace("<!--APP-KEYBINDS-->", kb.rstr
 ET.fromstring(text)
 open(out, "w", encoding="utf-8").write(text)
 PY
-        chmod 644 "$DST.tmp"
-        mv -f "$DST.tmp" "$DST"
+        chmod 644 -- "$DST.tmp"
+        mv -f -- "$DST.tmp" "$DST"
     fi
 
     # 2. Webapp dokk-ikonok (/opt/pi5-touch-home/icons) és .desktop fájlok (~/.local/share/applications)
@@ -2248,7 +2255,7 @@ PY
     SEEN_LIST=""
     while IFS=$'\t' read -r app_id name url iurl ch; do
         [ -n "$app_id" ] || continue
-        [[ "$app_id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+        [[ "$app_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || continue
         # Kétszeres védelem a settings.py mögött: csak http(s) URL, vezérlőkarakter nélkül
         if ! tile_url_ok "$url"; then
             echo "a(z) $app_id csempe kimaradt a dokk-ikonokból: érvénytelen URL" >> "$WARN_F"
@@ -2262,22 +2269,22 @@ PY
         if [ ! -s "$base.png" ] && [ -n "$iurl" ]; then
             if tile_fetch_icon "$U" "$iurl" "$base.tmp" &&
                [ "$(file -b --mime-type "$base.tmp" 2>/dev/null)" = image/png ]; then
-                chmod 644 "$base.tmp"; mv -f "$base.tmp" "$base.png"
+                chmod 644 -- "$base.tmp"; mv -f -- "$base.tmp" "$base.png"
             else
-                rm -f "$base.tmp"
+                rm -f -- "$base.tmp"
             fi
         fi
         if [ -s "$base.png" ]; then
-            icon="$base.png"; rm -f "$base.svg"
+            icon="$base.png"; rm -f -- "$base.svg"
         else
             icon="$base.svg"
             ch_safe="${ch:0:1}"
             cat > "$icon.tmp" <<SVG
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Ubuntu Sans, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
 SVG
-            chmod 644 "$icon.tmp"; mv -f "$icon.tmp" "$icon"
+            chmod 644 -- "$icon.tmp"; mv -f -- "$icon.tmp" "$icon"
         fi
-        chmod 644 "$icon"
+        chmod 644 -- "$icon"
         # A .desktop Exec sorában a % mezőkód-jel (duplázva), és a ?, &, stb. miatt idézőjel kell
         url_exec="${url//%/%%}"
         url_exec="${url_exec//\\/\\\\}"

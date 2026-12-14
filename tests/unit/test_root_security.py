@@ -3,9 +3,11 @@
 Root és Pi nélkül fut (homokozós pi5-touch-home-root másolat + lokális bare git tároló)."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -333,6 +335,74 @@ class TestM8SmbHardening(unittest.TestCase):
         self.assertNotIn("include =", read(self.smb_conf))
         leftovers = [f for f in os.listdir(self.samba) if ".pth-tmp." in f]
         self.assertEqual(leftovers, [])
+
+    def test_b05_wsdd_failure_rolls_back_smbpasswd_and_testparm_runs_first(self):
+        pw_log = os.path.join(self.tmp, "smbpasswd.log")
+        self.sb.add_bin(
+            "smbpasswd",
+            f"#!/bin/sh\necho \"$*\" >> \"{posix(pw_log)}\"\ncat >/dev/null 2>&1 || true\nexit 0\n",
+        )
+        # 1. Ha testparm hibázik, a smbpasswd még le sem futhat
+        self.sb.add_bin("testparm", "#!/bin/sh\nexit 1\n")
+        rc, _o, err = self.sb.run("smb", "enable", "testuser", stdin="titok1234\n")
+        self.assertEqual(rc, 2)
+        self.assertIn("testparm", err)
+        self.assertFalse(os.path.exists(pw_log), "hibás testparm mellett ne hozzon létre smbpasswd fiókot")
+        self.assertFalse(os.path.exists(self.smb_inc))
+
+        # 2. Ha a wsdd-server indítása sikertelen, az smb_rollback -d kapcsolóval tiltja a fiókot
+        self.sb.add_bin("testparm", "#!/bin/sh\nexit 0\n")
+        wsdd_svc = "wsdd-server.service"
+        write(
+            os.path.join(self.tmp, "bin", "systemctl"),
+            f"""#!/bin/sh
+if [ "$1" = "enable" ] && [ "$2" = "--now" ] && [ "$3" = "{wsdd_svc}" ]; then
+    exit 1
+fi
+case "$1" in is-enabled) echo enabled ;; esac
+exit 0
+""",
+            0o755,
+        )
+        rc2, _o2, err2 = self.sb.run("smb", "enable", "testuser", stdin="titok1234\n")
+        self.assertEqual(rc2, 2)
+        self.assertIn("wsdd nem indult el", err2)
+        self.assertFalse(os.path.exists(self.smb_inc))
+        self.assertNotIn("include =", read(self.smb_conf))
+        calls = read(pw_log)
+        self.assertIn("-s -a testuser", calls)
+        self.assertIn("-d testuser", calls)
+
+
+class TestB02AndroidTuneRootIsolation(unittest.TestCase):
+    def test_b02_ensure_props_accepts_density_without_home_and_root_helper_uses_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "waydroid.cfg")
+            bp = os.path.join(d, "waydroid_base.prop")
+            write(cfg, "[waydroid]\n[properties]\n")
+            write(bp, "ro.sf.lcd_density=160\n")
+            env = dict(
+                os.environ,
+                HOME="/nonexistent-home-for-b02",
+                PTH_WAYDROID_CFG=cfg,
+                PTH_WAYDROID_BASE_PROP=bp,
+            )
+            r = subprocess.run(
+                [sys.executable, os.path.join(_helpers.SRC, "android.py"), "ensure-props", "--density", "215"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("ro.sf.lcd_density = 215", read(cfg))
+            self.assertIn("ro.sf.lcd_density=215", read(bp))
+
+        root_src = read(os.path.join(_helpers.SRC, "pi5-touch-home-root"))
+        m = re.search(r"android_tune_run\(\)\s*\{.*?\n\}", root_src, re.S)
+        self.assertIsNotNone(m)
+        fn_body = m.group(0)
+        self.assertIn('target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh"', fn_body)
+        self.assertIn('ensure-props --density "$target_dpi"', fn_body)
+        self.assertNotIn("ensure-props --home", fn_body)
+        self.assertLess(fn_body.index("recommended-density"), fn_body.index("ensure-props --density"))
 
 
 @needs_bash

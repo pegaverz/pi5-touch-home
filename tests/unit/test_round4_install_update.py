@@ -340,5 +340,48 @@ class TestA7AndroidShOnDemand(unittest.TestCase):
             self.assertIn("enable --now waydroid-container.service", log2)
 
 
+class TestB06ConfigAndUninstallHardening(unittest.TestCase):
+    def test_config_sh_uses_as_user_for_settings_and_runuser_for_waydroid(self):
+        with open(CONFIG_SH, encoding="utf-8") as f:
+            txt = f.read()
+        for key in ("timezone", "power_supply", "speaker.enabled", "smb.enabled"):
+            self.assertIn(f'as_user python3 "$APP/settings.py" get {key}', txt)
+        self.assertNotRegex(txt, r'\bsu\s+-\s+"\$U"')
+        self.assertIn('runuser -u "$U" -- waydroid session stop', txt)
+
+    def test_uninstall_checks_symlink_and_targets_user_on_pkill(self):
+        uninst = os.path.join(_helpers.SRC, "pi5-touch-home-uninstall")
+        with open(uninst, encoding="utf-8") as f:
+            txt = f.read()
+        for ln in txt.splitlines():
+            if "pkill " in ln:
+                self.assertIn('-u "$U"', ln, f"pkill-ből hiányzik a -u \"$U\": {ln}")
+        self.assertIn('[ ! -L "$df" ] && [ -f "$df" ]', txt)
+
+        # Valós symlink védelmi teszt bash-ban a kinyert .desktop törlő ciklussal
+        bash = _helpers.find_bash()
+        if bash:
+            m = re.search(r'for df in "\$H/\.local/share/applications"/\*\.desktop; do.*?done', txt, re.S)
+            self.assertIsNotNone(m)
+            with tempfile.TemporaryDirectory() as d:
+                apps_d = os.path.join(d, ".local", "share", "applications")
+                os.makedirs(apps_d)
+                secret = os.path.join(d, "secret.desktop")
+                real_tile = os.path.join(apps_d, "tile.desktop")
+                link_tile = os.path.join(apps_d, "evil.desktop")
+                with open(secret, "w", encoding="utf-8") as f:
+                    f.write("X-Pi5TouchHome-Tile=true\n")
+                with open(real_tile, "w", encoding="utf-8") as f:
+                    f.write("X-Pi5TouchHome-Tile=true\n")
+                os.symlink(secret, link_tile)
+                subprocess.run(
+                    [bash, "-c", f'set -euo pipefail\nH="{_helpers.posix(d)}"\n' + m.group(0)],
+                    check=True, timeout=10,
+                )
+                self.assertFalse(os.path.exists(real_tile))
+                self.assertTrue(os.path.islink(link_tile))
+                self.assertTrue(os.path.exists(secret))
+
+
 if __name__ == "__main__":
     unittest.main()
