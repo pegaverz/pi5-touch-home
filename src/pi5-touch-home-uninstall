@@ -438,6 +438,7 @@ fi
 rm -rf "$APP"
 rm -f /usr/local/bin/pi5-touch-home-measure \
       /usr/local/bin/pi5-touch-home-check \
+      /usr/local/bin/pi5-touch-home-events \
       /usr/local/bin/pi5-touch-home-uninstall
 
 echo

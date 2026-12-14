@@ -17,14 +17,22 @@ import time
 
 try:
     import android as pth_android
+    import event_log as pth_event_log
     import fullscreen_watch as pth_fs
     import toplevels as pth_toplevels
     import waybar_nav as pth_waybar_nav
 except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_android = None
+    pth_event_log = None
     pth_fs = None
     pth_toplevels = None
     pth_waybar_nav = None
+
+_ANDROID_HOME_PKGS = frozenset({
+    "", "none", "android", "com.android.systemui",
+    "com.android.launcher3", "org.lineageos.trebuchet",
+    "com.google.android.apps.nexuslauncher",
+})
 
 WLRCTL = os.environ.get("PTH_WLRCTL", "wlrctl")
 WTYPE = os.environ.get("PTH_WTYPE", "wtype")
@@ -107,9 +115,69 @@ def exit_fullscreen(win):
     return 0 if ok else 1
 
 
+def _log_ev(cat, ev, **data):
+    if pth_event_log is not None:
+        pth_event_log.log_event(cat, ev, "nav", **data)
+
+
+def _hide_osk():
+    _run_cmd(
+        ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0", "SetVisible", "b", "false"],
+        timeout=2.0,
+    )
+
+
+def go_home(source="waybar", from_wh=False):
+    """Ház gomb: minden ablak lerakása, OSK elrejtése, vissza a Kezdőlapra."""
+    if source.startswith("gesture"):
+        _log_ev("gesture", "swipe", dir=source, action="home")
+    else:
+        _log_ev("bar", "click", btn="home", source=source)
+    if not from_wh and pth_toplevels is not None and not os.environ.get("PTH_TEST"):
+        pth_toplevels.minimize_all_app_windows()
+    if not os.environ.get("PTH_TEST"):
+        _hide_osk()
+    if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
+        if pth_waybar_nav._activate_launcher_action("home") == 0:
+            return 0
+    return _run_cmd([WTYPE, "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
+
+
+def minimize_active(source="titlebar"):
+    """Aktuális ablak lerakása a központi navigációs vezérlőn keresztül (origin megőrzéssel)."""
+    _log_ev("ui", "tap", btn="minimize", source=source)
+    if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
+        if pth_waybar_nav._activate_launcher_action("nav-minimize") == 0:
+            return 0
+    if pth_toplevels is not None:
+        w = pth_toplevels.active_window(pth_toplevels.list_windows())
+        if w is not None:
+            return 0 if pth_toplevels.minimize_window(w) else 1
+    return 0
+
+
+def close_active(source="waybar"):
+    """Aktuális ablak bezárása a központi navigációs vezérlőn keresztül (origin megőrzéssel)."""
+    if source == "waybar":
+        _log_ev("bar", "click", btn="close", source=source)
+    else:
+        _log_ev("ui", "tap", btn="close", source=source)
+    if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
+        if pth_waybar_nav._activate_launcher_action("nav-close") == 0:
+            return 0
+    if pth_toplevels is not None:
+        w = pth_toplevels.active_window(pth_toplevels.list_windows())
+        if w is not None:
+            if is_android_app_id(w.get("app_id")) and pth_android is not None:
+                return 0 if pth_android.close_active() else 1
+            return 0 if pth_toplevels.close_window(w) else 1
+    return 0
+
+
 def edge_gesture(edge, wtype_bin=None):
     """Felső / alsó szélről húzás: teljes képernyőben kilépés belőle, különben a régi
     működés (felső: Escape, alsó: Kezdőlap)."""
+    _log_ev("gesture", "swipe", edge=edge)
     win = active_fullscreen_window()
     if win is not None:
         return exit_fullscreen(win)
@@ -119,18 +187,47 @@ def edge_gesture(edge, wtype_bin=None):
     return _run_cmd([wt, "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
 
 
-def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=None):
+def _check_android_root_back(pkg_before):
+    """Vissza küldése után ellenőrzi, hogy az Android app a gyökerén háttérbe lépett-e."""
+    if os.environ.get("PTH_TEST") or pth_android is None or pth_toplevels is None:
+        return False
+    time.sleep(0.28)
+    wins = pth_toplevels.list_windows()
+    wd_vis = [w for w in wins if is_android_app_id(w.get("app_id")) and not w.get("minimized")]
+    if not wd_vis:
+        return True
+    top_after = pth_android.top_android_package()
+    if top_after is None:
+        return False
+    top_l = str(top_after).strip().lower()
+    if top_l in _ANDROID_HOME_PKGS:
+        return True
+    if pkg_before and top_l != str(pkg_before).strip().lower():
+        open_pkgs = {p.lower() for p in pth_android.get_open_packages()}
+        if top_l in open_pkgs:
+            return True
+    return False
+
+
+def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=None, source="waybar"):
     """Kontextusfüggő Vissza művelet az aktív ablak alapján.
 
-    Android ablak → waydroid-back; Launcher (vagy üres aktív lista, mert a Launcher
-    skipTaskbar-os) → Escape; más app → Alt+Left. Ha a wlrctl hibázik, egyszer
-    újrapróbálja, és ha akkor sem tudni, mi van elöl, nem küld semmit (rossz ablakba
-    küldött Escape / Alt+Left / Android Vissza rosszabb, mint egy elmaradt lépés).
+    Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza az originre);
+    Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
+    (tartalék: Escape); más app → Alt+Left.
     """
+    if str(source).startswith("gesture"):
+        _log_ev("gesture", "swipe", dir=source, action="back")
+    elif source:
+        _log_ev("bar", "click", btn="back", source=source)
+
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
         try:
-            if pth_waybar_nav.read_launcher_state().get("qs_open"):
-                if pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
+            lst = pth_waybar_nav.read_launcher_state()
+            if lst.get("qs_open") or lst.get("switcher_open"):
+                if pth_waybar_nav._activate_launcher_action("nav-back") == 0:
+                    return 0
+                if lst.get("qs_open") and pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
                     return 0
         except OSError:
             pass
@@ -145,31 +242,60 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     if fs_win is not None:
         if (is_android_app_id(fs_win.get("app_id")) and pth_fs is not None
                 and pth_fs.read_state().get("auto")):
-            # Az app maga kérte a teljes képernyőt (pl. YouTube videó): az ablak azonnal
-            # visszaáll, és az Android is megkapja a Vissza-t (az app is kilép a módjából)
             exit_fullscreen(fs_win)
             return _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"],
                             timeout=WAYDROID_BACK_TIMEOUT_S)
         return exit_fullscreen(fs_win)
     if is_android_app_id(app_id):
-        return _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"],
-                        timeout=WAYDROID_BACK_TIMEOUT_S)
+        pkg_before = ""
+        if pth_android is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
+            pkg_before = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
+            if not pkg_before and str(app_id or "").lower().startswith("waydroid."):
+                pkg_before = str(app_id).split(".", 1)[1].strip()
+        rc = _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"],
+                      timeout=WAYDROID_BACK_TIMEOUT_S)
+        if rc == 0 and wlrctl_bin is None and not os.environ.get("PTH_TEST") and _check_android_root_back(pkg_before):
+            app_key = f"android:{pkg_before}" if pkg_before else ""
+            if pth_waybar_nav is not None:
+                pth_waybar_nav._activate_launcher_action("nav-return-origin", str_param=app_key)
+        return rc
 
     if from_keybind:
         time.sleep(0.15)
     wt = wtype_bin or WTYPE
     if st == "empty" or app_id == LAUNCHER_APP_ID:
+        if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None and wtype_bin is None:
+            if pth_waybar_nav._activate_launcher_action("nav-back") == 0:
+                return 0
         return _run_cmd([wt, "-k", "Escape"], timeout=2.0)
     return _run_cmd([wt, "-M", "alt", "-k", "Left", "-m", "alt"], timeout=2.0)
+
+
+def _extract_source(args, default="waybar"):
+    for idx, tok in enumerate(args):
+        if tok == "--source" and idx + 1 < len(args):
+            return args[idx + 1]
+    return default
 
 
 def main(argv):
     if len(argv) >= 2 and argv[1] == "back":
         from_kb = "--from-keybind" in argv[2:]
-        return go_back(from_keybind=from_kb)
+        src = _extract_source(argv[2:], "keybind" if from_kb else "waybar")
+        return go_back(from_keybind=from_kb, source=src)
+    if len(argv) >= 2 and argv[1] == "home":
+        src = _extract_source(argv[2:], "waybar")
+        from_wh = "--from-wh" in argv[2:]
+        return go_home(source=src, from_wh=from_wh)
+    if len(argv) >= 2 and argv[1] == "minimize":
+        src = _extract_source(argv[2:], "titlebar")
+        return minimize_active(source=src)
+    if len(argv) >= 2 and argv[1] == "close":
+        src = _extract_source(argv[2:], "waybar")
+        return close_active(source=src)
     if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom"):
         return edge_gesture(argv[1].split("-", 1)[1])
-    print("Használat: nav.py back [--from-keybind] | edge-top | edge-bottom", file=sys.stderr)
+    print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom", file=sys.stderr)
     return 64
 
 

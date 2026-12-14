@@ -95,6 +95,8 @@ REQ_FILES=(
     "$APP/safe_mode.py"
     "$APP/launcher-watchdog.sh"
     "$APP/settings.py"
+    "$APP/event_log.py"
+    "$APP/navigation.py"
     "$APP/chromium_pwa.py"
     "$APP/pth_fwcfg.py"
     "$APP/android.py"
@@ -230,6 +232,7 @@ REQ_FILES=(
     "/etc/systemd/user/pi5-touch-home-launcher.service"
     "/usr/local/bin/pi5-touch-home-measure"
     "/usr/local/bin/pi5-touch-home-check"
+    "/usr/local/bin/pi5-touch-home-events"
     "/usr/local/bin/pi5-touch-home-uninstall"
 )
 MISS_FILES=0

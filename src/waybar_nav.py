@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import event_log as pth_event_log
 import settings as pth_settings
 import toplevels as pth_toplevels
 
@@ -183,29 +184,38 @@ def cmd_watch(kind):
     return 0
 
 
-def _activate_launcher_action(action):
+def _activate_launcher_action(action, str_param=None):
     try:
-        r = subprocess.run(
-            [
+        if str_param is not None:
+            cmd = [
+                "busctl", "--user", "call",
+                "io.pi5touchhome.Launcher",
+                "/io/pi5touchhome/Launcher",
+                "org.gtk.Actions", "Activate",
+                "sava{sv}", action, "1", "s", str(str_param), "0",
+            ]
+        else:
+            cmd = [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",
                 "/io/pi5touchhome/Launcher",
                 "org.gtk.Actions", "Activate",
                 "sava{sv}", action, "0", "0",
-            ],
-            capture_output=True, text=True, timeout=3.0,
-        )
+            ]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)
         return r.returncode
     except (OSError, subprocess.TimeoutExpired):
         return 1
 
 
 def cmd_switcher():
+    pth_event_log.log_event("bar", "click", "waybar", btn="switcher")
     return _activate_launcher_action("app-switcher")
 
 
 def cmd_quick_settings():
     """Megnyitja / bezárja a Gyorsbeállítások központot (OVERLAY réteg, az appok maradnak)."""
+    pth_event_log.log_event("bar", "click", "waybar", btn="quick")
     return _activate_launcher_action("quick-settings")
 
 

@@ -950,6 +950,70 @@ Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/displ
 - **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
 - **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad).
 
+---
+
+## Központi navigáció, több Android-app lerakása és fekete doboz napló
+
+### 1. Központi navigációs vezérlő (`src/navigation.py`)
+
+A launcher teljes navigációját egyetlen állapotgép (`NavigationState`) és GTK/Wayland/Android illesztő (`NavigationController`) irányítja. Minden belépési pont (Kezdőlap, dokk, Összes app, Appváltó, keresés, alsó sáv gombjai, ablakfejléc gombjai, Android-fejléc, szélről húzás) ezen megy keresztül; szétszórt `show("home")` hívások nincsenek.
+
+A vezérlő nyilvántartja:
+- a jelenlegi helyet (`current_place`: `home`, `apps`, `settings`, `app`),
+- a futó app indítási helyét (`origin`: `Origin(place, settings_path, scroll_y)`),
+- a `Beállítások` aloldal-útvonalát (`settings_path`),
+- az `Appváltó` nyitási előzményét (`switcher_open`, `switcher_prev_place`, `switcher_prev_app`),
+- és az `Összes app` utolsó görgetési pozícióját (`apps_scroll_y`).
+
+#### Állapot-átmenet táblázat
+
+| # | Kiinduló állapot | Esemény / gomb | Célállapot | Megjegyzés / `origin` szabály |
+|---|---|---|---|---|
+| 1 | Bármely képernyő / app | **Ház** (alsó sáv, `W-h`, alsó szélről húzás) | `home` | Minden aktív/háttérben lévő app-ablak lerakása (`minimize_all_app_windows`), Appváltó zárása, `origin` törlése. |
+| 2 | `home` | Dokk / csempe indítás | `app` | `origin = home`. |
+| 3 | `home` | Összes app gomb | `apps` | Keresőmező fókusz nélkül nyílik (OSK nem jön fel). |
+| 4 | `home` | Beállítások gomb | `settings` (`[]`) | Főoldal. |
+| 5 | `apps` | App indítása (Android / Linux / webapp) | `app` | `origin = apps (scroll_y = aktuális görgetés)`. A launcher nem ugrik `home`-ra. |
+| 6 | `apps` | **Vissza** | `home` | Egy szinttel vissza. |
+| 7 | `settings` (aloldal `["system", ...]`) | **Vissza** | `settings` (szülő) | Egy szinttel vissza a `settings_path` veremben. |
+| 8 | `settings` (gyökér `[]`) | **Vissza** | `home` | Beállítások bezárása, vissza a Kezdőlapra. |
+| 9 | `app` (`origin = apps`) | **Lerakás (`_`)** | `apps` | Az app a háttérben él tovább; több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); az `Összes app` ugyanazzal a `scroll_y` pozícióval tér vissza. |
+| 10 | `app` (`origin = apps`) | **Bezárás (`X`)** | `apps` | Csak az aktív app zárul be; a többi háttérben lévő app nem ugrik elő; vissza az `Összes app`-ba ugyanazzal a görgetéssel. |
+| 11 | `app` (`origin = home`) | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Vissza a Kezdőlapra; más háttérben lévő app nem ugrik elő. |
+| 12 | `app` (Android, mélyebb nézet) | **Vissza** | `app` | `waydroid shell input keyevent 4` az appnak; ha nem lépett ki a gyökeréből, elöl marad. |
+| 13 | `app` (Android, gyökéroldal) | **Vissza** | `origin` | Ha `mResumedActivity` üresre / Android-launcherre vált, a `nav.py` meghívja a `nav-return-origin` D-Bus műveletet → Waydroid lerakva, vissza az `origin`-re. |
+| 14 | `app` (Linux, ablak él) | **Vissza** | `app` | `Alt+Left` az appnak. |
+| 15 | `app` (Linux, ablak bezárult) | Ablak eltűnik | `origin` | A Wayland toplevel-figyelő észleli, hogy nincs aktív/fókuszált app, és az `origin`-re tér vissza (más app nem ugrik elő). |
+| 16 | `home` / `apps` / `settings` | **Appváltó** gomb | `switcher` | `switcher_prev_place` elmentve (`home` / `apps` / `settings` + `scroll_y`). |
+| 17 | `app` | **Appváltó** gomb | `switcher` | `switcher_prev_place = app`, `switcher_prev_app` elmentve. |
+| 18 | `switcher` | App kártya választása | `app` | Az aktivált app `origin`-je az Appváltó megnyitása előtti hely (`home`/`apps`/`settings` vagy előző futó app; ciklus vagy megszűnt app esetén szülő `origin` / `home`). |
+| 19 | `switcher` | **Vissza** vagy Appváltó bezárása | `switcher_prev_place` | Vissza oda, ahol az Appváltó megnyitása előtt voltunk. |
+| 20 | `switcher` | App kártya `X` gomb | `switcher` | Csak az adott app zárul be; az Appváltó nyitva marad és frissül. |
+| 21 | `app` (`origin` érvénytelen / megszűnt) | **Lerakás (`_`)** / **Bezárás (`X`)** / gyökér **Vissza** | `home` | Tartalék mindig a Kezdőlap (`fallback = home`). |
+| 22 | `apps` / `home` (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van, `origin` frissül; lerakásakor az előző háttér-app **nem** ugrik elő. |
+| 23 | Bármely `app` | Külső / CLI indítás (`--open N`, ismeretlen forrás) | `app` | `origin = home` alapértelmezett. |
+
+### 2. Egyablakos Waydroid (`multi_windows=false`) több-appos lerakás és fejléc
+
+- A Waydroid `multi_windows=false` módban egyetlen Wayland-felületet (`waydroid.*`) tart fenn, amelyen belül az Android-appok váltanak.
+- **Lerakás (`_`):** a `toplevels.py` többé nem támaszkodik vakon másik Wayland-kapcsolatból származó `handle_id`-re (ami 2. appnál elcsúszhatott), hanem azonosító + `app_id`/Android-osztály alapján keresi meg a látható Android-ablakot, és `minimize_all_app_windows()` hívással minden nem-launcher ablakot lerak (így a háttérben maradt appok sem ugranak elő). A futó Android-appok a `waydroid.open_packages` listában maradnak és az Appváltóban kártyaként látszanak.
+- **Bezárás (`X`):** `android.close_app(pkg, keep_hidden=True)` csak a megadott csomagot állítja le (`am force-stop`), eltávolítja a nyitottak közül, és a Waydroid felületet lerakja ahelyett, hogy egy másik háttér-appot automatikusan előrehozna.
+- **Android-fejléc szinkron:** az `AndroidHeader` figyeli a Wayland toplevel-változásokat és látható állapotban az `android-window.json` módosítását is, így mindig az éppen elöl lévő csomag nevét és ikonját mutatja.
+
+### 3. Képernyő-billentyűzet automatikus fókusz tiltása (`ds.tap_only_entry`)
+
+- **Gyökérok:** az `Összes app` megnyitásakor a `stack.set_visible_child_name("apps")` elvette a fókuszt a Kezdőlap gombjáról, és a GTK4 még a `set_focus(None)` előtt átadta az `apps_page.search_entry`-nek, ami egyszerre sütötte el a Wayland `text-input-v3` engedélyezést és a fókuszkezelő OSK-nyitását.
+- **Megoldás:** a `launcher._show_raw()` oldalváltás **előtt és után** törli a fókuszt (`win.set_focus(None)`), továbbá a `ds.tap_only_entry(entry)` segéd alaphelyzetben `can_focus=False` állapotban tartja magát a `Gtk.Entry`-t és a belső `Gtk.Text` widgetet is; csak közvetlen koppintásra (`GestureClick`, `CAPTURE`) engedélyezi a fókuszt, elhagyáskor pedig újra hatástalanítja. Ugyanezt a védelmet kapta az összes nem-jelszavas beviteli mező a Beállításokban és az Első indítás varázslóban is.
+
+### 4. „Fekete doboz” eseménynapló (`src/event_log.py`)
+
+- **Fájl:** `~/.cache/pi5-touch-home/events.log`, soronként egy JSON objektum (`{"ts", "mono", "cat", "ev", "data"}`), 2 MB-nál rotálva és `.1.gz`–`.3.gz`-be tömörítve (összesen legfeljebb néhány MB).
+- **Teljesítmény és SSD-védelem:** a launcherben háttérszálú, pufferelt író gyűjti az eseményeket (`2,0 s` vagy `16` sor után egyben `O_APPEND` kiírás), a rövid életű segédszkriptek közvetlenül fűznek hozzá `flock` alatt.
+- **Adatvédelem:** a `sanitize_data()` minden érzékeny kulcsot (`password`, `passwd`, `secret`, `token`, `ssid`, `psk`, `query`, `text`, `_pw`, `pw_` stb.) kiszűr; a billentyűzetnél kizárólag a megjelenés/eltűnés (`visible: true|false`) kerül be, gépelt szöveg soha.
+- **Kiolvasás és mentés:**
+  - `pi5-touch-home-events 07:10-07:15` (vagy `07:10–07:15`, `--last 10m`, `--cat nav`, `--json`)
+  - **Beállítások › Rendszer › „Hibanapló mentése”:** a `~/Könyvtár/hibanaplo-YYYYMMDD-HHMMSS.tar.gz` csomagba menti az `events.log` (+ rotált archívumok), `errors.log`, releváns `journalctl` és futó Waydroid esetén `logcat` kivonatot.
+
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
 ```

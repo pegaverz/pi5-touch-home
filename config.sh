@@ -135,6 +135,8 @@ install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 755 "$SRC/src/safe_mode.py" "$APP/safe_mode.py"
 install -m 755 "$SRC/src/launcher-watchdog.sh" "$APP/launcher-watchdog.sh"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
+install -m 755 "$SRC/src/event_log.py" "$APP/event_log.py"
+install -m 644 "$SRC/src/navigation.py" "$APP/navigation.py"
 install -m 644 "$SRC/src/chromium_pwa.py" "$APP/chromium_pwa.py"
 install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
@@ -245,6 +247,7 @@ done
 # Parancssori eszközök
 install -m 755 "$SRC/src/pi5-touch-home-measure" /usr/local/bin/pi5-touch-home-measure
 install -m 755 "$SRC/src/pi5-touch-home-check" /usr/local/bin/pi5-touch-home-check
+install -m 755 "$SRC/src/pi5-touch-home-events" /usr/local/bin/pi5-touch-home-events
 install -m 755 "$SRC/src/pi5-touch-home-uninstall" /usr/local/bin/pi5-touch-home-uninstall
 
 # Verzió a Rendszer oldalra: a verziókezelt VERSION fájl + opcionális .build-version / git HEAD.
@@ -560,6 +563,7 @@ if $B get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null |
 else
     V=true
 fi
+python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
 $B call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b "$V"
 EOF
 
@@ -598,7 +602,7 @@ fi
 W="${W:-1280}"
 H="${H:-720}"
 exec lisgd -d "$DEV" -w "$W" -h "$H" \
-    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back" \
+    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back --source gesture-left" \
     -g "1,DU,B,*,R,python3 /opt/pi5-touch-home/nav.py edge-bottom" \
     -g "1,UD,T,*,R,python3 /opt/pi5-touch-home/nav.py edge-top"
 EOF
@@ -679,7 +683,7 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
       </action>
     </item>
     <separator />
-    <item label="Kicsinyítés"><action name="Iconify" /></item>
+    <item label="Kicsinyítés"><action name="Execute" command="python3 /opt/pi5-touch-home/nav.py minimize --source menu" /></item>
   </menu>
 </openbox_menu>
 EOF
@@ -739,8 +743,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
         <query identifier="io.pi5touchhome.Launcher" />
         <then><action name="Focus" /></then>
       </action>
-      <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
-      <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
+      <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py home --from-wh --source keybind" />
     </keybind>
     <keybind key="W-BackSpace" overrideInhibition="yes">
       <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py back --from-keybind" />
@@ -751,14 +754,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <action name="If">
         <query identifier="io.pi5touchhome.Launcher" />
         <else>
-          <action name="If">
-            <query identifier="waydroid*" />
-            <then>
-              <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
-              <action name="Close" />
-            </then>
-            <else><action name="Close" /></else>
-          </action>
+          <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py close --source keybind" />
         </else>
       </action>
     </keybind>
@@ -810,19 +806,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     </context>
     <context name="Iconify">
       <mousebind button="Left" action="Click">
-        <action name="If">
-          <query identifier="waydroid*" />
-          <then>
-            <action name="Iconify" />
-            <action name="ForEach">
-              <query identifier="io.pi5touchhome.Launcher" />
-              <then><action name="Focus" /></then>
-            </action>
-            <action name="Execute" command="busctl --user call io.pi5touchhome.Launcher /io/pi5touchhome/Launcher org.gtk.Actions Activate sava{sv} home 0 0" />
-            <action name="Execute" command="busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false" />
-          </then>
-          <else><action name="Iconify" /></else>
-        </action>
+        <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py minimize --source titlebar" />
       </mousebind>
     </context>
     <context name="Maximize">
@@ -836,14 +820,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     </context>
     <context name="Close">
       <mousebind button="Left" action="Click">
-        <action name="If">
-          <query identifier="waydroid*" />
-          <then>
-            <action name="Execute" command="python3 /opt/pi5-touch-home/android.py close-active" />
-            <action name="Close" />
-          </then>
-          <else><action name="Close" /></else>
-        </action>
+        <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py close --source titlebar" />
       </mousebind>
     </context>
   </mouse>
@@ -908,10 +885,10 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "modules-right": ["custom/rotate", "custom/close", "custom/quick"],
 
   "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
-                       "on-click": "python3 /opt/pi5-touch-home/nav.py back" },
+                       "on-click": "python3 /opt/pi5-touch-home/nav.py back --source waybar" },
   "custom/home":     { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch home",
                        "return-type": "json", "format": "{}", "tooltip": false,
-                       "on-click": "wtype -M logo -k h -m logo" },
+                       "on-click": "python3 /opt/pi5-touch-home/nav.py home --source waybar" },
   "custom/switcher": { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
                        "return-type": "json", "format": "{}", "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
@@ -922,7 +899,7 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
                        "on-click": "python3 /opt/pi5-touch-home/android.py toggle-window" },
   "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
                        "return-type": "json", "format": "{}", "tooltip": false,
-                       "on-click": "wtype -M logo -k F4 -m logo" },
+                       "on-click": "python3 /opt/pi5-touch-home/nav.py close --source waybar" },
   "custom/quick":    { "format": "\u200b", "tooltip": false, "tooltip-format": "Gyorsbeállítások",
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }
 }

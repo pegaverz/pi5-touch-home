@@ -149,7 +149,8 @@ class TestWmTemplates(unittest.TestCase):
         self.assertIn("Move", acts(title))
         self.assertIn("ToggleMaximize", acts(title))
         self.assertIn("android.py maximize-btn", ET.tostring(self._ctx("Maximize"), encoding="unicode"))
-        self.assertIn("android.py close-active", ET.tostring(self._ctx("Close"), encoding="unicode"))
+        self.assertIn("nav.py close", ET.tostring(self._ctx("Close"), encoding="unicode"))
+        self.assertIn("nav.py minimize", ET.tostring(self._ctx("Iconify"), encoding="unicode"))
 
     def test_resize_snapping_and_launcher_unchanged(self):
         root = self._rc()

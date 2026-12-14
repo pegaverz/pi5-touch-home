@@ -1049,14 +1049,14 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "format": "\u200b",
             "tooltip": False,
             "tooltip-format": "Vissza",
-            "on-click": f"python3 {app_dir}/nav.py back",
+            "on-click": f"python3 {app_dir}/nav.py back --source waybar",
         },
         "custom/home": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch home",
             "return-type": "json",
             "format": "{}",
             "tooltip": False,
-            "on-click": "wtype -M logo -k h -m logo",
+            "on-click": f"python3 {app_dir}/nav.py home --source waybar",
         },
         "custom/switcher": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch switcher",
@@ -1085,7 +1085,7 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "return-type": "json",
             "format": "{}",
             "tooltip": False,
-            "on-click": "wtype -M logo -k F4 -m logo",
+            "on-click": f"python3 {app_dir}/nav.py close --source waybar",
         },
         "custom/quick": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch quick",
