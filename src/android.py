@@ -691,6 +691,113 @@ def _wait_waydroid_mapped(timeout_s=1.2):
         time.sleep(0.06)
 
 
+def is_app_drawn(pkg, timeout=2.0):
+    """Igaz, ha a kért Android-app valódi (nem Splash/Starting) ablaka elöl van és HAS_DRAWN."""
+    p = str(pkg or "").strip()
+    if not valid_package(p):
+        return True
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return True
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-drawn", p], timeout=timeout)
+    return rc == 0 and (out or "").strip() == "drawn"
+
+
+def wait_app_visual_ready(
+    pkg,
+    want_size=None,
+    *,
+    require_fullscreen=False,
+    timeout_s=8.0,
+    settle_ms=100,
+    check_drawn=True,
+    drawn_fallback_s=2.2,
+    cancel_ev=None,
+):
+    """Megvárja, amíg a Waydroid ablak végleges méretben van ÉS az app kirajzolta a tartalmát.
+
+    Visszaadja: (ready_bool, reason_str):
+      'drawn' | 'size_ready' | 'fallback' | 'cancelled' | 'timeout'
+    """
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True, "drawn"
+    try:
+        import toplevels as pth_toplevels
+    except Exception:
+        return True, "size_ready"
+
+    if want_size is None:
+        if require_fullscreen:
+            sw, sh, _dh = window_dimensions()
+            want_size = (sw, sh)
+        else:
+            cw, ch, _dh, _bh = client_dimensions()
+            want_size = (cw, ch)
+    want_w, want_h = int(want_size[0]), int(want_size[1])
+    want_pkg_aid = f"waydroid.{pkg}".lower() if valid_package(pkg) else ""
+
+    deadline = time.monotonic() + max(0.2, float(timeout_s))
+    size_ok_since = None
+    saw_no_proto = 0
+
+    while True:
+        if cancel_ev is not None and cancel_ev.is_set():
+            return False, "cancelled"
+
+        wins = pth_toplevels.list_windows()
+        wd_vis = [
+            w for w in wins
+            if pth_toplevels.is_android_app_id(w.get("app_id"))
+            and not w.get("minimized")
+            and bool(w.get("fullscreen")) == bool(require_fullscreen)
+        ]
+        # Ha több Waydroid ablak van és ismert a csomag, a célcsomag ablaka legyen elöl/aktív
+        target_vis = None
+        if wd_vis:
+            if want_pkg_aid:
+                target_vis = next(
+                    (w for w in wd_vis if str(w.get("app_id") or "").strip().lower() == want_pkg_aid),
+                    None,
+                )
+            if target_vis is None:
+                target_vis = next((w for w in wd_vis if w.get("active")), wd_vis[0])
+
+        size_ok = False
+        if target_vis is not None:
+            aid = target_vis.get("app_id")
+            sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.25)
+            if sz is None:
+                sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
+            if sz is None:
+                saw_no_proto += 1
+                if saw_no_proto >= 4:
+                    size_ok = True
+            elif abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
+                size_ok = True
+
+        now = time.monotonic()
+        if size_ok:
+            if size_ok_since is None:
+                size_ok_since = now
+            drawn_ok = (not check_drawn) or (not valid_package(pkg)) or is_app_drawn(pkg, timeout=1.5)
+            if drawn_ok:
+                reason = "drawn" if check_drawn else "size_ready"
+                if settle_ms > 0:
+                    end_settle = time.monotonic() + (settle_ms / 1000.0)
+                    while time.monotonic() < end_settle:
+                        if cancel_ev is not None and cancel_ev.is_set():
+                            return False, "cancelled"
+                        time.sleep(0.02)
+                return True, reason
+            if drawn_fallback_s > 0 and (now - size_ok_since) >= drawn_fallback_s:
+                return True, "fallback"
+        else:
+            size_ok_since = None
+
+        if now >= deadline:
+            return False, "timeout"
+        time.sleep(0.05)
+
+
 def _send_labwc_key(key):
     rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
     return rc == 0

@@ -868,28 +868,32 @@ class AppsPage:
         pth_event_log.log_event("ui", "tap", "apps_page", btn="app_tile", screen="apps", app_id=aid)
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            app_name = app.get_display_name() or app.get_name() or pkg
+            if hasattr(self.app, "launch_android_app"):
+                if hasattr(self.app, "nav") and self.app.nav is not None:
+                    self.app.nav.state.set_apps_scroll(scroll_y)
+
+                def _on_done(ok, msg):
+                    if ok:
+                        self._update_status_text(
+                            sum(1 for it in self._items if it["child"].get_visible()),
+                            self._total_count,
+                        )
+                    elif msg:
+                        self._set_status(msg)
+
+                self.app.launch_android_app(
+                    pkg,
+                    title=app_name,
+                    source="apps",
+                    btn=btn,
+                    on_progress=self._set_status,
+                    on_done=_on_done,
+                )
+                return
             app_key = pth_navigation.make_app_key("android", pkg)
             if hasattr(self.app, "nav") and self.app.nav is not None:
                 self.app.nav.note_app_launch(app_key, app_id=f"waydroid.{pkg}", package=pkg, source="apps", scroll_y=scroll_y)
-            if pth_android.is_fixed_window() and (
-                pth_android.find_existing_window(pkg) or pkg in pth_android.get_open_packages()
-            ):
-                def _activate_work():
-                    ok = pth_android.activate_existing_window(pkg)
-                    if not ok:
-                        ok, msg = pth_android.launch_app(pkg)
-                    else:
-                        msg = ""
-                    if ok:
-                        GLib.idle_add(lambda: (
-                            self.app.android_header.refresh() if getattr(self.app, "android_header", None) else None,
-                            False,
-                        )[1])
-                    else:
-                        GLib.idle_add(self._set_status, msg)
-
-                threading.Thread(target=_activate_work, daemon=True).start()
-                return
             self._set_status("Android indítása…")
             if btn is not None:
                 self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)

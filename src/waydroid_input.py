@@ -37,9 +37,15 @@ FS_POLL_S = 1.2
 FS_QUERY_TIMEOUT_S = 2.5
 FS_QUERY = ("dumpsys window displays 2>/dev/null | "
             "grep -E 'cur=|mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
+DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
+               "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
+DRAWN_QUERY_TIMEOUT_S = 1.5
+_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 _FS_RE = re.compile(r"\bmTopIsFullscreen=(true|false)\b")
 _FORCE_RE = re.compile(r"\bmForceShowSystemBars=(true|false)\b")
 _CUR_SZ_RE = re.compile(r"\bcur=(\d+)x(\d+)\b")
+_FOCUS_PKG_RE = re.compile(r"mCurrentFocus=Window\{[^\}]*\s+([A-Za-z][A-Za-z0-9_.-]*)/")
+_WIN_HDR_RE = re.compile(r"Window\s+#\d+\s+Window\{\S+\s+\S+\s+([^\}]+)\}")
 
 # Időkorlátok: a kliens (12 mp) mindig tovább vár, mint a démon egy kérésre adott legrosszabb válaszideje
 # (küldés + egy újraindított héjjal megismételt küldés), így nem küld kétszer Vissza-t.
@@ -227,6 +233,68 @@ def fs_line(state, size=None):
     if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
         return f"{base} sz={int(size[0])}x{int(size[1])}\n".encode("utf-8")
     return (base + "\n").encode("utf-8")
+
+
+def parse_focus_pkg(text):
+    """Kiolvassa az mCurrentFocus csomagnevét a dumpsys window windows kimenetéből."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    m = _FOCUS_PKG_RE.search(str(text or ""))
+    return m.group(1).strip() if m else ""
+
+
+def parse_window_drawn(text, pkg):
+    """Igaz, ha a kért csomag valódi (nem Splash/Starting) ablaka elöl van és HAS_DRAWN.
+
+    Ellenőrzi, hogy:
+      - ha van mCurrentFocus, az a kért csomagra (vagy annak ablakára) mutat,
+      - a csomaghoz tartozó Window blokk NEM 'Splash Screen' / 'Starting ',
+      - mDrawState=HAS_DRAWN, mHasSurface!=false, és mViewVisibility==0x0 (ha szerepel).
+    """
+    want = str(pkg or "").strip()
+    if not want:
+        return False
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    raw = str(text or "")
+    if not raw.strip():
+        return False
+
+    focus_pkg = parse_focus_pkg(raw)
+    if focus_pkg and focus_pkg != want:
+        return False
+
+    blocks = []
+    cur_name = None
+    cur_lines = []
+    for ln in raw.splitlines():
+        m = _WIN_HDR_RE.search(ln)
+        if m:
+            if cur_name is not None:
+                blocks.append((cur_name, "\n".join(cur_lines)))
+            cur_name = m.group(1).strip()
+            cur_lines = [ln]
+        elif cur_name is not None:
+            cur_lines.append(ln)
+    if cur_name is not None:
+        blocks.append((cur_name, "\n".join(cur_lines)))
+
+    for wname, body in blocks:
+        low = wname.lower()
+        if "splash screen" in low or low.startswith("starting "):
+            continue
+        if f"{want}/" not in wname and wname != want:
+            continue
+        if "mDrawState=HAS_DRAWN" not in body:
+            continue
+        if "mHasSurface=false" in body:
+            continue
+        if "mViewVisibility=" in body and "mViewVisibility=0x0" not in body:
+            continue
+        if "isReadyForDisplay()=false" in body:
+            continue
+        return True
+    return False
 
 
 def _close_proc(proc):
@@ -418,6 +486,43 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                     next_poll = 0.0
                     last_req = time.monotonic()
                     continue
+                if action.startswith("drawn "):
+                    pkg = action.split(" ", 1)[1].strip()
+                    if not _PKG_RE.fullmatch(pkg):
+                        try:
+                            conn.sendall(b"err\n")
+                        except OSError:
+                            pass
+                        continue
+                    last_req = time.monotonic()
+                    if state_fn() != "RUNNING":
+                        try:
+                            conn.sendall(b"frozen\n")
+                        except OSError:
+                            pass
+                        continue
+                    wlock = _shared_lock(0.4) if real else None
+                    if real and fcntl is not None and wlock is None:
+                        try:
+                            conn.sendall(b"wait\n")
+                        except OSError:
+                            pass
+                        continue
+                    try:
+                        out = _run_in_shell(proc, DRAWN_QUERY, DRAWN_QUERY_TIMEOUT_S)
+                        if out is None:
+                            _close_proc(proc)
+                            proc = _spawn_shell(attach_argv)
+                            out = _run_in_shell(proc, DRAWN_QUERY, DRAWN_QUERY_TIMEOUT_S)
+                    finally:
+                        if wlock is not None:
+                            os.close(wlock)
+                    resp_b = b"drawn\n" if (out is not None and parse_window_drawn(out, pkg)) else b"wait\n"
+                    try:
+                        conn.sendall(resp_b)
+                    except OSError:
+                        pass
+                    continue
                 code = KEYCODES.get(action)
                 if not code:
                     try:
@@ -608,14 +713,67 @@ def watch_fullscreen(sock_path=SOCK_PATH, state_fn=None, out=None):
     return 0
 
 
+def query_drawn(pkg, sock_path=SOCK_PATH, state_fn=None, timeout=2.0):
+    """Lekérdezi a tartós démonon át, hogy a kért Android csomag ablaka kirajzolódott-e.
+
+    Nem ébreszt fagyasztott konténert. Kiírja: 'drawn' | 'wait' | 'frozen' | 'err'.
+    """
+    p = str(pkg or "").strip()
+    if not _PKG_RE.fullmatch(p):
+        return 64
+    state_fn = state_fn or container_state
+    if state_fn() != "RUNNING":
+        print("frozen")
+        return 0
+
+    def _ask():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(sock_path)
+            s.sendall(f"drawn {p}\n".encode("utf-8"))
+            return s.recv(64).decode("utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        finally:
+            s.close()
+
+    ans = _ask()
+    if ans is None:
+        try:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "daemon"],
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
+            )
+        except OSError:
+            print("err")
+            return 1
+        deadline = time.monotonic() + 1.5
+        while ans is None and time.monotonic() < deadline:
+            time.sleep(0.03)
+            if os.path.exists(sock_path):
+                ans = _ask()
+    if ans in ("drawn", "wait", "frozen"):
+        print(ans)
+        return 0
+    print("err")
+    return 1
+
+
 def main(argv):
     if len(argv) == 2 and argv[1] == "daemon":
         return run_daemon()
     if len(argv) == 2 and argv[1] == "watch-fs":
         return watch_fullscreen()
+    if len(argv) == 3 and argv[1] == "drawn":
+        return query_drawn(argv[2])
     if len(argv) == 3 and argv[1] == "send" and argv[2] in KEYCODES:
         return send_action(argv[2])
-    print("Használat: waydroid_input.py send back | watch-fs | daemon", file=sys.stderr)
+    print("Használat: waydroid_input.py send back | watch-fs | drawn PKG | daemon", file=sys.stderr)
     return 64
 
 

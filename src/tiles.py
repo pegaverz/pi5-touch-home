@@ -661,6 +661,9 @@ class TilesManager:
                     cmd = self.m.APPS[index][2]
                     if isinstance(cmd, list) and len(cmd) >= 4:
                         pkg = str(cmd[3])
+                if hasattr(self.app, "launch_android_app") and pkg:
+                    self.app.launch_android_app(pkg, title=name, source="home", btn=btn)
+                    return
                 if hasattr(self.app, "nav") and self.app.nav is not None and pkg:
                     self.app.nav.note_app_launch(
                         pth_navigation.make_app_key("android", pkg),
@@ -668,17 +671,6 @@ class TilesManager:
                         package=pkg,
                         source="home",
                     )
-                if pth_android.is_fixed_window() and (
-                    pth_android.find_existing_window(pkg) or pkg in pth_android.get_open_packages()
-                ):
-                    def _activate_work():
-                        if not pth_android.activate_existing_window(pkg):
-                            pth_android.launch_app(pkg)
-                        if getattr(self.app, "android_header", None) is not None:
-                            GLib.idle_add(self.app.android_header.refresh)
-
-                    threading.Thread(target=_activate_work, daemon=True).start()
-                    return
                 self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
                 def work():

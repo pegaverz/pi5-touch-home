@@ -778,8 +778,13 @@ class AppSwitcher:
         )
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.activate_from_switcher(entry)
-        self.close(notify_nav=False)
         pkg = str(entry.get("android_pkg") or "").strip()
+        if pkg and pth_android.is_fixed_window() and hasattr(self.app, "launch_android_app"):
+            # Előbb a splash (takarás), utána az Appváltó bezárása -> nincs villanó kocka
+            self.app.launch_android_app(pkg, title=entry.get("title") or "", source="switcher")
+            self.close(notify_nav=False, immediate=True)
+            return
+        self.close(notify_nav=False, immediate=True)
         if pkg and pth_android.is_fixed_window():
             def _switch():
                 if not pth_android.activate_existing_window(pkg):
@@ -852,7 +857,7 @@ class AppSwitcher:
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
 
-    def close(self, notify_nav=True):
+    def close(self, notify_nav=True, immediate=False):
         was_vis = self.visible
         self.visible = False
         self.backdrop.remove_css_class("is-open")

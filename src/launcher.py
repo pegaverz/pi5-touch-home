@@ -281,6 +281,7 @@ def _optional_import(mod_name):
 
 _PERF_T_MOD0 = time.perf_counter()
 pth_android_header = _optional_import("android_header")
+pth_android_splash = _optional_import("android_splash")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
@@ -1410,6 +1411,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "mpris", None) and self.mpris.stop(),
             lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
+            lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
             lambda: (
                 getattr(self, "brightness_ctl", None)
                 and getattr(self.brightness_ctl, "gamma", None)
@@ -1578,6 +1580,14 @@ class Launcher(Gtk.Application):
             self.nav.open_settings(param.get_string(), reason="dbus")
             if (param and param.get_string()) else self.nav.show_page("settings", reason="dbus")))
         self.add_action(settings_act)
+        splash_act = Gio.SimpleAction.new("android-splash", GLib.VariantType.new("s"))
+        splash_act.connect("activate", lambda _a, param: (
+            param and self._handle_android_splash_action(param.get_string())))
+        self.add_action(splash_act)
+        launch_andr_act = Gio.SimpleAction.new("launch-android", GLib.VariantType.new("s"))
+        launch_andr_act.connect("activate", lambda _a, param: (
+            param and self.launch_android_app(param.get_string(), source="dbus")))
+        self.add_action(launch_andr_act)
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False,
                                transition_type=Gtk.StackTransitionType.CROSSFADE,
                                transition_duration=120)
@@ -1665,6 +1675,14 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.android_header = None
+        self.android_splash = None
+        self._android_launch_cancel = None
+        if pth_android_splash is not None:
+            try:
+                self.android_splash = pth_android_splash.AndroidSplash(self)
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.android_splash = None
         self.mpris = None
         if pth_mpris is not None:
             try:
@@ -2164,6 +2182,8 @@ class Launcher(Gtk.Application):
             self.toast.set_theme(ds_theme)
         if getattr(self, "android_header", None) is not None:
             self.android_header.set_theme(ds_theme)
+        if getattr(self, "android_splash", None) is not None:
+            self.android_splash.set_theme(ds_theme)
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._sync_waybar_style(ds_theme, preset)
         c = pth_theme.build_palette(ground, preset)
@@ -2219,6 +2239,8 @@ class Launcher(Gtk.Application):
             self.quick_settings.set_animations(on)
         if getattr(self, "toast", None) is not None:
             self.toast.set_animations(on)
+        if getattr(self, "android_splash", None) is not None:
+            self.android_splash.set_animations(on)
         if self.win:
             if on:
                 self.win.remove_css_class("no-anim")
@@ -2245,6 +2267,138 @@ class Launcher(Gtk.Application):
         """Szinkronizálja a fix módú Android fejlécet a beállítással."""
         if getattr(self, "android_header", None) is not None:
             self.android_header.sync_enabled()
+
+    def _handle_android_splash_action(self, cmd):
+        """D-Bus vezérlés teljes képernyő / külső átmeneti takaráshoz."""
+        splash = getattr(self, "android_splash", None)
+        if splash is None:
+            return
+        c = str(cmd or "").strip().lower()
+        if c == "fs_enter":
+            splash.show_transition("fs_enter")
+            if getattr(self, "android_header", None) is not None:
+                self.android_header.hide_immediate()
+        elif c == "fs_exit":
+            splash.show_transition("fs_exit")
+        elif c == "ready":
+            def _rev():
+                if splash.sm.mode == "fs_exit" and getattr(self, "android_header", None) is not None:
+                    rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
+                    self.android_header.reveal_for_package(rt_pkg)
+            splash.reveal(on_reveal=_rev, reason="dbus_ready")
+        elif c == "cancel":
+            splash.cancel()
+
+    def _resolve_android_title(self, pkg, title=None):
+        t = str(title or "").strip()
+        if t:
+            return t
+        for tile in (SETTINGS.get("tiles") or []):
+            if tile.get("type") == "android" and str(tile.get("package") or "").strip() == pkg and tile.get("name"):
+                return str(tile["name"])
+        return pth_android.display_name_for(pkg, pkg)
+
+    def launch_android_app(self, pkg, title=None, source="home", btn=None, on_progress=None, on_done=None):
+        """Központi Android-indítás/váltás/visszahozás indítóképpel és szinkron fejléccel."""
+        pkg = str(pkg or "").strip()
+        if not pkg or not pth_android.valid_package(pkg):
+            if callable(on_done):
+                on_done(False, "Érvénytelen Android csomagnév")
+            return
+        disp_title = self._resolve_android_title(pkg, title)
+        fixed = pth_android.is_fixed_window()
+
+        if hasattr(self, "nav") and self.nav is not None and source != "switcher":
+            self.nav.note_app_launch(
+                pth_navigation.make_app_key("android", pkg),
+                app_id=f"waydroid.{pkg}",
+                package=pkg,
+                source=source,
+            )
+
+        # Előző folyamatban lévő indítás megszakítása
+        prev_cancel = getattr(self, "_android_launch_cancel", None)
+        if prev_cancel is not None:
+            prev_cancel.set()
+        cancel_ev = threading.Event()
+        self._android_launch_cancel = cancel_ev
+
+        existing = pth_android.find_existing_window(pkg) if fixed else None
+        open_pkgs = pth_android.get_open_packages() if fixed else []
+        if existing is not None:
+            mode = "resume"
+        elif pkg in open_pkgs or open_pkgs:
+            mode = "switch"
+        else:
+            mode = "launch"
+
+        splash = getattr(self, "android_splash", None) if fixed else None
+        sgen = None
+        if splash is not None:
+            sgen = splash.show_app(pkg, disp_title, mode=mode, timeout_s=8.0)
+        if btn is not None and mode == "launch":
+            self.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
+
+        def _prog(msg):
+            if cancel_ev.is_set():
+                return
+            if splash is not None and sgen is not None:
+                GLib.idle_add(lambda m=msg, g=sgen: (splash.set_subtitle(g, m), False)[1])
+            if callable(on_progress):
+                GLib.idle_add(lambda m=msg: (on_progress(m), False)[1])
+
+        def work():
+            ok = False
+            msg = ""
+            cw, ch, _dh, _bh = pth_android.client_dimensions()
+            want_sz = (cw, ch)
+            if fixed and mode == "resume":
+                ok = pth_android.activate_existing_window(pkg)
+                if not ok:
+                    ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
+                if ok and not cancel_ev.is_set():
+                    pth_android.wait_app_visual_ready(
+                        pkg, want_size=want_sz, require_fullscreen=False,
+                        timeout_s=4.0, settle_ms=60, check_drawn=False, cancel_ev=cancel_ev,
+                    )
+            else:
+                st_before = pth_android._fast_container_state() if fixed else pth_android.detailed_status()
+                if st_before == "stopped" and splash is not None and sgen is not None:
+                    GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 65.0), False)[1])
+                ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
+                if ok and fixed and not cancel_ev.is_set():
+                    if st_before == "stopped" and splash is not None and sgen is not None:
+                        GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 8.0), False)[1])
+                    pth_android.wait_app_visual_ready(
+                        pkg, want_size=want_sz, require_fullscreen=False,
+                        timeout_s=7.5, settle_ms=100, check_drawn=True, cancel_ev=cancel_ev,
+                    )
+
+            def finish():
+                if btn is not None and mode == "launch":
+                    self.finish_tile_launch(btn, None if ok else msg)
+                if cancel_ev.is_set():
+                    if callable(on_done):
+                        on_done(False, "")
+                    return False
+                if ok:
+                    if splash is not None and sgen is not None:
+                        def _reveal_hdr():
+                            if getattr(self, "android_header", None) is not None:
+                                self.android_header.reveal_for_package(pkg)
+                        splash.reveal(sgen, on_reveal=_reveal_hdr, reason=mode)
+                    elif getattr(self, "android_header", None) is not None:
+                        self.android_header.refresh()
+                else:
+                    if splash is not None and sgen is not None:
+                        splash.abort(sgen, toast_msg=msg or f"Nem sikerült megnyitni: {disp_title}")
+                if callable(on_done):
+                    on_done(ok, msg)
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def sync_nav_state(self, notify=True):
         """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó / Gyorsbeállítások)."""

@@ -639,10 +639,23 @@ class NavigationController:
         self._focus_launcher_window()
         self.persist_state()
 
+    def _cancel_android_splash(self):
+        ev = getattr(self.app, "_android_launch_cancel", None)
+        if ev is not None:
+            ev.set()
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None:
+            splash.cancel()
+
     def _activate_app_dest(self, dest):
         app_key = str(dest.get("app_key") or "")
         pkg = str(dest.get("package") or "")
         aid = str(dest.get("app_id") or "")
+        if app_key.startswith("android:") and pth_android.is_fixed_window() and hasattr(self.app, "launch_android_app"):
+            p = pkg or app_key.split(":", 1)[1]
+            self.app.launch_android_app(p, source="switcher")
+            self.persist_state()
+            return
 
         def work():
             if app_key.startswith("android:"):
@@ -661,6 +674,7 @@ class NavigationController:
 
     # ---- nyilvános hívási pontok ----
     def go_home(self, reason="home_btn", minimize_windows=True):
+        self._cancel_android_splash()
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
@@ -723,6 +737,7 @@ class NavigationController:
         self.persist_state()
 
     def on_switcher_open(self):
+        self._cancel_android_splash()
         if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
             self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
         fg = self._detect_foreground_app()
@@ -751,6 +766,7 @@ class NavigationController:
         self.persist_state()
 
     def minimize_active(self, source="ui"):
+        self._cancel_android_splash()
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
@@ -785,6 +801,7 @@ class NavigationController:
             self.app.m.set_osk_visible(False)
 
     def close_active(self, source="ui"):
+        self._cancel_android_splash()
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0

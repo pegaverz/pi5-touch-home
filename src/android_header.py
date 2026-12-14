@@ -364,9 +364,9 @@ class AndroidHeader:
     def set_theme(self, _theme=None):
         self._paint_colors()
 
-    def _update_content(self, win):
+    def _update_content(self, win, force_pkg=""):
         cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
-        rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
+        rt_pkg = str(force_pkg or "").strip() or str((pth_android.get_runtime_state() or {}).get("package") or "")
         info = header_info(win, active_pkg=rt_pkg, cfg=cfg)
         self.title_lbl.set_text(info["title"])
         icon_key = info["package"] or info["app_id"]
@@ -395,11 +395,13 @@ class AndroidHeader:
         self.icon_slot.append(ic.widget)
 
     def _on_fullscreen(self, *_):
-        """Teljes képernyő gomb: ugyanaz a bevált út (W-A-f → W-A-0 + set_fullscreen)."""
+        """Teljes képernyő gomb: rövid takarással W-A-f → W-A-0 + set_fullscreen."""
         w = self._active_win
         if w is None:
             return
         pth_event_log.log_event("ui", "tap", "android_header", btn="fullscreen", screen="android_header")
+        splash = getattr(self.app, "android_splash", None)
+        sgen = splash.show_transition("fs_enter") if splash is not None else None
         if self.win is not None:
             self.win.set_visible(False)
             self.visible = False
@@ -416,8 +418,46 @@ class AndroidHeader:
             pth_toplevels.activate_window(w)
             pth_android.prepare_fullscreen_geometry(wait_s=0.4)
             pth_toplevels.set_window_fullscreen(w, on=True)
+            sw, sh, _dh = pth_android.window_dimensions()
+            pth_android.wait_app_visual_ready(
+                "",
+                want_size=(sw, sh),
+                require_fullscreen=True,
+                timeout_s=2.0,
+                settle_ms=60,
+                check_drawn=False,
+            )
+            if splash is not None and GLib is not None:
+                GLib.idle_add(lambda: (splash.reveal(sgen, reason="fs_enter"), False)[1])
 
         threading.Thread(target=work, daemon=True).start()
+
+    def reveal_for_package(self, pkg=""):
+        """Az indítókép ALATT szinkronban megjeleníti a fejlécet a kért Android-csomaghoz."""
+        if not self._layer_mode or self.win is None or not self._enabled:
+            return
+        wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
+        w, self._last_top_key = resolve_header_window(
+            self._enabled,
+            wins,
+            last_top_key=self._last_top_key,
+            switcher_open=False,
+            qs_open=False,
+        )
+        if w is None:
+            # Tartalék: ha a Wayland esemény 10 ms-t késik, szintetikus dict-tel is frissítünk
+            aid = f"waydroid.{pkg}" if pkg else "Waydroid"
+            w = {"app_id": aid, "title": "", "minimized": False, "fullscreen": False, "active": True}
+        self._active_win = w
+        self._update_content(w, force_pkg=pkg)
+        try:
+            self._last_rt_mtime = os.stat(pth_android._runtime_state_path()).st_mtime_ns
+        except OSError:
+            self._last_rt_mtime = 0
+        if not self.visible:
+            self.win.set_visible(True)
+            self.visible = True
+        self._start_rt_poll()
 
     def hide_immediate(self):
         """Azonnali vizuális elrejtés (lerakás/bezárás/Ház gomb pillanatában)."""
@@ -565,6 +605,9 @@ class AndroidHeader:
 
     def refresh(self, wins=None):
         if not self._layer_mode or self.win is None:
+            return
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None and splash.is_blocking_header():
             return
         sw_open = bool(getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible())
         qs_open = bool(getattr(self.app, "quick_settings", None) and self.app.quick_settings.is_visible())

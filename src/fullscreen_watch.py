@@ -320,6 +320,24 @@ class _Stream:
         self.proc = None
 
 
+def _signal_splash(cmd):
+    if os.environ.get("PTH_TEST"):
+        return
+    try:
+        subprocess.run(
+            [
+                "busctl", "--user", "call",
+                "io.pi5touchhome.Launcher",
+                "/io/pi5touchhome/Launcher",
+                "org.gtk.Actions", "Activate",
+                "sava{sv}", "android-splash", "1", "s", str(cmd), "0",
+            ],
+            capture_output=True, text=True, timeout=1.5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def enter_android_fullscreen(cli, win):
     """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra).
 
@@ -328,6 +346,10 @@ def enter_android_fullscreen(cli, win):
     """
     if win is None:
         return False
+    use_splash = (not os.environ.get("PTH_TEST")) and pth_android.is_fixed_window()
+    if use_splash:
+        _signal_splash("fs_enter")
+        time.sleep(0.04)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
         if pth_android.prepare_fullscreen_geometry(wait_s=0.4):
@@ -339,19 +361,39 @@ def enter_android_fullscreen(cli, win):
                     except Exception:
                         pass
                 time.sleep(0.05)
-    return cli.set_fullscreen(win["id"], on=True)
+    ok = cli.set_fullscreen(win["id"], on=True)
+    if use_splash:
+        sw, sh, _dh = pth_android.window_dimensions()
+        pth_android.wait_app_visual_ready(
+            "", want_size=(sw, sh), require_fullscreen=True,
+            timeout_s=1.8, settle_ms=60, check_drawn=False,
+        )
+        _signal_splash("ready")
+    return ok
 
 
 def exit_android_fullscreen(cli, win):
     """Kilép a teljes képernyőből és visszaállítja a mentett vagy fix ablakméretet."""
     if win is None:
         return False
+    use_splash = (not os.environ.get("PTH_TEST")) and pth_android.is_fixed_window()
+    if use_splash:
+        _signal_splash("fs_exit")
+        time.sleep(0.04)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
     ok = cli.set_fullscreen(win["id"], on=False)
     if ok and not os.environ.get("PTH_TEST"):
         time.sleep(0.1)
         pth_android.restore_window_mode()
+        if use_splash:
+            cw, ch, _dh, _bh = pth_android.client_dimensions()
+            pth_android.wait_app_visual_ready(
+                "", want_size=(cw, ch), require_fullscreen=False,
+                timeout_s=1.8, settle_ms=60, check_drawn=False,
+            )
+    if use_splash:
+        _signal_splash("ready")
     return ok
 
 
