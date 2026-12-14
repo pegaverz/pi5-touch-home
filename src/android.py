@@ -676,8 +676,6 @@ def _apply_labwc_mode(mode, home_dir=None):
 def prepare_fullscreen_geometry(wait_s=0.4):
     """Teljes képernyő előtt az egyetlen Waydroid ablakot két lépésben (W-A-f → W-A-0)
     UnMaximize + (0,0) + W×H-ra állítja és megvárja a valós toplevel méretét."""
-    if is_fixed_window():
-        return False
     _stop_splitter()
     touch_runtime_state()
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -703,7 +701,11 @@ def prepare_fullscreen_geometry(wait_s=0.4):
 def restore_window_mode(home_dir=None):
     """Teljes képernyőből kilépve visszaállítja az Android ablak mentett méretét."""
     if is_fixed_window(home_dir=home_dir):
-        return True
+        if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+            return True
+        if not _labwc_keys_safe(wait_s=0.3):
+            return False
+        return _send_labwc_key("x")
     st = get_runtime_state(home_dir)
     mode = st.get("mode")
     if mode not in ("landscape", "portrait", "split_left", "split_right"):

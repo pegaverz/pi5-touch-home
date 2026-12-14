@@ -271,11 +271,12 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
     return pw, client_h, px_x
 
 
-def android_keybinds_xml(w, h, dock_h, bar_h=54):
+def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1):
     """labwc billentyűparancsok az egyetlen Waydroid ablak fekvő/álló/teljes képernyő váltásához."""
     pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
     ww = max(240, int(w))
     ch_nudge = max(200, int(client_h) - 4)
+    fixed_ch = max(200, int(h) - int(dock_h) - max(0, int(bar_h)) - max(0, int(border_px or 0)))
     fw, fh = max(240, int(w)), max(200, int(h))
     fh_nudge = max(200, fh - 4)
     return (
@@ -342,6 +343,16 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54):
         '          <action name="UnMaximize" />\n'
         f'          <action name="ResizeTo" width="{pw}" height="{client_h}" />\n'
         f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
+        '        </then>\n'
+        '      </action>\n'
+        '    </keybind>\n'
+        '    <keybind key="W-A-x" overrideInhibition="yes">\n'
+        '      <action name="ForEach">\n'
+        '        <query identifier="waydroid*" />\n'
+        '        <then>\n'
+        '          <action name="UnMaximize" />\n'
+        '          <action name="MoveTo" x="0" y="0" />\n'
+        f'          <action name="ResizeTo" width="{ww}" height="{fixed_ch}" />\n'
         '        </then>\n'
         '      </action>\n'
         '    </keybind>'
@@ -741,7 +752,8 @@ def generate(s, factor, width=None, height=None):
         rc_xml = re.sub(r'<range inner="(\d+)" outer="(\d+)" />',
                         lambda m: f'<range inner="{px(int(m.group(1)), s)}" outer="{px(int(m.group(2)), s)}" />',
                         rc_xml)
-        android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h)
+        border_px = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
+        android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
         split_kb = split_keybinds_xml(s, w, h, dock_h, bar_h)
         if split_kb:
             android_kb = android_kb + "\n" + split_kb
@@ -750,7 +762,6 @@ def generate(s, factor, width=None, height=None):
             android_kb = android_kb + "\n" + osk_kb
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
-        border_px = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
         if "<!--ANDROID-WINDOW-RULES-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-WINDOW-RULES-->", android_rules)

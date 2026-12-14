@@ -323,13 +323,11 @@ class _Stream:
 def enter_android_fullscreen(cli, win):
     """Teljes képernyőre teszi az Android ablakot (0,0-tól W×H-ra).
 
-    Fix módban közvetlen set_fullscreen hívás (a labwc deklaratívan kezeli); régi módban
-    előzetes kétlépéses előkészítés, hogy a labwc ne tartsa meg a címsor / álló eltolást.
+    Előzetes kétlépéses előkészítés (W-A-f → W-A-0), hogy a labwc ne tartsa meg
+    az ablakfejléc / álló mód eltolását teljes képernyőben.
     """
     if win is None:
         return False
-    if pth_android.is_fixed_window():
-        return cli.set_fullscreen(win["id"], on=True)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
         if pth_android.prepare_fullscreen_geometry(wait_s=0.4):
@@ -345,11 +343,9 @@ def enter_android_fullscreen(cli, win):
 
 
 def exit_android_fullscreen(cli, win):
-    """Kilép a teljes képernyőből és visszaállítja a mentett ablakmódot."""
+    """Kilép a teljes képernyőből és visszaállítja a mentett vagy fix ablakméretet."""
     if win is None:
         return False
-    if pth_android.is_fixed_window():
-        return cli.set_fullscreen(win["id"], on=False)
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
     ok = cli.set_fullscreen(win["id"], on=False)
