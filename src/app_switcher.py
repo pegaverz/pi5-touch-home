@@ -827,11 +827,13 @@ class AppSwitcher:
         head.append(self._resolve_icon_widget(e, 26))
 
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1), hexpand=True, valign=Gtk.Align.CENTER)
-        title_row = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
+        title_row = Gtk.Box(spacing=dp(6), hexpand=True, valign=Gtk.Align.CENTER)
         if e["active"]:
             dot = Gtk.Box(css_classes=["ds-card-dot"], valign=Gtk.Align.CENTER)
             title_row.append(dot)
-        title_row.append(pth_ds.label(e["title"], ("ds-card-title",), xalign=0.0))
+        t_lbl = pth_ds.label(e["title"], ("ds-card-title",), xalign=0.0)
+        t_lbl.set_hexpand(True)
+        title_row.append(t_lbl)
         txt.append(title_row)
 
         meta_row = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
