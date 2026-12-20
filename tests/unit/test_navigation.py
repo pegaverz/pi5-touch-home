@@ -482,6 +482,69 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
         self.assertEqual(ctl.state.launcher_page, "apps")
         self.assertEqual(calls, [("show", "apps")])
 
+    def test_minimize_and_back_for_apps_and_home_origins(self):
+        cases = [
+            ("apps", "win:chromium", "chromium", "", [{"id": 1, "app_id": "chromium", "title": "C", "active": True, "minimized": False}], [], {}, "home"),
+            ("apps", "android:com.google.android.youtube", "waydroid.com.google.android.youtube", "com.google.android.youtube", [{"id": 2, "app_id": "waydroid.com.google.android.youtube", "title": "YT", "active": True, "minimized": False}], ["com.google.android.youtube"], {"package": "com.google.android.youtube"}, "home"),
+            ("home", "win:chromium", "chromium", "", [{"id": 1, "app_id": "chromium", "title": "C", "active": True, "minimized": False}], [], {}, "noop_home"),
+            ("home", "android:com.google.android.youtube", "waydroid.com.google.android.youtube", "com.google.android.youtube", [{"id": 2, "app_id": "waydroid.com.google.android.youtube", "title": "YT", "active": True, "minimized": False}], ["com.google.android.youtube"], {"package": "com.google.android.youtube"}, "noop_home"),
+        ]
+        for origin, app_key, app_id, pkg, vis, open_pkgs, rt, expected_back in cases:
+            with self.subTest(origin=origin, app_key=app_key):
+                ctl, _sw, app, calls = self._make_ctl(switcher_visible=False, overlay=None)
+                app.apps_page = None
+                app.tiles_mgr = None
+                app.power_menu = None
+                app.vol_popover = None
+                app.quick_settings = None
+                app.app_switcher = None
+                app.settings_frame = None
+                app.first_run = None
+                app.alarm_on = False
+                app.stack = mock.MagicMock()
+                app.stack.get_visible_child_name.side_effect = lambda _c=ctl: _c.state.launcher_page
+                app._toplevel_monitor_wins = vis
+                with mock.patch.dict(os.environ, {"PTH_TEST": "1"}), \
+                     mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
+                     mock.patch.object(nav.pth_android, "get_open_packages", return_value=open_pkgs), \
+                     mock.patch.object(nav.pth_android, "get_runtime_state", return_value=rt):
+                    if origin == "apps":
+                        ctl.show_page("apps", push=True, reason="ui")
+                    ctl.note_app_launch(app_key, app_id=app_id, package=pkg, source=origin, scroll_y=120.0 if origin == "apps" else None)
+                    ctl.on_windows_changed(vis)
+                    ctl.minimize_active(source="titlebar")
+                    # Lerakás utáni késői minimized=True esemény ne rontsa el a célt
+                    ctl.on_windows_changed([dict(vis[0], active=False, minimized=True)])
+                    self.assertEqual(ctl.state.launcher_page, origin)
+                    self.assertIsNone(ctl.state.active_app)
+                    ctl.handle_launcher_back(reason="waybar")
+                    if expected_back == "home":
+                        self.assertEqual(ctl.state.launcher_page, "home")
+                        self.assertEqual(calls[-1], ("show", "home"))
+                    else:
+                        self.assertEqual(ctl.state.launcher_page, "home")
+
+    def test_switcher_open_after_external_minimize_uses_launcher_place(self):
+        ctl, _sw, app, _calls = self._make_ctl(switcher_visible=False, overlay=None)
+        app.apps_page = None
+        vis = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": True, "minimized": False}]
+        minimized = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": False, "minimized": True}]
+        with mock.patch.dict(os.environ, {"PTH_TEST": "1"}), \
+             mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
+             mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
+             mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
+            ctl.show_page("apps", push=True, reason="ui")
+            ctl.note_app_launch("win:chromium", app_id="chromium", source="apps", scroll_y=200.0)
+            app._toplevel_monitor_wins = vis
+            ctl.on_windows_changed(vis)
+            app._toplevel_monitor_wins = minimized
+            ctl.on_windows_changed(minimized)
+            # Nincs látható előtér-app, tehát a pre_switcher_place az Összes app legyen
+            ctl.on_switcher_open()
+        self.assertEqual(ctl.state.pre_switcher_place["kind"], "launcher")
+        self.assertEqual(ctl.state.pre_switcher_place["page"], "apps")
+        self.assertAlmostEqual(ctl.state.pre_switcher_place["scroll_y"], 200.0)
+
 
 if __name__ == "__main__":
     unittest.main()

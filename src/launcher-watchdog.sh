@@ -17,8 +17,46 @@ SAFE_MODE_PY="${PTH_SAFE_MODE_SCRIPT:-$APP/safe_mode.py}"
 PY="${PYTHON:-python3}"
 STABLE_SEC="${PTH_WATCHDOG_STABLE_SEC:-5}"
 MAX_FAILS="${PTH_WATCHDOG_MAX_FAILS:-3}"
+SESSION_WAIT_TENTHS="${PTH_WATCHDOG_SESSION_WAIT_TENTHS:-30}"
+STDERR_TAIL_LINES="${PTH_WATCHDOG_STDERR_TAIL_LINES:-20}"
+
+ACTIVE_READER_PID=""
+ACTIVE_FIFO=""
+ACTIVE_FLAG=""
 
 mkdir -p "$CACHE"
+
+# shellcheck disable=SC2329  # trap EXIT hívja közvetve
+cleanup_active() {
+    if [ -n "$ACTIVE_READER_PID" ] && kill -0 "$ACTIVE_READER_PID" 2>/dev/null; then
+        kill "$ACTIVE_READER_PID" 2>/dev/null || true
+        wait "$ACTIVE_READER_PID" 2>/dev/null || true
+    fi
+    [ -n "$ACTIVE_FIFO" ] && rm -f "$ACTIVE_FIFO" 2>/dev/null || true
+    [ -n "$ACTIVE_FLAG" ] && rm -f "$ACTIVE_FLAG" 2>/dev/null || true
+    ACTIVE_READER_PID=""
+    ACTIVE_FIFO=""
+    ACTIVE_FLAG=""
+}
+trap cleanup_active EXIT
+
+cleanup_orphaned_stderr() {
+    local f base
+    for f in "$CACHE"/.launcher-stderr.*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        base="${f##*.}"
+        case "$base" in
+            ''|*[!0-9]*)
+                rm -f "$f" 2>/dev/null || true
+                ;;
+            *)
+                if ! kill -0 "$base" 2>/dev/null; then
+                    rm -f "$f" 2>/dev/null || true
+                fi
+                ;;
+        esac
+    done
+}
 
 session_alive() {
     [ "${PTH_WATCHDOG_NO_WAYLAND:-0}" = 1 ] && return 0
@@ -28,6 +66,36 @@ session_alive() {
     local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     local wd="${WAYLAND_DISPLAY:-wayland-0}"
     [ -S "$rt/$wd" ]
+}
+
+wait_session_exit() {
+    local max_tenths="${1:-$SESSION_WAIT_TENTHS}"
+    local i=0
+    while [ "$i" -lt "$max_tenths" ]; do
+        session_alive || return 0
+        sleep 0.1
+        i=$((i + 1))
+    done
+    session_alive || return 0
+    return 1
+}
+
+stream_stderr() {
+    local flag="$1"
+    local max_lines="$STDERR_TAIL_LINES"
+    local line_no=0 last_match=-1 line
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line" >&2
+        line_no=$((line_no + 1))
+        case "$line" in
+            *"Lost connection to Wayland compositor"*)
+                last_match=$line_no
+                ;;
+        esac
+    done
+    if [ "$last_match" -gt 0 ] && [ $((line_no - last_match)) -lt "$max_lines" ]; then
+        : > "$flag" 2>/dev/null || true
+    fi
 }
 
 read_crashes() {
@@ -77,33 +145,63 @@ run_once() {
         return 1
     fi
 
-    local t0 t1 dt rc after err_tmp wayland_lost=0
-    err_tmp="$CACHE/.launcher-stderr.$$"
+    local t0 t1 dt rc after err_fifo err_flag reader_pid="" wayland_lost=0 wait_i=0
+    err_fifo="$CACHE/.launcher-stderr.fifo.$$"
+    err_flag="$CACHE/.launcher-stderr.flag.$$"
+    rm -f "$err_fifo" "$err_flag" 2>/dev/null || true
     t0="$(mono_sec)"
-    GTK_A11Y=none "$PY" "$LAUNCHER_PY" 2>"$err_tmp"
-    rc=$?
-    t1="$(mono_sec)"
-    if [ -s "$err_tmp" ]; then
-        cat "$err_tmp" >&2 || true
-        grep -q "Lost connection to Wayland compositor" "$err_tmp" 2>/dev/null && wayland_lost=1
+    if mkfifo -m 600 "$err_fifo" 2>/dev/null; then
+        ACTIVE_FIFO="$err_fifo"
+        ACTIVE_FLAG="$err_flag"
+        stream_stderr "$err_flag" < "$err_fifo" &
+        reader_pid=$!
+        ACTIVE_READER_PID="$reader_pid"
+        GTK_A11Y=none "$PY" "$LAUNCHER_PY" 2>"$err_fifo"
+        rc=$?
+        t1="$(mono_sec)"
+        wait_i=0
+        while kill -0 "$reader_pid" 2>/dev/null && [ "$wait_i" -lt 20 ]; do
+            sleep 0.05
+            wait_i=$((wait_i + 1))
+        done
+        if kill -0 "$reader_pid" 2>/dev/null; then
+            kill "$reader_pid" 2>/dev/null || true
+        fi
+        wait "$reader_pid" 2>/dev/null || true
+        ACTIVE_READER_PID=""
+        [ -f "$err_flag" ] && wayland_lost=1
+        rm -f "$err_fifo" "$err_flag" 2>/dev/null || true
+        ACTIVE_FIFO=""
+        ACTIVE_FLAG=""
+    else
+        GTK_A11Y=none "$PY" "$LAUNCHER_PY"
+        rc=$?
+        t1="$(mono_sec)"
     fi
-    rm -f "$err_tmp"
     dt=$((t1 - t0))
     [ "$dt" -lt 0 ] && dt=0
 
     session_alive || return 0
-    # Szabályos leállás (SIGTERM / Ctrl+C / Wayland kapcsolat bontása leállításkor): ne legyen hiba
-    if [ "$wayland_lost" -eq 1 ] || [ "$rc" -eq 130 ]; then
-        return 0
+    # Wayland-kapcsolatvesztéskor várjunk legfeljebb 3 mp-et, hátha a session tényleg leáll.
+    if [ "$wayland_lost" -eq 1 ]; then
+        if wait_session_exit "$SESSION_WAIT_TENTHS"; then
+            return 0
+        fi
     fi
     after="$(read_crashes)"
-    if [ "$rc" -eq 143 ] && [ "$dt" -ge "$STABLE_SEC" ]; then
+    if [ "$wayland_lost" -eq 0 ] && [ "$rc" -eq 143 ] && [ "$dt" -ge "$STABLE_SEC" ]; then
         return 1
     fi
     if [ "$rc" -ne 0 ] || [ "$dt" -lt "$STABLE_SEC" ]; then
         local next=$((after + 1))
         write_crashes "$next"
-        log_err "launcher leállt (rc=$rc, futási idő=${dt}s, sikertelen sorozat=$next/$MAX_FAILS)"
+        if [ "$wayland_lost" -eq 1 ]; then
+            log_err "launcher leállt Wayland-kapcsolatvesztéssel, de a session még él (rc=$rc, futási idő=${dt}s, sikertelen sorozat=$next/$MAX_FAILS)"
+        else
+            log_err "launcher leállt (rc=$rc, futási idő=${dt}s, sikertelen sorozat=$next/$MAX_FAILS)"
+        fi
+    elif [ "$wayland_lost" -eq 1 ]; then
+        log_err "launcher leállt Wayland-kapcsolatvesztéssel, de a session még él (rc=$rc, futási idő=${dt}s, újraindítás)"
     fi
     return 1
 }
@@ -111,14 +209,16 @@ run_once() {
 MODE="${1:---once}"
 case "$MODE" in
     --once)
+        cleanup_orphaned_stderr
         run_once
         exit $?
         ;;
     --loop)
+        cleanup_orphaned_stderr
         while session_alive; do
             run_once && break
             session_alive || break
-            sleep 1
+            sleep "${PTH_WATCHDOG_LOOP_SLEEP:-1}"
         done
         exit 0
         ;;

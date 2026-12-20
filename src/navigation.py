@@ -960,7 +960,8 @@ class NavigationController:
         if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
             self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
         fg = self._detect_foreground_app()
-        self.state.open_overlay("app_switcher", active_app_override=fg)
+        override = fg if fg is not None else self.state.snapshot_launcher_place()
+        self.state.open_overlay("app_switcher", active_app_override=override)
         self.persist_state()
 
     def on_switcher_close(self):
