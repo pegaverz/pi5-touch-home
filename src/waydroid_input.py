@@ -312,7 +312,8 @@ def _close_proc(proc):
     except (OSError, subprocess.TimeoutExpired):
         try:
             proc.kill()
-        except OSError:
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
             pass
 
 

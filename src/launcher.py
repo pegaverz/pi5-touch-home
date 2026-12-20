@@ -1554,7 +1554,8 @@ class Launcher(Gtk.Application):
             except (OSError, subprocess.TimeoutExpired):
                 try:
                     alarm_p.kill()
-                except OSError:
+                    alarm_p.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
                     pass
         sf = getattr(self, "settings_frame", None)
         clean_p = getattr(sf, "_clean_proc", None) if sf is not None else None

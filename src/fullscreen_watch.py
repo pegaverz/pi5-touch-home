@@ -311,7 +311,8 @@ class _Stream:
         except (OSError, subprocess.TimeoutExpired):
             try:
                 self.proc.kill()
-            except OSError:
+                self.proc.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
                 pass
         try:
             self.proc.stdout.close()

@@ -1260,7 +1260,11 @@ def run_proxy():
             try:
                 sq.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                sq.kill()
+                try:
+                    sq.kill()
+                    sq.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
         srv.close()
         for p in (proxy_path, proxy_path + ".lock"):
             try:

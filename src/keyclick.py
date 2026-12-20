@@ -218,7 +218,8 @@ class ClickMixer:
             except Exception:  # noqa: BLE001
                 try:
                     p.kill()
-                except OSError:
+                    p.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
                     pass
 
     def _render_frame(self):
@@ -418,13 +419,21 @@ def _play_click_blocking(volume_pct, sink):
         volume_pct = aud.get("keyclick_volume", 10)
     cmd, pcm = _click_play_cmd(volume_pct, sink or get_default_sink())
     env = dict(os.environ, LC_ALL="C", LANG="C")
+    p = None
     try:
         p = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd,
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
         )
         p.communicate(pcm, timeout=4)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        if p is not None:
+            try:
+                p.kill()
+                p.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    except OSError:
         pass
     return True
 

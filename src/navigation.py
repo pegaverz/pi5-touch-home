@@ -629,13 +629,19 @@ class NavigationController:
             except Exception:  # noqa: S110  # ablaktálcára emelés legjobb erőfeszítéssel
                 pass
         if not os.environ.get("PTH_TEST") and os.environ.get("WAYLAND_DISPLAY"):
+            def _focus_bg():
+                try:
+                    import subprocess
+                    subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+                        ["wlrctl", "toplevel", "focus", pth_toplevels.LAUNCHER_APP_ID],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=2.0,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
             try:
-                import subprocess
-                subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-                    ["wlrctl", "toplevel", "focus", pth_toplevels.LAUNCHER_APP_ID],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-            except OSError:
+                threading.Thread(target=_focus_bg, daemon=True).start()
+            except Exception:  # noqa: S110  # háttérszál indítása legjobb erőfeszítéssel
                 pass
 
     def _apply_launcher_dest(self, dest, preserve_scroll=False):

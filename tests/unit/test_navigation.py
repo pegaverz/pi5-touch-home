@@ -349,5 +349,65 @@ class TestNavigationTransitions(unittest.TestCase):
                 os.environ["PTH_TEST"] = old_test
 
 
+class TestSubprocessCleanupS05(unittest.TestCase):
+    def test_focus_launcher_window_uses_run_with_timeout_on_daemon_thread(self):
+        import subprocess
+        import threading
+        import time
+
+        ctl = nav.NavigationController.__new__(nav.NavigationController)
+        ctl.app = mock.MagicMock()
+        ctl.app.win = None
+        done = threading.Event()
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            seen["timeout"] = kw.get("timeout")
+            seen["daemon"] = threading.current_thread().daemon
+            done.set()
+
+        with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False), \
+             mock.patch.dict(os.environ, {"PTH_TEST": ""}, clear=False), \
+             mock.patch.object(subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(subprocess, "Popen", side_effect=AssertionError("nem használhat Popen-t")):
+            ctl._focus_launcher_window()
+            self.assertTrue(done.wait(timeout=2.0))
+        self.assertEqual(seen["cmd"][:3], ["wlrctl", "toplevel", "focus"])
+        self.assertEqual(seen["timeout"], 2.0)
+        self.assertTrue(seen["daemon"])
+
+    def test_keyclick_play_click_blocking_kills_and_waits_on_timeout(self):
+        import ast
+        import pathlib
+        import subprocess
+
+        src = pathlib.Path(__file__).resolve().parents[2] / "src" / "keyclick.py"
+        tree = ast.parse(src.read_text(encoding="utf-8"))
+        fn_node = next(
+            n for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_play_click_blocking"
+        )
+        proc = mock.MagicMock()
+        proc.communicate.side_effect = subprocess.TimeoutExpired(cmd=["pacat"], timeout=4)
+        fake_sub = mock.MagicMock()
+        fake_sub.TimeoutExpired = subprocess.TimeoutExpired
+        fake_sub.DEVNULL = subprocess.DEVNULL
+        fake_sub.PIPE = subprocess.PIPE
+        fake_sub.Popen.return_value = proc
+        ns = {
+            "os": os,
+            "subprocess": fake_sub,
+            "pth_settings": mock.MagicMock(),
+            "_click_play_cmd": lambda vol, sink: (["pacat"], b"\x00\x00"),
+            "get_default_sink": lambda: "dummy-sink",
+        }
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(src), "exec"), ns)
+        ok = ns["_play_click_blocking"](50, "dummy-sink")
+        self.assertTrue(ok)
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once_with(timeout=1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
