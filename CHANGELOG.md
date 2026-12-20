@@ -3,6 +3,13 @@
 ## Fejlesztés alatt (dev)
 
 ### Javítások
+- **Appváltó stabilitás, Android hálózatjavítás, eltávolítás, frissítés és tesztizoláció (5. kör: T-01..T-03, U-01, H-01):**
+  - Appváltó már nem zárul be magától, amikor Android- vagy Linux-appból nyitják (lerakott ablak nem számít eltűntnek; nyitott Appváltó mellett valódi bezáráskor csak a kártyája tűnik el).
+  - Android hálózatjavítás: pontos hibaok (`no_ip`/`no_ping`/`no_dns`/`timeout`), nem-hiba állapotok (`stopped`/`frozen`/`booting`), host offline védelem egyszeri naplózással, `5/15/30` perces ritkuló újrapróbálás és hosszabb (`45 mp`) időkorlát.
+  - Eltávolító (`T-01`): saját labwc téma biztonságos törlése (`[ ! -L ]`), újraindító hurkok és minden `$APP` alatti folyamat leállítása `-u "$U"` szűrővel, `waybar.service` unmask utáni user `daemon-reload`.
+  - Frissítés (`T-02`, `T-03`): a régi `vnc_guard.py` újraindul (élő `wayvnc` megszakítása nélkül); `sys_fingerprint` figyeli a `labwc-portals.conf`, `waybar.service` maszk, `pi5-touch-home-speaker.service` és `99pi5-touch-home-display-manager` fájlokat (symlinknél `readlink`).
+  - Watchdog és `live_smoke.py`: monoton óra (`/proc/uptime`) NTP-ugrások ellen, szabályos `Lost connection to Wayland compositor` leállás hibanaplózás nélkül, szűk tűrésű többpontos teljes képernyős szín-ellenőrzés.
+  - `U-01` / `H-01` / CI: `RootSandbox` izolált `PATH`/`zoneinfo`/`runuser`/`smbpasswd` (rootként is zöld), új root és fejléc tesztek, `actions/checkout@v5` + `setup-python@v6` (Node 24), halott mező és elavult komment takarítva.
 - **UI-simaság, zombik, versenyhelyzetek és Android-újrapróbálás (S-03, S-05, S-06, S-07, S-08, `session_recover`):**
   - `launcher.py`, `android_splash.py` (S-03): a `launch_android_app` a gyorsítótárazott `self._toplevel_monitor_wins` listát adja át a `find_existing_window`-nak; a `_on_android_splash_before_timeout` háttérszálra viszi a `find_existing_window` + `is_app_drawn` ellenőrzést (`"checking"` állapot, `2 mp` őr-időzítővel, kivétel esetén azonnali időkorlát, generáció-ellenőrzéssel).
   - `navigation.py`, `keyclick.py`, `fullscreen_watch.py`, `waydroid_input.py`, `launcher.py`, `osk_proxy.py` (S-05): a `_focus_launcher_window` daemon szálon `subprocess.run(..., timeout=2.0)` hívást használ; `kill()` után mindenhol `wait(timeout=1.0)`, és `keyclick._play_click_blocking` `TimeoutExpired` esetén `kill()` + `wait()`.
