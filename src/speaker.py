@@ -246,14 +246,23 @@ def make_test_wav(path=TEST_WAV):
                  + 0.08 * math.sin(tw * 3 * freq * i))
             sample = buf[s0 + i] + int(v * env * 13000)
             buf[s0 + i] = max(-32767, min(32767, sample))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with wave.open(tmp, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(sr)
-        w.writeframes(buf.tobytes())
-    os.replace(tmp, path)
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".test.", suffix=".wav", dir=d)
+    os.close(fd)
+    try:
+        with wave.open(tmp, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(buf.tobytes())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 

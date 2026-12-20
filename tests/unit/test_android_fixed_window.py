@@ -681,5 +681,104 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
         m_sync.assert_called_once()
 
 
+class TestProtocolAndStateLockS08(unittest.TestCase):
+    def test_wl_seat_capabilities_ignored_and_pending_sync_cleaned(self):
+        import struct
+        import toplevels
+
+        cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli._mgr_id = 3
+        cli._seat_id = 4
+
+        # wl_seat::capabilities(caps=7): oid=4, op=0, size=12
+        cli._buf.extend(toplevels._wl_msg(4, 0, struct.pack("<I", 7)))
+        cli._process_buf()
+        self.assertEqual(cli._sync_done, set())
+        self.assertEqual(cli._pending_syncs, set())
+
+        # Valódi kiküldött sync ID elfogadva, majd _wait_sync után törölve
+        sid = cli._alloc_sync()
+        self.assertIn(sid, cli._pending_syncs)
+        cli._buf.extend(toplevels._wl_msg(sid, 0, struct.pack("<I", 123)))
+        cli._process_buf()
+        self.assertNotIn(sid, cli._pending_syncs)
+        self.assertIn(sid, cli._sync_done)
+        cli._wait_sync(sid, timeout=0.1)
+        self.assertNotIn(sid, cli._sync_done)
+        self.assertNotIn(sid, cli._pending_syncs)
+
+    def test_destroy_survives_blocking_io_error(self):
+        import toplevels
+        class FlakySock:
+            def __init__(self):
+                self.fail_once = True
+                self.sent = []
+
+            def send(self, data):
+                if self.fail_once:
+                    self.fail_once = False
+                    raise BlockingIOError(11, "EAGAIN")
+                self.sent.append(bytes(data))
+                return len(data)
+
+        cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli.sock = FlakySock()
+        cli.handles[10] = {"id": 10, "app_id": "chromium", "title": "Chromium", "ready": True}
+        cli._order.append(10)
+        cli._buf.extend(toplevels._wl_msg(10, 6))  # closed
+        cli._process_buf()
+        self.assertEqual(cli.sock.sent, [])
+        self.assertEqual(bytes(cli._send_buf), toplevels._wl_msg(10, 7))
+        cli._flush_send_buf()
+        self.assertEqual(cli.sock.sent, [toplevels._wl_msg(10, 7)])
+        self.assertEqual(len(cli._send_buf), 0)
+
+    def test_find_handle_id_case_insensitive(self):
+        import toplevels
+        cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli.handles[7] = {"id": 7, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": True, "minimized": False}
+        hid = toplevels._find_handle_id(cli, {"id": 99, "app_id": "org.gnome.nautilus", "title": "fájlok"})
+        self.assertEqual(hid, 7)
+        hid2 = toplevels._find_handle_id(cli, {"id": 7, "app_id": "ORG.GNOME.NAUTILUS", "title": ""})
+        self.assertEqual(hid2, 7)
+
+    def test_parallel_record_remove_multiprocess_no_lost_entries(self):
+        if android.fcntl is None:
+            self.skipTest("fcntl nem érhető el (nem POSIX)")
+        import subprocess
+        import sys
+
+        src_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+        with tempfile.TemporaryDirectory() as d:
+            state_p = os.path.join(d, "android-window.json")
+            pkgs = [f"com.example.app{i}" for i in range(10)]
+            procs = []
+            for p in pkgs:
+                code = (
+                    f"import os, sys; sys.path.insert(0, {src_dir!r}); "
+                    f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
+                    f"import android; android.record_open_package({p!r}, home_dir={d!r})"
+                )
+                procs.append(subprocess.Popen([sys.executable, "-c", code]))
+            for pr in procs:
+                self.assertEqual(pr.wait(timeout=10), 0)
+            got = set(android.get_open_packages(home_dir=d))
+            self.assertEqual(got, set(pkgs))
+
+            # Párhuzamos remove az első 5-re: az utolsó 5 maradjon meg maradéktalanul
+            rem_procs = []
+            for p in pkgs[:5]:
+                code = (
+                    f"import os, sys; sys.path.insert(0, {src_dir!r}); "
+                    f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
+                    f"import android; android.remove_open_package({p!r}, home_dir={d!r})"
+                )
+                rem_procs.append(subprocess.Popen([sys.executable, "-c", code]))
+            for pr in rem_procs:
+                self.assertEqual(pr.wait(timeout=10), 0)
+            got_after = set(android.get_open_packages(home_dir=d))
+            self.assertEqual(got_after, set(pkgs[5:]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ valóban betölt (Session RUNNING + sys.boot_completed == 1), és csak utána
 nyitja meg a kért alkalmazást. Nem importál GTK-t, így CLI-ből is gyors.
 """
 import configparser
+import contextlib
 try:
     import fcntl
 except ImportError:
@@ -492,7 +493,59 @@ def _atomic_write(path, text, mode=None):
     pth_settings.atomic_write(path, text, mode=mode)
 
 
-def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None, open_packages=None):
+_RUNTIME_LOCK_TIMEOUT_S = 0.5
+
+
+@contextlib.contextmanager
+def _runtime_state_lock(home_dir=None, timeout_s=_RUNTIME_LOCK_TIMEOUT_S):
+    """Folyamatközi kizárólagos zár az android-window.json RMW műveleteihez.
+
+    FONTOS: nem rekurzív – csak a külső publikus függvények vegyék fel, belül
+    kizárólag a zár nélküli `_..._unlocked` segédfüggvények hívhatók.
+    Korlátos várakozás után (0,5 mp) naplóz és továbbmegy, sudo alatt nem tartjuk.
+    """
+    if fcntl is None:
+        yield
+        return
+    lp = _runtime_state_path(home_dir) + ".lock"
+    fd = None
+    locked = False
+    try:
+        os.makedirs(os.path.dirname(lp), exist_ok=True)
+        fd = os.open(lp, os.O_CREAT | os.O_RDWR, 0o600)
+        deadline = time.monotonic() + float(timeout_s)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except (BlockingIOError, OSError) as e:
+                if getattr(e, "errno", None) not in (11, 35, None) and not isinstance(e, BlockingIOError):
+                    break
+                if time.monotonic() >= deadline:
+                    pth_event_log.log_event(
+                        "android", "state_lock_timeout", "android", ok=False, path=lp,
+                    )
+                    break
+                time.sleep(0.01)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _set_runtime_state_unlocked(pkg, mode, width=None, height=None, home_dir=None, open_packages=None):
     p = _runtime_state_path(home_dir)
     norm_mode = str(mode or "landscape")
     if norm_mode not in ("landscape", "portrait", "split_left", "split_right"):
@@ -518,8 +571,14 @@ def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None, open_pa
         pass
 
 
-def get_open_packages(home_dir=None):
-    """Fix módban a jelenleg nyitott (előtérben + háttérben élő) Android csomagok listája."""
+def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None, open_packages=None):
+    with _runtime_state_lock(home_dir):
+        _set_runtime_state_unlocked(
+            pkg, mode, width=width, height=height, home_dir=home_dir, open_packages=open_packages,
+        )
+
+
+def _get_open_packages_unlocked(home_dir=None):
     st = get_runtime_state(home_dir)
     raw = st.get("open_packages")
     pkgs = []
@@ -534,26 +593,33 @@ def get_open_packages(home_dir=None):
     return pkgs
 
 
+def get_open_packages(home_dir=None):
+    """Fix módban a jelenleg nyitott (előtérben + háttérben élő) Android csomagok listája."""
+    return _get_open_packages_unlocked(home_dir)
+
+
 def record_open_package(pkg, home_dir=None):
     """Felveszi / előrehozza a csomagot a nyitott Android appok listájában."""
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
         return []
-    pkgs = [p for p in get_open_packages(home_dir) if p != pkg]
-    pkgs.insert(0, pkg)
-    set_runtime_state(pkg, "landscape", home_dir=home_dir, open_packages=pkgs)
-    return pkgs
+    with _runtime_state_lock(home_dir):
+        pkgs = [p for p in _get_open_packages_unlocked(home_dir) if p != pkg]
+        pkgs.insert(0, pkg)
+        _set_runtime_state_unlocked(pkg, "landscape", home_dir=home_dir, open_packages=pkgs)
+        return pkgs
 
 
 def remove_open_package(pkg, home_dir=None):
     """Eltávolítja a csomagot a nyitott Android appok listájából, visszaadja a maradékot."""
     pkg = str(pkg or "").strip()
-    pkgs = [p for p in get_open_packages(home_dir) if p != pkg]
-    if pkgs:
-        set_runtime_state(pkgs[0], "landscape", home_dir=home_dir, open_packages=pkgs)
-    else:
-        clear_runtime_state(home_dir)
-    return pkgs
+    with _runtime_state_lock(home_dir):
+        pkgs = [p for p in _get_open_packages_unlocked(home_dir) if p != pkg]
+        if pkgs:
+            _set_runtime_state_unlocked(pkgs[0], "landscape", home_dir=home_dir, open_packages=pkgs)
+        else:
+            _clear_runtime_state_unlocked(home_dir)
+        return pkgs
 
 
 def expected_dimensions(mode=None, home_dir=None, settings_path=None):
@@ -588,11 +654,16 @@ def expected_dimensions(mode=None, home_dir=None, settings_path=None):
     return w, client_h, True
 
 
-def clear_runtime_state(home_dir=None):
+def _clear_runtime_state_unlocked(home_dir=None):
     try:
         os.remove(_runtime_state_path(home_dir))
     except OSError:
         pass
+
+
+def clear_runtime_state(home_dir=None):
+    with _runtime_state_lock(home_dir):
+        _clear_runtime_state_unlocked(home_dir)
 
 
 def touch_runtime_state(home_dir=None):

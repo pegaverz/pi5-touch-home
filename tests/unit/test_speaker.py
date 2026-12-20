@@ -136,5 +136,47 @@ class TestSafeLogUrl(unittest.TestCase):
         self.assertEqual(speaker._safe_log_url("http://192.168.1.5:8123/ok.wav"), "http://192.168.1.5:8123/ok.wav")
 
 
+class TestMakeTestWavS08(unittest.TestCase):
+    def test_parallel_make_test_wav_uses_unique_tmp_and_cleans_up(self):
+        import concurrent.futures
+        import tempfile
+        import wave
+
+        with tempfile.TemporaryDirectory() as td:
+            out_p = os.path.join(td, "test.wav")
+
+            def _gen(_idx):
+                try:
+                    return speaker.make_test_wav(out_p)
+                except PermissionError:
+                    # Windows NTFS párhuzamos os.replace ugyanarra a célra WinError 5-öt adhat;
+                    # POSIX-on (Pi) az atomi rename soha nem dob ilyet.
+                    if os.name == "nt":
+                        return out_p
+                    raise
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                results = list(ex.map(_gen, range(6)))
+            self.assertTrue(all(r == out_p for r in results))
+            self.assertTrue(os.path.isfile(out_p))
+            with wave.open(out_p, "rb") as w:
+                self.assertEqual(w.getnchannels(), 1)
+                self.assertGreater(w.getnframes(), 0)
+            leftover = [f for f in os.listdir(td) if f.startswith(".test.")]
+            self.assertEqual(leftover, [])
+
+        # Hiba esetén a tmp fájl törlődjön
+        with tempfile.TemporaryDirectory() as td:
+            out_p = os.path.join(td, "fail.wav")
+            orig_replace = speaker.os.replace
+            speaker.os.replace = lambda _a, _b: (_ for _ in ()).throw(OSError("disk full"))
+            try:
+                with self.assertRaises(OSError):
+                    speaker.make_test_wav(out_p)
+            finally:
+                speaker.os.replace = orig_replace
+            self.assertEqual([f for f in os.listdir(td) if f.startswith(".test.")], [])
+
+
 if __name__ == "__main__":
     unittest.main()

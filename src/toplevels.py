@@ -163,7 +163,9 @@ class WaylandToplevelClient:
         self._next_id = 2
         self._mgr_id = None
         self._seat_id = None
+        self._pending_syncs = set()
         self._sync_done = set()
+        self._send_buf = bytearray()
         self.handles = {}
         self._order = []
         self.finished = False
@@ -173,14 +175,14 @@ class WaylandToplevelClient:
         self.sock.settimeout(timeout)
         self.sock.connect(self.socket_path)
         reg_id = self._alloc_id()
-        sync1 = self._alloc_id()
+        sync1 = self._alloc_sync()
         self.sock.sendall(
             _wl_msg(1, 1, struct.pack("<I", reg_id))
             + _wl_msg(1, 0, struct.pack("<I", sync1))
         )
         self._wait_sync(sync1, reg_id=reg_id, timeout=timeout)
         if self._mgr_id:
-            sync2 = self._alloc_id()
+            sync2 = self._alloc_sync()
             self.sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
             self._wait_sync(sync2, reg_id=reg_id, timeout=timeout)
 
@@ -197,22 +199,53 @@ class WaylandToplevelClient:
         self._next_id += 1
         return oid
 
+    def _alloc_sync(self):
+        sync_id = self._alloc_id()
+        self._pending_syncs.add(sync_id)
+        return sync_id
+
+    def _flush_send_buf(self):
+        if not self._send_buf or self.sock is None:
+            return
+        try:
+            while self._send_buf:
+                sent = self.sock.send(self._send_buf)
+                if sent <= 0:
+                    break
+                del self._send_buf[:sent]
+        except BlockingIOError:
+            pass
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                self._send_buf.clear()
+                self.finished = True
+
+    def _queue_or_send(self, data):
+        if not data or self.sock is None:
+            return
+        self._send_buf.extend(data)
+        self._flush_send_buf()
+
     def _wait_sync(self, sync_id, reg_id=None, timeout=2.0):
         deadline = time.monotonic() + timeout
-        while sync_id not in self._sync_done:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                break
-            self.sock.settimeout(rem)
-            try:
-                chunk = self.sock.recv(8192)
-            except socket.timeout:
-                break
-            if not chunk:
-                self.finished = True
-                break
-            self._buf.extend(chunk)
-            self._process_buf(reg_id=reg_id)
+        try:
+            while sync_id not in self._sync_done:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self.sock.settimeout(rem)
+                try:
+                    chunk = self.sock.recv(8192)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    self.finished = True
+                    break
+                self._buf.extend(chunk)
+                self._process_buf(reg_id=reg_id)
+        finally:
+            self._sync_done.discard(sync_id)
+            self._pending_syncs.discard(sync_id)
 
     def pump_nonblocking(self):
         """Beolvassa a beérkezett Wayland eseményeket. Visszaadja, változott-e valami."""
@@ -234,6 +267,7 @@ class WaylandToplevelClient:
                     return True
                 self._buf.extend(chunk)
                 changed |= self._process_buf()
+            self._flush_send_buf()
         finally:
             try:
                 self.sock.setblocking(True)
@@ -279,8 +313,9 @@ class WaylandToplevelClient:
                             + struct.pack("<II", min(ver, 5), self._seat_id),
                         )
                     )
-            elif oid in self._sync_done or (oid != 1 and oid != self._mgr_id and oid not in self.handles and op == 0 and sz == 12):
-                # wl_callback::done(serial)
+            elif oid in self._pending_syncs and op == 0 and sz == 12:
+                # wl_callback::done(serial) – csak az általunk kiküldött sync ID-kra
+                self._pending_syncs.discard(oid)
                 self._sync_done.add(oid)
             elif self._mgr_id is not None and oid == self._mgr_id:
                 if op == 0 and i + 12 <= end:
@@ -320,10 +355,7 @@ class WaylandToplevelClient:
                     self.handles.pop(oid, None)
                     if oid in self._order:
                         self._order.remove(oid)
-                    try:
-                        self.sock.sendall(_wl_msg(oid, 7))  # destroy
-                    except OSError:
-                        pass
+                    self._queue_or_send(_wl_msg(oid, 7))  # destroy (nem blokkoló pufferrel)
                     changed = True
             i = end
         if i:
@@ -350,7 +382,7 @@ class WaylandToplevelClient:
         if h.get("minimized"):
             pkt += _wl_msg(handle_id, 3)  # unset_minimized
         pkt += _wl_msg(handle_id, 4, struct.pack("<I", self._seat_id))  # activate
-        sync = self._alloc_id()
+        sync = self._alloc_sync()
         pkt += _wl_msg(1, 0, struct.pack("<I", sync))
         self.sock.sendall(pkt)
         self._wait_sync(sync, timeout=timeout)
@@ -366,7 +398,7 @@ class WaylandToplevelClient:
             pkt = _wl_msg(handle_id, 8, struct.pack("<I", 0))
         else:
             pkt = _wl_msg(handle_id, 9)
-        sync = self._alloc_id()
+        sync = self._alloc_sync()
         self.sock.sendall(pkt + _wl_msg(1, 0, struct.pack("<I", sync)))
         self._wait_sync(sync, timeout=timeout)
         return True
@@ -375,7 +407,7 @@ class WaylandToplevelClient:
         """Lerakja (minimalizálja) az ablakot: zwlr_foreign_toplevel_handle_v1::set_minimized(2)."""
         if handle_id not in self.handles:
             return False
-        sync = self._alloc_id()
+        sync = self._alloc_sync()
         self.sock.sendall(_wl_msg(handle_id, 2) + _wl_msg(1, 0, struct.pack("<I", sync)))
         self._wait_sync(sync, timeout=timeout)
         return True
@@ -402,7 +434,7 @@ class WaylandToplevelClient:
             except (OSError, subprocess.SubprocessError):
                 pass
             return True
-        sync = self._alloc_id()
+        sync = self._alloc_sync()
         self.sock.sendall(_wl_msg(handle_id, 5) + _wl_msg(1, 0, struct.pack("<I", sync)))
         self._wait_sync(sync, timeout=timeout)
         return True
@@ -435,34 +467,34 @@ def _find_handle_id(cli, target):
     """
     tid = target.get("id")
     want_aid = str(target.get("app_id") or "").strip()
+    want_aid_l = want_aid.lower()
     want_title = str(target.get("title") or "").strip()
     want_android = is_android_app_id(want_aid)
 
-    # 1. ID + pontos app_id egyezés (ugyanazon ablak; több waydroid.* ablaknál SOHA nem
-    # keverjük össze a különböző csomagokat egy friss Wayland-kapcsolaton!)
+    # 1. ID + pontos (kis-/nagybetű-független) app_id egyezés
     if tid in cli.handles:
         h = cli.handles[tid]
         haid = str(h.get("app_id") or "").strip()
         if not is_ignored_window(haid, h.get("title")):
-            if not want_aid or haid == want_aid:
+            if not want_aid_l or haid.lower() == want_aid_l:
                 return tid
 
-    # 2. Pontos app_id + title egyezés
+    # 2. Pontos app_id (kis-/nagybetű-független) + title egyezés
     for hid, h in cli.handles.items():
         haid = str(h.get("app_id") or "").strip()
         if is_ignored_window(haid, h.get("title")):
             continue
-        if want_aid and haid == want_aid and str(h.get("title") or "").strip() == want_title:
+        if want_aid_l and haid.lower() == want_aid_l and str(h.get("title") or "").strip() == want_title:
             return hid
 
-    # 3. Pontos app_id egyezés (aktív, majd nem minimalizált előnyben)
+    # 3. Pontos app_id egyezés (kis-/nagybetű-független; aktív, majd nem minimalizált előnyben)
     cand = None
     cand_vis = None
     for hid, h in cli.handles.items():
         haid = str(h.get("app_id") or "").strip()
         if is_ignored_window(haid, h.get("title")):
             continue
-        if want_aid and haid == want_aid:
+        if want_aid_l and haid.lower() == want_aid_l:
             if h.get("active") and not h.get("minimized"):
                 return hid
             if not h.get("minimized") and cand_vis is None:
