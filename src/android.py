@@ -245,9 +245,21 @@ def ensure_core_desktops(home_dir=None, force=False):
     created = 0
     for pkg, title in core_defs:
         dp = os.path.join(apps_dir, f"waydroid.{pkg}.desktop")
-        if os.path.exists(dp):
-            continue
         icon_p = os.path.join(home, ".local/share/waydroid/data/icons", f"{pkg}.png")
+        if os.path.exists(dp):
+            # Ha egy korábbi stub még 'Icon=waydroid' értékkel maradt, de a valódi ikon már megvan, frissítsük.
+            if os.path.isfile(icon_p):
+                try:
+                    with open(dp, encoding="utf-8", errors="replace") as f:
+                        cur_txt = f.read()
+                    if "X-Pi5TouchHome-CoreStub=true" in cur_txt and "\nIcon=waydroid\n" in f"\n{cur_txt}\n":
+                        new_txt = re.sub(r"(?m)^Icon=waydroid\s*$", f"Icon={icon_p}", cur_txt)
+                        if new_txt != cur_txt:
+                            _atomic_write(dp, new_txt)
+                            created += 1
+                except OSError:
+                    pass
+            continue
         icon_val = icon_p if os.path.isfile(icon_p) else "waydroid"
         body = (
             "[Desktop Entry]\n"

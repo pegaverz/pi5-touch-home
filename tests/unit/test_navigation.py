@@ -46,8 +46,8 @@ class TestNavigationTransitions(unittest.TestCase):
         self.assertTrue(res["minimize_all"])
         self.assertEqual(self.st.launcher_page, "home")
 
-    # 5 & 10. Összes app (scroll_y=320) -> YouTube -> lerakás -> Összes app ugyanazzal a görgetéssel
-    def test_04_apps_launch_minimize_returns_apps_with_same_scroll(self):
+    # 5. Összes app -> app indítás: indításkor még marad apps (hiba esetére), fedés után Home, lerakáskor Home
+    def test_04_apps_launch_commits_home_and_minimize_returns_home(self):
         self.st.open_page("apps", reason="dock_apps")
         self.st.set_apps_scroll(320.5)
         self.st.launch_app(
@@ -56,21 +56,23 @@ class TestNavigationTransitions(unittest.TestCase):
             source="apps",
             scroll_y=320.5,
         )
-        # Kritikus: az indítás NEM válthatta home-ra a launcher_page-et!
+        # Sikertelen indításhoz még a kiinduló oldalon marad, csak takaráskor vált Home-ra
         self.assertEqual(self.st.launcher_page, "apps")
+        self.assertTrue(self.st.commit_home_underneath(reason="app_covered"))
+        self.assertEqual(self.st.launcher_page, "home")
+        self.assertEqual(self.st.apps_scroll_y, 0.0)
         res = self.st.minimize_app(
             "android:com.google.android.youtube",
             live_app_keys={"android:com.google.android.youtube", "win:chromium"},
         )
-        self.assertEqual(res["dest"]["page"], "apps")
-        self.assertAlmostEqual(res["dest"]["scroll_y"], 320.5)
-        self.assertTrue(res["preserve_scroll"])
+        self.assertEqual(res["dest"]["page"], "home")
+        self.assertFalse(res["preserve_scroll"])
         self.assertTrue(res["minimize_all"])  # Chromium nem ugorhat elő!
-        self.assertEqual(self.st.launcher_page, "apps")
-        self.assertAlmostEqual(self.st.apps_scroll_y, 320.5)
+        self.assertEqual(self.st.launcher_page, "home")
+        self.assertEqual(self.st.apps_scroll_y, 0.0)
 
-    # 14. Összes app -> YouTube -> X -> Összes app (több app nyitva, más app nem ugrik elő)
-    def test_05_apps_launch_close_returns_apps_without_popping_other_app(self):
+    # 14. Összes app -> YouTube -> X -> Kezdőlap (több app nyitva, más app nem ugrik elő)
+    def test_05_apps_launch_close_returns_home_without_popping_other_app(self):
         self.st.open_page("apps")
         self.st.set_apps_scroll(180.0)
         self.st.launch_app("android:com.google.android.youtube", package="com.google.android.youtube", source="apps")
@@ -78,92 +80,77 @@ class TestNavigationTransitions(unittest.TestCase):
             "android:com.google.android.youtube",
             live_app_keys={"android:com.google.android.youtube", "android:com.android.chrome"},
         )
-        self.assertEqual(res["dest"]["page"], "apps")
-        self.assertAlmostEqual(res["scroll_y"], 180.0)
+        self.assertEqual(res["dest"]["page"], "home")
+        self.assertEqual(res["scroll_y"], 0.0)
         self.assertTrue(res["minimize_all"])
         self.assertIsNone(res["activate_app"])
+        self.assertEqual(self.st.launcher_page, "home")
 
-    # 6. Beállításokból indított app -> lerakás -> Beállítások ugyanarra az útvonalra
-    def test_06_settings_origin_preserved(self):
+    # 6. Beállításokból indított app -> lerakás -> Kezdőlap
+    def test_06_settings_launch_returns_home(self):
         self.st.open_page("settings", path="android")
         self.st.launch_app("android:com.android.settings", package="com.android.settings", source="ui")
         res = self.st.minimize_app("android:com.android.settings")
-        self.assertEqual(res["dest"]["page"], "settings")
-        self.assertEqual(res["dest"]["path"], "android")
+        self.assertEqual(res["dest"]["page"], "home")
+        self.assertTrue(res["minimize_all"])
+        self.assertEqual(self.st.launcher_page, "home")
 
-    # 7–9. Appváltó megnyitása Összes appból -> app aktiválása -> lerakás -> Összes app (scroll megmarad)
-    def test_07_switcher_from_apps_returns_to_apps(self):
+    # 7–9. Appváltó megnyitása Összes appból -> app aktiválása -> lerakás -> Kezdőlap
+    def test_07_switcher_from_apps_returns_to_home(self):
         self.st.open_page("apps")
         self.st.set_apps_scroll(410.0)
         self.st.open_overlay("app_switcher")
         self.st.launch_app("win:chromium", app_id="chromium", source="switcher")
         res = self.st.minimize_app("win:chromium", live_app_keys={"win:chromium"})
-        self.assertEqual(res["dest"]["page"], "apps")
-        self.assertAlmostEqual(res["scroll_y"], 410.0)
+        self.assertEqual(res["dest"]["page"], "home")
+        self.assertEqual(res["scroll_y"], 0.0)
         self.assertTrue(res["minimize_all"])
 
-    # 9 & 12. Appváltó megnyitása élő appból (App A) -> App B -> lerakás -> vissza App A-ra, majd App A lerakása -> origin
-    def test_08_switcher_from_live_app_returns_to_prev_app_then_origin(self):
+    # 9 & 12. Appváltó megnyitása élő appból (App A) -> App B -> lerakás -> Kezdőlap (nem ugrik vissza App A-ra)
+    def test_08_switcher_from_live_app_minimize_returns_home(self):
         self.st.open_page("apps")
         self.st.set_apps_scroll(150.0)
         self.st.launch_app("win:chromium", app_id="chromium", source="apps")
         self.st.open_overlay("app_switcher")
         self.st.launch_app("win:org.gnome.nautilus", app_id="org.gnome.Nautilus", source="switcher")
 
-        # Nautilus lerakása -> vissza Chromiumra
         r1 = self.st.minimize_app("win:org.gnome.nautilus", live_app_keys={"win:chromium", "win:org.gnome.nautilus"})
-        self.assertEqual(r1["dest"]["kind"], "app")
-        self.assertEqual(r1["dest"]["app_key"], "win:chromium")
-        self.assertFalse(r1["minimize_all"])
+        self.assertEqual(r1["dest"]["kind"], "launcher")
+        self.assertEqual(r1["dest"]["page"], "home")
+        self.assertTrue(r1["minimize_all"])
 
-        # Chromium lerakása -> vissza Összes app (150.0)
-        r2 = self.st.minimize_app("win:chromium", live_app_keys={"win:chromium", "win:org.gnome.nautilus"})
-        self.assertEqual(r2["dest"]["kind"], "launcher")
-        self.assertEqual(r2["dest"]["page"], "apps")
-        self.assertAlmostEqual(r2["scroll_y"], 150.0)
-        self.assertTrue(r2["minimize_all"])
-
-    # 13. Érvénytelen / megszűnt origin -> Kezdőlap tartalék
-    def test_09_missing_or_closed_origin_falls_back_to_home(self):
+    # 13. Megszűnt / ismeretlen app -> Kezdőlap
+    def test_09_missing_or_closed_app_returns_home(self):
         self.st.launch_app("win:chromium", app_id="chromium", source="home")
         self.st.open_overlay("app_switcher")
         self.st.launch_app("win:org.gnome.nautilus", app_id="org.gnome.Nautilus", source="switcher")
-        # Chromium közben bezáródott (nincs a live_app_keys-ben!)
         r = self.st.minimize_app("win:org.gnome.nautilus", live_app_keys={"win:org.gnome.nautilus"})
         self.assertEqual(r["dest"]["kind"], "launcher")
         self.assertEqual(r["dest"]["page"], "home")
 
-    # 13b. Ön-origin és ciklus elleni védelem
-    def test_10_self_origin_and_cycle_prevention(self):
+    # 13b. Appváltó újranyitás és első indítás védelem
+    def test_10_switcher_clears_flag_on_launch(self):
         self.st.launch_app("win:a", app_id="a", source="home")
-        # Ugyanazt az appot választjuk ki újra az Appváltóból
         self.st.open_overlay("app_switcher")
-        self.st.launch_app("win:a", app_id="a", source="switcher")
-        self.assertEqual(self.st.app_origins["win:a"]["page"], "home")
-
-        # A -> Appváltó -> B -> Appváltó -> A (ciklus!)
-        self.st.open_overlay("app_switcher")
+        self.assertTrue(self.st.switcher_open)
         self.st.launch_app("win:b", app_id="b", source="switcher")
-        self.assertEqual(self.st.app_origins["win:b"]["app_key"], "win:a")
-        self.st.open_overlay("app_switcher")
-        self.st.launch_app("win:a", app_id="a", source="switcher")
-        # A originje NEM mutathat B-re (ciklus lenne)
-        self.assertNotEqual(self.st.app_origins["win:a"].get("app_key"), "win:b")
+        self.assertFalse(self.st.switcher_open)
+        self.assertIsNone(self.st.pre_switcher_place)
 
-    # 13c. Transient oldal (clean/ask/first_run) soha nem lehet origin
-    def test_11_transient_page_never_becomes_origin(self):
-        self.st.open_page("clean", push=False)
-        self.st.launch_app("win:chromium", app_id="chromium", source="ui")
-        self.assertEqual(self.st.app_origins["win:chromium"]["page"], "home")
+    # 13c. Első indítás varázsló közben commit_home_underneath nem léphet ki
+    def test_11_first_run_blocks_commit_home_underneath(self):
+        self.st.open_page("first_run", push=False)
+        self.assertFalse(self.st.commit_home_underneath(reason="app_covered"))
+        self.assertEqual(self.st.launcher_page, "first_run")
 
-    # 17. Android gyökér-Vissza -> origin
-    def test_12_app_back_root_returns_to_origin(self):
+    # 17. Android gyökér-Vissza -> mindig Kezdőlap
+    def test_12_app_back_root_returns_home(self):
         self.st.open_page("apps")
         self.st.set_apps_scroll(260.0)
         self.st.launch_app("android:com.android.vending", package="com.android.vending", source="apps")
         res = self.st.app_back_root("android:com.android.vending", live_app_keys={"android:com.android.vending"})
-        self.assertEqual(res["dest"]["page"], "apps")
-        self.assertAlmostEqual(res["scroll_y"], 260.0)
+        self.assertEqual(res["dest"]["page"], "home")
+        self.assertEqual(res["scroll_y"], 0.0)
         self.assertTrue(res["minimize_all"])
 
     # 18–22. Vissza gomb láncok a launcheren
@@ -195,7 +182,7 @@ class TestNavigationTransitions(unittest.TestCase):
         r4 = self.st.launcher_back()
         self.assertEqual(r4["action"], "noop_home")
 
-    # 23. Három Android app egymás után -> mindegyik lerakása vissza az originre
+    # 23. Három Android app egymás után -> mindegyik lerakása vissza a Kezdőlapra
     def test_14_three_android_apps_sequential_minimize(self):
         pkgs = [
             "com.google.android.youtube",
@@ -210,13 +197,14 @@ class TestNavigationTransitions(unittest.TestCase):
             live.add(key)
             self.st.launch_app(key, package=pkg, source="apps", scroll_y=95.0)
             res = self.st.minimize_app(key, live_app_keys=live)
-            self.assertEqual(res["dest"]["page"], "apps")
-            self.assertAlmostEqual(res["scroll_y"], 95.0)
+            self.assertEqual(res["dest"]["page"], "home")
+            self.assertEqual(res["scroll_y"], 0.0)
             self.assertTrue(res["minimize_all"])
 
-    # 24. Linux .desktop ID vs. Wayland app_id eltérés (pl. Snap Chromium) megőrzi az origint
-    def test_15_controller_aliases_desktop_id_to_wayland_app_id(self):
+    # 24. Linux .desktop ID vs. Wayland app_id: megnyitás után némán Home-ra vált alatta
+    def test_15_controller_commits_home_underneath_on_app_window(self):
         calls = []
+        silent_calls = []
 
         class _FakeAppsPage:
             def get_scroll_y(self):
@@ -226,10 +214,14 @@ class TestNavigationTransitions(unittest.TestCase):
             apps_page = _FakeAppsPage()
             win = None
             android_header = None
+            app_switcher = None
             _toplevel_monitor_wins = []
 
             def _show_raw(self, page, push=False, preserve_scroll=False, scroll_y=None):
                 calls.append((page, preserve_scroll, scroll_y))
+
+            def _switch_page_underneath(self, page):
+                silent_calls.append(page)
 
         old_test = os.environ.get("PTH_TEST")
         os.environ["PTH_TEST"] = "1"
@@ -238,35 +230,42 @@ class TestNavigationTransitions(unittest.TestCase):
             ctl = nav.NavigationController(app)
             ctl.show_page("apps", reason="ui")
             ctl.note_app_launch("win:chromium_chromium", app_id="chromium_chromium", source="apps", scroll_y=215.0)
-            # Wayland ablak eltérő app_id-val jelenik meg
+            # Ablak még nem jelent meg -> hiba esetére még apps oldalon marad
+            self.assertEqual(ctl.state.launcher_page, "apps")
+            self.assertEqual(silent_calls, [])
+
+            # Wayland ablak megjelent -> alatta némán Home-ra vált, fókuszlopás nélkül
             wins = [{"id": 10, "app_id": "chromium", "title": "Chromium", "active": True, "minimized": False}]
             app._toplevel_monitor_wins = wins
             ctl.on_windows_changed(wins)
-            self.assertIn("win:chromium", ctl.state.app_origins)
-            self.assertEqual(ctl.state.app_origins["win:chromium"]["page"], "apps")
-            self.assertAlmostEqual(ctl.state.app_origins["win:chromium"]["scroll_y"], 215.0)
+            self.assertEqual(ctl.state.launcher_page, "home")
+            self.assertEqual(silent_calls, ["home"])
 
             ctl.minimize_active(source="titlebar")
-            self.assertEqual(ctl.state.launcher_page, "apps")
-            self.assertEqual(calls[-1], ("apps", True, 215.0))
+            self.assertEqual(ctl.state.launcher_page, "home")
+            self.assertEqual(calls[-1], ("home", False, None))
         finally:
             if old_test is None:
                 os.environ.pop("PTH_TEST", None)
             else:
                 os.environ["PTH_TEST"] = old_test
 
-    # 25. Saját magától bezáródó app (Ctrl+Q) visszatér az originre, induláskor viszont nem ugrik vissza korán
-    def test_16_controller_external_close_returns_to_origin_only_after_seen(self):
+    # 25. Saját magától bezáródó app (Ctrl+Q) -> Kezdőlap, induláskor viszont nem ugrik vissza korán
+    def test_16_controller_external_close_returns_home_only_after_seen(self):
         calls = []
 
         class _FakeLauncher:
             apps_page = None
             win = None
             android_header = None
+            app_switcher = None
             _toplevel_monitor_wins = []
 
             def _show_raw(self, page, push=False, preserve_scroll=False, scroll_y=None):
                 calls.append((page, preserve_scroll, scroll_y))
+
+            def _switch_page_underneath(self, page):
+                calls.append(("silent", page))
 
         old_test = os.environ.get("PTH_TEST")
         os.environ["PTH_TEST"] = "1"
@@ -275,26 +274,28 @@ class TestNavigationTransitions(unittest.TestCase):
             ctl = nav.NavigationController(app)
             ctl.show_page("apps", reason="ui")
             ctl.note_app_launch("win:org.gnome.nautilus", app_id="org.gnome.Nautilus", source="apps", scroll_y=140.0)
-            # Ablak még nem jelent meg -> üres lista NEM ugorhat vissza korán
+            # Ablak még nem jelent meg -> üres lista NEM ugorhat vissza korán (sikertelen indítás -> apps marad)
             ctl.on_windows_changed([])
             self.assertIsNotNone(ctl.state.active_app)
+            self.assertEqual(ctl.state.launcher_page, "apps")
             self.assertEqual(len(calls), 1)  # csak az eredeti show_page("apps")
 
-            # Ablak megjelenik, majd bezáródik magától
+            # Ablak megjelenik -> alatta némán Home; bezáródáskor Home jelenik meg
             wins = [{"id": 11, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": True, "minimized": False}]
             ctl.on_windows_changed(wins)
             self.assertTrue(ctl._seen_active_window)
+            self.assertEqual(ctl.state.launcher_page, "home")
             ctl.on_windows_changed([])
             self.assertIsNone(ctl.state.active_app)
-            self.assertEqual(ctl.state.launcher_page, "apps")
-            self.assertEqual(calls[-1], ("apps", True, 140.0))
+            self.assertEqual(ctl.state.launcher_page, "home")
+            self.assertEqual(calls[-1], ("home", False, None))
         finally:
             if old_test is None:
                 os.environ.pop("PTH_TEST", None)
             else:
                 os.environ["PTH_TEST"] = old_test
 
-    # 26. Lerakás közbeni közbenső Wayland esemény nem válthat ki hamis win_vanished -> home ugrást
+    # 26. Lerakás közbeni közbenső Wayland esemény nem rontja el a Home célt
     def test_17_minimize_suppresses_stale_wayland_win_vanished_race(self):
         calls = []
 
@@ -302,10 +303,14 @@ class TestNavigationTransitions(unittest.TestCase):
             apps_page = None
             win = None
             android_header = None
+            app_switcher = None
             _toplevel_monitor_wins = []
 
             def _show_raw(self, page, push=False, preserve_scroll=False, scroll_y=None):
                 calls.append((page, preserve_scroll, scroll_y))
+
+            def _switch_page_underneath(self, page):
+                calls.append(("silent", page))
 
         old_test = os.environ.get("PTH_TEST")
         os.environ["PTH_TEST"] = "1"
@@ -318,15 +323,13 @@ class TestNavigationTransitions(unittest.TestCase):
             app._toplevel_monitor_wins = vis
             ctl.on_windows_changed(vis)
 
-            # Lerakás elindul: átáll apps-ra, de az aszinkron minimize még nem ért véget
             ctl.minimize_active(source="android_header")
-            self.assertEqual(ctl.state.launcher_page, "apps")
+            self.assertEqual(ctl.state.launcher_page, "home")
 
-            # Közbenső Wayland esemény még láthatónak mutatja, majd eltűnik (minimized=True)
             ctl.on_windows_changed(vis)
             ctl.on_windows_changed([dict(vis[0], active=False, minimized=True)])
-            self.assertEqual(ctl.state.launcher_page, "apps")
-            self.assertEqual(calls[-1][0], "apps")
+            self.assertEqual(ctl.state.launcher_page, "home")
+            self.assertEqual(calls[-1][0], "home")
 
             # Ugyanarra az állapotra a persist_state() nem ír feleslegesen újra
             with tempfile.TemporaryDirectory() as td, \
@@ -469,7 +472,7 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
         sw.close.assert_not_called()
         self.assertEqual(calls, [("refresh", [])])
 
-    def test_real_close_without_switcher_returns_to_origin(self):
+    def test_real_close_without_switcher_returns_home(self):
         ctl, _sw, _app, calls = self._make_ctl(switcher_visible=False, overlay=None)
         ctl.state.launcher_page = "apps"
         ctl.note_app_launch("win:chromium", app_id="chromium", source="apps")
@@ -479,17 +482,78 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
             ctl.on_windows_changed(vis)
             ctl.on_windows_changed([])
-        self.assertEqual(ctl.state.launcher_page, "apps")
-        self.assertEqual(calls, [("show", "apps")])
+        self.assertEqual(ctl.state.launcher_page, "home")
+        self.assertEqual(calls[-1], ("show", "home"))
 
-    def test_minimize_and_back_for_apps_and_home_origins(self):
+    def test_real_close_with_state_switcher_open_flag_keeps_switcher(self):
+        ctl, sw, _app, calls = self._make_ctl(switcher_visible=False, overlay=None)
+        ctl.state.switcher_open = True
+        vis = [{"id": 1, "app_id": "waydroid.com.android.chrome", "title": "Chrome", "active": True, "minimized": False}]
+        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
+             mock.patch.object(nav.pth_android, "get_open_packages", return_value=["com.android.chrome"]), \
+             mock.patch.object(nav.pth_android, "get_runtime_state", return_value={"package": "com.android.chrome"}):
+            ctl.on_windows_changed(vis)
+        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
+             mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
+             mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
+            ctl.on_windows_changed([])
+        self.assertTrue(ctl.state.switcher_open)
+        self.assertIsNone(ctl.state.active_app)
+        sw.close.assert_not_called()
+
+    def test_open_switcher_over_app_never_minimizes(self):
+        ctl, sw, app, _calls = self._make_ctl(switcher_visible=False, overlay=None)
+        app.apps_page = None
+        vis = [{"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube", "active": True, "minimized": False}]
+        app._toplevel_monitor_wins = vis
+        with mock.patch.object(nav.pth_toplevels, "minimize_all_app_windows") as min_mock, \
+             mock.patch.object(nav.pth_android, "get_runtime_state", return_value={"package": "com.google.android.youtube"}), \
+             mock.patch.object(nav.GLib, "idle_add", side_effect=lambda fn, *a: fn(*a)) if nav.GLib else mock.MagicMock(), \
+             mock.patch.dict(os.environ, {"PTH_TEST": "1"}):
+            ctl.open_switcher_over_app()
+        min_mock.assert_not_called()
+        sw.open.assert_called_once()
+
+    def test_switcher_active_card_pick_just_closes(self):
+        import app_switcher
+        sw = app_switcher.AppSwitcher.__new__(app_switcher.AppSwitcher)
+        sw.app = mock.MagicMock()
+        closed = []
+        sw.close = lambda *a, **kw: closed.append((a, kw))
+        with mock.patch.object(app_switcher.pth_toplevels, "activate_window") as act_m:
+            sw._on_pick({"app_id": "waydroid.com.google.android.youtube", "android_pkg": "com.google.android.youtube", "active": True, "minimized": False})
+        self.assertEqual(len(closed), 1)
+        act_m.assert_not_called()
+        sw.app.launch_android_app.assert_not_called()
+
+    def test_android_sleep_does_not_freeze_while_switcher_open(self):
+        import android_sleep
+        frozen = []
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 5,
+            active_window_fn=lambda: None,
+            container_state_fn=lambda: "RUNNING",
+            is_playing_fn=lambda: False,
+            freeze_fn=lambda: (frozen.append(True), True)[1],
+            unfreeze_fn=lambda: True,
+            now_fn=lambda: 1000.0,
+            activity_age_fn=lambda: None,
+            host_route_fn=lambda: None,
+            switcher_open_fn=lambda: True,
+        )
+        mgr.last_fg_ts = 0.0
+        self.assertEqual(mgr.step(), "switcher_open")
+        self.assertEqual(frozen, [])
+        self.assertEqual(mgr.last_fg_ts, 1000.0)
+
+    def test_minimize_and_back_always_home(self):
         cases = [
-            ("apps", "win:chromium", "chromium", "", [{"id": 1, "app_id": "chromium", "title": "C", "active": True, "minimized": False}], [], {}, "home"),
-            ("apps", "android:com.google.android.youtube", "waydroid.com.google.android.youtube", "com.google.android.youtube", [{"id": 2, "app_id": "waydroid.com.google.android.youtube", "title": "YT", "active": True, "minimized": False}], ["com.google.android.youtube"], {"package": "com.google.android.youtube"}, "home"),
-            ("home", "win:chromium", "chromium", "", [{"id": 1, "app_id": "chromium", "title": "C", "active": True, "minimized": False}], [], {}, "noop_home"),
-            ("home", "android:com.google.android.youtube", "waydroid.com.google.android.youtube", "com.google.android.youtube", [{"id": 2, "app_id": "waydroid.com.google.android.youtube", "title": "YT", "active": True, "minimized": False}], ["com.google.android.youtube"], {"package": "com.google.android.youtube"}, "noop_home"),
+            ("apps", "win:chromium", "chromium", "", [{"id": 1, "app_id": "chromium", "title": "C", "active": True, "minimized": False}], [], {}),
+            ("apps", "android:com.google.android.youtube", "waydroid.com.google.android.youtube", "com.google.android.youtube", [{"id": 2, "app_id": "waydroid.com.google.android.youtube", "title": "YT", "active": True, "minimized": False}], ["com.google.android.youtube"], {"package": "com.google.android.youtube"}),
+            ("home", "win:chromium", "chromium", "", [{"id": 1, "app_id": "chromium", "title": "C", "active": True, "minimized": False}], [], {}),
+            ("home", "android:com.google.android.youtube", "waydroid.com.google.android.youtube", "com.google.android.youtube", [{"id": 2, "app_id": "waydroid.com.google.android.youtube", "title": "YT", "active": True, "minimized": False}], ["com.google.android.youtube"], {"package": "com.google.android.youtube"}),
         ]
-        for origin, app_key, app_id, pkg, vis, open_pkgs, rt, expected_back in cases:
+        for origin, app_key, app_id, pkg, vis, open_pkgs, rt in cases:
             with self.subTest(origin=origin, app_key=app_key):
                 ctl, _sw, app, calls = self._make_ctl(switcher_visible=False, overlay=None)
                 app.apps_page = None
@@ -513,18 +577,14 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
                     ctl.note_app_launch(app_key, app_id=app_id, package=pkg, source=origin, scroll_y=120.0 if origin == "apps" else None)
                     ctl.on_windows_changed(vis)
                     ctl.minimize_active(source="titlebar")
-                    # Lerakás utáni késői minimized=True esemény ne rontsa el a célt
                     ctl.on_windows_changed([dict(vis[0], active=False, minimized=True)])
-                    self.assertEqual(ctl.state.launcher_page, origin)
+                    self.assertEqual(ctl.state.launcher_page, "home")
                     self.assertIsNone(ctl.state.active_app)
                     ctl.handle_launcher_back(reason="waybar")
-                    if expected_back == "home":
-                        self.assertEqual(ctl.state.launcher_page, "home")
-                        self.assertEqual(calls[-1], ("show", "home"))
-                    else:
-                        self.assertEqual(ctl.state.launcher_page, "home")
+                    self.assertEqual(ctl.state.launcher_page, "home")
+                    self.assertEqual(calls[-1], ("show", "home"))
 
-    def test_switcher_open_after_external_minimize_uses_launcher_place(self):
+    def test_switcher_open_after_external_minimize_uses_home_place(self):
         ctl, _sw, app, _calls = self._make_ctl(switcher_visible=False, overlay=None)
         app.apps_page = None
         vis = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": True, "minimized": False}]
@@ -539,11 +599,28 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
             ctl.on_windows_changed(vis)
             app._toplevel_monitor_wins = minimized
             ctl.on_windows_changed(minimized)
-            # Nincs látható előtér-app, tehát a pre_switcher_place az Összes app legyen
             ctl.on_switcher_open()
         self.assertEqual(ctl.state.pre_switcher_place["kind"], "launcher")
-        self.assertEqual(ctl.state.pre_switcher_place["page"], "apps")
-        self.assertAlmostEqual(ctl.state.pre_switcher_place["scroll_y"], 200.0)
+        self.assertEqual(ctl.state.pre_switcher_place["page"], "home")
+
+    def test_core_stub_icon_upgraded_when_real_png_exists(self):
+        import android
+        with tempfile.TemporaryDirectory() as td:
+            apps_d = os.path.join(td, ".local/share/applications")
+            ic_d = os.path.join(td, ".local/share/waydroid/data/icons")
+            os.makedirs(apps_d, exist_ok=True)
+            os.makedirs(ic_d, exist_ok=True)
+            dp = os.path.join(apps_d, "waydroid.com.android.vending.desktop")
+            ic = os.path.join(ic_d, "com.android.vending.png")
+            with open(dp, "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\nType=Application\nName=Google Play Áruház\nIcon=waydroid\nX-Pi5TouchHome-CoreStub=true\n")
+            with open(ic, "wb") as f:
+                f.write(b"fake")
+            n = android.ensure_core_desktops(home_dir=td, force=True)
+            self.assertGreaterEqual(n, 1)
+            txt = open(dp, encoding="utf-8").read()
+            self.assertIn(f"Icon={ic}", txt)
+            self.assertNotIn("Icon=waydroid", txt)
 
 
 if __name__ == "__main__":

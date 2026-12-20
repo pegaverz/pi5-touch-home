@@ -1659,7 +1659,7 @@ class Launcher(Gtk.Application):
         nav_close.connect("activate", lambda *_: self.nav.close_active(source="dbus"))
         self.add_action(nav_close)
         nav_ret = Gio.SimpleAction.new("nav-return-origin", GLib.VariantType.new("s"))
-        nav_ret.connect("activate", lambda _a, param: self.nav.return_to_origin_for(
+        nav_ret.connect("activate", lambda _a, param: self.nav.return_home_for(
             param.get_string() if param else "", reason="app_back_root"))
         self.add_action(nav_ret)
         nav_launched = Gio.SimpleAction.new("nav-app-launched", GLib.VariantType.new("s"))
@@ -2659,16 +2659,22 @@ class Launcher(Gtk.Application):
                                 cb(False, "")
                             return False
                         if ok:
+                            def _on_covered_home():
+                                if getattr(self, "nav", None) is not None:
+                                    self.nav.commit_home_underneath(reason="android_covered")
                             if splash is not None and sgen is not None:
                                 def _reveal_hdr():
+                                    _on_covered_home()
                                     if getattr(self, "android_header", None) is not None:
                                         if is_fs:
                                             self.android_header.refresh()
                                         else:
                                             self.android_header.reveal_for_package(pkg)
                                 splash.reveal(sgen, on_reveal=_reveal_hdr, reason=mode)
-                            elif getattr(self, "android_header", None) is not None:
-                                self.android_header.refresh()
+                            else:
+                                _on_covered_home()
+                                if getattr(self, "android_header", None) is not None:
+                                    self.android_header.refresh()
                         else:
                             if splash is not None and sgen is not None:
                                 splash.abort(sgen, toast_msg=msg or f"Nem sikerült megnyitni: {disp_title}")
@@ -2750,7 +2756,7 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "app_switcher", None) is not None:
             if not self.app_switcher.is_visible() and getattr(self, "nav", None) is not None:
-                self.nav.open_switcher_with_cover()
+                self.nav.open_switcher_over_app()
             else:
                 self.app_switcher.toggle()
 
@@ -2895,6 +2901,32 @@ class Launcher(Gtk.Application):
             self.nav.show_page(name, push=push, reason="show")
             return
         self._show_raw(name, push=push)
+
+    def _switch_page_underneath(self, name):
+        """Néma oldalváltás a futó app / Appváltó alatt: nem emeli előre a launchert,
+        nem zár be overlayt/Appváltót/indítóképet, nem animál és nem lop fókuszt."""
+        if not hasattr(self, "stack"):
+            return
+        cur = self.stack.get_visible_child_name()
+        if cur == name:
+            return
+        self.clear_press_state(self.stack.get_visible_child())
+        if name == "home":
+            self.nav_stack.clear()
+        if cur == "apps" and getattr(self, "apps_page", None) is not None:
+            self.apps_page.on_leave()
+        prev_type = self.stack.get_transition_type()
+        prev_dur = self.stack.get_transition_duration()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.stack.set_transition_duration(0)
+        if self.win:
+            self.win.set_focus(None)
+        self.stack.set_visible_child_name(name)
+        self.stack.set_transition_type(prev_type)
+        self.stack.set_transition_duration(prev_dur)
+        self.sync_nav_state(notify=False)
+        if name == "home":
+            self._maybe_refresh_weather()
 
     def _show_raw(self, name, push=True, preserve_scroll=False, scroll_y=None):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():

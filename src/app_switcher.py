@@ -988,6 +988,10 @@ class AppSwitcher:
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         pth_thumbs.clear_all()
         pth_event_log.log_event("ui", "tap", "app_switcher", btn="close_all", screen="app_switcher")
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.commit_home_underneath(reason="switcher_close_all")
+        self._load_gen += 1
+        gen = self._load_gen
 
         def work():
             _ram, entries = collect_switcher_snapshot(cfg_snap)
@@ -999,7 +1003,16 @@ class AppSwitcher:
                 else:
                     pth_toplevels.close_window(e)
             time.sleep(0.3)
-            GLib.idle_add(lambda: (self.close(), False)[1])
+            ram, remaining = collect_switcher_snapshot(cfg_snap)
+            ordered = pth_thumbs.sort_entries_mru(remaining)
+
+            def finish():
+                if not self.visible or gen != self._load_gen:
+                    return False
+                self._apply_populated(gen, ram, ordered)
+                return False
+
+            GLib.idle_add(finish)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1079,6 +1092,10 @@ class AppSwitcher:
             "ui", "tap", "app_switcher", btn="pick_card", screen="app_switcher",
             app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",
         )
+        # Az éppen elöl futó app kártyája: csak bezárja az Appváltót, nincs indítókép vagy villanás.
+        if entry.get("active") and not entry.get("minimized"):
+            self.close()
+            return
         k = pth_thumbs.entry_thumb_key(entry)
         if k:
             pth_thumbs.record_mru(k)
@@ -1090,7 +1107,6 @@ class AppSwitcher:
             self.app.launch_android_app(pkg, title=entry.get("title") or "", source="switcher")
             self.close(notify_nav=False, immediate=True)
             return
-        self.close(notify_nav=False, immediate=True)
         if pkg and pth_android.is_fixed_window():
             def _switch():
                 if not pth_android.activate_existing_window(pkg):
@@ -1099,8 +1115,11 @@ class AppSwitcher:
                     GLib.idle_add(self.app.android_header.refresh)
 
             threading.Thread(target=_switch, daemon=True).start()
+            self.close(notify_nav=False, immediate=True)
             return
+        # Linux / böngésző: előbb aktiválás, majd zárás, hogy ne villanjon be a Kezdőlap
         pth_toplevels.activate_window(entry)
+        self.close(notify_nav=False, immediate=True)
 
     def _on_close_entry(self, entry, card=None):
         pth_event_log.log_event(
@@ -1120,13 +1139,18 @@ class AppSwitcher:
                 card.set_opacity(0.0)
         if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
             pth_toplevels.close_window(entry)
-            GLib.timeout_add(140, lambda: (self.close() if self.visible else None, False)[1])
+            if hasattr(self.app, "nav") and self.app.nav is not None:
+                self.app.nav.commit_home_underneath(reason="switcher_close")
+            GLib.timeout_add(140, lambda: (self._populate() if self.visible else None, False)[1])
             return
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         self._load_gen += 1
         gen = self._load_gen
         t0 = time.monotonic()
         min_wait_s = (pth_design.MOTION["card_close"] / 1000.0) if (anim_on and card is not None) else 0.14
+        was_front = bool(entry.get("active") and not entry.get("minimized"))
+        if was_front and hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.commit_home_underneath(reason="switcher_close_front")
 
         def work():
             pkg = str(entry.get("android_pkg") or "").strip()
@@ -1143,10 +1167,11 @@ class AppSwitcher:
             def finish():
                 if not self.visible or gen != self._load_gen:
                     return False
-                if not ordered:
-                    self.close()
-                else:
-                    self._apply_populated(gen, ram, ordered)
+                if not ordered and hasattr(self.app, "nav") and self.app.nav is not None:
+                    self.app.nav.commit_home_underneath(reason="switcher_empty")
+                # Az Appváltó nyitva marad akkor is, ha az utolsó / elöl lévő app bezárult;
+                # ha ezután bezárják, a Kezdőlap látszik alatta.
+                self._apply_populated(gen, ram, ordered)
                 return False
 
             GLib.idle_add(finish)

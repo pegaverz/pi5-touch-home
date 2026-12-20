@@ -464,7 +464,7 @@ class TestTabletSwitcherStyle(unittest.TestCase):
 
         for t in ("light", "dark"):
             pal = design.palette(t)
-            self.assertIn("0.92", pal["switcher_scrim"])
+            self.assertIn("0.96", pal["switcher_scrim"])
             self.assertIn("linear-gradient", pal["switcher_top_scrim"])
             self.assertIn("switcher_active_glow", pal)
         # 2 teljes kártya + 3. belóg 1280-on, és 2 kártya kényelmesen elfér középen

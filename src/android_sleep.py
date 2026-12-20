@@ -16,6 +16,7 @@ import android as pth_android
 import event_log as pth_event_log
 import nav as pth_nav
 import toplevels as pth_toplevels
+import waybar_nav as pth_waybar_nav
 
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 IDLE_POLL_S = 15.0
@@ -140,6 +141,15 @@ def _default_container_state():
     return "STOPPED"
 
 
+def _default_switcher_open():
+    if os.environ.get("PTH_TEST"):
+        return False
+    try:
+        return bool(pth_waybar_nav.read_launcher_state().get("switcher_open"))
+    except OSError:
+        return False
+
+
 class AndroidSleepManager:
     """Figyeli az Android előtér-állapotát és kezeli a fagyasztást / ébresztést."""
 
@@ -159,6 +169,7 @@ class AndroidSleepManager:
         net_check_interval_s=NET_CHECK_INTERVAL_S,
         crash_check_interval_s=CRASH_CHECK_INTERVAL_S,
         host_route_fn=None,
+        switcher_open_fn=None,
     ):
         self._get_sleep_minutes = get_sleep_minutes
         self._on_state_change = on_state_change
@@ -178,6 +189,7 @@ class AndroidSleepManager:
         self._net_check_interval_s = max(5.0, float(net_check_interval_s))
         self._crash_check_interval_s = max(5.0, float(crash_check_interval_s))
         self._host_route_fn = host_route_fn or _host_default_route_sig
+        self._switcher_open_fn = switcher_open_fn or _default_switcher_open
 
         self._lock = threading.Lock()
         self._heal_lock = threading.Lock()
@@ -407,6 +419,14 @@ class AndroidSleepManager:
             if mins <= 0:
                 return "disabled"
 
+            # Nyitott Appváltó fölött futó Android appot nem szabad lefagyasztani.
+            try:
+                if self._switcher_open_fn():
+                    self.last_fg_ts = now
+                    return "switcher_open"
+            except Exception:  # noqa: BLE001
+                pass
+
             if self.last_fg_ts is None:
                 self.last_fg_ts = now
                 return "idle_waiting"
@@ -420,6 +440,14 @@ class AndroidSleepManager:
             if self._is_playing_fn():
                 self._playing_grace_until = now + PLAYING_GRACE_S
                 return "playing"
+
+            # Nyitott Appváltó fölött futó Android appot nem szabad lefagyasztani.
+            try:
+                if self._switcher_open_fn():
+                    self.last_fg_ts = now
+                    return "switcher_open"
+            except Exception:  # noqa: BLE001
+                pass
 
             # A lejátszás-ellenőrzés alatt előkerülhetett egy induló app ablaka vagy friss
             # ébresztés: közvetlenül fagyasztás előtt még egyszer megnézzük.

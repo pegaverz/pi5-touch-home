@@ -364,6 +364,25 @@ def _pixels_same(img_a, img_b, box, tol=10, min_match=0.98):
     return (same / max(1, tot)) >= min_match, (same / max(1, tot))
 
 
+def _is_android_app_installed(pkg):
+    """Igaz, ha a megadott Android csomag .desktop bejegyzése jelen van."""
+    dp = os.path.expanduser(f"~/.local/share/applications/waydroid.{pkg}.desktop")
+    return os.path.isfile(dp)
+
+
+def _find_chromium_window(wins, before_cids=None):
+    """Megkeresi a deb/snap Chromium ablakot (Android Chrome-ot kizárva)."""
+    before = set(before_cids or ())
+    for w in wins or ():
+        aid = (w.get("app_id") or "").strip().lower()
+        if toplevels.is_android_app_id(aid):
+            continue
+        if aid in ("chromium", "chromium-browser") or "chrom" in aid:
+            if aid not in before or w.get("active"):
+                return w
+    return None
+
+
 def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     """Ellenőrzi a képernyő-billentyűzetet Kezdőlapon, Összes appban, Beállításokban, Chromiumban és Androidban."""
     # 1. Kezdőlap (nem rendeződhet át)
@@ -410,15 +429,18 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     subprocess.Popen(["chromium", "--new-window", data_url],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     cwin = None
-    for _ in range(30):
+    for _ in range(40):
         time.sleep(0.2)
         wins = toplevels.list_windows()
-        cwin = next((w for w in wins if "chrom" in (w.get("app_id") or "").lower()
-                     and (w.get("app_id") not in before_cids or w.get("active"))), None)
+        cwin = _find_chromium_window(wins, before_cids=before_cids)
         if cwin:
             break
     time.sleep(0.8)
     if cwin:
+        check(
+            (cwin.get("app_id") or "").strip().lower() in ("chromium", "chromium-browser"),
+            f"[kb-chromium] deb Chromium ablak-azonosító (app_id={cwin.get('app_id')})",
+        )
         toplevels.activate_window(cwin)
         _osk_set(False)
         time.sleep(0.4)
@@ -614,12 +636,55 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         x0, y0, x1, y1 = btn_rects[name]
         return (x0 + x1) // 2, (y0 + y1) // 2
 
+    if not _is_android_app_installed("com.google.android.youtube"):
+        print("  KIHAGYVA: [android-fixed] YouTube Android app nincs telepítve, YouTube-lépések kihagyva", flush=True)
+        ok_play, msg_play = android.launch_app("com.android.vending")
+        check(ok_play, f"[09-play-aruhaz] Play Áruház indítása (fix mód): {msg_play}")
+        time.sleep(2.0)
+        check_step(
+            "09-play-aruhaz", out_dir,
+            expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+            fixed_ui_scale=ui_scale,
+        )
+        android.close_app("com.android.vending", keep_hidden=True)
+        time.sleep(1.0)
+        return
+
     # 2. YouTube Android app indítása → fix ablakméret (0, bar_h) + saját 3 gombos fejléc
     ok_launch, msg = android.launch_app("com.google.android.youtube")
     check(ok_launch, f"[02-yt-inditas] YouTube indítása (fix mód): {msg}")
     time.sleep(2.5)
     check_step(
         "02-yt-inditas", out_dir,
+        expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
+        fixed_ui_scale=ui_scale,
+    )
+
+    # 2b. YouTube → Appváltó nyit/zár → az app végig nem lerakott
+    subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    time.sleep(0.8)
+    wd_during_sw = [
+        w for w in toplevels.list_windows()
+        if toplevels.is_android_app_id(w.get("app_id"))
+    ]
+    check(
+        bool(wd_during_sw) and not any(w.get("minimized") for w in wd_during_sw),
+        f"[02b-yt-appvalto-nyitva] Appváltó nyitva: YouTube nem rakódott le ({wd_during_sw})",
+    )
+    subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    time.sleep(0.6)
+    wd_after_sw = [
+        w for w in toplevels.list_windows()
+        if toplevels.is_android_app_id(w.get("app_id"))
+    ]
+    check(
+        bool(wd_after_sw) and not any(w.get("minimized") for w in wd_after_sw),
+        f"[02b-yt-appvalto-zarva] Appváltó bezárva: YouTube változatlanul elöl ({wd_after_sw})",
+    )
+    check_step(
+        "02b-yt-appvalto-utan", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
@@ -777,6 +842,10 @@ def _run_android_legacy_smoke(out_dir, sw, sh, dock_h, bar_h):
     land_sz = android.mode_dimensions("landscape")
     port_pw, port_ch, port_x = display.portrait_geometry(sw, sh, dock_h, bar_h=bar_h)
     half_w, half_ch, _ = android.expected_dimensions("split_left")
+
+    if not _is_android_app_installed("com.google.android.youtube"):
+        print("  KIHAGYVA: [android-legacy] YouTube Android app nincs telepítve, YouTube-lépések kihagyva", flush=True)
+        return
 
     # 2. YouTube Android app indítása → normál teljes méret
     ok_launch, msg = android.launch_app("com.google.android.youtube")

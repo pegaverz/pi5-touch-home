@@ -251,7 +251,7 @@ def _check_android_root_back(pkg_before):
 def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=None, source="waybar"):
     """Kontextusfüggő Vissza művelet az aktív ablak alapján.
 
-    Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza az originre);
+    Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza a Kezdőlapra);
     Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
     (tartalék: Escape); más app → Alt+Left.
     """

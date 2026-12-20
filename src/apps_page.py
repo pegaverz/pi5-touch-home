@@ -511,6 +511,7 @@ class AppsPage:
         self.desk_mons = []
         dirs = (self.m.webapp_desktop_dirs() if hasattr(self.m, "webapp_desktop_dirs")
                 else [self.m.desktop_dir()])
+        self._android_icon_mon = None
         for d in dirs:
             try:
                 mon = Gio.File.new_for_path(d).monitor_directory(Gio.FileMonitorFlags.NONE, None)
@@ -518,17 +519,48 @@ class AppsPage:
                 self.desk_mons.append(mon)
             except Exception:
                 pass
+        self._watch_android_icons()
 
-    def _on_desktop_dir_changed(self, *_):
+    def _watch_android_icons(self):
+        if self._android_icon_mon is not None:
+            return
+        ic_dir = os.path.join(pth_android._user_home(), ".local/share/waydroid/data/icons")
+        if not os.path.isdir(ic_dir):
+            return
+        try:
+            mon = Gio.File.new_for_path(ic_dir).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            mon.connect("changed", self._on_android_icons_changed)
+            self._android_icon_mon = mon
+        except Exception:
+            pass
+
+    def _on_android_icons_changed(self, *_):
+        self.dirty = True
         if self._desk_sync_src:
             GLib.source_remove(self._desk_sync_src)
 
         def fire():
             self._desk_sync_src = 0
+            if self.app.stack.get_visible_child_name() == "apps":
+                self.refresh()
+            return False
+
+        self._desk_sync_src = GLib.timeout_add(600, fire)
+
+    def _on_desktop_dir_changed(self, *_):
+        self.dirty = True
+        self._watch_android_icons()
+        if self._desk_sync_src:
+            GLib.source_remove(self._desk_sync_src)
+
+        def fire():
+            self._desk_sync_src = 0
+            if self.app.stack.get_visible_child_name() == "apps":
+                self.refresh()
             self._sync_webapps_async()
             return False
 
-        self._desk_sync_src = GLib.timeout_add_seconds(2, fire)
+        self._desk_sync_src = GLib.timeout_add(800, fire)
 
     def _bg_refresh(self):
         if self.dirty:
@@ -609,8 +641,21 @@ class AppsPage:
         self._set_search_osk(False)
         if not os.environ.get("PTH_TEST"):
             self._sync_webapps_async()
+            self._watch_android_icons()
+        if not preserve_scroll and not (
+            os.environ.get("PTH_TEST")
+            and (os.environ.get("PTH_DEMO_APPS_FILTER") or os.environ.get("PTH_DEMO_APPS_QUERY") is not None)
+        ):
+            # Minden új megnyitáskor tiszta állapotból, felülről induljon
+            self._filter = "all"
+            self._query = ""
+            self._paint_filter_buttons()
+            if self.search_entry.get_text():
+                self.search_entry.set_text("")
         if self.dirty:
             self.refresh()
+        elif not preserve_scroll:
+            self._apply_filter()
         if os.environ.get("PTH_TEST"):
             flt = os.environ.get("PTH_DEMO_APPS_FILTER")
             if flt in self._filter_btns and flt != self._filter:
@@ -690,10 +735,23 @@ class AppsPage:
             out["icon"] = manual_icon
         return out
 
+    def _app_sig_item(self, a):
+        aid = a.get_id() or ""
+        ic_sig = ""
+        if aid.startswith("waydroid.") and aid.count(".") > 1:
+            pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            ic_p = pth_android.resolve_app_icon_path(pkg) or ""
+            if ic_p:
+                try:
+                    ic_sig = f"{ic_p}:{os.stat(ic_p).st_mtime_ns}"
+                except OSError:
+                    ic_sig = ic_p
+        return (aid, app_display_name(a), ic_sig)
+
     def refresh(self):
         self.dirty = False
         apps = self._collect_apps()
-        sig = [(a.get_id() or "", app_display_name(a)) for a in apps]
+        sig = [self._app_sig_item(a) for a in apps]
         if sig == self._sig:
             self._apply_filter()
             return

@@ -1319,6 +1319,7 @@ DISABLE_CANDIDATES=(
     open-vm-tools.service vgauth.service
     multipathd.service multipathd.socket
     e2scrub_reap.service kdump-tools.service
+    smartmontools.service
 )
 if ! systemctl is-active -q systemd-networkd.service 2>/dev/null &&
    [ -z "$(find /etc/networkd-dispatcher -mindepth 2 -type f 2>/dev/null || true)" ]; then

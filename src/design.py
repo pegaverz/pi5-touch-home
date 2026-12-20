@@ -275,7 +275,7 @@ def palette(name, accent=None):
         "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
         "vol_seg_off": "rgba(13, 19, 26, 0.20)" if light else "rgba(255, 255, 255, 0.20)",
         "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
-        "switcher_scrim": "rgba(235, 240, 242, 0.92)" if light else "rgba(11, 16, 23, 0.92)",
+        "switcher_scrim": "rgba(235, 240, 242, 0.96)" if light else "rgba(11, 16, 23, 0.96)",
         "switcher_top_scrim": (
             "linear-gradient(to bottom, rgba(235, 240, 242, 0.99) 0%, "
             "rgba(235, 240, 242, 0.96) 72%, rgba(235, 240, 242, 0.0) 100%)"
