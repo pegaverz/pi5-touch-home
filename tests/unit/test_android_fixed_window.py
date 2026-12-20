@@ -752,32 +752,40 @@ class TestProtocolAndStateLockS08(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             state_p = os.path.join(d, "android-window.json")
             pkgs = [f"com.example.app{i}" for i in range(10)]
-            procs = []
-            for p in pkgs:
-                code = (
-                    f"import os, sys; sys.path.insert(0, {src_dir!r}); "
-                    f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
-                    f"import android; android.record_open_package({p!r}, home_dir={d!r})"
-                )
-                procs.append(subprocess.Popen([sys.executable, "-c", code]))
-            for pr in procs:
-                self.assertEqual(pr.wait(timeout=10), 0)
-            got = set(android.get_open_packages(home_dir=d))
-            self.assertEqual(got, set(pkgs))
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = state_p
+            try:
+                procs = []
+                for p in pkgs:
+                    code = (
+                        f"import os, sys; sys.path.insert(0, {src_dir!r}); "
+                        f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
+                        f"import android; android.record_open_package({p!r}, home_dir={d!r})"
+                    )
+                    procs.append(subprocess.Popen([sys.executable, "-c", code]))
+                for pr in procs:
+                    self.assertEqual(pr.wait(timeout=10), 0)
+                got = set(android.get_open_packages(home_dir=d))
+                self.assertEqual(got, set(pkgs))
 
-            # Párhuzamos remove az első 5-re: az utolsó 5 maradjon meg maradéktalanul
-            rem_procs = []
-            for p in pkgs[:5]:
-                code = (
-                    f"import os, sys; sys.path.insert(0, {src_dir!r}); "
-                    f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
-                    f"import android; android.remove_open_package({p!r}, home_dir={d!r})"
-                )
-                rem_procs.append(subprocess.Popen([sys.executable, "-c", code]))
-            for pr in rem_procs:
-                self.assertEqual(pr.wait(timeout=10), 0)
-            got_after = set(android.get_open_packages(home_dir=d))
-            self.assertEqual(got_after, set(pkgs[5:]))
+                # Párhuzamos remove az első 5-re: az utolsó 5 maradjon meg maradéktalanul
+                rem_procs = []
+                for p in pkgs[:5]:
+                    code = (
+                        f"import os, sys; sys.path.insert(0, {src_dir!r}); "
+                        f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
+                        f"import android; android.remove_open_package({p!r}, home_dir={d!r})"
+                    )
+                    rem_procs.append(subprocess.Popen([sys.executable, "-c", code]))
+                for pr in rem_procs:
+                    self.assertEqual(pr.wait(timeout=10), 0)
+                got_after = set(android.get_open_packages(home_dir=d))
+                self.assertEqual(got_after, set(pkgs[5:]))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
 
 
 class TestSessionRecoverRetry(unittest.TestCase):
