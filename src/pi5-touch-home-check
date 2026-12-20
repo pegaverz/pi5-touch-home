@@ -238,6 +238,7 @@ REQ_FILES=(
     "$APP/waydroid-bin/iptables-legacy"
     "$APP/waydroid-bin/ip6tables-legacy"
     "$APP/pi5-touch-home-root"
+    "$APP/library_mount.py"
     "$APP/PLATFORM"
     "$APP/VERSION"
     "$APP/labwc/rc.xml"

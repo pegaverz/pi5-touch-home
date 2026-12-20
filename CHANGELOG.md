@@ -3,6 +3,7 @@
 ## Fejlesztés alatt (dev)
 
 ### Javítások
+- **A `~/Könyvtár` biztonságos csatolása Androidba (`B-01`):** a root segéd új, root tulajdonú fájlleíró-alapú Python-segéddel (`library_mount.py`) járja be a home mappától a forrást és a `media/0` célt (`dir_fd` + `O_NOFOLLOW` + `O_DIRECTORY`, tulajdonos- és inode-ellenőrzéssel, meglévő `~/Könyvtár` módosítása nélkül); a csatolás az új Linux mount API-val (`open_tree` → `mount_setattr` `MS_PRIVATE` + `MOUNT_ATTR_IDMAP` → `fsopen`/`fsconfig`/`fsmount` `tmpfs` az `SSH` almappára még a leválasztott fán → `move_mount`) készül, így megszűnt a TOCTOU verseny és a Pi OS 6.18-as kernelen tapasztalt `shared` propagáció miatti `SSH`-elrejtési hiba is. A nem biztonságos útvonal-alapú `bindfs` visszaesés megszűnt; leválasztáskor a `/proc/self/mountinfo` ellenőrzése után `fchdir` + `umount2(UMOUNT_NOFOLLOW)` fut, idegen csatolást soha nem választ le.
 - **Appváltó stabilitás, Android hálózatjavítás, eltávolítás, frissítés és tesztizoláció (5. kör: T-01..T-03, U-01, H-01):**
   - Appváltó már nem zárul be magától, amikor Android- vagy Linux-appból nyitják (lerakott ablak nem számít eltűntnek; nyitott Appváltó mellett valódi bezáráskor csak a kártyája tűnik el).
   - Android hálózatjavítás: pontos hibaok (`no_ip`/`no_ping`/`no_dns`/`timeout`), nem-hiba állapotok (`stopped`/`frozen`/`booting`), host offline védelem egyszeri naplózással, `5/15/30` perces ritkuló újrapróbálás és hosszabb (`45 mp`) időkorlát.
