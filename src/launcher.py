@@ -2433,26 +2433,11 @@ class Launcher(Gtk.Application):
                 return str(tile["name"])
         return pth_android.display_name_for(pkg, pkg)
 
-    def _on_android_splash_before_timeout(self, pkg, sgen):
-        """Végső splash időkorlát előtt ellenőrzi, nem jelent-e meg mégis az app.
-        Ha megjelent, felfedi hiba nélkül; ha nem, leállítja a félbemaradt indítást,
-        hogy a hibaüzenet után már semmiképp ne jelenhessen meg."""
+    def _on_android_splash_timeout_abort(self, pkg, sgen=None):
+        """Félbemaradt Android-indítás lezárása és háttérben történő bezárása időkorlát után."""
         splash = getattr(self, "android_splash", None)
-        if splash is None or sgen != splash.sm.gen:
-            return False
-        if pth_android.find_existing_window(pkg) is not None or pth_android.is_app_drawn(pkg, timeout=1.0):
-            def _rev():
-                if getattr(self, "android_header", None) is not None:
-                    self.android_header.reveal_for_package(pkg)
-            splash.reveal(sgen, on_reveal=_rev, reason="late_ready")
-            st = getattr(self, "_android_launch_state", None)
-            if isinstance(st, dict) and st.get("pkg") == pkg:
-                st["active"] = False
-                if st.get("cancel_ev") is not None:
-                    st["cancel_ev"].set()
-                if st.get("spinner") and st.get("btn") is not None:
-                    self.finish_tile_launch(st["btn"], None)
-            return True
+        if sgen is not None and splash is not None and sgen != splash.sm.gen:
+            return
         st = getattr(self, "_android_launch_state", None)
         if isinstance(st, dict) and st.get("pkg") == pkg:
             st["active"] = False
@@ -2464,7 +2449,55 @@ class Launcher(Gtk.Application):
             target=lambda: pth_android.close_app(pkg, keep_hidden=True),
             daemon=True,
         ).start()
-        return False
+
+    def _on_android_splash_before_timeout(self, pkg, sgen):
+        """Végső splash időkorlát előtt háttérszálon ellenőrzi, nem jelent-e meg mégis az app.
+        Azonnal 'pending'-et ad vissza (nem blokkolja a GTK fő szálat); a döntés GLib.idle_add-dal
+        a fő szálon fut le, és minden visszahívás ellenőrzi a generációt."""
+        splash = getattr(self, "android_splash", None)
+        if splash is None or sgen != splash.sm.gen or splash.sm.state != "showing":
+            return False
+
+        def _finish(ready, failed):
+            cur_splash = getattr(self, "android_splash", None)
+            if cur_splash is None or sgen != cur_splash.sm.gen or cur_splash.sm.state != "checking":
+                return False
+            if ready and not failed:
+                def _rev():
+                    if getattr(self, "android_header", None) is not None:
+                        self.android_header.reveal_for_package(pkg)
+                cur_splash.resolve_timeout_check(sgen, True, on_reveal=_rev)
+                st = getattr(self, "_android_launch_state", None)
+                if isinstance(st, dict) and st.get("pkg") == pkg:
+                    st["active"] = False
+                    if st.get("cancel_ev") is not None:
+                        st["cancel_ev"].set()
+                    if st.get("spinner") and st.get("btn") is not None:
+                        self.finish_tile_launch(st["btn"], None)
+                return False
+            cur_splash.resolve_timeout_check(sgen, False)
+            self._on_android_splash_timeout_abort(pkg, sgen)
+            return False
+
+        def _worker():
+            ready = False
+            failed = False
+            try:
+                ready = bool(
+                    pth_android.find_existing_window(pkg) is not None
+                    or pth_android.is_app_drawn(pkg, timeout=1.0)
+                )
+            except Exception:
+                ready = False
+                failed = True
+            GLib.idle_add(_finish, ready, failed)
+
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception:
+            self._on_android_splash_timeout_abort(pkg, sgen)
+            return False
+        return "pending"
 
     def launch_android_app(self, pkg, title=None, source="home", btn=None, on_progress=None, on_done=None):
         """Központi Android-indítás/váltás/visszahozás indítóképpel és szinkron fejléccel."""
@@ -2510,7 +2543,8 @@ class Launcher(Gtk.Application):
         cancel_ev = threading.Event()
         self._android_launch_cancel = cancel_ev
 
-        existing = pth_android.find_existing_window(pkg) if fixed else None
+        mon_wins = getattr(self, "_toplevel_monitor_wins", None)
+        existing = pth_android.find_existing_window(pkg, wins=mon_wins) if fixed else None
         open_pkgs = pth_android.get_open_packages() if fixed else []
         if existing is not None:
             mode = "resume"

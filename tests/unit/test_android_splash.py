@@ -152,5 +152,240 @@ class TestSlowLaunchAndCrashDetection(unittest.TestCase):
         self.assertFalse(android._waydroid_cli_launch_ok(1, "", "Error"))
 
 
+class TestAsyncTimeoutCheckS03(unittest.TestCase):
+    def _make_splash(self, app, animations=True):
+        sp = android_splash.AndroidSplash.__new__(android_splash.AndroidSplash)
+        sp.app = app
+        sp.sm = android_splash.SplashStateMachine(animations=animations, fade_ms=100)
+        sp.win = None
+        sp.bg = None
+        sp.spinner = None
+        sp._layer_mode = False
+        sp._timeout_tid = 0
+        sp._timeout_check_tid = 0
+        sp._delay_tid = 0
+        sp._fade_tid = 0
+        sp._spin_tid = 0
+        return sp
+
+    def test_pending_callback_does_not_block_and_late_ready_reveals(self):
+        from unittest import mock
+
+        toasts = []
+        revealed = []
+        timers = []
+
+        class FakeGLib:
+            @staticmethod
+            def timeout_add(ms, fn, *args):
+                tid = len(timers) + 1
+                timers.append((tid, ms, fn, args))
+                return tid
+
+            @staticmethod
+            def source_remove(tid):
+                return True
+
+        class FakeApp:
+            def _on_android_splash_before_timeout(self, pkg, gen):
+                return "pending"
+
+            def show_toast(self, msg, icon):
+                toasts.append((msg, icon))
+
+        sp = self._make_splash(FakeApp(), animations=True)
+        g = sp.sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=0.0)
+        with mock.patch.object(android_splash, "GLib", FakeGLib):
+            sp._on_timeout(g)
+            self.assertEqual(sp.sm.state, "checking")
+            self.assertTrue(sp.sm.is_active())
+            self.assertTrue(sp.sm.is_blocking_header())
+            self.assertEqual(len(timers), 1)
+            self.assertEqual(timers[0][1], int(android_splash.TIMEOUT_CHECK_WAIT_S * 1000))
+            self.assertEqual(toasts, [])
+
+            ok = sp.resolve_timeout_check(g, True, on_reveal=lambda: revealed.append(g))
+            self.assertTrue(ok)
+            self.assertEqual(toasts, [])
+            # delay_ms > 0 vagy azonnali reveal
+            if sp._delay_tid:
+                timers[-1][2](*timers[-1][3])
+            self.assertEqual(revealed, [g])
+            self.assertEqual(sp.sm.state, "idle")
+
+    def test_no_window_triggers_timeout_and_toast(self):
+        from unittest import mock
+
+        toasts = []
+
+        class FakeApp:
+            def _on_android_splash_before_timeout(self, pkg, gen):
+                return "pending"
+
+            def show_toast(self, msg, icon):
+                toasts.append(msg)
+
+        sp = self._make_splash(FakeApp())
+        g = sp.sm.begin("com.android.chrome", "Chrome", mode="launch", now=0.0)
+        with mock.patch.object(android_splash, "GLib", None):
+            sp._on_timeout(g)
+            self.assertEqual(sp.sm.state, "checking")
+            res = sp.resolve_timeout_check(g, False)
+            self.assertFalse(res)
+            self.assertEqual(sp.sm.state, "idle")
+            self.assertEqual(len(toasts), 1)
+            self.assertIn("Chrome", toasts[0])
+
+    def test_hung_check_watchdog_triggers_timeout_and_abort(self):
+        from unittest import mock
+
+        toasts = []
+        aborted = []
+        timers = []
+
+        class FakeGLib:
+            @staticmethod
+            def timeout_add(ms, fn, *args):
+                tid = len(timers) + 1
+                timers.append((tid, ms, fn, args))
+                return tid
+
+            @staticmethod
+            def source_remove(tid):
+                return True
+
+        class FakeApp:
+            def _on_android_splash_before_timeout(self, pkg, gen):
+                return "pending"
+
+            def _on_android_splash_timeout_abort(self, pkg, gen):
+                aborted.append((pkg, gen))
+
+            def show_toast(self, msg, icon):
+                toasts.append(msg)
+
+        sp = self._make_splash(FakeApp())
+        g = sp.sm.begin("com.android.vending", "Play Áruház", mode="launch", now=0.0)
+        with mock.patch.object(android_splash, "GLib", FakeGLib):
+            sp._on_timeout(g)
+            self.assertEqual(sp.sm.state, "checking")
+            # A háttérellenőrzés elakad → lejár a 2 mp-es őr
+            timers[0][2](*timers[0][3])
+            self.assertEqual(sp.sm.state, "idle")
+            self.assertEqual(len(toasts), 1)
+            self.assertEqual(aborted, [("com.android.vending", g)])
+            # A későn megérkező régi döntés már hatástalan
+            self.assertFalse(sp.resolve_timeout_check(g, True))
+            self.assertEqual(sp.sm.state, "idle")
+
+    def test_callback_exception_falls_back_to_timeout(self):
+        toasts = []
+
+        class FakeApp:
+            def _on_android_splash_before_timeout(self, pkg, gen):
+                raise RuntimeError("boom")
+
+            def show_toast(self, msg, icon):
+                toasts.append(msg)
+
+        sp = self._make_splash(FakeApp())
+        g = sp.sm.begin("com.android.chrome", "Chrome", mode="launch", now=0.0)
+        sp._on_timeout(g)
+        self.assertEqual(sp.sm.state, "idle")
+        self.assertEqual(len(toasts), 1)
+
+    def test_new_app_started_ignores_stale_timeout_decision(self):
+        toasts = []
+        revealed = []
+
+        class FakeApp:
+            def _on_android_splash_before_timeout(self, pkg, gen):
+                return "pending"
+
+            def show_toast(self, msg, icon):
+                toasts.append(msg)
+
+        sp = self._make_splash(FakeApp())
+        g1 = sp.sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=0.0)
+        sp._on_timeout(g1)
+        self.assertEqual(sp.sm.state, "checking")
+
+        # Közben elindul egy új app
+        g2 = sp.sm.begin("com.android.chrome", "Chrome", mode="launch", now=0.5)
+        self.assertNotEqual(g1, g2)
+        self.assertEqual(sp.sm.state, "showing")
+
+        # A régi g1 döntése semmit sem csinálhat
+        self.assertFalse(sp.resolve_timeout_check(g1, True, on_reveal=lambda: revealed.append(g1)))
+        self.assertFalse(sp.resolve_timeout_check(g1, False))
+        self.assertEqual(sp.sm.state, "showing")
+        self.assertEqual(sp.sm.pkg, "com.android.chrome")
+        self.assertEqual(revealed, [])
+        self.assertEqual(toasts, [])
+
+    def test_launcher_before_timeout_does_not_block(self):
+        import ast
+        import pathlib
+        import threading
+        import time as _time
+        from unittest import mock
+
+        src = pathlib.Path(__file__).resolve().parents[2] / "src" / "launcher.py"
+        tree = ast.parse(src.read_text(encoding="utf-8"))
+        # Kiszereljük a metódust GTK import nélkül
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and any(
+            isinstance(m, ast.FunctionDef) and m.name == "_on_android_splash_before_timeout" for m in n.body
+        ))
+        ns = {"threading": threading, "pth_android": mock.MagicMock(), "GLib": mock.MagicMock()}
+        idle_calls = []
+        ns["GLib"].idle_add = lambda fn, *args: idle_calls.append((fn, args))
+        done_ev = threading.Event()
+
+        def slow_drawn(pkg, timeout=1.0):
+            _time.sleep(0.25)
+            done_ev.set()
+            return True
+
+        ns["pth_android"].find_existing_window.return_value = None
+        ns["pth_android"].is_app_drawn.side_effect = slow_drawn
+        for m in cls.body:
+            if isinstance(m, ast.FunctionDef) and m.name in (
+                "_on_android_splash_before_timeout",
+                "_on_android_splash_timeout_abort",
+            ):
+                exec(compile(ast.Module(body=[m], type_ignores=[]), str(src), "exec"), ns)
+
+        class FakeLauncher:
+            def __init__(self, splash):
+                self.android_splash = splash
+                self.android_header = mock.MagicMock()
+                self._android_launch_state = {"pkg": "com.google.android.youtube", "active": True, "spinner": False, "btn": None, "cancel_ev": threading.Event()}
+                self.finished = []
+
+            def finish_tile_launch(self, btn, err):
+                self.finished.append((btn, err))
+
+        sp = self._make_splash(None)
+        g = sp.sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=0.0)
+        fl = FakeLauncher(sp)
+        sp.app = fl
+        t0 = _time.monotonic()
+        res = ns["_on_android_splash_before_timeout"](fl, "com.google.android.youtube", g)
+        dt = _time.monotonic() - t0
+        self.assertEqual(res, "pending")
+        self.assertLess(dt, 0.1)  # nem blokkolta a hívó szálat
+        sp.sm.begin_timeout_check(g)
+        self.assertTrue(done_ev.wait(timeout=2.0))
+        deadline = _time.monotonic() + 1.0
+        while not idle_calls and _time.monotonic() < deadline:
+            _time.sleep(0.01)
+        self.assertEqual(len(idle_calls), 1)
+        fn, args = idle_calls[0]
+        self.assertEqual(args, (True, False))
+        fn(*args)
+        self.assertFalse(fl._android_launch_state["active"])
+        self.assertTrue(fl._android_launch_state["cancel_ev"].is_set())
+
+
 if __name__ == "__main__":
     unittest.main()

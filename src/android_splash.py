@@ -39,6 +39,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
 
 DEFAULT_TIMEOUT_S = 45.0
 TRANSITION_TIMEOUT_S = 2.5
+TIMEOUT_CHECK_WAIT_S = 2.0
 MIN_SHOW_LAUNCH_MS = 120
 MIN_SHOW_SWITCH_MS = 80
 REVEAL_COMMIT_MS = 24     # ~1-2 kompozitor képkocka a Layer.TOP fejléc kirajzolásához
@@ -49,7 +50,7 @@ class SplashStateMachine:
     """Tiszta, GTK-független állapotgép az Android indítókép életciklusához."""
 
     def __init__(self, animations=True, fade_ms=None, default_timeout_s=DEFAULT_TIMEOUT_S):
-        self.state = "idle"       # 'idle' | 'showing' | 'fading'
+        self.state = "idle"       # 'idle' | 'showing' | 'checking' | 'fading'
         self.gen = 0
         self.pkg = ""
         self.title = ""
@@ -99,9 +100,16 @@ class SplashStateMachine:
         self.timeout_s = max(0.5, float(timeout_s))
         return True
 
+    def begin_timeout_check(self, gen):
+        """Időkorlát előtti háttérellenőrzés megkezdése ('döntés folyamatban')."""
+        if gen != self.gen or self.state != "showing":
+            return False
+        self.state = "checking"
+        return True
+
     def mark_ready(self, gen=None, now=None):
         """Kész jel feldolgozása: visszaadja a teendőt ('noop' | 'reveal_and_fade')."""
-        if self.state != "showing":
+        if self.state not in ("showing", "checking"):
             return {"action": "noop"}
         if gen is not None and gen != self.gen:
             return {"action": "noop"}
@@ -129,7 +137,7 @@ class SplashStateMachine:
 
     def on_timeout(self, gen):
         """Időkorlát lejárta: kényszerített eltűnés + magyar toast üzenet."""
-        if gen != self.gen or self.state != "showing":
+        if gen != self.gen or self.state not in ("showing", "checking"):
             return {"action": "noop"}
         pkg, title, mode = self.pkg, self.title, self.mode
         self.state = "idle"
@@ -156,11 +164,15 @@ class SplashStateMachine:
         return was
 
     def is_active(self):
-        return self.state in ("showing", "fading")
+        return self.state in ("showing", "checking", "fading")
 
     def is_blocking_header(self):
         """Igaz, amíg a splash 100%-osan takar és a fejléc még nem jelenhet meg."""
-        return self.state == "showing"
+        return self.state in ("showing", "checking")
+
+    def is_checking_timeout(self):
+        """Igaz, amíg az időkorlát előtti háttérellenőrzés folyamatban van."""
+        return self.state == "checking"
 
 
 class AndroidSplash:
@@ -181,6 +193,7 @@ class AndroidSplash:
         self.spinner = None
         self._layer_mode = False
         self._timeout_tid = 0
+        self._timeout_check_tid = 0
         self._delay_tid = 0
         self._fade_tid = 0
         self._spin_tid = 0
@@ -278,7 +291,7 @@ class AndroidSplash:
     def _clear_timers(self):
         if GLib is None:
             return
-        for attr in ("_timeout_tid", "_delay_tid", "_fade_tid", "_spin_tid"):
+        for attr in ("_timeout_tid", "_timeout_check_tid", "_delay_tid", "_fade_tid", "_spin_tid"):
             tid = getattr(self, attr, 0)
             if tid:
                 try:
@@ -490,19 +503,17 @@ class AndroidSplash:
             self.win.set_visible(False)
         return False
 
-    def _on_timeout(self, gen):
-        self._timeout_tid = 0
-        if gen != self.sm.gen or self.sm.state != "showing":
-            return False
-        # Végső védőkorlát lejárta előtt ellenőrizzük, nem jelent-e meg mégis az app
-        if self.sm.mode not in ("fs_enter", "fs_exit") and self.sm.pkg:
-            cb = getattr(self.app, "_on_android_splash_before_timeout", None)
-            if callable(cb):
+    def _clear_timeout_check_timer(self):
+        tid = getattr(self, "_timeout_check_tid", 0)
+        if tid:
+            if GLib is not None:
                 try:
-                    if cb(self.sm.pkg, gen):
-                        return False
+                    GLib.source_remove(tid)
                 except Exception:
                     pass
+            self._timeout_check_tid = 0
+
+    def _finalize_timeout(self, gen):
         act = self.sm.on_timeout(gen)
         if act["action"] != "timeout":
             return False
@@ -523,6 +534,59 @@ class AndroidSplash:
             self.app.show_toast(act["toast"], "android")
         if hasattr(self.app, "android_header") and self.app.android_header is not None:
             self.app.android_header.refresh()
+        return True
+
+    def _on_timeout_check_expired(self, gen):
+        """Védőidőzítő: ha a háttérellenőrzés nem fejeződik be 2 mp alatt, lefut az időkorlát."""
+        self._timeout_check_tid = 0
+        if gen != self.sm.gen or self.sm.state != "checking":
+            return False
+        pkg = self.sm.pkg
+        self._finalize_timeout(gen)
+        abort_cb = getattr(self.app, "_on_android_splash_timeout_abort", None)
+        if callable(abort_cb) and pkg:
+            try:
+                abort_cb(pkg, gen)
+            except Exception:
+                pass
+        return False
+
+    def resolve_timeout_check(self, gen, ready, on_reveal=None):
+        """Az időkorlát előtti háttérellenőrzés eredményének alkalmazása a fő szálon."""
+        if gen != self.sm.gen or self.sm.state != "checking":
+            return False
+        self._clear_timeout_check_timer()
+        if ready:
+            return bool(self.reveal(gen, on_reveal=on_reveal, reason="late_ready"))
+        self._finalize_timeout(gen)
+        return False
+
+    def _on_timeout(self, gen):
+        self._timeout_tid = 0
+        if gen != self.sm.gen or self.sm.state != "showing":
+            return False
+        # Végső védőkorlát lejárta előtt ellenőrizzük, nem jelent-e meg mégis az app
+        if self.sm.mode not in ("fs_enter", "fs_exit") and self.sm.pkg:
+            cb = getattr(self.app, "_on_android_splash_before_timeout", None)
+            if callable(cb):
+                res = None
+                try:
+                    res = cb(self.sm.pkg, gen)
+                except Exception:
+                    res = False
+                if res == "pending":
+                    if self.sm.begin_timeout_check(gen):
+                        if GLib is not None:
+                            self._clear_timeout_check_timer()
+                            self._timeout_check_tid = GLib.timeout_add(
+                                int(round(TIMEOUT_CHECK_WAIT_S * 1000.0)),
+                                self._on_timeout_check_expired,
+                                gen,
+                            )
+                        return False
+                elif res is True:
+                    return False
+        self._finalize_timeout(gen)
         return False
 
     def abort(self, gen=None, toast_msg=None):
