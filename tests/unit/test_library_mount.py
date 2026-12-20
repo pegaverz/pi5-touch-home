@@ -395,8 +395,9 @@ class TestLibraryMountSecurity(unittest.TestCase):
         self.assertIsNotNone(lm.find_mount_at(entries, self.target + "/SSH"))
 
     def test_existing_library_permissions_and_contents_preserved(self) -> None:
+        for sub in lm.LIBRARY_SUBDIRS:
+            os.makedirs(os.path.join(self.lib, sub), exist_ok=True)
         pic_dir = os.path.join(self.lib, "Képek")
-        os.makedirs(pic_dir, exist_ok=True)
         sample = os.path.join(pic_dir, "foto.jpg")
         with open(sample, "wb") as f:
             f.write(b"PHOTO-DATA-12345")
@@ -405,12 +406,13 @@ class TestLibraryMountSecurity(unittest.TestCase):
         with mock.patch("os.fchown") as m_fchown, mock.patch("os.fchmod") as m_fchmod:
             rc, err = self._run_mount()
         self.assertEqual(rc, lm.RC_OK, err)
-        # Meglévő ~/Könyvtár-on sem fchown, sem fchmod nem futhat
+        # Meglévő ~/Könyvtár és almappák érintetlenek (sem fchown, sem fchmod nem futhat rájuk)
         self.assertEqual(stat.S_IMODE(os.stat(self.lib).st_mode), mode_before)
-        self.assertEqual(open(sample, "rb").read(), b"PHOTO-DATA-12345")
-        # Új media/0/Könyvtár jött létre -> ott fchmod futhatott, de csak arra
+        with open(sample, "rb") as f:
+            self.assertEqual(f.read(), b"PHOTO-DATA-12345")
+        # Csak az újonnan létrejött media/0/Könyvtár kaphat fchown/fchmod hívást
         self.assertLessEqual(m_fchown.call_count, 1)
-        self.assertLessEqual(m_fchmod.call_count, 4)  # csak újonnan létrejött almappák / target
+        self.assertEqual(m_fchmod.call_count, 1)
 
 
 @unittest.skipUnless(_helpers.find_bash(), "nincs használható bash")
@@ -451,7 +453,8 @@ FAKE_RC='{fake_rc}' android_mount_library "$(id -un)" '{_helpers.posix(d)}'
                     if exp_prefix is None:
                         self.assertFalse(os.path.exists(st_file))
                     else:
-                        content = open(st_file, encoding="utf-8").read()
+                        with open(st_file, encoding="utf-8") as f:
+                            content = f.read()
                         self.assertTrue(content.startswith(exp_prefix), content)
 
 
