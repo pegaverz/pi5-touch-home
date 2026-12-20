@@ -75,9 +75,6 @@ class TestFan(unittest.TestCase):
 
 
 @needs_bash
-@_helpers.needs_nonroot_sandbox
-@unittest.skipIf(bool(os.environ.get("CI")) and not os.path.isdir("/usr/share/zoneinfo/Europe"),
-                 "U-01: nincs /usr/share/zoneinfo a CI környezetben (javítás az 5. körben)")
 class TestTimezone(unittest.TestCase):
     def setUp(self):
         self.sb = _helpers.RootSandbox()

@@ -16,12 +16,12 @@ jobs:
 
     steps:
       - name: Tároló letöltése (teljes előzmény a gitleakshez)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Python 3.12 beállítása
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -30,19 +30,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
+          sudo apt-get install -y -qq shellcheck libcairo2-dev pkg-config
           python -m pip install --upgrade pip -q
-          pip install -q ruff bandit vulture pillow
+          pip install -q ruff bandit vulture pillow pycairo
           GL_URL="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/gitleaks/gitleaks/releases/latest 2>/dev/null | python -c 'import json,sys; d=json.load(sys.stdin); print([a["browser_download_url"] for a in d["assets"] if a["name"].endswith("linux_x64.tar.gz")][0])' || true)"
           if [ -z "$GL_URL" ]; then
             GL_URL="https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
           fi
           curl -fsSL "$GL_URL" | sudo tar -xz -C /usr/local/bin gitleaks
 
-      - name: Statikus ellenőrzések és Pi nélküli egységtesztek
+      - name: Statikus ellenőrzések és Pi nélküli egységtesztek (felhasználóként)
         env:
           STRICT: "1"
         run: bash tests/run-static.sh
+
+      - name: Egységtesztek rootként (U-01)
+        run: |
+          PY="$(command -v python)"
+          sudo env PATH="$PATH" PYTHONPATH=src "$PY" -m unittest discover -s tests/unit
 
   codeql:
     name: CodeQL elemzés (Python)
@@ -54,7 +59,7 @@ jobs:
 
     steps:
       - name: Tároló letöltése
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: CodeQL inicializálása (Python)
         uses: github/codeql-action/init@v4
