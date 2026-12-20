@@ -367,7 +367,7 @@ class TestAsyncTimeoutCheckS03(unittest.TestCase):
                 "_on_android_splash_before_timeout",
                 "_on_android_splash_timeout_abort",
             ):
-                exec(compile(ast.Module(body=[m], type_ignores=[]), str(src), "exec"), ns)
+                exec(compile(ast.Module(body=[m], type_ignores=[]), str(src), "exec"), ns)  # noqa: S102  # saját forrásfájl AST-jéből kiszerelt metódusteszt GTK nélkül
 
         class FakeLauncher:
             def __init__(self, splash):

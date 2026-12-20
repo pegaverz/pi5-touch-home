@@ -353,7 +353,6 @@ class TestSubprocessCleanupS05(unittest.TestCase):
     def test_focus_launcher_window_uses_run_with_timeout_on_daemon_thread(self):
         import subprocess
         import threading
-        import time
 
         ctl = nav.NavigationController.__new__(nav.NavigationController)
         ctl.app = mock.MagicMock()
@@ -402,7 +401,7 @@ class TestSubprocessCleanupS05(unittest.TestCase):
             "_click_play_cmd": lambda vol, sink: (["pacat"], b"\x00\x00"),
             "get_default_sink": lambda: "dummy-sink",
         }
-        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(src), "exec"), ns)
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(src), "exec"), ns)  # noqa: S102  # saját forrásfájl AST-jéből kiszerelt függvényteszt GTK nélkül
         ok = ns["_play_click_blocking"](50, "dummy-sink")
         self.assertTrue(ok)
         proc.kill.assert_called_once()
