@@ -114,6 +114,82 @@ class TestBrightnessAndNightLight(unittest.TestCase):
             self.assertIs(loaded["display"]["night_light"], True)
             self.assertEqual(loaded["display"]["night_light_kelvin"], 1800)
 
+    def test_ui_to_hw_pct_maps_0_to_5_and_100_to_100(self):
+        self.assertEqual(dbright.ui_to_hw_pct(0), 5)
+        self.assertEqual(dbright.ui_to_hw_pct(-10), 5)
+        self.assertEqual(dbright.ui_to_hw_pct(100), 100)
+        self.assertEqual(dbright.ui_to_hw_pct(120), 100)
+        self.assertEqual(dbright.ui_to_hw_pct(50), 52)
+        vals = [dbright.ui_to_hw_pct(i) for i in range(0, 101, 5)]
+        self.assertEqual(vals[0], 5)
+        self.assertEqual(vals[-1], 100)
+        self.assertEqual(vals, sorted(vals))
+        self.assertEqual(dbright.hw_to_ui_pct(0), 0)
+        self.assertEqual(dbright.hw_to_ui_pct(5), 0)
+        self.assertEqual(dbright.hw_to_ui_pct(100), 100)
+        for m in ("ddc", "backlight", "gamma"):
+            self.assertEqual(dbright.compute_combined_factors(0, False, m)["hw_pct"], 5)
+            self.assertEqual(dbright.compute_combined_factors(100, False, m)["hw_pct"], 100)
+
+    def test_parse_ddc_brightness(self):
+        self.assertEqual(dbright.parse_ddc_brightness("VCP 10 C 70 100"), 70)
+        self.assertEqual(dbright.parse_ddc_brightness("VCP 0x10 C 0 100"), 0)
+        self.assertEqual(dbright.parse_ddc_brightness("VCP 10 C 50 200"), 25)
+        self.assertIsNone(dbright.parse_ddc_brightness("Display not found"))
+        self.assertIsNone(dbright.parse_ddc_brightness("VCP 10 C 10 0"))
+
+    def test_ddc_throttle_clamps_floor_coalesces_and_logs_errors(self):
+        import threading
+        from unittest import mock
+
+        seen = []
+        sleeps = []
+        clock = {"t": 10.0}
+        done = threading.Event()
+        errors = []
+
+        def fake_mono():
+            return clock["t"]
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            clock["t"] += dt
+
+        def fake_run(cmd, timeout=4.0):
+            v = int(cmd[-1])
+            seen.append(v)
+            if v == 5:
+                return 1, "", "I2C write failed"
+            if v == 80:
+                done.set()
+            return 0, "", ""
+
+        ctl = dbright.BrightnessController({"display": {"brightness": 0}}, defer_detect=True)
+        with mock.patch.object(dbright, "_log_brightness_error", side_effect=lambda msg, **kw: errors.append((msg, kw))):
+            # 0% a hardver felé mindig >= 5%
+            ctl._apply_ddc_async(0, run_fn=fake_run, sleep_fn=fake_sleep, monotonic_fn=fake_mono, min_interval_s=0.2)
+            for _ in range(50):
+                if seen:
+                    break
+                import time
+                time.sleep(0.01)
+            self.assertEqual(seen, [5])
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0][1]["value"], 5)
+            # Hiba után nem ragad be: a következő írás gond nélkül lefut, közbensők összevonva
+            ctl._apply_ddc_async(30, run_fn=fake_run, sleep_fn=fake_sleep, monotonic_fn=fake_mono, min_interval_s=0.2)
+            ctl._apply_ddc_async(55, run_fn=fake_run, sleep_fn=fake_sleep, monotonic_fn=fake_mono, min_interval_s=0.2)
+            ctl._apply_ddc_async(80, run_fn=fake_run, sleep_fn=fake_sleep, monotonic_fn=fake_mono, min_interval_s=0.2)
+            self.assertTrue(done.wait(timeout=2.0))
+        self.assertEqual(seen[-1], 80)
+        self.assertTrue(all(v >= 5 for v in seen))
+        for _ in range(50):
+            if not ctl._ddc_busy:
+                break
+            import time
+            time.sleep(0.01)
+        self.assertFalse(ctl._ddc_busy)
+
 
 class TestMprisPure(unittest.TestCase):
     def test_parse_and_pick_filters_empty_and_playerctld(self):
