@@ -211,13 +211,22 @@ def check_step(step_name, out_dir, expect_size=None, expect_x=None,
     act_rgb, ina_rgb = header_bg_colors()
 
     if expect_fs:
-        # Teljes képernyőn se fejléc (y=6), se dokk (y=sh-6) nem takarja el a képet
-        top_px = img.getpixel((sw // 2, 6))
-        bot_px = img.getpixel((sw // 2, sh - 6))
-        check(not is_header_pixel(top_px, act_rgb, ina_rgb),
-              f"[{step_name}] teljes képernyőn nincs fejléc felül (px={top_px})")
-        check(not near(bot_px, (245, 247, 245), 25),
-              f"[{step_name}] teljes képernyőn nincs alsó dokk (px={bot_px})")
+        # Teljes képernyőn se fejléc (y=6), se dokk (y=sh-6) nem takarja el a képet.
+        # Fehér videóháttér / világos szürke UI ne adjon hamis hibát: a téma valódi
+        # színeihez szűk tűréssel, több ponton mérünk.
+        tname, accent, _align = display.resolved_appearance()
+        wb_hx = design.palette(tname, accent)["wb_bg"].lstrip("#")
+        wb_rgb = tuple(int(wb_hx[i:i + 2], 16) for i in (0, 2, 4))
+        top_xs = (sw // 6, sw // 2, (sw * 5) // 6)
+        bot_xs = (24, sw // 4, sw // 2, (sw * 3) // 4, sw - 24)
+        top_pxs = [img.getpixel((x, 6)) for x in top_xs]
+        bot_pxs = [img.getpixel((x, sh - 6)) for x in bot_xs]
+        hdr_visible = all(near(p, act_rgb, 14) or near(p, ina_rgb, 14) for p in top_pxs)
+        dock_visible = all(near(p, wb_rgb, 4) for p in bot_pxs)
+        check(not hdr_visible,
+              f"[{step_name}] teljes képernyőn nincs fejléc felül (px={top_pxs}, téma={act_rgb})")
+        check(not dock_visible,
+              f"[{step_name}] teljes képernyőn nincs alsó dokk (px={bot_pxs}, téma={wb_rgb})")
     elif tl_sz:
         x0 = 0 if expect_x is None else expect_x
         # A fejléc jobb széle pont az ablak jobb széléig ér (nincs 60%-os csonka fejléc);

@@ -48,6 +48,18 @@ log_err() {
     printf -- '--- %s (watchdog pid %s)\n%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$1" >> "$ERR_LOG" 2>/dev/null || true
 }
 
+mono_sec() {
+    local up=""
+    if [ -r /proc/uptime ]; then
+        read -r up _ < /proc/uptime || up=""
+        up="${up%%.*}"
+    fi
+    case "$up" in
+        ''|*[!0-9]*) date +%s ;;
+        *) echo "$up" ;;
+    esac
+}
+
 run_once() {
     session_alive || return 0
     local crashes
@@ -65,14 +77,25 @@ run_once() {
         return 1
     fi
 
-    local t0 t1 dt rc after
-    t0="$(date +%s)"
-    GTK_A11Y=none "$PY" "$LAUNCHER_PY"
+    local t0 t1 dt rc after err_tmp wayland_lost=0
+    err_tmp="$CACHE/.launcher-stderr.$$"
+    t0="$(mono_sec)"
+    GTK_A11Y=none "$PY" "$LAUNCHER_PY" 2>"$err_tmp"
     rc=$?
-    t1="$(date +%s)"
+    t1="$(mono_sec)"
+    if [ -s "$err_tmp" ]; then
+        cat "$err_tmp" >&2 || true
+        grep -q "Lost connection to Wayland compositor" "$err_tmp" 2>/dev/null && wayland_lost=1
+    fi
+    rm -f "$err_tmp"
     dt=$((t1 - t0))
+    [ "$dt" -lt 0 ] && dt=0
 
     session_alive || return 0
+    # Szabályos leállás (SIGTERM / Ctrl+C / Wayland kapcsolat bontása leállításkor): ne legyen hiba
+    if [ "$wayland_lost" -eq 1 ] || [ "$rc" -eq 130 ]; then
+        return 0
+    fi
     after="$(read_crashes)"
     if [ "$rc" -eq 143 ] && [ "$dt" -ge "$STABLE_SEC" ]; then
         return 1
