@@ -1096,7 +1096,7 @@ ip link set eth0 down >/dev/null 2>&1 || true
 sleep 0.3
 ip link set eth0 up >/dev/null 2>&1 || true
 i=0
-while [ "$i" -lt 15 ]; do
+while [ "$i" -lt 10 ]; do
     if ping -c 1 -W 1 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
        ping -c 1 -W 1 google.com >/dev/null 2>&1; then
         echo "healed"
@@ -3054,10 +3054,28 @@ waydroid-net-check)
     ;;
 waydroid-net-heal)
     [ "$#" -eq 1 ] || exit 64
-    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    ST_NH="$(android_lxc_state)"
+    if [ "$ST_NH" = "STOPPED" ]; then
+        echo "stopped"
+        exit 0
+    fi
+    if [ "$ST_NH" = "FROZEN" ]; then
+        echo "frozen"
+        exit 0
+    fi
+    [ "$ST_NH" = "RUNNING" ] || { echo "stopped"; exit 0; }
     wd_lock 10 || exit 75
-    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
-    android_boot_completed || exit 1
+    ST_NH2="$(android_lxc_state)"
+    if [ "$ST_NH2" = "STOPPED" ]; then
+        echo "stopped"
+        exit 0
+    fi
+    if [ "$ST_NH2" = "FROZEN" ]; then
+        echo "frozen"
+        exit 0
+    fi
+    [ "$ST_NH2" = "RUNNING" ] || { echo "stopped"; exit 0; }
+    android_boot_completed || { echo "booting"; exit 0; }
     android_net_heal_inner
     ;;
 waydroid-night)

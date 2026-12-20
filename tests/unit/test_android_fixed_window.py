@@ -886,5 +886,99 @@ class TestSessionRecoverRetry(unittest.TestCase):
         self.assertTrue(rec_evs[0]["broken"])
 
 
+class TestAndroidNetHealBackoff(unittest.TestCase):
+    def test_heal_network_preserves_exact_reason_and_non_error_states(self):
+        from unittest import mock
+
+        events = []
+        old_test = os.environ.pop("PTH_TEST", None)
+        try:
+            with (
+                mock.patch.object(android.os.path, "isfile", return_value=True),
+                mock.patch.object(android.pth_event_log, "log_event", side_effect=lambda *a, **kw: events.append((a, kw))),
+                mock.patch.object(android, "_log_net_heal", return_value=None),
+            ):
+                for st in ("stopped", "frozen", "booting"):
+                    with mock.patch.object(android, "_run", return_value=(0, st + "\n", "")):
+                        self.assertEqual(android.heal_network(), st)
+                self.assertEqual(events, [])
+
+                with mock.patch.object(android, "_run", return_value=(1, "no_dns\n", "")):
+                    self.assertEqual(android.heal_network(), "no_dns")
+                self.assertEqual(events[-1][1]["result"], "no_dns")
+
+                with mock.patch.object(android, "_run", return_value=(1, "", "Command timed out after 45 seconds")):
+                    self.assertEqual(android.heal_network(), "timeout")
+                self.assertEqual(events[-1][1]["result"], "timeout")
+        finally:
+            if old_test is not None:
+                os.environ["PTH_TEST"] = old_test
+
+    def test_host_offline_skips_heal_and_logs_once_and_backoff_resets(self):
+        import time as _time
+        from unittest import mock
+
+        import android_sleep
+
+        now = [100.0]
+        route = [()]
+        heals = []
+        events = []
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 0,
+            container_state_fn=lambda: "RUNNING",
+            active_window_fn=lambda: None,
+            now_fn=lambda: now[0],
+            net_check_fn=lambda: "no_ping",
+            wake_heal_fn=lambda: (heals.append(now[0]), "no_ping")[1],
+            host_route_fn=lambda: route[0],
+            net_check_interval_s=10.0,
+        )
+        with (
+            mock.patch.object(android_sleep.pth_event_log, "log_event", side_effect=lambda *a, **kw: events.append((a, kw))),
+            mock.patch.object(android_sleep.pth_android, "_log_net_heal", return_value=None),
+        ):
+            # Host offline: egyszer naplóz, nem hív heal_fn-t
+            mgr._maybe_check_network(now[0])
+            now[0] += 60.0
+            mgr._maybe_check_network(now[0])
+            self.assertEqual(heals, [])
+            off_evs = [a for a, _kw in events if len(a) >= 2 and a[1] == "android_net_host_offline"]
+            self.assertEqual(len(off_evs), 1)
+
+            # Host online: 1. hiba -> 5 perc (300 s) backoff
+            route[0] = (("wlan0", "0101A8C0"),)
+            mgr._maybe_check_network(now[0])
+            deadline = _time.monotonic() + 2.0
+            while len(heals) < 1 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            self.assertEqual(len(heals), 1)
+            self.assertEqual(mgr._heal_fail_count, 1)
+
+            # 120 mp múlva még backoff alatt
+            now[0] += 120.0
+            mgr._maybe_check_network(now[0])
+            _time.sleep(0.05)
+            self.assertEqual(len(heals), 1)
+
+            # 300+ mp múlva újra próbál -> 2. hiba -> 15 perc (900 s) backoff
+            now[0] += 200.0
+            mgr._maybe_check_network(now[0])
+            deadline = _time.monotonic() + 2.0
+            while len(heals) < 2 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            self.assertEqual(len(heals), 2)
+            self.assertEqual(mgr._heal_fail_count, 2)
+
+            # Útvonalváltás azonnal törli a backoffot
+            route[0] = (("wlan0", "0201A8C0"),)
+            now[0] += 5.0
+            mgr._maybe_check_network(now[0])
+            deadline = _time.monotonic() + 2.0
+            while len(heals) < 3 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            self.assertEqual(len(heals), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

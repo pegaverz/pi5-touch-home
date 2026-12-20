@@ -241,12 +241,12 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
-def check_network(timeout=10):
+def check_network(timeout=12):
     """Csak olvasó, valódi IP + DNS ellenőrzés a futó Android konténerben (nem ébreszt).
-    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'error'."""
+    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
-    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-check"], timeout=timeout)
+    rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-check"], timeout=timeout)
     val = (out or "").strip().splitlines()
     tok = val[-1].strip() if val else ""
     if rc == 0 and tok in ("ok", "frozen", "stopped"):
@@ -255,17 +255,21 @@ def check_network(timeout=10):
         return "netd_broken"
     if tok in ("no_ip", "no_ping", "no_dns", "booting"):
         return tok
+    if rc == 124 or "timed out" in (err or "").lower():
+        return "timeout"
     return "error"
 
 
-def heal_network(timeout=25):
+def heal_network(timeout=45):
     """Ellenőrzi a futó Android valódi hálózatát (netd + IP + DNS + host NAT/UFW), és szükség esetén
-    javítja. Visszaad: 'ok' | 'netd_broken' | 'error'."""
+    javítja. Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
-    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
+    rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
     tok = ((out or "").strip().splitlines() or [""])[-1].strip()
     if rc == 0:
+        if tok in ("stopped", "frozen", "booting"):
+            return tok
         if tok and tok != "ok":
             _log_net_heal(f"waydroid-net-heal: {tok}")
             pth_event_log.log_event("net", "android_net_heal", "android", result=tok)
@@ -274,9 +278,10 @@ def heal_network(timeout=25):
         _log_net_heal(f"waydroid-net-heal: {tok or 'netd_broken'}")
         pth_event_log.log_event("net", "android_net_heal", "android", result="netd_broken")
         return "netd_broken"
-    _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {tok or 'error'}")
-    pth_event_log.log_event("net", "android_net_heal", "android", result="error", rc=rc)
-    return "error"
+    reason = tok or ("timeout" if (rc == 124 or "timed out" in (err or "").lower()) else "error")
+    _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {reason}")
+    pth_event_log.log_event("net", "android_net_heal", "android", result=reason, rc=rc)
+    return reason
 
 
 def sync_tune(user=None, timeout=TUNE_TIMEOUT):

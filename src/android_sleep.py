@@ -23,6 +23,7 @@ FROZEN_POLL_S = 20.0
 PLAYING_GRACE_S = 30.0
 NET_CHECK_INTERVAL_S = 300.0
 CRASH_CHECK_INTERVAL_S = 300.0
+HEAL_BACKOFF_S = (300.0, 900.0, 1800.0)  # sikertelen javítás után: 5, 15, 30 perc
 # A root segéd ébresztési jelzője: appindítás / ablakmód / ébresztés frissíti (más
 # folyamatból is, pl. gyorsbillentyűs „android.py launch”). Friss jelző = Android aktivitás.
 AWAKE_MARKER = "/run/pi5-touch-home-waydroid.awake"
@@ -188,6 +189,9 @@ class AndroidSleepManager:
         self._last_crash_check_ts = None
         self._seen_crashes = set()
         self._last_host_route = None
+        self._heal_fail_count = 0
+        self._next_heal_allowed_ts = 0.0
+        self._host_offline_logged = False
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread = None
@@ -210,6 +214,16 @@ class AndroidSleepManager:
             cur_route = self._host_route_fn()
         except Exception:
             cur_route = None
+        if cur_route is not None and not cur_route:
+            # A Pi-nek sincs alapértelmezett útvonala / internete: ne indítsuk újra az Android hálózatát.
+            self._last_host_route = cur_route
+            if not self._host_offline_logged:
+                self._host_offline_logged = True
+                pth_android._log_net_heal("host hálózat nem érhető el – Android hálózatjavítás szüneteltetve")
+                pth_event_log.log_event("net", "android_net_host_offline", "android_sleep")
+            return
+        if cur_route:
+            self._host_offline_logged = False
         route_changed = (
             self._last_host_route is not None
             and cur_route is not None
@@ -217,6 +231,8 @@ class AndroidSleepManager:
             and bool(cur_route)  # csak ha már visszajött a host kapcsolat
         )
         if route_changed:
+            self._heal_fail_count = 0
+            self._next_heal_allowed_ts = 0.0
             pth_event_log.log_event("net", "route_change", "android_sleep", routes=len(cur_route or ()))
         if cur_route is not None:
             self._last_host_route = cur_route
@@ -224,7 +240,7 @@ class AndroidSleepManager:
             self._last_net_check_ts is None
             or (now - self._last_net_check_ts) >= self._net_check_interval_s
         )
-        if not route_changed and not due:
+        if not route_changed and (not due or now < self._next_heal_allowed_ts):
             return
         self._last_net_check_ts = now
         if not self._heal_lock.acquire(blocking=False):
@@ -236,15 +252,31 @@ class AndroidSleepManager:
             try:
                 st = check_fn()
                 if st in ("ok", "frozen", "stopped", "booting"):
+                    if st == "ok":
+                        self._heal_fail_count = 0
+                        self._next_heal_allowed_ts = 0.0
                     return
                 pth_android._log_net_heal(f"menet közbeni figyelő: Android hálózat hibás ({st}), javítás indítása")
                 pth_event_log.log_event("net", "android_net_heal", "android_sleep", reason=st)
                 res = heal_fn()
+                if res in ("frozen", "stopped", "booting"):
+                    pth_event_log.log_event("net", "android_net_heal_skip", "android_sleep", result=res)
+                    return
                 pth_event_log.log_event("net", "android_net_heal_done", "android_sleep", result=res)
-                if res == "netd_broken" and self._wake_heal_fn is None:
-                    pth_event_log.log_event("android", "session_restart", "android_sleep", reason="netd_broken")
-                    pth_android.stop_session()
-                    pth_android.start_session_and_wait()
+                if res in ("ok", "healed", "healed_host", "healed_dns"):
+                    self._heal_fail_count = 0
+                    self._next_heal_allowed_ts = 0.0
+                elif res == "netd_broken":
+                    self._heal_fail_count = 0
+                    self._next_heal_allowed_ts = 0.0
+                    if self._wake_heal_fn is None:
+                        pth_event_log.log_event("android", "session_restart", "android_sleep", reason="netd_broken")
+                        pth_android.stop_session()
+                        pth_android.start_session_and_wait()
+                else:
+                    self._heal_fail_count += 1
+                    wait_s = HEAL_BACKOFF_S[min(self._heal_fail_count - 1, len(HEAL_BACKOFF_S) - 1)]
+                    self._next_heal_allowed_ts = self._now() + wait_s
             except Exception as e:  # noqa: BLE001
                 pth_event_log.log_event("net", "net_check_err", "android_sleep", ok=False, err=str(e))
             finally:
