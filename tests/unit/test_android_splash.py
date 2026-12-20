@@ -73,6 +73,20 @@ class TestSplashStateMachine(unittest.TestCase):
         self.assertEqual(act["action"], "reveal_and_fade")
         self.assertEqual(act["delay_ms"], 0)
         self.assertEqual(act["fade_ms"], 0)
+        # S-07: fade_ms == 0 esetén is marad 'fading', csak finish_fade vált 'idle'-re
+        self.assertEqual(sm.state, "fading")
+        self.assertTrue(sm.is_active())
+        self.assertFalse(sm.is_blocking_header())
+        self.assertFalse(sm.finish_fade(g1 + 1))
+        self.assertEqual(sm.state, "fading")
+        self.assertTrue(sm.finish_fade(g1))
+        self.assertEqual(sm.state, "idle")
+        self.assertFalse(sm.is_active())
+        # cancel() továbbra is azonnali
+        g2 = sm.begin("com.android.chrome", "Chrome", mode="launch", now=21.0)
+        sm.mark_ready(gen=g2, now=21.01)
+        self.assertEqual(sm.state, "fading")
+        self.assertTrue(sm.cancel())
         self.assertEqual(sm.state, "idle")
 
     def test_transition_mode_default_timeout_and_no_toast(self):

@@ -117,7 +117,7 @@ class SplashStateMachine:
         elapsed_ms = max(0.0, (t - self.shown_at) * 1000.0)
         delay_ms = max(0, int(round(self._min_show_ms(self.mode) - elapsed_ms)))
         fade_ms = self._effective_fade_ms()
-        self.state = "fading" if fade_ms > 0 else "idle"
+        self.state = "fading"
         return {
             "action": "reveal_and_fade",
             "gen": self.gen,

@@ -53,6 +53,19 @@ class TestExitStateMachine(unittest.TestCase):
         act = sm.begin_exit(gen=g, now=20.03)
         self.assertEqual(act["action"], "animate_and_hide")
         self.assertEqual(act["exit_ms"], 0)
+        # S-07: exit_ms == 0 esetén is marad 'exiting', csak finish_exit vált 'idle'-re
+        self.assertEqual(sm.state, "exiting")
+        self.assertTrue(sm.is_active())
+        self.assertFalse(sm.finish_exit(g + 1))
+        self.assertEqual(sm.state, "exiting")
+        self.assertTrue(sm.finish_exit(g))
+        self.assertEqual(sm.state, "idle")
+        self.assertFalse(sm.is_active())
+        # cancel() továbbra is azonnali
+        g2 = sm.begin(app_key="win:org.gnome.Console", title="Konzol", action="minimize", now=21.0)
+        sm.begin_exit(gen=g2, now=21.01)
+        self.assertEqual(sm.state, "exiting")
+        self.assertTrue(sm.cancel())
         self.assertEqual(sm.state, "idle")
 
     def test_timeout_and_cancel_prevent_stuck_overlay(self):

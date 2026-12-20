@@ -83,7 +83,7 @@ class ExitStateMachine:
             return {"action": "noop"}
         t = time.monotonic() if now is None else float(now)
         exit_ms = self._effective_exit_ms()
-        self.state = "exiting" if exit_ms > 0 else "idle"
+        self.state = "exiting"
         return {
             "action": "animate_and_hide",
             "gen": self.gen,
