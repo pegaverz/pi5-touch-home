@@ -426,7 +426,7 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     )
     data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
     before_cids = {w.get("app_id") for w in toplevels.list_windows() if "chrom" in (w.get("app_id") or "").lower()}
-    subprocess.Popen(["chromium", "--new-window", data_url],
+    subprocess.Popen(["chromium", "--ozone-platform=wayland", "--new-window", data_url],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     cwin = None
     for _ in range(40):
