@@ -542,7 +542,6 @@ class NavigationController:
     def __init__(self, launcher):
         self.app = launcher
         self.state = NavigationState()
-        self._busy_transition = False
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = 0.0

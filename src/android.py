@@ -1463,8 +1463,9 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
                           density=None, home_dir=None, settings_path=None):
     """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, dinamikus DPI, ablakmód).
 
-    Fix módban (android.fixed_window=True) engedélyezi a multi_windows módot, hogy
-    egyszerre több Android-app is futhasson külön ablakkal a háttérben.
+    Fix módban (android.fixed_window=True) egyablakos (multi_windows=false) módot
+    tart fenn, hogy a hwcomposer stabilan kövesse a labwc által adott ablakméretet;
+    a több párhuzamos Android-appot a force-stop elhagyása + open_packages adja.
     Mind a waydroid.cfg [properties] szakaszába (upgrade-biztos), mind a
     waydroid_base.prop fájlba beírja, ha léteznek. Visszaadja, hogy változott-e fájl.
     """
