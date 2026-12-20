@@ -214,7 +214,6 @@ class TestKO8KO21KO22KO23(unittest.TestCase):
         lsrc = _read("src/launcher.py")
         self.assertIn('thr = int(line.split("=", 1)[1], 16)', lsrc)
         self.assertIn("missing_bin", lsrc)
-        self.assertIn('say(f"Módváltás hiba: {e}")', lsrc)
         sf_src = _read("src/settings_frame.py")
         self.assertIn("if not parts or parts[0] not in self.cats:", sf_src)
 

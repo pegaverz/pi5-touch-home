@@ -11,7 +11,6 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 import android as pth_android  # noqa: E402
 import ds as pth_ds  # noqa: E402
-import settings as pth_settings  # noqa: E402
 
 # Tiszta, vastag vonalú SVG bekapcsoló ikon (a téma előtérszínével színezve)
 POWER_SVG_TEMPLATE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
@@ -66,23 +65,17 @@ class PowerMenu:
         self._build()
 
     def _build(self):
-        has_gnome = pth_settings.has_gnome_desktop()
         self.modal = pth_ds.Modal(on_dismiss=self.hide)
         self.backdrop = self.modal.backdrop
         self.panel = self.modal.panel
-        self.modal.set_header(
-            "Kikapcsolás és módváltás" if has_gnome else "Kikapcsolás",
-            "",
-        )
+        self.modal.set_header("Kikapcsolás", "")
 
         self.buttons = {}
         items = [
             ("poweroff", "Kikapcsolás", "danger", True, self._do_poweroff),
             ("reboot", "Újraindítás", "danger", True, self._do_reboot),
+            ("android", "Android indítása", "secondary", False, self._do_android_toggle),
         ]
-        if has_gnome:
-            items.append(("desktop", "Asztal (GNOME)", "secondary", False, self._do_desktop))
-        items.append(("android", "Android indítása", "secondary", False, self._do_android_toggle))
         for key, text, kind, confirm, cb in items:
             btn = self.modal.add_button(
                 text,
@@ -124,6 +117,9 @@ class PowerMenu:
         elif st == "frozen":
             txt = "Android alszik (leállítás)"
             btn.set_sensitive(True)
+        elif st == "initializing":
+            txt = "Android készül…"
+            btn.set_sensitive(False)
         elif st == "not_installed":
             txt = "Android nincs telepítve"
             btn.set_sensitive(False)
@@ -143,15 +139,14 @@ class PowerMenu:
         self._reset_armed()
         self.modal.set_theme(self.app.current_ds_theme())
         timer_running = bool(getattr(self.app, "timer_end", None))
-        has_gnome = pth_settings.has_gnome_desktop()
-        title = "Kikapcsolás és módváltás" if has_gnome else "Kikapcsolás"
+        title = "Kikapcsolás"
         sub = ("Fut az időzítő – a kikapcsolás és az újraindítás addig le van tiltva."
                if timer_running else "")
         self.modal.set_header(title, sub)
         self.buttons["poweroff"][0].set_sensitive(not timer_running)
         self.buttons["reboot"][0].set_sensitive(not timer_running)
         cached = getattr(self.app, "android", "?")
-        if cached in ("running", "frozen", "stopped", "not_installed", "unknown"):
+        if cached in ("running", "frozen", "stopped", "initializing", "not_installed", "unknown"):
             self._apply_android_state(cached)
         else:
             self._apply_android_state("stopped")
@@ -215,9 +210,6 @@ class PowerMenu:
         if getattr(self.app, "timer_end", None):
             return
         self.app.do_reboot()
-
-    def _do_desktop(self):
-        self.app._to_desktop()
 
     def _do_android_toggle(self):
         if self._android_state in ("running", "frozen", "unknown"):

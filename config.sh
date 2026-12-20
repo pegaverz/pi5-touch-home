@@ -238,6 +238,8 @@ usermod -aG input,video "$U"
 log "Launcher és munkamenet ($APP)"
 install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext" "$APP/icons"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
+install -m 644 "$SRC/PLATFORM" "$APP/PLATFORM"
+install -m 755 "$SRC/src/android-init-once.sh" "$APP/android-init-once.sh"
 install -m 755 "$SRC/src/safe_mode.py" "$APP/safe_mode.py"
 install -m 755 "$SRC/src/launcher-watchdog.sh" "$APP/launcher-watchdog.sh"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
@@ -360,15 +362,17 @@ install -m 755 "$SRC/src/pi5-touch-home-events" /usr/local/bin/pi5-touch-home-ev
 install -m 755 "$SRC/src/pi5-touch-home-uninstall" /usr/local/bin/pi5-touch-home-uninstall
 
 # Verzió a Rendszer oldalra: a verziókezelt VERSION fájl + opcionális .build-version / git HEAD.
-python3 - "$SRC" "$APP/VERSION" <<'EOF'
-import hashlib, os, subprocess, sys
+install -d "$STATE"
+python3 - "$SRC" "$APP/VERSION" "$STATE/app-installed" <<'EOF'
+import hashlib, os, re, subprocess, sys
 src, out = sys.argv[1], sys.argv[2]
+state_installed = sys.argv[3] if len(sys.argv) > 3 else ""
 release = ""
 try:
     release = open(os.path.join(src, "VERSION"), encoding="utf-8").read().strip().splitlines()[0].strip()
 except Exception:
     release = ""
-commit, datum, files = None, None, {}
+commit, full_commit, datum, files = None, None, None, {}
 
 
 def git_out(*args):
@@ -384,16 +388,17 @@ def git_out(*args):
 # hookokkal frissül, elavult értéke végtelen „frissítés elérhető” hurkot okozna.
 if os.path.exists(os.path.join(src, ".git")):
     try:
+        full_commit = git_out("rev-parse", "HEAD")
         commit = git_out("rev-parse", "--short=7", "HEAD")
         datum = git_out("log", "-1", "--format=%cs")
         for ln in git_out("ls-tree", "-r", "HEAD", "setup.sh", "config.sh", "android.sh",
-                          "packages.txt", "VERSION", "src/").splitlines():
+                          "packages.txt", "VERSION", "PLATFORM", "src/").splitlines():
             meta, _tab, rel = ln.partition("\t")
             p = meta.split()
             if rel and len(p) == 3 and p[1] == "blob":
                 files[rel] = p[2]
     except Exception:
-        commit, datum, files = None, None, {}
+        commit, full_commit, datum, files = None, None, None, {}
 for meta_name in (".build-version", "VERSION"):
     if commit:
         break
@@ -440,6 +445,14 @@ with open(out + ".tmp", "w", encoding="utf-8") as f:
     f.write(line + "\n")
 os.chmod(out + ".tmp", 0o644)
 os.replace(out + ".tmp", out)
+if state_installed and full_commit and re.fullmatch(r"[0-9a-fA-F]{40}", full_commit) and not changed:
+    try:
+        with open(state_installed + ".tmp", "w", encoding="utf-8") as f:
+            f.write(full_commit.lower() + "\n")
+        os.chmod(state_installed + ".tmp", 0o644)
+        os.replace(state_installed + ".tmp", state_installed)
+    except OSError:
+        pass
 print("  verzió:", line, ("(eltér: " + ", ".join(changed) + ")") if changed else "")
 EOF
 
@@ -453,6 +466,7 @@ cat > "$APP/start-session.new" <<'EOF'
 export XDG_SESSION_TYPE=wayland
 export LANG=hu_HU.UTF-8 LANGUAGE=hu:en
 export XKB_DEFAULT_LAYOUT=hu XKB_DEFAULT_MODEL=pc105
+export SQUEEKBOARD_KEYBOARDSDIR="$HOME/.local/share/squeekboard/keyboards"
 # Chromium lemez-gyorsítótár RAM-ban, felhasználónként privát futásidejű könyvtárban
 # (/run/user/UID/pi5-touch-home/chromium-cache, tmpfs, 0700; nem a közös /tmp alatt)
 CHROMIUM_CACHE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pi5-touch-home/chromium-cache"
@@ -617,7 +631,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
     *labwc*)
         _pth_cache="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pi5-touch-home/chromium-cache"
         mkdir -p "$_pth_cache" 2>/dev/null || true
-        CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=hu --accept-lang=hu-HU,hu --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --touch-events=enabled --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-remote-extensions --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading --disable-features=SessionRestoreInfobar --hide-crash-restore-bubble --disk-cache-dir=$_pth_cache --disk-cache-size=134217728"
+        CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=hu --accept-lang=hu-HU,hu --password-store=basic --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --touch-events=enabled --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-remote-extensions --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading --disable-features=SessionRestoreInfobar --hide-crash-restore-bubble --disk-cache-dir=$_pth_cache --disk-cache-size=134217728"
         if [ -r "$HOME/.chromium-browser.init" ]; then
             . "$HOME/.chromium-browser.init"
         fi
@@ -712,7 +726,7 @@ XKB_DEFAULT_MODEL=pc105
 EOF
 
 put_file "$APP/labwc/autostart" 644 <<'EOF'
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL >/dev/null 2>&1
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL SQUEEKBOARD_KEYBOARDSDIR >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
 sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 -c "import sys; sys.path.insert(0, \"/opt/pi5-touch-home\"); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true; W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
@@ -791,9 +805,9 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
 <labwc_config>
   <theme>
     <name>pi5-touch-home</name>
-    <font place="ActiveWindow"><name>Ubuntu Sans</name><size>17</size><weight>semibold</weight></font>
-    <font place="InactiveWindow"><name>Ubuntu Sans</name><size>17</size><weight>semibold</weight></font>
-    <font place="MenuItem"><name>Ubuntu Sans</name><size>17</size></font>
+    <font place="ActiveWindow"><name>Inter Variable</name><size>17</size><weight>semibold</weight></font>
+    <font place="InactiveWindow"><name>Inter Variable</name><size>17</size><weight>semibold</weight></font>
+    <font place="MenuItem"><name>Inter Variable</name><size>17</size></font>
     <!-- Fejléc (design.py WM_LAYOUT): bal: app ikon + cím; jobb: teljes képernyő (shade),
          félképernyő (desk), teljes méret, kicsinyítés, üres rés (menu), bezárás -->
     <titlebar>
@@ -1114,6 +1128,24 @@ for sub in url email terminal; do
     user_put "$KB/$sub/hu_wide.yaml" 644 < "$SRC/src/squeekboard-hu.yaml"
 done
 
+# Jelszó nélküli alapértelmezett kulcstartó (egyszemélyes konyhai gép automatikus belépéssel):
+# megelőzi a „Choose password for new keyring” (gcr-prompter) ablak felugrását akkor is, ha
+# bármelyik alkalmazás a Secret Service API-t hívja. Meglévő kulcstartót nem ír felül.
+KEYRING_DIR="$H/.local/share/keyrings"
+user_mkdir "$KEYRING_DIR"
+as_user chmod 700 "$KEYRING_DIR" 2>/dev/null || chmod 700 "$KEYRING_DIR"
+if [ -z "$(find "$KEYRING_DIR" -maxdepth 1 -name '*.keyring' 2>/dev/null)" ]; then
+    printf 'Default_keyring' | user_put "$KEYRING_DIR/default" 600
+    user_put "$KEYRING_DIR/Default_keyring.keyring" 600 <<'EOF'
+[keyring]
+display-name=Default keyring
+ctime=0
+mtime=0
+lock-on-idle=false
+lock-after=false
+EOF
+fi
+
 # Alapértelmezett fájltípus-társítások (mappa → nautilus, kép → loupe, PDF → papers, szöveg, videó → mpv)
 as_user python3 "$APP/mime_defaults.py" apply --home "$H" >/dev/null ||
     warn "A fájltípus-társítások beállítása nem sikerült (mime_defaults.py)"
@@ -1326,6 +1358,14 @@ android_images_present() {
     done
     return 1
 }
+# Waydroid nftables wrapper (Raspberry Pi OS 6.18+ kernelben nincs ip_tables/iptables-legacy;
+# a waydroid-net.sh viszont név szerint az iptables-legacy binárist keresi a PATH-ban).
+install -d -m 755 "$APP/waydroid-bin"
+for _ipt in iptables ip6tables; do
+    printf '#!/bin/sh\nif [ -x /usr/sbin/%s-nft ]; then\n    exec /usr/sbin/%s-nft "$@"\nfi\nexec /usr/sbin/%s-legacy "$@"\n' \
+        "$_ipt" "$_ipt" "$_ipt" | put_file "$APP/waydroid-bin/${_ipt}-legacy" 755
+done
+
 if systemctl cat waydroid-container.service >/dev/null 2>&1; then
     pkill -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
     # IP-továbbítás és tiszta konténerleállítás (fagyasztott konténernél is lxc-unfreeze előtte)
@@ -1337,6 +1377,7 @@ EOF
     sysctl -p /etc/sysctl.d/99-pi5-touch-home-waydroid.conf >/dev/null 2>&1 || true
     put_file /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf 644 <<'EOF'
 [Service]
+Environment="PATH=/opt/pi5-touch-home/waydroid-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStop=/bin/sh -c 'lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true'
 EOF
     systemctl daemon-reload
@@ -1348,6 +1389,7 @@ EOF
         if SUDO_USER="$U" "$APP/pi5-touch-home-root" android-tune "$U" 2>/dev/null; then
             echo "  Waydroid beállítások szinkronizálva (android-tune)"
         fi
+        as_user python3 "$APP/android.py" ensure-desktops "$H" >/dev/null 2>&1 || true
         WAYDROID_LOCK=/run/pi5-touch-home-waydroid.lock
         (
             if command -v flock >/dev/null 2>&1; then

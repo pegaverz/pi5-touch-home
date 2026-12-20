@@ -72,7 +72,7 @@ class TestResilienceAndPolicy(unittest.TestCase):
                 pack_txt = f.read()
             self.assertIn('"RestoreOnStartup": 5', pack_txt)
 
-    def test_sync_webapps_collects_snap_desktop_and_fixes_icon(self):
+    def test_sync_webapps_collects_desktop_and_fixes_icon(self):
         ns = _helpers.load_defs(
             "launcher.py",
             ["_find_webapp_png", "_atomic_write_if_changed", "sync_webapps"],
@@ -80,31 +80,29 @@ class TestResilienceAndPolicy(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as d:
             home = d
-            snap_desk = os.path.join(home, "snap", "chromium", "current", "Desktop")
+            desk_dir = os.path.join(home, "Desktop")
             user_apps = os.path.join(home, ".local", "share", "applications")
             user_icons = os.path.join(home, ".local", "share", "icons", "hicolor")
-            snap_icons = os.path.join(home, "snap", "chromium", "current", ".local", "share", "icons", "hicolor")
-            os.makedirs(snap_desk)
+            os.makedirs(desk_dir)
             os.makedirs(os.path.join(user_icons, "512x512", "apps"))
 
             stem = "chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default"
             icon_png = os.path.join(user_icons, "512x512", "apps", f"{stem}.png")
             with open(icon_png, "wb") as f:
                 f.write(b"PNG")
-            desk_src = os.path.join(snap_desk, f"{stem}.desktop")
+            desk_src = os.path.join(desk_dir, f"{stem}.desktop")
             with open(desk_src, "w", encoding="utf-8") as f:
                 f.write(
                     "[Desktop Entry]\n"
                     "Name=YouTube Music\n"
-                    "Exec=/snap/bin/chromium --profile-directory=Default --app-id=cinhimbnkkaeohfgghhklpknlkffjgod\n"
-                    f"Icon=/home/u/snap/chromium/3611/.local/share/icons/hicolor/512x512/apps/{stem}.png\n"
+                    "Exec=/usr/bin/chromium --profile-directory=Default --app-id=cinhimbnkkaeohfgghhklpknlkffjgod\n"
+                    f"Icon=/nonexistent/{stem}.png\n"
                 )
 
             ns["USER_APPS"] = user_apps
             ns["USER_ICONS"] = user_icons
-            ns["SNAP_CHROMIUM_ICONS"] = snap_icons
             ns["SYNC_MARK"] = "X-Pi5TouchHome-Sync=true"
-            ns["webapp_desktop_dirs"] = lambda: [os.path.join(home, "Desktop"), snap_desk]
+            ns["webapp_desktop_dirs"] = lambda: [desk_dir]
 
             self.assertTrue(ns["sync_webapps"]())
             dst = os.path.join(user_apps, f"{stem}.desktop")

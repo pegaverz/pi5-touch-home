@@ -61,10 +61,11 @@ def log_exception(exc_type, exc, tb):
 sys.excepthook = log_exception
 threading.excepthook = lambda a: log_exception(a.exc_type, a.exc_value, a.exc_traceback)
 
-# Pi 5 (v3d) + GTK 4.24: az alapértelmezett (vulkan) lassan indul (~2,6 mp) és
-# görgetéskor összekeveri az ikonokat; az "ngl"-t GTK 4.24-ben "gl"-re nevezték át.
-# A "gl" a leggyorsabb és legalacsonyabb CPU-terhelésű (gi importok előtt kell).
-os.environ.setdefault("GSK_RENDERER", "gl")
+# Pi 5 (v3d) + GTK 4.18 (Debian 13 trixie): az alapértelmezett (vulkan) lassan indul
+# és görgetéskor összekeveri az ikonokat; GTK 4.18-ban a modern OpenGL-renderelő neve "ngl"
+# (GTK 4.24-től "gl"). A GDK_DISABLE=vulkan elkerüli a felesleges Vulkan-próbálkozást.
+os.environ.setdefault("GSK_RENDERER", "ngl")
+os.environ.setdefault("GDK_DISABLE", "vulkan")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import android as pth_android  # noqa: E402
@@ -74,22 +75,23 @@ import pth_fwcfg  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 # A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
-# a ~/.chromium-browser.init-be írja, a snap indítója minden indításnál beolvassa
-# (az itteni kapcsolók felülírnák, és felbontásváltás után elavulnának).
+# a ~/.chromium-browser.init-be írja, az /etc/chromium.d/99-pi5-touch-home minden indításnál
+# beolvassa (az itteni kapcsolók felülírnák, és felbontásváltás után elavulnának).
 CHROME = [
     "chromium",
     "--ozone-platform=wayland",
     "--enable-wayland-ime", "--wayland-text-input-version=3",  # billentyűzet magától
     "--touch-events=enabled",
     "--lang=hu", "--accept-lang=hu-HU,hu",                      # magyar oldalak
+    "--password-store=basic",                                   # egyszemélyes konyhai gép: nincs kulcstartó-jelszó ablak
     "--ignore-gpu-blocklist", "--enable-gpu-rasterization",     # GPU-s rajzolás
     "--enable-zero-copy",
     "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading",
     "--disable-features=SessionRestoreInfobar",
     "--hide-crash-restore-bubble",
-    # RAM-gyorsítótár a snap privát futásidejű könyvtárában (nem a közös /tmp alatt)
+    # RAM-gyorsítótár a felhasználó privát futásidejű könyvtárában (nem a közös /tmp alatt)
     "--disk-cache-dir=" + os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(),
-                                       "snap.chromium", "chromium-cache"),
+                                       "pi5-touch-home", "chromium-cache"),
     "--disk-cache-size=134217728",
 ]
 
@@ -637,13 +639,11 @@ def _make_alarm_wav_locked(path, seconds):
     return path
 
 
-# A snap Chromium a telepített webappok (pl. YouTube Music) .desktop fájlját az
-# Asztal mappába teszi, rossz Icon= útvonallal. Átmásoljuk a
-# ~/.local/share/applications-be (ott a Gio és a waybar is látja), az ikont a
-# ~/.local/share/icons/hicolor alól vesszük.
+# A Chromium által telepített webappok (pl. YouTube Music) .desktop fájljai az
+# Asztal vagy a ~/.local/share/applications mappába kerülnek; egységesítjük őket
+# (--app=<start_url>, éles ikon a ~/.local/share/icons/hicolor alól).
 USER_APPS = os.path.expanduser("~/.local/share/applications")
 USER_ICONS = os.path.expanduser("~/.local/share/icons/hicolor")
-SNAP_CHROMIUM_ICONS = os.path.expanduser("~/snap/chromium/current/.local/share/icons/hicolor")
 SYNC_MARK = "X-Pi5TouchHome-Sync=true"
 
 
@@ -653,11 +653,10 @@ def desktop_dir():
 
 
 def webapp_desktop_dirs():
-    """Könyvtárak, ahová a Chromium (natív vagy snap) a PWA .desktop fájlokat menti."""
+    """Könyvtárak, ahová a deb Chromium a PWA .desktop fájlokat menti."""
     cands = [
         desktop_dir(),
-        os.path.expanduser("~/snap/chromium/current/Desktop"),
-        os.path.expanduser("~/snap/chromium/current/.local/share/applications"),
+        USER_APPS,
     ]
     out, seen = [], set()
     for p in cands:
@@ -669,11 +668,10 @@ def webapp_desktop_dirs():
 
 
 def _find_webapp_png(stem):
-    for root in (USER_ICONS, SNAP_CHROMIUM_ICONS):
-        for s in ("512x512", "256x256", "128x128", "96x96", "48x48"):
-            p = os.path.join(root, s, "apps", f"{stem}.png")
-            if os.path.exists(p):
-                return p
+    for s in ("512x512", "256x256", "128x128", "96x96", "48x48"):
+        p = os.path.join(USER_ICONS, s, "apps", f"{stem}.png")
+        if os.path.exists(p):
+            return p
     return None
 
 
@@ -712,6 +710,8 @@ def sync_webapps():
                     lines = f.read().splitlines()
             except OSError:
                 continue
+            if "X-Pi5TouchHome-Tile=true" in lines or "X-Pi5TouchHome-Alias=true" in lines:
+                continue
             stem = fn[:-len(".desktop")]
             icon = _find_webapp_png(stem)
             out, url_app_id = pwa.rewrite_pwa_desktop_lines(
@@ -730,7 +730,7 @@ def sync_webapps():
                     if _atomic_write_if_changed(
                             os.path.join(USER_APPS, alias_fn), "\n".join(alias_lines) + "\n"):
                         changed = True
-    # A már USER_APPS-ban lévő, közvetlen Chromium PWA-k törött snap ikonjának javítása,
+    # A már USER_APPS-ban lévő, közvetlen Chromium PWA-k hiányzó ikonjának javítása,
     # illetve a Chromiumból törölt szinkronizált webappok eltávolítása
     try:
         user_files = os.listdir(USER_APPS)
@@ -1319,8 +1319,8 @@ def dur(minutes):
 
 # ---------------- CSS ----------------
 STATIC_CSS = """
-window, label { font-family: "Ubuntu Sans", sans-serif; }
-.mono { font-family: "Ubuntu Sans Mono", monospace; }
+window, label { font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif; }
+.mono { font-family: "Ubuntu Mono", monospace; }
 button { background-image: none; border: none; box-shadow: none; border-radius: 0;
          padding: 0; min-height: 0; min-width: 0; }
 
@@ -2575,6 +2575,8 @@ class Launcher(Gtk.Application):
                 pkg, disp_title, mode=mode,
                 timeout_s=pth_android_splash.DEFAULT_TIMEOUT_S, full_cover=is_fs,
             )
+            if mode == "launch" and pth_android.is_first_boot():
+                splash.set_subtitle(sgen, "Az Android első indítása 1–2 percig eltarthat…")
         if started_spinner:
             self.begin_tile_launch(btn, keep_until_ready=True, timeout_s=110)
 
@@ -3142,7 +3144,10 @@ class Launcher(Gtk.Application):
 
             steps += [(0, lambda p=p: self.open_settings(p.split(":", 1)[1])
                        if p.startswith("settings:") else self.show(p)), (900, mark),
-                      (0, lambda p=p: self.show("settings" if p == "apps" else "apps")),
+                      (0, lambda p=p: (
+                          self.settings_frame.select("kijelzo", animate=False),
+                          self.show("settings"),
+                      ) if p == "apps" else self.show("apps")),
                       (400, lambda: self.go_back("home")),
                       (700, lambda report=report: report("oldalvaltas")),
                       (0, mark), (0, scroll), (300, lambda report=report: report("gorgetes")),
@@ -3637,6 +3642,14 @@ class Launcher(Gtk.Application):
         self.st_vol = Gtk.Label(label="…")
 
         bar.append(Gtk.Box(hexpand=True))
+
+        self.st_android_init_btn = Gtk.Button(css_classes=["ds-home-pill", "is-accent"],
+                                              valign=Gtk.Align.CENTER)
+        self.st_android_init = pth_ds.label("Android készül…", xalign=0.5, ellipsize=False)
+        self.st_android_init_btn.set_child(self.st_android_init)
+        self.st_android_init_btn.connect("clicked", lambda *_: self.open_settings("android"))
+        self.st_android_init_btn.set_visible(pth_android.is_initializing())
+        bar.append(self.st_android_init_btn)
 
         self.st_vnc_btn = Gtk.Button(css_classes=["ds-home-pill", "is-accent"],
                                      valign=Gtk.Align.CENTER)
@@ -4282,6 +4295,8 @@ class Launcher(Gtk.Application):
         return True
 
     def update_vnc_indicator(self, clients):
+        if hasattr(self, "st_android_init_btn"):
+            self.st_android_init_btn.set_visible(pth_android.is_initializing())
         if not hasattr(self, "st_vnc_btn"):
             return False
         if clients and clients > 0:
@@ -4847,24 +4862,6 @@ class Launcher(Gtk.Application):
             GLib.idle_add(self._boot_apply, txt)
         threading.Thread(target=work, daemon=True).start()
 
-    def _to_desktop(self):
-        sysc = self.settings_frame.impl("rendszer")
-        say = sysc.page.set_status if sysc is not None else (lambda _m: None)
-        if not pth_settings.has_gnome_desktop():
-            say("A GNOME asztal nincs telepítve")
-            return
-        if not os.environ.get("LABWC_PID"):
-            say("Csak a panel (labwc) módban működik")
-            return
-        try:
-            with open(MODE_FILE, "w", encoding="utf-8") as f:
-                f.write("desktop\n")
-        except OSError as e:
-            say(f"Módváltás hiba: {e}")
-            return
-        say("Váltás GNOME-ra…")
-        spawn(["labwc", "--exit"])
-
     def android_op_begin(self):
         """Lefoglalja a közös Android-művelet jelzőt (főszálon). Hamis, ha már fut egy."""
         if self._android_op_busy:
@@ -4883,7 +4880,11 @@ class Launcher(Gtk.Application):
     def _android_start(self):
         if not self.android_op_begin():
             return
-        self._android_status("Android indítása…")
+        first_msg = ("Az Android első indítása 1–2 percig eltarthat…"
+                     if pth_android.is_first_boot() else "Android indítása…")
+        self._android_status(first_msg)
+        if hasattr(self, "show_toast") and pth_android.is_first_boot():
+            self.show_toast("Az Android első indítása 1–2 percig eltarthat…", "android")
 
         def work():
             try:
@@ -4902,6 +4903,9 @@ class Launcher(Gtk.Application):
         threading.Thread(target=work, daemon=True).start()
 
     def _run_preload(self):
+        # Az első indítási varázsló alatt ne indítsunk háttér-Chromiumot
+        if self.stack.get_visible_child_name() == "first_run" or not SETTINGS.get("setup_done", False):
+            return False
         pth_preload.start_background_preload(CHROME, sync_webapps_fn=sync_webapps)
         return False
 
@@ -4977,7 +4981,7 @@ class Launcher(Gtk.Application):
     def update_summary_text(self):
         if getattr(self, "updates_panel", None) is not None:
             return self.updates_panel.summary_text()
-        return "Frissítés, GNOME" if pth_settings.has_gnome_desktop() else "Frissítés"
+        return "Frissítés"
 
     def do_poweroff(self):
         if self.timer_end:

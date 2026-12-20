@@ -195,7 +195,7 @@ def build_header_css(ui_scale, theme_name="dark", accent=None):
     min-height: {met["bar"]}px;
 }}
 .ds-android-hdr-title {{
-    font-family: "Ubuntu Sans", sans-serif;
+    font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif;
     font-size: {font_px}px;
     font-weight: 600;
     color: {pal["wm_fg"]};

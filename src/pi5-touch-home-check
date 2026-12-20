@@ -90,7 +90,11 @@ else
     err "Hiányzik a Chromium (sudo apt install chromium)"
 fi
 if [ -f /etc/chromium.d/99-pi5-touch-home ]; then
-    ok "Chromium panel-kapcsolók rendben (/etc/chromium.d/99-pi5-touch-home)"
+    if grep -q -- '--password-store=basic' /etc/chromium.d/99-pi5-touch-home 2>/dev/null; then
+        ok "Chromium panel-kapcsolók rendben (/etc/chromium.d/99-pi5-touch-home)"
+    else
+        warn "Chromium panel-kapcsolókból hiányzik a --password-store=basic (kulcstartó-kérés ellen; a config.sh pótolja)"
+    fi
 else
     err "Hiányzik: /etc/chromium.d/99-pi5-touch-home (a config.sh pótolja)"
 fi
@@ -230,7 +234,11 @@ REQ_FILES=(
     "$APP/yt-ext/manifest.json"
     "$APP/yt-ext/inject.js"
     "$APP/start-session"
+    "$APP/android-init-once.sh"
+    "$APP/waydroid-bin/iptables-legacy"
+    "$APP/waydroid-bin/ip6tables-legacy"
     "$APP/pi5-touch-home-root"
+    "$APP/PLATFORM"
     "$APP/VERSION"
     "$APP/labwc/rc.xml"
     "$APP/labwc/rc.xml.tpl"
@@ -714,10 +722,11 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
                     ;;
             esac
         fi
-        if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ]; then
-            ok "waydroid-container tiszta leállítási drop-in a helyén"
+        if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ] &&
+           grep -q 'waydroid-bin' /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf 2>/dev/null; then
+            ok "waydroid-container hálózati (iptables-nft) és tiszta leállítási drop-in a helyén"
         else
-            warn "Hiányzik a waydroid-container leállítási drop-in (config.sh pótolja)"
+            warn "Hiányzik vagy régi a waydroid-container drop-in (config.sh pótolja)"
         fi
         if [ -e /usr/lib/python3/dist-packages/pyclip.py ] && command -v wl-copy >/dev/null 2>&1; then
             ok "Android közös vágólap (pyclip + wl-clipboard) rendben"
@@ -756,6 +765,12 @@ if [ -f "$FW_CFG" ]; then
     fi
 else
     warn "Nem található: $FW_CFG"
+fi
+LIVE_PS="${PTH_TEST_PAGESIZE:-$(getconf PAGESIZE 2>/dev/null || echo 0)}"
+if [ "$LIVE_PS" = "4096" ]; then
+    ok "Futó kernel lapmérete 4096 bájt (4K – Android/Waydroid kompatibilis)"
+else
+    err "A futó kernel lapmérete $LIVE_PS bájt (nem 4K!) – az Android/Waydroid nem működik 16K-s kernellel; ellenőrizd a kernel=kernel8.img sort a $FW_CFG-ben és indítsd újra a gépet (sudo reboot)"
 fi
 FW_CMDLINE="${PTH_FW_CMDLINE:-/boot/firmware/cmdline.txt}"
 if [ -f "$FW_CMDLINE" ]; then

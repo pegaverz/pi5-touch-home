@@ -424,5 +424,185 @@ class TestPiosInstallHelpers(unittest.TestCase):
             self.assertIn(tok, cmd_txt.split())
 
 
+class TestRound2Fixes(unittest.TestCase):
+    def test_platform_marker_and_app_update_clean_notes(self):
+        import app_update
+
+        plat_path = os.path.join(REPO, "PLATFORM")
+        self.assertTrue(os.path.isfile(plat_path))
+        with open(plat_path, encoding="utf-8") as f:
+            plat_txt = f.read()
+        self.assertTrue(app_update.platform_supports_target(plat_txt))
+        self.assertFalse(app_update.platform_supports_target(""))
+        self.assertFalse(app_update.platform_supports_target("ubuntu-26.10-arm64\n"))
+
+        raw = (
+            "## v0.5.0 – 2026-12-20\n"
+            "### Újdonságok\n"
+            "- **Pi OS átállás:** `kernel8.img` és *deb Chromium* ([részletek](https://example.com))\n"
+            "- Második pont\n"
+        )
+        cleaned = app_update.clean_release_notes(raw)
+        for bad in ("##", "**", "`", "https://example.com"):
+            self.assertNotIn(bad, cleaned)
+        self.assertIn("v0.5.0", cleaned)
+        self.assertIn("• Pi OS átállás: kernel8.img és deb Chromium (részletek)", cleaned)
+        self.assertIn("• Második pont", cleaned)
+
+        # Friss git clone telepítésnél is felismeri a telepített commitot app-installed-ból
+        with tempfile.TemporaryDirectory() as d:
+            ver_f = os.path.join(d, "VERSION")
+            inst_f = os.path.join(d, "app-installed")
+            _write(ver_f, "v0.4.0\n")
+            _write(inst_f, "abcdef1234567890abcdef1234567890abcdef12\n")
+            info = app_update.read_installed_version(ver_f, installed_path=inst_f)
+            self.assertEqual(info["version"], "v0.4.0")
+            self.assertEqual(info["commit"], "abcdef1")
+
+    def test_first_run_blocks_home_switcher_and_foreign_window_close(self):
+        import navigation
+
+        st = navigation.NavigationState()
+        st.open_page("first_run")
+        self.assertEqual(st.launcher_page, "first_run")
+        # NavigationState.go_home és launcher_back(0) nem hagyhatja el a first_run-t
+        st.go_home()
+        self.assertEqual(st.launcher_page, "first_run")
+        self.assertEqual(st.launcher_back(first_run_step=0).get("action"), "noop")
+        self.assertEqual(st.launcher_page, "first_run")
+
+        class _FakeApp:
+            def __init__(self):
+                self.page = "first_run"
+                self.pages = []
+                self.switcher_opened = 0
+
+            def current_page_name(self):
+                return self.page
+
+            def nav_show_page(self, page, **_kw):
+                self.page = page
+                self.pages.append(page)
+
+            def open_app_switcher(self):
+                self.switcher_opened += 1
+
+        app = _FakeApp()
+        ctl = navigation.NavigationController(app)
+        ctl.state.open_page("first_run")
+        ctl.go_home(reason="waybar", minimize_windows=False)
+        self.assertEqual(app.page, "first_run")
+        self.assertEqual(app.pages, [])
+
+        # Idegen ablak (pl. gcr-prompter) nyitása és bezárása nem szakíthatja meg a varázslót
+        ctl.on_windows_changed([{"id": 1, "app_id": "gcr-prompter", "active": True, "minimized": False}])
+        ctl.on_windows_changed([])
+        self.assertEqual(app.page, "first_run")
+        self.assertEqual(app.pages, [])
+        ctl.on_switcher_open()
+        self.assertEqual(ctl.state.launcher_page, "first_run")
+
+    def test_android_ensure_core_desktops_creates_and_is_idempotent(self):
+        import android
+
+        with tempfile.TemporaryDirectory() as d:
+            fake_home = os.path.join(d, "home")
+            os.makedirs(fake_home)
+            img_dir = os.path.join(d, "images")
+            os.makedirs(img_dir)
+            _write(os.path.join(img_dir, "system.img"), "x")
+            _write(os.path.join(img_dir, "vendor.img"), "x")
+            cfg = os.path.join(d, "waydroid.cfg")
+            _write(cfg, f"[waydroid]\nimages_path = {img_dir}\n")
+            old_cfg = android.WAYDROID_CFG
+            old_img = android.IMAGE_DIRS
+            android.WAYDROID_CFG = cfg
+            android.IMAGE_DIRS = (img_dir,)
+            try:
+                created = android.ensure_core_desktops(home_dir=fake_home)
+                self.assertEqual(created, 2)
+                apps_dir = os.path.join(fake_home, ".local", "share", "applications")
+                self.assertTrue(os.path.isfile(os.path.join(apps_dir, "waydroid.com.android.vending.desktop")))
+                self.assertTrue(os.path.isfile(os.path.join(apps_dir, "waydroid.com.android.settings.desktop")))
+                # Második futás idempotens
+                self.assertEqual(android.ensure_core_desktops(home_dir=fake_home), 0)
+            finally:
+                android.WAYDROID_CFG = old_cfg
+                android.IMAGE_DIRS = old_img
+
+    def test_config_and_setup_round2_invariants(self):
+        with open(CONFIG_SH, encoding="utf-8") as f:
+            cfg = f.read()
+        with open(SETUP_SH, encoding="utf-8") as f:
+            stp = f.read()
+        init_once = os.path.join(REPO, "src", "android-init-once.sh")
+        self.assertTrue(os.path.isfile(init_once))
+        with open(init_once, encoding="utf-8") as f:
+            io_txt = f.read()
+
+        self.assertIn("--password-store=basic", cfg)
+        self.assertIn("Default_keyring.keyring", cfg)
+        self.assertIn("SQUEEKBOARD_KEYBOARDSDIR", cfg)
+        self.assertIn("waydroid-bin", cfg)
+        self.assertIn("/usr/sbin/%s-nft", cfg)
+        self.assertIn('install -m 644 "$SRC/PLATFORM" "$APP/PLATFORM"', cfg)
+        self.assertIn("android-init-once.sh", cfg)
+        self.assertIn("ensure-desktops", cfg)
+        self.assertIn("pi5-touch-home-android-init.service", stp)
+        self.assertIn("waydroid init -s GAPPS", io_txt)
+        self.assertIn("systemctl disable pi5-touch-home-android-init.service", io_txt)
+
+        if _helpers.find_bash():
+            r = subprocess.run([_helpers.find_bash(), "-n", init_once],
+                               capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_window_thumbs_prefers_wayland_capture_before_grim(self):
+        import window_thumbs
+
+        with tempfile.TemporaryDirectory() as d:
+            called = []
+
+            def fake_cap(out_path, app_id=None, identifier=None, scale=0.40, timeout=1.5):
+                called.append((app_id, identifier))
+                from PIL import Image
+                im = Image.new("RGB", (64, 36), (20, 40, 60))
+                for x in range(32):
+                    for y in range(36):
+                        im.putpixel((x, y), (220, 180, 40))
+                im.save(out_path, format="PNG")
+                return True
+
+            old_test = os.environ.pop("PTH_TEST", None)
+            old_wd = os.environ.get("WAYLAND_DISPLAY")
+            os.environ["WAYLAND_DISPLAY"] = "wayland-test"
+            orig_cap = getattr(window_thumbs.pth_toplevels, "capture_toplevel_png", None)
+            orig_run = window_thumbs.subprocess.run
+            grim_called = []
+            try:
+                window_thumbs.pth_toplevels.capture_toplevel_png = fake_cap
+                window_thumbs.subprocess.run = lambda *a, **k: grim_called.append(a)
+                res = window_thumbs.capture_window(
+                    "win:org.gnome.calculator",
+                    app_id="org.gnome.Calculator",
+                    identifier="abc123",
+                    is_active=True,
+                    home_dir=d,
+                )
+                self.assertTrue(res and os.path.isfile(res))
+                self.assertEqual(called, [("org.gnome.Calculator", "abc123")])
+                self.assertEqual(grim_called, [])
+            finally:
+                if orig_cap is not None:
+                    window_thumbs.pth_toplevels.capture_toplevel_png = orig_cap
+                window_thumbs.subprocess.run = orig_run
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+                if old_wd is None:
+                    os.environ.pop("WAYLAND_DISPLAY", None)
+                else:
+                    os.environ["WAYLAND_DISPLAY"] = old_wd
+
+
 if __name__ == "__main__":
     unittest.main()

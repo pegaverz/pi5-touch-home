@@ -19,8 +19,8 @@ import theme as pth_theme
 DEFAULT_LAT = 47.4979
 DEFAULT_LON = 19.0402
 
-FONT = "Ubuntu Sans"          # változó betűtípus (wdth 75–100, wght 100–800), fonts-ubuntu
-MONO = "Ubuntu Sans Mono"     # csak gépi szövegekhez (parancs, IP, ujjlenyomat)
+FONT = "Inter Variable"       # változó betűtípus (fonts-inter-variable, tartalék: Ubuntu)
+MONO = "Ubuntu Mono"          # csak gépi szövegekhez (parancs, IP, ujjlenyomat)
 
 # ---------------------------------------------------------------- tokenek (dp)
 TYPE = {
@@ -41,7 +41,7 @@ TYPE = {
     "dock_name": (14, 600, False),  # app neve az alsó dokkban
     "dock_sub": (13, 400, False),   # dokk élő alcím / apró időjárás-sor (min. 13 dp)
     "wb_label": (13, 600, False),   # alsó navigációs sáv (waybar) gomb-felirat
-    "wm_title": (15, 600, False),   # ablakfejléc (labwc) címe, Ubuntu Sans félkövér
+    "wm_title": (15, 600, False),   # ablakfejléc (labwc) címe, félkövér
 }
 SPACE = (2, 4, 8, 12, 16, 20, 24, 32, 40)
 SIZE = {
@@ -50,8 +50,8 @@ SIZE = {
     "row2": 68,           # listasor alcímmel
     "button": 44,
     "rail": 316,          # kategóriasáv szélessége
-    "rail_item": 66,
-    "rail_head": 68,
+    "rail_item": 56,
+    "rail_head": 54,
     "rail_inset": 10,     # a kategóriasor beljebb ül a sáv szélétől (a kiemelés körül levegő)
     "rail_bar": 4,        # a kiválasztott kategória jelzőcsíkja
     "icon": 24,           # kategóriaikon (24-es rácson rajzolva, 720p-n 1:1)
@@ -480,17 +480,17 @@ def level_value_at(x, width, lo, hi, step):
 # Méretek dp-ben (px-ként írva, a scale_css számolja át). Minden szabály a .ds alá
 # szűkítve, így a régi oldalak (launcher STATIC_CSS / DYN_CSS) nem változnak.
 STATIC = """
-.ds, .ds label { font-family: "Ubuntu Sans", sans-serif; }
-.ds .ds-mono { font-family: "Ubuntu Sans Mono", monospace; }
+.ds, .ds label { font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif; }
+.ds .ds-mono { font-family: "Ubuntu Mono", monospace; }
 .ds button { padding: 0; min-height: 0; min-width: 0; border: none; box-shadow: none;
              background-image: none; outline: none; }
 
-.ds .ds-rail-head { min-height: 68px; padding: 0 20px 0 32px; }
+.ds .ds-rail-head { min-height: 54px; padding: 0 20px 0 32px; }
 .ds .ds-rail-title { font-size: 24px; font-weight: 700; font-stretch: condensed; }
-.ds .ds-rail-list { padding: 0 10px 12px 10px; }
-.ds .ds-rail-item { min-height: 66px; padding: 0 14px 0 6px; margin-bottom: 2px;
+.ds .ds-rail-list { padding: 0 10px 8px 10px; }
+.ds .ds-rail-item { min-height: 56px; padding: 0 14px 0 6px; margin-bottom: 2px;
                     border-radius: 10px; }
-.ds .ds-rail-bar { min-width: 4px; margin: 16px 0; border-radius: 999px; }
+.ds .ds-rail-bar { min-width: 4px; margin: 12px 0; border-radius: 999px; }
 .ds .ds-rail-name { font-size: 18px; font-weight: 500; }
 .ds .ds-rail-item.is-open .ds-rail-name { font-weight: 700; }
 .ds .ds-rail-sum { font-size: 15px; }
@@ -1214,7 +1214,7 @@ def build_css(ui_scale, accent=None):
 
 WAYBAR_STATIC = """
 * {{
-    font-family: "Ubuntu Sans", sans-serif;
+    font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif;
     font-size: {lbl_px}px;
     font-weight: 600;
     border: none;

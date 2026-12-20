@@ -466,10 +466,76 @@ android_images_present() {
     return 1
 }
 
+# Waydroid rendszerszintű hálózati és leállítási beállításai (a waydroid csomag
+# telepítése után: sysctl ip_forward, iptables-nft PATH drop-in, lxc-unfreeze, lxc-net ki)
+configure_waydroid_host() {
+    install -d /etc/sysctl.d /etc/systemd/system/waydroid-container.service.d
+    cat > /etc/sysctl.d/99-pi5-touch-home-waydroid.conf <<'EOF'
+# Pi5 Touch Home: Waydroid NAT hálózat továbbítása
+net.ipv4.ip_forward = 1
+EOF
+    chmod 644 /etc/sysctl.d/99-pi5-touch-home-waydroid.conf
+    sysctl -p /etc/sysctl.d/99-pi5-touch-home-waydroid.conf >/dev/null 2>&1 || true
+
+    cat > /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf <<'EOF'
+[Service]
+Environment="PATH=/opt/pi5-touch-home/waydroid-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStop=/bin/sh -c 'lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true'
+EOF
+    chmod 644 /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf
+    systemctl daemon-reload >/dev/null 2>&1 || true
+
+    for u in lxc-net.service lxc.service lxc-monitord.service lxcfs.service; do
+        if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" = enabled ] ||
+           systemctl is-active -q "$u" 2>/dev/null; then
+            systemctl disable --now "$u" >/dev/null 2>&1 &&
+                record_change "disable $u"
+        fi
+    done
+}
+
+install_android_init_once_service() {
+    local target_user="$1"
+    local state_dir="${2:-/var/lib/pi5-touch-home}"
+    local unit_file="${3:-/etc/systemd/system/pi5-touch-home-android-init.service}"
+    install -d -m 755 "$state_dir" "$(dirname "$unit_file")"
+    printf '%s\n' "$target_user" > "$state_dir/android-init-pending"
+    chmod 644 "$state_dir/android-init-pending"
+    cat > "$unit_file" <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: egyszeri Android (Waydroid) befejezes 4K kernelre valtas utan
+ConditionPathExists=/var/lib/pi5-touch-home/android-init-pending
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pi5-touch-home/android-init-once.sh
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "$unit_file"
+    if command -v systemctl >/dev/null 2>&1 && [ "$unit_file" = "/etc/systemd/system/pi5-touch-home-android-init.service" ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl enable pi5-touch-home-android-init.service >/dev/null 2>&1 || true
+    fi
+}
+
+if [ "$WAYDROID_OK" = 1 ]; then
+    configure_waydroid_host
+fi
+
 PS="$(getconf PAGESIZE)"
 if [ "$PS" != "4096" ]; then
-    warn "A jelenleg futó kernel lapmérete $PS (a kernel=kernel8.img a következő újraindítás után lép életbe)."
-    warn "A Waydroid csomag telepítve; újraindítás után futtasd: sudo waydroid init -s GAPPS (vagy sudo bash $SRC/android.sh)."
+    if [ "$WAYDROID_OK" = 1 ] && ! android_images_present; then
+        install_android_init_once_service "$U"
+        echo "  A futó kernel lapmérete $PS (a kernel=kernel8.img újraindítás után lép életbe)."
+        echo "  Újraindítás után az Android képfájljai maguktól letöltődnek (egyszeri háttérszolgáltatás, kézi lépés nélkül)."
+    else
+        warn "A jelenleg futó kernel lapmérete $PS (a kernel=kernel8.img a következő újraindítás után lép életbe)."
+    fi
 elif [ "$WAYDROID_OK" = 1 ] && ! android_images_present; then
     if ! retry_net "Waydroid Android képfájlok letöltése (waydroid init -s GAPPS)" waydroid init -s GAPPS; then
         warn "Waydroid init nem sikerült – később offline (sudo bash $SRC/android.sh) vagy újrafuttatással pótolható."
@@ -481,8 +547,9 @@ if android_images_present; then
         install -d /var/lib/pi5-touch-home
         date +%F > /var/lib/pi5-touch-home/android
     fi
-    rm -f /var/lib/pi5-touch-home/waydroid-tuned
+    rm -f /var/lib/pi5-touch-home/android-init-pending /var/lib/pi5-touch-home/waydroid-tuned
     SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
+    runuser -u "$U" -- env HOME="$H" python3 /opt/pi5-touch-home/android.py ensure-desktops "$H" >/dev/null 2>&1 || true
     if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
         if [ "$(systemctl is-enabled waydroid-container 2>/dev/null)" = enabled ]; then
             systemctl disable waydroid-container 2>/dev/null &&

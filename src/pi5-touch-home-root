@@ -113,6 +113,8 @@ APP_BACKUPS=$STATE/backups
 # a felhasználó ~/pi5-touch-home fejlesztői mappáját a frissítő soha nem olvassa és nem írja.
 APP_REPO=$STATE/repo
 APP_INSTALLED=$STATE/app-installed   # a ténylegesen telepített commit (teljes sha)
+APP_DEV_BRANCH=pios                  # fejlesztői ág (Raspberry Pi OS Lite / Debian 13 trixie)
+APP_REQUIRED_PLATFORM=debian-trixie-arm64  # kötelező sor a tároló gyökerében lévő PLATFORM fájlban
 APP_GIT_FILE_PROTO=never             # helyi (file) git protokoll tiltva; csak a homokozó teszt engedi
 APP_HOME_OVERRIDE=""
 OS_RELEASE_FILE=/etc/os-release
@@ -2319,7 +2321,7 @@ PY
             icon="$base.svg"
             ch_safe="${ch:0:1}"
             atomic_put "$icon" 644 <<SVG || true
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Ubuntu Sans, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Inter Variable, Ubuntu, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
 SVG
         fi
         chmod 644 -- "$icon"
@@ -2371,7 +2373,7 @@ update)
         APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
         NOW_STR="$(date '+%Y-%m-%d %H:%M')"
         NOW_EP="$(date +%s)"
-        JSON="{\"apt\": $APT_CNT, \"snap\": 0, \"total\": $APT_CNT, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
+        JSON="{\"apt\": $APT_CNT, \"total\": $APT_CNT, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
         printf '%s\n' "$JSON" | atomic_put "$UPD_JSON" 644 || exit 2
     }
     case "$SUB" in
@@ -2543,7 +2545,7 @@ app-update)
     #  - a git horgok, fsmonitor és a helyi (file) protokoll tiltva.
     # Átállás: a régi frissítő még a felhasználói mappából futtatja az új config.sh-t, ami
     # ezt a segédet telepíti; a következő frissítés már magától a saját tárolót hozza létre.
-    [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root app-update stable|dev REF USER" >&2; exit 64; }
+    [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root app-update stable|dev|pios REF USER" >&2; exit 64; }
     CHAN="$2"
     REF="$3"
     TARGET_U="$4"
@@ -2553,13 +2555,14 @@ app-update)
                 echo "érvénytelen verziócímke: $REF" >&2; exit 64
             }
             ;;
-        dev)
-            [[ "$REF" == "dev" || "$REF" =~ ^[0-9a-f]{7,40}$ ]] || {
-                echo "érvénytelen dev commit: $REF" >&2; exit 64
+        dev|pios)
+            CHAN="dev"
+            [[ "$REF" == "dev" || "$REF" == "$APP_DEV_BRANCH" || "$REF" =~ ^[0-9a-f]{7,40}$ ]] || {
+                echo "érvénytelen fejlesztői commit: $REF" >&2; exit 64
             }
             ;;
         *)
-            echo "használat: pi5-touch-home-root app-update stable|dev REF USER" >&2; exit 64
+            echo "használat: pi5-touch-home-root app-update stable|dev|pios REF USER" >&2; exit 64
             ;;
     esac
     [[ "$TARGET_U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$TARGET_U" != root ] || {
@@ -2761,16 +2764,25 @@ app-update)
         rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/main' 2>/dev/null ||
             app_fail "a kiadási címke nincs az origin/main ágon: $REF"
     else
-        rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' >/dev/null 2>&1 ||
-            app_fail "nem található az origin/dev ág"
-        if [ "$REF" = "dev" ]; then
-            NEW_SHA="$(rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' 2>/dev/null)" ||
-                app_fail "nem található az origin/dev ág"
+        rgit rev-parse -q --verify "refs/remotes/origin/$APP_DEV_BRANCH^{commit}" >/dev/null 2>&1 ||
+            app_fail "nem található az origin/$APP_DEV_BRANCH ág"
+        if [ "$REF" = "dev" ] || [ "$REF" = "$APP_DEV_BRANCH" ]; then
+            NEW_SHA="$(rgit rev-parse -q --verify "refs/remotes/origin/$APP_DEV_BRANCH^{commit}" 2>/dev/null)" ||
+                app_fail "nem található az origin/$APP_DEV_BRANCH ág"
         else
             NEW_SHA="$(rgit rev-parse -q --verify "$REF^{commit}" 2>/dev/null)" ||
                 app_fail "nem található a commit: $REF"
-            rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/dev' 2>/dev/null ||
-                app_fail "a commit nincs az origin/dev ágon: $REF"
+            rgit merge-base --is-ancestor "$NEW_SHA" "refs/remotes/origin/$APP_DEV_BRANCH" 2>/dev/null ||
+                app_fail "a commit nincs az origin/$APP_DEV_BRANCH ágon: $REF"
+        fi
+    fi
+
+    # Platform-jelölő ellenőrzése MIELŐTT bármit felülírnánk (a régi, Ubuntus kiadásokban /
+    # dev ágban nincs debian-trixie-arm64 PLATFORM fájl → kötelező elutasítás).
+    if [ -n "$APP_REQUIRED_PLATFORM" ]; then
+        PLAT_BLOB="$(rgit show "$NEW_SHA:PLATFORM" 2>/dev/null || true)"
+        if ! printf '%s\n' "$PLAT_BLOB" | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -qxF -- "$APP_REQUIRED_PLATFORM"; then
+            app_fail "a kiválasztott változat nem támogatja a Raspberry Pi OS (Debian 13 trixie) rendszert (hiányzó PLATFORM jelölő)"
         fi
     fi
 

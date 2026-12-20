@@ -105,7 +105,8 @@ class _StubStack:
 
 def main(argv=None):
     """Elindítja a biztonságos módú GTK4 ablakot."""
-    os.environ.setdefault("GSK_RENDERER", "gl")
+    os.environ.setdefault("GSK_RENDERER", "ngl")
+    os.environ.setdefault("GDK_DISABLE", "vulkan")
     import gi
 
     gi.require_version("Gtk", "4.0")

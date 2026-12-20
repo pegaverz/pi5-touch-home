@@ -17,7 +17,6 @@ import tempfile
 DEFAULT_APP_DIRS = (
     "/usr/share/applications",
     "/usr/local/share/applications",
-    "/var/lib/snapd/desktop/applications",
 )
 
 CORE_IMAGE_MIMES = (

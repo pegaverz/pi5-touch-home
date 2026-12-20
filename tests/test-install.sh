@@ -176,7 +176,7 @@ echo "== 7.2 Verzió: git HEAD / .build-version (config.sh)"
 python3 - "$R/config.sh" "$T/ver.py" <<'PY'
 import re, sys
 s = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r'python3 - "\$SRC" "\$APP/VERSION" <<\'EOF\'\n(.*?)\nEOF\n', s, re.S)
+m = re.search(r'python3 - "\$SRC" "\$APP/VERSION"(?: "\$STATE/app-installed")? <<\'EOF\'\n(.*?)\nEOF\n', s, re.S)
 open(sys.argv[2], "w", encoding="utf-8").write(m.group(1) + "\n")
 PY
 G="$T/vsrc"; mkdir -p "$G/src"

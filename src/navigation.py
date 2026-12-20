@@ -186,6 +186,15 @@ class NavigationState:
                 self._log("overlay_close", overlay=prev)
 
     def go_home(self, reason="home_btn"):
+        if self.launcher_page == "first_run":
+            self._log("home_blocked", reason=reason, page="first_run")
+            return {
+                "dest": {"kind": "launcher", "page": "first_run", "path": "", "scroll_y": 0.0},
+                "minimize_all": False,
+                "hide_osk": False,
+                "preserve_scroll": False,
+                "blocked": True,
+            }
         prev = self.current_place()
         self.nav_stack.clear()
         self.active_app = None
@@ -841,7 +850,17 @@ class NavigationController:
         else:
             _present_cover("")
 
+    def is_first_run(self):
+        """Igaz, ha jelenleg az első indítási varázsló aktív."""
+        if self.state.launcher_page == "first_run":
+            return True
+        stack = getattr(self.app, "stack", None)
+        return stack is not None and stack.get_visible_child_name() == "first_run"
+
     def go_home(self, reason="home_btn", minimize_windows=True):
+        if self.is_first_run():
+            self.state._log("home_blocked", reason=reason, page="first_run")
+            return
         self._cancel_android_splash()
         self._pending_launch = None
         self._seen_active_window = False
@@ -926,6 +945,8 @@ class NavigationController:
 
     def open_switcher_with_cover(self):
         """Appváltó megnyitása: előtér-appnál közös kilépési takarással és animációval."""
+        if self.is_first_run():
+            return
         self._cancel_android_splash()
         if getattr(self.app, "app_switcher", None) is None:
             return
@@ -956,6 +977,8 @@ class NavigationController:
         )
 
     def on_switcher_open(self):
+        if self.is_first_run():
+            return
         self._cancel_android_splash()
         if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
             self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
@@ -1199,6 +1222,12 @@ class NavigationController:
 
     def on_windows_changed(self, wins):
         """A közös Wayland toplevel-figyelő visszahívása: szinkronizálja az aktív appot."""
+        if self.is_first_run():
+            # Az első indítási varázslót semmilyen idegen ablak nyitása vagy bezárása nem szakíthatja meg
+            self._seen_active_window = False
+            self._pending_launch = None
+            self.state.active_app = None
+            return
         splash = getattr(self.app, "android_splash", None)
         if (
             splash is not None

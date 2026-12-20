@@ -8,9 +8,8 @@ Ebből készül (a felhasználó saját mappáiba):
   - labwc:   ~/.config/pi5-touch-home/labwc/   (rc.xml betűméret, themerc-override gombok)
   - waybar:  ~/.config/pi5-touch-home/waybar/  (magasság, ikon, betű, térközök)
   - Chromium: ~/.chromium-browser.init (--force-device-scale-factor = 1,25 × UI_SCALE;
-              a snap indítója minden indításnál beolvassa, csak panel módban)
-  - GTK appok: text-scaling-factor, cursor-size (gsettings); asztali (GNOME) módban
-              a saját (alap) értékük
+              a /etc/chromium.d/99-pi5-touch-home beolvassa panel módban)
+  - GTK appok: text-scaling-factor, cursor-size (gsettings)
   - squeekboard: magasság-szorzó × felhasználói méret
   - kurzor:  XCURSOR_SIZE a ~/.config/pi5-touch-home/display.env-ben
 
@@ -800,7 +799,7 @@ def generate(s, factor, width=None, height=None):
     except OSError as e:
         log(f"labwc sablon: {e}")
 
-    # Chromium: a snap indítója minden indításnál beolvassa.
+    # Chromium (deb): a /etc/chromium.d/99-pi5-touch-home minden indításnál beolvassa.
     write(CHROME_INIT,
           "# pi5-touch-home display.py által generálva – kézzel ne szerkeszd.\n"
           "case \"$XDG_CURRENT_DESKTOP\" in *labwc*)\n"

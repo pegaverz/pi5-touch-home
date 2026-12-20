@@ -635,6 +635,8 @@ class AppsPage:
 
     def _collect_apps(self):
         cfg = self.m.SETTINGS
+        if not os.environ.get("PTH_TEST") and pth_android.is_installed():
+            pth_android.ensure_core_desktops()
         apps = [a for a in Gio.AppInfo.get_all()
                 if pth_app_filter.should_show_app_info(a, cfg)]
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_APPS_N"):
@@ -835,10 +837,22 @@ class AppsPage:
         if is_empty:
             if self._query.strip():
                 self.empty_title.set_label(f"Nincs találat erre: „{self._query.strip()}”")
+                self.empty_sub.set_label("Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.")
+                self.empty_reset.set_visible(True)
+            elif self._filter == "android" and pth_android.is_initializing():
+                st_info = pth_android.init_status_info() or {}
+                self.empty_title.set_label("Az Android készül…")
+                self.empty_sub.set_label(
+                    st_info.get("message")
+                    or "Az Android képfájljainak letöltése és beállítása a háttérben folyamatban van."
+                )
+                self.empty_reset.set_visible(False)
             else:
                 lbl_map = {"linux": "Linux", "android": "Android", "web": "webes"}
                 kind = lbl_map.get(self._filter, "")
                 self.empty_title.set_label(f"Nincs {kind} alkalmazás" if kind else "Nincs alkalmazás")
+                self.empty_sub.set_label("Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.")
+                self.empty_reset.set_visible(True)
 
     def _set_status(self, msg):
         self.status_lbl.set_label(msg or "")

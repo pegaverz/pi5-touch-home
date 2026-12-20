@@ -218,8 +218,12 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
                    crop_geom=None):
     """Szinkron pillanatkép-rögzítés egy ablakról (háttérszálból hívandó).
 
-    Elsőként `grim -T <ext_identifier>`-t próbál (bármely látható/háttér/lerakott ablakra
-    működik), majd aktív ablaknál opcionális képernyő-kivágás tartalékot.
+    Sorrend:
+      1. Közvetlen Wayland ext-image-copy-capture (`toplevels.capture_toplevel_png`) –
+         bármely látható, háttérben lévő vagy lerakott ablakra működik `grim 1.4` alatt is.
+      2. `grim -T <ext_identifier>` tartalék (ha újabb grim van fenn).
+      3. Aktív ablak elhagyásakor képernyő-kivágás vagy teljes képernyő (`grim`), hogy
+         mindig valódi kép maradjon a kártyán, ne színes tartalék.
     """
     k = str(key or "").strip()
     if not k or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -229,6 +233,34 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
         return ""
     final_path = thumb_path(k, home_dir=home_dir)
     ident = str(identifier or "").strip() or _resolve_identifier(app_id)
+
+    def _run_wayland_capture():
+        if pth_toplevels is None or not hasattr(pth_toplevels, "capture_toplevel_png"):
+            return ""
+        if not ident and not app_id:
+            return ""
+        fd, tmp = tempfile.mkstemp(prefix=".th.", suffix=".png", dir=d)
+        os.close(fd)
+        try:
+            ok = pth_toplevels.capture_toplevel_png(
+                tmp,
+                app_id=app_id,
+                identifier=ident,
+                scale=float(CAPTURE_SCALE),
+                timeout=1.5,
+            )
+            if ok:
+                res = _save_tmp_if_valid(tmp, final_path, k)
+                if res:
+                    return res
+        except (OSError, ValueError, RuntimeError):
+            pass
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        return ""
 
     def _run_grim(args):
         fd, tmp = tempfile.mkstemp(prefix=".th.", suffix=".png", dir=d)
@@ -254,13 +286,21 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
             pass
         return ""
 
+    res = _run_wayland_capture()
+    if res:
+        return res
+
     if ident:
         res = _run_grim(["-T", ident, "-s", CAPTURE_SCALE, "-l", "1"])
         if res:
             return res
 
-    if is_active and crop_geom:
-        res = _run_grim(["-s", CAPTURE_SCALE, "-l", "1", "-g", str(crop_geom)])
+    if is_active:
+        if crop_geom:
+            res = _run_grim(["-s", CAPTURE_SCALE, "-l", "1", "-g", str(crop_geom)])
+            if res:
+                return res
+        res = _run_grim(["-s", CAPTURE_SCALE, "-l", "1"])
         if res:
             return res
     return ""

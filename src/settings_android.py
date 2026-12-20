@@ -27,6 +27,7 @@ STATE_TXT = {
     "running": "Fut",
     "frozen": "Alszik (lefagyasztva, 0% CPU)",
     "stopped": "Leállítva",
+    "initializing": "Előkészítés folyamatban (háttérben készül…)",
     "not_installed": "Nincs telepítve",
     "unknown": "Nem válaszol, újra ellenőrzöm…",
 }
@@ -185,12 +186,19 @@ class AndroidCategory:
             self.dpi_row.set_value(f"{dpi} dpi")
             self.dpi_row.set_subtitle(f"Android-ablak {w}×{h} px, a kijelző mérete és "
                                       "felbontása alapján számolva")
-        self.state_row.set_subtitle(STATE_TXT.get(st, st))
+        st_sub = STATE_TXT.get(st, st)
+        if st == "initializing":
+            info = pth_android.init_status_info() or {}
+            if info.get("message"):
+                st_sub = info["message"]
+        self.state_row.set_subtitle(st_sub)
         b = self.power_btn
         for c in ("is-primary", "is-danger"):
             b.remove_css_class(c)
         if st == "not_installed":
             text, kind, sens = "Nincs telepítve", None, False
+        elif st == "initializing":
+            text, kind, sens = "Készül…", None, False
         elif st in ("running", "unknown"):
             text, kind, sens = "Leállítás", "is-danger", not busy
         elif st == "frozen":
@@ -201,8 +209,8 @@ class AndroidCategory:
         if kind:
             b.add_css_class(kind)
         b.set_sensitive(sens)
-        self.auto_row.widget.set_sensitive(st != "not_installed")
-        self.page.set_busy(busy)
+        self.auto_row.widget.set_sensitive(st not in ("not_installed", "initializing"))
+        self.page.set_busy(busy or st == "initializing")
 
     def _settings_ui(self):
         cfg = self.m.SETTINGS.get("android") or {}

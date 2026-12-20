@@ -211,7 +211,6 @@ def cached_icon_path(url, cache_root=None, min_px=MIN_RASTER_PX):
 def find_local_webapp_icon(url, extra_icon_dirs=(), min_px=MIN_RASTER_PX, desktop_id="", icon_path=""):
     """Megkeresi a Chromium vagy tiles-sync legalább min_px-es helyi PNG/SVG ikonját."""
     hicolor = os.path.expanduser("~/.local/share/icons/hicolor")
-    snap_hicolor = os.path.expanduser("~/snap/chromium/current/.local/share/icons/hicolor")
     opt_icons = "/opt/pi5-touch-home/icons"
 
     if icon_path and os.path.isfile(icon_path):
@@ -221,11 +220,10 @@ def find_local_webapp_icon(url, extra_icon_dirs=(), min_px=MIN_RASTER_PX, deskto
     did = str(desktop_id or "").strip()
     if did.startswith("chrome-"):
         stem = did.removesuffix(".desktop")
-        for hc in (hicolor, snap_hicolor):
-            for sz in ("512x512", "256x256", "128x128", "96x96"):
-                cand = os.path.join(hc, sz, "apps", f"{stem}.png")
-                if is_sharp_raster(cand, min_px=min_px):
-                    return cand
+        for sz in ("512x512", "256x256", "128x128", "96x96"):
+            cand = os.path.join(hicolor, sz, "apps", f"{stem}.png")
+            if is_sharp_raster(cand, min_px=min_px):
+                return cand
         for d in (opt_icons, *extra_icon_dirs):
             cand = os.path.join(d, f"{stem}.png")
             if is_sharp_raster(cand, min_px=min_px):

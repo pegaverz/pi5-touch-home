@@ -3,7 +3,7 @@
 
 Gyökér: Frissítés (aloldal, pöttyökkel), Teljesítmény és hűtés (ventilátor: automatikus
 kapcsoló + 5 fokozatú főzőlap-csúszka; órajel aloldal; táptípus választó), Névjegy (aloldal),
-és ha telepítve van, a GNOME asztal.
+Első beállítás újra és Hibanapló mentése.
 
 Aloldalak:
   frissites – a updates.UpdatesPanel felülete (Linux + Pi5 Touch Home, csatorna, újratelepítés)
@@ -124,7 +124,14 @@ class SystemCategory:
                                     on_tap=lambda: self.f.push("nevjegy"))
         plate.append(self.about_row.widget)
 
-        plate = page.section("Hibakeresés")
+        plate = page.section("Hibakeresés és beállítás")
+        self.first_run_row, self.first_run_btn = ds.action_row(
+            "Első beállítás újra",
+            "Az első indítási varázsló újrafuttatása (hely, csempék, táp, hangszóró)",
+            "Indítás",
+            self._restart_first_run,
+        )
+        plate.append(self.first_run_row.widget)
         self.diag_row, self.diag_btn = ds.action_row(
             "Hibanapló mentése",
             "Eseménynapló, hibák, journal és logcat mentése a Könyvtár mappába",
@@ -132,12 +139,6 @@ class SystemCategory:
             self._export_diag,
         )
         plate.append(self.diag_row.widget)
-
-        self.gnome_plate = page.section("Műveletek")
-        row, _b = ds.action_row("Asztal (GNOME)", "Kilépés után ide jössz vissza", "Váltás",
-                                self.app._to_desktop)
-        self.gnome_plate.append(row.widget)
-        page.set_section_visible(self.gnome_plate, pth_settings.has_gnome_desktop())
         return page.widget
 
     def _refresh_root(self):
@@ -543,6 +544,13 @@ class SystemCategory:
         else:
             self.boot_row.set_value("–")
             self.boot_row.set_subtitle("Még nincs rögzített indulási idő")
+
+    # ------------------------------------------------------------------ első beállítás újra
+    def _restart_first_run(self):
+        pth_event_log.log_event("ui", "tap", "settings_system", btn="restart_first_run", screen="settings:rendszer")
+        fr = getattr(self.app, "first_run", None)
+        if fr is not None:
+            fr.start()
 
     # ------------------------------------------------------------------ hibanapló mentése
     def _export_diag(self):

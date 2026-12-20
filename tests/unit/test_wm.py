@@ -120,7 +120,7 @@ class TestWmTemplates(unittest.TestCase):
         self.assertEqual(theme.findtext("titlebar/layout"), design.WM_LAYOUT)
         self.assertEqual(theme.findtext("titlebar/showTitle"), "yes")
         fonts = {f.get("place"): f for f in theme.findall("font")}
-        self.assertEqual(fonts["ActiveWindow"].findtext("name"), "Ubuntu Sans")
+        self.assertEqual(fonts["ActiveWindow"].findtext("name"), design.FONT)
         # labwc: minden azonosító legfeljebb egyszer, pontosan egy kettőspont
         ids = re.split(r"[:,]", design.WM_LAYOUT)
         self.assertEqual(len(ids), len(set(ids)))

@@ -6,8 +6,10 @@ GTK nélkül importálható. Kezeli az ablakok listázását, előtérbe hozás�
 üresjárati CPU-terheléssel. Teszteléshez PTH_TEST_TOPLEVELS és PTH_WLRCTL is
 támogatott.
 """
+import array
 import errno
 import json
+import mmap
 import os
 import socket
 import struct
@@ -994,6 +996,284 @@ def list_toplevel_identifiers(socket_path=None, timeout=0.6):
     except OSError:
         return []
     finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+_SHM_RAW_MODES = {
+    1: ("RGB", "BGRX"),          # WL_SHM_FORMAT_XRGB8888
+    0: ("RGBA", "BGRA"),         # WL_SHM_FORMAT_ARGB8888
+    0x34325258: ("RGB", "BGRX"),  # DRM_FORMAT_XRGB8888 (XR24)
+    0x34325241: ("RGBA", "BGRA"), # DRM_FORMAT_ARGB8888 (AR24)
+    0x34324258: ("RGB", "RGBX"),  # DRM_FORMAT_XBGR8888 (XB24)
+    0x34324241: ("RGBA", "RGBA"), # DRM_FORMAT_ABGR8888 (AB24)
+}
+_SHM_FORMAT_PREF = (1, 0, 0x34325258, 0x34325241, 0x34324258, 0x34324241)
+
+
+def _apply_wl_transform(im, transform):
+    """Alkalmazza a wl_output.transform forgatást/tükrözést egy Pillow Image-re."""
+    from PIL import Image
+    t = int(transform or 0) & 7
+    if t == 1:
+        return im.transpose(Image.Transpose.ROTATE_90)
+    if t == 2:
+        return im.transpose(Image.Transpose.ROTATE_180)
+    if t == 3:
+        return im.transpose(Image.Transpose.ROTATE_270)
+    if t == 4:
+        return im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if t == 5:
+        return im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).transpose(Image.Transpose.ROTATE_90)
+    if t == 6:
+        return im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    if t == 7:
+        return im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).transpose(Image.Transpose.ROTATE_270)
+    return im
+
+
+def capture_toplevel_png(out_path, app_id=None, identifier=None, scale=0.40,
+                         socket_path=None, timeout=1.5):
+    """Ablak-pillanatkép rögzítése PNG-be ext-image-copy-capture + wl_shm segítségével.
+
+    Nem igényel külső `grim -T` támogatást (labwc 0.20+ beépített protokolljait használja).
+    Visszaadja: True, ha sikerült érvényes PNG-t írni az `out_path` helyre, különben False.
+    """
+    if os.environ.get("PTH_TEST") or os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return False
+    if not out_path or (not app_id and not identifier):
+        return False
+    if not os.environ.get("WAYLAND_DISPLAY") and socket_path is None:
+        return False
+    try:
+        from PIL import Image
+    except Exception:
+        return False
+    if not hasattr(os, "memfd_create"):
+        return False
+
+    if socket_path is None:
+        rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        wdisp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
+        socket_path = wdisp if os.path.isabs(wdisp) else os.path.join(rdir, wdisp)
+
+    want_ident = str(identifier or "").strip()
+    want_aid = str(app_id or "").strip().lower()
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(socket_path)
+    except OSError:
+        sock.close()
+        return False
+
+    nid = 2
+    buf = bytearray()
+    sync_done = set()
+    sync_ids = set()
+    shm_id = None
+    list_id = None
+    src_mgr_id = None
+    cap_mgr_id = None
+    handles = {}
+    session_id = None
+    frame_id = None
+    sess_w = 0
+    sess_h = 0
+    sess_formats = []
+    sess_done = False
+    sess_stopped = False
+    frame_transform = 0
+    frame_ready = False
+    frame_failed = False
+
+    def alloc():
+        nonlocal nid
+        x = nid
+        nid += 1
+        return x
+
+    def dispatch(oid, op, pl):
+        nonlocal shm_id, list_id, src_mgr_id, cap_mgr_id
+        nonlocal sess_w, sess_h, sess_done, sess_stopped
+        nonlocal frame_transform, frame_ready, frame_failed
+        if oid == 1:
+            return
+        if oid == reg_id and op == 0 and len(pl) >= 8:
+            name = struct.unpack_from("<I", pl, 0)[0]
+            iface, off = _unpack_str(pl, 4)
+            ver = struct.unpack_from("<I", pl, off)[0] if off + 4 <= len(pl) else 1
+            if iface == "wl_shm" and shm_id is None:
+                shm_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), shm_id)))
+            elif iface == "ext_foreign_toplevel_list_v1" and list_id is None:
+                list_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), list_id)))
+            elif iface == "ext_foreign_toplevel_image_capture_source_manager_v1" and src_mgr_id is None:
+                src_mgr_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), src_mgr_id)))
+            elif iface == "ext_image_copy_capture_manager_v1" and cap_mgr_id is None:
+                cap_mgr_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), cap_mgr_id)))
+        elif oid in sync_ids:
+            sync_done.add(oid)
+        elif oid == list_id and op == 0 and len(pl) >= 4:
+            hid = struct.unpack_from("<I", pl, 0)[0]
+            handles[hid] = {"app_id": "", "title": "", "identifier": ""}
+        elif oid in handles:
+            if op == 0:
+                handles.pop(oid, None)
+            elif op == 2:
+                handles[oid]["title"], _ = _unpack_str(pl, 0)
+            elif op == 3:
+                handles[oid]["app_id"], _ = _unpack_str(pl, 0)
+            elif op == 4:
+                handles[oid]["identifier"], _ = _unpack_str(pl, 0)
+        elif session_id is not None and oid == session_id:
+            if op == 0 and len(pl) >= 8:
+                sess_w, sess_h = struct.unpack_from("<II", pl, 0)
+            elif op == 1 and len(pl) >= 4:
+                sess_formats.append(struct.unpack_from("<I", pl, 0)[0])
+            elif op == 4:
+                sess_done = True
+            elif op == 5:
+                sess_stopped = True
+        elif frame_id is not None and oid == frame_id:
+            if op == 0 and len(pl) >= 4:
+                frame_transform = struct.unpack_from("<I", pl, 0)[0]
+            elif op == 3:
+                frame_ready = True
+            elif op == 4:
+                frame_failed = True
+
+    def pump_until(pred, deadline):
+        while not pred():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            sock.settimeout(rem)
+            try:
+                chunk = sock.recv(8192)
+            except OSError:
+                return False
+            if not chunk:
+                return False
+            buf.extend(chunk)
+            i = 0
+            while i + 8 <= len(buf):
+                oid, sop = struct.unpack_from("<II", buf, i)
+                sz, op = sop >> 16, sop & 0xFFFF
+                if sz < 8 or i + sz > len(buf):
+                    break
+                dispatch(oid, op, buf[i + 8:i + sz])
+                i += sz
+            if i:
+                del buf[:i]
+        return True
+
+    fd = None
+    mm = None
+    try:
+        deadline = time.monotonic() + float(timeout)
+        reg_id = alloc()
+        sync1 = alloc()
+        sync_ids.add(sync1)
+        sock.sendall(_wl_msg(1, 1, struct.pack("<I", reg_id)) + _wl_msg(1, 0, struct.pack("<I", sync1)))
+        if not pump_until(lambda: sync1 in sync_done, deadline):
+            return False
+        if not (shm_id and list_id and src_mgr_id and cap_mgr_id):
+            return False
+
+        sync2 = alloc()
+        sync_ids.add(sync2)
+        sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
+        if not pump_until(lambda: sync2 in sync_done, deadline):
+            return False
+
+        target_hid = None
+        for hid, h in handles.items():
+            if want_ident and h.get("identifier") == want_ident:
+                target_hid = hid
+                break
+        if target_hid is None and want_aid:
+            for hid, h in handles.items():
+                if str(h.get("app_id") or "").strip().lower() == want_aid:
+                    target_hid = hid
+                    break
+        if target_hid is None:
+            return False
+
+        source_id = alloc()
+        session_id = alloc()
+        sock.sendall(
+            _wl_msg(src_mgr_id, 0, struct.pack("<II", source_id, target_hid))
+            + _wl_msg(cap_mgr_id, 0, struct.pack("<III", session_id, source_id, 0))
+        )
+        if not pump_until(lambda: sess_done or sess_stopped, deadline):
+            return False
+        if sess_stopped or sess_w <= 0 or sess_h <= 0:
+            return False
+
+        chosen_fmt = None
+        for cand in _SHM_FORMAT_PREF:
+            if cand in sess_formats:
+                chosen_fmt = cand
+                break
+        if chosen_fmt is None:
+            return False
+
+        stride = sess_w * 4
+        size = stride * sess_h
+        fd = os.memfd_create("pth-cap", getattr(os, "MFD_CLOEXEC", 1))
+        os.ftruncate(fd, size)
+
+        pool_id = alloc()
+        pool_msg = _wl_msg(shm_id, 0, struct.pack("<Ii", pool_id, size))
+        sock.sendmsg([pool_msg], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+
+        buf_id = alloc()
+        frame_id = alloc()
+        sock.sendall(
+            _wl_msg(pool_id, 0, struct.pack("<IiiiiI", buf_id, 0, sess_w, sess_h, stride, chosen_fmt))
+            + _wl_msg(session_id, 0, struct.pack("<I", frame_id))
+            + _wl_msg(frame_id, 1, struct.pack("<I", buf_id))
+            + _wl_msg(frame_id, 2, struct.pack("<iiii", 0, 0, sess_w, sess_h))
+            + _wl_msg(frame_id, 3, b"")
+        )
+        if not pump_until(lambda: frame_ready or frame_failed or sess_stopped, deadline):
+            return False
+        if not frame_ready or frame_failed:
+            return False
+
+        mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ)
+        pil_mode, raw_mode = _SHM_RAW_MODES[chosen_fmt]
+        im = Image.frombuffer(pil_mode, (sess_w, sess_h), mm, "raw", raw_mode, stride, 1).copy()
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        im = _apply_wl_transform(im, frame_transform)
+        sc = float(scale or 1.0)
+        if 0.05 <= sc < 0.99:
+            nw = max(1, int(round(im.width * sc)))
+            nh = max(1, int(round(im.height * sc)))
+            im = im.resize((nw, nh), Image.Resampling.BILINEAR)
+        im.save(out_path, format="PNG", compress_level=1)
+        return os.path.isfile(out_path) and os.path.getsize(out_path) > 0
+    except (OSError, ValueError, struct.error):
+        return False
+    finally:
+        if mm is not None:
+            try:
+                mm.close()
+            except (OSError, BufferError, ValueError):
+                pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             sock.close()
         except OSError:

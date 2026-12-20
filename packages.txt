@@ -41,6 +41,7 @@ sound-theme-freedesktop  # keep
 pulseaudio-utils         # keep
 locales                  # keep
 fonts-ubuntu             # keep
+fonts-inter-variable     # keep
 fonts-noto-color-emoji   # keep
 fonts-dejavu-core        # keep
 fonts-liberation         # keep

@@ -744,3 +744,5 @@ class FirstRunWizard:
         self.app._recolor()
         self.app._tick()
         self.app.show("home")
+        if not os.environ.get("PTH_TEST") and hasattr(self.app, "_run_preload"):
+            GLib.timeout_add_seconds(3, self.app._run_preload)

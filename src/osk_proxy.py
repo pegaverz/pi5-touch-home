@@ -1180,6 +1180,9 @@ def run_proxy():
     anim.connect()
 
     child_env = dict(os.environ, WAYLAND_DISPLAY=proxy_name)
+    kb_dir = os.path.expanduser("~/.local/share/squeekboard/keyboards")
+    if os.path.isdir(kb_dir) and not child_env.get("SQUEEKBOARD_KEYBOARDSDIR"):
+        child_env["SQUEEKBOARD_KEYBOARDSDIR"] = kb_dir
     sq = subprocess.Popen(["squeekboard"], env=child_env)
     sessions = []
     running = True

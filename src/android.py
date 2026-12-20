@@ -29,6 +29,8 @@ import nav as pth_nav
 import settings as pth_settings
 
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
+ANDROID_INIT_PENDING = os.environ.get("PTH_ANDROID_INIT_PENDING", "/var/lib/pi5-touch-home/android-init-pending")
+ANDROID_INIT_STATUS = os.environ.get("PTH_ANDROID_INIT_STATUS", "/var/lib/pi5-touch-home/android-init.status")
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 WAYDROID_CFG = os.environ.get("PTH_WAYDROID_CFG", "/var/lib/waydroid/waydroid.cfg")
@@ -190,15 +192,91 @@ def _root_container_state():
     return None
 
 
+def is_initializing():
+    """Igaz, ha az egyszeri Android-előkészítés (waydroid init) még folyamatban van."""
+    pending = os.environ.get("PTH_ANDROID_INIT_PENDING", ANDROID_INIT_PENDING)
+    return bool(pending and os.path.isfile(pending))
+
+
+def init_status_info():
+    """Visszaadja az android-init.status JSON tartalmát (vagy None)."""
+    p = os.environ.get("PTH_ANDROID_INIT_STATUS", ANDROID_INIT_STATUS)
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def is_first_boot(home_dir=None):
+    """Igaz, ha az Android telepítve van, de még egyszer sem futott le az első felhasználói boot
+    (még nincsenek Waydroid alkalmazás-ikonok a ~/.local/share/waydroid/data/icons mappában)."""
+    if not is_installed():
+        return False
+    home = home_dir or _user_home()
+    icons_dir = os.path.join(home, ".local/share/waydroid/data/icons")
+    if not os.path.isdir(icons_dir):
+        return True
+    try:
+        return not any(fn.endswith(".png") for fn in os.listdir(icons_dir))
+    except OSError:
+        return True
+
+
+def ensure_core_desktops(home_dir=None, force=False):
+    """Létrehozza az alapvető Android .desktop fájlokat (Google Play Áruház, Android beállítások),
+    ha az Android telepítve van, de a Waydroid első munkamenete még nem generálta le őket.
+    Így friss telepítés után azonnal látszanak az Összes app nézetben, és első kattintásra
+    elindítják a Waydroidot (amely aztán feltölti a teljes app- és ikonlistát).
+    Visszaadja a létrehozott fájlok számát."""
+    if not force and not is_installed():
+        return 0
+    home = home_dir or _user_home()
+    apps_dir = os.path.join(home, ".local/share/applications")
+    try:
+        os.makedirs(apps_dir, exist_ok=True)
+    except OSError:
+        return 0
+    core_defs = (
+        ("com.android.vending", "Google Play Áruház"),
+        ("com.android.settings", "Android beállítások"),
+    )
+    created = 0
+    for pkg, title in core_defs:
+        dp = os.path.join(apps_dir, f"waydroid.{pkg}.desktop")
+        if os.path.exists(dp):
+            continue
+        icon_p = os.path.join(home, ".local/share/waydroid/data/icons", f"{pkg}.png")
+        icon_val = icon_p if os.path.isfile(icon_p) else "waydroid"
+        body = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            f"Name={title}\n"
+            f"Exec=waydroid app launch {pkg}\n"
+            "Categories=X-WayDroid-App;\n"
+            "X-Purism-FormFactor=Workstation;Mobile;\n"
+            f"Icon={icon_val}\n"
+            "NoDisplay=false\n"
+            "X-Pi5TouchHome-CoreStub=true\n"
+        )
+        try:
+            _atomic_write(dp, body)
+            created += 1
+        except OSError:
+            pass
+    return created
+
+
 def detailed_status():
-    """'running' | 'frozen' | 'stopped' | 'not_installed' | 'unknown'.
+    """'running' | 'frozen' | 'stopped' | 'initializing' | 'not_installed' | 'unknown'.
 
     Elsődlegesen a root segéd waydroid-state (lxc-info) állapotát használja. A
     'waydroid status' csak tartalék; annak időtúllépése vagy hibája telepített
     rendszernél 'unknown' (nem 'not_installed'), csak az explicit „not initialized”
     szöveg jelent telepítetlen állapotot."""
     if not is_installed():
-        return "not_installed"
+        return "initializing" if is_initializing() else "not_installed"
     if not container_active():
         return "stopped"
     st = _root_container_state()
@@ -2477,6 +2555,10 @@ def _cli(argv):
             else:
                 return 64
         print(sync_desktop_visibility(home_dir=home, settings_path=sp))
+        return 0
+    if cmd == "ensure-desktops":
+        home = argv[2] if len(argv) > 2 else None
+        print(ensure_core_desktops(home_dir=home))
         return 0
     return 64
 
