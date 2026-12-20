@@ -1,13 +1,12 @@
 #!/bin/bash
-# A pi5-touch-home-root SMB + wsdd parancsainak homokozós próbája a Pi-n, root NÉLKÜL,
-# a valódi /etc/samba, /etc/wsdd-server, systemd és ufw érintése nélkül!
+# A pi5-touch-home-root SMB + wsdd2 parancsainak homokozós próbája a Pi-n, root NÉLKÜL,
+# a valódi /etc/samba, systemd és ufw érintése nélkül!
 set -u
 T=$HOME/.cache/pi5-touch-home-test/smb
 rm -rf "$T"
-mkdir -p "$T/state" "$T/samba" "$T/wsdd" "$T/home" "$T/bin"
+mkdir -p "$T/state" "$T/samba" "$T/home" "$T/bin"
 
 printf '[global]\n   workgroup = WORKGROUP\n' > "$T/samba/smb.conf"
-printf '# orig\nWSDD_PARAMS=""\n' > "$T/wsdd/defaults"
 echo "0" > "$T/smbd_active"
 echo "0" > "$T/nmbd_active"
 echo "0" > "$T/wsdd_active"
@@ -24,7 +23,7 @@ svc_file() {
     case "\$1" in
         smbd|smbd.service) echo "$T/smbd_active" ;;
         nmbd|nmbd.service) echo "$T/nmbd_active" ;;
-        wsdd-server|wsdd-server.service) echo "$T/wsdd_active" ;;
+        wsdd2|wsdd2.service) echo "$T/wsdd_active" ;;
         *) echo "" ;;
     esac
 }
@@ -38,20 +37,20 @@ case "\$1" in
         [ -n "\$f" ] && [ "\$(cat "\$f")" = "1" ] && echo "enabled" || echo "disabled"
         exit 0 ;;
     cat)
-        if [ "\$2" = "wsdd-server.service" ] && [ "\$(cat "$T/wsdd_unit_ok")" != "1" ]; then
+        if [ "\$2" = "wsdd2.service" ] && [ "\$(cat "$T/wsdd_unit_ok")" != "1" ]; then
             exit 1
         fi
         exit 0 ;;
     enable)
         [ "\$2" = "--now" ] && shift
-        if [ "\$2" = "wsdd-server.service" ] && [ "\$(cat "$T/wsdd_start_fail")" = "1" ]; then
+        if [ "\$2" = "wsdd2.service" ] && [ "\$(cat "$T/wsdd_start_fail")" = "1" ]; then
             exit 1
         fi
         f="\$(svc_file "\$2")"
         [ -n "\$f" ] && echo "1" > "\$f"
         exit 0 ;;
     restart)
-        if [ "\$2" = "wsdd-server.service" ] && [ "\$(cat "$T/wsdd_start_fail")" = "1" ]; then
+        if [ "\$2" = "wsdd2.service" ] && [ "\$(cat "$T/wsdd_start_fail")" = "1" ]; then
             exit 1
         fi
         exit 0 ;;
@@ -106,12 +105,12 @@ echo "testparm \$*" >> "$T/log"
 exit 0
 EOF
 
-cat > "$T/bin/wsdd" <<EOF
+cat > "$T/bin/wsdd2" <<EOF
 #!/bin/sh
 exit 0
 EOF
 
-chmod +x "$T/bin/systemctl" "$T/bin/ufw" "$T/bin/smbpasswd" "$T/bin/testparm" "$T/bin/wsdd"
+chmod +x "$T/bin/systemctl" "$T/bin/ufw" "$T/bin/smbpasswd" "$T/bin/testparm" "$T/bin/wsdd2"
 
 ROOT_SRC="$(dirname "$0")/src/pi5-touch-home-root"
 [ -f "$ROOT_SRC" ] || ROOT_SRC="$(dirname "$0")/pi5-touch-home-root"
@@ -120,8 +119,7 @@ ROOT_SRC="$(dirname "$0")/src/pi5-touch-home-root"
 sed -e "s#^STATE=.*#STATE=$T/state#" \
     -e "s#^SMB_CONF=.*#SMB_CONF=$T/samba/smb.conf#" \
     -e "s#^SMB_INC=.*#SMB_INC=$T/samba/pi5-touch-home-share.conf#" \
-    -e "s#^WSDD_DEF=.*#WSDD_DEF=$T/wsdd/defaults#" \
-    -e "s#^WSDD_BIN=.*#WSDD_BIN=$T/bin/wsdd#" \
+    -e "s#^WSDD_BIN=.*#WSDD_BIN=$T/bin/wsdd2#" \
     -e "s#^UFW_BIN=.*#UFW_BIN=$T/bin/ufw#" \
     -e "s#^SYSCTL=.*#SYSCTL=$T/bin/systemctl#" \
     -e "s#^SSH_HOME_OVERRIDE=.*#SSH_HOME_OVERRIDE=$T/home#" \
@@ -150,7 +148,7 @@ step "smb enable (7 karakteres jelszó → hiba)" 64 smb enable testuser <<< "ti
 check "[ ! -f $T/samba/pi5-touch-home-share.conf ] && ! grep -q 'smbpasswd -s -a' $T/log" "rövid jelszóval semmi nem változott"
 
 echo "0" > "$T/wsdd_unit_ok"
-step "smb enable (nincs wsdd-server → hiba)" 2 smb enable testuser <<< "titok-jelszo"
+step "smb enable (nincs wsdd2 → hiba)" 2 smb enable testuser <<< "titok-jelszo"
 echo "1" > "$T/wsdd_unit_ok"
 
 : > "$T/smbpasswd_fail"; : > "$T/log"
@@ -160,15 +158,13 @@ check "[ ! -f $T/samba/pi5-touch-home-share.conf ] && ! grep -qF 'pi5-touch-home
 check "[ \$(cat $T/smbd_active) = 0 ] && [ \$(cat $T/wsdd_active) = 0 ] && ! grep -q 'enable --now' $T/log && [ \$(wc -l < $T/ufw_rules) -eq 0 ]" "smbpasswd hiba: nem indult szolgáltatás, nincs tűzfalszabály"
 rm -f "$T/smbpasswd_fail"
 
-step "smb enable (smbd + wsdd + ufw)" 0 smb enable testuser <<< "titok-jelszo"
+step "smb enable (smbd + wsdd2 + ufw)" 0 smb enable testuser <<< "titok-jelszo"
 check "[ '$out' = 'enabled' ]" "enable kimenet: enabled"
 check "[ -f $T/samba/pi5-touch-home-share.conf ]" "share conf létrejött"
 check "grep -qF 'include = $T/samba/pi5-touch-home-share.conf' $T/samba/smb.conf" "smb.conf include"
-check "grep -q '^WSDD_PARAMS=\"-w WORKGROUP -p\"$' $T/wsdd/defaults" "wsdd WORKGROUP + preserve-case"
-check "[ -f $T/wsdd/defaults.pi5-touch-home-backup ]" "eredeti wsdd defaults mentve"
-check "[ \$(cat $T/smbd_active) = 1 ] && [ \$(cat $T/wsdd_active) = 1 ]" "smbd és wsdd is fut"
-check "[ \$(wc -l < $T/ufw_rules) -eq 30 ]" "30 helyi hálózati ufw szabály (5 CIDR × (2 wsdd + 4 Samba port))"
-check "grep -q '3702/udp' $T/ufw_rules && grep -q '5357/tcp' $T/ufw_rules" "UDP 3702 és TCP 5357"
+check "[ \$(cat $T/smbd_active) = 1 ] && [ \$(cat $T/wsdd_active) = 1 ]" "smbd és wsdd2 is fut"
+check "[ \$(wc -l < $T/ufw_rules) -eq 40 ]" "40 helyi hálózati ufw szabály (5 CIDR × (4 wsdd2 + 4 Samba port))"
+check "grep -q '3702/udp' $T/ufw_rules && grep -q '3702/tcp' $T/ufw_rules && grep -q '5355/udp' $T/ufw_rules && grep -q '5355/tcp' $T/ufw_rules" "WSDD2/LLMNR portok (3702, 5355 UDP/TCP)"
 check "[ \$(grep -c '^445/tcp .*# pi5-touch-home-smb\$' $T/ufw_rules) -eq 5 ] && grep -q '^139/tcp' $T/ufw_rules && grep -q '^137/udp' $T/ufw_rules" "Samba portok (445, 139, 137, 138) csak helyi hálózatról"
 INC="$T/samba/pi5-touch-home-share.conf"
 check "grep -q '^   smb encrypt = desired\$' $INC" "smb encrypt = desired"
@@ -190,7 +186,7 @@ check "[ '$out' = 'disabled' ]" "status: disabled ha wsdd áll"
 
 step "smb sync (wsdd visszaindítás)" 0 smb sync
 check "[ '$out' = 'enabled' ] && [ \$(cat $T/wsdd_active) = 1 ]" "sync újraindította a wsdd-t"
-check "[ \$(wc -l < $T/ufw_rules) -eq 30 ]" "ufw szabályok nem duplázódtak"
+check "[ \$(wc -l < $T/ufw_rules) -eq 40 ]" "ufw szabályok nem duplázódtak"
 
 step "smb disable" 0 smb disable
 check "[ '$out' = 'disabled' ]" "disable kimenet: disabled"

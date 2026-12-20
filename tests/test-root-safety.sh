@@ -29,7 +29,7 @@ echo "== 3.2 Symlink-védelem: írás a felhasználó jogán, chown csak -h =="
 check "! grep -nE '(^|[^-])chown [^-]' '$C' '$ROOT' | grep -v 'chown -h' | grep -q ." "nincs -h nélküli chown (config.sh, root segéd)"
 check "! grep -nE 'install -d -o \"\\\$U' '$C' '$ROOT' | grep -q ." "nincs rootként, symlinket követő install -d -o a felhasználói mappában"
 check "grep -q 'user_put \"\$U\" \"\$APPDIR/\$app_id.desktop\"' '$ROOT'" ".desktop írás a felhasználó jogán"
-check "grep -q 'errors-old.log\" < \"\$ERR_TMP\"' '$C'" "errors-old.log a felhasználó jogán"
+check "! grep -q '/var/crash' '$C' && grep -q 'user_put \"\$H/.pi5-touch-home-mode\"' '$C'" "nincs apport /var/crash, felhasználói fájlok user_put-tal"
 { extract_fn "$ROOT" as_user; extract_fn "$ROOT" user_put; } > "$T/up.sh"
 mkdir -p "$T/u"
 ( . "$T/up.sh"; printf 'a\nb\n' | user_put "$(id -un)" "$T/u/f.desktop" 644 )
@@ -213,7 +213,7 @@ TS_OUT="$(SUDO_USER="$UCUR" bash "$T/rt" tiles-sync "$UCUR" 2>&1)"; rc=$?
 kill "$WWW_PID" 2>/dev/null; wait "$WWW_PID" 2>/dev/null
 AD="$TH/.local/share/applications"
 check "[ $rc -eq 0 ]" "tiles-sync lefutott (rc=0)"
-check "grep -qx 'Exec=/snap/bin/chromium \"--app=https://jo.example/a?q=%%41\"' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban idézőjel és a % duplázva"
+check "grep -qx 'Exec=/usr/bin/chromium \"--app=https://jo.example/a?q=%%41\"' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban idézőjel és a % duplázva"
 check "[ -s '$TA/icons/chrome-jo.example__a_-Default.png' ]" "ikon letöltve (http, PNG)"
 check "[ ! -e '$TA/icons/chrome-redir.example__-Default.png' ] && [ -s '$TA/icons/chrome-redir.example__-Default.svg' ]" "file://-ra irányítás elutasítva (betűs ikon)"
 check "[ ! -e '$TA/icons/chrome-big.example__-Default.png' ]" "2 MB feletti ikon elutasítva"

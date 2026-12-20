@@ -159,7 +159,7 @@ class TestTilesSync(unittest.TestCase):
         good = read(os.path.join(self.apps, "chrome-example.org__-Default.desktop"))
         lines = good.splitlines()
         self.assertEqual([ln for ln in lines if ln.startswith("Exec=")],
-                         ['Exec=/snap/bin/chromium "--app=https://example.org/?q=a%%b"'], "nincs beinjektált Exec sor")
+                         ['Exec=/usr/bin/chromium "--app=https://example.org/?q=a%%b"'], "nincs beinjektált Exec sor")
         self.assertIn("Name=Jó Exec=rossz", lines)
         self.assertTrue(any(ln.startswith("Icon=") and ln.endswith(".svg") for ln in lines))
         self.assertIn("kimaradt", err)

@@ -2,9 +2,9 @@ name: Kódellenőrzés és egységtesztek
 
 on:
   push:
-    branches: [dev, main]
+    branches: [dev, main, pios]
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, pios]
 
 permissions:
   contents: read
@@ -20,10 +20,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Python 3.12 beállítása
+      - name: Python 3.13 beállítása
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Eszközök telepítése (shellcheck, ruff, bandit, vulture, gitleaks)
         env:
@@ -48,6 +48,50 @@ jobs:
         run: |
           PY="$(command -v python)"
           sudo env PATH="$PATH" PYTHONPATH=src "$PY" -m unittest discover -s tests/unit
+
+  debian-trixie:
+    name: Debian 13 (trixie) – Python 3.13 + homokozó tesztek
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+
+    steps:
+      - name: Tároló letöltése
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Debian trixie teszteszközök és nem-root tesztfelhasználó
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            bash git curl ca-certificates file openssl shellcheck \
+            python3 python3-gi gir1.2-gtk-4.0 python3-pil python3-cairo util-linux
+          python3 --version
+          id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
+          chown -R tester:tester "$GITHUB_WORKSPACE"
+
+      - name: Statikus ellenőrzések és egységtesztek (Python 3.13, trixie, felhasználóként)
+        run: |
+          runuser -u tester -- bash -c 'cd "$1" && git config --global --add safe.directory "$1" && bash tests/run-static.sh' -- "$GITHUB_WORKSPACE"
+
+      - name: Telepítő, firmware, SMB, root és frissítő homokozó tesztek (trixie)
+        run: |
+          runuser -u tester -- bash -c '
+            set -e
+            cd "$1"
+            bash tests/test-install.sh
+            bash tests/test-fwcfg.sh
+            bash tests/test-smb.sh
+            bash tests/test-root-safety.sh
+            bash tests/test-display-manager.sh
+            bash tests/test-app-update.sh
+          ' -- "$GITHUB_WORKSPACE"
+
+      - name: Egységtesztek rootként (trixie)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          PYTHONPATH=src python3 -m unittest discover -s tests/unit
 
   codeql:
     name: CodeQL elemzés (Python)

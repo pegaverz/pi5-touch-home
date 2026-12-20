@@ -59,9 +59,11 @@ warn() { WARNS=$((WARNS + 1)); [ "$BRIEF" = 1 ] || echo "  [FIGYELEM] $*"; }
 info() { [ "$BRIEF" = 1 ] || echo "  [INFO]     $*"; }
 sect() { [ "$BRIEF" = 1 ] || echo -e "\n==> $*"; }
 
-# Közös, szekciótudatos config.txt logika (pth_fwcfg.py)
+# Közös, szekciótudatos config.txt logika (pth_fwcfg.py) és settings.py
 FWCFG_PY="$APP/pth_fwcfg.py"
 [ -f "$FWCFG_PY" ] || FWCFG_PY="$(cd "$(dirname "$0")" && pwd)/pth_fwcfg.py"
+SETTINGS_PY="$APP/settings.py"
+[ -f "$SETTINGS_PY" ] || SETTINGS_PY="$(cd "$(dirname "$0")" && pwd)/settings.py"
 
 # 1. Csomagok (packages.txt)
 sect "Csomagok (packages.txt)"
@@ -82,10 +84,15 @@ else
         err "Hiányzó apt csomagok:$MISSING_PKGS"
     fi
 fi
-if command -v chromium >/dev/null 2>&1 || [ -x /snap/bin/chromium ]; then
-    ok "Chromium telepítve"
+if command -v chromium >/dev/null 2>&1; then
+    ok "Chromium (deb) telepítve"
 else
-    err "Hiányzik a Chromium (snap install chromium)"
+    err "Hiányzik a Chromium (sudo apt install chromium)"
+fi
+if [ -f /etc/chromium.d/99-pi5-touch-home ]; then
+    ok "Chromium panel-kapcsolók rendben (/etc/chromium.d/99-pi5-touch-home)"
+else
+    err "Hiányzik: /etc/chromium.d/99-pi5-touch-home (a config.sh pótolja)"
 fi
 
 # 2. Telepített fájlok és parancsok
@@ -338,12 +345,7 @@ if [ -f /etc/xdg-desktop-portal/labwc-portals.conf ] &&
 else
     err "Hiányzik vagy hibás: /etc/xdg-desktop-portal/labwc-portals.conf (a config.sh pótolja)"
 fi
-if command -v gnome-session >/dev/null 2>&1; then
-    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
-    [ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
-else
-    ok "GNOME nincs telepítve (csak érintőfelület)"
-fi
+    ok "Alapértelmezett munkamenet: érintőfelület (labwc)"
 if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ] &&
    [ -f "$H/.local/share/squeekboard/keyboards/url/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/email/hu.yaml" ] &&
    [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu_wide.yaml" ]; then
@@ -481,14 +483,14 @@ PY
     esac
 fi
 
-if [ -f "$SETTINGS_FILE" ] && python3 "$APP/settings.py" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
+if [ -f "$SETTINGS_FILE" ] && python3 "$SETTINGS_PY" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
     ok "Beállításfájl érvényes ($SETTINGS_FILE)"
 else
     err "Hiányzik vagy hibás a beállításfájl ($SETTINGS_FILE)"
 fi
 
 sget() {
-    [ -f "$APP/settings.py" ] && python3 "$APP/settings.py" get "$1" "$SETTINGS_FILE" 2>/dev/null || echo "$2"
+    [ -f "$SETTINGS_PY" ] && python3 "$SETTINGS_PY" get "$1" "$SETTINGS_FILE" 2>/dev/null || echo "$2"
 }
 SPEAKER_ON="$(sget speaker.enabled false)"
 SMB_ON="$(sget smb.enabled false)"
@@ -510,32 +512,32 @@ if [ "$SMB_ON" = "true" ]; then
     else
         err "SMB be van kapcsolva a settings.json-ban, de az smbd vagy a megosztás nem aktív"
     fi
-    if systemctl is-active -q wsdd-server.service 2>/dev/null; then
-        ok "WS-Discovery (wsdd-server) fut (név: $HOST, WORKGROUP)"
+    if systemctl is-active -q wsdd2.service 2>/dev/null; then
+        ok "WS-Discovery (wsdd2) fut (név: $HOST, WORKGROUP)"
     else
-        err "SMB be van kapcsolva a settings.json-ban, de a wsdd-server nem fut"
+        err "SMB be van kapcsolva a settings.json-ban, de a wsdd2 nem fut"
     fi
     if [ "$EUID" -ne 0 ] && { command -v ufw >/dev/null 2>&1 || [ -x /usr/sbin/ufw ]; }; then
-        info "Tűzfal (ufw) wsdd szabályai nem ellenőrizve – ehhez sudo kell: sudo pi5-touch-home-check"
+        info "Tűzfal (ufw) wsdd2 szabályai nem ellenőrizve – ehhez sudo kell: sudo pi5-touch-home-check"
     elif [ "$EUID" -eq 0 ] && command -v ufw >/dev/null 2>&1 &&
        LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
         UFW_RULES="$(LC_ALL=C ufw status 2>/dev/null || true)"
-        if grep -q '3702/udp' <<< "$UFW_RULES" && grep -q '5357/tcp' <<< "$UFW_RULES"; then
-            ok "Tűzfal (ufw): wsdd portok (UDP 3702, TCP 5357) engedélyezve a helyi hálózatra"
+        if grep -q '3702/udp' <<< "$UFW_RULES" && grep -q '3702/tcp' <<< "$UFW_RULES"; then
+            ok "Tűzfal (ufw): wsdd2 portok (UDP/TCP 3702) engedélyezve a helyi hálózatra"
         else
-            err "Aktív tűzfal (ufw), de hiányoznak a wsdd helyi hálózati szabályai (UDP 3702, TCP 5357)"
+            err "Aktív tűzfal (ufw), de hiányoznak a wsdd2 helyi hálózati szabályai (UDP/TCP 3702)"
         fi
     fi
 else
     if systemctl is-active -q smbd.service 2>/dev/null; then
         warn "SMB ki van kapcsolva a settings.json-ban, de az smbd még fut"
     fi
-    if systemctl is-active -q wsdd-server.service 2>/dev/null; then
-        warn "SMB ki van kapcsolva a settings.json-ban, de a wsdd-server még fut"
+    if systemctl is-active -q wsdd2.service 2>/dev/null; then
+        warn "SMB ki van kapcsolva a settings.json-ban, de a wsdd2 még fut"
     fi
     if ! systemctl is-active -q smbd.service 2>/dev/null &&
-       ! systemctl is-active -q wsdd-server.service 2>/dev/null; then
-        ok "SMB megosztás és WS-Discovery (wsdd-server) kikapcsolva"
+       ! systemctl is-active -q wsdd2.service 2>/dev/null; then
+        ok "SMB megosztás és WS-Discovery (wsdd2) kikapcsolva"
     fi
 fi
 
@@ -585,7 +587,7 @@ if [ -f "$SSHD_DROPIN" ]; then
         warn "SSH drop-in jelen van ($SSHD_DROPIN), de az sshd nem található az ellenőrzéshez"
     fi
 else
-    ok "SSH drop-in nincs felülírva (Ubuntu alapbeállítás)"
+    ok "SSH drop-in nincs felülírva (rendszer alapbeállítás)"
 fi
 if [ -f "$STATE/ssh-pairing" ]; then
     PAIR_UNTIL="$(sed -n 's/^until=//p' "$STATE/ssh-pairing" | tail -n1)"
@@ -746,8 +748,22 @@ if [ -f "$FW_CFG" ]; then
     else
         ok "Gyári táp mód (usb_max_current_enable=1 nincs beállítva)"
     fi
+    K_VAL="$(python3 "$FWCFG_PY" get "$FW_CFG" kernel 2>/dev/null || true)"
+    if [ "$K_VAL" = "kernel8.img" ]; then
+        ok "4K lapméretű kernel beállítva (kernel=kernel8.img)"
+    else
+        warn "A $FW_CFG-ben nincs beállítva a kernel=kernel8.img (most: ${K_VAL:-alapértelmezett}; Androidhoz szükséges)"
+    fi
 else
     warn "Nem található: $FW_CFG"
+fi
+FW_CMDLINE="${PTH_FW_CMDLINE:-/boot/firmware/cmdline.txt}"
+if [ -f "$FW_CMDLINE" ]; then
+    if grep -qw 'psi=1' "$FW_CMDLINE" 2>/dev/null; then
+        ok "Kernel PSI engedélyezve (psi=1 a $FW_CMDLINE-ben)"
+    else
+        warn "Hiányzik a psi=1 a $FW_CMDLINE-ből (a setup.sh pótolja)"
+    fi
 fi
 
 # Összegzés

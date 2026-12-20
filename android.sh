@@ -30,13 +30,15 @@ IMG=/etc/waydroid-extra/images
 STATE=/var/lib/pi5-touch-home
 
 if ! command -v waydroid >/dev/null 2>&1; then
-    echo "!! A waydroid nincs telepítve. Előbb:  sudo apt install waydroid"
+    echo "!! A waydroid nincs telepítve. Előbb futtasd a telepítőt (hozzáadja a Waydroid trixie tárolót):"
+    echo "   sudo bash ~/pi5-touch-home/setup.sh"
     exit 1
 fi
 
 PS="$(getconf PAGESIZE)"
 if [ "$PS" != "4096" ]; then
-    echo "!! A kernel lapmérete $PS – a Waydroidhoz 4096 kell, így nem fog elindulni."
+    echo "!! A kernel lapmérete $PS – a Waydroidhoz 4096 (kernel=kernel8.img) kell, így nem fog elindulni."
+    echo "   A setup.sh beállítja a kernel=kernel8.img sort, utána indítsd újra a Pi-t: sudo reboot"
     exit 1
 fi
 

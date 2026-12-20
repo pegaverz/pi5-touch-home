@@ -141,10 +141,6 @@ exit 0
 echo "Listing..."
 exit 0
 """, 0o755)
-        _write(os.path.join(bin_d, "snap"), f"""#!/bin/sh
-echo "snap $*" >> "{posix(trace)}"
-exit 0
-""", 0o755)
 
         # Hamis systemctl (unit állapot: valós viselkedést utánozza, activating -> rc=3)
         _write(os.path.join(bin_d, "systemctl"), f"""#!/bin/sh
@@ -196,7 +192,6 @@ exit 0
                 "APT_GET_BIN": posix(os.path.join(bin_d, "apt-get")),
                 "DPKG_BIN": posix(os.path.join(bin_d, "dpkg")),
                 "APT_BIN": posix(os.path.join(bin_d, "apt")),
-                "SNAP_BIN": posix(os.path.join(bin_d, "snap")),
                 "DPKG_LOCK_FILES": f'"{posix(lock_p)}"',
             },
             raw=[("install -d -m 755", "mkdir -p")],

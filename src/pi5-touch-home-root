@@ -77,12 +77,12 @@ MSG=$STATE/clock-message
 VC=/usr/bin/vcgencmd
 SMB_CONF=/etc/samba/smb.conf
 SMB_INC=/etc/samba/pi5-touch-home-share.conf
-WSDD_DEF=/etc/wsdd-server/defaults
-WSDD_SVC=wsdd-server.service
-WSDD_BIN=/usr/bin/wsdd
+WSDD_SVC=wsdd2.service
+WSDD_BIN=/usr/sbin/wsdd2
 UFW_BIN=/usr/sbin/ufw
 LAN_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10"
-WSDD_PORTS="3702/udp 5357/tcp"
+# wsdd2: WS-Discovery (3702 UDP/TCP) és LLMNR (5355 UDP/TCP) csak a helyi hálózatra
+WSDD_PORTS="3702/udp 3702/tcp 5355/udp 5355/tcp"
 # Samba (smbd 445/139, nmbd 137/138): aktív tűzfal mellett csak a helyi hálózatról
 SMB_PORTS="445/tcp 139/tcp 137/udp 138/udp"
 SMB_MIN_PW=8
@@ -115,26 +115,26 @@ APP_REPO=$STATE/repo
 APP_INSTALLED=$STATE/app-installed   # a ténylegesen telepített commit (teljes sha)
 APP_GIT_FILE_PROTO=never             # helyi (file) git protokoll tiltva; csak a homokozó teszt engedi
 APP_HOME_OVERRIDE=""
+OS_RELEASE_FILE=/etc/os-release
+ARCH_OVERRIDE=""
 # Közös frissítési zár (app-update, app-update-recover, update run / check): egyszerre egy
 APP_LOCK_FILE=/run/pi5-touch-home-update.lock
 APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője (helyreállításhoz)
 APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
-UPD_LOG=$STATE/update-run.log           # az apt / snap teljes kimenete (előző futás: .1)
+UPD_LOG=$STATE/update-run.log           # az apt teljes kimenete (előző futás: .1)
 UPD_STATUS=$STATE/update-run.json       # futó / utolsó Linux-frissítés állapota (launcher újrainduláshoz)
 UPD_UNIT=pi5-touch-home-linux-update.service
 # Időkorlátok (mp): a hálózati lépések nem akadhatnak el örökre. A csomagtelepítés (dpkg) és a
 # config.sh szándékosan NEM kap felső korlátot: félbeszakítva több kárt okozna, mint a várakozás.
 GIT_NET_TIMEOUT=600                     # git clone / fetch (a lowSpeed a kapcsolódást nem fedi)
 APT_LIST_TIMEOUT=900                    # apt-get update
-APT_LOCK_TIMEOUT=300                    # dpkg / apt zár várakozás (pl. futó unattended-upgrades mellett)
+APT_LOCK_TIMEOUT=300                    # dpkg / apt zár várakozás (pl. futó apt-daily mellett)
 APT_CHECK_LOCK_TIMEOUT=60               # update check: belefér a 90 mp-es felületi időkorlátba
-SNAP_TIMEOUT=3600                       # snap refresh (a snapd a háttérben befejezi)
 APT_NET_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
 APT_LOCK_OPTS="-o DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT"
 APT_GET_BIN=apt-get
 DPKG_BIN=dpkg
 APT_BIN=apt
-SNAP_BIN=snap
 DPKG_LOCK_FILES="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock"
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
@@ -482,21 +482,6 @@ ssh_pair_arm() {
     "$SYSRUN" --unit=pi5-touch-home-ssh-pair-close \
         --on-active="${1}s" --timer-property=AccuracySec=5s \
         "$SELF_BIN" ssh pair-stop >/dev/null 2>&1
-}
-
-wsdd_write_defaults() {
-    local d
-    d="$(dirname "$WSDD_DEF")"
-    install -d "$d" || return 2
-    if [ -f "$WSDD_DEF" ] && [ ! -f "$WSDD_DEF.pi5-touch-home-backup" ] &&
-       ! grep -q 'Pi5 Touch Home' "$WSDD_DEF" 2>/dev/null; then
-        cp -p "$WSDD_DEF" "$WSDD_DEF.pi5-touch-home-backup" || return 2
-    fi
-    cat <<'EOF' | atomic_put "$WSDD_DEF" 644 || return 2
-# Pi5 Touch Home – WS-Discovery (a gazda hostneve, WORKGROUP munkacsoport)
-WSDD_PARAMS="-w WORKGROUP -p"
-EOF
-    return 0
 }
 
 # Helyi hálózati tűzfalszabályok (ufw / firewalld), a megjegyzés (ufw) azonosítja őket:
@@ -2000,9 +1985,9 @@ smb)
         UH="$(ssh_user_home "$U")" || exit $?
         command -v smbpasswd >/dev/null 2>&1 || { echo "a samba csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
         # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
-        ( [ -x "$WSDD_BIN" ] || command -v wsdd >/dev/null 2>&1 ) &&
+        ( [ -x "$WSDD_BIN" ] || command -v wsdd2 >/dev/null 2>&1 ) &&
         "$SYSCTL" cat "$WSDD_SVC" >/dev/null 2>&1 ||
-            { echo "a wsdd-server csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
+            { echo "a wsdd2 csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
         IFS= read -r PW || true
         PW="${PW%$'\r'}"
         [ -n "$PW" ] || { echo "üres jelszó nem engedélyezett" >&2; exit 64; }
@@ -2022,7 +2007,6 @@ smb)
         fi
         printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { smb_rollback "$U"; echo "smbpasswd hiba" >&2; exit 2; }
         smbpasswd -e "$U" >/dev/null || true
-        wsdd_write_defaults || { smb_rollback "$U"; echo "wsdd beállítási hiba" >&2; exit 2; }
         wsdd_fw_apply
         lan_fw_apply smb "$SMB_PORTS"
         "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || { smb_rollback "$U"; echo "smbd nem indult el" >&2; exit 2; }
@@ -2031,7 +2015,7 @@ smb)
         if ! "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 ||
            ! "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1; then
             smb_rollback "$U"
-            echo "wsdd nem indult el" >&2; exit 2
+            echo "wsdd2 nem indult el" >&2; exit 2
         fi
         echo "enabled" ;;
     disable)
@@ -2068,11 +2052,10 @@ smb)
                     mv -f "$SMB_INC.pth-bak" "$SMB_INC"
                 fi
             fi
-            wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
             wsdd_fw_apply
             lan_fw_apply smb "$SMB_PORTS"
             "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || true
-            "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 || { echo "wsdd nem indult el" >&2; exit 2; }
+            "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 || { echo "wsdd2 nem indult el" >&2; exit 2; }
             "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1 || true
             echo "enabled"
         else
@@ -2350,7 +2333,7 @@ SVG
 [Desktop Entry]
 Type=Application
 Name=$name
-Exec=/snap/bin/chromium "--app=$url_exec"
+Exec=/usr/bin/chromium "--app=$url_exec"
 Icon=$icon
 StartupWMClass=$app_id
 NoDisplay=true
@@ -2383,20 +2366,12 @@ update)
     SUB="${2:-}"
     UPD_JSON="$STATE/updates.json"
     install -d -m 755 "$STATE"
-    # Frissíthető csomagok valódi megszámolása és az állapot mentése
+    # Frissíthető csomagok valódi megszámolása és az állapot mentése (apt)
     upd_count_and_save() {
         APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
-        SNAP_CNT=0
-        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
-            SNAP_OUT="$(timeout -k 5 120 "$SNAP_BIN" refresh --list </dev/null 2>/dev/null 9>&- || true)"
-            if [ -n "$SNAP_OUT" ]; then
-                SNAP_CNT="$(printf '%s\n' "$SNAP_OUT" | awk 'NR>1 && NF>0{c++} END{print c+0}')"
-            fi
-        fi
-        TOTAL=$(( APT_CNT + SNAP_CNT ))
         NOW_STR="$(date '+%Y-%m-%d %H:%M')"
         NOW_EP="$(date +%s)"
-        JSON="{\"apt\": $APT_CNT, \"snap\": $SNAP_CNT, \"total\": $TOTAL, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
+        JSON="{\"apt\": $APT_CNT, \"snap\": 0, \"total\": $APT_CNT, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
         printf '%s\n' "$JSON" | atomic_put "$UPD_JSON" 644 || exit 2
     }
     case "$SUB" in
@@ -2460,24 +2435,12 @@ update)
             </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
             upd_fail 2 "apt-get full-upgrade hiba: $(log_apt_error "$UPD_LOG")"
 
-        upd_emit 75 "Snap csomagok frissítése…"
-        SNAP_RC=0
-        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
-            timeout -k 30 "$SNAP_TIMEOUT" "$SNAP_BIN" refresh </dev/null >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
-        fi
-
-        upd_emit 90 "Takarítás és állapot mentése…"
+        upd_emit 85 "Takarítás és állapot mentése…"
         # shellcheck disable=SC2086
         "$APT_GET_BIN" $APT_LOCK_OPTS -y autoremove </dev/null >>"$UPD_LOG" 2>&1 9>&- || true
         upd_count_and_save
 
         UPD_FIN="$(date +%s)"
-        if [ "$SNAP_RC" -ne 0 ]; then
-            UPD_ERR="snap refresh hiba (kód: $SNAP_RC): $(log_apt_error "$UPD_LOG")"
-            upd_status_write "error" 90 "$UPD_ERR" 3 "$UPD_ERR" "$UPD_STARTED" "$UPD_FIN" "$$"
-            echo "$UPD_ERR (napló: $UPD_LOG)" >&2
-            exit 3
-        fi
         upd_status_write "ok" 100 "Frissítés kész" 0 "" "$UPD_STARTED" "$UPD_FIN" "$$"
         echo "PROGRESS 100 Frissítés kész"
         ;;
@@ -2616,6 +2579,39 @@ app-update)
         [ "$(realpath -e -- "$TARGET_H" 2>/dev/null || true)" != "/" ] || {
         echo "nem található vagy érvénytelen a felhasználó mappája" >&2; exit 2
     }
+    # OS-védelem még bármilyen módosítás vagy letöltés előtt: Ubuntu / nem Debian 13 trixie
+    # rendszeren a beépített frissítő se stabil, se dev csatornán ne próbálja feltenni ezt a változatot.
+    APP_ARCH="${ARCH_OVERRIDE:-$(uname -m)}"
+    case "$APP_ARCH" in
+        aarch64|arm64) ;;
+        *) echo "Frissítés megtagadva: 64 bites (arm64) Raspberry Pi OS Lite szükséges (észlelt: ${APP_ARCH:-ismeretlen})." >&2; exit 2 ;;
+    esac
+    if [ ! -r "$OS_RELEASE_FILE" ]; then
+        echo "Frissítés megtagadva: nem olvasható a rendszer-azonosító ($OS_RELEASE_FILE)." >&2
+        exit 2
+    fi
+    APP_OS_ID="" APP_OS_VER="" APP_OS_CODE="" APP_OS_PRETTY=""
+    while IFS='=' read -r _k _v; do
+        _v="${_v%$'\r'}"
+        _v="${_v#\"}"
+        _v="${_v%\"}"
+        _v="${_v#\'}"
+        _v="${_v%\'}"
+        case "$_k" in
+            ID) APP_OS_ID="${_v,,}" ;;
+            VERSION_ID) APP_OS_VER="$_v" ;;
+            VERSION_CODENAME) APP_OS_CODE="${_v,,}" ;;
+            PRETTY_NAME) APP_OS_PRETTY="$_v" ;;
+        esac
+    done < "$OS_RELEASE_FILE"
+    if [ "$APP_OS_ID" = "ubuntu" ] || [[ "${APP_OS_PRETTY,,}" == *ubuntu* ]]; then
+        echo "Frissítés megtagadva: az Ubuntu (${APP_OS_PRETTY:-Ubuntu}) már nem támogatott; Ubuntun a v0.4.0 az utolsó kiadás (cél: Raspberry Pi OS Lite 64-bit / Debian 13 trixie)." >&2
+        exit 2
+    fi
+    if [ "$APP_OS_ID" != "debian" ] || { [ "$APP_OS_VER" != "13" ] && [ "$APP_OS_CODE" != "trixie" ]; }; then
+        echo "Frissítés megtagadva: kizárólag Raspberry Pi OS Lite 64-bit (Debian 13 trixie) támogatott (észlelt: ${APP_OS_PRETTY:-ismeretlen})." >&2
+        exit 2
+    fi
     command -v git >/dev/null 2>&1 || { echo "a git parancs nem elérhető" >&2; exit 2; }
     cd / || exit 2
     # A hívó (launcher) kilépése vagy összeomlása ne állítsa le a frissítést félúton

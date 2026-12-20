@@ -1,4 +1,4 @@
-"""4. kör egységtesztek: friss Ubuntu Server telepítés és alkalmazásfrissítés (M1, M12, KO15, KO19, A7)."""
+"""4. kör egységtesztek: friss Raspberry Pi OS Lite telepítés és alkalmazásfrissítés (M1, M12, KO15, KO19, A7)."""
 import os
 import re
 import stat
@@ -46,46 +46,44 @@ class TestM1Packages(unittest.TestCase):
 
 
 class TestM12SetupAndConfig(unittest.TestCase):
-    def test_setup_ensure_universe_repo_enables_ubuntu_sources(self):
-        fn = _extract_fn(SETUP_SH, "ensure_universe_repo")
+    def test_setup_waydroid_repo_writes_trixie_sources_and_keyring(self):
+        fn_retry = _extract_fn(SETUP_SH, "retry_net")
+        fn = _extract_fn(SETUP_SH, "setup_waydroid_repo")
         with tempfile.TemporaryDirectory() as d:
-            sources_d = os.path.join(d, "sources.list.d")
-            os.makedirs(sources_d)
-            ubuntu_src = os.path.join(sources_d, "ubuntu.sources")
-            with open(ubuntu_src, "w", encoding="utf-8") as f:
-                f.write(
-                    "Types: deb\n"
-                    "URIs: http://ports.ubuntu.com/ubuntu-ports/\n"
-                    "Suites: noble noble-updates\n"
-                    "Components: main restricted\n"
-                )
-            # Mockolt, sikertelen add-apt-repository a PATH elején → rootként is az ubuntu.sources bővítés fut
+            keyring = os.path.join(d, "keyrings", "waydroid.gpg")
+            sources = os.path.join(d, "sources.list.d", "waydroid.sources")
             fake_bin = os.path.join(d, "bin")
             os.makedirs(fake_bin)
-            aar = os.path.join(fake_bin, "add-apt-repository")
-            with open(aar, "w", encoding="utf-8", newline="\n") as f:
-                f.write("#!/bin/sh\nexit 1\n")
-            os.chmod(aar, 0o755)
+            curl_bin = os.path.join(fake_bin, "curl")
+            # Szimulált nyers OpenPGP bináris kulcs (0x99 magic bájt, >= 64 bájt)
+            with open(curl_bin, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "#!/bin/sh\n"
+                    "out=''\n"
+                    "while [ $# -gt 0 ]; do\n"
+                    "  if [ \"$1\" = '-o' ]; then out=\"$2\"; shift 2; continue; fi\n"
+                    "  shift\n"
+                    "done\n"
+                    "python3 -c 'import sys; open(sys.argv[1], \"wb\").write(b\"\\x99\\x01\\x8d\" + b\"A\" * 80)' \"$out\"\n"
+                )
+            os.chmod(curl_bin, 0o755)
             script = (
                 "set -eEuo pipefail\n"
-                "warn() { echo \"WARN: $*\" >&2; }\n"
-                + fn
-                + "\nensure_universe_repo\n"
+                'warn() { echo "WARN: $*" >&2; }\n'
+                f'WAYDROID_KEYRING="{keyring}"\n'
+                f'WAYDROID_SOURCES="{sources}"\n'
+                + fn_retry + "\n" + fn
+                + "\nsetup_waydroid_repo\n"
             )
-            env = dict(os.environ, PTH_APT_SOURCES=os.path.join(d, "missing.list"),
-                       PTH_APT_SOURCES_D=sources_d, PATH=fake_bin + ":/usr/bin:/bin")
+            env = dict(os.environ, PTH_RETRY_DELAY="0", PATH=fake_bin + ":/usr/bin:/bin")
             r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            with open(ubuntu_src, encoding="utf-8") as f:
+            self.assertTrue(os.path.isfile(keyring))
+            with open(sources, encoding="utf-8") as f:
                 txt = f.read()
-            self.assertIn("Components: main restricted universe", txt)
-
-            # Második futás idempotens: nem duplázza a universe szót
-            r2 = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
-            self.assertEqual(r2.returncode, 0, r2.stderr)
-            with open(ubuntu_src, encoding="utf-8") as f:
-                txt2 = f.read()
-            self.assertEqual(txt2.count("universe"), 1)
+            self.assertIn("Suites: trixie", txt)
+            self.assertIn("URIs: https://repo.waydro.id/", txt)
+            self.assertIn(f"Signed-By: {keyring}", txt)
 
     def test_setup_write_greetd_config_from_scratch_and_update(self):
         fn = _extract_fn(SETUP_SH, "write_greetd_config")
@@ -154,6 +152,8 @@ class TestM12SetupAndConfig(unittest.TestCase):
                 f'GREETD_CFG="{gcfg}"\n'
                 f'GREETD_CFG_BAK="{gbak}"\n'
                 f'CLOUD_DISABLED_FILE="{cloud_dis}"\n'
+                f'WAYDROID_KEYRING="{os.path.join(d, "wd.gpg")}"\n'
+                f'WAYDROID_SOURCES="{os.path.join(d, "wd.sources")}"\n'
                 + fn
                 + '\ntrap \'on_setup_err "$LINENO" "$?"\' ERR\n'
                 "false\n"
@@ -207,15 +207,17 @@ class TestM12SetupAndConfig(unittest.TestCase):
             # Nincs hátramaradt ideiglenes fájl
             self.assertEqual(sorted(os.listdir(d)), ["greetd", "state"])
 
-    def test_setup_checks_snapd_and_no_sed_i_on_pam_greetd(self):
+    def test_setup_uses_deb_chromium_and_no_sed_i_on_pam_greetd(self):
         with open(SETUP_SH, encoding="utf-8") as f:
             setup_txt = f.read()
         with open(CONFIG_SH, encoding="utf-8") as f:
             cfg_txt = f.read()
-        self.assertIn("install snapd", setup_txt)
-        self.assertIn("snapd.socket", setup_txt)
+        self.assertNotIn("install snapd", setup_txt)
+        self.assertNotIn("snap install chromium", setup_txt)
+        self.assertIn("kernel=kernel8.img", setup_txt)
         self.assertIn("usb_max_current_enable=1", setup_txt)
         self.assertIn("usb_max_current_enable=1", cfg_txt)
+        self.assertIn("/etc/chromium.d/99-pi5-touch-home", cfg_txt)
         self.assertNotIn("sed -i", cfg_txt[cfg_txt.index("pam_ensure_greetd_env"):])
 
 

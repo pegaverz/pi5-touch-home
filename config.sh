@@ -7,12 +7,13 @@
 #  Utána:  sudo reboot
 #
 #  Mit csinál:
+#   - platform-ellenőrzés (Raspberry Pi OS Lite 64-bit / Debian 13 trixie)
 #   - hiányzó csomagok telepítése (packages.txt)
 #   - launcher.py, display.py, speaker.py, pi5-touch-home-root (/opt/pi5-touch-home)
 #   - labwc: nagy ablakgombok, ablakszabályok, gyorsbillentyűk a dokkhoz
 #   - alsó navigációs sáv (waybar): Vissza, Kezdőlap, Appváltó, Billentyűzet, Bezárás, Gyorsbeállítások
 #   - kézmozdulatok (lisgd), magyar képernyő-billentyűzet (squeekboard)
-#   - magyar nyelv (felület, Chromium, opcionális GNOME appok)
+#   - magyar nyelv (felület, Chromium deb, alap alkalmazások)
 # =====================================================================
 set -euo pipefail
 
@@ -37,6 +38,85 @@ export DEBIAN_FRONTEND=noninteractive
 log() { echo -e "\n\e[1;32m==> $*\e[0m"; }
 warn() { echo -e "\e[1;33m!!  $*\e[0m"; }
 
+# Platform-ellenőrzés MINDEN rendszer-módosítás előtt: meglévő Ubuntu gépen a beépített
+# frissítő (stabil és dev csatornán is) így azonnal elutasítja és visszagörgeti ezt a változatot.
+check_target_os() {
+    local os_file="${PTH_OS_RELEASE:-/etc/os-release}"
+    local arch="${PTH_ARCH:-$(uname -m)}"
+    local model_file="${PTH_MODEL_FILE:-/proc/device-tree/model}"
+    local os_id="" os_ver="" os_code="" os_pretty="" pi_model="" k v
+
+    if [ -n "${PTH_MODEL_FILE:-}" ] || [ -r "$model_file" ]; then
+        if [ -r "$model_file" ]; then
+            pi_model="$(tr -d '\0\r\n' < "$model_file" 2>/dev/null || true)"
+        fi
+        case "$pi_model" in
+            *"Raspberry Pi 5"*) ;;
+            *)
+                echo "HIBA: A Pi5 Touch Home kizárólag Raspberry Pi 5 számítógépen támogatott (észlelt: ${pi_model:-ismeretlen})." >&2
+                return 1 ;;
+        esac
+    fi
+
+    case "$arch" in
+        aarch64|arm64) ;;
+        *)
+            echo "HIBA: A Pi5 Touch Home 64 bites (arm64 / aarch64) Raspberry Pi OS Lite rendszert igényel (észlelt: ${arch:-ismeretlen})." >&2
+            return 1 ;;
+    esac
+
+    if [ ! -r "$os_file" ]; then
+        echo "HIBA: Nem olvasható a rendszer-azonosító fájl ($os_file)." >&2
+        return 1
+    fi
+    while IFS='=' read -r k v; do
+        v="${v%$'\r'}"
+        v="${v#\"}"
+        v="${v%\"}"
+        v="${v#\'}"
+        v="${v%\'}"
+        case "$k" in
+            ID) os_id="${v,,}" ;;
+            VERSION_ID) os_ver="$v" ;;
+            VERSION_CODENAME) os_code="${v,,}" ;;
+            PRETTY_NAME) os_pretty="$v" ;;
+        esac
+    done < "$os_file"
+
+    if [ "$os_id" = "ubuntu" ] || [[ "${os_pretty,,}" == *ubuntu* ]]; then
+        echo "HIBA: A Pi5 Touch Home újabb változatai már nem támogatják az Ubuntu rendszert (észlelt: ${os_pretty:-Ubuntu})." >&2
+        echo "Célrendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie). Ubuntun a v0.4.0 az utolsó támogatott kiadás." >&2
+        return 1
+    fi
+
+    if [ "$os_id" != "debian" ] || { [ "$os_ver" != "13" ] && [ "$os_code" != "trixie" ]; }; then
+        echo "HIBA: A Pi5 Touch Home kizárólag Raspberry Pi OS Lite 64-bit (Debian 13 trixie) rendszeren támogatott (észlelt: ${os_pretty:-ismeretlen})." >&2
+        return 1
+    fi
+    return 0
+}
+check_target_os
+
+retry_net() {
+    local desc="$1"
+    shift
+    local max=3 delay="${PTH_RETRY_DELAY:-5}" i=1 rc=1
+    while [ "$i" -le "$max" ]; do
+        if "$@"; then
+            return 0
+        else
+            rc=$?
+        fi
+        if [ "$i" -lt "$max" ]; then
+            warn "$desc sikertelen ($i/$max, kód: $rc) – újrapróbálás ${delay} mp múlva…"
+            sleep "$delay"
+        fi
+        i=$((i + 1))
+    done
+    echo "!! HIBA: $desc $max próbálkozás után sem sikerült – a frissítés megállt, a rendszer változatlan maradt." >&2
+    return "$rc"
+}
+
 # A felhasználó mappájába a felhasználó jogán írunk (runuser): rootként egy felhasználói
 # symlink tetszőleges rendszerfájlra mutathatna. A forrás (pl. a frissítő 0700-as root
 # tárolója) a felhasználónak nem olvasható, ezért a tartalmat a root adja át stdin-en.
@@ -54,10 +134,6 @@ user_put() {
 PREV_INSTALL=0
 [ -e "$APP/launcher.py" ] && PREV_INSTALL=1
 
-# GNOME jelenléte: alaptelepítésben nincs; --with-desktop vagy meglévő GNOME esetén aktív
-HAS_GNOME=0
-command -v gnome-session >/dev/null 2>&1 && HAS_GNOME=1
-
 # put_file CÉL MÓD < tartalom: ideiglenes .new fájlba, majd atomi mv (futó szkriptet
 # soha nem írunk felül helyben – a bash menet közben olvassa)
 put_file() {
@@ -68,7 +144,7 @@ put_file() {
 }
 
 # Amit a telepítő ténylegesen kikapcsolt / átírt, azt feljegyzi; az uninstall csak ezeket
-# állítja vissza. Sorok: "disable UNIT" | "mask UNIT" | "apport" | "dconf-profile created|backup"
+# állítja vissza. Sorok: "disable UNIT" | "mask UNIT" | "dconf-profile created|backup"
 CHANGES_LIST="$STATE/disabled-units"
 record_change() {
     install -d -m 755 "$STATE"
@@ -100,17 +176,19 @@ MISSING=""
 for p in $PKGS; do pkg_installed "$p" || MISSING="$MISSING $p"; done
 if [ -n "$MISSING" ]; then
     EXTRA_APT=""
-    if [ "$HAS_GNOME" = 0 ] && ! pkg_installed xdg-desktop-portal-gnome; then
+    if ! pkg_installed xdg-desktop-portal-gnome; then
         # A nautilus ajánlja az xdg-desktop-portal-gnome csomagot, ami behúzná a gnome-shell/gdm3-at.
         EXTRA_APT="xdg-desktop-portal-gnome-"
     fi
-    # dpkg zár: egy éppen futó unattended-upgrades megvárása (legfeljebb 15 perc)
-    if ! apt-get -o DPkg::Lock::Timeout=900 update; then
+    # dpkg zár: egy éppen futó apt-daily megvárása (legfeljebb 15 perc), 3× próbálkozás
+    if ! retry_net "Csomaglista frissítése (apt)" \
+            apt-get -o DPkg::Lock::Timeout=900 update; then
         echo "!! HIBA: a csomaglista frissítése sikertelen – a frissítés megállt, a rendszer változatlan maradt." >&2
         exit 1
     fi
     # shellcheck disable=SC2086  # szándékos szóbontás: a hiányzó csomagok külön argumentumok
-    if ! apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING $EXTRA_APT; then
+    if ! retry_net "Csomagok telepítése ($MISSING)" \
+            apt-get -o DPkg::Lock::Timeout=900 -y install $MISSING $EXTRA_APT; then
         echo "!! HIBA: a csomagtelepítés sikertelen ($MISSING ) – a frissítés megállt, hogy ne maradjon félkész rendszer." >&2
         exit 1
     fi
@@ -121,8 +199,36 @@ if [ -n "$MISSING" ]; then
         exit 1
     fi
 fi
-locale-gen hu_HU.UTF-8 >/dev/null || true
-update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en
+
+# Magyar locale (Debian 13 / Raspberry Pi OS): /etc/locale.gen engedélyezés + locale-gen
+ensure_hu_locale() {
+    local lgen="${1:-/etc/locale.gen}"
+    if [ -f "$lgen" ]; then
+        python3 - "$lgen" <<'PY'
+import os, re, sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8", errors="surrogateescape").read()
+if re.search(r'(?m)^hu_HU\.UTF-8\s+UTF-8\s*$', txt):
+    sys.exit(0)
+new, n = re.subn(r'(?m)^#\s*(hu_HU\.UTF-8\s+UTF-8)\s*$', r'\1', txt, count=1)
+if n == 0:
+    sep = "" if (not txt or txt.endswith("\n")) else "\n"
+    new = txt + sep + "hu_HU.UTF-8 UTF-8\n"
+tmp = p + ".pth-tmp"
+with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.write(new)
+    f.flush()
+    os.fsync(f.fileno())
+os.chmod(tmp, 0o644)
+os.replace(tmp, p)
+PY
+    fi
+}
+ensure_hu_locale /etc/locale.gen
+if ! locale -a 2>/dev/null | grep -qiE '^hu_HU\.utf-?8$'; then
+    locale-gen >/dev/null || true
+fi
+update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en || true
 
 # lisgd olvassa az érintőképernyőt -> input csoport
 # vcgencmd (táp feszültség) -> video csoport
@@ -341,16 +447,16 @@ EOF
 echo drivetemp > /etc/modules-load.d/pi5-touch-home.conf
 modprobe drivetemp 2>/dev/null || true
 
-# Munkamenet-indító: ~/.pi5-touch-home-mode = panel (GNOME esetén: panel | desktop)
+# Munkamenet-indító: Pi5 Touch Home panel (labwc)
 cat > "$APP/start-session.new" <<'EOF'
 #!/bin/bash
 export XDG_SESSION_TYPE=wayland
 export LANG=hu_HU.UTF-8 LANGUAGE=hu:en
 export XKB_DEFAULT_LAYOUT=hu XKB_DEFAULT_MODEL=pc105
-CHROMIUM_LANG_FLAGS="--lang=hu --accept-lang=hu-HU,hu"
-# Chromium lemez-gyorsítótár RAM-ban, de felhasználónként privát helyen (nem a közös /tmp alatt):
-# a snap saját futásidejű könyvtára (/run/user/UID/snap.chromium, tmpfs, 0700)
-CHROMIUM_CACHE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/snap.chromium/chromium-cache"
+# Chromium lemez-gyorsítótár RAM-ban, felhasználónként privát futásidejű könyvtárban
+# (/run/user/UID/pi5-touch-home/chromium-cache, tmpfs, 0700; nem a közös /tmp alatt)
+CHROMIUM_CACHE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pi5-touch-home/chromium-cache"
+mkdir -p "$CHROMIUM_CACHE_DIR" 2>/dev/null || true
 APP=/opt/pi5-touch-home
 CACHE="$HOME/.cache/pi5-touch-home"
 mkdir -p "$CACHE"
@@ -382,12 +488,6 @@ cleanup() {
 }
 run_panel() {
     export XDG_CURRENT_DESKTOP=labwc:wlroots XDG_SESSION_DESKTOP=labwc
-    export CHROMIUM_FLAGS="$CHROMIUM_LANG_FLAGS --ozone-platform=wayland --enable-wayland-ime \
---wayland-text-input-version=3 --touch-events=enabled \
---ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy \
---enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading \
---disable-features=SessionRestoreInfobar --hide-crash-restore-bubble \
---disk-cache-dir=$CHROMIUM_CACHE_DIR --disk-cache-size=134217728"
     unset DESKTOP_SESSION GNOME_SHELL_SESSION_MODE
     LCFG="$APP/labwc"
     if python3 "$APP/display.py" prepare && [ -f "$HOME/.config/pi5-touch-home/labwc/rc.xml" ]; then
@@ -398,44 +498,18 @@ run_panel() {
 }
 FIRST=1
 while true; do
-    MODE="$(cat "$HOME/.pi5-touch-home-mode" 2>/dev/null || echo panel)"
     echo panel > "$HOME/.pi5-touch-home-mode"
     if [ -f "$CACHE/session.log" ] && [ "$(wc -c < "$CACHE/session.log" 2>/dev/null || echo 0)" -ge 1048576 ]; then
         mv -f "$CACHE/session.log" "$CACHE/session.log.1" 2>/dev/null || true
     fi
-    echo "$(date '+%F %T') indul: $MODE" >> "$CACHE/session.log"
+    echo "$(date '+%F %T') indul: panel" >> "$CACHE/session.log"
     if [ "$FIRST" = 1 ]; then
         FIRST=0
     else
         cleanup
     fi
-    (pgrep -x chrome >/dev/null || python3 "$APP/chromium-prefs.py") >/dev/null 2>&1 &
-EOF
-if [ "$HAS_GNOME" = 1 ]; then
-    cat >> "$APP/start-session.new" <<'EOF'
-    if [ "$MODE" = "desktop" ]; then
-        systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY LABWC_PID \
-            XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
-        unset WAYLAND_DISPLAY DISPLAY LABWC_PID
-        export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME \
-               XDG_SESSION_DESKTOP=ubuntu DESKTOP_SESSION=ubuntu \
-               GNOME_SHELL_SESSION_MODE=ubuntu CHROMIUM_FLAGS="$CHROMIUM_LANG_FLAGS"
-        systemctl --user import-environment XDG_SESSION_TYPE XDG_CURRENT_DESKTOP \
-            XDG_SESSION_DESKTOP DESKTOP_SESSION GNOME_SHELL_SESSION_MODE LANG LANGUAGE \
-            CHROMIUM_FLAGS
-        python3 "$APP/display.py" desktop || true
-        gnome-session --session=ubuntu > "$CACHE/desktop.log" 2>&1
-        python3 "$APP/display.py" desktop-end || true
-    else
-        run_panel
-    fi
-EOF
-else
-    cat >> "$APP/start-session.new" <<'EOF'
+    (pgrep -u "$ME" -x chromium >/dev/null || pgrep -u "$ME" -x chrome >/dev/null || python3 "$APP/chromium-prefs.py") >/dev/null 2>&1 &
     run_panel
-EOF
-fi
-cat >> "$APP/start-session.new" <<'EOF'
     unset XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP GNOME_SHELL_SESSION_MODE
     sleep 1
 done
@@ -515,7 +589,7 @@ RestartSec=1
 RestartForceExitStatus=SIGTERM
 EOF
 
-# Chromium Preferences javítása (snap profil)
+# Chromium Preferences javítása (deb profil: ~/.config/chromium/Default/Preferences)
 put_file "$APP/chromium-prefs.py" 755 <<'EOF'
 #!/usr/bin/env python3
 """Chromium: rendszer címsor (labwc nagy gombjai) + magyar oldalnyelv."""
@@ -529,18 +603,40 @@ import chromium_pwa  # noqa: E402
 
 chromium_pwa.ensure_chromium_prefs()
 EOF
-if ! pgrep -u "$U" -x chrome >/dev/null 2>&1; then
+if ! pgrep -u "$U" -x chromium >/dev/null 2>&1 && ! pgrep -u "$U" -x chrome >/dev/null 2>&1; then
     as_user python3 "$APP/chromium-prefs.py" >/dev/null 2>&1 || true
 fi
 
-# YouTube VP9 (AV1 tiltás) + max 720p bővítmény és munkamenet-visszaállítás tiltása snap Chromium policy-val
-if [ -d /var/snap/chromium/common ] || [ -d /var/snap/chromium/current ]; then
+# Debian / Raspberry Pi OS deb Chromium indítási kapcsolók (/etc/chromium.d/99-pi5-touch-home):
+# a /usr/bin/chromium wrapper törli a környezeti CHROMIUM_FLAGS-ot és a /etc/chromium.d/* fájlokat
+# olvassa be. Itt adjuk át a panel-kapcsolókat és a display.py által írt ~/.chromium-browser.init-et.
+install -d -m 755 /etc/chromium.d
+put_file /etc/chromium.d/99-pi5-touch-home 644 <<'EOF'
+# Pi5 Touch Home – Chromium (deb) indítási kapcsolók panel módban
+case "${XDG_CURRENT_DESKTOP:-}" in
+    *labwc*)
+        _pth_cache="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pi5-touch-home/chromium-cache"
+        mkdir -p "$_pth_cache" 2>/dev/null || true
+        CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=hu --accept-lang=hu-HU,hu --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --touch-events=enabled --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-remote-extensions --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading --disable-features=SessionRestoreInfobar --hide-crash-restore-bubble --disk-cache-dir=$_pth_cache --disk-cache-size=134217728"
+        if [ -r "$HOME/.chromium-browser.init" ]; then
+            . "$HOME/.chromium-browser.init"
+        fi
+        unset _pth_cache
+        ;;
+esac
+EOF
+
+# YouTube VP9 (AV1 tiltás) + max 720p bővítmény és munkamenet-visszaállítás tiltása deb Chromium policy-val
+if command -v chromium >/dev/null 2>&1 || [ -d /etc/chromium ]; then
     POL_OK=0
+    POL_DIR=/etc/chromium/policies/managed
+    EXT_OUT="$APP/chromium-ext"
+    install -d -m 755 "$POL_DIR" "$EXT_OUT"
     if ! command -v openssl >/dev/null 2>&1; then
         warn "Az openssl nincs telepítve – a YouTube VP9 kiegészítő nem csomagolható"
     elif EXT_ID="$(python3 "$APP/pack-crx.py" "$APP/yt-ext" \
-            /var/snap/chromium/common/pi5-touch-home \
-            /var/snap/chromium/current/policies/managed/pi5-touch-home.json 2>"$APP/.pack-crx.err")" &&
+            "$EXT_OUT" \
+            "$POL_DIR/pi5-touch-home.json" 2>"$APP/.pack-crx.err")" &&
          [ -n "$EXT_ID" ]; then
         echo "  YouTube VP9 kiegészítő és Chromium policy telepítve (policy: $EXT_ID)"
         POL_OK=1
@@ -548,11 +644,9 @@ if [ -d /var/snap/chromium/common ] || [ -d /var/snap/chromium/current ]; then
         warn "A YouTube VP9 kiegészítő csomagolása nem sikerült (pack-crx.py): $(tail -n1 "$APP/.pack-crx.err" 2>/dev/null)"
     fi
     if [ "$POL_OK" = 0 ]; then
-        install -d -m 755 /var/snap/chromium/current/policies/managed
-        printf '{\n  "RestoreOnStartup": 5\n}\n' > /var/snap/chromium/current/policies/managed/pi5-touch-home.json.new
-        chmod 644 /var/snap/chromium/current/policies/managed/pi5-touch-home.json.new
-        mv -f /var/snap/chromium/current/policies/managed/pi5-touch-home.json.new \
-              /var/snap/chromium/current/policies/managed/pi5-touch-home.json
+        printf '{\n  "RestoreOnStartup": 5\n}\n' > "$POL_DIR/pi5-touch-home.json.new"
+        chmod 644 "$POL_DIR/pi5-touch-home.json.new"
+        mv -f "$POL_DIR/pi5-touch-home.json.new" "$POL_DIR/pi5-touch-home.json"
     fi
     rm -f "$APP/.pack-crx.err"
 fi
@@ -936,18 +1030,7 @@ as_user python3 -c "import sys; sys.path.insert(0, '$APP'); import display; disp
 
 # ---------------------------------------------------------------------
 log "dconf / squeekboard alapbeállítások"
-if [ "$HAS_GNOME" = 1 ]; then
-    cat > /usr/share/applications/pi5-touch-home-return.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Vissza a kezdőképernyőre
-Comment=Kilépés a GNOME asztalról, vissza a Pi5 Touch Home felületre
-Exec=gnome-session-quit --logout --no-prompt
-Icon=go-home
-EOF
-else
-    rm -f /usr/share/applications/pi5-touch-home-return.desktop
-fi
+rm -f /usr/share/applications/pi5-touch-home-return.desktop
 
 mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
 DCONF_PROFILE=/etc/dconf/profile/user
@@ -1150,7 +1233,7 @@ systemctl enable pi5-touch-home-update-recover.service >/dev/null 2>&1 ||
 # 75 = épp fut egy frissítés, az ellenőrzés kimaradt (nem hiba)
 cat > /etc/systemd/system/pi5-touch-home-update-check.service <<'EOF'
 [Unit]
-Description=Pi5 Touch Home: napi frissites-ellenorzes (apt + snap, telepites nelkul)
+Description=Pi5 Touch Home: napi frissites-ellenorzes (apt, telepites nelkul)
 After=network-online.target
 
 [Service]
@@ -1192,16 +1275,14 @@ DM_RES="$("$APP/pi5-touch-home-root" dm-guard config 2>&1)" ||
 case "$DM_RES" in restored:*) warn "A display manager visszaállítva a greetd-re:${DM_RES#restored:}" ;; esac
 
 # ---------------------------------------------------------------------
-log "Gyorsabb indulás (felesleges szolgáltatások ki)"
+log "Gyorsabb indulás (felesleges és ütköző szolgáltatások ki)"
 OFF=""
 DISABLE_CANDIDATES=(
     open-iscsi.service iscsid.socket iscsid.service ModemManager.service
     lxc-net.service lxc.service lxc-monitord.service lxcfs.service
     cups.service cups-browsed.service
-    snap.cups.cupsd.service snap.cups.cups-browsed.service
     switcheroo-control.service
-    apport.service apport-autoreport.path apport-autoreport.timer apport-forward.socket
-    whoopsie.path whoopsie.service
+    wayvnc.service wayvnc-control.service wayvnc-generate-keys.service
     NetworkManager-wait-online.service
     open-vm-tools.service vgauth.service
     multipathd.service multipathd.socket
@@ -1217,14 +1298,11 @@ for u in "${DISABLE_CANDIDATES[@]}"; do
         systemctl disable --now "$u" >/dev/null 2>&1 && { OFF="$OFF $u"; record_change "disable $u"; }
     fi
 done
-if [ -f /etc/default/apport ] && grep -q '^enabled=1' /etc/default/apport; then
-    sed -i 's/^enabled=1/enabled=0/' /etc/default/apport && record_change "apport"
-fi
 
-# SMB és WS-Discovery alapból kikapcsolva (settings.json: smb.enabled = false)
+# SMB és WS-Discovery (wsdd2) alapból kikapcsolva (settings.json: smb.enabled = false)
 SMB_ON="$(as_user python3 "$APP/settings.py" get smb.enabled "$SETTINGS_FILE" 2>/dev/null || echo false)"
 if [ "$SMB_ON" != "true" ] || [ ! -f /etc/samba/pi5-touch-home-share.conf ]; then
-    for u in smbd.service nmbd.service wsdd-server.service; do
+    for u in smbd.service nmbd.service wsdd2.service; do
         if [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] ||
            systemctl is-active -q "$u" 2>/dev/null; then
             systemctl disable --now "$u" >/dev/null 2>&1 && OFF="$OFF $u"
@@ -1232,7 +1310,7 @@ if [ "$SMB_ON" != "true" ] || [ ! -f /etc/samba/pi5-touch-home-share.conf ]; the
     done
     "$APP/pi5-touch-home-root" smb sync >/dev/null 2>&1 || true
 else
-    "$APP/pi5-touch-home-root" smb sync >/dev/null 2>&1 || warn "SMB / wsdd szinkronizálási hiba"
+    "$APP/pi5-touch-home-root" smb sync >/dev/null 2>&1 || warn "SMB / wsdd2 szinkronizálási hiba"
 fi
 
 android_images_present() {
@@ -1329,11 +1407,16 @@ XDG_SESSION_TYPE OVERRIDE=wayland
 EOF
 PAM_LINE='session required pam_env.so readenv=0 user_readenv=0 conffile=/etc/greetd/pi5-touch-home-pam-env.conf'
 pam_ensure_greetd_env() {
-    local pam_file="$1" bak_file="$2" pam_line="$3" tmp=""
+    local pam_file="$1" bak_file="$2" pam_line="$3" tmp="" anchor=""
     [ -f "$pam_file" ] || return 0
     grep -qF 'pi5-touch-home-pam-env.conf' "$pam_file" && return 0
-    if ! grep -q '^@include common-session$' "$pam_file"; then
-        warn "$pam_file fájlban nincs '@include common-session' sor, a PAM sort nem tettem be."
+    if grep -q '^@include common-session$' "$pam_file"; then
+        anchor='@include common-session'
+    elif grep -q '^@include login$' "$pam_file"; then
+        # Debian 13 (trixie): /etc/pam.d/greetd a @include login sorral hívja a common-session/pam_systemd-t
+        anchor='@include login'
+    else
+        warn "$pam_file fájlban nincs '@include common-session' vagy '@include login' sor, a PAM sort nem tettem be."
         return 0
     fi
     if [ -n "$bak_file" ] && [ ! -f "$bak_file" ]; then
@@ -1341,13 +1424,13 @@ pam_ensure_greetd_env() {
         cp -p "$pam_file" "$bak_file"
     fi
     tmp="$(mktemp "$(dirname "$pam_file")/.$(basename "$pam_file").pth-XXXXXX")" || return 1
-    if awk -v line="$pam_line" '
-        !done && $0 == "@include common-session" { print line; done = 1 }
+    if awk -v line="$pam_line" -v anchor="$anchor" '
+        !done && $0 == anchor { print line; done = 1 }
         { print }
     ' "$pam_file" > "$tmp" &&
        [ -s "$tmp" ] &&
        grep -qF 'pi5-touch-home-pam-env.conf' "$tmp" &&
-       grep -q '^@include common-session$' "$tmp" &&
+       grep -qxF "$anchor" "$tmp" &&
        chmod --reference="$pam_file" "$tmp" &&
        mv -f -- "$tmp" "$pam_file"; then
         return 0
@@ -1360,60 +1443,7 @@ pam_ensure_greetd_env /etc/pam.d/greetd "$STATE/pam-greetd.bak" "$PAM_LINE" || t
 
 [ -e "$H/.pi5-touch-home-mode" ] || echo panel | user_put "$H/.pi5-touch-home-mode" 644
 
-# ---------------------------------------------------------------------
-log "Korábbi hibajelentések (/var/crash)"
 user_mkdir "$H/.cache/pi5-touch-home"
-# A /var/crash rootként olvasható; a talált hibák egy root ideiglenes fájlba kerülnek,
-# a felhasználó naplójához pedig a felhasználó jogán fűzzük hozzá (symlink-védelem)
-ERR_TMP="$(mktemp)"
-python3 - "$ERR_TMP" <<'EOF'
-import glob, os, sys
-out = sys.argv[1]
-found = False
-for f in sorted(glob.glob("/var/crash/*.crash")):
-    fields, key = {}, None
-    try:
-        with open(f, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if line.startswith(" ") and key:
-                    fields[key] += line[1:]
-                elif ":" in line:
-                    key, val = line.split(":", 1)
-                    fields[key] = val.strip() + "\n" if val.strip() else ""
-    except OSError:
-        continue
-    exe = fields.get("ExecutablePath", "").strip()
-    found = True
-    if exe == "/usr/bin/wlrctl":
-        print(f"  wlrctl hibajelentés ({fields.get('Date', '').strip()}): törölve")
-        for ext in (".crash", ".upload", ".uploaded"):
-            try:
-                os.remove(f[:-len(".crash")] + ext)
-            except OSError:
-                pass
-        continue
-    if "/opt/pi5-touch-home/" not in exe:
-        print(f"  más program hibajelentése: {exe or f} ({fields.get('Date', '').strip()})")
-        continue
-    text = (f"--- {fields.get('Date', '').strip()}  {exe}\n"
-            + (fields.get("Traceback") or fields.get("Stacktrace") or "(nincs Traceback)\n"))
-    print(text)
-    with open(out, "a", encoding="utf-8") as o:
-        o.write(text)
-    for ext in (".crash", ".upload", ".uploaded"):
-        try:
-            os.remove(f[:-len(".crash")] + ext)
-        except OSError:
-            pass
-if not found:
-    print("  nincs")
-EOF
-if [ -s "$ERR_TMP" ]; then
-    # shellcheck disable=SC2016  # szándékosan szó szerinti: a belső shell bontja ki
-    as_user sh -c 'cat >> "$1"' sh "$H/.cache/pi5-touch-home/errors-old.log" < "$ERR_TMP" ||
-        warn "a korábbi hibajelentések nem írhatók a naplóba"
-fi
-rm -f "$ERR_TMP"
 
 if [ "$USB_OK" = 1 ]; then
     if [ "${PTH_NO_REBOOT_HINT:-0}" != 1 ]; then

@@ -276,21 +276,17 @@ class TestM8SmbHardening(unittest.TestCase):
         d = self.tmp
         self.home = os.path.join(d, "home")
         self.samba = os.path.join(d, "samba")
-        self.wsdd = os.path.join(d, "wsdd")
         os.makedirs(self.home)
         os.makedirs(self.samba)
-        os.makedirs(self.wsdd)
         self.smb_conf = os.path.join(self.samba, "smb.conf")
         self.smb_inc = os.path.join(self.samba, "pi5-touch-home-share.conf")
         write(self.smb_conf, "[global]\n   workgroup = WORKGROUP\n")
-        write(os.path.join(self.wsdd, "defaults"), 'WSDD_PARAMS=""\n')
 
         self.sb = _helpers.RootSandbox(subs={
             "STATE": posix(os.path.join(d, "state")),
             "SMB_CONF": posix(self.smb_conf),
             "SMB_INC": posix(self.smb_inc),
-            "WSDD_DEF": posix(os.path.join(self.wsdd, "defaults")),
-            "WSDD_BIN": posix(os.path.join(d, "bin", "wsdd")),
+            "WSDD_BIN": posix(os.path.join(d, "bin", "wsdd2")),
             "UFW_BIN": posix(os.path.join(d, "bin", "ufw")),
             "SYSCTL": posix(os.path.join(d, "bin", "systemctl")),
             "SSH_HOME_OVERRIDE": posix(self.home),
@@ -301,7 +297,7 @@ class TestM8SmbHardening(unittest.TestCase):
         for name, body in (
             ("systemctl", "#!/bin/sh\ncase \"$1\" in is-enabled) echo enabled ;; esac\nexit 0\n"),
             ("ufw", "#!/bin/sh\necho 'Status: inactive'\nexit 0\n"),
-            ("wsdd", "#!/bin/sh\nexit 0\n"),
+            ("wsdd2", "#!/bin/sh\nexit 0\n"),
         ):
             write(os.path.join(d, "bin", name), body, 0o755)
         self.sb.add_bin("smbpasswd", "#!/bin/sh\ncat >/dev/null 2>&1 || true\nexit 0\n")
@@ -350,9 +346,9 @@ class TestM8SmbHardening(unittest.TestCase):
         self.assertFalse(os.path.exists(pw_log), "hibás testparm mellett ne hozzon létre smbpasswd fiókot")
         self.assertFalse(os.path.exists(self.smb_inc))
 
-        # 2. Ha a wsdd-server indítása sikertelen, az smb_rollback -d kapcsolóval tiltja a fiókot
+        # 2. Ha a wsdd2 indítása sikertelen, az smb_rollback -d kapcsolóval tiltja a fiókot
         self.sb.add_bin("testparm", "#!/bin/sh\nexit 0\n")
-        wsdd_svc = "wsdd-server.service"
+        wsdd_svc = "wsdd2.service"
         write(
             os.path.join(self.tmp, "bin", "systemctl"),
             f"""#!/bin/sh
@@ -366,7 +362,7 @@ exit 0
         )
         rc2, _o2, err2 = self.sb.run("smb", "enable", "testuser", stdin="titok1234\n")
         self.assertEqual(rc2, 2)
-        self.assertIn("wsdd nem indult el", err2)
+        self.assertIn("wsdd2 nem indult el", err2)
         self.assertFalse(os.path.exists(self.smb_inc))
         self.assertNotIn("include =", read(self.smb_conf))
         calls = read(pw_log)

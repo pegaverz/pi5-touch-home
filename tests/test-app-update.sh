@@ -48,8 +48,17 @@ REPO="$FAKE_STATE/repo"
 USRC="$FAKE_HOME/pi5-touch-home"
 mkdir -p "$FAKE_HOME/.config/pi5-touch-home" "$FAKE_HOME/.ssh" "$FAKE_OPT" "$FAKE_STATE"
 
-# Homokozós root segéd: útvonalak a tesztmappába, helyi (file) git engedélyezve.
-# Írás új fájlba + mv (a futó szkriptet nem írjuk felül helyben, mint a config.sh install-ja).
+# Homokozós root segéd: útvonalak a tesztmappába, helyi (file) git engedélyezve,
+# cél OS: hamis Raspberry Pi OS Lite (Debian 13 trixie, arm64) – Ubuntu CI-n is fut.
+FAKE_OS_TRIXIE="$T/os-release-trixie"
+cat > "$FAKE_OS_TRIXIE" <<'EOF'
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+NAME="Debian GNU/Linux"
+VERSION_ID="13"
+VERSION="13 (trixie)"
+VERSION_CODENAME=trixie
+ID=debian
+EOF
 cat > "$T/patch-root.sh" <<EOF
 #!/bin/bash
 sed -e "s|^STATE=.*|STATE=$FAKE_STATE|" \\
@@ -59,6 +68,8 @@ sed -e "s|^STATE=.*|STATE=$FAKE_STATE|" \\
     -e "s|^APP_HOME_OVERRIDE=.*|APP_HOME_OVERRIDE=$FAKE_HOME|" \\
     -e "s|^APP_GIT_FILE_PROTO=.*|APP_GIT_FILE_PROTO=always|" \\
     -e "s|^APP_LOCK_FILE=.*|APP_LOCK_FILE=$FAKE_STATE/update.lock|" \\
+    -e "s|^OS_RELEASE_FILE=.*|OS_RELEASE_FILE=\${4:-$FAKE_OS_TRIXIE}|" \\
+    -e "s|^ARCH_OVERRIDE=.*|ARCH_OVERRIDE=aarch64|" \\
     "\$1" > "\$2.new" && chmod 755 "\$2.new" && mv -f "\$2.new" "\$2"
 EOF
 chmod +x "$T/patch-root.sh"
@@ -659,6 +670,25 @@ check "[ $rc -eq 2 ] && echo \"\$OUT_NM\" | grep -q 'origin/main' && ver_is v0.2
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_ND="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$SLOW_SHA" testuser 2>&1)"; rc=$?
 check "[ $rc -eq 2 ] && echo \"\$OUT_ND\" | grep -q 'origin/dev' && ver_is v0.2.0" "nem origin/dev ági commit elutasítva dev csatornán"
+
+echo "== 10n. Ubuntu-védelem: meglévő Ubuntus gépen se stabil, se dev csatornán nem települ =="
+FAKE_OS_UBU="$T/os-release-ubuntu"
+cat > "$FAKE_OS_UBU" <<'EOF'
+PRETTY_NAME="Ubuntu 26.10"
+NAME="Ubuntu"
+VERSION_ID="26.10"
+VERSION_CODENAME=stonking
+ID=ubuntu
+ID_LIKE=debian
+EOF
+UBU_ROOT="$T/ubu-root"
+bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$UBU_ROOT" "$T/remote.git" "$FAKE_OS_UBU"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
+OUT_US="$(SUDO_USER=testuser "$UBU_ROOT" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
+check "[ $rc -eq 2 ] && echo \"\$OUT_US\" | grep -q 'v0.4.0' && ver_is v0.2.0" "új app-update Ubuntun (stabil): megtagadva v0.4.0 üzenettel"
+# shellcheck disable=SC2034  # a check() eval-lel olvassa
+OUT_UD="$(SUDO_USER=testuser "$UBU_ROOT" app-update dev dev testuser 2>&1)"; rc=$?
+check "[ $rc -eq 2 ] && echo \"\$OUT_UD\" | grep -q 'v0.4.0' && ver_is v0.2.0" "új app-update Ubuntun (dev): megtagadva v0.4.0 üzenettel"
 
 echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"

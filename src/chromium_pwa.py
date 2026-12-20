@@ -20,10 +20,10 @@ import tempfile
 import settings as pth_settings
 
 DEFAULT_PREFS_PATH = os.path.expanduser(
-    "~/snap/chromium/common/chromium/Default/Preferences"
+    "~/.config/chromium/Default/Preferences"
 )
 DEFAULT_PROFILE_BASE = os.path.expanduser(
-    "~/snap/chromium/common/chromium"
+    "~/.config/chromium"
 )
 _APP_ID_FLAG_RE = re.compile(r"--app-id=([a-z]{32})\b")
 _PROFILE_FLAG_RE = re.compile(r"--profile-directory=(\S+)")
