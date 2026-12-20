@@ -313,8 +313,15 @@ def delete_thumb(key, home_dir=None):
             pass
 
 
-def prune_thumbs(live_keys, home_dir=None):
-    """Törli az elárvult pillanatképeket, amelyekhez már nincs futó ablak."""
+STALE_TMP_S = 600.0  # 10 percnél régebbi elárvult .th.* ideiglenes fájlok takarítása
+
+
+def prune_thumbs(live_keys, home_dir=None, stale_tmp_s=STALE_TMP_S, now=None):
+    """Törli az elárvult pillanatképeket, amelyekhez már nincs futó ablak.
+
+    A ponttal kezdődő ideiglenes fájlokat (pl. folyamatban lévő `.th.*.png`) kihagyja,
+    kivéve a `stale_tmp_s`-nél régebbi elárvult `.th.*` fájlokat.
+    """
     keep_names = set()
     for k in (live_keys or ()):
         ks = str(k or "").strip()
@@ -323,12 +330,23 @@ def prune_thumbs(live_keys, home_dir=None):
     d = thumbs_dir(home_dir=home_dir)
     if not os.path.isdir(d):
         return 0
+    now_ts = time.time() if now is None else float(now)
     removed = 0
     try:
         for fn in os.listdir(d):
+            full = os.path.join(d, fn)
+            if fn.startswith("."):
+                if fn.startswith(".th.") and stale_tmp_s is not None:
+                    try:
+                        if (now_ts - os.stat(full).st_mtime) >= float(stale_tmp_s):
+                            os.unlink(full)
+                            removed += 1
+                    except OSError:
+                        pass
+                continue
             if fn.endswith(".png") and fn not in keep_names:
                 try:
-                    os.unlink(os.path.join(d, fn))
+                    os.unlink(full)
                     removed += 1
                 except OSError:
                     pass

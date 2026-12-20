@@ -749,8 +749,13 @@ class AppSwitcher:
             ram, entries = collect_switcher_snapshot(cfg_snap, list_windows_fn=lw_fn)
             ordered = pth_thumbs.sort_entries_mru(entries)
             GLib.idle_add(self._apply_populated, gen, ram, ordered)
-            if ordered and not os.environ.get("PTH_TEST"):
-                self._refresh_thumbs_bg(gen, ordered)
+            if not os.environ.get("PTH_TEST"):
+                if ordered:
+                    self._refresh_thumbs_bg(gen, ordered)
+                live_keys = [
+                    k for k in (pth_thumbs.entry_thumb_key(e) for e in ordered) if k
+                ]
+                pth_thumbs.prune_thumbs(live_keys)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -849,14 +854,8 @@ class AppSwitcher:
         self.hint_lbl.set_visible(n > 0)
         self.close_all.widget.set_visible(n > 1)
         self.empty_box.set_visible(n == 0)
-        live_keys = []
         for e in entries:
-            k = pth_thumbs.entry_thumb_key(e)
-            if k:
-                live_keys.append(k)
             self.plate.append(self._build_card(e))
-        if not os.environ.get("PTH_TEST"):
-            pth_thumbs.prune_thumbs(live_keys)
         return False
 
     def _build_card(self, e):
@@ -1005,21 +1004,48 @@ class AppSwitcher:
         threading.Thread(target=work, daemon=True).start()
 
     def _restart(self, entry):
-        """Hosszú nyomás → Újraindítás: Androidon force-stop + indítás, Linuxon bezárás és
-        újraindítás a .desktop bejegyzésből, amint az ablak eltűnt."""
+        """Hosszú nyomás → Újraindítás: Androidon csak a kiválasztott csomag force-stop +
+        központi launch_android_app újraindítása; Linuxon bezárás és újraindítás a .desktop
+        bejegyzésből, amint az ablak eltűnt."""
         kind, arg = restart_plan(entry.get("app_id"))
         here = os.path.dirname(os.path.abspath(__file__))
-        self.close()
         if kind == "android":
+            pkg = str(arg or entry.get("android_pkg") or "").strip()
+            title = str(entry.get("title") or "").strip()
+            if pkg and hasattr(self.app, "launch_android_app"):
+                if hasattr(self.app, "nav") and self.app.nav is not None:
+                    self.app.nav.activate_from_switcher(entry)
+                self.close(notify_nav=False, immediate=True)
+
+                def _relaunch():
+                    self.app.launch_android_app(pkg, title=title, source="switcher")
+                    return False
+
+                def _restart_android_bg():
+                    ok = False
+                    try:
+                        pth_android.close_app(pkg, keep_hidden=True)
+                        time.sleep(0.5)
+                        ok = True
+                    except Exception:
+                        ok = False
+                    finally:
+                        if ok and GLib is not None:
+                            GLib.idle_add(_relaunch)
+
+                threading.Thread(target=_restart_android_bg, daemon=True).start()
+                return
+            self.close()
             andr = os.path.join(here, "android.py")
             try:
                 pth_settings.spawn_detached(
-                    ["sh", "-c", 'python3 "$1" close-active; sleep 1; python3 "$1" launch "$2"',
-                     "pth-restart", andr, arg],
+                    ["sh", "-c", 'python3 "$1" close-app "$2"; sleep 1; python3 "$1" launch "$2"',
+                     "pth-restart", andr, pkg or arg],
                 )
             except OSError:
                 pass
             return
+        self.close()
         info = None
         for cand in (arg + ".desktop", PROC_ALIASES.get(arg.lower(), arg) + ".desktop"):
             try:
