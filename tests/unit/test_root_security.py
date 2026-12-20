@@ -46,6 +46,13 @@ class TestK1AppUpdateSecurity(unittest.TestCase):
         os.makedirs(self.opt)
         os.makedirs(self.state)
 
+        os_rel = os.path.join(d, "os-release-trixie")
+        write(
+            os_rel,
+            'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n'
+            'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n',
+        )
+
         self.sb = _helpers.RootSandbox(subs={
             "STATE": posix(self.state),
             "APP_DIR": posix(self.opt),
@@ -54,6 +61,8 @@ class TestK1AppUpdateSecurity(unittest.TestCase):
             "APP_HOME_OVERRIDE": posix(self.home),
             "APP_GIT_FILE_PROTO": "always",
             "APP_LOCK_FILE": posix(os.path.join(self.state, "update.lock")),
+            "OS_RELEASE_FILE": posix(os_rel),
+            "ARCH_OVERRIDE": "aarch64",
         })
         self.addCleanup(self.sb.cleanup)
 
