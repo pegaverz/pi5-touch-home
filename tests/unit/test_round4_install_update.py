@@ -438,7 +438,7 @@ class TestRound5T01T02T03(unittest.TestCase):
             else:
                 with mock.patch.object(os, "getuid", return_value=1000, create=True):
                     post_update.reload_session()
-        i_kill = next(i for i, c in enumerate(cmds) if c[0] == "pkill" and any("vnc_guard" in x for x in c))
+        i_kill = next(i for i, c in enumerate(cmds) if c[0] == "pkill" and "-HUP" in c and any("vnc_guard" in x for x in c))
         i_ens = next(i for i, c in enumerate(cmds) if any("vnc_guard.py" in x for x in c) and "--ensure" in c)
         self.assertLess(i_kill, i_ens)
         self.assertFalse(any(c[0] == "pkill" and "wayvnc" in c for c in cmds))

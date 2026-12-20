@@ -582,10 +582,16 @@ def run_loop():
         return 0
     _write_pid_file()
     stop_evt = threading.Event()
+    handoff_evt = threading.Event()
     wake_evt = threading.Event()
     sup = VncSupervisor()
 
     def _on_stop(_signum, _frame):
+        stop_evt.set()
+        wake_evt.set()
+
+    def _on_handoff(_signum, _frame):
+        handoff_evt.set()
         stop_evt.set()
         wake_evt.set()
 
@@ -594,6 +600,8 @@ def run_loop():
 
     signal.signal(signal.SIGTERM, _on_stop)
     signal.signal(signal.SIGINT, _on_stop)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _on_handoff)
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, _on_wake)
 
@@ -611,7 +619,8 @@ def run_loop():
                 wait_s = sup.next_wait_seconds()
             force_next = wake_evt.wait(wait_s)
     finally:
-        sup.shutdown()
+        if not handoff_evt.is_set():
+            sup.shutdown()
         _remove_pid_file()
         if lock_f is not None:
             try:
