@@ -1234,14 +1234,39 @@ class NavigationController:
             self._seen_active_window = True
             self.state.active_app = fg
         elif prev_app is not None and self._seen_active_window:
-            # Az app külsőleg (pl. saját menüből / Ctrl+Q) bezárult: vissza az originre
+            prev_key = prev_app.get("app_key") or ""
+            live_keys = self._live_app_keys(wins)
+            # Lerakott (minimalizált) ablak nem tűnt el: pl. Appváltó nyitáskor csak háttérbe kerül.
+            if prev_key and prev_key in live_keys:
+                self.persist_state()
+                return
+            sw = getattr(self.app, "app_switcher", None)
+            switcher_open = bool(
+                (sw is not None and sw.is_visible())
+                or self.state.overlay == "app_switcher"
+            )
+            if switcher_open:
+                # Nyitott Appváltó mellett valóban eltűnt az app: ne váltson oldalt és ne zárja be
+                # az Appváltót, csak frissítse a kártyákat és törölje az elavult aktív appot.
+                self._seen_active_window = False
+                self._pending_launch = None
+                self.state.active_app = None
+                if prev_key:
+                    self.state.app_origins.pop(prev_key, None)
+                if getattr(self.app, "android_header", None) is not None:
+                    self.app.android_header.hide_immediate()
+                if sw is not None and sw.is_visible() and hasattr(sw, "_populate"):
+                    sw._populate(wins_snapshot=wins)
+                self.persist_state()
+                return
+            # Az app külsőleg (pl. saját menüből / Ctrl+Q / összeomlás) bezárult: vissza az originre
             self._seen_active_window = False
             self._pending_launch = None
             self._cancel_android_splash()
             self._cancel_exit_cover()
             res = self.state.close_app(
-                app_key=prev_app.get("app_key"),
-                live_app_keys=self._live_app_keys(wins),
+                app_key=prev_key,
+                live_app_keys=live_keys,
                 reason="win_vanished",
             )
             if getattr(self.app, "android_header", None) is not None:
