@@ -780,5 +780,103 @@ class TestProtocolAndStateLockS08(unittest.TestCase):
             self.assertEqual(got_after, set(pkgs[5:]))
 
 
+class TestSessionRecoverRetry(unittest.TestCase):
+    def _run_launch(self, helper_results, cli_results=None):
+        from unittest import mock
+
+        cli_results = list(cli_results or [])
+        helper_q = list(helper_results)
+        stop_calls = []
+        sleeps = []
+        events = []
+
+        class FakeLock:
+            ok = True
+            def __init__(self, **_kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        def fake_run(cmd, _timeout=10):
+            if "android-window" in cmd:
+                return helper_q.pop(0) if helper_q else (1, "still failing", "")
+            return cli_results.pop(0) if cli_results else (1, "cli fail", "")
+
+        old_test = os.environ.pop("PTH_TEST", None)
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                with (
+                    mock.patch.object(android, "is_fixed_window", return_value=True),
+                    mock.patch.object(android, "activate_existing_window", return_value=False),
+                    mock.patch.object(android, "_fast_container_state", return_value="running"),
+                    mock.patch.object(android, "start_session_and_wait", return_value=(True, "Android kész")),
+                    mock.patch.object(android, "_stop_session_locked", side_effect=lambda: stop_calls.append(True)),
+                    mock.patch.object(android, "SessionLock", FakeLock),
+                    mock.patch.object(android, "_focus_window", return_value=None),
+                    mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(android.time, "sleep", side_effect=lambda s: sleeps.append(s)),
+                    mock.patch.object(android.pth_event_log, "log_event", side_effect=lambda *a, **kw: events.append((a, kw))),
+                    mock.patch.object(android.os.path, "isfile", return_value=True),
+                ):
+                    ok, msg = android.launch_app("com.google.android.youtube")
+                return ok, msg, stop_calls, sleeps, events
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+
+    def test_transient_error_retries_without_session_stop(self):
+        ok, _msg, stops, sleeps, _events = self._run_launch(
+            helper_results=[
+                (1, "Exception occurred while executing 'start': temporary error", ""),
+                (0, "Starting: Intent", ""),
+            ],
+            cli_results=[(1, "cli temporary error", "")],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(stops, [])
+        self.assertEqual(sleeps, [1.5])
+
+    def test_two_failures_trigger_single_session_stop_and_log_400_sanitized(self):
+        long_err = "Exception occurred while executing 'start': token=secret123 " + ("X" * 380)
+        ok, _msg, stops, sleeps, events = self._run_launch(
+            helper_results=[
+                (1, long_err, ""),
+                (1, long_err, ""),
+                (0, "Starting: Intent", ""),
+            ],
+            cli_results=[(1, "cli error", "")],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(sleeps, [1.5])
+        rec_evs = [kw for a, kw in events if len(a) >= 2 and a[1] == "session_recover"]
+        self.assertEqual(len(rec_evs), 1)
+        self.assertGreater(len(rec_evs[0]["msg"]), 80)
+        self.assertLessEqual(len(rec_evs[0]["msg"]), 400)
+        self.assertNotIn("secret123", rec_evs[0]["msg"])
+
+    def test_dead_object_stops_session_immediately(self):
+        ok, _msg, stops, sleeps, events = self._run_launch(
+            helper_results=[
+                (1, "Exception occurred while executing 'start': DEAD_OBJECT", ""),
+                (0, "Starting: Intent", ""),
+            ],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(sleeps, [])
+        rec_evs = [kw for a, kw in events if len(a) >= 2 and a[1] == "session_recover"]
+        self.assertEqual(len(rec_evs), 1)
+        self.assertTrue(rec_evs[0]["broken"])
+
+
 if __name__ == "__main__":
     unittest.main()

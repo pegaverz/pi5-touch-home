@@ -1968,8 +1968,10 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
     attempts = 1 if was_ready else 3
+    simple_retried = False
     retried_session = False
     last_err = ""
+    log_err = ""
     i = 0
     while i < attempts:
         if use_helper:
@@ -1999,16 +2001,23 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             (ln for ln in lines if any(k in ln.lower() for k in ("dead_object", "exception", "error:"))),
             lines[-1] if lines else "ismeretlen hiba",
         )
-        # Ha futó/sérült Waydroid sessionben (pl. SurfaceFlinger DEAD_OBJECT / Broken pipe / Already tracking)
-        # elbukott az indítás, egyszer próbáljuk újraindítani a Waydroid munkamenetet.
-        if (
-            use_helper
-            and not retried_session
-            and not _is_missing_pkg_error(combined_err)
-            and (was_ready or broken)
-        ):
+        raw_log_err = combined_err if combined_err else last_err
+        log_err = pth_event_log.sanitize_log_text(raw_log_err)[:400]
+        # Ha a hiba NEM törött munkamenetre utal, előbb 1,5 mp múlva egy sima újrapróbálás;
+        # a teljes Waydroid munkamenet-újraindítás csak broken esetén vagy a második hiba után fut (max. 1×).
+        if use_helper and not retried_session and not _is_missing_pkg_error(combined_err):
+            if not broken and not simple_retried:
+                simple_retried = True
+                time.sleep(1.5)
+                if i + 1 >= attempts:
+                    attempts = i + 2
+                i += 1
+                continue
             retried_session = True
-            pth_event_log.log_event("android", "session_recover", "android", pkg=pkg, msg=last_err[:80])
+            pth_event_log.log_event(
+                "android", "session_recover", "android",
+                pkg=pkg, msg=log_err, broken=bool(broken),
+            )
             if on_progress:
                 on_progress("Android újraindítása…")
             with SessionLock(wait_s=15) as lk:
@@ -2028,7 +2037,10 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             time.sleep(1.5)
     if fixed:
         remove_open_package(pkg)
-    pth_event_log.log_event("app", "launch_err", "android", kind="android", pkg=pkg, ok=False, msg=last_err[:80])
+    pth_event_log.log_event(
+        "app", "launch_err", "android", kind="android", pkg=pkg, ok=False,
+        msg=log_err or pth_event_log.sanitize_log_text(last_err)[:400],
+    )
     if _is_missing_pkg_error(last_err):
         return False, f"Az alkalmazás nem található az Androidban ({pkg})"
     return False, f"Nem sikerült elindítani ({pkg}): {last_err[:80]}"
