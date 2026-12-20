@@ -383,5 +383,73 @@ class TestB06ConfigAndUninstallHardening(unittest.TestCase):
                 self.assertTrue(os.path.exists(secret))
 
 
+class TestRound5T01T02T03(unittest.TestCase):
+    def test_t01_uninstall_cleans_theme_processes_and_reloads_user_daemon(self):
+        uninst = os.path.join(_helpers.SRC, "pi5-touch-home-uninstall")
+        with open(uninst, encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn('if [ -d "$H/.local/share/themes/pi5-touch-home" ] && [ ! -L "$H/.local/share/themes/pi5-touch-home" ]; then', txt)
+        self.assertIn('systemctl --machine="$U@" --user daemon-reload', txt)
+        for proc in ("fullscreen_watch.py", "osk_proxy.py", "waybar_nav.py", "android_sleep.py", "lisgd"):
+            self.assertIn(proc, txt)
+        # Előbb az újraindító hurkok, utána a folyamatok
+        i_loop = txt.index('pkill -u "$U" -f "while kill -0 ')
+        i_kc = txt.index('pkill -u "$U" -f "$APP/keyclick.py"')
+        self.assertLess(i_loop, i_kc)
+
+        # Homokozós symlink-védelmi teszt a tématörléshez
+        bash = _helpers.find_bash()
+        if bash and os.name == "posix":
+            with tempfile.TemporaryDirectory() as d:
+                real_theme = os.path.join(d, "home1", ".local", "share", "themes", "pi5-touch-home")
+                os.makedirs(real_theme)
+                target = os.path.join(d, "secret_dir")
+                os.makedirs(target)
+                link_parent = os.path.join(d, "home2", ".local", "share", "themes")
+                os.makedirs(link_parent)
+                os.symlink(target, os.path.join(link_parent, "pi5-touch-home"))
+                snip = (
+                    'if [ -d "$H/.local/share/themes/pi5-touch-home" ] && '
+                    '[ ! -L "$H/.local/share/themes/pi5-touch-home" ]; then '
+                    'rm -rf -- "$H/.local/share/themes/pi5-touch-home"; fi'
+                )
+                subprocess.run([bash, "-c", f'H="{os.path.join(d, "home1")}"\n{snip}'], check=True, timeout=5)
+                subprocess.run([bash, "-c", f'H="{os.path.join(d, "home2")}"\n{snip}'], check=True, timeout=5)
+                self.assertFalse(os.path.exists(real_theme))
+                self.assertTrue(os.path.isdir(target))
+
+    def test_t02_post_update_restarts_vnc_guard_without_touching_wayvnc(self):
+        from unittest import mock
+        import post_update
+
+        cmds = []
+        with mock.patch.object(post_update, "_run", side_effect=lambda cmd, *_a, **_kw: (cmds.append(cmd), 0)[1]), \
+             mock.patch.object(post_update, "_labwc_pid", return_value=None), \
+             mock.patch.object(post_update, "_log", return_value=None), \
+             mock.patch.object(post_update.os.path, "isfile", return_value=True):
+            if hasattr(os, "getuid"):
+                post_update.reload_session()
+            else:
+                with mock.patch.object(os, "getuid", return_value=1000, create=True):
+                    post_update.reload_session()
+        i_kill = next(i for i, c in enumerate(cmds) if c[0] == "pkill" and any("vnc_guard" in x for x in c))
+        i_ens = next(i for i, c in enumerate(cmds) if any("vnc_guard.py" in x for x in c) and "--ensure" in c)
+        self.assertLess(i_kill, i_ens)
+        self.assertFalse(any(c[0] == "pkill" and "wayvnc" in c for c in cmds))
+
+    def test_t03_sys_fingerprint_includes_new_files_and_symlinks(self):
+        src = os.path.join(_helpers.SRC, "pi5-touch-home-root")
+        with open(src, encoding="utf-8") as f:
+            txt = f.read()
+        for path in (
+            "xdg-desktop-portal/labwc-portals.conf",
+            "apt/apt.conf.d/99pi5-touch-home-display-manager",
+            "systemd/user/pi5-touch-home-speaker.service",
+            "systemd/user/waybar.service",
+        ):
+            self.assertIn(path, txt)
+        self.assertIn('readlink -- "$f"', txt)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1789,6 +1789,8 @@ sys_fingerprint() {
              "$SYS_ETC_DIR/modules-load.d/pi5-touch-home.conf" \
              "$SYS_ETC_DIR/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf" \
              "$SYS_ETC_DIR/sysctl.d/99-pi5-touch-home-waydroid.conf" \
+             "$SYS_ETC_DIR/xdg-desktop-portal/labwc-portals.conf" \
+             "$SYS_ETC_DIR/apt/apt.conf.d/99pi5-touch-home-display-manager" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-clock-guard.service" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-ssh-sync.service" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-recover.service" \
@@ -1797,8 +1799,14 @@ sys_fingerprint() {
              "$SYS_ETC_DIR/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-launcher.service" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bt-reconnect.service" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-speaker.service" \
+             "$SYS_ETC_DIR/systemd/user/waybar.service" \
              /boot/firmware/config.txt /boot/firmware/cmdline.txt; do
-        [ -f "$f" ] && printf '%s %s\n' "$f" "$(sha256sum < "$f" 2>/dev/null)"
+        if [ -L "$f" ]; then
+            printf '%s -> %s\n' "$f" "$(readlink -- "$f" 2>/dev/null || true)"
+        elif [ -f "$f" ]; then
+            printf '%s %s\n' "$f" "$(sha256sum < "$f" 2>/dev/null)"
+        fi
     done
     return 0
 }

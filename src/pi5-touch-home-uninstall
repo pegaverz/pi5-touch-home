@@ -316,6 +316,7 @@ rm -f /etc/modules-load.d/pi5-touch-home.conf
 if [ -L /etc/systemd/user/waybar.service ] &&
    [ "$(readlink /etc/systemd/user/waybar.service 2>/dev/null || true)" = /dev/null ]; then
     rm -f /etc/systemd/user/waybar.service
+    systemctl --machine="$U@" --user daemon-reload >/dev/null 2>&1 || true
 fi
 rm -f /etc/xdg-desktop-portal/labwc-portals.conf
 rmdir /etc/xdg-desktop-portal 2>/dev/null || true
@@ -373,16 +374,27 @@ fi
 
 echo "==> Felhasználói fájlok és projekt adatok törlése"
 # Futó panel-folyamatok leállítása (a program-fájlok törlése előtt)
+# Előbb az újraindító hurkok és systemd user szolgáltatások álljanak le, különben visszaindulnak
 systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
 systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
+systemctl --machine="$U@" --user stop pi5-touch-home-bt-reconnect.service >/dev/null 2>&1 || true
+pkill -u "$U" -f "$APP/launcher-watchdog.sh" 2>/dev/null || true
+pkill -u "$U" -f "while kill -0 .*$APP/" 2>/dev/null || true
 pkill -u "$U" -f "$APP/speaker.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/vnc_guard.py" 2>/dev/null || true
 pkill -u "$U" -x wayvnc 2>/dev/null || true
 pkill -u "$U" -f "$APP/launcher.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/safe_mode.py" 2>/dev/null || true
-pkill -u "$U" -f "$APP/launcher-watchdog.sh" 2>/dev/null || true
 pkill -u "$U" -f "$APP/keyclick.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/bt-reconnect.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/fullscreen_watch.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/osk_proxy.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/waybar_nav.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/android_sleep.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/waydroid_input.py" 2>/dev/null || true
+pkill -u "$U" -x lisgd 2>/dev/null || true
+# Biztonsági háló: minden más, még $APP alól futó folyamat
+pkill -u "$U" -f "$APP/" 2>/dev/null || true
 if [ -f "$H/.chromium-browser.init" ] && grep -q 'pi5-touch-home' "$H/.chromium-browser.init"; then
     rm -f "$H/.chromium-browser.init"
 fi
@@ -402,6 +414,9 @@ for _sq_sub in url email terminal; do
     rmdir "$H/.local/share/squeekboard/keyboards/$_sq_sub" 2>/dev/null || true
 done
 rm -f "$H/.pi5-touch-home-mode"
+if [ -d "$H/.local/share/themes/pi5-touch-home" ] && [ ! -L "$H/.local/share/themes/pi5-touch-home" ]; then
+    rm -rf -- "$H/.local/share/themes/pi5-touch-home"
+fi
 rm -rf "$H/.config/pi5-touch-home" \
        "$H/.cache/pi5-touch-home" \
        "$H/.cache/pi5-touch-home-test" \
