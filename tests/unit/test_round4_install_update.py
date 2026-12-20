@@ -59,7 +59,13 @@ class TestM12SetupAndConfig(unittest.TestCase):
                     "Suites: noble noble-updates\n"
                     "Components: main restricted\n"
                 )
-            # Nincs add-apt-repository a PATH-on → az ubuntu.sources atomi bővítése fut
+            # Mockolt, sikertelen add-apt-repository a PATH elején → rootként is az ubuntu.sources bővítés fut
+            fake_bin = os.path.join(d, "bin")
+            os.makedirs(fake_bin)
+            aar = os.path.join(fake_bin, "add-apt-repository")
+            with open(aar, "w", encoding="utf-8", newline="\n") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(aar, 0o755)
             script = (
                 "set -eEuo pipefail\n"
                 "warn() { echo \"WARN: $*\" >&2; }\n"
@@ -67,7 +73,7 @@ class TestM12SetupAndConfig(unittest.TestCase):
                 + "\nensure_universe_repo\n"
             )
             env = dict(os.environ, PTH_APT_SOURCES=os.path.join(d, "missing.list"),
-                       PTH_APT_SOURCES_D=sources_d, PATH="/usr/bin:/bin")
+                       PTH_APT_SOURCES_D=sources_d, PATH=fake_bin + ":/usr/bin:/bin")
             r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(ubuntu_src, encoding="utf-8") as f:
