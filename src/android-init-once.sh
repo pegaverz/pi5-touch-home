@@ -34,15 +34,41 @@ log() {
 
 write_status() {
     local st="$1" step="$2" err="$3" msg="$4"
-    python3 - "$APP" "$STATUS" "$st" "$step" "$MAX_TRIES" "$err" "$msg" <<'PY' 2>/dev/null || true
+    python3 - "$APP" "$STATUS" "$st" "$step" "$MAX_TRIES" "$err" "$msg" "$$" <<'PY' 2>/dev/null || true
 import sys
 sys.path.insert(0, sys.argv[1])
 import android_setup
-_, sp, st, step, mt, err, msg = sys.argv[1:8]
+_, sp, st, step, mt, err, msg, pid_s = sys.argv[1:9]
 android_setup.write_status(
     st, step=step, attempt=1, max_attempts=int(mt or 3),
-    error_code=err, message=msg, status_path=sp,
+    error_code=err, message=msg, status_path=sp, pid=int(pid_s or 0) or None,
 )
+PY
+}
+
+on_unexpected_exit() {
+    local rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ -f "$CANCEL" ] || [ -f "$DELETING" ] || [ -f "$DISABLED" ]; then
+        return 0
+    fi
+    # Csak akkor írunk process_died hibát, ha az állapotfájl még futónak mutatja a folyamatot
+    python3 - "$APP" "$STATUS" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import android_setup
+sp = sys.argv[2]
+cur = android_setup.read_status(sp)
+if isinstance(cur, dict) and cur.get("state") in ("waiting_net", "running", "stalled"):
+    android_setup.write_status(
+        "failed", step="", attempt=int(cur.get("attempt") or 1),
+        max_attempts=int(cur.get("max_attempts") or 3),
+        downloaded=int(cur.get("downloaded") or 0),
+        total=int(cur.get("total") or 0),
+        error_code="process_died",
+        message="A letöltő folyamat váratlanul leállt",
+        status_path=sp,
+    )
 PY
 }
 
@@ -85,6 +111,7 @@ if command -v flock >/dev/null 2>&1; then
     exec 8>>"$SETUP_LOCK"
     flock -n 8 || { log "Már fut egy Android-telepítő vagy -törlő művelet."; exit 75; }
 fi
+trap on_unexpected_exit EXIT
 
 U="$(head -n1 "$PENDING" | tr -d '\r\n')"
 if [[ ! "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || [ "$U" = "root" ]; then

@@ -4,6 +4,7 @@
 GTK nélkül importálható és tesztelhető (homokozóban helyi HTTP-szerverrel és valódi
 csatolással). A root segéd csak rögzített alparancsokon keresztül hívja.
 """
+import errno
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import stat
 import sys
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,6 +61,9 @@ STEP_LABELS = {
 ERROR_MESSAGES = {
     "no_net": "Nincs internetkapcsolat",
     "no_space": "Kevés a szabad tárhely az Android letöltéséhez",
+    "io_error": "Írási hiba történt a letöltés közben",
+    "process_died": "A letöltő folyamat váratlanul leállt",
+    "delete_interrupted": "A törlés félbeszakadt",
     "server_error": "A letöltési szerver nem elérhető",
     "bad_checksum": "Hibás letöltés (az ellenőrzőösszeg nem egyezik)",
     "bad_archive": "Hibás letöltés (a csomag nem csomagolható ki)",
@@ -77,14 +82,20 @@ DEFAULT_NET_WAIT_S = 90
 STALL_WARN_S = 60.0
 STALL_ABORT_S = 180.0
 SOCKET_TIMEOUT_S = 15.0
+RECONNECT_INITIAL_S = 2.0
+RECONNECT_MAX_S = 15.0
+MIN_PROGRESS_RESET_BYTES = 1024
 STATUS_INTERVAL_S = 2.0
 CHUNK_SIZE = 128 * 1024
-MIN_FREE_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB minimum biztonsági ráhagyás
+EXTRACTED_MIN_BYTES = int(3.2 * 1024 * 1024 * 1024)  # ~3,2 GiB (system.img + vendor.img)
+SPACE_MARGIN_BYTES = 1024 * 1024 * 1024  # 1 GiB biztonsági ráhagyás
+MIN_FREE_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB minimum szabad hely
 USER_AGENT = "pi5-touch-home"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _HEX_RE = re.compile(r"^[0-9a-f]+$", re.I)
 
 _STOP_REQUESTED = False
+_ACTIVE_STATES = ("waiting_net", "running", "stalled", "deleting")
 
 
 def _handle_stop(_sig, _frame):
@@ -135,6 +146,72 @@ def atomic_write_json(path, data, mode=0o644):
         raise
 
 
+def is_pid_alive(pid, expected_tokens=None):
+    """Ellenőrzi, hogy a megadott PID valóban fut-e (nem zombi és nem újrahasznált PID).
+
+    Nem-root felhasználóból root folyamat ellenőrzésekor a /proc/<pid> létezéséből
+    és a cmdline tartalmából dolgozik; EPERM esetén élőnek tekinti."""
+    try:
+        p = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if p <= 0:
+        return False
+    proc_dir = f"/proc/{p}"
+    if os.path.isdir("/proc"):
+        if not os.path.exists(proc_dir):
+            return False
+        try:
+            with open(os.path.join(proc_dir, "stat"), encoding="utf-8", errors="replace") as f:
+                stat_txt = f.read()
+            rparen = stat_txt.rfind(")")
+            if rparen != -1:
+                fields = stat_txt[rparen + 2:].split()
+                if fields and fields[0] == "Z":
+                    return False
+        except FileNotFoundError:
+            return False
+        except OSError:
+            pass
+        if expected_tokens:
+            try:
+                with open(os.path.join(proc_dir, "cmdline"), "rb") as f:
+                    cmd = f.read().decode("utf-8", errors="replace").lower()
+                if cmd and not any(tok.lower() in cmd for tok in expected_tokens):
+                    return False
+            except FileNotFoundError:
+                return False
+            except OSError:
+                pass
+        return True
+    try:
+        os.kill(p, 0)
+        return True
+    except PermissionError:
+        return True
+    except (ProcessLookupError, OSError):
+        return False
+
+
+def effective_status(info, expected_tokens=("android_setup", "android-init-once")):
+    """Ha az állapotfájl futást jelez, de a benne lévő PID már nem él, végleges hibát ad."""
+    if not isinstance(info, dict):
+        return info
+    st = info.get("state") or ""
+    if st in ("waiting_net", "running", "stalled"):
+        pid = info.get("pid")
+        if pid is not None and not is_pid_alive(pid, expected_tokens=expected_tokens):
+            out = dict(info)
+            out["state"] = "failed"
+            out["stalled"] = False
+            out["speed_bps"] = 0
+            out["eta_sec"] = None
+            out["error_code"] = "process_died"
+            out["message"] = ERROR_MESSAGES["process_died"]
+            return out
+    return info
+
+
 def write_status(
     state,
     step="",
@@ -148,6 +225,7 @@ def write_status(
     error_code="",
     message="",
     status_path=None,
+    pid=None,
 ):
     sp = status_path if status_path is not None else STATUS_FILE
     dl = max(0, int(downloaded or 0))
@@ -163,6 +241,14 @@ def write_status(
             message = f"{step_lbl}…"
         else:
             message = "Android előkészítése…"
+    eff_pid = None
+    if pid is not None:
+        try:
+            eff_pid = int(pid)
+        except (TypeError, ValueError):
+            eff_pid = None
+    elif str(state) in _ACTIVE_STATES:
+        eff_pid = os.getpid()
     data = {
         "state": str(state),
         "step": str(step),
@@ -179,6 +265,8 @@ def write_status(
         "message": str(message),
         "ts": int(time.time()),
     }
+    if eff_pid is not None and eff_pid > 0:
+        data["pid"] = eff_pid
     try:
         atomic_write_json(sp, data, mode=0o644)
     except OSError:
@@ -348,8 +436,10 @@ def parse_ota_entry(data):
     return url, digest, size, dt, fname
 
 
-def check_free_space(target_dir, required_bytes=0, min_free=MIN_FREE_BYTES):
-    """Ellenőrzi a szabad tárhelyet. Ha kevés, DownloadError('no_space')."""
+def check_free_space(target_dir, required_bytes=0, min_free=MIN_FREE_BYTES,
+                     extracted_bytes=None, already_downloaded=0):
+    """Ellenőrzi a szabad tárhelyet (zip-ek + kicsomagolt képek + ráhagyás).
+    Ha kevés, DownloadError('no_space')."""
     check_path = target_dir
     while check_path and not os.path.exists(check_path):
         parent = os.path.dirname(check_path)
@@ -359,7 +449,21 @@ def check_free_space(target_dir, required_bytes=0, min_free=MIN_FREE_BYTES):
     if not check_path:
         check_path = "/"
     usage = shutil.disk_usage(check_path)
-    need = max(int(min_free), int(required_bytes * 2.2))
+    req = max(0, int(required_bytes or 0))
+    already = max(0, int(already_downloaded or 0))
+    remaining_zip = max(0, req - already)
+    mf = max(0, int(min_free or 0))
+    if mf >= MIN_FREE_BYTES:
+        if req > 0:
+            est_ext = int(extracted_bytes) if extracted_bytes is not None else max(
+                EXTRACTED_MIN_BYTES, int(req * 2.4)
+            )
+            need = max(mf, remaining_zip + est_ext + SPACE_MARGIN_BYTES)
+        else:
+            need = mf
+    else:
+        est_ext = int(extracted_bytes) if extracted_bytes is not None else int(req * 2.4)
+        need = max(mf, remaining_zip + est_ext)
     if usage.free < need:
         raise DownloadError(
             "no_space",
@@ -388,11 +492,44 @@ def verify_sha256(path, expected_hex, cancel_file=None):
     return True
 
 
+def _parse_content_range(header_val):
+    """Visszaad: (start, end, total) vagy (None, None, 0)."""
+    if not header_val:
+        return None, None, 0
+    m = re.match(r"^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", str(header_val), re.I)
+    if not m:
+        return None, None, 0
+    start = int(m.group(1))
+    end = int(m.group(2))
+    total = int(m.group(3)) if m.group(3).isdigit() else 0
+    return start, end, total
+
+
 def _parse_content_range_total(header_val):
+    _s, _e, tot = _parse_content_range(header_val)
+    if tot:
+        return tot
     if not header_val:
         return 0
     m = re.search(r"/(\d+)\s*$", str(header_val).strip())
     return int(m.group(1)) if m else 0
+
+
+def _interruptible_sleep(seconds, cancel_file=None, sleep_fn=time.sleep, step=0.2):
+    """Megszakítható alvás közel nulla processzorterheléssel."""
+    rem = max(0.0, float(seconds))
+    while rem > 0:
+        if is_stop_requested(cancel_file):
+            raise DownloadError("cancelled")
+        dt = min(rem, step)
+        sleep_fn(dt)
+        rem -= dt
+
+
+def _io_error_from_os(exc, ctx="Fájlírás"):
+    if getattr(exc, "errno", None) == errno.ENOSPC:
+        return DownloadError("no_space", "Betelt a tárhely a letöltés vagy kicsomagolás közben")
+    return DownloadError("io_error", f"{ctx} hiba: {exc}")
 
 
 def download_file(
@@ -410,9 +547,19 @@ def download_file(
     socket_timeout_s=SOCKET_TIMEOUT_S,
     status_interval_s=STATUS_INTERVAL_S,
     chunk_size=CHUNK_SIZE,
+    reconnect_initial_s=RECONNECT_INITIAL_S,
+    reconnect_max_s=RECONNECT_MAX_S,
+    min_progress_bytes=None,
     now_fn=time.monotonic,
+    sleep_fn=time.sleep,
 ):
-    """Letölt egy fájlt Range-folytatással, elakadás-figyeléssel és ~2 mp-es állapotfrissítéssel."""
+    """Letölt egy fájlt Range-folytatással, valódi újracsatlakozással időtúllépéskor,
+    elakadás-figyeléssel és ~2 mp-es állapotfrissítéssel.
+
+    Időtúllépés vagy hálózati szakadás után a kapcsolatot azonnal lezárja, rövid,
+    növekvő várakozás után (közel 0% CPU) új kapcsolattal folytatja Range-kéréssel.
+    Új próbálkozásra (DownloadError('stalled')) csak akkor dob hibát, ha stall_abort_s
+    ideig érdemben nem érkezett adat."""
     os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
     part_path = dest_path + ".part"
     if os.path.isfile(dest_path) and expected_sha256:
@@ -427,123 +574,220 @@ def download_file(
         except DownloadError as e:
             if e.code == "cancelled":
                 raise
-            try:
-                os.unlink(dest_path)
-            except OSError:
-                pass
+            _safe_unlink(dest_path)
 
-    resume_from = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-    headers = {"User-Agent": USER_AGENT}
-    if resume_from > 0:
-        headers["Range"] = f"bytes={resume_from}-"
+    downloaded = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+    expected_total = max(0, int(known_total or 0))
+    total = expected_total
+    start_ts = now_fn()
+    start_bytes = downloaded
+    last_data_ts = start_ts
+    last_status_ts = 0.0
+    stalled = False
+    backoff = max(0.05, float(reconnect_initial_s))
+    max_backoff = max(backoff, float(reconnect_max_s))
+    high_water_bytes = downloaded
+    bytes_since_progress = 0
+    progress_thresh = (
+        int(min_progress_bytes)
+        if min_progress_bytes is not None
+        else min(MIN_PROGRESS_RESET_BYTES, max(1, int(chunk_size)))
+    )
 
-    req = urllib.request.Request(url, headers=headers)  # noqa: S310
-    resp = None
-    try:
+    def _wait_and_reconnect(reason_exc=None, err_code="stalled"):
+        nonlocal stalled, last_status_ts, backoff
+        if is_stop_requested(cancel_file):
+            raise DownloadError("cancelled")
+        now = now_fn()
+        silent = now - last_data_ts
+        if silent >= stall_abort_s:
+            if err_code == "no_net" and reason_exc is not None:
+                raise DownloadError("no_net", str(reason_exc)) from reason_exc
+            raise DownloadError("stalled") from reason_exc
+        if silent >= stall_warn_s and not stalled:
+            stalled = True
+            write_status(
+                "stalled", step=step, attempt=attempt, max_attempts=max_attempts,
+                downloaded=downloaded, total=total, speed_bps=0, eta_sec=None,
+                stalled=True, status_path=status_path,
+            )
+            last_status_ts = now
+        wait_s = min(backoff, max(0.05, stall_abort_s - silent))
+        _interruptible_sleep(wait_s, cancel_file=cancel_file, sleep_fn=sleep_fn)
+        backoff = min(max_backoff, backoff * 1.8)
+
+    while True:
+        if is_stop_requested(cancel_file):
+            raise DownloadError("cancelled")
+        resume_from = downloaded
+        headers = {"User-Agent": USER_AGENT}
+        if resume_from > 0:
+            headers["Range"] = f"bytes={resume_from}-"
+
+        req = urllib.request.Request(url, headers=headers)  # noqa: S310
+        resp = None
+        retry_needed = False
+        retry_exc = None
+        retry_code = "stalled"
         try:
-            resp = urllib.request.urlopen(req, timeout=socket_timeout_s)  # noqa: S310  # nosec B310
-        except urllib.error.HTTPError as e:
-            if e.code == 416 and resume_from > 0:
-                # Lehet, hogy már teljes a .part fájl
-                if known_total and resume_from == known_total:
-                    os.replace(part_path, dest_path)
-                    if expected_sha256:
-                        verify_sha256(dest_path, expected_sha256, cancel_file=cancel_file)
-                    return dest_path
-                # Különben elölről
-                try:
-                    os.unlink(part_path)
-                except OSError:
-                    pass
-                resume_from = 0
-                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})  # noqa: S310
-                resp = urllib.request.urlopen(req, timeout=socket_timeout_s)  # noqa: S310  # nosec B310
-            elif e.code >= 400:
-                raise DownloadError("server_error", f"HTTP {e.code}") from e
-            else:
-                raise DownloadError("server_error", f"HTTP {e.code}") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise DownloadError("no_net", str(e)) from e
-
-        code = getattr(resp, "status", 200)
-        if code == 206 and resume_from > 0:
-            mode = "ab"
-            downloaded = resume_from
-            total = _parse_content_range_total(resp.headers.get("Content-Range")) or known_total
-        else:
-            mode = "wb"
-            downloaded = 0
             try:
-                cl = int(resp.headers.get("Content-Length") or 0)
-            except (TypeError, ValueError):
-                cl = 0
-            total = cl or known_total
-
-        start_ts = now_fn()
-        start_bytes = downloaded
-        last_data_ts = start_ts
-        last_status_ts = 0.0
-        stalled = False
-
-        write_status(
-            "running", step=step, attempt=attempt, max_attempts=max_attempts,
-            downloaded=downloaded, total=total, speed_bps=0, eta_sec=None,
-            stalled=False, status_path=status_path,
-        )
-        last_status_ts = start_ts
-
-        with open(part_path, mode) as out_f:
-            while True:
-                if is_stop_requested(cancel_file):
-                    raise DownloadError("cancelled")
-                try:
-                    chunk = resp.read(chunk_size)
-                except (TimeoutError, OSError) as e:
-                    now = now_fn()
-                    silent = now - last_data_ts
-                    if silent >= stall_abort_s:
-                        raise DownloadError("stalled") from e
-                    if silent >= stall_warn_s and not stalled:
-                        stalled = True
-                        write_status(
-                            "stalled", step=step, attempt=attempt, max_attempts=max_attempts,
-                            downloaded=downloaded, total=total, speed_bps=0, eta_sec=None,
-                            stalled=True, status_path=status_path,
-                        )
-                        last_status_ts = now
+                resp = urllib.request.urlopen(req, timeout=socket_timeout_s)  # noqa: S310  # nosec B310
+            except urllib.error.HTTPError as e:
+                if e.code == 416 and resume_from > 0:
+                    if expected_total and resume_from == expected_total:
+                        try:
+                            os.replace(part_path, dest_path)
+                        except OSError as oe:
+                            raise _io_error_from_os(oe, "Átnevezés") from oe
+                        if expected_sha256:
+                            verify_sha256(dest_path, expected_sha256, cancel_file=cancel_file)
+                        return dest_path
+                    _safe_unlink(part_path)
+                    downloaded = 0
+                    start_bytes = 0
+                    start_ts = now_fn()
+                    bytes_since_progress = 0
                     continue
+                raise DownloadError("server_error", f"HTTP {e.code}") from e
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                retry_needed = True
+                retry_exc = e
+                retry_code = "no_net"
+            else:
+                code = getattr(resp, "status", 200)
+                if code == 206 and resume_from > 0:
+                    cr_start, _cr_end, cr_total = _parse_content_range(resp.headers.get("Content-Range"))
+                    if cr_start is None or cr_start != resume_from:
+                        # A tartomány nem egyezik: elölről kezdjük, ne korrumpáljuk a fájlt
+                        _safe_unlink(part_path)
+                        downloaded = 0
+                        start_bytes = 0
+                        start_ts = now_fn()
+                        bytes_since_progress = 0
+                        continue
+                    if expected_total > 0 and cr_total > 0 and cr_total != expected_total:
+                        # Megváltozott a fájl mérete a szerveren: elölről kezdjük
+                        _safe_unlink(part_path)
+                        downloaded = 0
+                        start_bytes = 0
+                        start_ts = now_fn()
+                        expected_total = cr_total
+                        total = cr_total
+                        bytes_since_progress = 0
+                        continue
+                    mode = "ab"
+                    downloaded = resume_from
+                    if cr_total > 0:
+                        total = cr_total
+                        expected_total = cr_total
+                else:
+                    mode = "wb"
+                    if resume_from > 0:
+                        # A szerver nem támogatja a Range-t: elölről írjuk a .part fájlt
+                        downloaded = 0
+                        start_bytes = 0
+                        start_ts = now_fn()
+                        bytes_since_progress = 0
+                    try:
+                        cl = int(resp.headers.get("Content-Length") or 0)
+                    except (TypeError, ValueError):
+                        cl = 0
+                    if cl > 0:
+                        total = cl
+                        if expected_total == 0:
+                            expected_total = cl
+                    else:
+                        total = expected_total
 
-                now = now_fn()
-                if not chunk:
-                    break
-                out_f.write(chunk)
-                downloaded += len(chunk)
-                last_data_ts = now
-                if stalled:
-                    stalled = False
-
-                if (now - last_status_ts) >= status_interval_s:
-                    elapsed = max(0.001, now - start_ts)
-                    spd = (downloaded - start_bytes) / elapsed
-                    eta = ((total - downloaded) / spd) if (total > downloaded and spd > 100) else None
+                now0 = now_fn()
+                if last_status_ts == 0.0:
                     write_status(
                         "running", step=step, attempt=attempt, max_attempts=max_attempts,
-                        downloaded=downloaded, total=total, speed_bps=spd, eta_sec=eta,
+                        downloaded=downloaded, total=total, speed_bps=0, eta_sec=None,
                         stalled=False, status_path=status_path,
                     )
-                    last_status_ts = now
-            out_f.flush()
-    finally:
-        if resp is not None:
-            try:
-                resp.close()
-            except OSError:
-                pass
+                    last_status_ts = now0
 
-    if total > 0 and downloaded < total:
-        raise DownloadError("stalled", f"A letöltés félbeszakadt ({format_bytes(downloaded)} / {format_bytes(total)})")
+                try:
+                    out_f = open(part_path, mode)  # noqa: SIM115
+                except OSError as oe:
+                    raise _io_error_from_os(oe, "Fájlmegnyitás") from oe
+                try:
+                    while True:
+                        if is_stop_requested(cancel_file):
+                            raise DownloadError("cancelled")
+                        try:
+                            # read1(): azonnal visszaadja a már megérkezett bájtokat, így
+                            # egy későbbi socket-időtúllépés nem veszíti el a pufferelt részt.
+                            read_fn = getattr(resp, "read1", resp.read)
+                            chunk = read_fn(chunk_size)
+                        except (TimeoutError, OSError) as e:
+                            retry_needed = True
+                            retry_exc = e
+                            retry_code = "stalled"
+                            break
 
-    os.replace(part_path, dest_path)
+                        now = now_fn()
+                        if not chunk:
+                            break
+                        try:
+                            out_f.write(chunk)
+                        except OSError as oe:
+                            raise _io_error_from_os(oe, "Fájlírás") from oe
+                        downloaded += len(chunk)
+                        if downloaded > high_water_bytes:
+                            bytes_since_progress += downloaded - high_water_bytes
+                            high_water_bytes = downloaded
+                            if bytes_since_progress >= progress_thresh:
+                                last_data_ts = now
+                                bytes_since_progress = 0
+                                backoff = max(0.05, float(reconnect_initial_s))
+                                if stalled:
+                                    stalled = False
+
+                        if (now - last_status_ts) >= status_interval_s:
+                            elapsed = max(0.001, now - start_ts)
+                            spd = (downloaded - start_bytes) / elapsed
+                            eta = ((total - downloaded) / spd) if (total > downloaded and spd > 100) else None
+                            write_status(
+                                "running", step=step, attempt=attempt, max_attempts=max_attempts,
+                                downloaded=downloaded, total=total, speed_bps=spd, eta_sec=eta,
+                                stalled=False, status_path=status_path,
+                            )
+                            last_status_ts = now
+                    try:
+                        out_f.flush()
+                    except OSError as oe:
+                        raise _io_error_from_os(oe, "Fájlírás") from oe
+                finally:
+                    try:
+                        out_f.close()
+                    except OSError as oe:
+                        raise _io_error_from_os(oe, "Fájllezárás") from oe
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except OSError:
+                    pass
+
+        if retry_needed:
+            _wait_and_reconnect(retry_exc, err_code=retry_code)
+            continue
+
+        if total > 0 and downloaded < total:
+            # Korai EOF (szakadt kapcsolat): várunk és új kapcsolattal folytatjuk Range-kéréssel
+            _wait_and_reconnect(
+                DownloadError("stalled", f"A letöltés félbeszakadt ({format_bytes(downloaded)} / {format_bytes(total)})"),
+                err_code="stalled",
+            )
+            continue
+        break
+
+    try:
+        os.replace(part_path, dest_path)
+    except OSError as oe:
+        raise _io_error_from_os(oe, "Átnevezés") from oe
     write_status(
         "running", step=step, attempt=attempt, max_attempts=max_attempts,
         downloaded=downloaded, total=max(total, downloaded), speed_bps=0, eta_sec=0,
@@ -579,16 +823,13 @@ def extract_image_from_zip(zip_path, expected_member, out_dir, cancel_file=None)
         os.chmod(tmp_target, 0o644)
         os.replace(tmp_target, target)
     except zipfile.BadZipFile as e:
-        try:
-            os.unlink(tmp_target)
-        except OSError:
-            pass
+        _safe_unlink(tmp_target)
         raise DownloadError("bad_archive", "Sérült zip csomag") from e
+    except OSError as e:
+        _safe_unlink(tmp_target)
+        raise _io_error_from_os(e, "Kicsomagolás") from e
     except BaseException:
-        try:
-            os.unlink(tmp_target)
-        except OSError:
-            pass
+        _safe_unlink(tmp_target)
         raise
     return target
 
@@ -660,10 +901,21 @@ def run_download_and_extract(
                          message="Letöltési adatok lekérése…", status_path=status_path)
             sys_url, sys_sha, sys_sz, sys_dt, sys_fn = parse_ota_entry(fetch_json_fn(sys_ota))
             ven_url, ven_sha, ven_sz, ven_dt, ven_fn = parse_ota_entry(fetch_json_fn(ven_ota))
-            check_free_space(wd, required_bytes=(sys_sz + ven_sz), min_free=min_free_bytes)
-
             sys_zip = os.path.join(cache_dir, sys_fn)
             ven_zip = os.path.join(cache_dir, ven_fn)
+            already = 0
+            for p in (sys_zip, sys_zip + ".part", ven_zip, ven_zip + ".part"):
+                if os.path.isfile(p):
+                    try:
+                        already += os.path.getsize(p)
+                    except OSError:
+                        pass
+            check_free_space(
+                wd,
+                required_bytes=(sys_sz + ven_sz),
+                min_free=min_free_bytes,
+                already_downloaded=min(already, sys_sz + ven_sz),
+            )
 
             log_line(f"Rendszer letöltése ({attempt}/{max_tries}): {sys_fn}", log_path)
             download_file(
@@ -716,9 +968,9 @@ def run_download_and_extract(
                 write_status("cancelled", step="", attempt=attempt, max_attempts=max_tries,
                              error_code="cancelled", status_path=status_path)
                 raise
-            if e.code == "no_space":
+            if e.code in ("no_space", "io_error"):
                 write_status("failed", step="", attempt=attempt, max_attempts=max_tries,
-                             error_code="no_space", message=e.detail, status_path=status_path)
+                             error_code=e.code, message=e.detail, status_path=status_path)
                 raise
             if attempt < max_tries:
                 sleep_fn(retry_sleep)
@@ -727,6 +979,19 @@ def run_download_and_extract(
                          error_code=e.code, message=ERROR_MESSAGES.get(e.code, e.detail),
                          status_path=status_path)
             raise
+        except OSError as e:
+            de = _io_error_from_os(e, "Letöltés")
+            log_line(f"Váratlan fájlhiba ({attempt}/{max_tries}): {de.code} – {de.detail}", log_path)
+            write_status("failed", step="", attempt=attempt, max_attempts=max_tries,
+                         error_code=de.code, message=de.detail, status_path=status_path)
+            raise de from e
+        except Exception as e:
+            log_line(f"Váratlan hiba ({attempt}/{max_tries}): {e}\n{traceback.format_exc()}", log_path)
+            write_status("failed", step="", attempt=attempt, max_attempts=max_tries,
+                         error_code="server_error",
+                         message=f"Váratlan hiba a letöltés közben: {e}",
+                         status_path=status_path)
+            raise DownloadError("server_error", str(e)) from e
     if last_err is not None:
         raise last_err
     raise DownloadError("server_error")
@@ -947,9 +1212,19 @@ def delete_android_files(
                 raise DownloadError("mount_busy", "A Könyvtár a törlendő útvonal alatt van")
 
     freed = 0
-    for target in (wd, ex, wd_data):
-        if os.path.lexists(target):
-            freed += safe_rmtree_nofollow(target, mountinfo_path=mountinfo_path)
+    started_delete = False
+    try:
+        for target in (wd, ex, wd_data):
+            if os.path.lexists(target):
+                started_delete = True
+                freed += safe_rmtree_nofollow(target, mountinfo_path=mountinfo_path)
+    except Exception as e:
+        if started_delete:
+            raise DownloadError(
+                "delete_interrupted",
+                f"A törlés részben futott le, majd megszakadt ({e}) – kattints a Törlés folytatására",
+            ) from e
+        raise
 
     # Felhasználói Android .desktop ikonok (csak waydroid.*.desktop, nem symlink)
     apps_dir = os.path.join(uh, ".local", "share", "applications")
@@ -1047,6 +1322,12 @@ def main(argv):
                 return 130
             print(f"{e.code}: {e.detail}", file=sys.stderr)
             return 1
+        except Exception as e:
+            log_line(f"Kezeletlen hiba a letöltőben: {e}\n{traceback.format_exc()}")
+            write_status("failed", step="", error_code="io_error",
+                         message=f"Váratlan hiba: {e}")
+            print(f"io_error: {e}", file=sys.stderr)
+            return 1
     if cmd == "estimate":
         uh = argv[2] if len(argv) >= 3 else ""
         if not uh or not os.path.isabs(uh):
@@ -1066,7 +1347,7 @@ def main(argv):
             return 0
         except DownloadError as e:
             print(f"{e.code}: {e.detail}", file=sys.stderr)
-            return 2
+            return 3 if e.code == "delete_interrupted" else 2
     if cmd == "mounts-under":
         if len(argv) < 3:
             return 64

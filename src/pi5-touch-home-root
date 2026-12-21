@@ -3231,7 +3231,13 @@ android-library-probe)
 android-init-start)
     [ "$#" -le 2 ] || { echo "használat: pi5-touch-home-root android-init-start [USER]" >&2; exit 64; }
     [ "$(id -u)" -eq 0 ] || exit 1
-    [ -f "$STATE/android-deleting" ] && { echo "az Android törlése még folyamatban van" >&2; exit 75; }
+    if [ -f "$STATE/android-deleting" ]; then
+        DEL_PID="$(head -n1 "$STATE/android-deleting" 2>/dev/null | tr -d ' \t\r\n')"
+        if [[ "$DEL_PID" =~ ^[0-9]+$ ]] && kill -0 "$DEL_PID" 2>/dev/null; then
+            echo "az Android törlése még folyamatban van" >&2; exit 75
+        fi
+        echo "a korábbi Android-törlés félbeszakadt – előbb folytasd a törlést" >&2; exit 75
+    fi
     U_AI="$(resolve_target_user "${2:-}")" || exit $?
     ssh_user_home "$U_AI" >/dev/null || exit $?
     [ -f "$APP_DIR/android-init-once.sh" ] && [ -f "$APP_DIR/android_setup.py" ] || {
@@ -3240,16 +3246,41 @@ android-init-start)
     install -d -m 755 "$STATE"
     rm -f "$STATE/android-disabled" "$STATE/android-init-cancel"
     printf '%s\n' "$U_AI" | atomic_put "$STATE/android-init-pending" 644 || exit 2
-    if command -v "$SYSRUN" >/dev/null 2>&1; then
-        "$SYSCTL" stop pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
-        "$SYSCTL" reset-failed pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
-        "$SYSRUN" --unit=pi5-touch-home-android-init-manual --collect \
-            --property=Type=exec --property=Restart=no \
-            /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 || {
-                nohup /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 </dev/null &
-            }
-    else
-        nohup /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 </dev/null &
+    # Újraindítás után is folytatódjon a gombbal indított letöltés (megszakítás/törlés törli!)
+    AI_UNIT="${PTH_ANDROID_INIT_UNIT:-/etc/systemd/system/pi5-touch-home-android-init.service}"
+    install -d -m 755 "$(dirname "$AI_UNIT")"
+    cat > "$AI_UNIT" <<EOF
+[Unit]
+Description=Pi5 Touch Home: Android (Waydroid) letoltes es beallitas folytatasa
+ConditionPathExists=$STATE/android-init-pending
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$APP_DIR/android-init-once.sh
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "$AI_UNIT"
+    if [ "$AI_UNIT" = "/etc/systemd/system/pi5-touch-home-android-init.service" ] && command -v "$SYSCTL" >/dev/null 2>&1; then
+        "$SYSCTL" daemon-reload >/dev/null 2>&1 || true
+        "$SYSCTL" enable pi5-touch-home-android-init.service >/dev/null 2>&1 || true
+    fi
+    if [ "${PTH_ANDROID_NO_SPAWN:-0}" != 1 ]; then
+        if command -v "$SYSRUN" >/dev/null 2>&1; then
+            "$SYSCTL" stop pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
+            "$SYSCTL" reset-failed pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
+            "$SYSRUN" --unit=pi5-touch-home-android-init-manual --collect \
+                --property=Type=exec --property=Restart=no \
+                /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 || {
+                    nohup /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 </dev/null &
+                }
+        else
+            nohup /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 </dev/null &
+        fi
     fi
     echo "started"
     ;;
@@ -3261,8 +3292,12 @@ android-init-cancel)
     chmod 644 "$STATE/android-init-cancel"
     rm -f "$STATE/android-init-pending"
     pkill -TERM -f "$APP_DIR/android_setup.py download" 2>/dev/null || true
+    AI_UNIT="${PTH_ANDROID_INIT_UNIT:-/etc/systemd/system/pi5-touch-home-android-init.service}"
     "$SYSCTL" stop pi5-touch-home-android-init.service >/dev/null 2>&1 || true
     "$SYSCTL" stop pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
+    "$SYSCTL" disable pi5-touch-home-android-init.service >/dev/null 2>&1 || true
+    rm -f "$AI_UNIT"
+    "$SYSCTL" daemon-reload >/dev/null 2>&1 || true
     if [ -f "$APP_DIR/android_setup.py" ]; then
         python3 - "$APP_DIR" "$STATE/android-init.status" <<'PY' >/dev/null 2>&1 || true
 import sys
@@ -3290,23 +3325,36 @@ android-delete)
     if [ ! -f "$APP_DIR/android_setup.py" ] || [ -L "$APP_DIR/android_setup.py" ]; then
         echo "hiányzik a biztonságos Android-törlő segéd" >&2; exit 2
     fi
+    SETUP_LOCK="${PTH_ANDROID_SETUP_LOCK:-/run/pi5-touch-home-android-setup.lock}"
+    AI_UNIT="${PTH_ANDROID_INIT_UNIT:-/etc/systemd/system/pi5-touch-home-android-init.service}"
     wd_lock 30 || { echo "az Android épp foglalt – próbáld újra pillanatok múlva" >&2; exit 75; }
     install -d -m 755 "$STATE"
-    date '+%F %T' | atomic_put "$STATE/android-deleting" 644 || exit 2
-    python3 - "$APP_DIR" "$STATE/android-init.status" <<'PY' >/dev/null 2>&1 || true
-import sys
-sys.path.insert(0, sys.argv[1])
-import android_setup
-android_setup.write_status("deleting", step="deleting", message="Android törlése…", status_path=sys.argv[2])
-PY
-    # 1. Futó letöltés / telepítő leállítása
+    # 1. Futó letöltés / telepítő leállítása ÉS közös zár megszerzése (nem csak sleep 1!)
     : > "$STATE/android-init-cancel"
+    chmod 644 "$STATE/android-init-cancel"
     rm -f "$STATE/android-init-pending"
     pkill -TERM -f "$APP_DIR/android_setup.py download" 2>/dev/null || true
     "$SYSCTL" stop pi5-touch-home-android-init.service >/dev/null 2>&1 || true
     "$SYSCTL" stop pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
     "$SYSCTL" disable pi5-touch-home-android-init.service >/dev/null 2>&1 || true
-    sleep 1
+    rm -f "$AI_UNIT"
+    "$SYSCTL" daemon-reload >/dev/null 2>&1 || true
+    if command -v flock >/dev/null 2>&1; then
+        exec 8>>"$SETUP_LOCK"
+        flock -w 20 8 || {
+            echo "a letöltő folyamat még nem állt le – próbáld újra néhány másodperc múlva" >&2
+            exit 75
+        }
+    fi
+    # Csak a közös zár alatt írjuk ki az android-deleting jelzőt (PID az 1. sorban)
+    printf '%s\n%s\n' "$$" "$(date '+%F %T')" | atomic_put "$STATE/android-deleting" 644 || exit 2
+    python3 - "$APP_DIR" "$STATE/android-init.status" "$$" <<'PY' >/dev/null 2>&1 || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import android_setup
+android_setup.write_status("deleting", step="deleting", message="Android törlése…",
+                           status_path=sys.argv[2], pid=int(sys.argv[3]))
+PY
     # 2. Android munkamenet és konténer leállítása
     android_input_daemon_stop "$U_AD" || true
     android_media_scan_stop || true
@@ -3319,14 +3367,28 @@ PY
     # 3. Könyvtár biztonságos leválasztása (MNT_DETACH / umount -l NÉLKÜL!)
     android_umount_library "$U_AD" "$UH_AD" >/dev/null 2>&1 || true
     # 4. Fail-closed csatolás-ellenőrzés + symlink-védett törlés
-    if DEL_OUT="$(python3 "$APP_DIR/android_setup.py" delete "$UH_AD" "$UH_AD/Könyvtár" 2>&1)"; then
+    DEL_OUT="$(python3 "$APP_DIR/android_setup.py" delete "$UH_AD" "$UH_AD/Könyvtár" 2>&1)"
+    DEL_RC=$?
+    if [ "$DEL_RC" -eq 0 ]; then
         rm -f "$STATE/android-deleting"
-        rm -f /etc/systemd/system/pi5-touch-home-android-init.service
+        rm -f "$AI_UNIT"
         "$SYSCTL" daemon-reload >/dev/null 2>&1 || true
         echo "$DEL_OUT"
         exit 0
+    elif [ "$DEL_RC" -eq 3 ]; then
+        # Részleges törlés már megtörtént: meghagyjuk az android-deleting jelzőt (félbeszakadt),
+        # hogy a felület a "Törlés folytatása" gombot mutassa, és ne állítsuk, hogy semmi nem törlődött!
+        python3 - "$APP_DIR" "$STATE/android-init.status" "$DEL_OUT" <<'PY' >/dev/null 2>&1 || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import android_setup
+android_setup.write_status("failed", step="", error_code="delete_interrupted",
+                           message=sys.argv[3].strip(), status_path=sys.argv[2])
+PY
+        echo "$DEL_OUT" >&2
+        exit 3
     else
-        # Csatolás maradt vagy hiba: a jelzőt levesszük, hogy a hiba látszódjon, de SEMMIT nem töröltünk!
+        # Csatolás maradt vagy ellenőrzési hiba a törlés ELŐTT: semmi nem törlődött
         rm -f "$STATE/android-deleting"
         python3 - "$APP_DIR" "$STATE/android-init.status" "$DEL_OUT" <<'PY' >/dev/null 2>&1 || true
 import sys

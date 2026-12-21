@@ -1,4 +1,5 @@
 """Az android_setup.py letöltő egységtesztjei helyi próbaszerverrel (B)."""
+import errno
 import hashlib
 import http.server
 import io
@@ -13,6 +14,7 @@ import zipfile
 from unittest import mock
 
 import _helpers  # noqa: F401
+import android
 import android_setup
 
 
@@ -193,6 +195,8 @@ class TestAndroidDownload(unittest.TestCase):
                         expected_sha256=sys_sha, known_total=len(sys_raw),
                         status_path=os.path.join(d, "st.json"),
                         cancel_file=os.path.join(d, "cancel"),
+                        stall_warn_s=0.05, stall_abort_s=0.3,
+                        reconnect_initial_s=0.05, reconnect_max_s=0.1,
                     )
                 self.assertEqual(ctx.exception.code, "stalled")
         finally:
@@ -209,6 +213,7 @@ class TestAndroidDownload(unittest.TestCase):
                         status_path=os.path.join(d, "st.json"),
                         cancel_file=os.path.join(d, "cancel"),
                         stall_warn_s=0.05, stall_abort_s=0.25, socket_timeout_s=0.1,
+                        reconnect_initial_s=0.05, reconnect_max_s=0.1,
                     )
                 self.assertEqual(ctx.exception.code, "stalled")
         finally:
@@ -259,6 +264,215 @@ class TestAndroidDownload(unittest.TestCase):
             android_setup.format_short_pill({"state": "running", "percent": 42, "total": 100}),
             "Android készül… 42%",
         )
+
+    def test_timeout_reconnects_with_range_and_low_cpu(self):
+        """12b A1: időtúllépés után lezárja a régi kapcsolatot, új Range-kéréssel folytatja, 0% közeli CPU."""
+        payload = b"R" * 16384
+        raw, sha = _make_zip_bytes("system.img", payload)
+        reqs = []
+
+        class FlakyHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                rng = self.headers.get("Range")
+                reqs.append(rng)
+                n = len(reqs)
+                if n == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw[:2048])
+                    self.wfile.flush()
+                    time.sleep(0.8)  # hosszabb, mint socket_timeout_s
+                    return
+                if n == 2:
+                    # Második kérésnél is megszakad néhány bájt után
+                    start = int((rng or "bytes=0-").split("=", 1)[1].split("-", 1)[0])
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{len(raw) - 1}/{len(raw)}")
+                    self.send_header("Content-Length", str(len(raw) - start))
+                    self.end_headers()
+                    self.wfile.write(raw[start:start + 1024])
+                    self.wfile.flush()
+                    return
+                start = int((rng or "bytes=0-").split("=", 1)[1].split("-", 1)[0])
+                part = raw[start:]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(raw) - 1}/{len(raw)}")
+                self.send_header("Content-Length", str(len(part)))
+                self.end_headers()
+                self.wfile.write(part)
+                self.wfile.flush()
+
+        srv = _ThreadedHTTP(("127.0.0.1", 0), FlakyHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                dest = os.path.join(d, "sys.zip")
+                cpu0 = time.process_time()
+                wall0 = time.monotonic()
+                android_setup.download_file(
+                    f"http://127.0.0.1:{port}/sys.zip", dest,
+                    expected_sha256=sha, known_total=len(raw),
+                    status_path=os.path.join(d, "st.json"),
+                    cancel_file=os.path.join(d, "cancel"),
+                    stall_warn_s=0.15, stall_abort_s=5.0, socket_timeout_s=0.15,
+                    reconnect_initial_s=0.05, reconnect_max_s=0.15,
+                )
+                cpu_dt = time.process_time() - cpu0
+                wall_dt = time.monotonic() - wall0
+                self.assertEqual(len(reqs), 3)
+                self.assertEqual(reqs[1], "bytes=2048-")
+                self.assertEqual(reqs[2], "bytes=3072-")
+                self.assertTrue(android_setup.verify_sha256(dest, sha))
+                # A várakozás nem pörgetheti a CPU-t
+                self.assertLess(cpu_dt, max(0.25, wall_dt * 0.5))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_server_ignoring_range_and_wrong_content_range(self):
+        raw, sha = _make_zip_bytes("system.img", b"I" * 8192)
+        srv, base, st = _start_mock_server({"/sys.zip": raw}, {"/sys.zip": "bad_range"})
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                dest = os.path.join(d, "sys.zip")
+                with open(dest + ".part", "wb") as f:
+                    f.write(b"GARBAGE" * 100)
+                android_setup.download_file(
+                    f"{base}/sys.zip", dest, expected_sha256=sha, known_total=len(raw),
+                    status_path=os.path.join(d, "st.json"), cancel_file=os.path.join(d, "cancel"),
+                )
+                self.assertTrue(any(r is not None for _p, r in st["requests"]))
+                self.assertTrue(android_setup.verify_sha256(dest, sha))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # Rossz Content-Range kezdet: újrakezdi 0-tól, nem fűzi hozzá vakon
+        reqs = []
+
+        class BadRangeStartHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                rng = self.headers.get("Range")
+                reqs.append(rng)
+                if len(reqs) == 1 and rng:
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes 0-{len(raw) - 1}/{len(raw)}")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv2 = _ThreadedHTTP(("127.0.0.1", 0), BadRangeStartHandler)
+        t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+        t2.start()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                dest = os.path.join(d, "sys.zip")
+                with open(dest + ".part", "wb") as f:
+                    f.write(raw[:512])
+                android_setup.download_file(
+                    f"http://127.0.0.1:{srv2.server_address[1]}/sys.zip", dest,
+                    expected_sha256=sha, known_total=len(raw),
+                    status_path=os.path.join(d, "st.json"), cancel_file=os.path.join(d, "cancel"),
+                )
+                self.assertEqual(len(reqs), 2)
+                self.assertIsNone(reqs[1])
+                self.assertTrue(android_setup.verify_sha256(dest, sha))
+        finally:
+            srv2.shutdown()
+            srv2.server_close()
+
+    def test_enospc_during_download_and_extract_writes_failed_status(self):
+        raw, sha = _make_zip_bytes("system.img", b"E" * 4096)
+        ven_raw, ven_sha = _make_zip_bytes("vendor.img", b"V" * 1024)
+        srv, base, _ = _start_mock_server({"/sys.zip": raw, "/ven.zip": ven_raw})
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                sp = os.path.join(d, "st.json")
+                otas = {
+                    "sys": self._ota_json(f"{base}/sys.zip", sha, len(raw), "sys.zip"),
+                    "ven": self._ota_json(f"{base}/ven.zip", ven_sha, len(ven_raw), "ven.zip"),
+                }
+
+                # Kicsomagoláskor ENOSPC
+                with mock.patch("android_setup.extract_image_from_zip",
+                                side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                    with self.assertRaises(android_setup.DownloadError) as ctx:
+                        android_setup.run_download_and_extract(
+                            waydroid_dir=os.path.join(d, "wd1"), system_ota_url="sys", vendor_ota_url="ven",
+                            status_path=sp, cancel_file=os.path.join(d, "cancel"),
+                            log_path=os.path.join(d, "log"), max_tries=1, retry_sleep=0,
+                            min_free_bytes=0, fetch_json_fn=lambda u: json.loads(otas[u]),
+                        )
+                    self.assertEqual(ctx.exception.code, "no_space")
+                st = android_setup.read_status(sp)
+                self.assertEqual(st["state"], "failed")
+                self.assertEqual(st["error_code"], "no_space")
+
+                # Váratlan kivétel is végleges failed állapotot ír
+                with mock.patch("android_setup.download_file", side_effect=RuntimeError("boom")):
+                    with self.assertRaises(android_setup.DownloadError):
+                        android_setup.run_download_and_extract(
+                            waydroid_dir=os.path.join(d, "wd2"), system_ota_url="sys", vendor_ota_url="ven",
+                            status_path=sp, cancel_file=os.path.join(d, "cancel"),
+                            log_path=os.path.join(d, "log"), max_tries=1, retry_sleep=0,
+                            min_free_bytes=0, fetch_json_fn=lambda u: json.loads(otas[u]),
+                        )
+                st2 = android_setup.read_status(sp)
+                self.assertEqual(st2["state"], "failed")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_dead_pid_status_is_never_trusted_as_running(self):
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, "st.json")
+            # Nem létező PID (pl. 999999)
+            android_setup.write_status("running", step="system", downloaded=100, total=200,
+                                       status_path=sp, pid=999999)
+            with mock.patch.dict(os.environ, {"PTH_ANDROID_INIT_STATUS": sp}):
+                info = android.init_status_info()
+                self.assertEqual(info["state"], "failed")
+                self.assertEqual(info["error_code"], "process_died")
+                self.assertFalse(android.is_initializing())
+
+    def test_free_space_requires_zips_plus_extracted_plus_margin(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 1,5 GiB zip + ~3,6 GiB kicsomagolt + 1 GiB ráhagyás = ~6,1 GiB kell
+            fake_usage = mock.Mock(free=int(4.5 * 1024 ** 3))
+            with mock.patch("shutil.disk_usage", return_value=fake_usage):
+                with self.assertRaises(android_setup.DownloadError) as ctx:
+                    android_setup.check_free_space(d, required_bytes=int(1.5 * 1024 ** 3))
+                self.assertEqual(ctx.exception.code, "no_space")
+            fake_ok = mock.Mock(free=int(7.0 * 1024 ** 3))
+            with mock.patch("shutil.disk_usage", return_value=fake_ok):
+                self.assertEqual(
+                    android_setup.check_free_space(d, required_bytes=int(1.5 * 1024 ** 3)),
+                    int(7.0 * 1024 ** 3),
+                )
+            # Ha már 1,3 GiB letöltve van a lemezen, ne számoljuk duplán
+            fake_resume = mock.Mock(free=int(5.0 * 1024 ** 3))
+            with mock.patch("shutil.disk_usage", return_value=fake_resume):
+                self.assertGreater(
+                    android_setup.check_free_space(
+                        d, required_bytes=int(1.5 * 1024 ** 3),
+                        already_downloaded=int(1.3 * 1024 ** 3),
+                    ),
+                    0,
+                )
 
 
 if __name__ == "__main__":
