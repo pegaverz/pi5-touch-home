@@ -3233,7 +3233,7 @@ android-init-start)
     [ "$(id -u)" -eq 0 ] || exit 1
     [ -f "$STATE/android-deleting" ] && { echo "az Android törlése még folyamatban van" >&2; exit 75; }
     U_AI="$(resolve_target_user "${2:-}")" || exit $?
-    UH_AI="$(ssh_user_home "$U_AI")" || exit $?
+    ssh_user_home "$U_AI" >/dev/null || exit $?
     [ -f "$APP_DIR/android-init-once.sh" ] && [ -f "$APP_DIR/android_setup.py" ] || {
         echo "hiányzik az Android-telepítő modul" >&2; exit 2;
     }

@@ -391,7 +391,7 @@ def open_play_store_page(pkg, timeout=DEFAULT_TIMEOUT):
         return False, f"Érvénytelen csomagnév: {p}"
     if not is_installed():
         return False, "Nincs telepítve Android"
-    ok, msg = ensure_running(timeout=timeout)
+    ok, msg = start_session_and_wait(timeout=timeout)
     if not ok:
         return False, msg
     rc, _out, err = _run(["waydroid", "app", "intent", f"market://details?id={p}"], timeout=15)

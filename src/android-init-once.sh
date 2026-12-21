@@ -148,15 +148,16 @@ if ! android_images_present; then
         exit 1
     fi
 
-    PTH_STATE_DIR="$STATE" \
+    DL_ERR="$(PTH_STATE_DIR="$STATE" \
     PTH_WAYDROID_DIR="$WD_DIR" \
     PTH_WAYDROID_EXTRA_IMAGES="$EX_DIR" \
     PTH_ANDROID_INIT_STATUS="$STATUS" \
     PTH_ANDROID_INIT_CANCEL="$CANCEL" \
     PTH_ANDROID_INIT_LOG="$LOG" \
     PTH_ANDROID_INIT_TRIES="$MAX_TRIES" \
-    python3 "$APP/android_setup.py" download >> "$LOG" 2>&1
+    python3 "$APP/android_setup.py" download 2>&1)"
     DL_RC=$?
+    [ -n "$DL_ERR" ] && log "$DL_ERR"
     if [ "$DL_RC" -eq 130 ] || [ -f "$CANCEL" ]; then
         log "Letöltés megszakítva a felhasználó kérésére."
         write_status "cancelled" "" "cancelled" "A letöltés megszakítva"
