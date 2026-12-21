@@ -289,7 +289,7 @@ def match_launched_desktop_window(win, spec, before_ids=(), before_active_id=Non
     return None
 
 
-def _is_window_content_drawn(app_id, win_id=None, ident_map=None):
+def _is_window_content_drawn(app_id, ident_map=None):
     """Korlátos, legjobb erőfeszítésű PNG ellenőrzés Linux ablakhoz (üres/fehér kiszűrése)."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True

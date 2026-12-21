@@ -672,9 +672,9 @@ class NavigationController:
         if ev is not None:
             ev.set()
         if suppress_mode in ("minimize", "close"):
-            setattr(self.app, "_android_cancel_reason", suppress_mode)
+            self.app._android_cancel_reason = suppress_mode
         elif reason == "switch_app":
-            setattr(self.app, "_android_cancel_reason", "switch")
+            self.app._android_cancel_reason = "switch"
         dev = getattr(self.app, "_desktop_launch_cancel", None)
         if dev is not None:
             dev.set()

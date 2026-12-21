@@ -2753,7 +2753,7 @@ class Launcher(Gtk.Application):
             return
         ent = APPS[idx]
         name, _sub, cmd, state, match = ent
-        tiles = [t for t in (SETTINGS.get("tiles") or []) if not t.get("hidden")]
+        tiles = [t for t in (SETTINGS.get("tiles") or []) if t.get("enabled", True)]
         tile = tiles[idx] if idx < len(tiles) else {}
         if state == "android":
             pkg = str(tile.get("package") or "").strip()
