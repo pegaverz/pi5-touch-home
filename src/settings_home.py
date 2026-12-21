@@ -150,11 +150,32 @@ class HomeCategory:
 
     # ------------------------------------------------------------------ Home Assistant
     def _ha_save(self):
-        url = self.ha_entry.get_text().strip().rstrip("/")
-        if url and not url.startswith(("http://", "https://")):
-            url = "http://" + url
-        if not url:
+        import urllib.parse
+        raw = self.ha_entry.get_text().strip()
+        if not raw:
             self.page.set_status("Adj meg egy címet (pl. http://homeassistant.local:8123)")
+            return
+        if "://" in raw:
+            url = raw.rstrip("/")
+            if url.lower() in ("http:", "https:") or url.lower().endswith("://"):
+                self.page.set_status("Érvénytelen webcím: hiányzik a szervernév (pl. http://homeassistant.local:8123)")
+                return
+        elif raw.lower().rstrip("/") in ("http:", "https:"):
+            self.page.set_status("Érvénytelen webcím: hiányzik a szervernév (pl. http://homeassistant.local:8123)")
+            return
+        else:
+            url = "http://" + raw.rstrip("/")
+        if not pth_settings.safe_url(url):
+            self.page.set_status("Érvénytelen webcím (pl. http://homeassistant.local:8123)")
+            return
+        try:
+            parsed = urllib.parse.urlparse(url)
+            if not parsed.hostname:
+                self.page.set_status("Érvénytelen webcím: hiányzik a szervernév")
+                return
+            _ = parsed.port  # érvénytelen portszám ValueError-t dob
+        except ValueError:
+            self.page.set_status("Érvénytelen portszám a Home Assistant címben")
             return
         self._osk(False)
         self.m.SETTINGS["home_assistant_url"] = url

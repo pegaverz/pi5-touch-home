@@ -766,9 +766,6 @@ class NavigationController:
         if hasattr(self.app, "_set_osk_visible_helper"):
             self.app._set_osk_visible_helper(False)
             return True
-        if hasattr(self.app, "m") and hasattr(self.app.m, "set_osk_visible"):
-            self.app.m.set_osk_visible(False)
-            return True
         return False
 
     # ---- nyilvános hívási pontok ----

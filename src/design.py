@@ -274,7 +274,7 @@ def palette(name, accent=None):
         "glass_inner_press": "rgba(13, 19, 26, 0.15)" if light else "rgba(255, 255, 255, 0.16)",
         "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
         "vol_seg_off": "rgba(13, 19, 26, 0.20)" if light else "rgba(255, 255, 255, 0.20)",
-        "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
+        "scrim_modal": "rgba(14, 21, 30, 0.50)" if light else "rgba(6, 10, 16, 0.72)",
         "switcher_scrim": "rgba(235, 240, 242, 0.96)" if light else "rgba(11, 16, 23, 0.96)",
         "switcher_top_scrim": (
             "linear-gradient(to bottom, rgba(235, 240, 242, 0.99) 0%, "
@@ -288,7 +288,7 @@ def palette(name, accent=None):
             if light else
             f"0 0 0 1px {acc_mark}, 0 18px 40px rgba(0, 0, 0, 0.54)"
         ),
-        "modal_bg": "rgba(248, 250, 252, 0.95)" if light else "rgba(23, 34, 48, 0.95)",
+        "modal_bg": "#f8fafc" if light else "#172230",
         "modal_border": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.14)",
         "sky_fg": "#f8fafb",
         "sky_dim": "#dce4ec",

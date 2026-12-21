@@ -1485,6 +1485,10 @@ class Launcher(Gtk.Application):
         self.home_sky_css = None
         self.colors = {}
         self.ds_theme = "light"
+        self.ui_scale = UI_SCALE
+        self.android = "?"
+        self.dock_fallback_icons = []
+        self.ask_modal = None
         self.all_tile_icon = None
         self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
         self.timer_end = None      # datetime, ha fut
@@ -1661,6 +1665,7 @@ class Launcher(Gtk.Application):
         settings.set_property("gtk-application-prefer-dark-theme", False)
         global UI_SCALE
         UI_SCALE = detect_scale()
+        self.ui_scale = UI_SCALE
         _t_css0 = time.perf_counter()
         static = Gtk.CssProvider()
         self._css_load(static, scale_css(STATIC_CSS))

@@ -30,6 +30,11 @@ def init(ui_scale):
     _SCALE["ui"] = float(ui_scale)
 
 
+def current_ui_scale():
+    """Aktuális felületméret (UI_SCALE) egyetlen közös forrásból."""
+    return float(_SCALE["ui"])
+
+
 def layer_shell_supported(ls_mod):
     """Igaz, ha a Gtk4LayerShell typelib és a natív megosztott könyvtár is elérhető."""
     if ls_mod is None:

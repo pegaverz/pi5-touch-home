@@ -249,7 +249,7 @@ class AndroidHeader:
         if not pth_ds.layer_shell_supported(LS):
             return
         dp = pth_ds.dp
-        ui_scale = getattr(self.app, "ui_scale", 2 / 3)
+        ui_scale = pth_ds.current_ui_scale()
         met = pth_design.wm_metrics(ui_scale)
 
         self.win = Gtk.Window(
@@ -351,7 +351,7 @@ class AndroidHeader:
             return
         theme = self.app.current_ds_theme()
         accent = (self.app.settings_dict().get("display") or {}).get("accent")
-        ui_scale = getattr(self.app, "ui_scale", 2 / 3)
+        ui_scale = pth_ds.current_ui_scale()
         pal = pth_design.palette(theme, accent)
         css = build_header_css(ui_scale, theme, accent)
         if self._css_prov is not None:
