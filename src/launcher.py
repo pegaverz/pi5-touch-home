@@ -3322,7 +3322,7 @@ class Launcher(Gtk.Application):
             try:
                 rec = pth_window_pairs.reconcile_with_windows(wins)
                 if rec["survivors"]:
-                    def _handle_survivors(survs=list(rec["survivors"])):
+                    def _handle_survivors(survs=tuple(rec["survivors"])):
                         pth_window_pairs.request_splitter_detach(wait_s=0.3)
                         for sref in survs:
                             pth_toplevels.set_window_maximized(sref, on=True)

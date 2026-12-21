@@ -252,7 +252,7 @@ def correlate_ext_identifiers(wlr_ordered, ext_ordered, sticky=None):
         e_list = e_groups.get(key)
         if not e_list:
             continue
-        for wh, eh in zip(w_list, e_list):
+        for wh, eh in zip(w_list, e_list, strict=False):
             hid = wh["id"]
             ident = str(eh["identifier"]).strip()
             mapping[hid] = ident
@@ -274,7 +274,7 @@ def correlate_ext_identifiers(wlr_ordered, ext_ordered, sticky=None):
         e_list = e_by_aid.get(aid_key)
         if not e_list:
             continue
-        for wh, eh in zip(w_list, e_list):
+        for wh, eh in zip(w_list, e_list, strict=False):
             hid = wh["id"]
             ident = str(eh["identifier"]).strip()
             mapping[hid] = ident

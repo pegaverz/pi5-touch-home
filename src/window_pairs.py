@@ -38,6 +38,7 @@ import window_thumbs as pth_thumbs
 RATIOS = (0.3, 0.5, 0.7)
 DIV_DP = 24
 PAIR_VERSION = 1
+MAXIMIZE_SETTLE_GRACE_S = 2.0
 
 
 def _rt_dir():
@@ -449,13 +450,17 @@ def reconcile_with_windows(windows, path=None, now=None, ignore_maximized=False)
                 kept.append(p)
                 continue
 
-            # Maximalizálásra váltás (nem lerakott párnál) megszünteti a párt
+            # Maximalizálásra váltás (nem lerakott párnál, elhelyezés után) megszünteti a párt.
+            # A frissen létrehozott / frissített párnál rövid türelmi időt hagyunk, hogy a labwc
+            # UnMaximize művelete biztosan megérkezzen a figyelőhöz.
             if not ignore_maximized and not p.get("minimized"):
-                if lw.get("maximized") or rw.get("maximized"):
-                    dissolved.append(dict(p))
-                    removed_ids.append(str(p["id"]))
-                    changed = True
-                    continue
+                updated_at = float(p.get("updated_at") or 0.0)
+                if (t - updated_at) >= MAXIMIZE_SETTLE_GRACE_S:
+                    if lw.get("maximized") or rw.get("maximized"):
+                        dissolved.append(dict(p))
+                        removed_ids.append(str(p["id"]))
+                        changed = True
+                        continue
 
             kept.append(p)
 

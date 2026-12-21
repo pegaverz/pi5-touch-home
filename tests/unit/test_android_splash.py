@@ -1,7 +1,7 @@
 """Android indítókép (src/android_splash.py) és HAS_DRAWN parser (src/waydroid_input.py) egységtesztjei."""
 import unittest
 
-import _helpers  # noqa: F401
+import _helpers
 import android_splash
 import waydroid_input
 
@@ -646,7 +646,6 @@ class TestRound5SplashSwitcherAndLinux(unittest.TestCase):
 
     def test_a1_open_tile_cli_exit_code_both_directions(self):
         """A1: a launch-tile D-Bus hívás 0-s visszatérési értéke a siker; nem-nulla/kivétel = tartalék indítás."""
-        import _helpers
         ns = _helpers.load_defs("launcher.py", ["handle_open_tile_cli"])
         handle_open_tile_cli = ns["handle_open_tile_cli"]
         apps = [("Fájlok", "", ("desktop_id", "org.gnome.Nautilus.desktop"), None, "org.gnome.Nautilus")]

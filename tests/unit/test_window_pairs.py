@@ -122,12 +122,23 @@ class TestWindowPairs(unittest.TestCase):
         self.assertEqual(len(rec["pairs"]), 1)
         self.assertEqual(rec["dissolved"], [])
 
-        # Ha újra látható és az egyik maximalizálódik -> pár megszűnik
-        wp.update_pair(p["id"], minimized=False, path=self.path)
+        # Ha újra látható és az egyik maximalizálódik (türelmi idő után) -> pár megszűnik
+        wp.update_pair(p["id"], minimized=False, path=self.path, now=10.0)
+        # Türelmi időn belül (UnMaximize közben) még NEM szűnik meg
+        rec_grace = wp.reconcile_with_windows(
+            [_win(10, "ext-naut", "org.gnome.Nautilus", "Fájlok", maximized=True),
+             _win(20, "ext-calc", "org.gnome.Calculator", "Számológép")],
+            path=self.path,
+            now=10.5,
+        )
+        self.assertEqual(len(rec_grace["pairs"]), 1)
+        self.assertEqual(rec_grace["dissolved"], [])
+
         rec2 = wp.reconcile_with_windows(
             [_win(10, "ext-naut", "org.gnome.Nautilus", "Fájlok", maximized=True),
              _win(20, "ext-calc", "org.gnome.Calculator", "Számológép")],
             path=self.path,
+            now=15.0,
         )
         self.assertEqual(len(rec2["dissolved"]), 1)
         self.assertEqual(wp.load_pairs(path=self.path), [])

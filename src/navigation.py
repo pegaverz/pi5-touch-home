@@ -927,7 +927,7 @@ class NavigationController:
 
     def _run_with_exit_cover(self, fg, app_key="", wins=None, action_name="exit",
                              capture_before=True, allow_cached=True, pre_texture=None,
-                             pair=None, pair_active_side=None,
+                             pair=None,
                              on_covered=None, hide_fn=None, on_done=None):
         """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés."""
         exit_cover = getattr(self.app, "app_exit", None)
@@ -1082,7 +1082,6 @@ class NavigationController:
             action_name=f"home:{reason}",
             capture_before=True,
             pair=active_pair,
-            pair_active_side=pair_side,
             on_covered=_covered,
             hide_fn=_hide_home,
             on_done=self._focus_launcher_window,
@@ -1319,7 +1318,6 @@ class NavigationController:
                 action_name=f"minimize:{source}",
                 capture_before=True,
                 pair=active_pair,
-                pair_active_side=pair_side,
                 on_covered=_covered,
                 hide_fn=_hide_min,
                 on_done=self._focus_launcher_window,
