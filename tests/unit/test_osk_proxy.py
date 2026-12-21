@@ -581,6 +581,29 @@ class TestOskTapGate(unittest.TestCase):
             '};\n'
         )
         self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km), {194})
+        # A squeekboard hexadecimális keysym-értéket küld (0xffd5 = F24, 0x10081265 = XF86KbdInputAssistCancel)
+        km_hex = (
+            'xkb_keymap {\n'
+            '  xkb_keycodes "squeekboard" { minimum = 8; maximum = 255; <I29> = 29; };\n'
+            '  xkb_symbols "squeekboard" { key <I29> { [ 0xffd5 ] }; };\n'
+            '};\n'
+        )
+        self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km_hex), {21})
+        km_hex2 = (
+            'xkb_keymap {\n'
+            '  xkb_keycodes { <K1> = 200; <K2> = 36; };\n'
+            '  xkb_symbols { key <K1> { [ 0x10081265 ] }; key <K2> { [ 0xff0d ] }; };\n'
+            '};\n'
+        )
+        self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km_hex2), {192})
+        # Más hex kód nem számít elrejtő gombnak
+        km_other = (
+            'xkb_keymap {\n'
+            '  xkb_keycodes { <I29> = 29; };\n'
+            '  xkb_symbols { key <I29> { [ 0x79 ] }; };\n'
+            '};\n'
+        )
+        self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km_other), set())
 
         # Magyar kiosztás: minden nézetben ott a hide_kb közvetlenül Return után, változatlan sorszélesség és magasság!
         yaml_path = os.path.join(_helpers.SRC, "squeekboard-hu.yaml")

@@ -96,18 +96,36 @@ VK_KEYMAP = 0
 VK_KEY = 1
 VK_DESTROY = 3
 HIDE_KEY_KEYSYMS = ("F24", "XF86KbdInputAssistCancel")
+# A squeekboard hexadecimális keysym-értékeket küld az XKB keymapban (pl. 0xffd5 = F24)
+HIDE_KEY_KEYSYM_VALS = {0xFFD5, 0x10081265}
 _XKB_KEY_RE = re.compile(r'key\s+<([A-Za-z0-9_]+)>\s*\{[^}]*\[\s*([A-Za-z0-9_]+)\s*\]')
 _XKB_CODE_RE = re.compile(r'<([A-Za-z0-9_]+)>\s*=\s*(\d+)\s*;')
 _XKB_ALIAS_RE = re.compile(r'alias\s+<([A-Za-z0-9_]+)>\s*=\s*<([A-Za-z0-9_]+)>\s*;')
 
 
-def parse_xkb_keysym_evdev_codes(keymap_text, target_keysyms=HIDE_KEY_KEYSYMS):
-    """Kinyeri a megadott XKB keysymekhez tartozó evdev keycode-okat (`xkb_keycode - 8`)."""
+def _is_target_keysym(sym, target_names, target_vals):
+    if sym in target_names:
+        return True
+    if target_vals and sym.lower().startswith("0x"):
+        try:
+            return int(sym, 16) in target_vals
+        except ValueError:
+            return False
+    return False
+
+
+def parse_xkb_keysym_evdev_codes(keymap_text, target_keysyms=HIDE_KEY_KEYSYMS,
+                                  target_values=None):
+    """Kinyeri a megadott XKB keysymekhez (név vagy hex érték) tartozó evdev keycode-okat (`xkb_keycode - 8`)."""
     txt = str(keymap_text or "")
     if not txt:
         return set()
     targets = set(target_keysyms)
-    names = {nm for nm, ks in _XKB_KEY_RE.findall(txt) if ks in targets}
+    if target_values is None:
+        tvals = HIDE_KEY_KEYSYM_VALS if tuple(target_keysyms) == HIDE_KEY_KEYSYMS else set()
+    else:
+        tvals = set(target_values)
+    names = {nm for nm, ks in _XKB_KEY_RE.findall(txt) if _is_target_keysym(ks, targets, tvals)}
     if not names:
         return set()
     # Feloldja az esetleges aliasokat (<A> = <B>)
