@@ -406,12 +406,78 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
 
 def entry_kind_label(entry):
     """Kis platform-címke a kártya fejlécébe: 'Android' | 'Web' | 'Linux'."""
+    if (entry or {}).get("app_kind") == "android":
+        return "Android"
+    if (entry or {}).get("app_kind") in ("webapp", "browser"):
+        return "Web"
     aid = str((entry or {}).get("app_id") or "").strip().lower()
     if pth_toplevels.is_android_app_id(aid) or (entry or {}).get("android_pkg"):
         return "Android"
-    if aid.startswith("chrome-"):
+    if aid.startswith("chrome-") or aid in ("chromium", "chromium-browser"):
         return "Web"
     return "Linux"
+
+
+def _entries_match_loading(entry, loading):
+    if not entry or not loading:
+        return False
+    l_pkg = str(loading.get("android_pkg") or "").strip().lower()
+    e_pkg = str(entry.get("android_pkg") or "").strip().lower()
+    if l_pkg and e_pkg:
+        return l_pkg == e_pkg
+    if l_pkg:
+        return False
+    l_spec = loading.get("spec")
+    e_aid = str(entry.get("real_app_id") or entry.get("app_id") or "").strip().lower()
+    if l_spec and e_aid:
+        try:
+            import android_splash as pth_splash
+            if pth_splash.desktop_app_id_matches(e_aid, l_spec):
+                return True
+        except Exception:
+            pass
+    l_aid = str(loading.get("app_id") or "").strip().lower().removesuffix(".desktop")
+    if l_aid and e_aid and (e_aid == l_aid or e_aid.endswith("." + l_aid) or l_aid.endswith("." + e_aid)):
+        return True
+    return False
+
+
+def merge_loading_entry(entries, loading_entry):
+    """Beilleszti vagy megjelöli az éppen töltődő appot az Appváltó kártyalistájában."""
+    out = [dict(e) for e in (entries or ())]
+    if not isinstance(loading_entry, dict):
+        return out
+    found_idx = None
+    for idx, e in enumerate(out):
+        if _entries_match_loading(e, loading_entry):
+            found_idx = idx
+            break
+    for e in out:
+        e["active"] = False
+    if found_idx is not None:
+        item = out.pop(found_idx)
+        item["loading"] = True
+        item["active"] = True
+        item["minimized"] = False
+        item["subtitle"] = "Betöltés…"
+        if not item.get("app_key") and loading_entry.get("app_key"):
+            item["app_key"] = loading_entry["app_key"]
+        if loading_entry.get("spec") and not item.get("spec"):
+            item["spec"] = loading_entry["spec"]
+        if loading_entry.get("title") and not item.get("title"):
+            item["title"] = loading_entry["title"]
+        if loading_entry.get("tile") and not item.get("tile"):
+            item["tile"] = loading_entry["tile"]
+        out.insert(0, item)
+    else:
+        syn = dict(loading_entry)
+        syn["loading"] = True
+        syn["active"] = True
+        syn["minimized"] = False
+        syn["subtitle"] = "Betöltés…"
+        syn.setdefault("mem_mb", None)
+        out.insert(0, syn)
+    return out
 
 
 class AppSwitcher:
@@ -429,6 +495,7 @@ class AppSwitcher:
         self._load_gen = 0
         self._anim_gen = 0
         self._close_tid = 0
+        self._suspend_tid = 0
         self._preview_slots = {}   # thumb_key -> (preview_box, fallback_entry)
         self._card_x_icons = []
         self._build()
@@ -774,6 +841,9 @@ class AppSwitcher:
         for e in entries:
             if gen != self._load_gen or not self.visible:
                 return
+            if e.get("loading"):
+                # Éppen töltődik: töltőképernyőről nem készül pillanatkép
+                continue
             k = pth_thumbs.entry_thumb_key(e)
             if not k:
                 continue
@@ -808,6 +878,36 @@ class AppSwitcher:
             nxt = ch.get_next_sibling()
             box.remove(ch)
             ch = nxt
+        if entry.get("loading"):
+            fb = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=pth_ds.dp(10),
+                hexpand=True,
+                vexpand=True,
+                halign=Gtk.Align.FILL,
+                valign=Gtk.Align.FILL,
+                css_classes=["ds-card-fallback", "ds-card-loading"],
+            )
+            inner = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=pth_ds.dp(10),
+                halign=Gtk.Align.CENTER,
+                valign=Gtk.Align.CENTER,
+                hexpand=True,
+                vexpand=True,
+            )
+            big = self._resolve_icon_widget(entry, 76)
+            big.set_halign(Gtk.Align.CENTER)
+            inner.append(big)
+            load_row = Gtk.Box(spacing=pth_ds.dp(8), halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            sp = Gtk.Spinner(css_classes=["ds-spinner"], width_request=pth_ds.dp(18), height_request=pth_ds.dp(18))
+            sp.start()
+            load_row.append(sp)
+            load_row.append(pth_ds.label("Betöltés…", ("ds-card-sub",), xalign=0.5, ellipsize=False))
+            inner.append(load_row)
+            fb.append(inner)
+            box.append(fb)
+            return
         if thumb_path and os.path.isfile(thumb_path):
             try:
                 pic = Gtk.Picture.new_for_filename(thumb_path)
@@ -839,6 +939,13 @@ class AppSwitcher:
     def _apply_populated(self, gen, ram, entries):
         if gen != self._load_gen or not self.visible:
             return False
+        splash = getattr(self.app, "android_splash", None)
+        loading = (
+            splash.loading_entry()
+            if (splash is not None and hasattr(splash, "loading_entry"))
+            else None
+        )
+        entries = merge_loading_entry(entries, loading)
         self._clear_plate()
         self.ram_lbl.set_label(ram["label"] if ram else "RAM: –")
         self.ram_bar.set_fraction(ram["frac"] if ram else 0.0)
@@ -888,12 +995,15 @@ class AppSwitcher:
         meta_row = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
         tag_lbl = pth_ds.label(entry_kind_label(e), ("ds-card-tag",), xalign=0.0, ellipsize=False)
         meta_row.append(tag_lbl)
-        mem_mb = e["mem_mb"] if "mem_mb" in e else app_memory_mb(e["app_id"])
-        mem = fmt_mem(mem_mb)
-        if mem:
-            meta_row.append(pth_ds.label(mem, ("ds-card-sub",), xalign=0.0, ellipsize=False))
-        elif e["active"]:
-            meta_row.append(pth_ds.label("Előtérben", ("ds-card-sub",), xalign=0.0, ellipsize=False))
+        if e.get("loading"):
+            meta_row.append(pth_ds.label("Betöltés…", ("ds-card-sub",), xalign=0.0, ellipsize=False))
+        else:
+            mem_mb = e["mem_mb"] if "mem_mb" in e else app_memory_mb(e["app_id"])
+            mem = fmt_mem(mem_mb)
+            if mem:
+                meta_row.append(pth_ds.label(mem, ("ds-card-sub",), xalign=0.0, ellipsize=False))
+            elif e["active"]:
+                meta_row.append(pth_ds.label("Előtérben", ("ds-card-sub",), xalign=0.0, ellipsize=False))
         txt.append(meta_row)
         head.append(txt)
 
@@ -917,9 +1027,9 @@ class AppSwitcher:
         )
         preview.set_overflow(Gtk.Overflow.HIDDEN)
         key = pth_thumbs.entry_thumb_key(e)
-        cached = pth_thumbs.get_thumb_path(key) if key else None
+        cached = None if e.get("loading") else (pth_thumbs.get_thumb_path(key) if key else None)
         self._fill_preview_box(preview, e, thumb_path=cached)
-        if key:
+        if key and not e.get("loading"):
             self._preview_slots[key] = (preview, e)
         stack.add_named(preview, "card")
 
@@ -988,6 +1098,10 @@ class AppSwitcher:
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         pth_thumbs.clear_all()
         pth_event_log.log_event("ui", "tap", "app_switcher", btn="close_all", screen="app_switcher")
+        splash = getattr(self.app, "android_splash", None)
+        loading = splash.loading_entry() if (splash is not None and hasattr(splash, "loading_entry")) else None
+        if loading is not None and hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.cancel_loading_app(loading)
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.commit_home_underneath(reason="switcher_close_all")
         self._load_gen += 1
@@ -1001,6 +1115,8 @@ class AppSwitcher:
                     pth_android.close_app(pkg, keep_hidden=True)
                 else:
                     pth_toplevels.close_window(e)
+            if loading is not None and loading.get("android_pkg"):
+                pth_android.close_app(str(loading["android_pkg"]), keep_hidden=True)
             time.sleep(0.3)
             ram, remaining = collect_switcher_snapshot(cfg_snap)
             ordered = pth_thumbs.sort_entries_mru(remaining)
@@ -1057,7 +1173,7 @@ class AppSwitcher:
             except OSError:
                 pass
             return
-        self.close()
+        self.close(notify_nav=False, immediate=True)
         info = None
         for cand in (arg + ".desktop", PROC_ALIASES.get(arg.lower(), arg) + ".desktop"):
             try:
@@ -1066,6 +1182,18 @@ class AppSwitcher:
                 info = None
             if info is not None:
                 break
+        if hasattr(self.app, "launch_desktop_app") and info is not None:
+            self.app.launch_desktop_app(
+                app_info=info,
+                desktop_id=info.get_id() or arg,
+                title=entry.get("title") or info.get_display_name() or arg,
+                tile=entry.get("tile"),
+                kind="webapp" if str(arg).lower().startswith("chrome-") else ("browser" if str(arg).lower() in ("chromium", "chromium-browser", "google-chrome") else "linux"),
+                source="switcher",
+                is_restart=True,
+                restart_entry=dict(entry),
+            )
+            return
         pth_toplevels.close_window(entry)
         if info is None:
             return
@@ -1090,7 +1218,13 @@ class AppSwitcher:
         pth_event_log.log_event(
             "ui", "tap", "app_switcher", btn="pick_card", screen="app_switcher",
             app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",
+            loading=bool(entry.get("loading")),
         )
+        # Töltődő app kártyája: új indítás nem történik, csak bezárjuk az Appváltót
+        # (a close() visszahozza az indítóképet, vagy ha közben elkészült, magát az appot).
+        if entry.get("loading"):
+            self.close()
+            return
         # Az éppen elöl futó app kártyája: csak bezárja az Appváltót, nincs indítókép vagy villanás.
         if entry.get("active") and not entry.get("minimized"):
             self.close()
@@ -1147,6 +1281,8 @@ class AppSwitcher:
         gen = self._load_gen
         t0 = time.monotonic()
         min_wait_s = (pth_design.MOTION["card_close"] / 1000.0) if (anim_on and card is not None) else 0.14
+        if entry.get("loading") and hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.cancel_loading_app(entry)
         was_front = bool(entry.get("active") and not entry.get("minimized"))
         if was_front and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.commit_home_underneath(reason="switcher_close_front")
@@ -1155,7 +1291,7 @@ class AppSwitcher:
             pkg = str(entry.get("android_pkg") or "").strip()
             if pkg:
                 pth_android.close_app(pkg, keep_hidden=True)
-            else:
+            elif entry.get("id") is not None or not entry.get("synthetic_loading"):
                 pth_toplevels.close_window(entry)
             rem_s = min_wait_s - (time.monotonic() - t0)
             if rem_s > 0.01:
@@ -1185,11 +1321,28 @@ class AppSwitcher:
             except Exception:
                 pass
 
+    def on_loading_finished(self, app_key=""):
+        """Az Appváltó alatt elkészült vagy megszakadt a betöltés: frissítjük a kártyákat."""
+        _ = app_key
+        if not self.visible:
+            return
+        self._populate()
+
+    def _clear_suspend_timer(self):
+        tid = getattr(self, "_suspend_tid", 0)
+        if tid and GLib is not None:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+            self._suspend_tid = 0
+
     def open(self, wins_snapshot=None, notify_nav=True):
         self._anim_gen += 1
         if self._close_tid:
             GLib.source_remove(self._close_tid)
             self._close_tid = 0
+        self._clear_suspend_timer()
         if notify_nav and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.on_switcher_open()
         self.set_theme(self.app.current_ds_theme())
@@ -1210,6 +1363,22 @@ class AppSwitcher:
         self.win.set_visible(True)
         self.win.present()
         self.backdrop.add_css_class("is-open")
+        # Ha éppen indítókép látszik, csak AZUTÁN rejtjük el, hogy az Appváltó kirajzolódott
+        # (nincs Kezdőlap-átvillanás, és az indítás zavartalanul megy tovább!).
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None and hasattr(splash, "suspend_overlay") and splash.is_active():
+            gen = self._anim_gen
+
+            def _do_suspend():
+                self._suspend_tid = 0
+                if gen == self._anim_gen and self.visible:
+                    splash.suspend_overlay()
+                return False
+
+            if GLib is not None:
+                self._suspend_tid = GLib.timeout_add(24, _do_suspend)
+            else:
+                splash.suspend_overlay()
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
 
@@ -1218,9 +1387,16 @@ class AppSwitcher:
         self.visible = False
         self._anim_gen += 1
         gen = self._anim_gen
+        self._clear_suspend_timer()
         if self._close_tid:
             GLib.source_remove(self._close_tid)
             self._close_tid = 0
+        # Ha még mindig folyik egy indítás, előbb hozzuk vissza az indítóképet,
+        # majd rejtsük el az Appváltót (nincs Kezdőlap-átvillanás!).
+        resumed_splash = False
+        splash = getattr(self.app, "android_splash", None)
+        if notify_nav and was_vis and splash is not None and hasattr(splash, "resume_overlay"):
+            resumed_splash = bool(splash.resume_overlay())
         self.backdrop.remove_css_class("is-open")
         if notify_nav and was_vis and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.on_switcher_close()
@@ -1228,9 +1404,18 @@ class AppSwitcher:
             self.app.sync_nav_state()
         if self.win is None:
             return
-        if immediate or not was_vis or self.backdrop.has_css_class("no-anim"):
+        if immediate or not was_vis or self.backdrop.has_css_class("no-anim") or resumed_splash:
             self.backdrop.remove_css_class("is-closing")
-            self.win.set_visible(False)
+            if resumed_splash and GLib is not None and not immediate:
+                def _hide_after_splash():
+                    self._close_tid = 0
+                    if gen == self._anim_gen and not self.visible and self.win is not None:
+                        self.win.set_visible(False)
+                    return False
+
+                self._close_tid = GLib.timeout_add(24, _hide_after_splash)
+            else:
+                self.win.set_visible(False)
             return
         self.backdrop.add_css_class("is-closing")
 

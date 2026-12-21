@@ -996,6 +996,32 @@ class AppsPage:
             threading.Thread(target=work, daemon=True).start()
             return
 
+        if hasattr(self.app, "launch_desktop_app"):
+            if hasattr(self.app, "nav") and self.app.nav is not None:
+                self.app.nav.state.set_apps_scroll(scroll_y)
+            low_aid = aid.removesuffix(".desktop").lower()
+            if low_aid.startswith("chrome-"):
+                kind = "webapp"
+            elif low_aid in ("chromium", "chromium-browser", "google-chrome"):
+                kind = "browser"
+            else:
+                kind = "linux"
+
+            def _on_desk_done(ok, msg):
+                if not ok and msg:
+                    self._set_status(msg)
+
+            self.app.launch_desktop_app(
+                app_info=app,
+                desktop_id=aid,
+                title=app.get_display_name() or app.get_name() or aid,
+                kind=kind,
+                source="apps",
+                btn=btn,
+                on_done=_on_desk_done,
+            )
+            return
+
         app_key = pth_navigation.make_app_key("win", aid)
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.note_app_launch(app_key, app_id=aid.removesuffix(".desktop"), source="apps", scroll_y=scroll_y)
