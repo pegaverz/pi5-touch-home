@@ -143,7 +143,7 @@ class FirstRunWizard:
     def _build_rail_items(self):
         ds.clear_box(self.rail_list)
         self.rail_items = []
-        for i, (key, title) in enumerate(self.steps):
+        for i, (_key, title) in enumerate(self.steps):
             b = Gtk.Button(css_classes=["ds-rail-item"])
             hb = Gtk.Box(spacing=ds.dp(12))
             hb.append(Gtk.Box(css_classes=["ds-rail-bar"], valign=Gtk.Align.FILL))
@@ -187,7 +187,7 @@ class FirstRunWizard:
         total = len(self.steps)
         self.progress.set_steps(self.step_idx + 1, total)
         self.progress_lbl.set_label(f"{self.step_idx + 1}. lépés, összesen {total}")
-        for i, ((key, _t), (b, sub)) in enumerate(zip(self.steps, self.rail_items)):
+        for i, ((key, _t), (b, sub)) in enumerate(zip(self.steps, self.rail_items, strict=True)):
             ds.set_class(b, "is-open", i == self.step_idx)
             b.set_sensitive(i <= self._seen)
             sub.set_label(self._summary(key, i))
@@ -744,3 +744,5 @@ class FirstRunWizard:
         self.app._recolor()
         self.app._tick()
         self.app.show("home")
+        if not os.environ.get("PTH_TEST") and hasattr(self.app, "_run_preload"):
+            GLib.timeout_add_seconds(3, self.app._run_preload)

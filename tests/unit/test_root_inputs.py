@@ -25,6 +25,7 @@ def write(p, text):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestFan(unittest.TestCase):
     def setUp(self):
         sb = self.sb = _helpers.RootSandbox()
@@ -106,6 +107,7 @@ esac
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestTilesSync(unittest.TestCase):
     def setUp(self):
         base = _helpers.RootSandbox()          # csak az ideiglenes mappáért
@@ -157,7 +159,7 @@ class TestTilesSync(unittest.TestCase):
         good = read(os.path.join(self.apps, "chrome-example.org__-Default.desktop"))
         lines = good.splitlines()
         self.assertEqual([ln for ln in lines if ln.startswith("Exec=")],
-                         ['Exec=/snap/bin/chromium "--app=https://example.org/?q=a%%b"'], "nincs beinjektált Exec sor")
+                         ['Exec=/usr/bin/chromium "--app=https://example.org/?q=a%%b"'], "nincs beinjektált Exec sor")
         self.assertIn("Name=Jó Exec=rossz", lines)
         self.assertTrue(any(ln.startswith("Icon=") and ln.endswith(".svg") for ln in lines))
         self.assertIn("kimaradt", err)
@@ -175,8 +177,24 @@ class TestTilesSync(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.apps)), ["chrome-a.org__-Default.desktop", "sajat.desktop"],
                          "a törölt csempe .desktop-ja eltűnt, a nem saját fájl maradt")
 
+    def test_b03_rejects_dot_leading_dash_or_overlong_app_id(self):
+        self.settings([])
+        stub = (
+            "import sys\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == 'webapps':\n"
+            "    for aid in ('.', '..', '-evil', '.hidden', 'a' * 129, 'good_app-1.0'):\n"
+            "        print(f'{aid}\\tTeszt\\thttps://example.org/{aid}\\t\\tT')\n"
+        )
+        write(os.path.join(self.opt, "settings.py"), stub)
+        rc, out, err = self.sb.run("tiles-sync", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "ok")
+        self.assertEqual(sorted(os.listdir(self.apps)), ["good_app-1.0.desktop"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.opt, "icons"))), ["good_app-1.0.svg"])
+
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestSsh(unittest.TestCase):
     def setUp(self):
         base = _helpers.RootSandbox()

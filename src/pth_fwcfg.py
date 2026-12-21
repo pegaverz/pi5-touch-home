@@ -315,7 +315,7 @@ def safe_rewrite(path, transform, check=None):
             with open(path, "rb") as f:
                 old_b = f.read()
         except OSError as e:
-            raise FwCfgError("nem olvasható: %s (%s)" % (path, e))
+            raise FwCfgError("nem olvasható: %s (%s)" % (path, e)) from e
         old = _decode(old_b)
         new = transform(old)
         if new == old:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – Linux (apt + snap) és Pi5 Touch Home (GitHub) frissítés: Beállítások › Rendszer ›
+"""Pi5 Touch Home – Linux (apt) és Pi5 Touch Home (GitHub) frissítés: Beállítások › Rendszer ›
 Frissítés aloldal (v0.3: a dizájnrendszer elemeivel; a panel a háttér-figyelővel együtt induláskor
 létrejön, a felülete az aloldal első megnyitásakor épül fel – attach()).
 
@@ -7,7 +7,7 @@ létrejön, a felülete az aloldal első megnyitásakor épül fel – attach())
 - Piros pötty = Linux frissítés, ZÖLD pötty = új Pi5 Touch Home kiadás (vagy dev commit).
 - Beállítások › Rendszer › Frissítés: jelenlegi és elérhető verzió, kiadási jegyzet, „Frissítés” gomb,
   naprakész állapotban kis „Újratelepítés” gomb (ugyanaz a commit / címke, megerősítéssel),
-  valamint „Fejlesztői mód (dev ág)” kapcsoló figyelmeztetéssel.
+  valamint „Fejlesztői csatorna (dev ág)” kapcsoló figyelmeztetéssel.
 - A frissítés a pi5-touch-home-root app-update segéden át fut (mentés + config.sh + rollback).
   A végén a launcher újraindul; ha újraindítás (reboot) szükséges, rákérdez.
 """
@@ -66,7 +66,7 @@ def stream_root_cmd(cmd, on_line, limit_sec):
     """Elindítja a parancsot saját munkamenetben (a launcher kilépése / jelei nem érik el),
     és soronként átadja a kimenetét. Visszaad: a kilépési kód, vagy None, ha limit_sec alatt
     nem végzett (őr) – ekkor a felület nem vár tovább, a folyamat a háttérben fut tovább."""
-    p = subprocess.Popen(
+    p = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
         env=dict(os.environ, LC_ALL="C", LANG="C"),
         start_new_session=True,
@@ -161,7 +161,7 @@ def is_linux_run_alive(st, boot_ts=None):
     unit = str(st.get("unit") or "").strip()
     if unit:
         try:
-            r = subprocess.run(
+            r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 ["systemctl", "is-active", unit],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, timeout=3,
@@ -207,11 +207,8 @@ def read_updates_state():
     if demo is not None:
         try:
             n = max(0, int(demo))
-            apt_n = max(0, n - (1 if n > 1 else 0))
-            snap_n = n - apt_n
             return {
-                "apt": apt_n,
-                "snap": snap_n,
+                "apt": n,
                 "total": n,
                 "checked": "2026-12-03 11:30",
                 "epoch": int(time.time()),
@@ -344,8 +341,8 @@ class UpdatesPanel:
                                     "commitjára frissít", on_toggle=self._set_dev_channel)
         plate.append(self.dev_row.widget)
 
-        # --- Linux (apt + snap) ---
-        plate = page.section("Linux (apt és snap)")
+        # --- Linux (apt) ---
+        plate = page.section("Linux (apt)")
         self.dot_linux = Gtk.Box(css_classes=["ds-dot", "ds-dot-linux"], valign=Gtk.Align.CENTER)
         self.linux_row = ds.Row("Linux", "…", value="…", leading=self.dot_linux)
         plate.append(self.linux_row.widget)
@@ -395,7 +392,8 @@ class UpdatesPanel:
         if self.has_app_update():
             st = self.app_state or {}
             if st.get("channel") == "dev" and st.get("latest_commit"):
-                parts.append(f"Új dev: {st['latest_commit']}")
+                br = st.get("branch") or app_update.DEV_BRANCH
+                parts.append(f"Új {br}: {st['latest_commit']}")
             elif st.get("latest_version"):
                 parts.append(f"Új Pi5 Touch Home: {st['latest_version']}")
             else:
@@ -514,7 +512,8 @@ class UpdatesPanel:
             err = ast.get("error") or ""
             status = ast.get("status") or ""
             app_avail = bool(ast.get("available"))
-            notes = (ast.get("notes") or "").strip()
+            notes = app_update.clean_release_notes(ast.get("notes") or "")
+            br = ast.get("branch") or app_update.DEV_BRANCH
 
             if err:
                 row.set_value(cur_disp)
@@ -522,30 +521,32 @@ class UpdatesPanel:
             elif chan == "dev":
                 lsha = ast.get("latest_commit") or "?"
                 ldate = ast.get("latest_date") or ""
-                if app_avail:
+                if status == "no_release":
+                    row.set_value(cur_disp)
+                    row.set_subtitle(f"Nincs elérhető frissítés ({br} ág), ellenőrizve: {when}")
+                elif app_avail:
                     row.set_value(f"{cur_sha or cur_ver} → {lsha}")
-                    row.set_subtitle(f"Új dev commit: {lsha} ({ldate}), ellenőrizve: {when}")
+                    row.set_subtitle(f"Új {br} commit: {lsha} ({ldate}), ellenőrizve: {when}")
                 else:
                     row.set_value(f"naprakész, {cur_sha or lsha}")
-                    row.set_subtitle(f"Legutóbbi dev commit: {lsha} ({ldate}), ellenőrizve: {when}")
+                    row.set_subtitle(f"Legutóbbi {br} commit: {lsha} ({ldate}), ellenőrizve: {when}")
             else:
                 lver = ast.get("latest_version") or ""
                 ldate = ast.get("latest_date") or ""
                 if status == "no_release":
                     row.set_value(cur_disp)
-                    row.set_subtitle(f"Még nincs közzétett stabil kiadás, ellenőrizve: {when}")
+                    row.set_subtitle(f"Nincs elérhető frissítés, ellenőrizve: {when}")
                 elif app_avail and lver and ast.get("reinstall"):
                     row.set_value(f"{cur_disp} → {lver}")
-                    row.set_subtitle("A telepített változat eltér a stabil kiadástól (pl. dev "
-                                     f"ágról jött), visszaállítható; ellenőrizve: {when}")
+                    row.set_subtitle("Eltér a stabil kiadástól, visszaállítható; "
+                                     f"ellenőrizve: {when}")
                 elif app_avail and lver:
                     row.set_value(f"{cur_ver} → {lver}")
-                    row.set_subtitle(f"Új kiadás ({ldate}), ellenőrizve: {when}; csak "
-                                     "gombnyomásra frissít")
+                    row.set_subtitle(f"Új kiadás ({ldate}), ellenőrizve: {when}")
                 else:
                     row.set_value(f"{cur_ver}, naprakész")
                     row.set_subtitle(f"Legutóbbi kiadás: {lver or cur_ver}, ellenőrizve: {when}")
-        row.title.set_label("Pi5 Touch Home (dev ág)" if dev_on else "Pi5 Touch Home")
+        row.title.set_label(f"Pi5 Touch Home ({app_update.DEV_BRANCH} ág)" if dev_on else "Pi5 Touch Home")
         self.pth_notes.set_label(notes)
         self.pth_notes_cell.set_visible(bool(notes))
 
@@ -572,13 +573,12 @@ class UpdatesPanel:
             self.linux_row.set_subtitle("Naponta egyszer magától ellenőrzi")
             tot = 0
         else:
-            tot = int(st.get("total") or 0)
-            apt_n = int(st.get("apt") or 0)
-            snap_n = int(st.get("snap") or 0)
+            apt_n = int(st.get("apt") if st.get("apt") is not None else (st.get("total") or 0))
+            tot = int(st.get("total") if st.get("total") is not None else apt_n)
             when = st.get("checked") or "?"
             if tot > 0:
                 self.linux_row.set_value(f"{tot} csomag")
-                self.linux_row.set_subtitle(f"{apt_n} apt, {snap_n} snap; ellenőrizve: {when}")
+                self.linux_row.set_subtitle(f"{apt_n} apt csomag; ellenőrizve: {when}")
             else:
                 self.linux_row.set_value("naprakész")
                 self.linux_row.set_subtitle(f"Ellenőrizve: {when}")
@@ -638,7 +638,7 @@ class UpdatesPanel:
                 lbl = res.get("latest_commit") if res.get("channel") == "dev" else res.get("latest_version")
                 self._say(f"Új Pi5 Touch Home elérhető: {lbl}")
             elif res.get("status") == "no_release":
-                self._say("Még nincs közzétett kiadás a GitHubon")
+                self._say("Nincs elérhető frissítés")
             else:
                 self._say("A Pi5 Touch Home naprakész")
         self.refresh()
@@ -819,13 +819,13 @@ class UpdatesPanel:
         if not os.environ.get("PTH_TEST"):
             GLib.timeout_add_seconds(2, lambda: (self.app.quit(), False)[1])
 
-    # --- Linux (apt + snap) frissítés ---
+    # --- Linux (apt) frissítés ---
     def check_now(self, silent=False):
         if self.checking or self.running:
             return
         self.checking = True
         if not silent:
-            self._say("Linux-frissítések ellenőrzése (apt és snap)…")
+            self._say("Linux-frissítések ellenőrzése (apt)…")
             if self.page is not None:
                 self.btn_check.set_sensitive(False)
                 self.btn_run.set_sensitive(False)
@@ -931,7 +931,7 @@ class UpdatesPanel:
 
         if state == "ok" and finished and finished != seen:
             self.state = read_updates_state() or {
-                "apt": 0, "snap": 0, "total": 0, "checked": "most", "epoch": int(time.time()),
+                "apt": 0, "total": 0, "checked": "most", "epoch": int(time.time()),
             }
             self._linux_reboot_prompt = True
             self._set_linux_progress(1.0, "Frissítés kész – újraindítás szükséges")
@@ -1068,7 +1068,7 @@ class UpdatesPanel:
         if st_from_this_run and st_fin > 0:
             write_seen_run(st_fin)
         self._set_linux_progress(1.0, None)
-        self.state = read_updates_state() or {"apt": 0, "snap": 0, "total": 0, "checked": "most",
+        self.state = read_updates_state() or {"apt": 0, "total": 0, "checked": "most",
                                               "epoch": int(time.time())}
         if getattr(self.app, "timer_end", None):
             self._set_linux_progress(None, "Kész, az újraindítás elhalasztva (fut az időzítő)")

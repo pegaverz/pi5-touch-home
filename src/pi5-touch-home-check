@@ -59,9 +59,11 @@ warn() { WARNS=$((WARNS + 1)); [ "$BRIEF" = 1 ] || echo "  [FIGYELEM] $*"; }
 info() { [ "$BRIEF" = 1 ] || echo "  [INFO]     $*"; }
 sect() { [ "$BRIEF" = 1 ] || echo -e "\n==> $*"; }
 
-# Közös, szekciótudatos config.txt logika (pth_fwcfg.py)
+# Közös, szekciótudatos config.txt logika (pth_fwcfg.py) és settings.py
 FWCFG_PY="$APP/pth_fwcfg.py"
 [ -f "$FWCFG_PY" ] || FWCFG_PY="$(cd "$(dirname "$0")" && pwd)/pth_fwcfg.py"
+SETTINGS_PY="$APP/settings.py"
+[ -f "$SETTINGS_PY" ] || SETTINGS_PY="$(cd "$(dirname "$0")" && pwd)/settings.py"
 
 # 1. Csomagok (packages.txt)
 sect "Csomagok (packages.txt)"
@@ -82,10 +84,19 @@ else
         err "Hiányzó apt csomagok:$MISSING_PKGS"
     fi
 fi
-if command -v chromium >/dev/null 2>&1 || [ -x /snap/bin/chromium ]; then
-    ok "Chromium telepítve"
+if command -v chromium >/dev/null 2>&1; then
+    ok "Chromium (deb) telepítve"
 else
-    err "Hiányzik a Chromium (snap install chromium)"
+    err "Hiányzik a Chromium (sudo apt install chromium)"
+fi
+if [ -f /etc/chromium.d/99-pi5-touch-home ]; then
+    if grep -q -- '--password-store=basic' /etc/chromium.d/99-pi5-touch-home 2>/dev/null; then
+        ok "Chromium panel-kapcsolók rendben (/etc/chromium.d/99-pi5-touch-home)"
+    else
+        warn "Chromium panel-kapcsolókból hiányzik a --password-store=basic (kulcstartó-kérés ellen; a config.sh pótolja)"
+    fi
+else
+    err "Hiányzik: /etc/chromium.d/99-pi5-touch-home (a config.sh pótolja)"
 fi
 
 # 2. Telepített fájlok és parancsok
@@ -104,6 +115,8 @@ REQ_FILES=(
     "$APP/android_splash.py"
     "$APP/app_exit.py"
     "$APP/window_thumbs.py"
+"$APP/window_pairs.py"
+"$APP/apps_swipe.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
     "$APP/app_filter.py"
@@ -190,7 +203,6 @@ REQ_FILES=(
     "$APP/icons/nav_keyboard.svg"
     "$APP/icons/nav_close.svg"
     "$APP/icons/nav_quick.svg"
-    "$APP/icons/nav_rotate.svg"
     "$APP/icons/win_fullscreen.svg"
     "$APP/icons/win_half.svg"
     "$APP/icons/win_max.svg"
@@ -223,7 +235,12 @@ REQ_FILES=(
     "$APP/yt-ext/manifest.json"
     "$APP/yt-ext/inject.js"
     "$APP/start-session"
+    "$APP/android-init-once.sh"
+    "$APP/waydroid-bin/iptables-legacy"
+    "$APP/waydroid-bin/ip6tables-legacy"
     "$APP/pi5-touch-home-root"
+    "$APP/library_mount.py"
+    "$APP/PLATFORM"
     "$APP/VERSION"
     "$APP/labwc/rc.xml"
     "$APP/labwc/rc.xml.tpl"
@@ -338,12 +355,7 @@ if [ -f /etc/xdg-desktop-portal/labwc-portals.conf ] &&
 else
     err "Hiányzik vagy hibás: /etc/xdg-desktop-portal/labwc-portals.conf (a config.sh pótolja)"
 fi
-if command -v gnome-session >/dev/null 2>&1; then
-    # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
-    [ -f /usr/share/applications/pi5-touch-home-return.desktop ] && ok "GNOME visszatérés parancsikon rendben" || err "Hiányzik: pi5-touch-home-return.desktop"
-else
-    ok "GNOME nincs telepítve (csak érintőfelület)"
-fi
+    ok "Alapértelmezett munkamenet: érintőfelület (labwc)"
 if [ -f "$H/.local/share/squeekboard/keyboards/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/hu_wide.yaml" ] &&
    [ -f "$H/.local/share/squeekboard/keyboards/url/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/email/hu.yaml" ] &&
    [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu.yaml" ] && [ -f "$H/.local/share/squeekboard/keyboards/terminal/hu_wide.yaml" ]; then
@@ -436,15 +448,59 @@ PY
         err "Több saját waybar folyamat fut egyszerre ($WB_OWN db)"
     fi
 fi
+EV_LOG="$H/.cache/pi5-touch-home/events.log"
+if [ -f "$APP/event_log.py" ] && [ -f "$EV_LOG" ] && pgrep -u "$U" -f 'launcher\.py' >/dev/null 2>&1; then
+    DOCK_CHK="$(python3 - "$APP" "$EV_LOG" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import event_log
+recs = event_log.read_events(path=sys.argv[2], limit=400)
+last_start = -1
+for i, r in enumerate(recs):
+    if r.get("cat") == "sys" and r.get("ev") == "start" and r.get("src") == "launcher":
+        last_start = i
+if last_start >= 0:
+    recs = recs[last_start:]
+geoms = [r for r in recs if r.get("cat") == "ui" and r.get("ev") == "launcher_geom" and (r.get("d") or {}).get("page") == "home"]
+overlaps = [r for r in recs if r.get("cat") == "ui" and r.get("ev") == "dock_overlap"]
+if not geoms and not overlaps:
+    print("none")
+elif geoms:
+    d = geoms[-1].get("d") or {}
+    h = int(d.get("h") or 0)
+    eh = int(d.get("expected_h") or 0)
+    db = d.get("dock_bottom")
+    wbv = bool(d.get("wb_vis"))
+    if wbv and eh > 0 and abs(h - eh) <= 2 and (db is None or float(db) <= eh + 2):
+        if overlaps and float(overlaps[-1].get("ts") or 0) > float(geoms[-1].get("ts") or 0):
+            print(f"err dock_overlap h={h} expected={eh} dock_bottom={db}")
+        else:
+            print(f"ok h={h} expected={eh} dock_bottom={db} overlaps={len(overlaps)}")
+    else:
+        print(f"err h={h} expected={eh} dock_bottom={db} wb_vis={wbv}")
+else:
+    d = overlaps[-1].get("d") or {}
+    print(f"err only_overlap h={d.get('h')} expected={d.get('expected_h')} reason={d.get('reason')}")
+PY
+)"
+    case "$DOCK_CHK" in
+        ok\ *)
+            ok "Kezdőlap dokkja teljesen látszik az alsó sáv fölött (${DOCK_CHK#ok })"
+            ;;
+        err\ *)
+            err "Kezdőlap dokkja az alsó sáv alá csúszhat (${DOCK_CHK#err })"
+            ;;
+    esac
+fi
 
-if [ -f "$SETTINGS_FILE" ] && python3 "$APP/settings.py" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
+if [ -f "$SETTINGS_FILE" ] && python3 "$SETTINGS_PY" dump "$SETTINGS_FILE" >/dev/null 2>&1; then
     ok "Beállításfájl érvényes ($SETTINGS_FILE)"
 else
     err "Hiányzik vagy hibás a beállításfájl ($SETTINGS_FILE)"
 fi
 
 sget() {
-    [ -f "$APP/settings.py" ] && python3 "$APP/settings.py" get "$1" "$SETTINGS_FILE" 2>/dev/null || echo "$2"
+    [ -f "$SETTINGS_PY" ] && python3 "$SETTINGS_PY" get "$1" "$SETTINGS_FILE" 2>/dev/null || echo "$2"
 }
 SPEAKER_ON="$(sget speaker.enabled false)"
 SMB_ON="$(sget smb.enabled false)"
@@ -466,32 +522,32 @@ if [ "$SMB_ON" = "true" ]; then
     else
         err "SMB be van kapcsolva a settings.json-ban, de az smbd vagy a megosztás nem aktív"
     fi
-    if systemctl is-active -q wsdd-server.service 2>/dev/null; then
-        ok "WS-Discovery (wsdd-server) fut (név: $HOST, WORKGROUP)"
+    if systemctl is-active -q wsdd2.service 2>/dev/null; then
+        ok "WS-Discovery (wsdd2) fut (név: $HOST, WORKGROUP)"
     else
-        err "SMB be van kapcsolva a settings.json-ban, de a wsdd-server nem fut"
+        err "SMB be van kapcsolva a settings.json-ban, de a wsdd2 nem fut"
     fi
     if [ "$EUID" -ne 0 ] && { command -v ufw >/dev/null 2>&1 || [ -x /usr/sbin/ufw ]; }; then
-        info "Tűzfal (ufw) wsdd szabályai nem ellenőrizve – ehhez sudo kell: sudo pi5-touch-home-check"
+        info "Tűzfal (ufw) wsdd2 szabályai nem ellenőrizve – ehhez sudo kell: sudo pi5-touch-home-check"
     elif [ "$EUID" -eq 0 ] && command -v ufw >/dev/null 2>&1 &&
        LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
         UFW_RULES="$(LC_ALL=C ufw status 2>/dev/null || true)"
-        if grep -q '3702/udp' <<< "$UFW_RULES" && grep -q '5357/tcp' <<< "$UFW_RULES"; then
-            ok "Tűzfal (ufw): wsdd portok (UDP 3702, TCP 5357) engedélyezve a helyi hálózatra"
+        if grep -q '3702/udp' <<< "$UFW_RULES" && grep -q '3702/tcp' <<< "$UFW_RULES"; then
+            ok "Tűzfal (ufw): wsdd2 portok (UDP/TCP 3702) engedélyezve a helyi hálózatra"
         else
-            err "Aktív tűzfal (ufw), de hiányoznak a wsdd helyi hálózati szabályai (UDP 3702, TCP 5357)"
+            err "Aktív tűzfal (ufw), de hiányoznak a wsdd2 helyi hálózati szabályai (UDP/TCP 3702)"
         fi
     fi
 else
     if systemctl is-active -q smbd.service 2>/dev/null; then
         warn "SMB ki van kapcsolva a settings.json-ban, de az smbd még fut"
     fi
-    if systemctl is-active -q wsdd-server.service 2>/dev/null; then
-        warn "SMB ki van kapcsolva a settings.json-ban, de a wsdd-server még fut"
+    if systemctl is-active -q wsdd2.service 2>/dev/null; then
+        warn "SMB ki van kapcsolva a settings.json-ban, de a wsdd2 még fut"
     fi
     if ! systemctl is-active -q smbd.service 2>/dev/null &&
-       ! systemctl is-active -q wsdd-server.service 2>/dev/null; then
-        ok "SMB megosztás és WS-Discovery (wsdd-server) kikapcsolva"
+       ! systemctl is-active -q wsdd2.service 2>/dev/null; then
+        ok "SMB megosztás és WS-Discovery (wsdd2) kikapcsolva"
     fi
 fi
 
@@ -541,7 +597,7 @@ if [ -f "$SSHD_DROPIN" ]; then
         warn "SSH drop-in jelen van ($SSHD_DROPIN), de az sshd nem található az ellenőrzéshez"
     fi
 else
-    ok "SSH drop-in nincs felülírva (Ubuntu alapbeállítás)"
+    ok "SSH drop-in nincs felülírva (rendszer alapbeállítás)"
 fi
 if [ -f "$STATE/ssh-pairing" ]; then
     PAIR_UNTIL="$(sed -n 's/^until=//p' "$STATE/ssh-pairing" | tail -n1)"
@@ -634,10 +690,24 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             warn "A net.ipv4.ip_forward nincs bekapcsolva (config.sh pótolja)"
         fi
         if [ -x "$APP/pi5-touch-home-root" ]; then
-            if [ "$(id -u)" -eq 0 ]; then
-                WD_NET="$("$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null | tail -n1 || echo error)"
-            else
-                WD_NET="$(sudo -n "$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null | tail -n1 || echo error)"
+            wd_net_once() {
+                local raw rc=0
+                if [ "$(id -u)" -eq 0 ]; then
+                    raw="$("$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null)" || rc=$?
+                else
+                    raw="$(sudo -n "$APP/pi5-touch-home-root" waydroid-net-check 2>/dev/null)" || rc=$?
+                fi
+                raw="$(printf '%s\n' "$raw" | tail -n1)"
+                [ -n "$raw" ] && { printf '%s\n' "$raw"; return 0; }
+                [ "$rc" -eq 0 ] && echo ok || echo error
+            }
+            WD_NET="$(wd_net_once)"
+            if [ "$WD_NET" = booting ] && [ "$BRIEF" != 1 ]; then
+                for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+                    sleep 5
+                    WD_NET="$(wd_net_once)"
+                    [ "$WD_NET" = booting ] || break
+                done
             fi
             case "$WD_NET" in
                 ok)
@@ -646,15 +716,40 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
                 frozen|stopped)
                     ok "Android (Waydroid) konténer nem aktív ($WD_NET)"
                     ;;
+                booting)
+                    info "Android még indul, az internetkapcsolatot később ellenőrzöm"
+                    ;;
                 *)
                     err "Az Androidban nincs internetkapcsolat ($WD_NET)"
                     ;;
             esac
+            if [ "$(id -u)" -eq 0 ]; then
+                WD_ST="$("$APP/pi5-touch-home-root" waydroid-state 2>/dev/null || echo STOPPED)"
+            else
+                WD_ST="$("${SUDO_N[@]}" "$APP/pi5-touch-home-root" waydroid-state 2>/dev/null || echo STOPPED)"
+            fi
+            if [ "$WD_ST" = "RUNNING" ]; then
+                if [ "$(id -u)" -eq 0 ]; then
+                    LIB_PROBE_OUT="$("$APP/pi5-touch-home-root" android-library-probe "$U" 2>&1)"; LIB_PROBE_RC=$?
+                else
+                    LIB_PROBE_OUT="$("${SUDO_N[@]}" "$APP/pi5-touch-home-root" android-library-probe "$U" 2>&1)"; LIB_PROBE_RC=$?
+                fi
+                LIB_PROBE_OUT="$(printf '%s\n' "$LIB_PROBE_OUT" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+                case "$LIB_PROBE_RC" in
+                    0)  ok "Android (Waydroid) Könyvtár látszik és írható Androidon belül, SSH rejtve" ;;
+                    10) info "Android (Waydroid) Könyvtár nincs csatolva" ;;
+                    12) info "Android még indul – Könyvtár próba kihagyva" ;;
+                    *)  err "Android (Waydroid) Könyvtár ellenőrzés sikertelen (${LIB_PROBE_OUT:-rc=$LIB_PROBE_RC})" ;;
+                esac
+            else
+                info "Android (Waydroid) Könyvtár próba kihagyva ($WD_ST, ébresztés nélkül)"
+            fi
         fi
-        if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ]; then
-            ok "waydroid-container tiszta leállítási drop-in a helyén"
+        if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ] &&
+           grep -q 'waydroid-bin' /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf 2>/dev/null; then
+            ok "waydroid-container hálózati (iptables-nft) és tiszta leállítási drop-in a helyén"
         else
-            warn "Hiányzik a waydroid-container leállítási drop-in (config.sh pótolja)"
+            warn "Hiányzik vagy régi a waydroid-container drop-in (config.sh pótolja)"
         fi
         if [ -e /usr/lib/python3/dist-packages/pyclip.py ] && command -v wl-copy >/dev/null 2>&1; then
             ok "Android közös vágólap (pyclip + wl-clipboard) rendben"
@@ -685,8 +780,28 @@ if [ -f "$FW_CFG" ]; then
     else
         ok "Gyári táp mód (usb_max_current_enable=1 nincs beállítva)"
     fi
+    K_VAL="$(python3 "$FWCFG_PY" get "$FW_CFG" kernel 2>/dev/null || true)"
+    if [ "$K_VAL" = "kernel8.img" ]; then
+        ok "4K lapméretű kernel beállítva (kernel=kernel8.img)"
+    else
+        warn "A $FW_CFG-ben nincs beállítva a kernel=kernel8.img (most: ${K_VAL:-alapértelmezett}; Androidhoz szükséges)"
+    fi
 else
     warn "Nem található: $FW_CFG"
+fi
+LIVE_PS="${PTH_TEST_PAGESIZE:-$(getconf PAGESIZE 2>/dev/null || echo 0)}"
+if [ "$LIVE_PS" = "4096" ]; then
+    ok "Futó kernel lapmérete 4096 bájt (4K – Android/Waydroid kompatibilis)"
+else
+    err "A futó kernel lapmérete $LIVE_PS bájt (nem 4K!) – az Android/Waydroid nem működik 16K-s kernellel; ellenőrizd a kernel=kernel8.img sort a $FW_CFG-ben és indítsd újra a gépet (sudo reboot)"
+fi
+FW_CMDLINE="${PTH_FW_CMDLINE:-/boot/firmware/cmdline.txt}"
+if [ -f "$FW_CMDLINE" ]; then
+    if grep -qw 'psi=1' "$FW_CMDLINE" 2>/dev/null; then
+        ok "Kernel PSI engedélyezve (psi=1 a $FW_CMDLINE-ben)"
+    else
+        warn "Hiányzik a psi=1 a $FW_CMDLINE-ből (a setup.sh pótolja)"
+    fi
 fi
 
 # Összegzés

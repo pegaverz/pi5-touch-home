@@ -18,6 +18,7 @@ if [ "${1:-}" = "--inner" ]; then
     mkdir -p "$HM/.config/pi5-touch-home" "$HM/.cache/pi5-touch-home" "$HM/.local/share/applications" "$RUN"
     chmod 700 "$RUN"
     printf '{"mode": "%s"}\n' "$MODE" > "$HM/.config/pi5-touch-home/display.json"
+    printf '{"setup_done": true}\n' > "$HM/.config/pi5-touch-home/settings.json"
     cp ~/.config/pi5-touch-home/state.json "$HM/.config/pi5-touch-home/" 2>/dev/null || true
     cp ~/.cache/pi5-touch-home/boots.json "$HM/.cache/pi5-touch-home/" 2>/dev/null || true
     BASE_ENV=(HOME="$HM" XDG_RUNTIME_DIR="$RUN" XDG_DATA_HOME="$HM/.local/share" XDG_CONFIG_HOME="$HM/.config"

@@ -22,7 +22,7 @@ FAIL=0
 ok() { PASS=$((PASS + 1)); echo "  OK: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  HIBA: $1" >&2; }
 
-echo "== 1. Dinamikus sűrűség, props, settings, app_modes, alvás, vágólap =="
+echo "== 1. Dinamikus sűrűség, props, settings, alvás, vágólap =="
 python3 - "$SRC_ROOT" "$T" <<'PY'
 import json, os, sys
 src_root, tmp = sys.argv[1:3]
@@ -80,55 +80,45 @@ _strict.read(dup_cfg, encoding="utf-8")
 assert _strict["properties"]["ro.surface_flinger.has_hdr_display"] == "false"
 print("  OK: dinamikus sűrűség (1080p->246) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
 
-# 1b. settings.py validálás (sleep_minutes, app_modes, keep_enabled_apps)
+# 1b. settings.py validálás (sleep_minutes, keep_enabled_apps; régi fixed_window/app_modes kikerül)
 sf = os.path.join(fh, ".config/pi5-touch-home/settings.json")
 raw = {
     "android": {
         "autostart": True,
         "fixed_window": False,
         "sleep_minutes": 999,  # érvénytelen -> visszaáll 10-re
-        "app_modes": {"com.android.vending": "portrait", "bad;pkg": "portrait", "com.google.android.youtube": "invalid"},
+        "app_modes": {"com.android.vending": "portrait"},
         "keep_enabled_apps": ["com.android.deskclock", "bad/pkg", "com.android.deskclock"],
     }
 }
 open(sf, "w").write(json.dumps(raw))
 loaded = settings.load(sf)
 assert loaded["android"]["sleep_minutes"] == 10
-assert loaded["android"]["app_modes"] == {"com.android.vending": "portrait"}
+assert "fixed_window" not in loaded["android"]
+assert "app_modes" not in loaded["android"]
 assert loaded["android"]["keep_enabled_apps"] == ["com.android.deskclock"]
 
 raw["android"]["sleep_minutes"] = 30
 open(sf, "w").write(json.dumps(raw))
 assert settings.load(sf)["android"]["sleep_minutes"] == 30
-print("  OK: settings.py android mezők validálása")
+print("  OK: settings.py android mezők validálása és régi kulcsok elhagyása")
 
-# 1c. labwc álló/fekvő ablakgeometria, felső sáv magasság és ideiglenes toggle_window
+# 1c. labwc fix ablakgeometria és felső sáv magasság
 assert display.titlebar_height(0.6667) == 44
 assert display.titlebar_height(1.0) == 66
-assert display.portrait_geometry(1280, 720, 59, bar_h=54) == (372, 607, 454)
-assert display.portrait_geometry(1920, 1080, 88, bar_h=80) == (558, 912, 681)
-assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("portrait", 558, 926)
+assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("landscape", 1920, 926)
 assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 926)
 kb_720 = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
-assert 'key="W-A-l"' in kb_720 and 'key="W-A-r"' in kb_720 and 'key="W-A-p"' in kb_720
+assert 'key="W-A-f"' in kb_720 and 'key="W-A-0"' in kb_720 and 'key="W-A-x"' in kb_720
+for old_k in ("W-A-d", "W-A-l", "W-A-r", "W-A-q", "W-A-p"):
+    assert f'key="{old_k}"' not in kb_720
 assert '<query identifier="waydroid*" />' in kb_720
-assert '<action name="ResizeTo" width="372" height="607" />' in kb_720
-assert '<action name="MoveTo" x="454" y="0" />' in kb_720
-rules_xml = display.android_window_rules_xml(1280, 720, 59, bar_h=54, settings_path=sf)
-assert 'identifier="waydroid*" serverDecoration="yes"' in rules_xml
-assert 'serverDecoration="no"' not in rules_xml
-
-# Ideiglenes ▢ váltás nem módosítja a settings.json-t
-os.environ["PTH_SETTINGS"] = sf
+rules_xml = display.android_window_rules_xml(1280, 720, 59, bar_h=54)
+assert 'identifier="waydroid*" serverDecoration="no" fixedPosition="yes"' in rules_xml
 android.set_runtime_state("com.google.android.youtube", "landscape", home_dir=fh)
-assert android.toggle_window(home_dir=fh) is True
-assert android.get_runtime_state(home_dir=fh)["mode"] == "portrait"
-assert settings.load(sf)["android"]["app_modes"] == {"com.android.vending": "portrait"}
-assert android.toggle_window(home_dir=fh) is True
-assert android.get_runtime_state(home_dir=fh)["mode"] == "landscape"
 assert android.close_active(home_dir=fh) is True
 assert android.get_runtime_state(home_dir=fh) == {}
-print("  OK: labwc és Android egyablakos geometria, felső sáv, toggle_window és close_active")
+print("  OK: labwc és Android fix ablakgeometria, felső sáv és close_active")
 
 # 1d. tune_plan és letiltott appok listája
 dis, keep = android.tune_plan(sf)
@@ -446,10 +436,8 @@ assert '<snapping>' in rc_m.group(1) and '<topMaximize>yes</topMaximize>' in rc_
 assert '<minimumArea>36</minimumArea>' in rc_m.group(1)
 kb = subprocess.check_output([sys.executable, os.path.join(src_root, "launcher.py"), "--keybinds"],
                              text=True, env=dict(os.environ, PTH_SETTINGS="/nonexistent"))
-sf = os.path.join(tmp, "s.json")
-open(sf, "w").write('{"android": {"fixed_window": false, "app_modes": {"com.android.vending": "portrait"}}}')
 akb = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
-rules = display.android_window_rules_xml(1280, 720, 59, bar_h=54, settings_path=sf)
+rules = display.android_window_rules_xml(1280, 720, 59, bar_h=54)
 rc_xml = (rc_m.group(1)
           .replace("<!--APP-KEYBINDS-->", kb.rstrip())
           .replace("<!--ANDROID-KEYBINDS-->", akb)

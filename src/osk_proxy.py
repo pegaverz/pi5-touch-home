@@ -15,8 +15,11 @@ Feladatai:
 """
 import array
 import collections
+import glob
+import json
 import mmap
 import os
+import re
 import select
 import signal
 import socket
@@ -34,10 +37,11 @@ if HERE not in sys.path:
 try:
     import design as pth_design
     import display as pth_display
+    import event_log as pth_event_log
     import settings as pth_settings
     import toplevels as pth_toplevels
 except Exception:  # pragma: no cover - izolált tesztben opcionális
-    pth_design = pth_display = pth_settings = pth_toplevels = None
+    pth_design = pth_display = pth_event_log = pth_settings = pth_toplevels = None
 
 
 OPEN_ANIM_S = 0.165
@@ -85,6 +89,528 @@ LAYER_SURFACE_EV_CONFIGURE = 0
 
 ANCHOR_BOTTOM_LR = 14  # BOTTOM(2) | LEFT(4) | RIGHT(8)
 LAYER_TOP = 2
+
+# zwp_virtual_keyboard_v1 opkódok (elrejtő gomb szűréséhez)
+VKM_CREATE_VIRTUAL_KEYBOARD = 0
+VK_KEYMAP = 0
+VK_KEY = 1
+VK_DESTROY = 3
+HIDE_KEY_KEYSYMS = ("F24", "XF86KbdInputAssistCancel")
+_XKB_KEY_RE = re.compile(r'key\s+<([A-Za-z0-9_]+)>\s*\{[^}]*\[\s*([A-Za-z0-9_]+)\s*\]')
+_XKB_CODE_RE = re.compile(r'<([A-Za-z0-9_]+)>\s*=\s*(\d+)\s*;')
+_XKB_ALIAS_RE = re.compile(r'alias\s+<([A-Za-z0-9_]+)>\s*=\s*<([A-Za-z0-9_]+)>\s*;')
+
+
+def parse_xkb_keysym_evdev_codes(keymap_text, target_keysyms=HIDE_KEY_KEYSYMS):
+    """Kinyeri a megadott XKB keysymekhez tartozó evdev keycode-okat (`xkb_keycode - 8`)."""
+    txt = str(keymap_text or "")
+    if not txt:
+        return set()
+    targets = set(target_keysyms)
+    names = {nm for nm, ks in _XKB_KEY_RE.findall(txt) if ks in targets}
+    if not names:
+        return set()
+    # Feloldja az esetleges aliasokat (<A> = <B>)
+    aliases = _XKB_ALIAS_RE.findall(txt)
+    changed = True
+    while changed:
+        changed = False
+        for a, b in aliases:
+            if a in names and b not in names:
+                names.add(b)
+                changed = True
+    out = set()
+    for nm, code_s in _XKB_CODE_RE.findall(txt):
+        if nm in names:
+            code = int(code_s)
+            if code >= 8:
+                out.add(code - 8)
+    return out
+
+# Koppintás-alapú OSK kapu (7b kör: A rész)
+TAP_ALLOW_WINDOW_S = 1.2      # koppintás után ennyi ideig engedélyezett az OSK nyitás
+NEW_SIGNAL_AFTER_CLOSE_S = 0.45  # kézi bezárás után csak friss koppintás + új jelzés nyithatja újra
+APP_SWITCH_GRACE_S = 0.35     # ablakváltás/indítás utáni indító koppintás figyelmen kívül hagyása
+MAX_TAP_DURATION_S = 0.45     # ennél hosszabb érintés hosszú nyomás, nem beviteli koppintás
+MAX_TAP_MOVE_PX = 24.0        # 720p-re vonatkozó max elmozdulás koppintásnál (skálázva)
+BTN_TOUCH = 330               # Linux input.h: BTN_TOUCH (0x14a)
+BTN_LEFT = 272                # Linux input.h: BTN_LEFT (0x110)
+EV_SYN = 0
+EV_KEY = 1
+EV_ABS = 3
+ABS_X = 0
+ABS_Y = 1
+ABS_MT_SLOT = 47
+ABS_MT_POSITION_X = 53
+ABS_MT_POSITION_Y = 54
+ABS_MT_TRACKING_ID = 57
+NETLINK_KOBJECT_UEVENT = 15
+EVIOCGABS_BASE = 0x80184540
+INPUT_EVENT_FMT = "<qqHHi"
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+
+
+def is_calculator_app_id(app_id):
+    """Igaz, ha az ablak a GNOME Számológép (ott csak a sáv gombja hozhatja fel a billentyűzetet)."""
+    aid = str(app_id or "").strip().lower()
+    return aid in ("org.gnome.calculator", "gnome-calculator")
+
+
+def is_input_uevent(raw_bytes):
+    """Igaz, ha egy kernel/libudev netlink uevent az `input` alrendszert érinti (add/change/remove)."""
+    if not raw_bytes:
+        return False
+    # A libudev (group 2) üzenetben a bináris fejléc után NUL-szeparált KEY=VAL párok vannak
+    data = bytes(raw_bytes)
+    has_subsys = b"SUBSYSTEM=input\x00" in data or data.endswith(b"SUBSYSTEM=input")
+    if not has_subsys:
+        return False
+    return (
+        b"ACTION=add\x00" in data
+        or b"ACTION=change\x00" in data
+        or b"ACTION=remove\x00" in data
+    )
+
+
+def map_abs_to_screen(raw_val, abs_min, abs_max, screen_span):
+    """Nyers EV_ABS koordinátát logikai képernyő-pixelre képez (csak memóriában, döntés idejére)."""
+    span = float(abs_max) - float(abs_min)
+    if span <= 0.0 or screen_span <= 0:
+        return None
+    frac = max(0.0, min(1.0, (float(raw_val) - float(abs_min)) / span))
+    return frac * float(screen_span)
+
+
+def classify_touch_region(y_px, screen_h, bar_h, kb_h=0, kb_open=False):
+    """Besorolja az érintés Y koordinátáját: `'bar' | 'osk' | 'app' | 'unknown'`."""
+    if y_px is None or screen_h <= 0:
+        return "unknown"
+    sh = float(screen_h)
+    bh = max(0.0, float(bar_h or 0))
+    if y_px >= (sh - bh):
+        return "bar"
+    if kb_open and kb_h > 0 and y_px >= (sh - bh - float(kb_h)):
+        return "osk"
+    return "app"
+
+
+class TouchGestureTracker:
+    """Rövid, alig elmozduló érintés (koppintás) elkülönítése görgetéstől, hosszú nyomástól,
+    alsó sávtól és magától a billentyűzettől.
+
+    Adatvédelem: koordináták csak az aktív érintés idejére, memóriában élnek, és
+    felengedéskor azonnal törlődnek.
+    """
+
+    def __init__(self, x_range=None, y_range=None,
+                 max_duration_s=MAX_TAP_DURATION_S, max_move_px=MAX_TAP_MOVE_PX,
+                 get_current_x=None, get_current_y=None):
+        self.x_range = x_range  # (min, max) vagy None
+        self.y_range = y_range  # (min, max) vagy None
+        self.max_duration_s = float(max_duration_s)
+        self.max_move_px = float(max_move_px)
+        self.get_current_x = get_current_x
+        self.get_current_y = get_current_y
+        self._active = False
+        self._slot = 0
+        self._down_ts = 0.0
+        self._pending_x = None
+        self._pending_y = None
+        self._down_x = None
+        self._down_y = None
+        self._cur_x = None
+        self._cur_y = None
+        self._max_dist = 0.0
+
+    def _clear_coords(self):
+        self._pending_x = None
+        self._pending_y = None
+        self._down_x = None
+        self._down_y = None
+        self._cur_x = None
+        self._cur_y = None
+        self._max_dist = 0.0
+        self._down_ts = 0.0
+        self._active = False
+
+    def _to_px(self, raw_val, rng, span):
+        if rng is None or raw_val is None or span <= 0:
+            return None
+        return map_abs_to_screen(raw_val, rng[0], rng[1], span)
+
+    def _update_pos(self, px_x, px_y):
+        if px_x is not None:
+            self._cur_x = px_x
+            if self._active and self._down_x is None:
+                self._down_x = px_x
+        if px_y is not None:
+            self._cur_y = px_y
+            if self._active and self._down_y is None:
+                self._down_y = px_y
+        if self._active and self._down_x is not None and self._down_y is not None:
+            dx = (self._cur_x - self._down_x) if self._cur_x is not None else 0.0
+            dy = (self._cur_y - self._down_y) if self._cur_y is not None else 0.0
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist > self._max_dist:
+                self._max_dist = dist
+
+    def feed(self, ev_type, code, value, now=None, screen_w=1280, screen_h=720,
+             bar_h=56, kb_h=0, kb_open=False):
+        """Feldolgoz egyetlen `(ev_type, code, value)` input eseményt.
+
+        Visszaadja:
+          - `("down", None)` érintés indulásakor
+          - `("tap", "app")` érvényes, rövid, alig elmozduló koppintásnál
+          - `("ignore", reason)` elvetett érintésnél (`ignored_bar` | `ignored_osk` | `ignored_drag` | `ignored_long_press`)
+          - `None` ha az esemény nem zár vagy indít érintést
+        """
+        t = time.monotonic() if now is None else float(now)
+        if ev_type == EV_ABS:
+            if code == ABS_MT_SLOT:
+                self._slot = int(value)
+                return None
+            if self._slot != 0 and code in (ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID):
+                return None
+            if code in (ABS_X, ABS_MT_POSITION_X):
+                px_x = self._to_px(value, self.x_range, screen_w)
+                if self._active:
+                    self._update_pos(px_x, None)
+                else:
+                    self._pending_x = px_x
+            elif code in (ABS_Y, ABS_MT_POSITION_Y):
+                px_y = self._to_px(value, self.y_range, screen_h)
+                if self._active:
+                    self._update_pos(None, px_y)
+                else:
+                    self._pending_y = px_y
+            return None
+
+        if ev_type == EV_KEY and code == BTN_TOUCH:
+            if value == 1:
+                if self._pending_x is None and callable(self.get_current_x):
+                    try:
+                        self._pending_x = self._to_px(self.get_current_x(), self.x_range, screen_w)
+                    except OSError:
+                        pass
+                if self._pending_y is None and callable(self.get_current_y):
+                    try:
+                        self._pending_y = self._to_px(self.get_current_y(), self.y_range, screen_h)
+                    except OSError:
+                        pass
+                self._active = True
+                self._down_ts = t
+                self._down_x = self._pending_x
+                self._down_y = self._pending_y
+                self._cur_x = self._pending_x
+                self._cur_y = self._pending_y
+                self._max_dist = 0.0
+                return ("down", None)
+            if value == 0:
+                if not self._active:
+                    self._clear_coords()
+                    return None
+                dur = t - self._down_ts
+                down_y = self._down_y if self._down_y is not None else self._cur_y
+                end_y = self._cur_y if self._cur_y is not None else self._down_y
+                max_dist = self._max_dist
+                self._clear_coords()
+
+                r_down = classify_touch_region(down_y, screen_h, bar_h, kb_h=kb_h, kb_open=kb_open)
+                r_end = classify_touch_region(end_y, screen_h, bar_h, kb_h=kb_h, kb_open=kb_open)
+                if r_down == "bar" or r_end == "bar":
+                    return ("ignore", "ignored_bar")
+                if r_down == "osk" or r_end == "osk":
+                    return ("ignore", "ignored_osk")
+                if r_down == "unknown" and r_end == "unknown":
+                    return ("ignore", "ignored_unknown_pos")
+                move_lim = self.max_move_px * max(1.0, float(screen_h) / 720.0)
+                if max_dist > move_lim:
+                    return ("ignore", "ignored_drag")
+                if dur > self.max_duration_s:
+                    return ("ignore", "ignored_long_press")
+                return ("tap", "app")
+        return None
+
+
+def _rt_dir():
+    rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rdir, "pi5-touch-home")
+
+
+def osk_pid_path():
+    return os.path.join(_rt_dir(), "osk-proxy.pid")
+
+
+SHOWN_STATES = ("HOLD_OPEN", "OPEN_SWAP", "OPEN", "CLOSE_AVOID", "CLOSE_WAIT_ANIM", "CLOSING_SLIDE")
+
+
+def osk_state_path():
+    return os.path.join(_rt_dir(), "osk-state.json")
+
+
+def write_osk_state(shown, kb_h=0):
+    """Atomikusan kiírja, hogy a billentyűzet TÉNYLEG látható-e a képernyőn (koordináta nélkül)."""
+    try:
+        d = _rt_dir()
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        p = osk_state_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"shown": bool(shown), "kb_h": max(0, int(kb_h or 0)), "pid": os.getpid()}, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+        return True
+    except OSError:
+        return False
+
+
+def read_osk_shown_state():
+    """Visszaadja `True`/`False`, ha az élő proxy állapotfájlja elérhető; különben `None`."""
+    try:
+        with open(osk_state_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        pid = int(data.get("pid") or 0)
+        if pid <= 0:
+            return None
+        os.kill(pid, 0)
+        return bool(data.get("shown", False))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def osk_ctl_path():
+    return os.path.join(_rt_dir(), "osk-ctl.json")
+
+
+def send_osk_ctl(cmd):
+    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` | `launcher_allow` | `launcher_hide`)."""
+    try:
+        with open(osk_pid_path(), encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    try:
+        d = _rt_dir()
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        tmp = osk_ctl_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"cmd": str(cmd)}, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, osk_ctl_path())
+        os.kill(pid, signal.SIGUSR1)
+        return True
+    except OSError:
+        return False
+
+
+def has_touch_or_pointer_cap(key_cap_text):
+    """Igaz, ha a `/sys/class/input/eventX/device/capabilities/key` sor tartalmaz BTN_TOUCH vagy BTN_LEFT bitet."""
+    txt = str(key_cap_text or "").strip()
+    if not txt:
+        return False
+    parts = txt.split()
+    bits = 0
+    for word in parts:
+        try:
+            bits = (bits << 64) | int(word, 16)
+        except ValueError:
+            return False
+    return bool((bits & (1 << BTN_TOUCH)) or (bits & (1 << BTN_LEFT)))
+
+
+def parse_input_events(data):
+    """Nyers Linux `input_event` bájtokból `(ev_type, code, value)` hármasok listája."""
+    out = []
+    n = len(data) // INPUT_EVENT_SIZE
+    for i in range(n):
+        _sec, _usec, ev_type, code, value = struct.unpack_from(INPUT_EVENT_FMT, data, i * INPUT_EVENT_SIZE)
+        out.append((ev_type, code, value))
+    return out
+
+
+def nullify_surface_attach(pkt):
+    """Ha egy `SUPPRESSED` réteget bezárás előtt ürítünk ki, a `wl_surface.attach`
+    buffer azonosítóját 0-ra írjuk, így a Wayland `new_id` sorrend megmarad, de
+    egyetlen pixel sem jelenik meg a `labwc`-n."""
+    if len(pkt) >= 12:
+        _oid, sop = struct.unpack_from("<II", pkt, 0)
+        op = sop & 0xFFFF
+        if op == WL_SURFACE_ATTACH:
+            return pkt[:8] + struct.pack("<I", 0) + pkt[12:]
+    return pkt
+
+
+class OskTapGate:
+    """Tiszta állapotgép: Linux/böngésző appokban a billentyűzet csak koppintásra jön fel.
+
+    Adatvédelem: koordinátát, szöveget vagy mezőtartalmat soha nem tárol és nem naplóz;
+    kizárólag a megjelenés/eltiltás okát adja vissza.
+    """
+
+    def __init__(self, gate_enabled=True, allow_window_s=TAP_ALLOW_WINDOW_S,
+                 switch_grace_s=APP_SWITCH_GRACE_S,
+                 new_signal_after_close_s=NEW_SIGNAL_AFTER_CLOSE_S):
+        self.gate_enabled = bool(gate_enabled)
+        self.allow_window_s = float(allow_window_s)
+        self.switch_grace_s = float(switch_grace_s)
+        self.new_signal_after_close_s = float(new_signal_after_close_s)
+        self.active_win_key = ""
+        self.win_changed_at = -10.0
+        self.last_tap_at = -10.0
+        self._last_tap_bypassed_grace = False
+        self._touch_active = False
+        self._allow_active_touch = False
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
+        self.manual_open = False
+        self.manual_closed = False
+        self.manual_closed_at = -10.0
+        self.launcher_allow = False
+        self.suppressed_pending = False
+
+    def on_window_changed(self, win_key, now=None):
+        wk = str(win_key or "").strip()
+        if wk == self.active_win_key:
+            return "noop"
+        t = time.monotonic() if now is None else float(now)
+        # Osztott nézet: a másik ablakba tett érintés már az ablakváltás alatt is tart!
+        # Csempe/Appváltó indításkor a felengedés megelőzi az ablakváltást (_touch_active=False).
+        self._allow_active_touch = bool(self._touch_active)
+        self.active_win_key = wk
+        self.win_changed_at = t
+        self.last_tap_at = -10.0
+        self._last_tap_bypassed_grace = False
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
+        self.manual_open = False
+        self.manual_closed = False
+        self.manual_closed_at = -10.0
+        self.suppressed_pending = False
+        if not wk.lower().startswith("io.pi5touchhome.launcher"):
+            self.launcher_allow = False
+        return "reset"
+
+    def on_touch_down(self):
+        self._touch_active = True
+        self._allow_active_touch = False
+
+    def on_touch_cancel(self):
+        self._touch_active = False
+        self._allow_active_touch = False
+
+    def on_launcher_allow(self, on):
+        self.launcher_allow = bool(on)
+        if on:
+            self.manual_closed = False
+            self.manual_closed_at = -10.0
+            self.user_tapped_this_window = True
+        else:
+            self.manual_open = False
+
+    def on_manual_close(self, now=None):
+        t = time.monotonic() if now is None else float(now)
+        self.manual_closed = True
+        self.manual_closed_at = t
+        self.manual_open = False
+        self.launcher_allow = False
+        self.last_tap_at = -10.0
+        self._last_tap_bypassed_grace = False
+        self.suppressed_pending = True
+
+    def on_tap(self, now=None, is_calculator=False):
+        t = time.monotonic() if now is None else float(now)
+        bypass_grace = self._allow_active_touch
+        self._touch_active = False
+        self._allow_active_touch = False
+        if is_calculator:
+            return "ignored_calculator"
+        if not bypass_grace and (t - self.win_changed_at) <= self.switch_grace_s:
+            return "ignored_switch_tap"
+        if self.manual_closed:
+            # Tartalék szabály: kézi bezárás után a sima koppintás NEM nyitja vissza a
+            # visszatartott réteget (linkre koppintva nem ugrik vissza). Csak a sáv gombja
+            # vagy friss koppintás után érkező új input-method jelzés hozza fel.
+            self.last_tap_at = t
+            self._last_tap_bypassed_grace = bypass_grace
+            return "ignored_manual_closed"
+        self.last_tap_at = t
+        self._last_tap_bypassed_grace = bypass_grace
+        if self.suppressed_pending:
+            self.user_tapped_this_window = True
+            self.was_open_in_this_window = True
+            self.suppressed_pending = False
+            return "reveal_suppressed"
+        return "armed"
+
+    def decide_open(self, now=None, is_android=False, is_launcher=False, is_calculator=False):
+        t = time.monotonic() if now is None else float(now)
+        if not self.gate_enabled:
+            self.suppressed_pending = False
+            return True, "fail_open"
+        if is_android:
+            self.suppressed_pending = False
+            return True, "android"
+        if self.manual_open:
+            self.suppressed_pending = False
+            return True, "manual_btn"
+        if is_calculator:
+            self.suppressed_pending = True
+            return False, "calculator_manual_only"
+        if self.launcher_allow and is_launcher:
+            self.suppressed_pending = False
+            return True, "launcher_tap"
+        if self.manual_closed:
+            if (
+                self.last_tap_at > self.manual_closed_at
+                and (t - self.last_tap_at) <= self.new_signal_after_close_s
+            ):
+                self.manual_closed = False
+                self.manual_closed_at = -10.0
+                self.user_tapped_this_window = True
+                self.was_open_in_this_window = True
+                self.suppressed_pending = False
+                return True, "new_signal_after_manual_close"
+            self.suppressed_pending = True
+            return False, "manual_closed"
+        if self.was_open_in_this_window and self.user_tapped_this_window:
+            self.suppressed_pending = False
+            return True, "typing_next_field"
+        tap_after_switch = (
+            self.last_tap_at > (self.win_changed_at + self.switch_grace_s)
+            or (self._last_tap_bypassed_grace and self.last_tap_at >= self.win_changed_at)
+        )
+        if tap_after_switch and (t - self.last_tap_at) <= self.allow_window_s:
+            self.user_tapped_this_window = True
+            self.was_open_in_this_window = True
+            self.suppressed_pending = False
+            return True, "user_tap"
+        self.suppressed_pending = True
+        return False, "auto_focus_blocked"
+
+    def on_osk_closed(self, by_focus_loss=True):
+        self.suppressed_pending = False
+        self.manual_open = False
+        self.launcher_allow = False
+        if by_focus_loss:
+            self.user_tapped_this_window = False
+            self.was_open_in_this_window = False
+            self.manual_closed = False
+            self.manual_closed_at = -10.0
+
+    def on_manual_toggle(self, is_shown, is_suppressed, now=None):
+        if is_shown:
+            self.on_manual_close(now=now)
+            return "hide"
+        self.manual_closed = False
+        self.manual_closed_at = -10.0
+        self.manual_open = True
+        self.user_tapped_this_window = True
+        self.was_open_in_this_window = True
+        if is_suppressed:
+            self.suppressed_pending = False
+            return "reveal_suppressed"
+        return "show_dbus"
 
 
 def wl_msg(obj_id, op, payload=b""):
@@ -487,7 +1013,7 @@ class AnimClient:
         if self.mm is not None:
             try:
                 self.mm.close()
-            except Exception:
+            except Exception:  # noqa: S110  # mmap lezárási takarítás bontáskor
                 pass
             self.mm = None
         self.mm_size = 0
@@ -523,7 +1049,7 @@ class AnimClient:
         for cb in pending_cbs:
             try:
                 cb()
-            except Exception:
+            except Exception:  # noqa: S110  # függő szinkron callback legjobb erőfeszítéssel
                 pass
 
     def close(self):
@@ -593,12 +1119,12 @@ class WindowAvoider:
 
     def _run_wtype_key(self, key):
         try:
-            subprocess.run(
+            subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 ["wtype", "-M", "logo", "-M", "ctrl", "-M", "alt", "-s", "20", "-k", key,
                  "-s", "20", "-m", "alt", "-m", "ctrl", "-m", "logo"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
 
     def cancel_open(self):
@@ -629,7 +1155,7 @@ class WindowAvoider:
             sz = None
             try:
                 sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.3)
-            except Exception:
+            except Exception:  # noqa: S110  # opcionális méretlekérdezés elkerüléshez
                 pass
             orig_h = int(sz[1]) if sz else 0
             with self._lock:
@@ -656,7 +1182,7 @@ class WindowAvoider:
                         if self._gen != gen or cancel_ev.is_set() or self.shrunk_app_id != aid:
                             return
                     self._run_wtype_key("k")
-            except Exception:
+            except Exception:  # noqa: S110  # opcionális késleltetett OSK-méretezési javítás
                 pass
         threading.Thread(target=work, daemon=True).start()
 
@@ -725,7 +1251,7 @@ class WindowAvoider:
                         if not retried and (time.monotonic() - self.restore_started_at) >= 0.14:
                             retried = True
                             self._run_wtype_key("j")
-                    except Exception:
+                    except Exception:  # noqa: S110  # visszaállítás-figyelő ciklus legjobb erőfeszítéssel
                         pass
                 time.sleep(0.025)
             self.restore_done_ev.set()
@@ -777,11 +1303,13 @@ class WindowAvoider:
 class SqueekboardProxySession:
     """Egy squeekboard kliens ↔ labwc kapcsolat kezelése."""
 
-    def __init__(self, client_sock, server_sock, anim):
+    def __init__(self, client_sock, server_sock, anim, tap_gate=None, active_info_fn=None):
         self.cs = client_sock
         self.ss = server_sock
         self.anim = anim
         self.avoider = WindowAvoider()
+        self.tap_gate = tap_gate if tap_gate is not None else OskTapGate(gate_enabled=False)
+        self.active_info_fn = active_info_fn
         self.c_buf = b""
         self.s_buf = b""
 
@@ -789,6 +1317,9 @@ class SqueekboardProxySession:
         self.globals_by_name = {}
         self.layer_shell_ids = set()
         self.shm_ids = set()
+        self.vkm_ids = set()
+        self.vk_ids = set()
+        self.vk_hide_keycodes = {}  # vk_id -> set(evdev keycode)
         self.shm_pools = {}      # pool_id -> {"fd": dup_fd, "size": int}
         self.shm_buffers = {}    # buf_id -> (pool_id, off, w, h, stride, fmt)
 
@@ -798,7 +1329,7 @@ class SqueekboardProxySession:
         self.last_frame = None   # (w, h, stride, fmt, bytes)
         self.kb_h = 0
 
-        # Állapot: IDLE | WAIT_CFG | HOLD_OPEN | OPEN_SWAP | OPEN | CLOSE_AVOID | CLOSE_WAIT_ANIM | CLOSING_SLIDE
+        # Állapot: IDLE | WAIT_CFG | SUPPRESSED | HOLD_OPEN | OPEN_SWAP | OPEN | CLOSE_AVOID | CLOSE_WAIT_ANIM | CLOSING_SLIDE
         self.state = "IDLE"
         self.held_open = []      # list of bytes
         self.held_close = []     # list of bytes
@@ -809,6 +1340,7 @@ class SqueekboardProxySession:
         self.anim_from_h = 0
         self.swap_at = 0.0
         self.last_vis_h = 0
+        self._manual_hide_pending = False
 
     def _close_pool(self, pool_id):
         p = self.shm_pools.pop(pool_id, None)
@@ -823,6 +1355,8 @@ class SqueekboardProxySession:
         for pid in list(self.shm_pools):
             self._close_pool(pid)
         self.shm_buffers.clear()
+        self.vk_ids.clear()
+        self.vk_hide_keycodes.clear()
         self.held_open.clear()
         self.held_close.clear()
         self.held_close_pools.clear()
@@ -866,6 +1400,37 @@ class SqueekboardProxySession:
             for bid in list(self.held_close_buffers):
                 self.shm_buffers.pop(bid, None)
             self.held_close_buffers.clear()
+
+    def _log_gate(self, action, reason):
+        if pth_event_log is not None:
+            pth_event_log.log_event("osk", "gate", "osk_proxy", action=str(action), reason=str(reason))
+
+    def _active_flags(self):
+        aid = ""
+        if callable(self.active_info_fn):
+            try:
+                info = self.active_info_fn() or {}
+                aid = str(info.get("app_id") or "").strip().lower()
+            except Exception:
+                aid = ""
+        is_andr = (aid == "waydroid" or aid.startswith("waydroid."))
+        is_launch = (aid == "io.pi5touchhome.launcher" or not aid)
+        is_calc = is_calculator_app_id(aid)
+        return is_andr, is_launch, is_calc
+
+    def _flush_held_open_null(self):
+        """Suppressed surface eldobása protokollhiba nélkül: a buffer ID 0 lesz, így semmi nem jelenik meg."""
+        if self.held_open:
+            patched = [nullify_surface_attach(p) for p in self.held_open]
+            _send_wl(self.ss, b"".join(patched))
+            self.held_open.clear()
+
+    def reveal_suppressed(self, reason="user_tap"):
+        if self.state != "SUPPRESSED":
+            return False
+        self._log_gate("reveal", reason)
+        self._begin_open_anim()
+        return True
 
     def _begin_open_anim(self):
         self.anim_dur = OPEN_ANIM_S if animations_enabled() else 0.0
@@ -948,6 +1513,39 @@ class SqueekboardProxySession:
                 direct_out.append(pkt)
                 continue
 
+            if oid in self.vk_ids and op == VK_KEYMAP and fd_q:
+                fd = fd_q.popleft()
+                _fmt, km_size = struct.unpack_from("<II", pkt, 8)
+                if 0 < km_size <= 2 * 1024 * 1024:
+                    try:
+                        with mmap.mmap(fd, km_size, access=mmap.ACCESS_READ) as mm:
+                            km_txt = mm.read(km_size).rstrip(b"\x00").decode("utf-8", "replace")
+                        self.vk_hide_keycodes[oid] = parse_xkb_keysym_evdev_codes(km_txt)
+                    except (OSError, ValueError):
+                        self.vk_hide_keycodes[oid] = set()
+                direct_fds.append(fd)
+                direct_out.append(pkt)
+                continue
+
+            if oid in self.vk_ids and op == VK_KEY and len(pkt) >= 20:
+                _t, keycode, kstate = struct.unpack_from("<III", pkt, 8)
+                if keycode in self.vk_hide_keycodes.get(oid, ()):
+                    # Elrejtő gomb: sem a lenyomás, sem a felengedés nem juthat el az apphoz!
+                    if kstate == 1:
+                        self.tap_gate.on_manual_close()
+                        self._manual_hide_pending = True
+                        self._log_gate("hide", "hide_key")
+                        _dbus_set_osk_async(False)
+                    continue
+
+            if oid in self.vk_ids and op == VK_DESTROY:
+                self.vk_ids.discard(oid)
+                self.vk_hide_keycodes.pop(oid, None)
+            elif oid in self.vkm_ids and op == VKM_CREATE_VIRTUAL_KEYBOARD and len(pkt) >= 16:
+                _seat_id, vk_new_id = struct.unpack_from("<II", pkt, 8)
+                self.vk_ids.add(vk_new_id)
+                self.vk_hide_keycodes[vk_new_id] = set()
+
             # Ha egy új get_layer_surface érkezik lezárás közben, előbb engedjük el a régi destroyokat
             if oid in self.layer_shell_ids and op == LAYER_SHELL_GET_LAYER_SURFACE:
                 if self.held_close:
@@ -975,6 +1573,8 @@ class SqueekboardProxySession:
                         self.layer_shell_ids.add(new_id)
                     elif iface == "wl_shm":
                         self.shm_ids.add(new_id)
+                    elif iface == "zwp_virtual_keyboard_manager_v1":
+                        self.vkm_ids.add(new_id)
             elif oid in self.shm_pools:
                 if op == WL_SHM_POOL_CREATE_BUFFER and len(pkt) >= 32:
                     buf_id, off, w, h, stride, fmt = struct.unpack_from("<IiIIII", pkt, 8)
@@ -999,19 +1599,41 @@ class SqueekboardProxySession:
 
             if oid == self.active_ls_id:
                 if op == LAYER_SURFACE_SET_EXCLUSIVE_ZONE:
+                    raw_z = struct.unpack_from("<i", pkt, 8)[0] if len(pkt) >= 12 else 0
                     pkt = patch_exclusive_zone(pkt, 0)
+                    z_key = (raw_z, self.kb_h, self.state)
+                    if pth_event_log is not None and z_key != getattr(self, "_last_zone_log", None):
+                        self._last_zone_log = z_key
+                        pth_event_log.log_event(
+                            "ui", "osk_zone", "osk_proxy",
+                            raw_zone=raw_z, patched_zone=0, kb_h=self.kb_h, state=self.state,
+                        )
                 elif op == LAYER_SURFACE_SET_SIZE and len(pkt) >= 16:
                     _w, h = struct.unpack_from("<II", pkt, 8)
                     if h > 0:
                         self.kb_h = h
+                        if pth_event_log is not None and h != getattr(self, "_last_kb_h_log", None):
+                            self._last_kb_h_log = h
+                            pth_event_log.log_event(
+                                "ui", "osk_zone", "osk_proxy",
+                                raw_zone=0, patched_zone=0, kb_h=h, state=self.state,
+                            )
                 elif op == LAYER_SURFACE_DESTROY:
                     flush_direct()
-                    if self.state == "HOLD_OPEN":
+                    by_focus = not self._manual_hide_pending
+                    self._manual_hide_pending = False
+                    if self.state == "SUPPRESSED":
+                        self._flush_held_open_null()
+                        self.state = "IDLE"
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
+                        direct_out.append(pkt)
+                    elif self.state == "HOLD_OPEN":
                         # Gyors próba vagy azonnali megszakítás: a held_open-ben lévő
                         # new_id-k (pl. wl_surface.frame) miatt ki kell üríteni a
                         # várakozó csomagokat közvetlenül a destroy előtt.
                         self.avoider.cancel_open()
                         self._flush_held_open()
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
                         elapsed = time.monotonic() - self.anim_start
                         if elapsed < PROBE_CUTOFF_S:
                             self.anim.hide()
@@ -1024,10 +1646,12 @@ class SqueekboardProxySession:
                             self.anim_from_h = self.last_vis_h
                             direct_out.append(pkt)
                     elif self.state in ("OPEN", "OPEN_SWAP"):
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
                         self.held_close.append(pkt)
                         self._begin_close_anim()
                     else:
                         self.state = "IDLE"
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
                         direct_out.append(pkt)
                     continue
 
@@ -1040,17 +1664,25 @@ class SqueekboardProxySession:
                         if snap is not None:
                             self.last_frame = snap
                             self.kb_h = snap[1]
-                    if self.state in ("WAIT_CFG", "HOLD_OPEN") and buf_id:
+                    if self.state in ("WAIT_CFG", "SUPPRESSED", "HOLD_OPEN") and buf_id:
                         flush_direct()
                         self.held_open.append(pkt)
                         continue
-                elif ((self.state == "WAIT_CFG" and self.held_open) or self.state == "HOLD_OPEN") and op in (
+                elif ((self.state == "WAIT_CFG" and self.held_open) or self.state in ("SUPPRESSED", "HOLD_OPEN")) and op in (
                     WL_SURFACE_DAMAGE, WL_SURFACE_DAMAGE_BUFFER, WL_SURFACE_COMMIT
                 ):
                     flush_direct()
                     self.held_open.append(pkt)
                     if op == WL_SURFACE_COMMIT and self.state == "WAIT_CFG":
-                        self._begin_open_anim()
+                        is_andr, is_launch, is_calc = self._active_flags()
+                        allowed, reason = self.tap_gate.decide_open(
+                            is_android=is_andr, is_launcher=is_launch, is_calculator=is_calc,
+                        )
+                        self._log_gate("allow" if allowed else "block", reason)
+                        if allowed:
+                            self._begin_open_anim()
+                        else:
+                            self.state = "SUPPRESSED"
                     continue
                 elif op == WL_SURFACE_DESTROY:
                     if self.state in ("CLOSE_AVOID", "CLOSE_WAIT_ANIM"):
@@ -1140,7 +1772,161 @@ class SqueekboardProxySession:
             return 0.015
         if self.state in ("OPEN_SWAP", "CLOSE_AVOID", "CLOSE_WAIT_ANIM"):
             return 0.02
-        return 0.5
+        if self.avoider.deferred_app_id is not None:
+            return 0.8
+        return None
+
+
+def _query_abs_info(fd, axis_codes):
+    """Lekéri az első elérhető `(min, max, code)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    for code in axis_codes:
+        buf = bytearray(24)
+        try:
+            fcntl.ioctl(fd, EVIOCGABS_BASE + int(code), buf)
+            _val, mn, mx, _fuzz, _flat, _res = struct.unpack("6i", buf)
+            if mx > mn:
+                return (mn, mx, int(code))
+        except OSError:
+            continue
+    return None
+
+
+def _query_abs_range(fd, axis_codes):
+    """Lekéri az első elérhető `(min, max)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
+    info = _query_abs_info(fd, axis_codes)
+    return (info[0], info[1]) if info is not None else None
+
+
+def _query_abs_value(fd, code):
+    """Lekéri egy EV_ABS tengely aktuális értékét a kerneltől (csak memóriában, nem naplózva)."""
+    if code is None:
+        return None
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    buf = bytearray(24)
+    try:
+        fcntl.ioctl(fd, EVIOCGABS_BASE + int(code), buf)
+        val, _mn, _mx, _fuzz, _flat, _res = struct.unpack("6i", buf)
+        return int(val)
+    except OSError:
+        return None
+
+
+def _open_input_devices(existing=None):
+    """Megnyitja az olvasható érintő-/mutató `/dev/input/event*` eszközöket (nem blokkolva)."""
+    devs = list(existing or ())
+    open_paths = {d["path"] for d in devs}
+    added = 0
+    for path in sorted(glob.glob("/dev/input/event*")):
+        if path in open_paths:
+            continue
+        bn = os.path.basename(path)
+        cap_p = f"/sys/class/input/{bn}/device/capabilities/key"
+        try:
+            with open(cap_p, encoding="utf-8") as f:
+                cap_txt = f.read().strip()
+        except OSError:
+            continue
+        if not has_touch_or_pointer_cap(cap_txt):
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        x_info = _query_abs_info(fd, (ABS_MT_POSITION_X, ABS_X))
+        y_info = _query_abs_info(fd, (ABS_MT_POSITION_Y, ABS_Y))
+        x_rng = (x_info[0], x_info[1]) if x_info is not None else None
+        y_rng = (y_info[0], y_info[1]) if y_info is not None else None
+        x_code = x_info[2] if x_info is not None else None
+        y_code = y_info[2] if y_info is not None else None
+        devs.append({
+            "fd": fd,
+            "path": path,
+            "buf": b"",
+            "tracker": TouchGestureTracker(
+                x_range=x_rng,
+                y_range=y_rng,
+                get_current_x=(lambda _fd=fd, _c=x_code: _query_abs_value(_fd, _c)) if x_code is not None else None,
+                get_current_y=(lambda _fd=fd, _c=y_code: _query_abs_value(_fd, _c)) if y_code is not None else None,
+            ),
+        })
+        added += 1
+    return devs, added
+
+
+def _open_input_uevent_sock():
+    """Megnyitja a `NETLINK_KOBJECT_UEVENT` socketet (udev group 2, tartalék kernel group 1)."""
+    af_nl = getattr(socket, "AF_NETLINK", None)
+    if af_nl is None:
+        return None
+    for grp in (2, 1):
+        try:
+            s = socket.socket(af_nl, socket.SOCK_DGRAM, NETLINK_KOBJECT_UEVENT)
+            s.setblocking(False)
+            s.bind((0, grp))
+            return s
+        except OSError:
+            try:
+                s.close()
+            except Exception:
+                pass
+    return None
+
+
+def _query_screen_and_bar():
+    """Lekéri az aktuális logikai képernyőméretet és az alsó sáv (waybar) magasságát."""
+    sw, sh = 1280, 720
+    try:
+        r = subprocess.run(  # noqa: S603  # fix parancslista
+            ["wlr-randr"], capture_output=True, text=True, timeout=1.5,
+        )
+        for ln in (r.stdout or "").splitlines():
+            if "(current)" in ln:
+                tok = ln.strip().split()[0]
+                if "x" in tok:
+                    ws, hs = tok.split("x", 1)
+                    if ws.isdigit() and hs.isdigit() and int(ws) > 0 and int(hs) > 0:
+                        sw, sh = int(ws), int(hs)
+                        break
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    bar_h = 0
+    wb_cfg = os.path.expanduser("~/.config/pi5-touch-home/waybar/config.jsonc")
+    try:
+        with open(wb_cfg, encoding="utf-8") as f:
+            bh = json.load(f).get("height")
+            if isinstance(bh, int) and bh > 0:
+                bar_h = bh
+    except (OSError, ValueError):
+        pass
+    if bar_h <= 0:
+        if pth_design is not None and pth_display is not None:
+            try:
+                bar_h = pth_design.dp(pth_design.SIZE["wb_height"], pth_display.ui_scale(sw, 1.0))
+            except Exception:
+                bar_h = 0
+    if bar_h <= 0:
+        bar_h = max(40, round(56 * sh / 720.0))
+    return sw, sh, bar_h
+
+
+def _dbus_set_osk_async(visible):
+    def _run():
+        try:
+            subprocess.run(  # noqa: S603  # fix parancslista
+                ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
+                 "sm.puri.OSK0", "SetVisible", "b", "true" if visible else "false"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def run_proxy():
@@ -1154,6 +1940,14 @@ def run_proxy():
         except OSError:
             pass
 
+    os.makedirs(_rt_dir(), mode=0o700, exist_ok=True)
+    try:
+        with open(osk_pid_path(), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+        os.chmod(osk_pid_path(), 0o600)
+    except OSError:
+        pass
+
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(proxy_path)
     os.chmod(proxy_path, 0o600)
@@ -1162,10 +1956,93 @@ def run_proxy():
     anim = AnimClient(real_disp)
     anim.connect()
 
+    # Koppintás-alapú OSK kapu (7b kör: A rész): érintőeszközök + hotplug uevent + aktív ablak 0% CPU-val
+    input_devs, _ = _open_input_devices()
+    uevent_sock = _open_input_uevent_sock()
+    tap_gate = OskTapGate(gate_enabled=bool(input_devs))
+    active_win = {"app_id": "", "win_key": ""}
+
+    disp_cfg_path = os.path.expanduser("~/.config/pi5-touch-home/display.json")
+    wb_cfg_path = os.path.expanduser("~/.config/pi5-touch-home/waybar/config.jsonc")
+    geom = {"sw": 1280, "sh": 720, "bar_h": 56, "stamp": None}
+
+    def _sync_geom():
+        try:
+            dm = os.stat(disp_cfg_path).st_mtime_ns
+        except OSError:
+            dm = 0
+        try:
+            wm = os.stat(wb_cfg_path).st_mtime_ns
+        except OSError:
+            wm = 0
+        stamp = (dm, wm)
+        if stamp == geom["stamp"]:
+            return
+        sw, sh, bh = _query_screen_and_bar()
+        geom["sw"], geom["sh"], geom["bar_h"], geom["stamp"] = sw, sh, bh, stamp
+
+    _sync_geom()
+
+    wl_mon = None
+    if pth_toplevels is not None:
+        try:
+            c = pth_toplevels.WaylandToplevelClient()
+            c.connect(timeout=1.0)
+            wl_mon = c
+        except OSError:
+            wl_mon = None
+
+    def _sync_active_win():
+        if wl_mon is None:
+            return
+        try:
+            snap = wl_mon.snapshot()
+            act = pth_toplevels.active_window(snap)
+            if act is not None:
+                aid = str(act.get("app_id") or "")
+                ident = str(act.get("identifier") or "")
+                wk = f"{aid}:{ident}" if ident else aid
+            else:
+                aid = "io.pi5touchhome.Launcher"
+                wk = "io.pi5touchhome.Launcher"
+            active_win["app_id"] = aid
+            active_win["win_key"] = wk
+            tap_gate.on_window_changed(wk)
+        except Exception:
+            pass
+
+    _sync_active_win()
+
+    sig_r, sig_w = os.pipe()
+    os.set_blocking(sig_r, False)
+    os.set_blocking(sig_w, False)
+    signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
+    ctl_pending = {"flag": False}
+
+    def on_usr1(*_):
+        ctl_pending["flag"] = True
+
+    signal.signal(signal.SIGUSR1, on_usr1)
+
     child_env = dict(os.environ, WAYLAND_DISPLAY=proxy_name)
+    kb_dir = os.path.expanduser("~/.local/share/squeekboard/keyboards")
+    if os.path.isdir(kb_dir) and not child_env.get("SQUEEKBOARD_KEYBOARDSDIR"):
+        child_env["SQUEEKBOARD_KEYBOARDSDIR"] = kb_dir
     sq = subprocess.Popen(["squeekboard"], env=child_env)
     sessions = []
     running = True
+    last_shown_state = None
+
+    def _sync_osk_state():
+        nonlocal last_shown_state
+        shown = any(s.state in SHOWN_STATES for s in sessions)
+        kb_h = max((s.kb_h for s in sessions if s.state in SHOWN_STATES), default=0)
+        key = (shown, kb_h if shown else 0)
+        if key != last_shown_state:
+            last_shown_state = key
+            write_osk_state(shown, kb_h if shown else 0)
+
+    _sync_osk_state()
 
     def stop_sig(*_):
         nonlocal running
@@ -1181,23 +2058,170 @@ def run_proxy():
                 break
             if anim.sock is None:
                 anim.maybe_reconnect()
-            rlist = [srv]
+            rlist = [srv, sig_r]
             if anim.sock is not None:
                 rlist.append(anim.sock)
+            if wl_mon is not None and wl_mon.sock is not None:
+                rlist.append(wl_mon.sock)
+            if uevent_sock is not None:
+                rlist.append(uevent_sock)
+            for dev in input_devs:
+                rlist.append(dev["fd"])
             for s in sessions:
                 rlist.extend([s.cs, s.ss])
-            tmo = min([s.next_timeout() for s in sessions] or [0.5])
+            if not sessions:
+                tmo = None
+            else:
+                finite = [t for t in (s.next_timeout() for s in sessions) if t is not None]
+                tmo = min(finite) if finite else None
+            if anim.sock is None:
+                rem = max(0.05, anim._retry_after - time.monotonic())
+                tmo = rem if tmo is None else min(tmo, rem)
             try:
                 rd, _, _ = select.select(rlist, [], [], tmo)
             except (InterruptedError, OSError):
                 continue
+
+            if sig_r in rd:
+                try:
+                    os.read(sig_r, 256)
+                except BlockingIOError:
+                    pass
+            if ctl_pending["flag"]:
+                ctl_pending["flag"] = False
+                try:
+                    with open(osk_ctl_path(), encoding="utf-8") as f:
+                        ctl = json.load(f)
+                    os.unlink(osk_ctl_path())
+                except (OSError, ValueError):
+                    ctl = {}
+                cmd = str(ctl.get("cmd") or "")
+                if cmd == "launcher_allow":
+                    tap_gate.on_launcher_allow(True)
+                    for s in sessions:
+                        s.reveal_suppressed(reason="launcher_tap")
+                elif cmd == "launcher_hide":
+                    tap_gate.on_launcher_allow(False)
+                elif cmd == "toggle":
+                    is_shown = any(s.state in ("OPEN", "OPEN_SWAP", "HOLD_OPEN") for s in sessions)
+                    is_supp = any(s.state == "SUPPRESSED" for s in sessions)
+                    act_t = tap_gate.on_manual_toggle(is_shown=is_shown, is_suppressed=is_supp)
+                    if act_t == "hide":
+                        if pth_event_log is not None:
+                            pth_event_log.log_event("osk", "gate", "osk_proxy", action="hide", reason="manual_btn")
+                        for s in sessions:
+                            s._manual_hide_pending = True
+                        _dbus_set_osk_async(False)
+                    elif act_t == "reveal_suppressed":
+                        for s in sessions:
+                            s.reveal_suppressed(reason="manual_btn")
+                    elif act_t == "show_dbus":
+                        if pth_event_log is not None:
+                            pth_event_log.log_event("osk", "gate", "osk_proxy", action="allow", reason="manual_btn")
+                        _dbus_set_osk_async(True)
+
+            if wl_mon is not None and wl_mon.sock in rd:
+                try:
+                    if wl_mon.pump_nonblocking():
+                        _sync_active_win()
+                        for s in sessions:
+                            if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
+                                s.avoider.check_deferred_restore()
+                except OSError:
+                    wl_mon.close_conn()
+                    wl_mon = None
+                    tap_gate.gate_enabled = False
+
+            if uevent_sock is not None and uevent_sock in rd:
+                saw_input = False
+                while True:
+                    try:
+                        pkt = uevent_sock.recv(8192)
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        try:
+                            uevent_sock.close()
+                        except OSError:
+                            pass
+                        uevent_sock = None
+                        break
+                    if not pkt:
+                        break
+                    if is_input_uevent(pkt):
+                        saw_input = True
+                if saw_input:
+                    input_devs, added = _open_input_devices(existing=input_devs)
+                    tap_gate.gate_enabled = bool(input_devs)
+                    if added > 0 and pth_event_log is not None:
+                        pth_event_log.log_event(
+                            "osk", "gate", "osk_proxy",
+                            action="allow", reason="device_reconnected",
+                        )
+
+            for dev in list(input_devs):
+                if dev["fd"] not in rd:
+                    continue
+                try:
+                    chunk = os.read(dev["fd"], INPUT_EVENT_SIZE * 16)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    try:
+                        os.close(dev["fd"])
+                    except OSError:
+                        pass
+                    input_devs.remove(dev)
+                    tap_gate.on_touch_cancel()
+                    tap_gate.gate_enabled = bool(input_devs)
+                    continue
+                if not chunk:
+                    continue
+                dev["buf"] += chunk
+                usable = (len(dev["buf"]) // INPUT_EVENT_SIZE) * INPUT_EVENT_SIZE
+                if usable <= 0:
+                    continue
+                evs = parse_input_events(dev["buf"][:usable])
+                dev["buf"] = dev["buf"][usable:]
+                _sync_geom()
+                kb_open = any(s.state in ("OPEN", "OPEN_SWAP", "HOLD_OPEN") for s in sessions)
+                kb_h = max((s.kb_h for s in sessions), default=0) if kb_open else 0
+                is_calc = is_calculator_app_id(active_win.get("app_id"))
+                tracker = dev["tracker"]
+                for ev_type, code, value in evs:
+                    ev_res = tracker.feed(
+                        ev_type, code, value,
+                        screen_w=geom["sw"], screen_h=geom["sh"],
+                        bar_h=geom["bar_h"], kb_h=kb_h, kb_open=kb_open,
+                    )
+                    if ev_res is None:
+                        continue
+                    kind, reason = ev_res
+                    if kind == "down":
+                        tap_gate.on_touch_down()
+                    elif kind == "ignore":
+                        tap_gate.on_touch_cancel()
+                        if pth_event_log is not None and any(s.state == "SUPPRESSED" for s in sessions):
+                            pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason=reason)
+                    elif kind == "tap":
+                        res = tap_gate.on_tap(is_calculator=is_calc)
+                        if res == "reveal_suppressed":
+                            for s in sessions:
+                                s.reveal_suppressed(reason="user_tap")
+                        elif res in ("ignored_calculator", "ignored_manual_closed", "ignored_switch_tap"):
+                            if pth_event_log is not None and any(s.state == "SUPPRESSED" for s in sessions):
+                                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason=res)
 
             if srv in rd:
                 cs, _ = srv.accept()
                 real_path = real_disp if os.path.isabs(real_disp) else os.path.join(rt, real_disp)
                 ss = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 ss.connect(real_path)
-                sessions.append(SqueekboardProxySession(cs, ss, anim))
+                sessions.append(SqueekboardProxySession(
+                    cs, ss, anim,
+                    tap_gate=tap_gate,
+                    active_info_fn=lambda: active_win,
+                ))
 
             if anim.sock is not None and anim.sock in rd:
                 anim.pump(timeout=0.0)
@@ -1221,22 +2245,51 @@ def run_proxy():
                 if s in sessions:
                     sessions.remove(s)
 
+            _sync_osk_state()
+
             now = time.monotonic()
             if now - last_deferred_check >= 0.8:
                 last_deferred_check = now
                 for s in sessions:
-                    if s.state == "IDLE":
+                    if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
                         s.avoider.check_deferred_restore()
     finally:
         for s in sessions:
             s.close()
+        for dev in input_devs:
+            try:
+                os.close(dev["fd"])
+            except OSError:
+                pass
+        if uevent_sock is not None:
+            try:
+                uevent_sock.close()
+            except OSError:
+                pass
+        if wl_mon is not None:
+            wl_mon.close_conn()
+        for fd in (sig_r, sig_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        for p in (osk_pid_path(), osk_state_path()):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
         anim.close()
         if sq.poll() is None:
             sq.terminate()
             try:
                 sq.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                sq.kill()
+                try:
+                    sq.kill()
+                    sq.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
         srv.close()
         for p in (proxy_path, proxy_path + ".lock"):
             try:

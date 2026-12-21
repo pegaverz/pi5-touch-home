@@ -17,7 +17,7 @@ import time
 
 def _run(cmd, timeout=8):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )
@@ -319,7 +319,7 @@ class AudioMonitor:
                 self._proc = p
                 if self._stop_evt.is_set():   # a stop() az indítás közben jött
                     _stop_proc(p)
-                assert p.stdout is not None
+                assert p.stdout is not None  # noqa: S101  # subprocess.PIPE garantálja p.stdout értékét
                 for raw in p.stdout:
                     if self._stop_evt.is_set():
                         break

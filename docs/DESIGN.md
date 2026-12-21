@@ -129,7 +129,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | `toast` / `toast_out` | 160 / 150 ms | rendszer-pirula (toast) beúszása / elhalványulása |
 | `home_in` | 220 ms | Kezdőlap csempék és kártyák első finom megjelenése (25 ms lépcsőzéssel, egyszer) |
 | `press` | 90 ms | egységes gombnyomás-effekt (gombok `scale(0.96)`, csempék `0.94`, sorok `0.99`) |
-| `splash_in` / `splash_fade` | 150 / 180 ms | Android indítókép (`Layer.OVERLAY`) beúszása és elhalványulása a kész ablak + fejléc fölül |
+| `splash_in` / `splash_fade` | 150 / 180 ms | Egységes app-indítókép (`Layer.OVERLAY`: Linux, Chromium, webapp, Android) beúszása és elhalványulása; valódi indításnál (`launch`, `switch`) kikapcsolt animációnál is min. 500 ms, előhozásnál azonnali; Linux időkorlát 15 mp |
 
 Görbék (`design.EASING`): `out` = `cubic-bezier(0.22, 1, 0.36, 1)` (nyitás / beúszás), `in` = `cubic-bezier(0.4, 0, 1, 1)` (zárás / eltűnés), `in_out` = `cubic-bezier(0.4, 0, 0.2, 1)` (gombnyomás / állapotváltás). Kizárólag GPU-kompozitált tulajdonságokat (`opacity`, `transform`, `background-color`) animálunk.
 
@@ -605,7 +605,8 @@ kereséssel és szűréssel:
     marad az elsődleges, monogram nincs).
   - Koppintás → azonnali indítás (`.launching` / `.launch-err`), hosszú nyomás → egységes
     `ds.Modal` műveletmenü (`Kezdőlapra` / `Eltávolítás a kezdőlapról`). Visszalépés a
-    waybar `← Vissza` / `Esc` / `Kezdőlap` gombjával; üres találatnál barátságos üres kártya.
+    waybar `← Vissza` / `Esc` / `Kezdőlap` gombjával, valamint a Kezdőlapon felfelé / az Összes app
+    tetején lefelé ujjkövető függőleges húzással (`src/apps_swipe.py`); üres találatnál barátságos üres kártya.
 
 ### Egységes felugró párbeszédablak (`ds.Modal`, v0.3)
 
@@ -629,8 +630,8 @@ menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerős
 ### 3. lépcső – Alsó navigációs sáv (waybar) és ideiglenes Appváltó
 
 - **Ikon-központú elrendezés (`56 dp` magas sáv, `68×52 dp` érintési cél, `28 dp` ikonok):**
-  - Bal/közép/jobb (választható `nav_align`): `Vissza` (`nav_back.svg`, ablakfüggő `nav.py back`), `Kezdőlap` (`nav_home.svg` körvonalas házikó, jól elkülönül az `Összes app` 3×3 pöttyrácsától és az `Otthon` tömör ikonjától; `W-h` + kiemelt `.active` állapot, ha a Kezdőlap látszik), `Appváltó` (`nav_switcher.svg`, alul felcsúszó ablaklista + aktív kiemelés), `Billentyűzet` (`nav_keyboard.svg`, `osk-toggle.sh`).
-  - Másik szél (`Bal` és `Közép` elrendezésnél jobbra, `Jobb` elrendezésnél balra): `Bezárás` (`nav_close.svg`, csak nyitott app ablaknál jelenik meg, `W-F4`, finom semleges színben – a figyelmeztető `danger` szín a valódi veszélyhez marad), valamint `Gyorsbeállítások` (`nav_quick.svg`, egyelőre a kezdőlapi hangerő-gyorspanelt nyitja; a következő körben bővül).
+  - Bal/közép/jobb (választható `nav_align`): `Vissza` (`nav_back.svg`, ablakfüggő `nav.py back`), `Kezdőlap` (`nav_home.svg` körvonalas házikó, jól elkülönül az `Összes app` 3×3 pöttyrácsától és az `Otthon` tömör ikonjától; `W-h`), `Appváltó` (`nav_switcher.svg`, alul felcsúszó ablaklista + aktív kiemelés).
+  - Másik szél (`Bal` és `Közép` elrendezésnél jobbra, `Jobb` elrendezésnél balra): `Bezárás` (`nav_close.svg`, csak nyitott app ablaknál jelenik meg, `W-F4`, finom semleges színben – a figyelmeztető `danger` szín a valódi veszélyhez marad), `Billentyűzet` (`nav_keyboard.svg`, `osk-toggle.sh`, az X megjelenésekor sem mozdul el), valamint `Gyorsbeállítások` (`nav_quick.svg`). `Jobb` elrendezésnél a bal oldali sorrend `Gyorsbeállítások`, `Billentyűzet`, `Bezárás`.
   - Felirat nélkül, csak tiszta `28 dp` saját vonalas SVG ikonokkal (`\u200b` + `color: transparent` szöveghelyőrzővel), érintéses téves felugrások elkerülésére kikapcsolt `waybar` buboréksúgóval (`"tooltip": false`). A régi szöveges ablaklista (`wlr/taskbar`) megszűnt.
   - A launcher gombjainak (`set_mouse_tooltip`) buboréksúgója `TOUCHSCREEN` esemény után elnyomódik, így érintésre sosem ugrik fel, csak egérrel rámutatáskor.
 - **Választható elrendezés (`Beállítások › Megjelenés` › *Navigációs gombok helye*):**
@@ -723,9 +724,9 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
 
 ### 5. lépcső – Osztó és kártyás Appváltó (v0.3, C + D)
 
-**Osztó (`src/splitter.py`).** A `▭` (vagy az ablakmenü *Osztott nézet* pontja) a két legutóbbi
-ablakot egymás mellé teszi, közéjük `DIV_DP = 24 dp` széles fogantyút (`wm_bg` sáv, `wm_dim`
-pirula, húzás közben `accent_mark`). Húzás a legközelebbi arányra pattan: `30 / 50 / 70 %`;
+**Osztó (`src/splitter.py`).** A `▭` (vagy az ablakmenü *Osztott nézet*, illetve két Linux ablak *Bal / Jobb oldali félre* tétele) a két legutóbbi
+Linux / böngésző ablakot egymás mellé teszi, közéjük `DIV_DP = 24 dp` széles fogantyút (`wm_bg` sáv, `wm_dim`
+pirula, húzás közben `accent_mark`). Egyetlen félre tett ablaknál elválasztó nem készül; rendszer-kérdésablakok (`xdg-desktop-portal`, `polkit`, `gcr-prompter`, `pinentry` stb.) és `parent`-es párbeszédablakok nem szüntetik meg az osztást, és fejlécükön a Bezárás kivételével a többi gomb tétlen; az elválasztó húzása vagy érintése után az előtte aktív app kapja vissza a fókuszt. *(A képernyőszélre húzás a `labwc 0.20.2`-ben nem figyelhető meg megbízhatóan pozíció- vagy snap-esemény hiányában.)* Húzás a legközelebbi arányra pattan: `30 / 50 / 70 %`;
 duplakopp (< 0,45 mp) = a két oldal cseréje. Az elhelyezés labwc-billentyűparancsokkal megy
 (`UnMaximize` + `ResizeTo` + `MoveTo` a fókuszban lévő ablakra, `display.split_keybinds_xml()`),
 mert a Pi-n nincs `gtk-layer-shell`, és új csomagot nem telepítünk. Az osztó `AlwaysOnTop`
@@ -796,7 +797,7 @@ mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr
   toast.
 
 **Indítási védelem, biztonságos mód és Chromium PWA-k (`src/safe_mode.py`, `src/launcher-watchdog.sh`, `packages.txt`):**
-- `packages.txt`: `gir1.2-gtk4layershell-1.0` mellett a `libgtk4-layer-shell0` is külön szerepel (Ubuntu 26.10-ben a typelib csomag nem függ tőle közvetlenül).
+- `packages.txt`: `gir1.2-gtk4layershell-1.0` mellett a `libgtk4-layer-shell0` is külön szerepel (Debian 13 trixie-ben is biztosítva a futásidejű könyvtárat).
 - Opcionális modulok (`display_brightness`, `quick_settings`, `toast`, `mpris`, `clean_lock`, `gtk4-layer-shell`) hibája vagy hiánya esetén a launcher naplóz és biztonságosan tovább fut (pl. belső toast-overlay, régi hangerő-panel, belső tisztítási oldal).
 - `pi5-touch-home-launcher.service` (`Restart=on-failure`, `RestartForceExitStatus=SIGTERM`) + `launcher-watchdog.sh`: összeomláskor újraindít, 3 egymást követő sikertelen indítás után pedig a minimális `safe_mode.py` ablakot indítja (elérhető benne a *Beállítások › Rendszer › Frissítés*, a hibanapló, az újrapróbálás és az újraindítás).
 - Chromium PWA (`chrome-*.desktop` a `~/Desktop`, `~/snap/chromium/current/Desktop` és `~/snap/chromium/current/.local/share/applications` mappákból): a `chromium_pwa.ensure_chromium_prefs()` friss telepítésen is beállítja a `custom_chrome_frame=false` értéket (`preload.py` és `config.sh`), a `sync_webapps()` pedig átemeli, kijavítja az ikont, és a `Sync Data/LevelDB`-ből kiolvasott `--app=<start_url>` + `StartupWMClass=chrome-<host>__-Default` (+ rejtett alias `.desktop`) alakba írja át a parancsot, így a PWA-ablak is dupla sáv nélkül a egységes `44 dp`-s `labwc` fejlécet kapja; az *Appváltó* és az *Összes app › Web* szűrő is a PWA saját 512 px-es ikonját jeleníti meg (`music.youtube.*` nem ütközik a `*youtube*` mintával). Chromium policy (`RestoreOnStartup: 5`) + flag-ek (`--disable-features=SessionRestoreInfobar`, `--hide-crash-restore-bubble`) és a `chromium-prefs.py` tiltják a „Ott folytathatja, ahol abbahagyta…” sávot.
@@ -958,7 +959,7 @@ utáni éles futás `176 OK, 0 HIBA`.
 
 Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/display.py`, `src/launcher.py`, `tests/out/v03-kb/`):
 - **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
-- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad).
+- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad). A 7–7b. körben beépített koppintás-kapu (`OskTapGate`) és érintés-figyelő (`TouchGestureTracker`) csak rövid, alig elmozduló, az app területére eső érintést fogad el koppintásnak (sáv, billentyűzet, húzás és hosszú nyomás kizárva), osztott nézetben az első érintést átengedi, `NETLINK_KOBJECT_UEVENT`-tel követi az érintőeszköz újracsatlakozását, a Számológépben csak a sáv gombját engedi, kézi bezárás után a link-koppintást nem engedi vissza, a magyar kiosztás elrejtő gombját (`F24`) pedig a proxy az app elől kiszűri. Az `osk/gate` napló kizárólag rögzített `action`/`reason` szavakat ír (szöveg és koordináta soha).
 
 ---
 
@@ -970,38 +971,36 @@ A launcher teljes navigációját egyetlen állapotgép (`NavigationState`) és 
 
 A vezérlő nyilvántartja:
 - a jelenlegi helyet (`current_place`: `home`, `apps`, `settings`, `app`),
-- a futó app indítási helyét (`origin`: `Origin(place, settings_path, scroll_y)`),
 - a `Beállítások` aloldal-útvonalát (`settings_path`),
-- az `Appváltó` nyitási előzményét (`switcher_open`, `switcher_prev_place`, `switcher_prev_app`),
-- és az `Összes app` utolsó görgetési pozícióját (`apps_scroll_y`).
+- az `Appváltó` állapotát (`switcher_open`, `pre_switcher_place`),
+- és az `Összes app` görgetési pozícióját (`apps_scroll_y`, újranyitáskor nullázva).
+
+> **Gazda döntése (2026-12-20):** **App alatt mindig a Kezdőlap legyen.** Ez felülírja a korábbi „oda térjen vissza, ahonnan indították” szabályt. Ha egy app (Android, Linux, böngésző) megnyílt és takar, a launcher alatta némán a Kezdőlapra vált; lerakás, bezárás (`X`), gyökér-`Vissza` és külső kilépés/összeomlás után mindig a Kezdőlap jön elő. Sikertelen indításkor marad a kiinduló oldal a hibaüzenettel. Az `Appváltó` `Layer.OVERLAY` rétegben a futó app fölé nyílik, lerakás és átméretezés nélkül.
 
 #### Állapot-átmenet táblázat
 
-| # | Kiinduló állapot | Esemény / gomb | Célállapot | Megjegyzés / `origin` szabály |
+| # | Kiinduló állapot | Esemény / gomb | Célállapot | Megjegyzés |
 |---|---|---|---|---|
-| 1 | Bármely képernyő / app | **Ház** (alsó sáv, `W-h`, alsó szélről húzás) | `home` | Minden aktív/háttérben lévő app-ablak lerakása (`minimize_all_app_windows`), Appváltó zárása, `origin` törlése. |
-| 2 | `home` | Dokk / csempe indítás | `app` | `origin = home`. |
-| 3 | `home` | Összes app gomb | `apps` | Keresőmező fókusz nélkül nyílik (OSK nem jön fel). |
+| 1 | Bármely képernyő / app | **Ház** (alsó sáv, `W-h`, alsó szélről húzás) | `home` | Minden aktív/háttérben lévő app-ablak lerakása (`minimize_all_app_windows`), Appváltó zárása. |
+| 2 | `home` | Dokk / csempe indítás | `app` | A launcher alatta a Kezdőlapon marad. |
+| 3 | `home` | Összes app gomb | `apps` | Keresőmező fókusz nélkül, tiszta állapotban, felülről nyílik (OSK nem jön fel). |
 | 4 | `home` | Beállítások gomb | `settings` (`[]`) | Főoldal. |
-| 5 | `apps` | App indítása (Android / Linux / webapp) | `app` | `origin = apps (scroll_y = aktuális görgetés)`. A launcher nem ugrik `home`-ra. |
-| 6 | `apps` | **Vissza** | `home` | Egy szinttel vissza. |
-| 7 | `settings` (aloldal `["system", ...]`) | **Vissza** | `settings` (szülő) | Egy szinttel vissza a `settings_path` veremben. |
+| 5 | `apps` / `settings` | App indítása (Android / Linux / webapp) | `app` | Ha az app sikeresen takar, a launcher alatta némán `home`-ra vált; hiba esetén marad a kiinduló oldal a hibaüzenettel. |
+| 6 | `apps` | **Vissza** | `home` | Egy szinttel vissza (app nélkül változatlan). |
+| 7 | `settings` (aloldal `["system", ...]`) | **Vissza** | `settings` (szülő) | Egy szinttel vissza a `settings_path` veremben (app nélkül változatlan). |
 | 8 | `settings` (gyökér `[]`) | **Vissza** | `home` | Beállítások bezárása, vissza a Kezdőlapra. |
-| 9 | `app` (`origin = apps`) | **Lerakás (`_`)** | `apps` | Az app a háttérben él tovább; több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); az `Összes app` ugyanazzal a `scroll_y` pozícióval tér vissza. |
-| 10 | `app` (`origin = apps`) | **Bezárás (`X`)** | `apps` | Csak az aktív app zárul be; a többi háttérben lévő app nem ugrik elő; vissza az `Összes app`-ba ugyanazzal a görgetéssel. |
-| 11 | `app` (`origin = home`) | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Vissza a Kezdőlapra; más háttérben lévő app nem ugrik elő. |
-| 12 | `app` (Android, mélyebb nézet) | **Vissza** | `app` | `waydroid shell input keyevent 4` az appnak; ha nem lépett ki a gyökeréből, elöl marad. |
-| 13 | `app` (Android, gyökéroldal) | **Vissza** | `origin` | Ha `mResumedActivity` üresre / Android-launcherre vált, a `nav.py` meghívja a `nav-return-origin` D-Bus műveletet → Waydroid lerakva, vissza az `origin`-re. |
-| 14 | `app` (Linux, ablak él) | **Vissza** | `app` | `Alt+Left` az appnak. |
-| 15 | `app` (Linux, ablak bezárult) | Ablak eltűnik | `origin` | A Wayland toplevel-figyelő észleli, hogy nincs aktív/fókuszált app, és az `origin`-re tér vissza (más app nem ugrik elő). |
-| 16 | `home` / `apps` / `settings` | **Appváltó** gomb | `switcher` | `switcher_prev_place` elmentve (`home` / `apps` / `settings` + `scroll_y`). |
-| 17 | `app` | **Appváltó** gomb | `switcher` | `switcher_prev_place = app`, `switcher_prev_app` elmentve. |
-| 18 | `switcher` | App kártya választása | `app` | Az aktivált app `origin`-je az Appváltó megnyitása előtti hely (`home`/`apps`/`settings` vagy előző futó app; ciklus vagy megszűnt app esetén szülő `origin` / `home`). |
-| 19 | `switcher` | **Vissza** vagy Appváltó bezárása | `switcher_prev_place` | Vissza oda, ahol az Appváltó megnyitása előtt voltunk. |
-| 20 | `switcher` | App kártya `X` gomb | `switcher` | Csak az adott app zárul be; az Appváltó nyitva marad és frissül. |
-| 21 | `app` (`origin` érvénytelen / megszűnt) | **Lerakás (`_`)** / **Bezárás (`X`)** / gyökér **Vissza** | `home` | Tartalék mindig a Kezdőlap (`fallback = home`). |
-| 22 | `apps` / `home` (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van, `origin` frissül; lerakásakor az előző háttér-app **nem** ugrik elő. |
-| 23 | Bármely `app` | Külső / CLI indítás (`--open N`, ismeretlen forrás) | `app` | `origin = home` alapértelmezett. |
+| 9 | `app` | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); mindig a Kezdőlap jön elő. |
+| 10 | `app` (Android, mélyebb nézet) | **Vissza** | `app` | `waydroid shell input keyevent 4` az appnak; ha nem lépett ki a gyökeréből, elöl marad. |
+| 11 | `app` (Android, gyökéroldal) | **Vissza** | `home` | Ha `mResumedActivity` üresre / Android-launcherre vált → Waydroid lerakva, vissza a Kezdőlapra. |
+| 12 | `app` (Linux, ablak él) | **Vissza** | `app` | `Alt+Left` az appnak. |
+| 13 | `app` (Linux / Android, ablak bezárult) | Ablak eltűnik | `home` | A Wayland toplevel-figyelő észleli, és a Kezdőlapra tér vissza (más app nem ugrik elő). |
+| 14 | `home` / `apps` / `settings` / `app` | **Appváltó** gomb | `switcher` | `Layer.OVERLAY` rétegben nyílik; futó app **nem** rakódik le és **nem** méreteződik át (videó/hang megy tovább). |
+| 15 | `switcher` | Futó app kártyája | `app` | Csak bezárja az Appváltót, nincs indítókép vagy villanás. |
+| 16 | `switcher` | Másik app kártyája | `app` | Közvetlen váltás, a Kezdőlap nem villan be; alatta `home` marad. |
+| 17 | `switcher` | **Vissza** / **Appváltó** / üres terület | előző | Bezárja az Appváltót; ha app volt elöl, változatlanul elöl marad a fejlécével együtt. |
+| 18 | `switcher` | App kártya `X` / felfelé söprés / `Mind bezárása` | `switcher` | Az app(ok) bezárulnak, az Appváltó nyitva marad; bezárása után a Kezdőlap látszik. |
+| 19 | `apps` / `home` (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van; lerakásakor az előző háttér-app **nem** ugrik elő. |
+| 20 | Bármely `app` | Külső / CLI indítás (`--open N`, ismeretlen forrás) | `app` | Alatta `home`. |
 
 ### 2. Egyablakos Waydroid (`multi_windows=false`) több-appos lerakás és fejléc
 
@@ -1026,12 +1025,13 @@ A vezérlő nyilvántartja:
 
 ### 5. Tabletes Appváltó (`src/app_switcher.py`, `src/window_thumbs.py`)
 
-- **Réteg és háttér:** teljes szélességű `gtk4-layer-shell` (`Layer.OVERLAY`) az alsó `waybar` fölött (`margin_bottom = dp(SIZE["wb_height"])`, `exclusive_zone = -1`, `KeyboardMode.ON_DEMAND`), erősen fedő (`92%`-os `switcher_scrim`) háttérrel és a felső sor mögött `99%`-ról kifutó `switcher_top_scrim` átmenettel, így a felső sáv gombjai/figyelmeztetései és az alsó appok nem ütnek át. Üres területre koppintás, `Escape`, `Ház` és `Vissza` bezárja.
+- **Réteg és háttér:** teljes szélességű `gtk4-layer-shell` (`Layer.OVERLAY`) az alsó `waybar` fölött (`margin_bottom = dp(SIZE["wb_height"])`, `exclusive_zone = -1`, `KeyboardMode.ON_DEMAND`), erősen fedő (`96%`-os `switcher_scrim`) háttérrel és a felső sor mögött `99%`-ról kifutó `switcher_top_scrim` átmenettel, így a felső sáv gombjai/figyelmeztetései és az alsó appok nem ütnek át. Üres területre koppintás, `Escape`, `Ház` és `Vissza` bezárja.
 - **Felső sor:** `18 dp` felső margóval, függőlegesen egy vonalba igazítva: balra „Futó appok” + kerek darabszám-jelvény + kompakt RAM kiírás és vékony (`5 px`) sáv; jobbra másodlagos stílusú (nem harsány piros) kétkoppintásos „Mind bezárása” gomb (`ConfirmButton(..., kind="secondary", armed_kind="danger")`, csak 2+ appnál).
 - **Nagyobb fekvő 16:9 kártyák:** `494 dp` széles kártyák (`464×261 dp` előnézet, `32 dp` ikon, `17 px` cím), `1–2` appnál középre igazítva, `3+` appnál balról indulva úgy, hogy `1280 px`-en ~`2,5` kártya látszódjon (a 3. kártya belóg jobb szélen, jelezve a görgetést). Sorrend: aktív app elöl (`3 px` akcentszínű keret + külső akcent ragyogás + aktív pötty), többi legutóbb használt balra (MRU).
 - **Alsó tipp-sor:** lekerekített, jó kontrasztú kapszulában (`ds-switcher-hint`) jelenik meg alul középen.
-- **Valódi pillanatképek (`src/window_thumbs.py`):** háttérszálon, `0.40` méretarányban (`grim -T <ext_identifier> -s 0.40 -l 1`), üres/fekete képkockák kiszűrésével (`is_blank_png`), csak `~/.cache/pi5-touch-home/thumbs/` alatt (`0o700`/`0o600`), bezáráskor és induláskor törölve, hibanaplóba nem naplózva. Kép hiányában témához illő lágy felületi háttéren `76 dp` app ikon jelenik meg.
+- **Valódi pillanatképek (`src/window_thumbs.py`):** háttérszálon, `0.40` méretarányban (`ext-image-copy-capture` + `wl_shm` `capture_toplevel_png`, `grim -T` nélkül), üres/fekete képkockák kiszűrésével (`is_blank_png`), csak `~/.cache/pi5-touch-home/thumbs/` alatt (`0o700`/`0o600`), bezáráskor és induláskor törölve, hibanaplóba nem naplózva. Kép hiányában témához illő lágy felületi háttéren `76 dp` app ikon jelenik meg.
 - **Gesztusok:** koppintás = előhozás (Androidon splash-sel), sarok `×` (`38 dp`) vagy felfelé söprés = animált bezárás (`MOTION["card_close"]`, Androidon `close_app` az adott `waydroid.<pkg>` Wayland toplevel-t is lezárja), hosszú nyomás = inline újraindítás-megerősítés.
+- **Ablakpárok (`src/window_pairs.py`, 6. kör):** két osztott Linux/böngésző ablak egyetlen egységként kezelve, stabil `ext-foreign-toplevel` azonosítóval (két azonos appú ablak, pl. két Chromium is különül). Lerakáskor / Ház gombnál a takaróréteg a teljes osztott nézet képét mutatja (`0600` az előnézet-tárban), az osztó szándékosan leválik (`detach`), a pár megmarad; visszahozáskor (Appváltó, csempe, Összes app) mindkét ablak takarás alatt, indítókép nélkül tér vissza a korábbi aránnyal és aktív fókusszal. Az Appváltó egyetlen széles kártyán mutatja a két előnézetet valódi arányban, hosszú nyomásra „Szétválasztás” és „Bezárás” műveletekkel (a darabszám két appnak számolja). Harmadik appnál a pár együtt kerül háttérbe; teljes képernyőről kilépve visszaáll; fejléc / alsó sáv `×` csak az adott ablakot zárja be, a túlélő teljes méretű lesz; újraindítás után a pár nem marad meg.
 
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/

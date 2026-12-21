@@ -20,10 +20,10 @@ import tempfile
 import settings as pth_settings
 
 DEFAULT_PREFS_PATH = os.path.expanduser(
-    "~/snap/chromium/common/chromium/Default/Preferences"
+    "~/.config/chromium/Default/Preferences"
 )
 DEFAULT_PROFILE_BASE = os.path.expanduser(
-    "~/snap/chromium/common/chromium"
+    "~/.config/chromium"
 )
 _APP_ID_FLAG_RE = re.compile(r"--app-id=([a-z]{32})\b")
 _PROFILE_FLAG_RE = re.compile(r"--profile-directory=(\S+)")
@@ -202,7 +202,7 @@ def rewrite_pwa_desktop_lines(lines, start_urls, icon_path=None, sync_mark="X-Pi
             ln = "Icon=" + icon_path
         elif start_url and ln.startswith("Exec="):
             arg = quote_exec_arg(f"--app={start_url}")
-            ln = _APP_ID_FLAG_RE.sub(lambda _m: arg, ln, count=1)
+            ln = _APP_ID_FLAG_RE.sub(lambda _m, _a=arg: _a, ln, count=1)
         elif url_app_id and ln.startswith("StartupWMClass="):
             ln = f"StartupWMClass={url_app_id}"
             has_wm_class = True

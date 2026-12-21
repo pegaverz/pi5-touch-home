@@ -34,7 +34,7 @@ LATENCY_KEEP = 256   # a késésmérésből legfeljebb ennyi utolsó érték mar
 
 def _run(cmd, timeout=5):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )
@@ -189,7 +189,7 @@ class ClickMixer:
             cmd.append(f"--device={sink}")
         env = dict(os.environ, LC_ALL="C", LANG="C")
         try:
-            self._proc = subprocess.Popen(
+            self._proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
@@ -218,7 +218,8 @@ class ClickMixer:
             except Exception:  # noqa: BLE001
                 try:
                     p.kill()
-                except OSError:
+                    p.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
                     pass
 
     def _render_frame(self):
@@ -337,10 +338,14 @@ class SinkWatcher:
     def __init__(self, on_sink_change):
         self._on_sink_change = on_sink_change
         self._stop_evt = threading.Event()
+        self._subscribed_evt = threading.Event()
         self._proc = None
         self._last_sink = get_default_sink()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+
+    def is_healthy(self):
+        return self._thread.is_alive() and self._subscribed_evt.is_set()
 
     def stop(self, timeout=2.0):
         """Leállítja a figyelést: a `pactl subscribe` folyamat is kilép."""
@@ -360,7 +365,8 @@ class SinkWatcher:
                 self._proc = p
                 if self._stop_evt.is_set():   # a stop() az indítás közben jött
                     stop_subscriber(p)
-                assert p.stdout is not None
+                assert p.stdout is not None  # noqa: S101  # subprocess.PIPE garantálja p.stdout értékét
+                self._subscribed_evt.set()
                 for raw in p.stdout:
                     if self._stop_evt.is_set():
                         break
@@ -370,10 +376,13 @@ class SinkWatcher:
                         if cur and cur != self._last_sink:
                             self._last_sink = cur
                             self._on_sink_change(cur)
+                self._subscribed_evt.clear()
                 stop_subscriber(p)
                 p.stdout.close()
             except OSError:
+                self._subscribed_evt.clear()
                 self._stop_evt.wait(2.0)
+            self._subscribed_evt.clear()
             self._stop_evt.wait(1.0)
 
 
@@ -410,13 +419,21 @@ def _play_click_blocking(volume_pct, sink):
         volume_pct = aud.get("keyclick_volume", 10)
     cmd, pcm = _click_play_cmd(volume_pct, sink or get_default_sink())
     env = dict(os.environ, LC_ALL="C", LANG="C")
+    p = None
     try:
-        p = subprocess.Popen(
+        p = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd,
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
         )
         p.communicate(pcm, timeout=4)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        if p is not None:
+            try:
+                p.kill()
+                p.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    except OSError:
         pass
     return True
 
@@ -459,16 +476,13 @@ class SettingsCache:
             return self.enabled, self.volume
 
 
-def _exit_on_term(_signum, _frame):
-    # SIGTERM (pl. frissítés utáni újraindítás) → a finally ág leállít mindent
-    raise SystemExit(0)
-
-
 SINK_FALLBACK_POLL_S = 60.0
+SETTINGS_POLL_S = 10.0
 
 
 def daemon():
-    signal.signal(signal.SIGTERM, _exit_on_term)
+    stop_evt = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_a: stop_evt.set())
     sc = SettingsCache()
     mixer = ClickMixer(keep_open_idle=3.0, track_latency=False)
     osk_vis = {"val": False}
@@ -493,16 +507,16 @@ def daemon():
 
     last_sink_poll = time.monotonic()
     try:
-        while True:
-            time.sleep(2.0)
+        while not stop_evt.wait(SETTINGS_POLL_S):
             enabled, _vol = sc.reload()
             mixer.set_open(osk_vis["val"] and enabled)
             now_t = time.monotonic()
             if (now_t - last_sink_poll) >= SINK_FALLBACK_POLL_S:
                 last_sink_poll = now_t
-                cur_sink = get_default_sink()
-                if cur_sink:
-                    mixer.set_target_sink(cur_sink)
+                if not watcher.is_healthy():
+                    cur_sink = get_default_sink()
+                    if cur_sink:
+                        mixer.set_target_sink(cur_sink)
     except KeyboardInterrupt:
         pass
     finally:

@@ -12,20 +12,29 @@ Az esti fény (3400 K, csak működő wlr gamma mellett) és a fényerő közös
 dolgozik, így nem írják felül egymást. A GTK nélküli részek közvetlenül importálhatók
 és unittesztelhetők.
 """
+import datetime
 import glob
 import math
 import os
+import re
 import socket
 import struct
 import subprocess
 import threading
+import time
 
+import event_log as pth_event_log
 import settings as pth_settings
 
 DEFAULT_BRIGHTNESS = 100
 DEFAULT_NIGHT_KELVIN = 3400
+MIN_HW_PCT = 5              # 0% csúszka = 5% kijelző-fényerő (soha nem teljesen fekete)
+MAX_HW_PCT = 100
+DDC_MIN_INTERVAL_S = 0.20   # legfeljebb 5 DDC-írás másodpercenként
 GAMMA_MIN_SCALE = 0.20      # 0%-nál is olvasható maradjon a kijelző
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
+ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
+_DDC_VCP_RE = re.compile(r"\bVCP\s+(?:0x)?10\s+C\s+(\d+)\s+(\d+)", re.IGNORECASE)
 
 METHOD_UNSUPPORTED = "Ez a kijelző nem támogatja a fényerő állítását."
 METHOD_LABELS = {
@@ -40,6 +49,51 @@ def clamp_brightness(val):
         return max(0, min(100, int(round(float(val)))))
     except (TypeError, ValueError):
         return DEFAULT_BRIGHTNESS
+
+
+def ui_to_hw_pct(ui_pct):
+    """Leképezi a 0–100% felületi fényerőt egyenletesen az 5–100% kijelző-tartományra."""
+    u = clamp_brightness(ui_pct)
+    return max(MIN_HW_PCT, min(MAX_HW_PCT, int(round(MIN_HW_PCT + (MAX_HW_PCT - MIN_HW_PCT) * (u / 100.0)))))
+
+
+def hw_to_ui_pct(hw_pct):
+    """Visszaleképezi a kijelző 5–100% értékét a 0–100% felületi csúszkára."""
+    try:
+        v = float(hw_pct)
+    except (TypeError, ValueError):
+        return DEFAULT_BRIGHTNESS
+    if v <= MIN_HW_PCT:
+        return 0
+    return clamp_brightness((v - MIN_HW_PCT) * 100.0 / (MAX_HW_PCT - MIN_HW_PCT))
+
+
+def parse_ddc_brightness(text):
+    """Kinyeri a `ddcutil getvcp 10 --brief` kimenetéből a (0..100%) aktuális értéket, vagy None."""
+    m = _DDC_VCP_RE.search(str(text or ""))
+    if not m:
+        return None
+    cur = int(m.group(1))
+    max_v = int(m.group(2))
+    if max_v <= 0:
+        return None
+    return max(0, min(100, int(round(cur * 100.0 / max_v))))
+
+
+def _log_brightness_error(msg, value=None, rc=None):
+    txt = pth_event_log.sanitize_log_text(str(msg or "Ismeretlen DDC-hiba")[:300])
+    pth_event_log.log_event("display", "brightness_ddc_err", "display_brightness", ok=False, value=value, rc=rc, err=txt)
+    if os.environ.get("PTH_TEST"):
+        return
+    try:
+        parent = os.path.dirname(ERR_LOG)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        ts = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        with open(ERR_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] display_brightness: {txt}\n")
+    except OSError:
+        pass
 
 
 def clamp_kelvin(val):
@@ -79,6 +133,7 @@ def compute_combined_factors(brightness_pct, night_light, method, kelvin=DEFAULT
     if method not in ("backlight", "ddc", "gamma"):
         return {"gamma_rgb": (1.0, 1.0, 1.0), "hw_pct": DEFAULT_BRIGHTNESS}
     pct = clamp_brightness(brightness_pct)
+    hw_pct = ui_to_hw_pct(pct)
     nl = bool(night_light)
     kr, kg, kb = kelvin_rgb_multipliers(kelvin if nl else 6500)
     if method in ("backlight", "ddc"):
@@ -86,7 +141,7 @@ def compute_combined_factors(brightness_pct, night_light, method, kelvin=DEFAULT
     else:
         bscale = GAMMA_MIN_SCALE + (1.0 - GAMMA_MIN_SCALE) * (pct / 100.0)
     gamma_mult = (bscale * kr, bscale * kg, bscale * kb)
-    return {"gamma_rgb": gamma_mult, "hw_pct": pct}
+    return {"gamma_rgb": gamma_mult, "hw_pct": hw_pct}
 
 
 _GAMMA_STATE = {"supported": None}
@@ -124,9 +179,20 @@ def detect_ddc(run_fn=None):
     return "display " in low and "invalid display" not in low
 
 
+def read_ddc_brightness(run_fn=None):
+    """Lekéri a kijelző aktuális DDC/CI fényerejét (0..100%), vagy None ha nem olvasható."""
+    if os.environ.get("PTH_TEST") and run_fn is None:
+        return None
+    rf = run_fn or _run_cmd
+    rc, out, _ = rf(["ddcutil", "getvcp", "10", "--brief"], timeout=3.0)
+    if rc != 0:
+        return None
+    return parse_ddc_brightness(out)
+
+
 def _run_cmd(cmd, timeout=3.0):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd,
             capture_output=True,
             text=True,
@@ -334,6 +400,7 @@ class BrightnessController:
         self._ddc_lock = threading.Lock()
         self._ddc_pending = None
         self._ddc_busy = False
+        self._ddc_last_write_ts = 0.0
         self._bl_lock = threading.Lock()
         self._bl_pending = None
         self._bl_busy = False
@@ -383,7 +450,7 @@ class BrightnessController:
             return {"method": "backlight", "backlight_path": bl, "gamma": gamma}
         if detect_ddc():
             gamma.probe_and_bind()
-            return {"method": "ddc", "backlight_path": None, "gamma": gamma}
+            return {"method": "ddc", "backlight_path": None, "gamma": gamma, "hw_current": read_ddc_brightness()}
         if gamma.probe_and_bind():
             return {"method": "gamma", "backlight_path": None, "gamma": gamma}
         return {"method": None, "backlight_path": None, "gamma": gamma}
@@ -403,6 +470,12 @@ class BrightnessController:
         self.night_light = bool(disp.get("night_light", self.night_light))
         self.kelvin = clamp_kelvin(disp.get("night_light_kelvin", self.kelvin))
         self._sanitize_unsupported(save=persist_reset)
+        hw_cur = probe.get("hw_current")
+        if self.method == "ddc" and hw_cur is not None and hw_cur < MIN_HW_PCT:
+            pth_event_log.log_event(
+                "display", "brightness_floor_restore", "display_brightness",
+                hw_before=hw_cur, hw_target=ui_to_hw_pct(self.brightness), ui_pct=self.brightness,
+            )
         return self.method
 
     def _detect_method(self):
@@ -470,9 +543,10 @@ class BrightnessController:
     def _apply_backlight(self, pct):
         if os.environ.get("PTH_TEST") or not self.backlight_path:
             return
+        safe_pct = max(MIN_HW_PCT, min(MAX_HW_PCT, int(pct)))
         try:
             max_v = int(open(os.path.join(self.backlight_path, "max_brightness"), encoding="utf-8").read().strip())
-            val = max(1, int(round(max_v * (pct / 100.0))))
+            val = max(1, int(round(max_v * (safe_pct / 100.0))))
             bfile = os.path.join(self.backlight_path, "brightness")
             if os.access(bfile, os.W_OK):
                 with open(bfile, "w", encoding="utf-8") as f:
@@ -481,15 +555,16 @@ class BrightnessController:
         except (OSError, ValueError):
             pass
         if os.path.isfile(ROOT_HELPER):
-            self._apply_backlight_async(pct)
+            self._apply_backlight_async(safe_pct)
 
     def _apply_backlight_async(self, pct, run_fn=None):
         """A root segédprogramon keresztüli háttérvilágítás-írást sorosítja (csak a legutolsó érték fut le)."""
         if os.environ.get("PTH_TEST"):
             return
         rf = run_fn or _run_cmd
+        safe_pct = max(MIN_HW_PCT, min(MAX_HW_PCT, int(pct)))
         with self._bl_lock:
-            self._bl_pending = int(pct)
+            self._bl_pending = safe_pct
             if self._bl_busy:
                 return
             self._bl_busy = True
@@ -506,23 +581,53 @@ class BrightnessController:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _apply_ddc_async(self, pct):
-        if os.environ.get("PTH_TEST"):
+    def _apply_ddc_async(self, pct, run_fn=None, sleep_fn=None, monotonic_fn=None,
+                         min_interval_s=DDC_MIN_INTERVAL_S):
+        """Ritkított, sorosított DDC/CI írás (max 5/mp, a végén mindig a pontos értékkel)."""
+        if os.environ.get("PTH_TEST") and run_fn is None:
             return
+        rf = run_fn or _run_cmd
+        sf = sleep_fn or time.sleep
+        mf = monotonic_fn or time.monotonic
+        safe_pct = max(MIN_HW_PCT, min(MAX_HW_PCT, int(pct)))
         with self._ddc_lock:
-            self._ddc_pending = int(pct)
+            self._ddc_pending = safe_pct
             if self._ddc_busy:
                 return
             self._ddc_busy = True
 
         def work():
-            while True:
+            try:
+                while True:
+                    with self._ddc_lock:
+                        v = self._ddc_pending
+                        last_ts = self._ddc_last_write_ts
+                        if v is None:
+                            self._ddc_busy = False
+                            return
+                    elapsed = mf() - last_ts
+                    if last_ts > 0.0 and elapsed < (min_interval_s - 1e-6):
+                        sf(min_interval_s - elapsed)
+                        # A várakozás alatt beérkezhetett frissebb csúszkaérték: azt írjuk ki.
+                        continue
+                    with self._ddc_lock:
+                        v = self._ddc_pending
+                        self._ddc_pending = None
+                        if v is None:
+                            self._ddc_busy = False
+                            return
+                    try:
+                        rc, out, err = rf(["ddcutil", "setvcp", "10", str(v)], timeout=4.0)
+                        if rc != 0:
+                            detail = (err or out or f"rc={rc}").strip()
+                            _log_brightness_error(f"ddcutil setvcp 10 {v} hiba: {detail}", value=v, rc=rc)
+                    except Exception as e:
+                        _log_brightness_error(f"ddcutil setvcp 10 {v} kivétel: {e}", value=v, rc=-1)
+                    finally:
+                        with self._ddc_lock:
+                            self._ddc_last_write_ts = mf()
+            finally:
                 with self._ddc_lock:
-                    v = self._ddc_pending
-                    self._ddc_pending = None
-                    if v is None:
-                        self._ddc_busy = False
-                        return
-                _run_cmd(["ddcutil", "setvcp", "10", str(v)], timeout=4.0)
+                    self._ddc_busy = False
 
         threading.Thread(target=work, daemon=True).start()

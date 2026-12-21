@@ -2,7 +2,6 @@
 U2, A1, A6, A8, A9, A10, A11 (GTK / PIL nélkül futtatható)."""
 import ast
 import importlib.util
-import json
 import os
 import shutil
 import socket
@@ -10,7 +9,6 @@ import ssl
 import stat
 import tempfile
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -206,7 +204,7 @@ class TestKO14SplitterSafety(unittest.TestCase):
         mod = ast.parse(src)
         fn_node = next(n for n in mod.body if isinstance(n, ast.FunctionDef) and n.name == "_pid_is_splitter")
         ns = {"os": os}
-        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "splitter.py", "exec"), ns)
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "splitter.py", "exec"), ns)  # noqa: S102  # AST-ből kiemelt függvény tesztelése
         if os.path.exists("/proc"):
             self.assertFalse(ns["_pid_is_splitter"](os.getpid()))
 
@@ -216,7 +214,6 @@ class TestKO8KO21KO22KO23(unittest.TestCase):
         lsrc = _read("src/launcher.py")
         self.assertIn('thr = int(line.split("=", 1)[1], 16)', lsrc)
         self.assertIn("missing_bin", lsrc)
-        self.assertIn('say(f"Módváltás hiba: {e}")', lsrc)
         sf_src = _read("src/settings_frame.py")
         self.assertIn("if not parts or parts[0] not in self.cats:", sf_src)
 

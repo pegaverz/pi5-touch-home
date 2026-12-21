@@ -23,6 +23,7 @@ needs_bash = unittest.skipUnless(_helpers.find_bash(), "nincs használható bash
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestRootWaydroidVolume(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pth-wd-vol-")

@@ -3,9 +3,11 @@
 Root és Pi nélkül fut (homokozós pi5-touch-home-root másolat + lokális bare git tároló)."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -29,6 +31,7 @@ def read(path):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestK1AppUpdateSecurity(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pth-k1-")
@@ -43,6 +46,13 @@ class TestK1AppUpdateSecurity(unittest.TestCase):
         os.makedirs(self.opt)
         os.makedirs(self.state)
 
+        os_rel = os.path.join(d, "os-release-trixie")
+        write(
+            os_rel,
+            'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n'
+            'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n',
+        )
+
         self.sb = _helpers.RootSandbox(subs={
             "STATE": posix(self.state),
             "APP_DIR": posix(self.opt),
@@ -51,6 +61,8 @@ class TestK1AppUpdateSecurity(unittest.TestCase):
             "APP_HOME_OVERRIDE": posix(self.home),
             "APP_GIT_FILE_PROTO": "always",
             "APP_LOCK_FILE": posix(os.path.join(self.state, "update.lock")),
+            "OS_RELEASE_FILE": posix(os_rel),
+            "ARCH_OVERRIDE": "aarch64",
         })
         self.addCleanup(self.sb.cleanup)
 
@@ -60,6 +72,7 @@ class TestK1AppUpdateSecurity(unittest.TestCase):
 
         def make_commit(ver, msg, repo_ver=None):
             write(os.path.join(self.work, "packages.txt"), "pkg-a\n")
+            write(os.path.join(self.work, "PLATFORM"), "debian-trixie-arm64\n")
             if repo_ver is not None:
                 write(os.path.join(self.work, "VERSION"), f"{repo_ver}\n")
             cfg = f"""#!/bin/bash
@@ -169,6 +182,7 @@ printf '%s\\n' "$HERE_SRC" > "{posix(self.opt)}/source-dir"
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestK3AndA2AndM7(unittest.TestCase):
     def test_k3_root_scripts_have_home_guards(self):
         for rel in ("src/pi5-touch-home-uninstall", "config.sh", "android.sh"):
@@ -264,6 +278,7 @@ echo "OK"
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestM8SmbHardening(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pth-m8-")
@@ -271,21 +286,17 @@ class TestM8SmbHardening(unittest.TestCase):
         d = self.tmp
         self.home = os.path.join(d, "home")
         self.samba = os.path.join(d, "samba")
-        self.wsdd = os.path.join(d, "wsdd")
         os.makedirs(self.home)
         os.makedirs(self.samba)
-        os.makedirs(self.wsdd)
         self.smb_conf = os.path.join(self.samba, "smb.conf")
         self.smb_inc = os.path.join(self.samba, "pi5-touch-home-share.conf")
         write(self.smb_conf, "[global]\n   workgroup = WORKGROUP\n")
-        write(os.path.join(self.wsdd, "defaults"), 'WSDD_PARAMS=""\n')
 
         self.sb = _helpers.RootSandbox(subs={
             "STATE": posix(os.path.join(d, "state")),
             "SMB_CONF": posix(self.smb_conf),
             "SMB_INC": posix(self.smb_inc),
-            "WSDD_DEF": posix(os.path.join(self.wsdd, "defaults")),
-            "WSDD_BIN": posix(os.path.join(d, "bin", "wsdd")),
+            "WSDD_BIN": posix(os.path.join(d, "bin", "wsdd2")),
             "UFW_BIN": posix(os.path.join(d, "bin", "ufw")),
             "SYSCTL": posix(os.path.join(d, "bin", "systemctl")),
             "SSH_HOME_OVERRIDE": posix(self.home),
@@ -296,7 +307,7 @@ class TestM8SmbHardening(unittest.TestCase):
         for name, body in (
             ("systemctl", "#!/bin/sh\ncase \"$1\" in is-enabled) echo enabled ;; esac\nexit 0\n"),
             ("ufw", "#!/bin/sh\necho 'Status: inactive'\nexit 0\n"),
-            ("wsdd", "#!/bin/sh\nexit 0\n"),
+            ("wsdd2", "#!/bin/sh\nexit 0\n"),
         ):
             write(os.path.join(d, "bin", name), body, 0o755)
         self.sb.add_bin("smbpasswd", "#!/bin/sh\ncat >/dev/null 2>&1 || true\nexit 0\n")
@@ -331,8 +342,81 @@ class TestM8SmbHardening(unittest.TestCase):
         leftovers = [f for f in os.listdir(self.samba) if ".pth-tmp." in f]
         self.assertEqual(leftovers, [])
 
+    def test_b05_wsdd_failure_rolls_back_smbpasswd_and_testparm_runs_first(self):
+        pw_log = os.path.join(self.tmp, "smbpasswd.log")
+        self.sb.add_bin(
+            "smbpasswd",
+            f"#!/bin/sh\necho \"$*\" >> \"{posix(pw_log)}\"\ncat >/dev/null 2>&1 || true\nexit 0\n",
+        )
+        # 1. Ha testparm hibázik, a smbpasswd még le sem futhat
+        self.sb.add_bin("testparm", "#!/bin/sh\nexit 1\n")
+        rc, _o, err = self.sb.run("smb", "enable", "testuser", stdin="titok1234\n")
+        self.assertEqual(rc, 2)
+        self.assertIn("testparm", err)
+        self.assertFalse(os.path.exists(pw_log), "hibás testparm mellett ne hozzon létre smbpasswd fiókot")
+        self.assertFalse(os.path.exists(self.smb_inc))
+
+        # 2. Ha a wsdd2 indítása sikertelen, az smb_rollback -d kapcsolóval tiltja a fiókot
+        self.sb.add_bin("testparm", "#!/bin/sh\nexit 0\n")
+        wsdd_svc = "wsdd2.service"
+        write(
+            os.path.join(self.tmp, "bin", "systemctl"),
+            f"""#!/bin/sh
+if [ "$1" = "enable" ] && [ "$2" = "--now" ] && [ "$3" = "{wsdd_svc}" ]; then
+    exit 1
+fi
+case "$1" in is-enabled) echo enabled ;; esac
+exit 0
+""",
+            0o755,
+        )
+        rc2, _o2, err2 = self.sb.run("smb", "enable", "testuser", stdin="titok1234\n")
+        self.assertEqual(rc2, 2)
+        self.assertIn("wsdd2 nem indult el", err2)
+        self.assertFalse(os.path.exists(self.smb_inc))
+        self.assertNotIn("include =", read(self.smb_conf))
+        calls = read(pw_log)
+        self.assertIn("-s -a testuser", calls)
+        self.assertIn("-d testuser", calls)
+
+
+class TestB02AndroidTuneRootIsolation(unittest.TestCase):
+    def test_b02_ensure_props_accepts_density_without_home_and_root_helper_uses_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "waydroid.cfg")
+            bp = os.path.join(d, "waydroid_base.prop")
+            write(cfg, "[waydroid]\n[properties]\n")
+            write(bp, "ro.sf.lcd_density=160\n")
+            env = dict(
+                os.environ,
+                HOME="/nonexistent-home-for-b02",
+                PTH_WAYDROID_CFG=cfg,
+                PTH_WAYDROID_BASE_PROP=bp,
+            )
+            r = subprocess.run(
+                [sys.executable, os.path.join(_helpers.SRC, "android.py"), "ensure-props", "--density", "215"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("ro.sf.lcd_density = 215", read(cfg))
+            self.assertIn("ro.sf.lcd_density=215", read(bp))
+
+        root_src = read(os.path.join(_helpers.SRC, "pi5-touch-home-root"))
+        m = re.search(r"android_tune_run\(\)\s*\{.*?\n\}", root_src, re.S)
+        self.assertIsNotNone(m)
+        fn_body = m.group(0)
+        self.assertIn('target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh"', fn_body)
+        self.assertIn('ensure-props --density "$target_dpi"', fn_body)
+        self.assertNotIn("ensure-props --home", fn_body)
+        self.assertLess(fn_body.index("recommended-density"), fn_body.index("ensure-props --density"))
+        self.assertIn("android_media_scan_library_bg", fn_body)
+        self.assertIn("android_media_scan_running", root_src)
+        self.assertIn("android_media_scan_stop", root_src)
+        self.assertIn("WAYDROID_MEDIA_SCAN_TIMEOUT_S=180", root_src)
+
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestKO1AndKO13(unittest.TestCase):
     def test_ko1_backlight_speaker_window_reject_leading_zeros(self):
         d = tempfile.mkdtemp(prefix="pth-ko1-")
@@ -396,6 +480,87 @@ class TestKO1AndKO13(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn("visszaállítva", err)
             self.assertEqual(read(pol).strip(), "step_wise", "pwm1 hiba után nem maradhat user_space-ben")
+
+
+@needs_bash
+@_helpers.needs_nonroot_sandbox
+class TestB04SpeakerFwAndB07AtomicKv(unittest.TestCase):
+    def test_speaker_fw_requires_enabled_and_matching_port_and_blocks_5900(self):
+        d = tempfile.mkdtemp(prefix="pth-b04-")
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        home = os.path.join(d, "home")
+        state = os.path.join(d, "state")
+        ufw_log = os.path.join(d, "ufw.log")
+        sb = _helpers.RootSandbox(
+            subs={
+                "STATE": posix(state),
+                "SSH_HOME_OVERRIDE": posix(home),
+                "UFW_BIN": posix(os.path.join(d, "bin", "ufw")),
+            }
+        )
+        self.addCleanup(sb.cleanup)
+        write(
+            os.path.join(d, "bin", "ufw"),
+            f"""#!/bin/sh
+if [ "$1" = "status" ]; then
+    echo "Status: active"
+    exit 0
+fi
+echo "$*" >> "{posix(ufw_log)}"
+exit 0
+""",
+            mode=0o755,
+        )
+        cfg_dir = os.path.join(home, ".config", "pi5-touch-home")
+        write(os.path.join(cfg_dir, "settings.json"), json.dumps({"speaker": {"enabled": False}}))
+        write(os.path.join(cfg_dir, "speaker.json"), json.dumps({"port": 8124}))
+
+        # 1. Kikapcsolt hangszórónál nem nyit portot (B-04)
+        rc, _o, err = sb.run("speaker-fw", "on", "8124", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc, 3, err)
+        self.assertFalse(os.path.exists(ufw_log))
+        self.assertFalse(os.path.exists(os.path.join(state, "speaker-fw-port")))
+
+        # 2. Bekapcsolva, de eltérő porttal vagy tiltott 5900-zal elutasítva
+        write(os.path.join(cfg_dir, "settings.json"), json.dumps({"speaker": {"enabled": True}}))
+        rc_mismatch, _o, _e = sb.run("speaker-fw", "on", "9999", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc_mismatch, 3)
+        rc_vnc, _o, _e = sb.run("speaker-fw", "on", "5900", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc_vnc, 64)
+        self.assertFalse(os.path.exists(ufw_log))
+
+        # 3. Bekapcsolva és egyező porttal megnyitja, majd atomi állapotfájlt hagy
+        rc_ok, out_ok, err_ok = sb.run("speaker-fw", "on", "8124", "testuser", env={"SUDO_USER": "testuser"})
+        self.assertEqual(rc_ok, 0, err_ok)
+        self.assertEqual(out_ok.strip(), "on 8124")
+        self.assertTrue(os.path.isfile(ufw_log))
+        self.assertEqual(read(os.path.join(state, "speaker-fw-port")).strip(), "8124")
+        self.assertEqual([n for n in os.listdir(state) if ".tmp" in n], [])
+
+    def test_kv_set_dotted_key_and_atomic_put_without_tmp_leftovers(self):
+        d = tempfile.mkdtemp(prefix="pth-b07-")
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        kv_f = os.path.join(d, "kv")
+        out_f = os.path.join(d, "status")
+        write(kv_f, "axb=keep\na.b=old\n")
+
+        root_sh = posix(os.path.join(_helpers.SRC, "pi5-touch-home-root"))
+        script = f"""set -e
+STATE="{posix(os.path.join(d, 'state'))}"
+kv_get() {{ [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -n1; }}
+eval "$(sed -n '/^atomic_put()/,/^}}/p; /^kv_set()/,/^}}/p' '{root_sh}')"
+kv_set "a.b" "new" "{posix(kv_f)}"
+printf 'ok 123\\n' | atomic_put "{posix(out_f)}" 644
+"""
+        bash = _helpers.find_bash()
+        r = subprocess.run([bash, "-c", script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = read(kv_f).splitlines()
+        self.assertIn("axb=keep", lines, "a pont nem lehet regex wildcard a kv_set-ben")
+        self.assertIn("a.b=new", lines)
+        self.assertNotIn("a.b=old", lines)
+        self.assertEqual(read(out_f).strip(), "ok 123")
+        self.assertEqual([n for n in os.listdir(d) if ".tmp" in n], [])
 
 
 if __name__ == "__main__":

@@ -6,10 +6,11 @@ GTK nélkül importálható. Kezeli az ablakok listázását, előtérbe hozás�
 üresjárati CPU-terheléssel. Teszteléshez PTH_TEST_TOPLEVELS és PTH_WLRCTL is
 támogatott.
 """
+import array
 import errno
 import json
+import mmap
 import os
-import select
 import socket
 import struct
 import subprocess
@@ -93,6 +94,7 @@ def parse_demo_windows(raw):
                     continue
                 out.append({
                     "id": int(it.get("id", idx + 1)),
+                    "identifier": str(it.get("identifier") or ""),
                     "app_id": str(it.get("app_id") or ""),
                     "title": str(it.get("title") or ""),
                     "active": bool(it.get("active", False)),
@@ -150,8 +152,187 @@ def _wl_msg(oid, op, payload=b""):
     return struct.pack("<II", oid, ((8 + len(payload)) << 16) | op) + payload
 
 
+def stable_ref(win):
+    """Kapcsolatokon átívelő, stabil ablak-hivatkozás (ext-foreign-toplevel identifier + metaadatok)."""
+    if not isinstance(win, dict):
+        return {"identifier": "", "app_id": "", "title": ""}
+    return {
+        "identifier": str(win.get("identifier") or "").strip(),
+        "app_id": str(win.get("app_id") or "").strip(),
+        "title": str(win.get("title") or "").strip(),
+    }
+
+
+def ref_matches_window(ref, win, strict_identifier=True):
+    """Igaz, ha `win` (ablak-dict) megfelel a `ref` stabil hivatkozásnak.
+
+    Ha `ref` tartalmaz `identifier`-t: kizárólag pontos `identifier` egyezés (és ha adott,
+    kis-/nagybetű-független `app_id` egyezés) érvényes, így két azonos appú ablak (pl. két
+    Chromium) sosem keveredik össze.
+    """
+    if not isinstance(ref, dict) or not isinstance(win, dict):
+        return False
+    r_id = str(ref.get("identifier") or "").strip()
+    r_aid = str(ref.get("app_id") or "").strip().lower()
+    r_ttl = str(ref.get("title") or "").strip()
+    w_id = str(win.get("identifier") or "").strip()
+    w_aid = str(win.get("app_id") or "").strip().lower()
+    w_ttl = str(win.get("title") or "").strip()
+    if r_id:
+        if w_id:
+            if w_id != r_id:
+                return False
+            if r_aid and w_aid and r_aid != w_aid:
+                return False
+            return True
+        if strict_identifier:
+            return False
+    if not r_aid:
+        return False
+    if w_aid != r_aid:
+        return False
+    if r_ttl and w_ttl != r_ttl:
+        return False
+    return True
+
+
+def correlate_ext_identifiers(wlr_ordered, ext_ordered, sticky=None):
+    """Összerendeli a `zwlr` ablakokat az `ext_foreign_toplevel_list_v1` stabil `identifier`-eivel.
+
+    `sticky`: opcionális `{wlr_hid: ext_identifier}` dict, amely megőrzi a korábbi biztos
+    párosításokat (pl. ha az egyik Chromium-ablak címe megváltozik vagy bezárul).
+    Visszaadja a `{wlr_hid: ext_identifier}` leképezést.
+    """
+    mapping = {}
+    live_ext_by_ident = {}
+    for eh in ext_ordered or ():
+        ident = str(eh.get("identifier") or "").strip()
+        if not ident:
+            continue
+        live_ext_by_ident[ident] = eh
+    if not live_ext_by_ident:
+        return mapping
+
+    used_wlr = set()
+    used_ext = set()
+
+    # 1. Meglévő ragadós párok megőrzése, amíg mindkét handle él és az app_id egyezik
+    if isinstance(sticky, dict):
+        for wh in wlr_ordered or ():
+            hid = wh.get("id")
+            if hid is None:
+                continue
+            prev_ident = str(sticky.get(hid) or "").strip()
+            if not prev_ident or prev_ident in used_ext or prev_ident not in live_ext_by_ident:
+                continue
+            eh = live_ext_by_ident[prev_ident]
+            w_aid = str(wh.get("app_id") or "").strip().lower()
+            e_aid = str(eh.get("app_id") or "").strip().lower()
+            if not w_aid or not e_aid or w_aid == e_aid:
+                mapping[hid] = prev_ident
+                used_wlr.add(hid)
+                used_ext.add(prev_ident)
+
+    rem_wlr = [wh for wh in (wlr_ordered or ()) if wh.get("id") not in used_wlr and wh.get("id") is not None]
+    rem_ext = [
+        eh for eh in (ext_ordered or ())
+        if str(eh.get("identifier") or "").strip() and str(eh.get("identifier") or "").strip() not in used_ext
+    ]
+
+    # 2. Pontos (app_id, title) csoportos párosítás létrehozási sorrendben
+    w_groups = {}
+    for wh in rem_wlr:
+        key = (str(wh.get("app_id") or "").strip().lower(), str(wh.get("title") or "").strip())
+        w_groups.setdefault(key, []).append(wh)
+    e_groups = {}
+    for eh in rem_ext:
+        key = (str(eh.get("app_id") or "").strip().lower(), str(eh.get("title") or "").strip())
+        e_groups.setdefault(key, []).append(eh)
+    for key, w_list in w_groups.items():
+        e_list = e_groups.get(key)
+        if not e_list:
+            continue
+        for wh, eh in zip(w_list, e_list, strict=False):
+            hid = wh["id"]
+            ident = str(eh["identifier"]).strip()
+            mapping[hid] = ident
+            used_wlr.add(hid)
+            used_ext.add(ident)
+
+    # 3. Maradék app_id szerinti sorrendi párosítás (pl. aszinkron címfrissítés közben)
+    rem_wlr2 = [wh for wh in rem_wlr if wh["id"] not in used_wlr]
+    rem_ext2 = [eh for eh in rem_ext if str(eh["identifier"]).strip() not in used_ext]
+    w_by_aid = {}
+    for wh in rem_wlr2:
+        w_by_aid.setdefault(str(wh.get("app_id") or "").strip().lower(), []).append(wh)
+    e_by_aid = {}
+    for eh in rem_ext2:
+        e_by_aid.setdefault(str(eh.get("app_id") or "").strip().lower(), []).append(eh)
+    for aid_key, w_list in w_by_aid.items():
+        if not aid_key:
+            continue
+        e_list = e_by_aid.get(aid_key)
+        if not e_list:
+            continue
+        for wh, eh in zip(w_list, e_list, strict=False):
+            hid = wh["id"]
+            ident = str(eh["identifier"]).strip()
+            mapping[hid] = ident
+            used_wlr.add(hid)
+            used_ext.add(ident)
+
+    return mapping
+
+
+def find_handle_by_ref(cli, ref, strict_identifier=True):
+    """Megkeresi egy `WaylandToplevelClient` SAJÁT handle ID-ját stabil `ref` alapján."""
+    if not isinstance(ref, dict) or cli is None:
+        return None
+    r_id = str(ref.get("identifier") or "").strip()
+    r_aid = str(ref.get("app_id") or "").strip().lower()
+    r_ttl = str(ref.get("title") or "").strip()
+    if r_id:
+        for hid, h in cli.handles.items():
+            if not h.get("ready"):
+                continue
+            if is_ignored_window(h.get("app_id"), h.get("title")):
+                continue
+            if str(h.get("identifier") or "").strip() == r_id:
+                haid = str(h.get("app_id") or "").strip().lower()
+                if r_aid and haid and haid != r_aid:
+                    continue
+                return hid
+        if strict_identifier:
+            return None
+    if not r_aid:
+        return None
+    # identifier nélkül: pontos (app_id, title), csak ha egyértelmű, különben az aktív/látható
+    exact = []
+    same_aid = []
+    for hid, h in cli.handles.items():
+        if not h.get("ready"):
+            continue
+        haid = str(h.get("app_id") or "").strip().lower()
+        if is_ignored_window(haid, h.get("title")):
+            continue
+        if haid == r_aid:
+            same_aid.append((hid, h))
+            if r_ttl and str(h.get("title") or "").strip() == r_ttl:
+                exact.append((hid, h))
+    if len(exact) == 1:
+        return exact[0][0]
+    if len(exact) > 1:
+        for hid, h in exact:
+            if h.get("active") and not h.get("minimized"):
+                return hid
+        return exact[0][0]
+    if len(same_aid) == 1:
+        return same_aid[0][0]
+    return None
+
+
 class WaylandToplevelClient:
-    """Minimális Wayland zwlr_foreign_toplevel_manager_v1 kliens."""
+    """Minimális Wayland zwlr_foreign_toplevel_manager_v1 (+ ext_foreign_toplevel_list_v1) kliens."""
 
     def __init__(self, socket_path=None):
         if socket_path is None:
@@ -163,10 +344,16 @@ class WaylandToplevelClient:
         self._buf = bytearray()
         self._next_id = 2
         self._mgr_id = None
+        self._ext_list_id = None
         self._seat_id = None
+        self._pending_syncs = set()
         self._sync_done = set()
+        self._send_buf = bytearray()
         self.handles = {}
         self._order = []
+        self._ext_handles = {}
+        self._ext_order = []
+        self._hid_to_ext = {}
         self.finished = False
 
     def connect(self, timeout=2.0):
@@ -174,16 +361,17 @@ class WaylandToplevelClient:
         self.sock.settimeout(timeout)
         self.sock.connect(self.socket_path)
         reg_id = self._alloc_id()
-        sync1 = self._alloc_id()
+        sync1 = self._alloc_sync()
         self.sock.sendall(
             _wl_msg(1, 1, struct.pack("<I", reg_id))
             + _wl_msg(1, 0, struct.pack("<I", sync1))
         )
         self._wait_sync(sync1, reg_id=reg_id, timeout=timeout)
-        if self._mgr_id:
-            sync2 = self._alloc_id()
+        if self._mgr_id or self._ext_list_id:
+            sync2 = self._alloc_sync()
             self.sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
             self._wait_sync(sync2, reg_id=reg_id, timeout=timeout)
+            self._correlate_ext()
 
     def close_conn(self):
         if self.sock is not None:
@@ -198,22 +386,53 @@ class WaylandToplevelClient:
         self._next_id += 1
         return oid
 
+    def _alloc_sync(self):
+        sync_id = self._alloc_id()
+        self._pending_syncs.add(sync_id)
+        return sync_id
+
+    def _flush_send_buf(self):
+        if not self._send_buf or self.sock is None:
+            return
+        try:
+            while self._send_buf:
+                sent = self.sock.send(self._send_buf)
+                if sent <= 0:
+                    break
+                del self._send_buf[:sent]
+        except BlockingIOError:
+            pass
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                self._send_buf.clear()
+                self.finished = True
+
+    def _queue_or_send(self, data):
+        if not data or self.sock is None:
+            return
+        self._send_buf.extend(data)
+        self._flush_send_buf()
+
     def _wait_sync(self, sync_id, reg_id=None, timeout=2.0):
         deadline = time.monotonic() + timeout
-        while sync_id not in self._sync_done:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                break
-            self.sock.settimeout(rem)
-            try:
-                chunk = self.sock.recv(8192)
-            except socket.timeout:
-                break
-            if not chunk:
-                self.finished = True
-                break
-            self._buf.extend(chunk)
-            self._process_buf(reg_id=reg_id)
+        try:
+            while sync_id not in self._sync_done:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self.sock.settimeout(rem)
+                try:
+                    chunk = self.sock.recv(8192)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    self.finished = True
+                    break
+                self._buf.extend(chunk)
+                self._process_buf(reg_id=reg_id)
+        finally:
+            self._sync_done.discard(sync_id)
+            self._pending_syncs.discard(sync_id)
 
     def pump_nonblocking(self):
         """Beolvassa a beérkezett Wayland eseményeket. Visszaadja, változott-e valami."""
@@ -235,6 +454,7 @@ class WaylandToplevelClient:
                     return True
                 self._buf.extend(chunk)
                 changed |= self._process_buf()
+            self._flush_send_buf()
         finally:
             try:
                 self.sock.setblocking(True)
@@ -269,6 +489,17 @@ class WaylandToplevelClient:
                             + struct.pack("<II", min(ver, 3), self._mgr_id),
                         )
                     )
+                elif iface == "ext_foreign_toplevel_list_v1" and self._ext_list_id is None:
+                    self._ext_list_id = self._alloc_id()
+                    self.sock.sendall(
+                        _wl_msg(
+                            reg_id,
+                            0,
+                            struct.pack("<I", name)
+                            + _pack_str(iface)
+                            + struct.pack("<II", min(ver, 1), self._ext_list_id),
+                        )
+                    )
                 elif iface == "wl_seat" and self._seat_id is None:
                     self._seat_id = self._alloc_id()
                     self.sock.sendall(
@@ -280,25 +511,57 @@ class WaylandToplevelClient:
                             + struct.pack("<II", min(ver, 5), self._seat_id),
                         )
                     )
-            elif oid in self._sync_done or (oid != 1 and oid != self._mgr_id and oid not in self.handles and op == 0 and sz == 12):
-                # wl_callback::done(serial)
+            elif oid in self._pending_syncs and op == 0 and sz == 12:
+                # wl_callback::done(serial) – csak az általunk kiküldött sync ID-kra
+                self._pending_syncs.discard(oid)
                 self._sync_done.add(oid)
             elif self._mgr_id is not None and oid == self._mgr_id:
                 if op == 0 and i + 12 <= end:
                     hid = struct.unpack_from("<I", buf, i + 8)[0]
                     self.handles[hid] = {
                         "id": hid,
+                        "identifier": "",
                         "app_id": "",
                         "title": "",
                         "maximized": False,
                         "minimized": False,
                         "active": False,
                         "fullscreen": False,
+                        "parent": None,
                         "ready": False,
                     }
                     self._order.append(hid)
                 elif op == 1:
                     self.finished = True
+                    changed = True
+            elif self._ext_list_id is not None and oid == self._ext_list_id:
+                if op == 0 and i + 12 <= end:
+                    eid = struct.unpack_from("<I", buf, i + 8)[0]
+                    self._ext_handles[eid] = {
+                        "id": eid,
+                        "identifier": "",
+                        "app_id": "",
+                        "title": "",
+                        "ready": False,
+                    }
+                    self._ext_order.append(eid)
+            elif oid in self._ext_handles:
+                eh = self._ext_handles[oid]
+                if op == 0:
+                    self._ext_handles.pop(oid, None)
+                    if oid in self._ext_order:
+                        self._ext_order.remove(oid)
+                    self._queue_or_send(_wl_msg(oid, 0))  # destroy
+                    changed = True
+                elif op == 1:
+                    eh["ready"] = True
+                    changed = True
+                elif op == 2:
+                    eh["title"], _ = _unpack_str(buf, i + 8)
+                elif op == 3:
+                    eh["app_id"], _ = _unpack_str(buf, i + 8)
+                elif op == 4:
+                    eh["identifier"], _ = _unpack_str(buf, i + 8)
                     changed = True
             elif oid in self.handles:
                 h = self.handles[oid]
@@ -319,20 +582,43 @@ class WaylandToplevelClient:
                     changed = True
                 elif op == 6:
                     self.handles.pop(oid, None)
+                    self._hid_to_ext.pop(oid, None)
                     if oid in self._order:
                         self._order.remove(oid)
-                    try:
-                        self.sock.sendall(_wl_msg(oid, 7))  # destroy
-                    except OSError:
-                        pass
+                    self._queue_or_send(_wl_msg(oid, 7))  # destroy (nem blokkoló pufferrel)
                     changed = True
+                elif op == 7 and i + 12 <= end:
+                    # zwlr_foreign_toplevel_handle_v1::parent (v1+): nullable object id
+                    parent_id = struct.unpack_from("<I", buf, i + 8)[0]
+                    h["parent"] = parent_id if parent_id else None
             i = end
         if i:
             del buf[:i]
+        if changed:
+            self._correlate_ext()
         return changed
+
+    def _correlate_ext(self):
+        if not self._ext_handles:
+            return
+        wlr_ordered = [
+            self.handles[hid] for hid in self._order
+            if hid in self.handles and self.handles[hid].get("ready")
+            and not is_ignored_window(self.handles[hid].get("app_id"), self.handles[hid].get("title"))
+        ]
+        ext_ordered = [
+            self._ext_handles[eid] for eid in self._ext_order
+            if eid in self._ext_handles and self._ext_handles[eid].get("identifier")
+            and not is_ignored_window(self._ext_handles[eid].get("app_id"), self._ext_handles[eid].get("title"))
+        ]
+        mapping = correlate_ext_identifiers(wlr_ordered, ext_ordered, sticky=self._hid_to_ext)
+        self._hid_to_ext = dict(mapping)
+        for hid, h in self.handles.items():
+            h["identifier"] = mapping.get(hid, "")
 
     def snapshot(self):
         """A jelenlegi, kész ablakok listája (a Launchert kiszűrve)."""
+        self._correlate_ext()
         out = []
         for hid in self._order:
             h = self.handles.get(hid)
@@ -351,7 +637,7 @@ class WaylandToplevelClient:
         if h.get("minimized"):
             pkt += _wl_msg(handle_id, 3)  # unset_minimized
         pkt += _wl_msg(handle_id, 4, struct.pack("<I", self._seat_id))  # activate
-        sync = self._alloc_id()
+        sync = self._alloc_sync()
         pkt += _wl_msg(1, 0, struct.pack("<I", sync))
         self.sock.sendall(pkt)
         self._wait_sync(sync, timeout=timeout)
@@ -367,7 +653,7 @@ class WaylandToplevelClient:
             pkt = _wl_msg(handle_id, 8, struct.pack("<I", 0))
         else:
             pkt = _wl_msg(handle_id, 9)
-        sync = self._alloc_id()
+        sync = self._alloc_sync()
         self.sock.sendall(pkt + _wl_msg(1, 0, struct.pack("<I", sync)))
         self._wait_sync(sync, timeout=timeout)
         return True
@@ -376,8 +662,18 @@ class WaylandToplevelClient:
         """Lerakja (minimalizálja) az ablakot: zwlr_foreign_toplevel_handle_v1::set_minimized(2)."""
         if handle_id not in self.handles:
             return False
-        sync = self._alloc_id()
+        sync = self._alloc_sync()
         self.sock.sendall(_wl_msg(handle_id, 2) + _wl_msg(1, 0, struct.pack("<I", sync)))
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
+    def set_maximized(self, handle_id, on=True, timeout=1.0):
+        """Teljes méret be / ki: zwlr_foreign_toplevel_handle_v1::set_maximized(0) / unset_maximized(1)."""
+        if handle_id not in self.handles:
+            return False
+        op = 0 if on else 1
+        sync = self._alloc_sync()
+        self.sock.sendall(_wl_msg(handle_id, op) + _wl_msg(1, 0, struct.pack("<I", sync)))
         self._wait_sync(sync, timeout=timeout)
         return True
 
@@ -394,7 +690,7 @@ class WaylandToplevelClient:
             else:
                 cmd += ["close-active"]
             try:
-                subprocess.run(
+                subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -402,7 +698,8 @@ class WaylandToplevelClient:
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
-        sync = self._alloc_id()
+            return True
+        sync = self._alloc_sync()
         self.sock.sendall(_wl_msg(handle_id, 5) + _wl_msg(1, 0, struct.pack("<I", sync)))
         self._wait_sync(sync, timeout=timeout)
         return True
@@ -429,40 +726,54 @@ def list_windows():
 def _find_handle_id(cli, target):
     """Megkeresi a célablak élő Wayland handle ID-ját.
 
-    Fontos: a Wayland objektum-ID kapcsolat-specifikus, ezért csak akkor fogadjuk el
-    önmagában `tid` alapján, ha az `app_id` is egyezik (vagy mindkettő Android ablak),
-    különben egy tartós kapcsolat régi ID-ja egy friss kapcsolatban más ablakra mutathat!
+    Fontos: a Wayland objektum-ID kapcsolat-specifikus, ezért ELSŐKÉNT a kompozitor-szintű
+    `ext_foreign_toplevel_list_v1` `identifier` mezőt ellenőrizzük (`app_id`-vel együtt),
+    majd csak annak hiányában `id + app_id`, `app_id + title` vagy `app_id` alapján keresünk.
     """
     tid = target.get("id")
+    want_ident = str(target.get("identifier") or "").strip()
     want_aid = str(target.get("app_id") or "").strip()
+    want_aid_l = want_aid.lower()
     want_title = str(target.get("title") or "").strip()
     want_android = is_android_app_id(want_aid)
 
-    # 1. ID + pontos app_id egyezés (ugyanazon ablak; több waydroid.* ablaknál SOHA nem
-    # keverjük össze a különböző csomagokat egy friss Wayland-kapcsolaton!)
+    # 0. Stabil ext-foreign-toplevel identifier + app_id egyezés
+    if want_ident:
+        hid = find_handle_by_ref(
+            cli,
+            {"identifier": want_ident, "app_id": want_aid, "title": want_title},
+            strict_identifier=True,
+        )
+        if hid is not None:
+            return hid
+        if not want_android:
+            # Ne találjuk el véletlenül a másik azonos appú (pl. másik Chromium) ablakot!
+            return None
+
+    # 1. ID + pontos (kis-/nagybetű-független) app_id egyezés (identifier hiányában)
     if tid in cli.handles:
         h = cli.handles[tid]
         haid = str(h.get("app_id") or "").strip()
         if not is_ignored_window(haid, h.get("title")):
-            if not want_aid or haid == want_aid:
+            if not want_aid_l or haid.lower() == want_aid_l:
                 return tid
 
-    # 2. Pontos app_id + title egyezés
+    # 2. Pontos app_id (kis-/nagybetű-független) + title egyezés
     for hid, h in cli.handles.items():
         haid = str(h.get("app_id") or "").strip()
         if is_ignored_window(haid, h.get("title")):
             continue
-        if want_aid and haid == want_aid and str(h.get("title") or "").strip() == want_title:
+        if want_aid_l and haid.lower() == want_aid_l and str(h.get("title") or "").strip() == want_title:
             return hid
 
-    # 3. Pontos app_id egyezés (aktív, majd nem minimalizált előnyben)
+    # 3. Pontos app_id egyezés (kis-/nagybetű-független; aktív, majd nem minimalizált előnyben)
     cand = None
     cand_vis = None
     for hid, h in cli.handles.items():
         haid = str(h.get("app_id") or "").strip()
         if is_ignored_window(haid, h.get("title")):
             continue
-        if want_aid and haid == want_aid:
+        if want_aid_l and haid.lower() == want_aid_l:
             if h.get("active") and not h.get("minimized"):
                 return hid
             if not h.get("minimized") and cand_vis is None:
@@ -589,7 +900,7 @@ def minimize_matching_windows(predicate, verify=True):
                 aid = str(w.get("app_id") or "").strip()
                 if aid:
                     try:
-                        subprocess.run(
+                        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                             ["wlrctl", "toplevel", "minimize", aid],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5,
                         )
@@ -654,6 +965,25 @@ def set_window_fullscreen(target, on=True):
         if hid is None:
             return False
         return cli.set_fullscreen(hid, on=on)
+    except OSError:
+        return False
+    finally:
+        cli.close_conn()
+
+
+def set_window_maximized(target, on=True):
+    """Teljes méret be / ki a kiválasztott ablakon (stabil identifier + app_id alapján)."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return True
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        hid = _find_handle_id(cli, target)
+        if hid is None:
+            return False
+        return cli.set_maximized(hid, on=on)
     except OSError:
         return False
     finally:
@@ -962,6 +1292,285 @@ def list_toplevel_identifiers(socket_path=None, timeout=0.6):
     except OSError:
         return []
     finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+_SHM_RAW_MODES = {
+    1: ("RGB", "BGRX"),          # WL_SHM_FORMAT_XRGB8888
+    0: ("RGBA", "BGRA"),         # WL_SHM_FORMAT_ARGB8888
+    0x34325258: ("RGB", "BGRX"),  # DRM_FORMAT_XRGB8888 (XR24)
+    0x34325241: ("RGBA", "BGRA"), # DRM_FORMAT_ARGB8888 (AR24)
+    0x34324258: ("RGB", "RGBX"),  # DRM_FORMAT_XBGR8888 (XB24)
+    0x34324241: ("RGBA", "RGBA"), # DRM_FORMAT_ABGR8888 (AB24)
+}
+_SHM_FORMAT_PREF = (1, 0, 0x34325258, 0x34325241, 0x34324258, 0x34324241)
+
+
+def _apply_wl_transform(im, transform):
+    """Alkalmazza a wl_output.transform forgatást/tükrözést egy Pillow Image-re."""
+    from PIL import Image
+    t = int(transform or 0) & 7
+    if t == 1:
+        return im.transpose(Image.Transpose.ROTATE_90)
+    if t == 2:
+        return im.transpose(Image.Transpose.ROTATE_180)
+    if t == 3:
+        return im.transpose(Image.Transpose.ROTATE_270)
+    if t == 4:
+        return im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if t == 5:
+        return im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).transpose(Image.Transpose.ROTATE_90)
+    if t == 6:
+        return im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    if t == 7:
+        return im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).transpose(Image.Transpose.ROTATE_270)
+    return im
+
+
+def capture_toplevel_png(out_path, app_id=None, identifier=None, scale=0.40,
+                         socket_path=None, timeout=1.5):
+    """Ablak-pillanatkép rögzítése PNG-be ext-image-copy-capture + wl_shm segítségével.
+
+    Nem igényel külső `grim -T` támogatást (labwc 0.20+ beépített protokolljait használja).
+    Visszaadja: True, ha sikerült érvényes PNG-t írni az `out_path` helyre, különben False.
+    """
+    if os.environ.get("PTH_TEST") or os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return False
+    if not out_path or (not app_id and not identifier):
+        return False
+    if not os.environ.get("WAYLAND_DISPLAY") and socket_path is None:
+        return False
+    try:
+        from PIL import Image
+    except Exception:
+        return False
+    if not hasattr(os, "memfd_create"):
+        return False
+
+    if socket_path is None:
+        rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        wdisp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
+        socket_path = wdisp if os.path.isabs(wdisp) else os.path.join(rdir, wdisp)
+
+    want_ident = str(identifier or "").strip()
+    want_aid = str(app_id or "").strip().lower()
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(socket_path)
+    except OSError:
+        sock.close()
+        return False
+
+    nid = 2
+    buf = bytearray()
+    sync_done = set()
+    sync_ids = set()
+    shm_id = None
+    list_id = None
+    src_mgr_id = None
+    cap_mgr_id = None
+    handles = {}
+    session_id = None
+    frame_id = None
+    sess_w = 0
+    sess_h = 0
+    sess_formats = []
+    sess_done = False
+    sess_stopped = False
+    frame_transform = 0
+    frame_ready = False
+    frame_failed = False
+
+    def alloc():
+        nonlocal nid
+        x = nid
+        nid += 1
+        return x
+
+    def dispatch(oid, op, pl):
+        nonlocal shm_id, list_id, src_mgr_id, cap_mgr_id
+        nonlocal sess_w, sess_h, sess_done, sess_stopped
+        nonlocal frame_transform, frame_ready, frame_failed
+        if oid == 1:
+            return
+        if oid == reg_id and op == 0 and len(pl) >= 8:
+            name = struct.unpack_from("<I", pl, 0)[0]
+            iface, off = _unpack_str(pl, 4)
+            ver = struct.unpack_from("<I", pl, off)[0] if off + 4 <= len(pl) else 1
+            if iface == "wl_shm" and shm_id is None:
+                shm_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), shm_id)))
+            elif iface == "ext_foreign_toplevel_list_v1" and list_id is None:
+                list_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), list_id)))
+            elif iface == "ext_foreign_toplevel_image_capture_source_manager_v1" and src_mgr_id is None:
+                src_mgr_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), src_mgr_id)))
+            elif iface == "ext_image_copy_capture_manager_v1" and cap_mgr_id is None:
+                cap_mgr_id = alloc()
+                sock.sendall(_wl_msg(reg_id, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", min(ver, 1), cap_mgr_id)))
+        elif oid in sync_ids:
+            sync_done.add(oid)
+        elif oid == list_id and op == 0 and len(pl) >= 4:
+            hid = struct.unpack_from("<I", pl, 0)[0]
+            handles[hid] = {"app_id": "", "title": "", "identifier": ""}
+        elif oid in handles:
+            if op == 0:
+                handles.pop(oid, None)
+            elif op == 2:
+                handles[oid]["title"], _ = _unpack_str(pl, 0)
+            elif op == 3:
+                handles[oid]["app_id"], _ = _unpack_str(pl, 0)
+            elif op == 4:
+                handles[oid]["identifier"], _ = _unpack_str(pl, 0)
+        elif session_id is not None and oid == session_id:
+            if op == 0 and len(pl) >= 8:
+                sess_w, sess_h = struct.unpack_from("<II", pl, 0)
+            elif op == 1 and len(pl) >= 4:
+                sess_formats.append(struct.unpack_from("<I", pl, 0)[0])
+            elif op == 4:
+                sess_done = True
+            elif op == 5:
+                sess_stopped = True
+        elif frame_id is not None and oid == frame_id:
+            if op == 0 and len(pl) >= 4:
+                frame_transform = struct.unpack_from("<I", pl, 0)[0]
+            elif op == 3:
+                frame_ready = True
+            elif op == 4:
+                frame_failed = True
+
+    def pump_until(pred, deadline):
+        while not pred():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            sock.settimeout(rem)
+            try:
+                chunk = sock.recv(8192)
+            except OSError:
+                return False
+            if not chunk:
+                return False
+            buf.extend(chunk)
+            i = 0
+            while i + 8 <= len(buf):
+                oid, sop = struct.unpack_from("<II", buf, i)
+                sz, op = sop >> 16, sop & 0xFFFF
+                if sz < 8 or i + sz > len(buf):
+                    break
+                dispatch(oid, op, buf[i + 8:i + sz])
+                i += sz
+            if i:
+                del buf[:i]
+        return True
+
+    fd = None
+    mm = None
+    try:
+        deadline = time.monotonic() + float(timeout)
+        reg_id = alloc()
+        sync1 = alloc()
+        sync_ids.add(sync1)
+        sock.sendall(_wl_msg(1, 1, struct.pack("<I", reg_id)) + _wl_msg(1, 0, struct.pack("<I", sync1)))
+        if not pump_until(lambda: sync1 in sync_done, deadline):
+            return False
+        if not (shm_id and list_id and src_mgr_id and cap_mgr_id):
+            return False
+
+        sync2 = alloc()
+        sync_ids.add(sync2)
+        sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
+        if not pump_until(lambda: sync2 in sync_done, deadline):
+            return False
+
+        target_hid = None
+        for hid, h in handles.items():
+            if want_ident and h.get("identifier") == want_ident:
+                if not want_aid or str(h.get("app_id") or "").strip().lower() == want_aid:
+                    target_hid = hid
+                    break
+        if target_hid is None and want_aid and not want_ident:
+            for hid, h in handles.items():
+                if str(h.get("app_id") or "").strip().lower() == want_aid:
+                    target_hid = hid
+                    break
+        if target_hid is None:
+            return False
+
+        source_id = alloc()
+        session_id = alloc()
+        sock.sendall(
+            _wl_msg(src_mgr_id, 0, struct.pack("<II", source_id, target_hid))
+            + _wl_msg(cap_mgr_id, 0, struct.pack("<III", session_id, source_id, 0))
+        )
+        if not pump_until(lambda: sess_done or sess_stopped, deadline):
+            return False
+        if sess_stopped or sess_w <= 0 or sess_h <= 0:
+            return False
+
+        chosen_fmt = None
+        for cand in _SHM_FORMAT_PREF:
+            if cand in sess_formats:
+                chosen_fmt = cand
+                break
+        if chosen_fmt is None:
+            return False
+
+        stride = sess_w * 4
+        size = stride * sess_h
+        fd = os.memfd_create("pth-cap", getattr(os, "MFD_CLOEXEC", 1))
+        os.ftruncate(fd, size)
+
+        pool_id = alloc()
+        pool_msg = _wl_msg(shm_id, 0, struct.pack("<Ii", pool_id, size))
+        sock.sendmsg([pool_msg], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+
+        buf_id = alloc()
+        frame_id = alloc()
+        sock.sendall(
+            _wl_msg(pool_id, 0, struct.pack("<IiiiiI", buf_id, 0, sess_w, sess_h, stride, chosen_fmt))
+            + _wl_msg(session_id, 0, struct.pack("<I", frame_id))
+            + _wl_msg(frame_id, 1, struct.pack("<I", buf_id))
+            + _wl_msg(frame_id, 2, struct.pack("<iiii", 0, 0, sess_w, sess_h))
+            + _wl_msg(frame_id, 3, b"")
+        )
+        if not pump_until(lambda: frame_ready or frame_failed or sess_stopped, deadline):
+            return False
+        if not frame_ready or frame_failed:
+            return False
+
+        mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ)
+        pil_mode, raw_mode = _SHM_RAW_MODES[chosen_fmt]
+        im = Image.frombuffer(pil_mode, (sess_w, sess_h), mm, "raw", raw_mode, stride, 1).copy()
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        im = _apply_wl_transform(im, frame_transform)
+        sc = float(scale or 1.0)
+        if 0.05 <= sc < 0.99:
+            nw = max(1, int(round(im.width * sc)))
+            nh = max(1, int(round(im.height * sc)))
+            im = im.resize((nw, nh), Image.Resampling.BILINEAR)
+        im.save(out_path, format="PNG", compress_level=1)
+        return os.path.isfile(out_path) and os.path.getsize(out_path) > 0
+    except (OSError, ValueError, struct.error):
+        return False
+    finally:
+        if mm is not None:
+            try:
+                mm.close()
+            except (OSError, BufferError, ValueError):
+                pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             sock.close()
         except OSError:

@@ -13,7 +13,6 @@ import os
 import time
 import weakref
 
-import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -352,7 +351,7 @@ def _row_texts(title, subtitle):
                  valign=Gtk.Align.CENTER)
     t = label(title, ("ds-row-title",))
     vb.append(t)
-    s = label(subtitle or "", ("ds-row-sub",))
+    s = label(subtitle or "", ("ds-row-sub",), wrap=True)
     s.set_visible(bool(subtitle))
     vb.append(s)
     return vb, t, s

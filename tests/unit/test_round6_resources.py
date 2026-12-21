@@ -5,7 +5,6 @@ Lefedett találatok: M9, M10, KO5, KO6, KO7, KO18, KO20, A3, A4, A5.
 GTK / gi nélkül futtatható.
 """
 import ast
-import io
 import os
 import stat
 import subprocess
@@ -57,7 +56,7 @@ def _extract_method(py_path, class_name, method_name, extra_globals):
     mod_ast = ast.Module(body=[target], type_ignores=[])
     ast.fix_missing_locations(mod_ast)
     ns = dict(extra_globals)
-    exec(compile(mod_ast, py_path, "exec"), ns)
+    exec(compile(mod_ast, py_path, "exec"), ns)  # noqa: S102  # AST-ből kiemelt metódus futtatása tesztben
     return ns[method_name]
 
 
@@ -65,7 +64,66 @@ class TestRound6M9AndroidSleep(unittest.TestCase):
     """M9: cgroup v2 alapú állapotolvasás + ritkított FROZEN_POLL_S + tiszta stop()."""
 
     def test_frozen_poll_not_aggressive(self):
-        self.assertGreaterEqual(pth_android_sleep.FROZEN_POLL_S, 5.0)
+        self.assertGreaterEqual(pth_android_sleep.FROZEN_POLL_S, 20.0)
+        self.assertGreaterEqual(pth_android_sleep.IDLE_POLL_S, 15.0)
+        self.assertGreaterEqual(pth_android_sleep.NET_CHECK_INTERVAL_S, 300.0)
+        self.assertGreaterEqual(pth_android_sleep.CRASH_CHECK_INTERVAL_S, 300.0)
+
+    def test_android_sleep_uses_cached_wl_active_window_and_launcher_no_3s_geom_watch(self):
+        mgr = pth_android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 10,
+            container_state_fn=lambda: "STOPPED",
+            is_playing_fn=lambda: False,
+            freeze_fn=lambda: True,
+            unfreeze_fn=lambda: True,
+        )
+        with mock.patch.object(pth_android_sleep.pth_nav, "active_toplevel", side_effect=AssertionError("ne hívjon új socketet")):
+            mgr._sync_wl_active_snapshot([{"id": 1, "app_id": "waydroid.com.android.settings", "active": True}], wake=False)
+            self.assertEqual(mgr._default_active_window(), "waydroid.com.android.settings")
+            mgr._sync_wl_active_snapshot([{"id": 1, "app_id": "waydroid.com.android.settings", "active": False}], wake=False)
+            self.assertIsNone(mgr._default_active_window())
+
+        with open(os.path.join(SRC, "launcher.py"), encoding="utf-8") as f:
+            lsrc = f.read()
+        self.assertNotIn("timeout_add_seconds(3, self._geom_watch)", lsrc)
+
+    def test_wait_app_visual_ready_throttles_is_app_drawn(self):
+        fake_wl = types.SimpleNamespace(
+            list_windows=lambda: [{"id": 1, "app_id": "waydroid.org.test", "active": True, "minimized": False, "fullscreen": False}],
+            is_android_app_id=lambda aid: str(aid or "").startswith("waydroid"),
+            query_toplevel_size=lambda **_kw: (1280, 720),
+        )
+        drawn_calls = []
+
+        def fake_drawn(_pkg, timeout=1.5):
+            drawn_calls.append(time.monotonic())
+            return False
+
+        orig_mod = sys.modules.get("toplevels")
+        sys.modules["toplevels"] = fake_wl
+        try:
+            with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False), \
+                 mock.patch.object(pth_android, "is_app_drawn", side_effect=fake_drawn), \
+                 mock.patch.object(pth_android, "_fast_container_state", return_value="running"):
+                os.environ.pop("PTH_TEST", None)
+                os.environ.pop("PTH_TEST_TOPLEVELS", None)
+                ok, reason = pth_android.wait_app_visual_ready(
+                    "org.test",
+                    want_size=(1280, 720),
+                    timeout_s=0.6,
+                    check_drawn=True,
+                    drawn_fallback_s=0.0,
+                    drawn_check_interval_s=0.25,
+                )
+        finally:
+            if orig_mod is None:
+                sys.modules.pop("toplevels", None)
+            else:
+                sys.modules["toplevels"] = orig_mod
+        self.assertFalse(ok)
+        self.assertEqual(reason, "timeout")
+        # 0.6 mp alatt legfeljebb 4 hívás (0.0 + 0.25 + 0.50 + deadline = max 4, szemben a 12-vel)
+        self.assertLessEqual(len(drawn_calls), 4)
 
     def test_read_cgroup_waydroid_state_variants(self):
         with tempfile.TemporaryDirectory() as td:
@@ -547,6 +605,42 @@ class TestRound6A5YouTubeInject(unittest.TestCase):
         self.assertIn("MutationObserver", js)
         self.assertIn("onStateChange", js)
         self.assertIn("yt-navigate-finish", js)
+
+
+class TestCheckWaydroidBooting(unittest.TestCase):
+    """pi5-touch-home-check: booting állapotban info sor, nem HIBA."""
+
+    @unittest.skipUnless(_helpers.find_bash(), "nincs használható bash")
+    def test_check_script_treats_waydroid_booting_as_info(self):
+        bash = _helpers.find_bash()
+        chk_p = os.path.join(SRC, "pi5-touch-home-check")
+        with open(chk_p, encoding="utf-8") as f:
+            chk_src = f.read()
+        start = chk_src.index("wd_net_once()")
+        end = chk_src.index("esac", start) + 4
+        snippet = chk_src[start:end]
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = os.path.join(td, "app")
+            os.makedirs(app_dir)
+            helper = os.path.join(app_dir, "pi5-touch-home-root")
+            with open(helper, "w", encoding="utf-8", newline="\n") as f:
+                f.write("#!/bin/sh\necho booting\nexit 1\n")
+            os.chmod(helper, 0o755)
+            script = (
+                f"APP='{_helpers.posix(app_dir)}'\n"
+                "BRIEF=1\n"
+                "ERRS=0\n"
+                "id() { echo 1000; }\n"
+                'sudo() { shift; "$@"; }\n'
+                'ok() { echo "OK: $*"; }\n'
+                'info() { echo "INFO: $*"; }\n'
+                'err() { ERRS=$((ERRS + 1)); echo "ERR: $*"; }\n'
+                + snippet + "\n"
+                + 'echo "ERRS=$ERRS"\n'
+            )
+            r = subprocess.run([bash, "-c", script], capture_output=True, text=True, check=True)
+            self.assertIn("INFO: Android még indul", r.stdout)
+            self.assertIn("ERRS=0", r.stdout)
 
 
 if __name__ == "__main__":

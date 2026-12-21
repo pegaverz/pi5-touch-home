@@ -660,7 +660,7 @@ class QuickSettingsPanel:
 
         def work():
             try:
-                subprocess.run(["nmcli", "radio", "wifi", "on" if want else "off"], timeout=5.0)
+                subprocess.run(["nmcli", "radio", "wifi", "on" if want else "off"], timeout=5.0)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             except (OSError, subprocess.TimeoutExpired):
                 pass
             GLib.idle_add(lambda: (self.app._poll_status(force=True), False)[1])
@@ -680,7 +680,7 @@ class QuickSettingsPanel:
 
         def work():
             try:
-                subprocess.run(["bluetoothctl", "power", "on" if want else "off"], timeout=5.0)
+                subprocess.run(["bluetoothctl", "power", "on" if want else "off"], timeout=5.0)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             except (OSError, subprocess.TimeoutExpired):
                 pass
             GLib.idle_add(lambda: (self.app._poll_status(force=True), False)[1])

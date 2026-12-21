@@ -1,6 +1,5 @@
 """weather.py: Open-Meteo feldolgozás, WMO leírások, lemezes gyorsítótár és offline eset."""
 import datetime
-import json
 import os
 import tempfile
 import time

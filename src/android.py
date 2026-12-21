@@ -6,6 +6,7 @@ valóban betölt (Session RUNNING + sys.boot_completed == 1), és csak utána
 nyitja meg a kért alkalmazást. Nem importál GTK-t, így CLI-ből is gyors.
 """
 import configparser
+import contextlib
 try:
     import fcntl
 except ImportError:
@@ -20,7 +21,6 @@ except ImportError:
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -29,6 +29,8 @@ import nav as pth_nav
 import settings as pth_settings
 
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
+ANDROID_INIT_PENDING = os.environ.get("PTH_ANDROID_INIT_PENDING", "/var/lib/pi5-touch-home/android-init-pending")
+ANDROID_INIT_STATUS = os.environ.get("PTH_ANDROID_INIT_STATUS", "/var/lib/pi5-touch-home/android-init.status")
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 WAYDROID_CFG = os.environ.get("PTH_WAYDROID_CFG", "/var/lib/waydroid/waydroid.cfg")
@@ -145,7 +147,7 @@ def resolve_app_icon_path(pkg, home_dir=None):
 
 def _run(cmd, timeout=10):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
         )
@@ -190,15 +192,103 @@ def _root_container_state():
     return None
 
 
+def is_initializing():
+    """Igaz, ha az egyszeri Android-előkészítés (waydroid init) még folyamatban van."""
+    pending = os.environ.get("PTH_ANDROID_INIT_PENDING", ANDROID_INIT_PENDING)
+    return bool(pending and os.path.isfile(pending))
+
+
+def init_status_info():
+    """Visszaadja az android-init.status JSON tartalmát (vagy None)."""
+    p = os.environ.get("PTH_ANDROID_INIT_STATUS", ANDROID_INIT_STATUS)
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def is_first_boot(home_dir=None):
+    """Igaz, ha az Android telepítve van, de még egyszer sem futott le az első felhasználói boot
+    (még nincsenek Waydroid alkalmazás-ikonok a ~/.local/share/waydroid/data/icons mappában)."""
+    if not is_installed():
+        return False
+    home = home_dir or _user_home()
+    icons_dir = os.path.join(home, ".local/share/waydroid/data/icons")
+    if not os.path.isdir(icons_dir):
+        return True
+    try:
+        return not any(fn.endswith(".png") for fn in os.listdir(icons_dir))
+    except OSError:
+        return True
+
+
+def ensure_core_desktops(home_dir=None, force=False):
+    """Létrehozza az alapvető Android .desktop fájlokat (Google Play Áruház, Android beállítások),
+    ha az Android telepítve van, de a Waydroid első munkamenete még nem generálta le őket.
+    Így friss telepítés után azonnal látszanak az Összes app nézetben, és első kattintásra
+    elindítják a Waydroidot (amely aztán feltölti a teljes app- és ikonlistát).
+    Visszaadja a létrehozott fájlok számát."""
+    if not force and not is_installed():
+        return 0
+    home = home_dir or _user_home()
+    apps_dir = os.path.join(home, ".local/share/applications")
+    try:
+        os.makedirs(apps_dir, exist_ok=True)
+    except OSError:
+        return 0
+    core_defs = (
+        ("com.android.vending", "Google Play Áruház"),
+        ("com.android.settings", "Android beállítások"),
+    )
+    created = 0
+    for pkg, title in core_defs:
+        dp = os.path.join(apps_dir, f"waydroid.{pkg}.desktop")
+        icon_p = os.path.join(home, ".local/share/waydroid/data/icons", f"{pkg}.png")
+        if os.path.exists(dp):
+            # Ha egy korábbi stub még 'Icon=waydroid' értékkel maradt, de a valódi ikon már megvan, frissítsük.
+            if os.path.isfile(icon_p):
+                try:
+                    with open(dp, encoding="utf-8", errors="replace") as f:
+                        cur_txt = f.read()
+                    if "X-Pi5TouchHome-CoreStub=true" in cur_txt and "\nIcon=waydroid\n" in f"\n{cur_txt}\n":
+                        new_txt = re.sub(r"(?m)^Icon=waydroid\s*$", f"Icon={icon_p}", cur_txt)
+                        if new_txt != cur_txt:
+                            _atomic_write(dp, new_txt)
+                            created += 1
+                except OSError:
+                    pass
+            continue
+        icon_val = icon_p if os.path.isfile(icon_p) else "waydroid"
+        body = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            f"Name={title}\n"
+            f"Exec=waydroid app launch {pkg}\n"
+            "Categories=X-WayDroid-App;\n"
+            "X-Purism-FormFactor=Workstation;Mobile;\n"
+            f"Icon={icon_val}\n"
+            "NoDisplay=false\n"
+            "X-Pi5TouchHome-CoreStub=true\n"
+        )
+        try:
+            _atomic_write(dp, body)
+            created += 1
+        except OSError:
+            pass
+    return created
+
+
 def detailed_status():
-    """'running' | 'frozen' | 'stopped' | 'not_installed' | 'unknown'.
+    """'running' | 'frozen' | 'stopped' | 'initializing' | 'not_installed' | 'unknown'.
 
     Elsődlegesen a root segéd waydroid-state (lxc-info) állapotát használja. A
     'waydroid status' csak tartalék; annak időtúllépése vagy hibája telepített
     rendszernél 'unknown' (nem 'not_installed'), csak az explicit „not initialized”
     szöveg jelent telepítetlen állapotot."""
     if not is_installed():
-        return "not_installed"
+        return "initializing" if is_initializing() else "not_installed"
     if not container_active():
         return "stopped"
     st = _root_container_state()
@@ -241,12 +331,12 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
-def check_network(timeout=10):
+def check_network(timeout=12):
     """Csak olvasó, valódi IP + DNS ellenőrzés a futó Android konténerben (nem ébreszt).
-    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'error'."""
+    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
-    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-check"], timeout=timeout)
+    rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-check"], timeout=timeout)
     val = (out or "").strip().splitlines()
     tok = val[-1].strip() if val else ""
     if rc == 0 and tok in ("ok", "frozen", "stopped"):
@@ -255,17 +345,21 @@ def check_network(timeout=10):
         return "netd_broken"
     if tok in ("no_ip", "no_ping", "no_dns", "booting"):
         return tok
+    if rc == 124 or "timed out" in (err or "").lower():
+        return "timeout"
     return "error"
 
 
-def heal_network(timeout=25):
+def heal_network(timeout=45):
     """Ellenőrzi a futó Android valódi hálózatát (netd + IP + DNS + host NAT/UFW), és szükség esetén
-    javítja. Visszaad: 'ok' | 'netd_broken' | 'error'."""
+    javítja. Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
-    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
+    rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
     tok = ((out or "").strip().splitlines() or [""])[-1].strip()
     if rc == 0:
+        if tok in ("stopped", "frozen", "booting"):
+            return tok
         if tok and tok != "ok":
             _log_net_heal(f"waydroid-net-heal: {tok}")
             pth_event_log.log_event("net", "android_net_heal", "android", result=tok)
@@ -274,9 +368,10 @@ def heal_network(timeout=25):
         _log_net_heal(f"waydroid-net-heal: {tok or 'netd_broken'}")
         pth_event_log.log_event("net", "android_net_heal", "android", result="netd_broken")
         return "netd_broken"
-    _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {tok or 'error'}")
-    pth_event_log.log_event("net", "android_net_heal", "android", result="error", rc=rc)
-    return "error"
+    reason = tok or ("timeout" if (rc == 124 or "timed out" in (err or "").lower()) else "error")
+    _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {reason}")
+    pth_event_log.log_event("net", "android_net_heal", "android", result=reason, rc=rc)
+    return reason
 
 
 def sync_tune(user=None, timeout=TUNE_TIMEOUT):
@@ -422,50 +517,16 @@ def _settings_file(settings_path=None, home_dir=None):
     )
 
 
-def is_fixed_window(settings_path=None, home_dir=None):
-    """Igaz, ha az 'android.fixed_window' (fix, mindig teljes méretű ablak) mód be van kapcsolva."""
-    sp = _settings_file(settings_path, home_dir)
-    try:
-        with open(sp, encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return bool((data.get("android") or {}).get("fixed_window", True))
-    except (OSError, ValueError):
-        pass
-    return True
-
-
-def app_window_mode(pkg, settings_path=None, home_dir=None):
-    """Visszaadja a csomaghoz mentett módot ('landscape' | 'portrait')."""
-    if is_fixed_window(settings_path=settings_path, home_dir=home_dir):
-        return "landscape"
-    sp = _settings_file(settings_path, home_dir)
-    try:
-        with open(sp, encoding="utf-8") as f:
-            data = json.load(f)
-        raw = (data.get("android") or {}).get("app_modes") or {}
-        if isinstance(raw, dict) and raw.get(pkg) == "portrait":
-            return "portrait"
-    except (OSError, ValueError):
-        pass
-    return "landscape"
-
-
-def mode_dimensions(mode, home_dir=None):
-    """Visszaadja (szélesség, magasság) párban a megadott ablakmód kliensméretét."""
-    w, client_h, _dock_h, bar_h = client_dimensions(home_dir)
-    usable_h = max(200, client_h + bar_h)
-    if mode == "portrait":
-        pw = max(240, min(int(w), round(usable_h * 9 / 16)))
-        return pw, client_h
+def mode_dimensions(mode="landscape", home_dir=None):
+    """Visszaadja (szélesség, magasság) párban a fix Android-ablak kliensméretét."""
+    w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
     return int(w), client_h
 
 
-def app_window_geometry(pkg, settings_path=None, home_dir=None):
-    """Visszaadja az app Android/Wayland kliens méretét: (mode, width, height)."""
-    mode = app_window_mode(pkg, settings_path=settings_path, home_dir=home_dir)
-    cw, ch = mode_dimensions(mode, home_dir=home_dir)
-    return mode, cw, ch
+def app_window_geometry(pkg=None, settings_path=None, home_dir=None):
+    """Visszaadja az app Android/Wayland kliens méretét: ('landscape', width, height)."""
+    cw, ch = mode_dimensions("landscape", home_dir=home_dir)
+    return "landscape", cw, ch
 
 
 def _runtime_state_path(home_dir=None):
@@ -493,7 +554,59 @@ def _atomic_write(path, text, mode=None):
     pth_settings.atomic_write(path, text, mode=mode)
 
 
-def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None, open_packages=None):
+_RUNTIME_LOCK_TIMEOUT_S = 0.5
+
+
+@contextlib.contextmanager
+def _runtime_state_lock(home_dir=None, timeout_s=_RUNTIME_LOCK_TIMEOUT_S):
+    """Folyamatközi kizárólagos zár az android-window.json RMW műveleteihez.
+
+    FONTOS: nem rekurzív – csak a külső publikus függvények vegyék fel, belül
+    kizárólag a zár nélküli `_..._unlocked` segédfüggvények hívhatók.
+    Korlátos várakozás után (0,5 mp) naplóz és továbbmegy, sudo alatt nem tartjuk.
+    """
+    if fcntl is None:
+        yield
+        return
+    lp = _runtime_state_path(home_dir) + ".lock"
+    fd = None
+    locked = False
+    try:
+        os.makedirs(os.path.dirname(lp), exist_ok=True)
+        fd = os.open(lp, os.O_CREAT | os.O_RDWR, 0o600)
+        deadline = time.monotonic() + float(timeout_s)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except (BlockingIOError, OSError) as e:
+                if getattr(e, "errno", None) not in (11, 35, None) and not isinstance(e, BlockingIOError):
+                    break
+                if time.monotonic() >= deadline:
+                    pth_event_log.log_event(
+                        "android", "state_lock_timeout", "android", ok=False, path=lp,
+                    )
+                    break
+                time.sleep(0.01)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _set_runtime_state_unlocked(pkg, mode, width=None, height=None, home_dir=None, open_packages=None):
     p = _runtime_state_path(home_dir)
     norm_mode = str(mode or "landscape")
     if norm_mode not in ("landscape", "portrait", "split_left", "split_right"):
@@ -519,8 +632,14 @@ def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None, open_pa
         pass
 
 
-def get_open_packages(home_dir=None):
-    """Fix módban a jelenleg nyitott (előtérben + háttérben élő) Android csomagok listája."""
+def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None, open_packages=None):
+    with _runtime_state_lock(home_dir):
+        _set_runtime_state_unlocked(
+            pkg, mode, width=width, height=height, home_dir=home_dir, open_packages=open_packages,
+        )
+
+
+def _get_open_packages_unlocked(home_dir=None):
     st = get_runtime_state(home_dir)
     raw = st.get("open_packages")
     pkgs = []
@@ -535,65 +654,51 @@ def get_open_packages(home_dir=None):
     return pkgs
 
 
+def get_open_packages(home_dir=None):
+    """Fix módban a jelenleg nyitott (előtérben + háttérben élő) Android csomagok listája."""
+    return _get_open_packages_unlocked(home_dir)
+
+
 def record_open_package(pkg, home_dir=None):
     """Felveszi / előrehozza a csomagot a nyitott Android appok listájában."""
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
         return []
-    pkgs = [p for p in get_open_packages(home_dir) if p != pkg]
-    pkgs.insert(0, pkg)
-    set_runtime_state(pkg, "landscape", home_dir=home_dir, open_packages=pkgs)
-    return pkgs
+    with _runtime_state_lock(home_dir):
+        pkgs = [p for p in _get_open_packages_unlocked(home_dir) if p != pkg]
+        pkgs.insert(0, pkg)
+        _set_runtime_state_unlocked(pkg, "landscape", home_dir=home_dir, open_packages=pkgs)
+        return pkgs
 
 
 def remove_open_package(pkg, home_dir=None):
     """Eltávolítja a csomagot a nyitott Android appok listájából, visszaadja a maradékot."""
     pkg = str(pkg or "").strip()
-    pkgs = [p for p in get_open_packages(home_dir) if p != pkg]
-    if pkgs:
-        set_runtime_state(pkgs[0], "landscape", home_dir=home_dir, open_packages=pkgs)
-    else:
-        clear_runtime_state(home_dir)
-    return pkgs
+    with _runtime_state_lock(home_dir):
+        pkgs = [p for p in _get_open_packages_unlocked(home_dir) if p != pkg]
+        if pkgs:
+            _set_runtime_state_unlocked(pkgs[0], "landscape", home_dir=home_dir, open_packages=pkgs)
+        else:
+            _clear_runtime_state_unlocked(home_dir)
+        return pkgs
 
 
 def expected_dimensions(mode=None, home_dir=None, settings_path=None):
-    """Visszaadja (szélesség, magasság, maximized_bool) hármast az adott vagy mentett módhoz."""
-    if is_fixed_window(settings_path=settings_path, home_dir=home_dir):
-        w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
-        return w, client_h, False
-    st = get_runtime_state(home_dir)
-    if mode is None:
-        mode = st.get("mode")
-    if mode not in ("landscape", "portrait", "split_left", "split_right"):
-        pkg = str(st.get("package") or "").strip()
-        mode = app_window_mode(pkg, home_dir=home_dir) if valid_package(pkg) else "landscape"
-    w, client_h, dock_h, bar_h = client_dimensions(home_dir)
-    if mode == "portrait":
-        pw, ch = mode_dimensions("portrait", home_dir=home_dir)
-        return pw, ch, False
-    if mode in ("split_left", "split_right"):
-        sw, sh = st.get("width"), st.get("height")
-        if isinstance(sw, int) and isinstance(sh, int) and sw >= 120 and sh >= 120:
-            return sw, sh, False
-        try:
-            import splitter as pth_splitter
-            side = "left" if mode == "split_left" else "right"
-            _x, _y, cw, ch = pth_splitter.layout(
-                w, client_h + dock_h + bar_h, dock_h, bar_h, 1,
-                max(12, round(pth_splitter.DIV_DP * w / 1920.0)),
-            )[0.5][side]
-            return cw, ch, False
-        except Exception:
-            pass
-    return w, client_h, True
+    """Visszaadja (szélesség, magasság, False) hármast a fix Android-ablakhoz."""
+    w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
+    return w, client_h, False
 
 
-def clear_runtime_state(home_dir=None):
+def _clear_runtime_state_unlocked(home_dir=None):
     try:
         os.remove(_runtime_state_path(home_dir))
     except OSError:
         pass
+
+
+def clear_runtime_state(home_dir=None):
+    with _runtime_state_lock(home_dir):
+        _clear_runtime_state_unlocked(home_dir)
 
 
 def touch_runtime_state(home_dir=None):
@@ -647,8 +752,8 @@ def _stop_splitter():
     try:
         import splitter as pth_splitter
         pth_splitter.stop_if_running(wait_s=0.5)
-    except Exception:
-        pass
+    except Exception as e:
+        pth_event_log.log_event("android", "stop_splitter_err", "android", ok=False, err=str(e))
 
 
 def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4, app_id=None):
@@ -846,6 +951,7 @@ def wait_app_visual_ready(
     on_slow=None,
     since_epoch=None,
     cancel_ev=None,
+    drawn_check_interval_s=0.25,
 ):
     """Megvárja, amíg a Waydroid ablak végleges méretben van ÉS az app kirajzolta a tartalmát.
 
@@ -877,134 +983,142 @@ def wait_app_visual_ready(
     saw_no_proto = 0
     slow_notified = False
     last_health_check = t_start
+    last_drawn_check = None
+    drawn_interval = max(0.05, float(drawn_check_interval_s))
 
-    while True:
-        if cancel_ev is not None and cancel_ev.is_set():
-            return False, "cancelled"
+    # Tartós Wayland toplevel-kapcsolat a ciklus idejére (ha nem mockolt a list_windows)
+    list_fn = pth_toplevels.list_windows
+    use_persistent_wl = (
+        not os.environ.get("PTH_TEST_TOPLEVELS")
+        and getattr(list_fn, "__module__", "") == getattr(pth_toplevels, "__name__", "")
+        and getattr(list_fn, "__name__", "") == "list_windows"
+        and hasattr(pth_toplevels, "WaylandToplevelClient")
+    )
+    wl_cli = None
+    if use_persistent_wl:
+        try:
+            c = pth_toplevels.WaylandToplevelClient()
+            c.connect(timeout=0.5)
+            wl_cli = c
+        except OSError:
+            try:
+                c.close_conn()
+            except Exception:  # noqa: S110  # sikertelen Wayland kliens takarítása
+                pass
+            wl_cli = None
 
-        wins = pth_toplevels.list_windows()
-        wd_vis = [
-            w for w in wins
-            if pth_toplevels.is_android_app_id(w.get("app_id"))
-            and not w.get("minimized")
-            and bool(w.get("fullscreen")) == bool(require_fullscreen)
-        ]
-        # Ha több Waydroid ablak van és ismert a csomag, a célcsomag ablaka legyen elöl/aktív
-        target_vis = None
-        if wd_vis:
-            if want_pkg_aid:
-                target_vis = next(
-                    (w for w in wd_vis if str(w.get("app_id") or "").strip().lower() == want_pkg_aid),
-                    None,
-                )
-            if target_vis is None:
-                target_vis = next((w for w in wd_vis if w.get("active")), wd_vis[0])
+    fix_sent = False
+    try:
+        while True:
+            if cancel_ev is not None and cancel_ev.is_set():
+                return False, "cancelled"
 
-        size_ok = False
-        if target_vis is not None:
-            aid = target_vis.get("app_id")
-            sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.25)
-            if sz is None:
-                sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
-            if sz is None:
-                saw_no_proto += 1
-                if saw_no_proto >= 4:
-                    size_ok = True
-            elif abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
-                size_ok = True
-
-        now = time.monotonic()
-        if size_ok:
-            if size_ok_since is None:
-                size_ok_since = now
-            drawn_ok = (not check_drawn) or (not valid_package(pkg)) or is_app_drawn(pkg, timeout=1.5)
-            if drawn_ok:
-                reason = "drawn" if check_drawn else "size_ready"
-                if settle_ms > 0:
-                    end_settle = time.monotonic() + (settle_ms / 1000.0)
-                    while time.monotonic() < end_settle:
-                        if cancel_ev is not None and cancel_ev.is_set():
-                            return False, "cancelled"
-                        time.sleep(0.02)
-                return True, reason
-            if drawn_fallback_s > 0 and (now - size_ok_since) >= drawn_fallback_s:
-                return True, "fallback"
-        else:
-            size_ok_since = None
-
-        if not slow_notified and slow_notify_s > 0 and (now - t_start) >= float(slow_notify_s):
-            slow_notified = True
-            if callable(on_slow):
+            if wl_cli is not None:
                 try:
-                    on_slow()
-                except Exception:
-                    pass
+                    wl_cli.pump_nonblocking()
+                    wins = wl_cli.snapshot()
+                except OSError:
+                    try:
+                        wl_cli.close_conn()
+                    except Exception:  # noqa: S110  # hibás Wayland socket bezárása
+                        pass
+                    wl_cli = None
+                    wins = pth_toplevels.list_windows()
+            else:
+                wins = pth_toplevels.list_windows()
+            wd_vis = [
+                w for w in wins
+                if pth_toplevels.is_android_app_id(w.get("app_id"))
+                and not w.get("minimized")
+                and bool(w.get("fullscreen")) == bool(require_fullscreen)
+            ]
+            # Ha több Waydroid ablak van és ismert a csomag, a célcsomag ablaka legyen elöl/aktív
+            target_vis = None
+            if wd_vis:
+                if want_pkg_aid:
+                    target_vis = next(
+                        (w for w in wd_vis if str(w.get("app_id") or "").strip().lower() == want_pkg_aid),
+                        None,
+                    )
+                if target_vis is None:
+                    target_vis = next((w for w in wd_vis if w.get("active")), wd_vis[0])
 
-        if now - last_health_check >= 2.0:
-            last_health_check = now
-            if _fast_container_state() == "stopped":
-                return False, "waydroid_stopped"
-            if since_epoch is not None and (now - t_start) >= 2.0 and check_recent_crash(pkg, since_epoch=since_epoch):
-                return False, "app_crashed"
+            size_ok = False
+            if target_vis is not None:
+                aid = target_vis.get("app_id")
+                sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.25)
+                if sz is None:
+                    sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
+                if sz is None:
+                    saw_no_proto += 1
+                    if saw_no_proto >= 4:
+                        size_ok = True
+                elif abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
+                    size_ok = True
+                elif (
+                    not require_fullscreen
+                    and not fix_sent
+                    and (time.monotonic() - t_start) >= 0.55
+                ):
+                    fix_sent = True
+                    restore_window_mode(app_id=aid)
 
-        if now >= deadline:
-            if valid_package(pkg) and is_app_drawn(pkg, timeout=1.2):
-                return True, "drawn"
-            return False, "timeout"
-        time.sleep(0.05)
+            now = time.monotonic()
+            if size_ok:
+                if size_ok_since is None:
+                    size_ok_since = now
+                if (not check_drawn) or (not valid_package(pkg)):
+                    drawn_ok = True
+                elif last_drawn_check is None or (now - last_drawn_check) >= drawn_interval:
+                    last_drawn_check = now
+                    drawn_ok = is_app_drawn(pkg, timeout=1.5)
+                else:
+                    drawn_ok = False
+                if drawn_ok:
+                    reason = "drawn" if check_drawn else "size_ready"
+                    if settle_ms > 0:
+                        end_settle = time.monotonic() + (settle_ms / 1000.0)
+                        while time.monotonic() < end_settle:
+                            if cancel_ev is not None and cancel_ev.is_set():
+                                return False, "cancelled"
+                            time.sleep(0.02)
+                    return True, reason
+                if drawn_fallback_s > 0 and (now - size_ok_since) >= drawn_fallback_s:
+                    return True, "fallback"
+            else:
+                size_ok_since = None
+
+            if not slow_notified and slow_notify_s > 0 and (now - t_start) >= float(slow_notify_s):
+                slow_notified = True
+                if callable(on_slow):
+                    try:
+                        on_slow()
+                    except Exception as e:
+                        pth_event_log.log_event("android", "on_slow_err", "android", ok=False, err=str(e))
+
+            if now - last_health_check >= 2.0:
+                last_health_check = now
+                if _fast_container_state() == "stopped":
+                    return False, "waydroid_stopped"
+                if since_epoch is not None and (now - t_start) >= 2.0 and check_recent_crash(pkg, since_epoch=since_epoch):
+                    return False, "app_crashed"
+
+            if now >= deadline:
+                if check_drawn and valid_package(pkg) and is_app_drawn(pkg, timeout=1.2):
+                    return True, "drawn"
+                return False, "timeout"
+            time.sleep(0.05)
+    finally:
+        if wl_cli is not None:
+            try:
+                wl_cli.close_conn()
+            except Exception:  # noqa: S110  # kilépési Wayland kliens takarítás
+                pass
 
 
 def _send_labwc_key(key):
     rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
     return rc == 0
-
-
-def _apply_labwc_mode(mode, home_dir=None):
-    """Az egyetlen Waydroid ablak méretét és pozícióját állítja be labwc alatt,
-    kétlépéses SSD-nudge szinkronnal, hogy a fejléc mindig a tartalomhoz igazodjon."""
-    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return True
-    if mode in ("split_left", "split_right"):
-        side = "left" if mode == "split_left" else "right"
-        try:
-            import splitter as pth_splitter
-            return pth_splitter.place_single_half(side=side) == 0
-        except Exception:
-            return False
-
-    _stop_splitter()
-    touch_runtime_state(home_dir=home_dir)
-    # wtype előtt: tényleg a Waydroid / Launcher van-e elöl (fókusz-verseny ellen)
-    if not _labwc_keys_safe(wait_s=0.4):
-        if mode == "landscape":
-            rc2, _, _ = _run(["wlrctl", "toplevel", "maximize", "Waydroid"], 2)
-            return rc2 == 0
-        return False
-
-    want_w, want_h, _want_max = expected_dimensions(mode, home_dir=home_dir)
-    nudge_h = max(200, want_h - 4)
-    nudge_k = "q" if mode == "portrait" else "d"
-    final_k = "p" if mode == "portrait" else "l"
-    for _attempt in range(3):
-        touch_runtime_state(home_dir=home_dir)
-        _send_labwc_key(nudge_k)
-        # Magasság-nudge (want_w × (want_h-4)): a labwc SSD pontosan want_w szélesre rajzol
-        if not _wait_waydroid_size(want_w, nudge_h, timeout_s=0.85, tol=1):
-            time.sleep(0.18)
-        else:
-            time.sleep(0.05)
-        if not _labwc_keys_safe(wait_s=0.2):
-            break
-        ok = _send_labwc_key(final_k)
-        if ok and _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=1):
-            touch_runtime_state(home_dir=home_dir)
-            return True
-    if mode == "landscape":
-        ok = _send_labwc_key("r")
-        touch_runtime_state(home_dir=home_dir)
-        return ok
-    touch_runtime_state(home_dir=home_dir)
-    return True
 
 
 def _ensure_android_focused(app_id, wait_s=0.35):
@@ -1063,28 +1177,70 @@ def prepare_fullscreen_geometry(wait_s=0.4, app_id=None):
     return ok
 
 
-def restore_window_mode(home_dir=None, app_id=None):
-    """Teljes képernyőből kilépve visszaállítja az Android ablak mentett méretét."""
-    if is_fixed_window(home_dir=home_dir):
-        if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-            return True
-        if not _labwc_keys_safe(wait_s=0.3):
-            return False
-        ok = _send_labwc_key("x")
-        aid = str(app_id or "").strip()
+def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_after_s=0.35):
+    """Biztosítja, hogy a frissen nyílt, nem teljes képernyős Waydroid ablak
+    elérje a fix `(want_w, want_h)` kliensméretet (pl. 1280×620, ne maradjon 1280×664-en)."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    try:
+        import toplevels as pth_toplevels
+    except Exception:
+        return True
+    aid = str(app_id or "").strip() or None
+    t0 = time.monotonic()
+    deadline = t0 + max(0.2, float(wait_s))
+    fix_sent = False
+    while time.monotonic() < deadline:
+        try:
+            wins = pth_toplevels.list_windows()
+        except Exception:
+            wins = []
+        wd = None
         if aid:
-            try:
-                import toplevels as pth_toplevels
-                pth_toplevels.activate_window({"app_id": aid})
-            except Exception:
-                pass
-        return ok
-    st = get_runtime_state(home_dir)
-    mode = st.get("mode")
-    if mode not in ("landscape", "portrait", "split_left", "split_right"):
-        pkg = str(st.get("package") or "").strip()
-        mode = app_window_mode(pkg, home_dir=home_dir) if valid_package(pkg) else "landscape"
-    return _apply_labwc_mode(mode, home_dir=home_dir)
+            aid_l = aid.lower()
+            wd = next((w for w in wins if str(w.get("app_id") or "").strip().lower() == aid_l
+                       and not w.get("minimized")), None)
+            if wd is None:
+                # Egyablakos általános "Waydroid" ablak csak tartalékként fogadható el
+                wd = next((w for w in wins if str(w.get("app_id") or "").strip().lower() == "waydroid"
+                           and not w.get("minimized")), None)
+        else:
+            wd = next((w for w in wins if pth_toplevels.is_android_app_id(w.get("app_id"))
+                       and not w.get("minimized")), None)
+        if wd is None:
+            time.sleep(0.05)
+            continue
+        if wd.get("fullscreen"):
+            return True
+        cur_aid = str(wd.get("app_id") or "").strip()
+        sz = pth_toplevels.query_toplevel_size(app_id=cur_aid, timeout=0.25)
+        if sz is None and not aid:
+            sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
+        if sz is not None and abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
+            return True
+        if sz is not None and not fix_sent and (time.monotonic() - t0) >= float(retry_after_s):
+            fix_sent = True
+            restore_window_mode(app_id=cur_aid)
+        time.sleep(0.05)
+    return False
+
+
+def restore_window_mode(home_dir=None, app_id=None):
+    """Teljes képernyőből kilépve visszaállítja a fix Android-ablak méretét és pozícióját."""
+    del home_dir
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    if not _labwc_keys_safe(wait_s=0.3):
+        return False
+    ok = _send_labwc_key("x")
+    aid = str(app_id or "").strip()
+    if aid:
+        try:
+            import toplevels as pth_toplevels
+            pth_toplevels.activate_window({"app_id": aid})
+        except Exception as e:
+            pth_event_log.log_event("android", "activate_err", "android", ok=False, err=str(e))
+    return ok
 
 
 def waydroid_window_ids():
@@ -1107,29 +1263,6 @@ def waydroid_window_id():
     return target if target is not None else wids[0]
 
 
-def _close_other_waydroid_windows(keep_pkg=None):
-    """Bezárja a felesleges többlet Waydroid ablakokat, hogy egyetlen Android ablak maradjon.
-    Egyetlen meglévő Waydroid ablakot nem zár be feleslegesen, így elkerüli a hwcomposer
-    Wayland-felület újranyitásából eredő VSync-összeomlást."""
-    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return
-    wids = waydroid_window_ids()
-    if len(wids) <= 1:
-        return
-    keep_id = f"waydroid.{keep_pkg}".lower() if keep_pkg and keep_pkg != "Waydroid" else "waydroid"
-    has_match = any(aid.lower() == keep_id for aid in wids)
-    kept = False
-    for aid in wids:
-        if has_match:
-            if not kept and aid.lower() == keep_id:
-                kept = True
-                continue
-        elif not kept:
-            kept = True
-            continue
-        _run(["wlrctl", "toplevel", "close", aid], 2)
-
-
 def active_android_package(home_dir=None):
     """Visszaadja az éppen futó előtérbeli Android csomagnevet, ha van."""
     if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER) and detailed_status() == "running":
@@ -1140,75 +1273,6 @@ def active_android_package(home_dir=None):
     st = get_runtime_state(home_dir)
     pkg = str(st.get("package") or "").strip()
     return pkg if _valid_pkg(pkg) else None
-
-
-def apply_app_window(pkg, mode=None, settings_path=None, home_dir=None, focus=False):
-    """Frissíti a futó Android app ablakmódját/méretét újranyitás nélkül."""
-    pkg = str(pkg or "").strip() or "Waydroid"
-    if not _valid_pkg(pkg):
-        return False
-    fixed = is_fixed_window(settings_path=settings_path, home_dir=home_dir)
-    if fixed:
-        mode = "landscape"
-    elif mode not in ("landscape", "portrait"):
-        mode = app_window_mode(pkg, settings_path=settings_path, home_dir=home_dir)
-    if not fixed:
-        _stop_splitter()
-    cw, ch = mode_dimensions(mode, home_dir=home_dir)
-    set_runtime_state(pkg, mode, home_dir=home_dir)
-    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
-        return True
-    rc, _, _ = _run(
-        ["sudo", "-n", ROOT_HELPER, "android-window", "apply", pkg, mode, str(cw), str(ch)],
-        timeout=ROOT_LXC_TIMEOUT,
-    )
-    if not fixed:
-        _apply_labwc_mode(mode, home_dir=home_dir)
-    if focus:
-        _focus_window(pkg, wait_s=0.5, mode=mode)
-    return rc == 0
-
-
-def toggle_window(home_dir=None):
-    """Ideiglenes fekvő ↔ álló váltás az éppen futó appon (a settings.json-t nem menti)."""
-    _stop_splitter()
-    st = get_runtime_state(home_dir)
-    pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
-    cur_mode = st.get("mode")
-    if cur_mode not in ("landscape", "portrait", "split_left", "split_right"):
-        cur_mode = app_window_mode(pkg, home_dir=home_dir) if _valid_pkg(pkg) else "landscape"
-    new_mode = "portrait" if cur_mode == "landscape" else "landscape"
-    return apply_app_window(pkg, mode=new_mode, home_dir=home_dir, focus=True)
-
-
-def _notify_fixed_unavailable():
-    """Rövid magyar értesítést küld, ha a művelet fix Android-ablak módban nem elérhető."""
-    try:
-        import toast as pth_toast
-        return bool(pth_toast.show_remote(pth_toast.ANDROID_FIXED_UNAVAILABLE_MSG))
-    except Exception:
-        return False
-
-
-def maximize_btn(home_dir=None, settings_path=None):
-    """Fejléc nagyítás/átméretezés (▢) gomb: fix módban csak értesítés, különben álló ↔ fekvő."""
-    if is_fixed_window(settings_path=settings_path, home_dir=home_dir):
-        _notify_fixed_unavailable()
-        return True
-    return toggle_window(home_dir=home_dir)
-
-
-def title_double_click(home_dir=None):
-    """Fejléc duplakopp Androidnál: nem-teljes (álló/felezett) állapotból teljes méret, különben álló."""
-    if is_fixed_window(home_dir=home_dir):
-        return True
-    _stop_splitter()
-    st = get_runtime_state(home_dir)
-    pkg = active_android_package(home_dir) or str(st.get("package") or "").strip() or "Waydroid"
-    cur_mode = st.get("mode")
-    if cur_mode != "landscape":
-        return apply_app_window(pkg, mode="landscape", home_dir=home_dir, focus=True)
-    return toggle_window(home_dir=home_dir)
 
 
 def top_android_package():
@@ -1241,7 +1305,7 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     try:
         import window_thumbs as pth_thumbs
         pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
-    except Exception:
+    except Exception:  # noqa: S110  # opcionális bélyegkép-takarítás bezáráskor
         pass
     rem = remove_open_package(pkg, home_dir=home_dir)
     pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
@@ -1258,8 +1322,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
             try:
                 import toplevels as pth_toplevels
                 pth_toplevels.minimize_android_windows()
-            except Exception:
-                pass
+            except Exception as e:
+                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
         else:
             mode, cw, ch = app_window_geometry(rem[0], home_dir=home_dir)
             _run(
@@ -1276,28 +1340,26 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
             try:
                 import toplevels as pth_toplevels
                 pth_toplevels.minimize_android_windows()
-            except Exception:
-                pass
+            except Exception as e:
+                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
     return rc == 0
 
 
 def close_active(home_dir=None):
     """Bezárja az éppen futó Android appot (force-stop), a konténer futva marad."""
-    if is_fixed_window(home_dir=home_dir):
-        st = get_runtime_state(home_dir)
-        pkg = str(st.get("package") or "").strip()
-        if not valid_package(pkg):
-            try:
-                import toplevels as pth_toplevels
-                w = pth_toplevels.active_window(pth_toplevels.list_windows())
-                aid = str((w or {}).get("app_id") or "").strip()
-                if aid.lower().startswith("waydroid."):
-                    pkg = aid.split(".", 1)[1].strip()
-            except Exception:
-                pass
-        if valid_package(pkg):
-            return close_app(pkg, home_dir=home_dir)
     st = get_runtime_state(home_dir)
+    pkg = str(st.get("package") or "").strip()
+    if not valid_package(pkg):
+        try:
+            import toplevels as pth_toplevels
+            w = pth_toplevels.active_window(pth_toplevels.list_windows())
+            aid = str((w or {}).get("app_id") or "").strip()
+            if aid.lower().startswith("waydroid."):
+                pkg = aid.split(".", 1)[1].strip()
+        except Exception:  # noqa: S110  # legjobb erőfeszítéses toplevel-lekérdezés
+            pass
+    if valid_package(pkg):
+        return close_app(pkg, home_dir=home_dir)
     pkg = active_android_package(home_dir) or str(st.get("package") or "").strip()
     clear_runtime_state(home_dir)
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
@@ -1317,8 +1379,8 @@ def close_active(home_dir=None):
         try:
             import toplevels as pth_toplevels
             pth_toplevels.minimize_android_windows()
-        except Exception:
-            pass
+        except Exception as e:
+            pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
     return rc == 0
 
 
@@ -1339,8 +1401,9 @@ def ensure_waydroid_props(cfg_path=WAYDROID_CFG, base_prop_path=WAYDROID_BASE_PR
                           density=None, home_dir=None, settings_path=None):
     """Beállítja a tartós Waydroid tulajdonságokat (navigációs sáv, dinamikus DPI, ablakmód).
 
-    Fix módban (android.fixed_window=True) engedélyezi a multi_windows módot, hogy
-    egyszerre több Android-app is futhasson külön ablakkal a háttérben.
+    Egyablakos (multi_windows=false) módot tart fenn, hogy a hwcomposer stabilan kövesse
+    a labwc által adott ablakméretet; a több párhuzamos Android-appot a force-stop
+    elhagyása + open_packages adja.
     Mind a waydroid.cfg [properties] szakaszába (upgrade-biztos), mind a
     waydroid_base.prop fájlba beírja, ha léteznek. Visszaadja, hogy változott-e fájl.
     """
@@ -1444,7 +1507,7 @@ def _fast_container_state():
             cg = pth_sleep.read_cgroup_waydroid_state()
             if cg in ("RUNNING", "FROZEN", "STOPPED"):
                 return cg.lower()
-        except Exception:
+        except Exception:  # noqa: S110  # cgroup nem kötelező, lentebb van visszaesési ág
             pass
     return detailed_status()
 
@@ -1488,8 +1551,10 @@ def _spawn_wake_maintenance():
             heal_network()
             sync_night_mode()
             sync_media_volume()
-        except Exception:
-            pass
+            if not library_mount_active():
+                _run(["sudo", "-n", ROOT_HELPER, "android-mount"], 20)
+        except Exception as e:
+            pth_event_log.log_event("android", "wake_maint_err", "android", ok=False, err=str(e))
 
     threading.Thread(target=_work, daemon=True).start()
 
@@ -1512,7 +1577,7 @@ def find_existing_window(pkg, wins=None, home_dir=None):
     if isinstance(rt.get("open_packages"), list):
         if pkg not in rt["open_packages"]:
             return None
-    elif not rt and is_fixed_window(home_dir=home_dir):
+    elif not rt:
         return None
     st_pkg = str(rt.get("package") or "").strip()
     waydroid_wins = [
@@ -1564,11 +1629,11 @@ def activate_existing_window(pkg, wins=None, home_dir=None):
 
 
 def _focus_window(pkg, wait_s=0.0, mode=None, exact_pkg=False):
-    """Ha a Waydroid ablak létezik (pl. minimalizálva), előrehozza és alkalmazza a módot."""
+    """Ha a Waydroid ablak létezik (pl. minimalizálva), előrehozza."""
+    del mode
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return False
     want_pkg = f"waydroid.{pkg}".lower()
-    fixed = is_fixed_window()
     deadline = time.monotonic() + max(0.0, float(wait_s))
     while True:
         ids = waydroid_window_ids()
@@ -1580,15 +1645,10 @@ def _focus_window(pkg, wait_s=0.0, mode=None, exact_pkg=False):
                 target = ids[0]
             if target is not None:
                 _run(["wlrctl", "toplevel", "focus", target], 2)
-                if not fixed and mode in ("landscape", "portrait"):
-                    _wait_waydroid_mapped(timeout_s=1.2)
-                    _apply_labwc_mode(mode)
-                    time.sleep(0.06)
-                    _run(["wlrctl", "toplevel", "focus", target], 2)
                 return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.04 if fixed else 0.05)
+        time.sleep(0.04)
 
 
 def _session_lock_path(home_dir=None):
@@ -1633,7 +1693,7 @@ class SessionLock:
                     waited = True
                     try:
                         self.on_wait()
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: S110  # legjobb erőfeszítéses várakozási jelzés
                         pass
                 if time.monotonic() >= deadline:
                     return self
@@ -1699,23 +1759,22 @@ def _log_net_heal(msg, home_dir=None):
 
 
 def _start_session_locked(timeout, on_progress):
-    fixed = is_fixed_window()
-    st = _fast_container_state() if fixed else detailed_status()
+    st = _fast_container_state()
     woke_from_frozen = False
     if st == "frozen":
         if on_progress:
             on_progress("Android ébresztése…")
         unfreeze()
         woke_from_frozen = True
-        st = _fast_container_state() if fixed else detailed_status()
+        st = _fast_container_state()
 
     if st == "running":
-        if fixed and _is_session_tuned():
+        if _is_session_tuned():
             if woke_from_frozen:
                 _spawn_wake_maintenance()
             return True, "Android kész"
         if is_boot_completed():
-            if fixed and woke_from_frozen:
+            if woke_from_frozen:
                 _mark_session_tuned()
                 _spawn_wake_maintenance()
                 return True, "Android kész"
@@ -1739,7 +1798,7 @@ def _start_session_locked(timeout, on_progress):
                 _stop_session_locked()
                 st = "stopped"
             else:
-                if not fixed or not _is_session_tuned():
+                if not _is_session_tuned():
                     sync_tune()
                 _mark_session_tuned()
                 return True, "Android kész"
@@ -1757,16 +1816,16 @@ def _start_session_locked(timeout, on_progress):
         except OSError as e:
             return False, f"Android indítási hiba: {e}"
 
-    saw_running = ((_fast_container_state() if fixed else detailed_status()) == "running")
+    saw_running = (_fast_container_state() == "running")
     if saw_running and on_progress:
         on_progress("Android betöltése…")
 
     while time.monotonic() < deadline:
         if not saw_running:
-            cur = _fast_container_state() if fixed else detailed_status()
+            cur = _fast_container_state()
             if cur == "frozen":
                 unfreeze()
-                cur = _fast_container_state() if fixed else detailed_status()
+                cur = _fast_container_state()
             if cur == "running":
                 saw_running = True
                 if on_progress:
@@ -1820,16 +1879,11 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
     if not valid_package(pkg):
         return False, "Érvénytelen Android csomagnév"
 
-    fixed = is_fixed_window()
-    if fixed:
-        # Ha már létezik az app ablaka (lerakva vagy háttérben), csak aktiváljuk (< 0,5 mp).
-        if activate_existing_window(pkg):
-            return True, "Előtérbe hozva"
-        st_before = _fast_container_state()
-        was_ready = st_before in ("running", "frozen")
-    else:
-        st_before = detailed_status()
-        was_ready = (st_before == "running" and is_boot_completed()) or st_before == "frozen"
+    # Ha már létezik az app ablaka (lerakva vagy háttérben), csak aktiváljuk (< 0,5 mp).
+    if activate_existing_window(pkg):
+        return True, "Előtérbe hozva"
+    st_before = _fast_container_state()
+    was_ready = st_before in ("running", "frozen")
 
     ok, msg = start_session_and_wait(timeout=timeout, on_progress=on_progress)
     if not ok:
@@ -1839,30 +1893,28 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         on_progress("Alkalmazás megnyitása…")
 
     mode, cw, ch = app_window_geometry(pkg)
-    if fixed:
-        record_open_package(pkg)
-    else:
-        set_runtime_state(pkg, mode)
-        _close_other_waydroid_windows(pkg)
+    record_open_package(pkg)
     use_helper = (not os.environ.get("PTH_TEST")) and os.path.isfile(ROOT_HELPER)
-    launch_sub = "launch-keep" if fixed else "launch"
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
     attempts = 1 if was_ready else 3
+    simple_retried = False
     retried_session = False
     last_err = ""
+    log_err = ""
     i = 0
     while i < attempts:
         if use_helper:
             cmd = [
-                "sudo", "-n", ROOT_HELPER, "android-window", launch_sub, pkg,
+                "sudo", "-n", ROOT_HELPER, "android-window", "launch-keep", pkg,
                 mode, str(cw), str(ch),
             ]
         else:
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
-            _focus_window(pkg, wait_s=0.6 if fixed else 3.5, mode=None if fixed else mode, exact_pkg=False)
+            _focus_window(pkg, wait_s=0.6, exact_pkg=False)
+            ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
             pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"
         combined_err = f"{err or ''}\n{out or ''}".strip()
@@ -1870,7 +1922,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         if use_helper and i == 0 and not _is_missing_pkg_error(combined_err) and not broken:
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if _waydroid_cli_launch_ok(rc2, out2, err2):
-                _focus_window(pkg, wait_s=0.6 if fixed else 3.5, mode=None if fixed else mode, exact_pkg=False)
+                _focus_window(pkg, wait_s=0.6, exact_pkg=False)
+                ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
                 pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True, fallback=True)
                 return True, "Elindítva"
             combined_err = f"{err2 or ''}\n{out2 or ''}\n{combined_err}".strip()
@@ -1880,16 +1933,23 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             (ln for ln in lines if any(k in ln.lower() for k in ("dead_object", "exception", "error:"))),
             lines[-1] if lines else "ismeretlen hiba",
         )
-        # Ha futó/sérült Waydroid sessionben (pl. SurfaceFlinger DEAD_OBJECT / Broken pipe / Already tracking)
-        # elbukott az indítás, egyszer próbáljuk újraindítani a Waydroid munkamenetet.
-        if (
-            use_helper
-            and not retried_session
-            and not _is_missing_pkg_error(combined_err)
-            and (was_ready or broken)
-        ):
+        raw_log_err = combined_err if combined_err else last_err
+        log_err = pth_event_log.sanitize_log_text(raw_log_err)[:400]
+        # Ha a hiba NEM törött munkamenetre utal, előbb 1,5 mp múlva egy sima újrapróbálás;
+        # a teljes Waydroid munkamenet-újraindítás csak broken esetén vagy a második hiba után fut (max. 1×).
+        if use_helper and not retried_session and not _is_missing_pkg_error(combined_err):
+            if not broken and not simple_retried:
+                simple_retried = True
+                time.sleep(1.5)
+                if i + 1 >= attempts:
+                    attempts = i + 2
+                i += 1
+                continue
             retried_session = True
-            pth_event_log.log_event("android", "session_recover", "android", pkg=pkg, msg=last_err[:80])
+            pth_event_log.log_event(
+                "android", "session_recover", "android",
+                pkg=pkg, msg=log_err, broken=bool(broken),
+            )
             if on_progress:
                 on_progress("Android újraindítása…")
             with SessionLock(wait_s=15) as lk:
@@ -1907,9 +1967,11 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         i += 1
         if i < attempts:
             time.sleep(1.5)
-    if fixed:
-        remove_open_package(pkg)
-    pth_event_log.log_event("app", "launch_err", "android", kind="android", pkg=pkg, ok=False, msg=last_err[:80])
+    remove_open_package(pkg)
+    pth_event_log.log_event(
+        "app", "launch_err", "android", kind="android", pkg=pkg, ok=False,
+        msg=log_err or pth_event_log.sanitize_log_text(last_err)[:400],
+    )
     if _is_missing_pkg_error(last_err):
         return False, f"Az alkalmazás nem található az Androidban ({pkg})"
     return False, f"Nem sikerült elindítani ({pkg}): {last_err[:80]}"
@@ -2233,8 +2295,8 @@ def _cli(argv):
     if len(argv) < 2:
         print(
             "Használat: android.py status | detailed-status | start [timeout] | stop | "
-            "launch <pkg> [timeout] | toggle-window | maximize-btn | close-active | active-package | "
-            "ensure-props [--home DIR] | density-for W H | recommended-density [HOME] | "
+            "launch <pkg> [timeout] | close-active | close-app <pkg> | active-package | "
+            "ensure-props [--density DPI] [--home DIR] | density-for W H | recommended-density [HOME] | "
             "disabled-list | tune-plan [SETTINGS] | night-mode [SETTINGS]",
             file=sys.stderr,
         )
@@ -2262,19 +2324,6 @@ def _cli(argv):
         ok, msg = launch_app(argv[2], timeout=to, on_progress=lambda m: print(m, flush=True))
         print(msg)
         return 0 if ok else 1
-    if cmd == "toggle-window":
-        return 0 if toggle_window() else 1
-    if cmd == "maximize-btn":
-        return 0 if maximize_btn() else 1
-    if cmd == "title-double-click":
-        return 0 if title_double_click() else 1
-    if cmd == "apply" and len(argv) >= 3 and argv[2] in ("landscape", "portrait"):
-        if is_fixed_window():
-            _notify_fixed_unavailable()
-            return 0
-        st = get_runtime_state()
-        pkg = active_android_package() or str(st.get("package") or "").strip() or "Waydroid"
-        return 0 if apply_app_window(pkg, mode=argv[2], focus=True) else 1
     if cmd == "close-active":
         return 0 if close_active() else 1
     if cmd == "close-app" and len(argv) >= 3:
@@ -2287,9 +2336,21 @@ def _cli(argv):
         return 1
     if cmd == "ensure-props":
         home = None
-        if len(argv) >= 4 and argv[2] == "--home":
-            home = argv[3]
-        print("changed" if ensure_waydroid_props(home_dir=home) else "unchanged")
+        density = None
+        i = 2
+        while i < len(argv):
+            if argv[i] == "--home" and i + 1 < len(argv):
+                home = argv[i + 1]
+                i += 2
+            elif argv[i] == "--density" and i + 1 < len(argv):
+                try:
+                    density = int(argv[i + 1])
+                except ValueError:
+                    return 64
+                i += 2
+            else:
+                i += 1
+        print("changed" if ensure_waydroid_props(density=density, home_dir=home) else "unchanged")
         return 0
     if cmd == "density-for" and len(argv) >= 4:
         try:
@@ -2328,6 +2389,10 @@ def _cli(argv):
             else:
                 return 64
         print(sync_desktop_visibility(home_dir=home, settings_path=sp))
+        return 0
+    if cmd == "ensure-desktops":
+        home = argv[2] if len(argv) > 2 else None
+        print(ensure_core_desktops(home_dir=home))
         return 0
     return 64
 

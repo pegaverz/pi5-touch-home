@@ -8,9 +8,8 @@ Ebből készül (a felhasználó saját mappáiba):
   - labwc:   ~/.config/pi5-touch-home/labwc/   (rc.xml betűméret, themerc-override gombok)
   - waybar:  ~/.config/pi5-touch-home/waybar/  (magasság, ikon, betű, térközök)
   - Chromium: ~/.chromium-browser.init (--force-device-scale-factor = 1,25 × UI_SCALE;
-              a snap indítója minden indításnál beolvassa, csak panel módban)
-  - GTK appok: text-scaling-factor, cursor-size (gsettings); asztali (GNOME) módban
-              a saját (alap) értékük
+              a /etc/chromium.d/99-pi5-touch-home beolvassa panel módban)
+  - GTK appok: text-scaling-factor, cursor-size (gsettings)
   - squeekboard: magasság-szorzó × felhasználói méret
   - kurzor:  XCURSOR_SIZE a ~/.config/pi5-touch-home/display.env-ben
 
@@ -43,6 +42,10 @@ try:
     import system_theme as pth_system_theme
 except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_system_theme = None
+try:
+    import event_log as pth_event_log
+except ImportError:  # pragma: no cover - izolált tesztkörnyezet
+    pth_event_log = None
 
 BASE_W = 1920
 DEFAULT_MODE = "1280x720"
@@ -138,7 +141,7 @@ def write(path, text, mode=0o644):
 
 def run(cmd, timeout=10):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                            env=dict(os.environ, LC_ALL="C", LANG="C"))
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -272,27 +275,16 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
 
 
 def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None):
-    """labwc billentyűparancsok a Waydroid ablak(ok) fekvő/álló/teljes képernyő váltásához."""
-    pw, client_h, px_x = portrait_geometry(w, h, dock_h, bar_h=bar_h)
+    """labwc billentyűparancsok a fix Waydroid ablak teljes képernyő be/ki váltásához."""
+    del border_px, settings_path
     ww = max(240, int(w))
-    ch_nudge = max(200, int(client_h) - 4)
     bh = max(0, int(bar_h))
-    fixed = _android_fixed_window(settings_path=settings_path)
-    if fixed:
-        fixed_y = bh
-        fixed_ch = max(200, int(h) - int(dock_h) - bh)
-        fixed_dec = "none"
-        fs_act = "If"
-    else:
-        fixed_y = 0
-        fixed_ch = max(200, int(h) - int(dock_h) - bh - max(0, int(border_px or 0)))
-        fixed_dec = "full"
-        fs_act = "ForEach"
+    fixed_ch = max(200, int(h) - int(dock_h) - bh)
     fw, fh = max(240, int(w)), max(200, int(h))
     fh_nudge = max(200, fh - 4)
     return (
         '    <keybind key="W-A-f" overrideInhibition="yes">\n'
-        f'      <action name="{fs_act}">\n'
+        '      <action name="If">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="UnMaximize" />\n'
@@ -302,7 +294,7 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None
         '      </action>\n'
         '    </keybind>\n'
         '    <keybind key="W-A-0" overrideInhibition="yes">\n'
-        f'      <action name="{fs_act}">\n'
+        '      <action name="If">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
         '          <action name="SetDecorations" decorations="none" />\n'
@@ -312,59 +304,13 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None
         '        </then>\n'
         '      </action>\n'
         '    </keybind>\n'
-        '    <keybind key="W-A-d" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then>\n'
-        '          <action name="UnMaximize" />\n'
-        '          <action name="MoveTo" x="0" y="0" />\n'
-        f'          <action name="ResizeTo" width="{ww}" height="{ch_nudge}" />\n'
-        '        </then>\n'
-        '      </action>\n'
-        '    </keybind>\n'
-        '    <keybind key="W-A-l" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then><action name="Maximize" /></then>\n'
-        '      </action>\n'
-        '    </keybind>\n'
-        '    <keybind key="W-A-r" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then>\n'
-        '          <action name="UnMaximize" />\n'
-        f'          <action name="ResizeTo" width="{ww}" height="{ch_nudge}" />\n'
-        '          <action name="Maximize" />\n'
-        '        </then>\n'
-        '      </action>\n'
-        '    </keybind>\n'
-        '    <keybind key="W-A-q" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then>\n'
-        '          <action name="UnMaximize" />\n'
-        f'          <action name="ResizeTo" width="{pw}" height="{ch_nudge}" />\n'
-        f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
-        '        </then>\n'
-        '      </action>\n'
-        '    </keybind>\n'
-        '    <keybind key="W-A-p" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then>\n'
-        '          <action name="UnMaximize" />\n'
-        f'          <action name="ResizeTo" width="{pw}" height="{client_h}" />\n'
-        f'          <action name="MoveTo" x="{px_x}" y="0" />\n'
-        '        </then>\n'
-        '      </action>\n'
-        '    </keybind>\n'
         '    <keybind key="W-A-x" overrideInhibition="yes">\n'
         '      <action name="ForEach">\n'
         '        <query identifier="waydroid*" />\n'
         '        <then>\n'
-        f'          <action name="SetDecorations" decorations="{fixed_dec}" />\n'
+        '          <action name="SetDecorations" decorations="none" />\n'
         '          <action name="UnMaximize" />\n'
-        f'          <action name="MoveTo" x="0" y="{fixed_y}" />\n'
+        f'          <action name="MoveTo" x="0" y="{bh}" />\n'
         f'          <action name="ResizeTo" width="{ww}" height="{fixed_ch}" />\n'
         '        </then>\n'
         '      </action>\n'
@@ -409,43 +355,26 @@ def split_keybinds_xml(s, w, h, dock_h, bar_h):
         return ""
     border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
     div_w = pth_design.dp(pth_splitter.DIV_DP, s) if pth_design is not None else 24
-    kb = pth_splitter.keybinds_xml(w, h, dock_h, bar_h, border, div_w)
-    nudge = pth_splitter.nudge_keybinds_xml(w, h, dock_h, bar_h, border, div_w) if hasattr(pth_splitter, "nudge_keybinds_xml") else ""
-    return (kb + "\n" + nudge) if nudge else kb
-
-
-def _android_fixed_window(settings_path=None):
-    """Igaz, ha a fix, mindig teljes méretű Android-ablak mód be van kapcsolva."""
-    if settings_path is None:
-        settings_path = pth_settings.settings_path() if pth_settings is not None else os.environ.get("PTH_SETTINGS") or os.path.join(CFG_DIR, "settings.json")
-    try:
-        with open(os.path.expanduser(settings_path), encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return bool((data.get("android") or {}).get("fixed_window", True))
-    except (OSError, ValueError):
-        pass
-    return True
+    return pth_splitter.keybinds_xml(w, h, dock_h, bar_h, border, div_w)
 
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):
-    """labwc <windowRule> blokk a Waydroid ablak(ok)hoz."""
-    if _android_fixed_window(settings_path=settings_path):
-        ww = max(240, int(w or 1280))
-        hh = max(200, int(h or 720))
-        dh = max(1, int(dock_h or 56))
-        bh = max(1, int(bar_h or 44))
-        # Fix módban a 3 gombos saját Android-fejléc (android_header.py) 0..(bh-1)-en áll,
-        # a dekoráció nélküli Waydroid ablak pedig bh..(hh-dh-1)-et tölti ki hézag nélkül.
-        ch = max(200, hh - dh - bh)
-        return (
-            '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
-            '      <action name="UnMaximize" />\n'
-            f'      <action name="MoveTo" x="0" y="{bh}" />\n'
-            f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
-            '    </windowRule>'
-        )
-    return '    <windowRule identifier="waydroid*" serverDecoration="yes" />'
+    """labwc <windowRule> blokk a fix, mindig teljes méretű Waydroid ablakhoz."""
+    del border_px, settings_path
+    ww = max(240, int(w or 1280))
+    hh = max(200, int(h or 720))
+    dh = max(1, int(dock_h or 56))
+    bh = max(1, int(bar_h or 44))
+    # Fix módban a 3 gombos saját Android-fejléc (android_header.py) 0..(bh-1)-en áll,
+    # a dekoráció nélküli Waydroid ablak pedig bh..(hh-dh-1)-et tölti ki hézag nélkül.
+    ch = max(200, hh - dh - bh)
+    return (
+        '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
+        '      <action name="UnMaximize" />\n'
+        f'      <action name="MoveTo" x="0" y="{bh}" />\n'
+        f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
+        '    </windowRule>'
+    )
 
 
 def _active_dims(st, cur=None):
@@ -652,16 +581,20 @@ def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
     """Leállítja az idegen waybar folyamatokat, és újratölti a sajátunkat (SIGUSR2)."""
     if kill_fn is None and os.environ.get("PTH_TEST") and os.environ.get("PTH_TEST_NO_WB_RELOAD"):
         return
-    stop_foreign_waybars(uid=uid, proc_dir=proc_dir, kill_fn=kill_fn)
+    stopped = stop_foreign_waybars(uid=uid, proc_dir=proc_dir, kill_fn=kill_fn)
     sig_fn = kill_fn or os.kill
     usr2 = getattr(signal, "SIGUSR2", 12)
+    reloaded = []
     for pid, is_own, _args in find_waybar_processes(uid=uid, proc_dir=proc_dir):
         if not is_own:
             continue
         try:
             sig_fn(pid, usr2)
+            reloaded.append(pid)
         except OSError:
             pass
+    if pth_event_log is not None and kill_fn is None and not os.environ.get("PTH_TEST"):
+        pth_event_log.log_event("ui", "waybar_reload", "display", pids=reloaded, stopped=len(stopped))
 
 
 def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
@@ -792,7 +725,7 @@ def generate(s, factor, width=None, height=None):
     except OSError as e:
         log(f"labwc sablon: {e}")
 
-    # Chromium: a snap indítója minden indításnál beolvassa.
+    # Chromium (deb): a /etc/chromium.d/99-pi5-touch-home minden indításnál beolvassa.
     write(CHROME_INIT,
           "# pi5-touch-home display.py által generálva – kézzel ne szerkeszd.\n"
           "case \"$XDG_CURRENT_DESKTOP\" in *labwc*)\n"
@@ -859,7 +792,7 @@ def sync_android_density(async_if_stopped=False):
             if pth_settings is not None:
                 pth_settings.spawn_detached(cmd)
             else:
-                subprocess.Popen(cmd, start_new_session=True,
+                subprocess.Popen(cmd, start_new_session=True,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
@@ -963,7 +896,7 @@ def cmd_set(mode):
     apply_current()
     sync_android_density()
     restart_panels()
-    subprocess.Popen(
+    subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         [sys.executable, os.path.abspath(__file__), "_trial-watch",
          str(deadline), str(TRIAL_SECONDS)],
         start_new_session=True,

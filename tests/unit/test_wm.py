@@ -1,8 +1,6 @@
 """Ablakkezelés (v0.3): labwc téma a dizájnrendszerből, fejléc-kiosztás és egérkötések,
 Android teljes képernyő döntési logika, szélgesztusok – Pi és Wayland nélkül."""
-import glob
 import importlib
-import json
 import os
 import re
 import tempfile
@@ -100,7 +98,7 @@ class TestWmTheme(unittest.TestCase):
         self.assertIn(pal["wm_dim"], files["close-inactive.svg"])
 
     def test_icons_drawn_on_24_grid(self):
-        for icon in set(i for _n, i in design.WM_BUTTONS) | {"nav_rotate"}:
+        for icon in set(i for _n, i in design.WM_BUTTONS):
             with open(os.path.join(ICONS, icon + ".svg"), encoding="utf-8") as f:
                 svg = f.read()
             self.assertIn('viewBox="0 0 24 24"', svg)
@@ -122,7 +120,7 @@ class TestWmTemplates(unittest.TestCase):
         self.assertEqual(theme.findtext("titlebar/layout"), design.WM_LAYOUT)
         self.assertEqual(theme.findtext("titlebar/showTitle"), "yes")
         fonts = {f.get("place"): f for f in theme.findall("font")}
-        self.assertEqual(fonts["ActiveWindow"].findtext("name"), "Ubuntu Sans")
+        self.assertEqual(fonts["ActiveWindow"].findtext("name"), design.FONT)
         # labwc: minden azonosító legfeljebb egyszer, pontosan egy kettőspont
         ids = re.split(r"[:,]", design.WM_LAYOUT)
         self.assertEqual(len(ids), len(set(ids)))
@@ -137,18 +135,20 @@ class TestWmTemplates(unittest.TestCase):
         self.fail(f"nincs <context name={name!r}>")
 
     def test_button_bindings(self):
-        acts = lambda c: [a.get("name") for a in c.iter("action")]
+        def acts(c):
+            return [a.get("name") for a in c.iter("action")]
         self.assertIn("ToggleFullscreen", acts(self._ctx("Shade")))
         half = self._ctx("AllDesktops")
-        self.assertEqual(acts(half), ["Execute"])
-        self.assertIn("splitter.py split", half.find(".//action").get("command"))
+        self.assertEqual(acts(half), ["If", "None", "Execute"])
+        exec_act = next(a for a in half.iter("action") if a.get("name") == "Execute")
+        self.assertIn("splitter.py split", exec_act.get("command"))
         self.assertEqual(set(acts(self._ctx("WindowMenu"))), {"None"})
         self.assertIn("ShowMenu", acts(self._ctx("Icon")))
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő
         title = self._ctx("Title")
         self.assertIn("Move", acts(title))
         self.assertIn("ToggleMaximize", acts(title))
-        self.assertIn("android.py maximize-btn", ET.tostring(self._ctx("Maximize"), encoding="unicode"))
+        self.assertIn("ToggleMaximize", acts(self._ctx("Maximize")))
         self.assertIn("nav.py close", ET.tostring(self._ctx("Close"), encoding="unicode"))
         self.assertIn("nav.py minimize", ET.tostring(self._ctx("Iconify"), encoding="unicode"))
 
@@ -251,20 +251,15 @@ class TestFullscreenDecide(unittest.TestCase):
             self.assertFalse(fullscreen_watch.read_state(p)["auto"])
 
 
-class TestRotateModule(unittest.TestCase):
-    def test_visible_only_for_android(self):
-        and_w = [{"id": 1, "app_id": "waydroid.com.android.vending", "title": "Play", "active": True}]
-        lin_w = [{"id": 2, "app_id": "chromium", "title": "x", "active": True}]
-        bg_and = [{"id": 1, "app_id": "Waydroid", "title": "", "active": False, "minimized": True}]
-        st = {"page": "home", "switcher_open": False}
-        self.assertEqual(waybar_nav.module_payload("rotate", st, and_w)["class"], "visible")
-        self.assertEqual(waybar_nav.module_payload("rotate", st, lin_w)["text"], "")
-        self.assertEqual(waybar_nav.module_payload("rotate", st, bg_and)["class"], "hidden")
+class TestWaybarNoRotate(unittest.TestCase):
+    def test_rotate_module_removed(self):
+        with self.assertRaises(ValueError):
+            waybar_nav.module_payload("rotate", {"page": "home", "switcher_open": False}, [])
 
-    def test_waybar_css_has_rotate(self):
+    def test_waybar_css_has_no_rotate(self):
         css = design.build_waybar_css(2 / 3, "dark", "sage")
-        self.assertIn("#custom-rotate", css)
-        self.assertIn("nav_rotate.svg", css)
+        self.assertNotIn("#custom-rotate", css)
+        self.assertNotIn("nav_rotate.svg", css)
 
 
 class TestEdgeGestures(unittest.TestCase):
@@ -319,7 +314,7 @@ class TestSplitter(unittest.TestCase):
             m = design.wm_metrics(s)
             div = design.dp(self.sp.DIV_DP, s)
             geo = self.sp.layout(w, h, dock, m["bar"], m["border"], div)
-            for r, g in geo.items():
+            for _r, g in geo.items():
                 lx, _, lw, _ = g["left"]
                 dx, _, dw, dh = g["div"]
                 rx, _, rw, _ = g["right"]
@@ -353,8 +348,82 @@ class TestSplitter(unittest.TestCase):
         h = {1: {"active": False, "app_id": "a"}, 3: {"active": False, "app_id": "c"},
              9: {"active": True, "app_id": "io.pi5touchhome.Launcher", "title": "Appváltó"}}
         self.assertIsNone(self.sp.third_app_active(h, 1, 3))
+        # Rendszer-kérdésablak (portal / polkit) nem szünteti meg az osztást
+        h[9] = {"active": True, "app_id": "xdg-desktop-portal-gtk", "title": "Fájl megnyitása"}
+        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
+        # A pár saját párbeszédablaka (parent hivatkozással) sem szünteti meg
+        h[9] = {"active": True, "app_id": "custom-dialog", "title": "Kérdés", "parent": 1}
+        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
+        # Valódi másik app előtérbe kerülésekor véget ér az osztás
         h[9] = {"active": True, "app_id": "chromium"}
         self.assertEqual(self.sp.third_app_active(h, 1, 3), "chromium")
+
+    def test_record_half_and_pick_pair(self):
+        wins = [
+            {"id": 1, "identifier": "ext-naut", "app_id": "org.gnome.Nautilus", "title": "Fájlok", "minimized": False, "maximized": False, "fullscreen": False},
+            {"id": 2, "identifier": "ext-calc", "app_id": "org.gnome.Calculator", "title": "Számológép", "minimized": False, "maximized": False, "fullscreen": False},
+        ]
+        # Első ablak balra -> nincs pár (elválasztó nem kell)
+        pair1, saved1 = self.sp.record_half_and_pick_pair(wins, wins[0], "left", {}, now=10.0)
+        self.assertIsNone(pair1)
+        # Nyers wlr objektum-ID NEM kerülhet a mentett fájlba (A2)!
+        self.assertTrue(all("id" not in v for v in saved1.values()))
+        # Második kapcsolat teljesen más wlr ID-kkal: a stabil identifier megtalálja!
+        wins_conn2 = [
+            {"id": 42, "identifier": "ext-naut", "app_id": "org.gnome.Nautilus", "title": "Fájlok", "minimized": False, "maximized": False, "fullscreen": False},
+            {"id": 99, "identifier": "ext-calc", "app_id": "org.gnome.Calculator", "title": "Számológép", "minimized": False, "maximized": False, "fullscreen": False},
+        ]
+        pair2, _saved2 = self.sp.record_half_and_pick_pair(wins_conn2, wins_conn2[1], "right", saved1, now=12.0)
+        self.assertIsNotNone(pair2)
+        self.assertEqual((pair2[0]["identifier"], pair2[1]["identifier"]), ("ext-naut", "ext-calc"))
+        # Fordított sorrendben: ha 1 jobb, 2 bal -> (2 bal, 1 jobb)
+        p_a, s_a = self.sp.record_half_and_pick_pair(wins, wins[0], "right", {}, now=10.0)
+        self.assertIsNone(p_a)
+        p_b, _s_b = self.sp.record_half_and_pick_pair(wins_conn2, wins_conn2[1], "left", s_a, now=11.0)
+        self.assertEqual((p_b[0]["identifier"], p_b[1]["identifier"]), ("ext-calc", "ext-naut"))
+
+    def test_two_chromium_windows_distinguished_by_identifier(self):
+        import toplevels
+        w1 = {"id": 10, "identifier": "ext-chr-a", "app_id": "chromium", "title": "Új lap", "ready": True, "minimized": False, "maximized": False, "fullscreen": False, "active": True}
+        w2 = {"id": 11, "identifier": "ext-chr-b", "app_id": "chromium", "title": "Új lap", "ready": True, "minimized": False, "maximized": False, "fullscreen": False, "active": False}
+        # Két különböző kapcsolat eltérő wlr ID-kkal
+        pair1, saved1 = self.sp.record_half_and_pick_pair([w1, w2], w1, "left", {}, now=1.0)
+        self.assertIsNone(pair1)
+        w1_b = dict(w1, id=77, active=False)
+        w2_b = dict(w2, id=55, active=True)
+        pair2, _ = self.sp.record_half_and_pick_pair([w1_b, w2_b], w2_b, "right", saved1, now=2.0)
+        self.assertEqual((pair2[0]["identifier"], pair2[1]["identifier"]), ("ext-chr-a", "ext-chr-b"))
+
+        class _FakeCli:
+            handles = {55: w2_b, 77: w1_b}
+
+        self.assertEqual(toplevels.find_handle_by_ref(_FakeCli(), pair2[0]), 77)
+        self.assertEqual(toplevels.find_handle_by_ref(_FakeCli(), pair2[1]), 55)
+        self.assertEqual(toplevels._find_handle_id(_FakeCli(), {"id": 10, "identifier": "ext-chr-b", "app_id": "chromium"}), 55)
+        # Hiányzó identifier esetén NEM szabad a másik Chromiumot eltalálni!
+        self.assertIsNone(toplevels._find_handle_id(_FakeCli(), {"id": 77, "identifier": "ext-chr-gone", "app_id": "chromium"}))
+
+    def test_correlate_ext_identifiers_sticky_and_same_title(self):
+        import toplevels
+        wlr = [
+            {"id": 1, "app_id": "chromium", "title": "Új lap"},
+            {"id": 2, "app_id": "chromium", "title": "Új lap"},
+        ]
+        ext = [
+            {"identifier": "id-1", "app_id": "chromium", "title": "Új lap"},
+            {"identifier": "id-2", "app_id": "chromium", "title": "Új lap"},
+        ]
+        m1 = toplevels.correlate_ext_identifiers(wlr, ext)
+        self.assertEqual(m1, {1: "id-1", 2: "id-2"})
+        # Az első ablak bezárul: a második megtartja a saját azonosítóját
+        m2 = toplevels.correlate_ext_identifiers([wlr[1]], [ext[1]], sticky=m1)
+        self.assertEqual(m2, {2: "id-2"})
+
+    def test_placement_steps_restores_requested_focus(self):
+        steps = self.sp.placement_steps({}, 1, 2, 9, 0.5, focus_id=2)
+        self.assertEqual(steps[-1], (2, None, 0))
+        steps_def = self.sp.placement_steps({}, 1, 2, 9, 0.5, focus_id=99)
+        self.assertEqual(steps_def[-1], (1, None, 0))
 
     def test_generated_rc_has_split_keys(self):
         import display

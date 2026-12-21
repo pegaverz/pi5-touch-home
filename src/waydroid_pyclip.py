@@ -2,7 +2,7 @@
 """Pi5 Touch Home – Wayland vágólap-híd a Waydroid clipboard_manager számára.
 
 A Waydroid beépített clipboard_manager szolgáltatása a `pyclip` modult keresi
-(`pyclip.copy(value)` és `pyclip.paste()`). Mivel az Ubuntu tárolóban nincs
+(`pyclip.copy(value)` és `pyclip.paste()`). Mivel a Debian/Pi OS tárolóban nincs
 `python3-pyclip`, ez a modul a `wl-clipboard` (`wl-copy`, `wl-paste`) segítségével
 valósítja meg ugyanezt az interfészt Wayland alatt.
 
@@ -129,7 +129,7 @@ def copy(data):
     env = _wayland_env()
     try:
         if text == "":
-            r = subprocess.run(
+            r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 [wl_copy, "--clear"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -140,7 +140,7 @@ def copy(data):
         else:
             # Fontos: a wl-copy háttérfolyamatot indít a Wayland kiválasztás kiszolgálására,
             # ezért stdout/stderr MINDIG DEVNULL kell legyen (különben a pipe blokkolna).
-            r = subprocess.run(
+            r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 [wl_copy, "--type", "text/plain;charset=utf-8"],
                 input=raw,
                 stdout=subprocess.DEVNULL,
@@ -158,7 +158,7 @@ def copy(data):
 
 def _read_limited(cmd, env, limit, timeout):
     """A parancs kimenete legfeljebb limit bájtig; több / időtúllépés → None."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                          stdin=subprocess.DEVNULL, env=env)
     buf = bytearray()
     deadline = time.monotonic() + timeout
@@ -199,7 +199,7 @@ def paste():
     wl_paste = os.environ.get("PTH_WL_PASTE", WL_PASTE)
     env = _wayland_env()
     try:
-        lt = subprocess.run(
+        lt = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [wl_paste, "--list-types"],
             capture_output=True, text=True, timeout=1.5, env=env,
         )

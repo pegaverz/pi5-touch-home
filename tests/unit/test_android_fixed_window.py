@@ -1,4 +1,4 @@
-"""Az android.fixed_window (fix, mindig teljes méretű ablak) logika egységtesztjei – mindkét állásra."""
+"""Az egyetlen (fix, mindig teljes méretű) Android-ablak logika egységtesztjei."""
 import json
 import os
 import tempfile
@@ -19,36 +19,33 @@ import toast
 from test_templates import template
 
 
-class TestAndroidFixedWindowSettings(unittest.TestCase):
-    def test_default_is_on_and_preserves_existing(self):
+class TestLegacyAndroidSettingsMigration(unittest.TestCase):
+    def test_drops_legacy_fixed_window_and_app_modes_silently(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "settings.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({
+                    "setup_done": True,
+                    "android": {
+                        "autostart": True,
+                        "sleep_minutes": 30,
+                        "fixed_window": False,
+                        "app_modes": {"com.android.vending": "portrait"},
+                        "keep_enabled_apps": ["com.android.calculator2"],
+                    },
+                }, f)
             cfg = settings.load(p)
-            self.assertTrue(cfg["android"]["fixed_window"])
-            self.assertTrue(android.is_fixed_window(settings_path=p))
-
-            with open(p, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": False}}, f)
-            cfg2 = settings.load(p)
-            self.assertFalse(cfg2["android"]["fixed_window"])
-            self.assertFalse(android.is_fixed_window(settings_path=p))
-
-            with open(p, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": True}}, f)
-            cfg_on = settings.load(p)
-            self.assertTrue(cfg_on["android"]["fixed_window"])
-            self.assertTrue(android.is_fixed_window(settings_path=p))
-
-            with open(p, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": "yes"}}, f)
-            cfg3 = settings.load(p)
-            self.assertTrue(cfg3["android"]["fixed_window"])
+            self.assertTrue(cfg["setup_done"])
+            self.assertTrue(cfg["android"]["autostart"])
+            self.assertEqual(cfg["android"]["sleep_minutes"], 30)
+            self.assertEqual(cfg["android"]["keep_enabled_apps"], ["com.android.calculator2"])
+            self.assertNotIn("fixed_window", cfg["android"])
+            self.assertNotIn("app_modes", cfg["android"])
 
 
 class TestAndroidWindowModes(unittest.TestCase):
-    def test_app_mode_and_expected_dimensions_both_states(self):
+    def test_legacy_window_state_still_uses_fixed_landscape_geometry(self):
         with tempfile.TemporaryDirectory() as d:
-            sp = os.path.join(d, "settings.json")
             os.makedirs(os.path.join(d, ".config/pi5-touch-home/labwc"), exist_ok=True)
             os.makedirs(os.path.join(d, ".config/pi5-touch-home/waybar"), exist_ok=True)
             with open(os.path.join(d, ".config/pi5-touch-home/display.json"), "w", encoding="utf-8") as f:
@@ -59,86 +56,56 @@ class TestAndroidWindowModes(unittest.TestCase):
                 f.write("window.button.height: 44\nwindow.titlebar.padding.height: 0\n")
 
             old_st = os.environ.get("PTH_ANDROID_STATE")
-            old_sp = os.environ.get("PTH_SETTINGS")
             st_p = os.path.join(d, "android-window.json")
             os.environ["PTH_ANDROID_STATE"] = st_p
-            os.environ["PTH_SETTINGS"] = sp
             try:
-                # 1. Kapcsoló KI: tiszteli a portrait módot
-                with open(sp, "w", encoding="utf-8") as f:
-                    json.dump({"android": {"fixed_window": False, "app_modes": {"com.example.app": "portrait"}}}, f)
-                android.set_runtime_state("com.example.app", "portrait", home_dir=d)
-                self.assertEqual(android.app_window_mode("com.example.app", settings_path=sp, home_dir=d), "portrait")
-                mode, cw, ch = android.app_window_geometry("com.example.app", settings_path=sp, home_dir=d)
-                self.assertEqual(mode, "portrait")
-                self.assertLess(cw, 1280)
-                self.assertEqual(ch, 620)
-                self.assertEqual(android.expected_dimensions(home_dir=d), (cw, 620, False))
-
-                # 2. Kapcsoló BE: mindig teljes méret, nem maximalizált (declarative MoveTo+ResizeTo)
-                with open(sp, "w", encoding="utf-8") as f:
-                    json.dump({"android": {"fixed_window": True, "app_modes": {"com.example.app": "portrait"}}}, f)
-                self.assertEqual(android.app_window_mode("com.example.app", settings_path=sp, home_dir=d), "landscape")
-                mode2, cw2, ch2 = android.app_window_geometry("com.example.app", settings_path=sp, home_dir=d)
-                self.assertEqual((mode2, cw2, ch2), ("landscape", 1280, 620))
-                self.assertEqual(android.expected_dimensions(home_dir=d, settings_path=sp), (1280, 620, False))
+                for legacy_mode in ("portrait", "split_left", "split_right"):
+                    with open(st_p, "w", encoding="utf-8") as f:
+                        json.dump({"package": "com.example.app", "mode": legacy_mode}, f)
+                    mode, cw, ch = android.app_window_geometry("com.example.app", home_dir=d)
+                    self.assertEqual((mode, cw, ch), ("landscape", 1280, 620))
+                    self.assertEqual(android.expected_dimensions(home_dir=d), (1280, 620, False))
             finally:
                 if old_st is None:
                     os.environ.pop("PTH_ANDROID_STATE", None)
                 else:
                     os.environ["PTH_ANDROID_STATE"] = old_st
-                if old_sp is None:
-                    os.environ.pop("PTH_SETTINGS", None)
-                else:
-                    os.environ["PTH_SETTINGS"] = old_sp
 
 
 class TestDisplayWindowRules(unittest.TestCase):
-    def test_window_rules_both_states_and_valid_rc_xml(self):
-        with tempfile.TemporaryDirectory() as d:
-            sp = os.path.join(d, "settings.json")
-            with open(sp, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": False}}, f)
-            off_xml = display.android_window_rules_xml(1280, 720, 56, bar_h=44, settings_path=sp)
-            self.assertIn('serverDecoration="yes"', off_xml)
-            self.assertNotIn("fixedPosition", off_xml)
+    def test_fixed_window_rules_and_valid_rc_xml(self):
+        on_xml_720 = display.android_window_rules_xml(1280, 720, 56, bar_h=44)
+        self.assertIn('serverDecoration="no"', on_xml_720)
+        self.assertIn('fixedPosition="yes"', on_xml_720)
+        self.assertIn('<action name="UnMaximize" />', on_xml_720)
+        self.assertIn('<action name="MoveTo" x="0" y="44" />', on_xml_720)
+        self.assertIn('<action name="ResizeTo" width="1280" height="620" />', on_xml_720)
 
-            with open(sp, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": True}}, f)
-            on_xml_720 = display.android_window_rules_xml(1280, 720, 56, bar_h=44, settings_path=sp)
-            self.assertIn('serverDecoration="no"', on_xml_720)
-            self.assertIn('fixedPosition="yes"', on_xml_720)
-            self.assertIn('<action name="UnMaximize" />', on_xml_720)
-            self.assertIn('<action name="MoveTo" x="0" y="44" />', on_xml_720)
-            self.assertIn('<action name="ResizeTo" width="1280" height="620" />', on_xml_720)
+        on_xml_1080 = display.android_window_rules_xml(1920, 1080, 84, bar_h=66, border_px=2)
+        self.assertIn('<action name="MoveTo" x="0" y="66" />', on_xml_1080)
+        self.assertIn('<action name="ResizeTo" width="1920" height="930" />', on_xml_1080)
 
-            on_xml_1080 = display.android_window_rules_xml(1920, 1080, 84, bar_h=66, border_px=2, settings_path=sp)
-            self.assertIn('<action name="MoveTo" x="0" y="66" />', on_xml_1080)
-            self.assertIn('<action name="ResizeTo" width="1920" height="930" />', on_xml_1080)
-
-            tpl = template("labwc/rc.xml")
-            full = (
-                tpl.replace("<!--APP-KEYBINDS-->", "")
-                   .replace("<!--ANDROID-KEYBINDS-->", "")
-                   .replace("<!--ANDROID-WINDOW-RULES-->", on_xml_720)
-            )
-            root = ET.fromstring(full)
-            rules = [r for r in root.iter("windowRule") if r.get("identifier") == "waydroid*"]
-            self.assertEqual(len(rules), 1)
-            self.assertEqual(rules[0].get("serverDecoration"), "no")
-            self.assertEqual(rules[0].get("fixedPosition"), "yes")
-            kb = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1, settings_path=sp)
-            self.assertIn('key="W-A-x"', kb)
-            self.assertIn('<action name="SetDecorations" decorations="none" />', kb)
-            self.assertIn('<action name="MoveTo" x="0" y="44" />', kb)
-            self.assertIn('<action name="ResizeTo" width="1280" height="620" />', kb)
-            self.assertIn('<action name="If">', kb)
-
-            with open(sp, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": False}}, f)
-            kb_off = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1, settings_path=sp)
-            self.assertIn('<action name="SetDecorations" decorations="full" />', kb_off)
-            self.assertIn('<action name="ResizeTo" width="1280" height="619" />', kb_off)
+        tpl = template("labwc/rc.xml")
+        full = (
+            tpl.replace("<!--APP-KEYBINDS-->", "")
+               .replace("<!--ANDROID-KEYBINDS-->", "")
+               .replace("<!--ANDROID-WINDOW-RULES-->", on_xml_720)
+        )
+        root = ET.fromstring(full)
+        rules = [r for r in root.iter("windowRule") if r.get("identifier") == "waydroid*"]
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(rules[0].get("serverDecoration"), "no")
+        self.assertEqual(rules[0].get("fixedPosition"), "yes")
+        kb = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1)
+        self.assertIn('key="W-A-x"', kb)
+        self.assertIn('key="W-A-f"', kb)
+        self.assertIn('key="W-A-0"', kb)
+        self.assertIn('<action name="SetDecorations" decorations="none" />', kb)
+        self.assertIn('<action name="MoveTo" x="0" y="44" />', kb)
+        self.assertIn('<action name="ResizeTo" width="1280" height="620" />', kb)
+        self.assertIn('<action name="If">', kb)
+        for old_k in ("W-A-d", "W-A-l", "W-A-r", "W-A-q", "W-A-p"):
+            self.assertNotIn(f'key="{old_k}"', kb)
 
 
 class TestFullscreenAndNavInFixedMode(unittest.TestCase):
@@ -151,48 +118,31 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
                 self.calls.append((wid, on))
                 return True
 
-        with tempfile.TemporaryDirectory() as d:
-            sp = os.path.join(d, "settings.json")
-            old_sp = os.environ.get("PTH_SETTINGS")
-            old_test = os.environ.get("PTH_TEST")
-            os.environ["PTH_SETTINGS"] = sp
-            os.environ.pop("PTH_TEST", None)
-            prep_calls = []
-            rest_calls = []
-            orig_prep = android.prepare_fullscreen_geometry
-            orig_rest = android.restore_window_mode
-            android.prepare_fullscreen_geometry = lambda wait_s=0.4, app_id=None: prep_calls.append(wait_s) or True
-            android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
-            try:
-                with open(sp, "w", encoding="utf-8") as f:
-                    json.dump({"android": {"fixed_window": True}}, f)
-                cli = DummyCli()
-                win = {"id": 7, "app_id": "waydroid.com.android.vending"}
-                self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
-                self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
-                self.assertEqual(cli.calls, [(7, True), (7, False)])
-                self.assertEqual(prep_calls, [0.4])
-                self.assertEqual(rest_calls, [True])
-                self.assertEqual(fullscreen_watch._enter_blocked_now((1280, 620)), (False, ""))
-            finally:
-                android.prepare_fullscreen_geometry = orig_prep
-                android.restore_window_mode = orig_rest
-                if old_sp is None:
-                    os.environ.pop("PTH_SETTINGS", None)
-                else:
-                    os.environ["PTH_SETTINGS"] = old_sp
-                if old_test is not None:
-                    os.environ["PTH_TEST"] = old_test
+        old_test = os.environ.pop("PTH_TEST", None)
+        prep_calls = []
+        rest_calls = []
+        orig_prep = android.prepare_fullscreen_geometry
+        orig_rest = android.restore_window_mode
+        android.prepare_fullscreen_geometry = lambda wait_s=0.4, app_id=None: prep_calls.append(wait_s) or True
+        android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
+        try:
+            cli = DummyCli()
+            win = {"id": 7, "app_id": "waydroid.com.android.vending"}
+            self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
+            self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
+            self.assertEqual(cli.calls, [(7, True), (7, False)])
+            self.assertEqual(prep_calls, [0.4])
+            self.assertEqual(rest_calls, [True])
+        finally:
+            android.prepare_fullscreen_geometry = orig_prep
+            android.restore_window_mode = orig_rest
+            if old_test is not None:
+                os.environ["PTH_TEST"] = old_test
 
     def test_nav_exit_fullscreen_restores_fixed_window(self):
         with tempfile.TemporaryDirectory() as d:
-            sp = os.path.join(d, "settings.json")
-            with open(sp, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": True}}, f)
-            old_sp = os.environ.get("PTH_SETTINGS")
             old_test = os.environ.get("PTH_TEST")
             old_rd = os.environ.get("XDG_RUNTIME_DIR")
-            os.environ["PTH_SETTINGS"] = sp
             os.environ["XDG_RUNTIME_DIR"] = d
             os.environ.pop("PTH_TEST", None)
             rest_calls = []
@@ -209,10 +159,6 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
             finally:
                 android.restore_window_mode = orig_rest
                 nav.pth_toplevels.set_window_fullscreen = orig_set_fs
-                if old_sp is None:
-                    os.environ.pop("PTH_SETTINGS", None)
-                else:
-                    os.environ["PTH_SETTINGS"] = old_sp
                 if old_test is not None:
                     os.environ["PTH_TEST"] = old_test
                 if old_rd is None:
@@ -222,45 +168,18 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
 
 
 class TestSplitterExcludesAndroid(unittest.TestCase):
-    def test_pick_partner_respects_allow_android(self):
+    def test_pick_partner_excludes_android_by_default(self):
         wins = [
             {"id": 1, "app_id": "chromium", "title": "Böngésző", "active": True, "minimized": False},
             {"id": 2, "app_id": "waydroid.com.android.vending", "title": "Play", "active": False, "minimized": False},
             {"id": 3, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": False, "minimized": False},
         ]
-        self.assertEqual(splitter.pick_partner(wins, 1, allow_android=True)["id"], 3)
+        self.assertEqual(splitter.pick_partner(wins, 1)["id"], 3)
         wins_no_lin = [wins[0], wins[1]]
-        self.assertEqual(splitter.pick_partner(wins_no_lin, 1, allow_android=True)["id"], 2)
-        self.assertIsNone(splitter.pick_partner(wins_no_lin, 1, allow_android=False))
-        self.assertEqual(splitter.pick_partner(wins, 1, allow_android=False)["id"], 3)
+        self.assertIsNone(splitter.pick_partner(wins_no_lin, 1))
 
 
 class TestFixedModeButtonsAndToast(unittest.TestCase):
-    def test_maximize_btn_both_states_and_toast(self):
-        with tempfile.TemporaryDirectory() as d:
-            sp = os.path.join(d, "settings.json")
-            toasts = []
-            toggles = []
-            orig_toast = toast.show_remote
-            orig_toggle = android.toggle_window
-            toast.show_remote = lambda msg, timeout=2.0: toasts.append(msg) or True
-            android.toggle_window = lambda home_dir=None: toggles.append(home_dir) or True
-            try:
-                with open(sp, "w", encoding="utf-8") as f:
-                    json.dump({"android": {"fixed_window": False}}, f)
-                self.assertTrue(android.maximize_btn(home_dir=d, settings_path=sp))
-                self.assertEqual(toggles, [d])
-                self.assertEqual(toasts, [])
-
-                with open(sp, "w", encoding="utf-8") as f:
-                    json.dump({"android": {"fixed_window": True}}, f)
-                self.assertTrue(android.maximize_btn(home_dir=d, settings_path=sp))
-                self.assertEqual(toggles, [d])
-                self.assertEqual(toasts, [toast.ANDROID_FIXED_UNAVAILABLE_MSG])
-            finally:
-                toast.show_remote = orig_toast
-                android.toggle_window = orig_toggle
-
     def test_splitter_notify_unavailable(self):
         toasts = []
         orig_toast = toast.show_remote
@@ -336,7 +255,7 @@ class TestMultiWindowAndFastActivate(unittest.TestCase):
                 f.write("persist.waydroid.multi_windows=true\n")
 
             with open(sp, "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": True}}, f)
+                json.dump({"android": {}}, f)
             android.ensure_waydroid_props(cfg_path=cfg, base_prop_path=base, density=175, home_dir=d, settings_path=sp)
             with open(base, encoding="utf-8") as f:
                 self.assertIn("persist.waydroid.multi_windows=false", f.read())
@@ -543,6 +462,7 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
                     mock.patch.object(android, "_fast_container_state", return_value="running"),
                     mock.patch.object(os.path, "isfile", return_value=True),
                     mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(android.pth_event_log, "log_event", return_value=None),
                     mock.patch.object(
                         android,
                         "waydroid_window_ids",
@@ -616,7 +536,6 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
             os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
             try:
                 with (
-                    mock.patch.object(android, "is_fixed_window", return_value=True),
                     mock.patch.object(android, "activate_existing_window", return_value=False),
                     mock.patch.object(android, "_fast_container_state", return_value="running"),
                     mock.patch.object(android, "start_session_and_wait", return_value=(True, "Android kész")),
@@ -624,6 +543,7 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
                     mock.patch.object(android, "SessionLock", FakeLock),
                     mock.patch.object(android, "_focus_window", return_value=None),
                     mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(android.pth_event_log, "log_event", return_value=None),
                     mock.patch.object(android.os.path, "isfile", return_value=True),
                 ):
                     ok, msg = android.launch_app("com.google.android.youtube")
@@ -638,6 +558,345 @@ class TestCrossConnectionHandleMatchAndMultiMinimize(unittest.TestCase):
                     os.environ["PTH_ANDROID_STATE"] = old_st
                 if old_test is not None:
                     os.environ["PTH_TEST"] = old_test
+
+    def test_close_handle_android_returns_without_wayland_opcode_5(self):
+        from unittest import mock
+
+        import toplevels
+
+        class FakeSock:
+            def __init__(self):
+                self.sent = []
+
+            def sendall(self, data):
+                self.sent.append(data)
+
+        for aid, expected_args in (
+            ("waydroid.com.google.android.youtube", ["close-app", "com.google.android.youtube"]),
+            ("Waydroid", ["close-active"]),
+        ):
+            cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+            cli.sock = FakeSock()
+            cli.handles[42] = {"id": 42, "app_id": aid, "title": "Android"}
+            with mock.patch.object(toplevels.subprocess, "run") as m_run:
+                res = cli.close_handle(42)
+            self.assertTrue(res)
+            self.assertEqual(cli.sock.sent, [], f"Opcode 5 elküldve Android ablakra ({aid})!")
+            m_run.assert_called_once()
+            cmd = m_run.call_args[0][0]
+            self.assertTrue(cmd[1].endswith("android.py"))
+            self.assertEqual(cmd[2:], expected_args)
+
+        # Nem-Android ablak továbbra is elküldi a Wayland close-t (opcode 5)
+        cli_lin = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli_lin.sock = FakeSock()
+        cli_lin.handles[99] = {"id": 99, "app_id": "chromium", "title": "Chromium"}
+        with mock.patch.object(cli_lin, "_wait_sync") as m_sync, \
+             mock.patch.object(toplevels.subprocess, "run") as m_run:
+            res_lin = cli_lin.close_handle(99)
+        self.assertTrue(res_lin)
+        m_run.assert_not_called()
+        self.assertEqual(len(cli_lin.sock.sent), 1)
+        self.assertEqual(cli_lin.sock.sent[0][:8], toplevels._wl_msg(99, 5))
+        m_sync.assert_called_once()
+
+
+class TestProtocolAndStateLockS08(unittest.TestCase):
+    def test_wl_seat_capabilities_ignored_and_pending_sync_cleaned(self):
+        import struct
+        import toplevels
+
+        cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli._mgr_id = 3
+        cli._seat_id = 4
+
+        # wl_seat::capabilities(caps=7): oid=4, op=0, size=12
+        cli._buf.extend(toplevels._wl_msg(4, 0, struct.pack("<I", 7)))
+        cli._process_buf()
+        self.assertEqual(cli._sync_done, set())
+        self.assertEqual(cli._pending_syncs, set())
+
+        # Valódi kiküldött sync ID elfogadva, majd _wait_sync után törölve
+        sid = cli._alloc_sync()
+        self.assertIn(sid, cli._pending_syncs)
+        cli._buf.extend(toplevels._wl_msg(sid, 0, struct.pack("<I", 123)))
+        cli._process_buf()
+        self.assertNotIn(sid, cli._pending_syncs)
+        self.assertIn(sid, cli._sync_done)
+        cli._wait_sync(sid, timeout=0.1)
+        self.assertNotIn(sid, cli._sync_done)
+        self.assertNotIn(sid, cli._pending_syncs)
+
+    def test_destroy_survives_blocking_io_error(self):
+        import toplevels
+        class FlakySock:
+            def __init__(self):
+                self.fail_once = True
+                self.sent = []
+
+            def send(self, data):
+                if self.fail_once:
+                    self.fail_once = False
+                    raise BlockingIOError(11, "EAGAIN")
+                self.sent.append(bytes(data))
+                return len(data)
+
+        cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli.sock = FlakySock()
+        cli.handles[10] = {"id": 10, "app_id": "chromium", "title": "Chromium", "ready": True}
+        cli._order.append(10)
+        cli._buf.extend(toplevels._wl_msg(10, 6))  # closed
+        cli._process_buf()
+        self.assertEqual(cli.sock.sent, [])
+        self.assertEqual(bytes(cli._send_buf), toplevels._wl_msg(10, 7))
+        cli._flush_send_buf()
+        self.assertEqual(cli.sock.sent, [toplevels._wl_msg(10, 7)])
+        self.assertEqual(len(cli._send_buf), 0)
+
+    def test_find_handle_id_case_insensitive(self):
+        import toplevels
+        cli = toplevels.WaylandToplevelClient(socket_path="/tmp/dummy")
+        cli.handles[7] = {"id": 7, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": True, "minimized": False}
+        hid = toplevels._find_handle_id(cli, {"id": 99, "app_id": "org.gnome.nautilus", "title": "fájlok"})
+        self.assertEqual(hid, 7)
+        hid2 = toplevels._find_handle_id(cli, {"id": 7, "app_id": "ORG.GNOME.NAUTILUS", "title": ""})
+        self.assertEqual(hid2, 7)
+
+    def test_parallel_record_remove_multiprocess_no_lost_entries(self):
+        if android.fcntl is None:
+            self.skipTest("fcntl nem érhető el (nem POSIX)")
+        import subprocess
+        import sys
+
+        src_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+        with tempfile.TemporaryDirectory() as d:
+            state_p = os.path.join(d, "android-window.json")
+            pkgs = [f"com.example.app{i}" for i in range(10)]
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = state_p
+            try:
+                procs = []
+                for p in pkgs:
+                    code = (
+                        f"import os, sys; sys.path.insert(0, {src_dir!r}); "
+                        f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
+                        f"import android; android.record_open_package({p!r}, home_dir={d!r})"
+                    )
+                    procs.append(subprocess.Popen([sys.executable, "-c", code]))
+                for pr in procs:
+                    self.assertEqual(pr.wait(timeout=10), 0)
+                got = set(android.get_open_packages(home_dir=d))
+                self.assertEqual(got, set(pkgs))
+
+                # Párhuzamos remove az első 5-re: az utolsó 5 maradjon meg maradéktalanul
+                rem_procs = []
+                for p in pkgs[:5]:
+                    code = (
+                        f"import os, sys; sys.path.insert(0, {src_dir!r}); "
+                        f"os.environ['PTH_ANDROID_STATE'] = {state_p!r}; "
+                        f"import android; android.remove_open_package({p!r}, home_dir={d!r})"
+                    )
+                    rem_procs.append(subprocess.Popen([sys.executable, "-c", code]))
+                for pr in rem_procs:
+                    self.assertEqual(pr.wait(timeout=10), 0)
+                got_after = set(android.get_open_packages(home_dir=d))
+                self.assertEqual(got_after, set(pkgs[5:]))
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+
+
+class TestSessionRecoverRetry(unittest.TestCase):
+    def _run_launch(self, helper_results, cli_results=None):
+        from unittest import mock
+
+        cli_results = list(cli_results or [])
+        helper_q = list(helper_results)
+        stop_calls = []
+        sleeps = []
+        events = []
+
+        class FakeLock:
+            ok = True
+            def __init__(self, **_kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        def fake_run(cmd, _timeout=10):
+            if "android-window" in cmd:
+                return helper_q.pop(0) if helper_q else (1, "still failing", "")
+            return cli_results.pop(0) if cli_results else (1, "cli fail", "")
+
+        old_test = os.environ.pop("PTH_TEST", None)
+        with tempfile.TemporaryDirectory() as d:
+            old_st = os.environ.get("PTH_ANDROID_STATE")
+            os.environ["PTH_ANDROID_STATE"] = os.path.join(d, "android-window.json")
+            try:
+                with (
+                    mock.patch.object(android, "activate_existing_window", return_value=False),
+                    mock.patch.object(android, "_fast_container_state", return_value="running"),
+                    mock.patch.object(android, "start_session_and_wait", return_value=(True, "Android kész")),
+                    mock.patch.object(android, "_stop_session_locked", side_effect=lambda: stop_calls.append(True)),
+                    mock.patch.object(android, "SessionLock", FakeLock),
+                    mock.patch.object(android, "_focus_window", return_value=None),
+                    mock.patch.object(android, "_run", side_effect=fake_run),
+                    mock.patch.object(android.time, "sleep", side_effect=lambda s: sleeps.append(s)),
+                    mock.patch.object(android.pth_event_log, "log_event", side_effect=lambda *a, **kw: events.append((a, kw))),
+                    mock.patch.object(android.os.path, "isfile", return_value=True),
+                ):
+                    ok, msg = android.launch_app("com.google.android.youtube")
+                return ok, msg, stop_calls, sleeps, events
+            finally:
+                if old_st is None:
+                    os.environ.pop("PTH_ANDROID_STATE", None)
+                else:
+                    os.environ["PTH_ANDROID_STATE"] = old_st
+                if old_test is not None:
+                    os.environ["PTH_TEST"] = old_test
+
+    def test_transient_error_retries_without_session_stop(self):
+        ok, _msg, stops, sleeps, _events = self._run_launch(
+            helper_results=[
+                (1, "Exception occurred while executing 'start': temporary error", ""),
+                (0, "Starting: Intent", ""),
+            ],
+            cli_results=[(1, "cli temporary error", "")],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(stops, [])
+        self.assertEqual(sleeps, [1.5])
+
+    def test_two_failures_trigger_single_session_stop_and_log_400_sanitized(self):
+        long_err = "Exception occurred while executing 'start': token=secret123 " + ("X" * 380)
+        ok, _msg, stops, sleeps, events = self._run_launch(
+            helper_results=[
+                (1, long_err, ""),
+                (1, long_err, ""),
+                (0, "Starting: Intent", ""),
+            ],
+            cli_results=[(1, "cli error", "")],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(sleeps, [1.5])
+        rec_evs = [kw for a, kw in events if len(a) >= 2 and a[1] == "session_recover"]
+        self.assertEqual(len(rec_evs), 1)
+        self.assertGreater(len(rec_evs[0]["msg"]), 80)
+        self.assertLessEqual(len(rec_evs[0]["msg"]), 400)
+        self.assertNotIn("secret123", rec_evs[0]["msg"])
+
+    def test_dead_object_stops_session_immediately(self):
+        ok, _msg, stops, sleeps, events = self._run_launch(
+            helper_results=[
+                (1, "Exception occurred while executing 'start': DEAD_OBJECT", ""),
+                (0, "Starting: Intent", ""),
+            ],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(sleeps, [])
+        rec_evs = [kw for a, kw in events if len(a) >= 2 and a[1] == "session_recover"]
+        self.assertEqual(len(rec_evs), 1)
+        self.assertTrue(rec_evs[0]["broken"])
+
+
+class TestAndroidNetHealBackoff(unittest.TestCase):
+    def test_heal_network_preserves_exact_reason_and_non_error_states(self):
+        from unittest import mock
+
+        events = []
+        old_test = os.environ.pop("PTH_TEST", None)
+        try:
+            with (
+                mock.patch.object(android.os.path, "isfile", return_value=True),
+                mock.patch.object(android.pth_event_log, "log_event", side_effect=lambda *a, **kw: events.append((a, kw))),
+                mock.patch.object(android, "_log_net_heal", return_value=None),
+            ):
+                for st in ("stopped", "frozen", "booting"):
+                    with mock.patch.object(android, "_run", return_value=(0, st + "\n", "")):
+                        self.assertEqual(android.heal_network(), st)
+                self.assertEqual(events, [])
+
+                with mock.patch.object(android, "_run", return_value=(1, "no_dns\n", "")):
+                    self.assertEqual(android.heal_network(), "no_dns")
+                self.assertEqual(events[-1][1]["result"], "no_dns")
+
+                with mock.patch.object(android, "_run", return_value=(1, "", "Command timed out after 45 seconds")):
+                    self.assertEqual(android.heal_network(), "timeout")
+                self.assertEqual(events[-1][1]["result"], "timeout")
+        finally:
+            if old_test is not None:
+                os.environ["PTH_TEST"] = old_test
+
+    def test_host_offline_skips_heal_and_logs_once_and_backoff_resets(self):
+        import time as _time
+        from unittest import mock
+
+        import android_sleep
+
+        now = [100.0]
+        route = [()]
+        heals = []
+        events = []
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 0,
+            container_state_fn=lambda: "RUNNING",
+            active_window_fn=lambda: None,
+            now_fn=lambda: now[0],
+            net_check_fn=lambda: "no_ping",
+            wake_heal_fn=lambda: (heals.append(now[0]), "no_ping")[1],
+            host_route_fn=lambda: route[0],
+            net_check_interval_s=10.0,
+        )
+        with (
+            mock.patch.object(android_sleep.pth_event_log, "log_event", side_effect=lambda *a, **kw: events.append((a, kw))),
+            mock.patch.object(android_sleep.pth_android, "_log_net_heal", return_value=None),
+        ):
+            # Host offline: egyszer naplóz, nem hív heal_fn-t
+            mgr._maybe_check_network(now[0])
+            now[0] += 60.0
+            mgr._maybe_check_network(now[0])
+            self.assertEqual(heals, [])
+            off_evs = [a for a, _kw in events if len(a) >= 2 and a[1] == "android_net_host_offline"]
+            self.assertEqual(len(off_evs), 1)
+
+            # Host online: 1. hiba -> 5 perc (300 s) backoff
+            route[0] = (("wlan0", "0101A8C0"),)
+            mgr._maybe_check_network(now[0])
+            deadline = _time.monotonic() + 2.0
+            while len(heals) < 1 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            self.assertEqual(len(heals), 1)
+            self.assertEqual(mgr._heal_fail_count, 1)
+
+            # 120 mp múlva még backoff alatt
+            now[0] += 120.0
+            mgr._maybe_check_network(now[0])
+            _time.sleep(0.05)
+            self.assertEqual(len(heals), 1)
+
+            # 300+ mp múlva újra próbál -> 2. hiba -> 15 perc (900 s) backoff
+            now[0] += 200.0
+            mgr._maybe_check_network(now[0])
+            deadline = _time.monotonic() + 2.0
+            while len(heals) < 2 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            self.assertEqual(len(heals), 2)
+            self.assertEqual(mgr._heal_fail_count, 2)
+
+            # Útvonalváltás azonnal törli a backoffot
+            route[0] = (("wlan0", "0201A8C0"),)
+            now[0] += 5.0
+            mgr._maybe_check_network(now[0])
+            deadline = _time.monotonic() + 2.0
+            while len(heals) < 3 and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            self.assertEqual(len(heals), 3)
 
 
 if __name__ == "__main__":

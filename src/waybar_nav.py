@@ -4,7 +4,7 @@
 GTK nélkül importálható és tesztelhető.
 
 Alparancsok:
-  waybar_nav.py watch <home|switcher|close|rotate|quick>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
+  waybar_nav.py watch <home|switcher|close|quick>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
   waybar_nav.py switcher                      Appváltó panel nyitása / zárása
   waybar_nav.py quick-settings                Gyorsbeállítások központ nyitása / zárása
 """
@@ -15,7 +15,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 import event_log as pth_event_log
 import settings as pth_settings
@@ -93,11 +92,6 @@ def module_payload(kind, launcher_state, windows):
     if kind == "quick":
         is_qs = bool((launcher_state or {}).get("qs_open"))
         return {"text": "\u200b", "tooltip": "Gyorsbeállítások", "class": "active" if is_qs else "inactive"}
-    if kind == "rotate":
-        w = pth_toplevels.active_window(windows)
-        vis = bool(w) and pth_toplevels.is_android_app_id(w.get("app_id"))
-        return {"text": "​" if vis else "", "tooltip": "Álló / fekvő",
-                "class": "visible" if vis else "hidden"}
     if kind == "close":
         act = pth_toplevels.has_active_app_window(windows)
         return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
@@ -117,7 +111,7 @@ def _emit(last_line, kind, launcher_state, windows):
 
 
 def cmd_watch(kind):
-    if kind not in ("home", "switcher", "close", "rotate", "quick"):
+    if kind not in ("home", "switcher", "close", "quick"):
         print(f"Ismeretlen modul: {kind}", file=sys.stderr)
         return 64
 
@@ -202,7 +196,7 @@ def _activate_launcher_action(action, str_param=None):
                 "org.gtk.Actions", "Activate",
                 "sava{sv}", action, "0", "0",
             ]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         return r.returncode
     except (OSError, subprocess.TimeoutExpired):
         return 1
@@ -226,7 +220,7 @@ def main(argv):
         return cmd_switcher()
     if len(argv) >= 2 and argv[1] == "quick-settings":
         return cmd_quick_settings()
-    print("Használat: waybar_nav.py watch <home|switcher|close|rotate|quick> | switcher | quick-settings", file=sys.stderr)
+    print("Használat: waybar_nav.py watch <home|switcher|close|quick> | switcher | quick-settings", file=sys.stderr)
     return 64
 
 

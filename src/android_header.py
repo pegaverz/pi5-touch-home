@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – 3 gombos fejléc Android (Waydroid) ablakokhoz fix módban.
 
-Amikor az `android.fixed_window` beállítás be van kapcsolva, a labwc a Waydroid
-ablakokat dekoráció nélkül (`serverDecoration="no"`), fix pozícióval és teljes
-használható mérettel (`MoveTo(0, bar_h)` + `ResizeTo(W, H - dock_h - bar_h)`)
+A labwc a Waydroid ablakokat dekoráció nélkül (`serverDecoration="no"`), fix pozícióval
+és teljes használható mérettel (`MoveTo(0, bar_h)` + `ResizeTo(W, H - dock_h - bar_h)`)
 jeleníti meg. Ez a modul adja a felül megjelenő, `bar_h` magas `gtk4-layer-shell`
 fejlécet, amelynek láthatósága NEM a fókuszhoz, hanem a legfelső látható
 (nem lerakott, nem teljes képernyős) ablakhoz igazodik:
@@ -195,7 +194,7 @@ def build_header_css(ui_scale, theme_name="dark", accent=None):
     min-height: {met["bar"]}px;
 }}
 .ds-android-hdr-title {{
-    font-family: "Ubuntu Sans", sans-serif;
+    font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif;
     font-size: {font_px}px;
     font-weight: 600;
     color: {pal["wm_fg"]};
@@ -416,50 +415,76 @@ class AndroidHeader:
         sgen = splash.show_transition("fs_enter") if splash is not None else None
 
         def work():
+            fs_ok = False
             try:
-                import fullscreen_watch as pth_fs
-                st = pth_fs.read_state()
-                st["suppressed"] = False
-                st["auto"] = False
-                pth_fs.write_state(st)
-            except Exception:
-                pass
-            wins_now = pth_toplevels.list_windows()
-            front = pth_android.resolve_front_android_window(
-                wins=wins_now, prefer_app_id=prefer_aid, query_top=True
-            )
-            aid = (front or {}).get("app_id") or prefer_aid
-            pkg = (front or {}).get("package") or (
-                aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
-            )
-            target = {"app_id": aid, "title": (front or {}).get("title") or ""}
-            # Háttérben maradt más Android ablakról vegyük le az esetleges fullscreen jelzőt
-            for ow in wins_now:
-                oaid = str(ow.get("app_id") or "").strip()
-                if (
-                    pth_toplevels.is_android_app_id(oaid)
-                    and oaid != aid
-                    and ow.get("fullscreen")
-                ):
-                    pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
-            pth_toplevels.activate_window(target)
-            pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid)
-            pth_toplevels.set_window_fullscreen(target, on=True)
-            if pth_android.valid_package(pkg):
-                pth_android.record_open_package(pkg)
-            sw, sh, _dh = pth_android.window_dimensions()
-            pth_android.wait_app_visual_ready(
-                pkg,
-                want_size=(sw, sh),
-                require_fullscreen=True,
-                timeout_s=2.0,
-                settle_ms=60,
-                check_drawn=False,
-            )
-            if splash is not None and GLib is not None:
-                GLib.idle_add(lambda: (splash.reveal(sgen, reason="fs_enter"), False)[1])
+                if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
+                    return
+                try:
+                    import fullscreen_watch as pth_fs
+                    st = pth_fs.read_state()
+                    st["suppressed"] = False
+                    st["auto"] = False
+                    pth_fs.write_state(st)
+                except Exception as e:
+                    pth_event_log.log_event("android", "fs_state_err", "android_header", ok=False, err=str(e))
+                wins_now = pth_toplevels.list_windows()
+                front = pth_android.resolve_front_android_window(
+                    wins=wins_now, prefer_app_id=prefer_aid, query_top=True
+                )
+                if front is None:
+                    return
+                if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
+                    return
+                aid = (front or {}).get("app_id") or prefer_aid
+                pkg = (front or {}).get("package") or (
+                    aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+                )
+                target = {"app_id": aid, "title": (front or {}).get("title") or ""}
+                # Háttérben maradt más Android ablakról vegyük le az esetleges fullscreen jelzőt
+                for ow in wins_now:
+                    oaid = str(ow.get("app_id") or "").strip()
+                    if (
+                        pth_toplevels.is_android_app_id(oaid)
+                        and oaid != aid
+                        and ow.get("fullscreen")
+                    ):
+                        pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
+                pth_toplevels.activate_window(target)
+                pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid)
+                if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
+                    return
+                if not pth_toplevels.set_window_fullscreen(target, on=True):
+                    return
+                if pth_android.valid_package(pkg):
+                    pth_android.record_open_package(pkg)
+                sw, sh, _dh = pth_android.window_dimensions()
+                pth_android.wait_app_visual_ready(
+                    pkg,
+                    want_size=(sw, sh),
+                    require_fullscreen=True,
+                    timeout_s=2.0,
+                    settle_ms=60,
+                    check_drawn=False,
+                )
+                fs_ok = True
+            except Exception as e:
+                pth_event_log.log_event("android", "bg_error", "android_header_fs", ok=False, err=str(e))
+                fs_ok = False
+            finally:
+                if GLib is not None:
+                    if splash is not None and sgen is not None:
+                        GLib.idle_add(
+                            lambda g=sgen, ok=fs_ok: (
+                                (splash.reveal(g, reason="fs_enter") if ok else splash.abort(g)),
+                                False,
+                            )[1]
+                        )
+                    if not fs_ok:
+                        GLib.idle_add(self.refresh)
 
         def _start_fs():
+            if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
+                return False
             if self.win is not None:
                 self.win.set_visible(False)
                 self.visible = False
@@ -512,24 +537,34 @@ class AndroidHeader:
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.minimize_active(source="android_header")
             return
+        active_win = self._active_win
         self.hide_immediate()
 
         def work():
-            if self._active_win is not None and not os.environ.get("PTH_TEST"):
-                splash = getattr(self.app, "android_splash", None)
-                if splash is None or not splash.is_active():
-                    aa = str(self._active_win.get("app_id") or "").strip()
-                    kk = pth_thumbs.thumb_key(aa)
-                    if kk:
-                        pth_thumbs.record_mru(kk)
-                        pth_thumbs.capture_window(kk, app_id=aa, is_active=True)
-            pth_toplevels.minimize_android_windows()
+            try:
+                if active_win is not None and not os.environ.get("PTH_TEST"):
+                    splash = getattr(self.app, "android_splash", None)
+                    if splash is None or not splash.is_active():
+                        aa = str(active_win.get("app_id") or "").strip()
+                        kk = pth_thumbs.thumb_key(aa)
+                        if kk:
+                            pth_thumbs.record_mru(kk)
+                            pth_thumbs.capture_window(kk, app_id=aa, is_active=True)
+                pth_toplevels.minimize_android_windows()
+            except Exception as e:
+                pth_event_log.log_event("android", "bg_error", "android_header_min", ok=False, err=str(e))
+            finally:
+                if GLib is not None:
+                    GLib.idle_add(self.refresh)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_close(self, *_):
         """Bezárás gomb: csak az adott Android-appot zárja be és az originre tér vissza."""
         pth_event_log.log_event("ui", "tap", "android_header", btn="close", screen="android_header")
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None and splash.is_active() and splash.sm.mode in ("fs_enter", "fs_exit"):
+            splash.cancel()
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.close_active(source="android_header")
             return
@@ -537,12 +572,16 @@ class AndroidHeader:
         rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
 
         def work():
-            if rt_pkg and pth_android.valid_package(rt_pkg):
-                pth_android.close_app(rt_pkg, keep_hidden=True)
-            else:
-                pth_android.close_active()
-            if GLib is not None:
-                GLib.idle_add(self.refresh)
+            try:
+                if rt_pkg and pth_android.valid_package(rt_pkg):
+                    pth_android.close_app(rt_pkg, keep_hidden=True)
+                else:
+                    pth_android.close_active()
+            except Exception as e:
+                pth_event_log.log_event("android", "bg_error", "android_header_close", ok=False, err=str(e))
+            finally:
+                if GLib is not None:
+                    GLib.idle_add(self.refresh)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -634,21 +673,12 @@ class AndroidHeader:
         return True
 
     def sync_enabled(self):
-        """Szinkronizálja a figyelőt az `android.fixed_window` beállítással."""
+        """Engedélyezi és frissíti az Android-fejléc figyelőjét (fix ablak az egyetlen mód)."""
         if not self._layer_mode or self.win is None:
             return
-        cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
-        enabled = bool((cfg.get("android") or {}).get("fixed_window", True))
-        self._enabled = enabled
-        if enabled:
-            self._start_watch()
-            self.refresh()
-        else:
-            self._stop_watch()
-            self._active_win = None
-            self._last_top_key = None
-            self.win.set_visible(False)
-            self.visible = False
+        self._enabled = True
+        self._start_watch()
+        self.refresh()
 
     def refresh(self, wins=None):
         if not self._layer_mode or self.win is None:

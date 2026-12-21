@@ -11,16 +11,13 @@ Funkciók:
   - Mentés a settings.json-ba + azonnali labwc gyorsbillentyű (W-1..12), dokk-ikon és
     .desktop szinkron a root segéden (pi5-touch-home-root tiles-sync) + display.py-n keresztül.
 """
-import math
 import os
 import queue
 import re
 import threading
 import time
-import urllib.parse
 import uuid
 
-import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -682,6 +679,22 @@ class TilesManager:
                 threading.Thread(target=work, daemon=True).start()
                 return
 
+            if hasattr(self.app, "launch_desktop_app"):
+                ent = self.m.APPS[index]
+                kind = str((tile_cfg or {}).get("type") or state or "linux").strip().lower()
+                if kind == "app":
+                    kind = "linux"
+                self.app.launch_desktop_app(
+                    tile=tile_cfg,
+                    desktop_id=str((tile_cfg or {}).get("desktop_id") or "").strip(),
+                    title=name,
+                    match=str(ent[4] or "").strip(),
+                    kind=kind,
+                    entry=ent,
+                    source="home",
+                    btn=btn,
+                )
+                return
             did = str((tile_cfg or {}).get("desktop_id") or (tile_cfg or {}).get("match") or name)
             if hasattr(self.app, "nav") and self.app.nav is not None:
                 self.app.nav.note_app_launch(

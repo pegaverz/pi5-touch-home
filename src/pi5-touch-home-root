@@ -41,6 +41,7 @@
 #   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
 #                                                    (az SSH almappa Androidból rejtett: üres, csak olvasható)
 #   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
+#   pi5-touch-home-root android-library-probe [USER] Csatolt Könyvtár írás-ellenőrzése 1023:1023-ként
 #   pi5-touch-home-root android-app-enable PKG [U]   Letiltott Android app visszakapcsolása (pm enable)
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
@@ -77,12 +78,12 @@ MSG=$STATE/clock-message
 VC=/usr/bin/vcgencmd
 SMB_CONF=/etc/samba/smb.conf
 SMB_INC=/etc/samba/pi5-touch-home-share.conf
-WSDD_DEF=/etc/wsdd-server/defaults
-WSDD_SVC=wsdd-server.service
-WSDD_BIN=/usr/bin/wsdd
+WSDD_SVC=wsdd2.service
+WSDD_BIN=/usr/sbin/wsdd2
 UFW_BIN=/usr/sbin/ufw
 LAN_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10"
-WSDD_PORTS="3702/udp 5357/tcp"
+# wsdd2: WS-Discovery (3702 UDP/TCP) és LLMNR (5355 UDP/TCP) csak a helyi hálózatra
+WSDD_PORTS="3702/udp 3702/tcp 5355/udp 5355/tcp"
 # Samba (smbd 445/139, nmbd 137/138): aktív tűzfal mellett csak a helyi hálózatról
 SMB_PORTS="445/tcp 139/tcp 137/udp 138/udp"
 SMB_MIN_PW=8
@@ -113,28 +114,30 @@ APP_BACKUPS=$STATE/backups
 # a felhasználó ~/pi5-touch-home fejlesztői mappáját a frissítő soha nem olvassa és nem írja.
 APP_REPO=$STATE/repo
 APP_INSTALLED=$STATE/app-installed   # a ténylegesen telepített commit (teljes sha)
+APP_DEV_BRANCH=dev                   # fejlesztői ág (Raspberry Pi OS Lite / Debian 13 trixie)
+APP_REQUIRED_PLATFORM=debian-trixie-arm64  # kötelező sor a tároló gyökerében lévő PLATFORM fájlban
 APP_GIT_FILE_PROTO=never             # helyi (file) git protokoll tiltva; csak a homokozó teszt engedi
 APP_HOME_OVERRIDE=""
+OS_RELEASE_FILE=/etc/os-release
+ARCH_OVERRIDE=""
 # Közös frissítési zár (app-update, app-update-recover, update run / check): egyszerre egy
 APP_LOCK_FILE=/run/pi5-touch-home-update.lock
 APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője (helyreállításhoz)
 APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
-UPD_LOG=$STATE/update-run.log           # az apt / snap teljes kimenete (előző futás: .1)
+UPD_LOG=$STATE/update-run.log           # az apt teljes kimenete (előző futás: .1)
 UPD_STATUS=$STATE/update-run.json       # futó / utolsó Linux-frissítés állapota (launcher újrainduláshoz)
 UPD_UNIT=pi5-touch-home-linux-update.service
 # Időkorlátok (mp): a hálózati lépések nem akadhatnak el örökre. A csomagtelepítés (dpkg) és a
 # config.sh szándékosan NEM kap felső korlátot: félbeszakítva több kárt okozna, mint a várakozás.
 GIT_NET_TIMEOUT=600                     # git clone / fetch (a lowSpeed a kapcsolódást nem fedi)
 APT_LIST_TIMEOUT=900                    # apt-get update
-APT_LOCK_TIMEOUT=300                    # dpkg / apt zár várakozás (pl. futó unattended-upgrades mellett)
+APT_LOCK_TIMEOUT=300                    # dpkg / apt zár várakozás (pl. futó apt-daily mellett)
 APT_CHECK_LOCK_TIMEOUT=60               # update check: belefér a 90 mp-es felületi időkorlátba
-SNAP_TIMEOUT=3600                       # snap refresh (a snapd a háttérben befejezi)
 APT_NET_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
 APT_LOCK_OPTS="-o DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT"
 APT_GET_BIN=apt-get
 DPKG_BIN=dpkg
 APT_BIN=apt
-SNAP_BIN=snap
 DPKG_LOCK_FILES="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock"
 
 CPU_LIST="1800 2000 2100 2200 2300 2400 2500 2600"
@@ -162,15 +165,28 @@ cfg_set() {
 }
 
 kv_get() { [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -n1; }
-# kv_set KULCS ÉRTÉK FÁJL – zár alatt (flock), ideiglenes fájlba, ellenőrzött mv-vel
+# atomic_put CÉL MÓD < tartalom: mktemp + chmod + atomi mv (áramkimaradás-biztos)
+atomic_put() {
+    local dst="$1" mode="${2:-644}" dir tmp
+    dir="$(dirname "$dst")"
+    [ -d "$dir" ] || install -d -m 755 "$dir" 2>/dev/null || return 2
+    tmp="$(mktemp "$dst.tmp.XXXXXX")" || return 2
+    if cat > "$tmp" && chmod "$mode" "$tmp" && mv -f -- "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    return 2
+}
+# kv_set KULCS ÉRTÉK FÁJL – zár alatt (flock), szó szerinti kulcsegyezéssel, mktemp + mv
 kv_set() {
-    local tmp="$3.tmp" lock rc=0
+    local tmp lock rc=0
     lock="$(dirname "$3")/.pth-kv.lock"
     {
         command -v flock >/dev/null 2>&1 && { flock -w 10 8 || { echo "kv zár foglalt: $3" >&2; return 2; }; }
+        tmp="$(mktemp "$3.tmp.XXXXXX")" || { echo "kv írási hiba: $3" >&2; return 2; }
         # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
-        { [ -f "$3" ] && grep -v "^$1=" "$3"; echo "$1=$2"; } > "$tmp" &&
-            chmod 644 "$tmp" && mv -f "$tmp" "$3" || { rm -f "$tmp"; echo "kv írási hiba: $3" >&2; rc=2; }
+        { [ -f "$3" ] && awk -v k="$1" 'index($0, k "=") != 1' "$3"; printf '%s=%s\n' "$1" "$2"; } > "$tmp" &&
+            chmod 644 "$tmp" && mv -f -- "$tmp" "$3" || { rm -f -- "$tmp"; echo "kv írási hiba: $3" >&2; rc=2; }
     } 8>>"$lock"
     return "$rc"
 }
@@ -216,7 +232,7 @@ cpu_cur() { num "$(cfg_get arm_freq)" "$CPU_DEFAULT"; }
 gpu_cur() { num "$(cfg_get v3d_freq)" "$GPU_DEFAULT"; }
 ovd_cur() { num "$(cfg_get over_voltage_delta)" 0; }
 mv_txt() { local r=$(( ($1 % 1000) / 100 )); [ "$r" = 0 ] && echo $(( $1 / 1000 )) || echo "$(( $1 / 1000 )),$r"; }
-say() { echo "$(date '+%m.%d. %H:%M') $*" > "$MSG"; chmod 644 "$MSG"; }
+say() { printf '%s %s\n' "$(date '+%m.%d. %H:%M')" "$*" | atomic_put "$MSG" 644 || true; }
 
 # Első futás: a config.txt aktuális arm_freq / v3d_freq értéke számít bevált értéknek.
 clock_init() {
@@ -255,8 +271,8 @@ set_clock() {
     fi
     rm -f "$MSG"
     if [ "$f" -gt "$ver" ]; then
-        printf 'type=%s\nnew=%s\nprev=%s\nprev_ovd=%s\nnew_ovd=%s\nn=0\n' "$t" "$f" "$cur" "$cur_o" "$o" > "$TRIAL"
-        chmod 644 "$TRIAL"
+        printf 'type=%s\nnew=%s\nprev=%s\nprev_ovd=%s\nnew_ovd=%s\nn=0\n' "$t" "$f" "$cur" "$cur_o" "$o" |
+            atomic_put "$TRIAL" 644 || exit 2
     fi
 }
 
@@ -471,22 +487,6 @@ ssh_pair_arm() {
         "$SELF_BIN" ssh pair-stop >/dev/null 2>&1
 }
 
-wsdd_write_defaults() {
-    local d
-    d="$(dirname "$WSDD_DEF")"
-    install -d "$d" || return 2
-    if [ -f "$WSDD_DEF" ] && [ ! -f "$WSDD_DEF.pi5-touch-home-backup" ] &&
-       ! grep -q 'Pi5 Touch Home' "$WSDD_DEF" 2>/dev/null; then
-        cp -p "$WSDD_DEF" "$WSDD_DEF.pi5-touch-home-backup" || return 2
-    fi
-    cat > "$WSDD_DEF.tmp" <<'EOF'
-# Pi5 Touch Home – WS-Discovery (a gazda hostneve, WORKGROUP munkacsoport)
-WSDD_PARAMS="-w WORKGROUP -p"
-EOF
-    chmod 644 "$WSDD_DEF.tmp"
-    mv -f "$WSDD_DEF.tmp" "$WSDD_DEF"
-}
-
 # Helyi hálózati tűzfalszabályok (ufw / firewalld), a megjegyzés (ufw) azonosítja őket:
 #   lan_fw_clear CÍMKE "PORT/PROTO ..."   – a pi5-touch-home-CÍMKE szabályok törlése
 #   lan_fw_apply CÍMKE "PORT/PROTO ..."   – csak a LAN_CIDRS hálózatokról engedélyez
@@ -570,7 +570,7 @@ smb_write_conf() {
     local u="$1" lib="$2" share
     share="$(basename "$lib")"
     install -d "$(dirname "$SMB_INC")" || return 2
-    cat > "$SMB_INC.tmp" <<EOF
+    cat <<EOF | atomic_put "$SMB_INC" 644 || return 2
 # Pi5 Touch Home – automatikusan generált SMB megosztás (csak helyi hálózat)
 [global]
    server min protocol = SMB2
@@ -590,8 +590,7 @@ smb_write_conf() {
    hosts allow = 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
    hosts deny = ALL
 EOF
-    chmod 644 "$SMB_INC.tmp" || return 2
-    mv -f "$SMB_INC.tmp" "$SMB_INC"
+    return 0
 }
 
 # Atomi smb.conf include hozzáadás / eltávolítás (közvetlen >> és sed -i helyett)
@@ -644,6 +643,9 @@ BOOTCLASSPATH_DEF="/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.a
 # nem futhatnak egymásba (pl. ne fagyjon le a konténer egy appindítás vagy android-tune közepén).
 # Minden várakozásnak felső korlátja van, és minden lxc hívás timeout keretben fut → holtpont nincs.
 WAYDROID_LOCK=/run/pi5-touch-home-waydroid.lock
+WAYDROID_MEDIA_SCAN_LOCK=/run/pi5-touch-home-media-scan.lock
+WAYDROID_MEDIA_SCAN_PID=/run/pi5-touch-home-media-scan.pid
+WAYDROID_MEDIA_SCAN_TIMEOUT_S=180
 # Ébresztési jelző: appindítás / ablakmód / ébresztés frissíti (mtime). Ennyi mp-ig utána
 # a fagyasztás nem fut le, a visszafagyasztás pedig elmarad.
 WAYDROID_AWAKE=/run/pi5-touch-home-waydroid.awake
@@ -717,6 +719,7 @@ android_may_refreeze() {
 android_refreeze_if_allowed() {
     local u="${1:-}" t0="${2:-0}"
     android_may_refreeze "$u" "$t0" || return 0
+    android_media_scan_running && return 0
     [ "$(android_lxc_state)" = "RUNNING" ] || return 0
     wd_lxc lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
 }
@@ -814,138 +817,347 @@ mounted_at() {
 # Az SSH kulcs-import mappa (~/Könyvtár/SSH) Androidból nem látható és nem írható:
 # a Könyvtár csatolásán belül az SSH mappára egy üres, csak olvasható tmpfs kerül
 # (Android csak egy üres, zárolt mappát lát). Linuxon és SMB-n az útvonal változatlan.
-SSH_HIDE_SRC=pi5-touch-home-ssh-hidden
+# A biztonságos (dir_fd + O_NOFOLLOW + új Linux mount API + umount2 UMOUNT_NOFOLLOW)
+# műveleteket kizárólag a root tulajdonú $APP_DIR/library_mount.py végzi (B-01).
+LIB_MOUNT_HELPER="$APP_DIR/library_mount.py"
 
-# ssh_hide_mounts: a saját (SSH_HIDE_SRC forrású) tmpfs csatolások helye a mountinfo szerint
-ssh_hide_mounts() {
-    awk -v src="$SSH_HIDE_SRC" '{
-        for (i = 7; i <= NF; i++) if ($i == "-") break
-        if ($(i + 1) != "tmpfs" || $(i + 2) != src) next
-        m = $5; gsub(/\\040/, " ", m); gsub(/\\011/, "\t", m); gsub(/\\012/, "\n", m)
-        gsub(/\\134/, "\\", m); print m }' "$MOUNTINFO" 2>/dev/null
-}
-
-# android_hide_ssh CÉL LIB: az SSH elrejtése a CÉL (Android oldali) Könyvtár csatolásban
-android_hide_ssh() {
-    local target="$1" lib="$2" hid="$1/SSH" m
-    if mounted_at "$hid"; then
-        ssh_hide_mounts | grep -Fqx -- "$hid" && return 0
-        echo "a Könyvtár/SSH Android oldalon idegen csatolás – nincs csatolás" >&2
-        return 1
-    fi
-    # A valódi mappa: nem symlink (Android a csatolás előtt kicserélhette volna)
-    home_path "$lib" "SSH" >/dev/null || { echo "a Könyvtár/SSH symlink – nincs csatolás" >&2; return 1; }
-    [ -d "$lib/SSH" ] || return 1
-    [ -d "$hid" ] && [ ! -L "$hid" ] && [ "$(realpath -e -- "$hid" 2>/dev/null)" = "$hid" ] || return 1
-    mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=0555 "$SSH_HIDE_SRC" "$hid" 2>/dev/null || return 1
-    # Ha közben symlinkre cserélték, a tmpfs máshová került: onnan azonnal le
-    while IFS= read -r m; do
-        [ -n "$m" ] && [ "$m" != "$hid" ] && { umount -l -- "$m" 2>/dev/null || true; }
-    done < <(ssh_hide_mounts)
-    mounted_at "$hid" && [ "$(realpath -e -- "$hid" 2>/dev/null)" = "$hid" ] && return 0
-    umount -l -- "$hid" 2>/dev/null || true
+android_storage_ready() {
+    local _i
+    for _i in 1 2 3 4 5 6 7 8 9 10; do
+        if android_attach_sh '[ -d /storage/emulated/0 ] && grep -qE " /(storage/emulated|mnt/pass_through/0/emulated) " /proc/mounts 2>/dev/null' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.5
+    done
     return 1
 }
 
-# android_hide_ssh_or_unmount CÉL LIB: rejtés, vagy ha nem sikerül, a Könyvtár leválasztása
-# (biztonságos alapállapot: Android inkább ne lássa a Könyvtárat, mint hogy írhassa az SSH-t)
-android_hide_ssh_or_unmount() {
-    android_hide_ssh "$1" "$2" && return 0
-    umount -l -- "$1" 2>/dev/null || true
-    android_library_status failed
-    echo "a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva" >&2
-    return 2
+android_library_visible() {
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    android_attach_sh '
+[ -d /storage/emulated/0/Könyvtár ] || exit 1
+for d in Képek Képernyőképek Dokumentumok Zene SSH; do
+    [ -d "/storage/emulated/0/Könyvtár/$d" ] || exit 1
+done
+exit 0
+' >/dev/null 2>&1
+}
+
+# android_media_scan_running: 0, ha háttérbeli médiatár-átnézés éppen fut.
+android_media_scan_running() {
+    command -v flock >/dev/null 2>&1 || return 1
+    [ -e "$WAYDROID_MEDIA_SCAN_LOCK" ] || return 1
+    (
+        exec 8>>"$WAYDROID_MEDIA_SCAN_LOCK" 2>/dev/null || exit 1
+        flock -n 8 && exit 1
+        exit 0
+    ) 2>/dev/null
+}
+
+# android_media_scan_stop: szabályosan leállítja az esetleg futó háttérbeli médiatár-átnézést
+# (teljes folyamatcsoport, így nem marad árva lxc-attach/sh).
+android_media_scan_stop() {
+    local pid="" _i
+    if [ -f "$WAYDROID_MEDIA_SCAN_PID" ] && [ ! -L "$WAYDROID_MEDIA_SCAN_PID" ]; then
+        pid="$(tr -d '[:space:]' < "$WAYDROID_MEDIA_SCAN_PID" 2>/dev/null || true)"
+    fi
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ]; then
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+            for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+            fi
+        fi
+    fi
+    rm -f -- "$WAYDROID_MEDIA_SCAN_PID" 2>/dev/null || true
+    return 0
+}
+
+android_media_scan_exec() {
+    # Android 10+ alatt a MEDIA_SCANNER_SCAN_FILE mappára már nem indexel: a médiatár
+    # kötetszintű újraolvasása (scan_volume) bőséges időkorláttal (180 mp), hogy sok
+    # fotónál se szakadjon félbe; csak valódi hibánál (nem időkorlátnál) broadcast tartalék.
+    local rc=0 child=""
+    [ "$(android_lxc_state)" = "RUNNING" ] || return 0
+    _scan_term() {
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap _scan_term TERM INT
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    timeout -k 5 "$WAYDROID_MEDIA_SCAN_TIMEOUT_S" \
+        lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+        --set-var "PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin" \
+        --set-var "ANDROID_ROOT=/system" \
+        --set-var "ANDROID_DATA=/data" \
+        --set-var "ANDROID_STORAGE=/storage" \
+        --set-var "ANDROID_ART_ROOT=/apex/com.android.art" \
+        --set-var "ANDROID_I18N_ROOT=/apex/com.android.i18n" \
+        --set-var "ANDROID_TZDATA_ROOT=/apex/com.android.tzdata" \
+        --set-var "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime" \
+        --set-var "BOOTCLASSPATH=$BOOTCLASSPATH_DEF" \
+        -- /system/bin/sh -c '
+if [ -r /data/system/environ/classpath ]; then
+    while IFS=" " read -r _ k v; do
+        case "$k" in *CLASSPATH*|*SYSTEMSERVER*) export "$k=$v" ;; esac
+    done < /data/system/environ/classpath
+fi
+content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    exit 0
+fi
+exit "$rc"
+' </dev/null >/dev/null 2>&1 &
+    child=$!
+    wait "$child" 2>/dev/null || rc=$?
+    child=""
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && [ "$(android_lxc_state)" = "RUNNING" ]; then
+        # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+        timeout -k 5 120 \
+            lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+            --set-var "PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin" \
+            --set-var "ANDROID_ROOT=/system" \
+            --set-var "ANDROID_DATA=/data" \
+            --set-var "ANDROID_STORAGE=/storage" \
+            --set-var "ANDROID_ART_ROOT=/apex/com.android.art" \
+            --set-var "ANDROID_I18N_ROOT=/apex/com.android.i18n" \
+            --set-var "ANDROID_TZDATA_ROOT=/apex/com.android.tzdata" \
+            --set-var "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime" \
+            --set-var "BOOTCLASSPATH=$BOOTCLASSPATH_DEF" \
+            -- /system/bin/sh -c '
+if [ -r /data/system/environ/classpath ]; then
+    while IFS=" " read -r _ k v; do
+        case "$k" in *CLASSPATH*|*SYSTEMSERVER*) export "$k=$v" ;; esac
+    done < /data/system/environ/classpath
+fi
+find /storage/emulated/0/Könyvtár -type f 2>/dev/null | head -n 300 | while IFS= read -r f; do
+    am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$f" >/dev/null 2>&1 || true
+done
+' </dev/null >/dev/null 2>&1 &
+        child=$!
+        wait "$child" 2>/dev/null || true
+        child=""
+    fi
+    trap - TERM INT
+    return 0
+}
+
+android_media_scan_library_bg() {
+    # Háttérben, külön munkamenetben, a közös Waydroid-zár (fd 9) nélkül indítja a médiatár-átnézést.
+    # Egyszerre csak egy példány fut (saját flock), az app nyitását nem tartja fel.
+    local self="$0"
+    [ -f "$self" ] && [ ! -L "$self" ] || return 0
+    android_media_scan_running && return 0
+    if command -v setsid >/dev/null 2>&1; then
+        setsid bash "$self" _media-scan-worker </dev/null >/dev/null 2>&1 9>&- &
+    else
+        nohup bash "$self" _media-scan-worker </dev/null >/dev/null 2>&1 9>&- &
+    fi
+    return 0
+}
+
+android_media_scan_worker() {
+    [ -e "$WAYDROID_MEDIA_SCAN_LOCK" ] || ( umask 077; : >> "$WAYDROID_MEDIA_SCAN_LOCK" ) 2>/dev/null
+    command -v flock >/dev/null 2>&1 || return 0
+    exec 8>>"$WAYDROID_MEDIA_SCAN_LOCK" 2>/dev/null || return 0
+    flock -n 8 || return 0
+    ( umask 077; printf '%s\n' "$$" > "$WAYDROID_MEDIA_SCAN_PID" ) 2>/dev/null || true
+    trap 'rm -f -- "$WAYDROID_MEDIA_SCAN_PID" 2>/dev/null || true' EXIT
+    android_media_scan_exec
 }
 
 android_mount_library() {
-    local u="$1" uh="$2" uid_u gid_u lib media0 target idmap_spec
+    local u="$1" uh="$2" uid_u gid_u rc st pre_vis=0 _vtry vis_ok=0
     uid_u="$(id -u "$u")" || return 1
     gid_u="$(id -g "$u")" || return 1
-    lib="$(home_path "$uh" "Könyvtár")" || {
+    if [ ! -f "$LIB_MOUNT_HELPER" ] || [ -L "$LIB_MOUNT_HELPER" ]; then
         android_library_status failed
-        echo "a Könyvtár útvonala nem biztonságos (symlink) – nincs csatolás" >&2; return 2
-    }
-    for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
-        user_mkdir "$u" "$lib/$sub" || return 1
-    done
-    [ -d "$lib" ] && [ ! -L "$lib" ] || return 1
-    media0="$(home_path "$uh" ".local/share/waydroid/data/media/0")" || {
-        android_library_status failed
-        echo "a Waydroid adatkönyvtár útvonala nem biztonságos (symlink) – nincs csatolás" >&2; return 2
-    }
-    [ -d "$media0" ] || return 0
-    target="$media0/Könyvtár"
-    [ -L "$target" ] && { android_library_status failed; echo "a csatolási pont symlink – nincs csatolás" >&2; return 2; }
-    if mounted_at "$target"; then
-        # Csak az UID-leképezett (idmapped) vagy bindfs csatolás írható Androidból; egy régi,
-        # sima bind csatolást lecserélünk, különben a felület hamisan „írható”-t mutatna.
-        if findmnt -rn -o FSTYPE,VFS-OPTIONS --mountpoint "$target" 2>/dev/null | grep -qE '(^fuse|idmapped)'; then
-            android_hide_ssh_or_unmount "$target" "$lib" || return $?
+        echo "hiányzik a biztonságos Könyvtár-csatoló segéd" >&2
+        return 2
+    fi
+    wd_lock 20 || { echo "android-mount: a Waydroid zár foglalt" >&2; return 75; }
+    st="$(android_lxc_state)"
+    if [ "$st" = "STOPPED" ]; then
+        python3 "$LIB_MOUNT_HELPER" mount --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" \
+            --mountinfo "$MOUNTINFO" --android-state stopped
+        return $?
+    fi
+    if [ "$st" != "RUNNING" ]; then
+        echo "az Android nem aktív ($st) – a Könyvtár csak futó, betöltött Androidban csatolható" >&2
+        return 12
+    fi
+    if ! android_boot_completed; then
+        echo "az Android még nem töltött be – a Könyvtár csak betöltés után csatolható" >&2
+        return 12
+    fi
+    if ! android_storage_ready; then
+        echo "az Android közös tárhelye (/storage/emulated/0) még nem állt fel – nincs csatolás" >&2
+        return 12
+    fi
+    if android_library_visible; then
+        pre_vis=1
+    fi
+    python3 "$LIB_MOUNT_HELPER" mount --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" \
+        --mountinfo "$MOUNTINFO" --android-state running --boot-completed --storage-ready --pre-visible "$pre_vis"
+    rc=$?
+    case "$rc" in
+        0)
+            for _vtry in 1 2 3; do
+                if android_library_visible; then
+                    vis_ok=1
+                    break
+                fi
+                sleep 0.2
+            done
+            if [ "$vis_ok" != 1 ]; then
+                local vdiag
+                # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+                vdiag="$(android_attach_sh '
+dm=0; [ -d /data/media/0/Könyvtár/Zene ] && dm=1
+pt=0; [ -d /mnt/pass_through/0/emulated/0/Könyvtár/Zene ] && pt=1
+st=0; [ -d /storage/emulated/0/Könyvtár/Zene ] && st=1
+md="$(grep -E " (/data|/mnt/pass_through/0/emulated|/storage/emulated) " /proc/self/mountinfo 2>/dev/null | tr "\n" ";" | cut -c1-260)"
+printf "dm=%s pt=%s st=%s mnt=[%s]" "$dm" "$pt" "$st" "$md"
+' 2>/dev/null || true)"
+                android_umount_library "$u" "$uh" >/dev/null 2>&1 || true
+                android_library_status failed
+                echo "a Könyvtár csatolása nem látszik a futó Androidban (/storage/emulated/0) – leválasztva (${vdiag:-nincs adat})" >&2
+                return 2
+            fi
             android_library_status ok
             return 0
-        fi
-        mounted_at "$target/SSH" && umount -- "$target/SSH" 2>/dev/null
-        umount -- "$target" 2>/dev/null || {
-            android_library_status plain
-            echo "a Könyvtár sima (UID-leképezés nélküli) csatolással fut, Androidból csak olvasható" >&2
-            return 2
-        }
-    fi
-    if [ ! -d "$target" ]; then
-        mkdir -m 0770 -- "$target" && chown -h 1023:1023 -- "$target" || return 1
-    fi
-    [ -d "$target" ] && [ ! -L "$target" ] || return 1
-    idmap_spec="u:0:0:1 g:0:0:1 u:1023:${uid_u}:1 g:1023:${gid_u}:1"
-    if mount --bind -o "X-mount.idmap=${idmap_spec}" -- "$lib" "$target" 2>/dev/null; then
-        library_mount_verify "$target" || return 2
-        android_hide_ssh_or_unmount "$target" "$lib"
-        return $?
-    fi
-    if command -v bindfs >/dev/null 2>&1 &&
-       bindfs -u 1023 -g 1023 --create-for-user="$uid_u" --create-for-group="$gid_u" \
-            -o allow_other "$lib" "$target" 2>/dev/null; then
-        library_mount_verify "$target" || return 2
-        android_hide_ssh_or_unmount "$target" "$lib"
-        return $?
-    fi
-    # Nincs csendes visszaesés sima „mount --bind”-ra: az Androidból nem lenne írható.
-    android_library_status failed
-    echo "a Könyvtár csatolása nem sikerült (a kernel/fájlrendszer nem támogatja az X-mount.idmap-et, bindfs nincs)" >&2
-    return 2
-}
-
-# Csatolás után: tényleg a kanonikus célon van-e (ha közben symlinkre cserélték, leválasztjuk)
-library_mount_verify() {
-    if mounted_at "$1" && [ "$(realpath -e -- "$1" 2>/dev/null)" = "$1" ]; then
-        android_library_status ok
-        return 0
-    fi
-    umount -l -- "$1" 2>/dev/null || true
-    android_library_status failed
-    echo "a Könyvtár csatolása nem a várt helyre került – leválasztva" >&2
-    return 1
+            ;;
+        10) return 0 ;;   # a media/0 még nem létezik
+        11) android_library_status plain; return 2 ;;
+        12) return 12 ;;  # Android még nem állt fel
+        2)  android_library_status failed; return 2 ;;
+        *)  android_library_status failed; return 1 ;;
+    esac
 }
 
 # A Könyvtár csatolás utolsó eredménye a felületnek (ok | plain | failed)
 android_library_status() {
-    install -d "$STATE" 2>/dev/null || true
-    printf '%s %s\n' "$1" "$(date +%s)" > "$STATE/android-library" 2>/dev/null && \
-        chmod 0644 "$STATE/android-library" 2>/dev/null
+    printf '%s %s\n' "$1" "$(date +%s)" | atomic_put "$STATE/android-library" 644 2>/dev/null || true
     return 0
 }
 
 android_umount_library() {
-    local uh="$1" target
-    target="$(home_path "$uh" ".local/share/waydroid/data/media/0/Könyvtár")" || {
-        echo "a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás" >&2; return 2
-    }
-    if mounted_at "$target/SSH"; then
-        umount -- "$target/SSH" 2>/dev/null || true
+    local u="${1:-}" uh="${2:-}" uid_u gid_u
+    android_media_scan_stop
+    if [ -z "$uh" ]; then
+        # Régi 1 argumentumos hívás támogatása ($1 = uh)
+        uh="$u"
+        u="$(stat -c '%U' -- "$uh" 2>/dev/null || true)"
     fi
-    if mounted_at "$target"; then
-        umount -- "$target" 2>/dev/null || umount -l -- "$target" 2>/dev/null || true
+    uid_u="$(id -u "$u" 2>/dev/null)" || return 1
+    gid_u="$(id -g "$u" 2>/dev/null)" || return 1
+    if [ ! -f "$LIB_MOUNT_HELPER" ] || [ -L "$LIB_MOUNT_HELPER" ]; then
+        echo "hiányzik a biztonságos Könyvtár-csatoló segéd" >&2
+        return 2
     fi
-    return 0
+    python3 "$LIB_MOUNT_HELPER" umount --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --mountinfo "$MOUNTINFO"
+}
+
+android_probe_library() {
+    local u="$1" uh="$2" uid_u gid_u st rc tok out
+    uid_u="$(id -u "$u" 2>/dev/null)" || return 1
+    gid_u="$(id -g "$u" 2>/dev/null)" || return 1
+    if [ ! -f "$LIB_MOUNT_HELPER" ] || [ -L "$LIB_MOUNT_HELPER" ]; then
+        echo "hiányzik a biztonságos Könyvtár-csatoló segéd" >&2
+        return 2
+    fi
+    st="$(android_lxc_state)"
+    if [ "$st" != "RUNNING" ]; then
+        echo "az Android nem fut ($st) – próba kihagyva ébresztés nélkül" >&2
+        return 12
+    fi
+    wd_lock 15 || { echo "android-library-probe: a Waydroid zár foglalt" >&2; return 75; }
+    st="$(android_lxc_state)"
+    if [ "$st" != "RUNNING" ]; then
+        echo "az Android nem fut ($st) – próba kihagyva ébresztés nélkül" >&2
+        return 12
+    fi
+    if ! android_boot_completed; then
+        echo "az Android még indul – próba kihagyva" >&2
+        return 12
+    fi
+    python3 "$LIB_MOUNT_HELPER" probe-check --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --mountinfo "$MOUNTINFO"
+    rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+
+    tok="$(python3 -c 'import secrets; print(secrets.token_hex(8))' 2>/dev/null || true)"
+    [[ "$tok" =~ ^[0-9a-f]{16}$ ]] || { echo "nem sikerült próba-azonosítót képezni" >&2; return 2; }
+
+    # 1. Futó Androidon belüli ellenőrzés: almappák, SSH üres és nem írható, Zene fájl+mappa létrehozás
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    out="$(android_attach_sh "
+TOK='$tok'
+BASE='/storage/emulated/0/Könyvtár'
+[ -d \"\$BASE\" ] || { echo 'a Könyvtár nem látszik Androidban'; exit 2; }
+for d in Képek Képernyőképek Dokumentumok Zene SSH; do
+    [ -d \"\$BASE/\$d\" ] || { echo \"hiányzó almappa Androidban: \$d\"; exit 2; }
+done
+if [ -n \"\$(ls -A \"\$BASE/SSH\" 2>/dev/null)\" ]; then
+    echo 'a Könyvtár/SSH nem üres Androidban'
+    exit 2
+fi
+SSH_T=\"\$BASE/SSH/.pth-probe-\$TOK-ro.tmp\"
+if (: > \"\$SSH_T\") 2>/dev/null; then
+    rm -f -- \"\$SSH_T\" 2>/dev/null || true
+    echo 'a Könyvtár/SSH írható Androidból'
+    exit 2
+fi
+F1=\"\$BASE/Zene/.pth-probe-\$TOK-f1.tmp\"
+D1=\"\$BASE/Zene/.pth-probe-\$TOK-d1\"
+printf 'ok\n' > \"\$F1\" || { echo 'a Zene mappában nem sikerült próbafájlt létrehozni'; exit 2; }
+mkdir -- \"\$D1\" || { echo 'a Zene mappában nem sikerült próbamappát létrehozni'; exit 2; }
+exit 0
+" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" >/dev/null 2>&1 || true
+        [ -n "$out" ] && echo "$out" >&2
+        return 2
+    fi
+
+    # 2. Linux oldali tulajdonos-ellenőrzés (dir_fd + O_NOFOLLOW)
+    if ! python3 "$LIB_MOUNT_HELPER" probe-verify-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok"; then
+        python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" >/dev/null 2>&1 || true
+        return 2
+    fi
+
+    # 3. Android oldali átnevezés és törlés (fájl + mappa, név szerint)
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    out="$(android_attach_sh "
+TOK='$tok'
+ZENE='/storage/emulated/0/Könyvtár/Zene'
+F1=\"\$ZENE/.pth-probe-\$TOK-f1.tmp\"
+F2=\"\$ZENE/.pth-probe-\$TOK-f2.tmp\"
+D1=\"\$ZENE/.pth-probe-\$TOK-d1\"
+D2=\"\$ZENE/.pth-probe-\$TOK-d2\"
+mv -- \"\$F1\" \"\$F2\" || { echo 'a próbafájl átnevezése sikertelen Androidban'; exit 2; }
+rm -f -- \"\$F2\" || { echo 'a próbafájl törlése sikertelen Androidban'; exit 2; }
+mv -- \"\$D1\" \"\$D2\" || { echo 'a próbamappa átnevezése sikertelen Androidban'; exit 2; }
+rmdir -- \"\$D2\" || { echo 'a próbamappa törlése sikertelen Androidban'; exit 2; }
+exit 0
+" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" >/dev/null 2>&1 || true
+        [ -n "$out" ] && echo "$out" >&2
+        return 2
+    fi
+
+    # 4. Linux oldalon igazoljuk, hogy a saját próbaelemek eltűntek (maradék esetén név szerint töröljük)
+    python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" --expect-absent
 }
 
 android_fw_apply() {
@@ -995,6 +1207,7 @@ add rule ip lxc postrouting ip saddr 192.168.240.0/24 ip daddr != 192.168.240.0/
 
 android_net_check_inner() {
     # Csak olvasó, valódi IP + DNS ellenőrzés az Android konténeren belül (~25-40 ms ha rendben)
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
 case "$NETD" in
@@ -1034,6 +1247,7 @@ android_net_diag_inner() {
         LC_ALL=C "$UFW_BIN" status verbose 2>/dev/null | grep -iE 'Status:|Default:|waydroid' || true
     fi
     echo "=== ANDROID ==="
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 echo "netd=$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
 echo "--- ip -4 addr show eth0 ---"
@@ -1079,12 +1293,13 @@ android_net_heal_inner() {
     fi
 
     # 3. Android oldali eth0 újraindítás + valódi IP & DNS megvárása
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 ip link set eth0 down >/dev/null 2>&1 || true
 sleep 0.3
 ip link set eth0 up >/dev/null 2>&1 || true
 i=0
-while [ "$i" -lt 15 ]; do
+while [ "$i" -lt 10 ]; do
     if ping -c 1 -W 1 connectivitycheck.gstatic.com >/dev/null 2>&1 || \
        ping -c 1 -W 1 google.com >/dev/null 2>&1; then
         echo "healed"
@@ -1135,23 +1350,27 @@ android_tune_run() {
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
 
     # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
-    # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve)
+    # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve);
+    # a cél-DPI-t felhasználói joggal számoljuk ki, majd csak --density értékkel írunk rootként (--home nélkül).
     sf="$(home_path "$uh" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
+    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
+    [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
-        python3 "$APP_DIR/android.py" ensure-props --home "$uh" >/dev/null 2>&1 || true
+        python3 "$APP_DIR/android.py" ensure-props --density "$target_dpi" >/dev/null 2>&1 || true
     android_fw_apply
-    android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
     if [ -n "$sf" ]; then
         as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     fi
-    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
-    [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
     host_tz="$(cat /etc/timezone 2>/dev/null | tr -d '[:space:]' || true)"
     tz_valid "$host_tz" || host_tz="Europe/Budapest"
 
     # 2. Online beállítások (ha a konténer fut és betöltött) – a közös zár alatt, hogy közben
     #    ne fagyassza le az alvó Android, és ne fusson egy másik ablak-/app-művelettel egyszerre
-    [ "$(android_lxc_state)" = "STOPPED" ] && return 0
+    if [ "$(android_lxc_state)" = "STOPPED" ]; then
+        # Álló Androidnál soha nem csatolunk; a fent maradt csatolást biztonságosan leválasztjuk
+        android_umount_library "$u" "$uh" >/dev/null 2>&1 || true
+        return 0
+    fi
     wd_lock 40 || { echo "android-tune: a Waydroid zár foglalt" >&2; return 75; }
     t0="$(date +%s)"
     st="$(android_lxc_state)"
@@ -1263,16 +1482,10 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
     fi
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
-    # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
+    # A Könyvtár csatolása és láthatóságának ellenőrzése az app nyitása előtt megtörténik;
+    # a médiatár átnézése külön, háttérben fut (nem fogja a közös zárat és nem lassít).
     if android_mount_library "$u" "$uh"; then
-        # Android 10+ alatt a MEDIA_SCANNER_SCAN_FILE mappára már nem indexel: a médiatár
-        # kötetszintű újraolvasása (scan_volume), hibánál fájlonkénti broadcast (max. 300 fájl)
-        android_attach_sh "
-content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 && exit 0
-find /storage/emulated/0/Könyvtár -type f 2>/dev/null | head -n 300 | while IFS= read -r f; do
-    am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d \"file://\$f\" >/dev/null 2>&1 || true
-done
-" >/dev/null 2>&1 || true
+        android_media_scan_library_bg
     fi
     if [ "$was_frozen" = 1 ]; then
         android_refreeze_if_allowed "$u" "$t0"
@@ -1571,7 +1784,7 @@ upd_status_write() {
     local st="$1" pct="$2" msg="$3" rc="$4" err="$5" started="$6" finished="$7" pid="$8"
     install -d -m 755 "$STATE" 2>/dev/null || return 0
     python3 -I - "$UPD_STATUS" "$st" "$pct" "$msg" "$rc" "$err" "$UPD_LOG" "$started" "$finished" "$pid" "$UPD_UNIT" <<'PY' 2>/dev/null || true
-import json, os, sys
+import json, os, sys, tempfile
 path, st, pct, msg, rc, err, log, started, finished, pid, unit = sys.argv[1:12]
 data = {
     "state": st,
@@ -1585,12 +1798,19 @@ data = {
     "pid": int(pid) if pid else 0,
     "unit": unit,
 }
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False)
-    f.write("\n")
-os.chmod(tmp, 0o644)
-os.replace(tmp, path)
+fd, tmp = tempfile.mkstemp(prefix=".upd.", suffix=".tmp", dir=os.path.dirname(path) or ".")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PY
 }
 
@@ -1769,6 +1989,8 @@ sys_fingerprint() {
              "$SYS_ETC_DIR/modules-load.d/pi5-touch-home.conf" \
              "$SYS_ETC_DIR/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf" \
              "$SYS_ETC_DIR/sysctl.d/99-pi5-touch-home-waydroid.conf" \
+             "$SYS_ETC_DIR/xdg-desktop-portal/labwc-portals.conf" \
+             "$SYS_ETC_DIR/apt/apt.conf.d/99pi5-touch-home-display-manager" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-clock-guard.service" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-ssh-sync.service" \
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-recover.service" \
@@ -1777,8 +1999,14 @@ sys_fingerprint() {
              "$SYS_ETC_DIR/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-launcher.service" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bt-reconnect.service" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-speaker.service" \
+             "$SYS_ETC_DIR/systemd/user/waybar.service" \
              /boot/firmware/config.txt /boot/firmware/cmdline.txt; do
-        [ -f "$f" ] && printf '%s %s\n' "$f" "$(sha256sum < "$f" 2>/dev/null)"
+        if [ -L "$f" ]; then
+            printf '%s -> %s\n' "$f" "$(readlink -- "$f" 2>/dev/null || true)"
+        elif [ -f "$f" ]; then
+            printf '%s %s\n' "$f" "$(sha256sum < "$f" 2>/dev/null)"
+        fi
     done
     return 0
 }
@@ -1788,8 +2016,7 @@ sys_fingerprint() {
 # pi5-touch-home-update-recover.service, vagy legkésőbb a következő frissítés helyreállít.
 app_pending_write() {   # MENTÉS ELŐZŐ_SHA RÉGI_HEAD TELEPÍTETT_ELŐTTE
     printf 'backup=%s\nprev=%s\nold_head=%s\ninstalled=%s\nstarted=%s\n' \
-        "$1" "$2" "$3" "$4" "$(date +%s)" > "$APP_PENDING.tmp" &&
-        chmod 644 "$APP_PENDING.tmp" && mv -f -- "$APP_PENDING.tmp" "$APP_PENDING" && sync
+        "$1" "$2" "$3" "$4" "$(date +%s)" | atomic_put "$APP_PENDING" 644 && sync
 }
 
 # Helyreállítás a jelző alapján: /opt a mentésből, a tároló és az app-installed az előző
@@ -1814,8 +2041,7 @@ app_recover_pending() {
         rgit checkout -q --force --detach "$to" >/dev/null 2>&1 && rgit clean -q -ffdx >/dev/null 2>&1
     fi
     if [[ "$inst" =~ ^[0-9a-f]{40}$ ]]; then
-        printf '%s\n' "$inst" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
-            mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
+        printf '%s\n' "$inst" | atomic_put "$APP_INSTALLED" 644
     elif [ "$inst" = none ]; then
         rm -f -- "$APP_INSTALLED"
     fi
@@ -1836,7 +2062,7 @@ dm_log() {
     [ -L "$DM_LOG" ] && rm -f -- "$DM_LOG"
     printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$DM_LOG" 2>/dev/null || return 0
     if [ "$(wc -l < "$DM_LOG" 2>/dev/null || echo 0)" -gt 200 ]; then
-        tail -n 100 "$DM_LOG" > "$DM_LOG.tmp" 2>/dev/null && mv -f -- "$DM_LOG.tmp" "$DM_LOG"
+        tail -n 100 "$DM_LOG" 2>/dev/null | atomic_put "$DM_LOG" 644 || true
     fi
     return 0
 }
@@ -1951,6 +2177,15 @@ clock)
     esac
     ;;
 smb)
+    smb_rollback() {
+        local ru="${1:-}"
+        smb_stop_services
+        rm -f -- "$SMB_INC"
+        smb_conf_remove_include || true
+        if [ -n "$ru" ] && command -v smbpasswd >/dev/null 2>&1; then
+            smbpasswd -d "$ru" >/dev/null 2>&1 || true
+        fi
+    }
     SUB="${2:-}"
     case "$SUB" in
     status)
@@ -1965,9 +2200,9 @@ smb)
         UH="$(ssh_user_home "$U")" || exit $?
         command -v smbpasswd >/dev/null 2>&1 || { echo "a samba csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
         # shellcheck disable=SC2015  # szándékos: a hibaág bármelyik lépés hibájára fusson
-        ( [ -x "$WSDD_BIN" ] || command -v wsdd >/dev/null 2>&1 ) &&
+        ( [ -x "$WSDD_BIN" ] || command -v wsdd2 >/dev/null 2>&1 ) &&
         "$SYSCTL" cat "$WSDD_SVC" >/dev/null 2>&1 ||
-            { echo "a wsdd-server csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
+            { echo "a wsdd2 csomag nincs telepítve – futtasd a config.sh-t" >&2; exit 2; }
         IFS= read -r PW || true
         PW="${PW%$'\r'}"
         [ -n "$PW" ] || { echo "üres jelszó nem engedélyezett" >&2; exit 64; }
@@ -1979,27 +2214,23 @@ smb)
             user_mkdir "$U" "$LIB/$sub" || { echo "a $LIB mappa nem hozható létre" >&2; exit 2; }
         done
         [ -d "$LIB" ] && [ ! -L "$LIB" ] || { echo "a $LIB nem biztonságos mappa" >&2; exit 2; }
-        printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { echo "smbpasswd hiba" >&2; exit 2; }
-        smbpasswd -e "$U" >/dev/null || true
-        smb_write_conf "$U" "$LIB" || { echo "a Samba beállítás nem írható" >&2; exit 2; }
-        smb_conf_add_include || { rm -f "$SMB_INC"; echo "az smb.conf nem módosítható" >&2; exit 2; }
+        smb_write_conf "$U" "$LIB" || { smb_rollback ""; echo "a Samba beállítás nem írható" >&2; exit 2; }
+        smb_conf_add_include || { smb_rollback ""; echo "az smb.conf nem módosítható" >&2; exit 2; }
         if command -v testparm >/dev/null 2>&1 && ! testparm -s >/dev/null 2>&1; then
-            rm -f "$SMB_INC"
-            smb_conf_remove_include || true
+            smb_rollback ""
             echo "érvénytelen Samba beállítás (testparm hiba)" >&2; exit 2
         fi
-        wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
+        printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a "$U" >/dev/null || { smb_rollback "$U"; echo "smbpasswd hiba" >&2; exit 2; }
+        smbpasswd -e "$U" >/dev/null || true
         wsdd_fw_apply
         lan_fw_apply smb "$SMB_PORTS"
-        "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || { echo "smbd nem indult el" >&2; exit 2; }
+        "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || { smb_rollback "$U"; echo "smbd nem indult el" >&2; exit 2; }
         "$SYSCTL" restart smbd.service >/dev/null 2>&1 || true
         "$SYSCTL" cat nmbd.service >/dev/null 2>&1 && "$SYSCTL" enable --now nmbd.service >/dev/null 2>&1 || true
         if ! "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 ||
            ! "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1; then
-            smb_stop_services
-            rm -f "$SMB_INC"
-            smb_conf_remove_include || true
-            echo "wsdd nem indult el" >&2; exit 2
+            smb_rollback "$U"
+            echo "wsdd2 nem indult el" >&2; exit 2
         fi
         echo "enabled" ;;
     disable)
@@ -2036,11 +2267,10 @@ smb)
                     mv -f "$SMB_INC.pth-bak" "$SMB_INC"
                 fi
             fi
-            wsdd_write_defaults || { echo "wsdd beállítási hiba" >&2; exit 2; }
             wsdd_fw_apply
             lan_fw_apply smb "$SMB_PORTS"
             "$SYSCTL" enable --now smbd.service >/dev/null 2>&1 || true
-            "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 || { echo "wsdd nem indult el" >&2; exit 2; }
+            "$SYSCTL" enable --now "$WSDD_SVC" >/dev/null 2>&1 || { echo "wsdd2 nem indult el" >&2; exit 2; }
             "$SYSCTL" restart "$WSDD_SVC" >/dev/null 2>&1 || true
             echo "enabled"
         else
@@ -2130,9 +2360,7 @@ ssh)
         if [ "$(ssh_pw_auth_state)" != "yes" ]; then
             ssh_write_dropin on || exit $?
         fi
-        printf 'until=%s\nrestore=%s\nuser=%s\n' "$UNTIL" "$RESTORE" "$U" > "$SSH_PAIR.tmp"
-        chmod 644 "$SSH_PAIR.tmp"
-        mv -f "$SSH_PAIR.tmp" "$SSH_PAIR"
+        printf 'until=%s\nrestore=%s\nuser=%s\n' "$UNTIL" "$RESTORE" "$U" | atomic_put "$SSH_PAIR" 644 || exit 2
         if ! ssh_pair_arm 600; then
             # Nincs automatikus visszazárás → a párosítás nem maradhat nyitva
             ssh_pair_close >/dev/null 2>&1 || true
@@ -2165,12 +2393,46 @@ speaker-fw)
     OLD_P="$(num "$(cat "$SPEAKER_FW_STATE" 2>/dev/null)" 8124)"
     case "$MODE" in
     on)
-        [ "$#" -eq 3 ] && [[ "$3" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
+        { [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } && [[ "$3" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$3" -ge 1024 ] && [ "$3" -le 65535 ] ||
             { echo "használat: pi5-touch-home-root speaker-fw on PORT (1024-65535)" >&2; exit 64; }
+        [ "$3" -eq 5900 ] && { echo "tiltott port (5900)" >&2; exit 64; }
+        SPK_U="$(resolve_target_user "${4:-}")" || exit $?
+        SPK_UH="$(ssh_user_home "$SPK_U")" || exit $?
+        SPK_STATE="$(as_user "$SPK_U" python3 -I - "$SPK_UH/.config/pi5-touch-home/settings.json" "$SPK_UH/.config/pi5-touch-home/speaker.json" <<'PY' 2>/dev/null || echo "0 8124"
+import json, os, sys
+en = False
+port = 8124
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+    en = bool((d.get("speaker") or {}).get("enabled"))
+except Exception:
+    en = False
+try:
+    if os.path.isfile(sys.argv[2]):
+        with open(sys.argv[2], encoding="utf-8") as f:
+            s = json.load(f)
+        p = int(s.get("port", 8124))
+        if 1024 <= p <= 65535:
+            port = p
+except Exception:
+    port = 8124
+print(("1" if en else "0"), port)
+PY
+)"
+        SPK_EN="${SPK_STATE%% *}"
+        SPK_CFG_PORT="${SPK_STATE##* }"
+        if [ "$SPK_EN" != "1" ]; then
+            echo "a hangszóró nincs engedélyezve (speaker.enabled=false)" >&2
+            exit 3
+        fi
+        if [ "$3" != "$SPK_CFG_PORT" ]; then
+            echo "a kért port ($3) nem egyezik a beállított hangszóró-porttal ($SPK_CFG_PORT)" >&2
+            exit 3
+        fi
         lan_fw_clear speaker "$OLD_P/tcp"
         lan_fw_apply speaker "$3/tcp"
-        install -d -m 755 "$STATE"
-        echo "$3" > "$SPEAKER_FW_STATE"
+        printf '%s\n' "$3" | atomic_put "$SPEAKER_FW_STATE" 644 || exit 2
         echo "on $3" ;;
     off)
         [ "$#" -eq 2 ] || { echo "használat: pi5-touch-home-root speaker-fw off" >&2; exit 64; }
@@ -2224,15 +2486,16 @@ tiles-sync)
     DST="$APP_DIR/labwc/rc.xml"
     if [ -f "$TPL" ]; then
         KB="$(as_user "$U" env PTH_SETTINGS="$SF" python3 "$APP_DIR/launcher.py" --keybinds 2>>"$WARN_F")" || { echo "keybinds hiba" >&2; exit 2; }
-        python3 - "$TPL" "$DST.tmp" "$KB" <<'PY' || { rm -f "$DST.tmp"; echo "rc.xml hiba" >&2; exit 2; }
+        DST_TMP="$(mktemp "$DST.tmp.XXXXXX")" || { echo "rc.xml tmp hiba" >&2; exit 2; }
+        python3 - "$TPL" "$DST_TMP" "$KB" <<'PY' || { rm -f -- "$DST_TMP"; echo "rc.xml hiba" >&2; exit 2; }
 import sys, xml.etree.ElementTree as ET
 tpl, out, kb = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(tpl, encoding="utf-8").read().replace("<!--APP-KEYBINDS-->", kb.rstrip())
 ET.fromstring(text)
 open(out, "w", encoding="utf-8").write(text)
 PY
-        chmod 644 "$DST.tmp"
-        mv -f "$DST.tmp" "$DST"
+        chmod 644 -- "$DST_TMP"
+        mv -f -- "$DST_TMP" "$DST"
     fi
 
     # 2. Webapp dokk-ikonok (/opt/pi5-touch-home/icons) és .desktop fájlok (~/.local/share/applications)
@@ -2245,7 +2508,7 @@ PY
     SEEN_LIST=""
     while IFS=$'\t' read -r app_id name url iurl ch; do
         [ -n "$app_id" ] || continue
-        [[ "$app_id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+        [[ "$app_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || continue
         # Kétszeres védelem a settings.py mögött: csak http(s) URL, vezérlőkarakter nélkül
         if ! tile_url_ok "$url"; then
             echo "a(z) $app_id csempe kimaradt a dokk-ikonokból: érvénytelen URL" >> "$WARN_F"
@@ -2257,24 +2520,24 @@ PY
         SEEN_LIST="$SEEN_LIST $app_id.desktop "
         base="$ICONS/$app_id"
         if [ ! -s "$base.png" ] && [ -n "$iurl" ]; then
-            if tile_fetch_icon "$U" "$iurl" "$base.tmp" &&
-               [ "$(file -b --mime-type "$base.tmp" 2>/dev/null)" = image/png ]; then
-                chmod 644 "$base.tmp"; mv -f "$base.tmp" "$base.png"
+            BASE_TMP="$(mktemp "$base.tmp.XXXXXX" 2>/dev/null || true)"
+            if [ -n "$BASE_TMP" ] && tile_fetch_icon "$U" "$iurl" "$BASE_TMP" &&
+               [ "$(file -b --mime-type "$BASE_TMP" 2>/dev/null)" = image/png ]; then
+                chmod 644 -- "$BASE_TMP"; mv -f -- "$BASE_TMP" "$base.png"
             else
-                rm -f "$base.tmp"
+                [ -n "$BASE_TMP" ] && rm -f -- "$BASE_TMP"
             fi
         fi
         if [ -s "$base.png" ]; then
-            icon="$base.png"; rm -f "$base.svg"
+            icon="$base.png"; rm -f -- "$base.svg"
         else
             icon="$base.svg"
             ch_safe="${ch:0:1}"
-            cat > "$icon.tmp" <<SVG
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Ubuntu Sans, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
+            atomic_put "$icon" 644 <<SVG || true
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Inter Variable, Ubuntu, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
 SVG
-            chmod 644 "$icon.tmp"; mv -f "$icon.tmp" "$icon"
         fi
-        chmod 644 "$icon"
+        chmod 644 -- "$icon"
         # A .desktop Exec sorában a % mezőkód-jel (duplázva), és a ?, &, stb. miatt idézőjel kell
         url_exec="${url//%/%%}"
         url_exec="${url_exec//\\/\\\\}"
@@ -2285,7 +2548,7 @@ SVG
 [Desktop Entry]
 Type=Application
 Name=$name
-Exec=/snap/bin/chromium "--app=$url_exec"
+Exec=/usr/bin/chromium "--app=$url_exec"
 Icon=$icon
 StartupWMClass=$app_id
 NoDisplay=true
@@ -2318,23 +2581,13 @@ update)
     SUB="${2:-}"
     UPD_JSON="$STATE/updates.json"
     install -d -m 755 "$STATE"
-    # Frissíthető csomagok valódi megszámolása és az állapot mentése
+    # Frissíthető csomagok valódi megszámolása és az állapot mentése (apt)
     upd_count_and_save() {
         APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
-        SNAP_CNT=0
-        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
-            SNAP_OUT="$(timeout -k 5 120 "$SNAP_BIN" refresh --list </dev/null 2>/dev/null 9>&- || true)"
-            if [ -n "$SNAP_OUT" ]; then
-                SNAP_CNT="$(printf '%s\n' "$SNAP_OUT" | awk 'NR>1 && NF>0{c++} END{print c+0}')"
-            fi
-        fi
-        TOTAL=$(( APT_CNT + SNAP_CNT ))
         NOW_STR="$(date '+%Y-%m-%d %H:%M')"
         NOW_EP="$(date +%s)"
-        JSON="{\"apt\": $APT_CNT, \"snap\": $SNAP_CNT, \"total\": $TOTAL, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
-        printf '%s\n' "$JSON" > "$UPD_JSON.tmp"
-        chmod 644 "$UPD_JSON.tmp"
-        mv -f "$UPD_JSON.tmp" "$UPD_JSON"
+        JSON="{\"apt\": $APT_CNT, \"total\": $APT_CNT, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
+        printf '%s\n' "$JSON" | atomic_put "$UPD_JSON" 644 || exit 2
     }
     case "$SUB" in
     check)
@@ -2397,24 +2650,12 @@ update)
             </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
             upd_fail 2 "apt-get full-upgrade hiba: $(log_apt_error "$UPD_LOG")"
 
-        upd_emit 75 "Snap csomagok frissítése…"
-        SNAP_RC=0
-        if command -v "$SNAP_BIN" >/dev/null 2>&1; then
-            timeout -k 30 "$SNAP_TIMEOUT" "$SNAP_BIN" refresh </dev/null >>"$UPD_LOG" 2>&1 9>&- || SNAP_RC=$?
-        fi
-
-        upd_emit 90 "Takarítás és állapot mentése…"
+        upd_emit 85 "Takarítás és állapot mentése…"
         # shellcheck disable=SC2086
         "$APT_GET_BIN" $APT_LOCK_OPTS -y autoremove </dev/null >>"$UPD_LOG" 2>&1 9>&- || true
         upd_count_and_save
 
         UPD_FIN="$(date +%s)"
-        if [ "$SNAP_RC" -ne 0 ]; then
-            UPD_ERR="snap refresh hiba (kód: $SNAP_RC): $(log_apt_error "$UPD_LOG")"
-            upd_status_write "error" 90 "$UPD_ERR" 3 "$UPD_ERR" "$UPD_STARTED" "$UPD_FIN" "$$"
-            echo "$UPD_ERR (napló: $UPD_LOG)" >&2
-            exit 3
-        fi
         upd_status_write "ok" 100 "Frissítés kész" 0 "" "$UPD_STARTED" "$UPD_FIN" "$$"
         echo "PROGRESS 100 Frissítés kész"
         ;;
@@ -2517,7 +2758,7 @@ app-update)
     #  - a git horgok, fsmonitor és a helyi (file) protokoll tiltva.
     # Átállás: a régi frissítő még a felhasználói mappából futtatja az új config.sh-t, ami
     # ezt a segédet telepíti; a következő frissítés már magától a saját tárolót hozza létre.
-    [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root app-update stable|dev REF USER" >&2; exit 64; }
+    [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root app-update stable|dev|pios REF USER" >&2; exit 64; }
     CHAN="$2"
     REF="$3"
     TARGET_U="$4"
@@ -2527,13 +2768,14 @@ app-update)
                 echo "érvénytelen verziócímke: $REF" >&2; exit 64
             }
             ;;
-        dev)
-            [[ "$REF" == "dev" || "$REF" =~ ^[0-9a-f]{7,40}$ ]] || {
-                echo "érvénytelen dev commit: $REF" >&2; exit 64
+        dev|pios)
+            CHAN="dev"
+            [[ "$REF" == "dev" || "$REF" == "$APP_DEV_BRANCH" || "$REF" =~ ^[0-9a-f]{7,40}$ ]] || {
+                echo "érvénytelen fejlesztői commit: $REF" >&2; exit 64
             }
             ;;
         *)
-            echo "használat: pi5-touch-home-root app-update stable|dev REF USER" >&2; exit 64
+            echo "használat: pi5-touch-home-root app-update stable|dev|pios REF USER" >&2; exit 64
             ;;
     esac
     [[ "$TARGET_U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$TARGET_U" != root ] || {
@@ -2553,6 +2795,39 @@ app-update)
         [ "$(realpath -e -- "$TARGET_H" 2>/dev/null || true)" != "/" ] || {
         echo "nem található vagy érvénytelen a felhasználó mappája" >&2; exit 2
     }
+    # OS-védelem még bármilyen módosítás vagy letöltés előtt: Ubuntu / nem Debian 13 trixie
+    # rendszeren a beépített frissítő se stabil, se dev csatornán ne próbálja feltenni ezt a változatot.
+    APP_ARCH="${ARCH_OVERRIDE:-$(uname -m)}"
+    case "$APP_ARCH" in
+        aarch64|arm64) ;;
+        *) echo "Frissítés megtagadva: 64 bites (arm64) Raspberry Pi OS Lite szükséges (észlelt: ${APP_ARCH:-ismeretlen})." >&2; exit 2 ;;
+    esac
+    if [ ! -r "$OS_RELEASE_FILE" ]; then
+        echo "Frissítés megtagadva: nem olvasható a rendszer-azonosító ($OS_RELEASE_FILE)." >&2
+        exit 2
+    fi
+    APP_OS_ID="" APP_OS_VER="" APP_OS_CODE="" APP_OS_PRETTY=""
+    while IFS='=' read -r _k _v; do
+        _v="${_v%$'\r'}"
+        _v="${_v#\"}"
+        _v="${_v%\"}"
+        _v="${_v#\'}"
+        _v="${_v%\'}"
+        case "$_k" in
+            ID) APP_OS_ID="${_v,,}" ;;
+            VERSION_ID) APP_OS_VER="$_v" ;;
+            VERSION_CODENAME) APP_OS_CODE="${_v,,}" ;;
+            PRETTY_NAME) APP_OS_PRETTY="$_v" ;;
+        esac
+    done < "$OS_RELEASE_FILE"
+    if [ "$APP_OS_ID" = "ubuntu" ] || [[ "${APP_OS_PRETTY,,}" == *ubuntu* ]]; then
+        echo "Frissítés megtagadva: az Ubuntu (${APP_OS_PRETTY:-Ubuntu}) nem támogatott. Szükséges rendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie)." >&2
+        exit 2
+    fi
+    if [ "$APP_OS_ID" != "debian" ] || { [ "$APP_OS_VER" != "13" ] && [ "$APP_OS_CODE" != "trixie" ]; }; then
+        echo "Frissítés megtagadva: kizárólag Raspberry Pi OS Lite 64-bit (Debian 13 trixie) támogatott (észlelt: ${APP_OS_PRETTY:-ismeretlen})." >&2
+        exit 2
+    fi
     command -v git >/dev/null 2>&1 || { echo "a git parancs nem elérhető" >&2; exit 2; }
     cd / || exit 2
     # A hívó (launcher) kilépése vagy összeomlása ne állítsa le a frissítést félúton
@@ -2702,16 +2977,25 @@ app-update)
         rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/main' 2>/dev/null ||
             app_fail "a kiadási címke nincs az origin/main ágon: $REF"
     else
-        rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' >/dev/null 2>&1 ||
-            app_fail "nem található az origin/dev ág"
-        if [ "$REF" = "dev" ]; then
-            NEW_SHA="$(rgit rev-parse -q --verify 'refs/remotes/origin/dev^{commit}' 2>/dev/null)" ||
-                app_fail "nem található az origin/dev ág"
+        rgit rev-parse -q --verify "refs/remotes/origin/$APP_DEV_BRANCH^{commit}" >/dev/null 2>&1 ||
+            app_fail "nem található az origin/$APP_DEV_BRANCH ág"
+        if [ "$REF" = "dev" ] || [ "$REF" = "$APP_DEV_BRANCH" ]; then
+            NEW_SHA="$(rgit rev-parse -q --verify "refs/remotes/origin/$APP_DEV_BRANCH^{commit}" 2>/dev/null)" ||
+                app_fail "nem található az origin/$APP_DEV_BRANCH ág"
         else
             NEW_SHA="$(rgit rev-parse -q --verify "$REF^{commit}" 2>/dev/null)" ||
                 app_fail "nem található a commit: $REF"
-            rgit merge-base --is-ancestor "$NEW_SHA" 'refs/remotes/origin/dev' 2>/dev/null ||
-                app_fail "a commit nincs az origin/dev ágon: $REF"
+            rgit merge-base --is-ancestor "$NEW_SHA" "refs/remotes/origin/$APP_DEV_BRANCH" 2>/dev/null ||
+                app_fail "a commit nincs az origin/$APP_DEV_BRANCH ágon: $REF"
+        fi
+    fi
+
+    # Platform-jelölő ellenőrzése MIELŐTT bármit felülírnánk (a régi, Ubuntus kiadásokban /
+    # dev ágban nincs debian-trixie-arm64 PLATFORM fájl → kötelező elutasítás).
+    if [ -n "$APP_REQUIRED_PLATFORM" ]; then
+        PLAT_BLOB="$(rgit show "$NEW_SHA:PLATFORM" 2>/dev/null || true)"
+        if ! printf '%s\n' "$PLAT_BLOB" | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -qxF -- "$APP_REQUIRED_PLATFORM"; then
+            app_fail "a kiválasztott változat nem támogatja a Raspberry Pi OS (Debian 13 trixie) rendszert (hiányzó PLATFORM jelölő)"
         fi
     fi
 
@@ -2799,8 +3083,7 @@ app-update)
     HEALTH="$(app_health)" || app_rollback "az új telepítés hibás: $HEALTH"
     [ "$(sys_fingerprint)" = "$FP_BEFORE" ] || REBOOT_NEEDED=1
     trap '' INT TERM HUP
-    printf '%s\n' "$NEW_SHA" > "$APP_INSTALLED.tmp" && chmod 644 "$APP_INSTALLED.tmp" &&
-        mv -f -- "$APP_INSTALLED.tmp" "$APP_INSTALLED"
+    printf '%s\n' "$NEW_SHA" | atomic_put "$APP_INSTALLED" 644 || true
     rm -f -- "$APP_PENDING"
     PHASE="done"
     sync
@@ -2875,6 +3158,10 @@ waydroid-freeze)
         echo "nemrég ébredt / indult app, most nem fagyaszt" >&2
         exit 75
     fi
+    if android_media_scan_running; then
+        echo "médiatár frissítés folyik, most nem fagyaszt" >&2
+        exit 75
+    fi
     if [ "$(android_playing)" = "playing" ]; then
         echo "lejátszás folyik, nem fagyaszt" >&2
         exit 75
@@ -2908,13 +3195,29 @@ android-mount)
     [ "$#" -le 2 ] || exit 64
     U_MNT="$(resolve_target_user "${2:-}")" || exit $?
     UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
-    android_mount_library "$U_MNT" "$UH_MNT"
+    if android_mount_library "$U_MNT" "$UH_MNT"; then
+        android_media_scan_library_bg
+    else
+        exit $?
+    fi
+    ;;
+_media-scan-worker)
+    # Csak belső, root háttérfolyamat (sudoers nem engedi, és root ellenőrzéssel fut).
+    [ "$#" -eq 1 ] || exit 64
+    [ "$(id -u)" -eq 0 ] || exit 1
+    android_media_scan_worker
     ;;
 android-umount)
     [ "$#" -le 2 ] || exit 64
     U_MNT="$(resolve_target_user "${2:-}")" || exit $?
     UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
-    android_umount_library "$UH_MNT"
+    android_umount_library "$U_MNT" "$UH_MNT"
+    ;;
+android-library-probe)
+    [ "$#" -le 2 ] || exit 64
+    U_MNT="$(resolve_target_user "${2:-}")" || exit $?
+    UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
+    android_probe_library "$U_MNT" "$UH_MNT"
     ;;
 android-app-enable|android-app-disable)
     [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
@@ -3000,10 +3303,28 @@ waydroid-net-check)
     ;;
 waydroid-net-heal)
     [ "$#" -eq 1 ] || exit 64
-    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    ST_NH="$(android_lxc_state)"
+    if [ "$ST_NH" = "STOPPED" ]; then
+        echo "stopped"
+        exit 0
+    fi
+    if [ "$ST_NH" = "FROZEN" ]; then
+        echo "frozen"
+        exit 0
+    fi
+    [ "$ST_NH" = "RUNNING" ] || { echo "stopped"; exit 0; }
     wd_lock 10 || exit 75
-    [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
-    android_boot_completed || exit 1
+    ST_NH2="$(android_lxc_state)"
+    if [ "$ST_NH2" = "STOPPED" ]; then
+        echo "stopped"
+        exit 0
+    fi
+    if [ "$ST_NH2" = "FROZEN" ]; then
+        echo "frozen"
+        exit 0
+    fi
+    [ "$ST_NH2" = "RUNNING" ] || { echo "stopped"; exit 0; }
+    android_boot_completed || { echo "booting"; exit 0; }
     android_net_heal_inner
     ;;
 waydroid-night)
@@ -3189,7 +3510,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

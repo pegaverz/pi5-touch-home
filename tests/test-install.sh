@@ -58,7 +58,7 @@ check "grep -q 'Figyelem: nincs pontos lista' '$U'" "lista nélkül (régi telep
 check "grep -q 'record_change \"disable \$u\"' '$R/config.sh'" "config.sh feljegyzi a ténylegesen kikapcsolt unitot"
 check "grep -q 'record_change \"mask \$t\"' '$R/setup.sh'" "setup.sh feljegyzi a maszkolt sleep targeteket"
 check "grep -qF '# pi5-touch-home-[a-z]*' '$U'" "tűzfalszabályok törlése a root segéd nélkül is (minden pi5-touch-home-* szabály)"
-check "grep -q 'pkill -f \"\$APP/speaker.py\"' '$U' && grep -q 'pkill -u \"\$U\" -x wayvnc' '$U' && grep -q 'pkill -f \"\$APP/launcher.py\"' '$U'" "futó speaker / wayvnc / launcher leállítása"
+check "grep -q 'pkill -u \"\$U\" -f \"\$APP/speaker.py\"' '$U' && grep -q 'pkill -u \"\$U\" -x wayvnc' '$U' && grep -q 'pkill -u \"\$U\" -f \"\$APP/launcher.py\"' '$U'" "futó speaker / wayvnc / launcher leállítása"
 check "grep -q 'dconf-profile' '$U'" "dconf profil: jelölő-alapú visszaállítás"
 # a listafeldolgozó ciklus kipróbálása álsystemctl-lel
 mkdir -p "$T/bin"
@@ -80,27 +80,31 @@ echo "== 4. config.txt írók: csak a közös logikán át (2.3, 2.4)"
 check "! grep -nE \"sed -i[^|]*(config\\.txt|\\\$CFG|\\\$FW|\\\$CMDLINE|cmdline\\.txt)\" '$R/setup.sh' '$S/pi5-touch-home-root' | grep -q ." "nincs helyben (sed -i) írt config.txt / cmdline.txt"
 check "! grep -nE '>>? *\"?\\\$(CFG|FW|CMDLINE)\"?( |$)' '$R/setup.sh' '$S/pi5-touch-home-root' | grep -q ." "nincs közvetlen >> / > átirányítás a config.txt-be"
 check "grep -q '\"\$FWCFG\" ensure-usb \"\$CFG\"' '$R/setup.sh' &&grep -q 'ensure-usb \"\$FW\"' '$S/pi5-touch-home-root'" "setup.sh és root psu: ensure-usb"
-check "grep -q 'cmdline-add \"\$CMDLINE\" consoleblank=0' '$R/setup.sh'" "setup.sh: cmdline.txt a közös logikával"
+check "grep -q 'cmdline-add \"\$CMDLINE\" \"\$tok\"' '$R/setup.sh' && grep -q 'psi=1 consoleblank=0 cgroup_enable=memory cgroup_memory=1' '$R/setup.sh'" "setup.sh: cmdline.txt a közös logikával (psi=1, consoleblank=0, cgroup memory)"
+check "grep -q 'kernel=kernel8.img' '$R/setup.sh'" "setup.sh: kernel=kernel8.img a közös logikával"
 check "grep -q 'usb-status' '$R/config.sh' && grep -q 'usb-status' '$S/pi5-touch-home-check'" "config.sh és check: szekciótudatos usb-status"
 check "grep -q 'import pth_fwcfg' '$S/settings.py'" "settings.py: közös logika"
 check "grep -q 'flock -w 10 8' '$S/pi5-touch-home-root'" "kv_set zár alatt"
 
-echo "== 5. setup.sh (2.5)"
+echo "== 5. setup.sh (Pi OS Lite trixie)"
 check "! grep -vE '^[[:space:]]*#' '$R/setup.sh' | grep -qE 'curl[^#]*\\| *(sudo )?bash'" "nincs curl | bash"
 GREETD="$(grep -n '^systemctl enable --force greetd' "$R/setup.sh" | cut -d: -f1)"
-GDM="$(grep -n 'systemctl disable gdm3' "$R/setup.sh" | cut -d: -f1)"
-check "[ -n '$GREETD' ] && [ -n '$GDM' ] && [ '$GREETD' -lt '$GDM' ]" "gdm3 csak a greetd engedélyezése után kapcsol ki"
-check "grep -q '90-pi5-touch-home-network-manager.yaml' '$R/setup.sh'" "netplan: 90- előtag (a 50-cloud-init.yaml után)"
+# shellcheck disable=SC2016  # szándékosan szó szerinti: a mintában a $ betű szerint értendő
+OTHER_DM="$(grep -nF 'systemctl disable "${other_dm}"' "$R/setup.sh" | cut -d: -f1)"
+check "[ -n '$GREETD' ] && [ -n '$OTHER_DM' ] && [ '$GREETD' -lt '$OTHER_DM' ]" "más display manager csak a greetd engedélyezése után kapcsol ki"
 check "grep -q 'id.waydro.Container.service' '$R/setup.sh'" "waydroid-container: ugyanaz a D-Bus feltétel, mint a config.sh-ban"
-# v0.2.0: friss image első indítása (cloud-init / unattended-upgrades / snap seed még fut)
 check "! grep -hvE '^[[:space:]]*#' '$R/setup.sh' '$R/config.sh' | grep -E 'apt-get ' | grep -vqE 'Lock::Timeout|APT_LOCK_WAIT'" "minden apt-get vár a dpkg zárra"
-check "grep -q 'cloud-init status --wait' '$R/setup.sh' && grep -q 'snap wait system seed.loaded' '$R/setup.sh'" "cloud-init és snap seed megvárása"
+check "grep -q 'cloud-init status --wait' '$R/setup.sh'" "cloud-init megvárása"
+check "! grep -q 'snap install' '$R/setup.sh' && grep -q '^chromium' '$R/packages.txt'" "Chromium deb csomagból, nincs snap install"
+check "grep -q 'repo.waydro.id' '$R/setup.sh' && grep -q 'Suites: trixie' '$R/setup.sh'" "Waydroid tároló trixie-re (deb822)"
+check "grep -q 'retry_net' '$R/setup.sh' && grep -q 'retry_net' '$R/config.sh'" "3× hálózati újrapróbálás (setup.sh + config.sh)"
+check "! grep -q 'rpi-eeprom' '$R/setup.sh' && ! grep -q 'rpi-eeprom' '$R/config.sh'" "EEPROM-hoz nem nyúl a telepítő"
 DMG="$(grep -n 'pi5-touch-home-root dm-guard setup' "$R/setup.sh" | cut -d: -f1)"
-check "[ -n '$DMG' ] && [ '$GREETD' -lt '$DMG' ] && [ '$DMG' -lt '$GDM' ]" "setup.sh: dm-guard ellenőrzés a greetd után, a gdm3 kikapcsolása előtt"
-check "grep -q 'DM_OK\" = 1 ] && grep' '$R/setup.sh'" "gdm3 csak sikeres dm-guard után kapcsol ki"
-check "grep -q -- '--with-desktop) WITH_DESKTOP=1' '$R/setup.sh'" "setup.sh: --with-desktop kapcsoló az opcionális GNOME-hoz"
+check "[ -n '$DMG' ] && [ '$GREETD' -lt '$DMG' ] && [ '$DMG' -lt '$OTHER_DM' ]" "setup.sh: dm-guard ellenőrzés a greetd után, más DM kikapcsolása előtt"
+check "grep -q 'DM_OK\" = 1 ] && grep' '$R/setup.sh'" "más DM csak sikeres dm-guard után kapcsol ki"
 check "grep -q 'xdg-desktop-portal-gnome-' '$R/setup.sh' && grep -q 'xdg-desktop-portal-gnome-' '$R/config.sh'" "setup.sh és config.sh: nautilus portal-gnome nélkül"
-check "! grep -q '^ubuntu-desktop-minimal' '$R/packages.txt'" "packages.txt: nincs ubuntu-desktop-minimal alapból"
+check "! grep -qE '^(ubuntu-desktop-minimal|language-pack-|wsdd-server|wsdd$)' '$R/packages.txt'" "packages.txt: nincsenek Ubuntu-saját csomagok"
+check "grep -q '^locales' '$R/packages.txt' && grep -q '^wsdd2' '$R/packages.txt'" "packages.txt: locales és wsdd2 szerepel"
 
 echo "== 6. check (2.6)"
 C="$S/pi5-touch-home-check"
@@ -172,7 +176,7 @@ echo "== 7.2 Verzió: git HEAD / .build-version (config.sh)"
 python3 - "$R/config.sh" "$T/ver.py" <<'PY'
 import re, sys
 s = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r'python3 - "\$SRC" "\$APP/VERSION" <<\'EOF\'\n(.*?)\nEOF\n', s, re.S)
+m = re.search(r'python3 - "\$SRC" "\$APP/VERSION"(?: "\$STATE/app-installed")? <<\'EOF\'\n(.*?)\nEOF\n', s, re.S)
 open(sys.argv[2], "w", encoding="utf-8").write(m.group(1) + "\n")
 PY
 G="$T/vsrc"; mkdir -p "$G/src"

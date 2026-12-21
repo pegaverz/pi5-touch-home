@@ -47,12 +47,15 @@ def is_chromium_running():
         user = getpass.getuser()
     except (OSError, KeyError):
         user = ""
-    cmd = ["pgrep", "-u", user, "-x", "chrome"] if user else ["pgrep", "-x", "chrome"]
-    try:
-        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-        return r.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    for proc_name in ("chromium", "chrome"):
+        cmd = ["pgrep", "-u", user, "-x", proc_name] if user else ["pgrep", "-x", proc_name]
+        try:
+            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
 
 
 def preload_chromium(chrome_cmd):

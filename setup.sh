@@ -1,17 +1,21 @@
 #!/bin/bash
 # =====================================================================
-#  Pi5 Touch Home – teljes telepítő (friss Ubuntu Serverre)
-#  Alap: Ubuntu Server 64 bit (Pi 5), Pi Imagerrel írva (WiFi + SSH + felhasználó).
+#  Pi5 Touch Home – teljes telepítő (friss Raspberry Pi OS Lite 64-bitre)
+#  Alap: Raspberry Pi OS Lite 64-bit (Debian 13 trixie), Pi 5, Pi Imagerrel
+#        írva (WiFi + SSH + felhasználó).
 #
 #  Futtatás (a Pi-n, SSH-n keresztül):
-#     sudo bash ~/pi5-touch-home/setup.sh [--non-official-psu] [--with-desktop]
+#     sudo bash ~/pi5-touch-home/setup.sh [--non-official-psu]
 #
 #  Mit csinál:
-#   - packages.txt csomagjainak telepítése (labwc, greetd, waybar, stb.; --with-desktop: + GNOME)
-#   - Chromium (snap) és Waydroid (Android, opcionális)
+#   - Platform-ellenőrzés (Raspberry Pi 5, Debian 13 / Raspberry Pi OS, 64-bit)
+#   - Firmware biztonságos beállítása (kernel=kernel8.img, psi=1, cgroup memory,
+#     consoleblank=0; usb_max_current_enable=1 soha nem törlődik)
+#   - packages.txt csomagjainak telepítése (labwc, greetd, waybar, Chromium deb, stb.)
 #   - Pi5 Touch Home felület beállítása (config.sh)
-#   - automatikus belépés (greetd), NetworkManager, Bluetooth, SSH
-#  Többször is lefuttatható (idempotens).
+#   - Automatikus belépés (greetd), NetworkManager, Bluetooth, SSH
+#   - Waydroid tároló (trixie) és Android csomag telepítése (opcionális)
+#  Megszakítás után biztonságosan újrafuttatható (idempotens).
 # =====================================================================
 set -eEuo pipefail
 
@@ -24,15 +28,12 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 export DEBIAN_FRONTEND=noninteractive
 
 NON_OFFICIAL_PSU=0
-WITH_DESKTOP=0
 for arg in "$@"; do
     case "$arg" in
         --non-official-psu) NON_OFFICIAL_PSU=1 ;;
-        --with-desktop) WITH_DESKTOP=1 ;;
         -h|--help)
-            echo "Használat: sudo bash $0 [--non-official-psu] [--with-desktop]"
+            echo "Használat: sudo bash $0 [--non-official-psu]"
             echo "  --non-official-psu  beírja az usb_max_current_enable=1 sort a config.txt-be"
-            echo "  --with-desktop      telepíti a GNOME asztali környezetet is (ubuntu-desktop-minimal)"
             exit 0 ;;
         *) echo "Ismeretlen kapcsoló: $arg" >&2; exit 64 ;;
     esac
@@ -46,12 +47,35 @@ GREETD_CFG_EXISTED=0
 GREETD_CFG="${PTH_GREETD_CFG:-/etc/greetd/config.toml}"
 GREETD_CFG_BAK="${GREETD_CFG}.pth-bak"
 CLOUD_DISABLED_FILE="${PTH_CLOUD_DISABLED:-/etc/cloud/cloud-init.disabled}"
+WAYDROID_KEYRING="${PTH_WAYDROID_KEYRING:-/usr/share/keyrings/waydroid.gpg}"
+WAYDROID_SOURCES="${PTH_WAYDROID_SOURCES:-/etc/apt/sources.list.d/waydroid.sources}"
 
 log() { SETUP_STEP="$*"; echo -e "\n\e[1;32m==> $*\e[0m"; }
 warn() { echo -e "\e[1;33m!!  $*\e[0m"; }
 
+# Hálózati parancs újrapróbálása (3×), érthető magyar hibaüzenettel.
+retry_net() {
+    local desc="$1"
+    shift
+    local max=3 delay="${PTH_RETRY_DELAY:-5}" i=1 rc=1
+    while [ "$i" -le "$max" ]; do
+        if "$@"; then
+            return 0
+        else
+            rc=$?
+        fi
+        if [ "$i" -lt "$max" ]; then
+            warn "$desc sikertelen ($i/$max, kód: $rc) – újrapróbálás ${delay} mp múlva…"
+            sleep "$delay"
+        fi
+        i=$((i + 1))
+    done
+    echo "!! HIBA: $desc $max próbálkozás után sem sikerült – ellenőrizd az internetkapcsolatot." >&2
+    return "$rc"
+}
+
 # Félbeszakadt telepítés takarítása: csak a jelenlegi futás félkész lépéseit vonja vissza
-# (a /boot/firmware/config.txt és az usb_max_current_enable=1 soha nem törlődik).
+# (a /boot/firmware/config.txt, cmdline.txt és az usb_max_current_enable=1 soha nem törlődik).
 on_setup_err() {
     local line="$1" rc="$2" u
     trap - ERR
@@ -59,8 +83,8 @@ on_setup_err() {
     echo >&2
     echo "!! HIBA: a telepítés megszakadt ($SETUP_STEP, sor $line, kód $rc)." >&2
     rm -f "${GREETD_CFG}.tmp" \
-          /etc/netplan/90-pi5-touch-home-network-manager.yaml.tmp \
-          /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg.tmp 2>/dev/null
+          "${WAYDROID_KEYRING}.tmp" \
+          "${WAYDROID_SOURCES}.tmp" 2>/dev/null
     if [ "$GREETD_CFG_TOUCHED" = 1 ]; then
         if [ "$GREETD_CFG_EXISTED" = 1 ] && [ -f "$GREETD_CFG_BAK" ]; then
             mv -f "$GREETD_CFG_BAK" "$GREETD_CFG" 2>/dev/null &&
@@ -86,41 +110,88 @@ on_setup_err() {
 trap 'on_setup_err "$LINENO" "$?"' ERR
 
 # ---------------------------------------------------------------------
-# Hardver-ellenőrzés: kizárólag Raspberry Pi 5 támogatott.
-MODEL_FILE="${PTH_MODEL_FILE:-/proc/device-tree/model}"
-PI_MODEL=""
-if [ -r "$MODEL_FILE" ]; then
-    PI_MODEL="$(tr -d '\0\r\n' < "$MODEL_FILE" 2>/dev/null || true)"
-fi
-case "$PI_MODEL" in
-    *"Raspberry Pi 5"*)
-        log "Hardver ellenőrizve: $PI_MODEL"
-        ;;
-    *)
-        echo "HIBA: A Pi5 Touch Home kizárólag Raspberry Pi 5 számítógépen telepíthető." >&2
-        if [ -n "$PI_MODEL" ]; then
-            echo "Észlelt eszköz: $PI_MODEL" >&2
-        else
-            echo "Nem olvasható a modellfájl: $MODEL_FILE" >&2
-        fi
-        exit 1
-        ;;
-esac
+# Platform-ellenőrzés: Raspberry Pi 5 + Raspberry Pi OS / Debian 13 (trixie) + 64-bit.
+# Nem támogatott rendszeren módosítás előtt egyértelmű üzenettel megáll.
+check_target_platform() {
+    local model_file="${PTH_MODEL_FILE:-/proc/device-tree/model}"
+    local os_file="${PTH_OS_RELEASE:-/etc/os-release}"
+    local arch="${PTH_ARCH:-$(uname -m)}"
+    local pi_model="" os_id="" os_ver="" os_code="" os_pretty="" k v
+
+    if [ -r "$model_file" ]; then
+        pi_model="$(tr -d '\0\r\n' < "$model_file" 2>/dev/null || true)"
+    fi
+    case "$pi_model" in
+        *"Raspberry Pi 5"*) ;;
+        *)
+            echo "HIBA: A Pi5 Touch Home kizárólag Raspberry Pi 5 számítógépen telepíthető." >&2
+            if [ -n "$pi_model" ]; then
+                echo "Észlelt eszköz: $pi_model" >&2
+            else
+                echo "Nem olvasható a modellfájl: $model_file" >&2
+            fi
+            return 1 ;;
+    esac
+
+    case "$arch" in
+        aarch64|arm64) ;;
+        *)
+            echo "HIBA: A Pi5 Touch Home 64 bites (arm64 / aarch64) Raspberry Pi OS Lite rendszert igényel." >&2
+            echo "Észlelt architektúra: ${arch:-ismeretlen}" >&2
+            return 1 ;;
+    esac
+
+    if [ ! -r "$os_file" ]; then
+        echo "HIBA: Nem olvasható a rendszer-azonosító fájl ($os_file)." >&2
+        return 1
+    fi
+    while IFS='=' read -r k v; do
+        v="${v%$'\r'}"
+        v="${v#\"}"
+        v="${v%\"}"
+        v="${v#\'}"
+        v="${v%\'}"
+        case "$k" in
+            ID) os_id="${v,,}" ;;
+            VERSION_ID) os_ver="$v" ;;
+            VERSION_CODENAME) os_code="${v,,}" ;;
+            PRETTY_NAME) os_pretty="$v" ;;
+        esac
+    done < "$os_file"
+
+    if [ "$os_id" = "ubuntu" ] || [[ "${os_pretty,,}" == *ubuntu* ]]; then
+        echo "HIBA: A Pi5 Touch Home nem támogatja az Ubuntu rendszert." >&2
+        echo "Észlelt rendszer: ${os_pretty:-Ubuntu}" >&2
+        echo "Szükséges rendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie)." >&2
+        return 1
+    fi
+
+    if [ "$os_id" != "debian" ] || { [ "$os_ver" != "13" ] && [ "$os_code" != "trixie" ]; }; then
+        echo "HIBA: A Pi5 Touch Home kizárólag Raspberry Pi OS Lite 64-bit (Debian 13 trixie) rendszeren támogatott." >&2
+        echo "Észlelt rendszer: ${os_pretty:-ismeretlen} (ID=${os_id:-?}, VERSION_ID=${os_ver:-?}, codename=${os_code:-?})" >&2
+        return 1
+    fi
+
+    log "Platform ellenőrizve: $pi_model, ${os_pretty:-Debian 13 (trixie)}, $arch"
+    return 0
+}
+check_target_platform
 
 # ---------------------------------------------------------------------
 # A config.txt / cmdline.txt írása KIZÁRÓLAG a közös logikával (src/pth_fwcfg.py) történik:
-# zár → ideiglenes fájl → ellenőrzés → mentés → atomi csere + sync. Az usb_max_current_enable=1
-# sort SOHA nem töröljük (nem gyári / nem USB-PD tápnál enélkül a Pi 5 nem indul el).
+# zár → ideiglenes fájl → ellenőrzés → mentés → atomi csere + sync.
+# Az usb_max_current_enable=1 sort SOHA nem töröljük (nem gyári tápnál kötelező).
+# A bootloader EEPROM-hoz a telepítő SOHA nem nyúl.
 FWCFG="$SRC/src/pth_fwcfg.py"
 [ -f "$FWCFG" ] || { echo "!! Hiányzik: $FWCFG" >&2; exit 1; }
 CFG=/boot/firmware/config.txt
+CMDLINE=/boot/firmware/cmdline.txt
 if [ -f "$CFG" ]; then
     USB_ST="$(python3 "$FWCFG" usb-status "$CFG")"
     if [ "$USB_ST" = effective ]; then
         log "Nem gyári táp észlelve (usb_max_current_enable=1 jelen van és érvényes, megmarad)"
     elif [ "$NON_OFFICIAL_PSU" = 1 ]; then
         log "USB áramkorlát feloldása (usb_max_current_enable=1 az utolsó [all] részbe)"
-        # Csak hozzáír, semmit nem töröl; hiba esetén az eredeti config.txt változatlan marad
         python3 "$FWCFG" ensure-usb "$CFG" >/dev/null ||
             { echo "!! A config.txt írása nem sikerült – az eredeti változatlan. Telepítés leállítva." >&2; exit 1; }
         [ "$(python3 "$FWCFG" usb-status "$CFG")" = effective ] ||
@@ -129,6 +200,24 @@ if [ -f "$CFG" ]; then
         warn "Az usb_max_current_enable=1 szerepel a $CFG-ben, de Pi 5-ön NEM érvényes szekcióban ([pi4]/[cm4]…)."
         warn "Nem gyári tápnál futtasd újra: sudo bash $0 --non-official-psu"
     fi
+
+    # 4K lapméretű kernel (kernel8.img) – szükséges az Androidhoz (Waydroid);
+    # az usb_max_current_enable=1 a pth_fwcfg.py védelme miatt változatlan marad.
+    CUR_KERNEL="$(python3 "$FWCFG" get "$CFG" kernel 2>/dev/null || true)"
+    if [ "$CUR_KERNEL" != "kernel8.img" ]; then
+        log "4K-s kernel beállítása az Androidhoz (kernel=kernel8.img)"
+        python3 "$FWCFG" set "$CFG" kernel=kernel8.img >/dev/null ||
+            { echo "!! A config.txt (kernel=kernel8.img) írása sikertelen – az eredeti változatlan." >&2; exit 1; }
+    fi
+fi
+
+if [ -f "$CMDLINE" ]; then
+    # psi=1 (Android lmkd), consoleblank=0 (kijelző nem alhat el),
+    # cgroup_enable=memory + cgroup_memory=1 (a Pi OS alapból letiltja a memória-cgroupot)
+    for tok in psi=1 consoleblank=0 cgroup_enable=memory cgroup_memory=1; do
+        python3 "$FWCFG" cmdline-add "$CMDLINE" "$tok" >/dev/null ||
+            warn "A cmdline.txt nem módosult ($tok) – az eredeti változatlan"
+    done
 fi
 
 # A telepítő által kikapcsolt elemek listája (az uninstall csak ezeket állítja vissza)
@@ -140,107 +229,39 @@ record_change() {
     grep -qxF -- "$1" "$CHANGES_LIST" || echo "$1" >> "$CHANGES_LIST"
 }
 
-ensure_universe_repo() {
-    local apt_sources="${PTH_APT_SOURCES:-/etc/apt/sources.list}"
-    local apt_sources_d="${PTH_APT_SOURCES_D:-/etc/apt/sources.list.d}"
-    local files=() f
-    if [ -f "$apt_sources" ]; then
-        files+=("$apt_sources")
-    fi
-    if [ -d "$apt_sources_d" ]; then
-        for f in "$apt_sources_d"/*.list "$apt_sources_d"/*.sources; do
-            if [ -f "$f" ]; then
-                files+=("$f")
-            fi
-        done
-    fi
-    if [ "${#files[@]}" -gt 0 ] &&
-       grep -qE '^[[:space:]]*(deb|Components:).*\buniverse\b' "${files[@]}" 2>/dev/null; then
-        return 0
-    fi
-    echo "  Ubuntu universe tároló engedélyezése…"
-    if command -v add-apt-repository >/dev/null 2>&1; then
-        add-apt-repository -y universe >/dev/null 2>&1 && return 0
-    fi
-    if [ -f "$apt_sources_d/ubuntu.sources" ]; then
-        python3 - "$apt_sources_d/ubuntu.sources" <<'PY' && return 0
-import os, re, sys
-p = sys.argv[1]
-txt = open(p, encoding="utf-8").read()
-def add_u(m):
-    line = m.group(0)
-    return line if re.search(r'\buniverse\b', line) else line.rstrip() + " universe"
-new = re.sub(r'(?m)^Components:.*$', add_u, txt)
-if new != txt:
-    tmp = p + ".pth-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(new)
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, p)
-PY
-    fi
-    warn "Az Ubuntu universe tároló nem kapcsolható be automatikusan – ha a csomagtelepítés elbukik, engedélyezd kézzel."
-    return 0
-}
-
 # ---------------------------------------------------------------------
-log "1/8 Rendszer frissítése"
-# Friss image első indítása után a cloud-init (felhasználó, WiFi) és az unattended-upgrades
-# még futhat, és fogja a dpkg zárat: megvárjuk, különben az apt-get azonnal elbukna.
+log "1/7 Rendszer frissítése"
+# Friss Pi Imager image első indítása után a cloud-init (felhasználó, WiFi) és az
+# apt-daily-upgrade még futhat: megvárjuk, különben az apt-get azonnal elbukna.
 if command -v cloud-init >/dev/null 2>&1; then
     echo "  cloud-init befejezésére várás (legfeljebb 15 perc)…"
     timeout 900 cloud-init status --wait >/dev/null 2>&1 || true
 fi
 APT_LOCK_WAIT=(-o DPkg::Lock::Timeout=900)
-ensure_universe_repo
-if ! apt-get "${APT_LOCK_WAIT[@]}" update; then
-    echo "!! HIBA: a csomaglista frissítése sikertelen – ellenőrizd a hálózatot." >&2
-    exit 1
-fi
-if ! apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade; then
-    echo "!! HIBA: a teljes rendszerfrissítés sikertelen." >&2
-    exit 1
-fi
+retry_net "Csomaglista frissítése (apt)" \
+    apt-get "${APT_LOCK_WAIT[@]}" update
+retry_net "Teljes rendszerfrissítés (apt)" \
+    apt-get "${APT_LOCK_WAIT[@]}" -y full-upgrade
 CUR_TZ="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
 if [ -z "$CUR_TZ" ] || [ "$CUR_TZ" = "UTC" ] || [ "$CUR_TZ" = "Etc/UTC" ]; then
     timedatectl set-timezone Europe/Budapest || true
 fi
 
 # ---------------------------------------------------------------------
-log "2/8 Csomagok telepítése (packages.txt)"
+log "2/7 Csomagok és Chromium (deb) telepítése (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
 PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
 EXTRA_APT=""
-if [ "$WITH_DESKTOP" = 1 ]; then
-    PKGS="$PKGS ubuntu-desktop-minimal"
-elif ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
+if ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
     # A nautilus ajánlja az xdg-desktop-portal-gnome csomagot, ami behúzná a gnome-shell/gdm3-at.
     EXTRA_APT="xdg-desktop-portal-gnome-"
 fi
 # shellcheck disable=SC2086  # szándékos szóbontás: a csomaglista elemei külön argumentumok
-if ! apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT; then
-    echo "!! HIBA: a packages.txt csomagjainak telepítése sikertelen – a telepítés megállt." >&2
-    exit 1
-fi
-
-log "3/8 Chromium"
-# Minimális image-en a snapd hiányozhat: telepítjük és elindítjuk a socketjét
-if ! command -v snap >/dev/null 2>&1; then
-    echo "  snapd telepítése…"
-    if ! apt-get "${APT_LOCK_WAIT[@]}" -y install snapd; then
-        echo "!! HIBA: a snapd telepítése sikertelen (a Chromiumhoz szükséges)." >&2
-        exit 1
-    fi
-fi
-systemctl enable --now snapd.socket >/dev/null 2>&1 || true
-# Friss image-en a snapd első indításkori „seed” folyamata még tarthat
-timeout 600 snap wait system seed.loaded >/dev/null 2>&1 || true
-snap list chromium >/dev/null 2>&1 || snap install chromium
+retry_net "Csomagok telepítése (packages.txt)" \
+    apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT
 
 # ---------------------------------------------------------------------
-log "4/8 Érintőfelület beállítása (config.sh)"
+log "3/7 Érintőfelület beállítása (config.sh)"
 # Külön fájlban, hogy önmagában is bármikor újrafuttatható legyen:
 #   sudo bash ~/pi5-touch-home/config.sh
 CLOUD_DISABLED_BEFORE=0
@@ -252,13 +273,6 @@ if [ "$CLOUD_DISABLED_BEFORE" = 0 ] && [ -f "$CLOUD_DISABLED_FILE" ]; then
     SETUP_CREATED_CLOUD_DISABLED=1
 fi
 
-# Képernyő nem alhat el (érintésre sok kijelző nem ébred)
-CMDLINE=/boot/firmware/cmdline.txt
-if [ -f "$CMDLINE" ]; then
-    # mentéssel, ideiglenes fájlba, ellenőrzés után atomi cserével (egysoros fájlt vár)
-    python3 "$FWCFG" cmdline-add "$CMDLINE" consoleblank=0 >/dev/null ||
-        warn "A cmdline.txt nem módosult (consoleblank=0) – az eredeti változatlan"
-fi
 for t in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
     if [ "$(systemctl is-enabled "$t" 2>/dev/null)" != masked ]; then
         systemctl mask "$t" && { SETUP_MASKED_UNITS+=("$t"); record_change "mask $t"; }
@@ -286,12 +300,17 @@ def _greeter_user(fallback):
             pass
     return fallback
 
+def _agreety_cmd():
+    for cand in ("/usr/sbin/agreety", "/usr/bin/agreety"):
+        if os.path.exists(cand):
+            return f"{cand} --cmd /bin/sh"
+    return "/opt/pi5-touch-home/start-session"
+
 prefix_parts = []
 if not _has_section(txt, "terminal"):
     prefix_parts.append("[terminal]\nvt = 7\n")
 if not _has_section(txt, "default_session"):
-    cmd = "agreety --cmd /bin/sh" if os.path.exists("/usr/bin/agreety") else "/opt/pi5-touch-home/start-session"
-    prefix_parts.append(f'[default_session]\ncommand = "{cmd}"\nuser = "{_greeter_user(user)}"\n')
+    prefix_parts.append(f'[default_session]\ncommand = "{_agreety_cmd()}"\nuser = "{_greeter_user(user)}"\n')
 
 if prefix_parts:
     txt = "\n".join(prefix_parts) + ("\n" + txt.lstrip("\n") if txt.strip() else "")
@@ -322,17 +341,15 @@ EOF
 }
 
 # ---------------------------------------------------------------------
-log "5/8 Automatikus bejelentkezés (greetd), GDM ki"
-if [ -f /etc/greetd/config.toml ]; then
+log "4/7 Automatikus bejelentkezés (greetd)"
+if [ -f "$GREETD_CFG" ]; then
     GREETD_CFG_EXISTED=1
-    cp -p /etc/greetd/config.toml "$GREETD_CFG_BAK"
+    cp -p "$GREETD_CFG" "$GREETD_CFG_BAK"
 fi
 GREETD_CFG_TOUCHED=1
-write_greetd_config /etc/greetd/config.toml "$U"
-# --force: a display-manager.service alias már a gdm3-ra mutathat (sima enable ilyenkor elbukik).
-# A /etc/X11/default-display-manager és a debconf alapérték is a greetd legyen, különben egy
-# későbbi gdm3-frissítés postinst-je visszaírja az aliast. (A config.sh a dm-guard apt-hookot is
-# telepíti, és újra ellenőrzi ugyanezt.)
+write_greetd_config "$GREETD_CFG" "$U"
+# --force: ha egy másik display manager (pl. lightdm/gdm3) már lefoglalta a display-manager.service
+# aliast, a sima enable elbukna. A /etc/X11/default-display-manager és a debconf is a greetd legyen.
 systemctl enable --force greetd
 install -d -m 755 /etc/X11
 printf '%s\n' /usr/sbin/greetd > /etc/X11/default-display-manager
@@ -341,8 +358,6 @@ if grep -q 'greetd/daemon_name' <<< "$GREETD_DC"; then
     echo "greetd shared/default-x-display-manager select greetd" | debconf-set-selections || true
 fi
 systemctl set-default graphical.target
-# Közös ellenőrzés a root segéddel (ugyanaz a logika, mint az apt-hookban és a config.sh-ban):
-# alias, default-display-manager, debconf; az eredmény a display-manager.log-ba is bekerül
 DM_OK=1
 DM_RES="$(/opt/pi5-touch-home/pi5-touch-home-root dm-guard setup 2>&1)" || DM_OK=0
 case "$DM_RES" in
@@ -350,79 +365,90 @@ case "$DM_RES" in
     *) DM_OK=0 ;;
 esac
 [ "$DM_OK" = 1 ] || warn "A greetd display manager beállítása nem ellenőrizhető: $DM_RES"
-# A gdm3 csak a greetd sikeres beállítása után kapcsol ki (különben félbeszakadt
-# telepítésnél nem maradna grafikus belépő)
-if [ "$DM_OK" = 1 ] && grep -qF '/opt/pi5-touch-home/start-session' /etc/greetd/config.toml &&
+if [ "$DM_OK" = 1 ] && grep -qF '/opt/pi5-touch-home/start-session' "$GREETD_CFG" &&
    [ "$(systemctl is-enabled greetd 2>/dev/null)" = enabled ]; then
     GREETD_CFG_TOUCHED=0
     rm -f "$GREETD_CFG_BAK"
-    if systemctl cat gdm3.service >/dev/null 2>&1; then
-        systemctl disable gdm3 2>/dev/null || true
-    fi
+    for other_dm in gdm3 lightdm sddm; do
+        if systemctl cat "${other_dm}.service" >/dev/null 2>&1; then
+            systemctl disable "${other_dm}" 2>/dev/null || true
+        fi
+    done
 else
-    if systemctl cat gdm3.service >/dev/null 2>&1; then
-        warn "A greetd beállítása nem ellenőrizhető – a gdm3 bekapcsolva marad"
-    fi
+    warn "A greetd beállítása nem ellenőrizhető – ellenőrizd: sudo pi5-touch-home-check"
 fi
 
 # ---------------------------------------------------------------------
-log "6/8 WiFi átadása a NetworkManagernek (újraindítás után él)"
-# A netplan a fájlokat ábécérendben fésüli össze, a későbbi felülír: a 90- előtag miatt a
-# Pi Imager / cloud-init 50-cloud-init.yaml fájlja után jön, így a globális renderer a
-# NetworkManager lesz (a 01- előtagot a 50-cloud-init.yaml felülírhatta). A WiFi
-# hozzáférési adatai a 50-cloud-init.yaml-ban maradnak – azt nem töröljük.
-NP_NEW=/etc/netplan/90-pi5-touch-home-network-manager.yaml
-NP_OLD=/etc/netplan/01-network-manager-all.yaml
-printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > "$NP_NEW.tmp"
-chmod 600 "$NP_NEW.tmp"
-mv -f "$NP_NEW.tmp" "$NP_NEW"
-NP_OLD_SAVED=""
-if [ -f "$NP_OLD" ] && [ "$(tr -d '[:space:]' < "$NP_OLD")" = "network:version:2renderer:NetworkManager" ]; then
-    mv -f "$NP_OLD" "$NP_OLD.pi5-touch-home-old"; NP_OLD_SAVED=1   # a korábbi saját fájl
-fi
-chmod 600 /etc/netplan/*.yaml
-if ! netplan generate; then
-    warn "A netplan beállítás hibás – visszaállítás, a hálózat a régi módon marad"
-    rm -f "$NP_NEW"
-    [ -z "$NP_OLD_SAVED" ] || mv -f "$NP_OLD.pi5-touch-home-old" "$NP_OLD"
-    netplan generate || true
-else
-    rm -f "$NP_OLD.pi5-touch-home-old"
-    if grep -lE '^[[:space:]]+renderer:[[:space:]]*networkd' /etc/netplan/*.yaml 2>/dev/null | grep -qv "$NP_NEW"; then
-        warn "Egy másik netplan fájl eszközszinten networkd-t ír elő (renderer: networkd) – az az eszköz"
-        warn "a networkd-nél marad. Ellenőrizd: sudo grep -n renderer /etc/netplan/*.yaml"
-    fi
-fi
-mkdir -p /etc/cloud/cloud.cfg.d
-echo 'network: {config: disabled}' > /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg.tmp
-mv -f /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg.tmp /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
+log "5/7 Hálózat (NetworkManager)"
+# A Raspberry Pi OS Lite alapból NetworkManagert használ (nem írjuk felül az /etc/netplan fájlokat).
+systemctl enable NetworkManager.service >/dev/null 2>&1 || true
 if [ "$(systemctl is-enabled systemd-networkd-wait-online.service 2>/dev/null)" = enabled ]; then
     systemctl disable systemd-networkd-wait-online.service 2>/dev/null &&
         record_change "disable systemd-networkd-wait-online.service"
 fi
 
 # ---------------------------------------------------------------------
-log "7/8 Bluetooth, SSH"
+log "6/7 Bluetooth, SSH"
 systemctl enable bluetooth
 systemctl enable ssh 2>/dev/null || systemctl enable ssh.socket || true
 
 # ---------------------------------------------------------------------
-log "8/8 Waydroid (Android – opcionális)"
-PS="$(getconf PAGESIZE)"
-if [ "$PS" != "4096" ]; then
-    warn "A kernel lapmérete $PS – a Waydroidhoz 4096 kell. Az Android nem fog elindulni ezzel a kernellel."
-fi
-# Csak az Ubuntu tárolóból (universe); külső „curl | bash” telepítő nem fut rootként.
+# Waydroid tároló hozzáadása Debian 13 (trixie) rendszerhez (GPG + deb822, curl | bash nélkül)
+setup_waydroid_repo() {
+    local keyring="${1:-$WAYDROID_KEYRING}"
+    local sources="${2:-$WAYDROID_SOURCES}"
+    local gpg_url="${PTH_WAYDROID_GPG_URL:-https://repo.waydro.id/waydroid.gpg}"
+    local repo_url="${PTH_WAYDROID_REPO_URL:-https://repo.waydro.id/}"
+    install -d -m 755 "$(dirname "$keyring")" "$(dirname "$sources")"
+
+    download_waydroid_key() {
+        rm -f "${keyring}.tmp"
+        curl -fsSL --connect-timeout 15 --max-time 60 "$gpg_url" -o "${keyring}.tmp" || return 1
+        # Ellenőrzés: nem üres és OpenPGP kulcs (nem HTML hibaoldal)
+        python3 - "${keyring}.tmp" <<'PY' || return 1
+import sys
+data = open(sys.argv[1], "rb").read()
+if len(data) < 64:
+    sys.exit(1)
+if not (data.startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----") or (data[0] & 0x80) != 0):
+    sys.exit(1)
+PY
+    }
+
+    if ! retry_net "Waydroid GPG kulcs letöltése" download_waydroid_key; then
+        rm -f "${keyring}.tmp"
+        return 1
+    fi
+    chmod 644 "${keyring}.tmp"
+    mv -f "${keyring}.tmp" "$keyring"
+
+    cat > "${sources}.tmp" <<EOF
+Types: deb
+URIs: $repo_url
+Suites: trixie
+Components: main
+Signed-By: $keyring
+EOF
+    chmod 644 "${sources}.tmp"
+    mv -f "${sources}.tmp" "$sources"
+    return 0
+}
+
+log "7/7 Waydroid (Android – opcionális)"
 WAYDROID_OK=1
 if ! dpkg -s waydroid >/dev/null 2>&1; then
-    if ! apt-get "${APT_LOCK_WAIT[@]}" -y install waydroid; then
+    if ! setup_waydroid_repo; then
         WAYDROID_OK=0
-        warn "A waydroid csomag nem telepíthető az Ubuntu tárolóból (universe bekapcsolva?)."
-        warn "Az Android kimarad; később: sudo apt install waydroid && sudo bash $SRC/android.sh"
+        warn "A Waydroid tároló (trixie) nem állítható be – az Android most kimarad."
+        warn "Később újrafuttatható: sudo bash $0"
+    elif ! retry_net "Waydroid csomaglista frissítése" apt-get "${APT_LOCK_WAIT[@]}" update ||
+         ! retry_net "Waydroid csomag telepítése" apt-get "${APT_LOCK_WAIT[@]}" -y install waydroid; then
+        WAYDROID_OK=0
+        warn "A waydroid csomag nem telepíthető a trixie tárolóból."
+        warn "Az Android kimarad; később: sudo bash $0"
     fi
 fi
-# A waydroid-container csak telepített Android mellett fut (valódi system.img +
-# vendor.img képfájlok alapján; a /var/lib/pi5-touch-home/android jelölő ehhez igazodik).
+
 android_images_present() {
     local d cfg_dir=""
     if [ -f /var/lib/waydroid/waydroid.cfg ]; then
@@ -436,20 +462,91 @@ android_images_present() {
     done
     return 1
 }
-if [ "$WAYDROID_OK" = 1 ] && ! android_images_present; then
-    if ! waydroid init -s GAPPS; then
-        warn "Waydroid init nem sikerült – később offline (sudo bash $SRC/android.sh) vagy a Waydroid telepítőjével"
+
+# Waydroid rendszerszintű hálózati és leállítási beállításai (a waydroid csomag
+# telepítése után: sysctl ip_forward, iptables-nft PATH drop-in, lxc-unfreeze, lxc-net ki)
+configure_waydroid_host() {
+    install -d /etc/sysctl.d /etc/systemd/system/waydroid-container.service.d
+    cat > /etc/sysctl.d/99-pi5-touch-home-waydroid.conf <<'EOF'
+# Pi5 Touch Home: Waydroid NAT hálózat továbbítása
+net.ipv4.ip_forward = 1
+EOF
+    chmod 644 /etc/sysctl.d/99-pi5-touch-home-waydroid.conf
+    sysctl -p /etc/sysctl.d/99-pi5-touch-home-waydroid.conf >/dev/null 2>&1 || true
+
+    cat > /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf <<'EOF'
+[Service]
+Environment="PATH=/opt/pi5-touch-home/waydroid-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStop=/bin/sh -c 'lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true'
+EOF
+    chmod 644 /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf
+    systemctl daemon-reload >/dev/null 2>&1 || true
+
+    for u in lxc-net.service lxc.service lxc-monitord.service lxcfs.service; do
+        if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" = enabled ] ||
+           systemctl is-active -q "$u" 2>/dev/null; then
+            systemctl disable --now "$u" >/dev/null 2>&1 &&
+                record_change "disable $u"
+        fi
+    done
+}
+
+install_android_init_once_service() {
+    local target_user="$1"
+    local state_dir="${2:-/var/lib/pi5-touch-home}"
+    local unit_file="${3:-/etc/systemd/system/pi5-touch-home-android-init.service}"
+    install -d -m 755 "$state_dir" "$(dirname "$unit_file")"
+    printf '%s\n' "$target_user" > "$state_dir/android-init-pending"
+    chmod 644 "$state_dir/android-init-pending"
+    cat > "$unit_file" <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: egyszeri Android (Waydroid) befejezes 4K kernelre valtas utan
+ConditionPathExists=/var/lib/pi5-touch-home/android-init-pending
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pi5-touch-home/android-init-once.sh
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "$unit_file"
+    if command -v systemctl >/dev/null 2>&1 && [ "$unit_file" = "/etc/systemd/system/pi5-touch-home-android-init.service" ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl enable pi5-touch-home-android-init.service >/dev/null 2>&1 || true
+    fi
+}
+
+if [ "$WAYDROID_OK" = 1 ]; then
+    configure_waydroid_host
+fi
+
+PS="$(getconf PAGESIZE)"
+if [ "$PS" != "4096" ]; then
+    if [ "$WAYDROID_OK" = 1 ] && ! android_images_present; then
+        install_android_init_once_service "$U"
+        echo "  A futó kernel lapmérete $PS (a kernel=kernel8.img újraindítás után lép életbe)."
+        echo "  Újraindítás után az Android képfájljai maguktól letöltődnek (egyszeri háttérszolgáltatás, kézi lépés nélkül)."
+    else
+        warn "A jelenleg futó kernel lapmérete $PS (a kernel=kernel8.img a következő újraindítás után lép életbe)."
+    fi
+elif [ "$WAYDROID_OK" = 1 ] && ! android_images_present; then
+    if ! retry_net "Waydroid Android képfájlok letöltése (waydroid init -s GAPPS)" waydroid init -s GAPPS; then
+        warn "Waydroid init nem sikerült – később offline (sudo bash $SRC/android.sh) vagy újrafuttatással pótolható."
     fi
 fi
+
 if android_images_present; then
     if [ ! -f /var/lib/pi5-touch-home/android ]; then
         install -d /var/lib/pi5-touch-home
         date +%F > /var/lib/pi5-touch-home/android
     fi
-    rm -f /var/lib/pi5-touch-home/waydroid-tuned
+    rm -f /var/lib/pi5-touch-home/android-init-pending /var/lib/pi5-touch-home/waydroid-tuned
     SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
-    # Ugyanaz a feltétel, mint a config.sh-ban: D-Bus aktiválásnál első használatkor indul
-    # (gyorsabb boot), különben marad a rendszerindításkori indulás.
+    runuser -u "$U" -- env HOME="$H" python3 /opt/pi5-touch-home/android.py ensure-desktops "$H" >/dev/null 2>&1 || true
     if [ -f /usr/share/dbus-1/system-services/id.waydro.Container.service ]; then
         if [ "$(systemctl is-enabled waydroid-container 2>/dev/null)" = enabled ]; then
             systemctl disable waydroid-container 2>/dev/null &&

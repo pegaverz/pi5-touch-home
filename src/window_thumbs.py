@@ -42,8 +42,12 @@ def thumbs_dir(home_dir=None):
     return os.path.join(home, THUMBS_SUBDIR)
 
 
-def thumb_key(app_id="", android_pkg=""):
-    """Stabil, kisbetűs kulcs egy ablakhoz vagy Android csomaghoz."""
+def thumb_key(app_id="", android_pkg="", identifier=""):
+    """Stabil, kisbetűs kulcs egy ablakhoz vagy Android csomaghoz.
+
+    Ha `identifier` (ext-foreign-toplevel) adott és nem Android, két azonos appú
+    ablak (pl. két Chromium) külön előnézeti képet kap.
+    """
     pkg = str(android_pkg or "").strip().lower()
     if pkg:
         return f"android:{pkg}"
@@ -52,6 +56,9 @@ def thumb_key(app_id="", android_pkg=""):
         p = aid.split(".", 1)[1].strip()
         if p:
             return f"android:{p}"
+    ident = str(identifier or "").strip().lower()
+    if ident and aid:
+        return f"win:{aid}:{ident}"
     return f"win:{aid}" if aid else ""
 
 
@@ -59,7 +66,7 @@ def thumb_path(key, home_dir=None):
     k = str(key or "").strip()
     if not k:
         return ""
-    h = hashlib.sha1(k.encode("utf-8")).hexdigest()[:16]
+    h = hashlib.sha1(k.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     return os.path.join(thumbs_dir(home_dir=home_dir), f"{h}.png")
 
 
@@ -215,11 +222,16 @@ def _save_tmp_if_valid(tmp_path, final_path, key):
 
 
 def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=None,
-                   crop_geom=None):
+                   crop_geom=None, allow_screen_fallback=True):
     """Szinkron pillanatkép-rögzítés egy ablakról (háttérszálból hívandó).
 
-    Elsőként `grim -T <ext_identifier>`-t próbál (bármely látható/háttér/lerakott ablakra
-    működik), majd aktív ablaknál opcionális képernyő-kivágás tartalékot.
+    Sorrend:
+      1. Közvetlen Wayland ext-image-copy-capture (`toplevels.capture_toplevel_png`) –
+         bármely látható, háttérben lévő vagy lerakott ablakra működik `grim 1.4` alatt is.
+      2. `grim -T <ext_identifier>` tartalék (ha újabb grim van fenn).
+      3. Aktív ablak elhagyásakor képernyő-kivágás vagy teljes képernyő (`grim`), hogy
+         mindig valódi kép maradjon a kártyán, ne színes tartalék (csak ha
+         `allow_screen_fallback=True`, azaz nincs nyitva a képernyő-billentyűzet).
     """
     k = str(key or "").strip()
     if not k or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -230,11 +242,39 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
     final_path = thumb_path(k, home_dir=home_dir)
     ident = str(identifier or "").strip() or _resolve_identifier(app_id)
 
+    def _run_wayland_capture():
+        if pth_toplevels is None or not hasattr(pth_toplevels, "capture_toplevel_png"):
+            return ""
+        if not ident and not app_id:
+            return ""
+        fd, tmp = tempfile.mkstemp(prefix=".th.", suffix=".png", dir=d)
+        os.close(fd)
+        try:
+            ok = pth_toplevels.capture_toplevel_png(
+                tmp,
+                app_id=app_id,
+                identifier=ident,
+                scale=float(CAPTURE_SCALE),
+                timeout=1.5,
+            )
+            if ok:
+                res = _save_tmp_if_valid(tmp, final_path, k)
+                if res:
+                    return res
+        except (OSError, ValueError, RuntimeError):
+            pass
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        return ""
+
     def _run_grim(args):
         fd, tmp = tempfile.mkstemp(prefix=".th.", suffix=".png", dir=d)
         os.close(fd)
         try:
-            r = subprocess.run(
+            r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 ["grim", *args, tmp],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -254,20 +294,29 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
             pass
         return ""
 
+    res = _run_wayland_capture()
+    if res:
+        return res
+
     if ident:
         res = _run_grim(["-T", ident, "-s", CAPTURE_SCALE, "-l", "1"])
         if res:
             return res
 
-    if is_active and crop_geom:
-        res = _run_grim(["-s", CAPTURE_SCALE, "-l", "1", "-g", str(crop_geom)])
+    if is_active and allow_screen_fallback:
+        if crop_geom:
+            res = _run_grim(["-s", CAPTURE_SCALE, "-l", "1", "-g", str(crop_geom)])
+            if res:
+                return res
+        res = _run_grim(["-s", CAPTURE_SCALE, "-l", "1"])
         if res:
             return res
     return ""
 
 
 def capture_window_async(key, app_id=None, identifier=None, is_active=False,
-                         on_done=None, home_dir=None, crop_geom=None):
+                         on_done=None, home_dir=None, crop_geom=None,
+                         allow_screen_fallback=True):
     """Nem blokkoló, deduplikált háttérszálas pillanatkép-rögzítés."""
     k = str(key or "").strip()
     if not k or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -283,6 +332,7 @@ def capture_window_async(key, app_id=None, identifier=None, is_active=False,
             path = capture_window(
                 k, app_id=app_id, identifier=identifier,
                 is_active=is_active, home_dir=home_dir, crop_geom=crop_geom,
+                allow_screen_fallback=allow_screen_fallback,
             )
         finally:
             with _lock:
@@ -313,8 +363,43 @@ def delete_thumb(key, home_dir=None):
             pass
 
 
-def prune_thumbs(live_keys, home_dir=None):
-    """Törli az elárvult pillanatképeket, amelyekhez már nincs futó ablak."""
+def delete_window_thumbs(win_or_ref, also_plain=False, home_dir=None):
+    """Azonnal törli egy bezárt ablak azonosítós (és opcionálisan app_id alapú) előnézetét."""
+    if not isinstance(win_or_ref, dict):
+        return 0
+    removed = 0
+    aid = str(win_or_ref.get("app_id") or "").strip()
+    pkg = str(win_or_ref.get("android_pkg") or "").strip()
+    ident = str(win_or_ref.get("identifier") or "").strip()
+    keys = []
+    if ident and aid:
+        keys.append(thumb_key(app_id=aid, android_pkg=pkg, identifier=ident))
+    if also_plain or not ident:
+        k_plain = thumb_key(app_id=aid, android_pkg=pkg)
+        if k_plain:
+            keys.append(k_plain)
+    seen = set()
+    for k in keys:
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        p = thumb_path(k, home_dir=home_dir)
+        existed = bool(p and os.path.isfile(p))
+        delete_thumb(k, home_dir=home_dir)
+        if existed:
+            removed += 1
+    return removed
+
+
+STALE_TMP_S = 600.0  # 10 percnél régebbi elárvult .th.* ideiglenes fájlok takarítása
+
+
+def prune_thumbs(live_keys, home_dir=None, stale_tmp_s=STALE_TMP_S, now=None):
+    """Törli az elárvult pillanatképeket, amelyekhez már nincs futó ablak.
+
+    A ponttal kezdődő ideiglenes fájlokat (pl. folyamatban lévő `.th.*.png`) kihagyja,
+    kivéve a `stale_tmp_s`-nél régebbi elárvult `.th.*` fájlokat.
+    """
     keep_names = set()
     for k in (live_keys or ()):
         ks = str(k or "").strip()
@@ -323,12 +408,23 @@ def prune_thumbs(live_keys, home_dir=None):
     d = thumbs_dir(home_dir=home_dir)
     if not os.path.isdir(d):
         return 0
+    now_ts = time.time() if now is None else float(now)
     removed = 0
     try:
         for fn in os.listdir(d):
+            full = os.path.join(d, fn)
+            if fn.startswith("."):
+                if fn.startswith(".th.") and stale_tmp_s is not None:
+                    try:
+                        if (now_ts - os.stat(full).st_mtime) >= float(stale_tmp_s):
+                            os.unlink(full)
+                            removed += 1
+                    except OSError:
+                        pass
+                continue
             if fn.endswith(".png") and fn not in keep_names:
                 try:
-                    os.unlink(os.path.join(d, fn))
+                    os.unlink(full)
                     removed += 1
                 except OSError:
                     pass
@@ -376,7 +472,13 @@ def get_mru_ts(key):
 def entry_thumb_key(entry):
     if not entry:
         return ""
-    return thumb_key(entry.get("app_id") or "", entry.get("android_pkg") or "")
+    if entry.get("is_pair") and entry.get("thumb_key"):
+        return str(entry["thumb_key"])
+    return thumb_key(
+        entry.get("app_id") or "",
+        entry.get("android_pkg") or "",
+        identifier=entry.get("identifier") or "",
+    )
 
 
 def sort_entries_mru(entries, mru_map=None):

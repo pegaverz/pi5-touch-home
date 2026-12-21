@@ -211,7 +211,6 @@ def cached_icon_path(url, cache_root=None, min_px=MIN_RASTER_PX):
 def find_local_webapp_icon(url, extra_icon_dirs=(), min_px=MIN_RASTER_PX, desktop_id="", icon_path=""):
     """Megkeresi a Chromium vagy tiles-sync legalább min_px-es helyi PNG/SVG ikonját."""
     hicolor = os.path.expanduser("~/.local/share/icons/hicolor")
-    snap_hicolor = os.path.expanduser("~/snap/chromium/current/.local/share/icons/hicolor")
     opt_icons = "/opt/pi5-touch-home/icons"
 
     if icon_path and os.path.isfile(icon_path):
@@ -221,11 +220,10 @@ def find_local_webapp_icon(url, extra_icon_dirs=(), min_px=MIN_RASTER_PX, deskto
     did = str(desktop_id or "").strip()
     if did.startswith("chrome-"):
         stem = did.removesuffix(".desktop")
-        for hc in (hicolor, snap_hicolor):
-            for sz in ("512x512", "256x256", "128x128", "96x96"):
-                cand = os.path.join(hc, sz, "apps", f"{stem}.png")
-                if is_sharp_raster(cand, min_px=min_px):
-                    return cand
+        for sz in ("512x512", "256x256", "128x128", "96x96"):
+            cand = os.path.join(hicolor, sz, "apps", f"{stem}.png")
+            if is_sharp_raster(cand, min_px=min_px):
+                return cand
         for d in (opt_icons, *extra_icon_dirs):
             cand = os.path.join(d, f"{stem}.png")
             if is_sharp_raster(cand, min_px=min_px):
@@ -471,6 +469,7 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, a
 
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
+            _ = newurl
             return None
 
     _NET_STATE.last_err = False
@@ -483,7 +482,7 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, a
     for _ in range(_MAX_REDIRECTS + 1):
         if not _url_allowed(cur_url, allow_local=allow_local):
             return None, "", cur_url
-        req = urllib.request.Request(cur_url, headers=headers)
+        req = urllib.request.Request(cur_url, headers=headers)  # noqa: S310  # _url_allowed() ellenőrzi a http/https sémát és IP-t
         try:
             with opener.open(req, timeout=timeout) as resp:
                 ctype = resp.headers.get("Content-Type", "") or ""

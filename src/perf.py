@@ -118,7 +118,7 @@ def run_benchmark(app, timings):
     pages = [
         "settings", "ds:megjelenes", "ds:kijelzo", "ds:kijelzo/felbontas", "ds:hang",
         "ds:halozat", "ds:halozat/wifi", "ds:halozat/bluetooth", "ds:kezdolap",
-        "ds:android", "ds:android/alkalmazasok", "ds:android/gyari",
+        "ds:android", "ds:android/gyari",
         "ds:szolgaltatasok", "ds:szolgaltatasok/bemondasok", "ds:szolgaltatasok/smb",
         "ds:szolgaltatasok/vnc", "ds:szolgaltatasok/ssh",
         "ds:hely_ido", "ds:hely_ido/hely", "ds:hely_ido/idozona",
@@ -295,7 +295,7 @@ def run_benchmark(app, timings):
             if (now - st["t0"]) * 1000.0 < dur_ms + 60:
                 return True
             tk = st["ticks"]
-            dts = [(b - a) * 1000.0 for a, b in zip(tk, tk[1:])]
+            dts = [(b - a) * 1000.0 for a, b in zip(tk, tk[1:], strict=False)]
             span = tk[-1] - tk[0]
             results["transitions"].append({
                 "label": label,

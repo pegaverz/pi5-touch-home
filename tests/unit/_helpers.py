@@ -103,20 +103,44 @@ def posix(path):
     return f"/{m.group(1).lower()}/{m.group(2)}" if m else p
 
 
+# U-01: RootSandbox a szkript MÁSOLATÁBAN cseréli ki a PATH és zoneinfo útvonalakat,
+# és mock runuser/smbpasswd binárist tesz self.bin-be, így EUID=0 alatt is izolált.
+EUID0_SANDBOX_BLOCKED = False
+
+
+def needs_nonroot_sandbox(obj):
+    return obj
+
+
 class RootSandbox:
     """A root segéd másolata ideiglenes mappában, a rendszerútvonalak homokozóra cserélve.
 
     subs: {sorkezdő változónév: új érték} (pl. {"STATE": "/tmp/x"}) és
     raw: [(régi szöveg, új szöveg)] egyszerű cserék. A bin/ mappába tett hamis
-    programok (és egy python3 burkoló) a PATH elejére kerülnek."""
+    programok (és egy python3 burkoló) EUID=0 alatt is a PATH elejére kerülnek.
+    Az éles pi5-touch-home-root fix PATH-ját és környezettörlését SOHA nem módosítjuk."""
 
     def __init__(self, subs=None, raw=None):
         self.bash = find_bash()
         self.dir = tempfile.mkdtemp(prefix="pth-unit-root-")
         self.bin = os.path.join(self.dir, "bin")
+        self.zoneinfo = os.path.join(self.dir, "zoneinfo")
         os.makedirs(self.bin)
+        for tz in ("Europe/Budapest", "UTC", "Etc/GMT+1", "America/Argentina/Buenos_Aires"):
+            tzp = os.path.join(self.zoneinfo, tz)
+            os.makedirs(os.path.dirname(tzp), exist_ok=True)
+            with open(tzp, "wb") as f:
+                f.write(b"TZif2")
         with open(ROOT_HELPER, encoding="utf-8") as f:
             text = f.read()
+        # Másolatban: EUID=0 esetén is a homokozó bin/ mappája maradjon elöl
+        text = text.replace(
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            f'PATH="{posix(self.bin)}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
+            1,
+        )
+        # Másolatban: izolált zoneinfo
+        text = text.replace("/usr/share/zoneinfo", posix(self.zoneinfo))
         for var, val in (subs or {}).items():
             text, n = re.subn(rf"(?m)^{re.escape(var)}=.*$", f"{var}={val}", text, count=1)
             if n != 1:
@@ -132,6 +156,18 @@ class RootSandbox:
         # a root segéd törli a PYTHON* változókat, az UTF-8 kimenetet ezért a burkoló kéri
         self.add_bin("python3",
                      f'#!/bin/sh\nPYTHONUTF8=1 exec "{sys.executable.replace(chr(92), "/")}" "$@"\n')
+        # Alap mock runuser / smbpasswd (a tesztek felülírhatják saját add_bin hívással)
+        self.add_bin("runuser", """#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -u) shift 2 ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
+exec "$@"
+""")
+        self.add_bin("smbpasswd", "#!/bin/sh\ncat >/dev/null 2>&1 || true\nexit 0\n")
 
     def path(self, *parts):
         return os.path.join(self.dir, *parts)

@@ -56,10 +56,10 @@ IDLE_EXIT_S = 300.0
 STATE_CHECK_S = 5.0
 
 if getattr(os, "geteuid", lambda: 1000)() != 0 and os.environ.get("PTH_TEST"):
-    SOCK_PATH = os.environ.get("PTH_WD_SOCK", "/tmp/pth-wd-input.sock")
-    LOCK_PATH = os.environ.get("PTH_WD_LOCK", "/tmp/pth-wd-input.lock")
-    WD_LOCK_PATH = os.environ.get("PTH_WD_SHARED_LOCK", "/tmp/pth-waydroid.lock")
-    WD_AWAKE_PATH = os.environ.get("PTH_WD_AWAKE", "/tmp/pth-waydroid.awake")
+    SOCK_PATH = os.environ.get("PTH_WD_SOCK", "/tmp/pth-wd-input.sock")  # noqa: S108  # csak PTH_TEST tesztmódban aktív  # nosec B108
+    LOCK_PATH = os.environ.get("PTH_WD_LOCK", "/tmp/pth-wd-input.lock")  # noqa: S108  # csak PTH_TEST tesztmódban aktív  # nosec B108
+    WD_LOCK_PATH = os.environ.get("PTH_WD_SHARED_LOCK", "/tmp/pth-waydroid.lock")  # noqa: S108  # csak PTH_TEST tesztmódban aktív  # nosec B108
+    WD_AWAKE_PATH = os.environ.get("PTH_WD_AWAKE", "/tmp/pth-waydroid.awake")  # noqa: S108  # csak PTH_TEST tesztmódban aktív  # nosec B108
 else:
     SOCK_PATH = "/run/pi5-touch-home-waydroid-input.sock"
     LOCK_PATH = "/run/pi5-touch-home-waydroid-input.lock"
@@ -70,7 +70,7 @@ else:
 
 def _run(cmd, timeout=2.0):
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             cmd, capture_output=True, text=True, timeout=timeout,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
         )
@@ -147,7 +147,7 @@ def direct_keyevent(code):
 
 def _spawn_shell(attach_argv=None):
     argv = attach_argv or _attach_cmd(["/system/bin/sh"])
-    return subprocess.Popen(
+    return subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         argv,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -312,7 +312,8 @@ def _close_proc(proc):
     except (OSError, subprocess.TimeoutExpired):
         try:
             proc.kill()
-        except OSError:
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
             pass
 
 
@@ -629,7 +630,7 @@ def send_action(action, sock_path=SOCK_PATH, state_fn=None, ensure_fn=None):
     if not ensure_fn():
         return 1
     try:
-        subprocess.Popen(
+        subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [sys.executable, os.path.abspath(__file__), "daemon"],
             start_new_session=True,
             stdin=subprocess.DEVNULL,
@@ -676,7 +677,7 @@ def watch_fullscreen(sock_path=SOCK_PATH, state_fn=None, out=None):
     s = _connect()
     if s is None:
         try:
-            subprocess.Popen(
+            subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 [sys.executable, os.path.abspath(__file__), "daemon"],
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
@@ -741,7 +742,7 @@ def query_drawn(pkg, sock_path=SOCK_PATH, state_fn=None, timeout=2.0):
     ans = _ask()
     if ans is None:
         try:
-            subprocess.Popen(
+            subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 [sys.executable, os.path.abspath(__file__), "daemon"],
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,

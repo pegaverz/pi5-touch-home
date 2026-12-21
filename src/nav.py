@@ -58,7 +58,7 @@ def active_toplevel_ex(wlrctl_bin=None):
     Launcher vagy az asztal van elöl) vagy "error" (a wlrctl hibázott / nem válaszolt).
     """
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [wlrctl_bin or WLRCTL, "toplevel", "list", "state:active"],
             capture_output=True, text=True, timeout=2.0,
             env=dict(os.environ, LC_ALL="C", LANG="C"),
@@ -86,7 +86,7 @@ def active_toplevel(wlrctl_bin=None):
 
 def _run_cmd(cmd, timeout=3.0):
     try:
-        r = subprocess.run(cmd, timeout=timeout)
+        r = subprocess.run(cmd, timeout=timeout)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         return r.returncode
     except (OSError, subprocess.TimeoutExpired):
         return 1
@@ -104,7 +104,7 @@ def _signal_android_splash(cmd):
     if os.environ.get("PTH_TEST"):
         return
     try:
-        subprocess.run(
+        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",
@@ -129,7 +129,6 @@ def exit_fullscreen(win):
         is_android
         and pth_android is not None
         and not os.environ.get("PTH_TEST")
-        and pth_android.is_fixed_window()
     )
     if use_splash:
         _signal_android_splash("fs_exit")
@@ -167,16 +166,17 @@ def _hide_osk():
 
 
 def go_home(source="waybar", from_wh=False):
-    """Ház gomb: minden ablak lerakása, OSK elrejtése, vissza a Kezdőlapra."""
+    """Ház gomb: a launcher takarórétege alatt zárja a billentyűzetet és rakja le az ablakokat."""
     if source.startswith("gesture"):
         _log_ev("gesture", "swipe", dir=source, action="home")
     else:
         _log_ev("bar", "click", btn="home", source=source)
-    if not os.environ.get("PTH_TEST"):
-        _hide_osk()
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
         if pth_waybar_nav._activate_launcher_action("home") == 0:
             return 0
+    # Tartalék út, ha a launcher nem válaszol:
+    if not os.environ.get("PTH_TEST"):
+        _hide_osk()
     if not from_wh and pth_toplevels is not None and not os.environ.get("PTH_TEST"):
         pth_toplevels.minimize_all_app_windows()
     return _run_cmd([WTYPE, "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
@@ -251,7 +251,7 @@ def _check_android_root_back(pkg_before):
 def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=None, source="waybar"):
     """Kontextusfüggő Vissza művelet az aktív ablak alapján.
 
-    Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza az originre);
+    Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza a Kezdőlapra);
     Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
     (tartalék: Escape); más app → Alt+Left.
     """

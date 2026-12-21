@@ -29,7 +29,7 @@ echo "== 3.2 Symlink-védelem: írás a felhasználó jogán, chown csak -h =="
 check "! grep -nE '(^|[^-])chown [^-]' '$C' '$ROOT' | grep -v 'chown -h' | grep -q ." "nincs -h nélküli chown (config.sh, root segéd)"
 check "! grep -nE 'install -d -o \"\\\$U' '$C' '$ROOT' | grep -q ." "nincs rootként, symlinket követő install -d -o a felhasználói mappában"
 check "grep -q 'user_put \"\$U\" \"\$APPDIR/\$app_id.desktop\"' '$ROOT'" ".desktop írás a felhasználó jogán"
-check "grep -q 'errors-old.log\" < \"\$ERR_TMP\"' '$C'" "errors-old.log a felhasználó jogán"
+check "! grep -q '/var/crash' '$C' && grep -q 'user_put \"\$H/.pi5-touch-home-mode\"' '$C'" "nincs apport /var/crash, felhasználói fájlok user_put-tal"
 { extract_fn "$ROOT" as_user; extract_fn "$ROOT" user_put; } > "$T/up.sh"
 mkdir -p "$T/u"
 ( . "$T/up.sh"; printf 'a\nb\n' | user_put "$(id -un)" "$T/u/f.desktop" 644 )
@@ -59,49 +59,14 @@ check "( . '$T/hp.sh'; mounted_at '$HC/.local/share/waydroid/data/media/0/Könyv
 check "! ( . '$T/hp.sh'; mounted_at '$HC/.local/share/waydroid/data/media/0' )" "mountinfo: előtag nem számít egyezésnek"
 check "( . '$T/hp.sh'; mounted_at '/mnt/sz koz' )" "mountinfo: \\\\040 (szóköz) visszafejtve"
 
-echo "== 4.3 Könyvtár/SSH: Androidból rejtett (üres, csak olvasható tmpfs a csatoláson belül) =="
-{
-    extract_fn "$ROOT" home_path; echo "MOUNTINFO=$T/mi43"; echo "STATE=$T/state43"
-    echo "SSH_HIDE_SRC=pi5-touch-home-ssh-hidden"
-    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" ssh_hide_mounts; extract_fn "$ROOT" android_library_status
-    extract_fn "$ROOT" android_hide_ssh; extract_fn "$ROOT" android_hide_ssh_or_unmount
-    cat <<EOF
-# hamis mount / umount: a mountinfo-t írja, a célt a kernelhez hasonlóan symlinken át oldja fel
-mount() { local d; d="\$(realpath -e -- "\${@: -1}")" || return 32; [ -f "$T/mount-elsewhere" ] && d="$T/elsewhere"
-    echo "mount \$*" >> "$T/log43"; echo "900 851 0:99 / \$d ro,nosuid - tmpfs pi5-touch-home-ssh-hidden ro,size=4k,mode=555" >> "$T/mi43"; }
-umount() { local d="\${@: -1}"; echo "umount \$*" >> "$T/log43"
-    awk -v d="\$d" '\$5 != d' "$T/mi43" > "$T/mi43.n"; mv -f "$T/mi43.n" "$T/mi43"; }
-EOF
-} > "$T/h43.sh"
-L43="$T/h43/Könyvtár"; TG43="$T/h43/media0/Könyvtár"
-mkdir -p "$L43/SSH" "$L43/Képek" "$TG43/SSH" "$TG43/Képek" "$T/elsewhere" "$T/state43"
-L43="$(realpath "$L43")"; TG43="$(realpath "$TG43")"
-echo "851 50 8:2 /home/u/Könyvtár $TG43 rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" > "$T/mi43"; : > "$T/log43"
-( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ); rc=$?
-check "[ $rc -eq 0 ] && grep -q ' $TG43/SSH ro,.* - tmpfs pi5-touch-home-ssh-hidden ' '$T/mi43'" "SSH elrejtve: tmpfs a csatolt Könyvtár/SSH-n"
-check "grep -q 'mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=0555 pi5-touch-home-ssh-hidden' '$T/log43'" "üres, csak olvasható, noexec tmpfs"
-check "! grep -q ' $TG43/Képek ' '$T/mi43' && ! grep -q ' $L43' '$T/mi43'" "a többi Könyvtár-mappa és a Linux oldali SSH érintetlen"
-: > "$T/log43"
-( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ); rc=$?
-check "[ $rc -eq 0 ] && ! grep -q '^mount' '$T/log43' && [ \$(grep -c 'pi5-touch-home-ssh-hidden' '$T/mi43') -eq 1 ]" "ismételt hívás: nincs dupla csatolás"
-echo "851 50 8:2 /home/u/Könyvtár $TG43 rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" > "$T/mi43"; : > "$T/log43"
-rmdir "$TG43/SSH"; ln -s "$T/elsewhere" "$TG43/SSH"
-( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ) 2>/dev/null; rc=$?
-check "[ $rc -ne 0 ] && ! grep -q '^mount' '$T/log43'" "Android oldalon symlinkre cserélt SSH: nincs csatolás"
-( . "$T/h43.sh"; android_hide_ssh_or_unmount "$TG43" "$L43" ) 2>/dev/null; rc=$?
-check "[ $rc -eq 2 ] && grep -q \"umount -l -- $TG43\$\" '$T/log43' && grep -q '^failed ' '$T/state43/android-library'" "nem rejthető → a Könyvtár leválasztva (biztonságos alapállapot)"
-rm "$TG43/SSH"; mkdir "$TG43/SSH"
-echo "851 50 8:2 /home/u/Könyvtár $TG43 rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" > "$T/mi43"; : > "$T/log43"
-mv "$L43/SSH" "$T/ssh-real"; ln -s "$T/elsewhere" "$L43/SSH"
-( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ) 2>/dev/null; rc=$?
-check "[ $rc -ne 0 ] && ! grep -q '^mount' '$T/log43'" "Linux oldali Könyvtár/SSH symlink: nincs csatolás"
-rm "$L43/SSH"; mv "$T/ssh-real" "$L43/SSH"
-touch "$T/mount-elsewhere"; : > "$T/log43"
-( . "$T/h43.sh"; android_hide_ssh "$TG43" "$L43" ) 2>/dev/null; rc=$?
-rm -f "$T/mount-elsewhere"
-check "[ $rc -ne 0 ] && grep -q \"umount -l -- $T/elsewhere\$\" '$T/log43' && ! grep -q 'pi5-touch-home-ssh-hidden' '$T/mi43'" "verseny: máshová került tmpfs azonnal leválasztva"
-check "grep -q 'android_hide_ssh_or_unmount \"\$target\" \"\$lib\"' '$ROOT' && [ \$(grep -c 'android_hide_ssh_or_unmount \"\$target\" \"\$lib\"' '$ROOT') -ge 3 ]" "rejtés minden csatolási ágon (idmap, bindfs, már csatolt)"
-check "grep -B1 -A3 'android_umount_library() {' '$ROOT' >/dev/null && sed -n '/^android_umount_library() {/,/^}/p' '$ROOT' | grep -q 'umount -- \"\$target/SSH\"'" "leválasztáskor előbb az SSH rejtés"
+echo "== 4.3 Könyvtár/SSH: biztonságos, fájlleíró-alapú elrejtés (B-01: library_mount.py) =="
+check "[ -f '$S/library_mount.py' ] && grep -q 'LIB_MOUNT_HELPER=' '$ROOT'" "pi5-touch-home-root a library_mount.py segédet hívja"
+check "! sed -n '/^android_mount_library() {/,/^}/p' '$ROOT' | grep -qE 'mount --bind|bindfs|umount -l'" "android_mount_library-ben nincs útvonal-alapú mount/bindfs/umount -l"
+check "! sed -n '/^android_umount_library() {/,/^}/p' '$ROOT' | grep -qE 'umount -l'" "android_umount_library-ben nincs umount -l"
+check "grep -q 'android-library-probe)' '$ROOT' && grep -q 'android_probe_library' '$S/pi5-touch-home-root' && grep -q 'android-library-probe' '$S/pi5-touch-home-check'" "android-library-probe: fix paraméteres root segéd és check hívás"
+check "grep -q 'O_NOFOLLOW' '$S/library_mount.py' && grep -q 'UMOUNT_NOFOLLOW' '$S/library_mount.py' && grep -q 'MOUNT_ATTR_IDMAP' '$S/library_mount.py' && grep -q 'MS_PRIVATE' '$S/library_mount.py'" "library_mount.py: O_NOFOLLOW, UMOUNT_NOFOLLOW, MOUNT_ATTR_IDMAP, MS_PRIVATE"
+check "python3 -c 'import ast, sys; s=open(sys.argv[1]).read(); t=ast.parse(s); names=[n.id for n in ast.walk(t) if isinstance(n, ast.Name)]+[n.attr for n in ast.walk(t) if isinstance(n, ast.Attribute)]; assert \"MNT_DETACH\" not in names and \"bindfs\" not in names' '$S/library_mount.py'" "library_mount.py: nincs MNT_DETACH / bindfs hívás a kódban"
+check "grep -q 'library_mount.py' '$R/config.sh' && grep -q 'library_mount.py' '$S/pi5-touch-home-check'" "library_mount.py a config.sh-ban és a check-ben is szerepel"
 
 echo "== 3.4 Csempe-injekciók: URL, ikon, név, betű, % az Exec sorban =="
 python3 - "$S" <<'PY'
@@ -213,7 +178,7 @@ TS_OUT="$(SUDO_USER="$UCUR" bash "$T/rt" tiles-sync "$UCUR" 2>&1)"; rc=$?
 kill "$WWW_PID" 2>/dev/null; wait "$WWW_PID" 2>/dev/null
 AD="$TH/.local/share/applications"
 check "[ $rc -eq 0 ]" "tiles-sync lefutott (rc=0)"
-check "grep -qx 'Exec=/snap/bin/chromium \"--app=https://jo.example/a?q=%%41\"' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban idézőjel és a % duplázva"
+check "grep -qx 'Exec=/usr/bin/chromium \"--app=https://jo.example/a?q=%%41\"' '$AD/chrome-jo.example__a_-Default.desktop'" "Exec sorban idézőjel és a % duplázva"
 check "[ -s '$TA/icons/chrome-jo.example__a_-Default.png' ]" "ikon letöltve (http, PNG)"
 check "[ ! -e '$TA/icons/chrome-redir.example__-Default.png' ] && [ -s '$TA/icons/chrome-redir.example__-Default.svg' ]" "file://-ra irányítás elutasítva (betűs ikon)"
 check "[ ! -e '$TA/icons/chrome-big.example__-Default.png' ]" "2 MB feletti ikon elutasítva"
@@ -280,9 +245,8 @@ print(("  OK" if r2 else "  HIBA") + ": a „Waydroid” álnév csak ablakműve
 ok3, msg = an.launch_app("-x.y")
 r3 = (not ok3) and "Érvénytelen" in msg
 print(("  OK" if r3 else "  HIBA") + ": launch_app kötőjellel kezdődő csomagnevet nem indít")
-m = st._merge(st.defaults(), {"android": {"app_modes": {"com.xiaomi.smarthome": "portrait", "-x.y": "portrait"},
-                                          "keep_enabled_apps": ["com.android.gallery3d", "bad-pkg"]}})
-r4 = m["android"]["app_modes"] == {"com.xiaomi.smarthome": "portrait"} and \
+m = st._merge(st.defaults(), {"android": {"keep_enabled_apps": ["com.android.gallery3d", "bad-pkg"]}})
+r4 = ("app_modes" not in m["android"]) and ("fixed_window" not in m["android"]) and \
      m["android"]["keep_enabled_apps"] == ["com.android.gallery3d"]
 print(("  OK" if r4 else "  HIBA") + ": settings.json: valódi csomagnevek megmaradnak, a hibásak nem jutnak tovább")
 sys.exit(0 if (r and r2 and r3 and r4) else 1)
@@ -325,38 +289,24 @@ done
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 O="$(env PTH_X=1 PYTHONPATH=/tmp/evil PYTHONSTARTUP=/tmp/x GIT_DIR=/tmp/g LD_PRELOAD= bash "$T/rtv" vcgencmd get_throttled 2>&1)"
 check "echo \"\$O\" | grep -qx 'ENV=0'" "PTH_* / PYTHON* / GIT_* / LD_* változók törölve"
-check "head -60 '$ROOT' | grep -q '^umask 022' && head -60 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
+check "head -n 80 '$ROOT' | grep -q '^umask 022' && head -n 80 '$ROOT' | grep -q 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'" "umask 022 és fix PATH (rootként)"
 
-echo "== 7.2 android-mount: hibás mount → nincs csendes visszaesés sima bindre =="
+echo "== 7.2 android-mount: hiányzó vagy hibás segéd → biztonságos hiba, állapotfájl =="
 {
-    extract_fn "$ROOT" home_path; echo "MOUNTINFO=$T/mi72"; echo "STATE=$T/state72"
-    extract_fn "$ROOT" mounted_at; extract_fn "$ROOT" android_library_status
-    extract_fn "$ROOT" library_mount_verify; extract_fn "$ROOT" android_mount_library
-    cat <<EOF
-user_mkdir() { shift; mkdir -p -- "\$@"; }
-chown() { :; }
-findmnt() { :; }
-# hamis mount / bindfs: minden kísérlet naplózva; a „mount_ok” jelzőnél sikerül
-mount() { echo "mount \$*" >> "$T/log72"; [ -f "$T/mount_ok" ] || return 32
-    echo "910 50 8:2 /home/u/Könyvtár \${@: -1} rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw" >> "$T/mi72"; }
-bindfs() { echo "bindfs \$*" >> "$T/log72"; return 1; }
-umount() { echo "umount \$*" >> "$T/log72"; }
-android_hide_ssh_or_unmount() { echo "hide \$*" >> "$T/log72"; return 0; }
-EOF
+    echo "MOUNTINFO=$T/mi72"; echo "STATE=$T/state72"
+    echo "LIB_MOUNT_HELPER=$T/missing_library_mount.py"
+    extract_fn "$ROOT" atomic_put; extract_fn "$ROOT" android_library_status
+    extract_fn "$ROOT" android_mount_library
 } > "$T/h72.sh"
-H72="$T/h72"; mkdir -p "$H72/Könyvtár" "$H72/.local/share/waydroid/data/media/0" "$T/state72"
-H72="$(realpath "$H72")"; : > "$T/mi72"; : > "$T/log72"
+H72="$T/h72"; mkdir -p "$H72" "$T/state72"; : > "$T/mi72"
 OUT="$(. "$T/h72.sh"; android_mount_library "$(id -un)" "$H72" 2>&1)"; rc=$?
-check "[ $rc -eq 2 ]" "mount és bindfs hiba: rc=2"
-check "grep -q 'X-mount.idmap=' '$T/log72' && grep -q '^bindfs ' '$T/log72'" "előbb idmap, aztán bindfs próbálkozás"
-check "[ \"\$(grep -c '^mount ' '$T/log72')\" = 1 ] && ! grep -q '^mount --bind -- ' '$T/log72'" "nincs sima (UID-leképezés nélküli) mount --bind visszaesés"
-check "[ ! -s '$T/mi72' ] && ! grep -q '^hide ' '$T/log72'" "semmi nincs csatolva"
-check "grep -q '^failed ' '$T/state72/android-library'" "a felület állapota: failed"
-check "echo \"\$OUT\" | grep -q 'nem sikerült'" "magyar hibaüzenet"
-: > "$T/mount_ok"; : > "$T/log72"
+check "[ $rc -eq 2 ] && grep -q '^failed ' '$T/state72/android-library'" "hiányzó library_mount.py: rc=2, állapot=failed"
+check "echo \"\$OUT\" | grep -q 'hiányzik'" "magyar hibaüzenet hiányzó segédnél"
+ln -sf "$S/library_mount.py" "$T/link_library_mount.py"
+sed -i "s|missing_library_mount.py|link_library_mount.py|" "$T/h72.sh"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT="$(. "$T/h72.sh"; android_mount_library "$(id -un)" "$H72" 2>&1)"; rc=$?
-check "[ $rc -eq 0 ] && grep -q '^ok ' '$T/state72/android-library' && grep -q '^hide ' '$T/log72'" "kontroll: sikeres idmap csatolásnál ok + SSH rejtés"
+check "[ $rc -eq 2 ] && grep -q '^failed ' '$T/state72/android-library'" "symlink library_mount.py: elutasítva, rc=2, failed"
 
 echo "== 3.9 Időzóna: betűvel kezdődő minta, szó szerinti egyezés, '--' =="
 mkdir -p "$T/tzbin"

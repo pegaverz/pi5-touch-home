@@ -1,12 +1,12 @@
-# Pi5 Touch Home – szükséges Ubuntu (apt) csomagok
+# Pi5 Touch Home – szükséges Raspberry Pi OS Lite (Debian 13 trixie) csomagok
 # Egyetlen csomaglista a setup.sh, a config.sh, a check és az uninstall számára.
 #
 # Jelölés:
 #   # keep  → rendszerszintű alapcsomag (a pi5-touch-home-uninstall --full NEM távolítja el,
-#             hogy az SSH, a WiFi, a hang és az alap asztali rendszer működőképes maradjon)
+#             hogy az SSH, a WiFi, a hang, a böngésző és az alap rendszer működőképes maradjon)
 #   (nincs) → a panelhez telepített csomag (a pi5-touch-home-uninstall --full eltávolítja)
 
-# Rendszer alapok (GNOME nincs alapból; opcionálisan: setup.sh --with-desktop)
+# Rendszer alapok
 dbus-user-session        # keep
 polkitd                  # keep
 dconf-cli                # keep
@@ -39,9 +39,9 @@ wireplumber              # keep
 libspa-0.2-bluetooth     # keep
 sound-theme-freedesktop  # keep
 pulseaudio-utils         # keep
-language-pack-hu         # keep
-language-pack-gnome-hu   # keep
+locales                  # keep
 fonts-ubuntu             # keep
+fonts-inter-variable     # keep
 fonts-noto-color-emoji   # keep
 fonts-dejavu-core        # keep
 fonts-liberation         # keep
@@ -56,6 +56,8 @@ gir1.2-gtk-4.0           # keep
 python3-pil              # keep
 curl                     # keep
 git                      # keep
+chromium                 # keep
+chromium-l10n            # keep
 
 # Panel, dokk, kézmozdulatok, fájlmegosztás, diagnosztika
 labwc
@@ -81,8 +83,7 @@ smartmontools
 stress-ng
 glmark2-es2-wayland
 samba
-wsdd
-wsdd-server
+wsdd2
 
 # Önálló GTK alap alkalmazások (GNOME shell nélkül)
 nautilus           # keep

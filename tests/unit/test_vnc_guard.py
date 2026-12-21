@@ -139,6 +139,71 @@ class TestVncSupervisor(unittest.TestCase):
         self.assertEqual(sup.step(), "started")
         self.assertEqual(len(self.procs), 2)
 
+    def test_idle_throttling_and_mtime_and_proc_net_tcp(self):
+        self.assertGreaterEqual(vnc_guard.PROBE_INTERVAL_S, 120.0)
+        self.assertGreaterEqual(vnc_guard.SSH_CHECK_INTERVAL_S, 30.0)
+        self.assertGreaterEqual(vnc_guard.STOPPED_PGREP_INTERVAL_S, 60.0)
+
+        ssh_calls = []
+        pids_calls = []
+        en_flag = [False]
+        sup = vnc_guard.VncSupervisor(
+            is_enabled_fn=lambda: en_flag[0],
+            is_ssh_fn=lambda: (ssh_calls.append(1), True)[1],
+            probe_fn=lambda: True,
+            find_pids_fn=lambda: (pids_calls.append(1), [])[1],
+            spawn_fn=self._spawn,
+            stop_fn=self._stop,
+            session_alive_fn=lambda: True,
+            now_fn=lambda: self.t,
+            log_fn=self.logs.append,
+            ssh_check_interval_s=30.0,
+            stopped_pgrep_interval_s=60.0,
+        )
+        # VNC kikapcsolva: is_ssh nem fut, find_pids csak egyszer fut az átmenetnél
+        self.assertEqual(sup.step(), "stopped")
+        self.assertEqual(sup.step(), "stopped")
+        self.t += 15.0
+        self.assertEqual(sup.step(), "stopped")
+        self.assertEqual(len(ssh_calls), 0)
+        self.assertEqual(len(pids_calls), 1)
+        self.t += 61.0
+        self.assertEqual(sup.step(), "stopped")
+        self.assertEqual(len(pids_calls), 2)
+
+        # VNC bekapcsolva: is_ssh 30 mp-ig cache-elt, force_refresh azonnal frissít
+        en_flag[0] = True
+        self.assertEqual(sup.step(), "started")
+        self.assertEqual(len(ssh_calls), 1)
+        self.t += 10.0
+        sup.step()
+        self.assertEqual(len(ssh_calls), 1)
+        sup.step(force_refresh=True)
+        self.assertEqual(len(ssh_calls), 2)
+
+        # is_port_listening /proc/net/tcp formátum ellenőrzés
+        with tempfile.TemporaryDirectory() as td:
+            tcp_p = os.path.join(td, "tcp")
+            with open(tcp_p, "w", encoding="utf-8") as f:
+                f.write("  sl  local_address rem_address   st\n")
+                f.write("   0: 0100007F:170C 00000000:0000 0A\n")
+            self.assertTrue(vnc_guard.is_port_listening("127.0.0.1", 5900, tcp_path=tcp_p))
+            self.assertFalse(vnc_guard.is_port_listening("127.0.0.1", 5901, tcp_path=tcp_p))
+
+            # is_vnc_enabled mtime-cache: második hívás ugyanazzal a stat-tal nem olvas újra
+            cfg_p = os.path.join(td, "settings.json")
+            with open(cfg_p, "w", encoding="utf-8") as f:
+                f.write('{"vnc": {"enabled": false}}\n')
+            load_calls = []
+            orig_load = vnc_guard.pth_settings.load
+            try:
+                vnc_guard.pth_settings.load = lambda p=None: (load_calls.append(p), orig_load(p))[1]
+                self.assertFalse(vnc_guard.is_vnc_enabled(cfg_p))
+                self.assertFalse(vnc_guard.is_vnc_enabled(cfg_p))
+                self.assertEqual(len(load_calls), 1)
+            finally:
+                vnc_guard.pth_settings.load = orig_load
+
     def test_session_exit_stops_child(self):
         sup = self._sup()
         self.assertEqual(sup.step(), "started")

@@ -94,8 +94,8 @@ def parse_location(name, lat_txt, lon_txt, default_name="Saját hely"):
 
 
 def _fetch_json(url, timeout):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})  # noqa: S310  # kizárólag fix ip-api / open-meteo végpont
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # kizárólag fix ip-api / open-meteo végpont  # nosec B310
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 

@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – központi navigációs vezérlő (tablet-szerű navigáció és origin-kezelés).
+"""Pi5 Touch Home – központi navigációs vezérlő (tablet-szerű navigáció).
 
 A tiszta állapotgép (`NavigationState`) GTK és Wayland nélkül is importálható és
 egységtesztelhető. A futó launcherben a `NavigationController` köti össze a GTK4
 felülettel, a Wayland toplevel műveletekkel és az Android/Waydroid kezelővel.
 
 Szabályok (docs/DESIGN.md):
+  - App alatt mindig a Kezdőlap legyen (a gazda döntése): ha egy app (Android,
+    Linux, böngésző) megnyílt és takar, a launcher alatta a Kezdőlapra vált
+    (bárhonnan indították: Összes app, Beállítások, Appváltó). Ha az indítás nem
+    sikerül, marad a kiinduló oldal a hibaüzenettel.
   - Ház gomb: mindig Kezdőlap (minden app lerakva, overlay bezárva, OSK le).
-  - Vissza: launcher-oldalon egy szinttel vissza (overlay -> Beállítások aloldal ->
-    szülő oldal -> Kezdőlap). Appban az app kapja meg; ha a gyökerén van és háttérbe
-    kerül, az ORIGIN-re jutunk vissza.
-  - Lerakás (_) és Bezárás (X): vissza az ORIGIN-re.
-      * Összes appból indított app -> Összes app ugyanazzal a görgetési pozícióval.
-      * Kezdőlapról / dokkból -> Kezdőlap.
-      * Appváltóból aktivált app -> ahol az Appváltó megnyitása előtt voltunk.
-  - Ha az origin már nem létezik vagy értelmetlen -> Kezdőlap a tartalék.
-  - Több nyitott app: lerakás / bezárás után más háttérapp nem ugorhat elő magától.
+  - Lerakás (_), Bezárás (X), gyökér-Vissza és külső kilépés/összeomlás:
+    mindig a Kezdőlap jön elő; több nyitott appnál más háttérapp nem ugorhat elő.
+  - App nélkül a launcheren belüli Vissza: overlay -> Beállítások aloldal ->
+    szülő oldal -> Kezdőlap.
+  - Appváltó: `Layer.OVERLAY` rétegben nyílik a futó app fölé, anélkül hogy
+    lerakná vagy átméretezné az ablakot.
 """
 import copy
 import json
@@ -28,6 +29,7 @@ import android as pth_android
 import app_exit as pth_app_exit
 import event_log as pth_event_log
 import toplevels as pth_toplevels
+import window_pairs as pth_pairs
 import window_thumbs as pth_thumbs
 
 try:
@@ -123,7 +125,6 @@ class NavigationState:
         self.apps_scroll_y = 0.0
         self.nav_stack = []
         self.active_app = None
-        self.app_origins = {}
         self.switcher_open = False
         self.pre_switcher_place = None
         self.overlay = None
@@ -186,6 +187,15 @@ class NavigationState:
                 self._log("overlay_close", overlay=prev)
 
     def go_home(self, reason="home_btn"):
+        if self.launcher_page == "first_run":
+            self._log("home_blocked", reason=reason, page="first_run")
+            return {
+                "dest": {"kind": "launcher", "page": "first_run", "path": "", "scroll_y": 0.0},
+                "minimize_all": False,
+                "hide_osk": False,
+                "preserve_scroll": False,
+                "blocked": True,
+            }
         prev = self.current_place()
         self.nav_stack.clear()
         self.active_app = None
@@ -254,64 +264,46 @@ class NavigationState:
             "scroll_y": self.apps_scroll_y if self.launcher_page == "apps" else 0.0,
         }
 
-    def _would_cycle(self, app_key, cand_origin):
-        """Igaz, ha app_key -> cand_origin origin-lánc ciklust zárna be."""
-        if not isinstance(cand_origin, dict) or cand_origin.get("kind") != "app":
+    def commit_home_underneath(self, reason="app_covered"):
+        """Némán Kezdőlapra állítja a launcher állapotát a futó app / Appváltó alatt."""
+        if self.launcher_page == "first_run":
             return False
-        seen = {app_key}
-        cur = cand_origin
-        while isinstance(cur, dict) and cur.get("kind") == "app":
-            k = cur.get("app_key")
-            if not k or k in seen:
-                return True
-            seen.add(k)
-            cur = self.app_origins.get(k)
+        prev_page = self.launcher_page
+        self.nav_stack.clear()
+        self.apps_scroll_y = 0.0
+        self.launcher_page = "home"
+        if prev_page != "home":
+            self._log(
+                "transition",
+                **{
+                    "from": prev_page,
+                    "to": "home",
+                    "reason": reason,
+                    "underneath": True,
+                },
+            )
+            return True
         return False
 
-    def launch_app(self, app_key, app_id="", package="", source="ui", scroll_y=None, origin_override=None):
-        """Rögzíti egy app elindítását vagy előtérbe hozását és annak originjét.
+    def launch_app(self, app_key, app_id="", package="", source="ui", scroll_y=None):
+        """Rögzíti egy app elindítását vagy előtérbe hozását.
 
-        A `launcher_page` szándékosan NEM vált 'home'-ra, így az Összes appból indított
-        app alatt megmarad az Összes app oldal és görgetési pozíciója.
+        A `launcher_page` csak akkor vált Kezdőlapra (`commit_home_underneath`), amikor
+        az app ténylegesen megjelent és takar – így sikertelen indításkor a felhasználó
+        a kiinduló oldalon marad a hibaüzenettel.
         """
         app_key = str(app_key or "").strip()
         if not app_key:
-            return {"origin": home_place(), "app": None}
+            return {"dest": home_place(), "app": None}
         prev = self.current_place()
 
         if scroll_y is not None and self.launcher_page == "apps":
             self.set_apps_scroll(scroll_y)
 
-        if origin_override is not None:
-            origin = copy.deepcopy(origin_override)
-        elif source == "switcher":
-            cand = copy.deepcopy(self.pre_switcher_place)
-            if isinstance(cand, dict) and cand.get("kind") == "app":
-                if cand.get("app_key") == app_key:
-                    origin = copy.deepcopy(self.app_origins.get(app_key) or home_place())
-                elif self._would_cycle(app_key, cand):
-                    # Ciklus helyett örököljük a nem-ciklikus origint vagy Kezdőlapot
-                    parent = self.app_origins.get(cand.get("app_key"))
-                    if isinstance(parent, dict) and not self._would_cycle(app_key, parent):
-                        origin = copy.deepcopy(parent)
-                    else:
-                        origin = home_place()
-                else:
-                    origin = cand
-            elif isinstance(cand, dict) and cand.get("kind") == "launcher" and cand.get("page") in ORIGIN_PAGES:
-                origin = cand
-            else:
-                origin = home_place()
+        if source == "switcher":
             self.switcher_open = False
             self.pre_switcher_place = None
-        elif source == "home":
-            origin = home_place()
-        elif source == "apps":
-            origin = launcher_place("apps", scroll_y=self.apps_scroll_y)
-        else:
-            origin = self.snapshot_launcher_place()
 
-        self.app_origins[app_key] = origin
         self.active_app = app_place(app_key, app_id=app_id, package=package)
         self.overlay = None
         self._log(
@@ -319,81 +311,31 @@ class NavigationState:
             **{
                 "from": place_label(prev),
                 "to": place_label(self.active_app),
-                "origin": place_label(origin),
                 "source": source,
                 "app_key": app_key,
                 "pkg": package or "",
             },
         )
-        return {"origin": origin, "app": copy.deepcopy(self.active_app)}
-
-    def resolve_origin(self, app_key, live_app_keys=()):
-        """Feloldja egy app érvényes visszatérési célját; érvénytelen esetén Kezdőlap."""
-        app_key = str(app_key or "").strip()
-        raw = self.app_origins.get(app_key)
-        if not isinstance(raw, dict):
-            return home_place()
-        kind = raw.get("kind")
-        if kind == "launcher":
-            page = raw.get("page")
-            if page in ORIGIN_PAGES:
-                return copy.deepcopy(raw)
-            return home_place()
-        if kind == "app":
-            okey = str(raw.get("app_key") or "").strip()
-            live = {str(k) for k in (live_app_keys or ())}
-            if not okey or okey == app_key or okey not in live:
-                return home_place()
-            return copy.deepcopy(raw)
-        return home_place()
+        return {"dest": home_place(), "app": copy.deepcopy(self.active_app)}
 
     def minimize_app(self, app_key=None, live_app_keys=(), reason="minimize"):
-        """Aktuális app lerakása: visszatér az érvényes originre.
-
-        Ha az origin launcher oldal, `minimize_all=True`, így a háttérben lévő többi app
-        nem ugorhat elő magától.
-        """
-        key = str(app_key or (self.active_app or {}).get("app_key") or "").strip()
+        """Aktuális app lerakása: mindig a Kezdőlap jön elő, más háttérapp nem ugrik elő."""
+        _ = live_app_keys
         prev = self.current_place()
-        dest = self.resolve_origin(key, live_app_keys=live_app_keys)
-        if key:
-            self.app_origins.pop(key, None)
-
-        if dest.get("kind") == "app":
-            self.active_app = copy.deepcopy(dest)
-            self._log(
-                "transition",
-                **{
-                    "from": place_label(prev),
-                    "to": place_label(dest),
-                    "origin": place_label(dest),
-                    "reason": reason,
-                },
-            )
-            return {
-                "dest": dest,
-                "minimize_all": False,
-                "minimize_only": key,
-                "activate_app": copy.deepcopy(dest),
-                "preserve_scroll": False,
-            }
-
+        dest = home_place()
         self.active_app = None
         self.switcher_open = False
+        self.pre_switcher_place = None
         self.overlay = None
-        self.launcher_page = dest.get("page", "home")
-        if self.launcher_page == "apps":
-            self.set_apps_scroll(dest.get("scroll_y", self.apps_scroll_y))
-        elif self.launcher_page == "settings" and dest.get("path"):
-            self.settings_path = dest["path"]
+        self.nav_stack.clear()
+        self.apps_scroll_y = 0.0
+        self.launcher_page = "home"
         self._log(
             "transition",
             **{
                 "from": place_label(prev),
-                "to": place_label(dest),
-                "origin": place_label(dest),
+                "to": "home",
                 "reason": reason,
-                "scroll_y": self.apps_scroll_y if self.launcher_page == "apps" else 0.0,
             },
         )
         return {
@@ -401,60 +343,30 @@ class NavigationState:
             "minimize_all": True,
             "minimize_only": None,
             "activate_app": None,
-            "preserve_scroll": self.launcher_page == "apps",
-            "scroll_y": self.apps_scroll_y if self.launcher_page == "apps" else 0.0,
+            "preserve_scroll": False,
+            "scroll_y": 0.0,
         }
 
     def close_app(self, app_key=None, live_app_keys=(), reason="close"):
-        """Aktuális app bezárása: csak ezt zárja be, majd visszatér az érvényes originre."""
+        """Aktuális app bezárása: csak ezt zárja be, a többi lerakva marad, Kezdőlap jön elő."""
+        _ = live_app_keys
         key = str(app_key or (self.active_app or {}).get("app_key") or "").strip()
         prev = self.current_place()
-        remaining = [k for k in (live_app_keys or ()) if str(k) != key]
-        dest = self.resolve_origin(key, live_app_keys=remaining)
-        if key:
-            self.app_origins.pop(key, None)
-            # Más appok originjei, amelyek erre a bezárt appra mutattak, érvénytelenné válnak
-            for other_k, orig in list(self.app_origins.items()):
-                if isinstance(orig, dict) and orig.get("kind") == "app" and orig.get("app_key") == key:
-                    self.app_origins[other_k] = home_place()
-
-        if dest.get("kind") == "app":
-            self.active_app = copy.deepcopy(dest)
-            self._log(
-                "transition",
-                **{
-                    "from": place_label(prev),
-                    "to": place_label(dest),
-                    "origin": place_label(dest),
-                    "reason": reason,
-                    "closed": key,
-                },
-            )
-            return {
-                "dest": dest,
-                "close_target": key,
-                "minimize_all": False,
-                "activate_app": copy.deepcopy(dest),
-                "preserve_scroll": False,
-            }
-
+        dest = home_place()
         self.active_app = None
         self.switcher_open = False
+        self.pre_switcher_place = None
         self.overlay = None
-        self.launcher_page = dest.get("page", "home")
-        if self.launcher_page == "apps":
-            self.set_apps_scroll(dest.get("scroll_y", self.apps_scroll_y))
-        elif self.launcher_page == "settings" and dest.get("path"):
-            self.settings_path = dest["path"]
+        self.nav_stack.clear()
+        self.apps_scroll_y = 0.0
+        self.launcher_page = "home"
         self._log(
             "transition",
             **{
                 "from": place_label(prev),
-                "to": place_label(dest),
-                "origin": place_label(dest),
+                "to": "home",
                 "reason": reason,
                 "closed": key,
-                "scroll_y": self.apps_scroll_y if self.launcher_page == "apps" else 0.0,
             },
         )
         return {
@@ -462,12 +374,12 @@ class NavigationState:
             "close_target": key,
             "minimize_all": True,
             "activate_app": None,
-            "preserve_scroll": self.launcher_page == "apps",
-            "scroll_y": self.apps_scroll_y if self.launcher_page == "apps" else 0.0,
+            "preserve_scroll": False,
+            "scroll_y": 0.0,
         }
 
     def app_back_root(self, app_key=None, live_app_keys=()):
-        """Ha az app a gyökerén Vissza-t kapott és háttérbe lépett -> origin."""
+        """Ha az app a gyökerén Vissza-t kapott és háttérbe lépett -> Kezdőlap."""
         return self.minimize_app(app_key=app_key, live_app_keys=live_app_keys, reason="app_back_root")
 
     def launcher_back(self, settings_can_pop=False, first_run_step=0, reason="back"):
@@ -530,7 +442,6 @@ class NavigationState:
             "active_app": self.active_app,
             "switcher_open": self.switcher_open,
             "pre_switcher_place": self.pre_switcher_place,
-            "app_origins": self.app_origins,
             "nav_stack": self.nav_stack,
         }
 
@@ -542,14 +453,18 @@ class NavigationController:
     def __init__(self, launcher):
         self.app = launcher
         self.state = NavigationState()
-        self._busy_transition = False
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = 0.0
+        self._last_persisted_payload = None
+        self._suppressed_launches = []
 
     def persist_state(self):
         """Kiírja a navigációs állapot pillanatképét ($XDG_RUNTIME_DIR/pi5-touch-home/nav-controller.json)."""
         if os.environ.get("PTH_TEST") and not os.environ.get("XDG_RUNTIME_DIR"):
+            return
+        payload = json.dumps(self.state.to_dict(), ensure_ascii=False) + "\n"
+        if payload == self._last_persisted_payload:
             return
         p = controller_state_path()
         parent = os.path.dirname(p) or "."
@@ -558,10 +473,10 @@ class NavigationController:
             fd, tmp = tempfile.mkstemp(prefix=".nav-ctl.", suffix=".tmp", dir=parent)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(self.state.to_dict(), f, ensure_ascii=False)
-                    f.write("\n")
+                    f.write(payload)
                 os.chmod(tmp, 0o600)
                 os.replace(tmp, p)
+                self._last_persisted_payload = payload
             except BaseException:
                 try:
                     os.unlink(tmp)
@@ -581,14 +496,13 @@ class NavigationController:
         keys = set()
         rt = pth_android.get_runtime_state() or {}
         apkg = str(rt.get("package") or "").strip()
-        fixed = pth_android.is_fixed_window()
         open_pkgs = pth_android.get_open_packages()
         open_set = set(open_pkgs)
         for w in wins or ():
             if pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title")):
                 continue
             aid = str(w.get("app_id") or "").strip()
-            if fixed and pth_toplevels.is_android_app_id(aid):
+            if pth_toplevels.is_android_app_id(aid):
                 wp = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
                 if not wp or wp not in open_set:
                     continue
@@ -622,16 +536,22 @@ class NavigationController:
             try:
                 self.app.win.present()
                 self.app.win.set_focus(None)
-            except Exception:
+            except Exception:  # noqa: S110  # ablaktálcára emelés legjobb erőfeszítéssel
                 pass
         if not os.environ.get("PTH_TEST") and os.environ.get("WAYLAND_DISPLAY"):
+            def _focus_bg():
+                try:
+                    import subprocess
+                    subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+                        ["wlrctl", "toplevel", "focus", pth_toplevels.LAUNCHER_APP_ID],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=2.0,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
             try:
-                import subprocess
-                subprocess.Popen(
-                    ["wlrctl", "toplevel", "focus", pth_toplevels.LAUNCHER_APP_ID],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-            except OSError:
+                threading.Thread(target=_focus_bg, daemon=True).start()
+            except Exception:  # noqa: S110  # háttérszál indítása legjobb erőfeszítéssel
                 pass
 
     def _apply_launcher_dest(self, dest, preserve_scroll=False):
@@ -649,13 +569,141 @@ class NavigationController:
         self._focus_launcher_window()
         self.persist_state()
 
-    def _cancel_android_splash(self):
+    def _prune_suppressed(self):
+        now = time.monotonic()
+        self._suppressed_launches = [
+            it for it in self._suppressed_launches if it.get("until", 0.0) > now
+        ]
+
+    def suppress_launch(self, app_key="", app_id="", package="", spec=None, mode="minimize", ttl_s=25.0):
+        """Rögzít egy megszakított/háttérbe küldött indítást, hogy megjelenéskor ne ugorjon elő."""
+        self._prune_suppressed()
+        ak = str(app_key or "").strip()
+        aid = str(app_id or "").strip()
+        pkg = str(package or "").strip()
+        if not (ak or aid or pkg or spec):
+            return
+        self.clear_suppressed(app_key=ak, app_id=aid, package=pkg)
+        self._suppressed_launches.append({
+            "app_key": ak,
+            "app_id": aid,
+            "pkg": pkg,
+            "spec": spec,
+            "mode": "close" if mode == "close" else "minimize",
+            "until": time.monotonic() + max(1.0, float(ttl_s)),
+        })
+
+    def clear_suppressed(self, app_key="", app_id="", package=""):
+        ak = str(app_key or "").strip().lower()
+        aid = str(app_id or "").strip().lower()
+        pkg = str(package or "").strip().lower()
+        if not (ak or aid or pkg):
+            return
+        kept = []
+        for it in self._suppressed_launches:
+            same = (
+                (ak and str(it.get("app_key") or "").lower() == ak)
+                or (pkg and str(it.get("pkg") or "").lower() == pkg)
+                or (aid and str(it.get("app_id") or "").lower() == aid)
+            )
+            if not same:
+                kept.append(it)
+        self._suppressed_launches = kept
+
+    def match_suppressed_window(self, win):
+        """Visszaadja 'minimize' | 'close' | None, ha az ablak egy elnyomott indításhoz tartozik."""
+        self._prune_suppressed()
+        if not self._suppressed_launches or not isinstance(win, dict):
+            return None
+        aid = str(win.get("app_id") or "").strip()
+        if pth_toplevels.is_ignored_window(aid, win.get("title")):
+            return None
+        is_andr = pth_toplevels.is_android_app_id(aid)
+        win_pkg = aid.split(".", 1)[1].strip().lower() if aid.lower().startswith("waydroid.") else ""
+        for it in self._suppressed_launches:
+            if is_andr:
+                ip = str(it.get("pkg") or "").strip().lower()
+                if ip and (win_pkg == ip or not win_pkg):
+                    return it.get("mode", "minimize")
+                if str(it.get("app_key") or "").startswith("android:") and not ip:
+                    return it.get("mode", "minimize")
+            else:
+                spec = it.get("spec")
+                if spec:
+                    try:
+                        import android_splash as pth_splash
+                        if pth_splash.desktop_app_id_matches(aid, spec):
+                            return it.get("mode", "minimize")
+                    except Exception:
+                        pass
+                ia = str(it.get("app_id") or "").strip().lower().removesuffix(".desktop")
+                wa = aid.lower()
+                if ia and (wa == ia or wa.endswith("." + ia) or ia.endswith("." + wa)):
+                    return it.get("mode", "minimize")
+        return None
+
+    def _suspend_android_splash(self):
+        """Elrejti az indítóképet (pl. Appváltó nyílt fölé), de az indítás zavartalanul megy tovább."""
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None and hasattr(splash, "suspend_overlay"):
+            return splash.suspend_overlay()
+        return False
+
+    def _cancel_android_splash(self, reason="cancel", suppress_mode=None):
+        """Megszakítja az indítóképet ÉS a folyamatban lévő indítás megjelenítését."""
+        splash = getattr(self.app, "android_splash", None)
+        if suppress_mode in ("minimize", "close"):
+            cur_meta = None
+            if splash is not None and hasattr(splash, "loading_entry"):
+                cur_meta = splash.loading_entry()
+            if isinstance(cur_meta, dict):
+                self.suppress_launch(
+                    app_key=cur_meta.get("app_key") or "",
+                    app_id=cur_meta.get("app_id") or "",
+                    package=cur_meta.get("android_pkg") or "",
+                    spec=cur_meta.get("spec"),
+                    mode=suppress_mode,
+                )
+            elif self._pending_launch is not None:
+                pk = self._pending_launch[1]
+                pkg = pk.split(":", 1)[1] if pk.startswith("android:") else ""
+                aid = pk.split(":", 1)[1] if pk.startswith("win:") else ""
+                self.suppress_launch(app_key=pk, app_id=aid, package=pkg, mode=suppress_mode)
         ev = getattr(self.app, "_android_launch_cancel", None)
         if ev is not None:
             ev.set()
-        splash = getattr(self.app, "android_splash", None)
+        if suppress_mode in ("minimize", "close"):
+            self.app._android_cancel_reason = suppress_mode
+        elif reason == "switch_app":
+            self.app._android_cancel_reason = "switch"
+        dev = getattr(self.app, "_desktop_launch_cancel", None)
+        if dev is not None:
+            dev.set()
+        st_a = getattr(self.app, "_android_launch_state", None)
+        if isinstance(st_a, dict):
+            st_a["active"] = False
+            if st_a.get("spinner") and st_a.get("btn") is not None and hasattr(self.app, "finish_tile_launch"):
+                self.app.finish_tile_launch(st_a["btn"], None)
+        st_d = getattr(self.app, "_desktop_launch_state", None)
+        if isinstance(st_d, dict):
+            st_d["active"] = False
+            if st_d.get("spinner") and st_d.get("btn") is not None and hasattr(self.app, "finish_tile_launch"):
+                self.app.finish_tile_launch(st_d["btn"], None)
         if splash is not None:
             splash.cancel()
+
+    def cancel_loading_app(self, entry=None):
+        """Appváltó kártyájának bezárása töltés közben: megszakítja az indítást és bezárja."""
+        ent = entry or {}
+        pkg = str(ent.get("android_pkg") or "").strip()
+        aid = str(ent.get("real_app_id") or ent.get("app_id") or "").strip()
+        ak = str(ent.get("app_key") or (make_app_key("android", pkg) if pkg else make_app_key("win", aid)))
+        self.suppress_launch(app_key=ak, app_id=aid, package=pkg, spec=ent.get("spec"), mode="close")
+        self._cancel_android_splash(reason="switcher_close_loading", suppress_mode="close")
+        self._pending_launch = None
+        self.state.active_app = None
+        self.commit_home_underneath(reason="switcher_close_loading")
+        self.persist_state()
 
     def _cancel_exit_cover(self):
         self._exit_seq = getattr(self, "_exit_seq", 0) + 1
@@ -667,26 +715,61 @@ class NavigationController:
         app_key = str(dest.get("app_key") or "")
         pkg = str(dest.get("package") or "")
         aid = str(dest.get("app_id") or "")
-        if app_key.startswith("android:") and pth_android.is_fixed_window() and hasattr(self.app, "launch_android_app"):
+        if app_key.startswith("android:") and hasattr(self.app, "launch_android_app"):
             p = pkg or app_key.split(":", 1)[1]
             self.app.launch_android_app(p, source="switcher")
             self.persist_state()
             return
 
         def work():
-            if app_key.startswith("android:"):
-                p = pkg or app_key.split(":", 1)[1]
-                if not pth_android.activate_existing_window(p):
-                    pth_android.launch_app(p)
+            try:
+                if app_key.startswith("android:"):
+                    p = pkg or app_key.split(":", 1)[1]
+                    if not pth_android.activate_existing_window(p):
+                        pth_android.launch_app(p)
+                elif aid:
+                    pth_toplevels.activate_window({"app_id": aid})
+                elif app_key.startswith("win:"):
+                    pth_toplevels.activate_window({"app_id": app_key.split(":", 1)[1]})
+            except Exception as e:
+                pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="activate_app_place", err=str(e))
+            finally:
                 if GLib is not None and getattr(self.app, "android_header", None) is not None:
                     GLib.idle_add(self.app.android_header.refresh)
-            elif aid:
-                pth_toplevels.activate_window({"app_id": aid})
-            elif app_key.startswith("win:"):
-                pth_toplevels.activate_window({"app_id": app_key.split(":", 1)[1]})
 
         threading.Thread(target=work, daemon=True).start()
         self.persist_state()
+
+    def _is_osk_visible(self):
+        # Elsőként a proxy valódi láthatósági állapotát nézzük (visszatartott / auto-fókusz
+        # billentyűzetnél a D-Bus Visible=true, de a képernyőn nincs semmi!).
+        try:
+            import osk_proxy as pth_osk_proxy
+            shown = pth_osk_proxy.read_osk_shown_state()
+            if shown is not None:
+                return bool(shown)
+        except Exception:
+            pass
+        return bool(getattr(self.app, "_osk_visible", False))
+
+    def _is_osk_settling(self, grace_s=0.6):
+        """Igaz, ha a billentyűzet nyitva van vagy az elmúlt 0,6 mp-ben zárult be (ablak visszanövés alatt)."""
+        if self._is_osk_visible():
+            return True
+        closed_at = float(getattr(self.app, "_osk_closed_at", -10.0) or -10.0)
+        return (time.monotonic() - closed_at) < float(grace_s)
+
+    def _hide_osk_if_open(self):
+        dbus_vis = bool(getattr(self.app, "_osk_dbus_visible", False))
+        if not self._is_osk_visible() and not dbus_vis:
+            return False
+        if hasattr(self.app, "_set_osk_visible_helper"):
+            self.app._set_osk_visible_helper(False)
+            return True
+        if hasattr(self.app, "m") and hasattr(self.app.m, "set_osk_visible"):
+            self.app.m.set_osk_visible(False)
+            return True
+        return False
 
     # ---- nyilvános hívási pontok ----
     def _capture_fg_thumb(self, wins=None, sync=False):
@@ -702,14 +785,25 @@ class NavigationController:
             aid = str(w.get("app_id") or "").strip()
             if not aid or pth_toplevels.is_ignored_window(aid, w.get("title")):
                 return ""
+            osk_busy = self._is_osk_settling()
+            is_andr = pth_toplevels.is_android_app_id(aid)
+            # Nyitott vagy épp bezáruló billentyűzetnél Linux-ablak még zsugorított lehet:
+            # ne írjuk felül a legutóbbi jó előnézetet torz/alacsony képpel! Androidnál nem
+            # zsugorodik, de a teljes képernyős grim-tartalékot letiltjuk.
+            if osk_busy and not is_andr:
+                return ""
             k = pth_thumbs.thumb_key(aid)
             if k:
                 pth_thumbs.record_mru(k)
                 if sync:
-                    return pth_thumbs.capture_window(k, app_id=aid, is_active=True) or ""
-                pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
-        except Exception:
-            pass
+                    return pth_thumbs.capture_window(
+                        k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
+                    ) or ""
+                pth_thumbs.capture_window_async(
+                    k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
+                )
+        except Exception as e:
+            pth_event_log.log_event("nav", "thumb_capture_err", "navigation", ok=False, err=str(e))
         return ""
 
     def _exit_info_for_fg(self, fg, app_key="", wins=None):
@@ -729,7 +823,7 @@ class NavigationController:
             pkg = aid.split(".", 1)[1].strip()
         k = pth_thumbs.thumb_key(aid, pkg) or app_key
         is_andr = bool(pkg or pth_toplevels.is_android_app_id(aid))
-        has_hdr = bool(is_andr and pth_android.is_fixed_window())
+        has_hdr = is_andr
         full_cov = bool((w or {}).get("fullscreen", False))
         title = str((w or {}).get("title") or "").strip()
         return {
@@ -737,13 +831,156 @@ class NavigationController:
             "has_header": has_hdr, "full_cover": full_cov,
         }
 
+    def _active_win_dict(self, wins=None):
+        lst = wins if wins is not None else self._current_windows()
+        act = pth_toplevels.active_window(lst)
+        if act is not None and not act.get("minimized"):
+            return act
+        for w in lst or ():
+            if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title")) and not w.get("minimized"):
+                return w
+        return None
+
+    def _active_pair_for_fg(self, fg, wins=None):
+        """Visszaadja `(pair, side)` ha az elöl lévő ablak egy aktív (nem lerakott) ablakpár tagja."""
+        try:
+            pairs = pth_pairs.load_pairs()
+        except Exception:
+            return None, None
+        if not pairs:
+            return None, None
+        lst = wins if wins is not None else self._current_windows()
+        w = self._active_win_dict(lst)
+        if w is not None:
+            p, side = pth_pairs.find_pair_for_window(pairs, w)
+            if p is not None and not p.get("minimized") and not p.get("fullscreen_side"):
+                return p, side
+        if isinstance(fg, dict) and fg.get("app_id"):
+            p, side = pth_pairs.find_pair_for_window(pairs, fg)
+            if p is not None and not p.get("minimized") and not p.get("fullscreen_side"):
+                return p, side
+        return None, None
+
+    def _pair_cover_dims(self):
+        try:
+            import design as pth_design
+            import ds as pth_ds
+            w, h = 1280, 720
+            mon = None
+            win = getattr(self.app, "win", None)
+            if win is not None:
+                disp = win.get_display()
+                if disp is not None:
+                    mons = disp.get_monitors()
+                    if mons is not None and mons.get_n_items() > 0:
+                        mon = mons.get_item(0)
+            if mon is not None:
+                g = mon.get_geometry()
+                w, h = int(g.width), int(g.height)
+            dock_h = pth_ds.dp(pth_design.SIZE["wb_height"])
+            div_w = pth_ds.dp(pth_pairs.DIV_DP)
+            return w, max(200, h - dock_h), div_w
+        except Exception:
+            return 1280, 664, 24
+
+    def _park_active_pair_for_launch(self, app_key="", app_id=""):
+        """3. app indításakor a jelenleg elöl lévő pár együtt kerül a háttérbe és megmarad.
+
+        A1: a pár takaróképe NEM teljes képernyős `grim`-mel készül (amire az új app
+        indítóképe már ráúszhat), hanem a két ablak saját pufferéből áll össze
+        (`prefer_windows=True`), így a főszál sem lassul és sosem kerül rá idegen takarás.
+        """
+        if os.environ.get("PTH_TEST"):
+            return None
+        wins = self._current_windows()
+        pair, side = self._active_pair_for_fg(None, wins=wins)
+        if pair is None:
+            return None
+        new_aid = str(app_id or "").strip().lower()
+        new_ak = str(app_key or "").strip().lower()
+        for mside in ("left", "right"):
+            m = pair.get(mside) or {}
+            maid = str(m.get("app_id") or "").strip().lower()
+            if maid and (maid == new_aid or new_ak == f"win:{maid}"):
+                return None
+        pid = pair["id"]
+        act_s = side if side in ("left", "right") else (pair.get("active_side") or "left")
+        pth_pairs.update_pair(pid, minimized=True, active_side=act_s)
+        w, h, dw = self._pair_cover_dims()
+
+        def _bg_park():
+            try:
+                pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw, prefer_windows=True)
+                pth_pairs.minimize_pair(pid)
+            except Exception as e:
+                pth_event_log.log_event("nav", "pair_park_err", "navigation", ok=False, err=str(e))
+
+        threading.Thread(target=_bg_park, daemon=True).start()
+        return pid
+
+    def restore_pair_with_cover(self, pair_id, source="switcher"):
+        """Visszaállít egy pár mindkét ablakát takarás alatt, indítókép és villanás nélkül."""
+        pair = pth_pairs.find_pair_by_id(pth_pairs.load_pairs(), pair_id)
+        if pair is None:
+            return False
+        l_ref = pth_pairs.member_ref(pair, "left")
+        r_ref = pth_pairs.member_ref(pair, "right")
+        title = f"{l_ref.get('title') or l_ref.get('app_id') or 'App'} + {r_ref.get('title') or r_ref.get('app_id') or 'App'}"
+        pkey = pth_pairs.pair_thumb_key(pair_id)
+        act_ref = pth_pairs.active_member_ref(pair)
+        self.state.launch_app(
+            make_app_key("win", act_ref.get("app_id") or "pair"),
+            app_id=act_ref.get("app_id") or "",
+            source=source,
+        )
+        self._cancel_exit_cover()
+        if os.environ.get("PTH_TEST") or GLib is None:
+            pth_pairs.restore_pair(pair_id, wait_ready=False)
+            self.commit_home_underneath(reason=f"pair_restore:{source}")
+            return True
+
+        exit_cover = getattr(self.app, "app_exit", None)
+        pv_path = pth_thumbs.get_thumb_path(pkey) if pkey else ""
+        if exit_cover is None or not getattr(exit_cover, "_layer_mode", False):
+            def _bg_plain():
+                pth_pairs.restore_pair(pair_id, wait_ready=True)
+                GLib.idle_add(lambda: (self.commit_home_underneath(reason=f"pair_restore:{source}"), False)[1])
+            threading.Thread(target=_bg_plain, daemon=True).start()
+            return True
+
+        def _after_commit(egen):
+            def _bg():
+                try:
+                    pth_pairs.restore_pair(pair_id, wait_ready=True, timeout_s=1.4)
+                finally:
+                    GLib.idle_add(lambda: (
+                        self.commit_home_underneath(reason=f"pair_restore:{source}"),
+                        exit_cover.reveal(egen),
+                        False,
+                    )[2])
+            threading.Thread(target=_bg, daemon=True).start()
+
+        exit_cover.show_cover(
+            app_key=pkey,
+            app_id=act_ref.get("app_id") or "",
+            title=title,
+            preview_path=pv_path,
+            has_header=False,
+            full_cover=False,
+            is_pair=True,
+            action=f"pair_restore:{source}",
+            on_committed=_after_commit,
+        )
+        return True
+
     def _run_with_exit_cover(self, fg, app_key="", wins=None, action_name="exit",
                              capture_before=True, allow_cached=True, pre_texture=None,
+                             pair=None,
                              on_covered=None, hide_fn=None, on_done=None):
         """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés."""
         exit_cover = getattr(self.app, "app_exit", None)
         use_cover = (
-            fg is not None
+            (fg is not None or pair is not None)
             and exit_cover is not None
             and getattr(exit_cover, "_layer_mode", False)
             and not os.environ.get("PTH_TEST")
@@ -754,11 +991,15 @@ class NavigationController:
                 on_covered()
             if callable(hide_fn):
                 def _plain():
-                    if capture_before:
-                        self._capture_fg_thumb(wins=wins, sync=True)
-                    hide_fn()
-                    if callable(on_done) and GLib is not None:
-                        GLib.idle_add(lambda: (on_done(), False)[1])
+                    try:
+                        if capture_before and pair is None:
+                            self._capture_fg_thumb(wins=wins, sync=True)
+                        hide_fn()
+                    except Exception as e:
+                        pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_plain", err=str(e))
+                    finally:
+                        if callable(on_done) and GLib is not None:
+                            GLib.idle_add(lambda: (on_done(), False)[1])
                 if not os.environ.get("PTH_TEST"):
                     threading.Thread(target=_plain, daemon=True).start()
                 else:
@@ -767,7 +1008,21 @@ class NavigationController:
                 on_done()
             return
 
-        info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
+        if pair is not None:
+            l_ref = pth_pairs.member_ref(pair, "left")
+            r_ref = pth_pairs.member_ref(pair, "right")
+            info = {
+                "key": pth_pairs.pair_thumb_key(pair["id"]),
+                "app_id": l_ref.get("app_id") or "",
+                "pkg": "",
+                "title": f"{l_ref.get('title') or l_ref.get('app_id') or 'App'} + {r_ref.get('title') or r_ref.get('app_id') or 'App'}",
+                "has_header": False,
+                "full_cover": False,
+            }
+            pw, ph, pdw = self._pair_cover_dims()
+        else:
+            info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
+            pw = ph = pdw = 0
         seq = getattr(self, "_exit_seq", 0) + 1
         self._exit_seq = seq
 
@@ -781,12 +1036,16 @@ class NavigationController:
                     on_covered()
                 if callable(hide_fn):
                     def _bg_hide():
-                        hide_fn()
-                        GLib.idle_add(lambda: (
-                            on_done() if callable(on_done) else None,
-                            exit_cover.reveal(egen),
-                            False,
-                        )[2])
+                        try:
+                            hide_fn()
+                        except Exception as e:
+                            pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_bg_hide", err=str(e))
+                        finally:
+                            GLib.idle_add(lambda: (
+                                on_done() if callable(on_done) else None,
+                                exit_cover.reveal(egen),
+                                False,
+                            )[2])
                     threading.Thread(target=_bg_hide, daemon=True).start()
                 else:
                     if callable(on_done):
@@ -802,20 +1061,44 @@ class NavigationController:
                 preview_path=pv_path,
                 has_header=info["has_header"],
                 full_cover=info["full_cover"],
+                is_pair=(pair is not None),
                 action=action_name,
                 on_committed=_after_commit,
             )
 
         if capture_before:
+            osk_open = self._is_osk_settling()
+
             def _bg_cap():
-                cap = self._capture_fg_thumb(wins=wins, sync=True)
-                GLib.idle_add(lambda: (_present_cover(cap), False)[1])
+                cap = ""
+                try:
+                    if pair is not None:
+                        cap = pth_pairs.capture_pair_thumb(
+                            pair, width=pw, height=ph, div_w=pdw, prefer_windows=osk_open,
+                        ) or ""
+                    else:
+                        cap = self._capture_fg_thumb(wins=wins, sync=True)
+                except Exception as e:
+                    pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_bg_cap", err=str(e))
+                    cap = ""
+                finally:
+                    GLib.idle_add(lambda: (_present_cover(cap), False)[1])
             threading.Thread(target=_bg_cap, daemon=True).start()
         else:
             _present_cover("")
 
+    def is_first_run(self):
+        """Igaz, ha jelenleg az első indítási varázsló aktív."""
+        if self.state.launcher_page == "first_run":
+            return True
+        stack = getattr(self.app, "stack", None)
+        return stack is not None and stack.get_visible_child_name() == "first_run"
+
     def go_home(self, reason="home_btn", minimize_windows=True):
-        self._cancel_android_splash()
+        if self.is_first_run():
+            self.state._log("home_blocked", reason=reason, page="first_run")
+            return
+        self._cancel_android_splash(reason=f"home:{reason}", suppress_mode="minimize")
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
@@ -834,7 +1117,17 @@ class NavigationController:
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
+            self._hide_osk_if_open()
             self.app._show_raw("home", push=False, preserve_scroll=False)
+
+        active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
+
+        def _hide_home():
+            if active_pair is not None:
+                act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
+                pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
+                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
+            pth_toplevels.minimize_all_app_windows()
 
         self._run_with_exit_cover(
             fg,
@@ -842,8 +1135,9 @@ class NavigationController:
             wins=wins,
             action_name=f"home:{reason}",
             capture_before=True,
+            pair=active_pair,
             on_covered=_covered,
-            hide_fn=pth_toplevels.minimize_all_app_windows,
+            hide_fn=_hide_home,
             on_done=self._focus_launcher_window,
         )
         self.persist_state()
@@ -877,9 +1171,37 @@ class NavigationController:
             self.app.settings_frame.open(path, animate=False)
         self.persist_state()
 
+    def commit_home_underneath(self, reason="app_covered"):
+        """Némán Kezdőlapra állítja a launchert az elöl lévő app / Appváltó alatt."""
+        if self.is_first_run():
+            return False
+        changed = self.state.commit_home_underneath(reason=reason)
+        if hasattr(self.app, "_switch_page_underneath"):
+            self.app._switch_page_underneath("home")
+        if changed:
+            self.persist_state()
+        return changed
+
     def note_app_launch(self, app_key, app_id="", package="", source="ui", scroll_y=None):
         self._cancel_exit_cover()
-        self._capture_fg_thumb()
+        # Ha másik app éppen töltődik, nyomjuk el a megjelenését, hogy ne ugorjon az új app elé
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None and hasattr(splash, "is_loading") and splash.is_loading():
+            cur_meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
+            if isinstance(cur_meta, dict):
+                cur_key = str(cur_meta.get("app_key") or "")
+                if cur_key and cur_key != str(app_key or ""):
+                    self.suppress_launch(
+                        app_key=cur_key,
+                        app_id=cur_meta.get("app_id") or "",
+                        package=cur_meta.get("android_pkg") or "",
+                        spec=cur_meta.get("spec"),
+                        mode="minimize",
+                    )
+        self.clear_suppressed(app_key=app_key, app_id=app_id, package=package)
+        parked_pid = self._park_active_pair_for_launch(app_key=app_key, app_id=app_id)
+        if parked_pid is None:
+            self._capture_fg_thumb()
         k = pth_thumbs.thumb_key(app_id, package)
         if k:
             pth_thumbs.record_mru(k)
@@ -888,60 +1210,103 @@ class NavigationController:
         self.state.launch_app(
             app_key, app_id=app_id, package=package, source=source, scroll_y=scroll_y,
         )
-        self._pending_launch = (
-            time.monotonic(),
-            app_key,
-            copy.deepcopy(self.state.app_origins.get(app_key)),
-        )
+        self._pending_launch = (time.monotonic(), app_key)
         self._seen_active_window = False
         self._suppress_win_until = 0.0
         self.persist_state()
 
-    def open_switcher_with_cover(self):
-        """Appváltó megnyitása: előtér-appnál közös kilépési takarással és animációval."""
-        self._cancel_android_splash()
-        if getattr(self.app, "app_switcher", None) is None:
+    def open_switcher_over_app(self):
+        """Appváltó megnyitása Layer.OVERLAY rétegben a futó app vagy indítókép fölé, lerakás nélkül.
+
+        A futó ablak nem rakódik le és nem változik a mérete (a videó/hang folyamatosan megy).
+        Ha éppen egy app indítóképe látszik, az indítás zavartalanul megy tovább, az Appváltó
+        pedig azonnal fölé nyílik (töltőképernyőről nem készül pillanatkép).
+        """
+        if self.is_first_run():
+            return
+        splash = getattr(self.app, "android_splash", None)
+        is_splash_loading = bool(splash is not None and hasattr(splash, "is_loading") and splash.is_loading())
+        if splash is not None and not is_splash_loading and splash.is_active():
+            if splash.sm.mode in ("fs_enter", "fs_exit"):
+                splash.cancel()
+        sw = getattr(self.app, "app_switcher", None)
+        if sw is None:
             return
         if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
             self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
         wins = self._current_windows() if not os.environ.get("PTH_TEST") else None
-        fg = self._detect_foreground_app(wins) if wins is not None else self._detect_foreground_app()
-        if fg is None or os.environ.get("PTH_TEST"):
-            self.app.app_switcher.open(wins_snapshot=wins)
+        if is_splash_loading:
+            # Töltőképernyőről nem készül kép, az Appváltó azonnal fölé nyílik
+            meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
+            override = (
+                app_place(meta.get("app_key") or "", app_id=meta.get("app_id") or "", package=meta.get("android_pkg") or "")
+                if isinstance(meta, dict) else self.state.current_place()
+            )
+            self.state.open_overlay("app_switcher", active_app_override=override)
+            self.persist_state()
+            sw.open(wins_snapshot=wins, notify_nav=False)
             return
-        self._suppress_win_until = time.monotonic() + 2.0
+        fg = self._detect_foreground_app(wins) if wins is not None else self._detect_foreground_app()
+        if fg is None or os.environ.get("PTH_TEST") or GLib is None:
+            sw.open(wins_snapshot=wins)
+            return
+        self._switcher_open_seq = getattr(self, "_switcher_open_seq", 0) + 1
+        seq = self._switcher_open_seq
         self.state.open_overlay("app_switcher", active_app_override=fg)
         self.persist_state()
+        self._hide_osk_if_open()
 
-        def _covered():
-            if getattr(self.app, "android_header", None) is not None:
-                self.app.android_header.hide_immediate()
-            self.app.app_switcher.open(wins_snapshot=wins, notify_nav=False)
+        def _bg_cap_then_open():
+            try:
+                # Előnézet rögzítése még az Appváltó megjelenítése előtt (sync, háttérszál)
+                self._capture_fg_thumb(wins=wins, sync=True)
+            except Exception as e:
+                pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="switcher_pre_cap", err=str(e))
+            finally:
+                def _show():
+                    if seq != getattr(self, "_switcher_open_seq", 0):
+                        return False
+                    if not sw.is_visible() and self.state.switcher_open:
+                        sw.open(wins_snapshot=wins, notify_nav=False)
+                    return False
+                GLib.idle_add(_show)
 
-        self._run_with_exit_cover(
-            fg,
-            app_key=fg.get("app_key") or "",
-            wins=wins,
-            action_name="app_switcher",
-            capture_before=True,
-            on_covered=_covered,
-            hide_fn=pth_toplevels.minimize_all_app_windows,
-        )
+        threading.Thread(target=_bg_cap_then_open, daemon=True).start()
+
+    def open_switcher_with_cover(self):
+        """Visszafelé kompatibilis név: az Appváltó már lerakás nélkül fölé nyílik."""
+        self.open_switcher_over_app()
 
     def on_switcher_open(self):
-        self._cancel_android_splash()
+        if self.is_first_run():
+            return
+        splash = getattr(self.app, "android_splash", None)
+        is_splash_loading = bool(splash is not None and hasattr(splash, "is_loading") and splash.is_loading())
+        if splash is not None and not is_splash_loading and splash.is_active():
+            if splash.sm.mode in ("fs_enter", "fs_exit"):
+                splash.cancel()
         if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
             self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
-        fg = self._detect_foreground_app()
-        self.state.open_overlay("app_switcher", active_app_override=fg)
+        if is_splash_loading and hasattr(splash, "loading_entry"):
+            meta = splash.loading_entry()
+            override = (
+                app_place(meta.get("app_key") or "", app_id=meta.get("app_id") or "", package=meta.get("android_pkg") or "")
+                if isinstance(meta, dict) else self.state.current_place()
+            )
+        else:
+            fg = self._detect_foreground_app()
+            override = fg if fg is not None else self.state.snapshot_launcher_place()
+        self.state.open_overlay("app_switcher", active_app_override=override)
         self.persist_state()
 
     def on_switcher_close(self):
+        self._switcher_open_seq = getattr(self, "_switcher_open_seq", 0) + 1
         self._cancel_exit_cover()
         self.state.close_overlay("app_switcher")
         self.persist_state()
 
     def activate_from_switcher(self, entry):
+        self._switcher_open_seq = getattr(self, "_switcher_open_seq", 0) + 1
         self._cancel_exit_cover()
         pkg = str(entry.get("android_pkg") or "").strip()
         aid = str(entry.get("real_app_id") or entry.get("app_id") or "").strip()
@@ -949,18 +1314,29 @@ class NavigationController:
             app_key = make_app_key("android", pkg)
         else:
             app_key = make_app_key("win", aid)
+        # Ha másik app éppen töltődik, nyomjuk el a megjelenését
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None and hasattr(splash, "is_loading") and splash.is_loading():
+            cur_meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
+            if isinstance(cur_meta, dict):
+                cur_key = str(cur_meta.get("app_key") or "")
+                if cur_key and cur_key != app_key:
+                    self.suppress_launch(
+                        app_key=cur_key,
+                        app_id=cur_meta.get("app_id") or "",
+                        package=cur_meta.get("android_pkg") or "",
+                        spec=cur_meta.get("spec"),
+                        mode="minimize",
+                    )
+        self.clear_suppressed(app_key=app_key, app_id=aid, package=pkg)
         self.state.launch_app(app_key, app_id=aid, package=pkg, source="switcher")
-        self._pending_launch = (
-            time.monotonic(),
-            app_key,
-            copy.deepcopy(self.state.app_origins.get(app_key)),
-        )
+        self._pending_launch = (time.monotonic(), app_key)
         self._seen_active_window = False
         self._suppress_win_until = 0.0
         self.persist_state()
 
     def minimize_active(self, source="ui"):
-        self._cancel_android_splash()
+        self._cancel_android_splash(reason=f"minimize:{source}", suppress_mode="minimize")
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
@@ -969,26 +1345,35 @@ class NavigationController:
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         live = self._live_app_keys(wins)
         res = self.state.minimize_app(app_key=app_key, live_app_keys=live, reason=f"minimize:{source}")
-        if hasattr(self.app, "m") and hasattr(self.app.m, "set_osk_visible"):
-            self.app.m.set_osk_visible(False)
 
         if res["dest"]["kind"] == "launcher":
             def _covered():
                 if getattr(self.app, "android_header", None) is not None:
                     self.app.android_header.hide_immediate()
+                self._hide_osk_if_open()
                 self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
 
             if os.environ.get("PTH_TEST"):
                 _covered()
                 return
+            active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
+
+            def _hide_min():
+                if active_pair is not None:
+                    act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
+                    pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
+                    pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
+                pth_toplevels.minimize_all_app_windows()
+
             self._run_with_exit_cover(
                 fg,
                 app_key=app_key,
                 wins=wins,
                 action_name=f"minimize:{source}",
                 capture_before=True,
+                pair=active_pair,
                 on_covered=_covered,
-                hide_fn=pth_toplevels.minimize_all_app_windows,
+                hide_fn=_hide_min,
                 on_done=self._focus_launcher_window,
             )
         else:
@@ -1013,19 +1398,27 @@ class NavigationController:
                 capture_before=True,
                 on_covered=lambda: (
                     self.app.android_header.hide_immediate()
-                    if getattr(self.app, "android_header", None) is not None else None
+                    if getattr(self.app, "android_header", None) is not None else None,
+                    self._hide_osk_if_open(),
                 ),
                 hide_fn=_hide_fg,
                 on_done=lambda: self._activate_app_dest(res["dest"]),
             )
 
     def close_active(self, source="ui"):
-        self._cancel_android_splash()
+        self._cancel_android_splash(reason=f"close:{source}", suppress_mode="close")
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
         fg = self._detect_foreground_app(wins)
+        w_fg = self._active_win_dict(wins)
+        active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
+        survivor_ref = None
+        if active_pair is not None and pair_side in ("left", "right"):
+            # X csak az aktív ablakot zárja be, NEM a párt -> a másik tag teljes méretű lesz és elöl marad!
+            survivor_ref = pth_pairs.member_ref(active_pair, pth_pairs.other_side(pair_side))
+            going_launcher = False
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
         pre_tex = None
@@ -1033,36 +1426,52 @@ class NavigationController:
             pre_tex = pth_app_exit.load_texture_from_path(pth_thumbs.get_thumb_path(info["key"]))
         if app_key:
             pth_thumbs.delete_thumb(app_key)
+        if w_fg is not None:
+            pth_thumbs.delete_window_thumbs(w_fg, also_plain=False)
         live = self._live_app_keys(wins)
         res = self.state.close_app(app_key=app_key, live_app_keys=live, reason=f"close:{source}")
         dest = res["dest"]
-        going_launcher = (dest.get("kind") == "launcher")
+        if survivor_ref is None:
+            going_launcher = (dest.get("kind") == "launcher")
 
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
+            self._hide_osk_if_open()
             if going_launcher:
                 self._apply_launcher_dest(dest, preserve_scroll=res["preserve_scroll"])
 
         if os.environ.get("PTH_TEST"):
+            if active_pair is not None:
+                pth_pairs.remove_pair(active_pair["id"])
             _covered()
-            if not going_launcher:
+            if not going_launcher and survivor_ref is None:
                 self._activate_app_dest(dest)
             return
 
         def _do_close():
+            if active_pair is not None:
+                pth_pairs.remove_pair(active_pair["id"])
+                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             if app_key.startswith("android:"):
                 pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
                 if pth_android.valid_package(pkg):
                     pth_android.close_app(pkg, keep_hidden=True)
                 else:
                     pth_android.close_active()
+            elif w_fg is not None:
+                pth_toplevels.close_window(w_fg)
             elif fg and fg.get("app_id"):
                 pth_toplevels.close_window({"app_id": fg["app_id"]})
-            if going_launcher:
+            if survivor_ref is not None:
+                pth_toplevels.set_window_maximized(survivor_ref, on=True)
+                pth_toplevels.activate_window(survivor_ref)
+            elif going_launcher:
                 pth_toplevels.minimize_all_app_windows()
 
         def _done():
+            if survivor_ref is not None:
+                return
             if going_launcher:
                 self._focus_launcher_window()
                 if getattr(self.app, "android_header", None) is not None:
@@ -1083,9 +1492,9 @@ class NavigationController:
             on_done=_done,
         )
 
-    def return_to_origin_for(self, app_key, reason="app_back_root"):
-        """Külső esemény (pl. Android gyökér-Vissza) után visszatér az app originjére."""
-        self._cancel_android_splash()
+    def return_home_for(self, app_key, reason="app_back_root"):
+        """Külső esemény (pl. Android gyökér-Vissza) után mindig a Kezdőlapra tér vissza."""
+        self._cancel_android_splash(reason=reason, suppress_mode="minimize")
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
@@ -1095,30 +1504,30 @@ class NavigationController:
         key = str(app_key or (self.state.active_app or {}).get("app_key") or "").strip()
         res = self.state.app_back_root(app_key=key, live_app_keys=live)
 
-        if res["dest"]["kind"] == "launcher":
-            def _covered():
-                if getattr(self.app, "android_header", None) is not None:
-                    self.app.android_header.hide_immediate()
-                self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
-
-            if os.environ.get("PTH_TEST"):
-                _covered()
-                return
-            self._run_with_exit_cover(
-                fg or {"app_key": key, "app_id": ""},
-                app_key=key,
-                wins=wins,
-                action_name=reason,
-                capture_before=False,
-                allow_cached=True,
-                on_covered=_covered,
-                hide_fn=pth_toplevels.minimize_all_app_windows,
-                on_done=self._focus_launcher_window,
-            )
-        else:
+        def _covered():
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
-            self._activate_app_dest(res["dest"])
+            self._hide_osk_if_open()
+            self._apply_launcher_dest(res["dest"], preserve_scroll=False)
+
+        if os.environ.get("PTH_TEST"):
+            _covered()
+            return
+        self._run_with_exit_cover(
+            fg or {"app_key": key, "app_id": ""},
+            app_key=key,
+            wins=wins,
+            action_name=reason,
+            capture_before=False,
+            allow_cached=True,
+            on_covered=_covered,
+            hide_fn=pth_toplevels.minimize_all_app_windows,
+            on_done=self._focus_launcher_window,
+        )
+
+    def return_to_origin_for(self, app_key, reason="app_back_root"):
+        """Visszafelé kompatibilis név: mindig a Kezdőlapra tér vissza."""
+        self.return_home_for(app_key, reason=reason)
 
     def handle_launcher_back(self, reason="back"):
         cur = self.app.stack.get_visible_child_name() if hasattr(self.app, "stack") else "home"
@@ -1171,42 +1580,104 @@ class NavigationController:
 
     def on_windows_changed(self, wins):
         """A közös Wayland toplevel-figyelő visszahívása: szinkronizálja az aktív appot."""
+        if self.is_first_run():
+            # Az első indítási varázslót semmilyen idegen ablak nyitása vagy bezárása nem szakíthatja meg
+            self._seen_active_window = False
+            self._pending_launch = None
+            self.state.active_app = None
+            return
+        splash = getattr(self.app, "android_splash", None)
+        if (
+            splash is not None
+            and splash.is_active()
+            and splash.sm.mode in ("fs_enter", "fs_exit")
+            and not any(
+                pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")
+                for w in (wins or ())
+            )
+        ):
+            splash.cancel()
+        # Megszakított / háttérbe küldött indítások kordában tartása (ne ugorjanak elő)
+        if self._suppressed_launches and not os.environ.get("PTH_TEST"):
+            for w in (wins or ()):
+                if w.get("minimized"):
+                    continue
+                act = self.match_suppressed_window(w)
+                if act == "close":
+                    threading.Thread(
+                        target=lambda ww=dict(w): pth_toplevels.close_window(ww),
+                        daemon=True,
+                    ).start()
+                elif act == "minimize":
+                    threading.Thread(
+                        target=lambda ww=dict(w): pth_toplevels.minimize_window(ww),
+                        daemon=True,
+                    ).start()
         if time.monotonic() < self._suppress_win_until:
             return
         fg = self._detect_foreground_app(wins)
         prev_app = self.state.active_app
+        sw = getattr(self.app, "app_switcher", None)
+        switcher_open = bool(
+            (sw is not None and sw.is_visible())
+            or self.state.switcher_open
+            or self.state.overlay == "app_switcher"
+        )
         if fg is not None:
-            fg_key = fg.get("app_key") or ""
+            if self.match_suppressed_window(
+                next((w for w in (wins or ()) if w.get("app_id") == fg.get("app_id") and not w.get("minimized")), fg)
+            ):
+                # Elnyomott indítás jelent meg: ne írjuk felül az aktív appot
+                self.persist_state()
+                return
             if self._pending_launch is not None:
-                ts, p_key, p_orig = self._pending_launch
+                ts = self._pending_launch[0]
                 if time.monotonic() - ts > 12.0:
                     self._pending_launch = None
-                elif fg_key:
-                    same_kind = (
-                        (fg_key.startswith("android:") and str(p_key).startswith("android:"))
-                        or (fg_key.startswith("win:") and str(p_key).startswith("win:"))
-                    )
-                    if fg_key == p_key:
-                        self._pending_launch = None
-                    elif same_kind:
-                        if fg_key not in self.state.app_origins and isinstance(p_orig, dict):
-                            self.state.app_origins[fg_key] = copy.deepcopy(p_orig)
-                        self._pending_launch = None
+                elif fg.get("app_key"):
+                    self._pending_launch = None
             self._seen_active_window = True
             self.state.active_app = fg
+            # Az app már megjelent és takar: alatta némán váltsunk Kezdőlapra (nincs villanás).
+            if not switcher_open and self.state.launcher_page != "home":
+                self.commit_home_underneath(reason="app_covered")
         elif prev_app is not None and self._seen_active_window:
-            # Az app külsőleg (pl. saját menüből / Ctrl+Q) bezárult: vissza az originre
+            prev_key = prev_app.get("app_key") or ""
+            live_keys = self._live_app_keys(wins)
+            # Lerakott (minimalizált) ablak nem tűnt el: pl. külső lerakásnál háttérbe kerül.
+            if prev_key and prev_key in live_keys:
+                self.persist_state()
+                return
+            if switcher_open:
+                # Nyitott Appváltó mellett valóban eltűnt az app: ne zárjuk be az Appváltót,
+                # alatta álljunk Kezdőlapra és frissítsük a kártyákat.
+                self._seen_active_window = False
+                self._pending_launch = None
+                self.state.active_app = None
+                self.commit_home_underneath(reason="win_vanished_switcher")
+                if getattr(self.app, "android_header", None) is not None:
+                    self.app.android_header.hide_immediate()
+                if sw is not None and sw.is_visible() and hasattr(sw, "_populate"):
+                    sw._populate(wins_snapshot=wins)
+                self.persist_state()
+                return
+            # Ha a splash éppen egy indítást vár (pl. előző app zárult be közben), ne szakítsuk meg
+            if splash is not None and hasattr(splash, "is_loading") and splash.is_loading():
+                meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
+                if isinstance(meta, dict) and meta.get("app_key") and meta.get("app_key") != prev_key:
+                    self.persist_state()
+                    return
+            # Az app külsőleg (pl. saját menüből / Ctrl+Q / összeomlás) bezárult: mindig Kezdőlap
             self._seen_active_window = False
             self._pending_launch = None
+            self._cancel_android_splash(reason="win_vanished")
+            self._cancel_exit_cover()
             res = self.state.close_app(
-                app_key=prev_app.get("app_key"),
-                live_app_keys=self._live_app_keys(wins),
+                app_key=prev_key,
+                live_app_keys=live_keys,
                 reason="win_vanished",
             )
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
-            if res["dest"]["kind"] == "launcher":
-                self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
-            else:
-                self._activate_app_dest(res["dest"])
+            self._apply_launcher_dest(res["dest"], preserve_scroll=False)
         self.persist_state()

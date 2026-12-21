@@ -29,7 +29,7 @@ def query_toplevels(wlrctl_bin=None, timeout=1.5):
     """Lekérdezi az összes nyitott toplevel ablakot `wlrctl`-lel."""
     bin_path = wlrctl_bin or os.environ.get("PTH_WLRCTL", "wlrctl")
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [bin_path, "toplevel", "list"],
             capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, LC_ALL="C", LANG="C"),

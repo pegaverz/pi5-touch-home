@@ -30,13 +30,15 @@ IMG=/etc/waydroid-extra/images
 STATE=/var/lib/pi5-touch-home
 
 if ! command -v waydroid >/dev/null 2>&1; then
-    echo "!! A waydroid nincs telepítve. Előbb:  sudo apt install waydroid"
+    echo "!! A waydroid nincs telepítve. Előbb futtasd a telepítőt (hozzáadja a Waydroid trixie tárolót):"
+    echo "   sudo bash ~/pi5-touch-home/setup.sh"
     exit 1
 fi
 
 PS="$(getconf PAGESIZE)"
 if [ "$PS" != "4096" ]; then
-    echo "!! A kernel lapmérete $PS – a Waydroidhoz 4096 kell, így nem fog elindulni."
+    echo "!! A kernel lapmérete $PS – a Waydroidhoz 4096 (kernel=kernel8.img) kell, így nem fog elindulni."
+    echo "   A setup.sh beállítja a kernel=kernel8.img sort, utána indítsd újra a Pi-t: sudo reboot"
     exit 1
 fi
 
@@ -106,12 +108,25 @@ waydroid init -f
 # Jelölő: Android telepítve (a config.sh a system.img + vendor.img képfájlokat is ellenőrzi)
 install -d "$STATE"
 date +%F > "$STATE/android"
-rm -f "$STATE/waydroid-tuned"
+rm -f "$STATE/android-init-pending" "$STATE/waydroid-tuned"
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+install -d /etc/systemd/system/waydroid-container.service.d
+cat > /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf <<'EOF'
+[Service]
+Environment="PATH=/opt/pi5-touch-home/waydroid-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStop=/bin/sh -c 'lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true'
+EOF
+chmod 644 /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf
+systemctl daemon-reload >/dev/null 2>&1 || true
 if [ -x /opt/pi5-touch-home/pi5-touch-home-root ]; then
     SUDO_USER="$U" /opt/pi5-touch-home/pi5-touch-home-root android-tune "$U" || true
+    runuser -u "$U" -- env HOME="$H" python3 /opt/pi5-touch-home/android.py ensure-desktops "$H" >/dev/null 2>&1 || true
 else
-    python3 "$(cd "$(dirname "$0")" && pwd)/src/android.py" ensure-props --home "$H" >/dev/null 2>&1 || true
+    _AND_PY="$(cd "$(dirname "$0")" && pwd)/src/android.py"
+    TARGET_DPI="$(runuser -u "$U" -- env HOME="$H" python3 "$_AND_PY" recommended-density "$H" 2>/dev/null || echo 175)"
+    [[ "$TARGET_DPI" =~ ^[0-9]+$ ]] || TARGET_DPI=175
+    python3 "$_AND_PY" ensure-props --density "$TARGET_DPI" >/dev/null 2>&1 || true
+    runuser -u "$U" -- env HOME="$H" python3 "$_AND_PY" ensure-desktops "$H" >/dev/null 2>&1 || true
 fi
 # Ugyanaz a feltétel, mint a setup.sh-ban és a config.sh-ban: D-Bus aktiválásnál első
 # használatkor indul (gyorsabb boot), különben marad a rendszerindításkori indulás.

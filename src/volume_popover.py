@@ -140,7 +140,7 @@ class AsyncWpctlRunner:
         if os.environ.get("PTH_TEST") and not os.environ.get("PTH_TEST_AUDIO"):
             return 0
         try:
-            r = subprocess.run(
+            r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

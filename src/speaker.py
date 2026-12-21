@@ -246,20 +246,29 @@ def make_test_wav(path=TEST_WAV):
                  + 0.08 * math.sin(tw * 3 * freq * i))
             sample = buf[s0 + i] + int(v * env * 13000)
             buf[s0 + i] = max(-32767, min(32767, sample))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with wave.open(tmp, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(sr)
-        w.writeframes(buf.tobytes())
-    os.replace(tmp, path)
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".test.", suffix=".wav", dir=d)
+    os.close(fd)
+    try:
+        with wave.open(tmp, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(buf.tobytes())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 
 def sh(cmd, timeout=5):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                            env=dict(os.environ, LC_ALL="C"))
         return r.returncode, r.stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -441,6 +450,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Az átirányítást nem követi magától: open_media lépésenként ellenőrzi."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _ = newurl
         return None
 
 
@@ -497,7 +507,7 @@ def open_media(url, extra_hosts=(), cancel_ev=None, on_sock=None, verify_tls=Non
             on_sock=on_sock,
             verify_tls=verify_tls,
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "Pi5TouchHomeSpeaker/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Pi5TouchHomeSpeaker/1.0"})  # noqa: S310  # validate_media_url() előzetesen ellenőrzi a sémát és IP-t
         try:
             return opener.open(req, timeout=NET_TIMEOUT)
         except urllib.error.HTTPError as e:
@@ -587,6 +597,32 @@ class Ducker:
 
 
 # ---------------- lejátszás (mpv) ----------------
+def _safe_log_url(url):
+    """Eltávolítja az URL userinfo, query és fragment részeit naplózás előtt."""
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    try:
+        p = urlsplit(s)
+    except ValueError:
+        return "<érvénytelen-url>"
+    if not p.scheme or not p.netloc:
+        base = p.path or s.split("?", 1)[0].split("#", 1)[0]
+        return f"{base}?[REJTVE:query]" if "?" in s else base
+    host = p.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = p.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port else host
+    out = f"{p.scheme}://{netloc}{p.path}"
+    if p.query:
+        out += "?[REJTVE:query]"
+    return out
+
+
 class Player:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -753,10 +789,10 @@ class Player:
                 except (OSError, ValueError, http.client.HTTPException) as e:
                     if cancel_ev is not None and cancel_ev.is_set():
                         return
-                    log.warning("A hangfájl nem tölthető le (%s): %s", url, e)
+                    log.warning("A hangfájl nem tölthető le (%s): %s", _safe_log_url(url), e)
                     return
                 if not looks_like_audio(head):
-                    log.warning("Nem hangfájl (lejátszási lista vagy szöveg?), elutasítva: %s", url)
+                    log.warning("Nem hangfájl (lejátszási lista vagy szöveg?), elutasítva: %s", _safe_log_url(url))
                     return
             with self.lock:
                 if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
@@ -773,11 +809,11 @@ class Player:
             with self.lock:
                 if gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()):
                     return
-                self.proc = subprocess.Popen(
+                self.proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     cmd, stdin=(subprocess.DEVNULL if local_file else subprocess.PIPE),
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 proc = self.proc
-            log.info("Bemondás: %s (hangerő %s%%)", url, eff_vol)
+            log.info("Bemondás: %s (hangerő %s%%)", _safe_log_url(url), eff_vol)
             errs = []
             err_t = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
             err_t.start()
@@ -897,7 +933,7 @@ def play_test_sample(cfg=None):
             "--audio-client-name=pi5-touch-home-speaker",
             f"--volume={vol}", wav,
         ]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         if r.returncode != 0:
             err = (r.stderr or "").strip().splitlines()
             return False, err[-1] if err else f"mpv hiba ({r.returncode})"
@@ -975,7 +1011,7 @@ def make_handler(cfg, player):
                 if not url:
                     return self._send(200, {"status": "error", "message": "Hiányzó media_url mező"})
                 if not local_url(url, cfg["allowed_hosts"]):
-                    log.warning("Elutasított hangfájl-cím (nem helyi): %s", url)
+                    log.warning("Elutasított hangfájl-cím (nem helyi): %s", _safe_log_url(url))
                     return self._send(400, {"status": "error", "message": "Csak helyi hálózati hangfájl-cím fogadható el"})
                 vol = body.get("volume")
                 record_last_play(self.client_address[0], kind="play")
@@ -1042,7 +1078,7 @@ class SpeakerHTTPServer(ThreadingHTTPServer):
 
 
 def _log_exception(exc_type, exc, tb):
-    """Váratlan hiba a naplóba (journalctl), ne az Ubuntu hibajelentőjébe (apport)."""
+    """Váratlan hiba a naplóba (journalctl), ne külső hibajelentőbe."""
     log.error("váratlan hiba", exc_info=(exc_type, exc, tb))
 
 
@@ -1059,7 +1095,7 @@ def main():
         print(msg, file=sys.stderr)
         sys.exit(1)
     player = Player(cfg)
-    server = SpeakerHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))
+    server = SpeakerHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))  # noqa: S104  # LAN hangszóró HTTP szerver, tűzfal védi  # nosec B104
     log.info("Hangszóró fut a :%s porton (%s, hangerő: %d%%, bemondás alatt: %s %d%%)", cfg["port"],
              "Bearer tokennel" if cfg["token"] else "token nélkül",
              cfg["volume"], cfg["duck_mode"], cfg["duck_level"])

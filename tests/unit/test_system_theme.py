@@ -73,6 +73,17 @@ class TestSystemThemeUnit(unittest.TestCase):
             ))
             self.assertEqual(calls, [])
 
+        # Ha a Waydroid cgroup még nem jött létre (boot óta nem futott), _android_state STOPPED-ot ad
+        with tempfile.TemporaryDirectory() as cg_td:
+            self.assertEqual(system_theme._android_state(cgroup_root=cg_td), "STOPPED")
+            self.assertTrue(system_theme.apply_android_theme(
+                "dark", root_helper="/bin/true",
+                is_installed_fn=lambda: True,
+                state_fn=lambda: system_theme._android_state(cgroup_root=cg_td),
+                run_fn=fake_run,
+            ))
+            self.assertEqual(calls, [])
+
         # RUNNING → hívja waydroid-night yes / no
         self.assertTrue(system_theme.apply_android_theme(
             "dark", root_helper="/opt/pi5-touch-home/pi5-touch-home-root",
@@ -138,6 +149,7 @@ class TestSystemThemeUnit(unittest.TestCase):
 
 
 @needs_bash
+@_helpers.needs_nonroot_sandbox
 class TestRootWaydroidNight(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pth-wd-night-")

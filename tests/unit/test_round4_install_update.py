@@ -1,4 +1,4 @@
-"""4. kör egységtesztek: friss Ubuntu Server telepítés és alkalmazásfrissítés (M1, M12, KO15, KO19, A7)."""
+"""4. kör egységtesztek: friss Raspberry Pi OS Lite telepítés és alkalmazásfrissítés (M1, M12, KO15, KO19, A7)."""
 import os
 import re
 import stat
@@ -46,40 +46,44 @@ class TestM1Packages(unittest.TestCase):
 
 
 class TestM12SetupAndConfig(unittest.TestCase):
-    def test_setup_ensure_universe_repo_enables_ubuntu_sources(self):
-        fn = _extract_fn(SETUP_SH, "ensure_universe_repo")
+    def test_setup_waydroid_repo_writes_trixie_sources_and_keyring(self):
+        fn_retry = _extract_fn(SETUP_SH, "retry_net")
+        fn = _extract_fn(SETUP_SH, "setup_waydroid_repo")
         with tempfile.TemporaryDirectory() as d:
-            sources_d = os.path.join(d, "sources.list.d")
-            os.makedirs(sources_d)
-            ubuntu_src = os.path.join(sources_d, "ubuntu.sources")
-            with open(ubuntu_src, "w", encoding="utf-8") as f:
+            keyring = os.path.join(d, "keyrings", "waydroid.gpg")
+            sources = os.path.join(d, "sources.list.d", "waydroid.sources")
+            fake_bin = os.path.join(d, "bin")
+            os.makedirs(fake_bin)
+            curl_bin = os.path.join(fake_bin, "curl")
+            # Szimulált nyers OpenPGP bináris kulcs (0x99 magic bájt, >= 64 bájt)
+            with open(curl_bin, "w", encoding="utf-8", newline="\n") as f:
                 f.write(
-                    "Types: deb\n"
-                    "URIs: http://ports.ubuntu.com/ubuntu-ports/\n"
-                    "Suites: noble noble-updates\n"
-                    "Components: main restricted\n"
+                    "#!/bin/sh\n"
+                    "out=''\n"
+                    "while [ $# -gt 0 ]; do\n"
+                    "  if [ \"$1\" = '-o' ]; then out=\"$2\"; shift 2; continue; fi\n"
+                    "  shift\n"
+                    "done\n"
+                    "python3 -c 'import sys; open(sys.argv[1], \"wb\").write(b\"\\x99\\x01\\x8d\" + b\"A\" * 80)' \"$out\"\n"
                 )
-            # Nincs add-apt-repository a PATH-on → az ubuntu.sources atomi bővítése fut
+            os.chmod(curl_bin, 0o755)
             script = (
                 "set -eEuo pipefail\n"
-                "warn() { echo \"WARN: $*\" >&2; }\n"
-                + fn
-                + "\nensure_universe_repo\n"
+                'warn() { echo "WARN: $*" >&2; }\n'
+                f'WAYDROID_KEYRING="{keyring}"\n'
+                f'WAYDROID_SOURCES="{sources}"\n'
+                + fn_retry + "\n" + fn
+                + "\nsetup_waydroid_repo\n"
             )
-            env = dict(os.environ, PTH_APT_SOURCES=os.path.join(d, "missing.list"),
-                       PTH_APT_SOURCES_D=sources_d, PATH="/usr/bin:/bin")
+            env = dict(os.environ, PTH_RETRY_DELAY="0", PATH=fake_bin + ":/usr/bin:/bin")
             r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            with open(ubuntu_src, encoding="utf-8") as f:
+            self.assertTrue(os.path.isfile(keyring))
+            with open(sources, encoding="utf-8") as f:
                 txt = f.read()
-            self.assertIn("Components: main restricted universe", txt)
-
-            # Második futás idempotens: nem duplázza a universe szót
-            r2 = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
-            self.assertEqual(r2.returncode, 0, r2.stderr)
-            with open(ubuntu_src, encoding="utf-8") as f:
-                txt2 = f.read()
-            self.assertEqual(txt2.count("universe"), 1)
+            self.assertIn("Suites: trixie", txt)
+            self.assertIn("URIs: https://repo.waydro.id/", txt)
+            self.assertIn(f"Signed-By: {keyring}", txt)
 
     def test_setup_write_greetd_config_from_scratch_and_update(self):
         fn = _extract_fn(SETUP_SH, "write_greetd_config")
@@ -148,6 +152,8 @@ class TestM12SetupAndConfig(unittest.TestCase):
                 f'GREETD_CFG="{gcfg}"\n'
                 f'GREETD_CFG_BAK="{gbak}"\n'
                 f'CLOUD_DISABLED_FILE="{cloud_dis}"\n'
+                f'WAYDROID_KEYRING="{os.path.join(d, "wd.gpg")}"\n'
+                f'WAYDROID_SOURCES="{os.path.join(d, "wd.sources")}"\n'
                 + fn
                 + '\ntrap \'on_setup_err "$LINENO" "$?"\' ERR\n'
                 "false\n"
@@ -201,15 +207,17 @@ class TestM12SetupAndConfig(unittest.TestCase):
             # Nincs hátramaradt ideiglenes fájl
             self.assertEqual(sorted(os.listdir(d)), ["greetd", "state"])
 
-    def test_setup_checks_snapd_and_no_sed_i_on_pam_greetd(self):
+    def test_setup_uses_deb_chromium_and_no_sed_i_on_pam_greetd(self):
         with open(SETUP_SH, encoding="utf-8") as f:
             setup_txt = f.read()
         with open(CONFIG_SH, encoding="utf-8") as f:
             cfg_txt = f.read()
-        self.assertIn("install snapd", setup_txt)
-        self.assertIn("snapd.socket", setup_txt)
+        self.assertNotIn("install snapd", setup_txt)
+        self.assertNotIn("snap install chromium", setup_txt)
+        self.assertIn("kernel=kernel8.img", setup_txt)
         self.assertIn("usb_max_current_enable=1", setup_txt)
         self.assertIn("usb_max_current_enable=1", cfg_txt)
+        self.assertIn("/etc/chromium.d/99-pi5-touch-home", cfg_txt)
         self.assertNotIn("sed -i", cfg_txt[cfg_txt.index("pam_ensure_greetd_env"):])
 
 
@@ -338,6 +346,117 @@ class TestA7AndroidShOnDemand(unittest.TestCase):
             with open(sc_log, encoding="utf-8") as f:
                 log2 = f.read()
             self.assertIn("enable --now waydroid-container.service", log2)
+
+
+class TestB06ConfigAndUninstallHardening(unittest.TestCase):
+    def test_config_sh_uses_as_user_for_settings_and_runuser_for_waydroid(self):
+        with open(CONFIG_SH, encoding="utf-8") as f:
+            txt = f.read()
+        for key in ("timezone", "power_supply", "speaker.enabled", "smb.enabled"):
+            self.assertIn(f'as_user python3 "$APP/settings.py" get {key}', txt)
+        self.assertNotRegex(txt, r'\bsu\s+-\s+"\$U"')
+        self.assertIn('runuser -u "$U" -- waydroid session stop', txt)
+
+    def test_uninstall_checks_symlink_and_targets_user_on_pkill(self):
+        uninst = os.path.join(_helpers.SRC, "pi5-touch-home-uninstall")
+        with open(uninst, encoding="utf-8") as f:
+            txt = f.read()
+        for ln in txt.splitlines():
+            if "pkill " in ln:
+                self.assertIn('-u "$U"', ln, f"pkill-ből hiányzik a -u \"$U\": {ln}")
+        self.assertIn('[ ! -L "$df" ] && [ -f "$df" ]', txt)
+
+        # Valós symlink védelmi teszt bash-ban a kinyert .desktop törlő ciklussal
+        bash = _helpers.find_bash()
+        if bash:
+            m = re.search(r'for df in "\$H/\.local/share/applications"/\*\.desktop; do.*?done', txt, re.S)
+            self.assertIsNotNone(m)
+            with tempfile.TemporaryDirectory() as d:
+                apps_d = os.path.join(d, ".local", "share", "applications")
+                os.makedirs(apps_d)
+                secret = os.path.join(d, "secret.desktop")
+                real_tile = os.path.join(apps_d, "tile.desktop")
+                link_tile = os.path.join(apps_d, "evil.desktop")
+                with open(secret, "w", encoding="utf-8") as f:
+                    f.write("X-Pi5TouchHome-Tile=true\n")
+                with open(real_tile, "w", encoding="utf-8") as f:
+                    f.write("X-Pi5TouchHome-Tile=true\n")
+                os.symlink(secret, link_tile)
+                subprocess.run(
+                    [bash, "-c", f'set -euo pipefail\nH="{_helpers.posix(d)}"\n' + m.group(0)],
+                    check=True, timeout=10,
+                )
+                self.assertFalse(os.path.exists(real_tile))
+                self.assertTrue(os.path.islink(link_tile))
+                self.assertTrue(os.path.exists(secret))
+
+
+class TestRound5T01T02T03(unittest.TestCase):
+    def test_t01_uninstall_cleans_theme_processes_and_reloads_user_daemon(self):
+        uninst = os.path.join(_helpers.SRC, "pi5-touch-home-uninstall")
+        with open(uninst, encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn('if [ -d "$H/.local/share/themes/pi5-touch-home" ] && [ ! -L "$H/.local/share/themes/pi5-touch-home" ]; then', txt)
+        self.assertIn('systemctl --machine="$U@" --user daemon-reload', txt)
+        for proc in ("fullscreen_watch.py", "osk_proxy.py", "waybar_nav.py", "android_sleep.py", "lisgd"):
+            self.assertIn(proc, txt)
+        # Előbb az újraindító hurkok, utána a folyamatok
+        i_loop = txt.index('pkill -u "$U" -f "while kill -0 ')
+        i_kc = txt.index('pkill -u "$U" -f "$APP/keyclick.py"')
+        self.assertLess(i_loop, i_kc)
+
+        # Homokozós symlink-védelmi teszt a tématörléshez
+        bash = _helpers.find_bash()
+        if bash and os.name == "posix":
+            with tempfile.TemporaryDirectory() as d:
+                real_theme = os.path.join(d, "home1", ".local", "share", "themes", "pi5-touch-home")
+                os.makedirs(real_theme)
+                target = os.path.join(d, "secret_dir")
+                os.makedirs(target)
+                link_parent = os.path.join(d, "home2", ".local", "share", "themes")
+                os.makedirs(link_parent)
+                os.symlink(target, os.path.join(link_parent, "pi5-touch-home"))
+                snip = (
+                    'if [ -d "$H/.local/share/themes/pi5-touch-home" ] && '
+                    '[ ! -L "$H/.local/share/themes/pi5-touch-home" ]; then '
+                    'rm -rf -- "$H/.local/share/themes/pi5-touch-home"; fi'
+                )
+                subprocess.run([bash, "-c", f'H="{os.path.join(d, "home1")}"\n{snip}'], check=True, timeout=5)
+                subprocess.run([bash, "-c", f'H="{os.path.join(d, "home2")}"\n{snip}'], check=True, timeout=5)
+                self.assertFalse(os.path.exists(real_theme))
+                self.assertTrue(os.path.isdir(target))
+
+    def test_t02_post_update_restarts_vnc_guard_without_touching_wayvnc(self):
+        from unittest import mock
+        import post_update
+
+        cmds = []
+        with mock.patch.object(post_update, "_run", side_effect=lambda cmd, *_a, **_kw: (cmds.append(cmd), 0)[1]), \
+             mock.patch.object(post_update, "_labwc_pid", return_value=None), \
+             mock.patch.object(post_update, "_log", return_value=None), \
+             mock.patch.object(post_update.os.path, "isfile", return_value=True):
+            if hasattr(os, "getuid"):
+                post_update.reload_session()
+            else:
+                with mock.patch.object(os, "getuid", return_value=1000, create=True):
+                    post_update.reload_session()
+        i_kill = next(i for i, c in enumerate(cmds) if c[0] == "pkill" and "-HUP" in c and any("vnc_guard" in x for x in c))
+        i_ens = next(i for i, c in enumerate(cmds) if any("vnc_guard.py" in x for x in c) and "--ensure" in c)
+        self.assertLess(i_kill, i_ens)
+        self.assertFalse(any(c[0] == "pkill" and "wayvnc" in c for c in cmds))
+
+    def test_t03_sys_fingerprint_includes_new_files_and_symlinks(self):
+        src = os.path.join(_helpers.SRC, "pi5-touch-home-root")
+        with open(src, encoding="utf-8") as f:
+            txt = f.read()
+        for path in (
+            "xdg-desktop-portal/labwc-portals.conf",
+            "apt/apt.conf.d/99pi5-touch-home-display-manager",
+            "systemd/user/pi5-touch-home-speaker.service",
+            "systemd/user/waybar.service",
+        ):
+            self.assertIn(path, txt)
+        self.assertIn('readlink -- "$f"', txt)
 
 
 if __name__ == "__main__":

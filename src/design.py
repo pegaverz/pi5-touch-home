@@ -19,8 +19,8 @@ import theme as pth_theme
 DEFAULT_LAT = 47.4979
 DEFAULT_LON = 19.0402
 
-FONT = "Ubuntu Sans"          # változó betűtípus (wdth 75–100, wght 100–800), fonts-ubuntu
-MONO = "Ubuntu Sans Mono"     # csak gépi szövegekhez (parancs, IP, ujjlenyomat)
+FONT = "Inter Variable"       # változó betűtípus (fonts-inter-variable, tartalék: Ubuntu)
+MONO = "Ubuntu Mono"          # csak gépi szövegekhez (parancs, IP, ujjlenyomat)
 
 # ---------------------------------------------------------------- tokenek (dp)
 TYPE = {
@@ -41,7 +41,7 @@ TYPE = {
     "dock_name": (14, 600, False),  # app neve az alsó dokkban
     "dock_sub": (13, 400, False),   # dokk élő alcím / apró időjárás-sor (min. 13 dp)
     "wb_label": (13, 600, False),   # alsó navigációs sáv (waybar) gomb-felirat
-    "wm_title": (15, 600, False),   # ablakfejléc (labwc) címe, Ubuntu Sans félkövér
+    "wm_title": (15, 600, False),   # ablakfejléc (labwc) címe, félkövér
 }
 SPACE = (2, 4, 8, 12, 16, 20, 24, 32, 40)
 SIZE = {
@@ -50,8 +50,8 @@ SIZE = {
     "row2": 68,           # listasor alcímmel
     "button": 44,
     "rail": 316,          # kategóriasáv szélessége
-    "rail_item": 66,
-    "rail_head": 68,
+    "rail_item": 56,
+    "rail_head": 54,
     "rail_inset": 10,     # a kategóriasor beljebb ül a sáv szélétől (a kiemelés körül levegő)
     "rail_bar": 4,        # a kiválasztott kategória jelzőcsíkja
     "icon": 24,           # kategóriaikon (24-es rácson rajzolva, 720p-n 1:1)
@@ -275,7 +275,7 @@ def palette(name, accent=None):
         "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
         "vol_seg_off": "rgba(13, 19, 26, 0.20)" if light else "rgba(255, 255, 255, 0.20)",
         "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
-        "switcher_scrim": "rgba(235, 240, 242, 0.92)" if light else "rgba(11, 16, 23, 0.92)",
+        "switcher_scrim": "rgba(235, 240, 242, 0.96)" if light else "rgba(11, 16, 23, 0.96)",
         "switcher_top_scrim": (
             "linear-gradient(to bottom, rgba(235, 240, 242, 0.99) 0%, "
             "rgba(235, 240, 242, 0.96) 72%, rgba(235, 240, 242, 0.0) 100%)"
@@ -480,17 +480,17 @@ def level_value_at(x, width, lo, hi, step):
 # Méretek dp-ben (px-ként írva, a scale_css számolja át). Minden szabály a .ds alá
 # szűkítve, így a régi oldalak (launcher STATIC_CSS / DYN_CSS) nem változnak.
 STATIC = """
-.ds, .ds label { font-family: "Ubuntu Sans", sans-serif; }
-.ds .ds-mono { font-family: "Ubuntu Sans Mono", monospace; }
+.ds, .ds label { font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif; }
+.ds .ds-mono { font-family: "Ubuntu Mono", monospace; }
 .ds button { padding: 0; min-height: 0; min-width: 0; border: none; box-shadow: none;
              background-image: none; outline: none; }
 
-.ds .ds-rail-head { min-height: 68px; padding: 0 20px 0 32px; }
+.ds .ds-rail-head { min-height: 54px; padding: 0 20px 0 32px; }
 .ds .ds-rail-title { font-size: 24px; font-weight: 700; font-stretch: condensed; }
-.ds .ds-rail-list { padding: 0 10px 12px 10px; }
-.ds .ds-rail-item { min-height: 66px; padding: 0 14px 0 6px; margin-bottom: 2px;
+.ds .ds-rail-list { padding: 0 10px 8px 10px; }
+.ds .ds-rail-item { min-height: 56px; padding: 0 14px 0 6px; margin-bottom: 2px;
                     border-radius: 10px; }
-.ds .ds-rail-bar { min-width: 4px; margin: 16px 0; border-radius: 999px; }
+.ds .ds-rail-bar { min-width: 4px; margin: 12px 0; border-radius: 999px; }
 .ds .ds-rail-name { font-size: 18px; font-weight: 500; }
 .ds .ds-rail-item.is-open .ds-rail-name { font-weight: 700; }
 .ds .ds-rail-sum { font-size: 15px; }
@@ -646,6 +646,7 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 .ds .ds-card-x { min-width: 38px; min-height: 38px; border-radius: 999px; padding: 0; border: none;
     box-shadow: none; }
 .ds .ds-card-preview { border-radius: 12px; border: 1px solid transparent; }
+.ds .ds-pair-div { min-width: 6px; border-radius: 3px; }
 .ds .ds-card-body { border-radius: 12px; padding: 0; }
 .ds .ds-card-fallback { border-radius: 12px; }
 .ds .ds-btn.is-secondary { min-height: 38px; padding: 6px 16px; border-radius: 999px;
@@ -897,6 +898,7 @@ COLORS = """
 {T} .ds-card-x {{ background: {fill}; color: {dim}; }}
 {T} .ds-card-x:active {{ background: {fill_press}; color: {fg}; }}
 {T} .ds-card-preview {{ border-color: {modal_border}; background: {sheet}; }}
+{T} .ds-pair-div {{ background: {wm_bg}; }}
 {T} .ds-card-fallback {{ background: linear-gradient(145deg, {sheet}, {fill}); }}
 {T} .ds-card-body.is-ask {{ background: {sheet}; }}
 {T} progressbar.ds-ram-bar trough {{ background: {fill}; }}
@@ -1214,7 +1216,7 @@ def build_css(ui_scale, accent=None):
 
 WAYBAR_STATIC = """
 * {{
-    font-family: "Ubuntu Sans", sans-serif;
+    font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif;
     font-size: {lbl_px}px;
     font-weight: 600;
     border: none;
@@ -1240,7 +1242,7 @@ tooltip label {{
     font-weight: 600;
     padding: {tip_pad_y}px {tip_pad_x}px;
 }}
-#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-rotate, #custom-close, #custom-quick {{
+#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-close, #custom-quick {{
     min-height: {btn_h}px;
     min-width: {btn_min_w}px;
     margin: {margin_y}px {margin_x}px;
@@ -1272,11 +1274,8 @@ tooltip label {{
 #custom-quick {{
     background-image: url("{icon_dir}/nav_quick.svg");
 }}
-#custom-rotate {{
-    background-image: url("{icon_dir}/nav_rotate.svg");
-}}
 {edge_rules}
-#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-rotate:hover, #custom-quick:hover {{
+#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover {{
     background-color: {wb_press};
 }}
 #custom-close:hover {{
@@ -1305,7 +1304,6 @@ def waybar_icon_specs(theme_name, accent=None):
         ("nav_switcher_active.svg", "nav_switcher", pal["wb_active_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["wb_fg"]),
         ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
-        ("nav_rotate.svg", "nav_rotate", pal["wb_fg"]),
         ("nav_quick.svg", "nav_quick", pal["wb_fg"]),
         ("nav_quick_active.svg", "nav_quick", pal["wb_active_fg"]),
     )
@@ -1314,13 +1312,13 @@ def waybar_icon_specs(theme_name, accent=None):
 def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home"):
     """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel."""
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
-    nav_mods = ["custom/back", "custom/home", "custom/switcher", "custom/kb"]
+    nav_mods = ["custom/back", "custom/home", "custom/switcher"]
     if align == "center":
-        m_left, m_center, m_right = [], nav_mods, ["custom/rotate", "custom/close", "custom/quick"]
+        m_left, m_center, m_right = [], nav_mods, ["custom/close", "custom/kb", "custom/quick"]
     elif align == "right":
-        m_left, m_center, m_right = ["custom/quick", "custom/close", "custom/rotate"], [], nav_mods
+        m_left, m_center, m_right = ["custom/quick", "custom/kb", "custom/close"], [], nav_mods
     else:
-        m_left, m_center, m_right = nav_mods, [], ["custom/rotate", "custom/close", "custom/quick"]
+        m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/kb", "custom/quick"]
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
     bar_h = dp(SIZE["wb_height"], ui_scale)
     return {
@@ -1356,15 +1354,6 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "tooltip": False,
             "tooltip-format": "Billentyűzet",
             "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
-        },
-        # Álló / fekvő: csak Android ablak előtt látszik (a labwc fejléce minden ablakon
-        # ugyanaz, ott nem lehet csak Androidhoz gombot tenni)
-        "custom/rotate": {
-            "exec": f"python3 {app_dir}/waybar_nav.py watch rotate",
-            "return-type": "json",
-            "format": "{}",
-            "tooltip": False,
-            "on-click": f"python3 {app_dir}/android.py toggle-window",
         },
         "custom/close": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch close",
@@ -1404,7 +1393,7 @@ def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons",
     if align == "right":
         edge_rules = (
             f"#custom-quick {{ margin-left: {edge_x}px; }}\n"
-            f"#custom-kb {{ margin-right: {edge_x}px; }}"
+            f"#custom-switcher {{ margin-right: {edge_x}px; }}"
         )
     elif align == "center":
         edge_rules = f"#custom-quick {{ margin-right: {edge_x}px; }}"

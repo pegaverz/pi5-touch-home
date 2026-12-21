@@ -17,7 +17,6 @@ import unicodedata
 
 import android as pth_android
 import app_filter as pth_app_filter
-import app_icons as pth_app_icons
 import design as pth_design
 import event_log as pth_event_log
 import navigation as pth_navigation
@@ -512,6 +511,7 @@ class AppsPage:
         self.desk_mons = []
         dirs = (self.m.webapp_desktop_dirs() if hasattr(self.m, "webapp_desktop_dirs")
                 else [self.m.desktop_dir()])
+        self._android_icon_mon = None
         for d in dirs:
             try:
                 mon = Gio.File.new_for_path(d).monitor_directory(Gio.FileMonitorFlags.NONE, None)
@@ -519,17 +519,48 @@ class AppsPage:
                 self.desk_mons.append(mon)
             except Exception:
                 pass
+        self._watch_android_icons()
 
-    def _on_desktop_dir_changed(self, *_):
+    def _watch_android_icons(self):
+        if self._android_icon_mon is not None:
+            return
+        ic_dir = os.path.join(pth_android._user_home(), ".local/share/waydroid/data/icons")
+        if not os.path.isdir(ic_dir):
+            return
+        try:
+            mon = Gio.File.new_for_path(ic_dir).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            mon.connect("changed", self._on_android_icons_changed)
+            self._android_icon_mon = mon
+        except Exception:
+            pass
+
+    def _on_android_icons_changed(self, *_):
+        self.dirty = True
         if self._desk_sync_src:
             GLib.source_remove(self._desk_sync_src)
 
         def fire():
             self._desk_sync_src = 0
+            if self.app.stack.get_visible_child_name() == "apps":
+                self.refresh()
+            return False
+
+        self._desk_sync_src = GLib.timeout_add(600, fire)
+
+    def _on_desktop_dir_changed(self, *_):
+        self.dirty = True
+        self._watch_android_icons()
+        if self._desk_sync_src:
+            GLib.source_remove(self._desk_sync_src)
+
+        def fire():
+            self._desk_sync_src = 0
+            if self.app.stack.get_visible_child_name() == "apps":
+                self.refresh()
             self._sync_webapps_async()
             return False
 
-        self._desk_sync_src = GLib.timeout_add_seconds(2, fire)
+        self._desk_sync_src = GLib.timeout_add(800, fire)
 
     def _bg_refresh(self):
         if self.dirty:
@@ -610,8 +641,21 @@ class AppsPage:
         self._set_search_osk(False)
         if not os.environ.get("PTH_TEST"):
             self._sync_webapps_async()
+            self._watch_android_icons()
+        if not preserve_scroll and not (
+            os.environ.get("PTH_TEST")
+            and (os.environ.get("PTH_DEMO_APPS_FILTER") or os.environ.get("PTH_DEMO_APPS_QUERY") is not None)
+        ):
+            # Minden új megnyitáskor tiszta állapotból, felülről induljon
+            self._filter = "all"
+            self._query = ""
+            self._paint_filter_buttons()
+            if self.search_entry.get_text():
+                self.search_entry.set_text("")
         if self.dirty:
             self.refresh()
+        elif not preserve_scroll:
+            self._apply_filter()
         if os.environ.get("PTH_TEST"):
             flt = os.environ.get("PTH_DEMO_APPS_FILTER")
             if flt in self._filter_btns and flt != self._filter:
@@ -636,6 +680,8 @@ class AppsPage:
 
     def _collect_apps(self):
         cfg = self.m.SETTINGS
+        if not os.environ.get("PTH_TEST") and pth_android.is_installed():
+            pth_android.ensure_core_desktops()
         apps = [a for a in Gio.AppInfo.get_all()
                 if pth_app_filter.should_show_app_info(a, cfg)]
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_APPS_N"):
@@ -689,10 +735,23 @@ class AppsPage:
             out["icon"] = manual_icon
         return out
 
+    def _app_sig_item(self, a):
+        aid = a.get_id() or ""
+        ic_sig = ""
+        if aid.startswith("waydroid.") and aid.count(".") > 1:
+            pkg = aid[len("waydroid."):].removesuffix(".desktop")
+            ic_p = pth_android.resolve_app_icon_path(pkg) or ""
+            if ic_p:
+                try:
+                    ic_sig = f"{ic_p}:{os.stat(ic_p).st_mtime_ns}"
+                except OSError:
+                    ic_sig = ic_p
+        return (aid, app_display_name(a), ic_sig)
+
     def refresh(self):
         self.dirty = False
         apps = self._collect_apps()
-        sig = [(a.get_id() or "", app_display_name(a)) for a in apps]
+        sig = [self._app_sig_item(a) for a in apps]
         if sig == self._sig:
             self._apply_filter()
             return
@@ -836,10 +895,22 @@ class AppsPage:
         if is_empty:
             if self._query.strip():
                 self.empty_title.set_label(f"Nincs találat erre: „{self._query.strip()}”")
+                self.empty_sub.set_label("Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.")
+                self.empty_reset.set_visible(True)
+            elif self._filter == "android" and pth_android.is_initializing():
+                st_info = pth_android.init_status_info() or {}
+                self.empty_title.set_label("Az Android készül…")
+                self.empty_sub.set_label(
+                    st_info.get("message")
+                    or "Az Android képfájljainak letöltése és beállítása a háttérben folyamatban van."
+                )
+                self.empty_reset.set_visible(False)
             else:
                 lbl_map = {"linux": "Linux", "android": "Android", "web": "webes"}
                 kind = lbl_map.get(self._filter, "")
                 self.empty_title.set_label(f"Nincs {kind} alkalmazás" if kind else "Nincs alkalmazás")
+                self.empty_sub.set_label("Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.")
+                self.empty_reset.set_visible(True)
 
     def _set_status(self, msg):
         self.status_lbl.set_label(msg or "")
@@ -923,6 +994,32 @@ class AppsPage:
                 GLib.idle_add(done)
 
             threading.Thread(target=work, daemon=True).start()
+            return
+
+        if hasattr(self.app, "launch_desktop_app"):
+            if hasattr(self.app, "nav") and self.app.nav is not None:
+                self.app.nav.state.set_apps_scroll(scroll_y)
+            low_aid = aid.removesuffix(".desktop").lower()
+            if low_aid.startswith("chrome-"):
+                kind = "webapp"
+            elif low_aid in ("chromium", "chromium-browser", "google-chrome"):
+                kind = "browser"
+            else:
+                kind = "linux"
+
+            def _on_desk_done(ok, msg):
+                if not ok and msg:
+                    self._set_status(msg)
+
+            self.app.launch_desktop_app(
+                app_info=app,
+                desktop_id=aid,
+                title=app.get_display_name() or app.get_name() or aid,
+                kind=kind,
+                source="apps",
+                btn=btn,
+                on_done=_on_desk_done,
+            )
             return
 
         app_key = pth_navigation.make_app_key("win", aid)

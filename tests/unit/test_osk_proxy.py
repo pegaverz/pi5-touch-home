@@ -139,6 +139,21 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         finally:
             osk_proxy.pth_toplevels = orig_tp
 
+    def test_session_next_timeout_idle_vs_deferred(self):
+        import socket
+        s1, s2 = socket.socketpair()
+        try:
+            sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None)
+            self.assertIsNone(sess.next_timeout())
+            sess.avoider.deferred_app_id = "chromium"
+            self.assertIsNotNone(sess.next_timeout())
+            sess.avoider.deferred_app_id = None
+            sess.state = "HOLD_OPEN"
+            self.assertEqual(sess.next_timeout(), 0.015)
+        finally:
+            s1.close()
+            s2.close()
+
 
 class TestOskProxyRound2Fixes(unittest.TestCase):
     def test_k2_u1_held_close_and_pool_reuse_close_fds_and_clear_buffers(self):
@@ -383,4 +398,331 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
             fn()
         self.assertIsNotNone(content._osk_spacer.size_req)
         self.assertGreater(content._osk_spacer.size_req[1], 350)
+
+
+class TestOskTapGate(unittest.TestCase):
+    def test_auto_focus_blocked_then_tap_reveals_suppressed(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, switch_grace_s=0.35)
+        g.on_window_changed("chromium:ext-1", now=10.0)
+        # Ablaknyitáskor automatikus fókusz -> tiltva!
+        ok, reason = g.decide_open(now=10.6)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "auto_focus_blocked")
+        self.assertTrue(g.suppressed_pending)
+
+        # Az appot indító koppintás (türelmi időn belül) NEM számít beviteli koppintásnak
+        self.assertEqual(g.on_tap(now=10.2), "ignored_switch_tap")
+        self.assertTrue(g.suppressed_pending)
+
+        # Koppintás a már fókuszban lévő mezőre -> azonnal megjeleníti a visszatartott OSK-t!
+        self.assertEqual(g.on_tap(now=11.5), "reveal_suppressed")
+        self.assertFalse(g.suppressed_pending)
+        self.assertTrue(g.was_open_in_this_window)
+
+    def test_typing_next_field_stays_open_and_focus_loss_resets(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("chromium:ext-1", now=1.0)
+        self.assertEqual(g.on_tap(now=2.0), "armed")
+        ok, reason = g.decide_open(now=2.2)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "user_tap")
+        # Gépelés közben fókusz átugrik felhasználónévről jelszóra -> fent marad!
+        ok2, reason2 = g.decide_open(now=8.0)
+        self.assertTrue(ok2)
+        self.assertEqual(reason2, "typing_next_field")
+        # Fókuszvesztés (nem beviteli helyre koppintás) után újra tiltva lesz
+        g.on_osk_closed(by_focus_loss=True)
+        ok3, reason3 = g.decide_open(now=9.0)
+        self.assertFalse(ok3)
+        self.assertEqual(reason3, "auto_focus_blocked")
+
+    def test_manual_toggle_close_and_open_and_fail_open(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("org.gnome.Calculator:ext-c", now=1.0)
+        # Nyitott OSK manuális bezárása -> zárva marad a következő koppintásig
+        self.assertEqual(g.on_manual_toggle(is_shown=True, is_suppressed=False), "hide")
+        g.on_osk_closed(by_focus_loss=False)
+        ok, reason = g.decide_open(now=3.0)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "manual_closed")
+        # Manuális megnyitás visszatartott mezőnél -> azonnal felfedi
+        self.assertEqual(g.on_manual_toggle(is_shown=False, is_suppressed=True), "reveal_suppressed")
+        # Android és fail-open mindig átenged
+        g_off = osk_proxy.OskTapGate(gate_enabled=False)
+        self.assertEqual(g_off.decide_open(now=1.0), (True, "fail_open"))
+        self.assertEqual(g.decide_open(now=1.0, is_android=True), (True, "android"))
+        # Launcher saját tap_only_entry mezője
+        g.on_window_changed("io.pi5touchhome.Launcher", now=5.0)
+        g.on_launcher_allow(True)
+        self.assertEqual(g.decide_open(now=5.1, is_launcher=True), (True, "launcher_tap"))
+
+    def test_input_caps_parse_and_nullify_attach(self):
+        # Valódi G2Touch Multi-Touch capability sor a Pi-ről
+        self.assertTrue(osk_proxy.has_touch_or_pointer_cap("400 0 0 0 0 0"))
+        # pwr_button (KEY_POWER = bit 116) -> hamis!
+        self.assertFalse(osk_proxy.has_touch_or_pointer_cap("10000000000000 0"))
+        self.assertFalse(osk_proxy.has_touch_or_pointer_cap("0"))
+        # input_event bináris feldolgozás
+        raw = struct.pack(osk_proxy.INPUT_EVENT_FMT, 123, 456, osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0)
+        self.assertEqual(osk_proxy.parse_input_events(raw), [(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0)])
+        # nullify_surface_attach: buf_id 0 lesz, hossz változatlan
+        att = osk_proxy.wl_msg(37, osk_proxy.WL_SURFACE_ATTACH, struct.pack("<Iii", 99, 0, 0))
+        patched = osk_proxy.nullify_surface_attach(att)
+        self.assertEqual(len(patched), len(att))
+        self.assertEqual(struct.unpack_from("<I", patched, 8)[0], 0)
+
+    def test_bar_touch_ignored_and_first_toggle_opens(self):
+        tr = osk_proxy.TouchGestureTracker(x_range=(0, 1920), y_range=(0, 1080))
+        # Alsó sávra eső érintés (y=1050 -> ~700px >= 720-56=664px)
+        self.assertIsNone(tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 960, now=1.0))
+        self.assertIsNone(tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 1050, now=1.0))
+        self.assertEqual(tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=1.0), ("down", None))
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=1.08, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_bar"),
+        )
+        # Rejtett mezőnél az első sávgombnyomás villanás nélkül felfedi
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("chromium:ext-1", now=0.0)
+        self.assertEqual(g.decide_open(now=0.5), (False, "auto_focus_blocked"))
+        self.assertEqual(g.on_manual_toggle(is_shown=False, is_suppressed=True, now=1.1), "reveal_suppressed")
+
+    def test_drag_long_press_and_osk_surface_ignored(self):
+        tr = osk_proxy.TouchGestureTracker(x_range=(0, 1920), y_range=(0, 1080))
+        # Rövid, alig elmozduló koppintás az app területén -> érvényes
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=1.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 300, now=1.0)
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=1.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 310, now=1.04)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=1.10, screen_w=1280, screen_h=720, bar_h=56),
+            ("tap", "app"),
+        )
+        # Görgetés/húzás -> elvetve
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=2.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 300, now=2.0)
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=2.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 450, now=2.08)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=2.12, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_drag"),
+        )
+        # Hosszú nyomás (>0.45 mp) -> elvetve
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=3.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 300, now=3.0)
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=3.0)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=3.70, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_long_press"),
+        )
+        # Billentyűzet saját felületére eső érintés -> elvetve
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=4.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 750, now=4.0)  # ~500px >= 720-56-260=404
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=4.0)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=4.08, screen_w=1280, screen_h=720, bar_h=56, kb_h=260, kb_open=True),
+            ("ignore", "ignored_osk"),
+        )
+
+    def test_split_view_first_tap_and_tile_launch_grace(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, switch_grace_s=0.35)
+        g.on_window_changed("chromium:win1", now=1.0)
+        # Osztott nézet: ujj lenn van, miközben az ablakfókusz átvált win2-re
+        g.on_touch_down()
+        g.on_window_changed("chromium:win2", now=2.0)
+        self.assertEqual(g.decide_open(now=2.02), (False, "auto_focus_blocked"))
+        # Ujj felengedése 80 ms után (grace-en belül!) -> ELSŐ koppintásra feljön!
+        self.assertEqual(g.on_tap(now=2.08), "reveal_suppressed")
+
+        # Csempéről indítás: az ujj felengedése megelőzi az ablakváltást -> grace él!
+        g.on_touch_down()
+        g.on_tap(now=5.0)
+        g.on_window_changed("chromium:win3", now=5.12)
+        self.assertEqual(g.decide_open(now=5.2), (False, "auto_focus_blocked"))
+        self.assertEqual(g.on_tap(now=5.25), "ignored_switch_tap")
+        self.assertTrue(g.suppressed_pending)
+
+    def test_manual_close_ignores_link_tap_but_allows_new_signal(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, new_signal_after_close_s=0.45)
+        g.on_window_changed("chromium:win1", now=1.0)
+        self.assertEqual(g.on_manual_toggle(is_shown=True, is_suppressed=False, now=2.0), "hide")
+        g.on_osk_closed(by_focus_loss=False)
+        # Koppintás (pl. linkre) kézi bezárás után -> NEM fedi fel a visszatartott billentyűzetet!
+        self.assertEqual(g.on_tap(now=3.0), "ignored_manual_closed")
+        self.assertTrue(g.manual_closed)
+        # Későbbi (0.45 mp utáni) auto-fókusz jelzés sem nyitja ki
+        self.assertEqual(g.decide_open(now=3.8), (False, "manual_closed"))
+        # Friss koppintás + azonnali új IM jelzés (pl. másik mező) -> engedélyezve
+        self.assertEqual(g.on_tap(now=5.0), "ignored_manual_closed")
+        self.assertEqual(g.decide_open(now=5.15), (True, "new_signal_after_manual_close"))
+
+    def test_calculator_manual_only_and_input_uevent_parse(self):
+        self.assertTrue(osk_proxy.is_calculator_app_id("org.gnome.Calculator"))
+        self.assertTrue(osk_proxy.is_calculator_app_id("gnome-calculator"))
+        self.assertFalse(osk_proxy.is_calculator_app_id("chromium"))
+
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("org.gnome.Calculator:ext-1", now=1.0)
+        self.assertEqual(g.on_tap(now=2.0, is_calculator=True), "ignored_calculator")
+        self.assertEqual(g.decide_open(now=2.1, is_calculator=True), (False, "calculator_manual_only"))
+        self.assertEqual(g.on_manual_toggle(is_shown=False, is_suppressed=True, now=3.0), "reveal_suppressed")
+        self.assertEqual(g.decide_open(now=3.05, is_calculator=True), (True, "manual_btn"))
+
+        # Hotplug netlink uevent felismerés (kernel és libudev bináris fejléccel is)
+        self.assertTrue(osk_proxy.is_input_uevent(b"add@/devices/input/event0\x00ACTION=add\x00SUBSYSTEM=input\x00"))
+        self.assertTrue(osk_proxy.is_input_uevent(b"libudev\x00\xfe\xed\xca\xfeACTION=change\x00SUBSYSTEM=input\x00"))
+        self.assertFalse(osk_proxy.is_input_uevent(b"add@/devices/usb\x00ACTION=add\x00SUBSYSTEM=usb\x00"))
+
+    def test_hide_key_xkb_parse_and_layout_all_views(self):
+        km = (
+            'xkb_keymap {\n'
+            '  xkb_keycodes { <K01> = 202; <K02> = 36; };\n'
+            '  xkb_symbols { key <K01> { [ F24 ] }; key <K02> { [ Return ] }; };\n'
+            '};\n'
+        )
+        self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km), {194})
+
+        # Magyar kiosztás: minden nézetben ott a hide_kb közvetlenül Return után, változatlan sorszélesség és magasság!
+        yaml_path = os.path.join(_helpers.SRC, "squeekboard-hu.yaml")
+        with open(yaml_path, encoding="utf-8") as f:
+            txt = f.read()
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML nincs telepítve")
+        data = yaml.safe_load(txt)
+        outlines = data["outlines"]
+        buttons = data["buttons"]
+        self.assertIn("hide_kb", buttons)
+        self.assertEqual(buttons["hide_kb"]["keysym"], "F24")
+        for nm, o in outlines.items():
+            self.assertEqual(o["height"], 42, nm)
+
+        def row_width(row_str):
+            total = 0.0
+            for k in row_str.split():
+                b = buttons.get(k)
+                oname = b["outline"] if b else "default"
+                total += float(outlines[oname]["width"])
+            return total
+
+        expected_last_w = {"base": 582.4, "upper": 582.4, "numbers": 649.6, "symbols": 649.6, "eschars": 649.6}
+        for view_name, rows in data["views"].items():
+            last_keys = rows[-1].split()
+            self.assertEqual(last_keys[-2:], ["Return", "hide_kb"], f"{view_name}: {last_keys}")
+            self.assertAlmostEqual(row_width(rows[-1]), expected_last_w[view_name], places=1, msg=view_name)
+
+    def test_hide_key_dropped_by_proxy_never_forwarded(self):
+        import socket
+        import tempfile
+        from unittest import mock
+
+        if not hasattr(socket, "AF_UNIX"):
+            self.skipTest("AF_UNIX nem támogatott")
+        c_peer, c_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_sock, s_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        anim = osk_proxy.AnimClient("dummy-wayland")
+        gate = osk_proxy.OskTapGate(gate_enabled=True)
+        sess = osk_proxy.SqueekboardProxySession(c_sock, s_sock, anim, tap_gate=gate)
+        sess.vkm_ids.add(9)
+        try:
+            km = (
+                b'xkb_keymap {\n'
+                b'  xkb_keycodes { <K01> = 202; <K02> = 36; };\n'
+                b'  xkb_symbols { key <K01> { [ F24 ] }; key <K02> { [ Return ] }; };\n'
+                b'};\x00'
+            )
+            tf = tempfile.TemporaryFile()
+            try:
+                tf.write(km)
+                tf.flush()
+                create_pkt = osk_proxy.wl_msg(9, osk_proxy.VKM_CREATE_VIRTUAL_KEYBOARD, struct.pack("<II", 7, 15))
+                km_pkt = osk_proxy.wl_msg(15, osk_proxy.VK_KEYMAP, struct.pack("<II", 1, len(km)))
+                hide_dn = osk_proxy.wl_msg(15, osk_proxy.VK_KEY, struct.pack("<III", 10, 194, 1))
+                hide_up = osk_proxy.wl_msg(15, osk_proxy.VK_KEY, struct.pack("<III", 20, 194, 0))
+                ret_dn = osk_proxy.wl_msg(15, osk_proxy.VK_KEY, struct.pack("<III", 30, 28, 1))
+                osk_proxy._send_wl(c_peer, create_pkt + km_pkt + hide_dn + hide_up + ret_dn, [tf.fileno()])
+                with mock.patch.object(osk_proxy, "_dbus_set_osk_async") as m_hide:
+                    self.assertTrue(sess.handle_client())
+                    m_hide.assert_called_once_with(False)
+                self.assertTrue(gate.manual_closed)
+                self.assertTrue(sess._manual_hide_pending)
+                fwd, sfds = osk_proxy._recv_wl(s_peer)
+                for _fd in sfds:
+                    os.close(_fd)
+                pkts, _ = osk_proxy.iter_wl_messages(fwd)
+                key_ev_codes = [struct.unpack_from("<III", p, 8)[1] for oid, op, p in pkts if oid == 15 and op == osk_proxy.VK_KEY]
+                self.assertEqual(key_ev_codes, [28], "csak Return juthat tovább, F24 (194) SOHA")
+            finally:
+                tf.close()
+        finally:
+            sess.close()
+            c_peer.close()
+            s_peer.close()
+
+    def test_supervision_loop_not_killed_by_cleanup_and_restored_by_post_update(self):
+        cfg_p = os.path.join(_helpers.REPO, "config.sh")
+        if not os.path.isfile(cfg_p):
+            cfg_p = os.path.join(os.path.dirname(_helpers.SRC), "config.sh")
+        with open(cfg_p, encoding="utf-8") as f:
+            cfg = f.read()
+        self.assertNotIn('pkill -u "$ME" -f "$APP/osk_proxy.py"', cfg)
+        self.assertIn('pkill -u "$ME" -f "^[^ ]*python3? $APP/osk_proxy[.]py"', cfg)
+        # Ellenőrizzük a regexet: illik a valódi python folyamatra, NEM illik az sh -c hurokra
+        pat = re.compile(r"^[^ ]*python3? /opt/pi5-touch-home/osk_proxy[.]py")
+        self.assertIsNotNone(pat.search("python3 /opt/pi5-touch-home/osk_proxy.py"))
+        self.assertIsNone(pat.search("sh -c sleep 3; while kill -0 967; do python3 /opt/pi5-touch-home/osk_proxy.py; done"))
+        with open(os.path.join(_helpers.SRC, "post_update.py"), encoding="utf-8") as f:
+            pu = f.read()
+        self.assertIn("osk_loop_pat", pu)
+        self.assertIn("start_new_session=True", pu)
+
+    def test_a2_repeated_same_row_tap_queries_current_abs_and_unknown_ignored(self):
+        # 1. Ha a kernel nem küldi újra az azonos Y-t, a callback adja meg a valódi sáv-pozíciót
+        tr = osk_proxy.TouchGestureTracker(
+            x_range=(0, 1920),
+            y_range=(0, 1080),
+            get_current_x=lambda: 960,
+            get_current_y=lambda: 1050,  # alsó sáv (~700 px >= 664 px)
+        )
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=1.0, screen_w=1280, screen_h=720, bar_h=56)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=1.08, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_bar"),
+        )
+        # 2. Ha még lekérdezéssel sem ismert a koordináta, NEM számít app-koppintásnak!
+        tr_unk = osk_proxy.TouchGestureTracker(
+            x_range=(0, 1920),
+            y_range=(0, 1080),
+            get_current_x=lambda: None,
+            get_current_y=lambda: None,
+        )
+        tr_unk.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=2.0, screen_w=1280, screen_h=720, bar_h=56)
+        self.assertEqual(
+            tr_unk.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=2.08, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_unknown_pos"),
+        )
+        self.assertEqual(osk_proxy.classify_touch_region(None, 720, 56), "unknown")
+
+    def test_a1_and_a5_state_and_reload_markers(self):
+        import tempfile
+        from unittest import mock
+        import post_update
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td}):
+                self.assertIsNone(osk_proxy.read_osk_shown_state())
+                self.assertTrue(osk_proxy.write_osk_state(False, kb_h=0))
+                self.assertIs(osk_proxy.read_osk_shown_state(), False)
+                self.assertTrue(osk_proxy.write_osk_state(True, kb_h=360))
+                self.assertIs(osk_proxy.read_osk_shown_state(), True)
+
+                self.assertEqual(post_update.waybar_reload_remaining_s(), 0.0)
+                post_update._set_waybar_reload_deadline(5.0)
+                self.assertGreater(post_update.waybar_reload_remaining_s(), 1.0)
+                # Lejárt marker törlődik és 0.0-t ad vissza
+                post_update._set_waybar_reload_deadline(-1.0)
+                self.assertEqual(post_update.waybar_reload_remaining_s(), 0.0)
+                self.assertFalse(os.path.exists(post_update.waybar_reload_marker_path()))
+
+
 

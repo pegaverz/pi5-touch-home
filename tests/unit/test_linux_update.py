@@ -16,7 +16,6 @@ except ImportError:
     fcntl = None
 import json
 import os
-import subprocess
 import tempfile
 import threading
 import time
@@ -142,10 +141,6 @@ exit 0
 echo "Listing..."
 exit 0
 """, 0o755)
-        _write(os.path.join(bin_d, "snap"), f"""#!/bin/sh
-echo "snap $*" >> "{posix(trace)}"
-exit 0
-""", 0o755)
 
         # Hamis systemctl (unit állapot: valós viselkedést utánozza, activating -> rc=3)
         _write(os.path.join(bin_d, "systemctl"), f"""#!/bin/sh
@@ -197,7 +192,6 @@ exit 0
                 "APT_GET_BIN": posix(os.path.join(bin_d, "apt-get")),
                 "DPKG_BIN": posix(os.path.join(bin_d, "dpkg")),
                 "APT_BIN": posix(os.path.join(bin_d, "apt")),
-                "SNAP_BIN": posix(os.path.join(bin_d, "snap")),
                 "DPKG_LOCK_FILES": f'"{posix(lock_p)}"',
             },
             raw=[("install -d -m 755", "mkdir -p")],
@@ -480,20 +474,6 @@ class TestUpdatesPyRecovery(unittest.TestCase):
         self.assertIn("apt hiba", p._linux_prog_text)
         self.assertIn(self.log_f, p._linux_prog_text)
         p.app.timer_end = time.time() + 60
-        self.assertIs(p._on_upgrade_done(0, ""), False)
-
-    def test_is_linux_run_alive_accepts_activating_with_rc3(self):
-        now = int(time.time())
-        st = {"state": "running", "started": now - 10, "unit": "pi5-touch-home-linux-update.service", "pid": 0}
-        orig_run = self.ns["subprocess"].run
-        try:
-            self.ns["subprocess"].run = lambda *a, **kw: types.SimpleNamespace(returncode=3, stdout="activating\n")
-            self.assertTrue(self.ns["is_linux_run_alive"](st, boot_ts=float(now - 600)))
-            self.ns["subprocess"].run = lambda *a, **kw: types.SimpleNamespace(returncode=3, stdout="inactive\n")
-            self.assertFalse(self.ns["is_linux_run_alive"](st, boot_ts=float(now - 600)))
-        finally:
-            self.ns["subprocess"].run = orig_run
-        p.app.timer_end = None
         self.assertIs(p._on_upgrade_done(0, ""), False)
 
     def test_is_linux_run_alive_accepts_activating_with_rc3(self):

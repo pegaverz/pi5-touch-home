@@ -2,17 +2,19 @@
 """Pi5 Touch Home – GitHub frissítés-ellenőrzés (token nélkül, stabil és dev ág).
 
 GTK-független modul, amelyet az updates.py és a homokozó tesztek is használnak.
-- Stabil csatorna: GET /repos/<owner>/<repo>/releases/latest
-- Fejlesztői (dev) csatorna: GET /repos/<owner>/<repo>/commits/dev
+- Stabil csatorna: GET /repos/<owner>/<repo>/releases/latest (+ PLATFORM ellenőrzés)
+- Fejlesztői (dev) csatorna: GET /repos/<owner>/<repo>/commits/<branch> (+ PLATFORM és compare ellenőrzés)
 """
+import base64
 import json
 import os
 import re
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 
 try:
     import settings as _pth_settings
@@ -24,7 +26,11 @@ GITHUB_REPO = os.environ.get(
     _pth_settings.DEFAULT_GITHUB_REPO if _pth_settings is not None else "pegaverz/pi5-touch-home",
 )
 GITHUB_API = os.environ.get("PTH_GITHUB_API", "https://api.github.com").rstrip("/")
+DEV_BRANCH = os.environ.get("PTH_DEV_BRANCH", "dev")
+REQUIRED_PLATFORM = os.environ.get("PTH_REQUIRED_PLATFORM", "debian-trixie-arm64")
+PLATFORM_FILE = "PLATFORM"
 VERSION_FILE = os.environ.get("PTH_VERSION", "/opt/pi5-touch-home/VERSION")
+APP_INSTALLED_FILE = os.environ.get("PTH_APP_INSTALLED", "/var/lib/pi5-touch-home/app-installed")
 APP_UPDATE_FILE = os.environ.get(
     "PTH_APP_UPDATE_FILE",
     os.path.expanduser("~/.cache/pi5-touch-home/app-update.json"),
@@ -82,6 +88,119 @@ def same_version(a, b):
             and _prerelease_key(pa[3]) == _prerelease_key(pb[3]))
 
 
+def clean_release_notes(text, max_chars=1200):
+    """Markdown jelölők (##, **, *, `, linkek) eltávolítása olvasható magyar szöveggé."""
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return ""
+    out_lines = []
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if not s:
+            if out_lines and out_lines[-1] != "":
+                out_lines.append("")
+            continue
+        # Címsorok: ## ... -> tiszta sor (ha vX.Y.Z dátum fejléc a legelső sorban, kihagyható vagy letisztítva marad)
+        s = re.sub(r"^#{1,6}\s+", "", s)
+        # Markdown link: [szöveg](url) -> szöveg
+        s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+        # Kódkijelölés és félkövér / dőlt jelölők
+        s = re.sub(r"`([^`]+)`", r"\1", s)
+        s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+        s = re.sub(r"__([^_]+)__", r"\1", s)
+        s = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", s)
+        # Listajelek -> egységes pont
+        s = re.sub(r"^[-*+]\s+", "• ", s)
+        s = s.strip()
+        if s:
+            out_lines.append(s)
+    while out_lines and out_lines[-1] == "":
+        out_lines.pop()
+    cleaned = "\n".join(out_lines)
+    if max_chars and len(cleaned) > max_chars:
+        cut = cleaned[:max_chars]
+        # Ne vágjon szót vagy sort félbe
+        nl = cut.rfind("\n")
+        sp = cut.rfind(" ")
+        pos = nl if nl >= max_chars // 2 else (sp if sp >= max_chars // 2 else max_chars)
+        cleaned = cut[:pos].rstrip(" ,;:-•\n") + "…"
+    return cleaned
+
+
+def platform_supports_target(content, required=None):
+    """Igaz, ha a PLATFORM fájl tartalma tartalmazza a kötelező célplatform-jelölőt."""
+    req = (required or os.environ.get("PTH_REQUIRED_PLATFORM", REQUIRED_PLATFORM)).strip().lower()
+    if not req:
+        return True
+    for ln in str(content or "").splitlines():
+        tok = ln.split("#", 1)[0].strip().lower()
+        if tok == req:
+            return True
+    return False
+
+
+def _check_ref_platform(api, rep, ref, timeout=10, etags=None):
+    """Ellenőrzi a tároló PLATFORM fájlját az adott ref-nél.
+
+    Visszaad:
+      True  – támogatja a jelenlegi Raspberry Pi OS (Debian 13 trixie arm64) platformot,
+      False – hiányzik a PLATFORM fájl (pl. régi kiadás/ág) vagy más platform,
+      None  – átmeneti API/hálózati hiba (nem minősíthető inkompatibilisnek).
+    """
+    if not ref:
+        return False
+    qref = urllib.parse.quote(str(ref), safe="")
+    url = f"{api}/repos/{rep}/contents/{PLATFORM_FILE}?ref={qref}"
+    try:
+        code, data = _http_get_json(url, timeout=timeout, etags=etags)
+    except RuntimeError:
+        return None
+    if code == 404:
+        return False
+    if code != 200 or not isinstance(data, dict):
+        return None
+    raw_content = data.get("content")
+    if not isinstance(raw_content, str):
+        return False
+    enc = str(data.get("encoding") or "").lower()
+    if enc == "base64":
+        try:
+            decoded = base64.b64decode(raw_content).decode("utf-8", errors="replace")
+        except Exception:
+            return False
+    else:
+        decoded = raw_content
+    return platform_supports_target(decoded)
+
+
+def _compare_commits(api, rep, base_ref, head_ref, timeout=10, etags=None):
+    """Összeveti a telepített (base_ref) és a távoli (head_ref) commitot GitHub compare API-val.
+
+    Visszaad: (status, ahead_by, behind_by) vagy None hiba / ismeretlen commit esetén.
+    status értékei: 'ahead' (head újabb), 'identical', 'behind' (base újabb), 'diverged'.
+    """
+    if not base_ref or not head_ref:
+        return None
+    b = urllib.parse.quote(str(base_ref), safe="")
+    h = urllib.parse.quote(str(head_ref), safe="")
+    url = f"{api}/repos/{rep}/compare/{b}...{h}"
+    try:
+        code, data = _http_get_json(url, timeout=timeout, etags=etags)
+    except RuntimeError:
+        return None
+    if code != 200 or not isinstance(data, dict):
+        return None
+    status = str(data.get("status") or "").strip().lower()
+    if status not in ("ahead", "behind", "identical", "diverged"):
+        return None
+    try:
+        ahead = int(data.get("ahead_by") or 0)
+        behind = int(data.get("behind_by") or 0)
+    except (TypeError, ValueError):
+        return None
+    return status, ahead, behind
+
+
 def _tag_commit(api, rep, tag, timeout=10, etags=None):
     """A kiadási címke commitja (rövid sha), vagy None, ha nem kérdezhető le."""
     try:
@@ -94,8 +213,8 @@ def _tag_commit(api, rep, tag, timeout=10, etags=None):
     return sha if _HEX_RE.fullmatch(sha) else None
 
 
-def read_installed_version(version_path=None):
-    """Beolvassa a /opt/pi5-touch-home/VERSION fájlt.
+def read_installed_version(version_path=None, installed_path=None):
+    """Beolvassa a /opt/pi5-touch-home/VERSION fájlt (és tartalékként az app-installed fájlt).
 
     Visszaad: {"version": "v0.1.0", "commit": "f79c604", "date": "2026-12-03", "modified": False, "raw": "..."}
     """
@@ -121,6 +240,15 @@ def read_installed_version(version_path=None):
             datum = t
         elif not commit and _HEX_RE.fullmatch(t):
             commit = t[:7].lower()
+    if not commit:
+        ip = installed_path or os.environ.get("PTH_APP_INSTALLED", APP_INSTALLED_FILE)
+        try:
+            with open(ip, encoding="utf-8", errors="replace") as f:
+                cand = f.readline().strip()
+            if _HEX_RE.fullmatch(cand):
+                commit = cand[:7].lower()
+        except OSError:
+            pass
     return {
         "version": version,
         "commit": commit,
@@ -149,7 +277,13 @@ def _slim(data):
     """Csak a használt mezők kerülnek az ETag gyorsítótárba (a commit válasz diffje nem)."""
     if not isinstance(data, dict):
         return None
-    out = {k: data[k] for k in ("sha", "tag_name", "body", "published_at") if k in data}
+    out = {
+        k: data[k]
+        for k in ("sha", "tag_name", "body", "published_at", "encoding", "status", "ahead_by", "behind_by")
+        if k in data
+    }
+    if isinstance(data.get("content"), str) and len(data["content"]) <= 2048:
+        out["content"] = data["content"]
     c = data.get("commit")
     if isinstance(c, dict):
         out["commit"] = {k: c[k] for k in ("message", "committer", "author") if k in c}
@@ -168,7 +302,7 @@ def load_etags(path=None):
 
 def save_etags(etags, path=None):
     p = path or os.environ.get("PTH_GITHUB_ETAG_FILE", ETAG_FILE)
-    keep = dict(list(etags.items())[-8:])
+    keep = dict(list(etags.items())[-16:])
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         _atomic_write(p, json.dumps(keep, ensure_ascii=False) + "\n")
@@ -188,9 +322,9 @@ def _http_get_json(url, timeout=10, etags=None):
         headers["If-None-Match"] = str(ent["etag"])
     else:
         ent = None
-    req = urllib.request.Request(url, headers=headers)
+    req = urllib.request.Request(url, headers=headers)  # noqa: S310  # kizárólag konstans https://api.github.com URL
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # kizárólag konstans https://api.github.com URL  # nosec B310
             # Méretkorlát: egy hibás / rosszindulatú válasz ne töltse fel a memóriát
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
@@ -206,7 +340,7 @@ def _http_get_json(url, timeout=10, etags=None):
             return 200, ent["data"]
         return e.code, None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
-        raise RuntimeError(str(e))
+        raise RuntimeError(str(e)) from e
 
 
 def read_cached_state(cache_path=None):
@@ -292,12 +426,16 @@ def write_cached_state(state, cache_path=None):
 
 
 def check_github(dev_channel=False, api_base=None, repo=None, version_path=None, cache_path=None, timeout=10,
-                 write_cache=True, etag_path=None):
+                 write_cache=True, etag_path=None, dev_branch=None):
     """Lekérdezi a GitHub API-t (token nélkül, ETag-gel), összeveti a telepített verzióval és
-    menti a cache-be (write_cache=False: a hívó menti, pl. ha az eredmény még érvényes)."""
+    menti a cache-be (write_cache=False: a hívó menti, pl. ha az eredmény még érvényes).
+
+    Pi OS-en kizárólag olyan kiadást vagy ágat ajánl fel, amelyben a PLATFORM jelölő
+    tartalmazza a célplatformot (`debian-trixie-arm64`)."""
     etags = load_etags(etag_path)
     api = (api_base or os.environ.get("PTH_GITHUB_API", GITHUB_API)).rstrip("/")
     rep = repo or os.environ.get("PTH_GITHUB_REPO", GITHUB_REPO)
+    branch = (dev_branch or os.environ.get("PTH_DEV_BRANCH", DEV_BRANCH)).strip() or "dev"
     inst = read_installed_version(version_path)
     channel = "dev" if dev_channel else "stable"
     now_str = time.strftime("%Y-%m-%d %H:%M")
@@ -305,6 +443,7 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
 
     base = {
         "channel": channel,
+        "branch": branch if channel == "dev" else "main",
         "current_version": inst["version"] or "ismeretlen",
         "current_commit": inst["commit"],
         "current_date": inst["date"],
@@ -322,11 +461,11 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
 
     try:
         if channel == "dev":
-            url = f"{api}/repos/{rep}/commits/dev"
+            url = f"{api}/repos/{rep}/commits/{urllib.parse.quote(branch, safe='')}"
             code, data = _http_get_json(url, timeout=timeout, etags=etags)
             if code == 404:
                 base["status"] = "no_release"
-                base["error"] = "A dev ág nem található a GitHubon."
+                base["error"] = f"A(z) {branch} ág nem található a GitHubon."
             elif code == 403:
                 base["status"] = "error"
                 base["error"] = "GitHub API korlát elérve – próbáld meg később."
@@ -334,22 +473,50 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                 base["status"] = "error"
                 base["error"] = f"GitHub API hiba (HTTP {code})"
             else:
-                sha = str(data.get("sha") or "")[:7].lower()
-                commit_obj = data.get("commit") or {}
-                committer = commit_obj.get("committer") or commit_obj.get("author") or {}
-                cdate = _format_iso_date(committer.get("date") or "")
-                msg = str(commit_obj.get("message") or "").strip()
-                base["latest_version"] = "dev"
-                base["latest_commit"] = sha
-                base["latest_date"] = cdate
-                base["ref"] = sha or "dev"
-                base["notes"] = msg[:600]
-                if sha and sha != inst["commit"]:
-                    base["available"] = True
-                    base["status"] = "update_available"
-                else:
+                full_sha = str(data.get("sha") or "").strip().lower()
+                sha = full_sha[:7]
+                compat = _check_ref_platform(api, rep, full_sha or branch, timeout=timeout, etags=etags)
+                if compat is False:
+                    base["status"] = "no_release"
                     base["available"] = False
-                    base["status"] = "up_to_date"
+                elif compat is None:
+                    base["status"] = "error"
+                    base["error"] = "Nem sikerült ellenőrizni a változat platform-támogatását."
+                else:
+                    commit_obj = data.get("commit") or {}
+                    committer = commit_obj.get("committer") or commit_obj.get("author") or {}
+                    cdate = _format_iso_date(committer.get("date") or "")
+                    msg = clean_release_notes(str(commit_obj.get("message") or ""), max_chars=600)
+                    base["latest_version"] = branch
+                    base["latest_commit"] = sha
+                    base["latest_date"] = cdate
+                    base["ref"] = sha or branch
+                    base["notes"] = msg
+                    if not sha or sha == inst["commit"]:
+                        base["available"] = False
+                        base["status"] = "up_to_date"
+                    elif inst["commit"]:
+                        cmp_res = _compare_commits(api, rep, inst["commit"], full_sha or sha, timeout=timeout, etags=etags)
+                        if cmp_res is not None:
+                            cmp_st, ahead_by, _behind_by = cmp_res
+                            if cmp_st in ("identical", "behind") or ahead_by <= 0:
+                                base["available"] = False
+                                base["status"] = "up_to_date"
+                            else:
+                                base["available"] = True
+                                base["status"] = "update_available"
+                        else:
+                            # Ismeretlen helyi commit (nincs fent GitHubon): dátum alapján csak újabbra jelez
+                            c_iso_day = cdate[:10]
+                            if inst["date"] and c_iso_day and c_iso_day < inst["date"]:
+                                base["available"] = False
+                                base["status"] = "up_to_date"
+                            else:
+                                base["available"] = True
+                                base["status"] = "update_available"
+                    else:
+                        base["available"] = True
+                        base["status"] = "update_available"
         else:
             url = f"{api}/repos/{rep}/releases/latest"
             code, data = _http_get_json(url, timeout=timeout, etags=etags)
@@ -365,27 +532,37 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                 base["error"] = f"GitHub API hiba (HTTP {code})"
             else:
                 tag = str(data.get("tag_name") or "").strip()
-                notes = str(data.get("body") or "").strip()
-                pub = _format_iso_date(data.get("published_at") or "")
-                base["latest_version"] = tag
-                base["latest_date"] = pub
-                base["ref"] = tag
-                base["notes"] = notes[:1200]
-                if tag and is_newer_version(tag, inst["version"]):
-                    base["available"] = True
-                    base["status"] = "update_available"
-                elif (tag and inst["commit"] and same_version(tag, inst["version"])
-                        and (tag_sha := _tag_commit(api, rep, tag, timeout, etags))
-                        and tag_sha != inst["commit"]):
-                    # Azonos verziószám, de más commit (pl. dev ágról jött): a stabil
-                    # kiadás visszaállítását ajánljuk fel
-                    base["available"] = True
-                    base["status"] = "update_available"
-                    base["reinstall"] = True
-                    base["latest_commit"] = tag_sha
-                else:
+                compat = _check_ref_platform(api, rep, tag, timeout=timeout, etags=etags) if tag else False
+                if compat is False:
+                    # A legutóbbi stabil kiadás még nem támogatja ezt a platformot
+                    base["status"] = "no_release"
+                    base["notes"] = ""
                     base["available"] = False
-                    base["status"] = "up_to_date"
+                elif compat is None:
+                    base["status"] = "error"
+                    base["error"] = "Nem sikerült ellenőrizni a kiadás platform-támogatását."
+                else:
+                    notes = clean_release_notes(str(data.get("body") or ""), max_chars=1200)
+                    pub = _format_iso_date(data.get("published_at") or "")
+                    base["latest_version"] = tag
+                    base["latest_date"] = pub
+                    base["ref"] = tag
+                    base["notes"] = notes
+                    if tag and is_newer_version(tag, inst["version"]):
+                        base["available"] = True
+                        base["status"] = "update_available"
+                    elif (tag and inst["commit"] and same_version(tag, inst["version"])
+                            and (tag_sha := _tag_commit(api, rep, tag, timeout, etags))
+                            and tag_sha != inst["commit"]):
+                        # Azonos verziószám, de más commit (pl. dev ágról jött): a stabil
+                        # kiadás visszaállítását ajánljuk fel
+                        base["available"] = True
+                        base["status"] = "update_available"
+                        base["reinstall"] = True
+                        base["latest_commit"] = tag_sha
+                    else:
+                        base["available"] = False
+                        base["status"] = "up_to_date"
     except RuntimeError as e:
         base["status"] = "error"
         base["error"] = f"Nem sikerült elérni a GitHubot: {e}"

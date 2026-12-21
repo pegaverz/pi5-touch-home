@@ -6,11 +6,18 @@ import tempfile
 import unittest
 from unittest import mock
 
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw
+    HAS_PIL = True
+except ImportError:
+    Image = ImageDraw = None
+    HAS_PIL = False
 
 import _helpers  # noqa: F401
 import app_icons
 import settings
+
+needs_pil = unittest.skipUnless(HAS_PIL, "U-01 / CI: nincs Pillow (PIL) – javítás az 5. körben")
 
 
 class TestHtmlAndManifestParsing(unittest.TestCase):
@@ -81,6 +88,7 @@ class TestBuiltinAndResolution(unittest.TestCase):
         self.assertEqual(settings.clean_tile_icon("picture:../../etc/passwd"), "")
         self.assertEqual(settings.clean_tile_icon("picture:sub/my_icon.png"), "picture:sub/my_icon.png")
 
+    @needs_pil
     def test_small_raster_rejected_and_falls_back(self):
         with tempfile.TemporaryDirectory() as d:
             # 32x32 -> elutasítva
@@ -117,6 +125,7 @@ class TestBuiltinAndResolution(unittest.TestCase):
             self.assertEqual(app_icons.find_local_webapp_icon(
                 "", extra_icon_dirs=(d,), desktop_id=pwa_id), pwa_png)
 
+    @needs_pil
     def test_resolve_custom_picture_safe_boundary(self):
         with tempfile.TemporaryDirectory() as d:
             pic = os.path.join(d, "test.png")
@@ -125,6 +134,7 @@ class TestBuiltinAndResolution(unittest.TestCase):
             self.assertIsNone(app_icons.resolve_custom_picture("picture:../secret.png", pic_root=d))
 
 
+@needs_pil
 class TestAdaptiveCompositor(unittest.TestCase):
     def test_full_bleed_square_fills_frame(self):
         im = Image.new("RGBA", (128, 128), (210, 40, 40, 255))
@@ -246,6 +256,7 @@ class TestAdaptiveCompositor(unittest.TestCase):
         }))
 
 
+@needs_pil
 class TestLocalUrlsAndAndroidIcons(unittest.TestCase):
     def test_is_local_host_and_url(self):
         for u in (

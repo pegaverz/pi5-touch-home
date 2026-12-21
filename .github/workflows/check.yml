@@ -1,0 +1,92 @@
+name: Kódellenőrzés és egységtesztek
+
+on:
+  push:
+    branches: [dev, main, pios]
+  pull_request:
+    branches: [dev, main, pios]
+
+permissions:
+  contents: read
+
+jobs:
+  debian-trixie:
+    name: Debian 13 (trixie) – statikus ellenőrzés, egységtesztek és homokozók
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+
+    steps:
+      - name: Debian trixie teszteszközök és nem-root tesztfelhasználó
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            bash git curl ca-certificates file openssl procps sudo xz-utils \
+            python3 python3-pip python3-gi gir1.2-gtk-4.0 python3-pil python3-cairo util-linux
+          pip install --break-system-packages -q ruff bandit vulture
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz" | tar -xJ -C /tmp
+          mv /tmp/shellcheck-v0.11.0/shellcheck /usr/local/bin/shellcheck
+          rm -rf /tmp/shellcheck-v0.11.0
+          GL_URL="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/gitleaks/gitleaks/releases/latest 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print([a["browser_download_url"] for a in d["assets"] if a["name"].endswith("linux_x64.tar.gz")][0])' || true)"
+          if [ -z "$GL_URL" ]; then
+            GL_URL="https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          fi
+          curl -fsSL "$GL_URL" | tar -xz -C /usr/local/bin gitleaks
+          python3 --version
+          shellcheck --version | head -n 2
+          gitleaks version
+          id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
+
+      - name: Tároló letöltése (teljes előzmény a gitleakshez)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Munkakönyvtár jogosultsága a tesztfelhasználónak
+        run: chown -R tester:tester "$GITHUB_WORKSPACE"
+
+      - name: Statikus ellenőrzések és egységtesztek (STRICT=1, trixie, felhasználóként)
+        run: |
+          runuser -u tester -- bash -c 'cd "$1" && git config --global --add safe.directory "$1" && STRICT=1 bash tests/run-static.sh' -- "$GITHUB_WORKSPACE"
+
+      - name: Telepítő, firmware, SMB, root és frissítő homokozó tesztek (trixie)
+        run: |
+          runuser -u tester -- bash -c '
+            set -e
+            cd "$1"
+            bash tests/test-install.sh
+            bash tests/test-fwcfg.sh
+            bash tests/test-smb.sh
+            bash tests/test-root-safety.sh
+            bash tests/test-display-manager.sh
+            bash tests/test-app-update.sh
+          ' -- "$GITHUB_WORKSPACE"
+
+      - name: Egységtesztek rootként (trixie, U-01)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          PYTHONPATH=src python3 -m unittest discover -s tests/unit
+
+  codeql:
+    name: CodeQL elemzés (Python)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Tároló letöltése
+        uses: actions/checkout@v5
+
+      - name: CodeQL inicializálása (Python)
+        uses: github/codeql-action/init@v4
+        with:
+          languages: python
+
+      - name: CodeQL elemzés futtatása
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:python"

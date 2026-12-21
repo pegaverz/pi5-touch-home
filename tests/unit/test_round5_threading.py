@@ -7,7 +7,6 @@ import ast
 import os
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -19,10 +18,10 @@ import _helpers
 
 SRC_DIR = _helpers.SRC
 
-import app_switcher
-import display_brightness as db
-import mpris
-import speaker
+import app_switcher  # noqa: E402
+import display_brightness as db  # noqa: E402
+import mpris  # noqa: E402
+import speaker  # noqa: E402
 
 
 def _load_class_methods(rel_path, class_name, method_names, extra_globals=None):
@@ -43,7 +42,7 @@ def _load_class_methods(rel_path, class_name, method_names, extra_globals=None):
     mod = ast.Module(body=fns, type_ignores=[])
     ast.fix_missing_locations(mod)
     ns = dict(extra_globals or {})
-    exec(compile(mod, full, "exec"), ns)
+    exec(compile(mod, full, "exec"), ns)  # noqa: S102  # AST-ből kiemelt szimulált metódusok futtatása tesztben
     return {name: ns[name] for name in method_names}
 
 
@@ -730,6 +729,155 @@ class TestKO11MprisAsyncIdentity(unittest.TestCase):
             self.assertEqual(len(conn.pending), 0)
             self.assertEqual(len(emitted), before)
             self.assertEqual(emitted[-1]["title"], "Új szám")
+
+
+class TestS02AndS04BackgroundSafety(unittest.TestCase):
+    """S-02 + S-04: háttérszál kivételnaplózás, finally takarítás, ablakbezáráskori splash-abort."""
+
+    def test_s04_on_minimize_captures_active_win_before_hide_immediate(self):
+        captured = []
+        minimized = []
+        done = threading.Event()
+
+        class FakeSplash:
+            def is_active(self):
+                return False
+
+        class FakeThread:
+            def __init__(self, target, daemon=True):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        fake_ev = types.SimpleNamespace(log_event=lambda *a, **kw: None)
+        fake_thumbs = types.SimpleNamespace(
+            thumb_key=lambda aid: f"android:{aid.split('.', 1)[1]}",
+            record_mru=lambda k: None,
+            capture_window=lambda k, app_id="", is_active=False: captured.append((k, app_id, is_active)),
+        )
+        fake_tl = types.SimpleNamespace(minimize_android_windows=lambda: (minimized.append(True), done.set()))
+        ns = _load_class_methods(
+            "android_header.py",
+            "AndroidHeader",
+            ["_on_minimize"],
+            extra_globals={
+                "pth_event_log": fake_ev,
+                "pth_thumbs": fake_thumbs,
+                "pth_toplevels": fake_tl,
+                "GLib": None,
+                "os": os,
+                "threading": types.SimpleNamespace(Thread=FakeThread),
+            },
+        )
+        obj = types.SimpleNamespace(
+            _active_win={"app_id": "waydroid.com.google.android.youtube"},
+            app=types.SimpleNamespace(nav=None, android_splash=FakeSplash()),
+            refresh=lambda *a, **kw: None,
+        )
+
+        def _hide():
+            obj._active_win = None  # S-04: ez törli self._active_win-t még a szál előtt!
+
+        obj.hide_immediate = _hide
+        with mock.patch.dict(os.environ, {"PTH_TEST": ""}, clear=False):
+            ns["_on_minimize"](obj)
+        self.assertTrue(done.is_set())
+        self.assertEqual(captured, [("android:com.google.android.youtube", "waydroid.com.google.android.youtube", True)])
+        self.assertEqual(minimized, [True])
+
+    def test_s02_android_header_fullscreen_aborts_splash_on_exception(self):
+        events = []
+        splash_calls = []
+        refreshed = []
+
+        class FakeSplash:
+            def __init__(self):
+                self.sm = types.SimpleNamespace(gen=7, state="showing", mode="fs_enter")
+
+            def show_transition(self, _mode):
+                return 7
+
+            def reveal(self, gen, reason=""):
+                splash_calls.append(("reveal", gen, reason))
+
+            def abort(self, gen):
+                splash_calls.append(("abort", gen))
+
+        class SyncThread:
+            def __init__(self, target, daemon=True):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        fake_ev = types.SimpleNamespace(log_event=lambda cat, ev, src, **kw: events.append((cat, ev, src, kw)))
+        fake_glib = types.SimpleNamespace(
+            idle_add=lambda fn: fn(),
+            timeout_add=lambda _ms, fn: fn(),
+        )
+        fake_tl = types.SimpleNamespace(list_windows=lambda: [{"app_id": "waydroid.com.youtube"}])
+        fake_android = types.SimpleNamespace(
+            resolve_front_android_window=mock.Mock(side_effect=RuntimeError("boom")),
+        )
+        ns = _load_class_methods(
+            "android_header.py",
+            "AndroidHeader",
+            ["_on_fullscreen"],
+            extra_globals={
+                "pth_event_log": fake_ev,
+                "pth_toplevels": fake_tl,
+                "pth_android": fake_android,
+                "GLib": fake_glib,
+                "threading": types.SimpleNamespace(Thread=SyncThread),
+            },
+        )
+        splash = FakeSplash()
+        obj = types.SimpleNamespace(
+            _active_win={"app_id": "waydroid.com.youtube"},
+            app=types.SimpleNamespace(android_splash=splash),
+            win=types.SimpleNamespace(set_visible=lambda _v: None),
+            visible=True,
+            refresh=lambda: refreshed.append(True),
+        )
+        ns["_on_fullscreen"](obj)
+        self.assertEqual(splash_calls, [("abort", 7)])
+        self.assertEqual(refreshed, [True])
+        self.assertTrue(any(ev == "bg_error" for _c, ev, _s, _kw in events))
+
+    def test_s02_fullscreen_watch_always_signals_splash_ready_in_finally(self):
+        import fullscreen_watch as fw
+
+        signals = []
+        cli = types.SimpleNamespace(set_fullscreen=mock.Mock(side_effect=RuntimeError("conn lost")))
+        win = {"id": 1, "app_id": "waydroid.com.youtube"}
+        with mock.patch.dict(os.environ, {"PTH_TEST": ""}, clear=False), \
+             mock.patch.object(fw.pth_android, "touch_runtime_state"), \
+             mock.patch.object(fw.pth_android, "prepare_fullscreen_geometry", return_value=False), \
+             mock.patch.object(fw, "_signal_splash", side_effect=signals.append):
+            with self.assertRaises(RuntimeError):
+                fw.enter_android_fullscreen(cli, win)
+            self.assertEqual(signals, ["fs_enter", "ready"])
+
+            signals.clear()
+            with self.assertRaises(RuntimeError):
+                fw.exit_android_fullscreen(cli, win)
+            self.assertEqual(signals, ["fs_exit", "ready"])
+
+    def test_s02_navigation_aborts_fs_splash_when_android_window_closes(self):
+        import navigation
+
+        cancelled = []
+        splash = types.SimpleNamespace(
+            is_active=lambda: True,
+            sm=types.SimpleNamespace(mode="fs_enter"),
+            cancel=lambda: cancelled.append(True),
+        )
+        app = types.SimpleNamespace(android_splash=splash, android_header=None)
+        ctrl = navigation.NavigationController(app)
+        ctrl._suppress_win_until = time.monotonic() + 10.0  # még elnyomás alatt is szakítsa meg!
+        ctrl.on_windows_changed([])
+        self.assertEqual(cancelled, [True])
 
 
 if __name__ == "__main__":

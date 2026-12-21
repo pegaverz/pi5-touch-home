@@ -32,6 +32,42 @@ def _stamp_path():
     return os.path.join(_runtime_dir(), "pi5-touch-home", "session-build")
 
 
+def waybar_reload_marker_path():
+    return os.path.join(_runtime_dir(), "pi5-touch-home", "waybar-reloading")
+
+
+def _set_waybar_reload_deadline(ttl_s):
+    p = waybar_reload_marker_path()
+    try:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        tmp = f"{p}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(f"{time.time() + float(ttl_s):.3f}\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def waybar_reload_remaining_s(now=None):
+    """Visszaadja a tervezett waybar-újraindításból hátralévő mp-et (lejárt/hiányzó = 0.0)."""
+    p = waybar_reload_marker_path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            until = float(f.read().strip())
+    except (OSError, ValueError):
+        return 0.0
+    t = time.time() if now is None else float(now)
+    rem = until - t
+    if rem <= 0.0:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+        return 0.0
+    return rem
+
+
 def _log(msg):
     try:
         p = os.path.expanduser("~/.cache/pi5-touch-home/session.log")
@@ -53,7 +89,7 @@ def _labwc_pid():
     if pid.isdigit():
         return int(pid)
     try:
-        out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "labwc"],
+        out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "labwc"],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                              capture_output=True, text=True, timeout=3).stdout.split()
         return int(out[0]) if out else None
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -107,7 +143,7 @@ def needs_reload():
 
 def _run(cmd, timeout=15, env=None):
     try:
-        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                               timeout=timeout, env=env).returncode
     except (OSError, subprocess.SubprocessError):
         return -1
@@ -116,6 +152,12 @@ def _run(cmd, timeout=15, env=None):
 def reload_session():
     """A futó komponensek újratöltése az új változattal (hiba esetén a többi lépés megy tovább)."""
     uid = str(os.getuid())
+    _set_waybar_reload_deadline(12.0)
+    try:
+        import event_log as pth_event_log
+        pth_event_log.log_event("ui", "session_reload", "post_update", phase="start")
+    except Exception:
+        pth_event_log = None
     _run(["systemctl", "--user", "daemon-reload"])
     _run(["systemctl", "--user", "try-restart", "pi5-touch-home-speaker.service"], 30)
     if _run(["systemctl", "--user", "is-active", "-q", "xdg-desktop-portal.service"], 5) == 0:
@@ -132,12 +174,43 @@ def reload_session():
     # Csak maga a python folyamat (az autostart „sh -c … keyclick.py” hurka marad, újraindítja)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "keyclick[.]py")], 5)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "fullscreen_watch[.]py")], 5)
-    if _run(["pgrep", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5) == 0:
-        _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5)
+    osk_script = os.path.join(APP, "osk_proxy.py")
+    osk_pat = "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")
+    osk_loop_pat = "while kill -0.*osk_proxy[.]py"
+    if _run(["pgrep", "-u", uid, "-f", osk_pat], 5) == 0:
+        _run(["pkill", "-u", uid, "-f", osk_pat], 5)
         _run(["pkill", "-u", uid, "-x", "squeekboard"], 5)
+    # Ha a felügyeleti hurok leállt (pl. régi config.sh cleanup miatt), indítsuk újra
+    # magát a normál hurkot a labwc PID-jéhez kötve, ne árván futó osk_proxy folyamatot!
+    if pid and os.path.isfile(osk_script) and _run(["pgrep", "-u", uid, "-f", osk_loop_pat], 5) != 0:
+        loop_cmd = (
+            "d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); "
+            f"python3 {osk_script}; "
+            "[ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); "
+            "[ $d -gt 60 ] && d=60; done"
+        )
+        env_osk = dict(os.environ, LABWC_PID=str(pid))
+        env_osk.setdefault("SQUEEKBOARD_KEYBOARDSDIR", os.path.expanduser("~/.local/share/squeekboard/keyboards"))
+        try:
+            subprocess.Popen(  # noqa: S603  # fix felügyeleti hurok, nincs felhasználói bemenet
+                ["sh", "-c", loop_cmd],
+                env=env_osk,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError:
+            pass
     _run(["pkill", "-u", uid, "-x", "lisgd"], 5)
+    # Régi vnc_guard.py leállítása SIGHUP-pal (a wayvnc marad, az élő VNC-kapcsolat nem szakadhat meg)
+    _run(["pkill", "-HUP", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "vnc_guard[.]py")], 5)
     if os.path.isfile(os.path.join(APP, "vnc_guard.py")):
         _run([sys.executable, os.path.join(APP, "vnc_guard.py"), "--ensure"], 10)
+    _set_waybar_reload_deadline(3.5)
+    if pth_event_log is not None:
+        pth_event_log.log_event("ui", "session_reload", "post_update", phase="done")
     _log("frissítés után: labwc, waybar, billentyűhang, teljes képernyő figyelő, kézmozdulatok, VNC figyelő és hangszóró újratöltve")
 
 
