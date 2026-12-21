@@ -2028,6 +2028,9 @@ def run_proxy():
                 try:
                     if wl_mon.pump_nonblocking():
                         _sync_active_win()
+                        for s in sessions:
+                            if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
+                                s.avoider.check_deferred_restore()
                 except OSError:
                     wl_mon.close_conn()
                     wl_mon = None

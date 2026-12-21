@@ -222,7 +222,7 @@ def _save_tmp_if_valid(tmp_path, final_path, key):
 
 
 def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=None,
-                   crop_geom=None):
+                   crop_geom=None, allow_screen_fallback=True):
     """Szinkron pillanatkép-rögzítés egy ablakról (háttérszálból hívandó).
 
     Sorrend:
@@ -230,7 +230,8 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
          bármely látható, háttérben lévő vagy lerakott ablakra működik `grim 1.4` alatt is.
       2. `grim -T <ext_identifier>` tartalék (ha újabb grim van fenn).
       3. Aktív ablak elhagyásakor képernyő-kivágás vagy teljes képernyő (`grim`), hogy
-         mindig valódi kép maradjon a kártyán, ne színes tartalék.
+         mindig valódi kép maradjon a kártyán, ne színes tartalék (csak ha
+         `allow_screen_fallback=True`, azaz nincs nyitva a képernyő-billentyűzet).
     """
     k = str(key or "").strip()
     if not k or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -302,7 +303,7 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
         if res:
             return res
 
-    if is_active:
+    if is_active and allow_screen_fallback:
         if crop_geom:
             res = _run_grim(["-s", CAPTURE_SCALE, "-l", "1", "-g", str(crop_geom)])
             if res:
@@ -314,7 +315,8 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
 
 
 def capture_window_async(key, app_id=None, identifier=None, is_active=False,
-                         on_done=None, home_dir=None, crop_geom=None):
+                         on_done=None, home_dir=None, crop_geom=None,
+                         allow_screen_fallback=True):
     """Nem blokkoló, deduplikált háttérszálas pillanatkép-rögzítés."""
     k = str(key or "").strip()
     if not k or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -330,6 +332,7 @@ def capture_window_async(key, app_id=None, identifier=None, is_active=False,
             path = capture_window(
                 k, app_id=app_id, identifier=identifier,
                 is_active=is_active, home_dir=home_dir, crop_geom=crop_geom,
+                allow_screen_fallback=allow_screen_fallback,
             )
         finally:
             with _lock:

@@ -139,6 +139,60 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
             hdr.refresh(wins=[])
         res_m.assert_not_called()
 
+    def test_exit_cover_uses_contain_not_fill_to_prevent_distortion(self):
+        src_p = os.path.join(SRC, "app_exit.py")
+        with open(src_p, encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn("Gtk.ContentFit.CONTAIN", txt)
+        self.assertNotIn("Gtk.ContentFit.FILL", txt)
+
+    def test_capture_fg_thumb_skips_linux_and_disables_screen_fallback_when_osk_open(self):
+        fake_app = types.SimpleNamespace(
+            android_splash=None,
+            _osk_visible=True,
+            _toplevel_monitor_wins=[
+                {"app_id": "chromium", "active": True, "minimized": False, "title": "Test"}
+            ],
+        )
+        ctrl = navigation.NavigationController(fake_app)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PTH_TEST", None)
+            with mock.patch.object(navigation.pth_thumbs, "capture_window") as m_cap:
+                res = ctrl._capture_fg_thumb(sync=True)
+                self.assertEqual(res, "")
+                m_cap.assert_not_called()
+
+            # Android nyitott OSK mellett: ablakpuffer oké, teljes képernyős grim-tartalék tiltva
+            fake_app._toplevel_monitor_wins = [
+                {"app_id": "waydroid.com.android.settings", "active": True, "minimized": False, "title": "Settings"}
+            ]
+            with mock.patch.object(navigation.pth_thumbs, "capture_window", return_value="/tmp/ok.png") as m_cap:
+                res = ctrl._capture_fg_thumb(sync=True)
+                self.assertEqual(res, "/tmp/ok.png")
+                self.assertFalse(m_cap.call_args.kwargs.get("allow_screen_fallback", True))
+
+    def test_hide_osk_if_open_uses_launcher_helper(self):
+        calls = []
+        fake_app = types.SimpleNamespace(
+            _osk_visible=True,
+            _set_osk_visible_helper=lambda on: calls.append(on),
+        )
+        ctrl = navigation.NavigationController(fake_app)
+        self.assertTrue(ctrl._hide_osk_if_open())
+        self.assertEqual(calls, [False])
+        fake_app._osk_visible = False
+        self.assertFalse(ctrl._hide_osk_if_open())
+        self.assertEqual(calls, [False])
+
+    def test_minimize_active_does_not_hide_osk_before_cover(self):
+        nav_src = open(os.path.join(SRC, "navigation.py"), encoding="utf-8").read()
+        idx = nav_src.index("def minimize_active(")
+        body = nav_src[idx:idx + 1200]
+        cov_idx = body.index("def _covered():")
+        self.assertNotIn("set_osk_visible(False)", body[:cov_idx])
+        self.assertNotIn("_hide_osk_if_open()", body[:cov_idx])
+        self.assertIn("_hide_osk_if_open()", body[cov_idx:])
+
 
 if __name__ == "__main__":
     unittest.main()

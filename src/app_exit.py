@@ -213,7 +213,8 @@ class AppExitCover:
         self.hdr_box.append(self.hdr_title)
 
         self.picture = Gtk.Picture(hexpand=True, vexpand=True)
-        self.picture.set_content_fit(Gtk.ContentFit.FILL)
+        # Soha nem nyújtjuk el (torzításmentes megjelenítés akkor is, ha a mentett kép alacsonyabb)
+        self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         prev_page.append(self.hdr_box)
         prev_page.append(self.picture)
 

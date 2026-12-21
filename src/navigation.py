@@ -740,6 +740,20 @@ class NavigationController:
         threading.Thread(target=work, daemon=True).start()
         self.persist_state()
 
+    def _is_osk_visible(self):
+        return bool(getattr(self.app, "_osk_visible", False))
+
+    def _hide_osk_if_open(self):
+        if not self._is_osk_visible():
+            return False
+        if hasattr(self.app, "_set_osk_visible_helper"):
+            self.app._set_osk_visible_helper(False)
+            return True
+        if hasattr(self.app, "m") and hasattr(self.app.m, "set_osk_visible"):
+            self.app.m.set_osk_visible(False)
+            return True
+        return False
+
     # ---- nyilvános hívási pontok ----
     def _capture_fg_thumb(self, wins=None, sync=False):
         if os.environ.get("PTH_TEST"):
@@ -754,12 +768,23 @@ class NavigationController:
             aid = str(w.get("app_id") or "").strip()
             if not aid or pth_toplevels.is_ignored_window(aid, w.get("title")):
                 return ""
+            osk_open = self._is_osk_visible()
+            is_andr = pth_toplevels.is_android_app_id(aid)
+            # Nyitott billentyűzetnél Linux-ablak összemegy a billentyűzet fölé: ne írjuk felül
+            # a legutóbbi jó előnézetet torz/alacsony képpel! Androidnál nem zsugorodik, de a
+            # teljes képernyős grim-tartalékot letiltjuk, hogy a billentyűzet ne kerüljön rá.
+            if osk_open and not is_andr:
+                return ""
             k = pth_thumbs.thumb_key(aid)
             if k:
                 pth_thumbs.record_mru(k)
                 if sync:
-                    return pth_thumbs.capture_window(k, app_id=aid, is_active=True) or ""
-                pth_thumbs.capture_window_async(k, app_id=aid, is_active=True)
+                    return pth_thumbs.capture_window(
+                        k, app_id=aid, is_active=True, allow_screen_fallback=not osk_open,
+                    ) or ""
+                pth_thumbs.capture_window_async(
+                    k, app_id=aid, is_active=True, allow_screen_fallback=not osk_open,
+                )
         except Exception as e:
             pth_event_log.log_event("nav", "thumb_capture_err", "navigation", ok=False, err=str(e))
         return ""
@@ -1023,11 +1048,15 @@ class NavigationController:
             )
 
         if capture_before:
+            osk_open = self._is_osk_visible()
+
             def _bg_cap():
                 cap = ""
                 try:
                     if pair is not None:
-                        cap = pth_pairs.capture_pair_thumb(pair, width=pw, height=ph, div_w=pdw) or ""
+                        cap = pth_pairs.capture_pair_thumb(
+                            pair, width=pw, height=ph, div_w=pdw, prefer_windows=osk_open,
+                        ) or ""
                     else:
                         cap = self._capture_fg_thumb(wins=wins, sync=True)
                 except Exception as e:
@@ -1069,6 +1098,7 @@ class NavigationController:
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
+            self._hide_osk_if_open()
             self.app._show_raw("home", push=False, preserve_scroll=False)
 
         active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
@@ -1205,6 +1235,7 @@ class NavigationController:
         seq = self._switcher_open_seq
         self.state.open_overlay("app_switcher", active_app_override=fg)
         self.persist_state()
+        self._hide_osk_if_open()
 
         def _bg_cap_then_open():
             try:
@@ -1295,13 +1326,12 @@ class NavigationController:
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         live = self._live_app_keys(wins)
         res = self.state.minimize_app(app_key=app_key, live_app_keys=live, reason=f"minimize:{source}")
-        if hasattr(self.app, "m") and hasattr(self.app.m, "set_osk_visible"):
-            self.app.m.set_osk_visible(False)
 
         if res["dest"]["kind"] == "launcher":
             def _covered():
                 if getattr(self.app, "android_header", None) is not None:
                     self.app.android_header.hide_immediate()
+                self._hide_osk_if_open()
                 self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
 
             if os.environ.get("PTH_TEST"):
@@ -1349,7 +1379,8 @@ class NavigationController:
                 capture_before=True,
                 on_covered=lambda: (
                     self.app.android_header.hide_immediate()
-                    if getattr(self.app, "android_header", None) is not None else None
+                    if getattr(self.app, "android_header", None) is not None else None,
+                    self._hide_osk_if_open(),
                 ),
                 hide_fn=_hide_fg,
                 on_done=lambda: self._activate_app_dest(res["dest"]),
@@ -1387,6 +1418,7 @@ class NavigationController:
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
+            self._hide_osk_if_open()
             if going_launcher:
                 self._apply_launcher_dest(dest, preserve_scroll=res["preserve_scroll"])
 
@@ -1456,6 +1488,7 @@ class NavigationController:
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
+            self._hide_osk_if_open()
             self._apply_launcher_dest(res["dest"], preserve_scroll=False)
 
         if os.environ.get("PTH_TEST"):
