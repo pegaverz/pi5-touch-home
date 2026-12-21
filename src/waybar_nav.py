@@ -16,9 +16,23 @@ import subprocess
 import sys
 import tempfile
 
+# Ne öljön meg egy korai SIGUSR1 indulás közben (még az importok előtt)!
+if __name__ == "__main__":
+    signal.signal(signal.SIGUSR1, lambda *_: None)
+
 import event_log as pth_event_log
 import settings as pth_settings
 import toplevels as pth_toplevels
+
+
+def _set_parent_death_signal():
+    """Linux: a figyelő álljon le, ha a szülő (waybar) kilép (ne maradjon árva folyamat)."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+        libc.prctl(1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG = 1
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def state_path():
@@ -115,66 +129,97 @@ def cmd_watch(kind):
         print(f"Ismeretlen modul: {kind}", file=sys.stderr)
         return 64
 
-    demo = os.environ.get("PTH_TEST_TOPLEVELS")
-    if demo is not None or not os.environ.get("WAYLAND_DISPLAY"):
-        wins = pth_toplevels.list_windows()
-        print(format_module_line(kind, read_launcher_state(), wins), flush=True)
-        if demo is not None:
-            # Fej nélküli tesztben maradjon életben a folyamat amíg a waybar fut, és figyelje a SIGUSR1-et
-            r_fd, w_fd = os.pipe()
-            os.set_blocking(r_fd, False)
-            os.set_blocking(w_fd, False)
-            signal.set_wakeup_fd(w_fd, warn_on_full_buffer=False)
-            signal.signal(signal.SIGUSR1, lambda *_: None)
-            last = format_module_line(kind, read_launcher_state(), wins)
-            while True:
-                try:
-                    select.select([r_fd], [], [], 10.0)
-                    try:
-                        os.read(r_fd, 256)
-                    except BlockingIOError:
-                        pass
-                    last = _emit(last, kind, read_launcher_state(), pth_toplevels.list_windows())
-                except (InterruptedError, OSError):
-                    break
-        return 0
-
+    _set_parent_death_signal()
+    # A szülő időközben már kiléphetett: ne induljon el árvaként
+    initial_ppid = os.getppid()
     r_fd, w_fd = os.pipe()
     os.set_blocking(r_fd, False)
     os.set_blocking(w_fd, False)
     signal.set_wakeup_fd(w_fd, warn_on_full_buffer=False)
     signal.signal(signal.SIGUSR1, lambda *_: None)
 
-    cli = pth_toplevels.WaylandToplevelClient()
-    try:
-        cli.connect(timeout=2.0)
-    except OSError:
-        print(format_module_line(kind, read_launcher_state(), []), flush=True)
-        return 1
-
-    last = _emit(None, kind, read_launcher_state(), cli.snapshot())
-    wl_fd = cli.sock.fileno()
-    try:
-        while not cli.finished:
-            try:
-                readable, _, _ = select.select([wl_fd, r_fd], [], [], 30.0)
-            except InterruptedError:
-                continue
-            if r_fd in readable:
-                try:
-                    os.read(r_fd, 256)
-                except BlockingIOError:
-                    pass
-            if wl_fd in readable:
-                cli.pump_nonblocking()
-            last = _emit(last, kind, read_launcher_state(), cli.snapshot())
-    finally:
-        cli.close_conn()
+    def _close_pipe():
+        try:
+            signal.set_wakeup_fd(-1)
+        except (OSError, ValueError):
+            pass
         for fd in (r_fd, w_fd):
             try:
                 os.close(fd)
             except OSError:
                 pass
+
+    def _drain_pipe():
+        try:
+            os.read(r_fd, 256)
+        except BlockingIOError:
+            pass
+
+    def _watch_state_only():
+        last = _emit(None, kind, read_launcher_state(), [])
+        try:
+            while os.getppid() == initial_ppid:
+                try:
+                    readable, _, _ = select.select([r_fd], [], [], 30.0)
+                except InterruptedError:
+                    continue
+                if r_fd in readable:
+                    _drain_pipe()
+                last = _emit(last, kind, read_launcher_state(), [])
+        finally:
+            _close_pipe()
+        return 0
+
+    demo = os.environ.get("PTH_TEST_TOPLEVELS")
+    if demo is not None or not os.environ.get("WAYLAND_DISPLAY"):
+        wins = pth_toplevels.list_windows()
+        last = _emit(None, kind, read_launcher_state(), wins)
+        if demo is not None:
+            # Fej nélküli tesztben maradjon életben a folyamat amíg a waybar fut, és figyelje a SIGUSR1-et
+            try:
+                while os.getppid() == initial_ppid:
+                    try:
+                        readable, _, _ = select.select([r_fd], [], [], 10.0)
+                    except InterruptedError:
+                        continue
+                    if r_fd in readable:
+                        _drain_pipe()
+                    last = _emit(last, kind, read_launcher_state(), pth_toplevels.list_windows())
+            finally:
+                _close_pipe()
+        else:
+            _close_pipe()
+        return 0
+
+    # A Kezdőlap, Appváltó és Gyorsbeállítások gombok csak a nav-state.json-tól függenek:
+    # azonnal megjelennek Wayland-kapcsolat nélkül is, és SIGUSR1-re frissülnek.
+    if kind in ("home", "switcher", "quick"):
+        return _watch_state_only()
+
+    cli = pth_toplevels.WaylandToplevelClient()
+    try:
+        cli.connect(timeout=2.0)
+    except OSError:
+        print(format_module_line(kind, read_launcher_state(), []), flush=True)
+        _close_pipe()
+        return 1
+
+    last = _emit(None, kind, read_launcher_state(), cli.snapshot())
+    wl_fd = cli.sock.fileno()
+    try:
+        while not cli.finished and os.getppid() == initial_ppid:
+            try:
+                readable, _, _ = select.select([wl_fd, r_fd], [], [], 30.0)
+            except InterruptedError:
+                continue
+            if r_fd in readable:
+                _drain_pipe()
+            if wl_fd in readable:
+                cli.pump_nonblocking()
+            last = _emit(last, kind, read_launcher_state(), cli.snapshot())
+    finally:
+        cli.close_conn()
+        _close_pipe()
     return 0
 
 

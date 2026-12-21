@@ -1071,18 +1071,18 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 
   "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back --source waybar" },
-  "custom/home":     { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch home",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+  "custom/home":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Kezdőlap",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py home --source waybar" },
-  "custom/switcher": { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+  "custom/switcher": { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
+                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
   "custom/kb":       { "format": "\u200b", "tooltip": false, "tooltip-format": "Billentyűzet",
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
-  "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+  "custom/close":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch close",
+                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/nav.py close --source waybar" },
-  "custom/quick":    { "format": "\u200b", "tooltip": false, "tooltip-format": "Gyorsbeállítások",
+  "custom/quick":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch quick",
+                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }
 }
 EOF

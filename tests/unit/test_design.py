@@ -180,6 +180,11 @@ class TestPalette(unittest.TestCase):
             self.assertNotIn("custom/rotate", c)
             self.assertEqual(c["custom/back"]["tooltip-format"], "Vissza")
             self.assertEqual(c["custom/back"]["format"], "\u200b")
+            self.assertEqual(c["custom/home"]["format"], "\u200b")
+            self.assertNotIn("exec", c["custom/home"])
+            for wmod in ("custom/switcher", "custom/close", "custom/quick"):
+                self.assertTrue(c[wmod]["exec"].startswith("trap '' USR1; exec "))
+                self.assertEqual(c[wmod]["restart-interval"], 1)
 
     def test_no_subpage_back_button_in_settings(self):
         """Az aloldalak fejlécében nincs külön vissza gomb (a dokk „← Vissza” intézi)."""

@@ -804,8 +804,10 @@ def restart_panels():
     """A waybar és a launcher újraindul (az autostart hurkai újraindítják)."""
     if os.environ.get("PTH_TEST"):
         return
-    run(["pkill", "-u", str(os.getuid()), "-x", "waybar"], 5)
-    run(["pkill", "-u", str(os.getuid()), "-f", "/opt/pi5-touch-home/launcher.py$"], 5)
+    uid = str(os.getuid())
+    run(["pkill", "-u", uid, "-x", "waybar"], 5)
+    run(["pkill", "-u", uid, "-f", r"waybar_nav\.py watch"], 5)
+    run(["pkill", "-u", uid, "-f", "/opt/pi5-touch-home/launcher.py$"], 5)
 
 
 def apply_current(factor=None, cur=None):
