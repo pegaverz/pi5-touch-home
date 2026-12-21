@@ -355,6 +355,52 @@ def ensure_core_desktops(home_dir=None, force=False):
     return created
 
 
+def is_package_installed(pkg, home_dir=None):
+    """Igaz, ha a Waydroid csomag telepítve van (.desktop fájl vagy ikon alapján)."""
+    p = str(pkg or "").strip()
+    if not p or not valid_package(p):
+        return False
+    if p in CORE_LAUNCHER_PACKAGES:
+        return is_installed()
+    home = home_dir or _user_home()
+    dp = os.path.join(home, ".local/share/applications", f"waydroid.{p}.desktop")
+    if os.path.isfile(dp):
+        return True
+    ic = os.path.join(home, ".local/share/waydroid/data/icons", f"{p}.png")
+    return os.path.isfile(ic)
+
+
+def tile_availability(pkg, home_dir=None):
+    """Android-csempe állapota: (state, subtitle).
+    state: 'ready' | 'missing_app' | 'initializing' | 'not_installed'."""
+    if is_deleting():
+        return "not_installed", "Nincs Android"
+    if is_initializing():
+        return "initializing", "Android készül…"
+    if not is_installed():
+        return "not_installed", "Nincs Android"
+    if is_package_installed(pkg, home_dir=home_dir):
+        return "ready", ""
+    return "missing_app", "Nincs telepítve"
+
+
+def open_play_store_page(pkg, timeout=DEFAULT_TIMEOUT):
+    """Megnyitja a Play Áruház adott app-oldalát (szükség esetén elindítja az Androidot)."""
+    p = str(pkg or "").strip()
+    if not valid_package(p):
+        return False, f"Érvénytelen csomagnév: {p}"
+    if not is_installed():
+        return False, "Nincs telepítve Android"
+    ok, msg = ensure_running(timeout=timeout)
+    if not ok:
+        return False, msg
+    rc, _out, err = _run(["waydroid", "app", "intent", f"market://details?id={p}"], timeout=15)
+    if rc == 0:
+        return True, "Play Áruház megnyitva"
+    # Tartalék: sima Play Áruház indítás
+    return launch_app("com.android.vending", timeout=30)
+
+
 def detailed_status():
     """'running' | 'frozen' | 'stopped' | 'initializing' | 'deleting' | 'not_installed' | 'unknown'.
 

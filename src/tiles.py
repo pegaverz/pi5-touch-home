@@ -334,6 +334,40 @@ class TilesManager:
     # ------------------------------------------------------------------
     # KEZDŐLAPI ALSÓ DOKK (1..12 valódi app-ikon iPad-keretben + Összes app)
     # ------------------------------------------------------------------
+    def _apply_android_tile_state(self, btn):
+        pkg = getattr(btn, "_android_pkg", "") or ""
+        if not pkg:
+            return
+        av_state, av_sub = pth_android.tile_availability(pkg)
+        prev = getattr(btn, "_android_status", None)
+        btn._android_status = av_state
+        pth_ds.set_class(btn, "is-dimmed", av_state != "ready")
+        sub_lbl = getattr(btn, "_sub_lbl", None)
+        if sub_lbl is not None:
+            if av_sub:
+                sub_lbl.set_label(av_sub)
+                sub_lbl.set_visible(True)
+            else:
+                sub_lbl.set_label("")
+                sub_lbl.set_visible(False)
+        # Ha közben települt az app, töltsük be az igazi ikont újraindítás nélkül
+        if prev != "ready" and av_state == "ready" and hasattr(btn, "_badge"):
+            box = btn.get_child()
+            if isinstance(box, Gtk.Box):
+                icon_dp = getattr(btn, "_icon_dp", pth_design.SIZE["home_dock_icon"])
+                new_badge = self.build_tile_badge(getattr(btn, "_tile_cfg", None) or {}, icon_dp)
+                old_badge = btn._badge
+                box.remove(old_badge)
+                box.prepend(new_badge)
+                btn._badge = new_badge
+                btn._frame = getattr(new_badge, "_frame", new_badge)
+
+    def refresh_android_tile_states(self):
+        """Minden Android-csempe állapotának élő frissítése újraindítás nélkül."""
+        for btn in getattr(self.app, "dock_buttons", ()) or ():
+            if getattr(btn, "_android_pkg", ""):
+                self._apply_android_tile_state(btn)
+
     def _clear_frame_classes(self, frame):
         for c in ("is-cutout", "is-neutral", "is-all"):
             frame.remove_css_class(c)
@@ -625,10 +659,27 @@ class TilesManager:
             max_width_chars=12,
         )
         box.append(n_lbl)
+        sub_lbl = Gtk.Label(
+            label="",
+            css_classes=["ds-dock-sub"],
+            xalign=0.5,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.START,
+            ellipsize=Pango.EllipsizeMode.END,
+            max_width_chars=14,
+        )
+        sub_lbl.set_visible(False)
+        box.append(sub_lbl)
         b.set_child(box)
         b._badge = badge
         b._frame = getattr(badge, "_frame", badge)
         b._tile_cfg = tile_cfg or {}
+        b._sub_lbl = sub_lbl
+        b._icon_dp = icon_dp
+        b._android_pkg = str((tile_cfg or {}).get("package") or "").strip() if state == "android" else ""
+        b._android_status = "ready"
+        if b._android_pkg:
+            self._apply_android_tile_state(b)
 
         if index is None:
             def _open_apps(*_):
@@ -658,6 +709,22 @@ class TilesManager:
                     cmd = self.m.APPS[index][2]
                     if isinstance(cmd, list) and len(cmd) >= 4:
                         pkg = str(cmd[3])
+                av_state, _av_sub = pth_android.tile_availability(pkg) if pkg else ("ready", "")
+                if av_state in ("not_installed", "initializing"):
+                    self.app.open_settings("android")
+                    return
+                if av_state == "missing_app" and pkg:
+                    if hasattr(self.app, "launch_android_store"):
+                        self.app.launch_android_store(pkg, title=name, btn=btn)
+                        return
+                    self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
+
+                    def store_work():
+                        ok, msg = pth_android.open_play_store_page(pkg)
+                        GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
+
+                    threading.Thread(target=store_work, daemon=True).start()
+                    return
                 if hasattr(self.app, "launch_android_app") and pkg:
                     self.app.launch_android_app(pkg, title=name, source="home", btn=btn)
                     return

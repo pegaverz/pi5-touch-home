@@ -67,19 +67,10 @@ DEFAULT_TILES = [
     {
         "id": "youtube",
         "name": "YouTube",
-        "subtitle": "youtube.com",
-        "type": "webapp",
-        "url": "https://www.youtube.com",
-        "match": "*youtube*",
-        "enabled": True,
-    },
-    {
-        "id": "xiaomi",
-        "name": "Xiaomi",
         "subtitle": "Android",
         "type": "android",
-        "package": "com.xiaomi.smarthome",
-        "enabled": False,
+        "package": "com.google.android.youtube",
+        "enabled": True,
     },
     {
         "id": "browser",

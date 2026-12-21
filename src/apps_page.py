@@ -541,6 +541,8 @@ class AppsPage:
 
         def fire():
             self._desk_sync_src = 0
+            if getattr(self.app, "tiles_mgr", None) is not None and hasattr(self.app.tiles_mgr, "refresh_android_tile_states"):
+                self.app.tiles_mgr.refresh_android_tile_states()
             if self.app.stack.get_visible_child_name() == "apps":
                 self.refresh()
             return False

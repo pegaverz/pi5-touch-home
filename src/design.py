@@ -739,6 +739,9 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds .ds-dock-frame.is-app-news { background: #0f766e; }
 .ds .ds-dock-frame.is-app-browser { background: #1a73e8; }
 .ds .ds-dock-name { font-size: 14px; font-weight: 600; }
+.ds .ds-dock-sub { font-size: 11px; font-weight: 500; opacity: 0.78; }
+.ds .ds-dock-btn.is-dimmed .ds-dock-frame { opacity: 0.42; }
+.ds .ds-dock-btn.is-dimmed .ds-dock-name { opacity: 0.72; }
 .ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
 .ds .ds-wp-card { padding: 6px; border-radius: 10px; border: 2px solid transparent; }
 .ds .ds-wp-title { font-size: 15px; font-weight: 500; margin-top: 6px; }

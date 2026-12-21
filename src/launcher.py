@@ -4283,6 +4283,9 @@ class Launcher(Gtk.Application):
         self.st_android_init_btn.connect("clicked", lambda *_: self.open_settings("android"))
         self.st_android_init_btn.set_visible(pth_android.is_initializing())
         bar.append(self.st_android_init_btn)
+        self._android_init_poll_src = 0
+        if pth_android.is_initializing() or pth_android.is_deleting():
+            self._ensure_android_init_poll(True)
 
         self.st_vnc_btn = Gtk.Button(css_classes=["ds-home-pill", "is-accent"],
                                      valign=Gtk.Align.CENTER)
@@ -4927,9 +4930,40 @@ class Launcher(Gtk.Application):
         threading.Thread(target=work, daemon=True).start()
         return True
 
+    def _ensure_android_init_poll(self, active):
+        cur = getattr(self, "_android_init_poll_src", 0)
+        if active and not cur:
+            self._android_init_poll_src = GLib.timeout_add(2000, self._on_android_init_poll)
+        elif not active and cur:
+            GLib.source_remove(cur)
+            self._android_init_poll_src = 0
+
+    def _on_android_init_poll(self):
+        init_on = pth_android.is_initializing() or pth_android.is_deleting()
+        self.update_vnc_indicator(None)
+        if not init_on:
+            self._android_init_poll_src = 0
+            return False
+        return True
+
+    def launch_android_store(self, pkg, title=None, btn=None):
+        """Megnyitja a Play Áruház adott app-oldalát (hiányzó Android-csempe koppintására)."""
+        if btn is not None and hasattr(self, "begin_tile_launch"):
+            self.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
+
+        def work():
+            ok, msg = pth_android.open_play_store_page(pkg)
+            if btn is not None and hasattr(self, "finish_tile_launch"):
+                GLib.idle_add(self.finish_tile_launch, btn, None if ok else msg)
+            if ok and getattr(self, "android_header", None) is not None:
+                GLib.idle_add(self.android_header.refresh)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def update_vnc_indicator(self, clients):
         if hasattr(self, "st_android_init_btn"):
             init_on = pth_android.is_initializing() or pth_android.is_deleting()
+            prev_vis = self.st_android_init_btn.get_visible()
             self.st_android_init_btn.set_visible(init_on)
             if init_on:
                 try:
@@ -4937,6 +4971,12 @@ class Launcher(Gtk.Application):
                     self.st_android_init.set_label(_as.format_short_pill(pth_android.init_status_info()))
                 except Exception:  # noqa: BLE001
                     self.st_android_init.set_label("Android készül…")
+            if (prev_vis != init_on or init_on) and getattr(self, "tiles_mgr", None) is not None:
+                if hasattr(self.tiles_mgr, "refresh_android_tile_states"):
+                    self.tiles_mgr.refresh_android_tile_states()
+            self._ensure_android_init_poll(init_on)
+        if clients is None:
+            return False
         if not hasattr(self, "st_vnc_btn"):
             return False
         if clients and clients > 0:
