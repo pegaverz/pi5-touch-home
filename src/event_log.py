@@ -1066,14 +1066,17 @@ def export_diagnostic_bundle(out_dir=None, home_dir=None, include_system=True):
                 clean_nav = sanitize_log_text(raw_nav.decode("utf-8", errors="replace")).encode("utf-8", errors="replace")
                 _add_tar_bytes(tf, "nav-controller.json", clean_nav)
 
-            # K-01: Android telepítő napló és állapot (ha olvasható, szűrve)
+            # K-01: Android telepítő napló és állapot (ha olvasható, szűrve + felhasználónév maszkolva)
             state_dir = os.environ.get("PTH_STATE_DIR") or "/var/lib/pi5-touch-home"
+            login_u = os.path.basename(os.path.normpath(home or ""))
             for name in ("android-init.log", "android-init.status"):
                 fp = os.path.join(state_dir, name)
                 raw = _read_tail_bytes(fp, 262144)
                 if raw is not None:
-                    clean = sanitize_log_text(raw.decode("utf-8", errors="replace")).encode("utf-8", errors="replace")
-                    _add_tar_bytes(tf, name, clean)
+                    txt = sanitize_log_text(raw.decode("utf-8", errors="replace"))
+                    if login_u and len(login_u) >= 3 and login_u != "root":
+                        txt = re.sub(rf"\b{re.escape(login_u)}\b", "<user>", txt)
+                    _add_tar_bytes(tf, name, txt.encode("utf-8", errors="replace"))
 
             # 3. Összefoglaló (érzékeny adatok nélkül)
             summary_lines = [

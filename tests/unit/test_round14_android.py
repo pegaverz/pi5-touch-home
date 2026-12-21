@@ -279,7 +279,7 @@ class TestAndroidRound14(unittest.TestCase):
     # ---- K-01: diagnosztikai csomag tartalmazza az android-init.log és .status fájlokat ----
     def test_k01_diagnostic_bundle_includes_android_init_logs_sanitized(self):
         with tempfile.TemporaryDirectory() as d:
-            home = os.path.join(d, "home")
+            home = os.path.join(d, "demouser")
             state = os.path.join(d, "state")
             out_dir = os.path.join(d, "out")
             os.makedirs(home, exist_ok=True)
@@ -287,7 +287,7 @@ class TestAndroidRound14(unittest.TestCase):
             os.makedirs(out_dir, exist_ok=True)
             fake_tok = "minta" + "Ertek" + "987654321"
             with open(os.path.join(state, "android-init.log"), "w", encoding="utf-8") as f:
-                f.write(f"letoltes OK token={fake_tok}\n")
+                f.write(f"Android-beállítás indítása (demouser)\nletoltes OK token={fake_tok}\n")
             with open(os.path.join(state, "android-init.status"), "w", encoding="utf-8") as f:
                 f.write(json.dumps({"state": "failed", "error_code": "no_net"}))
             with mock.patch.dict(os.environ, {"HOME": home, "PTH_STATE_DIR": state, "PTH_TEST": "1"}):
@@ -302,6 +302,7 @@ class TestAndroidRound14(unittest.TestCase):
                 self.assertIn("android-init.status", names)
                 log_txt = tf.extractfile("android-init.log").read().decode("utf-8")
                 self.assertNotIn(fake_tok, log_txt)
+                self.assertNotIn("demouser", log_txt)
                 self.assertIn("letoltes OK", log_txt)
 
     # ---- M-01: _on_dl_poll a valódi SettingsFrame.current mezőt és a stack láthatóságát nézi ----
