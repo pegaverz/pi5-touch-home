@@ -3356,20 +3356,24 @@ android_setup.write_status("deleting", step="deleting", message="Android törlé
                            status_path=sys.argv[2], pid=int(sys.argv[3]))
 PY
     # 2. Android munkamenet és konténer leállítása
+    # Sorrend (M-02): előbb felébresztés (ha FROZEN), majd session stop időkorláttal
+    # az as_user-en BELÜL (a timeout nem tud shell-függvényt futtatni!), végül konténer leállítása.
     android_input_daemon_stop "$U_AD" || true
     android_media_scan_stop || true
-    as_user "$U_AD" env WAYDROID_DIR=/var/lib/waydroid waydroid session stop >/dev/null 2>&1 || true
     if [ "$(android_lxc_state)" = "FROZEN" ]; then
         timeout -k 3 10 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
     fi
+    as_user "$U_AD" timeout -k 3 10 env WAYDROID_DIR=/var/lib/waydroid waydroid session stop >/dev/null 2>&1 || true
     timeout -k 3 15 waydroid container stop >/dev/null 2>&1 || true
     "$SYSCTL" stop waydroid-container.service >/dev/null 2>&1 || true
     # 3. Könyvtár biztonságos leválasztása (MNT_DETACH / umount -l NÉLKÜL!)
     android_umount_library "$U_AD" "$UH_AD" >/dev/null 2>&1 || true
-    # 4. Fail-closed csatolás-ellenőrzés + symlink-védett törlés
-    DEL_OUT="$(python3 "$APP_DIR/android_setup.py" delete "$UH_AD" "$UH_AD/Könyvtár" 2>&1)"
+    # 4. Fail-closed csatolás-ellenőrzés + symlink-védett törlés (felhasználói fájlok nélkül rootként)
+    DEL_OUT="$(python3 "$APP_DIR/android_setup.py" delete "$UH_AD" "$UH_AD/Könyvtár" --skip-user-files 2>&1)"
     DEL_RC=$?
     if [ "$DEL_RC" -eq 0 ]; then
+        # A-02: felhasználói ikonok, előnézetek és android-window.json a felhasználó jogán törlődnek
+        as_user "$U_AD" python3 "$APP_DIR/android_setup.py" delete-user "$UH_AD" >/dev/null 2>&1 || true
         rm -f "$STATE/android-deleting"
         rm -f "$AI_UNIT"
         "$SYSCTL" daemon-reload >/dev/null 2>&1 || true

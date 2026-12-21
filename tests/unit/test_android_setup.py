@@ -121,7 +121,7 @@ class TestAndroidDownload(unittest.TestCase):
                     waydroid_dir=wd, system_ota_url="sys", vendor_ota_url="ven",
                     status_path=sp, cancel_file=os.path.join(d, "cancel"),
                     log_path=os.path.join(d, "init.log"), max_tries=2, retry_sleep=0,
-                    min_free_bytes=1024, fetch_json_fn=lambda u: json.loads(otas[u]),
+                    min_free_bytes=1024, allow_http=True, fetch_json_fn=lambda u: json.loads(otas[u]),
                 )
                 self.assertEqual(res, (1700000000, 1700000000))
                 self.assertTrue(any(p == "/sys.zip" and r == "bytes=512-" for p, r in st["requests"]))
@@ -152,7 +152,7 @@ class TestAndroidDownload(unittest.TestCase):
                         waydroid_dir=wd, system_ota_url="sys", vendor_ota_url="ven",
                         status_path=sp, cancel_file=os.path.join(d, "cancel"),
                         log_path=os.path.join(d, "log"), max_tries=1, retry_sleep=0,
-                        min_free_bytes=1024, fetch_json_fn=lambda u: json.loads(otas[u]),
+                        min_free_bytes=1024, allow_http=True, fetch_json_fn=lambda u: json.loads(otas[u]),
                     )
                 self.assertEqual(ctx.exception.code, "bad_checksum")
                 self.assertFalse(os.path.exists(os.path.join(wd, "cache_http", "sys.zip")))
@@ -179,7 +179,7 @@ class TestAndroidDownload(unittest.TestCase):
                         waydroid_dir=os.path.join(d, "wd"), system_ota_url="sys", vendor_ota_url="ven",
                         status_path=os.path.join(d, "st.json"), cancel_file=os.path.join(d, "cancel"),
                         log_path=os.path.join(d, "log"), max_tries=1, retry_sleep=0,
-                        min_free_bytes=1024, fetch_json_fn=lambda u: json.loads(otas[u]),
+                        min_free_bytes=1024, allow_http=True, fetch_json_fn=lambda u: json.loads(otas[u]),
                     )
                 self.assertEqual(ctx.exception.code, "server_error")
         finally:
@@ -197,6 +197,7 @@ class TestAndroidDownload(unittest.TestCase):
                         cancel_file=os.path.join(d, "cancel"),
                         stall_warn_s=0.05, stall_abort_s=0.3,
                         reconnect_initial_s=0.05, reconnect_max_s=0.1,
+                        allow_http=True,
                     )
                 self.assertEqual(ctx.exception.code, "stalled")
         finally:
@@ -214,6 +215,7 @@ class TestAndroidDownload(unittest.TestCase):
                         cancel_file=os.path.join(d, "cancel"),
                         stall_warn_s=0.05, stall_abort_s=0.25, socket_timeout_s=0.1,
                         reconnect_initial_s=0.05, reconnect_max_s=0.1,
+                        allow_http=True,
                     )
                 self.assertEqual(ctx.exception.code, "stalled")
         finally:
@@ -237,6 +239,7 @@ class TestAndroidDownload(unittest.TestCase):
                     f"{base}/sys.zip", os.path.join(d, "sys.zip"),
                     expected_sha256=sha, known_total=0, status_path=sp,
                     cancel_file=os.path.join(d, "cancel"), status_interval_s=0.0,
+                    allow_http=True,
                 )
                 st = android_setup.read_status(sp)
                 self.assertEqual(st["downloaded"], len(raw))
@@ -322,6 +325,7 @@ class TestAndroidDownload(unittest.TestCase):
                     cancel_file=os.path.join(d, "cancel"),
                     stall_warn_s=0.15, stall_abort_s=5.0, socket_timeout_s=0.15,
                     reconnect_initial_s=0.05, reconnect_max_s=0.15,
+                    allow_http=True,
                 )
                 cpu_dt = time.process_time() - cpu0
                 wall_dt = time.monotonic() - wall0
@@ -346,6 +350,7 @@ class TestAndroidDownload(unittest.TestCase):
                 android_setup.download_file(
                     f"{base}/sys.zip", dest, expected_sha256=sha, known_total=len(raw),
                     status_path=os.path.join(d, "st.json"), cancel_file=os.path.join(d, "cancel"),
+                    allow_http=True,
                 )
                 self.assertTrue(any(r is not None for _p, r in st["requests"]))
                 self.assertTrue(android_setup.verify_sha256(dest, sha))
@@ -387,6 +392,7 @@ class TestAndroidDownload(unittest.TestCase):
                     f"http://127.0.0.1:{srv2.server_address[1]}/sys.zip", dest,
                     expected_sha256=sha, known_total=len(raw),
                     status_path=os.path.join(d, "st.json"), cancel_file=os.path.join(d, "cancel"),
+                    allow_http=True,
                 )
                 self.assertEqual(len(reqs), 2)
                 self.assertIsNone(reqs[1])
@@ -415,7 +421,7 @@ class TestAndroidDownload(unittest.TestCase):
                             waydroid_dir=os.path.join(d, "wd1"), system_ota_url="sys", vendor_ota_url="ven",
                             status_path=sp, cancel_file=os.path.join(d, "cancel"),
                             log_path=os.path.join(d, "log"), max_tries=1, retry_sleep=0,
-                            min_free_bytes=0, fetch_json_fn=lambda u: json.loads(otas[u]),
+                            min_free_bytes=0, allow_http=True, fetch_json_fn=lambda u: json.loads(otas[u]),
                         )
                     self.assertEqual(ctx.exception.code, "no_space")
                 st = android_setup.read_status(sp)
@@ -429,7 +435,7 @@ class TestAndroidDownload(unittest.TestCase):
                             waydroid_dir=os.path.join(d, "wd2"), system_ota_url="sys", vendor_ota_url="ven",
                             status_path=sp, cancel_file=os.path.join(d, "cancel"),
                             log_path=os.path.join(d, "log"), max_tries=1, retry_sleep=0,
-                            min_free_bytes=0, fetch_json_fn=lambda u: json.loads(otas[u]),
+                            min_free_bytes=0, allow_http=True, fetch_json_fn=lambda u: json.loads(otas[u]),
                         )
                 st2 = android_setup.read_status(sp)
                 self.assertEqual(st2["state"], "failed")

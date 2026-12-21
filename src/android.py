@@ -305,7 +305,18 @@ def delete_android(user=None, timeout=90):
     cmd = ["sudo", "-n", ROOT_HELPER, "android-delete"]
     if user:
         cmd.append(str(user))
-    rc, out, err = _run(cmd, timeout=timeout)
+    try:
+        r = subprocess.run(  # noqa: S603  # fix parancslista
+            cmd, capture_output=True, text=True, timeout=timeout,
+            env=dict(os.environ, LC_ALL="C", LANG="C"),
+        )
+        rc, out, err = r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        if is_deleting():
+            return False, 0, "A törlés a háttérben még fut…"
+        return False, 0, "A törlés időkorlátja lejárt"
+    except OSError as e:
+        return False, 0, str(e)
     if rc == 0:
         try:
             freed = max(0, int((out or "0").strip().splitlines()[-1]))
@@ -447,6 +458,9 @@ def detailed_status():
         return "delete_interrupted"
     if not is_installed():
         return "initializing" if is_initializing() else "not_installed"
+    info = init_status_info() or {}
+    if info.get("state") == "failed" and info.get("error_code") == "configure_failed" and not os.path.isfile(ANDROID_MARKER):
+        return "configure_failed"
     if not container_active():
         return "stopped"
     st = _root_container_state()
@@ -2085,7 +2099,19 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
-            _focus_window(pkg, wait_s=0.6, exact_pkg=False)
+            focused = _focus_window(pkg, wait_s=1.2, exact_pkg=False)
+            # Play Áruház bezárása után azonnal indított appnál a korábbi felület bontása
+            # elnyelheti az első am start-ot: ha nincs látható Android-ablak, 1× újraindítjuk.
+            if (
+                use_helper
+                and not focused
+                and not os.environ.get("PTH_TEST")
+                and os.environ.get("WAYLAND_DISPLAY")
+                and not waydroid_window_ids()
+            ):
+                time.sleep(0.35)
+                _run(cmd, ROOT_LXC_TIMEOUT)
+                _focus_window(pkg, wait_s=1.8, exact_pkg=False)
             ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
             pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"

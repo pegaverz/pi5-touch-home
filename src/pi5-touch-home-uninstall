@@ -153,15 +153,33 @@ for t in sorted(res, key=len, reverse=True):
     sys.stdout.write(t + "\n")
 EOF
 }
-echo "==> Androidba csatolt mappák leválasztása"
+echo "==> Android-letöltő szolgáltatások leállítása"
+pkill -u root -TERM -f "$APP/android_setup.py download" 2>/dev/null || true
+systemctl disable --now pi5-touch-home-android-init.service 2>/dev/null || true
+systemctl stop pi5-touch-home-android-init-manual.service 2>/dev/null || true
+
+echo "==> Waydroid leállítása a leválasztás előtt"
 pkill -u "$U" -f "$APP/waydroid_input.py daemon" 2>/dev/null || true
+if [ -d /var/lib/waydroid/lxc/waydroid ]; then
+    WD_ST="$(lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null || true)"
+    if [ "$WD_ST" = "FROZEN" ]; then
+        timeout -k 3 10 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+    fi
+fi
+if command -v waydroid >/dev/null 2>&1; then
+    runuser -u "$U" -- timeout -k 3 10 env WAYDROID_DIR=/var/lib/waydroid waydroid session stop >/dev/null 2>&1 || true
+    timeout -k 3 15 waydroid container stop >/dev/null 2>&1 || true
+fi
+systemctl stop waydroid-container.service 2>/dev/null || true
+
+echo "==> Androidba csatolt mappák leválasztása"
 if [ -x "$APP/pi5-touch-home-root" ]; then
     SUDO_USER="$U" "$APP/pi5-touch-home-root" android-umount "$U" >/dev/null 2>&1 || true
 fi
 if [ -d "$WD_DATA" ]; then
     while IFS= read -r m; do
         [ -n "$m" ] || continue
-        umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+        umount "$m" 2>/dev/null || true
     done < <(mounts_under "$WD_DATA")
     LEFT="$(mounts_under "$WD_DATA")" || { echo "!! A csatolások nem ellenőrizhetők – leállok, semmi nem törlődött." >&2; exit 1; }
     if [ -n "$LEFT" ]; then
@@ -200,6 +218,8 @@ rm -f /etc/systemd/system/pi5-touch-home-clock-guard.service \
       /etc/systemd/system/pi5-touch-home-update-recover.service \
       /etc/systemd/system/pi5-touch-home-update-check.service \
       /etc/systemd/system/pi5-touch-home-update-check.timer \
+      /etc/systemd/system/pi5-touch-home-android-init.service \
+      /etc/systemd/system/pi5-touch-home-android-init-manual.service \
       /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf \
       /etc/sysctl.d/99-pi5-touch-home-waydroid.conf
 rmdir /etc/systemd/system/waydroid-container.service.d 2>/dev/null || true

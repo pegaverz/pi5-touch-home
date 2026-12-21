@@ -67,6 +67,7 @@ ERROR_MESSAGES = {
     "server_error": "A letöltési szerver nem elérhető",
     "bad_checksum": "Hibás letöltés (az ellenőrzőösszeg nem egyezik)",
     "bad_archive": "Hibás letöltés (a csomag nem csomagolható ki)",
+    "configure_failed": "Az Android beállítása nem sikerült",
     "stalled": "A kapcsolat elakadt vagy megszakadt",
     "cancelled": "A letöltés megszakítva",
     "wrong_pagesize": "Nem 4K-s kernel fut (kernel=kernel8.img szükséges)",
@@ -385,18 +386,57 @@ def format_short_pill(info):
 
 
 class DownloadError(Exception):
-    def __init__(self, code, detail=""):
+    def __init__(self, code, detail="", retryable=True):
         super().__init__(detail or ERROR_MESSAGES.get(code, code))
         self.code = code
         self.detail = detail or ERROR_MESSAGES.get(code, code)
+        self.retryable = bool(retryable)
 
 
-def _fetch_json(url, timeout=15.0):
+MAX_REDIRECTS = 5
+
+
+def _check_url_scheme(url, allow_http=False, context="letöltési"):
+    parsed = urllib.parse.urlparse(str(url or ""))
+    allowed = ("http", "https") if allow_http else ("https",)
+    if parsed.scheme.lower() not in allowed:
+        if parsed.scheme.lower() == "http" and not allow_http:
+            raise DownloadError("server_error", f"Nem biztonságos {context} cím (csak HTTPS engedélyezett)", retryable=False)
+        raise DownloadError("server_error", f"Érvénytelen {context} cím", retryable=False)
+    return parsed
+
+
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allow_http=False, max_redirects=MAX_REDIRECTS):
+        self.allow_http = bool(allow_http)
+        self.max_redirects = max(0, int(max_redirects))
+        self._count = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._count += 1
+        if self._count > self.max_redirects:
+            raise DownloadError("server_error", "Túl sok átirányítás a letöltési szerveren")
+        scheme = urllib.parse.urlparse(str(newurl or "")).scheme.lower()
+        allowed = ("http", "https") if self.allow_http else ("https",)
+        if scheme not in allowed:
+            raise DownloadError("server_error", "Nem biztonságos átirányítás (HTTP tiltva)", retryable=False)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_opener(allow_http=False, max_redirects=MAX_REDIRECTS):
+    return urllib.request.build_opener(_HttpsOnlyRedirect(allow_http=allow_http, max_redirects=max_redirects))
+
+
+def _fetch_json(url, timeout=15.0, allow_http=False):
+    _check_url_scheme(url, allow_http=allow_http, context="OTA")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})  # noqa: S310
+    opener = _build_opener(allow_http=allow_http)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # nosec B310
+        with opener.open(req, timeout=timeout) as resp:  # noqa: S310  # nosec B310
             raw = resp.read(2 * 1024 * 1024)
             return json.loads(raw.decode("utf-8", errors="replace"))
+    except DownloadError:
+        raise
     except urllib.error.HTTPError as e:
         raise DownloadError("server_error", f"HTTP {e.code}") from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -405,8 +445,8 @@ def _fetch_json(url, timeout=15.0):
         raise DownloadError("server_error", f"Érvénytelen OTA válasz: {e}") from e
 
 
-def parse_ota_entry(data):
-    """Visszaad: (url, sha256_hex_or_empty, size_int, datetime_int, filename)."""
+def parse_ota_entry(data, allow_http=False):
+    """Visszaad: (url, sha256_hex, size_int, datetime_int, filename)."""
     if not isinstance(data, dict):
         raise DownloadError("server_error", "Érvénytelen OTA formátum")
     entries = data.get("response")
@@ -416,12 +456,14 @@ def parse_ota_entry(data):
     if not isinstance(item, dict):
         raise DownloadError("server_error", "Érvénytelen OTA bejegyzés")
     url = str(item.get("url") or "").strip()
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise DownloadError("server_error", "Érvénytelen letöltési cím")
+    parsed = _check_url_scheme(url, allow_http=allow_http, context="letöltési")
     digest = str(item.get("id") or item.get("sha256") or "").strip().lower()
-    if digest and not _SHA256_RE.fullmatch(digest):
-        digest = ""
+    if not digest or not _SHA256_RE.fullmatch(digest):
+        raise DownloadError(
+            "bad_checksum",
+            "Hiányzó vagy érvénytelen SHA-256 ellenőrzőösszeg az OTA válaszban",
+            retryable=False,
+        )
     try:
         size = max(0, int(item.get("size") or 0))
     except (TypeError, ValueError):
@@ -550,6 +592,7 @@ def download_file(
     reconnect_initial_s=RECONNECT_INITIAL_S,
     reconnect_max_s=RECONNECT_MAX_S,
     min_progress_bytes=None,
+    allow_http=False,
     now_fn=time.monotonic,
     sleep_fn=time.sleep,
 ):
@@ -560,6 +603,7 @@ def download_file(
     növekvő várakozás után (közel 0% CPU) új kapcsolattal folytatja Range-kéréssel.
     Új próbálkozásra (DownloadError('stalled')) csak akkor dob hibát, ha stall_abort_s
     ideig érdemben nem érkezett adat."""
+    _check_url_scheme(url, allow_http=allow_http, context="letöltési")
     os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
     part_path = dest_path + ".part"
     if os.path.isfile(dest_path) and expected_sha256:
@@ -631,7 +675,10 @@ def download_file(
         retry_code = "stalled"
         try:
             try:
-                resp = urllib.request.urlopen(req, timeout=socket_timeout_s)  # noqa: S310  # nosec B310
+                opener = _build_opener(allow_http=allow_http)
+                resp = opener.open(req, timeout=socket_timeout_s)  # noqa: S310  # nosec B310
+            except DownloadError:
+                raise
             except urllib.error.HTTPError as e:
                 if e.code == 416 and resume_from > 0:
                     if expected_total and resume_from == expected_total:
@@ -655,7 +702,13 @@ def download_file(
                 retry_code = "no_net"
             else:
                 code = getattr(resp, "status", 200)
-                if code == 206 and resume_from > 0:
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                if "text/html" in ctype or "application/xhtml" in ctype:
+                    # A tükörszerver HTML hibaoldalt adott a fájl helyett: a .part MEGMARAD, újrapróbáljuk!
+                    retry_needed = True
+                    retry_exc = DownloadError("server_error", f"HTML választ adott a szerver ({ctype.split(';')[0]})")
+                    retry_code = "stalled"
+                elif code == 206 and resume_from > 0:
                     cr_start, _cr_end, cr_total = _parse_content_range(resp.headers.get("Content-Range"))
                     if cr_start is None or cr_start != resume_from:
                         # A tartomány nem egyezik: elölről kezdjük, ne korrumpáljuk a fájlt
@@ -666,104 +719,115 @@ def download_file(
                         bytes_since_progress = 0
                         continue
                     if expected_total > 0 and cr_total > 0 and cr_total != expected_total:
-                        # Megváltozott a fájl mérete a szerveren: elölről kezdjük
-                        _safe_unlink(part_path)
-                        downloaded = 0
-                        start_bytes = 0
-                        start_ts = now_fn()
-                        expected_total = cr_total
-                        total = cr_total
-                        bytes_since_progress = 0
-                        continue
-                    mode = "ab"
-                    downloaded = resume_from
-                    if cr_total > 0:
-                        total = cr_total
-                        expected_total = cr_total
+                        # Folytatáskor más méretet adott a szerver: a félkész letöltés MEGMARAD, újrapróbáljuk!
+                        retry_needed = True
+                        retry_exc = DownloadError(
+                            "server_error",
+                            f"Eltérő fájlméret folytatáskor ({cr_total} ≠ {expected_total})",
+                        )
+                        retry_code = "stalled"
+                    else:
+                        mode = "ab"
+                        downloaded = resume_from
+                        if cr_total > 0:
+                            total = cr_total
+                            expected_total = cr_total
                 else:
-                    mode = "wb"
-                    if resume_from > 0:
-                        # A szerver nem támogatja a Range-t: elölről írjuk a .part fájlt
-                        downloaded = 0
-                        start_bytes = 0
-                        start_ts = now_fn()
-                        bytes_since_progress = 0
                     try:
                         cl = int(resp.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):
                         cl = 0
-                    if cl > 0:
-                        total = cl
-                        if expected_total == 0:
-                            expected_total = cl
+                    if resume_from > 0 and expected_total > 0 and cl > 0 and cl != expected_total:
+                        # Folytatáskor más méretű teljes választ adott a szerver: a .part MEGMARAD, újrapróbáljuk!
+                        retry_needed = True
+                        retry_exc = DownloadError(
+                            "server_error",
+                            f"Eltérő fájlméret folytatáskor ({cl} ≠ {expected_total})",
+                        )
+                        retry_code = "stalled"
                     else:
-                        total = expected_total
+                        mode = "wb"
+                        if resume_from > 0:
+                            # A szerver nem támogatja a Range-t: elölről írjuk a .part fájlt
+                            downloaded = 0
+                            start_bytes = 0
+                            start_ts = now_fn()
+                            bytes_since_progress = 0
+                        if cl > 0:
+                            total = cl
+                            if expected_total == 0:
+                                expected_total = cl
+                        else:
+                            total = expected_total
 
-                now0 = now_fn()
-                if last_status_ts == 0.0:
-                    write_status(
-                        "running", step=step, attempt=attempt, max_attempts=max_attempts,
-                        downloaded=downloaded, total=total, speed_bps=0, eta_sec=None,
-                        stalled=False, status_path=status_path,
-                    )
-                    last_status_ts = now0
+                if retry_needed:
+                    pass
+                else:
+                    now0 = now_fn()
+                    if last_status_ts == 0.0:
+                        write_status(
+                            "running", step=step, attempt=attempt, max_attempts=max_attempts,
+                            downloaded=downloaded, total=total, speed_bps=0, eta_sec=None,
+                            stalled=False, status_path=status_path,
+                        )
+                        last_status_ts = now0
 
-                try:
-                    out_f = open(part_path, mode)  # noqa: SIM115
-                except OSError as oe:
-                    raise _io_error_from_os(oe, "Fájlmegnyitás") from oe
-                try:
-                    while True:
-                        if is_stop_requested(cancel_file):
-                            raise DownloadError("cancelled")
+                    try:
+                        out_f = open(part_path, mode)  # noqa: SIM115
+                    except OSError as oe:
+                        raise _io_error_from_os(oe, "Fájlmegnyitás") from oe
+                    try:
+                        while True:
+                            if is_stop_requested(cancel_file):
+                                raise DownloadError("cancelled")
+                            try:
+                                # read1(): azonnal visszaadja a már megérkezett bájtokat, így
+                                # egy későbbi socket-időtúllépés nem veszíti el a pufferelt részt.
+                                read_fn = getattr(resp, "read1", resp.read)
+                                chunk = read_fn(chunk_size)
+                            except (TimeoutError, OSError) as e:
+                                retry_needed = True
+                                retry_exc = e
+                                retry_code = "stalled"
+                                break
+
+                            now = now_fn()
+                            if not chunk:
+                                break
+                            try:
+                                out_f.write(chunk)
+                            except OSError as oe:
+                                raise _io_error_from_os(oe, "Fájlírás") from oe
+                            downloaded += len(chunk)
+                            if downloaded > high_water_bytes:
+                                bytes_since_progress += downloaded - high_water_bytes
+                                high_water_bytes = downloaded
+                                if bytes_since_progress >= progress_thresh:
+                                    last_data_ts = now
+                                    bytes_since_progress = 0
+                                    backoff = max(0.05, float(reconnect_initial_s))
+                                    if stalled:
+                                        stalled = False
+
+                            if (now - last_status_ts) >= status_interval_s:
+                                elapsed = max(0.001, now - start_ts)
+                                spd = (downloaded - start_bytes) / elapsed
+                                eta = ((total - downloaded) / spd) if (total > downloaded and spd > 100) else None
+                                write_status(
+                                    "running", step=step, attempt=attempt, max_attempts=max_attempts,
+                                    downloaded=downloaded, total=total, speed_bps=spd, eta_sec=eta,
+                                    stalled=False, status_path=status_path,
+                                )
+                                last_status_ts = now
                         try:
-                            # read1(): azonnal visszaadja a már megérkezett bájtokat, így
-                            # egy későbbi socket-időtúllépés nem veszíti el a pufferelt részt.
-                            read_fn = getattr(resp, "read1", resp.read)
-                            chunk = read_fn(chunk_size)
-                        except (TimeoutError, OSError) as e:
-                            retry_needed = True
-                            retry_exc = e
-                            retry_code = "stalled"
-                            break
-
-                        now = now_fn()
-                        if not chunk:
-                            break
-                        try:
-                            out_f.write(chunk)
+                            out_f.flush()
                         except OSError as oe:
                             raise _io_error_from_os(oe, "Fájlírás") from oe
-                        downloaded += len(chunk)
-                        if downloaded > high_water_bytes:
-                            bytes_since_progress += downloaded - high_water_bytes
-                            high_water_bytes = downloaded
-                            if bytes_since_progress >= progress_thresh:
-                                last_data_ts = now
-                                bytes_since_progress = 0
-                                backoff = max(0.05, float(reconnect_initial_s))
-                                if stalled:
-                                    stalled = False
-
-                        if (now - last_status_ts) >= status_interval_s:
-                            elapsed = max(0.001, now - start_ts)
-                            spd = (downloaded - start_bytes) / elapsed
-                            eta = ((total - downloaded) / spd) if (total > downloaded and spd > 100) else None
-                            write_status(
-                                "running", step=step, attempt=attempt, max_attempts=max_attempts,
-                                downloaded=downloaded, total=total, speed_bps=spd, eta_sec=eta,
-                                stalled=False, status_path=status_path,
-                            )
-                            last_status_ts = now
-                    try:
-                        out_f.flush()
-                    except OSError as oe:
-                        raise _io_error_from_os(oe, "Fájlírás") from oe
-                finally:
-                    try:
-                        out_f.close()
-                    except OSError as oe:
-                        raise _io_error_from_os(oe, "Fájllezárás") from oe
+                    finally:
+                        try:
+                            out_f.close()
+                        except OSError as oe:
+                            raise _io_error_from_os(oe, "Fájllezárás") from oe
         finally:
             if resp is not None:
                 try:
@@ -877,10 +941,12 @@ def run_download_and_extract(
     stall_abort_s=STALL_ABORT_S,
     socket_timeout_s=SOCKET_TIMEOUT_S,
     min_free_bytes=MIN_FREE_BYTES,
-    fetch_json_fn=_fetch_json,
+    allow_http=False,
+    fetch_json_fn=None,
     sleep_fn=time.sleep,
 ):
     """Teljes letöltés + ellenőrzés + kicsomagolás újrapróbálással.
+    A próbálkozás-számláló érdemi haladás után elölről indul.
     Visszaad: (system_dt, vendor_dt) vagy DownloadError."""
     wd = waydroid_dir or WAYDROID_DIR
     sys_ota = system_ota_url or SYSTEM_OTA_URL
@@ -890,26 +956,41 @@ def run_download_and_extract(
     os.makedirs(cache_dir, exist_ok=True)
     os.makedirs(images_dir, exist_ok=True)
 
+    def _call_fetch(u):
+        if fetch_json_fn is None:
+            return _fetch_json(u, allow_http=allow_http)
+        return fetch_json_fn(u)
+
+    def _cached_bytes(paths):
+        tot_b = 0
+        for p in paths:
+            if p and os.path.isfile(p):
+                try:
+                    tot_b += os.path.getsize(p)
+                except OSError:
+                    pass
+        return tot_b
+
+    max_attempts = max(1, int(max_tries))
+    attempt = 1
     last_err = None
-    for attempt in range(1, max(1, int(max_tries)) + 1):
+    best_downloaded = 0
+    tracked_paths = ()
+    while attempt <= max_attempts:
         if is_stop_requested(cancel_file):
-            write_status("cancelled", step="", attempt=attempt, max_attempts=max_tries,
+            write_status("cancelled", step="", attempt=attempt, max_attempts=max_attempts,
                          error_code="cancelled", status_path=status_path)
             raise DownloadError("cancelled")
         try:
-            write_status("running", step="system", attempt=attempt, max_attempts=max_tries,
+            write_status("running", step="system", attempt=attempt, max_attempts=max_attempts,
                          message="Letöltési adatok lekérése…", status_path=status_path)
-            sys_url, sys_sha, sys_sz, sys_dt, sys_fn = parse_ota_entry(fetch_json_fn(sys_ota))
-            ven_url, ven_sha, ven_sz, ven_dt, ven_fn = parse_ota_entry(fetch_json_fn(ven_ota))
+            sys_url, sys_sha, sys_sz, sys_dt, sys_fn = parse_ota_entry(_call_fetch(sys_ota), allow_http=allow_http)
+            ven_url, ven_sha, ven_sz, ven_dt, ven_fn = parse_ota_entry(_call_fetch(ven_ota), allow_http=allow_http)
             sys_zip = os.path.join(cache_dir, sys_fn)
             ven_zip = os.path.join(cache_dir, ven_fn)
-            already = 0
-            for p in (sys_zip, sys_zip + ".part", ven_zip, ven_zip + ".part"):
-                if os.path.isfile(p):
-                    try:
-                        already += os.path.getsize(p)
-                    except OSError:
-                        pass
+            tracked_paths = (sys_zip, sys_zip + ".part", ven_zip, ven_zip + ".part")
+            already = _cached_bytes(tracked_paths)
+            best_downloaded = max(best_downloaded, already)
             check_free_space(
                 wd,
                 required_bytes=(sys_sz + ven_sz),
@@ -917,25 +998,25 @@ def run_download_and_extract(
                 already_downloaded=min(already, sys_sz + ven_sz),
             )
 
-            log_line(f"Rendszer letöltése ({attempt}/{max_tries}): {sys_fn}", log_path)
+            log_line(f"Rendszer letöltése ({attempt}/{max_attempts}): {sys_fn}", log_path)
             download_file(
                 sys_url, sys_zip, expected_sha256=sys_sha, known_total=sys_sz,
-                step="system", attempt=attempt, max_attempts=max_tries,
+                step="system", attempt=attempt, max_attempts=max_attempts,
                 status_path=status_path, cancel_file=cancel_file,
                 stall_warn_s=stall_warn_s, stall_abort_s=stall_abort_s,
-                socket_timeout_s=socket_timeout_s,
+                socket_timeout_s=socket_timeout_s, allow_http=allow_http,
             )
 
-            log_line(f"Kiegészítő letöltése ({attempt}/{max_tries}): {ven_fn}", log_path)
+            log_line(f"Kiegészítő letöltése ({attempt}/{max_attempts}): {ven_fn}", log_path)
             download_file(
                 ven_url, ven_zip, expected_sha256=ven_sha, known_total=ven_sz,
-                step="vendor", attempt=attempt, max_attempts=max_tries,
+                step="vendor", attempt=attempt, max_attempts=max_attempts,
                 status_path=status_path, cancel_file=cancel_file,
                 stall_warn_s=stall_warn_s, stall_abort_s=stall_abort_s,
-                socket_timeout_s=socket_timeout_s,
+                socket_timeout_s=socket_timeout_s, allow_http=allow_http,
             )
 
-            write_status("running", step="verify_extract", attempt=attempt, max_attempts=max_tries,
+            write_status("running", step="verify_extract", attempt=attempt, max_attempts=max_attempts,
                          downloaded=sys_sz + ven_sz, total=sys_sz + ven_sz,
                          message="Ellenőrzés és kicsomagolás…", status_path=status_path)
             log_line("Rendszer ellenőrzése (SHA-256) és kicsomagolása…", log_path)
@@ -963,19 +1044,27 @@ def run_download_and_extract(
             return sys_dt, ven_dt
         except DownloadError as e:
             last_err = e
-            log_line(f"Sikertelen próbálkozás ({attempt}/{max_tries}): {e.code} – {e.detail}", log_path)
+            log_line(f"Sikertelen próbálkozás ({attempt}/{max_attempts}): {e.code} – {e.detail}", log_path)
             if e.code == "cancelled":
-                write_status("cancelled", step="", attempt=attempt, max_attempts=max_tries,
+                write_status("cancelled", step="", attempt=attempt, max_attempts=max_attempts,
                              error_code="cancelled", status_path=status_path)
                 raise
-            if e.code in ("no_space", "io_error"):
-                write_status("failed", step="", attempt=attempt, max_attempts=max_tries,
+            if not e.retryable or e.code in ("no_space", "io_error"):
+                write_status("failed", step="", attempt=attempt, max_attempts=max_attempts,
                              error_code=e.code, message=e.detail, status_path=status_path)
                 raise
-            if attempt < max_tries:
+            cur_downloaded = _cached_bytes(tracked_paths)
+            if cur_downloaded >= best_downloaded + MIN_PROGRESS_RESET_BYTES:
+                # Érdemi haladás történt: a 3 próbálkozás számlálója elölről indul!
+                best_downloaded = cur_downloaded
+                attempt = 1
                 sleep_fn(retry_sleep)
                 continue
-            write_status("failed", step="", attempt=attempt, max_attempts=max_tries,
+            if attempt < max_attempts:
+                attempt += 1
+                sleep_fn(retry_sleep)
+                continue
+            write_status("failed", step="", attempt=attempt, max_attempts=max_attempts,
                          error_code=e.code, message=ERROR_MESSAGES.get(e.code, e.detail),
                          status_path=status_path)
             raise
@@ -1040,10 +1129,31 @@ def mounts_under(target_dir, mountinfo_path=None):
     return sorted(found, key=len, reverse=True)
 
 
+def _fd_mount_id(fd):
+    """Visszaadja a megnyitott mappa csatolás-azonosítóját (mount ID) statx / fdinfo alapján."""
+    try:
+        import library_mount as _lm
+        mid = _lm.MountOps().get_mount_id(fd)
+        if mid is not None:
+            return int(mid)
+    except Exception:  # noqa: BLE001, S110  # tartalék: /proc/self/fdinfo/<fd>
+        pass
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if ln.startswith("mnt_id:"):
+                    return int(ln.split(":", 1)[1].strip())
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def safe_rmtree_nofollow(root_path, mountinfo_path=None, allowed_prefixes=None):
     """Biztonságosan töröl egy mappát szimbolikus link követése és csatolás-átlépés nélkül.
     - Ha a root_path szimbolikus link: csak magát a linket törli (a célt NEM!).
     - Ha alatta bármilyen csatolás van, vagy mountinfo nem olvasható: kivételt dob.
+    - Törlés közben minden megnyitott alkönyvtár csatolás-azonosítóját (mount ID) összeveti
+      a kiinduló mappa azonosítójával; eltérésnél azonnal megáll.
     - Nem használ rm -rf-et."""
     if not root_path or not os.path.isabs(root_path):
         raise ValueError(f"Érvénytelen útvonal: {root_path!r}")
@@ -1070,7 +1180,9 @@ def safe_rmtree_nofollow(root_path, mountinfo_path=None, allowed_prefixes=None):
         raise RuntimeError(f"Csatolás maradt a törlendő mappa alatt: {left}")
 
     freed = 0
-    # dir_fd alapú rekurzív törlés O_NOFOLLOW-val
+    root_mnt_id = None
+
+    # dir_fd alapú rekurzív törlés O_NOFOLLOW-val és mount ID ellenőrzéssel
     def _walk_fd(dir_fd):
         nonlocal freed
         with os.scandir(dir_fd) as it:
@@ -1088,6 +1200,12 @@ def safe_rmtree_nofollow(root_path, mountinfo_path=None, allowed_prefixes=None):
             elif stat.S_ISDIR(lst.st_mode):
                 sub_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
                 try:
+                    if root_mnt_id is not None:
+                        sub_mnt_id = _fd_mount_id(sub_fd)
+                        if sub_mnt_id is None or sub_mnt_id != root_mnt_id:
+                            raise RuntimeError(
+                                f"Váratlan csatolás-azonosító törlés közben ({name}: {sub_mnt_id} ≠ {root_mnt_id})"
+                            )
                     _walk_fd(sub_fd)
                 finally:
                     os.close(sub_fd)
@@ -1110,6 +1228,7 @@ def safe_rmtree_nofollow(root_path, mountinfo_path=None, allowed_prefixes=None):
         base_name = parts[-1]
         dfd = os.open(base_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
         try:
+            root_mnt_id = _fd_mount_id(dfd)
             _walk_fd(dfd)
         finally:
             os.close(dfd)
@@ -1178,6 +1297,86 @@ def estimate_android_bytes(user_home, waydroid_dir=None, extra_images_dir=None, 
     return total
 
 
+def _open_dir_nofollow(base_dir, rel_parts):
+    """Komponensenként O_DIRECTORY | O_NOFOLLOW megnyitás (egyik mappa sem lehet symlink)."""
+    if not base_dir or not os.path.isabs(base_dir):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    parts = [p for p in os.path.normpath(base_dir).split("/") if p] + list(rel_parts)
+    try:
+        dfd = os.open("/", flags)
+    except OSError:
+        return None
+    try:
+        for comp in parts:
+            nxt = os.open(comp, flags, dir_fd=dfd)
+            os.close(dfd)
+            dfd = nxt
+        return dfd
+    except OSError:
+        try:
+            os.close(dfd)
+        except OSError:
+            pass
+        return None
+
+
+def clean_user_android_files(user_home):
+    """Törli a felhasználói mappában lévő Android ikonokat, előnézeteket és állapotfájlt
+    komponensenkénti O_DIRECTORY | O_NOFOLLOW + dir_fd használatával (symlink-védett)."""
+    uh = os.path.normpath(user_home or "")
+    if not uh or not os.path.isabs(uh):
+        return
+
+    # 1. ~/.local/share/applications/waydroid.*.desktop
+    dfd = _open_dir_nofollow(uh, (".local", "share", "applications"))
+    if dfd is not None:
+        try:
+            for fn in os.listdir(dfd):
+                if fn.startswith("waydroid.") and fn.endswith(".desktop"):
+                    try:
+                        lst = os.lstat(fn, dir_fd=dfd)
+                        if not stat.S_ISLNK(lst.st_mode) and not stat.S_ISDIR(lst.st_mode):
+                            os.unlink(fn, dir_fd=dfd)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
+
+    # 2. ~/.cache/pi5-touch-home/thumbs/*waydroid*
+    dfd = _open_dir_nofollow(uh, (".cache", "pi5-touch-home", "thumbs"))
+    if dfd is not None:
+        try:
+            for fn in os.listdir(dfd):
+                if "waydroid" in fn.lower():
+                    try:
+                        lst = os.lstat(fn, dir_fd=dfd)
+                        if not stat.S_ISLNK(lst.st_mode) and not stat.S_ISDIR(lst.st_mode):
+                            os.unlink(fn, dir_fd=dfd)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
+
+    # 3. ~/.cache/pi5-touch-home/android-window.json
+    dfd = _open_dir_nofollow(uh, (".cache", "pi5-touch-home"))
+    if dfd is not None:
+        try:
+            for fn in ("android-window.json",):
+                try:
+                    lst = os.lstat(fn, dir_fd=dfd)
+                    if not stat.S_ISLNK(lst.st_mode) and not stat.S_ISDIR(lst.st_mode):
+                        os.unlink(fn, dir_fd=dfd)
+                except OSError:
+                    pass
+        finally:
+            os.close(dfd)
+
+
 def delete_android_files(
     user_home,
     waydroid_dir=None,
@@ -1185,6 +1384,7 @@ def delete_android_files(
     state_dir=None,
     mountinfo_path=None,
     lib_dir=None,
+    clean_user_files=True,
 ):
     """Ellenőrzi, hogy semmilyen csatolás nem maradt, majd törli az Android adatait.
     A ~/Könyvtár, Chromium, Linux-appok, settings.json és waydroid csomag MEGMARAD."""
@@ -1226,35 +1426,8 @@ def delete_android_files(
             ) from e
         raise
 
-    # Felhasználói Android .desktop ikonok (csak waydroid.*.desktop, nem symlink)
-    apps_dir = os.path.join(uh, ".local", "share", "applications")
-    if os.path.isdir(apps_dir) and not os.path.islink(apps_dir):
-        try:
-            for fn in os.listdir(apps_dir):
-                if fn.startswith("waydroid.") and fn.endswith(".desktop"):
-                    p = os.path.join(apps_dir, fn)
-                    try:
-                        if not os.path.islink(p):
-                            os.unlink(p)
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-
-    # Android előnézeti képek a cache-ben
-    thumbs_dir = os.path.join(uh, ".cache", "pi5-touch-home", "thumbs")
-    if os.path.isdir(thumbs_dir) and not os.path.islink(thumbs_dir):
-        try:
-            for fn in os.listdir(thumbs_dir):
-                if "waydroid" in fn.lower():
-                    p = os.path.join(thumbs_dir, fn)
-                    try:
-                        if not os.path.islink(p):
-                            os.unlink(p)
-                    except OSError:
-                        pass
-        except OSError:
-            pass
+    if clean_user_files:
+        clean_user_android_files(uh)
 
     # Android jelzőfájlok és félbemaradt letöltés törlése; android-disabled BEÁLLÍTÁSA,
     # hogy a következő bekapcsoláskor ne induljon újra magától.
@@ -1268,11 +1441,6 @@ def delete_android_files(
         "android-init.status",
     ):
         _safe_unlink(os.path.join(sd, fn))
-
-    # Nyitott Android-ablak állapot takarítása (a felhasználói settings.json/csempék érintetlenek!)
-    run_dir = os.path.join(uh, ".cache", "pi5-touch-home")
-    for fn in ("android-window.json",):
-        _safe_unlink(os.path.join(run_dir, fn))
 
     os.makedirs(sd, exist_ok=True)
     disabled_p = os.path.join(sd, "android-disabled")
@@ -1336,18 +1504,30 @@ def main(argv):
         print(str(estimate_android_bytes(uh)))
         return 0
     if cmd == "delete":
-        uh = argv[2] if len(argv) >= 3 else ""
-        lib = argv[3] if len(argv) >= 4 else ""
+        args_rest = argv[2:]
+        skip_user = False
+        if "--skip-user-files" in args_rest:
+            skip_user = True
+            args_rest = [a for a in args_rest if a != "--skip-user-files"]
+        uh = args_rest[0] if len(args_rest) >= 1 else ""
+        lib = args_rest[1] if len(args_rest) >= 2 else ""
         if not uh or not os.path.isabs(uh):
             print("invalid_user: érvénytelen home könyvtár", file=sys.stderr)
             return 64
         try:
-            freed = delete_android_files(uh, lib_dir=lib or None)
+            freed = delete_android_files(uh, lib_dir=lib or None, clean_user_files=not skip_user)
             print(str(freed))
             return 0
         except DownloadError as e:
             print(f"{e.code}: {e.detail}", file=sys.stderr)
             return 3 if e.code == "delete_interrupted" else 2
+    if cmd == "delete-user":
+        uh = argv[2] if len(argv) >= 3 else ""
+        if not uh or not os.path.isabs(uh):
+            print("invalid_user: érvénytelen home könyvtár", file=sys.stderr)
+            return 64
+        clean_user_android_files(uh)
+        return 0
     if cmd == "mounts-under":
         if len(argv) < 3:
             return 64

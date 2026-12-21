@@ -207,7 +207,7 @@ write_status "running" "configure" "" "Android rendszerbeállítások alkalmazá
 # saját segédfüggvényeivel hozzuk létre hálózat és újraletöltés nélkül.
 if [ ! -d "$WD_DIR/rootfs" ] || [ ! -f "$WD_DIR/lxc/waydroid/config" ] || [ ! -f "$WD_DIR/waydroid_base.prop" ]; then
     log "Waydroid konténer-beállítások létrehozása (offline)…"
-    python3 - "$WD_DIR" <<'PY' >> "$LOG" 2>&1 || log "FIGYELEM: Waydroid offline konténer-beállítás hibával tért vissza"
+    python3 - "$WD_DIR" <<'PY' >> "$LOG" 2>&1
 import os, sys, types
 sys.path.insert(0, "/usr/lib/waydroid")
 import tools
@@ -253,6 +253,13 @@ helpers.lxc.set_lxc_config(args)
 helpers.lxc.make_base_props(args)
 print("Waydroid offline init OK")
 PY
+    CFG_RC=$?
+    if [ "$CFG_RC" -ne 0 ] || [ ! -d "$WD_DIR/rootfs" ] || [ ! -f "$WD_DIR/lxc/waydroid/config" ] || [ ! -f "$WD_DIR/waydroid_base.prop" ]; then
+        log "HIBA: Waydroid offline konténer-beállítás sikertelen (rc=$CFG_RC)"
+        write_status "failed" "configure" "configure_failed" "A Waydroid rendszerbeállítás nem sikerült – koppints a Beállítás újra gombra"
+        rm -f "$PENDING"
+        exit 1
+    fi
 fi
 
 date +%F > "$STATE/android"

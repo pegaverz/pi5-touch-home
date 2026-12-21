@@ -363,7 +363,10 @@ class TestB06ConfigAndUninstallHardening(unittest.TestCase):
             txt = f.read()
         for ln in txt.splitlines():
             if "pkill " in ln:
-                self.assertIn('-u "$U"', ln, f"pkill-ből hiányzik a -u \"$U\": {ln}")
+                self.assertTrue(
+                    '-u "$U"' in ln or '-u root' in ln,
+                    f"pkill-ből hiányzik a -u célzás: {ln}",
+                )
         self.assertIn('[ ! -L "$df" ] && [ -f "$df" ]', txt)
 
         # Valós symlink védelmi teszt bash-ban a kinyert .desktop törlő ciklussal

@@ -27,6 +27,7 @@ STATE_TXT = {
     "frozen": "Alszik (lefagyasztva, 0% CPU)",
     "stopped": "Leállítva",
     "initializing": "Előkészítés folyamatban…",
+    "configure_failed": "Az Android beállítása nem sikerült",
     "deleting": "Android törlése…",
     "delete_interrupted": "A törlés félbeszakadt",
     "not_installed": "Nincs telepítve",
@@ -153,9 +154,11 @@ class AndroidCategory:
             self._dl_poll_src = 0
 
     def _on_dl_poll(self):
-        # Csak akkor frissít, ha látható az Android kategória
+        # Csak akkor frissít, ha látható a Beállítások › Android kategória
         fr = getattr(self.app, "settings_frame", None)
-        if fr is not None and getattr(fr, "current_cat", None) != "android":
+        stack = getattr(self.app, "stack", None)
+        on_settings = (stack is None) or (stack.get_visible_child_name() == "settings")
+        if not on_settings or (fr is not None and getattr(fr, "current", None) != "android"):
             self._dl_poll_src = 0
             return False
         self.refresh_live()
@@ -243,6 +246,12 @@ class AndroidCategory:
             else:
                 self.dl_bar.set_lit(set(), None)
             show_dl = True
+        elif st == "configure_failed":
+            head, detail = pth_android_setup.format_progress_lines(info)
+            st_sub = head or STATE_TXT["configure_failed"]
+            self.dl_detail.set_label(detail or "A Waydroid rendszerbeállítás nem sikerült – a képfájlok megmaradtak.")
+            self.dl_bar.set_lit(set(), None)
+            show_dl = True
         elif st == "not_installed" and info_st in ("failed", "cancelled"):
             head, detail = pth_android_setup.format_progress_lines(info)
             st_sub = head
@@ -263,6 +272,8 @@ class AndroidCategory:
             text, kind, sens = "Törlés…", None, False
         elif st == "delete_interrupted":
             text, kind, sens = "Törlés folytatása", "is-danger", not busy
+        elif st == "configure_failed":
+            text, kind, sens = "Beállítás újra", "is-primary", not busy
         elif st == "not_installed":
             if info_st in ("failed", "cancelled"):
                 text, kind, sens = "Letöltés újra", "is-primary", not busy
@@ -285,7 +296,7 @@ class AndroidCategory:
         self.page.set_section_visible(self.danger_plate, can_delete)
         self.delete_btn.set_sensitive(can_delete and not busy and st not in ("deleting", "delete_interrupted"))
         self.auto_row.widget.set_sensitive(
-            st not in ("not_installed", "initializing", "deleting", "delete_interrupted") and not busy
+            st not in ("not_installed", "configure_failed", "initializing", "deleting", "delete_interrupted") and not busy
         )
         self.page.set_busy(busy or st in ("initializing", "deleting"))
 
@@ -387,7 +398,7 @@ class AndroidCategory:
             return
         if self._state == "delete_interrupted":
             self._do_delete()
-        elif self._state == "not_installed":
+        elif self._state in ("not_installed", "configure_failed"):
             self._start_download()
         elif self._state == "initializing":
             self._ask_cancel_download()
@@ -504,9 +515,16 @@ class AndroidCategory:
             self.app.android = "not_installed"
             msg = f"Android törölve (~{pth_android_setup.format_bytes(freed)} felszabadult)" if freed else "Android törölve"
             self.set_status(msg)
-            self.app.drawer_dirty = True
+            apps_page = getattr(self.app, "apps_page", None)
+            if apps_page is not None:
+                apps_page.dirty = True
             if hasattr(self.app, "rebuild_home_tiles"):
                 self.app.rebuild_home_tiles()
+        elif pth_android.is_deleting():
+            # A felületi időkorlát lejárt, de a törlés a háttérben még fut: ne hibát mutassunk!
+            self._state = "deleting"
+            self.set_status(err or "A törlés a háttérben még fut…")
+            self._ensure_dl_poll(True)
         else:
             self.set_status(err or "A törlés nem sikerült – indítsd újra a Pi-t, és próbáld újra")
         self.refresh_live()
@@ -599,5 +617,7 @@ class AndroidCategory:
         else:
             msg = f"{label} {'bekapcsolva' if on else 'letiltva'} (indításkor érvényes)"
         self.factory_page.set_busy(False, msg)
-        self.app.drawer_dirty = True
+        apps_page = getattr(self.app, "apps_page", None)
+        if apps_page is not None:
+            apps_page.dirty = True
         return False
