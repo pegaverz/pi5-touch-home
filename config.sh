@@ -766,20 +766,8 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
 <openbox_menu>
   <menu id="pth-window" label="Ablak">
     <item label="Osztott nézet (két ablak)"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></item>
-    <item label="Bal oldali félre">
-      <action name="If">
-        <query identifier="waydroid*" />
-        <then><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half left" /></then>
-        <else><action name="SnapToEdge" direction="left" /></else>
-      </action>
-    </item>
-    <item label="Jobb oldali félre">
-      <action name="If">
-        <query identifier="waydroid*" />
-        <then><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half right" /></then>
-        <else><action name="SnapToEdge" direction="right" /></else>
-      </action>
-    </item>
+    <item label="Bal oldali félre"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half left" /></item>
+    <item label="Jobb oldali félre"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half right" /></item>
     <item label="Teljes méret">
       <action name="If">
         <query identifier="waydroid*" />
@@ -882,33 +870,88 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <mousebind button="Left" action="DoubleClick">
         <action name="If">
           <query identifier="waydroid*" />
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
           <else><action name="ToggleMaximize" /></else>
         </action>
       </mousebind>
     </context>
-    <!-- Az app ikonja: kis ablakmenü (félképernyő, teljes méret, teljes képernyő) -->
+    <!-- Az app ikonja: kis ablakmenü (párbeszédablakon letiltva) -->
     <context name="Icon">
       <mousebind button="Left" action="Click">
-        <action name="ShowMenu" menu="pth-window"><atCursor>no</atCursor></action>
+        <action name="If">
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
+          <then><action name="None" /></then>
+          <else><action name="ShowMenu" menu="pth-window"><atCursor>no</atCursor></action></else>
+        </action>
       </mousebind>
       <mousebind button="Right" action="Click"><action name="None" /></mousebind>
     </context>
-    <!-- ⛶ Teljes képernyő (a „shade” gombhely): sáv és fejléc nélkül -->
+    <!-- ⛶ Teljes képernyő (a „shade” gombhely): sáv és fejléc nélkül (párbeszédablakon letiltva) -->
     <context name="Shade">
       <mousebind button="Left" action="Click">
         <action name="If">
-          <query identifier="waydroid*" />
-          <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
-          <else><action name="ToggleFullscreen" /></else>
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
+          <then><action name="None" /></then>
+          <else>
+            <action name="If">
+              <query identifier="waydroid*" />
+              <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
+              <else><action name="ToggleFullscreen" /></else>
+            </action>
+          </else>
         </action>
       </mousebind>
     </context>
     <!-- ▭ Osztott nézet (a „desk” gombhely): ez az ablak balra, a másik nyitott jobbra, köztük
-         húzható osztó (splitter.py; újabb koppintás = csere). Egyetlen ablaknál bal fél. -->
+         húzható osztó (splitter.py; párbeszédablakon letiltva). -->
     <context name="AllDesktops">
       <mousebind button="Left" action="Click">
-        <action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" />
+        <action name="If">
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
+          <then><action name="None" /></then>
+          <else><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></else>
+        </action>
       </mousebind>
     </context>
     <!-- Üres rés a Bezárás előtt (a „menu” gombhely): szándékosan nem csinál semmit -->
@@ -918,13 +961,38 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     </context>
     <context name="Iconify">
       <mousebind button="Left" action="Click">
-        <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py minimize --source titlebar" />
+        <action name="If">
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
+          <then><action name="None" /></then>
+          <else><action name="Execute" command="python3 /opt/pi5-touch-home/nav.py minimize --source titlebar" /></else>
+        </action>
       </mousebind>
     </context>
     <context name="Maximize">
       <mousebind button="Left" action="Click">
         <action name="If">
           <query identifier="waydroid*" />
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
           <else><action name="ToggleMaximize" /></else>
         </action>

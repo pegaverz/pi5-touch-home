@@ -57,6 +57,56 @@ def req_path():
     return os.path.join(_rt_dir(), "splitter.req")
 
 
+DIALOG_APP_ID_PREFIXES = (
+    "xdg-desktop-portal",
+    "org.freedesktop.impl.portal",
+    "org.gnome.shell.portal",
+    "polkit",
+    "org.gnome.polkit",
+    "gcr-prompter",
+    "pinentry",
+    "zenity",
+    "kdialog",
+    "lxqt-sudo",
+    "ssh-askpass",
+    "org.gnome.keyring",
+)
+
+
+def halves_path():
+    return os.path.join(_rt_dir(), "split-halves.json")
+
+
+def read_halves(path=None):
+    p = path or halves_path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_halves(data, path=None):
+    p = path or halves_path()
+    try:
+        os.makedirs(os.path.dirname(p) or ".", mode=0o700, exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data or {}, f)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def clear_halves(path=None):
+    p = path or halves_path()
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
 # ---------------- Tiszta függvények (unittesztelhetők) ----------------
 def nearest_ratio(x, width):
     """Az osztó x helyéhez legközelebbi bepattanási arány."""
@@ -72,14 +122,15 @@ def key_for(side, ratio):
     return str(base + RATIOS.index(ratio) + 1)
 
 
-def placement_steps(handles, a, b, div, ratio):
-    """Az osztott elhelyezés (hid, billentyű, szünet_ms) lépései; az utolsó lépés csak fókuszál."""
+def placement_steps(handles, a, b, div, ratio, focus_id=None):
+    """Az osztott elhelyezés (hid, billentyű, szünet_ms) lépései; az utolsó lépés fókuszál."""
     del handles
     steps = []
     for hid, side in ((a, "left"), (b, "right"), (div, "div")):
         if hid is not None:
             steps.append((hid, key_for(side, ratio), 80))
-    return steps + [(a, None, 0)]
+    target_focus = focus_id if focus_id in (a, b) else a
+    return steps + [(target_focus, None, 0)]
 
 
 def layout(width, height, dock_h, bar_h, border, div_w):
@@ -144,16 +195,92 @@ def broken_pair(handles, a_id, b_id):
     return False
 
 
+def is_dialog_window(handles, hid, a_id=None, b_id=None):
+    """Igaz, ha az ablak rendszer-kérdésablak vagy a pár egyik tagjának párbeszédablaka."""
+    h = handles.get(hid) if isinstance(handles, dict) else None
+    if not isinstance(h, dict):
+        return False
+    aid = str(h.get("app_id") or "").strip().lower()
+    if any(aid == p or aid.startswith(p) for p in DIALOG_APP_ID_PREFIXES):
+        return True
+    ttl = str(h.get("title") or "").strip().lower()
+    if ttl and any(k in ttl for k in ("hitelesítés", "jelszó", "authentication", "password", "engedély")):
+        return True
+    # Szülő-gyermek lánc: ha a pár egyik tagja a szülő, ez a pár saját párbeszédablaka
+    cur = h.get("parent")
+    seen = {hid}
+    for _ in range(8):
+        if not cur or cur in seen:
+            break
+        if cur in (a_id, b_id):
+            return True
+        seen.add(cur)
+        ph = handles.get(cur)
+        cur = ph.get("parent") if isinstance(ph, dict) else None
+    return False
+
+
 def third_app_active(handles, a_id, b_id):
-    """Az aktív app-ablak app_id-je, ha az nem a pár tagja (és nem a Launcher / az osztó)."""
+    """Az aktív app-ablak app_id-je, ha az nem a pár tagja és nem párbeszédablak."""
     for hid, h in handles.items():
         if not h.get("active") or hid in (a_id, b_id):
             continue
         aid = h.get("app_id") or ""
         if aid == SPLIT_APP_ID or pth_toplevels.is_ignored_window(aid, h.get("title")):
             continue
+        if is_dialog_window(handles, hid, a_id, b_id):
+            continue
         return aid or "?"
     return None
+
+
+def record_half_and_pick_pair(windows, active_id, side, saved_halves=None, now=None):
+    """Rögzít egy félre tett Linux ablakot; ha a másik oldalon is van élő ablak, visszaadja a párt.
+
+    Visszaadja: ((left_id, right_id) vagy None, frissített_halves_dict).
+    """
+    t = time.time() if now is None else float(now)
+    side = "right" if side == "right" else "left"
+    other_side = "left" if side == "right" else "right"
+    live = {}
+    for w in (windows or ()):
+        wid = w.get("id")
+        aid = str(w.get("app_id") or "")
+        if wid is None or aid == SPLIT_APP_ID or pth_toplevels.is_ignored_window(aid, w.get("title")):
+            continue
+        if pth_toplevels.is_android_app_id(aid):
+            continue
+        if w.get("minimized") or w.get("maximized") or w.get("fullscreen"):
+            continue
+        live[str(wid)] = w
+
+    old = saved_halves if isinstance(saved_halves, dict) else {}
+    cleaned = {}
+    for k, v in old.items():
+        if k in live and isinstance(v, dict) and v.get("side") in ("left", "right"):
+            # Csak ha az ablak app_id-je továbbra is stimmel (vagy nincs eltárolva)
+            if not v.get("app_id") or v.get("app_id") == live[k].get("app_id"):
+                cleaned[k] = dict(v)
+
+    act_key = str(active_id)
+    act_w = live.get(act_key)
+    cleaned[act_key] = {
+        "side": side,
+        "app_id": (act_w.get("app_id") if act_w else ""),
+        "ts": t,
+    }
+    # Ha korábban már volt másik ablak az ellenkező oldalon, kész a pár!
+    cands = [
+        (v.get("ts", 0.0), int(k))
+        for k, v in cleaned.items()
+        if k != act_key and k in live and v.get("side") == other_side and k.isdigit()
+    ]
+    if not cands:
+        return None, cleaned
+    cands.sort(reverse=True)
+    other_id = cands[0][1]
+    pair = (int(active_id), other_id) if side == "left" else (other_id, int(active_id))
+    return pair, cleaned
 
 
 # ---------------- Futó példány ----------------
@@ -223,7 +350,9 @@ def _wtype_key(key):
 
 
 def place_single_half(side=None):
-    """Egyetlen aktív Linux/böngésző ablak elhelyezése bal vagy jobb félre (osztó nélkül)."""
+    """Egy Linux/böngésző ablak elhelyezése bal vagy jobb félre; ha a másik oldalon is van, osztóval."""
+    if side not in ("left", "right"):
+        side = "left"
     cli = pth_toplevels.WaylandToplevelClient()
     try:
         cli.connect(timeout=2.0)
@@ -238,8 +367,14 @@ def place_single_half(side=None):
         if pth_toplevels.is_android_app_id(aid):
             _notify_android_unavailable()
             return 0
-        if side not in ("left", "right"):
-            side = "left"
+        if is_running():
+            _send_request({"cmd": "half", "side": side, "id": act["id"]})
+            return 0
+        pair, updated = record_half_and_pick_pair(snap, act["id"], side, read_halves())
+        write_halves(updated)
+        if pair is not None:
+            left_id, right_id = pair
+            return _launch_splitter_gtk(initial_pair=(left_id, right_id), initial_focus=act["id"])
         cli.activate(act["id"])
         time.sleep(0.12)
         _wtype_key(key_for(side, 0.5))
@@ -249,11 +384,13 @@ def place_single_half(side=None):
 
 
 class Splitter:
-    def __init__(self, Gtk, GLib, Gdk, design, theme_accent):
+    def __init__(self, Gtk, GLib, Gdk, design, theme_accent, initial_pair=None, initial_focus=None):
         self.Gtk, self.GLib, self.Gdk = Gtk, GLib, Gdk
         self.cli = pth_toplevels.WaylandToplevelClient()
         self.cli.connect(timeout=2.0)
         self.a = self.b = None
+        self.last_active = initial_focus
+        self._initial_pair = initial_pair
         self.ratio = 0.5
         self.busy = True
         self.dragging = False
@@ -278,6 +415,22 @@ class Splitter:
         self.pill_w = design.dp(6, scale)
         self.pill_h = design.dp(72, scale)
 
+    def _track_last_active(self):
+        for hid in (self.a, self.b):
+            h = self.cli.handles.get(hid) if hid is not None else None
+            if h and h.get("active"):
+                self.last_active = hid
+                break
+
+    def restore_focus(self):
+        """Visszaadja a fókuszt arra az osztott appra, amelyik érintés/húzás előtt aktív volt."""
+        target = self.last_active if self.last_active in (self.a, self.b) else self.a
+        if target in self.cli.handles:
+            try:
+                self.cli.activate(target)
+            except OSError:
+                pass
+
     # --- Wayland ---
     def pump(self, *_):
         try:
@@ -288,6 +441,7 @@ class Splitter:
         if self.cli.finished:
             self.quit()
             return False
+        self._track_last_active()
         if not self.busy and broken_pair(self.cli.handles, self.a, self.b):
             log("a pár megszűnt: " + repr([self.cli.handles.get(h) for h in (self.a, self.b)]))
             self.quit()
@@ -295,7 +449,7 @@ class Splitter:
         if not self.busy:
             other = third_app_active(self.cli.handles, self.a, self.b)
             if other:
-                # Az osztó mindig felül van: más app előtérbe kerülésekor az osztott nézet véget ér
+                # Az osztó mindig felül van: valódi másik app előtérbe kerülésekor az osztott nézet véget ér
                 log("másik app került előtérbe, az osztott nézet véget ér: " + str(other))
                 self.quit()
                 return False
@@ -313,14 +467,15 @@ class Splitter:
             time.sleep(0.12)
 
     def apply(self, ratio):
-        """Elhelyezi a bal / jobb ablakot és az osztót; a végén a bal ablak marad fókuszban.
+        """Elhelyezi a bal / jobb ablakot és az osztót; a végén az előtte aktív app marad fókuszban.
         Nem blokkol: a lépések GLib-időzítővel követik egymást, így közben az osztó is
         feldolgozza a saját átméretezését és a bemenetet."""
         self.busy = True
         self.ratio = ratio
         div = self.handle_of(SPLIT_APP_ID)
-        log(f"elhelyezés {int(ratio * 100)}%: bal={self.a} jobb={self.b} osztó={div}")
-        self._steps = placement_steps(self.cli.handles, self.a, self.b, div, ratio)
+        focus_id = self.last_active if self.last_active in (self.a, self.b) else self.a
+        log(f"elhelyezés {int(ratio * 100)}%: bal={self.a} jobb={self.b} osztó={div} fókusz={focus_id}")
+        self._steps = placement_steps(self.cli.handles, self.a, self.b, div, ratio, focus_id=focus_id)
         self._step()
 
     def _step(self):
@@ -367,6 +522,20 @@ class Splitter:
             except (TypeError, ValueError):
                 r = 0.5
             self.apply(min(RATIOS, key=lambda v: abs(v - r)))
+        elif req.get("cmd") == "half":
+            side = req.get("side") if req.get("side") in ("left", "right") else "left"
+            hid = req.get("id")
+            if hid in (self.a, self.b):
+                self.last_active = hid
+                if (side == "left" and hid != self.a) or (side == "right" and hid != self.b):
+                    self.swap()
+            elif hid in self.cli.handles:
+                self.last_active = hid
+                if side == "left":
+                    self.a = hid
+                else:
+                    self.b = hid
+                self.apply(0.5)
         else:
             act = pth_toplevels.active_window(self.cli.snapshot())
             if act and pth_toplevels.is_android_app_id(act.get("app_id")):
@@ -375,6 +544,7 @@ class Splitter:
             if act and act.get("id") in (self.a, self.b):
                 self.swap()
             elif act:
+                self.last_active = act["id"]
                 self.a, self.b = act["id"], self.a
                 self.apply(self.ratio)
         return True
@@ -384,6 +554,7 @@ class Splitter:
         Gtk = self.Gtk
         self.win = Gtk.Window(title="Osztó")
         self.win.set_decorated(False)
+        self.win.set_accept_focus(False)
         self.win.set_default_size(self.div_w, max(200, self.H // 2))
         self.win.set_size_request(self.div_w, 120)
         self.area = Gtk.DrawingArea()
@@ -418,6 +589,7 @@ class Splitter:
         return True
 
     def on_press(self, _w, ev):
+        self._track_last_active()
         self.press_x = ev.x
         return True
 
@@ -440,6 +612,7 @@ class Splitter:
                 self.apply(target)
                 return True
             self.area.queue_draw()
+            self.restore_focus()
             return True
         now = time.monotonic()
         if now - self.last_tap < 0.45:
@@ -447,9 +620,11 @@ class Splitter:
             self.swap()
         else:
             self.last_tap = now
+            self.restore_focus()
         return True
 
     def quit(self, *_):
+        clear_halves()
         try:
             if _running_pid() == os.getpid():
                 os.remove(pid_path())
@@ -462,19 +637,27 @@ class Splitter:
 
     def run(self):
         snap = self.cli.snapshot()
-        act = pth_toplevels.active_window(snap)
-        if not act:
-            return 0
-        if pth_toplevels.is_android_app_id(act.get("app_id")):
-            _notify_android_unavailable()
-            return 0
-        partner = pick_partner(snap, act["id"])
-        if partner is None:
-            # Nincs második ablak: egyszerű félképernyő osztó nélkül
-            self.activate(act["id"])
-            _wtype_key(key_for("left", 0.5))
-            return 0
-        self.a, self.b = act["id"], partner["id"]
+        if self._initial_pair is not None:
+            self.a, self.b = self._initial_pair
+            if self.last_active not in (self.a, self.b):
+                self.last_active = self.a
+        else:
+            act = pth_toplevels.active_window(snap)
+            if not act:
+                return 0
+            if pth_toplevels.is_android_app_id(act.get("app_id")):
+                _notify_android_unavailable()
+                return 0
+            partner = pick_partner(snap, act["id"])
+            if partner is None:
+                # Nincs második ablak: egyszerű félképernyő osztó nélkül
+                _, updated = record_half_and_pick_pair(snap, act["id"], "left", read_halves())
+                write_halves(updated)
+                self.activate(act["id"])
+                _wtype_key(key_for("left", 0.5))
+                return 0
+            self.a, self.b = act["id"], partner["id"]
+            self.last_active = act["id"]
         os.makedirs(_rt_dir(), mode=0o700, exist_ok=True)
         with open(pid_path(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
@@ -499,9 +682,27 @@ class Splitter:
         return 0
 
 
+def _launch_splitter_gtk(initial_pair=None, initial_focus=None):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import GLib as _GLib
+    _GLib.set_prgname(SPLIT_APP_ID)
+    from gi.repository import Gdk, Gtk
+    import design as pth_design
+    try:
+        import display as pth_display
+        tname, accent, _align = pth_display._waybar_theme_and_accent()
+    except Exception:
+        tname, accent = "light", None
+    return Splitter(
+        Gtk, _GLib, Gdk, pth_design, (tname, accent),
+        initial_pair=initial_pair, initial_focus=initial_focus,
+    ).run()
+
+
 def main(argv):
     if len(argv) >= 2 and argv[1] == "half":
-        stop_if_running()
         side = argv[2] if len(argv) >= 3 and argv[2] in ("left", "right") else None
         return place_single_half(side=side)
     if len(argv) >= 2 and argv[1] == "set" and len(argv) == 3:
@@ -513,19 +714,7 @@ def main(argv):
     if len(argv) == 2 and argv[1] == "split":
         if _send_request({"cmd": "split"}):
             return 0
-        import gi
-        gi.require_version("Gtk", "3.0")
-        gi.require_version("Gdk", "3.0")
-        from gi.repository import GLib as _GLib
-        _GLib.set_prgname(SPLIT_APP_ID)
-        from gi.repository import Gdk, Gtk
-        import design as pth_design
-        try:
-            import display as pth_display
-            tname, accent, _align = pth_display._waybar_theme_and_accent()
-        except Exception:
-            tname, accent = "light", None
-        return Splitter(Gtk, _GLib, Gdk, pth_design, (tname, accent)).run()
+        return _launch_splitter_gtk()
     print("Használat: splitter.py split | half [left|right] | set 30|50|70", file=sys.stderr)
     return 64
 

@@ -330,6 +330,7 @@ class WaylandToplevelClient:
                         "minimized": False,
                         "active": False,
                         "fullscreen": False,
+                        "parent": None,
                         "ready": False,
                     }
                     self._order.append(hid)
@@ -359,6 +360,10 @@ class WaylandToplevelClient:
                         self._order.remove(oid)
                     self._queue_or_send(_wl_msg(oid, 7))  # destroy (nem blokkoló pufferrel)
                     changed = True
+                elif op == 7 and i + 12 <= end:
+                    # zwlr_foreign_toplevel_handle_v1::parent (v1+): nullable object id
+                    parent_id = struct.unpack_from("<I", buf, i + 8)[0]
+                    h["parent"] = parent_id if parent_id else None
             i = end
         if i:
             del buf[:i]
