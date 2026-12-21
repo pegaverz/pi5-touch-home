@@ -72,31 +72,14 @@ def key_for(side, ratio):
     return str(base + RATIOS.index(ratio) + 1)
 
 
-def nudge_key_for(side, ratio):
-    """A Waydroid SSD fejlécszinkron előkészítő billentyűje (w - 2 px): bal a..c, jobb d..f."""
-    base = {"left": 0, "right": 3}[side]
-    return "abcdef"[base + RATIOS.index(ratio)]
-
-
 def placement_steps(handles, a, b, div, ratio):
-    """Az osztott elhelyezés (hid, billentyű, szünet_ms) lépései; az utolsó lépés csak fókuszál.
-
-    Az Android (Waydroid) ablak mindig UTOLSÓKÉNT kapja a nudge (w-2) + végső méretet, és a
-    végén ő marad fókuszban: a Waydroid a következő configure-nál (fókuszvesztés, másik ablak
-    áthelyezése) a megelőző, nudge méretre ugrik vissza (élesben 626 → 624, rés az osztó előtt).
-    Android nélküli párnál a bal ablak marad fókuszban, mint eddig."""
-    other, droid = [], []
+    """Az osztott elhelyezés (hid, billentyű, szünet_ms) lépései; az utolsó lépés csak fókuszál."""
+    del handles
+    steps = []
     for hid, side in ((a, "left"), (b, "right"), (div, "div")):
-        if hid is None:
-            continue
-        aid = (handles.get(hid) or {}).get("app_id") or ""
-        if side in ("left", "right") and pth_toplevels.is_android_app_id(aid):
-            droid.append((hid, nudge_key_for(side, ratio), 220))
-            droid.append((hid, key_for(side, ratio), 80))
-        else:
-            other.append((hid, key_for(side, ratio), 80))
-    focus = droid[0][0] if droid else a
-    return other + droid + [(focus, None, 0)]
+        if hid is not None:
+            steps.append((hid, key_for(side, ratio), 80))
+    return steps + [(a, None, 0)]
 
 
 def layout(width, height, dock_h, bar_h, border, div_w):
@@ -133,23 +116,6 @@ def keybinds_xml(width, height, dock_h, bar_h, border, div_w):
     return "\n".join(parts)
 
 
-def nudge_keybinds_xml(width, height, dock_h, bar_h, border, div_w):
-    """labwc <keybind> blokkok az Android (Waydroid) SSD fejléc-szinkronizáláshoz (w - 2)."""
-    parts = []
-    for r, geo in layout(width, height, dock_h, bar_h, border, div_w).items():
-        for side in ("left", "right"):
-            x, y, w, h = geo[side]
-            nw = max(120, int(w) - 2)
-            parts.append(
-                f'    <keybind key="{KEY_MODS[0]}{nudge_key_for(side, r)}" overrideInhibition="yes">\n'
-                '      <action name="UnMaximize" />\n'
-                f'      <action name="ResizeTo" width="{nw}" height="{h}" />\n'
-                f'      <action name="MoveTo" x="{x}" y="{y}" />\n'
-                '    </keybind>'
-            )
-    return "\n".join(parts)
-
-
 def _notify_android_unavailable():
     """Értesítést küld a Launchernek, hogy fix Android-ablaknál az osztott nézet nem elérhető."""
     try:
@@ -159,19 +125,8 @@ def _notify_android_unavailable():
         return False
 
 
-def _android_fixed_window():
-    """Igaz, ha az android.fixed_window mód aktív (osztott nézetben Android nem használható)."""
-    try:
-        import android as pth_android
-        return bool(pth_android.is_fixed_window())
-    except Exception:
-        return False
-
-
-def pick_partner(windows, active_id, allow_android=None):
-    """A pár másik tagja: a legutóbb megnyílt, nem kicsinyített másik app-ablak."""
-    if allow_android is None:
-        allow_android = not _android_fixed_window()
+def pick_partner(windows, active_id, allow_android=False):
+    """A pár másik tagja: a legutóbb megnyílt, nem kicsinyített másik Linux/böngésző ablak."""
     cands = [w for w in windows
              if w.get("id") != active_id and not w.get("minimized")
              and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
@@ -267,41 +222,8 @@ def _wtype_key(key):
         pass
 
 
-def _update_android_split_state(app_id, side, ratio, width=None, height=None):
-    """Frissíti az Android ablak futásidejű módját félképernyő / osztás esetén."""
-    if not pth_toplevels.is_android_app_id(app_id):
-        return
-    try:
-        import android as pth_android
-    except Exception:
-        return
-    st = pth_android.get_runtime_state()
-    pkg = str(st.get("package") or "").strip()
-    if not pkg and str(app_id).lower().startswith("waydroid."):
-        pkg = str(app_id)[len("waydroid."):]
-    if width is None or height is None:
-        try:
-            sw, sh, dock_h = pth_android.window_dimensions()
-            bar_h = pth_android.titlebar_height()
-            geo = layout(sw, sh, dock_h, bar_h, 1, max(12, round(DIV_DP * sw / 1920.0)))
-            _x, _y, width, height = geo[min(RATIOS, key=lambda r: abs(r - ratio))][side]
-        except Exception:
-            width, height = None, None
-    pth_android.set_runtime_state(pkg or "Waydroid", f"split_{side}", width=width, height=height)
-
-
-def _android_split_left_to_normal():
-    """Igaz, ha az Android futásidejű módja már kilépett a split módból (pl. portrait/landscape)."""
-    try:
-        import android as pth_android
-        m = str(pth_android.get_runtime_state().get("mode") or "")
-        return m in ("landscape", "portrait")
-    except Exception:
-        return False
-
-
 def place_single_half(side=None):
-    """Egyetlen aktív ablak elhelyezése bal vagy jobb félre (osztó nélkül)."""
+    """Egyetlen aktív Linux/böngésző ablak elhelyezése bal vagy jobb félre (osztó nélkül)."""
     cli = pth_toplevels.WaylandToplevelClient()
     try:
         cli.connect(timeout=2.0)
@@ -313,25 +235,13 @@ def place_single_half(side=None):
         if not act:
             return 0
         aid = act.get("app_id") or ""
-        is_android = pth_toplevels.is_android_app_id(aid)
-        if is_android and _android_fixed_window():
+        if pth_toplevels.is_android_app_id(aid):
             _notify_android_unavailable()
             return 0
         if side not in ("left", "right"):
             side = "left"
-            if is_android:
-                try:
-                    import android as pth_android
-                    if pth_android.get_runtime_state().get("mode") == "split_left":
-                        side = "right"
-                except Exception:
-                    pass
         cli.activate(act["id"])
         time.sleep(0.12)
-        if is_android:
-            _update_android_split_state(aid, side, 0.5)
-            _wtype_key(nudge_key_for(side, 0.5))
-            time.sleep(0.22)
         _wtype_key(key_for(side, 0.5))
         return 0
     finally:
@@ -383,13 +293,6 @@ class Splitter:
             self.quit()
             return False
         if not self.busy:
-            for hid in (self.a, self.b):
-                h = self.cli.handles.get(hid)
-                if h and pth_toplevels.is_android_app_id(h.get("app_id")) and _android_split_left_to_normal():
-                    log("az Android ablak kilépett a split módból, az osztó leáll")
-                    self.quit()
-                    return False
-        if not self.busy:
             other = third_app_active(self.cli.handles, self.a, self.b)
             if other:
                 # Az osztó mindig felül van: más app előtérbe kerülésekor az osztott nézet véget ér
@@ -418,10 +321,6 @@ class Splitter:
         div = self.handle_of(SPLIT_APP_ID)
         log(f"elhelyezés {int(ratio * 100)}%: bal={self.a} jobb={self.b} osztó={div}")
         self._steps = placement_steps(self.cli.handles, self.a, self.b, div, ratio)
-        for hid, side in ((self.a, "left"), (self.b, "right")):
-            aid = (self.cli.handles.get(hid) or {}).get("app_id") or ""
-            if hid is not None and pth_toplevels.is_android_app_id(aid):
-                _update_android_split_state(aid, side, ratio)
         self._step()
 
     def _step(self):
@@ -470,7 +369,7 @@ class Splitter:
             self.apply(min(RATIOS, key=lambda v: abs(v - r)))
         else:
             act = pth_toplevels.active_window(self.cli.snapshot())
-            if act and pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
+            if act and pth_toplevels.is_android_app_id(act.get("app_id")):
                 _notify_android_unavailable()
                 return True
             if act and act.get("id") in (self.a, self.b):
@@ -566,28 +465,14 @@ class Splitter:
         act = pth_toplevels.active_window(snap)
         if not act:
             return 0
-        if pth_toplevels.is_android_app_id(act.get("app_id")) and _android_fixed_window():
+        if pth_toplevels.is_android_app_id(act.get("app_id")):
             _notify_android_unavailable()
             return 0
         partner = pick_partner(snap, act["id"])
         if partner is None:
-            # Nincs második ablak: egyszerű félképernyő osztó nélkül (Waydroidnál SSD nudge-dzsal)
-            aid = act.get("app_id") or ""
-            is_android = pth_toplevels.is_android_app_id(aid)
-            side = "left"
-            if is_android:
-                try:
-                    import android as pth_android
-                    if pth_android.get_runtime_state().get("mode") == "split_left":
-                        side = "right"
-                except Exception:
-                    pass
-                _update_android_split_state(aid, side, 0.5)
+            # Nincs második ablak: egyszerű félképernyő osztó nélkül
             self.activate(act["id"])
-            if is_android:
-                _wtype_key(nudge_key_for(side, 0.5))
-                time.sleep(0.22)
-            _wtype_key(key_for(side, 0.5))
+            _wtype_key(key_for("left", 0.5))
             return 0
         self.a, self.b = act["id"], partner["id"]
         os.makedirs(_rt_dir(), mode=0o700, exist_ok=True)
