@@ -3513,6 +3513,12 @@ class Launcher(Gtk.Application):
             self.vol_popover.close(immediate=True)
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
+        sf = getattr(self, "settings_frame", None)
+        if sf is not None and name != "settings":
+            cur_cat = sf.cats.get(getattr(sf, "current", None))
+            cur_impl = cur_cat.get("impl") if cur_cat else None
+            if cur_impl is not None and hasattr(cur_impl, "dismiss_modal"):
+                cur_impl.dismiss_modal()
         cur = self.stack.get_visible_child_name()
         # oldalváltás: a régi oldalon ne maradjon lenyomott / kiemelt sor (visszalépéskor látszana)
         self.clear_press_state(self.stack.get_visible_child())

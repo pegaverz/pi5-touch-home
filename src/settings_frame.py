@@ -263,9 +263,12 @@ class SettingsFrame:
         return True
 
     def _leave_all(self, key):
-        """A kategória elhagyásakor a nyitott aloldalak on_leave-je (pl. billentyűzet le)."""
+        """A kategória elhagyásakor a nyitott aloldalak on_leave-je (pl. billentyűzet le)
+        és az esetleges megerősítő ablak bezárása."""
         impl = self.cats[key].get("impl")
         nav = self.cats[key]["nav"]
+        if impl is not None and hasattr(impl, "dismiss_modal"):
+            impl.dismiss_modal()
         if impl is not None and hasattr(impl, "on_leave"):
             for name in reversed(nav.path[1:]):
                 impl.on_leave(name)

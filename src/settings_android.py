@@ -7,6 +7,7 @@ becsült hátralévő idő, elakadásjelzés, megszakítás és újrapróbálás
 automatikus indítás, alvó Android, képsűrűség, közös mappa és vágólap, gyári appok.
 """
 import os
+import sys
 import threading
 
 import gi
@@ -27,6 +28,7 @@ STATE_TXT = {
     "stopped": "Leállítva",
     "initializing": "Előkészítés folyamatban…",
     "deleting": "Android törlése…",
+    "delete_interrupted": "A törlés félbeszakadt",
     "not_installed": "Nincs telepítve",
     "unknown": "Nem válaszol, újra ellenőrzöm…",
 }
@@ -47,6 +49,7 @@ class AndroidCategory:
         self._deleting = False
         self._dl_poll_src = 0
         self._modal = None
+        self._modal_overlay = None
         self.nav = ds.NavStack("root", self._build_root())
         self.nav.add("gyari", self._build_factory())
 
@@ -221,6 +224,14 @@ class AndroidCategory:
             self.dl_detail.set_label(info.get("message") or "A fájlok és adatok eltávolítása folyamatban…")
             self.dl_bar.set_steps(0, 20)
             show_dl = True
+        elif st == "delete_interrupted":
+            st_sub = "A törlés félbeszakadt"
+            self.dl_detail.set_label(
+                info.get("message")
+                or "A korábbi törlés nem fejeződött be. Kattints a Törlés folytatására."
+            )
+            self.dl_bar.set_steps(0, 20)
+            show_dl = True
         elif st == "initializing":
             head, detail = pth_android_setup.format_progress_lines(info)
             st_sub = head
@@ -250,6 +261,8 @@ class AndroidCategory:
             b.remove_css_class(c)
         if self._deleting or st == "deleting":
             text, kind, sens = "Törlés…", None, False
+        elif st == "delete_interrupted":
+            text, kind, sens = "Törlés folytatása", "is-danger", not busy
         elif st == "not_installed":
             if info_st in ("failed", "cancelled"):
                 text, kind, sens = "Letöltés újra", "is-primary", not busy
@@ -268,10 +281,12 @@ class AndroidCategory:
             b.add_css_class(kind)
         b.set_sensitive(sens)
 
-        can_delete = (st != "not_installed") or self._has_partial
+        can_delete = (st not in ("not_installed", "delete_interrupted")) or self._has_partial
         self.page.set_section_visible(self.danger_plate, can_delete)
-        self.delete_btn.set_sensitive(can_delete and not busy and st != "deleting")
-        self.auto_row.widget.set_sensitive(st not in ("not_installed", "initializing", "deleting") and not busy)
+        self.delete_btn.set_sensitive(can_delete and not busy and st not in ("deleting", "delete_interrupted"))
+        self.auto_row.widget.set_sensitive(
+            st not in ("not_installed", "initializing", "deleting", "delete_interrupted") and not busy
+        )
         self.page.set_busy(busy or st in ("initializing", "deleting"))
 
     def _settings_ui(self):
@@ -302,19 +317,50 @@ class AndroidCategory:
                                    else "A wl-clipboard csomag kell hozzá (config.sh telepíti)")
 
     # ------------------------------------------------------------------ műveletek + párbeszédablak
+    def _overlay(self):
+        """A valódi launcher root_overlay rétegét adja vissza (vagy Gtk.Overlay gyereket)."""
+        ov = getattr(self.app, "root_overlay", None)
+        if isinstance(ov, Gtk.Overlay):
+            return ov
+        win = getattr(self.app, "win", None)
+        if win is not None and hasattr(win, "get_child"):
+            ch = win.get_child()
+            if isinstance(ch, Gtk.Overlay):
+                return ch
+        return None
+
+    def dismiss_modal(self):
+        """Ha nyitva van megerősítő ablak, bezárja (Vissza / oldalváltás). True, ha volt nyitva."""
+        if self._modal is None:
+            return False
+        self._close_modal()
+        return True
+
     def _close_modal(self):
-        if self._modal is not None:
-            ov = self.app.window.get_child() if hasattr(self.app, "window") else None
-            self._modal.close()
-            if ov is not None and isinstance(ov, Gtk.Overlay):
-                try:
-                    ov.remove_overlay(self._modal.backdrop)
-                except Exception:  # noqa: BLE001
-                    pass
-            self._modal = None
+        modal = self._modal
+        if modal is None:
+            return
+        ov = self._modal_overlay or self._overlay()
+        self._modal = None
+        self._modal_overlay = None
+        try:
+            modal.close(immediate=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"settings_android: modal.close hiba: {e}", file=sys.stderr)
+        if ov is not None and isinstance(ov, Gtk.Overlay):
+            try:
+                ov.remove_overlay(modal.backdrop)
+            except Exception as e:  # noqa: BLE001
+                print(f"settings_android: remove_overlay hiba: {e}", file=sys.stderr)
 
     def _open_modal(self, title, subtitle, buttons):
         self._close_modal()
+        ov = self._overlay()
+        if ov is None:
+            msg = "Nem sikerült megnyitni a megerősítő ablakot (hiányzó fedőréteg)"
+            print(f"settings_android: {msg}", file=sys.stderr)
+            self.set_status(msg)
+            return False
         modal = ds.Modal(on_dismiss=self._close_modal)
         modal.set_theme(self.app.current_ds_theme())
         modal.set_header(title, subtitle)
@@ -324,16 +370,24 @@ class AndroidCategory:
                 if f:
                     f()
             modal.add_button(label, _wrap, kind=kind, xalign=0.5)
-        ov = self.app.window.get_child() if hasattr(self.app, "window") else None
-        if ov is not None and isinstance(ov, Gtk.Overlay):
+        try:
             ov.add_overlay(modal.backdrop)
+        except Exception as e:  # noqa: BLE001
+            msg = f"Nem sikerült megnyitni a megerősítő ablakot: {e}"
+            print(f"settings_android: {msg}", file=sys.stderr)
+            self.set_status(msg)
+            return False
         self._modal = modal
+        self._modal_overlay = ov
         modal.open()
+        return True
 
     def _toggle_power(self):
         if self._op_busy():
             return
-        if self._state == "not_installed":
+        if self._state == "delete_interrupted":
+            self._do_delete()
+        elif self._state == "not_installed":
             self._start_download()
         elif self._state == "initializing":
             self._ask_cancel_download()

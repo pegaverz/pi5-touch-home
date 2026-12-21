@@ -1557,6 +1557,9 @@ class NavigationController:
         can_pop = False
         if cur == "settings" and sf is not None:
             cat = sf.cats.get(sf.current)
+            impl = cat.get("impl") if cat else None
+            if impl is not None and hasattr(impl, "dismiss_modal") and impl.dismiss_modal():
+                return True
             if cat and cat["nav"].current() != cat["nav"].root:
                 can_pop = True
         fr_step = getattr(getattr(self.app, "first_run", None), "step_idx", 0)
