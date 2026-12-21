@@ -289,33 +289,32 @@ def match_launched_desktop_window(win, spec, before_ids=(), before_active_id=Non
     return None
 
 
-def _is_window_content_drawn(app_id, ident_map=None):
-    """Korlátos, legjobb erőfeszítésű PNG ellenőrzés Linux ablakhoz (üres/fehér kiszűrése)."""
+def _is_window_content_drawn(app_id, identifier=None, ident_map=None):
+    """Korlátos, legjobb erőfeszítésű PNG ellenőrzés Linux ablakhoz (saját Wayland capture).
+
+    A Pi OS grim 1.4 nem támogatja a `-T` kapcsolót, ezért a `toplevels.capture_toplevel_png`
+    (ext-image-copy-capture + wl_shm) eljárást használjuk, amelyet az Appváltó is használ.
+    """
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True
     try:
-        idents = ident_map
-        if idents is None:
-            idents = pth_toplevels.list_toplevel_identifiers(timeout=0.35)
-        aid_low = str(app_id or "").strip().lower()
-        ident = ""
-        for it in (idents or ()):
-            if str(it.get("app_id") or "").strip().lower() == aid_low and it.get("identifier"):
-                ident = str(it["identifier"])
-                break
-        if not ident:
+        ident = str(identifier or "").strip()
+        if not ident and ident_map is not None:
+            aid_low = str(app_id or "").strip().lower()
+            for it in (ident_map or ()):
+                if str(it.get("app_id") or "").strip().lower() == aid_low and it.get("identifier"):
+                    ident = str(it["identifier"])
+                    break
+        if not ident and not app_id:
             return True
-        import subprocess
         import tempfile
         fd, tmp = tempfile.mkstemp(prefix=".pth-draw-", suffix=".png")
         os.close(fd)
         try:
-            r = subprocess.run(  # noqa: S603  # fix grim parancslista
-                ["grim", "-T", ident, "-s", "0.2", "-l", "0", tmp],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=0.45,
+            ok = pth_toplevels.capture_toplevel_png(
+                tmp, app_id=app_id, identifier=ident, scale=0.25, timeout=0.35,
             )
-            if r.returncode != 0:
+            if not ok:
                 return True
             return not pth_thumbs.is_blank_png(tmp)
         finally:
@@ -331,13 +330,24 @@ def wait_desktop_visual_ready(spec, before_ids, before_active_id=None,
                               before_minimized_ids=(), suppressed_check=None,
                               proc=None, timeout_s=DEFAULT_LINUX_TIMEOUT_S,
                               cancel_ev=None, settle_ms=LINUX_SIZE_SETTLE_MS,
-                              blank_wait_ms=LINUX_BLANK_WAIT_MS):
+                              blank_wait_ms=LINUX_BLANK_WAIT_MS,
+                              wl_cli=None, close_cli=True,
+                              command_exit_grace_s=0.25):
     """Megvárja, míg a Linux/Chromium/webapp ablak megjelenik, végleges méretben van és rajzol.
 
+    Fontos (A2): ha `wl_cli` adott, a `before_ids` / `before_active_id` / `before_minimized_ids`
+    halmazok ugyanezen a Wayland-kapcsolaton készüljenek, így két külön kapcsolat objektum-ID-i
+    soha nem keverednek.
+
     Visszaadja: (ok_bool, reason_str, matched_win_or_none)
-      reason: 'ready' | 'dialog' | 'single_instance' | 'cancelled' | 'crashed' | 'timeout'
+      reason: 'ready' | 'dialog' | 'single_instance' | 'command_done' | 'cancelled' | 'crashed' | 'timeout'
     """
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        if wl_cli is not None and close_cli:
+            try:
+                wl_cli.close_conn()
+            except Exception:
+                pass
         return True, "ready", None
     t_start = time.monotonic()
     deadline = t_start + max(0.5, float(timeout_s))
@@ -348,26 +358,36 @@ def wait_desktop_visual_ready(spec, before_ids, before_active_id=None,
     sz_stable_since = None
     no_proto_count = 0
     blank_wait_start = None
+    cmd_exited_at = None
     suppressed_ids = set()
+    is_command = str((spec or {}).get("kind") or "").lower() == "command"
 
-    wl_cli = None
-    try:
-        c = pth_toplevels.WaylandToplevelClient()
-        c.connect(timeout=0.5)
-        wl_cli = c
-    except OSError:
-        wl_cli = None
+    if wl_cli is None:
+        try:
+            c = pth_toplevels.WaylandToplevelClient()
+            c.connect(timeout=0.5)
+            wl_cli = c
+            close_cli = True
+        except OSError:
+            wl_cli = None
 
     try:
         while True:
             if cancel_ev is not None and cancel_ev.is_set():
                 return False, "cancelled", None
             now = time.monotonic()
-            # Ha a folyamat nem-nulla hibakóddal azonnal kilépett és még nincs ablak -> összeomlás
+            # Ha a folyamat kilépett és még nincs ablak
             if matched_id is None and proc is not None:
                 rc = proc.poll()
-                if rc is not None and rc != 0 and (now - t_start) >= 0.15:
-                    return False, "crashed", None
+                if rc is not None:
+                    if rc != 0 and (now - t_start) >= 0.15:
+                        return False, "crashed", None
+                    if rc == 0 and is_command:
+                        # Ablak nélküli parancs-csempe: rövid türelmi idő után hiba nélkül kész
+                        if cmd_exited_at is None:
+                            cmd_exited_at = now
+                        elif (now - cmd_exited_at) >= float(command_exit_grace_s):
+                            return True, "command_done", None
 
             if wl_cli is not None:
                 try:
@@ -438,7 +458,7 @@ def wait_desktop_visual_ready(spec, before_ids, before_active_id=None,
                 if size_ready:
                     if blank_wait_start is None:
                         blank_wait_start = now
-                    if _is_window_content_drawn(aid):
+                    if _is_window_content_drawn(aid, identifier=matched_win.get("identifier")):
                         out_reason = "single_instance" if matched_kind == "single_instance" else "ready"
                         return True, out_reason, matched_win
                     if (now - blank_wait_start) * 1000.0 >= float(blank_wait_ms):
@@ -450,7 +470,7 @@ def wait_desktop_visual_ready(spec, before_ids, before_active_id=None,
                 return False, "timeout", None
             time.sleep(0.04)
     finally:
-        if wl_cli is not None:
+        if wl_cli is not None and close_cli:
             try:
                 wl_cli.close_conn()
             except Exception:

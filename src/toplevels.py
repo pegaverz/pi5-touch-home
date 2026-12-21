@@ -94,6 +94,7 @@ def parse_demo_windows(raw):
                     continue
                 out.append({
                     "id": int(it.get("id", idx + 1)),
+                    "identifier": str(it.get("identifier") or ""),
                     "app_id": str(it.get("app_id") or ""),
                     "title": str(it.get("title") or ""),
                     "active": bool(it.get("active", False)),
@@ -151,8 +152,187 @@ def _wl_msg(oid, op, payload=b""):
     return struct.pack("<II", oid, ((8 + len(payload)) << 16) | op) + payload
 
 
+def stable_ref(win):
+    """Kapcsolatokon átívelő, stabil ablak-hivatkozás (ext-foreign-toplevel identifier + metaadatok)."""
+    if not isinstance(win, dict):
+        return {"identifier": "", "app_id": "", "title": ""}
+    return {
+        "identifier": str(win.get("identifier") or "").strip(),
+        "app_id": str(win.get("app_id") or "").strip(),
+        "title": str(win.get("title") or "").strip(),
+    }
+
+
+def ref_matches_window(ref, win, strict_identifier=True):
+    """Igaz, ha `win` (ablak-dict) megfelel a `ref` stabil hivatkozásnak.
+
+    Ha `ref` tartalmaz `identifier`-t: kizárólag pontos `identifier` egyezés (és ha adott,
+    kis-/nagybetű-független `app_id` egyezés) érvényes, így két azonos appú ablak (pl. két
+    Chromium) sosem keveredik össze.
+    """
+    if not isinstance(ref, dict) or not isinstance(win, dict):
+        return False
+    r_id = str(ref.get("identifier") or "").strip()
+    r_aid = str(ref.get("app_id") or "").strip().lower()
+    r_ttl = str(ref.get("title") or "").strip()
+    w_id = str(win.get("identifier") or "").strip()
+    w_aid = str(win.get("app_id") or "").strip().lower()
+    w_ttl = str(win.get("title") or "").strip()
+    if r_id:
+        if w_id:
+            if w_id != r_id:
+                return False
+            if r_aid and w_aid and r_aid != w_aid:
+                return False
+            return True
+        if strict_identifier:
+            return False
+    if not r_aid:
+        return False
+    if w_aid != r_aid:
+        return False
+    if r_ttl and w_ttl != r_ttl:
+        return False
+    return True
+
+
+def correlate_ext_identifiers(wlr_ordered, ext_ordered, sticky=None):
+    """Összerendeli a `zwlr` ablakokat az `ext_foreign_toplevel_list_v1` stabil `identifier`-eivel.
+
+    `sticky`: opcionális `{wlr_hid: ext_identifier}` dict, amely megőrzi a korábbi biztos
+    párosításokat (pl. ha az egyik Chromium-ablak címe megváltozik vagy bezárul).
+    Visszaadja a `{wlr_hid: ext_identifier}` leképezést.
+    """
+    mapping = {}
+    live_ext_by_ident = {}
+    for eh in ext_ordered or ():
+        ident = str(eh.get("identifier") or "").strip()
+        if not ident:
+            continue
+        live_ext_by_ident[ident] = eh
+    if not live_ext_by_ident:
+        return mapping
+
+    used_wlr = set()
+    used_ext = set()
+
+    # 1. Meglévő ragadós párok megőrzése, amíg mindkét handle él és az app_id egyezik
+    if isinstance(sticky, dict):
+        for wh in wlr_ordered or ():
+            hid = wh.get("id")
+            if hid is None:
+                continue
+            prev_ident = str(sticky.get(hid) or "").strip()
+            if not prev_ident or prev_ident in used_ext or prev_ident not in live_ext_by_ident:
+                continue
+            eh = live_ext_by_ident[prev_ident]
+            w_aid = str(wh.get("app_id") or "").strip().lower()
+            e_aid = str(eh.get("app_id") or "").strip().lower()
+            if not w_aid or not e_aid or w_aid == e_aid:
+                mapping[hid] = prev_ident
+                used_wlr.add(hid)
+                used_ext.add(prev_ident)
+
+    rem_wlr = [wh for wh in (wlr_ordered or ()) if wh.get("id") not in used_wlr and wh.get("id") is not None]
+    rem_ext = [
+        eh for eh in (ext_ordered or ())
+        if str(eh.get("identifier") or "").strip() and str(eh.get("identifier") or "").strip() not in used_ext
+    ]
+
+    # 2. Pontos (app_id, title) csoportos párosítás létrehozási sorrendben
+    w_groups = {}
+    for wh in rem_wlr:
+        key = (str(wh.get("app_id") or "").strip().lower(), str(wh.get("title") or "").strip())
+        w_groups.setdefault(key, []).append(wh)
+    e_groups = {}
+    for eh in rem_ext:
+        key = (str(eh.get("app_id") or "").strip().lower(), str(eh.get("title") or "").strip())
+        e_groups.setdefault(key, []).append(eh)
+    for key, w_list in w_groups.items():
+        e_list = e_groups.get(key)
+        if not e_list:
+            continue
+        for wh, eh in zip(w_list, e_list):
+            hid = wh["id"]
+            ident = str(eh["identifier"]).strip()
+            mapping[hid] = ident
+            used_wlr.add(hid)
+            used_ext.add(ident)
+
+    # 3. Maradék app_id szerinti sorrendi párosítás (pl. aszinkron címfrissítés közben)
+    rem_wlr2 = [wh for wh in rem_wlr if wh["id"] not in used_wlr]
+    rem_ext2 = [eh for eh in rem_ext if str(eh["identifier"]).strip() not in used_ext]
+    w_by_aid = {}
+    for wh in rem_wlr2:
+        w_by_aid.setdefault(str(wh.get("app_id") or "").strip().lower(), []).append(wh)
+    e_by_aid = {}
+    for eh in rem_ext2:
+        e_by_aid.setdefault(str(eh.get("app_id") or "").strip().lower(), []).append(eh)
+    for aid_key, w_list in w_by_aid.items():
+        if not aid_key:
+            continue
+        e_list = e_by_aid.get(aid_key)
+        if not e_list:
+            continue
+        for wh, eh in zip(w_list, e_list):
+            hid = wh["id"]
+            ident = str(eh["identifier"]).strip()
+            mapping[hid] = ident
+            used_wlr.add(hid)
+            used_ext.add(ident)
+
+    return mapping
+
+
+def find_handle_by_ref(cli, ref, strict_identifier=True):
+    """Megkeresi egy `WaylandToplevelClient` SAJÁT handle ID-ját stabil `ref` alapján."""
+    if not isinstance(ref, dict) or cli is None:
+        return None
+    r_id = str(ref.get("identifier") or "").strip()
+    r_aid = str(ref.get("app_id") or "").strip().lower()
+    r_ttl = str(ref.get("title") or "").strip()
+    if r_id:
+        for hid, h in cli.handles.items():
+            if not h.get("ready"):
+                continue
+            if is_ignored_window(h.get("app_id"), h.get("title")):
+                continue
+            if str(h.get("identifier") or "").strip() == r_id:
+                haid = str(h.get("app_id") or "").strip().lower()
+                if r_aid and haid and haid != r_aid:
+                    continue
+                return hid
+        if strict_identifier:
+            return None
+    if not r_aid:
+        return None
+    # identifier nélkül: pontos (app_id, title), csak ha egyértelmű, különben az aktív/látható
+    exact = []
+    same_aid = []
+    for hid, h in cli.handles.items():
+        if not h.get("ready"):
+            continue
+        haid = str(h.get("app_id") or "").strip().lower()
+        if is_ignored_window(haid, h.get("title")):
+            continue
+        if haid == r_aid:
+            same_aid.append((hid, h))
+            if r_ttl and str(h.get("title") or "").strip() == r_ttl:
+                exact.append((hid, h))
+    if len(exact) == 1:
+        return exact[0][0]
+    if len(exact) > 1:
+        for hid, h in exact:
+            if h.get("active") and not h.get("minimized"):
+                return hid
+        return exact[0][0]
+    if len(same_aid) == 1:
+        return same_aid[0][0]
+    return None
+
+
 class WaylandToplevelClient:
-    """Minimális Wayland zwlr_foreign_toplevel_manager_v1 kliens."""
+    """Minimális Wayland zwlr_foreign_toplevel_manager_v1 (+ ext_foreign_toplevel_list_v1) kliens."""
 
     def __init__(self, socket_path=None):
         if socket_path is None:
@@ -164,12 +344,16 @@ class WaylandToplevelClient:
         self._buf = bytearray()
         self._next_id = 2
         self._mgr_id = None
+        self._ext_list_id = None
         self._seat_id = None
         self._pending_syncs = set()
         self._sync_done = set()
         self._send_buf = bytearray()
         self.handles = {}
         self._order = []
+        self._ext_handles = {}
+        self._ext_order = []
+        self._hid_to_ext = {}
         self.finished = False
 
     def connect(self, timeout=2.0):
@@ -183,10 +367,11 @@ class WaylandToplevelClient:
             + _wl_msg(1, 0, struct.pack("<I", sync1))
         )
         self._wait_sync(sync1, reg_id=reg_id, timeout=timeout)
-        if self._mgr_id:
+        if self._mgr_id or self._ext_list_id:
             sync2 = self._alloc_sync()
             self.sock.sendall(_wl_msg(1, 0, struct.pack("<I", sync2)))
             self._wait_sync(sync2, reg_id=reg_id, timeout=timeout)
+            self._correlate_ext()
 
     def close_conn(self):
         if self.sock is not None:
@@ -304,6 +489,17 @@ class WaylandToplevelClient:
                             + struct.pack("<II", min(ver, 3), self._mgr_id),
                         )
                     )
+                elif iface == "ext_foreign_toplevel_list_v1" and self._ext_list_id is None:
+                    self._ext_list_id = self._alloc_id()
+                    self.sock.sendall(
+                        _wl_msg(
+                            reg_id,
+                            0,
+                            struct.pack("<I", name)
+                            + _pack_str(iface)
+                            + struct.pack("<II", min(ver, 1), self._ext_list_id),
+                        )
+                    )
                 elif iface == "wl_seat" and self._seat_id is None:
                     self._seat_id = self._alloc_id()
                     self.sock.sendall(
@@ -324,6 +520,7 @@ class WaylandToplevelClient:
                     hid = struct.unpack_from("<I", buf, i + 8)[0]
                     self.handles[hid] = {
                         "id": hid,
+                        "identifier": "",
                         "app_id": "",
                         "title": "",
                         "maximized": False,
@@ -336,6 +533,35 @@ class WaylandToplevelClient:
                     self._order.append(hid)
                 elif op == 1:
                     self.finished = True
+                    changed = True
+            elif self._ext_list_id is not None and oid == self._ext_list_id:
+                if op == 0 and i + 12 <= end:
+                    eid = struct.unpack_from("<I", buf, i + 8)[0]
+                    self._ext_handles[eid] = {
+                        "id": eid,
+                        "identifier": "",
+                        "app_id": "",
+                        "title": "",
+                        "ready": False,
+                    }
+                    self._ext_order.append(eid)
+            elif oid in self._ext_handles:
+                eh = self._ext_handles[oid]
+                if op == 0:
+                    self._ext_handles.pop(oid, None)
+                    if oid in self._ext_order:
+                        self._ext_order.remove(oid)
+                    self._queue_or_send(_wl_msg(oid, 0))  # destroy
+                    changed = True
+                elif op == 1:
+                    eh["ready"] = True
+                    changed = True
+                elif op == 2:
+                    eh["title"], _ = _unpack_str(buf, i + 8)
+                elif op == 3:
+                    eh["app_id"], _ = _unpack_str(buf, i + 8)
+                elif op == 4:
+                    eh["identifier"], _ = _unpack_str(buf, i + 8)
                     changed = True
             elif oid in self.handles:
                 h = self.handles[oid]
@@ -356,6 +582,7 @@ class WaylandToplevelClient:
                     changed = True
                 elif op == 6:
                     self.handles.pop(oid, None)
+                    self._hid_to_ext.pop(oid, None)
                     if oid in self._order:
                         self._order.remove(oid)
                     self._queue_or_send(_wl_msg(oid, 7))  # destroy (nem blokkoló pufferrel)
@@ -367,10 +594,31 @@ class WaylandToplevelClient:
             i = end
         if i:
             del buf[:i]
+        if changed:
+            self._correlate_ext()
         return changed
+
+    def _correlate_ext(self):
+        if not self._ext_handles:
+            return
+        wlr_ordered = [
+            self.handles[hid] for hid in self._order
+            if hid in self.handles and self.handles[hid].get("ready")
+            and not is_ignored_window(self.handles[hid].get("app_id"), self.handles[hid].get("title"))
+        ]
+        ext_ordered = [
+            self._ext_handles[eid] for eid in self._ext_order
+            if eid in self._ext_handles and self._ext_handles[eid].get("identifier")
+            and not is_ignored_window(self._ext_handles[eid].get("app_id"), self._ext_handles[eid].get("title"))
+        ]
+        mapping = correlate_ext_identifiers(wlr_ordered, ext_ordered, sticky=self._hid_to_ext)
+        self._hid_to_ext = dict(mapping)
+        for hid, h in self.handles.items():
+            h["identifier"] = mapping.get(hid, "")
 
     def snapshot(self):
         """A jelenlegi, kész ablakok listája (a Launchert kiszűrve)."""
+        self._correlate_ext()
         out = []
         for hid in self._order:
             h = self.handles.get(hid)
@@ -468,17 +716,31 @@ def list_windows():
 def _find_handle_id(cli, target):
     """Megkeresi a célablak élő Wayland handle ID-ját.
 
-    Fontos: a Wayland objektum-ID kapcsolat-specifikus, ezért csak akkor fogadjuk el
-    önmagában `tid` alapján, ha az `app_id` is egyezik (vagy mindkettő Android ablak),
-    különben egy tartós kapcsolat régi ID-ja egy friss kapcsolatban más ablakra mutathat!
+    Fontos: a Wayland objektum-ID kapcsolat-specifikus, ezért ELSŐKÉNT a kompozitor-szintű
+    `ext_foreign_toplevel_list_v1` `identifier` mezőt ellenőrizzük (`app_id`-vel együtt),
+    majd csak annak hiányában `id + app_id`, `app_id + title` vagy `app_id` alapján keresünk.
     """
     tid = target.get("id")
+    want_ident = str(target.get("identifier") or "").strip()
     want_aid = str(target.get("app_id") or "").strip()
     want_aid_l = want_aid.lower()
     want_title = str(target.get("title") or "").strip()
     want_android = is_android_app_id(want_aid)
 
-    # 1. ID + pontos (kis-/nagybetű-független) app_id egyezés
+    # 0. Stabil ext-foreign-toplevel identifier + app_id egyezés
+    if want_ident:
+        hid = find_handle_by_ref(
+            cli,
+            {"identifier": want_ident, "app_id": want_aid, "title": want_title},
+            strict_identifier=True,
+        )
+        if hid is not None:
+            return hid
+        if not want_android:
+            # Ne találjuk el véletlenül a másik azonos appú (pl. másik Chromium) ablakot!
+            return None
+
+    # 1. ID + pontos (kis-/nagybetű-független) app_id egyezés (identifier hiányában)
     if tid in cli.handles:
         h = cli.handles[tid]
         haid = str(h.get("app_id") or "").strip()
@@ -1201,9 +1463,10 @@ def capture_toplevel_png(out_path, app_id=None, identifier=None, scale=0.40,
         target_hid = None
         for hid, h in handles.items():
             if want_ident and h.get("identifier") == want_ident:
-                target_hid = hid
-                break
-        if target_hid is None and want_aid:
+                if not want_aid or str(h.get("app_id") or "").strip().lower() == want_aid:
+                    target_hid = hid
+                    break
+        if target_hid is None and want_aid and not want_ident:
             for hid, h in handles.items():
                 if str(h.get("app_id") or "").strip().lower() == want_aid:
                     target_hid = hid

@@ -218,6 +218,45 @@ def keybinds_xml_for(apps):
     return "\n".join(out)
 
 
+def handle_open_tile_cli(idx, apps, activate_fn=None, launch_fn=None):
+    """Kezeli a `launcher.py --open N` parancsot (GTK nélkül).
+
+    A D-Bus hívás a parancs kilépési kódját adja vissza (0 = siker).
+    Ha a futó launcher átvette, NEM indítja újra az appot.
+    Visszaadja: 'dbus' | 'fallback' | 'invalid'
+    """
+    if not (0 <= idx < len(apps)):
+        return "invalid"
+    ent = apps[idx]
+    if activate_fn is None:
+        try:
+            import waybar_nav as _wbn
+            activate_fn = _wbn._activate_launcher_action
+        except Exception:  # noqa: BLE001
+            activate_fn = None
+    if activate_fn is not None:
+        try:
+            rc = activate_fn("launch-tile", str_param=str(idx))
+            if isinstance(rc, int) and not isinstance(rc, bool) and rc == 0:
+                return "dbus"
+        except Exception:  # noqa: S110  # opcionális D-Bus indítás: tartalékként közvetlenül indul
+            pass
+    if activate_fn is not None:
+        try:
+            _st = ent[3]
+            if _st == "android" and isinstance(ent[2], list) and len(ent[2]) >= 4:
+                _ak = f"android:{ent[2][3]}"
+            else:
+                _ak = f"win:{str(ent[4] or ent[0]).lower()}"
+            activate_fn("nav-app-launched", str_param=_ak)
+        except Exception:  # noqa: S110  # opcionális D-Bus értesítés: az appindítás nem állhat meg rajta
+            pass
+    if launch_fn is None:
+        launch_fn = launch_tile_entry
+    launch_fn(ent)
+    return "fallback"
+
+
 SETTINGS = pth_settings.load()
 APPS = build_apps(SETTINGS)
 
@@ -230,25 +269,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--keybinds"
             idx = int(sys.argv[2])
         except ValueError:
             idx = -1
-        if 0 <= idx < len(APPS):
-            ent = APPS[idx]
-            try:
-                import waybar_nav as _wbn
-                if _wbn._activate_launcher_action("launch-tile", str_param=str(idx)):
-                    sys.exit(0)
-            except Exception:  # noqa: S110  # opcionális D-Bus indítás: tartalékként közvetlenül indul
-                pass
-            try:
-                import waybar_nav as _wbn
-                _st = ent[3]
-                if _st == "android" and isinstance(ent[2], list) and len(ent[2]) >= 4:
-                    _ak = f"android:{ent[2][3]}"
-                else:
-                    _ak = f"win:{str(ent[4] or ent[0]).lower()}"
-                _wbn._activate_launcher_action("nav-app-launched", str_param=_ak)
-            except Exception:  # noqa: S110  # opcionális D-Bus értesítés: az appindítás nem állhat meg rajta
-                pass
-            launch_tile_entry(ent)
+        handle_open_tile_cli(idx, APPS)
     sys.exit(0)
 
 _PERF_T_GI0 = time.perf_counter()
@@ -2852,9 +2873,21 @@ class Launcher(Gtk.Application):
 
         cancel_ev = threading.Event()
         self._desktop_launch_cancel = cancel_ev
-        before_ids = {w.get("id") for w in wins_now if w.get("id") is not None}
-        before_min_ids = {w.get("id") for w in wins_now if w.get("id") is not None and w.get("minimized")}
-        before_act = next((w.get("id") for w in wins_now if w.get("active") and not w.get("minimized")), None)
+        # A2: az „előtte / utána” összevetés UGYANAZON a Wayland-kapcsolaton történjen,
+        # amelyet még az indítás ELŐTT nyitunk meg (sosem a monitor kapcsolat ID-it vetjük össze).
+        wait_wl_cli = None
+        before_wins = wins_now
+        if not os.environ.get("PTH_TEST") and os.environ.get("WAYLAND_DISPLAY"):
+            try:
+                c = pth_toplevels.WaylandToplevelClient()
+                c.connect(timeout=0.6)
+                wait_wl_cli = c
+                before_wins = c.snapshot()
+            except OSError:
+                wait_wl_cli = None
+        before_ids = {w.get("id") for w in before_wins if w.get("id") is not None}
+        before_min_ids = {w.get("id") for w in before_wins if w.get("id") is not None and w.get("minimized")}
+        before_act = next((w.get("id") for w in before_wins if w.get("active") and not w.get("minimized")), None)
 
         started_spinner = bool(btn is not None)
         launch_state = {
@@ -2893,6 +2926,11 @@ class Launcher(Gtk.Application):
         if not is_restart:
             launched_proc, launch_err = self._spawn_desktop_target(app_info, entry, spec)
             if launch_err:
+                if wait_wl_cli is not None:
+                    try:
+                        wait_wl_cli.close_conn()
+                    except Exception:
+                        pass
                 launch_state["active"] = False
                 if started_spinner:
                     self.finish_tile_launch(btn, "Indítási hiba")
@@ -2917,7 +2955,7 @@ class Launcher(Gtk.Application):
                     return False
                 if ok:
                     def _covered():
-                        if getattr(self, "nav", None) is not None:
+                        if reason != "command_done" and getattr(self, "nav", None) is not None:
                             self.nav.commit_home_underneath(reason=f"desktop_covered:{reason or 'ready'}")
                     if splash is not None and sgen is not None:
                         splash.reveal(sgen, on_reveal=_covered, reason=reason or "ready")
@@ -2937,8 +2975,11 @@ class Launcher(Gtk.Application):
                     splash.abort(sgen)
             return False
 
+        restart_ref = pth_toplevels.stable_ref(restart_entry) if is_restart and restart_entry is not None else None
+
         def work():
             proc = launched_proc
+            cli = wait_wl_cli
             ok = False
             msg = ""
             reason = "ready"
@@ -2946,22 +2987,42 @@ class Launcher(Gtk.Application):
                 if is_restart:
                     if restart_entry is not None and not os.environ.get("PTH_TEST"):
                         pth_toplevels.close_window(restart_entry)
-                        old_id = restart_entry.get("id")
                         for _ in range(30):
                             if cancel_ev.is_set():
                                 return
                             time.sleep(0.15)
-                            cur_ws = pth_toplevels.list_windows()
+                            if cli is not None:
+                                try:
+                                    cli.pump_nonblocking()
+                                    cur_ws = cli.snapshot()
+                                except OSError:
+                                    cur_ws = pth_toplevels.list_windows()
+                            else:
+                                cur_ws = pth_toplevels.list_windows()
                             if not any(
-                                (old_id is not None and w.get("id") == old_id)
-                                or pth_android_splash.desktop_app_id_matches(w.get("app_id"), spec)
+                                (restart_ref and pth_toplevels.ref_matches_window(restart_ref, w, strict_identifier=True))
+                                or (not (restart_ref or {}).get("identifier")
+                                    and pth_android_splash.desktop_app_id_matches(w.get("app_id"), spec))
                                 for w in cur_ws
                             ):
                                 break
                         before_ids.clear()
                         before_min_ids.clear()
-                        cur_ws = pth_toplevels.list_windows()
+                        if cli is not None:
+                            try:
+                                cli.pump_nonblocking()
+                                cur_ws = cli.snapshot()
+                            except OSError:
+                                cli.close_conn()
+                                cli = None
+                                cur_ws = []
+                        else:
+                            cur_ws = []
                         before_ids.update(w.get("id") for w in cur_ws if w.get("id") is not None)
+                        before_min_ids.update(w.get("id") for w in cur_ws if w.get("id") is not None and w.get("minimized"))
+                        before_act_local = next((w.get("id") for w in cur_ws if w.get("active") and not w.get("minimized")), None)
+                    else:
+                        before_act_local = before_act
                     err_box = {"err": "", "proc": None}
                     ev_done = threading.Event()
 
@@ -2978,6 +3039,8 @@ class Launcher(Gtk.Application):
                         ok, msg = False, f"Nem sikerült újraindítani: {disp_title}"
                         return
                     proc = err_box["proc"]
+                else:
+                    before_act_local = before_act
 
                 sup_fn = (
                     (lambda w: bool(self.nav.match_suppressed_window(w)))
@@ -2986,13 +3049,16 @@ class Launcher(Gtk.Application):
                 ok, reason, _mwin = pth_android_splash.wait_desktop_visual_ready(
                     spec,
                     before_ids=before_ids,
-                    before_active_id=before_act,
+                    before_active_id=before_act_local,
                     before_minimized_ids=before_min_ids,
                     suppressed_check=sup_fn,
                     proc=proc,
                     timeout_s=pth_android_splash.DEFAULT_LINUX_TIMEOUT_S,
                     cancel_ev=cancel_ev,
+                    wl_cli=cli,
+                    close_cli=True,
                 )
+                cli = None
                 if not ok:
                     if reason == "crashed":
                         msg = f"A(z) {disp_title} alkalmazás nem indult el"
@@ -3003,6 +3069,11 @@ class Launcher(Gtk.Application):
                 pth_event_log.log_event("app", "bg_error", "desktop_launch", ok=False, err=str(e))
                 ok, msg = False, f"Nem sikerült megnyitni: {disp_title}"
             finally:
+                if cli is not None:
+                    try:
+                        cli.close_conn()
+                    except Exception:
+                        pass
                 GLib.idle_add(_finish_ui, ok, msg, reason)
 
         threading.Thread(target=work, daemon=True).start()

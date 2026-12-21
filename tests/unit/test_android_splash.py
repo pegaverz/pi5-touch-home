@@ -644,6 +644,166 @@ class TestRound5SplashSwitcherAndLinux(unittest.TestCase):
         sw.app.launch_android_app.assert_not_called()
         sw.app.launch_desktop_app.assert_not_called()
 
+    def test_a1_open_tile_cli_exit_code_both_directions(self):
+        """A1: a launch-tile D-Bus hívás 0-s visszatérési értéke a siker; nem-nulla/kivétel = tartalék indítás."""
+        import _helpers
+        ns = _helpers.load_defs("launcher.py", ["handle_open_tile_cli"])
+        handle_open_tile_cli = ns["handle_open_tile_cli"]
+        apps = [("Fájlok", "", ("desktop_id", "org.gnome.Nautilus.desktop"), None, "org.gnome.Nautilus")]
+        # Siker (rc == 0): nem indul közvetlenül még egyszer
+        launched = []
+        calls = []
+        res_ok = handle_open_tile_cli(
+            0, apps,
+            activate_fn=lambda act, str_param=None: (calls.append((act, str_param)) or 0),
+            launch_fn=lambda ent: launched.append(ent),
+        )
+        self.assertEqual(res_ok, "dbus")
+        self.assertEqual(calls, [("launch-tile", "0")])
+        self.assertEqual(launched, [])
+
+        # Hiba (rc == 1): fallback közvetlen indítás + nav-app-launched
+        launched.clear()
+        calls.clear()
+        res_err = handle_open_tile_cli(
+            0, apps,
+            activate_fn=lambda act, str_param=None: (calls.append((act, str_param)) or 1),
+            launch_fn=lambda ent: launched.append(ent),
+        )
+        self.assertEqual(res_err, "fallback")
+        self.assertEqual([c[0] for c in calls], ["launch-tile", "nav-app-launched"])
+        self.assertEqual(len(launched), 1)
+
+        # Kivétel: fallback közvetlen indítás
+        launched.clear()
+        def _boom(_act, str_param=None):
+            raise RuntimeError("no bus")
+        res_exc = handle_open_tile_cli(
+            0, apps,
+            activate_fn=_boom,
+            launch_fn=lambda ent: launched.append(ent),
+        )
+        self.assertEqual(res_exc, "fallback")
+        self.assertEqual(len(launched), 1)
+
+        # False (bool) nem téveszthető össze a 0 kilépési kóddal
+        launched.clear()
+        res_bool = handle_open_tile_cli(
+            0, apps,
+            activate_fn=lambda act, str_param=None: False,
+            launch_fn=lambda ent: launched.append(ent),
+        )
+        self.assertEqual(res_bool, "fallback")
+        self.assertEqual(len(launched), 1)
+
+    def test_a3_blank_check_uses_wayland_capture_not_grim_t(self):
+        """A3: _is_window_content_drawn a capture_toplevel_png-t használja (nem grim -T-t)."""
+        from unittest import mock
+        import tempfile
+        import os
+        import toplevels
+
+        def fake_cap(out_path, app_id=None, identifier=None, scale=0.25, timeout=0.35):
+            with open(out_path, "wb") as f:
+                f.write(b"fake")
+            return True
+
+        with mock.patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-0"}, clear=False):
+            os.environ.pop("PTH_TEST", None)
+            try:
+                with mock.patch.object(toplevels, "capture_toplevel_png", side_effect=fake_cap) as m_cap, \
+                     mock.patch.object(android_splash.pth_thumbs, "is_blank_png", return_value=True):
+                    drawn = android_splash._is_window_content_drawn("chromium", identifier="ext-abc")
+                    self.assertFalse(drawn)
+                    m_cap.assert_called_once()
+                    self.assertEqual(m_cap.call_args.kwargs.get("identifier"), "ext-abc")
+                with mock.patch.object(toplevels, "capture_toplevel_png", side_effect=fake_cap), \
+                     mock.patch.object(android_splash.pth_thumbs, "is_blank_png", return_value=False):
+                    self.assertTrue(android_splash._is_window_content_drawn("chromium", identifier="ext-abc"))
+                with mock.patch.object(toplevels, "capture_toplevel_png", return_value=False):
+                    self.assertTrue(android_splash._is_window_content_drawn("chromium", identifier="ext-abc"))
+            finally:
+                os.environ["PTH_TEST"] = "1"
+        self.assertTrue(tempfile.gettempdir())
+
+    def test_a4_windowless_command_tile_completes_without_error(self):
+        """A4: ablak nélkül, 0-val kilépő parancs-csempe rövid idő után command_done-nal zár."""
+        import os
+        from unittest import mock
+
+        class _DoneProc:
+            def poll(self):
+                return 0
+
+        class _EmptyCli:
+            def pump_nonblocking(self):
+                return False
+
+            def snapshot(self):
+                return []
+
+            def close_conn(self):
+                pass
+
+        spec = {"kind": "command", "app_id": "", "match": "", "name": "Próba"}
+        with mock.patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-0"}, clear=False):
+            os.environ.pop("PTH_TEST", None)
+            try:
+                ok, reason, win = android_splash.wait_desktop_visual_ready(
+                    spec, before_ids=set(), proc=_DoneProc(),
+                    timeout_s=5.0, wl_cli=_EmptyCli(), close_cli=True,
+                    command_exit_grace_s=0.05,
+                )
+            finally:
+                os.environ["PTH_TEST"] = "1"
+        self.assertTrue(ok)
+        self.assertEqual(reason, "command_done")
+        self.assertIsNone(win)
+
+    def test_a2_wait_desktop_uses_passed_wayland_connection(self):
+        """A2: a before_ids és az utána ellenőrzés ugyanazon a wl_cli kapcsolaton zajlik."""
+        import os
+        from unittest import mock
+
+        class _FakeCli:
+            def __init__(self):
+                self.closed = False
+                self.snaps = 0
+
+            def pump_nonblocking(self):
+                return True
+
+            def snapshot(self):
+                self.snaps += 1
+                # A régi ablak (id=10) NEM új, a frissen nyílt (id=11) igen
+                wins = [{"id": 10, "identifier": "ext-old", "app_id": "chromium", "title": "Régi", "minimized": False, "active": False}]
+                if self.snaps >= 2:
+                    wins.append({"id": 11, "identifier": "ext-new", "app_id": "chromium", "title": "Új", "minimized": False, "active": True})
+                return wins
+
+            def close_conn(self):
+                self.closed = True
+
+        cli = _FakeCli()
+        spec = {"kind": "browser", "app_id": "chromium", "desktop_id": "", "match": "chromium", "name": "Chromium"}
+        with mock.patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-0"}, clear=False):
+            os.environ.pop("PTH_TEST", None)
+            try:
+                with mock.patch.object(android_splash.pth_toplevels, "query_toplevel_size", return_value=(1280, 620)), \
+                     mock.patch.object(android_splash, "_is_window_content_drawn", return_value=True) as m_drawn, \
+                     mock.patch.object(android_splash.pth_toplevels, "WaylandToplevelClient", side_effect=AssertionError("Nem szabad új kapcsolatot nyitni!")):
+                    ok, reason, win = android_splash.wait_desktop_visual_ready(
+                        spec, before_ids={10}, before_active_id=10, before_minimized_ids=(),
+                        timeout_s=3.0, settle_ms=10, wl_cli=cli, close_cli=True,
+                    )
+            finally:
+                os.environ["PTH_TEST"] = "1"
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ready")
+        self.assertEqual(win["identifier"], "ext-new")
+        self.assertTrue(cli.closed)
+        m_drawn.assert_called_with("chromium", identifier="ext-new")
+
 
 if __name__ == "__main__":
     unittest.main()

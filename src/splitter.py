@@ -234,52 +234,91 @@ def third_app_active(handles, a_id, b_id):
     return None
 
 
-def record_half_and_pick_pair(windows, active_id, side, saved_halves=None, now=None):
-    """Rögzít egy félre tett Linux ablakot; ha a másik oldalon is van élő ablak, visszaadja a párt.
+def _half_key(ref):
+    """Stabil kulcs egy félre tett ablakhoz (elsősorban ext-foreign-toplevel identifier)."""
+    ident = str((ref or {}).get("identifier") or "").strip()
+    if ident:
+        return f"ext:{ident}"
+    aid = str((ref or {}).get("app_id") or "").strip().lower()
+    ttl = str((ref or {}).get("title") or "").strip()
+    return f"win:{aid}:{ttl}" if aid else ""
 
-    Visszaadja: ((left_id, right_id) vagy None, frissített_halves_dict).
+
+def record_half_and_pick_pair(windows, active_ref, side, saved_halves=None, now=None):
+    """Rögzít egy félre tett Linux ablakot STABIL azonosítóval; ha a másik oldalon is van élő, párt ad.
+
+    `active_ref`: dict (`{"identifier", "app_id", "title"}` vagy teljes ablak-dict) – wlr objektum-ID
+    sosem kerül mentésre vagy összehasonlításra a `split-halves.json`-ban.
+    Visszaadja: ((left_ref, right_ref) vagy None, frissített_halves_dict).
     """
     t = time.time() if now is None else float(now)
     side = "right" if side == "right" else "left"
     other_side = "left" if side == "right" else "right"
-    live = {}
+    live = []
     for w in (windows or ()):
-        wid = w.get("id")
         aid = str(w.get("app_id") or "")
-        if wid is None or aid == SPLIT_APP_ID or pth_toplevels.is_ignored_window(aid, w.get("title")):
+        if aid == SPLIT_APP_ID or pth_toplevels.is_ignored_window(aid, w.get("title")):
             continue
         if pth_toplevels.is_android_app_id(aid):
             continue
         if w.get("minimized") or w.get("maximized") or w.get("fullscreen"):
             continue
-        live[str(wid)] = w
+        live.append(w)
+
+    def _find_live(ref_dict):
+        for w in live:
+            if pth_toplevels.ref_matches_window(ref_dict, w, strict_identifier=True):
+                return w
+        return None
+
+    act_ref = pth_toplevels.stable_ref(active_ref) if isinstance(active_ref, dict) else {"identifier": "", "app_id": "", "title": ""}
+    if not act_ref.get("identifier") and not act_ref.get("app_id"):
+        return None, (dict(saved_halves) if isinstance(saved_halves, dict) else {})
+    act_key = _half_key(act_ref)
 
     old = saved_halves if isinstance(saved_halves, dict) else {}
     cleaned = {}
-    for k, v in old.items():
-        if k in live and isinstance(v, dict) and v.get("side") in ("left", "right"):
-            # Csak ha az ablak app_id-je továbbra is stimmel (vagy nincs eltárolva)
-            if not v.get("app_id") or v.get("app_id") == live[k].get("app_id"):
-                cleaned[k] = dict(v)
+    for _k, v in old.items():
+        if not isinstance(v, dict) or v.get("side") not in ("left", "right"):
+            continue
+        v_ref = pth_toplevels.stable_ref(v)
+        if not v_ref.get("identifier") and not v_ref.get("app_id"):
+            continue
+        matched = _find_live(v_ref)
+        if matched is not None:
+            m_ref = pth_toplevels.stable_ref(matched)
+            mk = _half_key(m_ref)
+            if mk:
+                cleaned[mk] = {
+                    "identifier": m_ref["identifier"],
+                    "app_id": m_ref["app_id"],
+                    "title": m_ref["title"],
+                    "side": v["side"],
+                    "ts": float(v.get("ts", 0.0)),
+                }
 
-    act_key = str(active_id)
-    act_w = live.get(act_key)
+    act_live = _find_live(act_ref)
+    if act_live is not None:
+        act_ref = pth_toplevels.stable_ref(act_live)
+        act_key = _half_key(act_ref)
     cleaned[act_key] = {
+        "identifier": act_ref["identifier"],
+        "app_id": act_ref["app_id"],
+        "title": act_ref["title"],
         "side": side,
-        "app_id": (act_w.get("app_id") if act_w else ""),
         "ts": t,
     }
     # Ha korábban már volt másik ablak az ellenkező oldalon, kész a pár!
     cands = [
-        (v.get("ts", 0.0), int(k))
+        (float(v.get("ts", 0.0)), k, pth_toplevels.stable_ref(v))
         for k, v in cleaned.items()
-        if k != act_key and k in live and v.get("side") == other_side and k.isdigit()
+        if k != act_key and v.get("side") == other_side
     ]
     if not cands:
         return None, cleaned
-    cands.sort(reverse=True)
-    other_id = cands[0][1]
-    pair = (int(active_id), other_id) if side == "left" else (other_id, int(active_id))
+    cands.sort(key=lambda x: x[0], reverse=True)
+    other_ref = cands[0][2]
+    pair = (act_ref, other_ref) if side == "left" else (other_ref, act_ref)
     return pair, cleaned
 
 
@@ -367,14 +406,15 @@ def place_single_half(side=None):
         if pth_toplevels.is_android_app_id(aid):
             _notify_android_unavailable()
             return 0
+        act_ref = pth_toplevels.stable_ref(act)
         if is_running():
-            _send_request({"cmd": "half", "side": side, "id": act["id"]})
+            _send_request({"cmd": "half", "side": side, "ref": act_ref})
             return 0
-        pair, updated = record_half_and_pick_pair(snap, act["id"], side, read_halves())
+        pair_refs, updated = record_half_and_pick_pair(snap, act_ref, side, read_halves())
         write_halves(updated)
-        if pair is not None:
-            left_id, right_id = pair
-            return _launch_splitter_gtk(initial_pair=(left_id, right_id), initial_focus=act["id"])
+        if pair_refs is not None:
+            left_ref, right_ref = pair_refs
+            return _launch_splitter_gtk(initial_pair_refs=(left_ref, right_ref), initial_focus_ref=act_ref)
         cli.activate(act["id"])
         time.sleep(0.12)
         _wtype_key(key_for(side, 0.5))
@@ -384,13 +424,14 @@ def place_single_half(side=None):
 
 
 class Splitter:
-    def __init__(self, Gtk, GLib, Gdk, design, theme_accent, initial_pair=None, initial_focus=None):
+    def __init__(self, Gtk, GLib, Gdk, design, theme_accent, initial_pair_refs=None, initial_focus_ref=None):
         self.Gtk, self.GLib, self.Gdk = Gtk, GLib, Gdk
         self.cli = pth_toplevels.WaylandToplevelClient()
         self.cli.connect(timeout=2.0)
         self.a = self.b = None
-        self.last_active = initial_focus
-        self._initial_pair = initial_pair
+        self.last_active = None
+        self._initial_pair_refs = initial_pair_refs
+        self._initial_focus_ref = initial_focus_ref
         self.ratio = 0.5
         self.busy = True
         self.dragging = False
@@ -524,7 +565,11 @@ class Splitter:
             self.apply(min(RATIOS, key=lambda v: abs(v - r)))
         elif req.get("cmd") == "half":
             side = req.get("side") if req.get("side") in ("left", "right") else "left"
-            hid = req.get("id")
+            ref = req.get("ref")
+            hid = (
+                pth_toplevels.find_handle_by_ref(self.cli, ref, strict_identifier=True)
+                if isinstance(ref, dict) else None
+            )
             if hid in (self.a, self.b):
                 self.last_active = hid
                 if (side == "left" and hid != self.a) or (side == "right" and hid != self.b):
@@ -637,10 +682,18 @@ class Splitter:
 
     def run(self):
         snap = self.cli.snapshot()
-        if self._initial_pair is not None:
-            self.a, self.b = self._initial_pair
-            if self.last_active not in (self.a, self.b):
-                self.last_active = self.a
+        if self._initial_pair_refs is not None:
+            left_ref, right_ref = self._initial_pair_refs
+            self.a = pth_toplevels.find_handle_by_ref(self.cli, left_ref, strict_identifier=True)
+            self.b = pth_toplevels.find_handle_by_ref(self.cli, right_ref, strict_identifier=True)
+            if self.a is None or self.b is None or self.a == self.b:
+                log(f"a kezdeti pár nem található ezen a kapcsolaton: {left_ref!r} / {right_ref!r}")
+                return 0
+            f_hid = (
+                pth_toplevels.find_handle_by_ref(self.cli, self._initial_focus_ref, strict_identifier=True)
+                if isinstance(self._initial_focus_ref, dict) else None
+            )
+            self.last_active = f_hid if f_hid in (self.a, self.b) else self.a
         else:
             act = pth_toplevels.active_window(snap)
             if not act:
@@ -651,7 +704,7 @@ class Splitter:
             partner = pick_partner(snap, act["id"])
             if partner is None:
                 # Nincs második ablak: egyszerű félképernyő osztó nélkül
-                _, updated = record_half_and_pick_pair(snap, act["id"], "left", read_halves())
+                _, updated = record_half_and_pick_pair(snap, act, "left", read_halves())
                 write_halves(updated)
                 self.activate(act["id"])
                 _wtype_key(key_for("left", 0.5))
@@ -682,7 +735,7 @@ class Splitter:
         return 0
 
 
-def _launch_splitter_gtk(initial_pair=None, initial_focus=None):
+def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -697,7 +750,7 @@ def _launch_splitter_gtk(initial_pair=None, initial_focus=None):
         tname, accent = "light", None
     return Splitter(
         Gtk, _GLib, Gdk, pth_design, (tname, accent),
-        initial_pair=initial_pair, initial_focus=initial_focus,
+        initial_pair_refs=initial_pair_refs, initial_focus_ref=initial_focus_ref,
     ).run()
 
 

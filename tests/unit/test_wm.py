@@ -360,20 +360,64 @@ class TestSplitter(unittest.TestCase):
 
     def test_record_half_and_pick_pair(self):
         wins = [
-            {"id": 1, "app_id": "org.gnome.Nautilus", "minimized": False, "maximized": False, "fullscreen": False},
-            {"id": 2, "app_id": "org.gnome.Calculator", "minimized": False, "maximized": False, "fullscreen": False},
+            {"id": 1, "identifier": "ext-naut", "app_id": "org.gnome.Nautilus", "title": "Fájlok", "minimized": False, "maximized": False, "fullscreen": False},
+            {"id": 2, "identifier": "ext-calc", "app_id": "org.gnome.Calculator", "title": "Számológép", "minimized": False, "maximized": False, "fullscreen": False},
         ]
         # Első ablak balra -> nincs pár (elválasztó nem kell)
-        pair1, saved1 = self.sp.record_half_and_pick_pair(wins, 1, "left", {}, now=10.0)
+        pair1, saved1 = self.sp.record_half_and_pick_pair(wins, wins[0], "left", {}, now=10.0)
         self.assertIsNone(pair1)
-        # Második ablak jobbra -> pár: (1 bal, 2 jobb)
-        pair2, _saved2 = self.sp.record_half_and_pick_pair(wins, 2, "right", saved1, now=12.0)
-        self.assertEqual(pair2, (1, 2))
+        # Nyers wlr objektum-ID NEM kerülhet a mentett fájlba (A2)!
+        self.assertTrue(all("id" not in v for v in saved1.values()))
+        # Második kapcsolat teljesen más wlr ID-kkal: a stabil identifier megtalálja!
+        wins_conn2 = [
+            {"id": 42, "identifier": "ext-naut", "app_id": "org.gnome.Nautilus", "title": "Fájlok", "minimized": False, "maximized": False, "fullscreen": False},
+            {"id": 99, "identifier": "ext-calc", "app_id": "org.gnome.Calculator", "title": "Számológép", "minimized": False, "maximized": False, "fullscreen": False},
+        ]
+        pair2, _saved2 = self.sp.record_half_and_pick_pair(wins_conn2, wins_conn2[1], "right", saved1, now=12.0)
+        self.assertIsNotNone(pair2)
+        self.assertEqual((pair2[0]["identifier"], pair2[1]["identifier"]), ("ext-naut", "ext-calc"))
         # Fordított sorrendben: ha 1 jobb, 2 bal -> (2 bal, 1 jobb)
-        p_a, s_a = self.sp.record_half_and_pick_pair(wins, 1, "right", {}, now=10.0)
+        p_a, s_a = self.sp.record_half_and_pick_pair(wins, wins[0], "right", {}, now=10.0)
         self.assertIsNone(p_a)
-        p_b, _s_b = self.sp.record_half_and_pick_pair(wins, 2, "left", s_a, now=11.0)
-        self.assertEqual(p_b, (2, 1))
+        p_b, _s_b = self.sp.record_half_and_pick_pair(wins_conn2, wins_conn2[1], "left", s_a, now=11.0)
+        self.assertEqual((p_b[0]["identifier"], p_b[1]["identifier"]), ("ext-calc", "ext-naut"))
+
+    def test_two_chromium_windows_distinguished_by_identifier(self):
+        import toplevels
+        w1 = {"id": 10, "identifier": "ext-chr-a", "app_id": "chromium", "title": "Új lap", "ready": True, "minimized": False, "maximized": False, "fullscreen": False, "active": True}
+        w2 = {"id": 11, "identifier": "ext-chr-b", "app_id": "chromium", "title": "Új lap", "ready": True, "minimized": False, "maximized": False, "fullscreen": False, "active": False}
+        # Két különböző kapcsolat eltérő wlr ID-kkal
+        pair1, saved1 = self.sp.record_half_and_pick_pair([w1, w2], w1, "left", {}, now=1.0)
+        self.assertIsNone(pair1)
+        w1_b = dict(w1, id=77, active=False)
+        w2_b = dict(w2, id=55, active=True)
+        pair2, _ = self.sp.record_half_and_pick_pair([w1_b, w2_b], w2_b, "right", saved1, now=2.0)
+        self.assertEqual((pair2[0]["identifier"], pair2[1]["identifier"]), ("ext-chr-a", "ext-chr-b"))
+
+        class _FakeCli:
+            handles = {55: w2_b, 77: w1_b}
+
+        self.assertEqual(toplevels.find_handle_by_ref(_FakeCli(), pair2[0]), 77)
+        self.assertEqual(toplevels.find_handle_by_ref(_FakeCli(), pair2[1]), 55)
+        self.assertEqual(toplevels._find_handle_id(_FakeCli(), {"id": 10, "identifier": "ext-chr-b", "app_id": "chromium"}), 55)
+        # Hiányzó identifier esetén NEM szabad a másik Chromiumot eltalálni!
+        self.assertIsNone(toplevels._find_handle_id(_FakeCli(), {"id": 77, "identifier": "ext-chr-gone", "app_id": "chromium"}))
+
+    def test_correlate_ext_identifiers_sticky_and_same_title(self):
+        import toplevels
+        wlr = [
+            {"id": 1, "app_id": "chromium", "title": "Új lap"},
+            {"id": 2, "app_id": "chromium", "title": "Új lap"},
+        ]
+        ext = [
+            {"identifier": "id-1", "app_id": "chromium", "title": "Új lap"},
+            {"identifier": "id-2", "app_id": "chromium", "title": "Új lap"},
+        ]
+        m1 = toplevels.correlate_ext_identifiers(wlr, ext)
+        self.assertEqual(m1, {1: "id-1", 2: "id-2"})
+        # Az első ablak bezárul: a második megtartja a saját azonosítóját
+        m2 = toplevels.correlate_ext_identifiers([wlr[1]], [ext[1]], sticky=m1)
+        self.assertEqual(m2, {2: "id-2"})
 
     def test_placement_steps_restores_requested_focus(self):
         steps = self.sp.placement_steps({}, 1, 2, 9, 0.5, focus_id=2)
