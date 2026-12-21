@@ -826,6 +826,10 @@ class AppSwitcher:
                 live_keys = [
                     k for k in (pth_thumbs.entry_thumb_key(e) for e in ordered) if k
                 ]
+                for p in pth_pairs.load_pairs():
+                    pk = pth_pairs.pair_thumb_key(p.get("id"))
+                    if pk:
+                        live_keys.append(pk)
                 pth_thumbs.prune_thumbs(live_keys)
 
         threading.Thread(target=work, daemon=True).start()
@@ -859,7 +863,7 @@ class AppSwitcher:
             if has_cached and not e.get("active"):
                 continue
             real_aid = str(e.get("real_app_id") or e.get("app_id") or "").strip()
-            ident = id_map.get(real_aid.lower(), "")
+            ident = str(e.get("identifier") or "").strip() or id_map.get(real_aid.lower(), "")
             if not ident:
                 continue
             path = pth_thumbs.capture_window(k, app_id=real_aid, identifier=ident, is_active=False)
@@ -1041,6 +1045,8 @@ class AppSwitcher:
         left_box.set_overflow(Gtk.Overflow.HIDDEN)
         lk = pth_thumbs.entry_thumb_key(le)
         self._fill_preview_box(left_box, le, thumb_path=(pth_thumbs.get_thumb_path(lk) if lk else None))
+        if lk:
+            self._preview_slots[lk] = (left_box, le)
         preview.append(left_box)
 
         div = Gtk.Box(css_classes=["ds-pair-div"], width_request=div_px, vexpand=True)
@@ -1050,6 +1056,8 @@ class AppSwitcher:
         right_box.set_overflow(Gtk.Overflow.HIDDEN)
         rk = pth_thumbs.entry_thumb_key(re_)
         self._fill_preview_box(right_box, re_, thumb_path=(pth_thumbs.get_thumb_path(rk) if rk else None))
+        if rk:
+            self._preview_slots[rk] = (right_box, re_)
         preview.append(right_box)
         stack.add_named(preview, "card")
 

@@ -42,8 +42,12 @@ def thumbs_dir(home_dir=None):
     return os.path.join(home, THUMBS_SUBDIR)
 
 
-def thumb_key(app_id="", android_pkg=""):
-    """Stabil, kisbetűs kulcs egy ablakhoz vagy Android csomaghoz."""
+def thumb_key(app_id="", android_pkg="", identifier=""):
+    """Stabil, kisbetűs kulcs egy ablakhoz vagy Android csomaghoz.
+
+    Ha `identifier` (ext-foreign-toplevel) adott és nem Android, két azonos appú
+    ablak (pl. két Chromium) külön előnézeti képet kap.
+    """
     pkg = str(android_pkg or "").strip().lower()
     if pkg:
         return f"android:{pkg}"
@@ -52,6 +56,9 @@ def thumb_key(app_id="", android_pkg=""):
         p = aid.split(".", 1)[1].strip()
         if p:
             return f"android:{p}"
+    ident = str(identifier or "").strip().lower()
+    if ident and aid:
+        return f"win:{aid}:{ident}"
     return f"win:{aid}" if aid else ""
 
 
@@ -434,7 +441,13 @@ def get_mru_ts(key):
 def entry_thumb_key(entry):
     if not entry:
         return ""
-    return thumb_key(entry.get("app_id") or "", entry.get("android_pkg") or "")
+    if entry.get("is_pair") and entry.get("thumb_key"):
+        return str(entry["thumb_key"])
+    return thumb_key(
+        entry.get("app_id") or "",
+        entry.get("android_pkg") or "",
+        identifier=entry.get("identifier") or "",
+    )
 
 
 def sort_entries_mru(entries, mru_map=None):
