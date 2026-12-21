@@ -660,4 +660,21 @@ class TestOskTapGate(unittest.TestCase):
             c_peer.close()
             s_peer.close()
 
+    def test_supervision_loop_not_killed_by_cleanup_and_restored_by_post_update(self):
+        cfg_p = os.path.join(_helpers.REPO, "config.sh")
+        if not os.path.isfile(cfg_p):
+            cfg_p = os.path.join(os.path.dirname(_helpers.SRC), "config.sh")
+        with open(cfg_p, encoding="utf-8") as f:
+            cfg = f.read()
+        self.assertNotIn('pkill -u "$ME" -f "$APP/osk_proxy.py"', cfg)
+        self.assertIn('pkill -u "$ME" -f "^[^ ]*python3? $APP/osk_proxy[.]py"', cfg)
+        # Ellenőrizzük a regexet: illik a valódi python folyamatra, NEM illik az sh -c hurokra
+        pat = re.compile(r"^[^ ]*python3? /opt/pi5-touch-home/osk_proxy[.]py")
+        self.assertIsNotNone(pat.search("python3 /opt/pi5-touch-home/osk_proxy.py"))
+        self.assertIsNone(pat.search("sh -c sleep 3; while kill -0 967; do python3 /opt/pi5-touch-home/osk_proxy.py; done"))
+        with open(os.path.join(_helpers.SRC, "post_update.py"), encoding="utf-8") as f:
+            pu = f.read()
+        self.assertIn("osk_loop_pat", pu)
+        self.assertIn("start_new_session=True", pu)
+
 

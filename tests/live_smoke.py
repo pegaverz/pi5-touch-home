@@ -288,7 +288,7 @@ def _osk_set(vis):
     )
 
 
-def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18, wait_after=0.35):
+def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18, wait_after=0.35, use_bar_btn=False):
     """50 ms-os gyors sorozatképekkel figyeli a fekete villanást billentyűzet-váltáskor."""
     from PIL import Image
     # Alapkép a váltás előtt: villanás csak az, ami ehhez képest lesz fekete (egy eleve sötét
@@ -300,11 +300,17 @@ def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18,
         os.remove(p0)
     except OSError:
         pass
-    subprocess.Popen(
-        ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
-         "sm.puri.OSK0", "SetVisible", "b", "true" if vis else "false"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    if use_bar_btn:
+        subprocess.Popen(
+            ["/opt/pi5-touch-home/osk-toggle.sh"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    else:
+        subprocess.Popen(
+            ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
+             "sm.puri.OSK0", "SetVisible", "b", "true" if vis else "false"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
     max_black_ratio = 0.0
     worst_name = ""
     t0 = time.monotonic()
@@ -445,14 +451,15 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         _osk_set(False)
         time.sleep(0.4)
         grim_shot(out_dir, "kb-06-chromium-before", zoom_box=(0, 0, sw, sh - dock_h))
-        _osk_burst_and_check("kb-06-chromium-open", out_dir, True, sh, dock_h, sw, wait_after=0.5)
+        # A sáv billentyűzet gombjának valódi útját (osk-toggle.sh) használjuk!
+        _osk_burst_and_check("kb-06-chromium-open", out_dir, True, sh, dock_h, sw, wait_after=0.5, use_bar_btn=True)
         ws = toplevels.list_windows()
         cw = next((w for w in ws if w.get("app_id") == cwin["app_id"] and not w.get("minimized")), None)
         if cw:
             sz = toplevels.query_toplevel_size(app_id=cw["app_id"], timeout=1.0)
             check(sz is not None and sz[1] <= sh - dock_h - 300,
                   f"[kb-chromium] az ablak átméreteződik a billentyűzet fölé (sz={sz})")
-        _osk_burst_and_check("kb-07-chromium-closed", out_dir, False, sh, dock_h, sw, wait_after=0.5)
+        _osk_burst_and_check("kb-07-chromium-closed", out_dir, False, sh, dock_h, sw, wait_after=0.5, use_bar_btn=True)
         ws2 = toplevels.list_windows()
         cw2 = next((w for w in ws2 if w.get("app_id") == cwin["app_id"] and not w.get("minimized")), None)
         if cw2:

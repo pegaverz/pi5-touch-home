@@ -132,9 +132,35 @@ def reload_session():
     # Csak maga a python folyamat (az autostart „sh -c … keyclick.py” hurka marad, újraindítja)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "keyclick[.]py")], 5)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "fullscreen_watch[.]py")], 5)
-    if _run(["pgrep", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5) == 0:
-        _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")], 5)
+    osk_script = os.path.join(APP, "osk_proxy.py")
+    osk_pat = "^[^ ]*python3? " + os.path.join(APP, "osk_proxy[.]py")
+    osk_loop_pat = "while kill -0.*osk_proxy[.]py"
+    if _run(["pgrep", "-u", uid, "-f", osk_pat], 5) == 0:
+        _run(["pkill", "-u", uid, "-f", osk_pat], 5)
         _run(["pkill", "-u", uid, "-x", "squeekboard"], 5)
+    # Ha a felügyeleti hurok leállt (pl. régi config.sh cleanup miatt), indítsuk újra
+    # magát a normál hurkot a labwc PID-jéhez kötve, ne árván futó osk_proxy folyamatot!
+    if pid and os.path.isfile(osk_script) and _run(["pgrep", "-u", uid, "-f", osk_loop_pat], 5) != 0:
+        loop_cmd = (
+            "d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); "
+            f"python3 {osk_script}; "
+            "[ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); "
+            "[ $d -gt 60 ] && d=60; done"
+        )
+        env_osk = dict(os.environ, LABWC_PID=str(pid))
+        env_osk.setdefault("SQUEEKBOARD_KEYBOARDSDIR", os.path.expanduser("~/.local/share/squeekboard/keyboards"))
+        try:
+            subprocess.Popen(  # noqa: S603  # fix felügyeleti hurok, nincs felhasználói bemenet
+                ["sh", "-c", loop_cmd],
+                env=env_osk,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError:
+            pass
     _run(["pkill", "-u", uid, "-x", "lisgd"], 5)
     # Régi vnc_guard.py leállítása SIGHUP-pal (a wayvnc marad, az élő VNC-kapcsolat nem szakadhat meg)
     _run(["pkill", "-HUP", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "vnc_guard[.]py")], 5)

@@ -484,7 +484,7 @@ cleanup() {
     local hit=0
     systemctl --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
     pkill -u "$ME" -x waybar && hit=1
-    pkill -u "$ME" -f "$APP/osk_proxy.py" && hit=1
+    pkill -u "$ME" -f "^[^ ]*python3? $APP/osk_proxy[.]py" && hit=1
     pkill -u "$ME" -x squeekboard && hit=1
     pkill -u "$ME" -x lisgd && hit=1
     pkill -u "$ME" -f "$APP/vnc_guard.py" && hit=1
