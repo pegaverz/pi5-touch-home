@@ -67,77 +67,29 @@ class TestWaydroidSizeAndRecovery(unittest.TestCase):
         self.assertIs(fullscreen_watch.parse_line(line), False)
         self.assertEqual(fullscreen_watch.parse_event(b"frozen\n"), ("frozen", None))
 
-    def test_decide_geometry_recovery_bounds_and_cases(self):
-        exp_land = (1280, 620, True)
-        # Egyező normál állapot → nincs művelet, számláló nullázódik
-        act, att, gave_up = fullscreen_watch.decide_geometry_recovery(
-            False, True, (1280, 620), (1280, 620), exp_land, attempts=2, last_recover_t=0.0, now=10.0,
-        )
-        self.assertIsNone(act)
-        self.assertEqual(att, 0)
-        self.assertFalse(gave_up)
-
-        # Android 1280x260-at ad vagy toplevel 626 marad → helyreállítás, max 3 próbálkozás
-        act, att, gave_up = fullscreen_watch.decide_geometry_recovery(
-            False, True, (626, 618), (1280, 620), exp_land, attempts=0, last_recover_t=0.0, now=10.0,
-        )
-        self.assertEqual(act, "restore")
-        self.assertEqual(att, 1)
-        self.assertFalse(gave_up)
-
-        # Cooldown alatt nem próbálkozik újra
-        act, att, gave_up = fullscreen_watch.decide_geometry_recovery(
-            False, True, (626, 618), (1280, 620), exp_land, attempts=1, last_recover_t=10.0, now=10.5,
-        )
-        self.assertIsNone(act)
-        self.assertEqual(att, 1)
-
-        # 3. sikertelen próba után feladja (végtelen ciklus ellen)
-        act, att, gave_up = fullscreen_watch.decide_geometry_recovery(
-            False, True, (626, 618), (1280, 620), exp_land, attempts=3, last_recover_t=10.0, now=20.0,
-        )
-        self.assertEqual(act, "give_up")
-        self.assertEqual(att, 3)
-        self.assertTrue(gave_up)
-
-        # Osztó aktív közben nem avatkozik közbe
-        act, att, _ = fullscreen_watch.decide_geometry_recovery(
-            False, False, (626, 618), (626, 618), exp_land, splitter_active=True, attempts=1, now=20.0,
-        )
-        self.assertIsNone(act)
-        self.assertEqual(att, 0)
-
-        # Fullscreen közben eltérő méret → re_fullscreen
-        act, att, _ = fullscreen_watch.decide_geometry_recovery(
-            True, False, (626, 618), (1280, 720), (1280, 720, False), attempts=0, last_recover_t=0.0, now=10.0,
-        )
-        self.assertEqual(act, "re_fullscreen")
-        self.assertEqual(att, 1)
-
-
 class TestLabwcKeybindsAndToplevelSizes(unittest.TestCase):
-    def test_android_and_split_nudge_keybinds_valid_xml_unique(self):
+    def test_android_and_split_keybinds_valid_xml_unique(self):
         akb = display.android_keybinds_xml(1280, 720, 56, bar_h=44)
         skb = display.split_keybinds_xml(2 / 3, 1280, 720, 56, 44)
         root = ET.fromstring("<k>" + akb + "\n" + skb + "</k>")
         keys = [el.get("key") for el in root.iter("keybind")]
         self.assertEqual(len(keys), len(set(keys)))
-        for k in ("W-A-0", "W-A-f", "W-A-l", "W-A-d", "W-A-r", "W-A-p", "W-A-q", "W-C-A-a", "W-C-A-f"):
+        for k in ("W-A-0", "W-A-f", "W-A-x"):
             self.assertIn(k, keys)
+        for old_k in ("W-A-d", "W-A-l", "W-A-r", "W-A-p", "W-A-q", "W-C-A-a", "W-C-A-f"):
+            self.assertNotIn(old_k, keys)
 
-    def test_expected_dimensions_and_split_state(self):
+    def test_expected_dimensions_ignores_legacy_split_state(self):
         with tempfile.TemporaryDirectory() as d:
             cfg_d = os.path.join(d, ".config/pi5-touch-home")
             os.makedirs(os.path.join(cfg_d, "waybar"), exist_ok=True)
-            with open(os.path.join(cfg_d, "settings.json"), "w", encoding="utf-8") as f:
-                json.dump({"android": {"fixed_window": False}}, f)
             with open(os.path.join(cfg_d, "waybar/config.jsonc"), "w", encoding="utf-8") as f:
                 json.dump({"height": 56}, f)
             android.set_runtime_state("com.google.android.youtube", "landscape", home_dir=d)
             w, h, mx = android.expected_dimensions(home_dir=d)
-            self.assertEqual((w, h, mx), (1280, 620, True))
+            self.assertEqual((w, h, mx), (1280, 620, False))
             android.set_runtime_state("com.google.android.youtube", "split_left", width=626, height=618, home_dir=d)
-            self.assertEqual(android.expected_dimensions(home_dir=d), (626, 618, False))
+            self.assertEqual(android.expected_dimensions(home_dir=d), (1280, 620, False))
 
     def test_demo_toplevel_sizes(self):
         old = os.environ.get("PTH_TEST_TOPLEVEL_SIZES")
@@ -153,12 +105,6 @@ class TestLabwcKeybindsAndToplevelSizes(unittest.TestCase):
                 os.environ.pop("PTH_TEST_TOPLEVEL_SIZES", None)
             else:
                 os.environ["PTH_TEST_TOPLEVEL_SIZES"] = old
-
-    def test_splitter_nudge_keys_count(self):
-        nxml = splitter.nudge_keybinds_xml(1280, 720, 56, 44, 1, 16)
-        root = ET.fromstring("<k>" + nxml + "</k>")
-        self.assertEqual(len(list(root.iter("keybind"))), 6)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -432,8 +432,7 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
         ctl, sw, _app, calls = self._make_ctl(switcher_visible=True, overlay="app_switcher")
         vis = [{"id": 1, "app_id": "waydroid.com.android.chrome", "title": "Chrome", "active": True, "minimized": False}]
         minimized = [{"id": 1, "app_id": "waydroid.com.android.chrome", "title": "Chrome", "active": False, "minimized": True}]
-        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
-             mock.patch.object(nav.pth_android, "get_open_packages", return_value=["com.android.chrome", "com.google.android.youtube"]), \
+        with mock.patch.object(nav.pth_android, "get_open_packages", return_value=["com.android.chrome", "com.google.android.youtube"]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={"package": "com.android.chrome"}):
             ctl.on_windows_changed(vis)
             self.assertTrue(ctl._seen_active_window)
@@ -447,8 +446,7 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
         ctl, _sw, _app, calls = self._make_ctl(switcher_visible=False, overlay=None)
         vis = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": True, "minimized": False}]
         minimized = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": False, "minimized": True}]
-        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
-             mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
+        with mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
             ctl.on_windows_changed(vis)
             ctl.on_windows_changed(minimized)
@@ -458,13 +456,11 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
     def test_real_close_while_switcher_open_only_refreshes_cards(self):
         ctl, sw, _app, calls = self._make_ctl(switcher_visible=True, overlay="app_switcher")
         vis = [{"id": 1, "app_id": "waydroid.com.android.chrome", "title": "Chrome", "active": True, "minimized": False}]
-        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
-             mock.patch.object(nav.pth_android, "get_open_packages", return_value=["com.android.chrome"]), \
+        with mock.patch.object(nav.pth_android, "get_open_packages", return_value=["com.android.chrome"]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={"package": "com.android.chrome"}):
             ctl.on_windows_changed(vis)
         # Valódi bezárás (ablak eltűnt a listából) nyitott Appváltó mellett
-        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
-             mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
+        with mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
             ctl.on_windows_changed([])
         self.assertEqual(ctl.state.overlay, "app_switcher")
@@ -477,8 +473,7 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
         ctl.state.launcher_page = "apps"
         ctl.note_app_launch("win:chromium", app_id="chromium", source="apps")
         vis = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": True, "minimized": False}]
-        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
-             mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
+        with mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
             ctl.on_windows_changed(vis)
             ctl.on_windows_changed([])
@@ -489,12 +484,10 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
         ctl, sw, _app, calls = self._make_ctl(switcher_visible=False, overlay=None)
         ctl.state.switcher_open = True
         vis = [{"id": 1, "app_id": "waydroid.com.android.chrome", "title": "Chrome", "active": True, "minimized": False}]
-        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
-             mock.patch.object(nav.pth_android, "get_open_packages", return_value=["com.android.chrome"]), \
+        with mock.patch.object(nav.pth_android, "get_open_packages", return_value=["com.android.chrome"]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={"package": "com.android.chrome"}):
             ctl.on_windows_changed(vis)
-        with mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
-             mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
+        with mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
             ctl.on_windows_changed([])
         self.assertTrue(ctl.state.switcher_open)
@@ -569,7 +562,6 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
                 app.stack.get_visible_child_name.side_effect = lambda _c=ctl: _c.state.launcher_page
                 app._toplevel_monitor_wins = vis
                 with mock.patch.dict(os.environ, {"PTH_TEST": "1"}), \
-                     mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
                      mock.patch.object(nav.pth_android, "get_open_packages", return_value=open_pkgs), \
                      mock.patch.object(nav.pth_android, "get_runtime_state", return_value=rt):
                     if origin == "apps":
@@ -590,7 +582,6 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
         vis = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": True, "minimized": False}]
         minimized = [{"id": 2, "app_id": "chromium", "title": "Chromium", "active": False, "minimized": True}]
         with mock.patch.dict(os.environ, {"PTH_TEST": "1"}), \
-             mock.patch.object(nav.pth_android, "is_fixed_window", return_value=True), \
              mock.patch.object(nav.pth_android, "get_open_packages", return_value=[]), \
              mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}):
             ctl.show_page("apps", push=True, reason="ui")

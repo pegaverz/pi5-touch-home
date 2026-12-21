@@ -852,7 +852,6 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
         cli = types.SimpleNamespace(set_fullscreen=mock.Mock(side_effect=RuntimeError("conn lost")))
         win = {"id": 1, "app_id": "waydroid.com.youtube"}
         with mock.patch.dict(os.environ, {"PTH_TEST": ""}, clear=False), \
-             mock.patch.object(fw.pth_android, "is_fixed_window", return_value=True), \
              mock.patch.object(fw.pth_android, "touch_runtime_state"), \
              mock.patch.object(fw.pth_android, "prepare_fullscreen_geometry", return_value=False), \
              mock.patch.object(fw, "_signal_splash", side_effect=signals.append):

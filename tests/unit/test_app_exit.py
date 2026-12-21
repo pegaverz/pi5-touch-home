@@ -128,7 +128,7 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
             app_switcher=None,
             quick_settings=None,
             current_ds_theme=lambda: "light",
-            settings_dict=lambda: {"android": {"fixed_window": True}},
+            settings_dict=lambda: {"android": {}},
         )
         with mock.patch.object(android_header.AndroidHeader, "_build"):
             hdr = android_header.AndroidHeader(fake_app)

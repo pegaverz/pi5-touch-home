@@ -50,10 +50,11 @@ class TestTemplates(unittest.TestCase):
         self.assertEqual(cfg.get("modules-center"), [])
         self.assertEqual(cfg.get("modules-left"),
                          ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
-        self.assertEqual(cfg.get("modules-right"), ["custom/rotate", "custom/close", "custom/quick"])
+        self.assertEqual(cfg.get("modules-right"), ["custom/close", "custom/quick"])
         for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb",
-                    "custom/rotate", "custom/close", "custom/quick"):
+                    "custom/close", "custom/quick"):
             self.assertFalse(cfg[mod]["tooltip"])
+        self.assertNotIn("custom/rotate", cfg)
         self.assertEqual(cfg["custom/back"]["format"], "\u200b")
 
     def test_rc_xml_switcher_rule(self):

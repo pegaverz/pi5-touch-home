@@ -99,7 +99,7 @@ class TestAndroidHeaderOnMinimizeU01(unittest.TestCase):
             quick_settings=None,
             nav=None,
             current_ds_theme=lambda: "dark",
-            settings_dict=lambda: {"android": {"fixed_window": True}},
+            settings_dict=lambda: {"android": {}},
         )
         with mock.patch.object(android_header.AndroidHeader, "_build"):
             hdr = android_header.AndroidHeader(fake_app)

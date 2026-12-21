@@ -228,7 +228,7 @@ assert safe(active_fn=lambda: ("error", None, ""), windows_fn=wins) is False
 assert safe(active_fn=lambda: ("ok", "waydroid", ""), windows_fn=lambda: []) is False
 seq = iter([("ok", "chromium", ""), ("ok", "waydroid.com.android.vending", "")])
 assert safe(wait_s=0.5, active_fn=lambda: next(seq), windows_fn=wins) is True
-print("  OK: _apply_labwc_mode fókusz-ellenőrzés (idegen app / wlrctl hiba esetén nincs wtype)")
+print("  OK: _labwc_keys_safe fókusz-ellenőrzés (idegen app / wlrctl hiba esetén nincs wtype)")
 PY
 # shellcheck disable=SC2181  # a heredocos python3 kilépési kódja: az if mögé nem fér el olvashatóan
 [ $? -eq 0 ] && PASS=$((PASS + 8)) || FAIL=$((FAIL + 1))

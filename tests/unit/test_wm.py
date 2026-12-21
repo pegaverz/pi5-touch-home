@@ -98,7 +98,7 @@ class TestWmTheme(unittest.TestCase):
         self.assertIn(pal["wm_dim"], files["close-inactive.svg"])
 
     def test_icons_drawn_on_24_grid(self):
-        for icon in set(i for _n, i in design.WM_BUTTONS) | {"nav_rotate"}:
+        for icon in set(i for _n, i in design.WM_BUTTONS):
             with open(os.path.join(ICONS, icon + ".svg"), encoding="utf-8") as f:
                 svg = f.read()
             self.assertIn('viewBox="0 0 24 24"', svg)
@@ -147,7 +147,7 @@ class TestWmTemplates(unittest.TestCase):
         title = self._ctx("Title")
         self.assertIn("Move", acts(title))
         self.assertIn("ToggleMaximize", acts(title))
-        self.assertIn("android.py maximize-btn", ET.tostring(self._ctx("Maximize"), encoding="unicode"))
+        self.assertIn("ToggleMaximize", acts(self._ctx("Maximize")))
         self.assertIn("nav.py close", ET.tostring(self._ctx("Close"), encoding="unicode"))
         self.assertIn("nav.py minimize", ET.tostring(self._ctx("Iconify"), encoding="unicode"))
 
@@ -250,20 +250,15 @@ class TestFullscreenDecide(unittest.TestCase):
             self.assertFalse(fullscreen_watch.read_state(p)["auto"])
 
 
-class TestRotateModule(unittest.TestCase):
-    def test_visible_only_for_android(self):
-        and_w = [{"id": 1, "app_id": "waydroid.com.android.vending", "title": "Play", "active": True}]
-        lin_w = [{"id": 2, "app_id": "chromium", "title": "x", "active": True}]
-        bg_and = [{"id": 1, "app_id": "Waydroid", "title": "", "active": False, "minimized": True}]
-        st = {"page": "home", "switcher_open": False}
-        self.assertEqual(waybar_nav.module_payload("rotate", st, and_w)["class"], "visible")
-        self.assertEqual(waybar_nav.module_payload("rotate", st, lin_w)["text"], "")
-        self.assertEqual(waybar_nav.module_payload("rotate", st, bg_and)["class"], "hidden")
+class TestWaybarNoRotate(unittest.TestCase):
+    def test_rotate_module_removed(self):
+        with self.assertRaises(ValueError):
+            waybar_nav.module_payload("rotate", {"page": "home", "switcher_open": False}, [])
 
-    def test_waybar_css_has_rotate(self):
+    def test_waybar_css_has_no_rotate(self):
         css = design.build_waybar_css(2 / 3, "dark", "sage")
-        self.assertIn("#custom-rotate", css)
-        self.assertIn("nav_rotate.svg", css)
+        self.assertNotIn("#custom-rotate", css)
+        self.assertNotIn("nav_rotate.svg", css)
 
 
 class TestEdgeGestures(unittest.TestCase):

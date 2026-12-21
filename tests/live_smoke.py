@@ -533,9 +533,8 @@ def close_all_windows(timeout_s=8.0):
     import splitter
     splitter.stop_if_running()
     _osk_set(False)
-    if android.is_fixed_window():
-        for pkg in list(android.get_open_packages()):
-            android.close_app(pkg, keep_hidden=True)
+    for pkg in list(android.get_open_packages()):
+        android.close_app(pkg, keep_hidden=True)
     if any(toplevels.is_android_app_id(w.get("app_id")) for w in toplevels.list_windows()):
         android.close_active()
     deadline = time.monotonic() + timeout_s
@@ -563,28 +562,6 @@ def close_all_windows(timeout_s=8.0):
     time.sleep(0.6)
     check(not left, "[00-tiszta] minden ablak bezárva a futás előtt"
           + (f" (maradt: {[w.get('app_id') for w in left]})" if left else ""))
-
-
-def check_video_rotation(out_dir, land_sz, port_dims):
-    """Regresszió (v0.3 fix3): videóoldalon álló YouTube-nál az álló ↔ fekvő váltás után az
-    app maga teljes képernyős videóra vált (fs=0 → 1). Ezt a saját átméretezésünk okozza,
-    ezért a figyelő nem kapcsolhat labwc teljes képernyőre (korábban 1280×716-on ragadt)."""
-    port_pw, port_ch, port_x = port_dims
-    subprocess.run(["timeout", "15", "waydroid", "app", "intent", "android.intent.action.VIEW",
-                    "https://www.youtube.com/watch?v=jNQXAC9IVRw"],
-                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(5.0)
-    check_step("20b-yt-video", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-    android.toggle_window()
-    time.sleep(2.5)
-    check_step("20c-yt-video-allo", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x,
-               expect_fs=False, expect_max=False)
-    android.toggle_window()
-    check_step("20d-yt-video-fekvo", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-    # A figyelő 1,2 mp-enként kérdez, a YouTube ~1–2 mp alatt vált: a késői hamis belépést is el kell kapni
-    time.sleep(4.0)
-    check_step("20e-yt-video-fekvo-utana", out_dir, expect_size=land_sz, expect_x=0,
-               expect_fs=False, expect_max=True)
 
 
 def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
@@ -626,7 +603,7 @@ def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
 
 
 def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
-    """Android füstteszt az aktuális fix ablak módban (android.fixed_window=True)."""
+    """Android füstteszt a fix, mindig teljes méretű ablak módban."""
     cw, ch, _dh, _bh = android.client_dimensions()
     land_sz = (cw, ch)
     ui_scale = _ui_scale_for_display()
@@ -837,124 +814,6 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     )
 
 
-def _run_android_legacy_smoke(out_dir, sw, sh, dock_h, bar_h):
-    """Régi (android.fixed_window=False) Android füstteszt – a mód kivezetéséig megtartva."""
-    land_sz = android.mode_dimensions("landscape")
-    port_pw, port_ch, port_x = display.portrait_geometry(sw, sh, dock_h, bar_h=bar_h)
-    half_w, half_ch, _ = android.expected_dimensions("split_left")
-
-    if not _is_android_app_installed("com.google.android.youtube"):
-        print("  KIHAGYVA: [android-legacy] YouTube Android app nincs telepítve, YouTube-lépések kihagyva", flush=True)
-        return
-
-    # 2. YouTube Android app indítása → normál teljes méret
-    ok_launch, msg = android.launch_app("com.google.android.youtube")
-    check(ok_launch, f"[02-yt-inditas] YouTube indítása: {msg}")
-    time.sleep(2.5)
-    check_step("02-yt-inditas", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-
-    # 3. Álló ↔ fekvő váltás (kicsi)
-    android.toggle_window()
-    check_step("03-yt-allo", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x, expect_fs=False, expect_max=False)
-
-    # 4. Állóból közvetlenül felezés (a korábbi 60%-os csonka fejléc hiba!)
-    subprocess.run([sys.executable, os.path.join(SRC, "splitter.py"), "half", "left"], check=False, timeout=5)
-    check_step("04-yt-felezes-allobol", out_dir, expect_size=(half_w, half_ch), expect_x=0, expect_fs=False, expect_max=False)
-
-    # 5. Felezésből teljes képernyő (a korábbi elcsúszott tartalom hiba!)
-    fullscreen_watch.toggle_active_fullscreen()
-    check_step("05-yt-fs-felezesbol", out_dir, expect_size=(sw, sh), expect_fs=True)
-
-    # 6. Kilépés alulról felhúzással (nav.py edge-bottom)
-    nav.edge_gesture("bottom")
-    check_step("06-yt-fs-ki-edge", out_dir, expect_size=(half_w, half_ch), expect_x=0, expect_fs=False, expect_max=False)
-
-    # 7. Duplakopp a címsoron (nem-teljesből vissza teljes méretre!)
-    android.title_double_click()
-    check_step("07-yt-duplakopp-teljes", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-
-    # 8. Teljes képernyő gombbal és kilépés az alsó szélre vitt egérrel (fullscreen_edge)
-    fullscreen_watch.toggle_active_fullscreen()
-    check_step("08-yt-fs-teljesbol", out_dir, expect_size=(sw, sh), expect_fs=True)
-    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
-    time.sleep(0.08)
-    subprocess.run(["wlrctl", "pointer", "move", "300", "500"], check=False, timeout=3)
-    time.sleep(0.08)
-    subprocess.run(["wlrctl", "pointer", "move", "0", "500"], check=False, timeout=3)
-    time.sleep(0.08)
-    subprocess.run(["wlrctl", "pointer", "move", "0", "200"], check=False, timeout=3)
-    time.sleep(1.0)
-    subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
-    check_step("09-yt-fs-ki-eger", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-
-    # 10. Állóból → teljes képernyő → kilépés Vissza gombbal → vissza fekvőbe
-    android.toggle_window()
-    check_step("10-yt-allo-ujra", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x, expect_fs=False, expect_max=False)
-    fullscreen_watch.toggle_active_fullscreen()
-    check_step("11-yt-fs-allobol", out_dir, expect_size=(sw, sh), expect_fs=True)
-    nav.go_back()
-    check_step("12-yt-fs-ki-back", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x, expect_fs=False, expect_max=False)
-    android.toggle_window()
-    check_step("13-yt-fekvo-vissza", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-
-    # 11. Osztott nézet második ablakkal + közben toggle-window (az osztó tisztán bezáródik!)
-    ed = subprocess.Popen(["gnome-text-editor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    time.sleep(1.8)
-    android.apply_app_window("com.google.android.youtube", mode="landscape", focus=True)
-    time.sleep(0.6)
-    subprocess.Popen([sys.executable, os.path.join(SRC, "splitter.py"), "split"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    time.sleep(2.2)
-    check_step("14-yt-osztott-nezet", out_dir, expect_size=(half_w, half_ch), expect_x=0, expect_fs=False, expect_max=False)
-
-    android.toggle_window()
-    time.sleep(0.5)
-    sp_alive = any(w.get("app_id") == "io.pi5touchhome.Splitter" for w in toplevels.list_windows())
-    check(not sp_alive, "[15-yt-osztott-ki-teljes] toggle-window után az osztó bezárult")
-    check_step("15-yt-osztott-ki-teljes", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-    subprocess.run(["wlrctl", "toplevel", "close", "org.gnome.TextEditor"],
-                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-    try:
-        ed.terminate()
-    except OSError:
-        pass
-    android.toggle_window()
-    check_step("16-yt-teljesbol-allo", out_dir, expect_size=(port_pw, port_ch), expect_x=port_x, expect_fs=False, expect_max=False)
-
-    # 12. Play Áruház ↔ YouTube appváltás
-    android.launch_app("com.android.vending")
-    time.sleep(1.5)
-    play_mode = android.app_window_mode("com.android.vending")
-    play_w, play_h, play_max = android.expected_dimensions(play_mode)
-    play_x = port_x if play_mode == "portrait" else 0
-    check_step("17-play-aruhaz", out_dir, expect_size=(play_w, play_h), expect_x=play_x,
-               expect_fs=False, expect_max=play_max)
-    android.launch_app("com.google.android.youtube")
-    time.sleep(1.5)
-    check_step("18-yt-play-utan", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-
-    # 13. Kicsinyítés és visszahozás az Appváltóból
-    subprocess.run(["wlrctl", "toplevel", "minimize", "waydroid.com.google.android.youtube"],
-                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-    time.sleep(0.8)
-    subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
-                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-    time.sleep(1.0)
-    grim_shot(out_dir, "19-appvalto", zoom_box=(0, int(sh * 0.3), sw // 2, int(sh * 0.7)))
-    subprocess.run(["wtype", "-k", "Escape"], check=False, timeout=3)
-    time.sleep(0.4)
-    w_yt = next((w for w in toplevels.list_windows() if toplevels.is_android_app_id(w.get("app_id"))), None)
-    if w_yt:
-        toplevels.activate_window(w_yt)
-    time.sleep(0.6)
-    check_step("20-yt-visszahozva", out_dir, expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=True)
-
-    # 13b. Videóoldal + forgatás: az app saját teljes képernyője nem kapcsolhat labwc fullscreent
-    check_video_rotation(out_dir, land_sz, (port_pw, port_ch, port_x))
-    android.close_active()
-    time.sleep(0.8)
-
-
 def run_smoke(out_dir=None, kb_only=False):
     started_ts = time.time()
     if out_dir:
@@ -962,7 +821,7 @@ def run_smoke(out_dir=None, kb_only=False):
     sw, sh, dock_h = android.window_dimensions()
     bar_h = android.titlebar_height()
 
-    print(f"== Pi5 Touch Home live_smoke ({sw}x{sh}, dock={dock_h}, bar={bar_h}, fixed={android.is_fixed_window()}) ==", flush=True)
+    print(f"== Pi5 Touch Home live_smoke ({sw}x{sh}, dock={dock_h}, bar={bar_h}) ==", flush=True)
 
     # 0. Tiszta állapot (a futás előtt nyitva hagyott ablakok bezárása)
     close_all_windows()
@@ -978,10 +837,7 @@ def run_smoke(out_dir=None, kb_only=False):
     # 1. YouTube Music PWA fejlécikon
     check_ytm_pwa_icon(out_dir)
 
-    if android.is_fixed_window():
-        _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h)
-    else:
-        _run_android_legacy_smoke(out_dir, sw, sh, dock_h, bar_h)
+    _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h)
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     check_keyboard(out_dir, sw, sh, dock_h, bar_h)

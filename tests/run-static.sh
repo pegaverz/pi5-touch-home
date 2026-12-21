@@ -217,7 +217,9 @@ echo "== 9. unittest (tests/unit)"
 if [ "${SKIP_UNIT:-0}" = 1 ]; then
     skip "unittest kihagyva (SKIP_UNIT=1)"
 elif [ -d "$T/unit" ]; then
-    out="$(PYTHONDONTWRITEBYTECODE=1 "$PY" -m unittest discover -s "$T/unit" 2>&1)"; rc=$?
+    _EV_TMP="$(mktemp -d "${TMPDIR:-/tmp}/pth-unit-ev.XXXXXX")"
+    out="$(PYTHONDONTWRITEBYTECODE=1 PTH_EVENTS_LOG="$_EV_TMP/events.log" "$PY" -m unittest discover -s "$T/unit" 2>&1)"; rc=$?
+    rm -rf "$_EV_TMP"
     summary="$(printf '%s\n' "$out" | grep -E '^(Ran [0-9]+ tests|OK|FAILED)' | tr '\n' ' ')"
     if [ "$rc" -eq 0 ]; then ok "unittest: $summary"
     else bad "unittest: $summary"; printf '%s\n' "$out" | grep -vE '^\.*$' | tail -n 40 | sed 's/^/      /'; fi

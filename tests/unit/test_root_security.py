@@ -409,6 +409,10 @@ class TestB02AndroidTuneRootIsolation(unittest.TestCase):
         self.assertIn('ensure-props --density "$target_dpi"', fn_body)
         self.assertNotIn("ensure-props --home", fn_body)
         self.assertLess(fn_body.index("recommended-density"), fn_body.index("ensure-props --density"))
+        self.assertIn("android_media_scan_library_bg", fn_body)
+        self.assertIn("android_media_scan_running", root_src)
+        self.assertIn("android_media_scan_stop", root_src)
+        self.assertIn("WAYDROID_MEDIA_SCAN_TIMEOUT_S=180", root_src)
 
 
 @needs_bash

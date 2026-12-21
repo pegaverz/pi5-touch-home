@@ -245,9 +245,8 @@ print(("  OK" if r2 else "  HIBA") + ": a „Waydroid” álnév csak ablakműve
 ok3, msg = an.launch_app("-x.y")
 r3 = (not ok3) and "Érvénytelen" in msg
 print(("  OK" if r3 else "  HIBA") + ": launch_app kötőjellel kezdődő csomagnevet nem indít")
-m = st._merge(st.defaults(), {"android": {"app_modes": {"com.xiaomi.smarthome": "portrait", "-x.y": "portrait"},
-                                          "keep_enabled_apps": ["com.android.gallery3d", "bad-pkg"]}})
-r4 = m["android"]["app_modes"] == {"com.xiaomi.smarthome": "portrait"} and \
+m = st._merge(st.defaults(), {"android": {"keep_enabled_apps": ["com.android.gallery3d", "bad-pkg"]}})
+r4 = ("app_modes" not in m["android"]) and ("fixed_window" not in m["android"]) and \
      m["android"]["keep_enabled_apps"] == ["com.android.gallery3d"]
 print(("  OK" if r4 else "  HIBA") + ": settings.json: valódi csomagnevek megmaradnak, a hibásak nem jutnak tovább")
 sys.exit(0 if (r and r2 and r3 and r4) else 1)
