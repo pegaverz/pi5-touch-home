@@ -1541,6 +1541,7 @@ class Launcher(Gtk.Application):
         self._geom_repair_count = 0
         self._geom_repair_limit_logged = False
         self._osk_visible = False
+        self._osk_closed_at = -10.0
         self._surface_geom_connected = False
 
     def do_shutdown(self):
@@ -3167,6 +3168,8 @@ class Launcher(Gtk.Application):
                     iface_name, changed, _inv = params.unpack()
                     if iface_name == "sm.puri.OSK0" and "Visible" in changed:
                         vis = bool(changed["Visible"])
+                        if self._osk_visible and not vis:
+                            self._osk_closed_at = time.monotonic()
                         self._osk_visible = vis
                         pth_event_log.log_event("osk", "visible", "dbus", visible=vis)
                         pth_ds.notify_osk_visible(vis)

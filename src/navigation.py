@@ -743,6 +743,13 @@ class NavigationController:
     def _is_osk_visible(self):
         return bool(getattr(self.app, "_osk_visible", False))
 
+    def _is_osk_settling(self, grace_s=0.6):
+        """Igaz, ha a billentyűzet nyitva van vagy az elmúlt 0,6 mp-ben zárult be (ablak visszanövés alatt)."""
+        if self._is_osk_visible():
+            return True
+        closed_at = float(getattr(self.app, "_osk_closed_at", -10.0) or -10.0)
+        return (time.monotonic() - closed_at) < float(grace_s)
+
     def _hide_osk_if_open(self):
         if not self._is_osk_visible():
             return False
@@ -768,22 +775,22 @@ class NavigationController:
             aid = str(w.get("app_id") or "").strip()
             if not aid or pth_toplevels.is_ignored_window(aid, w.get("title")):
                 return ""
-            osk_open = self._is_osk_visible()
+            osk_busy = self._is_osk_settling()
             is_andr = pth_toplevels.is_android_app_id(aid)
-            # Nyitott billentyűzetnél Linux-ablak összemegy a billentyűzet fölé: ne írjuk felül
-            # a legutóbbi jó előnézetet torz/alacsony képpel! Androidnál nem zsugorodik, de a
-            # teljes képernyős grim-tartalékot letiltjuk, hogy a billentyűzet ne kerüljön rá.
-            if osk_open and not is_andr:
+            # Nyitott vagy épp bezáruló billentyűzetnél Linux-ablak még zsugorított lehet:
+            # ne írjuk felül a legutóbbi jó előnézetet torz/alacsony képpel! Androidnál nem
+            # zsugorodik, de a teljes képernyős grim-tartalékot letiltjuk.
+            if osk_busy and not is_andr:
                 return ""
             k = pth_thumbs.thumb_key(aid)
             if k:
                 pth_thumbs.record_mru(k)
                 if sync:
                     return pth_thumbs.capture_window(
-                        k, app_id=aid, is_active=True, allow_screen_fallback=not osk_open,
+                        k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
                     ) or ""
                 pth_thumbs.capture_window_async(
-                    k, app_id=aid, is_active=True, allow_screen_fallback=not osk_open,
+                    k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
                 )
         except Exception as e:
             pth_event_log.log_event("nav", "thumb_capture_err", "navigation", ok=False, err=str(e))
@@ -1048,7 +1055,7 @@ class NavigationController:
             )
 
         if capture_before:
-            osk_open = self._is_osk_visible()
+            osk_open = self._is_osk_settling()
 
             def _bg_cap():
                 cap = ""

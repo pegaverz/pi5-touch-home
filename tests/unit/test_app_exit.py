@@ -185,13 +185,38 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
         self.assertEqual(calls, [False])
 
     def test_minimize_active_does_not_hide_osk_before_cover(self):
-        nav_src = open(os.path.join(SRC, "navigation.py"), encoding="utf-8").read()
+        with open(os.path.join(SRC, "navigation.py"), encoding="utf-8") as f:
+            nav_src = f.read()
         idx = nav_src.index("def minimize_active(")
         body = nav_src[idx:idx + 1200]
         cov_idx = body.index("def _covered():")
         self.assertNotIn("set_osk_visible(False)", body[:cov_idx])
         self.assertNotIn("_hide_osk_if_open()", body[:cov_idx])
         self.assertIn("_hide_osk_if_open()", body[cov_idx:])
+
+        # nav.py go_home sem zárhatja be a billentyűzetet a launcher takarórétege ELŐTT!
+        with open(os.path.join(SRC, "nav.py"), encoding="utf-8") as f:
+            nav_cli = f.read()
+        g_idx = nav_cli.index("def go_home(")
+        g_body = nav_cli[g_idx:g_idx + 700]
+        self.assertLess(g_body.index('_activate_launcher_action("home")'), g_body.index("_hide_osk()"))
+
+        # Ha az OSK épp az elmúlt 0,6 mp-ben zárult be (visszanövés közben), Linux capture tiltva
+        import time
+        fake_app = types.SimpleNamespace(
+            android_splash=None,
+            _osk_visible=False,
+            _osk_closed_at=time.monotonic(),
+            _toplevel_monitor_wins=[
+                {"app_id": "chromium", "active": True, "minimized": False, "title": "Test"}
+            ],
+        )
+        ctrl = navigation.NavigationController(fake_app)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PTH_TEST", None)
+            with mock.patch.object(navigation.pth_thumbs, "capture_window") as m_cap:
+                self.assertEqual(ctrl._capture_fg_thumb(sync=True), "")
+                m_cap.assert_not_called()
 
 
 if __name__ == "__main__":
