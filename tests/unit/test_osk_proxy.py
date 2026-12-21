@@ -399,3 +399,76 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
         self.assertIsNotNone(content._osk_spacer.size_req)
         self.assertGreater(content._osk_spacer.size_req[1], 350)
 
+
+class TestOskTapGate(unittest.TestCase):
+    def test_auto_focus_blocked_then_tap_reveals_suppressed(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, switch_grace_s=0.35)
+        g.on_window_changed("chromium:ext-1", now=10.0)
+        # Ablaknyitáskor automatikus fókusz -> tiltva!
+        ok, reason = g.decide_open(now=10.6)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "auto_focus_blocked")
+        self.assertTrue(g.suppressed_pending)
+
+        # Az appot indító koppintás (türelmi időn belül) NEM számít beviteli koppintásnak
+        self.assertEqual(g.on_tap(now=10.2), "ignored_switch_tap")
+        self.assertTrue(g.suppressed_pending)
+
+        # Koppintás a már fókuszban lévő mezőre -> azonnal megjeleníti a visszatartott OSK-t!
+        self.assertEqual(g.on_tap(now=11.5), "reveal_suppressed")
+        self.assertFalse(g.suppressed_pending)
+        self.assertTrue(g.was_open_in_this_window)
+
+    def test_typing_next_field_stays_open_and_focus_loss_resets(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("chromium:ext-1", now=1.0)
+        self.assertEqual(g.on_tap(now=2.0), "armed")
+        ok, reason = g.decide_open(now=2.2)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "user_tap")
+        # Gépelés közben fókusz átugrik felhasználónévről jelszóra -> fent marad!
+        ok2, reason2 = g.decide_open(now=8.0)
+        self.assertTrue(ok2)
+        self.assertEqual(reason2, "typing_next_field")
+        # Fókuszvesztés (nem beviteli helyre koppintás) után újra tiltva lesz
+        g.on_osk_closed(by_focus_loss=True)
+        ok3, reason3 = g.decide_open(now=9.0)
+        self.assertFalse(ok3)
+        self.assertEqual(reason3, "auto_focus_blocked")
+
+    def test_manual_toggle_close_and_open_and_fail_open(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("org.gnome.Calculator:ext-c", now=1.0)
+        # Nyitott OSK manuális bezárása -> zárva marad a következő koppintásig
+        self.assertEqual(g.on_manual_toggle(is_shown=True, is_suppressed=False), "hide")
+        g.on_osk_closed(by_focus_loss=False)
+        ok, reason = g.decide_open(now=3.0)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "manual_closed")
+        # Manuális megnyitás visszatartott mezőnél -> azonnal felfedi
+        self.assertEqual(g.on_manual_toggle(is_shown=False, is_suppressed=True), "reveal_suppressed")
+        # Android és fail-open mindig átenged
+        g_off = osk_proxy.OskTapGate(gate_enabled=False)
+        self.assertEqual(g_off.decide_open(now=1.0), (True, "fail_open"))
+        self.assertEqual(g.decide_open(now=1.0, is_android=True), (True, "android"))
+        # Launcher saját tap_only_entry mezője
+        g.on_window_changed("io.pi5touchhome.Launcher", now=5.0)
+        g.on_launcher_allow(True)
+        self.assertEqual(g.decide_open(now=5.1, is_launcher=True), (True, "launcher_tap"))
+
+    def test_input_caps_parse_and_nullify_attach(self):
+        # Valódi G2Touch Multi-Touch capability sor a Pi-ről
+        self.assertTrue(osk_proxy.has_touch_or_pointer_cap("400 0 0 0 0 0"))
+        # pwr_button (KEY_POWER = bit 116) -> hamis!
+        self.assertFalse(osk_proxy.has_touch_or_pointer_cap("10000000000000 0"))
+        self.assertFalse(osk_proxy.has_touch_or_pointer_cap("0"))
+        # input_event bináris feldolgozás
+        raw = struct.pack(osk_proxy.INPUT_EVENT_FMT, 123, 456, osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0)
+        self.assertEqual(osk_proxy.parse_input_events(raw), [(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0)])
+        # nullify_surface_attach: buf_id 0 lesz, hossz változatlan
+        att = osk_proxy.wl_msg(37, osk_proxy.WL_SURFACE_ATTACH, struct.pack("<Iii", 99, 0, 0))
+        patched = osk_proxy.nullify_surface_attach(att)
+        self.assertEqual(len(patched), len(att))
+        self.assertEqual(struct.unpack_from("<I", patched, 8)[0], 0)
+
+

@@ -15,6 +15,8 @@ Feladatai:
 """
 import array
 import collections
+import glob
+import json
 import mmap
 import os
 import select
@@ -86,6 +88,203 @@ LAYER_SURFACE_EV_CONFIGURE = 0
 
 ANCHOR_BOTTOM_LR = 14  # BOTTOM(2) | LEFT(4) | RIGHT(8)
 LAYER_TOP = 2
+
+# Koppintás-alapú OSK kapu (Part C)
+TAP_ALLOW_WINDOW_S = 1.2      # koppintás után ennyi ideig engedélyezett az OSK nyitás
+APP_SWITCH_GRACE_S = 0.35     # ablakváltás/indítás előtti-utáni indító koppintás figyelmen kívül hagyása
+BTN_TOUCH = 330               # Linux input.h: BTN_TOUCH (0x14a)
+BTN_LEFT = 272                # Linux input.h: BTN_LEFT (0x110)
+EV_KEY = 1
+EV_ABS = 3
+ABS_Y = 1
+ABS_MT_POSITION_Y = 54
+INPUT_EVENT_FMT = "<qqHHi"
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+
+
+def _rt_dir():
+    rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rdir, "pi5-touch-home")
+
+
+def osk_pid_path():
+    return os.path.join(_rt_dir(), "osk-proxy.pid")
+
+
+def osk_ctl_path():
+    return os.path.join(_rt_dir(), "osk-ctl.json")
+
+
+def send_osk_ctl(cmd):
+    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` | `launcher_allow` | `launcher_hide`)."""
+    try:
+        with open(osk_pid_path(), encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    try:
+        d = _rt_dir()
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        tmp = osk_ctl_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"cmd": str(cmd)}, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, osk_ctl_path())
+        os.kill(pid, signal.SIGUSR1)
+        return True
+    except OSError:
+        return False
+
+
+def has_touch_or_pointer_cap(key_cap_text):
+    """Igaz, ha a `/sys/class/input/eventX/device/capabilities/key` sor tartalmaz BTN_TOUCH vagy BTN_LEFT bitet."""
+    txt = str(key_cap_text or "").strip()
+    if not txt:
+        return False
+    parts = txt.split()
+    bits = 0
+    for word in parts:
+        try:
+            bits = (bits << 64) | int(word, 16)
+        except ValueError:
+            return False
+    return bool((bits & (1 << BTN_TOUCH)) or (bits & (1 << BTN_LEFT)))
+
+
+def parse_input_events(data):
+    """Nyers Linux `input_event` bájtokból `(ev_type, code, value)` hármasok listája."""
+    out = []
+    n = len(data) // INPUT_EVENT_SIZE
+    for i in range(n):
+        _sec, _usec, ev_type, code, value = struct.unpack_from(INPUT_EVENT_FMT, data, i * INPUT_EVENT_SIZE)
+        out.append((ev_type, code, value))
+    return out
+
+
+def nullify_surface_attach(pkt):
+    """Ha egy `SUPPRESSED` réteget bezárás előtt ürítünk ki, a `wl_surface.attach`
+    buffer azonosítóját 0-ra írjuk, így a Wayland `new_id` sorrend megmarad, de
+    egyetlen pixel sem jelenik meg a `labwc`-n."""
+    if len(pkt) >= 12:
+        oid, sop = struct.unpack_from("<II", pkt, 0)
+        op = sop & 0xFFFF
+        if op == WL_SURFACE_ATTACH:
+            return pkt[:8] + struct.pack("<I", 0) + pkt[12:]
+    return pkt
+
+
+class OskTapGate:
+    """Tiszta állapotgép: Linux/böngésző appokban a billentyűzet csak koppintásra jön fel.
+
+    Adatvédelem: koordinátát, szöveget vagy mezőtartalmat soha nem tárol és nem naplóz;
+    kizárólag a megjelenés/eltiltás okát adja vissza.
+    """
+
+    def __init__(self, gate_enabled=True, allow_window_s=TAP_ALLOW_WINDOW_S,
+                 switch_grace_s=APP_SWITCH_GRACE_S):
+        self.gate_enabled = bool(gate_enabled)
+        self.allow_window_s = float(allow_window_s)
+        self.switch_grace_s = float(switch_grace_s)
+        self.active_win_key = ""
+        self.win_changed_at = -10.0
+        self.last_tap_at = -10.0
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
+        self.manual_open = False
+        self.manual_closed = False
+        self.launcher_allow = False
+        self.suppressed_pending = False
+
+    def on_window_changed(self, win_key, now=None):
+        wk = str(win_key or "").strip()
+        if wk == self.active_win_key:
+            return "noop"
+        t = time.monotonic() if now is None else float(now)
+        self.active_win_key = wk
+        self.win_changed_at = t
+        self.last_tap_at = -10.0
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
+        self.manual_open = False
+        self.manual_closed = False
+        self.suppressed_pending = False
+        if not wk.lower().startswith("io.pi5touchhome.launcher"):
+            self.launcher_allow = False
+        return "reset"
+
+    def on_launcher_allow(self, on):
+        self.launcher_allow = bool(on)
+        if on:
+            self.manual_closed = False
+            self.user_tapped_this_window = True
+        else:
+            self.manual_open = False
+
+    def on_tap(self, now=None):
+        t = time.monotonic() if now is None else float(now)
+        self.manual_closed = False
+        if (t - self.win_changed_at) <= self.switch_grace_s:
+            return "ignored_switch_tap"
+        self.last_tap_at = t
+        if self.suppressed_pending:
+            self.user_tapped_this_window = True
+            self.was_open_in_this_window = True
+            self.suppressed_pending = False
+            return "reveal_suppressed"
+        return "armed"
+
+    def decide_open(self, now=None, is_android=False, is_launcher=False):
+        t = time.monotonic() if now is None else float(now)
+        if not self.gate_enabled:
+            self.suppressed_pending = False
+            return True, "fail_open"
+        if is_android:
+            self.suppressed_pending = False
+            return True, "android"
+        if self.manual_open:
+            self.suppressed_pending = False
+            return True, "manual_btn"
+        if self.launcher_allow and is_launcher:
+            self.suppressed_pending = False
+            return True, "launcher_tap"
+        if self.manual_closed:
+            self.suppressed_pending = True
+            return False, "manual_closed"
+        if self.was_open_in_this_window and self.user_tapped_this_window:
+            self.suppressed_pending = False
+            return True, "typing_next_field"
+        if self.last_tap_at > (self.win_changed_at + self.switch_grace_s) and (t - self.last_tap_at) <= self.allow_window_s:
+            self.user_tapped_this_window = True
+            self.was_open_in_this_window = True
+            self.suppressed_pending = False
+            return True, "user_tap"
+        self.suppressed_pending = True
+        return False, "auto_focus_blocked"
+
+    def on_osk_closed(self, by_focus_loss=True):
+        self.suppressed_pending = False
+        self.manual_open = False
+        self.launcher_allow = False
+        if by_focus_loss:
+            self.user_tapped_this_window = False
+            self.was_open_in_this_window = False
+            self.manual_closed = False
+
+    def on_manual_toggle(self, is_shown, is_suppressed):
+        if is_shown:
+            self.manual_closed = True
+            self.manual_open = False
+            self.suppressed_pending = True
+            return "hide"
+        self.manual_closed = False
+        self.manual_open = True
+        self.user_tapped_this_window = True
+        self.was_open_in_this_window = True
+        if is_suppressed:
+            self.suppressed_pending = False
+            return "reveal_suppressed"
+        return "show_dbus"
 
 
 def wl_msg(obj_id, op, payload=b""):
@@ -778,11 +977,13 @@ class WindowAvoider:
 class SqueekboardProxySession:
     """Egy squeekboard kliens ↔ labwc kapcsolat kezelése."""
 
-    def __init__(self, client_sock, server_sock, anim):
+    def __init__(self, client_sock, server_sock, anim, tap_gate=None, active_info_fn=None):
         self.cs = client_sock
         self.ss = server_sock
         self.anim = anim
         self.avoider = WindowAvoider()
+        self.tap_gate = tap_gate if tap_gate is not None else OskTapGate(gate_enabled=False)
+        self.active_info_fn = active_info_fn
         self.c_buf = b""
         self.s_buf = b""
 
@@ -799,7 +1000,7 @@ class SqueekboardProxySession:
         self.last_frame = None   # (w, h, stride, fmt, bytes)
         self.kb_h = 0
 
-        # Állapot: IDLE | WAIT_CFG | HOLD_OPEN | OPEN_SWAP | OPEN | CLOSE_AVOID | CLOSE_WAIT_ANIM | CLOSING_SLIDE
+        # Állapot: IDLE | WAIT_CFG | SUPPRESSED | HOLD_OPEN | OPEN_SWAP | OPEN | CLOSE_AVOID | CLOSE_WAIT_ANIM | CLOSING_SLIDE
         self.state = "IDLE"
         self.held_open = []      # list of bytes
         self.held_close = []     # list of bytes
@@ -810,6 +1011,7 @@ class SqueekboardProxySession:
         self.anim_from_h = 0
         self.swap_at = 0.0
         self.last_vis_h = 0
+        self._manual_hide_pending = False
 
     def _close_pool(self, pool_id):
         p = self.shm_pools.pop(pool_id, None)
@@ -867,6 +1069,36 @@ class SqueekboardProxySession:
             for bid in list(self.held_close_buffers):
                 self.shm_buffers.pop(bid, None)
             self.held_close_buffers.clear()
+
+    def _log_gate(self, action, reason):
+        if pth_event_log is not None:
+            pth_event_log.log_event("osk", "gate", "osk_proxy", action=str(action), reason=str(reason))
+
+    def _active_flags(self):
+        aid = ""
+        if callable(self.active_info_fn):
+            try:
+                info = self.active_info_fn() or {}
+                aid = str(info.get("app_id") or "").strip().lower()
+            except Exception:
+                aid = ""
+        is_andr = (aid == "waydroid" or aid.startswith("waydroid."))
+        is_launch = (aid == "io.pi5touchhome.launcher" or not aid)
+        return is_andr, is_launch
+
+    def _flush_held_open_null(self):
+        """Suppressed surface eldobása protokollhiba nélkül: a buffer ID 0 lesz, így semmi nem jelenik meg."""
+        if self.held_open:
+            patched = [nullify_surface_attach(p) for p in self.held_open]
+            _send_wl(self.ss, b"".join(patched))
+            self.held_open.clear()
+
+    def reveal_suppressed(self, reason="user_tap"):
+        if self.state != "SUPPRESSED":
+            return False
+        self._log_gate("reveal", reason)
+        self._begin_open_anim()
+        return True
 
     def _begin_open_anim(self):
         self.anim_dur = OPEN_ANIM_S if animations_enabled() else 0.0
@@ -1021,12 +1253,20 @@ class SqueekboardProxySession:
                             )
                 elif op == LAYER_SURFACE_DESTROY:
                     flush_direct()
-                    if self.state == "HOLD_OPEN":
+                    by_focus = not self._manual_hide_pending
+                    self._manual_hide_pending = False
+                    if self.state == "SUPPRESSED":
+                        self._flush_held_open_null()
+                        self.state = "IDLE"
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
+                        direct_out.append(pkt)
+                    elif self.state == "HOLD_OPEN":
                         # Gyors próba vagy azonnali megszakítás: a held_open-ben lévő
                         # new_id-k (pl. wl_surface.frame) miatt ki kell üríteni a
                         # várakozó csomagokat közvetlenül a destroy előtt.
                         self.avoider.cancel_open()
                         self._flush_held_open()
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
                         elapsed = time.monotonic() - self.anim_start
                         if elapsed < PROBE_CUTOFF_S:
                             self.anim.hide()
@@ -1039,10 +1279,12 @@ class SqueekboardProxySession:
                             self.anim_from_h = self.last_vis_h
                             direct_out.append(pkt)
                     elif self.state in ("OPEN", "OPEN_SWAP"):
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
                         self.held_close.append(pkt)
                         self._begin_close_anim()
                     else:
                         self.state = "IDLE"
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
                         direct_out.append(pkt)
                     continue
 
@@ -1055,17 +1297,23 @@ class SqueekboardProxySession:
                         if snap is not None:
                             self.last_frame = snap
                             self.kb_h = snap[1]
-                    if self.state in ("WAIT_CFG", "HOLD_OPEN") and buf_id:
+                    if self.state in ("WAIT_CFG", "SUPPRESSED", "HOLD_OPEN") and buf_id:
                         flush_direct()
                         self.held_open.append(pkt)
                         continue
-                elif ((self.state == "WAIT_CFG" and self.held_open) or self.state == "HOLD_OPEN") and op in (
+                elif ((self.state == "WAIT_CFG" and self.held_open) or self.state in ("SUPPRESSED", "HOLD_OPEN")) and op in (
                     WL_SURFACE_DAMAGE, WL_SURFACE_DAMAGE_BUFFER, WL_SURFACE_COMMIT
                 ):
                     flush_direct()
                     self.held_open.append(pkt)
                     if op == WL_SURFACE_COMMIT and self.state == "WAIT_CFG":
-                        self._begin_open_anim()
+                        is_andr, is_launch = self._active_flags()
+                        allowed, reason = self.tap_gate.decide_open(is_android=is_andr, is_launcher=is_launch)
+                        self._log_gate("allow" if allowed else "block", reason)
+                        if allowed:
+                            self._begin_open_anim()
+                        else:
+                            self.state = "SUPPRESSED"
                     continue
                 elif op == WL_SURFACE_DESTROY:
                     if self.state in ("CLOSE_AVOID", "CLOSE_WAIT_ANIM"):
@@ -1160,6 +1408,40 @@ class SqueekboardProxySession:
         return None
 
 
+def _open_input_devices():
+    """Megnyitja az olvasható érintő-/mutató `/dev/input/event*` eszközöket (nem blokkolva)."""
+    devs = []
+    for path in sorted(glob.glob("/dev/input/event*")):
+        bn = os.path.basename(path)
+        cap_p = f"/sys/class/input/{bn}/device/capabilities/key"
+        try:
+            with open(cap_p, encoding="utf-8") as f:
+                cap_txt = f.read().strip()
+        except OSError:
+            continue
+        if not has_touch_or_pointer_cap(cap_txt):
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            devs.append({"fd": fd, "path": path, "buf": b"", "y_max": 0, "cur_y": None})
+        except OSError:
+            continue
+    return devs
+
+
+def _dbus_set_osk_async(visible):
+    def _run():
+        try:
+            subprocess.run(  # noqa: S603  # fix parancslista
+                ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
+                 "sm.puri.OSK0", "SetVisible", "b", "true" if visible else "false"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def run_proxy():
     real_disp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
     rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -1171,6 +1453,14 @@ def run_proxy():
         except OSError:
             pass
 
+    os.makedirs(_rt_dir(), mode=0o700, exist_ok=True)
+    try:
+        with open(osk_pid_path(), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+        os.chmod(osk_pid_path(), 0o600)
+    except OSError:
+        pass
+
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(proxy_path)
     os.chmod(proxy_path, 0o600)
@@ -1178,6 +1468,52 @@ def run_proxy():
 
     anim = AnimClient(real_disp)
     anim.connect()
+
+    # Koppintás-alapú OSK kapu (Part C): érintőeszközök + aktív Wayland ablak figyelése 0% CPU-val
+    input_devs = _open_input_devices()
+    tap_gate = OskTapGate(gate_enabled=bool(input_devs))
+    active_win = {"app_id": "", "win_key": ""}
+
+    wl_mon = None
+    if pth_toplevels is not None:
+        try:
+            c = pth_toplevels.WaylandToplevelClient()
+            c.connect(timeout=1.0)
+            wl_mon = c
+        except OSError:
+            wl_mon = None
+
+    def _sync_active_win():
+        if wl_mon is None:
+            return
+        try:
+            snap = wl_mon.snapshot()
+            act = pth_toplevels.active_window(snap)
+            if act is not None:
+                aid = str(act.get("app_id") or "")
+                ident = str(act.get("identifier") or "")
+                wk = f"{aid}:{ident}" if ident else aid
+            else:
+                aid = "io.pi5touchhome.Launcher"
+                wk = "io.pi5touchhome.Launcher"
+            active_win["app_id"] = aid
+            active_win["win_key"] = wk
+            tap_gate.on_window_changed(wk)
+        except Exception:
+            pass
+
+    _sync_active_win()
+
+    sig_r, sig_w = os.pipe()
+    os.set_blocking(sig_r, False)
+    os.set_blocking(sig_w, False)
+    signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
+    ctl_pending = {"flag": False}
+
+    def on_usr1(*_):
+        ctl_pending["flag"] = True
+
+    signal.signal(signal.SIGUSR1, on_usr1)
 
     child_env = dict(os.environ, WAYLAND_DISPLAY=proxy_name)
     kb_dir = os.path.expanduser("~/.local/share/squeekboard/keyboards")
@@ -1201,9 +1537,13 @@ def run_proxy():
                 break
             if anim.sock is None:
                 anim.maybe_reconnect()
-            rlist = [srv]
+            rlist = [srv, sig_r]
             if anim.sock is not None:
                 rlist.append(anim.sock)
+            if wl_mon is not None and wl_mon.sock is not None:
+                rlist.append(wl_mon.sock)
+            for dev in input_devs:
+                rlist.append(dev["fd"])
             for s in sessions:
                 rlist.extend([s.cs, s.ss])
             if not sessions:
@@ -1219,12 +1559,90 @@ def run_proxy():
             except (InterruptedError, OSError):
                 continue
 
+            if sig_r in rd:
+                try:
+                    os.read(sig_r, 256)
+                except BlockingIOError:
+                    pass
+            if ctl_pending["flag"]:
+                ctl_pending["flag"] = False
+                try:
+                    with open(osk_ctl_path(), encoding="utf-8") as f:
+                        ctl = json.load(f)
+                    os.unlink(osk_ctl_path())
+                except (OSError, ValueError):
+                    ctl = {}
+                cmd = str(ctl.get("cmd") or "")
+                if cmd == "launcher_allow":
+                    tap_gate.on_launcher_allow(True)
+                    for s in sessions:
+                        s.reveal_suppressed(reason="launcher_tap")
+                elif cmd == "launcher_hide":
+                    tap_gate.on_launcher_allow(False)
+                elif cmd == "toggle":
+                    is_shown = any(s.state in ("OPEN", "OPEN_SWAP", "HOLD_OPEN") for s in sessions)
+                    is_supp = any(s.state == "SUPPRESSED" for s in sessions)
+                    act_t = tap_gate.on_manual_toggle(is_shown=is_shown, is_suppressed=is_supp)
+                    if act_t == "hide":
+                        for s in sessions:
+                            s._manual_hide_pending = True
+                        _dbus_set_osk_async(False)
+                    elif act_t == "reveal_suppressed":
+                        for s in sessions:
+                            s.reveal_suppressed(reason="manual_btn")
+                    elif act_t == "show_dbus":
+                        _dbus_set_osk_async(True)
+
+            if wl_mon is not None and wl_mon.sock in rd:
+                try:
+                    if wl_mon.pump_nonblocking():
+                        _sync_active_win()
+                except OSError:
+                    wl_mon.close_conn()
+                    wl_mon = None
+                    tap_gate.gate_enabled = False
+
+            for dev in list(input_devs):
+                if dev["fd"] not in rd:
+                    continue
+                try:
+                    chunk = os.read(dev["fd"], INPUT_EVENT_SIZE * 16)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    try:
+                        os.close(dev["fd"])
+                    except OSError:
+                        pass
+                    input_devs.remove(dev)
+                    continue
+                if not chunk:
+                    continue
+                dev["buf"] += chunk
+                usable = (len(dev["buf"]) // INPUT_EVENT_SIZE) * INPUT_EVENT_SIZE
+                if usable <= 0:
+                    continue
+                evs = parse_input_events(dev["buf"][:usable])
+                dev["buf"] = dev["buf"][usable:]
+                for ev_type, code, value in evs:
+                    if ev_type == EV_ABS and code in (ABS_Y, ABS_MT_POSITION_Y):
+                        dev["cur_y"] = value
+                    elif ev_type == EV_KEY and code in (BTN_TOUCH, BTN_LEFT) and value == 0:
+                        res = tap_gate.on_tap()
+                        if res == "reveal_suppressed":
+                            for s in sessions:
+                                s.reveal_suppressed(reason="user_tap")
+
             if srv in rd:
                 cs, _ = srv.accept()
                 real_path = real_disp if os.path.isabs(real_disp) else os.path.join(rt, real_disp)
                 ss = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 ss.connect(real_path)
-                sessions.append(SqueekboardProxySession(cs, ss, anim))
+                sessions.append(SqueekboardProxySession(
+                    cs, ss, anim,
+                    tap_gate=tap_gate,
+                    active_info_fn=lambda: active_win,
+                ))
 
             if anim.sock is not None and anim.sock in rd:
                 anim.pump(timeout=0.0)
@@ -1257,6 +1675,23 @@ def run_proxy():
     finally:
         for s in sessions:
             s.close()
+        for dev in input_devs:
+            try:
+                os.close(dev["fd"])
+            except OSError:
+                pass
+        if wl_mon is not None:
+            wl_mon.close_conn()
+        for fd in (sig_r, sig_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if os.path.exists(osk_pid_path()):
+                os.remove(osk_pid_path())
+        except OSError:
+            pass
         anim.close()
         if sq.poll() is None:
             sq.terminate()

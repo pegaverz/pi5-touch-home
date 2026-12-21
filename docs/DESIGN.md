@@ -605,7 +605,8 @@ kereséssel és szűréssel:
     marad az elsődleges, monogram nincs).
   - Koppintás → azonnali indítás (`.launching` / `.launch-err`), hosszú nyomás → egységes
     `ds.Modal` műveletmenü (`Kezdőlapra` / `Eltávolítás a kezdőlapról`). Visszalépés a
-    waybar `← Vissza` / `Esc` / `Kezdőlap` gombjával; üres találatnál barátságos üres kártya.
+    waybar `← Vissza` / `Esc` / `Kezdőlap` gombjával, valamint a Kezdőlapon felfelé / az Összes app
+    tetején lefelé ujjkövető függőleges húzással (`src/apps_swipe.py`); üres találatnál barátságos üres kártya.
 
 ### Egységes felugró párbeszédablak (`ds.Modal`, v0.3)
 
@@ -958,7 +959,7 @@ utáni éles futás `176 OK, 0 HIBA`.
 
 Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/display.py`, `src/launcher.py`, `tests/out/v03-kb/`):
 - **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
-- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad).
+- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`OSK_SHARE=0,56`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad). A 7. körben beépített koppintás-kapu (`OskTapGate`) blokkolja a Linux/böngésző/jelszó ablakok automatikus fókusz miatti OSK-felugrását: csak valódi koppintásra (már fókuszban lévő mezőn is) vagy az alsó sáv billentyűzet gombjára nyílik meg, gépelés közbeni mezőváltásnál fent marad, Androidon és a launcher saját mezőin változatlan, hiba esetén pedig elérhető marad.
 
 ---
 

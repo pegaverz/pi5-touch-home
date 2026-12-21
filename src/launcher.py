@@ -1333,6 +1333,11 @@ def btn_label(btn, text=None, xalign=0.5):
 
 def set_osk_visible(visible):
     pth_event_log.log_event("osk", "request", "launcher", visible=bool(visible))
+    try:
+        import osk_proxy as _osk_p
+        _osk_p.send_osk_ctl("launcher_allow" if visible else "launcher_hide")
+    except Exception:  # noqa: S110  # opcionális proxy jelzés
+        pass
     spawn(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
            "sm.puri.OSK0", "SetVisible", "b", "true" if visible else "false"])
 

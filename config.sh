@@ -671,13 +671,16 @@ fi
 # Képernyő-billentyűzet ki/be (dokk gomb)
 put_file "$APP/osk-toggle.sh" 755 <<'EOF'
 #!/bin/bash
+python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
+if python3 -c 'import sys; sys.path.insert(0,"/opt/pi5-touch-home"); import osk_proxy; sys.exit(0 if osk_proxy.send_osk_ctl("toggle") else 1)' 2>/dev/null; then
+    exit 0
+fi
 B="busctl --user"
 if $B get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null | grep -q true; then
     V=false
 else
     V=true
 fi
-python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
 $B call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b "$V"
 EOF
 
