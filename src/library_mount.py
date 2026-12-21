@@ -32,8 +32,10 @@ import ctypes
 import errno
 import os
 import re
+import secrets
 import stat
 import sys
+import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -45,6 +47,8 @@ SSH_HIDE_SRC = "pi5-touch-home-ssh-hidden"
 MEDIA_RW_UID = 1023
 MEDIA_RW_GID = 1023
 DEFAULT_MOUNTINFO = "/proc/self/mountinfo"
+_UMOUNT_RETRY_COUNT = 3
+_UMOUNT_RETRY_DELAYS = (0.05, 0.1)
 
 # Kilépési kódok a pi5-touch-home-root felé
 RC_OK = 0
@@ -390,8 +394,10 @@ class MountOps:
             sig = os.read(ready_r, 1)
             if sig != b"1":
                 raise OSError(errno.EPERM, "unshare(CLONE_NEWUSER) sikertelen")
-            uid_map = f"0 0 1\n{MEDIA_RW_UID} {uid_u} 1\n".encode("ascii")
-            gid_map = f"0 0 1\n{MEDIA_RW_GID} {gid_u} 1\n".encode("ascii")
+            # Csatolási idmap sorrend: <lemezen_lévő_id> <csatoláson_látható_id> 1
+            # (ext4 1000 <-> Android media_rw 1023)
+            uid_map = f"0 0 1\n{uid_u} {MEDIA_RW_UID} 1\n".encode("ascii")
+            gid_map = f"0 0 1\n{gid_u} {MEDIA_RW_GID} 1\n".encode("ascii")
             with open(f"/proc/{pid}/uid_map", "wb") as f:
                 f.write(uid_map)
             with open(f"/proc/{pid}/gid_map", "wb") as f:
@@ -571,6 +577,95 @@ def _ensure_dir_nofollow(
         raise
 
 
+def _umount_with_retry(
+    ops: MountOps,
+    parent_fd: int,
+    name: str,
+    *,
+    retry_sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Korlátozott, rövid újrapróbálás EBUSY esetén (MNT_DETACH nélkül)."""
+    last_err: Optional[OSError] = None
+    for attempt in range(_UMOUNT_RETRY_COUNT):
+        try:
+            ops.umount_at(parent_fd, name)
+            return
+        except OSError as e:
+            last_err = e
+            if e.errno != errno.EBUSY or attempt + 1 >= _UMOUNT_RETRY_COUNT:
+                raise
+            delay_idx = min(attempt, len(_UMOUNT_RETRY_DELAYS) - 1)
+            retry_sleep(_UMOUNT_RETRY_DELAYS[delay_idx])
+    if last_err is not None:
+        raise last_err
+
+
+def _restore_ssh_hide(
+    ops: MountOps,
+    media0_fd: int,
+    rel_name: str,
+    expected_lib: str,
+    expected_target: str,
+    expected_dev: str,
+    expected_root: str,
+    expected_fstype: str,
+    mountinfo_path: str,
+    *,
+    expected_src_shared: Optional[str] = None,
+    expected_lib_id: Optional[tuple[int, int]] = None,
+    expected_ssh_id: Optional[tuple[int, int]] = None,
+) -> bool:
+    """Elakadt leválasztás után azonnal visszaállítja az SSH-rejtő csak olvasható tmpfs-t."""
+    try:
+        entries = read_mountinfo(mountinfo_path)
+    except OSError:
+        return False
+    tgt_entry = find_mount_at(entries, expected_target)
+    if tgt_entry is None or not is_our_library_mount(tgt_entry, expected_dev, expected_root, expected_fstype):
+        return False
+    ssh_target = expected_target + "/" + SSH_HIDE_DIR
+    cur_ssh = find_mount_at(entries, ssh_target)
+    if cur_ssh is not None:
+        return is_our_ssh_hide_mount(cur_ssh)
+
+    tfd = -1
+    sfd = -1
+    tmpfs_fd = -1
+    try:
+        tfd = os.open(rel_name, _DIR_OPEN_FLAGS, dir_fd=media0_fd)
+        if expected_lib_id is not None:
+            tst = os.fstat(tfd)
+            if (tst.st_dev, tst.st_ino) != expected_lib_id:
+                return False
+        if expected_src_shared is not None and tgt_entry.shared_group == expected_src_shared:
+            # Propagáció megakadályozása a Linux oldali ~/Könyvtár/SSH felé
+            ops.set_private(tfd)
+        sfd = os.open(SSH_HIDE_DIR, _DIR_OPEN_FLAGS, dir_fd=tfd)
+        if expected_ssh_id is not None:
+            sst = os.fstat(sfd)
+            if (sst.st_dev, sst.st_ino) != expected_ssh_id:
+                return False
+        tmpfs_fd = ops.create_ssh_hide_tmpfs()
+        ops.move_mount_fd(tmpfs_fd, sfd)
+    except OSError:
+        return False
+    finally:
+        for fd in (tmpfs_fd, sfd, tfd):
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+    try:
+        post_entries = read_mountinfo(mountinfo_path)
+    except OSError:
+        return False
+    post_ssh = find_mount_at(post_entries, ssh_target)
+    post_linux_ssh = find_mount_at(post_entries, expected_lib + "/" + SSH_HIDE_DIR)
+    if post_linux_ssh is not None and is_our_ssh_hide_mount(post_linux_ssh):
+        return False
+    return post_ssh is not None and is_our_ssh_hide_mount(post_ssh)
+
+
 def _umount_verified_pair(
     ops: MountOps,
     media0_fd: int,
@@ -579,12 +674,28 @@ def _umount_verified_pair(
     expected_root: str,
     expected_fstype: str,
     mountinfo_path: str,
+    *,
+    expected_lib: Optional[str] = None,
+    expected_src_shared: Optional[str] = None,
+    expected_lib_id: Optional[tuple[int, int]] = None,
+    expected_ssh_id: Optional[tuple[int, int]] = None,
+    retry_sleep: Callable[[float], None] = time.sleep,
 ) -> int:
-    """Ellenőrzi a mountinfo-ban, hogy a cél és SSH a miénk, majd biztonságosan leválaszt."""
+    """Ellenőrzi a mountinfo-ban, hogy a cél és SSH a miénk, majd biztonságosan leválaszt.
+
+    Ha a Könyvtár leválasztása az SSH-rejtés levétele után elakad (pl. EBUSY),
+    azonnal visszaállítja az SSH-rejtést és hibával tér vissza.
+    """
     entries = read_mountinfo(mountinfo_path)
     tgt_entry = find_mount_at(entries, expected_target)
     ssh_target = expected_target + "/" + SSH_HIDE_DIR
     ssh_entry = find_mount_at(entries, ssh_target)
+    lib_path = expected_lib or expected_root
+    src_shared = expected_src_shared
+    if src_shared is None and expected_lib is not None:
+        src_info = resolve_expected_source(entries, expected_lib)
+        if src_info is not None:
+            src_shared = src_info[3]
 
     if tgt_entry is None:
         if ssh_entry is None:
@@ -598,7 +709,7 @@ def _umount_verified_pair(
             _err_msg("a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás")
             return RC_FAILED
         try:
-            ops.umount_at(tfd, SSH_HIDE_DIR)
+            _umount_with_retry(ops, tfd, SSH_HIDE_DIR, retry_sleep=retry_sleep)
         except OSError as e:
             _err_msg(f"a Könyvtár/SSH leválasztása sikertelen ({os.strerror(e.errno or 0)})")
             return RC_FAILED
@@ -610,6 +721,8 @@ def _umount_verified_pair(
         _err_msg("a csatolási pont idegen csatolás – nincs leválasztás")
         return RC_FAILED
 
+    removed_ssh = False
+    observed_lib_id = expected_lib_id
     if ssh_entry is not None:
         if not is_our_ssh_hide_mount(ssh_entry):
             _err_msg("a Könyvtár/SSH idegen csatolás – nincs leválasztás")
@@ -620,7 +733,11 @@ def _umount_verified_pair(
             _err_msg("a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás")
             return RC_FAILED
         try:
-            ops.umount_at(tfd, SSH_HIDE_DIR)
+            if observed_lib_id is None:
+                tst = os.fstat(tfd)
+                observed_lib_id = (tst.st_dev, tst.st_ino)
+            _umount_with_retry(ops, tfd, SSH_HIDE_DIR, retry_sleep=retry_sleep)
+            removed_ssh = True
         except OSError as e:
             _err_msg(f"a Könyvtár/SSH leválasztása sikertelen ({os.strerror(e.errno or 0)})")
             return RC_FAILED
@@ -628,9 +745,33 @@ def _umount_verified_pair(
             os.close(tfd)
 
     try:
-        ops.umount_at(media0_fd, LIBRARY_NAME)
+        _umount_with_retry(ops, media0_fd, LIBRARY_NAME, retry_sleep=retry_sleep)
     except OSError as e:
-        _err_msg(f"a Könyvtár leválasztása sikertelen ({os.strerror(e.errno or 0)})")
+        err_txt = os.strerror(e.errno or 0)
+        if removed_ssh:
+            restored = _restore_ssh_hide(
+                ops,
+                media0_fd,
+                LIBRARY_NAME,
+                lib_path,
+                expected_target,
+                expected_dev,
+                expected_root,
+                expected_fstype,
+                mountinfo_path,
+                expected_src_shared=src_shared,
+                expected_lib_id=observed_lib_id,
+                expected_ssh_id=expected_ssh_id,
+            )
+            if restored:
+                _err_msg(f"a Könyvtár leválasztása sikertelen ({err_txt}) – az SSH-rejtés visszaállítva")
+            else:
+                _err_msg(
+                    f"a Könyvtár leválasztása sikertelen ({err_txt}) – "
+                    "FIGYELEM: az SSH-rejtés visszaállítása sem sikerült"
+                )
+        else:
+            _err_msg(f"a Könyvtár leválasztása sikertelen ({err_txt})")
         return RC_FAILED
     return RC_OK
 
@@ -644,6 +785,11 @@ def _cleanup_mounted_by_id(
     expected_fstype: str,
     expected_target: str,
     mountinfo_path: str,
+    *,
+    expected_lib: Optional[str] = None,
+    expected_src_shared: Optional[str] = None,
+    expected_lib_id: Optional[tuple[int, int]] = None,
+    expected_ssh_id: Optional[tuple[int, int]] = None,
 ) -> None:
     """Versenyhelyzet/ellenőrzési hiba után csak a saját, ellenőrzött csatolás leválasztása."""
     entries = read_mountinfo(mountinfo_path)
@@ -658,6 +804,7 @@ def _cleanup_mounted_by_id(
     rel_name = tgt_entry.mountpoint[len(media0_prefix) :]
     if not rel_name or "/" in rel_name or rel_name in (".", ".."):
         return
+    removed_ssh = False
     ssh_entry = find_mount_at(entries, tgt_entry.mountpoint + "/" + SSH_HIDE_DIR)
     if ssh_entry is not None and is_our_ssh_hide_mount(ssh_entry):
         try:
@@ -666,12 +813,30 @@ def _cleanup_mounted_by_id(
             tfd = -1
         if tfd >= 0:
             try:
-                with contextlib.suppress(OSError):
-                    ops.umount_at(tfd, SSH_HIDE_DIR)
+                _umount_with_retry(ops, tfd, SSH_HIDE_DIR)
+                removed_ssh = True
+            except OSError:
+                return
             finally:
                 os.close(tfd)
-    with contextlib.suppress(OSError):
-        ops.umount_at(media0_fd, rel_name)
+    try:
+        _umount_with_retry(ops, media0_fd, rel_name)
+    except OSError:
+        if removed_ssh:
+            _restore_ssh_hide(
+                ops,
+                media0_fd,
+                rel_name,
+                expected_lib or expected_root,
+                tgt_entry.mountpoint,
+                expected_dev,
+                expected_root,
+                expected_fstype,
+                mountinfo_path,
+                expected_src_shared=expected_src_shared,
+                expected_lib_id=expected_lib_id,
+                expected_ssh_id=expected_ssh_id,
+            )
 
 
 def _media0_owner_ok(uid_u: int) -> Callable[[int, os.stat_result], bool]:
@@ -692,6 +857,7 @@ def cmd_mount(
     *,
     mountinfo_path: str = DEFAULT_MOUNTINFO,
     ops: Optional[MountOps] = None,
+    retry_sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     ops = ops or MountOps()
     canon_home = _validate_home_arg(home)
@@ -771,7 +937,18 @@ def cmd_mount(
                 return RC_FAILED
             if not existing.is_idmapped:
                 rc_um = _umount_verified_pair(
-                    ops, media0_fd, expected_target, expected_dev, expected_root, expected_fstype, mountinfo_path
+                    ops,
+                    media0_fd,
+                    expected_target,
+                    expected_dev,
+                    expected_root,
+                    expected_fstype,
+                    mountinfo_path,
+                    expected_lib=expected_lib,
+                    expected_src_shared=src_shared_group,
+                    expected_lib_id=lib_id,
+                    expected_ssh_id=ssh_src_id,
+                    retry_sleep=retry_sleep,
                 )
                 if rc_um != RC_OK:
                     _err_msg("a Könyvtár sima (UID-leképezés nélküli) csatolással fut, Androidból csak olvasható")
@@ -780,69 +957,134 @@ def cmd_mount(
                 # Régi, nem MS_PRIVATE-re állított bind csatolás: lecseréljük, különben a tmpfs
                 # propagálna a Linux oldali ~/Könyvtár/SSH-ra.
                 rc_um = _umount_verified_pair(
-                    ops, media0_fd, expected_target, expected_dev, expected_root, expected_fstype, mountinfo_path
+                    ops,
+                    media0_fd,
+                    expected_target,
+                    expected_dev,
+                    expected_root,
+                    expected_fstype,
+                    mountinfo_path,
+                    expected_lib=expected_lib,
+                    expected_src_shared=src_shared_group,
+                    expected_lib_id=lib_id,
+                    expected_ssh_id=ssh_src_id,
+                    retry_sleep=retry_sleep,
                 )
                 if rc_um != RC_OK:
                     _err_msg("a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva")
                     return RC_FAILED
             else:
                 ssh_entry = find_mount_at(entries, expected_ssh_target)
-                if ssh_entry is not None:
-                    if not is_our_ssh_hide_mount(ssh_entry):
-                        _err_msg("a Könyvtár/SSH Android oldalon idegen csatolás – nincs csatolás")
-                        return RC_FAILED
-                    # Ellenőrizzük, hogy a Linux oldali ~/Könyvtár/SSH érintetlen-e
-                    linux_ssh = find_mount_at(entries, expected_lib + "/" + SSH_HIDE_DIR)
-                    if linux_ssh is not None and is_our_ssh_hide_mount(linux_ssh):
-                        _err_msg("a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva")
-                        return RC_FAILED
-                    return RC_OK
-                # Meglévő, már privát peer-csoportú idmapped csatolás: SSH rejtése dir_fd-hez kötve
+                if ssh_entry is not None and not is_our_ssh_hide_mount(ssh_entry):
+                    _err_msg("a Könyvtár/SSH Android oldalon idegen csatolás – nincs csatolás")
+                    return RC_FAILED
                 try:
                     tfd_cur = os.open(LIBRARY_NAME, _DIR_OPEN_FLAGS, dir_fd=media0_fd)
                 except OSError:
                     _err_msg("a csatolási pont symlink – nincs csatolás")
                     return RC_FAILED
+                replace_reversed = False
+                bad_owner = (0, 0)
                 try:
                     t_st = os.fstat(tfd_cur)
                     if (t_st.st_dev, t_st.st_ino) != lib_id:
                         _err_msg("a Könyvtár csatolása nem a várt helyre került – leválasztva")
                         return RC_FAILED
-                    s_fd = os.open(SSH_HIDE_DIR, _DIR_OPEN_FLAGS, dir_fd=tfd_cur)
-                    try:
-                        s_st = os.fstat(s_fd)
-                        if (s_st.st_dev, s_st.st_ino) != ssh_src_id:
-                            _err_msg("a Könyvtár/SSH symlink – nincs csatolás")
-                            return RC_FAILED
-                        tmpfs_fd = ops.create_ssh_hide_tmpfs()
-                        ops.move_mount_fd(tmpfs_fd, s_fd)
-                    finally:
-                        if tmpfs_fd >= 0:
-                            os.close(tmpfs_fd)
-                            tmpfs_fd = -1
-                        os.close(s_fd)
+                    if t_st.st_uid != MEDIA_RW_UID or t_st.st_gid != MEDIA_RW_GID:
+                        replace_reversed = True
+                        bad_owner = (t_st.st_uid, t_st.st_gid)
+                    else:
+                        if ssh_entry is not None:
+                            # Ellenőrizzük, hogy a Linux oldali ~/Könyvtár/SSH érintetlen-e
+                            linux_ssh = find_mount_at(entries, expected_lib + "/" + SSH_HIDE_DIR)
+                            if linux_ssh is not None and is_our_ssh_hide_mount(linux_ssh):
+                                _err_msg("a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva")
+                                return RC_FAILED
+                            return RC_OK
+                        # Meglévő, helyesen leképezett privát idmapped csatolás: SSH rejtése dir_fd-hez kötve
+                        s_fd = os.open(SSH_HIDE_DIR, _DIR_OPEN_FLAGS, dir_fd=tfd_cur)
+                        try:
+                            s_st = os.fstat(s_fd)
+                            if (s_st.st_dev, s_st.st_ino) != ssh_src_id:
+                                _err_msg("a Könyvtár/SSH symlink – nincs csatolás")
+                                return RC_FAILED
+                            tmpfs_fd = ops.create_ssh_hide_tmpfs()
+                            ops.move_mount_fd(tmpfs_fd, s_fd)
+                        finally:
+                            if tmpfs_fd >= 0:
+                                os.close(tmpfs_fd)
+                                tmpfs_fd = -1
+                            os.close(s_fd)
                 except OSError:
+                    os.close(tfd_cur)
+                    tfd_cur = -1
                     _umount_verified_pair(
-                        ops, media0_fd, expected_target, expected_dev, expected_root, expected_fstype, mountinfo_path
+                        ops,
+                        media0_fd,
+                        expected_target,
+                        expected_dev,
+                        expected_root,
+                        expected_fstype,
+                        mountinfo_path,
+                        expected_lib=expected_lib,
+                        expected_src_shared=src_shared_group,
+                        expected_lib_id=lib_id,
+                        expected_ssh_id=ssh_src_id,
+                        retry_sleep=retry_sleep,
                     )
                     _err_msg("a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva")
                     return RC_FAILED
                 finally:
-                    os.close(tfd_cur)
-                post_entries = read_mountinfo(mountinfo_path)
-                post_ssh = find_mount_at(post_entries, expected_ssh_target)
-                post_linux_ssh = find_mount_at(post_entries, expected_lib + "/" + SSH_HIDE_DIR)
-                if (
-                    post_ssh is None
-                    or not is_our_ssh_hide_mount(post_ssh)
-                    or (post_linux_ssh is not None and is_our_ssh_hide_mount(post_linux_ssh))
-                ):
-                    _umount_verified_pair(
-                        ops, media0_fd, expected_target, expected_dev, expected_root, expected_fstype, mountinfo_path
+                    if tfd_cur >= 0:
+                        os.close(tfd_cur)
+                if replace_reversed:
+                    # Fordított vagy hibás ID-leképezésű régi csatolás: lecseréljük
+                    rc_um = _umount_verified_pair(
+                        ops,
+                        media0_fd,
+                        expected_target,
+                        expected_dev,
+                        expected_root,
+                        expected_fstype,
+                        mountinfo_path,
+                        expected_lib=expected_lib,
+                        expected_src_shared=src_shared_group,
+                        expected_lib_id=lib_id,
+                        expected_ssh_id=ssh_src_id,
+                        retry_sleep=retry_sleep,
                     )
-                    _err_msg("a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva")
-                    return RC_FAILED
-                return RC_OK
+                    if rc_um != RC_OK:
+                        _err_msg(
+                            f"a Könyvtár régi (hibás ID-leképezésű: {bad_owner[0]}:{bad_owner[1]}) "
+                            "csatolása foglalt – előbb állítsd le az Androidot"
+                        )
+                        return RC_FAILED
+                else:
+                    post_entries = read_mountinfo(mountinfo_path)
+                    post_ssh = find_mount_at(post_entries, expected_ssh_target)
+                    post_linux_ssh = find_mount_at(post_entries, expected_lib + "/" + SSH_HIDE_DIR)
+                    if (
+                        post_ssh is None
+                        or not is_our_ssh_hide_mount(post_ssh)
+                        or (post_linux_ssh is not None and is_our_ssh_hide_mount(post_linux_ssh))
+                    ):
+                        _umount_verified_pair(
+                            ops,
+                            media0_fd,
+                            expected_target,
+                            expected_dev,
+                            expected_root,
+                            expected_fstype,
+                            mountinfo_path,
+                            expected_lib=expected_lib,
+                            expected_src_shared=src_shared_group,
+                            expected_lib_id=lib_id,
+                            expected_ssh_id=ssh_src_id,
+                            retry_sleep=retry_sleep,
+                        )
+                        _err_msg("a Könyvtár/SSH nem rejthető el Androidból – a Könyvtár nincs csatolva")
+                        return RC_FAILED
+                    return RC_OK
 
         # 4. Célmappa biztosítása media0_fd alatt (O_NOFOLLOW + fstat)
         try:
@@ -902,8 +1144,9 @@ def cmd_mount(
             os.close(target_fd)
             target_fd = -1
 
-        # 8. Utólagos ellenőrzés: mount_id + mountinfo + (dev, ino) + nincs Linux oldali SSH-propagáció
+        # 8. Utólagos ellenőrzés: mount_id + mountinfo + (dev, ino) + 1023:1023 gazda + nincs Linux SSH-propagáció
         verify_ok = False
+        bad_owner_after: Optional[tuple[int, int]] = None
         try:
             vfd = os.open(LIBRARY_NAME, _DIR_OPEN_FLAGS, dir_fd=media0_fd)
             try:
@@ -915,8 +1158,12 @@ def cmd_mount(
                 post_lib = find_mount_at(post_entries, expected_target)
                 post_ssh = find_mount_at(post_entries, expected_ssh_target)
                 post_linux_ssh = find_mount_at(post_entries, expected_lib + "/" + SSH_HIDE_DIR)
+                owner_ok = vst.st_uid == MEDIA_RW_UID and vst.st_gid == MEDIA_RW_GID
+                if not owner_ok:
+                    bad_owner_after = (vst.st_uid, vst.st_gid)
                 if (
                     (vst.st_dev, vst.st_ino) == lib_id
+                    and owner_ok
                     and post_lib is not None
                     and is_our_library_mount(post_lib, expected_dev, expected_root, expected_fstype)
                     and post_lib.is_idmapped
@@ -942,13 +1189,219 @@ def cmd_mount(
                 expected_fstype,
                 expected_target,
                 mountinfo_path,
+                expected_lib=expected_lib,
+                expected_src_shared=src_shared_group,
+                expected_lib_id=lib_id,
+                expected_ssh_id=ssh_src_id,
             )
-            _err_msg("a Könyvtár csatolása nem a várt helyre került – leválasztva")
+            if bad_owner_after is not None:
+                _err_msg(
+                    f"a Könyvtár gazdája a csatoláson át {bad_owner_after[0]}:{bad_owner_after[1]} "
+                    f"(várt: {MEDIA_RW_UID}:{MEDIA_RW_GID}) – leválasztva"
+                )
+            else:
+                _err_msg("a Könyvtár csatolása nem a várt helyre került – leválasztva")
             return RC_FAILED
 
         return RC_OK
     finally:
         for fd in (tmpfs_fd, ot_ssh_fd, ot_fd, target_fd, media0_fd, ssh_src_fd, lib_fd, home_fd):
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+
+def _fork_probe_as_media_rw(target_fd: int, probe_name: str) -> tuple[bool, Optional[tuple[int, int]], str]:
+    """Külön folyamatban 1023:1023-ra vált (kiegészítő csoportok nélkül), és O_EXCL fájlt hoz létre."""
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(read_fd)
+            os.setgroups([])
+            os.setgid(MEDIA_RW_GID)
+            os.setuid(MEDIA_RW_UID)
+            if (
+                os.getuid() != MEDIA_RW_UID
+                or os.geteuid() != MEDIA_RW_UID
+                or os.getgid() != MEDIA_RW_GID
+                or os.getegid() != MEDIA_RW_GID
+                or os.getgroups()
+            ):
+                os.write(write_fd, b"E:1:id-drop-failed")
+                os._exit(1)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+            pfd = os.open(probe_name, flags, 0o600, dir_fd=target_fd)
+            try:
+                os.write(pfd, b"ok")
+                st = os.fstat(pfd)
+            finally:
+                os.close(pfd)
+            os.write(write_fd, f"OK:{st.st_dev}:{st.st_ino}".encode("ascii"))
+            os._exit(0)
+        except OSError as e:
+            err_no = e.errno or 0
+            msg = f"E:{err_no}:{os.strerror(err_no)}".encode("utf-8", errors="replace")[:200]
+            with contextlib.suppress(OSError):
+                os.write(write_fd, msg)
+            os._exit(1)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.write(write_fd, b"E:0:unexpected")
+            os._exit(1)
+
+    os.close(write_fd)
+    raw = b""
+    try:
+        while len(raw) < 256:
+            chunk = os.read(read_fd, 256 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
+    finally:
+        os.close(read_fd)
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(pid, 0)
+    text = raw.decode("utf-8", errors="replace").strip()
+    if text.startswith("OK:"):
+        parts = text.split(":")
+        if len(parts) == 3:
+            try:
+                return (True, (int(parts[1]), int(parts[2])), "")
+            except ValueError:
+                pass
+        return (True, None, "")
+    if text.startswith("E:"):
+        parts = text.split(":", 2)
+        return (False, None, parts[2] if len(parts) == 3 else text)
+    return (False, None, "a próba-folyamat váratlanul leállt")
+
+
+def cmd_probe(
+    home: str,
+    uid_u: int,
+    gid_u: int,
+    *,
+    mountinfo_path: str = DEFAULT_MOUNTINFO,
+    probe_runner: Optional[Callable[[int, str], tuple[bool, Optional[tuple[int, int]], str]]] = None,
+) -> int:
+    """Valódi írás-ellenőrzés 1023:1023-ként a csatolt Könyvtárban (Android ébresztése nélkül)."""
+    runner = probe_runner or _fork_probe_as_media_rw
+    canon_home = _validate_home_arg(home)
+    if canon_home is None:
+        _err_msg("a felhasználó home útvonala nem biztonságos – nincs próba")
+        return RC_FAILED
+
+    try:
+        home_fd = _open_abs_dir_nofollow(canon_home)
+    except OSError:
+        _err_msg("a felhasználó home útvonala nem biztonságos (symlink) – nincs próba")
+        return RC_FAILED
+
+    media0_fd = -1
+    lib_fd = -1
+    target_fd = -1
+    try:
+        home_st = os.fstat(home_fd)
+        if not stat.S_ISDIR(home_st.st_mode) or home_st.st_uid not in (uid_u, 0):
+            _err_msg("a felhasználó home mappájának tulajdonosa nem várt – nincs próba")
+            return RC_FAILED
+
+        media0_fd_opt, unsafe = _walk_open_nofollow(home_fd, MEDIA0_COMPONENTS, _media0_owner_ok(uid_u))
+        if unsafe:
+            _err_msg("a Waydroid adatkönyvtár útvonala nem biztonságos (symlink) – nincs próba")
+            return RC_FAILED
+        if media0_fd_opt is None:
+            return RC_ABSENT
+        media0_fd = media0_fd_opt
+
+        expected_lib = canon_home + "/" + LIBRARY_NAME
+        expected_target = canon_home + "/" + "/".join(MEDIA0_COMPONENTS) + "/" + LIBRARY_NAME
+        expected_ssh_target = expected_target + "/" + SSH_HIDE_DIR
+        entries = read_mountinfo(mountinfo_path)
+        src_info = resolve_expected_source(entries, expected_lib)
+        if src_info is None:
+            _err_msg("a Könyvtár forrás csatolási pontja nem található – nincs próba")
+            return RC_FAILED
+        expected_dev, expected_root, expected_fstype, _ = src_info
+
+        existing = find_mount_at(entries, expected_target)
+        if existing is None:
+            return RC_ABSENT
+        if not is_our_library_mount(existing, expected_dev, expected_root, expected_fstype):
+            _err_msg("a csatolási pont idegen csatolás")
+            return RC_FAILED
+        if not existing.is_idmapped:
+            _err_msg("a Könyvtár sima (ID-leképezés nélküli) csatolás, Androidból nem írható")
+            return RC_FAILED
+        ssh_entry = find_mount_at(entries, expected_ssh_target)
+        if ssh_entry is None or not is_our_ssh_hide_mount(ssh_entry):
+            _err_msg("a Könyvtár/SSH nincs biztonságosan elrejtve Androidból")
+            return RC_FAILED
+        linux_ssh = find_mount_at(entries, expected_lib + "/" + SSH_HIDE_DIR)
+        if linux_ssh is not None and is_our_ssh_hide_mount(linux_ssh):
+            _err_msg("a Könyvtár/SSH elrejtése átterjedt Linuxra")
+            return RC_FAILED
+
+        lib_fd_opt, lib_unsafe = _walk_open_nofollow(home_fd, (LIBRARY_NAME,), lambda _i, st: st.st_uid == uid_u)
+        if lib_unsafe or lib_fd_opt is None:
+            _err_msg("a Könyvtár forrásmappája hiányzik vagy nem biztonságos")
+            return RC_FAILED
+        lib_fd = lib_fd_opt
+        lib_st = os.fstat(lib_fd)
+        lib_id = (lib_st.st_dev, lib_st.st_ino)
+
+        try:
+            target_fd = os.open(LIBRARY_NAME, _DIR_OPEN_FLAGS, dir_fd=media0_fd)
+        except OSError:
+            _err_msg("a csatolási pont nem biztonságos (symlink)")
+            return RC_FAILED
+        t_st = os.fstat(target_fd)
+        if (t_st.st_dev, t_st.st_ino) != lib_id:
+            _err_msg("a Könyvtár csatolása nem a várt forrásra mutat")
+            return RC_FAILED
+        if t_st.st_uid != MEDIA_RW_UID or t_st.st_gid != MEDIA_RW_GID:
+            _err_msg(
+                f"a Könyvtár gazdája a csatoláson át {t_st.st_uid}:{t_st.st_gid} "
+                f"(várt: {MEDIA_RW_UID}:{MEDIA_RW_GID})"
+            )
+            return RC_FAILED
+
+        probe_name = f".pth-probe-{os.getpid()}-{secrets.token_hex(8)}"
+        try:
+            ok, file_id, err_txt = runner(target_fd, probe_name)
+            if not ok:
+                _err_msg(f"a Könyvtár nem írható 1023:1023-ként ({err_txt})")
+                return RC_FAILED
+            try:
+                lst = os.stat(probe_name, dir_fd=lib_fd, follow_symlinks=False)
+            except OSError as e:
+                _err_msg(f"a próbafájl nem található Linux oldalon ({os.strerror(e.errno or 0)})")
+                return RC_FAILED
+            if not stat.S_ISREG(lst.st_mode):
+                _err_msg("a próbafájl Linux oldalon nem szabályos fájl")
+                return RC_FAILED
+            if file_id is not None and (lst.st_dev, lst.st_ino) != file_id:
+                _err_msg("a próbafájl Linux oldali inode-ja nem egyezik")
+                return RC_FAILED
+            if lst.st_uid != uid_u or lst.st_gid != gid_u:
+                _err_msg(
+                    f"a próbafájl tulajdonosa Linux oldalon {lst.st_uid}:{lst.st_gid} "
+                    f"(várt: {uid_u}:{gid_u})"
+                )
+                return RC_FAILED
+            return RC_OK
+        finally:
+            try:
+                chk = os.stat(probe_name, dir_fd=lib_fd, follow_symlinks=False)
+                if stat.S_ISREG(chk.st_mode):
+                    os.unlink(probe_name, dir_fd=lib_fd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                _err_msg("figyelem: a próbafájl törlése sikertelen")
+    finally:
+        for fd in (target_fd, lib_fd, media0_fd, home_fd):
             if fd >= 0:
                 with contextlib.suppress(OSError):
                     os.close(fd)
@@ -960,6 +1413,7 @@ def cmd_umount(
     *,
     mountinfo_path: str = DEFAULT_MOUNTINFO,
     ops: Optional[MountOps] = None,
+    retry_sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     ops = ops or MountOps()
     canon_home = _validate_home_arg(home)
@@ -994,10 +1448,39 @@ def cmd_umount(
         if src_info is None:
             _err_msg("a Könyvtár forrás csatolási pontja nem található – nincs leválasztás")
             return RC_FAILED
-        expected_dev, expected_root, expected_fstype, _ = src_info
+        expected_dev, expected_root, expected_fstype, src_shared_group = src_info
+
+        # Opcionális inode-referencia a visszazárás ellenőrzéséhez (hiánya nem akadályozza a leválasztást)
+        expected_lib_id: Optional[tuple[int, int]] = None
+        expected_ssh_id: Optional[tuple[int, int]] = None
+        lfd, l_unsafe = _walk_open_nofollow(home_fd, (LIBRARY_NAME,), lambda _i, st: st.st_uid == uid_u)
+        if not l_unsafe and lfd is not None:
+            try:
+                lst = os.fstat(lfd)
+                expected_lib_id = (lst.st_dev, lst.st_ino)
+                sfd, s_unsafe = _walk_open_nofollow(lfd, (SSH_HIDE_DIR,), lambda _i, st: st.st_uid == uid_u)
+                if not s_unsafe and sfd is not None:
+                    try:
+                        sst = os.fstat(sfd)
+                        expected_ssh_id = (sst.st_dev, sst.st_ino)
+                    finally:
+                        os.close(sfd)
+            finally:
+                os.close(lfd)
 
         return _umount_verified_pair(
-            ops, media0_fd, expected_target, expected_dev, expected_root, expected_fstype, mountinfo_path
+            ops,
+            media0_fd,
+            expected_target,
+            expected_dev,
+            expected_root,
+            expected_fstype,
+            mountinfo_path,
+            expected_lib=expected_lib,
+            expected_src_shared=src_shared_group,
+            expected_lib_id=expected_lib_id,
+            expected_ssh_id=expected_ssh_id,
+            retry_sleep=retry_sleep,
         )
     finally:
         if media0_fd >= 0:
@@ -1007,7 +1490,7 @@ def cmd_umount(
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Biztonságos Könyvtár csatolás Androidhoz")
-    p.add_argument("action", choices=("mount", "umount"))
+    p.add_argument("action", choices=("mount", "umount", "probe"))
     p.add_argument("--user", required=True)
     p.add_argument("--home", required=True)
     p.add_argument("--uid", required=True, type=int)
@@ -1026,6 +1509,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return RC_ERROR
     if args.action == "mount":
         return cmd_mount(args.home, args.uid, args.gid, mountinfo_path=args.mountinfo)
+    if args.action == "probe":
+        return cmd_probe(args.home, args.uid, args.gid, mountinfo_path=args.mountinfo)
     return cmd_umount(args.home, args.uid, mountinfo_path=args.mountinfo)
 
 

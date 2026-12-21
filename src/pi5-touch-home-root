@@ -41,6 +41,7 @@
 #   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
 #                                                    (az SSH almappa Androidból rejtett: üres, csak olvasható)
 #   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
+#   pi5-touch-home-root android-library-probe [USER] Csatolt Könyvtár írás-ellenőrzése 1023:1023-ként
 #   pi5-touch-home-root android-app-enable PKG [U]   Letiltott Android app visszakapcsolása (pm enable)
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
@@ -856,6 +857,17 @@ android_umount_library() {
         return 2
     fi
     python3 "$LIB_MOUNT_HELPER" umount --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --mountinfo "$MOUNTINFO"
+}
+
+android_probe_library() {
+    local u="$1" uh="$2" uid_u gid_u
+    uid_u="$(id -u "$u" 2>/dev/null)" || return 1
+    gid_u="$(id -g "$u" 2>/dev/null)" || return 1
+    if [ ! -f "$LIB_MOUNT_HELPER" ] || [ -L "$LIB_MOUNT_HELPER" ]; then
+        echo "hiányzik a biztonságos Könyvtár-csatoló segéd" >&2
+        return 2
+    fi
+    python3 "$LIB_MOUNT_HELPER" probe --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --mountinfo "$MOUNTINFO"
 }
 
 android_fw_apply() {
@@ -2900,6 +2912,12 @@ android-umount)
     UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
     android_umount_library "$U_MNT" "$UH_MNT"
     ;;
+android-library-probe)
+    [ "$#" -le 2 ] || exit 64
+    U_MNT="$(resolve_target_user "${2:-}")" || exit $?
+    UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
+    android_probe_library "$U_MNT" "$UH_MNT"
+    ;;
 android-app-enable|android-app-disable)
     [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
     PKG="${2:-}"
@@ -3191,7 +3209,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

@@ -722,6 +722,29 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
                     err "Az Androidban nincs internetkapcsolat ($WD_NET)"
                     ;;
             esac
+            LIB_MNT_TGT="$H/.local/share/waydroid/data/media/0/Könyvtár"
+            LIB_MOUNTED=0
+            if [ -r /proc/self/mountinfo ] && awk -v w="$LIB_MNT_TGT" '{
+                m = $5; gsub(/\\040/, " ", m); gsub(/\\011/, "\t", m); gsub(/\\012/, "\n", m)
+                gsub(/\\134/, "\\\\", m); if (m == w) f = 1
+            } END { exit !f }' /proc/self/mountinfo 2>/dev/null; then
+                LIB_MOUNTED=1
+            fi
+            if [ "$LIB_MOUNTED" = 1 ]; then
+                if [ "$(id -u)" -eq 0 ]; then
+                    LIB_PROBE_OUT="$("$APP/pi5-touch-home-root" android-library-probe "$U" 2>&1)"; LIB_PROBE_RC=$?
+                else
+                    LIB_PROBE_OUT="$("${SUDO_N[@]}" "$APP/pi5-touch-home-root" android-library-probe "$U" 2>&1)"; LIB_PROBE_RC=$?
+                fi
+                LIB_PROBE_OUT="$(printf '%s\n' "$LIB_PROBE_OUT" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+                case "$LIB_PROBE_RC" in
+                    0)  ok "Android (Waydroid) Könyvtár csatolás írható (1023:1023) és az SSH rejtve" ;;
+                    10) info "Android (Waydroid) Könyvtár nincs csatolva" ;;
+                    *)  err "Android (Waydroid) Könyvtár írás-ellenőrzés sikertelen (${LIB_PROBE_OUT:-rc=$LIB_PROBE_RC})" ;;
+                esac
+            else
+                info "Android (Waydroid) Könyvtár jelenleg nincs csatolva"
+            fi
         fi
         if [ -f /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf ] &&
            grep -q 'waydroid-bin' /etc/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf 2>/dev/null; then

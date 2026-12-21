@@ -63,6 +63,7 @@ echo "== 4.3 Könyvtár/SSH: biztonságos, fájlleíró-alapú elrejtés (B-01: 
 check "[ -f '$S/library_mount.py' ] && grep -q 'LIB_MOUNT_HELPER=' '$ROOT'" "pi5-touch-home-root a library_mount.py segédet hívja"
 check "! sed -n '/^android_mount_library() {/,/^}/p' '$ROOT' | grep -qE 'mount --bind|bindfs|umount -l'" "android_mount_library-ben nincs útvonal-alapú mount/bindfs/umount -l"
 check "! sed -n '/^android_umount_library() {/,/^}/p' '$ROOT' | grep -qE 'umount -l'" "android_umount_library-ben nincs umount -l"
+check "grep -q 'android-library-probe)' '$ROOT' && grep -q 'android_probe_library' '$S/pi5-touch-home-root' && grep -q 'android-library-probe' '$S/pi5-touch-home-check'" "android-library-probe: fix paraméteres root segéd és check hívás"
 check "grep -q 'O_NOFOLLOW' '$S/library_mount.py' && grep -q 'UMOUNT_NOFOLLOW' '$S/library_mount.py' && grep -q 'MOUNT_ATTR_IDMAP' '$S/library_mount.py' && grep -q 'MS_PRIVATE' '$S/library_mount.py'" "library_mount.py: O_NOFOLLOW, UMOUNT_NOFOLLOW, MOUNT_ATTR_IDMAP, MS_PRIVATE"
 check "python3 -c 'import ast, sys; s=open(sys.argv[1]).read(); t=ast.parse(s); names=[n.id for n in ast.walk(t) if isinstance(n, ast.Name)]+[n.attr for n in ast.walk(t) if isinstance(n, ast.Attribute)]; assert \"MNT_DETACH\" not in names and \"bindfs\" not in names' '$S/library_mount.py'" "library_mount.py: nincs MNT_DETACH / bindfs hívás a kódban"
 check "grep -q 'library_mount.py' '$R/config.sh' && grep -q 'library_mount.py' '$S/pi5-touch-home-check'" "library_mount.py a config.sh-ban és a check-ben is szerepel"
