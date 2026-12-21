@@ -685,7 +685,7 @@ def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex="#17222f",
     """
     if not isinstance(pair, dict) or not pair.get("id"):
         return ""
-    if os.environ.get("PTH_TEST") or (not os.environ.get("WAYLAND_DISPLAY") and capture_win_fn is None):
+    if capture_win_fn is None and (os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY")):
         return ""
     pid = str(pair["id"])
     k = pair_thumb_key(pid)

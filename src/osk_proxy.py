@@ -167,7 +167,7 @@ def nullify_surface_attach(pkt):
     buffer azonosítóját 0-ra írjuk, így a Wayland `new_id` sorrend megmarad, de
     egyetlen pixel sem jelenik meg a `labwc`-n."""
     if len(pkt) >= 12:
-        oid, sop = struct.unpack_from("<II", pkt, 0)
+        _oid, sop = struct.unpack_from("<II", pkt, 0)
         op = sop & 0xFFFF
         if op == WL_SURFACE_ATTACH:
             return pkt[:8] + struct.pack("<I", 0) + pkt[12:]

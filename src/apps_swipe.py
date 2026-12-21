@@ -17,16 +17,12 @@ import time
 try:
     import gi
     gi.require_version("Gtk", "4.0")
-    gi.require_version("Gdk", "4.0")
-    from gi.repository import Gdk, GLib, Gtk  # noqa: E402
-    import design as pth_design  # noqa: E402
+    from gi.repository import GLib, Gtk  # noqa: E402
     import ds as pth_ds  # noqa: E402
     import event_log as pth_event_log  # noqa: E402
 except Exception:  # pragma: no cover - unit tesztek GTK nélkül
-    Gdk = None
     GLib = None
     Gtk = None
-    pth_design = None
     pth_ds = None
     pth_event_log = None
 
@@ -367,7 +363,7 @@ class AppsSwipeController:
                 switch=bool(switch), target=target_page,
             )
         if not self._animations_on():
-            self._finish_commit(target_page, switch=switch, instant=True)
+            self._finish_commit(target_page, switch=switch)
             return
         cur_y = self._offset_y if self._offset_y is not None else (0.0 if d == "down" else self._height)
         end_y = 0.0 if target_page == "apps" else self._height
@@ -382,7 +378,7 @@ class AppsSwipeController:
             if self._animations_on():
                 self._start_settle(cur_y, end_y, stay_page, switch=False)
             else:
-                self._finish_commit(stay_page, switch=False, instant=True)
+                self._finish_commit(stay_page, switch=False)
         self._active_dir = None
         self._locked = False
         self._cancelled = False
@@ -391,7 +387,7 @@ class AppsSwipeController:
         self._stop_anim()
         apps_w = getattr(getattr(self.app, "apps_page", None), "widget", None)
         if apps_w is None:
-            self._finish_commit(target_page, switch=switch, instant=True)
+            self._finish_commit(target_page, switch=switch)
             return
         self._anim_from = float(from_y)
         self._anim_to = float(to_y)
@@ -405,7 +401,7 @@ class AppsSwipeController:
             t = elapsed / self._anim_dur
             if t >= 1.0:
                 self._anim_tick_id = 0
-                self._finish_commit(self._anim_target_page, switch=self._anim_switch, instant=True)
+                self._finish_commit(self._anim_target_page, switch=self._anim_switch)
                 return GLib.SOURCE_REMOVE
             e = ease_out_cubic(t)
             self._set_offset(self._anim_from + (self._anim_to - self._anim_from) * e)
@@ -413,7 +409,7 @@ class AppsSwipeController:
 
         self._anim_tick_id = apps_w.add_tick_callback(_tick)
 
-    def _finish_commit(self, target_page, switch, instant=True):
+    def _finish_commit(self, target_page, switch):
         self._set_offset(None)
         ap = getattr(self.app, "apps_page", None)
         st = getattr(self.app, "stack", None)
