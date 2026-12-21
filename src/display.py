@@ -800,10 +800,26 @@ def sync_android_density(async_if_stopped=False):
         run(cmd, 15)
 
 
+def _mark_planned_launcher_restart():
+    """Rövid életű jelzőfájl a launcher őrzőnek, hogy a tervezett újraindítás ne számítson összeomlásnak."""
+    cache_base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    d = os.path.join(cache_base, "pi5-touch-home")
+    marker = os.path.join(d, "launcher-planned-restart")
+    try:
+        os.makedirs(d, exist_ok=True)
+        tmp = f"{marker}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(f"{int(time.time())}\n")
+        os.replace(tmp, marker)
+    except OSError:
+        pass
+
+
 def restart_panels():
     """A waybar és a launcher újraindul (az autostart hurkai újraindítják)."""
     if os.environ.get("PTH_TEST"):
         return
+    _mark_planned_launcher_restart()
     uid = str(os.getuid())
     run(["pkill", "-u", uid, "-x", "waybar"], 5)
     run(["pkill", "-u", uid, "-f", r"waybar_nav\.py watch"], 5)

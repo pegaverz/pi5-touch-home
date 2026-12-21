@@ -194,10 +194,35 @@ def _root_container_state():
     return None
 
 
-def is_deleting():
-    """Igaz, ha az Android törlése folyamatban van (vagy félbeszakadt áramszünet miatt)."""
+def delete_state():
+    """'none' | 'running' | 'interrupted' az android-deleting jelzőfájl és PID alapján."""
     p = os.environ.get("PTH_ANDROID_DELETING", ANDROID_DELETING)
-    return bool(p and os.path.isfile(p))
+    if not p or not os.path.isfile(p):
+        return "none"
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            first = (f.readline() or "").strip()
+    except OSError:
+        return "interrupted"
+    if first.isdigit():
+        try:
+            import android_setup as _as
+            if _as.is_pid_alive(int(first), ("pi5-touch-home-root", "android_setup", "android-delete")):
+                return "running"
+            return "interrupted"
+        except Exception:  # noqa: BLE001
+            return "running"
+    return "interrupted"
+
+
+def is_deleting():
+    """Igaz, ha az Android törlése éppen valóban fut."""
+    return delete_state() == "running"
+
+
+def is_delete_interrupted():
+    """Igaz, ha egy korábbi Android-törlés félbeszakadt (pl. áramszünet)."""
+    return delete_state() == "interrupted"
 
 
 def is_initializing():
@@ -212,12 +237,19 @@ def is_initializing():
 
 
 def init_status_info():
-    """Visszaadja az android-init.status JSON tartalmát (vagy None)."""
+    """Visszaadja az android-init.status JSON tartalmát (vagy None).
+    Ha az állapotfájl futást jelez, de a PID már nem él, végleges hibává alakítja."""
     p = os.environ.get("PTH_ANDROID_INIT_STATUS", ANDROID_INIT_STATUS)
     try:
         with open(p, encoding="utf-8") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else None
+        if not isinstance(d, dict):
+            return None
+        try:
+            import android_setup as _as
+            return _as.effective_status(d)
+        except Exception:  # noqa: BLE001
+            return d
     except (OSError, ValueError):
         return None
 
@@ -373,7 +405,7 @@ def is_package_installed(pkg, home_dir=None):
 def tile_availability(pkg, home_dir=None):
     """Android-csempe állapota: (state, subtitle).
     state: 'ready' | 'missing_app' | 'initializing' | 'not_installed'."""
-    if is_deleting():
+    if delete_state() in ("running", "interrupted"):
         return "not_installed", "Nincs Android"
     if is_initializing():
         return "initializing", "Android készül…"
@@ -394,7 +426,7 @@ def open_play_store_page(pkg, timeout=DEFAULT_TIMEOUT):
     ok, msg = start_session_and_wait(timeout=timeout)
     if not ok:
         return False, msg
-    rc, _out, err = _run(["waydroid", "app", "intent", f"market://details?id={p}"], timeout=15)
+    rc, _out, err = _run(["waydroid", "app", "intent", "android.intent.action.VIEW", f"market://details?id={p}"], timeout=15)
     if rc == 0:
         return True, "Play Áruház megnyitva"
     # Tartalék: sima Play Áruház indítás
@@ -408,8 +440,11 @@ def detailed_status():
     'waydroid status' csak tartalék; annak időtúllépése vagy hibája telepített
     rendszernél 'unknown' (nem 'not_installed'), csak az explicit „not initialized”
     szöveg jelent telepítetlen állapotot."""
-    if is_deleting():
+    ds_st = delete_state()
+    if ds_st == "running":
         return "deleting"
+    if ds_st == "interrupted":
+        return "delete_interrupted"
     if not is_installed():
         return "initializing" if is_initializing() else "not_installed"
     if not container_active():
@@ -1108,6 +1143,10 @@ def wait_app_visual_ready(
     last_health_check = t_start
     last_drawn_check = None
     drawn_interval = max(0.05, float(drawn_check_interval_s))
+    last_fix_ts = None
+    fix_attempts = 0
+    max_fix_attempts = 6
+    fix_retry_interval_s = 1.5
 
     # Tartós Wayland toplevel-kapcsolat a ciklus idejére (ha nem mockolt a list_windows)
     list_fn = pth_toplevels.list_windows
@@ -1130,7 +1169,6 @@ def wait_app_visual_ready(
                 pass
             wl_cli = None
 
-    fix_sent = False
     try:
         while True:
             if cancel_ev is not None and cancel_ev.is_set():
@@ -1180,10 +1218,12 @@ def wait_app_visual_ready(
                     size_ok = True
                 elif (
                     not require_fullscreen
-                    and not fix_sent
+                    and fix_attempts < max_fix_attempts
                     and (time.monotonic() - t_start) >= 0.55
+                    and (last_fix_ts is None or (time.monotonic() - last_fix_ts) >= fix_retry_interval_s)
                 ):
-                    fix_sent = True
+                    last_fix_ts = time.monotonic()
+                    fix_attempts += 1
                     restore_window_mode(app_id=aid)
 
             now = time.monotonic()
@@ -1312,7 +1352,9 @@ def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_afte
     aid = str(app_id or "").strip() or None
     t0 = time.monotonic()
     deadline = t0 + max(0.2, float(wait_s))
-    fix_sent = False
+    last_fix_ts = None
+    fix_attempts = 0
+    max_fix_attempts = 4
     while time.monotonic() < deadline:
         try:
             wins = pth_toplevels.list_windows()
@@ -1341,8 +1383,15 @@ def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_afte
             sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
         if sz is not None and abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
             return True
-        if sz is not None and not fix_sent and (time.monotonic() - t0) >= float(retry_after_s):
-            fix_sent = True
+        now_m = time.monotonic()
+        if (
+            sz is not None
+            and fix_attempts < max_fix_attempts
+            and (now_m - t0) >= float(retry_after_s)
+            and (last_fix_ts is None or (now_m - last_fix_ts) >= 0.9)
+        ):
+            last_fix_ts = now_m
+            fix_attempts += 1
             restore_window_mode(app_id=cur_aid)
         time.sleep(0.05)
     return False
