@@ -46,6 +46,7 @@ android_setup.write_status(
 PY
 }
 
+# shellcheck disable=SC2329  # trap EXIT hívja közvetve
 on_unexpected_exit() {
     local rc=$?
     [ "$rc" -eq 0 ] && return 0
@@ -200,6 +201,42 @@ fi
 
 log "Android képfájlok megvannak, rendszerbeállítások alkalmazása…"
 write_status "running" "configure" "" "Android rendszerbeállítások alkalmazása…"
+
+# A saját letöltő (android_setup.py) csak a képfájlokat és a waydroid.cfg-t hozza létre;
+# a konténer mappáit (rootfs, overlay, lxc/waydroid/config, waydroid_base.prop) a Waydroid
+# saját segédfüggvényeivel hozzuk létre hálózat és újraletöltés nélkül.
+if [ ! -d "$WD_DIR/rootfs" ] || [ ! -f "$WD_DIR/lxc/waydroid/config" ] || [ ! -f "$WD_DIR/waydroid_base.prop" ]; then
+    log "Waydroid konténer-beállítások létrehozása (offline)…"
+    python3 - "$WD_DIR" <<'PY' >> "$LOG" 2>&1 || true
+import os, sys, types
+sys.path.insert(0, "/usr/lib/waydroid")
+import tools.config
+from tools import helpers
+
+wd = sys.argv[1]
+tools.config.defaults["work"] = wd
+args = types.SimpleNamespace(
+    config=os.path.join(wd, "waydroid.cfg"),
+    images_path=os.path.join(wd, "images"),
+    force=False,
+    system_type="GAPPS",
+    vendor_type="MAINLINE",
+    arch=helpers.arch.host(),
+)
+cfg = tools.config.load(args)
+if "waydroid" in cfg:
+    args.images_path = cfg["waydroid"].get("images_path", args.images_path)
+    args.vendor_type = cfg["waydroid"].get("vendor_type", args.vendor_type)
+    args.arch = cfg["waydroid"].get("arch", args.arch)
+for sub in ("rootfs", "overlay", "overlay/vendor", "overlay_rw", "overlay_rw/system", "overlay_rw/vendor"):
+    os.makedirs(os.path.join(wd, sub), exist_ok=True)
+helpers.drivers.probeAshmemDriver(args)
+helpers.lxc.setup_host_perms(args)
+helpers.lxc.set_lxc_config(args)
+helpers.lxc.make_base_props(args)
+print("Waydroid offline init OK")
+PY
+fi
 
 date +%F > "$STATE/android"
 chmod 644 "$STATE/android"

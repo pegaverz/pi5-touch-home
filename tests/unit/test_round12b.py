@@ -190,6 +190,8 @@ class TestAndroidModalRealLauncherShape(unittest.TestCase):
             import gi
             gi.require_version("Gtk", "4.0")
             from gi.repository import Gtk
+            if not Gtk.init_check():
+                self.skipTest("nincs GTK4 kijelző")
             import importlib.util
             import sys as _sys
             import ds
