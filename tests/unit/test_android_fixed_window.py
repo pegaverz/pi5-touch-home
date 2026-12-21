@@ -118,28 +118,26 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
                 self.calls.append((wid, on))
                 return True
 
-        with tempfile.TemporaryDirectory() as d:
-            old_test = os.environ.get("PTH_TEST")
-            os.environ.pop("PTH_TEST", None)
-            prep_calls = []
-            rest_calls = []
-            orig_prep = android.prepare_fullscreen_geometry
-            orig_rest = android.restore_window_mode
-            android.prepare_fullscreen_geometry = lambda wait_s=0.4, app_id=None: prep_calls.append(wait_s) or True
-            android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
-            try:
-                cli = DummyCli()
-                win = {"id": 7, "app_id": "waydroid.com.android.vending"}
-                self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
-                self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
-                self.assertEqual(cli.calls, [(7, True), (7, False)])
-                self.assertEqual(prep_calls, [0.4])
-                self.assertEqual(rest_calls, [True])
-            finally:
-                android.prepare_fullscreen_geometry = orig_prep
-                android.restore_window_mode = orig_rest
-                if old_test is not None:
-                    os.environ["PTH_TEST"] = old_test
+        old_test = os.environ.pop("PTH_TEST", None)
+        prep_calls = []
+        rest_calls = []
+        orig_prep = android.prepare_fullscreen_geometry
+        orig_rest = android.restore_window_mode
+        android.prepare_fullscreen_geometry = lambda wait_s=0.4, app_id=None: prep_calls.append(wait_s) or True
+        android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
+        try:
+            cli = DummyCli()
+            win = {"id": 7, "app_id": "waydroid.com.android.vending"}
+            self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
+            self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
+            self.assertEqual(cli.calls, [(7, True), (7, False)])
+            self.assertEqual(prep_calls, [0.4])
+            self.assertEqual(rest_calls, [True])
+        finally:
+            android.prepare_fullscreen_geometry = orig_prep
+            android.restore_window_mode = orig_rest
+            if old_test is not None:
+                os.environ["PTH_TEST"] = old_test
 
     def test_nav_exit_fullscreen_restores_fixed_window(self):
         with tempfile.TemporaryDirectory() as d:

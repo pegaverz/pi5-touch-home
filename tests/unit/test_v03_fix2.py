@@ -10,7 +10,6 @@ import android
 import chromium_pwa
 import display
 import fullscreen_watch
-import splitter
 import toplevels
 import waydroid_input
 
