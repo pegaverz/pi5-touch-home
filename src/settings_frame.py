@@ -802,8 +802,9 @@ class SettingsFrame:
                                           self._nav_align_set)
         cell.append(self.nav_align_choice.widget)
         cell.append(ds.text(
-            "A Vissza, Kezdőlap, Appváltó és Billentyűzet gombok helyzete az alsó sávban; "
-            "a Bezárás és Gyorsbeállítások mindig a másik szélre kerül.", ("ds-row-sub",)))
+            "A Vissza, Kezdőlap és Appváltó gombok helyzete az alsó sávban; "
+            "a Bezárás, Billentyűzet és Gyorsbeállítások mindig a másik szélre kerülnek.",
+            ("ds-row-sub",)))
         plate.append(cell)
 
         plate = page.section("Animációk")
