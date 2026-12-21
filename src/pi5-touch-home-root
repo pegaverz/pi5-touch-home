@@ -895,9 +895,18 @@ android_mount_library() {
                 sleep 0.2
             done
             if [ "$vis_ok" != 1 ]; then
+                local vdiag
+                # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+                vdiag="$(android_attach_sh '
+dm=0; [ -d /data/media/0/Könyvtár/Zene ] && dm=1
+pt=0; [ -d /mnt/pass_through/0/emulated/0/Könyvtár/Zene ] && pt=1
+st=0; [ -d /storage/emulated/0/Könyvtár/Zene ] && st=1
+md="$(grep -E " (/data|/mnt/pass_through/0/emulated|/storage/emulated) " /proc/self/mountinfo 2>/dev/null | tr "\n" ";" | cut -c1-260)"
+printf "dm=%s pt=%s st=%s mnt=[%s]" "$dm" "$pt" "$st" "$md"
+' 2>/dev/null || true)"
                 android_umount_library "$u" "$uh" >/dev/null 2>&1 || true
                 android_library_status failed
-                echo "a Könyvtár csatolása nem látszik a futó Androidban (/storage/emulated/0) – leválasztva" >&2
+                echo "a Könyvtár csatolása nem látszik a futó Androidban (/storage/emulated/0) – leválasztva (${vdiag:-nincs adat})" >&2
                 return 2
             fi
             android_library_status ok
