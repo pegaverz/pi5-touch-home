@@ -6,7 +6,8 @@ import types
 import unittest
 from unittest import mock
 
-SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+import _helpers
+SRC = _helpers.SRC
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 os.environ.setdefault("PTH_TEST", "1")
@@ -155,7 +156,8 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
             ],
         )
         ctrl = navigation.NavigationController(fake_app)
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch("osk_proxy.read_osk_shown_state", return_value=None):
             os.environ.pop("PTH_TEST", None)
             with mock.patch.object(navigation.pth_thumbs, "capture_window") as m_cap:
                 res = ctrl._capture_fg_thumb(sync=True)
@@ -178,11 +180,12 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
             _set_osk_visible_helper=lambda on: calls.append(on),
         )
         ctrl = navigation.NavigationController(fake_app)
-        self.assertTrue(ctrl._hide_osk_if_open())
-        self.assertEqual(calls, [False])
-        fake_app._osk_visible = False
-        self.assertFalse(ctrl._hide_osk_if_open())
-        self.assertEqual(calls, [False])
+        with mock.patch("osk_proxy.read_osk_shown_state", return_value=None):
+            self.assertTrue(ctrl._hide_osk_if_open())
+            self.assertEqual(calls, [False])
+            fake_app._osk_visible = False
+            self.assertFalse(ctrl._hide_osk_if_open())
+            self.assertEqual(calls, [False])
 
     def test_minimize_active_does_not_hide_osk_before_cover(self):
         with open(os.path.join(SRC, "navigation.py"), encoding="utf-8") as f:
@@ -212,7 +215,8 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
             ],
         )
         ctrl = navigation.NavigationController(fake_app)
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch("osk_proxy.read_osk_shown_state", return_value=None):
             os.environ.pop("PTH_TEST", None)
             with mock.patch.object(navigation.pth_thumbs, "capture_window") as m_cap:
                 self.assertEqual(ctrl._capture_fg_thumb(sync=True), "")
@@ -229,7 +233,8 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
             ],
         )
         ctrl = navigation.NavigationController(fake_app)
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch("osk_proxy.read_osk_shown_state", return_value=None):
             os.environ.pop("PTH_TEST", None)
             with mock.patch.object(osk_proxy, "read_osk_shown_state", return_value=False):
                 with mock.patch.object(navigation.pth_thumbs, "capture_window", return_value="/tmp/chr.png") as m_cap:

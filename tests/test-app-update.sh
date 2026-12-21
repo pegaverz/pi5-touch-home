@@ -204,7 +204,8 @@ python3 - "$SRC_ROOT" "$FAKE_OPT/VERSION" "$T/app-update.json" "$DEV_SHA" <<'PY'
 import base64, http.server, json, os, socketserver, sys, threading
 src_root, ver_file, cache_file, dev_sha = sys.argv[1:5]
 os.environ["PTH_GITHUB_ETAG_FILE"] = os.path.join(os.path.dirname(cache_file), "github-etag.json")
-os.environ["PTH_APP_INSTALLED_FILE"] = os.path.join(os.path.dirname(cache_file), "app-installed-none")
+os.environ["PTH_APP_INSTALLED"] = os.path.join(os.path.dirname(cache_file), "app-installed-none")
+os.environ["PTH_APP_INSTALLED_FILE"] = os.environ["PTH_APP_INSTALLED"]
 sys.path.insert(0, src_root)
 import app_update
 
