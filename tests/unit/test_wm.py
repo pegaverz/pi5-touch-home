@@ -139,8 +139,9 @@ class TestWmTemplates(unittest.TestCase):
             return [a.get("name") for a in c.iter("action")]
         self.assertIn("ToggleFullscreen", acts(self._ctx("Shade")))
         half = self._ctx("AllDesktops")
-        self.assertEqual(acts(half), ["Execute"])
-        self.assertIn("splitter.py split", half.find(".//action").get("command"))
+        self.assertEqual(acts(half), ["If", "None", "Execute"])
+        exec_act = next(a for a in half.iter("action") if a.get("name") == "Execute")
+        self.assertIn("splitter.py split", exec_act.get("command"))
         self.assertEqual(set(acts(self._ctx("WindowMenu"))), {"None"})
         self.assertIn("ShowMenu", acts(self._ctx("Icon")))
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő

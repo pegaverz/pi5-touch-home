@@ -129,7 +129,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | `toast` / `toast_out` | 160 / 150 ms | rendszer-pirula (toast) beúszása / elhalványulása |
 | `home_in` | 220 ms | Kezdőlap csempék és kártyák első finom megjelenése (25 ms lépcsőzéssel, egyszer) |
 | `press` | 90 ms | egységes gombnyomás-effekt (gombok `scale(0.96)`, csempék `0.94`, sorok `0.99`) |
-| `splash_in` / `splash_fade` | 150 / 180 ms | Android indítókép (`Layer.OVERLAY`) beúszása és elhalványulása a kész ablak + fejléc fölül |
+| `splash_in` / `splash_fade` | 150 / 180 ms | Egységes app-indítókép (`Layer.OVERLAY`: Linux, Chromium, webapp, Android) beúszása és elhalványulása; valódi indításnál (`launch`, `switch`) kikapcsolt animációnál is min. 500 ms, előhozásnál azonnali; Linux időkorlát 15 mp |
 
 Görbék (`design.EASING`): `out` = `cubic-bezier(0.22, 1, 0.36, 1)` (nyitás / beúszás), `in` = `cubic-bezier(0.4, 0, 1, 1)` (zárás / eltűnés), `in_out` = `cubic-bezier(0.4, 0, 0.2, 1)` (gombnyomás / állapotváltás). Kizárólag GPU-kompozitált tulajdonságokat (`opacity`, `transform`, `background-color`) animálunk.
 
@@ -723,9 +723,9 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
 
 ### 5. lépcső – Osztó és kártyás Appváltó (v0.3, C + D)
 
-**Osztó (`src/splitter.py`).** A `▭` (vagy az ablakmenü *Osztott nézet* pontja) a két legutóbbi
-ablakot egymás mellé teszi, közéjük `DIV_DP = 24 dp` széles fogantyút (`wm_bg` sáv, `wm_dim`
-pirula, húzás közben `accent_mark`). Húzás a legközelebbi arányra pattan: `30 / 50 / 70 %`;
+**Osztó (`src/splitter.py`).** A `▭` (vagy az ablakmenü *Osztott nézet*, illetve két Linux ablak *Bal / Jobb oldali félre* tétele) a két legutóbbi
+Linux / böngésző ablakot egymás mellé teszi, közéjük `DIV_DP = 24 dp` széles fogantyút (`wm_bg` sáv, `wm_dim`
+pirula, húzás közben `accent_mark`). Egyetlen félre tett ablaknál elválasztó nem készül; rendszer-kérdésablakok (`xdg-desktop-portal`, `polkit`, `gcr-prompter`, `pinentry` stb.) és `parent`-es párbeszédablakok nem szüntetik meg az osztást, és fejlécükön a Bezárás kivételével a többi gomb tétlen; az elválasztó húzása vagy érintése után az előtte aktív app kapja vissza a fókuszt. *(A képernyőszélre húzás a `labwc 0.20.2`-ben nem figyelhető meg megbízhatóan pozíció- vagy snap-esemény hiányában.)* Húzás a legközelebbi arányra pattan: `30 / 50 / 70 %`;
 duplakopp (< 0,45 mp) = a két oldal cseréje. Az elhelyezés labwc-billentyűparancsokkal megy
 (`UnMaximize` + `ResizeTo` + `MoveTo` a fókuszban lévő ablakra, `display.split_keybinds_xml()`),
 mert a Pi-n nincs `gtk-layer-shell`, és új csomagot nem telepítünk. Az osztó `AlwaysOnTop`
