@@ -741,6 +741,15 @@ class NavigationController:
         self.persist_state()
 
     def _is_osk_visible(self):
+        # Elsőként a proxy valódi láthatósági állapotát nézzük (visszatartott / auto-fókusz
+        # billentyűzetnél a D-Bus Visible=true, de a képernyőn nincs semmi!).
+        try:
+            import osk_proxy as pth_osk_proxy
+            shown = pth_osk_proxy.read_osk_shown_state()
+            if shown is not None:
+                return bool(shown)
+        except Exception:
+            pass
         return bool(getattr(self.app, "_osk_visible", False))
 
     def _is_osk_settling(self, grace_s=0.6):
@@ -751,7 +760,8 @@ class NavigationController:
         return (time.monotonic() - closed_at) < float(grace_s)
 
     def _hide_osk_if_open(self):
-        if not self._is_osk_visible():
+        dbus_vis = bool(getattr(self.app, "_osk_dbus_visible", False))
+        if not self._is_osk_visible() and not dbus_vis:
             return False
         if hasattr(self.app, "_set_osk_visible_helper"):
             self.app._set_osk_visible_helper(False)
@@ -957,6 +967,7 @@ class NavigationController:
             preview_path=pv_path,
             has_header=False,
             full_cover=False,
+            is_pair=True,
             action=f"pair_restore:{source}",
             on_committed=_after_commit,
         )
@@ -1050,6 +1061,7 @@ class NavigationController:
                 preview_path=pv_path,
                 has_header=info["has_header"],
                 full_cover=info["full_cover"],
+                is_pair=(pair is not None),
                 action=action_name,
                 on_committed=_after_commit,
             )

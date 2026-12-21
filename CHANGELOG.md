@@ -1,6 +1,30 @@
 # Változásnapló
 
-## Fejlesztés alatt (dev)
+## v0.5.0 – 2026-12-21
+
+**Fontos váltás:** a Pi5 Touch Home ezentúl kizárólag a **Raspberry Pi OS Lite (64-bit, Debian 13 trixie)** rendszeren támogatott; az Ubuntu támogatása megszűnt (frissítésnél és telepítésnél a rendszer-ellenőrzés megvédi a régi telepítéseket).
+
+### Újdonságok
+- **Átállás Raspberry Pi OS Lite (Debian 13 trixie) alapra:** `deb` alapú Chromium, új `bootfs` / firmware kezelés, `PLATFORM` védelem a frissítőben, valamint egyszerű, kezdőknek szóló telepítési útmutató a `README.md`-ben (előzetes `git` telepítéssel, USB-s SSD és tápegység tanácsokkal).
+- **Képernyő-billentyűzet csak koppintásra:** a magyar képernyő-billentyűzet csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, új beépített elrejtő gombbal közvetlenül az Enter mellett; az alsó sáv billentyűzet gombja a Gyorsbeállítások mellé került.
+- **Összes app húzással és ablakpárok:** a Kezdőlapon felfelé húzva ujjkövetéssel nyílik az Összes app (a tetején lefelé húzva visszacsúszik); az osztott nézetű Linux-ablakpárok együtt rakhatók le, hozhatók vissza és jelennek meg az Appváltóban.
+- **Egységes indítókép és finomabb kilépés:** minden app egységes indítóképpel indul, a kilépés pedig billentyűzettel együtt is villanás- és torzításmentes takaróréteggel történik; a régi, nem-fix Android-ablakmód kivezetve.
+- **Biztonságosabb `~/Könyvtár` csatolás Androidba:** kernel mount API + MediaProvider UID/GID ID-leképezés az `SSH` almappa elrejtésével.
+- **Fejlesztői csatorna:** a fejlesztői csatorna a v0.5.0-tól újra a `dev` ágat figyeli.
+
+### Javítások
+- **Előnézet és kilépő takarókép:** visszatartott (képernyőn nem látható) billentyűzet mellett is készül friss előnézet a Chromiumhoz és a Számológéphez; a kilépő takarókép Linux SSD-ablaknál (pl. Chromium) a fejléc alá igazítva, ugrás nélkül jelenik meg (CSD-ablaknál, Androidnál, párnál és teljes képernyőnél is pontos helyen).
+- **Billentyűzet koppintás-kapu:** ismételt, azonos sorban történt érintésnél lekérdezi az aktuális koordinátát (ismeretlen hely nem számít app-koppintásnak), így a sáv gombja elsőre villanás nélkül működik.
+- **Android-ablakméret (`1280×620`):** friss indítás után automatikusan biztosítja a fix `1280×620` kliensméretet, hogy ne maradhasson `1280×664`-en.
+- **Frissítés alatti hamis `dock_overlap`:** a sáv tervezett frissítés utáni újraindítása közben nem kerül hibák közé, de utána újra ellenőrzi, így a valódi hibák nem vesznek el.
+- **Korábbi körök javításai:** `Appváltó` és `hwcomposer` stabilitás, `android_net_heal` diagnosztika, érzékeny adatok szűrése a hibanaplóban, alacsonyabb üresjárati terhelés és CI Debian trixie + CodeQL környezetben.
+
+### Belső
+- Minden megmaradt Ubuntu-ág, teszt- és CI-hivatkozás kivezetve (a betűtípusnál használt „Ubuntu” név maradt); a `CLAUDE.md` és a dokumentáció megtisztítva.
+
+---
+
+## Korábbi fejlesztési napló (v0.4.0 → v0.5.0 közben)
 
 ### Javítások
 - **Billentyűzet-javítások, elrejtő gomb, egységes lerakás és könnyebb felhúzás (7b kör):**

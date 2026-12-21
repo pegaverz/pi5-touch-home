@@ -218,6 +218,37 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
                 self.assertEqual(ctrl._capture_fg_thumb(sync=True), "")
                 m_cap.assert_not_called()
 
+    def test_suppressed_osk_allows_linux_thumb_capture(self):
+        import osk_proxy
+        fake_app = types.SimpleNamespace(
+            android_splash=None,
+            _osk_visible=True,  # D-Bus szerint látható (visszatartott!)
+            _osk_closed_at=-10.0,
+            _toplevel_monitor_wins=[
+                {"app_id": "chromium", "active": True, "minimized": False, "title": "Web"}
+            ],
+        )
+        ctrl = navigation.NavigationController(fake_app)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PTH_TEST", None)
+            with mock.patch.object(osk_proxy, "read_osk_shown_state", return_value=False):
+                with mock.patch.object(navigation.pth_thumbs, "capture_window", return_value="/tmp/chr.png") as m_cap:
+                    self.assertEqual(ctrl._capture_fg_thumb(sync=True), "/tmp/chr.png")
+                    self.assertTrue(m_cap.call_args.kwargs.get("allow_screen_fallback"))
+
+    def test_should_show_exit_header_matrix(self):
+        # Android fix ablak: mindig fejléc
+        self.assertTrue(app_exit.should_show_exit_header(is_android=True, tex_w=512, tex_h=248))
+        # Teljes képernyő és pár: soha fejléc
+        self.assertFalse(app_exit.should_show_exit_header(is_android=True, full_cover=True, tex_w=512, tex_h=288))
+        self.assertFalse(app_exit.should_show_exit_header(is_android=False, is_pair=True, tex_w=512, tex_h=248))
+        # Linux SSD (Chromium 1281x621 -> 512x248): kell a 44 dp fejléc!
+        self.assertTrue(app_exit.should_show_exit_header(is_android=False, tex_w=512, tex_h=248, mon_w=1280, mon_h=720, dock_h=56, bar_h=44))
+        # Linux CSD (Számológép 1280x664 -> 512x266): saját fejléc van a képen!
+        self.assertFalse(app_exit.should_show_exit_header(is_android=False, tex_w=512, tex_h=266, mon_w=1280, mon_h=720, dock_h=56, bar_h=44))
+        # Teljes képernyős grim tartalék (1280x720 -> 512x288): nincs dupla fejléc
+        self.assertFalse(app_exit.should_show_exit_header(is_android=False, tex_w=512, tex_h=288, mon_w=1280, mon_h=720, dock_h=56, bar_h=44))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -114,7 +114,7 @@ APP_BACKUPS=$STATE/backups
 # a felhasználó ~/pi5-touch-home fejlesztői mappáját a frissítő soha nem olvassa és nem írja.
 APP_REPO=$STATE/repo
 APP_INSTALLED=$STATE/app-installed   # a ténylegesen telepített commit (teljes sha)
-APP_DEV_BRANCH=pios                  # fejlesztői ág (Raspberry Pi OS Lite / Debian 13 trixie)
+APP_DEV_BRANCH=dev                   # fejlesztői ág (Raspberry Pi OS Lite / Debian 13 trixie)
 APP_REQUIRED_PLATFORM=debian-trixie-arm64  # kötelező sor a tároló gyökerében lévő PLATFORM fájlban
 APP_GIT_FILE_PROTO=never             # helyi (file) git protokoll tiltva; csak a homokozó teszt engedi
 APP_HOME_OVERRIDE=""
@@ -2821,7 +2821,7 @@ app-update)
         esac
     done < "$OS_RELEASE_FILE"
     if [ "$APP_OS_ID" = "ubuntu" ] || [[ "${APP_OS_PRETTY,,}" == *ubuntu* ]]; then
-        echo "Frissítés megtagadva: az Ubuntu (${APP_OS_PRETTY:-Ubuntu}) már nem támogatott; Ubuntun a v0.4.0 az utolsó kiadás (cél: Raspberry Pi OS Lite 64-bit / Debian 13 trixie)." >&2
+        echo "Frissítés megtagadva: az Ubuntu (${APP_OS_PRETTY:-Ubuntu}) nem támogatott. Szükséges rendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie)." >&2
         exit 2
     fi
     if [ "$APP_OS_ID" != "debian" ] || { [ "$APP_OS_VER" != "13" ] && [ "$APP_OS_CODE" != "trixie" ]; }; then

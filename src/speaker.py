@@ -1078,7 +1078,7 @@ class SpeakerHTTPServer(ThreadingHTTPServer):
 
 
 def _log_exception(exc_type, exc, tb):
-    """Váratlan hiba a naplóba (journalctl), ne az Ubuntu hibajelentőjébe (apport)."""
+    """Váratlan hiba a naplóba (journalctl), ne külső hibajelentőbe."""
     log.error("váratlan hiba", exc_info=(exc_type, exc, tb))
 
 

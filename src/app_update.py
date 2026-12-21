@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – GitHub frissítés-ellenőrzés (token nélkül, stabil és pios ág).
+"""Pi5 Touch Home – GitHub frissítés-ellenőrzés (token nélkül, stabil és dev ág).
 
 GTK-független modul, amelyet az updates.py és a homokozó tesztek is használnak.
 - Stabil csatorna: GET /repos/<owner>/<repo>/releases/latest (+ PLATFORM ellenőrzés)
-- Fejlesztői (pios) csatorna: GET /repos/<owner>/<repo>/commits/<branch> (+ PLATFORM és compare ellenőrzés)
+- Fejlesztői (dev) csatorna: GET /repos/<owner>/<repo>/commits/<branch> (+ PLATFORM és compare ellenőrzés)
 """
 import base64
 import json
@@ -26,7 +26,7 @@ GITHUB_REPO = os.environ.get(
     _pth_settings.DEFAULT_GITHUB_REPO if _pth_settings is not None else "pegaverz/pi5-touch-home",
 )
 GITHUB_API = os.environ.get("PTH_GITHUB_API", "https://api.github.com").rstrip("/")
-DEV_BRANCH = os.environ.get("PTH_DEV_BRANCH", "pios")
+DEV_BRANCH = os.environ.get("PTH_DEV_BRANCH", "dev")
 REQUIRED_PLATFORM = os.environ.get("PTH_REQUIRED_PLATFORM", "debian-trixie-arm64")
 PLATFORM_FILE = "PLATFORM"
 VERSION_FILE = os.environ.get("PTH_VERSION", "/opt/pi5-touch-home/VERSION")
@@ -144,7 +144,7 @@ def _check_ref_platform(api, rep, ref, timeout=10, etags=None):
 
     Visszaad:
       True  – támogatja a jelenlegi Raspberry Pi OS (Debian 13 trixie arm64) platformot,
-      False – hiányzik a PLATFORM fájl (pl. régi Ubuntus kiadás/ág) vagy más platform,
+      False – hiányzik a PLATFORM fájl (pl. régi kiadás/ág) vagy más platform,
       None  – átmeneti API/hálózati hiba (nem minősíthető inkompatibilisnek).
     """
     if not ref:
@@ -435,7 +435,7 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
     etags = load_etags(etag_path)
     api = (api_base or os.environ.get("PTH_GITHUB_API", GITHUB_API)).rstrip("/")
     rep = repo or os.environ.get("PTH_GITHUB_REPO", GITHUB_REPO)
-    branch = (dev_branch or os.environ.get("PTH_DEV_BRANCH", DEV_BRANCH)).strip() or "pios"
+    branch = (dev_branch or os.environ.get("PTH_DEV_BRANCH", DEV_BRANCH)).strip() or "dev"
     inst = read_installed_version(version_path)
     channel = "dev" if dev_channel else "stable"
     now_str = time.strftime("%Y-%m-%d %H:%M")
@@ -534,7 +534,7 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                 tag = str(data.get("tag_name") or "").strip()
                 compat = _check_ref_platform(api, rep, tag, timeout=timeout, etags=etags) if tag else False
                 if compat is False:
-                    # A legutóbbi stabil kiadás még nem Pi OS-es (pl. Ubuntus v0.4.0)
+                    # A legutóbbi stabil kiadás még nem támogatja ezt a platformot
                     base["status"] = "no_release"
                     base["notes"] = ""
                     base["available"] = False
@@ -554,7 +554,7 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                     elif (tag and inst["commit"] and same_version(tag, inst["version"])
                             and (tag_sha := _tag_commit(api, rep, tag, timeout, etags))
                             and tag_sha != inst["commit"]):
-                        # Azonos verziószám, de más commit (pl. pios ágról jött): a stabil
+                        # Azonos verziószám, de más commit (pl. dev ágról jött): a stabil
                         # kiadás visszaállítását ajánljuk fel
                         base["available"] = True
                         base["status"] = "update_available"

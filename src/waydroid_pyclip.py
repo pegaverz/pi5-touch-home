@@ -2,7 +2,7 @@
 """Pi5 Touch Home – Wayland vágólap-híd a Waydroid clipboard_manager számára.
 
 A Waydroid beépített clipboard_manager szolgáltatása a `pyclip` modult keresi
-(`pyclip.copy(value)` és `pyclip.paste()`). Mivel az Ubuntu tárolóban nincs
+(`pyclip.copy(value)` és `pyclip.paste()`). Mivel a Debian/Pi OS tárolóban nincs
 `python3-pyclip`, ez a modul a `wl-clipboard` (`wl-copy`, `wl-paste`) segítségével
 valósítja meg ugyanezt az interfészt Wayland alatt.
 

@@ -111,7 +111,7 @@ trap 'on_setup_err "$LINENO" "$?"' ERR
 
 # ---------------------------------------------------------------------
 # Platform-ellenőrzés: Raspberry Pi 5 + Raspberry Pi OS / Debian 13 (trixie) + 64-bit.
-# Ubuntu rendszeren egyértelmű üzenettel megáll, és a v0.4.0 kiadáshoz irányít.
+# Nem támogatott rendszeren módosítás előtt egyértelmű üzenettel megáll.
 check_target_platform() {
     local model_file="${PTH_MODEL_FILE:-/proc/device-tree/model}"
     local os_file="${PTH_OS_RELEASE:-/etc/os-release}"
@@ -160,12 +160,9 @@ check_target_platform() {
     done < "$os_file"
 
     if [ "$os_id" = "ubuntu" ] || [[ "${os_pretty,,}" == *ubuntu* ]]; then
-        echo "HIBA: A Pi5 Touch Home újabb változatai már nem támogatják az Ubuntu rendszert." >&2
+        echo "HIBA: A Pi5 Touch Home nem támogatja az Ubuntu rendszert." >&2
         echo "Észlelt rendszer: ${os_pretty:-Ubuntu}" >&2
-        echo "Célrendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie)." >&2
-        echo "Ubuntu rendszerhez az utolsó támogatott kiadás a v0.4.0:" >&2
-        echo "  https://github.com/pegaverz/pi5-touch-home/releases/tag/v0.4.0" >&2
-        echo "  (git tárolóban: git checkout v0.4.0)" >&2
+        echo "Szükséges rendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie)." >&2
         return 1
     fi
 

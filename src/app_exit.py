@@ -126,6 +126,35 @@ def load_texture_from_path(path):
         return None
 
 
+def should_show_exit_header(is_android=False, is_pair=False, full_cover=False,
+                            tex_w=0, tex_h=0, mon_w=1280, mon_h=720,
+                            dock_h=56, bar_h=44):
+    """Eldönti, hogy a kilépő takaróréteg rajzoljon-e `bar_h` magas fejlécet a kép fölé.
+
+    - Teljes képernyőnél és ablakpárnál soha (a kép eleve a teljes területet fedi).
+    - Android fix ablaknál mindig (az `android_header` külön layer-shell sáv, nincs a képben).
+    - Linux ablaknál a kép képarányából állapítja meg: ha a mentett kép fejléc nélküli
+      SSD-kliens (pl. Chromium ~1280×620), akkor IGEN (így a kép nem ugrik feljebb);
+      ha már tartalmazza a saját GTK fejlécét (CSD, pl. Számológép ~1280×664), akkor NEM.
+    """
+    if full_cover or is_pair:
+        return False
+    if is_android:
+        return True
+    tw, th = int(tex_w or 0), int(tex_h or 0)
+    mw, mh = int(mon_w or 0), int(mon_h or 0)
+    dh, bh = max(0, int(dock_h or 0)), max(0, int(bar_h or 0))
+    if tw <= 0 or th <= 0 or mw <= 0 or mh <= dh + bh or bh <= 0:
+        return False
+    usable_h = mh - dh
+    ssd_h = usable_h - bh
+    ar = th / float(tw)
+    ar_csd = usable_h / float(mw)
+    ar_ssd = ssd_h / float(mw)
+    midpoint = (ar_csd + ar_ssd) * 0.5
+    return (ar_ssd - 0.03) <= ar <= midpoint
+
+
 class AppExitCover:
     """Fix és dinamikus ablak-kilépő takaróréteg (`gtk4-layer-shell` `Layer.OVERLAY`)."""
 
@@ -349,9 +378,23 @@ class AppExitCover:
             return pth_android.display_name_for(pkg, raw_title or pkg)
         return str(raw_title or app_id or "").strip() or "Alkalmazás"
 
+    def _monitor_dims(self):
+        try:
+            win = getattr(self.app, "win", None)
+            if win is not None:
+                disp = win.get_display()
+                if disp is not None:
+                    mons = disp.get_monitors()
+                    if mons is not None and mons.get_n_items() > 0:
+                        g = mons.get_item(0).get_geometry()
+                        return int(g.width), int(g.height)
+        except Exception:
+            pass
+        return 1280, 720
+
     def show_cover(self, app_key="", app_id="", pkg="", title="", texture=None,
-                   preview_path=None, has_header=False, full_cover=False, action="exit",
-                   on_committed=None):
+                   preview_path=None, has_header=False, full_cover=False, is_pair=False,
+                   action="exit", on_committed=None):
         """Megjeleníti a kilépési takaróréteget, majd commit után hívja az `on_committed` cb-t."""
         self._clear_timers()
         disp_title = self._resolve_title(pkg, app_id, title)
@@ -365,13 +408,27 @@ class AppExitCover:
 
         self.set_theme(self.app.current_ds_theme())
         self.set_animations(bool((self.app.settings_dict().get("display") or {}).get("animations", True)))
-        self._set_bottom_margin(0 if full_cover else pth_ds.dp(pth_design.SIZE["wb_height"]))
+        dock_px = pth_ds.dp(pth_design.SIZE["wb_height"])
+        bar_px = pth_ds.dp(pth_design.SIZE["wm_bar"])
+        self._set_bottom_margin(0 if full_cover else dock_px)
 
         tex = texture or load_texture_from_path(preview_path)
         if tex is not None and self.picture is not None:
+            mw, mh = self._monitor_dims()
+            use_hdr = should_show_exit_header(
+                is_android=bool(has_header),
+                is_pair=bool(is_pair),
+                full_cover=bool(full_cover),
+                tex_w=tex.get_width(),
+                tex_h=tex.get_height(),
+                mon_w=mw,
+                mon_h=mh,
+                dock_h=dock_px,
+                bar_h=bar_px,
+            )
             self.picture.set_paintable(tex)
-            self.hdr_box.set_visible(bool(has_header))
-            if has_header:
+            self.hdr_box.set_visible(use_hdr)
+            if use_hdr:
                 self._populate_icon_into(self.hdr_icon_slot, app_key, app_id, pkg, disp_title, 20)
                 self.hdr_title.set_label(disp_title)
             self.stack.set_visible_child_name("preview")

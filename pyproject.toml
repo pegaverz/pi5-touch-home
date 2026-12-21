@@ -1,6 +1,6 @@
 [project]
 name = "pi5-touch-home"
-version = "0.4.0"
+version = "0.5.0"
 description = "Pi5 Touch Home érintőkijelzős Raspberry Pi 5 felület"
 requires-python = ">=3.11"
 

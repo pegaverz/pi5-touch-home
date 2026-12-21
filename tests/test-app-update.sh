@@ -157,8 +157,8 @@ make_config_sh "v0.3.0" 1
 commit_all "Hibás kiadás v0.3.0"
 git -C "$WORK" tag v0.3.0
 
-# pios ág B-ről: C (packages.txt változik -> REBOOT_REQUIRED=1), majd E (változatlan csomagok)
-git -C "$WORK" checkout -q -b pios v0.2.0
+# pios ág helyett dev ág (v0.5.0-tól a fejlesztői csatorna újra a dev ágat figyeli)
+git -C "$WORK" checkout -q -b dev v0.2.0
 printf "pkg-a\npkg-new\n" > "$WORK/packages.txt"
 make_config_sh "v0.2.0-dev" 0
 commit_all "Fejlesztői teszt commit"
@@ -185,11 +185,11 @@ git -C "$WORK" checkout -q -b autostart v0.2.0
 make_config_sh "v0.2.0-autostart" autostart
 commit_all "Új autostart"
 AUTO_SHA="$(git -C "$WORK" rev-parse HEAD)"
-git -C "$WORK" checkout -q pios
+git -C "$WORK" checkout -q dev
 git -C "$WORK" tag v0.2.9-devonly
 
 git -C "$WORK" remote add origin "$BARE"
-git -C "$WORK" push -q origin main pios slow broken autostart --tags
+git -C "$WORK" push -q origin main dev slow broken autostart --tags
 git -C "$BARE" symbolic-ref HEAD refs/heads/main
 
 # 2. Felhasználói beállítások és kulcsok, amelyeknek érintetlenül meg kell maradniuk
@@ -199,7 +199,7 @@ echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user@host' > "$FAKE_HOME/.ssh
 
 echo "v0.1.0" > "$FAKE_OPT/VERSION"
 
-echo "== 1. app_update.py: hamis GitHub API teszt (stabil + pios + PLATFORM + 404) =="
+echo "== 1. app_update.py: hamis GitHub API teszt (stabil + dev + PLATFORM + 404) =="
 python3 - "$SRC_ROOT" "$FAKE_OPT/VERSION" "$T/app-update.json" "$DEV_SHA" <<'PY'
 import base64, http.server, json, os, socketserver, sys, threading
 src_root, ver_file, cache_file, dev_sha = sys.argv[1:5]
@@ -250,7 +250,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.dumps({"sha": "abcdef0" + "0" * 33}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
             self.wfile.write(body)
-        elif self.path == "/repos/pegaverz/pi5-touch-home/commits/pios":
+        elif self.path == "/repos/pegaverz/pi5-touch-home/commits/dev":
             body = json.dumps({
                 "sha": dev_sha + "0" * 33,
                 "commit": {
@@ -329,7 +329,7 @@ r3 = app_update.check_github(dev_channel=False, api_base=api, version_path=ver_f
 assert r3["available"] is False and r3["status"] == "no_release", r3
 print("  OK: 404 (nincs még kiadás) tisztán kezelve")
 
-# Dev csatorna (pios ág): csak akkor jelez frissítést, ha tényleg újabb (ahead)
+# Dev csatorna (dev ág): csak akkor jelez frissítést, ha tényleg újabb (ahead)
 open(ver_file, "w").write("v0.1.0 1111111 2026-12-01\n")
 mode["compare"] = "behind"
 r4_old = app_update.check_github(dev_channel=True, api_base=api, version_path=ver_file, cache_path=cache_file)
@@ -337,7 +337,7 @@ assert r4_old["available"] is False and r4_old["status"] == "up_to_date", r4_old
 mode["compare"] = "ahead"
 r4 = app_update.check_github(dev_channel=True, api_base=api, version_path=ver_file, cache_path=cache_file)
 assert r4["available"] is True and r4["latest_commit"] == dev_sha and r4["latest_date"], r4
-print(f"  OK: dev csatorna (pios ág) észlelve (commit {dev_sha}, dátum {r4['latest_date']})")
+print(f"  OK: dev csatorna (dev ág) észlelve (commit {dev_sha}, dátum {r4['latest_date']})")
 
 # Vissza v0.1.0-ra a shell teszthez
 open(ver_file, "w").write("v0.1.0\n")
@@ -516,7 +516,7 @@ mkdir -p "$REPO/.git/hooks"
 printf '#!/bin/sh\n: > "%s"\n' "$T/HOOK" > "$REPO/.git/hooks/post-checkout"
 chmod +x "$REPO/.git/hooks/post-checkout"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
-OUT_DEV2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev pios testuser 2>&1)"; rc=$?
+OUT_DEV2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "dev -> dev2 frissítés sikeres (rc=0)"
 check "ver_is v0.2.0-dev2" "dev2 változat települt"
 check "echo \"\$OUT_DEV2\" | grep -qx 'REBOOT_REQUIRED=0'" "változatlan csomagok -> REBOOT_REQUIRED=0"
@@ -551,7 +551,7 @@ echo "== 10. Hálózati hiba (elérhetetlen tároló) -> semmi nem változik =="
 NET_COPY="$T/net-root"
 bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$NET_COPY" "$T/nincs-ilyen.git"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
-OUT_N="$(SUDO_USER=testuser "$NET_COPY" app-update dev pios testuser 2>&1)"; rc=$?
+OUT_N="$(SUDO_USER=testuser "$NET_COPY" app-update dev dev testuser 2>&1)"; rc=$?
 check "[ $rc -eq 2 ]" "fetch hiba: rc=2"
 check "ver_is v0.2.0" "fetch hiba: a telepítés változatlan"
 check "echo \"\$OUT_N\" | grep -q 'nem változott'" "fetch hiba: magyar üzenet (nem változott)"
@@ -562,7 +562,7 @@ check "[ $NB -le 2 ]" "legfeljebb 2 biztonsági mentés marad ($NB)"
 
 no_pending() { [ ! -e "$FAKE_STATE/app-update-pending" ]; }
 wait_file() { local i=0; while [ ! -e "$1" ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done; [ -e "$1" ]; }
-set_remote_dev() { git -C "$BARE" update-ref refs/heads/pios "$1"; }
+set_remote_dev() { git -C "$BARE" update-ref refs/heads/dev "$1"; }
 start_slow() {
     set_remote_dev "$SLOW_SHA"
     rm -f "$T/CFG_RUNNING" "$T/cfg.pid"
@@ -611,7 +611,7 @@ CFGP="$(cat "$T/cfg.pid" 2>/dev/null)"
 kill -KILL "$SLOW_PID" 2>/dev/null; kill -KILL -- "-$CFGP" 2>/dev/null; wait "$SLOW_PID" 2>/dev/null
 set_remote_dev "$E_FULL"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
-OUT_N2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev pios testuser 2>&1)"; rc=$?
+OUT_N2="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser 2>&1)"; rc=$?
 check "[ $rc -eq 0 ]" "következő frissítés sikeres (rc=0)"
 check "echo \"\$OUT_N2\" | grep -q 'Félbemaradt frissítés helyreállítása'" "előbb a félbemaradt frissítést állította helyre"
 check "ver_is v0.2.0-dev2 && [ ! -e '$FAKE_OPT/only-in-v0.2.0-slow' ]" "dev2 települt, nincs maradék"
@@ -635,7 +635,7 @@ check "no_pending && [ \"\$(cat '$FAKE_STATE/app-installed')\" = '$B_SHA' ]" "ni
 echo "== 10g. Áramszünet maradékai (git *.lock, ideiglenes mappák) nem akasztják meg =="
 : > "$REPO/.git/index.lock"; : > "$REPO/.git/HEAD.lock"
 mkdir -p "$REPO.new.999" "$FAKE_OPT.failed"
-SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev pios testuser >/dev/null 2>&1; rc=$?
+SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev dev testuser >/dev/null 2>&1; rc=$?
 check "[ $rc -eq 0 ] && ver_is v0.2.0-dev2" "frissítés a maradékok ellenére sikeres"
 check "[ ! -e '$REPO/.git/index.lock' ] && [ ! -e '$REPO.new.999' ] && [ ! -e '$FAKE_OPT.failed' ]" "a maradékok eltűntek"
 
@@ -697,7 +697,7 @@ check "[ ! -e '$T/POISON_REPO' ]" "a tárolóban átírt config.sh nem futott"
 check "[ -z \"\$(git -C '$REPO' status --porcelain --ignored 2>/dev/null)\" ] && [ \"\$(git -C '$REPO' rev-parse HEAD)\" = '$B_SHA' ]" "a tároló tiszta és a v0.2.0-n áll"
 check "grep -qx 'pkg-a' '$FAKE_OPT/packages.txt'" "a telepített packages.txt a commitból jött"
 
-echo "== 10m. K1 biztonság: downgrade-tiltás, PLATFORM-jelölő és ág-ellenőrzés (main / pios) =="
+echo "== 10m. K1 biztonság: downgrade-tiltás, PLATFORM-jelölő és ág-ellenőrzés (main / dev) =="
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_DG="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v0.1.0 testuser 2>&1)"; rc=$?
 check "[ $rc -eq 2 ] && echo \"\$OUT_DG\" | grep -q 'visszalépés' && ver_is v0.2.0" "stabil downgrade (v0.2.0 -> v0.1.0) elutasítva"
@@ -709,7 +709,7 @@ OUT_NM="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update stable v
 check "[ $rc -eq 2 ] && echo \"\$OUT_NM\" | grep -q 'origin/main' && ver_is v0.2.0" "nem main ági tag (v0.2.9-devonly) elutasítva stabil csatornán"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_ND="$(SUDO_USER=testuser "$FAKE_OPT/pi5-touch-home-root" app-update dev "$SLOW_SHA" testuser 2>&1)"; rc=$?
-check "[ $rc -eq 2 ] && echo \"\$OUT_ND\" | grep -q 'origin/pios' && ver_is v0.2.0" "nem origin/pios ági commit elutasítva dev csatornán"
+check "[ $rc -eq 2 ] && echo \"\$OUT_ND\" | grep -q 'origin/dev' && ver_is v0.2.0" "nem origin/dev ági commit elutasítva dev csatornán"
 
 echo "== 10n. Ubuntu-védelem: meglévő Ubuntus gépen se stabil, se dev csatornán nem települ =="
 FAKE_OS_UBU="$T/os-release-ubuntu"
@@ -725,10 +725,10 @@ UBU_ROOT="$T/ubu-root"
 bash "$T/patch-root.sh" "$SRC_ROOT/pi5-touch-home-root" "$UBU_ROOT" "$T/remote.git" "$FAKE_OS_UBU"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
 OUT_US="$(SUDO_USER=testuser "$UBU_ROOT" app-update stable v0.2.0 testuser 2>&1)"; rc=$?
-check "[ $rc -eq 2 ] && echo \"\$OUT_US\" | grep -q 'v0.4.0' && ver_is v0.2.0" "új app-update Ubuntun (stabil): megtagadva v0.4.0 üzenettel"
+check "[ $rc -eq 2 ] && echo \"\$OUT_US\" | grep -q 'trixie' && ! echo \"\$OUT_US\" | grep -q 'v0.4.0' && ver_is v0.2.0" "új app-update Ubuntun (stabil): megtagadva trixie üzenettel"
 # shellcheck disable=SC2034  # a check() eval-lel olvassa
-OUT_UD="$(SUDO_USER=testuser "$UBU_ROOT" app-update dev pios testuser 2>&1)"; rc=$?
-check "[ $rc -eq 2 ] && echo \"\$OUT_UD\" | grep -q 'v0.4.0' && ver_is v0.2.0" "új app-update Ubuntun (dev): megtagadva v0.4.0 üzenettel"
+OUT_UD="$(SUDO_USER=testuser "$UBU_ROOT" app-update dev dev testuser 2>&1)"; rc=$?
+check "[ $rc -eq 2 ] && echo \"\$OUT_UD\" | grep -q 'trixie' && ! echo \"\$OUT_UD\" | grep -q 'v0.4.0' && ver_is v0.2.0" "új app-update Ubuntun (dev): megtagadva trixie üzenettel"
 
 echo "== 11. Felhasználói adatok =="
 check "grep -q 'KEEP_ME' '$FAKE_HOME/.config/pi5-touch-home/settings.json'" "settings.json érintetlenül megmaradt"

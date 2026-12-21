@@ -298,7 +298,7 @@ fi
 
 rm -f /etc/sudoers.d/pi5-touch-home
 rm -f /etc/dconf/db/local.d/00-pi5-touch-home
-# dconf profil: csak ha a telepítő hozta létre / írta át (különben marad: az alap Ubuntu-tartalom)
+# dconf profil: csak ha a telepítő hozta létre / írta át (különben marad az alap tartalom)
 if [ -f "$CHANGES_LIST" ] && grep -qx 'dconf-profile backup' "$CHANGES_LIST" &&
    [ -f /etc/dconf/profile/user.pi5-touch-home-backup ]; then
     mv -f /etc/dconf/profile/user.pi5-touch-home-backup /etc/dconf/profile/user

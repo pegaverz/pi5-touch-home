@@ -32,6 +32,42 @@ def _stamp_path():
     return os.path.join(_runtime_dir(), "pi5-touch-home", "session-build")
 
 
+def waybar_reload_marker_path():
+    return os.path.join(_runtime_dir(), "pi5-touch-home", "waybar-reloading")
+
+
+def _set_waybar_reload_deadline(ttl_s):
+    p = waybar_reload_marker_path()
+    try:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        tmp = f"{p}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(f"{time.time() + float(ttl_s):.3f}\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def waybar_reload_remaining_s(now=None):
+    """Visszaadja a tervezett waybar-újraindításból hátralévő mp-et (lejárt/hiányzó = 0.0)."""
+    p = waybar_reload_marker_path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            until = float(f.read().strip())
+    except (OSError, ValueError):
+        return 0.0
+    t = time.time() if now is None else float(now)
+    rem = until - t
+    if rem <= 0.0:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+        return 0.0
+    return rem
+
+
 def _log(msg):
     try:
         p = os.path.expanduser("~/.cache/pi5-touch-home/session.log")
@@ -116,6 +152,12 @@ def _run(cmd, timeout=15, env=None):
 def reload_session():
     """A futó komponensek újratöltése az új változattal (hiba esetén a többi lépés megy tovább)."""
     uid = str(os.getuid())
+    _set_waybar_reload_deadline(12.0)
+    try:
+        import event_log as pth_event_log
+        pth_event_log.log_event("ui", "session_reload", "post_update", phase="start")
+    except Exception:
+        pth_event_log = None
     _run(["systemctl", "--user", "daemon-reload"])
     _run(["systemctl", "--user", "try-restart", "pi5-touch-home-speaker.service"], 30)
     if _run(["systemctl", "--user", "is-active", "-q", "xdg-desktop-portal.service"], 5) == 0:
@@ -166,6 +208,9 @@ def reload_session():
     _run(["pkill", "-HUP", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "vnc_guard[.]py")], 5)
     if os.path.isfile(os.path.join(APP, "vnc_guard.py")):
         _run([sys.executable, os.path.join(APP, "vnc_guard.py"), "--ensure"], 10)
+    _set_waybar_reload_deadline(3.5)
+    if pth_event_log is not None:
+        pth_event_log.log_event("ui", "session_reload", "post_update", phase="done")
     _log("frissítés után: labwc, waybar, billentyűhang, teljes képernyő figyelő, kézmozdulatok, VNC figyelő és hangszóró újratöltve")
 
 

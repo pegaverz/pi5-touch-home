@@ -103,19 +103,19 @@ printf '%s\\n' "$HERE_SRC" > "{posix(self.opt)}/source-dir"
         self.sha_020 = make_commit("v0.2.0", "release v0.2.0", repo_ver="0.2.0")
         git("tag", "v0.2.0")
 
-        # pios branch from v0.2.0
-        git("checkout", "-q", "-b", "pios", "v0.2.0")
+        # dev branch from v0.2.0
+        git("checkout", "-q", "-b", "dev", "v0.2.0")
         self.sha_dev1 = make_commit("v0.2.0-dev1", "dev commit 1", repo_ver="0.2.0")
         self.sha_dev2 = make_commit("v0.2.0-dev2", "dev commit 2", repo_ver="0.2.0")
         git("tag", "v0.2.5-devonly")
 
-        # rogue branch from v0.2.0 (not on main or pios)
+        # rogue branch from v0.2.0 (not on main or dev)
         git("checkout", "-q", "-b", "rogue", "v0.2.0")
         self.sha_rogue = make_commit("v9.9.9", "rogue commit", repo_ver="9.9.9")
         git("tag", "v9.9.9")
 
         git("remote", "add", "origin", self.bare)
-        git("push", "-q", "origin", "main", "pios", "rogue", "--tags")
+        git("push", "-q", "origin", "main", "dev", "rogue", "--tags")
         git("symbolic-ref", "HEAD", "refs/heads/main", cwd=self.bare)
 
         # Initial installed state: v0.1.0
@@ -148,10 +148,10 @@ printf '%s\\n' "$HERE_SRC" > "{posix(self.opt)}/source-dir"
                 self.assertIn("origin/main", err)
                 self.assertEqual(self.installed_ver(), "v0.2.0")
 
-        # 4. Commit NOT on origin/pios (rogue): BLOCKED on dev
+        # 4. Commit NOT on origin/dev (rogue): BLOCKED on dev
         rc, _out, err = self.run_upd("dev", self.sha_rogue[:10])
         self.assertEqual(rc, 2)
-        self.assertIn("origin/pios", err)
+        self.assertIn("origin/dev", err)
         self.assertEqual(self.installed_ver(), "v0.2.0")
 
         # 5. Forward to dev2 on origin/dev: OK

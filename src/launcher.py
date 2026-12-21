@@ -26,7 +26,7 @@ _PERF_ON = os.environ.get("PTH_PERF") == "1"
 _PERF_BENCH = os.environ.get("PTH_PERF_BENCH") == "1"
 
 # Hibanapló. A GTK visszahívásokban keletkező hiba nem állítja le a launchert, de
-# az Ubuntu hibajelentője (apport) a sys.excepthook-on keresztül "összeomlásként"
+# a hibajelentő (apport, ha van) a sys.excepthook-on keresztül "összeomlásként"
 # rögzítené. Helyette fájlba írjuk, a Rendszer oldal mutatja.
 ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
 
@@ -1541,7 +1541,10 @@ class Launcher(Gtk.Application):
         self._geom_repair_count = 0
         self._geom_repair_limit_logged = False
         self._osk_visible = False
+        self._osk_dbus_visible = False
         self._osk_closed_at = -10.0
+        self._osk_confirm_src = 0
+        self._last_reload_defer_ts = 0.0
         self._surface_geom_connected = False
 
     def do_shutdown(self):
@@ -3157,23 +3160,57 @@ class Launcher(Gtk.Application):
         if getattr(self, "android_header", None) is not None:
             self.android_header.refresh()
 
+    def _apply_effective_osk_visible(self, vis, reason="dbus"):
+        vis = bool(vis)
+        if vis == self._osk_visible:
+            return
+        if self._osk_visible and not vis:
+            self._osk_closed_at = time.monotonic()
+        self._osk_visible = vis
+        pth_event_log.log_event("osk", "visible", reason, visible=vis)
+        pth_ds.notify_osk_visible(vis)
+        self._schedule_layout_check("osk_visible", 160)
+
     def _watch_osk_dbus(self):
-        """Figyeli az OSK D-Bus Visible tulajdonságát a watch_entry mezők görgetéséhez."""
+        """Figyeli az OSK D-Bus Visible tulajdonságát, a proxy valódi állapotával szűrve."""
+        try:
+            import osk_proxy as pth_osk_proxy
+        except Exception:
+            pth_osk_proxy = None
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             self._osk_bus = bus
+
+            def _confirm_shown():
+                self._osk_confirm_src = 0
+                if not self._osk_dbus_visible:
+                    return False
+                if pth_osk_proxy is not None:
+                    shown = pth_osk_proxy.read_osk_shown_state()
+                    if shown is True:
+                        self._apply_effective_osk_visible(True, reason="proxy")
+                return False
 
             def on_props(_conn, _sender, _path, _iface, _sig, params):
                 try:
                     iface_name, changed, _inv = params.unpack()
                     if iface_name == "sm.puri.OSK0" and "Visible" in changed:
-                        vis = bool(changed["Visible"])
-                        if self._osk_visible and not vis:
-                            self._osk_closed_at = time.monotonic()
-                        self._osk_visible = vis
-                        pth_event_log.log_event("osk", "visible", "dbus", visible=vis)
-                        pth_ds.notify_osk_visible(vis)
-                        self._schedule_layout_check("osk_visible", 160)
+                        dbus_vis = bool(changed["Visible"])
+                        self._osk_dbus_visible = dbus_vis
+                        if self._osk_confirm_src:
+                            GLib.source_remove(self._osk_confirm_src)
+                            self._osk_confirm_src = 0
+                        if not dbus_vis:
+                            self._apply_effective_osk_visible(False, reason="dbus")
+                            return
+                        shown = pth_osk_proxy.read_osk_shown_state() if pth_osk_proxy is not None else None
+                        if shown is None:
+                            self._apply_effective_osk_visible(True, reason="dbus")
+                        elif shown:
+                            self._apply_effective_osk_visible(True, reason="proxy")
+                        else:
+                            # Lehet, hogy a proxy épp WAIT_CFG -> HOLD_OPEN átmenetben van, vagy SUPPRESSED.
+                            self._osk_confirm_src = GLib.timeout_add(90, _confirm_shown)
                 except Exception as e:
                     pth_event_log.log_event("osk", "dbus_prop_err", "launcher", ok=False, err=str(e))
 
@@ -3281,6 +3318,15 @@ class Launcher(Gtk.Application):
             sz = pth_toplevels.query_toplevel_size(app_id=app_id, timeout=0.4)
             if sz:
                 pth_event_log.log_event("win", "geom", "toplevels", app_id=app_id, w=sz[0], h=sz[1], reason=reason)
+            # A4: ha egy frissen nyílt nem teljes képernyős Android ablak rossz magassággal
+            # (pl. 664 a 620 helyett) indul, javítsuk vissza a fix kliensméretre.
+            if reason == "open" and pth_toplevels.is_android_app_id(app_id):
+                cw, ch = pth_android.mode_dimensions("landscape")
+                if sz and (abs(sz[0] - cw) > 4 or abs(sz[1] - ch) > 4):
+                    pth_android.ensure_fixed_window_size(cw, ch, app_id=app_id, wait_s=1.5, retry_after_s=0.35)
+                    sz2 = pth_toplevels.query_toplevel_size(app_id=app_id, timeout=0.4)
+                    if sz2 and sz2 != sz:
+                        pth_event_log.log_event("win", "geom", "toplevels", app_id=app_id, w=sz2[0], h=sz2[1], reason="fixed_adjust")
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -4053,6 +4099,28 @@ class Launcher(Gtk.Application):
             )
         if res["overlap"] and m["win_w"] > 0 and m["win_h"] > 0 and not os.environ.get("PTH_TEST"):
             now_m = time.monotonic()
+            # A5: tervezett frissítés utáni waybar-újraindítás alatt ne naplózzunk dock_overlap hibát,
+            # de a lejárta után mindenképp ellenőrizzük újra, hogy valódi hiba se vesszen el.
+            reload_rem = 0.0
+            try:
+                import post_update as pth_post_update
+                reload_rem = pth_post_update.waybar_reload_remaining_s()
+            except Exception:
+                reload_rem = 0.0
+            if reload_rem > 0.0:
+                if (now_m - self._last_reload_defer_ts) >= 2.0:
+                    self._last_reload_defer_ts = now_m
+                    pth_event_log.log_event(
+                        "ui",
+                        "dock_wait_reload",
+                        "launcher",
+                        ok=True,
+                        reason=res["reason"],
+                        trigger=reason,
+                        rem_s=round(reload_rem, 2),
+                    )
+                self._schedule_layout_check("post_reload", int(min(reload_rem + 0.5, 4.5) * 1000))
+                return res
             okey = (
                 res["reason"],
                 m["win_h"],

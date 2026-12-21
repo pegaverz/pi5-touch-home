@@ -677,4 +677,52 @@ class TestOskTapGate(unittest.TestCase):
         self.assertIn("osk_loop_pat", pu)
         self.assertIn("start_new_session=True", pu)
 
+    def test_a2_repeated_same_row_tap_queries_current_abs_and_unknown_ignored(self):
+        # 1. Ha a kernel nem küldi újra az azonos Y-t, a callback adja meg a valódi sáv-pozíciót
+        tr = osk_proxy.TouchGestureTracker(
+            x_range=(0, 1920),
+            y_range=(0, 1080),
+            get_current_x=lambda: 960,
+            get_current_y=lambda: 1050,  # alsó sáv (~700 px >= 664 px)
+        )
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=1.0, screen_w=1280, screen_h=720, bar_h=56)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=1.08, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_bar"),
+        )
+        # 2. Ha még lekérdezéssel sem ismert a koordináta, NEM számít app-koppintásnak!
+        tr_unk = osk_proxy.TouchGestureTracker(
+            x_range=(0, 1920),
+            y_range=(0, 1080),
+            get_current_x=lambda: None,
+            get_current_y=lambda: None,
+        )
+        tr_unk.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=2.0, screen_w=1280, screen_h=720, bar_h=56)
+        self.assertEqual(
+            tr_unk.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=2.08, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_unknown_pos"),
+        )
+        self.assertEqual(osk_proxy.classify_touch_region(None, 720, 56), "unknown")
+
+    def test_a1_and_a5_state_and_reload_markers(self):
+        import tempfile
+        from unittest import mock
+        import post_update
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td}):
+                self.assertIsNone(osk_proxy.read_osk_shown_state())
+                self.assertTrue(osk_proxy.write_osk_state(False, kb_h=0))
+                self.assertIs(osk_proxy.read_osk_shown_state(), False)
+                self.assertTrue(osk_proxy.write_osk_state(True, kb_h=360))
+                self.assertIs(osk_proxy.read_osk_shown_state(), True)
+
+                self.assertEqual(post_update.waybar_reload_remaining_s(), 0.0)
+                post_update._set_waybar_reload_deadline(5.0)
+                self.assertGreater(post_update.waybar_reload_remaining_s(), 1.0)
+                # Lejárt marker törlődik és 0.0-t ad vissza
+                post_update._set_waybar_reload_deadline(-1.0)
+                self.assertEqual(post_update.waybar_reload_remaining_s(), 0.0)
+                self.assertFalse(os.path.exists(post_update.waybar_reload_marker_path()))
+
+
 

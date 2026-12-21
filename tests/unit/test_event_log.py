@@ -110,7 +110,7 @@ class TestEventLogSanitize(unittest.TestCase):
         keep_debug = [
             "2026-12-14 12:00:01 Traceback (most recent call last): File \"/opt/pi5-touch-home/launcher.py\", line 42",
             "GLib-CRITICAL: g_variant_unref: assertion failed on user@1000.service",
-            "Waydroid 192.168.240.112 -> LAN 192.168.1.31 (10.0.0.5 / 172.16.0.1 / 127.0.0.1 / fe80::1)",
+            "Waydroid 192.168.240.112 -> LAN 192.168.1.42 (10.0.0.5 / 172.16.0.1 / 127.0.0.1 / fe80::1)",
             "app=com.google.android.youtube rc=0 exit=ok",
         ]
         cleaned = event_log.sanitize_log_text("\n".join(samples + keep_debug) + "\n")
@@ -132,7 +132,7 @@ class TestEventLogSanitize(unittest.TestCase):
             self.assertIn(marker, cleaned)
 
         for ok_part in (
-            "192.168.1.5:8123/api/tts", "192.168.240.112", "192.168.1.31",
+            "192.168.1.5:8123/api/tts", "192.168.240.112", "192.168.1.42",
             "10.0.0.5", "172.16.0.1", "127.0.0.1", "fe80::1",
             "user@1000.service", "Traceback", "GLib-CRITICAL", "com.google.android.youtube",
         ):

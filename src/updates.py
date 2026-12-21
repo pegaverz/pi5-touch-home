@@ -4,10 +4,10 @@ Frissítés aloldal (v0.3: a dizájnrendszer elemeivel; a panel a háttér-figye
 létrejön, a felülete az aloldal első megnyitásakor épül fel – attach()).
 
 - Naponta egyszer (és induláskor) ellenőrzi a GitHubot (API, token nélkül); soha nem frissít magától.
-- Piros pötty = Linux frissítés, ZÖLD pötty = új Pi5 Touch Home kiadás (vagy pios commit).
+- Piros pötty = Linux frissítés, ZÖLD pötty = új Pi5 Touch Home kiadás (vagy dev commit).
 - Beállítások › Rendszer › Frissítés: jelenlegi és elérhető verzió, kiadási jegyzet, „Frissítés” gomb,
   naprakész állapotban kis „Újratelepítés” gomb (ugyanaz a commit / címke, megerősítéssel),
-  valamint „Fejlesztői csatorna (pios ág)” kapcsoló figyelmeztetéssel.
+  valamint „Fejlesztői csatorna (dev ág)” kapcsoló figyelmeztetéssel.
 - A frissítés a pi5-touch-home-root app-update segéden át fut (mentés + config.sh + rollback).
   A végén a launcher újraindul; ha újraindítás (reboot) szükséges, rákérdez.
 """
@@ -336,8 +336,8 @@ class UpdatesPanel:
         plate.append(self.reboot_cell)
 
         plate = page.section("Csatorna")
-        self.dev_row = ds.SwitchRow("Fejlesztői csatorna (pios ág)",
-                                    "Teszteletlen, instabil lehet: a pios ág legutolsó "
+        self.dev_row = ds.SwitchRow("Fejlesztői csatorna (dev ág)",
+                                    "Teszteletlen, instabil lehet: a dev ág legutolsó "
                                     "commitjára frissít", on_toggle=self._set_dev_channel)
         plate.append(self.dev_row.widget)
 
@@ -468,7 +468,7 @@ class UpdatesPanel:
             pth_settings.save(st)
         self._app_armed = False
         self._reinst_armed = False
-        self._say("Fejlesztői csatorna (pios ág) bekapcsolva, ellenőrzés…" if active
+        self._say("Fejlesztői csatorna (dev ág) bekapcsolva, ellenőrzés…" if active
                   else "Stabil kiadásokra állítva, ellenőrzés…")
         if not os.environ.get("PTH_TEST"):
             self.check_app_now(silent=False, force=True)

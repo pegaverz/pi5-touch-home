@@ -311,6 +311,7 @@ OSK_ALLOWED_REASONS = frozenset({
     "ignored_long_press",
     "ignored_calculator",
     "ignored_manual_closed",
+    "ignored_unknown_pos",
     "new_signal_after_manual_close",
     "hide_key",
     "device_reconnected",

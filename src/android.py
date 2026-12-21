@@ -1007,6 +1007,7 @@ def wait_app_visual_ready(
                 pass
             wl_cli = None
 
+    fix_sent = False
     try:
         while True:
             if cancel_ev is not None and cancel_ev.is_set():
@@ -1054,6 +1055,13 @@ def wait_app_visual_ready(
                         size_ok = True
                 elif abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
                     size_ok = True
+                elif (
+                    not require_fullscreen
+                    and not fix_sent
+                    and (time.monotonic() - t_start) >= 0.55
+                ):
+                    fix_sent = True
+                    restore_window_mode(app_id=aid)
 
             now = time.monotonic()
             if size_ok:
@@ -1167,6 +1175,49 @@ def prepare_fullscreen_geometry(wait_s=0.4, app_id=None):
             _wait_waydroid_size(sw, sh, timeout_s=0.8, tol=1, app_id=aid)
     touch_runtime_state()
     return ok
+
+
+def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_after_s=0.35):
+    """Biztosítja, hogy a frissen nyílt, nem teljes képernyős Waydroid ablak
+    elérje a fix `(want_w, want_h)` kliensméretet (pl. 1280×620, ne maradjon 1280×664-en)."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    try:
+        import toplevels as pth_toplevels
+    except Exception:
+        return True
+    aid = str(app_id or "").strip() or None
+    t0 = time.monotonic()
+    deadline = t0 + max(0.2, float(wait_s))
+    fix_sent = False
+    while time.monotonic() < deadline:
+        try:
+            wins = pth_toplevels.list_windows()
+        except Exception:
+            wins = []
+        wd = None
+        if aid:
+            wd = next((w for w in wins if str(w.get("app_id") or "").strip().lower() == aid.lower()
+                       and not w.get("minimized")), None)
+        if wd is None:
+            wd = next((w for w in wins if pth_toplevels.is_android_app_id(w.get("app_id"))
+                       and not w.get("minimized")), None)
+        if wd is None:
+            time.sleep(0.05)
+            continue
+        if wd.get("fullscreen"):
+            return True
+        cur_aid = str(wd.get("app_id") or "").strip()
+        sz = pth_toplevels.query_toplevel_size(app_id=cur_aid, timeout=0.25)
+        if sz is None:
+            sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
+        if sz is not None and abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
+            return True
+        if sz is not None and not fix_sent and (time.monotonic() - t0) >= float(retry_after_s):
+            fix_sent = True
+            restore_window_mode(app_id=cur_aid)
+        time.sleep(0.05)
+    return False
 
 
 def restore_window_mode(home_dir=None, app_id=None):
@@ -1858,6 +1909,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
             _focus_window(pkg, wait_s=0.6, exact_pkg=False)
+            ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
             pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"
         combined_err = f"{err or ''}\n{out or ''}".strip()
@@ -1866,6 +1918,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
             if _waydroid_cli_launch_ok(rc2, out2, err2):
                 _focus_window(pkg, wait_s=0.6, exact_pkg=False)
+                ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
                 pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True, fallback=True)
                 return True, "Elindítva"
             combined_err = f"{err2 or ''}\n{out2 or ''}\n{combined_err}".strip()

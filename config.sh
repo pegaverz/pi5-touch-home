@@ -84,8 +84,8 @@ check_target_os() {
     done < "$os_file"
 
     if [ "$os_id" = "ubuntu" ] || [[ "${os_pretty,,}" == *ubuntu* ]]; then
-        echo "HIBA: A Pi5 Touch Home újabb változatai már nem támogatják az Ubuntu rendszert (észlelt: ${os_pretty:-Ubuntu})." >&2
-        echo "Célrendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie). Ubuntun a v0.4.0 az utolsó támogatott kiadás." >&2
+        echo "HIBA: A Pi5 Touch Home nem támogatja az Ubuntu rendszert (észlelt: ${os_pretty:-Ubuntu})." >&2
+        echo "Szükséges rendszer: Raspberry Pi OS Lite 64-bit (Debian 13 trixie)." >&2
         return 1
     fi
 

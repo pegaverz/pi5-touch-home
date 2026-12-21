@@ -182,9 +182,9 @@ def map_abs_to_screen(raw_val, abs_min, abs_max, screen_span):
 
 
 def classify_touch_region(y_px, screen_h, bar_h, kb_h=0, kb_open=False):
-    """Besorolja az érintés Y koordinátáját: `'bar' | 'osk' | 'app'`."""
+    """Besorolja az érintés Y koordinátáját: `'bar' | 'osk' | 'app' | 'unknown'`."""
     if y_px is None or screen_h <= 0:
-        return "app"
+        return "unknown"
     sh = float(screen_h)
     bh = max(0.0, float(bar_h or 0))
     if y_px >= (sh - bh):
@@ -203,11 +203,14 @@ class TouchGestureTracker:
     """
 
     def __init__(self, x_range=None, y_range=None,
-                 max_duration_s=MAX_TAP_DURATION_S, max_move_px=MAX_TAP_MOVE_PX):
+                 max_duration_s=MAX_TAP_DURATION_S, max_move_px=MAX_TAP_MOVE_PX,
+                 get_current_x=None, get_current_y=None):
         self.x_range = x_range  # (min, max) vagy None
         self.y_range = y_range  # (min, max) vagy None
         self.max_duration_s = float(max_duration_s)
         self.max_move_px = float(max_move_px)
+        self.get_current_x = get_current_x
+        self.get_current_y = get_current_y
         self._active = False
         self._slot = 0
         self._down_ts = 0.0
@@ -284,6 +287,16 @@ class TouchGestureTracker:
 
         if ev_type == EV_KEY and code == BTN_TOUCH:
             if value == 1:
+                if self._pending_x is None and callable(self.get_current_x):
+                    try:
+                        self._pending_x = self._to_px(self.get_current_x(), self.x_range, screen_w)
+                    except OSError:
+                        pass
+                if self._pending_y is None and callable(self.get_current_y):
+                    try:
+                        self._pending_y = self._to_px(self.get_current_y(), self.y_range, screen_h)
+                    except OSError:
+                        pass
                 self._active = True
                 self._down_ts = t
                 self._down_x = self._pending_x
@@ -308,6 +321,8 @@ class TouchGestureTracker:
                     return ("ignore", "ignored_bar")
                 if r_down == "osk" or r_end == "osk":
                     return ("ignore", "ignored_osk")
+                if r_down == "unknown" and r_end == "unknown":
+                    return ("ignore", "ignored_unknown_pos")
                 move_lim = self.max_move_px * max(1.0, float(screen_h) / 720.0)
                 if max_dist > move_lim:
                     return ("ignore", "ignored_drag")
@@ -324,6 +339,43 @@ def _rt_dir():
 
 def osk_pid_path():
     return os.path.join(_rt_dir(), "osk-proxy.pid")
+
+
+SHOWN_STATES = ("HOLD_OPEN", "OPEN_SWAP", "OPEN", "CLOSE_AVOID", "CLOSE_WAIT_ANIM", "CLOSING_SLIDE")
+
+
+def osk_state_path():
+    return os.path.join(_rt_dir(), "osk-state.json")
+
+
+def write_osk_state(shown, kb_h=0):
+    """Atomikusan kiírja, hogy a billentyűzet TÉNYLEG látható-e a képernyőn (koordináta nélkül)."""
+    try:
+        d = _rt_dir()
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        p = osk_state_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"shown": bool(shown), "kb_h": max(0, int(kb_h or 0)), "pid": os.getpid()}, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+        return True
+    except OSError:
+        return False
+
+
+def read_osk_shown_state():
+    """Visszaadja `True`/`False`, ha az élő proxy állapotfájlja elérhető; különben `None`."""
+    try:
+        with open(osk_state_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        pid = int(data.get("pid") or 0)
+        if pid <= 0:
+            return None
+        os.kill(pid, 0)
+        return bool(data.get("shown", False))
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def osk_ctl_path():
@@ -1725,8 +1777,8 @@ class SqueekboardProxySession:
         return None
 
 
-def _query_abs_range(fd, axis_codes):
-    """Lekéri az első elérhető `(min, max)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
+def _query_abs_info(fd, axis_codes):
+    """Lekéri az első elérhető `(min, max, code)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
     try:
         import fcntl
     except ImportError:
@@ -1737,10 +1789,33 @@ def _query_abs_range(fd, axis_codes):
             fcntl.ioctl(fd, EVIOCGABS_BASE + int(code), buf)
             _val, mn, mx, _fuzz, _flat, _res = struct.unpack("6i", buf)
             if mx > mn:
-                return (mn, mx)
+                return (mn, mx, int(code))
         except OSError:
             continue
     return None
+
+
+def _query_abs_range(fd, axis_codes):
+    """Lekéri az első elérhető `(min, max)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
+    info = _query_abs_info(fd, axis_codes)
+    return (info[0], info[1]) if info is not None else None
+
+
+def _query_abs_value(fd, code):
+    """Lekéri egy EV_ABS tengely aktuális értékét a kerneltől (csak memóriában, nem naplózva)."""
+    if code is None:
+        return None
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    buf = bytearray(24)
+    try:
+        fcntl.ioctl(fd, EVIOCGABS_BASE + int(code), buf)
+        val, _mn, _mx, _fuzz, _flat, _res = struct.unpack("6i", buf)
+        return int(val)
+    except OSError:
+        return None
 
 
 def _open_input_devices(existing=None):
@@ -1764,13 +1839,22 @@ def _open_input_devices(existing=None):
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError:
             continue
-        x_rng = _query_abs_range(fd, (ABS_MT_POSITION_X, ABS_X))
-        y_rng = _query_abs_range(fd, (ABS_MT_POSITION_Y, ABS_Y))
+        x_info = _query_abs_info(fd, (ABS_MT_POSITION_X, ABS_X))
+        y_info = _query_abs_info(fd, (ABS_MT_POSITION_Y, ABS_Y))
+        x_rng = (x_info[0], x_info[1]) if x_info is not None else None
+        y_rng = (y_info[0], y_info[1]) if y_info is not None else None
+        x_code = x_info[2] if x_info is not None else None
+        y_code = y_info[2] if y_info is not None else None
         devs.append({
             "fd": fd,
             "path": path,
             "buf": b"",
-            "tracker": TouchGestureTracker(x_range=x_rng, y_range=y_rng),
+            "tracker": TouchGestureTracker(
+                x_range=x_rng,
+                y_range=y_rng,
+                get_current_x=(lambda _fd=fd, _c=x_code: _query_abs_value(_fd, _c)) if x_code is not None else None,
+                get_current_y=(lambda _fd=fd, _c=y_code: _query_abs_value(_fd, _c)) if y_code is not None else None,
+            ),
         })
         added += 1
     return devs, added
@@ -1947,6 +2031,18 @@ def run_proxy():
     sq = subprocess.Popen(["squeekboard"], env=child_env)
     sessions = []
     running = True
+    last_shown_state = None
+
+    def _sync_osk_state():
+        nonlocal last_shown_state
+        shown = any(s.state in SHOWN_STATES for s in sessions)
+        kb_h = max((s.kb_h for s in sessions if s.state in SHOWN_STATES), default=0)
+        key = (shown, kb_h if shown else 0)
+        if key != last_shown_state:
+            last_shown_state = key
+            write_osk_state(shown, kb_h if shown else 0)
+
+    _sync_osk_state()
 
     def stop_sig(*_):
         nonlocal running
@@ -2149,6 +2245,8 @@ def run_proxy():
                 if s in sessions:
                     sessions.remove(s)
 
+            _sync_osk_state()
+
             now = time.monotonic()
             if now - last_deferred_check >= 0.8:
                 last_deferred_check = now
@@ -2175,11 +2273,12 @@ def run_proxy():
                 os.close(fd)
             except OSError:
                 pass
-        try:
-            if os.path.exists(osk_pid_path()):
-                os.remove(osk_pid_path())
-        except OSError:
-            pass
+        for p in (osk_pid_path(), osk_state_path()):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
         anim.close()
         if sq.poll() is None:
             sq.terminate()

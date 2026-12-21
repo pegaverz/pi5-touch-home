@@ -128,12 +128,13 @@ class TestPlatformChecks(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Platform ellenőrizve", r.stdout)
 
-    def test_setup_rejects_ubuntu_and_points_to_v040(self):
+    def test_setup_rejects_ubuntu_and_requires_trixie(self):
         for os_f in (self.os_ubu2610, self.os_ubu2604):
             r = self._run_setup_check(self.pi5, os_f, "aarch64")
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("Ubuntu", r.stderr)
-            self.assertIn("v0.4.0", r.stderr)
+            self.assertIn("trixie", r.stderr)
+            self.assertNotIn("v0.4.0", r.stderr)
 
     def test_setup_rejects_debian12_32bit_and_pi4(self):
         r1 = self._run_setup_check(self.pi5, self.os_deb12, "aarch64")
@@ -156,7 +157,8 @@ class TestPlatformChecks(unittest.TestCase):
             r_bad = self._run_config_check(self.pi5, os_f, "aarch64")
             self.assertNotEqual(r_bad.returncode, 0)
             self.assertIn("Ubuntu", r_bad.stderr)
-            self.assertIn("v0.4.0", r_bad.stderr)
+            self.assertIn("trixie", r_bad.stderr)
+            self.assertNotIn("v0.4.0", r_bad.stderr)
 
 
 @needs_bash
@@ -197,8 +199,9 @@ class TestUbuntuUpdaterBlock(unittest.TestCase):
                 env={"SUDO_USER": "testuser"},
             )
             self.assertEqual(rc, 2, f"{chan}: várt rc=2, kapott {rc}, err={err}")
-            self.assertIn("v0.4.0", err)
+            self.assertIn("trixie", err)
             self.assertIn("Ubuntu", err)
+            self.assertNotIn("v0.4.0", err)
             # Semmi nem változott, még a saját repo sem jött létre
             self.assertFalse(os.path.exists(os.path.join(state, "repo")))
             with open(os.path.join(opt, "VERSION"), encoding="utf-8") as f:
@@ -307,7 +310,8 @@ class TestUbuntuUpdaterBlock(unittest.TestCase):
                 f"{chan}: rollback (rc=2/3) várt, kapott {r.returncode}, err={r.stderr}",
             )
             self.assertIn("visszaállítva", r.stderr)
-            self.assertIn("v0.4.0", r.stderr)
+            self.assertIn("trixie", r.stderr)
+            self.assertNotIn("v0.4.0", r.stderr)
             with open(os.path.join(opt, "VERSION"), encoding="utf-8") as f:
                 self.assertIn("v0.4.0", f.read(), f"{chan}: a régi telepítésnek vissza kellett állnia")
 
