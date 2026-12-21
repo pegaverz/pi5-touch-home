@@ -6,36 +6,37 @@ outlines:
     change-view:   { width: 67.2,  height: 42 }
     change-view-2: { width: 67.2,  height: 42 }
     placeholder:   { width: 44.8,  height: 42 }
-    spaceline:     { width: 268.8, height: 42 }
+    spaceline:     { width: 224.0, height: 42 }
     special:       { width: 44.8,  height: 42 }
     special-2:     { width: 67.2,  height: 42 }
+    hide-key:      { width: 44.8,  height: 42 }
 
 views:
     base:
         - "q w e r t z u i o p ő ú ö"
         - "a s d f g h j k l é á ű ü"
         - "show_upper í y x c v b n m ó BackSpace"
-        - "show_numbers preferences space , . - Return"
+        - "show_numbers preferences space , . - Return hide_kb"
     upper:
         - "Q W E R T Z U I O P Ő Ú Ö"
         - "A S D F G H J K L É Á Ű Ü"
         - "show_upper Í Y X C V B N M Ó BackSpace"
-        - "show_numbers preferences space ? : ! Return"
+        - "show_numbers preferences space ? : ! Return hide_kb"
     numbers:
         - "-- 1 2 3 4 5 6 7 8 9 0 ²"
         - "-- @ # € % & - _ + ( ) ³"
         - "show_symbols ; \" ' : = < > -- BackSpace"
-        - "show_letters show_eschars preferences space , . - Return"
+        - "show_letters show_eschars preferences space , . - Return hide_kb"
     symbols:
         - "-- ~ ` ´ | · √ µ ÷ × ¶ ²"
         - "-- © ® £ $ ¥ ^ ° * { } ³"
         - "show_numbers \\ / § π τ [ ] -- BackSpace"
-        - "show_letters show_eschars preferences space , . - Return"
+        - "show_letters show_eschars preferences space , . - Return hide_kb"
     eschars:
         - "-- -- -- ö ü ó Ö Ü Ó -- -- --"
         - "-- -- -- í ő ú Í Ő Ú -- -- --"
         - "show_numbers -- é á ű É Á Ű -- BackSpace"
-        - "show_letters show_eschars preferences space , „ “ Return"
+        - "show_letters show_eschars preferences space , „ “ Return hide_kb"
 
 buttons:
     show_upper:
@@ -82,6 +83,10 @@ buttons:
         outline: "special-2"
         icon: "key-enter"
         keysym: "Return"
+    hide_kb:
+        outline: "hide-key"
+        icon: "pan-down-symbolic"
+        keysym: "F24"
     --:
         outline: "placeholder"
         text: ""

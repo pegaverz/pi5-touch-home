@@ -19,6 +19,7 @@ import glob
 import json
 import mmap
 import os
+import re
 import select
 import signal
 import socket
@@ -88,6 +89,43 @@ LAYER_SURFACE_EV_CONFIGURE = 0
 
 ANCHOR_BOTTOM_LR = 14  # BOTTOM(2) | LEFT(4) | RIGHT(8)
 LAYER_TOP = 2
+
+# zwp_virtual_keyboard_v1 opkódok (elrejtő gomb szűréséhez)
+VKM_CREATE_VIRTUAL_KEYBOARD = 0
+VK_KEYMAP = 0
+VK_KEY = 1
+VK_DESTROY = 3
+HIDE_KEY_KEYSYMS = ("F24", "XF86KbdInputAssistCancel")
+_XKB_KEY_RE = re.compile(r'key\s+<([A-Za-z0-9_]+)>\s*\{[^}]*\[\s*([A-Za-z0-9_]+)\s*\]')
+_XKB_CODE_RE = re.compile(r'<([A-Za-z0-9_]+)>\s*=\s*(\d+)\s*;')
+_XKB_ALIAS_RE = re.compile(r'alias\s+<([A-Za-z0-9_]+)>\s*=\s*<([A-Za-z0-9_]+)>\s*;')
+
+
+def parse_xkb_keysym_evdev_codes(keymap_text, target_keysyms=HIDE_KEY_KEYSYMS):
+    """Kinyeri a megadott XKB keysymekhez tartozó evdev keycode-okat (`xkb_keycode - 8`)."""
+    txt = str(keymap_text or "")
+    if not txt:
+        return set()
+    targets = set(target_keysyms)
+    names = {nm for nm, ks in _XKB_KEY_RE.findall(txt) if ks in targets}
+    if not names:
+        return set()
+    # Feloldja az esetleges aliasokat (<A> = <B>)
+    aliases = _XKB_ALIAS_RE.findall(txt)
+    changed = True
+    while changed:
+        changed = False
+        for a, b in aliases:
+            if a in names and b not in names:
+                names.add(b)
+                changed = True
+    out = set()
+    for nm, code_s in _XKB_CODE_RE.findall(txt):
+        if nm in names:
+            code = int(code_s)
+            if code >= 8:
+                out.add(code - 8)
+    return out
 
 # Koppintás-alapú OSK kapu (7b kör: A rész)
 TAP_ALLOW_WINDOW_S = 1.2      # koppintás után ennyi ideig engedélyezett az OSK nyitás
@@ -1227,6 +1265,9 @@ class SqueekboardProxySession:
         self.globals_by_name = {}
         self.layer_shell_ids = set()
         self.shm_ids = set()
+        self.vkm_ids = set()
+        self.vk_ids = set()
+        self.vk_hide_keycodes = {}  # vk_id -> set(evdev keycode)
         self.shm_pools = {}      # pool_id -> {"fd": dup_fd, "size": int}
         self.shm_buffers = {}    # buf_id -> (pool_id, off, w, h, stride, fmt)
 
@@ -1262,6 +1303,8 @@ class SqueekboardProxySession:
         for pid in list(self.shm_pools):
             self._close_pool(pid)
         self.shm_buffers.clear()
+        self.vk_ids.clear()
+        self.vk_hide_keycodes.clear()
         self.held_open.clear()
         self.held_close.clear()
         self.held_close_pools.clear()
@@ -1418,6 +1461,39 @@ class SqueekboardProxySession:
                 direct_out.append(pkt)
                 continue
 
+            if oid in self.vk_ids and op == VK_KEYMAP and fd_q:
+                fd = fd_q.popleft()
+                _fmt, km_size = struct.unpack_from("<II", pkt, 8)
+                if 0 < km_size <= 2 * 1024 * 1024:
+                    try:
+                        with mmap.mmap(fd, km_size, access=mmap.ACCESS_READ) as mm:
+                            km_txt = mm.read(km_size).rstrip(b"\x00").decode("utf-8", "replace")
+                        self.vk_hide_keycodes[oid] = parse_xkb_keysym_evdev_codes(km_txt)
+                    except (OSError, ValueError):
+                        self.vk_hide_keycodes[oid] = set()
+                direct_fds.append(fd)
+                direct_out.append(pkt)
+                continue
+
+            if oid in self.vk_ids and op == VK_KEY and len(pkt) >= 20:
+                _t, keycode, kstate = struct.unpack_from("<III", pkt, 8)
+                if keycode in self.vk_hide_keycodes.get(oid, ()):
+                    # Elrejtő gomb: sem a lenyomás, sem a felengedés nem juthat el az apphoz!
+                    if kstate == 1:
+                        self.tap_gate.on_manual_close()
+                        self._manual_hide_pending = True
+                        self._log_gate("hide", "hide_key")
+                        _dbus_set_osk_async(False)
+                    continue
+
+            if oid in self.vk_ids and op == VK_DESTROY:
+                self.vk_ids.discard(oid)
+                self.vk_hide_keycodes.pop(oid, None)
+            elif oid in self.vkm_ids and op == VKM_CREATE_VIRTUAL_KEYBOARD and len(pkt) >= 16:
+                _seat_id, vk_new_id = struct.unpack_from("<II", pkt, 8)
+                self.vk_ids.add(vk_new_id)
+                self.vk_hide_keycodes[vk_new_id] = set()
+
             # Ha egy új get_layer_surface érkezik lezárás közben, előbb engedjük el a régi destroyokat
             if oid in self.layer_shell_ids and op == LAYER_SHELL_GET_LAYER_SURFACE:
                 if self.held_close:
@@ -1445,6 +1521,8 @@ class SqueekboardProxySession:
                         self.layer_shell_ids.add(new_id)
                     elif iface == "wl_shm":
                         self.shm_ids.add(new_id)
+                    elif iface == "zwp_virtual_keyboard_manager_v1":
+                        self.vkm_ids.add(new_id)
             elif oid in self.shm_pools:
                 if op == WL_SHM_POOL_CREATE_BUFFER and len(pkt) >= 32:
                     buf_id, off, w, h, stride, fmt = struct.unpack_from("<IiIIII", pkt, 8)

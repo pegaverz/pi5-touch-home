@@ -1065,9 +1065,9 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "position": "bottom",
   "height": 84,
   "spacing": 0,
-  "modules-left": ["custom/back", "custom/home", "custom/switcher", "custom/kb"],
+  "modules-left": ["custom/back", "custom/home", "custom/switcher"],
   "modules-center": [],
-  "modules-right": ["custom/close", "custom/quick"],
+  "modules-right": ["custom/close", "custom/kb", "custom/quick"],
 
   "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back --source waybar" },

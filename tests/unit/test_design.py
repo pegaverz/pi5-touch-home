@@ -146,9 +146,10 @@ class TestPalette(unittest.TestCase):
                             self.assertIn(pal["wb_active_bg"], css)
                             if align == "right":
                                 self.assertIn("#custom-quick { margin-left:", css)
-                                self.assertIn("#custom-kb { margin-right:", css)
+                                self.assertIn("#custom-switcher { margin-right:", css)
                             elif align == "left":
                                 self.assertIn("#custom-back { margin-left:", css)
+                                self.assertIn("#custom-quick { margin-right:", css)
         specs = design.waybar_icon_specs("dark", "teal")
         self.assertEqual(len(specs), 8)
         for _out_fn, svg_name, color in specs:
@@ -160,18 +161,18 @@ class TestPalette(unittest.TestCase):
     def test_waybar_config_all_alignments(self):
         c_left = design.build_waybar_config(2 / 3, "left")
         self.assertEqual(c_left["height"], 56)
-        self.assertEqual(c_left["modules-left"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
+        self.assertEqual(c_left["modules-left"], ["custom/back", "custom/home", "custom/switcher"])
         self.assertEqual(c_left["modules-center"], [])
-        self.assertEqual(c_left["modules-right"], ["custom/close", "custom/quick"])
+        self.assertEqual(c_left["modules-right"], ["custom/close", "custom/kb", "custom/quick"])
         c_ctr = design.build_waybar_config(2 / 3, "center")
         self.assertEqual(c_ctr["modules-left"], [])
-        self.assertEqual(c_ctr["modules-center"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
-        self.assertEqual(c_ctr["modules-right"], ["custom/close", "custom/quick"])
+        self.assertEqual(c_ctr["modules-center"], ["custom/back", "custom/home", "custom/switcher"])
+        self.assertEqual(c_ctr["modules-right"], ["custom/close", "custom/kb", "custom/quick"])
         c_right = design.build_waybar_config(1.0, "right")
         self.assertEqual(c_right["height"], 84)
-        self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/close"])
+        self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/kb", "custom/close"])
         self.assertEqual(c_right["modules-center"], [])
-        self.assertEqual(c_right["modules-right"], ["custom/back", "custom/home", "custom/switcher", "custom/kb"])
+        self.assertEqual(c_right["modules-right"], ["custom/back", "custom/home", "custom/switcher"])
         for c in (c_left, c_ctr, c_right):
             for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb",
                         "custom/close", "custom/quick"):

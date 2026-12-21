@@ -1312,13 +1312,13 @@ def waybar_icon_specs(theme_name, accent=None):
 def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home"):
     """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel."""
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
-    nav_mods = ["custom/back", "custom/home", "custom/switcher", "custom/kb"]
+    nav_mods = ["custom/back", "custom/home", "custom/switcher"]
     if align == "center":
-        m_left, m_center, m_right = [], nav_mods, ["custom/close", "custom/quick"]
+        m_left, m_center, m_right = [], nav_mods, ["custom/close", "custom/kb", "custom/quick"]
     elif align == "right":
-        m_left, m_center, m_right = ["custom/quick", "custom/close"], [], nav_mods
+        m_left, m_center, m_right = ["custom/quick", "custom/kb", "custom/close"], [], nav_mods
     else:
-        m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/quick"]
+        m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/kb", "custom/quick"]
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
     bar_h = dp(SIZE["wb_height"], ui_scale)
     return {
@@ -1393,7 +1393,7 @@ def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons",
     if align == "right":
         edge_rules = (
             f"#custom-quick {{ margin-left: {edge_x}px; }}\n"
-            f"#custom-kb {{ margin-right: {edge_x}px; }}"
+            f"#custom-switcher {{ margin-right: {edge_x}px; }}"
         )
     elif align == "center":
         edge_rules = f"#custom-quick {{ margin-right: {edge_x}px; }}"

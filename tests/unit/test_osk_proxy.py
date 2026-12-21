@@ -573,4 +573,91 @@ class TestOskTapGate(unittest.TestCase):
         self.assertTrue(osk_proxy.is_input_uevent(b"libudev\x00\xfe\xed\xca\xfeACTION=change\x00SUBSYSTEM=input\x00"))
         self.assertFalse(osk_proxy.is_input_uevent(b"add@/devices/usb\x00ACTION=add\x00SUBSYSTEM=usb\x00"))
 
+    def test_hide_key_xkb_parse_and_layout_all_views(self):
+        km = (
+            'xkb_keymap {\n'
+            '  xkb_keycodes { <K01> = 202; <K02> = 36; };\n'
+            '  xkb_symbols { key <K01> { [ F24 ] }; key <K02> { [ Return ] }; };\n'
+            '};\n'
+        )
+        self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km), {194})
+
+        # Magyar kiosztás: minden nézetben ott a hide_kb közvetlenül Return után, változatlan sorszélesség és magasság!
+        yaml_path = os.path.join(_helpers.SRC, "squeekboard-hu.yaml")
+        with open(yaml_path, encoding="utf-8") as f:
+            txt = f.read()
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML nincs telepítve")
+        data = yaml.safe_load(txt)
+        outlines = data["outlines"]
+        buttons = data["buttons"]
+        self.assertIn("hide_kb", buttons)
+        self.assertEqual(buttons["hide_kb"]["keysym"], "F24")
+        for nm, o in outlines.items():
+            self.assertEqual(o["height"], 42, nm)
+
+        def row_width(row_str):
+            total = 0.0
+            for k in row_str.split():
+                b = buttons.get(k)
+                oname = b["outline"] if b else "default"
+                total += float(outlines[oname]["width"])
+            return total
+
+        expected_last_w = {"base": 582.4, "upper": 582.4, "numbers": 649.6, "symbols": 649.6, "eschars": 649.6}
+        for view_name, rows in data["views"].items():
+            last_keys = rows[-1].split()
+            self.assertEqual(last_keys[-2:], ["Return", "hide_kb"], f"{view_name}: {last_keys}")
+            self.assertAlmostEqual(row_width(rows[-1]), expected_last_w[view_name], places=1, msg=view_name)
+
+    def test_hide_key_dropped_by_proxy_never_forwarded(self):
+        import socket
+        import tempfile
+        from unittest import mock
+
+        if not hasattr(socket, "AF_UNIX"):
+            self.skipTest("AF_UNIX nem támogatott")
+        c_peer, c_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_sock, s_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        anim = osk_proxy.AnimClient("dummy-wayland")
+        gate = osk_proxy.OskTapGate(gate_enabled=True)
+        sess = osk_proxy.SqueekboardProxySession(c_sock, s_sock, anim, tap_gate=gate)
+        sess.vkm_ids.add(9)
+        try:
+            km = (
+                b'xkb_keymap {\n'
+                b'  xkb_keycodes { <K01> = 202; <K02> = 36; };\n'
+                b'  xkb_symbols { key <K01> { [ F24 ] }; key <K02> { [ Return ] }; };\n'
+                b'};\x00'
+            )
+            tf = tempfile.TemporaryFile()
+            try:
+                tf.write(km)
+                tf.flush()
+                create_pkt = osk_proxy.wl_msg(9, osk_proxy.VKM_CREATE_VIRTUAL_KEYBOARD, struct.pack("<II", 7, 15))
+                km_pkt = osk_proxy.wl_msg(15, osk_proxy.VK_KEYMAP, struct.pack("<II", 1, len(km)))
+                hide_dn = osk_proxy.wl_msg(15, osk_proxy.VK_KEY, struct.pack("<III", 10, 194, 1))
+                hide_up = osk_proxy.wl_msg(15, osk_proxy.VK_KEY, struct.pack("<III", 20, 194, 0))
+                ret_dn = osk_proxy.wl_msg(15, osk_proxy.VK_KEY, struct.pack("<III", 30, 28, 1))
+                osk_proxy._send_wl(c_peer, create_pkt + km_pkt + hide_dn + hide_up + ret_dn, [tf.fileno()])
+                with mock.patch.object(osk_proxy, "_dbus_set_osk_async") as m_hide:
+                    self.assertTrue(sess.handle_client())
+                    m_hide.assert_called_once_with(False)
+                self.assertTrue(gate.manual_closed)
+                self.assertTrue(sess._manual_hide_pending)
+                fwd, sfds = osk_proxy._recv_wl(s_peer)
+                for _fd in sfds:
+                    os.close(_fd)
+                pkts, _ = osk_proxy.iter_wl_messages(fwd)
+                key_ev_codes = [struct.unpack_from("<III", p, 8)[1] for oid, op, p in pkts if oid == 15 and op == osk_proxy.VK_KEY]
+                self.assertEqual(key_ev_codes, [28], "csak Return juthat tovább, F24 (194) SOHA")
+            finally:
+                tf.close()
+        finally:
+            sess.close()
+            c_peer.close()
+            s_peer.close()
+
 
