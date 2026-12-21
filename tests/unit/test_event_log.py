@@ -39,6 +39,27 @@ class TestEventLogSanitize(unittest.TestCase):
         )
         self.assertEqual(clean, {"visible": True, "source": "dbus"})
 
+    def test_osk_gate_allows_fixed_action_and_reason_never_coords_or_text(self):
+        clean = event_log.sanitize_data(
+            {
+                "action": "block",
+                "reason": "auto_focus_blocked",
+                "x": 412,
+                "y": 690,
+                "dx": 3,
+                "dy": -80,
+                "text": "jelszo",
+                "field": "email",
+            },
+            cat="osk",
+        )
+        self.assertEqual(clean, {"action": "block", "reason": "auto_focus_blocked"})
+        bad = event_log.sanitize_data(
+            {"action": "arbitrary_cmd", "reason": "typed_secret_word", "visible": False},
+            cat="osk",
+        )
+        self.assertEqual(bad, {"visible": False})
+
     def test_net_strips_network_names(self):
         clean = event_log.sanitize_data(
             {"connected": True, "signal": 82, "ssid": "HomeWiFi", "network": "MyNet", "iface": "wlan0"},

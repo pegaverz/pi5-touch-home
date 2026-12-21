@@ -471,4 +471,106 @@ class TestOskTapGate(unittest.TestCase):
         self.assertEqual(len(patched), len(att))
         self.assertEqual(struct.unpack_from("<I", patched, 8)[0], 0)
 
+    def test_bar_touch_ignored_and_first_toggle_opens(self):
+        tr = osk_proxy.TouchGestureTracker(x_range=(0, 1920), y_range=(0, 1080))
+        # Alsó sávra eső érintés (y=1050 -> ~700px >= 720-56=664px)
+        self.assertIsNone(tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 960, now=1.0))
+        self.assertIsNone(tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 1050, now=1.0))
+        self.assertEqual(tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=1.0), ("down", None))
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=1.08, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_bar"),
+        )
+        # Rejtett mezőnél az első sávgombnyomás villanás nélkül felfedi
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("chromium:ext-1", now=0.0)
+        self.assertEqual(g.decide_open(now=0.5), (False, "auto_focus_blocked"))
+        self.assertEqual(g.on_manual_toggle(is_shown=False, is_suppressed=True, now=1.1), "reveal_suppressed")
+
+    def test_drag_long_press_and_osk_surface_ignored(self):
+        tr = osk_proxy.TouchGestureTracker(x_range=(0, 1920), y_range=(0, 1080))
+        # Rövid, alig elmozduló koppintás az app területén -> érvényes
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=1.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 300, now=1.0)
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=1.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 310, now=1.04)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=1.10, screen_w=1280, screen_h=720, bar_h=56),
+            ("tap", "app"),
+        )
+        # Görgetés/húzás -> elvetve
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=2.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 300, now=2.0)
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=2.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 450, now=2.08)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=2.12, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_drag"),
+        )
+        # Hosszú nyomás (>0.45 mp) -> elvetve
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=3.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 300, now=3.0)
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=3.0)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=3.70, screen_w=1280, screen_h=720, bar_h=56),
+            ("ignore", "ignored_long_press"),
+        )
+        # Billentyűzet saját felületére eső érintés -> elvetve
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_X, 500, now=4.0)
+        tr.feed(osk_proxy.EV_ABS, osk_proxy.ABS_MT_POSITION_Y, 750, now=4.0)  # ~500px >= 720-56-260=404
+        tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 1, now=4.0)
+        self.assertEqual(
+            tr.feed(osk_proxy.EV_KEY, osk_proxy.BTN_TOUCH, 0, now=4.08, screen_w=1280, screen_h=720, bar_h=56, kb_h=260, kb_open=True),
+            ("ignore", "ignored_osk"),
+        )
+
+    def test_split_view_first_tap_and_tile_launch_grace(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, switch_grace_s=0.35)
+        g.on_window_changed("chromium:win1", now=1.0)
+        # Osztott nézet: ujj lenn van, miközben az ablakfókusz átvált win2-re
+        g.on_touch_down()
+        g.on_window_changed("chromium:win2", now=2.0)
+        self.assertEqual(g.decide_open(now=2.02), (False, "auto_focus_blocked"))
+        # Ujj felengedése 80 ms után (grace-en belül!) -> ELSŐ koppintásra feljön!
+        self.assertEqual(g.on_tap(now=2.08), "reveal_suppressed")
+
+        # Csempéről indítás: az ujj felengedése megelőzi az ablakváltást -> grace él!
+        g.on_touch_down()
+        g.on_tap(now=5.0)
+        g.on_window_changed("chromium:win3", now=5.12)
+        self.assertEqual(g.decide_open(now=5.2), (False, "auto_focus_blocked"))
+        self.assertEqual(g.on_tap(now=5.25), "ignored_switch_tap")
+        self.assertTrue(g.suppressed_pending)
+
+    def test_manual_close_ignores_link_tap_but_allows_new_signal(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, new_signal_after_close_s=0.45)
+        g.on_window_changed("chromium:win1", now=1.0)
+        self.assertEqual(g.on_manual_toggle(is_shown=True, is_suppressed=False, now=2.0), "hide")
+        g.on_osk_closed(by_focus_loss=False)
+        # Koppintás (pl. linkre) kézi bezárás után -> NEM fedi fel a visszatartott billentyűzetet!
+        self.assertEqual(g.on_tap(now=3.0), "ignored_manual_closed")
+        self.assertTrue(g.manual_closed)
+        # Későbbi (0.45 mp utáni) auto-fókusz jelzés sem nyitja ki
+        self.assertEqual(g.decide_open(now=3.8), (False, "manual_closed"))
+        # Friss koppintás + azonnali új IM jelzés (pl. másik mező) -> engedélyezve
+        self.assertEqual(g.on_tap(now=5.0), "ignored_manual_closed")
+        self.assertEqual(g.decide_open(now=5.15), (True, "new_signal_after_manual_close"))
+
+    def test_calculator_manual_only_and_input_uevent_parse(self):
+        self.assertTrue(osk_proxy.is_calculator_app_id("org.gnome.Calculator"))
+        self.assertTrue(osk_proxy.is_calculator_app_id("gnome-calculator"))
+        self.assertFalse(osk_proxy.is_calculator_app_id("chromium"))
+
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed("org.gnome.Calculator:ext-1", now=1.0)
+        self.assertEqual(g.on_tap(now=2.0, is_calculator=True), "ignored_calculator")
+        self.assertEqual(g.decide_open(now=2.1, is_calculator=True), (False, "calculator_manual_only"))
+        self.assertEqual(g.on_manual_toggle(is_shown=False, is_suppressed=True, now=3.0), "reveal_suppressed")
+        self.assertEqual(g.decide_open(now=3.05, is_calculator=True), (True, "manual_btn"))
+
+        # Hotplug netlink uevent felismerés (kernel és libudev bináris fejléccel is)
+        self.assertTrue(osk_proxy.is_input_uevent(b"add@/devices/input/event0\x00ACTION=add\x00SUBSYSTEM=input\x00"))
+        self.assertTrue(osk_proxy.is_input_uevent(b"libudev\x00\xfe\xed\xca\xfeACTION=change\x00SUBSYSTEM=input\x00"))
+        self.assertFalse(osk_proxy.is_input_uevent(b"add@/devices/usb\x00ACTION=add\x00SUBSYSTEM=usb\x00"))
+
 

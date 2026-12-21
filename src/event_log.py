@@ -293,8 +293,32 @@ def sanitize_value(val, depth=0):
     return _clean_str(val)
 
 
+OSK_ALLOWED_ACTIONS = frozenset({"allow", "block", "reveal", "hide", "toggle"})
+OSK_ALLOWED_REASONS = frozenset({
+    "fail_open",
+    "android",
+    "manual_btn",
+    "launcher_tap",
+    "manual_closed",
+    "typing_next_field",
+    "user_tap",
+    "auto_focus_blocked",
+    "calculator_manual_only",
+    "ignored_switch_tap",
+    "ignored_bar",
+    "ignored_osk",
+    "ignored_drag",
+    "ignored_long_press",
+    "ignored_calculator",
+    "ignored_manual_closed",
+    "new_signal_after_manual_close",
+    "hide_key",
+    "device_reconnected",
+})
+
+
 def sanitize_data(data, cat="", _depth=0):
-    """Eltávolítja az érzékeny mezőket; OSK-nál csak visible/source marad, netnél nincs SSID/jelszó."""
+    """Eltávolítja az érzékeny mezőket; OSK-nál csak visible/source és rögzített action/reason marad."""
     if not isinstance(data, dict):
         return {}
     out = {}
@@ -303,7 +327,13 @@ def sanitize_data(data, cat="", _depth=0):
         ks = str(k or "").strip()
         if not ks or _is_sensitive_key(ks):
             continue
-        if cat_l == "osk" and ks not in ("visible", "source"):
+        if cat_l == "osk":
+            if ks in ("visible", "source"):
+                out[ks] = sanitize_value(v, depth=_depth)
+            elif ks == "action" and isinstance(v, str) and v in OSK_ALLOWED_ACTIONS:
+                out[ks] = v
+            elif ks == "reason" and isinstance(v, str) and v in OSK_ALLOWED_REASONS:
+                out[ks] = v
             continue
         if cat_l == "net" and ks.lower() in ("name", "network", "wifi", "ap", "bssid"):
             continue
