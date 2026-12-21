@@ -4929,7 +4929,14 @@ class Launcher(Gtk.Application):
 
     def update_vnc_indicator(self, clients):
         if hasattr(self, "st_android_init_btn"):
-            self.st_android_init_btn.set_visible(pth_android.is_initializing())
+            init_on = pth_android.is_initializing() or pth_android.is_deleting()
+            self.st_android_init_btn.set_visible(init_on)
+            if init_on:
+                try:
+                    import android_setup as _as
+                    self.st_android_init.set_label(_as.format_short_pill(pth_android.init_status_info()))
+                except Exception:  # noqa: BLE001
+                    self.st_android_init.set_label("Android készül…")
         if not hasattr(self, "st_vnc_btn"):
             return False
         if clients and clients > 0:

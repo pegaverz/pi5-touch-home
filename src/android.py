@@ -31,6 +31,8 @@ import settings as pth_settings
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
 ANDROID_INIT_PENDING = os.environ.get("PTH_ANDROID_INIT_PENDING", "/var/lib/pi5-touch-home/android-init-pending")
 ANDROID_INIT_STATUS = os.environ.get("PTH_ANDROID_INIT_STATUS", "/var/lib/pi5-touch-home/android-init.status")
+ANDROID_DELETING = os.environ.get("PTH_ANDROID_DELETING", "/var/lib/pi5-touch-home/android-deleting")
+ANDROID_DISABLED = os.environ.get("PTH_ANDROID_DISABLED", "/var/lib/pi5-touch-home/android-disabled")
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 WAYDROID_CFG = os.environ.get("PTH_WAYDROID_CFG", "/var/lib/waydroid/waydroid.cfg")
@@ -192,8 +194,19 @@ def _root_container_state():
     return None
 
 
+def is_deleting():
+    """Igaz, ha az Android törlése folyamatban van (vagy félbeszakadt áramszünet miatt)."""
+    p = os.environ.get("PTH_ANDROID_DELETING", ANDROID_DELETING)
+    return bool(p and os.path.isfile(p))
+
+
 def is_initializing():
-    """Igaz, ha az egyszeri Android-előkészítés (waydroid init) még folyamatban van."""
+    """Igaz, ha az Android-előkészítés / letöltés még folyamatban van."""
+    st = init_status_info() or {}
+    if st.get("state") in ("waiting_net", "running", "stalled"):
+        return True
+    if st.get("state") in ("failed", "cancelled", "done", "deleting"):
+        return False
     pending = os.environ.get("PTH_ANDROID_INIT_PENDING", ANDROID_INIT_PENDING)
     return bool(pending and os.path.isfile(pending))
 
@@ -207,6 +220,68 @@ def init_status_info():
         return d if isinstance(d, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def has_partial_download():
+    """Igaz, ha van félbemaradt letöltés vagy cache-fájl a Waydroid cache_http mappájában."""
+    try:
+        import android_setup as _as
+        return _as.has_partial_download()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def start_download(user=None, timeout=15):
+    """Elindítja (vagy újraindítja) az Android letöltést a root segéden keresztül."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False, "Teszt módban nem érhető el"
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-init-start"]
+    if user:
+        cmd.append(str(user))
+    rc, _out, err = _run(cmd, timeout=timeout)
+    return (rc == 0), (err.strip().splitlines()[-1] if err.strip() else "")
+
+
+def cancel_download(timeout=15):
+    """Megszakítja a futó Android letöltést a root segéden keresztül."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False, "Teszt módban nem érhető el"
+    rc, _out, err = _run(["sudo", "-n", ROOT_HELPER, "android-init-cancel"], timeout=timeout)
+    return (rc == 0), (err.strip().splitlines()[-1] if err.strip() else "")
+
+
+def estimate_delete_bytes(user=None, timeout=20):
+    """Visszaadja a törléssel felszabadítható hely becslését bájtban."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return 0
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-delete-estimate"]
+    if user:
+        cmd.append(str(user))
+    rc, out, _err = _run(cmd, timeout=timeout)
+    if rc == 0:
+        try:
+            return max(0, int((out or "0").strip().splitlines()[-1]))
+        except ValueError:
+            pass
+    return 0
+
+
+def delete_android(user=None, timeout=90):
+    """Biztonságos Android-törlés a root segéden keresztül. Visszaad: (ok, freed_bytes, err_msg)."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False, 0, "Teszt módban nem érhető el"
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-delete"]
+    if user:
+        cmd.append(str(user))
+    rc, out, err = _run(cmd, timeout=timeout)
+    if rc == 0:
+        try:
+            freed = max(0, int((out or "0").strip().splitlines()[-1]))
+        except ValueError:
+            freed = 0
+        return True, freed, ""
+    lines = (err or out or "").strip().splitlines()
+    return False, 0, (lines[-1] if lines else "Ismeretlen törlési hiba")
 
 
 def is_first_boot(home_dir=None):
@@ -281,12 +356,14 @@ def ensure_core_desktops(home_dir=None, force=False):
 
 
 def detailed_status():
-    """'running' | 'frozen' | 'stopped' | 'initializing' | 'not_installed' | 'unknown'.
+    """'running' | 'frozen' | 'stopped' | 'initializing' | 'deleting' | 'not_installed' | 'unknown'.
 
     Elsődlegesen a root segéd waydroid-state (lxc-info) állapotát használja. A
     'waydroid status' csak tartalék; annak időtúllépése vagy hibája telepített
     rendszernél 'unknown' (nem 'not_installed'), csak az explicit „not initialized”
     szöveg jelent telepítetlen állapotot."""
+    if is_deleting():
+        return "deleting"
     if not is_installed():
         return "initializing" if is_initializing() else "not_installed"
     if not container_active():

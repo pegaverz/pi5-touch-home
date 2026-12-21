@@ -1,24 +1,30 @@
 #!/bin/bash
 # =====================================================================
-#  Pi5 Touch Home – Egyszeri Android (Waydroid) befejező szolgáltatás
+#  Pi5 Touch Home – Egyszeri / gombra indítható Android (Waydroid) telepítő
 #
-#  Akkor fut le (egyszer, újraindítás után), ha a setup.sh még 16K-s
-#  kernellel futott és a kernel=kernel8.img csak az újraindítással lépett
-#  életbe. Hálózatra vár, legfeljebb 3 próbálkozással letölti a GAPPS
-#  képfájlokat (waydroid init -s GAPPS), elvégzi az android-tune és
-#  .desktop beállítást, majd eltávolítja saját magát.
+#  Hálózatra vár, a src/android_setup.py segítségével (valódi haladás,
+#  Range-folytatás, elakadás-figyelés, SHA-256 ellenőrzés, max. 3 próba)
+#  letölti a GAPPS képfájlokat, elvégzi az android-tune és .desktop
+#  beállítást. Megszakítás / hiba esetén nem törli magát vakon, így a
+#  Beállítások › Android oldalon látható az ok és működik a Letöltés újra.
+#  Törlés után (android-disabled jelző) magától nem indul újra.
 # =====================================================================
 set -uo pipefail
 
 STATE="${PTH_STATE_DIR:-/var/lib/pi5-touch-home}"
 APP="${PTH_APP_DIR:-/opt/pi5-touch-home}"
 PENDING="$STATE/android-init-pending"
+CANCEL="$STATE/android-init-cancel"
+DISABLED="$STATE/android-disabled"
+DELETING="$STATE/android-deleting"
 STATUS="$STATE/android-init.status"
 LOG="$STATE/android-init.log"
 UNIT_FILE="${PTH_ANDROID_INIT_UNIT:-/etc/systemd/system/pi5-touch-home-android-init.service}"
 MAX_TRIES="${PTH_ANDROID_INIT_TRIES:-3}"
-RETRY_SLEEP="${PTH_ANDROID_INIT_RETRY_SLEEP:-15}"
 NET_WAIT_SEC="${PTH_ANDROID_INIT_NET_WAIT:-90}"
+WD_DIR="${PTH_WAYDROID_DIR:-/var/lib/waydroid}"
+EX_DIR="${PTH_WAYDROID_EXTRA_IMAGES:-/etc/waydroid-extra/images}"
+SETUP_LOCK="${PTH_ANDROID_SETUP_LOCK:-/run/pi5-touch-home-android-setup.lock}"
 
 mkdir -p "$STATE"
 
@@ -27,22 +33,21 @@ log() {
 }
 
 write_status() {
-    local st="$1" attempt="$2" msg="$3"
-    python3 - "$STATUS" "$st" "$attempt" "$msg" <<'PY' 2>/dev/null || true
-import json, os, sys, time
-path, st, attempt, msg = sys.argv[1:5]
-data = {"state": st, "attempt": attempt, "message": msg, "ts": int(time.time())}
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False)
-    f.write("\n")
-os.chmod(tmp, 0o644)
-os.replace(tmp, path)
+    local st="$1" step="$2" err="$3" msg="$4"
+    python3 - "$APP" "$STATUS" "$st" "$step" "$MAX_TRIES" "$err" "$msg" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import android_setup
+_, sp, st, step, mt, err, msg = sys.argv[1:8]
+android_setup.write_status(
+    st, step=step, attempt=1, max_attempts=int(mt or 3),
+    error_code=err, message=msg, status_path=sp,
+)
 PY
 }
 
-self_cleanup() {
-    rm -f "$PENDING"
+self_cleanup_success() {
+    rm -f "$PENDING" "$CANCEL"
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable pi5-touch-home-android-init.service >/dev/null 2>&1 || true
     fi
@@ -54,11 +59,11 @@ self_cleanup() {
 
 android_images_present() {
     local d cfg_dir=""
-    if [ -f /var/lib/waydroid/waydroid.cfg ]; then
+    if [ -f "$WD_DIR/waydroid.cfg" ]; then
         cfg_dir="$(sed -n 's/^[[:space:]]*images_path[[:space:]]*=[[:space:]]*//p' \
-            /var/lib/waydroid/waydroid.cfg | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+            "$WD_DIR/waydroid.cfg" | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
     fi
-    for d in "$cfg_dir" /var/lib/waydroid/images /etc/waydroid-extra/images /usr/share/waydroid-extra/images; do
+    for d in "$cfg_dir" "$WD_DIR/images" "$EX_DIR" /usr/share/waydroid-extra/images; do
         if [ -n "$d" ] && [ -s "$d/system.img" ] && [ -s "$d/vendor.img" ]; then
             return 0
         fi
@@ -66,50 +71,66 @@ android_images_present() {
     return 1
 }
 
+# Törlés után automatikusan soha nem indul újra (csak a gombra, amely törli a jelzőt)
+if [ -f "$DISABLED" ] || [ -f "$DELETING" ]; then
+    exit 0
+fi
+
 if [ ! -f "$PENDING" ]; then
     exit 0
+fi
+
+# Közös zár, hogy egyszerre ne fusson két letöltés vagy letöltés+törlés
+if command -v flock >/dev/null 2>&1; then
+    exec 8>>"$SETUP_LOCK"
+    flock -n 8 || { log "Már fut egy Android-telepítő vagy -törlő művelet."; exit 75; }
 fi
 
 U="$(head -n1 "$PENDING" | tr -d '\r\n')"
 if [[ ! "$U" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || [ "$U" = "root" ]; then
     log "HIBA: érvénytelen felhasználónév a jelzőfájlban: '$U'"
-    write_status "failed" "0/$MAX_TRIES" "Érvénytelen felhasználónév"
-    self_cleanup
+    write_status "failed" "" "invalid_user" "Érvénytelen felhasználónév"
+    rm -f "$PENDING"
     exit 1
 fi
 H="$(getent passwd "$U" | cut -d: -f6)"
 if [ -z "$H" ] || [ ! -d "$H" ]; then
     log "HIBA: nem található a felhasználó mappája ($U)"
-    write_status "failed" "0/$MAX_TRIES" "Nem található a felhasználó mappája"
-    self_cleanup
+    write_status "failed" "" "invalid_user" "Nem található a felhasználó mappája"
+    rm -f "$PENDING"
     exit 1
 fi
 
-log "Egyszeri Android-beállítás indítása ($U)"
-write_status "running" "0/$MAX_TRIES" "Az Android előkészítése folyamatban…"
+rm -f "$CANCEL"
+log "Android-beállítás indítása ($U)"
+write_status "waiting_net" "waiting_net" "" "Várakozás a hálózatra az Android letöltéséhez…"
 
 PS="$(getconf PAGESIZE 2>/dev/null || echo 0)"
 if [ "$PS" != "4096" ]; then
     log "HIBA: a futó kernel lapmérete $PS (4096 kell – kernel=kernel8.img)"
-    write_status "failed" "0/$MAX_TRIES" "Nem 4K-s kernel fut (lapméret: $PS)"
-    self_cleanup
+    write_status "failed" "" "wrong_pagesize" "Nem 4K-s kernel fut (lapméret: $PS)"
+    rm -f "$PENDING"
     exit 1
 fi
 
 if ! command -v waydroid >/dev/null 2>&1; then
     log "HIBA: a waydroid parancs nem található"
-    write_status "failed" "0/$MAX_TRIES" "A waydroid csomag hiányzik"
-    self_cleanup
+    write_status "failed" "" "missing_waydroid" "A waydroid csomag hiányzik"
+    rm -f "$PENDING"
     exit 1
 fi
 
-# Várakozás a hálózatra (a NetworkManager-wait-online gyors boot miatt ki van kapcsolva)
 if ! android_images_present; then
     log "Várakozás a hálózatra (max ${NET_WAIT_SEC} mp)…"
-    write_status "waiting_net" "0/$MAX_TRIES" "Várakozás a hálózatra az Android letöltéséhez…"
     NET_OK=0
     DEADLINE=$(( $(date +%s) + NET_WAIT_SEC ))
     while [ "$(date +%s)" -le "$DEADLINE" ]; do
+        if [ -f "$CANCEL" ] || [ -f "$DELETING" ]; then
+            log "Megszakítva hálózatra várakozás közben."
+            write_status "cancelled" "" "cancelled" "A letöltés megszakítva"
+            rm -f "$PENDING"
+            exit 0
+        fi
         if getent hosts ota.waydro.id >/dev/null 2>&1; then
             NET_OK=1
             break
@@ -120,33 +141,41 @@ if ! android_images_present; then
         log "FIGYELEM: a hálózat ${NET_WAIT_SEC} mp alatt sem lett elérhető, próbálkozás indul"
     fi
 
-    INIT_OK=0
-    for try in $(seq 1 "$MAX_TRIES"); do
-        log "waydroid init -s GAPPS ($try/$MAX_TRIES)…"
-        write_status "running" "$try/$MAX_TRIES" "Android képfájlok letöltése ($try/$MAX_TRIES)…"
-        if waydroid init -s GAPPS >> "$LOG" 2>&1 && android_images_present; then
-            INIT_OK=1
-            break
-        fi
-        log "Sikertelen próbálkozás ($try/$MAX_TRIES)"
-        if [ "$try" -lt "$MAX_TRIES" ]; then
-            sleep "$RETRY_SLEEP"
-        fi
-    done
-    if [ "$INIT_OK" != 1 ]; then
-        log "HIBA: a waydroid init $MAX_TRIES próbálkozás után sem sikerült"
-        write_status "failed" "$MAX_TRIES/$MAX_TRIES" "Az Android letöltése sikertelen (napló: $LOG)"
-        self_cleanup
+    if [ ! -f "$APP/android_setup.py" ]; then
+        log "HIBA: hiányzik az $APP/android_setup.py"
+        write_status "failed" "" "server_error" "Hiányzik a letöltő modul"
+        rm -f "$PENDING"
+        exit 1
+    fi
+
+    PTH_STATE_DIR="$STATE" \
+    PTH_WAYDROID_DIR="$WD_DIR" \
+    PTH_WAYDROID_EXTRA_IMAGES="$EX_DIR" \
+    PTH_ANDROID_INIT_STATUS="$STATUS" \
+    PTH_ANDROID_INIT_CANCEL="$CANCEL" \
+    PTH_ANDROID_INIT_LOG="$LOG" \
+    PTH_ANDROID_INIT_TRIES="$MAX_TRIES" \
+    python3 "$APP/android_setup.py" download >> "$LOG" 2>&1
+    DL_RC=$?
+    if [ "$DL_RC" -eq 130 ] || [ -f "$CANCEL" ]; then
+        log "Letöltés megszakítva a felhasználó kérésére."
+        write_status "cancelled" "" "cancelled" "A letöltés megszakítva"
+        rm -f "$PENDING"
+        exit 0
+    fi
+    if [ "$DL_RC" -ne 0 ] || ! android_images_present; then
+        log "HIBA: a letöltés nem sikerült (rc=$DL_RC)"
+        rm -f "$PENDING"
         exit 1
     fi
 fi
 
 log "Android képfájlok megvannak, rendszerbeállítások alkalmazása…"
-write_status "running" "$MAX_TRIES/$MAX_TRIES" "Android rendszerbeállítások alkalmazása…"
+write_status "running" "configure" "" "Android rendszerbeállítások alkalmazása…"
 
 date +%F > "$STATE/android"
 chmod 644 "$STATE/android"
-rm -f "$STATE/waydroid-tuned"
+rm -f "$STATE/waydroid-tuned" "$DISABLED"
 
 install -d /etc/sysctl.d /etc/systemd/system/waydroid-container.service.d
 cat > /etc/sysctl.d/99-pi5-touch-home-waydroid.conf <<'EOF'
@@ -177,7 +206,7 @@ else
     systemctl enable waydroid-container.service >/dev/null 2>&1 || true
 fi
 
-log "Egyszeri Android-beállítás sikeresen befejeződött."
-write_status "done" "$MAX_TRIES/$MAX_TRIES" "Az Android készen áll"
-self_cleanup
+log "Android-beállítás sikeresen befejeződött."
+write_status "done" "done" "" "Az Android készen áll"
+self_cleanup_success
 exit 0

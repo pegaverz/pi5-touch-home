@@ -111,6 +111,7 @@ REQ_FILES=(
     "$APP/chromium_pwa.py"
     "$APP/pth_fwcfg.py"
     "$APP/android.py"
+    "$APP/android_setup.py"
     "$APP/android_header.py"
     "$APP/android_splash.py"
     "$APP/app_exit.py"
