@@ -239,6 +239,11 @@ if "waydroid" in cfg:
     args.images_path = cfg["waydroid"].get("images_path", args.images_path)
     args.vendor_type = cfg["waydroid"].get("vendor_type", args.vendor_type)
     args.arch = cfg["waydroid"].get("arch", args.arch)
+    args.system_ota = cfg["waydroid"].get("system_ota", "")
+    args.vendor_ota = cfg["waydroid"].get("vendor_ota", "")
+else:
+    args.system_ota = ""
+    args.vendor_ota = ""
 for sub in ("rootfs", "overlay", "overlay/vendor", "overlay_rw", "overlay_rw/system", "overlay_rw/vendor"):
     os.makedirs(os.path.join(wd, sub), exist_ok=True)
 helpers.drivers.probeAshmemDriver(args)

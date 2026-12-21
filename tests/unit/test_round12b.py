@@ -186,6 +186,8 @@ class TestWatchdogPlannedRestart(unittest.TestCase):
 
 class TestAndroidModalRealLauncherShape(unittest.TestCase):
     def test_modal_attaches_to_root_overlay_not_window_and_cleans_up(self):
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            self.skipTest("nincs kijelző GTK4-hez")
         try:
             import gi
             gi.require_version("Gtk", "4.0")
