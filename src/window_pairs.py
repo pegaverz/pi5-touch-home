@@ -65,6 +65,37 @@ def ready_path():
     return os.path.join(_rt_dir(), "splitter.ready")
 
 
+def active_pair_path():
+    return os.path.join(_rt_dir(), "splitter.pair")
+
+
+def read_running_pair_id():
+    """A jelenleg futó osztó pár-azonosítója (vagy '' ha nincs / nem ismert)."""
+    try:
+        with open(active_pair_path(), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def write_running_pair_id(pair_id):
+    p = active_pair_path()
+    try:
+        os.makedirs(os.path.dirname(p) or ".", mode=0o700, exist_ok=True)
+        pid = str(pair_id or "").strip()
+        if not pid:
+            if os.path.exists(p):
+                os.remove(p)
+            return
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(pid)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
 def valid_ratio(ratio):
     try:
         v = float(ratio)
@@ -643,11 +674,18 @@ def compose_pair_preview_png(left_path, right_path, out_path, ratio=0.5,
         return ""
 
 
-def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex="#17222f", div_hex="#1f2b3a", pill_hex="#8a96a3"):
-    """Elmenti az osztott nézet teljes takaróképét a meglévő előnézet-tárba (0600)."""
+def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex="#17222f",
+                       div_hex="#1f2b3a", pill_hex="#8a96a3", prefer_windows=False,
+                       capture_win_fn=None):
+    """Elmenti az osztott nézet takaróképét a meglévő előnézet-tárba (0600).
+
+    `prefer_windows=True` esetén (pl. 3. app indításakor, amikor az indítókép már
+    takarhatja a képernyőt!) a két ablak SAJÁT pufferéből (`capture_toplevel_png` /
+    gyorsítótárazott előnézet) állítja össze a képet, így sosem kerül rá idegen takarás.
+    """
     if not isinstance(pair, dict) or not pair.get("id"):
         return ""
-    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+    if os.environ.get("PTH_TEST") or (not os.environ.get("WAYLAND_DISPLAY") and capture_win_fn is None):
         return ""
     pid = str(pair["id"])
     k = pair_thumb_key(pid)
@@ -660,6 +698,39 @@ def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex="#17222f",
         os.chmod(parent, 0o700)
     except OSError:
         pass
+
+    def _compose_from_members():
+        paths = []
+        for side in ("left", "right"):
+            ref = pair.get(side) or {}
+            aid = str(ref.get("app_id") or "").strip()
+            ident = str(ref.get("identifier") or "").strip()
+            mk = pth_thumbs.thumb_key(app_id=aid, identifier=ident)
+            mp = pth_thumbs.get_thumb_path(mk) if mk else ""
+            if not mp and mk and callable(capture_win_fn):
+                mp = capture_win_fn(mk, aid, ident) or ""
+            elif not mp and mk and os.environ.get("WAYLAND_DISPLAY"):
+                mp = pth_thumbs.capture_window(mk, app_id=aid, identifier=ident, is_active=False) or ""
+            if not mp and aid:
+                pk_plain = pth_thumbs.thumb_key(app_id=aid)
+                mp = pth_thumbs.get_thumb_path(pk_plain) or ""
+            paths.append(mp)
+        return compose_pair_preview_png(
+            paths[0],
+            paths[1],
+            out,
+            ratio=pair.get("ratio", 0.5),
+            width=width,
+            height=height,
+            div_w=div_w,
+            bg_hex=bg_hex,
+            div_hex=div_hex,
+            pill_hex=pill_hex,
+        )
+
+    if prefer_windows:
+        return _compose_from_members()
+
     # 1. Valódi élő képernyőrészlet az alsó sáv fölött (mindkét ablak + elválasztó pontosan!)
     fd, tmp = tempfile.mkstemp(prefix=".pair-cap.", suffix=".png", dir=parent)
     os.close(fd)
@@ -684,39 +755,46 @@ def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex="#17222f",
                 pass
 
     # 2. Tartalék: két külön ablak-bélyegkép összeillesztése valódi arányban
-    lk = pth_thumbs.thumb_key(str((pair.get("left") or {}).get("app_id") or ""))
-    rk = pth_thumbs.thumb_key(str((pair.get("right") or {}).get("app_id") or ""))
-    return compose_pair_preview_png(
-        pth_thumbs.get_thumb_path(lk) if lk else "",
-        pth_thumbs.get_thumb_path(rk) if rk else "",
-        out,
-        ratio=pair.get("ratio", 0.5),
-        width=width,
-        height=height,
-        div_w=div_w,
-        bg_hex=bg_hex,
-        div_hex=div_hex,
-        pill_hex=pill_hex,
-    )
+    return _compose_from_members()
 
 
 def splitter_script_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "splitter.py")
 
 
-def request_splitter_detach(wait_s=0.45):
-    """Szándékos leválasztás: az osztó kilép anélkül, hogy felbontaná a párt."""
+def request_splitter_detach(wait_s=0.45, pair_id=None, send_fn=None, is_running_fn=None, running_pair_fn=None):
+    """Szándékos leválasztás: az osztó kilép anélkül, hogy felbontaná a párt.
+
+    Ha `pair_id` adott (A2), CSAK akkor állítja le a futó osztót, ha az tényleg
+    ahhoz a párhoz tartozik (különben másik pár élő osztója érintetlen marad!).
+    """
+    want_pid = str(pair_id or "").strip() if pair_id is not None else ""
     try:
         import splitter as pth_splitter
-        if not pth_splitter.is_running():
+        running_fn = is_running_fn or pth_splitter.is_running
+        if not running_fn():
             return False
-        pth_splitter._send_request({"cmd": "detach"})
+        if want_pid:
+            cur_pid = (running_pair_fn or read_running_pair_id)()
+            if cur_pid and cur_pid != want_pid:
+                return False
+        payload = {"cmd": "detach"}
+        if want_pid:
+            payload["pair_id"] = want_pid
+        if send_fn is not None:
+            send_fn(payload)
+        else:
+            pth_splitter._send_request(payload)
         end = time.monotonic() + max(0.0, float(wait_s))
         while time.monotonic() < end:
-            if not pth_splitter.is_running():
+            if not running_fn():
                 return True
-            time.sleep(0.025)
-        return not pth_splitter.is_running()
+            if want_pid:
+                cur_after = (running_pair_fn or read_running_pair_id)()
+                if cur_after and cur_after != want_pid:
+                    return False
+            time.sleep(0.02)
+        return not running_fn()
     except Exception:
         return False
 
@@ -752,7 +830,7 @@ def mark_splitter_ready(pair_id):
         pass
 
 
-def restore_pair(pair_id, wait_ready=True, timeout_s=1.4):
+def restore_pair(pair_id, wait_ready=True, timeout_s=1.1):
     """Visszaállít egy lerakott párt (ugyanarra az oldalra, arányra és elválasztóval, aktív fókuszban)."""
     pairs = load_pairs()
     pair = find_pair_by_id(pairs, pair_id)
@@ -766,32 +844,24 @@ def restore_pair(pair_id, wait_ready=True, timeout_s=1.4):
 
     t0 = time.time()
     update_pair(pair_id, minimized=False, fullscreen_side=None)
-    request_splitter_detach(wait_s=0.35)
 
-    # Először visszaállítjuk mindkét ablakot ugyanazon a kapcsolaton
+    # Ha már fut osztó, közvetlenül kérjük a restore-t (0 ms GTK indulási költség!)
+    try:
+        import splitter as pth_splitter
+        if pth_splitter.is_running():
+            pth_splitter._send_request({"cmd": "restore", "pair_id": str(pair_id)})
+            if wait_ready:
+                wait_splitter_ready(pair_id, since_ts=t0, timeout_s=timeout_s)
+            return True
+    except Exception:
+        pass
+
+    # Párhuzamosan elindítjuk az osztót, amíg a Wayland kapcsolat felébreszti a két ablakot
     l_ref = member_ref(pair, "left")
     r_ref = member_ref(pair, "right")
     act_s = pair.get("active_side") if pair.get("active_side") in ("left", "right") else "left"
-    cli = pth_toplevels.WaylandToplevelClient()
     try:
-        cli.connect(timeout=1.5)
-        l_hid = pth_toplevels.find_handle_by_ref(cli, l_ref, strict_identifier=True)
-        r_hid = pth_toplevels.find_handle_by_ref(cli, r_ref, strict_identifier=True)
-        if l_hid is None or r_hid is None or l_hid == r_hid:
-            remove_pair(pair_id)
-            return False
-        other_hid = r_hid if act_s == "left" else l_hid
-        act_hid = l_hid if act_s == "left" else r_hid
-        cli.activate(other_hid)
-        cli.activate(act_hid)
-    except OSError:
-        return False
-    finally:
-        cli.close_conn()
-
-    # Elindítjuk az osztót restore módban (ő helyezi el pontosan a két ablakot és az elválasztót)
-    try:
-        subprocess.Popen(  # noqa: S603  # fix saját szkript
+        proc = subprocess.Popen(  # noqa: S603  # fix saját szkript
             ["python3", splitter_script_path(), "restore", str(pair_id)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -800,6 +870,24 @@ def restore_pair(pair_id, wait_ready=True, timeout_s=1.4):
         )
     except OSError:
         return False
+    if proc is None:
+        return False
+    cli = pth_toplevels.WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.0)
+        l_hid = pth_toplevels.find_handle_by_ref(cli, l_ref, strict_identifier=True)
+        r_hid = pth_toplevels.find_handle_by_ref(cli, r_ref, strict_identifier=True)
+        if l_hid is None or r_hid is None or l_hid == r_hid:
+            remove_pair(pair_id)
+            return False
+        other_hid = r_hid if act_s == "left" else l_hid
+        act_hid = l_hid if act_s == "left" else r_hid
+        cli.activate(other_hid, timeout=0.4)
+        cli.activate(act_hid, timeout=0.4)
+    except OSError:
+        pass
+    finally:
+        cli.close_conn()
     if wait_ready:
         wait_splitter_ready(pair_id, since_ts=t0, timeout_s=timeout_s)
     return True
@@ -811,7 +899,7 @@ def minimize_pair(pair_id):
     if pair is None:
         return False
     update_pair(pair_id, minimized=True)
-    request_splitter_detach(wait_s=0.35)
+    request_splitter_detach(wait_s=0.35, pair_id=pair_id)
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True
     l_ref = member_ref(pair, "left")
@@ -831,11 +919,11 @@ def minimize_pair(pair_id):
 
 
 def unpair(pair_id, maximize_both=True):
-    """Szétválasztás: a pár megszűnik, az osztó kilép, mindkét ablak teljes méretű lesz."""
+    """Szétválasztás: a pár megszűnik, az osztó (csak ha ehhez a párhoz tartozik) kilép, mindkét ablak teljes méretű."""
     removed = remove_pair(pair_id, delete_thumb=True)
     if removed is None:
         return False
-    request_splitter_detach(wait_s=0.35)
+    request_splitter_detach(wait_s=0.35, pair_id=pair_id)
     if not maximize_both or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True
     l_ref = member_ref(removed, "left")
@@ -857,17 +945,15 @@ def unpair(pair_id, maximize_both=True):
 
 
 def close_pair(pair_id):
-    """Bezárja a pár mindkét ablakát és törli a párt + a képeket."""
+    """Bezárja a pár mindkét ablakát és azonnal törli a párt + az összes (azonosítós is) előnézetét."""
     removed = remove_pair(pair_id, delete_thumb=True)
     if removed is None:
         return False
-    request_splitter_detach(wait_s=0.35)
+    request_splitter_detach(wait_s=0.35, pair_id=pair_id)
     l_ref = member_ref(removed, "left")
     r_ref = member_ref(removed, "right")
     for ref in (l_ref, r_ref):
-        aid = str(ref.get("app_id") or "").strip()
-        if aid:
-            pth_thumbs.delete_thumb(pth_thumbs.thumb_key(aid))
+        pth_thumbs.delete_window_thumbs(ref, also_plain=True)
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return True
     cli = pth_toplevels.WaylandToplevelClient()

@@ -3300,6 +3300,12 @@ class Launcher(Gtk.Application):
                 if wid not in cur:
                     aid_c = pw.get("app_id") or ""
                     pth_event_log.log_event("win", "close", "toplevels", app_id=aid_c)
+                    # A4: bezáráskor azonnal töröljük az ablak azonosítós előnézetét is
+                    still_same_aid = any(
+                        str(cw.get("app_id") or "").strip().lower() == str(aid_c).strip().lower()
+                        for cw in cur.values()
+                    )
+                    pth_window_thumbs.delete_window_thumbs(pw, also_plain=(not still_same_aid))
                     if (
                         pth_toplevels.is_android_app_id(aid_c)
                         and getattr(self, "android_splash", None) is not None
@@ -3321,12 +3327,16 @@ class Launcher(Gtk.Application):
         if not initial and not os.environ.get("PTH_TEST"):
             try:
                 rec = pth_window_pairs.reconcile_with_windows(wins)
-                if rec["survivors"]:
-                    def _handle_survivors(survs=tuple(rec["survivors"])):
-                        pth_window_pairs.request_splitter_detach(wait_s=0.3)
+                if rec["dissolved"] or rec["survivors"]:
+                    dissolved_ids = tuple(str(p.get("id") or "") for p in rec["dissolved"] if p.get("id"))
+                    dissolved_fg = any(not p.get("minimized") for p in rec["dissolved"])
+                    def _handle_survivors(survs=tuple(rec["survivors"]), d_ids=dissolved_ids, focus_surv=dissolved_fg):
+                        for did in d_ids:
+                            pth_window_pairs.request_splitter_detach(wait_s=0.3, pair_id=did)
                         for sref in survs:
                             pth_toplevels.set_window_maximized(sref, on=True)
-                            pth_toplevels.activate_window(sref)
+                            if focus_surv:
+                                pth_toplevels.activate_window(sref)
                     threading.Thread(target=_handle_survivors, daemon=True).start()
                 if rec["restore_from_fs"]:
                     for pr in rec["restore_from_fs"]:

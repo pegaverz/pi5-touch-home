@@ -381,9 +381,9 @@ def _send_request(req):
     return True
 
 
-def _wtype_key(key):
+def _wtype_key(key, sleep_ms=12):
     try:
-        subprocess.run(["wtype", "-s", "40"] + KEY_MODS[1] + ["-k", key] + KEY_MODS[2],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+        subprocess.run(["wtype", "-s", str(max(5, int(sleep_ms)))] + KEY_MODS[1] + ["-k", key] + KEY_MODS[2],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                        timeout=3, check=False)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -477,6 +477,7 @@ class Splitter:
         r = self.ratio if ratio is None else ratio
         act_s = self._active_side()
         if self.pair_id:
+            pth_pairs.write_running_pair_id(self.pair_id)
             updated = pth_pairs.update_pair(
                 self.pair_id,
                 ratio=r,
@@ -492,6 +493,7 @@ class Splitter:
             p = pth_pairs.upsert_pair(ha, hb, ratio=r, active_side=act_s, minimized=False)
             if p is not None:
                 self.pair_id = p["id"]
+                pth_pairs.write_running_pair_id(self.pair_id)
 
     def _track_last_active(self):
         prev = self.last_active
@@ -580,37 +582,49 @@ class Splitter:
             self.cli.activate(hid)
             time.sleep(0.12)
 
-    def apply(self, ratio):
+    def apply(self, ratio, fast=False):
         """Elhelyezi a bal / jobb ablakot és az osztót; a végén az előtte aktív app marad fókuszban.
-        Nem blokkol: a lépések GLib-időzítővel követik egymást, így közben az osztó is
-        feldolgozza a saját átméretezését és a bemenetet."""
+        A `mark_splitter_ready` (A3) közvetlenül az utolsó lépés után (40 ms) megtörténik,
+        a `700 ms`-os védelem csak a `self.busy` állapotra vonatkozik."""
         self.busy = True
+        self._fast_place = bool(fast)
         self.ratio = ratio
         self._sync_pair_record(ratio=ratio, create_if_needed=True)
         div = self.handle_of(SPLIT_APP_ID)
         focus_id = self.last_active if self.last_active in (self.a, self.b) else self.a
         log(f"elhelyezés {int(ratio * 100)}%: bal={self.a} jobb={self.b} osztó={div} fókusz={focus_id} pár={self.pair_id}")
         self._steps = placement_steps(self.cli.handles, self.a, self.b, div, ratio, focus_id=focus_id)
+        if fast:
+            self._steps = [(h, k, 20 if k else 0) for h, k, _p in self._steps]
         self._step()
 
     def _step(self):
         if not self._steps:
             if self.area is not None:
                 self.area.queue_draw()
+            # A3: a takarás levétele ne várja meg a 700 ms-os busy-védőt, csak 1-2 képkockát (~40 ms)
+            if self.pair_id and not self._detached:
+                self.GLib.timeout_add(40, self._signal_ready)
             # a labwc állapotváltozásai (unmaximize) beérkeznek, csak utána figyelünk a párra
             self.GLib.timeout_add(700, self._settle)
             return False
         hid, key, pause_ms = self._steps.pop(0)
         if hid in self.cli.handles:
-            self.cli.activate(hid)
+            self.cli.activate(hid, timeout=0.35)
         if key:
-            self.GLib.timeout_add(120, self._send, key, pause_ms)
+            pre_ms = 35 if getattr(self, "_fast_place", False) else 70
+            self.GLib.timeout_add(pre_ms, self._send, key, pause_ms)
         else:
             self.GLib.idle_add(self._step)
         return False
 
-    def _send(self, key, pause_ms=80):
-        _wtype_key(key)
+    def _signal_ready(self):
+        if self.pair_id and not self._detached:
+            pth_pairs.mark_splitter_ready(self.pair_id)
+        return False
+
+    def _send(self, key, pause_ms=40):
+        _wtype_key(key, sleep_ms=(10 if getattr(self, "_fast_place", False) else 15))
         self.GLib.timeout_add(pause_ms, self._step)
         return False
 
@@ -636,6 +650,10 @@ class Splitter:
         self.pump()
         cmd = req.get("cmd")
         if cmd == "detach":
+            req_pid = str(req.get("pair_id") or "").strip()
+            if req_pid and self.pair_id and req_pid != self.pair_id:
+                log(f"detach figyelmen kívül hagyva (kért={req_pid}, futó={self.pair_id})")
+                return True
             log(f"szándékos leválasztás (pár={self.pair_id})")
             self._detached = True
             self.quit()
@@ -649,9 +667,10 @@ class Splitter:
                 if la is not None and rb is not None and la != rb:
                     self.a, self.b = la, rb
                     self.pair_id = p["id"]
+                    pth_pairs.write_running_pair_id(self.pair_id)
                     self.ratio = pth_pairs.valid_ratio(p.get("ratio", 0.5))
                     self.last_active = rb if p.get("active_side") == "right" else la
-                    self.apply(self.ratio)
+                    self.apply(self.ratio, fast=True)
             return True
         if cmd == "set":
             try:
@@ -772,6 +791,7 @@ class Splitter:
         try:
             if _running_pid() == os.getpid():
                 os.remove(pid_path())
+                pth_pairs.write_running_pair_id("")
         except OSError:
             pass
         try:
@@ -834,15 +854,15 @@ class Splitter:
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_: self.quit() or False)
 
         def first():
-            end = time.monotonic() + 3.0
+            end = time.monotonic() + 2.0
             while self.handle_of(SPLIT_APP_ID) is None and time.monotonic() < end:
                 self.cli.pump_nonblocking()
                 while self.Gtk.events_pending():
                     self.Gtk.main_iteration_do(False)
-                time.sleep(0.05)
-            self.apply(self.ratio)
+                time.sleep(0.015)
+            self.apply(self.ratio, fast=bool(self._restore_pair_id))
             return False
-        GLib.timeout_add(150, first)
+        GLib.timeout_add(25 if self._restore_pair_id else 80, first)
         self.Gtk.main()
         return 0
 

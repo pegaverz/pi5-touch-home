@@ -1483,6 +1483,7 @@ class AppSwitcher:
         if k:
             pth_thumbs.delete_thumb(k)
             self._preview_slots.pop(k, None)
+        pth_thumbs.delete_window_thumbs(entry, also_plain=False)
         anim_on = self.backdrop is not None and not self.backdrop.has_css_class("no-anim")
         if card is not None:
             card.set_sensitive(False)

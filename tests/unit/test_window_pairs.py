@@ -238,6 +238,78 @@ class TestWindowPairs(unittest.TestCase):
         with wp.Image.open(p_out) as im:
             self.assertEqual(im.size, (640, 310))
 
+    def test_a1_prefer_windows_avoids_screen_grim(self):
+        """A1: 3. app indításakor a pár takaróképe a két ablak saját pufferéből áll össze, grim nélkül."""
+        if wp.Image is None:
+            self.skipTest("Pillow nincs telepítve")
+        from unittest import mock
+        import window_thumbs as wt
+
+        w1 = _win(1, "ext-a", "chromium", "Ablak 1")
+        w2 = _win(2, "ext-b", "chromium", "Ablak 2")
+        p = wp.upsert_pair(w1, w2, ratio=0.7, path=self.path)
+
+        def fake_cap(key, app_id, ident):
+            fp = wt.thumb_path(key)
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            color = (20, 100, 180) if ident == "ext-a" else (180, 100, 20)
+            wp.Image.new("RGB", (320, 240), color).save(fp)
+            return fp
+
+        with mock.patch("window_pairs.subprocess.run", side_effect=AssertionError("Nem szabad képernyő-grim-et futtatni!")):
+            out = wp.capture_pair_thumb(
+                p, width=640, height=320, div_w=12,
+                prefer_windows=True, capture_win_fn=fake_cap,
+            )
+        self.assertTrue(out and os.path.isfile(out))
+
+    def test_a2_detach_only_stops_matching_pair(self):
+        """A2: másik pár élő osztóját NEM állíthatja le egy eltérő pár detach kérése."""
+        sent = []
+        # Futó osztó a pair-B-hez tartozik
+        res_other = wp.request_splitter_detach(
+            wait_s=0.05,
+            pair_id="pair-A",
+            send_fn=lambda payload: sent.append(payload),
+            is_running_fn=lambda: True,
+            running_pair_fn=lambda: "pair-B",
+        )
+        self.assertFalse(res_other)
+        self.assertEqual(sent, [])
+
+        # Ha a futó osztó tényleg pair-A-hoz tartozik -> elküldi a pair_id-t is!
+        running = {"yes": True}
+        def fake_send(payload):
+            sent.append(payload)
+            running["yes"] = False
+        res_same = wp.request_splitter_detach(
+            wait_s=0.1,
+            pair_id="pair-A",
+            send_fn=fake_send,
+            is_running_fn=lambda: running["yes"],
+            running_pair_fn=lambda: "pair-A",
+        )
+        self.assertTrue(res_same)
+        self.assertEqual(sent, [{"cmd": "detach", "pair_id": "pair-A"}])
+
+    def test_a4_delete_window_thumbs_removes_identifier_immediately(self):
+        """A4: bezáráskor az ablak azonosítós előnézete azonnal törlődik, a másik ablaké marad."""
+        import window_thumbs as wt
+        w1 = _win(1, "ext-chr-1", "chromium", "Ablak 1")
+        w2 = _win(2, "ext-chr-2", "chromium", "Ablak 2")
+        k1 = wt.thumb_key(app_id=w1["app_id"], identifier=w1["identifier"])
+        k2 = wt.thumb_key(app_id=w2["app_id"], identifier=w2["identifier"])
+        p1 = wt.thumb_path(k1)
+        p2 = wt.thumb_path(k2)
+        os.makedirs(os.path.dirname(p1), exist_ok=True)
+        with open(p1, "wb") as f:
+            f.write(b"111")
+        with open(p2, "wb") as f:
+            f.write(b"222")
+        self.assertEqual(wt.delete_window_thumbs(w1, also_plain=False), 1)
+        self.assertFalse(os.path.exists(p1))
+        self.assertTrue(os.path.exists(p2))
+
 
 if __name__ == "__main__":
     unittest.main()

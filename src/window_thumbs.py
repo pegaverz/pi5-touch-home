@@ -360,6 +360,34 @@ def delete_thumb(key, home_dir=None):
             pass
 
 
+def delete_window_thumbs(win_or_ref, also_plain=False, home_dir=None):
+    """Azonnal törli egy bezárt ablak azonosítós (és opcionálisan app_id alapú) előnézetét."""
+    if not isinstance(win_or_ref, dict):
+        return 0
+    removed = 0
+    aid = str(win_or_ref.get("app_id") or "").strip()
+    pkg = str(win_or_ref.get("android_pkg") or "").strip()
+    ident = str(win_or_ref.get("identifier") or "").strip()
+    keys = []
+    if ident and aid:
+        keys.append(thumb_key(app_id=aid, android_pkg=pkg, identifier=ident))
+    if also_plain or not ident:
+        k_plain = thumb_key(app_id=aid, android_pkg=pkg)
+        if k_plain:
+            keys.append(k_plain)
+    seen = set()
+    for k in keys:
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        p = thumb_path(k, home_dir=home_dir)
+        existed = bool(p and os.path.isfile(p))
+        delete_thumb(k, home_dir=home_dir)
+        if existed:
+            removed += 1
+    return removed
+
+
 STALE_TMP_S = 600.0  # 10 percnél régebbi elárvult .th.* ideiglenes fájlok takarítása
 
 

@@ -842,7 +842,12 @@ class NavigationController:
             return 1280, 664, 24
 
     def _park_active_pair_for_launch(self, app_key="", app_id=""):
-        """3. app indításakor a jelenleg elöl lévő pár együtt kerül a háttérbe és megmarad."""
+        """3. app indításakor a jelenleg elöl lévő pár együtt kerül a háttérbe és megmarad.
+
+        A1: a pár takaróképe NEM teljes képernyős `grim`-mel készül (amire az új app
+        indítóképe már ráúszhat), hanem a két ablak saját pufferéből áll össze
+        (`prefer_windows=True`), így a főszál sem lassul és sosem kerül rá idegen takarás.
+        """
         if os.environ.get("PTH_TEST"):
             return None
         wins = self._current_windows()
@@ -863,7 +868,7 @@ class NavigationController:
 
         def _bg_park():
             try:
-                pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw)
+                pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw, prefer_windows=True)
                 pth_pairs.minimize_pair(pid)
             except Exception as e:
                 pth_event_log.log_event("nav", "pair_park_err", "navigation", ok=False, err=str(e))
@@ -1072,7 +1077,7 @@ class NavigationController:
             if active_pair is not None:
                 act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
                 pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
-                pth_pairs.request_splitter_detach(wait_s=0.35)
+                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             pth_toplevels.minimize_all_app_windows()
 
         self._run_with_exit_cover(
@@ -1308,7 +1313,7 @@ class NavigationController:
                 if active_pair is not None:
                     act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
                     pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
-                    pth_pairs.request_splitter_detach(wait_s=0.35)
+                    pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
                 pth_toplevels.minimize_all_app_windows()
 
             self._run_with_exit_cover(
@@ -1371,6 +1376,8 @@ class NavigationController:
             pre_tex = pth_app_exit.load_texture_from_path(pth_thumbs.get_thumb_path(info["key"]))
         if app_key:
             pth_thumbs.delete_thumb(app_key)
+        if w_fg is not None:
+            pth_thumbs.delete_window_thumbs(w_fg, also_plain=False)
         live = self._live_app_keys(wins)
         res = self.state.close_app(app_key=app_key, live_app_keys=live, reason=f"close:{source}")
         dest = res["dest"]
@@ -1394,7 +1401,7 @@ class NavigationController:
         def _do_close():
             if active_pair is not None:
                 pth_pairs.remove_pair(active_pair["id"])
-                pth_pairs.request_splitter_detach(wait_s=0.35)
+                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             if app_key.startswith("android:"):
                 pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
                 if pth_android.valid_package(pkg):
