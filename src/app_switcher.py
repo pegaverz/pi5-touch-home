@@ -262,8 +262,8 @@ def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
         active_pkg = str(rt.get("package") or "").strip()
         if isinstance(rt.get("open_packages"), list):
             open_pkgs = [str(p).strip() for p in rt["open_packages"] if pth_android.valid_package(p)]
-        elif not rt and pth_android.is_fixed_window():
-            # Fix módban üres android-window.json = minden Android app be lett zárva;
+        elif not rt:
+            # Üres android-window.json = minden Android app be lett zárva;
             # ne jelenjen meg hátramaradt Wayland szellem-ablak.
             open_pkgs = []
     entries = build_window_entries(wins, cfg, android_active_pkg=active_pkg, android_open_pkgs=open_pkgs)
@@ -995,10 +995,9 @@ class AppSwitcher:
 
         def work():
             _ram, entries = collect_switcher_snapshot(cfg_snap)
-            fixed = pth_android.is_fixed_window()
             for e in entries:
                 pkg = str(e.get("android_pkg") or "").strip()
-                if pkg and fixed:
+                if pkg:
                     pth_android.close_app(pkg, keep_hidden=True)
                 else:
                     pth_toplevels.close_window(e)
@@ -1102,12 +1101,12 @@ class AppSwitcher:
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.activate_from_switcher(entry)
         pkg = str(entry.get("android_pkg") or "").strip()
-        if pkg and pth_android.is_fixed_window() and hasattr(self.app, "launch_android_app"):
+        if pkg and hasattr(self.app, "launch_android_app"):
             # Előbb a splash (takarás), utána az Appváltó bezárása -> nincs villanó kocka
             self.app.launch_android_app(pkg, title=entry.get("title") or "", source="switcher")
             self.close(notify_nav=False, immediate=True)
             return
-        if pkg and pth_android.is_fixed_window():
+        if pkg:
             def _switch():
                 if not pth_android.activate_existing_window(pkg):
                     pth_android.launch_app(pkg)
@@ -1154,7 +1153,7 @@ class AppSwitcher:
 
         def work():
             pkg = str(entry.get("android_pkg") or "").strip()
-            if pkg and pth_android.is_fixed_window():
+            if pkg:
                 pth_android.close_app(pkg, keep_hidden=True)
             else:
                 pth_toplevels.close_window(entry)

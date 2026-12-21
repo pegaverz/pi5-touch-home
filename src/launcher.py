@@ -2508,7 +2508,6 @@ class Launcher(Gtk.Application):
                 on_done(False, "Érvénytelen Android csomagnév")
             return
         disp_title = self._resolve_android_title(pkg, title)
-        fixed = pth_android.is_fixed_window()
 
         # Gyors egymás utáni ismételt koppintás ugyanarra az appra: ne indítsunk párhuzamos szálakat
         cur_state = getattr(self, "_android_launch_state", None)
@@ -2545,15 +2544,15 @@ class Launcher(Gtk.Application):
         self._android_launch_cancel = cancel_ev
 
         mon_wins = getattr(self, "_toplevel_monitor_wins", None)
-        existing = pth_android.find_existing_window(pkg, wins=mon_wins) if fixed else None
-        open_pkgs = pth_android.get_open_packages() if fixed else []
+        existing = pth_android.find_existing_window(pkg, wins=mon_wins)
+        open_pkgs = pth_android.get_open_packages()
         if existing is not None:
             mode = "resume"
         elif pkg in open_pkgs or open_pkgs:
             mode = "switch"
         else:
             mode = "launch"
-        is_fs = bool(fixed and mode == "resume" and existing and existing.get("fullscreen"))
+        is_fs = bool(mode == "resume" and existing and existing.get("fullscreen"))
 
         started_spinner = bool(btn is not None and mode == "launch")
         launch_state = {
@@ -2568,7 +2567,7 @@ class Launcher(Gtk.Application):
 
         if getattr(self, "app_exit", None) is not None:
             self.app_exit.cancel()
-        splash = getattr(self, "android_splash", None) if fixed else None
+        splash = getattr(self, "android_splash", None)
         sgen = None
         if splash is not None:
             sgen = splash.show_app(
@@ -2595,7 +2594,7 @@ class Launcher(Gtk.Application):
                 t_wall = time.time()
                 cw, ch, _dh, _bh = pth_android.client_dimensions()
                 want_sz = (cw, ch)
-                if fixed and mode == "resume":
+                if mode == "resume":
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
                         ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
@@ -2612,11 +2611,11 @@ class Launcher(Gtk.Application):
                             elif vis_reason == "app_crashed":
                                 ok, msg = False, f"A(z) {disp_title} alkalmazás összeomlott"
                 else:
-                    st_before = pth_android._fast_container_state() if fixed else pth_android.detailed_status()
+                    st_before = pth_android._fast_container_state()
                     if st_before == "stopped" and splash is not None and sgen is not None:
                         GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 110.0), False)[1])
                     ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
-                    if ok and fixed and not cancel_ev.is_set():
+                    if ok and not cancel_ev.is_set():
                         if splash is not None and sgen is not None:
                             GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 45.0), False)[1])
                         vis_ok, vis_reason = pth_android.wait_app_visual_ready(

@@ -129,7 +129,6 @@ def exit_fullscreen(win):
         is_android
         and pth_android is not None
         and not os.environ.get("PTH_TEST")
-        and pth_android.is_fixed_window()
     )
     if use_splash:
         _signal_android_splash("fs_exit")

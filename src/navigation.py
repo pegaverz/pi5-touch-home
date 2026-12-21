@@ -494,14 +494,13 @@ class NavigationController:
         keys = set()
         rt = pth_android.get_runtime_state() or {}
         apkg = str(rt.get("package") or "").strip()
-        fixed = pth_android.is_fixed_window()
         open_pkgs = pth_android.get_open_packages()
         open_set = set(open_pkgs)
         for w in wins or ():
             if pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title")):
                 continue
             aid = str(w.get("app_id") or "").strip()
-            if fixed and pth_toplevels.is_android_app_id(aid):
+            if pth_toplevels.is_android_app_id(aid):
                 wp = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
                 if not wp or wp not in open_set:
                     continue
@@ -586,7 +585,7 @@ class NavigationController:
         app_key = str(dest.get("app_key") or "")
         pkg = str(dest.get("package") or "")
         aid = str(dest.get("app_id") or "")
-        if app_key.startswith("android:") and pth_android.is_fixed_window() and hasattr(self.app, "launch_android_app"):
+        if app_key.startswith("android:") and hasattr(self.app, "launch_android_app"):
             p = pkg or app_key.split(":", 1)[1]
             self.app.launch_android_app(p, source="switcher")
             self.persist_state()
@@ -652,7 +651,7 @@ class NavigationController:
             pkg = aid.split(".", 1)[1].strip()
         k = pth_thumbs.thumb_key(aid, pkg) or app_key
         is_andr = bool(pkg or pth_toplevels.is_android_app_id(aid))
-        has_hdr = bool(is_andr and pth_android.is_fixed_window())
+        has_hdr = is_andr
         full_cov = bool((w or {}).get("fullscreen", False))
         title = str((w or {}).get("title") or "").strip()
         return {

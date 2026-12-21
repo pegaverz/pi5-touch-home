@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – 3 gombos fejléc Android (Waydroid) ablakokhoz fix módban.
 
-Amikor az `android.fixed_window` beállítás be van kapcsolva, a labwc a Waydroid
-ablakokat dekoráció nélkül (`serverDecoration="no"`), fix pozícióval és teljes
-használható mérettel (`MoveTo(0, bar_h)` + `ResizeTo(W, H - dock_h - bar_h)`)
+A labwc a Waydroid ablakokat dekoráció nélkül (`serverDecoration="no"`), fix pozícióval
+és teljes használható mérettel (`MoveTo(0, bar_h)` + `ResizeTo(W, H - dock_h - bar_h)`)
 jeleníti meg. Ez a modul adja a felül megjelenő, `bar_h` magas `gtk4-layer-shell`
 fejlécet, amelynek láthatósága NEM a fókuszhoz, hanem a legfelső látható
 (nem lerakott, nem teljes képernyős) ablakhoz igazodik:
@@ -674,21 +673,12 @@ class AndroidHeader:
         return True
 
     def sync_enabled(self):
-        """Szinkronizálja a figyelőt az `android.fixed_window` beállítással."""
+        """Engedélyezi és frissíti az Android-fejléc figyelőjét (fix ablak az egyetlen mód)."""
         if not self._layer_mode or self.win is None:
             return
-        cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
-        enabled = bool((cfg.get("android") or {}).get("fixed_window", True))
-        self._enabled = enabled
-        if enabled:
-            self._start_watch()
-            self.refresh()
-        else:
-            self._stop_watch()
-            self._active_win = None
-            self._last_top_key = None
-            self.win.set_visible(False)
-            self.visible = False
+        self._enabled = True
+        self._start_watch()
+        self.refresh()
 
     def refresh(self, wins=None):
         if not self._layer_mode or self.win is None:
