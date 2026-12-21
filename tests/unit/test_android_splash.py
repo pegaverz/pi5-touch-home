@@ -19,11 +19,11 @@ class TestSplashStateMachine(unittest.TestCase):
         self.assertTrue(sm.is_blocking_header())
         self.assertEqual(sm.timeout_s, 8.0)
 
-        # Rögtön kész jel (30 ms múlva) -> tartja a minimum megjelenítési időt (120 ms)
+        # Rögtön kész jel (30 ms múlva) -> tartja a minimum megjelenítési időt (500 ms)
         act = sm.mark_ready(gen=g1, now=100.03)
         self.assertEqual(act["action"], "reveal_and_fade")
         self.assertEqual(act["gen"], g1)
-        self.assertEqual(act["delay_ms"], 90)
+        self.assertEqual(act["delay_ms"], 470)
         self.assertEqual(act["fade_ms"], 180)
         self.assertEqual(sm.state, "fading")
         self.assertTrue(sm.is_active())
@@ -66,12 +66,12 @@ class TestSplashStateMachine(unittest.TestCase):
         self.assertFalse(sm.cancel())
         self.assertEqual(sm.mark_ready(gen=g1, now=5.5)["action"], "noop")
 
-    def test_animations_disabled_zero_delay_and_fade(self):
+    def test_animations_disabled_keeps_500ms_on_launch_and_zero_fade(self):
         sm = android_splash.SplashStateMachine(animations=False, fade_ms=180)
         g1 = sm.begin("com.android.chrome", "Chrome", mode="launch", now=20.0)
         act = sm.mark_ready(gen=g1, now=20.01)
         self.assertEqual(act["action"], "reveal_and_fade")
-        self.assertEqual(act["delay_ms"], 0)
+        self.assertEqual(act["delay_ms"], 490)
         self.assertEqual(act["fade_ms"], 0)
         # S-07: fade_ms == 0 esetén is marad 'fading', csak finish_fade vált 'idle'-re
         self.assertEqual(sm.state, "fading")
@@ -82,9 +82,21 @@ class TestSplashStateMachine(unittest.TestCase):
         self.assertTrue(sm.finish_fade(g1))
         self.assertEqual(sm.state, "idle")
         self.assertFalse(sm.is_active())
+        # switch (valódi új indítás másik Android-app mellett) is min. 500 ms
+        g_sw = sm.begin("com.google.android.youtube", "YouTube", mode="switch", now=20.5)
+        act_sw = sm.mark_ready(gen=g_sw, now=20.55)
+        self.assertEqual(act_sw["delay_ms"], 450)
+        self.assertEqual(act_sw["fade_ms"], 0)
+        sm.finish_fade(g_sw)
+        # resume (már futó app előhozása) azonnali (0 ms)
+        g_res = sm.begin("com.google.android.youtube", "YouTube", mode="resume", now=21.0)
+        act_res = sm.mark_ready(gen=g_res, now=21.01)
+        self.assertEqual(act_res["delay_ms"], 0)
+        self.assertEqual(act_res["fade_ms"], 0)
+        sm.finish_fade(g_res)
         # cancel() továbbra is azonnali
-        g2 = sm.begin("com.android.chrome", "Chrome", mode="launch", now=21.0)
-        sm.mark_ready(gen=g2, now=21.01)
+        g2 = sm.begin("com.android.chrome", "Chrome", mode="launch", now=22.0)
+        sm.mark_ready(gen=g2, now=22.01)
         self.assertEqual(sm.state, "fading")
         self.assertTrue(sm.cancel())
         self.assertEqual(sm.state, "idle")
@@ -397,8 +409,240 @@ class TestAsyncTimeoutCheckS03(unittest.TestCase):
         fn, args = idle_calls[0]
         self.assertEqual(args, (True, False))
         fn(*args)
-        self.assertFalse(fl._android_launch_state["active"])
+        self.assertEqual(fl._android_launch_state["active"], False)
         self.assertTrue(fl._android_launch_state["cancel_ev"].is_set())
+
+
+class TestRound5SplashSwitcherAndLinux(unittest.TestCase):
+    def test_switcher_suspend_and_resume_keeps_loading_alive(self):
+        sm = android_splash.SplashStateMachine(animations=True, fade_ms=180)
+        g1 = sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=10.0)
+        self.assertTrue(sm.is_loading())
+        self.assertTrue(sm.is_blocking_header())
+
+        # Appváltó megnyílik: elrejti a splasht, de az indítás és a gen változatlanul él!
+        self.assertTrue(sm.suspend_overlay())
+        self.assertEqual(sm.gen, g1)
+        self.assertEqual(sm.state, "showing")
+        self.assertTrue(sm.is_loading())
+        self.assertFalse(sm.is_blocking_header())
+
+        # Appváltó bezárul, még nem kész: visszajön a splash
+        self.assertTrue(sm.resume_overlay())
+        self.assertEqual(sm.state, "showing")
+        self.assertTrue(sm.is_blocking_header())
+
+        # Appváltó újra nyílik, és alatta elkészül az app -> reveal_under_overlay, Appváltó marad elöl!
+        self.assertTrue(sm.suspend_overlay())
+        act = sm.mark_ready(gen=g1, now=10.4)
+        self.assertEqual(act["action"], "reveal_under_overlay")
+        self.assertEqual(sm.state, "idle")
+        self.assertFalse(sm.is_loading())
+        self.assertFalse(sm.resume_overlay())
+
+    def test_linux_timeout_default_and_toast(self):
+        sm = android_splash.SplashStateMachine(animations=True)
+        g = sm.begin(
+            pkg="", title="Fájlok", mode="launch",
+            now=1.0, app_kind="linux", app_key="win:org.gnome.nautilus",
+        )
+        self.assertEqual(sm.timeout_s, 15.0)
+        res = sm.on_timeout(g)
+        self.assertEqual(res["action"], "timeout")
+        self.assertIn("Fájlok", res["toast"])
+
+    def test_min_show_500ms_for_launch_and_switch_zero_for_resume(self):
+        for anim in (True, False):
+            sm = android_splash.SplashStateMachine(animations=anim)
+            g1 = sm.begin("a.b", "A", mode="launch", now=0.0)
+            self.assertEqual(sm.mark_ready(g1, now=0.1)["delay_ms"], 400)
+            sm.finish_fade(g1)
+            g2 = sm.begin("c.d", "C", mode="switch", now=1.0)
+            self.assertEqual(sm.mark_ready(g2, now=1.0)["delay_ms"], 500)
+            sm.finish_fade(g2)
+            g3 = sm.begin("a.b", "A", mode="resume", now=2.0)
+            self.assertEqual(sm.mark_ready(g3, now=2.0)["delay_ms"], 0)
+            sm.finish_fade(g3)
+
+    def test_desktop_window_matching_variants(self):
+        spec_naut = android_splash.extract_desktop_spec(desktop_id="org.gnome.Nautilus.desktop", name="Fájlok", kind="linux")
+        self.assertEqual(
+            android_splash.match_launched_desktop_window(
+                {"id": 10, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": True, "minimized": False},
+                spec_naut, before_ids={1, 2},
+            ),
+            "exact",
+        )
+        # Régi ablak nem számít újnak, ha nem változott az állapota
+        self.assertIsNone(
+            android_splash.match_launched_desktop_window(
+                {"id": 1, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": False, "minimized": False},
+                spec_naut, before_ids={1, 2},
+            ),
+        )
+        # Egypéldányos app: meglévő ablak előre jön
+        self.assertEqual(
+            android_splash.match_launched_desktop_window(
+                {"id": 1, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": True, "minimized": False},
+                spec_naut, before_ids={1, 2}, before_active_id=2, before_minimized_ids={1},
+            ),
+            "single_instance",
+        )
+        # Párbeszédablak / engedélykérés soha nem maradhat az indítókép mögött
+        self.assertEqual(
+            android_splash.match_launched_desktop_window(
+                {"id": 11, "app_id": "xdg-desktop-portal-gtk", "title": "Engedély", "active": True, "minimized": False},
+                spec_naut, before_ids={1, 2},
+            ),
+            "dialog",
+        )
+        # Webapp / Chromium StartupWMClass egyezés
+        spec_web = android_splash.extract_desktop_spec(
+            desktop_id="chrome-custom.desktop", url="https://music.youtube.com", kind="webapp",
+        )
+        self.assertEqual(
+            android_splash.match_launched_desktop_window(
+                {"id": 20, "app_id": "chrome-music.youtube.com__-Default", "title": "YT Music", "active": True, "minimized": False},
+                spec_web, before_ids={1},
+            ),
+            "exact",
+        )
+        # Elnyomott (másik app / Ház által megszakított) ablak nem zárhatja le az új indítást
+        self.assertIsNone(
+            android_splash.match_launched_desktop_window(
+                {"id": 30, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": True, "minimized": False},
+                spec_naut, before_ids={1}, suppressed_ids={30},
+            ),
+        )
+
+    def test_merge_loading_entry_inserts_and_updates_without_active_conflict(self):
+        import app_switcher
+        entries = [
+            {"id": 1, "app_id": "chromium", "title": "Chromium", "active": True, "minimized": False},
+        ]
+        loading = {
+            "id": None, "app_id": "waydroid.com.google.android.youtube",
+            "android_pkg": "com.google.android.youtube", "title": "YouTube",
+            "app_key": "android:com.google.android.youtube", "app_kind": "android",
+            "synthetic_loading": True,
+        }
+        merged = app_switcher.merge_loading_entry(entries, loading)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["title"], "YouTube")
+        self.assertTrue(merged[0]["loading"])
+        self.assertEqual(merged[0]["subtitle"], "Betöltés…")
+        self.assertFalse(merged[1]["active"])
+
+        # Ha már létezik az ablak, nem duplázza, hanem megjelöli Betöltés…-ként
+        entries2 = [
+            {"id": 1, "app_id": "chromium", "title": "Chromium", "active": False, "minimized": False},
+            {"id": 5, "app_id": "waydroid.com.google.android.youtube", "android_pkg": "com.google.android.youtube", "title": "YouTube", "active": False, "minimized": False},
+        ]
+        merged2 = app_switcher.merge_loading_entry(entries2, loading)
+        self.assertEqual(len(merged2), 2)
+        self.assertEqual(merged2[0]["id"], 5)
+        self.assertTrue(merged2[0]["loading"])
+
+    def test_nav_home_minimize_close_and_switcher_with_loading_splash(self):
+        import threading
+        from unittest import mock
+        import navigation as nav
+
+        app = mock.MagicMock()
+        app.stack.get_visible_child_name.return_value = "home"
+        app.apps_page = None
+        sp = android_splash.AndroidSplash.__new__(android_splash.AndroidSplash)
+        sp.app = app
+        sp.sm = android_splash.SplashStateMachine(animations=True)
+        sp.win = None
+        sp.bg = None
+        sp.spinner = None
+        sp._layer_mode = False
+        sp._timeout_tid = 0
+        sp._timeout_check_tid = 0
+        sp._delay_tid = 0
+        sp._fade_tid = 0
+        sp._spin_tid = 0
+        sp._loading_meta = {
+            "app_key": "android:com.google.android.youtube",
+            "app_id": "waydroid.com.google.android.youtube",
+            "android_pkg": "com.google.android.youtube",
+            "title": "YouTube",
+        }
+        sp._pending_on_reveal = None
+        app.android_splash = sp
+        app._android_launch_cancel = threading.Event()
+        app._desktop_launch_cancel = threading.Event()
+        app.app_switcher = mock.MagicMock()
+        app.app_switcher.is_visible.return_value = False
+        ctl = nav.NavigationController(app)
+
+        # Appváltó nyitása betöltés közben NEM szakítja meg az indítást!
+        g1 = sp.sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=0.0)
+        with mock.patch.dict("os.environ", {"PTH_TEST": "1"}):
+            ctl.open_switcher_over_app()
+        self.assertEqual(sp.sm.gen, g1)
+        self.assertFalse(app._android_launch_cancel.is_set())
+        self.assertTrue(sp.sm.is_loading())
+
+        # Másik app indítása betöltés közben: az előző suppressed (minimize) lesz
+        ctl.note_app_launch("win:chromium", app_id="chromium", source="home")
+        self.assertEqual(
+            ctl.match_suppressed_window({"app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}),
+            "minimize",
+        )
+
+        # Ház gomb betöltés közben: megszakítja a splasht és elnyomja a későbbi felbukkanást
+        sp.sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=1.0)
+        sp._loading_meta = {
+            "app_key": "android:com.google.android.youtube",
+            "app_id": "waydroid.com.google.android.youtube",
+            "android_pkg": "com.google.android.youtube",
+            "title": "YouTube",
+        }
+        app._android_launch_cancel = threading.Event()
+        with mock.patch.dict("os.environ", {"PTH_TEST": "1"}):
+            ctl.go_home(reason="home_btn", minimize_windows=False)
+        self.assertEqual(sp.sm.state, "idle")
+        self.assertTrue(app._android_launch_cancel.is_set())
+        self.assertEqual(
+            ctl.match_suppressed_window({"app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}),
+            "minimize",
+        )
+
+        # Kártya bezárása az Appváltóban töltés közben: megszakítás + 'close' mód
+        sp.sm.begin("com.google.android.youtube", "YouTube", mode="launch", now=2.0)
+        app._android_launch_cancel = threading.Event()
+        ctl.cancel_loading_app({
+            "app_key": "android:com.google.android.youtube",
+            "app_id": "waydroid.com.google.android.youtube",
+            "android_pkg": "com.google.android.youtube",
+        })
+        self.assertEqual(sp.sm.state, "idle")
+        self.assertTrue(app._android_launch_cancel.is_set())
+        self.assertEqual(
+            ctl.match_suppressed_window({"app_id": "waydroid.com.google.android.youtube", "title": "YouTube"}),
+            "close",
+        )
+
+    def test_switcher_pick_loading_card_does_not_relaunch(self):
+        from unittest import mock
+        import app_switcher
+
+        sw = app_switcher.AppSwitcher.__new__(app_switcher.AppSwitcher)
+        sw.app = mock.MagicMock()
+        closed = []
+        sw.close = lambda *a, **kw: closed.append((a, kw))
+        sw._on_pick({
+            "app_id": "waydroid.com.google.android.youtube",
+            "android_pkg": "com.google.android.youtube",
+            "loading": True,
+            "active": True,
+            "minimized": False,
+        })
+        self.assertEqual(len(closed), 1)
+        sw.app.launch_android_app.assert_not_called()
+        sw.app.launch_desktop_app.assert_not_called()
 
 
 if __name__ == "__main__":

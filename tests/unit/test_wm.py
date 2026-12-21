@@ -347,8 +347,38 @@ class TestSplitter(unittest.TestCase):
         h = {1: {"active": False, "app_id": "a"}, 3: {"active": False, "app_id": "c"},
              9: {"active": True, "app_id": "io.pi5touchhome.Launcher", "title": "Appváltó"}}
         self.assertIsNone(self.sp.third_app_active(h, 1, 3))
+        # Rendszer-kérdésablak (portal / polkit) nem szünteti meg az osztást
+        h[9] = {"active": True, "app_id": "xdg-desktop-portal-gtk", "title": "Fájl megnyitása"}
+        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
+        # A pár saját párbeszédablaka (parent hivatkozással) sem szünteti meg
+        h[9] = {"active": True, "app_id": "custom-dialog", "title": "Kérdés", "parent": 1}
+        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
+        # Valódi másik app előtérbe kerülésekor véget ér az osztás
         h[9] = {"active": True, "app_id": "chromium"}
         self.assertEqual(self.sp.third_app_active(h, 1, 3), "chromium")
+
+    def test_record_half_and_pick_pair(self):
+        wins = [
+            {"id": 1, "app_id": "org.gnome.Nautilus", "minimized": False, "maximized": False, "fullscreen": False},
+            {"id": 2, "app_id": "org.gnome.Calculator", "minimized": False, "maximized": False, "fullscreen": False},
+        ]
+        # Első ablak balra -> nincs pár (elválasztó nem kell)
+        pair1, saved1 = self.sp.record_half_and_pick_pair(wins, 1, "left", {}, now=10.0)
+        self.assertIsNone(pair1)
+        # Második ablak jobbra -> pár: (1 bal, 2 jobb)
+        pair2, _saved2 = self.sp.record_half_and_pick_pair(wins, 2, "right", saved1, now=12.0)
+        self.assertEqual(pair2, (1, 2))
+        # Fordított sorrendben: ha 1 jobb, 2 bal -> (2 bal, 1 jobb)
+        p_a, s_a = self.sp.record_half_and_pick_pair(wins, 1, "right", {}, now=10.0)
+        self.assertIsNone(p_a)
+        p_b, _s_b = self.sp.record_half_and_pick_pair(wins, 2, "left", s_a, now=11.0)
+        self.assertEqual(p_b, (2, 1))
+
+    def test_placement_steps_restores_requested_focus(self):
+        steps = self.sp.placement_steps({}, 1, 2, 9, 0.5, focus_id=2)
+        self.assertEqual(steps[-1], (2, None, 0))
+        steps_def = self.sp.placement_steps({}, 1, 2, 9, 0.5, focus_id=99)
+        self.assertEqual(steps_def[-1], (1, None, 0))
 
     def test_generated_rc_has_split_keys(self):
         import display
