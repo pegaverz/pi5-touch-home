@@ -158,6 +158,7 @@ REQ_FILES=(
     "$APP/settings_system.py"
     "$APP/settings_dev.py"
     "$APP/locate.py"
+    "$APP/place_search.py"
     "$APP/icons/halozat.svg"
     "$APP/icons/kijelzo.svg"
     "$APP/icons/hang.svg"

@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – Beállítások › Hely és idő (v0.3, 2. lépcső B kör).
+"""Pi5 Touch Home – Beállítások › Hely és idő (v0.3 / v0.5.1).
 
-Egy helyen minden, ami a nap járásához kell: a mostani dátum és idő, a hely (IP alapján vagy
-Home Assistantból jóváhagyással, gyorsválasztással, kézzel), a mai napkelte és napnyugta egy
-24 szegmenses nappal-sávon (ugyanaz a főzőlap-nyelv, mint a csúszkáké; a kezdőlap fénysávjának
-kicsinyített mása), és az időzóna – ez korábban két helyen is szerepelt, most csak itt.
-
-Aloldalak: hely, idozona.
+Közös egyszerű helykeresőt (place_search.PlaceSearchWidget) használ az Első indítás
+varázslóval. A kézi koordináták és a Home Assistant lekérdezés a „Speciális” rész
+alatt maradtak meg, alapból összecsukva.
 """
 import os
 import time
@@ -18,6 +15,7 @@ from gi.repository import Gtk  # noqa: E402
 
 import ds  # noqa: E402
 import locate  # noqa: E402
+import place_search  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 
@@ -30,14 +28,11 @@ class PlaceCategory:
         self.f = frame
         self.app = frame.app
         self.m = frame.m
-        self._proposal = None
         self._asking = False
+        self._spec_open = False
         self.nav = ds.NavStack("root", self._build_root())
         self.nav.add("hely", self._build_place())
         self.nav.add("idozona", self._build_tz())
-
-    def _test(self):
-        return bool(os.environ.get("PTH_TEST"))
 
     def _loc(self):
         loc = self.m.SETTINGS.get("location") or {}
@@ -134,6 +129,7 @@ class PlaceCategory:
 
     def on_sub(self, sub):
         if sub == "hely":
+            self.place_search.disarm()
             for e in (self.e_name, self.e_lat, self.e_lon):
                 ds.disarm_entry(e)
             self._refresh_place()
@@ -142,6 +138,7 @@ class PlaceCategory:
 
     def on_leave(self, sub):
         if sub == "hely":
+            self.place_search.disarm()
             for e in (self.e_name, self.e_lat, self.e_lon):
                 ds.disarm_entry(e)
             self.m.set_osk_visible(False)
@@ -152,60 +149,65 @@ class PlaceCategory:
         if self.nav.current() == "root":
             self._clock()
 
-    # ------------------------------------------------------------------ hely
+    # ------------------------------------------------------------------ hely (közös kereső + Speciális)
     def _build_place(self):
         page = ds.Page("Hely")
         self.place_page = page
-        plate = page.section("Lekérdezés jóváhagyással")
-        self.ask_ip, self.ask_ip_btn = ds.action_row(
-            "IP-cím alapján", "Egy internetes szolgáltatás a nyilvános címből becsüli",
-            "Lekérdezés", self._ask_ip)
+        self.place_search = place_search.PlaceSearchWidget(
+            page,
+            on_pick=self._on_place_picked,
+            on_pick_tz=lambda tz: self.set_timezone(tz, self.place_page.set_status),
+            on_status=self.place_page.set_status,
+            osk_fn=lambda on: self.m.set_osk_visible(on),
+        )
+
+        # Speciális rész: kézi koordináták és Home Assistant (alapból összecsukva)
+        spec_plate = page.section("Speciális")
+        self.spec_toggle_row = ds.Row(
+            "Speciális beállítások",
+            "Kézi koordináták és Home Assistant lekérdezés",
+            value="Kinyitás",
+            on_tap=self._toggle_spec,
+        )
+        spec_plate.append(self.spec_toggle_row.widget)
+
+        self.spec_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(1))
+        self.spec_box.set_visible(False)
+
         self.ask_ha, self.ask_ha_btn = ds.action_row(
             "Home Assistantból", "…", "Lekérdezés", self._ask_ha)
-        plate.append(self.ask_ip.widget)
-        plate.append(self.ask_ha.widget)
-        self.prop_plate = page.section("Javaslat")
-        self.prop_row = ds.Row("…", "…")
-        self.prop_plate.append(self.prop_row.widget)
-        acts = Gtk.Box(spacing=ds.dp(8), css_classes=["ds-cell"])
-        acts.append(ds.button("Elvetés", self._prop_drop))
-        acts.append(ds.button("Elfogadás", self._prop_take, kind="primary"))
-        self.prop_plate.append(acts)
-        page.set_section_visible(self.prop_plate, False)
+        self.spec_box.append(self.ask_ha.widget)
 
-        self.city_plate = page.section("Gyorsválasztás")
-        self.city_rows = {}
-        for cname, lat, lon in locate.COMMON_CITIES:
-            rr = ds.RadioRow(cname, f"{_coord(lat)}, {_coord(lon)}",
-                             on_tap=lambda n=cname, a=lat, o=lon: self._pick(n, a, o))
-            self.city_rows[cname] = rr
-            self.city_plate.append(rr.widget)
-
-        plate = page.section("Kézzel")
         self.e_name = ds.entry("Város vagy hely neve")
         self.e_lat = ds.entry("pl. 47,4979", purpose=Gtk.InputPurpose.NUMBER)
         self.e_lon = ds.entry("pl. 19,0402", purpose=Gtk.InputPurpose.NUMBER)
-        plate.append(ds.entry_cell("Név", self.e_name))
+        self.spec_box.append(ds.entry_cell("Név", self.e_name))
         coords = Gtk.Box(spacing=ds.dp(12), homogeneous=True, css_classes=["ds-cell"])
         for title, e in (("Szélesség", self.e_lat), ("Hosszúság", self.e_lon)):
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(8))
             col.append(ds.label(title, ("ds-row-title",)))
             col.append(e)
             coords.append(col)
-        plate.append(coords)
+        self.spec_box.append(coords)
         for e in (self.e_name, self.e_lat, self.e_lon):
             e.connect("activate", lambda *_: self._save_manual())
             ds.tap_only_entry(e, on_tap_osk=lambda on: self.m.set_osk_visible(on))
             page.watch_entry(e)
-        acts = Gtk.Box(spacing=ds.dp(8), margin_top=ds.dp(12))
-        acts.append(ds.button("Mentés", self._save_manual, kind="primary"))
-        page.content.append(acts)
+        acts = Gtk.Box(spacing=ds.dp(8), css_classes=["ds-cell"])
+        acts.append(ds.button("Kézi mentés", self._save_manual, kind="primary"))
+        self.spec_box.append(acts)
+        spec_plate.append(self.spec_box)
         return page.widget
+
+    def _toggle_spec(self):
+        self._spec_open = not self._spec_open
+        self.spec_box.set_visible(self._spec_open)
+        self.spec_toggle_row.set_value("Becsukás" if self._spec_open else "Kinyitás")
 
     def _refresh_place(self):
         name, lat, lon = self._loc()
-        for cname, rr in self.city_rows.items():
-            rr.set_selected(cname == name)
+        tz = self._tz()
+        self.place_search.set_current(name, lat, lon, tz)
         self.e_name.set_text(name)
         self.e_lat.set_text(_coord(lat))
         self.e_lon.set_text(_coord(lon))
@@ -224,8 +226,11 @@ class PlaceCategory:
         self.place_page.set_status(msg)
         self.f.refresh_rail()
 
-    def _pick(self, name, lat, lon):
-        self._save_location(name, lat, lon, f"Hely mentve: {name}")
+    def _on_place_picked(self, name, lat, lon, tz, source):
+        msg = f"Hely mentve: {name}" if source == "search" else f"Hely meghatározva: {name}"
+        self._save_location(name, lat, lon, msg)
+        if tz and tz != self._tz():
+            self.set_timezone(tz, self.place_page.set_status)
 
     def _save_manual(self):
         loc, err = locate.parse_location(self.e_name.get_text(), self.e_lat.get_text(),
@@ -237,55 +242,26 @@ class PlaceCategory:
         self.place_page.scroll.grab_focus()
         self._save_location(loc["name"], loc["lat"], loc["lon"], f"Hely mentve: {loc['name']}", manual=True)
 
-    def _ask(self, work, src):
+    def _ask_ha(self):
         if self._asking:
             return
         self._asking = True
-        for b in (self.ask_ip_btn, self.ask_ha_btn):
-            b.set_sensitive(False)
-        self.place_page.set_busy(True, f"Lekérdezés: {src}…")
+        self.ask_ha_btn.set_sensitive(False)
+        self.place_page.set_busy(True, "Lekérdezés: Home Assistant…")
+        url = self.m.SETTINGS.get("home_assistant_url") or locate.DEFAULT_HA
 
         def done(res):
             self._asking = False
-            for b in (self.ask_ip_btn, self.ask_ha_btn):
-                b.set_sensitive(True)
+            self.ask_ha_btn.set_sensitive(True)
             if res is None:
-                self.place_page.set_busy(False, "IP alapján most nem érhető el; válassz vagy add "
-                                         "meg kézzel" if src == "IP-cím" else
-                                         "A Home Assistant bejelentkezés nélkül nem adta ki; "
-                                         "add meg kézzel")
+                self.place_page.set_busy(False, "A Home Assistant bejelentkezés nélkül nem adta ki; add meg kézzel")
                 return
-            self.place_page.set_busy(False, "Nézd át a javaslatot")
-            self._proposal = (res, src)
             name, lat, lon, tz = res
-            self.prop_row.title.set_label(name)
-            sub = f"{_coord(lat)}, {_coord(lon)}, forrás: {src}"
+            self.place_page.set_busy(False, f"Hely mentve (Home Assistant): {name}")
+            self._save_location(name, lat, lon, f"Hely mentve (Home Assistant): {name}")
             if tz and tz != self._tz():
-                sub += f"; időzóna: {tz}"
-            self.prop_row.set_subtitle(sub)
-            self.place_page.set_section_visible(self.prop_plate, True)
-        self.f.bg(work, done)
-
-    def _ask_ip(self):
-        self._ask(locate.by_ip, "IP-cím")
-
-    def _ask_ha(self):
-        url = self.m.SETTINGS.get("home_assistant_url") or locate.DEFAULT_HA
-        self._ask(lambda: locate.by_home_assistant(url), "Home Assistant")
-
-    def _prop_drop(self):
-        self._proposal = None
-        self.place_page.set_section_visible(self.prop_plate, False)
-        self.place_page.set_status("Javaslat elvetve")
-
-    def _prop_take(self):
-        if not self._proposal:
-            return
-        (name, lat, lon, tz), src = self._proposal
-        self._prop_drop()
-        self._save_location(name, lat, lon, f"Hely mentve ({src}): {name}")
-        if tz and tz != self._tz() and tz in locate.COMMON_TIMEZONES:
-            self.set_timezone(tz, self.place_page.set_status)
+                self.set_timezone(tz, self.place_page.set_status)
+        self.f.bg(lambda: locate.by_home_assistant(url), done)
 
     # ------------------------------------------------------------------ időzóna
     def _build_tz(self):
@@ -314,7 +290,7 @@ class PlaceCategory:
             rr.set_selected(z == cur)
 
     def set_timezone(self, tz, say):
-        """Mentés + rendszer-időzóna a root segéden át (a régi _set_timezone logikája)."""
+        """Mentés + rendszer-időzóna a root segéden át."""
         self.m.SETTINGS["timezone"] = tz
         pth_settings.save(self.m.SETTINGS)
         say(f"Időzóna beállítása: {tz}…")

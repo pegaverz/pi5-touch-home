@@ -122,5 +122,49 @@ class TestLabels(unittest.TestCase):
             self.assertIn(tz, locate.TZ_CITIES)
 
 
+class TestSearch(unittest.TestCase):
+    def test_offline_accent_insensitive(self):
+        hits = locate.search_cities_offline("gyor")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["name"], "Győr")
+        self.assertEqual(hits[0]["timezone"], "Europe/Budapest")
+        self.assertIn("Győr-Moson-Sopron", locate.format_place_subtitle(hits[0]))
+        self.assertEqual(locate.search_cities_offline("   "), [])
+
+    def test_online_search_and_offline_fallback(self):
+        seen = []
+
+        def fake_fetch(url, _timeout):
+            seen.append(url)
+            return {
+                "results": [
+                    {
+                        "name": "Siófok",
+                        "admin1": "Somogy",
+                        "country": "Magyarország",
+                        "latitude": 46.9092,
+                        "longitude": 18.058,
+                        "timezone": "Europe/Budapest",
+                    }
+                ]
+            }
+
+        hits, offline = locate.search_cities("Siófok", fetch=fake_fetch)
+        self.assertFalse(offline)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["name"], "Siófok")
+        self.assertIn("language=hu", seen[0])
+
+        def fail_fetch(_url, _timeout):
+            raise OSError("nincs net")
+
+        hits2, offline2 = locate.search_cities("szeged", fetch=fail_fetch)
+        self.assertTrue(offline2)
+        self.assertEqual(hits2[0]["name"], "Szeged")
+
+        # Túl rövid lekérdezés nem küld hálózati hívást
+        self.assertEqual(locate.search_cities("a", fetch=fail_fetch), ([], False))
+
+
 if __name__ == "__main__":
     unittest.main()

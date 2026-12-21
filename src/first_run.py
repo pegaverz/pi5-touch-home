@@ -32,6 +32,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 import design  # noqa: E402
 import ds  # noqa: E402
 import locate  # noqa: E402
+import place_search  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 
@@ -275,14 +276,8 @@ class FirstRunWizard:
         if not self.steps:
             return
         key = self.steps[self.step_idx][0]
-        if key == "location" and hasattr(self, "fr_city"):
-            prev = self.draft.get("location") or {}
-            name = self.fr_city.get_text().strip() or prev.get("name", "")
-            loc, _err = locate.parse_location(name, self.fr_lat.get_text(), self.fr_lon.get_text())
-            if loc is not None:
-                if prev.get("manual") or (name != prev.get("name")):
-                    loc["manual"] = True
-                self.draft["location"] = loc
+        if key == "location":
+            pass  # a közös PlaceSearchWidget azonnal frissíti a draft["location"] / draft["timezone"] értéket
         elif key == "ha" and hasattr(self, "fr_ha_url"):
             url = self.fr_ha_url.get_text().strip().rstrip("/")
             if url and not url.startswith(("http://", "https://")):
@@ -457,162 +452,35 @@ class FirstRunWizard:
     def _render_location(self, page):
         loc = self.draft["location"]
         tz = self.draft.get("timezone", "Europe/Budapest")
+        self.fr_place_search = place_search.PlaceSearchWidget(
+            page,
+            on_pick=self._on_place_picked,
+            on_pick_tz=self._pick_tz,
+            on_status=self.say,
+            osk_fn=self._osk,
+        )
+        self.fr_place_search.set_current(
+            loc.get("name", "Budapest"),
+            loc.get("lat", 47.4979),
+            loc.get("lon", 19.0402),
+            tz,
+        )
         page.note("A kezdőlap égboltszíne, a 24 órás fénysáv és az automatikus téma a megadott "
                   "hely napkeltéjét és napnyugtáját követi.")
 
-        plate = page.section("Lekérdezés jóváhagyással")
-        self.ask_ip, self.ask_ip_btn = ds.action_row(
-            "IP-cím alapján", "Egy internetes szolgáltatás a nyilvános címből becsüli",
-            "Lekérdezés", self._suggest_by_ip)
-        ha = (self.draft.get("home_assistant_url") or locate.DEFAULT_HA).rstrip("/")
-        self.ask_ha, self.ask_ha_btn = ds.action_row(
-            "Home Assistantból", f"Az otthon helye innen: {ha}", "Lekérdezés", self._suggest_by_ha)
-        plate.append(self.ask_ip.widget)
-        plate.append(self.ask_ha.widget)
-        self.prop_plate = page.section("Javaslat")
-        self.prop_row = ds.Row("…", "…")
-        self.prop_plate.append(self.prop_row.widget)
-        acts = Gtk.Box(spacing=ds.dp(8), css_classes=["ds-cell"])
-        acts.append(ds.button("Elvetés", self._prop_drop))
-        acts.append(ds.button("Elfogadás", self._prop_take, kind="primary"))
-        self.prop_plate.append(acts)
-        page.set_section_visible(self.prop_plate, False)
-
-        plate = page.section("Gyorsválasztás")
-        self.fr_city_rows = {}
-        for cname, lat, lon in locate.COMMON_CITIES:
-            rr = ds.RadioRow(cname, f"{_coord(lat)}, {_coord(lon)}",
-                             selected=cname == loc.get("name"),
-                             on_tap=lambda n=cname, a=lat, o=lon: self._apply_loc(
-                                 n, a, o, f"Kiválasztva: {n}"))
-            self.fr_city_rows[cname] = rr
-            plate.append(rr.widget)
-
-        plate = page.section("Kézzel")
-        self.fr_city = ds.entry("Város vagy hely neve", str(loc.get("name", "Budapest")))
-        self.fr_lat = ds.entry("pl. 47,4979", _coord(loc.get("lat", 47.4979)),
-                               purpose=Gtk.InputPurpose.NUMBER)
-        self.fr_lon = ds.entry("pl. 19,0402", _coord(loc.get("lon", 19.0402)),
-                               purpose=Gtk.InputPurpose.NUMBER)
-        plate.append(ds.entry_cell("Név", self.fr_city))
-        coords = Gtk.Box(spacing=ds.dp(12), homogeneous=True, css_classes=["ds-cell"])
-        for title, e in (("Szélesség", self.fr_lat), ("Hosszúság", self.fr_lon)):
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(8))
-            col.append(ds.label(title, ("ds-row-title",)))
-            col.append(e)
-            coords.append(col)
-        plate.append(coords)
-        for e in (self.fr_city, self.fr_lat, self.fr_lon):
-            e.connect("activate", lambda *_: self._manual_check())
-            self._watch(page, e)
-
-        # Időzóna: a varázslóban csak itt
-        plate = page.section("Időzóna")
-        self.fr_tz_rows = {}
-        zones = list(locate.COMMON_TIMEZONES)
-        if tz not in zones:
-            zones.insert(0, tz)
-        for z in zones:
-            city, desc = locate.tz_label(z)
-            rr = ds.RadioRow(city, desc if z == "UTC" else f"{desc}, {z}", selected=z == tz,
-                             on_tap=lambda zz=z: self._pick_tz(zz))
-            self.fr_tz_rows[z] = rr
-            plate.append(rr.widget)
-
-    def _manual_check(self):
-        loc, err = locate.parse_location(self.fr_city.get_text(), self.fr_lat.get_text(),
-                                         self.fr_lon.get_text())
-        self._osk(False)
-        self.cur_page.scroll.grab_focus()
-        if err:
-            self.say(err)
-            return
-        self._apply_loc(loc["name"], loc["lat"], loc["lon"], f"Kiválasztva: {loc['name']}", manual=True)
-
-    def _apply_loc(self, name, lat, lon, msg, manual=False):
+    def _on_place_picked(self, name, lat, lon, tz, source):
         loc = {"name": name, "lat": float(lat), "lon": float(lon)}
-        if manual:
-            loc["manual"] = True
         self.draft["location"] = loc
-        if hasattr(self, "fr_city"):
-            self.fr_city.set_text(name)
-            self.fr_lat.set_text(_coord(lat))
-            self.fr_lon.set_text(_coord(lon))
-            for cname, rr in self.fr_city_rows.items():
-                rr.set_selected(cname == name)
+        if tz:
+            self.draft["timezone"] = tz
+        msg = f"Hely kiválasztva: {name}" if source == "search" else f"Hely meghatározva: {name}"
         self.say(msg)
         self._paint_rail()
 
     def _pick_tz(self, tz):
         self.draft["timezone"] = tz
-        for z, rr in getattr(self, "fr_tz_rows", {}).items():
-            rr.set_selected(z == tz)
         self.say(f"Időzóna: {locate.tz_label(tz)[0]}")
         self._paint_rail()
-
-    def _on_location_step(self):
-        return bool(self.steps) and self.steps[self.step_idx][0] == "location"
-
-    def _ask(self, work, src):
-        if self._asking:
-            return
-        self._asking = True
-        page = self.cur_page
-        for b in (self.ask_ip_btn, self.ask_ha_btn):
-            b.set_sensitive(False)
-        page.set_busy(True, f"Lekérdezés: {src}…")
-
-        def run():
-            res = work()
-            GLib.idle_add(done, res)
-
-        def done(res):
-            self._asking = False
-            # A lekérdezés háttérben fut: ha közben továbbléptek, ne írja felül a vázlatot
-            if self.cur_page is not page or not self._on_location_step():
-                return False
-            for b in (self.ask_ip_btn, self.ask_ha_btn):
-                b.set_sensitive(True)
-            if res is None:
-                page.set_busy(False, "IP alapján most nem érhető el; válassz vagy add meg kézzel"
-                              if src == "IP-cím" else
-                              "A Home Assistant bejelentkezés nélkül nem adta ki; add meg kézzel")
-                return False
-            page.set_busy(False, "Nézd át a javaslatot")
-            self._proposal = (res, src)
-            name, lat, lon, tz = res
-            self.prop_row.title.set_label(name)
-            sub = f"{_coord(lat)}, {_coord(lon)}, forrás: {src}"
-            if tz and tz != self.draft.get("timezone"):
-                sub += f"; időzóna: {tz}"
-            self.prop_row.set_subtitle(sub)
-            page.set_section_visible(self.prop_plate, True)
-            page.scroll_top()
-            return False
-        threading.Thread(target=run, daemon=True).start()
-
-    def _suggest_by_ip(self):
-        self._ask(locate.by_ip, "IP-cím")
-
-    def _suggest_by_ha(self):
-        self._collect_current_step()
-        url = self.draft.get("home_assistant_url") or locate.DEFAULT_HA
-        self._ask(lambda: locate.by_home_assistant(url), "Home Assistant")
-
-    def _prop_drop(self):
-        self._proposal = None
-        self.cur_page.set_section_visible(self.prop_plate, False)
-        self.say("Javaslat elvetve")
-
-    def _prop_take(self):
-        if not self._proposal:
-            return
-        (name, lat, lon, tz), src = self._proposal
-        self._proposal = None
-        self.cur_page.set_section_visible(self.prop_plate, False)
-        self._apply_loc(name, lat, lon, f"{src} alapján: {name}")
-        if isinstance(tz, str) and tz in self.fr_tz_rows:
-            self._pick_tz(tz)
 
     # ---------- Home Assistant címe ----------
     def _render_ha(self, page):
