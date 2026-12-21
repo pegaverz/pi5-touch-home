@@ -84,12 +84,20 @@ def header_bg_colors(cfg=None, now=None):
 
 
 def check_waybar_process():
-    """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával."""
+    """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával,
+    és minden figyelő folyamat (switcher, close, quick) életben van."""
     procs = display.find_waybar_processes()
     own = [p for p in procs if p[1]]
     foreign = [p for p in procs if not p[1]]
     check(len(foreign) == 0, f"nincs idegen / konfig nélküli waybar (talált: {[p[2] for p in foreign]})")
     check(len(own) == 1, f"pontosan 1 saját waybar folyamat fut (db={len(own)})")
+    for mod in ("switcher", "close", "quick"):
+        r = subprocess.run(
+            ["pgrep", "-u", str(os.getuid()), "-f", f"waybar_nav\\.py watch {mod}$"],
+            capture_output=True, text=True, check=False,
+        )
+        pids = [ln for ln in (r.stdout or "").splitlines() if ln.strip().isdigit()]
+        check(len(pids) == 1, f"waybar figyelő '{mod}' pontosan 1 példányban fut (db={len(pids)})")
 
 
 def near(px, rgb, tol=16):
@@ -500,6 +508,27 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         subprocess.run(["wlrctl", "toplevel", "close", close_id],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.4)
+
+    # 6. Elrejtő gomb (lefelé nyíl) valódi kattintása virtuális mutatóval
+    _osk_set(False)
+    time.sleep(0.3)
+    subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+    time.sleep(0.7)
+    grim_shot(out_dir, "kb-10-hide-before", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))
+    # Jobb alsó gomb a magyar kiosztáson (hide_kb): base sor utolsó gombja
+    hx = int(sw * 0.915)
+    hy = int(sh - dock_h - 46 * (sw / 1280.0))
+    _click_screen(hx, hy)
+    time.sleep(0.6)
+    grim_shot(out_dir, "kb-10-hide-after", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))
+    osk_st_p = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "pi5-touch-home", "osk-state.json")
+    shown_after = None
+    try:
+        with open(osk_st_p, encoding="utf-8") as f:
+            shown_after = bool(json.load(f).get("shown"))
+    except (OSError, ValueError):
+        pass
+    check(shown_after is False, f"[kb-hide-key] az elrejtő gombra kattintás eltüntette a billentyűzetet (shown={shown_after})")
 
     # 5. Android app (Beállítások: nem zsugorodik össze, nincs fekete villanás)
     ok_and, _msg_and = android.launch_app("com.android.settings")

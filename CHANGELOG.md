@@ -1,5 +1,21 @@
 # Változásnapló
 
+## v0.5.1 – tervezet (dev)
+
+### Javítások
+- **Alsó sáv gombjai felbontás- és méretváltáskor:** a sáv figyelő folyamatai mostantól már az indulás első pillanatától védettek a korai `SIGUSR1` jelzés ellen, szülőfolyamattal együtt lépnek le (nincs árva figyelő), és leállás esetén a `waybar` automatikusan újraindítja őket; a Kezdőlap gomb közvetlenül statikusan jelenik meg, az Appváltó és a Gyorsbeállítások pedig Wayland-kapcsolat nélkül is azonnal válaszol.
+- **Képernyő-billentyűzet elrejtő gombja:** az `osk_proxy.py` mostantól felismeri a `squeekboard` által küldött hexadecimális keysym-értékeket (`0xffd5` = `F24`, `0x10081265` = `XF86KbdInputAssistCancel`), így a lefelé nyíl gomb valóban bezárja a billentyűzetet anélkül, hogy az app bármit megkapna belőle.
+- **Frissítő ág-összehasonlítása:** ha a telepített és a kínált változat git fa-azonosítója (`tree SHA`) megegyezik (pl. üres visszavezető merge commit), a frissítő mindkét csatornán naprakész állapotot jelez zöld pötty és Frissítés gomb nélkül; összehasonlítási hiba esetén marad a korábbi működés.
+- **Navigációs sáv leírása:** a Beállítások › Megjelenés alatti szöveg az aktuális elrendezést írja le (a Billentyűzet gomb a Bezárás és Gyorsbeállítások mellett van).
+
+### Újdonságok
+- **Android letöltési haladás, elakadás-figyelés és újrapróbálás:** új `android_setup.py` modul valódi folyamatjelzővel (lépésnév, letöltött/teljes méret, százalék, sebesség, hátralévő idő, `2 mp`-es frissítés), Range-folytatással, SHA-256 ellenőrzéssel, szabad hely vizsgálattal, `60 mp`-es akadozásjelzéssel és `3 perces` újrapróbálással; folyamat közben „Megszakítás” (megerősítéssel), hiba után „Letöltés újra”, hiányzó Androidnál „Android letöltése” gomb; a Kezdőlap jelzése és az Összes app Android szűrője is mutatja a haladást.
+- **Android törlése a Beállításokból:** elkülönített piros „Android törlése” sor és megerősítő ablak (felszabaduló hely becslésével, alapból „Nem”). Törlés előtt biztonságos leválasztás (`umount -l` nélkül) és fail-closed csatolás-ellenőrzés közös zárral, symlink-követés nélkül; a `~/Könyvtár`, Chromium, Linux-appok, beállítások, csempék és a `waydroid` csomag megmarad, az automatikus letöltés pedig nem indul újra magától.
+- **Egyszerűsített helykereső:** közös `place_search.py` modul az Első indítás varázslóban és a Beállítások › Hely és idő oldalon (felül a kiválasztott hely, Open-Meteo kereső offline beépített városokkal, „Helyem megkeresése” gomb azonnali kiválasztással, egyetlen soros időzóna; a kézi koordináták és a Home Assistant lekérdezés a Beállításokban „Speciális” rész alá kerültek).
+- **Alap csempék és élő Android-állapot:** a Xiaomi csempe kikerült az alapértékekből, a YouTube pedig alapból az Android appot (`com.google.android.youtube`) nyitja (meglévő felhasználói beállítások módosítása nélkül); minden Android-csempe halványul és élőn frissül, ha nincs telepítve az app (koppintásra Play Áruház) vagy nincs fent/készül az Android (koppintásra Beállítások › Android).
+
+---
+
 ## v0.5.0 – 2026-12-21
 
 **Fontos váltás:** a Pi5 Touch Home ezentúl kizárólag a **Raspberry Pi OS Lite (64-bit, Debian 13 trixie)** rendszeren támogatott; az Ubuntu támogatása megszűnt (frissítésnél és telepítésnél a rendszer-ellenőrzés megvédi a régi telepítéseket).

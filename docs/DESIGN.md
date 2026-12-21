@@ -1036,3 +1036,9 @@ A vezérlő nyilvántartja:
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
 ```
+
+### 6. v0.5.1 kiegészítések (helykereső, Android letöltés/törlés, Android-csempe állapot)
+
+- **Közös helykereső (`src/place_search.py`, `src/locate.py`):** a varázsló és a *Beállítások › Hely és idő* ugyanazt a felületet használja (kiválasztott hely felül, „Település keresése” Open-Meteo / offline beépített listával, „Helyem megkeresése” IP-gomb azonnali kiválasztással, egy sorban összecsukott időzóna). Kézi koordináták és Home Assistant lekérdezés csak a Beállítások „Speciális” szekciójában maradnak.
+- **Android letöltés és biztonságos törlés (`src/android_setup.py`, `src/settings_android.py`):** külön lépések (`Rendszer letöltése`, `Kiegészítő (vendor) letöltése`, `Ellenőrzés és kicsomagolás`, `Beállítás`), 20 szegmenses sáv, méret/sebesség/hátralévő idő, elakadás-jelzés (60 mp / 3 p), megszakítás megerősítéssel, „Letöltés újra” / „Android letöltése” gomb. Alul elkülönített piros „Android törlése” szakasz és `ds.Modal` megerősítés (`Nem` alapértelmezett) a felszabaduló hely becslésével, fail-closed csatolás-ellenőrzéssel (`~/Könyvtár` érintetlen).
+- **Android-csempék állapota (`src/tiles.py`, `src/android.py`):** hiányzó Android (`Nincs Android`), letöltés (`Android készül…`) vagy hiányzó app (`Nincs telepítve`) esetén a csempe halványul (`.ds-dock-btn.is-dimmed`) rövid `.ds-dock-sub` felirattal; koppintásra a Beállítások › Android vagy a Play Áruház adott app-oldala nyílik meg, telepítés után újraindítás nélkül élővé válik.
