@@ -817,8 +817,42 @@ mounted_at() {
 # műveleteket kizárólag a root tulajdonú $APP_DIR/library_mount.py végzi (B-01).
 LIB_MOUNT_HELPER="$APP_DIR/library_mount.py"
 
+android_storage_ready() {
+    local _i
+    for _i in 1 2 3 4 5 6 7 8 9 10; do
+        if android_attach_sh '[ -d /storage/emulated/0 ] && grep -qE " /(storage/emulated|mnt/pass_through/0/emulated) " /proc/mounts 2>/dev/null' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+android_library_visible() {
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    android_attach_sh '
+[ -d /storage/emulated/0/Könyvtár ] || exit 1
+for d in Képek Képernyőképek Dokumentumok Zene SSH; do
+    [ -d "/storage/emulated/0/Könyvtár/$d" ] || exit 1
+done
+exit 0
+' >/dev/null 2>&1
+}
+
+android_media_scan_library() {
+    # Android 10+ alatt a MEDIA_SCANNER_SCAN_FILE mappára már nem indexel: a médiatár
+    # kötetszintű újraolvasása (scan_volume), hibánál fájlonkénti broadcast (max. 300 fájl)
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    android_attach_sh '
+content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 && exit 0
+find /storage/emulated/0/Könyvtár -type f 2>/dev/null | head -n 300 | while IFS= read -r f; do
+    am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$f" >/dev/null 2>&1 || true
+done
+' >/dev/null 2>&1 || true
+}
+
 android_mount_library() {
-    local u="$1" uh="$2" uid_u gid_u rc
+    local u="$1" uh="$2" uid_u gid_u rc st pre_vis=0 _vtry vis_ok=0
     uid_u="$(id -u "$u")" || return 1
     gid_u="$(id -g "$u")" || return 1
     if [ ! -f "$LIB_MOUNT_HELPER" ] || [ -L "$LIB_MOUNT_HELPER" ]; then
@@ -826,12 +860,52 @@ android_mount_library() {
         echo "hiányzik a biztonságos Könyvtár-csatoló segéd" >&2
         return 2
     fi
-    python3 "$LIB_MOUNT_HELPER" mount --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --mountinfo "$MOUNTINFO"
+    wd_lock 20 || { echo "android-mount: a Waydroid zár foglalt" >&2; return 75; }
+    st="$(android_lxc_state)"
+    if [ "$st" = "STOPPED" ]; then
+        python3 "$LIB_MOUNT_HELPER" mount --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" \
+            --mountinfo "$MOUNTINFO" --android-state stopped
+        return $?
+    fi
+    if [ "$st" != "RUNNING" ]; then
+        echo "az Android nem aktív ($st) – a Könyvtár csak futó, betöltött Androidban csatolható" >&2
+        return 12
+    fi
+    if ! android_boot_completed; then
+        echo "az Android még nem töltött be – a Könyvtár csak betöltés után csatolható" >&2
+        return 12
+    fi
+    if ! android_storage_ready; then
+        echo "az Android közös tárhelye (/storage/emulated/0) még nem állt fel – nincs csatolás" >&2
+        return 12
+    fi
+    if android_library_visible; then
+        pre_vis=1
+    fi
+    python3 "$LIB_MOUNT_HELPER" mount --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" \
+        --mountinfo "$MOUNTINFO" --android-state running --boot-completed --storage-ready --pre-visible "$pre_vis"
     rc=$?
     case "$rc" in
-        0)  android_library_status ok; return 0 ;;
-        10) return 0 ;;  # a media/0 még nem létezik
+        0)
+            for _vtry in 1 2 3; do
+                if android_library_visible; then
+                    vis_ok=1
+                    break
+                fi
+                sleep 0.2
+            done
+            if [ "$vis_ok" != 1 ]; then
+                android_umount_library "$u" "$uh" >/dev/null 2>&1 || true
+                android_library_status failed
+                echo "a Könyvtár csatolása nem látszik a futó Androidban (/storage/emulated/0) – leválasztva" >&2
+                return 2
+            fi
+            android_library_status ok
+            return 0
+            ;;
+        10) return 0 ;;   # a media/0 még nem létezik
         11) android_library_status plain; return 2 ;;
+        12) return 12 ;;  # Android még nem állt fel
         2)  android_library_status failed; return 2 ;;
         *)  android_library_status failed; return 1 ;;
     esac
@@ -860,14 +934,97 @@ android_umount_library() {
 }
 
 android_probe_library() {
-    local u="$1" uh="$2" uid_u gid_u
+    local u="$1" uh="$2" uid_u gid_u st rc tok out
     uid_u="$(id -u "$u" 2>/dev/null)" || return 1
     gid_u="$(id -g "$u" 2>/dev/null)" || return 1
     if [ ! -f "$LIB_MOUNT_HELPER" ] || [ -L "$LIB_MOUNT_HELPER" ]; then
         echo "hiányzik a biztonságos Könyvtár-csatoló segéd" >&2
         return 2
     fi
-    python3 "$LIB_MOUNT_HELPER" probe --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --mountinfo "$MOUNTINFO"
+    st="$(android_lxc_state)"
+    if [ "$st" != "RUNNING" ]; then
+        echo "az Android nem fut ($st) – próba kihagyva ébresztés nélkül" >&2
+        return 12
+    fi
+    wd_lock 15 || { echo "android-library-probe: a Waydroid zár foglalt" >&2; return 75; }
+    st="$(android_lxc_state)"
+    if [ "$st" != "RUNNING" ]; then
+        echo "az Android nem fut ($st) – próba kihagyva ébresztés nélkül" >&2
+        return 12
+    fi
+    if ! android_boot_completed; then
+        echo "az Android még indul – próba kihagyva" >&2
+        return 12
+    fi
+    python3 "$LIB_MOUNT_HELPER" probe-check --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --mountinfo "$MOUNTINFO"
+    rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+
+    tok="$(python3 -c 'import secrets; print(secrets.token_hex(8))' 2>/dev/null || true)"
+    [[ "$tok" =~ ^[0-9a-f]{16}$ ]] || { echo "nem sikerült próba-azonosítót képezni" >&2; return 2; }
+
+    # 1. Futó Androidon belüli ellenőrzés: almappák, SSH üres és nem írható, Zene fájl+mappa létrehozás
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    out="$(android_attach_sh "
+TOK='$tok'
+BASE='/storage/emulated/0/Könyvtár'
+[ -d \"\$BASE\" ] || { echo 'a Könyvtár nem látszik Androidban'; exit 2; }
+for d in Képek Képernyőképek Dokumentumok Zene SSH; do
+    [ -d \"\$BASE/\$d\" ] || { echo \"hiányzó almappa Androidban: \$d\"; exit 2; }
+done
+if [ -n \"\$(ls -A \"\$BASE/SSH\" 2>/dev/null)\" ]; then
+    echo 'a Könyvtár/SSH nem üres Androidban'
+    exit 2
+fi
+SSH_T=\"\$BASE/SSH/.pth-probe-\$TOK-ro.tmp\"
+if (: > \"\$SSH_T\") 2>/dev/null; then
+    rm -f -- \"\$SSH_T\" 2>/dev/null || true
+    echo 'a Könyvtár/SSH írható Androidból'
+    exit 2
+fi
+F1=\"\$BASE/Zene/.pth-probe-\$TOK-f1.tmp\"
+D1=\"\$BASE/Zene/.pth-probe-\$TOK-d1\"
+printf 'ok\n' > \"\$F1\" || { echo 'a Zene mappában nem sikerült próbafájlt létrehozni'; exit 2; }
+mkdir -- \"\$D1\" || { echo 'a Zene mappában nem sikerült próbamappát létrehozni'; exit 2; }
+exit 0
+" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" >/dev/null 2>&1 || true
+        [ -n "$out" ] && echo "$out" >&2
+        return 2
+    fi
+
+    # 2. Linux oldali tulajdonos-ellenőrzés (dir_fd + O_NOFOLLOW)
+    if ! python3 "$LIB_MOUNT_HELPER" probe-verify-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok"; then
+        python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" >/dev/null 2>&1 || true
+        return 2
+    fi
+
+    # 3. Android oldali átnevezés és törlés (fájl + mappa, név szerint)
+    # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+    out="$(android_attach_sh "
+TOK='$tok'
+ZENE='/storage/emulated/0/Könyvtár/Zene'
+F1=\"\$ZENE/.pth-probe-\$TOK-f1.tmp\"
+F2=\"\$ZENE/.pth-probe-\$TOK-f2.tmp\"
+D1=\"\$ZENE/.pth-probe-\$TOK-d1\"
+D2=\"\$ZENE/.pth-probe-\$TOK-d2\"
+mv -- \"\$F1\" \"\$F2\" || { echo 'a próbafájl átnevezése sikertelen Androidban'; exit 2; }
+rm -f -- \"\$F2\" || { echo 'a próbafájl törlése sikertelen Androidban'; exit 2; }
+mv -- \"\$D1\" \"\$D2\" || { echo 'a próbamappa átnevezése sikertelen Androidban'; exit 2; }
+rmdir -- \"\$D2\" || { echo 'a próbamappa törlése sikertelen Androidban'; exit 2; }
+exit 0
+" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" >/dev/null 2>&1 || true
+        [ -n "$out" ] && echo "$out" >&2
+        return 2
+    fi
+
+    # 4. Linux oldalon igazoljuk, hogy a saját próbaelemek eltűntek (maradék esetén név szerint töröljük)
+    python3 "$LIB_MOUNT_HELPER" probe-cleanup-linux --user "$u" --home "$uh" --uid "$uid_u" --gid "$gid_u" --token "$tok" --expect-absent
 }
 
 android_fw_apply() {
@@ -1068,7 +1225,6 @@ android_tune_run() {
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
         python3 "$APP_DIR/android.py" ensure-props --density "$target_dpi" >/dev/null 2>&1 || true
     android_fw_apply
-    android_mount_library "$u" "$uh" >/dev/null 2>&1 || true
     if [ -n "$sf" ]; then
         as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     fi
@@ -1077,7 +1233,11 @@ android_tune_run() {
 
     # 2. Online beállítások (ha a konténer fut és betöltött) – a közös zár alatt, hogy közben
     #    ne fagyassza le az alvó Android, és ne fusson egy másik ablak-/app-művelettel egyszerre
-    [ "$(android_lxc_state)" = "STOPPED" ] && return 0
+    if [ "$(android_lxc_state)" = "STOPPED" ]; then
+        # Álló Androidnál soha nem csatolunk; a fent maradt csatolást biztonságosan leválasztjuk
+        android_umount_library "$u" "$uh" >/dev/null 2>&1 || true
+        return 0
+    fi
     wd_lock 40 || { echo "android-tune: a Waydroid zár foglalt" >&2; return 75; }
     t0="$(date +%s)"
     st="$(android_lxc_state)"
@@ -1189,16 +1349,9 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
     fi
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
-    # Első indításnál a data/media/0 csak a boot közben jöhetett létre: pótoljuk a csatolást és frissítsük a médiatárat
+    # A Könyvtár csatolása csak a boot befejezése és a közös tárhely felállása után történik
     if android_mount_library "$u" "$uh"; then
-        # Android 10+ alatt a MEDIA_SCANNER_SCAN_FILE mappára már nem indexel: a médiatár
-        # kötetszintű újraolvasása (scan_volume), hibánál fájlonkénti broadcast (max. 300 fájl)
-        android_attach_sh "
-content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 && exit 0
-find /storage/emulated/0/Könyvtár -type f 2>/dev/null | head -n 300 | while IFS= read -r f; do
-    am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d \"file://\$f\" >/dev/null 2>&1 || true
-done
-" >/dev/null 2>&1 || true
+        android_media_scan_library
     fi
     if [ "$was_frozen" = 1 ]; then
         android_refreeze_if_allowed "$u" "$t0"
@@ -2904,7 +3057,11 @@ android-mount)
     [ "$#" -le 2 ] || exit 64
     U_MNT="$(resolve_target_user "${2:-}")" || exit $?
     UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
-    android_mount_library "$U_MNT" "$UH_MNT"
+    if android_mount_library "$U_MNT" "$UH_MNT"; then
+        android_media_scan_library
+    else
+        exit $?
+    fi
     ;;
 android-umount)
     [ "$#" -le 2 ] || exit 64

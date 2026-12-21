@@ -38,7 +38,7 @@ class _FakeMountOps:
         self.fail_umount_times: dict[str, list[OSError | None]] = {}
         self.simulate_rename_to: str | None = None
         self.simulate_ssh_propagation: str | None = None
-        self.simulate_mount_owner: tuple[int, int] = (lm.MEDIA_RW_UID, lm.MEDIA_RW_GID)
+        self.simulate_mount_owner: tuple[int, int] = (10145, 10145)
         self.post_mount_owner: tuple[int, int] | None = None
         self.active_mount_owner: tuple[int, int] | None = None
         self._next_fd = 900
@@ -74,11 +74,12 @@ class _FakeMountOps:
         self.calls.append(("set_private", tree_fd))
         self._trees.setdefault(tree_fd, {})["private"] = True
 
-    def set_idmap(self, tree_fd: int, uid_u: int, gid_u: int) -> None:
-        self.calls.append(("set_idmap", tree_fd, uid_u, gid_u))
+    def set_idmap(self, tree_fd: int, uid_u: int, gid_u: int, target_uid: int, target_gid: int) -> None:
+        self.calls.append(("set_idmap", tree_fd, uid_u, gid_u, target_uid, target_gid))
         if self.fail_idmap is not None:
             raise self.fail_idmap
         self._trees[tree_fd]["idmapped"] = True
+        self._trees[tree_fd]["target_owner"] = (target_uid, target_gid)
 
     def create_ssh_hide_tmpfs(self) -> int:
         self.calls.append(("create_ssh_hide_tmpfs",))
@@ -151,7 +152,9 @@ class _FakeMountOps:
             self._fd_mnt_id[from_fd] = lib_mid
             self._fd_mnt_id[to_fd] = lib_mid
             if meta.get("idmapped"):
-                self.active_mount_owner = self.post_mount_owner or self.simulate_mount_owner
+                self.active_mount_owner = (
+                    self.post_mount_owner or meta.get("target_owner") or self.simulate_mount_owner
+                )
             else:
                 self.active_mount_owner = None
 
@@ -196,11 +199,20 @@ class TestLibraryMountSecurity(unittest.TestCase):
         self.home = os.path.join(self.tmp, "home", "u1")
         self.lib = os.path.join(self.home, "Könyvtár")
         self.media0 = os.path.join(self.home, ".local", "share", "waydroid", "data", "media", "0")
+        self.sys_dir = os.path.join(self.home, ".local", "share", "waydroid", "data", "system")
+        self.packages_list = os.path.join(self.sys_dir, "packages.list")
         self.target = os.path.join(self.media0, "Könyvtár")
         self.evil = os.path.join(self.tmp, "evil")
         os.makedirs(self.evil)
         os.makedirs(self.media0)
+        os.makedirs(self.sys_dir)
+        with open(self.packages_list, "w", encoding="utf-8", newline="\n") as f:
+            f.write(
+                "com.android.providers.media.module 10145 0 /data/user/0/com.android.providers.media.module "
+                "media:privapp:targetSdkVersion=33 1065,3007 0 33 1 @system\n"
+            )
         os.makedirs(os.path.join(self.lib, "SSH"))
+        os.makedirs(os.path.join(self.lib, "Zene"))
         self.uid = os.getuid()
         self.gid = os.getgid()
         self.mi = os.path.join(self.tmp, "mountinfo")
@@ -246,7 +258,15 @@ class TestLibraryMountSecurity(unittest.TestCase):
         finally:
             os.close(fd)
 
-    def _run_mount(self, sleeps: list[float] | None = None) -> tuple[int, str]:
+    def _run_mount(
+        self,
+        sleeps: list[float] | None = None,
+        *,
+        android_state: str = "running",
+        boot_completed: bool = True,
+        storage_ready: bool = True,
+        visibility_check=None,
+    ) -> tuple[int, str]:
         buf = io.StringIO()
         sleep_fn = sleeps.append if sleeps is not None else (lambda _s: None)
         with mock.patch("os.fstat", side_effect=self._fstat_with_virtual_mount), redirect_stderr(buf):
@@ -257,6 +277,10 @@ class TestLibraryMountSecurity(unittest.TestCase):
                 mountinfo_path=self.mi,
                 ops=self.ops,
                 retry_sleep=sleep_fn,
+                android_state=android_state,
+                boot_completed=boot_completed,
+                storage_ready=storage_ready,
+                visibility_check=visibility_check,
             )
         return rc, buf.getvalue()
 
@@ -273,10 +297,10 @@ class TestLibraryMountSecurity(unittest.TestCase):
             )
         return rc, buf.getvalue()
 
-    def _run_probe(self, runner) -> tuple[int, str]:
+    def _run_probe_check(self) -> tuple[int, str]:
         buf = io.StringIO()
         with mock.patch("os.fstat", side_effect=self._fstat_with_virtual_mount), redirect_stderr(buf):
-            rc = lm.cmd_probe(self.home, self.uid, self.gid, mountinfo_path=self.mi, probe_runner=runner)
+            rc = lm.cmd_probe_check(self.home, self.uid, self.gid, mountinfo_path=self.mi)
         return rc, buf.getvalue()
 
     def test_mountinfo_unescape_and_source_resolve(self) -> None:
@@ -327,7 +351,7 @@ class TestLibraryMountSecurity(unittest.TestCase):
                     os.rename(bak, p)
 
     def test_missing_media0_returns_absent(self) -> None:
-        shutil.rmtree(os.path.join(self.home, ".local"))
+        shutil.rmtree(os.path.join(self.home, ".local", "share", "waydroid", "data", "media"))
         rc, err = self._run_mount()
         self.assertEqual(rc, lm.RC_ABSENT)
         self.assertEqual(err, "")
@@ -473,7 +497,7 @@ class TestLibraryMountSecurity(unittest.TestCase):
         self.assertLessEqual(m_fchown.call_count, 1)
         self.assertEqual(m_fchmod.call_count, 1)
 
-    def test_idmap_mapping_direction_disk_to_media_rw(self) -> None:
+    def test_idmap_mapping_direction_disk_to_mediaprovider(self) -> None:
         written: dict[str, bytes] = {}
         r1, w1 = os.pipe()
         r2, w2 = os.pipe()
@@ -502,16 +526,142 @@ class TestLibraryMountSecurity(unittest.TestCase):
             mock.patch("os.open", return_value=ns_fd),
             mock.patch("os.waitpid", return_value=(4242, 0)),
         ):
-            got = ops._create_idmap_userns_fd(1000, 1000)
+            got = ops._create_idmap_userns_fd(1000, 1000, 10145, 10145)
         os.close(got)
-        self.assertEqual(written["/proc/4242/uid_map"], b"0 0 1\n1000 1023 1\n")
-        self.assertEqual(written["/proc/4242/gid_map"], b"0 0 1\n1000 1023 1\n")
+        self.assertEqual(written["/proc/4242/uid_map"], b"0 0 1\n1000 10145 1\n")
+        self.assertEqual(written["/proc/4242/gid_map"], b"0 0 1\n1000 10145 1\n")
+
+    def test_packages_list_parsing_and_security(self) -> None:
+        # Mindkét csomagnév (Google és AOSP)
+        self.assertEqual(
+            lm.parse_mediaprovider_uid("com.google.android.providers.media.module 10210 0 /data/user/0/x\n"),
+            10210,
+        )
+        self.assertEqual(
+            lm.parse_mediaprovider_uid("com.android.providers.media.module 10145 0 /data/user/0/x\n"),
+            10145,
+        )
+        # Határértékek: 10000 és 19999 OK, 9999 / 1023 / 20000 elutasítva
+        self.assertEqual(lm.parse_mediaprovider_uid("com.android.providers.media.module 10000 0 /x\n"), 10000)
+        self.assertEqual(lm.parse_mediaprovider_uid("com.android.providers.media.module 19999 0 /x\n"), 19999)
+        for bad_uid in ("1023", "9999", "20000", "0", "-10145", "abc", "10145x"):
+            with self.subTest(bad_uid=bad_uid):
+                self.assertIsNone(
+                    lm.parse_mediaprovider_uid(f"com.android.providers.media.module {bad_uid} 0 /x\n")
+                )
+        # Hiányzó csomagnév / üres fájl
+        self.assertIsNone(lm.parse_mediaprovider_uid("com.other.app 10145 0 /x\n"))
+        self.assertIsNone(lm.parse_mediaprovider_uid(""))
+
+        # Google csomagnévvel is csatol (10210:10210)
+        with open(self.packages_list, "w", encoding="utf-8", newline="\n") as f:
+            f.write("com.google.android.providers.media.module 10210 0 /data/user/0/x\n")
+        rc, err = self._run_mount()
+        self.assertEqual(rc, lm.RC_OK, err)
+        self.assertEqual(self.ops.active_mount_owner, (10210, 10210))
+        self.assertEqual(self._run_umount()[0], lm.RC_OK)
+
+        # Hiányzó packages.list -> RC_FAILED, nincs 1023 visszaesés
+        os.unlink(self.packages_list)
+        self.ops.calls.clear()
+        rc_miss, err_miss = self._run_mount()
+        self.assertEqual(rc_miss, lm.RC_FAILED)
+        self.assertIn("packages.list", err_miss)
+        self.assertFalse(any(c[0] == "move_mount_fd" for c in self.ops.calls))
+
+        # Tartományon kívüli UID a packages.list-ben -> RC_FAILED
+        with open(self.packages_list, "w", encoding="utf-8", newline="\n") as f:
+            f.write("com.android.providers.media.module 1023 0 /data/user/0/x\n")
+        rc_oor, err_oor = self._run_mount()
+        self.assertEqual(rc_oor, lm.RC_FAILED)
+        self.assertIn("10000–19999", err_oor)
+
+        # Hibás sor a packages.list-ben -> RC_FAILED
+        with open(self.packages_list, "w", encoding="utf-8", newline="\n") as f:
+            f.write("com.android.providers.media.module notanumber 0 /data/user/0/x\n")
+        rc_bad, _ = self._run_mount()
+        self.assertEqual(rc_bad, lm.RC_FAILED)
+
+        # Symlink packages.list -> RC_FAILED
+        os.unlink(self.packages_list)
+        evil_pl = os.path.join(self.evil, "packages.list")
+        with open(evil_pl, "w", encoding="utf-8", newline="\n") as f:
+            f.write("com.android.providers.media.module 10145 0 /data/user/0/x\n")
+        os.symlink(evil_pl, self.packages_list)
+        rc_sym, err_sym = self._run_mount()
+        self.assertEqual(rc_sym, lm.RC_FAILED)
+        self.assertIn("symlink", err_sym)
+
+    def test_pre_start_and_pre_boot_mount_forbidden_and_stale_unmounted(self) -> None:
+        # Álló Androidnál nem csatol
+        rc, err = self._run_mount(android_state="stopped")
+        self.assertEqual(rc, lm.RC_NOT_READY)
+        self.assertIn("nem fut", err)
+        self.assertFalse(any(c[0] == "move_mount_fd" for c in self.ops.calls))
+
+        # Boot előtt / tárhely nélkül / fagyasztva nem csatol
+        for kwargs in (
+            {"android_state": "running", "boot_completed": False, "storage_ready": True},
+            {"android_state": "running", "boot_completed": True, "storage_ready": False},
+            {"android_state": "frozen", "boot_completed": True, "storage_ready": True},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.ops.calls.clear()
+                rc_nr, _ = self._run_mount(**kwargs)
+                self.assertEqual(rc_nr, lm.RC_NOT_READY)
+                self.assertFalse(any(c[0] == "move_mount_fd" for c in self.ops.calls))
+
+        # Álló Androidnál a fent maradt csatolást biztonságosan leválasztja
+        rc_m, err_m = self._run_mount()
+        self.assertEqual(rc_m, lm.RC_OK, err_m)
+        self.ops.calls.clear()
+        rc_st, _ = self._run_mount(android_state="stopped")
+        self.assertEqual(rc_st, lm.RC_NOT_READY)
+        self.assertIn(("umount_at", "SSH"), self.ops.calls)
+        self.assertIn(("umount_at", "Könyvtár"), self.ops.calls)
+        self.assertIsNone(lm.find_mount_at(lm.read_mountinfo(self.mi), self.target))
+
+    def test_host_mounted_but_invisible_in_android_is_replaced(self) -> None:
+        # Előbb csatoljuk
+        rc, err = self._run_mount()
+        self.assertEqual(rc, lm.RC_OK, err)
+        self.ops.calls.clear()
+        # Első láthatósági ellenőrzés False (üres mappa Androidban), újracsatolás után True
+        vis_answers = [False, True]
+        rc2, err2 = self._run_mount(visibility_check=lambda: vis_answers.pop(0))
+        self.assertEqual(rc2, lm.RC_OK, err2)
+        self.assertIn(("umount_at", "SSH"), self.ops.calls)
+        self.assertIn(("umount_at", "Könyvtár"), self.ops.calls)
+        self.assertIn("move_mount_fd", [c[0] for c in self.ops.calls])
+
+        # Ha újracsatolás után sem látszik Androidban -> leválasztja és RC_FAILED
+        self.ops.calls.clear()
+        rc3, err3 = self._run_mount(visibility_check=lambda: False)
+        self.assertEqual(rc3, lm.RC_FAILED)
+        self.assertIn("nem látszik", err3)
+        self.assertIsNone(lm.find_mount_at(lm.read_mountinfo(self.mi), self.target))
+
+    def test_old_1023_mount_replaced_with_mediaprovider_uid(self) -> None:
+        os.makedirs(os.path.join(self.target, "SSH"), exist_ok=True)
+        with open(self.mi, "a", encoding="utf-8") as f:
+            f.write(f"50 1 {self.src_dev} {self.src_root} {self.target} rw,idmapped shared:800 - ext4 /dev/sda2 rw\n")
+            f.write(
+                f"51 50 0:99 / {self.target}/SSH ro,nosuid,nodev,noexec shared:801 - "
+                f"tmpfs {lm.SSH_HIDE_SRC} ro,size=4k,mode=555\n"
+            )
+        self.ops.active_mount_owner = (1023, 1023)
+        rc, err = self._run_mount()
+        self.assertEqual(rc, lm.RC_OK, err)
+        self.assertIn(("umount_at", "SSH"), self.ops.calls)
+        self.assertIn(("umount_at", "Könyvtár"), self.ops.calls)
+        self.assertEqual(self.ops.active_mount_owner, (10145, 10145))
 
     def test_post_mount_wrong_owner_rolls_back_and_fails(self) -> None:
         self.ops.post_mount_owner = (65534, 65534)
         rc, err = self._run_mount()
         self.assertEqual(rc, lm.RC_FAILED)
         self.assertIn("65534:65534", err)
+        self.assertIn("10145:10145", err)
         self.assertIn("leválasztva", err)
         entries = lm.read_mountinfo(self.mi)
         self.assertIsNone(lm.find_mount_at(entries, self.target))
@@ -531,7 +681,7 @@ class TestLibraryMountSecurity(unittest.TestCase):
         self.assertIn(("umount_at", "SSH"), self.ops.calls)
         self.assertIn(("umount_at", "Könyvtár"), self.ops.calls)
         self.assertIn("set_idmap", [c[0] for c in self.ops.calls])
-        self.assertEqual(self.ops.active_mount_owner, (1023, 1023))
+        self.assertEqual(self.ops.active_mount_owner, (10145, 10145))
         entries = lm.read_mountinfo(self.mi)
         self.assertTrue(lm.find_mount_at(entries, self.target).is_idmapped)
         self.assertTrue(lm.is_our_ssh_hide_mount(lm.find_mount_at(entries, self.target + "/SSH")))
@@ -597,95 +747,46 @@ class TestLibraryMountSecurity(unittest.TestCase):
         self.assertIn("set_private", [c[0] for c in self.ops.calls])
         self.assertTrue(lm.is_our_ssh_hide_mount(lm.find_mount_at(lm.read_mountinfo(self.mi), self.target + "/SSH")))
 
-    def test_cmd_probe_success_and_only_own_file_deleted(self) -> None:
-        keep_file = os.path.join(self.lib, "gazda.txt")
-        with open(keep_file, "wb") as f:
-            f.write(b"KEEP")
+    def test_probe_check_verify_and_cleanup_linux(self) -> None:
         # Nincs csatolva -> RC_ABSENT
-        rc_absent, _ = self._run_probe(lambda _fd, _name: (False, None, "nem szabad futnia"))
+        rc_absent, _ = self._run_probe_check()
         self.assertEqual(rc_absent, lm.RC_ABSENT)
 
         rc_m, err_m = self._run_mount()
         self.assertEqual(rc_m, lm.RC_OK, err_m)
+        rc_ok, err_ok = self._run_probe_check()
+        self.assertEqual(rc_ok, lm.RC_OK, err_ok)
 
-        created_names: list[str] = []
-
-        def _ok_runner(_tfd: int, name: str):
-            created_names.append(name)
-            p = os.path.join(self.lib, name)
-            with open(p, "wb") as f:
-                f.write(b"ok")
-            st = os.stat(p)
-            return (True, (st.st_dev, st.st_ino), "")
-
-        rc_p, err_p = self._run_probe(_ok_runner)
-        self.assertEqual(rc_p, lm.RC_OK, err_p)
-        self.assertEqual(len(created_names), 1)
-        self.assertFalse(os.path.exists(os.path.join(self.lib, created_names[0])))
-        self.assertTrue(os.path.exists(keep_file))
-
-    def test_cmd_probe_failures_and_cleanup(self) -> None:
-        rc_m, err_m = self._run_mount()
-        self.assertEqual(rc_m, lm.RC_OK, err_m)
-
-        # Hibás gazda (65534:65534) -> RC_FAILED, runner sem fut
-        self.ops.active_mount_owner = (65534, 65534)
-        called = False
-
-        def _never(_tfd: int, _name: str):
-            nonlocal called
-            called = True
-            return (True, None, "")
-
-        rc_bad_owner, err_bad_owner = self._run_probe(_never)
-        self.assertEqual(rc_bad_owner, lm.RC_FAILED)
-        self.assertIn("65534:65534", err_bad_owner)
-        self.assertFalse(called)
-
-        # EOVERFLOW íráskor -> RC_FAILED, maradék fájl törölve
+        # Régi 1023-as gazda -> RC_FAILED
         self.ops.active_mount_owner = (1023, 1023)
-        leftover: list[str] = []
+        rc_old, err_old = self._run_probe_check()
+        self.assertEqual(rc_old, lm.RC_FAILED)
+        self.assertIn("1023:1023", err_old)
+        self.assertIn("10145:10145", err_old)
+        self.ops.active_mount_owner = (10145, 10145)
 
-        def _fail_after_create(_tfd: int, name: str):
-            leftover.append(name)
-            with open(os.path.join(self.lib, name), "wb") as f:
-                f.write(b"x")
-            return (False, None, "Value too large for defined data type")
+        # Linux oldali próba-ellenőrzés és név szerinti takarítás (a gazda fájljai érintetlenek)
+        tok = "0123456789abcdef"
+        f1, _f2, d1, _d2 = lm.probe_names_for_token(tok)
+        zene = os.path.join(self.lib, "Zene")
+        keep_file = os.path.join(zene, "dal.mp3")
+        with open(keep_file, "wb") as f:
+            f.write(b"KEEP")
+        with open(os.path.join(zene, f1), "wb") as f:
+            f.write(b"ok")
+        os.mkdir(os.path.join(zene, d1))
 
-        rc_eov, err_eov = self._run_probe(_fail_after_create)
-        self.assertEqual(rc_eov, lm.RC_FAILED)
-        self.assertIn("Value too large", err_eov)
-        self.assertFalse(os.path.exists(os.path.join(self.lib, leftover[0])))
-
-        # Rossz Linux oldali tulajdonos -> RC_FAILED, fájl törölve
-        wrong_owner_name: list[str] = []
-
-        def _wrong_owner(_tfd: int, name: str):
-            wrong_owner_name.append(name)
-            p = os.path.join(self.lib, name)
-            with open(p, "wb") as f:
-                f.write(b"x")
-            st = os.stat(p)
-            return (True, (st.st_dev, st.st_ino), "")
-
-        real_stat = os.stat
-
-        def _fake_stat(path, *args, **kwargs):
-            st = real_stat(path, *args, **kwargs)
-            if isinstance(path, str) and path.startswith(".pth-probe-"):
-                return self._stat_with_owner(st, 65534, 65534)
-            return st
-
+        self.assertEqual(lm.cmd_probe_verify_linux(self.home, self.uid, self.gid, tok), lm.RC_OK)
+        # Maradék esetén expect_absent hibázik, de eltakarítja a saját elemeit
         buf = io.StringIO()
-        with (
-            mock.patch("os.fstat", side_effect=self._fstat_with_virtual_mount),
-            mock.patch("os.stat", side_effect=_fake_stat),
-            redirect_stderr(buf),
-        ):
-            rc_wo = lm.cmd_probe(self.home, self.uid, self.gid, mountinfo_path=self.mi, probe_runner=_wrong_owner)
-        self.assertEqual(rc_wo, lm.RC_FAILED)
-        self.assertIn("65534:65534", buf.getvalue())
-        self.assertFalse(os.path.exists(os.path.join(self.lib, wrong_owner_name[0])))
+        with redirect_stderr(buf):
+            rc_left = lm.cmd_probe_cleanup_linux(self.home, self.uid, tok, expect_absent=True)
+        self.assertEqual(rc_left, lm.RC_FAILED)
+        self.assertFalse(os.path.exists(os.path.join(zene, f1)))
+        self.assertFalse(os.path.exists(os.path.join(zene, d1)))
+        self.assertTrue(os.path.exists(keep_file))
+        # Másodszor már tiszta
+        self.assertEqual(lm.cmd_probe_cleanup_linux(self.home, self.uid, tok, expect_absent=True), lm.RC_OK)
 
         # SSH propagáció Linux oldalra -> RC_FAILED
         with open(self.mi, "a", encoding="utf-8") as f:
@@ -693,7 +794,7 @@ class TestLibraryMountSecurity(unittest.TestCase):
                 f"99 1 0:99 / {self.lib}/SSH ro,nosuid,nodev,noexec shared:1 - "
                 f"tmpfs {lm.SSH_HIDE_SRC} ro,size=4k,mode=555\n"
             )
-        rc_leak, err_leak = self._run_probe(_never)
+        rc_leak, err_leak = self._run_probe_check()
         self.assertEqual(rc_leak, lm.RC_FAILED)
         self.assertIn("átterjedt", err_leak)
 
@@ -713,6 +814,7 @@ class TestRootHelperLibraryMountWrapper(unittest.TestCase):
                 ("0", 0, "ok "),
                 ("10", 0, None),
                 ("11", 2, "plain "),
+                ("12", 12, None),
                 ("2", 2, "failed "),
                 ("1", 1, "failed "),
             ]
@@ -726,6 +828,12 @@ set -u
 STATE='{_helpers.posix(state)}'
 MOUNTINFO=/proc/self/mountinfo
 LIB_MOUNT_HELPER='{_helpers.posix(fake_helper)}'
+wd_lock() {{ return 0; }}
+android_lxc_state() {{ echo RUNNING; }}
+android_boot_completed() {{ return 0; }}
+android_storage_ready() {{ return 0; }}
+android_library_visible() {{ return 0; }}
+android_umount_library() {{ return 0; }}
 eval "$(sed -n '/^atomic_put() {{/,/^}}/p' '{root_sh}')"
 eval "$(sed -n '/^android_library_status() {{/,/^}}/p' '{root_sh}')"
 eval "$(sed -n '/^android_mount_library() {{/,/^}}/p' '{root_sh}')"
@@ -740,27 +848,32 @@ FAKE_RC='{fake_rc}' android_mount_library "$(id -un)" '{_helpers.posix(d)}'
                             content = f.read()
                         self.assertTrue(content.startswith(exp_prefix), content)
 
-    def test_probe_wrapper_and_missing_helper(self) -> None:
+    def test_probe_wrapper_skips_when_not_running_and_missing_helper(self) -> None:
         bash = _helpers.find_bash()
         root_sh = _helpers.posix(os.path.join(SRC, "pi5-touch-home-root"))
         with tempfile.TemporaryDirectory(prefix="pth-b01-prb-") as d:
             fake_helper = os.path.join(d, "library_mount.py")
             with open(fake_helper, "w", encoding="utf-8", newline="\n") as f:
-                f.write("import os, sys\nprint('ARGS=' + ' '.join(sys.argv[1:]))\nsys.exit(int(os.environ['FAKE_RC']))\n")
-            script = f"""
+                f.write("import os, sys\nprint('ARGS=' + ' '.join(sys.argv[1:]))\nsys.exit(0)\n")
+            for st_val in ("STOPPED", "FROZEN"):
+                with self.subTest(st_val=st_val):
+                    script = f"""
 set -u
 MOUNTINFO=/proc/self/mountinfo
 LIB_MOUNT_HELPER='{_helpers.posix(fake_helper)}'
+android_lxc_state() {{ echo {st_val}; }}
 eval "$(sed -n '/^android_probe_library() {{/,/^}}/p' '{root_sh}')"
-FAKE_RC=0 android_probe_library "$(id -un)" '{_helpers.posix(d)}'
+android_probe_library "$(id -un)" '{_helpers.posix(d)}'
 """
-            r = subprocess.run([bash, "-c", script], capture_output=True, text=True, timeout=10)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("ARGS=probe --user ", r.stdout)
+                    r = subprocess.run([bash, "-c", script], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(r.returncode, 12, r.stderr)
+                    self.assertNotIn("ARGS=", r.stdout)
+
             script_miss = f"""
 set -u
 MOUNTINFO=/proc/self/mountinfo
 LIB_MOUNT_HELPER='{_helpers.posix(os.path.join(d, 'missing.py'))}'
+android_lxc_state() {{ echo RUNNING; }}
 eval "$(sed -n '/^android_probe_library() {{/,/^}}/p' '{root_sh}')"
 android_probe_library "$(id -un)" '{_helpers.posix(d)}'
 """
@@ -774,13 +887,17 @@ sys.path.insert(0, sys.argv[1])
 import library_mount as lm
 
 CLONE_NEWNS = 0x00020000
+MS_BIND = 4096
 MS_REC = 16384
 MS_PRIVATE = 1 << 18
+MS_SHARED = 1 << 20
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 libc.unshare.argtypes = [ctypes.c_int]
 libc.unshare.restype = ctypes.c_int
 libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
 libc.mount.restype = ctypes.c_int
+libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+libc.umount2.restype = ctypes.c_int
 
 if libc.unshare(CLONE_NEWNS) != 0:
     sys.stderr.write(f"SKIP:unshare(CLONE_NEWNS): {os.strerror(ctypes.get_errno())}\n")
@@ -794,9 +911,13 @@ tmp = os.path.realpath(tempfile.mkdtemp(prefix="pth-b01-kern-", dir=base_parent)
 os.chmod(tmp, 0o755)
 home = os.path.join(tmp, "home", "u1")
 lib = os.path.join(home, "Könyvtár")
-media0 = os.path.join(home, ".local", "share", "waydroid", "data", "media", "0")
+media = os.path.join(home, ".local", "share", "waydroid", "data", "media")
+media0 = os.path.join(media, "0")
+sys_dir = os.path.join(home, ".local", "share", "waydroid", "data", "system")
+pass_through = os.path.join(tmp, "mnt", "pass_through", "0", "emulated")
 target = os.path.join(media0, "Könyvtár")
 uid_u, gid_u = 1000, 1000
+mp_uid, mp_gid = 10145, 10145
 
 def make_dirs():
     cur = tmp
@@ -805,10 +926,15 @@ def make_dirs():
         os.mkdir(cur, 0o755)
         os.chown(cur, uid_u, gid_u)
     os.makedirs(media0, mode=0o755)
-    for rel in (".local", ".local/share", ".local/share/waydroid", ".local/share/waydroid/data"):
+    os.makedirs(sys_dir, mode=0o755)
+    os.makedirs(pass_through, mode=0o755)
+    for rel in (".local", ".local/share", ".local/share/waydroid", ".local/share/waydroid/data", ".local/share/waydroid/data/system"):
         os.chown(os.path.join(home, rel), uid_u, gid_u)
     for rel in (".local/share/waydroid/data/media", ".local/share/waydroid/data/media/0"):
         os.chown(os.path.join(home, rel), 1023, 1023)
+    with open(os.path.join(sys_dir, "packages.list"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"com.android.providers.media.module {mp_uid} 0 /data/user/0/com.android.providers.media.module\n")
+    os.chown(os.path.join(sys_dir, "packages.list"), uid_u, gid_u)
     os.mkdir(lib, 0o755)
     os.chown(lib, uid_u, gid_u)
     for sub in lm.LIBRARY_SUBDIRS:
@@ -819,7 +945,7 @@ def make_dirs():
         f.write(b"ssh-ed25519 TEST\n")
     os.chown(os.path.join(lib, "SSH", "secret.pub"), uid_u, gid_u)
 
-def make_reversed_mount():
+def make_custom_idmap_mount(map_uid, map_gid):
     ops = lm.MountOps()
     lib_fd = os.open(lib, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     os.makedirs(target, mode=0o770, exist_ok=True)
@@ -827,7 +953,6 @@ def make_reversed_mount():
     tgt_fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     ot_fd = ops.open_tree_clone(lib_fd)
     ops.set_private(ot_fd)
-    # Régi fordított leképezés reprodukálása
     rr, rw = os.pipe()
     dr, dw = os.pipe()
     pid = os.fork()
@@ -840,9 +965,9 @@ def make_reversed_mount():
     try:
         assert os.read(rr, 1) == b"1"
         with open(f"/proc/{pid}/uid_map", "wb") as f:
-            f.write(f"0 0 1\n1023 {uid_u} 1\n".encode("ascii"))
+            f.write(f"0 0 1\n{uid_u} {map_uid} 1\n".encode("ascii"))
         with open(f"/proc/{pid}/gid_map", "wb") as f:
-            f.write(f"0 0 1\n1023 {gid_u} 1\n".encode("ascii"))
+            f.write(f"0 0 1\n{gid_u} {map_gid} 1\n".encode("ascii"))
         ufd = os.open(f"/proc/{pid}/ns/user", os.O_RDONLY | os.O_CLOEXEC)
     finally:
         os.write(dw, b"x"); os.close(dw); os.close(rr); os.waitpid(pid, 0)
@@ -861,37 +986,78 @@ def make_reversed_mount():
     ops.move_mount_fd(ot_fd, tgt_fd)
     os.close(ot_fd); os.close(tgt_fd); os.close(lib_fd)
 
-try:
-    make_dirs()
-    # 1. Valódi csatolás + 1023:1023 írás-próba + SSH-rejtés
-    rc = lm.cmd_mount(home, uid_u, gid_u)
-    assert rc == lm.RC_OK, f"cmd_mount rc={rc}"
-    st = os.stat(target)
-    assert (st.st_uid, st.st_gid) == (1023, 1023), f"rossz gazda: {st.st_uid}:{st.st_gid}"
-    assert os.listdir(os.path.join(target, "SSH")) == [], "SSH látszik a csatolásban!"
-    assert os.path.exists(os.path.join(lib, "SSH", "secret.pub")), "Linux SSH eltűnt!"
-    assert lm.cmd_probe(home, uid_u, gid_u) == lm.RC_OK, "cmd_probe sikertelen"
-    assert not any(n.startswith(".pth-probe-") for n in os.listdir(lib)), "maradt próbafájl"
-    # Képek almappába valódi írás 1023-ként -> Linuxon 1000:1000
-    t_pics = os.open(os.path.join(target, "Képek"), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+def run_as_mp(fn):
     pid = os.fork()
     if pid == 0:
         try:
-            os.setgroups([]); os.setgid(1023); os.setuid(1023)
-            fd = os.open("kern-test.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=t_pics)
-            os.write(fd, b"hello"); os.close(fd)
+            os.setgroups([]); os.setgid(mp_gid); os.setuid(mp_uid)
+            fn()
             os._exit(0)
-        except BaseException:
+        except BaseException as e:
+            sys.stderr.write(f"mp-child-err: {e}\n")
             os._exit(1)
-    os.close(t_pics)
     _, status = os.waitpid(pid, 0)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, "1023 írás Képek-be sikertelen"
-    p_linux = os.path.join(lib, "Képek", "kern-test.txt")
-    pst = os.stat(p_linux)
-    assert (pst.st_uid, pst.st_gid) == (uid_u, gid_u), f"Linux gazda: {pst.st_uid}:{pst.st_gid}"
-    os.unlink(p_linux)
+    return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
 
-    # 2. Foglalt leválasztás -> SSH-rejtés azonnal visszakerül
+try:
+    make_dirs()
+    # A media könyvtárat saját shared csatolási ponttá tesszük (mint az Android/host közös peer csoportja)
+    if libc.mount(media.encode(), media.encode(), None, MS_BIND, None) != 0:
+        sys.stderr.write(f"SKIP:bind(media): {os.strerror(ctypes.get_errno())}\n")
+        sys.exit(77)
+    if libc.mount(None, media.encode(), None, MS_SHARED, None) != 0:
+        sys.stderr.write(f"SKIP:shared(media): {os.strerror(ctypes.get_errno())}\n")
+        sys.exit(77)
+
+    # 1. Hiba reprodukálása: csatolás a nem rekurzív vold bind ELŐTT -> pass_through/0/Könyvtár ÜRES
+    rc = lm.cmd_mount(home, uid_u, gid_u, android_state="running", boot_completed=True, storage_ready=True)
+    assert rc == lm.RC_OK, f"cmd_mount rc={rc}"
+    if libc.mount(media.encode(), pass_through.encode(), None, MS_BIND, None) != 0:
+        sys.stderr.write(f"SKIP:bind(pass_through): {os.strerror(ctypes.get_errno())}\n")
+        sys.exit(77)
+    pt_lib = os.path.join(pass_through, "0", "Könyvtár")
+    assert os.path.isdir(pt_lib), "pass_through/0/Könyvtár hiányzik"
+    assert os.listdir(pt_lib) == [], f"hiba reprodukció nem üres: {os.listdir(pt_lib)}"
+
+    # 2. Jó sorrend: a pass_through már él, leválasztás + újracsatolás -> pass_through alatt is látszik!
+    def pt_visible():
+        return all(os.path.isdir(os.path.join(pt_lib, d)) for d in lm.LIBRARY_SUBDIRS)
+
+    assert not pt_visible()
+    rc2 = lm.cmd_mount(
+        home, uid_u, gid_u,
+        android_state="running", boot_completed=True, storage_ready=True,
+        visibility_check=pt_visible,
+    )
+    assert rc2 == lm.RC_OK, f"újracsatolás rc={rc2}"
+    assert pt_visible(), f"újracsatolás után sem látszik: {os.listdir(pt_lib)}"
+    st = os.stat(pt_lib)
+    assert (st.st_uid, st.st_gid) == (mp_uid, mp_gid), f"rossz gazda: {st.st_uid}:{st.st_gid}"
+    assert os.listdir(os.path.join(pt_lib, "SSH")) == [], "SSH látszik a csatolásban!"
+    assert os.path.exists(os.path.join(lib, "SSH", "secret.pub")), "Linux SSH eltűnt!"
+
+    # 3. MediaProvider (10145:10145) írás, mappa, átnevezés, törlés a pass_through útvonalon -> Linuxon 1000:1000
+    pt_zene = os.path.join(pt_lib, "Zene")
+    def _create_items():
+        with open(os.path.join(pt_zene, "mp-f1.tmp"), "wb") as f:
+            f.write(b"hello")
+        os.mkdir(os.path.join(pt_zene, "mp-d1"))
+    assert run_as_mp(_create_items), "MediaProvider írás sikertelen"
+    fst = os.stat(os.path.join(lib, "Zene", "mp-f1.tmp"))
+    dst = os.stat(os.path.join(lib, "Zene", "mp-d1"))
+    assert (fst.st_uid, fst.st_gid) == (uid_u, gid_u), f"Linux fájl gazda: {fst.st_uid}:{fst.st_gid}"
+    assert (dst.st_uid, dst.st_gid) == (uid_u, gid_u), f"Linux mappa gazda: {dst.st_uid}:{dst.st_gid}"
+
+    def _rename_and_delete():
+        os.rename(os.path.join(pt_zene, "mp-f1.tmp"), os.path.join(pt_zene, "mp-f2.tmp"))
+        os.unlink(os.path.join(pt_zene, "mp-f2.tmp"))
+        os.rename(os.path.join(pt_zene, "mp-d1"), os.path.join(pt_zene, "mp-d2"))
+        os.rmdir(os.path.join(pt_zene, "mp-d2"))
+    assert run_as_mp(_rename_and_delete), "MediaProvider átnevezés/törlés sikertelen"
+    assert not os.path.exists(os.path.join(lib, "Zene", "mp-f2.tmp"))
+    assert not os.path.exists(os.path.join(lib, "Zene", "mp-d2"))
+
+    # 4. Foglalt leválasztás -> SSH-rejtés azonnal visszakerül
     busy_fd = os.open(os.path.join(target, "Képek"), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         rc_u_busy = lm.cmd_umount(home, uid_u, retry_sleep=lambda _s: None)
@@ -904,21 +1070,27 @@ try:
         os.close(busy_fd)
     assert lm.cmd_umount(home, uid_u, retry_sleep=lambda _s: None) == lm.RC_OK
 
-    # 3. Régi fordított csatolás -> 65534, cmd_probe bukik, cmd_mount lecseréli
-    make_reversed_mount()
+    # 5. Régi 1023-as csatolás -> cmd_probe_check bukik, cmd_mount lecseréli 10145-re
+    make_custom_idmap_mount(1023, 1023)
     rst = os.stat(target)
-    assert (rst.st_uid, rst.st_gid) != (1023, 1023), f"váratlanul jó fordított csatolás: {rst.st_uid}:{rst.st_gid}"
-    assert lm.cmd_probe(home, uid_u, gid_u) == lm.RC_FAILED, "cmd_probe átment fordított csatoláson!"
-    assert lm.cmd_mount(home, uid_u, gid_u) == lm.RC_OK, "cmd_mount nem cserélte le a fordított csatolást!"
+    assert (rst.st_uid, rst.st_gid) == (1023, 1023)
+    assert lm.cmd_probe_check(home, uid_u, gid_u) == lm.RC_FAILED, "probe_check átment régi 1023-as csatoláson!"
+    assert lm.cmd_mount(
+        home, uid_u, gid_u,
+        android_state="running", boot_completed=True, storage_ready=True,
+        visibility_check=pt_visible,
+    ) == lm.RC_OK
     rst2 = os.stat(target)
-    assert (rst2.st_uid, rst2.st_gid) == (1023, 1023)
-    assert lm.cmd_probe(home, uid_u, gid_u) == lm.RC_OK
+    assert (rst2.st_uid, rst2.st_gid) == (mp_uid, mp_gid)
+    assert lm.cmd_probe_check(home, uid_u, gid_u) == lm.RC_OK
     assert lm.cmd_umount(home, uid_u, retry_sleep=lambda _s: None) == lm.RC_OK
 finally:
     try:
         lm.cmd_umount(home, uid_u, retry_sleep=lambda _s: None)
     except Exception:
         pass
+    libc.umount2(pass_through.encode(), 0)
+    libc.umount2(media.encode(), 0)
     try:
         entries = lm.read_mountinfo()
         if lm.find_mount_at(entries, target) is None and lm.find_mount_at(entries, target + "/SSH") is None:

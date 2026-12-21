@@ -32,7 +32,6 @@ import ctypes
 import errno
 import os
 import re
-import secrets
 import stat
 import sys
 import time
@@ -42,13 +41,24 @@ from typing import Callable, Optional
 LIBRARY_NAME = "Könyvtár"
 LIBRARY_SUBDIRS = ("Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH")
 MEDIA0_COMPONENTS = (".local", "share", "waydroid", "data", "media", "0")
+PACKAGES_LIST_DIR_COMPONENTS = (".local", "share", "waydroid", "data", "system")
+PACKAGES_LIST_NAME = "packages.list"
+MEDIAPROVIDER_PACKAGES = (
+    "com.google.android.providers.media.module",
+    "com.android.providers.media.module",
+)
+MEDIAPROVIDER_UID_MIN = 10000
+MEDIAPROVIDER_UID_MAX = 19999
+ANDROID_SYSTEM_UID = 1000
 SSH_HIDE_DIR = "SSH"
 SSH_HIDE_SRC = "pi5-touch-home-ssh-hidden"
+PROBE_SUBDIR = "Zene"
 MEDIA_RW_UID = 1023
 MEDIA_RW_GID = 1023
 DEFAULT_MOUNTINFO = "/proc/self/mountinfo"
 _UMOUNT_RETRY_COUNT = 3
 _UMOUNT_RETRY_DELAYS = (0.05, 0.1)
+_PACKAGES_LIST_MAX_BYTES = 10 * 1024 * 1024
 
 # Kilépési kódok a pi5-touch-home-root felé
 RC_OK = 0
@@ -56,6 +66,7 @@ RC_ERROR = 1
 RC_FAILED = 2
 RC_ABSENT = 10  # a media/0 még nem létezik (nem hiba, állapotfájl változatlan)
 RC_PLAIN = 11  # régi sima bind csatolás nem váltható le (felület: plain)
+RC_NOT_READY = 12  # az Android nem fut / nem töltött be / tárhely még nem állt fel
 
 # Linux mount / open konstansok (aarch64 és x86_64 azonosak)
 AT_EMPTY_PATH = 0x1000
@@ -87,6 +98,8 @@ _MOUNTINFO_UNESCAPE_MAP = {
     "134": "\\",
 }
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+_DIGITS_RE = re.compile(r"^[0-9]+$")
+_PROBE_TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 class _MountAttr(ctypes.Structure):
@@ -370,7 +383,7 @@ class MountOps:
         if self._libc.mount_setattr(tree_fd, b"", AT_EMPTY_PATH, ctypes.byref(attr), ctypes.sizeof(attr)) != 0:
             raise self._oserr(ctypes.get_errno(), "mount_setattr(MS_PRIVATE)")
 
-    def _create_idmap_userns_fd(self, uid_u: int, gid_u: int) -> int:
+    def _create_idmap_userns_fd(self, uid_u: int, gid_u: int, target_uid: int, target_gid: int) -> int:
         ready_r, ready_w = os.pipe()
         done_r, done_w = os.pipe()
         pid = os.fork()
@@ -395,9 +408,9 @@ class MountOps:
             if sig != b"1":
                 raise OSError(errno.EPERM, "unshare(CLONE_NEWUSER) sikertelen")
             # Csatolási idmap sorrend: <lemezen_lévő_id> <csatoláson_látható_id> 1
-            # (ext4 1000 <-> Android media_rw 1023)
-            uid_map = f"0 0 1\n{uid_u} {MEDIA_RW_UID} 1\n".encode("ascii")
-            gid_map = f"0 0 1\n{gid_u} {MEDIA_RW_GID} 1\n".encode("ascii")
+            # (ext4 felhasználói uid/gid <-> futó Android MediaProvider uid/gid)
+            uid_map = f"0 0 1\n{uid_u} {target_uid} 1\n".encode("ascii")
+            gid_map = f"0 0 1\n{gid_u} {target_gid} 1\n".encode("ascii")
             with open(f"/proc/{pid}/uid_map", "wb") as f:
                 f.write(uid_map)
             with open(f"/proc/{pid}/gid_map", "wb") as f:
@@ -416,12 +429,16 @@ class MountOps:
             with contextlib.suppress(ChildProcessError):
                 os.waitpid(pid, 0)
 
-    def set_idmap(self, tree_fd: int, uid_u: int, gid_u: int) -> None:
+    def set_idmap(self, tree_fd: int, uid_u: int, gid_u: int, target_uid: int, target_gid: int) -> None:
         if uid_u <= 0 or gid_u <= 0:
             raise OSError(errno.EINVAL, "nem érvényes felhasználói azonosító az idmap-hez")
-        if uid_u == MEDIA_RW_UID and gid_u == MEDIA_RW_GID:
+        if not (MEDIAPROVIDER_UID_MIN <= target_uid <= MEDIAPROVIDER_UID_MAX) or not (
+            MEDIAPROVIDER_UID_MIN <= target_gid <= MEDIAPROVIDER_UID_MAX
+        ):
+            raise OSError(errno.EINVAL, "nem érvényes MediaProvider azonosító az idmap-hez")
+        if uid_u == target_uid and gid_u == target_gid:
             return
-        userns_fd = self._create_idmap_userns_fd(uid_u, gid_u)
+        userns_fd = self._create_idmap_userns_fd(uid_u, gid_u, target_uid, target_gid)
         try:
             attr = _MountAttr(MOUNT_ATTR_IDMAP, 0, 0, userns_fd)
             ctypes.set_errno(0)
@@ -840,14 +857,168 @@ def _cleanup_mounted_by_id(
 
 
 def _media0_owner_ok(uid_u: int) -> Callable[[int, os.stat_result], bool]:
-    # 0..3: .local, share, waydroid, data -> uid_u vagy root
+    # 0..3: .local, share, waydroid, data -> uid_u, Android system (1000) vagy root
     # 4..5: media, 0 -> 1023 (media_rw), uid_u vagy root
     def _check(idx: int, st: os.stat_result) -> bool:
-        if idx < 4:
+        if idx < 3:
             return st.st_uid in (uid_u, 0)
+        if idx == 3:
+            return st.st_uid in (uid_u, ANDROID_SYSTEM_UID, 0)
         return st.st_uid in (MEDIA_RW_UID, uid_u, 0)
 
     return _check
+
+
+def _packages_dir_owner_ok(uid_u: int) -> Callable[[int, os.stat_result], bool]:
+    # 0..2: .local, share, waydroid -> uid_u vagy root
+    # 3..4: data, system -> Android system (1000), uid_u vagy root
+    def _check(idx: int, st: os.stat_result) -> bool:
+        if idx < 3:
+            return st.st_uid in (uid_u, 0)
+        return st.st_uid in (ANDROID_SYSTEM_UID, uid_u, 0)
+
+    return _check
+
+
+def parse_mediaprovider_uid(text: str) -> Optional[int]:
+    """Kiolvassa a MediaProvider UID-ját a packages.list tartalmából (csak 10000..19999)."""
+    found: dict[str, int] = {}
+    invalid: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        pkg, uid_tok = parts[0], parts[1]
+        if pkg not in MEDIAPROVIDER_PACKAGES:
+            continue
+        if not _DIGITS_RE.match(uid_tok):
+            invalid.add(pkg)
+            continue
+        val = int(uid_tok)
+        if not (MEDIAPROVIDER_UID_MIN <= val <= MEDIAPROVIDER_UID_MAX):
+            invalid.add(pkg)
+            continue
+        if pkg in found and found[pkg] != val:
+            invalid.add(pkg)
+            continue
+        found[pkg] = val
+    for pkg in MEDIAPROVIDER_PACKAGES:
+        if pkg in found and pkg not in invalid:
+            return found[pkg]
+    return None
+
+
+def read_mediaprovider_ids(home_fd: int, uid_u: int) -> tuple[Optional[tuple[int, int]], str]:
+    """Biztonságosan (dir_fd + O_NOFOLLOW) kiolvassa a MediaProvider (uid, gid) párját."""
+    sys_fd_opt, unsafe = _walk_open_nofollow(home_fd, PACKAGES_LIST_DIR_COMPONENTS, _packages_dir_owner_ok(uid_u))
+    if unsafe:
+        return (None, "a Waydroid packages.list útvonala nem biztonságos (symlink) – nincs csatolás")
+    if sys_fd_opt is None:
+        return (None, "a Waydroid packages.list nem található – nincs csatolás")
+    pl_fd = -1
+    try:
+        try:
+            pl_fd = os.open(PACKAGES_LIST_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=sys_fd_opt)
+        except FileNotFoundError:
+            return (None, "a Waydroid packages.list nem található – nincs csatolás")
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return (None, "a Waydroid packages.list symlink – nincs csatolás")
+            return (None, f"a Waydroid packages.list nem olvasható ({os.strerror(e.errno or 0)}) – nincs csatolás")
+        st = os.fstat(pl_fd)
+        if not stat.S_ISREG(st.st_mode):
+            return (None, "a Waydroid packages.list nem szabályos fájl – nincs csatolás")
+        if st.st_uid not in (ANDROID_SYSTEM_UID, uid_u, 0):
+            return (None, "a Waydroid packages.list tulajdonosa nem megbízható – nincs csatolás")
+        if st.st_size > _PACKAGES_LIST_MAX_BYTES:
+            return (None, "a Waydroid packages.list túl nagy – nincs csatolás")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(pl_fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _PACKAGES_LIST_MAX_BYTES:
+                return (None, "a Waydroid packages.list túl nagy – nincs csatolás")
+            chunks.append(chunk)
+        text = b"".join(chunks).decode("utf-8", errors="replace")
+        mp_uid = parse_mediaprovider_uid(text)
+        if mp_uid is None:
+            return (
+                None,
+                "a MediaProvider azonosítója nem olvasható ki a packages.list fájlból (10000–19999) – nincs csatolás",
+            )
+        return ((mp_uid, mp_uid), "")
+    finally:
+        if pl_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(pl_fd)
+        os.close(sys_fd_opt)
+
+
+def _umount_from_home_fd(
+    home_fd: int,
+    canon_home: str,
+    uid_u: int,
+    *,
+    mountinfo_path: str = DEFAULT_MOUNTINFO,
+    ops: MountOps,
+    retry_sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    media0_fd_opt, unsafe = _walk_open_nofollow(home_fd, MEDIA0_COMPONENTS, _media0_owner_ok(uid_u))
+    if unsafe:
+        _err_msg("a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás")
+        return RC_FAILED
+    if media0_fd_opt is None:
+        return RC_OK
+    media0_fd = media0_fd_opt
+    try:
+        expected_lib = canon_home + "/" + LIBRARY_NAME
+        expected_target = canon_home + "/" + "/".join(MEDIA0_COMPONENTS) + "/" + LIBRARY_NAME
+        entries = read_mountinfo(mountinfo_path)
+        src_info = resolve_expected_source(entries, expected_lib)
+        if src_info is None:
+            _err_msg("a Könyvtár forrás csatolási pontja nem található – nincs leválasztás")
+            return RC_FAILED
+        expected_dev, expected_root, expected_fstype, src_shared_group = src_info
+
+        expected_lib_id: Optional[tuple[int, int]] = None
+        expected_ssh_id: Optional[tuple[int, int]] = None
+        lfd, l_unsafe = _walk_open_nofollow(home_fd, (LIBRARY_NAME,), lambda _i, st: st.st_uid == uid_u)
+        if not l_unsafe and lfd is not None:
+            try:
+                lst = os.fstat(lfd)
+                expected_lib_id = (lst.st_dev, lst.st_ino)
+                sfd, s_unsafe = _walk_open_nofollow(lfd, (SSH_HIDE_DIR,), lambda _i, st: st.st_uid == uid_u)
+                if not s_unsafe and sfd is not None:
+                    try:
+                        sst = os.fstat(sfd)
+                        expected_ssh_id = (sst.st_dev, sst.st_ino)
+                    finally:
+                        os.close(sfd)
+            finally:
+                os.close(lfd)
+
+        return _umount_verified_pair(
+            ops,
+            media0_fd,
+            expected_target,
+            expected_dev,
+            expected_root,
+            expected_fstype,
+            mountinfo_path,
+            expected_lib=expected_lib,
+            expected_src_shared=src_shared_group,
+            expected_lib_id=expected_lib_id,
+            expected_ssh_id=expected_ssh_id,
+            retry_sleep=retry_sleep,
+        )
+    finally:
+        os.close(media0_fd)
 
 
 def cmd_mount(
@@ -858,6 +1029,10 @@ def cmd_mount(
     mountinfo_path: str = DEFAULT_MOUNTINFO,
     ops: Optional[MountOps] = None,
     retry_sleep: Callable[[float], None] = time.sleep,
+    android_state: str = "running",
+    boot_completed: bool = True,
+    storage_ready: bool = True,
+    visibility_check: Optional[Callable[[], bool]] = None,
 ) -> int:
     ops = ops or MountOps()
     canon_home = _validate_home_arg(home)
@@ -883,6 +1058,32 @@ def cmd_mount(
         if not stat.S_ISDIR(home_st.st_mode) or home_st.st_uid not in (uid_u, 0):
             _err_msg("a felhasználó home mappájának tulajdonosa nem várt – nincs csatolás")
             return RC_FAILED
+
+        # 0. Android futásának és bootjának ellenőrzése: indítás vagy boot befejezése előtt TILOS csatolni
+        norm_state = (android_state or "").strip().lower()
+        if norm_state == "stopped":
+            rc_stale = _umount_from_home_fd(
+                home_fd,
+                canon_home,
+                uid_u,
+                mountinfo_path=mountinfo_path,
+                ops=ops,
+                retry_sleep=retry_sleep,
+            )
+            if rc_stale != RC_OK:
+                return rc_stale
+            _err_msg("az Android nem fut – a Könyvtár csak futó, betöltött Androidban csatolható")
+            return RC_NOT_READY
+        if norm_state != "running" or not boot_completed or not storage_ready:
+            _err_msg("az Android még nem töltött be vagy a közös tárhely nem állt fel – nincs csatolás")
+            return RC_NOT_READY
+
+        # 0b. MediaProvider UID/GID kiolvasása a packages.list-ből (nincs beégetés, nincs 1023 visszaesés)
+        mp_ids, mp_err = read_mediaprovider_ids(home_fd, uid_u)
+        if mp_ids is None:
+            _err_msg(mp_err)
+            return RC_FAILED
+        mp_uid, mp_gid = mp_ids
 
         # 1. ~/Könyvtár és almappák biztonságos megnyitása/létrehozása (meglévőt soha nem chown/chmod)
         try:
@@ -929,7 +1130,7 @@ def cmd_mount(
             return RC_FAILED
         expected_dev, expected_root, expected_fstype, src_shared_group = src_info
 
-        # 3. Ha már csatolva van a célon: csak a saját idmapped + biztonságos SSH-rejtés fogadható el
+        # 3. Ha már csatolva van a célon: csak a saját idmapped + MediaProvider tulajdon + SSH-rejtés + Android-láthatóság fogadható el
         existing = find_mount_at(entries, expected_target)
         if existing is not None:
             if not is_our_library_mount(existing, expected_dev, expected_root, expected_fstype):
@@ -983,16 +1184,18 @@ def cmd_mount(
                 except OSError:
                     _err_msg("a csatolási pont symlink – nincs csatolás")
                     return RC_FAILED
-                replace_reversed = False
+                replace_reason = ""
                 bad_owner = (0, 0)
                 try:
                     t_st = os.fstat(tfd_cur)
                     if (t_st.st_dev, t_st.st_ino) != lib_id:
                         _err_msg("a Könyvtár csatolása nem a várt helyre került – leválasztva")
                         return RC_FAILED
-                    if t_st.st_uid != MEDIA_RW_UID or t_st.st_gid != MEDIA_RW_GID:
-                        replace_reversed = True
+                    if t_st.st_uid != mp_uid or t_st.st_gid != mp_gid:
+                        replace_reason = "owner"
                         bad_owner = (t_st.st_uid, t_st.st_gid)
+                    elif visibility_check is not None and not visibility_check():
+                        replace_reason = "invisible"
                     else:
                         if ssh_entry is not None:
                             # Ellenőrizzük, hogy a Linux oldali ~/Könyvtár/SSH érintetlen-e
@@ -1037,8 +1240,8 @@ def cmd_mount(
                 finally:
                     if tfd_cur >= 0:
                         os.close(tfd_cur)
-                if replace_reversed:
-                    # Fordított vagy hibás ID-leképezésű régi csatolás: lecseréljük
+                if replace_reason:
+                    # Más leképezésű (pl. régi 1023-as) vagy Androidban nem látható csatolás: lecseréljük
                     rc_um = _umount_verified_pair(
                         ops,
                         media0_fd,
@@ -1054,10 +1257,15 @@ def cmd_mount(
                         retry_sleep=retry_sleep,
                     )
                     if rc_um != RC_OK:
-                        _err_msg(
-                            f"a Könyvtár régi (hibás ID-leképezésű: {bad_owner[0]}:{bad_owner[1]}) "
-                            "csatolása foglalt – előbb állítsd le az Androidot"
-                        )
+                        if replace_reason == "owner":
+                            _err_msg(
+                                f"a Könyvtár régi (eltérő ID-leképezésű: {bad_owner[0]}:{bad_owner[1]}, "
+                                f"várt: {mp_uid}:{mp_gid}) csatolása foglalt – előbb állítsd le az Androidot"
+                            )
+                        else:
+                            _err_msg(
+                                "a Könyvtár csatolása nem látszik Androidban és a régi csatolás foglalt"
+                            )
                         return RC_FAILED
                 else:
                     post_entries = read_mountinfo(mountinfo_path)
@@ -1089,7 +1297,7 @@ def cmd_mount(
         # 4. Célmappa biztosítása media0_fd alatt (O_NOFOLLOW + fstat)
         try:
             target_fd = _ensure_dir_nofollow(
-                media0_fd, LIBRARY_NAME, 0o770, MEDIA_RW_UID, MEDIA_RW_GID, (MEDIA_RW_UID, uid_u, 0)
+                media0_fd, LIBRARY_NAME, 0o770, MEDIA_RW_UID, MEDIA_RW_GID, (MEDIA_RW_UID, mp_uid, uid_u, 0)
             )
         except OSError as e:
             if e.errno in (errno.ELOOP, errno.ENOTDIR):
@@ -1102,7 +1310,7 @@ def cmd_mount(
         try:
             ot_fd = ops.open_tree_clone(lib_fd)
             ops.set_private(ot_fd)
-            ops.set_idmap(ot_fd, uid_u, gid_u)
+            ops.set_idmap(ot_fd, uid_u, gid_u, mp_uid, mp_gid)
         except OSError:
             _err_msg(
                 "a Könyvtár csatolása nem sikerült (a kernel/fájlrendszer nem támogatja a biztonságos "
@@ -1144,9 +1352,10 @@ def cmd_mount(
             os.close(target_fd)
             target_fd = -1
 
-        # 8. Utólagos ellenőrzés: mount_id + mountinfo + (dev, ino) + 1023:1023 gazda + nincs Linux SSH-propagáció
+        # 8. Utólagos ellenőrzés: mount_id + mountinfo + (dev, ino) + MediaProvider gazda + nincs Linux SSH-propagáció + Android láthatóság
         verify_ok = False
         bad_owner_after: Optional[tuple[int, int]] = None
+        invisible_after = False
         try:
             vfd = os.open(LIBRARY_NAME, _DIR_OPEN_FLAGS, dir_fd=media0_fd)
             try:
@@ -1158,7 +1367,7 @@ def cmd_mount(
                 post_lib = find_mount_at(post_entries, expected_target)
                 post_ssh = find_mount_at(post_entries, expected_ssh_target)
                 post_linux_ssh = find_mount_at(post_entries, expected_lib + "/" + SSH_HIDE_DIR)
-                owner_ok = vst.st_uid == MEDIA_RW_UID and vst.st_gid == MEDIA_RW_GID
+                owner_ok = vst.st_uid == mp_uid and vst.st_gid == mp_gid
                 if not owner_ok:
                     bad_owner_after = (vst.st_uid, vst.st_gid)
                 if (
@@ -1173,7 +1382,10 @@ def cmd_mount(
                     and is_our_ssh_hide_mount(post_ssh)
                     and not (post_linux_ssh is not None and is_our_ssh_hide_mount(post_linux_ssh))
                 ):
-                    verify_ok = True
+                    if visibility_check is not None and not visibility_check():
+                        invisible_after = True
+                    else:
+                        verify_ok = True
             finally:
                 os.close(vfd)
         except OSError:
@@ -1197,8 +1409,10 @@ def cmd_mount(
             if bad_owner_after is not None:
                 _err_msg(
                     f"a Könyvtár gazdája a csatoláson át {bad_owner_after[0]}:{bad_owner_after[1]} "
-                    f"(várt: {MEDIA_RW_UID}:{MEDIA_RW_GID}) – leválasztva"
+                    f"(várt: {mp_uid}:{mp_gid}) – leválasztva"
                 )
+            elif invisible_after:
+                _err_msg("a Könyvtár csatolása nem látszik a futó Androidban (/storage/emulated/0) – leválasztva")
             else:
                 _err_msg("a Könyvtár csatolása nem a várt helyre került – leválasztva")
             return RC_FAILED
@@ -1211,82 +1425,26 @@ def cmd_mount(
                     os.close(fd)
 
 
-def _fork_probe_as_media_rw(target_fd: int, probe_name: str) -> tuple[bool, Optional[tuple[int, int]], str]:
-    """Külön folyamatban 1023:1023-ra vált (kiegészítő csoportok nélkül), és O_EXCL fájlt hoz létre."""
-    read_fd, write_fd = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.close(read_fd)
-            os.setgroups([])
-            os.setgid(MEDIA_RW_GID)
-            os.setuid(MEDIA_RW_UID)
-            if (
-                os.getuid() != MEDIA_RW_UID
-                or os.geteuid() != MEDIA_RW_UID
-                or os.getgid() != MEDIA_RW_GID
-                or os.getegid() != MEDIA_RW_GID
-                or os.getgroups()
-            ):
-                os.write(write_fd, b"E:1:id-drop-failed")
-                os._exit(1)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-            pfd = os.open(probe_name, flags, 0o600, dir_fd=target_fd)
-            try:
-                os.write(pfd, b"ok")
-                st = os.fstat(pfd)
-            finally:
-                os.close(pfd)
-            os.write(write_fd, f"OK:{st.st_dev}:{st.st_ino}".encode("ascii"))
-            os._exit(0)
-        except OSError as e:
-            err_no = e.errno or 0
-            msg = f"E:{err_no}:{os.strerror(err_no)}".encode("utf-8", errors="replace")[:200]
-            with contextlib.suppress(OSError):
-                os.write(write_fd, msg)
-            os._exit(1)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.write(write_fd, b"E:0:unexpected")
-            os._exit(1)
-
-    os.close(write_fd)
-    raw = b""
-    try:
-        while len(raw) < 256:
-            chunk = os.read(read_fd, 256 - len(raw))
-            if not chunk:
-                break
-            raw += chunk
-    finally:
-        os.close(read_fd)
-        with contextlib.suppress(ChildProcessError):
-            os.waitpid(pid, 0)
-    text = raw.decode("utf-8", errors="replace").strip()
-    if text.startswith("OK:"):
-        parts = text.split(":")
-        if len(parts) == 3:
-            try:
-                return (True, (int(parts[1]), int(parts[2])), "")
-            except ValueError:
-                pass
-        return (True, None, "")
-    if text.startswith("E:"):
-        parts = text.split(":", 2)
-        return (False, None, parts[2] if len(parts) == 3 else text)
-    return (False, None, "a próba-folyamat váratlanul leállt")
+def probe_names_for_token(token: str) -> Optional[tuple[str, str, str, str]]:
+    """Egyedi, ellenőrzött próbanevek (f1, f2, d1, d2) egy 16 hex karakteres tokenből."""
+    if not _PROBE_TOKEN_RE.match(token or ""):
+        return None
+    return (
+        f".pth-probe-{token}-f1.tmp",
+        f".pth-probe-{token}-f2.tmp",
+        f".pth-probe-{token}-d1",
+        f".pth-probe-{token}-d2",
+    )
 
 
-def cmd_probe(
+def cmd_probe_check(
     home: str,
     uid_u: int,
     gid_u: int,
     *,
     mountinfo_path: str = DEFAULT_MOUNTINFO,
-    probe_runner: Optional[Callable[[int, str], tuple[bool, Optional[tuple[int, int]], str]]] = None,
 ) -> int:
-    """Valódi írás-ellenőrzés 1023:1023-ként a csatolt Könyvtárban (Android ébresztése nélkül)."""
-    runner = probe_runner or _fork_probe_as_media_rw
+    """Gazdagépi előellenőrzés a futó Androidon belüli Könyvtár-próbához (nincs 1023 írás)."""
     canon_home = _validate_home_arg(home)
     if canon_home is None:
         _err_msg("a felhasználó home útvonala nem biztonságos – nincs próba")
@@ -1306,6 +1464,12 @@ def cmd_probe(
         if not stat.S_ISDIR(home_st.st_mode) or home_st.st_uid not in (uid_u, 0):
             _err_msg("a felhasználó home mappájának tulajdonosa nem várt – nincs próba")
             return RC_FAILED
+
+        mp_ids, mp_err = read_mediaprovider_ids(home_fd, uid_u)
+        if mp_ids is None:
+            _err_msg(mp_err)
+            return RC_FAILED
+        mp_uid, mp_gid = mp_ids
 
         media0_fd_opt, unsafe = _walk_open_nofollow(home_fd, MEDIA0_COMPONENTS, _media0_owner_ok(uid_u))
         if unsafe:
@@ -1360,51 +1524,129 @@ def cmd_probe(
         if (t_st.st_dev, t_st.st_ino) != lib_id:
             _err_msg("a Könyvtár csatolása nem a várt forrásra mutat")
             return RC_FAILED
-        if t_st.st_uid != MEDIA_RW_UID or t_st.st_gid != MEDIA_RW_GID:
+        if t_st.st_uid != mp_uid or t_st.st_gid != mp_gid:
             _err_msg(
                 f"a Könyvtár gazdája a csatoláson át {t_st.st_uid}:{t_st.st_gid} "
-                f"(várt: {MEDIA_RW_UID}:{MEDIA_RW_GID})"
+                f"(várt: {mp_uid}:{mp_gid})"
             )
             return RC_FAILED
-
-        probe_name = f".pth-probe-{os.getpid()}-{secrets.token_hex(8)}"
-        try:
-            ok, file_id, err_txt = runner(target_fd, probe_name)
-            if not ok:
-                _err_msg(f"a Könyvtár nem írható 1023:1023-ként ({err_txt})")
-                return RC_FAILED
-            try:
-                lst = os.stat(probe_name, dir_fd=lib_fd, follow_symlinks=False)
-            except OSError as e:
-                _err_msg(f"a próbafájl nem található Linux oldalon ({os.strerror(e.errno or 0)})")
-                return RC_FAILED
-            if not stat.S_ISREG(lst.st_mode):
-                _err_msg("a próbafájl Linux oldalon nem szabályos fájl")
-                return RC_FAILED
-            if file_id is not None and (lst.st_dev, lst.st_ino) != file_id:
-                _err_msg("a próbafájl Linux oldali inode-ja nem egyezik")
-                return RC_FAILED
-            if lst.st_uid != uid_u or lst.st_gid != gid_u:
-                _err_msg(
-                    f"a próbafájl tulajdonosa Linux oldalon {lst.st_uid}:{lst.st_gid} "
-                    f"(várt: {uid_u}:{gid_u})"
-                )
-                return RC_FAILED
-            return RC_OK
-        finally:
-            try:
-                chk = os.stat(probe_name, dir_fd=lib_fd, follow_symlinks=False)
-                if stat.S_ISREG(chk.st_mode):
-                    os.unlink(probe_name, dir_fd=lib_fd)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                _err_msg("figyelem: a próbafájl törlése sikertelen")
+        return RC_OK
     finally:
         for fd in (target_fd, lib_fd, media0_fd, home_fd):
             if fd >= 0:
                 with contextlib.suppress(OSError):
                     os.close(fd)
+
+
+def cmd_probe_verify_linux(home: str, uid_u: int, gid_u: int, token: str) -> int:
+    """Ellenőrzi Linux oldalon, hogy az Androidban létrehozott próbafájl és próbamappa a felhasználóé."""
+    names = probe_names_for_token(token)
+    if names is None:
+        _err_msg("érvénytelen próba-azonosító")
+        return RC_ERROR
+    f1, _f2, d1, _d2 = names
+    canon_home = _validate_home_arg(home)
+    if canon_home is None:
+        _err_msg("a felhasználó home útvonala nem biztonságos")
+        return RC_FAILED
+    try:
+        home_fd = _open_abs_dir_nofollow(canon_home)
+    except OSError:
+        _err_msg("a felhasználó home útvonala nem biztonságos (symlink)")
+        return RC_FAILED
+    zene_fd = -1
+    try:
+        zene_fd_opt, unsafe = _walk_open_nofollow(
+            home_fd, (LIBRARY_NAME, PROBE_SUBDIR), lambda _i, st: st.st_uid == uid_u
+        )
+        if unsafe or zene_fd_opt is None:
+            _err_msg("a Könyvtár/Zene mappa hiányzik vagy nem biztonságos")
+            return RC_FAILED
+        zene_fd = zene_fd_opt
+        try:
+            fst = os.stat(f1, dir_fd=zene_fd, follow_symlinks=False)
+        except OSError as e:
+            _err_msg(f"a próbafájl nem található Linux oldalon ({os.strerror(e.errno or 0)})")
+            return RC_FAILED
+        if not stat.S_ISREG(fst.st_mode):
+            _err_msg("a próbafájl Linux oldalon nem szabályos fájl")
+            return RC_FAILED
+        if fst.st_uid != uid_u or fst.st_gid != gid_u:
+            _err_msg(f"a próbafájl tulajdonosa Linux oldalon {fst.st_uid}:{fst.st_gid} (várt: {uid_u}:{gid_u})")
+            return RC_FAILED
+        try:
+            dst = os.stat(d1, dir_fd=zene_fd, follow_symlinks=False)
+        except OSError as e:
+            _err_msg(f"a próbamappa nem található Linux oldalon ({os.strerror(e.errno or 0)})")
+            return RC_FAILED
+        if not stat.S_ISDIR(dst.st_mode):
+            _err_msg("a próbamappa Linux oldalon nem könyvtár")
+            return RC_FAILED
+        if dst.st_uid != uid_u or dst.st_gid != gid_u:
+            _err_msg(f"a próbamappa tulajdonosa Linux oldalon {dst.st_uid}:{dst.st_gid} (várt: {uid_u}:{gid_u})")
+            return RC_FAILED
+        return RC_OK
+    finally:
+        if zene_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(zene_fd)
+        os.close(home_fd)
+
+
+def cmd_probe_cleanup_linux(home: str, uid_u: int, token: str, *, expect_absent: bool = False) -> int:
+    """Csak a saját, egyedi nevű próbafájlokat és üres próbamappákat törli név szerint (nincs rm -r)."""
+    names = probe_names_for_token(token)
+    if names is None:
+        _err_msg("érvénytelen próba-azonosító")
+        return RC_ERROR
+    f1, f2, d1, d2 = names
+    canon_home = _validate_home_arg(home)
+    if canon_home is None:
+        return RC_FAILED
+    try:
+        home_fd = _open_abs_dir_nofollow(canon_home)
+    except OSError:
+        return RC_FAILED
+    zene_fd = -1
+    leftovers: list[str] = []
+    try:
+        zene_fd_opt, unsafe = _walk_open_nofollow(
+            home_fd, (LIBRARY_NAME, PROBE_SUBDIR), lambda _i, st: st.st_uid == uid_u
+        )
+        if unsafe or zene_fd_opt is None:
+            return RC_OK
+        zene_fd = zene_fd_opt
+        for fname in (f1, f2):
+            try:
+                st = os.stat(fname, dir_fd=zene_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+            leftovers.append(fname)
+            if stat.S_ISREG(st.st_mode):
+                with contextlib.suppress(OSError):
+                    os.unlink(fname, dir_fd=zene_fd)
+        for dname in (d1, d2):
+            try:
+                st = os.stat(dname, dir_fd=zene_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+            leftovers.append(dname)
+            if stat.S_ISDIR(st.st_mode):
+                with contextlib.suppress(OSError):
+                    os.rmdir(dname, dir_fd=zene_fd)
+        if expect_absent and leftovers:
+            _err_msg("az Androidban törölt próbaelemek megmaradtak Linux oldalon")
+            return RC_FAILED
+        return RC_OK
+    finally:
+        if zene_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(zene_fd)
+        os.close(home_fd)
 
 
 def cmd_umount(
@@ -1427,75 +1669,40 @@ def cmd_umount(
         _err_msg("a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás")
         return RC_FAILED
 
-    media0_fd = -1
     try:
         home_st = os.fstat(home_fd)
         if not stat.S_ISDIR(home_st.st_mode) or home_st.st_uid not in (uid_u, 0):
             _err_msg("a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás")
             return RC_FAILED
-        media0_fd_opt, unsafe = _walk_open_nofollow(home_fd, MEDIA0_COMPONENTS, _media0_owner_ok(uid_u))
-        if unsafe:
-            _err_msg("a csatolási pont útvonala nem biztonságos (symlink) – nincs leválasztás")
-            return RC_FAILED
-        if media0_fd_opt is None:
-            return RC_OK
-        media0_fd = media0_fd_opt
-
-        expected_lib = canon_home + "/" + LIBRARY_NAME
-        expected_target = canon_home + "/" + "/".join(MEDIA0_COMPONENTS) + "/" + LIBRARY_NAME
-        entries = read_mountinfo(mountinfo_path)
-        src_info = resolve_expected_source(entries, expected_lib)
-        if src_info is None:
-            _err_msg("a Könyvtár forrás csatolási pontja nem található – nincs leválasztás")
-            return RC_FAILED
-        expected_dev, expected_root, expected_fstype, src_shared_group = src_info
-
-        # Opcionális inode-referencia a visszazárás ellenőrzéséhez (hiánya nem akadályozza a leválasztást)
-        expected_lib_id: Optional[tuple[int, int]] = None
-        expected_ssh_id: Optional[tuple[int, int]] = None
-        lfd, l_unsafe = _walk_open_nofollow(home_fd, (LIBRARY_NAME,), lambda _i, st: st.st_uid == uid_u)
-        if not l_unsafe and lfd is not None:
-            try:
-                lst = os.fstat(lfd)
-                expected_lib_id = (lst.st_dev, lst.st_ino)
-                sfd, s_unsafe = _walk_open_nofollow(lfd, (SSH_HIDE_DIR,), lambda _i, st: st.st_uid == uid_u)
-                if not s_unsafe and sfd is not None:
-                    try:
-                        sst = os.fstat(sfd)
-                        expected_ssh_id = (sst.st_dev, sst.st_ino)
-                    finally:
-                        os.close(sfd)
-            finally:
-                os.close(lfd)
-
-        return _umount_verified_pair(
-            ops,
-            media0_fd,
-            expected_target,
-            expected_dev,
-            expected_root,
-            expected_fstype,
-            mountinfo_path,
-            expected_lib=expected_lib,
-            expected_src_shared=src_shared_group,
-            expected_lib_id=expected_lib_id,
-            expected_ssh_id=expected_ssh_id,
+        return _umount_from_home_fd(
+            home_fd,
+            canon_home,
+            uid_u,
+            mountinfo_path=mountinfo_path,
+            ops=ops,
             retry_sleep=retry_sleep,
         )
     finally:
-        if media0_fd >= 0:
-            os.close(media0_fd)
         os.close(home_fd)
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Biztonságos Könyvtár csatolás Androidhoz")
-    p.add_argument("action", choices=("mount", "umount", "probe"))
+    p.add_argument(
+        "action",
+        choices=("mount", "umount", "probe-check", "probe-verify-linux", "probe-cleanup-linux"),
+    )
     p.add_argument("--user", required=True)
     p.add_argument("--home", required=True)
     p.add_argument("--uid", required=True, type=int)
     p.add_argument("--gid", required=True, type=int)
     p.add_argument("--mountinfo", default=DEFAULT_MOUNTINFO)
+    p.add_argument("--android-state", default="stopped", choices=("running", "stopped", "frozen", "unknown"))
+    p.add_argument("--boot-completed", action="store_true")
+    p.add_argument("--storage-ready", action="store_true")
+    p.add_argument("--pre-visible", type=int, choices=(0, 1), default=None)
+    p.add_argument("--token", default="")
+    p.add_argument("--expect-absent", action="store_true")
     return p.parse_args(argv)
 
 
@@ -1508,9 +1715,35 @@ def main(argv: Optional[list[str]] = None) -> int:
         _err_msg("érvénytelen felhasználói azonosító")
         return RC_ERROR
     if args.action == "mount":
-        return cmd_mount(args.home, args.uid, args.gid, mountinfo_path=args.mountinfo)
-    if args.action == "probe":
-        return cmd_probe(args.home, args.uid, args.gid, mountinfo_path=args.mountinfo)
+        vis_cb: Optional[Callable[[], bool]] = None
+        if args.pre_visible is not None:
+            # A pre-check a hívótól (lxc-attach) érkezik; újracsatolás után a hívó újra ellenőrzi.
+            pre_ok = args.pre_visible == 1
+            first_call = [True]
+
+            def _vis() -> bool:
+                if first_call[0]:
+                    first_call[0] = False
+                    return pre_ok
+                return True
+
+            vis_cb = _vis
+        return cmd_mount(
+            args.home,
+            args.uid,
+            args.gid,
+            mountinfo_path=args.mountinfo,
+            android_state=args.android_state,
+            boot_completed=args.boot_completed,
+            storage_ready=args.storage_ready,
+            visibility_check=vis_cb,
+        )
+    if args.action == "probe-check":
+        return cmd_probe_check(args.home, args.uid, args.gid, mountinfo_path=args.mountinfo)
+    if args.action == "probe-verify-linux":
+        return cmd_probe_verify_linux(args.home, args.uid, args.gid, args.token)
+    if args.action == "probe-cleanup-linux":
+        return cmd_probe_cleanup_linux(args.home, args.uid, args.token, expect_absent=args.expect_absent)
     return cmd_umount(args.home, args.uid, mountinfo_path=args.mountinfo)
 
 

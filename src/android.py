@@ -1703,6 +1703,8 @@ def _spawn_wake_maintenance():
             heal_network()
             sync_night_mode()
             sync_media_volume()
+            if not library_mount_active():
+                _run(["sudo", "-n", ROOT_HELPER, "android-mount"], 20)
         except Exception as e:
             pth_event_log.log_event("android", "wake_maint_err", "android", ok=False, err=str(e))
 
