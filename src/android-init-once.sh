@@ -207,22 +207,33 @@ write_status "running" "configure" "" "Android rendszerbeállítások alkalmazá
 # saját segédfüggvényeivel hozzuk létre hálózat és újraletöltés nélkül.
 if [ ! -d "$WD_DIR/rootfs" ] || [ ! -f "$WD_DIR/lxc/waydroid/config" ] || [ ! -f "$WD_DIR/waydroid_base.prop" ]; then
     log "Waydroid konténer-beállítások létrehozása (offline)…"
-    python3 - "$WD_DIR" <<'PY' >> "$LOG" 2>&1 || true
+    python3 - "$WD_DIR" <<'PY' >> "$LOG" 2>&1 || log "FIGYELEM: Waydroid offline konténer-beállítás hibával tért vissza"
 import os, sys, types
 sys.path.insert(0, "/usr/lib/waydroid")
+import tools
 import tools.config
 from tools import helpers
+from tools.helpers import logging as tools_logging
 
 wd = sys.argv[1]
 tools.config.defaults["work"] = wd
 args = types.SimpleNamespace(
-    config=os.path.join(wd, "waydroid.cfg"),
-    images_path=os.path.join(wd, "images"),
+    action="init",
+    details_to_stdout=False,
+    quiet=True,
+    verbose=False,
     force=False,
     system_type="GAPPS",
     vendor_type="MAINLINE",
+    images_path=os.path.join(wd, "images"),
     arch=helpers.arch.host(),
 )
+tools.prep_args(args)
+args.work = wd
+args.config = os.path.join(wd, "waydroid.cfg")
+args.log = os.path.join(wd, "waydroid.log")
+args.sudo_timer = False
+tools_logging.init(args)
 cfg = tools.config.load(args)
 if "waydroid" in cfg:
     args.images_path = cfg["waydroid"].get("images_path", args.images_path)
@@ -231,6 +242,7 @@ if "waydroid" in cfg:
 for sub in ("rootfs", "overlay", "overlay/vendor", "overlay_rw", "overlay_rw/system", "overlay_rw/vendor"):
     os.makedirs(os.path.join(wd, sub), exist_ok=True)
 helpers.drivers.probeAshmemDriver(args)
+helpers.drivers.loadBinderNodes(args)
 helpers.lxc.setup_host_perms(args)
 helpers.lxc.set_lxc_config(args)
 helpers.lxc.make_base_props(args)
