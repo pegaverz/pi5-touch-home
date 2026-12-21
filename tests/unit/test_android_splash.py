@@ -356,7 +356,7 @@ class TestAsyncTimeoutCheckS03(unittest.TestCase):
         import time as _time
         from unittest import mock
 
-        src = pathlib.Path(__file__).resolve().parents[2] / "src" / "launcher.py"
+        src = pathlib.Path(_helpers.SRC) / "launcher.py"
         tree = ast.parse(src.read_text(encoding="utf-8"))
         # Kiszereljük a metódust GTK import nélkül
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and any(
