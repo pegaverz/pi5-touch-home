@@ -643,6 +643,9 @@ BOOTCLASSPATH_DEF="/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.a
 # nem futhatnak egymásba (pl. ne fagyjon le a konténer egy appindítás vagy android-tune közepén).
 # Minden várakozásnak felső korlátja van, és minden lxc hívás timeout keretben fut → holtpont nincs.
 WAYDROID_LOCK=/run/pi5-touch-home-waydroid.lock
+WAYDROID_MEDIA_SCAN_LOCK=/run/pi5-touch-home-media-scan.lock
+WAYDROID_MEDIA_SCAN_PID=/run/pi5-touch-home-media-scan.pid
+WAYDROID_MEDIA_SCAN_TIMEOUT_S=180
 # Ébresztési jelző: appindítás / ablakmód / ébresztés frissíti (mtime). Ennyi mp-ig utána
 # a fagyasztás nem fut le, a visszafagyasztás pedig elmarad.
 WAYDROID_AWAKE=/run/pi5-touch-home-waydroid.awake
@@ -716,6 +719,7 @@ android_may_refreeze() {
 android_refreeze_if_allowed() {
     local u="${1:-}" t0="${2:-0}"
     android_may_refreeze "$u" "$t0" || return 0
+    android_media_scan_running && return 0
     [ "$(android_lxc_state)" = "RUNNING" ] || return 0
     wd_lxc lxc-freeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || true
 }
@@ -839,16 +843,135 @@ exit 0
 ' >/dev/null 2>&1
 }
 
-android_media_scan_library() {
+# android_media_scan_running: 0, ha háttérbeli médiatár-átnézés éppen fut.
+android_media_scan_running() {
+    command -v flock >/dev/null 2>&1 || return 1
+    [ -e "$WAYDROID_MEDIA_SCAN_LOCK" ] || return 1
+    (
+        exec 8>>"$WAYDROID_MEDIA_SCAN_LOCK" 2>/dev/null || exit 1
+        flock -n 8 && exit 1
+        exit 0
+    ) 2>/dev/null
+}
+
+# android_media_scan_stop: szabályosan leállítja az esetleg futó háttérbeli médiatár-átnézést
+# (teljes folyamatcsoport, így nem marad árva lxc-attach/sh).
+android_media_scan_stop() {
+    local pid="" _i
+    if [ -f "$WAYDROID_MEDIA_SCAN_PID" ] && [ ! -L "$WAYDROID_MEDIA_SCAN_PID" ]; then
+        pid="$(tr -d '[:space:]' < "$WAYDROID_MEDIA_SCAN_PID" 2>/dev/null || true)"
+    fi
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ]; then
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+            for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+            fi
+        fi
+    fi
+    rm -f -- "$WAYDROID_MEDIA_SCAN_PID" 2>/dev/null || true
+    return 0
+}
+
+android_media_scan_exec() {
     # Android 10+ alatt a MEDIA_SCANNER_SCAN_FILE mappára már nem indexel: a médiatár
-    # kötetszintű újraolvasása (scan_volume), hibánál fájlonkénti broadcast (max. 300 fájl)
+    # kötetszintű újraolvasása (scan_volume) bőséges időkorláttal (180 mp), hogy sok
+    # fotónál se szakadjon félbe; csak valódi hibánál (nem időkorlátnál) broadcast tartalék.
+    local rc=0 child=""
+    [ "$(android_lxc_state)" = "RUNNING" ] || return 0
+    _scan_term() {
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap _scan_term TERM INT
     # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
-    android_attach_sh '
-content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 && exit 0
+    timeout -k 5 "$WAYDROID_MEDIA_SCAN_TIMEOUT_S" \
+        lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+        --set-var "PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin" \
+        --set-var "ANDROID_ROOT=/system" \
+        --set-var "ANDROID_DATA=/data" \
+        --set-var "ANDROID_STORAGE=/storage" \
+        --set-var "ANDROID_ART_ROOT=/apex/com.android.art" \
+        --set-var "ANDROID_I18N_ROOT=/apex/com.android.i18n" \
+        --set-var "ANDROID_TZDATA_ROOT=/apex/com.android.tzdata" \
+        --set-var "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime" \
+        --set-var "BOOTCLASSPATH=$BOOTCLASSPATH_DEF" \
+        -- /system/bin/sh -c '
+if [ -r /data/system/environ/classpath ]; then
+    while IFS=" " read -r _ k v; do
+        case "$k" in *CLASSPATH*|*SYSTEMSERVER*) export "$k=$v" ;; esac
+    done < /data/system/environ/classpath
+fi
+content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    exit 0
+fi
+exit "$rc"
+' </dev/null >/dev/null 2>&1 &
+    child=$!
+    wait "$child" 2>/dev/null || rc=$?
+    child=""
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && [ "$(android_lxc_state)" = "RUNNING" ]; then
+        # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+        timeout -k 5 120 \
+            lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+            --set-var "PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin" \
+            --set-var "ANDROID_ROOT=/system" \
+            --set-var "ANDROID_DATA=/data" \
+            --set-var "ANDROID_STORAGE=/storage" \
+            --set-var "ANDROID_ART_ROOT=/apex/com.android.art" \
+            --set-var "ANDROID_I18N_ROOT=/apex/com.android.i18n" \
+            --set-var "ANDROID_TZDATA_ROOT=/apex/com.android.tzdata" \
+            --set-var "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime" \
+            --set-var "BOOTCLASSPATH=$BOOTCLASSPATH_DEF" \
+            -- /system/bin/sh -c '
+if [ -r /data/system/environ/classpath ]; then
+    while IFS=" " read -r _ k v; do
+        case "$k" in *CLASSPATH*|*SYSTEMSERVER*) export "$k=$v" ;; esac
+    done < /data/system/environ/classpath
+fi
 find /storage/emulated/0/Könyvtár -type f 2>/dev/null | head -n 300 | while IFS= read -r f; do
     am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$f" >/dev/null 2>&1 || true
 done
-' >/dev/null 2>&1 || true
+' </dev/null >/dev/null 2>&1 &
+        child=$!
+        wait "$child" 2>/dev/null || true
+        child=""
+    fi
+    trap - TERM INT
+    return 0
+}
+
+android_media_scan_library_bg() {
+    # Háttérben, külön munkamenetben, a közös Waydroid-zár (fd 9) nélkül indítja a médiatár-átnézést.
+    # Egyszerre csak egy példány fut (saját flock), az app nyitását nem tartja fel.
+    local self="$0"
+    [ -f "$self" ] && [ ! -L "$self" ] || return 0
+    android_media_scan_running && return 0
+    if command -v setsid >/dev/null 2>&1; then
+        setsid bash "$self" _media-scan-worker </dev/null >/dev/null 2>&1 9>&- &
+    else
+        nohup bash "$self" _media-scan-worker </dev/null >/dev/null 2>&1 9>&- &
+    fi
+    return 0
+}
+
+android_media_scan_worker() {
+    [ -e "$WAYDROID_MEDIA_SCAN_LOCK" ] || ( umask 077; : >> "$WAYDROID_MEDIA_SCAN_LOCK" ) 2>/dev/null
+    command -v flock >/dev/null 2>&1 || return 0
+    exec 8>>"$WAYDROID_MEDIA_SCAN_LOCK" 2>/dev/null || return 0
+    flock -n 8 || return 0
+    ( umask 077; printf '%s\n' "$$" > "$WAYDROID_MEDIA_SCAN_PID" ) 2>/dev/null || true
+    trap 'rm -f -- "$WAYDROID_MEDIA_SCAN_PID" 2>/dev/null || true' EXIT
+    android_media_scan_exec
 }
 
 android_mount_library() {
@@ -928,6 +1051,7 @@ android_library_status() {
 
 android_umount_library() {
     local u="${1:-}" uh="${2:-}" uid_u gid_u
+    android_media_scan_stop
     if [ -z "$uh" ]; then
         # Régi 1 argumentumos hívás támogatása ($1 = uh)
         uh="$u"
@@ -1358,9 +1482,10 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
     fi
     install -d "$STATE"
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
-    # A Könyvtár csatolása csak a boot befejezése és a közös tárhely felállása után történik
+    # A Könyvtár csatolása és láthatóságának ellenőrzése az app nyitása előtt megtörténik;
+    # a médiatár átnézése külön, háttérben fut (nem fogja a közös zárat és nem lassít).
     if android_mount_library "$u" "$uh"; then
-        android_media_scan_library
+        android_media_scan_library_bg
     fi
     if [ "$was_frozen" = 1 ]; then
         android_refreeze_if_allowed "$u" "$t0"
@@ -3033,6 +3158,10 @@ waydroid-freeze)
         echo "nemrég ébredt / indult app, most nem fagyaszt" >&2
         exit 75
     fi
+    if android_media_scan_running; then
+        echo "médiatár frissítés folyik, most nem fagyaszt" >&2
+        exit 75
+    fi
     if [ "$(android_playing)" = "playing" ]; then
         echo "lejátszás folyik, nem fagyaszt" >&2
         exit 75
@@ -3067,10 +3196,16 @@ android-mount)
     U_MNT="$(resolve_target_user "${2:-}")" || exit $?
     UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
     if android_mount_library "$U_MNT" "$UH_MNT"; then
-        android_media_scan_library
+        android_media_scan_library_bg
     else
         exit $?
     fi
+    ;;
+_media-scan-worker)
+    # Csak belső, root háttérfolyamat (sudoers nem engedi, és root ellenőrzéssel fut).
+    [ "$#" -eq 1 ] || exit 64
+    [ "$(id -u)" -eq 0 ] || exit 1
+    android_media_scan_worker
     ;;
 android-umount)
     [ "$#" -le 2 ] || exit 64
