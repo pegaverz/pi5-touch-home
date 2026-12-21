@@ -342,6 +342,7 @@ import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 import weather as pth_weather  # noqa: E402
+import apps_swipe as pth_apps_swipe  # noqa: E402
 import window_pairs as pth_window_pairs  # noqa: E402
 import window_thumbs as pth_window_thumbs  # noqa: E402
 if not os.environ.get("PTH_TEST"):
@@ -1739,7 +1740,11 @@ class Launcher(Gtk.Application):
         _t_home0 = time.perf_counter()
         self.stack.add_named(self._build_home(), "home")
         _t_home_ms = (time.perf_counter() - _t_home0) * 1000.0
-        self.stack.add_named(self._build_drawer(), "apps")
+        # Az apps_page közvetlenül a root_overlay-ben ül (dummy horgony a stackben),
+        # így húzás közben valódi 60 FPS eltolással csúszik a Kezdőlap fölé.
+        self._apps_anchor = Gtk.Box(hexpand=True, vexpand=True)
+        self.stack.add_named(self._apps_anchor, "apps")
+        self._build_drawer()
         self.stack.add_named(self._build_ask(), "ask")
         # Az indításkori settings.json-hiba üzenete: a Rendszer kategória mutatja
         self.load_error_msg = (
@@ -1751,6 +1756,10 @@ class Launcher(Gtk.Application):
         self.settings_frame = pth_settings_frame.SettingsFrame(self, sys.modules[__name__])
         self.stack.add_named(self.settings_frame.widget, "settings")
         self.settings_frame.add_pages(self.stack)
+        self.apps_page.widget.set_visible(False)
+        self.root_overlay.add_overlay(self.apps_page.widget)
+        self.apps_swipe = pth_apps_swipe.AppsSwipeController(self)
+        self.apps_swipe.attach()
         self.tiles_mgr.add_pages(self.root_overlay)
         self.first_run = pth_first_run.FirstRunWizard(self, sys.modules[__name__])
         self.stack.add_named(self.first_run.page, "first_run")
@@ -2098,7 +2107,7 @@ class Launcher(Gtk.Application):
                     if ok_v:
                         print(f"BOUNDS vol_popover x={vr.get_x():.0f} y={vr.get_y():.0f} "
                               f"w={vr.get_width():.0f} h={vr.get_height():.0f}", flush=True)
-                elif getattr(self, "apps_page", None) is not None and cur is self.apps_page.widget:
+                elif getattr(self, "apps_page", None) is not None and self.stack.get_visible_child_name() == "apps":
                     se = self.apps_page.search_entry
                     ok_s, sr = se.compute_bounds(self.win)
                     vis_s = int(se.get_visible() and se.get_mapped() and ok_s and sr.get_width() > 0)
@@ -3371,18 +3380,73 @@ class Launcher(Gtk.Application):
             self.nav_stack.clear()
         if cur == "apps" and getattr(self, "apps_page", None) is not None:
             self.apps_page.on_leave()
+        if getattr(self, "apps_swipe", None) is not None:
+            self.apps_swipe._stop_anim()
+            self.apps_swipe._set_offset(None)
         prev_type = self.stack.get_transition_type()
         prev_dur = self.stack.get_transition_duration()
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.stack.set_transition_duration(0)
         if self.win:
             self.win.set_focus(None)
+        if getattr(self, "apps_page", None) is not None:
+            self.apps_page.widget.set_visible(name == "apps")
         self.stack.set_visible_child_name(name)
         self.stack.set_transition_type(prev_type)
         self.stack.set_transition_duration(prev_dur)
         self.sync_nav_state(notify=False)
         if name == "home":
             self._maybe_refresh_weather()
+
+    def _set_osk_visible_helper(self, on):
+        set_osk_visible(bool(on))
+
+    def _show_apps_from_swipe(self):
+        """Ujjkövető húzással befejezett Kezdőlap → Összes app átmenet (azonos állapot, mint gombos nyitáskor)."""
+        if getattr(self, "nav", None) is not None:
+            self.nav.state.open_page("apps", push=True, reason="swipe", preserve_scroll=False, scroll_y=0)
+        if not self.nav_stack or self.nav_stack[-1] != "home":
+            self.nav_stack.append("home")
+        if self.win:
+            self.win.set_focus(None)
+        if getattr(self, "apps_page", None) is not None:
+            pth_ds.disarm_entry(self.apps_page.search_entry)
+            self.apps_page.widget.set_visible(True)
+        prev_t = self.stack.get_transition_type()
+        prev_d = self.stack.get_transition_duration()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.stack.set_transition_duration(0)
+        self.stack.set_visible_child_name("apps")
+        self.stack.set_transition_type(prev_t)
+        self.stack.set_transition_duration(prev_d)
+        self.sync_nav_state()
+        if getattr(self, "nav", None) is not None:
+            self.nav.persist_state()
+        self.schedule_press_reset()
+
+    def _show_home_from_swipe(self):
+        """Ujjkövető húzással befejezett Összes app → Kezdőlap átmenet."""
+        set_osk_visible(False)
+        if getattr(self, "nav", None) is not None:
+            self.nav.state.open_page("home", push=False, reason="swipe", preserve_scroll=False)
+        self.nav_stack.clear()
+        if self.win:
+            self.win.set_focus(None)
+        if getattr(self, "apps_page", None) is not None:
+            self.apps_page.widget.set_visible(False)
+        prev_t = self.stack.get_transition_type()
+        prev_d = self.stack.get_transition_duration()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.stack.set_transition_duration(0)
+        self.stack.set_visible_child_name("home")
+        self.stack.set_transition_type(prev_t)
+        self.stack.set_transition_duration(prev_d)
+        self.sync_nav_state()
+        if getattr(self, "nav", None) is not None:
+            self.nav.persist_state()
+        self.schedule_press_reset()
+        self._schedule_layout_check("swipe_home", 120)
+        self._maybe_refresh_weather()
 
     def _show_raw(self, name, push=True, preserve_scroll=False, scroll_y=None):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
@@ -3427,6 +3491,11 @@ class Launcher(Gtk.Application):
             self.win.set_focus(None)
         if name == "apps" and getattr(self, "apps_page", None) is not None:
             pth_ds.disarm_entry(self.apps_page.search_entry)
+        if getattr(self, "apps_swipe", None) is not None:
+            self.apps_swipe._stop_anim()
+            self.apps_swipe._set_offset(None)
+        if getattr(self, "apps_page", None) is not None:
+            self.apps_page.widget.set_visible(name == "apps")
         self.stack.set_visible_child_name(name)
         self.sync_nav_state()
         if self.win:
