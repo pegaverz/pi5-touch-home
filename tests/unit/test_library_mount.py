@@ -622,9 +622,22 @@ class TestLibraryMountSecurity(unittest.TestCase):
         self.assertIsNone(lm.find_mount_at(lm.read_mountinfo(self.mi), self.target))
 
     def test_host_mounted_but_invisible_in_android_is_replaced(self) -> None:
-        # Előbb csatoljuk
-        rc, err = self._run_mount()
-        self.assertEqual(rc, lm.RC_OK, err)
+        # Friss csatolás pre_visible=False értékkel (még nincs csatolva) -> sikeresen csatol
+        buf0 = io.StringIO()
+        with mock.patch("os.fstat", side_effect=self._fstat_with_virtual_mount), redirect_stderr(buf0):
+            rc0 = lm.cmd_mount(
+                self.home,
+                self.uid,
+                self.gid,
+                mountinfo_path=self.mi,
+                ops=self.ops,
+                retry_sleep=lambda _s: None,
+                android_state="running",
+                boot_completed=True,
+                storage_ready=True,
+                pre_visible=False,
+            )
+        self.assertEqual(rc0, lm.RC_OK, buf0.getvalue())
         self.ops.calls.clear()
         # Első láthatósági ellenőrzés False (üres mappa Androidban), újracsatolás után True
         vis_answers = [False, True]

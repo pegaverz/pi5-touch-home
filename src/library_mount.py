@@ -1032,6 +1032,7 @@ def cmd_mount(
     android_state: str = "running",
     boot_completed: bool = True,
     storage_ready: bool = True,
+    pre_visible: Optional[bool] = None,
     visibility_check: Optional[Callable[[], bool]] = None,
 ) -> int:
     ops = ops or MountOps()
@@ -1194,7 +1195,7 @@ def cmd_mount(
                     if t_st.st_uid != mp_uid or t_st.st_gid != mp_gid:
                         replace_reason = "owner"
                         bad_owner = (t_st.st_uid, t_st.st_gid)
-                    elif visibility_check is not None and not visibility_check():
+                    elif pre_visible is False or (visibility_check is not None and not visibility_check()):
                         replace_reason = "invisible"
                     else:
                         if ssh_entry is not None:
@@ -1715,19 +1716,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         _err_msg("érvénytelen felhasználói azonosító")
         return RC_ERROR
     if args.action == "mount":
-        vis_cb: Optional[Callable[[], bool]] = None
-        if args.pre_visible is not None:
-            # A pre-check a hívótól (lxc-attach) érkezik; újracsatolás után a hívó újra ellenőrzi.
-            pre_ok = args.pre_visible == 1
-            first_call = [True]
-
-            def _vis() -> bool:
-                if first_call[0]:
-                    first_call[0] = False
-                    return pre_ok
-                return True
-
-            vis_cb = _vis
+        pre_vis = (args.pre_visible == 1) if args.pre_visible is not None else None
         return cmd_mount(
             args.home,
             args.uid,
@@ -1736,7 +1725,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             android_state=args.android_state,
             boot_completed=args.boot_completed,
             storage_ready=args.storage_ready,
-            visibility_check=vis_cb,
+            pre_visible=pre_vis,
         )
     if args.action == "probe-check":
         return cmd_probe_check(args.home, args.uid, args.gid, mountinfo_path=args.mountinfo)
