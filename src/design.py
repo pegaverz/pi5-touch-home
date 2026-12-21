@@ -1240,7 +1240,7 @@ tooltip label {{
     font-weight: 600;
     padding: {tip_pad_y}px {tip_pad_x}px;
 }}
-#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-rotate, #custom-close, #custom-quick {{
+#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-close, #custom-quick {{
     min-height: {btn_h}px;
     min-width: {btn_min_w}px;
     margin: {margin_y}px {margin_x}px;
@@ -1272,11 +1272,8 @@ tooltip label {{
 #custom-quick {{
     background-image: url("{icon_dir}/nav_quick.svg");
 }}
-#custom-rotate {{
-    background-image: url("{icon_dir}/nav_rotate.svg");
-}}
 {edge_rules}
-#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-rotate:hover, #custom-quick:hover {{
+#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover {{
     background-color: {wb_press};
 }}
 #custom-close:hover {{
@@ -1305,7 +1302,6 @@ def waybar_icon_specs(theme_name, accent=None):
         ("nav_switcher_active.svg", "nav_switcher", pal["wb_active_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["wb_fg"]),
         ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
-        ("nav_rotate.svg", "nav_rotate", pal["wb_fg"]),
         ("nav_quick.svg", "nav_quick", pal["wb_fg"]),
         ("nav_quick_active.svg", "nav_quick", pal["wb_active_fg"]),
     )
@@ -1316,11 +1312,11 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
     nav_mods = ["custom/back", "custom/home", "custom/switcher", "custom/kb"]
     if align == "center":
-        m_left, m_center, m_right = [], nav_mods, ["custom/rotate", "custom/close", "custom/quick"]
+        m_left, m_center, m_right = [], nav_mods, ["custom/close", "custom/quick"]
     elif align == "right":
-        m_left, m_center, m_right = ["custom/quick", "custom/close", "custom/rotate"], [], nav_mods
+        m_left, m_center, m_right = ["custom/quick", "custom/close"], [], nav_mods
     else:
-        m_left, m_center, m_right = nav_mods, [], ["custom/rotate", "custom/close", "custom/quick"]
+        m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/quick"]
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
     bar_h = dp(SIZE["wb_height"], ui_scale)
     return {
@@ -1356,15 +1352,6 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "tooltip": False,
             "tooltip-format": "Billentyűzet",
             "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
-        },
-        # Álló / fekvő: csak Android ablak előtt látszik (a labwc fejléce minden ablakon
-        # ugyanaz, ott nem lehet csak Androidhoz gombot tenni)
-        "custom/rotate": {
-            "exec": f"python3 {app_dir}/waybar_nav.py watch rotate",
-            "return-type": "json",
-            "format": "{}",
-            "tooltip": False,
-            "on-click": f"python3 {app_dir}/android.py toggle-window",
         },
         "custom/close": {
             "exec": f"python3 {app_dir}/waybar_nav.py watch close",

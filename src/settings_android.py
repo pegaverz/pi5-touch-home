@@ -2,10 +2,9 @@
 """Pi5 Touch Home – Beállítások › Android (v0.3).
 
 Állapot és indítás / ébresztés / leállítás, automatikus indítás, alvó Android, képsűrűség
-(a kijelző méretéből számolva), közös mappa és vágólap. Aloldalak: „Alkalmazások”
-(appankénti ablakmód: Fekvő / Álló) és „Gyári alkalmazások” (a takarításkor letiltott
-gyári appok egyenként ki- és bekapcsolhatók). A Waydroid lekérdezések háttérszálon futnak,
-egyszerre legfeljebb egy.
+(a kijelző méretéből számolva), közös mappa és vágólap. Aloldal: „Gyári alkalmazások”
+(a takarításkor letiltott gyári appok egyenként ki- és bekapcsolhatók). A Waydroid
+lekérdezések háttérszálon futnak, egyszerre legfeljebb egy.
 """
 import os
 import threading
@@ -19,10 +18,8 @@ import android as pth_android  # noqa: E402
 import android_ui as pth_android_ui  # noqa: E402
 import ds  # noqa: E402
 import settings as pth_settings  # noqa: E402
-from settings_home import android_icon  # noqa: E402
 
 SLEEP_CHOICES = ((0, "Ki"), (5, "5 perc"), (10, "10 perc"), (30, "30 perc"))
-MODES = (("landscape", "Fekvő"), ("portrait", "Álló"))
 STATE_TXT = {
     "running": "Fut",
     "frozen": "Alszik (lefagyasztva, 0% CPU)",
@@ -39,16 +36,11 @@ class AndroidCategory:
         self.app = frame.app
         self.m = frame.m
         self._state = "stopped"
-        self._apps = []
-        self._apps_sig = None
         self._lib = None
         self._dims = None
-        self._gicons = {}
-        self._gicon_pkgs = None
         self._refreshing = False
         self._busy = False
         self.nav = ds.NavStack("root", self._build_root())
-        self.nav.add("alkalmazasok", self._build_apps())
         self.nav.add("gyari", self._build_factory())
 
     # ------------------------------------------------------------------ gyökér
@@ -79,16 +71,6 @@ class AndroidCategory:
         self.dpi_row = ds.Row("Képsűrűség", "A kijelző mérete és felbontása alapján számolva",
                               value="…")
         plate.append(self.dpi_row.widget)
-        self.fixed_row = ds.SwitchRow(
-            "Fix, mindig teljes méretű ablak",
-            "Az Android mindig teljes méretben fut; kicsinyítés és osztott nézet nélkül",
-            on_toggle=self._fixed_set,
-        )
-        plate.append(self.fixed_row.widget)
-        self.apps_row = ds.nav_row("Alkalmazások ablakmódja",
-                                   "Appanként fekvő (teljes) vagy álló (telefon, 9:16)",
-                                   value="…", on_tap=lambda: self.f.push("alkalmazasok"))
-        plate.append(self.apps_row.widget)
 
         plate = page.section("Közös mappa és vágólap")
         self.lib_row = ds.Row("Közös mappa", str(pth_settings.library_dir()), value="…")
@@ -111,10 +93,7 @@ class AndroidCategory:
         self.refresh_live(delay_ms=40)
 
     def on_sub(self, sub):
-        if sub == "alkalmazasok":
-            self._apps_sig = None
-            self._render_apps()
-        elif sub == "gyari":
+        if sub == "gyari":
             self._render_factory()
 
     def tick(self):
@@ -130,21 +109,16 @@ class AndroidCategory:
         if self._refreshing:
             return
         self._refreshing = True
-        gicon_pkgs = self._gicon_pkgs
 
         def work():
-            st, apps, lib, dims, gicons = "unknown", [], None, None, None
+            st, lib, dims = "unknown", None, None
             try:
                 st = pth_android.detailed_status()
-                apps = pth_android.list_installed_apps(query_waydroid=(st == "running"))
                 lib = pth_android.library_mount_state()
                 dims = pth_android.client_dimensions()
-                pkgs = frozenset(a["package"] for a in apps)
-                if pkgs != gicon_pkgs:
-                    gicons = (pkgs, pth_android_ui._waydroid_gicons())
             except Exception:  # noqa: BLE001
                 pass
-            GLib.idle_add(self._apply, st, apps, lib, dims, gicons)
+            GLib.idle_add(self._apply, st, lib, dims)
 
         def start():
             threading.Thread(target=work, daemon=True).start()
@@ -154,24 +128,16 @@ class AndroidCategory:
         else:
             start()
 
-    def _apply(self, st, apps, lib, dims, gicons):
+    def _apply(self, st, lib, dims):
         self._refreshing = False
         self._state = st
         self.app.android = st
-        self._apps = apps
         if lib is not None:
             self._lib = lib
         if dims is not None:
             self._dims = dims
-        if gicons is not None:
-            self._gicon_pkgs, self._gicons = gicons
-            self._apps_sig = None
         self._state_ui()
         self._share_ui()
-        fixed = bool(((self.m.SETTINGS.get("android") or {}).get("fixed_window", True)))
-        self.apps_row.set_value("Fix teljes méret" if fixed else f"{len(self._visible_apps())} app")
-        if self.nav.current() == "alkalmazasok":
-            self._render_apps()
         return False
 
     def _op_busy(self):
@@ -215,9 +181,6 @@ class AndroidCategory:
     def _settings_ui(self):
         cfg = self.m.SETTINGS.get("android") or {}
         self.auto_row.set_active(bool(cfg.get("autostart", False)))
-        fixed = bool(cfg.get("fixed_window", True))
-        self.fixed_row.set_active(fixed)
-        self.apps_row.widget.set_sensitive(not fixed)
         sm = int(cfg.get("sleep_minutes", 10))
         self.sleep_choice.set_selected(sm if sm in dict(SLEEP_CHOICES) else None)
 
@@ -280,29 +243,6 @@ class AndroidCategory:
         self.page.set_status("A kezdőlap után magától elindul" if on
                              else "Csak kérésre indul (csempe vagy Indítás gomb)")
 
-    def _fixed_set(self, on):
-        on = bool(on)
-        self.m.SETTINGS.setdefault("android", {})["fixed_window"] = on
-        pth_settings.save(self.m.SETTINGS)
-        self.apps_row.widget.set_sensitive(not on)
-        self.apps_row.set_value("Fix teljes méret" if on else f"{len(self._visible_apps())} app")
-        self.page.set_status("Fix, teljes méretű Android-ablak bekapcsolva" if on
-                             else "Fix Android-ablak kikapcsolva (appankénti ablakmód)")
-        if hasattr(self.app, "sync_android_header"):
-            self.app.sync_android_header()
-        if os.environ.get("PTH_TEST"):
-            return
-
-        def work():
-            try:
-                import display as pth_display
-                pth_display.cmd_window_rules()
-                pth_android.sync_tune()
-            except Exception:  # noqa: BLE001
-                pass
-
-        threading.Thread(target=work, daemon=True).start()
-
     def _sleep_set(self, mins):
         self.m.SETTINGS.setdefault("android", {})["sleep_minutes"] = int(mins)
         pth_settings.save(self.m.SETTINGS)
@@ -310,82 +250,6 @@ class AndroidCategory:
             self.app.android_sleep.reset_activity()
         self.page.set_status("Az Android nem alszik el" if mins <= 0
                              else f"{mins} perc után elalszik")
-
-    # ------------------------------------------------------------------ alkalmazások
-    def _build_apps(self):
-        page = ds.Page("Alkalmazások")
-        self.apps_page = page
-        self.apps_plate = page.section("Ablakmód appanként")
-        page.note("Az Android appok egyetlen ablakban nyílnak. Álló módban 9:16-os, középre "
-                  "igazított ablakot kapnak, mellette látszik a kezdőlap. A váltás a futó "
-                  "appon is azonnal érvényes.")
-        return page.widget
-
-    def _visible_apps(self):
-        cfg = self.m.SETTINGS.get("android") or {}
-        keep = set(cfg.get("keep_enabled_apps") or [])
-        out = [a for a in self._apps
-               if a["package"] not in pth_android.HIDDEN_INTERNAL_PACKAGES
-               and not (a["package"] in pth_android.DEFAULT_DISABLED_MAP and a["package"] not in keep)]
-        known = {a["package"] for a in out}
-        for t in self.m.SETTINGS.get("tiles", []):
-            pkg = str(t.get("package") or "").strip()
-            if t.get("type") == "android" and pkg and pkg not in known:
-                out.append({"package": pkg, "name": str(t.get("name") or pkg), "icon": "",
-                            "no_display": False})
-                known.add(pkg)
-        out.sort(key=lambda a: (a.get("no_display", False), a["name"].lower()))
-        return out
-
-    def _render_apps(self):
-        apps = self._visible_apps()
-        modes = (self.m.SETTINGS.get("android") or {}).get("app_modes") or {}
-        sig = tuple((a["package"], a["name"], modes.get(a["package"], "landscape")) for a in apps)
-        if sig == self._apps_sig:
-            return
-        self._apps_sig = sig
-        ds.clear_box(self.apps_plate)
-        if not apps:
-            self.apps_plate.append(ds.Row("Még nincs felismert Android app",
-                                          "Indítsd el egyszer az Androidot").widget)
-            return
-        for a in apps:
-            pkg = a["package"]
-            info = {"icon": a.get("icon") or "", "gicon": self._gicons.get(pkg)}
-            ch = ds.Choice(MODES, modes.get(pkg, "landscape"),
-                           lambda mode, p=pkg, n=a["name"]: self._set_mode(p, n, mode))
-            ch.widget.add_css_class("is-compact")
-            row = ds.Row(a["name"], pkg, trailing=ch.widget,
-                         leading=android_icon(info, ds.dp(36)))
-            self.apps_plate.append(row.widget)
-
-    def _set_mode(self, pkg, name, mode):
-        cfg = self.m.SETTINGS.setdefault("android", {})
-        modes = cfg.setdefault("app_modes", {})
-        if mode == "landscape":
-            modes.pop(pkg, None)
-        else:
-            modes[pkg] = "portrait"
-        pth_settings.save(self.m.SETTINGS)
-        mode_hu = "álló (telefon, 9:16)" if mode == "portrait" else "fekvő (teljes)"
-        self.apps_page.set_status(f"{name}: {mode_hu}, indításkor érvényes")
-        if os.environ.get("PTH_TEST"):
-            return
-
-        def work():
-            st = pth_android.detailed_status()
-            if st not in ("running", "frozen") or not pth_android.waydroid_window_id():
-                return
-            if st == "frozen":
-                act = str(pth_android.get_runtime_state().get("package") or "").strip()
-            else:
-                act = pth_android.active_android_package()
-            if act == pkg:
-                ok = pth_android.apply_app_window(pkg, mode=mode)
-                if ok:
-                    GLib.idle_add(lambda: (self.apps_page.set_status(
-                        f"{name}: {mode_hu}, azonnal érvényes"), False)[1])
-        threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------------ gyári appok
     def _build_factory(self):
@@ -427,7 +291,6 @@ class AndroidCategory:
         cfg["keep_enabled_apps"] = keep
         pth_settings.save(self.m.SETTINGS)
         self._factory_summary()
-        self._apps_sig = None
         self.factory_page.set_busy(True, f"{label} {'bekapcsolása' if on else 'letiltása'}…")
         test = bool(os.environ.get("PTH_TEST"))
 

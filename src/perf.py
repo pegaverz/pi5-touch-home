@@ -118,7 +118,7 @@ def run_benchmark(app, timings):
     pages = [
         "settings", "ds:megjelenes", "ds:kijelzo", "ds:kijelzo/felbontas", "ds:hang",
         "ds:halozat", "ds:halozat/wifi", "ds:halozat/bluetooth", "ds:kezdolap",
-        "ds:android", "ds:android/alkalmazasok", "ds:android/gyari",
+        "ds:android", "ds:android/gyari",
         "ds:szolgaltatasok", "ds:szolgaltatasok/bemondasok", "ds:szolgaltatasok/smb",
         "ds:szolgaltatasok/vnc", "ds:szolgaltatasok/ssh",
         "ds:hely_ido", "ds:hely_ido/hely", "ds:hely_ido/idozona",

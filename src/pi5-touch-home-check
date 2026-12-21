@@ -201,7 +201,6 @@ REQ_FILES=(
     "$APP/icons/nav_keyboard.svg"
     "$APP/icons/nav_close.svg"
     "$APP/icons/nav_quick.svg"
-    "$APP/icons/nav_rotate.svg"
     "$APP/icons/win_fullscreen.svg"
     "$APP/icons/win_half.svg"
     "$APP/icons/win_max.svg"

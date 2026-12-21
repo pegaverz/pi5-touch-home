@@ -157,8 +157,6 @@ def defaults(fw_path=None):
         "android": {
             "autostart": False,
             "sleep_minutes": 10,
-            "fixed_window": True,
-            "app_modes": {},
             "keep_enabled_apps": [],
         },
         "tiles": copy.deepcopy(DEFAULT_TILES),
@@ -273,18 +271,9 @@ def _merge(base, data):
     if isinstance(and_cfg, dict):
         if isinstance(and_cfg.get("autostart"), bool):
             out["android"]["autostart"] = and_cfg["autostart"]
-        if isinstance(and_cfg.get("fixed_window"), bool):
-            out["android"]["fixed_window"] = and_cfg["fixed_window"]
         sm = and_cfg.get("sleep_minutes")
         if isinstance(sm, int) and not isinstance(sm, bool) and sm in ANDROID_SLEEP_OPTIONS:
             out["android"]["sleep_minutes"] = sm
-        am = and_cfg.get("app_modes")
-        if isinstance(am, dict):
-            cleaned_modes = {}
-            for k, v in am.items():
-                if isinstance(k, str) and valid_package(k.strip()) and v in ("landscape", "portrait"):
-                    cleaned_modes[k.strip()] = v
-            out["android"]["app_modes"] = cleaned_modes
         ke = and_cfg.get("keep_enabled_apps")
         if isinstance(ke, list):
             seen = set()

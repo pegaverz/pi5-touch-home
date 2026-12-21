@@ -783,7 +783,7 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
     <item label="Teljes méret">
       <action name="If">
         <query identifier="waydroid*" />
-        <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py apply landscape" /></then>
+        <then><action name="None" /></then>
         <else><action name="Maximize" /></else>
       </action>
     </item>
@@ -882,7 +882,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <mousebind button="Left" action="DoubleClick">
         <action name="If">
           <query identifier="waydroid*" />
-          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py title-double-click" /></then>
+          <then><action name="None" /></then>
           <else><action name="ToggleMaximize" /></else>
         </action>
       </mousebind>
@@ -925,7 +925,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <mousebind button="Left" action="Click">
         <action name="If">
           <query identifier="waydroid*" />
-          <then><action name="Execute" command="python3 /opt/pi5-touch-home/android.py maximize-btn" /></then>
+          <then><action name="None" /></then>
           <else><action name="ToggleMaximize" /></else>
         </action>
       </mousebind>
@@ -994,7 +994,7 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "spacing": 0,
   "modules-left": ["custom/back", "custom/home", "custom/switcher", "custom/kb"],
   "modules-center": [],
-  "modules-right": ["custom/rotate", "custom/close", "custom/quick"],
+  "modules-right": ["custom/close", "custom/quick"],
 
   "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back --source waybar" },
@@ -1006,9 +1006,6 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
   "custom/kb":       { "format": "\u200b", "tooltip": false, "tooltip-format": "Billentyűzet",
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
-  "custom/rotate":   { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch rotate",
-                       "return-type": "json", "format": "{}", "tooltip": false,
-                       "on-click": "python3 /opt/pi5-touch-home/android.py toggle-window" },
   "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
                        "return-type": "json", "format": "{}", "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/nav.py close --source waybar" },
