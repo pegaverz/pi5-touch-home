@@ -976,6 +976,10 @@ android_media_scan_worker() {
 
 android_mount_library() {
     local u="$1" uh="$2" uid_u gid_u rc st pre_vis=0 _vtry vis_ok=0
+    if [ -f "$STATE/android-deleting" ]; then
+        echo "android-mount: az Android törlése folyamatban van" >&2
+        return 75
+    fi
     uid_u="$(id -u "$u")" || return 1
     gid_u="$(id -g "$u")" || return 1
     if [ ! -f "$LIB_MOUNT_HELPER" ] || [ -L "$LIB_MOUNT_HELPER" ]; then
@@ -1496,6 +1500,10 @@ android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
     case "$act" in launch|launch-keep|apply|close|close-only|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    if [ -f "$STATE/android-deleting" ] && [ "$act" != "close" ] && [ "$act" != "close-only" ]; then
+        echo "android-window: az Android törlése folyamatban van" >&2
+        return 75
+    fi
     if [ "$act" = "launch" ] || [ "$act" = "launch-keep" ] || [ "$act" = "apply" ]; then
         # „Waydroid” = a teljes Android-ablak (csak ablakmód-váltáshoz)
         valid_pkg "$pkg" || { [ "$act" = apply ] && [ "$pkg" = Waydroid ]; } ||
@@ -3116,6 +3124,7 @@ app-update-recover)
     ;;
 android-tune|waydroid-tune)
     [ "$#" -le 2 ] || exit 64
+    [ -f "$STATE/android-deleting" ] && { echo "android-tune: az Android törlése folyamatban van" >&2; exit 75; }
     android_tune_run "${2:-}"
     ;;
 android-window)
@@ -3218,6 +3227,116 @@ android-library-probe)
     U_MNT="$(resolve_target_user "${2:-}")" || exit $?
     UH_MNT="$(ssh_user_home "$U_MNT")" || exit $?
     android_probe_library "$U_MNT" "$UH_MNT"
+    ;;
+android-init-start)
+    [ "$#" -le 2 ] || { echo "használat: pi5-touch-home-root android-init-start [USER]" >&2; exit 64; }
+    [ "$(id -u)" -eq 0 ] || exit 1
+    [ -f "$STATE/android-deleting" ] && { echo "az Android törlése még folyamatban van" >&2; exit 75; }
+    U_AI="$(resolve_target_user "${2:-}")" || exit $?
+    UH_AI="$(ssh_user_home "$U_AI")" || exit $?
+    [ -f "$APP_DIR/android-init-once.sh" ] && [ -f "$APP_DIR/android_setup.py" ] || {
+        echo "hiányzik az Android-telepítő modul" >&2; exit 2;
+    }
+    install -d -m 755 "$STATE"
+    rm -f "$STATE/android-disabled" "$STATE/android-init-cancel"
+    printf '%s\n' "$U_AI" | atomic_put "$STATE/android-init-pending" 644 || exit 2
+    if command -v "$SYSRUN" >/dev/null 2>&1; then
+        "$SYSCTL" stop pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
+        "$SYSCTL" reset-failed pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
+        "$SYSRUN" --unit=pi5-touch-home-android-init-manual --collect \
+            --property=Type=exec --property=Restart=no \
+            /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 || {
+                nohup /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 </dev/null &
+            }
+    else
+        nohup /bin/bash "$APP_DIR/android-init-once.sh" >/dev/null 2>&1 </dev/null &
+    fi
+    echo "started"
+    ;;
+android-init-cancel)
+    [ "$#" -eq 1 ] || { echo "használat: pi5-touch-home-root android-init-cancel" >&2; exit 64; }
+    [ "$(id -u)" -eq 0 ] || exit 1
+    install -d -m 755 "$STATE"
+    : > "$STATE/android-init-cancel"
+    chmod 644 "$STATE/android-init-cancel"
+    rm -f "$STATE/android-init-pending"
+    pkill -TERM -f "$APP_DIR/android_setup.py download" 2>/dev/null || true
+    "$SYSCTL" stop pi5-touch-home-android-init.service >/dev/null 2>&1 || true
+    "$SYSCTL" stop pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
+    if [ -f "$APP_DIR/android_setup.py" ]; then
+        python3 - "$APP_DIR" "$STATE/android-init.status" <<'PY' >/dev/null 2>&1 || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import android_setup
+android_setup.write_status("cancelled", step="", error_code="cancelled", status_path=sys.argv[2])
+PY
+    fi
+    echo "cancelled"
+    ;;
+android-delete-estimate)
+    [ "$#" -le 2 ] || { echo "használat: pi5-touch-home-root android-delete-estimate [USER]" >&2; exit 64; }
+    U_AD="$(resolve_target_user "${2:-}")" || exit $?
+    UH_AD="$(ssh_user_home "$U_AD")" || exit $?
+    if [ ! -f "$APP_DIR/android_setup.py" ] || [ -L "$APP_DIR/android_setup.py" ]; then
+        echo "0"; exit 0
+    fi
+    python3 "$APP_DIR/android_setup.py" estimate "$UH_AD"
+    ;;
+android-delete)
+    [ "$#" -le 2 ] || { echo "használat: pi5-touch-home-root android-delete [USER]" >&2; exit 64; }
+    [ "$(id -u)" -eq 0 ] || exit 1
+    U_AD="$(resolve_target_user "${2:-}")" || exit $?
+    UH_AD="$(ssh_user_home "$U_AD")" || exit $?
+    if [ ! -f "$APP_DIR/android_setup.py" ] || [ -L "$APP_DIR/android_setup.py" ]; then
+        echo "hiányzik a biztonságos Android-törlő segéd" >&2; exit 2
+    fi
+    wd_lock 30 || { echo "az Android épp foglalt – próbáld újra pillanatok múlva" >&2; exit 75; }
+    install -d -m 755 "$STATE"
+    date '+%F %T' | atomic_put "$STATE/android-deleting" 644 || exit 2
+    python3 - "$APP_DIR" "$STATE/android-init.status" <<'PY' >/dev/null 2>&1 || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import android_setup
+android_setup.write_status("deleting", step="deleting", message="Android törlése…", status_path=sys.argv[2])
+PY
+    # 1. Futó letöltés / telepítő leállítása
+    : > "$STATE/android-init-cancel"
+    rm -f "$STATE/android-init-pending"
+    pkill -TERM -f "$APP_DIR/android_setup.py download" 2>/dev/null || true
+    "$SYSCTL" stop pi5-touch-home-android-init.service >/dev/null 2>&1 || true
+    "$SYSCTL" stop pi5-touch-home-android-init-manual.service >/dev/null 2>&1 || true
+    "$SYSCTL" disable pi5-touch-home-android-init.service >/dev/null 2>&1 || true
+    sleep 1
+    # 2. Android munkamenet és konténer leállítása
+    android_input_daemon_stop "$U_AD" || true
+    android_media_scan_stop || true
+    as_user "$U_AD" env WAYDROID_DIR=/var/lib/waydroid waydroid session stop >/dev/null 2>&1 || true
+    if [ "$(android_lxc_state)" = "FROZEN" ]; then
+        timeout -k 3 10 lxc-unfreeze -P /var/lib/waydroid/lxc -n waydroid >/dev/null 2>&1 || true
+    fi
+    timeout -k 3 15 waydroid container stop >/dev/null 2>&1 || true
+    "$SYSCTL" stop waydroid-container.service >/dev/null 2>&1 || true
+    # 3. Könyvtár biztonságos leválasztása (MNT_DETACH / umount -l NÉLKÜL!)
+    android_umount_library "$U_AD" "$UH_AD" >/dev/null 2>&1 || true
+    # 4. Fail-closed csatolás-ellenőrzés + symlink-védett törlés
+    if DEL_OUT="$(python3 "$APP_DIR/android_setup.py" delete "$UH_AD" "$UH_AD/Könyvtár" 2>&1)"; then
+        rm -f "$STATE/android-deleting"
+        rm -f /etc/systemd/system/pi5-touch-home-android-init.service
+        "$SYSCTL" daemon-reload >/dev/null 2>&1 || true
+        echo "$DEL_OUT"
+        exit 0
+    else
+        # Csatolás maradt vagy hiba: a jelzőt levesszük, hogy a hiba látszódjon, de SEMMIT nem töröltünk!
+        rm -f "$STATE/android-deleting"
+        python3 - "$APP_DIR" "$STATE/android-init.status" "$DEL_OUT" <<'PY' >/dev/null 2>&1 || true
+import sys
+sys.path.insert(0, sys.argv[1])
+import android_setup
+android_setup.write_status("failed", step="", error_code="mount_busy", message=sys.argv[3].strip(), status_path=sys.argv[2])
+PY
+        echo "$DEL_OUT" >&2
+        exit 2
+    fi
     ;;
 android-app-enable|android-app-disable)
     [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 64
@@ -3510,7 +3629,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac
