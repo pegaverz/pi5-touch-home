@@ -1197,9 +1197,14 @@ def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_afte
             wins = []
         wd = None
         if aid:
-            wd = next((w for w in wins if str(w.get("app_id") or "").strip().lower() == aid.lower()
+            aid_l = aid.lower()
+            wd = next((w for w in wins if str(w.get("app_id") or "").strip().lower() == aid_l
                        and not w.get("minimized")), None)
-        if wd is None:
+            if wd is None:
+                # Egyablakos általános "Waydroid" ablak csak tartalékként fogadható el
+                wd = next((w for w in wins if str(w.get("app_id") or "").strip().lower() == "waydroid"
+                           and not w.get("minimized")), None)
+        else:
             wd = next((w for w in wins if pth_toplevels.is_android_app_id(w.get("app_id"))
                        and not w.get("minimized")), None)
         if wd is None:
@@ -1209,7 +1214,7 @@ def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_afte
             return True
         cur_aid = str(wd.get("app_id") or "").strip()
         sz = pth_toplevels.query_toplevel_size(app_id=cur_aid, timeout=0.25)
-        if sz is None:
+        if sz is None and not aid:
             sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
         if sz is not None and abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
             return True
