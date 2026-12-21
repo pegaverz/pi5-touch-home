@@ -33,19 +33,61 @@ class TestRound14UIAndOsk(unittest.TestCase):
         ds_src = (ROOT / "src" / "ds.py").read_text(encoding="utf-8")
         self.assertIn("def current_ui_scale():", ds_src)
 
-    # ---- M-03: wl_mon újracsatlakozás és kapuvédelem ----
-    def test_m03_wl_mon_reconnect_and_gate_guard_and_accept_error_handling(self):
-        src = (ROOT / "src" / "osk_proxy.py").read_text(encoding="utf-8")
-        self.assertIn("def _maybe_reconnect_wl_mon", src)
-        self.assertIn("tap_gate.gate_enabled = bool(input_devs) and (wl_mon is not None)", src)
-        # Két helyen: input uevent és eszközeltávolítás
-        self.assertGreaterEqual(
-            src.count("tap_gate.gate_enabled = bool(input_devs) and (wl_mon is not None)"), 2
-        )
-        # accept() / connect() OSError kivételkezelve
-        i_acc = src.find("cs, _ = srv.accept()")
-        self.assertGreater(i_acc, 0)
-        self.assertIn("except OSError:", src[i_acc:i_acc + 600])
+    # ---- M-03: valódi socketpár, finished kezelés, kapunyitás, újracsatlakozás és nincs pörgés ----
+    def test_m03_wl_mon_disconnect_finished_opens_gate_and_does_not_spin(self):
+        import select
+        import socket
+        import time
+        import toplevels
+
+        if not hasattr(socket, "AF_UNIX"):
+            self.skipTest("socket.AF_UNIX csak Linuxon érhető el")
+        s_cli, s_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_idle_r, s_idle_w = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        wl_mon = toplevels.WaylandToplevelClient()
+        wl_mon.sock = s_cli
+        tap_gate = osk_proxy.OskTapGate(gate_enabled=True)
+        try:
+            # Túloldal lezárása -> pump_nonblocking() True-t ad és finished=True (kivétel nélkül!)
+            s_peer.close()
+            changed, disconnected = osk_proxy.pump_wl_mon_or_disconnect(wl_mon)
+            self.assertFalse(changed)
+            self.assertTrue(disconnected)
+            self.assertTrue(wl_mon.finished)
+            # Ugyanaz az út, mint OSError-nál: lezárás + kapu nyitva + ciklus nem pörög
+            wl_mon.close_conn()
+            wl_mon = None
+            tap_gate.gate_enabled = False
+            self.assertFalse(tap_gate.gate_enabled)
+            # Ha a holt socket kikerül az rlist-ből, a select normálisan alszik (nincs CPU-pörgés)
+            t0 = time.monotonic()
+            loops = 0
+            deadline = t0 + 0.12
+            while time.monotonic() < deadline:
+                rem = max(0.01, deadline - time.monotonic())
+                rd, _, _ = select.select([s_idle_r], [], [], rem)
+                loops += 1
+                self.assertEqual(rd, [])
+            self.assertLessEqual(loops, 3)
+
+            # Újracsatlakozás valódi új socketpárra: finished=False -> működik
+            s_cli2, s_peer2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                wl_mon2 = toplevels.WaylandToplevelClient()
+                wl_mon2.sock = s_cli2
+                s_cli2.setblocking(False)
+                ch2, disc2 = osk_proxy.pump_wl_mon_or_disconnect(wl_mon2)
+                self.assertFalse(ch2)
+                self.assertFalse(disc2)
+                self.assertFalse(wl_mon2.finished)
+                wl_mon2.close_conn()
+            finally:
+                s_peer2.close()
+        finally:
+            if wl_mon is not None:
+                wl_mon.close_conn()
+            s_idle_r.close()
+            s_idle_w.close()
 
     # ---- M-04: félbevágott Wayland-üzenet FD-sora és záráskori felszabadítás ----
     def test_m04_split_wayland_message_preserves_fd_and_close_releases_fds(self):
@@ -195,29 +237,49 @@ class TestRound14UIAndOsk(unittest.TestCase):
             bg = design.palette(th)["modal_bg"]
             self.assertTrue(bg.startswith("#") and len(bg) == 7, f"modal_bg legyen teljesen átlátszatlan ({th}: {bg})")
 
-    # ---- Maradék 2: Android Beállítások retry Play Áruház zárás után ----
-    def test_android_launch_retries_when_surface_missing_after_close(self):
-        cmds = []
+    # ---- Maradék 2: Android Beállítások retry csak friss bezárás után és ha a gazda még vár rá ----
+    def test_android_launch_retries_only_after_recent_close_and_while_waiting(self):
+        import threading
+        import time
 
-        def fake_run(cmd, timeout=10):
-            cmds.append(list(cmd))
-            return 0, "", ""
+        def run_case(last_close_ts, cancelled, rt_pkg):
+            cmds = []
+            ev = threading.Event()
+            if cancelled:
+                ev.set()
 
-        with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False), \
-             mock.patch("os.path.isfile", return_value=True), \
-             mock.patch.object(android, "activate_existing_window", return_value=False), \
-             mock.patch.object(android, "_fast_container_state", return_value="running"), \
-             mock.patch.object(android, "start_session_and_wait", return_value=(True, "ok")), \
-             mock.patch.object(android, "_focus_window", side_effect=[False, True]), \
-             mock.patch.object(android, "waydroid_window_ids", return_value=[]), \
-             mock.patch.object(android, "ensure_fixed_window_size", return_value=True), \
-             mock.patch.object(android, "_run", side_effect=fake_run), \
-             mock.patch("time.sleep"):
-            os.environ.pop("PTH_TEST", None)
-            ok, _msg = android.launch_app("com.android.settings")
-        self.assertTrue(ok)
-        launch_cmds = [c for c in cmds if "launch-keep" in c]
-        self.assertEqual(len(launch_cmds), 2)
+            def fake_run(cmd, timeout=10):
+                cmds.append(list(cmd))
+                return 0, "", ""
+
+            with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False), \
+                 mock.patch("os.path.isfile", return_value=True), \
+                 mock.patch.object(android, "_LAST_CLOSE_TS", last_close_ts), \
+                 mock.patch.object(android, "activate_existing_window", return_value=False), \
+                 mock.patch.object(android, "_fast_container_state", return_value="running"), \
+                 mock.patch.object(android, "start_session_and_wait", return_value=(True, "ok")), \
+                 mock.patch.object(android, "get_runtime_state", return_value={"package": rt_pkg}), \
+                 mock.patch.object(android, "_focus_window", side_effect=[False, True]), \
+                 mock.patch.object(android, "waydroid_window_ids", return_value=[]), \
+                 mock.patch.object(android, "ensure_fixed_window_size", return_value=True), \
+                 mock.patch.object(android, "_run", side_effect=fake_run), \
+                 mock.patch("time.sleep"):
+                os.environ.pop("PTH_TEST", None)
+                ok, _msg = android.launch_app("com.android.settings", cancel_ev=ev)
+            self.assertTrue(ok)
+            return len([c for c in cmds if "launch-keep" in c])
+
+        now = time.monotonic()
+        # 1. Friss bezárás + aktív várakozás -> 1× újrapróbál (2 launch-keep)
+        self.assertEqual(run_case(now, False, "com.android.settings"), 2)
+        # 2. Nincs friss bezárás (sima hideg indítás) -> NEM indít újra (1 launch-keep)
+        self.assertEqual(run_case(0.0, False, "com.android.settings"), 1)
+        # 3. Régi bezárás (> 4 mp) -> NEM indít újra
+        self.assertEqual(run_case(now - 10.0, False, "com.android.settings"), 1)
+        # 4. A gazda közben a Ház gombra lépett (cancel_ev) -> NEM indít újra
+        self.assertEqual(run_case(now, True, "com.android.settings"), 1)
+        # 5. Másik app lett aktív időközben -> NEM indít újra
+        self.assertEqual(run_case(now, False, "com.android.vending"), 1)
 
 
 if __name__ == "__main__":

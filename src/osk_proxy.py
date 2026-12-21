@@ -1957,6 +1957,21 @@ def _dbus_set_osk_async(visible):
     threading.Thread(target=_run, daemon=True).start()
 
 
+def pump_wl_mon_or_disconnect(wl_mon):
+    """Beolvassa a wl_mon Wayland-eseményeit.
+    Visszaadja: (changed, disconnected). A lezárt kapcsolat (finished=True)
+    és az OSError kivétel ugyanarra a lecsatlakozási útra megy."""
+    if getattr(wl_mon, "finished", False):
+        return False, True
+    try:
+        changed = wl_mon.pump_nonblocking()
+        if getattr(wl_mon, "finished", False):
+            return False, True
+        return bool(changed), False
+    except OSError:
+        return False, True
+
+
 def run_proxy():
     real_disp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
     rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -2023,6 +2038,8 @@ def run_proxy():
         try:
             c = pth_toplevels.WaylandToplevelClient()
             c.connect(timeout=1.0)
+            if getattr(c, "finished", False):
+                raise OSError("wl_mon finished during connect")
             wl_mon = c
             wl_retry_delay = 0.5
             wl_retry_after = 0.0
@@ -2187,19 +2204,19 @@ def run_proxy():
                             pth_event_log.log_event("osk", "gate", "osk_proxy", action="allow", reason="manual_btn")
                         _dbus_set_osk_async(True)
 
-            if wl_mon is not None and wl_mon.sock in rd:
-                try:
-                    if wl_mon.pump_nonblocking():
-                        _sync_active_win()
-                        for s in sessions:
-                            if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
-                                s.avoider.check_deferred_restore()
-                except OSError:
+            if wl_mon is not None and (getattr(wl_mon, "finished", False) or wl_mon.sock in rd):
+                changed, disconnected = pump_wl_mon_or_disconnect(wl_mon)
+                if disconnected:
                     wl_mon.close_conn()
                     wl_mon = None
                     wl_retry_after = time.monotonic() + wl_retry_delay
                     wl_retry_delay = min(10.0, wl_retry_delay * 2.0)
                     tap_gate.gate_enabled = False
+                elif changed:
+                    _sync_active_win()
+                    for s in sessions:
+                        if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
+                            s.avoider.check_deferred_restore()
 
             if uevent_sock is not None and uevent_sock in rd:
                 saw_input = False

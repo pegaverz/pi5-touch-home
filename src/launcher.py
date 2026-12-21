@@ -2663,7 +2663,7 @@ class Launcher(Gtk.Application):
                 if mode == "resume":
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
-                        ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
+                        ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
@@ -2685,7 +2685,7 @@ class Launcher(Gtk.Application):
                     st_before = pth_android._fast_container_state()
                     if st_before == "stopped" and splash is not None and sgen is not None:
                         GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 110.0), False)[1])
-                    ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
+                    ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)

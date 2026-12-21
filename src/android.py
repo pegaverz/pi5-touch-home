@@ -50,6 +50,8 @@ TUNE_TIMEOUT = 75
 # Egy ablak- / app- / fagyasztás-művelet a root segédben: zárra várás (max. 25 mp) + néhány
 # időkorlátos lxc hívás. A sudo-t nem öljük meg, amíg a root oldal még dolgozhat.
 ROOT_LXC_TIMEOUT = 50
+_LAST_CLOSE_TS = 0.0
+_RECENT_CLOSE_RETRY_WINDOW_S = 4.0
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
 # A Play Áruház, Google Play szolgáltatások (gms, gsf), WebView, Beállítások és Fájlok megmarad.
@@ -1499,6 +1501,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
         return True
     if _fast_container_state() != "running":
         return True
+    global _LAST_CLOSE_TS
+    _LAST_CLOSE_TS = time.monotonic()
     rc, _, _ = _run(
         ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
         timeout=ROOT_LXC_TIMEOUT,
@@ -2057,7 +2061,7 @@ def _is_session_broken_error(text):
     ))
 
 
-def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
+def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
     """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot."""
     pkg = str(pkg or "").strip()
     if not pkg:
@@ -2099,19 +2103,34 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
-            focused = _focus_window(pkg, wait_s=1.2, exact_pkg=False)
+            recently_closed = (
+                _LAST_CLOSE_TS > 0.0
+                and (time.monotonic() - _LAST_CLOSE_TS) < _RECENT_CLOSE_RETRY_WINDOW_S
+            )
+            focused = _focus_window(pkg, wait_s=1.2 if recently_closed else 0.6, exact_pkg=False)
+
+            def _still_waiting():
+                if cancel_ev is not None and cancel_ev.is_set():
+                    return False
+                rt_pkg = str((get_runtime_state() or {}).get("package") or "").strip()
+                return rt_pkg == pkg
+
             # Play Áruház bezárása után azonnal indított appnál a korábbi felület bontása
-            # elnyelheti az első am start-ot: ha nincs látható Android-ablak, 1× újraindítjuk.
+            # elnyelheti az első am start-ot: csak akkor próbáljuk újra 1×, ha valóban most
+            # zárult be Android-app és a gazda még mindig erre az appra vár.
             if (
                 use_helper
+                and recently_closed
                 and not focused
+                and _still_waiting()
                 and not os.environ.get("PTH_TEST")
                 and os.environ.get("WAYLAND_DISPLAY")
                 and not waydroid_window_ids()
             ):
                 time.sleep(0.35)
-                _run(cmd, ROOT_LXC_TIMEOUT)
-                _focus_window(pkg, wait_s=1.8, exact_pkg=False)
+                if _still_waiting() and not waydroid_window_ids():
+                    _run(cmd, ROOT_LXC_TIMEOUT)
+                    _focus_window(pkg, wait_s=1.8, exact_pkg=False)
             ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
             pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"
