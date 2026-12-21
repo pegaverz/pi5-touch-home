@@ -646,6 +646,7 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 .ds .ds-card-x { min-width: 38px; min-height: 38px; border-radius: 999px; padding: 0; border: none;
     box-shadow: none; }
 .ds .ds-card-preview { border-radius: 12px; border: 1px solid transparent; }
+.ds .ds-pair-div { min-width: 6px; border-radius: 3px; }
 .ds .ds-card-body { border-radius: 12px; padding: 0; }
 .ds .ds-card-fallback { border-radius: 12px; }
 .ds .ds-btn.is-secondary { min-height: 38px; padding: 6px 16px; border-radius: 999px;
@@ -897,6 +898,7 @@ COLORS = """
 {T} .ds-card-x {{ background: {fill}; color: {dim}; }}
 {T} .ds-card-x:active {{ background: {fill_press}; color: {fg}; }}
 {T} .ds-card-preview {{ border-color: {modal_border}; background: {sheet}; }}
+{T} .ds-pair-div {{ background: {wm_bg}; }}
 {T} .ds-card-fallback {{ background: linear-gradient(145deg, {sheet}, {fill}); }}
 {T} .ds-card-body.is-ask {{ background: {sheet}; }}
 {T} progressbar.ds-ram-bar trough {{ background: {fill}; }}

@@ -17,6 +17,7 @@ import event_log as pth_event_log
 import running_apps as pth_running
 import settings as pth_settings
 import toplevels as pth_toplevels
+import window_pairs as pth_pairs
 import window_thumbs as pth_thumbs
 
 try:
@@ -393,6 +394,7 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
         )
         out.append({
             "id": w.get("id"),
+            "identifier": str(w.get("identifier") or ""),
             "app_id": aid,
             "android_pkg": resolve_android_package(aid, android_active_pkg),
             "title": display_title,
@@ -486,6 +488,8 @@ class AppSwitcher:
     CARD_W_DP = 494
     PREVIEW_W_DP = 464
     PREVIEW_H_DP = 261
+    PAIR_CARD_W_DP = 680
+    PAIR_PREVIEW_W_DP = 650
 
     def __init__(self, launcher):
         self.app = launcher
@@ -841,8 +845,8 @@ class AppSwitcher:
         for e in entries:
             if gen != self._load_gen or not self.visible:
                 return
-            if e.get("loading"):
-                # Éppen töltődik: töltőképernyőről nem készül pillanatkép
+            if e.get("loading") or e.get("is_pair"):
+                # Töltődő vagy összevont pár kártya: a tagok képei külön frissülnek
                 continue
             k = pth_thumbs.entry_thumb_key(e)
             if not k:
@@ -946,11 +950,13 @@ class AppSwitcher:
             else None
         )
         entries = merge_loading_entry(entries, loading)
+        cards = pth_pairs.group_switcher_entries(entries, pth_pairs.load_pairs())
         self._clear_plate()
         self.ram_lbl.set_label(ram["label"] if ram else "RAM: –")
         self.ram_bar.set_fraction(ram["frac"] if ram else 0.0)
-        n = len(entries)
-        self.count_lbl.set_label(str(n))
+        n = len(cards)
+        total_apps = pth_pairs.total_app_count(cards)
+        self.count_lbl.set_label(str(total_apps))
         align = Gtk.Align.CENTER if n <= 2 else Gtk.Align.START
         self.row_wrap.set_halign(align)
         self.plate.set_halign(align)
@@ -959,11 +965,165 @@ class AppSwitcher:
             adj.set_value(0.0)
         self.scroll.set_visible(n > 0)
         self.hint_lbl.set_visible(n > 0)
-        self.close_all.widget.set_visible(n > 1)
+        self.close_all.widget.set_visible(total_apps > 1)
         self.empty_box.set_visible(n == 0)
-        for e in entries:
-            self.plate.append(self._build_card(e))
+        for e in cards:
+            self.plate.append(self._build_pair_card(e) if e.get("is_pair") else self._build_card(e))
         return False
+
+    def _build_pair_card(self, e):
+        """Széles kártya két párba állított ablaknak (valódi arányú két előnézet, Szétválasztás / Bezárás)."""
+        dp = pth_ds.dp
+        theme = self.app.current_ds_theme()
+        accent = (self.app.settings_dict().get("display") or {}).get("accent")
+        pal = pth_design.palette(theme, accent)
+        le = e["left_entry"]
+        re_ = e["right_entry"]
+        ratio = pth_pairs.valid_ratio(e.get("ratio", 0.5))
+        pct_l = int(round(ratio * 100))
+        pct_r = 100 - pct_l
+
+        card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=dp(8),
+            css_classes=["ds-card", "is-pair"] + (["is-active"] if e["active"] else []),
+            width_request=dp(self.PAIR_CARD_W_DP),
+        )
+
+        # Fejléc: mindkét ikon és név + arány címke + sarok X
+        head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER, css_classes=["ds-card-head"])
+        head.append(self._resolve_icon_widget(le, 30))
+        head.append(self._resolve_icon_widget(re_, 30))
+
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2), hexpand=True, valign=Gtk.Align.CENTER)
+        title_row = Gtk.Box(spacing=dp(6), hexpand=True, valign=Gtk.Align.CENTER)
+        if e["active"]:
+            dot = Gtk.Box(css_classes=["ds-card-dot"], valign=Gtk.Align.CENTER)
+            title_row.append(dot)
+        t_lbl = pth_ds.label(e["title"], ("ds-card-title",), xalign=0.0)
+        t_lbl.set_hexpand(True)
+        title_row.append(t_lbl)
+        txt.append(title_row)
+
+        meta_row = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
+        meta_row.append(pth_ds.label(f"Osztott nézet • {pct_l} / {pct_r}", ("ds-card-tag",), xalign=0.0, ellipsize=False))
+        if e["active"]:
+            meta_row.append(pth_ds.label("Előtérben", ("ds-card-sub",), xalign=0.0, ellipsize=False))
+        txt.append(meta_row)
+        head.append(txt)
+
+        x_btn = Gtk.Button(css_classes=["ds-card-x"], valign=Gtk.Align.CENTER)
+        x_btn.set_can_focus(False)
+        x_ic = pth_ds.Icon("nav_close", size_dp=18)
+        x_ic.set_color(pal["dim"])
+        self._card_x_icons.append(x_ic)
+        x_btn.set_child(x_ic.widget)
+        x_btn.connect("clicked", lambda *_a, ent=e, c=card: self._on_close_entry(ent, card=c))
+        head.append(x_btn)
+        card.append(head)
+
+        # Valódi arányú két előnézet egymás mellett, közötte vékony elválasztó
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        preview = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=0,
+            css_classes=["ds-card-preview"],
+            width_request=dp(self.PAIR_PREVIEW_W_DP),
+            height_request=dp(self.PREVIEW_H_DP),
+        )
+        preview.set_overflow(Gtk.Overflow.HIDDEN)
+        div_px = max(4, dp(8))
+        avail_px = max(80, dp(self.PAIR_PREVIEW_W_DP) - div_px)
+        lw_px = max(40, int(round(avail_px * ratio)))
+        rw_px = max(40, avail_px - lw_px)
+
+        left_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=lw_px, height_request=dp(self.PREVIEW_H_DP))
+        left_box.set_overflow(Gtk.Overflow.HIDDEN)
+        lk = pth_thumbs.entry_thumb_key(le)
+        self._fill_preview_box(left_box, le, thumb_path=(pth_thumbs.get_thumb_path(lk) if lk else None))
+        preview.append(left_box)
+
+        div = Gtk.Box(css_classes=["ds-pair-div"], width_request=div_px, vexpand=True)
+        preview.append(div)
+
+        right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=rw_px, height_request=dp(self.PREVIEW_H_DP))
+        right_box.set_overflow(Gtk.Overflow.HIDDEN)
+        rk = pth_thumbs.entry_thumb_key(re_)
+        self._fill_preview_box(right_box, re_, thumb_path=(pth_thumbs.get_thumb_path(rk) if rk else None))
+        preview.append(right_box)
+        stack.add_named(preview, "card")
+
+        # Hosszú nyomás: pontosan két művelet (Szétválasztás, Bezárás — nincs Újraindítás)
+        ask = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=dp(12),
+            css_classes=["ds-card-body", "is-ask"],
+            width_request=dp(self.PAIR_PREVIEW_W_DP),
+            height_request=dp(self.PREVIEW_H_DP),
+            valign=Gtk.Align.FILL,
+        )
+        ask_lbl = pth_ds.label("Osztott pár műveletei", ("ds-card-title",), xalign=0.5, wrap=True, ellipsize=False)
+        ask_lbl.set_vexpand(True)
+        ask_lbl.set_valign(Gtk.Align.END)
+        ask.append(ask_lbl)
+        btns = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER, vexpand=True, valign=Gtk.Align.START)
+        btns.append(pth_ds.button("Szétválasztás", lambda ent=e: self._on_unpair(ent), kind="primary"))
+        btns.append(pth_ds.button("Bezárás", lambda ent=e, c=card: self._on_close_entry(ent, card=c), kind="danger"))
+        btns.append(pth_ds.button("Mégse", lambda st=stack: st.set_visible_child_name("card")))
+        ask.append(btns)
+        stack.add_named(ask, "ask")
+        stack.set_visible_child_name("card")
+        card.append(stack)
+
+        state = {"moved": False}
+        drag = Gtk.GestureDrag()
+
+        def on_update(_g, dx, dy):
+            if abs(dy) > dp(10) or abs(dx) > dp(10):
+                state["moved"] = True
+            if dy < 0 and abs(dy) > abs(dx):
+                _g.set_state(Gtk.EventSequenceState.CLAIMED)
+                card.set_opacity(max(0.25, 1.0 + dy / float(dp(220))))
+
+        def on_end(_g, dx, dy):
+            if dy < -dp(80) and abs(dy) > abs(dx):
+                self._on_close_entry(e, card=card)
+            else:
+                card.set_opacity(1.0)
+        drag.connect("drag-update", on_update)
+        drag.connect("drag-end", on_end)
+        preview.add_controller(drag)
+
+        tap = Gtk.GestureClick()
+        tap.connect("pressed", lambda *_: state.update(moved=False))
+        tap.connect("released", lambda *_: (
+            self._on_pick(e) if (not state["moved"] and stack.get_visible_child_name() == "card") else None
+        ))
+        preview.add_controller(tap)
+
+        lp = Gtk.GestureLongPress()
+        lp.connect("pressed", lambda *_: (state.update(moved=True), stack.set_visible_child_name("ask")))
+        preview.add_controller(lp)
+        return card
+
+    def _on_unpair(self, entry):
+        pid = str((entry or {}).get("pair_id") or "").strip()
+        if not pid:
+            return
+        pth_event_log.log_event("ui", "tap", "app_switcher", btn="unpair", pair_id=pid)
+        self._load_gen += 1
+        gen = self._load_gen
+        cfg_snap = copy.deepcopy(self.app.settings_dict())
+
+        def work():
+            pth_pairs.unpair(pid, maximize_both=True)
+            time.sleep(0.2)
+            ram, entries = collect_switcher_snapshot(cfg_snap)
+            ordered = pth_thumbs.sort_entries_mru(entries)
+            if GLib is not None:
+                GLib.idle_add(self._apply_populated, gen, ram, ordered)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _build_card(self, e):
         dp = pth_ds.dp
@@ -1109,6 +1269,8 @@ class AppSwitcher:
 
         def work():
             _ram, entries = collect_switcher_snapshot(cfg_snap)
+            pth_pairs.clear_all(delete_thumbs=True)
+            pth_pairs.request_splitter_detach(wait_s=0.35)
             for e in entries:
                 pkg = str(e.get("android_pkg") or "").strip()
                 if pkg:
@@ -1225,9 +1387,17 @@ class AppSwitcher:
         if entry.get("loading"):
             self.close()
             return
-        # Az éppen elöl futó app kártyája: csak bezárja az Appváltót, nincs indítókép vagy villanás.
+        # Az éppen elöl futó app / pár kártyája: csak bezárja az Appváltót, nincs indítókép vagy villanás.
         if entry.get("active") and not entry.get("minimized"):
             self.close()
+            return
+        if entry.get("is_pair"):
+            pid = str(entry.get("pair_id") or "").strip()
+            if pid and hasattr(self.app, "nav") and self.app.nav is not None:
+                self.app.nav.restore_pair_with_cover(pid, source="switcher")
+            elif pid:
+                threading.Thread(target=lambda p=pid: pth_pairs.restore_pair(p), daemon=True).start()
+            self.close(notify_nav=False, immediate=True)
             return
         k = pth_thumbs.entry_thumb_key(entry)
         if k:
@@ -1255,6 +1425,48 @@ class AppSwitcher:
         self.close(notify_nav=False, immediate=True)
 
     def _on_close_entry(self, entry, card=None):
+        if entry.get("is_pair"):
+            pid = str(entry.get("pair_id") or "").strip()
+            pth_event_log.log_event("ui", "tap", "app_switcher", btn="close_pair", pair_id=pid)
+            anim_on = self.backdrop is not None and not self.backdrop.has_css_class("no-anim")
+            if card is not None:
+                card.set_sensitive(False)
+                if anim_on:
+                    card.add_css_class("is-closing")
+                else:
+                    card.set_opacity(0.0)
+            if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+                pth_pairs.close_pair(pid)
+                GLib.timeout_add(140, lambda: (self._populate() if self.visible else None, False)[1])
+                return
+            cfg_snap = copy.deepcopy(self.app.settings_dict())
+            self._load_gen += 1
+            gen = self._load_gen
+            t0 = time.monotonic()
+            min_wait_s = (pth_design.MOTION["card_close"] / 1000.0) if (anim_on and card is not None) else 0.14
+            if entry.get("active") and not entry.get("minimized") and hasattr(self.app, "nav") and self.app.nav is not None:
+                self.app.nav.commit_home_underneath(reason="switcher_close_pair_front")
+
+            def work_pair():
+                pth_pairs.close_pair(pid)
+                rem_s = min_wait_s - (time.monotonic() - t0)
+                if rem_s > 0.01:
+                    time.sleep(rem_s)
+                ram, entries = collect_switcher_snapshot(cfg_snap)
+                ordered = pth_thumbs.sort_entries_mru(entries)
+
+                def finish_pair():
+                    if not self.visible or gen != self._load_gen:
+                        return False
+                    if not ordered and hasattr(self.app, "nav") and self.app.nav is not None:
+                        self.app.nav.commit_home_underneath(reason="switcher_empty")
+                    self._apply_populated(gen, ram, ordered)
+                    return False
+
+                GLib.idle_add(finish_pair)
+
+            threading.Thread(target=work_pair, daemon=True).start()
+            return
         pth_event_log.log_event(
             "ui", "tap", "app_switcher", btn="close_card", screen="app_switcher",
             app_id=entry.get("app_id"), pkg=entry.get("android_pkg") or "",

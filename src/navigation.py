@@ -29,6 +29,7 @@ import android as pth_android
 import app_exit as pth_app_exit
 import event_log as pth_event_log
 import toplevels as pth_toplevels
+import window_pairs as pth_pairs
 import window_thumbs as pth_thumbs
 
 try:
@@ -788,13 +789,150 @@ class NavigationController:
             "has_header": has_hdr, "full_cover": full_cov,
         }
 
+    def _active_win_dict(self, wins=None):
+        lst = wins if wins is not None else self._current_windows()
+        act = pth_toplevels.active_window(lst)
+        if act is not None and not act.get("minimized"):
+            return act
+        for w in lst or ():
+            if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title")) and not w.get("minimized"):
+                return w
+        return None
+
+    def _active_pair_for_fg(self, fg, wins=None):
+        """Visszaadja `(pair, side)` ha az elöl lévő ablak egy aktív (nem lerakott) ablakpár tagja."""
+        try:
+            pairs = pth_pairs.load_pairs()
+        except Exception:
+            return None, None
+        if not pairs:
+            return None, None
+        lst = wins if wins is not None else self._current_windows()
+        w = self._active_win_dict(lst)
+        if w is not None:
+            p, side = pth_pairs.find_pair_for_window(pairs, w)
+            if p is not None and not p.get("minimized") and not p.get("fullscreen_side"):
+                return p, side
+        if isinstance(fg, dict) and fg.get("app_id"):
+            p, side = pth_pairs.find_pair_for_window(pairs, fg)
+            if p is not None and not p.get("minimized") and not p.get("fullscreen_side"):
+                return p, side
+        return None, None
+
+    def _pair_cover_dims(self):
+        try:
+            import design as pth_design
+            import ds as pth_ds
+            w, h = 1280, 720
+            mon = None
+            win = getattr(self.app, "win", None)
+            if win is not None:
+                disp = win.get_display()
+                if disp is not None:
+                    mons = disp.get_monitors()
+                    if mons is not None and mons.get_n_items() > 0:
+                        mon = mons.get_item(0)
+            if mon is not None:
+                g = mon.get_geometry()
+                w, h = int(g.width), int(g.height)
+            dock_h = pth_ds.dp(pth_design.SIZE["wb_height"])
+            div_w = pth_ds.dp(pth_pairs.DIV_DP)
+            return w, max(200, h - dock_h), div_w
+        except Exception:
+            return 1280, 664, 24
+
+    def _park_active_pair_for_launch(self, app_key="", app_id=""):
+        """3. app indításakor a jelenleg elöl lévő pár együtt kerül a háttérbe és megmarad."""
+        if os.environ.get("PTH_TEST"):
+            return None
+        wins = self._current_windows()
+        pair, side = self._active_pair_for_fg(None, wins=wins)
+        if pair is None:
+            return None
+        new_aid = str(app_id or "").strip().lower()
+        new_ak = str(app_key or "").strip().lower()
+        for mside in ("left", "right"):
+            m = pair.get(mside) or {}
+            maid = str(m.get("app_id") or "").strip().lower()
+            if maid and (maid == new_aid or new_ak == f"win:{maid}"):
+                return None
+        pid = pair["id"]
+        act_s = side if side in ("left", "right") else (pair.get("active_side") or "left")
+        pth_pairs.update_pair(pid, minimized=True, active_side=act_s)
+        w, h, dw = self._pair_cover_dims()
+
+        def _bg_park():
+            try:
+                pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw)
+                pth_pairs.minimize_pair(pid)
+            except Exception as e:
+                pth_event_log.log_event("nav", "pair_park_err", "navigation", ok=False, err=str(e))
+
+        threading.Thread(target=_bg_park, daemon=True).start()
+        return pid
+
+    def restore_pair_with_cover(self, pair_id, source="switcher"):
+        """Visszaállít egy pár mindkét ablakát takarás alatt, indítókép és villanás nélkül."""
+        pair = pth_pairs.find_pair_by_id(pth_pairs.load_pairs(), pair_id)
+        if pair is None:
+            return False
+        l_ref = pth_pairs.member_ref(pair, "left")
+        r_ref = pth_pairs.member_ref(pair, "right")
+        title = f"{l_ref.get('title') or l_ref.get('app_id') or 'App'} + {r_ref.get('title') or r_ref.get('app_id') or 'App'}"
+        pkey = pth_pairs.pair_thumb_key(pair_id)
+        act_ref = pth_pairs.active_member_ref(pair)
+        self.state.launch_app(
+            make_app_key("win", act_ref.get("app_id") or "pair"),
+            app_id=act_ref.get("app_id") or "",
+            source=source,
+        )
+        self._cancel_exit_cover()
+        if os.environ.get("PTH_TEST") or GLib is None:
+            pth_pairs.restore_pair(pair_id, wait_ready=False)
+            self.commit_home_underneath(reason=f"pair_restore:{source}")
+            return True
+
+        exit_cover = getattr(self.app, "app_exit", None)
+        pv_path = pth_thumbs.get_thumb_path(pkey) if pkey else ""
+        if exit_cover is None or not getattr(exit_cover, "_layer_mode", False):
+            def _bg_plain():
+                pth_pairs.restore_pair(pair_id, wait_ready=True)
+                GLib.idle_add(lambda: (self.commit_home_underneath(reason=f"pair_restore:{source}"), False)[1])
+            threading.Thread(target=_bg_plain, daemon=True).start()
+            return True
+
+        def _after_commit(egen):
+            def _bg():
+                try:
+                    pth_pairs.restore_pair(pair_id, wait_ready=True, timeout_s=1.4)
+                finally:
+                    GLib.idle_add(lambda: (
+                        self.commit_home_underneath(reason=f"pair_restore:{source}"),
+                        exit_cover.reveal(egen),
+                        False,
+                    )[2])
+            threading.Thread(target=_bg, daemon=True).start()
+
+        exit_cover.show_cover(
+            app_key=pkey,
+            app_id=act_ref.get("app_id") or "",
+            title=title,
+            preview_path=pv_path,
+            has_header=False,
+            full_cover=False,
+            action=f"pair_restore:{source}",
+            on_committed=_after_commit,
+        )
+        return True
+
     def _run_with_exit_cover(self, fg, app_key="", wins=None, action_name="exit",
                              capture_before=True, allow_cached=True, pre_texture=None,
+                             pair=None, pair_active_side=None,
                              on_covered=None, hide_fn=None, on_done=None):
         """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés."""
         exit_cover = getattr(self.app, "app_exit", None)
         use_cover = (
-            fg is not None
+            (fg is not None or pair is not None)
             and exit_cover is not None
             and getattr(exit_cover, "_layer_mode", False)
             and not os.environ.get("PTH_TEST")
@@ -806,7 +944,7 @@ class NavigationController:
             if callable(hide_fn):
                 def _plain():
                     try:
-                        if capture_before:
+                        if capture_before and pair is None:
                             self._capture_fg_thumb(wins=wins, sync=True)
                         hide_fn()
                     except Exception as e:
@@ -822,7 +960,21 @@ class NavigationController:
                 on_done()
             return
 
-        info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
+        if pair is not None:
+            l_ref = pth_pairs.member_ref(pair, "left")
+            r_ref = pth_pairs.member_ref(pair, "right")
+            info = {
+                "key": pth_pairs.pair_thumb_key(pair["id"]),
+                "app_id": l_ref.get("app_id") or "",
+                "pkg": "",
+                "title": f"{l_ref.get('title') or l_ref.get('app_id') or 'App'} + {r_ref.get('title') or r_ref.get('app_id') or 'App'}",
+                "has_header": False,
+                "full_cover": False,
+            }
+            pw, ph, pdw = self._pair_cover_dims()
+        else:
+            info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
+            pw = ph = pdw = 0
         seq = getattr(self, "_exit_seq", 0) + 1
         self._exit_seq = seq
 
@@ -869,7 +1021,10 @@ class NavigationController:
             def _bg_cap():
                 cap = ""
                 try:
-                    cap = self._capture_fg_thumb(wins=wins, sync=True)
+                    if pair is not None:
+                        cap = pth_pairs.capture_pair_thumb(pair, width=pw, height=ph, div_w=pdw) or ""
+                    else:
+                        cap = self._capture_fg_thumb(wins=wins, sync=True)
                 except Exception as e:
                     pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_bg_cap", err=str(e))
                     cap = ""
@@ -911,14 +1066,25 @@ class NavigationController:
                 self.app.android_header.hide_immediate()
             self.app._show_raw("home", push=False, preserve_scroll=False)
 
+        active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
+
+        def _hide_home():
+            if active_pair is not None:
+                act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
+                pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
+                pth_pairs.request_splitter_detach(wait_s=0.35)
+            pth_toplevels.minimize_all_app_windows()
+
         self._run_with_exit_cover(
             fg,
             app_key=(fg or {}).get("app_key") or "",
             wins=wins,
             action_name=f"home:{reason}",
             capture_before=True,
+            pair=active_pair,
+            pair_active_side=pair_side,
             on_covered=_covered,
-            hide_fn=pth_toplevels.minimize_all_app_windows,
+            hide_fn=_hide_home,
             on_done=self._focus_launcher_window,
         )
         self.persist_state()
@@ -980,7 +1146,9 @@ class NavigationController:
                         mode="minimize",
                     )
         self.clear_suppressed(app_key=app_key, app_id=app_id, package=package)
-        self._capture_fg_thumb()
+        parked_pid = self._park_active_pair_for_launch(app_key=app_key, app_id=app_id)
+        if parked_pid is None:
+            self._capture_fg_thumb()
         k = pth_thumbs.thumb_key(app_id, package)
         if k:
             pth_thumbs.record_mru(k)
@@ -1135,14 +1303,25 @@ class NavigationController:
             if os.environ.get("PTH_TEST"):
                 _covered()
                 return
+            active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
+
+            def _hide_min():
+                if active_pair is not None:
+                    act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
+                    pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
+                    pth_pairs.request_splitter_detach(wait_s=0.35)
+                pth_toplevels.minimize_all_app_windows()
+
             self._run_with_exit_cover(
                 fg,
                 app_key=app_key,
                 wins=wins,
                 action_name=f"minimize:{source}",
                 capture_before=True,
+                pair=active_pair,
+                pair_active_side=pair_side,
                 on_covered=_covered,
-                hide_fn=pth_toplevels.minimize_all_app_windows,
+                hide_fn=_hide_min,
                 on_done=self._focus_launcher_window,
             )
         else:
@@ -1180,6 +1359,13 @@ class NavigationController:
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
         fg = self._detect_foreground_app(wins)
+        w_fg = self._active_win_dict(wins)
+        active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
+        survivor_ref = None
+        if active_pair is not None and pair_side in ("left", "right"):
+            # X csak az aktív ablakot zárja be, NEM a párt -> a másik tag teljes méretű lesz és elöl marad!
+            survivor_ref = pth_pairs.member_ref(active_pair, pth_pairs.other_side(pair_side))
+            going_launcher = False
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
         pre_tex = None
@@ -1190,7 +1376,8 @@ class NavigationController:
         live = self._live_app_keys(wins)
         res = self.state.close_app(app_key=app_key, live_app_keys=live, reason=f"close:{source}")
         dest = res["dest"]
-        going_launcher = (dest.get("kind") == "launcher")
+        if survivor_ref is None:
+            going_launcher = (dest.get("kind") == "launcher")
 
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
@@ -1199,24 +1386,36 @@ class NavigationController:
                 self._apply_launcher_dest(dest, preserve_scroll=res["preserve_scroll"])
 
         if os.environ.get("PTH_TEST"):
+            if active_pair is not None:
+                pth_pairs.remove_pair(active_pair["id"])
             _covered()
-            if not going_launcher:
+            if not going_launcher and survivor_ref is None:
                 self._activate_app_dest(dest)
             return
 
         def _do_close():
+            if active_pair is not None:
+                pth_pairs.remove_pair(active_pair["id"])
+                pth_pairs.request_splitter_detach(wait_s=0.35)
             if app_key.startswith("android:"):
                 pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
                 if pth_android.valid_package(pkg):
                     pth_android.close_app(pkg, keep_hidden=True)
                 else:
                     pth_android.close_active()
+            elif w_fg is not None:
+                pth_toplevels.close_window(w_fg)
             elif fg and fg.get("app_id"):
                 pth_toplevels.close_window({"app_id": fg["app_id"]})
-            if going_launcher:
+            if survivor_ref is not None:
+                pth_toplevels.set_window_maximized(survivor_ref, on=True)
+                pth_toplevels.activate_window(survivor_ref)
+            elif going_launcher:
                 pth_toplevels.minimize_all_app_windows()
 
         def _done():
+            if survivor_ref is not None:
+                return
             if going_launcher:
                 self._focus_launcher_window()
                 if getattr(self.app, "android_header", None) is not None:

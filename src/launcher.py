@@ -342,9 +342,11 @@ import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 import weather as pth_weather  # noqa: E402
+import window_pairs as pth_window_pairs  # noqa: E402
 import window_thumbs as pth_window_thumbs  # noqa: E402
 if not os.environ.get("PTH_TEST"):
     pth_window_thumbs.clear_all()
+    pth_window_pairs.cleanup_on_launcher_start()
 _PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
 pth_perf.install_subprocess_hook()
 pth_perf.mark("import_gi", _PERF_T_GI_MS)
@@ -2826,6 +2828,16 @@ class Launcher(Gtk.Application):
         if not is_restart:
             existing = pth_android_splash.find_existing_desktop_window(wins_now, spec)
             if existing is not None:
+                # Ha a futó/lerakott ablak egy ablakpár tagja, az EGÉSZ párt hozzuk vissza indítókép nélkül!
+                epair, _eside = pth_window_pairs.find_pair_for_window(pth_window_pairs.load_pairs(), existing)
+                if epair is not None:
+                    if hasattr(self, "nav") and self.nav is not None and source != "switcher":
+                        self.nav.restore_pair_with_cover(epair["id"], source=source)
+                    elif hasattr(self, "nav") and self.nav is not None:
+                        self.nav.commit_home_underneath(reason="pair_focus_existing")
+                    if callable(on_done):
+                        on_done(True, "")
+                    return
                 # Már futó Linux/böngésző/webapp ablak: azonnali előhozás indítókép nélkül!
                 if hasattr(self, "nav") and self.nav is not None and source != "switcher":
                     self.nav.note_app_launch(app_key, app_id=existing.get("app_id") or spec.get("app_id") or "", source=source)
@@ -3306,6 +3318,25 @@ class Launcher(Gtk.Application):
             ) or any(wid not in cur for wid in prev):
                 self._schedule_layout_check("toplevel_change", 180)
         self._wl_mon_prev = cur
+        if not initial and not os.environ.get("PTH_TEST"):
+            try:
+                rec = pth_window_pairs.reconcile_with_windows(wins)
+                if rec["survivors"]:
+                    def _handle_survivors(survs=list(rec["survivors"])):
+                        pth_window_pairs.request_splitter_detach(wait_s=0.3)
+                        for sref in survs:
+                            pth_toplevels.set_window_maximized(sref, on=True)
+                            pth_toplevels.activate_window(sref)
+                    threading.Thread(target=_handle_survivors, daemon=True).start()
+                if rec["restore_from_fs"]:
+                    for pr in rec["restore_from_fs"]:
+                        pid = pr["id"]
+                        threading.Thread(
+                            target=lambda p_id=pid: pth_window_pairs.restore_pair(p_id, wait_ready=False),
+                            daemon=True,
+                        ).start()
+            except Exception as e:
+                pth_event_log.log_event("win", "pair_reconcile_err", "launcher", ok=False, err=str(e))
         if getattr(self, "nav", None) is not None:
             self.nav.on_windows_changed(wins)
         if getattr(self, "android_header", None) is not None:

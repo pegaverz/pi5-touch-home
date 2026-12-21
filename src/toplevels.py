@@ -667,6 +667,16 @@ class WaylandToplevelClient:
         self._wait_sync(sync, timeout=timeout)
         return True
 
+    def set_maximized(self, handle_id, on=True, timeout=1.0):
+        """Teljes méret be / ki: zwlr_foreign_toplevel_handle_v1::set_maximized(0) / unset_maximized(1)."""
+        if handle_id not in self.handles:
+            return False
+        op = 0 if on else 1
+        sync = self._alloc_sync()
+        self.sock.sendall(_wl_msg(handle_id, op) + _wl_msg(1, 0, struct.pack("<I", sync)))
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
     def close_handle(self, handle_id, timeout=1.0):
         if handle_id not in self.handles:
             return False
@@ -955,6 +965,25 @@ def set_window_fullscreen(target, on=True):
         if hid is None:
             return False
         return cli.set_fullscreen(hid, on=on)
+    except OSError:
+        return False
+    finally:
+        cli.close_conn()
+
+
+def set_window_maximized(target, on=True):
+    """Teljes méret be / ki a kiválasztott ablakon (stabil identifier + app_id alapján)."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None:
+        return True
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    cli = WaylandToplevelClient()
+    try:
+        cli.connect(timeout=1.5)
+        hid = _find_handle_id(cli, target)
+        if hid is None:
+            return False
+        return cli.set_maximized(hid, on=on)
     except OSError:
         return False
     finally:

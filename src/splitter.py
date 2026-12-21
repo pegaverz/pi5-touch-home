@@ -24,6 +24,7 @@ import sys
 import time
 
 import toplevels as pth_toplevels
+import window_pairs as pth_pairs
 
 SPLIT_APP_ID = "io.pi5touchhome.Splitter"
 RATIOS = (0.3, 0.5, 0.7)
@@ -424,7 +425,8 @@ def place_single_half(side=None):
 
 
 class Splitter:
-    def __init__(self, Gtk, GLib, Gdk, design, theme_accent, initial_pair_refs=None, initial_focus_ref=None):
+    def __init__(self, Gtk, GLib, Gdk, design, theme_accent, initial_pair_refs=None,
+                 initial_focus_ref=None, restore_pair_id=None):
         self.Gtk, self.GLib, self.Gdk = Gtk, GLib, Gdk
         self.cli = pth_toplevels.WaylandToplevelClient()
         self.cli.connect(timeout=2.0)
@@ -432,6 +434,9 @@ class Splitter:
         self.last_active = None
         self._initial_pair_refs = initial_pair_refs
         self._initial_focus_ref = initial_focus_ref
+        self._restore_pair_id = str(restore_pair_id or "").strip() or None
+        self.pair_id = None
+        self._detached = False
         self.ratio = 0.5
         self.busy = True
         self.dragging = False
@@ -456,12 +461,47 @@ class Splitter:
         self.pill_w = design.dp(6, scale)
         self.pill_h = design.dp(72, scale)
 
+    def _active_side(self):
+        return "right" if self.last_active == self.b else "left"
+
+    def _sync_pair_record(self, ratio=None, create_if_needed=True):
+        """Szinkronizálja a futó osztott nézetet a közös `window_pairs` nyilvántartással."""
+        if self._detached or self.a is None or self.b is None:
+            return
+        ha = self.cli.handles.get(self.a)
+        hb = self.cli.handles.get(self.b)
+        if not ha or not hb:
+            return
+        if not pth_pairs.is_pairable_window(ha) or not pth_pairs.is_pairable_window(hb):
+            return
+        r = self.ratio if ratio is None else ratio
+        act_s = self._active_side()
+        if self.pair_id:
+            updated = pth_pairs.update_pair(
+                self.pair_id,
+                ratio=r,
+                active_side=act_s,
+                minimized=False,
+                fullscreen_side=None,
+                left_win=ha,
+                right_win=hb,
+            )
+            if updated is not None:
+                return
+        if create_if_needed:
+            p = pth_pairs.upsert_pair(ha, hb, ratio=r, active_side=act_s, minimized=False)
+            if p is not None:
+                self.pair_id = p["id"]
+
     def _track_last_active(self):
+        prev = self.last_active
         for hid in (self.a, self.b):
             h = self.cli.handles.get(hid) if hid is not None else None
             if h and h.get("active"):
                 self.last_active = hid
                 break
+        if self.pair_id and not self._detached and self.last_active != prev and self.last_active in (self.a, self.b):
+            pth_pairs.update_pair(self.pair_id, active_side=self._active_side())
 
     def restore_focus(self):
         """Visszaadja a fókuszt arra az osztott appra, amelyik érintés/húzás előtt aktív volt."""
@@ -484,14 +524,47 @@ class Splitter:
             return False
         self._track_last_active()
         if not self.busy and broken_pair(self.cli.handles, self.a, self.b):
-            log("a pár megszűnt: " + repr([self.cli.handles.get(h) for h in (self.a, self.b)]))
+            ha = self.cli.handles.get(self.a)
+            hb = self.cli.handles.get(self.b)
+            # 1. Teljes képernyő (pl. videó): a pár felfüggesztve marad, kilépéskor visszaáll!
+            if ha and hb and (ha.get("fullscreen") or hb.get("fullscreen")):
+                fs_side = "left" if ha.get("fullscreen") else "right"
+                if self.pair_id:
+                    pth_pairs.update_pair(self.pair_id, fullscreen_side=fs_side, active_side=self._active_side())
+                log(f"teljes képernyő ({fs_side}), az osztó leválik, a pár megmarad")
+                self._detached = True
+                self.quit()
+                return False
+            # 2. Szándékos közös lerakás: a pár már minimized=True állapotban van
+            if self.pair_id:
+                stored = pth_pairs.find_pair_by_id(pth_pairs.load_pairs(), self.pair_id)
+                if stored is not None and stored.get("minimized"):
+                    log("szándékos lerakás, az osztó leválik, a pár megmarad")
+                    self._detached = True
+                    self.quit()
+                    return False
+            # 3. Egyik ablak bezárult / összeomlott: pár megszűnik, a másik teljes méretű lesz és elöl marad
+            log("a pár megszűnt: " + repr([ha, hb]))
+            if self.pair_id:
+                pth_pairs.remove_pair(self.pair_id)
+                self.pair_id = None
+            survivor = self.a if (ha and not hb) else (self.b if (hb and not ha) else None)
+            if survivor is not None and survivor in self.cli.handles:
+                try:
+                    self.cli.set_maximized(survivor, on=True)
+                    self.cli.activate(survivor)
+                except OSError:
+                    pass
             self.quit()
             return False
         if not self.busy:
             other = third_app_active(self.cli.handles, self.a, self.b)
             if other:
-                # Az osztó mindig felül van: valódi másik app előtérbe kerülésekor az osztott nézet véget ér
-                log("másik app került előtérbe, az osztott nézet véget ér: " + str(other))
+                # 3. app előtérbe került: a pár együtt háttérbe kerül és megmarad
+                if self.pair_id:
+                    pth_pairs.update_pair(self.pair_id, minimized=True, active_side=self._active_side())
+                log("másik app került előtérbe, a pár megmarad a háttérben: " + str(other))
+                self._detached = True
                 self.quit()
                 return False
         return True
@@ -513,9 +586,10 @@ class Splitter:
         feldolgozza a saját átméretezését és a bemenetet."""
         self.busy = True
         self.ratio = ratio
+        self._sync_pair_record(ratio=ratio, create_if_needed=True)
         div = self.handle_of(SPLIT_APP_ID)
         focus_id = self.last_active if self.last_active in (self.a, self.b) else self.a
-        log(f"elhelyezés {int(ratio * 100)}%: bal={self.a} jobb={self.b} osztó={div} fókusz={focus_id}")
+        log(f"elhelyezés {int(ratio * 100)}%: bal={self.a} jobb={self.b} osztó={div} fókusz={focus_id} pár={self.pair_id}")
         self._steps = placement_steps(self.cli.handles, self.a, self.b, div, ratio, focus_id=focus_id)
         self._step()
 
@@ -543,11 +617,14 @@ class Splitter:
     def _settle(self):
         self.pump()
         self.busy = False
+        if self.pair_id and not self._detached:
+            pth_pairs.mark_splitter_ready(self.pair_id)
         self.pump()
         return False
 
     def swap(self):
         self.a, self.b = self.b, self.a
+        self._sync_pair_record(ratio=self.ratio, create_if_needed=True)
         self.apply(self.ratio)
 
     def on_request(self):
@@ -557,13 +634,32 @@ class Splitter:
         except (OSError, ValueError):
             req = {"cmd": "split"}
         self.pump()
-        if req.get("cmd") == "set":
+        cmd = req.get("cmd")
+        if cmd == "detach":
+            log(f"szándékos leválasztás (pár={self.pair_id})")
+            self._detached = True
+            self.quit()
+            return False
+        if cmd == "restore":
+            pid = str(req.get("pair_id") or "").strip()
+            p = pth_pairs.find_pair_by_id(pth_pairs.load_pairs(), pid)
+            if p is not None:
+                la = pth_toplevels.find_handle_by_ref(self.cli, pth_pairs.member_ref(p, "left"), strict_identifier=True)
+                rb = pth_toplevels.find_handle_by_ref(self.cli, pth_pairs.member_ref(p, "right"), strict_identifier=True)
+                if la is not None and rb is not None and la != rb:
+                    self.a, self.b = la, rb
+                    self.pair_id = p["id"]
+                    self.ratio = pth_pairs.valid_ratio(p.get("ratio", 0.5))
+                    self.last_active = rb if p.get("active_side") == "right" else la
+                    self.apply(self.ratio)
+            return True
+        if cmd == "set":
             try:
                 r = float(req.get("ratio"))
             except (TypeError, ValueError):
                 r = 0.5
             self.apply(min(RATIOS, key=lambda v: abs(v - r)))
-        elif req.get("cmd") == "half":
+        elif cmd == "half":
             side = req.get("side") if req.get("side") in ("left", "right") else "left"
             ref = req.get("ref")
             hid = (
@@ -580,6 +676,8 @@ class Splitter:
                     self.a = hid
                 else:
                     self.b = hid
+                # Új pár jön létre -> a régi ütköző pár megszűnik
+                self.pair_id = None
                 self.apply(0.5)
         else:
             act = pth_toplevels.active_window(self.cli.snapshot())
@@ -591,6 +689,7 @@ class Splitter:
             elif act:
                 self.last_active = act["id"]
                 self.a, self.b = act["id"], self.a
+                self.pair_id = None
                 self.apply(self.ratio)
         return True
 
@@ -682,7 +781,20 @@ class Splitter:
 
     def run(self):
         snap = self.cli.snapshot()
-        if self._initial_pair_refs is not None:
+        if self._restore_pair_id:
+            pair = pth_pairs.find_pair_by_id(pth_pairs.load_pairs(), self._restore_pair_id)
+            if pair is None:
+                return 0
+            la = pth_toplevels.find_handle_by_ref(self.cli, pth_pairs.member_ref(pair, "left"), strict_identifier=True)
+            rb = pth_toplevels.find_handle_by_ref(self.cli, pth_pairs.member_ref(pair, "right"), strict_identifier=True)
+            if la is None or rb is None or la == rb:
+                pth_pairs.remove_pair(self._restore_pair_id)
+                return 0
+            self.pair_id = pair["id"]
+            self.a, self.b = la, rb
+            self.ratio = pth_pairs.valid_ratio(pair.get("ratio", 0.5))
+            self.last_active = rb if pair.get("active_side") == "right" else la
+        elif self._initial_pair_refs is not None:
             left_ref, right_ref = self._initial_pair_refs
             self.a = pth_toplevels.find_handle_by_ref(self.cli, left_ref, strict_identifier=True)
             self.b = pth_toplevels.find_handle_by_ref(self.cli, right_ref, strict_identifier=True)
@@ -735,7 +847,7 @@ class Splitter:
         return 0
 
 
-def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None):
+def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None, restore_pair_id=None):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -750,11 +862,20 @@ def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None):
         tname, accent = "light", None
     return Splitter(
         Gtk, _GLib, Gdk, pth_design, (tname, accent),
-        initial_pair_refs=initial_pair_refs, initial_focus_ref=initial_focus_ref,
+        initial_pair_refs=initial_pair_refs,
+        initial_focus_ref=initial_focus_ref,
+        restore_pair_id=restore_pair_id,
     ).run()
 
 
 def main(argv):
+    if len(argv) >= 2 and argv[1] == "detach":
+        return 0 if _send_request({"cmd": "detach"}) else 0
+    if len(argv) >= 3 and argv[1] == "restore":
+        pid = str(argv[2]).strip()
+        if _send_request({"cmd": "restore", "pair_id": pid}):
+            return 0
+        return _launch_splitter_gtk(restore_pair_id=pid)
     if len(argv) >= 2 and argv[1] == "half":
         side = argv[2] if len(argv) >= 3 and argv[2] in ("left", "right") else None
         return place_single_half(side=side)
@@ -768,7 +889,7 @@ def main(argv):
         if _send_request({"cmd": "split"}):
             return 0
         return _launch_splitter_gtk()
-    print("Használat: splitter.py split | half [left|right] | set 30|50|70", file=sys.stderr)
+    print("Használat: splitter.py split | half [left|right] | set 30|50|70 | restore <id> | detach", file=sys.stderr)
     return 64
 
 
