@@ -26,11 +26,12 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     pth_ds = None
     pth_event_log = None
 
-EDGE_GUARD_PX = 48.0       # bal / felső / alsó szél: a lisgd szélmozdulataié marad
+EDGE_GUARD_PX = 48.0       # bal / felső szél: a lisgd szélmozdulataié marad
 LOCK_PX = 12.0             # ennyi mozgás után dől el, hogy koppintás vagy húzás
 VERTICAL_RATIO = 1.4       # |dy| >= 1.4 * |dx| szükséges a függőleges zároláshoz
-DISTANCE_FRAC = 0.25       # a képernyő magasságának ~negyede átvált
-FLING_PX_PER_S = 550.0     # gyors pöccintés (px/mp) átvált rövidebb húzásnál is
+DISTANCE_FRAC = 0.12       # a képernyő magasságának ~12%-a átvált
+FLING_PX_PER_S = 300.0     # könnyed pöccintés (px/mp) átvált rövidebb húzásnál is
+VELOCITY_WINDOW_S = 0.10   # a sebesség az elengedés előtti utolsó ~100 ms-ból számítva
 MIN_FLING_DY_PX = 20.0     # apró visszahúzásnál ne váltson át pöccintésre
 SCROLL_TOP_EPS = 2.0       # az Összes app lista csak akkor számít tetején állónak
 SETTLE_MS = 200.0          # elengedés utáni sima beúszás / visszacsúszás
@@ -56,8 +57,10 @@ def can_start_swipe(page, start_x, start_y, width, height,
     x = float(start_x)
     y = float(start_y)
     eg = max(0.0, float(edge_guard))
-    # A képernyőszéli sávok a lisgd szélgesztusaié maradnak (bal=Vissza, felső/alsó szél)
-    if x <= eg or y <= eg or y >= (h - eg):
+    # A bal és felső szél a lisgd szélgesztusaié marad (bal=Vissza, felső=Escape).
+    # A launcher alsó széle már az alsó sáv (waybar) FÖLÖTT van, így ott nem ütközik
+    # a fizikai alsó szélről induló lisgd gesztussal — onnan is indulhat a felhúzás.
+    if x <= eg or y <= eg:
         return None
     if page == "home":
         return "up"
@@ -99,6 +102,43 @@ def clamp_progress(dy, height, direction):
     return 0.0
 
 
+def compute_release_velocity(samples, now=None, window_s=VELOCITY_WINDOW_S):
+    """Kiszámítja az elengedés előtti utolsó ~100 ms függőleges sebességét (px/mp).
+
+    `samples`: `[(monotonic_ts, dy), ...]` időrendben.
+    Ha az utolsó minta régebbi a `window_s` ablaknál (megállt az ujj elengedés előtt),
+    `0.0`-t ad vissza.
+    """
+    if not samples:
+        return 0.0
+    end_t = float(samples[-1][0]) if now is None else float(now)
+    win = max(0.02, float(window_s))
+    if (end_t - float(samples[-1][0])) > win:
+        return 0.0
+    cutoff = end_t - win - 1e-6
+    recent = [(float(t), float(y)) for t, y in samples if float(t) >= cutoff]
+    if len(recent) < 2:
+        # Ha csak 1 minta esett az ablakba, vegyük hozzá az közvetlenül előtte lévő mintát
+        if len(samples) >= 2:
+            recent = [(float(samples[-2][0]), float(samples[-2][1])),
+                      (float(samples[-1][0]), float(samples[-1][1]))]
+        else:
+            return 0.0
+    t0, y0 = recent[0]
+    t1, y1 = recent[-1]
+    dt = t1 - t0
+    if dt <= 0.001:
+        return 0.0
+    return (y1 - y0) / max(0.008, dt)
+
+
+def settle_interrupt_plan(target_page, switch):
+    """Eldönti, mi történjen, ha a beúszás animációját új koppintás/húzás szakítja meg."""
+    if target_page in ("home", "apps"):
+        return {"commit": True, "target_page": target_page, "switch": bool(switch)}
+    return {"commit": False, "target_page": None, "switch": False}
+
+
 def decide_release(dy, velocity_y, height, direction,
                    distance_frac=DISTANCE_FRAC, fling_v=FLING_PX_PER_S,
                    min_fling_dy=MIN_FLING_DY_PX):
@@ -135,6 +175,7 @@ class AppsSwipeController:
         self._last_dy = 0.0
         self._last_ts = 0.0
         self._vel_y = 0.0
+        self._samples = []          # [(monotonic_ts, dy), ...] az utolsó ~100 ms sebességéhez
         self._height = 720.0
         self._offset_y = None       # None = alapértelmezett, float = aktív Y eltolás (px)
         self._anim_tick_id = 0
@@ -270,16 +311,31 @@ class AppsSwipeController:
         if ap is not None:
             ap.widget.set_visible(True)
 
+    def _complete_pending_anim(self):
+        """Beúszás alatti koppintás/új húzás: azonnal fejezze be az átváltást a céloldalon."""
+        if not self._anim_tick_id:
+            return False
+        plan = settle_interrupt_plan(self._anim_target_page, self._anim_switch)
+        self._stop_anim()
+        self._anim_target_page = None
+        self._anim_switch = False
+        if plan["commit"]:
+            self._finish_commit(plan["target_page"], switch=plan["switch"])
+        else:
+            self._set_offset(None)
+        return True
+
     def _on_drag_begin(self, _g, x, y):
         if self._anim_tick_id:
-            self._stop_anim()
-            self._set_offset(None)
+            self._complete_pending_anim()
         self._active_dir = None
         self._locked = False
         self._cancelled = False
+        now = time.monotonic()
         self._last_dy = 0.0
         self._vel_y = 0.0
-        self._last_ts = time.monotonic()
+        self._last_ts = now
+        self._samples = [(now, 0.0)]
         self._start_x = float(x)
         self._start_y = float(y)
 
@@ -306,10 +362,12 @@ class AppsSwipeController:
         if self._cancelled or self._active_dir is None:
             return
         now = time.monotonic()
-        dt = max(0.004, now - self._last_ts)
-        inst_v = (float(dy) - self._last_dy) / dt
-        # Simított sebesség (pöccintés felismeréshez zajmentes)
-        self._vel_y = 0.65 * inst_v + 0.35 * self._vel_y
+        self._samples.append((now, float(dy)))
+        cutoff = now - (VELOCITY_WINDOW_S * 1.5)
+        if len(self._samples) > 32 or (len(self._samples) > 2 and self._samples[0][0] < cutoff):
+            keep = [(t, y) for t, y in self._samples if t >= cutoff]
+            self._samples = keep if len(keep) >= 2 else self._samples[-2:]
+        self._vel_y = compute_release_velocity(self._samples, now=now)
         self._last_dy = float(dy)
         self._last_ts = now
 
@@ -354,12 +412,16 @@ class AppsSwipeController:
         self._cancelled = False
         if cancelled or not was_locked or d is None:
             return
-        switch = decide_release(dy, self._vel_y, self._height, d)
+        now = time.monotonic()
+        vel_y = compute_release_velocity(self._samples, now=now)
+        self._vel_y = vel_y
+        self._samples = []
+        switch = decide_release(dy, vel_y, self._height, d)
         target_page = ("apps" if d == "up" else "home") if switch else ("home" if d == "up" else "apps")
         if pth_event_log is not None:
             pth_event_log.log_event(
                 "gesture", "apps_swipe", "apps_swipe",
-                dir=d, dy=round(float(dy)), vel_y=round(float(self._vel_y)),
+                dir=d, dy=round(float(dy)), vel_y=round(float(vel_y)),
                 switch=bool(switch), target=target_page,
             )
         if not self._animations_on():
@@ -400,8 +462,12 @@ class AppsSwipeController:
             elapsed = time.monotonic() - self._anim_t0
             t = elapsed / self._anim_dur
             if t >= 1.0:
+                tp = self._anim_target_page
+                sw_flag = self._anim_switch
                 self._anim_tick_id = 0
-                self._finish_commit(self._anim_target_page, switch=self._anim_switch)
+                self._anim_target_page = None
+                self._anim_switch = False
+                self._finish_commit(tp, switch=sw_flag)
                 return GLib.SOURCE_REMOVE
             e = ease_out_cubic(t)
             self._set_offset(self._anim_from + (self._anim_to - self._anim_from) * e)
