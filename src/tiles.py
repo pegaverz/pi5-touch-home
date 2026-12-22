@@ -709,41 +709,7 @@ class TilesManager:
                     cmd = self.m.APPS[index][2]
                     if isinstance(cmd, list) and len(cmd) >= 4:
                         pkg = str(cmd[3])
-                av_state, _av_sub = pth_android.tile_availability(pkg) if pkg else ("ready", "")
-                if av_state in ("not_installed", "initializing"):
-                    self.app.open_settings("android")
-                    return
-                if av_state == "missing_app" and pkg:
-                    if hasattr(self.app, "launch_android_store"):
-                        self.app.launch_android_store(pkg, title=name, btn=btn)
-                        return
-                    self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
-
-                    def store_work():
-                        ok, msg = pth_android.open_play_store_page(pkg)
-                        GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
-
-                    threading.Thread(target=store_work, daemon=True).start()
-                    return
-                if hasattr(self.app, "launch_android_app") and pkg:
-                    self.app.launch_android_app(pkg, title=name, source="home", btn=btn)
-                    return
-                if hasattr(self.app, "nav") and self.app.nav is not None and pkg:
-                    self.app.nav.note_app_launch(
-                        pth_navigation.make_app_key("android", pkg),
-                        app_id=f"waydroid.{pkg}",
-                        package=pkg,
-                        source="home",
-                    )
-                self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
-
-                def work():
-                    ok, msg = pth_android.launch_app(pkg)
-                    GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
-                    if ok and getattr(self.app, "android_header", None) is not None:
-                        GLib.idle_add(self.app.android_header.refresh)
-
-                threading.Thread(target=work, daemon=True).start()
+                self._handle_android_tile_click(btn, pkg, name)
                 return
 
             if hasattr(self.app, "launch_desktop_app"):
@@ -780,6 +746,54 @@ class TilesManager:
 
         b.connect("clicked", clicked)
         return b
+
+    def _handle_android_tile_click(self, btn, pkg, name):
+        """Android-csempe koppintáskezelője: állapotfüggő értesítés és indítás/irányítás."""
+        title = str(name or pkg or "alkalmazás").strip()
+        av_state, _av_sub = pth_android.tile_availability(pkg) if pkg else ("ready", "")
+        if av_state == "not_installed":
+            if hasattr(self.app, "show_toast"):
+                self.app.show_toast("Ehhez előbb telepíteni kell az Androidot", "android")
+            self.app.open_settings("android")
+            return
+        if av_state == "initializing":
+            if hasattr(self.app, "show_toast"):
+                self.app.show_toast("Az Android még készül", "android")
+            self.app.open_settings("android")
+            return
+        if av_state == "missing_app" and pkg:
+            if hasattr(self.app, "show_toast"):
+                self.app.show_toast(f"A {title} nincs telepítve, megnyitom a Play Áruházat", "android")
+            if hasattr(self.app, "launch_android_store"):
+                self.app.launch_android_store(pkg, title=name, btn=btn)
+                return
+            self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
+
+            def store_work():
+                ok, msg = pth_android.open_play_store_page(pkg)
+                GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
+
+            threading.Thread(target=store_work, daemon=True).start()
+            return
+        if hasattr(self.app, "launch_android_app") and pkg:
+            self.app.launch_android_app(pkg, title=name, source="home", btn=btn)
+            return
+        if hasattr(self.app, "nav") and self.app.nav is not None and pkg:
+            self.app.nav.note_app_launch(
+                pth_navigation.make_app_key("android", pkg),
+                app_id=f"waydroid.{pkg}",
+                package=pkg,
+                source="home",
+            )
+        self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
+
+        def work():
+            ok, msg = pth_android.launch_app(pkg)
+            GLib.idle_add(self.app.finish_tile_launch, btn, None if ok else msg)
+            if ok and getattr(self.app, "android_header", None) is not None:
+                GLib.idle_add(self.app.android_header.refresh)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_home_tile_long_press(self, raw_idx, name):
         self._long_press_ts = time.monotonic()

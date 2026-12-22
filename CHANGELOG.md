@@ -1,18 +1,16 @@
 # Változásnapló
 
-## v0.5.1 – tervezet (dev)
-
-### Javítások
-- **Alsó sáv gombjai felbontás- és méretváltáskor:** a sáv figyelő folyamatai mostantól már az indulás első pillanatától védettek a korai `SIGUSR1` jelzés ellen, szülőfolyamattal együtt lépnek le (nincs árva figyelő), és leállás esetén a `waybar` automatikusan újraindítja őket; a Kezdőlap gomb közvetlenül statikusan jelenik meg, az Appváltó és a Gyorsbeállítások pedig Wayland-kapcsolat nélkül is azonnal válaszol.
-- **Képernyő-billentyűzet elrejtő gombja:** az `osk_proxy.py` mostantól felismeri a `squeekboard` által küldött hexadecimális keysym-értékeket (`0xffd5` = `F24`, `0x10081265` = `XF86KbdInputAssistCancel`), így a lefelé nyíl gomb valóban bezárja a billentyűzetet anélkül, hogy az app bármit megkapna belőle.
-- **Frissítő ág-összehasonlítása:** ha a telepített és a kínált változat git fa-azonosítója (`tree SHA`) megegyezik (pl. üres visszavezető merge commit), a frissítő mindkét csatornán naprakész állapotot jelez zöld pötty és Frissítés gomb nélkül; összehasonlítási hiba esetén marad a korábbi működés.
-- **Navigációs sáv leírása:** a Beállítások › Megjelenés alatti szöveg az aktuális elrendezést írja le (a Billentyűzet gomb a Bezárás és Gyorsbeállítások mellett van).
+## v0.5.1 – 2026-12-22
 
 ### Újdonságok
-- **Android letöltési haladás, elakadás-figyelés és újrapróbálás:** új `android_setup.py` modul valódi folyamatjelzővel (lépésnév, letöltött/teljes méret, százalék, sebesség, hátralévő idő, `2 mp`-es frissítés), Range-folytatással, SHA-256 ellenőrzéssel, szabad hely vizsgálattal, `60 mp`-es akadozásjelzéssel és `3 perces` újrapróbálással; folyamat közben „Megszakítás” (megerősítéssel), hiba után „Letöltés újra”, hiányzó Androidnál „Android letöltése” gomb; a Kezdőlap jelzése és az Összes app Android szűrője is mutatja a haladást.
-- **Android törlése a Beállításokból:** elkülönített piros „Android törlése” sor és megerősítő ablak (felszabaduló hely becslésével, alapból „Nem”). Törlés előtt biztonságos leválasztás (`umount -l` nélkül) és fail-closed csatolás-ellenőrzés közös zárral, symlink-követés nélkül; a `~/Könyvtár`, Chromium, Linux-appok, beállítások, csempék és a `waydroid` csomag megmarad, az automatikus letöltés pedig nem indul újra magától.
-- **Egyszerűsített helykereső:** közös `place_search.py` modul az Első indítás varázslóban és a Beállítások › Hely és idő oldalon (felül a kiválasztott hely, Open-Meteo kereső offline beépített városokkal, „Helyem megkeresése” gomb azonnali kiválasztással, egyetlen soros időzóna; a kézi koordináták és a Home Assistant lekérdezés a Beállításokban „Speciális” rész alá kerültek).
-- **Alap csempék és élő Android-állapot:** a Xiaomi csempe kikerült az alapértékekből, a YouTube pedig alapból az Android appot (`com.google.android.youtube`) nyitja (meglévő felhasználói beállítások módosítása nélkül); minden Android-csempe halványul és élőn frissül, ha nincs telepítve az app (koppintásra Play Áruház) vagy nincs fent/készül az Android (koppintásra Beállítások › Android).
+- **Android letöltése, haladása és törlése:** valódi folyamatjelzővel követhető az Android (Waydroid) letöltése és beállítása (folytatás, szabad hely és SHA-256 ellenőrzés, elakadásjelzés, megszakítás és újrapróbálás). A *Beállítások › Android* oldalon külön, megerősítést kérő „Android törlése” gomb található, amely biztonságosan leválasztja a csatolásokat, miközben a `~/Könyvtár`, a Chromium, a Linux-appok, a beállítások és a csempék megmaradnak.
+- **Egyszerűbb helykereső:** egységes helykereső az első indítás varázslójában és a *Beállítások › Hely és idő* oldalon (városkeresés, „Helyem megkeresése” gomb, egysoros időzóna).
+- **Alap csempék és Android-csempe értesítések:** friss telepítésen a YouTube csempe már az Android appot nyitja (a Xiaomi csempe kikerült az alapértékekből; a meglévő felhasználói csempék nem íródnak át). Ha egy Android-csempe appja nincs telepítve, vagy az Android még nincs fent / készül, a csempe halványul, koppintáskor rövid értesítő-buborék magyarázza meg a helyzetet, majd megnyílik a Play Áruház vagy a *Beállítások › Android*.
+
+### Javítások
+- **Android és `~/Könyvtár` stabilitás:** javított csatolás és leválasztás-védelem, megbízhatóbb hálózat- és fájlkezelés, biztonságos napló-maszkolás (a felhasználónév sem kerül ki az `android-init.log` exportba), pontosabb indítás-újrapróbálás friss bezárás után, valamint offline Waydroid-beállítás javításai.
+- **Felület és billentyűzet:** az alsó sáv gombjai felbontás- és méretváltáskor is védettek és azonnal válaszolnak, a képernyő-billentyűzet elrejtő gombja megbízhatóan zár, az `AndroidHeader` közös méretarányból számol, az `osk_proxy` tisztán kezeli a Wayland-lekapcsolást és a félbevágott üzeneteket, a Home Assistant cím mentés előtt ellenőrzésre kerül, a megerősítő ablakok háttere teljesen átlátszatlan, és a frissítő fa-azonosító alapján is felismeri a naprakész állapotot.
+- **Tesztek:** új osztályközi szerződés-teszt és izolált füstteszt-lépések.
 
 ---
 
