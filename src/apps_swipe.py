@@ -232,10 +232,7 @@ class AppsSwipeController:
         cp = getattr(sf, "_clean_proc", None) if sf is not None else None
         if cp is not None and cp.poll() is None:
             return True
-        # Megerősítő ablak (felbontás-próba vagy aktív beállítás-kategória modálja)
-        ask = getattr(app, "ask_modal", None)
-        if ask is not None and getattr(ask, "visible", False):
-            return True
+        # Aktív beállítás-kategória modálja
         if sf is not None:
             cur_entry = (getattr(sf, "cats", None) or {}).get(getattr(sf, "current", None))
             impl = cur_entry.get("impl") if isinstance(cur_entry, dict) else None

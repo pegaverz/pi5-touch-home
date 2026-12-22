@@ -185,9 +185,33 @@ class TestRound14UIAndOsk(unittest.TestCase):
 
         self.assertFalse(apps_swipe.AppsSwipeController(_App(sf=_Frame(_Proc(0))))._is_blocked())
         self.assertTrue(apps_swipe.AppsSwipeController(_App(sf=_Frame(_Proc(None))))._is_blocked())
-        self.assertTrue(apps_swipe.AppsSwipeController(_App(ask=_Modal(True)))._is_blocked())
         self.assertTrue(apps_swipe.AppsSwipeController(_App(sf=_Frame(cat_modal=_Modal(True))))._is_blocked())
         self.assertTrue(apps_swipe.AppsSwipeController(_App(ctx_vis=True))._is_blocked())
+
+    def test_m05_embedded_ask_modal_allows_home_and_apps_swipe_but_not_ask_page(self):
+        class _EmbeddedModal:
+            def __init__(self):
+                # A ds.Modal(embedded=True) a létrehozástól kezdve visible=True
+                self.embedded = True
+                self.visible = True
+
+        class _App:
+            def __init__(self):
+                self.nav = None
+                self.app_switcher = None
+                self.quick_settings = None
+                self.power_menu = None
+                self.vol_popover = None
+                self.settings_frame = None
+                self.ask_modal = _EmbeddedModal()
+                self.tiles_mgr = None
+
+        ctrl = apps_swipe.AppsSwipeController(_App())
+        blocked = ctrl._is_blocked()
+        self.assertFalse(blocked)
+        self.assertEqual(apps_swipe.can_start_swipe("home", 640, 360, 1280, 664, blocked=blocked), "up")
+        self.assertEqual(apps_swipe.can_start_swipe("apps", 640, 360, 1280, 664, scroll_y_at_start=0.0, blocked=blocked), "down")
+        self.assertIsNone(apps_swipe.can_start_swipe("ask", 640, 360, 1280, 664, blocked=blocked))
 
     # ---- M-06: hibás Home Assistant URL elutasítása ----
     def test_m06_ha_save_validates_url(self):

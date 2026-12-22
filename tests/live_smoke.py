@@ -862,6 +862,52 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     )
 
 
+def check_apps_swipe_unblocked():
+    """Ellenőrzi a valódi, elindult Launcher példányon, hogy alaphelyzetben az
+    apps_swipe._is_blocked() False (még az embedded=True, visible=True ask_modal mellett is)."""
+    import tempfile
+    probe = (
+        "import json, sys\n"
+        f"sys.path.insert(0, {SRC!r})\n"
+        "from gi.repository import GLib\n"
+        "import launcher\n"
+        "app = launcher.Launcher()\n"
+        "res = {}\n"
+        "def _check():\n"
+        "    res['page'] = app.stack.get_visible_child_name() if getattr(app, 'stack', None) else None\n"
+        "    res['ask_visible'] = bool(getattr(getattr(app, 'ask_modal', None), 'visible', False))\n"
+        "    res['blocked'] = bool(app.apps_swipe._is_blocked())\n"
+        "    app.quit()\n"
+        "    return False\n"
+        "def _on_act(*_a):\n"
+        "    GLib.idle_add(_check)\n"
+        "app.connect('activate', _on_act)\n"
+        "app.run([])\n"
+        "print('PTH_SWIPE_PROBE=' + json.dumps(res))\n"
+    )
+    env = dict(os.environ)
+    env["PTH_TEST"] = "1"
+    env["PTH_NO_LAYER_PRELOAD"] = "1"
+    with tempfile.TemporaryDirectory(prefix="pth-swipe-smoke-") as td:
+        env["PTH_EVENTS_LOG"] = os.path.join(td, "events.log")
+        env["PTH_CRASH_FILE"] = os.path.join(td, "crashes")
+        r = subprocess.run(
+            [sys.executable, "-c", probe],
+            env=env, capture_output=True, text=True, timeout=20, check=False,
+        )
+    line = next((ln for ln in (r.stdout or "").splitlines() if ln.startswith("PTH_SWIPE_PROBE=")), None)
+    if not check(r.returncode == 0 and line is not None,
+                 f"[apps-swipe] valódi launcher próba lefutott (rc={r.returncode})"):
+        if r.stderr:
+            print(r.stderr[-400:], flush=True)
+        return
+    data = json.loads(line.split("=", 1)[1])
+    check(
+        data.get("blocked") is False,
+        f"[apps-swipe] alaphelyzetben _is_blocked() == False (kapott={data})",
+    )
+
+
 def _print_summary():
     p_cnt = RESULTS.count(True)
     f_cnt = RESULTS.count(False)
@@ -898,6 +944,9 @@ def run_smoke(out_dir=None, kb_only=False):
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
+
+    # Valódi launcher alaphelyzet: apps_swipe._is_blocked() == False
+    _run_step("apps-swipe", check_apps_swipe_unblocked)
 
     # Tiszta lezárás → Kezdőlap kép
     def _finish_home():
