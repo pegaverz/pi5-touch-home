@@ -32,11 +32,11 @@ LXC_DIR = "/var/lib/waydroid/lxc"
 LXC_NAME = "waydroid"
 KEYCODES = {"back": "4"}
 MARKER = b"__PTH_OK__"
-# Teljes képernyő figyelés: ritkított lekérdezés, csak amíg figyelő kapcsolódik
-FS_POLL_S = 1.2
-FS_QUERY_TIMEOUT_S = 2.5
+# Teljes képernyő figyelés: sűrűbb lekérdezés csak amíg előtérbeli Android-app figyelője kapcsolódik
+FS_POLL_S = 0.25
+FS_QUERY_TIMEOUT_S = 2.0
 FS_QUERY = ("dumpsys window displays 2>/dev/null | "
-            "grep -E 'cur=|mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
+            "grep -E 'cur=|mCurrentFocus=|mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
 DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
                "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
 DRAWN_QUERY_TIMEOUT_S = 1.5
@@ -193,6 +193,24 @@ def _send_via_shell(proc, code, timeout=SERVER_SEND_TIMEOUT_S):
     return _run_in_shell(proc, f"/system/bin/cmd input keyevent {code}", timeout) is not None
 
 
+_IGNORED_FOCUS_PARTS = (
+    "inputmethod",
+    "gboard",
+    "squeekboard",
+    "permissioncontroller",
+    "packageinstaller",
+    "com.android.systemui",
+)
+
+
+def is_ignored_focus_pkg(pkg):
+    """Igaz, ha a fókuszált Android csomag billentyűzet vagy rendszer-párbeszédablak."""
+    p = str(pkg or "").strip().lower()
+    if not p:
+        return False
+    return any(part in p for part in _IGNORED_FOCUS_PARTS)
+
+
 def parse_fullscreen(text):
     """A dumpsys kimenetéből: True = az előtérbeli app elrejtette a rendszersávokat
     (teljes képernyő), False = nem, None = nem állapítható meg (ismeretlen formátum).
@@ -214,6 +232,27 @@ def parse_fullscreen(text):
     return True
 
 
+def parse_fullscreen_info(text):
+    """Teljes állapot kiolvasása a dumpsys window displays kimenetéből.
+
+    Visszaad: {"fs": True|False|None, "size": (w, h)|None, "pkg": str}.
+    Ha a fókuszált ablak billentyűzet vagy rendszerpárbeszéd, `fs` = None.
+    """
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    raw = str(text or "")
+    pkg = parse_focus_pkg(raw)
+    if not pkg:
+        m_top = re.search(
+            r"mTopFullscreenOpaqueWindowState=Window\{[^\}]*\s+([A-Za-z][A-Za-z0-9_.-]*)/",
+            raw,
+        )
+        if m_top:
+            pkg = m_top.group(1).strip()
+    fs_val = None if is_ignored_focus_pkg(pkg) else parse_fullscreen(raw)
+    return {"fs": fs_val, "size": parse_display_size(raw), "pkg": pkg}
+
+
 def parse_display_size(text):
     """Kiolvassa a dumpsys window displays cur=WxH értékét, vagy None-t."""
     if isinstance(text, bytes):
@@ -228,11 +267,14 @@ def parse_display_size(text):
         return None
 
 
-def fs_line(state, size=None):
-    base = {True: "fs=1", False: "fs=0"}.get(state, "fs=?")
+def fs_line(state, size=None, pkg=None):
+    parts = [{True: "fs=1", False: "fs=0"}.get(state, "fs=?")]
     if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
-        return f"{base} sz={int(size[0])}x{int(size[1])}\n".encode("utf-8")
-    return (base + "\n").encode("utf-8")
+        parts.append(f"sz={int(size[0])}x{int(size[1])}")
+    p = str(pkg or "").strip()
+    if p and _PKG_RE.fullmatch(p):
+        parts.append(f"pkg={p}")
+    return (" ".join(parts) + "\n").encode("utf-8")
 
 
 def parse_focus_pkg(text):
@@ -429,14 +471,16 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                     if out is None:
                         _close_proc(proc)
                         proc = _spawn_shell(attach_argv)
-                        new_state, new_size = None, None
+                        new_state, new_size, new_pkg = None, None, ""
                     else:
-                        new_state = parse_fullscreen(out)
-                        new_size = parse_display_size(out)
-                    new_pair = (new_state, new_size)
-                    if new_pair != fs_state:
-                        fs_state = new_pair
-                        _broadcast(fs_line(new_state, new_size))
+                        info = parse_fullscreen_info(out)
+                        new_state = info["fs"]
+                        new_size = info["size"]
+                        new_pkg = info["pkg"]
+                    new_tuple = (new_state, new_size, new_pkg)
+                    if new_tuple != fs_state:
+                        fs_state = new_tuple
+                        _broadcast(fs_line(new_state, new_size, new_pkg))
                     next_poll = time.monotonic() + FS_POLL_S
             if not srv_ready:
                 now = time.monotonic()

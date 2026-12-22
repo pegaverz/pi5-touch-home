@@ -424,6 +424,7 @@ class AndroidHeader:
                     st = pth_fs.read_state()
                     st["suppressed"] = False
                     st["auto"] = False
+                    st["last_change_ts"] = time.time()
                     pth_fs.write_state(st)
                 except Exception as e:
                     pth_event_log.log_event("android", "fs_state_err", "android_header", ok=False, err=str(e))
@@ -450,7 +451,7 @@ class AndroidHeader:
                     ):
                         pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
                 pth_toplevels.activate_window(target)
-                pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid)
+                pth_android.prepare_fullscreen_geometry(wait_s=0.25, app_id=aid)
                 if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
                     return
                 if not pth_toplevels.set_window_fullscreen(target, on=True):
@@ -462,8 +463,8 @@ class AndroidHeader:
                     pkg,
                     want_size=(sw, sh),
                     require_fullscreen=True,
-                    timeout_s=2.0,
-                    settle_ms=60,
+                    timeout_s=1.0,
+                    settle_ms=30,
                     check_drawn=False,
                 )
                 fs_ok = True

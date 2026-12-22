@@ -954,7 +954,7 @@ def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4, app_id=None):
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.06)
+        time.sleep(0.03)
 
 
 def get_live_top_package(timeout=1.5):
@@ -1032,7 +1032,7 @@ def _wait_waydroid_mapped(timeout_s=1.2):
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.06)
+        time.sleep(0.03)
 
 
 def is_app_drawn(pkg, timeout=2.0):
@@ -1337,21 +1337,21 @@ def prepare_fullscreen_geometry(wait_s=0.4, app_id=None):
     sw, sh, _dock_h = window_dimensions()
     fh_nudge = max(200, sh - 4)
     _send_labwc_key("f")
-    if not _wait_waydroid_size(sw, fh_nudge, timeout_s=0.85, tol=1, app_id=aid):
-        time.sleep(0.18)
+    if not _wait_waydroid_size(sw, fh_nudge, timeout_s=0.45, tol=1, app_id=aid):
+        time.sleep(0.08)
     else:
-        time.sleep(0.05)
+        time.sleep(0.025)
     if aid:
-        _ensure_android_focused(aid, wait_s=0.25)
-    if not _labwc_keys_safe(wait_s=0.2):
+        _ensure_android_focused(aid, wait_s=0.2)
+    if not _labwc_keys_safe(wait_s=0.15):
         return False
     ok = _send_labwc_key("0")
-    if ok and not _wait_waydroid_size(sw, sh, timeout_s=0.85, tol=1, app_id=aid):
+    if ok and not _wait_waydroid_size(sw, sh, timeout_s=0.45, tol=1, app_id=aid):
         if aid:
             _ensure_android_focused(aid, wait_s=0.2)
         ok = _send_labwc_key("0")
         if ok:
-            _wait_waydroid_size(sw, sh, timeout_s=0.8, tol=1, app_id=aid)
+            _wait_waydroid_size(sw, sh, timeout_s=0.45, tol=1, app_id=aid)
     touch_runtime_state()
     return ok
 
