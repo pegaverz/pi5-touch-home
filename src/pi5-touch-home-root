@@ -3582,10 +3582,10 @@ echo "qemu.hw.mainkeys=$(getprop qemu.hw.mainkeys 2>/dev/null | tr -d "\r\n")"
 echo "width=$(getprop persist.waydroid.width 2>/dev/null | tr -d "\r\n")"
 echo "height=$(getprop persist.waydroid.height 2>/dev/null | tr -d "\r\n")"
 echo "=== overlays ==="
-cmd overlay list android 2>&1 | head -n 40
+cmd overlay list android 2>&1 | head -n 45
 cmd overlay list com.android.systemui 2>&1 | head -n 20
 echo "=== insets ==="
-dumpsys window displays 2>/dev/null | tr -d "\r" | grep -E "init=|cur=|app=|InsetsSource type=|mDisplayCutout=" | head -n 30
+dumpsys window displays 2>/dev/null | tr -d "\r" | grep -E "init=|cur=|app=|InsetsSource type=|mDisplayCutout=|mTopIsFullscreen=|mForceShowSystemBars=" | head -n 36
 echo "=== hotplug_logcat ==="
 logcat -d -v time 2>/dev/null | grep -iE "hotplug|DisplayDevice|onComposerHalHotplug|hwcomposer.*(size|config|hotplug)" | tail -n 30
 '
@@ -3609,9 +3609,9 @@ logcat -d -v time 2>/dev/null | grep -iE "hotplug|DisplayDevice|onComposerHalHot
 settings delete global policy_control >/dev/null 2>&1 || true
 settings put global policy_control '' >/dev/null 2>&1 || true
 _fab() {
-    local nm=\"\$1\" res=\"\$2\" val=\"\$3\"
+    local nm=\"\$1\" res=\"\$2\" val=\"\$3\" typ=\"\${4:-0x05}\"
     cmd overlay disable \"com.android.shell:\$nm\" >/dev/null 2>&1 || true
-    cmd overlay fabricate --target android --name \"\$nm\" \"\$res\" 0x05 \"\$val\" 2>&1 || true
+    cmd overlay fabricate --target android --name \"\$nm\" \"\$res\" \"\$typ\" \"\$val\" 2>&1 || true
     cmd overlay enable \"com.android.shell:\$nm\" 2>&1 || true
 }
 _fab pth_sb_h android:dimen/status_bar_height $TOP_VAL
@@ -3623,6 +3623,8 @@ _fab pth_nb_l android:dimen/navigation_bar_height_landscape $BOT_VAL
 _fab pth_nb_c android:dimen/navigation_bar_height_car_mode $BOT_VAL
 _fab pth_nf_h android:dimen/navigation_bar_frame_height $BOT_VAL
 _fab pth_nf_l android:dimen/navigation_bar_frame_height_landscape $BOT_VAL
+_fab pth_nb_on android:bool/config_showNavigationBar 1 0x12
+_fab pth_nb_gest android:integer/config_navBarInteractionMode 0 0x10
 cmd overlay list android 2>&1 | grep -i pth_ || true
 echo \"policy_control=\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
 "
@@ -3641,12 +3643,44 @@ cmd overlay list android 2>&1 | grep -i pth_ || true
 "
             fi
             ;;
+        mainkeys)
+            [ "$#" -eq 3 ] && [[ "$3" =~ ^[01]$ ]] || { echo "használat: pi5-touch-home-root android-bars mainkeys 0|1" >&2; exit 64; }
+            MK_VAL="$3"
+            wd_lock 15 || exit 75
+            if [ -f "$WAYDROID_BASE_PROP_FILE" ]; then
+                python3 - "$WAYDROID_BASE_PROP_FILE" "$MK_VAL" <<'PY'
+import re, sys
+p, v = sys.argv[1], sys.argv[2]
+with open(p, encoding="utf-8") as f:
+    txt = f.read()
+if re.search(r"^qemu\.hw\.mainkeys=", txt, flags=re.M):
+    txt = re.sub(r"^qemu\.hw\.mainkeys=.*$", f"qemu.hw.mainkeys={v}", txt, flags=re.M)
+else:
+    txt = txt.rstrip("\n") + f"\nqemu.hw.mainkeys={v}\n"
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+PY
+            fi
+            if [ -f "$WAYDROID_CFG_FILE" ]; then
+                python3 - "$WAYDROID_CFG_FILE" "$MK_VAL" <<'PY'
+import re, sys
+p, v = sys.argv[1], sys.argv[2]
+with open(p, encoding="utf-8") as f:
+    txt = f.read()
+if re.search(r"^qemu\.hw\.mainkeys\s*=", txt, flags=re.M):
+    txt = re.sub(r"^qemu\.hw\.mainkeys\s*=.*$", f"qemu.hw.mainkeys = {v}", txt, flags=re.M)
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+PY
+            fi
+            echo "mainkeys=$MK_VAL"
+            ;;
         clear)
             [ "$#" -eq 2 ] || exit 64
             [ "$(android_lxc_state)" = "RUNNING" ] || { echo "not_running" >&2; exit 1; }
             wd_lock 15 || exit 75
             android_attach_sh '
-for nm in pth_sb_h pth_sb_d pth_sb_l pth_sb_p pth_nb_h pth_nb_l pth_nb_c pth_nf_h pth_nf_l pth_cutout pth_cutout_app; do
+for nm in pth_sb_h pth_sb_d pth_sb_l pth_sb_p pth_nb_h pth_nb_l pth_nb_c pth_nf_h pth_nf_l pth_nb_on pth_nb_gest pth_cutout pth_cutout_app; do
     cmd overlay disable "com.android.shell:$nm" >/dev/null 2>&1 || true
 done
 settings put global policy_control "immersive.full=*" >/dev/null 2>&1 || true
@@ -3654,7 +3688,7 @@ echo "cleared"
 '
             ;;
         *)
-            echo "használat: pi5-touch-home-root android-bars status | apply TOP_PX BOT_PX | cutout TOP_PX BOT_PX | clear" >&2
+            echo "használat: pi5-touch-home-root android-bars status | apply TOP_PX BOT_PX | cutout TOP_PX BOT_PX | mainkeys 0|1 | clear" >&2
             exit 64
             ;;
     esac
