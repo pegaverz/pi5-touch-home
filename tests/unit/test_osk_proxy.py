@@ -93,11 +93,11 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         root = ET.fromstring(f"<keyboard>{kb}</keyboard>")
         keys = [el.get("key") for el in root.findall("keybind")]
         self.assertEqual(keys, ["W-C-A-k", "W-C-A-j"])
-        resize = root.find(".//action[@name='ResizeTo']")
-        self.assertIsNotNone(resize)
-        self.assertEqual(resize.get("width"), "1280")
-        self.assertGreaterEqual(int(resize.get("height")), 200)
-        self.assertLessEqual(int(resize.get("height")), 300)
+        sizes = root.findall(".//action[@name='ResizeTo']")
+        self.assertEqual(len(sizes), 3, "saját fejlécű, csak keretes és labwc-fejléces ablak")
+        for resize in sizes:
+            self.assertEqual(resize.get("width"), "1280")
+            self.assertTrue(200 <= int(resize.get("height")) <= 310)
 
     def test_window_ends_exactly_above_the_keyboard_at_every_size(self):
         """A billentyűzet mindig fél képernyő: se rés, se takarás egyik méretfokozatnál sem."""
@@ -107,8 +107,10 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
                 m = design.wm_metrics(s)
                 bar, dock = m["bar"], design.dp(design.SIZE["wb_height"], s)
                 root = ET.fromstring(f"<k>{display.osk_keybinds_xml(s, w, h, dock, bar)}</k>")
-                client = int(root.find(".//action[@name='ResizeTo']").get("height"))
-                self.assertEqual(client + bar + 2 * m["border"] + h // 2 + dock, h, (f, w))
+                bare, framed, full = (int(a.get("height")) for a in root.findall(".//action[@name='ResizeTo']"))
+                b2 = 2 * m["border"]
+                for kind, outer in (("saját fejlécű", bare), ("keretes", framed + b2), ("fejléces", full + bar + b2)):
+                    self.assertEqual(outer + h // 2 + dock, h, (kind, f, w))
 
     def test_ds_osk_share_covers_keyboard(self):
         ds_path = os.path.join(_helpers.SRC, "ds.py")

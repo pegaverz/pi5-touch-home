@@ -305,6 +305,11 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
     kb_h = round(int(h) * 0.50)       # a billentyűzet minden méretfokozatnál fél képernyő magas
     osk_client_h = max(120, usable_h - kb_h - max(0, int(bar_h)) - 2 * border)
     ww = max(240, int(w))
+    try:                              # a saját fejlécű (GNOME) appok a labwc-fejléc helyét is kapják
+        import splitter as pth_splitter
+        size = pth_splitter.resize_xml(ww, osk_client_h, max(0, int(bar_h)), border, bare_w=ww)
+    except Exception:
+        size = f'          <action name="ResizeTo" width="{ww}" height="{osk_client_h}" />\n'
     return (
         '    <keybind key="W-C-A-k" overrideInhibition="yes">\n'
         '      <action name="If">\n'
@@ -313,7 +318,7 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
         '        <else>\n'
         '          <action name="UnMaximize" />\n'
         '          <action name="MoveTo" x="0" y="0" />\n'
-        f'          <action name="ResizeTo" width="{ww}" height="{osk_client_h}" />\n'
+        f'{size}'
         '        </else>\n'
         '      </action>\n'
         '    </keybind>\n'
