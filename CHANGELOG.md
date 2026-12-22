@@ -18,6 +18,7 @@
 - **Saját fotók a háttérképek között:** a `Könyvtár/Képek` mappa képei is megjelennek.
 - **A Kezdőlapot a videokártya rajzolja:** simábbak az animációk, és kevesebbet dolgozik a processzor; a képkeret lassú nagyítása is folyamatosabb. Ha a videokártyás rajzolás hibázik, a Kezdőlap magától visszavált a régire.
 - **Osztott nézet:** a saját fejlécet rajzoló appok (Fájlok, Szövegszerkesztő, Számológép) is pontosan leérnek az alsó sávig.
+- **Eltávolítás bekapcsolt Szemkímélővel:** a monitor visszakapja az eredeti színeit.
 
 ---
 

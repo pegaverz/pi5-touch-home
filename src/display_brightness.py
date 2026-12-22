@@ -22,6 +22,7 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 
@@ -740,3 +741,17 @@ class BrightnessController:
                     self._ddc_busy = False
 
         threading.Thread(target=work, daemon=True).start()
+
+
+def restore_monitor(run_fn=None):
+    """A Szemkímélő előtti színerősítés visszaírása (az eltávolító hívja). Igaz, ha a monitor az
+    eredeti értékekkel áll, vagy sosem melegítettük."""
+    ctl = BrightnessController(pth_settings.defaults(), defer_detect=True)
+    return ctl._write_gains(False, run_fn or _run_cmd)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["restore-monitor"]:
+        sys.exit(0 if restore_monitor() else 1)
+    print("Használat: display_brightness.py restore-monitor", file=sys.stderr)
+    sys.exit(64)
