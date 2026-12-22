@@ -841,11 +841,17 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         f"[13-bezaras-x] bezárás után nem ugrik elő váratlan háttérapp (vis={vis_after_x})",
     )
     sdt_close = datetime.datetime.fromtimestamp(t_close - 1.0).astimezone()
-    close_evs = [
-        r for r in event_log.read_events(start_dt=sdt_close, limit=100)
-        if r.get("cat") == "app" and r.get("ev") == "close"
-        and (r.get("d") or {}).get("pkg") == primary_pkg
-    ]
+    close_evs = []
+    deadline_ev = time.monotonic() + 3.0
+    while True:
+        close_evs = [
+            r for r in event_log.read_events(start_dt=sdt_close, limit=200)
+            if r.get("cat") == "app" and r.get("ev") == "close"
+            and (r.get("d") or {}).get("pkg") == primary_pkg
+        ]
+        if close_evs or time.monotonic() >= deadline_ev:
+            break
+        time.sleep(0.25)
     check(bool(close_evs), "[13-bezaras-x] az app/close esemény naplózódott az X gomb után")
 
     # Második app előtérbe hozása, majd bezárás toplevels.close_window-val (S-01: Wayland opcode 5 nélkül)
