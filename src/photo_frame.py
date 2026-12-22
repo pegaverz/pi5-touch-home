@@ -10,6 +10,7 @@
 
 A GTK nélküli rész (indulási feltételek, képválasztás, képelőkészítés) unittesztelhető.
 """
+import math
 import os
 import random
 import subprocess
@@ -32,6 +33,7 @@ TRANSITION_S = 1.2
 FADE_IN_S = 0.7
 FADE_OUT_S = 0.2
 ZOOM_MAX = 1.06
+ZOOM_FPS_720P = 6
 PREPARE_TIMEOUT_S = 25
 UPDATE_LOCK = "/run/pi5-touch-home-update.lock"
 
@@ -229,10 +231,36 @@ def animation_sequence(setting, animations_on=True):
         yield from order
 
 
-def zoom_fps(width, seconds):
-    """Annyi képkocka, hogy egy lépés a kép szélén is kb. 0,1 képpont maradjon (5–20 fps)."""
-    speed = width / 2 * (ZOOM_MAX - 1.0) / max(1.0, seconds)
-    return max(5, min(20, round(speed / 0.1)))
+def zoom_range(seconds):
+    """A lassú nagyítás mértéke: 30 mp-től 6%, rövidebb képváltásnál arányosan kisebb, így a
+    mozgás sebessége nem nő, és kevés képkockával is sima marad."""
+    return (ZOOM_MAX - 1.0) * min(1.0, max(1.0, seconds) / 30.0)
+
+
+def zoom_fps(w, h, seconds):
+    """Képkocka/mp: egy lépés a kép szélén kb. 0,1 képpont, de legfeljebb annyi, hogy a Pi egy
+    magjának 15%-a alatt maradjon (a GTK itt processzorral rajzol, a költség a területtel nő)."""
+    cap = max(3, round(ZOOM_FPS_720P * 1280 * 720 / max(1, w * h)))
+    speed = w / 2 * zoom_range(seconds) / max(1.0, seconds)
+    return max(1, min(cap, round(speed / 0.1)))
+
+
+def shade_pixels(w, h, right=False):
+    """A szöveg alatti finom sötétítés (előszorzott RGBA), a bal vagy jobb alsó sarokból.
+
+    Kész textúraként a videokártya nyújtja ki; CSS-színátmenetként a GTK minden képkockánál
+    processzorral rajzolná újra a teljes képernyőt.
+    """
+    out = bytearray()
+    for y in range(h):
+        fy = (h - y - 0.5) / h
+        row = []
+        for x in range(w):
+            d = math.sqrt((((x + 0.5) / w) ** 2 + fy * fy) / 2.0)
+            a = 0.66 - 0.14 * d / 0.3 if d < 0.3 else 0.52 * max(0.0, 1.0 - (d - 0.3) / 0.36)
+            row.append(bytes((round(6 * a), round(10 * a), round(16 * a), round(255 * a))))
+        out += b"".join(reversed(row) if right else row)
+    return bytes(out)
 
 
 # ---------------------------------------------------------------- képelőkészítés (külön folyamat)

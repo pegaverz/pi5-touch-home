@@ -53,7 +53,8 @@ class PhotoFrameSection:
                        spacing=ds.dp(10))
         cell.append(ds.label(title, ("ds-row-title",), ellipsize=False))
         names = dict(options)
-        choice = ds.Choice(options, on_select=lambda v: self._save(key, v, f"{title}: {names[v]}"))
+        choice = ds.Choice(options, on_select=lambda v: self._save(key, v, f"{title}: {names[v]}"),
+                           homogeneous=key != "animation")
         cell.append(choice.widget)
         if note:
             cell.append(ds.text(note, ("ds-row-sub",)))

@@ -285,6 +285,12 @@ def read_status(status_path=None):
         return None
 
 
+def is_active(status_path=None):
+    """Fut-e most az Android letöltése vagy törlése."""
+    info = effective_status(read_status(status_path))
+    return isinstance(info, dict) and info.get("state") in _ACTIVE_STATES
+
+
 def format_bytes(num_bytes):
     """Emberbarát méret magyar tizedesvesszővel (pl. '1,3 GB', '420 MB')."""
     b = max(0, float(num_bytes or 0))

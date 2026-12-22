@@ -43,18 +43,19 @@ def _ease(t):
 class _Photo:
     """Egy mutatott kép: textúra, animáció és a lassú nagyítás iránya."""
 
-    def __init__(self, tex, kind, zoom_in, life_s):
+    def __init__(self, tex, kind, zoom_in, life_s, zoom):
         self.tex = tex
         self.kind = kind
         self.zoom_in = zoom_in
         self.life_s = max(1.0, life_s)
+        self.zoom = zoom
         self.t0 = time.monotonic()
 
     def scale(self, now):
         if self.kind != "zoom":
             return 1.0
         t = min(1.0, (now - self.t0) / self.life_s)
-        return 1.0 + (core.ZOOM_MAX - 1.0) * (t if self.zoom_in else 1.0 - t)
+        return 1.0 + self.zoom * (t if self.zoom_in else 1.0 - t)
 
 
 class PhotoCanvas(Gtk.Widget):
@@ -90,6 +91,24 @@ class PhotoCanvas(Gtk.Widget):
         snapshot.pop()
 
 
+class Shade(Gtk.Widget):
+    """Sötétítés a szöveg sarkában, egyetlen kis textúrából."""
+
+    SIZE = (160, 90)
+
+    def __init__(self):
+        super().__init__(hexpand=True, vexpand=True, can_target=False)
+        w, h = self.SIZE
+        self._tex = [Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8_PREMULTIPLIED,
+                                           GLib.Bytes.new(core.shade_pixels(w, h, right)), w * 4)
+                     for right in (False, True)]
+        self.right = False
+
+    def do_snapshot(self, snapshot):
+        snapshot.append_texture(self._tex[self.right], Graphene.Rect().init(
+            0, 0, self.get_width(), self.get_height()))
+
+
 class FrameInfo:
     """Óra, dátum, időjárás, valamint futó időzítőnél és háttérzenénél egy-egy kis sor."""
 
@@ -98,11 +117,14 @@ class FrameInfo:
         self.show_clock = bool(show_clock)
         self.side = "left"
         dp = pth_ds.dp
-        self.widget = Gtk.Box(css_classes=["ds", "ds-frame-info", "is-left"], hexpand=True,
-                              vexpand=True, can_target=False)
+        self.widget = Gtk.Overlay(hexpand=True, vexpand=True, can_target=False)
+        self.shade = Shade()
+        self.widget.set_child(self.shade)
+        pad = Gtk.Box(css_classes=["ds", "ds-frame-info"], hexpand=True, vexpand=True)
+        self.widget.add_overlay(pad)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
                            halign=Gtk.Align.START, valign=Gtk.Align.END, spacing=dp(2))
-        self.widget.append(self.box)
+        pad.append(self.box)
 
         self.chips = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(4),
                              margin_bottom=dp(4))
@@ -175,8 +197,8 @@ class FrameInfo:
         for w in (self.line, self.chips, self.timer_row, self.media_row):
             w.set_halign(align)
         self.clock.set_xalign(1.0 if end else 0.0)
-        pth_ds.set_class(self.widget, "is-right", end)
-        pth_ds.set_class(self.widget, "is-left", not end)
+        self.shade.right = end
+        self.shade.queue_draw()
 
 
 class FrameView:
@@ -236,7 +258,9 @@ class FrameView:
         return win
 
     # ------------------------------------------------------------ bemenet
-    def _on_event(self, _ctl, ev):
+    def _on_event(self, ctl, _ev):
+        # A jelzés paramétere PyGObject alatt None: az eseményt a vezérlőtől kell elkérni
+        ev = ctl.get_current_event()
         t = ev.get_event_type()
         E = Gdk.EventType
         if t in (E.TOUCH_BEGIN, E.BUTTON_PRESS):
@@ -263,7 +287,7 @@ class FrameView:
         tex = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), w * 3)
         self._zoom_in = not self._zoom_in
         return _Photo(tex, next(self.kinds), self._zoom_in,
-                      self.interval + 2 * core.TRANSITION_S)
+                      self.interval + 2 * core.TRANSITION_S, core.zoom_range(self.interval))
 
     def _arrived(self):
         """A mostani kép kint van: időzítjük a következőt, és háttérben elkészítjük."""
@@ -360,7 +384,7 @@ class FrameView:
         self._zoom_stop()
         if self.canvas.cur.kind != "zoom":
             return
-        fps = core.zoom_fps(self.size[0], self.interval)
+        fps = core.zoom_fps(*self.size, self.interval)
 
         def beat():
             self.stats["frames"] += 1
@@ -500,15 +524,12 @@ class PhotoFrame:
         up = getattr(app, "updates_panel", None)
         fr = getattr(app, "settings_frame", None)
         andr = fr.impl("android") if fr is not None else None
-        setup = pth_android_setup.read_status() or {}
         clean = getattr(fr, "_clean_proc", None)
         return {
             "first_run": page == "first_run",
             "updating": bool(up is not None and (up.app_running or up.running))
             or core.update_running(),
-            "android_setup": bool(getattr(app, "_android_op_busy", False))
-            or bool(andr is not None and andr._op_busy())
-            or setup.get("state") in ("initializing", "deleting"),
+            "android_setup": bool(getattr(andr, "_deleting", False)) or pth_android_setup.is_active(),
             "trial": bool(app.ask_trial) or os.path.exists(m.DISPLAY_TRIAL)
             or os.path.exists(m.CLOCK_TRIAL),
             "clean_lock": page == "clean" or (clean is not None and clean.poll() is None),

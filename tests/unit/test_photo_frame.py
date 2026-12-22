@@ -221,10 +221,25 @@ class TestAnimationPlan(unittest.TestCase):
         self.assertEqual(set(first("zoom")), {"zoom"})
         self.assertEqual(set(first("mixed", on=False)), {"cut"})
 
+    def test_shade_is_dark_under_the_text_and_clear_far_away(self):
+        w, h = 32, 18
+        left, right = pf.shade_pixels(w, h), pf.shade_pixels(w, h, right=True)
+        self.assertEqual(len(left), w * h * 4)
+
+        def alpha(px, x, y):
+            return px[(y * w + x) * 4 + 3]
+        self.assertGreater(alpha(left, 0, h - 1), 150)
+        self.assertEqual(alpha(left, w - 1, 0), 0)
+        self.assertEqual(alpha(left, 3, 12), alpha(right, w - 4, 12))
+
     def test_zoom_frame_rate_is_limited(self):
-        self.assertEqual(pf.zoom_fps(1280, 300), 5)
-        self.assertLessEqual(pf.zoom_fps(1920, 15), 20)
-        self.assertGreaterEqual(pf.zoom_fps(1280, 30), 10)
+        self.assertEqual(pf.zoom_fps(1280, 720, 30), 6)
+        self.assertEqual(pf.zoom_fps(1920, 1080, 15), 3)
+        self.assertLessEqual(pf.zoom_fps(1280, 720, 300), 2)
+        for sec in settings.FRAME_INTERVALS_S:
+            self.assertTrue(0 < pf.zoom_range(sec) <= 0.06 + 1e-9)
+            for w, h in ((1280, 720), (1920, 1080)):   # egy lépés sosem látható ugrás
+                self.assertLess(w / 2 * pf.zoom_range(sec) / sec / pf.zoom_fps(w, h, sec), 0.7)
 
 
 @unittest.skipIf(Image is None, "nincs Pillow")
@@ -407,7 +422,7 @@ class TestController(unittest.TestCase):
         self.glib = FakeGLib()
         self.clock = types.SimpleNamespace(t=1000.0)
         self.cgroup, self.android = "RUNNING", "idle"
-        self.asked = 0
+        self.asked, self.setup_active = 0, False
         self.logs, self.marks = [], []
 
         def playback():
@@ -420,7 +435,7 @@ class TestController(unittest.TestCase):
             "pth_ds": types.SimpleNamespace(MODAL_LISTENERS=[], layer_shell_supported=lambda _l: True,
                                             any_modal_open=lambda: self.modals.open),
             "pth_waybar_nav": types.SimpleNamespace(write_frame_state=self.marks.append),
-            "pth_toplevels": toplevels, "pth_android_setup": types.SimpleNamespace(read_status=lambda: None),
+            "pth_toplevels": toplevels, "pth_android_setup": types.SimpleNamespace(is_active=lambda: self.setup_active),
             "pth_android_sleep": types.SimpleNamespace(read_cgroup_waydroid_state=lambda: self.cgroup),
             "pth_android": types.SimpleNamespace(playback_state=playback),
             "pth_event_log": types.SimpleNamespace(
@@ -551,11 +566,11 @@ class TestController(unittest.TestCase):
         def panel(**kw):
             return types.SimpleNamespace(**dict({"app_running": False, "running": False}, **kw))
         proc = types.SimpleNamespace(poll=lambda: None)
-        andr = types.SimpleNamespace(_op_busy=lambda: True)
+        andr = types.SimpleNamespace(_deleting=True)
         busy = types.SimpleNamespace(is_active=lambda: True)
         cases = [
             ("updates_panel", panel(running=True)), ("updates_panel", panel(app_running=True)),
-            ("_android_op_busy", True), ("ask_trial", {"new": "x"}), ("alarm_on", True),
+            ("ask_trial", {"new": "x"}), ("alarm_on", True),
             ("power_menu", types.SimpleNamespace(visible=True)), ("android_splash", busy),
             ("app_exit", busy),
             ("settings_frame", types.SimpleNamespace(impl=lambda _k: andr, _clean_proc=None)),
@@ -587,6 +602,11 @@ class TestController(unittest.TestCase):
         self.pf._consider()
         self.assertFalse(self.pf.is_open())
         self.updating.return_value = False
+        self.setup_active = True
+        self.pf._consider()
+        self.assertFalse(self.pf.is_open())
+        self.setup_active = False
+        self.app._android_op_busy = True            # az Android sima indulása nem akadály
         self.glib.fire(30)
         self.assertTrue(self.pf.is_open(), "az akadály elmúltával elindul")
 
@@ -652,6 +672,24 @@ class TestController(unittest.TestCase):
         self.assertFalse(self.pf.is_open())
 
 
+class TestAndroidSetupState(unittest.TestCase):
+    def test_active_only_while_really_running(self):
+        import json
+
+        import android_setup
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.json")
+            self.assertFalse(android_setup.is_active(p))
+            for st, want in (("running", True), ("waiting_net", True), ("stalled", True), ("deleting", True),
+                             ("done", False), ("failed", False), ("cancelled", False)):
+                with open(p, "w") as f:
+                    json.dump({"state": st}, f)
+                self.assertEqual(android_setup.is_active(p), want, st)
+            with open(p, "w") as f:
+                json.dump({"state": "running", "pid": 2 ** 22 + 5}, f)
+            self.assertFalse(android_setup.is_active(p), "meghalt letöltő nem tilt örökre")
+
+
 class TestFirstTouch(unittest.TestCase):
     """A valódi eseménykezelő: minden bemenetet elnyel, és pontosan egyszer lép ki."""
 
@@ -672,7 +710,7 @@ class TestFirstTouch(unittest.TestCase):
 
     def send(self, kind, x=0, y=0):
         ev = types.SimpleNamespace(get_event_type=lambda: kind, get_position=lambda: (True, x, y))
-        return self.view._on_event(None, ev)
+        return self.view._on_event(types.SimpleNamespace(get_current_event=lambda: ev), None)
 
     def test_touch_key_and_wheel_close_once_and_are_swallowed(self):
         for kind in ("TOUCH_BEGIN", "KEY_PRESS", "SCROLL", "BUTTON_PRESS"):

@@ -791,9 +791,9 @@ class LevelCell:
 class Choice:
     """Szegmentált választó (2–4 lehetőség). options: [(kulcs, felirat[, színminta])]."""
 
-    def __init__(self, options, selected=None, on_select=None):
+    def __init__(self, options, selected=None, on_select=None, homogeneous=True):
         self.on_select = on_select
-        self.widget = Gtk.Box(css_classes=["ds-choice"], spacing=dp(2), homogeneous=True,
+        self.widget = Gtk.Box(css_classes=["ds-choice"], spacing=dp(2), homogeneous=homogeneous,
                               halign=Gtk.Align.START)
         self.opts = {}
         for opt in options:
