@@ -101,11 +101,10 @@ class TestEverySizeEverywhere(SizeCase):
                     dpi = android.recommended_density(self.home)
                     text = dpi / 160 * android.recommended_font_scale(self.home)
                     self.assertAlmostEqual(chrome, normal / 160 * f, places=3)
-                    self.assertAlmostEqual(text / chrome, 1.0, delta=0.012)
+                    self.assertAlmostEqual(text / chrome, 1.0, delta=0.001)
                     self.assertAlmostEqual(float(self.sets["text-scaling-factor"]), chrome, places=3)
-                    self.assertLessEqual(dpi, normal, "a DPI sosem nő")
-                    _w, client_h, _d, _b = android.client_dimensions(self.home)
-                    self.assertGreaterEqual(client_h * 160 / dpi, 600, "YouTube táblagépes marad")
+                    self.assertEqual(dpi, normal, "a DPI minden fokozatnál marad")
+                    self.assertGreaterEqual(h * 160 / dpi, 600, "YouTube táblagépes marad")
 
     def test_scale_command(self):
         self.store("1280x720", 1.0)

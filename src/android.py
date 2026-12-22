@@ -725,17 +725,15 @@ def normal_density(width, height):
 
 
 def recommended_density(home_dir=None):
-    """Az ajánlott Android DPI: a Normál méreté, magasabb sávoknál annyival kevesebb, hogy a
-    kliens terület rövidebb oldala 600 dp fölött (táblagépes elrendezésben) maradjon."""
-    w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
-    sw, sh, _dock = window_dimensions(home_dir)
-    return min(normal_density(sw, sh), density_for_window(w, client_h))
+    """Az ajánlott Android DPI: a Normál méreté, minden fokozatnál. A táblagépes elrendezés a
+    teljes kijelzőből számolódik (sw698dp), a magasabb sávjaink nem veszélyeztetik."""
+    w, h, _dock_h = window_dimensions(home_dir)
+    return normal_density(w, h)
 
 
 def recommended_font_scale(home_dir=None):
-    """Az Android betűmérete: a felület fokozata, a DPI esetleges csökkenését kiegyenlítve."""
-    w, h, _dock_h, factor = _display_base(home_dir)
-    return round(factor * normal_density(w, h) / recommended_density(home_dir), 2)
+    """Az Android betűmérete: a felület fokozata (a DPI nem változik vele)."""
+    return _display_base(home_dir)[3]
 
 
 def _settings_file(settings_path=None, home_dir=None):

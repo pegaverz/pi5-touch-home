@@ -824,10 +824,7 @@ def resize_android(width, height, prop_path="/var/lib/waydroid/waydroid_base.pro
     helper = ["sudo", "-n", ROOT_HELPER]
 
     import android as pth_android
-    s_target = ui_scale(want[0], float(state().get("scale_factor") or 1.0))
-    dock_h = max(1, round((pth_settings.DEFAULT_DOCK_H if pth_settings else 84) * s_target))
-    dpi = int(min(pth_android.normal_density(*want), pth_android.density_for_window(
-        want[0], max(200, want[1] - titlebar_height(s_target) - dock_h))))
+    dpi = pth_android.normal_density(*want)
 
     def lxc_state():
         rc, out, _ = _run(helper + ["waydroid-state"], 8)
