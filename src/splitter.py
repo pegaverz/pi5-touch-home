@@ -152,6 +152,32 @@ def layout(width, height, dock_h, bar_h, border, div_w):
     return out
 
 
+def _resize_xml(side, w, h, bar_h, border):
+    """A méretezés, hogy az ablak a keretével együtt pontosan kitöltse a helyét.
+
+    A saját fejlécet rajzoló appok (GNOME: Fájlok, Szövegszerkesztő, Számológép) körül nincs
+    labwc-fejléc és -keret, náluk ezek helyét is a tartalom kapja; ezt a labwc a billentyű
+    lenyomásakor, ablakonként dönti el.
+    """
+    def act(ww, hh):
+        return f'<action name="ResizeTo" width="{ww}" height="{hh}" />'
+    if side == "div":
+        return f"      {act(w, h)}\n"
+    return (
+        '      <action name="If">\n'
+        '        <query decoration="none" />\n'
+        f'        <then>{act(w + 2 * border, h + bar_h + 2 * border)}</then>\n'
+        '        <else>\n'
+        '          <action name="If">\n'
+        '            <query decoration="border" />\n'
+        f'            <then>{act(w, h + bar_h)}</then>\n'
+        f'            <else>{act(w, h)}</else>\n'
+        '          </action>\n'
+        '        </else>\n'
+        '      </action>\n'
+    )
+
+
 def keybinds_xml(width, height, dock_h, bar_h, border, div_w):
     """labwc <keybind> blokkok az osztó elhelyezéséhez (a fókuszban lévő ablakra hatnak)."""
     parts = []
@@ -161,7 +187,7 @@ def keybinds_xml(width, height, dock_h, bar_h, border, div_w):
             parts.append(
                 f'    <keybind key="{KEY_MODS[0]}{key_for(side, r)}" overrideInhibition="yes">\n'
                 '      <action name="UnMaximize" />\n'
-                f'      <action name="ResizeTo" width="{w}" height="{h}" />\n'
+                f'{_resize_xml(side, w, h, bar_h, border)}'
                 f'      <action name="MoveTo" x="{x}" y="{y}" />\n'
                 '    </keybind>'
             )
