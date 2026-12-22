@@ -16,6 +16,7 @@ import test_linux_update as tlu
 from _helpers import posix
 from test_wifi_powersave import _extract_fn
 
+import android
 import display
 import safe_mode
 import wallpaper
@@ -198,6 +199,68 @@ class TestGreetdRestart(_Tmp):
         self.assertEqual(txt.splitlines(), ["[Service]", "ExecStartPre=-/bin/rm -f /run/greetd.run"])
         self.assertIn("greetd.service.d/10-pi5-touch-home.conf",
                       _read(os.path.join(_helpers.SRC, "pi5-touch-home-uninstall")))
+
+
+class TestAndroidRecovery(_Tmp):
+    """Az Android összeomlása után pontosan egy, gazdával rendelkező munkamenet maradjon."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {
+            "PTH_ANDROID_SESSION_LOCK": os.path.join(self.dir, "s.lock"),
+            "PTH_ANDROID_STATE": os.path.join(self.dir, "w.json"),
+            "XDG_RUNTIME_DIR": self.dir, "HOME": self.dir})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("PTH_TEST", None)
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        self.helper = os.path.join(self.dir, "helper")
+        _write(self.helper, "")
+        self.cmds, self.stops, self.owner = [], [], "b false"
+        self.other_restarts = False
+
+    def _run(self, cmd, _timeout=10):
+        self.cmds.append(cmd)
+        if "NameHasOwner" in cmd:
+            return 0, self.owner + "\n", ""
+        if "launch-keep" in cmd:
+            if self.stops:
+                return 0, "", ""
+            if self.other_restarts and sum("launch-keep" in c for c in self.cmds) == 2:
+                self.stops.append("másik")
+                android._LAST_SESSION_STOP_TS = time.monotonic() + 0.001
+            return 1, "", "cmd: Can't find service: activity"
+        if cmd[:3] == ["waydroid", "session", "stop"]:
+            self.stops.append("mi")
+            return 0, "", ""
+        return (1, "", "időkorlát") if cmd[:3] == ["waydroid", "app", "launch"] else (0, "", "")
+
+    def _launch(self):
+        with mock.patch.multiple(
+                android, _run=self._run, ROOT_HELPER=self.helper, _LAST_SESSION_STOP_TS=0.0,
+                activate_existing_window=lambda _p: False, _fast_container_state=lambda: "running",
+                detailed_status=lambda: "running", app_window_geometry=lambda _p: ("landscape", 1280, 720),
+                start_session_and_wait=lambda **_k: (True, ""), ensure_fixed_window_size=lambda *_a, **_k: None,
+                display_bars_px=lambda: (44, 56)), mock.patch.object(android.time, "sleep"):
+            return android.launch_app("com.example.app")
+
+    def _cli(self):
+        return [c for c in self.cmds if c[:3] == ["waydroid", "app", "launch"]]
+
+    def test_cli_fallback_never_becomes_the_session(self):
+        self.assertEqual(self._launch(), (True, "Elindítva"))
+        self.assertEqual(self._cli(), [])
+        self.assertEqual(self.stops, ["mi"])
+
+    def test_cli_fallback_still_used_with_live_session(self):
+        self.owner = "b true"
+        self._launch()
+        self.assertEqual(len(self._cli()), 1)
+
+    def test_second_launcher_does_not_stop_fresh_session(self):
+        self.other_restarts = True
+        self.assertTrue(self._launch()[0])
+        self.assertEqual(self.stops, ["másik"])
 
 
 if __name__ == "__main__":

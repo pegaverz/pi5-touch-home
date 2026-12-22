@@ -2048,6 +2048,28 @@ def _waydroid_cli_launch_ok(rc, out, err):
     return True
 
 
+def _session_owner_alive():
+    """Igaz, ha fut a `waydroid session start` folyamata (ő birtokolja az id.waydro.Session nevet)."""
+    rc, out, _ = _run([
+        "busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "NameHasOwner", "s", "id.waydro.Session",
+    ], 3)
+    return rc == 0 and out.split() == ["b", "true"]
+
+
+def _cli_app_launch(pkg):
+    """Tartalék indítás a `waydroid app launch` paranccsal, csak élő munkamenetnél.
+
+    Munkamenet nélkül ez a parancs maga indítaná el az Androidot, és ő lenne a munkamenet: az
+    időkorlát leállítaná, az Android pedig gazdátlanul futna tovább. A zár azt is kizárja, hogy egy
+    másik szál épp most állítsa le vagy indítsa újra a munkamenetet.
+    """
+    with SessionLock(wait_s=0) as lk:
+        if not lk.ok or not _session_owner_alive():
+            return 1, "", ""
+        return _run(["waydroid", "app", "launch", pkg], 15)
+
+
 def _is_missing_pkg_error(text):
     low = str(text or "").lower()
     return any(tok in low for tok in ("does not exist", "unable to resolve", "no activity found", "not found"))
@@ -2106,6 +2128,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
             ]
         else:
             cmd = ["waydroid", "app", "launch", pkg]
+        tried_at = time.monotonic()
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
             recently_closed = (
@@ -2142,7 +2165,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
         combined_err = f"{err or ''}\n{out or ''}".strip()
         broken = _is_session_broken_error(combined_err)
         if use_helper and i == 0 and not _is_missing_pkg_error(combined_err) and not broken:
-            rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
+            rc2, out2, err2 = _cli_app_launch(pkg)
             if _waydroid_cli_launch_ok(rc2, out2, err2):
                 # A waydroid CLI felülírhatja a policy_control-t immersive.status=*-ra
                 if use_helper:
@@ -2178,7 +2201,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
             if on_progress:
                 on_progress("Android újraindítása…")
             with SessionLock(wait_s=15) as lk:
-                if lk.ok:
+                # Ha a hiba óta egy másik indítás már újraindította az Androidot, nem állítjuk le megint
+                if lk.ok and _LAST_SESSION_STOP_TS < tried_at:
                     _stop_session_locked()
             ok_r, msg_r = start_session_and_wait(timeout=timeout, on_progress=on_progress)
             if not ok_r:
@@ -2209,13 +2233,18 @@ def stop_session():
         return _stop_session_locked()
 
 
+_LAST_SESSION_STOP_TS = 0.0
+
+
 def _stop_session_locked():
+    global _LAST_SESSION_STOP_TS
     # Fagyasztott (vagy épp nem válaszoló) konténernél előbb ébresztés, különben a stop beragad
     if detailed_status() in ("frozen", "unknown"):
         unfreeze()
     pth_event_log.log_event("android", "session_stop", "android")
     rc, out, err = _run(["waydroid", "session", "stop"], 15)
     if rc == 0:
+        _LAST_SESSION_STOP_TS = time.monotonic()
         _clear_session_tuned()
         try:
             os.remove(_net_restart_flag_path())
