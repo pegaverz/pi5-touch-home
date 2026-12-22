@@ -118,13 +118,14 @@ class TestPanelProgress(unittest.TestCase):
 
 
 class TestTightHome(unittest.TestCase):
-    def test_only_small_screen_with_big_ui_is_tight(self):
+    def test_only_big_ui_is_tight(self):
         t = design.home_is_tight
         self.assertTrue(t(1280, 720, 1280 / 1920 * 1.25))
         self.assertTrue(t(1280, 720, 1280 / 1920 * 1.15))
         self.assertFalse(t(1280, 720, 0.6667))
         self.assertFalse(t(1920, 1080, 1.0))
-        self.assertFalse(t(1920, 1080, 1.25))
+        self.assertFalse(t(1920, 1080, 1.1))
+        self.assertTrue(t(1920, 1080, 1.2), "Extra nagynál 1080p-n is elférjen a dokk")
         self.assertFalse(t(0, 0, 1.0))
 
 

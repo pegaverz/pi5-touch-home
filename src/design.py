@@ -209,9 +209,9 @@ def dp(v, ui_scale):
 def home_is_tight(out_w, out_h, ui_scale):
     """Igaz, ha a Kezdőlap teljes méretű kártyái és dokkja nem férnek az alsó sáv fölé.
 
-    720p-n, kb. 1,15× felületmérettől. 1080p-n a gazda kérésére a kinézet változatlan.
+    Extra nagy méretnél, 720p-n és 1080p-n is; a többi fokozaton a kinézet változatlan.
     """
-    if not out_h or not out_w or out_w >= 1920:
+    if not out_h or not out_w:
         return False
     return out_h / dp_factor(ui_scale) - SIZE["wb_height"] < SIZE["home_min_h"]
 
