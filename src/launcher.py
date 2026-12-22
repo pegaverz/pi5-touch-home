@@ -68,6 +68,7 @@ import render_gl as pth_render_gl  # noqa: E402
 # és görgetéskor összekeveri az ikonokat, ezért OpenGL-lel ("ngl") rajzolunk; ha az nem
 # használható, processzorral. A GTK betöltése előtt kell beállítani.
 pth_render_gl.setup()
+pth_render_gl.return_big_blocks()
 
 import android as pth_android  # noqa: E402
 import android_sleep as pth_android_sleep  # noqa: E402

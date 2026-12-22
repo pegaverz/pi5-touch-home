@@ -164,6 +164,21 @@ def _patch_egl():
     slot.value = ctypes.cast(hook, ctypes.c_void_p).value
 
 
+# ---------------------------------------------------------------- memória
+M_MMAP_THRESHOLD = -3          # glibc mallopt
+BIG_BLOCK = 256 * 1024
+
+
+def return_big_blocks():
+    """A nagy (kép-) pufferek saját lapokra kerülnek, és felszabadításkor rögtön visszajutnak a
+    rendszerhez; a glibc alapból menet közben emeli a határt, és a kupac széttöredezik. Csak erre a
+    folyamatra érvényes: környezeti változóként a megnyitott appok is örökölnék."""
+    try:
+        return bool(ctypes.CDLL(None).mallopt(M_MMAP_THRESHOLD, BIG_BLOCK))
+    except (AttributeError, OSError, TypeError):
+        return False
+
+
 # ---------------------------------------------------------------- indulás
 def setup(environ=None, cpu_only=False, patch=_patch_egl):
     """Beállítja a rajzolót; visszaadja: "gpu" vagy "cpu". Kivételt nem dob."""
