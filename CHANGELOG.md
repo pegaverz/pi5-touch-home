@@ -17,6 +17,9 @@
 - **Megmaradó rendszernapló:** újraindítás után is megvan (legfeljebb 200 MB, 1 hónap), a hibanapló mentése az előző indítás hibáit is tartalmazza.
 - **Mindig látható „Megtartod?” kérdés:** felbontás-próbakor az elöl lévő app sem takarja el.
 - **Valós memóriaadat az Appváltóban:** a folyamatok közös memóriája csak egyszer számít; becslésnél „kb.” áll a szám előtt.
+- **Bezárás gomb az alsó sávon:** fókusz nélkül is kint marad, amíg app látszik (pl. felbontásváltás után), és ugyanazt a legfelső ablakot zárja be, amelynek a nevét a fejléc mutatja; a fejléc nem mutat többé régi appnevet.
+- **Az appok túlélik a Kezdőlap újraindulását:** a Chromium, a webappok és a többi Linux-app saját systemd-hatókörben indul.
+- **Működő Chromium-előtöltés:** a háttér-Chromium életben marad, az első megnyitás kb. 1,4 mp-cel gyorsabb; méretváltás után az utolsó ablak bezárásakor az új mérettel indul újra.
 - **Apróságok:** kikapcsolt animációnál is visszakapja az ablak a teljes méretét a billentyűzet után; helyes „A/Az” névelő az Android-csempék üzenetében.
 
 ---

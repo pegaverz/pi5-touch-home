@@ -1440,7 +1440,7 @@ class AppSwitcher:
 
         def do_launch():
             try:
-                info.launch([], None)
+                pth_settings.launch_desktop(info)
             except Exception:
                 pass
             return False

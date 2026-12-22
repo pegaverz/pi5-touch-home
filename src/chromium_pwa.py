@@ -19,6 +19,7 @@ import tempfile
 
 import settings as pth_settings
 
+DEFAULT_STATE_PATH = "~/.config/chromium/Local State"
 DEFAULT_PREFS_PATH = os.path.expanduser(
     "~/.config/chromium/Default/Preferences"
 )
@@ -39,6 +40,27 @@ def quote_exec_arg(arg):
         escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
         return f'"{escaped}"'
     return s
+
+
+def ensure_background_mode(state_path=None):
+    """Engedélyezi a Chromium háttérmódját (Local State): enélkül az ablak nélküli előtöltés azonnal kilép."""
+    p = os.path.expanduser(state_path or DEFAULT_STATE_PATH)
+    d = {}
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return False        # sérült vagy olvashatatlan: a Chromium dolga, nem írjuk felül
+    if not isinstance(d, dict):
+        return False
+    bg = d.get("background_mode")
+    if isinstance(bg, dict) and bg.get("enabled") is True:
+        return True
+    d["background_mode"] = {**(bg if isinstance(bg, dict) else {}), "enabled": True}
+    pth_settings.atomic_write(p, json.dumps(d), mode=0o600)
+    return True
 
 
 def ensure_chromium_prefs(pref_path=None):

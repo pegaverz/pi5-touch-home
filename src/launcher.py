@@ -110,6 +110,15 @@ def spawn(cmd):
         return False
 
 
+def spawn_app(cmd):
+    """Mint a spawn, de az app túléli a Kezdőlap újraindulását."""
+    try:
+        pth_settings.spawn_app(cmd)
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def build_apps(cfg):
     """Engedélyezett kezdőlap-csempék a settings.json-ból."""
     apps = []
@@ -171,19 +180,19 @@ def launch_tile_entry(entry):
                 try:
                     disp = _Gdk.Display.get_default()
                     ctx = disp.get_app_launch_context() if disp else None
-                    info.launch([], ctx)
+                    pth_settings.launch_desktop(info, ctx)
                     return True
-                except _GLib.Error:
+                except (_GLib.Error, OSError):
                     pass
                 fname = info.get_filename()
                 if fname and shutil.which("gio"):
-                    return spawn(["gio", "launch", fname])
+                    return spawn_app(["gio", "launch", fname])
         except Exception:  # noqa: BLE001, S110  # Gio/Gdk indítás opcionális: a gtk-launch tartalék ág fut
             pass
         if shutil.which("gtk-launch"):
-            return spawn(["gtk-launch", did.removesuffix(".desktop")])
+            return spawn_app(["gtk-launch", did.removesuffix(".desktop")])
         return False
-    return spawn(cmd)
+    return spawn_app(cmd)
 
 
 # labwc ablak-azonosító minta (rc.xml identifier attribútum): csak ezek a karakterek mehetnek át
@@ -2871,8 +2880,8 @@ class Launcher(Gtk.Application):
             if app_info is not None:
                 try:
                     disp = Gdk.Display.get_default()
-                    app_info.launch([], disp.get_app_launch_context() if disp else None)
-                except GLib.Error:
+                    pth_settings.launch_desktop(app_info, disp.get_app_launch_context() if disp else None)
+                except (GLib.Error, OSError):
                     pass
             elif entry is not None:
                 launch_tile_entry(entry)
@@ -3159,21 +3168,18 @@ class Launcher(Gtk.Application):
         if app_info is not None:
             try:
                 disp = Gdk.Display.get_default()
-                app_info.launch([], disp.get_app_launch_context() if disp else None)
+                pth_settings.launch_desktop(app_info, disp.get_app_launch_context() if disp else None)
                 pth_event_log.log_event("app", "launch", "launcher", kind=spec.get("kind", "linux"), app_id=spec.get("desktop_id", ""), ok=True)
                 return None, ""
-            except GLib.Error as e:
-                pth_event_log.log_event("app", "launch_err", "launcher", kind=spec.get("kind", "linux"), app_id=spec.get("desktop_id", ""), ok=False, msg=str(e.message))
-                return None, str(e.message)
+            except (GLib.Error, OSError) as e:
+                msg = str(getattr(e, "message", None) or e)
+                pth_event_log.log_event("app", "launch_err", "launcher", kind=spec.get("kind", "linux"), app_id=spec.get("desktop_id", ""), ok=False, msg=msg)
+                return None, msg
         if entry is not None:
             cmd = entry[2]
             if isinstance(cmd, list) and cmd:
                 try:
-                    p = subprocess.Popen(  # noqa: S603  # felhasználó csempéjének saját parancsa
-                        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
-                    return p, ""
+                    return pth_settings.spawn_app(cmd), ""
                 except OSError as e:
                     return None, str(e)
             ok = launch_tile_entry(entry)
@@ -3184,7 +3190,7 @@ class Launcher(Gtk.Application):
                 info = Gio.DesktopAppInfo.new(did if did.endswith(".desktop") else did + ".desktop")
                 if info is not None:
                     disp = Gdk.Display.get_default()
-                    info.launch([], disp.get_app_launch_context() if disp else None)
+                    pth_settings.launch_desktop(info, disp.get_app_launch_context() if disp else None)
                     return None, ""
             except Exception as e:
                 return None, str(e)

@@ -50,17 +50,6 @@ LIVE_PKG_TRUST_S = 3.0
 TITLE_POLL_MS = 500
 
 
-def _win_key(w):
-    """Stabil azonosító egy toplevel dict-hez (id vagy app_id)."""
-    if not w:
-        return None
-    wid = w.get("id")
-    if wid is not None:
-        return ("id", wid)
-    aid = str(w.get("app_id") or "").strip().lower()
-    return ("aid", aid) if aid else None
-
-
 def resolve_header_window(fixed_enabled, windows, last_top_key=None,
                           switcher_open=False, qs_open=False):
     """Eldönti, hogy látszódjon-e az Android-fejléc, és melyik ablakhoz.
@@ -73,43 +62,13 @@ def resolve_header_window(fixed_enabled, windows, last_top_key=None,
     if not fixed_enabled:
         return None, None
 
-    visible = [
-        w for w in (windows or ())
-        if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
-        and not w.get("minimized")
-    ]
-    if not visible:
+    top, new_key = pth_toplevels.front_window(windows, last_top_key)
+    if top is None:
         return None, None
-
-    active = next((w for w in visible if w.get("active")), None)
-    if active is not None:
-        top = active
-        new_key = _win_key(top)
-    else:
-        # Fókuszvesztés (pl. waybar, toast, launcher-újraindulás): keressük a
-        # legutóbb ismert legfelső látható ablakot, ha az még nem lerakott.
-        top = None
-        if last_top_key is not None:
-            for w in visible:
-                if _win_key(w) == last_top_key:
-                    top = w
-                    break
-        if top is None:
-            # Pl. launcher-újraindítás után: ha nincs elöl nem-lerakott Linux
-            # ablak, vagy a lista elején Android ablak áll, válasszuk azt.
-            android_vis = [w for w in visible if pth_toplevels.is_android_app_id(w.get("app_id"))]
-            linux_vis = [w for w in visible if not pth_toplevels.is_android_app_id(w.get("app_id"))]
-            if android_vis and not linux_vis:
-                top = android_vis[0]
-            elif visible and pth_toplevels.is_android_app_id(visible[0].get("app_id")):
-                top = visible[0]
-            else:
-                top = visible[0]
-        new_key = _win_key(top)
 
     if switcher_open or qs_open:
         return None, new_key
-    if top is None or top.get("fullscreen"):
+    if top.get("fullscreen"):
         return None, new_key
     if not pth_toplevels.is_android_app_id(top.get("app_id")):
         return None, new_key
@@ -266,6 +225,7 @@ class AndroidHeader:
         self._retry_id = 0
         self._active_win = None
         self._last_top_key = None
+        self.shown_package = ""
         self._last_icon_key = None
         self._rt_poll_id = 0
         self._last_rt_mtime = 0
@@ -393,13 +353,10 @@ class AndroidHeader:
     def set_theme(self, _theme=None):
         self._paint_colors()
 
-    def _update_content(self, win, force_pkg="", wins=None):
+    def _update_content(self, win, force_pkg=""):
         cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
         aid = str((win or {}).get("app_id") or "").strip()
         win_pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
-        if wins is None and self._cli is not None:
-            wins = self._cli.snapshot()
-        android_cnt = sum(1 for w in (wins or ()) if pth_toplevels.is_android_app_id(w.get("app_id")))
         if force_pkg:
             self._forced_pkg, self._forced_ts = str(force_pkg).strip(), time.time()
         live_pkg = live_front_package(cfg, since_ts=self._forced_ts)
@@ -407,11 +364,14 @@ class AndroidHeader:
             rt_pkg = live_pkg
         elif force_pkg or (self._forced_pkg and time.time() - self._forced_ts <= LIVE_PKG_TRUST_S):
             rt_pkg = self._forced_pkg
-        elif android_cnt > 1 and pth_android.valid_package(win_pkg):
+        elif pth_android.valid_package(win_pkg):
+            # Élő adat nélkül (pl. a Kezdőlap újraindulása után) az ablak saját neve a mérvadó:
+            # a tárolt „utoljára indított” app már régen bezárt is lehet.
             rt_pkg = win_pkg
         else:
             rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
         info = header_info(win, active_pkg=rt_pkg, cfg=cfg)
+        self.shown_package = info["package"]
         self.title_lbl.set_text(info["title"])
         icon_key = info["package"] or info["app_id"]
         if icon_key == self._last_icon_key:
@@ -437,6 +397,12 @@ class AndroidHeader:
         accent = (cfg.get("display") or {}).get("accent")
         ic.set_color(pth_design.palette(theme, accent)["wm_fg"])
         self.icon_slot.append(ic.widget)
+
+    def front_target(self, wins):
+        """(legfelső látható ablak, a fejlécen látszó csomag vagy ""): az alsó sáv X-e is ezt zárja."""
+        w, key = pth_toplevels.front_window(wins, self._last_top_key)
+        same = w is not None and self.visible and key == pth_toplevels.window_key(self._active_win)
+        return w, (self.shown_package if same else "")
 
     def _on_fullscreen(self, *_):
         """Teljes képernyő gomb: átméretezés nélküli, 250 ms-os valódi ikonos sáv-csúsztatás."""

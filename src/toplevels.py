@@ -54,14 +54,41 @@ def sort_windows(windows):
     )
 
 
-def has_active_app_window(windows):
-    """Igaz, ha van aktív, nem figyelmen kívül hagyott ablak."""
-    for w in windows or ():
-        if is_ignored_window(w.get("app_id"), w.get("title")):
-            continue
-        if w.get("active"):
-            return True
-    return False
+def window_key(w):
+    """Stabil azonosító egy toplevel dict-hez (id vagy app_id)."""
+    if not w:
+        return None
+    wid = w.get("id")
+    if wid is not None:
+        return ("id", wid)
+    aid = str(w.get("app_id") or "").strip().lower()
+    return ("aid", aid) if aid else None
+
+
+def front_window(windows, last_key=None):
+    """A legfelső látható app-ablak: (ablak, kulcs) vagy (None, None).
+
+    Az aktív ablak az első. Fókusz nélkül (alsó sáv, buborék, a Kezdőlap újraindulása) a legutóbb
+    legfelső marad az, ha még látszik; különben a lista első látható ablaka. Az Android-fejléc és
+    az alsó sáv Bezárás gombja is ezt követi.
+    """
+    visible = [
+        w for w in (windows or ())
+        if not is_ignored_window(w.get("app_id"), w.get("title")) and not w.get("minimized")
+    ]
+    if not visible:
+        return None, None
+    top = next((w for w in visible if w.get("active")), None)
+    if top is None and last_key is not None:
+        top = next((w for w in visible if window_key(w) == last_key), None)
+    if top is None:
+        top = visible[0]
+    return top, window_key(top)
+
+
+def has_visible_app_window(windows):
+    """Igaz, ha látszik bezárható app-ablak (fókusz nélkül is)."""
+    return front_window(windows)[0] is not None
 
 
 def is_home_visible(launcher_state, windows):

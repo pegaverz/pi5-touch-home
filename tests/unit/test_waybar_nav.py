@@ -45,10 +45,10 @@ class TestToplevelsAndHomeVisibility(unittest.TestCase):
         self.assertFalse(toplevels.is_home_visible({"page": "apps", "switcher_open": False}, wins_none))
         self.assertFalse(toplevels.is_home_visible({"page": "home", "switcher_open": True}, wins_none))
 
-        self.assertFalse(toplevels.has_active_app_window(wins_none))
-        self.assertFalse(toplevels.has_active_app_window(wins_min))
-        self.assertTrue(toplevels.has_active_app_window(wins_open))
-        self.assertFalse(toplevels.has_active_app_window([
+        self.assertFalse(toplevels.has_visible_app_window(wins_none))
+        self.assertFalse(toplevels.has_visible_app_window(wins_min))
+        self.assertTrue(toplevels.has_visible_app_window(wins_open))
+        self.assertFalse(toplevels.has_visible_app_window([
             {"id": 99, "app_id": "io.pi5touchhome.Launcher", "title": "Kezdőképernyő", "active": True},
         ]))
 

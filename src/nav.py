@@ -206,9 +206,13 @@ def close_active(source="waybar"):
         if pth_waybar_nav._activate_launcher_action("nav-close") == 0:
             return 0
     if pth_toplevels is not None:
-        w = pth_toplevels.active_window(pth_toplevels.list_windows())
+        w, _key = pth_toplevels.front_window(pth_toplevels.list_windows())
         if w is not None:
-            if is_android_app_id(w.get("app_id")) and pth_android is not None:
+            aid = str(w.get("app_id") or "")
+            if is_android_app_id(aid) and pth_android is not None:
+                pkg = aid.split(".", 1)[1] if "." in aid else ""
+                if pth_android.valid_package(pkg):
+                    return 0 if pth_android.close_app(pkg) else 1
                 return 0 if pth_android.close_active() else 1
             return 0 if pth_toplevels.close_window(w) else 1
     return 0

@@ -616,6 +616,30 @@ def spawn_detached(
     return proc
 
 
+def spawn_app(cmd, env=None):
+    """Felhasználói app indítása: saját hatókörben fut, így a Kezdőlap újraindulása nem zárja be.
+
+    Hiányzó parancsnál FileNotFoundError, mint a közvetlen indításnál.
+    """
+    cmd = [str(c) for c in cmd]
+    if shutil.which(cmd[0]) is None:
+        raise FileNotFoundError(cmd[0])
+    return spawn_detached(own_scope(cmd), env=env)
+
+
+def launch_desktop(info, context=None):
+    """Egy Gio.DesktopAppInfo indítása saját hatókörben (hibánál GLib.Error / OSError)."""
+    fname = info.get_filename()
+    if not fname or shutil.which("gio") is None or shutil.which("systemd-run") is None:
+        return info.launch([], context)
+    env = dict(os.environ)
+    token = context.get_startup_notify_id(info, []) if context is not None else None
+    if token:
+        env["XDG_ACTIVATION_TOKEN"] = env["DESKTOP_STARTUP_ID"] = str(token)
+    spawn_app(["gio", "launch", fname], env=env)
+    return True
+
+
 def _cli(argv):
     cmd = argv[1] if len(argv) > 1 else "dump"
     path = argv[2] if len(argv) > 2 else None

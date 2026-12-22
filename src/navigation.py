@@ -1405,14 +1405,25 @@ class NavigationController:
                 on_done=lambda: self._activate_app_dest(res["dest"]),
             )
 
+    def _close_target(self, wins):
+        """(app, ablak): a legfelső látható ablak, ugyanaz, amelyet az Android-fejléc is mutat."""
+        hdr = getattr(self.app, "android_header", None)
+        if hdr is not None and hasattr(type(hdr), "front_target"):
+            w, pkg = hdr.front_target(wins)
+        else:
+            w, pkg = pth_toplevels.front_window(wins)[0], ""
+        if w is None:
+            return None, None
+        k, aid, pkg = app_key_for_window(w, android_active_pkg=pkg)
+        return (app_place(k, app_id=aid, package=pkg) if k else None), w
+
     def close_active(self, source="ui"):
         self._cancel_android_splash(reason=f"close:{source}", suppress_mode="close")
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
-        fg = self._detect_foreground_app(wins)
-        w_fg = self._active_win_dict(wins)
+        fg, w_fg = self._close_target(wins)
         active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
         survivor_ref = None
         if active_pair is not None and pair_side in ("left", "right"):
