@@ -1,5 +1,14 @@
 # Változásnapló
 
+## v0.5.2 (tervezet)
+
+### Javítások
+- **Android teljes képernyő követés és gyorsaság:** a figyelő 0,25 mp-enként figyeli az előtérben lévő Android-app állapotát és aktuális csomagját (`mCurrentFocus`), így a Play Áruház, az Android Beállítások és a billentyűzet nem ugratja teljes képernyőre; az átmenet-zár (`enter_blocked`) és az ön-átméretezési várakozás megszünteti az oda-vissza ugrálást, a visszahozáskor (Ház / Lerakás / Appváltó) pedig az ablak és az app állapota szinkronban marad.
+- **Egyetlen Vissza gomb:** teljes képernyős Android-appnál a Vissza előbb elküldi a `KEYCODE_BACK`-et az appnak, és csak utána állítja vissza a normál méretet és a sávokat, így egyetlen nyomás kicsinyíti a videót és nem ragad be a kézi kilépés (`suppressed`).
+- **Sima, aránytartó teljes képernyő átmenet:** az egyszínű felvillanás helyett az app pillanatnyi képe memóriába készül (`ext_image_copy_capture_manager_v1` + `memfd`, fájlrendszerre írás nélkül), 280 ms alatt lágyan a teljes kijelzőre nő vagy a fejléc és az alsó sáv közé zsugorodik (közben a sávok el-/visszatűnnek), majd 140 ms alatt áttűnik az élő képbe. Torzításmentes (eltérő képaránynál vagy hiányzó képnél áttűnés), kikapcsolt animációnál azonnali, 2,5 mp időkorláttal. A kézi `⛶` gomb ugyanezt az átmenetet használja.
+
+---
+
 ## v0.5.1 – 2026-12-22
 
 ### Újdonságok

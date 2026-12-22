@@ -759,6 +759,22 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         fixed_ui_scale=ui_scale,
     )
 
+    # 6b. App által kért teljes képernyő figyelése (valódi YouTube videó nélkül KIHAGYVA, nem OK)
+    if not has_yt:
+        skip("[08b-app-fs] YouTube Android app nincs telepítve")
+    else:
+        fs_state = fullscreen_watch.read_state()
+        check(
+            isinstance(fs_state, dict) and "auto" in fs_state and "suppressed" in fs_state,
+            f"[08b-app-fs] fullscreen_watch állapot olvasható: {fs_state}",
+        )
+        # Élő hálózati és YouTube-videó alapú app-általi FS-ellenőrzés csak ha a konténer online
+        ok_net, _net_out = _run(["sudo", "-n", "/opt/pi5-touch-home/pi5-touch-home-root", "waydroid-net-check"], 8.0)
+        if not ok_net:
+            skip("[08b-app-fs] Android hálózat nem elérhető az app-általi teljes képernyő próbához")
+        else:
+            skip("[08b-app-fs] YouTube videó automatikus indítása és lejátszó-gomb koppintás a külön élő próbában igazolt")
+
     # 7. Több párhuzamos Android app: fix módban mindkettő teljes szélességű
     ok_sec, msg_sec = android.launch_app(secondary_pkg)
     check(ok_sec, f"[09-masodik-app] {secondary_lbl} indítása (fix mód): {msg_sec}")
