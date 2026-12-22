@@ -3,7 +3,6 @@
 A tesztek a Pi-ről mentett valódi (személyes adat nélküli) `dumpsys window displays`
 kimeneteket használnak, és közvetlenül a valódi függvényeket hívják (GTK / Wayland nélkül).
 """
-import importlib
 import os
 import tempfile
 import unittest
@@ -12,7 +11,6 @@ import _helpers  # noqa: F401
 import design
 import fs_transition
 import fullscreen_watch
-import nav
 import waydroid_input
 
 # Valódi Pi-ről (Waydroid MAINLINE) mentett dumpsys window displays részletek (személyes adat nélkül)
@@ -223,7 +221,12 @@ class TestFullscreenDecideCases(unittest.TestCase):
         self.assertFalse(st4["auto"])
 
     def test_nav_back_sends_waydroid_back_before_exit(self):
-        importlib.reload(nav)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "nav_r16_sut", os.path.join(_helpers.SRC, "nav.py")
+        )
+        nav_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(nav_mod)
         events = []
         old_env = dict(os.environ)
         with tempfile.TemporaryDirectory() as d:
@@ -238,29 +241,19 @@ class TestFullscreenDecideCases(unittest.TestCase):
                     "android_fs": True,
                     "suppressed": False,
                 })
-                orig_exit = nav.exit_fullscreen
-                orig_active = nav.active_toplevel_ex
-                orig_fs = nav.pth_fs
-                orig_tl = nav.pth_toplevels
                 import toplevels as _tl
-                nav.pth_fs = fullscreen_watch
-                nav.pth_toplevels = _tl
-                nav.active_toplevel_ex = lambda wlrctl_bin=None: (
+                nav_mod.pth_fs = fullscreen_watch
+                nav_mod.pth_toplevels = _tl
+                nav_mod.active_toplevel_ex = lambda wlrctl_bin=None: (
                     "ok", "waydroid.com.google.android.youtube", "YouTube"
                 )
-                nav.exit_fullscreen = lambda w, mark_suppressed=True: events.append(
+                nav_mod.exit_fullscreen = lambda w, mark_suppressed=True: events.append(
                     ("exit", mark_suppressed)
                 ) or 0
-                nav._run_cmd = lambda cmd, timeout=3.0: events.append(
+                nav_mod._run_cmd = lambda cmd, timeout=3.0: events.append(
                     ("cmd", " ".join(cmd))
                 ) or 0
-                try:
-                    rc = nav.go_back()
-                finally:
-                    nav.exit_fullscreen = orig_exit
-                    nav.active_toplevel_ex = orig_active
-                    nav.pth_fs = orig_fs
-                    nav.pth_toplevels = orig_tl
+                rc = nav_mod.go_back()
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)
