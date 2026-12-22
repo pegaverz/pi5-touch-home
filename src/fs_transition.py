@@ -23,7 +23,9 @@ import toplevels as pth_toplevels
 try:
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gdk, GLib, GObject, Graphene, Gtk  # noqa: E402
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Graphene", "1.0")
+    from gi.repository import Gdk, GLib, Graphene, Gtk  # noqa: E402
     import ds as pth_ds  # noqa: E402
     try:
         gi.require_version("Gtk4LayerShell", "1.0")
