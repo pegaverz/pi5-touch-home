@@ -1943,7 +1943,7 @@ def _start_session_locked(timeout, on_progress):
             on_progress("Android indítása…")
         pth_event_log.log_event("android", "session_start", "android")
         try:
-            pth_settings.spawn_detached(["waydroid", "session", "start"])
+            pth_settings.spawn_detached(pth_settings.own_scope(["waydroid", "session", "start"]))
         except OSError as e:
             return False, f"Android indítási hiba: {e}"
 

@@ -879,9 +879,10 @@ def _spawn_android_resize(width, height):
 
 
 def _spawn_self(*args):
-    """A display.py egy alparancsa önálló, a hívót túlélő folyamatban."""
+    """A display.py egy alparancsa önálló, a hívót és a Kezdőlap újraindítását is túlélő folyamatban."""
+    cmd = [sys.executable, os.path.abspath(__file__), *[str(a) for a in args]]
     subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-        [sys.executable, os.path.abspath(__file__), *[str(a) for a in args]],
+        pth_settings.own_scope(cmd) if pth_settings is not None else cmd,
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

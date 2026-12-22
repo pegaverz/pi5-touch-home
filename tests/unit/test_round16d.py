@@ -19,6 +19,7 @@ import display
 import fs_transition
 import fullscreen_watch
 import osk_proxy
+import settings
 import toplevels
 from test_round5_threading import _load_class_methods
 from test_round16c_fixed_display import _FakeStream
@@ -394,7 +395,9 @@ class TestDisplayTrial(unittest.TestCase):
             return lambda *a, **k: (self.calls.append((name, *map(str, a))), ret)[1]
 
         def popen(cmd, **_k):
-            self.calls.append(("spawn", *cmd[2:]))
+            # a saját hatókör burka után a valódi parancs: python display.py <alparancs> …
+            i = next(n for n, c in enumerate(cmd) if str(c).endswith("display.py"))
+            self.calls.append(("spawn", *cmd[i + 1:]))
             return mock.Mock()
         self.trial = os.path.join(d.name, "trial.json")
         self.state = os.path.join(d.name, "display.json")
@@ -436,6 +439,44 @@ class TestDisplayTrial(unittest.TestCase):
         self.calls.clear()
         display.cmd_revert()
         self.assertEqual(self.names(), ["set_mode", "apply", "panels"])
+
+
+class TestSurvivesLauncherRestart(unittest.TestCase):
+    """A próba a Kezdőlapot is újraindítja: a visszaállító őr és az Android nem halhat vele."""
+
+    def test_guard_and_android_session_get_their_own_scope(self):
+        env = {k: v for k, v in os.environ.items() if k != "PTH_TEST"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(settings.shutil, "which", return_value="/usr/bin/systemd-run"), \
+             mock.patch.object(display.subprocess, "Popen") as po:
+            display._spawn_self("_trial-watch", 1.0, 15)
+            cmd = po.call_args[0][0]
+            self.assertIn("systemd-run --user --scope", cmd[2])
+            self.assertEqual(cmd[-3:], ["_trial-watch", "1.0", "15"])
+            spawned = []
+            with mock.patch.object(android.pth_settings, "spawn_detached", side_effect=spawned.append), \
+                 mock.patch.object(android, "_fast_container_state", return_value="stopped"), \
+                 mock.patch.object(android, "is_installed", return_value=True), \
+                 mock.patch.object(android, "_clear_session_tuned"), \
+                 mock.patch.object(android, "sync_tune"), \
+                 mock.patch.object(android.time, "sleep"), \
+                 mock.patch.object(android.time, "monotonic", side_effect=iter(range(0, 9000, 50))):
+                android.start_session_and_wait(timeout=10)
+        self.assertEqual(spawned[0][-3:], ["waydroid", "session", "start"])
+        self.assertIn("systemd-run --user --scope", spawned[0][2])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "csak Linuxon")
+    def test_command_still_runs_without_systemd_user(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "systemd-run")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(p, 0o755)
+            env = {k: v for k, v in os.environ.items() if k != "PTH_TEST"}
+            env["PATH"] = d + ":" + env["PATH"]
+            with mock.patch.dict(os.environ, env, clear=True):
+                r = subprocess.run(settings.own_scope(["echo", "a b", "c"]), capture_output=True, text=True, timeout=5)
+        self.assertEqual(r.stdout, "a b c\n")
 
 
 class TestHeaderLivePackage(unittest.TestCase):

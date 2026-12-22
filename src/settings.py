@@ -581,6 +581,19 @@ def _reap_child(proc):
         pass
 
 
+def own_scope(cmd):
+    """A parancs saját systemd-hatókörben futó alakja, hogy túlélje a Kezdőlap újraindítását.
+
+    A launcher egy systemd-egységben fut: annak leállásakor a systemd az egység MINDEN folyamatát
+    leállítja, új munkamenettel (setsid) indítottat is. Ha nincs systemd --user, a parancs
+    közvetlenül indul.
+    """
+    if os.environ.get("PTH_TEST") or shutil.which("systemd-run") is None:
+        return list(cmd)
+    sr = "systemd-run --user --scope --quiet --collect"
+    return ["sh", "-c", f'{sr} true 2>/dev/null && exec {sr} "$@"; exec "$@"', "sh", *[str(c) for c in cmd]]
+
+
 def spawn_detached(
     cmd,
     *,
