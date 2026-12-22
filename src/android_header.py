@@ -404,7 +404,7 @@ class AndroidHeader:
         self.icon_slot.append(ic.widget)
 
     def _on_fullscreen(self, *_):
-        """Teljes képernyő gomb: rövid takarással pontosan az elöl lévő Android-appra."""
+        """Teljes képernyő gomb: átméretezés nélküli, 250 ms-os valódi ikonos sáv-csúsztatás."""
         w = self._active_win
         if w is None:
             return
@@ -412,91 +412,46 @@ class AndroidHeader:
         pth_event_log.log_event(
             "ui", "tap", "android_header", btn="fullscreen", screen="android_header", app_id=prefer_aid
         )
-        splash = getattr(self.app, "android_splash", None)
-        sgen = splash.show_transition("fs_enter") if splash is not None else None
+        try:
+            import fullscreen_watch as pth_fs
+            st = pth_fs.read_state()
+            st["suppressed"] = False
+            st["auto"] = False
+            st["last_change_ts"] = time.time()
+            pth_fs.write_state(st)
+        except Exception as e:
+            pth_event_log.log_event("android", "fs_state_err", "android_header", ok=False, err=str(e))
 
-        def work():
-            fs_ok = False
-            try:
-                if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
-                    return
-                try:
-                    import fullscreen_watch as pth_fs
-                    st = pth_fs.read_state()
-                    st["suppressed"] = False
-                    st["auto"] = False
-                    st["last_change_ts"] = time.time()
-                    pth_fs.write_state(st)
-                except Exception as e:
-                    pth_event_log.log_event("android", "fs_state_err", "android_header", ok=False, err=str(e))
-                wins_now = pth_toplevels.list_windows()
-                front = pth_android.resolve_front_android_window(
-                    wins=wins_now, prefer_app_id=prefer_aid, query_top=True
-                )
-                if front is None:
-                    return
-                if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
-                    return
-                aid = (front or {}).get("app_id") or prefer_aid
-                pkg = (front or {}).get("package") or (
-                    aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
-                )
-                target = {"app_id": aid, "title": (front or {}).get("title") or ""}
-                # Háttérben maradt más Android ablakról vegyük le az esetleges fullscreen jelzőt
-                for ow in wins_now:
-                    oaid = str(ow.get("app_id") or "").strip()
-                    if (
-                        pth_toplevels.is_android_app_id(oaid)
-                        and oaid != aid
-                        and ow.get("fullscreen")
-                    ):
-                        pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
-                pth_toplevels.activate_window(target)
-                pth_android.prepare_fullscreen_geometry(wait_s=0.25, app_id=aid)
-                if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
-                    return
-                if not pth_toplevels.set_window_fullscreen(target, on=True):
-                    return
-                if pth_android.valid_package(pkg):
-                    pth_android.record_open_package(pkg)
-                sw, sh, _dh = pth_android.window_dimensions()
-                pth_android.wait_app_visual_ready(
-                    pkg,
-                    want_size=(sw, sh),
-                    require_fullscreen=True,
-                    timeout_s=1.0,
-                    settle_ms=30,
-                    check_drawn=False,
-                )
-                fs_ok = True
-            except Exception as e:
-                pth_event_log.log_event("android", "bg_error", "android_header_fs", ok=False, err=str(e))
-                fs_ok = False
-            finally:
+        def _commit_enter():
+            self.hide_immediate()
+            wins_now = pth_toplevels.list_windows()
+            front = pth_android.resolve_front_android_window(
+                wins=wins_now, prefer_app_id=prefer_aid, query_top=False,
+            )
+            if front is None:
+                return
+            aid = (front or {}).get("app_id") or prefer_aid
+            pkg = (front or {}).get("package") or (
+                aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+            )
+            target = {"app_id": aid, "title": (front or {}).get("title") or ""}
+            for ow in wins_now:
+                oaid = str(ow.get("app_id") or "").strip()
+                if pth_toplevels.is_android_app_id(oaid) and oaid != aid and ow.get("fullscreen"):
+                    pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
+            pth_toplevels.activate_window(target)
+            if not pth_toplevels.set_window_fullscreen(target, on=True):
                 if GLib is not None:
-                    if splash is not None and sgen is not None:
-                        GLib.idle_add(
-                            lambda g=sgen, ok=fs_ok: (
-                                (splash.reveal(g, reason="fs_enter") if ok else splash.abort(g)),
-                                False,
-                            )[1]
-                        )
-                    if not fs_ok:
-                        GLib.idle_add(self.refresh)
+                    GLib.idle_add(self.refresh)
+                return
+            if pth_android.valid_package(pkg):
+                pth_android.record_open_package(pkg)
 
-        def _start_fs():
-            if splash is not None and sgen is not None and (splash.sm.gen != sgen or splash.sm.state != "showing"):
-                return False
-            if self.win is not None:
-                self.win.set_visible(False)
-                self.visible = False
-            threading.Thread(target=work, daemon=True).start()
-            return False
-
-        if splash is not None and GLib is not None:
-            GLib.timeout_add(55, _start_fs)
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None:
+            splash.show_transition("fs_enter", on_commit=_commit_enter, app_key=prefer_aid)
         else:
-            _start_fs()
+            _commit_enter()
 
     def reveal_for_package(self, pkg=""):
         """Az indítókép ALATT szinkronban megjeleníti a fejlécet a kért Android-csomaghoz."""

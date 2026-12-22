@@ -100,11 +100,15 @@ def active_fullscreen_window():
     return w if w and w.get("fullscreen") else None
 
 
+BACK_FS_WAIT_S = 1.8     # lassú Android-appnál se jelölje hamisan kézi kilépésnek a Vissza gombot
+
+
 def _signal_android_splash(cmd):
+    """D-Bus jelzés a launchernek; igaz, ha sikerült."""
     if os.environ.get("PTH_TEST"):
-        return
+        return False
     try:
-        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",
@@ -114,8 +118,9 @@ def _signal_android_splash(cmd):
             ],
             capture_output=True, text=True, timeout=1.5,
         )
+        return r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        return False
 
 
 def exit_fullscreen(win, mark_suppressed=True):
@@ -123,7 +128,6 @@ def exit_fullscreen(win, mark_suppressed=True):
     az Android figyelő tudomásul veszi, hogy a felhasználó lépett ki, így az nem
     kapcsolja vissza magától."""
     aid = str((win or {}).get("app_id") or "").strip()
-    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
     is_android = is_android_app_id(aid)
     target = {"app_id": aid, "title": str((win or {}).get("title") or "")} if aid else win
     use_splash = (
@@ -131,9 +135,6 @@ def exit_fullscreen(win, mark_suppressed=True):
         and pth_android is not None
         and not os.environ.get("PTH_TEST")
     )
-    if use_splash:
-        _signal_android_splash("fs_exit")
-        time.sleep(0.06)
     if is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
     if pth_fs is not None and is_android:
@@ -144,19 +145,11 @@ def exit_fullscreen(win, mark_suppressed=True):
             cur["auto"] = False
             cur["suppressed"] = False
             pth_fs.write_state(cur)
+    if use_splash and _signal_android_splash("fs_exit"):
+        return 0
     ok = pth_toplevels.set_window_fullscreen(target, on=False)
     if ok and is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
-        time.sleep(0.05)
-        pth_android.restore_window_mode(app_id=aid)
         pth_toplevels.activate_window(target)
-        if use_splash:
-            cw, ch, _dh, _bh = pth_android.client_dimensions()
-            pth_android.wait_app_visual_ready(
-                pkg, want_size=(cw, ch), require_fullscreen=False,
-                timeout_s=1.0, settle_ms=30, check_drawn=False,
-            )
-    if use_splash:
-        _signal_android_splash("ready")
     return 0 if ok else 1
 
 
@@ -293,7 +286,7 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
             rc = _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"],
                           timeout=WAYDROID_BACK_TIMEOUT_S)
             if not os.environ.get("PTH_TEST"):
-                deadline = time.monotonic() + 0.65
+                deadline = time.monotonic() + BACK_FS_WAIT_S
                 while time.monotonic() < deadline:
                     st_now = pth_fs.read_state()
                     if st_now.get("android_fs") is False:
@@ -305,7 +298,7 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
                 st_now = pth_fs.read_state()
                 w_now = active_fullscreen_window()
                 if w_now is not None:
-                    # Ha a figyelő még nem lépett ki, kilépünk; suppressed csak ha az app FS maradt
+                    # Csak akkor jelöljük kézi kilépésnek, ha az app valóban teljes képernyős maradt
                     still_fs = st_now.get("android_fs") is True
                     exit_fullscreen(w_now, mark_suppressed=still_fs)
                 return rc

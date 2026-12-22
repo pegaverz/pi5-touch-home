@@ -193,7 +193,42 @@ def _resolve_identifier(app_id):
     return ""
 
 
-def _save_tmp_if_valid(tmp_path, final_path, key):
+def _crop_android_bars(path, bar_h=None, dock_h=None, mon_h=None):
+    """Levágja a nem teljes képernyős Android előnézet tetejéről és aljáról az Android saját
+    rendszersávjait, hogy az Appváltóban és a kilépő animációban soha ne látszódjanak."""
+    if Image is None or not path or not os.path.isfile(path):
+        return False
+    if bar_h is None or dock_h is None or mon_h is None:
+        try:
+            import android as pth_android
+            _sw, sh, dh = pth_android.window_dimensions()
+            bh = pth_android.titlebar_height()
+            mon_h = sh if mon_h is None else mon_h
+            bar_h = bh if bar_h is None else bar_h
+            dock_h = dh if dock_h is None else dock_h
+        except Exception:
+            mon_h, bar_h, dock_h = 720, 44, 56
+    if mon_h <= 0 or (bar_h <= 0 and dock_h <= 0):
+        return False
+    try:
+        with Image.open(path) as im:
+            iw, ih = im.size
+            if iw <= 0 or ih <= 10:
+                return False
+            top_px = max(0, int(round(ih * (float(bar_h) / float(mon_h)))))
+            bot_px = max(0, int(round(ih * (float(dock_h) / float(mon_h)))))
+            if top_px + bot_px >= ih - 8:
+                return False
+            cropped = im.crop((0, top_px, iw, ih - bot_px))
+            cropped.save(path, format="PNG", compress_level=1)
+        return True
+    except Exception:
+        return False
+
+
+def _save_tmp_if_valid(tmp_path, final_path, key, crop_android=False):
+    if crop_android and str(key or "").strip().lower().startswith("android:"):
+        _crop_android_bars(tmp_path)
     has_prev = bool(final_path and os.path.isfile(final_path))
     if is_blank_png(tmp_path) or is_loading_screen(tmp_path, key=key, has_previous=has_prev):
         try:
@@ -222,7 +257,7 @@ def _save_tmp_if_valid(tmp_path, final_path, key):
 
 
 def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=None,
-                   crop_geom=None, allow_screen_fallback=True):
+                   crop_geom=None, allow_screen_fallback=True, is_fullscreen=False):
     """Szinkron pillanatkép-rögzítés egy ablakról (háttérszálból hívandó).
 
     Sorrend:
@@ -242,6 +277,8 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
     final_path = thumb_path(k, home_dir=home_dir)
     ident = str(identifier or "").strip() or _resolve_identifier(app_id)
 
+    crop_android = (not bool(is_fullscreen)) and k.lower().startswith("android:")
+
     def _run_wayland_capture():
         if pth_toplevels is None or not hasattr(pth_toplevels, "capture_toplevel_png"):
             return ""
@@ -258,7 +295,7 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
                 timeout=1.5,
             )
             if ok:
-                res = _save_tmp_if_valid(tmp, final_path, k)
+                res = _save_tmp_if_valid(tmp, final_path, k, crop_android=crop_android)
                 if res:
                     return res
         except (OSError, ValueError, RuntimeError):
@@ -282,7 +319,7 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
                 timeout=2.5,
             )
             if r.returncode == 0:
-                res = _save_tmp_if_valid(tmp, final_path, k)
+                res = _save_tmp_if_valid(tmp, final_path, k, crop_android=crop_android)
                 if res:
                     return res
         except (OSError, subprocess.SubprocessError):
@@ -316,7 +353,7 @@ def capture_window(key, app_id=None, identifier=None, is_active=False, home_dir=
 
 def capture_window_async(key, app_id=None, identifier=None, is_active=False,
                          on_done=None, home_dir=None, crop_geom=None,
-                         allow_screen_fallback=True):
+                         allow_screen_fallback=True, is_fullscreen=False):
     """Nem blokkoló, deduplikált háttérszálas pillanatkép-rögzítés."""
     k = str(key or "").strip()
     if not k or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
@@ -333,6 +370,7 @@ def capture_window_async(key, app_id=None, identifier=None, is_active=False,
                 k, app_id=app_id, identifier=identifier,
                 is_active=is_active, home_dir=home_dir, crop_geom=crop_geom,
                 allow_screen_fallback=allow_screen_fallback,
+                is_fullscreen=is_fullscreen,
             )
         finally:
             with _lock:

@@ -866,7 +866,10 @@ class AppSwitcher:
             ident = str(e.get("identifier") or "").strip() or id_map.get(real_aid.lower(), "")
             if not ident:
                 continue
-            path = pth_thumbs.capture_window(k, app_id=real_aid, identifier=ident, is_active=False)
+            path = pth_thumbs.capture_window(
+                k, app_id=real_aid, identifier=ident, is_active=False,
+                is_fullscreen=bool(e.get("fullscreen")),
+            )
             if path and gen == self._load_gen and self.visible and GLib is not None:
                 GLib.idle_add(self._update_card_preview, gen, k, path)
 

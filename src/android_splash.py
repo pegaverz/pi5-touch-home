@@ -1070,23 +1070,27 @@ class AndroidSplash:
             self._spin_tid = GLib.timeout_add(SPINNER_DELAY_MS, self._show_spinner, gen)
         return gen
 
-    def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S):
-        """Sima, aránytartó átmenet teljes képernyő be/ki lépéshez (mindkét irány, ⛶ gomb is)."""
+    def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S,
+                        on_commit=None, app_key=""):
+        """Sima, valódi ikonos 250 ms-os sáv-csúsztatás teljes képernyő be/ki lépéshez."""
         ft = getattr(self, "fs_transition", None)
         if ft is not None and getattr(ft, "_layer_mode", False):
             # Ha korábbi hagyományos splash futna, tüntessük el
             if self.sm.is_active():
                 self.cancel()
             gen = self.sm.begin(
-                pkg=pkg, title=title, mode=mode, timeout_s=timeout_s, app_kind="android",
+                pkg=pkg, title=title, mode=mode, timeout_s=timeout_s,
+                app_kind="android", app_key=app_key,
             )
             self._loading_meta = None
             pth_event_log.log_event(
                 "android", "splash_show", "android_splash",
                 pkg=pkg or "", app_kind="android", app_key=self.sm.app_key, mode=mode,
             )
-            ft.begin(mode=mode, timeout_s=timeout_s)
+            ft.begin(mode=mode, timeout_s=timeout_s, on_commit=on_commit, app_key=app_key)
             return gen
+        if callable(on_commit):
+            on_commit()
         return self.show_app(pkg=pkg, title=title, mode=mode, timeout_s=timeout_s)
 
     def _show_spinner(self, gen):

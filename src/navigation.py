@@ -795,9 +795,11 @@ class NavigationController:
                 if sync:
                     return pth_thumbs.capture_window(
                         k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
+                        is_fullscreen=bool(w.get("fullscreen")),
                     ) or ""
                 pth_thumbs.capture_window_async(
                     k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
+                    is_fullscreen=bool(w.get("fullscreen")),
                 )
         except Exception as e:
             pth_event_log.log_event("nav", "thumb_capture_err", "navigation", ok=False, err=str(e))

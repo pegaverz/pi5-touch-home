@@ -2460,11 +2460,44 @@ class Launcher(Gtk.Application):
             return
         c = str(cmd or "").strip().lower()
         if c == "fs_enter":
-            splash.show_transition("fs_enter")
-            if getattr(self, "android_header", None) is not None:
-                self.android_header.hide_immediate()
+            hdr = getattr(self, "android_header", None)
+            wins_now = self._toplevel_monitor_wins or pth_toplevels.list_windows()
+            front = pth_android.resolve_front_android_window(wins=wins_now, query_top=False)
+            aid = str((front or {}).get("app_id") or "")
+
+            def _commit_enter():
+                if hdr is not None:
+                    hdr.hide_immediate()
+                if front is not None:
+                    pth_toplevels.set_window_fullscreen(
+                        {"app_id": aid, "title": str(front.get("title") or "")}, on=True,
+                    )
+            splash.show_transition("fs_enter", on_commit=_commit_enter, app_key=aid)
         elif c == "fs_exit":
-            splash.show_transition("fs_exit")
+            hdr = getattr(self, "android_header", None)
+            wins_now = self._toplevel_monitor_wins or pth_toplevels.list_windows()
+            fs_w = next(
+                (w for w in wins_now
+                 if pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized") and w.get("fullscreen")),
+                None,
+            )
+            if fs_w is None:
+                fs_w = next(
+                    (w for w in wins_now
+                     if pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")),
+                    None,
+                )
+            aid = str((fs_w or {}).get("app_id") or "")
+
+            def _commit_exit():
+                if fs_w is not None:
+                    pth_toplevels.set_window_fullscreen(
+                        {"app_id": aid, "title": str(fs_w.get("title") or "")}, on=False,
+                    )
+                if hdr is not None:
+                    rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
+                    hdr.reveal_for_package(rt_pkg)
+            splash.show_transition("fs_exit", on_commit=_commit_exit, app_key=aid)
         elif c == "ready":
             def _rev():
                 if splash.sm.mode == "fs_exit" and getattr(self, "android_header", None) is not None:
@@ -3323,15 +3356,6 @@ class Launcher(Gtk.Application):
             sz = pth_toplevels.query_toplevel_size(app_id=app_id, timeout=0.4)
             if sz:
                 pth_event_log.log_event("win", "geom", "toplevels", app_id=app_id, w=sz[0], h=sz[1], reason=reason)
-            # A4: ha egy frissen nyílt nem teljes képernyős Android ablak rossz magassággal
-            # (pl. 664 a 620 helyett) indul, javítsuk vissza a fix kliensméretre.
-            if reason == "open" and pth_toplevels.is_android_app_id(app_id):
-                cw, ch = pth_android.mode_dimensions("landscape")
-                if sz and (abs(sz[0] - cw) > 4 or abs(sz[1] - ch) > 4):
-                    pth_android.ensure_fixed_window_size(cw, ch, app_id=app_id, wait_s=1.5, retry_after_s=0.35)
-                    sz2 = pth_toplevels.query_toplevel_size(app_id=app_id, timeout=0.4)
-                    if sz2 and sz2 != sz:
-                        pth_event_log.log_event("win", "geom", "toplevels", app_id=app_id, w=sz2[0], h=sz2[1], reason="fixed_adjust")
 
         threading.Thread(target=work, daemon=True).start()
 

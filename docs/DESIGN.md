@@ -130,7 +130,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | `home_in` | 220 ms | Kezdőlap csempék és kártyák első finom megjelenése (25 ms lépcsőzéssel, egyszer) |
 | `press` | 90 ms | egységes gombnyomás-effekt (gombok `scale(0.96)`, csempék `0.94`, sorok `0.99`) |
 | `splash_in` / `splash_fade` | 150 / 180 ms | Egységes app-indítókép (`Layer.OVERLAY`: Linux, Chromium, webapp, Android) beúszása és elhalványulása; valódi indításnál (`launch`, `switch`) kikapcsolt animációnál is min. 500 ms, előhozásnál azonnali; Linux időkorlát 15 mp |
-| `fs_transition` / `fs_fade` | 280 / 140 ms | Android teljes képernyő be-/kilépés (`fs_transition.py`, `Layer.OVERLAY`): az app memóriás pillanatképe aránytartóan nő / zsugorodik a fejléc és az alsó sáv között (`EASING["out"]`), majd áttűnik az élő videóba; eltérő képaránynál vagy kép hiányában tiszta áttűnés; kézi `⛶` is ezt használja |
+| `fs_transition` | 250 ms | Android teljes képernyő be-/kilépés (`fs_transition.py`, áttetsző `Layer.OVERLAY`): fix kijelzőméretű (`persist.waydroid.width/height`) Android mellett átméretezés és teljes képernyős pillanatkép nélkül csak a valódi fejléc- és dokk-csík csúszik ki felfelé/lefelé (`EASING["out"]`) az élő videó fölött; kilépéskor a még teljes képernyős videó fölé csúszik vissza, majd villanás nélkül kapcsol ki a `labwc` teljes képernyő; a biztonsági időkorlát a takarás tényleges eltűnéséig él; kikapcsolt animációnál azonnali |
 
 Görbék (`design.EASING`): `out` = `cubic-bezier(0.22, 1, 0.36, 1)` (nyitás / beúszás), `in` = `cubic-bezier(0.4, 0, 1, 1)` (zárás / eltűnés), `in_out` = `cubic-bezier(0.4, 0, 0.2, 1)` (gombnyomás / állapotváltás). Kizárólag GPU-kompozitált tulajdonságokat (`opacity`, `transform`, `background-color`) animálunk.
 

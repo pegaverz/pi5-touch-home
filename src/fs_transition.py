@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – szép, sima teljes képernyő átmenet (Android, GPU-gyorsított).
+"""Pi5 Touch Home – sima, valódi ikonos sáv-átmenet Android teljes képernyőhöz (GPU-gyorsított).
 
-A teljes képernyőre belépéskor (`fs_enter`) és kilépéskor (`fs_exit`) — az app saját
-teljes képernyő gombjára és a kézi ⛶ gombra egyaránt — az app pillanatnyi képét
-memóriába (`ext_image_copy_capture_manager_v1` + `wl_shm` memfd, fájlrendszerre írás
-nélkül) elkapja, majd egy `gtk4-layer-shell` (`Layer.OVERLAY`) rétegen:
-  - belépéskor a helyéről lágyan a teljes kijelzőre növeszti (280 ms, `design.EASING["out"]`),
-    közben a fejléc és az alsó sáv sávtakarása elhalványul, majd áttűnik az élő videóba;
-  - kilépéskor ugyanezt visszafelé végzi: a kép a fejléc és az alsó sáv közé zsugorodik,
-    közben azok visszatűnnek.
-  - A kép SOHA nem torzul (`scale_x == scale_y`, aránytartó illesztés). Ha az arány nagyon
-    eltér (pl. álló ↔ fekvő), vagy nem készült el időben a kép, egyszerű áttűnés fut.
-  - Kikapcsolt animációnál (`display.animations == False`) azonnali váltás, villanás nélkül.
-  - Biztonsági időkorlát (`2,5 mp`): a takaróréteg SOHA nem maradhat kint.
+Fix kijelzőméretű (`persist.waydroid.width/height`) Android mellett a teljes képernyőre
+lépés és kilépés NEM méretezi át a Waydroid ablakot és NEM igényel teljes képernyős
+pillanatképet. Az élő videó mindvégig mozdulatlanul fut:
+  - belépéskor (`fs_enter`): a valódi felső fejléc (`bar_h`) és alsó dokk (`dock_h`)
+    sávját memóriába rögzítjük (~13 ms / sáv), egy áttetsző, átkattintható
+    `gtk4-layer-shell` (`Layer.OVERLAY`) rétegre tesszük, alatta kikapcsoljuk a fejlécet
+    és bekapcsoljuk a `labwc` teljes képernyőt (átméretezés nélkül), majd 250 ms alatt
+    simán kicsúsztatjuk a fejlécet felfelé, a dokkot lefelé;
+  - kilépéskor (`fs_exit`): amíg a `labwc` teljes képernyő még aktív (tehát az igazi
+    `waybar` nem villan be korán), a gyorsítótárazott valódi sávokat 250 ms alatt
+    becsúsztatjuk az élő videó fölé, majd a végén villanásmentesen kikapcsoljuk a
+    teljes képernyőt és visszaadjuk a valódi fejlécet;
+  - kikapcsolt animációnál (`display.animations == False`) azonnali váltás;
+  - biztonsági időkorlát (`SAFETY_TIMEOUT_S`): a takarás tényleges eltűnéséig él
+    (a `mark_ready()` nem törli!), így beragadt takarás nem keletkezhet.
 """
+import json
 import os
+import subprocess
+import time
 
 import design as pth_design
-import toplevels as pth_toplevels
+
+try:
+    import cairo
+except Exception:  # pragma: no cover
+    cairo = None
 
 try:
     import gi
@@ -34,24 +44,20 @@ try:
 except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     Gdk = None
     GLib = None
-    GObject = None
     Graphene = None
     Gtk = None
     pth_ds = None
     LS = None
 
-MOVE_MS = int(pth_design.MOTION.get("fs_transition", 280))
-FADE_MS = int(pth_design.MOTION.get("fs_fade", 140))
-CAPTURE_TIMEOUT_S = 0.20
-SAFETY_TIMEOUT_S = 2.5
-REVEAL_COMMIT_MS = 24
+MOVE_MS = int(pth_design.MOTION.get("fs_transition", 250))
+if MOVE_MS > 260:
+    MOVE_MS = 250
+FADE_MS = int(pth_design.MOTION.get("fs_fade", 120))
+SAFETY_TIMEOUT_S = 1.8
+COVER_COMMIT_MS = 20
+REVEAL_COMMIT_MS = 28
 MAX_ASPECT_RATIO_DIFF = 1.28
-
-# wl_shm formátumok -> Gdk.MemoryFormat név (kis-endian)
-_WL_SHM_ARGB8888 = 0
-_WL_SHM_XRGB8888 = 1
-_WL_SHM_ABGR8888 = 0x34324241
-_WL_SHM_XBGR8888 = 0x34324258
+GRIM_TIMEOUT_S = 0.6
 
 
 def ease_out_cubic_bezier(t, x1=0.22, y1=1.0, x2=0.36, y2=1.0):
@@ -96,47 +102,61 @@ def interpolate_rect(src, dst, progress):
 
 
 def aspect_compatible(src_w, src_h, dst_w, dst_h, max_ratio=MAX_ASPECT_RATIO_DIFF):
-    """Igaz, ha a forrás és a cél képaránya elég közel van a nagyítás/zsugorodáshoz."""
+    """Igaz, ha a forrás és a cél képaránya elég közel van egymáshoz."""
     if src_w <= 0 or src_h <= 0 or dst_w <= 0 or dst_h <= 0:
         return False
     a1 = float(src_w) / float(src_h)
     a2 = float(dst_w) / float(dst_h)
-    ratio = max(a1 / a2, a2 / a1)
-    return ratio <= float(max_ratio)
+    return max(a1 / a2, a2 / a1) <= float(max_ratio)
 
 
 def fit_cover_rect(tex_w, tex_h, box_x, box_y, box_w, box_h):
-    """Torzításmentes (scale_x == scale_y) 'cover' téglalap a megadott kereten belül."""
     if tex_w <= 0 or tex_h <= 0 or box_w <= 0 or box_h <= 0:
         return (box_x, box_y, max(0.0, box_w), max(0.0, box_h))
     scale = max(float(box_w) / float(tex_w), float(box_h) / float(tex_h))
     dw = float(tex_w) * scale
     dh = float(tex_h) * scale
-    dx = float(box_x) + (float(box_w) - dw) * 0.5
-    dy = float(box_y) + (float(box_h) - dh) * 0.5
-    return (dx, dy, dw, dh)
+    return (
+        float(box_x) + (float(box_w) - dw) * 0.5,
+        float(box_y) + (float(box_h) - dh) * 0.5,
+        dw,
+        dh,
+    )
 
 
 def fit_contain_rect(tex_w, tex_h, box_x, box_y, box_w, box_h):
-    """Torzításmentes (scale_x == scale_y) 'contain' téglalap a megadott kereten belül."""
     if tex_w <= 0 or tex_h <= 0 or box_w <= 0 or box_h <= 0:
         return (box_x, box_y, max(0.0, box_w), max(0.0, box_h))
     scale = min(float(box_w) / float(tex_w), float(box_h) / float(tex_h))
     dw = float(tex_w) * scale
     dh = float(tex_h) * scale
-    dx = float(box_x) + (float(box_w) - dw) * 0.5
-    dy = float(box_y) + (float(box_h) - dh) * 0.5
-    return (dx, dy, dw, dh)
+    return (
+        float(box_x) + (float(box_w) - dw) * 0.5,
+        float(box_y) + (float(box_h) - dh) * 0.5,
+        dw,
+        dh,
+    )
+
+
+def compute_bar_slide_offsets(mode, move_progress, mon_h, bar_h, dock_h):
+    """Kiszámolja a felső fejléc és az alsó dokk pillanatnyi y pozícióját (px).
+
+    - `fs_enter`: 0 → 1 alatt a fejléc 0 → -bar_h, a dokk (mon_h - dock_h) → mon_h.
+    - `fs_exit`:  0 → 1 alatt a fejléc -bar_h → 0, a dokk mon_h → (mon_h - dock_h).
+    """
+    mh = float(max(1, mon_h))
+    bh = float(max(0, bar_h))
+    dh = float(max(0, dock_h))
+    eased = ease_out_cubic_bezier(move_progress)
+    frac = eased if mode == "fs_enter" else (1.0 - eased)
+    hdr_y = -bh * frac
+    dock_y = (mh - dh) + dh * frac
+    return {"hdr_y": hdr_y, "dock_y": dock_y, "eased": eased}
 
 
 def compute_frame_state(mode, move_progress, fade_progress, mon_w, mon_h,
                         bar_h, dock_h, tex_w=0, tex_h=0):
-    """Kiszámolja egy képkocka pontos állapotát (GTK nélkül egységtesztelhető).
-
-    mode: 'fs_enter' | 'fs_exit'
-    move_progress: 0..1 (nyers időarány a mozgás fázisában)
-    fade_progress: 0..1 (0 = még nem halványul, 1 = teljesen eltűnt)
-    """
+    """Visszafelé kompatibilis képkocka-állapot számítás (GTK nélkül egységtesztelhető)."""
     mw = float(max(1, mon_w))
     mh = float(max(1, mon_h))
     bh = float(max(0, bar_h))
@@ -159,9 +179,12 @@ def compute_frame_state(mode, move_progress, fade_progress, mon_w, mon_h,
         draw_rect = fit_contain_rect(tex_w, tex_h, 0.0, 0.0, mw, mh)
     else:
         draw_rect = (0.0, 0.0, mw, mh)
+    offsets = compute_bar_slide_offsets(mode, move_progress, mh, bh, dh)
     return {
         "rect": rect,
         "draw_rect": draw_rect,
+        "hdr_y": offsets["hdr_y"],
+        "dock_y": offsets["dock_y"],
         "bars_opacity": max(0.0, min(1.0, bars_opacity)),
         "fade_alpha": max(0.0, min(1.0, fade_alpha)),
         "use_crossfade": not compat,
@@ -169,16 +192,86 @@ def compute_frame_state(mode, move_progress, fade_progress, mon_w, mon_h,
     }
 
 
+def parse_ppm_p6(data):
+    """Gyors, tiszta Python PPM P6 értelmező → (width, height, rgb_bytes) vagy None."""
+    if not data or len(data) < 12 or not data.startswith(b"P6"):
+        return None
+    n = len(data)
+    i = 2
+    tokens = []
+    while len(tokens) < 3 and i < n:
+        b = data[i]
+        if b in (9, 10, 11, 12, 13, 32):
+            i += 1
+            continue
+        if b == 35:  # '#' komment sor végéig
+            nl = data.find(b"\n", i)
+            if nl < 0:
+                return None
+            i = nl + 1
+            continue
+        j = i
+        while j < n and data[j] not in (9, 10, 11, 12, 13, 32, 35):
+            j += 1
+        tokens.append(data[i:j])
+        i = j
+    if len(tokens) != 3 or i >= n:
+        return None
+    # Pontosan egy whitespace bájt választja el a maxval-t a bináris pixeladattól
+    if data[i] not in (9, 10, 11, 12, 13, 32):
+        return None
+    i += 1
+    try:
+        w, h, maxval = int(tokens[0]), int(tokens[1]), int(tokens[2])
+    except ValueError:
+        return None
+    if w <= 0 or h <= 0 or w > 8192 or h > 4096 or maxval != 255:
+        return None
+    expected = w * h * 3
+    if len(data) - i < expected:
+        return None
+    return w, h, data[i:i + expected]
+
+
+def _capture_strip_texture(x, y, w, h):
+    """A képernyő egy kis csíkját (fejléc vagy dokk) `grim -t ppm`-mel memóriába olvassa."""
+    if Gdk is None or GLib is None or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    ww, hh = int(w), int(h)
+    if ww <= 0 or hh <= 0:
+        return None
+    geom = f"{int(x)},{int(y)} {ww}x{hh}"
+    try:
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+            ["grim", "-t", "ppm", "-g", geom, "-"],
+            capture_output=True,
+            timeout=GRIM_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0 or not r.stdout:
+        return None
+    parsed = parse_ppm_p6(r.stdout)
+    if not parsed:
+        return None
+    pw, ph, rgb = parsed
+    try:
+        gbytes = GLib.Bytes.new(rgb)
+        return Gdk.MemoryTexture.new(pw, ph, Gdk.MemoryFormat.R8G8B8, gbytes, pw * 3)
+    except Exception:
+        return None
+
+
 def _hex_to_rgba(hex_color, alpha=1.0):
-    s = str(hex_color or "#0b121c").strip().lstrip("#")
+    s = str(hex_color or "#121c28").strip().lstrip("#")
     if len(s) != 6:
-        s = "0b121c"
+        s = "121c28"
     try:
         r = int(s[0:2], 16) / 255.0
         g = int(s[2:4], 16) / 255.0
         b = int(s[4:6], 16) / 255.0
     except ValueError:
-        r, g, b = 0.04, 0.07, 0.11
+        r, g, b = 0.07, 0.11, 0.16
     if Gdk is None:
         return (r, g, b, float(alpha))
     c = Gdk.RGBA()
@@ -186,43 +279,9 @@ def _hex_to_rgba(hex_color, alpha=1.0):
     return c
 
 
-def _rgba_dict_to_texture(cap):
-    """Átalakítja a capture_toplevel_rgba kimenetét Gdk.MemoryTexture-ré (0 fájlırás)."""
-    if Gdk is None or GLib is None or not cap:
-        return None
-    fmt = cap.get("format")
-    if fmt == _WL_SHM_ARGB8888:
-        gfmt = Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED
-    elif fmt == _WL_SHM_XRGB8888:
-        gfmt = Gdk.MemoryFormat.B8G8R8A8
-    elif fmt == _WL_SHM_ABGR8888:
-        gfmt = Gdk.MemoryFormat.R8G8B8A8_PREMULTIPLIED
-    elif fmt == _WL_SHM_XBGR8888:
-        gfmt = Gdk.MemoryFormat.R8G8B8A8
-    else:
-        return None
-    data = cap.get("data")
-    w = int(cap.get("width") or 0)
-    h = int(cap.get("height") or 0)
-    stride = int(cap.get("stride") or 0)
-    if not data or w <= 0 or h <= 0 or stride <= 0:
-        return None
-    if fmt in (_WL_SHM_XRGB8888, _WL_SHM_XBGR8888):
-        # XRGB/XBGR: az alfa bájt tetszőleges lehet (gyakran 0), állítsuk 255-re memóriában
-        ba = bytearray(data)
-        ba[3::4] = b"\xff" * (len(ba) // 4)
-        gbytes = GLib.Bytes.new(bytes(ba))
-    else:
-        gbytes = GLib.Bytes.new(data)
-    try:
-        return Gdk.MemoryTexture.new(w, h, gfmt, gbytes, stride)
-    except Exception:
-        return None
-
-
 if Gtk is not None:
-    class _TransitionCanvas(Gtk.Widget):
-        """GPU-kompozitált rajzvászon: a pillanatképet torzításmentesen animálja."""
+    class _BarSlideCanvas(Gtk.Widget):
+        """Áttetsző vászon: csak a valódi fejléc- és dokk-csíkot csúsztatja GPU-val."""
 
         def __init__(self, owner):
             super().__init__()
@@ -235,60 +294,37 @@ if Gtk is not None:
             self.set_can_focus(False)
 
         def do_snapshot(self, snapshot):
-            st = self._owner._current_snapshot_state(self.get_width(), self.get_height())
+            st = self._owner._current_bar_state(self.get_width(), self.get_height())
             if st is None:
                 return
-            alpha = st["fade_alpha"]
-            if alpha <= 0.002:
-                return
             mw = float(st["mon_w"])
-            mh = float(st["mon_h"])
             bh = float(st["bar_h"])
             dh = float(st["dock_h"])
-            bg_hex = st["bg_hex"]
+            hdr_y = float(st["hdr_y"])
+            dock_y = float(st["dock_y"])
+            hdr_tex = st["hdr_tex"]
+            dock_tex = st["dock_tex"]
             bar_hex = st["bar_hex"]
-            tex = st["texture"]
+            hdr_hex = st["hdr_hex"]
 
-            need_opacity = alpha < 0.998
-            if need_opacity:
-                snapshot.push_opacity(alpha)
-            try:
-                # Ha crossfade (nincs kép vagy eltérő képarány): témaszínű teljes háttér
-                # Ha mozgó kép: a sávok mögötti háttér a bars_opacity szerint halványul
-                full_rect = Graphene.Rect().init(0.0, 0.0, mw, mh)
-                if st["use_crossfade"] or tex is None:
-                    snapshot.append_color(_hex_to_rgba(bg_hex, 1.0), full_rect)
-                    if tex is not None:
-                        dx, dy, dw, dh_r = st["draw_rect"]
-                        snapshot.append_texture(tex, Graphene.Rect().init(dx, dy, dw, dh_r))
+            if bh > 0.0:
+                hr = Graphene.Rect().init(0.0, hdr_y, mw, bh)
+                if hdr_tex is not None:
+                    snapshot.append_texture(hdr_tex, hr)
                 else:
-                    # Sávok (fejléc és alsó dokk) lágy áttűnése
-                    bop = st["bars_opacity"]
-                    if bop > 0.005:
-                        bar_c = _hex_to_rgba(bar_hex, bop)
-                        if bh > 0:
-                            snapshot.append_color(bar_c, Graphene.Rect().init(0.0, 0.0, mw, bh))
-                        if dh > 0:
-                            snapshot.append_color(bar_c, Graphene.Rect().init(0.0, mh - dh, mw, dh))
-                    rx, ry, rw, rh = st["rect"]
-                    clip_r = Graphene.Rect().init(rx, ry, rw, rh)
-                    snapshot.push_clip(clip_r)
-                    try:
-                        # Háttér a klippen belül, ha bármely él még nem éri el a kép szélét
-                        snapshot.append_color(_hex_to_rgba(bg_hex, 1.0), clip_r)
-                        dx, dy, dw, dh_r = st["draw_rect"]
-                        snapshot.append_texture(tex, Graphene.Rect().init(dx, dy, dw, dh_r))
-                    finally:
-                        snapshot.pop()
-            finally:
-                if need_opacity:
-                    snapshot.pop()
+                    snapshot.append_color(_hex_to_rgba(hdr_hex, 1.0), hr)
+            if dh > 0.0:
+                dr = Graphene.Rect().init(0.0, dock_y, mw, dh)
+                if dock_tex is not None:
+                    snapshot.append_texture(dock_tex, dr)
+                else:
+                    snapshot.append_color(_hex_to_rgba(bar_hex, 1.0), dr)
 else:
-    _TransitionCanvas = None
+    _BarSlideCanvas = None
 
 
 class FullscreenTransition:
-    """Egységes, sima teljes képernyő be-/kilépés animáció (`gtk4-layer-shell` `Layer.OVERLAY`)."""
+    """Valódi ikonos, 250 ms-os sáv-csúsztató átmenet (`gtk4-layer-shell` `Layer.OVERLAY`)."""
 
     def __init__(self, launcher):
         self.app = launcher
@@ -296,30 +332,35 @@ class FullscreenTransition:
         self.canvas = None
         self._layer_mode = False
         self.gen = 0
-        self.state = "idle"      # 'idle' | 'covering' | 'moving' | 'fading'
+        self.state = "idle"      # 'idle' | 'covering' | 'moving' | 'finishing'
         self.mode = "fs_enter"
         self.animations = True
-        self._texture = None
-        self._tex_w = 0
-        self._tex_h = 0
         self._mon_w = 1280
         self._mon_h = 720
         self._bar_h = 44
         self._dock_h = 56
+        self._hdr_tex = None
+        self._dock_tex = None
+        self._cache_key = None
+        self._cache_app_key = ""
+        self._cached_hdr_tex = None
+        self._cached_dock_tex = None
+        self._hdr_hex = "#1a3330"
+        self._bar_hex = "#121c28"
         self._move_start_us = 0
-        self._fade_start_us = 0
-        self._move_done = False
-        self._ready = False
+        self._last_tick_us = 0
+        self._frame_intervals_ms = []
+        self.last_transition_stats = None
+        self._on_commit = None
         self._on_reveal = None
+        self._committed = False
         self._tick_id = 0
         self._timeout_tid = 0
         self._commit_tid = 0
-        self._bg_hex = "#0b121c"
-        self._bar_hex = "#121c28"
         self._build()
 
     def _build(self):
-        if Gtk is None or pth_ds is None or pth_design is None or _TransitionCanvas is None:
+        if Gtk is None or pth_ds is None or pth_design is None or _BarSlideCanvas is None:
             return
         if not pth_ds.layer_shell_supported(LS):
             return
@@ -328,7 +369,7 @@ class FullscreenTransition:
             application=self.app,
             title="TeljesKepernyoAtmenet",
             decorated=False,
-            css_classes=["ds", f"ds-{theme}", "ds-splash-win"],
+            css_classes=["ds", f"ds-{theme}", "ds-fs-bars-win"],
         )
         self.win.set_can_focus(False)
         self.win.set_hide_on_close(True)
@@ -349,9 +390,31 @@ class FullscreenTransition:
                 pass
             self.win = None
             return
-        self.canvas = _TransitionCanvas(self)
+        self.canvas = _BarSlideCanvas(self)
         self.win.set_child(self.canvas)
+        self.win.connect("map", self._apply_input_passthrough)
+        # Teljesen áttetsző háttér (a középső videó végig tisztán látszik)
+        try:
+            prov = Gtk.CssProvider()
+            prov.load_from_data(b".ds-fs-bars-win, .ds-fs-bars-win > * { background: transparent; }")
+            Gtk.StyleContext.add_provider_for_display(
+                Gdk.Display.get_default(),
+                prov,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 3,
+            )
+        except Exception:
+            pass
         self.win.set_visible(False)
+
+    def _apply_input_passthrough(self, *_):
+        if self.win is None or cairo is None:
+            return
+        try:
+            surf = self.win.get_surface()
+            if surf is not None and hasattr(surf, "set_input_region"):
+                surf.set_input_region(cairo.Region())
+        except Exception:
+            pass
 
     def _clear_timers(self):
         if GLib is None:
@@ -371,93 +434,174 @@ class FullscreenTransition:
                 pass
             self._tick_id = 0
 
-    def _refresh_metrics(self):
-        if pth_ds is None or pth_design is None:
+    def _arm_safety_timeout(self, gen, timeout_s=SAFETY_TIMEOUT_S):
+        """A biztonsági időkorlát a takarás tényleges eltűnéséig él (A3 javítás)."""
+        if GLib is None:
             return
+        if self._timeout_tid:
+            try:
+                GLib.source_remove(self._timeout_tid)
+            except Exception:
+                pass
+            self._timeout_tid = 0
+        ms = max(400, int(round(float(timeout_s) * 1000.0)))
+        self._timeout_tid = GLib.timeout_add(ms, self._on_timeout, gen)
+
+    def _monitor_dims(self):
         try:
-            self._bar_h = int(pth_ds.dp(pth_design.SIZE["wm_bar"]))
-            self._dock_h = int(pth_ds.dp(pth_design.SIZE["wb_height"]))
+            win = getattr(self.app, "win", None)
+            if win is not None:
+                disp = win.get_display()
+                if disp is not None:
+                    mons = disp.get_monitors()
+                    if mons is not None and mons.get_n_items() > 0:
+                        g = mons.get_item(0).get_geometry()
+                        return int(g.width), int(g.height)
         except Exception:
-            self._bar_h, self._dock_h = 44, 56
+            pass
+        return 1280, 720
+
+    def _refresh_metrics(self):
+        mw, mh = self._monitor_dims()
+        self._mon_w, self._mon_h = mw, mh
+        if pth_ds is not None and pth_design is not None:
+            try:
+                self._bar_h = int(pth_ds.dp(pth_design.SIZE["wm_bar"]))
+                self._dock_h = int(pth_ds.dp(pth_design.SIZE["wb_height"]))
+            except Exception:
+                self._bar_h, self._dock_h = 44, 56
         theme = self.app.current_ds_theme() if hasattr(self.app, "current_ds_theme") else "dark"
         accent = None
+        align = "left"
         if hasattr(self.app, "settings_dict"):
-            accent = (self.app.settings_dict().get("display") or {}).get("accent")
-        pal = pth_design.palette(theme, accent)
-        self._bg_hex = pal.get("sheet", "#0b121c")
-        self._bar_hex = pal.get("wb_bg", pal.get("rail", "#121c28"))
-        if hasattr(self.app, "settings_dict"):
-            self.animations = bool((self.app.settings_dict().get("display") or {}).get("animations", True))
+            disp = self.app.settings_dict().get("display") or {}
+            accent = disp.get("accent")
+            self.animations = bool(disp.get("animations", True))
+            align = str(disp.get("nav_align") or "left")
+        if pth_design is not None:
+            pal = pth_design.palette(theme, accent)
+            self._hdr_hex = pal.get("wm_active_bg", "#1a3330")
+            self._bar_hex = pal.get("wb_bg", pal.get("rail", "#121c28"))
+        return (mw, mh, self._bar_h, self._dock_h, theme, str(accent or ""), align)
 
-    def _capture_active_android(self):
-        if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-            return None, 0, 0
+    def _run_commit(self):
+        if self._committed:
+            return
+        self._committed = True
+        cb = self._on_commit
+        self._on_commit = None
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass
+        cb2 = self._on_reveal
+        self._on_reveal = None
+        if callable(cb2):
+            try:
+                cb2()
+            except Exception:
+                pass
+
+    def _log_frame_stats(self, mode):
+        ivals = self._frame_intervals_ms
+        if not ivals:
+            return
+        stats = {
+            "ts": round(time.time(), 3),
+            "mode": mode,
+            "frames": len(ivals),
+            "avg_ms": round(sum(ivals) / len(ivals), 2),
+            "max_ms": round(max(ivals), 2),
+            "gt33": sum(1 for x in ivals if x > 33.3),
+        }
+        self.last_transition_stats = stats
         try:
-            wins = pth_toplevels.list_windows()
-            w = pth_toplevels.active_window(wins)
-            if not w or not pth_toplevels.is_android_app_id(w.get("app_id")):
-                w = next(
-                    (x for x in wins if pth_toplevels.is_android_app_id(x.get("app_id")) and not x.get("minimized")),
-                    None,
-                )
-            if w is None:
-                return None, 0, 0
-            cap = pth_toplevels.capture_toplevel_rgba(
-                app_id=w.get("app_id"),
-                identifier=w.get("identifier"),
-                timeout=CAPTURE_TIMEOUT_S,
-            )
-            if not cap:
-                return None, 0, 0
-            tex = _rgba_dict_to_texture(cap)
-            if tex is None:
-                return None, 0, 0
-            return tex, int(cap["width"]), int(cap["height"])
-        except Exception:
-            return None, 0, 0
+            p = os.path.join(os.path.expanduser("~"), ".cache/pi5-touch-home/fs_frames.log")
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            if os.path.exists(p) and os.path.getsize(p) > 64 * 1024:
+                os.replace(p, p + ".1")
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(json.dumps(stats) + "\n")
+        except OSError:
+            pass
 
     def is_active(self):
         return self.state != "idle"
 
     def is_blocking_header(self):
-        return self.state in ("covering", "moving")
+        return self.state in ("covering", "moving", "finishing")
 
-    def begin(self, mode="fs_enter", timeout_s=SAFETY_TIMEOUT_S):
-        """Megkezdi a teljes képernyő átmenetet (előbb memóriás pillanatkép!)."""
+    def begin(self, mode="fs_enter", timeout_s=SAFETY_TIMEOUT_S, on_commit=None, app_key=""):
+        """Megkezdi a 250 ms-os valódi ikonos sáv-csúsztatást."""
         self._clear_timers()
         self.gen += 1
         cur_gen = self.gen
         self.mode = "fs_exit" if mode == "fs_exit" else "fs_enter"
-        self._ready = False
-        self._move_done = False
+        self._on_commit = on_commit
         self._on_reveal = None
-        self._refresh_metrics()
-        self._texture, self._tex_w, self._tex_h = self._capture_active_android()
-        if not self._layer_mode or self.win is None:
+        self._committed = False
+        self._frame_intervals_ms = []
+        self._last_tick_us = 0
+        key = self._refresh_metrics()
+
+        if self.mode == "fs_enter":
+            # A valódi sávok még kint vannak: rögzítsük csak a két kis csíkot!
+            ht = _capture_strip_texture(0, 0, self._mon_w, self._bar_h)
+            dt = _capture_strip_texture(0, self._mon_h - self._dock_h, self._mon_w, self._dock_h)
+            if ht is not None or dt is not None:
+                self._cache_key = key
+                self._cache_app_key = str(app_key or "")
+                if ht is not None:
+                    self._cached_hdr_tex = ht
+                if dt is not None:
+                    self._cached_dock_tex = dt
+            self._hdr_tex = ht or (self._cached_hdr_tex if self._cache_key == key else None)
+            self._dock_tex = dt or (self._cached_dock_tex if self._cache_key == key else None)
+        else:
+            # Kilépés: a labwc fullscreen még aktív, a gyorsítótárazott valódi sávokat használjuk
+            same_style = (self._cache_key == key)
+            same_app = (not app_key) or (not self._cache_app_key) or (str(app_key) == self._cache_app_key)
+            self._hdr_tex = self._cached_hdr_tex if (same_style and same_app) else None
+            self._dock_tex = self._cached_dock_tex if same_style else None
+
+        if not self.animations or not self._layer_mode or self.win is None or GLib is None:
             self.state = "covering"
+            self._run_commit()
+            self._finish(cur_gen)
             return cur_gen
 
         self.state = "covering"
         self._move_start_us = 0
-        self._fade_start_us = 0
         self.win.set_visible(True)
+        self._apply_input_passthrough()
         if self.canvas is not None:
             self.canvas.queue_draw()
-        if GLib is not None:
-            ms = max(500, int(round(float(timeout_s) * 1000.0)))
-            self._timeout_tid = GLib.timeout_add(ms, self._on_timeout, cur_gen)
-            if self.animations:
-                self._commit_tid = GLib.timeout_add(REVEAL_COMMIT_MS, self._start_move, cur_gen)
-            else:
-                self._move_done = True
+        # Biztonsági időkorlát a teljes életciklusra (A3)
+        self._arm_safety_timeout(cur_gen, timeout_s)
+        if self.mode == "fs_enter":
+            # Előbb 1-2 képkocka, hogy az overlay elfedje a valódi sávokat, aztán set_fullscreen(True)
+            self._commit_tid = GLib.timeout_add(COVER_COMMIT_MS, self._commit_and_start_enter, cur_gen)
+        else:
+            # Kilépésnél rögtön indul a csúszás a még teljes képernyős élő videó fölött
+            self._start_move(cur_gen)
         return cur_gen
 
-    def _start_move(self, gen):
+    def _commit_and_start_enter(self, gen):
         self._commit_tid = 0
         if gen != self.gen or self.state != "covering":
             return False
+        self._run_commit()
+        self._start_move(gen)
+        return False
+
+    def _start_move(self, gen):
+        if gen != self.gen or self.state not in ("covering", "moving"):
+            return False
         self.state = "moving"
-        self._move_start_us = GLib.get_monotonic_time()
+        now_us = GLib.get_monotonic_time()
+        self._move_start_us = now_us
+        self._last_tick_us = now_us
         self._ensure_tick()
         return False
 
@@ -467,82 +611,49 @@ class FullscreenTransition:
         self._tick_id = self.canvas.add_tick_callback(self._on_tick)
 
     def _on_tick(self, _widget, _frame_clock):
-        if self.state == "idle":
+        if self.state != "moving":
             self._tick_id = 0
             return False
         now_us = GLib.get_monotonic_time()
-        if self.state == "moving":
-            elapsed_ms = (now_us - self._move_start_us) / 1000.0
-            if elapsed_ms >= MOVE_MS:
-                self._move_done = True
-                if self._ready:
-                    self._enter_fade(now_us)
-        elif self.state == "fading":
-            elapsed_ms = (now_us - self._fade_start_us) / 1000.0
-            if elapsed_ms >= FADE_MS:
-                self._finish(self.gen)
+        if self._last_tick_us:
+            dt_ms = (now_us - self._last_tick_us) / 1000.0
+            if 0.0 < dt_ms < 500.0:
+                self._frame_intervals_ms.append(dt_ms)
+        self._last_tick_us = now_us
+        elapsed_ms = (now_us - self._move_start_us) / 1000.0
+        if elapsed_ms >= MOVE_MS:
+            self._tick_id = 0
+            self._log_frame_stats(self.mode)
+            if self.mode == "fs_exit":
+                # A sávok megérkeztek: most villanásmentesen kapcsoljuk ki a fullscreen-t
+                self.state = "finishing"
+                self._run_commit()
+                self._commit_tid = GLib.timeout_add(REVEAL_COMMIT_MS, self._finish_timer, self.gen)
+                if self.canvas is not None:
+                    self.canvas.queue_draw()
                 return False
+            self._finish(self.gen)
+            return False
         if self.canvas is not None:
             self.canvas.queue_draw()
         return True
 
-    def _enter_fade(self, now_us=None):
-        if self.state == "fading":
-            return
-        cb = self._on_reveal
-        self._on_reveal = None
-        if callable(cb):
-            try:
-                cb()
-            except Exception:
-                pass
-        if not self.animations or not self._layer_mode or self.win is None:
-            self._finish(self.gen)
-            return
-        self.state = "fading"
-        self._fade_start_us = GLib.get_monotonic_time() if now_us is None else now_us
-        self._ensure_tick()
-
     def mark_ready(self, gen=None, on_reveal=None):
-        """A mögöttes átméretezés kész: ha a mozgás is lejárt, áttűnés az élő képre."""
+        """A3: a biztonsági időkorlát NEM törlődik itt – él a takarás tényleges eltűnéséig."""
         if self.state == "idle":
             return False
         if gen is not None and gen != self.gen:
             return False
-        self._ready = True
         if callable(on_reveal):
             self._on_reveal = on_reveal
-        if self._timeout_tid and GLib is not None:
-            try:
-                GLib.source_remove(self._timeout_tid)
-            except Exception:
-                pass
-            self._timeout_tid = 0
-        if not self.animations or not self._layer_mode or self.win is None:
-            cb = self._on_reveal
-            self._on_reveal = None
-            if callable(cb):
-                try:
-                    cb()
-                except Exception:
-                    pass
-            cur_gen = self.gen
-            if GLib is not None and self._layer_mode and self.win is not None:
-                self._commit_tid = GLib.timeout_add(REVEAL_COMMIT_MS, self._finish_timer, cur_gen)
-            else:
-                self._finish(cur_gen)
-            return True
-        if self._move_done:
-            self._enter_fade()
-        elif self.state == "covering":
-            # Még nem indult el a mozgás (nagyon gyors kész jel): indítsuk azonnal!
+        if self.state == "covering" and self.mode == "fs_enter":
             if self._commit_tid and GLib is not None:
                 try:
                     GLib.source_remove(self._commit_tid)
                 except Exception:
                     pass
                 self._commit_tid = 0
-            self._start_move(self.gen)
+            self._commit_and_start_enter(self.gen)
         return True
 
     def _finish_timer(self, gen):
@@ -551,12 +662,12 @@ class FullscreenTransition:
         return False
 
     def _on_timeout(self, gen):
+        """A3 biztonsági háló: ha a frame clock leállt bármely fázisban, biztosan elrejti."""
         self._timeout_tid = 0
         if gen != self.gen or self.state == "idle":
             return False
-        self._ready = True
-        self._move_done = True
-        self._enter_fade()
+        self._run_commit()
+        self._finish(gen)
         return False
 
     def _finish(self, gen):
@@ -564,13 +675,11 @@ class FullscreenTransition:
             return
         self._clear_timers()
         self.state = "idle"
-        self._ready = False
-        self._move_done = False
+        self._on_commit = None
         self._on_reveal = None
-        # Pillanatkép azonnal felszabadítva a memóriából
-        self._texture = None
-        self._tex_w = 0
-        self._tex_h = 0
+        self._committed = False
+        self._hdr_tex = None
+        self._dock_tex = None
         if self.win is not None:
             self.win.set_visible(False)
 
@@ -579,44 +688,37 @@ class FullscreenTransition:
         self.gen += 1
         self._clear_timers()
         self.state = "idle"
-        self._ready = False
-        self._move_done = False
+        self._on_commit = None
         self._on_reveal = None
-        self._texture = None
-        self._tex_w = 0
-        self._tex_h = 0
+        self._committed = False
+        self._hdr_tex = None
+        self._dock_tex = None
         if self.win is not None:
             self.win.set_visible(False)
         return was
 
-    def _current_snapshot_state(self, width, height):
+    def _current_bar_state(self, width, height):
         if self.state == "idle" or width <= 0 or height <= 0:
             return None
         self._mon_w = int(width)
         self._mon_h = int(height)
         now_us = GLib.get_monotonic_time() if GLib is not None else 0
         if self.state == "covering":
-            move_p, fade_p = 0.0, 0.0
+            move_p = 0.0
         elif self.state == "moving":
             move_p = min(1.0, max(0.0, (now_us - self._move_start_us) / 1000.0 / float(MOVE_MS)))
-            fade_p = 0.0
-        elif self.state == "fading":
+        else:  # 'finishing'
             move_p = 1.0
-            fade_p = min(1.0, max(0.0, (now_us - self._fade_start_us) / 1000.0 / float(FADE_MS)))
-        else:
-            return None
-        st = compute_frame_state(
-            self.mode, move_p, fade_p,
-            width, height, self._bar_h, self._dock_h,
-            self._tex_w, self._tex_h,
-        )
-        st.update({
+        off = compute_bar_slide_offsets(self.mode, move_p, height, self._bar_h, self._dock_h)
+        return {
             "mon_w": width,
             "mon_h": height,
             "bar_h": self._bar_h,
             "dock_h": self._dock_h,
-            "bg_hex": self._bg_hex,
+            "hdr_y": off["hdr_y"],
+            "dock_y": off["dock_y"],
+            "hdr_tex": self._hdr_tex,
+            "dock_tex": self._dock_tex,
+            "hdr_hex": self._hdr_hex,
             "bar_hex": self._bar_hex,
-            "texture": self._texture,
-        })
-        return st
+        }

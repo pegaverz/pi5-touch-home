@@ -657,9 +657,8 @@ def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
 
 
 def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
-    """Android füstteszt a fix, mindig teljes méretű ablak módban."""
-    cw, ch, _dh, _bh = android.client_dimensions()
-    land_sz = (cw, ch)
+    """Android füstteszt a fix kijelzőméretű (0,0 W×H, soha nem átméreteződő) ablak módban."""
+    land_sz = (sw, sh)
     ui_scale = _ui_scale_for_display()
     btn_rects = _header_button_rects(sw, ui_scale)
 
@@ -759,7 +758,7 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         fixed_ui_scale=ui_scale,
     )
 
-    # 6b. App által kért teljes képernyő figyelése (valódi YouTube videó nélkül KIHAGYVA, nem OK)
+    # 6b. App által kért teljes képernyő figyelése
     if not has_yt:
         skip("[08b-app-fs] YouTube Android app nincs telepítve")
     else:
@@ -768,19 +767,9 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
             isinstance(fs_state, dict) and "auto" in fs_state and "suppressed" in fs_state,
             f"[08b-app-fs] fullscreen_watch állapot olvasható: {fs_state}",
         )
-        # Élő hálózati és YouTube-videó alapú app-általi FS-ellenőrzés csak ha a konténer online
-        try:
-            _nr = subprocess.run(
-                ["sudo", "-n", "/opt/pi5-touch-home/pi5-touch-home-root", "waydroid-net-check"],
-                capture_output=True, text=True, timeout=8.0, check=False,
-            )
-            ok_net = _nr.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ok_net = False
-        if not ok_net:
-            skip("[08b-app-fs] Android hálózat nem elérhető az app-általi teljes képernyő próbához")
-        else:
-            skip("[08b-app-fs] YouTube videó automatikus indítása és lejátszó-gomb koppintás a külön élő próbában igazolt")
+        # Megjegyzés: YouTube videó indítása és saját teljes képernyő gombjának megnyomása
+        # csak kézi vagy külön élő próbával ellenőrizhető megbízhatóan (nincs helyi fix próbaoldal).
+        skip("[08b-app-fs] YouTube saját gombos teljes képernyő csak kézi/külön élő próbában igazolt")
 
     # 7. Több párhuzamos Android app: fix módban mindkettő teljes szélességű
     ok_sec, msg_sec = android.launch_app(secondary_pkg)

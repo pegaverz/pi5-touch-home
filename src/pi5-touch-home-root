@@ -1346,8 +1346,35 @@ fi
 EOF
 }
 
+android_bars_apply_inner() {
+    local top_px="$1" bot_px="$2" top_val bot_val
+    top_val=$(( (top_px << 8) | 0 ))
+    bot_val=$(( (bot_px << 8) | 0 ))
+    android_attach_sh "
+settings delete global policy_control >/dev/null 2>&1 || true
+settings put global policy_control '' >/dev/null 2>&1 || true
+_fab() {
+    local nm=\"\$1\" res=\"\$2\" val=\"\$3\" typ=\"\${4:-0x05}\"
+    cmd overlay disable \"com.android.shell:\$nm\" >/dev/null 2>&1 || true
+    cmd overlay fabricate --target android --name \"\$nm\" \"\$res\" \"\$typ\" \"\$val\" >/dev/null 2>&1 || true
+    cmd overlay enable \"com.android.shell:\$nm\" >/dev/null 2>&1 || true
+}
+_fab pth_sb_h android:dimen/status_bar_height $top_val
+_fab pth_sb_d android:dimen/status_bar_height_default $top_val
+_fab pth_sb_l android:dimen/status_bar_height_landscape $top_val
+_fab pth_sb_p android:dimen/status_bar_height_portrait $top_val
+_fab pth_nb_h android:dimen/navigation_bar_height $bot_val
+_fab pth_nb_l android:dimen/navigation_bar_height_landscape $bot_val
+_fab pth_nb_c android:dimen/navigation_bar_height_car_mode $bot_val
+_fab pth_nf_h android:dimen/navigation_bar_frame_height $bot_val
+_fab pth_nf_l android:dimen/navigation_bar_frame_height_landscape $bot_val
+_fab pth_nb_on android:bool/config_showNavigationBar 1 0x12
+_fab pth_nb_gest android:integer/config_navBarInteractionMode 0 0x10
+"
+}
+
 android_tune_run() {
-    local u uh sf target_dpi st was_frozen=0 t0 plan_out want_dis keep_en host_tz
+    local u uh sf target_dpi disp_out disp_w disp_h bars_out bar_h dock_h st was_frozen=0 t0 plan_out want_dis keep_en host_tz
     u="$(resolve_target_user "${1:-}")" || exit $?
     uh="$(ssh_user_home "$u")" || exit $?
     command -v waydroid >/dev/null 2>&1 || return 0
@@ -1355,12 +1382,20 @@ android_tune_run() {
 
     # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
     # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve);
-    # a cél-DPI-t felhasználói joggal számoljuk ki, majd csak --density értékkel írunk rootként (--home nélkül).
+    # a cél-DPI-t, kijelzőméretet és sávmagasságokat felhasználói joggal számoljuk ki.
     sf="$(home_path "$uh" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
-    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 175)"
-    [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=175
+    target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 165)"
+    [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=165
+    disp_out="$(as_user "$u" python3 "$APP_DIR/android.py" display-dims "$uh" 2>/dev/null || echo '1280 720')"
+    read -r disp_w disp_h <<< "$disp_out"
+    [[ "${disp_w:-}" =~ ^[0-9]+$ ]] || disp_w=1280
+    [[ "${disp_h:-}" =~ ^[0-9]+$ ]] || disp_h=720
+    bars_out="$(as_user "$u" python3 "$APP_DIR/android.py" bars-px "$uh" 2>/dev/null || echo '44 56')"
+    read -r bar_h dock_h <<< "$bars_out"
+    [[ "${bar_h:-}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$bar_h" -le 200 ] || bar_h=44
+    [[ "${dock_h:-}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$dock_h" -le 200 ] || dock_h=56
     PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
-        python3 "$APP_DIR/android.py" ensure-props --density "$target_dpi" >/dev/null 2>&1 || true
+        python3 "$APP_DIR/android.py" ensure-props --density "$target_dpi" --width "$disp_w" --height "$disp_h" >/dev/null 2>&1 || true
     android_fw_apply
     if [ -n "$sf" ]; then
         as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
@@ -1422,7 +1457,8 @@ done
 [ \"\$(settings get system accelerometer_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system accelerometer_rotation 0 >/dev/null 2>&1
 [ \"\$(settings get system user_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system user_rotation 0 >/dev/null 2>&1
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
-[ \"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\" = \"immersive.full=*\" ] || settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+settings delete global policy_control >/dev/null 2>&1 || true
+settings put global policy_control '' >/dev/null 2>&1 || true
 [ \"\$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put global captive_portal_mode 0 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time 1 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time_zone 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time_zone 1 >/dev/null 2>&1 || true
@@ -1485,6 +1521,7 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
         as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     fi
     install -d "$STATE"
+    android_bars_apply_inner "$bar_h" "$dock_h" >/dev/null 2>&1 || true
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
     # A Könyvtár csatolása és láthatóságának ellenőrzése az app nyitása előtt megtörténik;
     # a médiatár átnézése külön, háttérben fut (nem fogja a közös zárat és nem lassít).
@@ -1499,12 +1536,14 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
-    case "$act" in launch|launch-keep|apply|close|close-only|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    case "$act" in launch|launch-keep|apply|intent|close|close-only|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
     if [ -f "$STATE/android-deleting" ] && [ "$act" != "close" ] && [ "$act" != "close-only" ]; then
         echo "android-window: az Android törlése folyamatban van" >&2
         return 75
     fi
-    if [ "$act" = "launch" ] || [ "$act" = "launch-keep" ] || [ "$act" = "apply" ]; then
+    if [ "$act" = "intent" ]; then
+        valid_pkg "$pkg" || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
+    elif [ "$act" = "launch" ] || [ "$act" = "launch-keep" ] || [ "$act" = "apply" ]; then
         # „Waydroid” = a teljes Android-ablak (csak ablakmód-váltáshoz)
         valid_pkg "$pkg" || { [ "$act" = apply ] && [ "$pkg" = Waydroid ]; } ||
             { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
@@ -1526,7 +1565,7 @@ android_window_apply() {
     st="$(android_lxc_state)"
     if [ "$st" = "FROZEN" ]; then
         case "$act" in
-            launch|launch-keep|apply)
+            launch|launch-keep|apply|intent)
                 wd_lxc lxc-unfreeze -P "$WAYDROID_LXC_DIR" -n waydroid >/dev/null 2>&1 || return 1
                 was_frozen=1
                 st="$(android_lxc_state)"
@@ -1602,11 +1641,35 @@ setprop waydroid.active_apps none >/dev/null 2>&1 || true
         return 0
     fi
 
+    if [ "$act" = "intent" ]; then
+        android_attach_sh "
+PKG='$pkg'
+PC=\"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$PC\" ] && [ \"\$PC\" != 'null' ]; then
+    settings delete global policy_control >/dev/null 2>&1 || true
+    settings put global policy_control '' >/dev/null 2>&1 || true
+fi
+am start -a android.intent.action.VIEW -d \"market://details?id=\$PKG\" >/dev/null 2>&1
+"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            android_wake_mark
+        elif [ "$was_frozen" = 1 ]; then
+            android_refreeze_if_allowed "$u" "$t0"
+        fi
+        return "$rc"
+    fi
+
     if [ "$act" = "launch-keep" ]; then
         android_attach_sh "
 PKG='$pkg'
 MODE='$mode'
 WANT_SZ='${w}x${h}'
+PC=\"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$PC\" ] && [ \"\$PC\" != 'null' ]; then
+    settings delete global policy_control >/dev/null 2>&1 || true
+    settings put global policy_control '' >/dev/null 2>&1 || true
+fi
 [ \"\$PKG\" != 'Waydroid' ] && setprop waydroid.active_apps \"\$PKG\" >/dev/null 2>&1 || true
 CUR=\"\$(dumpsys activity activities 2>/dev/null | tr -d '\r' | sed -n 's/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p' | head -n1)\"
 if [ \"\$CUR\" != \"\$PKG\" ]; then
@@ -1649,7 +1712,8 @@ WANT_SZ='${w}x${h}'
 settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true
 settings put system user_rotation 0 >/dev/null 2>&1 || true
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
-[ \"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\" = 'immersive.full=*' ] || settings put global policy_control 'immersive.full=*' >/dev/null 2>&1 || true
+settings delete global policy_control >/dev/null 2>&1 || true
+settings put global policy_control '' >/dev/null 2>&1 || true
 
 FORCED_SZ=\"\$(settings get global display_size_forced 2>/dev/null | tr -d '\r\n')\"
 if [ -n \"\$FORCED_SZ\" ] && [ \"\$FORCED_SZ\" != 'null' ]; then
@@ -3134,7 +3198,7 @@ android-window)
             [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
             android_window_apply "$2"
             ;;
-        close|close-only)
+        close|close-only|intent)
             [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 64
             [ -z "${4:-}" ] || resolve_target_user "$4" >/dev/null || exit $?
             android_window_apply "$2" "$3"
@@ -3603,31 +3667,11 @@ logcat -d -v time 2>/dev/null | grep -iE "hotplug|DisplayDevice|onComposerHalHot
             wd_lock 15 || exit 75
             android_boot_completed || { echo "booting" >&2; exit 1; }
             if [ "$BAR_ACT" = "apply" ]; then
-                TOP_VAL=$(( (TOP_PX << 8) | 0 ))
-                BOT_VAL=$(( (BOT_PX << 8) | 0 ))
-                android_attach_sh "
-settings delete global policy_control >/dev/null 2>&1 || true
-settings put global policy_control '' >/dev/null 2>&1 || true
-_fab() {
-    local nm=\"\$1\" res=\"\$2\" val=\"\$3\" typ=\"\${4:-0x05}\"
-    cmd overlay disable \"com.android.shell:\$nm\" >/dev/null 2>&1 || true
-    cmd overlay fabricate --target android --name \"\$nm\" \"\$res\" \"\$typ\" \"\$val\" 2>&1 || true
-    cmd overlay enable \"com.android.shell:\$nm\" 2>&1 || true
-}
-_fab pth_sb_h android:dimen/status_bar_height $TOP_VAL
-_fab pth_sb_d android:dimen/status_bar_height_default $TOP_VAL
-_fab pth_sb_l android:dimen/status_bar_height_landscape $TOP_VAL
-_fab pth_sb_p android:dimen/status_bar_height_portrait $TOP_VAL
-_fab pth_nb_h android:dimen/navigation_bar_height $BOT_VAL
-_fab pth_nb_l android:dimen/navigation_bar_height_landscape $BOT_VAL
-_fab pth_nb_c android:dimen/navigation_bar_height_car_mode $BOT_VAL
-_fab pth_nf_h android:dimen/navigation_bar_frame_height $BOT_VAL
-_fab pth_nf_l android:dimen/navigation_bar_frame_height_landscape $BOT_VAL
-_fab pth_nb_on android:bool/config_showNavigationBar 1 0x12
-_fab pth_nb_gest android:integer/config_navBarInteractionMode 0 0x10
+                android_bars_apply_inner "$TOP_PX" "$BOT_PX"
+                android_attach_sh '
 cmd overlay list android 2>&1 | grep -i pth_ || true
-echo \"policy_control=\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
-"
+echo "policy_control=$(settings get global policy_control 2>/dev/null | tr -d "\r\n")"
+'
             else
                 android_attach_sh "
 _fab_s() {
@@ -3687,11 +3731,65 @@ settings put global policy_control "immersive.full=*" >/dev/null 2>&1 || true
 echo "cleared"
 '
             ;;
+        clear-props)
+            [ "$#" -eq 2 ] || exit 64
+            wd_lock 15 || exit 75
+            python3 - "$WAYDROID_CFG_FILE" "$WAYDROID_BASE_PROP_FILE" <<'PY'
+import configparser, io, os, re, sys
+cfg_p, prop_p = sys.argv[1], sys.argv[2]
+drop_keys = {"persist.waydroid.width", "persist.waydroid.height"}
+if os.path.isfile(cfg_p):
+    cp = configparser.ConfigParser(strict=False)
+    cp.read(cfg_p, encoding="utf-8")
+    if "properties" not in cp:
+        cp["properties"] = {}
+    cp["properties"]["qemu.hw.mainkeys"] = "1"
+    for dk in drop_keys:
+        cp["properties"].pop(dk, None)
+    buf = io.StringIO()
+    cp.write(buf)
+    with open(cfg_p, "w", encoding="utf-8") as f:
+        f.write(buf.getvalue())
+if os.path.isfile(prop_p):
+    with open(prop_p, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    out, seen_mk = [], False
+    for ln in lines:
+        s = ln.strip()
+        if "=" in s and not s.startswith("#"):
+            k = s.split("=", 1)[0].strip().lower()
+            if k in drop_keys:
+                continue
+            if k == "qemu.hw.mainkeys":
+                out.append("qemu.hw.mainkeys=1")
+                seen_mk = True
+                continue
+        out.append(ln)
+    if not seen_mk:
+        out.append("qemu.hw.mainkeys=1")
+    with open(prop_p, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+PY
+            echo "props_cleared"
+            ;;
         *)
-            echo "használat: pi5-touch-home-root android-bars status | apply TOP_PX BOT_PX | cutout TOP_PX BOT_PX | mainkeys 0|1 | clear" >&2
+            echo "használat: pi5-touch-home-root android-bars status | apply TOP_PX BOT_PX | cutout TOP_PX BOT_PX | mainkeys 0|1 | clear | clear-props" >&2
             exit 64
             ;;
     esac
+    ;;
+android-display)
+    [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root android-display W H DPI" >&2; exit 64; }
+    AD_W="$2"; AD_H="$3"; AD_DPI="$4"
+    [[ "$AD_W" =~ ^[1-9][0-9]{2,3}$ ]] && [ "$AD_W" -ge 320 ] && [ "$AD_W" -le 7680 ] || { echo "érvénytelen szélesség: $AD_W" >&2; exit 64; }
+    [[ "$AD_H" =~ ^[1-9][0-9]{2,3}$ ]] && [ "$AD_H" -ge 240 ] && [ "$AD_H" -le 4320 ] || { echo "érvénytelen magasság: $AD_H" >&2; exit 64; }
+    [[ "$AD_DPI" =~ ^[1-9][0-9]{2}$ ]] && [ "$AD_DPI" -ge 120 ] && [ "$AD_DPI" -le 480 ] || { echo "érvénytelen DPI: $AD_DPI" >&2; exit 64; }
+    [ "$(android_lxc_state)" = "STOPPED" ] || { echo "android_running" >&2; exit 1; }
+    wd_lock 15 || exit 75
+    [ "$(android_lxc_state)" = "STOPPED" ] || { echo "android_running" >&2; exit 1; }
+    PTH_WAYDROID_CFG="$WAYDROID_CFG_FILE" PTH_WAYDROID_BASE_PROP="$WAYDROID_BASE_PROP_FILE" \
+        python3 "$APP_DIR/android.py" ensure-props --width "$AD_W" --height "$AD_H" --density "$AD_DPI" >/dev/null 2>&1 || exit 1
+    echo "ok ${AD_W}x${AD_H}@${AD_DPI}"
     ;;
 dm-guard)
     # Csak egy irányba hat (vissza a greetd-re), ezért a sudoers alatt is ártalmatlan
@@ -3829,7 +3927,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-window launch|apply PKG landscape|portrait W H [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

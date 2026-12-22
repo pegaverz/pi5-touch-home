@@ -175,6 +175,9 @@ systemctl stop waydroid-container.service 2>/dev/null || true
 echo "==> Androidba csatolt mappák leválasztása"
 if [ -x "$APP/pi5-touch-home-root" ]; then
     SUDO_USER="$U" "$APP/pi5-touch-home-root" android-umount "$U" >/dev/null 2>&1 || true
+    if [ "$FULL" != 1 ]; then
+        "$APP/pi5-touch-home-root" android-bars clear-props >/dev/null 2>&1 || true
+    fi
 fi
 if [ -d "$WD_DATA" ]; then
     while IFS= read -r m; do

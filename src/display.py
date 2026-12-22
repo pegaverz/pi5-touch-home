@@ -275,47 +275,9 @@ def portrait_geometry(w, h, dock_h, bar_h=54):
 
 
 def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None):
-    """labwc billentyűparancsok a fix Waydroid ablak teljes képernyő be/ki váltásához."""
-    del border_px, settings_path
-    ww = max(240, int(w))
-    bh = max(0, int(bar_h))
-    fixed_ch = max(200, int(h) - int(dock_h) - bh)
-    fw, fh = max(240, int(w)), max(200, int(h))
-    fh_nudge = max(200, fh - 4)
-    return (
-        '    <keybind key="W-A-f" overrideInhibition="yes">\n'
-        '      <action name="If">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then>\n'
-        '          <action name="UnMaximize" />\n'
-        '          <action name="MoveTo" x="0" y="0" />\n'
-        f'          <action name="ResizeTo" width="{fw}" height="{fh_nudge}" />\n'
-        '        </then>\n'
-        '      </action>\n'
-        '    </keybind>\n'
-        '    <keybind key="W-A-0" overrideInhibition="yes">\n'
-        '      <action name="If">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then>\n'
-        '          <action name="SetDecorations" decorations="none" />\n'
-        '          <action name="UnMaximize" />\n'
-        '          <action name="MoveTo" x="0" y="0" />\n'
-        f'          <action name="ResizeTo" width="{fw}" height="{fh}" />\n'
-        '        </then>\n'
-        '      </action>\n'
-        '    </keybind>\n'
-        '    <keybind key="W-A-x" overrideInhibition="yes">\n'
-        '      <action name="ForEach">\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <then>\n'
-        '          <action name="SetDecorations" decorations="none" />\n'
-        '          <action name="UnMaximize" />\n'
-        f'          <action name="MoveTo" x="0" y="{bh}" />\n'
-        f'          <action name="ResizeTo" width="{ww}" height="{fixed_ch}" />\n'
-        '        </then>\n'
-        '      </action>\n'
-        '    </keybind>'
-    )
+    """Fix kijelzőméretű Android mellett nincs szükség ablak-átméretező gyorsbillentyűkre."""
+    del w, h, dock_h, bar_h, border_px, settings_path
+    return ""
 
 
 def osk_keybinds_xml(s, w, h, dock_h, bar_h, factor=1.0):
@@ -359,20 +321,15 @@ def split_keybinds_xml(s, w, h, dock_h, bar_h):
 
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):
-    """labwc <windowRule> blokk a fix, mindig teljes méretű Waydroid ablakhoz."""
-    del border_px, settings_path
+    """labwc <windowRule> blokk a fix, mindig teljes kijelzőméretű (0,0) W×H Waydroid ablakhoz."""
+    del dock_h, bar_h, border_px, settings_path
     ww = max(240, int(w or 1280))
     hh = max(200, int(h or 720))
-    dh = max(1, int(dock_h or 56))
-    bh = max(1, int(bar_h or 44))
-    # Fix módban a 3 gombos saját Android-fejléc (android_header.py) 0..(bh-1)-en áll,
-    # a dekoráció nélküli Waydroid ablak pedig bh..(hh-dh-1)-et tölti ki hézag nélkül.
-    ch = max(200, hh - dh - bh)
     return (
         '    <windowRule identifier="waydroid*" serverDecoration="no" fixedPosition="yes">\n'
         '      <action name="UnMaximize" />\n'
-        f'      <action name="MoveTo" x="0" y="{bh}" />\n'
-        f'      <action name="ResizeTo" width="{ww}" height="{ch}" />\n'
+        '      <action name="MoveTo" x="0" y="0" />\n'
+        f'      <action name="ResizeTo" width="{ww}" height="{hh}" />\n'
         '    </windowRule>'
     )
 
@@ -773,23 +730,91 @@ def reconfigure_labwc():
     return False
 
 
-def sync_android_density(async_if_stopped=False):
-    """Újraszámolja az Android sűrűséget (prop + élő wm density, ha fut)."""
-    if os.environ.get("PTH_TEST"):
+def _read_waydroid_display_props(prop_path="/var/lib/waydroid/waydroid_base.prop"):
+    """Kiolvassa a (width, height) beállítást a waydroid_base.prop fájlból, ha elérhető."""
+    w, h = None, None
+    try:
+        with open(prop_path, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                s = ln.strip()
+                if s.startswith("persist.waydroid.width="):
+                    v = s.split("=", 1)[1].strip()
+                    if v.isdigit():
+                        w = int(v)
+                elif s.startswith("persist.waydroid.height="):
+                    v = s.split("=", 1)[1].strip()
+                    if v.isdigit():
+                        h = int(v)
+    except OSError:
+        return None
+    return (w, h) if (w and h) else None
+
+
+def sync_android_density(async_if_stopped=False, restart_on_resize=False, width=None, height=None,
+                         prop_path="/var/lib/waydroid/waydroid_base.prop",
+                         run_fn=None, state_fn=None, spawn_fn=None):
+    """Összehangolja az Android kijelzőméretét, DPI-jét és sávjait a felbontással / skálával.
+
+    Ha a felbontás (W×H) változott és az Android fut, csak leállított Android mellett írjuk
+    át a `persist.waydroid.width`/`height` értékeket, majd ha előtte futott, szabályosan
+    újraindítjuk a munkamenetet (így soha nem történik élő átméretezés).
+    Csak felületméret-váltásnál (pl. 1,0× → 1,25×) élőben frissíti a sávokat és a DPI-t.
+    """
+    if os.environ.get("PTH_TEST") and run_fn is None:
         return
     root_helper = "/opt/pi5-touch-home/pi5-touch-home-root"
-    if not os.path.isfile(root_helper):
+    if run_fn is None and not os.path.isfile(root_helper):
         return
+    _run = run_fn or (lambda cmd, timeout=15: run(cmd, timeout))
     try:
         import android as pth_android
-        if not pth_android.is_installed():
+        if run_fn is None and not pth_android.is_installed():
             return
+        want_w, want_h = (int(width), int(height)) if (width and height) else pth_android.window_dimensions()[:2]
+        want_dpi = int(pth_android.recommended_density())
     except Exception:
+        if width and height:
+            want_w, want_h = int(width), int(height)
+            want_dpi = 165
+        else:
+            return
+
+    cur_props = _read_waydroid_display_props(prop_path)
+    size_changed = (cur_props is None) or (cur_props != (want_w, want_h))
+
+    if restart_on_resize and size_changed:
+        st_now = state_fn() if callable(state_fn) else None
+        if st_now is None:
+            rc_s, out_s, _ = _run(["sudo", "-n", root_helper, "waydroid-state"], 8)
+            st_now = out_s.strip().upper() if rc_s == 0 else "STOPPED"
+        was_running = st_now in ("RUNNING", "FROZEN")
+        if was_running:
+            if st_now == "FROZEN":
+                _run(["sudo", "-n", root_helper, "waydroid-unfreeze"], 15)
+            _run(["waydroid", "session", "stop"], 20)
+            for _ in range(25):
+                rc_chk, out_chk, _ = _run(["sudo", "-n", root_helper, "waydroid-state"], 5)
+                if rc_chk == 0 and out_chk.strip().upper() == "STOPPED":
+                    break
+                time.sleep(0.2)
+        _run(["sudo", "-n", root_helper, "android-display", str(want_w), str(want_h), str(want_dpi)], 20)
+        if was_running:
+            cmd_start = ["waydroid", "session", "start"]
+            if callable(spawn_fn):
+                spawn_fn(cmd_start)
+            elif pth_settings is not None:
+                pth_settings.spawn_detached(cmd_start)
+            else:
+                subprocess.Popen(cmd_start, start_new_session=True,  # noqa: S603
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
+
     cmd = ["sudo", "-n", root_helper, "android-tune"]
     if async_if_stopped:
         try:
-            if pth_settings is not None:
+            if callable(spawn_fn):
+                spawn_fn(cmd)
+            elif pth_settings is not None:
                 pth_settings.spawn_detached(cmd)
             else:
                 subprocess.Popen(cmd, start_new_session=True,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
@@ -797,7 +822,7 @@ def sync_android_density(async_if_stopped=False):
         except OSError:
             pass
     else:
-        run(cmd, 15)
+        _run(cmd, 25)
 
 
 def _mark_planned_launcher_restart():
@@ -912,7 +937,7 @@ def cmd_set(mode):
     })
     log(f"próba: {old} -> {w}x{h}")
     apply_current()
-    sync_android_density()
+    sync_android_density(restart_on_resize=True, width=w, height=h)
     restart_panels()
     subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         [sys.executable, os.path.abspath(__file__), "_trial-watch",
@@ -973,7 +998,7 @@ def cmd_revert():
     w, h = parse_mode((t or {}).get("old") or state()["mode"])
     set_mode(w, h)
     apply_current()
-    sync_android_density()
+    sync_android_density(restart_on_resize=True, width=w, height=h)
     restart_panels()
     log(f"visszaállítva: {w}x{h}")
     return 0

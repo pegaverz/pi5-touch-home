@@ -845,24 +845,21 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
         self.assertEqual(refreshed, [True])
         self.assertTrue(any(ev == "bg_error" for _c, ev, _s, _kw in events))
 
-    def test_s02_fullscreen_watch_always_signals_splash_ready_in_finally(self):
+    def test_s02_fullscreen_watch_falls_back_to_direct_set_fullscreen(self):
         import fullscreen_watch as fw
 
-        signals = []
-        cli = types.SimpleNamespace(set_fullscreen=mock.Mock(side_effect=RuntimeError("conn lost")))
+        cli = types.SimpleNamespace(set_fullscreen=mock.Mock(return_value=True))
         win = {"id": 1, "app_id": "waydroid.com.youtube"}
         with mock.patch.dict(os.environ, {"PTH_TEST": ""}, clear=False), \
              mock.patch.object(fw.pth_android, "touch_runtime_state"), \
-             mock.patch.object(fw.pth_android, "prepare_fullscreen_geometry", return_value=False), \
-             mock.patch.object(fw, "_signal_splash", side_effect=signals.append):
-            with self.assertRaises(RuntimeError):
-                fw.enter_android_fullscreen(cli, win)
-            self.assertEqual(signals, ["fs_enter", "ready"])
+             mock.patch.object(fw, "_signal_splash", return_value=False) as sig:
+            self.assertTrue(fw.enter_android_fullscreen(cli, win))
+            self.assertEqual(sig.call_args[0][0], "fs_enter")
+            cli.set_fullscreen.assert_called_with(1, on=True)
 
-            signals.clear()
-            with self.assertRaises(RuntimeError):
-                fw.exit_android_fullscreen(cli, win)
-            self.assertEqual(signals, ["fs_exit", "ready"])
+            self.assertTrue(fw.exit_android_fullscreen(cli, win))
+            self.assertEqual(sig.call_args[0][0], "fs_exit")
+            cli.set_fullscreen.assert_called_with(1, on=False)
 
     def test_s02_navigation_aborts_fs_splash_when_android_window_closes(self):
         import navigation
