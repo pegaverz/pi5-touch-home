@@ -15,6 +15,10 @@ Androidot nem ébreszt.
 Kézi kilépés (felső / alsó szélről húzás, Vissza) után nem lép vissza magától, amíg az
 app ki nem lép a saját teljes képernyős módjából (a nav.py ezt az állapotfájlból látja).
 
+A váltás után VERIFY_S múlva összeveti az app és az ablak állapotát, és ha nem egyeznek,
+egyszer közvetlenül javítja (a launcher csak a kérést igazolja vissza, a váltást nem). A
+fejléc ⛶ gombjával bekapcsolt teljes képernyőt („manual”) és a kézi kilépést nem írja felül.
+
 Parancsok:
   fullscreen_watch.py            a figyelő (a labwc autostart indítja)
   fullscreen_watch.py state      a jelenlegi állapotfájl kiírása (hibakereséshez)
@@ -33,9 +37,16 @@ import android as pth_android
 import toplevels as pth_toplevels
 
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
-RETRY_S = 10.0          # a figyelés újraindítása előtt (pl. alvó Android, hiba)
+RETRY_S = 5.0           # a figyelés újraindítása előtt (pl. alvó Android, hiba)
 RETRY_BACKOFF_STEPS = (1.0, 2.0, 5.0, 15.0, 30.0)
-FS_PREPARE_WAIT_S = 0.4  # várakozás W-A-0 után, hogy a hwcomposer leadja az új W×H buffert
+FS_PREPARE_WAIT_S = 0.0
+MODE_CHANGE_COOLDOWN_S = 0.0   # fix 1280×720 mellett nincs átméretezés-utórezgés
+SELF_ACTION_COOLDOWN_S = 0.45  # rövid visszapattanás-gátló saját enter/exit után
+VERIFY_S = 1.0                 # ennyivel egy esemény után: app és ablak állapotának összevetése
+VERIFY_BLOCKED_RETRY_S = 0.3   # zár alatt ennyivel később újra
+VERIFY_BLOCKED_TRIES = 10
+MANUAL_SETTLE_S = 2.0          # a ⛶ koppintás után ennyi ideig lehet az ablak még kicsi
+PENDING_POLL_S = 0.12          # rövid ébredés, ha zár alatt érkezett fs=1 kérés
 
 
 def next_retry_delay(failures):
@@ -73,7 +84,7 @@ def log(msg):
 
 
 def read_state(path=None):
-    """{"auto": bool, "app_id": str, "android_fs": True/False/None, "suppressed": bool}"""
+    """{"auto": bool, "app_id": str, "android_fs": True/False/None, "suppressed": bool, ...}"""
     try:
         with open(path or state_path(), encoding="utf-8") as f:
             d = json.load(f)
@@ -81,12 +92,17 @@ def read_state(path=None):
             return {
                 "auto": bool(d.get("auto", False)),
                 "app_id": str(d.get("app_id") or ""),
+                "pkg": str(d.get("pkg") or ""),
                 "android_fs": d.get("android_fs") if d.get("android_fs") in (True, False) else None,
                 "suppressed": bool(d.get("suppressed", False)),
+                "manual": bool(d.get("manual", False)),
+                "pkg_ts": float(d.get("pkg_ts") or 0.0),
+                "last_change_ts": float(d.get("last_change_ts") or 0.0),
             }
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         pass
-    return {"auto": False, "app_id": "", "android_fs": None, "suppressed": False}
+    return {"auto": False, "app_id": "", "pkg": "", "android_fs": None, "suppressed": False,
+            "manual": False, "pkg_ts": 0.0, "last_change_ts": 0.0}
 
 
 def write_state(st, path=None):
@@ -103,20 +119,22 @@ def write_state(st, path=None):
         pass
 
 
-def parse_event(line):
-    """A root segéd egy sora → (fs_val, size_tuple_vagy_None).
+def parse_event_ex(line):
+    """A root segéd egy sora → (fs_val, size_tuple_vagy_None, pkg_str).
     fs_val: True / False / None (ismeretlen) / 'frozen'.
     size_tuple: (w, h) ha szerepel sz=WxH token, különben None.
+    pkg_str: a fókuszált Android csomag neve, ha szerepel pkg=... token.
     """
     raw = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line or "")
     parts = raw.strip().split()
     if not parts:
-        return None, None
+        return None, None, ""
     first = parts[0]
     if first == "frozen":
-        return "frozen", None
+        return "frozen", None, ""
     fs_val = True if first == "fs=1" else (False if first == "fs=0" else None)
     sz = None
+    pkg = ""
     for tok in parts[1:]:
         if tok.startswith("sz=") and "x" in tok[3:]:
             try:
@@ -125,25 +143,56 @@ def parse_event(line):
                     sz = (w, h)
             except ValueError:
                 pass
+        elif tok.startswith("pkg="):
+            pkg = tok[4:].strip()
+    return fs_val, sz, pkg
+
+
+def parse_event(line):
+    """A root segéd egy sora → (fs_val, size_tuple_vagy_None)."""
+    fs_val, sz, _pkg = parse_event_ex(line)
     return fs_val, sz
 
 
 def parse_line(line):
     """A root segéd egy sora → True / False / None (ismeretlen), vagy "frozen"."""
-    return parse_event(line)[0]
+    return parse_event_ex(line)[0]
 
 
-def decide(st, android_fs, window_fs):
+def enter_blocked(now, rt_mtime=0.0, splitter_running=False, android_sz=None,
+                  rest_sz=None, cooldown_s=MODE_CHANGE_COOLDOWN_S, tol=2):
+    """Igaz, ha ablakmód-váltás/osztó/átméretezés miatt most tiltott az automatikus belépés.
+
+    Megakadályozza, hogy a saját átméretezésünk miatti app-újrarendezés téves be- vagy
+    kilépési ciklust (oda-vissza ugrálást) indítson.
+    """
+    if splitter_running:
+        return True
+    if rt_mtime and cooldown_s > 0 and (float(now) - float(rt_mtime)) < float(cooldown_s):
+        return True
+    if android_sz and rest_sz and len(android_sz) == 2 and len(rest_sz) == 2:
+        aw, ah = int(android_sz[0]), int(android_sz[1])
+        rw, rh = int(rest_sz[0]), int(rest_sz[1])
+        if rw > 0 and rh > 0 and (abs(aw - rw) > tol or abs(ah - rh) > tol):
+            return True
+    return False
+
+
+def decide(st, android_fs, window_fs, blocked=False, reconcile=False):
     """Tiszta döntési függvény: mit tegyen a figyelő egy új Android-állapotnál.
 
     st: az eddigi állapot (read_state), android_fs: az app most teljes képernyős-e
-    (True / False / None), window_fs: a Waydroid ablak most labwc-fullscreen-e.
+    (True / False / None), window_fs: a Waydroid ablak most labwc-fullscreen-e,
+    blocked: átmenet-zár aktív-e (enter_blocked), reconcile: Ház / Appváltó visszahozás
+    utáni első egyeztetés-e.
     Visszaad: (művelet, új állapot), ahol a művelet "enter" | "exit" | None.
 
-    - Az app teljes képernyőre vált (az előző ismert állapot fs=0 volt) → enter (hacsak a felhasználó kézzel ki nem lépett,
-      amíg az app még teljes képernyős volt: „suppressed”).
-    - Az app kilép → exit, de csak ha a teljes képernyőt mi kapcsoltuk be („auto”);
-      a kézzel (⛶) bekapcsoltat nem bántja.
+    - Az app teljes képernyőre vált (az előző ismert állapot fs=0 volt) → enter (hacsak a
+      felhasználó kézzel ki nem lépett: „suppressed”, vagy átmenet-zár aktív: „blocked”).
+    - Visszahozáskor / appváltáskor (reconcile=True): ha korábban automatikus teljes
+      képernyőben volt és az app még mindig fs=1 (de az ablak nem), visszalép.
+    - Az app kis nézetben van, de az ablak teljes képernyős → exit, bármi hagyta is úgy;
+      kivéve, ha a felhasználó a ⛶ gombbal kapcsolta be („manual”).
     - Ismeretlen állapot (None) → semmi.
     """
     new = dict(st)
@@ -152,24 +201,40 @@ def decide(st, android_fs, window_fs):
         return None, new
     new["android_fs"] = android_fs
     if android_fs is True:
-        # Csak valódi átmenetre (fs=0 → fs=1 ugyanannál az előtérbeli appnál): a Waydroidban
-        # nincs státuszsáv, így a mTopIsFullscreen sok appnál (pl. Play Áruház) már induláskor
-        # igaz – a kezdeti állapotra (prev = None) nem kapcsolunk (élesben téves bekapcsolás volt)
-        if prev is not False:
-            return None, new
         if st.get("suppressed"):
             return None, new
         if window_fs:
+            # Már egyezik; ha nem kézi, a kilépést is mi követjük (és a Vissza az appnak megy)
+            if not st.get("manual"):
+                new["auto"] = True
+            return None, new
+        if blocked:
+            return None, new
+        # Visszahozáskor, ha automatikus FS-ből mentünk el és az app még mindig FS:
+        if reconcile and st.get("auto"):
+            new["auto"] = True
+            return "enter", new
+        # Csak valódi átmenetre (fs=0 → fs=1 ugyanannál az előtérbeli appnál): a Play Áruház
+        # és az Android Beállítások már induláskor mTopIsFullscreen=true-t jelentenek
+        if prev is not False:
             return None, new
         new["auto"] = True
         return "enter", new
     # android_fs is False
     new["suppressed"] = False
-    if st.get("auto") and window_fs:
-        new["auto"] = False
-        return "exit", new
     new["auto"] = False
+    if window_fs and not st.get("manual"):
+        return "exit", new
     return None, new
+
+
+def mismatch(st, window_fs):
+    """Kell-e közvetlen javítás: True = az ablak legyen teljes, False = ne legyen, None = rendben."""
+    if st.get("android_fs") is True and not window_fs:
+        return True if st.get("auto") and not st.get("suppressed") else None
+    if st.get("android_fs") is False and window_fs:
+        return None if st.get("manual") else False
+    return None
 
 
 def note_manual_exit(st):
@@ -179,6 +244,7 @@ def note_manual_exit(st):
     if new.get("android_fs") is True:
         new["suppressed"] = True
     new["auto"] = False
+    new["manual"] = False
     return new
 
 
@@ -244,10 +310,11 @@ class _Stream:
 
 
 def _signal_splash(cmd):
+    """D-Bus jelzés a launchernek az átmenet indításához; igaz, ha sikerült."""
     if os.environ.get("PTH_TEST"):
-        return
+        return False
     try:
-        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",
@@ -257,82 +324,69 @@ def _signal_splash(cmd):
             ],
             capture_output=True, text=True, timeout=1.5,
         )
+        return r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        return False
 
 
-def enter_android_fullscreen(cli, win):
-    """Teljes képernyőre teszi a megadott Android ablakot (0,0-tól W×H-ra).
+def _runtime_state_mtime():
+    try:
+        return os.path.getmtime(pth_android.runtime_state_path())
+    except (OSError, AttributeError):
+        return 0.0
 
-    Előzetes kétlépéses előkészítés (W-A-f → W-A-0), hogy a labwc ne tartsa meg
-    az ablakfejléc / álló mód eltolását teljes képernyőben.
+
+def _splitter_running():
+    try:
+        rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        pidf = os.path.join(rdir, "pi5-touch-home", "splitter.pid")
+        if not os.path.isfile(pidf):
+            return False
+        with open(pidf, encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def enter_android_fullscreen(cli, win, signal_splash=True):
+    """Teljes képernyőre teszi a fix méretű Android ablakot (átméretezés nélkül).
+
+    Ha a launcher válaszol a D-Bus jelzésre, a `fs_transition` előbb lefedi a sávokat
+    valódi ikonokkal, elrejti a fejlécet, bekapcsolja a teljes képernyőt és 250 ms alatt
+    simán kicsúsztatja őket. Különben közvetlenül `set_fullscreen(True)` fut.
     """
     if win is None:
         return False
-    aid = str(win.get("app_id") or "").strip()
-    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
-    use_splash = not os.environ.get("PTH_TEST")
-    if use_splash:
-        _signal_splash("fs_enter")
-        time.sleep(0.05)
-    ok = False
-    try:
-        if not os.environ.get("PTH_TEST"):
-            pth_android.touch_runtime_state()
-            if pth_android.prepare_fullscreen_geometry(wait_s=0.4, app_id=aid):
-                deadline = time.monotonic() + FS_PREPARE_WAIT_S
-                while time.monotonic() < deadline:
-                    if hasattr(cli, "pump_nonblocking"):
-                        try:
-                            cli.pump_nonblocking()
-                        except Exception as e:
-                            print(f"fullscreen_watch: pump_nonblocking hiba: {e}", file=sys.stderr)
-                    time.sleep(0.05)
-        ok = bool(cli.set_fullscreen(win["id"], on=True))
-        if ok and use_splash:
-            sw, sh, _dh = pth_android.window_dimensions()
-            pth_android.wait_app_visual_ready(
-                pkg, want_size=(sw, sh), require_fullscreen=True,
-                timeout_s=1.8, settle_ms=60, check_drawn=False,
-            )
-    finally:
-        if use_splash:
-            _signal_splash("ready")
+    use_splash = bool(signal_splash) and not os.environ.get("PTH_TEST")
+    if not os.environ.get("PTH_TEST"):
+        pth_android.touch_runtime_state()
+    if use_splash and _signal_splash("fs_enter"):
+        return True
+    ok = bool(cli.set_fullscreen(win["id"], on=True))
+    if not os.environ.get("PTH_TEST"):
+        pth_android.touch_runtime_state()
     return ok
 
 
-def exit_android_fullscreen(cli, win):
-    """Kilép a teljes képernyőből és visszaállítja a mentett vagy fix ablakméretet."""
+def exit_android_fullscreen(cli, win, signal_splash=True):
+    """Kilép a teljes képernyőből (átméretezés nélkül, valódi sáv-becsúszással).
+
+    Ha a launcher válaszol a D-Bus jelzésre, a `fs_transition` még teljes képernyő
+    felett csúsztatja be a valódi sávokat 250 ms alatt, majd a végén villanásmentesen
+    kapcsolja ki a labwc teljes képernyőt. Különben közvetlenül `set_fullscreen(False)` fut.
+    """
     if win is None:
         return False
-    aid = str(win.get("app_id") or "").strip()
-    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
-    use_splash = not os.environ.get("PTH_TEST")
-    if use_splash:
-        _signal_splash("fs_exit")
-        time.sleep(0.05)
-    ok = False
-    try:
-        if not os.environ.get("PTH_TEST"):
-            pth_android.touch_runtime_state()
-        ok = bool(cli.set_fullscreen(win["id"], on=False))
-        if ok and not os.environ.get("PTH_TEST"):
-            time.sleep(0.1)
-            pth_android.restore_window_mode(app_id=aid)
-            if hasattr(cli, "activate"):
-                try:
-                    cli.activate(win["id"])
-                except Exception as e:
-                    print(f"fullscreen_watch: activate hiba: {e}", file=sys.stderr)
-            if use_splash:
-                cw, ch, _dh, _bh = pth_android.client_dimensions()
-                pth_android.wait_app_visual_ready(
-                    pkg, want_size=(cw, ch), require_fullscreen=False,
-                    timeout_s=1.8, settle_ms=60, check_drawn=False,
-                )
-    finally:
-        if use_splash:
-            _signal_splash("ready")
+    use_splash = bool(signal_splash) and not os.environ.get("PTH_TEST")
+    if not os.environ.get("PTH_TEST"):
+        pth_android.touch_runtime_state()
+    if use_splash and _signal_splash("fs_exit"):
+        return True
+    ok = bool(cli.set_fullscreen(win["id"], on=False))
+    if not os.environ.get("PTH_TEST"):
+        pth_android.touch_runtime_state()
     return ok
 
 
@@ -361,6 +415,8 @@ def toggle_active_fullscreen():
                 st = read_state()
                 st["suppressed"] = False
                 st["auto"] = False
+                st["manual"] = True
+                st["last_change_ts"] = time.time()
                 write_state(st)
                 ok = enter_android_fullscreen(cli, win)
             else:
@@ -378,34 +434,148 @@ def _android_front(cli):
     return None
 
 
-def run():
-    if not os.environ.get("WAYLAND_DISPLAY"):
-        print("fullscreen_watch: nincs WAYLAND_DISPLAY", file=sys.stderr)
-        return 1
-    if not TEST_CMD and not os.path.isfile(ROOT_HELPER):
-        return 0
-    stop = []
-    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
+        exit_fn=None, stop_flag=None, clock_fn=None, select_fn=None,
+        self_action_cooldown_s=SELF_ACTION_COOLDOWN_S, verify_s=VERIFY_S):
+    own_cli = cli is None
+    if own_cli:
+        if not os.environ.get("WAYLAND_DISPLAY"):
+            print("fullscreen_watch: nincs WAYLAND_DISPLAY", file=sys.stderr)
+            return 1
+        if not TEST_CMD and not os.path.isfile(ROOT_HELPER):
+            return 0
+    stop = stop_flag if stop_flag is not None else []
+    wake_r = -1
+    if own_cli:
+        # A select a jelkezelő után magától folytatódna: a leállító jel egy csövön ébreszti fel
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_w, False)
+        signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+        cli = pth_toplevels.WaylandToplevelClient()
+        try:
+            cli.connect(timeout=2.0)
+        except OSError:
+            return 1
+    if stream is None:
+        stream = _Stream()
+    _clock = clock_fn or time.monotonic
+    _select = select_fn or select.select
+    _enter = enter_fn or enter_android_fullscreen
+    _exit = exit_fn or exit_android_fullscreen
 
-    cli = pth_toplevels.WaylandToplevelClient()
-    try:
-        cli.connect(timeout=2.0)
-    except OSError:
-        return 1
-    stream = _Stream()
     retry_at = 0.0
     start_failures = 0
-    st = read_state()
-    st.update({"auto": False, "android_fs": None})
-    write_state(st)
+    reconcile_pending = False
+    pending_enter = False
+    pending_app_id = ""
+    pending_pkg = ""
+    auto_keys = set()       # appok, amelyek automatikus teljes képernyőből kerültek háttérbe
+    last_key = ""           # a legutóbb elöl látott app (csomag, ennek híján ablakazonosító)
+    verify_at = None        # az esedékes egyeztetés ideje (eseményenként legfeljebb egy)
+    verify_tries = 0
+    self_action_until = 0.0
+    st = read_state(st_path)
+    st.update({"auto": False, "android_fs": None, "pkg": ""})
+    write_state(st, st_path)
+
+    def _is_blocked(now_m, sz_val):
+        if callable(blocked_fn):
+            return bool(blocked_fn(now_m, sz_val))
+        if now_m < self_action_until:
+            return True
+        if os.environ.get("PTH_TEST"):
+            return False
+        return enter_blocked(
+            time.time(),
+            rt_mtime=_runtime_state_mtime(),
+            splitter_running=_splitter_running(),
+            android_sz=sz_val,
+            rest_sz=pth_android.fixed_display_size(),
+        )
+
+    def _clear_pending():
+        nonlocal pending_enter, pending_app_id, pending_pkg
+        pending_enter = False
+        pending_app_id = ""
+        pending_pkg = ""
+
+    def _arm_verify():
+        nonlocal verify_at, verify_tries
+        verify_at = _clock() + float(verify_s)
+        verify_tries = 0
+
+    def _verify(front_win, now_m):
+        """Egyszeri összevetés: ha az ablak nem követte az appot, közvetlen javítás."""
+        nonlocal verify_at, verify_tries, self_action_until
+        if verify_at is None or now_m < verify_at:
+            return
+        if front_win is None or pending_enter:
+            verify_at = None
+            return
+        cur = read_state(st_path)      # a kézi kilépés / ⛶ közben is íródhatott
+        cur["android_fs"] = st.get("android_fs")
+        win_fs = bool(front_win.get("fullscreen"))
+        if (cur.get("manual") and not win_fs
+                and time.time() - cur.get("last_change_ts", 0.0) > MANUAL_SETTLE_S):
+            cur["manual"] = st["manual"] = False
+            write_state(cur, st_path)
+        want = mismatch(cur, win_fs)
+        if want is True and _is_blocked(now_m, None) and verify_tries < VERIFY_BLOCKED_TRIES:
+            verify_tries += 1
+            verify_at = now_m + VERIFY_BLOCKED_RETRY_S
+            return
+        verify_at = None
+        if want is None:
+            return
+        ok = bool(cli.set_fullscreen(front_win["id"], on=want))
+        self_action_until = _clock() + float(self_action_cooldown_s)
+        log(f"egyeztetés: ablak {'teljes' if want else 'kicsi'} {'ok' if ok else 'hiba'}: {last_key}")
+
+    def _maybe_fire_pending(front_win, now_m):
+        nonlocal st, self_action_until
+        if not pending_enter:
+            return
+        if front_win is None:
+            _clear_pending()
+            return
+        f_aid = str(front_win.get("app_id") or "")
+        if pending_app_id and f_aid and f_aid != pending_app_id:
+            _clear_pending()
+            return
+        cur = read_state(st_path)
+        if cur.get("suppressed") or bool(front_win.get("fullscreen")):
+            _clear_pending()
+            return
+        if st.get("android_fs") is not True:
+            _clear_pending()
+            return
+        if _is_blocked(now_m, None):
+            return
+        # Zár lejárt, ugyanaz az app még mindig teljes képernyős, nem kézzel kilépett → belépés!
+        _clear_pending()
+        st["suppressed"] = False
+        st["auto"] = True
+        st["app_id"] = f_aid
+        if pending_pkg:
+            st["pkg"] = pending_pkg
+        if not os.environ.get("PTH_TEST"):
+            pth_android.touch_runtime_state()
+        st["last_change_ts"] = time.time()
+        write_state(st, st_path)
+        ok = _enter(cli, front_win)
+        self_action_until = _clock() + float(self_action_cooldown_s)
+        _arm_verify()
+        log(f"enter(pending) {'ok' if ok else 'hiba'}: {st['app_id']}")
 
     try:
-        while not cli.finished and not stop:
+        while not getattr(cli, "finished", False) and not stop:
             front = _android_front(cli)
-            now = time.monotonic()
+            now = _clock()
             if front is not None and not stream.alive() and now >= retry_at:
                 if stream.start():
                     start_failures = 0
+                    reconcile_pending = True
                     log("figyelés indul: " + str(front.get("app_id")))
                 else:
                     start_failures += 1
@@ -415,65 +585,148 @@ def run():
                         log(f"figyelés indítása sikertelen ({start_failures}. próba), újrapróbálás {delay:.0f} mp múlva")
             elif front is None:
                 start_failures = 0
+                _clear_pending()
                 if stream.alive():
                     stream.stop()
                     # A fájlból újra: a nav.py közben jelezhetett kézi kilépést („suppressed”),
                     # azt a memóriabeli másolat nem írhatja felül
-                    st = read_state()
+                    st = read_state(st_path)
                     st["android_fs"] = None
-                    write_state(st)
+                    st["pkg"] = ""      # nincs élő adat: a fejléc ne higgyen a réginek
+                    write_state(st, st_path)
+                    reconcile_pending = False
+                verify_at = None
+
+            # A1: új sor nélkül is nézzük meg, lejárt-e a zár egy függőben lévő fs=1 kérésnél
+            if pending_enter:
+                _maybe_fire_pending(front, now)
+            _verify(front, now)
+
             fds = [cli.sock.fileno()]
+            if wake_r >= 0:
+                fds.append(wake_r)
             if stream.alive():
                 fds.append(stream.fileno())
             timeout = None
-            if front is not None and not stream.alive():
+            if pending_enter:
+                timeout = PENDING_POLL_S
+            elif front is not None and not stream.alive():
                 timeout = max(0.2, retry_at - now)
+            if verify_at is not None:
+                left = max(0.02, verify_at - now)
+                timeout = left if timeout is None else min(timeout, left)
             try:
-                r, _, _ = select.select(fds, [], [], timeout)
+                r, _, _ = _select(fds, [], [], timeout)
             except InterruptedError:
                 continue
             if cli.sock.fileno() in r:
                 cli.pump_nonblocking()
+                front_after = _android_front(cli)
+                if pending_enter and (
+                    front_after is None
+                    or str(front_after.get("app_id") or "") != pending_app_id
+                    or bool(front_after.get("fullscreen"))
+                ):
+                    _clear_pending()
             if stream.alive() and stream.fileno() in r:
                 lines = stream.read_lines()
                 if lines is None:
                     stream.stop()
-                    retry_at = time.monotonic() + RETRY_S
+                    retry_at = _clock() + RETRY_S
                     continue
                 for ln in lines:
-                    val, _sz_val = parse_event(ln)
+                    val, sz_val, pkg_val = parse_event_ex(ln)
                     if val == "frozen":
+                        _clear_pending()
                         stream.stop()
-                        retry_at = time.monotonic() + RETRY_S
+                        retry_at = _clock() + RETRY_S
                         break
                     front = _android_front(cli)
                     if front is None:
+                        _clear_pending()
                         continue
                     front_aid = str(front.get("app_id") or "")
-                    cur = read_state()   # a nav.py közben jelezhetett kézi kilépést
-                    if front_aid and st.get("app_id") and front_aid != st.get("app_id"):
-                        # Másik Android-app került előtérbe: ne szivárogjon át az előző fs állapota
+                    cur = read_state(st_path)   # a nav.py / header közben frissíthette az állapotot
+                    if val is None:
+                        # Billentyűzet / engedélykérő van fókuszban, vagy ismeretlen a formátum:
+                        # az alatta lévő app állapota nem változott
+                        if not pkg_val:
+                            log("ismeretlen dumpsys formátum (fs=?) – lásd: pi5-touch-home-root waydroid-info")
+                        continue
+                    key = pkg_val or front_aid
+                    st.update({
+                        "suppressed": cur.get("suppressed", False),
+                        "auto": cur.get("auto", st.get("auto")),
+                        "manual": cur.get("manual", False),
+                        "last_change_ts": cur.get("last_change_ts", 0.0),
+                    })
+                    if last_key and key != last_key:
+                        # Másik Android-app került előtérbe ugyanabban az ablakban
+                        if st.get("auto"):
+                            auto_keys.add(last_key)
+                        else:
+                            auto_keys.discard(last_key)
+                        _clear_pending()
                         st["android_fs"] = None
                         st["suppressed"] = False
-                        st["auto"] = bool(front.get("fullscreen"))
-                        st["app_id"] = front_aid
-                    else:
-                        st.update({"suppressed": cur.get("suppressed", False), "auto": cur.get("auto", st.get("auto"))})
-                    action, st = decide(st, val, bool(front.get("fullscreen")))
-                    st["app_id"] = str(front.get("app_id") or "")
+                        st["auto"] = key in auto_keys
+                        reconcile_pending = True
+                    last_key = key
+                    st["app_id"] = front_aid
+                    if pkg_val:
+                        if pkg_val != st.get("pkg"):
+                            st["pkg_ts"] = time.time()
+                        st["pkg"] = pkg_val
+                    now_m = _clock()
+                    blocked = _is_blocked(now_m, sz_val) if val is True else False
+                    # Ha épp egy saját átmenet után vagyunk, a visszapattanó exit-et is elnyeljük
+                    if val is False and now_m < self_action_until and not st.get("auto"):
+                        _clear_pending()
+                        st["android_fs"] = False
+                        write_state(st, st_path)
+                        _arm_verify()
+                        continue
+                    prev_fs = st.get("android_fs")
+                    do_reconcile = reconcile_pending
+                    reconcile_pending = False
+                    action, st = decide(
+                        st, val, bool(front.get("fullscreen")),
+                        blocked=blocked, reconcile=do_reconcile,
+                    )
+                    if val is False:
+                        _clear_pending()
+                    elif (
+                        val is True
+                        and action is None
+                        and blocked
+                        and not st.get("suppressed")
+                        and not bool(front.get("fullscreen"))
+                        and (prev_fs is False or (do_reconcile and st.get("auto")))
+                    ):
+                        # A1: ne vesszen el a zár alatt érkező valódi belépés-kérés!
+                        pending_enter = True
+                        pending_app_id = front_aid
+                        pending_pkg = pkg_val or st.get("pkg") or ""
                     if action:
-                        pth_android.touch_runtime_state()
+                        _clear_pending()
+                        if not os.environ.get("PTH_TEST"):
+                            pth_android.touch_runtime_state()
+                        st["last_change_ts"] = time.time()
+                        write_state(st, st_path)
                         if action == "enter":
-                            ok = enter_android_fullscreen(cli, front)
+                            ok = _enter(cli, front)
                         else:
-                            ok = exit_android_fullscreen(cli, front)
+                            ok = _exit(cli, front)
+                        self_action_until = _clock() + float(self_action_cooldown_s)
                         log(f"{action} {'ok' if ok else 'hiba'}: {st['app_id']}")
-                    elif val is None:
-                        log("ismeretlen dumpsys formátum (fs=?) – lásd: pi5-touch-home-root waydroid-info")
-                    write_state(st)
+                    _arm_verify()
+                    write_state(st, st_path)
+            elif pending_enter:
+                _maybe_fire_pending(_android_front(cli), _clock())
     finally:
-        stream.stop()
-        cli.close_conn()
+        if own_cli:
+            stream.stop()
+            cli.close_conn()
     return 0
 
 

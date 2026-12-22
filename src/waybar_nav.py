@@ -107,7 +107,7 @@ def module_payload(kind, launcher_state, windows):
         is_qs = bool((launcher_state or {}).get("qs_open"))
         return {"text": "\u200b", "tooltip": "Gyorsbeállítások", "class": "active" if is_qs else "inactive"}
     if kind == "close":
-        act = pth_toplevels.has_active_app_window(windows)
+        act = pth_toplevels.has_visible_app_window(windows)
         return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
     raise ValueError(f"ismeretlen modul: {kind}")
 

@@ -20,6 +20,9 @@ import subprocess
 import sys
 import time
 
+# SSH-ból indítva hiányzik; nélküle a Chromium X11-et keres és azonnal kilép
+os.environ.setdefault("XDG_SESSION_TYPE", "wayland")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src") if os.path.isdir(os.path.join(HERE, "src")) else os.path.abspath(
     os.path.join(HERE, "..", "src")
@@ -34,6 +37,7 @@ import display  # noqa: E402
 import event_log  # noqa: E402
 import fullscreen_watch  # noqa: E402
 import nav  # noqa: E402
+import settings  # noqa: E402
 import toplevels  # noqa: E402
 
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
@@ -503,17 +507,17 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     if os.path.isfile(desktop_p):
         subprocess.Popen(["gio", "launch", desktop_p],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(2.5)
-        _osk_set(True)
-        time.sleep(0.55)
+        time.sleep(4.0)
+        subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+        time.sleep(1.0)
         ws = {w.get("app_id"): w for w in toplevels.list_windows()}
         pw = next((w for aid, w in ws.items() if "youtube" in (aid or "").lower() and not w.get("minimized")), None)
-        if pw:
+        if check(pw is not None, "[kb-ytm] a PWA ablaka megnyílt"):
             sz = toplevels.query_toplevel_size(app_id=pw["app_id"], timeout=1.0)
             check(sz is not None and sz[1] <= sh - dock_h - 300,
                   f"[kb-ytm] a PWA átméreteződik a billentyűzet fölé (sz={sz})")
-        _osk_set(False)
-        time.sleep(0.55)
+        subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+        time.sleep(1.0)
         ws2 = {w.get("app_id"): w for w in toplevels.list_windows()}
         pw2 = next((w for aid, w in ws2.items() if "youtube" in (aid or "").lower() and not w.get("minimized")), None)
         if pw2:
@@ -566,9 +570,9 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         _osk_burst_and_check("kb-08-android-open", out_dir, True, sh, dock_h, sw, wait_after=0.45)
         if check(aw is not None, "[kb-android] látható Android ablak"):
             sz_a = toplevels.query_toplevel_size(app_id=aw["app_id"], timeout=1.0)
-            land_w, land_h = android.mode_dimensions("landscape")
-            check(sz_a is not None and abs(sz_a[0] - land_w) <= 6 and abs(sz_a[1] - land_h) <= 6,
-                  f"[kb-android] megtartja a teljes {land_w}x{land_h} méretet (sz={sz_a})")
+            disp_w, disp_h = android.window_dimensions()[:2]
+            check(sz_a is not None and abs(sz_a[0] - disp_w) <= 6 and abs(sz_a[1] - disp_h) <= 6,
+                  f"[kb-android] megtartja a teljes {disp_w}x{disp_h} méretet (sz={sz_a})")
         _osk_burst_and_check("kb-09-android-closed", out_dir, False, sh, dock_h, sw, wait_after=0.45)
         android.close_active()
         time.sleep(0.5)
@@ -656,10 +660,36 @@ def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
         check(False, "van friss launcher_geom bejegyzés a Kezdőlapról")
 
 
+def open_from_launcher(step_name, pkg, label, max_s):
+    """App nyitása a launcher saját útján (a csempéje akciójával), és az indítókép idejének mérése.
+
+    Az `android.launch_app` megkerüli az indítóképet, ezért azzal nem látszana, ha beragad.
+    """
+    tiles = [t for t in (settings.load().get("tiles") or []) if t.get("enabled", True)]
+    idx = next((i for i, t in enumerate(tiles)
+                if t.get("type") == "android" and t.get("package") == pkg), None)
+    act, arg = ("launch-tile", str(idx)) if idx is not None else ("launch-android", pkg)
+    t0 = time.time()
+    r = subprocess.run(
+        ["busctl", "--user", "call", "io.pi5touchhome.Launcher", "/io/pi5touchhome/Launcher",
+         "org.gtk.Actions", "Activate", "sava{sv}", act, "1", "s", arg, "0"],
+        capture_output=True, text=True, timeout=5, check=False)
+    check(r.returncode == 0, f"[{step_name}] {label} nyitása a launcherből ({act})")
+    since = datetime.datetime.fromtimestamp(t0 - 0.2).astimezone()
+    ready = None
+    end = time.monotonic() + max_s + 5.0
+    while ready is None and time.monotonic() < end:
+        time.sleep(0.25)
+        ready = next((x.get("d") or {} for x in event_log.read_events(start_dt=since, limit=200)
+                      if x.get("ev") == "splash_ready" and (x.get("d") or {}).get("pkg") == pkg), None)
+    ms = int((ready or {}).get("ms") or 0)
+    check(ready is not None and ms <= max_s * 1000,
+          f"[{step_name}] a „Betöltés…” kép {ms if ready else '–'} ms múlva eltűnt (határ {max_s:.0f} mp)")
+
+
 def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
-    """Android füstteszt a fix, mindig teljes méretű ablak módban."""
-    cw, ch, _dh, _bh = android.client_dimensions()
-    land_sz = (cw, ch)
+    """Android füstteszt a fix kijelzőméretű (0,0 W×H, soha nem átméreteződő) ablak módban."""
+    land_sz = (sw, sh)
     ui_scale = _ui_scale_for_display()
     btn_rects = _header_button_rects(sw, ui_scale)
 
@@ -676,9 +706,8 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         skip("[android-youtube] YouTube Android app nincs telepítve – a fix módú próbák Play Áruház + Android Beállítások appokkal futnak")
 
     # 2. Fő Android app indítása → fix ablakméret (0, bar_h) + saját 3 gombos fejléc
-    ok_launch, msg = android.launch_app(primary_pkg)
-    check(ok_launch, f"[02-inditas] {primary_lbl} indítása (fix mód): {msg}")
-    time.sleep(2.5)
+    open_from_launcher("02-inditas", primary_pkg, primary_lbl, max_s=14.0)
+    time.sleep(1.0)
     check_step(
         "02-inditas", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
@@ -799,8 +828,8 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     grim_shot(out_dir, "11-appvalto", zoom_box=(0, int(sh * 0.3), sw // 2, int(sh * 0.7)))
     subprocess.run(["wtype", "-k", "Escape"], check=False, timeout=3)
     time.sleep(0.4)
-    android.launch_app(primary_pkg)
-    time.sleep(1.0)
+    open_from_launcher("12-visszahozva", primary_pkg, primary_lbl, max_s=4.0)
+    time.sleep(0.5)
     check_step(
         "12-visszahozva", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
@@ -829,11 +858,17 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         f"[13-bezaras-x] bezárás után nem ugrik elő váratlan háttérapp (vis={vis_after_x})",
     )
     sdt_close = datetime.datetime.fromtimestamp(t_close - 1.0).astimezone()
-    close_evs = [
-        r for r in event_log.read_events(start_dt=sdt_close, limit=100)
-        if r.get("cat") == "app" and r.get("ev") == "close"
-        and (r.get("d") or {}).get("pkg") == primary_pkg
-    ]
+    close_evs = []
+    deadline_ev = time.monotonic() + 3.0
+    while True:
+        close_evs = [
+            r for r in event_log.read_events(start_dt=sdt_close, limit=200)
+            if r.get("cat") == "app" and r.get("ev") == "close"
+            and (r.get("d") or {}).get("pkg") == primary_pkg
+        ]
+        if close_evs or time.monotonic() >= deadline_ev:
+            break
+        time.sleep(0.25)
     check(bool(close_evs), "[13-bezaras-x] az app/close esemény naplózódott az X gomb után")
 
     # Második app előtérbe hozása, majd bezárás toplevels.close_window-val (S-01: Wayland opcode 5 nélkül)

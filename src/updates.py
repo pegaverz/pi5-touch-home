@@ -872,6 +872,9 @@ class UpdatesPanel:
 
     def _set_linux_progress(self, frac, text):
         if frac is not None:
+            # Futás közben a sáv soha nem lép visszafelé
+            if self.running and self._linux_prog_frac is not None:
+                frac = max(frac, self._linux_prog_frac)
             self._linux_prog_frac = frac
         if text is not None:
             self._linux_prog_text = text
@@ -990,6 +993,7 @@ class UpdatesPanel:
         self._linux_reattached = False
         self._linux_reboot_prompt = False
         self._linux_run_started = int(time.time())
+        self._linux_prog_frac = None
         if self.page is not None:
             self.btn_check.set_sensitive(False)
             self.btn_run.set_sensitive(False)
@@ -1077,9 +1081,9 @@ class UpdatesPanel:
                 self.app.show_toast("Frissítés kész", "rendszer")
             self.refresh()
             return False
-        self._set_linux_progress(None, "Kész, újraindítás 3 mp múlva…")
-        self._say("Frissítés kész, a gép újraindul…")
+        self._set_linux_progress(1.0, "Kész, a gép újraindul…")
+        self._say("Kész, a gép újraindul…")
         if hasattr(self.app, "show_toast"):
-            self.app.show_toast("Frissítés kész", "rendszer")
-        GLib.timeout_add_seconds(3, lambda: (self.app.do_reboot(), False)[1])
+            self.app.show_toast("Kész, a gép újraindul…", "rendszer")
+        GLib.timeout_add_seconds(5, lambda: (self.app.do_reboot(), False)[1])
         return False

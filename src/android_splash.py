@@ -26,6 +26,11 @@ import toplevels as pth_toplevels
 import window_thumbs as pth_thumbs
 
 try:
+    import fs_transition as pth_fs_transition
+except Exception:  # pragma: no cover - izolált tesztkörnyezet
+    pth_fs_transition = None
+
+try:
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
@@ -684,6 +689,12 @@ class AndroidSplash:
         self._margin_bottom_px = -1
         self._loading_meta = None
         self._pending_on_reveal = None
+        self.fs_transition = None
+        if pth_fs_transition is not None and Gtk is not None and LS is not None:
+            try:
+                self.fs_transition = pth_fs_transition.FullscreenTransition(launcher)
+            except Exception:
+                self.fs_transition = None
         self._build()
 
     def _build(self):
@@ -908,13 +919,15 @@ class AndroidSplash:
             pth_ds.set_class(self.win, "no-anim", not bool(on))
 
     def is_active(self):
-        return self.sm.is_active()
+        ft = getattr(self, "fs_transition", None)
+        return self.sm.is_active() or (ft is not None and ft.is_active())
 
     def is_loading(self):
         return self.sm.is_loading()
 
     def is_blocking_header(self):
-        return self.sm.is_blocking_header()
+        ft = getattr(self, "fs_transition", None)
+        return self.sm.is_blocking_header() or (ft is not None and ft.is_blocking_header())
 
     def loading_entry(self):
         """Appváltó-kompatibilis metaadat az éppen betöltődő app kártyájához."""
@@ -981,6 +994,10 @@ class AndroidSplash:
                  app_kind="android", app_key="", tile=None, desktop_id="", app_info=None,
                  app_id="", spec=None):
         """Megjeleníti az egységes indítóképet bármely (Android / Linux / böngésző / webapp) appnál."""
+        ft = getattr(self, "fs_transition", None)
+        if ft is not None and ft.is_active():
+            # Új app veszi át az ablakot: a függő kilépés azonnal lefut, a belépés elmarad
+            ft.cancel(drop_enter=True)
         self._clear_timers()
         self._pending_on_reveal = None
         eff_kind = str(app_kind or ("android" if pkg else "linux")).strip().lower()
@@ -1057,9 +1074,49 @@ class AndroidSplash:
             self._spin_tid = GLib.timeout_add(SPINNER_DELAY_MS, self._show_spinner, gen)
         return gen
 
-    def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S):
-        """Rövid, semleges átmeneti takarás teljes képernyő be/ki lépéshez."""
+    def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S,
+                        on_commit=None, app_key="", window_op=None):
+        """Sima, valódi ikonos 250 ms-os sáv-csúsztatás teljes képernyő be/ki lépéshez."""
+        ft = getattr(self, "fs_transition", None)
+        if self.sm.is_loading() and pth_fs_transition is not None:
+            # Egy app indítóképe takar: alatta mozgás nélkül vált az ablak, a takarás marad
+            # (a fejlécet a feltárás a kész állapothoz igazítja)
+            if callable(window_op):
+                pth_fs_transition.run_window_op(window_op)
+            return self.sm.gen
+        if ft is not None and getattr(ft, "_layer_mode", False):
+            if ft.is_running(mode, app_key):
+                return self.sm.gen
+            # Ha korábbi hagyományos splash futna, tüntessük el
+            if self.sm.is_active() and not ft.is_active():
+                self.cancel()
+            gen = self.sm.begin(
+                pkg=pkg, title=title, mode=mode, timeout_s=timeout_s,
+                app_kind="android", app_key=app_key,
+            )
+            self._loading_meta = None
+            pth_event_log.log_event(
+                "android", "splash_show", "android_splash",
+                pkg=pkg or "", app_kind="android", app_key=self.sm.app_key, mode=mode,
+            )
+            ft.begin(mode=mode, timeout_s=timeout_s, on_commit=on_commit, app_key=app_key,
+                     window_op=window_op, on_idle=lambda: self._on_transition_idle(gen))
+            return gen
+        if callable(window_op):
+            window_op()
+        if callable(on_commit):
+            on_commit()
         return self.show_app(pkg=pkg, title=title, mode=mode, timeout_s=timeout_s)
+
+    def _on_transition_idle(self, gen):
+        """A sávok átmenete véget ért: az állapotgép sem maradhat „showing”-ban, különben
+        a fejléc frissítése (és vele a címe) a következő indításig beragadna."""
+        if gen != self.sm.gen or self.sm.mode not in ("fs_enter", "fs_exit"):
+            return
+        self.sm.state = "idle"
+        hdr = getattr(self.app, "android_header", None)
+        if hdr is not None and GLib is not None:
+            GLib.timeout_add(150, lambda: (hdr.refresh(), False)[1])
 
     def _show_spinner(self, gen):
         self._spin_tid = 0
@@ -1092,6 +1149,26 @@ class AndroidSplash:
     def reveal(self, gen=None, on_reveal=None, reason="ready"):
         """Az ablak kész: előbb megjeleníti a fejlécet a splash alatt, majd elhalványítja a splasht.
         Ha az Appváltó közben nyitva van, az Appváltó marad elöl és csak frissül a kártya."""
+        ft = getattr(self, "fs_transition", None)
+        if (
+            ft is not None
+            and ft.is_active()
+            and self.sm.mode in ("fs_enter", "fs_exit")
+        ):
+            if gen is not None and gen != self.sm.gen:
+                return False
+            act = self.sm.mark_ready(gen=gen)
+            if act["action"] == "noop":
+                return False
+            self.sm.finish_fade(act["gen"])
+            self._loading_meta = None
+            pth_event_log.log_event(
+                "android", "splash_ready", "android_splash",
+                pkg=act["pkg"], app_key=act.get("app_key", ""), mode=act["mode"],
+                ms=act["elapsed_ms"], reason=reason,
+            )
+            ft.mark_ready(on_reveal=on_reveal)
+            return True
         act = self.sm.mark_ready(gen=gen)
         if act["action"] == "reveal_under_overlay":
             self._clear_timers()
@@ -1298,9 +1375,12 @@ class AndroidSplash:
             self.app.show_toast(toast_msg, ic)
         return True
 
-    def cancel(self):
+    def cancel(self, drop_enter=False):
         """Azonnali megszakítás és elrejtés (soha nem maradhat fent)."""
         was = self.sm.cancel()
+        ft = getattr(self, "fs_transition", None)
+        if ft is not None:
+            was = ft.cancel(drop_enter=drop_enter) or was
         self._clear_timers()
         self._pending_on_reveal = None
         self._loading_meta = None
@@ -1319,6 +1399,13 @@ class AndroidSplash:
 
     def close(self):
         self.cancel()
+        ft = getattr(self, "fs_transition", None)
+        if ft is not None and getattr(ft, "win", None) is not None:
+            try:
+                ft.win.destroy()
+            except Exception:
+                pass
+            ft.win = None
         if self.win is not None:
             try:
                 self.win.destroy()

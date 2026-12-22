@@ -130,6 +130,7 @@ ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan
 | `home_in` | 220 ms | Kezdőlap csempék és kártyák első finom megjelenése (25 ms lépcsőzéssel, egyszer) |
 | `press` | 90 ms | egységes gombnyomás-effekt (gombok `scale(0.96)`, csempék `0.94`, sorok `0.99`) |
 | `splash_in` / `splash_fade` | 150 / 180 ms | Egységes app-indítókép (`Layer.OVERLAY`: Linux, Chromium, webapp, Android) beúszása és elhalványulása; valódi indításnál (`launch`, `switch`) kikapcsolt animációnál is min. 500 ms, előhozásnál azonnali; Linux időkorlát 15 mp |
+| `fs_transition` | 250 ms | Android teljes képernyő be-/kilépés (`fs_transition.py`, áttetsző `Layer.OVERLAY`): fix kijelzőméretű (`persist.waydroid.width/height`) Android mellett átméretezés és teljes képernyős pillanatkép nélkül csak a valódi fejléc- és dokk-csík csúszik ki felfelé/lefelé (`EASING["out"]`) az élő videó fölött; kilépéskor a még teljes képernyős videó fölé csúszik vissza, majd villanás nélkül kapcsol ki a `labwc` teljes képernyő; a biztonsági időkorlát a takarás tényleges eltűnéséig él; kikapcsolt animációnál azonnali |
 
 Görbék (`design.EASING`): `out` = `cubic-bezier(0.22, 1, 0.36, 1)` (nyitás / beúszás), `in` = `cubic-bezier(0.4, 0, 1, 1)` (zárás / eltűnés), `in_out` = `cubic-bezier(0.4, 0, 0.2, 1)` (gombnyomás / állapotváltás). Kizárólag GPU-kompozitált tulajdonságokat (`opacity`, `transform`, `background-color`) animálunk.
 
@@ -685,25 +686,24 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
 - **Alapból teljes méret:** az első `windowRule` (`identifier="*" type="normal"`) minden ablakot
   teljes méretre nyit (tablet-szerűen). Az Android-ablakok és a Launcher kivételek, mert azok a saját
   álló / fekvő szabályukat kapják.
-- **Valódi teljes képernyő (`src/fullscreen_watch.py`):** az elöl lévő Android-app immerzív módját
+- **Valódi teljes képernyő (`src/fullscreen_watch.py`, `src/fs_transition.py`):** az elöl lévő Android-app immerzív módját
   (pl. YouTube-videó) a root segéd `waydroid-fswatch` alparancsa figyeli. A meglévő tartós
-  `lxc-attach` csatornán `1,2 mp`-enként `dumpsys window displays` fut (`mTopIsFullscreen`,
-  `mForceShowSystemBars`), és csak változáskor küld sort. A figyelő erre `zwlr_foreign_toplevel`
+  `lxc-attach` csatornán `0,25 mp`-enként lekérdezi a legfelső ablak valódi attribútumait
+  (`fl=` `FULLSCREEN`, `vsysui=` `FULLSCREEN` / `HIDE_NAVIGATION`, `requestedVisibilities=` `-statusBars` / `-navigationBars`,
+  nem a `LAYOUT_*` elrendezési flageket; `mCurrentFocus` csomaggal és `cur=WxH`-val), és csak változáskor küld sort (`pkg=` tokennel). (Az `mTopIsFullscreen` Waydroidban a `policy_control=immersive.full=*` miatt Play Áruházban, Beállításokban és Shorts után a YouTube kezdőlapján is hamisan `true` volt.) A figyelő erre `zwlr_foreign_toplevel`
   `set_fullscreen`-t hív: se fejléc, se alsó sáv, és az ablak nem méreteződik át, így nincs fekete
   sáv. Kilépéskor visszaállítja. A lekérdezés csak akkor fut, ha Android-ablak van elöl, alvó
   (fagyasztott) Androidot nem ébreszt, az eseményhurok pedig `select`-alapú (üresjáratban 0 tick
-  CPU). Teljes képernyőre váltás előtt a `W-A-0` (`UnMaximize` + `MoveTo 0 0` + `ResizeTo`) + `0,4 mp` előkészítés biztosítja, hogy maximalizált vagy álló Android-ablakból is rés és eltolás nélkül (`1280×720`, `(0, 0)`) töltse ki a képernyőt; kilépéskor a `restore_window_mode()` állítja vissza a normál méretet. Kézi `⛶` minden ablakon működik (`fullscreen_watch.py toggle`), a Chromium F11-je is (arra nincs labwc-kötés).
+  CPU). Billentyűzet- és rendszerpárbeszéd-fókusznál nem kapcsol. Belépéskor és kilépéskor (a kézi `⛶` gombnál is) a `fs_transition.py` memóriába (`memfd`) rögzített pillanatképet 280 ms alatt aránytartóan növeszt / zsugorít (`EASING["out"]`), majd 140 ms alatt áttűnik az élő képbe (időkorlát: 2,5 mp; kikapcsolt animációnál azonnali).
 - **Kilépés:** felső szélről lehúzás vagy alsó szélről felhúzás (`lisgd` → `nav.py edge-top` /
   `edge-bottom`: teljes képernyőben kilép, egyébként a régi `Escape` / `Kezdőlap`), VNC/egér használatakor a teljes képernyős ablak alatt aktív `2 px`-es átlátszó `fullscreen_edge.py` (`Layer.OVERLAY`) alsó szélére vitt egér (`edge-bottom`), illetve az `Esc` vagy a
-  `Vissza`. Az app által kért teljes képernyőnél az Android is megkapja a Vissza-t. A kézi kilépést
+  `Vissza`. Az app által kért teljes képernyőnél (`auto=True`) a `nav.py back` **előbb** elküldi a `KEYCODE_BACK`-et az Androidnak, megvárja a kilépést, és csak utána állítja vissza a normál méretet (így egyetlen Vissza kicsinyíti a videót és nem ragad be a `suppressed`). A kézi kilépést
   az állapotfájl (`$XDG_RUNTIME_DIR/pi5-touch-home/fullscreen.json`, `suppressed`) jegyzi meg: amíg
   az app teljes képernyős marad, ablakváltás után sem ugrik vissza.
-- **Átmenet-zár (v0.3 fix3, `enter_blocked()`):** az app `fs=0 → 1` váltását a figyelő csak
-  nyugalmi állapotban követi. Ablakmód-váltás közben és után `3,5 mp`-ig (az Android állapotfájl
-  időbélyege, amit minden mód- és teljes képernyő-művelet és az osztó leállítása is frissít), futó
-  osztónál, illetve ha az Android kijelzőmérete nem a nyugalmi ablakméret (pl. a `W-A-f` előkészítő
-  `W×(H-4)`), az `fs=1` csak új alapállapot. Ok: a videóoldalon álló YouTube elforgatáskor magától
-  teljes képernyős videóra vált – ez a mi átméretezésünk mellékhatása, nem felhasználói kérés.
+- **Átmenet-zár (`enter_blocked()`):** az app `fs=0 → 1` váltását a figyelő csak
+  nyugalmi állapotban követi. Ablakmód-váltás közben és után `3,5 mp`-ig (saját `enter`/`exit` után `1,6 mp`-ig), futó
+  osztónál, illetve ha az Android kijelzőmérete nem a nyugalmi ablakméret (±8 px), az `fs=1` csak új alapállapot. Ok: a videóoldalon álló YouTube elforgatáskor magától
+  teljes képernyős videóra vált – ez a mi átméretezésünk mellékhatása, nem felhasználói kérés. Visszahozáskor (Ház / Lerakás / Appváltó) az első `dumpsys` válasz `reconcile=True`-val összhangba hozza az ablak és az app állapotát.
 - **Osztott nézet és Waydroid:** a Waydroid a következő configure-nál a megelőző (nudge) méretre ugrik
   vissza, ezért az osztó az Android ablakot utolsóként méretezi, és ő marad fókuszban
   (`splitter.placement_steps()`). Az OSK-ablakelkerülő (`osk_proxy.WindowAvoider`) futó osztónál nem

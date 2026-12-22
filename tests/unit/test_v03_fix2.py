@@ -70,12 +70,11 @@ class TestLabwcKeybindsAndToplevelSizes(unittest.TestCase):
     def test_android_and_split_keybinds_valid_xml_unique(self):
         akb = display.android_keybinds_xml(1280, 720, 56, bar_h=44)
         skb = display.split_keybinds_xml(2 / 3, 1280, 720, 56, 44)
+        self.assertEqual(akb, "")
         root = ET.fromstring("<k>" + akb + "\n" + skb + "</k>")
         keys = [el.get("key") for el in root.iter("keybind")]
         self.assertEqual(len(keys), len(set(keys)))
-        for k in ("W-A-0", "W-A-f", "W-A-x"):
-            self.assertIn(k, keys)
-        for old_k in ("W-A-d", "W-A-l", "W-A-r", "W-A-p", "W-A-q", "W-C-A-a", "W-C-A-f"):
+        for old_k in ("W-A-0", "W-A-f", "W-A-x", "W-A-d", "W-A-l", "W-A-r", "W-A-p", "W-A-q", "W-C-A-a", "W-C-A-f"):
             self.assertNotIn(old_k, keys)
 
     def test_expected_dimensions_ignores_legacy_split_state(self):
@@ -86,9 +85,9 @@ class TestLabwcKeybindsAndToplevelSizes(unittest.TestCase):
                 json.dump({"height": 56}, f)
             android.set_runtime_state("com.google.android.youtube", "landscape", home_dir=d)
             w, h, mx = android.expected_dimensions(home_dir=d)
-            self.assertEqual((w, h, mx), (1280, 620, False))
+            self.assertEqual((w, h, mx), (1280, 720, False))
             android.set_runtime_state("com.google.android.youtube", "split_left", width=626, height=618, home_dir=d)
-            self.assertEqual(android.expected_dimensions(home_dir=d), (1280, 620, False))
+            self.assertEqual(android.expected_dimensions(home_dir=d), (1280, 720, False))
 
     def test_demo_toplevel_sizes(self):
         old = os.environ.get("PTH_TEST_TOPLEVEL_SIZES")

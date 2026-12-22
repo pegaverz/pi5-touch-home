@@ -68,6 +68,7 @@ SIZE = {
     "plate_gap": 1,       # sorok közti rés (a lap színe látszik át)
     "home_bar_pad_x": 24,
     "home_pad_x": 36,
+    "home_min_h": 590,        # ennél alacsonyabb helyen a Kezdőlap tömör (is-tight)
     "home_card_w": 432,       # jobb oldali időjárás + időzítő üvegkártyák szélessége
     "home_dock_icon": 64,     # alsó dokk app-ikon iPad-keretben (1–6 appnál)
     "home_dock_icon_mid": 56, # 7–9 appnál
@@ -132,6 +133,8 @@ MOTION = {
     "press": 90,          # gombnyomás-effekt (enyhe zsugorodás/kiemelés)
     "splash_in": 150,     # Android indítókép beúszása
     "splash_fade": 180,   # Android indítókép elhalványulása
+    "fs_transition": 280, # Teljes képernyő be-/kilépés mozgásanimáció (250–300 ms)
+    "fs_fade": 140,       # Teljes képernyő áttűnés az élő videóba / sávok közé
     "app_exit": 200,      # Alkalmazás kilépési takaróréteg zsugorodása és elhalványulása
 }
 
@@ -201,6 +204,16 @@ def dp_factor(ui_scale):
 
 def dp(v, ui_scale):
     return max(1, int(v * dp_factor(ui_scale) + 0.5)) if v > 0 else v
+
+
+def home_is_tight(out_w, out_h, ui_scale):
+    """Igaz, ha a Kezdőlap teljes méretű kártyái és dokkja nem férnek az alsó sáv fölé.
+
+    720p-n, kb. 1,15× felületmérettől. 1080p-n a gazda kérésére a kinézet változatlan.
+    """
+    if not out_h or not out_w or out_w >= 1920:
+        return False
+    return out_h / dp_factor(ui_scale) - SIZE["wb_height"] < SIZE["home_min_h"]
 
 
 def scale_css(css, factor):
@@ -743,6 +756,13 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds .ds-dock-btn.is-dimmed .ds-dock-frame { opacity: 0.42; }
 .ds .ds-dock-btn.is-dimmed .ds-dock-name { opacity: 0.72; }
 .ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
+.ds.is-tight .ds-glass-card { padding: 8px 16px; }
+.ds.is-tight .ds-wx-sep { margin: 2px 0; }
+.ds.is-tight .ds-home-timer-num { font-size: 40px; margin-top: -4px; margin-bottom: -4px; }
+.ds.is-tight .ds-glass-dock { padding: 6px 8px; }
+.ds.is-tight .ds-dock-btn.is-narrow { min-width: 60px; padding: 4px 1px; }
+.ds.is-tight .ds-dock-btn.is-narrow .ds-dock-name { font-size: 12px; }
+.ds.is-tight .ds-dock-btn.is-tiny .ds-dock-name { font-size: 11px; }
 .ds .ds-wp-card { padding: 6px; border-radius: 10px; border: 2px solid transparent; }
 .ds .ds-wp-title { font-size: 15px; font-weight: 500; margin-top: 6px; }
 .ds .ds-wp-card.is-sel .ds-wp-title { font-weight: 700; }

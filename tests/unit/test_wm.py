@@ -217,7 +217,7 @@ class TestFullscreenDecide(unittest.TestCase):
 
     def test_manual_fullscreen_not_undone(self):
         # kézi ⛶: az app nem teljes képernyős → nem lépünk ki helyette
-        st = dict(self.st, android_fs=False)
+        st = dict(self.st, android_fs=False, manual=True)
         a, _ = fullscreen_watch.decide(st, False, True)
         self.assertIsNone(a)
 

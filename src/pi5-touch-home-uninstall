@@ -81,6 +81,7 @@ echo "  - /etc/modules-load.d/pi5-touch-home.conf"
 echo "  - waybar.service maszk visszaállítása (/etc/systemd/user/waybar.service)"
 echo "  - xdg-desktop-portal labwc beállítás (/etc/xdg-desktop-portal/labwc-portals.conf)"
 echo "  - WiFi energiatakarékosság tiltó NetworkManager drop-in (/etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf)"
+echo "  - megmaradó rendszernapló beállítása (/etc/systemd/journald.conf.d/zz-pi5-touch-home-persistent.conf; a már mentett napló marad)"
 echo "  - pi5-touch-home-clock-guard.service, pi5-touch-home-ssh-sync.service, pi5-touch-home-update-recover.service, pi5-touch-home-update-check.timer/.service, pi5-touch-home-speaker.service és pi5-touch-home-bt-reconnect.service"
 echo "  - /etc/chromium.d/99-pi5-touch-home és /etc/chromium/policies/managed/pi5-touch-home.json"
 echo "  - SMB megosztás (/etc/samba/pi5-touch-home-share.conf, smb.conf include, smbd/nmbd/wsdd2 ki, tűzfalszabályok vissza, Samba-felhasználó: $U)"
@@ -175,6 +176,9 @@ systemctl stop waydroid-container.service 2>/dev/null || true
 echo "==> Androidba csatolt mappák leválasztása"
 if [ -x "$APP/pi5-touch-home-root" ]; then
     SUDO_USER="$U" "$APP/pi5-touch-home-root" android-umount "$U" >/dev/null 2>&1 || true
+    if [ "$FULL" != 1 ]; then
+        "$APP/pi5-touch-home-root" android-bars clear-props >/dev/null 2>&1 || true
+    fi
 fi
 if [ -d "$WD_DATA" ]; then
     while IFS= read -r m; do
@@ -336,6 +340,11 @@ fi
 rm -f /etc/xdg-desktop-portal/labwc-portals.conf
 rmdir /etc/xdg-desktop-portal 2>/dev/null || true
 rm -f /etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf
+if [ -f /etc/systemd/journald.conf.d/zz-pi5-touch-home-persistent.conf ]; then
+    rm -f /etc/systemd/journald.conf.d/zz-pi5-touch-home-persistent.conf
+    rmdir /etc/systemd/journald.conf.d 2>/dev/null || true
+    systemctl restart systemd-journald.service >/dev/null 2>&1 || true
+fi
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
 rm -f /run/pi5-touch-home-fan-policy
 rm -f /run/pi5-touch-home-waydroid-input.sock /run/pi5-touch-home-waydroid-input.lock

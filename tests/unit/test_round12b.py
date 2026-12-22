@@ -92,24 +92,29 @@ class TestPlayStoreAndColdBootResize(unittest.TestCase):
                 mock.patch("android._run", return_value=(0, "", "")) as m_run:
             ok, _msg = android.open_play_store_page("com.google.android.youtube")
         self.assertTrue(ok)
-        m_run.assert_called_once_with(
-            ["waydroid", "app", "intent", "android.intent.action.VIEW",
-             "market://details?id=com.google.android.youtube"],
-            timeout=15,
-        )
+        env = dict(os.environ)
+        env.pop("PTH_TEST", None)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("android.os.path.isfile", return_value=True), \
+                mock.patch("android.is_installed", return_value=True), \
+                mock.patch("android.start_session_and_wait", return_value=(True, "ok")), \
+                mock.patch("android._run", return_value=(0, "", "")) as m_run:
+            ok, msg = android.open_play_store_page("com.google.android.youtube")
+        self.assertTrue(ok)
+        self.assertIn("Play", msg)
+        m_run.assert_called_once()
+        cmd = m_run.call_args[0][0]
+        self.assertIn("com.google.android.youtube", cmd)
+        self.assertIn("intent", cmd)
 
-    def test_wait_app_visual_ready_retries_resize_on_slow_cold_boot(self):
-        """12b C10: ha az ablak lassú indulásnál 1280×664 marad, többször is újrapróbálja a méretállítást."""
-        calls = {"restore": 0, "size": 0}
+    def test_wait_app_visual_ready_does_not_resize_window(self):
+        """16c: fix kijelzőméretű Android mellett a wait_app_visual_ready nem hív átméretezést."""
+        calls = {"restore": 0}
         now = {"t": 0.0}
 
         def fake_mono():
             now["t"] += 0.6
             return now["t"]
-
-        def fake_size(**_kw):
-            calls["size"] += 1
-            return (1280, 620) if calls["restore"] >= 2 else (1280, 664)
 
         def fake_restore(**_kw):
             calls["restore"] += 1
@@ -118,7 +123,7 @@ class TestPlayStoreAndColdBootResize(unittest.TestCase):
         fake_tl = mock.Mock()
         fake_tl.list_windows.return_value = [{"app_id": "waydroid.com.android.vending", "minimized": False, "fullscreen": False}]
         fake_tl.is_android_app_id.return_value = True
-        fake_tl.query_toplevel_size.side_effect = fake_size
+        fake_tl.query_toplevel_size.return_value = (1280, 720)
 
         env = dict(os.environ, WAYLAND_DISPLAY="wayland-0", PTH_TEST_TOPLEVELS="1")
         env.pop("PTH_TEST", None)
@@ -130,12 +135,12 @@ class TestPlayStoreAndColdBootResize(unittest.TestCase):
                 mock.patch("android.time.monotonic", side_effect=fake_mono), \
                 mock.patch("android.time.sleep"):
             ok, reason = android.wait_app_visual_ready(
-                "com.android.vending", want_size=(1280, 620),
+                "com.android.vending", want_size=(1280, 720),
                 timeout_s=20.0, settle_ms=0, check_drawn=True,
             )
         self.assertTrue(ok)
         self.assertEqual(reason, "drawn")
-        self.assertGreaterEqual(calls["restore"], 2)
+        self.assertEqual(calls["restore"], 0)
 
 
 @unittest.skipIf(os.name == "nt", "bash szükséges a watchdog teszthez")

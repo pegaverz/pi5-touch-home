@@ -251,7 +251,9 @@ install -m 644 "$SRC/src/pth_fwcfg.py" "$APP/pth_fwcfg.py"
 install -m 644 "$SRC/src/android.py" "$APP/android.py"
 install -m 644 "$SRC/src/android_header.py" "$APP/android_header.py"
 install -m 644 "$SRC/src/android_splash.py" "$APP/android_splash.py"
+install -m 644 "$SRC/src/fs_transition.py" "$APP/fs_transition.py"
 install -m 644 "$SRC/src/app_exit.py" "$APP/app_exit.py"
+install -m 644 "$SRC/src/ask_layer.py" "$APP/ask_layer.py"
 install -m 644 "$SRC/src/window_thumbs.py" "$APP/window_thumbs.py"
 install -m 644 "$SRC/src/window_pairs.py" "$APP/window_pairs.py"
 install -m 644 "$SRC/src/apps_swipe.py" "$APP/apps_swipe.py"
@@ -1248,6 +1250,27 @@ EOF
     fi
 }
 configure_wifi_powersave
+
+# Megmaradó rendszernapló: a Raspberry Pi OS a 40-rpi-volatile-storage.conf fájllal csak a
+# memóriában tartja. Azonos kulcsnál a név szerint utolsó kiegészítő fájl érvényesül (zz-).
+configure_journal() {
+    local jd_dir="${1:-/etc/systemd/journald.conf.d}" jd_conf old=""
+    jd_conf="$jd_dir/zz-pi5-touch-home-persistent.conf"
+    if [ -f "$jd_conf" ]; then old="$(cat "$jd_conf")"; fi
+    install -d -m 755 "$jd_dir"
+    put_file "$jd_conf" 644 <<'EOF'
+# Pi5 Touch Home – a rendszernapló újraindítás után is megmarad (legfeljebb 200 MB, 1 hónap)
+[Journal]
+Storage=persistent
+SystemMaxUse=200M
+MaxRetentionSec=1month
+EOF
+    if [ "$old" = "$(cat "$jd_conf")" ]; then return 0; fi
+    # Azonnal életbe lép: a mostani indítás eddigi naplója is a lemezre kerül
+    systemctl restart systemd-journald.service >/dev/null 2>&1 || true
+    journalctl --flush >/dev/null 2>&1 || true
+}
+configure_journal
 
 # Sudoers: csak a szigorúan ellenőrzött root segéd fut jelszó nélkül (a vcgencmd lekérdezések
 # is rajta át, fix alparancsként: pi5-touch-home-root vcgencmd …; nyers vcgencmd nincs)

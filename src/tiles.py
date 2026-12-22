@@ -86,6 +86,12 @@ def build_tile(kind, name, sub="", url="", desktop_id="", package="", icon=None,
     return tile, None
 
 
+def hu_article(name):
+    """A mondatkezdő határozott névelő („A” / „Az”) a név első betűje szerint."""
+    first = str(name or "").strip().lstrip("\"'„”»«(")[:1].lower()
+    return "Az" if first and first in "aáeéiíoóöőuúüű" else "A"
+
+
 def active_tiles(cfg):
     """Engedélyezett csempék listája (legfeljebb MAX_TILES)."""
     return [t for t in cfg.get("tiles", []) if t.get("enabled", True)][:pth_settings.MAX_TILES]
@@ -593,6 +599,11 @@ class TilesManager:
             icon_dp = S["home_dock_icon_sm"]
             mode_cls = "is-dense"
             gap = dp(3)
+        if getattr(self.app, "home_tight", False):
+            # Szűk kezdőlap: mindig a kis ikon, 10 csempétől keskenyebb gombokkal
+            icon_dp = S["home_dock_icon_sm"]
+            mode_cls = "is-dense" if n <= 9 else ("is-dense is-narrow" if n == 10 else "is-dense is-narrow is-tiny")
+            gap = dp(6 if n <= 9 else 2)
 
         row = Gtk.Box(spacing=gap, homogeneous=True)
         for pos in range(n):
@@ -611,7 +622,7 @@ class TilesManager:
         icon_sz = dp(icon_dp)
         css = ["ds-dock-btn", f"is-stagger-{min(5, max(0, int(stagger)))}"]
         if mode_cls:
-            css.append(mode_cls)
+            css.extend(mode_cls.split())
         if index is None:
             css.append("is-all")
         b = Gtk.Button(css_classes=css)
@@ -653,7 +664,8 @@ class TilesManager:
             valign=Gtk.Align.START,
             justify=Gtk.Justification.CENTER,
             wrap=True,
-            wrap_mode=Pango.WrapMode.WORD,
+            # Keskeny gombnál egy hosszú szó se feszíthesse szét a dokkot
+            wrap_mode=Pango.WrapMode.WORD_CHAR if "is-narrow" in css else Pango.WrapMode.WORD,
             lines=2,
             ellipsize=Pango.EllipsizeMode.END,
             max_width_chars=12,
@@ -763,7 +775,7 @@ class TilesManager:
             return
         if av_state == "missing_app" and pkg:
             if hasattr(self.app, "show_toast"):
-                self.app.show_toast(f"A {title} nincs telepítve, megnyitom a Play Áruházat", "android")
+                self.app.show_toast(f"{hu_article(title)} {title} nincs telepítve, megnyitom a Play Áruházat", "android")
             if hasattr(self.app, "launch_android_store"):
                 self.app.launch_android_store(pkg, title=name, btn=btn)
                 return

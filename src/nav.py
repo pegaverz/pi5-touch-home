@@ -100,11 +100,15 @@ def active_fullscreen_window():
     return w if w and w.get("fullscreen") else None
 
 
+BACK_FS_WAIT_S = 1.8     # lassú Android-appnál se jelölje hamisan kézi kilépésnek a Vissza gombot
+
+
 def _signal_android_splash(cmd):
+    """D-Bus jelzés a launchernek; igaz, ha sikerült."""
     if os.environ.get("PTH_TEST"):
-        return
+        return False
     try:
-        subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
             [
                 "busctl", "--user", "call",
                 "io.pi5touchhome.Launcher",
@@ -114,15 +118,16 @@ def _signal_android_splash(cmd):
             ],
             capture_output=True, text=True, timeout=1.5,
         )
+        return r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        return False
 
 
-def exit_fullscreen(win):
-    """Kilépés a teljes képernyőből (az ablak marad); az Android figyelő tudomásul veszi,
-    hogy a felhasználó lépett ki, így az nem kapcsolja vissza magától."""
+def exit_fullscreen(win, mark_suppressed=True):
+    """Kilépés a teljes képernyőből (az ablak marad); `mark_suppressed=True` esetén
+    az Android figyelő tudomásul veszi, hogy a felhasználó lépett ki, így az nem
+    kapcsolja vissza magától."""
     aid = str((win or {}).get("app_id") or "").strip()
-    pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
     is_android = is_android_app_id(aid)
     target = {"app_id": aid, "title": str((win or {}).get("title") or "")} if aid else win
     use_splash = (
@@ -130,26 +135,22 @@ def exit_fullscreen(win):
         and pth_android is not None
         and not os.environ.get("PTH_TEST")
     )
-    if use_splash:
-        _signal_android_splash("fs_exit")
-        time.sleep(0.05)
     if is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
-    ok = pth_toplevels.set_window_fullscreen(target, on=False)
     if pth_fs is not None and is_android:
-        pth_fs.write_state(pth_fs.note_manual_exit(pth_fs.read_state()))
+        cur = pth_fs.read_state()
+        if mark_suppressed:
+            pth_fs.write_state(pth_fs.note_manual_exit(cur))
+        else:
+            cur["auto"] = False
+            cur["suppressed"] = False
+            cur["manual"] = False
+            pth_fs.write_state(cur)
+    if use_splash and _signal_android_splash("fs_exit"):
+        return 0
+    ok = pth_toplevels.set_window_fullscreen(target, on=False)
     if ok and is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
-        time.sleep(0.1)
-        pth_android.restore_window_mode(app_id=aid)
         pth_toplevels.activate_window(target)
-        if use_splash:
-            cw, ch, _dh, _bh = pth_android.client_dimensions()
-            pth_android.wait_app_visual_ready(
-                pkg, want_size=(cw, ch), require_fullscreen=False,
-                timeout_s=1.8, settle_ms=60, check_drawn=False,
-            )
-    if use_splash:
-        _signal_android_splash("ready")
     return 0 if ok else 1
 
 
@@ -205,9 +206,13 @@ def close_active(source="waybar"):
         if pth_waybar_nav._activate_launcher_action("nav-close") == 0:
             return 0
     if pth_toplevels is not None:
-        w = pth_toplevels.active_window(pth_toplevels.list_windows())
+        w, _key = pth_toplevels.front_window(pth_toplevels.list_windows())
         if w is not None:
-            if is_android_app_id(w.get("app_id")) and pth_android is not None:
+            aid = str(w.get("app_id") or "")
+            if is_android_app_id(aid) and pth_android is not None:
+                pkg = aid.split(".", 1)[1] if "." in aid else ""
+                if pth_android.valid_package(pkg):
+                    return 0 if pth_android.close_app(pkg) else 1
                 return 0 if pth_android.close_active() else 1
             return 0 if pth_toplevels.close_window(w) else 1
     return 0
@@ -281,10 +286,30 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     if fs_win is not None:
         if (is_android_app_id(fs_win.get("app_id")) and pth_fs is not None
                 and pth_fs.read_state().get("auto")):
-            exit_fullscreen(fs_win)
-            return _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"],
-                            timeout=WAYDROID_BACK_TIMEOUT_S)
-        return exit_fullscreen(fs_win)
+            # Előbb a Back megy az appnak (mielőtt a restore_window_mode átméretezné az ablakot),
+            # különben a YouTube eldobja az eseményt és teljes képernyős marad kis ablakban.
+            rc = _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"],
+                          timeout=WAYDROID_BACK_TIMEOUT_S)
+            if not os.environ.get("PTH_TEST"):
+                deadline = time.monotonic() + BACK_FS_WAIT_S
+                while time.monotonic() < deadline:
+                    st_now = pth_fs.read_state()
+                    if st_now.get("android_fs") is False:
+                        break
+                    w_now = active_fullscreen_window()
+                    if w_now is None:
+                        return rc
+                    time.sleep(0.04)
+                st_now = pth_fs.read_state()
+                w_now = active_fullscreen_window()
+                if w_now is not None:
+                    # Csak akkor jelöljük kézi kilépésnek, ha az app valóban teljes képernyős maradt
+                    still_fs = st_now.get("android_fs") is True
+                    exit_fullscreen(w_now, mark_suppressed=still_fs)
+                return rc
+            exit_fullscreen(fs_win, mark_suppressed=False)
+            return rc
+        return exit_fullscreen(fs_win, mark_suppressed=True)
     if is_android_app_id(app_id):
         pkg_before = ""
         if pth_android is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:

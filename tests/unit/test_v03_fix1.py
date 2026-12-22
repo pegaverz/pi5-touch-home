@@ -14,12 +14,9 @@ import settings
 
 
 class TestAndroidKeybindsAndFullscreenEdge(unittest.TestCase):
-    def test_android_keybinds_include_fullscreen_prep(self):
+    def test_android_keybinds_empty_in_fixed_display_mode(self):
         xml = display.android_keybinds_xml(1280, 720, 56, bar_h=44)
-        self.assertIn('key="W-A-0"', xml)
-        self.assertIn('<action name="UnMaximize" />', xml)
-        self.assertIn('<action name="MoveTo" x="0" y="0" />', xml)
-        self.assertIn('<action name="ResizeTo" width="1280" height="720" />', xml)
+        self.assertEqual(xml, "")
 
     def test_has_fullscreen_window(self):
         self.assertFalse(fullscreen_edge.has_fullscreen_window([]))

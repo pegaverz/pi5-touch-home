@@ -10,10 +10,18 @@ A kezdőlap megjelenése után késleltetve fut le, így nem lassítja a bootot:
 """
 import getpass
 import os
+import re
+import signal
 import subprocess
 import threading
+import time
 
 import settings as pth_settings
+import toplevels as pth_toplevels
+
+KEEP_FLAG = "--keep-alive-for-test"
+SCALE_FLAG = "--force-device-scale-factor="
+CHROME_INIT = "~/.chromium-browser.init"
 
 
 def _read_into_page_cache(paths):
@@ -58,18 +66,84 @@ def is_chromium_running():
     return False
 
 
+def scale_of(text):
+    """Az utolsó méretarány-kapcsoló értéke egy parancssorban / beállításfájlban, vagy None."""
+    m = re.findall(re.escape(SCALE_FLAG) + r"([0-9.]+)", text or "")
+    return float(m[-1]) if m else None
+
+
+def find_preloaded(proc_dir="/proc"):
+    """Az általunk előtöltött Chromium fő folyamata: (pid, parancssor) vagy None."""
+    try:
+        pids = [p for p in os.listdir(proc_dir) if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            if os.stat(os.path.join(proc_dir, pid)).st_uid != os.getuid():
+                continue
+            with open(os.path.join(proc_dir, pid, "cmdline"), "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if KEEP_FLAG in cmd and "chrom" in cmd.split(" ", 1)[0] and "--type=" not in cmd:
+            return int(pid), cmd
+    return None
+
+
+def _has_chromium_window():
+    return any(str(w.get("app_id") or "").lower().startswith(("chromium", "chrome-"))
+               for w in pth_toplevels.list_windows())
+
+
+def drop_outdated_preload(sleep_fn=time.sleep):
+    """Felbontás- vagy méretváltás után a régi méretarányú háttér-Chromium leállítása.
+
+    Nyitott ablakot nem zár be: megvárja, amíg a gazda bezárja az utolsót (háttérszálon fut).
+    """
+    found = find_preloaded()
+    if found is None:
+        return False
+    pid, cmd = found
+    try:
+        with open(os.path.expanduser(CHROME_INIT), encoding="utf-8") as f:
+            want = scale_of(f.read())
+    except OSError:
+        return False
+    if want is None or scale_of(cmd) == want:
+        return False
+    while _has_chromium_window():
+        sleep_fn(1.0)
+    now = find_preloaded()
+    if now is None or now[0] != pid:
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return False
+    for _ in range(50):
+        if find_preloaded() is None:
+            break
+        sleep_fn(0.1)
+    return True
+
+
 def preload_chromium(chrome_cmd):
     """Elindítja a Chromiumot ablak nélkül a háttérben, ha még nem fut."""
-    if not chrome_cmd or is_chromium_running():
+    if not chrome_cmd:
+        return False
+    drop_outdated_preload()
+    if is_chromium_running():
         return False
     try:
         import chromium_pwa as pth_chromium_pwa
         pth_chromium_pwa.ensure_chromium_prefs()
+        pth_chromium_pwa.ensure_background_mode()
     except Exception:  # noqa: BLE001
         pass
-    cmd = ["nice", "-n", "10", *chrome_cmd, "--no-startup-window", "--keep-alive-for-test"]
+    cmd = ["nice", "-n", "10", *chrome_cmd, "--no-startup-window", KEEP_FLAG]
     try:
-        pth_settings.spawn_detached(cmd)
+        pth_settings.spawn_app(cmd)
         return True
     except OSError:
         return False

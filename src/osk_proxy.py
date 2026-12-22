@@ -50,6 +50,13 @@ SWAP_HOLD_S = 0.025
 PROBE_CUTOFF_S = 0.08
 AVOID_RESTORE_TIMEOUT_S = 0.24
 AVOID_RESTORE_MIN_S = 0.14
+# A mező fókuszvesztése után ennyivel kezdjük a takarásban az ablak visszaállítását. A squeekboard
+# maga kb. 200 ms-ot vár a bezárással; mezőről mezőre lépésnél az új fókusz ennél jóval előbb megjön.
+FOCUS_LOST_RESTORE_S = 0.06
+# Ha a billentyűzet a fókuszvesztés után mégis kint marad (kézzel nyitották), az ablak visszakerül fölé
+FOCUS_LOST_KEEP_S = 0.6
+# Az árnyékos (saját keretű) Chromium-ablak lekicsinyítve 32 px-szel szélesebbnek látszik
+CSD_SHADOW_TOL = 48
 KB_SHARE_FALLBACK = 0.50
 
 # Wayland opkódok
@@ -86,6 +93,12 @@ LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY = 4
 LAYER_SURFACE_ACK_CONFIGURE = 6
 LAYER_SURFACE_DESTROY = 7
 LAYER_SURFACE_EV_CONFIGURE = 0
+
+# zwp_input_method_v2: a kompozitor ezen jelzi a squeekboardnak a beviteli mező fókuszát
+IMM_GET_INPUT_METHOD = 0
+IM_EV_ACTIVATE = 0
+IM_EV_DEACTIVATE = 1
+IM_EV_DONE = 5
 
 ANCHOR_BOTTOM_LR = 14  # BOTTOM(2) | LEFT(4) | RIGHT(8)
 LAYER_TOP = 2
@@ -745,7 +758,8 @@ def splitter_running():
 
 def still_shrunk(cur_size, orig_size, tol=8, min_drop=40):
     """Igaz, ha az ablak még abban az OSK-zsugorított állapotban van, amibe mi tettük:
-    a szélessége a régi (a W-C-A-k teljes szélességet tart), a magassága érezhetően kisebb.
+    a szélessége a régi (a W-C-A-k teljes szélességet tart; a saját keretű ablak árnyéka
+    hozzáadódhat), a magassága érezhetően kisebb.
 
     Ha közben más méretezte át (osztó: fél szélesség, felhasználó: maximalizálás vagy
     húzás), a visszaállítás (W-C-A-j = Maximize) már ártana, ezért elmarad."""
@@ -755,7 +769,7 @@ def still_shrunk(cur_size, orig_size, tol=8, min_drop=40):
     ow, oh = int(orig_size[0]), int(orig_size[1])
     if ow <= 0 or oh <= 0:
         return False
-    return abs(cw - ow) <= tol and ch <= oh - min_drop
+    return -tol <= cw - ow <= CSD_SHADOW_TOL and ch <= oh - min_drop
 
 
 def animations_enabled():
@@ -1131,6 +1145,7 @@ class WindowAvoider:
         self.shrunk_at = 0.0
         self.restore_started_at = 0.0
         self.restore_done_ev = threading.Event()
+        self._restore_cancel = threading.Event()
         self._lock = threading.Lock()
         self._gen = 0
         self._open_cancel = threading.Event()
@@ -1160,8 +1175,13 @@ class WindowAvoider:
             self._open_cancel.set()
             cancel_ev = threading.Event()
             self._open_cancel = cancel_ev
+            # Még futó visszaállítás (a fókusz mégis visszajött): ne nyomjon több „Maximize”-t
+            self._restore_cancel.set()
+            prev_restore = None if self.restore_ready() else self.restore_done_ev
 
         def work():
+            if prev_restore is not None:
+                prev_restore.wait(AVOID_RESTORE_TIMEOUT_S)
             try:
                 wins = pth_toplevels.list_windows()
                 act = pth_toplevels.active_window(wins)
@@ -1246,7 +1266,8 @@ class WindowAvoider:
             self.shrunk_app_id = None
             self.orig_h = self.orig_w = 0
             self.restore_started_at = time.monotonic()
-            self.restore_done_ev.clear()
+            done_ev = self.restore_done_ev = threading.Event()
+            stop_ev = self._restore_cancel = threading.Event()
 
         def watch():
             # Csak ha még a mi zsugorított méretünkön áll (közben senki más nem méretezte át)
@@ -1255,24 +1276,24 @@ class WindowAvoider:
             except Exception:
                 cur = None
             if cur is not None and orig_w > 0 and not still_shrunk(cur, (orig_w, orig_h)):
-                self.restore_done_ev.set()
+                done_ev.set()
                 return
             self._run_wtype_key("j")
             retried = False
             deadline = time.monotonic() + AVOID_RESTORE_TIMEOUT_S
-            while time.monotonic() < deadline:
+            while time.monotonic() < deadline and not stop_ev.is_set():
                 if time.monotonic() - self.restore_started_at >= AVOID_RESTORE_MIN_S:
                     try:
                         sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.06)
                         if sz and sz[1] >= max(360, orig_h - 16):
                             break
-                        if not retried and (time.monotonic() - self.restore_started_at) >= 0.14:
+                        if not retried and not stop_ev.is_set() and (time.monotonic() - self.restore_started_at) >= 0.14:
                             retried = True
                             self._run_wtype_key("j")
                     except Exception:  # noqa: S110  # visszaállítás-figyelő ciklus legjobb erőfeszítéssel
                         pass
                 time.sleep(0.025)
-            self.restore_done_ev.set()
+            done_ev.set()
 
         threading.Thread(target=watch, daemon=True).start()
         return True
@@ -1337,6 +1358,12 @@ class SqueekboardProxySession:
         self.layer_shell_ids = set()
         self.shm_ids = set()
         self.vkm_ids = set()
+        self.imm_ids = set()
+        self.im_ids = set()
+        self._im_pending = None      # a következő „done” által érvényesített fókuszállapot
+        self._focus_lost_at = 0.0    # 0: van fókuszban lévő mező (vagy már kezeltük)
+        self._pre_restored = False   # az ablak visszaállítása már a bezárási kérés előtt elindult
+        self._pre_at = 0.0           # mikor kezeltük a fókuszvesztést (0: nincs függőben)
         self.vk_ids = set()
         self.vk_hide_keycodes = {}  # vk_id -> set(evdev keycode)
         self.shm_pools = {}      # pool_id -> {"fd": dup_fd, "size": int}
@@ -1458,6 +1485,8 @@ class SqueekboardProxySession:
         return True
 
     def _begin_open_anim(self):
+        # Csak a nyitás UTÁNI fókuszvesztés számít (kézi nyitásnál lehet, hogy nincs is mező)
+        self._pre_restored, self._pre_at, self._focus_lost_at = False, 0.0, 0.0
         self.anim_dur = OPEN_ANIM_S if animations_enabled() else 0.0
         self.anim_start = time.monotonic()
         if self.anim_dur <= 0.0 or not self.last_frame or not self.anim.sock:
@@ -1472,13 +1501,21 @@ class SqueekboardProxySession:
 
     def _begin_close_anim(self):
         self.avoider.cancel_open()
+        self._focus_lost_at = 0.0
         if not self.last_frame or self.kb_h <= 0 or not animations_enabled() or not self.anim.sock:
+            # Takarás nélkül is vissza kell állítani az ablakot (kikapcsolt animációnál is)
+            self._pre_restored, self._pre_at = False, 0.0
+            self.avoider.start_restore()
             self._flush_held_close()
             self.anim.hide()
             self.state = "IDLE"
             self.last_vis_h = 0
             return
-        if self.avoider.start_restore():
+        pre, self._pre_restored, self._pre_at = self._pre_restored, False, 0.0
+        if pre and self.avoider.restore_ready():
+            self._start_close_cover()
+            return
+        if pre or self.avoider.start_restore():
             self.state = "CLOSE_AVOID"
             return
         self._start_close_cover()
@@ -1573,6 +1610,9 @@ class SqueekboardProxySession:
                 self.vk_ids.add(vk_new_id)
                 self.vk_hide_keycodes[vk_new_id] = set()
 
+            elif oid in self.imm_ids and op == IMM_GET_INPUT_METHOD and len(pkt) >= 16:
+                self.im_ids.add(struct.unpack_from("<II", pkt, 8)[1])
+
             # Ha egy új get_layer_surface érkezik lezárás közben, előbb engedjük el a régi destroyokat
             if oid in self.layer_shell_ids and op == LAYER_SHELL_GET_LAYER_SURFACE:
                 if self.held_close:
@@ -1602,6 +1642,8 @@ class SqueekboardProxySession:
                         self.shm_ids.add(new_id)
                     elif iface == "zwp_virtual_keyboard_manager_v1":
                         self.vkm_ids.add(new_id)
+                    elif iface == "zwp_input_method_manager_v2":
+                        self.imm_ids.add(new_id)
             elif oid in self.shm_pools:
                 if op == WL_SHM_POOL_CREATE_BUFFER and len(pkt) >= 32:
                     buf_id, off, w, h, stride, fmt = struct.unpack_from("<IiIIII", pkt, 8)
@@ -1746,6 +1788,8 @@ class SqueekboardProxySession:
                 _serial, _w, h = struct.unpack_from("<III", pkt, 8)
                 if h > 0:
                     self.kb_h = h
+            elif oid in self.im_ids:
+                self._on_input_method_event(op)
         _send_wl(self.cs, data, fds)
         for _fd in fds:
             try:
@@ -1754,8 +1798,39 @@ class SqueekboardProxySession:
                 pass
         return True
 
+    def _on_input_method_event(self, op, now=None):
+        if op == IM_EV_ACTIVATE:
+            self._im_pending = True
+        elif op == IM_EV_DEACTIVATE:
+            self._im_pending = False
+        elif op == IM_EV_DONE and self._im_pending is not None:
+            active, self._im_pending = self._im_pending, None
+            if not active:
+                self._focus_lost_at = time.monotonic() if now is None else float(now)
+                return
+            self._focus_lost_at = 0.0
+            # Késve mégis új mező kapott fókuszt: a billentyűzet marad, az ablak újra fölé kerül
+            self._undo_pre_restore()
+
+    def _undo_pre_restore(self):
+        pending, self._pre_at, self._pre_restored = self._pre_at, 0.0, False
+        if pending and self.state in ("OPEN", "OPEN_SWAP"):
+            self.avoider.on_osk_opened()
+
+    def _focus_lost_restore(self, now):
+        """Fókuszvesztés után, még a nyitott billentyűzet takarásában visszaállítja az ablakot."""
+        if self.state == "OPEN" and self._pre_at and now - self._pre_at >= FOCUS_LOST_KEEP_S:
+            self._undo_pre_restore()
+        if self.state != "OPEN" or not self._focus_lost_at or now - self._focus_lost_at < FOCUS_LOST_RESTORE_S:
+            return
+        self._focus_lost_at = 0.0
+        if self.last_frame and self.anim.sock and animations_enabled():
+            self._pre_at = now
+            self._pre_restored = self.avoider.start_restore()
+
     def tick(self):
         now = time.monotonic()
+        self._focus_lost_restore(now)
         if self.state == "HOLD_OPEN":
             p = (now - self.anim_start) / max(0.001, self.anim_dur)
             if p >= 1.0:
@@ -1800,6 +1875,10 @@ class SqueekboardProxySession:
             return 0.015
         if self.state in ("OPEN_SWAP", "CLOSE_AVOID", "CLOSE_WAIT_ANIM"):
             return 0.02
+        if self.state == "OPEN" and self._focus_lost_at:
+            return max(0.0, self._focus_lost_at + FOCUS_LOST_RESTORE_S - time.monotonic())
+        if self.state == "OPEN" and self._pre_at:
+            return max(0.0, self._pre_at + FOCUS_LOST_KEEP_S - time.monotonic())
         if self.avoider.deferred_app_id is not None:
             return 0.8
         return None

@@ -110,6 +110,15 @@ def spawn(cmd):
         return False
 
 
+def spawn_app(cmd):
+    """Mint a spawn, de az app túléli a Kezdőlap újraindulását."""
+    try:
+        pth_settings.spawn_app(cmd)
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def build_apps(cfg):
     """Engedélyezett kezdőlap-csempék a settings.json-ból."""
     apps = []
@@ -171,19 +180,19 @@ def launch_tile_entry(entry):
                 try:
                     disp = _Gdk.Display.get_default()
                     ctx = disp.get_app_launch_context() if disp else None
-                    info.launch([], ctx)
+                    pth_settings.launch_desktop(info, ctx)
                     return True
-                except _GLib.Error:
+                except (_GLib.Error, OSError):
                     pass
                 fname = info.get_filename()
                 if fname and shutil.which("gio"):
-                    return spawn(["gio", "launch", fname])
+                    return spawn_app(["gio", "launch", fname])
         except Exception:  # noqa: BLE001, S110  # Gio/Gdk indítás opcionális: a gtk-launch tartalék ág fut
             pass
         if shutil.which("gtk-launch"):
-            return spawn(["gtk-launch", did.removesuffix(".desktop")])
+            return spawn_app(["gtk-launch", did.removesuffix(".desktop")])
         return False
-    return spawn(cmd)
+    return spawn_app(cmd)
 
 
 # labwc ablak-azonosító minta (rc.xml identifier attribútum): csak ezek a karakterek mehetnek át
@@ -343,6 +352,7 @@ import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 import weather as pth_weather  # noqa: E402
 import apps_swipe as pth_apps_swipe  # noqa: E402
+import ask_layer as pth_ask_layer  # noqa: E402
 import window_pairs as pth_window_pairs  # noqa: E402
 import window_thumbs as pth_window_thumbs  # noqa: E402
 if not os.environ.get("PTH_TEST"):
@@ -2460,16 +2470,53 @@ class Launcher(Gtk.Application):
             return
         c = str(cmd or "").strip().lower()
         if c == "fs_enter":
-            splash.show_transition("fs_enter")
-            if getattr(self, "android_header", None) is not None:
-                self.android_header.hide_immediate()
+            hdr = getattr(self, "android_header", None)
+            wins_now = self._toplevel_monitor_wins or pth_toplevels.list_windows()
+            front = pth_android.resolve_front_android_window(wins=wins_now, query_top=False)
+            aid = str((front or {}).get("app_id") or "")
+
+            def _commit_enter():
+                if hdr is not None:
+                    hdr.hide_immediate()
+
+            def _window_enter():
+                if front is not None:
+                    pth_toplevels.set_window_fullscreen(
+                        {"app_id": aid, "title": str(front.get("title") or "")}, on=True,
+                    )
+            splash.show_transition(
+                "fs_enter", on_commit=_commit_enter, window_op=_window_enter, app_key=aid)
         elif c == "fs_exit":
-            splash.show_transition("fs_exit")
+            hdr = getattr(self, "android_header", None)
+            wins_now = self._toplevel_monitor_wins or pth_toplevels.list_windows()
+            fs_w = next(
+                (w for w in wins_now
+                 if pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized") and w.get("fullscreen")),
+                None,
+            )
+            if fs_w is None:
+                fs_w = next(
+                    (w for w in wins_now
+                     if pth_toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")),
+                    None,
+                )
+            aid = str((fs_w or {}).get("app_id") or "")
+
+            def _window_exit():
+                if fs_w is not None:
+                    pth_toplevels.set_window_fullscreen(
+                        {"app_id": aid, "title": str(fs_w.get("title") or "")}, on=False,
+                    )
+
+            def _commit_exit():
+                if hdr is not None:
+                    hdr.reveal_for_package(assume_windowed=True)
+            splash.show_transition(
+                "fs_exit", on_commit=_commit_exit, window_op=_window_exit, app_key=aid)
         elif c == "ready":
             def _rev():
                 if splash.sm.mode == "fs_exit" and getattr(self, "android_header", None) is not None:
-                    rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
-                    self.android_header.reveal_for_package(rt_pkg)
+                    self.android_header.reveal_for_package(assume_windowed=True)
             splash.reveal(on_reveal=_rev, reason="dbus_ready")
         elif c == "cancel":
             splash.cancel()
@@ -2658,8 +2705,11 @@ class Launcher(Gtk.Application):
             msg = ""
             try:
                 t_wall = time.time()
-                cw, ch, _dh, _bh = pth_android.client_dimensions()
-                want_sz = (cw, ch)
+                # A 16c óta az Android-ablak mindig a teljes kijelzőméret (a sávok fölötte vannak)
+                want_sz = pth_android.fixed_display_size()
+                if existing is None:
+                    # Az előző app teljes képernyője nem maradhat az új appon (a takarás alatt vesszük le)
+                    pth_toplevels.clear_android_fullscreen()
                 if mode == "resume":
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
@@ -2671,8 +2721,9 @@ class Launcher(Gtk.Application):
                             pth_toplevels.minimize_android_windows()
                     if ok and not cancel_ev.is_set():
                         vis_ok, vis_reason = pth_android.wait_app_visual_ready(
-                            pkg, want_size=None if is_fs else want_sz, require_fullscreen=is_fs,
-                            timeout_s=15.0, settle_ms=60, check_drawn=False,
+                            pkg, want_size=want_sz, require_fullscreen=None,
+                            # Háttérből új indítással előhozott appnál a kép addig a régi appé
+                            timeout_s=15.0, settle_ms=60, check_drawn=existing is None,
                             slow_notify_s=6.0, on_slow=lambda: _prog("Az alkalmazás még töltődik…"),
                             since_epoch=t_wall, cancel_ev=cancel_ev,
                         )
@@ -2695,7 +2746,7 @@ class Launcher(Gtk.Application):
                         if splash is not None and sgen is not None:
                             GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 45.0), False)[1])
                         vis_ok, vis_reason = pth_android.wait_app_visual_ready(
-                            pkg, want_size=want_sz, require_fullscreen=False,
+                            pkg, want_size=want_sz, require_fullscreen=None,
                             timeout_s=40.0, settle_ms=100, check_drawn=True,
                             drawn_fallback_s=5.0, slow_notify_s=6.5,
                             on_slow=lambda: _prog("Az alkalmazás még töltődik…"),
@@ -2741,10 +2792,7 @@ class Launcher(Gtk.Application):
                                 def _reveal_hdr():
                                     _on_covered_home()
                                     if getattr(self, "android_header", None) is not None:
-                                        if is_fs:
-                                            self.android_header.refresh()
-                                        else:
-                                            self.android_header.reveal_for_package(pkg)
+                                        self.android_header.reveal_for_package(pkg)
                                 splash.reveal(sgen, on_reveal=_reveal_hdr, reason=mode)
                             else:
                                 _on_covered_home()
@@ -2832,8 +2880,8 @@ class Launcher(Gtk.Application):
             if app_info is not None:
                 try:
                     disp = Gdk.Display.get_default()
-                    app_info.launch([], disp.get_app_launch_context() if disp else None)
-                except GLib.Error:
+                    pth_settings.launch_desktop(app_info, disp.get_app_launch_context() if disp else None)
+                except (GLib.Error, OSError):
                     pass
             elif entry is not None:
                 launch_tile_entry(entry)
@@ -3120,21 +3168,18 @@ class Launcher(Gtk.Application):
         if app_info is not None:
             try:
                 disp = Gdk.Display.get_default()
-                app_info.launch([], disp.get_app_launch_context() if disp else None)
+                pth_settings.launch_desktop(app_info, disp.get_app_launch_context() if disp else None)
                 pth_event_log.log_event("app", "launch", "launcher", kind=spec.get("kind", "linux"), app_id=spec.get("desktop_id", ""), ok=True)
                 return None, ""
-            except GLib.Error as e:
-                pth_event_log.log_event("app", "launch_err", "launcher", kind=spec.get("kind", "linux"), app_id=spec.get("desktop_id", ""), ok=False, msg=str(e.message))
-                return None, str(e.message)
+            except (GLib.Error, OSError) as e:
+                msg = str(getattr(e, "message", None) or e)
+                pth_event_log.log_event("app", "launch_err", "launcher", kind=spec.get("kind", "linux"), app_id=spec.get("desktop_id", ""), ok=False, msg=msg)
+                return None, msg
         if entry is not None:
             cmd = entry[2]
             if isinstance(cmd, list) and cmd:
                 try:
-                    p = subprocess.Popen(  # noqa: S603  # felhasználó csempéjének saját parancsa
-                        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
-                    return p, ""
+                    return pth_settings.spawn_app(cmd), ""
                 except OSError as e:
                     return None, str(e)
             ok = launch_tile_entry(entry)
@@ -3145,7 +3190,7 @@ class Launcher(Gtk.Application):
                 info = Gio.DesktopAppInfo.new(did if did.endswith(".desktop") else did + ".desktop")
                 if info is not None:
                     disp = Gdk.Display.get_default()
-                    info.launch([], disp.get_app_launch_context() if disp else None)
+                    pth_settings.launch_desktop(info, disp.get_app_launch_context() if disp else None)
                     return None, ""
             except Exception as e:
                 return None, str(e)
@@ -3323,15 +3368,6 @@ class Launcher(Gtk.Application):
             sz = pth_toplevels.query_toplevel_size(app_id=app_id, timeout=0.4)
             if sz:
                 pth_event_log.log_event("win", "geom", "toplevels", app_id=app_id, w=sz[0], h=sz[1], reason=reason)
-            # A4: ha egy frissen nyílt nem teljes képernyős Android ablak rossz magassággal
-            # (pl. 664 a 620 helyett) indul, javítsuk vissza a fix kliensméretre.
-            if reason == "open" and pth_toplevels.is_android_app_id(app_id):
-                cw, ch = pth_android.mode_dimensions("landscape")
-                if sz and (abs(sz[0] - cw) > 4 or abs(sz[1] - ch) > 4):
-                    pth_android.ensure_fixed_window_size(cw, ch, app_id=app_id, wait_s=1.5, retry_after_s=0.35)
-                    sz2 = pth_toplevels.query_toplevel_size(app_id=app_id, timeout=0.4)
-                    if sz2 and sz2 != sz:
-                        pth_event_log.log_event("win", "geom", "toplevels", app_id=app_id, w=sz2[0], h=sz2[1], reason="fixed_adjust")
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -4193,6 +4229,10 @@ class Launcher(Gtk.Application):
         ov = Gtk.Overlay(css_classes=["ds", "ds-home", "ds-home-intro", f"ds-{self.current_ds_theme()}"],
                          hexpand=True, vexpand=True)
         self.home_page = ov
+        # Nagyított felületnél alacsony a hely: tömörebb kártyák és dokk (1,0× méretnél soha)
+        self.home_tight = tight = pth_design.home_is_tight(*self._current_monitor_size(), UI_SCALE)
+        if tight:
+            ov.add_css_class("is-tight")
         GLib.timeout_add(450, lambda: (ov.remove_css_class("ds-home-intro"), False)[1])
         self.wallpaper_view = pth_ds.WallpaperView()
         ov.set_child(self.wallpaper_view.widget)
@@ -4213,8 +4253,8 @@ class Launcher(Gtk.Application):
             left.append(w)
         mid.append(left)
 
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8),
-                        valign=Gtk.Align.END, margin_bottom=dp(14),
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6 if tight else 8),
+                        valign=Gtk.Align.END, margin_bottom=dp(8 if tight else 14),
                         width_request=dp(S["home_card_w"]), hexpand=False)
         wx_card = self._build_weather_card()
         wx_card.add_css_class("ds-home-appear")
@@ -4227,10 +4267,10 @@ class Launcher(Gtk.Application):
         mid.append(right)
         root.append(mid)
 
+        dock_pad = dp(10 if tight else S["home_bar_pad_x"])
         dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER, hexpand=False, vexpand=False,
-                            margin_start=dp(S["home_bar_pad_x"]),
-                            margin_end=dp(S["home_bar_pad_x"]),
-                            margin_bottom=dp(10))
+                            margin_start=dock_pad, margin_end=dock_pad,
+                            margin_bottom=dp(8 if tight else 10))
         self.dock_wrap = dock_wrap
         self.dock_card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-dock"])
         self.apps_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -4562,7 +4602,8 @@ class Launcher(Gtk.Application):
             box.append(pth_ds.label("perc", ("ds-home-tbtn-unit", "ds-dim"), xalign=0.5, ellipsize=False))
             b.set_child(box)
             b.connect("clicked", lambda _b, mm=m: self._timer_start(mm))
-            grid.attach(b, i % 3, i // 3, 1, 1)
+            cols = len(TIMER_PRESETS) if self.home_tight else 3
+            grid.attach(b, i % cols, i // cols, 1, 1)
         idle.append(grid)
         self.tstack.add_named(idle, "idle")
 
@@ -4578,15 +4619,14 @@ class Launcher(Gtk.Application):
             b.set_child(pth_ds.label(txt, xalign=0.5, ellipsize=False))
             b.connect("clicked", lambda *_a, f=cb: f())
             row.append(b)
-        run_.append(self.t_title)
-        run_.append(self.t_left)
+        self._timer_head(run_, self.t_title, self.t_left)
         run_.append(row)
         self.tstack.add_named(run_, "run")
 
         alarm = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
         self.a_title = pth_ds.label("", ("ds-section",), margin_top=0, margin_bottom=dp(2))
-        alarm.append(self.a_title)
-        alarm.append(pth_ds.label("Lejárt.", ("ds-home-timer-num",), ellipsize=False))
+        self._timer_head(alarm, self.a_title,
+                         pth_ds.label("Lejárt.", ("ds-home-timer-num",), ellipsize=False))
         ok = Gtk.Button(css_classes=["ds-home-tact", "is-danger"],
                         height_request=dp(44), margin_top=dp(6))
         ok.set_child(pth_ds.label("Rendben", xalign=0.5, ellipsize=False))
@@ -4595,6 +4635,18 @@ class Launcher(Gtk.Application):
         self.tstack.add_named(alarm, "alarm")
         card.body.append(self.tstack)
         return card.widget
+
+    def _timer_head(self, box, title, num):
+        """Cím és nagy szám egymás alatt; szűk kezdőlapon egymás mellett."""
+        if not self.home_tight:
+            box.append(title)
+            box.append(num)
+            return
+        title.set_hexpand(True)
+        row = Gtk.Box(spacing=pth_ds.dp(8))
+        row.append(title)
+        row.append(num)
+        box.append(row)
 
     def _timer_start(self, minutes):
         self.timer_len = minutes
@@ -5135,7 +5187,25 @@ class Launcher(Gtk.Application):
         ov.add_overlay(self.ask_modal.backdrop)
         self.ask_src = 0
         self.ask_trial = None
+        self.ask_page = ov
+        self.ask_layer = None
         return ov
+
+    def _ask_present(self):
+        """A kérdés kitétele minden app fölé; rétegtámogatás nélkül a régi, ablakon belüli oldal."""
+        layer = pth_ask_layer.AskLayer(self, self.current_ds_theme())
+        self.stack.remove(self.ask_page)
+        if layer.show(self.ask_page):
+            self.ask_layer = layer
+            return
+        self.stack.add_named(self.ask_page, "ask")
+        self.show("ask")
+
+    def _ask_close(self):
+        layer, self.ask_layer = self.ask_layer, None
+        if layer is not None:
+            layer.close()
+        return False
 
     def _demo_ask(self):
         self.ask_modal.set_theme(self.current_ds_theme())
@@ -5166,7 +5236,7 @@ class Launcher(Gtk.Application):
         self.ask_sub.set_label(f"{t['new'].replace('x', '×')} · ha nem válaszolsz,"
                                f" visszaáll erre: {t['old'].replace('x', '×')}")
         self.ask_sub.set_visible(True)
-        self.show("ask")
+        self._ask_present()
         self._ask_tick()
         self.ask_src = GLib.timeout_add(250, self._ask_tick)
 
@@ -5185,6 +5255,8 @@ class Launcher(Gtk.Application):
             self._ask_answer(False)
             return False
         self.ask_count.set_label(str(int(math.ceil(left))))
+        if self.ask_layer is not None:
+            self.ask_layer.keep_on_top()
         return True
 
     def _ask_answer(self, keep):
@@ -5195,10 +5267,17 @@ class Launcher(Gtk.Application):
             GLib.source_remove(self.ask_src)
             self.ask_src = 0
         if os.environ.get("PTH_TEST"):
+            self._ask_close()
             self.show("home")
             return
         if keep:
             run_async(["python3", DISPLAY_SCRIPT, "keep"])
+            if self.ask_layer is not None:
+                self._ask_close()
+                if not self.win.is_active():
+                    # Más app van elöl: az marad, nem váltunk alatta a Beállításokra
+                    self.show_toast("Az új felbontás megmarad", "kijelzo")
+                    return
             self.open_settings("kijelzo")
             self.settings_frame.disp_page.set_status(
                 "Megtartva; a Chromium ablakait nyisd meg újra")
@@ -5206,6 +5285,9 @@ class Launcher(Gtk.Application):
             self.ask_count.set_label("…")
             self.ask_sub.set_label("visszaállítás…")
             spawn(["python3", DISPLAY_SCRIPT, "revert"])
+            if self.ask_layer is not None:
+                # A visszaállítás újraindítja a Kezdőlapot; ha mégsem, ne maradjon kint a réteg
+                GLib.timeout_add_seconds(8, self._ask_close)
 
     # --- CPU / GPU órajel ---
     def _clock_show(self):

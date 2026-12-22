@@ -1037,11 +1037,12 @@ class AppsPage:
             self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=8)
         try:
             disp = Gdk.Display.get_default()
-            app.launch([], disp.get_app_launch_context() if disp else None)
+            pth_settings.launch_desktop(app, disp.get_app_launch_context() if disp else None)
             pth_event_log.log_event("app", "launch", "apps_page", kind="linux", app_id=aid, origin="apps", ok=True)
-        except GLib.Error as e:
+        except (GLib.Error, OSError) as e:
+            msg = str(getattr(e, "message", None) or e)
             if btn is not None:
                 self.app.finish_tile_launch(btn, "Indítási hiba")
-            self._set_status(f"nem indult: {e.message}")
-            pth_event_log.log_event("app", "launch_err", "apps_page", kind="linux", app_id=aid, ok=False, msg=str(e.message))
+            self._set_status(f"nem indult: {msg}")
+            pth_event_log.log_event("app", "launch_err", "apps_page", kind="linux", app_id=aid, ok=False, msg=msg)
             return

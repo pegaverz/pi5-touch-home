@@ -1,5 +1,29 @@
 # Változásnapló
 
+## v0.5.2 – 2026-12-22
+
+### Android
+- **Nem fagy le teljes képernyőre váltáskor:** az Android kijelzőmérete rögzített, így a váltás nem méretezi át, és nem omlik össze tőle a grafikája. Ha felbontást váltasz, az Android szükség esetén szabályosan újraindul az új mérettel.
+- **Az app teljes képernyőjét a rendszer is követi:** ha például egy videót teljes képernyőre teszel, a fejléc és az alsó sáv simán kicsúszik, kilépéskor visszacsúszik. A Vissza gomb előbb az appnak szól.
+- **A „Betöltés…” kép időben eltűnik:** amint az app ablaka megjelent, nem csak a 15–40 másodperces időkorlátnál.
+
+### Kijelző és billentyűzet
+- **Gyorsabban eltűnő billentyűzet:** az ablak már a mező elhagyásakor visszakapja a teljes méretét, kikapcsolt animációnál is.
+- **Biztonságosabb felbontásváltás:** a „Megtartod?” kérdés mindig látszik, a futó app sem takarja el, és válasz nélkül a régi felbontás a Kezdőlap újraindulása esetén is visszaáll.
+- **Kezdőlap nagyított felületméretnél:** 1280×720-on 1,25× méretig teljesen kifér a dokk, 1–12 csempével.
+
+### Appok és ablakok
+- **Megbízható bezárás gomb:** az alsó sáv X gombja addig látszik, amíg app van a képernyőn, és azt az ablakot zárja be, amelynek a nevét a fejléc mutatja.
+- **Az appok túlélik a Kezdőlap újraindulását:** a Chromium, a webappok, a többi Linux-app és az Android is tovább fut.
+- **Gyorsabban nyíló Chromium:** az első megnyitás kb. 1,4 másodperccel rövidebb. Ezért a Chromium az utolsó ablaka bezárása után is fut a háttérben, kb. 270 MB memóriával.
+- **Valós memóriaadat az Appváltóban:** a közösen használt memória csak egyszer számít; becslésnél „kb.” áll a szám előtt.
+
+### Rendszer
+- **Valódi haladás a Linux-frissítésnél:** a sáv a letöltést és a telepítést mutatja, és nem ugrik vissza.
+- **Megmaradó rendszernapló:** újraindítás után is megvan (legfeljebb 200 MB, 1 hónap), így a hibanapló mentésében az előző indítás hibái is benne vannak.
+
+---
+
 ## v0.5.1 – 2026-12-22
 
 ### Újdonságok

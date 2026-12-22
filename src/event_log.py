@@ -980,6 +980,30 @@ def _run_safe(cmd, timeout=8.0):
         return 1, "", str(e)
 
 
+def previous_boot_errors(login_user="", run_fn=None):
+    """Az előző rendszerindítás hibái a megmaradó naplóból: a hibasorok és a greetd / Waydroid /
+    launcher utolsó sorai, gépnév nélkül, a felhasználónév és minden érzékeny adat maszkolva."""
+    run = run_fn or _run_safe
+    base = ["journalctl", "-b", "-1", "--no-pager", "-o", "short-iso", "--no-hostname"]
+    parts = []
+    for title, extra in (
+        ("hibák", ["-p", "err", "-n", "300"]),
+        ("greetd + waydroid-container + launcher", [
+            "-n", "200", "_SYSTEMD_UNIT=greetd.service", "+", "_SYSTEMD_UNIT=waydroid-container.service",
+            "+", "_SYSTEMD_USER_UNIT=pi5-touch-home-launcher.service"]),
+    ):
+        rc, out, _err = run(base + extra, timeout=8.0)
+        body = out.strip() if rc == 0 else ""
+        parts.append(f"=== előző indítás: {title} ===\n" + (body or "(nincs mentett bejegyzés)"))
+    txt = sanitize_log_text("\n".join(parts))
+    if login_user and len(login_user) >= 3 and login_user != "root":
+        txt = re.sub(rf"\b{re.escape(login_user)}\b", "<user>", txt)
+    host = os.uname().nodename if hasattr(os, "uname") else ""
+    if len(host) >= 3 and host != "localhost":
+        txt = re.sub(rf"\b{re.escape(host)}\b", "<host>", txt)
+    return txt
+
+
 def _read_tail_bytes(path, max_bytes=LOG_EXCERPT_BYTES):
     try:
         sz = os.path.getsize(path)
@@ -1126,6 +1150,7 @@ def export_diagnostic_bundle(out_dir=None, home_dir=None, include_system=True):
                 )
                 if rc2 == 0 and out2:
                     j_parts.append("=== journalctl greetd + waydroid-container ===\n" + _sanitize_log_text(out2))
+                j_parts.append(previous_boot_errors(login_u))
                 if j_parts:
                     _add_tar_bytes(tf, "journal.txt", "\n".join(j_parts).encode("utf-8", errors="replace"))
 

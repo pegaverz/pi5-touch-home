@@ -114,7 +114,9 @@ REQ_FILES=(
     "$APP/android_setup.py"
     "$APP/android_header.py"
     "$APP/android_splash.py"
+    "$APP/fs_transition.py"
     "$APP/app_exit.py"
+    "$APP/ask_layer.py"
     "$APP/window_thumbs.py"
     "$APP/window_pairs.py"
     "$APP/apps_swipe.py"
@@ -576,6 +578,23 @@ check_wifi_powersave() {
 }
 check_wifi_powersave
 
+# Megmaradó rendszernapló: az összes beállításfájl közül az utolsó Storage= érvényes
+check_journal() {
+    local jd_conf="${1:-/etc/systemd/journald.conf.d}/zz-pi5-touch-home-persistent.conf" eff
+    if [ ! -f "$jd_conf" ]; then
+        err "Hiányzik a megmaradó rendszernapló beállítása ($jd_conf – a config.sh pótolja)"
+        return 0
+    fi
+    eff="$(systemd-analyze cat-config systemd/journald.conf 2>/dev/null |
+        sed -n 's/^[[:space:]]*Storage[[:space:]]*=[[:space:]]*//p' | tail -n 1)"
+    case "$eff" in
+        persistent) ok "A rendszernapló újraindítás után is megmarad (Storage=persistent)" ;;
+        "") warn "A rendszernapló érvényes beállítása nem olvasható" ;;
+        *) err "Más beállítás felülírja a megmaradó rendszernaplót (érvényes: Storage=$eff)" ;;
+    esac
+}
+check_journal
+
 # SSH és sshd drop-in
 SSH_ACT=0
 if systemctl is-active -q ssh.service 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null; then
@@ -675,7 +694,7 @@ if systemctl cat waydroid-container.service >/dev/null 2>&1; then
             err "Android képfájlok megvannak, de a waydroid-container nincs engedélyezve ($WD_EN)"
         fi
         if [ -f /var/lib/waydroid/waydroid_base.prop ]; then
-            if grep -qx 'qemu.hw.mainkeys=1' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
+            if grep -qx 'qemu.hw.mainkeys=0' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -q '^ro\.sf\.lcd_density=' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -qx 'persist.sys.locale=hu-HU' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&
                grep -qx 'persist.waydroid.multi_windows=false' /var/lib/waydroid/waydroid_base.prop 2>/dev/null &&

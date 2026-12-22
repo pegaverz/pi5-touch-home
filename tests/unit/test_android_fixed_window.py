@@ -64,7 +64,7 @@ class TestAndroidWindowModes(unittest.TestCase):
                         json.dump({"package": "com.example.app", "mode": legacy_mode}, f)
                     mode, cw, ch = android.app_window_geometry("com.example.app", home_dir=d)
                     self.assertEqual((mode, cw, ch), ("landscape", 1280, 620))
-                    self.assertEqual(android.expected_dimensions(home_dir=d), (1280, 620, False))
+                    self.assertEqual(android.expected_dimensions(home_dir=d), (1280, 720, False))
             finally:
                 if old_st is None:
                     os.environ.pop("PTH_ANDROID_STATE", None)
@@ -78,12 +78,12 @@ class TestDisplayWindowRules(unittest.TestCase):
         self.assertIn('serverDecoration="no"', on_xml_720)
         self.assertIn('fixedPosition="yes"', on_xml_720)
         self.assertIn('<action name="UnMaximize" />', on_xml_720)
-        self.assertIn('<action name="MoveTo" x="0" y="44" />', on_xml_720)
-        self.assertIn('<action name="ResizeTo" width="1280" height="620" />', on_xml_720)
+        self.assertIn('<action name="MoveTo" x="0" y="0" />', on_xml_720)
+        self.assertIn('<action name="ResizeTo" width="1280" height="720" />', on_xml_720)
 
         on_xml_1080 = display.android_window_rules_xml(1920, 1080, 84, bar_h=66, border_px=2)
-        self.assertIn('<action name="MoveTo" x="0" y="66" />', on_xml_1080)
-        self.assertIn('<action name="ResizeTo" width="1920" height="930" />', on_xml_1080)
+        self.assertIn('<action name="MoveTo" x="0" y="0" />', on_xml_1080)
+        self.assertIn('<action name="ResizeTo" width="1920" height="1080" />', on_xml_1080)
 
         tpl = template("labwc/rc.xml")
         full = (
@@ -96,20 +96,13 @@ class TestDisplayWindowRules(unittest.TestCase):
         self.assertEqual(len(rules), 1)
         self.assertEqual(rules[0].get("serverDecoration"), "no")
         self.assertEqual(rules[0].get("fixedPosition"), "yes")
+        # 16c: nincs többé Android átméretező gyorsbillentyű
         kb = display.android_keybinds_xml(1280, 720, 56, bar_h=44, border_px=1)
-        self.assertIn('key="W-A-x"', kb)
-        self.assertIn('key="W-A-f"', kb)
-        self.assertIn('key="W-A-0"', kb)
-        self.assertIn('<action name="SetDecorations" decorations="none" />', kb)
-        self.assertIn('<action name="MoveTo" x="0" y="44" />', kb)
-        self.assertIn('<action name="ResizeTo" width="1280" height="620" />', kb)
-        self.assertIn('<action name="If">', kb)
-        for old_k in ("W-A-d", "W-A-l", "W-A-r", "W-A-q", "W-A-p"):
-            self.assertNotIn(f'key="{old_k}"', kb)
+        self.assertEqual(kb, "")
 
 
 class TestFullscreenAndNavInFixedMode(unittest.TestCase):
-    def test_fullscreen_uses_prep_and_restore_when_fixed(self):
+    def test_fullscreen_toggles_without_resize(self):
         class DummyCli:
             def __init__(self):
                 self.calls = []
@@ -126,20 +119,22 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
         android.prepare_fullscreen_geometry = lambda wait_s=0.4, app_id=None: prep_calls.append(wait_s) or True
         android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
         try:
-            cli = DummyCli()
-            win = {"id": 7, "app_id": "waydroid.com.android.vending"}
-            self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
-            self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
-            self.assertEqual(cli.calls, [(7, True), (7, False)])
-            self.assertEqual(prep_calls, [0.4])
-            self.assertEqual(rest_calls, [True])
+            with unittest.mock.patch.object(fullscreen_watch, "_signal_splash", return_value=False):
+                cli = DummyCli()
+                win = {"id": 7, "app_id": "waydroid.com.android.vending"}
+                self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
+                self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
+                self.assertEqual(cli.calls, [(7, True), (7, False)])
+                # 16c: nincs többé előkészítő/visszaállító átméretezés!
+                self.assertEqual(prep_calls, [])
+                self.assertEqual(rest_calls, [])
         finally:
             android.prepare_fullscreen_geometry = orig_prep
             android.restore_window_mode = orig_rest
             if old_test is not None:
                 os.environ["PTH_TEST"] = old_test
 
-    def test_nav_exit_fullscreen_restores_fixed_window(self):
+    def test_nav_exit_fullscreen_skips_resize_when_fixed(self):
         with tempfile.TemporaryDirectory() as d:
             old_test = os.environ.get("PTH_TEST")
             old_rd = os.environ.get("XDG_RUNTIME_DIR")
@@ -152,10 +147,11 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
             android.restore_window_mode = lambda home_dir=None, app_id=None: rest_calls.append(True) or True
             nav.pth_toplevels.set_window_fullscreen = lambda win, on=False: fs_calls.append((win.get("app_id"), on)) or True
             try:
-                rc = nav.exit_fullscreen({"id": 1, "app_id": "waydroid.com.google.android.youtube"})
+                with unittest.mock.patch.object(nav, "_signal_android_splash", return_value=False):
+                    rc = nav.exit_fullscreen({"id": 1, "app_id": "waydroid.com.google.android.youtube"})
                 self.assertEqual(rc, 0)
                 self.assertEqual(fs_calls, [("waydroid.com.google.android.youtube", False)])
-                self.assertEqual(rest_calls, [True])
+                self.assertEqual(rest_calls, [])
             finally:
                 android.restore_window_mode = orig_rest
                 nav.pth_toplevels.set_window_fullscreen = orig_set_fs
