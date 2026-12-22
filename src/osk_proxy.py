@@ -57,7 +57,7 @@ FOCUS_LOST_RESTORE_S = 0.06
 # Ha a billentyűzet a fókuszvesztés után mégis kint marad (kézzel nyitották), az ablak visszakerül fölé
 FOCUS_LOST_KEEP_S = 0.6
 # Az árnyékos (saját keretű) Chromium-ablak lekicsinyítve 32 px-szel szélesebbnek látszik
-CSD_SHADOW_TOL = 48
+CSD_SHADOW_TOL = 160
 KB_SHARE_FALLBACK = 0.50
 
 # Wayland opkódok

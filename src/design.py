@@ -1231,6 +1231,8 @@ window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-fading {{
 }}
 window.ds-exit-win:not(.no-anim) .ds-exit-card.is-exiting {{
     animation: ds-app-exit-out {m["app_exit"]}ms {ei} forwards; }}
+/* a zsugorodó felirat képkockánként új betűkészlet-másolatot hagyna a memóriában */
+window.ds-exit-win:not(.no-anim) .ds-exit-card.is-exiting label {{ opacity: 0; }}
 
 /* Animációk kikapcsolva: minden azonnali */
 .no-anim, .no-anim * {{
