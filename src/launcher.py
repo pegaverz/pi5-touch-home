@@ -503,6 +503,9 @@ def evaluate_home_repair_limit(
     }
 
 
+DOCK_OVERLAP_CONFIRM_S = 4.0
+
+
 def evaluate_home_dock_geometry(
     page,
     win_w,
@@ -1551,6 +1554,7 @@ class Launcher(Gtk.Application):
         self._last_geom_key = None
         self._last_overlap_key = None
         self._last_overlap_ts = 0.0
+        self._overlap_since = None
         self._geom_check_src = 0
         self._geom_fix_src = 0
         self._geom_repair_times = []
@@ -2702,6 +2706,9 @@ class Launcher(Gtk.Application):
             if callable(on_progress):
                 GLib.idle_add(lambda m=msg: (on_progress(m), False)[1])
 
+        def _superseded():
+            return self._android_launch_cancel is not cancel_ev
+
         def work():
             ok = False
             msg = ""
@@ -2715,7 +2722,8 @@ class Launcher(Gtk.Application):
                 if mode == "resume":
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
-                        ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
+                        ok, msg = pth_android.launch_app(
+                            pkg, on_progress=_prog, cancel_ev=cancel_ev, superseded=_superseded)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
@@ -2738,7 +2746,8 @@ class Launcher(Gtk.Application):
                     st_before = pth_android._fast_container_state()
                     if st_before == "stopped" and splash is not None and sgen is not None:
                         GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 110.0), False)[1])
-                    ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
+                    ok, msg = pth_android.launch_app(
+                        pkg, on_progress=_prog, cancel_ev=cancel_ev, superseded=_superseded)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
@@ -4146,6 +4155,10 @@ class Launcher(Gtk.Application):
                 dock_bottom=m["dock_bottom"],
                 reason=reason,
             )
+        if res["overlap"] and pth_toplevels.has_visible_app_window(getattr(self, "_toplevel_monitor_wins", None)):
+            # App mögött a Kezdőlap nem rajzol, ezért a mérete elavult: előkerüléskor úgyis újra mérünk
+            self._overlap_since = None
+            return res
         if res["overlap"] and m["win_w"] > 0 and m["win_h"] > 0 and not os.environ.get("PTH_TEST"):
             now_m = time.monotonic()
             # A5: tervezett frissítés utáni waybar-újraindítás alatt ne naplózzunk dock_overlap hibát,
@@ -4178,7 +4191,11 @@ class Launcher(Gtk.Application):
                 m["wb_running"],
                 m["dock_bottom"],
             )
-            if okey != self._last_overlap_key or (now_m - self._last_overlap_ts) >= 2.0:
+            # A javítás azonnal indul, de hibának csak az számít, ami utána is megmarad
+            if self._overlap_since is None:
+                self._overlap_since = now_m
+            lasting = (now_m - self._overlap_since) >= DOCK_OVERLAP_CONFIRM_S
+            if lasting and (okey != self._last_overlap_key or (now_m - self._last_overlap_ts) >= 2.0):
                 self._last_overlap_key = okey
                 self._last_overlap_ts = now_m
                 pth_event_log.log_event(
@@ -4204,8 +4221,11 @@ class Launcher(Gtk.Application):
                 )
             if auto_fix:
                 self._repair_home_geometry(m, res, trigger=reason)
+            if not lasting and not self._geom_check_src:
+                self._schedule_layout_check("confirm", int(DOCK_OVERLAP_CONFIRM_S * 1000) + 50)
         elif not res["overlap"]:
             self._last_overlap_key = None
+            self._overlap_since = None
         return res
 
     def _on_win_active_changed(self, win, _pspec):

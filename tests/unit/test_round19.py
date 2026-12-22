@@ -14,10 +14,12 @@ from unittest import mock
 import _helpers
 import test_linux_update as tlu
 from _helpers import posix
+from test_round5_threading import _load_class_methods
 from test_wifi_powersave import _extract_fn
 
 import android
 import display
+import navigation as nav
 import safe_mode
 import wallpaper
 
@@ -257,10 +259,93 @@ class TestAndroidRecovery(_Tmp):
         self._launch()
         self.assertEqual(len(self._cli()), 1)
 
+    def test_superseded_launch_does_not_open(self):
+        with mock.patch.multiple(
+                android, _run=self._run, ROOT_HELPER=self.helper,
+                activate_existing_window=lambda _p: False, _fast_container_state=lambda: "stopped",
+                start_session_and_wait=lambda **_k: (True, "")):
+            res = android.launch_app("com.example.app", superseded=lambda: True)
+        self.assertEqual(res, (False, ""))
+        self.assertEqual(self.cmds, [])
+        self.assertEqual(android.get_open_packages(), [])
+
     def test_second_launcher_does_not_stop_fresh_session(self):
         self.other_restarts = True
         self.assertTrue(self._launch()[0])
         self.assertEqual(self.stops, ["másik"])
+
+
+YT = {"id": 1, "app_id": "waydroid.com.google.android.youtube", "title": "YouTube", "active": True,
+      "minimized": False}
+
+
+class TestPageOverApp(unittest.TestCase):
+    """App fölött megnyitott lap (gyorsbeállítás hosszú nyomása) látszódjon, az app kerüljön háttérbe."""
+
+    def _open(self, fn, wins):
+        app = mock.MagicMock()
+        app.android_splash = app.app_exit = None
+        app._toplevel_monitor_wins = wins
+        ctl = nav.NavigationController(app)
+        ctl.persist_state = lambda: None
+        with mock.patch.object(nav.pth_toplevels, "minimize_all_app_windows") as m, \
+                mock.patch.object(ctl, "_current_windows", return_value=wins), \
+                mock.patch.object(ctl, "_capture_fg_thumb"), \
+                mock.patch.object(ctl, "_hide_osk_if_open"), \
+                mock.patch.object(nav.pth_android, "get_runtime_state", return_value={}), \
+                mock.patch.object(nav.threading, "Thread", side_effect=lambda target, daemon: mock.Mock(start=target)), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("PTH_TEST", None)
+            os.environ.pop("WAYLAND_DISPLAY", None)
+            fn(ctl)
+        return m.call_count
+
+    def test_app_is_minimized(self):
+        self.assertEqual(self._open(lambda c: c.open_settings("halozat/wifi"), [YT]), 1)
+        self.assertEqual(self._open(lambda c: c.show_page("apps"), [YT]), 1)
+
+    def test_nothing_to_minimize(self):
+        self.assertEqual(self._open(lambda c: c.open_settings("hang"), [dict(YT, minimized=True)]), 0)
+
+
+class TestDockWarning(unittest.TestCase):
+    """Dock-hiba csak látható és tartósan rossz Kezdőlapról kerüljön a naplóba."""
+
+    def setUp(self):
+        self.logged, self.now = [], 100.0
+        clock = types.SimpleNamespace(monotonic=lambda: self.now)
+        ns = _helpers.load_defs("launcher.py", ["evaluate_home_dock_geometry"])
+        meth = _load_class_methods("launcher.py", "Launcher", ["_check_launcher_layout"], extra_globals={
+            "os": types.SimpleNamespace(environ={}), "time": clock, "DOCK_OVERLAP_CONFIRM_S": 4.0,
+            "evaluate_home_dock_geometry": ns["evaluate_home_dock_geometry"],
+            "pth_toplevels": nav.pth_toplevels,
+            "pth_event_log": types.SimpleNamespace(log_event=lambda _c, ev, *_a, **_k: self.logged.append(ev))})
+        self.check = meth["_check_launcher_layout"]
+        self.app = mock.MagicMock()
+        self.app._overlap_since = self.app._last_overlap_key = None
+        self.app._last_overlap_ts = 0.0
+        self.app._geom_check_src = 0
+        self.app._toplevel_monitor_wins = []
+        self.app._measure_launcher_layout.return_value = {
+            "page": "home", "win_w": 1280, "win_h": 720, "mon_w": 1280, "mon_h": 720, "maximized": True,
+            "fullscreened": False, "wb_cfg_h": 56, "wb_running": True, "wb_zone": 56, "dock_y": 500,
+            "dock_bottom": 700}
+
+    def test_covered_home_is_silent(self):
+        self.app._toplevel_monitor_wins = [YT]
+        self.check(self.app)
+        self.now += 10
+        self.check(self.app)
+        self.assertNotIn("dock_overlap", self.logged)
+        self.app._repair_home_geometry.assert_not_called()
+
+    def test_only_lasting_overlap_is_an_error(self):
+        self.check(self.app)
+        self.assertNotIn("dock_overlap", self.logged)
+        self.app._repair_home_geometry.assert_called_once()
+        self.now += 4.1
+        self.check(self.app)
+        self.assertIn("dock_overlap", self.logged)
 
 
 if __name__ == "__main__":

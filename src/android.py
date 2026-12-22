@@ -2088,8 +2088,12 @@ def _is_session_broken_error(text):
     ))
 
 
-def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
-    """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot."""
+def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, superseded=None):
+    """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot.
+
+    `superseded()` igaz, ha a gazda az Android betöltése közben már másik appot kért: ilyenkor ezt
+    nem nyitjuk meg, különben az új app elé ugrana, és a fejléc meg az X is ehhez tartozna.
+    """
     pkg = str(pkg or "").strip()
     if not pkg:
         return False, "Hiányzó Android csomagnév"
@@ -2105,6 +2109,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
     ok, msg = start_session_and_wait(timeout=timeout, on_progress=on_progress)
     if not ok:
         return False, msg
+    if superseded is not None and superseded():
+        return False, ""
 
     if on_progress:
         on_progress("Alkalmazás megnyitása…")
@@ -2208,6 +2214,9 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
             if not ok_r:
                 remove_open_package(pkg)
                 return False, msg_r
+            if superseded is not None and superseded():
+                remove_open_package(pkg)
+                return False, ""
             if on_progress:
                 on_progress("Alkalmazás megnyitása…")
             i = 0
