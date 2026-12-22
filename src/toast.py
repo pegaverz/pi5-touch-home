@@ -142,8 +142,13 @@ class SystemToast:
             return
         surf = self.win.get_surface()
         if surf is not None and hasattr(surf, "set_input_region"):
-            on = self._on_tap is not None
-            surf.set_input_region(cairo.Region(cairo.RectangleInt(0, 0, 8192, 8192)) if on else cairo.Region())
+            region = cairo.Region()
+            if self._on_tap is not None:
+                ok, r = self.pill.compute_bounds(self.win)
+                if ok and r.get_width() > 0:
+                    region = cairo.Region(cairo.RectangleInt(
+                        int(r.get_x()), int(r.get_y()), int(r.get_width()), int(r.get_height())))
+            surf.set_input_region(region)
 
     def _paint_colors(self):
         pal = pth_design.palette(
@@ -198,6 +203,8 @@ class SystemToast:
             self.pill.set_visible(True)
         self.pill.add_css_class("is-open")
         self._apply_input_region()
+        if on_tap is not None:              # a pirula mérete az első elrendezés után ismert
+            GLib.timeout_add(80, lambda: (self._apply_input_region(), False)[1])
         if not os.environ.get("PTH_DEMO_TOAST"):
             self._tid = GLib.timeout_add(max(600, int(duration_ms)), self._hide)
 

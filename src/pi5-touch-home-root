@@ -37,7 +37,7 @@
 #   pi5-touch-home-root waydroid-state               Waydroid konténer állapota (RUNNING | FROZEN | STOPPED)
 #   pi5-touch-home-root waydroid-freeze              Waydroid konténer lefagyasztása
 #   pi5-touch-home-root waydroid-unfreeze            Waydroid konténer felébresztése
-#   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle | unknown)
+#   pi5-touch-home-root waydroid-playing             Lejátszás Androidban (playing | idle | unknown); diag: a lejátszók állapota
 #   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
 #                                                    (az SSH almappa Androidból rejtett: üres, csak olvasható)
 #   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
@@ -767,6 +767,17 @@ exit 1
 ' || rc=$?
     # Csak a biztos válasz „idle”: ha az Android nem felelt, a hívó dönt
     case "$rc" in 0) echo "playing" ;; 7) echo "idle" ;; *) echo "unknown" ;; esac
+}
+
+# Hibakereséshez: a hangot adó lejátszók és munkamenetek állapota (címek és nevek nélkül)
+android_playing_diag() {
+    [ "$(android_lxc_state)" = "RUNNING" ] || { android_lxc_state; return 0; }
+    # shellcheck disable=SC2016  # a változókat az Android sh bontja ki
+    wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+        --set-var "PATH=/system/bin:/vendor/bin" \
+        -- /system/bin/sh -c '
+dumpsys audio 2>/dev/null | grep -nE "state:|players|PlaybackActivity" | cut -c1-260 | tail -n 40
+dumpsys media_session 2>/dev/null | grep -nE "package=|state=PlaybackState|active=" | cut -c1-160'
 }
 
 android_attach_sh() {
@@ -3337,7 +3348,8 @@ waydroid-unfreeze)
     android_wake_mark
     ;;
 waydroid-playing)
-    [ "$#" -eq 1 ] || exit 64
+    [ "$#" -le 2 ] || exit 64
+    case "${2:-}" in "") ;; diag) wd_lock 5 || exit 75; android_playing_diag; exit 0 ;; *) exit 64 ;; esac
     if [ "$(android_lxc_state)" != "RUNNING" ]; then
         echo "idle"
         exit 0
@@ -3946,7 +3958,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac
