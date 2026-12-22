@@ -74,7 +74,7 @@ import event_log as pth_event_log  # noqa: E402
 import pth_fwcfg  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
-# A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
+# A méret (--force-device-scale-factor) nincs itt: a display.py
 # a ~/.chromium-browser.init-be írja, az /etc/chromium.d/99-pi5-touch-home minden indításnál
 # beolvassa (az itteni kapcsolók felülírnák, és felbontásváltás után elavulnának).
 CHROME = [

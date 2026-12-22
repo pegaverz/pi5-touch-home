@@ -7,9 +7,10 @@ Minden fizikailag ugyanakkora marad, mint Full HD-ban:
 Ebből készül (a felhasználó saját mappáiba):
   - labwc:   ~/.config/pi5-touch-home/labwc/   (rc.xml betűméret, themerc-override gombok)
   - waybar:  ~/.config/pi5-touch-home/waybar/  (magasság, ikon, betű, térközök)
-  - Chromium: ~/.chromium-browser.init (--force-device-scale-factor = 1,25 × UI_SCALE;
+  - Chromium: ~/.chromium-browser.init (--force-device-scale-factor = app_scale(): akkora
+              szöveg, mint az Androidban ugyanennél a felbontásnál és méretnél;
               a /etc/chromium.d/99-pi5-touch-home beolvassa panel módban)
-  - GTK appok: text-scaling-factor, cursor-size (gsettings)
+  - GTK appok: text-scaling-factor (= app_scale()), cursor-size (gsettings)
   - squeekboard: magasság-szorzó × felhasználói méret
   - kurzor:  XCURSOR_SIZE a ~/.config/pi5-touch-home/display.env-ben
 
@@ -50,7 +51,6 @@ except ImportError:  # pragma: no cover - izolált tesztkörnyezet
 BASE_W = 1920
 DEFAULT_MODE = "1280x720"
 CHOICES = [(1920, 1080), (1280, 720)]
-CHROME_BASE = 1.25
 SQUEEK_BASE = 0.62
 CURSOR_BASE = 24
 TRIAL_SECONDS = 15
@@ -162,9 +162,7 @@ def state():
         s = {}
     if not isinstance(s.get("mode"), str):
         s["mode"] = DEFAULT_MODE
-    f = s.get("scale_factor")
-    if isinstance(f, bool) or not isinstance(f, (int, float)) or not 0.5 <= f <= 2.0:
-        s["scale_factor"] = 1.0
+    s["scale_factor"] = pth_settings.snap_size(s.get("scale_factor"))
     return s
 
 
@@ -178,6 +176,13 @@ def parse_mode(m):
 
 def ui_scale(width, factor):
     return round(width / BASE_W * float(factor), 4)
+
+
+def app_scale(width, height, factor):
+    """A Chromium és a GTK-appok szorzója: Normálnál az Android sűrűsége (DPI / 160), és a
+    fokozattal együtt nő, ahogy az Androidban a betűméret."""
+    import android as pth_android
+    return round(pth_android.normal_density(width, height) / 160.0 * float(factor), 4)
 
 
 # ---------------- wlr-randr ----------------
@@ -596,6 +601,7 @@ def generate(s, factor, width=None, height=None):
         w, h = _active_dims(st)
     else:
         w, h = int(width), int(height)
+    app = app_scale(w, h, factor)
 
     # waybar előbb, hogy az Android szabályok a pontos dokk-magassággal számoljanak
     base_dock = pth_design.SIZE["wb_height"] if pth_design is not None else 84
@@ -699,10 +705,11 @@ def generate(s, factor, width=None, height=None):
     write(CHROME_INIT,
           "# pi5-touch-home display.py által generálva – kézzel ne szerkeszd.\n"
           "case \"$XDG_CURRENT_DESKTOP\" in *labwc*)\n"
-          f"  CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --force-device-scale-factor={CHROME_BASE * s:.4f}\" ;;\n"
+          f"  CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --force-device-scale-factor={app:.4f}\" ;;\n"
           "esac\n")
 
-    # GTK appok a panel módban: alap szövegnagyítás × s, kurzor × s
+    # GTK appok a panel módban: az Androiddal egyező szöveg, kurzor × s. Az asztali mód saját
+    # szövegnagyítását (text_base) itt csak megjegyezzük, a desktop parancs állítja vissza.
     base_txt = float(st.get("text_base") or 0) or None
     if base_txt is None:
         try:
@@ -711,7 +718,7 @@ def generate(s, factor, width=None, height=None):
         except ValueError:
             base_txt = 1.25
         st["text_base"] = base_txt
-    want = [("org.gnome.desktop.interface", "text-scaling-factor", f"{base_txt * s:.3f}"),
+    want = [("org.gnome.desktop.interface", "text-scaling-factor", f"{app:.3f}"),
             ("org.gnome.desktop.interface", "cursor-size", str(px(CURSOR_BASE, s))),
             ("sm.puri.Squeekboard", "scale-in-horizontal-screen-orientation",
              f"{max(0.5, min(2.0, SQUEEK_BASE * float(factor))):.3f}")]
@@ -819,8 +826,8 @@ def resize_android(width, height, prop_path="/var/lib/waydroid/waydroid_base.pro
     import android as pth_android
     s_target = ui_scale(want[0], float(state().get("scale_factor") or 1.0))
     dock_h = max(1, round((pth_settings.DEFAULT_DOCK_H if pth_settings else 84) * s_target))
-    dpi = int(pth_android.density_for_window(
-        want[0], max(200, want[1] - titlebar_height(s_target) - dock_h)))
+    dpi = int(min(pth_android.normal_density(*want), pth_android.density_for_window(
+        want[0], max(200, want[1] - titlebar_height(s_target) - dock_h))))
 
     def lxc_state():
         rc, out, _ = _run(helper + ["waydroid-state"], 8)
@@ -1108,15 +1115,15 @@ def cmd_desktop_end():
 
 def cmd_scale(val):
     try:
-        f = round(float(val), 2)
+        f = float(val)
     except ValueError:
-        print("rossz felületméret (0.80..1.30)", file=sys.stderr)
+        f = 0.0
+    if not (0.5 <= f <= 2.0):
+        print("rossz felületméret (0.9 | 1.0 | 1.1 | 1.2)", file=sys.stderr)
         return 64
-    if not (0.75 <= f <= 1.35):
-        print("felületméret tartomány: 0.75..1.35", file=sys.stderr)
-        return 64
+    f = pth_settings.snap_size(f)
     st = state()
-    if abs(float(st.get("scale_factor") or 1.0) - f) < 0.005:
+    if st["scale_factor"] == f:
         return 0
     st["scale_factor"] = f
     save(STATE, st)

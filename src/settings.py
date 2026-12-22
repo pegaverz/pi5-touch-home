@@ -24,6 +24,20 @@ from urllib.parse import urlsplit
 FW_CONFIG = os.environ.get("PTH_FW_CONFIG", "/boot/firmware/config.txt")
 DEFAULT_GITHUB_REPO = os.environ.get("PTH_GITHUB_REPO", "pegaverz/pi5-touch-home")
 DEFAULT_DOCK_H = 84
+
+# A felület négy méretfokozata: belső szorzó → név (százalékot sehol nem mutatunk)
+SIZE_STEPS = ((0.9, "Kicsi"), (1.0, "Normál"), (1.1, "Nagy"), (1.2, "Extra nagy"))
+
+
+def snap_size(value):
+    """A tárolt felületméret a legközelebbi fokozatra igazítva; hibás értékre Normál."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.5 <= value <= 2.0:
+        return 1.0
+    return min((f for f, _n in SIZE_STEPS), key=lambda f: (round(abs(f - value), 4), abs(f - 1.0)))
+
+
+def size_name(value):
+    return dict(SIZE_STEPS)[snap_size(value)]
 LIBRARY_NAME = "Könyvtár"
 LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
 

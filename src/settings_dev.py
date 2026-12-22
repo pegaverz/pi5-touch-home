@@ -73,7 +73,7 @@ class DeveloperCategory:
 
         plate = page.section("Kijelző")
         self.scale_row = ds.Row("Tényleges méretarány", "A felület képpontjainak szorzója "
-                                "(felbontás × felületméret)", value="…")
+                                "(felbontás × méret)", value="…")
         plate.append(self.scale_row.widget)
 
         plate = page.section("Feszültség")

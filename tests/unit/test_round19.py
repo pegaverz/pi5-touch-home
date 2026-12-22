@@ -63,10 +63,10 @@ class TestStartupSurvives(_Tmp):
             with mock.patch.object(display, "STATE", p):
                 st = display.state()
             self.assertEqual((st["mode"], st["scale_factor"]), (display.DEFAULT_MODE, 1.0), txt)
-        _write(p, '{"mode": "1920x1080", "scale_factor": 1.15}')
+        _write(p, '{"mode": "1920x1080", "scale_factor": 1.2}')
         with mock.patch.object(display, "STATE", p):
             st = display.state()
-        self.assertEqual((st["mode"], st["scale_factor"]), ("1920x1080", 1.15))
+        self.assertEqual((st["mode"], st["scale_factor"]), ("1920x1080", 1.2))
 
     def test_generated_file_keeps_old_content_on_full_disk(self):
         p = os.path.join(self.dir, "w", "config.jsonc")

@@ -644,7 +644,7 @@ def _display_base(home_dir=None):
             if mw > 0 and mh > 0:
                 w, h = mw, mh
         if isinstance(dj.get("scale_factor"), (int, float)) and dj["scale_factor"] > 0:
-            factor = float(dj["scale_factor"])
+            factor = pth_settings.snap_size(dj["scale_factor"])
     except (OSError, ValueError):
         pass
     try:
@@ -716,10 +716,26 @@ def display_bars_px(home_dir=None):
     return int(bar_h), int(dock_h)
 
 
+def normal_density(width, height):
+    """Az Android DPI-je Normál méretnél, adott felbontáson (720p: 165, 1080p: 247)."""
+    s = width / 1920.0
+    dock_h = max(1, round(pth_settings.DEFAULT_DOCK_H * s))
+    bar_h = max(44, int(44 * s * 1.5 + 0.5))
+    return density_for_window(width, max(200, int(height) - dock_h - bar_h))
+
+
 def recommended_density(home_dir=None):
-    """Kiszámolja az ajánlott Android DPI-t a kliens terület magasságából."""
+    """Az ajánlott Android DPI: a Normál méreté, magasabb sávoknál annyival kevesebb, hogy a
+    kliens terület rövidebb oldala 600 dp fölött (táblagépes elrendezésben) maradjon."""
     w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
-    return density_for_window(w, client_h)
+    sw, sh, _dock = window_dimensions(home_dir)
+    return min(normal_density(sw, sh), density_for_window(w, client_h))
+
+
+def recommended_font_scale(home_dir=None):
+    """Az Android betűmérete: a felület fokozata, a DPI esetleges csökkenését kiegyenlítve."""
+    w, h, _dock_h, factor = _display_base(home_dir)
+    return round(factor * normal_density(w, h) / recommended_density(home_dir), 2)
 
 
 def _settings_file(settings_path=None, home_dir=None):
@@ -2565,7 +2581,7 @@ def _cli(argv):
         print(
             "Használat: android.py status | detailed-status | start [timeout] | stop | "
             "launch <pkg> [timeout] | close-active | close-app <pkg> | active-package | "
-            "ensure-props [--density DPI] [--home DIR] | density-for W H | recommended-density [HOME] | "
+            "ensure-props [--density DPI] [--home DIR] | density-for W H | recommended-density [HOME] | font-scale [HOME] | "
             "disabled-list | tune-plan [SETTINGS] | night-mode [SETTINGS]",
             file=sys.stderr,
         )
@@ -2651,6 +2667,9 @@ def _cli(argv):
             return 0
         except ValueError:
             return 64
+    if cmd == "font-scale":
+        print(f"{recommended_font_scale(argv[2] if len(argv) > 2 else None):.2f}")
+        return 0
     if cmd == "recommended-density":
         home = argv[2] if len(argv) > 2 else None
         print(recommended_density(home))
