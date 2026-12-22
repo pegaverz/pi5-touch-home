@@ -824,11 +824,13 @@ def read_text(path):
 
 
 def load_json(path, default):
+    """JSON-fájl, vagy default, ha hiányzik, sérült, vagy más szerkezetű a vártnál."""
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except (OSError, ValueError):
         return default
+    return data if isinstance(data, dict if default is None else type(default)) else default
 
 
 def save_json(path, data):

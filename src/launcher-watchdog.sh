@@ -110,7 +110,11 @@ read_crashes() {
 
 write_crashes() {
     local tmp="$CRASH_FILE.tmp.$$"
-    printf '%s\n' "$1" > "$tmp" 2>/dev/null && mv -f "$tmp" "$CRASH_FILE" 2>/dev/null || true
+    if printf '%s\n' "$1" 2>/dev/null > "$tmp" && mv -f "$tmp" "$CRASH_FILE" 2>/dev/null; then return 0; fi
+    rm -f "$tmp" 2>/dev/null
+    # Tele lemezen írni nem lehet, törölni igen: a hiányzó számláló 0-nak számít
+    if [ "$1" = 0 ]; then rm -f "$CRASH_FILE" 2>/dev/null; fi
+    return 0
 }
 
 log_err() {

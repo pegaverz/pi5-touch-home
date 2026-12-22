@@ -152,7 +152,10 @@ def load_config(path=None):
     cfg = dict(DEFAULTS)
     try:
         with open(p, encoding="utf-8") as f:
-            cfg.update(json.load(f))
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("a gyökérelem nem objektum")
+        cfg.update(data)
     except FileNotFoundError:
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)

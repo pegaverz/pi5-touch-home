@@ -130,14 +130,20 @@ def save(path, data):
 
 
 def write(path, text, mode=0o644):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    """Generált fájl kiírása, ha változott. Tele lemeznél a régi fájl marad, hiba nélkül:
+    a felületnek akkor is el kell indulnia."""
     try:
         with open(path, encoding="utf-8") as f:
             if f.read() == text:
                 return False
-    except OSError:
+    except (OSError, ValueError):
         pass
-    _atomic_write(path, text, mode)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _atomic_write(path, text, mode)
+    except OSError as e:
+        log(f"nem írható: {path}: {e}")
+        return False
     return True
 
 
@@ -152,8 +158,13 @@ def run(cmd, timeout=10):
 
 def state():
     s = load(STATE, {})
-    s.setdefault("mode", DEFAULT_MODE)
-    s.setdefault("scale_factor", 1.0)
+    if not isinstance(s, dict):
+        s = {}
+    if not isinstance(s.get("mode"), str):
+        s["mode"] = DEFAULT_MODE
+    f = s.get("scale_factor")
+    if isinstance(f, bool) or not isinstance(f, (int, float)) or not 0.5 <= f <= 2.0:
+        s["scale_factor"] = 1.0
     return s
 
 
@@ -712,7 +723,10 @@ def generate(s, factor, width=None, height=None):
 
     write(ENV_FILE, f"XCURSOR_SIZE={px(CURSOR_BASE, s)}\nPTH_UI_SCALE={s}\n")
     st["scale"] = s
-    save(STATE, st)
+    try:
+        save(STATE, st)
+    except OSError as e:
+        log(f"nem írható: {STATE}: {e}")
     return changed
 
 

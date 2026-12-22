@@ -10,6 +10,7 @@ háttér-, téma- vagy felbontásváltáskor egyszer elkészíti és gyorsítót
 import hashlib
 import importlib.util
 import os
+import sys
 import tempfile
 
 try:
@@ -428,8 +429,13 @@ def thumbnail_path(spec, width=256, height=144, cache_root=None, pic_root=None):
                 img = _render_builtin_pil(BUILTIN_MAP[DEFAULT_WALLPAPER], w, h)
         else:
             img = _render_builtin_pil(payload, w, h)
-        _atomic_write_png(img, dest)
-        return dest
-    b_spec = payload if kind == "builtin" else BUILTIN_MAP[DEFAULT_WALLPAPER]
-    _atomic_write_surface(_render_builtin_cairo(b_spec, w, h), dest)
+        write, arg = _atomic_write_png, img
+    else:
+        b_spec = payload if kind == "builtin" else BUILTIN_MAP[DEFAULT_WALLPAPER]
+        write, arg = _atomic_write_surface, _render_builtin_cairo(b_spec, w, h)
+    try:
+        write(arg, dest)
+    except Exception as e:  # OSError vagy cairo.Error
+        # Tele lemez: üres előnézet, de a Beállítások és a Kezdőlap felépül
+        sys.stderr.write(f"háttérkép-előnézet nem írható: {e}\n")
     return dest
