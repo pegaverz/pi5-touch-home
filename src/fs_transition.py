@@ -15,7 +15,6 @@ nélkül) elkapja, majd egy `gtk4-layer-shell` (`Layer.OVERLAY`) rétegen:
   - Biztonsági időkorlát (`2,5 mp`): a takaróréteg SOHA nem maradhat kint.
 """
 import os
-import time
 
 import design as pth_design
 import toplevels as pth_toplevels

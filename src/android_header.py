@@ -16,6 +16,7 @@ nem látszik ki alóla a Kezdőlap.
 """
 import os
 import threading
+import time
 
 import android as pth_android
 import design as pth_design

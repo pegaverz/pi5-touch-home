@@ -769,7 +769,14 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
             f"[08b-app-fs] fullscreen_watch állapot olvasható: {fs_state}",
         )
         # Élő hálózati és YouTube-videó alapú app-általi FS-ellenőrzés csak ha a konténer online
-        ok_net, _net_out = _run(["sudo", "-n", "/opt/pi5-touch-home/pi5-touch-home-root", "waydroid-net-check"], 8.0)
+        try:
+            _nr = subprocess.run(
+                ["sudo", "-n", "/opt/pi5-touch-home/pi5-touch-home-root", "waydroid-net-check"],
+                capture_output=True, text=True, timeout=8.0, check=False,
+            )
+            ok_net = _nr.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok_net = False
         if not ok_net:
             skip("[08b-app-fs] Android hálózat nem elérhető az app-általi teljes képernyő próbához")
         else:
