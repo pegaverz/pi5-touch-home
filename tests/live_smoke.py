@@ -20,6 +20,9 @@ import subprocess
 import sys
 import time
 
+# SSH-ból indítva hiányzik; nélküle a Chromium X11-et keres és azonnal kilép
+os.environ.setdefault("XDG_SESSION_TYPE", "wayland")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src") if os.path.isdir(os.path.join(HERE, "src")) else os.path.abspath(
     os.path.join(HERE, "..", "src")
@@ -504,17 +507,17 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     if os.path.isfile(desktop_p):
         subprocess.Popen(["gio", "launch", desktop_p],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(2.5)
-        _osk_set(True)
-        time.sleep(0.55)
+        time.sleep(4.0)
+        subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+        time.sleep(1.0)
         ws = {w.get("app_id"): w for w in toplevels.list_windows()}
         pw = next((w for aid, w in ws.items() if "youtube" in (aid or "").lower() and not w.get("minimized")), None)
-        if pw:
+        if check(pw is not None, "[kb-ytm] a PWA ablaka megnyílt"):
             sz = toplevels.query_toplevel_size(app_id=pw["app_id"], timeout=1.0)
             check(sz is not None and sz[1] <= sh - dock_h - 300,
                   f"[kb-ytm] a PWA átméreteződik a billentyűzet fölé (sz={sz})")
-        _osk_set(False)
-        time.sleep(0.55)
+        subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+        time.sleep(1.0)
         ws2 = {w.get("app_id"): w for w in toplevels.list_windows()}
         pw2 = next((w for aid, w in ws2.items() if "youtube" in (aid or "").lower() and not w.get("minimized")), None)
         if pw2:
