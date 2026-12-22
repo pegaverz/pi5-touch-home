@@ -18,7 +18,6 @@ from test_wifi_powersave import _extract_fn
 
 import display
 import safe_mode
-import speaker
 import wallpaper
 
 needs_bash = unittest.skipUnless(_helpers.find_bash(), "nincs használható bash")
@@ -86,7 +85,9 @@ class TestStartupSurvives(_Tmp):
         self.assertEqual(load_json(p, None), {"b": 2})
         self.assertEqual(load_json(p, []), [])
 
+    @unittest.skipUnless(hasattr(os, "getuid"), "a speaker.py csak POSIX-on tölthető be")
     def test_speaker_config_ignores_wrong_shape(self):
+        import speaker
         p = os.path.join(self.dir, "speaker.json")
         for txt in ("5", "null", "[1]"):
             _write(p, txt)
