@@ -35,8 +35,15 @@ MARKER = b"__PTH_OK__"
 # Teljes képernyő figyelés: sűrűbb lekérdezés csak amíg előtérbeli Android-app figyelője kapcsolódik
 FS_POLL_S = 0.25
 FS_QUERY_TIMEOUT_S = 2.0
-FS_QUERY = ("dumpsys window displays 2>/dev/null | "
-            "grep -E 'cur=|mCurrentFocus=|mTopIsFullscreen=|mForceShowSystemBars=|mTopFullscreenOpaqueWindowState='")
+FS_QUERY = (
+    "cur=\"$(dumpsys window displays 2>/dev/null | "
+    "grep -E 'cur=|mCurrentFocus=|mForceShowSystemBars=|mTopIsFullscreen=|mTopFullscreenOpaqueWindowState=' | head -n 12)\"; "
+    "printf '%s\\n' \"$cur\"; "
+    "tw=\"$(printf '%s\\n' \"$cur\" | sed -n 's/.*mTopFullscreenOpaqueWindowState=Window{\\([0-9a-fA-F]*\\) .*/\\1/p' | head -n 1)\"; "
+    "[ -n \"$tw\" ] && dumpsys window windows 2>/dev/null | "
+    "awk -v w=\"Window{\"\"$tw\"\" \" 'index($0,w){f=1;n=0} f{print; n++; if(n>14) exit}' | "
+    "grep -E 'fl=|vsysui=|requestedVisib|mForceShowSystemBars'"
+)
 DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
                "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
 DRAWN_QUERY_TIMEOUT_S = 1.5
@@ -211,25 +218,52 @@ def is_ignored_focus_pkg(pkg):
     return any(part in p for part in _IGNORED_FOCUS_PARTS)
 
 
+_ATTR_FL_RE = re.compile(r"^\s*fl=(.+)$", re.M)
+_ATTR_VSYSUI_RE = re.compile(r"^\s*vsysui=(.+)$", re.M)
+_ATTR_REQ_VIS_RE = re.compile(r"requestedVisibilities=([^\n]+)")
+_FS_TOKEN_RE = re.compile(r"(?<![A-Z_])(?:FULLSCREEN|HIDE_NAVIGATION)\b")
+_FL_FS_TOKEN_RE = re.compile(r"(?<![A-Z_])FULLSCREEN\b")
+
+
 def parse_fullscreen(text):
     """A dumpsys kimenetéből: True = az előtérbeli app elrejtette a rendszersávokat
-    (teljes képernyő), False = nem, None = nem állapítható meg (ismeretlen formátum).
+    (valódi teljes képernyő / immerzív mód), False = nem, None = nem állapítható meg.
 
-    Android 10+ (DisplayPolicy): mTopIsFullscreen = a legfelső teljes ablak nem kéri a
-    státuszsávot; ha a rendszer kényszeríti a sávokat (mForceShowSystemBars=true, pl.
-    többablakos mód), az nem teljes képernyő."""
+    Waydroidon a `policy_control=immersive.full=*` és a státuszsáv hiánya miatt az
+    `mTopIsFullscreen` hamisan `true` lehet (Play Áruház, Beállítások, Chrome, YouTube
+    kezdőlap Shorts után). Ezért ha a legfelső ablak `fl=` / `vsysui=` /
+    `requestedVisibilities=` attribútumai jelen vannak, azokból döntünk:
+      - `fl=` tartalmaz valódi `FULLSCREEN` flaget (nem `LAYOUT_FULLSCREEN`), vagy
+      - `vsysui=` tartalmaz valódi `FULLSCREEN` vagy `HIDE_NAVIGATION` flaget
+        (nem `LAYOUT_FULLSCREEN` / `LAYOUT_HIDE_NAVIGATION`), vagy
+      - `requestedVisibilities=` tartalmaz `-statusBars` vagy `-navigationBars` tokent.
+    Régi (csak `mTopIsFullscreen=`) kimenetnél visszafelé kompatibilis fallback marad.
+    """
     if isinstance(text, bytes):
         text = text.decode("utf-8", errors="replace")
     t = str(text or "")
-    m = _FS_RE.search(t)
-    if not m:
-        return None
-    if m.group(1) != "true":
-        return False
     f = _FORCE_RE.search(t)
     if f and f.group(1) == "true":
         return False
-    return True
+
+    m_fl = _ATTR_FL_RE.search(t)
+    m_vs = _ATTR_VSYSUI_RE.search(t)
+    m_rv = _ATTR_REQ_VIS_RE.search(t)
+    if m_fl or m_vs or m_rv:
+        if m_fl and _FL_FS_TOKEN_RE.search(m_fl.group(1)):
+            return True
+        if m_vs and _FS_TOKEN_RE.search(m_vs.group(1)):
+            return True
+        if m_rv:
+            rv = m_rv.group(1)
+            if "-statusBars" in rv or "-navigationBars" in rv:
+                return True
+        return False
+
+    m = _FS_RE.search(t)
+    if not m:
+        return None
+    return m.group(1) == "true"
 
 
 def parse_fullscreen_info(text):

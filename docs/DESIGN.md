@@ -688,8 +688,9 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   álló / fekvő szabályukat kapják.
 - **Valódi teljes képernyő (`src/fullscreen_watch.py`, `src/fs_transition.py`):** az elöl lévő Android-app immerzív módját
   (pl. YouTube-videó) a root segéd `waydroid-fswatch` alparancsa figyeli. A meglévő tartós
-  `lxc-attach` csatornán `0,25 mp`-enként `dumpsys window displays` fut (`mTopIsFullscreen`,
-  `mForceShowSystemBars`, `mCurrentFocus`, `cur=WxH`), és csak változáskor küld sort (`pkg=` tokennel). A figyelő erre `zwlr_foreign_toplevel`
+  `lxc-attach` csatornán `0,25 mp`-enként lekérdezi a legfelső ablak valódi attribútumait
+  (`fl=` `FULLSCREEN`, `vsysui=` `FULLSCREEN` / `HIDE_NAVIGATION`, `requestedVisibilities=` `-statusBars` / `-navigationBars`,
+  nem a `LAYOUT_*` elrendezési flageket; `mCurrentFocus` csomaggal és `cur=WxH`-val), és csak változáskor küld sort (`pkg=` tokennel). (Az `mTopIsFullscreen` Waydroidban a `policy_control=immersive.full=*` miatt Play Áruházban, Beállításokban és Shorts után a YouTube kezdőlapján is hamisan `true` volt.) A figyelő erre `zwlr_foreign_toplevel`
   `set_fullscreen`-t hív: se fejléc, se alsó sáv, és az ablak nem méreteződik át, így nincs fekete
   sáv. Kilépéskor visszaállítja. A lekérdezés csak akkor fut, ha Android-ablak van elöl, alvó
   (fagyasztott) Androidot nem ébreszt, az eseményhurok pedig `select`-alapú (üresjáratban 0 tick

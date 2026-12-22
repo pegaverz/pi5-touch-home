@@ -13,48 +13,68 @@ import fs_transition
 import fullscreen_watch
 import waydroid_input
 
-# Valódi Pi-ről (Waydroid MAINLINE) mentett dumpsys window displays részletek (személyes adat nélkül)
+# Valódi Pi-ről (Waydroid MAINLINE) mentett dumpsys részletek (személyes adat nélkül)
 DUMPSYS_YT_HOME = """
   Display: mDisplayId=0 (organized)
     init=1280x620 165dpi mMinSizeOfResizeableTaskDp=220 cur=1280x620 app=1280x620 rng=620x620-1280x1280
-  overrideConfig={1.0 ?mcc?mnc [hu_HU] ldltr sw601dp w1241dp h601dp 165dpi lrg long land night finger qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1280, 620) mAppBounds=Rect(0, 0 - 1280, 620) mMaxBounds=Rect(0, 0 - 1280, 620) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.133 fontWeightAdjustment=0}
-    mTopFullscreenOpaqueWindowState=Window{29c2e54 u0 com.google.android.youtube/com.google.android.youtube.app.honeycomb.Shell$HomeActivity}
+    mTopFullscreenOpaqueWindowState=Window{28eb88e u0 com.google.android.youtube/com.google.android.youtube.app.honeycomb.Shell$HomeActivity}
     mTopIsFullscreen=false
+      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      vsysui=LAYOUT_STABLE LAYOUT_HIDE_NAVIGATION LAYOUT_FULLSCREEN IMMERSIVE_STICKY LIGHT_STATUS_BAR LIGHT_NAVIGATION_BAR
+"""
+
+DUMPSYS_YT_HOME_STUCK_TRUE = """
+  Display: mDisplayId=0 (organized)
+    init=1280x620 165dpi cur=1280x620 app=1280x620
+    mTopFullscreenOpaqueWindowState=Window{28eb88e u0 com.google.android.youtube/com.google.android.youtube.app.honeycomb.Shell$HomeActivity}
+    mTopIsFullscreen=true
+      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      vsysui=LAYOUT_STABLE LAYOUT_HIDE_NAVIGATION LAYOUT_FULLSCREEN IMMERSIVE_STICKY LIGHT_STATUS_BAR LIGHT_NAVIGATION_BAR
 """
 
 DUMPSYS_YT_FULLSCREEN = """
   Display: mDisplayId=0 (organized)
     init=1280x720 165dpi mMinSizeOfResizeableTaskDp=220 cur=1280x720 app=1280x720 rng=720x720-1280x1280
-    mTopFullscreenOpaqueWindowState=Window{29c2e54 u0 com.google.android.youtube/com.google.android.youtube.app.honeycomb.Shell$HomeActivity}
+    mTopFullscreenOpaqueWindowState=Window{28eb88e u0 com.google.android.youtube/com.google.android.youtube.app.honeycomb.Shell$HomeActivity}
     mTopIsFullscreen=true
+      fl=KEEP_SCREEN_ON LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      vsysui=LOW_PROFILE HIDE_NAVIGATION FULLSCREEN LAYOUT_STABLE LAYOUT_HIDE_NAVIGATION LAYOUT_FULLSCREEN IMMERSIVE_STICKY LIGHT_NAVIGATION_BAR
 """
 
 DUMPSYS_YT_FULLSCREEN_BEFORE_RESIZE = """
   Display: mDisplayId=0 (organized)
     init=1280x620 165dpi mMinSizeOfResizeableTaskDp=220 cur=1280x620 app=1280x620 rng=620x620-1280x1280
-    mTopFullscreenOpaqueWindowState=Window{29c2e54 u0 com.google.android.youtube/com.google.android.youtube.app.honeycomb.Shell$HomeActivity}
+    mTopFullscreenOpaqueWindowState=Window{28eb88e u0 com.google.android.youtube/com.google.android.youtube.app.honeycomb.Shell$HomeActivity}
     mTopIsFullscreen=true
+      fl=KEEP_SCREEN_ON LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      vsysui=LOW_PROFILE HIDE_NAVIGATION FULLSCREEN LAYOUT_STABLE LAYOUT_HIDE_NAVIGATION LAYOUT_FULLSCREEN IMMERSIVE_STICKY LIGHT_NAVIGATION_BAR
 """
 
 DUMPSYS_VENDING_INIT = """
   Display: mDisplayId=0 (organized)
     init=1280x620 165dpi mMinSizeOfResizeableTaskDp=220 cur=1280x620 app=1280x620 rng=620x620-1280x1280
-    mTopFullscreenOpaqueWindowState=Window{6b7e0ff u0 com.android.vending/com.android.vending.AssetBrowserActivity}
+    mTopFullscreenOpaqueWindowState=Window{bcc5480 u0 com.android.vending/com.android.vending.AssetBrowserActivity}
     mTopIsFullscreen=true
+      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH DRAWS_SYSTEM_BAR_BACKGROUNDS
+      vsysui=LAYOUT_STABLE
 """
 
 DUMPSYS_SETTINGS_INIT = """
   Display: mDisplayId=0 (organized)
     init=1280x620 165dpi mMinSizeOfResizeableTaskDp=220 cur=1280x620 app=1280x620 rng=620x620-1280x1280
-    mTopFullscreenOpaqueWindowState=Window{b50d113 u0 com.android.settings/com.android.settings.Settings$NetworkDashboardActivity}
+    mTopFullscreenOpaqueWindowState=Window{99d01dd u0 com.android.settings/com.android.settings.Settings$NetworkDashboardActivity}
     mTopIsFullscreen=true
+      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      vsysui=LAYOUT_STABLE LAYOUT_FULLSCREEN LIGHT_STATUS_BAR LIGHT_NAVIGATION_BAR
 """
 
 DUMPSYS_CHROME_FIRSTRUN = """
   Display: mDisplayId=0 (organized)
     init=1280x620 165dpi mMinSizeOfResizeableTaskDp=220 cur=1280x620 app=1280x620 rng=620x620-1280x1280
-    mTopFullscreenOpaqueWindowState=Window{b775cfe u0 com.android.chrome/org.chromium.chrome.browser.firstrun.FirstRunActivity}
+    mTopFullscreenOpaqueWindowState=Window{f64b1a2 u0 com.android.chrome/org.chromium.chrome.browser.firstrun.FirstRunActivity}
     mTopIsFullscreen=true
+      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      vsysui=LAYOUT_STABLE LIGHT_STATUS_BAR LIGHT_NAVIGATION_BAR
 """
 
 DUMPSYS_KEYBOARD_FOCUS = """
@@ -91,16 +111,29 @@ class TestDumpsysParsing(unittest.TestCase):
 
     def test_vending_settings_chrome_parse_pkg(self):
         v = waydroid_input.parse_fullscreen_info(DUMPSYS_VENDING_INIT)
-        self.assertIs(v["fs"], True)
+        self.assertIs(v["fs"], False)
         self.assertEqual(v["pkg"], "com.android.vending")
 
         s = waydroid_input.parse_fullscreen_info(DUMPSYS_SETTINGS_INIT)
-        self.assertIs(s["fs"], True)
+        self.assertIs(s["fs"], False)
         self.assertEqual(s["pkg"], "com.android.settings")
 
         c = waydroid_input.parse_fullscreen_info(DUMPSYS_CHROME_FIRSTRUN)
-        self.assertIs(c["fs"], True)
+        self.assertIs(c["fs"], False)
         self.assertEqual(c["pkg"], "com.android.chrome")
+
+        # Shorts utáni beragadt mTopIsFullscreen=true sem téveszt meg!
+        stuck = waydroid_input.parse_fullscreen_info(DUMPSYS_YT_HOME_STUCK_TRUE)
+        self.assertIs(stuck["fs"], False)
+        self.assertEqual(stuck["pkg"], "com.google.android.youtube")
+
+        # requestedVisibilities és FLAG_FULLSCREEN támogatás
+        fl_dump = "      fl=FULLSCREEN LAYOUT_IN_SCREEN\n"
+        self.assertIs(waydroid_input.parse_fullscreen(fl_dump), True)
+        rv_dump = "      requestedVisibilities=-statusBars -navigationBars\n"
+        self.assertIs(waydroid_input.parse_fullscreen(rv_dump), True)
+        rv_vis = "      requestedVisibilities=+statusBars +navigationBars\n"
+        self.assertIs(waydroid_input.parse_fullscreen(rv_vis), False)
 
     def test_keyboard_focus_returns_unknown_fs(self):
         kb = waydroid_input.parse_fullscreen_info(DUMPSYS_KEYBOARD_FOCUS)
