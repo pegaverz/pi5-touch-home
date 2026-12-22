@@ -132,6 +132,8 @@ MOTION = {
     "press": 90,          # gombnyomás-effekt (enyhe zsugorodás/kiemelés)
     "splash_in": 150,     # Android indítókép beúszása
     "splash_fade": 180,   # Android indítókép elhalványulása
+    "fs_transition": 280, # Teljes képernyő be-/kilépés mozgásanimáció (250–300 ms)
+    "fs_fade": 140,       # Teljes képernyő áttűnés az élő videóba / sávok közé
     "app_exit": 200,      # Alkalmazás kilépési takaróréteg zsugorodása és elhalványulása
 }
 
