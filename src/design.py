@@ -1122,12 +1122,12 @@ window:not(.no-anim) .ds switch.ds-switch slider {{
 
 /* Appváltó nyitás, zárás és kártya-bezárás */
 @keyframes ds-switcher-in {{
-  from {{ opacity: 0; transform: translateY(22px) scale(0.98); }}
-  to {{ opacity: 1; transform: translateY(0) scale(1); }}
+  from {{ opacity: 0; transform: translateY(22px); }}
+  to {{ opacity: 1; transform: translateY(0); }}
 }}
 @keyframes ds-switcher-out {{
-  from {{ opacity: 1; transform: translateY(0) scale(1); }}
-  to {{ opacity: 0; transform: translateY(20px) scale(0.98); }}
+  from {{ opacity: 1; transform: translateY(0); }}
+  to {{ opacity: 0; transform: translateY(20px); }}
 }}
 @keyframes ds-card-out {{
   from {{ opacity: 1; transform: translateY(0) scale(1); }}

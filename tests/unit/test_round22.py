@@ -2,6 +2,7 @@
 import ast
 import ctypes
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 
 import _helpers
 
+import design
 import render_gl
 
 SMOKE = os.path.join(_helpers.REPO, "tests", "live_smoke.py")
@@ -32,6 +34,16 @@ class TestSwitcherCardsAreFreed(unittest.TestCase):
                 used = {n.id for n in ast.walk(h) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
                 self.assertFalse(used & {"card", "stack", "preview", "ask", "btns", "head", "x_btn"},
                                  f"{fn.name}, {h.lineno}. sor")
+
+
+    def test_open_and_close_do_not_scale_text(self):
+        """A GTK videokártyás rajzolója minden új nagyításhoz külön betűkészlet-másolatot tart meg."""
+        css = design.build_css(1.0, None)
+        for name in ("ds-switcher-in", "ds-switcher-out"):
+            m = re.search(r"@keyframes " + name + r" \{(.*?\})\s*\}", css, re.S)
+            self.assertIsNotNone(m, name)
+            self.assertIn("translateY", m.group(1))
+            self.assertNotIn("scale", m.group(1))
 
 
 class TestBigBlocks(unittest.TestCase):
