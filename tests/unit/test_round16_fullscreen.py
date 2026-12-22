@@ -240,6 +240,11 @@ class TestFullscreenDecideCases(unittest.TestCase):
                 })
                 orig_exit = nav.exit_fullscreen
                 orig_active = nav.active_toplevel_ex
+                orig_fs = nav.pth_fs
+                orig_tl = nav.pth_toplevels
+                import toplevels as _tl
+                nav.pth_fs = fullscreen_watch
+                nav.pth_toplevels = _tl
                 nav.active_toplevel_ex = lambda wlrctl_bin=None: (
                     "ok", "waydroid.com.google.android.youtube", "YouTube"
                 )
@@ -254,6 +259,8 @@ class TestFullscreenDecideCases(unittest.TestCase):
                 finally:
                     nav.exit_fullscreen = orig_exit
                     nav.active_toplevel_ex = orig_active
+                    nav.pth_fs = orig_fs
+                    nav.pth_toplevels = orig_tl
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)
