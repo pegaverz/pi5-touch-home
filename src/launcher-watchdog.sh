@@ -15,6 +15,7 @@ PLANNED_RESTART_FILE="${PTH_PLANNED_RESTART_FILE:-$CACHE/launcher-planned-restar
 ERR_LOG="${PTH_ERROR_LOG:-$CACHE/errors.log}"
 LAUNCHER_PY="${PTH_LAUNCHER_SCRIPT:-$APP/launcher.py}"
 SAFE_MODE_PY="${PTH_SAFE_MODE_SCRIPT:-$APP/safe_mode.py}"
+RENDER_PY="${PTH_RENDER_SCRIPT:-$APP/render_gl.py}"
 PY="${PYTHON:-python3}"
 STABLE_SEC="${PTH_WATCHDOG_STABLE_SEC:-5}"
 MAX_FAILS="${PTH_WATCHDOG_MAX_FAILS:-3}"
@@ -146,6 +147,20 @@ mono_sec() {
     esac
 }
 
+# Belső hiba (nem Python-kivétel és nem kért leállítás) videokártyás rajzolásnál: a következő
+# indulás processzorral rajzol. 129/130/137/143 = HUP, INT, KILL, TERM: kívülről állították le.
+note_render_crash() {
+    local rc="$1" lost="$2"
+    case "$rc" in
+        129|130|137|143) [ "$lost" -eq 1 ] || return 0 ;;
+        *) [ "$rc" -gt 128 ] || [ "$lost" -eq 1 ] || return 0 ;;
+    esac
+    if "$PY" "$RENDER_PY" crashed "$rc" >/dev/null 2>&1; then
+        log_err "launcher-watchdog: összeomlás videokártyás rajzolás közben (rc=$rc), a következő indulás processzorral rajzol"
+    fi
+    return 0
+}
+
 run_once() {
     session_alive || return 0
     local crashes
@@ -161,6 +176,13 @@ run_once() {
             return 1
         fi
         return 1
+    fi
+
+    # A biztonságos mód előtti utolsó próba a biztosan működő, processzoros rajzolóval megy
+    if [ "$crashes" -gt 0 ] && [ "$((crashes + 1))" -ge "$MAX_FAILS" ]; then
+        export PTH_RENDER_CPU=1
+    else
+        unset PTH_RENDER_CPU
     fi
 
     local t0 t1 dt rc after err_fifo err_flag reader_pid="" wayland_lost=0 wait_i=0
@@ -206,6 +228,7 @@ run_once() {
             return 0
         fi
     fi
+    note_render_crash "$rc" "$wayland_lost"
     after="$(read_crashes)"
     if [ "$wayland_lost" -eq 0 ] && { [ "$rc" -eq 143 ] || [ "$rc" -eq 0 ]; }; then
         if consume_planned_restart; then

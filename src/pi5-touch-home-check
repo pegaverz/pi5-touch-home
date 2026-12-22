@@ -154,6 +154,7 @@ REQ_FILES=(
     "$APP/post_update.py"
     "$APP/vnc_guard.py"
     "$APP/perf.py"
+    "$APP/render_gl.py"
     "$APP/settings_frame.py"
     "$APP/netops.py"
     "$APP/settings_net.py"

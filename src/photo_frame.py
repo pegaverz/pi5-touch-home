@@ -33,7 +33,8 @@ TRANSITION_S = 1.2
 FADE_IN_S = 0.7
 FADE_OUT_S = 0.2
 ZOOM_MAX = 1.06
-ZOOM_FPS_720P = 6
+ZOOM_FPS_720P = 6             # processzoros rajzolásnál
+ZOOM_FPS_GPU = 26             # videokártyával: a képernyőméret nem számít
 PREPARE_TIMEOUT_S = 25
 UPDATE_LOCK = "/run/pi5-touch-home-update.lock"
 
@@ -237,11 +238,13 @@ def zoom_range(seconds):
     return (ZOOM_MAX - 1.0) * min(1.0, max(1.0, seconds) / 30.0)
 
 
-def zoom_fps(w, h, seconds):
-    """Képkocka/mp: egy lépés a kép szélén kb. 0,1 képpont, de legfeljebb annyi, hogy a Pi egy
-    magjának 15%-a alatt maradjon (a GTK itt processzorral rajzol, a költség a területtel nő)."""
-    cap = max(3, round(ZOOM_FPS_720P * 1280 * 720 / max(1, w * h)))
+def zoom_fps(w, h, seconds, gpu=False):
+    """Képkocka/mp, hogy a rajzolás a Pi egy magjának 15%-a alatt maradjon. Processzorral egy
+    lépés a kép szélén kb. 0,1 képpont, és a költség a területtel nő; videokártyával 0,05."""
     speed = w / 2 * zoom_range(seconds) / max(1.0, seconds)
+    if gpu:
+        return max(1, min(ZOOM_FPS_GPU, round(speed / 0.05)))
+    cap = max(3, round(ZOOM_FPS_720P * 1280 * 720 / max(1, w * h)))
     return max(1, min(cap, round(speed / 0.1)))
 
 

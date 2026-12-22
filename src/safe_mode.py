@@ -129,8 +129,10 @@ class _StubStack:
 
 def main(argv=None):
     """Elindítja a biztonságos módú GTK4 ablakot."""
-    os.environ.setdefault("GSK_RENDERER", "ngl")
-    os.environ.setdefault("GDK_DISABLE", "vulkan")
+    # Itt mindig a biztosan működő, processzoros rajzoló kell. A render_gl.py hiánya vagy hibája
+    # sem akadályozhatja a Biztonságos módot, ezért ez nem onnan jön.
+    os.environ["GSK_RENDERER"] = "cairo"
+    os.environ["GDK_DISABLE"] = "vulkan,gl"
     import gi
 
     gi.require_version("Gtk", "4.0")

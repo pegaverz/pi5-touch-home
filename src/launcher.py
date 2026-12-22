@@ -61,13 +61,14 @@ def log_exception(exc_type, exc, tb):
 sys.excepthook = log_exception
 threading.excepthook = lambda a: log_exception(a.exc_type, a.exc_value, a.exc_traceback)
 
-# Pi 5 (v3d) + GTK 4.18 (Debian 13 trixie): az alapértelmezett (vulkan) lassan indul
-# és görgetéskor összekeveri az ikonokat; GTK 4.18-ban a modern OpenGL-renderelő neve "ngl"
-# (GTK 4.24-től "gl"). A GDK_DISABLE=vulkan elkerüli a felesleges Vulkan-próbálkozást.
-os.environ.setdefault("GSK_RENDERER", "ngl")
-os.environ.setdefault("GDK_DISABLE", "vulkan")
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import render_gl as pth_render_gl  # noqa: E402
+
+# Pi 5 (v3d) + GTK 4.18 (Debian 13 trixie): az alapértelmezett (vulkan) lassan indul
+# és görgetéskor összekeveri az ikonokat, ezért OpenGL-lel ("ngl") rajzolunk; ha az nem
+# használható, processzorral. A GTK betöltése előtt kell beállítani.
+pth_render_gl.setup()
+
 import android as pth_android  # noqa: E402
 import android_sleep as pth_android_sleep  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
@@ -1948,6 +1949,8 @@ class Launcher(Gtk.Application):
 
             self.win.add_tick_callback(_on_first_frame)
         test = bool(os.environ.get("PTH_TEST"))
+        GLib.timeout_add(1500, lambda: (
+            pth_render_gl.report(self.win, pth_event_log.log_event), False)[1])
         if not test:
             GLib.idle_add(self._boot_mark, priority=GLib.PRIORITY_LOW)
             GLib.timeout_add_seconds(5, self._mark_stable)

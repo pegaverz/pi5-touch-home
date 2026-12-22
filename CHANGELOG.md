@@ -16,6 +16,7 @@
 - **Beállítások app fölött:** a gyorsbeállítások csempéjének hosszú nyomására a Beállítások látszik, nem az app mögött nyílik meg.
 - **Billentyűzet a Normáltól eltérő méreteknél:** az ablak pontosan a billentyűzet fölé fér, nem marad rés és nem takar bele.
 - **Saját fotók a háttérképek között:** a `Könyvtár/Képek` mappa képei is megjelennek.
+- **A Kezdőlapot a videokártya rajzolja:** simábbak az animációk, és kevesebbet dolgozik a processzor; a képkeret lassú nagyítása is folyamatosabb. Ha a videokártyás rajzolás hibázik, a Kezdőlap magától visszavált a régire.
 
 ---
 

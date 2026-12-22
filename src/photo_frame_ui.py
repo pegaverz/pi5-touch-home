@@ -11,6 +11,7 @@ import android_sleep as pth_android_sleep
 import event_log as pth_event_log
 import idle_watch as pth_idle_watch
 import photo_frame as core
+import render_gl as pth_render_gl
 import toplevels as pth_toplevels
 import waybar_nav as pth_waybar_nav
 
@@ -387,7 +388,7 @@ class FrameView:
         self._zoom_stop()
         if self.canvas.cur.kind != "zoom":
             return
-        fps = core.zoom_fps(*self.size, self.interval)
+        fps = core.zoom_fps(*self.size, self.interval, gpu=pth_render_gl.is_gpu())
 
         def beat():
             self.stats["frames"] += 1
