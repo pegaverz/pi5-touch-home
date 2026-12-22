@@ -1,26 +1,26 @@
 # Változásnapló
 
-## v0.5.2 (tervezet)
+## v0.5.2 – 2026-12-22
 
-### Javítások
-- **Fix kijelzőméretű Android (összeomlás-mentes teljes képernyő):** a `persist.waydroid.width` és `persist.waydroid.height` rögzíti az Android kijelzőméretét (alapból `1280×720`, `(0,0)`), így a `hwcomposer` soha nem méretezi át az ablakot és nem vált ki hotplugot vagy SurfaceFlinger `SIGSEGV`-t. A `qemu.hw.mainkeys=0`, az üres `policy_control` és a `cmd overlay fabricate` valódi Android rendszersávokat ad pontosan a mi fejlécünk (`44 px`) és alsó sávunk (`56 px`) alá; az előnézetképekről automatikusan levágódnak. Felbontásváltáskor az Android mérete csak leállított konténer mellett módosul, majd szükség esetén szabályosan újraindul; a grafikus összeomlás elleni önjavítás egyszeri, időzáras („Az Android újraindul…”).
-- **Android teljes képernyő követés és gyorsaság:** valódi ablak-attribútum alapú felismerés (`fl=` `FULLSCREEN`, `vsysui=` `FULLSCREEN`/`HIDE_NAVIGATION`, `requestedVisibilities=` `-statusBars`/`-navigationBars`, a `LAYOUT_*` jelzők kizárásával). A zár alatt érkező valódi `fs=1` kérés többé nem vész el (a zár lejártakor új sor nélkül is belép, ha ugyanaz az app még teljes képernyős és nem léptek ki kézzel).
-- **Egyetlen Vissza gomb:** teljes képernyős Android-appnál a Vissza előbb elküldi a `KEYCODE_BACK`-et az appnak, és `1,8 mp`-ig vár (lassú appnál nem jelöli hamisan kézi kilépésnek).
-- **Sima, valódi ikonos sáv-csúsztatás (250 ms):** teljes képernyős pillanatkép és átméretezés nélkül csak a valódi fejléc- és dokk-csík csúszik ki felfelé/lefelé (kilépéskor vissza a még teljes képernyős élő videó fölé, villanás nélkül). Kikapcsolt animációnál azonnali, a biztonsági időkorlát pedig a takarás tényleges eltűnéséig él.
-- **Az indítókép időben eltűnik:** az Android-appok „Betöltés…” képe a valódi, teljes kijelzőméretű ablakra vár (eddig csak a 15–40 mp-es időkorlátnál tűnt el), teljes képernyőben maradt ablaknál is.
-- **Megbízható be- és kilépés:** a csúszás közben megnyomott Ház, Lerakás, Appváltó vagy új indítás után is a helyes végállapot áll be; a figyelő a váltás után egyszer ellenőrzi és szükség esetén javítja az ablakot (a kézi ⛶ váltást nem írja felül). A csúszás csak az ablak váltása után, nyugodt képkockákkal indul, a fejléc pedig mindig az elöl lévő app nevét mutatja.
-- **Biztonságos felbontás-próba:** a visszaállító őr közvetlenül a módváltás után indul, a próba nem nyúl az Androidhoz; az új mérete a „Megtartom” után, háttérben áll be. Az Android és a visszaállító őr saját systemd-hatókörben fut, így a Kezdőlap újraindulása nem állítja le őket.
-- **Újranyitott Android-app:** bezárás és újranyitás után mindig az élő ablak kerül elő (eddig egy régi, már halott ablak is előjöhetett); a teljes képernyő figyelője leállító jelre azonnal kilép.
-- **Gyorsabban eltűnő billentyűzet:** böngészőben az ablak visszaállítása már a mező elhagyásakor elindul a billentyűzet takarásában; az árnyékkeretes ablakok is visszakapják a teljes méretüket.
-- **Linux-frissítés sávja:** az apt valódi haladását mutatja (letöltés, majd telepítés), visszafelé nem ugrik, a végén „Kész, a gép újraindul…”.
-- **Kezdőlap nagyított felületméretnél:** 720p-n 1,15×–1,25× méretnél is teljesen kifér a dokk, 1–12 csempével.
-- **Megmaradó rendszernapló:** újraindítás után is megvan (legfeljebb 200 MB, 1 hónap), a hibanapló mentése az előző indítás hibáit is tartalmazza.
-- **Mindig látható „Megtartod?” kérdés:** felbontás-próbakor az elöl lévő app sem takarja el.
-- **Valós memóriaadat az Appváltóban:** a folyamatok közös memóriája csak egyszer számít; becslésnél „kb.” áll a szám előtt.
-- **Bezárás gomb az alsó sávon:** fókusz nélkül is kint marad, amíg app látszik (pl. felbontásváltás után), és ugyanazt a legfelső ablakot zárja be, amelynek a nevét a fejléc mutatja; a fejléc nem mutat többé régi appnevet.
-- **Az appok túlélik a Kezdőlap újraindulását:** a Chromium, a webappok és a többi Linux-app saját systemd-hatókörben indul.
-- **Működő Chromium-előtöltés:** a háttér-Chromium életben marad, az első megnyitás kb. 1,4 mp-cel gyorsabb; méretváltás után az utolsó ablak bezárásakor az új mérettel indul újra.
-- **Apróságok:** kikapcsolt animációnál is visszakapja az ablak a teljes méretét a billentyűzet után; helyes „A/Az” névelő az Android-csempék üzenetében.
+### Android
+- **Nem fagy le teljes képernyőre váltáskor:** az Android kijelzőmérete rögzített, így a váltás nem méretezi át, és nem omlik össze tőle a grafikája. Ha felbontást váltasz, az Android szükség esetén szabályosan újraindul az új mérettel.
+- **Az app teljes képernyőjét a rendszer is követi:** ha például egy videót teljes képernyőre teszel, a fejléc és az alsó sáv simán kicsúszik, kilépéskor visszacsúszik. A Vissza gomb előbb az appnak szól.
+- **A „Betöltés…” kép időben eltűnik:** amint az app ablaka megjelent, nem csak a 15–40 másodperces időkorlátnál.
+
+### Kijelző és billentyűzet
+- **Gyorsabban eltűnő billentyűzet:** az ablak már a mező elhagyásakor visszakapja a teljes méretét, kikapcsolt animációnál is.
+- **Biztonságosabb felbontásváltás:** a „Megtartod?” kérdés mindig látszik, a futó app sem takarja el, és válasz nélkül a régi felbontás a Kezdőlap újraindulása esetén is visszaáll.
+- **Kezdőlap nagyított felületméretnél:** 1280×720-on 1,25× méretig teljesen kifér a dokk, 1–12 csempével.
+
+### Appok és ablakok
+- **Megbízható bezárás gomb:** az alsó sáv X gombja addig látszik, amíg app van a képernyőn, és azt az ablakot zárja be, amelynek a nevét a fejléc mutatja.
+- **Az appok túlélik a Kezdőlap újraindulását:** a Chromium, a webappok, a többi Linux-app és az Android is tovább fut.
+- **Gyorsabban nyíló Chromium:** az első megnyitás kb. 1,4 másodperccel rövidebb. Ezért a Chromium az utolsó ablaka bezárása után is fut a háttérben, kb. 270 MB memóriával.
+- **Valós memóriaadat az Appváltóban:** a közösen használt memória csak egyszer számít; becslésnél „kb.” áll a szám előtt.
+
+### Rendszer
+- **Valódi haladás a Linux-frissítésnél:** a sáv a letöltést és a telepítést mutatja, és nem ugrik vissza.
+- **Megmaradó rendszernapló:** újraindítás után is megvan (legfeljebb 200 MB, 1 hónap), így a hibanapló mentésében az előző indítás hibái is benne vannak.
 
 ---
 
