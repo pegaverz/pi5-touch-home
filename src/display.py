@@ -770,12 +770,22 @@ def sync_android_density(async_if_stopped=False, restart_on_resize=False, width=
         import android as pth_android
         if run_fn is None and not pth_android.is_installed():
             return
-        want_w, want_h = (int(width), int(height)) if (width and height) else pth_android.window_dimensions()[:2]
-        want_dpi = int(pth_android.recommended_density())
+        if width and height:
+            want_w, want_h = int(width), int(height)
+            st_cur = state()
+            factor = float(st_cur.get("scale_factor") or 1.0)
+            s_target = round(want_w / 1920.0 * factor, 4)
+            bar_h_t = titlebar_height(s_target)
+            dock_h_t = max(1, round((pth_settings.DEFAULT_DOCK_H if pth_settings else 84) * s_target))
+            client_h_t = max(200, want_h - bar_h_t - dock_h_t)
+            want_dpi = int(pth_android.density_for_window(want_w, client_h_t))
+        else:
+            want_w, want_h = pth_android.window_dimensions()[:2]
+            want_dpi = int(pth_android.recommended_density())
     except Exception:
         if width and height:
             want_w, want_h = int(width), int(height)
-            want_dpi = 165
+            want_dpi = 248 if want_w >= 1900 else 165
         else:
             return
 
@@ -791,6 +801,10 @@ def sync_android_density(async_if_stopped=False, restart_on_resize=False, width=
         if was_running:
             if st_now == "FROZEN":
                 _run(["sudo", "-n", root_helper, "waydroid-unfreeze"], 15)
+            # A persist.waydroid.* tulajdonságokat az Android a /data/property/persistent_properties
+            # fájlban tárolja és induláskor felülírja velük a waydroid.prop-ot: leállítás előtt
+            # frissítjük őket a futó Androidon belül is!
+            _run(["sudo", "-n", root_helper, "android-display-prep", str(want_w), str(want_h)], 15)
             _run(["waydroid", "session", "stop"], 20)
             for _ in range(25):
                 rc_chk, out_chk, _ = _run(["sudo", "-n", root_helper, "waydroid-state"], 5)

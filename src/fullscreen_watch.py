@@ -441,6 +441,7 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
     pending_enter = False
     pending_app_id = ""
     pending_pkg = ""
+    auto_fs_aids = set()
     self_action_until = 0.0
     st = read_state(st_path)
     st.update({"auto": False, "android_fs": None, "pkg": ""})
@@ -577,11 +578,15 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                     app_changed = bool(front_aid and st.get("app_id") and front_aid != st.get("app_id"))
                     pkg_changed = bool(pkg_val and st.get("pkg") and pkg_val != st.get("pkg"))
                     if app_changed or pkg_changed:
-                        # Másik Android-app került előtérbe: ne szivárogjon át az előző fs állapota
+                        # Másik Android-app került előtérbe: ha az előző app automatikus
+                        # teljes képernyőn maradt és a visszatéréskor már nem FS, vegyük le róla.
+                        prev_aid = str(st.get("app_id") or "")
+                        if prev_aid and prev_aid != front_aid and st.get("auto"):
+                            auto_fs_aids.add(prev_aid)
                         _clear_pending()
                         st["android_fs"] = None
                         st["suppressed"] = False
-                        st["auto"] = bool(front.get("fullscreen"))
+                        st["auto"] = bool(front.get("fullscreen")) and (front_aid in auto_fs_aids)
                         st["app_id"] = front_aid
                         st["pkg"] = pkg_val
                         reconcile_pending = False
@@ -632,8 +637,10 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                         st["last_change_ts"] = time.time()
                         write_state(st, st_path)
                         if action == "enter":
+                            auto_fs_aids.add(st["app_id"])
                             ok = _enter(cli, front)
                         else:
+                            auto_fs_aids.discard(st["app_id"])
                             ok = _exit(cli, front)
                         self_action_until = _clock() + float(self_action_cooldown_s)
                         log(f"{action} {'ok' if ok else 'hiba'}: {st['app_id']}")

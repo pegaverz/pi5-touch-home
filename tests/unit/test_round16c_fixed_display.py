@@ -258,7 +258,12 @@ class TestDisplayResizeAndMigration(unittest.TestCase):
                 state_fn=lambda: "RUNNING",
                 spawn_fn=lambda cmd: spawned.append(cmd),
             )
-            self.assertEqual(cmds[0], ["waydroid", "session", "stop"])
+            self.assertTrue(any("android-display-prep" in c and "1920" in c and "1080" in c for c in cmds))
+            prep_idx = next(i for i, c in enumerate(cmds) if "android-display-prep" in c)
+            stop_idx = next(i for i, c in enumerate(cmds) if c == ["waydroid", "session", "stop"])
+            disp_idx = next(i for i, c in enumerate(cmds) if "android-display" in c)
+            self.assertLess(prep_idx, stop_idx)
+            self.assertLess(stop_idx, disp_idx)
             self.assertTrue(any("android-display" in c and "1920" in c and "1080" in c for c in cmds))
             self.assertEqual(spawned, [["waydroid", "session", "start"]])
 

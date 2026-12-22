@@ -1521,7 +1521,16 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
         as_user "$u" python3 "$APP_DIR/android.py" sync-desktops --home "$uh" --settings "$sf" >/dev/null 2>&1 || true
     fi
     install -d "$STATE"
-    android_bars_apply_inner "$bar_h" "$dock_h" >/dev/null 2>&1 || true
+    local _bar_try=0
+    while [ "$_bar_try" -lt 4 ]; do
+        android_bars_apply_inner "$bar_h" "$dock_h" >/dev/null 2>&1 || true
+        # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
+        if android_attach_sh 'cmd overlay list android 2>/dev/null | grep -q "\[x\] com.android.shell:pth_sb_h"' >/dev/null 2>&1; then
+            break
+        fi
+        _bar_try=$((_bar_try + 1))
+        sleep 1.5
+    done
     printf '%s %s\n' "$(date +%F)" "$target_dpi" > "$STATE/waydroid-tuned"
     # A Könyvtár csatolása és láthatóságának ellenőrzése az app nyitása előtt megtörténik;
     # a médiatár átnézése külön, háttérben fut (nem fogja a közös zárat és nem lassít).
@@ -3781,6 +3790,19 @@ PY
             ;;
     esac
     ;;
+android-display-prep)
+    [ "$#" -eq 3 ] || { echo "használat: pi5-touch-home-root android-display-prep W H" >&2; exit 64; }
+    ADP_W="$2"; ADP_H="$3"
+    [[ "$ADP_W" =~ ^[1-9][0-9]{2,3}$ ]] && [ "$ADP_W" -ge 320 ] && [ "$ADP_W" -le 7680 ] || { echo "érvénytelen szélesség: $ADP_W" >&2; exit 64; }
+    [[ "$ADP_H" =~ ^[1-9][0-9]{2,3}$ ]] && [ "$ADP_H" -ge 240 ] && [ "$ADP_H" -le 4320 ] || { echo "érvénytelen magasság: $ADP_H" >&2; exit 64; }
+    [ "$(android_lxc_state)" = "RUNNING" ] || exit 0
+    wd_lock 15 || exit 75
+    android_attach_sh "
+setprop persist.waydroid.width '$ADP_W' >/dev/null 2>&1 || true
+setprop persist.waydroid.height '$ADP_H' >/dev/null 2>&1 || true
+echo \"prep=${ADP_W}x${ADP_H}\"
+"
+    ;;
 android-display)
     [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root android-display W H DPI" >&2; exit 64; }
     AD_W="$2"; AD_H="$3"; AD_DPI="$4"
@@ -3930,7 +3952,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

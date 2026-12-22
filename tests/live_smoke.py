@@ -566,9 +566,9 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         _osk_burst_and_check("kb-08-android-open", out_dir, True, sh, dock_h, sw, wait_after=0.45)
         if check(aw is not None, "[kb-android] látható Android ablak"):
             sz_a = toplevels.query_toplevel_size(app_id=aw["app_id"], timeout=1.0)
-            land_w, land_h = android.mode_dimensions("landscape")
-            check(sz_a is not None and abs(sz_a[0] - land_w) <= 6 and abs(sz_a[1] - land_h) <= 6,
-                  f"[kb-android] megtartja a teljes {land_w}x{land_h} méretet (sz={sz_a})")
+            disp_w, disp_h = android.window_dimensions()[:2]
+            check(sz_a is not None and abs(sz_a[0] - disp_w) <= 6 and abs(sz_a[1] - disp_h) <= 6,
+                  f"[kb-android] megtartja a teljes {disp_w}x{disp_h} méretet (sz={sz_a})")
         _osk_burst_and_check("kb-09-android-closed", out_dir, False, sh, dock_h, sw, wait_after=0.45)
         android.close_active()
         time.sleep(0.5)
