@@ -1218,7 +1218,8 @@ window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-5 {{ animation-delay: 12
 }}
 window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open {{
     animation: ds-splash-bg-in {m["splash_in"]}ms {eo} forwards; }}
-window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open .ds-splash-center {{
+/* csak az ikon nő fel: a szöveg méretezése képkockánként új betűkészlet-másolatot hagyna a memóriában */
+window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open .ds-splash-center > :first-child {{
     animation: ds-splash-center-in {m["splash_in"]}ms {eo} forwards; }}
 window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-fading {{
     animation: ds-splash-out {m["splash_fade"]}ms {eo} forwards; }}

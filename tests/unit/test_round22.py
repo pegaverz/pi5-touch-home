@@ -44,6 +44,10 @@ class TestSwitcherCardsAreFreed(unittest.TestCase):
             self.assertIsNotNone(m, name)
             self.assertIn("translateY", m.group(1))
             self.assertNotIn("scale", m.group(1))
+        # az indítóképen csak az ikon (az első elem) nőhet fel, a felirat nem
+        users = re.findall(r"([^{}]*)\{[^{}]*animation: ds-splash-center-in", css)
+        self.assertEqual(len(users), 1)
+        self.assertTrue(users[0].strip().endswith(".ds-splash-center > :first-child"), users[0])
 
 
 class TestBigBlocks(unittest.TestCase):
