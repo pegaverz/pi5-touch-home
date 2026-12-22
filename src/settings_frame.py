@@ -485,7 +485,7 @@ class SettingsFrame:
             subtitle="Aktív módszer: felismerés…")
         self.bright_plate.append(self.bright_cell.widget)
         self.night_row = ds.SwitchRow(
-            "Esti fény", "Melegebb képernyőszínek este (3400 K)",
+            "Szemkímélő", "Melegebb, kevésbé kék képernyőszínek",
             on_toggle=self._night_set)
         self.bright_plate.append(self.night_row.widget)
         self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
@@ -542,7 +542,7 @@ class SettingsFrame:
         self.bright_unsupported_row.widget.set_visible(not has_bright and not has_night)
         head = self.disp_page._titles.get(self.bright_plate)
         if head is not None:
-            head.set_label("Fényerő és esti fény" if has_night else "Fényerő")
+            head.set_label("Fényerő és színek" if has_night else "Fényerő")
         if has_bright:
             self.bright_cell.set_value(bctl.brightness)
             self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
@@ -561,7 +561,7 @@ class SettingsFrame:
         bctl = getattr(self.app, "brightness_ctl", None)
         if bctl is not None:
             bctl.set_state(night_light=bool(on), save=True)
-            self.disp_page.set_status("Esti fény bekapcsolva" if on else "Esti fény kikapcsolva")
+            self.disp_page.set_status("Szemkímélő bekapcsolva" if on else "Szemkímélő kikapcsolva")
         if getattr(self.app, "quick_settings", None) is not None:
             self.app.quick_settings.on_brightness()
 

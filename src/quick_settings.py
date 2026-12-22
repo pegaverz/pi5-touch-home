@@ -5,7 +5,7 @@ gtk4-layer-shell OVERLAY felületként nyílik az alsó sáv fölé (így nem sz
 nem látszik az Appváltóban, nem zavarja az osztót és a waydroid-fswatch-ot, és a teljes
 képernyős Android fölött is megjelenik):
   - 2 azonos szélességű/szegmensszámú főzőlap-csúszka (21 szegmens: Hangerő + Fényerő),
-  - gyors csempék rendezett sorokban (WiFi, Bluetooth, Némítás, Esti fény, Képkeret,
+  - gyors csempék rendezett sorokban (WiFi, Bluetooth, Némítás, Képernyőkép, Szemkímélő, Képkeret,
     Takarítási zár),
   - feltételes „Most szól” kártya (valódi D-Bus MPRIS lejátszónál; Waydroidnál rejtve).
 
@@ -264,9 +264,14 @@ class QuickSettingsPanel:
             on_long=lambda: self._open_settings_cat("hang"),
         )
         self.night_tile = self._make_tile(
-            "night", "weather_moon", "Esti fény", "Ki",
+            "night", "weather_moon", "Szemkímélő", "Ki",
             on_tap=self._on_night_tap,
             on_long=lambda: self._open_settings_cat("kijelzo"),
+        )
+        self.shot_tile = self._make_tile(
+            "shot", "qs_shot", "Képernyőkép", "Mentés",
+            on_tap=self._on_shot_tap,
+            on_long=self._on_shot_tap,
         )
         self.clean_tile = self._make_tile(
             "clean", "qs_clean", "Takarítási zár", "30 mp",
@@ -279,9 +284,9 @@ class QuickSettingsPanel:
             on_long=lambda: self._open_settings_cat("megjelenes"),
         )
         self.tiles = {t["key"]: t for t in (
-            self.wifi_tile, self.bt_tile, self.mute_tile, self.night_tile,
+            self.wifi_tile, self.bt_tile, self.mute_tile, self.shot_tile, self.night_tile,
             self.frame_tile, self.clean_tile)}
-        self._tile_keys = None
+        self._tile_keys = self._fit_sig = None
         self.tile_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(12))
         self.panel.append(self.tile_box)
 
@@ -507,6 +512,7 @@ class QuickSettingsPanel:
             "on" if self.night_light else "off",
             night_tile_subtitle(self.night_light, self.night_kelvin),
         )
+        self._set_tile_state(self.shot_tile, "off", "Mentés")
         self._set_tile_state(self.frame_tile, "off", "Indítás")
         self._set_tile_state(self.clean_tile, "off", "30 mp")
 
@@ -518,7 +524,20 @@ class QuickSettingsPanel:
             self.media_box.set_visible(True)
         else:
             self.media_box.set_visible(False)
+        self._fit()
         self._paint_colors()
+
+    def _fit(self):
+        """Ha a panel (nagyobb méretnél, zenével) nem férne ki, alacsonyabb csempékre vált."""
+        height = self.app._current_monitor_size()[1]
+        sig = (height, tuple(self._tile_keys or ()), self.bright_supported, self.media_box.get_visible())
+        if height <= 0 or sig == self._fit_sig:
+            return
+        self._fit_sig = sig
+        pth_ds.set_class(self.panel, "is-compact", False)
+        room = height - pth_ds.dp(pth_design.SIZE["wb_height"] + 30)
+        if self.panel.measure(Gtk.Orientation.VERTICAL, -1)[0] > room:
+            pth_ds.set_class(self.panel, "is-compact", True)
 
     def set_media(self, media_dict):
         self.media = dict(media_dict) if media_dict else None
@@ -745,6 +764,10 @@ class QuickSettingsPanel:
     def _on_frame_tap(self):
         self.close()
         self.app.start_photo_frame()
+
+    def _on_shot_tap(self):
+        self.close()
+        self.app.take_screenshot()
 
     def _on_clean_tap(self):
         self.close()

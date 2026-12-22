@@ -337,6 +337,7 @@ pth_photo_frame = _optional_import("photo_frame_ui")
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
+import screenshot as pth_screenshot  # noqa: E402
 pth_quick_settings = _optional_import("quick_settings")
 import running_apps as pth_running_apps  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
@@ -504,6 +505,7 @@ def evaluate_home_repair_limit(
     }
 
 
+SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
 DOCK_OVERLAP_CONFIRM_S = 4.0
 
 
@@ -2481,12 +2483,52 @@ class Launcher(Gtk.Application):
         if self.photo_frame is None or not self.photo_frame.show_now():
             self.show_toast("A képkeret most nem indítható", "qs_frame")
 
-    def show_toast(self, message, icon_name=None):
-        """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp)."""
+    def take_screenshot(self):
+        """Képernyőkép, amint a Gyorsbeállítások panel és minden üzenet eltűnt a képről."""
+        if getattr(self, "_shot_busy", False):
+            return
+        self._shot_busy = True
+        if getattr(self, "toast", None) is not None:
+            self.toast.hide(immediate=True)
+
+        def wait_gone():
+            qs = getattr(self, "quick_settings", None)
+            if qs is not None and qs.win is not None and qs.win.get_visible():
+                return True
+            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön
+            GLib.timeout_add(SHOT_SETTLE_MS, lambda: (
+                threading.Thread(target=work, daemon=True).start(), False)[1])
+            return False
+
+        def work():
+            path = pth_screenshot.take()
+            GLib.idle_add(done, path)
+
+        def done(path):
+            self._shot_busy = False
+            pth_event_log.log_event("ui", "screenshot", "launcher", ok=bool(path))
+            if path is None:
+                self.show_toast("A képernyőkép mentése nem sikerült", "qs_shot")
+            else:
+                self.show_toast("Képernyőkép mentve", "qs_shot", on_tap=lambda: self._open_file(path))
+            return False
+
+        GLib.timeout_add(40, wait_gone)
+
+    def _open_file(self, path):
+        """Fájl megnyitása az alapértelmezett alkalmazással, a launchertől független folyamatban."""
+        pth_settings.spawn_app(["gio", "open", path])
+
+    def show_toast(self, message, icon_name=None, on_tap=None):
+        """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp; koppinthatóan ~5 mp)."""
         if getattr(self, "photo_frame", None) is not None and self.photo_frame.is_open():
             return
         if getattr(self, "toast", None) is not None:
-            self.toast.show(message, icon_name=icon_name)
+            if on_tap is not None:
+                self.toast.show(message, icon_name=icon_name, on_tap=on_tap,
+                                duration_ms=pth_toast.TOAST_ACTION_MS)
+            else:
+                self.toast.show(message, icon_name=icon_name)
 
     def sync_android_header(self):
         """Szinkronizálja a fix módú Android fejlécet a beállítással."""

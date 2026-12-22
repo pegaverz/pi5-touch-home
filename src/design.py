@@ -709,6 +709,12 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-media { min-height: 68px; border-radius: 12px; border: 1px solid transparent;
                    padding: 10px 12px 10px 14px; }
 .ds .ds-qs-media-art { min-width: 44px; min-height: 44px; border-radius: 10px; }
+.ds .ds-qs-panel.is-compact { padding-top: 8px; padding-bottom: 12px; }
+.ds .ds-qs-panel.is-compact .ds-qs-title { font-size: 16px; }
+.ds .ds-qs-panel.is-compact .ds-qs-card { padding: 7px 14px; }
+.ds .ds-qs-panel.is-compact .ds-qs-sep { margin: 4px 0; }
+.ds .ds-qs-panel.is-compact .ds-qs-tile { min-height: 48px; padding: 3px 14px; }
+.ds .ds-qs-panel.is-compact .ds-qs-media { min-height: 48px; padding: 3px 12px 3px 14px; }
 .ds .ds-qs-mbtn { min-width: 48px; min-height: 48px; border-radius: 10px; padding: 0; }
 
 window.ds-toast-win,

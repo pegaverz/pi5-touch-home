@@ -506,6 +506,7 @@ class TestKO3U3BrightnessController(unittest.TestCase):
             with mock.patch.object(db, "find_backlight_dir", return_value=None), \
                  mock.patch.object(db, "detect_ddc", return_value=True), \
                  mock.patch.object(db.WlrGammaClient, "probe_and_bind", return_value=False), \
+                 mock.patch.object(db, "read_ddc_gains", return_value=None), \
                  mock.patch.object(db.pth_settings, "save") as m_save:
                 ctl = db.BrightnessController(cfg, defer_detect=True)
                 ctl.detect_async(
