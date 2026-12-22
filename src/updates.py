@@ -905,9 +905,10 @@ class UpdatesPanel:
                 self.refresh()
                 return False
             started = int(st.get("started") or 0)
-            if started and (not b_ts or started >= b_ts - 5):
+            # Áramszünet után (korábbi indításból maradt futás) is szólunk, de csak egyszer
+            if started and (not b_ts or started >= b_ts - 5 or started != seen):
                 prog_txt, say_txt = format_linux_error(
-                    "A frissítés megszakadt – a következő indítás befejezi", log_p)
+                    "A frissítés megszakadt. Indítsd el újra, és befejezi", log_p)
                 self._set_linux_progress(None, prog_txt)
                 self._say(say_txt)
                 if notify and started != seen:

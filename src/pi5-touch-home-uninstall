@@ -292,6 +292,8 @@ if [ -f /etc/pam.d/greetd ]; then
     sed -i '/pi5-touch-home-pam-env\.conf/d' /etc/pam.d/greetd
 fi
 rm -f /etc/greetd/pi5-touch-home-pam-env.conf
+rm -f /etc/systemd/system/greetd.service.d/10-pi5-touch-home.conf
+rmdir /etc/systemd/system/greetd.service.d 2>/dev/null || true
 if [ -f /etc/greetd/config.toml ] && grep -qF "$APP/start-session" /etc/greetd/config.toml; then
     python3 - /etc/greetd/config.toml <<'EOF'
 import os, re, sys

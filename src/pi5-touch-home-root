@@ -139,6 +139,7 @@ APT_LOCK_OPTS="-o DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT"
 APT_GET_BIN=apt-get
 UPD_POLL_S=1                            # ennyi mp-enként olvassa az apt haladását
 DPKG_BIN=dpkg
+DPKG_QUERY_BIN=dpkg-query
 APT_BIN=apt
 DPKG_LOCK_FILES="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock"
 
@@ -2696,6 +2697,11 @@ update)
     # Frissíthető csomagok valódi megszámolása és az állapot mentése (apt)
     upd_count_and_save() {
         APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
+        # Félbeszakadt telepítés (áramszünet) csomagjai: ezeket az apt nem sorolja fel, de a
+        # frissítés fejezi be őket, ezért a felületen is teendőként kell látszaniuk
+        DPKG_HALF="$("$DPKG_QUERY_BIN" -W -f '${db:Status-Status}\n' 2>/dev/null |
+            grep -cE '^(unpacked|half-configured|half-installed|triggers-)' || true)"
+        [[ "$DPKG_HALF" =~ ^[0-9]+$ ]] && APT_CNT=$((APT_CNT + DPKG_HALF))
         NOW_STR="$(date '+%Y-%m-%d %H:%M')"
         NOW_EP="$(date +%s)"
         JSON="{\"apt\": $APT_CNT, \"total\": $APT_CNT, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
@@ -2759,6 +2765,13 @@ update)
         timeout -k 10 "$APT_LIST_TIMEOUT" "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS update -qq \
             </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
             upd_fail 2 "apt-get update hiba: $(log_apt_error "$UPD_LOG")"
+
+        # Kicsomagolás közbeni áramszünet után hiányos függőségek maradhatnak: azokkal a
+        # full-upgrade nem indul el. Rendben lévő rendszeren ez a lépés nem csinál semmit.
+        # shellcheck disable=SC2086
+        "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS -y \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -f install \
+            </dev/null >>"$UPD_LOG" 2>&1 9>&- || echo "!! apt-get -f install hiba" >>"$UPD_LOG"
 
         upd_emit 15 "Csomagok letöltése…"
         # Az apt a valódi haladását a 8-as leíróra (sima fájlba) írja; a fájlt másodpercenként

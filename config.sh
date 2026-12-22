@@ -1353,6 +1353,18 @@ ExecStart=/opt/pi5-touch-home/pi5-touch-home-root app-update-recover
 [Install]
 WantedBy=multi-user.target
 EOF
+# A greetd a gép egy indításán belül csak egyszer indítja az automatikus belépést (jelző:
+# /run/greetd.run). Ha a greetd frissül vagy összeomlik, a systemd újraindítja: a jelző törlése
+# nélkül ekkor szöveges bejelentkezés jönne, amihez billentyűzet kellene.
+configure_greetd_restart() {
+    local dir="${1:-/etc/systemd/system/greetd.service.d}"
+    install -d -m 755 "$dir"
+    put_file "$dir/10-pi5-touch-home.conf" 644 <<'EOF'
+[Service]
+ExecStartPre=-/bin/rm -f /run/greetd.run
+EOF
+}
+configure_greetd_restart
 systemctl daemon-reload
 systemctl enable pi5-touch-home-update-recover.service >/dev/null 2>&1 ||
     warn "pi5-touch-home-update-recover.service nem engedélyezhető"
