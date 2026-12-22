@@ -2,12 +2,19 @@
 
 ## v0.5.3 (tervezet)
 
+### Újdonságok
+- **Képkeret:** ha nem használod a gépet, a saját fotóid mennek teljes képernyőn, órával és időjárással (Kezdőlapon 5, appban 15 perc után). Lejátszás közben nem indul el, és bármilyen érintésre eltűnik. A képeket a `Könyvtár/Képek` mappából veszi; ha van benne `Képkeret` mappa, csak abból. Beállítás: *Megjelenés › Képkeret*, azonnali indítás a Gyorsbeállításokból.
+- **Négy méret:** Kicsi, Normál, Nagy és Extra nagy a százalékos csúszka helyett. A böngésző, a webappok és a többi Linux-app szövege most ugyanakkora, mint az Androidé, és az Android betűmérete is követi a választást.
+- **Képernyőkép gomb a Gyorsbeállításokban:** a kép a `Könyvtár/Képernyőképek` mappába kerül, az üzenetre koppintva megnyílik.
+- **Szemkímélő:** az Esti fény új neve. Már olyan monitoron is működik, amelynek a színerősítése állítható (DDC/CI).
+
 ### Hibajavítások
 - **Mindig elinduló Kezdőlap:** tele lemezzel vagy sérült állapotfájllal is elindul, és a Biztonságos mód a saját hibája után is ad kezelhető felületet.
 - **Félbeszakadt Linux-frissítés:** áramszünet után a felületről befejezhető, és a bejelentkezéskezelő frissítése után sem jön szöveges képernyő.
 - **Android-összeomlás után** az Android egyszer, rendesen indul újra.
 - **Gyors appváltás az Android betöltése közben:** a később megnyitott app marad elöl, és a fejléc meg az X gomb is hozzá tartozik.
 - **Beállítások app fölött:** a gyorsbeállítások csempéjének hosszú nyomására a Beállítások látszik, nem az app mögött nyílik meg.
+- **Saját fotók a háttérképek között:** a `Könyvtár/Képek` mappa képei is megjelennek.
 
 ---
 

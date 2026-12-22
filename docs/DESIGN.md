@@ -27,7 +27,7 @@ kezdőlapjából építkezik, nem egy általános beállításkészletből.
    olvashatatlannak bizonyult. Most halvány kiemelőszínű, lekerekített folt (világosban a
    sávnál sötétebb, sötétben a lapnál világosabb, így egyikbe sem olvad bele), a bal szélén
    vékony kiemelőszínű csík, és az ikon is kiemelőszínű lesz.
-2. **Főzőlap-csúszka.** A fokozatos értékeket (felületméret, később hangerő, ventilátor) az
+2. **Főzőlap-csúszka.** A fokozatos értékeket (hangerő, fényerő, ventilátor) az
    indukciós főzőlap teljesítményskálája mutatja: minden fokozat egy külön szegmens, a
    bekapcsoltak a kiemelőszínnel égnek, az aktuális magasabb. Így a lépésköz (5%) látszik, és
    ujjal egy szegmensre koppintani pontosabb, mint egy vékony csúszkát húzni.
@@ -53,7 +53,7 @@ jelzőcsík és az állapotpötty kerek.
 1. **Egy oldal, egy kérdés.** A kategória lapja egy kérdésre felel (pl. „mekkora és milyen éles a
    kép?”); ami ritka vagy részletes, aloldalra kerül.
 2. **Az érték látszik, mielőtt megnyitod.** A sáv minden kategóriája élő összefoglalót mutat
-   (pl. „1280×720, felületméret 100%”), a sor jobb oldalán az aktuális érték áll.
+   (pl. „1280×720, Normál méret”), a sor jobb oldalán az aktuális érték áll.
 3. **Az egész sor a gomb.** Kapcsoló, aloldal és rádió esetén a teljes ≥ 56 dp magas sor
    koppintható, nem csak a kis jelölő.
 4. **Mondatkezdő magyar szöveg**, csupa nagybetű és monospace nélkül (a monospace csak gépi
@@ -73,9 +73,9 @@ jelzőcsík és az állapotpötty kerek.
 
 ## 3. Tokenek
 
-**Mértékegység: dp = képpont 1280×720-on, 100%-os felületméretnél.** A kód
+**Mértékegység: dp = képpont 1280×720-on, Normál méretnél.** A kód
 `dp × UI_SCALE × 1,5`-tel számol (a launcher `UI_SCALE`-je FullHD-hoz viszonyít), így FullHD-n
-ugyanakkora a fizikai méret, a felületméret-csúszka pedig mindent arányosan nagyít.
+ugyanakkora a fizikai méret, a négy méretfokozat pedig mindent arányosan nagyít.
 
 ### Betűméret-skála (Ubuntu Sans, ~1,15-ös arány a 18-as törzs körül)
 
@@ -296,7 +296,7 @@ maradt ki.
 | Kijelző | felbontás (1920×1080 / 1280×720), info | Kijelző › Felbontás | ✓ |
 | Kijelző | „Megtartod az új felbontást?” visszaszámlálás | marad a teljes képernyős kérdés; „Megtartom” után a Kijelző kategória nyílik, fejlécében az üzenettel | ✓ |
 | Kijelző | tényleges méretarány (UI_SCALE) | Fejlesztői › Kijelző | ✓ |
-| Kijelző | felületméret 80–130%, Alap, Alkalmazás | Kijelző › Felületméret | ✓ |
+| Kijelző | méret: Kicsi / Normál / Nagy / Extra nagy (belül 0,9–1,2) | Kijelző › Méret | ✓ |
 | Kijelző | animációk be/ki | Megjelenés › Animációk | ✓ |
 | Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás (30 szegmenses visszaszámláló, utána vissza a Kijelzőre) | ✓ |
 | – | téma, kiemelőszín | Megjelenés | ✓ |
@@ -763,9 +763,10 @@ Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsb
 
 1. **21 szegmenses főzőlap-csúszkák (`0..100 %`, `5 %` lépés):** *Hangerő* (`wpctl`, aktív hangkimenet neve),
    valamint feltételesen a *Fényerő* (csak akkor látszik, ha a kijelzőn van valódi módszer).
-2. **Gyors csempék (`2 + 3` vagy támogatás nélküli Esti fénynél `2 + 2` tabletrács, ≥ 48 dp érintési célpont):**
+2. **Gyors csempék (`2 + 3 + 2` tabletrács, ≥ 48 dp érintési célpont; ha a teljes panel nem férne ki, `.is-compact`):**
    *WiFi* (csatlakozott SSID) és *Bluetooth* (csatlakoztatott eszköz) felül, alul *Némítás*,
-   feltételesen *Esti fény* (csak működő `wlr gamma` esetén) és *Takarítási zár (`30 mp`)*. Rövid koppintás =
+   feltételesen *Szemkímélő* (`wlr gamma` vagy DDC színerősítés) és *Takarítási zár (`30 mp`)*, a harmadik
+   sorban *Képkeret* és *Képernyőkép* (a panel eltűnése után ment, `src/screenshot.py`). Rövid koppintás =
    be/ki váltás, hosszú nyomás = ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`,
    `hang`, `kijelzo`).
 3. **Feltételes „Most szól” kártya (`src/mpris.py`):** D-Bus MPRIS2 figyelővel cím, előadó és
@@ -773,20 +774,23 @@ Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsb
    aktív lejátszónál látszik (`playerctld` és üres/megállított forrás kiszűrve; a Waydroid nem ad
    MPRIS2 felületet, így Android-média közben rejtve marad).
 
-**Egységes fényerő + esti fény (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
+**Egységes fényerő + Szemkímélő (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
 Automatikus felismerés Pi-függetlenül, kizárólag valódi módszerekkel: `/sys/class/backlight` → DDC/CI
 (`ddcutil`) → `zwlr_gamma_control_manager_v1` (`wlr gamma`). Szoftveres előtét-réteg (`overlay`)
 nincs; ha a kijelző egyik módszert sem támogatja (`method = None`), a korábbi mentett szoftveres
 értékek visszaállnak (`brightness = 100`, `night_light = False`), a Gyorsbeállítások elrejti a
-*Fényerő* csúszkát és az *Esti fény* csempét, a *Beállítások › Kijelző* oldal pedig egyetlen sort
-mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr gamma` működik, az *Esti fény*
+*Fényerő* csúszkát és a *Szemkímélő* csempét, a *Beállítások › Kijelző* oldal pedig egyetlen sort
+mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr gamma` működik, a *Szemkímélő*
 (`3400 K`) és a fényerő közös `compute_combined_factors()` számításon át érvényesül, ezért sosem
-írják felül egymást.
+írják felül egymást. Gammatábla nélküli kijelzőn (ilyen a Pi 5 HDMI-kimenete) a *Szemkímélő* a monitor
+vörös/zöld/kék erősítését állítja DDC-n (`16/18/1A`); az eredeti értékeket előbb elmenti
+(`ddc-gains.json`), kikapcsoláskor visszaírja.
 
 **Közös rendszer-pirula (`src/toast.py`), felső sáv és takarítási zár (`src/clean_lock.py`).**
 - `.ds-toast-win` / `.ds-toast-pill`: `Layer.OVERLAY`, középre igazítva közvetlenül az alsó sáv
   fölött (`~2 mp`, egyszerre egy, kattintás-/érintés-áteresztő üres `cairo.Region()`-nel és külső
-  margóval a körbefutó árnyék levágása ellen). Jelzések: külső hangerő-változás, WiFi/BT
+  margóval a körbefutó árnyék levágása ellen). Koppintható üzenetnél (*Képernyőkép mentve*, `5 mp`) csak
+  maga a pirula fogad érintést. Jelzések: külső hangerő-változás, WiFi/BT
   csatlakozás és bontás, takarítási zár feloldása, frissítés kész.
 - **Felső sáv:** a WiFi ikon (`st_wifi_btn`) csatlakozáskor a Bluetooth-hoz hasonló `is-accent`
   kiemelőszínt kap.
@@ -802,6 +806,20 @@ mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr
 - `pi5-touch-home-launcher.service` (`Restart=on-failure`, `RestartForceExitStatus=SIGTERM`) + `launcher-watchdog.sh`: összeomláskor újraindít, 3 egymást követő sikertelen indítás után pedig a minimális `safe_mode.py` ablakot indítja (elérhető benne a *Beállítások › Rendszer › Frissítés*, a hibanapló, az újrapróbálás és az újraindítás).
 - Chromium PWA (`chrome-*.desktop` a `~/Desktop`, `~/snap/chromium/current/Desktop` és `~/snap/chromium/current/.local/share/applications` mappákból): a `chromium_pwa.ensure_chromium_prefs()` friss telepítésen is beállítja a `custom_chrome_frame=false` értéket (`preload.py` és `config.sh`), a `sync_webapps()` pedig átemeli, kijavítja az ikont, és a `Sync Data/LevelDB`-ből kiolvasott `--app=<start_url>` + `StartupWMClass=chrome-<host>__-Default` (+ rejtett alias `.desktop`) alakba írja át a parancsot, így a PWA-ablak is dupla sáv nélkül a egységes `44 dp`-s `labwc` fejlécet kapja; az *Appváltó* és az *Összes app › Web* szűrő is a PWA saját 512 px-es ikonját jeleníti meg (`music.youtube.*` nem ütközik a `*youtube*` mintával). Chromium policy (`RestoreOnStartup: 5`) + flag-ek (`--disable-features=SessionRestoreInfobar`, `--hide-crash-restore-bubble`) és a `chromium-prefs.py` tiltják a „Ott folytathatja, ahol abbahagyta…” sávot.
 - Magyar ékezetes helynév (`locate.py`, `launcher.py`, `settings.py`, `settings_place.py`, `first_run.py`): az `ip-api.com/?lang=hu` megelőzi az ékezetlen IP-forrásokat, és a nem kézzel (`!manual`) mentett ékezetlen városneveket az Open-Meteo geokódoló (`language=hu`) induláskor ékezetesre javítja.
+
+### Képkeret és méretfokozatok (v0.5.3)
+
+- **Indulás:** a kompozitor `ext-idle-notify` jelzéséből (`src/idle_watch.py`), lekérdezés nélkül. A döntés egy
+  helyen van (`src/photo_frame.py`); bizonytalan állapotnál nem indul, alvó Androidot nem ébreszt.
+- **Kilépés:** az első érintés, kattintás vagy billentyű csak bezár. Az ablak az ujj felengedéséig (egérnél még
+  `0,7 mp`-ig) láthatatlanul megmarad, hogy alatta semmi ne süljön el.
+- **Kép:** képernyőméretre kicsinyítve, legfeljebb kettő a memóriában. Fekvő kép kitöltve, álló kép középen,
+  mögötte önmaga elmosva. Az óra finom sötétítésen, néha a másik alsó sarokban.
+- **Mozgás:** áttűnés `1,2 mp`, csúszás, lassú nagyítás (`100–106 %`, takarékos képkockaszámmal), vegyes;
+  kikapcsolt rendszeranimációnál egyszerű csere. Kilépés `200 ms`.
+- **Méret:** `SIZE_STEPS` (`src/settings.py`), más mentett érték a legközelebbi fokozatra áll. A Chromium és a GTK
+  szorzója az Android sűrűségéhez igazodik (`display.app_scale()`); az Androidnál csak a `font_scale` változik, a
+  DPI soha, mert attól az appok telefonos elrendezésre válthatnának. Százalék a felületen nem látszik.
 
 ### Új felületi szabvány (általános)
 

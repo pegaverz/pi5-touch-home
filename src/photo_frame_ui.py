@@ -31,6 +31,7 @@ except (ImportError, ValueError):
 INK = "#f8fafb"
 SLIDE_LAG = 0.7          # csúszásnál a régi kép ennyiszer lassabban megy ki
 TOUCH_HOLD_MAX_S = 2.0   # ennyi ideig várunk az érintés felengedésére
+MOUSE_HOLD_S = 0.7
 MOVE_PX = 6              # ennél kisebb egérmozdulat még nem használat
 
 
@@ -223,6 +224,7 @@ class FrameView:
         self._ready = None
         self._waiting = False
         self._held = False
+        self._by_mouse = False
         self._first_xy = None
 
         self.canvas = PhotoCanvas()
@@ -268,6 +270,7 @@ class FrameView:
         elif t in (E.TOUCH_END, E.TOUCH_CANCEL, E.BUTTON_RELEASE):
             self._held = False
         elif t == E.MOTION_NOTIFY:
+            self._by_mouse = True
             ok, x, y = ev.get_position()
             if not ok:
                 return True
@@ -416,8 +419,10 @@ class FrameView:
                           lambda t: self.root.set_opacity(a0 * (1.0 - _ease(t))), self._gone)
 
     def _gone(self):
-        """Az ablak az ujj felengedéséig (láthatatlanul) megmarad, hogy alatta semmi ne süljön el."""
-        if self._held and time.monotonic() - self._closed_at < TOUCH_HOLD_MAX_S:
+        """Az ablak az ujj felengedéséig (láthatatlanul) megmarad, hogy alatta semmi ne süljön el.
+        Az egér előbb mozdul, és csak aztán kattint: ott az ébresztő kattintást is megvárja."""
+        age = time.monotonic() - self._closed_at
+        if (self._held and age < TOUCH_HOLD_MAX_S) or (self._by_mouse and age < MOUSE_HOLD_S):
             self.root.set_opacity(0.0)
             GLib.timeout_add(40, lambda: (self._gone(), False)[1])
             return

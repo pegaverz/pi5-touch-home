@@ -697,10 +697,19 @@ class TestFirstTouch(unittest.TestCase):
         self.E = types.SimpleNamespace(**{n: n for n in (
             "TOUCH_BEGIN", "TOUCH_END", "TOUCH_CANCEL", "TOUCH_UPDATE", "BUTTON_PRESS",
             "BUTTON_RELEASE", "MOTION_NOTIFY", "KEY_PRESS", "SCROLL")})
-        ns = _helpers.load_defs("photo_frame_ui.py", ["FrameView", "MOVE_PX"],
-                                {"Gdk": types.SimpleNamespace(EventType=self.E)})
+        self.timers = []
+        ns = _helpers.load_defs("photo_frame_ui.py", ["FrameView", "MOVE_PX", "TOUCH_HOLD_MAX_S", "MOUSE_HOLD_S"], {
+            "Gdk": types.SimpleNamespace(EventType=self.E),
+            "GLib": types.SimpleNamespace(timeout_add=lambda _ms, fn: self.timers.append(fn))})
+        self.now = 50.0
+        ns["time"] = types.SimpleNamespace(monotonic=lambda: self.now)
         self.view = ns["FrameView"].__new__(ns["FrameView"])
         self.view.closing, self.view._held, self.view._first_xy = False, False, None
+        self.view._by_mouse, self.view._closed_at = False, 50.0
+        self.gone = []
+        self.view.root = self.view.canvas = types.SimpleNamespace(set_opacity=lambda _v: None)
+        self.view.win = types.SimpleNamespace(set_visible=lambda _v: None, destroy=lambda: None)
+        self.view.on_gone = lambda: self.gone.append(self.now)
         self.n = 0
         self.view.on_input = self._input
 
@@ -726,6 +735,26 @@ class TestFirstTouch(unittest.TestCase):
         self.assertTrue(self.send("TOUCH_UPDATE"))
         self.send("TOUCH_END")
         self.assertFalse(self.view._held)
+
+    def test_window_stays_for_the_waking_click(self):
+        self.send("MOTION_NOTIFY", 5, 5)
+        self.view._gone()
+        self.now += 0.4                             # mozdulat után 0,4 mp-cel kattint
+        self.timers.pop()()
+        self.assertEqual(self.gone, [], "az ablak még elnyeli a kattintást")
+        self.now += 0.4
+        self.timers.pop()()
+        self.assertEqual(len(self.gone), 1)
+
+    def test_window_stays_until_the_finger_lifts(self):
+        self.send("TOUCH_BEGIN")
+        self.view._gone()
+        self.now += 1
+        self.timers.pop()()
+        self.assertEqual(self.gone, [])
+        self.send("TOUCH_END")
+        self.timers.pop()()
+        self.assertEqual(len(self.gone), 1)
 
     def test_mouse_needs_real_movement(self):
         self.send("MOTION_NOTIFY", 100, 100)
