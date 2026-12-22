@@ -14,6 +14,7 @@
 - **Android-összeomlás után** az Android egyszer, rendesen indul újra.
 - **Gyors appváltás az Android betöltése közben:** a később megnyitott app marad elöl, és a fejléc meg az X gomb is hozzá tartozik.
 - **Beállítások app fölött:** a gyorsbeállítások csempéjének hosszú nyomására a Beállítások látszik, nem az app mögött nyílik meg.
+- **Billentyűzet a Normáltól eltérő méreteknél:** az ablak pontosan a billentyűzet fölé fér, nem marad rés és nem takar bele.
 - **Saját fotók a háttérképek között:** a `Könyvtár/Képek` mappa képei is megjelennek.
 
 ---

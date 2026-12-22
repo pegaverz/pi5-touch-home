@@ -764,9 +764,9 @@ Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsb
 1. **21 szegmenses főzőlap-csúszkák (`0..100 %`, `5 %` lépés):** *Hangerő* (`wpctl`, aktív hangkimenet neve),
    valamint feltételesen a *Fényerő* (csak akkor látszik, ha a kijelzőn van valódi módszer).
 2. **Gyors csempék (`2 + 3 + 2` tabletrács, ≥ 48 dp érintési célpont; ha a teljes panel nem férne ki, `.is-compact`):**
-   *WiFi* (csatlakozott SSID) és *Bluetooth* (csatlakoztatott eszköz) felül, alul *Némítás*,
-   feltételesen *Szemkímélő* (`wlr gamma` vagy DDC színerősítés) és *Takarítási zár (`30 mp`)*, a harmadik
-   sorban *Képkeret* és *Képernyőkép* (a panel eltűnése után ment, `src/screenshot.py`). Rövid koppintás =
+   *WiFi* (csatlakozott SSID) és *Bluetooth* (csatlakoztatott eszköz) felül, középen *Némítás*,
+   *Képernyőkép* (a panel eltűnése után ment, `src/screenshot.py`) és feltételesen *Szemkímélő* (`wlr gamma`
+   vagy DDC színerősítés), alul *Képkeret* és *Takarítási zár (`30 mp`)*. Rövid koppintás =
    be/ki váltás, hosszú nyomás = ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`,
    `hang`, `kijelzo`).
 3. **Feltételes „Most szól” kártya (`src/mpris.py`):** D-Bus MPRIS2 figyelővel cím, előadó és

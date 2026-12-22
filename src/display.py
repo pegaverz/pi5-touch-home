@@ -298,11 +298,11 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None
     return ""
 
 
-def osk_keybinds_xml(s, w, h, dock_h, bar_h, factor=1.0):
+def osk_keybinds_xml(s, w, h, dock_h, bar_h):
     """labwc billentyűparancsok normál Linux/Chromium ablak átméretezéséhez az OSK fölé (W-C-A-k / j)."""
     border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
     usable_h = max(200, int(h) - int(dock_h))
-    kb_h = round(int(h) * 0.50 * max(0.8, min(1.3, float(factor))))
+    kb_h = round(int(h) * 0.50)       # a billentyűzet minden méretfokozatnál fél képernyő magas
     osk_client_h = max(120, usable_h - kb_h - max(0, int(bar_h)) - 2 * border)
     ww = max(240, int(w))
     return (
@@ -678,7 +678,7 @@ def generate(s, factor, width=None, height=None):
         split_kb = split_keybinds_xml(s, w, h, dock_h, bar_h)
         if split_kb:
             android_kb = android_kb + "\n" + split_kb
-        osk_kb = osk_keybinds_xml(s, w, h, dock_h, bar_h, factor=factor)
+        osk_kb = osk_keybinds_xml(s, w, h, dock_h, bar_h)
         if osk_kb:
             android_kb = android_kb + "\n" + osk_kb
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:

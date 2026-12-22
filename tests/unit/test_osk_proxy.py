@@ -6,8 +6,10 @@ import unittest
 import xml.etree.ElementTree as ET
 
 import _helpers  # noqa: F401
+import design
 import display
 import osk_proxy
+import settings
 
 
 class TestOskProxyWire(unittest.TestCase):
@@ -87,7 +89,7 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         ))
 
     def test_osk_keybinds_valid_xml_and_heights(self):
-        kb = display.osk_keybinds_xml(1.0, 1280, 720, 56, 44, factor=1.0)
+        kb = display.osk_keybinds_xml(1.0, 1280, 720, 56, 44)
         root = ET.fromstring(f"<keyboard>{kb}</keyboard>")
         keys = [el.get("key") for el in root.findall("keybind")]
         self.assertEqual(keys, ["W-C-A-k", "W-C-A-j"])
@@ -96,6 +98,17 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         self.assertEqual(resize.get("width"), "1280")
         self.assertGreaterEqual(int(resize.get("height")), 200)
         self.assertLessEqual(int(resize.get("height")), 300)
+
+    def test_window_ends_exactly_above_the_keyboard_at_every_size(self):
+        """A billentyűzet mindig fél képernyő: se rés, se takarás egyik méretfokozatnál sem."""
+        for f, _name in settings.SIZE_STEPS:
+            for w, h in ((1280, 720), (1920, 1080)):
+                s = display.ui_scale(w, f)
+                m = design.wm_metrics(s)
+                bar, dock = m["bar"], design.dp(design.SIZE["wb_height"], s)
+                root = ET.fromstring(f"<k>{display.osk_keybinds_xml(s, w, h, dock, bar)}</k>")
+                client = int(root.find(".//action[@name='ResizeTo']").get("height"))
+                self.assertEqual(client + bar + 2 * m["border"] + h // 2 + dock, h, (f, w))
 
     def test_ds_osk_share_covers_keyboard(self):
         ds_path = os.path.join(_helpers.SRC, "ds.py")
