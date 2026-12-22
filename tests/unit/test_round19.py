@@ -163,6 +163,10 @@ class TestInterruptedLinuxUpdate(unittest.TestCase):
         env = self._sandbox(["installed"])
         rc, out, err = env.sb.run("update", "run")
         self.assertEqual(rc, 0, out + err)
+        # A munkás a háttérben fut: terhelt gépen a nyom később készül el
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not (os.path.exists(env.trace) and "full-upgrade" in _read(env.trace)):
+            time.sleep(0.05)
         cmds = _read(env.trace).splitlines()
         fix = next(i for i, c in enumerate(cmds) if "-f install" in c)
         full = next(i for i, c in enumerate(cmds) if "full-upgrade" in c)
