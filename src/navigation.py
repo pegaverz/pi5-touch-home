@@ -766,9 +766,6 @@ class NavigationController:
         if hasattr(self.app, "_set_osk_visible_helper"):
             self.app._set_osk_visible_helper(False)
             return True
-        if hasattr(self.app, "m") and hasattr(self.app.m, "set_osk_visible"):
-            self.app.m.set_osk_visible(False)
-            return True
         return False
 
     # ---- nyilvános hívási pontok ----
@@ -1557,6 +1554,9 @@ class NavigationController:
         can_pop = False
         if cur == "settings" and sf is not None:
             cat = sf.cats.get(sf.current)
+            impl = cat.get("impl") if cat else None
+            if impl is not None and hasattr(impl, "dismiss_modal") and impl.dismiss_modal():
+                return True
             if cat and cat["nav"].current() != cat["nav"].root:
                 can_pop = True
         fr_step = getattr(getattr(self.app, "first_run", None), "step_idx", 0)

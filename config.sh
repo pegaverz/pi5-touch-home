@@ -240,6 +240,7 @@ install -d "$APP/labwc" "$APP/waybar" "$APP/yt-ext" "$APP/icons"
 install -m 755 "$SRC/src/launcher.py" "$APP/launcher.py"
 install -m 644 "$SRC/PLATFORM" "$APP/PLATFORM"
 install -m 755 "$SRC/src/android-init-once.sh" "$APP/android-init-once.sh"
+install -m 644 -o root -g root "$SRC/src/android_setup.py" "$APP/android_setup.py"
 install -m 755 "$SRC/src/safe_mode.py" "$APP/safe_mode.py"
 install -m 755 "$SRC/src/launcher-watchdog.sh" "$APP/launcher-watchdog.sh"
 install -m 644 "$SRC/src/settings.py" "$APP/settings.py"
@@ -302,6 +303,7 @@ install -m 644 "$SRC/src/settings_place.py" "$APP/settings_place.py"
 install -m 644 "$SRC/src/settings_system.py" "$APP/settings_system.py"
 install -m 644 "$SRC/src/settings_dev.py" "$APP/settings_dev.py"
 install -m 644 "$SRC/src/locate.py" "$APP/locate.py"
+install -m 644 "$SRC/src/place_search.py" "$APP/place_search.py"
 # v0.3: a régi, egy oszlopos Beállítások oldalkódja megszűnt (a két paneles nézet váltotta)
 rm -f "$APP/settings_ui.py"
 # saját vonalas ikonkészlet (a Beállítások kategóriái), licence: src/icons/LICENSE.md
@@ -1071,18 +1073,18 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 
   "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back --source waybar" },
-  "custom/home":     { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch home",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+  "custom/home":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Kezdőlap",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py home --source waybar" },
-  "custom/switcher": { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+  "custom/switcher": { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
+                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
   "custom/kb":       { "format": "\u200b", "tooltip": false, "tooltip-format": "Billentyűzet",
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
-  "custom/close":    { "exec": "python3 /opt/pi5-touch-home/waybar_nav.py watch close",
-                       "return-type": "json", "format": "{}", "tooltip": false,
+  "custom/close":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch close",
+                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/nav.py close --source waybar" },
-  "custom/quick":    { "format": "\u200b", "tooltip": false, "tooltip-format": "Gyorsbeállítások",
+  "custom/quick":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch quick",
+                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }
 }
 EOF

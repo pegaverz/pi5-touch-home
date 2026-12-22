@@ -1,5 +1,19 @@
 # Változásnapló
 
+## v0.5.1 – 2026-12-22
+
+### Újdonságok
+- **Android letöltése, haladása és törlése:** valódi folyamatjelzővel követhető az Android (Waydroid) letöltése és beállítása (folytatás, szabad hely és SHA-256 ellenőrzés, elakadásjelzés, megszakítás és újrapróbálás). A *Beállítások › Android* oldalon külön, megerősítést kérő „Android törlése” gomb található, amely biztonságosan leválasztja a csatolásokat, miközben a `~/Könyvtár`, a Chromium, a Linux-appok, a beállítások és a csempék megmaradnak.
+- **Egyszerűbb helykereső:** egységes helykereső az első indítás varázslójában és a *Beállítások › Hely és idő* oldalon (városkeresés, „Helyem megkeresése” gomb, egysoros időzóna).
+- **Alap csempék és Android-csempe értesítések:** friss telepítésen a YouTube csempe már az Android appot nyitja (a Xiaomi csempe kikerült az alapértékekből; a meglévő felhasználói csempék nem íródnak át). Ha egy Android-csempe appja nincs telepítve, vagy az Android még nincs fent / készül, a csempe halványul, koppintáskor rövid értesítő-buborék magyarázza meg a helyzetet, majd megnyílik a Play Áruház vagy a *Beállítások › Android*.
+
+### Javítások
+- **Android és `~/Könyvtár` stabilitás:** javított csatolás és leválasztás-védelem, megbízhatóbb hálózat- és fájlkezelés, biztonságos napló-maszkolás (a felhasználónév sem kerül ki az `android-init.log` exportba), pontosabb indítás-újrapróbálás friss bezárás után, valamint offline Waydroid-beállítás javításai.
+- **Felület és billentyűzet:** az alsó sáv gombjai felbontás- és méretváltáskor is védettek és azonnal válaszolnak, a képernyő-billentyűzet elrejtő gombja megbízhatóan zár, az `AndroidHeader` közös méretarányból számol, az `osk_proxy` tisztán kezeli a Wayland-lekapcsolást és a félbevágott üzeneteket, a Home Assistant cím mentés előtt ellenőrzésre kerül, a megerősítő ablakok háttere teljesen átlátszatlan, és a frissítő fa-azonosító alapján is felismeri a naprakész állapotot.
+- **Tesztek:** új osztályközi szerződés-teszt és izolált füstteszt-lépések.
+
+---
+
 ## v0.5.0 – 2026-12-21
 
 **Fontos váltás:** a Pi5 Touch Home ezentúl kizárólag a **Raspberry Pi OS Lite (64-bit, Debian 13 trixie)** rendszeren támogatott; az Ubuntu támogatása megszűnt (frissítésnél és telepítésnél a rendszer-ellenőrzés megvédi a régi telepítéseket).

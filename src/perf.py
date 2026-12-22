@@ -130,7 +130,7 @@ def run_benchmark(app, timings):
 
     # a Fejlesztői kategória a mérés idejére látszik (csak memóriában, nem mentjük)
     frame = getattr(app, "settings_frame", None)
-    app._perf_saved_dev = bool(frame.m.SETTINGS.get("developer_mode")) if frame else False
+    saved_dev = bool(frame.m.SETTINGS.get("developer_mode")) if frame else False
     if frame is not None:
         frame.m.SETTINGS["developer_mode"] = True
         frame.refresh_rail()
@@ -315,7 +315,7 @@ def run_benchmark(app, timings):
 
     def finish():
         if frame is not None:
-            frame.m.SETTINGS["developer_mode"] = app._perf_saved_dev
+            frame.m.SETTINGS["developer_mode"] = saved_dev
         with _LOCK:
             results["blocks"] = list(_BLOCKS)
             results["events"] = list(_EVENTS)

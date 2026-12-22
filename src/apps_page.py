@@ -541,6 +541,8 @@ class AppsPage:
 
         def fire():
             self._desk_sync_src = 0
+            if getattr(self.app, "tiles_mgr", None) is not None and hasattr(self.app.tiles_mgr, "refresh_android_tile_states"):
+                self.app.tiles_mgr.refresh_android_tile_states()
             if self.app.stack.get_visible_child_name() == "apps":
                 self.refresh()
             return False
@@ -898,12 +900,18 @@ class AppsPage:
                 self.empty_sub.set_label("Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.")
                 self.empty_reset.set_visible(True)
             elif self._filter == "android" and pth_android.is_initializing():
+                import android_setup as _as
                 st_info = pth_android.init_status_info() or {}
-                self.empty_title.set_label("Az Android készül…")
+                head, detail = _as.format_progress_lines(st_info)
+                self.empty_title.set_label(head or "Az Android készül…")
                 self.empty_sub.set_label(
-                    st_info.get("message")
+                    detail or st_info.get("message")
                     or "Az Android képfájljainak letöltése és beállítása a háttérben folyamatban van."
                 )
+                self.empty_reset.set_visible(False)
+            elif self._filter == "android" and not pth_android.is_installed():
+                self.empty_title.set_label("Nincs telepítve Android")
+                self.empty_sub.set_label("A Beállítások › Android oldalon töltheted le.")
                 self.empty_reset.set_visible(False)
             else:
                 lbl_map = {"linux": "Linux", "android": "Android", "web": "webes"}

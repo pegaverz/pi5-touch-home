@@ -274,7 +274,7 @@ def palette(name, accent=None):
         "glass_inner_press": "rgba(13, 19, 26, 0.15)" if light else "rgba(255, 255, 255, 0.16)",
         "glass_line": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.12)",
         "vol_seg_off": "rgba(13, 19, 26, 0.20)" if light else "rgba(255, 255, 255, 0.20)",
-        "scrim_modal": "rgba(14, 21, 30, 0.34)" if light else "rgba(6, 10, 16, 0.68)",
+        "scrim_modal": "rgba(14, 21, 30, 0.50)" if light else "rgba(6, 10, 16, 0.72)",
         "switcher_scrim": "rgba(235, 240, 242, 0.96)" if light else "rgba(11, 16, 23, 0.96)",
         "switcher_top_scrim": (
             "linear-gradient(to bottom, rgba(235, 240, 242, 0.99) 0%, "
@@ -288,7 +288,7 @@ def palette(name, accent=None):
             if light else
             f"0 0 0 1px {acc_mark}, 0 18px 40px rgba(0, 0, 0, 0.54)"
         ),
-        "modal_bg": "rgba(248, 250, 252, 0.95)" if light else "rgba(23, 34, 48, 0.95)",
+        "modal_bg": "#f8fafc" if light else "#172230",
         "modal_border": "rgba(13, 19, 26, 0.14)" if light else "rgba(255, 255, 255, 0.14)",
         "sky_fg": "#f8fafb",
         "sky_dim": "#dce4ec",
@@ -739,6 +739,9 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds .ds-dock-frame.is-app-news { background: #0f766e; }
 .ds .ds-dock-frame.is-app-browser { background: #1a73e8; }
 .ds .ds-dock-name { font-size: 14px; font-weight: 600; }
+.ds .ds-dock-sub { font-size: 11px; font-weight: 500; opacity: 0.78; }
+.ds .ds-dock-btn.is-dimmed .ds-dock-frame { opacity: 0.42; }
+.ds .ds-dock-btn.is-dimmed .ds-dock-name { opacity: 0.72; }
 .ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
 .ds .ds-wp-card { padding: 6px; border-radius: 10px; border: 2px solid transparent; }
 .ds .ds-wp-title { font-size: 15px; font-weight: 500; margin-top: 6px; }
@@ -1336,16 +1339,16 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "on-click": f"python3 {app_dir}/nav.py back --source waybar",
         },
         "custom/home": {
-            "exec": f"python3 {app_dir}/waybar_nav.py watch home",
-            "return-type": "json",
-            "format": "{}",
+            "format": "\u200b",
             "tooltip": False,
+            "tooltip-format": "Kezdőlap",
             "on-click": f"python3 {app_dir}/nav.py home --source waybar",
         },
         "custom/switcher": {
-            "exec": f"python3 {app_dir}/waybar_nav.py watch switcher",
+            "exec": f"trap '' USR1; exec python3 {app_dir}/waybar_nav.py watch switcher",
             "return-type": "json",
             "format": "{}",
+            "restart-interval": 1,
             "tooltip": False,
             "on-click": f"python3 {app_dir}/waybar_nav.py switcher",
         },
@@ -1356,16 +1359,18 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
         },
         "custom/close": {
-            "exec": f"python3 {app_dir}/waybar_nav.py watch close",
+            "exec": f"trap '' USR1; exec python3 {app_dir}/waybar_nav.py watch close",
             "return-type": "json",
             "format": "{}",
+            "restart-interval": 1,
             "tooltip": False,
             "on-click": f"python3 {app_dir}/nav.py close --source waybar",
         },
         "custom/quick": {
-            "exec": f"python3 {app_dir}/waybar_nav.py watch quick",
+            "exec": f"trap '' USR1; exec python3 {app_dir}/waybar_nav.py watch quick",
             "return-type": "json",
             "format": "{}",
+            "restart-interval": 1,
             "tooltip": False,
             "on-click": f"python3 {app_dir}/waybar_nav.py quick-settings",
         },

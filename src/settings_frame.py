@@ -263,9 +263,12 @@ class SettingsFrame:
         return True
 
     def _leave_all(self, key):
-        """A kategória elhagyásakor a nyitott aloldalak on_leave-je (pl. billentyűzet le)."""
+        """A kategória elhagyásakor a nyitott aloldalak on_leave-je (pl. billentyűzet le)
+        és az esetleges megerősítő ablak bezárása."""
         impl = self.cats[key].get("impl")
         nav = self.cats[key]["nav"]
+        if impl is not None and hasattr(impl, "dismiss_modal"):
+            impl.dismiss_modal()
         if impl is not None and hasattr(impl, "on_leave"):
             for name in reversed(nav.path[1:]):
                 impl.on_leave(name)
@@ -802,8 +805,9 @@ class SettingsFrame:
                                           self._nav_align_set)
         cell.append(self.nav_align_choice.widget)
         cell.append(ds.text(
-            "A Vissza, Kezdőlap, Appváltó és Billentyűzet gombok helyzete az alsó sávban; "
-            "a Bezárás és Gyorsbeállítások mindig a másik szélre kerül.", ("ds-row-sub",)))
+            "A Vissza, Kezdőlap és Appváltó gombok helyzete az alsó sávban; "
+            "a Bezárás, Billentyűzet és Gyorsbeállítások mindig a másik szélre kerülnek.",
+            ("ds-row-sub",)))
         plate.append(cell)
 
         plate = page.section("Animációk")

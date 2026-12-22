@@ -227,15 +227,21 @@ class AppsSwipeController:
             return True
         if getattr(app, "vol_popover", None) and app.vol_popover.visible:
             return True
-        if getattr(app, "clean_lock", None) and getattr(app.clean_lock, "active", False):
+        # Tisztító zár (külső clean_lock.py folyamat)
+        sf = getattr(app, "settings_frame", None)
+        cp = getattr(sf, "_clean_proc", None) if sf is not None else None
+        if cp is not None and cp.poll() is None:
             return True
+        # Aktív beállítás-kategória modálja
+        if sf is not None:
+            cur_entry = (getattr(sf, "cats", None) or {}).get(getattr(sf, "current", None))
+            impl = cur_entry.get("impl") if isinstance(cur_entry, dict) else None
+            cat_modal = getattr(impl, "_modal", None) if impl is not None else None
+            if cat_modal is not None and getattr(cat_modal, "visible", False):
+                return True
+        # Csempe kontextusmenü / szerkesztés
         tmgr = getattr(app, "tiles_mgr", None)
-        if tmgr is not None:
-            if getattr(tmgr, "ctx_menu", None) and tmgr.ctx_menu.visible:
-                return True
-            if getattr(tmgr, "edit_mode", False):
-                return True
-        if getattr(app, "_clean_active", False):
+        if tmgr is not None and getattr(tmgr, "ctx_menu", None) and tmgr.ctx_menu.visible:
             return True
         return False
 

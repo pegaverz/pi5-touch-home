@@ -13,6 +13,7 @@ Használat a Pi-n:
 """
 import argparse
 import datetime
+import json
 import os
 import re
 import subprocess
@@ -37,6 +38,7 @@ import toplevels  # noqa: E402
 
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 RESULTS = []
+SKIPPED = []
 
 
 def ok(msg):
@@ -49,9 +51,23 @@ def bad(msg):
     print(f"  HIBA: {msg}", flush=True)
 
 
+def skip(msg):
+    SKIPPED.append(msg)
+    print(f"  KIHAGYVA: {msg}", flush=True)
+
+
 def check(cond, msg):
     (ok if cond else bad)(msg)
     return cond
+
+
+def _run_step(name, fn):
+    try:
+        fn()
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        bad(f"[{name}] váratlan hiba: {e}")
 
 
 def parse_waydroid_cur_size(info_text):
@@ -84,12 +100,20 @@ def header_bg_colors(cfg=None, now=None):
 
 
 def check_waybar_process():
-    """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával."""
+    """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával,
+    és minden figyelő folyamat (switcher, close, quick) életben van."""
     procs = display.find_waybar_processes()
     own = [p for p in procs if p[1]]
     foreign = [p for p in procs if not p[1]]
     check(len(foreign) == 0, f"nincs idegen / konfig nélküli waybar (talált: {[p[2] for p in foreign]})")
     check(len(own) == 1, f"pontosan 1 saját waybar folyamat fut (db={len(own)})")
+    for mod in ("switcher", "close", "quick"):
+        r = subprocess.run(
+            ["pgrep", "-u", str(os.getuid()), "-f", f"waybar_nav\\.py watch {mod}$"],
+            capture_output=True, text=True, check=False,
+        )
+        pids = [ln for ln in (r.stdout or "").splitlines() if ln.strip().isdigit()]
+        check(len(pids) == 1, f"waybar figyelő '{mod}' pontosan 1 példányban fut (db={len(pids)})")
 
 
 def near(px, rgb, tol=16):
@@ -254,7 +278,7 @@ def check_ytm_pwa_icon(out_dir):
         "~/.local/share/applications/chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default.desktop"
     )
     if not os.path.isfile(desktop_p):
-        ok("[01-ytm-pwa] YouTube Music PWA nincs telepítve, kihagyva")
+        skip("[01-ytm-pwa] YouTube Music PWA nincs telepítve")
         return
     subprocess.Popen(
         ["gio", "launch", desktop_p],
@@ -500,6 +524,29 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         subprocess.run(["wlrctl", "toplevel", "close", close_id],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.4)
+    else:
+        skip("[kb-ytm] YouTube Music PWA nincs telepítve")
+
+    # 6. Elrejtő gomb (lefelé nyíl) valódi kattintása virtuális mutatóval
+    _osk_set(False)
+    time.sleep(0.3)
+    subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+    time.sleep(0.7)
+    grim_shot(out_dir, "kb-10-hide-before", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))
+    # Jobb alsó gomb a magyar kiosztáson (hide_kb): base sor utolsó gombja
+    hx = int(sw * 0.915)
+    hy = int(sh - dock_h - 46 * (sw / 1280.0))
+    _click_screen(hx, hy)
+    time.sleep(0.6)
+    grim_shot(out_dir, "kb-10-hide-after", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))
+    osk_st_p = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "pi5-touch-home", "osk-state.json")
+    shown_after = None
+    try:
+        with open(osk_st_p, encoding="utf-8") as f:
+            shown_after = bool(json.load(f).get("shown"))
+    except (OSError, ValueError):
+        pass
+    check(shown_after is False, f"[kb-hide-key] az elrejtő gombra kattintás eltüntette a billentyűzetet (shown={shown_after})")
 
     # 5. Android app (Beállítások: nem zsugorodik össze, nincs fekete villanás)
     ok_and, _msg_and = android.launch_app("com.android.settings")
@@ -620,31 +667,25 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         x0, y0, x1, y1 = btn_rects[name]
         return (x0 + x1) // 2, (y0 + y1) // 2
 
-    if not _is_android_app_installed("com.google.android.youtube"):
-        print("  KIHAGYVA: [android-fixed] YouTube Android app nincs telepítve, YouTube-lépések kihagyva", flush=True)
-        ok_play, msg_play = android.launch_app("com.android.vending")
-        check(ok_play, f"[09-play-aruhaz] Play Áruház indítása (fix mód): {msg_play}")
-        time.sleep(2.0)
-        check_step(
-            "09-play-aruhaz", out_dir,
-            expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
-            fixed_ui_scale=ui_scale,
-        )
-        android.close_app("com.android.vending", keep_hidden=True)
-        time.sleep(1.0)
-        return
+    has_yt = _is_android_app_installed("com.google.android.youtube")
+    primary_pkg = "com.google.android.youtube" if has_yt else "com.android.vending"
+    primary_lbl = "YouTube" if has_yt else "Play Áruház"
+    secondary_pkg = "com.android.vending" if has_yt else "com.android.settings"
+    secondary_lbl = "Play Áruház" if has_yt else "Android Beállítások"
+    if not has_yt:
+        skip("[android-youtube] YouTube Android app nincs telepítve – a fix módú próbák Play Áruház + Android Beállítások appokkal futnak")
 
-    # 2. YouTube Android app indítása → fix ablakméret (0, bar_h) + saját 3 gombos fejléc
-    ok_launch, msg = android.launch_app("com.google.android.youtube")
-    check(ok_launch, f"[02-yt-inditas] YouTube indítása (fix mód): {msg}")
+    # 2. Fő Android app indítása → fix ablakméret (0, bar_h) + saját 3 gombos fejléc
+    ok_launch, msg = android.launch_app(primary_pkg)
+    check(ok_launch, f"[02-inditas] {primary_lbl} indítása (fix mód): {msg}")
     time.sleep(2.5)
     check_step(
-        "02-yt-inditas", out_dir,
+        "02-inditas", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
 
-    # 2b. YouTube → Appváltó nyit/zár → az app végig nem lerakott
+    # 2b. Appváltó nyit/zár → az app végig nem lerakott
     subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
     time.sleep(0.8)
@@ -654,7 +695,7 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     ]
     check(
         bool(wd_during_sw) and not any(w.get("minimized") for w in wd_during_sw),
-        f"[02b-yt-appvalto-nyitva] Appváltó nyitva: YouTube nem rakódott le ({wd_during_sw})",
+        f"[02b-appvalto-nyitva] Appváltó nyitva: {primary_lbl} nem rakódott le ({wd_during_sw})",
     )
     subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
@@ -665,10 +706,10 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     ]
     check(
         bool(wd_after_sw) and not any(w.get("minimized") for w in wd_after_sw),
-        f"[02b-yt-appvalto-zarva] Appváltó bezárva: YouTube változatlanul elöl ({wd_after_sw})",
+        f"[02b-appvalto-zarva] Appváltó bezárva: {primary_lbl} változatlanul elöl ({wd_after_sw})",
     )
     check_step(
-        "02b-yt-appvalto-utan", out_dir,
+        "02b-appvalto-utan", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
@@ -676,13 +717,13 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     # 3. Saját 3 gombos fejléc: Teljes képernyő gomb (⛶) megnyomása
     _click_screen(*_btn_center("fullscreen"))
     time.sleep(1.5)
-    check_step("03-yt-fs-felejc-gomb", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
+    check_step("03-fs-fejlec-gomb", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
 
     # 4. Kilépés alulról felhúzással (nav.py edge-bottom) → vissza fix ablakmódba
     nav.edge_gesture("bottom")
     time.sleep(1.2)
     check_step(
-        "04-yt-fs-ki-edge", out_dir,
+        "04-fs-ki-edge", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
@@ -690,7 +731,7 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     # 5. Teljes képernyő és kilépés az alsó szélre vitt egérrel (fullscreen_edge)
     fullscreen_watch.toggle_active_fullscreen()
     time.sleep(1.2)
-    check_step("05-yt-fs-toggle", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
+    check_step("05-fs-toggle", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
     subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
     time.sleep(0.08)
     subprocess.run(["wlrctl", "pointer", "move", "300", "500"], check=False, timeout=3)
@@ -701,7 +742,7 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     time.sleep(1.2)
     subprocess.run(["wlrctl", "pointer", "move", "-20000", "-20000"], check=False, timeout=3)
     check_step(
-        "06-yt-fs-ki-eger", out_dir,
+        "06-fs-ki-eger", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
@@ -709,34 +750,34 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     # 6. Teljes képernyő és kilépés Vissza gombbal (nav.go_back)
     fullscreen_watch.toggle_active_fullscreen()
     time.sleep(1.2)
-    check_step("07-yt-fs-back-elott", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
+    check_step("07-fs-back-elott", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
     nav.go_back()
     time.sleep(1.2)
     check_step(
-        "08-yt-fs-ki-back", out_dir,
+        "08-fs-ki-back", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
 
-    # 7. Több párhuzamos Android app (Play Áruház ↔ YouTube): fix módban mindkettő teljes szélességű
-    ok_play, msg_play = android.launch_app("com.android.vending")
-    check(ok_play, f"[09-play-aruhaz] Play Áruház indítása (fix mód): {msg_play}")
+    # 7. Több párhuzamos Android app: fix módban mindkettő teljes szélességű
+    ok_sec, msg_sec = android.launch_app(secondary_pkg)
+    check(ok_sec, f"[09-masodik-app] {secondary_lbl} indítása (fix mód): {msg_sec}")
     time.sleep(2.0)
     check_step(
-        "09-play-aruhaz", out_dir,
+        "09-masodik-app", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
-    android.launch_app("com.google.android.youtube")
+    android.launch_app(primary_pkg)
     time.sleep(1.5)
     check_step(
-        "10-yt-play-utan", out_dir,
+        "10-fo-masodik-utan", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
     open_set = set(android.get_open_packages())
     check(
-        {"com.android.vending", "com.google.android.youtube"}.issubset(open_set),
+        {primary_pkg, secondary_pkg}.issubset(open_set),
         f"[10-nyitott-appok] mindkét Android app a háttérben marad (open={sorted(open_set)})",
     )
 
@@ -747,10 +788,10 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         w for w in toplevels.list_windows()
         if toplevels.is_android_app_id(w.get("app_id")) and not w.get("minimized")
     ]
-    check(not vis_after_min, f"[11-yt-lerakas] a '_' fejlécgomb lerakta az ablakot (maradt={vis_after_min})")
+    check(not vis_after_min, f"[11-lerakas] a '_' fejlécgomb lerakta az ablakot (maradt={vis_after_min})")
     check(
-        "com.google.android.youtube" in android.get_open_packages(),
-        "[11-yt-lerakas] lerakás után a csomag nyitva marad az open_packages listában",
+        primary_pkg in android.get_open_packages(),
+        "[11-lerakas] lerakás után a csomag nyitva marad az open_packages listában",
     )
     subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"],
                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
@@ -758,10 +799,10 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     grim_shot(out_dir, "11-appvalto", zoom_box=(0, int(sh * 0.3), sw // 2, int(sh * 0.7)))
     subprocess.run(["wtype", "-k", "Escape"], check=False, timeout=3)
     time.sleep(0.4)
-    android.launch_app("com.google.android.youtube")
+    android.launch_app(primary_pkg)
     time.sleep(1.0)
     check_step(
-        "12-yt-visszahozva", out_dir,
+        "12-visszahozva", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
@@ -772,12 +813,12 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     time.sleep(1.2)
     open_after_x = android.get_open_packages()
     check(
-        "com.google.android.youtube" not in open_after_x,
-        f"[13-yt-bezaras-x] a fejléc 'X' gombja bezárta a YouTube-ot (open={open_after_x})",
+        primary_pkg not in open_after_x,
+        f"[13-bezaras-x] a fejléc 'X' gombja bezárta: {primary_lbl} (open={open_after_x})",
     )
     check(
-        "com.android.vending" in open_after_x,
-        f"[13-yt-bezaras-x] a másik háttérapp (Play Áruház) nyitva maradt (open={open_after_x})",
+        secondary_pkg in open_after_x,
+        f"[13-bezaras-x] a másik háttérapp ({secondary_lbl}) nyitva maradt (open={open_after_x})",
     )
     vis_after_x = [
         w for w in toplevels.list_windows()
@@ -785,43 +826,101 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     ]
     check(
         not vis_after_x,
-        f"[13-yt-bezaras-x] bezárás után nem ugrik elő váratlan háttérapp (vis={vis_after_x})",
+        f"[13-bezaras-x] bezárás után nem ugrik elő váratlan háttérapp (vis={vis_after_x})",
     )
     sdt_close = datetime.datetime.fromtimestamp(t_close - 1.0).astimezone()
     close_evs = [
         r for r in event_log.read_events(start_dt=sdt_close, limit=100)
         if r.get("cat") == "app" and r.get("ev") == "close"
-        and (r.get("d") or {}).get("pkg") == "com.google.android.youtube"
+        and (r.get("d") or {}).get("pkg") == primary_pkg
     ]
-    check(bool(close_evs), "[13-yt-bezaras-x] az app/close esemény naplózódott az X gomb után")
+    check(bool(close_evs), "[13-bezaras-x] az app/close esemény naplózódott az X gomb után")
 
-    # Play Áruház előtérbe hozása, majd bezárás toplevels.close_window-val (S-01: Wayland opcode 5 nélkül)
-    android.launch_app("com.android.vending")
+    # Második app előtérbe hozása, majd bezárás toplevels.close_window-val (S-01: Wayland opcode 5 nélkül)
+    android.launch_app(secondary_pkg)
     time.sleep(1.5)
     check_step(
-        "14-play-ujra", out_dir,
+        "14-masodik-ujra", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
         fixed_ui_scale=ui_scale,
     )
-    w_play = next(
+    w_sec = next(
         (w for w in toplevels.list_windows() if toplevels.is_android_app_id(w.get("app_id"))),
         None,
     )
-    closed_via_tl = toplevels.close_window(w_play) if w_play else False
-    check(closed_via_tl, "[15-play-s01-bezaras] toplevels.close_window sikeres Waydroid ablakra (S-01)")
+    closed_via_tl = toplevels.close_window(w_sec) if w_sec else False
+    check(closed_via_tl, "[15-s01-bezaras] toplevels.close_window sikeres Waydroid ablakra (S-01)")
     time.sleep(1.5)
     check(
         not android.get_open_packages(),
-        f"[15-play-s01-bezaras] minden Android csomag bezárva (open={android.get_open_packages()})",
+        f"[15-s01-bezaras] minden Android csomag bezárva (open={android.get_open_packages()})",
     )
     r_wd = subprocess.run(["waydroid", "status"], capture_output=True, text=True, timeout=10, check=False)
     check(
         r_wd.returncode == 0 and "running" in (r_wd.stdout or "").lower(),
-        f"[15-play-s01-bezaras] Waydroid konténer él bezárás után (hwcomposer SIGSEGV nélkül, rc={r_wd.returncode})",
+        f"[15-s01-bezaras] Waydroid konténer él bezárás után (hwcomposer SIGSEGV nélkül, rc={r_wd.returncode})",
     )
 
 
+def check_apps_swipe_unblocked():
+    """Ellenőrzi a valódi, elindult Launcher példányon, hogy alaphelyzetben az
+    apps_swipe._is_blocked() False (még az embedded=True, visible=True ask_modal mellett is)."""
+    import tempfile
+    probe = (
+        "import json, sys\n"
+        f"sys.path.insert(0, {SRC!r})\n"
+        "from gi.repository import GLib\n"
+        "import launcher\n"
+        "app = launcher.Launcher()\n"
+        "res = {}\n"
+        "def _check():\n"
+        "    res['page'] = app.stack.get_visible_child_name() if getattr(app, 'stack', None) else None\n"
+        "    res['ask_visible'] = bool(getattr(getattr(app, 'ask_modal', None), 'visible', False))\n"
+        "    res['blocked'] = bool(app.apps_swipe._is_blocked())\n"
+        "    app.quit()\n"
+        "    return False\n"
+        "def _on_act(*_a):\n"
+        "    GLib.idle_add(_check)\n"
+        "app.connect('activate', _on_act)\n"
+        "app.run([])\n"
+        "print('PTH_SWIPE_PROBE=' + json.dumps(res))\n"
+    )
+    env = dict(os.environ)
+    env["PTH_TEST"] = "1"
+    env["PTH_NO_LAYER_PRELOAD"] = "1"
+    with tempfile.TemporaryDirectory(prefix="pth-swipe-smoke-") as td:
+        env["PTH_EVENTS_LOG"] = os.path.join(td, "events.log")
+        env["PTH_CRASH_FILE"] = os.path.join(td, "crashes")
+        r = subprocess.run(
+            [sys.executable, "-c", probe],
+            env=env, capture_output=True, text=True, timeout=20, check=False,
+        )
+    line = next((ln for ln in (r.stdout or "").splitlines() if ln.startswith("PTH_SWIPE_PROBE=")), None)
+    if not check(r.returncode == 0 and line is not None,
+                 f"[apps-swipe] valódi launcher próba lefutott (rc={r.returncode})"):
+        if r.stderr:
+            print(r.stderr[-400:], flush=True)
+        return
+    data = json.loads(line.split("=", 1)[1])
+    check(
+        data.get("blocked") is False,
+        f"[apps-swipe] alaphelyzetben _is_blocked() == False (kapott={data})",
+    )
+
+
+def _print_summary():
+    p_cnt = RESULTS.count(True)
+    f_cnt = RESULTS.count(False)
+    s_cnt = len(SKIPPED)
+    print(f"Eredmény: {p_cnt} OK, {f_cnt} HIBA, {s_cnt} KIHAGYVA", flush=True)
+    for reason in SKIPPED:
+        print(f"  (kihagyva: {reason})", flush=True)
+    return 0 if f_cnt == 0 else 1
+
+
 def run_smoke(out_dir=None, kb_only=False):
+    RESULTS.clear()
+    SKIPPED.clear()
     started_ts = time.time()
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -831,35 +930,34 @@ def run_smoke(out_dir=None, kb_only=False):
     print(f"== Pi5 Touch Home live_smoke ({sw}x{sh}, dock={dock_h}, bar={bar_h}) ==", flush=True)
 
     # 0. Tiszta állapot (a futás előtt nyitva hagyott ablakok bezárása)
-    close_all_windows()
+    _run_step("00-tiszta", close_all_windows)
 
     if kb_only:
-        check_keyboard(out_dir, sw, sh, dock_h, bar_h)
-        check_waybar_process()
-        p_cnt = RESULTS.count(True)
-        f_cnt = RESULTS.count(False)
-        print(f"Eredmény: {p_cnt} OK, {f_cnt} HIBA", flush=True)
-        return 0 if f_cnt == 0 else 1
+        _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
+        _run_step("waybar", lambda: check_waybar_process())
+        return _print_summary()
 
     # 1. YouTube Music PWA fejlécikon
-    check_ytm_pwa_icon(out_dir)
+    _run_step("01-ytm-pwa", lambda: check_ytm_pwa_icon(out_dir))
 
-    _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h)
+    _run_step("android-fixed", lambda: _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h))
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
-    check_keyboard(out_dir, sw, sh, dock_h, bar_h)
+    _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
+
+    # Valódi launcher alaphelyzet: apps_swipe._is_blocked() == False
+    _run_step("apps-swipe", check_apps_swipe_unblocked)
 
     # Tiszta lezárás → Kezdőlap kép
-    android.close_active()
-    time.sleep(0.8)
-    check_waybar_process()
-    home_img = grim_shot(out_dir, "21-kezdolap", zoom_box=(0, sh - dock_h - 4, sw // 2, sh))
-    check_home_dock_visible(home_img, sw, sh, dock_h, since_ts=started_ts)
+    def _finish_home():
+        android.close_active()
+        time.sleep(0.8)
+        check_waybar_process()
+        home_img = grim_shot(out_dir, "21-kezdolap", zoom_box=(0, sh - dock_h - 4, sw // 2, sh))
+        check_home_dock_visible(home_img, sw, sh, dock_h, since_ts=started_ts)
 
-    p_cnt = RESULTS.count(True)
-    f_cnt = RESULTS.count(False)
-    print(f"Eredmény: {p_cnt} OK, {f_cnt} HIBA", flush=True)
-    return 0 if f_cnt == 0 else 1
+    _run_step("21-kezdolap", _finish_home)
+    return _print_summary()
 
 
 def main(argv):

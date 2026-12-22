@@ -7,12 +7,12 @@
 
 ## Fő funkciók
 
-- **Tablet-elrendezésű kezdőlap és finom animációk:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), nagy óra, időjárás- és időzítő üvegkártya, testreszabható alkalmazásdokk (`1–12` csempe), felfelé húzással megnyíló kereshető *Összes app* oldal és kikapcsolható 60 FPS-es animációk (*Beállítások › Megjelenés › Animációk*).
+- **Tablet-elrendezésű kezdőlap és finom animációk:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), nagy óra, időjárás- és időzítő üvegkártya, testreszabható alkalmazásdokk (`1–12` csempe; friss telepítésen az *Otthon*, az Android *YouTube* és a *Böngésző* alapcsempékkel, ahol a hiányzó Android/app esetén a csempe halványul és koppintásra rövid értesítést ad), felfelé húzással megnyíló kereshető *Összes app* oldal és kikapcsolható 60 FPS-es animációk (*Beállítások › Megjelenés › Animációk*).
 - **Két paneles Beállítások és rendszerszintű sötét mód:** világos / sötét / automatikus (napkelte–napnyugta) téma, amely szinkronizálódik a GTK-alkalmazásokkal, a Chromiummal és az Androiddal is.
 - **Központi navigáció, ablakpárok és tabletes Appváltó:** érintésre méretezett `44 dp`-s ablakfejléc, kétablakos osztott nézet áthúzható elválasztóval és megjegyzett ablakpárokkal, valódi teljes képernyő, vízszintes 16:9 kártyás Appváltó élő előnézetekkel, egységes indítókép és animált kilépési takaróréteg.
 - **Koppintás-alapú magyar képernyő-billentyűzet (`squeekboard`):** csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, beépített elrejtő gombbal közvetlenül az Enter mellett, villanásmentes csúszó animációval.
 - **Gyorsbeállítások és takarítási zár:** alulról nyíló hangerő- és (támogatott kijelzőn) fényerő-csúszka, WiFi/Bluetooth/Némítás/Esti fény gyorsgombok, médialejátszó (*Most szól*) és 30 másodperces képernyő-takarítási zár.
-- **Fix Android-ablak és több párhuzamos app (Waydroid):** egységes, teljes szélességű fix ablak `44 dp`-s fejléccel, több párhuzamosan futó Android-app háttérben tartással, automatikus hálózat-ellenőrzéssel, biztonságos `~/Könyvtár` megosztással és alvó fagyasztással.
+- **Fix Android-ablak és több párhuzamos app (Waydroid):** egységes, teljes szélességű fix ablak `44 dp`-s fejléccel, több párhuzamosan futó Android-app háttérben tartással, követhető letöltéssel és elakadás-figyeléssel, külön megerősített törléssel a *Beállítások › Android* oldalon, automatikus hálózat-ellenőrzéssel, biztonságos `~/Könyvtár` megosztással és alvó fagyasztással.
 - **Szolgáltatások és diagnosztika:** hálózati hangbemondás (`:8124`), SMB fájlmegosztás (`Könyvtár` – a **Beállítások › Szolgáltatások** oldalon kapcsolható be), önjavító VNC csak SSH-alagúton, SSH-kulcskezelés, beépített stabil/dev frissítő visszaállítással, biztonsági mód, valamint *Hibanapló mentése* a *Beállítások › Rendszer* menüben (`pi5-touch-home-events`).
 
 ---
@@ -100,13 +100,13 @@ sudo apt-get update && sudo apt-get install -y git && git clone https://github.c
 ### 6. Első beállítás (varázsló)
 Az első grafikus induláskor egy rövid varázsló végigvezet:
 1. WiFi-csatlakozás (ha még nincs hálózat),
-2. hely és időzóna beállítása,
+2. helykereső (városkereső, „Helyem megkeresése” gomb és időzóna beállítása),
 3. Home Assistant cím megadása (opcionális),
 4. kezdőlapi csempék kiválasztása,
 5. táptípus és hálózati hangszóró-szolgáltatás beállítása.
 
 ### 7. Android (Waydroid) beállítása
-- Az Android indítása, leállítása és beállításai a **Beállítások › Android** oldalon, valamint a jobb felső sarokban nyíló **Kikapcsolás menü** Android gombján érhetők el.
+- Az Android letöltése, haladásának követése, indítása, leállítása, beállításai és törlése a **Beállítások › Android** oldalon érhetők el (megszakítással és újrapróbálással; törléskor a `~/Könyvtár`, a Chromium, a Linux-appok, a beállítások és a csempék megmaradnak). A jobb felső sarokban nyíló **Kikapcsolás menü** Android gombja szintén indítja/leállítja.
 - Ha újraindítás után az Android még nincs befejezve, indítsd el egyszer a **Beállítások › Android** oldalról – az automatikus hangolás, a magyar nyelv és a `~/Könyvtár` megosztás magától beáll.
 - **Google Play tanúsítás (ha a Play Áruház „nem tanúsított eszköz” üzenetet ad):**
   1. Kérdezd le az Android GSF azonosítóját a Pi-n (elindított Waydroidnál):
@@ -123,7 +123,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 - **Biztonsági mód:** ha a fő felület indításkor egymás után **3 alkalommal** leállna, automatikusan elindul a *Biztonságos mód*, ahonnan elérhető a *Frissítés*, az utolsó hibanapló, a *Normál mód újrapróbálása* és az *Újraindítás*.
 - **Vészhelyzeti frissítés és ellenőrzés SSH-n:**
   ```bash
-  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.5.0 "$USER"
+  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.5.1 "$USER"
   pi5-touch-home-check
   ```
   *(Fejlesztői csatornához: `sudo /opt/pi5-touch-home/pi5-touch-home-root app-update dev dev "$USER"`.)*

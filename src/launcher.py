@@ -1485,6 +1485,10 @@ class Launcher(Gtk.Application):
         self.home_sky_css = None
         self.colors = {}
         self.ds_theme = "light"
+        self.ui_scale = UI_SCALE
+        self.android = "?"
+        self.dock_fallback_icons = []
+        self.ask_modal = None
         self.all_tile_icon = None
         self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
         self.timer_end = None      # datetime, ha fut
@@ -1661,6 +1665,7 @@ class Launcher(Gtk.Application):
         settings.set_property("gtk-application-prefer-dark-theme", False)
         global UI_SCALE
         UI_SCALE = detect_scale()
+        self.ui_scale = UI_SCALE
         _t_css0 = time.perf_counter()
         static = Gtk.CssProvider()
         self._css_load(static, scale_css(STATIC_CSS))
@@ -2658,7 +2663,7 @@ class Launcher(Gtk.Application):
                 if mode == "resume":
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
-                        ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
+                        ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
@@ -2680,7 +2685,7 @@ class Launcher(Gtk.Application):
                     st_before = pth_android._fast_container_state()
                     if st_before == "stopped" and splash is not None and sgen is not None:
                         GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 110.0), False)[1])
-                    ok, msg = pth_android.launch_app(pkg, on_progress=_prog)
+                    ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
@@ -3513,6 +3518,12 @@ class Launcher(Gtk.Application):
             self.vol_popover.close(immediate=True)
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
+        sf = getattr(self, "settings_frame", None)
+        if sf is not None and name != "settings":
+            cur_cat = sf.cats.get(getattr(sf, "current", None))
+            cur_impl = cur_cat.get("impl") if cur_cat else None
+            if cur_impl is not None and hasattr(cur_impl, "dismiss_modal"):
+                cur_impl.dismiss_modal()
         cur = self.stack.get_visible_child_name()
         # oldalváltás: a régi oldalon ne maradjon lenyomott / kiemelt sor (visszalépéskor látszana)
         self.clear_press_state(self.stack.get_visible_child())
@@ -4283,6 +4294,9 @@ class Launcher(Gtk.Application):
         self.st_android_init_btn.connect("clicked", lambda *_: self.open_settings("android"))
         self.st_android_init_btn.set_visible(pth_android.is_initializing())
         bar.append(self.st_android_init_btn)
+        self._android_init_poll_src = 0
+        if pth_android.is_initializing() or pth_android.is_deleting():
+            self._ensure_android_init_poll(True)
 
         self.st_vnc_btn = Gtk.Button(css_classes=["ds-home-pill", "is-accent"],
                                      valign=Gtk.Align.CENTER)
@@ -4927,9 +4941,53 @@ class Launcher(Gtk.Application):
         threading.Thread(target=work, daemon=True).start()
         return True
 
+    def _ensure_android_init_poll(self, active):
+        cur = getattr(self, "_android_init_poll_src", 0)
+        if active and not cur:
+            self._android_init_poll_src = GLib.timeout_add(2000, self._on_android_init_poll)
+        elif not active and cur:
+            GLib.source_remove(cur)
+            self._android_init_poll_src = 0
+
+    def _on_android_init_poll(self):
+        init_on = pth_android.is_initializing() or pth_android.is_deleting()
+        self.update_vnc_indicator(None)
+        if not init_on:
+            self._android_init_poll_src = 0
+            return False
+        return True
+
+    def launch_android_store(self, pkg, title=None, btn=None):
+        """Megnyitja a Play Áruház adott app-oldalát (hiányzó Android-csempe koppintására)."""
+        if btn is not None and hasattr(self, "begin_tile_launch"):
+            self.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
+
+        def work():
+            ok, msg = pth_android.open_play_store_page(pkg)
+            if btn is not None and hasattr(self, "finish_tile_launch"):
+                GLib.idle_add(self.finish_tile_launch, btn, None if ok else msg)
+            if ok and getattr(self, "android_header", None) is not None:
+                GLib.idle_add(self.android_header.refresh)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def update_vnc_indicator(self, clients):
         if hasattr(self, "st_android_init_btn"):
-            self.st_android_init_btn.set_visible(pth_android.is_initializing())
+            init_on = pth_android.is_initializing() or pth_android.is_deleting()
+            prev_vis = self.st_android_init_btn.get_visible()
+            self.st_android_init_btn.set_visible(init_on)
+            if init_on:
+                try:
+                    import android_setup as _as
+                    self.st_android_init.set_label(_as.format_short_pill(pth_android.init_status_info()))
+                except Exception:  # noqa: BLE001
+                    self.st_android_init.set_label("Android készül…")
+            if (prev_vis != init_on or init_on) and getattr(self, "tiles_mgr", None) is not None:
+                if hasattr(self.tiles_mgr, "refresh_android_tile_states"):
+                    self.tiles_mgr.refresh_android_tile_states()
+            self._ensure_android_init_poll(init_on)
+        if clients is None:
+            return False
         if not hasattr(self, "st_vnc_btn"):
             return False
         if clients and clients > 0:

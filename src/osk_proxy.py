@@ -96,18 +96,36 @@ VK_KEYMAP = 0
 VK_KEY = 1
 VK_DESTROY = 3
 HIDE_KEY_KEYSYMS = ("F24", "XF86KbdInputAssistCancel")
+# A squeekboard hexadecimális keysym-értékeket küld az XKB keymapban (pl. 0xffd5 = F24)
+HIDE_KEY_KEYSYM_VALS = {0xFFD5, 0x10081265}
 _XKB_KEY_RE = re.compile(r'key\s+<([A-Za-z0-9_]+)>\s*\{[^}]*\[\s*([A-Za-z0-9_]+)\s*\]')
 _XKB_CODE_RE = re.compile(r'<([A-Za-z0-9_]+)>\s*=\s*(\d+)\s*;')
 _XKB_ALIAS_RE = re.compile(r'alias\s+<([A-Za-z0-9_]+)>\s*=\s*<([A-Za-z0-9_]+)>\s*;')
 
 
-def parse_xkb_keysym_evdev_codes(keymap_text, target_keysyms=HIDE_KEY_KEYSYMS):
-    """Kinyeri a megadott XKB keysymekhez tartozó evdev keycode-okat (`xkb_keycode - 8`)."""
+def _is_target_keysym(sym, target_names, target_vals):
+    if sym in target_names:
+        return True
+    if target_vals and sym.lower().startswith("0x"):
+        try:
+            return int(sym, 16) in target_vals
+        except ValueError:
+            return False
+    return False
+
+
+def parse_xkb_keysym_evdev_codes(keymap_text, target_keysyms=HIDE_KEY_KEYSYMS,
+                                  target_values=None):
+    """Kinyeri a megadott XKB keysymekhez (név vagy hex érték) tartozó evdev keycode-okat (`xkb_keycode - 8`)."""
     txt = str(keymap_text or "")
     if not txt:
         return set()
     targets = set(target_keysyms)
-    names = {nm for nm, ks in _XKB_KEY_RE.findall(txt) if ks in targets}
+    if target_values is None:
+        tvals = HIDE_KEY_KEYSYM_VALS if tuple(target_keysyms) == HIDE_KEY_KEYSYMS else set()
+    else:
+        tvals = set(target_values)
+    names = {nm for nm, ks in _XKB_KEY_RE.findall(txt) if _is_target_keysym(ks, targets, tvals)}
     if not names:
         return set()
     # Feloldja az esetleges aliasokat (<A> = <B>)
@@ -1311,6 +1329,7 @@ class SqueekboardProxySession:
         self.tap_gate = tap_gate if tap_gate is not None else OskTapGate(gate_enabled=False)
         self.active_info_fn = active_info_fn
         self.c_buf = b""
+        self.c_fd_q = collections.deque()
         self.s_buf = b""
 
         self.registry_ids = set()
@@ -1352,6 +1371,12 @@ class SqueekboardProxySession:
 
     def close(self):
         self.avoider.cancel_open()
+        while self.c_fd_q:
+            fd = self.c_fd_q.popleft()
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         for pid in list(self.shm_pools):
             self._close_pool(pid)
         self.shm_buffers.clear()
@@ -1480,7 +1505,9 @@ class SqueekboardProxySession:
         data, fds = _recv_wl(self.cs)
         if not data and not fds:
             return False
-        fd_q = collections.deque(fds)
+        if fds:
+            self.c_fd_q.extend(fds)
+        fd_q = self.c_fd_q
         self.c_buf += data
         pkts, self.c_buf = iter_wl_messages(self.c_buf)
         direct_out = []
@@ -1697,9 +1724,10 @@ class SqueekboardProxySession:
 
             direct_out.append(pkt)
 
-        # Maradék ismeretlen kérés FD-jei
-        while fd_q:
-            direct_fds.append(fd_q.popleft())
+        # Maradék ismeretlen kérés FD-jei: CSAK akkor ürítjük, ha nincs félkész csomag a pufferben!
+        if not self.c_buf:
+            while fd_q:
+                direct_fds.append(fd_q.popleft())
         flush_direct()
         return True
 
@@ -1929,6 +1957,21 @@ def _dbus_set_osk_async(visible):
     threading.Thread(target=_run, daemon=True).start()
 
 
+def pump_wl_mon_or_disconnect(wl_mon):
+    """Beolvassa a wl_mon Wayland-eseményeit.
+    Visszaadja: (changed, disconnected). A lezárt kapcsolat (finished=True)
+    és az OSError kivétel ugyanarra a lecsatlakozási útra megy."""
+    if getattr(wl_mon, "finished", False):
+        return False, True
+    try:
+        changed = wl_mon.pump_nonblocking()
+        if getattr(wl_mon, "finished", False):
+            return False, True
+        return bool(changed), False
+    except OSError:
+        return False, True
+
+
 def run_proxy():
     real_disp = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
     rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -1984,13 +2027,49 @@ def run_proxy():
     _sync_geom()
 
     wl_mon = None
-    if pth_toplevels is not None:
+    wl_retry_delay = 0.5
+    wl_retry_after = 0.0
+
+    def _connect_wl_mon():
+        nonlocal wl_mon, wl_retry_delay, wl_retry_after
+        if pth_toplevels is None:
+            return False
+        c = None
         try:
             c = pth_toplevels.WaylandToplevelClient()
             c.connect(timeout=1.0)
+            if getattr(c, "finished", False):
+                raise OSError("wl_mon finished during connect")
             wl_mon = c
+            wl_retry_delay = 0.5
+            wl_retry_after = 0.0
+            return True
         except OSError:
+            if c is not None:
+                try:
+                    c.close_conn()
+                except Exception:  # noqa: BLE001, S110  # legjobb erőfeszítéses socket-lezárás újracsatlakozás előtt
+                    pass
             wl_mon = None
+            wl_retry_after = time.monotonic() + wl_retry_delay
+            wl_retry_delay = min(10.0, wl_retry_delay * 2.0)
+            return False
+
+    def _maybe_reconnect_wl_mon(now=None):
+        if wl_mon is not None or pth_toplevels is None:
+            return wl_mon is not None
+        now = time.monotonic() if now is None else float(now)
+        if now < wl_retry_after:
+            return False
+        ok = _connect_wl_mon()
+        if ok:
+            _sync_active_win()
+            tap_gate.gate_enabled = bool(input_devs)
+        return ok
+
+    _connect_wl_mon()
+    if wl_mon is None:
+        tap_gate.gate_enabled = False
 
     def _sync_active_win():
         if wl_mon is None:
@@ -2058,6 +2137,8 @@ def run_proxy():
                 break
             if anim.sock is None:
                 anim.maybe_reconnect()
+            if wl_mon is None and pth_toplevels is not None:
+                _maybe_reconnect_wl_mon()
             rlist = [srv, sig_r]
             if anim.sock is not None:
                 rlist.append(anim.sock)
@@ -2077,6 +2158,9 @@ def run_proxy():
             if anim.sock is None:
                 rem = max(0.05, anim._retry_after - time.monotonic())
                 tmo = rem if tmo is None else min(tmo, rem)
+            if wl_mon is None and pth_toplevels is not None:
+                rem_wl = max(0.05, wl_retry_after - time.monotonic())
+                tmo = rem_wl if tmo is None else min(tmo, rem_wl)
             try:
                 rd, _, _ = select.select(rlist, [], [], tmo)
             except (InterruptedError, OSError):
@@ -2120,17 +2204,19 @@ def run_proxy():
                             pth_event_log.log_event("osk", "gate", "osk_proxy", action="allow", reason="manual_btn")
                         _dbus_set_osk_async(True)
 
-            if wl_mon is not None and wl_mon.sock in rd:
-                try:
-                    if wl_mon.pump_nonblocking():
-                        _sync_active_win()
-                        for s in sessions:
-                            if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
-                                s.avoider.check_deferred_restore()
-                except OSError:
+            if wl_mon is not None and (getattr(wl_mon, "finished", False) or wl_mon.sock in rd):
+                changed, disconnected = pump_wl_mon_or_disconnect(wl_mon)
+                if disconnected:
                     wl_mon.close_conn()
                     wl_mon = None
+                    wl_retry_after = time.monotonic() + wl_retry_delay
+                    wl_retry_delay = min(10.0, wl_retry_delay * 2.0)
                     tap_gate.gate_enabled = False
+                elif changed:
+                    _sync_active_win()
+                    for s in sessions:
+                        if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
+                            s.avoider.check_deferred_restore()
 
             if uevent_sock is not None and uevent_sock in rd:
                 saw_input = False
@@ -2152,7 +2238,7 @@ def run_proxy():
                         saw_input = True
                 if saw_input:
                     input_devs, added = _open_input_devices(existing=input_devs)
-                    tap_gate.gate_enabled = bool(input_devs)
+                    tap_gate.gate_enabled = bool(input_devs) and (wl_mon is not None)
                     if added > 0 and pth_event_log is not None:
                         pth_event_log.log_event(
                             "osk", "gate", "osk_proxy",
@@ -2173,7 +2259,7 @@ def run_proxy():
                         pass
                     input_devs.remove(dev)
                     tap_gate.on_touch_cancel()
-                    tap_gate.gate_enabled = bool(input_devs)
+                    tap_gate.gate_enabled = bool(input_devs) and (wl_mon is not None)
                     continue
                 if not chunk:
                     continue
@@ -2213,15 +2299,25 @@ def run_proxy():
                                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason=res)
 
             if srv in rd:
-                cs, _ = srv.accept()
-                real_path = real_disp if os.path.isabs(real_disp) else os.path.join(rt, real_disp)
-                ss = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                ss.connect(real_path)
-                sessions.append(SqueekboardProxySession(
-                    cs, ss, anim,
-                    tap_gate=tap_gate,
-                    active_info_fn=lambda: active_win,
-                ))
+                cs = None
+                ss = None
+                try:
+                    cs, _ = srv.accept()
+                    real_path = real_disp if os.path.isabs(real_disp) else os.path.join(rt, real_disp)
+                    ss = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    ss.connect(real_path)
+                    sessions.append(SqueekboardProxySession(
+                        cs, ss, anim,
+                        tap_gate=tap_gate,
+                        active_info_fn=lambda: active_win,
+                    ))
+                except OSError:
+                    for _s in (cs, ss):
+                        if _s is not None:
+                            try:
+                                _s.close()
+                            except OSError:
+                                pass
 
             if anim.sock is not None and anim.sock in rd:
                 anim.pump(timeout=0.0)

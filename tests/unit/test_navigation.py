@@ -384,7 +384,7 @@ class TestSubprocessCleanupS05(unittest.TestCase):
         import pathlib
         import subprocess
 
-        src = pathlib.Path(__file__).resolve().parents[2] / "src" / "keyclick.py"
+        src = pathlib.Path(_helpers.SRC) / "keyclick.py"
         tree = ast.parse(src.read_text(encoding="utf-8"))
         fn_node = next(
             n for n in tree.body

@@ -201,16 +201,41 @@ def _compare_commits(api, rep, base_ref, head_ref, timeout=10, etags=None):
     return status, ahead, behind
 
 
+def _commit_tree_sha(data):
+    """Kinyeri a GitHub commit objektum fa-azonosítóját (tree SHA), vagy None."""
+    if not isinstance(data, dict):
+        return None
+    commit = data.get("commit")
+    if not isinstance(commit, dict):
+        return None
+    tree = commit.get("tree")
+    if not isinstance(tree, dict):
+        return None
+    sha = str(tree.get("sha") or "").strip().lower()
+    return sha if _HEX_RE.fullmatch(sha) else None
+
+
 def _tag_commit(api, rep, tag, timeout=10, etags=None):
     """A kiadási címke commitja (rövid sha), vagy None, ha nem kérdezhető le."""
+    sha, _tree = _commit_info(api, rep, tag, timeout=timeout, etags=etags)
+    return sha
+
+
+def _commit_info(api, rep, ref, timeout=10, etags=None):
+    """(rövid commit sha, teljes tree sha) az adott ref-re, vagy (None, None)."""
+    if not ref:
+        return None, None
+    qref = urllib.parse.quote(str(ref), safe="")
     try:
-        code, data = _http_get_json(f"{api}/repos/{rep}/commits/{tag}", timeout=timeout, etags=etags)
+        code, data = _http_get_json(f"{api}/repos/{rep}/commits/{qref}", timeout=timeout, etags=etags)
     except RuntimeError:
-        return None
+        return None, None
     if code != 200 or not isinstance(data, dict):
-        return None
+        return None, None
     sha = str(data.get("sha") or "")[:7].lower()
-    return sha if _HEX_RE.fullmatch(sha) else None
+    sha = sha if _HEX_RE.fullmatch(sha) else None
+    tree = _commit_tree_sha(data)
+    return sha, tree
 
 
 def read_installed_version(version_path=None, installed_path=None):
@@ -286,7 +311,7 @@ def _slim(data):
         out["content"] = data["content"]
     c = data.get("commit")
     if isinstance(c, dict):
-        out["commit"] = {k: c[k] for k in ("message", "committer", "author") if k in c}
+        out["commit"] = {k: c[k] for k in ("message", "committer", "author", "tree") if k in c}
     return out
 
 
@@ -496,24 +521,34 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                         base["available"] = False
                         base["status"] = "up_to_date"
                     elif inst["commit"]:
-                        cmp_res = _compare_commits(api, rep, inst["commit"], full_sha or sha, timeout=timeout, etags=etags)
-                        if cmp_res is not None:
-                            cmp_st, ahead_by, _behind_by = cmp_res
-                            if cmp_st in ("identical", "behind") or ahead_by <= 0:
-                                base["available"] = False
-                                base["status"] = "up_to_date"
-                            else:
-                                base["available"] = True
-                                base["status"] = "update_available"
+                        remote_tree = _commit_tree_sha(data)
+                        _inst_sha, inst_tree = (
+                            _commit_info(api, rep, inst["commit"], timeout=timeout, etags=etags)
+                            if remote_tree else (None, None)
+                        )
+                        if remote_tree and inst_tree and remote_tree == inst_tree:
+                            # Azonos fájltartalom (pl. üres visszavezető merge commit)
+                            base["available"] = False
+                            base["status"] = "up_to_date"
                         else:
-                            # Ismeretlen helyi commit (nincs fent GitHubon): dátum alapján csak újabbra jelez
-                            c_iso_day = cdate[:10]
-                            if inst["date"] and c_iso_day and c_iso_day < inst["date"]:
-                                base["available"] = False
-                                base["status"] = "up_to_date"
+                            cmp_res = _compare_commits(api, rep, inst["commit"], full_sha or sha, timeout=timeout, etags=etags)
+                            if cmp_res is not None:
+                                cmp_st, ahead_by, _behind_by = cmp_res
+                                if cmp_st in ("identical", "behind") or ahead_by <= 0:
+                                    base["available"] = False
+                                    base["status"] = "up_to_date"
+                                else:
+                                    base["available"] = True
+                                    base["status"] = "update_available"
                             else:
-                                base["available"] = True
-                                base["status"] = "update_available"
+                                # Ismeretlen helyi commit (nincs fent GitHubon): dátum alapján csak újabbra jelez
+                                c_iso_day = cdate[:10]
+                                if inst["date"] and c_iso_day and c_iso_day < inst["date"]:
+                                    base["available"] = False
+                                    base["status"] = "up_to_date"
+                                else:
+                                    base["available"] = True
+                                    base["status"] = "update_available"
                     else:
                         base["available"] = True
                         base["status"] = "update_available"
@@ -549,17 +584,32 @@ def check_github(dev_channel=False, api_base=None, repo=None, version_path=None,
                     base["ref"] = tag
                     base["notes"] = notes
                     if tag and is_newer_version(tag, inst["version"]):
-                        base["available"] = True
-                        base["status"] = "update_available"
-                    elif (tag and inst["commit"] and same_version(tag, inst["version"])
-                            and (tag_sha := _tag_commit(api, rep, tag, timeout, etags))
-                            and tag_sha != inst["commit"]):
-                        # Azonos verziószám, de más commit (pl. dev ágról jött): a stabil
-                        # kiadás visszaállítását ajánljuk fel
-                        base["available"] = True
-                        base["status"] = "update_available"
-                        base["reinstall"] = True
-                        base["latest_commit"] = tag_sha
+                        tag_sha, tag_tree = _commit_info(api, rep, tag, timeout=timeout, etags=etags) if inst["commit"] else (None, None)
+                        _inst_sha, inst_tree = _commit_info(api, rep, inst["commit"], timeout=timeout, etags=etags) if tag_tree else (None, None)
+                        if tag_tree and inst_tree and tag_tree == inst_tree:
+                            base["available"] = False
+                            base["status"] = "up_to_date"
+                        else:
+                            base["available"] = True
+                            base["status"] = "update_available"
+                    elif tag and inst["commit"] and same_version(tag, inst["version"]):
+                        tag_sha, tag_tree = _commit_info(api, rep, tag, timeout=timeout, etags=etags)
+                        if tag_sha and tag_sha != inst["commit"]:
+                            _inst_sha, inst_tree = _commit_info(api, rep, inst["commit"], timeout=timeout, etags=etags) if tag_tree else (None, None)
+                            if tag_tree and inst_tree and tag_tree == inst_tree:
+                                # Azonos fájltartalom (pl. dev ág a visszavezetés után)
+                                base["available"] = False
+                                base["status"] = "up_to_date"
+                            else:
+                                # Azonos verziószám, de más tartalom (pl. dev ágról jött): a stabil
+                                # kiadás visszaállítását ajánljuk fel
+                                base["available"] = True
+                                base["status"] = "update_available"
+                                base["reinstall"] = True
+                                base["latest_commit"] = tag_sha
+                        else:
+                            base["available"] = False
+                            base["status"] = "up_to_date"
                     else:
                         base["available"] = False
                         base["status"] = "up_to_date"

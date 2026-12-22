@@ -31,6 +31,8 @@ import settings as pth_settings
 ANDROID_MARKER = "/var/lib/pi5-touch-home/android"
 ANDROID_INIT_PENDING = os.environ.get("PTH_ANDROID_INIT_PENDING", "/var/lib/pi5-touch-home/android-init-pending")
 ANDROID_INIT_STATUS = os.environ.get("PTH_ANDROID_INIT_STATUS", "/var/lib/pi5-touch-home/android-init.status")
+ANDROID_DELETING = os.environ.get("PTH_ANDROID_DELETING", "/var/lib/pi5-touch-home/android-deleting")
+ANDROID_DISABLED = os.environ.get("PTH_ANDROID_DISABLED", "/var/lib/pi5-touch-home/android-disabled")
 WAYDROID_TUNED_MARKER = "/var/lib/pi5-touch-home/waydroid-tuned"
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 WAYDROID_CFG = os.environ.get("PTH_WAYDROID_CFG", "/var/lib/waydroid/waydroid.cfg")
@@ -48,6 +50,8 @@ TUNE_TIMEOUT = 75
 # Egy ablak- / app- / fagyasztás-művelet a root segédben: zárra várás (max. 25 mp) + néhány
 # időkorlátos lxc hívás. A sudo-t nem öljük meg, amíg a root oldal még dolgozhat.
 ROOT_LXC_TIMEOUT = 50
+_LAST_CLOSE_TS = 0.0
+_RECENT_CLOSE_RETRY_WINDOW_S = 4.0
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
 # A Play Áruház, Google Play szolgáltatások (gms, gsf), WebView, Beállítások és Fájlok megmarad.
@@ -192,21 +196,137 @@ def _root_container_state():
     return None
 
 
+def delete_state():
+    """'none' | 'running' | 'interrupted' az android-deleting jelzőfájl és PID alapján."""
+    p = os.environ.get("PTH_ANDROID_DELETING", ANDROID_DELETING)
+    if not p or not os.path.isfile(p):
+        return "none"
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            first = (f.readline() or "").strip()
+    except OSError:
+        return "interrupted"
+    if first.isdigit():
+        try:
+            import android_setup as _as
+            if _as.is_pid_alive(int(first), ("pi5-touch-home-root", "android_setup", "android-delete")):
+                return "running"
+            return "interrupted"
+        except Exception:  # noqa: BLE001
+            return "running"
+    return "interrupted"
+
+
+def is_deleting():
+    """Igaz, ha az Android törlése éppen valóban fut."""
+    return delete_state() == "running"
+
+
+def is_delete_interrupted():
+    """Igaz, ha egy korábbi Android-törlés félbeszakadt (pl. áramszünet)."""
+    return delete_state() == "interrupted"
+
+
 def is_initializing():
-    """Igaz, ha az egyszeri Android-előkészítés (waydroid init) még folyamatban van."""
+    """Igaz, ha az Android-előkészítés / letöltés még folyamatban van."""
+    st = init_status_info() or {}
+    if st.get("state") in ("waiting_net", "running", "stalled"):
+        return True
+    if st.get("state") in ("failed", "cancelled", "done", "deleting"):
+        return False
     pending = os.environ.get("PTH_ANDROID_INIT_PENDING", ANDROID_INIT_PENDING)
     return bool(pending and os.path.isfile(pending))
 
 
 def init_status_info():
-    """Visszaadja az android-init.status JSON tartalmát (vagy None)."""
+    """Visszaadja az android-init.status JSON tartalmát (vagy None).
+    Ha az állapotfájl futást jelez, de a PID már nem él, végleges hibává alakítja."""
     p = os.environ.get("PTH_ANDROID_INIT_STATUS", ANDROID_INIT_STATUS)
     try:
         with open(p, encoding="utf-8") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else None
+        if not isinstance(d, dict):
+            return None
+        try:
+            import android_setup as _as
+            return _as.effective_status(d)
+        except Exception:  # noqa: BLE001
+            return d
     except (OSError, ValueError):
         return None
+
+
+def has_partial_download():
+    """Igaz, ha van félbemaradt letöltés vagy cache-fájl a Waydroid cache_http mappájában."""
+    try:
+        import android_setup as _as
+        return _as.has_partial_download()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def start_download(user=None, timeout=15):
+    """Elindítja (vagy újraindítja) az Android letöltést a root segéden keresztül."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False, "Teszt módban nem érhető el"
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-init-start"]
+    if user:
+        cmd.append(str(user))
+    rc, _out, err = _run(cmd, timeout=timeout)
+    return (rc == 0), (err.strip().splitlines()[-1] if err.strip() else "")
+
+
+def cancel_download(timeout=15):
+    """Megszakítja a futó Android letöltést a root segéden keresztül."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False, "Teszt módban nem érhető el"
+    rc, _out, err = _run(["sudo", "-n", ROOT_HELPER, "android-init-cancel"], timeout=timeout)
+    return (rc == 0), (err.strip().splitlines()[-1] if err.strip() else "")
+
+
+def estimate_delete_bytes(user=None, timeout=20):
+    """Visszaadja a törléssel felszabadítható hely becslését bájtban."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return 0
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-delete-estimate"]
+    if user:
+        cmd.append(str(user))
+    rc, out, _err = _run(cmd, timeout=timeout)
+    if rc == 0:
+        try:
+            return max(0, int((out or "0").strip().splitlines()[-1]))
+        except ValueError:
+            pass
+    return 0
+
+
+def delete_android(user=None, timeout=90):
+    """Biztonságos Android-törlés a root segéden keresztül. Visszaad: (ok, freed_bytes, err_msg)."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return False, 0, "Teszt módban nem érhető el"
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-delete"]
+    if user:
+        cmd.append(str(user))
+    try:
+        r = subprocess.run(  # noqa: S603  # fix parancslista
+            cmd, capture_output=True, text=True, timeout=timeout,
+            env=dict(os.environ, LC_ALL="C", LANG="C"),
+        )
+        rc, out, err = r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        if is_deleting():
+            return False, 0, "A törlés a háttérben még fut…"
+        return False, 0, "A törlés időkorlátja lejárt"
+    except OSError as e:
+        return False, 0, str(e)
+    if rc == 0:
+        try:
+            freed = max(0, int((out or "0").strip().splitlines()[-1]))
+        except ValueError:
+            freed = 0
+        return True, freed, ""
+    lines = (err or out or "").strip().splitlines()
+    return False, 0, (lines[-1] if lines else "Ismeretlen törlési hiba")
 
 
 def is_first_boot(home_dir=None):
@@ -280,15 +400,69 @@ def ensure_core_desktops(home_dir=None, force=False):
     return created
 
 
+def is_package_installed(pkg, home_dir=None):
+    """Igaz, ha a Waydroid csomag telepítve van (.desktop fájl vagy ikon alapján)."""
+    p = str(pkg or "").strip()
+    if not p or not valid_package(p):
+        return False
+    if p in CORE_LAUNCHER_PACKAGES:
+        return is_installed()
+    home = home_dir or _user_home()
+    dp = os.path.join(home, ".local/share/applications", f"waydroid.{p}.desktop")
+    if os.path.isfile(dp):
+        return True
+    ic = os.path.join(home, ".local/share/waydroid/data/icons", f"{p}.png")
+    return os.path.isfile(ic)
+
+
+def tile_availability(pkg, home_dir=None):
+    """Android-csempe állapota: (state, subtitle).
+    state: 'ready' | 'missing_app' | 'initializing' | 'not_installed'."""
+    if delete_state() in ("running", "interrupted"):
+        return "not_installed", "Nincs Android"
+    if is_initializing():
+        return "initializing", "Android készül…"
+    if not is_installed():
+        return "not_installed", "Nincs Android"
+    if is_package_installed(pkg, home_dir=home_dir):
+        return "ready", ""
+    return "missing_app", "Nincs telepítve"
+
+
+def open_play_store_page(pkg, timeout=DEFAULT_TIMEOUT):
+    """Megnyitja a Play Áruház adott app-oldalát (szükség esetén elindítja az Androidot)."""
+    p = str(pkg or "").strip()
+    if not valid_package(p):
+        return False, f"Érvénytelen csomagnév: {p}"
+    if not is_installed():
+        return False, "Nincs telepítve Android"
+    ok, msg = start_session_and_wait(timeout=timeout)
+    if not ok:
+        return False, msg
+    rc, _out, err = _run(["waydroid", "app", "intent", "android.intent.action.VIEW", f"market://details?id={p}"], timeout=15)
+    if rc == 0:
+        return True, "Play Áruház megnyitva"
+    # Tartalék: sima Play Áruház indítás
+    return launch_app("com.android.vending", timeout=30)
+
+
 def detailed_status():
-    """'running' | 'frozen' | 'stopped' | 'initializing' | 'not_installed' | 'unknown'.
+    """'running' | 'frozen' | 'stopped' | 'initializing' | 'deleting' | 'not_installed' | 'unknown'.
 
     Elsődlegesen a root segéd waydroid-state (lxc-info) állapotát használja. A
     'waydroid status' csak tartalék; annak időtúllépése vagy hibája telepített
     rendszernél 'unknown' (nem 'not_installed'), csak az explicit „not initialized”
     szöveg jelent telepítetlen állapotot."""
+    ds_st = delete_state()
+    if ds_st == "running":
+        return "deleting"
+    if ds_st == "interrupted":
+        return "delete_interrupted"
     if not is_installed():
         return "initializing" if is_initializing() else "not_installed"
+    info = init_status_info() or {}
+    if info.get("state") == "failed" and info.get("error_code") == "configure_failed" and not os.path.isfile(ANDROID_MARKER):
+        return "configure_failed"
     if not container_active():
         return "stopped"
     st = _root_container_state()
@@ -985,6 +1159,10 @@ def wait_app_visual_ready(
     last_health_check = t_start
     last_drawn_check = None
     drawn_interval = max(0.05, float(drawn_check_interval_s))
+    last_fix_ts = None
+    fix_attempts = 0
+    max_fix_attempts = 6
+    fix_retry_interval_s = 1.5
 
     # Tartós Wayland toplevel-kapcsolat a ciklus idejére (ha nem mockolt a list_windows)
     list_fn = pth_toplevels.list_windows
@@ -1007,7 +1185,6 @@ def wait_app_visual_ready(
                 pass
             wl_cli = None
 
-    fix_sent = False
     try:
         while True:
             if cancel_ev is not None and cancel_ev.is_set():
@@ -1057,10 +1234,12 @@ def wait_app_visual_ready(
                     size_ok = True
                 elif (
                     not require_fullscreen
-                    and not fix_sent
+                    and fix_attempts < max_fix_attempts
                     and (time.monotonic() - t_start) >= 0.55
+                    and (last_fix_ts is None or (time.monotonic() - last_fix_ts) >= fix_retry_interval_s)
                 ):
-                    fix_sent = True
+                    last_fix_ts = time.monotonic()
+                    fix_attempts += 1
                     restore_window_mode(app_id=aid)
 
             now = time.monotonic()
@@ -1189,7 +1368,9 @@ def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_afte
     aid = str(app_id or "").strip() or None
     t0 = time.monotonic()
     deadline = t0 + max(0.2, float(wait_s))
-    fix_sent = False
+    last_fix_ts = None
+    fix_attempts = 0
+    max_fix_attempts = 4
     while time.monotonic() < deadline:
         try:
             wins = pth_toplevels.list_windows()
@@ -1218,8 +1399,15 @@ def ensure_fixed_window_size(want_w, want_h, app_id=None, wait_s=1.5, retry_afte
             sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.25)
         if sz is not None and abs(sz[0] - want_w) <= 4 and abs(sz[1] - want_h) <= 4:
             return True
-        if sz is not None and not fix_sent and (time.monotonic() - t0) >= float(retry_after_s):
-            fix_sent = True
+        now_m = time.monotonic()
+        if (
+            sz is not None
+            and fix_attempts < max_fix_attempts
+            and (now_m - t0) >= float(retry_after_s)
+            and (last_fix_ts is None or (now_m - last_fix_ts) >= 0.9)
+        ):
+            last_fix_ts = now_m
+            fix_attempts += 1
             restore_window_mode(app_id=cur_aid)
         time.sleep(0.05)
     return False
@@ -1313,6 +1501,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
         return True
     if _fast_container_state() != "running":
         return True
+    global _LAST_CLOSE_TS
+    _LAST_CLOSE_TS = time.monotonic()
     rc, _, _ = _run(
         ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
         timeout=ROOT_LXC_TIMEOUT,
@@ -1871,7 +2061,7 @@ def _is_session_broken_error(text):
     ))
 
 
-def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
+def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
     """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot."""
     pkg = str(pkg or "").strip()
     if not pkg:
@@ -1913,7 +2103,34 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None):
             cmd = ["waydroid", "app", "launch", pkg]
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
-            _focus_window(pkg, wait_s=0.6, exact_pkg=False)
+            recently_closed = (
+                _LAST_CLOSE_TS > 0.0
+                and (time.monotonic() - _LAST_CLOSE_TS) < _RECENT_CLOSE_RETRY_WINDOW_S
+            )
+            focused = _focus_window(pkg, wait_s=1.2 if recently_closed else 0.6, exact_pkg=False)
+
+            def _still_waiting():
+                if cancel_ev is not None and cancel_ev.is_set():
+                    return False
+                rt_pkg = str((get_runtime_state() or {}).get("package") or "").strip()
+                return rt_pkg == pkg
+
+            # Play Áruház bezárása után azonnal indított appnál a korábbi felület bontása
+            # elnyelheti az első am start-ot: csak akkor próbáljuk újra 1×, ha valóban most
+            # zárult be Android-app és a gazda még mindig erre az appra vár.
+            if (
+                use_helper
+                and recently_closed
+                and not focused
+                and _still_waiting()
+                and not os.environ.get("PTH_TEST")
+                and os.environ.get("WAYLAND_DISPLAY")
+                and not waydroid_window_ids()
+            ):
+                time.sleep(0.35)
+                if _still_waiting() and not waydroid_window_ids():
+                    _run(cmd, ROOT_LXC_TIMEOUT)
+                    _focus_window(pkg, wait_s=1.8, exact_pkg=False)
             ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
             pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
             return True, "Elindítva"

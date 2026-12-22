@@ -62,6 +62,11 @@ class TestTemplates(unittest.TestCase):
             self.assertFalse(cfg[mod]["tooltip"])
         self.assertNotIn("custom/rotate", cfg)
         self.assertEqual(cfg["custom/back"]["format"], "\u200b")
+        self.assertEqual(cfg["custom/home"]["format"], "\u200b")
+        self.assertNotIn("exec", cfg["custom/home"])
+        for wmod in ("custom/switcher", "custom/close", "custom/quick"):
+            self.assertEqual(cfg[wmod]["exec"], dcfg[wmod]["exec"])
+            self.assertEqual(cfg[wmod]["restart-interval"], 1)
 
     def test_rc_xml_switcher_rule(self):
         tpl = template("labwc/rc.xml")

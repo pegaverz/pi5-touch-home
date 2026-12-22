@@ -668,7 +668,7 @@ class TestProtocolAndStateLockS08(unittest.TestCase):
         import subprocess
         import sys
 
-        src_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+        src_dir = _helpers.SRC
         with tempfile.TemporaryDirectory() as d:
             state_p = os.path.join(d, "android-window.json")
             pkgs = [f"com.example.app{i}" for i in range(10)]

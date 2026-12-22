@@ -553,7 +553,7 @@ class TestRound2Fixes(unittest.TestCase):
         self.assertIn("android-init-once.sh", cfg)
         self.assertIn("ensure-desktops", cfg)
         self.assertIn("pi5-touch-home-android-init.service", stp)
-        self.assertIn("waydroid init -s GAPPS", io_txt)
+        self.assertIn("android_setup.py", io_txt)
         self.assertIn("systemctl disable pi5-touch-home-android-init.service", io_txt)
 
         if _helpers.find_bash():

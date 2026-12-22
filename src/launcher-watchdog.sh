@@ -11,6 +11,7 @@ set -u
 APP="$(cd "$(dirname "$0")" && pwd)"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/pi5-touch-home"
 CRASH_FILE="${PTH_CRASH_FILE:-$CACHE/launcher-crashes}"
+PLANNED_RESTART_FILE="${PTH_PLANNED_RESTART_FILE:-$CACHE/launcher-planned-restart}"
 ERR_LOG="${PTH_ERROR_LOG:-$CACHE/errors.log}"
 LAUNCHER_PY="${PTH_LAUNCHER_SCRIPT:-$APP/launcher.py}"
 SAFE_MODE_PY="${PTH_SAFE_MODE_SCRIPT:-$APP/safe_mode.py}"
@@ -116,6 +117,19 @@ log_err() {
     printf -- '--- %s (watchdog pid %s)\n%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$1" >> "$ERR_LOG" 2>/dev/null || true
 }
 
+consume_planned_restart() {
+    [ -f "$PLANNED_RESTART_FILE" ] || return 1
+    local ts now age
+    ts="$(head -n1 "$PLANNED_RESTART_FILE" 2>/dev/null | tr -d ' \t\r\n')"
+    rm -f "$PLANNED_RESTART_FILE" 2>/dev/null || true
+    case "$ts" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    now="$(date +%s)"
+    age=$((now - ts))
+    [ "$age" -ge -5 ] && [ "$age" -le 30 ]
+}
+
 mono_sec() {
     local up=""
     if [ -r /proc/uptime ]; then
@@ -189,6 +203,11 @@ run_once() {
         fi
     fi
     after="$(read_crashes)"
+    if [ "$wayland_lost" -eq 0 ] && { [ "$rc" -eq 143 ] || [ "$rc" -eq 0 ]; }; then
+        if consume_planned_restart; then
+            return 1
+        fi
+    fi
     if [ "$wayland_lost" -eq 0 ] && [ "$rc" -eq 143 ] && [ "$dt" -ge "$STABLE_SEC" ]; then
         return 1
     fi

@@ -195,3 +195,120 @@ def by_home_assistant(ha_url, timeout=5, fetch=_fetch_json):
         return from_ha_answer(fetch(f"{base}/api/config", timeout))
     except (OSError, ValueError, urllib.error.URLError):
         return None
+
+
+# Beépített településlista internet nélküli kereséshez (név, megye/régió, ország, lat, lon, időzóna)
+OFFLINE_CITIES = (
+    ("Budapest", "Budapest", "Magyarország", 47.4979, 19.0402, "Europe/Budapest"),
+    ("Debrecen", "Hajdú-Bihar", "Magyarország", 47.5316, 21.6273, "Europe/Budapest"),
+    ("Szeged", "Csongrád-Csanád", "Magyarország", 46.2530, 20.1414, "Europe/Budapest"),
+    ("Pécs", "Baranya", "Magyarország", 46.0727, 18.2323, "Europe/Budapest"),
+    ("Győr", "Győr-Moson-Sopron", "Magyarország", 47.6875, 17.6504, "Europe/Budapest"),
+    ("Miskolc", "Borsod-Abaúj-Zemplén", "Magyarország", 48.1035, 20.7784, "Europe/Budapest"),
+    ("Nyíregyháza", "Szabolcs-Szatmár-Bereg", "Magyarország", 47.9554, 21.7167, "Europe/Budapest"),
+    ("Kecskemét", "Bács-Kiskun", "Magyarország", 46.8964, 19.6897, "Europe/Budapest"),
+    ("Székesfehérvár", "Fejér", "Magyarország", 47.1860, 18.4221, "Europe/Budapest"),
+    ("Szombathely", "Vas", "Magyarország", 47.2307, 16.6218, "Europe/Budapest"),
+    ("Veszprém", "Veszprém", "Magyarország", 47.0933, 17.9115, "Europe/Budapest"),
+    ("Eger", "Heves", "Magyarország", 47.9025, 20.3772, "Europe/Budapest"),
+    ("Zalaegerszeg", "Zala", "Magyarország", 46.8417, 16.8416, "Europe/Budapest"),
+    ("Sopron", "Győr-Moson-Sopron", "Magyarország", 47.6817, 16.5845, "Europe/Budapest"),
+    ("Kaposvár", "Somogy", "Magyarország", 46.3594, 17.7968, "Europe/Budapest"),
+    ("Békéscsaba", "Békés", "Magyarország", 46.6736, 21.0877, "Europe/Budapest"),
+    ("Szolnok", "Jász-Nagykun-Szolnok", "Magyarország", 47.1621, 20.1825, "Europe/Budapest"),
+    ("Tatabánya", "Komárom-Esztergom", "Magyarország", 47.5692, 18.4048, "Europe/Budapest"),
+    ("Érd", "Pest", "Magyarország", 47.3919, 18.9136, "Europe/Budapest"),
+    ("Siófok", "Somogy", "Magyarország", 46.9092, 18.0580, "Europe/Budapest"),
+    ("Bécs", "Bécs", "Ausztria", 48.2082, 16.3738, "Europe/Vienna"),
+    ("Berlin", "Berlin", "Németország", 52.5200, 13.4050, "Europe/Berlin"),
+    ("London", "Anglia", "Egyesült Királyság", 51.5074, -0.1278, "Europe/London"),
+    ("Bukarest", "Bukarest", "Románia", 44.4268, 26.1025, "Europe/Bucharest"),
+    ("Prága", "Prága", "Csehország", 50.0755, 14.4378, "Europe/Prague"),
+    ("Pozsony", "Pozsony", "Szlovákia", 48.1486, 17.1077, "Europe/Bratislava"),
+)
+
+
+def format_place_subtitle(item):
+    """'Megye/régió, Ország' összefoglaló a keresési találathoz."""
+    if not isinstance(item, dict):
+        return ""
+    admin1 = str(item.get("admin1") or "").strip()
+    country = str(item.get("country") or "").strip()
+    name = str(item.get("name") or "").strip()
+    parts = []
+    if admin1 and _fold_hu(admin1) != _fold_hu(name):
+        parts.append(admin1)
+    if country:
+        parts.append(country)
+    return ", ".join(parts)
+
+
+def search_cities_offline(query, limit=6):
+    """Internet nélküli keresés a beépített településlistában (ékezetmentesen)."""
+    q = _fold_hu(query)
+    if not q:
+        return []
+    hits = []
+    for name, admin1, country, lat, lon, tz in OFFLINE_CITIES:
+        nf = _fold_hu(name)
+        af = _fold_hu(admin1)
+        cf = _fold_hu(country)
+        if nf.startswith(q):
+            rank = 0
+        elif q in nf:
+            rank = 1
+        elif q in af or q in cf:
+            rank = 2
+        else:
+            continue
+        hits.append((rank, {
+            "name": name,
+            "admin1": admin1,
+            "country": country,
+            "lat": lat,
+            "lon": lon,
+            "timezone": tz,
+            "offline": True,
+        }))
+    hits.sort(key=lambda x: (x[0], _fold_hu(x[1]["name"])))
+    return [h[1] for h in hits[:limit]]
+
+
+def search_cities(query, limit=6, timeout=5, fetch=_fetch_json):
+    """Település keresése Open-Meteo geocodinggal (csak a beírt név megy el).
+    Internet nélkül vagy hiba esetén automatikusan a beépített városok közt keres.
+    Visszaad: (találatok_listája, offline_volt_e)."""
+    raw = str(query or "").strip()
+    if len(raw) < 2:
+        return [], False
+    q = urllib.parse.quote(raw)
+    url = f"{GEOCODE_URL}?name={q}&count={max(1, min(10, int(limit)))}&language=hu"
+    try:
+        data = fetch(url, timeout)
+    except (OSError, ValueError, urllib.error.URLError):
+        return search_cities_offline(raw, limit=limit), True
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return [], False
+    out = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        try:
+            lat = float(item.get("latitude"))
+            lon = float(item.get("longitude"))
+        except (TypeError, ValueError):
+            continue
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "admin1": str(item.get("admin1") or "").strip(),
+            "country": str(item.get("country") or "").strip(),
+            "lat": lat,
+            "lon": lon,
+            "timezone": str(item.get("timezone") or "").strip(),
+            "offline": False,
+        })
+    return out[:limit], False
