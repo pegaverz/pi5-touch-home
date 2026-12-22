@@ -620,13 +620,13 @@ class WaylandToplevelClient:
         """A jelenlegi, kész ablakok listája (a Launchert kiszűrve)."""
         self._correlate_ext()
         out = []
-        for hid in self._order:
+        for seq, hid in enumerate(self._order):
             h = self.handles.get(hid)
             if not h or not h.get("ready"):
                 continue
             if is_ignored_window(h.get("app_id"), h.get("title")):
                 continue
-            out.append(dict(h))
+            out.append(dict(h, seq=seq))     # seq: létrehozási sorrend (nagyobb = újabb ablak)
         return sort_windows(out)
 
     def activate(self, handle_id, timeout=1.0):
@@ -749,6 +749,15 @@ def _find_handle_id(cli, target):
         if not want_android:
             # Ne találjuk el véletlenül a másik azonos appú (pl. másik Chromium) ablakot!
             return None
+
+    # 0b. Bezárt, majd újranyitott Android-appnak a régi, halott felülete is megmaradhat:
+    # azonos app_id-nél mindig a legújabb ablak az élő
+    if want_android:
+        same = [hid for hid in getattr(cli, "_order", None) or list(cli.handles)
+                if hid in cli.handles
+                and str(cli.handles[hid].get("app_id") or "").strip().lower() == want_aid_l]
+        if len(same) > 1:
+            return same[-1]
 
     # 1. ID + pontos (kis-/nagybetű-független) app_id egyezés (identifier hiányában)
     if tid in cli.handles:

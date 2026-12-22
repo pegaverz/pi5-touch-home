@@ -3,6 +3,7 @@
 a figyelő egyeztetése, felbontás-próba, fejléccím, billentyűzet-bezárás."""
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -124,6 +125,28 @@ class TestLaunchSplashSize(unittest.TestCase):
         for existing in (False, True):
             reasons, _ = self._launch(existing=existing, fullscreen=True)
             self.assertTrue(reasons[0][0], reasons)
+
+
+class TestDeadSurface(unittest.TestCase):
+    """Bezárt, majd újranyitott Android-appnál a legújabb (élő) ablak a cél, nem a halott régi."""
+
+    def _cli(self):
+        c = toplevels.WaylandToplevelClient()
+        for i, (aid, mini, act) in enumerate((
+                (f"waydroid.{YT}", True, False), (f"waydroid.{ST}", False, True), (f"waydroid.{YT}", True, False))):
+            c.handles[100 + i] = {"id": 100 + i, "app_id": aid, "title": "t", "identifier": "", "ready": True,
+                                  "active": act, "minimized": mini, "maximized": False, "fullscreen": False}
+            c._order.append(100 + i)
+        return c
+
+    def test_resume_and_handle_lookup_use_newest_window(self):
+        c = self._cli()
+        with mock.patch.object(c, "_correlate_ext"):
+            wins = c.snapshot()
+        with mock.patch.object(android, "get_runtime_state",
+                               return_value={"package": ST, "open_packages": [ST, YT]}):
+            self.assertEqual(android.find_existing_window(YT, wins=wins)["id"], 102)
+        self.assertEqual(toplevels._find_handle_id(c, {"app_id": f"waydroid.{YT}", "title": "t"}), 102)
 
 
 class TestTransitionInterrupted(unittest.TestCase):
@@ -326,6 +349,37 @@ class TestWatcherVerifies(unittest.TestCase):
         cli, asked = self._run([f"fs=0 pkg={YT}\n", f"fs=1 pkg={YT}\n", f"fs=1 pkg={YT}\n"], hooks={12: leave})
         self.assertFalse(cli.w["fullscreen"])
         self.assertEqual((asked, cli.direct), ([True], []))
+
+
+class TestWatcherStops(unittest.TestCase):
+    """10. élő próba: a leállító jelre esemény nélkül is azonnal kilép (különben a régi példány marad)."""
+
+    def test_sigterm_wakes_idle_watcher(self):
+        code = (
+            "import os, socket, sys, types\n"
+            "import fullscreen_watch as f\n"
+            "a, b = socket.socketpair()\n"
+            "class C:\n"
+            "    sock, finished = a, False\n"
+            "    def connect(self, timeout=0): print('kesz', flush=True)\n"
+            "    def snapshot(self): return []\n"
+            "    def pump_nonblocking(self): return True\n"
+            "    def close_conn(self): pass\n"
+            "f.pth_toplevels.WaylandToplevelClient = C\n"
+            "f.TEST_CMD = 'true'\n"
+            "f.run()\n")
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, PYTHONPATH=_helpers.SRC, WAYLAND_DISPLAY="x", XDG_RUNTIME_DIR=d, HOME=d)
+            pr = subprocess.Popen([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(pr.stdout.readline().strip(), "kesz")
+                time.sleep(0.3)
+                pr.terminate()
+                self.assertEqual(pr.wait(timeout=3), 0)
+            finally:
+                pr.kill()
+                pr.wait()
+                pr.stdout.close()
 
 
 class TestDisplayTrial(unittest.TestCase):

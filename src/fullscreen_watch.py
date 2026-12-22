@@ -445,7 +445,12 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
         if not TEST_CMD and not os.path.isfile(ROOT_HELPER):
             return 0
     stop = stop_flag if stop_flag is not None else []
+    wake_r = -1
     if own_cli:
+        # A select a jelkezelő után magától folytatódna: a leállító jel egy csövön ébreszti fel
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_w, False)
+        signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
         signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
         cli = pth_toplevels.WaylandToplevelClient()
         try:
@@ -598,6 +603,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
             _verify(front, now)
 
             fds = [cli.sock.fileno()]
+            if wake_r >= 0:
+                fds.append(wake_r)
             if stream.alive():
                 fds.append(stream.fileno())
             timeout = None

@@ -1720,10 +1720,9 @@ def find_existing_window(pkg, wins=None, home_dir=None):
     # Ha több Waydroid ablak van, pontos csomag-egyezést keresünk; ha egyablakos
     # (multi_windows=false), akkor az aktuálisan előtérben lévő csomagnál az egyetlen ablakot adjuk.
     if len(waydroid_wins) > 1:
-        for w in waydroid_wins:
-            if str(w.get("app_id") or "").strip().lower() == want:
-                return w
-        return None
+        same = [w for w in waydroid_wins if str(w.get("app_id") or "").strip().lower() == want]
+        # Bezárás után a régi felület halottan megmaradhat: újranyitott appnál a legújabb az élő
+        return max(same, key=lambda w: w.get("seq", 0)) if same else None
     w0 = waydroid_wins[0]
     aid0 = str(w0.get("app_id") or "").strip().lower()
     if st_pkg:
@@ -1774,7 +1773,9 @@ def _focus_window(pkg, wait_s=0.0, mode=None, exact_pkg=False):
             if target is None and not exact_pkg:
                 target = ids[0]
             if target is not None:
-                _run(["wlrctl", "toplevel", "focus", target], 2)
+                import toplevels as pth_toplevels
+                if not pth_toplevels.activate_window({"app_id": target}):
+                    _run(["wlrctl", "toplevel", "focus", target], 2)
                 return True
         if time.monotonic() >= deadline:
             return False
