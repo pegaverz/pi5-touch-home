@@ -735,6 +735,37 @@ class TestFirstTouch(unittest.TestCase):
         self.assertEqual(self.n, 1)
 
 
+@unittest.skipUnless(_helpers.find_bash(), "nincs használható bash")
+class TestAndroidPlayingState(unittest.TestCase):
+    """A root segéd valódi Android-oldali szkriptje, élőben felvett dumpsys-mintákkal."""
+
+    LOG = ("  AudioPlaybackConfiguration piid:71 type:android.media.SoundPool state:idle attr:x\n%s"
+           "12-22 17:00:05 player piid:95 state:started DeviceId:0\n"
+           "12-22 17:00:14 player piid:95 state:paused DeviceId:0")
+    LIVE = "  AudioPlaybackConfiguration piid:95 type:android.media.AudioTrack state:started attr:x\n"
+
+    def rc(self, audio, media):
+        import re
+        import subprocess
+        with open(_helpers.ROOT_HELPER, encoding="utf-8") as f:
+            body = re.search(r"^android_playing\(\) \{.*?^\}", f.read(), re.S | re.M).group(0)
+        script = re.search(r"/system/bin/sh -c '\n(.*?)' \|\| rc=", body, re.S).group(1)
+        fake = 'dumpsys() { if [ "$1" = audio ]; then printf "%s" "$AUD"; else printf "%s" "$MED"; fi; }\n'
+        r = subprocess.run([_helpers.find_bash(), "-c", fake + script], capture_output=True, timeout=30,
+                           env=dict(os.environ, AUD=audio, MED=media))
+        return {0: "playing", 7: "idle"}.get(r.returncode, "unknown")
+
+    def test_only_live_players_count(self):
+        stopped = "state=PlaybackState {state=1, position=9160}"
+        self.assertEqual(self.rc(self.LOG % "", stopped), "idle", "a napló régi sora nem lejátszás")
+        self.assertEqual(self.rc(self.LOG % "", "state=PlaybackState {state=2, position=1}"), "idle")
+        self.assertEqual(self.rc(self.LOG % self.LIVE, stopped), "playing")
+        self.assertEqual(self.rc(self.LOG % "", "state=PlaybackState {state=3, position=1}"), "playing")
+        self.assertEqual(self.rc(self.LOG % "", "state=PlaybackState {state=6, position=1}"), "playing")
+        self.assertEqual(self.rc("", stopped), "unknown")
+        self.assertEqual(self.rc(self.LOG % "", ""), "unknown")
+
+
 class TestSwallowedGesture(unittest.TestCase):
     def test_marker(self):
         with tempfile.TemporaryDirectory() as d:

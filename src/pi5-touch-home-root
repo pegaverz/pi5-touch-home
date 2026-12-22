@@ -754,13 +754,15 @@ android_playing() {
         return 0
     fi
     local rc=0
+    # Csak az élő lejátszók sora számít: a dumpsys eseménynaplója a már leállított lejátszást is
+    # „state:started” sorral őrzi, attól a szüneteltetett videó is szólónak látszana.
     # shellcheck disable=SC2016  # a változókat az Android sh bontja ki
     wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
         --set-var "PATH=/system/bin:/vendor/bin" \
         -- /system/bin/sh -c '
 A="$(dumpsys audio 2>/dev/null)"
 M="$(dumpsys media_session 2>/dev/null)"
-case "$A" in *state:started*) exit 0 ;; esac
+printf "%s\n" "$A" | grep -q "AudioPlaybackConfiguration piid:.*state:started" && exit 0
 printf "%s\n" "$M" | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
 [ -n "$A" ] && [ -n "$M" ] && exit 7
 exit 1
