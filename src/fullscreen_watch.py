@@ -148,7 +148,7 @@ def parse_line(line):
 
 
 def enter_blocked(now, rt_mtime=0.0, splitter_running=False, android_sz=None,
-                  rest_sz=None, cooldown_s=MODE_CHANGE_COOLDOWN_S, tol=8):
+                  rest_sz=None, cooldown_s=MODE_CHANGE_COOLDOWN_S, tol=2):
     """Igaz, ha ablakmód-váltás/osztó/átméretezés miatt most tiltott az automatikus belépés.
 
     Megakadályozza, hogy a saját átméretezésünk miatti app-újrarendezés téves be- vagy

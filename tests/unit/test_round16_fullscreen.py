@@ -239,6 +239,10 @@ class TestFullscreenDecideCases(unittest.TestCase):
                     "suppressed": False,
                 })
                 orig_exit = nav.exit_fullscreen
+                orig_active = nav.active_toplevel_ex
+                nav.active_toplevel_ex = lambda wlrctl_bin=None: (
+                    "ok", "waydroid.com.google.android.youtube", "YouTube"
+                )
                 nav.exit_fullscreen = lambda w, mark_suppressed=True: events.append(
                     ("exit", mark_suppressed)
                 ) or 0
@@ -249,6 +253,7 @@ class TestFullscreenDecideCases(unittest.TestCase):
                     rc = nav.go_back()
                 finally:
                     nav.exit_fullscreen = orig_exit
+                    nav.active_toplevel_ex = orig_active
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)

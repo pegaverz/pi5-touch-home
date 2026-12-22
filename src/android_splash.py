@@ -919,17 +919,15 @@ class AndroidSplash:
             pth_ds.set_class(self.win, "no-anim", not bool(on))
 
     def is_active(self):
-        return self.sm.is_active() or (
-            self.fs_transition is not None and self.fs_transition.is_active()
-        )
+        ft = getattr(self, "fs_transition", None)
+        return self.sm.is_active() or (ft is not None and ft.is_active())
 
     def is_loading(self):
         return self.sm.is_loading()
 
     def is_blocking_header(self):
-        return self.sm.is_blocking_header() or (
-            self.fs_transition is not None and self.fs_transition.is_blocking_header()
-        )
+        ft = getattr(self, "fs_transition", None)
+        return self.sm.is_blocking_header() or (ft is not None and ft.is_blocking_header())
 
     def loading_entry(self):
         """Appváltó-kompatibilis metaadat az éppen betöltődő app kártyájához."""
@@ -1074,7 +1072,8 @@ class AndroidSplash:
 
     def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S):
         """Sima, aránytartó átmenet teljes képernyő be/ki lépéshez (mindkét irány, ⛶ gomb is)."""
-        if self.fs_transition is not None and getattr(self.fs_transition, "_layer_mode", False):
+        ft = getattr(self, "fs_transition", None)
+        if ft is not None and getattr(ft, "_layer_mode", False):
             # Ha korábbi hagyományos splash futna, tüntessük el
             if self.sm.is_active():
                 self.cancel()
@@ -1086,7 +1085,7 @@ class AndroidSplash:
                 "android", "splash_show", "android_splash",
                 pkg=pkg or "", app_kind="android", app_key=self.sm.app_key, mode=mode,
             )
-            self.fs_transition.begin(mode=mode, timeout_s=timeout_s)
+            ft.begin(mode=mode, timeout_s=timeout_s)
             return gen
         return self.show_app(pkg=pkg, title=title, mode=mode, timeout_s=timeout_s)
 
@@ -1121,9 +1120,10 @@ class AndroidSplash:
     def reveal(self, gen=None, on_reveal=None, reason="ready"):
         """Az ablak kész: előbb megjeleníti a fejlécet a splash alatt, majd elhalványítja a splasht.
         Ha az Appváltó közben nyitva van, az Appváltó marad elöl és csak frissül a kártya."""
+        ft = getattr(self, "fs_transition", None)
         if (
-            self.fs_transition is not None
-            and self.fs_transition.is_active()
+            ft is not None
+            and ft.is_active()
             and self.sm.mode in ("fs_enter", "fs_exit")
         ):
             if gen is not None and gen != self.sm.gen:
@@ -1138,7 +1138,7 @@ class AndroidSplash:
                 pkg=act["pkg"], app_key=act.get("app_key", ""), mode=act["mode"],
                 ms=act["elapsed_ms"], reason=reason,
             )
-            self.fs_transition.mark_ready(on_reveal=on_reveal)
+            ft.mark_ready(on_reveal=on_reveal)
             return True
         act = self.sm.mark_ready(gen=gen)
         if act["action"] == "reveal_under_overlay":
@@ -1349,8 +1349,9 @@ class AndroidSplash:
     def cancel(self):
         """Azonnali megszakítás és elrejtés (soha nem maradhat fent)."""
         was = self.sm.cancel()
-        if self.fs_transition is not None:
-            was = self.fs_transition.cancel() or was
+        ft = getattr(self, "fs_transition", None)
+        if ft is not None:
+            was = ft.cancel() or was
         self._clear_timers()
         self._pending_on_reveal = None
         self._loading_meta = None
@@ -1369,12 +1370,13 @@ class AndroidSplash:
 
     def close(self):
         self.cancel()
-        if self.fs_transition is not None and getattr(self.fs_transition, "win", None) is not None:
+        ft = getattr(self, "fs_transition", None)
+        if ft is not None and getattr(ft, "win", None) is not None:
             try:
-                self.fs_transition.win.destroy()
+                ft.win.destroy()
             except Exception:
                 pass
-            self.fs_transition.win = None
+            ft.win = None
         if self.win is not None:
             try:
                 self.win.destroy()

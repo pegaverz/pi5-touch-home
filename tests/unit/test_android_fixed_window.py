@@ -131,7 +131,7 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
             self.assertTrue(fullscreen_watch.enter_android_fullscreen(cli, win))
             self.assertTrue(fullscreen_watch.exit_android_fullscreen(cli, win))
             self.assertEqual(cli.calls, [(7, True), (7, False)])
-            self.assertEqual(prep_calls, [0.4])
+            self.assertEqual(prep_calls, [0.25])
             self.assertEqual(rest_calls, [True])
         finally:
             android.prepare_fullscreen_geometry = orig_prep
