@@ -424,28 +424,33 @@ class AndroidHeader:
 
         def _commit_enter():
             self.hide_immediate()
-            wins_now = pth_toplevels.list_windows()
-            front = pth_android.resolve_front_android_window(
-                wins=wins_now, prefer_app_id=prefer_aid, query_top=False,
-            )
-            if front is None:
-                return
-            aid = (front or {}).get("app_id") or prefer_aid
-            pkg = (front or {}).get("package") or (
-                aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
-            )
-            target = {"app_id": aid, "title": (front or {}).get("title") or ""}
-            for ow in wins_now:
-                oaid = str(ow.get("app_id") or "").strip()
-                if pth_toplevels.is_android_app_id(oaid) and oaid != aid and ow.get("fullscreen"):
-                    pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
-            pth_toplevels.activate_window(target)
-            if not pth_toplevels.set_window_fullscreen(target, on=True):
+            try:
+                wins_now = pth_toplevels.list_windows()
+                front = pth_android.resolve_front_android_window(
+                    wins=wins_now, prefer_app_id=prefer_aid, query_top=False,
+                )
+                if front is None:
+                    return
+                aid = (front or {}).get("app_id") or prefer_aid
+                pkg = (front or {}).get("package") or (
+                    aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+                )
+                target = {"app_id": aid, "title": (front or {}).get("title") or ""}
+                for ow in wins_now:
+                    oaid = str(ow.get("app_id") or "").strip()
+                    if pth_toplevels.is_android_app_id(oaid) and oaid != aid and ow.get("fullscreen"):
+                        pth_toplevels.set_window_fullscreen({"app_id": oaid}, on=False)
+                pth_toplevels.activate_window(target)
+                if not pth_toplevels.set_window_fullscreen(target, on=True):
+                    if GLib is not None:
+                        GLib.idle_add(self.refresh)
+                    return
+                if pth_android.valid_package(pkg):
+                    pth_android.record_open_package(pkg)
+            except Exception as e:
+                pth_event_log.log_event("android", "bg_error", "android_header_fs", ok=False, err=str(e))
                 if GLib is not None:
                     GLib.idle_add(self.refresh)
-                return
-            if pth_android.valid_package(pkg):
-                pth_android.record_open_package(pkg)
 
         splash = getattr(self.app, "android_splash", None)
         if splash is not None:

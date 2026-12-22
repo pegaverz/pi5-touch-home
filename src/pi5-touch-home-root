@@ -3640,6 +3640,7 @@ android-bars)
             [ "$#" -le 2 ] || exit 64
             [ "$(android_lxc_state)" = "RUNNING" ] || { echo "not_running" >&2; exit 1; }
             wd_lock 10 || exit 75
+            # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
             android_attach_sh '
 echo "policy_control=$(settings get global policy_control 2>/dev/null | tr -d "\r\n")"
 echo "qemu.hw.mainkeys=$(getprop qemu.hw.mainkeys 2>/dev/null | tr -d "\r\n")"
@@ -3668,6 +3669,7 @@ logcat -d -v time 2>/dev/null | grep -iE "hotplug|DisplayDevice|onComposerHalHot
             android_boot_completed || { echo "booting" >&2; exit 1; }
             if [ "$BAR_ACT" = "apply" ]; then
                 android_bars_apply_inner "$TOP_PX" "$BOT_PX"
+                # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
                 android_attach_sh '
 cmd overlay list android 2>&1 | grep -i pth_ || true
 echo "policy_control=$(settings get global policy_control 2>/dev/null | tr -d "\r\n")"
@@ -3723,6 +3725,7 @@ PY
             [ "$#" -eq 2 ] || exit 64
             [ "$(android_lxc_state)" = "RUNNING" ] || { echo "not_running" >&2; exit 1; }
             wd_lock 15 || exit 75
+            # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
             android_attach_sh '
 for nm in pth_sb_h pth_sb_d pth_sb_l pth_sb_p pth_nb_h pth_nb_l pth_nb_c pth_nf_h pth_nf_l pth_nb_on pth_nb_gest pth_cutout pth_cutout_app; do
     cmd overlay disable "com.android.shell:$nm" >/dev/null 2>&1 || true

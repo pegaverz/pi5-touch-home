@@ -786,7 +786,7 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
         self.assertEqual(captured, [("android:com.google.android.youtube", "waydroid.com.google.android.youtube", True)])
         self.assertEqual(minimized, [True])
 
-    def test_s02_android_header_fullscreen_aborts_splash_on_exception(self):
+    def test_s02_android_header_fullscreen_handles_exception(self):
         events = []
         splash_calls = []
         refreshed = []
@@ -795,7 +795,9 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
             def __init__(self):
                 self.sm = types.SimpleNamespace(gen=7, state="showing", mode="fs_enter")
 
-            def show_transition(self, _mode):
+            def show_transition(self, _mode, on_commit=None, **_kw):
+                if callable(on_commit):
+                    on_commit()
                 return 7
 
             def reveal(self, gen, reason=""):
@@ -838,10 +840,10 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
             app=types.SimpleNamespace(android_splash=splash),
             win=types.SimpleNamespace(set_visible=lambda _v: None),
             visible=True,
+            hide_immediate=lambda: None,
             refresh=lambda: refreshed.append(True),
         )
         ns["_on_fullscreen"](obj)
-        self.assertEqual(splash_calls, [("abort", 7)])
         self.assertEqual(refreshed, [True])
         self.assertTrue(any(ev == "bg_error" for _c, ev, _s, _kw in events))
 

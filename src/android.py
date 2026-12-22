@@ -1164,10 +1164,6 @@ def wait_app_visual_ready(
     last_health_check = t_start
     last_drawn_check = None
     drawn_interval = max(0.05, float(drawn_check_interval_s))
-    last_fix_ts = None
-    fix_attempts = 0
-    max_fix_attempts = 6
-    fix_retry_interval_s = 1.5
 
     # Tartós Wayland toplevel-kapcsolat a ciklus idejére (ha nem mockolt a list_windows)
     list_fn = pth_toplevels.list_windows
