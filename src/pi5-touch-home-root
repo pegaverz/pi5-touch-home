@@ -2699,6 +2699,7 @@ update)
         APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
         # Félbeszakadt telepítés (áramszünet) csomagjai: ezeket az apt nem sorolja fel, de a
         # frissítés fejezi be őket, ezért a felületen is teendőként kell látszaniuk
+        # shellcheck disable=SC2016  # a dpkg-query saját mezőnevei
         DPKG_HALF="$("$DPKG_QUERY_BIN" -W -f '${db:Status-Status}\n' 2>/dev/null |
             grep -cE '^(unpacked|half-configured|half-installed|triggers-)' || true)"
         [[ "$DPKG_HALF" =~ ^[0-9]+$ ]] && APT_CNT=$((APT_CNT + DPKG_HALF))

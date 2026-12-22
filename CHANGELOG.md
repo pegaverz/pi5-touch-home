@@ -1,5 +1,16 @@
 # Változásnapló
 
+## v0.5.3 (tervezet)
+
+### Hibajavítások
+- **Mindig elinduló Kezdőlap:** tele lemezzel vagy sérült állapotfájllal is elindul, és a Biztonságos mód a saját hibája után is ad kezelhető felületet.
+- **Félbeszakadt Linux-frissítés:** áramszünet után a felületről befejezhető, és a bejelentkezéskezelő frissítése után sem jön szöveges képernyő.
+- **Android-összeomlás után** az Android egyszer, rendesen indul újra.
+- **Gyors appváltás az Android betöltése közben:** a később megnyitott app marad elöl, és a fejléc meg az X gomb is hozzá tartozik.
+- **Beállítások app fölött:** a gyorsbeállítások csempéjének hosszú nyomására a Beállítások látszik, nem az app mögött nyílik meg.
+
+---
+
 ## v0.5.2 – 2026-12-22
 
 ### Android
