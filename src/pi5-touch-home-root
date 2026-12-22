@@ -126,6 +126,7 @@ APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője 
 APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
 UPD_LOG=$STATE/update-run.log           # az apt teljes kimenete (előző futás: .1)
 UPD_STATUS=$STATE/update-run.json       # futó / utolsó Linux-frissítés állapota (launcher újrainduláshoz)
+UPD_APT_ST=$STATE/update-apt-status      # az apt gépi állapotsorai (APT::Status-Fd) a folyamatjelzőhöz
 UPD_UNIT=pi5-touch-home-linux-update.service
 # Időkorlátok (mp): a hálózati lépések nem akadhatnak el örökre. A csomagtelepítés (dpkg) és a
 # config.sh szándékosan NEM kap felső korlátot: félbeszakítva több kárt okozna, mint a várakozás.
@@ -136,6 +137,7 @@ APT_CHECK_LOCK_TIMEOUT=60               # update check: belefér a 90 mp-es fel�
 APT_NET_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
 APT_LOCK_OPTS="-o DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT"
 APT_GET_BIN=apt-get
+UPD_POLL_S=1                            # ennyi mp-enként olvassa az apt haladását
 DPKG_BIN=dpkg
 APT_BIN=apt
 DPKG_LOCK_FILES="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock"
@@ -1864,6 +1866,30 @@ while True:
 PY
 }
 
+# Az apt állapotsorainak (APT::Status-Fd: dlstatus / pmstatus) utolsó ép sorából „SZÁZALÉK SZÖVEG”.
+# Letöltés: 15–45, telepítés: 45–88 a teljes sávon. Nincs értelmezhető sor: üres kimenet.
+apt_status_progress() {
+    tail -c 8192 -- "$1" 2>/dev/null | awk '
+        /^dlstatus:[^:]*:[0-9.]+:./ { split($0, a, ":"); pct = a[3]; kind = "dl"; line = $0 }
+        /^pmstatus:.+:[0-9.]+:./ {
+            line = $0
+            if (match(line, /:[0-9]+(\.[0-9]+)?:/)) { pct = substr(line, RSTART + 1, RLENGTH - 2); kind = "pm" }
+        }
+        END {
+            if (kind == "") exit
+            p = pct + 0; if (p < 0) p = 0; if (p > 100) p = 100
+            if (kind == "dl") {
+                extra = ""
+                if (match(line, /file [0-9]+ of [0-9]+/)) {
+                    split(substr(line, RSTART, RLENGTH), w, " ")
+                    extra = " (" w[2] "/" w[4] ")"
+                }
+                printf "%d Csomagok letöltése%s… %d%%\n", 15 + p * 0.30, extra, p
+            } else
+                printf "%d Csomagok telepítése… %d%%\n", 45 + p * 0.43, p
+        }'
+}
+
 # Atomi állapotfájl a Linux-frissítéshez ($UPD_STATUS): a felület újrainduláskor vagy a
 # sudo kapcsolat megszakadásakor innen olvassa vissza a futó / befejezett eredményt.
 upd_status_write() {
@@ -2697,7 +2723,12 @@ update)
         log_open "$UPD_LOG"
         UPD_STARTED="$(date +%s)"
         UPD_LAST_PCT=5
+        UPD_LAST_LINE=""
+        # A sáv soha nem ugrik visszafelé; változatlan állapotot nem ír ki újra
         upd_emit() {
+            [ "$1" -ge "$UPD_LAST_PCT" ] || return 0
+            [ "$1 $2" != "$UPD_LAST_LINE" ] || return 0
+            UPD_LAST_LINE="$1 $2"
             UPD_LAST_PCT="$1"
             upd_status_write "running" "$1" "$2" "" "" "$UPD_STARTED" "0" "$$"
             echo "PROGRESS $1 $2"
@@ -2729,14 +2760,27 @@ update)
             </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
             upd_fail 2 "apt-get update hiba: $(log_apt_error "$UPD_LOG")"
 
-        upd_emit 30 "Linux csomagok telepítése (apt)…"
+        upd_emit 15 "Csomagok letöltése…"
+        # Az apt a valódi haladását a 8-as leíróra (sima fájlba) írja; a fájlt másodpercenként
+        # olvassuk, így egy örökölt leíró sem akaszthatja meg a frissítést.
+        rm -f -- "$UPD_APT_ST"
         # shellcheck disable=SC2086
-        "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS -y \
+        "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS -y -o APT::Status-Fd=8 \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade \
-            </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
+            </dev/null >>"$UPD_LOG" 2>&1 8>"$UPD_APT_ST" 9>&- &
+        UPD_APT_PID=$!
+        while kill -0 "$UPD_APT_PID" 2>/dev/null; do
+            UPD_LINE="$(apt_status_progress "$UPD_APT_ST")"
+            [ -z "$UPD_LINE" ] || upd_emit "${UPD_LINE%% *}" "${UPD_LINE#* }"
+            sleep "$UPD_POLL_S"
+        done
+        UPD_APT_RC=0
+        wait "$UPD_APT_PID" || UPD_APT_RC=$?
+        rm -f -- "$UPD_APT_ST"
+        [ "$UPD_APT_RC" -eq 0 ] ||
             upd_fail 2 "apt-get full-upgrade hiba: $(log_apt_error "$UPD_LOG")"
 
-        upd_emit 85 "Takarítás és állapot mentése…"
+        upd_emit 90 "Takarítás és állapot mentése…"
         # shellcheck disable=SC2086
         "$APT_GET_BIN" $APT_LOCK_OPTS -y autoremove </dev/null >>"$UPD_LOG" 2>&1 9>&- || true
         upd_count_and_save

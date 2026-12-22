@@ -1503,6 +1503,9 @@ class SqueekboardProxySession:
         self.avoider.cancel_open()
         self._focus_lost_at = 0.0
         if not self.last_frame or self.kb_h <= 0 or not animations_enabled() or not self.anim.sock:
+            # Takarás nélkül is vissza kell állítani az ablakot (kikapcsolt animációnál is)
+            self._pre_restored, self._pre_at = False, 0.0
+            self.avoider.start_restore()
             self._flush_held_close()
             self.anim.hide()
             self.state = "IDLE"

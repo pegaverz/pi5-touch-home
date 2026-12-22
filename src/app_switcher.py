@@ -158,10 +158,11 @@ def ram_summary(meminfo_text):
     return {"label": f"RAM: {_hu_num(used_g)} / {tot_s} GB", "frac": max(0.0, min(1.0, (tot - avail) / tot))}
 
 
-def fmt_mem(mb):
+def fmt_mem(mb, approx=False):
     if mb is None:
         return ""
-    return f"{_hu_num(mb / 1024.0)} GB" if mb >= 1024 else f"{int(round(mb))} MB"
+    txt = f"{_hu_num(mb / 1024.0)} GB" if mb >= 1024 else f"{int(round(mb))} MB"
+    return f"kb. {txt}" if approx else txt
 
 
 def snapshot_procs(proc_root="/proc"):
@@ -187,27 +188,89 @@ def snapshot_procs(proc_root="/proc"):
     return procs
 
 
-def app_memory_mb(app_id, proc_root="/proc", procs=None):
-    """Egy Linux app memóriája (RSS, MB) a folyamatfából: a nevére (comm / program / argumentum)
-    illeszkedő folyamatok és leszármazottaik összege. Android (közös konténer) és webapp
-    (közös Chromium) esetén None – ott appankénti szám nem adható olcsón."""
+def _page_kb():
+    try:
+        return os.sysconf("SC_PAGE_SIZE") // 1024
+    except (AttributeError, ValueError, OSError):
+        return 4
+
+
+def _read_pss_kb(pid, proc_root="/proc"):
+    """(teljes PSS, ebből a fájl- és megosztott rész) kB-ban, vagy None, ha nem olvasható
+    (a Chromium védett folyamatainál a kernel megtagadhatja)."""
+    vals = {}
+    try:
+        with open(os.path.join(proc_root, str(pid), "smaps_rollup"), encoding="utf-8") as f:
+            for ln in f:
+                key, _, rest = ln.partition(":")
+                if key in ("Pss", "Pss_File", "Pss_Shmem"):
+                    vals[key] = int(rest.split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    if "Pss" not in vals:
+        return None
+    return vals["Pss"], vals.get("Pss_File", 0) + vals.get("Pss_Shmem", 0)
+
+
+def _read_statm_kb(pid, proc_root="/proc"):
+    """(saját, közösen használható) memória kB-ban a mindig olvasható statm-ből, vagy None."""
+    try:
+        with open(os.path.join(proc_root, str(pid), "statm"), encoding="utf-8") as f:
+            parts = f.read().split()
+        resident, shared = int(parts[1]), int(parts[2])
+    except (OSError, ValueError, IndexError):
+        return None
+    kb = _page_kb()
+    return max(0, resident - shared) * kb, shared * kb
+
+
+def tree_memory_mb(pids, procs, proc_root="/proc"):
+    """Folyamatok tényleges közös memóriaigénye: (MB, becslés-e).
+
+    A közösen használt lapok csak egyszer számítanak (PSS). Ahol a PSS nem olvasható, ott a
+    folyamat saját memóriája számít, a közös rész pedig a legnagyobb ilyen folyamaté, egyszer,
+    levonva belőle azt, amit az olvasható folyamatok PSS-e már tartalmaz."""
+    total = pss_shared = max_shared = 0
+    approx = False
+    for pid in pids:
+        pss = _read_pss_kb(pid, proc_root)
+        if pss is not None:
+            total += pss[0]
+            pss_shared += pss[1]
+            continue
+        est = _read_statm_kb(pid, proc_root)
+        if est is None:
+            if not os.path.isdir(os.path.join(proc_root, str(pid))):
+                continue   # közben kilépett
+            est = (procs[pid][1] * _page_kb(), 0)
+        approx = True
+        total += est[0]
+        max_shared = max(max_shared, est[1])
+    return (total + max(0, max_shared - pss_shared)) / 1024.0, approx
+
+
+def app_memory(app_id, proc_root="/proc", procs=None):
+    """Egy Linux app memóriája a folyamatfából: (MB, becslés-e). A nevére (comm / program /
+    argumentum) illeszkedő folyamatok és leszármazottaik együtt. Android (közös konténer) és
+    webapp (közös Chromium) esetén (None, False) – ott appankénti szám nem adható olcsón."""
+    none = (None, False)
     aid = str(app_id or "").strip().lower()
     if not aid or pth_toplevels.is_android_app_id(aid) or aid.startswith("chrome-"):
-        return None
+        return none
     names = {aid, aid.split(".")[-1]}
     if aid in PROC_ALIASES:
         names.add(PROC_ALIASES[aid])
     if procs is None:
         procs = snapshot_procs(proc_root)
     if procs is None:
-        return None
+        return none
     roots = set()
     for pid, (_pp, _rss, comm, args) in procs.items():
         exe = os.path.basename(args[0]) if args else ""
         if comm in names or exe in names or any(a in names for a in args[1:4]):
             roots.add(pid)
     if not roots:
-        return None
+        return none
     tree, grew = set(roots), True
     while grew:
         grew = False
@@ -215,11 +278,12 @@ def app_memory_mb(app_id, proc_root="/proc", procs=None):
             if pid not in tree and pp in tree:
                 tree.add(pid)
                 grew = True
-    try:
-        page_kb = os.sysconf("SC_PAGE_SIZE") // 1024
-    except (AttributeError, ValueError, OSError):
-        page_kb = 4
-    return sum(procs[p][1] for p in tree) * page_kb / 1024.0
+    return tree_memory_mb(tree, procs, proc_root)
+
+
+def app_memory_mb(app_id, proc_root="/proc", procs=None):
+    """Mint az app_memory, csak a szám (MB)."""
+    return app_memory(app_id, proc_root=proc_root, procs=procs)[0]
 
 
 def _android_pkg_title(pkg, tile=None):
@@ -276,7 +340,8 @@ def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
     )
     procs = snapshot_procs(proc_root) if needs_proc else None
     for e in entries:
-        e["mem_mb"] = app_memory_mb(e["app_id"], proc_root=proc_root, procs=procs) if procs is not None else None
+        e["mem_mb"], e["mem_approx"] = (
+            app_memory(e["app_id"], proc_root=proc_root, procs=procs) if procs is not None else (None, False))
     return ram, entries
 
 
@@ -1169,8 +1234,10 @@ class AppSwitcher:
         if e.get("loading"):
             meta_row.append(pth_ds.label("Betöltés…", ("ds-card-sub",), xalign=0.0, ellipsize=False))
         else:
-            mem_mb = e["mem_mb"] if "mem_mb" in e else app_memory_mb(e["app_id"])
-            mem = fmt_mem(mem_mb)
+            if "mem_mb" in e:
+                mem = fmt_mem(e["mem_mb"], e.get("mem_approx", False))
+            else:
+                mem = fmt_mem(*app_memory(e["app_id"]))
             if mem:
                 meta_row.append(pth_ds.label(mem, ("ds-card-sub",), xalign=0.0, ellipsize=False))
             elif e["active"]:

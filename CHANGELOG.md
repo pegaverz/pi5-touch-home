@@ -12,6 +12,12 @@
 - **Biztonságos felbontás-próba:** a visszaállító őr közvetlenül a módváltás után indul, a próba nem nyúl az Androidhoz; az új mérete a „Megtartom” után, háttérben áll be. Az Android és a visszaállító őr saját systemd-hatókörben fut, így a Kezdőlap újraindulása nem állítja le őket.
 - **Újranyitott Android-app:** bezárás és újranyitás után mindig az élő ablak kerül elő (eddig egy régi, már halott ablak is előjöhetett); a teljes képernyő figyelője leállító jelre azonnal kilép.
 - **Gyorsabban eltűnő billentyűzet:** böngészőben az ablak visszaállítása már a mező elhagyásakor elindul a billentyűzet takarásában; az árnyékkeretes ablakok is visszakapják a teljes méretüket.
+- **Linux-frissítés sávja:** az apt valódi haladását mutatja (letöltés, majd telepítés), visszafelé nem ugrik, a végén „Kész, a gép újraindul…”.
+- **Kezdőlap nagyított felületméretnél:** 720p-n 1,15×–1,25× méretnél is teljesen kifér a dokk, 1–12 csempével.
+- **Megmaradó rendszernapló:** újraindítás után is megvan (legfeljebb 200 MB, 1 hónap), a hibanapló mentése az előző indítás hibáit is tartalmazza.
+- **Mindig látható „Megtartod?” kérdés:** felbontás-próbakor az elöl lévő app sem takarja el.
+- **Valós memóriaadat az Appváltóban:** a folyamatok közös memóriája csak egyszer számít; becslésnél „kb.” áll a szám előtt.
+- **Apróságok:** kikapcsolt animációnál is visszakapja az ablak a teljes méretét a billentyűzet után; helyes „A/Az” névelő az Android-csempék üzenetében.
 
 ---
 

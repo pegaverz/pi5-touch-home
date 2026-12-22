@@ -343,6 +343,7 @@ import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 import weather as pth_weather  # noqa: E402
 import apps_swipe as pth_apps_swipe  # noqa: E402
+import ask_layer as pth_ask_layer  # noqa: E402
 import window_pairs as pth_window_pairs  # noqa: E402
 import window_thumbs as pth_window_thumbs  # noqa: E402
 if not os.environ.get("PTH_TEST"):
@@ -4222,6 +4223,10 @@ class Launcher(Gtk.Application):
         ov = Gtk.Overlay(css_classes=["ds", "ds-home", "ds-home-intro", f"ds-{self.current_ds_theme()}"],
                          hexpand=True, vexpand=True)
         self.home_page = ov
+        # Nagyított felületnél alacsony a hely: tömörebb kártyák és dokk (1,0× méretnél soha)
+        self.home_tight = tight = pth_design.home_is_tight(*self._current_monitor_size(), UI_SCALE)
+        if tight:
+            ov.add_css_class("is-tight")
         GLib.timeout_add(450, lambda: (ov.remove_css_class("ds-home-intro"), False)[1])
         self.wallpaper_view = pth_ds.WallpaperView()
         ov.set_child(self.wallpaper_view.widget)
@@ -4242,8 +4247,8 @@ class Launcher(Gtk.Application):
             left.append(w)
         mid.append(left)
 
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8),
-                        valign=Gtk.Align.END, margin_bottom=dp(14),
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6 if tight else 8),
+                        valign=Gtk.Align.END, margin_bottom=dp(8 if tight else 14),
                         width_request=dp(S["home_card_w"]), hexpand=False)
         wx_card = self._build_weather_card()
         wx_card.add_css_class("ds-home-appear")
@@ -4256,10 +4261,10 @@ class Launcher(Gtk.Application):
         mid.append(right)
         root.append(mid)
 
+        dock_pad = dp(10 if tight else S["home_bar_pad_x"])
         dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER, hexpand=False, vexpand=False,
-                            margin_start=dp(S["home_bar_pad_x"]),
-                            margin_end=dp(S["home_bar_pad_x"]),
-                            margin_bottom=dp(10))
+                            margin_start=dock_pad, margin_end=dock_pad,
+                            margin_bottom=dp(8 if tight else 10))
         self.dock_wrap = dock_wrap
         self.dock_card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-dock"])
         self.apps_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -4591,7 +4596,8 @@ class Launcher(Gtk.Application):
             box.append(pth_ds.label("perc", ("ds-home-tbtn-unit", "ds-dim"), xalign=0.5, ellipsize=False))
             b.set_child(box)
             b.connect("clicked", lambda _b, mm=m: self._timer_start(mm))
-            grid.attach(b, i % 3, i // 3, 1, 1)
+            cols = len(TIMER_PRESETS) if self.home_tight else 3
+            grid.attach(b, i % cols, i // cols, 1, 1)
         idle.append(grid)
         self.tstack.add_named(idle, "idle")
 
@@ -4607,15 +4613,14 @@ class Launcher(Gtk.Application):
             b.set_child(pth_ds.label(txt, xalign=0.5, ellipsize=False))
             b.connect("clicked", lambda *_a, f=cb: f())
             row.append(b)
-        run_.append(self.t_title)
-        run_.append(self.t_left)
+        self._timer_head(run_, self.t_title, self.t_left)
         run_.append(row)
         self.tstack.add_named(run_, "run")
 
         alarm = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
         self.a_title = pth_ds.label("", ("ds-section",), margin_top=0, margin_bottom=dp(2))
-        alarm.append(self.a_title)
-        alarm.append(pth_ds.label("Lejárt.", ("ds-home-timer-num",), ellipsize=False))
+        self._timer_head(alarm, self.a_title,
+                         pth_ds.label("Lejárt.", ("ds-home-timer-num",), ellipsize=False))
         ok = Gtk.Button(css_classes=["ds-home-tact", "is-danger"],
                         height_request=dp(44), margin_top=dp(6))
         ok.set_child(pth_ds.label("Rendben", xalign=0.5, ellipsize=False))
@@ -4624,6 +4629,18 @@ class Launcher(Gtk.Application):
         self.tstack.add_named(alarm, "alarm")
         card.body.append(self.tstack)
         return card.widget
+
+    def _timer_head(self, box, title, num):
+        """Cím és nagy szám egymás alatt; szűk kezdőlapon egymás mellett."""
+        if not self.home_tight:
+            box.append(title)
+            box.append(num)
+            return
+        title.set_hexpand(True)
+        row = Gtk.Box(spacing=pth_ds.dp(8))
+        row.append(title)
+        row.append(num)
+        box.append(row)
 
     def _timer_start(self, minutes):
         self.timer_len = minutes
@@ -5164,7 +5181,25 @@ class Launcher(Gtk.Application):
         ov.add_overlay(self.ask_modal.backdrop)
         self.ask_src = 0
         self.ask_trial = None
+        self.ask_page = ov
+        self.ask_layer = None
         return ov
+
+    def _ask_present(self):
+        """A kérdés kitétele minden app fölé; rétegtámogatás nélkül a régi, ablakon belüli oldal."""
+        layer = pth_ask_layer.AskLayer(self, self.current_ds_theme())
+        self.stack.remove(self.ask_page)
+        if layer.show(self.ask_page):
+            self.ask_layer = layer
+            return
+        self.stack.add_named(self.ask_page, "ask")
+        self.show("ask")
+
+    def _ask_close(self):
+        layer, self.ask_layer = self.ask_layer, None
+        if layer is not None:
+            layer.close()
+        return False
 
     def _demo_ask(self):
         self.ask_modal.set_theme(self.current_ds_theme())
@@ -5195,7 +5230,7 @@ class Launcher(Gtk.Application):
         self.ask_sub.set_label(f"{t['new'].replace('x', '×')} · ha nem válaszolsz,"
                                f" visszaáll erre: {t['old'].replace('x', '×')}")
         self.ask_sub.set_visible(True)
-        self.show("ask")
+        self._ask_present()
         self._ask_tick()
         self.ask_src = GLib.timeout_add(250, self._ask_tick)
 
@@ -5214,6 +5249,8 @@ class Launcher(Gtk.Application):
             self._ask_answer(False)
             return False
         self.ask_count.set_label(str(int(math.ceil(left))))
+        if self.ask_layer is not None:
+            self.ask_layer.keep_on_top()
         return True
 
     def _ask_answer(self, keep):
@@ -5224,10 +5261,17 @@ class Launcher(Gtk.Application):
             GLib.source_remove(self.ask_src)
             self.ask_src = 0
         if os.environ.get("PTH_TEST"):
+            self._ask_close()
             self.show("home")
             return
         if keep:
             run_async(["python3", DISPLAY_SCRIPT, "keep"])
+            if self.ask_layer is not None:
+                self._ask_close()
+                if not self.win.is_active():
+                    # Más app van elöl: az marad, nem váltunk alatta a Beállításokra
+                    self.show_toast("Az új felbontás megmarad", "kijelzo")
+                    return
             self.open_settings("kijelzo")
             self.settings_frame.disp_page.set_status(
                 "Megtartva; a Chromium ablakait nyisd meg újra")
@@ -5235,6 +5279,9 @@ class Launcher(Gtk.Application):
             self.ask_count.set_label("…")
             self.ask_sub.set_label("visszaállítás…")
             spawn(["python3", DISPLAY_SCRIPT, "revert"])
+            if self.ask_layer is not None:
+                # A visszaállítás újraindítja a Kezdőlapot; ha mégsem, ne maradjon kint a réteg
+                GLib.timeout_add_seconds(8, self._ask_close)
 
     # --- CPU / GPU órajel ---
     def _clock_show(self):

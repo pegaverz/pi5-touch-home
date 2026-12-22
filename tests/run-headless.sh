@@ -4,7 +4,7 @@
 # (Python Traceback / kivétel a naplóban, a launcher idő előtt leállt, nincs kép,
 # vagy PTH_TEST_BOUNDS=1 mellett az oldal nem tölti ki a képernyő szélességét – ez csak a
 # kezdőlapra érvényes: a többi oldalnak szándékosan 56 px-es oldalsó margója van).
-# Opcionális: PRE='parancs' (a launcher előtt fut), WAIT=mp (alap: 9).
+# Opcionális: PRE='parancs' (a launcher előtt fut), WAIT=mp (alap: 9), SCALE=felületméret (alap: 1.0).
 set -euo pipefail
 [ "$#" -ge 2 ] || { echo "használat: run-headless.sh WxH kimenet.png [VAR=érték ...]" >&2; exit 64; }
 [[ "$1" =~ ^[0-9]+x[0-9]+$ ]] || { echo "hibás felbontás: $1 (pl. 1280x720)" >&2; exit 64; }
@@ -12,7 +12,7 @@ T=$HOME/.cache/pi5-touch-home-test; MODE=$1; OUT=$2; shift 2
 W=${MODE%x*}
 H=$T/home; mkdir -p "$H/.config/pi5-touch-home" "$H/.cache/pi5-touch-home"
 # A kért mód a display.json-ba: enélkül a display.py apply az alap 1280x720-at állítaná be
-printf '{"mode": "%s"}\n' "$MODE" > "$H/.config/pi5-touch-home/display.json"
+printf '{"mode": "%s", "scale_factor": %s}\n' "$MODE" "${SCALE:-1.0}" > "$H/.config/pi5-touch-home/display.json"
 [ -f "$H/.config/pi5-touch-home/state.json" ] || cp ~/.config/pi5-touch-home/state.json "$H/.config/pi5-touch-home/" 2>/dev/null || true
 cp ~/.cache/pi5-touch-home/boots.json "$H/.cache/pi5-touch-home/" 2>/dev/null || true
 ERRLOG="$H/.cache/pi5-touch-home/errors.log"
