@@ -7,6 +7,10 @@
 - **Android teljes képernyő követés és gyorsaság:** valódi ablak-attribútum alapú felismerés (`fl=` `FULLSCREEN`, `vsysui=` `FULLSCREEN`/`HIDE_NAVIGATION`, `requestedVisibilities=` `-statusBars`/`-navigationBars`, a `LAYOUT_*` jelzők kizárásával). A zár alatt érkező valódi `fs=1` kérés többé nem vész el (a zár lejártakor új sor nélkül is belép, ha ugyanaz az app még teljes képernyős és nem léptek ki kézzel).
 - **Egyetlen Vissza gomb:** teljes képernyős Android-appnál a Vissza előbb elküldi a `KEYCODE_BACK`-et az appnak, és `1,8 mp`-ig vár (lassú appnál nem jelöli hamisan kézi kilépésnek).
 - **Sima, valódi ikonos sáv-csúsztatás (250 ms):** teljes képernyős pillanatkép és átméretezés nélkül csak a valódi fejléc- és dokk-csík csúszik ki felfelé/lefelé (kilépéskor vissza a még teljes képernyős élő videó fölé, villanás nélkül). Kikapcsolt animációnál azonnali, a biztonsági időkorlát pedig a takarás tényleges eltűnéséig él.
+- **Az indítókép időben eltűnik:** az Android-appok „Betöltés…” képe a valódi, teljes kijelzőméretű ablakra vár (eddig csak a 15–40 mp-es időkorlátnál tűnt el), teljes képernyőben maradt ablaknál is.
+- **Megbízható be- és kilépés:** a csúszás közben megnyomott Ház, Lerakás, Appváltó vagy új indítás után is a helyes végállapot áll be; a figyelő a váltás után egyszer ellenőrzi és szükség esetén javítja az ablakot (a kézi ⛶ váltást nem írja felül). A csúszás csak az ablak váltása után, nyugodt képkockákkal indul, a fejléc pedig mindig az elöl lévő app nevét mutatja.
+- **Biztonságos felbontás-próba:** a visszaállító őr közvetlenül a módváltás után indul, a próba nem nyúl az Androidhoz; az új mérete a „Megtartom” után, háttérben áll be.
+- **Gyorsabban eltűnő billentyűzet:** böngészőben az ablak visszaállítása már a mező elhagyásakor elindul a billentyűzet takarásában; az árnyékkeretes ablakok is visszakapják a teljes méretüket.
 
 ---
 

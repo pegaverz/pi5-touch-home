@@ -671,6 +671,29 @@ def window_dimensions(home_dir=None):
     return w, h, dock_h
 
 
+def fixed_display_size(home_dir=None, prop_path=None):
+    """A futó Android rögzített kijelzőmérete, egyben az ablakának mérete: (szélesség, magasság).
+
+    A `waydroid_base.prop` a mérvadó: felbontás-próba alatt és a „Megtartom” utáni háttér-
+    újraindításig a képernyő már az új módban van, az Android viszont még a régi méretű.
+    """
+    w = h = 0
+    try:
+        with open(prop_path or WAYDROID_BASE_PROP, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                key, _, val = ln.strip().partition("=")
+                if key == "persist.waydroid.width" and val.strip().isdigit():
+                    w = int(val)
+                elif key == "persist.waydroid.height" and val.strip().isdigit():
+                    h = int(val)
+    except OSError:
+        pass
+    if w > 0 and h > 0:
+        return w, h
+    sw, sh, _dock_h = window_dimensions(home_dir)
+    return int(sw), int(sh)
+
+
 def client_dimensions(home_dir=None):
     """Visszaadja az Android kliens területét: (szélesség, kliens_magasság, dokk_m, sáv_m)."""
     w, h, dock_h = window_dimensions(home_dir)
@@ -1140,6 +1163,7 @@ def wait_app_visual_ready(
 
     Lassú indulásnál nem szakad meg korán; csak valódi hiba (leállt Waydroid, app-összeomlás)
     vagy a hosszú biztonsági időkorlát esetén tér vissza hibával.
+    `require_fullscreen=None`: az ablak teljes képernyős állapota mindegy (a mérete ugyanaz).
     Visszaadja: (ready_bool, reason_str):
       'drawn' | 'size_ready' | 'fallback' | 'cancelled' | 'waydroid_stopped' | 'app_crashed' | 'timeout'
     """
@@ -1151,8 +1175,7 @@ def wait_app_visual_ready(
         return True, "size_ready"
 
     if want_size is None:
-        sw, sh, _dh = window_dimensions()
-        want_size = (sw, sh)
+        want_size = fixed_display_size()
     want_w, want_h = int(want_size[0]), int(want_size[1])
     want_pkg_aid = f"waydroid.{pkg}".lower() if valid_package(pkg) else ""
 
@@ -1208,7 +1231,8 @@ def wait_app_visual_ready(
                 w for w in wins
                 if pth_toplevels.is_android_app_id(w.get("app_id"))
                 and not w.get("minimized")
-                and bool(w.get("fullscreen")) == bool(require_fullscreen)
+                and (require_fullscreen is None
+                     or bool(w.get("fullscreen")) == bool(require_fullscreen))
             ]
             # Ha több Waydroid ablak van és ismert a csomag, a célcsomag ablaka legyen elöl/aktív
             target_vis = None

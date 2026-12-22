@@ -57,9 +57,9 @@ assert android.recommended_density(fake_home) == 164
 
 assert android.ensure_waydroid_props(cfg_p, prop_p, density=175) is True
 assert android.ensure_waydroid_props(cfg_p, prop_p, density=175) is False, "idempotens"
-assert "qemu.hw.mainkeys = 1" in open(cfg_p, encoding="utf-8").read()
+assert "qemu.hw.mainkeys = 0" in open(cfg_p, encoding="utf-8").read()
 assert "ro.sf.lcd_density = 175" in open(cfg_p, encoding="utf-8").read()
-assert "qemu.hw.mainkeys=1\n" in open(prop_p, encoding="utf-8").read()
+assert "qemu.hw.mainkeys=0\n" in open(prop_p, encoding="utf-8").read()
 assert "ro.sf.lcd_density=175\n" in open(prop_p, encoding="utf-8").read()
 print("  OK: ensure_waydroid_props + density_for_window (175 dpi -> 604.3 dp, idempotens)")
 

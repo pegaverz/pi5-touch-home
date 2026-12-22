@@ -37,6 +37,11 @@ class _FakeCli:
             self.current = dict(nxt) if nxt else None
         return True
 
+    def set_fullscreen(self, _wid, on=True):
+        if self.current:
+            self.current["fullscreen"] = bool(on)
+        return True
+
     def close_conn(self):
         pass
 
@@ -190,7 +195,7 @@ class TestA3SafetyTimeout(unittest.TestCase):
 
         committed = []
         with mock.patch.object(fs_transition, "GLib", fake_glib), \
-             mock.patch.object(fs_transition, "_capture_strip_texture", return_value=None):
+             mock.patch.object(fs_transition, "_capture_strip_pixels", return_value=None):
             gen = ft.begin(mode="fs_exit", timeout_s=1.8, on_commit=lambda: committed.append(True))
             timeout_tid = ft._timeout_tid
             self.assertGreater(timeout_tid, 0)
@@ -242,50 +247,56 @@ class TestBackWaitSlowApp(unittest.TestCase):
 class TestDisplayResizeAndMigration(unittest.TestCase):
     """Felbontásváltás futó és álló Androidnál + régi beállítás átvezetése."""
 
-    def test_resolution_change_running_android_stops_updates_restarts(self):
+    def _resize(self, states, w=1920, h=1080, **kw):
         with tempfile.TemporaryDirectory() as d:
             prop_p = os.path.join(d, "waydroid_base.prop")
             with open(prop_p, "w", encoding="utf-8") as f:
                 f.write("persist.waydroid.width=1280\npersist.waydroid.height=720\n")
-            cmds = []
-            spawned = []
-            display.sync_android_density(
-                restart_on_resize=True,
-                width=1920,
-                height=1080,
-                prop_path=prop_p,
-                run_fn=lambda cmd, timeout=15: (cmds.append(cmd), (0, "STOPPED", ""))[1],
-                state_fn=lambda: "RUNNING",
-                spawn_fn=lambda cmd: spawned.append(cmd),
-            )
-            self.assertTrue(any("android-display-prep" in c and "1920" in c and "1080" in c for c in cmds))
-            prep_idx = next(i for i, c in enumerate(cmds) if "android-display-prep" in c)
-            stop_idx = next(i for i, c in enumerate(cmds) if c == ["waydroid", "session", "stop"])
-            disp_idx = next(i for i, c in enumerate(cmds) if "android-display" in c)
-            self.assertLess(prep_idx, stop_idx)
-            self.assertLess(stop_idx, disp_idx)
-            self.assertTrue(any("android-display" in c and "1920" in c and "1080" in c for c in cmds))
-            self.assertEqual(spawned, [["waydroid", "session", "start"]])
+            cmds, started, toasts = [], [], []
+            seq = list(states)
+
+            def run_fn(cmd, timeout=15):
+                cmds.append(cmd)
+                if "waydroid-state" in cmd:
+                    return 0, (seq.pop(0) if len(seq) > 1 else seq[0]), ""
+                return 0, "", ""
+
+            res = display.resize_android(
+                w, h, prop_path=prop_p, run_fn=run_fn, toast_fn=toasts.append,
+                start_fn=lambda: started.append(1), sleep_fn=lambda _s: None, **kw)
+            return res, cmds, started, toasts
+
+    def test_resolution_change_running_android_stops_updates_restarts(self):
+        res, cmds, started, toasts = self._resize(["RUNNING", "RUNNING", "STOPPED"])
+        self.assertEqual(res, "resized")
+        prep_idx = next(i for i, c in enumerate(cmds) if "android-display-prep" in c)
+        stop_idx = cmds.index(["waydroid", "session", "stop"])
+        disp_idx = next(i for i, c in enumerate(cmds) if "android-display" in c)
+        self.assertLess(prep_idx, stop_idx)
+        self.assertLess(stop_idx, disp_idx)
+        self.assertEqual(cmds[disp_idx][-3:-1], ["1920", "1080"])
+        self.assertEqual(started, [1])
+        self.assertEqual(toasts, ["Az Android újraindul…"])
 
     def test_resolution_change_stopped_android_does_not_start(self):
-        with tempfile.TemporaryDirectory() as d:
-            prop_p = os.path.join(d, "waydroid_base.prop")
-            with open(prop_p, "w", encoding="utf-8") as f:
-                f.write("persist.waydroid.width=1280\npersist.waydroid.height=720\n")
-            cmds = []
-            spawned = []
-            display.sync_android_density(
-                restart_on_resize=True,
-                width=1920,
-                height=1080,
-                prop_path=prop_p,
-                run_fn=lambda cmd, timeout=15: (cmds.append(cmd), (0, "", ""))[1],
-                state_fn=lambda: "STOPPED",
-                spawn_fn=lambda cmd: spawned.append(cmd),
-            )
-            self.assertFalse(any("stop" in c for c in cmds))
-            self.assertTrue(any("android-display" in c for c in cmds))
-            self.assertEqual(spawned, [])
+        res, cmds, started, _t = self._resize(["STOPPED"])
+        self.assertEqual(res, "resized")
+        self.assertFalse(any("stop" in c for c in cmds))
+        self.assertTrue(any("android-display" in c for c in cmds))
+        self.assertEqual(started, [])
+
+    def test_stop_timeout_keeps_old_size_and_does_not_start(self):
+        res, cmds, started, toasts = self._resize(["RUNNING"], stop_timeout_s=2.0)
+        self.assertEqual(res, "stop_timeout")
+        self.assertFalse(any("android-display" in c for c in cmds))
+        self.assertEqual([c[-2:] for c in cmds if "android-display-prep" in c],
+                         [["1920", "1080"], ["1280", "720"]])
+        self.assertEqual(started, [])
+        self.assertIn("nem állt le", toasts[-1])
+
+    def test_unchanged_size_never_touches_android(self):
+        res, cmds, started, toasts = self._resize(["RUNNING"], w=1280, h=720)
+        self.assertEqual((res, cmds, started, toasts), ("unchanged", [], [], []))
 
     def test_ensure_props_migrates_legacy_mainkeys_and_adds_fixed_dims(self):
         with tempfile.TemporaryDirectory() as d:

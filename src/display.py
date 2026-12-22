@@ -54,6 +54,8 @@ CHROME_BASE = 1.25
 SQUEEK_BASE = 0.62
 CURSOR_BASE = 24
 TRIAL_SECONDS = 15
+ANDROID_STOP_TIMEOUT_S = 60.0
+ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 
 HOME = os.path.expanduser("~")
 CFG_DIR = os.path.join(HOME, ".config/pi5-touch-home")
@@ -750,93 +752,141 @@ def _read_waydroid_display_props(prop_path="/var/lib/waydroid/waydroid_base.prop
     return (w, h) if (w and h) else None
 
 
-def sync_android_density(async_if_stopped=False, restart_on_resize=False, width=None, height=None,
-                         prop_path="/var/lib/waydroid/waydroid_base.prop",
-                         run_fn=None, state_fn=None, spawn_fn=None):
-    """Összehangolja az Android kijelzőméretét, DPI-jét és sávjait a felbontással / skálával.
+def sync_android_density(async_if_stopped=False, run_fn=None, spawn_fn=None):
+    """Az Android DPI-jét és sávjait a felületmérethez igazítja (android-tune), élőben.
 
-    Ha a felbontás (W×H) változott és az Android fut, csak leállított Android mellett írjuk
-    át a `persist.waydroid.width`/`height` értékeket, majd ha előtte futott, szabályosan
-    újraindítjuk a munkamenetet (így soha nem történik élő átméretezés).
-    Csak felületméret-váltásnál (pl. 1,0× → 1,25×) élőben frissíti a sávokat és a DPI-t.
+    A kijelzőméretét soha nem ez váltja: ahhoz `resize_android` kell, leállított Androiddal.
     """
     if os.environ.get("PTH_TEST") and run_fn is None:
         return
-    root_helper = "/opt/pi5-touch-home/pi5-touch-home-root"
-    if run_fn is None and not os.path.isfile(root_helper):
-        return
-    _run = run_fn or (lambda cmd, timeout=15: run(cmd, timeout))
-    try:
-        import android as pth_android
-        if run_fn is None and not pth_android.is_installed():
+    if run_fn is None:
+        if not os.path.isfile(ROOT_HELPER):
             return
-        if width and height:
-            want_w, want_h = int(width), int(height)
-            st_cur = state()
-            factor = float(st_cur.get("scale_factor") or 1.0)
-            s_target = round(want_w / 1920.0 * factor, 4)
-            bar_h_t = titlebar_height(s_target)
-            dock_h_t = max(1, round((pth_settings.DEFAULT_DOCK_H if pth_settings else 84) * s_target))
-            client_h_t = max(200, want_h - bar_h_t - dock_h_t)
-            want_dpi = int(pth_android.density_for_window(want_w, client_h_t))
-        else:
-            want_w, want_h = pth_android.window_dimensions()[:2]
-            want_dpi = int(pth_android.recommended_density())
-    except Exception:
-        if width and height:
-            want_w, want_h = int(width), int(height)
-            want_dpi = 248 if want_w >= 1900 else 165
-        else:
-            return
-
-    cur_props = _read_waydroid_display_props(prop_path)
-    size_changed = (cur_props is None) or (cur_props != (want_w, want_h))
-
-    if restart_on_resize and size_changed:
-        st_now = state_fn() if callable(state_fn) else None
-        if st_now is None:
-            rc_s, out_s, _ = _run(["sudo", "-n", root_helper, "waydroid-state"], 8)
-            st_now = out_s.strip().upper() if rc_s == 0 else "STOPPED"
-        was_running = st_now in ("RUNNING", "FROZEN")
-        if was_running:
-            if st_now == "FROZEN":
-                _run(["sudo", "-n", root_helper, "waydroid-unfreeze"], 15)
-            # A persist.waydroid.* tulajdonságokat az Android a /data/property/persistent_properties
-            # fájlban tárolja és induláskor felülírja velük a waydroid.prop-ot: leállítás előtt
-            # frissítjük őket a futó Androidon belül is!
-            _run(["sudo", "-n", root_helper, "android-display-prep", str(want_w), str(want_h)], 15)
-            _run(["waydroid", "session", "stop"], 20)
-            for _ in range(25):
-                rc_chk, out_chk, _ = _run(["sudo", "-n", root_helper, "waydroid-state"], 5)
-                if rc_chk == 0 and out_chk.strip().upper() == "STOPPED":
-                    break
-                time.sleep(0.2)
-        _run(["sudo", "-n", root_helper, "android-display", str(want_w), str(want_h), str(want_dpi)], 20)
-        if was_running:
-            cmd_start = ["waydroid", "session", "start"]
-            if callable(spawn_fn):
-                spawn_fn(cmd_start)
-            elif pth_settings is not None:
-                pth_settings.spawn_detached(cmd_start)
-            else:
-                subprocess.Popen(cmd_start, start_new_session=True,  # noqa: S603
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return
-
-    cmd = ["sudo", "-n", root_helper, "android-tune"]
-    if async_if_stopped:
         try:
-            if callable(spawn_fn):
-                spawn_fn(cmd)
-            elif pth_settings is not None:
-                pth_settings.spawn_detached(cmd)
-            else:
-                subprocess.Popen(cmd, start_new_session=True,  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
-    else:
-        _run(cmd, 25)
+            import android as pth_android
+            if not pth_android.is_installed():
+                return
+        except ImportError:
+            return
+    cmd = ["sudo", "-n", ROOT_HELPER, "android-tune"]
+    if not async_if_stopped:
+        (run_fn or run)(cmd, 25)
+        return
+    try:
+        (spawn_fn or pth_settings.spawn_detached)(cmd)
+    except (OSError, AttributeError) as e:
+        log(f"android-tune nem indult: {e}")
+
+
+def _launcher_toast(text):
+    """Rövid üzenet a launcherben; ha az épp nem fut, csak a napló marad."""
+    if os.environ.get("PTH_TEST"):
+        return
+    run(["busctl", "--user", "call", "io.pi5touchhome.Launcher", "/io/pi5touchhome/Launcher",
+         "org.gtk.Actions", "Activate", "sava{sv}", "show-toast", "1", "s", str(text), "0"], 3)
+
+
+def resize_android(width, height, prop_path="/var/lib/waydroid/waydroid_base.prop",
+                   run_fn=None, toast_fn=None, start_fn=None, sleep_fn=time.sleep,
+                   stop_timeout_s=ANDROID_STOP_TIMEOUT_S):
+    """Az Android kijelzőméretének cseréje: szabályos leállítás, új méret, újraindítás.
+
+    Visszaad: "unchanged" (nincs teendő) | "resized" | "stop_timeout" | "failed".
+    Ha az Android nem áll le időben, a mérete a régi marad: félkész mérettel nem indul tovább.
+    """
+    want = (int(width), int(height))
+    old = _read_waydroid_display_props(prop_path)
+    if old == want:
+        return "unchanged"
+    _run = run_fn or (lambda cmd, timeout=15: run(cmd, timeout))
+    toast = toast_fn or _launcher_toast
+    helper = ["sudo", "-n", ROOT_HELPER]
+
+    import android as pth_android
+    s_target = ui_scale(want[0], float(state().get("scale_factor") or 1.0))
+    dock_h = max(1, round((pth_settings.DEFAULT_DOCK_H if pth_settings else 84) * s_target))
+    dpi = int(pth_android.density_for_window(
+        want[0], max(200, want[1] - titlebar_height(s_target) - dock_h)))
+
+    def lxc_state():
+        rc, out, _ = _run(helper + ["waydroid-state"], 8)
+        return out.strip().upper() if rc == 0 else "UNKNOWN"
+
+    st = lxc_state()
+    running = st != "STOPPED"
+    if running:
+        toast("Az Android újraindul…")
+        if st == "FROZEN":
+            _run(helper + ["waydroid-unfreeze"], 15)
+        # A persist.waydroid.* értékeket az Android a /data-ban is tárolja, és induláskor azzal
+        # írja felül a waydroid.prop-ot: leállítás előtt a futó Androidon belül is frissítjük
+        _run(helper + ["android-display-prep", str(want[0]), str(want[1])], 20)
+        _run(["waydroid", "session", "stop"], 30)
+        waited = 0.0
+        while lxc_state() != "STOPPED":
+            if waited >= stop_timeout_s:
+                if old:
+                    _run(helper + ["android-display-prep", str(old[0]), str(old[1])], 20)
+                log(f"HIBA: az Android {stop_timeout_s:.0f} mp alatt nem állt le, a mérete marad: {old}")
+                toast("Az Android nem állt le időben, a képmérete nem változott")
+                return "stop_timeout"
+            sleep_fn(0.5)
+            waited += 0.5
+    rc, _out, err = _run(helper + ["android-display", str(want[0]), str(want[1]), str(dpi)], 25)
+    if rc != 0:
+        log(f"HIBA: az Android új mérete nem állt be ({want[0]}x{want[1]}): {(err or '').strip()[-120:]}")
+        toast("Az Android új képmérete nem állt be")
+        return "failed"
+    log(f"Android mérete: {old} -> {want[0]}x{want[1]}")
+    if running and start_fn is not None:
+        start_fn()
+    return "resized"
+
+
+def cmd_android_resize(width, height):
+    """Háttérfolyamat a „Megtartom” után; a munkamenet-zár alatt, hogy app ne induljon közben."""
+    try:
+        w, h = int(width), int(height)
+        import android as pth_android
+    except (ValueError, ImportError):
+        return 64
+    if not pth_android.is_installed():
+        return 0
+    started = []
+    with pth_android.SessionLock(wait_s=120) as lk:
+        if not lk.ok:
+            log("HIBA: az Android munkamenet foglalt, a mérete most nem váltható")
+            _launcher_toast("Az Android foglalt, a képmérete most nem változott")
+            return 75
+        pth_android._clear_session_tuned()
+        res = resize_android(w, h, start_fn=lambda: started.append(True))
+    if started:
+        ok, msg = pth_android.start_session_and_wait()
+        log(f"Android újraindítva: {'ok' if ok else msg}")
+        if not ok:
+            _launcher_toast(f"Az Android nem indult újra: {msg}")
+            return 1
+    return 0 if res in ("resized", "unchanged") else 1
+
+
+def _spawn_android_resize(width, height):
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return
+    if _read_waydroid_display_props() in (None, (int(width), int(height))):
+        sync_android_density(async_if_stopped=True)
+        return
+    _spawn_self("_android-resize", width, height)
+
+
+def _spawn_self(*args):
+    """A display.py egy alparancsa önálló, a hívót túlélő folyamatban."""
+    subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+        [sys.executable, os.path.abspath(__file__), *[str(a) for a in args]],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def _mark_planned_launcher_restart():
@@ -925,6 +975,15 @@ def cmd_modes():
                       "scale": st.get("scale"), "trial": load(TRIAL, None)}))
 
 
+def _clear_android_fullscreen():
+    """Módváltáskor a labwc a teljes képernyős ablakot átméretezné; futó Androidnál ez tilos."""
+    try:
+        import toplevels as pth_toplevels
+        pth_toplevels.clear_android_fullscreen()
+    except (ImportError, OSError) as e:
+        log(f"android teljes képernyő levétele: {e}")
+
+
 def cmd_set(mode):
     w, h = parse_mode(mode)
     if (w, h) not in CHOICES:
@@ -937,6 +996,7 @@ def cmd_set(mode):
     old = f"{cur[1]}x{cur[2]}"
     if old == f"{w}x{h}":
         return 0
+    _clear_android_fullscreen()
     if not set_mode(w, h):
         print("a kijelző ezt a módot nem tudja", file=sys.stderr)
         return 3
@@ -949,18 +1009,12 @@ def cmd_set(mode):
         "mono_deadline": mono_deadline,
         "duration": TRIAL_SECONDS,
     })
+    # A visszaállító őr minden lassú lépés előtt indul: ha a kijelző nem bírja az új módot,
+    # a gazda legfeljebb a próbaidőig néz sötét képernyőt. Az Androidhoz a próba nem nyúl.
+    _spawn_self("_trial-watch", deadline, TRIAL_SECONDS)
     log(f"próba: {old} -> {w}x{h}")
     apply_current()
-    sync_android_density(restart_on_resize=True, width=w, height=h)
     restart_panels()
-    subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-        [sys.executable, os.path.abspath(__file__), "_trial-watch",
-         str(deadline), str(TRIAL_SECONDS)],
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
     return 0
 
 
@@ -998,8 +1052,8 @@ def cmd_keep():
     st = state()
     st["mode"] = t["new"]
     save(STATE, st)
-    sync_android_density()
     log(f"megtartva: {t['new']}")
+    _spawn_android_resize(*parse_mode(t["new"]))
     return 0
 
 
@@ -1010,9 +1064,9 @@ def cmd_revert():
     except OSError:
         pass
     w, h = parse_mode((t or {}).get("old") or state()["mode"])
+    _clear_android_fullscreen()
     set_mode(w, h)
     apply_current()
-    sync_android_density(restart_on_resize=True, width=w, height=h)
     restart_panels()
     log(f"visszaállítva: {w}x{h}")
     return 0
@@ -1068,6 +1122,8 @@ def main(argv):
         return cmd_scale(argv[2])
     if len(argv) == 4 and argv[1] == "_trial-watch":
         return cmd_trial_watch(argv[2], argv[3])
+    if len(argv) == 4 and argv[1] == "_android-resize":
+        return cmd_android_resize(argv[2], argv[3])
     if len(argv) == 2 and argv[1] in cmds:
         return cmds[argv[1]]() or 0
     print(__doc__, file=sys.stderr)

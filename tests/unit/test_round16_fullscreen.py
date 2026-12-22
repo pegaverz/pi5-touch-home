@@ -222,7 +222,7 @@ class TestFullscreenDecideCases(unittest.TestCase):
         self.assertFalse(st2["auto"])
 
     def test_manual_fullscreen_not_undone_by_app_exit(self):
-        st = dict(self._base(), auto=False, android_fs=True, suppressed=False)
+        st = dict(self._base(), auto=False, android_fs=True, suppressed=False, manual=True)
         act, st2 = fullscreen_watch.decide(st, False, True)
         self.assertIsNone(act)
         self.assertFalse(st2["auto"])

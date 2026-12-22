@@ -690,7 +690,8 @@ class NavigationController:
             if st_d.get("spinner") and st_d.get("btn") is not None and hasattr(self.app, "finish_tile_launch"):
                 self.app.finish_tile_launch(st_d["btn"], None)
         if splash is not None:
-            splash.cancel()
+            # Bezárásnál a még el nem kezdett teljes képernyő elmarad; Háznál és Lerakásnál beáll
+            splash.cancel(drop_enter=suppress_mode == "close")
 
     def cancel_loading_app(self, entry=None):
         """Appváltó kártyájának bezárása töltés közben: megszakítja az indítást és bezárja."""

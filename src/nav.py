@@ -144,6 +144,7 @@ def exit_fullscreen(win, mark_suppressed=True):
         else:
             cur["auto"] = False
             cur["suppressed"] = False
+            cur["manual"] = False
             pth_fs.write_state(cur)
     if use_splash and _signal_android_splash("fs_exit"):
         return 0

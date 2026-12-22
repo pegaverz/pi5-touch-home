@@ -971,6 +971,24 @@ def set_window_fullscreen(target, on=True):
         cli.close_conn()
 
 
+def clear_android_fullscreen():
+    """Minden teljes képernyős Android-ablakról leveszi a teljes képernyőt; a levettek száma."""
+    if os.environ.get("PTH_TEST_TOPLEVELS") is not None or not os.environ.get("WAYLAND_DISPLAY"):
+        return 0
+    cli = WaylandToplevelClient()
+    n = 0
+    try:
+        cli.connect(timeout=1.5)
+        for w in cli.snapshot():
+            if is_android_app_id(w.get("app_id")) and w.get("fullscreen"):
+                n += 1 if cli.set_fullscreen(w["id"], on=False) else 0
+    except OSError:
+        pass
+    finally:
+        cli.close_conn()
+    return n
+
+
 def set_window_maximized(target, on=True):
     """Teljes méret be / ki a kiválasztott ablakon (stabil identifier + app_id alapján)."""
     if os.environ.get("PTH_TEST_TOPLEVELS") is not None:

@@ -34,6 +34,7 @@ import display  # noqa: E402
 import event_log  # noqa: E402
 import fullscreen_watch  # noqa: E402
 import nav  # noqa: E402
+import settings  # noqa: E402
 import toplevels  # noqa: E402
 
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
@@ -656,6 +657,33 @@ def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
         check(False, "van friss launcher_geom bejegyzés a Kezdőlapról")
 
 
+def open_from_launcher(step_name, pkg, label, max_s):
+    """App nyitása a launcher saját útján (a csempéje akciójával), és az indítókép idejének mérése.
+
+    Az `android.launch_app` megkerüli az indítóképet, ezért azzal nem látszana, ha beragad.
+    """
+    tiles = [t for t in (settings.load().get("tiles") or []) if t.get("enabled", True)]
+    idx = next((i for i, t in enumerate(tiles)
+                if t.get("type") == "android" and t.get("package") == pkg), None)
+    act, arg = ("launch-tile", str(idx)) if idx is not None else ("launch-android", pkg)
+    t0 = time.time()
+    r = subprocess.run(
+        ["busctl", "--user", "call", "io.pi5touchhome.Launcher", "/io/pi5touchhome/Launcher",
+         "org.gtk.Actions", "Activate", "sava{sv}", act, "1", "s", arg, "0"],
+        capture_output=True, text=True, timeout=5, check=False)
+    check(r.returncode == 0, f"[{step_name}] {label} nyitása a launcherből ({act})")
+    since = datetime.datetime.fromtimestamp(t0 - 0.2).astimezone()
+    ready = None
+    end = time.monotonic() + max_s + 5.0
+    while ready is None and time.monotonic() < end:
+        time.sleep(0.25)
+        ready = next((x.get("d") or {} for x in event_log.read_events(start_dt=since, limit=200)
+                      if x.get("ev") == "splash_ready" and (x.get("d") or {}).get("pkg") == pkg), None)
+    ms = int((ready or {}).get("ms") or 0)
+    check(ready is not None and ms <= max_s * 1000,
+          f"[{step_name}] a „Betöltés…” kép {ms if ready else '–'} ms múlva eltűnt (határ {max_s:.0f} mp)")
+
+
 def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     """Android füstteszt a fix kijelzőméretű (0,0 W×H, soha nem átméreteződő) ablak módban."""
     land_sz = (sw, sh)
@@ -675,9 +703,8 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         skip("[android-youtube] YouTube Android app nincs telepítve – a fix módú próbák Play Áruház + Android Beállítások appokkal futnak")
 
     # 2. Fő Android app indítása → fix ablakméret (0, bar_h) + saját 3 gombos fejléc
-    ok_launch, msg = android.launch_app(primary_pkg)
-    check(ok_launch, f"[02-inditas] {primary_lbl} indítása (fix mód): {msg}")
-    time.sleep(2.5)
+    open_from_launcher("02-inditas", primary_pkg, primary_lbl, max_s=14.0)
+    time.sleep(1.0)
     check_step(
         "02-inditas", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,
@@ -758,19 +785,6 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
         fixed_ui_scale=ui_scale,
     )
 
-    # 6b. App által kért teljes képernyő figyelése
-    if not has_yt:
-        skip("[08b-app-fs] YouTube Android app nincs telepítve")
-    else:
-        fs_state = fullscreen_watch.read_state()
-        check(
-            isinstance(fs_state, dict) and "auto" in fs_state and "suppressed" in fs_state,
-            f"[08b-app-fs] fullscreen_watch állapot olvasható: {fs_state}",
-        )
-        # Megjegyzés: YouTube videó indítása és saját teljes képernyő gombjának megnyomása
-        # csak kézi vagy külön élő próbával ellenőrizhető megbízhatóan (nincs helyi fix próbaoldal).
-        skip("[08b-app-fs] YouTube saját gombos teljes képernyő csak kézi/külön élő próbában igazolt")
-
     # 7. Több párhuzamos Android app: fix módban mindkettő teljes szélességű
     ok_sec, msg_sec = android.launch_app(secondary_pkg)
     check(ok_sec, f"[09-masodik-app] {secondary_lbl} indítása (fix mód): {msg_sec}")
@@ -811,8 +825,8 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     grim_shot(out_dir, "11-appvalto", zoom_box=(0, int(sh * 0.3), sw // 2, int(sh * 0.7)))
     subprocess.run(["wtype", "-k", "Escape"], check=False, timeout=3)
     time.sleep(0.4)
-    android.launch_app(primary_pkg)
-    time.sleep(1.0)
+    open_from_launcher("12-visszahozva", primary_pkg, primary_lbl, max_s=4.0)
+    time.sleep(0.5)
     check_step(
         "12-visszahozva", out_dir,
         expect_size=land_sz, expect_x=0, expect_fs=False, expect_max=False,

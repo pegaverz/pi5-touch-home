@@ -1379,6 +1379,11 @@ android_tune_run() {
     uh="$(ssh_user_home "$u")" || exit $?
     command -v waydroid >/dev/null 2>&1 || return 0
     [ -f "$WAYDROID_CFG_FILE" ] || [ -f "$WAYDROID_BASE_PROP_FILE" ] || return 0
+    # Felbontás-próba alatt (legfeljebb 15 mp) az Androidhoz nem nyúlunk: a méretek még nem véglegesek
+    if [ -n "$(find "$uh/.cache/pi5-touch-home/display-trial.json" -newermt '-60 seconds' 2>/dev/null)" ]; then
+        echo "android-tune: felbontás-próba folyik, kihagyva"
+        return 0
+    fi
 
     # 1. Offline tulajdonságok (waydroid.cfg + waydroid_base.prop), tűzfal, közös mappa és .desktop láthatóság
     # A fájlútvonalakat a segéd adja át (a hívó PTH_* környezete fent törölve);
@@ -3643,29 +3648,10 @@ waydroid-info)
     fi
     ;;
 android-bars)
-    BAR_ACT="${2:-status}"
+    BAR_ACT="${2:-}"
     case "$BAR_ACT" in
-        status)
-            [ "$#" -le 2 ] || exit 64
-            [ "$(android_lxc_state)" = "RUNNING" ] || { echo "not_running" >&2; exit 1; }
-            wd_lock 10 || exit 75
-            # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
-            android_attach_sh '
-echo "policy_control=$(settings get global policy_control 2>/dev/null | tr -d "\r\n")"
-echo "qemu.hw.mainkeys=$(getprop qemu.hw.mainkeys 2>/dev/null | tr -d "\r\n")"
-echo "width=$(getprop persist.waydroid.width 2>/dev/null | tr -d "\r\n")"
-echo "height=$(getprop persist.waydroid.height 2>/dev/null | tr -d "\r\n")"
-echo "=== overlays ==="
-cmd overlay list android 2>&1 | head -n 45
-cmd overlay list com.android.systemui 2>&1 | head -n 20
-echo "=== insets ==="
-dumpsys window displays 2>/dev/null | tr -d "\r" | grep -E "init=|cur=|app=|InsetsSource type=|mDisplayCutout=|mTopIsFullscreen=|mForceShowSystemBars=" | head -n 36
-echo "=== hotplug_logcat ==="
-logcat -d -v time 2>/dev/null | grep -iE "hotplug|DisplayDevice|onComposerHalHotplug|hwcomposer.*(size|config|hotplug)" | tail -n 30
-'
-            ;;
-        apply|cutout)
-            [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root android-bars apply|cutout TOP_PX BOT_PX" >&2; exit 64; }
+        apply)
+            [ "$#" -eq 4 ] || { echo "használat: pi5-touch-home-root android-bars apply TOP_PX BOT_PX" >&2; exit 64; }
             TOP_PX="$3"
             BOT_PX="$4"
             for _v in "$TOP_PX" "$BOT_PX"; do
@@ -3676,71 +3662,11 @@ logcat -d -v time 2>/dev/null | grep -iE "hotplug|DisplayDevice|onComposerHalHot
             [ "$(android_lxc_state)" = "RUNNING" ] || { echo "not_running" >&2; exit 1; }
             wd_lock 15 || exit 75
             android_boot_completed || { echo "booting" >&2; exit 1; }
-            if [ "$BAR_ACT" = "apply" ]; then
-                android_bars_apply_inner "$TOP_PX" "$BOT_PX"
-                # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
-                android_attach_sh '
-cmd overlay list android 2>&1 | grep -i pth_ || true
-echo "policy_control=$(settings get global policy_control 2>/dev/null | tr -d "\r\n")"
-'
-            else
-                android_attach_sh "
-_fab_s() {
-    local nm=\"\$1\" res=\"\$2\" val=\"\$3\"
-    cmd overlay disable \"com.android.shell:\$nm\" >/dev/null 2>&1 || true
-    cmd overlay fabricate --target android --name \"\$nm\" \"\$res\" 0x03 \"\$val\" 2>&1 || true
-    cmd overlay enable \"com.android.shell:\$nm\" 2>&1 || true
-}
-CUT_PATH='M -640,0 L 640,0 L 640,${TOP_PX} L -640,${TOP_PX} Z @top'
-_fab_s pth_cutout android:string/config_mainBuiltInDisplayCutout \"\$CUT_PATH\"
-_fab_s pth_cutout_app android:string/config_mainBuiltInDisplayCutoutRectApproximation \"\$CUT_PATH\"
-cmd overlay list android 2>&1 | grep -i pth_ || true
-"
-            fi
-            ;;
-        mainkeys)
-            [ "$#" -eq 3 ] && [[ "$3" =~ ^[01]$ ]] || { echo "használat: pi5-touch-home-root android-bars mainkeys 0|1" >&2; exit 64; }
-            MK_VAL="$3"
-            wd_lock 15 || exit 75
-            if [ -f "$WAYDROID_BASE_PROP_FILE" ]; then
-                python3 - "$WAYDROID_BASE_PROP_FILE" "$MK_VAL" <<'PY'
-import re, sys
-p, v = sys.argv[1], sys.argv[2]
-with open(p, encoding="utf-8") as f:
-    txt = f.read()
-if re.search(r"^qemu\.hw\.mainkeys=", txt, flags=re.M):
-    txt = re.sub(r"^qemu\.hw\.mainkeys=.*$", f"qemu.hw.mainkeys={v}", txt, flags=re.M)
-else:
-    txt = txt.rstrip("\n") + f"\nqemu.hw.mainkeys={v}\n"
-with open(p, "w", encoding="utf-8") as f:
-    f.write(txt)
-PY
-            fi
-            if [ -f "$WAYDROID_CFG_FILE" ]; then
-                python3 - "$WAYDROID_CFG_FILE" "$MK_VAL" <<'PY'
-import re, sys
-p, v = sys.argv[1], sys.argv[2]
-with open(p, encoding="utf-8") as f:
-    txt = f.read()
-if re.search(r"^qemu\.hw\.mainkeys\s*=", txt, flags=re.M):
-    txt = re.sub(r"^qemu\.hw\.mainkeys\s*=.*$", f"qemu.hw.mainkeys = {v}", txt, flags=re.M)
-with open(p, "w", encoding="utf-8") as f:
-    f.write(txt)
-PY
-            fi
-            echo "mainkeys=$MK_VAL"
-            ;;
-        clear)
-            [ "$#" -eq 2 ] || exit 64
-            [ "$(android_lxc_state)" = "RUNNING" ] || { echo "not_running" >&2; exit 1; }
-            wd_lock 15 || exit 75
+            android_bars_apply_inner "$TOP_PX" "$BOT_PX"
             # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
             android_attach_sh '
-for nm in pth_sb_h pth_sb_d pth_sb_l pth_sb_p pth_nb_h pth_nb_l pth_nb_c pth_nf_h pth_nf_l pth_nb_on pth_nb_gest pth_cutout pth_cutout_app; do
-    cmd overlay disable "com.android.shell:$nm" >/dev/null 2>&1 || true
-done
-settings put global policy_control "immersive.full=*" >/dev/null 2>&1 || true
-echo "cleared"
+cmd overlay list android 2>&1 | grep -i pth_ || true
+echo "policy_control=$(settings get global policy_control 2>/dev/null | tr -d "\r\n")"
 '
             ;;
         clear-props)
@@ -3785,7 +3711,7 @@ PY
             echo "props_cleared"
             ;;
         *)
-            echo "használat: pi5-touch-home-root android-bars status | apply TOP_PX BOT_PX | cutout TOP_PX BOT_PX | mainkeys 0|1 | clear | clear-props" >&2
+            echo "használat: pi5-touch-home-root android-bars apply TOP_PX BOT_PX | clear-props" >&2
             exit 64
             ;;
     esac

@@ -2468,11 +2468,14 @@ class Launcher(Gtk.Application):
             def _commit_enter():
                 if hdr is not None:
                     hdr.hide_immediate()
+
+            def _window_enter():
                 if front is not None:
                     pth_toplevels.set_window_fullscreen(
                         {"app_id": aid, "title": str(front.get("title") or "")}, on=True,
                     )
-            splash.show_transition("fs_enter", on_commit=_commit_enter, app_key=aid)
+            splash.show_transition(
+                "fs_enter", on_commit=_commit_enter, window_op=_window_enter, app_key=aid)
         elif c == "fs_exit":
             hdr = getattr(self, "android_header", None)
             wins_now = self._toplevel_monitor_wins or pth_toplevels.list_windows()
@@ -2489,20 +2492,21 @@ class Launcher(Gtk.Application):
                 )
             aid = str((fs_w or {}).get("app_id") or "")
 
-            def _commit_exit():
+            def _window_exit():
                 if fs_w is not None:
                     pth_toplevels.set_window_fullscreen(
                         {"app_id": aid, "title": str(fs_w.get("title") or "")}, on=False,
                     )
+
+            def _commit_exit():
                 if hdr is not None:
-                    rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
-                    hdr.reveal_for_package(rt_pkg)
-            splash.show_transition("fs_exit", on_commit=_commit_exit, app_key=aid)
+                    hdr.reveal_for_package(assume_windowed=True)
+            splash.show_transition(
+                "fs_exit", on_commit=_commit_exit, window_op=_window_exit, app_key=aid)
         elif c == "ready":
             def _rev():
                 if splash.sm.mode == "fs_exit" and getattr(self, "android_header", None) is not None:
-                    rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
-                    self.android_header.reveal_for_package(rt_pkg)
+                    self.android_header.reveal_for_package(assume_windowed=True)
             splash.reveal(on_reveal=_rev, reason="dbus_ready")
         elif c == "cancel":
             splash.cancel()
@@ -2691,8 +2695,11 @@ class Launcher(Gtk.Application):
             msg = ""
             try:
                 t_wall = time.time()
-                cw, ch, _dh, _bh = pth_android.client_dimensions()
-                want_sz = (cw, ch)
+                # A 16c óta az Android-ablak mindig a teljes kijelzőméret (a sávok fölötte vannak)
+                want_sz = pth_android.fixed_display_size()
+                if existing is None:
+                    # Az előző app teljes képernyője nem maradhat az új appon (a takarás alatt vesszük le)
+                    pth_toplevels.clear_android_fullscreen()
                 if mode == "resume":
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
@@ -2704,8 +2711,9 @@ class Launcher(Gtk.Application):
                             pth_toplevels.minimize_android_windows()
                     if ok and not cancel_ev.is_set():
                         vis_ok, vis_reason = pth_android.wait_app_visual_ready(
-                            pkg, want_size=None if is_fs else want_sz, require_fullscreen=is_fs,
-                            timeout_s=15.0, settle_ms=60, check_drawn=False,
+                            pkg, want_size=want_sz, require_fullscreen=None,
+                            # Háttérből új indítással előhozott appnál a kép addig a régi appé
+                            timeout_s=15.0, settle_ms=60, check_drawn=existing is None,
                             slow_notify_s=6.0, on_slow=lambda: _prog("Az alkalmazás még töltődik…"),
                             since_epoch=t_wall, cancel_ev=cancel_ev,
                         )
@@ -2728,7 +2736,7 @@ class Launcher(Gtk.Application):
                         if splash is not None and sgen is not None:
                             GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 45.0), False)[1])
                         vis_ok, vis_reason = pth_android.wait_app_visual_ready(
-                            pkg, want_size=want_sz, require_fullscreen=False,
+                            pkg, want_size=want_sz, require_fullscreen=None,
                             timeout_s=40.0, settle_ms=100, check_drawn=True,
                             drawn_fallback_s=5.0, slow_notify_s=6.5,
                             on_slow=lambda: _prog("Az alkalmazás még töltődik…"),
@@ -2774,10 +2782,7 @@ class Launcher(Gtk.Application):
                                 def _reveal_hdr():
                                     _on_covered_home()
                                     if getattr(self, "android_header", None) is not None:
-                                        if is_fs:
-                                            self.android_header.refresh()
-                                        else:
-                                            self.android_header.reveal_for_package(pkg)
+                                        self.android_header.reveal_for_package(pkg)
                                 splash.reveal(sgen, on_reveal=_reveal_hdr, reason=mode)
                             else:
                                 _on_covered_home()

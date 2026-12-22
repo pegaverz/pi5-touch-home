@@ -55,7 +55,7 @@ open(prop_p, "w").write("sys.use_memfd=true\npersist.waydroid.multi_windows=true
 assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is True
 assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is False
 prop_txt = open(prop_p).read()
-assert "qemu.hw.mainkeys=1\n" in prop_txt
+assert "qemu.hw.mainkeys=0\n" in prop_txt
 assert "ro.sf.lcd_density=246\n" in prop_txt
 assert "persist.waydroid.multi_windows=false\n" in prop_txt
 assert "persist.waydroid.no_background_subsurface=true\n" in prop_txt

@@ -994,6 +994,10 @@ class AndroidSplash:
                  app_kind="android", app_key="", tile=None, desktop_id="", app_info=None,
                  app_id="", spec=None):
         """Megjeleníti az egységes indítóképet bármely (Android / Linux / böngésző / webapp) appnál."""
+        ft = getattr(self, "fs_transition", None)
+        if ft is not None and ft.is_active():
+            # Új app veszi át az ablakot: a függő kilépés azonnal lefut, a belépés elmarad
+            ft.cancel(drop_enter=True)
         self._clear_timers()
         self._pending_on_reveal = None
         eff_kind = str(app_kind or ("android" if pkg else "linux")).strip().lower()
@@ -1071,12 +1075,20 @@ class AndroidSplash:
         return gen
 
     def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S,
-                        on_commit=None, app_key=""):
+                        on_commit=None, app_key="", window_op=None):
         """Sima, valódi ikonos 250 ms-os sáv-csúsztatás teljes képernyő be/ki lépéshez."""
         ft = getattr(self, "fs_transition", None)
+        if self.sm.is_loading() and pth_fs_transition is not None:
+            # Egy app indítóképe takar: alatta mozgás nélkül vált az ablak, a takarás marad
+            # (a fejlécet a feltárás a kész állapothoz igazítja)
+            if callable(window_op):
+                pth_fs_transition.run_window_op(window_op)
+            return self.sm.gen
         if ft is not None and getattr(ft, "_layer_mode", False):
+            if ft.is_running(mode, app_key):
+                return self.sm.gen
             # Ha korábbi hagyományos splash futna, tüntessük el
-            if self.sm.is_active():
+            if self.sm.is_active() and not ft.is_active():
                 self.cancel()
             gen = self.sm.begin(
                 pkg=pkg, title=title, mode=mode, timeout_s=timeout_s,
@@ -1087,11 +1099,24 @@ class AndroidSplash:
                 "android", "splash_show", "android_splash",
                 pkg=pkg or "", app_kind="android", app_key=self.sm.app_key, mode=mode,
             )
-            ft.begin(mode=mode, timeout_s=timeout_s, on_commit=on_commit, app_key=app_key)
+            ft.begin(mode=mode, timeout_s=timeout_s, on_commit=on_commit, app_key=app_key,
+                     window_op=window_op, on_idle=lambda: self._on_transition_idle(gen))
             return gen
+        if callable(window_op):
+            window_op()
         if callable(on_commit):
             on_commit()
         return self.show_app(pkg=pkg, title=title, mode=mode, timeout_s=timeout_s)
+
+    def _on_transition_idle(self, gen):
+        """A sávok átmenete véget ért: az állapotgép sem maradhat „showing”-ban, különben
+        a fejléc frissítése (és vele a címe) a következő indításig beragadna."""
+        if gen != self.sm.gen or self.sm.mode not in ("fs_enter", "fs_exit"):
+            return
+        self.sm.state = "idle"
+        hdr = getattr(self.app, "android_header", None)
+        if hdr is not None and GLib is not None:
+            GLib.timeout_add(150, lambda: (hdr.refresh(), False)[1])
 
     def _show_spinner(self, gen):
         self._spin_tid = 0
@@ -1350,12 +1375,12 @@ class AndroidSplash:
             self.app.show_toast(toast_msg, ic)
         return True
 
-    def cancel(self):
+    def cancel(self, drop_enter=False):
         """Azonnali megszakítás és elrejtés (soha nem maradhat fent)."""
         was = self.sm.cancel()
         ft = getattr(self, "fs_transition", None)
         if ft is not None:
-            was = ft.cancel() or was
+            was = ft.cancel(drop_enter=drop_enter) or was
         self._clear_timers()
         self._pending_on_reveal = None
         self._loading_meta = None

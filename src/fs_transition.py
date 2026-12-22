@@ -5,24 +5,29 @@ Fix kijelzőméretű (`persist.waydroid.width/height`) Android mellett a teljes 
 lépés és kilépés NEM méretezi át a Waydroid ablakot és NEM igényel teljes képernyős
 pillanatképet. Az élő videó mindvégig mozdulatlanul fut:
   - belépéskor (`fs_enter`): a valódi felső fejléc (`bar_h`) és alsó dokk (`dock_h`)
-    sávját memóriába rögzítjük (~13 ms / sáv), egy áttetsző, átkattintható
+    sávját háttérszálon memóriába rögzítjük, egy áttetsző, átkattintható
     `gtk4-layer-shell` (`Layer.OVERLAY`) rétegre tesszük, alatta kikapcsoljuk a fejlécet
-    és bekapcsoljuk a `labwc` teljes képernyőt (átméretezés nélkül), majd 250 ms alatt
-    simán kicsúsztatjuk a fejlécet felfelé, a dokkot lefelé;
+    és bekapcsoljuk a `labwc` teljes képernyőt (átméretezés nélkül), majd 1–2 nyugodt
+    képkocka után 250 ms alatt simán kicsúsztatjuk a fejlécet felfelé, a dokkot lefelé;
   - kilépéskor (`fs_exit`): amíg a `labwc` teljes képernyő még aktív (tehát az igazi
     `waybar` nem villan be korán), a gyorsítótárazott valódi sávokat 250 ms alatt
     becsúsztatjuk az élő videó fölé, majd a végén villanásmentesen kikapcsoljuk a
     teljes képernyőt és visszaadjuk a valódi fejlécet;
   - kikapcsolt animációnál (`display.animations == False`) azonnali váltás;
+  - megszakításkor (Ház, Lerakás, Appváltó, új indítás) a még függő be- vagy kikapcsolás
+    nem vész el, hanem azonnal lefut (`cancel`);
   - biztonsági időkorlát (`SAFETY_TIMEOUT_S`): a takarás tényleges eltűnéséig él
     (a `mark_ready()` nem törli!), így beragadt takarás nem keletkezhet.
 """
 import json
 import os
+import queue
 import subprocess
+import threading
 import time
 
 import design as pth_design
+import event_log as pth_event_log
 
 try:
     import cairo
@@ -56,6 +61,10 @@ FADE_MS = int(pth_design.MOTION.get("fs_fade", 120))
 SAFETY_TIMEOUT_S = 1.8
 COVER_COMMIT_MS = 20
 REVEAL_COMMIT_MS = 28
+COVER_FRAMES = 2          # ennyi kirajzolt képkocka után biztosan takar az overlay
+CALM_FRAMES = 2           # ennyi egymás utáni nyugodt képkocka kell a mozgás indításához
+CALM_FRAME_MS = 22.0
+SETTLE_MAX_FRAMES = 8     # ha nem nyugszik meg, akkor is elindul (~130 ms)
 MAX_ASPECT_RATIO_DIFF = 1.28
 GRIM_TIMEOUT_S = 0.6
 
@@ -233,9 +242,43 @@ def parse_ppm_p6(data):
     return w, h, data[i:i + expected]
 
 
-def _capture_strip_texture(x, y, w, h):
-    """A képernyő egy kis csíkját (fejléc vagy dokk) `grim -t ppm`-mel memóriába olvassa."""
-    if Gdk is None or GLib is None or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+_OP_QUEUE = queue.Queue()
+_OP_THREAD = None
+_OP_LOCK = threading.Lock()
+
+
+def _op_loop():
+    while True:
+        op, done = _OP_QUEUE.get()
+        try:
+            op()
+        except Exception as e:
+            pth_event_log.log_event("android", "bg_error", "fs_transition", ok=False, err=str(e))
+        if done is not None:
+            GLib.idle_add(done)
+
+
+def run_window_op(op, done=None):
+    """Ablakművelet a fő szálon kívül, szigorúan a kérés sorrendjében; utána `done` a fő szálon.
+
+    Egyetlen szál viszi a sort, így egymás utáni be- és kikapcsolásnál mindig az utolsó nyer.
+    """
+    global _OP_THREAD
+    if GLib is None or os.environ.get("PTH_TEST"):
+        op()
+        if done is not None:
+            done()
+        return
+    with _OP_LOCK:
+        if _OP_THREAD is None:
+            _OP_THREAD = threading.Thread(target=_op_loop, name="fs-window-op", daemon=True)
+            _OP_THREAD.start()
+    _OP_QUEUE.put((op, done))
+
+
+def _capture_strip_pixels(x, y, w, h):
+    """A képernyő egy kis csíkja (fejléc vagy dokk) `grim -t ppm`-mel: (w, h, rgb) vagy None."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return None
     ww, hh = int(w), int(h)
     if ww <= 0 or hh <= 0:
@@ -251,8 +294,12 @@ def _capture_strip_texture(x, y, w, h):
         return None
     if r.returncode != 0 or not r.stdout:
         return None
-    parsed = parse_ppm_p6(r.stdout)
-    if not parsed:
+    return parse_ppm_p6(r.stdout)
+
+
+def _strip_texture(parsed):
+    """A beolvasott csíkból GTK-textúra (csak a fő szálon)."""
+    if not parsed or Gdk is None or GLib is None:
         return None
     pw, ph, rgb = parsed
     try:
@@ -332,7 +379,8 @@ class FullscreenTransition:
         self.canvas = None
         self._layer_mode = False
         self.gen = 0
-        self.state = "idle"      # 'idle' | 'covering' | 'moving' | 'finishing'
+        # 'idle' | 'preparing' | 'covering' | 'settling' | 'moving' | 'finishing'
+        self.state = "idle"
         self.mode = "fs_enter"
         self.animations = True
         self._mon_w = 1280
@@ -353,7 +401,13 @@ class FullscreenTransition:
         self.last_transition_stats = None
         self._on_commit = None
         self._on_reveal = None
+        self._window_op = None
+        self._on_idle = None
         self._committed = False
+        self._app_key = ""
+        self._frames_seen = 0
+        self._calm_frames = 0
+        self._op_done = False
         self._tick_id = 0
         self._timeout_tid = 0
         self._commit_tid = 0
@@ -484,24 +538,45 @@ class FullscreenTransition:
             self._bar_hex = pal.get("wb_bg", pal.get("rail", "#121c28"))
         return (mw, mh, self._bar_h, self._dock_h, theme, str(accent or ""), align)
 
-    def _run_commit(self):
+    def _run_commit(self, then=None):
+        """Az átmenet saját lépése (ablak be/ki + fejléc), legfeljebb egyszer; utána `then()`.
+
+        Belépéskor előbb a fejléc tűnik el, aztán vált az ablak; kilépéskor fordítva.
+        """
         if self._committed:
             return
         self._committed = True
-        cb = self._on_commit
-        self._on_commit = None
-        if callable(cb):
-            try:
-                cb()
-            except Exception:
-                pass
-        cb2 = self._on_reveal
-        self._on_reveal = None
-        if callable(cb2):
-            try:
-                cb2()
-            except Exception:
-                pass
+        gen, exiting = self.gen, self.mode == "fs_exit"
+        op, cb, cb2 = self._window_op, self._on_commit, self._on_reveal
+        self._window_op = self._on_commit = self._on_reveal = None
+
+        def _main_part():
+            for fn in (cb, cb2):
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception as e:
+                        pth_event_log.log_event("android", "bg_error", "fs_transition", ok=False, err=str(e))
+
+        def _done():
+            if gen != self.gen:
+                return False   # közben megszakították: a fejléc már nem a miénk
+            if exiting:
+                _main_part()
+            if then is not None:
+                then()
+            return False
+
+        if not exiting:
+            _main_part()
+        if callable(op):
+            run_window_op(op, _done)
+        else:
+            _done()
+
+    def is_running(self, mode, app_key=""):
+        """Igaz, ha ugyanennek az ablaknak ugyanez az átmenete már folyamatban van."""
+        return self.state != "idle" and self.mode == mode and self._app_key == str(app_key or "")
 
     def _log_frame_stats(self, mode):
         ivals = self._frame_intervals_ms
@@ -530,73 +605,140 @@ class FullscreenTransition:
         return self.state != "idle"
 
     def is_blocking_header(self):
-        return self.state in ("covering", "moving", "finishing")
+        return self.state != "idle"
 
-    def begin(self, mode="fs_enter", timeout_s=SAFETY_TIMEOUT_S, on_commit=None, app_key=""):
-        """Megkezdi a 250 ms-os valódi ikonos sáv-csúsztatást."""
+    def begin(self, mode="fs_enter", timeout_s=SAFETY_TIMEOUT_S, on_commit=None, app_key="",
+              window_op=None, on_idle=None):
+        """Megkezdi a 250 ms-os valódi ikonos sáv-csúsztatást.
+
+        `window_op`: az ablak be-/kikapcsolása (szálbiztos, a fő szálon kívül fut),
+        `on_commit`: a hozzá tartozó fejléc-lépés a fő szálon, `on_idle`: az átmenet vége.
+        """
+        new_mode = "fs_exit" if mode == "fs_exit" else "fs_enter"
+        if self.is_running(new_mode, app_key):
+            return self.gen   # ugyanez már fut: a saját lépése is meglesz
+        was_active = self.state != "idle"
+        if was_active and self._app_key != str(app_key or ""):
+            self._settle_pending()   # másik ablak függő lépése nem veszhet el
+        # Ugyanannak az ablaknak az ellentétes átmenete: a régi függő lépést az új írja felül
         self._clear_timers()
         self.gen += 1
         cur_gen = self.gen
-        self.mode = "fs_exit" if mode == "fs_exit" else "fs_enter"
+        self.mode = new_mode
+        self._app_key = str(app_key or "")
         self._on_commit = on_commit
         self._on_reveal = None
+        self._window_op = window_op
+        self._on_idle = on_idle
         self._committed = False
         self._frame_intervals_ms = []
         self._last_tick_us = 0
         key = self._refresh_metrics()
 
-        if self.mode == "fs_enter":
-            # A valódi sávok még kint vannak: rögzítsük csak a két kis csíkot!
-            ht = _capture_strip_texture(0, 0, self._mon_w, self._bar_h)
-            dt = _capture_strip_texture(0, self._mon_h - self._dock_h, self._mon_w, self._dock_h)
-            if ht is not None or dt is not None:
-                self._cache_key = key
-                self._cache_app_key = str(app_key or "")
-                if ht is not None:
-                    self._cached_hdr_tex = ht
-                if dt is not None:
-                    self._cached_dock_tex = dt
-            self._hdr_tex = ht or (self._cached_hdr_tex if self._cache_key == key else None)
-            self._dock_tex = dt or (self._cached_dock_tex if self._cache_key == key else None)
-        else:
+        if self.mode == "fs_exit":
             # Kilépés: a labwc fullscreen még aktív, a gyorsítótárazott valódi sávokat használjuk
-            same_style = (self._cache_key == key)
             same_app = (not app_key) or (not self._cache_app_key) or (str(app_key) == self._cache_app_key)
-            self._hdr_tex = self._cached_hdr_tex if (same_style and same_app) else None
-            self._dock_tex = self._cached_dock_tex if same_style else None
+            self._use_cached_strips(key, same_app)
 
         if not self.animations or not self._layer_mode or self.win is None or GLib is None:
             self.state = "covering"
-            self._run_commit()
-            self._finish(cur_gen)
+            self._run_commit(then=lambda: self._finish(cur_gen))
             return cur_gen
 
-        self.state = "covering"
         self._move_start_us = 0
+        # Biztonsági időkorlát a teljes életciklusra (A3)
+        self._arm_safety_timeout(cur_gen, timeout_s)
+        if self.mode == "fs_exit":
+            # Kilépésnél rögtön indul a csúszás a még teljes képernyős élő videó fölött
+            self.state = "covering"
+            self._show_overlay()
+            self._start_move(cur_gen)
+        elif was_active:
+            # A képernyőn most a saját csúszó sávjaink vannak: nem szabad lefényképezni őket
+            self._use_cached_strips(key, True)
+            self._cover(cur_gen)
+        else:
+            # A valódi sávok még kint vannak: csak a két kis csíkot rögzítjük, háttérszálon
+            self.state = "preparing"
+            self._capture_strips(cur_gen, key)
+        return cur_gen
+
+    def _use_cached_strips(self, key, same_app):
+        same_style = (self._cache_key == key)
+        self._hdr_tex = self._cached_hdr_tex if (same_style and same_app) else None
+        self._dock_tex = self._cached_dock_tex if same_style else None
+
+    def _capture_strips(self, gen, key):
+        mw, mh, bh, dh = self._mon_w, self._mon_h, self._bar_h, self._dock_h
+        got = {}
+
+        def _grab(name, *geom):
+            got[name] = _capture_strip_pixels(*geom)
+
+        def _work():
+            other = threading.Thread(target=_grab, args=("hdr", 0, 0, mw, bh), daemon=True)
+            other.start()
+            _grab("dock", 0, mh - dh, mw, dh)
+            other.join(GRIM_TIMEOUT_S + 0.2)
+            GLib.idle_add(self._on_strips, gen, key, got.get("hdr"), got.get("dock"))
+
+        if os.environ.get("PTH_TEST"):
+            _grab("hdr", 0, 0, mw, bh)
+            _grab("dock", 0, mh - dh, mw, dh)
+            self._on_strips(gen, key, got["hdr"], got["dock"])
+            return
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_strips(self, gen, key, hdr_px, dock_px):
+        if gen != self.gen or self.state != "preparing":
+            return False
+        ht, dt = _strip_texture(hdr_px), _strip_texture(dock_px)
+        if ht is not None or dt is not None:
+            self._cache_key = key
+            self._cache_app_key = self._app_key
+            self._cached_hdr_tex = ht or self._cached_hdr_tex
+            self._cached_dock_tex = dt or self._cached_dock_tex
+        self._hdr_tex = ht or (self._cached_hdr_tex if self._cache_key == key else None)
+        self._dock_tex = dt or (self._cached_dock_tex if self._cache_key == key else None)
+        self._cover(gen)
+        return False
+
+    def _show_overlay(self):
         self.win.set_visible(True)
         self._apply_input_passthrough()
         if self.canvas is not None:
             self.canvas.queue_draw()
-        # Biztonsági időkorlát a teljes életciklusra (A3)
-        self._arm_safety_timeout(cur_gen, timeout_s)
-        if self.mode == "fs_enter":
-            # Előbb 1-2 képkocka, hogy az overlay elfedje a valódi sávokat, aztán set_fullscreen(True)
-            self._commit_tid = GLib.timeout_add(COVER_COMMIT_MS, self._commit_and_start_enter, cur_gen)
-        else:
-            # Kilépésnél rögtön indul a csúszás a még teljes képernyős élő videó fölött
-            self._start_move(cur_gen)
-        return cur_gen
+
+    def _cover(self, gen):
+        """Az overlay elfedi a valódi sávokat; pár képkocka után alatta vált az ablak."""
+        self.state = "covering"
+        self._frames_seen = 0
+        self._show_overlay()
+        self._ensure_tick()
+        # Tartalék, ha a képkocka-óra nem indulna el
+        self._commit_tid = GLib.timeout_add(COVER_COMMIT_MS * 4, self._commit_and_start_enter, gen)
 
     def _commit_and_start_enter(self, gen):
         self._commit_tid = 0
         if gen != self.gen or self.state != "covering":
             return False
-        self._run_commit()
-        self._start_move(gen)
+        self.state = "settling"
+        self._op_done = False
+        self._run_commit(then=lambda: self._begin_settle(gen))
         return False
 
+    def _begin_settle(self, gen):
+        """Az ablak átváltott: a mozgás csak pár nyugodt képkocka után indul."""
+        if gen != self.gen or self.state != "settling":
+            return
+        self._op_done = True
+        self._frames_seen = 0
+        self._calm_frames = 0
+        self._last_tick_us = 0
+        self._ensure_tick()
+
     def _start_move(self, gen):
-        if gen != self.gen or self.state not in ("covering", "moving"):
+        if gen != self.gen or self.state not in ("covering", "settling", "moving"):
             return False
         self.state = "moving"
         now_us = GLib.get_monotonic_time()
@@ -611,6 +753,27 @@ class FullscreenTransition:
         self._tick_id = self.canvas.add_tick_callback(self._on_tick)
 
     def _on_tick(self, _widget, _frame_clock):
+        if self.state == "covering":
+            self._frames_seen += 1
+            self.canvas.queue_draw()
+            if self._frames_seen > COVER_FRAMES:
+                if self._commit_tid:
+                    GLib.source_remove(self._commit_tid)
+                self._commit_and_start_enter(self.gen)
+            return True
+        if self.state == "settling":
+            if not self._op_done:
+                return True
+            now_us = GLib.get_monotonic_time()
+            if self._last_tick_us:
+                self._frames_seen += 1
+                calm = (now_us - self._last_tick_us) / 1000.0 <= CALM_FRAME_MS
+                self._calm_frames = self._calm_frames + 1 if calm else 0
+            self._last_tick_us = now_us
+            self.canvas.queue_draw()
+            if self._calm_frames >= CALM_FRAMES or self._frames_seen >= SETTLE_MAX_FRAMES:
+                self._start_move(self.gen)
+            return True
         if self.state != "moving":
             self._tick_id = 0
             return False
@@ -627,8 +790,7 @@ class FullscreenTransition:
             if self.mode == "fs_exit":
                 # A sávok megérkeztek: most villanásmentesen kapcsoljuk ki a fullscreen-t
                 self.state = "finishing"
-                self._run_commit()
-                self._commit_tid = GLib.timeout_add(REVEAL_COMMIT_MS, self._finish_timer, self.gen)
+                self._run_commit(then=lambda g=self.gen: self._after_exit_commit(g))
                 if self.canvas is not None:
                     self.canvas.queue_draw()
                 return False
@@ -656,6 +818,10 @@ class FullscreenTransition:
             self._commit_and_start_enter(self.gen)
         return True
 
+    def _after_exit_commit(self, gen):
+        if gen == self.gen and self.state == "finishing":
+            self._commit_tid = GLib.timeout_add(REVEAL_COMMIT_MS, self._finish_timer, gen)
+
     def _finish_timer(self, gen):
         self._commit_tid = 0
         self._finish(gen)
@@ -670,31 +836,49 @@ class FullscreenTransition:
         self._finish(gen)
         return False
 
-    def _finish(self, gen):
-        if gen != self.gen:
-            return
+    def _reset(self):
         self._clear_timers()
         self.state = "idle"
         self._on_commit = None
         self._on_reveal = None
-        self._committed = False
+        self._window_op = None
+        self._on_idle = None
         self._hdr_tex = None
         self._dock_tex = None
         if self.win is not None:
             self.win.set_visible(False)
 
-    def cancel(self):
+    def _finish(self, gen):
+        if gen != self.gen:
+            return
+        on_idle = self._on_idle
+        self._reset()
+        if callable(on_idle):
+            on_idle()
+
+    def _settle_pending(self, drop_enter=False):
+        """A még el nem végzett be-/kikapcsolás azonnali végrehajtása mozgás nélkül."""
+        if self.state == "idle" or self._committed:
+            return
+        self._committed = True
+        if self.mode == "fs_enter" and drop_enter:
+            return
+        if callable(self._window_op):
+            run_window_op(self._window_op)
+        elif callable(self._on_commit):
+            self._on_commit()
+
+    def cancel(self, drop_enter=False):
+        """Azonnali megszakítás; a függő lépés nem vész el.
+
+        Kilépésnél az app már kis nézetben van, ezért az ablak teljes képernyője mindig
+        lekapcsol. Belépésnél az app teljes képernyős, ezért az ablak is az lesz, kivéve ha
+        másik app veszi át a helyét vagy bezárul (`drop_enter`): akkor a belépés elmarad.
+        """
         was = self.state != "idle"
+        self._settle_pending(drop_enter=drop_enter)
         self.gen += 1
-        self._clear_timers()
-        self.state = "idle"
-        self._on_commit = None
-        self._on_reveal = None
-        self._committed = False
-        self._hdr_tex = None
-        self._dock_tex = None
-        if self.win is not None:
-            self.win.set_visible(False)
+        self._reset()
         return was
 
     def _current_bar_state(self, width, height):
@@ -703,7 +887,7 @@ class FullscreenTransition:
         self._mon_w = int(width)
         self._mon_h = int(height)
         now_us = GLib.get_monotonic_time() if GLib is not None else 0
-        if self.state == "covering":
+        if self.state in ("preparing", "covering", "settling"):
             move_p = 0.0
         elif self.state == "moving":
             move_p = min(1.0, max(0.0, (now_us - self._move_start_us) / 1000.0 / float(MOVE_MS)))

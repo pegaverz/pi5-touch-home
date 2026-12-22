@@ -21,6 +21,7 @@ import time
 import android as pth_android
 import design as pth_design
 import event_log as pth_event_log
+import fullscreen_watch as pth_fs
 import toplevels as pth_toplevels
 import window_thumbs as pth_thumbs
 
@@ -42,6 +43,11 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     Pango = None
     pth_ds = None
     LS = None
+
+
+# A feltárás után ennyi ideig az indító csomagneve az erősebb (a figyelő ~1,2 mp-enként kérdez)
+LIVE_PKG_TRUST_S = 3.0
+TITLE_POLL_MS = 500
 
 
 def _win_key(w):
@@ -121,6 +127,28 @@ def should_show_header(fixed_enabled, windows, last_top_key=None,
         qs_open=qs_open,
     )
     return win is not None
+
+
+def live_front_package(cfg=None, since_ts=0.0, now=None):
+    """Az Androidban ténylegesen elöl lévő app csomagja a teljes képernyő figyelőjétől, vagy "".
+
+    `since_ts`: az utolsó indítás feltárása. A figyelő ~1,2 mp-enként kérdez, ezért a feltárás
+    után LIVE_PKG_TRUST_S ideig csak a feltárásnál frissebb adatát fogadjuk el.
+    """
+    st = pth_fs.read_state()
+    pkg = str(st.get("pkg") or "")
+    if not pth_android.valid_package(pkg):
+        return ""
+    t = time.time() if now is None else float(now)
+    if st.get("pkg_ts", 0.0) < since_ts and t - since_ts <= LIVE_PKG_TRUST_S:
+        return ""
+    # Csak valódi, indítható app adhat címet (rendszer-párbeszéd, Android-kezdőlap nem)
+    if pkg in pth_android.get_open_packages():
+        return pkg
+    if any(x.get("type") == "android" and x.get("package") == pkg for x in ((cfg or {}).get("tiles") or [])):
+        return pkg
+    dp = os.path.join(pth_android._user_home(), ".local/share/applications", f"waydroid.{pkg}.desktop")
+    return pkg if os.path.isfile(dp) else ""
 
 
 def header_info(win, active_pkg="", cfg=None):
@@ -241,6 +269,8 @@ class AndroidHeader:
         self._last_icon_key = None
         self._rt_poll_id = 0
         self._last_rt_mtime = 0
+        self._forced_pkg = ""
+        self._forced_ts = 0.0
         self._css_prov = None
         self._build()
 
@@ -371,7 +401,12 @@ class AndroidHeader:
             wins = self._cli.snapshot()
         android_cnt = sum(1 for w in (wins or ()) if pth_toplevels.is_android_app_id(w.get("app_id")))
         if force_pkg:
-            rt_pkg = str(force_pkg).strip()
+            self._forced_pkg, self._forced_ts = str(force_pkg).strip(), time.time()
+        live_pkg = live_front_package(cfg, since_ts=self._forced_ts)
+        if live_pkg:
+            rt_pkg = live_pkg
+        elif force_pkg or (self._forced_pkg and time.time() - self._forced_ts <= LIVE_PKG_TRUST_S):
+            rt_pkg = self._forced_pkg
         elif android_cnt > 1 and pth_android.valid_package(win_pkg):
             rt_pkg = win_pkg
         else:
@@ -413,17 +448,16 @@ class AndroidHeader:
             "ui", "tap", "android_header", btn="fullscreen", screen="android_header", app_id=prefer_aid
         )
         try:
-            import fullscreen_watch as pth_fs
             st = pth_fs.read_state()
             st["suppressed"] = False
             st["auto"] = False
+            st["manual"] = True
             st["last_change_ts"] = time.time()
             pth_fs.write_state(st)
         except Exception as e:
             pth_event_log.log_event("android", "fs_state_err", "android_header", ok=False, err=str(e))
 
-        def _commit_enter():
-            self.hide_immediate()
+        def _window_enter():
             try:
                 wins_now = pth_toplevels.list_windows()
                 front = pth_android.resolve_front_android_window(
@@ -454,12 +488,17 @@ class AndroidHeader:
 
         splash = getattr(self.app, "android_splash", None)
         if splash is not None:
-            splash.show_transition("fs_enter", on_commit=_commit_enter, app_key=prefer_aid)
+            splash.show_transition(
+                "fs_enter", on_commit=self.hide_immediate, window_op=_window_enter, app_key=prefer_aid)
         else:
-            _commit_enter()
+            self.hide_immediate()
+            _window_enter()
 
-    def reveal_for_package(self, pkg=""):
-        """Az indítókép ALATT szinkronban megjeleníti a fejlécet a kért Android-csomaghoz."""
+    def reveal_for_package(self, pkg="", assume_windowed=False):
+        """Az indítókép ALATT szinkronban megjeleníti a fejlécet a kért Android-csomaghoz.
+
+        `assume_windowed`: a teljes képernyőt épp most vettük le, az ablaklista még késhet.
+        """
         if not self._layer_mode or self.win is None or not self._enabled:
             return
         wins = self._cli.snapshot() if self._cli is not None else pth_toplevels.list_windows()
@@ -470,16 +509,19 @@ class AndroidHeader:
             switcher_open=False,
             qs_open=False,
         )
+        if w is None and not assume_windowed and any(
+            pth_toplevels.is_android_app_id(x.get("app_id")) and not x.get("minimized")
+            and x.get("active") and x.get("fullscreen") for x in (wins or ())
+        ):
+            self.hide_immediate()   # teljes képernyős ablak fölé nem való fejléc
+            return
         if w is None:
             # Tartalék: ha a Wayland esemény 10 ms-t késik, szintetikus dict-tel is frissítünk
             aid = f"waydroid.{pkg}" if pkg else "Waydroid"
             w = {"app_id": aid, "title": "", "minimized": False, "fullscreen": False, "active": True}
         self._active_win = w
         self._update_content(w, force_pkg=pkg)
-        try:
-            self._last_rt_mtime = os.stat(pth_android._runtime_state_path()).st_mtime_ns
-        except OSError:
-            self._last_rt_mtime = 0
+        self._last_rt_mtime = self._title_stamp()
         if not self.visible:
             self.win.set_visible(True)
             self.visible = True
@@ -555,16 +597,23 @@ class AndroidHeader:
             if not self.visible or self._active_win is None:
                 self._rt_poll_id = 0
                 return False
-            try:
-                mt = os.stat(pth_android._runtime_state_path()).st_mtime_ns
-            except OSError:
-                mt = 0
+            mt = self._title_stamp()
             if mt != self._last_rt_mtime:
                 self._last_rt_mtime = mt
                 self._update_content(self._active_win)
             return True
 
-        self._rt_poll_id = GLib.timeout_add(1200, tick)
+        self._rt_poll_id = GLib.timeout_add(TITLE_POLL_MS, tick)
+
+    def _title_stamp(self):
+        """Ha változik, a fejléc címét újra kell számolni (állapotfájlok + türelmi idő vége)."""
+        out = []
+        for p in (pth_android._runtime_state_path(), pth_fs.state_path()):
+            try:
+                out.append(os.stat(p).st_mtime_ns)
+            except OSError:
+                out.append(0)
+        return (*out, time.time() - self._forced_ts > LIVE_PKG_TRUST_S)
 
     def _stop_rt_poll(self):
         if self._rt_poll_id and GLib is not None:
@@ -680,10 +729,7 @@ class AndroidHeader:
             return
         self._active_win = w
         self._update_content(w)
-        try:
-            self._last_rt_mtime = os.stat(pth_android._runtime_state_path()).st_mtime_ns
-        except OSError:
-            self._last_rt_mtime = 0
+        self._last_rt_mtime = self._title_stamp()
         if not self.visible:
             self.win.set_visible(True)
             self.visible = True

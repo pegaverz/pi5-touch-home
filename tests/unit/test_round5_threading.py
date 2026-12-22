@@ -795,9 +795,10 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
             def __init__(self):
                 self.sm = types.SimpleNamespace(gen=7, state="showing", mode="fs_enter")
 
-            def show_transition(self, _mode, on_commit=None, **_kw):
-                if callable(on_commit):
-                    on_commit()
+            def show_transition(self, _mode, on_commit=None, window_op=None, **_kw):
+                for fn in (on_commit, window_op):
+                    if callable(fn):
+                        fn()
                 return 7
 
             def reveal(self, gen, reason=""):
@@ -830,6 +831,7 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
                 "pth_event_log": fake_ev,
                 "pth_toplevels": fake_tl,
                 "pth_android": fake_android,
+                "pth_fs": mock.Mock(),
                 "GLib": fake_glib,
                 "threading": types.SimpleNamespace(Thread=SyncThread),
             },
