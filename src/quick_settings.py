@@ -5,7 +5,8 @@ gtk4-layer-shell OVERLAY felületként nyílik az alsó sáv fölé (így nem sz
 nem látszik az Appváltóban, nem zavarja az osztót és a waydroid-fswatch-ot, és a teljes
 képernyős Android fölött is megjelenik):
   - 2 azonos szélességű/szegmensszámú főzőlap-csúszka (21 szegmens: Hangerő + Fényerő),
-  - 2 + 3 gyors csempe (WiFi, Bluetooth, Némítás, Esti fény, Takarítási zár),
+  - gyors csempék rendezett sorokban (WiFi, Bluetooth, Némítás, Esti fény, Képkeret,
+    Takarítási zár),
   - feltételes „Most szól” kártya (valódi D-Bus MPRIS lejátszónál; Waydroidnál rejtve).
 
 A GTK-független segédek közvetlenül importálhatók és unittesztelhetők.
@@ -77,6 +78,17 @@ def night_tile_subtitle(active, kelvin=3400):
 def media_subtitle(artist="", player=""):
     parts = [str(x).strip() for x in (artist, player) if str(x or "").strip()]
     return " · ".join(parts) if parts else "Média lejátszás"
+
+
+def tile_rows(keys):
+    """A látszó csempék sorai: legfeljebb három egy sorban, árván maradó csempe nélkül."""
+    keys, rows = list(keys), []
+    while keys:
+        left = len(keys)
+        n = 3 if left in (3, 5) and rows else min(2, left)
+        rows.append(keys[:n])
+        keys = keys[n:]
+    return rows
 
 
 def panel_halign_for_nav(nav_align):
@@ -235,8 +247,7 @@ class QuickSettingsPanel:
         sliders_card.append(self.bright_box)
         self.panel.append(sliders_card)
 
-        # 2. Gyors csempék: 2+3 tabletes rács
-        row_top = Gtk.Box(spacing=dp(10), homogeneous=True)
+        # 2. Gyors csempék; a sorokat a látszó csempék száma adja (tile_rows)
         self.wifi_tile = self._make_tile(
             "wifi", "halozat", "WiFi", "Kikapcsolva",
             on_tap=self._on_wifi_tap,
@@ -247,11 +258,6 @@ class QuickSettingsPanel:
             on_tap=self._on_bt_tap,
             on_long=lambda: self._open_settings_cat("halozat/bluetooth"),
         )
-        row_top.append(self.wifi_tile["btn"])
-        row_top.append(self.bt_tile["btn"])
-        self.panel.append(row_top)
-
-        row_bot = Gtk.Box(spacing=dp(10), homogeneous=True)
         self.mute_tile = self._make_tile(
             "mute", "hang_mute", "Némítás", "Ki",
             on_tap=self._on_mute_tap,
@@ -267,10 +273,17 @@ class QuickSettingsPanel:
             on_tap=self._on_clean_tap,
             on_long=lambda: self._open_settings_cat("kijelzo"),
         )
-        row_bot.append(self.mute_tile["btn"])
-        row_bot.append(self.night_tile["btn"])
-        row_bot.append(self.clean_tile["btn"])
-        self.panel.append(row_bot)
+        self.frame_tile = self._make_tile(
+            "frame", "qs_frame", "Képkeret", "Indítás",
+            on_tap=self._on_frame_tap,
+            on_long=lambda: self._open_settings_cat("megjelenes"),
+        )
+        self.tiles = {t["key"]: t for t in (
+            self.wifi_tile, self.bt_tile, self.mute_tile, self.night_tile,
+            self.frame_tile, self.clean_tile)}
+        self._tile_keys = None
+        self.tile_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(12))
+        self.panel.append(self.tile_box)
 
         # 3. „Most szól” kártya (feltételes MPRIS2)
         self.media_box = Gtk.Box(
@@ -321,6 +334,24 @@ class QuickSettingsPanel:
         self.win.set_child(self.backdrop)
         self.win.set_visible(False)
         self._sync_ui()
+
+    def _layout_tiles(self):
+        """A csempék sorokba rendezése; csak a látszó csempék változásakor épül újra."""
+        keys = [k for k in self.tiles if k != "night" or self.night_supported]
+        if keys == self._tile_keys:
+            return
+        self._tile_keys = keys
+        row = self.tile_box.get_first_child()
+        while row is not None:
+            nxt = row.get_next_sibling()
+            pth_ds.clear_box(row)
+            self.tile_box.remove(row)
+            row = nxt
+        for part in tile_rows(keys):
+            row = Gtk.Box(spacing=pth_ds.dp(10), homogeneous=True)
+            for k in part:
+                row.append(self.tiles[k]["btn"])
+            self.tile_box.append(row)
 
     def _slider_header(self, icon_name, title, sub, val_txt):
         dp = pth_ds.dp
@@ -388,7 +419,7 @@ class QuickSettingsPanel:
         )
         self.vol_icon.set_color(pal["fg"])
         self.bright_icon.set_color(pal["fg"])
-        for t in (self.wifi_tile, self.bt_tile, self.mute_tile, self.night_tile, self.clean_tile):
+        for t in self.tiles.values():
             st = t["state"]
             if st == "on":
                 col = pal["accent_fg"]
@@ -470,12 +501,13 @@ class QuickSettingsPanel:
             "danger" if self.muted else "off",
             "Bekapcsolva" if self.muted else "Ki",
         )
-        self.night_tile["btn"].set_visible(self.night_supported)
+        self._layout_tiles()
         self._set_tile_state(
             self.night_tile,
             "on" if self.night_light else "off",
             night_tile_subtitle(self.night_light, self.night_kelvin),
         )
+        self._set_tile_state(self.frame_tile, "off", "Indítás")
         self._set_tile_state(self.clean_tile, "off", "30 mp")
 
         if self.media and str(self.media.get("title") or "").strip():
@@ -709,6 +741,10 @@ class QuickSettingsPanel:
             bctl.set_state(night_light=self.night_light, save=True)
         if hasattr(self.app, "settings_frame") and hasattr(self.app.settings_frame, "sync_brightness_ui"):
             self.app.settings_frame.sync_brightness_ui()
+
+    def _on_frame_tap(self):
+        self.close()
+        self.app.start_photo_frame()
 
     def _on_clean_tap(self):
         self.close()

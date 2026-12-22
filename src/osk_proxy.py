@@ -40,8 +40,9 @@ try:
     import event_log as pth_event_log
     import settings as pth_settings
     import toplevels as pth_toplevels
+    import waybar_nav as pth_waybar_nav
 except Exception:  # pragma: no cover - izolált tesztben opcionális
-    pth_design = pth_display = pth_event_log = pth_settings = pth_toplevels = None
+    pth_design = pth_display = pth_event_log = pth_settings = pth_toplevels = pth_waybar_nav = None
 
 
 OPEN_ANIM_S = 0.165
@@ -2362,6 +2363,8 @@ def run_proxy():
                     if ev_res is None:
                         continue
                     kind, reason = ev_res
+                    if kind == "tap" and pth_waybar_nav is not None and pth_waybar_nav.frame_swallows_touch():
+                        kind, reason = "ignore", "photo_frame"
                     if kind == "down":
                         tap_gate.on_touch_down()
                     elif kind == "ignore":

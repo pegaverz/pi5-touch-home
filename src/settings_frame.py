@@ -40,6 +40,7 @@ import settings_android  # noqa: E402
 import settings_dev  # noqa: E402
 import settings_home  # noqa: E402
 import settings_net  # noqa: E402
+import settings_photo  # noqa: E402
 import settings_place  # noqa: E402
 import settings_services  # noqa: E402
 import settings_sound  # noqa: E402
@@ -818,6 +819,8 @@ class SettingsFrame:
         )
         plate.append(self.anim_row.widget)
 
+        self.photo_section = settings_photo.PhotoFrameSection(self, page)
+
         self._wp_cards = {}
         self._wp_builtin_thumbs = {}
         self._wp_thumbs_loaded = False
@@ -941,6 +944,7 @@ class SettingsFrame:
             txt = "Mindig sötét téma és sötét áttetsző kártyák a háttérképen."
         self.theme_note.set_label(txt)
         self._anim_on_ui()
+        self.photo_section.refresh()
         self._wp_refresh_thumbs()
 
     def _theme_set(self, mode):

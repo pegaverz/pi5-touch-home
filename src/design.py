@@ -722,6 +722,18 @@ window.ds-edge-win.ds.ds-dark { background: rgba(0, 0, 0, 0.004); background-ima
                      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28); }
 .ds .ds-toast-lbl { font-size: 14px; font-weight: 600; font-feature-settings: "tnum"; }
 
+window.ds-frame-win,
+window.ds-frame-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
+.ds.ds-frame-info { padding: 40px 48px 36px 48px; color: #f8fafb; }
+.ds.ds-frame-info.is-left { background: radial-gradient(farthest-corner at 0% 100%,
+    rgba(6, 10, 16, 0.66) 0%, rgba(6, 10, 16, 0.52) 30%, rgba(6, 10, 16, 0) 66%); }
+.ds.ds-frame-info.is-right { background: radial-gradient(farthest-corner at 100% 100%,
+    rgba(6, 10, 16, 0.66) 0%, rgba(6, 10, 16, 0.52) 30%, rgba(6, 10, 16, 0) 66%); }
+.ds.ds-frame-info label { color: #f8fafb; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
+.ds.ds-frame-info .ds-frame-chip { font-size: 18px; font-weight: 500; }
+.ds.ds-frame-info .ds-frame-chip.is-num { font-size: 26px; font-weight: 700;
+    font-feature-settings: "tnum"; }
+
 window.ds-splash-win,
 window.ds-splash-win.ds.ds-light,
 window.ds-splash-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }

@@ -109,7 +109,7 @@ def cache_dir(root=None):
 def pictures_dir(base=None):
     if base:
         return base
-    return settings.library_dir("Képek")
+    return os.path.join(settings.library_dir(), "Képek")
 
 
 def list_user_pictures(pic_root=None):

@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 # Ne öljön meg egy korai SIGUSR1 indulás közben (még az importok előtt)!
 if __name__ == "__main__":
@@ -81,6 +82,39 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
     if notify and not os.environ.get("PTH_TEST_NO_SIGNAL"):
         notify_watchers()
     return d
+
+
+FRAME_TOUCH_GRACE_S = 1.5
+
+
+def frame_state_path():
+    return os.path.join(os.path.dirname(state_path()), "photo-frame")
+
+
+def write_frame_state(is_open, path=None):
+    """A képkeret kint van-e; a bezárás ideje a fájl dátuma (lásd frame_swallows_touch)."""
+    p = path or frame_state_path()
+    try:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        with open(p, "w", encoding="ascii") as f:
+            f.write("open" if is_open else "closed")
+    except OSError:
+        pass
+
+
+def frame_swallows_touch(path=None, now=None):
+    """Igaz, ha a mostani érintés a képkereté: kint van, vagy épp ez az érintés zárta be.
+
+    A kézmozdulat-figyelő és a billentyűzet kapuja közvetlenül az érintőképernyőt olvassa,
+    ezért nekik külön kell tudniuk, hogy az első érintés csak kilép."""
+    p = path or frame_state_path()
+    try:
+        with open(p, encoding="ascii") as f:
+            if f.read().strip() == "open":
+                return True
+        return (time.time() if now is None else now) - os.stat(p).st_mtime < FRAME_TOUCH_GRACE_S
+    except OSError:
+        return False
 
 
 def notify_watchers():

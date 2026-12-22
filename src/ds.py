@@ -1070,6 +1070,15 @@ class GlassCard:
 
 
 # ------------------------------------------------------------ egységes felugró párbeszédablak
+_OPEN_MODALS = weakref.WeakSet()
+MODAL_LISTENERS = []      # függvények, amelyek egy kérdésablak nyílásakor futnak
+
+
+def any_modal_open():
+    """Igaz, ha bármelyik kérdésablak vagy felugró menü nyitva van."""
+    return bool(len(_OPEN_MODALS))
+
+
 class Modal:
     """Egységes, lekerekített üveg-párbeszédablak a dizájnrendszer elemeiből.
 
@@ -1176,14 +1185,18 @@ class Modal:
             GLib.source_remove(self._close_tid)
             self._close_tid = 0
         self.visible = True
+        _OPEN_MODALS.add(self)
         self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
         self.backdrop.set_visible(True)
         self.backdrop.add_css_class("is-open")
+        for fn in list(MODAL_LISTENERS):
+            fn()
 
     def close(self, immediate=False):
         was = self.visible
         self.visible = False
+        _OPEN_MODALS.discard(self)
         self._anim_gen += 1
         gen = self._anim_gen
         if self._close_tid:

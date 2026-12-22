@@ -333,6 +333,7 @@ pth_mpris = _optional_import("mpris")
 import navigation as pth_navigation  # noqa: E402
 import netops as pth_netops  # noqa: E402
 import perf as pth_perf  # noqa: E402
+pth_photo_frame = _optional_import("photo_frame_ui")
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
@@ -1574,6 +1575,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "audio_monitor", None) and self.audio_monitor.stop(timeout=0.5),
             lambda: getattr(self, "android_sleep", None) and self.android_sleep.stop(timeout=0.5),
             lambda: getattr(self, "mpris", None) and self.mpris.stop(),
+            lambda: getattr(self, "photo_frame", None) and self.photo_frame.stop(),
             lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
@@ -1760,6 +1762,9 @@ class Launcher(Gtk.Application):
         launch_tile_act.connect("activate", lambda _a, param: (
             param and self._launch_tile_by_index(param.get_string(), source="keybind")))
         self.add_action(launch_tile_act)
+        frame_act = Gio.SimpleAction.new("photo-frame", None)
+        frame_act.connect("activate", lambda *_: self.start_photo_frame())
+        self.add_action(frame_act)
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False, vhomogeneous=False,
                                transition_type=Gtk.StackTransitionType.CROSSFADE,
                                transition_duration=120)
@@ -1870,12 +1875,20 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.app_exit = None
+        self.photo_frame = None
+        if pth_photo_frame is not None:
+            try:
+                self.photo_frame = pth_photo_frame.PhotoFrame(self, sys.modules[__name__])
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.photo_frame = None
         self.mpris = None
         if pth_mpris is not None:
             try:
                 self.mpris = pth_mpris.MprisWatcher(
                     lambda snap: GLib.idle_add(lambda s=snap: (
-                        getattr(self, "quick_settings", None) and self.quick_settings.set_media(s), False)[1]))
+                        getattr(self, "quick_settings", None) and self.quick_settings.set_media(s),
+                        self.photo_frame and self.photo_frame.on_media(), False)[2]))
                 if not os.environ.get("PTH_TEST"):
                     self.mpris.start()
             except Exception:
@@ -1950,6 +1963,8 @@ class Launcher(Gtk.Application):
                 self.android_sleep.start()
             self._watch_osk_dbus()
             self._start_toplevel_monitor()
+            if self.photo_frame is not None:
+                self.photo_frame.start_watching()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
         self._ask_check()
@@ -2086,6 +2101,8 @@ class Launcher(Gtk.Application):
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_QS"):
             GLib.timeout_add(900, lambda: (
                 getattr(self, "quick_settings", None) and self.quick_settings.open(), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_FRAME"):
+            GLib.timeout_add(1500, lambda: (self.start_photo_frame(), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_TOAST"):
             GLib.timeout_add(950, lambda: (
                 self.show_toast(os.environ["PTH_DEMO_TOAST"], "halozat"), False)[1])
@@ -2459,8 +2476,15 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.populate_home_grid(self.apps_container)
             self.apply_running_states()
 
+    def start_photo_frame(self):
+        """A képkeret azonnali indítása (Gyorsbeállítások, „Kipróbálás”)."""
+        if self.photo_frame is None or not self.photo_frame.show_now():
+            self.show_toast("A képkeret most nem indítható", "qs_frame")
+
     def show_toast(self, message, icon_name=None):
         """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp)."""
+        if getattr(self, "photo_frame", None) is not None and self.photo_frame.is_open():
+            return
         if getattr(self, "toast", None) is not None:
             self.toast.show(message, icon_name=icon_name)
 
@@ -4730,6 +4754,8 @@ class Launcher(Gtk.Application):
         self.tstack.set_visible_child_name("run")
 
     def _alarm_start(self):
+        if getattr(self, "photo_frame", None) is not None:
+            self.photo_frame.close("alarm")
         self.timer_end = None
         self._timer_persist()
         self.alarm_on = True
@@ -4831,6 +4857,8 @@ class Launcher(Gtk.Application):
                     self.t_left.set_label(tl)
         else:
             self._last_tleft = None
+        if getattr(self, "photo_frame", None) is not None:
+            self.photo_frame.tick()
         return True
 
     # ---------- állapot ----------
@@ -5114,6 +5142,8 @@ class Launcher(Gtk.Application):
 
     def _on_audio_event(self):
         self._vol_read()
+        if getattr(self, "photo_frame", None) is not None:
+            self.photo_frame.on_audio_event()
         if getattr(self, "vol_popover", None) is not None and self.vol_popover.visible:
             self.vol_popover._refresh_output()
         if self.stack.get_visible_child_name() == "settings":

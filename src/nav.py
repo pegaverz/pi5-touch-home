@@ -342,10 +342,20 @@ def _extract_source(args, default="waybar"):
     return default
 
 
+def _gesture_to_frame():
+    """A képkeretet eltüntető első érintés kézmozdulatként se csináljon semmit."""
+    if pth_waybar_nav is None or not pth_waybar_nav.frame_swallows_touch():
+        return False
+    _log_ev("gesture", "swipe", edge="photo-frame")
+    return True
+
+
 def main(argv):
     if len(argv) >= 2 and argv[1] == "back":
         from_kb = "--from-keybind" in argv[2:]
         src = _extract_source(argv[2:], "keybind" if from_kb else "waybar")
+        if src == "gesture-left" and _gesture_to_frame():
+            return 0
         return go_back(from_keybind=from_kb, source=src)
     if len(argv) >= 2 and argv[1] == "home":
         src = _extract_source(argv[2:], "waybar")
@@ -358,6 +368,8 @@ def main(argv):
         src = _extract_source(argv[2:], "waybar")
         return close_active(source=src)
     if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom"):
+        if _gesture_to_frame():
+            return 0
         return edge_gesture(argv[1].split("-", 1)[1])
     print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom", file=sys.stderr)
     return 64

@@ -37,7 +37,7 @@
 #   pi5-touch-home-root waydroid-state               Waydroid konténer állapota (RUNNING | FROZEN | STOPPED)
 #   pi5-touch-home-root waydroid-freeze              Waydroid konténer lefagyasztása
 #   pi5-touch-home-root waydroid-unfreeze            Waydroid konténer felébresztése
-#   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle)
+#   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle | unknown)
 #   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
 #                                                    (az SSH almappa Androidból rejtett: üres, csak olvasható)
 #   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
@@ -753,17 +753,20 @@ android_playing() {
         echo "idle"
         return 0
     fi
-    if wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+    local rc=0
+    # shellcheck disable=SC2016  # a változókat az Android sh bontja ki
+    wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
         --set-var "PATH=/system/bin:/vendor/bin" \
         -- /system/bin/sh -c '
-dumpsys audio 2>/dev/null | grep -q "state:started" && exit 0
-dumpsys media_session 2>/dev/null | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
+A="$(dumpsys audio 2>/dev/null)"
+M="$(dumpsys media_session 2>/dev/null)"
+case "$A" in *state:started*) exit 0 ;; esac
+printf "%s\n" "$M" | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
+[ -n "$A" ] && [ -n "$M" ] && exit 7
 exit 1
-'; then
-        echo "playing"
-    else
-        echo "idle"
-    fi
+' || rc=$?
+    # Csak a biztos válasz „idle”: ha az Android nem felelt, a hívó dönt
+    case "$rc" in 0) echo "playing" ;; 7) echo "idle" ;; *) echo "unknown" ;; esac
 }
 
 android_attach_sh() {
@@ -3333,7 +3336,7 @@ waydroid-playing)
         exit 0
     fi
     # Zár alatt, hogy egy közben induló fagyasztás ne akassza meg a dumpsys-t
-    wd_lock 5 || { echo "idle"; exit 0; }
+    wd_lock 5 || { echo "unknown"; exit 0; }
     android_playing
     ;;
 android-mount)

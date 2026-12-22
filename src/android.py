@@ -577,12 +577,18 @@ def unfreeze():
     return rc == 0
 
 
+def playback_state():
+    """Folyik-e lejátszás a futó Androidban: "playing" | "idle" | "unknown" (nem felelt)."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return "idle"
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-playing"], timeout=25)
+    st = out.strip()
+    return st if rc == 0 and st in ("playing", "idle") else "unknown"
+
+
 def is_playing():
     """Igaz, ha Androidban jelenleg zene vagy videó lejátszás folyik."""
-    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
-        return False
-    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-playing"], timeout=25)
-    return rc == 0 and out.strip() == "playing"
+    return playback_state() == "playing"
 
 
 def _user_home():

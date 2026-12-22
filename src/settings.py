@@ -51,6 +51,18 @@ ACCENT_KEYS = ("sage", "slate_blue", "teal")       # theme.ACCENT_PRESETS kulcsa
 NAV_ALIGNS = ("left", "center", "right")           # alsó navigációs gombok helye
 DEFAULT_NAV_ALIGN = "left"
 
+# Képkeret (photo_frame.py): választható értékek és alapbeállítás
+FRAME_HOME_MINUTES = (2, 5, 10, 30)
+FRAME_INTERVALS_S = (15, 30, 60, 300)
+FRAME_ANIMATIONS = ("mixed", "fade", "zoom", "slide")
+PHOTO_FRAME_DEFAULTS = {
+    "enabled": True,
+    "home_minutes": 5,
+    "interval_s": 30,
+    "animation": "mixed",
+    "clock": True,
+}
+
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
 TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
 
@@ -133,6 +145,7 @@ def defaults(fw_path=None):
             "night_light": False,
             "night_light_kelvin": 3400,
         },
+        "photo_frame": dict(PHOTO_FRAME_DEFAULTS),
         "speaker": {
             "enabled": False,
         },
@@ -252,6 +265,16 @@ def _merge(base, data):
                     and ".." not in wp and "\\" not in wp
                     and not wp[8:].startswith("/")):
                 out["display"]["wallpaper"] = wp
+    frame = data.get("photo_frame")
+    if isinstance(frame, dict):
+        for key in ("enabled", "clock"):
+            if isinstance(frame.get(key), bool):
+                out["photo_frame"][key] = frame[key]
+        for key, allowed in (("home_minutes", FRAME_HOME_MINUTES), ("interval_s", FRAME_INTERVALS_S),
+                             ("animation", FRAME_ANIMATIONS)):
+            v = frame.get(key)
+            if not isinstance(v, bool) and isinstance(v, (int, str)) and v in allowed:
+                out["photo_frame"][key] = v
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]
