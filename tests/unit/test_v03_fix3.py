@@ -49,7 +49,7 @@ class TestEdgeStripFresh(unittest.TestCase):
         # GTK / Wayland nélkül (unit teszt) a figyelő nem épít ablakot és nem dob kivételt
         w = fullscreen_edge.FullscreenEdgeWatch(None)
         self.assertFalse(w._supported)
-        w._sync()
+        w.sync()
         self.assertEqual(w.strips, {})
         w.stop()
 
