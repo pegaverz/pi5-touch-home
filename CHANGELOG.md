@@ -8,7 +8,7 @@
 
 ### Android
 - **A YouTube nem akad el töltésnél:** kb. 40 perc Android-használat után a videó helyén végtelenül forgott a karika, és csak az Android újraindítása segített. Az ok megszűnt.
-- **Ha egy videó mégis elakad, magától helyrejön:** a rendszer pár másodperc alatt újraindítja az Android videó- és hangkezelését, és ha ez nem elég, újranyitja a YouTube-ot. Az Android újraindítása előtt mindig kérdez.
+- **Ha egy videó mégis elakad, magától helyrejön:** kb. 20 másodperc töltés után a rendszer újraindítja az Android videó- és hangkezelését, és ha ez nem elég, újranyitja a YouTube-ot. Az Android újraindítása előtt mindig kérdez.
 - **Egy appnak egy ablaka van:** bezárás és újranyitás után nem marad hátra a régi, nem reagáló ablak.
 
 ### Kijelző

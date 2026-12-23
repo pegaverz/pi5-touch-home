@@ -703,6 +703,11 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
 - **Alapból teljes méret:** az első `windowRule` (`identifier="*" type="normal"`) minden ablakot
   teljes méretre nyit (tablet-szerűen). Az Android-ablakok és a Launcher kivételek, mert azok a saját
   álló / fekvő szabályukat kapják.
+- **Elakadt Android-videó (`src/codec_heal.py`, 28. kör):**
+  - *Az ok:* az Android videódekódere (OMX), hangfolyamata és `mediaserver`-e 32 bites, a zárjuk 16 biten tárolja a tulajdonos szál számát. A teljes képernyő figyelése sok rövid folyamatot indít, így a konténer számlálója kb. 30–40 perc előtérben lévő app után túllépte a 65535-öt; onnantól minden új médiaszál önmagára várt, és egyetlen videó sem indult el. A dekóder `TIMED_OUT` hibája csak következmény.
+  - *Megelőzés:* a `waydroid_input.py` démonja induláskor és az `android-tune` a konténer folyamat-névterében 65535-re állítja a `kernel.pid_max`-ot (`nsenter -p`; a konténerben a `/proc/sys` csak olvasható). A gép korlátja változatlan.
+  - *Gyógyítás:* a démon 3 mp-enként nézi az új `MediaCodec`-hibasort és a lejátszó állapotát (csak elöl lévő Android-appnál). Jelez, ha van hibasor, vagy ha a lejátszó 12 mp-ig ugyanott tölt. Megerősítés után (nem szól semmi, nem jön adat, van internet) a három folyamat újraindul; ha ez kevés, a YouTube újranyílik; végül kérdés az Android újraindításáról. 5 percen belül legfeljebb két próba.
+- **Egy Android-app, egy ablak:** ha bezáráskor más Android-app is nyitva van, a Waydroid otthagyja a leállított app ablakát. Újranyitás után 1 mp-cel a `fullscreen_watch.py` a régit bezárja (`dead_android_ids`: mindig a legújabb az élő).
 - **Valódi teljes képernyő (`src/fullscreen_watch.py`, `src/fs_transition.py`):** az elöl lévő Android-app immerzív módját
   (pl. YouTube-videó) a root segéd `waydroid-fswatch` alparancsa figyeli. A meglévő tartós
   `lxc-attach` csatornán `0,25 mp`-enként lekérdezi a legfelső ablak valódi attribútumait
