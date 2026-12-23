@@ -62,6 +62,8 @@ CSD_SHADOW_TOL = 160
 # Az elrejtő gomb után ennyi ideig a billentyűzet helye még elnyeli az érintést: az ujj második,
 # akaratlan koppintása különben az alatta lévő ablakot tenné aktívvá (osztott nézetben a másikat)
 HIDE_GUARD_S = 0.4
+TOGGLE_GUARD_S = 0.5     # a sáv X-ének dupla koppintása: a második érintés ne nyissa újra
+RELOAD_HOLD_S = 4.0      # kiosztásváltáskor legfeljebb eddig számít nyitottnak az újrainduló billentyűzet
 VARIANT_HOLD_S = 0.6     # a sáv billentyűzet-gombjának ennyi nyomva tartása vált a két kiosztás között
 
 # Wayland opkódok
@@ -384,15 +386,19 @@ def osk_state_path():
     return os.path.join(_rt_dir(), "osk-state.json")
 
 
-def write_osk_state(shown, kb_h=0):
-    """Atomikusan kiírja, hogy a billentyűzet TÉNYLEG látható-e a képernyőn (koordináta nélkül)."""
+def write_osk_state(shown, kb_h=0, is_open=None, closed_at=0.0):
+    """Atomikusan kiírja, hogy a billentyűzet TÉNYLEG látható-e a képernyőn (koordináta nélkül).
+
+    is_open, closed_at: a sáv gombjainak és a Vissza gombnak (lásd BarState)."""
     try:
         d = _rt_dir()
         os.makedirs(d, mode=0o700, exist_ok=True)
         p = osk_state_path()
         tmp = p + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"shown": bool(shown), "kb_h": max(0, int(kb_h or 0)), "pid": os.getpid()}, f)
+            json.dump({"shown": bool(shown), "kb_h": max(0, int(kb_h or 0)), "pid": os.getpid(),
+                       "open": bool(shown if is_open is None else is_open),
+                       "closed_at": round(float(closed_at), 3)}, f)
         os.chmod(tmp, 0o600)
         os.replace(tmp, p)
         return True
@@ -434,8 +440,8 @@ def _overlay_open():
 
 
 def send_osk_ctl(cmd):
-    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` | `launcher_allow` | `launcher_hide` |
-    `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
+    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` | `hide`: csak zár, sosem nyit |
+    `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
     try:
         with open(osk_pid_path(), encoding="utf-8") as f:
             pid = int(f.read().strip())
@@ -2123,6 +2129,12 @@ def _query_screen_and_bar():
     return sw, sh, bar_h
 
 
+def _notify_bar():
+    """Szól a sáv figyelőinek; külön szálon, hogy a nyitó animáció ne akadjon meg."""
+    if pth_waybar_nav is not None and not os.environ.get("PTH_TEST_NO_SIGNAL"):
+        threading.Thread(target=pth_waybar_nav.notify_watchers, daemon=True).start()
+
+
 def _dbus_set_osk_async(visible):
     def _run():
         try:
@@ -2136,11 +2148,14 @@ def _dbus_set_osk_async(visible):
     threading.Thread(target=_run, daemon=True).start()
 
 
-def _dbus_show_when_ready(timeout_s=4.0):
-    """Előhozza a billentyűzetet, amint az újraindított squeekboard fent van a D-Buson."""
+def _dbus_show_when_ready(timeout_s=RELOAD_HOLD_S):
+    """Előhozza a billentyűzetet, amint az újraindított squeekboard fent van a D-Buson.
+    A visszaadott jelzővel leállítható, ha közben mégis bezárták."""
+    cancel = threading.Event()
+
     def _run():
         deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not cancel.is_set():
             try:
                 r = subprocess.run(  # noqa: S603  # fix parancslista
                     ["busctl", "--user", "--auto-start=no", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
@@ -2153,6 +2168,49 @@ def _dbus_show_when_ready(timeout_s=4.0):
                 pass
             time.sleep(0.1)
     threading.Thread(target=_run, daemon=True).start()
+    return cancel
+
+
+class BarState:
+    """A billentyűzet a sáv és a Vissza gomb szemszögéből (tiszta állapotgép).
+
+    Nyitva: a képernyőn van és nem épp csukódik, vagy kiosztásváltás miatt indul újra – ilyenkor
+    az X ikon nem villan vissza, és az appot bezáró gomb sem jön elő egy pillanatra."""
+
+    def __init__(self):
+        self.open = False
+        self.closed_at = 0.0
+        self.reload_until = 0.0
+        self._no_reopen_until = 0.0
+
+    def is_open(self, shown, now):
+        return bool(shown) or now < self.reload_until
+
+    def update(self, shown, now):
+        """True, ha a sávnak szólni kell."""
+        if shown or now >= self.reload_until:
+            self.reload_until = 0.0
+        is_open = self.is_open(shown, now)
+        if is_open == self.open:
+            return False
+        self.open = is_open
+        if not is_open:
+            self.closed_at = now
+        return True
+
+    def on_reload(self, shown, now):
+        if self.is_open(shown, now):
+            self.reload_until = now + RELOAD_HOLD_S
+
+    def on_hide(self, now):
+        self.reload_until = 0.0
+        self._no_reopen_until = now + TOGGLE_GUARD_S
+
+    def button(self, shown, now):
+        """A sáv billentyűzet-gombjának rövid nyomása: `hide`, `show` vagy `ignore`."""
+        if self.is_open(shown, now):
+            return "hide"
+        return "ignore" if now < self._no_reopen_until else "show"
 
 
 def hold_action(hold_until, touch_active, now):
@@ -2338,25 +2396,33 @@ def run_proxy():
     avoider = WindowAvoider()
     running = True
     last_shown_state = None
+    bar = BarState()
+    show_cancel = None       # a kiosztásváltás utáni megjelenítés leállítója
 
     def _sync_osk_state():
         nonlocal last_shown_state
         shown = any(s.state in SHOWN_STATES for s in sessions)
         kb_h = max((s.kb_h for s in sessions if s.state in SHOWN_STATES), default=0)
+        bar_changed = bar.update(_is_shown(), time.monotonic())
         key = (shown, kb_h if shown else 0)
-        if key != last_shown_state:
+        if key != last_shown_state or bar_changed:
+            first = last_shown_state is None
             last_shown_state = key
-            write_osk_state(shown, kb_h if shown else 0)
-
-    _sync_osk_state()
+            write_osk_state(shown, kb_h if shown else 0, is_open=bar.open, closed_at=bar.closed_at)
+            if bar_changed or first:
+                _notify_bar()
 
     def _is_shown():
         return any(s.state in ("OPEN", "OPEN_SWAP", "HOLD_OPEN") for s in sessions)
 
+    _sync_osk_state()
+
     def _reload_sq(show=False):
         """Új kiosztás betöltése: a squeekboard csak induláskor olvassa be."""
-        nonlocal sq
-        show = show or _is_shown()
+        nonlocal sq, show_cancel
+        now = time.monotonic()
+        show = show or bar.is_open(_is_shown(), now)
+        bar.on_reload(_is_shown(), now)
         for s in sessions:
             s.close()
         sessions.clear()
@@ -2365,18 +2431,34 @@ def run_proxy():
         sq = _spawn_sq()
         if show:
             tap_gate.on_manual_toggle(is_shown=False, is_suppressed=False)
-            _dbus_show_when_ready()
+            if show_cancel is not None:
+                show_cancel.set()
+            show_cancel = _dbus_show_when_ready()
+
+    def _hide_osk(reason):
+        if show_cancel is not None:
+            show_cancel.set()
+        bar.on_hide(time.monotonic())
+        tap_gate.on_manual_close()
+        if pth_event_log is not None:
+            pth_event_log.log_event("osk", "gate", "osk_proxy", action="hide", reason=reason)
+        for s in sessions:
+            if s.state != "IDLE":
+                s._manual_hide_pending = True
+        _dbus_set_osk_async(False)
 
     def _toggle_osk():
-        is_supp = any(s.state == "SUPPRESSED" for s in sessions)
-        act_t = tap_gate.on_manual_toggle(is_shown=_is_shown(), is_suppressed=is_supp)
-        if act_t == "hide":
+        act_b = bar.button(_is_shown(), time.monotonic())
+        if act_b == "hide":
+            _hide_osk("manual_btn")
+            return
+        if act_b == "ignore":
             if pth_event_log is not None:
-                pth_event_log.log_event("osk", "gate", "osk_proxy", action="hide", reason="manual_btn")
-            for s in sessions:
-                s._manual_hide_pending = True
-            _dbus_set_osk_async(False)
-        elif act_t == "reveal_suppressed":
+                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason="double_tap")
+            return
+        is_supp = any(s.state == "SUPPRESSED" for s in sessions)
+        act_t = tap_gate.on_manual_toggle(is_shown=False, is_suppressed=is_supp)
+        if act_t == "reveal_suppressed":
             for s in sessions:
                 s.reveal_suppressed(reason="manual_btn")
         elif act_t == "show_dbus":
@@ -2427,6 +2509,9 @@ def run_proxy():
             if hold_until is not None:
                 rem_hold = max(0.01, hold_until - time.monotonic())
                 tmo = rem_hold if tmo is None else min(tmo, rem_hold)
+            if bar.reload_until:
+                rem_rl = max(0.01, bar.reload_until - time.monotonic())
+                tmo = rem_rl if tmo is None else min(tmo, rem_rl)
             try:
                 rd, _, _ = select.select(rlist, [], [], tmo)
             except (InterruptedError, OSError):
@@ -2458,6 +2543,9 @@ def run_proxy():
                         hold_until = touch_down_at + VARIANT_HOLD_S
                     else:
                         _toggle_osk()
+                elif cmd == "hide":
+                    if bar.is_open(_is_shown(), time.monotonic()):
+                        _hide_osk("back")
                 elif cmd in ("reload", "reload_show"):
                     _reload_sq(show=cmd == "reload_show")
 
@@ -2652,6 +2740,7 @@ def run_proxy():
                     os.remove(p)
             except OSError:
                 pass
+        _notify_bar()
         anim.close()
         _stop_child(sq)
         srv.close()

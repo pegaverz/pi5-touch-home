@@ -4,7 +4,7 @@
 GTK nélkül importálható és tesztelhető.
 
 Alparancsok:
-  waybar_nav.py watch <home|switcher|close|quick>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
+  waybar_nav.py watch <home|switcher|kb|close|quick>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
   waybar_nav.py switcher                      Appváltó panel nyitása / zárása
   waybar_nav.py quick-settings                Gyorsbeállítások központ nyitása / zárása
 """
@@ -148,6 +148,36 @@ def frame_swallows_touch(path=None, now=None):
         return False
 
 
+# A billentyűzet zárása után ennyivel jön vissza az appot bezáró X: a dupla koppintás második
+# érintése még ne az appot érje
+APP_X_RETURN_S = 0.5
+
+
+def read_osk_state(path=None):
+    """A saját billentyűzet a sáv szemszögéből (az osk_proxy.py írja, és jelez is, ha változik).
+
+    open: nyitva van (a záró csúszás már nem számít annak); closed_at: a zárás ideje
+    (time.monotonic, folyamatok között közös). Halott proxy fájlja nem számít."""
+    p = path or os.path.join(os.path.dirname(state_path()), "osk-state.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        os.kill(int(d["pid"]), 0)
+        return {"open": bool(d.get("open")), "closed_at": float(d.get("closed_at") or 0.0)}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {"open": False, "closed_at": 0.0}
+
+
+def app_x_wait(osk, now=None):
+    """Mikor látszhat az appot bezáró X: 0.0 most; pozitív: ennyi mp múlva; None: nyitva a billentyűzet."""
+    osk = osk or {}
+    if osk.get("open"):
+        return None
+    now = time.monotonic() if now is None else now
+    left = float(osk.get("closed_at") or 0.0) + APP_X_RETURN_S - now
+    return left if 0.0 < left <= APP_X_RETURN_S else 0.0
+
+
 def notify_watchers():
     """Ébreszti a futó waybar_nav.py watch folyamatokat (azonnali UI frissítés)."""
     try:
@@ -159,7 +189,7 @@ def notify_watchers():
         pass
 
 
-def module_payload(kind, launcher_state, windows):
+def module_payload(kind, launcher_state, windows, osk=None, now=None):
     """Előállítja a waybar custom modul JSON objektumát."""
     if kind == "home":
         # A Kezdőlap gomb nem kap állandó aktív kiemelést, hogy megjelenése
@@ -171,26 +201,36 @@ def module_payload(kind, launcher_state, windows):
     if kind == "quick":
         is_qs = bool((launcher_state or {}).get("qs_open"))
         return {"text": "\u200b", "tooltip": "Gyorsbeállítások", "class": "active" if is_qs else "inactive"}
+    if kind == "kb":
+        is_open = bool((osk or {}).get("open"))
+        return {"text": "\u200b", "tooltip": "Billentyűzet", "class": "open" if is_open else "inactive"}
     if kind == "close":
-        act = pth_toplevels.has_visible_app_window(windows)
+        act = app_x_wait(osk, now) == 0.0 and pth_toplevels.has_visible_app_window(windows)
         return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
     raise ValueError(f"ismeretlen modul: {kind}")
 
 
-def format_module_line(kind, launcher_state, windows):
-    return json.dumps(module_payload(kind, launcher_state, windows), ensure_ascii=False)
+def format_module_line(kind, launcher_state, windows, osk=None, now=None):
+    return json.dumps(module_payload(kind, launcher_state, windows, osk, now), ensure_ascii=False)
 
 
 def _emit(last_line, kind, launcher_state, windows):
-    line = format_module_line(kind, launcher_state, windows)
+    osk = read_osk_state() if kind in ("kb", "close") else None
+    line = format_module_line(kind, launcher_state, windows, osk)
     if line != last_line:
         print(line, flush=True)
         return line
     return last_line
 
 
+def _wait_s(kind, idle_s):
+    """A következő jelzésig várunk; csak a billentyűzet után visszatérő X kér egyszeri ébresztést."""
+    left = app_x_wait(read_osk_state()) if kind == "close" else None
+    return min(idle_s, left + 0.005) if left else idle_s
+
+
 def cmd_watch(kind):
-    if kind not in ("home", "switcher", "close", "quick"):
+    if kind not in ("home", "switcher", "kb", "close", "quick"):
         print(f"Ismeretlen modul: {kind}", file=sys.stderr)
         return 64
 
@@ -244,7 +284,7 @@ def cmd_watch(kind):
             try:
                 while os.getppid() == initial_ppid:
                     try:
-                        readable, _, _ = select.select([r_fd], [], [], 10.0)
+                        readable, _, _ = select.select([r_fd], [], [], _wait_s(kind, 10.0))
                     except InterruptedError:
                         continue
                     if r_fd in readable:
@@ -256,9 +296,9 @@ def cmd_watch(kind):
             _close_pipe()
         return 0
 
-    # A Kezdőlap, Appváltó és Gyorsbeállítások gombok csak a nav-state.json-tól függenek:
-    # azonnal megjelennek Wayland-kapcsolat nélkül is, és SIGUSR1-re frissülnek.
-    if kind in ("home", "switcher", "quick"):
+    # A Kezdőlap, Appváltó, Billentyűzet és Gyorsbeállítások gombok csak egy állapotfájltól
+    # függenek: azonnal megjelennek Wayland-kapcsolat nélkül is, és SIGUSR1-re frissülnek.
+    if kind in ("home", "switcher", "kb", "quick"):
         return _watch_state_only()
 
     cli = pth_toplevels.WaylandToplevelClient()
@@ -274,7 +314,7 @@ def cmd_watch(kind):
     try:
         while not cli.finished and os.getppid() == initial_ppid:
             try:
-                readable, _, _ = select.select([wl_fd, r_fd], [], [], 30.0)
+                readable, _, _ = select.select([wl_fd, r_fd], [], [], _wait_s(kind, 30.0))
             except InterruptedError:
                 continue
             if r_fd in readable:
@@ -330,7 +370,7 @@ def main(argv):
         return cmd_switcher()
     if len(argv) >= 2 and argv[1] == "quick-settings":
         return cmd_quick_settings()
-    print("Használat: waybar_nav.py watch <home|switcher|close|quick> | switcher | quick-settings", file=sys.stderr)
+    print("Használat: waybar_nav.py watch <home|switcher|kb|close|quick> | switcher | quick-settings", file=sys.stderr)
     return 64
 
 

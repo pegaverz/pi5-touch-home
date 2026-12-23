@@ -25,7 +25,7 @@ import time
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 import android_ui  # noqa: E402
 import design  # noqa: E402
@@ -35,6 +35,7 @@ except Exception:
     pth_bright = None
 import ds  # noqa: E402
 import netops  # noqa: E402
+import osk_layout as pth_osk_layout  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import settings_android  # noqa: E402
 import settings_dev  # noqa: E402
@@ -774,6 +775,20 @@ class SettingsFrame:
             ("ds-row-sub",)))
         plate.append(cell)
 
+        plate = page.section("Billentyűzet")
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                       spacing=ds.dp(10))
+        self.kb_choice = ds.Choice(pth_osk_layout.VARIANT_NAMES, pth_osk_layout.variant(), self._kb_set)
+        cell.append(self.kb_choice.widget)
+        cell.append(ds.text(
+            "Széles: a gombok kitöltik a kijelzőt. Középső: laptopnyi gombok középen. "
+            "Az alsó sáv billentyűzet-gombjának hosszú nyomása is ezt váltja.", ("ds-row-sub",)))
+        plate.append(cell)
+        # A sáv gombjával váltva a nyitott oldal is kövesse
+        self._kb_monitor = Gio.File.new_for_path(pth_osk_layout.variant_path()).monitor_file(
+            Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self._kb_monitor.connect("changed", self._kb_file_changed)
+
         plate = page.section("Animációk")
         self.anim_row = ds.SwitchRow(
             "Animációk",
@@ -904,6 +919,7 @@ class SettingsFrame:
         self.theme_choice.set_selected(mode)
         self.accent_choice.set_selected(self._accent_key())
         self.nav_align_choice.set_selected(self._nav_align_key())
+        self.kb_choice.set_selected(pth_osk_layout.variant())
         if mode == "auto":
             rise, sset = self.m.sun_events(self.m.now().date())
             if rise and sset:
@@ -936,6 +952,18 @@ class SettingsFrame:
                                self.paint_icons(), False)[3])
         self.app_page.set_status("Kiemelőszín: " + pth_theme.ACCENT_PRESETS[key][2]
                                  .replace(" (alapértelmezett)", ""))
+
+    def _kb_set(self, name):
+        try:
+            pth_osk_layout.apply_variant(name)
+        except (OSError, ValueError) as e:
+            self.kb_choice.set_selected(pth_osk_layout.variant())
+            self.app_page.set_status(f"A billentyűzet nem váltott: {e}")
+            return
+        self.app_page.set_status("Billentyűzet: " + dict(pth_osk_layout.VARIANT_NAMES)[name])
+
+    def _kb_file_changed(self, *_args):
+        self.kb_choice.set_selected(pth_osk_layout.variant())
 
     def _nav_align_set(self, align):
         self.m.SETTINGS.setdefault("display", {})["nav_align"] = align

@@ -7,6 +7,8 @@ root segéden (pi5-touch-home-root waydroid-back) keresztül küldi a
 KEYCODE_BACK eseményt; más ablakoknál a korábbi működés marad (Launcher:
 Escape, egyéb ablakok: Alt+Left).
 
+Ha a saját képernyő-billentyűzet nyitva van, a Vissza csak azt zárja be.
+
 Teljes képernyőben (sáv és fejléc nélkül) a Vissza és a felső / alsó szélről húzás
 előbb a teljes képernyőből lép ki (nav.py back | edge-top | edge-bottom).
 """
@@ -166,6 +168,20 @@ def _hide_osk():
     )
 
 
+def close_own_osk():
+    """Bezárja a saját (squeekboard) billentyűzetet, ha nyitva van. Az Android sajátjához nem nyúl."""
+    if pth_waybar_nav is None or not pth_waybar_nav.read_osk_state()["open"]:
+        return False
+    try:
+        import osk_proxy as pth_osk_proxy
+        sent = pth_osk_proxy.send_osk_ctl("hide")
+    except ImportError:
+        sent = False
+    if not sent:
+        _hide_osk()
+    return True
+
+
 def go_home(source="waybar", from_wh=False):
     """Ház gomb: a launcher takarórétege alatt zárja a billentyűzetet és rakja le az ablakokat."""
     if source.startswith("gesture"):
@@ -199,6 +215,10 @@ def minimize_active(source="titlebar"):
 def close_active(source="waybar"):
     """Aktuális ablak bezárása a központi navigációs vezérlőn keresztül (origin megőrzéssel)."""
     if source == "waybar":
+        if pth_waybar_nav is not None and pth_waybar_nav.app_x_wait(pth_waybar_nav.read_osk_state()) != 0.0:
+            # A gomb épp eltűnik vagy még nem jött vissza: ez az érintés a billentyűzetnek szólt
+            _log_ev("bar", "click", btn="close", source=source, action="ignored_osk")
+            return 0
         _log_ev("bar", "click", btn="close", source=source)
     else:
         _log_ev("ui", "tap", btn="close", source=source)
@@ -256,6 +276,7 @@ def _check_android_root_back(pkg_before):
 def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=None, source="waybar"):
     """Kontextusfüggő Vissza művelet az aktív ablak alapján.
 
+    Nyitott saját billentyűzet → csak az csukódik be, az app és az oldal marad;
     Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza a Kezdőlapra);
     Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
     (tartalék: Escape); más app → Alt+Left.
@@ -265,6 +286,8 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     elif source:
         _log_ev("bar", "click", btn="back", source=source)
 
+    if close_own_osk():
+        return 0
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
         try:
             lst = pth_waybar_nav.read_launcher_state()

@@ -1,5 +1,16 @@
 # Változásnapló
 
+## v0.6.1 – tervezett
+
+### Billentyűzet
+- **Alacsonyabb:** a kijelző kb. egyharmadát foglalja el a fele helyett, a színei a felületet követik világos és sötét témában is. A Fájlok így már kifér fölé; a Számológép alját továbbra is takarja, de utána visszakapja a méretét.
+- **Két kiosztás:** *Széles* (a gombok kitöltik a kijelzőt) vagy *Középső* (laptopnyi gombok középen). Váltás: *Megjelenés › Billentyűzet*, vagy az alsó sáv billentyűzet-gombjának hosszú nyomása.
+- **Egyszerűbb bezárás:** nyitott billentyűzetnél a Vissza gomb csak azt zárja be, az oldal és az app marad. Az alsó sáv billentyűzet-gombja ilyenkor X, és szintén bezárja.
+- **Nem zárod be véletlenül az appot:** az app X gombja eltűnik a sávból, amíg a billentyűzet nyitva van, és utána is csak fél másodperc múlva jön vissza.
+- **Osztott nézet:** a billentyűzet elrejtése után az az ablak marad aktív, amelyikbe írtál.
+
+---
+
 ## v0.6.0 – 2026-12-23
 
 ### Újdonságok

@@ -10,7 +10,8 @@ A squeekboard a panel magasságát a képernyő fizikai méretéből dönti el. 
 közli (a miénk nem), 60 × 120 mm-es, álló telefonnak veszi: a képernyő felét kéri, és az ÁLLÓ
 helyzet szorzóját használja, nem a fekvőét. Ezért mindkét szorzót beállítjuk.
 
-Két kiosztás-változat van, azonos magassággal és gombokkal:
+Két kiosztás-változat közül lehet választani (Beállítások › Megjelenés, vagy a sáv
+billentyűzet-gombjának hosszú nyomása; a választás egyetlen helye a „variant” fájl), azonos magassággal és gombokkal:
   wide    Széles: a gombok a teljes szélességet kitöltik
   center  Középső: laptopnyi gombok középen, két oldalt üres sávval
 
@@ -26,7 +27,8 @@ import design as pth_design
 
 SCHEMA = "sm.puri.Squeekboard"
 HEIGHT_SHARE = 1 / 3            # a kijelző ekkora része Normál méretnél
-VARIANTS = ("wide", "center")
+VARIANT_NAMES = (("wide", "Széles"), ("center", "Középső"))
+VARIANTS = tuple(k for k, _n in VARIANT_NAMES)
 DEFAULT_VARIANT = "wide"
 
 # A kiosztás a squeekboard saját egységében: a panel mindig 4 × 30 egység magas, a szélessége a
@@ -60,7 +62,7 @@ def style_dir():
     return os.path.join(out_dir(), "style")
 
 
-def _variant_path():
+def variant_path():
     return os.path.join(out_dir(), "variant")
 
 
@@ -110,7 +112,7 @@ def current_height(fallback_h):
 # ------------------------------------------------------------------ kiosztás
 def variant():
     try:
-        with open(_variant_path(), encoding="utf-8") as f:
+        with open(variant_path(), encoding="utf-8") as f:
             v = f.read().strip()
     except OSError:
         return DEFAULT_VARIANT
@@ -298,15 +300,23 @@ def child_env(env):
 
 
 def switch_variant(name="toggle"):
-    """Átmeneti váltó a két kiosztás között. Visszaadja az új változat nevét."""
+    """Váltás a két kiosztás között (a futó billentyűzetet a hívó tölti újra). Visszaadja az új változat nevét."""
     if name == "toggle":
         name = VARIANTS[1 - VARIANTS.index(variant())]
     if name not in VARIANTS:
         raise ValueError(name)
     geo = _load_geometry() or {"w": 1280, "h": 720, "factor": 1.0}
     generate(geo["w"], geo["h"], geo["factor"], name=name)
-    _write(_variant_path(), name + "\n")
+    _write(variant_path(), name + "\n")
     return name
+
+
+def apply_variant(name, show=False):
+    """Váltás élőben. show: a billentyűzet elő is jön, különben csak akkor látszik, ha nyitva volt.
+    Visszaadja: (az új változat, fut-e a billentyűzet)."""
+    name = switch_variant(name)
+    import osk_proxy as pth_osk_proxy
+    return name, pth_osk_proxy.send_osk_ctl("reload_show" if show else "reload")
 
 
 def main(argv):
@@ -314,10 +324,8 @@ def main(argv):
     if len(argv) > 2 or want not in (*VARIANTS, "toggle"):
         print("használat: osk_layout.py [wide | center | toggle]", file=sys.stderr)
         return 64
-    name = switch_variant(want)
-    import osk_proxy as pth_osk_proxy
-    live = pth_osk_proxy.send_osk_ctl("reload_show")
-    print({"wide": "Széles", "center": "Középső"}[name] + ("" if live else " (a billentyűzet most nem fut)"))
+    name, live = apply_variant(want, show=True)
+    print(dict(VARIANT_NAMES)[name] + ("" if live else " (a billentyűzet most nem fut)"))
     return 0
 
 

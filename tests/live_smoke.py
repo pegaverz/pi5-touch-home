@@ -106,13 +106,13 @@ def header_bg_colors(cfg=None, now=None):
 
 def check_waybar_process():
     """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával,
-    és minden figyelő folyamat (switcher, close, quick) életben van."""
+    és minden figyelő folyamat (switcher, kb, close, quick) életben van."""
     procs = display.find_waybar_processes()
     own = [p for p in procs if p[1]]
     foreign = [p for p in procs if not p[1]]
     check(len(foreign) == 0, f"nincs idegen / konfig nélküli waybar (talált: {[p[2] for p in foreign]})")
     check(len(own) == 1, f"pontosan 1 saját waybar folyamat fut (db={len(own)})")
-    for mod in ("switcher", "close", "quick"):
+    for mod in ("switcher", "kb", "close", "quick"):
         r = subprocess.run(
             ["pgrep", "-u", str(os.getuid()), "-f", f"waybar_nav\\.py watch {mod}$"],
             capture_output=True, text=True, check=False,
@@ -537,6 +537,16 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
             sz2 = toplevels.query_toplevel_size(app_id=cw2["app_id"], timeout=1.0)
             check(sz2 is not None and sz2[1] >= sh - dock_h - bar_h - 16,
                   f"[kb-chromium] bezáráskor visszaáll teljes magasságra (sz={sz2})")
+        # Nyitott billentyűzetnél a Vissza csak azt zárja: az oldal és az app marad
+        title = (cw2 or {}).get("title")
+        subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+        time.sleep(0.8)
+        shown_b = _osk_shown()
+        nav.go_back()
+        time.sleep(0.8)
+        cw3 = next((w for w in toplevels.list_windows() if w.get("app_id") == cwin["app_id"]), None)
+        check(shown_b is True and _osk_shown() is False and cw3 is not None and cw3.get("title") == title,
+              f"[kb-chromium] a Vissza csak a billentyűzetet zárta be (nyitva volt={shown_b}, most={_osk_shown()})")
         subprocess.run(["wlrctl", "toplevel", "close", cwin["app_id"]],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.4)
@@ -621,6 +631,13 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
 KEEP_APP_IDS = ("io.pi5touchhome.Launcher",)
 
 
+def open_app_windows():
+    """A felhasználó nyitott ablakai (a lerakottak is)."""
+    return [w for w in toplevels.list_windows()
+            if (w.get("app_id") or "") not in KEEP_APP_IDS
+            and not toplevels.is_ignored_window(w.get("app_id"), w.get("title"))]
+
+
 def close_all_windows(timeout_s=8.0):
     """Tiszta kiinduló állapot: minden nyitott alkalmazásablak bezárása (Android appok
     force-stoppal, osztó leállítva, billentyűzet elrejtve), csak a Launcher marad.
@@ -638,9 +655,7 @@ def close_all_windows(timeout_s=8.0):
     deadline = time.monotonic() + timeout_s
     left = []
     while True:
-        left = [w for w in toplevels.list_windows()
-                if (w.get("app_id") or "") not in KEEP_APP_IDS
-                and not toplevels.is_ignored_window(w.get("app_id"), w.get("title"))]
+        left = open_app_windows()
         if not left or time.monotonic() >= deadline:
             break
         for w in left:
@@ -1039,7 +1054,14 @@ def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None, help="Képek + 3x kivágások mentési mappája")
     ap.add_argument("--kb-only", action="store_true", help="Csak a billentyűzet tesztek futtatása")
+    ap.add_argument("--close-open", action="store_true",
+                    help="A most nyitott appokat bezárhatja (enélkül ilyenkor el sem indul)")
     args = ap.parse_args(argv[1:])
+    opened = open_app_windows()
+    if opened and not args.close_open:
+        print(f"Nyitott appok: {[w.get('app_id') for w in opened]}. A teszt bezárná ezeket; "
+              "kérdezd meg a gazdát, utána: --close-open", file=sys.stderr)
+        return 3
     return run_smoke(out_dir=args.out, kb_only=args.kb_only)
 
 
