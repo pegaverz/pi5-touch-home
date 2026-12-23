@@ -9,6 +9,7 @@ from unittest import mock
 
 import _helpers
 import design
+import display
 import event_log
 import osk_layout
 import osk_proxy
@@ -130,6 +131,7 @@ class VariantSwitchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(osk_layout, "CFG_DIR", d):
             self.assertEqual(osk_layout.child_env({"A": "1"}), {"A": "1"}, "generálás előtt a gyári marad")
             self.assertTrue(osk_layout.generate(1920, 1080, 1.1))
+            osk_layout.write_style()
             self.assertFalse(osk_layout.generate(1920, 1080, 1.1), "változás nélkül nem kell újratölteni")
             hu = os.path.join(osk_layout.keyboards_dir(), "hu.yaml")
             wide = open(hu, encoding="utf-8").read()
@@ -269,6 +271,20 @@ class SplitFocusTest(unittest.TestCase):
 
 
 class StyleTest(unittest.TestCase):
+    def test_accent_change_reloads_the_keyboard(self):
+        """A Megjelenés oldalon választott kiemelőszín a billentyűzeten is megjelenik."""
+        env = {k: v for k, v in os.environ.items() if k not in ("PTH_TEST", "PTH_ACCENT")}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(osk_layout, "CFG_DIR", d), \
+                mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(osk_proxy, "send_osk_ctl", return_value=True) as ctl:
+            self.assertTrue(display.sync_osk(size=(1280, 720, 1.0), accent="sage"))
+            self.assertFalse(display.sync_osk(accent="sage"))
+            self.assertEqual(ctl.call_count, 1, "változás nélkül nem indul újra")
+            self.assertTrue(display.sync_osk(accent="slate_blue"))
+            self.assertEqual(ctl.call_args_list, [mock.call("reload")] * 2)
+            with open(os.path.join(osk_layout.style_dir(), "style.css"), encoding="utf-8") as f:
+                self.assertIn(design.palette("light", "slate_blue")["accent"], f.read())
+
     def test_css_uses_design_colors_and_visible_press(self):
         for t in ("light", "dark"):
             css, pal = osk_layout.build_css(t), design.palette(t)

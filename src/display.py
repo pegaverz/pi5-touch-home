@@ -581,6 +581,24 @@ def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
         pth_event_log.log_event("ui", "waybar_reload", "display", pids=reloaded, stopped=len(stopped))
 
 
+def sync_osk(size=None, accent=None):
+    """A képernyő-billentyűzet kiosztása (size: szélesség, magasság, méret) és stílusa.
+    Változáskor a futó billentyűzet újratölti. A témát magától követi, a kiemelőszínt nem."""
+    if pth_osk_layout is None:
+        return False
+    try:
+        changed = pth_osk_layout.write_style(accent or resolved_appearance()[1])
+        if size is not None:
+            changed = pth_osk_layout.generate(*size) or changed
+    except (OSError, ValueError) as e:
+        log(f"billentyűzet-kiosztás: {e}")
+        return False
+    if changed and not os.environ.get("PTH_TEST"):
+        import osk_proxy as pth_osk_proxy
+        pth_osk_proxy.send_osk_ctl("reload")
+    return changed
+
+
 def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
     """Téma-, szín- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
     st = state()
@@ -597,6 +615,7 @@ def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True):
         if reload_bar and not _no_reload():
             reconfigure_labwc()
         changed = True
+    sync_osk(accent=accent)
     return changed
 
 
@@ -736,13 +755,7 @@ def generate(s, factor, width=None, height=None):
             gsettings(schema, key, value)
         st["gs"] = [list(w) for w in want]
         st["gs_dirty"] = False
-    if pth_osk_layout is not None:
-        try:
-            if pth_osk_layout.generate(w, h, factor) and not os.environ.get("PTH_TEST"):
-                import osk_proxy as pth_osk_proxy
-                pth_osk_proxy.send_osk_ctl("reload")      # a futó billentyűzet az új méretre vált
-        except (OSError, ValueError) as e:
-            log(f"billentyűzet-kiosztás: {e}")
+    sync_osk(size=(w, h, factor))
 
     write(ENV_FILE, f"XCURSOR_SIZE={px(CURSOR_BASE, s)}\nPTH_UI_SCALE={s}\n")
     st["scale"] = s

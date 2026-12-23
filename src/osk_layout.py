@@ -262,8 +262,15 @@ def _load_geometry():
         return None
 
 
+def write_style(accent=None):
+    """A világos és a sötét stíluslap a választott kiemelőszínnel. True: változott."""
+    # style.css a tartalék, a GTK-téma nevét viselő fájl elsőbbséget élvez (élő témaváltás)
+    changed = _write(os.path.join(style_dir(), "style.css"), build_css("light", accent))
+    return _write(os.path.join(style_dir(), "style-Adwaita-dark.css"), build_css("dark", accent)) or changed
+
+
 def generate(w, h, factor, name=None):
-    """A kiosztás és a stílus kiírása. True: változott, a squeekboardnak újra kell töltenie."""
+    """A kiosztás kiírása. True: változott, a squeekboardnak újra kell töltenie."""
     template = _read(TEMPLATE)
     if template is None:
         raise OSError(f"nincs kiosztás-sablon: {TEMPLATE}")
@@ -273,9 +280,6 @@ def generate(w, h, factor, name=None):
     for sub in ("", "url", "email", "terminal"):
         for fn in ("hu.yaml", "hu_wide.yaml"):
             changed |= _write(os.path.join(keyboards_dir(), sub, fn), text)
-    # style.css a tartalék, a GTK-téma nevét viselő fájl elsőbbséget élvez (élő témaváltás)
-    changed |= _write(os.path.join(style_dir(), "style.css"), build_css("light"))
-    changed |= _write(os.path.join(style_dir(), "style-Adwaita-dark.css"), build_css("dark"))
     return changed
 
 
