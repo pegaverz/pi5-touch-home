@@ -785,7 +785,7 @@ nincs; ha a kijelző egyik módszert sem támogatja (`method = None`), a korább
 érték visszaáll (`brightness = 100`), a Gyorsbeállítások elrejti a
 *Fényerő* csúszkát, a *Beállítások › Kijelző* oldal pedig egyetlen sort
 mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* A korábbi
-Szemkímélő kikerült; ha a monitor R/G/B erősítését átírva hagyta (`ddc-gains.json`), a Kezdőlap indulása vagy
+színmelegítés kikerült; ha a monitor R/G/B erősítését átírva hagyta (`ddc-gains.json`), a Kezdőlap indulása vagy
 az eltávolító egyszer visszaírja az eredetit.
 
 **Közös rendszer-pirula (`src/toast.py`), felső sáv és takarítási zár (`src/clean_lock.py`).**
@@ -809,7 +809,7 @@ az eltávolító egyszer visszaírja az eredetit.
 - Chromium PWA (`chrome-*.desktop` a `~/Desktop`, `~/snap/chromium/current/Desktop` és `~/snap/chromium/current/.local/share/applications` mappákból): a `chromium_pwa.ensure_chromium_prefs()` friss telepítésen is beállítja a `custom_chrome_frame=false` értéket (`preload.py` és `config.sh`), a `sync_webapps()` pedig átemeli, kijavítja az ikont, és a `Sync Data/LevelDB`-ből kiolvasott `--app=<start_url>` + `StartupWMClass=chrome-<host>__-Default` (+ rejtett alias `.desktop`) alakba írja át a parancsot, így a PWA-ablak is dupla sáv nélkül a egységes `44 dp`-s `labwc` fejlécet kapja; az *Appváltó* és az *Összes app › Web* szűrő is a PWA saját 512 px-es ikonját jeleníti meg (`music.youtube.*` nem ütközik a `*youtube*` mintával). Chromium policy (`RestoreOnStartup: 5`) + flag-ek (`--disable-features=SessionRestoreInfobar`, `--hide-crash-restore-bubble`) és a `chromium-prefs.py` tiltják a „Ott folytathatja, ahol abbahagyta…” sávot.
 - Magyar ékezetes helynév (`locate.py`, `launcher.py`, `settings.py`, `settings_place.py`, `first_run.py`): az `ip-api.com/?lang=hu` megelőzi az ékezetlen IP-forrásokat, és a nem kézzel (`!manual`) mentett ékezetlen városneveket az Open-Meteo geokódoló (`language=hu`) induláskor ékezetesre javítja.
 
-### Képkeret és méretfokozatok (v0.5.3)
+### Képkeret és méretfokozatok (v0.6.0)
 
 - **Indulás:** a kompozitor `ext-idle-notify` jelzéséből (`src/idle_watch.py`), lekérdezés nélkül. A döntés egy
   helyen van (`src/photo_frame.py`); bizonytalan állapotnál nem indul, alvó Androidot nem ébreszt.
