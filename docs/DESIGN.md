@@ -1020,7 +1020,7 @@ A vezérlő nyilvántartja:
 | 15 | `switcher` | Futó app kártyája | `app` | Csak bezárja az Appváltót, nincs indítókép vagy villanás. |
 | 16 | `switcher` | Másik app kártyája | `app` | Közvetlen váltás, a Kezdőlap nem villan be; alatta `home` marad. |
 | 17 | `switcher` | **Vissza** / **Appváltó** / üres terület | előző | Bezárja az Appváltót; ha app volt elöl, változatlanul elöl marad a fejlécével együtt. |
-| 18 | `switcher` | App kártya `X` / felfelé söprés / `Mind bezárása` | `switcher` | Az app(ok) bezárulnak, az Appváltó nyitva marad; bezárása után a Kezdőlap látszik. |
+| 18 | `switcher` | App kártya `X` / felfelé söprés / `Mind bezárása` | `switcher` / `home` | Az app(ok) bezárulnak. Amíg marad app (például mentést kér), az Appváltó nyitva marad és azt mutatja; az utolsó tényleges bezárulása után magától becsukódik, és a Kezdőlap látszik. |
 | 19 | `apps` / `home` (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van; lerakásakor az előző háttér-app **nem** ugrik elő. |
 | 20 | Bármely `app` | Külső / CLI indítás (`--open N`, ismeretlen forrás) | `app` | Alatta `home`. |
 

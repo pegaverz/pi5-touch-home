@@ -1704,11 +1704,13 @@ class NavigationController:
                         target=lambda ww=dict(w): pth_toplevels.minimize_window(ww),
                         daemon=True,
                     ).start()
+        sw = getattr(self.app, "app_switcher", None)
+        if sw is not None and sw.is_visible() and hasattr(sw, "note_windows"):
+            sw.note_windows(wins)
         if time.monotonic() < self._suppress_win_until:
             return
         fg = self._detect_foreground_app(wins)
         prev_app = self.state.active_app
-        sw = getattr(self.app, "app_switcher", None)
         switcher_open = bool(
             (sw is not None and sw.is_visible())
             or self.state.switcher_open

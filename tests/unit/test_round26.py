@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import _helpers
+import app_switcher
 import fullscreen_edge
 import fullscreen_watch
 import nav
@@ -345,6 +346,109 @@ class EdgeBackInLauncherTest(unittest.TestCase):
                     mock.patch.object(ctl, "handle_launcher_back") as back:
                 ctl.handle_edge_back()
                 self.assertEqual(back.call_count, want)
+
+
+def win(n, app="org.gnome.TextEditor", **kw):
+    return dict({"id": n, "identifier": f"w{n}", "app_id": app, "title": f"Ablak {n}", "active": False,
+                 "minimized": True, "fullscreen": False}, **kw)
+
+
+class EmptySwitcherTest(unittest.TestCase):
+    """A valódi AppSwitcher bezáró útjai: mikor csukódik be magától, és mikor marad nyitva."""
+
+    def setUp(self):
+        self.wins, self.stuck = [], set()
+        self.closed_at, self.now = {}, 0.0
+        self.built, self.log = [], []
+        w = mock.MagicMock
+        sw = self.sw = app_switcher.AppSwitcher.__new__(app_switcher.AppSwitcher)
+        sw.app = types.SimpleNamespace(settings_dict=dict, nav=types.SimpleNamespace(
+            commit_home_underneath=lambda reason: self.log.append("home")))
+        for name in ("ram_lbl", "ram_bar", "count_lbl", "row_wrap", "plate", "scroll", "hint_lbl", "close_all", "empty_box", "backdrop"):
+            setattr(sw, name, w())
+        sw.plate.get_first_child.return_value = None
+        sw._clear_plate = self.built.clear
+        sw._build_card = lambda e: self.built.append(e["title"])
+        sw._preview_slots = {}
+        sw.close = lambda **_k: (self.log.append("close"), setattr(sw, "visible", False))
+        sw.visible, sw._load_gen, sw._had_cards, sw._shown_windows = True, 0, False, []
+
+        class NowThread:
+            def __init__(self, target, args=(), daemon=None):
+                self.start = lambda: target(*args)
+        fake_time = types.SimpleNamespace(monotonic=lambda: self.now, sleep=lambda s: setattr(self, "now", self.now + s))
+        clean = {"PTH_TEST_TOPLEVELS": None, "PTH_TEST": "1"}
+        for p in (mock.patch.object(app_switcher, "threading", types.SimpleNamespace(Thread=NowThread)),
+                  mock.patch.object(app_switcher, "time", fake_time),
+                  mock.patch.object(app_switcher, "Gtk", w()),
+                  mock.patch.object(app_switcher, "GLib", types.SimpleNamespace(idle_add=lambda f, *a: f(*a))),
+                  mock.patch.object(app_switcher.pth_event_log, "log_event"),
+                  mock.patch.object(app_switcher.pth_toplevels, "list_windows", side_effect=self._list),
+                  mock.patch.object(app_switcher.pth_toplevels, "close_window", side_effect=self._close),
+                  mock.patch.object(app_switcher, "collect_switcher_snapshot", side_effect=lambda *_a, **_k: (None, self._entries())),
+                  mock.patch.object(app_switcher.pth_pairs, "load_pairs", return_value=[]),
+                  mock.patch.object(app_switcher.pth_pairs, "clear_all"),
+                  mock.patch.object(app_switcher.pth_pairs, "request_splitter_detach"),
+                  mock.patch.object(app_switcher.pth_thumbs, "sort_entries_mru", side_effect=list),
+                  mock.patch.dict(os.environ, {k: v for k, v in clean.items() if v})):
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("PTH_TEST_TOPLEVELS", None)
+
+    def _list(self):
+        """Az ablak a bezárás után 0,5 mp-cel tűnik el; a `stuck` ablak marad (mentést kér)."""
+        return [w for w in self.wins if w["id"] in self.stuck or self.now < self.closed_at.get(w["id"], 1e9)]
+
+    def _close(self, w):
+        self.closed_at[w["id"]] = self.now + 0.5
+        return True
+
+    def _entries(self):
+        return app_switcher.build_window_entries(self._list())
+
+    def _open(self, *wins):
+        self.wins = list(wins)
+        self.sw._apply_populated(0, None, self._entries())
+
+    def test_opened_without_apps_keeps_the_message(self):
+        self._open()
+        self.sw.empty_box.set_visible.assert_called_with(True)
+        self.assertEqual(self.log, [])
+
+    def test_last_card_closes_the_switcher_after_the_window_is_gone(self):
+        self._open(win(1))
+        self.sw._on_close_entry(self._entries()[0])
+        self.assertEqual(self.log[-2:], ["home", "close"])
+        self.assertGreaterEqual(self.now, 0.5, "megvárta az ablakot")
+        self.assertFalse(any(c.args == (True,) for c in self.sw.empty_box.set_visible.call_args_list), "nem villan a felirat")
+
+    def test_other_cards_stay(self):
+        self._open(win(1), win(2))
+        self.sw._on_close_entry(self._entries()[0])
+        self.assertNotIn("close", self.log)
+        self.assertEqual(len(self.built), 1)
+
+    def test_close_all(self):
+        self._open(win(1), win(2))
+        self.sw._close_all()
+        self.assertEqual(self.log[-1], "close")
+
+    def test_app_asking_to_save_stays_and_later_closes(self):
+        self.stuck = {2}
+        self._open(win(1), win(2))
+        self.sw._close_all()
+        self.assertNotIn("close", self.log)
+        self.assertEqual(self.built, ["Ablak 2"], "a nyitva maradt appot mutatja")
+        self.sw.note_windows(self._list())
+        self.assertNotIn("close", self.log)
+        self.stuck = set()
+        self.sw.note_windows(self._list())
+        self.assertEqual(self.log[-2:], ["home", "close"], "a mentés után magától csukódik")
+
+    def test_pair_members_are_awaited(self):
+        pair = {"is_pair": True, "left_entry": win(1), "right_entry": win(2)}
+        self.assertEqual([w["id"] for w in app_switcher.entry_windows(pair)], [1, 2])
+        self.assertEqual(app_switcher.entry_windows({"app_id": "waydroid.x.y", "android_pkg": "x.y"}), [])
 
 
 if __name__ == "__main__":
