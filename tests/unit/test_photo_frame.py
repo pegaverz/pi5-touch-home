@@ -113,7 +113,8 @@ class TestPhotoLibrary(unittest.TestCase):
         self.root = self._t.name
 
     def put(self, rel, data=b"x"):
-        p = os.path.join(self.root, *rel.split("/"))
+        """A Képkeret mappába tesz fájlt; „/” kezdetű útnál a Képek gyökerétől."""
+        p = os.path.join(self.root, *(rel[1:] if rel[0] == "/" else "Képkeret/" + rel).split("/"))
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f:
             f.write(data)
@@ -124,9 +125,9 @@ class TestPhotoLibrary(unittest.TestCase):
 
     def test_default_folder_is_the_pictures_of_the_library(self):
         with mock.patch.dict(os.environ, {"HOME": self.root, "USERPROFILE": self.root}):
-            want = self.put("Könyvtár/Képek/nyar/a.jpg")
-            self.assertEqual(pf.PhotoLibrary(heif=False).next(), want)
-            self.assertEqual(len(pf.pth_wallpaper.list_user_pictures()), 1)
+            want = self.put("/Könyvtár/Képek/Képkeret/nyar/a.jpg")
+            self.put("/Könyvtár/Képek/b.jpg")
+            self.assertEqual({pf.PhotoLibrary(heif=False).next() for _ in range(3)}, {want})
 
     def test_empty_and_missing_folder(self):
         self.assertIsNone(self.lib().next())
@@ -143,11 +144,25 @@ class TestPhotoLibrary(unittest.TestCase):
             self.assertNotEqual(seen[0], last)
             last = seen[-1]
 
-    def test_frame_folder_wins_even_decomposed_name(self):
-        self.put("a.jpg")
-        only = self.put("Ke\u0301pkeret/b.jpg")
+    def test_only_the_frame_folder_is_shown(self):
+        self.put("/a.jpg")
+        self.put("/Képernyőkép/Képernyőkép 2026.png")
+        self.put("/nyaralas/c.jpg")
+        self.assertIsNone(self.lib().next(), "a Képek többi része akkor sem, ha a Képkeret üres")
+        want = {self.put("b.jpg"), self.put("nyar/2026/d.jpg"),
+                self.put("/Ke\u0301pkeret/e.jpg")}
         lib = self.lib()
-        self.assertEqual({lib.next(), lib.next()}, {only})
+        self.assertEqual({lib.next() for _ in range(6)}, want)
+        self.assertEqual(lib.count(), 3)
+
+    def test_empty_folder_shows_builtin_pictures(self):
+        self.put("/a.jpg")
+        os.makedirs(os.path.join(self.root, "Képkeret"))
+        shown = []
+        src = pf.PhotoSource(self.lib(), prepare_fn=lambda key, w, h: shown.append(key) or b"kep")
+        for _ in range(3):
+            self.assertEqual(src.load(4, 4), b"kep")
+        self.assertTrue(all(k in pf.pth_wallpaper.BUILTIN_MAP for k in shown), shown)
 
     def test_new_and_deleted_photos_are_noticed(self):
         a, b = self.put("a.jpg"), self.put("b.jpg")
@@ -166,7 +181,7 @@ class TestPhotoLibrary(unittest.TestCase):
         self.assertIsNotNone(self.lib(heif=True).next())
         d = os.path.join(self.root, "lib")
         self.assertFalse(pf.heif_supported((d,)))
-        self.put("lib/arch/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-heif.so")
+        self.put("/lib/arch/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-heif.so")
         self.assertTrue(pf.heif_supported((d,)))
 
     def test_bad_file_is_skipped_until_it_changes(self):

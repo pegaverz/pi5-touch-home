@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 LIBRARY_NAME = "Könyvtár"
-LIBRARY_SUBDIRS = ("Képek", "Képek/Képernyőkép", "Dokumentumok", "Zene", "SSH")
+LIBRARY_SUBDIRS = ("Képek", "Képek/Képernyőkép", "Képek/Képkeret", "Dokumentumok", "Zene", "SSH")
 MEDIA0_COMPONENTS = (".local", "share", "waydroid", "data", "media", "0")
 PACKAGES_LIST_DIR_COMPONENTS = (".local", "share", "waydroid", "data", "system")
 PACKAGES_LIST_NAME = "packages.list"

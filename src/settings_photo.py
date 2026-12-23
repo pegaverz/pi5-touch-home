@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – a Beállítások › Megjelenés oldal „Képkeret” része."""
+import threading
+
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
 
 import ds  # noqa: E402
+import photo_frame as pth_frame  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 ANIMATION_NAMES = {"mixed": "Vegyes", "fade": "Áttűnés", "zoom": "Lassú nagyítás", "slide": "Csúszás"}
@@ -13,6 +16,12 @@ ANIMATION_NAMES = {"mixed": "Vegyes", "fade": "Áttűnés", "zoom": "Lassú nagy
 
 def interval_label(sec):
     return f"{sec} mp" if sec < 60 else f"{sec // 60} perc"
+
+
+def photo_place(count):
+    """Honnan jönnek a képek; üres mappánál azt is, hogy addig mi látszik."""
+    place = " › ".join((pth_settings.LIBRARY_NAME, "Képek", pth_frame.FRAME_FOLDER))
+    return f"{place} – üres, ezért a beépített háttérképek mennek" if count == 0 else place
 
 
 class PhotoFrameSection:
@@ -24,7 +33,7 @@ class PhotoFrameSection:
         self.page = page
         plate = page.section("Képkeret")
         self.enabled = ds.SwitchRow(
-            "Képkeret", "Ha nem használod a gépet, a saját fotóidat mutatja",
+            "Képkeret", "Ha nem használod a gépet, a fotóidat mutatja",
             on_toggle=lambda on: self._save("enabled", bool(on),
                                             "Képkeret bekapcsolva" if on else "Képkeret kikapcsolva"))
         plate.append(self.enabled.widget)
@@ -43,9 +52,12 @@ class PhotoFrameSection:
             on_toggle=lambda on: self._save("clock", bool(on), "Óra és időjárás " + (
                 "bekapcsolva" if on else "kikapcsolva")))
         plate.append(self.clock.widget)
+        self.library = pth_frame.PhotoLibrary()
+        self._counting = False
+        self.source = ds.Row("Képek helye", photo_place(None), value="")
+        plate.append(self.source.widget)
         row, _btn = ds.action_row(
-            "Kipróbálás", f"Képek helye: {pth_settings.LIBRARY_NAME}/Képek, vagy azon belül a "
-            "Képkeret mappa", "Kipróbálás", self.app.start_photo_frame)
+            "Kipróbálás", "Azonnal elindul, érintésre eltűnik", "Kipróbálás", self.app.start_photo_frame)
         plate.append(row.widget)
 
     def _choice(self, plate, title, key, options, note=None):
@@ -69,7 +81,28 @@ class PhotoFrameSection:
             self.app.photo_frame.start_watching()
         self.page.set_status(status)
 
+    def refresh_count(self):
+        """A képek megszámolása háttérszálon (sok ezer fotónál se akadjon meg a felület)."""
+        if self._counting:
+            return
+        self._counting = True
+
+        def work():
+            try:
+                n = self.library.count()
+            finally:
+                self._counting = False
+            GLib.idle_add(show, n)
+
+        def show(n):
+            self.source.set_subtitle(photo_place(n))
+            self.source.set_value(f"{n} kép")
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
     def refresh(self):
+        self.refresh_count()
         cfg = dict(pth_settings.PHOTO_FRAME_DEFAULTS, **(self.m.SETTINGS.get("photo_frame") or {}))
         self.enabled.set_active(cfg["enabled"])
         self.clock.set_active(cfg["clock"])

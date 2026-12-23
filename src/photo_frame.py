@@ -38,7 +38,7 @@ ZOOM_FPS_GPU = 26             # videokártyával: a képernyőméret nem számí
 PREPARE_TIMEOUT_S = 25
 UPDATE_LOCK = "/run/pi5-touch-home-update.lock"
 
-FRAME_FOLDER = "képkeret"
+FRAME_FOLDER = "Képkeret"      # a Könyvtár/Képek mappában; máshonnan soha nem mutat képet
 PHOTO_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 HEIF_EXTS = (".heic", ".heif")
 HEIF_LOADER_DIRS = ("/usr/lib",)
@@ -124,17 +124,17 @@ class PhotoLibrary:
         self._bad = {}            # útvonal → (mtime, méret): míg nem változik, kimarad
         self._last = None
 
-    def _base(self):
+    def _bases(self):
+        """(Képek, [Képkeret]): a gazda kisbetűvel vagy macOS-ről (bontott ékezettel) létrehozott
+        mappája is számít, a telepítőé mellett."""
         root = pth_wallpaper.pictures_dir(self.root)
         try:
             with os.scandir(root) as entries:
-                for e in entries:
-                    if (unicodedata.normalize("NFC", e.name).casefold() == FRAME_FOLDER
-                            and e.is_dir(follow_symlinks=False)):
-                        return root, e.path
+                return root, [e.path for e in entries
+                              if unicodedata.normalize("NFC", e.name).casefold() == FRAME_FOLDER.casefold()
+                              and e.is_dir(follow_symlinks=False)]
         except OSError:
-            pass
-        return root, root
+            return root, []
 
     @staticmethod
     def _mtime(path):
@@ -154,14 +154,15 @@ class PhotoLibrary:
     def refresh(self):
         if not self._changed():
             return
-        root, base = self._base()
+        root, bases = self._bases()
         dirs, found = {root: self._stamp(root)}, set()
-        for cur, subs, files in os.walk(base):
-            dirs[cur] = self._stamp(cur)
-            subs[:] = [d for d in subs if not d.startswith(".")]
-            for name in files:
-                if name.lower().endswith(self.exts) and not name.startswith("."):
-                    found.add(os.path.join(cur, name))
+        for base in bases:
+            for cur, subs, files in os.walk(base):
+                dirs[cur] = self._stamp(cur)
+                subs[:] = [d for d in subs if not d.startswith(".")]
+                for name in files:
+                    if name.lower().endswith(self.exts) and not name.startswith("."):
+                        found.add(os.path.join(cur, name))
         self._dirs = dirs
         new = sorted(found - self._all)
         self._left = [p for p in self._left if p in found]
@@ -169,6 +170,10 @@ class PhotoLibrary:
             self._left.insert(self.rng.randint(0, len(self._left)), path)
         self._all = found
         self._bad = {p: s for p, s in self._bad.items() if p in found}
+
+    def count(self):
+        self.refresh()
+        return len(self._all)
 
     @staticmethod
     def _sig(path):

@@ -362,9 +362,9 @@ if [ "$PSU_MODE" = "non_official" ] && [ -f "$FW_CFG" ] && [ "$USB_ST" != effect
     warn "Ne indítsd újra, amíg vissza nem kerül az utolsó [all] részbe (sudo /opt/pi5-touch-home/pi5-touch-home-root psu non_official)."
 fi
 
-# Könyvtár mappa: ~/Könyvtár (almappák: Képek, benne Képernyőkép; Dokumentumok, Zene, SSH)
+# Könyvtár mappa: ~/Könyvtár (almappák: Képek, benne Képernyőkép és Képkeret; Dokumentumok, Zene, SSH)
 LIB_DIR="$H/Könyvtár"
-for sub in Képek Képek/Képernyőkép Dokumentumok Zene SSH; do
+for sub in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
     user_mkdir "$LIB_DIR/$sub"
 done
 # A képernyőképek korábbi helye: ~/Könyvtár/Képernyőképek

@@ -8,7 +8,7 @@
 ## Fő funkciók
 
 - **Tablet-elrendezésű kezdőlap és finom animációk:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), nagy óra, időjárás- és időzítő üvegkártya, testreszabható alkalmazásdokk (`1–12` csempe; friss telepítésen az *Otthon*, az Android *YouTube* és a *Böngésző* alapcsempékkel, ahol a hiányzó Android/app esetén a csempe halványul és koppintásra rövid értesítést ad), felfelé húzással megnyíló kereshető *Összes app* oldal és kikapcsolható 60 FPS-es animációk (*Beállítások › Megjelenés › Animációk*).
-- **Képkeret:** tétlenség után a saját fotók teljes képernyőn, órával és időjárással; érintésre eltűnik.
+- **Képkeret:** tétlenség után a `~/Könyvtár/Képek/Képkeret` mappa fotói (almappákkal) teljes képernyőn, órával és időjárással; érintésre eltűnik. Üres mappánál a beépített háttérképek mennek.
 - **Két paneles Beállítások és rendszerszintű sötét mód:** világos / sötét / automatikus (napkelte–napnyugta) téma, amely szinkronizálódik a GTK-alkalmazásokkal, a Chromiummal és az Androiddal is.
 - **Központi navigáció, ablakpárok és tabletes Appváltó:** érintésre méretezett `44 dp`-s ablakfejléc, kétablakos osztott nézet áthúzható elválasztóval és megjegyzett ablakpárokkal, valódi teljes képernyő, vízszintes 16:9 kártyás Appváltó élő előnézetekkel, egységes indítókép és animált kilépési takaróréteg.
 - **Koppintás-alapú magyar képernyő-billentyűzet (`squeekboard`):** csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, beépített elrejtő gombbal közvetlenül az Enter mellett, villanásmentes csúszó animációval.
@@ -22,7 +22,7 @@
 
 Ha egy már használt gépet telepítesz újra üres tárhelyre, előtte figyelj ezekre:
 
-- **Amit érdemes elmenteni:** a **`~/Könyvtár`** mappa tartalmát (Képek, benne a Képernyőkép mappa, Dokumentumok, Zene, SSH nyilvános kulcsok).
+- **Amit érdemes elmenteni:** a **`~/Könyvtár`** mappa tartalmát (Képek, benne a Képernyőkép és a Képkeret mappa, Dokumentumok, Zene, SSH nyilvános kulcsok).
 - **Ami elveszik az újratelepítéskor:** a telepített Android-appok és Google-/app-belépések, a Chromium-belépések és webalkalmazások (PWA-k), valamint a Kezdőlap csempeelrendezése és a beállítások (`~/.config/pi5-touch-home/`).
 - **Amit az újratelepítés után újra meg kell adni:** WiFi (ha nem az Imagerben adtad meg), hely és időzóna, Home Assistant cím/token (ha használod), SMB-jelszó (ha bekapcsolod a fájlmegosztást), Bluetooth-párosítás, valamint az Android- és Chromium-belépések.
 

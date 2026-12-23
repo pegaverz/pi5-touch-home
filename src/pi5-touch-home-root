@@ -855,7 +855,7 @@ android_library_visible() {
     # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 [ -d /storage/emulated/0/Könyvtár ] || exit 1
-for d in Képek Képek/Képernyőkép Dokumentumok Zene SSH; do
+for d in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
     [ -d "/storage/emulated/0/Könyvtár/$d" ] || exit 1
 done
 exit 0
@@ -1125,7 +1125,7 @@ android_probe_library() {
 TOK='$tok'
 BASE='/storage/emulated/0/Könyvtár'
 [ -d \"\$BASE\" ] || { echo 'a Könyvtár nem látszik Androidban'; exit 2; }
-for d in Képek Képek/Képernyőkép Dokumentumok Zene SSH; do
+for d in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
     [ -d \"\$BASE/\$d\" ] || { echo \"hiányzó almappa Androidban: \$d\"; exit 2; }
 done
 if [ -n \"\$(ls -A \"\$BASE/SSH\" 2>/dev/null)\" ]; then
@@ -2345,7 +2345,7 @@ smb)
         [ "${#PW}" -ge "$SMB_MIN_PW" ] || { echo "a jelszó legalább $SMB_MIN_PW karakter legyen" >&2; exit 64; }
         SHARE="Könyvtár"
         LIB="$(home_path "$UH" "$SHARE")" || { echo "a $SHARE útvonala nem biztonságos (symlink)" >&2; exit 2; }
-        for sub in Képek Képek/Képernyőkép Dokumentumok Zene SSH; do
+        for sub in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
             home_path "$UH" "$SHARE/$sub" >/dev/null || { echo "a $SHARE/$sub útvonala nem biztonságos (symlink)" >&2; exit 2; }
             user_mkdir "$U" "$LIB/$sub" || { echo "a $LIB mappa nem hozható létre" >&2; exit 2; }
         done

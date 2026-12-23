@@ -818,6 +818,8 @@ vörös/zöld/kék erősítését állítja DDC-n (`16/18/1A`); az eredeti ért�
   helyen van (`src/photo_frame.py`); bizonytalan állapotnál nem indul, alvó Androidot nem ébreszt.
 - **Kilépés:** az első érintés, kattintás vagy billentyű csak bezár. Az ablak az ujj felengedéséig (egérnél még
   `0,7 mp`-ig) láthatatlanul megmarad, hogy alatta semmi ne süljön el.
+- **Forrás:** kizárólag a `Könyvtár/Képek/Képkeret` mappa, almappákkal; a Képek többi része (így a képernyőképek) soha.
+  Üres vagy hiányzó mappánál a beépített háttérképek. A mappát a telepítő hozza létre.
 - **Kép:** képernyőméretre kicsinyítve, legfeljebb kettő a memóriában. Fekvő kép kitöltve, álló kép középen,
   mögötte önmaga elmosva. Az óra finom sötétítésen, néha a másik alsó sarokban.
 - **Mozgás:** áttűnés `1,2 mp`, csúszás, lassú nagyítás (`100–106 %`, takarékos képkockaszámmal), vegyes;

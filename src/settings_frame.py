@@ -361,6 +361,8 @@ class SettingsFrame:
         """5 mp-enként, amíg a Beállítások látszik."""
         if self.current == "kijelzo":
             self._disp_read()
+        elif self.current == "megjelenes":
+            self.photo_section.refresh_count()
         impl = self.cats[self.current].get("impl")
         if impl is not None:
             impl.tick()
