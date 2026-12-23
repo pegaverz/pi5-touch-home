@@ -3646,7 +3646,15 @@ waydroid-media-state)
         # shellcheck disable=SC2016  # az Android shellben fut
         android_attach_sh '
 getprop | grep -E "init.svc.*(media|omx|codec)|waydroid.active_apps|debug.stagefright"
-ps -A -o PID,ETIME,ARGS | grep -E "media\.|omx" | grep -v grep
+ps -A -o PID,ETIME,ARGS | grep -E "media\.|omx|audio" | grep -v grep
+for p in $(pgrep -f "android.hardware.(media.omx|audio.servic)[^ ]*$"); do
+    echo "== $p"
+    for t in /proc/"$p"/task/*; do
+        echo "$(cat "$t/comm") sys=$(cat "$t/syscall") $(tr "\n" "<" < "$t/stack" | cut -c1-220)"
+    done
+    readlink "/proc/$p/fd/"* | sort | uniq -c
+    timeout 5 debuggerd -b "$p" 2>&1 | grep -E "^\"|^  *#" | cut -c1-150 | head -n 90
+done
 dumpsys activity recents 2>/dev/null | grep -oE "Recent #[0-9]+: Task\{[^}]*\}"
 am stack list 2>/dev/null | grep -oE "taskId=[0-9]+: [^ ]+|visible=[a-z]+"
 '
