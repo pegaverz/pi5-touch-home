@@ -1017,7 +1017,7 @@ A vezérlő nyilvántartja:
 | 6 | `apps` | **Vissza** | `home` | Egy szinttel vissza (app nélkül változatlan). |
 | 7 | `settings` (aloldal `["system", ...]`) | **Vissza** | `settings` (szülő) | Egy szinttel vissza a `settings_path` veremben (app nélkül változatlan). |
 | 8 | `settings` (gyökér `[]`) | **Vissza** | `home` | Beállítások bezárása, vissza a Kezdőlapra. |
-| 9 | `app` | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); mindig a Kezdőlap jön elő. |
+| 9 | `app` | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); mindig a Kezdőlap jön elő. Linux- és Chromium-ablaknál a bezárás csak kérés: a Kezdőlap akkor jön, ha az ablak tényleg eltűnt. |
 | 10 | `app` (Android, mélyebb nézet) | **Vissza** | `app` | `waydroid shell input keyevent 4` az appnak; ha nem lépett ki a gyökeréből, elöl marad. |
 | 11 | `app` (Android, gyökéroldal) | **Vissza** | `home` | Csak biztos kilépésnél: eltűnt az ablak, vagy a `dumpsys window displays` fókusza az Android-launcheren / másik nyitott appon áll. Ismeretlen állapotnál marad az app. Ha az ablak már eltűnt, nincs kilépő takarás, különben friss képből készül (ikonkép nem villanhat be). |
 | 12 | `app` (Linux, ablak él) | **Vissza** | `app` | `Alt+Left` az appnak. |
@@ -1026,7 +1026,7 @@ A vezérlő nyilvántartja:
 | 15 | `switcher` | Futó app kártyája | `app` | Csak bezárja az Appváltót, nincs indítókép vagy villanás. |
 | 16 | `switcher` | Másik app kártyája | `app` | Közvetlen váltás, a Kezdőlap nem villan be; alatta `home` marad. |
 | 17 | `switcher` | **Vissza** / **Appváltó** / üres terület | előző | Bezárja az Appváltót; ha app volt elöl, változatlanul elöl marad a fejlécével együtt. |
-| 18 | `switcher` | App kártya `X` / felfelé söprés / `Mind bezárása` | `switcher` / `home` | Az app(ok) bezárulnak. Amíg marad app (például mentést kér), az Appváltó nyitva marad és azt mutatja; az utolsó tényleges bezárulása után magától becsukódik, és a Kezdőlap látszik. |
+| 18 | `switcher` | App kártya `X` / felfelé söprés / `Mind bezárása` | `switcher` / `home` | Az app(ok) bezárulnak. A kérdező app (például mentést kér) a kérdésével előjön, több kérdezőnél egymás után. A lassan záródó app nem ugrik elő: amíg nyitva van, a kártyája látszik; az utolsó tényleges bezárulása után magától becsukódik, és a Kezdőlap látszik. |
 | 19 | `apps` / `home` (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van; lerakásakor az előző háttér-app **nem** ugrik elő. |
 | 20 | Bármely `app` | Külső / CLI indítás (`--open N`, ismeretlen forrás) | `app` | Alatta `home`. |
 
@@ -1035,6 +1035,7 @@ A vezérlő nyilvántartja:
 - A Waydroid `multi_windows=false` módban egyetlen Wayland-felületet (`waydroid.*`) tart fenn, amelyen belül az Android-appok váltanak.
 - **Lerakás (`_`):** a `toplevels.py` többé nem támaszkodik vakon másik Wayland-kapcsolatból származó `handle_id`-re (ami 2. appnál elcsúszhatott), hanem azonosító + `app_id`/Android-osztály alapján keresi meg a látható Android-ablakot, és `minimize_all_app_windows()` hívással minden nem-launcher ablakot lerak (így a háttérben maradt appok sem ugranak elő). A futó Android-appok a `waydroid.open_packages` listában maradnak és az Appváltóban kártyaként látszanak.
 - **Bezárás (`X`):** `android.close_app(pkg, keep_hidden=True)` csak a megadott csomagot állítja le (`am force-stop`), eltávolítja a nyitottak közül, és a Waydroid felületet lerakja ahelyett, hogy egy másik háttér-appot automatikusan előrehozna.
+- **Bezárás kérdéssel (`close_question.py`):** Linux- és Chromium-ablaknál a takarás a képernyő friss képe, alatta megy a bezárási kérés. Ha az ablak eltűnt (általában 5–30 ms), jön a szokásos kifutás. Ha az app kérdez, a takarás azonnal eltűnik, és az ablak a kérdéssel elöl marad; osztott nézetben a pár is. A kérdést az akadálymentesítési buszon (AT-SPI) ismerjük fel: az ablakban `dialog` szerepű elem van. 0,6 mp után a lassan záródó app fölül is lekerül a takarás. A navigáció megjegyzi a bezárni kért ablakot (`_closing`), és a későbbi eltűnésekor viszi a felhasználót a Kezdőlapra. A kérdés gombjára tett koppintás nem hoz fel billentyűzetet (`asking` a `nav-state.json`-ban). Az Android-appok bezárása nem erre megy.
 - **Android-fejléc szinkron:** az `AndroidHeader` figyeli a Wayland toplevel-változásokat és látható állapotban az `android-window.json` módosítását is, így mindig az éppen elöl lévő csomag nevét és ikonját mutatja.
 
 ### 3. Képernyő-billentyűzet automatikus fókusz tiltása (`ds.tap_only_entry`)

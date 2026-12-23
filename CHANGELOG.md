@@ -15,6 +15,7 @@
 - **Alulról felhúzás:** mindig a Kezdőlap, teljes képernyős videóból is egyetlen húzással. Az alsó sáv gombjáról is indíthatod, a gomb nem sül el.
 - **Bal vagy jobb szélről behúzás:** Vissza. A böngészőben a saját nyilas húzása lép: balról vissza, jobbról előre.
 - **Felülről lehúzás:** csak a teljes képernyőből lép ki. Az app ablaka a fejlécénél fogva már nem húzható el a helyéről.
+- **Bezárás mentetlen munkával:** ha az app az X után kérdez (például „Menti a változtatásokat?”), a kérdés elöl marad. A Kezdőlap csak akkor jön, ha az app tényleg bezárult.
 - **Üres Appváltó:** az utolsó app bezárása után magától becsukódik.
 
 ---

@@ -32,6 +32,7 @@ if os.path.isdir("/opt/pi5-touch-home") and not os.path.isfile(os.path.join(SRC,
 sys.path.insert(0, SRC)
 
 import android  # noqa: E402
+import close_question  # noqa: E402
 import design  # noqa: E402
 import display  # noqa: E402
 import event_log  # noqa: E402
@@ -1176,6 +1177,133 @@ def check_bar_swipe(sw, sh, dock_h):
             toplevels.close_window(_win())
 
 
+SLOW_APP = """
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+def start(app):
+    win = Gtk.ApplicationWindow(application=app, title="Lassan zarulo proba")
+    win.connect("close-request", lambda w: GLib.timeout_add(2500, lambda: (w.destroy(), False)[1]) > 0)
+    win.maximize()
+    win.present()
+app = Gtk.Application(application_id="hu.pi5touchhome.LassuProba")
+app.connect("activate", start)
+app.run([])
+"""
+
+
+def check_close_question(out_dir, sw, sh, dock_h):
+    """X után a kérdező app és a kérdése elöl marad; a Kezdőlap csak a tényleges bezárulás után jön."""
+    import tempfile
+    import touch_inject
+    if (sw, sh) != (1280, 720):
+        skip(f"[x-kerdes] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[x-kerdes] {e}")
+        return
+
+    def _open(cmd):
+        before = {w.get("identifier") for w in toplevels.list_windows()}
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(50):
+            time.sleep(0.2)
+            new = [w for w in open_app_windows() if w.get("identifier") not in before]
+            if new:
+                time.sleep(1.5)
+                return new[0]
+        bad(f"[x-kerdes] nem nyílt meg: {cmd[0]}")
+        return None
+
+    def _now(w):
+        return next((x for x in toplevels.list_windows() if x.get("identifier") == w["identifier"]), None)
+
+    def _asks(w):
+        bus = close_question.Bus()
+        try:
+            cur = _now(w)
+            return bool(cur and close_question.asking([cur], bus))
+        finally:
+            bus.close()
+
+    def _key(*args):
+        subprocess.run(["wtype", *args], check=False, timeout=5)
+
+    def _x():
+        _osk_set(False)
+        time.sleep(0.6)
+        subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "close", "--source", "waybar"], check=False, timeout=5)
+
+    def _question(w, name):
+        time.sleep(1.2)
+        cur = _now(w)
+        check(cur is not None and not cur.get("minimized") and cur.get("active") and _asks(w),
+              f"[x-kerdes] {name}: az ablak és a kérdés elöl marad")
+
+    def _cancel(w, name):
+        title = (_now(w) or {}).get("title")
+        _key("-k", "Escape")
+        time.sleep(0.8)
+        cur = _now(w)
+        check(cur is not None and not cur.get("minimized") and cur.get("title") == title and not _asks(w),
+              f"[x-kerdes] {name}: Mégse után az app nyitva marad")
+
+    def _answered(w, name, act):
+        act()
+        _check_home("x-kerdes", f"{name}: a válasz után", 2.0)
+        check(_now(w) is None, f"[x-kerdes] {name}: az ablak bezárult")
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            ed = _open(["gnome-text-editor", "--new-window"])
+            if ed is not None:
+                _key("mentetlen")
+                time.sleep(0.5)
+                _x()
+                _question(ed, "Szövegszerkesztő")
+                grim_shot(out_dir, "19-x-kerdes")
+                _cancel(ed, "Szövegszerkesztő")
+                # Az Appváltó kártyájának X-e a lerakott appnál is előhozza a kérdést
+                nav.go_home(source="test")
+                time.sleep(1.2)
+                subprocess.run([sys.executable, os.path.join(SRC, "waybar_nav.py"), "switcher"], check=False, timeout=5)
+                time.sleep(1.4)
+                touch.tap(874, 212)
+                _question(ed, "Appváltó X")
+                _answered(ed, "Appváltó X", lambda: touch.tap(640, 446))
+
+            page = os.path.join(tmp, "kerdez.html")
+            with open(page, "w", encoding="utf-8") as f:
+                f.write("<title>Kerdezo proba</title><body style='background:#cde'>"
+                        "<script>onbeforeunload=e=>{e.preventDefault();return 'x'}</script>")
+            ch = _open(["chromium", "--ozone-platform=wayland", "--new-window", "file://" + page])
+            if ch is not None:
+                touch.tap(400, 420)      # a Chromium csak akkor kérdez, ha már hozzáértek az oldalhoz
+                time.sleep(0.6)
+                _x()
+                _question(ch, "Chromium")
+                _cancel(ch, "Chromium")
+                _x()
+                time.sleep(1.2)
+                _answered(ch, "Chromium", lambda: _key("-k", "Return"))
+
+            slow_py = os.path.join(tmp, "lassu.py")
+            with open(slow_py, "w", encoding="utf-8") as f:
+                f.write(SLOW_APP)
+            slow = _open([sys.executable, slow_py])
+            if slow is not None:
+                _x()
+                time.sleep(1.0)
+                check(_now(slow) is not None and not _asks(slow), "[x-kerdes] a lassan záródó app nem számít kérdésnek")
+                _check_home("x-kerdes", "a lassan záródó app után", 3.5)
+    finally:
+        touch.close()
+        for w in open_app_windows():
+            toplevels.close_window(w)
+
+
 def check_apps_swipe_unblocked():
     """Ellenőrzi a valódi, elindult Launcher példányon, hogy alaphelyzetben az
     apps_swipe._is_blocked() False (még az embedded=True, visible=True ask_modal mellett is)."""
@@ -1260,6 +1388,8 @@ def run_smoke(out_dir=None, kb_only=False):
     _run_step("touch-nav", lambda: check_touch_nav(out_dir, sw, sh, dock_h, bar_h))
 
     _run_step("bar-swipe", lambda: check_bar_swipe(sw, sh, dock_h))
+
+    _run_step("x-kerdes", lambda: check_close_question(out_dir, sw, sh, dock_h))
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
