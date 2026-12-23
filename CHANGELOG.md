@@ -5,7 +5,7 @@
 ### Újdonságok
 - **Képkeret:** ha nem használod a gépet, a saját fotóid mennek teljes képernyőn, órával és időjárással (Kezdőlapon 5, appban 15 perc után). Lejátszás közben nem indul el, és bármilyen érintésre eltűnik. A képeket a `Könyvtár/Képek` mappából veszi; ha van benne `Képkeret` mappa, csak abból. Beállítás: *Megjelenés › Képkeret*, azonnali indítás a Gyorsbeállításokból.
 - **Négy méret:** Kicsi, Normál, Nagy és Extra nagy a százalékos csúszka helyett. A böngésző, a webappok és a többi Linux-app szövege most ugyanakkora, mint az Androidé, és az Android betűmérete is követi a választást.
-- **Képernyőkép gomb a Gyorsbeállításokban:** a kép a `Könyvtár/Képernyőképek` mappába kerül, az üzenetre koppintva megnyílik.
+- **Képernyőkép gomb a Gyorsbeállításokban:** a kép a `Könyvtár/Képek/Képernyőkép` mappába kerül (a korábbi képek is átkerülnek ide), az üzenetre koppintva megnyílik.
 - **Szemkímélő:** az Esti fény új neve. Már olyan monitoron is működik, amelynek a színerősítése állítható (DDC/CI).
 
 ### Hibajavítások
@@ -19,6 +19,7 @@
 - **A Kezdőlapot a videokártya rajzolja:** simábbak az animációk, és kevesebbet dolgozik a processzor; a képkeret lassú nagyítása is folyamatosabb. Ha a videokártyás rajzolás hibázik, a Kezdőlap magától visszavált a régire.
 - **Osztott nézet:** a saját fejlécet rajzoló appok (Fájlok, Szövegszerkesztő, Számológép) is pontosan leérnek az alsó sávig.
 - **Billentyűzet:** a saját fejlécet rajzoló appok ablaka és a billentyűzet között nem marad rés, és a billentyűzet bezárása után az ablak visszanő.
+- **Billentyűzet a Gyorsbeállítások után:** a panel bezárásakor nem jön fel magától, és a képernyőképre sem kerül rá; ha előtte nyitva volt, visszajön.
 - **Kevesebb memória:** az Appváltó bezárásakor a kártyák és a képeik felszabadulnak.
 - **Eltávolítás bekapcsolt Szemkímélővel:** a monitor visszakapja az eredeti színeit.
 

@@ -84,6 +84,37 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
     return d
 
 
+def overlay_open(path=None):
+    """Kint van-e a Gyorsbeállítások vagy az Appváltó (OVERLAY réteg az aktív app fölött)."""
+    st = read_launcher_state(path)
+    return st["qs_open"] or st["switcher_open"]
+
+
+TOAST_TOUCH_S = 1.0
+
+
+def toast_touch_path():
+    return os.path.join(os.path.dirname(state_path()), "toast-touch")
+
+
+def note_toast_touch(path=None):
+    """A koppintható üzenet jelzi, hogy a most kezdődő érintés az övé (lásd toast_took_touch)."""
+    p = path or toast_touch_path()
+    try:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        with open(p, "w", encoding="ascii") as f:
+            f.write("1")
+    except OSError:
+        pass
+
+
+def toast_took_touch(path=None, now=None):
+    try:
+        return (time.time() if now is None else now) - os.stat(path or toast_touch_path()).st_mtime < TOAST_TOUCH_S
+    except OSError:
+        return False
+
+
 FRAME_TOUCH_GRACE_S = 1.5
 
 

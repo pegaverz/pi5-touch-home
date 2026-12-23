@@ -390,7 +390,7 @@ if command -v xdg-mime >/dev/null 2>&1; then
 fi
 LIB_MISS=0
 [ -d "$LIB_DIR" ] && [ "$(stat -c %U "$LIB_DIR" 2>/dev/null)" = "$U" ] || LIB_MISS=1
-for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+for sub in Képek Képek/Képernyőkép Dokumentumok Zene SSH; do
     [ -d "$LIB_DIR/$sub" ] && [ "$(stat -c %U "$LIB_DIR/$sub" 2>/dev/null)" = "$U" ] || LIB_MISS=1
 done
 if [ "$LIB_MISS" = 0 ]; then

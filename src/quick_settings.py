@@ -20,6 +20,7 @@ import audio as pth_audio
 import design as pth_design
 import display_brightness as pth_bright
 import netops as pth_netops
+import osk_proxy as pth_osk
 import volume_popover as pth_vp
 
 try:
@@ -131,6 +132,7 @@ class QuickSettingsPanel:
         self._swipe_dy = 0.0
         self._anim_gen = 0
         self._close_tid = 0
+        self.osk_before = False       # kint volt-e a billentyűzet a panel megnyitásakor
 
         self.runner = pth_vp.AsyncWpctlRunner(
             on_mute_done=lambda: GLib.idle_add(self._after_mute),
@@ -839,6 +841,8 @@ class QuickSettingsPanel:
         self._sync_ui()
         self._refresh_live_async()
         self.app._vol_read()
+        if not self.visible:
+            self.osk_before = bool(pth_osk.read_osk_shown_state())
         self.visible = True
         self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")

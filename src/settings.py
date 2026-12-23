@@ -39,7 +39,7 @@ def snap_size(value):
 def size_name(value):
     return dict(SIZE_STEPS)[snap_size(value)]
 LIBRARY_NAME = "Könyvtár"
-LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
+LIBRARY_SUBDIRS = ["Képek", "Képek/Képernyőkép", "Dokumentumok", "Zene", "SSH"]
 
 MAX_TILES = 12
 MIN_TILES = 1

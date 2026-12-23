@@ -334,6 +334,7 @@ import locate as pth_locate  # noqa: E402
 pth_mpris = _optional_import("mpris")
 import navigation as pth_navigation  # noqa: E402
 import netops as pth_netops  # noqa: E402
+import osk_proxy as pth_osk  # noqa: E402
 import perf as pth_perf  # noqa: E402
 pth_photo_frame = _optional_import("photo_frame_ui")
 import power_menu as pth_power_menu  # noqa: E402
@@ -508,6 +509,8 @@ def evaluate_home_repair_limit(
 
 
 SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
+SHOT_OSK_SETTLE_MS = 700        # ugyanez, ha a billentyűzet is visszajön a képre
+SHOT_OSK_WAIT_S = 2.0           # ennyit vár a visszatérő billentyűzetre
 DOCK_OVERLAP_CONFIRM_S = 4.0
 
 
@@ -2488,10 +2491,12 @@ class Launcher(Gtk.Application):
             self.show_toast("A képkeret most nem indítható", "qs_frame")
 
     def take_screenshot(self):
-        """Képernyőkép, amint a Gyorsbeállítások panel és minden üzenet eltűnt a képről."""
+        """Képernyőkép arról, ami a panel megnyitása előtt látszott: a Gyorsbeállítások panel és minden
+        üzenet eltűnik róla, az előtte nyitott billentyűzet pedig visszajön (osk_proxy.py)."""
         if getattr(self, "_shot_busy", False):
             return
         self._shot_busy = True
+        osk_deadline = time.monotonic() + SHOT_OSK_WAIT_S
         if getattr(self, "toast", None) is not None:
             self.toast.hide(immediate=True)
 
@@ -2499,8 +2504,12 @@ class Launcher(Gtk.Application):
             qs = getattr(self, "quick_settings", None)
             if qs is not None and qs.win is not None and qs.win.get_visible():
                 return True
-            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön
-            GLib.timeout_add(SHOT_SETTLE_MS, lambda: (
+            osk = qs is not None and qs.osk_before
+            if osk and not pth_osk.read_osk_shown_state() and time.monotonic() < osk_deadline:
+                return True
+            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön; a billentyűzet
+            # beúszása és az ablak átméretezése tovább tart
+            GLib.timeout_add(SHOT_OSK_SETTLE_MS if osk else SHOT_SETTLE_MS, lambda: (
                 threading.Thread(target=work, daemon=True).start(), False)[1])
             return False
 

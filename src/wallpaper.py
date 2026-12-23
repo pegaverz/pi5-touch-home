@@ -12,6 +12,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+import unicodedata
 
 try:
     import cairo
@@ -41,6 +42,7 @@ def _ensure_pil():
 DEFAULT_WALLPAPER = "builtin:konyha_hajnali"
 _VER = 5
 _IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+SHOTS_FOLDER = "Képernyőkép"
 
 BUILTINS = (
     {
@@ -112,8 +114,12 @@ def pictures_dir(base=None):
     return os.path.join(settings.library_dir(), "Képek")
 
 
+def _is_shots(name):
+    return unicodedata.normalize("NFC", name) == SHOTS_FOLDER
+
+
 def list_user_pictures(pic_root=None):
-    """A ~/Könyvtár/Képek mappában lévő saját képek (legfeljebb 2 szint mélyen)."""
+    """A ~/Könyvtár/Képek mappában lévő saját képek (legfeljebb 2 szint mélyen, képernyőképek nélkül)."""
     root = pictures_dir(pic_root)
     if not os.path.isdir(root):
         return []
@@ -122,7 +128,7 @@ def list_user_pictures(pic_root=None):
     for cur, dirs, files in os.walk(real_root):
         rel_dir = os.path.relpath(cur, real_root)
         depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".")) if depth < 1 else []
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not _is_shots(d)) if depth < 1 else []
         for fn in sorted(files):
             if fn.startswith("."):
                 continue

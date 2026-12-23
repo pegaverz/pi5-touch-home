@@ -362,11 +362,13 @@ if [ "$PSU_MODE" = "non_official" ] && [ -f "$FW_CFG" ] && [ "$USB_ST" != effect
     warn "Ne indítsd újra, amíg vissza nem kerül az utolsó [all] részbe (sudo /opt/pi5-touch-home/pi5-touch-home-root psu non_official)."
 fi
 
-# Könyvtár mappa: ~/Könyvtár (almappák: Képek, Képernyőképek, Dokumentumok, Zene, SSH)
+# Könyvtár mappa: ~/Könyvtár (almappák: Képek, benne Képernyőkép; Dokumentumok, Zene, SSH)
 LIB_DIR="$H/Könyvtár"
-for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+for sub in Képek Képek/Képernyőkép Dokumentumok Zene SSH; do
     user_mkdir "$LIB_DIR/$sub"
 done
+# A képernyőképek korábbi helye: ~/Könyvtár/Képernyőképek
+as_user python3 "$APP/screenshot.py" migrate || warn "A régi képernyőképek áthelyezése nem sikerült teljesen."
 
 # Parancssori eszközök
 install -m 755 "$SRC/src/pi5-touch-home-measure" /usr/local/bin/pi5-touch-home-measure

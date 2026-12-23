@@ -22,7 +22,7 @@
 
 Ha egy már használt gépet telepítesz újra üres tárhelyre, előtte figyelj ezekre:
 
-- **Amit érdemes elmenteni:** a **`~/Könyvtár`** mappa tartalmát (Képek, Képernyőképek, Dokumentumok, Zene, SSH nyilvános kulcsok).
+- **Amit érdemes elmenteni:** a **`~/Könyvtár`** mappa tartalmát (Képek, benne a Képernyőkép mappa, Dokumentumok, Zene, SSH nyilvános kulcsok).
 - **Ami elveszik az újratelepítéskor:** a telepített Android-appok és Google-/app-belépések, a Chromium-belépések és webalkalmazások (PWA-k), valamint a Kezdőlap csempeelrendezése és a beállítások (`~/.config/pi5-touch-home/`).
 - **Amit az újratelepítés után újra meg kell adni:** WiFi (ha nem az Imagerben adtad meg), hely és időzóna, Home Assistant cím/token (ha használod), SMB-jelszó (ha bekapcsolod a fájlmegosztást), Bluetooth-párosítás, valamint az Android- és Chromium-belépések.
 

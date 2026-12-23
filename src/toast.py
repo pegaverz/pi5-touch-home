@@ -10,6 +10,7 @@ import os
 import subprocess
 
 import design as pth_design
+import waybar_nav as pth_waybar_nav
 
 try:
     import cairo
@@ -88,6 +89,7 @@ class SystemToast:
         self.pill.append(self.icon.widget)
         self.pill.append(self.lbl)
         tap = Gtk.GestureClick()
+        tap.connect("pressed", lambda *_: pth_waybar_nav.note_toast_touch())
         tap.connect("released", self._tapped)
         self.pill.add_controller(tap)
 

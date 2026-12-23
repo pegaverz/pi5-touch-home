@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – képernyőkép mentése a ~/Könyvtár/Képernyőképek mappába (grim)."""
+"""Pi5 Touch Home – képernyőkép mentése a ~/Könyvtár/Képek/Képernyőkép mappába (grim).
+
+`screenshot.py migrate`: a korábbi ~/Könyvtár/Képernyőképek képeinek áthelyezése (a config.sh hívja,
+a felhasználó jogán).
+"""
 import datetime
 import os
 import subprocess
+import sys
 
 import settings as pth_settings
 
-FOLDER = "Képernyőképek"
+FOLDER = os.path.join("Képek", "Képernyőkép")
+OLD_FOLDER = "Képernyőképek"
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 TIMEOUT_S = 10.0
 
 
@@ -41,3 +48,54 @@ def take(root=None, now=None, run=subprocess.run):
     except OSError:
         pass
     return None
+
+
+def _move_no_overwrite(src, dst_dir):
+    """Áthelyezés felülírás nélkül: foglalt névnél „név (2).png”. Az os.link meglévő célra hibát ad,
+    így a közben létrejövő fájl sem veszhet el."""
+    stem, ext = os.path.splitext(os.path.basename(src))
+    n = 1
+    while True:
+        dst = os.path.join(dst_dir, f"{stem}{ext}" if n == 1 else f"{stem} ({n}){ext}")
+        try:
+            os.link(src, dst, follow_symlinks=False)
+        except FileExistsError:
+            n += 1
+            continue
+        os.unlink(src)
+        return dst
+
+
+def migrate_old(library=None):
+    """A régi mappa képei az újba; a régi mappa csak akkor tűnik el, ha üres maradt.
+    Visszaadja az áthelyezett képek számát."""
+    library = library or pth_settings.library_dir()
+    old, new = os.path.join(library, OLD_FOLDER), os.path.join(library, FOLDER)
+    if os.path.islink(old) or not os.path.isdir(old):
+        return 0
+    os.makedirs(new, exist_ok=True)
+    moved = 0
+    for name in sorted(os.listdir(old)):
+        path = os.path.join(old, name)
+        if (name.startswith(".") or not name.lower().endswith(IMAGE_EXTS)
+                or os.path.islink(path) or not os.path.isfile(path)):
+            continue
+        try:
+            _move_no_overwrite(path, new)
+            moved += 1
+        except OSError as e:
+            print(f"nem helyezhető át: {name}: {e.strerror}", file=sys.stderr)
+    try:
+        os.rmdir(old)
+    except OSError:
+        pass
+    return moved
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["migrate"]:
+        print("Használat: screenshot.py migrate", file=sys.stderr)
+        sys.exit(64)
+    count = migrate_old()
+    if count:
+        print(f"{count} képernyőkép áthelyezve: {pth_settings.LIBRARY_NAME}/{FOLDER}")

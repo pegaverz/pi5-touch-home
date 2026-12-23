@@ -765,7 +765,7 @@ Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsb
    valamint feltételesen a *Fényerő* (csak akkor látszik, ha a kijelzőn van valódi módszer).
 2. **Gyors csempék (`2 + 3 + 2` tabletrács, ≥ 48 dp érintési célpont; ha a teljes panel nem férne ki, `.is-compact`):**
    *WiFi* (csatlakozott SSID) és *Bluetooth* (csatlakoztatott eszköz) felül, középen *Némítás*,
-   *Képernyőkép* (a panel eltűnése után ment, `src/screenshot.py`) és feltételesen *Szemkímélő* (`wlr gamma`
+   *Képernyőkép* (a panel eltűnése után ment a `Könyvtár/Képek/Képernyőkép` mappába, `src/screenshot.py`) és feltételesen *Szemkímélő* (`wlr gamma`
    vagy DDC színerősítés), alul *Képkeret* és *Takarítási zár (`30 mp`)*. Rövid koppintás =
    be/ki váltás, hosszú nyomás = ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`,
    `hang`, `kijelzo`).
@@ -773,6 +773,11 @@ Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsb
    Előző / Lejátszás-Szünet (`media_pause.svg` tömör két egyenes csík) / Következő gombok; csak
    aktív lejátszónál látszik (`playerctld` és üres/megállított forrás kiszűrve; a Waydroid nem ad
    MPRIS2 felületet, így Android-média közben rejtve marad).
+
+**Billentyűzet és rétegpanelek (`src/osk_proxy.py`, `OskTapGate`).** A panel nem ablak, ezért alatta az app
+marad az aktív ablak. A panelre vagy koppintható üzenetre tett érintés nem számít az app mezőjébe tett
+koppintásnak, így a bezáráskor visszatérő fókusz nem nyit billentyűzetet. Ha a panel nyitásakor a billentyűzet
+kint volt, bezárás után visszajön.
 
 **Egységes fényerő + Szemkímélő (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
 Automatikus felismerés Pi-függetlenül, kizárólag valódi módszerekkel: `/sys/class/backlight` → DDC/CI
