@@ -251,7 +251,7 @@ def check_step(step_name, out_dir, expect_size=None, expect_x=None,
         bot_xs = (24, sw // 4, sw // 2, (sw * 3) // 4, sw - 24)
         top_pxs = [img.getpixel((x, 6)) for x in top_xs]
         bot_pxs = [img.getpixel((x, sh - 6)) for x in bot_xs]
-        hdr_visible = all(near(p, act_rgb, 14) or near(p, ina_rgb, 14) for p in top_pxs)
+        hdr_visible = all(near(p, act_rgb, 8) or near(p, ina_rgb, 8) for p in top_pxs)
         dock_visible = all(near(p, wb_rgb, 4) for p in bot_pxs)
         check(not hdr_visible,
               f"[{step_name}] teljes képernyőn nincs fejléc felül (px={top_pxs}, téma={act_rgb})")
@@ -459,6 +459,13 @@ def _find_chromium_window(wins, before_cids=None):
     return None
 
 
+def _events_since(t0, cat=None):
+    """Események `t0` óta. A napló legfeljebb FLUSH_INTERVAL_S késéssel kerül lemezre: azt kivárja."""
+    time.sleep(max(0.0, t0 + event_log.FLUSH_INTERVAL_S + 0.3 - time.time()))
+    return event_log.read_events(start_dt=datetime.datetime.fromtimestamp(t0).astimezone(),
+                                 categories=[cat] if cat else None)
+
+
 def check_keyboard_home(out_dir, win, sw, sh, dock_h, bar_h):
     """Nyitott billentyűzetnél: felülről húzásra semmi; alulról húzásra és a Kezdőlap gombra a Kezdőlap jön,
     és az ablak utána teljes magassággal tér vissza."""
@@ -497,8 +504,7 @@ def check_keyboard_home(out_dir, win, sw, sh, dock_h, bar_h):
             act()
             _check_home("kb-kezdolap", f"nyitott billentyűzetnél {name}", 2.0)
             check(opened and _osk_shown() is False, f"[kb-kezdolap] {name} után a billentyűzet csukva")
-            covers = [r.get("d") or {} for r in event_log.read_events(
-                start_dt=datetime.datetime.fromtimestamp(t0 - 0.1).astimezone(), limit=200) if r.get("ev") == "exit_cover"]
+            covers = [r.get("d") or {} for r in _events_since(t0 - 0.1) if r.get("ev") == "exit_cover"]
             check(bool(covers) and all(c.get("pic") for c in covers), f"[kb-kezdolap] {name}: nem villan be az app ikonja")
             toplevels.activate_window(_now())
             time.sleep(1.2)
@@ -1122,11 +1128,6 @@ def check_bar_swipe(sw, sh, dock_h):
     def _win():
         return next((w for w in toplevels.list_windows() if w.get("app_id") == app), None)
 
-    def _clicks(t0):
-        return [(r.get("d") or {}).get("btn") for r in event_log.read_events(
-            start_dt=datetime.datetime.fromtimestamp(t0).astimezone(), limit=200)
-            if r.get("cat") == "bar" and r.get("ev") == "click"]
-
     def _panels():
         st = waybar_nav.read_launcher_state()
         return bool(st.get("switcher_open") or st.get("qs_open") or _osk_shown())
@@ -1145,16 +1146,18 @@ def check_bar_swipe(sw, sh, dock_h):
         else:
             bad("[bar-swipe] a Számológép nem indult el")
             return
+        t_all = time.time()
         for name, x in pos.items():
             for y0, where in ((y, ""), (sh - dock_h + 3, " fölső széléről")):
                 _front()
-                t0 = time.time()
                 touch.swipe(x, y0, x + 8, sh - 300, 0.15)
                 time.sleep(0.9)
-                w, clicks = _win(), _clicks(t0)
-                check(w is not None and w.get("minimized") and not _panels() and not clicks,
+                w = _win()
+                check(w is not None and w.get("minimized") and not _panels(),
                       f"[bar-swipe] felhúzás: {name} gomb{where}: csak a Kezdőlap jön "
-                      f"(ablak={'nincs' if w is None else 'lerakva' if w.get('minimized') else 'elöl'}, gomb={clicks})")
+                      f"(ablak={'nincs' if w is None else 'lerakva' if w.get('minimized') else 'elöl'})")
+        clicks = [(r.get("d") or {}).get("btn") for r in _events_since(t_all, "bar") if r.get("ev") == "click"]
+        check(not clicks, f"[bar-swipe] a felhúzások egyetlen gombot sem sütöttek el ({clicks})")
         # Koppintás kis remegéssel: a gomb működik, és nem késik érezhetően
         _front()
         t0 = time.monotonic()
