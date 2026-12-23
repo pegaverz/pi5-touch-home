@@ -53,20 +53,24 @@ def read_launcher_state(path=None):
                 "switcher_open": bool(d.get("switcher_open", False)),
                 "qs_open": bool(d.get("qs_open", False)),
                 "asking": bool(d.get("asking", False)),
+                "menu": bool(d.get("menu", True)),
             }
     except (OSError, ValueError):
         pass
-    return {"page": "home", "switcher_open": False, "qs_open": False, "asking": False}
+    return {"page": "home", "switcher_open": False, "qs_open": False, "asking": False, "menu": True}
 
 
-def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, notify=True, asking=False):
-    """`asking`: egy bezárni kért app kérdezhet (az osk_proxy ilyenkor megnézi, a kérdésre koppintottak-e)."""
+def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, notify=True, asking=False,
+                         menu=False):
+    """`asking`: egy bezárni kért app kérdezhet (az osk_proxy ilyenkor megnézi, a kérdésre koppintottak-e).
+    `menu`: a Kezdőlapon van mit bezárnia a Visszának (menü, panel, szóló időzítő); a szélhúzás fényéhez."""
     p = path or state_path()
     d = {
         "page": str(page or "home"),
         "switcher_open": bool(switcher_open),
         "qs_open": bool(qs_open),
         "asking": bool(asking),
+        "menu": bool(menu),
     }
     parent = os.path.dirname(p) or "."
     os.makedirs(parent, mode=0o700, exist_ok=True)

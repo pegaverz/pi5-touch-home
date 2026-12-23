@@ -3302,6 +3302,12 @@ class Launcher(Gtk.Application):
                 return None, str(e)
         return None, "Hiányzó indítási cél"
 
+    def _home_menu_open(self):
+        """Van-e a Kezdőlapon, amit a Vissza bezár (lásd NavigationController.handle_launcher_back)."""
+        menus = (getattr(getattr(self, "tiles_mgr", None), "ctx_menu", None), getattr(self, "power_menu", None),
+                 getattr(self, "vol_popover", None))
+        return bool(getattr(self, "alarm_on", False)) or any(getattr(m, "visible", False) for m in menus)
+
     def sync_nav_state(self, notify=True):
         """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó / Gyorsbeállítások)."""
         if not hasattr(self, "stack"):
@@ -3311,7 +3317,8 @@ class Launcher(Gtk.Application):
         qs_open = bool(getattr(self, "quick_settings", None) and self.quick_settings.is_visible())
         try:
             pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify,
-                                                asking=bool(getattr(getattr(self, "nav", None), "question_open", False)))
+                                                asking=bool(getattr(getattr(self, "nav", None), "question_open", False)),
+                                                menu=self._home_menu_open())
         except OSError:
             pass
         if getattr(self, "android_header", None) is not None:
@@ -4833,6 +4840,7 @@ class Launcher(Gtk.Application):
         self.timer_end = None
         self._timer_persist()
         self.alarm_on = True
+        self.sync_nav_state(notify=False)
         self.a_title.set_label(f"Időzítő, {self.timer_len} perc")
         self.tstack.set_visible_child_name("alarm")
         self.show("home")
@@ -4890,6 +4898,7 @@ class Launcher(Gtk.Application):
 
     def _alarm_stop(self):
         self.alarm_on = False
+        self.sync_nav_state(notify=False)
         if self.alarm_src:
             GLib.source_remove(self.alarm_src)
             self.alarm_src = 0

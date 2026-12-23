@@ -1040,6 +1040,20 @@ def _check_home(step, what, max_s):
           + (", de az app visszaugrott" if back else ""))
 
 
+def _fullscreen_video(touch):
+    """A megnyitott YouTube egyik videója teljes képernyőre (1280x720-as helyek)."""
+    touch.tap(400, 257)
+    time.sleep(4.0)
+    for _ in range(4):
+        touch.tap(400, 270)
+        time.sleep(0.35)
+        touch.tap(805, 481)
+        time.sleep(2.0)
+        if fullscreen_watch.read_state().get("auto"):
+            return True
+    return False
+
+
 def check_touch_nav(out_dir, sw, sh, dock_h, bar_h):
     """Vissza és szélmozdulatok valódi érintéssel: Android Beállítások (aloldal, gyökér) és teljes képernyős videó."""
     import touch_inject
@@ -1087,16 +1101,7 @@ def check_touch_nav(out_dir, sw, sh, dock_h, bar_h):
             return
         open_from_launcher("18-video", yt, "YouTube", max_s=14.0)
         time.sleep(4.0)
-        touch.tap(400, 257)
-        time.sleep(4.0)
-        for _ in range(4):
-            touch.tap(400, 270)
-            time.sleep(0.35)
-            touch.tap(805, 481)
-            time.sleep(2.0)
-            if fullscreen_watch.read_state().get("auto"):
-                break
-        else:
+        if not _fullscreen_video(touch):
             skip("[18-video] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
             return
         grim_shot(out_dir, "18-video-teljes")
@@ -1305,6 +1310,123 @@ def check_close_question(out_dir, sw, sh, dock_h):
             toplevels.close_window(w)
 
 
+def check_edge_glow(out_dir, sw, sh, only=None):
+    """A szélhúzás fénye valódi érintéssel: a tartott ujjnál van, a színe jó, és elengedés után eltűnik.
+    `only`: csak ezek a lépések (beallitasok, kezdolap, chromium, youtube)."""
+    import touch_inject
+    if (sw, sh) != (1280, 720):
+        skip(f"[szelfeny] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[szelfeny] {e}")
+        return
+
+    def _want(step):
+        return not only or step in only
+
+    def _mint(img, x):
+        """Az erős zöld fény csíkjának sorai a kijelző szélén."""
+        return [y for y in range(sh) if near(img.getpixel((x, y))[:3], (216, 255, 240), 12)]
+
+    def _pull(name, side, y0, y1, back=None):
+        """Behúzás 200 képponttal, `back`: ennyire vissza is viszi; kép a tartott ujjal, majd elengedve."""
+        x0, sign = (3, 1) if side == "left" else (sw - 4, -1)
+        touch.down(x0, y0)
+        try:
+            for i in range(1, 16):
+                time.sleep(0.012)
+                touch.move(x0 + sign * 200 * i / 15, y0 + (y1 - y0) * i / 15)
+            time.sleep(0.15)
+            held = grim_shot(out_dir, f"szelfeny-{name}")
+            for i in range(1, 16) if back is not None else ():
+                time.sleep(0.012)
+                touch.move(x0 + sign * (200 + (back - 200) * i / 15), y1)
+        finally:
+            touch.up()
+        time.sleep(0.45)
+        return held, grim_shot(out_dir, f"szelfeny-{name}-utana")
+
+    def _green(name, side, y0, y1, what, **kw):
+        x = 2 if side == "left" else sw - 3
+        held, after = _pull(name, side, y0, y1, **kw)
+        rows = _mint(held, x)
+        mid = sum(rows) / len(rows) if rows else -1
+        check(len(rows) > 60 and abs(mid - y1) <= 12, f"[szelfeny] {what}: erős zöld fény az ujjnál (ujj={y1}, fény={mid:.0f})")
+        check(len(_mint(after, x)) < 20, f"[szelfeny] {what}: elengedés után eltűnik")
+
+    def _page():
+        return waybar_nav.read_launcher_state().get("page")
+
+    def _wait_page(want, secs=2.0):
+        end = time.monotonic() + secs
+        while _page() != want and time.monotonic() < end:
+            time.sleep(0.05)
+        return _page() == want
+
+    try:
+        if _want("beallitasok"):
+            for side in ("left", "right"):
+                _launcher_activate("open-settings", "kezdolap")
+                time.sleep(1.2)
+                _green(f"vissza-{side}", side, 300, 340, f"visszavitt ujj ({side})", back=10)
+                check(_page() == "settings", f"[szelfeny] visszavitt ujj ({side}): nincs Vissza")
+                _green(f"beallitasok-{side}", side, 300, 340, f"Beállítások ({side})")
+                check(_wait_page("home"), f"[szelfeny] Beállítások ({side}): a húzás visszalépett")
+        if _want("kezdolap"):
+            _launcher_activate("home")
+            time.sleep(1.0)
+            before = grim_shot(None, "szelfeny-elotte")
+            held, after = _pull("kezdolap", "left", 300, 330)
+            old, new = before.getpixel((12, 330)), held.getpixel((12, 330))
+            diff = [n - o for n, o in zip(new, old, strict=True)]
+            check(max(map(abs, diff)) >= 6 and not _mint(held, 2) and diff[1] - max(diff[0], diff[2]) <= 8,
+                  f"[szelfeny] Kezdőlap: halvány szürke fény ({old} → {new})")
+            check(near(after.getpixel((2, 330)), before.getpixel((2, 330)), 6), "[szelfeny] Kezdőlap: elengedés után eltűnik")
+        if _want("chromium"):
+            subprocess.Popen(["chromium", "--ozone-platform=wayland", "--new-window",
+                              "data:text/html,<body style='background:%23405060'><input autofocus>"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            win = None
+            for _ in range(60):
+                time.sleep(0.25)
+                win = _find_chromium_window(toplevels.list_windows())
+                if win:
+                    break
+            if check(win is not None, "[szelfeny] a Chromium elindult"):
+                time.sleep(2.5)
+                _osk_set(False)
+                time.sleep(0.8)
+                held, _after = _pull("chromium", "left", 300, 330)
+                check(not _mint(held, 2), "[szelfeny] Chromium: nincs fény")
+                touch.tap(125 if design.nav_align_mode(settings.load()) == "right" else 1155, sh - 28)
+                time.sleep(1.2)
+                if check(_osk_shown(), "[szelfeny] Chromium: a billentyűzet kinyílt"):
+                    _green("chromium-bill", "left", 250, 280, "Chromium nyitott billentyűzettel")
+                    time.sleep(0.6)
+                    check(not _osk_shown(), "[szelfeny] a húzás a billentyűzetet zárta be")
+                toplevels.close_window(win)
+                time.sleep(1.0)
+        if _want("youtube"):
+            yt = "com.google.android.youtube"
+            if not _is_android_app_installed(yt):
+                skip("[szelfeny] YouTube nincs telepítve")
+                return
+            open_from_launcher("szelfeny", yt, "YouTube", max_s=14.0)
+            time.sleep(4.0)
+            if not _fullscreen_video(touch):
+                skip("[szelfeny] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
+                return
+            _green("youtube", "left", 300, 340, "YouTube teljes képernyőn")
+            time.sleep(1.5)
+            check(not any(w.get("fullscreen") for w in open_app_windows()), "[szelfeny] YouTube: a húzás kilépett a teljes képernyőből")
+            android.close_app(yt, keep_hidden=True)
+    finally:
+        touch.close()
+        _launcher_activate("home")
+
+
 def check_shutdown_dim(out_dir, sw, sh):
     """A megerősítésre váró Újraindítás gombnál a monitor halványul, Mégse és a 4 mp lejárta után visszaáll.
     A gombra mindig csak egyszer koppint: az újraindítás nem indul el."""
@@ -1443,6 +1565,8 @@ def run_smoke(out_dir=None, kb_only=False):
 
     _run_step("halvanyul", lambda: check_shutdown_dim(out_dir, sw, sh))
 
+    _run_step("szelfeny", lambda: check_edge_glow(out_dir, sw, sh))
+
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
 
@@ -1469,6 +1593,8 @@ def main(argv):
                     help="A most nyitott appokat bezárhatja (enélkül ilyenkor el sem indul)")
     ap.add_argument("--dim-only", action="store_true",
                     help="Csak a leállítás előtti elhalványulás (a nyitott appokat nem zárja be)")
+    ap.add_argument("--glow-only", nargs="*", metavar="LÉPÉS", default=None,
+                    help="Csak a szélhúzás fénye: beallitasok kezdolap chromium youtube (üresen mind)")
     args = ap.parse_args(argv[1:])
     if args.dim_only:
         if args.out:
@@ -1480,6 +1606,11 @@ def main(argv):
         print(f"Nyitott appok: {[w.get('app_id') for w in opened]}. A teszt bezárná ezeket; "
               "kérdezd meg a gazdát, utána: --close-open", file=sys.stderr)
         return 3
+    if args.glow_only is not None:
+        if args.out:
+            os.makedirs(args.out, exist_ok=True)
+        _run_step("szelfeny", lambda: check_edge_glow(args.out, *android.window_dimensions()[:2], only=args.glow_only))
+        return _print_summary()
     return run_smoke(out_dir=args.out, kb_only=args.kb_only)
 
 

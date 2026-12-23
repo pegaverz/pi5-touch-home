@@ -39,13 +39,14 @@ import bar_touch as pth_bar_touch  # noqa: E402
 try:
     import design as pth_design
     import display as pth_display
+    import edge_glow as pth_edge_glow
     import event_log as pth_event_log
     import osk_layout as pth_osk_layout
     import settings as pth_settings
     import toplevels as pth_toplevels
     import waybar_nav as pth_waybar_nav
 except Exception:  # pragma: no cover - izolált tesztben opcionális
-    pth_design = pth_display = pth_event_log = pth_osk_layout = pth_settings = pth_toplevels = pth_waybar_nav = None
+    pth_design = pth_display = pth_edge_glow = pth_event_log = pth_osk_layout = pth_settings = pth_toplevels = pth_waybar_nav = None
 
 
 OPEN_ANIM_S = 0.165
@@ -2406,6 +2407,7 @@ def run_proxy():
                 wk = "io.pi5touchhome.Launcher"
             active_win["app_id"] = aid
             active_win["win"] = act
+            active_win["all"] = snap
             active_win["win_key"] = wk
             tap_gate.on_window_changed(wk)
         except Exception:
@@ -2434,7 +2436,21 @@ def run_proxy():
         threading.Thread(target=subprocess.run, args=([sys.executable, os.path.join(HERE, "nav.py"), "edge-bar"],),
                          kwargs={"check": False}, daemon=True).start()
 
-    bar_touch = pth_bar_touch.BarTouch(geom, on_settled=_wake, on_home=_swipe_home)
+    bar = BarState()
+
+    def _glow_kind():
+        """Mit csinálna most a szélről húzás (a fény szálából hívva)."""
+        nav = pth_waybar_nav
+        return pth_edge_glow.light_kind(
+            nav.read_launcher_state(), active_win.get("all") if wl_mon is not None else None, osk_open=bar.open,
+            blocked=nav.frame_swallows_touch() or pth_edge_glow.clean_locked())
+
+    glow = None
+    if pth_edge_glow is not None:
+        glow = pth_edge_glow.EdgeGlow(real_disp, geom, _glow_kind)
+        glow.start()
+    bar_touch = pth_bar_touch.BarTouch(geom, on_settled=_wake, on_home=_swipe_home,
+                                       on_frame=glow.feed if glow is not None else None)
     try:
         bar_touch.start()
     except OSError as e:
@@ -2454,7 +2470,6 @@ def run_proxy():
     avoider = WindowAvoider()
     running = True
     last_shown_state = None
-    bar = BarState()
     show_cancel = None       # a kiosztásváltás utáni megjelenítés leállítója
 
     def _sync_osk_state():

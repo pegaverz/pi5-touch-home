@@ -42,6 +42,7 @@ except Exception:
 
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
+import edge_glow as pth_edge_glow  # noqa: E402
 import theme as pth_theme  # noqa: E402
 
 
@@ -66,6 +67,7 @@ class CleanLockApp(Gtk.Application):
         self._tid = 0
 
     def do_activate(self):
+        pth_edge_glow.note_clean_lock()
         pth_ds.init(self.opts.ui_scale)
         prov = Gtk.CssProvider()
         prov.load_from_string(pth_design.build_css(self.opts.ui_scale, self.opts.accent))

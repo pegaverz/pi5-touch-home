@@ -232,10 +232,13 @@ class TileContextMenu:
         )
 
         self.visible = True
+        self.app.sync_nav_state(notify=False)
         self.modal.open()
 
     def hide(self):
-        self.visible = False
+        was, self.visible = self.visible, False
+        if was:
+            self.app.sync_nav_state(notify=False)
         self.modal.close()
 
 

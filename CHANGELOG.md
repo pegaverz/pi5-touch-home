@@ -2,6 +2,9 @@
 
 ## v0.6.2 – tervezett
 
+### Navigáció
+- **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
+
 ### Kijelző
 - **Elhalványulás leállítás előtt 40%-ra:** eddig 25%-ra ment.
 

@@ -143,6 +143,9 @@ class Panel:
                     settled.append(t)
         return began, settled
 
+    def live(self):
+        return [c[4] for c in self.slots.values() if c[4] is not None and c[4].up is None]
+
     def cancel(self, now):
         """Elveszett események vagy lehúzott kijelző: a folyamatban lévő érintés ne süssön el gombot."""
         out = []
@@ -158,10 +161,11 @@ class Panel:
 class BarTouch:
     """Az érintések olvasója és a gombok kérdéseinek megválaszolója (saját szálon)."""
 
-    def __init__(self, geom, on_settled=None, on_home=None):
+    def __init__(self, geom, on_settled=None, on_home=None, on_frame=None):
         self.geom = geom                # {"sw", "sh", "bar_h"}: az osk_proxy tartja frissen
         self.on_settled = on_settled    # egy érintés sorsa eldőlt
         self.on_home = on_home          # a lisgd által nem látott felhúzás
+        self.on_frame = on_frame        # képkockánként az új és a lent lévő ujjak (a szélhúzás fénye)
         self.touches = ()               # az utolsó néhány érintés, a legújabb elöl
         self.devs = {}
         self.waiting = []
@@ -187,6 +191,8 @@ class BarTouch:
         for t in res[0]:
             self.touches = (t, *self.touches[:7])
         self._settle(res[1])
+        if self.on_frame is not None:
+            self.on_frame(res[0], panel.live())
 
     def _settle(self, touches):
         for t in touches:
@@ -232,6 +238,8 @@ class BarTouch:
                 del self.devs[fd]
                 os.close(fd)
                 self._settle(panel.cancel(boot_now()))
+                if self.on_frame is not None:
+                    self.on_frame([], [])
                 return
             for sec, usec, etype, code, value in EVENT.iter_unpack(data[:len(data) // EVENT.size * EVENT.size]):
                 self.feed(panel, sec + usec / 1e6, etype, code, value)
