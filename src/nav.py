@@ -7,8 +7,11 @@ root segéden (pi5-touch-home-root waydroid-back) keresztül küldi a
 KEYCODE_BACK eseményt; más ablakoknál a korábbi működés marad (Launcher:
 Escape, egyéb ablakok: Alt+Left).
 
-Teljes képernyőben (sáv és fejléc nélkül) a Vissza és a felső / alsó szélről húzás
-előbb a teljes képernyőből lép ki (nav.py back | edge-top | edge-bottom).
+Ha a saját képernyő-billentyűzet nyitva van, a Vissza csak azt zárja be.
+
+Szélmozdulatok (lisgd): bal és jobb szélről be = Vissza (Chromiumban nem, ott a böngésző saját
+húzása lép), alulról fel = mindig Kezdőlap (edge-bottom), felülről le = csak a teljes képernyőből
+lép ki (edge-top).
 """
 import os
 import subprocess
@@ -28,8 +31,9 @@ except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_toplevels = None
     pth_waybar_nav = None
 
+# Az Android saját kezdőképernyője: csak ez jelenti biztosan, hogy az app kilépett. Az ismeretlen
+# („none”), a rendszer-párbeszéd ("android") és az értesítési sáv ("com.android.systemui") nem.
 _ANDROID_HOME_PKGS = frozenset({
-    "", "none", "android", "com.android.systemui",
     "com.android.launcher3", "org.lineageos.trebuchet",
     "com.google.android.apps.nexuslauncher",
 })
@@ -100,6 +104,8 @@ def active_fullscreen_window():
     return w if w and w.get("fullscreen") else None
 
 
+ROOT_BACK_TRIES = 8       # ennyiszer nézzük meg a Vissza után, kilépett-e az Android-app
+ROOT_BACK_STEP_S = 0.045
 BACK_FS_WAIT_S = 1.8     # lassú Android-appnál se jelölje hamisan kézi kilépésnek a Vissza gombot
 
 
@@ -166,8 +172,29 @@ def _hide_osk():
     )
 
 
+def close_own_osk():
+    """Bezárja a saját (squeekboard) billentyűzetet, ha nyitva van. Az Android sajátjához nem nyúl."""
+    if pth_waybar_nav is None or not pth_waybar_nav.read_osk_state()["open"]:
+        return False
+    try:
+        import osk_proxy as pth_osk_proxy
+        sent = pth_osk_proxy.send_osk_ctl("hide")
+    except ImportError:
+        sent = False
+    if not sent:
+        _hide_osk()
+    return True
+
+
+def _bar_tapped(source):
+    """A sáv gombja csak koppintásra süljön el: húzásnál hamis (a felhúzásból a lisgd csinál Kezdőlapot)."""
+    return source != "waybar" or pth_waybar_nav is None or pth_waybar_nav.pth_bar_touch.tapped()
+
+
 def go_home(source="waybar", from_wh=False):
     """Ház gomb: a launcher takarórétege alatt zárja a billentyűzetet és rakja le az ablakokat."""
+    if not _bar_tapped(source):
+        return 0
     if source.startswith("gesture"):
         _log_ev("gesture", "swipe", dir=source, action="home")
     else:
@@ -199,6 +226,12 @@ def minimize_active(source="titlebar"):
 def close_active(source="waybar"):
     """Aktuális ablak bezárása a központi navigációs vezérlőn keresztül (origin megőrzéssel)."""
     if source == "waybar":
+        if pth_waybar_nav is not None and pth_waybar_nav.app_x_wait(pth_waybar_nav.read_osk_state()) != 0.0:
+            # A gomb épp eltűnik vagy még nem jött vissza: ez az érintés a billentyűzetnek szólt
+            _log_ev("bar", "click", btn="close", source=source, action="ignored_osk")
+            return 0
+        if not _bar_tapped(source):
+            return 0
         _log_ev("bar", "click", btn="close", source=source)
     else:
         _log_ev("ui", "tap", btn="close", source=source)
@@ -218,58 +251,76 @@ def close_active(source="waybar"):
     return 0
 
 
-def edge_gesture(edge, wtype_bin=None):
-    """Felső / alsó szélről húzás: teljes képernyőben kilépés belőle, különben a régi
-    működés (felső: Escape, alsó: Kezdőlap)."""
+def edge_gesture(edge):
+    """Alulról húzás: mindig a Kezdőlap (a launcher a teljes képernyőből is kilépteti az appot).
+    Felülről húzás és az alsó szélre vitt egér (`mouse`): csak kilépés a teljes képernyőből."""
+    if edge == "bottom":
+        return go_home(source="gesture-bottom")
+    if edge == "bar":
+        # A sáv fölső csíkjáról indított felhúzás (osk_proxy): teljes képernyőn nincs sáv, ott az appé
+        return 0 if active_fullscreen_window() is not None else go_home(source="gesture-bottom")
     _log_ev("gesture", "swipe", edge=edge)
     win = active_fullscreen_window()
-    if win is not None:
-        return exit_fullscreen(win)
-    wt = wtype_bin or WTYPE
-    if edge == "top":
-        return _run_cmd([wt, "-k", "Escape"], timeout=2.0)
-    return _run_cmd([wt, "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
+    return exit_fullscreen(win) if win is not None else 0
+
+
+def _android_window_visible():
+    """Látszik-e Android-ablak: True / False, vagy None, ha az ablaklista nem kérdezhető le."""
+    if any(is_android_app_id(w.get("app_id")) and not w.get("minimized") for w in pth_toplevels.list_windows()):
+        return True
+    # Az üres lista lekérdezési hiba is lehet
+    return None if active_toplevel_ex()[0] == "error" else False
 
 
 def _check_android_root_back(pkg_before):
-    """Vissza küldése után ellenőrzi, hogy az Android app a gyökerén háttérbe lépett-e."""
+    """Igaz, ha a Vissza után az Android-app BIZTOSAN kilépett vagy háttérbe ment.
+
+    Bizonyíték: eltűnt az ablaka, az Android a saját kezdőképernyőjén áll, vagy egy másik nyitott
+    app került elő. Ismeretlen állapotnál hamis: a Vissza az Androidé volt, marad az app."""
     if os.environ.get("PTH_TEST") or pth_android is None or pth_toplevels is None:
         return False
+    before = str(pkg_before or "").strip().lower()
     open_pkgs = {p.lower() for p in pth_android.get_open_packages()}
-    for _ in range(6):
-        time.sleep(0.045)
-        wins = pth_toplevels.list_windows()
-        wd_vis = [w for w in wins if is_android_app_id(w.get("app_id")) and not w.get("minimized")]
-        if not wd_vis:
+    at_home = False
+    for _ in range(ROOT_BACK_TRIES):
+        time.sleep(ROOT_BACK_STEP_S)
+        if _android_window_visible() is False:
             return True
-        top_after = pth_android.top_android_package()
-        if top_after is None:
-            continue
-        top_l = str(top_after).strip().lower()
-        if top_l in _ANDROID_HOME_PKGS:
+        if at_home:
+            continue        # az Android maga zárja be az ablakot, addig nem takarunk rá
+        top = str(pth_android.top_android_package() or "").strip().lower()
+        if top in _ANDROID_HOME_PKGS:
+            at_home = True
+        elif before and top != before and top in open_pkgs:
             return True
-        if pkg_before and top_l != str(pkg_before).strip().lower() and top_l in open_pkgs:
-            return True
-    return False
+    return at_home
 
 
 def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=None, source="waybar"):
     """Kontextusfüggő Vissza művelet az aktív ablak alapján.
 
-    Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza a Kezdőlapra);
+    Nyitott saját billentyűzet → csak az csukódik be, az app és az oldal marad;
+    teljes képernyő → csak abból lép ki; szélről húzás Chromiumban → semmi, ott a böngésző lép;
+    Android ablak → waydroid-back (a Kezdőlap csak akkor jön, ha az app biztosan kilépett);
     Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
     (tartalék: Escape); más app → Alt+Left.
     """
-    if str(source).startswith("gesture"):
+    if not from_keybind and not _bar_tapped(source):
+        return 0
+    is_gesture = str(source).startswith("gesture")
+    back_action = "nav-back-edge" if is_gesture else "nav-back"
+    if is_gesture:
         _log_ev("gesture", "swipe", dir=source, action="back")
     elif source:
         _log_ev("bar", "click", btn="back", source=source)
 
+    if close_own_osk():
+        return 0
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
         try:
             lst = pth_waybar_nav.read_launcher_state()
             if lst.get("qs_open") or lst.get("switcher_open"):
-                if pth_waybar_nav._activate_launcher_action("nav-back") == 0:
+                if pth_waybar_nav._activate_launcher_action(back_action) == 0:
                     return 0
                 if lst.get("qs_open") and pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
                     return 0
@@ -310,6 +361,8 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
             exit_fullscreen(fs_win, mark_suppressed=False)
             return rc
         return exit_fullscreen(fs_win, mark_suppressed=True)
+    if is_gesture and pth_toplevels is not None and pth_toplevels.is_browser_app_id(app_id):
+        return 0
     if is_android_app_id(app_id):
         pkg_before = ""
         if pth_android is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
@@ -329,7 +382,7 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     wt = wtype_bin or WTYPE
     if st == "empty" or app_id == LAUNCHER_APP_ID:
         if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None and wtype_bin is None:
-            if pth_waybar_nav._activate_launcher_action("nav-back") == 0:
+            if pth_waybar_nav._activate_launcher_action(back_action) == 0:
                 return 0
         return _run_cmd([wt, "-k", "Escape"], timeout=2.0)
     return _run_cmd([wt, "-M", "alt", "-k", "Left", "-m", "alt"], timeout=2.0)
@@ -354,7 +407,7 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "back":
         from_kb = "--from-keybind" in argv[2:]
         src = _extract_source(argv[2:], "keybind" if from_kb else "waybar")
-        if src == "gesture-left" and _gesture_to_frame():
+        if src.startswith("gesture") and _gesture_to_frame():
             return 0
         return go_back(from_keybind=from_kb, source=src)
     if len(argv) >= 2 and argv[1] == "home":
@@ -367,11 +420,11 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "close":
         src = _extract_source(argv[2:], "waybar")
         return close_active(source=src)
-    if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom"):
+    if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom", "edge-bar", "edge-mouse"):
         if _gesture_to_frame():
             return 0
         return edge_gesture(argv[1].split("-", 1)[1])
-    print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom", file=sys.stderr)
+    print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom | edge-bar | edge-mouse", file=sys.stderr)
     return 64
 
 

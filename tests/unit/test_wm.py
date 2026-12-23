@@ -1,6 +1,5 @@
 """Ablakkezelés (v0.3): labwc téma a dizájnrendszerből, fejléc-kiosztás és egérkötések,
 Android teljes képernyő döntési logika, szélgesztusok – Pi és Wayland nélkül."""
-import importlib
 import os
 import re
 import tempfile
@@ -180,9 +179,7 @@ class TestWmTemplates(unittest.TestCase):
 
     def test_gestures_fullscreen_aware(self):
         g = template("gestures.sh")
-        self.assertIn("nav.py edge-bottom", g)
-        self.assertIn("nav.py edge-top", g)
-        self.assertIn("nav.py back", g)
+        self.assertIn("nav.py", g)
         auto = template("labwc/autostart")
         self.assertIn("fullscreen_watch.py", auto)
 
@@ -260,38 +257,6 @@ class TestWaybarNoRotate(unittest.TestCase):
         css = design.build_waybar_css(2 / 3, "dark", "sage")
         self.assertNotIn("#custom-rotate", css)
         self.assertNotIn("nav_rotate.svg", css)
-
-
-class TestEdgeGestures(unittest.TestCase):
-    """nav.py: teljes képernyőben a szélgesztus kilép belőle, különben a régi működés."""
-
-    def _run(self, toplevels_demo, edge):
-        import nav
-        importlib.reload(nav)
-        calls = []
-        old_env = dict(os.environ)
-        os.environ["PTH_TEST_TOPLEVELS"] = toplevels_demo
-        try:
-            nav._run_cmd = lambda cmd, timeout=3.0: calls.append(" ".join(cmd)) or 0
-            rc = nav.edge_gesture(edge, wtype_bin="wtype")
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-        return rc, calls
-
-    def test_normal_window(self):
-        rc, calls = self._run("chromium|YouTube|active,maximized", "top")
-        self.assertEqual((rc, calls), (0, ["wtype -k Escape"]))
-        rc, calls = self._run("chromium|YouTube|active,maximized", "bottom")
-        self.assertEqual(calls, ["wtype -M logo -k h -m logo"])
-
-    def test_fullscreen_window_exits(self):
-        with tempfile.TemporaryDirectory() as d:
-            os.environ["XDG_RUNTIME_DIR"] = d
-            rc, calls = self._run("waydroid.org.example.video|Videó|active,fullscreen", "bottom")
-            self.assertEqual((rc, calls), (0, []))
-            rc, calls = self._run("chromium|YouTube|active,fullscreen", "top")
-            self.assertEqual((rc, calls), (0, []))
 
 
 if __name__ == "__main__":

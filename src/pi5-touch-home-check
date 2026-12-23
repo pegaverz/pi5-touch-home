@@ -142,6 +142,8 @@ REQ_FILES=(
     "$APP/apps_page.py"
     "$APP/running_apps.py"
     "$APP/toplevels.py"
+    "$APP/bar_touch.py"
+    "$APP/close_question.py"
     "$APP/waybar_nav.py"
     "$APP/fullscreen_watch.py"
     "$APP/fullscreen_edge.py"
@@ -241,6 +243,8 @@ REQ_FILES=(
     "$APP/keyclick.py"
     "$APP/keyclick_feedback.py"
     "$APP/osk_proxy.py"
+    "$APP/osk_layout.py"
+    "$APP/squeekboard-hu.yaml"
     "$APP/bt-reconnect.py"
     "$APP/display.py"
     "$APP/speaker.py"
@@ -401,7 +405,7 @@ fi
 
 # 5. Szolgáltatások és settings.json összhang
 sect "Szolgáltatások"
-for svc in pi5-touch-home-clock-guard.service pi5-touch-home-ssh-sync.service pi5-touch-home-update-recover.service pi5-touch-home-update-check.timer NetworkManager.service bluetooth.service; do
+for svc in pi5-touch-home-clock-guard.service pi5-touch-home-display-dim.service pi5-touch-home-ssh-sync.service pi5-touch-home-update-recover.service pi5-touch-home-update-check.timer NetworkManager.service bluetooth.service; do
     if [ "$(systemctl is-enabled "$svc" 2>/dev/null)" = enabled ]; then
         ok "$svc engedélyezve"
     else

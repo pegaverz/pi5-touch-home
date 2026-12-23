@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – teljes képernyős egér-kilépő csík a képernyő legalján.
+"""Pi5 Touch Home – láthatatlan szélső csíkok, amelyek elnyelik a szélről indított érintést.
 
-Ha bármely ablak valódi (labwc) teljes képernyőben van, egy 2 px magas láthatatlan
-OVERLAY sávot tesz a képernyő legaljára (gtk4-layer-shell, exclusive_zone=-1,
-KeyboardMode.NONE). Amikor VNC-ről / egérrel a mutató a képernyő legaljára ér,
-ugyanazt a kilépést indítja el, mint érintésnél az alulról felhúzás (`nav.py edge-bottom`).
-Érintőképernyős eseményre (`TOUCHSCREEN`) és normál módban (amikor nincs fullscreen ablak)
-inaktív marad.
+A szélmozdulatokat a lisgd közvetlenül a kijelzőről olvassa, ezért ezeket a csíkok nem zavarják; az app
+viszont nem kapja meg őket (gtk4-layer-shell OVERLAY, exclusive_zone=-1, KeyboardMode.NONE):
+- teljes képernyőn mind a négy szélen: a Chromium ne lapozzon a saját húzásával, az Android ne hozza
+  elő közben a saját sávjait;
+- előtérben lévő Android-appnál a két oldalon, a fejléc alatt: a szélhúzás a Vissza, az app közben ne
+  nyissa ki az oldalsó menüjét, és a kéthasábos appban ne a bal hasáb kapja meg a fókuszt (onnan a
+  Vissza hatástalan). Nyitott Android-billentyűzetnél csak annak a tetejéig: az app az érintésre maga
+  csukná be a billentyűzetet, és a Vissza már az oldalról lépne el.
+A saját billentyűzet alatt csak a felső csík marad: a két oldalon akkor az osk_proxy csíkjai állnak.
+
+Teljes képernyőn az alsó csík legalsó sorára vitt egér (VNC) is kilép (`nav.py edge-mouse`); érintésre
+(`TOUCHSCREEN`) ez nem történik meg. Csík csak ezekben az állapotokban van.
 """
 import os
 import time
 
+import design as pth_design
+import event_log as pth_event_log
+import fullscreen_watch as pth_fs
 import settings as pth_settings
 import toplevels as pth_toplevels
 
 try:
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+    from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
     import ds as pth_ds  # noqa: E402
     try:
         gi.require_version("Gtk4LayerShell", "1.0")
@@ -26,6 +35,7 @@ try:
         LS = None
 except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     Gdk = None
+    Gio = None
     GLib = None
     Gtk = None
     pth_ds = None
@@ -33,6 +43,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRIGGER_COOLDOWN_S = 0.8
+MOUSE_PX = 2      # az alsó csíknak ennyi sora lépteti ki az egeret
 
 
 def has_fullscreen_window(windows):
@@ -47,6 +58,21 @@ def has_fullscreen_window(windows):
     return False
 
 
+SIDES = ("left", "right")
+
+
+def wanted_strips(windows, sw, sh, bar_h, dock_h, ime_top=0, own_osk=False):
+    """A kellő csíkok: {szél: (vastagság, felső hely, magasság)}; a magasság None: a teljes él."""
+    w = pth_toplevels.edge_guard_width(sw)
+    if has_fullscreen_window(windows):
+        return dict.fromkeys(("top",) if own_osk else (*SIDES, "top", "bottom"), (w, 0, None))
+    front = pth_toplevels.active_window(windows)
+    if own_osk or not front or not pth_toplevels.is_android_app_id(front.get("app_id")):
+        return {}
+    # Osztott nézetben Android-app nem lehet, ezért mindkét szél az övé
+    return dict.fromkeys(SIDES, (w, bar_h, (ime_top if bar_h < ime_top < sh else sh - dock_h) - bar_h))
+
+
 def is_mouse_device(device):
     """Igaz, ha az esemény nem érintőképernyőtől származik (egér / VNC / érintőpad)."""
     if device is None or Gdk is None:
@@ -58,14 +84,15 @@ def is_mouse_device(device):
 
 
 class FullscreenEdgeWatch:
-    """0% CPU-s Wayland figyelő + 2 px alsó hot-edge csík egérhez (VNC)."""
+    """0% CPU-s Wayland- és állapotfájl-figyelő + a szélső csíkok."""
 
     def __init__(self, launcher):
         self.app = launcher
-        self.win = None
+        self.strips = {}        # szél -> ablak
+        self._want = {}
         self._cli = None
         self._watch_id = 0
-        self._active = False
+        self._monitor = None
         self._supported = False
         self._last_trigger = 0.0
         self._build()
@@ -77,37 +104,63 @@ class FullscreenEdgeWatch:
             return
         self._supported = True
         self._connect_toplevels()
-
-    def _make_win(self):
-        """Friss, láthatatlan alsó csík-ablak. Minden bekapcsoláskor újat épít: ha a régit
-        a mutató alatt rejtettük el, a GTK annál a következő megjelenéskor nem kap
-        belépési / mozgási eseményt (élesben minden második egeres kilépés elmaradt)."""
         try:
-            win = Gtk.Window(
-                application=self.app,
-                decorated=False,
-                css_classes=["ds", "ds-edge-win"],
-            )
-            win.set_hide_on_close(True)
-            LS.init_for_window(win)
-            LS.set_layer(win, LS.Layer.OVERLAY)
-            for edge in (LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
-                LS.set_anchor(win, edge, True)
-            LS.set_exclusive_zone(win, -1)
-            LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
-            LS.set_namespace(win, "pi5-touch-home-fs-edge")
+            self._monitor = Gio.File.new_for_path(pth_fs.state_path()).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            self._monitor.connect("changed", lambda *_a: self.sync())
+        except GLib.Error:
+            self._monitor = None
 
-            strip = Gtk.Box(height_request=2, hexpand=True)
-            win.set_child(strip)
-
+    def _make_strip(self, edge, thick, top, height):
+        """Friss, láthatatlan csík. Minden bekapcsoláskor új: ha a régit a mutató alatt rejtettük el,
+        a GTK a következő megjelenéskor nem ad belépési / mozgási eseményt."""
+        win = Gtk.Window(application=self.app, decorated=False, css_classes=["ds", "ds-edge-win"])
+        LS.init_for_window(win)
+        LS.set_layer(win, LS.Layer.OVERLAY)
+        ends = SIDES if edge in ("top", "bottom") else (("top",) if height else ("top", "bottom"))
+        for e in (edge, *ends):
+            LS.set_anchor(win, getattr(LS.Edge, e.upper()), True)
+        LS.set_margin(win, LS.Edge.TOP, top)
+        LS.set_exclusive_zone(win, -1)
+        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
+        LS.set_namespace(win, "pi5-touch-home-fs-edge")
+        if edge in SIDES:
+            win.set_child(Gtk.Box(width_request=thick, height_request=height or -1, vexpand=not height))
+        else:
+            win.set_child(Gtk.Box(height_request=thick, hexpand=True))
+        if edge == "bottom":
             motion = Gtk.EventControllerMotion()
-            motion.connect("enter", self._on_pointer)
-            motion.connect("motion", self._on_pointer)
+            motion.connect("enter", self._on_pointer, thick)
+            motion.connect("motion", self._on_pointer, thick)
             win.add_controller(motion)
+        win.set_visible(True)
+        return win
 
-            return win
-        except Exception:
-            return None
+    def sync(self):
+        if self._cli is None:
+            return
+        try:
+            geo = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+        except AttributeError:
+            return          # a kijelző épp nincs meg (pl. felbontásváltás közben)
+        self._show(wanted_strips(
+            self._cli.snapshot(), geo.width, geo.height,
+            pth_ds.dp(pth_design.SIZE["wm_bar"]), pth_ds.dp(pth_design.SIZE["wb_height"]),
+            pth_fs.read_state()["ime_top"], own_osk=bool(getattr(self.app, "_osk_visible", False)),
+        ))
+
+    def _show(self, want):
+        if want == self._want:
+            return
+        self._want = want
+        old, self.strips = self.strips, {}
+        for win in old.values():
+            win.set_visible(False)
+            win.destroy()
+        for edge, spec in want.items():
+            try:
+                self.strips[edge] = self._make_strip(edge, *spec)
+            except Exception:
+                pth_event_log.log_event("ui", "edge_guard", "fullscreen_edge", ok=False, edge=edge)
 
     def _connect_toplevels(self):
         if not self._supported or GLib is None:
@@ -118,7 +171,7 @@ class FullscreenEdgeWatch:
         except OSError:
             return
         self._cli = cli
-        self._set_active(has_fullscreen_window(cli.snapshot()))
+        self.sync()
         self._watch_id = GLib.io_add_watch(
             cli.sock.fileno(),
             GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,
@@ -142,30 +195,13 @@ class FullscreenEdgeWatch:
             self._watch_id = 0
             return False
         if changed:
-            self._set_active(has_fullscreen_window(self._cli.snapshot()))
+            self.sync()
         if self._cli.finished:
             self._cli.close_conn()
             self._cli = None
             self._watch_id = 0
             return False
         return True
-
-    def _set_active(self, active):
-        on = bool(active)
-        if on == self._active:
-            return
-        self._active = on
-        old, self.win = self.win, None
-        if old is not None:
-            try:
-                old.set_visible(False)
-                old.destroy()
-            except Exception:
-                pass
-        if on and self._supported:
-            self.win = self._make_win()
-            if self.win is not None:
-                self.win.set_visible(True)
 
     def stop(self):
         """Leállítja a Wayland figyelőt és bezárja az élcsík ablakát (tiszta leállítás)."""
@@ -181,10 +217,13 @@ class FullscreenEdgeWatch:
                 cli.close_conn()
             except Exception:
                 pass
-        self._set_active(False)
+        if self._monitor is not None:
+            self._monitor.cancel()
+            self._monitor = None
+        self._show({})
 
-    def _on_pointer(self, ctl, _x, _y):
-        if not self._active:
+    def _on_pointer(self, ctl, _x, y, thick):
+        if "bottom" not in self.strips or y < thick - MOUSE_PX:
             return
         dev = ctl.get_current_event_device() if hasattr(ctl, "get_current_event_device") else None
         if not is_mouse_device(dev):
@@ -197,7 +236,7 @@ class FullscreenEdgeWatch:
         # esemény) szünteti meg, addig a TRIGGER_COOLDOWN_S véd az ismételt kiváltás ellen
         try:
             pth_settings.spawn_detached(
-                ["python3", os.path.join(HERE, "nav.py"), "edge-bottom"],
+                ["python3", os.path.join(HERE, "nav.py"), "edge-mouse"],
             )
         except OSError:
             pass

@@ -1,5 +1,27 @@
 # Változásnapló
 
+## v0.6.1 – 2026-12-23
+
+### Billentyűzet
+- **Alacsonyabb:** a kijelző kb. egyharmadát foglalja el a fele helyett, és a színei a világos, illetve a sötét témát követik. A Fájlok így már kifér fölé; a Számológép alját továbbra is takarja.
+- **Két kiosztás:** *Széles* (a gombok kitöltik a kijelzőt) vagy *Középső* (laptopnyi gombok középen). Váltás: *Megjelenés › Billentyűzet*, vagy az alsó sáv billentyűzet-gombjának hosszú nyomása.
+- **Egyszerűbb bezárás:** nyitott billentyűzetnél a Vissza csak azt zárja be, az oldal és az app marad. Az alsó sáv billentyűzet-gombja ilyenkor X, és szintén bezárja. Az appot bezáró X addig eltűnik, így véletlenül sem zárod be az appot.
+- **Osztott nézet:** a billentyűzet elrejtése után az az ablak marad aktív, amelyikbe írtál.
+
+### Navigáció
+- **Alulról felhúzás:** mindig a Kezdőlap, teljes képernyős videóból is egyetlen húzással. Az alsó sáv gombjairól is indíthatod.
+- **Bal vagy jobb szélről behúzás:** Vissza. A böngészőben balról vissza, jobbról előre lapoz.
+- **Felülről lehúzás:** csak a teljes képernyőből lép ki.
+- **Vissza Androidban:** egyet lép az appon belül, és csak az app főoldaláról visz a Kezdőlapra.
+- **Bezárás mentetlen munkával:** ha az app az X után kérdez (például „Menti a változtatásokat?”), a kérdés elöl marad, és a Kezdőlap csak a tényleges bezárás után jön.
+- **Üres Appváltó:** az utolsó app bezárása után magától becsukódik.
+
+### Kijelző
+- **Elhalványul leállítás előtt:** kikapcsoláskor és újraindításkor a fényerő 25%-ra megy, Mégse után visszaáll. Teljes fényerőnél az újraindítás elakadhatott, mert a kijelző és az USB-s SSD együtt túl sok áramot vett fel.
+- **Indulás legfeljebb 50% fényerővel:** utána szabadon állítható.
+
+---
+
 ## v0.6.0 – 2026-12-23
 
 ### Újdonságok
@@ -14,7 +36,7 @@
 - **Android-összeomlás után** az Android egyszer, rendesen indul újra.
 - **Gyors appváltás az Android betöltése közben:** a később megnyitott app marad elöl, és a fejléc meg az X gomb is hozzá tartozik.
 - **Beállítások app fölött:** a Gyorsbeállítások csempéjének hosszú nyomására a Beállítások látszik, nem az app mögött nyílik meg.
-- **Billentyűzet:** az ablak minden méretnél és minden appnál pontosan a billentyűzet fölé fér, rés és takarás nélkül, és a billentyűzet a Gyorsbeállítások bezárásakor nem jön fel magától.
+- **Billentyűzet:** a böngésző, a webappok és a Szövegszerkesztő ablaka minden méretnél pontosan a billentyűzet fölé fér, rés és takarás nélkül. A Fájlok és a Számológép nem kicsinyíthető ennyire, az aljukat a billentyűzet eltakarja. A billentyűzet a Gyorsbeállítások bezárásakor nem jön fel magától.
 - **Osztott nézet:** a Fájlok, a Szövegszerkesztő és a Számológép is pontosan leér az alsó sávig.
 - **Saját fotók a háttérképek között:** a `Könyvtár/Képek` mappa képei is megjelennek.
 - **Kevesebb memória:** az Appváltó bezárásakor a kártyák képei felszabadulnak.

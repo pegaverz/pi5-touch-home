@@ -13,6 +13,7 @@ import threading
 import time
 
 import android as pth_android
+import close_question as pth_close
 import event_log as pth_event_log
 import running_apps as pth_running
 import settings as pth_settings
@@ -509,6 +510,19 @@ def _entries_match_loading(entry, loading):
     return False
 
 
+CLOSE_WAIT_S = 2.0     # ennyit várunk az ablakok tényleges bezárulására, mielőtt a maradókat megmutatjuk
+SLOW_ASK_S = 10.0      # a lassan záruló app ennyi ideig kérdezhet még
+
+
+def entry_windows(entry):
+    """A kártyához tartozó Linux-ablakok (párnál kettő). Az Android-app bezárása megvárja a végét."""
+    if entry.get("is_pair"):
+        return [{**w, "paired": True} for side in ("left_entry", "right_entry") for w in entry_windows(entry.get(side) or {})]
+    if entry.get("android_pkg") or not entry.get("app_id") or entry.get("synthetic_loading"):
+        return []
+    return [entry]
+
+
 def merge_loading_entry(entries, loading_entry):
     """Beilleszti vagy megjelöli az éppen töltődő appot az Appváltó kártyalistájában."""
     out = [dict(e) for e in (entries or ())]
@@ -581,6 +595,8 @@ class AppSwitcher:
         self.win = None
         self._layer_mode = False
         self._load_gen = 0
+        self._had_cards = False       # volt-e már kártya ebben a megnyitásban
+        self._shown_windows = []      # a kártyákhoz tartozó Linux-ablakok
         self._anim_gen = 0
         self._close_tid = 0
         self._suspend_tid = 0
@@ -702,6 +718,7 @@ class AppSwitcher:
             css_classes=["ds-switcher-scroll", "is-cards"],
         )
         self.scroll.set_kinetic_scrolling(True)
+        self.scroll.get_hadjustment().connect("value-changed", lambda *_a: pth_ds.note_h_drag())
 
         # Belső központosító keret: 1–2 kártyánál középre igazít, 3+-nál balról indul és görgethető
         self.row_wrap = Gtk.Box(
@@ -1054,6 +1071,11 @@ class AppSwitcher:
         adj = self.scroll.get_hadjustment()
         if adj is not None:
             adj.set_value(0.0)
+        self._shown_windows = [w for e in cards for w in entry_windows(e)]
+        if n == 0 and self._had_cards:
+            self._close_empty()
+            return False
+        self._had_cards = n > 0
         self.scroll.set_visible(n > 0)
         self.hint_lbl.set_visible(n > 0)
         self.close_all.widget.set_visible(total_apps > 1)
@@ -1061,6 +1083,32 @@ class AppSwitcher:
         for e in cards:
             self.plate.append(self._build_pair_card(e) if e.get("is_pair") else self._build_card(e))
         return False
+
+    def _close_empty(self):
+        """Elfogyott az utolsó app: az Appváltó magától becsukódik, alatta a Kezdőlap látszik."""
+        pth_event_log.log_event("ui", "close_empty", "app_switcher")
+        if getattr(self.app, "nav", None) is not None:
+            self.app.nav.commit_home_underneath(reason="switcher_empty")
+        self.scroll.set_visible(False)
+        self.hint_lbl.set_visible(False)
+        self.close_all.widget.set_visible(False)
+        self.close()
+
+    def note_windows(self, wins):
+        """Ablak tűnt el nyitott Appváltó mellett (pl. a mentés kérdése után): a kártyák kövessék."""
+        if not self.visible or not self._shown_windows:
+            return
+        if len(pth_close.windows_left(self._shown_windows, wins or ())) == len(self._shown_windows):
+            return
+        self._shown_windows = []
+        cfg_snap = copy.deepcopy(self.app.settings_dict())
+        gen = self._load_gen
+
+        def work():
+            ram, entries = collect_switcher_snapshot(cfg_snap)
+            GLib.idle_add(self._apply_populated, gen, ram, pth_thumbs.sort_entries_mru(entries))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _build_pair_card(self, e):
         """Széles kártya két párba állított ablaknak (valódi arányú két előnézet, Szétválasztás / Bezárás)."""
@@ -1355,6 +1403,34 @@ class AppSwitcher:
         preview.add_controller(lp)
         return card
 
+    def _finish_closing(self, gen, cfg_snap, targets):
+        """Háttérszálon a bezárás után: a kérdező app előjön, különben a kártyák frissülnek.
+        A lassan záruló app kártyája marad, amíg az ablaka el nem tűnik."""
+        def refresh():
+            ram, entries = collect_switcher_snapshot(cfg_snap)
+            ordered = pth_thumbs.sort_entries_mru(entries)
+
+            def finish():
+                # Nyitva marad, amíg van app; az utolsó után magától becsukódik
+                if self.visible and gen == self._load_gen:
+                    self._apply_populated(gen, ram, ordered)
+                return False
+
+            GLib.idle_add(finish)
+
+        def show(windows):
+            if gen == self._load_gen:
+                self.app.nav.show_questions(windows)
+            return False
+
+        left, asks = pth_close.wait_closed(targets, CLOSE_WAIT_S)
+        if not asks:
+            refresh()
+            if left:
+                _left, asks = pth_close.wait_closed(left, SLOW_ASK_S, stop=lambda: not self.visible or gen != self._load_gen)
+        if asks:
+            GLib.idle_add(show, asks)
+
     def _close_all(self):
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         pth_thumbs.clear_all()
@@ -1367,6 +1443,12 @@ class AppSwitcher:
             self.app.nav.commit_home_underneath(reason="switcher_close_all")
         self._load_gen += 1
         gen = self._load_gen
+        self._shown_windows = []
+        card = self.plate.get_first_child()
+        while card is not None:
+            card.set_sensitive(False)
+            card.add_css_class("is-closing")
+            card = card.get_next_sibling()
 
         def work():
             _ram, entries = collect_switcher_snapshot(cfg_snap)
@@ -1380,17 +1462,8 @@ class AppSwitcher:
                     pth_toplevels.close_window(e)
             if loading is not None and loading.get("android_pkg"):
                 pth_android.close_app(str(loading["android_pkg"]), keep_hidden=True)
-            time.sleep(0.3)
-            ram, remaining = collect_switcher_snapshot(cfg_snap)
-            ordered = pth_thumbs.sort_entries_mru(remaining)
-
-            def finish():
-                if not self.visible or gen != self._load_gen:
-                    return False
-                self._apply_populated(gen, ram, ordered)
-                return False
-
-            GLib.idle_add(finish)
+            time.sleep(0.2)
+            self._finish_closing(gen, cfg_snap, [w for e in entries for w in entry_windows(e)])
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1543,6 +1616,7 @@ class AppSwitcher:
             cfg_snap = copy.deepcopy(self.app.settings_dict())
             self._load_gen += 1
             gen = self._load_gen
+            self._shown_windows = []
             t0 = time.monotonic()
             min_wait_s = (pth_design.MOTION["card_close"] / 1000.0) if (anim_on and card is not None) else 0.14
             if entry.get("active") and not entry.get("minimized") and hasattr(self.app, "nav") and self.app.nav is not None:
@@ -1553,18 +1627,7 @@ class AppSwitcher:
                 rem_s = min_wait_s - (time.monotonic() - t0)
                 if rem_s > 0.01:
                     time.sleep(rem_s)
-                ram, entries = collect_switcher_snapshot(cfg_snap)
-                ordered = pth_thumbs.sort_entries_mru(entries)
-
-                def finish_pair():
-                    if not self.visible or gen != self._load_gen:
-                        return False
-                    if not ordered and hasattr(self.app, "nav") and self.app.nav is not None:
-                        self.app.nav.commit_home_underneath(reason="switcher_empty")
-                    self._apply_populated(gen, ram, ordered)
-                    return False
-
-                GLib.idle_add(finish_pair)
+                self._finish_closing(gen, cfg_snap, entry_windows(entry))
 
             threading.Thread(target=work_pair, daemon=True).start()
             return
@@ -1593,6 +1656,7 @@ class AppSwitcher:
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         self._load_gen += 1
         gen = self._load_gen
+        self._shown_windows = []
         t0 = time.monotonic()
         min_wait_s = (pth_design.MOTION["card_close"] / 1000.0) if (anim_on and card is not None) else 0.14
         if entry.get("loading") and hasattr(self.app, "nav") and self.app.nav is not None:
@@ -1610,20 +1674,7 @@ class AppSwitcher:
             rem_s = min_wait_s - (time.monotonic() - t0)
             if rem_s > 0.01:
                 time.sleep(rem_s)
-            ram, entries = collect_switcher_snapshot(cfg_snap)
-            ordered = pth_thumbs.sort_entries_mru(entries)
-
-            def finish():
-                if not self.visible or gen != self._load_gen:
-                    return False
-                if not ordered and hasattr(self.app, "nav") and self.app.nav is not None:
-                    self.app.nav.commit_home_underneath(reason="switcher_empty")
-                # Az Appváltó nyitva marad akkor is, ha az utolsó / elöl lévő app bezárult;
-                # ha ezután bezárják, a Kezdőlap látszik alatta.
-                self._apply_populated(gen, ram, ordered)
-                return False
-
-            GLib.idle_add(finish)
+            self._finish_closing(gen, cfg_snap, entry_windows(entry))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1663,6 +1714,8 @@ class AppSwitcher:
         self.set_animations(bool((self.app.settings_dict().get("display") or {}).get("animations", True)))
         self.apply_nav_align()
         self.visible = True
+        self._had_cards = False
+        self._shown_windows = []
         self._activated_once = False
         self._populate(wins_snapshot=wins_snapshot)
         self.backdrop.remove_css_class("is-closing")

@@ -195,7 +195,7 @@ class TestA3SafetyTimeout(unittest.TestCase):
 
         committed = []
         with mock.patch.object(fs_transition, "GLib", fake_glib), \
-             mock.patch.object(fs_transition, "_capture_strip_pixels", return_value=None):
+             mock.patch.object(fs_transition, "capture_region", return_value=None):
             gen = ft.begin(mode="fs_exit", timeout_s=1.8, on_commit=lambda: committed.append(True))
             timeout_tid = ft._timeout_tid
             self.assertGreater(timeout_tid, 0)

@@ -268,7 +268,7 @@ class TestOskNoAnimation(unittest.TestCase):
         top.query_toplevel_size.return_value = (1280, 280)
         s = osk_proxy.SqueekboardProxySession(mock.Mock(), mock.Mock(), mock.Mock())
         s.state, s.last_frame, s.kb_h, s.active_ls_id = "OPEN", (1280, 304, 5120, 0, b""), 304, 40
-        s.avoider._run_wtype_key = sent.append
+        top.set_window_maximized.side_effect = lambda w: sent.append(w["app_id"])
         s.avoider.shrunk_app_id, s.avoider.orig_w, s.avoider.orig_h = "chromium", 1280, 620
         pkt = osk_proxy.wl_msg(40, osk_proxy.LAYER_SURFACE_DESTROY)
         with mock.patch.object(osk_proxy, "pth_toplevels", top), \
@@ -279,7 +279,7 @@ class TestOskNoAnimation(unittest.TestCase):
             s.handle_client()
             self.assertEqual(s.state, "IDLE")
             self.assertTrue(s.avoider.restore_done_ev.wait(2.0))
-        self.assertIn("j", sent)
+        self.assertIn("chromium", sent)
         self.assertIsNone(s.avoider.shrunk_app_id)
 
 

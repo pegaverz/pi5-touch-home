@@ -64,7 +64,7 @@ class TestTemplates(unittest.TestCase):
         self.assertEqual(cfg["custom/back"]["format"], "\u200b")
         self.assertEqual(cfg["custom/home"]["format"], "\u200b")
         self.assertNotIn("exec", cfg["custom/home"])
-        for wmod in ("custom/switcher", "custom/close", "custom/quick"):
+        for wmod in ("custom/switcher", "custom/kb", "custom/close", "custom/quick"):
             self.assertEqual(cfg[wmod]["exec"], dcfg[wmod]["exec"])
             self.assertEqual(cfg[wmod]["restart-interval"], 1)
 

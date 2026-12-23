@@ -17,6 +17,9 @@ import subprocess
 import time
 
 LAUNCHER_APP_ID = "io.pi5touchhome.Launcher"
+# A szélső, láthatatlan érintéselnyelő csíkok szélessége (a kijelző szélességének része): a Chromium saját
+# húzós lépése nem látja a szélről indított mozdulatot, a közvetlenül a kijelzőt olvasó lisgd viszont igen
+EDGE_GUARD_SHARE = 1 / 64
 IGNORED_TITLES = {"Kezdőképernyő", "Appváltó", "Gyorsbeállítások"}
 
 STATE_MAXIMIZED = 0
@@ -36,6 +39,16 @@ def is_ignored_window(app_id, title=""):
     if not aid and ttl in IGNORED_TITLES:
         return True
     return False
+
+
+def is_browser_app_id(app_id):
+    """Chromium-ablak vagy webapp: ezekben a szélről húzás a Chromium saját vissza / előre lépése."""
+    aid = str(app_id or "").strip().lower()
+    return aid.startswith(("chromium", "chrome-", "google-chrome"))
+
+
+def edge_guard_width(sw):
+    return max(8, round(int(sw) * EDGE_GUARD_SHARE))
 
 
 def is_android_app_id(app_id):
@@ -1085,9 +1098,10 @@ def _matches_filter(aid, app_id=None, app_id_prefix=None):
     return True
 
 
-def query_toplevel_sizes(app_id=None, app_id_prefix=None, socket_path=None, timeout=1.0):
+def query_toplevel_sizes(app_id=None, app_id_prefix=None, socket_path=None, timeout=1.0, identifier=None):
     """Lekérdezi a nyitott toplevel ablakok valódi kompozitor-szintű (width, height) méretét
     az ext_foreign_toplevel_list_v1 + ext_image_copy_capture_manager_v1 segítségével (buffer nélkül).
+    identifier: csak ez az egy ablak (azonos appból több is nyitva lehet).
     """
     demo = os.environ.get("PTH_TEST_TOPLEVEL_SIZES")
     if demo is not None:
@@ -1154,6 +1168,8 @@ def query_toplevel_sizes(app_id=None, app_id_prefix=None, socket_path=None, time
                 handles[oid]["title"], _ = _unpack_str(pl, 0)
             elif op == 3:
                 handles[oid]["app_id"], _ = _unpack_str(pl, 0)
+            elif op == 4:
+                handles[oid]["identifier"], _ = _unpack_str(pl, 0)
         elif oid in sessions:
             if op == 0 and len(pl) >= 8:
                 w, h = struct.unpack_from("<II", pl, 0)
@@ -1204,6 +1220,8 @@ def query_toplevel_sizes(app_id=None, app_id_prefix=None, socket_path=None, time
             aid = info.get("app_id") or ""
             if not _matches_filter(aid, app_id=app_id, app_id_prefix=app_id_prefix):
                 continue
+            if identifier and info.get("identifier") != identifier:
+                continue
             src = alloc()
             sess = alloc()
             sessions[sess] = {"app_id": aid, "title": info.get("title") or "", "width": 0, "height": 0, "done": False}
@@ -1229,10 +1247,11 @@ def query_toplevel_sizes(app_id=None, app_id_prefix=None, socket_path=None, time
             pass
 
 
-def query_toplevel_size(app_id=None, app_id_prefix=None, socket_path=None, timeout=1.0):
+def query_toplevel_size(app_id=None, app_id_prefix=None, socket_path=None, timeout=1.0, identifier=None):
     """Az első illeszkedő toplevel (width, height) párja, vagy None."""
     items = query_toplevel_sizes(
         app_id=app_id, app_id_prefix=app_id_prefix, socket_path=socket_path, timeout=timeout,
+        identifier=identifier,
     )
     if not items:
         return None

@@ -399,7 +399,8 @@ class AppExitCover:
         self._clear_timers()
         disp_title = self._resolve_title(pkg, app_id, title)
         gen = self.sm.begin(app_key=app_key, title=disp_title, action=action)
-        pth_event_log.log_event("ui", "exit_cover", "app_exit", key=app_key, act=action)
+        pth_event_log.log_event("ui", "exit_cover", "app_exit", key=app_key, act=action,
+                                pic=bool(texture or preview_path))
 
         if not self._layer_mode or self.win is None or os.environ.get("PTH_TEST"):
             if callable(on_committed):

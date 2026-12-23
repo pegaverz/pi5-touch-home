@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import _helpers  # noqa: F401
 import design
 import display
+import osk_layout
 import osk_proxy
 import settings
 
@@ -97,10 +98,10 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         self.assertEqual(len(sizes), 3, "saját fejlécű, csak keretes és labwc-fejléces ablak")
         for resize in sizes:
             self.assertEqual(resize.get("width"), "1280")
-            self.assertTrue(200 <= int(resize.get("height")) <= 310)
+            self.assertTrue(320 <= int(resize.get("height")) <= 460)
 
     def test_window_ends_exactly_above_the_keyboard_at_every_size(self):
-        """A billentyűzet mindig fél képernyő: se rés, se takarás egyik méretfokozatnál sem."""
+        """A billentyűzet tényleges magasságáig ér: se rés, se takarás egyik méretfokozatnál sem."""
         for f, _name in settings.SIZE_STEPS:
             for w, h in ((1280, 720), (1920, 1080)):
                 s = display.ui_scale(w, f)
@@ -110,16 +111,9 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
                 bare, framed, full = (int(a.get("height")) for a in root.findall(".//action[@name='ResizeTo']"))
                 b2 = 2 * m["border"]
                 for kind, outer in (("saját fejlécű", bare), ("keretes", framed + b2), ("fejléces", full + bar + b2)):
-                    self.assertEqual(outer + h // 2 + dock, h, (kind, f, w))
+                    self.assertEqual(outer + osk_layout.kb_height(h, f) + dock, h, (kind, f, w))
 
-    def test_ds_osk_share_covers_keyboard(self):
-        ds_path = os.path.join(_helpers.SRC, "ds.py")
-        txt = open(ds_path, encoding="utf-8").read()
-        m = re.search(r"^OSK_SHARE\s*=\s*([0-9.]+)", txt, re.M)
-        self.assertIsNotNone(m)
-        self.assertGreaterEqual(float(m.group(1)), 0.54)
-
-    def test_window_avoider_does_not_restore_while_osk_open(self):
+    def test_window_avoider_restores_only_after_the_keyboard(self):
         av = osk_proxy.WindowAvoider()
         sent = []
         av._run_wtype_key = lambda k: sent.append(k)
@@ -129,40 +123,29 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
                 self._wins = wins
             def list_windows(self):
                 return self._wins
+            def query_toplevel_size(self, **_kw):
+                return None
+            def set_window_maximized(self, w, on=True):
+                sent.append((w["app_id"], on))
         try:
-            # Zsugorított aktív ablak OSK közben: deferred restore NEM maxolhatja vissza!
-            av.shrunk_app_id = "chromium"
-            av.orig_h = 621
-            osk_proxy.pth_toplevels = _FakeTop([
-                {"app_id": "chromium", "active": True, "minimized": False, "maximized": False}
-            ])
-            av.check_deferred_restore()
-            self.assertEqual(sent, [])
-
-            # Ha OSK zárásakor minimalizált volt -> deferred_app_id beáll, visszaállítva aktiváláskor
+            # A lerakott ablak sem marad alacsony: közvetlenül, az azonosítója alapján nő vissza
+            av.shrunk_app_id, av.orig_w, av.orig_h = "chromium", 1280, 621
             osk_proxy.pth_toplevels = _FakeTop([
                 {"app_id": "chromium", "active": False, "minimized": True, "maximized": False}
             ])
-            self.assertFalse(av.start_restore())
-            self.assertEqual(av.deferred_app_id, "chromium")
-            osk_proxy.pth_toplevels = _FakeTop([
-                {"app_id": "chromium", "active": True, "minimized": False, "maximized": False}
-            ])
-            av.check_deferred_restore()
-            self.assertEqual(sent, ["j"])
-            self.assertIsNone(av.deferred_app_id)
+            self.assertFalse(av.start_restore(), "a lerakott ablakra nem kell várni")
+            self.assertTrue(av.restore_done_ev.wait(1))
+            self.assertEqual(sent, [("chromium", True)])
+            self.assertFalse(av.start_restore(), "csak egyszer")
         finally:
             osk_proxy.pth_toplevels = orig_tp
 
-    def test_session_next_timeout_idle_vs_deferred(self):
+    def test_session_next_timeout_idle(self):
         import socket
         s1, s2 = socket.socketpair()
         try:
             sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None)
             self.assertIsNone(sess.next_timeout())
-            sess.avoider.deferred_app_id = "chromium"
-            self.assertIsNotNone(sess.next_timeout())
-            sess.avoider.deferred_app_id = None
             sess.state = "HOLD_OPEN"
             self.assertEqual(sess.next_timeout(), 0.015)
         finally:
@@ -300,6 +283,9 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
             def query_toplevel_size(self, app_id=None, timeout=0.2):
                 return (1280, self.h)
 
+            def set_window_maximized(self, _w):
+                sent.append("max")
+
         ft = _FakeTop()
         try:
             osk_proxy.pth_toplevels = ft
@@ -312,7 +298,7 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
             self.assertTrue(av.start_restore())
             time.sleep(0.18)  # hosszabb, mint a 90 ms-os újrapróbálkozás
             self.assertEqual(sent.count("k"), 1, f"nem szabad másodszor 'k'-t küldeni restore után: {sent}")
-            self.assertIn("j", sent)
+            self.assertIn("max", sent)
         finally:
             av.cancel_open()
             osk_proxy.pth_toplevels = orig_tp
@@ -393,8 +379,9 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
         )
         ns = _helpers.load_defs(
             "ds.py",
-            ["OSK_SHARE", "_OSK_LISTENERS", "notify_osk_visible", "keep_above_keyboard"],
-            extra={"Gtk": fake_gtk, "GLib": fake_glib, "dp": lambda x: int(x)},
+            ["OSK_GAP", "_OSK_LISTENERS", "notify_osk_visible", "keep_above_keyboard"],
+            extra={"Gtk": fake_gtk, "GLib": fake_glib, "dp": lambda x: int(x),
+                   "pth_osk_layout": types.SimpleNamespace(current_height=lambda _h: 240)},
         )
         scroll = types.SimpleNamespace(get_vadjustment=lambda: _FakeAdj())
         content = _FakeBox()
@@ -412,7 +399,7 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
         for fn in idle_q:
             fn()
         self.assertIsNotNone(content._osk_spacer.size_req)
-        self.assertGreater(content._osk_spacer.size_req[1], 350)
+        self.assertEqual(content._osk_spacer.size_req[1], 240 + 12, "a tényleges magasság + ráhagyás")
 
 
 class TestOskTapGate(unittest.TestCase):
@@ -620,7 +607,7 @@ class TestOskTapGate(unittest.TestCase):
         )
         self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km_other), set())
 
-        # Magyar kiosztás: minden nézetben ott a hide_kb közvetlenül Return után, változatlan sorszélesség és magasság!
+        # Magyar kiosztás: minden nézetben ott a hide_kb közvetlenül Return után, és az alsó sor minden nézetben 13 gomb széles
         yaml_path = os.path.join(_helpers.SRC, "squeekboard-hu.yaml")
         with open(yaml_path, encoding="utf-8") as f:
             txt = f.read()
@@ -634,7 +621,7 @@ class TestOskTapGate(unittest.TestCase):
         self.assertIn("hide_kb", buttons)
         self.assertEqual(buttons["hide_kb"]["keysym"], "F24")
         for nm, o in outlines.items():
-            self.assertEqual(o["height"], 42, nm)
+            self.assertEqual(o["height"], 27, nm)
 
         def row_width(row_str):
             total = 0.0
@@ -644,11 +631,11 @@ class TestOskTapGate(unittest.TestCase):
                 total += float(outlines[oname]["width"])
             return total
 
-        expected_last_w = {"base": 582.4, "upper": 582.4, "numbers": 649.6, "symbols": 649.6, "eschars": 649.6}
         for view_name, rows in data["views"].items():
             last_keys = rows[-1].split()
             self.assertEqual(last_keys[-2:], ["Return", "hide_kb"], f"{view_name}: {last_keys}")
-            self.assertAlmostEqual(row_width(rows[-1]), expected_last_w[view_name], places=1, msg=view_name)
+            self.assertLessEqual(max(row_width(r) for r in rows), 13 * 44.8 + 0.01, view_name)
+            self.assertAlmostEqual(row_width(rows[-1]), 13 * 44.8, places=1, msg=view_name)
 
     def test_hide_key_dropped_by_proxy_never_forwarded(self):
         import socket

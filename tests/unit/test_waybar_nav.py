@@ -79,7 +79,7 @@ class TestWaybarNav(unittest.TestCase):
             try:
                 waybar_nav.write_launcher_state("apps", switcher_open=True, qs_open=True, path=p)
                 st = waybar_nav.read_launcher_state(path=p)
-                self.assertEqual(st, {"page": "apps", "switcher_open": True, "qs_open": True})
+                self.assertEqual(st, {"page": "apps", "switcher_open": True, "qs_open": True, "asking": False})
             finally:
                 if old is None:
                     os.environ.pop("PTH_TEST_NO_SIGNAL", None)

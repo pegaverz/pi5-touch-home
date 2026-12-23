@@ -514,7 +514,6 @@ class TestOskClose(unittest.TestCase):
         self.s.im_ids.add(30)
         self.s.active_ls_id = 40
         self.s.avoider = mock.Mock()
-        self.s.avoider.deferred_app_id = None
         self.s.avoider.start_restore.return_value = True
         self.s.avoider.restore_ready.return_value = True
 

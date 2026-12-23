@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -105,7 +106,7 @@ class TestKeyboardSmokeIsHonest(unittest.TestCase):
             tree = ast.parse(f.read())
         names = ("osk_area_change", "osk_really_switched")
         body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-        self.ns = {}
+        self.ns = {"osk_layout": types.SimpleNamespace(expected_height=lambda: 240)}
         exec(compile(ast.Module(body, []), SMOKE, "exec"), self.ns)  # noqa: S102  # a saját tesztünk két függvénye
 
     def test_keyboard_that_never_opens_fails(self):
@@ -118,8 +119,8 @@ class TestKeyboardSmokeIsHonest(unittest.TestCase):
 
     def test_visible_keyboard_passes_and_top_change_does_not_count(self):
         page = _Image(lambda _x, _y: (40, 60, 60))
-        kb = _Image(lambda _x, y: (230, 230, 230) if y >= 304 else (40, 60, 60))
-        top = _Image(lambda _x, y: (230, 230, 230) if y < 304 else (40, 60, 60))
+        kb = _Image(lambda _x, y: (230, 230, 230) if y >= 424 else (40, 60, 60))
+        top = _Image(lambda _x, y: (230, 230, 230) if y < 424 else (40, 60, 60))
         area = self.ns["osk_area_change"]
         self.assertTrue(self.ns["osk_really_switched"](True, True, area(page, kb, 1280, 720, 56)))
         self.assertTrue(self.ns["osk_really_switched"](False, False, area(kb, page, 1280, 720, 56)))

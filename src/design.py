@@ -120,6 +120,7 @@ MOTION = {
     "subpage": 190,       # Beállítások aloldal: előre OVER_LEFT / vissza UNDER_RIGHT
     "modal": 170,         # párbeszédpanel, bekapcsoló menü nyitása
     "modal_out": 150,     # párbeszédpanel, bekapcsoló menü zárása
+    "dim": 880,           # elhalványulás leállítás előtt (4 fényerőlépés alatt)
     "popover": 160,       # kezdőlapi hangerő gyorspanel nyitása
     "popover_out": 140,   # kezdőlapi hangerő gyorspanel zárása
     "qs": 190,            # Gyorsbeállítások központ nyitása
@@ -1120,6 +1121,11 @@ window:not(.no-anim) .ds switch.ds-switch slider {{
 .ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-modal-panel {{
     animation: ds-modal-out {m["modal_out"]}ms {ei} forwards; }}
 
+/* Leállítás előtti elhalványulás: a kép egyenletesen sötétül, alatta a monitor lépésekben halványul */
+.ds-dim-cover {{ background: #000; opacity: 0; }}
+.ds-dim-cover.is-on {{ opacity: 0.35; }}
+.ds-dim-cover:not(.no-anim) {{ transition: opacity {m["dim"]}ms linear; }}
+
 /* Appváltó nyitás, zárás és kártya-bezárás */
 @keyframes ds-switcher-in {{
   from {{ opacity: 0; transform: translateY(22px); }}
@@ -1307,6 +1313,10 @@ tooltip label {{
 #custom-kb {{
     background-image: url("{icon_dir}/nav_keyboard.svg");
 }}
+#custom-kb.open {{
+    background-color: {wb_close_bg};
+    background-image: url("{icon_dir}/nav_kb_close.svg");
+}}
 #custom-close {{
     background-color: {wb_close_bg};
     background-image: url("{icon_dir}/nav_close.svg");
@@ -1318,7 +1328,7 @@ tooltip label {{
 #custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover {{
     background-color: {wb_press};
 }}
-#custom-close:hover {{
+#custom-close:hover, #custom-kb.open:hover {{
     background-color: {wb_close_press};
 }}
 #custom-switcher.active, #custom-switcher.active:hover {{
@@ -1343,6 +1353,7 @@ def waybar_icon_specs(theme_name, accent=None):
         ("nav_switcher.svg", "nav_switcher", pal["wb_fg"]),
         ("nav_switcher_active.svg", "nav_switcher", pal["wb_active_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["wb_fg"]),
+        ("nav_kb_close.svg", "nav_close", pal["wb_fg"]),
         ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
         ("nav_quick.svg", "nav_quick", pal["wb_fg"]),
         ("nav_quick_active.svg", "nav_quick", pal["wb_active_fg"]),
@@ -1390,9 +1401,11 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "on-click": f"python3 {app_dir}/waybar_nav.py switcher",
         },
         "custom/kb": {
-            "format": "\u200b",
+            "exec": f"trap '' USR1; exec python3 {app_dir}/waybar_nav.py watch kb",
+            "return-type": "json",
+            "format": "{}",
+            "restart-interval": 1,
             "tooltip": False,
-            "tooltip-format": "Billentyűzet",
             "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
         },
         "custom/close": {

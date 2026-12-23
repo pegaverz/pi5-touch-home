@@ -408,8 +408,8 @@ class TestRound6KO7DoShutdown(unittest.TestCase):
         watch = pth_fullscreen_edge.FullscreenEdgeWatch.__new__(pth_fullscreen_edge.FullscreenEdgeWatch)
         watch._watch_id = 42
         watch._cli = types.SimpleNamespace(close_conn=lambda: closed.append(True))
-        watch._active = False
-        watch.win = None
+        watch._monitor = None
+        watch._want = watch.strips = {}
         watch._supported = False
         with mock.patch.object(
             pth_fullscreen_edge,

@@ -88,7 +88,9 @@ CHROME = [
     "--password-store=basic",                                   # egyszemélyes konyhai gép: nincs kulcstartó-jelszó ablak
     "--ignore-gpu-blocklist", "--enable-gpu-rasterization",     # GPU-s rajzolás
     "--enable-zero-copy",
-    "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading",
+    # OverlayScrollbar: az oldal fölé rajzolt görgetősáv; a 15 képpontos sáv elnyelné a jobb szélről
+    # indított „előre” húzást (ugyanez a sor áll a config.sh /etc/chromium.d fájljában is)
+    "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,OverlayScrollbar",
     "--disable-features=SessionRestoreInfobar",
     "--hide-crash-restore-bubble",
     # RAM-gyorsítótár a felhasználó privát futásidejű könyvtárában (nem a közös /tmp alatt)
@@ -1721,6 +1723,9 @@ class Launcher(Gtk.Application):
         nav_back = Gio.SimpleAction.new("nav-back", None)
         nav_back.connect("activate", lambda *_: self.nav.handle_launcher_back(reason="dbus"))
         self.add_action(nav_back)
+        nav_edge = Gio.SimpleAction.new("nav-back-edge", None)
+        nav_edge.connect("activate", lambda *_: self.nav.handle_edge_back())
+        self.add_action(nav_edge)
         nav_min = Gio.SimpleAction.new("nav-minimize", None)
         nav_min.connect("activate", lambda *_: self.nav.minimize_active(source="dbus"))
         self.add_action(nav_min)
@@ -1807,6 +1812,7 @@ class Launcher(Gtk.Application):
         self.stack.add_named(self.first_run.page, "first_run")
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
+        self.root_overlay.add_overlay(self.power_menu.dim_cover)
         self.app_switcher = pth_app_switcher.AppSwitcher(self)
         self.brightness_ctl = None
         if pth_brightness is not None:
@@ -1820,20 +1826,30 @@ class Launcher(Gtk.Application):
                 if is_test:
                     self.brightness_ctl.apply()
                 else:
-                    def _on_brightness_detected(_method):
-                        if self.brightness_ctl is not None:
-                            self.brightness_ctl.apply()
+                    # Rendszerindítás után a monitor halvány marad, amíg a Kezdőlap meg nem jelent
+                    bid = boot_id()
+                    new_boot = bool(bid) and not any(b.get("id") == bid for b in load_json(BOOT_LOG, []))
+                    wait = {"detect", "home"} if new_boot else {"detect"}
+
+                    def _brightness_start(step):
+                        wait.discard(step)
+                        if wait or self.brightness_ctl is None:
+                            return False
+                        self.brightness_ctl.start(new_boot)
                         qs = getattr(self, "quick_settings", None)
                         if qs is not None and hasattr(qs, "on_brightness"):
                             qs.on_brightness()
                         sf = getattr(self, "settings_frame", None)
                         if sf is not None and hasattr(sf, "sync_brightness_ui"):
                             sf.sync_brightness_ui()
+                        return False
 
                     self.brightness_ctl.detect_async(
-                        done_cb=_on_brightness_detected,
+                        done_cb=lambda _method: _brightness_start("detect"),
                         persist_reset=True,
                     )
+                    if new_boot:
+                        GLib.timeout_add(1500, _brightness_start, "home")
             except Exception:
                 log_exception(*sys.exc_info())
                 self.brightness_ctl = None
@@ -3294,7 +3310,8 @@ class Launcher(Gtk.Application):
         sw_open = bool(getattr(self, "app_switcher", None) and self.app_switcher.is_visible())
         qs_open = bool(getattr(self, "quick_settings", None) and self.quick_settings.is_visible())
         try:
-            pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify)
+            pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify,
+                                                asking=bool(getattr(getattr(self, "nav", None), "question_open", False)))
         except OSError:
             pass
         if getattr(self, "android_header", None) is not None:
@@ -3309,6 +3326,8 @@ class Launcher(Gtk.Application):
         self._osk_visible = vis
         pth_event_log.log_event("osk", "visible", reason, visible=vis)
         pth_ds.notify_osk_visible(vis)
+        if getattr(self, "fullscreen_edge", None) is not None:
+            self.fullscreen_edge.sync()
         self._schedule_layout_check("osk_visible", 160)
 
     def _watch_osk_dbus(self):

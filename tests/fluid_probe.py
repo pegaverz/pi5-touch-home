@@ -302,7 +302,7 @@ def main():
     results["sequences"].append(
         capture_sequence(
             "05_fs_exit", args.out,
-            lambda: subprocess.run(["python3", "/opt/pi5-touch-home/nav.py", "edge-bottom"], timeout=10).returncode,
+            lambda: subprocess.run(["python3", "/opt/pi5-touch-home/nav.py", "edge-mouse"], timeout=10).returncode,
             duration_s=2.4,
         )
     )

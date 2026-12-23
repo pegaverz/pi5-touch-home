@@ -8,12 +8,39 @@ A root segéd (bash) tesztjei Linuxon a rendszer bash-ével, Windowson a Git Bas
 futnak; ha egyik sincs, kihagyódnak (skip).
 """
 import ast
+import atexit
 import os
 import re
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
+
+
+
+def _isolate_home():
+    """A tesztek saját, ideiglenes HOME és XDG_RUNTIME_DIR mappát kapnak.
+
+    A napló, a hibanapló és a beállítások útvonala a HOME-ból jön, a futó billentyűzet és sáv
+    jelzőfájljai az XDG_RUNTIME_DIR-ben vannak: így a Pi-n futtatott teszt nem ír a valódi
+    eseménynaplóba, és nem szól a futó felületnek. A projekt moduljai importkor olvassák,
+    ezért minden tesztfájl ezt a modult tölti be elsőként.
+    """
+    if os.name == "nt" or os.environ.get("PTH_UNIT_HOME"):
+        return
+    real = os.path.expanduser("~")
+    os.environ.setdefault("PYTHONUSERBASE", site.getuserbase())
+    if os.path.isfile(os.path.join(real, ".gitconfig")):
+        os.environ.setdefault("GIT_CONFIG_GLOBAL", os.path.join(real, ".gitconfig"))
+    tmp = tempfile.mkdtemp(prefix="pth-unit-home-")
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    run = os.path.join(tmp, "run")
+    os.makedirs(run, mode=0o700)
+    os.environ.update(HOME=tmp, XDG_RUNTIME_DIR=run, PTH_UNIT_HOME=tmp)
+
+
+_isolate_home()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))

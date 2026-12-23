@@ -151,7 +151,7 @@ class TestPalette(unittest.TestCase):
                                 self.assertIn("#custom-back { margin-left:", css)
                                 self.assertIn("#custom-quick { margin-right:", css)
         specs = design.waybar_icon_specs("dark", "teal")
-        self.assertEqual(len(specs), 8)
+        self.assertEqual(len(specs), 9)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
                 rendered = design.icon_svg(f.read(), color, 28)
@@ -182,7 +182,7 @@ class TestPalette(unittest.TestCase):
             self.assertEqual(c["custom/back"]["format"], "\u200b")
             self.assertEqual(c["custom/home"]["format"], "\u200b")
             self.assertNotIn("exec", c["custom/home"])
-            for wmod in ("custom/switcher", "custom/close", "custom/quick"):
+            for wmod in ("custom/switcher", "custom/kb", "custom/close", "custom/quick"):
                 self.assertTrue(c[wmod]["exec"].startswith("trap '' USR1; exec "))
                 self.assertEqual(c[wmod]["restart-interval"], 1)
 

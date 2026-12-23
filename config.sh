@@ -283,6 +283,8 @@ install -m 644 "$SRC/src/app_icons.py" "$APP/app_icons.py"
 install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
+install -m 644 "$SRC/src/bar_touch.py" "$APP/bar_touch.py"
+install -m 644 "$SRC/src/close_question.py" "$APP/close_question.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
 install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
@@ -324,6 +326,8 @@ install -m 644 "$SRC/src/app_update.py" "$APP/app_update.py"
 install -m 755 "$SRC/src/keyclick.py" "$APP/keyclick.py"
 install -m 644 "$SRC/src/keyclick_feedback.py" "$APP/keyclick_feedback.py"
 install -m 755 "$SRC/src/osk_proxy.py" "$APP/osk_proxy.py"
+install -m 755 "$SRC/src/osk_layout.py" "$APP/osk_layout.py"
+install -m 644 "$SRC/src/squeekboard-hu.yaml" "$APP/squeekboard-hu.yaml"
 install -m 755 "$SRC/src/vnc_guard.py" "$APP/vnc_guard.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
@@ -646,7 +650,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
     *labwc*)
         _pth_cache="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pi5-touch-home/chromium-cache"
         mkdir -p "$_pth_cache" 2>/dev/null || true
-        CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=hu --accept-lang=hu-HU,hu --password-store=basic --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --touch-events=enabled --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-remote-extensions --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading --disable-features=SessionRestoreInfobar --hide-crash-restore-bubble --disk-cache-dir=$_pth_cache --disk-cache-size=134217728"
+        CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=hu --accept-lang=hu-HU,hu --password-store=basic --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --touch-events=enabled --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-remote-extensions --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,OverlayScrollbar --disable-features=SessionRestoreInfobar --hide-crash-restore-bubble --disk-cache-dir=$_pth_cache --disk-cache-size=134217728"
         if [ -r "$HOME/.chromium-browser.init" ]; then
             . "$HOME/.chromium-browser.init"
         fi
@@ -683,10 +687,11 @@ fi
 # Képernyő-billentyűzet ki/be (dokk gomb)
 put_file "$APP/osk-toggle.sh" 755 <<'EOF'
 #!/bin/bash
-python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
-if python3 -c 'import sys; sys.path.insert(0,"/opt/pi5-touch-home"); import osk_proxy; sys.exit(0 if osk_proxy.send_osk_ctl("toggle") else 1)' 2>/dev/null; then
+# A lenyomás idejével együtt szól: az osk_proxy ebből tudja, hogy koppintás, hosszú nyomás vagy húzás lett-e belőle
+if python3 -c 'import sys; sys.path.insert(0,"/opt/pi5-touch-home"); import bar_touch, osk_proxy; sys.exit(0 if osk_proxy.send_osk_ctl("toggle", at=bar_touch.process_start()) else 1)' 2>/dev/null; then
     exit 0
 fi
+python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
 B="busctl --user"
 if $B get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null | grep -q true; then
     V=false
@@ -730,10 +735,18 @@ except Exception:
 fi
 W="${W:-1280}"
 H="${H:-720}"
-exec lisgd -d "$DEV" -w "$W" -h "$H" \
-    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back --source gesture-left" \
-    -g "1,DU,B,*,R,python3 /opt/pi5-touch-home/nav.py edge-bottom" \
-    -g "1,UD,T,*,R,python3 /opt/pi5-touch-home/nav.py edge-top"
+# A lisgd szélsávja mindig 50 egység: 720 egység magas képpel minden felbontáson ugyanakkora (kb. 13 mm)
+W=$((W * 720 / H)); H=720
+N="python3 /opt/pi5-touch-home/nav.py"
+# -t: legkisebb út (kb. 19 mm), -m: legfeljebb ennyi ezredmásodperc (a lassú húzás is számít), -r: ennyi
+# fokos eltérés fér bele. Alulról a ferde húzás is a Kezdőlap. Az & miatt a parancs nem tartja fel a figyelőt.
+exec lisgd -d "$DEV" -w "$W" -h "$H" -t 70 -m 2000 -r 23 \
+    -g "1,LR,L,*,R,$N back --source gesture-left &" \
+    -g "1,RL,R,*,R,$N back --source gesture-right &" \
+    -g "1,DU,B,*,R,$N edge-bottom &" \
+    -g "1,DLUR,B,*,R,$N edge-bottom &" \
+    -g "1,DRUL,B,*,R,$N edge-bottom &" \
+    -g "1,UD,T,*,R,$N edge-top &"
 EOF
 
 # ---------------------------------------------------------------------
@@ -880,9 +893,25 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   <mouse>
     <doubleClickTime>500</doubleClickTime>
     <default />
+    <!-- Csak a párbeszédablak mozgatható: az appot a képernyő felső szélétől lehúzott ujj a
+         fejlécénél fogva elrántaná a helyéről (teljes méretben, billentyűzet fölött, osztott nézetben is) -->
     <context name="Title">
       <mousebind button="Left" action="Drag">
-        <action name="Move" />
+        <action name="If">
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
+          <then><action name="Move" /></then>
+          <else><action name="None" /></else>
+        </action>
       </mousebind>
       <mousebind button="Left" action="DoubleClick">
         <action name="If">
@@ -1088,7 +1117,8 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "custom/switcher": { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch switcher",
                        "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py switcher" },
-  "custom/kb":       { "format": "\u200b", "tooltip": false, "tooltip-format": "Billentyűzet",
+  "custom/kb":       { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch kb",
+                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
   "custom/close":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch close",
                        "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
@@ -1162,7 +1192,8 @@ current=uint32 0
 text-scaling-factor=1.25
 
 [sm/puri/Squeekboard]
-scale-in-horizontal-screen-orientation=0.62
+scale-in-horizontal-screen-orientation=1.0
+scale-in-vertical-screen-orientation=0.668
 EOF
 dconf update
 chmod 644 /etc/dconf/db/local 2>/dev/null || true
@@ -1314,6 +1345,29 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable pi5-touch-home-clock-guard.service >/dev/null 2>&1
+
+# Leálláskor a monitor elhalványul, bárhonnan indul a leállás (frissítés, biztonsági mód, SSH).
+# Az egység a rendszer futása alatt végig aktív; az ExecStop a leállás legelején, a fájlrendszerek
+# leválasztása előtt fut. Legfeljebb 3 mp, utána SIGKILL, és a leállás megy tovább.
+cat > /etc/systemd/system/pi5-touch-home-display-dim.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: a kijelzo elhalvanyitasa leallaskor
+RequiresMountsFor=/opt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=-/opt/pi5-touch-home/pi5-touch-home-root display-dim
+TimeoutStopSec=3
+KillSignal=SIGKILL
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now pi5-touch-home-display-dim.service >/dev/null 2>&1 ||
+    warn "pi5-touch-home-display-dim.service nem engedélyezhető"
 
 # SSH: indításkor (az sshd előtt) a lejárt párosítás lezárása (a transient időzítő
 # újraindításkor elvész), és a PermitRootLogin no drop-in megléte.
