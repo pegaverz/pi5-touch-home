@@ -1413,6 +1413,7 @@ def check_edge_glow(out_dir, sw, sh, only=None):
             if not _is_android_app_installed(yt):
                 skip("[szelfeny] YouTube nincs telepítve")
                 return
+            was_open = yt in android.get_open_packages()
             open_from_launcher("szelfeny", yt, "YouTube", max_s=14.0)
             time.sleep(4.0)
             if not _fullscreen_video(touch):
@@ -1421,7 +1422,8 @@ def check_edge_glow(out_dir, sw, sh, only=None):
             _green("youtube", "left", 300, 340, "YouTube teljes képernyőn")
             time.sleep(1.5)
             check(not any(w.get("fullscreen") for w in open_app_windows()), "[szelfeny] YouTube: a húzás kilépett a teljes képernyőből")
-            android.close_app(yt, keep_hidden=True)
+            if not was_open:
+                android.close_app(yt, keep_hidden=True)
     finally:
         touch.close()
         _launcher_activate("home")
@@ -1594,23 +1596,24 @@ def main(argv):
     ap.add_argument("--dim-only", action="store_true",
                     help="Csak a leállítás előtti elhalványulás (a nyitott appokat nem zárja be)")
     ap.add_argument("--glow-only", nargs="*", metavar="LÉPÉS", default=None,
-                    help="Csak a szélhúzás fénye: beallitasok kezdolap chromium youtube (üresen mind)")
+                    help="Csak a szélhúzás fénye: beallitasok kezdolap chromium youtube (üresen mind); a nyitott appokat lerakja, "
+                         "de nem zárja be")
     args = ap.parse_args(argv[1:])
     if args.dim_only:
         if args.out:
             os.makedirs(args.out, exist_ok=True)
         _run_step("halvanyul", lambda: check_shutdown_dim(args.out, *android.window_dimensions()[:2]))
         return _print_summary()
-    opened = open_app_windows()
-    if opened and not args.close_open:
-        print(f"Nyitott appok: {[w.get('app_id') for w in opened]}. A teszt bezárná ezeket; "
-              "kérdezd meg a gazdát, utána: --close-open", file=sys.stderr)
-        return 3
     if args.glow_only is not None:
         if args.out:
             os.makedirs(args.out, exist_ok=True)
         _run_step("szelfeny", lambda: check_edge_glow(args.out, *android.window_dimensions()[:2], only=args.glow_only))
         return _print_summary()
+    opened = open_app_windows()
+    if opened and not args.close_open:
+        print(f"Nyitott appok: {[w.get('app_id') for w in opened]}. A teszt bezárná ezeket; "
+              "kérdezd meg a gazdát, utána: --close-open", file=sys.stderr)
+        return 3
     return run_smoke(out_dir=args.out, kb_only=args.kb_only)
 
 
