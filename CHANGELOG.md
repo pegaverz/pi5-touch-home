@@ -8,12 +8,13 @@
 - **Egyszerűbb bezárás:** nyitott billentyűzetnél a Vissza gomb csak azt zárja be, az oldal és az app marad. Az alsó sáv billentyűzet-gombja ilyenkor X, és szintén bezárja.
 - **Nem zárod be véletlenül az appot:** az app X gombja eltűnik a sávból, amíg a billentyűzet nyitva van, és utána is csak fél másodperc múlva jön vissza.
 - **Osztott nézet:** a billentyűzet elrejtése után az az ablak marad aktív, amelyikbe írtál.
+- **Kezdőlap nyitott billentyűzetnél:** az app utána teljes magassággal jön vissza, és kilépéskor nem villan be az ikonja.
 
 ### Navigáció
 - **Vissza Androidban:** egyet lép az appon belül, és csak az app főoldaláról visz a Kezdőlapra. Az app közben nem villan vissza.
 - **Alulról felhúzás:** mindig a Kezdőlap, teljes képernyős videóból is egyetlen húzással.
 - **Bal vagy jobb szélről behúzás:** Vissza. A böngészőben a saját nyilas húzása lép: balról vissza, jobbról előre.
-- **Felülről lehúzás:** csak a teljes képernyőből lép ki.
+- **Felülről lehúzás:** csak a teljes képernyőből lép ki. Az app ablaka a fejlécénél fogva már nem húzható el a helyéről.
 - **Üres Appváltó:** az utolsó app bezárása után magától becsukódik.
 
 ---
