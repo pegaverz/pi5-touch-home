@@ -12,7 +12,7 @@
 
 ### Navigáció
 - **Vissza Androidban:** egyet lép az appon belül, és csak az app főoldaláról visz a Kezdőlapra. Az app közben nem villan vissza.
-- **Alulról felhúzás:** mindig a Kezdőlap, teljes képernyős videóból is egyetlen húzással.
+- **Alulról felhúzás:** mindig a Kezdőlap, teljes képernyős videóból is egyetlen húzással. Az alsó sáv gombjáról is indíthatod, a gomb nem sül el.
 - **Bal vagy jobb szélről behúzás:** Vissza. A böngészőben a saját nyilas húzása lép: balról vissza, jobbról előre.
 - **Felülről lehúzás:** csak a teljes képernyőből lép ki. Az app ablaka a fejlécénél fogva már nem húzható el a helyéről.
 - **Üres Appváltó:** az utolsó app bezárása után magától becsukódik.

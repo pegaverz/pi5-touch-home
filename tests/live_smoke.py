@@ -40,6 +40,7 @@ import nav  # noqa: E402
 import osk_layout  # noqa: E402
 import settings  # noqa: E402
 import toplevels  # noqa: E402
+import waybar_nav  # noqa: E402
 
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 RESULTS = []
@@ -1101,6 +1102,77 @@ def check_touch_nav(out_dir, sw, sh, dock_h, bar_h):
             android.close_app(pkg, keep_hidden=True)
 
 
+def check_bar_swipe(sw, sh, dock_h):
+    """Az alsó sáv mind a hat gombjáról indított felhúzás csak a Kezdőlapra visz, a gomb nem sül el; a koppintás él."""
+    import touch_inject
+    if (sw, sh) != (1280, 720):
+        skip(f"[bar-swipe] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[bar-swipe] {e}")
+        return
+    align = design.nav_align_mode(settings.load())
+    xs = {"left": (47, 125, 203, 1077, 1155, 1233), "right": (1077, 1155, 1233, 203, 125, 47)}.get(
+        align, (562, 640, 718, 1077, 1155, 1233))
+    pos = dict(zip(("Vissza", "Kezdőlap", "Appváltó", "X", "billentyűzet", "Gyorsbeállítások"), xs, strict=True))
+    y, app = sh - dock_h // 2, "org.gnome.Calculator"
+
+    def _win():
+        return next((w for w in toplevels.list_windows() if w.get("app_id") == app), None)
+
+    def _clicks(t0):
+        return [(r.get("d") or {}).get("btn") for r in event_log.read_events(
+            start_dt=datetime.datetime.fromtimestamp(t0).astimezone(), limit=200)
+            if r.get("cat") == "bar" and r.get("ev") == "click"]
+
+    def _panels():
+        st = waybar_nav.read_launcher_state()
+        return bool(st.get("switcher_open") or st.get("qs_open") or _osk_shown())
+
+    def _front():
+        toplevels.activate_window(_win())
+        time.sleep(0.9)
+
+    try:
+        subprocess.Popen(["gnome-calculator"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        for _ in range(40):
+            time.sleep(0.2)
+            if _win():
+                break
+        else:
+            bad("[bar-swipe] a Számológép nem indult el")
+            return
+        for name, x in pos.items():
+            for y0, where in ((y, ""), (sh - dock_h + 3, " fölső széléről")):
+                _front()
+                t0 = time.time()
+                touch.swipe(x, y0, x + 8, sh - 300, 0.15)
+                time.sleep(0.9)
+                w, clicks = _win(), _clicks(t0)
+                check(w is not None and w.get("minimized") and not _panels() and not clicks,
+                      f"[bar-swipe] felhúzás: {name} gomb{where}: csak a Kezdőlap jön "
+                      f"(ablak={'nincs' if w is None else 'lerakva' if w.get('minimized') else 'elöl'}, gomb={clicks})")
+        # Koppintás kis remegéssel: a gomb működik, és nem késik érezhetően
+        _front()
+        t0 = time.monotonic()
+        touch.down(pos["X"], y)
+        time.sleep(0.05)
+        touch.move(pos["X"] + 8, y - 8)
+        time.sleep(0.05)
+        touch.up()
+        while _win() is not None and time.monotonic() - t0 < 3.0:
+            time.sleep(0.01)
+        took = time.monotonic() - t0
+        check(_win() is None and took < 0.6, f"[bar-swipe] remegő koppintás az X-en: az app bezárul ({took * 1000:.0f} ms)")
+    finally:
+        touch.close()
+        if _win() is not None:
+            toplevels.close_window(_win())
+
+
 def check_apps_swipe_unblocked():
     """Ellenőrzi a valódi, elindult Launcher példányon, hogy alaphelyzetben az
     apps_swipe._is_blocked() False (még az embedded=True, visible=True ask_modal mellett is)."""
@@ -1183,6 +1255,8 @@ def run_smoke(out_dir=None, kb_only=False):
 
     # Vissza és szélmozdulatok valódi érintéssel
     _run_step("touch-nav", lambda: check_touch_nav(out_dir, sw, sh, dock_h, bar_h))
+
+    _run_step("bar-swipe", lambda: check_bar_swipe(sw, sh, dock_h))
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
