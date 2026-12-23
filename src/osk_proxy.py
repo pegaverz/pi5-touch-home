@@ -403,7 +403,7 @@ def write_osk_state(shown, kb_h=0, is_open=None, closed_at=0.0):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"shown": bool(shown), "kb_h": max(0, int(kb_h or 0)), "pid": os.getpid(),
                        "open": bool(shown if is_open is None else is_open),
-                       "closed_at": round(float(closed_at), 3)}, f)
+                       "closed_at": float(closed_at)}, f)
         os.chmod(tmp, 0o600)
         os.replace(tmp, p)
         return True

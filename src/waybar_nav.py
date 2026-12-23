@@ -175,7 +175,8 @@ def app_x_wait(osk, now=None):
         return None
     now = time.monotonic() if now is None else now
     left = float(osk.get("closed_at") or 0.0) + APP_X_RETURN_S - now
-    return left if 0.0 < left <= APP_X_RETURN_S else 0.0
+    # A pár ezredmásodperccel „jövőbeli” zárás is friss; a jóval későbbi (hibás) érték nem számít
+    return min(left, APP_X_RETURN_S) if 0.0 < left < APP_X_RETURN_S + 1.0 else 0.0
 
 
 def notify_watchers():

@@ -119,6 +119,18 @@ class BarTest(RuntimeCase):
         self.assertEqual(self._payloads(), ("inactive", "visible"))
         self.assertEqual(waybar_nav.module_payload("close", {}, [], None)["class"], "hidden")
 
+    def test_wait_right_at_the_closing(self):
+        def wait(closed_at, now=100.0):
+            return waybar_nav.app_x_wait({"open": False, "closed_at": closed_at}, now)
+        self.assertEqual(wait(100.0), waybar_nav.APP_X_RETURN_S)
+        self.assertEqual(wait(100.0004), waybar_nav.APP_X_RETURN_S, "kerekítés miatt sem jön vissza azonnal")
+        self.assertAlmostEqual(wait(99.8), 0.3)
+        self.assertEqual((wait(99.5), wait(0.0), wait(5000.0)), (0.0, 0.0, 0.0))
+        self.assertIsNone(waybar_nav.app_x_wait({"open": True}))
+        t = time.monotonic()
+        osk_proxy.write_osk_state(False, closed_at=t)
+        self.assertEqual(waybar_nav.read_osk_state()["closed_at"], t, "a kiírás nem kerekít")
+
     def test_layout_switch_keeps_the_x(self):
         bar = osk_proxy.BarState()
         self.assertTrue(bar.update(True, 10.0))
