@@ -803,8 +803,8 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     time.sleep(1.5)
     check_step("03-fs-fejlec-gomb", out_dir, expect_size=(sw, sh), expect_fs=True, expect_max=False)
 
-    # 4. Kilépés alulról felhúzással (nav.py edge-bottom) → vissza fix ablakmódba
-    nav.edge_gesture("bottom")
+    # 4. Kilépés felülről lehúzással (nav.py edge-top) → vissza fix ablakmódba
+    nav.edge_gesture("top")
     time.sleep(1.2)
     check_step(
         "04-fs-ki-edge", out_dir,

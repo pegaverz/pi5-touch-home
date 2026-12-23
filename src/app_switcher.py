@@ -702,6 +702,7 @@ class AppSwitcher:
             css_classes=["ds-switcher-scroll", "is-cards"],
         )
         self.scroll.set_kinetic_scrolling(True)
+        self.scroll.get_hadjustment().connect("value-changed", lambda *_a: pth_ds.note_h_drag())
 
         # Belső központosító keret: 1–2 kártyánál középre igazít, 3+-nál balról indul és görgethető
         self.row_wrap = Gtk.Box(

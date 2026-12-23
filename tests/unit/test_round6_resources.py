@@ -410,6 +410,7 @@ class TestRound6KO7DoShutdown(unittest.TestCase):
         watch._cli = types.SimpleNamespace(close_conn=lambda: closed.append(True))
         watch._active = False
         watch.win = None
+        watch.side_wins = []
         watch._supported = False
         with mock.patch.object(
             pth_fullscreen_edge,

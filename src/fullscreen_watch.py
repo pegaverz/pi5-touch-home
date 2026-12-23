@@ -248,6 +248,18 @@ def note_manual_exit(st):
     return new
 
 
+def leave_for_home(win, state=None):
+    """Alulról húzás / Ház gomb teljes képernyőből: az új állapot, és kell-e Vissza az appnak.
+
+    Visszahozáskor az app normál ablakban jöjjön: az ablak teljes képernyőjét a hívó veszi le, az
+    app sajátjából (pl. YouTube-videó) pedig egy Android-Vissza léptet ki."""
+    new = dict(state if state is not None else read_state())
+    is_android = pth_toplevels.is_android_app_id((win or {}).get("app_id"))
+    need_back = bool(is_android and new.get("auto") and new.get("android_fs") is True)
+    new.update({"auto": False, "suppressed": False, "manual": False})
+    return new, need_back
+
+
 class _Stream:
     """A root segéd `waydroid-fswatch` folyamata (sorokat ad: fs=1 / fs=0 / fs=? / frozen)."""
 

@@ -732,10 +732,18 @@ except Exception:
 fi
 W="${W:-1280}"
 H="${H:-720}"
-exec lisgd -d "$DEV" -w "$W" -h "$H" \
-    -g "1,LR,L,*,R,python3 /opt/pi5-touch-home/nav.py back --source gesture-left" \
-    -g "1,DU,B,*,R,python3 /opt/pi5-touch-home/nav.py edge-bottom" \
-    -g "1,UD,T,*,R,python3 /opt/pi5-touch-home/nav.py edge-top"
+# A lisgd szélsávja mindig 50 egység: 720 egység magas képpel minden felbontáson ugyanakkora (kb. 13 mm)
+W=$((W * 720 / H)); H=720
+N="python3 /opt/pi5-touch-home/nav.py"
+# -t: legkisebb út (kb. 19 mm), -m: legfeljebb ennyi ezredmásodperc (a lassú húzás is számít), -r: ennyi
+# fokos eltérés fér bele. Alulról a ferde húzás is a Kezdőlap. Az & miatt a parancs nem tartja fel a figyelőt.
+exec lisgd -d "$DEV" -w "$W" -h "$H" -t 70 -m 2000 -r 23 \
+    -g "1,LR,L,*,R,$N back --source gesture-left &" \
+    -g "1,RL,R,*,R,$N back --source gesture-right &" \
+    -g "1,DU,B,*,R,$N edge-bottom &" \
+    -g "1,DLUR,B,*,R,$N edge-bottom &" \
+    -g "1,DRUL,B,*,R,$N edge-bottom &" \
+    -g "1,UD,T,*,R,$N edge-top &"
 EOF
 
 # ---------------------------------------------------------------------

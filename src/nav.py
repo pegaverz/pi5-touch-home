@@ -9,8 +9,9 @@ Escape, egyéb ablakok: Alt+Left).
 
 Ha a saját képernyő-billentyűzet nyitva van, a Vissza csak azt zárja be.
 
-Teljes képernyőben (sáv és fejléc nélkül) a Vissza és a felső / alsó szélről húzás
-előbb a teljes képernyőből lép ki (nav.py back | edge-top | edge-bottom).
+Szélmozdulatok (lisgd): bal és jobb szélről be = Vissza (Chromiumban nem, ott a böngésző saját
+húzása lép), alulról fel = mindig Kezdőlap (edge-bottom), felülről le = csak a teljes képernyőből
+lép ki (edge-top).
 """
 import os
 import subprocess
@@ -241,17 +242,14 @@ def close_active(source="waybar"):
     return 0
 
 
-def edge_gesture(edge, wtype_bin=None):
-    """Felső / alsó szélről húzás: teljes képernyőben kilépés belőle, különben a régi
-    működés (felső: Escape, alsó: Kezdőlap)."""
+def edge_gesture(edge):
+    """Alulról húzás: mindig a Kezdőlap (a launcher a teljes képernyőből is kilépteti az appot).
+    Felülről húzás és az alsó szélre vitt egér (`mouse`): csak kilépés a teljes képernyőből."""
+    if edge == "bottom":
+        return go_home(source="gesture-bottom")
     _log_ev("gesture", "swipe", edge=edge)
     win = active_fullscreen_window()
-    if win is not None:
-        return exit_fullscreen(win)
-    wt = wtype_bin or WTYPE
-    if edge == "top":
-        return _run_cmd([wt, "-k", "Escape"], timeout=2.0)
-    return _run_cmd([wt, "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
+    return exit_fullscreen(win) if win is not None else 0
 
 
 def _android_window_visible():
@@ -290,11 +288,14 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     """Kontextusfüggő Vissza művelet az aktív ablak alapján.
 
     Nyitott saját billentyűzet → csak az csukódik be, az app és az oldal marad;
+    teljes képernyő → csak abból lép ki; szélről húzás Chromiumban → semmi, ott a böngésző lép;
     Android ablak → waydroid-back (a Kezdőlap csak akkor jön, ha az app biztosan kilépett);
     Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
     (tartalék: Escape); más app → Alt+Left.
     """
-    if str(source).startswith("gesture"):
+    is_gesture = str(source).startswith("gesture")
+    back_action = "nav-back-edge" if is_gesture else "nav-back"
+    if is_gesture:
         _log_ev("gesture", "swipe", dir=source, action="back")
     elif source:
         _log_ev("bar", "click", btn="back", source=source)
@@ -305,7 +306,7 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
         try:
             lst = pth_waybar_nav.read_launcher_state()
             if lst.get("qs_open") or lst.get("switcher_open"):
-                if pth_waybar_nav._activate_launcher_action("nav-back") == 0:
+                if pth_waybar_nav._activate_launcher_action(back_action) == 0:
                     return 0
                 if lst.get("qs_open") and pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
                     return 0
@@ -346,6 +347,8 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
             exit_fullscreen(fs_win, mark_suppressed=False)
             return rc
         return exit_fullscreen(fs_win, mark_suppressed=True)
+    if is_gesture and pth_toplevels is not None and pth_toplevels.is_browser_app_id(app_id):
+        return 0
     if is_android_app_id(app_id):
         pkg_before = ""
         if pth_android is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
@@ -365,7 +368,7 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     wt = wtype_bin or WTYPE
     if st == "empty" or app_id == LAUNCHER_APP_ID:
         if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None and wtype_bin is None:
-            if pth_waybar_nav._activate_launcher_action("nav-back") == 0:
+            if pth_waybar_nav._activate_launcher_action(back_action) == 0:
                 return 0
         return _run_cmd([wt, "-k", "Escape"], timeout=2.0)
     return _run_cmd([wt, "-M", "alt", "-k", "Left", "-m", "alt"], timeout=2.0)
@@ -390,7 +393,7 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "back":
         from_kb = "--from-keybind" in argv[2:]
         src = _extract_source(argv[2:], "keybind" if from_kb else "waybar")
-        if src == "gesture-left" and _gesture_to_frame():
+        if src.startswith("gesture") and _gesture_to_frame():
             return 0
         return go_back(from_keybind=from_kb, source=src)
     if len(argv) >= 2 and argv[1] == "home":
@@ -403,11 +406,11 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "close":
         src = _extract_source(argv[2:], "waybar")
         return close_active(source=src)
-    if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom"):
+    if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom", "edge-mouse"):
         if _gesture_to_frame():
             return 0
         return edge_gesture(argv[1].split("-", 1)[1])
-    print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom", file=sys.stderr)
+    print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom | edge-mouse", file=sys.stderr)
     return 64
 
 

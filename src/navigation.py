@@ -21,6 +21,7 @@ Szabályok (docs/DESIGN.md):
 import copy
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -28,6 +29,7 @@ import time
 import android as pth_android
 import app_exit as pth_app_exit
 import event_log as pth_event_log
+import fullscreen_watch as pth_fs
 import toplevels as pth_toplevels
 import window_pairs as pth_pairs
 import window_thumbs as pth_thumbs
@@ -36,8 +38,10 @@ try:
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import GLib  # noqa: E402
+    import ds as pth_ds  # noqa: E402
 except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     GLib = None
+    pth_ds = None
 
 
 ORIGIN_PAGES = ("home", "apps", "settings")
@@ -1122,12 +1126,17 @@ class NavigationController:
 
         active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
 
+        fs_wins = [w for w in (wins or ()) if w.get("fullscreen") and not w.get("minimized")]
+
         def _hide_home():
+            fs_back = self._forget_fullscreen(fs_wins)
             if active_pair is not None:
                 act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
                 pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
                 pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             pth_toplevels.minimize_all_app_windows()
+            if fs_wins:
+                threading.Thread(target=self._finish_fullscreen_exit, args=(fs_wins, fs_back), daemon=True).start()
 
         self._run_with_exit_cover(
             fg,
@@ -1141,6 +1150,30 @@ class NavigationController:
             on_done=self._focus_launcher_window,
         )
         self.persist_state()
+
+    @staticmethod
+    def _forget_fullscreen(fs_wins):
+        """A lerakás ELŐTT: a figyelő ne vigye vissza teljes képernyőre az appot. Igaz, ha Vissza is kell."""
+        need_back = False
+        for w in fs_wins:
+            if pth_toplevels.is_android_app_id(w.get("app_id")):
+                st, need_back = pth_fs.leave_for_home(w)
+                pth_fs.write_state(st)
+        return need_back
+
+    @staticmethod
+    def _finish_fullscreen_exit(fs_wins, need_back):
+        """A már lerakott ablakok kilépése a teljes képernyőből: a felhasználó ebből nem lát semmit."""
+        for w in fs_wins:
+            pth_toplevels.set_window_fullscreen(w, on=False)
+        if need_back:
+            try:
+                subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+                    ["sudo", "-n", pth_toplevels.ROOT_HELPER, "waydroid-back"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=16.0,
+                )
+            except (OSError, subprocess.SubprocessError) as e:
+                pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_finish_fullscreen_exit", err=str(e))
 
     def show_page(self, page, path="", push=True, reason="ui", preserve_scroll=False, scroll_y=None):
         if page == "home" and push:
@@ -1576,6 +1609,13 @@ class NavigationController:
     def return_to_origin_for(self, app_key, reason="app_back_root"):
         """Visszafelé kompatibilis név: mindig a Kezdőlapra tér vissza."""
         self.return_home_for(app_key, reason=reason)
+
+    def handle_edge_back(self):
+        """Szélről behúzás a launcher felületén: ha az ujj épp egy csúszkát vagy a kártyasort húzta, az marad."""
+        if pth_ds is not None and pth_ds.h_drag_recent():
+            self.state._log("back_ignored", reason="h_drag")
+            return False
+        return self.handle_launcher_back(reason="gesture")
 
     def handle_launcher_back(self, reason="back"):
         cur = self.app.stack.get_visible_child_name() if hasattr(self.app, "stack") else "home"

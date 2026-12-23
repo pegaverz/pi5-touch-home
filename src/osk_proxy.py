@@ -62,10 +62,6 @@ CSD_SHADOW_TOL = 160
 # Az elrejtő gomb után ennyi ideig a billentyűzet helye még elnyeli az érintést: az ujj második,
 # akaratlan koppintása különben az alatta lévő ablakot tenné aktívvá (osztott nézetben a másikat)
 HIDE_GUARD_S = 0.4
-# Nyitott billentyűzetnél a bal szélen ekkora láthatatlan csík veszi át az érintést (a kijelző
-# szélességének része): a Vissza kézmozdulatot a lisgd így is látja, a Chromium viszont nem, így
-# a saját húzós visszalépése nem viszi el az oldalt a billentyűzet bezárása helyett
-EDGE_GUARD_SHARE = 1 / 64
 TOGGLE_GUARD_S = 0.5     # a sáv X-ének dupla koppintása: a második érintés ne nyissa újra
 RELOAD_HOLD_S = 4.0      # kiosztásváltáskor legfeljebb eddig számít nyitottnak az újrainduló billentyűzet
 VARIANT_HOLD_S = 0.6     # a sáv billentyűzet-gombjának ennyi nyomva tartása vált a két kiosztás között
@@ -113,6 +109,7 @@ IM_EV_DONE = 5
 
 ANCHOR_BOTTOM_LR = 14  # BOTTOM(2) | LEFT(4) | RIGHT(8)
 ANCHOR_TOP_LEFT = 5     # TOP(1) | LEFT(4)
+ANCHOR_TOP_RIGHT = 9    # TOP(1) | RIGHT(8)
 LAYER_TOP = 2
 
 # zwp_virtual_keyboard_v1 opkódok (elrejtő gomb szűréséhez)
@@ -924,8 +921,8 @@ class AnimClient:
         self.ls_id = None
         self.configured = False
         self.swallow = False
-        self.guard_size = None   # a bal szél érintéselnyelő csíkja: (szélesség, magasság)
-        self.guard_ids = None    # (surface, layer_surface, pool, buffer)
+        self.guard_size = None   # a két szél érintéselnyelő csíkja: (szélesség, magasság)
+        self.guard_ids = None    # (pool, buffer, ((surface, layer_surface) balra, jobbra))
         self.pending_vis_h = None
         self.pending_on_mapped = None
         self.src_frame = None
@@ -1068,16 +1065,19 @@ class AnimClient:
                 on_mapped()
 
     def set_edge_guard(self, size):
-        """Átlátszó, érintéselnyelő csík a bal szélen, felülről `size` = (szélesség, magasság); None: nincs."""
+        """Átlátszó, érintéselnyelő csík a két szélen, felülről `size` = (szélesség, magasság); None: nincs.
+
+        Nyitott billentyűzetnél a Chromium saját húzós lépése így nem viszi el az oldalt."""
         if size == self.guard_size or not self.sock:
             return
         if not self.layer_shell_id or not self.shm_id or not self.compositor_id:
             return
         try:
             if self.guard_ids is not None:
-                surf, ls, pool, buf = self.guard_ids
+                pool, buf, sides = self.guard_ids
                 self.guard_ids = self.guard_size = None
-                _send_wl(self.sock, wl_msg(ls, LAYER_SURFACE_DESTROY) + wl_msg(surf, WL_SURFACE_DESTROY)
+                _send_wl(self.sock, b"".join(wl_msg(ls, LAYER_SURFACE_DESTROY) + wl_msg(surf, WL_SURFACE_DESTROY)
+                                             for surf, ls in sides)
                          + wl_msg(buf, WL_BUFFER_DESTROY) + wl_msg(pool, WL_SHM_POOL_DESTROY))
             if size is None:
                 return
@@ -1085,25 +1085,29 @@ class AnimClient:
             fd = _create_memfd(w * h * 4)        # csupa nulla: teljesen átlátszó
             try:
                 # A kompozitor az azonosítókat a felhasználás sorrendjében, növekvően várja
-                pool, buf, surf, ls = (self._alloc() for _ in range(4))
+                pool, buf, *side_ids = (self._alloc() for _ in range(6))
                 _send_wl(self.sock, wl_msg(self.shm_id, WL_SHM_CREATE_POOL, struct.pack("<Ii", pool, w * h * 4)), [fd])
             finally:
                 os.close(fd)
-            _send_wl(self.sock, wl_msg(pool, WL_SHM_POOL_CREATE_BUFFER, struct.pack("<IiIIII", buf, 0, w, h, w * 4, 0))
-                     + wl_msg(self.compositor_id, WL_COMPOSITOR_CREATE_SURFACE, struct.pack("<I", surf))
-                     + wl_msg(self.layer_shell_id, LAYER_SHELL_GET_LAYER_SURFACE,
-                              struct.pack("<IIII", ls, surf, 0, LAYER_TOP) + wl_str("pth-osk-edge"))
-                     + wl_msg(ls, LAYER_SURFACE_SET_SIZE, struct.pack("<II", w, h))
-                     + wl_msg(ls, LAYER_SURFACE_SET_ANCHOR, struct.pack("<I", ANCHOR_TOP_LEFT))
-                     + wl_msg(ls, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", -1))
-                     + wl_msg(ls, LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, struct.pack("<I", 0))
-                     + wl_msg(surf, WL_SURFACE_COMMIT))
-            self.guard_ids, self.guard_size = (surf, ls, pool, buf), size
+            sides = (tuple(side_ids[:2]), tuple(side_ids[2:]))
+            pkt = wl_msg(pool, WL_SHM_POOL_CREATE_BUFFER, struct.pack("<IiIIII", buf, 0, w, h, w * 4, 0))
+            for (surf, ls), anchor in zip(sides, (ANCHOR_TOP_LEFT, ANCHOR_TOP_RIGHT), strict=True):
+                pkt += (wl_msg(self.compositor_id, WL_COMPOSITOR_CREATE_SURFACE, struct.pack("<I", surf))
+                        + wl_msg(self.layer_shell_id, LAYER_SHELL_GET_LAYER_SURFACE,
+                                 struct.pack("<IIII", ls, surf, 0, LAYER_TOP) + wl_str("pth-osk-edge"))
+                        + wl_msg(ls, LAYER_SURFACE_SET_SIZE, struct.pack("<II", w, h))
+                        + wl_msg(ls, LAYER_SURFACE_SET_ANCHOR, struct.pack("<I", anchor))
+                        + wl_msg(ls, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", -1))
+                        + wl_msg(ls, LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, struct.pack("<I", 0))
+                        + wl_msg(surf, WL_SURFACE_COMMIT))
+            _send_wl(self.sock, pkt)
+            self.guard_ids, self.guard_size = (pool, buf, sides), size
         except OSError:
             self._disconnect()
 
-    def _on_guard_configure(self, serial):
-        surf, ls, _pool, buf = self.guard_ids
+    def _on_guard_configure(self, ls, serial):
+        _pool, buf, sides = self.guard_ids
+        surf = next(s for s, side_ls in sides if side_ls == ls)
         w, h = self.guard_size
         _send_wl(self.sock, wl_msg(ls, LAYER_SURFACE_ACK_CONFIGURE, struct.pack("<I", serial))
                  + wl_msg(surf, WL_SURFACE_ATTACH, struct.pack("<Iii", buf, 0, 0))
@@ -1239,8 +1243,9 @@ class AnimClient:
                         cb = self.pending_on_mapped
                         self.pending_on_mapped = None
                         self._commit_frame(self.pending_vis_h, on_mapped=cb)
-                elif self.guard_ids is not None and oid == self.guard_ids[1] and op == LAYER_SURFACE_EV_CONFIGURE:
-                    self._on_guard_configure(struct.unpack_from("<I", pkt, 8)[0])
+                elif (self.guard_ids is not None and op == LAYER_SURFACE_EV_CONFIGURE
+                      and any(oid == ls for _s, ls in self.guard_ids[2])):
+                    self._on_guard_configure(oid, struct.unpack_from("<I", pkt, 8)[0])
                 elif oid in self.sync_cbs and op == 0:
                     cb = self.sync_cbs.pop(oid)
                     if callable(cb):
@@ -2225,9 +2230,9 @@ def _dbus_show_when_ready(timeout_s=RELOAD_HOLD_S):
 
 
 def edge_guard_size(sw, sh, bar_h, kb_h):
-    """A bal szél csíkja a kijelző tetejétől a billentyűzetig (a gombjait nem takarja)."""
+    """A két szélső csík a kijelző tetejétől a billentyűzetig ér (a gombjait nem takarja)."""
     h = int(sh) - int(bar_h) - int(kb_h)
-    return (max(8, round(sw * EDGE_GUARD_SHARE)), h) if kb_h > 0 and h > 0 else None
+    return (pth_toplevels.edge_guard_width(sw), h) if kb_h > 0 and h > 0 else None
 
 
 class BarState:

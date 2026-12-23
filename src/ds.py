@@ -679,6 +679,20 @@ class Progress:
 
 
 # ------------------------------------------------------------------ főzőlap-csúszka
+H_DRAG_HOLD_S = 0.8     # a kézmozdulat-figyelő ennyin belül szól az ujj felemelése után
+_h_drag_ts = -1e9
+
+
+def note_h_drag():
+    """Az ujj most vízszintesen húz valamit (csúszka, kártyasor): a szélmozdulat ne lépjen vissza."""
+    global _h_drag_ts
+    _h_drag_ts = time.monotonic()
+
+
+def h_drag_recent(now=None):
+    return (time.monotonic() if now is None else now) - _h_drag_ts < H_DRAG_HOLD_S
+
+
 class Level:
     """Szegmenses csúszka, mint egy indukciós főzőlap teljesítményskálája: minden
     fokozat egy szegmens, a világítók a beállított szintig érnek, az aktuális magasabb.
@@ -710,9 +724,14 @@ class Level:
         drag = Gtk.GestureDrag()
         drag.connect("drag-begin", lambda *_a: self._drag_state(True))
         drag.connect("drag-update", self._drag)
-        drag.connect("drag-end", lambda *_a: self._drag_state(False))
+        drag.connect("drag-end", self._drag_end)
         drag.connect("cancel", lambda *_a: self._drag_state(False))
         self.widget.add_controller(drag)
+
+    def _drag_end(self, _g, dx, dy):
+        if abs(dx) > abs(dy):
+            note_h_drag()
+        self._drag_state(False)
 
     def _drag_state(self, active):
         if self.on_drag_state is not None:

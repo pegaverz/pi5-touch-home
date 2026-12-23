@@ -17,6 +17,9 @@ import subprocess
 import time
 
 LAUNCHER_APP_ID = "io.pi5touchhome.Launcher"
+# A szélső, láthatatlan érintéselnyelő csíkok szélessége (a kijelző szélességének része): a Chromium saját
+# húzós lépése nem látja a szélről indított mozdulatot, a közvetlenül a kijelzőt olvasó lisgd viszont igen
+EDGE_GUARD_SHARE = 1 / 64
 IGNORED_TITLES = {"Kezdőképernyő", "Appváltó", "Gyorsbeállítások"}
 
 STATE_MAXIMIZED = 0
@@ -36,6 +39,16 @@ def is_ignored_window(app_id, title=""):
     if not aid and ttl in IGNORED_TITLES:
         return True
     return False
+
+
+def is_browser_app_id(app_id):
+    """Chromium-ablak vagy webapp: ezekben a szélről húzás a Chromium saját vissza / előre lépése."""
+    aid = str(app_id or "").strip().lower()
+    return aid.startswith(("chromium", "chrome-", "google-chrome"))
+
+
+def edge_guard_width(sw):
+    return max(8, round(int(sw) * EDGE_GUARD_SHARE))
 
 
 def is_android_app_id(app_id):

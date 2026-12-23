@@ -156,7 +156,7 @@ class BarTest(RuntimeCase):
 
     @unittest.skipIf(os.name == "nt", "a Wayland-kapcsolat csak Linuxon")
     def test_edge_guard_on_the_wire(self):
-        """A bal széli csík a kapcsolaton: felül a billentyűzetig ér, és bontás után újra felkerül."""
+        """A két szélső csík a kapcsolaton: felül a billentyűzetig ér, és bontás után újra felkerül."""
         import socket
         import struct
         self.assertEqual(osk_proxy.edge_guard_size(1280, 720, 56, 240), (20, 424))
@@ -168,24 +168,30 @@ class BarTest(RuntimeCase):
         self.assertIsNone(an.guard_size, "kapcsolat nélkül később újra próbálja")
         an.sock, an.compositor_id, an.shm_id, an.layer_shell_id, an.next_id = a, 3, 4, 5, 10
         an.set_edge_guard((20, 424))
-        surf, ls, pool, buf = an.guard_ids
-        self.assertEqual((pool, buf, surf, ls), (10, 11, 12, 13), "a kompozitor növekvő sorrendet vár")
+        pool, buf, sides = an.guard_ids
+        self.assertEqual((pool, buf, sides), (10, 11, ((12, 13), (14, 15))), "a kompozitor növekvő sorrendet vár")
 
         def sent():
             data, fds = osk_proxy._recv_wl(b)
             for fd in fds:
                 os.close(fd)
-            return [(o, op) for o, op, _p in osk_proxy.iter_wl_messages(data)[0]]
+            msgs = osk_proxy.iter_wl_messages(data)[0]
+            anchors.extend(struct.unpack_from("<I", p, 8)[0] for o, op, p in msgs
+                           if o in (13, 15) and op == osk_proxy.LAYER_SURFACE_SET_ANCHOR)
+            return [(o, op) for o, op, _p in msgs]
+        anchors = []
         first = sent()
         self.assertEqual(first[0], (4, osk_proxy.WL_SHM_CREATE_POOL))
         if len(first) == 1:
             first += sent()
-        self.assertEqual(first[-1], (surf, osk_proxy.WL_SURFACE_COMMIT))
-        b.sendall(osk_proxy.wl_msg(ls, osk_proxy.LAYER_SURFACE_EV_CONFIGURE, struct.pack("<III", 7, 20, 424)))
-        self.assertTrue(an.pump(1.0))
-        self.assertIn((surf, osk_proxy.WL_SURFACE_ATTACH), sent())
+        self.assertEqual(anchors, [osk_proxy.ANCHOR_TOP_LEFT, osk_proxy.ANCHOR_TOP_RIGHT])
+        for surf, ls in sides:
+            self.assertIn((surf, osk_proxy.WL_SURFACE_COMMIT), first)
+            b.sendall(osk_proxy.wl_msg(ls, osk_proxy.LAYER_SURFACE_EV_CONFIGURE, struct.pack("<III", 7, 20, 424)))
+            self.assertTrue(an.pump(1.0))
+            self.assertIn((surf, osk_proxy.WL_SURFACE_ATTACH), sent())
         an.set_edge_guard(None)
-        self.assertEqual({o for o, _op in sent()}, {surf, ls, pool, buf})
+        self.assertEqual({o for o, _op in sent()}, {pool, buf, 12, 13, 14, 15})
         self.assertIsNone(an.guard_ids)
         an.set_edge_guard((20, 424))
         an._disconnect()

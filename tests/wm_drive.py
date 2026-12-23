@@ -245,13 +245,13 @@ def main():
     img = shot("linux-fs-utan")
     check(not near(img.getpixel((W // 2, H - 3)), lin), "kilépés után az alsó sáv újra látszik")
 
-    # 7b. Ugyanez az alsó szélről felhúzással
+    # 7b. Ugyanez az alsó szélre vitt egérrel
     tap(slot_x(W, 5), BAR_Y)
     wait_for(lambda ws: ws[LINUX_ID].get("fullscreen"))
-    subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "edge-bottom"], check=False,
+    subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "edge-mouse"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     ws = wait_for(lambda ws: not ws[LINUX_ID].get("fullscreen"))
-    check(not ws[LINUX_ID].get("fullscreen"), "alsó szélről felhúzás: kilép a teljes képernyőből")
+    check(not ws[LINUX_ID].get("fullscreen"), "alsó szélre vitt egér: kilép a teljes képernyőből")
 
     # 7c. Linux / Chromium F11: az app maga kéri a teljes képernyőt (nincs rá labwc kötés)
     # (A wtype minden híváskor új virtuális billentyűzetet hoz létre; az első leütés a
@@ -437,10 +437,10 @@ def main():
     img = shot("android-fs")
     check(near(img.getpixel((W // 2, 2)), andr) and near(img.getpixel((W // 2, H - 3)), andr),
           "Android teljes képernyő: se fejléc, se alsó sáv")
-    subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "edge-bottom"], check=False,
+    subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "edge-mouse"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     ws = wait_for(lambda ws: not ws[ANDROID_ID].get("fullscreen"))
-    check(not ws[ANDROID_ID].get("fullscreen"), "Android: alsó szélről felhúzás kilép a teljes képernyőből")
+    check(not ws[ANDROID_ID].get("fullscreen"), "Android: alsó szélre vitt egér kilép a teljes képernyőből")
     time.sleep(0.3)
     shot("android-fs-utan")
 
