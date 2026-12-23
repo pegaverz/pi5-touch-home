@@ -3,6 +3,7 @@ import os
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 import _helpers
 import codec_heal
@@ -89,6 +90,17 @@ class HealTest(unittest.TestCase):
 
     def test_pid_limit_fits_32_bit_locks(self):
         self.assertIn("echo 65535 > /proc/sys/kernel/pid_max", waydroid_input.PID_LIMIT_CMD)
+        calls = []
+
+        def run(cmd, _t):
+            calls.append(cmd)
+            return (0, "4321") if cmd[0] == "lxc-info" else (0, "")
+        with mock.patch.object(waydroid_input, "_run", run):
+            self.assertTrue(waydroid_input.limit_pids())
+        # A konténer névterébe lép be: a gép saját korlátját nem írja át
+        self.assertEqual(calls[1][:4], ["nsenter", "-t", "4321", "-p"])
+        with mock.patch.object(waydroid_input, "_run", lambda *_: (1, "")):
+            self.assertFalse(waydroid_input.limit_pids())
         with open(_helpers.ROOT_HELPER, encoding="utf-8") as f:
             self.assertIn("WAYDROID_PID_MAX=65535\n", f.read())
 

@@ -35,6 +35,16 @@ MARKER = b"__PTH_OK__"
 # A figyelés lekérdezései gyorsan fogyasztják az Android folyamatszámait; 65535 fölött a 32 bites
 # médiafolyamatok beragadnak (lásd android_pid_limit a root segédben)
 PID_LIMIT_CMD = "echo 65535 > /proc/sys/kernel/pid_max"
+
+
+def limit_pids():
+    """A konténer folyamat-névterének korlátja (belül a /proc/sys csak olvasható, ezért kívülről)."""
+    rc, pid = _run(["lxc-info", "-P", LXC_DIR, "-n", LXC_NAME, "-pH"], 2.0)
+    if rc != 0 or not pid.isdigit():
+        return False
+    return _run(["nsenter", "-t", pid, "-p", "--", "/bin/sh", "-c", PID_LIMIT_CMD], 2.0)[0] == 0
+
+
 # Teljes képernyő figyelés: sűrűbb lekérdezés csak amíg előtérbeli Android-app figyelője kapcsolódik
 FS_POLL_S = 0.25
 FS_QUERY_TIMEOUT_S = 2.0
@@ -167,7 +177,7 @@ def direct_keyevent(code):
 
 def _spawn_shell(attach_argv=None):
     argv = attach_argv or _attach_cmd(["/system/bin/sh"])
-    proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+    return subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         argv,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -175,12 +185,6 @@ def _spawn_shell(attach_argv=None):
         bufsize=0,
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
     )
-    if attach_argv is None:
-        try:
-            proc.stdin.write(PID_LIMIT_CMD.encode() + b"\n")
-        except OSError:
-            pass
-    return proc
 
 
 def _run_in_shell(proc, command, timeout):
@@ -480,6 +484,8 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
         signal.signal(signal.SIGTERM, _on_sig)
         signal.signal(signal.SIGINT, _on_sig)
 
+    if real:
+        limit_pids()
     proc = _spawn_shell(attach_argv)
     last_req = time.monotonic()
     last_check = last_req

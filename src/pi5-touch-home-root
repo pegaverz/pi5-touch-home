@@ -752,12 +752,16 @@ android_boot_completed() {
 
 # A 32 bites Android-folyamatok (videódekóder, hang, mediaserver) zárja 16 biten tárolja a tulajdonos
 # szál számát: 65535 fölötti számnál a szál önmagára vár, és onnantól egyetlen videó sem indul el.
-# A számláló a konténer saját névterében fut, ezért belülről kell korlátozni (6.14 előtti kernelen a
-# gépé is ez lesz); a már futó, magasabb számú folyamatokat nem érinti.
+# A számláló a konténer saját névterében fut, ezért oda belépve kell korlátozni (a konténerben a
+# /proc/sys csak olvasható; 6.14 előtti kernelen a gép korlátja is ez lesz). A már futó, magasabb
+# számú folyamatokat nem érinti.
 WAYDROID_PID_MAX=65535
 android_pid_limit() {
-    wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/sh -c \
-        "echo $WAYDROID_PID_MAX > /proc/sys/kernel/pid_max" >/dev/null 2>&1 || true
+    local init
+    init="$(timeout -k 1 5 lxc-info -P "$WAYDROID_LXC_DIR" -n waydroid -pH 9>&- 2>/dev/null | head -n1)"
+    [[ "$init" =~ ^[1-9][0-9]*$ ]] || return 0
+    timeout -k 1 5 nsenter -t "$init" -p -- /bin/sh -c \
+        "echo $WAYDROID_PID_MAX > /proc/sys/kernel/pid_max" >/dev/null 2>&1 9>&- || true
 }
 
 android_playing() {
