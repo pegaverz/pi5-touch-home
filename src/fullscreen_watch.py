@@ -43,6 +43,7 @@ RETRY_S = 5.0           # a figyelés újraindítása előtt (pl. alvó Android,
 RETRY_BACKOFF_STEPS = (1.0, 2.0, 5.0, 15.0, 30.0)
 FS_PREPARE_WAIT_S = 0.0
 MODE_CHANGE_COOLDOWN_S = 0.0   # fix 1280×720 mellett nincs átméretezés-utórezgés
+DEAD_WINDOW_S = 1.0
 SELF_ACTION_COOLDOWN_S = 0.45  # rövid visszapattanás-gátló saját enter/exit után
 VERIFY_S = 1.0                 # ennyivel egy esemény után: app és ablak állapotának összevetése
 VERIFY_BLOCKED_RETRY_S = 0.3   # zár alatt ennyivel később újra
@@ -506,6 +507,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
     verify_at = None        # az esedékes egyeztetés ideje (eseményenként legfeljebb egy)
     verify_tries = 0
     self_action_until = 0.0
+    dead_at = None          # a kettős Android-ablak régebbijének bezárási ideje
+    dead_done = set()
     st = read_state(st_path)
     st.update({"auto": False, "android_fs": None, "pkg": "", "ime_top": 0})
     write_state(st, st_path)
@@ -603,13 +606,23 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
         while not getattr(cli, "finished", False) and not stop:
             front = _android_front(cli)
             now = _clock()
+            dead = [i for i in pth_toplevels.dead_android_ids(cli.snapshot()) if i not in dead_done]
+            if not dead:
+                dead_at = None
+            elif dead_at is None:
+                dead_at = now + DEAD_WINDOW_S      # az új ablak előbb rajzoljon
+            elif now >= dead_at:
+                dead_at = None
+                for wid in dead:
+                    dead_done.add(wid)
+                    cli.close_surface(wid)
+                log(f"régi, halott Android-ablak bezárva: {len(dead)}")
+                continue
             if front is not None and not stream.alive() and now >= retry_at:
                 if stream.start():
                     start_failures = 0
                     reconcile_pending = True
                     log("figyelés indul: " + str(front.get("app_id")))
-                    if healer is not None:
-                        healer.on_front(str(front.get("app_id") or "").partition(".")[2])
                 else:
                     start_failures += 1
                     delay = next_retry_delay(start_failures)
@@ -646,6 +659,9 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                 timeout = PENDING_POLL_S
             elif front is not None and not stream.alive():
                 timeout = max(0.2, retry_at - now)
+            if dead_at is not None:
+                left = max(0.02, dead_at - now)
+                timeout = left if timeout is None else min(timeout, left)
             if verify_at is not None:
                 left = max(0.02, verify_at - now)
                 timeout = left if timeout is None else min(timeout, left)
@@ -669,10 +685,10 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                     retry_at = _clock() + RETRY_S
                     continue
                 for ln in lines:
-                    codec_pkg = pth_codec.parse_codec_line(ln)
-                    if codec_pkg is not None:
+                    codec = pth_codec.parse_codec_line(ln)
+                    if codec is not None:
                         if healer is not None:
-                            healer.on_error(codec_pkg)
+                            healer.on_event(*codec)
                         continue
                     val, sz_val, pkg_val = parse_event_ex(ln)
                     if val == "frozen":

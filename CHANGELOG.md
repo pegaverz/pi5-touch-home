@@ -7,7 +7,8 @@
 - **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
 
 ### Android
-- **A YouTube magától helyrejön, ha csak tölt:** ha a videó dekódere elakad, a rendszer pár másodperc alatt újraindítja, és ha ez nem elég, újranyitja a YouTube-ot. Az Android újraindítása előtt mindig kérdez.
+- **A YouTube nem akad el töltésnél:** kb. 40 perc Android-használat után a videó helyén végtelenül forgott a karika, és csak az Android újraindítása segített. Az ok megszűnt.
+- **Ha egy videó mégis elakad, magától helyrejön:** a rendszer pár másodperc alatt újraindítja az Android videó- és hangkezelését, és ha ez nem elég, újranyitja a YouTube-ot. Az Android újraindítása előtt mindig kérdez.
 - **Egy appnak egy ablaka van:** bezárás és újranyitás után nem marad hátra a régi, nem reagáló ablak.
 
 ### Kijelző

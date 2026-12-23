@@ -44,7 +44,7 @@
 #   pi5-touch-home-root android-library-probe [USER] Csatolt Könyvtár írás-ellenőrzése 1023:1023-ként
 #   pi5-touch-home-root android-app-enable PKG [U]   Letiltott Android app visszakapcsolása (pm enable)
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
-#   pi5-touch-home-root waydroid-media-state [diag]  Android-lejátszók állapota: „csomag állapot pozíció” soronként
+#   pi5-touch-home-root waydroid-media-state [diag]  Android-lejátszók csomagja, állapota és pozíciója (címek nélkül)
 #   pi5-touch-home-root waydroid-media-restart       Az Android videó- és hangfolyamatainak újraindítása
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
@@ -1677,17 +1677,11 @@ esac
     fi
 
     if [ "$act" = "close-only" ]; then
-        # A feladatot is törli: a puszta force-stop után a Waydroid nyitva hagyta a halott ablakot,
-        # és az újranyitott app mellett több ablak maradt ugyanabból az appból
         android_attach_sh "
 PKG='$pkg'
 case \"\$PKG\" in
     ''|none|Waydroid|android|com.android.systemui|com.android.launcher*|org.lineageos.trebuchet) ;;
-    *)
-        TASKS=\"\$(dumpsys activity recents 2>/dev/null | sed -n \"s/.*Recent #[0-9]*: Task{[0-9a-f]* #\([0-9]*\) .*A=[0-9]*:\$PKG[ }].*/\1/p\")\"
-        am force-stop \"\$PKG\" >/dev/null 2>&1 || true
-        for t in \$TASKS; do am stack remove \"\$t\" >/dev/null 2>&1 || true; done
-        ;;
+    *) am force-stop \"\$PKG\" >/dev/null 2>&1 || true ;;
 esac
 " >/dev/null 2>&1 || true
         return 0
@@ -3677,14 +3671,7 @@ am stack list 2>/dev/null | grep -oE "taskId=[0-9]+: [^ ]+|visible=[a-z]+"
         exit 0
     fi
     # shellcheck disable=SC2016  # az Android shellben fut
-    android_attach_sh '
-dumpsys media_session 2>/dev/null | awk "
-/^ *package=/ { sub(/.*package=/, \"\"); p = \$1 }
-/state=PlaybackState/ {
-    s = \$0; sub(/.*[{]state=/, \"\", s); sub(/[^0-9].*/, \"\", s)
-    q = \$0; sub(/.*, position=/, \"\", q); sub(/[^0-9].*/, \"\", q)
-    if (p != \"\") print p, s, q
-}"'
+    android_attach_sh 'dumpsys media_session 2>/dev/null | grep -oE "package=[^ ]+|state=PlaybackState [{]state=[0-9]+, position=[0-9]+"'
     ;;
 waydroid-media-restart)
     # Csak a videót és a hangot kiszolgáló 32 bites folyamatok állnak le; az init azonnal újraindítja

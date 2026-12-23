@@ -8,6 +8,7 @@ from unittest import mock
 import _helpers
 import codec_heal
 import fullscreen_watch
+import toplevels
 import waydroid_input
 
 YT = codec_heal.YOUTUBE
@@ -26,6 +27,7 @@ class Sim:
             restart_fn=lambda: (self.calls.append("media"), restart_ok)[1],
             reopen_fn=lambda p: (self.calls.append("reopen"), reopen_ok)[1],
             ask_fn=lambda: self.calls.append("ask"),
+            bytes_fn=lambda: 0, net_fn=lambda: True,
             log_fn=lambda ev, **kv: self.events.append((ev, kv)),
             clock=lambda: self.t, sleep=self._sleep)
 
@@ -72,21 +74,16 @@ class HealTest(unittest.TestCase):
         self.assertEqual(s2.h.run(YT), "left")
         self.assertEqual((s.calls, s2.calls), (["media"], ["media"]))
 
-    def test_leaving_app_stays_suspect_until_it_plays(self):
-        s = Sim(lambda t, s: {YT: BUF}, front="")
-        self.assertFalse(s.h.on_front(YT))      # nem volt hiba: nincs vizsgálat
-        self.assertEqual(s.h.run(YT), "ok")
-        self.assertIn(YT, s.h.suspects)
-        # Visszatéréskor hibasor nélkül, de csak hosszabb töltés után lép közbe
-        s.front, s.script = YT, lambda t, s: {YT: PLAY if "media" in s.calls else BUF}
-        t0 = s.t
-        self.assertEqual(s.h.run(YT, codec_heal.SUSPECT_SAMPLES, codec_heal.SUSPECT_WATCH_S), "healed_media")
-        self.assertGreaterEqual(s.t - t0, codec_heal.SUSPECT_SAMPLES - 1)
-        self.assertEqual(s.h.suspects, set())
-        s.h.suspects.add(YT)
-        s.script = lambda t, s: {YT: PLAY}
-        self.assertEqual(s.h.run(YT), "ok")
-        self.assertEqual(s.h.suspects, set())
+    def test_silent_stall_needs_quiet_network_with_internet(self):
+        def sim(rate, net=True):
+            s = Sim(lambda t, s: {YT: PLAY if "media" in s.calls else BUF})
+            s.h.bytes_fn = (lambda: None) if rate is None else (lambda: int(s.t * rate))
+            s.h.net_fn = lambda: net
+            return s.h.run(YT, "stall")
+        self.assertEqual(sim(1000), "healed_media")
+        self.assertEqual(sim(200_000), "ok")        # lassú, de élő letöltés
+        self.assertEqual(sim(0, net=False), "ok")   # nincs internet
+        self.assertEqual(sim(None), "ok")
 
     def test_pid_limit_fits_32_bit_locks(self):
         self.assertIn("echo 65535 > /proc/sys/kernel/pid_max", waydroid_input.PID_LIMIT_CMD)
@@ -125,19 +122,33 @@ class HealTest(unittest.TestCase):
     def test_one_heal_at_a_time(self):
         s = Sim(lambda t, s: {})
         s.h._busy.acquire()
-        self.assertFalse(s.h.on_error(YT))
-        self.assertFalse(s.h.on_error(""))
+        self.assertFalse(s.h.on_event("stall", YT))
+        self.assertFalse(s.h.on_event("stall", ""))
 
 
 class ParseTest(unittest.TestCase):
     def test_codec_line(self):
-        self.assertEqual(codec_heal.parse_codec_line(b"codec=timeout pkg=com.google.android.youtube"), YT)
+        self.assertEqual(codec_heal.parse_codec_line(b"codec=timeout pkg=com.google.android.youtube"), ("timeout", YT))
+        self.assertEqual(codec_heal.parse_codec_line("codec=stall pkg=a.b"), ("stall", "a.b"))
         self.assertIsNone(codec_heal.parse_codec_line(b"fs=1 sz=1280x720"))
         self.assertIsNone(codec_heal.parse_codec_line(b""))
 
     def test_media_state(self):
-        self.assertEqual(codec_heal.parse_media_state(f"{YT} 6 0\n{YT} 3 5\nrossz\ncom.x.y 2 100\n"),
-                         {YT: (3, 5), "com.x.y": (2, 100)})
+        def row(pkg, st, pos):
+            return f"package={pkg}\nstate=PlaybackState {{state={st}, position={pos}\n"
+        txt = row(YT, 6, 0) + row(YT, 3, 5) + row(YT, 2, 9) + "rossz\n" + row("com.x.y", 2, 100)
+        self.assertEqual(waydroid_input.parse_media_state(txt.encode()), {YT: (3, 5), "com.x.y": (2, 100)})
+        self.assertEqual(waydroid_input.parse_media_state("state=PlaybackState {state=6, position=1"), {})
+
+    def test_stall_watch(self):
+        w = waydroid_input.StallWatch()
+        feed = lambda st, t, pkg=YT: w.feed({YT: st}, pkg, t)  # noqa: E731
+        self.assertEqual([feed(BUF, t) for t in (0, 6, 11, 12, 15, 72)], [False, False, False, True, False, True])
+        self.assertFalse(feed((6, 500), 73))        # halad: újra számol
+        self.assertFalse(feed(PLAY, 80))
+        self.assertFalse(feed((6, 500), 86))
+        self.assertFalse(feed((6, 500), 99, pkg="com.android.chrome"))
+        self.assertFalse(w.feed({}, "", 200))
 
     def test_codec_hit(self):
         out = "1766524786.765 com.google.android.youtube\n"
@@ -170,9 +181,43 @@ class WatcherTest(unittest.TestCase):
                 cli=_FakeCli([yt]), stop_flag=stop, st_path=st_p, select_fn=select_fn, clock_fn=lambda: tick[0],
                 stream=_FakeStream([[f"fs=0 pkg={YT}".encode()], [f"codec=timeout pkg={YT}".encode()]]),
                 blocked_fn=lambda *_: False, enter_fn=lambda *_: True, exit_fn=lambda *_: True,
-                healer=types.SimpleNamespace(on_error=seen.append, on_front=lambda _p: False))
+                healer=types.SimpleNamespace(on_event=lambda *a: seen.append(a)))
             self.assertIs(fullscreen_watch.read_state(st_p)["android_fs"], False)
-        self.assertEqual(seen, [YT])
+        self.assertEqual(seen, [("timeout", YT)])
+
+
+class DeadWindowTest(unittest.TestCase):
+    def test_only_older_window_of_same_app_is_dead(self):
+        ch = "waydroid.com.android.chrome"
+        wins = [{"id": 7, "app_id": f"waydroid.{YT}", "seq": 5}, {"id": 2, "app_id": ch, "seq": 1},
+                {"id": 3, "app_id": f"waydroid.{YT}", "seq": 0}, {"id": 4, "app_id": f"waydroid.{YT}", "seq": 3},
+                {"id": 8, "app_id": "chromium", "seq": 6}, {"id": 9, "app_id": "chromium", "seq": 7},
+                {"id": 10, "app_id": "waydroid", "seq": 8}, {"id": 11, "app_id": "waydroid", "seq": 9}]
+        self.assertEqual(toplevels.dead_android_ids(wins), [3, 4])
+        self.assertEqual(toplevels.dead_android_ids([]), [])
+
+    def test_watcher_closes_dead_window_once_after_settle(self):
+        from test_round16c_fixed_display import _FakeCli, _FakeStream
+        yt = {"app_id": f"waydroid.{YT}", "minimized": False, "fullscreen": False}
+        closed, stop, t = [], [], [0.0]
+
+        class Cli(_FakeCli):
+            def snapshot(self):
+                return [dict(yt, id=2, seq=2, active=True), dict(yt, id=1, seq=1, active=False)]
+
+            def close_surface(self, wid):
+                closed.append((wid, t[0] >= fullscreen_watch.DEAD_WINDOW_S))
+
+        def select_fn(_f, _w, _x, _t):
+            t[0] += 0.4
+            if t[0] > 4:
+                stop.append(1)
+            return [], [], []
+        with tempfile.TemporaryDirectory() as d:
+            fullscreen_watch.run(cli=Cli([yt]), stop_flag=stop, st_path=os.path.join(d, "f.json"),
+                                 select_fn=select_fn, clock_fn=lambda: t[0], stream=_FakeStream([]),
+                                 blocked_fn=lambda *_: False)
+        self.assertEqual(closed, [(1, True)])
 
 
 class RootHelperTest(unittest.TestCase):

@@ -6,14 +6,14 @@ elbukik (`Codec reported err … TIMED_OUT … FLUSHING`), utána egyetlen vide�
 újranyitása sem segít. A 28. körben megtalált okot (65535 fölötti folyamatszám a 32 bites
 médiafolyamatokban) a root segéd `android_pid_limit` függvénye előzi meg; ez a modul a maradék eset.
 
-A hibasort a waydroid_input.py démonja veszi észre (csak elöl lévő Android-app mellett fut), és a
-fullscreen_watch.py adja ide. A gyógyítás a legkisebb beavatkozással kezd:
-  1. megerősítés: a lejátszó tényleg tölt-e (a jól működő lejátszáshoz nem nyúl);
+A bajt a waydroid_input.py démonja veszi észre (csak elöl lévő Android-app mellett fut): a dekóder
+hibasorából, vagy abból, hogy a lejátszó hosszan ugyanott áll és tölt. A fullscreen_watch.py adja ide.
+A gyógyítás a legkisebb beavatkozással kezd:
+  1. megerősítés: a lejátszó tényleg tölt-e (a jól működő lejátszáshoz nem nyúl), és ha nincs
+     hibasor, nem a hálózat lassú-e (jön-e még adat, van-e internet);
   2. az Android médiafolyamatainak újraindítása, az app új dekódert és hangkimenetet kap;
   3. ha ettől sem indul el, a YouTube bezárása és újranyitása ugyanott;
   4. ha ez sem elég, kérdés a gazdának az Android újraindításáról.
-Az első hiba után a következő videók már hibasor nélkül töltenek. Ha a gazda az első hibánál
-elment vagy megállította a videót, az app „gyanús” marad, és a visszatérésekor újra megnézzük.
 """
 import os
 import subprocess
@@ -21,43 +21,30 @@ import threading
 import time
 
 import event_log as pth_event_log
+from waydroid_input import MEDIA_BUFFERING as BUFFERING
+from waydroid_input import MEDIA_PLAYING as PLAYING
+from waydroid_input import parse_media_state
 
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
 YOUTUBE = "com.google.android.youtube"
-PLAYING, BUFFERING = 3, 6      # android.media.session.PlaybackState
+NET_TX = "/sys/class/net/waydroid0/statistics/tx_bytes"
 POLL_S = 1.0
 CONFIRM_SAMPLES = 3            # ennyi egymás utáni „tölt” kell az elakadáshoz
 CONFIRM_MAX_S = 8.0
 RESTART_WAIT_S = 12.0
 REOPEN_WAIT_S = 20.0
-SUSPECT_WATCH_S = 90.0         # visszatéréskor ennyi ideig várjuk, hogy videót indít-e
-SUSPECT_SAMPLES = 10           # hibasor nélkül hosszabb töltés kell az elakadáshoz
+QUIET_BPS = 20_000             # e fölött még jön a videó adata: lassú hálózat, nem elakadás
 BUDGET_WINDOW_S = 300.0
 BUDGET_MAX = 2
 
 
 def parse_codec_line(line):
-    """A démon „codec=timeout pkg=…” sorából a csomagnév; más sornál None."""
+    """A démon „codec=timeout|stall pkg=…” sora → (fajta, csomagnév); más sornál None."""
     raw = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line or "")
     parts = raw.split()
-    if not parts or parts[0] != "codec=timeout":
+    if not parts or parts[0] not in ("codec=timeout", "codec=stall"):
         return None
-    return next((p[4:] for p in parts[1:] if p.startswith("pkg=")), "")
-
-
-def parse_media_state(text):
-    """A root segéd „csomag állapot pozíció” sorai → {csomag: (állapot, pozíció)}.
-    Több munkamenetnél a szóló az erősebb."""
-    out = {}
-    for ln in str(text or "").splitlines():
-        p = ln.split()
-        try:
-            pkg, val = p[0], (int(p[1]), int(p[2]))
-        except (IndexError, ValueError):
-            continue
-        if pkg not in out or val[0] == PLAYING:
-            out[pkg] = val
-    return out
+    return parts[0][6:], next((p[4:] for p in parts[1:] if p.startswith("pkg=")), "")
 
 
 class Budget:
@@ -88,6 +75,20 @@ def media_state():
     return parse_media_state(out) if ok else {}
 
 
+def net_bytes():
+    """Az Androidba eddig érkezett bájtok (a híd felől nézve küldött); None, ha nem olvasható."""
+    try:
+        with open(NET_TX, encoding="ascii") as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return None
+
+
+def net_ok():
+    ok, out = _root("waydroid-net-check", timeout=15)
+    return ok and out.strip().startswith("ok")
+
+
 def restart_media():
     return _root("waydroid-media-restart")[0]
 
@@ -112,32 +113,26 @@ class Healer:
     """Egyszerre egy gyógyítás, saját szálon; `front_fn()` az elöl lévő Android-app csomagja."""
 
     def __init__(self, front_fn, state_fn=media_state, restart_fn=restart_media, reopen_fn=reopen_app,
-                 ask_fn=ask_restart, log_fn=None, clock=time.monotonic, sleep=time.sleep):
+                 ask_fn=ask_restart, bytes_fn=net_bytes, net_fn=net_ok, log_fn=None,
+                 clock=time.monotonic, sleep=time.sleep):
         self.front_fn, self.state_fn = front_fn, state_fn
         self.restart_fn, self.reopen_fn, self.ask_fn = restart_fn, reopen_fn, ask_fn
         self.log_fn = log_fn or (lambda ev, **kv: pth_event_log.log_event(
             "android", ev, "codec_heal", immediate=True, **kv))
+        self.bytes_fn, self.net_fn = bytes_fn, net_fn
         self.clock, self.sleep = clock, sleep
         self.budget = Budget()
         self.asks = Budget(limit=1)
-        self.suspects = set()
         self._busy = threading.Lock()
 
-    def on_front(self, pkg):
-        """Az app elöl van (figyelés indul): ha korábban hibázott, újra megnézzük."""
-        return pkg in self.suspects and self._start(pkg, SUSPECT_SAMPLES, SUSPECT_WATCH_S)
-
-    def on_error(self, pkg):
-        """Dekóderhiba érkezett; igaz, ha elindult a vizsgálata."""
-        return self._start(pkg, CONFIRM_SAMPLES, CONFIRM_MAX_S)
-
-    def _start(self, pkg, samples, max_s):
+    def on_event(self, kind, pkg):
+        """A démon jelzése; igaz, ha elindult a vizsgálata."""
         if not pkg or not self._busy.acquire(blocking=False):
             return False
 
         def work():
             try:
-                self.run(pkg, samples, max_s)
+                self.run(pkg, kind)
             except Exception as e:
                 self.log_fn("codec_heal_err", ok=False, pkg=pkg, err=str(e))
             finally:
@@ -148,22 +143,28 @@ class Healer:
     def _is_front(self, pkg):
         return self.front_fn() == pkg
 
-    def is_stuck(self, pkg, samples=CONFIRM_SAMPLES, max_s=CONFIRM_MAX_S):
-        """Csak akkor elakadás, ha az elöl lévő app végig tölt, és más app nem szól."""
-        end = self.clock() + max_s
-        run = 0
+    def is_stuck(self, pkg, kind="timeout"):
+        """Csak akkor elakadás, ha az elöl lévő app végig tölt, és más app nem szól. Hibasor nélkül
+        ("stall") az is kell, hogy már ne jöjjön adat, de legyen internet."""
+        end = self.clock() + CONFIRM_MAX_S
+        run, t0, b0 = 0, 0.0, None
         while self.clock() < end:
             if not self._is_front(pkg):
                 return False
             st = self.state_fn()
             if any(v[0] == PLAYING for v in st.values()):
-                self.suspects.discard(pkg)
                 return False
             run = run + 1 if st.get(pkg, (0, 0))[0] == BUFFERING else 0
-            if run >= samples:
-                return True
+            if run == 1:
+                t0, b0 = self.clock(), self.bytes_fn()
+            if run >= CONFIRM_SAMPLES:
+                return kind != "stall" or (self._net_quiet(t0, b0) and self.net_fn())
             self.sleep(POLL_S)
         return False
+
+    def _net_quiet(self, t0, b0):
+        b1, dt = self.bytes_fn(), self.clock() - t0
+        return b0 is not None and b1 is not None and dt > 0 and (b1 - b0) / dt < QUIET_BPS
 
     def _wait_playing(self, pkg, timeout_s):
         end = self.clock() + timeout_s
@@ -173,11 +174,10 @@ class Healer:
                 return True
         return False
 
-    def run(self, pkg, samples=CONFIRM_SAMPLES, max_s=CONFIRM_MAX_S):
+    def run(self, pkg, kind="timeout"):
         """Visszaad: "ok" | "healed_media" | "healed_reopen" | "left" | "budget" | "failed"."""
-        self.suspects.add(pkg)
-        if not self.is_stuck(pkg, samples, max_s):
-            self.log_fn("codec_ok", pkg=pkg, suspect=pkg in self.suspects)
+        if not self.is_stuck(pkg, kind):
+            self.log_fn("codec_ok", pkg=pkg, kind=kind)
             return "ok"
         t0 = self.clock()
         if not self.budget.take(t0):
@@ -185,7 +185,7 @@ class Healer:
             self._ask(pkg)
             return "budget"
         done = self.restart_fn()
-        self.log_fn("codec_heal", step="media", pkg=pkg, ok=bool(done))
+        self.log_fn("codec_heal", step="media", kind=kind, pkg=pkg, ok=bool(done))
         if done and self._wait_playing(pkg, RESTART_WAIT_S):
             return self._healed("healed_media", pkg, t0)
         # A gazda közben elmehetett vagy szüneteltethette: ilyenkor nem nyitjuk újra az appot
@@ -205,7 +205,6 @@ class Healer:
         return "failed"
 
     def _healed(self, result, pkg, t0):
-        self.suspects.discard(pkg)
         self.log_fn("codec_heal_end", pkg=pkg, result=result, s=round(self.clock() - t0, 1))
         return result
 

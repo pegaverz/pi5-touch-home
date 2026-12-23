@@ -52,6 +52,7 @@ TUNE_TIMEOUT = 75
 ROOT_LXC_TIMEOUT = 50
 _LAST_CLOSE_TS = 0.0
 _RECENT_CLOSE_RETRY_WINDOW_S = 4.0
+DEAD_WINDOW_SETTLE_S = 0.3   # force-stop után ennyi idő alatt tűnnek el az app rétegei
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
 # A Play Áruház, Google Play szolgáltatások (gms, gsf), WebView, Beállítások és Fájlok megmarad.
@@ -1438,10 +1439,10 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
     előtérbe magától, hanem a Waydroid ablakot lerakja, hogy a többi app a háttérben
     éljen tovább (Appváltóból bármikor visszahozható) és a felhasználó az originre térjen.
-    A Wayland-felületet SOHA nem zárja be erőszakkal (`wlrctl toplevel close`), mert
+    Élő app Wayland-felületét SOHA nem zárja be erőszakkal (`wlrctl toplevel close`), mert
     az `xdg_toplevel_handle_close` kiválthatja a `hwcomposer.waydroid.so` SIGSEGV-jét:
-    az utolsó app leállásakor a Waydroid maga zárja be a felületet; ha háttérben
-    maradt szellem `waydroid.<pkg>` felület látszik, azt a launcher szűri ki.
+    az utolsó app leállásakor a Waydroid maga zárja be a felületet. Ha más app nyitva marad, a
+    Waydroid ott hagyja a leállított app halott ablakát: azt a leállás után mi zárjuk be.
     """
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
@@ -1468,6 +1469,9 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
             try:
                 import toplevels as pth_toplevels
                 pth_toplevels.minimize_android_windows()
+                if rc == 0:
+                    time.sleep(DEAD_WINDOW_SETTLE_S)
+                    pth_toplevels.close_android_surfaces(pkg)
             except Exception as e:
                 pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
         else:
