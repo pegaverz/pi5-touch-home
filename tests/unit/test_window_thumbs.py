@@ -3,6 +3,8 @@ import os
 import tempfile
 import unittest
 
+import _helpers  # noqa: F401  # saját HOME a tesztnek
+
 import window_thumbs
 
 

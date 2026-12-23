@@ -12,6 +12,8 @@ import ast
 import pathlib
 import unittest
 
+import _helpers  # noqa: F401  # saját HOME a tesztnek
+
 SRC_DIR = pathlib.Path(__file__).resolve().parents[2] / "src"
 
 # Célosztályok: (fájlnév, osztálynév)
