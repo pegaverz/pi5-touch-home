@@ -37,6 +37,7 @@ import display  # noqa: E402
 import event_log  # noqa: E402
 import fullscreen_watch  # noqa: E402
 import nav  # noqa: E402
+import osk_layout  # noqa: E402
 import settings  # noqa: E402
 import toplevels  # noqa: E402
 
@@ -328,10 +329,10 @@ def _osk_shown():
 
 
 def osk_area_change(before, after, sw, sh, dock_h):
-    """A billentyűzet helyén (a sáv fölötti rész alsó fele) megváltozott képpontok aránya."""
+    """A billentyűzet helyén (a sáv fölött, a tényleges magasságában) megváltozott képpontok aránya."""
     pb, pa = before.load(), after.load()
     changed = tot = 0
-    for y in range(int(sh * 0.48), sh - dock_h - 4, 6):
+    for y in range(sh - dock_h - osk_layout.expected_height() + 6, sh - dock_h - 4, 6):
         for x in range(10, sw - 10, 10):
             tot += 1
             changed += any(abs(int(pb[x, y][c]) - int(pa[x, y][c])) > 10 for c in range(3))
@@ -527,7 +528,7 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         cw = next((w for w in ws if w.get("app_id") == cwin["app_id"] and not w.get("minimized")), None)
         if cw:
             sz = toplevels.query_toplevel_size(app_id=cw["app_id"], timeout=1.0)
-            check(sz is not None and sz[1] <= sh - dock_h - 300,
+            check(sz is not None and sz[1] <= sh - dock_h - osk_layout.expected_height() + 2,
                   f"[kb-chromium] az ablak átméreteződik a billentyűzet fölé (sz={sz})")
         _osk_burst_and_check("kb-07-chromium-closed", out_dir, False, sh, dock_h, sw, wait_after=0.5, use_bar_btn=True)
         ws2 = toplevels.list_windows()
@@ -556,7 +557,7 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         pw = next((w for aid, w in ws.items() if "youtube" in (aid or "").lower() and not w.get("minimized")), None)
         if check(pw is not None, "[kb-ytm] a PWA ablaka megnyílt"):
             sz = toplevels.query_toplevel_size(app_id=pw["app_id"], timeout=1.0)
-            check(sz is not None and sz[1] <= sh - dock_h - 300,
+            check(sz is not None and sz[1] <= sh - dock_h - osk_layout.expected_height() + 2,
                   f"[kb-ytm] a PWA átméreteződik a billentyűzet fölé (sz={sz})")
         subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
         time.sleep(1.0)
@@ -580,9 +581,11 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     time.sleep(0.7)
     grim_shot(out_dir, "kb-10-hide-before", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))
     check(_osk_shown() is True, "[kb-hide-key] az elrejtés előtt a billentyűzet tényleg nyitva van")
-    # Jobb alsó gomb a magyar kiosztáson (hide_kb): base sor utolsó gombja
-    hx = int(sw * 0.915)
-    hy = int(sh - dock_h - 46 * (sw / 1280.0))
+    # Az elrejtő gomb helye a bekapcsolt kiosztás-változatban
+    with open(osk_layout.TEMPLATE, encoding="utf-8") as f:
+        tpl = f.read()
+    keys = osk_layout.key_centers(tpl, osk_layout.variant(), sw, sh, dock_h, display.state()["scale_factor"])
+    hx, hy = next((int(x), int(y)) for _r, k, x, y in keys if k == "hide_kb")
     _click_screen(hx, hy)
     time.sleep(0.6)
     grim_shot(out_dir, "kb-10-hide-after", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))

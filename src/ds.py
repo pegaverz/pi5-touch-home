@@ -20,6 +20,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import design  # noqa: E402
+import osk_layout as pth_osk_layout  # noqa: E402
 
 ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
@@ -266,7 +267,7 @@ class Page:
 
 
 # ------------------------------------------------------------------ billentyűzet
-OSK_SHARE = 0.56     # a squeekboard fekvő módban (+ kicsi ráhagyás) a kijelző ennyi része
+OSK_GAP = 12         # dp: ennyi hely marad a mező és a billentyűzet teteje között
 _OSK_LISTENERS = weakref.WeakSet()
 
 
@@ -296,7 +297,7 @@ def keep_above_keyboard(scroll, content, ent):
         root = ent.get_root()
         if root is None:
             return False
-        kb = int(root.get_height() * OSK_SHARE)
+        kb = pth_osk_layout.current_height(root.get_height()) + dp(OSK_GAP)
         ok, r = ent.compute_bounds(content)
         if ok:
             adj = scroll.get_vadjustment()
@@ -310,7 +311,7 @@ def keep_above_keyboard(scroll, content, ent):
         root = ent.get_root()
         if root is None or not ent.get_mapped():
             return False
-        kb = int(root.get_height() * OSK_SHARE)
+        kb = pth_osk_layout.current_height(root.get_height()) + dp(OSK_GAP)
         if content.get_last_child() is not spacer:
             content.reorder_child_after(spacer, content.get_last_child())
         spacer.set_size_request(-1, kb)

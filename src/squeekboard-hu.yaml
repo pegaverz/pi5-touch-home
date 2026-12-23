@@ -1,15 +1,19 @@
 # Magyar billentyűzet (Pi5 Touch Home): minden ékezetes betű az alapnézetben.
-# A squeekboard beépített hu_wide kiosztásából átírva.
+# A squeekboard beépített hu_wide kiosztásából átírva. A gombok méretét (outlines) az
+# osk_layout.py a kijelzőhöz és a változathoz igazítva cseréli le; az itteni csak tartalék.
 ---
 outlines:
-    default:       { width: 44.8,  height: 42 }
-    change-view:   { width: 67.2,  height: 42 }
-    change-view-2: { width: 67.2,  height: 42 }
-    placeholder:   { width: 44.8,  height: 42 }
-    spaceline:     { width: 224.0, height: 42 }
-    special:       { width: 44.8,  height: 42 }
-    special-2:     { width: 67.2,  height: 42 }
-    hide-key:      { width: 44.8,  height: 42 }
+    default:       { width: 44.8,  height: 27 }
+    change-view:   { width: 67.2,  height: 27 }
+    change-view-2: { width: 67.2,  height: 27 }
+    placeholder:   { width: 44.8,  height: 27 }
+    spaceline:     { width: 224.0, height: 27 }
+    spaceline-2:   { width: 156.8, height: 27 }
+    special:       { width: 44.8,  height: 27 }
+    special-2:     { width: 67.2,  height: 27 }
+    change-view-3: { width: 89.6,  height: 27 }
+    special-3:     { width: 89.6,  height: 27 }
+    hide-key:      { width: 44.8,  height: 27 }
 
 views:
     base:
@@ -26,17 +30,17 @@ views:
         - "-- 1 2 3 4 5 6 7 8 9 0 ²"
         - "-- @ # € % & - _ + ( ) ³"
         - "show_symbols ; \" ' : = < > -- BackSpace"
-        - "show_letters show_eschars preferences space , . - Return hide_kb"
+        - "show_letters show_eschars preferences space_short , . - Return hide_kb"
     symbols:
         - "-- ~ ` ´ | · √ µ ÷ × ¶ ²"
         - "-- © ® £ $ ¥ ^ ° * { } ³"
         - "show_numbers \\ / § π τ [ ] -- BackSpace"
-        - "show_letters show_eschars preferences space , . - Return hide_kb"
+        - "show_letters show_eschars preferences space_short , . - Return hide_kb"
     eschars:
         - "-- -- -- ö ü ó Ö Ü Ó -- -- --"
         - "-- -- -- í ő ú Í Ő Ú -- -- --"
         - "show_numbers -- é á ű É Á Ű -- BackSpace"
-        - "show_letters show_eschars preferences space , „ “ Return hide_kb"
+        - "show_letters show_eschars preferences space_short , „ “ Return hide_kb"
 
 buttons:
     show_upper:
@@ -44,10 +48,10 @@ buttons:
             locking:
                 lock_view: "upper"
                 unlock_view: "base"
-        outline: "change-view"
+        outline: "change-view-3"
         icon: "key-shift"
     BackSpace:
-        outline: "special-2"
+        outline: "special-3"
         icon: "edit-clear-symbolic"
         action: "erase"
     preferences:
@@ -78,6 +82,9 @@ buttons:
         label: "éá"
     space:
         outline: "spaceline"
+        text: " "
+    space_short:
+        outline: "spaceline-2"
         text: " "
     Return:
         outline: "special-2"

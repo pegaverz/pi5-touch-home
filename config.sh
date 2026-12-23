@@ -324,6 +324,8 @@ install -m 644 "$SRC/src/app_update.py" "$APP/app_update.py"
 install -m 755 "$SRC/src/keyclick.py" "$APP/keyclick.py"
 install -m 644 "$SRC/src/keyclick_feedback.py" "$APP/keyclick_feedback.py"
 install -m 755 "$SRC/src/osk_proxy.py" "$APP/osk_proxy.py"
+install -m 755 "$SRC/src/osk_layout.py" "$APP/osk_layout.py"
+install -m 644 "$SRC/src/squeekboard-hu.yaml" "$APP/squeekboard-hu.yaml"
 install -m 755 "$SRC/src/vnc_guard.py" "$APP/vnc_guard.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
@@ -1162,7 +1164,8 @@ current=uint32 0
 text-scaling-factor=1.25
 
 [sm/puri/Squeekboard]
-scale-in-horizontal-screen-orientation=0.62
+scale-in-horizontal-screen-orientation=1.0
+scale-in-vertical-screen-orientation=0.668
 EOF
 dconf update
 chmod 644 /etc/dconf/db/local 2>/dev/null || true

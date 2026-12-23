@@ -11,7 +11,7 @@ Ebből készül (a felhasználó saját mappáiba):
               szöveg, mint az Androidban ugyanennél a felbontásnál és méretnél;
               a /etc/chromium.d/99-pi5-touch-home beolvassa panel módban)
   - GTK appok: text-scaling-factor (= app_scale()), cursor-size (gsettings)
-  - squeekboard: magasság-szorzó × felhasználói méret
+  - squeekboard: magasság-szorzók, kiosztás és stílus (osk_layout.py)
   - kurzor:  XCURSOR_SIZE a ~/.config/pi5-touch-home/display.env-ben
 
 Parancsok:
@@ -47,11 +47,14 @@ try:
     import event_log as pth_event_log
 except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_event_log = None
+try:
+    import osk_layout as pth_osk_layout
+except ImportError:  # pragma: no cover - izolált tesztkörnyezet
+    pth_osk_layout = None
 
 BASE_W = 1920
 DEFAULT_MODE = "1280x720"
 CHOICES = [(1920, 1080), (1280, 720)]
-SQUEEK_BASE = 0.62
 CURSOR_BASE = 24
 TRIAL_SECONDS = 15
 ANDROID_STOP_TIMEOUT_S = 60.0
@@ -302,7 +305,8 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
     """labwc billentyűparancsok normál Linux/Chromium ablak átméretezéséhez az OSK fölé (W-C-A-k / j)."""
     border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
     usable_h = max(200, int(h) - int(dock_h))
-    kb_h = round(int(h) * 0.50)       # a billentyűzet minden méretfokozatnál fél képernyő magas
+    factor = pth_settings.snap_size(s * BASE_W / int(w)) if pth_settings is not None else 1.0
+    kb_h = pth_osk_layout.kb_height(h, factor) if pth_osk_layout is not None else int(h) // 3
     osk_client_h = max(120, usable_h - kb_h - max(0, int(bar_h)) - 2 * border)
     ww = max(240, int(w))
     try:                              # a saját fejlécű (GNOME) appok a labwc-fejléc helyét is kapják
@@ -724,14 +728,21 @@ def generate(s, factor, width=None, height=None):
             base_txt = 1.25
         st["text_base"] = base_txt
     want = [("org.gnome.desktop.interface", "text-scaling-factor", f"{app:.3f}"),
-            ("org.gnome.desktop.interface", "cursor-size", str(px(CURSOR_BASE, s))),
-            ("sm.puri.Squeekboard", "scale-in-horizontal-screen-orientation",
-             f"{max(0.5, min(2.0, SQUEEK_BASE * float(factor))):.3f}")]
+            ("org.gnome.desktop.interface", "cursor-size", str(px(CURSOR_BASE, s)))]
+    if pth_osk_layout is not None:
+        want += pth_osk_layout.gsettings_values(h, factor)
     if st.get("gs") != [list(w) for w in want] or st.get("gs_dirty"):
         for schema, key, value in want:
             gsettings(schema, key, value)
         st["gs"] = [list(w) for w in want]
         st["gs_dirty"] = False
+    if pth_osk_layout is not None:
+        try:
+            if pth_osk_layout.generate(w, h, factor) and not os.environ.get("PTH_TEST"):
+                import osk_proxy as pth_osk_proxy
+                pth_osk_proxy.send_osk_ctl("reload")      # a futó billentyűzet az új méretre vált
+        except (OSError, ValueError) as e:
+            log(f"billentyűzet-kiosztás: {e}")
 
     write(ENV_FILE, f"XCURSOR_SIZE={px(CURSOR_BASE, s)}\nPTH_UI_SCALE={s}\n")
     st["scale"] = s

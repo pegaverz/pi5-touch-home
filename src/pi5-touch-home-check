@@ -241,6 +241,8 @@ REQ_FILES=(
     "$APP/keyclick.py"
     "$APP/keyclick_feedback.py"
     "$APP/osk_proxy.py"
+    "$APP/osk_layout.py"
+    "$APP/squeekboard-hu.yaml"
     "$APP/bt-reconnect.py"
     "$APP/display.py"
     "$APP/speaker.py"
