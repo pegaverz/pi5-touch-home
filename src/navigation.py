@@ -1551,8 +1551,15 @@ class NavigationController:
             self._hide_osk_if_open()
             self._apply_launcher_dest(res["dest"], preserve_scroll=False)
 
-        if os.environ.get("PTH_TEST"):
+        # Ha az Android már bezárta az ablakot, a Kezdőlap látszik: a kilépő takarás ilyenkor az
+        # eltűnt appot villantaná vissza egy pillanatra
+        gone = not any(
+            not w.get("minimized") and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
+            for w in (wins or ())
+        )
+        if gone or os.environ.get("PTH_TEST"):
             _covered()
+            self._focus_launcher_window()
             return
         self._run_with_exit_cover(
             fg or {"app_key": key, "app_id": ""},

@@ -30,8 +30,9 @@ except ImportError:  # pragma: no cover - izolált tesztkörnyezet
     pth_toplevels = None
     pth_waybar_nav = None
 
+# Az Android saját kezdőképernyője: csak ez jelenti biztosan, hogy az app kilépett. Az ismeretlen
+# („none”), a rendszer-párbeszéd ("android") és az értesítési sáv ("com.android.systemui") nem.
 _ANDROID_HOME_PKGS = frozenset({
-    "", "none", "android", "com.android.systemui",
     "com.android.launcher3", "org.lineageos.trebuchet",
     "com.google.android.apps.nexuslauncher",
 })
@@ -102,6 +103,8 @@ def active_fullscreen_window():
     return w if w and w.get("fullscreen") else None
 
 
+ROOT_BACK_TRIES = 8       # ennyiszer nézzük meg a Vissza után, kilépett-e az Android-app
+ROOT_BACK_STEP_S = 0.045
 BACK_FS_WAIT_S = 1.8     # lassú Android-appnál se jelölje hamisan kézi kilépésnek a Vissza gombot
 
 
@@ -251,33 +254,43 @@ def edge_gesture(edge, wtype_bin=None):
     return _run_cmd([wt, "-M", "logo", "-k", "h", "-m", "logo"], timeout=2.0)
 
 
+def _android_window_visible():
+    """Látszik-e Android-ablak: True / False, vagy None, ha az ablaklista nem kérdezhető le."""
+    if any(is_android_app_id(w.get("app_id")) and not w.get("minimized") for w in pth_toplevels.list_windows()):
+        return True
+    # Az üres lista lekérdezési hiba is lehet
+    return None if active_toplevel_ex()[0] == "error" else False
+
+
 def _check_android_root_back(pkg_before):
-    """Vissza küldése után ellenőrzi, hogy az Android app a gyökerén háttérbe lépett-e."""
+    """Igaz, ha a Vissza után az Android-app BIZTOSAN kilépett vagy háttérbe ment.
+
+    Bizonyíték: eltűnt az ablaka, az Android a saját kezdőképernyőjén áll, vagy egy másik nyitott
+    app került elő. Ismeretlen állapotnál hamis: a Vissza az Androidé volt, marad az app."""
     if os.environ.get("PTH_TEST") or pth_android is None or pth_toplevels is None:
         return False
+    before = str(pkg_before or "").strip().lower()
     open_pkgs = {p.lower() for p in pth_android.get_open_packages()}
-    for _ in range(6):
-        time.sleep(0.045)
-        wins = pth_toplevels.list_windows()
-        wd_vis = [w for w in wins if is_android_app_id(w.get("app_id")) and not w.get("minimized")]
-        if not wd_vis:
+    at_home = False
+    for _ in range(ROOT_BACK_TRIES):
+        time.sleep(ROOT_BACK_STEP_S)
+        if _android_window_visible() is False:
             return True
-        top_after = pth_android.top_android_package()
-        if top_after is None:
-            continue
-        top_l = str(top_after).strip().lower()
-        if top_l in _ANDROID_HOME_PKGS:
+        if at_home:
+            continue        # az Android maga zárja be az ablakot, addig nem takarunk rá
+        top = str(pth_android.top_android_package() or "").strip().lower()
+        if top in _ANDROID_HOME_PKGS:
+            at_home = True
+        elif before and top != before and top in open_pkgs:
             return True
-        if pkg_before and top_l != str(pkg_before).strip().lower() and top_l in open_pkgs:
-            return True
-    return False
+    return at_home
 
 
 def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=None, source="waybar"):
     """Kontextusfüggő Vissza művelet az aktív ablak alapján.
 
     Nyitott saját billentyűzet → csak az csukódik be, az app és az oldal marad;
-    Android ablak → waydroid-back (ha gyökerén van és háttérbe lép → vissza a Kezdőlapra);
+    Android ablak → waydroid-back (a Kezdőlap csak akkor jön, ha az app biztosan kilépett);
     Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
     (tartalék: Escape); más app → Alt+Left.
     """

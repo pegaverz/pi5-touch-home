@@ -1573,6 +1573,16 @@ printf '%s %s\n' \"\$(date +%F)\" \"\$TARGET_DPI\" > /data/.pth-tuned 2>/dev/nul
     fi
 }
 
+# Az előtérben lévő Android-csomag (CUR; üres, ha nem állapítható meg). Android 13-on a fókusz csak a
+# "window displays" kimenetben van: a "window windows" és a mResumedActivity sor üres maradt, ezért
+# minden app „none” volt. Felugró ablaknál (nincs benne csomagnév) a fókuszált app dönt.
+# shellcheck disable=SC2016  # szándékosan szó szerinti: az Android shellben bomlik ki
+ANDROID_TOP_SH='
+FOC="$(dumpsys window displays 2>/dev/null | tr -d "\r" | grep -E "mCurrentFocus=|mFocusedApp=")"
+CUR="$(printf "%s\n" "$FOC" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+[ -n "$CUR" ] || CUR="$(printf "%s\n" "$FOC" | sed -n "s/.*mFocusedApp=.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
+'
+
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
@@ -1625,11 +1635,7 @@ android_window_apply() {
     if [ "$act" = "top" ]; then
         # Nyers előtérbeli csomagnév (fallback nélkül – gyökér-Vissza felismeréséhez)
         # shellcheck disable=SC2016  # szándékosan szó szerinti: az Android shellben bomlik ki
-        android_attach_sh '
-CUR="$(dumpsys activity activities 2>/dev/null | tr -d "\r" | sed -n "s/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
-if [ -z "$CUR" ]; then
-    CUR="$(dumpsys window windows 2>/dev/null | tr -d "\r" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
-fi
+        android_attach_sh "$ANDROID_TOP_SH"'
 printf "%s\n" "${CUR:-none}"
 '
         return $?
@@ -1637,11 +1643,7 @@ printf "%s\n" "${CUR:-none}"
 
     if [ "$act" = "active" ]; then
         # shellcheck disable=SC2016  # szándékosan szó szerinti: az Android shellben bomlik ki
-        android_attach_sh '
-CUR="$(dumpsys activity activities 2>/dev/null | tr -d "\r" | sed -n "s/.*mResumedActivity:.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
-if [ -z "$CUR" ]; then
-    CUR="$(dumpsys window windows 2>/dev/null | tr -d "\r" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/.*/\1/p" | head -n1)"
-fi
+        android_attach_sh "$ANDROID_TOP_SH"'
 case "$CUR" in
     ""|android|com.android.systemui|com.android.launcher*|org.lineageos.trebuchet|com.google.android.apps.nexuslauncher)
         CUR="$(getprop waydroid.active_apps 2>/dev/null | tr -d "\r")"
