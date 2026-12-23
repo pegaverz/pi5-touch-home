@@ -12,7 +12,7 @@
 - **Két paneles Beállítások és rendszerszintű sötét mód:** világos / sötét / automatikus (napkelte–napnyugta) téma, amely szinkronizálódik a GTK-alkalmazásokkal, a Chromiummal és az Androiddal is.
 - **Központi navigáció, ablakpárok és tabletes Appváltó:** érintésre méretezett `44 dp`-s ablakfejléc, kétablakos osztott nézet áthúzható elválasztóval és megjegyzett ablakpárokkal, valódi teljes képernyő, vízszintes 16:9 kártyás Appváltó élő előnézetekkel, egységes indítókép és animált kilépési takaróréteg.
 - **Koppintás-alapú magyar képernyő-billentyűzet (`squeekboard`):** csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, beépített elrejtő gombbal közvetlenül az Enter mellett, villanásmentes csúszó animációval.
-- **Gyorsbeállítások és takarítási zár:** alulról nyíló hangerő- és (támogatott kijelzőn) fényerő-csúszka, WiFi/Bluetooth/Némítás/Szemkímélő/Képkeret/Képernyőkép gyorsgombok, médialejátszó (*Most szól*) és 30 másodperces képernyő-takarítási zár.
+- **Gyorsbeállítások és takarítási zár:** alulról nyíló hangerő- és (támogatott kijelzőn) fényerő-csúszka, WiFi/Bluetooth/Némítás/Képernyőkép/Képkeret gyorsgombok, médialejátszó (*Most szól*) és 30 másodperces képernyő-takarítási zár.
 - **Fix Android-kijelző és több párhuzamos app (Waydroid):** az Android rögzített kijelzőmérettel fut a `44 dp`-s fejléc és az alsó sáv között; ha az app teljes képernyőre vált (pl. videónál), a rendszer követi, és a sávok simán kicsúsznak. Több párhuzamosan futó Android-app háttérben tartással, követhető letöltéssel és elakadás-figyeléssel, külön megerősített törléssel a *Beállítások › Android* oldalon, automatikus hálózat-ellenőrzéssel, biztonságos `~/Könyvtár` megosztással és alvó fagyasztással.
 - **Szolgáltatások és diagnosztika:** hálózati hangbemondás (`:8124`), SMB fájlmegosztás (`Könyvtár` – a **Beállítások › Szolgáltatások** oldalon kapcsolható be), önjavító VNC csak SSH-alagúton, SSH-kulcskezelés, beépített stabil/dev frissítő visszaállítással, biztonsági mód, valamint *Hibanapló mentése* a *Beállítások › Rendszer* menüben (`pi5-touch-home-events`).
 
@@ -140,7 +140,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 - **Támogatott:** **Raspberry Pi 5**, **Raspberry Pi OS Lite (64-bit, Debian 13 trixie)**, HDMI érintőkijelző.
 - **Nem támogatott:** korábbi Pi modellek (Pi 4 és régebbiek), 32 bites rendszerek, **Ubuntu**, előre telepített asztali (*Desktop*) környezet.
 - **Ismert korlátok:**
-  - **Fényerő-állítás HDMI-n:** ha a kijelző nem támogatja a DDC/CI vezérlést (és nincs háttérvilágítás-/gamma-vezérlés), a fényerő-állítás és az esti fény nem elérhető.
+  - **Fényerő-állítás HDMI-n:** ha a kijelző nem támogatja a DDC/CI vezérlést (és nincs háttérvilágítás-/gamma-vezérlés), a fényerő-állítás nem elérhető.
   - **Waydroid (Android) ablak:** ha ritkán induláskor nem nyit ablakot, állítsd le és indítsd újra a **Beállítások › Android** menüben, vagy indítsd újra a Pi-t.
   - **Tápfeszültség:** a Raspberry Pi 5 stabil működéséhez legalább **5,0 V** szükséges; feszültségesésnél figyelmeztetés jelenik meg.
 

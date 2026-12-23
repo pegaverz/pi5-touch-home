@@ -486,10 +486,6 @@ class SettingsFrame:
             on_change=self._bright_changed,
             subtitle="Aktív módszer: felismerés…")
         self.bright_plate.append(self.bright_cell.widget)
-        self.night_row = ds.SwitchRow(
-            "Szemkímélő", "Melegebb, kevésbé kék képernyőszínek",
-            on_toggle=self._night_set)
-        self.bright_plate.append(self.night_row.widget)
         self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
         self.bright_plate.append(self.bright_unsupported_row.widget)
 
@@ -538,32 +534,17 @@ class SettingsFrame:
         if not hasattr(self, "bright_cell"):
             return
         has_bright = bool(bctl is not None and pth_bright is not None and bctl.supports_brightness())
-        has_night = bool(bctl is not None and pth_bright is not None and bctl.supports_night_light())
         self.bright_cell.widget.set_visible(has_bright)
-        self.night_row.widget.set_visible(has_night)
-        self.bright_unsupported_row.widget.set_visible(not has_bright and not has_night)
-        head = self.disp_page._titles.get(self.bright_plate)
-        if head is not None:
-            head.set_label("Fényerő és színek" if has_night else "Fényerő")
+        self.bright_unsupported_row.widget.set_visible(not has_bright)
         if has_bright:
             self.bright_cell.set_value(bctl.brightness)
             self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
-        if has_night:
-            self.night_row.set_active(bool(bctl.night_light))
 
     def _bright_changed(self, v):
         bctl = getattr(self.app, "brightness_ctl", None)
         if bctl is not None:
             bctl.set_state(brightness=int(v), save=True)
             self.disp_page.set_status(f"Fényerő: {bctl.brightness}%")
-        if getattr(self.app, "quick_settings", None) is not None:
-            self.app.quick_settings.on_brightness()
-
-    def _night_set(self, on):
-        bctl = getattr(self.app, "brightness_ctl", None)
-        if bctl is not None:
-            bctl.set_state(night_light=bool(on), save=True)
-            self.disp_page.set_status("Szemkímélő bekapcsolva" if on else "Szemkímélő kikapcsolva")
         if getattr(self.app, "quick_settings", None) is not None:
             self.app.quick_settings.on_brightness()
 

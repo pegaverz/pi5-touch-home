@@ -1,10 +1,13 @@
 """23. kör: képernyőkép és billentyűzet, a képernyőképek új helye, képkeret-mappa, Szemkímélő nélkül."""
+import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
-import _helpers  # noqa: F401
+import _helpers
 
+import display_brightness as db
 import osk_proxy
 import screenshot
 import settings
@@ -118,6 +121,105 @@ class TestScreenshotFolderMove(unittest.TestCase):
     def test_library_subfolders(self):
         self.assertIn("Képek/Képernyőkép", settings.LIBRARY_SUBDIRS)
         self.assertNotIn("Képernyőképek", settings.LIBRARY_SUBDIRS)
+
+
+class Monitor:
+    """DDC-s monitor: a kikapcsolást is túlélő R/G/B erősítésekkel."""
+
+    def __init__(self, *gains):
+        self.v = dict(zip(db.GAIN_CODES, gains, strict=True))
+        self.writes = 0
+        self.deaf = False
+
+    def __call__(self, cmd, timeout=0):
+        if cmd[1] == "getvcp":
+            return 0, "".join(f"VCP {c} C {self.v[c]} 100\n" for c in cmd[2:5]), ""
+        self.writes += 1
+        if not self.deaf:
+            self.v.update(zip(cmd[2::2], (int(x) for x in cmd[3::2]), strict=True))
+        return 0, "", ""
+
+    @property
+    def gains(self):
+        return tuple(self.v[c] for c in db.GAIN_CODES)
+
+
+class TestNightLightRemoved(unittest.TestCase):
+    """A kivett Szemkímélő után a monitor egyszer visszakapja az eredeti színeit."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.gains = os.path.join(t.name, "ddc-gains.json")
+        self.cfg = os.path.join(t.name, "settings.json")
+        self.errors = []
+        for obj, name, val in ((db, "GAINS_FILE", self.gains), (db, "_log_brightness_error", self.errors.append)):
+            p = mock.patch.object(obj, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+        self.save(self.cfg, {"display": {"theme": "dark", "brightness": 70, "night_light": True,
+                                         "night_light_kelvin": 3400}})
+
+    def save(self, path, obj):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+
+    def test_colours_come_back_once_then_the_setting_goes(self):
+        self.save(self.gains, {"original": [50, 48, 52]})
+        mon = Monitor(50, 38, 27)
+        cfg = settings.load(self.cfg)
+        self.assertFalse(db.forget_night_light(cfg, self.cfg), "előbb a színek, csak utána a beállítás")
+        self.assertTrue(db.restore_monitor(mon))
+        self.assertEqual(mon.gains, (50, 48, 52))
+        self.assertFalse(os.path.exists(self.gains))
+        self.assertTrue(db.forget_night_light(cfg, self.cfg))
+        with open(self.cfg, encoding="utf-8") as f:
+            disp = json.load(f)["display"]
+        self.assertFalse([k for k in disp if "night" in k])
+        self.assertEqual((disp["theme"], disp["brightness"]), ("dark", 70))
+        self.assertTrue(db.restore_monitor(mon))
+        self.assertFalse(db.forget_night_light(cfg, self.cfg))
+        self.assertEqual(mon.writes, 1, "másodszorra már nem nyúl a monitorhoz")
+
+    def test_never_used_monitor_is_untouched(self):
+        mon = Monitor(40, 41, 42)
+        self.assertTrue(db.restore_monitor(mon))
+        self.assertEqual((mon.gains, mon.writes), ((40, 41, 42), 0))
+
+    def test_deaf_monitor_keeps_the_original_for_the_next_start(self):
+        self.save(self.gains, {"original": [50, 48, 52]})
+        mon = Monitor(50, 38, 27)
+        mon.deaf = True
+        self.assertFalse(db.restore_monitor(mon))
+        self.assertTrue(self.errors)
+        self.assertEqual(db.load_saved_gains(), (50, 48, 52))
+        self.assertFalse(db.forget_night_light(settings.load(self.cfg), self.cfg))
+
+    def test_damaged_record_is_dropped(self):
+        for bad in ([], {"original": [1, 2]}, {"original": [0, 5, 5]}, {"original": ["5", 5, 5]}):
+            self.save(self.gains, bad)
+            mon = Monitor(50, 50, 50)
+            self.assertTrue(db.restore_monitor(mon))
+            self.assertEqual(mon.writes, 0)
+            self.assertFalse(os.path.exists(self.gains))
+
+    def test_launcher_start_restores_before_reading_the_brightness(self):
+        order = []
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(db, "restore_monitor", lambda: order.append("szin")), \
+                mock.patch.object(db, "find_backlight_dir", return_value=None), \
+                mock.patch.object(db, "detect_ddc", side_effect=lambda: order.append("ddc") or True), \
+                mock.patch.object(db, "read_ddc_brightness", return_value=80):
+            os.environ.pop("PTH_TEST", None)
+            db.BrightnessController(settings.defaults(), defer_detect=True)._probe_hardware()
+        self.assertEqual(order, ["szin", "ddc"])
+
+    def test_no_trace_on_the_surface(self):
+        for name in ("quick_settings.py", "settings_frame.py", "settings.py", "launcher.py"):
+            with open(os.path.join(_helpers.SRC, name), encoding="utf-8") as f:
+                src = f.read()
+            self.assertNotIn("Szemkímélő", src)
+            self.assertNotIn("night_light", src)
 
 
 if __name__ == "__main__":

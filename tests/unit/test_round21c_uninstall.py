@@ -1,4 +1,4 @@
-"""21/C: az eltávolító visszaállítja a monitor Szemkímélő előtti színeit (hamis monitorral)."""
+"""21/C: az eltávolító visszaállítja a monitor színeit, ha a korábbi Szemkímélő átírva hagyta (hamis monitorral)."""
 import json
 import os
 import re
@@ -70,7 +70,7 @@ class TestUninstallRestoresMonitor(unittest.TestCase):
         self.assertIn("VEGE", r.stdout)
         self.assertIn("nem felelt", r.stderr)
 
-    def test_monitor_untouched_without_night_light(self):
+    def test_monitor_untouched_without_saved_colours(self):
         self.monitor("exit 0")
         self.assertIn("VEGE", self.run_block().stdout)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "calls")))

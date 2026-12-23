@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – Fényerő és Szemkímélő fény közös vezérlő.
+"""Pi5 Touch Home – a kijelző fényereje.
 
-Automatikus fényerő-módszer felismerés ebben a sorrendben:
+Automatikus módszer-felismerés ebben a sorrendben:
   1. /sys/class/backlight/* (hardveres háttérvilágítás)
   2. DDC/CI (ddcutil, VCP 0x10)
   3. wlr gamma (zwlr_gamma_control_manager_v1)
 
-Ha egyik valódi módszer sem elérhető a kijelzőn, a fényerő-állítás és a szemkímélő fény
-nem támogatott (`method = None`); szoftveres előtét-réteg nincs.
-A szemkímélő fény (3400 K) wlr gammával, vagy ahol a kernel nem ad gamma-táblát (Pi 5, vc4),
-a monitor saját R/G/B erősítésével (DDC/CI 0x16, 0x18, 0x1A) melegít. A monitor ezt
-kikapcsolva is megjegyzi, ezért az eredeti értékek fájlban várják a visszaállítást. A GTK nélküli részek közvetlenül importálhatók
-és unittesztelhetők.
+Ha egyik sem elérhető a kijelzőn, a fényerő-állítás nem támogatott (`method = None`); szoftveres
+előtét-réteg nincs. A GTK nélküli részek közvetlenül importálhatók és unittesztelhetők.
+
+A korábbi Szemkímélő a monitor R/G/B erősítését írta át (DDC/CI 0x16, 0x18, 0x1A), és a monitor ezt
+megjegyzi. Ha ilyen maradt, a restore_monitor() egyszer visszaírja az eredetit (Kezdőlap indulása,
+eltávolító).
 """
 import datetime
 import glob
 import json
-import math
 import os
 import re
 import socket
@@ -30,7 +29,6 @@ import event_log as pth_event_log
 import settings as pth_settings
 
 DEFAULT_BRIGHTNESS = 100
-DEFAULT_NIGHT_KELVIN = 3400
 MIN_HW_PCT = 5              # 0% csúszka = 5% kijelző-fényerő (soha nem teljesen fekete)
 MAX_HW_PCT = 100
 DDC_MIN_INTERVAL_S = 0.20   # legfeljebb 5 DDC-írás másodpercenként
@@ -103,52 +101,17 @@ def _log_brightness_error(msg, value=None, rc=None):
         pass
 
 
-def clamp_kelvin(val):
-    try:
-        return max(1800, min(6500, int(round(float(val)))))
-    except (TypeError, ValueError):
-        return DEFAULT_NIGHT_KELVIN
-
-
 def method_label(method):
     return METHOD_LABELS.get(str(method or "").strip().lower(), METHOD_UNSUPPORTED)
 
 
-def kelvin_rgb_multipliers(kelvin):
-    """Tanner Helland-féle 1800..6500 K fehérpont-szorzók (0.0..1.0 hármas)."""
-    k = clamp_kelvin(kelvin)
-    if k >= 6500:
-        return (1.0, 1.0, 1.0)
-    t = k / 100.0
-    r = 255.0
-    g = 99.4708025861 * math.log(t) - 161.1195681661
-    b = 0.0 if t <= 19.0 else 138.5177312231 * math.log(t - 10.0) - 305.0447927307
-    return (
-        max(0.1, min(1.0, r / 255.0)),
-        max(0.1, min(1.0, g / 255.0)),
-        max(0.05, min(1.0, b / 255.0)),
-    )
-
-
-def compute_combined_factors(brightness_pct, night_light, method, kelvin=DEFAULT_NIGHT_KELVIN):
-    """Kiszámolja a közös (r, g, b) gamma-szorzót és a hardveres fényerőt.
-
-    Hardveres fényerőnél (`backlight` / `ddc`) a gamma csak 1.0 × esti_fény szorzót ad,
-    így nem sötétít duplán. Működő `gamma` módban együttesen számolja mindkettőt.
-    Ha nincs támogatott módszer (`None`), változatlan (1.0, 1.0, 1.0) / 100%-ot ad.
-    """
+def brightness_factors(brightness_pct, method):
+    """A közös gamma-szorzó (csak wlr gamma módban sötétít) és a hardveres fényerő."""
     if method not in ("backlight", "ddc", "gamma"):
-        return {"gamma_rgb": (1.0, 1.0, 1.0), "hw_pct": DEFAULT_BRIGHTNESS}
+        return {"gamma": 1.0, "hw_pct": DEFAULT_BRIGHTNESS}
     pct = clamp_brightness(brightness_pct)
-    hw_pct = ui_to_hw_pct(pct)
-    nl = bool(night_light)
-    kr, kg, kb = kelvin_rgb_multipliers(kelvin if nl else 6500)
-    if method in ("backlight", "ddc"):
-        bscale = 1.0
-    else:
-        bscale = GAMMA_MIN_SCALE + (1.0 - GAMMA_MIN_SCALE) * (pct / 100.0)
-    gamma_mult = (bscale * kr, bscale * kg, bscale * kb)
-    return {"gamma_rgb": gamma_mult, "hw_pct": hw_pct}
+    gamma = GAMMA_MIN_SCALE + (1.0 - GAMMA_MIN_SCALE) * (pct / 100.0) if method == "gamma" else 1.0
+    return {"gamma": gamma, "hw_pct": ui_to_hw_pct(pct)}
 
 
 _GAMMA_STATE = {"supported": None}
@@ -214,14 +177,8 @@ def read_ddc_gains(run_fn=None):
     return parse_ddc_gains(out) if rc == 0 else None
 
 
-def warm_gains(original, kelvin):
-    """A melegebb fehérponthoz tartozó erősítések a monitor eredeti értékeiből."""
-    return tuple(max(1, int(round(g * m)))
-                 for g, m in zip(original, kelvin_rgb_multipliers(kelvin), strict=True))
-
-
 def load_saved_gains(path=None):
-    """Az eredeti erősítések, ha a monitor most (vagy egy leállás óta) melegre van állítva."""
+    """A Szemkímélő előtti erősítések, ha a monitor még melegre van állítva."""
     try:
         with open(path or GAINS_FILE, encoding="utf-8") as f:
             v = json.load(f).get("original")
@@ -388,20 +345,15 @@ class WlrGammaClient:
             i += sz
         return size, failed
 
-    def set_rgb_multipliers(self, mult_rgb):
+    def set_scale(self, scale):
         with self._lock:
             if not self.supported or not self.sock or self.gamma_size <= 0:
                 return False
-            mr, mg, mb = mult_rgb
             n = self.gamma_size
             denom = max(1, n - 1)
-            ramps = []
-            for m in (mr, mg, mb):
-                ramps.append(b"".join(
-                    struct.pack("<H", max(0, min(65535, int(round((idx / denom) * 65535.0 * m)))))
-                    for idx in range(n)
-                ))
-            data = b"".join(ramps)
+            data = 3 * b"".join(
+                struct.pack("<H", max(0, min(65535, int(round((idx / denom) * 65535.0 * scale)))))
+                for idx in range(n))
             fd = os.memfd_create("pth-gamma") if hasattr(os, "memfd_create") else -1
             if fd < 0:
                 return False
@@ -444,17 +396,11 @@ class BrightnessController:
         self._ddc_pending = None
         self._ddc_busy = False
         self._ddc_last_write_ts = 0.0
-        self._ddc_io = threading.Lock()    # a monitor egyszerre egy ddcutil-t szolgál ki jól
-        self.ddc_gains = None              # a monitor eredeti R/G/B erősítése, ha állítható
-        self._gains_want = None
-        self._gains_busy = False
         self._bl_lock = threading.Lock()
         self._bl_pending = None
         self._bl_busy = False
         disp = self.settings.get("display") or {}
         self.brightness = clamp_brightness(disp.get("brightness", DEFAULT_BRIGHTNESS))
-        self.night_light = bool(disp.get("night_light", False))
-        self.kelvin = clamp_kelvin(disp.get("night_light_kelvin", DEFAULT_NIGHT_KELVIN))
         if not defer_detect:
             self._detect_method()
             self._sanitize_unsupported(save=persist_reset)
@@ -462,22 +408,14 @@ class BrightnessController:
     def supports_brightness(self):
         return self.method in ("backlight", "ddc", "gamma")
 
-    def supports_night_light(self):
-        return self.method == "gamma" or bool(self.gamma.supported) or self.ddc_gains is not None
-
     def _sanitize_unsupported(self, save=False):
-        """A korábbi szoftveres fényerő/esti fény mentett értékeit visszaállítja, ha nincs támogatás."""
+        """A korábbi szoftveres fényerő mentett értékét visszaállítja, ha nincs támogatás."""
         changed = False
         disp = self.settings.setdefault("display", {})
         if not self.supports_brightness():
             self.brightness = DEFAULT_BRIGHTNESS
             if disp.get("brightness", DEFAULT_BRIGHTNESS) != DEFAULT_BRIGHTNESS:
                 disp["brightness"] = DEFAULT_BRIGHTNESS
-                changed = True
-        if not self.supports_night_light():
-            self.night_light = False
-            if disp.get("night_light", False):
-                disp["night_light"] = False
                 changed = True
         if save and changed:
             pth_settings.save(self.settings)
@@ -491,17 +429,12 @@ class BrightnessController:
                 if demo_m == "gamma":
                     gamma.supported = True
                 return {"method": demo_m, "backlight_path": None, "gamma": gamma}
+        restore_monitor()
         bl = find_backlight_dir()
         if bl is not None:
-            gamma.probe_and_bind()
             return {"method": "backlight", "backlight_path": bl, "gamma": gamma}
         if detect_ddc():
-            gamma.probe_and_bind()
-            res = {"method": "ddc", "backlight_path": None, "gamma": gamma, "hw_current": read_ddc_brightness()}
-            if not gamma.supported:
-                now = read_ddc_gains()
-                res["ddc_gains"] = (load_saved_gains() or now) if now is not None else None
-            return res
+            return {"method": "ddc", "backlight_path": None, "gamma": gamma, "hw_current": read_ddc_brightness()}
         if gamma.probe_and_bind():
             return {"method": "gamma", "backlight_path": None, "gamma": gamma}
         return {"method": None, "backlight_path": None, "gamma": gamma}
@@ -516,12 +449,11 @@ class BrightnessController:
             self.gamma = new_gamma
         self.backlight_path = probe.get("backlight_path")
         self.method = probe.get("method")
-        self.ddc_gains = probe.get("ddc_gains")
         disp = self.settings.get("display") or {}
         self.brightness = clamp_brightness(disp.get("brightness", self.brightness))
-        self.night_light = bool(disp.get("night_light", self.night_light))
-        self.kelvin = clamp_kelvin(disp.get("night_light_kelvin", self.kelvin))
         self._sanitize_unsupported(save=persist_reset)
+        if persist_reset:
+            forget_night_light(self.settings)
         hw_cur = probe.get("hw_current")
         if self.method == "ddc" and hw_cur is not None and hw_cur < MIN_HW_PCT:
             pth_event_log.log_event(
@@ -540,7 +472,6 @@ class BrightnessController:
             self.gamma = new_gamma
         self.backlight_path = probe.get("backlight_path")
         self.method = probe.get("method")
-        self.ddc_gains = probe.get("ddc_gains")
         return self.method
 
     @staticmethod
@@ -570,84 +501,24 @@ class BrightnessController:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def set_state(self, brightness=None, night_light=None, save=True):
+    def set_state(self, brightness=None, save=True):
         if brightness is not None and self.supports_brightness():
             self.brightness = clamp_brightness(brightness)
-        if night_light is not None and self.supports_night_light():
-            self.night_light = bool(night_light)
         if save:
             disp = self.settings.setdefault("display", {})
             disp["brightness"] = self.brightness if self.supports_brightness() else DEFAULT_BRIGHTNESS
-            disp["night_light"] = self.night_light if self.supports_night_light() else False
-            disp["night_light_kelvin"] = self.kelvin
             pth_settings.save(self.settings)
         self.apply()
 
     def apply(self):
-        res = compute_combined_factors(self.brightness, self.night_light, self.method, self.kelvin)
+        res = brightness_factors(self.brightness, self.method)
         if self.method == "backlight" and self.backlight_path:
             self._apply_backlight(res["hw_pct"])
         elif self.method == "ddc":
             self._apply_ddc_async(res["hw_pct"])
         if self.gamma.supported:
-            self.gamma.set_rgb_multipliers(res["gamma_rgb"])
-        elif self.ddc_gains is not None:
-            self._apply_gains_async(self.night_light)
+            self.gamma.set_scale(res["gamma"])
         return res
-
-    def _apply_gains_async(self, night, run_fn=None):
-        """A monitor színerősítésének írása háttérszálon; csak tényleges váltáskor, a legutolsó kérés
-        érvényes. Kikapcsoláskor az eredeti értékek kerülnek vissza."""
-        if os.environ.get("PTH_TEST") and run_fn is None:
-            return
-        with self._ddc_lock:
-            self._gains_want = bool(night)
-            if self._gains_busy:
-                return
-            self._gains_busy = True
-
-        def work():
-            while True:
-                with self._ddc_lock:
-                    want, self._gains_want = self._gains_want, None
-                    if want is None:
-                        self._gains_busy = False
-                        return
-                try:
-                    self._write_gains(want, run_fn or _run_cmd)
-                except Exception as e:
-                    _log_brightness_error(f"szemkímélő fény kivétel: {e}")
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _write_gains(self, night, rf):
-        saved = load_saved_gains()
-        if not night and saved is None:
-            return True                     # sosem melegítettük: a monitorhoz nem nyúlunk
-        with self._ddc_io:
-            if night and saved is None:     # bekapcsoláskor a most érvényes gyári/saját beállítás az eredeti
-                saved = read_ddc_gains(rf)
-                if saved is None:
-                    _log_brightness_error("a monitor színerősítése nem olvasható")
-                    return False
-                self.ddc_gains = saved
-                pth_settings.atomic_write(GAINS_FILE, json.dumps({"original": list(saved)}) + "\n")
-            want = warm_gains(saved, self.kelvin) if night else saved
-            for _try in range(2):
-                if read_ddc_gains(rf) == want:
-                    break
-                args = [x for code, v in zip(GAIN_CODES, want, strict=True) for x in (code, str(v))]
-                rf(["ddcutil", "setvcp", *args], timeout=6.0)
-            done = read_ddc_gains(rf) == want
-        if not done:
-            _log_brightness_error(f"a monitor nem vette át a színerősítést: {want}")
-        elif not night:
-            try:
-                os.unlink(GAINS_FILE)
-            except OSError:
-                pass
-        pth_event_log.log_event("display", "night_light", "display_brightness", ok=done, on=night)
-        return done
 
     def _apply_backlight(self, pct):
         if os.environ.get("PTH_TEST") or not self.backlight_path:
@@ -726,8 +597,7 @@ class BrightnessController:
                             self._ddc_busy = False
                             return
                     try:
-                        with self._ddc_io:
-                            rc, out, err = rf(["ddcutil", "setvcp", "10", str(v)], timeout=4.0)
+                        rc, out, err = rf(["ddcutil", "setvcp", "10", str(v)], timeout=4.0)
                         if rc != 0:
                             detail = (err or out or f"rc={rc}").strip()
                             _log_brightness_error(f"ddcutil setvcp 10 {v} hiba: {detail}", value=v, rc=rc)
@@ -744,10 +614,42 @@ class BrightnessController:
 
 
 def restore_monitor(run_fn=None):
-    """A Szemkímélő előtti színerősítés visszaírása (az eltávolító hívja). Igaz, ha a monitor az
-    eredeti értékekkel áll, vagy sosem melegítettük."""
-    ctl = BrightnessController(pth_settings.defaults(), defer_detect=True)
-    return ctl._write_gains(False, run_fn or _run_cmd)
+    """A Szemkímélő előtti színerősítés visszaírása a monitorba. Igaz, ha a monitor az eredeti
+    értékekkel áll, vagy sosem melegítettük; a feljegyzés csak siker után törlődik."""
+    if not os.path.exists(GAINS_FILE) or (os.environ.get("PTH_TEST") and run_fn is None):
+        return True
+    rf = run_fn or _run_cmd
+    want = load_saved_gains()
+    done = want is None                     # sérült feljegyzés: nincs mit visszaírni
+    for _try in range(2):
+        if done or read_ddc_gains(rf) == want:
+            break
+        args = [x for code, v in zip(GAIN_CODES, want, strict=True) for x in (code, str(v))]
+        rf(["ddcutil", "setvcp", *args], timeout=6.0)
+    done = done or read_ddc_gains(rf) == want
+    if done:
+        try:
+            os.unlink(GAINS_FILE)
+        except OSError:
+            pass
+    else:
+        _log_brightness_error(f"a monitor nem vette vissza az eredeti színerősítést: {want}")
+    pth_event_log.log_event("display", "monitor_colors_restored", "display_brightness", ok=done)
+    return done
+
+
+def forget_night_light(cfg, path=None):
+    """A Szemkímélő beállításának törlése a fájlból, de csak ha a monitor már az eredeti színekkel áll.
+    (A settings.load() a megszűnt kulcsokat eldobja, ezért elég újramenteni.)"""
+    try:
+        with open(path or pth_settings.settings_path(), encoding="utf-8") as f:
+            stale = "night_light" in (json.load(f).get("display") or {})
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not stale or os.path.exists(GAINS_FILE):
+        return False
+    pth_settings.save(cfg, path)
+    return True
 
 
 if __name__ == "__main__":

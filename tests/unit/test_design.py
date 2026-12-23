@@ -394,8 +394,6 @@ class TestSettingsFields(unittest.TestCase):
             "nav_align": "center",
             "wallpaper": "builtin:erdos_zold",
             "brightness": 100,
-            "night_light": False,
-            "night_light_kelvin": 3400,
         })
 
     def test_invalid_values_dropped(self):

@@ -500,13 +500,14 @@ class TestKO3U3BrightnessController(unittest.TestCase):
             dispatched.append(fn)
             ready.set()
 
-        cfg = {"display": {"brightness": 75, "night_light": True}}
+        cfg = {"display": {"brightness": 75}}
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PTH_TEST", None)
             with mock.patch.object(db, "find_backlight_dir", return_value=None), \
-                 mock.patch.object(db, "detect_ddc", return_value=True), \
+                 mock.patch.object(db, "detect_ddc", return_value=False), \
                  mock.patch.object(db.WlrGammaClient, "probe_and_bind", return_value=False), \
-                 mock.patch.object(db, "read_ddc_gains", return_value=None), \
+                 mock.patch.object(db, "restore_monitor", return_value=True), \
+                 mock.patch.object(db, "forget_night_light", return_value=False), \
                  mock.patch.object(db.pth_settings, "save") as m_save:
                 ctl = db.BrightnessController(cfg, defer_detect=True)
                 ctl.detect_async(
@@ -517,16 +518,15 @@ class TestKO3U3BrightnessController(unittest.TestCase):
                 self.assertTrue(ready.wait(timeout=3.0))
                 # A háttérszál még nem módosíthatta a self.method-ot vagy a cfg-t
                 self.assertIsNone(ctl.method)
-                self.assertTrue(cfg["display"]["night_light"])
+                self.assertEqual(cfg["display"]["brightness"], 75)
                 self.assertEqual(cb_calls, [])
                 m_save.assert_not_called()
 
                 # Főszálon futtatjuk a kézbesített lezárást
                 dispatched[0]()
-                self.assertEqual(ctl.method, "ddc")
-                self.assertFalse(ctl.night_light)
-                self.assertFalse(cfg["display"]["night_light"])
-                self.assertEqual(cb_calls, [(main_tid, "ddc")])
+                self.assertIsNone(ctl.method)
+                self.assertEqual(cfg["display"]["brightness"], 100)
+                self.assertEqual(cb_calls, [(main_tid, None)])
                 m_save.assert_called_once()
 
     def test_apply_backlight_async_serializes_and_coalesces(self):

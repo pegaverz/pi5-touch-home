@@ -93,7 +93,7 @@ else
     echo "  - letiltott rendszerszolgáltatások vissza (régi telepítés: rögzített lista – open-iscsi, iscsid, ModemManager, lxc*, cups-browsed, cloud-init, sleep.target)"
 fi
 echo "  - futó panel-folyamatok leállítása (launcher, hangszóró, wayvnc, billentyűhang)"
-[ -f "$H/.config/pi5-touch-home/ddc-gains.json" ] && echo "  - a monitor eredeti színei (a Szemkímélő kikapcsolása)"
+[ -f "$H/.config/pi5-touch-home/ddc-gains.json" ] && echo "  - a monitor eredeti színei (a korábbi Szemkímélő még nem kapcsolt vissza)"
 [ -f "$STATE/clock-trial" ] && echo "  - folyamatban lévő órajel-próba megszakítása (clock abort: vissza a bevált értékre)"
 echo "  - saját .desktop fájlok ($H/.local/share/applications/), ~/.chromium-browser.init, squeekboard hu kiosztás"
 echo
@@ -417,10 +417,10 @@ pkill -u "$U" -f "$APP/waydroid_input.py" 2>/dev/null || true
 pkill -u "$U" -x lisgd 2>/dev/null || true
 # Biztonsági háló: minden más, még $APP alól futó folyamat
 pkill -u "$U" -f "$APP/" 2>/dev/null || true
-# Szemkímélő: a monitor a melegebb színerősítést megjegyzi, ezért az eredetit vissza kell írni,
+# A korábbi verziók Szemkímélője: a monitor a melegebb színerősítést megjegyzi, ezért az eredetit vissza kell írni,
 # mielőtt a feljegyzett értékek a beállításokkal együtt törlődnek. Néma monitor nem akaszthatja el.
 if [ -f "$H/.config/pi5-touch-home/ddc-gains.json" ] && [ -f "$APP/display_brightness.py" ]; then
-    echo "==> A monitor eredeti színeinek visszaállítása (Szemkímélő)"
+    echo "==> A monitor eredeti színeinek visszaállítása"
     runuser -u "$U" -- timeout -k 3 30 env HOME="$H" python3 "$APP/display_brightness.py" restore-monitor \
         >/dev/null 2>&1 </dev/null ||
         echo "!! A monitor nem felelt: ha melegebb maradt a képe, a saját menüjében állítsd vissza a színeket." >&2

@@ -29,8 +29,6 @@ class TestQuickSettingsPure(unittest.TestCase):
         self.assertEqual(qs.bt_tile_subtitle(False, "Hangszóró"), "Kikapcsolva")
         self.assertEqual(qs.bt_tile_subtitle(True, "Nincs csatlakoztatva"), "Bekapcsolva")
         self.assertEqual(qs.bt_tile_subtitle(True, "Hangszóró"), "Hangszóró")
-        self.assertEqual(qs.night_tile_subtitle(False), "Ki")
-        self.assertEqual(qs.night_tile_subtitle(True, 3400), "Be (3400 K)")
         self.assertEqual(qs.media_subtitle("Előadó", "Spotify"), "Előadó · Spotify")
 
     def test_css_and_waybar_assets(self):
@@ -44,21 +42,14 @@ class TestQuickSettingsPure(unittest.TestCase):
         self.assertIn("nav_quick_active.svg", names)
 
 
-class TestBrightnessAndNightLight(unittest.TestCase):
-    def test_gamma_and_hw_combine_without_overlay(self):
+class TestBrightness(unittest.TestCase):
+    def test_gamma_or_hardware_dims_never_both(self):
         # Támogatás nélküli kijelzőnél (None) nincs szoftveres előtét és nincs változtatás
-        res_none = dbright.compute_combined_factors(45, True, None, 3400)
-        self.assertEqual(res_none, {"gamma_rgb": (1.0, 1.0, 1.0), "hw_pct": 100})
-        self.assertNotIn("overlay_rgba", res_none)
+        self.assertEqual(dbright.brightness_factors(45, None), {"gamma": 1.0, "hw_pct": 100})
         self.assertEqual(dbright.method_label(None), dbright.METHOD_UNSUPPORTED)
-
-        # wlr gamma módban mindkét szorzó együtt érvényesül, és hardveresnél nincs dupla sötétítés
-        g_both = dbright.compute_combined_factors(50, True, "gamma", 3400)["gamma_rgb"]
-        g_dim = dbright.compute_combined_factors(50, False, "gamma", 3400)["gamma_rgb"]
-        self.assertAlmostEqual(g_both[0], g_dim[0], places=3)
-        self.assertLess(g_both[2], g_dim[2])
-        g_hw = dbright.compute_combined_factors(50, False, "backlight", 3400)["gamma_rgb"]
-        self.assertEqual(g_hw, (1.0, 1.0, 1.0))
+        self.assertAlmostEqual(dbright.brightness_factors(50, "gamma")["gamma"], 0.6)
+        for m in ("backlight", "ddc"):
+            self.assertEqual(dbright.brightness_factors(50, m)["gamma"], 1.0)
 
     def test_unsupported_resets_saved_software_brightness(self):
         with tempfile.TemporaryDirectory() as d:
@@ -68,7 +59,6 @@ class TestBrightnessAndNightLight(unittest.TestCase):
                 settings.settings_path = lambda path=None: path or sf
                 cfg = settings.defaults()
                 cfg["display"]["brightness"] = 45
-                cfg["display"]["night_light"] = True
                 settings.save(cfg, sf)
                 orig_bl = dbright.find_backlight_dir
                 orig_ddc = dbright.detect_ddc
@@ -87,12 +77,9 @@ class TestBrightnessAndNightLight(unittest.TestCase):
                         os.environ["PTH_TEST"] = orig_env
                 self.assertIsNone(ctl.method)
                 self.assertFalse(ctl.supports_brightness())
-                self.assertFalse(ctl.supports_night_light())
                 self.assertEqual(ctl.brightness, 100)
-                self.assertIs(ctl.night_light, False)
                 reloaded = settings.load(sf)
                 self.assertEqual(reloaded["display"]["brightness"], 100)
-                self.assertIs(reloaded["display"]["night_light"], False)
             finally:
                 settings.settings_path = orig_sp
 
@@ -108,11 +95,9 @@ class TestBrightnessAndNightLight(unittest.TestCase):
     def test_settings_display_brightness_validation(self):
         with tempfile.TemporaryDirectory() as d:
             sf = os.path.join(d, "settings.json")
-            open(sf, "w").write('{"display": {"brightness": 140, "night_light": true, "night_light_kelvin": 1000}}')
+            open(sf, "w").write('{"display": {"brightness": 140}}')
             loaded = settings.load(sf)
             self.assertEqual(loaded["display"]["brightness"], 100)
-            self.assertIs(loaded["display"]["night_light"], True)
-            self.assertEqual(loaded["display"]["night_light_kelvin"], 1800)
 
     def test_ui_to_hw_pct_maps_0_to_5_and_100_to_100(self):
         self.assertEqual(dbright.ui_to_hw_pct(0), 5)
@@ -128,8 +113,8 @@ class TestBrightnessAndNightLight(unittest.TestCase):
         self.assertEqual(dbright.hw_to_ui_pct(5), 0)
         self.assertEqual(dbright.hw_to_ui_pct(100), 100)
         for m in ("ddc", "backlight", "gamma"):
-            self.assertEqual(dbright.compute_combined_factors(0, False, m)["hw_pct"], 5)
-            self.assertEqual(dbright.compute_combined_factors(100, False, m)["hw_pct"], 100)
+            self.assertEqual(dbright.brightness_factors(0, m)["hw_pct"], 5)
+            self.assertEqual(dbright.brightness_factors(100, m)["hw_pct"], 100)
 
     def test_parse_ddc_brightness(self):
         self.assertEqual(dbright.parse_ddc_brightness("VCP 10 C 70 100"), 70)

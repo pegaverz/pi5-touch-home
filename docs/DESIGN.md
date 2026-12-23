@@ -763,10 +763,9 @@ Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsb
 
 1. **21 szegmenses főzőlap-csúszkák (`0..100 %`, `5 %` lépés):** *Hangerő* (`wpctl`, aktív hangkimenet neve),
    valamint feltételesen a *Fényerő* (csak akkor látszik, ha a kijelzőn van valódi módszer).
-2. **Gyors csempék (`2 + 3 + 2` tabletrács, ≥ 48 dp érintési célpont; ha a teljes panel nem férne ki, `.is-compact`):**
+2. **Gyors csempék (`2 + 2 + 2` tabletrács, ≥ 48 dp érintési célpont; ha a teljes panel nem férne ki, `.is-compact`):**
    *WiFi* (csatlakozott SSID) és *Bluetooth* (csatlakoztatott eszköz) felül, középen *Némítás*,
-   *Képernyőkép* (a panel eltűnése után ment a `Könyvtár/Képek/Képernyőkép` mappába, `src/screenshot.py`) és feltételesen *Szemkímélő* (`wlr gamma`
-   vagy DDC színerősítés), alul *Képkeret* és *Takarítási zár (`30 mp`)*. Rövid koppintás =
+   *Képernyőkép* (a panel eltűnése után ment a `Könyvtár/Képek/Képernyőkép` mappába, `src/screenshot.py`), alul *Képkeret* és *Takarítási zár (`30 mp`)*. Rövid koppintás =
    be/ki váltás, hosszú nyomás = ugrás a megfelelő Beállítások-oldalra (`halozat/wifi`, `halozat/bluetooth`,
    `hang`, `kijelzo`).
 3. **Feltételes „Most szól” kártya (`src/mpris.py`):** D-Bus MPRIS2 figyelővel cím, előadó és
@@ -779,17 +778,15 @@ marad az aktív ablak. A panelre vagy koppintható üzenetre tett érintés nem 
 koppintásnak, így a bezáráskor visszatérő fókusz nem nyit billentyűzetet. Ha a panel nyitásakor a billentyűzet
 kint volt, bezárás után visszajön.
 
-**Egységes fényerő + Szemkímélő (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
+**Egységes fényerő (`src/display_brightness.py`, `src/pi5-touch-home-root` `backlight`).**
 Automatikus felismerés Pi-függetlenül, kizárólag valódi módszerekkel: `/sys/class/backlight` → DDC/CI
 (`ddcutil`) → `zwlr_gamma_control_manager_v1` (`wlr gamma`). Szoftveres előtét-réteg (`overlay`)
 nincs; ha a kijelző egyik módszert sem támogatja (`method = None`), a korábbi mentett szoftveres
-értékek visszaállnak (`brightness = 100`, `night_light = False`), a Gyorsbeállítások elrejti a
-*Fényerő* csúszkát és a *Szemkímélő* csempét, a *Beállítások › Kijelző* oldal pedig egyetlen sort
-mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* Ahol `wlr gamma` működik, a *Szemkímélő*
-(`3400 K`) és a fényerő közös `compute_combined_factors()` számításon át érvényesül, ezért sosem
-írják felül egymást. Gammatábla nélküli kijelzőn (ilyen a Pi 5 HDMI-kimenete) a *Szemkímélő* a monitor
-vörös/zöld/kék erősítését állítja DDC-n (`16/18/1A`); az eredeti értékeket előbb elmenti
-(`ddc-gains.json`), kikapcsoláskor visszaírja.
+érték visszaáll (`brightness = 100`), a Gyorsbeállítások elrejti a
+*Fényerő* csúszkát, a *Beállítások › Kijelző* oldal pedig egyetlen sort
+mutat: *„Ez a kijelző nem támogatja a fényerő állítását.”* A korábbi
+Szemkímélő kikerült; ha a monitor R/G/B erősítését átírva hagyta (`ddc-gains.json`), a Kezdőlap indulása vagy
+az eltávolító egyszer visszaírja az eredetit.
 
 **Közös rendszer-pirula (`src/toast.py`), felső sáv és takarítási zár (`src/clean_lock.py`).**
 - `.ds-toast-win` / `.ds-toast-pill`: `Layer.OVERLAY`, középre igazítva közvetlenül az alsó sáv
@@ -960,7 +957,7 @@ Osztó és Appváltó (C + D, ugyanott): `oszto-50`, `oszto-csere` (duplakopp ut
 Gyorsbeállítások központ, pirula, takarítási zár és Kijelző (v0.3, `tests/out/v03-qs/`, 1280×720,
 Világos és Sötét): `qs-light`, `qs-dark` (látható alsó `waybar`-ral és kiemelt Gyorsbeállítások
 gombbal), `qs-nomedia-dark` (MPRIS nélküli rejtett médialap), `qs-toast-light` (WiFi rendszer-pirula),
-`kijelzo-dark` (*Fényerő és esti fény* szakasz aktív módszerrel), `clean-lock-dark` (teljes
+`kijelzo-dark` (*Fényerő* szakasz aktív módszerrel), `clean-lock-dark` (teljes
 képernyős takarítási zár), valamint 3× nagyított kivágások (`qs-light-3x`, `qs-dark-3x`,
 `qs-light-tiles-3x`, `qs-dark-tiles-3x`, `qs-toast-light-3x`).
 

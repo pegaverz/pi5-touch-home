@@ -6,7 +6,6 @@
 - **Képkeret:** ha nem használod a gépet, a fotóid mennek teljes képernyőn, órával és időjárással (Kezdőlapon 5, appban 15 perc után). Lejátszás közben nem indul el, és bármilyen érintésre eltűnik. A képeket csak a `Könyvtár/Képek/Képkeret` mappából veszi (almappákkal); amíg az üres, a beépített háttérképek mennek. Beállítás: *Megjelenés › Képkeret*, azonnali indítás a Gyorsbeállításokból.
 - **Négy méret:** Kicsi, Normál, Nagy és Extra nagy a százalékos csúszka helyett. A böngésző, a webappok és a többi Linux-app szövege most ugyanakkora, mint az Androidé, és az Android betűmérete is követi a választást.
 - **Képernyőkép gomb a Gyorsbeállításokban:** a kép a `Könyvtár/Képek/Képernyőkép` mappába kerül (a korábbi képek is átkerülnek ide), az üzenetre koppintva megnyílik.
-- **Szemkímélő:** az Esti fény új neve. Már olyan monitoron is működik, amelynek a színerősítése állítható (DDC/CI).
 
 ### Hibajavítások
 - **Mindig elinduló Kezdőlap:** tele lemezzel vagy sérült állapotfájllal is elindul, és a Biztonságos mód a saját hibája után is ad kezelhető felületet.
@@ -21,7 +20,7 @@
 - **Billentyűzet:** a saját fejlécet rajzoló appok ablaka és a billentyűzet között nem marad rés, és a billentyűzet bezárása után az ablak visszanő.
 - **Billentyűzet a Gyorsbeállítások után:** a panel bezárásakor nem jön fel magától, és a képernyőképre sem kerül rá; ha előtte nyitva volt, visszajön.
 - **Kevesebb memória:** az Appváltó bezárásakor a kártyák és a képeik felszabadulnak.
-- **Eltávolítás bekapcsolt Szemkímélővel:** a monitor visszakapja az eredeti színeit.
+- **Az Esti fény kikerült:** ha be volt kapcsolva, a monitor frissítéskor visszakapja az eredeti színeit.
 
 ---
 
