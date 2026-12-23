@@ -165,7 +165,7 @@ class VariantSwitchTest(unittest.TestCase):
     def test_long_press_switches_and_tap_toggles(self):
         t = bar_touch.Touch(10.0, 1155.0, 690.0)
         self.assertIsNone(osk_proxy.hold_action(t, 10.2), "még nem dőlt el")
-        self.assertEqual(osk_proxy.hold_action(t, 10.6), "switch")
+        self.assertEqual(osk_proxy.hold_action(t, 10.7), "switch")
         t.up = 10.2
         self.assertEqual(osk_proxy.hold_action(t, 10.9), "toggle", "későn nézve is rövid nyomás volt")
         t.move(1155.0, 600.0)

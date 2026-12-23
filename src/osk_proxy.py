@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import bar_touch as pth_bar_touch
+import bar_touch as pth_bar_touch  # noqa: E402
 
 try:
     import design as pth_design
