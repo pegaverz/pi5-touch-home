@@ -59,6 +59,9 @@ FOCUS_LOST_RESTORE_S = 0.06
 FOCUS_LOST_KEEP_S = 0.6
 # Az árnyékos (saját keretű) Chromium-ablak lekicsinyítve 32 px-szel szélesebbnek látszik
 CSD_SHADOW_TOL = 160
+# Az elrejtő gomb után ennyi ideig a billentyűzet helye még elnyeli az érintést: az ujj második,
+# akaratlan koppintása különben az alatta lévő ablakot tenné aktívvá (osztott nézetben a másikat)
+HIDE_GUARD_S = 0.4
 VARIANT_HOLD_S = 0.6     # a sáv billentyűzet-gombjának ennyi nyomva tartása vált a két kiosztás között
 
 # Wayland opkódok
@@ -905,6 +908,7 @@ class AnimClient:
         self.surf_id = None
         self.ls_id = None
         self.configured = False
+        self.swallow = False
         self.pending_vis_h = None
         self.pending_on_mapped = None
         self.src_frame = None
@@ -1031,7 +1035,7 @@ class AnimClient:
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", 0))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_MARGIN, struct.pack("<iiii", 0, 0, 0, 0))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, struct.pack("<I", 0))
-                       + wl_msg(self.surf_id, WL_SURFACE_SET_INPUT_REGION, struct.pack("<I", self.empty_region_id or 0))
+                       + wl_msg(self.surf_id, WL_SURFACE_SET_INPUT_REGION, struct.pack("<I", self._input_region()))
                        + wl_msg(self.surf_id, WL_SURFACE_SET_OPAQUE_REGION, struct.pack("<I", 0))
                        + wl_msg(self.surf_id, WL_SURFACE_COMMIT))
                 _send_wl(self.sock, pkt)
@@ -1046,6 +1050,10 @@ class AnimClient:
             if callable(on_mapped):
                 on_mapped()
 
+    def _input_region(self):
+        """Üres régió: az érintés átmegy; 0 (nincs régió): a felület elnyeli (elrejtő gomb után)."""
+        return 0 if self.swallow else (self.empty_region_id or 0)
+
     def _commit_frame(self, vis_h, on_mapped=None):
         if self.surf_id is None or self.src_frame is None or self.mm is None or self.sock is None:
             return
@@ -1056,7 +1064,7 @@ class AnimClient:
         _render_slide_frame(self.mm, off, data, w, h, stride, vis_h)
         pkt = (wl_msg(self.surf_id, WL_SURFACE_ATTACH, struct.pack("<Iii", self.buf_ids[idx], 0, 0))
                + wl_msg(self.surf_id, WL_SURFACE_DAMAGE_BUFFER, struct.pack("<iiii", 0, 0, w, h))
-               + wl_msg(self.surf_id, WL_SURFACE_SET_INPUT_REGION, struct.pack("<I", self.empty_region_id or 0))
+               + wl_msg(self.surf_id, WL_SURFACE_SET_INPUT_REGION, struct.pack("<I", self._input_region()))
                + wl_msg(self.surf_id, WL_SURFACE_SET_OPAQUE_REGION, struct.pack("<I", 0))
                + wl_msg(self.surf_id, WL_SURFACE_COMMIT))
         if on_mapped is not None:
@@ -1076,6 +1084,7 @@ class AnimClient:
         self.ls_id = None
         self.surf_id = None
         self.configured = False
+        self.swallow = False
         self.pending_vis_h = None
         self.pending_on_mapped = None
 
@@ -1422,7 +1431,7 @@ class SqueekboardProxySession:
         self.last_frame = None   # (w, h, stride, fmt, bytes)
         self.kb_h = 0
 
-        # Állapot: IDLE | WAIT_CFG | SUPPRESSED | HOLD_OPEN | OPEN_SWAP | OPEN | CLOSE_AVOID | CLOSE_WAIT_ANIM | CLOSING_SLIDE
+        # Állapot: IDLE | WAIT_CFG | SUPPRESSED | HOLD_OPEN | OPEN_SWAP | OPEN | CLOSE_AVOID | CLOSE_WAIT_ANIM | CLOSING_SLIDE | CLOSE_GUARD
         self.state = "IDLE"
         self.held_open = []      # list of bytes
         self.held_close = []     # list of bytes
@@ -1434,6 +1443,7 @@ class SqueekboardProxySession:
         self.swap_at = 0.0
         self.last_vis_h = 0
         self._manual_hide_pending = False
+        self.guard_until = 0.0   # az elrejtő gomb után eddig nyeli el az érintést a billentyűzet helye
 
     def _close_pool(self, pool_id):
         p = self.shm_pools.pop(pool_id, None)
@@ -1554,9 +1564,7 @@ class SqueekboardProxySession:
             self._pre_restored, self._pre_at = False, 0.0
             self.avoider.start_restore()
             self._flush_held_close()
-            self.anim.hide()
-            self.state = "IDLE"
-            self.last_vis_h = 0
+            self._finish_close()
             return
         pre, self._pre_restored, self._pre_at = self._pre_restored, False, 0.0
         if pre and self.avoider.restore_ready():
@@ -1567,6 +1575,17 @@ class SqueekboardProxySession:
             return
         self._start_close_cover()
 
+    def _finish_close(self):
+        """A billentyűzet lement. Az elrejtő gomb után a helye még egy pillanatig elnyeli az érintést."""
+        self.last_vis_h = 0
+        if time.monotonic() < self.guard_until and self.last_frame and self.anim.sock:
+            self.anim.swallow = True
+            self.anim.show(self.last_frame, 0)
+            self.state = "CLOSE_GUARD"
+            return
+        self.anim.hide()
+        self.state = "IDLE"
+
     def _start_close_cover(self):
         if not self.anim.sock or not self.anim.layer_shell_id:
             self._flush_held_close()
@@ -1575,6 +1594,7 @@ class SqueekboardProxySession:
             return
         self.state = "CLOSE_WAIT_ANIM"
         self.last_vis_h = self.kb_h
+        self.anim.swallow = time.monotonic() < self.guard_until
 
         def mapped():
             if self.state == "CLOSE_WAIT_ANIM":
@@ -1645,6 +1665,7 @@ class SqueekboardProxySession:
                     if kstate == 1:
                         self.tap_gate.on_manual_close()
                         self._manual_hide_pending = True
+                        self.guard_until = time.monotonic() + HIDE_GUARD_S
                         self._log_gate("hide", "hide_key")
                         _dbus_set_osk_async(False)
                     continue
@@ -1665,7 +1686,7 @@ class SqueekboardProxySession:
                 if self.held_close:
                     flush_direct()
                     self._flush_held_close()
-                if self.state in ("CLOSE_AVOID", "CLOSE_WAIT_ANIM", "CLOSING_SLIDE"):
+                if self.state in ("CLOSE_AVOID", "CLOSE_WAIT_ANIM", "CLOSING_SLIDE", "CLOSE_GUARD"):
                     self.anim.hide()
                 ls_id, surf_id = struct.unpack_from("<II", pkt, 8)
                 self.active_ls_id = ls_id
@@ -1902,9 +1923,7 @@ class SqueekboardProxySession:
             p = (now - self.anim_start) / max(0.001, self.anim_dur)
             start_h = self.anim_from_h or self.kb_h
             if p >= 1.0:
-                self.anim.hide()
-                self.state = "IDLE"
-                self.last_vis_h = 0
+                self._finish_close()
                 self.anim_from_h = 0
                 if self.held_close or self.held_close_pools or self.held_close_buffers:
                     self._flush_held_close()
@@ -1917,7 +1936,12 @@ class SqueekboardProxySession:
                     self.last_vis_h = vh
                     self.anim.show(self.last_frame, vh)
 
+        elif self.state == "CLOSE_GUARD" and now >= self.guard_until:
+            self._finish_close()
+
     def next_timeout(self):
+        if self.state == "CLOSE_GUARD":
+            return max(0.01, self.guard_until - time.monotonic())
         if self.state in ("HOLD_OPEN", "CLOSING_SLIDE"):
             return 0.015
         if self.state in ("OPEN_SWAP", "CLOSE_AVOID", "CLOSE_WAIT_ANIM"):

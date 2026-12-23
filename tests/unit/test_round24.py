@@ -171,6 +171,63 @@ class VariantSwitchTest(unittest.TestCase):
         self.assertEqual(av.shrunk_app_id, "chromium")
 
 
+class _Anim:
+    """A záró animáció felületének helyettesítője: feljegyzi, elnyeli-e épp az érintést."""
+
+    def __init__(self):
+        self.sock = self.layer_shell_id = 1
+        self.swallow = False
+        self.log = []
+
+    def show(self, _frame, vis_h, on_mapped=None):
+        self.log.append((vis_h, self.swallow))
+        if on_mapped:
+            on_mapped()
+
+    def hide(self):
+        self.swallow = False
+        self.log.append(("hide", False))
+
+
+class SplitFocusTest(unittest.TestCase):
+    """Osztott nézet: az elrejtő gomb második, akaratlan érintése ne a másik ablakot aktiválja."""
+
+    def _close(self, by_hide_key, animations=True):
+        import socket
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        anim, clock = _Anim(), [100.0]
+        s = osk_proxy.SqueekboardProxySession(a, b, anim)
+        s.avoider.start_restore = lambda: False
+        s.state, s.kb_h, s.last_frame = "OPEN", 240, (1, 240, 4, 0, b"")
+        with mock.patch.object(osk_proxy.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(osk_proxy, "animations_enabled", lambda: animations):
+            if by_hide_key:
+                s.guard_until = clock[0] + osk_proxy.HIDE_GUARD_S
+            s._begin_close_anim()
+            states = []
+            while s.state != "IDLE" and clock[0] < 102:
+                states.append((round(clock[0] - 100, 2), s.state, anim.swallow))
+                clock[0] += 0.02
+                s.tick()
+        return states, anim
+
+    def test_hide_key_swallows_the_second_touch(self):
+        for animations in (True, False):
+            states, anim = self._close(True, animations)
+            self.assertTrue(states and all(sw for _t, _s, sw in states), "végig elnyeli az érintést")
+            self.assertGreaterEqual(states[-1][0], osk_proxy.HIDE_GUARD_S - 0.03)
+            self.assertLess(states[-1][0], osk_proxy.HIDE_GUARD_S + 0.03, "utána rögtön szabad")
+            self.assertEqual(states[-1][1], "CLOSE_GUARD")
+            self.assertEqual(anim.log[-1], ("hide", False))
+
+    def test_other_closings_do_not_block_the_app(self):
+        states, _anim = self._close(False)
+        self.assertFalse(any(sw for _t, _s, sw in states))
+        self.assertLess(states[-1][0], 0.2)
+
+
 class StyleTest(unittest.TestCase):
     def test_css_uses_design_colors_and_visible_press(self):
         for t in ("light", "dark"):
