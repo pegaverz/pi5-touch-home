@@ -606,7 +606,9 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
         while not getattr(cli, "finished", False) and not stop:
             front = _android_front(cli)
             now = _clock()
-            dead = [i for i in pth_toplevels.dead_android_ids(cli.snapshot()) if i not in dead_done]
+            old_ids = pth_toplevels.dead_android_ids(cli.snapshot())
+            dead_done &= set(old_ids)      # a kompozitor a megszűnt ablak számát újra kiosztja
+            dead = [i for i in old_ids if i not in dead_done]
             if not dead:
                 dead_at = None
             elif dead_at is None:

@@ -12,7 +12,7 @@ A gyógyítás a legkisebb beavatkozással kezd:
   1. megerősítés: a lejátszó tényleg tölt-e (a jól működő lejátszáshoz nem nyúl), és ha nincs
      hibasor, nem a hálózat lassú-e (jön-e még adat, van-e internet);
   2. az Android médiafolyamatainak újraindítása, az app új dekódert és hangkimenetet kap;
-  3. ha ettől sem indul el, a YouTube bezárása és újranyitása ugyanott;
+  3. ha ettől sem indul el, a YouTube bezárása és újranyitása;
   4. ha ez sem elég, kérdés a gazdának az Android újraindításáról.
 """
 import os
@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 
+import android as pth_android
 import event_log as pth_event_log
 from waydroid_input import MEDIA_BUFFERING as BUFFERING
 from waydroid_input import MEDIA_PLAYING as PLAYING
@@ -94,7 +95,11 @@ def restart_media():
 
 
 def reopen_app(pkg):
-    return _root("android-window", "reopen", pkg, timeout=30)[0]
+    """Bezárás és újranyitás. A YouTube ilyenkor a főoldalán nyílik; a félbehagyott videó a jobb alsó
+    sarokban folytatható (a videó azonosítóját az Android nem adja ki)."""
+    mode, w, h = pth_android.app_window_geometry(pkg)
+    _root("android-window", "close-only", pkg, timeout=30)
+    return _root("android-window", "launch-keep", pkg, mode, str(w), str(h), timeout=30)[0]
 
 
 def ask_restart():

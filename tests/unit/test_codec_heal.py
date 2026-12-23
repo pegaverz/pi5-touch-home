@@ -196,6 +196,14 @@ class DeadWindowTest(unittest.TestCase):
         self.assertEqual(toplevels.dead_android_ids(wins), [3, 4])
         self.assertEqual(toplevels.dead_android_ids([]), [])
 
+    def test_reopen_uses_close_and_launch(self):
+        calls = []
+        with mock.patch.object(codec_heal, "_root", lambda *a, **_k: (calls.append(a), (True, ""))[1]):
+            self.assertTrue(codec_heal.reopen_app(YT))
+        self.assertEqual([c[:3] for c in calls],
+                         [("android-window", "close-only", YT), ("android-window", "launch-keep", YT)])
+        self.assertEqual(len(calls[1]), 6)
+
     def test_watcher_closes_dead_window_once_after_settle(self):
         from test_round16c_fixed_display import _FakeCli, _FakeStream
         yt = {"app_id": f"waydroid.{YT}", "minimized": False, "fullscreen": False}
@@ -203,21 +211,23 @@ class DeadWindowTest(unittest.TestCase):
 
         class Cli(_FakeCli):
             def snapshot(self):
-                return [dict(yt, id=2, seq=2, active=True), dict(yt, id=1, seq=1, active=False)]
+                live = dict(yt, id=2, seq=2, active=True)
+                # 4–6 mp között nincs régi ablak, utána egy új halott ablak ugyanazt a számot kapja
+                return [live] if 4 <= t[0] < 6 else [live, dict(yt, id=1, seq=1, active=False)]
 
             def close_surface(self, wid):
                 closed.append((wid, t[0] >= fullscreen_watch.DEAD_WINDOW_S))
 
         def select_fn(_f, _w, _x, _t):
             t[0] += 0.4
-            if t[0] > 4:
+            if t[0] > 10:
                 stop.append(1)
             return [], [], []
         with tempfile.TemporaryDirectory() as d:
             fullscreen_watch.run(cli=Cli([yt]), stop_flag=stop, st_path=os.path.join(d, "f.json"),
                                  select_fn=select_fn, clock_fn=lambda: t[0], stream=_FakeStream([]),
                                  blocked_fn=lambda *_: False)
-        self.assertEqual(closed, [(1, True)])
+        self.assertEqual(closed, [(1, True), (1, True)])
 
 
 class RootHelperTest(unittest.TestCase):
@@ -233,8 +243,6 @@ class RootHelperTest(unittest.TestCase):
     def test_validation_and_stopped_android(self):
         self.assertEqual(self.sb.run("waydroid-media-state", "x")[0], 64)
         self.assertEqual(self.sb.run("waydroid-media-restart", "x")[0], 64)
-        self.assertEqual(self.sb.run("android-window", "reopen", "../bad")[0], 64)
-        self.assertEqual(self.sb.run("android-window", "reopen", YT)[0], 1)      # ismert művelet, de áll az Android
         self.assertEqual(self.sb.run("waydroid-media-state")[0], 0)
         self.assertEqual(self.sb.run("waydroid-media-restart")[0], 1)
 

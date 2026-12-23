@@ -1603,7 +1603,7 @@ CUR="$(printf "%s\n" "$FOC" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
-    case "$act" in launch|launch-keep|apply|intent|close|close-only|reopen|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    case "$act" in launch|launch-keep|apply|intent|close|close-only|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
     if [ -f "$STATE/android-deleting" ] && [ "$act" != "close" ] && [ "$act" != "close-only" ]; then
         echo "android-window: az Android törlése folyamatban van" >&2
         return 75
@@ -1620,8 +1620,6 @@ android_window_apply() {
                 echo "érvénytelen ablakméret: $v" >&2; return 64
             }
         done
-    elif [ "$act" = "reopen" ]; then
-        valid_pkg "$pkg" || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
     elif [ "$act" = "close" ] || [ "$act" = "close-only" ]; then
         valid_pkg "$pkg" || [ "$pkg" = Waydroid ] || { echo "érvénytelen csomagnév: $pkg" >&2; return 64; }
     fi
@@ -1700,23 +1698,6 @@ done
 setprop waydroid.active_apps none >/dev/null 2>&1 || true
 " >/dev/null 2>&1 || true
         return 0
-    fi
-
-    if [ "$act" = "reopen" ]; then
-        # Bezárás és újranyitás ugyanott: a háttérbe tett app elmenti az állapotát, ezért a folyamata
-        # leállítása után az Android ugyanazt az oldalt állítja vissza (force-stop után nem tenné)
-        android_attach_sh "
-PKG='$pkg'
-COMP=\"\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER \"\$PKG\" 2>/dev/null | tr -d '\r' | tail -n1)\"
-[ \"\${COMP#*/}\" != \"\$COMP\" ] || exit 1
-am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1
-sleep 1.5
-P=\"\$(pidof \"\$PKG\")\"
-[ -n \"\$P\" ] && kill -9 \$P
-sleep 0.5
-am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n \"\$COMP\" >/dev/null 2>&1
-"
-        return $?
     fi
 
     if [ "$act" = "intent" ]; then
@@ -3331,7 +3312,7 @@ android-window)
             [ -z "${3:-}" ] || resolve_target_user "$3" >/dev/null || exit $?
             android_window_apply "$2"
             ;;
-        close|close-only|intent|reopen)
+        close|close-only|intent)
             [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 64
             [ -z "${4:-}" ] || resolve_target_user "$4" >/dev/null || exit $?
             android_window_apply "$2" "$3"
@@ -4065,7 +4046,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | display-dim | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window reopen PKG | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-media-state [diag] | waydroid-media-restart | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | display-dim | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-media-state [diag] | waydroid-media-restart | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac
