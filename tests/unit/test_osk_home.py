@@ -89,6 +89,29 @@ class ExitCoverWithKeyboardTest(unittest.TestCase):
         self.assertEqual(self._cover(app_id="waydroid.x.y")[2], [], "az Android-ablak nem zsugorodik")
 
 
+class RepeatedHomeTest(unittest.TestCase):
+    """A Kezdőlap gombról indított felhúzás a gombot és a kézmozdulatot is elsüti."""
+
+    def test_second_request_does_not_restart_the_exit(self):
+        ctl, runs, clock = navigation.NavigationController(types.SimpleNamespace()), [], [100.0]
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(navigation.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(ctl, "is_first_run", return_value=False), \
+                mock.patch.object(ctl, "_cancel_android_splash"), \
+                mock.patch.object(ctl, "_current_windows", return_value=[]), \
+                mock.patch.object(ctl, "_detect_foreground_app", return_value=None), \
+                mock.patch.object(ctl, "_active_pair_for_fg", return_value=(None, "")), \
+                mock.patch.object(ctl, "persist_state"), \
+                mock.patch.object(ctl, "_run_with_exit_cover", side_effect=lambda *_a, **_k: runs.append(clock[0])):
+            os.environ.pop("PTH_TEST", None)
+            for t, app in ((100.0, True), (100.2, False), (100.4, True), (102.0, False)):
+                clock[0] = t
+                if app:
+                    ctl.state.active_app = navigation.app_place("win:x")
+                ctl.go_home()
+        self.assertEqual(runs, [100.0, 100.4, 102.0], "új app után és később is újra dolgozik")
+
+
 class TitleDragTest(unittest.TestCase):
     """A felső szélről lehúzott ujj a fejlécre ér: az appablak nem mozdulhat, a párbeszédablak igen."""
 

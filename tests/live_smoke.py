@@ -488,7 +488,8 @@ def check_keyboard_home(out_dir, win, sw, sh, dock_h, bar_h):
         check(opened and same and _osk_shown() is True,
               f"[kb-kezdolap] felülről húzásra az ablak és a billentyűzet marad (egyezés={match:.3f})")
         for name, act in (
-                ("az alulról húzás", lambda: touch.swipe(sw // 2, sh - 8, sw // 2 + 10, sh - 300, 0.15)),
+                ("az alulról húzás", lambda: touch.swipe(int(sw * 0.3), sh - 8, int(sw * 0.3) + 10, sh - 300, 0.15)),
+                ("a gombról indított húzás", lambda: touch.swipe(sw // 2, sh - 8, sw // 2 + 10, sh - 300, 0.15)),
                 ("a Kezdőlap gomb", lambda: subprocess.run(
                     [sys.executable, os.path.join(SRC, "nav.py"), "home", "--source", "waybar"], check=False, timeout=5))):
             opened, t0 = _open_osk(), time.time()

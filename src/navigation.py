@@ -47,6 +47,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
 
 ORIGIN_PAGES = ("home", "apps", "settings")
 TRANSIENT_PAGES = ("clean", "ask", "first_run")
+HOME_REPEAT_S = 0.6       # ennyin belül a második Kezdőlap-kérés ugyanaz a mozdulat
 
 
 def home_place():
@@ -461,6 +462,7 @@ class NavigationController:
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = 0.0
+        self._home_at = -10.0
         self._last_persisted_payload = None
         self._suppressed_launches = []
 
@@ -1124,6 +1126,13 @@ class NavigationController:
         if self.is_first_run():
             self.state._log("home_blocked", reason=reason, page="first_run")
             return
+        # A Kezdőlap gombról indított felhúzás kétszer szól (gomb + kézmozdulat): a második ne kezdje
+        # újra a folyamatban lévő kilépést (lassabb lenne, és az app ikonja villanna be)
+        now = time.monotonic()
+        place = self.state.current_place()
+        if (now - self._home_at < HOME_REPEAT_S and place.get("kind") == "launcher" and place.get("page") == "home"):
+            return
+        self._home_at = now
         self._cancel_android_splash(reason=f"home:{reason}", suppress_mode="minimize")
         self._pending_launch = None
         self._seen_active_window = False
