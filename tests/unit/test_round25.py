@@ -157,6 +157,7 @@ class BarTest(RuntimeCase):
         an.sock, an.compositor_id, an.shm_id, an.layer_shell_id, an.next_id = a, 3, 4, 5, 10
         an.set_edge_guard((20, 424))
         surf, ls, pool, buf = an.guard_ids
+        self.assertEqual((pool, buf, surf, ls), (10, 11, 12, 13), "a kompozitor növekvő sorrendet vár")
 
         def sent():
             data, fds = osk_proxy._recv_wl(b)

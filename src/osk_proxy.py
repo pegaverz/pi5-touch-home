@@ -1084,7 +1084,8 @@ class AnimClient:
             w, h = size
             fd = _create_memfd(w * h * 4)        # csupa nulla: teljesen átlátszó
             try:
-                surf, ls, pool, buf = (self._alloc() for _ in range(4))
+                # A kompozitor az azonosítókat a felhasználás sorrendjében, növekvően várja
+                pool, buf, surf, ls = (self._alloc() for _ in range(4))
                 _send_wl(self.sock, wl_msg(self.shm_id, WL_SHM_CREATE_POOL, struct.pack("<Ii", pool, w * h * 4)), [fd])
             finally:
                 os.close(fd)
