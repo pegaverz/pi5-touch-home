@@ -5,7 +5,7 @@ A szélmozdulatokat a lisgd közvetlenül a kijelzőről olvassa, ezért ezeket 
 viszont nem kapja meg őket (gtk4-layer-shell OVERLAY, exclusive_zone=-1, KeyboardMode.NONE):
 - teljes képernyőn mind a négy szélen: a Chromium ne lapozzon a saját húzásával, az Android ne hozza
   elő közben a saját sávjait;
-- egyedül látszó Android-appnál a két oldalon, a fejléc alatt: a szélhúzás a Vissza, az app közben ne
+- előtérben lévő Android-appnál a két oldalon, a fejléc alatt: a szélhúzás a Vissza, az app közben ne
   nyissa ki az oldalsó menüjét, és a kéthasábos appban ne a bal hasáb kapja meg a fókuszt (onnan a
   Vissza hatástalan). Nyitott Android-billentyűzetnél csak annak a tetejéig: az app az érintésre maga
   csukná be a billentyűzetet, és a Vissza már az oldalról lépne el.
@@ -66,15 +66,11 @@ def wanted_strips(windows, sw, sh, bar_h, dock_h, ime_top=0, own_osk=False):
     w = pth_toplevels.edge_guard_width(sw)
     if has_fullscreen_window(windows):
         return dict.fromkeys(("top",) if own_osk else (*SIDES, "top", "bottom"), (w, 0, None))
-    shown = [x for x in windows or () if not x.get("minimized")
-             and not pth_toplevels.is_ignored_window(x.get("app_id"), x.get("title"))]
     front = pth_toplevels.active_window(windows)
     if own_osk or not front or not pth_toplevels.is_android_app_id(front.get("app_id")):
         return {}
-    ime = bar_h < ime_top < sh
-    if len(shown) != 1 and not ime:     # osztott nézetben a másik app széle az övé
-        return {}
-    return dict.fromkeys(SIDES, (w, bar_h, (ime_top if ime else sh - dock_h) - bar_h))
+    # Osztott nézetben Android-app nem lehet, ezért mindkét szél az övé
+    return dict.fromkeys(SIDES, (w, bar_h, (ime_top if bar_h < ime_top < sh else sh - dock_h) - bar_h))
 
 
 def is_mouse_device(device):

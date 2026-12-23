@@ -952,6 +952,102 @@ def _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h):
     )
 
 
+def _visible_apps():
+    return [w.get("app_id") for w in open_app_windows() if not w.get("minimized")]
+
+
+def _wait_home(max_s):
+    """Hány mp múlva tűnt el minden app a Kezdőlap elől (None: nem tűnt el), és 1,5 mp-en belül visszaugrott-e."""
+    t0 = time.monotonic()
+    while _visible_apps():
+        if time.monotonic() - t0 > max_s:
+            return None, False
+        time.sleep(0.03)
+    took = time.monotonic() - t0
+    back, end = False, time.monotonic() + 1.5
+    while time.monotonic() < end and not back:
+        back = bool(_visible_apps())
+        time.sleep(0.05)
+    return took, back
+
+
+def _check_home(step, what, max_s):
+    took, back = _wait_home(max_s)
+    check(took is not None and not back,
+          f"[{step}] {what}: {'nem jött a Kezdőlap' if took is None else f'Kezdőlap {took:.1f} mp múlva'}"
+          + (", de az app visszaugrott" if back else ""))
+
+
+def check_touch_nav(out_dir, sw, sh, dock_h, bar_h):
+    """Vissza és szélmozdulatok valódi érintéssel: Android Beállítások (aloldal, gyökér) és teljes képernyős videó."""
+    import touch_inject
+    if (sw, sh) != (1280, 720):
+        skip(f"[touch-nav] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[touch-nav] {e}")
+        return
+    bar_y = sh - dock_h // 2
+
+    def _back_btn():
+        touch.tap(561, bar_y)
+
+    try:
+        # Aloldalról a Vissza az appon belül marad; a gyökérről a Kezdőlap jön
+        open_from_launcher("16-vissza", "com.android.settings", "Android Beállítások", max_s=14.0)
+        time.sleep(2.0)
+        box = (490, bar_h + 60, sw - 30, sh - dock_h - 20)      # a jobb hasáb
+        root = grim_shot(out_dir, "16-gyoker")
+        for name, act in (("a Vissza gomb", _back_btn),
+                          ("a bal szélről húzás", lambda: touch.swipe(2, 300, 230, 315, 0.15)),
+                          ("a jobb szélről húzás", lambda: touch.swipe(sw - 3, 300, sw - 230, 315, 0.15))):
+            touch.tap(600, 262)
+            time.sleep(1.8)
+            sub = grim_shot(None, "aloldal")
+            same, match = _pixels_same(root, sub, box, min_match=0.985)
+            if not check(not same, f"[16-vissza] {name} előtt az aloldal nyílt meg ({match:.3f})"):
+                continue
+            act()
+            time.sleep(1.8)
+            same, match = _pixels_same(root, grim_shot(None, "vissza"), box, min_match=0.985)
+            check("waydroid.com.android.settings" in _visible_apps() and same,
+                  f"[16-vissza] {name} aloldalról egyet lép, és az appon belül marad ({match:.3f})")
+        _back_btn()
+        _check_home("17-gyoker", "Vissza az app gyökeréről", 4.0)
+        android.close_app("com.android.settings", keep_hidden=True)
+
+        # Teljes képernyős videóból egyetlen alulról húzás a Kezdőlapra visz
+        yt = "com.google.android.youtube"
+        if not _is_android_app_installed(yt):
+            skip("[18-video] YouTube nincs telepítve")
+            return
+        open_from_launcher("18-video", yt, "YouTube", max_s=14.0)
+        time.sleep(4.0)
+        touch.tap(400, 257)
+        time.sleep(4.0)
+        for _ in range(4):
+            touch.tap(400, 270)
+            time.sleep(0.35)
+            touch.tap(805, 481)
+            time.sleep(2.0)
+            if fullscreen_watch.read_state().get("auto"):
+                break
+        else:
+            skip("[18-video] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
+            return
+        grim_shot(out_dir, "18-video-teljes")
+        touch.swipe(640, sh - 8, 650, sh - 250, 0.15)
+        _check_home("18-video", "egy alulról húzás a teljes képernyős videóból", 2.0)
+        check(not any(w.get("fullscreen") for w in open_app_windows()), "[18-video] az app kilépett a teljes képernyőből")
+        grim_shot(out_dir, "18-kezdolap")
+    finally:
+        touch.close()
+        for pkg in list(android.get_open_packages()):
+            android.close_app(pkg, keep_hidden=True)
+
+
 def check_apps_swipe_unblocked():
     """Ellenőrzi a valódi, elindult Launcher példányon, hogy alaphelyzetben az
     apps_swipe._is_blocked() False (még az embedded=True, visible=True ask_modal mellett is)."""
@@ -1031,6 +1127,9 @@ def run_smoke(out_dir=None, kb_only=False):
     _run_step("01-ytm-pwa", lambda: check_ytm_pwa_icon(out_dir))
 
     _run_step("android-fixed", lambda: _run_android_fixed_smoke(out_dir, sw, sh, dock_h, bar_h))
+
+    # Vissza és szélmozdulatok valódi érintéssel
+    _run_step("touch-nav", lambda: check_touch_nav(out_dir, sw, sh, dock_h, bar_h))
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))

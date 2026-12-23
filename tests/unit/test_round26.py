@@ -348,8 +348,8 @@ class EdgeStripTest(unittest.TestCase):
         self.assertEqual(self._strips(YT_WIN), dict.fromkeys(("left", "right"), (20, 44, 621)))
         for w in (CHROMIUM, PWA):
             self.assertEqual(self._strips(w), {}, "ott a Chromium saját húzása dolgozik")
-        self.assertEqual(self._strips(YT_WIN, dict(CHROMIUM, active=False)), {}, "osztott nézet")
-        self.assertIn("left", self._strips(YT_WIN, dict(CHROMIUM, active=False, minimized=True)))
+        other = dict(YT_WIN, app_id="waydroid.com.android.settings", active=False)
+        self.assertIn("left", self._strips(YT_WIN, other), "másik, takart Android-ablak")
 
     def test_own_keyboard_keys_stay_free(self):
         self.assertEqual(self._strips(YT_WIN, osk=True), {})
