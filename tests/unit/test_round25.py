@@ -142,6 +142,42 @@ class BarTest(RuntimeCase):
         self.assertEqual(bar.button(False, 11.3), "ignore")
         self.assertEqual(bar.button(False, 11.6), "show")
 
+    @unittest.skipIf(os.name == "nt", "a Wayland-kapcsolat csak Linuxon")
+    def test_edge_guard_on_the_wire(self):
+        """A bal széli csík a kapcsolaton: felül a billentyűzetig ér, és bontás után újra felkerül."""
+        import socket
+        import struct
+        self.assertEqual(osk_proxy.edge_guard_size(1280, 720, 56, 240), (20, 424))
+        self.assertIsNone(osk_proxy.edge_guard_size(1280, 720, 56, 0))
+        a, b = socket.socketpair()
+        self.addCleanup(b.close)
+        an = osk_proxy.AnimClient("x")
+        an.set_edge_guard((20, 424))
+        self.assertIsNone(an.guard_size, "kapcsolat nélkül később újra próbálja")
+        an.sock, an.compositor_id, an.shm_id, an.layer_shell_id, an.next_id = a, 3, 4, 5, 10
+        an.set_edge_guard((20, 424))
+        surf, ls, pool, buf = an.guard_ids
+
+        def sent():
+            data, fds = osk_proxy._recv_wl(b)
+            for fd in fds:
+                os.close(fd)
+            return [(o, op) for o, op, _p in osk_proxy.iter_wl_messages(data)[0]]
+        first = sent()
+        self.assertEqual(first[0], (4, osk_proxy.WL_SHM_CREATE_POOL))
+        if len(first) == 1:
+            first += sent()
+        self.assertEqual(first[-1], (surf, osk_proxy.WL_SURFACE_COMMIT))
+        b.sendall(osk_proxy.wl_msg(ls, osk_proxy.LAYER_SURFACE_EV_CONFIGURE, struct.pack("<III", 7, 20, 424)))
+        self.assertTrue(an.pump(1.0))
+        self.assertIn((surf, osk_proxy.WL_SURFACE_ATTACH), sent())
+        an.set_edge_guard(None)
+        self.assertEqual({o for o, _op in sent()}, {surf, ls, pool, buf})
+        self.assertIsNone(an.guard_ids)
+        an.set_edge_guard((20, 424))
+        an._disconnect()
+        self.assertIsNone(an.guard_size)
+
     def test_neighbours_do_not_move(self):
         """Az app X-e a sáv belső szélén van: eltűnésekor a külső gombok a helyükön maradnak."""
         for align in ("left", "center", "right"):
