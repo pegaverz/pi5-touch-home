@@ -577,12 +577,18 @@ def unfreeze():
     return rc == 0
 
 
+def playback_state():
+    """Folyik-e lejátszás a futó Androidban: "playing" | "idle" | "unknown" (nem felelt)."""
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return "idle"
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-playing"], timeout=25)
+    st = out.strip()
+    return st if rc == 0 and st in ("playing", "idle") else "unknown"
+
+
 def is_playing():
     """Igaz, ha Androidban jelenleg zene vagy videó lejátszás folyik."""
-    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
-        return False
-    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-playing"], timeout=25)
-    return rc == 0 and out.strip() == "playing"
+    return playback_state() == "playing"
 
 
 def _user_home():
@@ -638,7 +644,7 @@ def _display_base(home_dir=None):
             if mw > 0 and mh > 0:
                 w, h = mw, mh
         if isinstance(dj.get("scale_factor"), (int, float)) and dj["scale_factor"] > 0:
-            factor = float(dj["scale_factor"])
+            factor = pth_settings.snap_size(dj["scale_factor"])
     except (OSError, ValueError):
         pass
     try:
@@ -710,10 +716,24 @@ def display_bars_px(home_dir=None):
     return int(bar_h), int(dock_h)
 
 
+def normal_density(width, height):
+    """Az Android DPI-je Normál méretnél, adott felbontáson (720p: 165, 1080p: 247)."""
+    s = width / 1920.0
+    dock_h = max(1, round(pth_settings.DEFAULT_DOCK_H * s))
+    bar_h = max(44, int(44 * s * 1.5 + 0.5))
+    return density_for_window(width, max(200, int(height) - dock_h - bar_h))
+
+
 def recommended_density(home_dir=None):
-    """Kiszámolja az ajánlott Android DPI-t a kliens terület magasságából."""
-    w, client_h, _dock_h, _bar_h = client_dimensions(home_dir)
-    return density_for_window(w, client_h)
+    """Az ajánlott Android DPI: a Normál méreté, minden fokozatnál. A táblagépes elrendezés a
+    teljes kijelzőből számolódik (sw698dp), a magasabb sávjaink nem veszélyeztetik."""
+    w, h, _dock_h = window_dimensions(home_dir)
+    return normal_density(w, h)
+
+
+def recommended_font_scale(home_dir=None):
+    """Az Android betűmérete: a felület fokozata (a DPI nem változik vele)."""
+    return _display_base(home_dir)[3]
 
 
 def _settings_file(settings_path=None, home_dir=None):
@@ -2048,6 +2068,28 @@ def _waydroid_cli_launch_ok(rc, out, err):
     return True
 
 
+def _session_owner_alive():
+    """Igaz, ha fut a `waydroid session start` folyamata (ő birtokolja az id.waydro.Session nevet)."""
+    rc, out, _ = _run([
+        "busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "NameHasOwner", "s", "id.waydro.Session",
+    ], 3)
+    return rc == 0 and out.split() == ["b", "true"]
+
+
+def _cli_app_launch(pkg):
+    """Tartalék indítás a `waydroid app launch` paranccsal, csak élő munkamenetnél.
+
+    Munkamenet nélkül ez a parancs maga indítaná el az Androidot, és ő lenne a munkamenet: az
+    időkorlát leállítaná, az Android pedig gazdátlanul futna tovább. A zár azt is kizárja, hogy egy
+    másik szál épp most állítsa le vagy indítsa újra a munkamenetet.
+    """
+    with SessionLock(wait_s=0) as lk:
+        if not lk.ok or not _session_owner_alive():
+            return 1, "", ""
+        return _run(["waydroid", "app", "launch", pkg], 15)
+
+
 def _is_missing_pkg_error(text):
     low = str(text or "").lower()
     return any(tok in low for tok in ("does not exist", "unable to resolve", "no activity found", "not found"))
@@ -2066,8 +2108,12 @@ def _is_session_broken_error(text):
     ))
 
 
-def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
-    """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot."""
+def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, superseded=None):
+    """Elindítja az Androidot (ha áll), megvárja a betöltést, majd megnyitja az appot.
+
+    `superseded()` igaz, ha a gazda az Android betöltése közben már másik appot kért: ilyenkor ezt
+    nem nyitjuk meg, különben az új app elé ugrana, és a fejléc meg az X is ehhez tartozna.
+    """
     pkg = str(pkg or "").strip()
     if not pkg:
         return False, "Hiányzó Android csomagnév"
@@ -2083,6 +2129,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
     ok, msg = start_session_and_wait(timeout=timeout, on_progress=on_progress)
     if not ok:
         return False, msg
+    if superseded is not None and superseded():
+        return False, ""
 
     if on_progress:
         on_progress("Alkalmazás megnyitása…")
@@ -2106,6 +2154,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
             ]
         else:
             cmd = ["waydroid", "app", "launch", pkg]
+        tried_at = time.monotonic()
         rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
         if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
             recently_closed = (
@@ -2142,7 +2191,7 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
         combined_err = f"{err or ''}\n{out or ''}".strip()
         broken = _is_session_broken_error(combined_err)
         if use_helper and i == 0 and not _is_missing_pkg_error(combined_err) and not broken:
-            rc2, out2, err2 = _run(["waydroid", "app", "launch", pkg], 15)
+            rc2, out2, err2 = _cli_app_launch(pkg)
             if _waydroid_cli_launch_ok(rc2, out2, err2):
                 # A waydroid CLI felülírhatja a policy_control-t immersive.status=*-ra
                 if use_helper:
@@ -2178,12 +2227,16 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None):
             if on_progress:
                 on_progress("Android újraindítása…")
             with SessionLock(wait_s=15) as lk:
-                if lk.ok:
+                # Ha a hiba óta egy másik indítás már újraindította az Androidot, nem állítjuk le megint
+                if lk.ok and _LAST_SESSION_STOP_TS < tried_at:
                     _stop_session_locked()
             ok_r, msg_r = start_session_and_wait(timeout=timeout, on_progress=on_progress)
             if not ok_r:
                 remove_open_package(pkg)
                 return False, msg_r
+            if superseded is not None and superseded():
+                remove_open_package(pkg)
+                return False, ""
             if on_progress:
                 on_progress("Alkalmazás megnyitása…")
             i = 0
@@ -2209,13 +2262,18 @@ def stop_session():
         return _stop_session_locked()
 
 
+_LAST_SESSION_STOP_TS = 0.0
+
+
 def _stop_session_locked():
+    global _LAST_SESSION_STOP_TS
     # Fagyasztott (vagy épp nem válaszoló) konténernél előbb ébresztés, különben a stop beragad
     if detailed_status() in ("frozen", "unknown"):
         unfreeze()
     pth_event_log.log_event("android", "session_stop", "android")
     rc, out, err = _run(["waydroid", "session", "stop"], 15)
     if rc == 0:
+        _LAST_SESSION_STOP_TS = time.monotonic()
         _clear_session_tuned()
         try:
             os.remove(_net_restart_flag_path())
@@ -2521,7 +2579,7 @@ def _cli(argv):
         print(
             "Használat: android.py status | detailed-status | start [timeout] | stop | "
             "launch <pkg> [timeout] | close-active | close-app <pkg> | active-package | "
-            "ensure-props [--density DPI] [--home DIR] | density-for W H | recommended-density [HOME] | "
+            "ensure-props [--density DPI] [--home DIR] | density-for W H | recommended-density [HOME] | font-scale [HOME] | "
             "disabled-list | tune-plan [SETTINGS] | night-mode [SETTINGS]",
             file=sys.stderr,
         )
@@ -2607,6 +2665,9 @@ def _cli(argv):
             return 0
         except ValueError:
             return 64
+    if cmd == "font-scale":
+        print(f"{recommended_font_scale(argv[2] if len(argv) > 2 else None):.2f}")
+        return 0
     if cmd == "recommended-density":
         home = argv[2] if len(argv) > 2 else None
         print(recommended_density(home))

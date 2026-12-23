@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import traceback
 
 ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
 CRASH_FILE = os.environ.get(
@@ -32,6 +33,11 @@ def reset_crash_count(path=None):
         os.replace(tmp, target)
         return True
     except OSError:
+        pass
+    try:  # tele lemezen írni nem lehet, törölni igen: a hiányzó számláló 0-nak számít
+        os.unlink(target)
+        return True
+    except OSError:
         return False
 
 
@@ -46,12 +52,30 @@ def read_error_tail(path=None, max_lines=40):
         return "A hibanapló nem olvasható."
 
 
+def run_first_working(builders):
+    """Az első hiba nélkül lefutó felületépítő sorszáma. A teljes felületet ugyanaz a hiba is
+    megállíthatja, amelyik a normál módot leállította: olyankor az egyszerűbb jön."""
+    for i, build in enumerate(builders):
+        try:
+            build()
+            return i
+        except Exception:
+            traceback.print_exc()
+            if i == len(builders) - 1:
+                raise
+    return None
+
+
 class _SafeModuleBridge:
     """Az UpdatesPanel számára szükséges minimális modul-felület."""
 
     def __init__(self, settings_mod):
         self._settings = settings_mod
-        self.SETTINGS = settings_mod.load() if settings_mod else {}
+        try:
+            self.SETTINGS = settings_mod.load() if settings_mod else {}
+        except Exception:
+            traceback.print_exc()
+            self.SETTINGS = {}
 
     def save_settings(self):
         if self._settings is not None:
@@ -105,8 +129,10 @@ class _StubStack:
 
 def main(argv=None):
     """Elindítja a biztonságos módú GTK4 ablakot."""
-    os.environ.setdefault("GSK_RENDERER", "ngl")
-    os.environ.setdefault("GDK_DISABLE", "vulkan")
+    # Itt mindig a biztosan működő, processzoros rajzoló kell. A render_gl.py hiánya vagy hibája
+    # sem akadályozhatja a Biztonságos módot, ezért ez nem onnan jön.
+    os.environ["GSK_RENDERER"] = "cairo"
+    os.environ["GDK_DISABLE"] = "vulkan,gl"
     import gi
 
     gi.require_version("Gtk", "4.0")
@@ -196,10 +222,10 @@ def main(argv=None):
                 self.win.set_decorated(False)
                 self.win.maximize()
 
+            builders = [self._build_fallback_ui]
             if pth_ds is not None and pth_design is not None and pth_updates is not None:
-                self._build_ds_ui(disp, pth_design, pth_ds, pth_updates)
-            else:
-                self._build_fallback_ui()
+                builders.insert(0, lambda: self._build_ds_ui(disp, pth_design, pth_ds, pth_updates))
+            run_first_working(builders)
 
             self.win.present()
 

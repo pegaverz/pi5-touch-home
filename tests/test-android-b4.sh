@@ -46,7 +46,7 @@ fh = os.path.join(tmp, "h1")
 os.makedirs(os.path.join(fh, ".config/pi5-touch-home/waybar"), exist_ok=True)
 open(os.path.join(fh, ".config/pi5-touch-home/display.json"), "w").write('{"mode": "1920x1080", "scale_factor": 1.0}')
 open(os.path.join(fh, ".config/pi5-touch-home/waybar/config.jsonc"), "w").write('{"height": 88}')
-assert android.recommended_density(fh) == 246
+assert android.recommended_density(fh) == 247
 
 cfg_p = os.path.join(tmp, "waydroid.cfg")
 prop_p = os.path.join(tmp, "waydroid_base.prop")
@@ -56,7 +56,7 @@ assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is True
 assert android.ensure_waydroid_props(cfg_p, prop_p, home_dir=fh) is False
 prop_txt = open(prop_p).read()
 assert "qemu.hw.mainkeys=0\n" in prop_txt
-assert "ro.sf.lcd_density=246\n" in prop_txt
+assert "ro.sf.lcd_density=247\n" in prop_txt
 assert "persist.waydroid.multi_windows=false\n" in prop_txt
 assert "persist.waydroid.no_background_subsurface=true\n" in prop_txt
 assert "ro.surface_flinger.has_wide_color_display=false\n" in prop_txt
@@ -78,7 +78,7 @@ import configparser as _cp
 _strict = _cp.ConfigParser()
 _strict.read(dup_cfg, encoding="utf-8")
 assert _strict["properties"]["ro.surface_flinger.has_hdr_display"] == "false"
-print("  OK: dinamikus sűrűség (1080p->246) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
+print("  OK: dinamikus sűrűség (1080p->247) és ensure_waydroid_props (multi_windows=false, no_background_subsurface=true)")
 
 # 1b. settings.py validálás (sleep_minutes, keep_enabled_apps; régi fixed_window/app_modes kikerül)
 sf = os.path.join(fh, ".config/pi5-touch-home/settings.json")
@@ -598,7 +598,7 @@ TUNE_RC=$?
 if [ "$TUNE_RC" -eq 0 ] &&
    [ -f "$AT/state/waydroid-tuned" ] &&
    [ -f "$AT/data/.pth-tuned" ] &&
-   grep -q 'ro.sf.lcd_density=246' "$AT/wd/waydroid_base.prop" &&
+   grep -q 'ro.sf.lcd_density=247' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.sys.locale=hu-HU' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.multi_windows=false' "$AT/wd/waydroid_base.prop" &&
    grep -q 'persist.waydroid.no_background_subsurface=true' "$AT/wd/waydroid_base.prop" &&
@@ -608,11 +608,11 @@ if [ "$TUNE_RC" -eq 0 ] &&
    [ "$(cat "$AT/data/persist_sys_locale")" = "hu-HU" ] &&
    [ "$(cat "$AT/data/system_locales")" = "hu-HU" ] &&
    [ "$(cat "$AT/data/display_size_forced")" = "null" ] &&
-   [ "$(cat "$AT/data/density")" = "246" ] &&
+   [ "$(cat "$AT/data/density")" = "247" ] &&
    [ "$(cat "$AT/data/window_animation_scale")" = "0.5" ] &&
    grep -q 'package:com.google.android.googlequicksearchbox' "$AT/data/disabled_pkgs" &&
    grep -q 'package:com.android.deskclock' "$AT/data/enabled_pkgs"; then
-    ok "android-tune friss adatkönyvtáron (246 dpi, hu-HU, multi_windows=false, 0.5x anim, takarítás)"
+    ok "android-tune friss adatkönyvtáron (247 dpi, hu-HU, multi_windows=false, 0.5x anim, takarítás)"
 else
     bad "android-tune friss adatkönyvtáron (rc=$TUNE_RC)"
 fi

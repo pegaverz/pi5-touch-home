@@ -8,10 +8,13 @@
 ## Fő funkciók
 
 - **Tablet-elrendezésű kezdőlap és finom animációk:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), nagy óra, időjárás- és időzítő üvegkártya, testreszabható alkalmazásdokk (`1–12` csempe; friss telepítésen az *Otthon*, az Android *YouTube* és a *Böngésző* alapcsempékkel, ahol a hiányzó Android/app esetén a csempe halványul és koppintásra rövid értesítést ad), felfelé húzással megnyíló kereshető *Összes app* oldal és kikapcsolható 60 FPS-es animációk (*Beállítások › Megjelenés › Animációk*).
+- **Képkeret:** tétlenség után a `~/Könyvtár/Képek/Képkeret` mappa fotói (almappákkal) teljes képernyőn, órával és időjárással; érintésre eltűnik. Üres mappánál a beépített háttérképek mennek. Beállítás: *Beállítások › Megjelenés › Képkeret*.
+- **Négy méret:** Kicsi, Normál, Nagy és Extra nagy (*Beállítások › Kijelző*); a Kezdőlap, a böngésző, a Linux-appok és az Android szövege együtt változik.
+- **Képernyőkép gomb:** a Gyorsbeállításokból egy koppintás, a kép a `~/Könyvtár/Képek/Képernyőkép` mappába kerül.
 - **Két paneles Beállítások és rendszerszintű sötét mód:** világos / sötét / automatikus (napkelte–napnyugta) téma, amely szinkronizálódik a GTK-alkalmazásokkal, a Chromiummal és az Androiddal is.
 - **Központi navigáció, ablakpárok és tabletes Appváltó:** érintésre méretezett `44 dp`-s ablakfejléc, kétablakos osztott nézet áthúzható elválasztóval és megjegyzett ablakpárokkal, valódi teljes képernyő, vízszintes 16:9 kártyás Appváltó élő előnézetekkel, egységes indítókép és animált kilépési takaróréteg.
 - **Koppintás-alapú magyar képernyő-billentyűzet (`squeekboard`):** csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, beépített elrejtő gombbal közvetlenül az Enter mellett, villanásmentes csúszó animációval.
-- **Gyorsbeállítások és takarítási zár:** alulról nyíló hangerő- és (támogatott kijelzőn) fényerő-csúszka, WiFi/Bluetooth/Némítás/Esti fény gyorsgombok, médialejátszó (*Most szól*) és 30 másodperces képernyő-takarítási zár.
+- **Gyorsbeállítások és takarítási zár:** alulról nyíló hangerő- és (támogatott kijelzőn) fényerő-csúszka, WiFi/Bluetooth/Némítás/Képernyőkép/Képkeret gyorsgombok, médialejátszó (*Most szól*) és 30 másodperces képernyő-takarítási zár.
 - **Fix Android-kijelző és több párhuzamos app (Waydroid):** az Android rögzített kijelzőmérettel fut a `44 dp`-s fejléc és az alsó sáv között; ha az app teljes képernyőre vált (pl. videónál), a rendszer követi, és a sávok simán kicsúsznak. Több párhuzamosan futó Android-app háttérben tartással, követhető letöltéssel és elakadás-figyeléssel, külön megerősített törléssel a *Beállítások › Android* oldalon, automatikus hálózat-ellenőrzéssel, biztonságos `~/Könyvtár` megosztással és alvó fagyasztással.
 - **Szolgáltatások és diagnosztika:** hálózati hangbemondás (`:8124`), SMB fájlmegosztás (`Könyvtár` – a **Beállítások › Szolgáltatások** oldalon kapcsolható be), önjavító VNC csak SSH-alagúton, SSH-kulcskezelés, beépített stabil/dev frissítő visszaállítással, biztonsági mód, valamint *Hibanapló mentése* a *Beállítások › Rendszer* menüben (`pi5-touch-home-events`).
 
@@ -21,7 +24,7 @@
 
 Ha egy már használt gépet telepítesz újra üres tárhelyre, előtte figyelj ezekre:
 
-- **Amit érdemes elmenteni:** a **`~/Könyvtár`** mappa tartalmát (Képek, Képernyőképek, Dokumentumok, Zene, SSH nyilvános kulcsok).
+- **Amit érdemes elmenteni:** a **`~/Könyvtár`** mappa tartalmát (Képek, benne a Képernyőkép és a Képkeret mappa, Dokumentumok, Zene, SSH nyilvános kulcsok).
 - **Ami elveszik az újratelepítéskor:** a telepített Android-appok és Google-/app-belépések, a Chromium-belépések és webalkalmazások (PWA-k), valamint a Kezdőlap csempeelrendezése és a beállítások (`~/.config/pi5-touch-home/`).
 - **Amit az újratelepítés után újra meg kell adni:** WiFi (ha nem az Imagerben adtad meg), hely és időzóna, Home Assistant cím/token (ha használod), SMB-jelszó (ha bekapcsolod a fájlmegosztást), Bluetooth-párosítás, valamint az Android- és Chromium-belépések.
 
@@ -123,7 +126,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 - **Biztonsági mód:** ha a fő felület indításkor egymás után **3 alkalommal** leállna, automatikusan elindul a *Biztonságos mód*, ahonnan elérhető a *Frissítés*, az utolsó hibanapló, a *Normál mód újrapróbálása* és az *Újraindítás*.
 - **Vészhelyzeti frissítés és ellenőrzés SSH-n:**
   ```bash
-  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.5.2 "$USER"
+  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.6.0 "$USER"
   pi5-touch-home-check
   ```
   *(Fejlesztői csatornához: `sudo /opt/pi5-touch-home/pi5-touch-home-root app-update dev dev "$USER"`.)*
@@ -139,7 +142,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 - **Támogatott:** **Raspberry Pi 5**, **Raspberry Pi OS Lite (64-bit, Debian 13 trixie)**, HDMI érintőkijelző.
 - **Nem támogatott:** korábbi Pi modellek (Pi 4 és régebbiek), 32 bites rendszerek, **Ubuntu**, előre telepített asztali (*Desktop*) környezet.
 - **Ismert korlátok:**
-  - **Fényerő-állítás HDMI-n:** ha a kijelző nem támogatja a DDC/CI vezérlést (és nincs háttérvilágítás-/gamma-vezérlés), a fényerő-állítás és az esti fény nem elérhető.
+  - **Fényerő-állítás HDMI-n:** ha a kijelző nem támogatja a DDC/CI vezérlést (és nincs háttérvilágítás-/gamma-vezérlés), a fényerő-állítás nem elérhető.
   - **Waydroid (Android) ablak:** ha ritkán induláskor nem nyit ablakot, állítsd le és indítsd újra a **Beállítások › Android** menüben, vagy indítsd újra a Pi-t.
   - **Tápfeszültség:** a Raspberry Pi 5 stabil működéséhez legalább **5,0 V** szükséges; feszültségesésnél figyelmeztetés jelenik meg.
 

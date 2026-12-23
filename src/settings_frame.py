@@ -40,6 +40,7 @@ import settings_android  # noqa: E402
 import settings_dev  # noqa: E402
 import settings_home  # noqa: E402
 import settings_net  # noqa: E402
+import settings_photo  # noqa: E402
 import settings_place  # noqa: E402
 import settings_services  # noqa: E402
 import settings_sound  # noqa: E402
@@ -77,7 +78,12 @@ IMPLS = {
     "fejlesztoi": settings_dev.DeveloperCategory,
 }
 
-SCALE_LO, SCALE_HI, SCALE_STEP = 80, 130, 5
+
+
+def wp_card_dp(factor):
+    """Egy háttérkép-kártya szélessége dp-ben: négy férjen egy sorba nagyobb méretnél is
+    (oldalsáv, margók és hézagok után maradó hely)."""
+    return min(156, int((1280 / pth_settings.snap_size(factor) - 458) / 4 - 15))
 
 
 def _pct(v):
@@ -91,7 +97,6 @@ class SettingsFrame:
         self.theme = None
         self.cats = {}           # kulcs → {"nav": NavStack, "item": Button, "sum": Label}
         self.current = None
-        self._scale_pending = 1.0
         self._disp_cur = None
         self._disp_modes_sig = None
         self._anim_on = True
@@ -356,6 +361,8 @@ class SettingsFrame:
         """5 mp-enként, amíg a Beállítások látszik."""
         if self.current == "kijelzo":
             self._disp_read()
+        elif self.current == "megjelenes":
+            self.photo_section.refresh_count()
         impl = self.cats[self.current].get("impl")
         if impl is not None:
             impl.tick()
@@ -411,7 +418,6 @@ class SettingsFrame:
         net = wifi if bt in ("…", "Nincs csatlakoztatva", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
         ds_ = self.m.display_state()
         mode = str(ds_.get("mode", "1280x720")).replace("x", "×")
-        sf = round(float(ds_.get("scale_factor") or 1.0) * 100)
         mode_name = dict(design.THEME_MODES).get(design.theme_mode(cfg), "")
         if design.theme_mode(cfg) == "auto":
             mode_name += f", most {'világos' if self.theme == 'light' else 'sötét'}"
@@ -427,7 +433,7 @@ class SettingsFrame:
         loc = (cfg.get("location") or {}).get("name", "Budapest")
         out = {
             "halozat": net,
-            "kijelzo": f"{mode}, felületméret {sf}%",
+            "kijelzo": f"{mode}, méret: {pth_settings.size_name(ds_.get('scale_factor'))}",
             "hang": vol_txt + ", " + (
                 f"billentyűhang {aud.get('keyclick_volume', 10)}%"
                 if aud.get("keyclick_enabled", True) else "billentyűhang ki"),
@@ -464,18 +470,15 @@ class SettingsFrame:
         self.res_row = ds.nav_row("Felbontás", "Kisebb felbontás, kisebb GPU-terhelés",
                                   value="…", on_tap=lambda: self.push("felbontas"))
         plate.append(self.res_row.widget)
-        self.scale_cell = ds.LevelCell(
-            "Felületméret", SCALE_LO, SCALE_HI, SCALE_STEP, 100, fmt=_pct,
-            on_change=self._scale_changed,
-            subtitle="Minden elem mérete, felbontástól függetlenül")
-        self.scale_reset = self.scale_cell.add_action(
-            ds.button("Alap (100%)", lambda: self._scale_set(100)))
-        self.scale_apply = self.scale_cell.add_action(
-            ds.button("Alkalmazás", self._scale_apply, kind="primary"))
-        self.scale_note = ds.label("", ("ds-note",), hexpand=True, xalign=1.0,
-                                   valign=Gtk.Align.CENTER)
-        self.scale_cell.add_action(self.scale_note)
-        plate.append(self.scale_cell.widget)
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                       spacing=ds.dp(10))
+        cell.append(ds.label("Méret", ("ds-row-title",), ellipsize=False))
+        self.size_choice = ds.Choice(list(pth_settings.SIZE_STEPS), on_select=self._size_set)
+        cell.append(self.size_choice.widget)
+        cell.append(ds.text("A Kezdőlap, a böngésző és az Android együtt változik. "
+                            "A felület újraindul, a nyitott böngésző a következő indításkor veszi át.",
+                            ("ds-row-sub",)))
+        plate.append(cell)
 
         self.bright_plate = page.section("Fényerő")
         self.bright_cell = ds.LevelCell(
@@ -483,10 +486,6 @@ class SettingsFrame:
             on_change=self._bright_changed,
             subtitle="Aktív módszer: felismerés…")
         self.bright_plate.append(self.bright_cell.widget)
-        self.night_row = ds.SwitchRow(
-            "Esti fény", "Melegebb képernyőszínek este (3400 K)",
-            on_toggle=self._night_set)
-        self.bright_plate.append(self.night_row.widget)
         self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
         self.bright_plate.append(self.bright_unsupported_row.widget)
 
@@ -526,10 +525,7 @@ class SettingsFrame:
 
     def _display_refresh(self):
         st = self.m.display_state()
-        cur_f = float(st.get("scale_factor") or 1.0)
-        self._scale_pending = cur_f
-        self.scale_cell.set_value(round(cur_f * 100))
-        self._scale_ui()
+        self.size_choice.set_selected(pth_settings.snap_size(st.get("scale_factor")))
         self.sync_brightness_ui()
         self._disp_read()
 
@@ -538,32 +534,17 @@ class SettingsFrame:
         if not hasattr(self, "bright_cell"):
             return
         has_bright = bool(bctl is not None and pth_bright is not None and bctl.supports_brightness())
-        has_night = bool(bctl is not None and pth_bright is not None and bctl.supports_night_light())
         self.bright_cell.widget.set_visible(has_bright)
-        self.night_row.widget.set_visible(has_night)
-        self.bright_unsupported_row.widget.set_visible(not has_bright and not has_night)
-        head = self.disp_page._titles.get(self.bright_plate)
-        if head is not None:
-            head.set_label("Fényerő és esti fény" if has_night else "Fényerő")
+        self.bright_unsupported_row.widget.set_visible(not has_bright)
         if has_bright:
             self.bright_cell.set_value(bctl.brightness)
             self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
-        if has_night:
-            self.night_row.set_active(bool(bctl.night_light))
 
     def _bright_changed(self, v):
         bctl = getattr(self.app, "brightness_ctl", None)
         if bctl is not None:
             bctl.set_state(brightness=int(v), save=True)
             self.disp_page.set_status(f"Fényerő: {bctl.brightness}%")
-        if getattr(self.app, "quick_settings", None) is not None:
-            self.app.quick_settings.on_brightness()
-
-    def _night_set(self, on):
-        bctl = getattr(self.app, "brightness_ctl", None)
-        if bctl is not None:
-            bctl.set_state(night_light=bool(on), save=True)
-            self.disp_page.set_status("Esti fény bekapcsolva" if on else "Esti fény kikapcsolva")
         if getattr(self.app, "quick_settings", None) is not None:
             self.app.quick_settings.on_brightness()
 
@@ -607,7 +588,6 @@ class SettingsFrame:
             if not modes:
                 self.res_plate.append(ds.Row("A kijelző csak ezt a módot kínálja",
                                              value=f"{w}×{h}").widget)
-        self._scale_ui()
 
     def _disp_set(self, mi):
         key = (mi["w"], mi["h"])
@@ -619,26 +599,10 @@ class SettingsFrame:
         self.res_page.set_status(f"Váltás {mi['w']}×{mi['h']}-ra, a felület újraindul…")
         self.m.spawn(["python3", self.m.DISPLAY_SCRIPT, "set", f"{mi['w']}x{mi['h']}"])
 
-    def _scale_changed(self, v):
-        self._scale_pending = round(v / 100.0, 2)
-        self._scale_ui()
-
-    def _scale_set(self, pct):
-        self.scale_cell.set_value(pct)
-        self._scale_changed(pct)
-
-    def _scale_ui(self):
-        cur_f = float(self.m.display_state().get("scale_factor") or 1.0)
-        changed = abs(self._scale_pending - cur_f) >= 0.005
-        self.scale_apply.set_sensitive(changed)
-        self.scale_reset.set_sensitive(abs(self._scale_pending - 1.0) >= 0.005)
-        self.scale_note.set_label("A felület újraindul" if changed else "")
-
-    def _scale_apply(self):
-        f = self._scale_pending
-        self.disp_page.set_status(f"Felületméret {int(round(f * 100))}%, a felület újraindul…")
-        self.scale_apply.set_sensitive(False)
-        self.m.spawn(["python3", self.m.DISPLAY_SCRIPT, "scale", f"{f:.2f}"])
+    def _size_set(self, factor):
+        self.disp_page.set_status(f"Méret: {pth_settings.size_name(factor)}, a felület újraindul…")
+        self.size_choice.widget.set_sensitive(False)
+        self.m.spawn(["python3", self.m.DISPLAY_SCRIPT, "scale", f"{factor:.1f}"])
 
     def _anim_set(self, on):
         self.m.SETTINGS.setdefault("display", {})["animations"] = bool(on)
@@ -818,6 +782,8 @@ class SettingsFrame:
         )
         plate.append(self.anim_row.widget)
 
+        self.photo_section = settings_photo.PhotoFrameSection(self, page)
+
         self._wp_cards = {}
         self._wp_builtin_thumbs = {}
         self._wp_thumbs_loaded = False
@@ -845,7 +811,8 @@ class SettingsFrame:
     def _wp_card_widget(self, key, title):
         btn = Gtk.Button(css_classes=["ds-wp-card"])
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(4))
-        pic = Gtk.Picture(width_request=ds.dp(156), height_request=ds.dp(88),
+        w = wp_card_dp(self.m.display_state().get("scale_factor"))
+        pic = Gtk.Picture(width_request=ds.dp(w), height_request=ds.dp(w * 88 / 156),
                           content_fit=Gtk.ContentFit.COVER)
         pic.set_overflow(Gtk.Overflow.HIDDEN)
         pic.add_css_class("ds-wp-pic")
@@ -891,12 +858,21 @@ class SettingsFrame:
             else:
                 grid = Gtk.Grid(column_spacing=ds.dp(10), row_spacing=ds.dp(10),
                                 column_homogeneous=True)
+                todo = []
                 for idx, item in enumerate(pics):
                     card, pic = self._wp_card_widget(item["key"], item["title"])
                     self._wp_cards[item["key"]] = card
-                    pic.set_filename(pth_wallpaper.thumbnail_path(item["key"], width=tw, height=th))
+                    todo.append((item["key"], pic))
                     grid.attach(card, idx % 4, idx // 4, 1, 1)
                 self.wp_user_box.append(grid)
+
+                def work():                 # sok nagy fotónál a főszálon megakadna a felület
+                    for key, pic in todo:
+                        if self._wp_user_sig is not sig:
+                            return
+                        path = pth_wallpaper.thumbnail_path(key, width=tw, height=th)
+                        GLib.idle_add(lambda w=pic, p=path: (w.set_filename(p), False)[1])
+                threading.Thread(target=work, daemon=True).start()
         cur = self._wp_key()
         for k, card in self._wp_cards.items():
             ds.set_class(card, "is-sel", k == cur)
@@ -941,6 +917,7 @@ class SettingsFrame:
             txt = "Mindig sötét téma és sötét áttetsző kártyák a háttérképen."
         self.theme_note.set_label(txt)
         self._anim_on_ui()
+        self.photo_section.refresh()
         self._wp_refresh_thumbs()
 
     def _theme_set(self, mode):

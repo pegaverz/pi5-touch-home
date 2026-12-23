@@ -4,7 +4,7 @@
 GTK nélkül is importálható (a tiszta függvényeit a tests/unit/test_design.py ellenőrzi);
 a GTK-elemek a ds.py-ban vannak. Leírás és indoklás: docs/DESIGN.md.
 
-Mértékegység: dp = képpont 1280×720-as kijelzőn, 100%-os felületméretnél. A launcher
+Mértékegység: dp = képpont 1280×720-as kijelzőn, Normál méretnél. A launcher
 UI_SCALE-je FullHD-hoz viszonyít (1280-nál 0,667), ezért a CSS-ben és a kódban
 dp × UI_SCALE × 1,5 lesz a valódi képpont – így FullHD-n is ugyanakkora a fizikai méret.
 """
@@ -209,9 +209,9 @@ def dp(v, ui_scale):
 def home_is_tight(out_w, out_h, ui_scale):
     """Igaz, ha a Kezdőlap teljes méretű kártyái és dokkja nem férnek az alsó sáv fölé.
 
-    720p-n, kb. 1,15× felületmérettől. 1080p-n a gazda kérésére a kinézet változatlan.
+    Extra nagy méretnél, 720p-n és 1080p-n is; a többi fokozaton a kinézet változatlan.
     """
-    if not out_h or not out_w or out_w >= 1920:
+    if not out_h or not out_w:
         return False
     return out_h / dp_factor(ui_scale) - SIZE["wb_height"] < SIZE["home_min_h"]
 
@@ -709,6 +709,12 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-media { min-height: 68px; border-radius: 12px; border: 1px solid transparent;
                    padding: 10px 12px 10px 14px; }
 .ds .ds-qs-media-art { min-width: 44px; min-height: 44px; border-radius: 10px; }
+.ds .ds-qs-panel.is-compact { padding-top: 8px; padding-bottom: 12px; }
+.ds .ds-qs-panel.is-compact .ds-qs-title { font-size: 16px; }
+.ds .ds-qs-panel.is-compact .ds-qs-card { padding: 7px 14px; }
+.ds .ds-qs-panel.is-compact .ds-qs-sep { margin: 4px 0; }
+.ds .ds-qs-panel.is-compact .ds-qs-tile { min-height: 48px; padding: 3px 14px; }
+.ds .ds-qs-panel.is-compact .ds-qs-media { min-height: 48px; padding: 3px 12px 3px 14px; }
 .ds .ds-qs-mbtn { min-width: 48px; min-height: 48px; border-radius: 10px; padding: 0; }
 
 window.ds-toast-win,
@@ -721,6 +727,14 @@ window.ds-edge-win.ds.ds-dark { background: rgba(0, 0, 0, 0.004); background-ima
                      border-radius: 999px; border: 1px solid transparent;
                      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28); }
 .ds .ds-toast-lbl { font-size: 14px; font-weight: 600; font-feature-settings: "tnum"; }
+
+window.ds-frame-win,
+window.ds-frame-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
+.ds.ds-frame-info { background: none; padding: 40px 48px 36px 48px; color: #f8fafb; }
+.ds.ds-frame-info label { color: #f8fafb; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
+.ds.ds-frame-info .ds-frame-chip { font-size: 18px; font-weight: 500; }
+.ds.ds-frame-info .ds-frame-chip.is-num { font-size: 26px; font-weight: 700;
+    font-feature-settings: "tnum"; }
 
 window.ds-splash-win,
 window.ds-splash-win.ds.ds-light,
@@ -1108,12 +1122,12 @@ window:not(.no-anim) .ds switch.ds-switch slider {{
 
 /* Appváltó nyitás, zárás és kártya-bezárás */
 @keyframes ds-switcher-in {{
-  from {{ opacity: 0; transform: translateY(22px) scale(0.98); }}
-  to {{ opacity: 1; transform: translateY(0) scale(1); }}
+  from {{ opacity: 0; transform: translateY(22px); }}
+  to {{ opacity: 1; transform: translateY(0); }}
 }}
 @keyframes ds-switcher-out {{
-  from {{ opacity: 1; transform: translateY(0) scale(1); }}
-  to {{ opacity: 0; transform: translateY(20px) scale(0.98); }}
+  from {{ opacity: 1; transform: translateY(0); }}
+  to {{ opacity: 0; transform: translateY(20px); }}
 }}
 @keyframes ds-card-out {{
   from {{ opacity: 1; transform: translateY(0) scale(1); }}
@@ -1204,7 +1218,8 @@ window:not(.no-anim) .ds-home.ds-home-intro .is-stagger-5 {{ animation-delay: 12
 }}
 window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open {{
     animation: ds-splash-bg-in {m["splash_in"]}ms {eo} forwards; }}
-window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open .ds-splash-center {{
+/* csak az ikon nő fel: a szöveg méretezése képkockánként új betűkészlet-másolatot hagyna a memóriában */
+window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-open .ds-splash-center > :first-child {{
     animation: ds-splash-center-in {m["splash_in"]}ms {eo} forwards; }}
 window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-fading {{
     animation: ds-splash-out {m["splash_fade"]}ms {eo} forwards; }}
@@ -1216,6 +1231,8 @@ window.ds-splash-win:not(.no-anim) .ds-splash-bg.is-fading {{
 }}
 window.ds-exit-win:not(.no-anim) .ds-exit-card.is-exiting {{
     animation: ds-app-exit-out {m["app_exit"]}ms {ei} forwards; }}
+/* a zsugorodó felirat képkockánként új betűkészlet-másolatot hagyna a memóriában */
+window.ds-exit-win:not(.no-anim) .ds-exit-card.is-exiting label {{ opacity: 0; }}
 
 /* Animációk kikapcsolva: minden azonnali */
 .no-anim, .no-anim * {{

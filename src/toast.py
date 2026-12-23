@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – közös rendszer-pirula (toast).
 
-Alul, az alsó navigációs sáv fölött megjelenő apró, kattinthatatlan (áteresztő) értesítés:
+Alul, az alsó navigációs sáv fölött megjelenő apró, áteresztő értesítés (érinteni csak akkor
+lehet, ha a hívó műveletet ad hozzá, pl. „Képernyőkép mentve” → a kép megnyitása):
 egyszerre egy üzenet, ~2 mp múlva magától eltűnik, nem takar ki gombot és nem vesz el fókuszt.
 gtk4-layer-shell elérhetősége esetén OVERLAY rétegen, különben belső tartalékablakban fut.
 """
@@ -9,6 +10,7 @@ import os
 import subprocess
 
 import design as pth_design
+import waybar_nav as pth_waybar_nav
 
 try:
     import cairo
@@ -29,6 +31,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     LS = None
 
 TOAST_DURATION_MS = 2200
+TOAST_ACTION_MS = 5000      # koppintható üzenet: legyen idő odaérni
 ANDROID_FIXED_UNAVAILABLE_MSG = "Android-appoknál nem elérhető"
 
 
@@ -67,6 +70,7 @@ class SystemToast:
         self._anim_gen = 0
         self._layer_mode = False
         self._overlay_mode = False
+        self._on_tap = None
         self._build()
 
     def _build(self):
@@ -84,6 +88,10 @@ class SystemToast:
         self.lbl = pth_ds.label("", ("ds-toast-lbl",), xalign=0.5, ellipsize=False)
         self.pill.append(self.icon.widget)
         self.pill.append(self.lbl)
+        tap = Gtk.GestureClick()
+        tap.connect("pressed", lambda *_: pth_waybar_nav.note_toast_touch())
+        tap.connect("released", self._tapped)
+        self.pill.add_controller(tap)
 
         if pth_ds.layer_shell_supported(LS):
             win = Gtk.Window(
@@ -106,8 +114,8 @@ class SystemToast:
                 self._layer_mode = True
                 self.win = win
                 self.win.set_child(self.pill)
-                self.win.connect("map", self._clear_input_region)
-                self.win.connect("realize", self._clear_input_region)
+                self.win.connect("map", self._apply_input_region)
+                self.win.connect("realize", self._apply_input_region)
                 self.win.set_visible(False)
             except Exception:
                 win.destroy()
@@ -124,12 +132,25 @@ class SystemToast:
                 self._overlay_mode = True
         self._paint_colors()
 
-    def _clear_input_region(self, *_):
+    def _tapped(self, *_):
+        cb, self._on_tap = self._on_tap, None
+        if cb is not None:
+            self.hide(immediate=True)
+            cb()
+
+    def _apply_input_region(self, *_):
+        """Művelet nélkül minden érintés átmegy rajta; művelettel a pirula fogadja."""
         if cairo is None or self.win is None:
             return
         surf = self.win.get_surface()
         if surf is not None and hasattr(surf, "set_input_region"):
-            surf.set_input_region(cairo.Region())
+            region = cairo.Region()
+            if self._on_tap is not None:
+                ok, r = self.pill.compute_bounds(self.win)
+                if ok and r.get_width() > 0:
+                    region = cairo.Region(cairo.RectangleInt(
+                        int(r.get_x()), int(r.get_y()), int(r.get_width()), int(r.get_height())))
+            surf.set_input_region(region)
 
     def _paint_colors(self):
         pal = pth_design.palette(
@@ -153,7 +174,7 @@ class SystemToast:
         if target is not None:
             pth_ds.set_class(target, "no-anim", not bool(on))
 
-    def show(self, message, icon_name=None, duration_ms=TOAST_DURATION_MS):
+    def show(self, message, icon_name=None, duration_ms=TOAST_DURATION_MS, on_tap=None):
         txt = str(message or "").strip()
         if not txt or (self.win is None and not self._overlay_mode):
             return
@@ -165,6 +186,10 @@ class SystemToast:
             self._close_tid = 0
         self._anim_gen += 1
         self.set_theme(self.app.current_ds_theme())
+        self._on_tap = on_tap
+        for w in (self.pill, self.win):
+            if w is not None:
+                w.set_can_target(on_tap is not None)
         self.lbl.set_label(txt)
         if icon_name:
             self.icon.set_name(icon_name)
@@ -179,7 +204,9 @@ class SystemToast:
         else:
             self.pill.set_visible(True)
         self.pill.add_css_class("is-open")
-        self._clear_input_region()
+        self._apply_input_region()
+        if on_tap is not None:              # a pirula mérete az első elrendezés után ismert
+            GLib.timeout_add(80, lambda: (self._apply_input_region(), False)[1])
         if not os.environ.get("PTH_DEMO_TOAST"):
             self._tid = GLib.timeout_add(max(600, int(duration_ms)), self._hide)
 

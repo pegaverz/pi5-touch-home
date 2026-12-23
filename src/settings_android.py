@@ -215,7 +215,7 @@ class AndroidCategory:
         busy = self._op_busy()
         if self._dims:
             w, h, _d, _b = self._dims
-            dpi = pth_android.density_for_window(w, h)
+            dpi = pth_android.recommended_density()
             self.dpi_row.set_value(f"{dpi} dpi")
             self.dpi_row.set_subtitle(f"Android-ablak {w}×{h} px, a kijelző mérete és "
                                       "felbontása alapján számolva")

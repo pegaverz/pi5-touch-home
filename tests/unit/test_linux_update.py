@@ -245,7 +245,10 @@ exit 0
         self.assertIn("DPkg::Lock::Timeout=300", cmds[2])
         self.assertIn("--force-confdef", cmds[2])
         self.assertIn("--force-confold", cmds[2])
-        self.assertIn("full-upgrade", cmds[2])
+        self.assertIn("-f install", cmds[2])
+        self.assertIn("DPkg::Lock::Timeout=300", cmds[3])
+        self.assertIn("--force-confdef", cmds[3])
+        self.assertIn("full-upgrade", cmds[3])
         autoremove_cmds = [c for c in cmds if "autoremove" in c]
         self.assertTrue(autoremove_cmds and "DPkg::Lock::Timeout=300" in autoremove_cmds[0], cmds)
 

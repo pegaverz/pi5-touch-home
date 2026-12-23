@@ -257,6 +257,11 @@ install -m 644 "$SRC/src/ask_layer.py" "$APP/ask_layer.py"
 install -m 644 "$SRC/src/window_thumbs.py" "$APP/window_thumbs.py"
 install -m 644 "$SRC/src/window_pairs.py" "$APP/window_pairs.py"
 install -m 644 "$SRC/src/apps_swipe.py" "$APP/apps_swipe.py"
+install -m 644 "$SRC/src/idle_watch.py" "$APP/idle_watch.py"
+install -m 644 "$SRC/src/photo_frame.py" "$APP/photo_frame.py"
+install -m 644 "$SRC/src/screenshot.py" "$APP/screenshot.py"
+install -m 644 "$SRC/src/photo_frame_ui.py" "$APP/photo_frame_ui.py"
+install -m 644 "$SRC/src/settings_photo.py" "$APP/settings_photo.py"
 install -m 644 "$SRC/src/android_sleep.py" "$APP/android_sleep.py"
 install -m 644 "$SRC/src/android_ui.py" "$APP/android_ui.py"
 install -m 644 "$SRC/src/app_filter.py" "$APP/app_filter.py"
@@ -294,6 +299,7 @@ install -m 644 "$SRC/src/power_menu.py" "$APP/power_menu.py"
 install -m 644 "$SRC/src/preload.py" "$APP/preload.py"
 install -m 644 "$SRC/src/post_update.py" "$APP/post_update.py"
 install -m 644 "$SRC/src/perf.py" "$APP/perf.py"
+install -m 644 "$SRC/src/render_gl.py" "$APP/render_gl.py"
 install -m 644 "$SRC/src/settings_frame.py" "$APP/settings_frame.py"
 install -m 644 "$SRC/src/netops.py" "$APP/netops.py"
 install -m 644 "$SRC/src/settings_net.py" "$APP/settings_net.py"
@@ -356,11 +362,13 @@ if [ "$PSU_MODE" = "non_official" ] && [ -f "$FW_CFG" ] && [ "$USB_ST" != effect
     warn "Ne indítsd újra, amíg vissza nem kerül az utolsó [all] részbe (sudo /opt/pi5-touch-home/pi5-touch-home-root psu non_official)."
 fi
 
-# Könyvtár mappa: ~/Könyvtár (almappák: Képek, Képernyőképek, Dokumentumok, Zene, SSH)
+# Könyvtár mappa: ~/Könyvtár (almappák: Képek, benne Képernyőkép és Képkeret; Dokumentumok, Zene, SSH)
 LIB_DIR="$H/Könyvtár"
-for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+for sub in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
     user_mkdir "$LIB_DIR/$sub"
 done
+# A képernyőképek korábbi helye: ~/Könyvtár/Képernyőképek
+as_user python3 "$APP/screenshot.py" migrate || warn "A régi képernyőképek áthelyezése nem sikerült teljesen."
 
 # Parancssori eszközök
 install -m 755 "$SRC/src/pi5-touch-home-measure" /usr/local/bin/pi5-touch-home-measure
@@ -1353,6 +1361,18 @@ ExecStart=/opt/pi5-touch-home/pi5-touch-home-root app-update-recover
 [Install]
 WantedBy=multi-user.target
 EOF
+# A greetd a gép egy indításán belül csak egyszer indítja az automatikus belépést (jelző:
+# /run/greetd.run). Ha a greetd frissül vagy összeomlik, a systemd újraindítja: a jelző törlése
+# nélkül ekkor szöveges bejelentkezés jönne, amihez billentyűzet kellene.
+configure_greetd_restart() {
+    local dir="${1:-/etc/systemd/system/greetd.service.d}"
+    install -d -m 755 "$dir"
+    put_file "$dir/10-pi5-touch-home.conf" 644 <<'EOF'
+[Service]
+ExecStartPre=-/bin/rm -f /run/greetd.run
+EOF
+}
+configure_greetd_restart
 systemctl daemon-reload
 systemctl enable pi5-touch-home-update-recover.service >/dev/null 2>&1 ||
     warn "pi5-touch-home-update-recover.service nem engedélyezhető"

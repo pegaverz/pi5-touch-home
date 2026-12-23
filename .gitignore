@@ -21,6 +21,9 @@ __pycache__/
 *.log.*
 tests/out/
 
+# Fejlesztői mentések, naplók, próbaképek a Pi-n (csak ide kerülhetnek)
+/_dev/
+
 # Ideiglenes és generált build fájlok
 .build-version
 *.tmp

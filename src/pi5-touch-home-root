@@ -37,7 +37,7 @@
 #   pi5-touch-home-root waydroid-state               Waydroid konténer állapota (RUNNING | FROZEN | STOPPED)
 #   pi5-touch-home-root waydroid-freeze              Waydroid konténer lefagyasztása
 #   pi5-touch-home-root waydroid-unfreeze            Waydroid konténer felébresztése
-#   pi5-touch-home-root waydroid-playing             Lejátszás ellenőrzése Androidban (playing | idle)
+#   pi5-touch-home-root waydroid-playing             Lejátszás Androidban (playing | idle | unknown); diag: a lejátszók állapota
 #   pi5-touch-home-root android-mount [USER]         Közös ~/Könyvtár mappa csatolása Androidba
 #                                                    (az SSH almappa Androidból rejtett: üres, csak olvasható)
 #   pi5-touch-home-root android-umount [USER]        Közös ~/Könyvtár mappa leválasztása Androidból
@@ -139,6 +139,7 @@ APT_LOCK_OPTS="-o DPkg::Lock::Timeout=$APT_LOCK_TIMEOUT"
 APT_GET_BIN=apt-get
 UPD_POLL_S=1                            # ennyi mp-enként olvassa az apt haladását
 DPKG_BIN=dpkg
+DPKG_QUERY_BIN=dpkg-query
 APT_BIN=apt
 DPKG_LOCK_FILES="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock"
 
@@ -752,17 +753,33 @@ android_playing() {
         echo "idle"
         return 0
     fi
-    if wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+    local rc=0
+    # Csak az élő lejátszók sora számít: a dumpsys eseménynaplója a már leállított lejátszást is
+    # „state:started” sorral őrzi, attól a szüneteltetett videó is szólónak látszana.
+    # shellcheck disable=SC2016  # a változókat az Android sh bontja ki
+    wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
         --set-var "PATH=/system/bin:/vendor/bin" \
         -- /system/bin/sh -c '
-dumpsys audio 2>/dev/null | grep -q "state:started" && exit 0
-dumpsys media_session 2>/dev/null | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
+A="$(dumpsys audio 2>/dev/null)"
+M="$(dumpsys media_session 2>/dev/null)"
+printf "%s\n" "$A" | grep -q "AudioPlaybackConfiguration piid:.*state:started" && exit 0
+printf "%s\n" "$M" | grep -qE "state=PlaybackState \{state=(3|6)|state=PLAYING" && exit 0
+[ -n "$A" ] && [ -n "$M" ] && exit 7
 exit 1
-'; then
-        echo "playing"
-    else
-        echo "idle"
-    fi
+' || rc=$?
+    # Csak a biztos válasz „idle”: ha az Android nem felelt, a hívó dönt
+    case "$rc" in 0) echo "playing" ;; 7) echo "idle" ;; *) echo "unknown" ;; esac
+}
+
+# Hibakereséshez: a hangot adó lejátszók és munkamenetek állapota (címek és nevek nélkül)
+android_playing_diag() {
+    [ "$(android_lxc_state)" = "RUNNING" ] || { android_lxc_state; return 0; }
+    # shellcheck disable=SC2016  # a változókat az Android sh bontja ki
+    wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env \
+        --set-var "PATH=/system/bin:/vendor/bin" \
+        -- /system/bin/sh -c '
+dumpsys audio 2>/dev/null | grep -nE "state:|players|PlaybackActivity" | cut -c1-260 | tail -n 40
+dumpsys media_session 2>/dev/null | grep -nE "package=|state=PlaybackState|active=" | cut -c1-160'
 }
 
 android_attach_sh() {
@@ -838,7 +855,7 @@ android_library_visible() {
     # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
 [ -d /storage/emulated/0/Könyvtár ] || exit 1
-for d in Képek Képernyőképek Dokumentumok Zene SSH; do
+for d in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
     [ -d "/storage/emulated/0/Könyvtár/$d" ] || exit 1
 done
 exit 0
@@ -1108,7 +1125,7 @@ android_probe_library() {
 TOK='$tok'
 BASE='/storage/emulated/0/Könyvtár'
 [ -d \"\$BASE\" ] || { echo 'a Könyvtár nem látszik Androidban'; exit 2; }
-for d in Képek Képernyőképek Dokumentumok Zene SSH; do
+for d in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
     [ -d \"\$BASE/\$d\" ] || { echo \"hiányzó almappa Androidban: \$d\"; exit 2; }
 done
 if [ -n \"\$(ls -A \"\$BASE/SSH\" 2>/dev/null)\" ]; then
@@ -1376,7 +1393,7 @@ _fab pth_nb_gest android:integer/config_navBarInteractionMode 0 0x10
 }
 
 android_tune_run() {
-    local u uh sf target_dpi disp_out disp_w disp_h bars_out bar_h dock_h st was_frozen=0 t0 plan_out want_dis keep_en host_tz
+    local u uh sf target_dpi target_font disp_out disp_w disp_h bars_out bar_h dock_h st was_frozen=0 t0 plan_out want_dis keep_en host_tz
     u="$(resolve_target_user "${1:-}")" || exit $?
     uh="$(ssh_user_home "$u")" || exit $?
     command -v waydroid >/dev/null 2>&1 || return 0
@@ -1393,6 +1410,8 @@ android_tune_run() {
     sf="$(home_path "$uh" ".config/pi5-touch-home/settings.json" 2>/dev/null || true)"
     target_dpi="$(as_user "$u" python3 "$APP_DIR/android.py" recommended-density "$uh" 2>/dev/null || echo 165)"
     [[ "$target_dpi" =~ ^[0-9]+$ ]] || target_dpi=165
+    target_font="$(as_user "$u" python3 "$APP_DIR/android.py" font-scale "$uh" 2>/dev/null || echo 1.00)"
+    [[ "$target_font" =~ ^[01]\.[0-9]{2}$ ]] || target_font=1.00
     disp_out="$(as_user "$u" python3 "$APP_DIR/android.py" display-dims "$uh" 2>/dev/null || echo '1280 720')"
     read -r disp_w disp_h <<< "$disp_out"
     [[ "${disp_w:-}" =~ ^[0-9]+$ ]] || disp_w=1280
@@ -1453,6 +1472,7 @@ android_tune_run() {
 
     android_attach_sh "
 TARGET_DPI='$target_dpi'
+TARGET_FONT='$target_font'
 HOST_TZ='$host_tz'
 WANT_DIS='$want_dis'
 KEEP_EN='$keep_en'
@@ -1500,6 +1520,10 @@ if [ -n \"\$OVR\" ]; then
 elif [ -n \"\$PHY\" ] && [ \"\$PHY\" != \"\$TARGET_DPI\" ]; then
     wm density \"\$TARGET_DPI\" >/dev/null 2>&1
 fi
+
+CUR_FONT=\"\$(settings get system font_scale 2>/dev/null | tr -d '\r\n')\"
+case \"\$CUR_FONT\" in null|'') CUR_FONT=1.00 ;; *.??) ;; *.?) CUR_FONT=\"\${CUR_FONT}0\" ;; *) CUR_FONT=\"\$CUR_FONT.00\" ;; esac
+[ \"\$CUR_FONT\" = \"\$TARGET_FONT\" ] || settings put system font_scale \"\$TARGET_FONT\" >/dev/null 2>&1 || true
 
 EN_PKGS=\"\"
 for _pm_try in 1 2 3 4 5; do
@@ -2321,7 +2345,7 @@ smb)
         [ "${#PW}" -ge "$SMB_MIN_PW" ] || { echo "a jelszó legalább $SMB_MIN_PW karakter legyen" >&2; exit 64; }
         SHARE="Könyvtár"
         LIB="$(home_path "$UH" "$SHARE")" || { echo "a $SHARE útvonala nem biztonságos (symlink)" >&2; exit 2; }
-        for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+        for sub in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
             home_path "$UH" "$SHARE/$sub" >/dev/null || { echo "a $SHARE/$sub útvonala nem biztonságos (symlink)" >&2; exit 2; }
             user_mkdir "$U" "$LIB/$sub" || { echo "a $LIB mappa nem hozható létre" >&2; exit 2; }
         done
@@ -2696,6 +2720,12 @@ update)
     # Frissíthető csomagok valódi megszámolása és az állapot mentése (apt)
     upd_count_and_save() {
         APT_CNT="$("$APT_BIN" list --upgradable 2>/dev/null | awk 'NR>1 && /\//{c++} END{print c+0}')"
+        # Félbeszakadt telepítés (áramszünet) csomagjai: ezeket az apt nem sorolja fel, de a
+        # frissítés fejezi be őket, ezért a felületen is teendőként kell látszaniuk
+        # shellcheck disable=SC2016  # a dpkg-query saját mezőnevei
+        DPKG_HALF="$("$DPKG_QUERY_BIN" -W -f '${db:Status-Status}\n' 2>/dev/null |
+            grep -cE '^(unpacked|half-configured|half-installed|triggers-)' || true)"
+        [[ "$DPKG_HALF" =~ ^[0-9]+$ ]] && APT_CNT=$((APT_CNT + DPKG_HALF))
         NOW_STR="$(date '+%Y-%m-%d %H:%M')"
         NOW_EP="$(date +%s)"
         JSON="{\"apt\": $APT_CNT, \"total\": $APT_CNT, \"checked\": \"$NOW_STR\", \"epoch\": $NOW_EP}"
@@ -2759,6 +2789,13 @@ update)
         timeout -k 10 "$APT_LIST_TIMEOUT" "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS update -qq \
             </dev/null >>"$UPD_LOG" 2>&1 9>&- ||
             upd_fail 2 "apt-get update hiba: $(log_apt_error "$UPD_LOG")"
+
+        # Kicsomagolás közbeni áramszünet után hiányos függőségek maradhatnak: azokkal a
+        # full-upgrade nem indul el. Rendben lévő rendszeren ez a lépés nem csinál semmit.
+        # shellcheck disable=SC2086
+        "$APT_GET_BIN" $APT_NET_OPTS $APT_LOCK_OPTS -y \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -f install \
+            </dev/null >>"$UPD_LOG" 2>&1 9>&- || echo "!! apt-get -f install hiba" >>"$UPD_LOG"
 
         upd_emit 15 "Csomagok letöltése…"
         # Az apt a valódi haladását a 8-as leíróra (sima fájlba) írja; a fájlt másodpercenként
@@ -3313,13 +3350,14 @@ waydroid-unfreeze)
     android_wake_mark
     ;;
 waydroid-playing)
-    [ "$#" -eq 1 ] || exit 64
+    [ "$#" -le 2 ] || exit 64
+    case "${2:-}" in "") ;; diag) wd_lock 5 || exit 75; android_playing_diag; exit 0 ;; *) exit 64 ;; esac
     if [ "$(android_lxc_state)" != "RUNNING" ]; then
         echo "idle"
         exit 0
     fi
     # Zár alatt, hogy egy közben induló fagyasztás ne akassza meg a dumpsys-t
-    wd_lock 5 || { echo "idle"; exit 0; }
+    wd_lock 5 || { echo "unknown"; exit 0; }
     android_playing
     ;;
 android-mount)
@@ -3922,7 +3960,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

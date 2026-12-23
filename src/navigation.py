@@ -1160,7 +1160,36 @@ class NavigationController:
             preserve_scroll=res["preserve_scroll"],
             scroll_y=res["scroll_y"],
         )
+        self._uncover_page(reason)
         self.persist_state()
+
+    def _uncover_page(self, reason="ui"):
+        """App fölött megnyitott lapnál lerakja az appot: különben a lap láthatatlanul, mögötte nyílna meg."""
+        if os.environ.get("PTH_TEST"):
+            return
+        wins = self._current_windows()
+        if not pth_toplevels.has_visible_app_window(wins):
+            return
+        self._suppress_win_until = time.monotonic() + 2.0
+        fg = self._detect_foreground_app(wins)
+        pair, side = self._active_pair_for_fg(fg, wins=wins)
+
+        def _covered():
+            if getattr(self.app, "android_header", None) is not None:
+                self.app.android_header.hide_immediate()
+            self._hide_osk_if_open()
+
+        def _hide():
+            if pair is not None:
+                act_s = side if side in ("left", "right") else (pair.get("active_side") or "left")
+                pth_pairs.update_pair(pair["id"], minimized=True, active_side=act_s)
+                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=pair["id"])
+            pth_toplevels.minimize_all_app_windows()
+
+        self._run_with_exit_cover(
+            fg, app_key=(fg or {}).get("app_key") or "", wins=wins, action_name=f"page:{reason}",
+            pair=pair, on_covered=_covered, hide_fn=_hide, on_done=self._focus_launcher_window,
+        )
 
     def open_settings(self, path, reason="ui"):
         if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
@@ -1169,6 +1198,7 @@ class NavigationController:
         self.app._show_raw("settings", push=False)
         if path and getattr(self.app, "settings_frame", None) is not None:
             self.app.settings_frame.open(path, animate=False)
+        self._uncover_page(reason)
         self.persist_state()
 
     def commit_home_underneath(self, reason="app_covered"):

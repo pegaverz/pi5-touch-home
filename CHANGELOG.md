@@ -1,5 +1,29 @@
 # Változásnapló
 
+## v0.6.0 – 2026-12-23
+
+### Újdonságok
+- **Képkeret:** ha nem használod a gépet, a fotóid mennek teljes képernyőn, órával és időjárással (a Kezdőlapon 5, appban 15 perc után). Lejátszás közben nem indul el, és bármilyen érintésre eltűnik. A képeket a `Könyvtár/Képek/Képkeret` mappába tedd (almappa is lehet); amíg az üres, a beépített háttérképek mennek. Beállítás: *Megjelenés › Képkeret*, azonnali indítás a Gyorsbeállításokból.
+- **Négy méret:** Kicsi, Normál, Nagy és Extra nagy a százalékos csúszka helyett; a korábbi beállításod a legközelebbire áll. A böngésző, a webappok, a többi Linux-app és az Android szövege most egyforma méretű.
+- **Képernyőkép gomb a Gyorsbeállításokban:** a kép a `Könyvtár/Képek/Képernyőkép` mappába kerül, az üzenetre koppintva megnyílik. A régi `Képernyőképek` mappa képei is ide kerülnek át.
+- **Simább Kezdőlap:** az animációkat a videokártya rajzolja, így kevesebbet dolgozik a processzor. Ha ez hibázik, a Kezdőlap magától visszavált a régi módra.
+
+### Javítások
+- **Mindig elinduló Kezdőlap:** tele lemezzel vagy sérült állapotfájllal is elindul, és a Biztonságos mód a saját hibája után is ad kezelhető felületet.
+- **Félbeszakadt Linux-frissítés:** áramszünet után a felületről befejezhető, és a bejelentkezéskezelő frissítése után sem jön szöveges képernyő.
+- **Android-összeomlás után** az Android egyszer, rendesen indul újra.
+- **Gyors appváltás az Android betöltése közben:** a később megnyitott app marad elöl, és a fejléc meg az X gomb is hozzá tartozik.
+- **Beállítások app fölött:** a Gyorsbeállítások csempéjének hosszú nyomására a Beállítások látszik, nem az app mögött nyílik meg.
+- **Billentyűzet:** az ablak minden méretnél és minden appnál pontosan a billentyűzet fölé fér, rés és takarás nélkül, és a billentyűzet a Gyorsbeállítások bezárásakor nem jön fel magától.
+- **Osztott nézet:** a Fájlok, a Szövegszerkesztő és a Számológép is pontosan leér az alsó sávig.
+- **Saját fotók a háttérképek között:** a `Könyvtár/Képek` mappa képei is megjelennek.
+- **Kevesebb memória:** az Appváltó bezárásakor a kártyák képei felszabadulnak.
+
+### Kikerült
+- **Esti fény:** a Gyorsbeállításokból és a Kijelző oldalról is.
+
+---
+
 ## v0.5.2 – 2026-12-22
 
 ### Android

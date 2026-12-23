@@ -40,8 +40,9 @@ try:
     import event_log as pth_event_log
     import settings as pth_settings
     import toplevels as pth_toplevels
+    import waybar_nav as pth_waybar_nav
 except Exception:  # pragma: no cover - izolált tesztben opcionális
-    pth_design = pth_display = pth_event_log = pth_settings = pth_toplevels = None
+    pth_design = pth_display = pth_event_log = pth_settings = pth_toplevels = pth_waybar_nav = None
 
 
 OPEN_ANIM_S = 0.165
@@ -56,7 +57,7 @@ FOCUS_LOST_RESTORE_S = 0.06
 # Ha a billentyűzet a fókuszvesztés után mégis kint marad (kézzel nyitották), az ablak visszakerül fölé
 FOCUS_LOST_KEEP_S = 0.6
 # Az árnyékos (saját keretű) Chromium-ablak lekicsinyítve 32 px-szel szélesebbnek látszik
-CSD_SHADOW_TOL = 48
+CSD_SHADOW_TOL = 160
 KB_SHARE_FALLBACK = 0.50
 
 # Wayland opkódok
@@ -413,6 +414,10 @@ def osk_ctl_path():
     return os.path.join(_rt_dir(), "osk-ctl.json")
 
 
+def _overlay_open():
+    return pth_waybar_nav is not None and pth_waybar_nav.overlay_open()
+
+
 def send_osk_ctl(cmd):
     """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` | `launcher_allow` | `launcher_hide`)."""
     try:
@@ -499,6 +504,8 @@ class OskTapGate:
         self.manual_closed_at = -10.0
         self.launcher_allow = False
         self.suppressed_pending = False
+        self.overlay_touch = False    # az utolsó érintés a felület egy lebegő paneljére ment
+        self.overlay_return = False   # a billentyűzet nyitva volt, csak a panel vette el a fókuszt
 
     def on_window_changed(self, win_key, now=None):
         wk = str(win_key or "").strip()
@@ -518,13 +525,21 @@ class OskTapGate:
         self.manual_closed = False
         self.manual_closed_at = -10.0
         self.suppressed_pending = False
+        self.overlay_touch = False
+        self.overlay_return = False
         if not wk.lower().startswith("io.pi5touchhome.launcher"):
             self.launcher_allow = False
         return "reset"
 
-    def on_touch_down(self):
+    def on_touch_down(self, overlay=False):
+        """overlay: az érintéskor a Gyorsbeállítások vagy az Appváltó volt kint. A rétegpanel nem
+        ablak, ezért az aktív ablak közben is az alatta lévő app: a panelre tett koppintás nem az
+        app mezőjének szól, és a bezárásakor visszatérő fókusz nem nyithat billentyűzetet."""
         self._touch_active = True
         self._allow_active_touch = False
+        self.overlay_touch = bool(overlay)
+        if not overlay:
+            self.overlay_return = False
 
     def on_touch_cancel(self):
         self._touch_active = False
@@ -554,6 +569,8 @@ class OskTapGate:
         bypass_grace = self._allow_active_touch
         self._touch_active = False
         self._allow_active_touch = False
+        if self.overlay_touch:
+            return "ignored_overlay"
         if is_calculator:
             return "ignored_calculator"
         if not bypass_grace and (t - self.win_changed_at) <= self.switch_grace_s:
@@ -579,6 +596,15 @@ class OskTapGate:
         if not self.gate_enabled:
             self.suppressed_pending = False
             return True, "fail_open"
+        if self.overlay_return:
+            self.overlay_return = False
+            self.user_tapped_this_window = True
+            self.was_open_in_this_window = True
+            self.suppressed_pending = False
+            return True, "overlay_return"
+        if self.overlay_touch and not self.manual_open and not (self.launcher_allow and is_launcher):
+            self.suppressed_pending = True
+            return False, "overlay_focus_return"
         if is_android:
             self.suppressed_pending = False
             return True, "android"
@@ -619,7 +645,10 @@ class OskTapGate:
         self.suppressed_pending = True
         return False, "auto_focus_blocked"
 
-    def on_osk_closed(self, by_focus_loss=True):
+    def on_osk_closed(self, by_focus_loss=True, overlay_open=False):
+        """overlay_open: a most kint lévő panel vette el a fókuszt; utána a nyitott billentyűzet
+        visszajön, hogy a panel bezárása után minden úgy legyen, mint előtte."""
+        self.overlay_return = bool(by_focus_loss and overlay_open)
         self.suppressed_pending = False
         self.manual_open = False
         self.launcher_allow = False
@@ -1694,7 +1723,7 @@ class SqueekboardProxySession:
                     if self.state == "SUPPRESSED":
                         self._flush_held_open_null()
                         self.state = "IDLE"
-                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)     # nem is látszott
                         direct_out.append(pkt)
                     elif self.state == "HOLD_OPEN":
                         # Gyors próba vagy azonnali megszakítás: a held_open-ben lévő
@@ -1702,7 +1731,7 @@ class SqueekboardProxySession:
                         # várakozó csomagokat közvetlenül a destroy előtt.
                         self.avoider.cancel_open()
                         self._flush_held_open()
-                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus, overlay_open=_overlay_open())
                         elapsed = time.monotonic() - self.anim_start
                         if elapsed < PROBE_CUTOFF_S:
                             self.anim.hide()
@@ -1715,12 +1744,12 @@ class SqueekboardProxySession:
                             self.anim_from_h = self.last_vis_h
                             direct_out.append(pkt)
                     elif self.state in ("OPEN", "OPEN_SWAP"):
-                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus, overlay_open=_overlay_open())
                         self.held_close.append(pkt)
                         self._begin_close_anim()
                     else:
                         self.state = "IDLE"
-                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus)
+                        self.tap_gate.on_osk_closed(by_focus_loss=by_focus, overlay_open=_overlay_open())
                         direct_out.append(pkt)
                     continue
 
@@ -2362,8 +2391,13 @@ def run_proxy():
                     if ev_res is None:
                         continue
                     kind, reason = ev_res
+                    if kind == "tap" and pth_waybar_nav is not None:
+                        if pth_waybar_nav.frame_swallows_touch():
+                            kind, reason = "ignore", "photo_frame"
+                        elif pth_waybar_nav.toast_took_touch():
+                            kind, reason = "ignore", "toast"
                     if kind == "down":
-                        tap_gate.on_touch_down()
+                        tap_gate.on_touch_down(overlay=_overlay_open())
                     elif kind == "ignore":
                         tap_gate.on_touch_cancel()
                         if pth_event_log is not None and any(s.state == "SUPPRESSED" for s in sessions):
@@ -2373,7 +2407,8 @@ def run_proxy():
                         if res == "reveal_suppressed":
                             for s in sessions:
                                 s.reveal_suppressed(reason="user_tap")
-                        elif res in ("ignored_calculator", "ignored_manual_closed", "ignored_switch_tap"):
+                        elif res in ("ignored_calculator", "ignored_manual_closed", "ignored_switch_tap",
+                                     "ignored_overlay"):
                             if pth_event_log is not None and any(s.state == "SUPPRESSED" for s in sessions):
                                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason=res)
 

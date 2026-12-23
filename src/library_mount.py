@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 LIBRARY_NAME = "Könyvtár"
-LIBRARY_SUBDIRS = ("Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH")
+LIBRARY_SUBDIRS = ("Képek", "Képek/Képernyőkép", "Képek/Képkeret", "Dokumentumok", "Zene", "SSH")
 MEDIA0_COMPONENTS = (".local", "share", "waydroid", "data", "media", "0")
 PACKAGES_LIST_DIR_COMPONENTS = (".local", "share", "waydroid", "data", "system")
 PACKAGES_LIST_NAME = "packages.list"
@@ -594,6 +594,18 @@ def _ensure_dir_nofollow(
         raise
 
 
+def _ensure_subdir_nofollow(parent_fd: int, rel: str, uid: int, gid: int) -> int:
+    """Mint a ``_ensure_dir_nofollow``, többszintű névvel: minden szintet symlink nélkül nyit meg."""
+    fd = os.dup(parent_fd)
+    for part in rel.split("/"):
+        try:
+            nxt = _ensure_dir_nofollow(fd, part, 0o755, uid, gid, (uid,))
+        finally:
+            os.close(fd)
+        fd = nxt
+    return fd
+
+
 def _umount_with_retry(
     ops: MountOps,
     parent_fd: int,
@@ -1098,7 +1110,7 @@ def cmd_mount(
 
         for sub in LIBRARY_SUBDIRS:
             try:
-                sfd = _ensure_dir_nofollow(lib_fd, sub, 0o755, uid_u, gid_u, (uid_u,))
+                sfd = _ensure_subdir_nofollow(lib_fd, sub, uid_u, gid_u)
             except OSError:
                 if sub == SSH_HIDE_DIR:
                     _err_msg("a Könyvtár/SSH symlink – nincs csatolás")

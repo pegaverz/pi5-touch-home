@@ -316,6 +316,33 @@ def _osk_set(vis):
     )
 
 
+def _osk_shown():
+    """A billentyűzet állapota a proxy szerint: True / False, vagy None, ha nem olvasható."""
+    p = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
+                     "pi5-touch-home", "osk-state.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return bool(json.load(f).get("shown"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def osk_area_change(before, after, sw, sh, dock_h):
+    """A billentyűzet helyén (a sáv fölötti rész alsó fele) megváltozott képpontok aránya."""
+    pb, pa = before.load(), after.load()
+    changed = tot = 0
+    for y in range(int(sh * 0.48), sh - dock_h - 4, 6):
+        for x in range(10, sw - 10, 10):
+            tot += 1
+            changed += any(abs(int(pb[x, y][c]) - int(pa[x, y][c])) > 10 for c in range(3))
+    return changed / max(1, tot)
+
+
+def osk_really_switched(want, shown, change, min_change=0.35):
+    """Csak akkor igaz, ha az állapot a kért, ÉS a képernyőn is látszik a váltás."""
+    return shown is bool(want) and change >= min_change
+
+
 def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18, wait_after=0.35, use_bar_btn=False):
     """50 ms-os gyors sorozatképekkel figyeli a fekete villanást billentyűzet-váltáskor."""
     from PIL import Image
@@ -323,7 +350,8 @@ def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18,
     # tartalom, pl. Android hibapárbeszéd elsötétített háttere, nem villanás)
     p0 = f"/tmp/_live_smoke_kb_{label}_base.ppm"
     subprocess.run(["grim", "-t", "ppm", p0], check=True, timeout=5)
-    base = Image.open(p0).convert("RGB").load()
+    base_im = Image.open(p0).convert("RGB")
+    base = base_im.load()
     try:
         os.remove(p0)
     except OSError:
@@ -369,6 +397,18 @@ def _osk_burst_and_check(label, out_dir, vis, sh, dock_h, sw, black_thresh=0.18,
         if rem > 0:
             time.sleep(rem)
     time.sleep(wait_after)
+    # A villanásmentesség magában semmit nem ér: a meg sem nyíló billentyűzet sem villan
+    p1 = f"/tmp/_live_smoke_kb_{label}_end.ppm"
+    subprocess.run(["grim", "-t", "ppm", p1], check=True, timeout=5)
+    change = osk_area_change(base_im, Image.open(p1).convert("RGB"), sw, sh, dock_h)
+    try:
+        os.remove(p1)
+    except OSError:
+        pass
+    shown = _osk_shown()
+    check(osk_really_switched(vis, shown, change),
+          f"[{label}] a billentyűzet tényleg {'megjelent' if vis else 'eltűnt'} "
+          f"(állapot={shown}, változott képterület={change:.0%})")
     check(max_black_ratio <= black_thresh,
           f"[{label}] nincs fekete villanás (max={max_black_ratio:.1%} @ {worst_name})")
     if out_dir:
@@ -419,11 +459,13 @@ def _find_chromium_window(wins, before_cids=None):
 
 def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     """Ellenőrzi a képernyő-billentyűzetet Kezdőlapon, Összes appban, Beállításokban, Chromiumban és Androidban."""
+    # A Kezdőlap oldalain a program kérése szándékosan nem nyitja meg a billentyűzetet (csak
+    # koppintás vagy a sáv gombja), ezért itt is a sáv gombjának valódi útja nyitja.
     # 1. Kezdőlap (nem rendeződhet át)
     subprocess.run(["wtype", "-M", "logo", "-k", "h", "-m", "logo"], check=False)
     time.sleep(0.6)
     home_before = grim_shot(out_dir, "kb-01-home-before", zoom_box=(0, int(sh * 0.3), sw // 2, sh - dock_h))
-    home_open = _osk_burst_and_check("kb-02-home-open", out_dir, True, sh, dock_h, sw)
+    home_open = _osk_burst_and_check("kb-02-home-open", out_dir, True, sh, dock_h, sw, use_bar_btn=True)
     if home_before is not None and home_open is not None:
         # A billentyűzet fölötti rész (óra feletti háttér + felső ikonsáv + időjárás teteje) nem mozdulhat el
         ok_top, ratio = _pixels_same(home_before, home_open, (0, 0, sw, int(sh * 0.42)))
@@ -434,14 +476,14 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     _launcher_activate("apps")
     time.sleep(0.5)
     grim_shot(out_dir, "kb-04-apps-before", zoom_box=(0, 0, sw, int(sh * 0.45)))
-    _osk_burst_and_check("kb-04-apps-open", out_dir, True, sh, dock_h, sw)
+    _osk_burst_and_check("kb-04-apps-open", out_dir, True, sh, dock_h, sw, use_bar_btn=True)
     _osk_burst_and_check("kb-04-apps-closed", out_dir, False, sh, dock_h, sw)
 
     # 3. Beállítások szövegmező (Kezdőlap › Home Assistant URL)
     _launcher_activate("open-settings", "kezdolap")
     time.sleep(0.5)
     grim_shot(out_dir, "kb-05-settings-before", zoom_box=(int(sw * 0.25), 0, sw, sh - dock_h))
-    _osk_burst_and_check("kb-05-settings-open", out_dir, True, sh, dock_h, sw)
+    _osk_burst_and_check("kb-05-settings-open", out_dir, True, sh, dock_h, sw, use_bar_btn=True)
     _osk_burst_and_check("kb-05-settings-closed", out_dir, False, sh, dock_h, sw)
     _launcher_activate("home")
     time.sleep(0.4)
@@ -537,19 +579,14 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
     time.sleep(0.7)
     grim_shot(out_dir, "kb-10-hide-before", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))
+    check(_osk_shown() is True, "[kb-hide-key] az elrejtés előtt a billentyűzet tényleg nyitva van")
     # Jobb alsó gomb a magyar kiosztáson (hide_kb): base sor utolsó gombja
     hx = int(sw * 0.915)
     hy = int(sh - dock_h - 46 * (sw / 1280.0))
     _click_screen(hx, hy)
     time.sleep(0.6)
     grim_shot(out_dir, "kb-10-hide-after", zoom_box=(int(sw * 0.78), sh - dock_h - 110, sw, sh - dock_h))
-    osk_st_p = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "pi5-touch-home", "osk-state.json")
-    shown_after = None
-    try:
-        with open(osk_st_p, encoding="utf-8") as f:
-            shown_after = bool(json.load(f).get("shown"))
-    except (OSError, ValueError):
-        pass
+    shown_after = _osk_shown()
     check(shown_after is False, f"[kb-hide-key] az elrejtő gombra kattintás eltüntette a billentyűzetet (shown={shown_after})")
 
     # 5. Android app (Beállítások: nem zsugorodik össze, nincs fekete villanás)

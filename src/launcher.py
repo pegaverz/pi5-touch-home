@@ -61,20 +61,22 @@ def log_exception(exc_type, exc, tb):
 sys.excepthook = log_exception
 threading.excepthook = lambda a: log_exception(a.exc_type, a.exc_value, a.exc_traceback)
 
-# Pi 5 (v3d) + GTK 4.18 (Debian 13 trixie): az alapértelmezett (vulkan) lassan indul
-# és görgetéskor összekeveri az ikonokat; GTK 4.18-ban a modern OpenGL-renderelő neve "ngl"
-# (GTK 4.24-től "gl"). A GDK_DISABLE=vulkan elkerüli a felesleges Vulkan-próbálkozást.
-os.environ.setdefault("GSK_RENDERER", "ngl")
-os.environ.setdefault("GDK_DISABLE", "vulkan")
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import render_gl as pth_render_gl  # noqa: E402
+
+# Pi 5 (v3d) + GTK 4.18 (Debian 13 trixie): az alapértelmezett (vulkan) lassan indul
+# és görgetéskor összekeveri az ikonokat, ezért OpenGL-lel ("ngl") rajzolunk; ha az nem
+# használható, processzorral. A GTK betöltése előtt kell beállítani.
+pth_render_gl.setup()
+pth_render_gl.return_big_blocks()
+
 import android as pth_android  # noqa: E402
 import android_sleep as pth_android_sleep  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import pth_fwcfg  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
-# A méret (--force-device-scale-factor = 1,25 × UI_SCALE) nincs itt: a display.py
+# A méret (--force-device-scale-factor) nincs itt: a display.py
 # a ~/.chromium-browser.init-be írja, az /etc/chromium.d/99-pi5-touch-home minden indításnál
 # beolvassa (az itteni kapcsolók felülírnák, és felbontásváltás után elavulnának).
 CHROME = [
@@ -332,10 +334,13 @@ import locate as pth_locate  # noqa: E402
 pth_mpris = _optional_import("mpris")
 import navigation as pth_navigation  # noqa: E402
 import netops as pth_netops  # noqa: E402
+import osk_proxy as pth_osk  # noqa: E402
 import perf as pth_perf  # noqa: E402
+pth_photo_frame = _optional_import("photo_frame_ui")
 import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
+import screenshot as pth_screenshot  # noqa: E402
 pth_quick_settings = _optional_import("quick_settings")
 import running_apps as pth_running_apps  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
@@ -501,6 +506,12 @@ def evaluate_home_repair_limit(
         "log_limit": False,
         "limit_logged": False,
     }
+
+
+SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
+SHOT_OSK_SETTLE_MS = 700        # ugyanez, ha a billentyűzet is visszajön a képre
+SHOT_OSK_WAIT_S = 2.0           # ennyit vár a visszatérő billentyűzetre
+DOCK_OVERLAP_CONFIRM_S = 4.0
 
 
 def evaluate_home_dock_geometry(
@@ -824,11 +835,13 @@ def read_text(path):
 
 
 def load_json(path, default):
+    """JSON-fájl, vagy default, ha hiányzik, sérült, vagy más szerkezetű a vártnál."""
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except (OSError, ValueError):
         return default
+    return data if isinstance(data, dict if default is None else type(default)) else default
 
 
 def save_json(path, data):
@@ -1549,6 +1562,7 @@ class Launcher(Gtk.Application):
         self._last_geom_key = None
         self._last_overlap_key = None
         self._last_overlap_ts = 0.0
+        self._overlap_since = None
         self._geom_check_src = 0
         self._geom_fix_src = 0
         self._geom_repair_times = []
@@ -1568,6 +1582,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "audio_monitor", None) and self.audio_monitor.stop(timeout=0.5),
             lambda: getattr(self, "android_sleep", None) and self.android_sleep.stop(timeout=0.5),
             lambda: getattr(self, "mpris", None) and self.mpris.stop(),
+            lambda: getattr(self, "photo_frame", None) and self.photo_frame.stop(),
             lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
@@ -1754,6 +1769,9 @@ class Launcher(Gtk.Application):
         launch_tile_act.connect("activate", lambda _a, param: (
             param and self._launch_tile_by_index(param.get_string(), source="keybind")))
         self.add_action(launch_tile_act)
+        frame_act = Gio.SimpleAction.new("photo-frame", None)
+        frame_act.connect("activate", lambda *_: self.start_photo_frame())
+        self.add_action(frame_act)
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False, vhomogeneous=False,
                                transition_type=Gtk.StackTransitionType.CROSSFADE,
                                transition_duration=120)
@@ -1864,12 +1882,20 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.app_exit = None
+        self.photo_frame = None
+        if pth_photo_frame is not None:
+            try:
+                self.photo_frame = pth_photo_frame.PhotoFrame(self, sys.modules[__name__])
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.photo_frame = None
         self.mpris = None
         if pth_mpris is not None:
             try:
                 self.mpris = pth_mpris.MprisWatcher(
                     lambda snap: GLib.idle_add(lambda s=snap: (
-                        getattr(self, "quick_settings", None) and self.quick_settings.set_media(s), False)[1]))
+                        getattr(self, "quick_settings", None) and self.quick_settings.set_media(s),
+                        self.photo_frame and self.photo_frame.on_media(), False)[2]))
                 if not os.environ.get("PTH_TEST"):
                     self.mpris.start()
             except Exception:
@@ -1927,6 +1953,8 @@ class Launcher(Gtk.Application):
 
             self.win.add_tick_callback(_on_first_frame)
         test = bool(os.environ.get("PTH_TEST"))
+        GLib.timeout_add(1500, lambda: (
+            pth_render_gl.report(self.win, pth_event_log.log_event), False)[1])
         if not test:
             GLib.idle_add(self._boot_mark, priority=GLib.PRIORITY_LOW)
             GLib.timeout_add_seconds(5, self._mark_stable)
@@ -1944,6 +1972,8 @@ class Launcher(Gtk.Application):
                 self.android_sleep.start()
             self._watch_osk_dbus()
             self._start_toplevel_monitor()
+            if self.photo_frame is not None:
+                self.photo_frame.start_watching()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
         self._ask_check()
@@ -2080,6 +2110,8 @@ class Launcher(Gtk.Application):
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_QS"):
             GLib.timeout_add(900, lambda: (
                 getattr(self, "quick_settings", None) and self.quick_settings.open(), False)[1])
+        if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_FRAME"):
+            GLib.timeout_add(1500, lambda: (self.start_photo_frame(), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_TOAST"):
             GLib.timeout_add(950, lambda: (
                 self.show_toast(os.environ["PTH_DEMO_TOAST"], "halozat"), False)[1])
@@ -2453,10 +2485,63 @@ class Launcher(Gtk.Application):
             self.tiles_mgr.populate_home_grid(self.apps_container)
             self.apply_running_states()
 
-    def show_toast(self, message, icon_name=None):
-        """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp)."""
+    def start_photo_frame(self):
+        """A képkeret azonnali indítása (Gyorsbeállítások, „Kipróbálás”)."""
+        if self.photo_frame is None or not self.photo_frame.show_now():
+            self.show_toast("A képkeret most nem indítható", "qs_frame")
+
+    def take_screenshot(self):
+        """Képernyőkép arról, ami a panel megnyitása előtt látszott: a Gyorsbeállítások panel és minden
+        üzenet eltűnik róla, az előtte nyitott billentyűzet pedig visszajön (osk_proxy.py)."""
+        if getattr(self, "_shot_busy", False):
+            return
+        self._shot_busy = True
+        osk_deadline = time.monotonic() + SHOT_OSK_WAIT_S
         if getattr(self, "toast", None) is not None:
-            self.toast.show(message, icon_name=icon_name)
+            self.toast.hide(immediate=True)
+
+        def wait_gone():
+            qs = getattr(self, "quick_settings", None)
+            if qs is not None and qs.win is not None and qs.win.get_visible():
+                return True
+            osk = qs is not None and qs.osk_before
+            if osk and not pth_osk.read_osk_shown_state() and time.monotonic() < osk_deadline:
+                return True
+            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön; a billentyűzet
+            # beúszása és az ablak átméretezése tovább tart
+            GLib.timeout_add(SHOT_OSK_SETTLE_MS if osk else SHOT_SETTLE_MS, lambda: (
+                threading.Thread(target=work, daemon=True).start(), False)[1])
+            return False
+
+        def work():
+            path = pth_screenshot.take()
+            GLib.idle_add(done, path)
+
+        def done(path):
+            self._shot_busy = False
+            pth_event_log.log_event("ui", "screenshot", "launcher", ok=bool(path))
+            if path is None:
+                self.show_toast("A képernyőkép mentése nem sikerült", "qs_shot")
+            else:
+                self.show_toast("Képernyőkép mentve", "qs_shot", on_tap=lambda: self._open_file(path))
+            return False
+
+        GLib.timeout_add(40, wait_gone)
+
+    def _open_file(self, path):
+        """Fájl megnyitása az alapértelmezett alkalmazással, a launchertől független folyamatban."""
+        pth_settings.spawn_app(["gio", "open", path])
+
+    def show_toast(self, message, icon_name=None, on_tap=None):
+        """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp; koppinthatóan ~5 mp)."""
+        if getattr(self, "photo_frame", None) is not None and self.photo_frame.is_open():
+            return
+        if getattr(self, "toast", None) is not None:
+            if on_tap is not None:
+                self.toast.show(message, icon_name=icon_name, on_tap=on_tap,
+                                duration_ms=pth_toast.TOAST_ACTION_MS)
+            else:
+                self.toast.show(message, icon_name=icon_name)
 
     def sync_android_header(self):
         """Szinkronizálja a fix módú Android fejlécet a beállítással."""
@@ -2700,6 +2785,9 @@ class Launcher(Gtk.Application):
             if callable(on_progress):
                 GLib.idle_add(lambda m=msg: (on_progress(m), False)[1])
 
+        def _superseded():
+            return self._android_launch_cancel is not cancel_ev
+
         def work():
             ok = False
             msg = ""
@@ -2713,7 +2801,8 @@ class Launcher(Gtk.Application):
                 if mode == "resume":
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
-                        ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
+                        ok, msg = pth_android.launch_app(
+                            pkg, on_progress=_prog, cancel_ev=cancel_ev, superseded=_superseded)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
@@ -2736,7 +2825,8 @@ class Launcher(Gtk.Application):
                     st_before = pth_android._fast_container_state()
                     if st_before == "stopped" and splash is not None and sgen is not None:
                         GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 110.0), False)[1])
-                    ok, msg = pth_android.launch_app(pkg, on_progress=_prog, cancel_ev=cancel_ev)
+                    ok, msg = pth_android.launch_app(
+                        pkg, on_progress=_prog, cancel_ev=cancel_ev, superseded=_superseded)
                     if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
@@ -4144,6 +4234,10 @@ class Launcher(Gtk.Application):
                 dock_bottom=m["dock_bottom"],
                 reason=reason,
             )
+        if res["overlap"] and pth_toplevels.has_visible_app_window(getattr(self, "_toplevel_monitor_wins", None)):
+            # App mögött a Kezdőlap nem rajzol, ezért a mérete elavult: előkerüléskor úgyis újra mérünk
+            self._overlap_since = None
+            return res
         if res["overlap"] and m["win_w"] > 0 and m["win_h"] > 0 and not os.environ.get("PTH_TEST"):
             now_m = time.monotonic()
             # A5: tervezett frissítés utáni waybar-újraindítás alatt ne naplózzunk dock_overlap hibát,
@@ -4176,7 +4270,11 @@ class Launcher(Gtk.Application):
                 m["wb_running"],
                 m["dock_bottom"],
             )
-            if okey != self._last_overlap_key or (now_m - self._last_overlap_ts) >= 2.0:
+            # A javítás azonnal indul, de hibának csak az számít, ami utána is megmarad
+            if self._overlap_since is None:
+                self._overlap_since = now_m
+            lasting = (now_m - self._overlap_since) >= DOCK_OVERLAP_CONFIRM_S
+            if lasting and (okey != self._last_overlap_key or (now_m - self._last_overlap_ts) >= 2.0):
                 self._last_overlap_key = okey
                 self._last_overlap_ts = now_m
                 pth_event_log.log_event(
@@ -4202,8 +4300,11 @@ class Launcher(Gtk.Application):
                 )
             if auto_fix:
                 self._repair_home_geometry(m, res, trigger=reason)
+            if not lasting and not self._geom_check_src:
+                self._schedule_layout_check("confirm", int(DOCK_OVERLAP_CONFIRM_S * 1000) + 50)
         elif not res["overlap"]:
             self._last_overlap_key = None
+            self._overlap_since = None
         return res
 
     def _on_win_active_changed(self, win, _pspec):
@@ -4708,6 +4809,8 @@ class Launcher(Gtk.Application):
         self.tstack.set_visible_child_name("run")
 
     def _alarm_start(self):
+        if getattr(self, "photo_frame", None) is not None:
+            self.photo_frame.close("alarm")
         self.timer_end = None
         self._timer_persist()
         self.alarm_on = True
@@ -4809,6 +4912,8 @@ class Launcher(Gtk.Application):
                     self.t_left.set_label(tl)
         else:
             self._last_tleft = None
+        if getattr(self, "photo_frame", None) is not None:
+            self.photo_frame.tick()
         return True
 
     # ---------- állapot ----------
@@ -5092,6 +5197,8 @@ class Launcher(Gtk.Application):
 
     def _on_audio_event(self):
         self._vol_read()
+        if getattr(self, "photo_frame", None) is not None:
+            self.photo_frame.on_audio_event()
         if getattr(self, "vol_popover", None) is not None and self.vol_popover.visible:
             self.vol_popover._refresh_output()
         if self.stack.get_visible_child_name() == "settings":

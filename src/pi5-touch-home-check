@@ -120,6 +120,11 @@ REQ_FILES=(
     "$APP/window_thumbs.py"
     "$APP/window_pairs.py"
     "$APP/apps_swipe.py"
+    "$APP/idle_watch.py"
+    "$APP/photo_frame.py"
+    "$APP/screenshot.py"
+    "$APP/photo_frame_ui.py"
+    "$APP/settings_photo.py"
     "$APP/android_sleep.py"
     "$APP/android_ui.py"
     "$APP/app_filter.py"
@@ -149,6 +154,7 @@ REQ_FILES=(
     "$APP/post_update.py"
     "$APP/vnc_guard.py"
     "$APP/perf.py"
+    "$APP/render_gl.py"
     "$APP/settings_frame.py"
     "$APP/netops.py"
     "$APP/settings_net.py"
@@ -215,6 +221,9 @@ REQ_FILES=(
     "$APP/icons/win_gap.svg"
     "$APP/icons/win_close.svg"
     "$APP/icons/qs_clean.svg"
+    "$APP/icons/qs_frame.svg"
+    "$APP/icons/qs_shot.svg"
+    "$APP/icons/frame_timer.svg"
     "$APP/icons/media_prev.svg"
     "$APP/icons/media_play.svg"
     "$APP/icons/media_pause.svg"
@@ -381,7 +390,7 @@ if command -v xdg-mime >/dev/null 2>&1; then
 fi
 LIB_MISS=0
 [ -d "$LIB_DIR" ] && [ "$(stat -c %U "$LIB_DIR" 2>/dev/null)" = "$U" ] || LIB_MISS=1
-for sub in Képek Képernyőképek Dokumentumok Zene SSH; do
+for sub in Képek Képek/Képernyőkép Képek/Képkeret Dokumentumok Zene SSH; do
     [ -d "$LIB_DIR/$sub" ] && [ "$(stat -c %U "$LIB_DIR/$sub" 2>/dev/null)" = "$U" ] || LIB_MISS=1
 done
 if [ "$LIB_MISS" = 0 ]; then

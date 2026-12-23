@@ -10,7 +10,9 @@ háttér-, téma- vagy felbontásváltáskor egyszer elkészíti és gyorsítót
 import hashlib
 import importlib.util
 import os
+import sys
 import tempfile
+import unicodedata
 
 try:
     import cairo
@@ -40,6 +42,7 @@ def _ensure_pil():
 DEFAULT_WALLPAPER = "builtin:konyha_hajnali"
 _VER = 5
 _IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+SHOTS_FOLDER = "Képernyőkép"
 
 BUILTINS = (
     {
@@ -108,11 +111,15 @@ def cache_dir(root=None):
 def pictures_dir(base=None):
     if base:
         return base
-    return settings.library_dir("Képek")
+    return os.path.join(settings.library_dir(), "Képek")
+
+
+def _is_shots(name):
+    return unicodedata.normalize("NFC", name) == SHOTS_FOLDER
 
 
 def list_user_pictures(pic_root=None):
-    """A ~/Könyvtár/Képek mappában lévő saját képek (legfeljebb 2 szint mélyen)."""
+    """A ~/Könyvtár/Képek mappában lévő saját képek (legfeljebb 2 szint mélyen, képernyőképek nélkül)."""
     root = pictures_dir(pic_root)
     if not os.path.isdir(root):
         return []
@@ -121,7 +128,7 @@ def list_user_pictures(pic_root=None):
     for cur, dirs, files in os.walk(real_root):
         rel_dir = os.path.relpath(cur, real_root)
         depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".")) if depth < 1 else []
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not _is_shots(d)) if depth < 1 else []
         for fn in sorted(files):
             if fn.startswith("."):
                 continue
@@ -428,8 +435,13 @@ def thumbnail_path(spec, width=256, height=144, cache_root=None, pic_root=None):
                 img = _render_builtin_pil(BUILTIN_MAP[DEFAULT_WALLPAPER], w, h)
         else:
             img = _render_builtin_pil(payload, w, h)
-        _atomic_write_png(img, dest)
-        return dest
-    b_spec = payload if kind == "builtin" else BUILTIN_MAP[DEFAULT_WALLPAPER]
-    _atomic_write_surface(_render_builtin_cairo(b_spec, w, h), dest)
+        write, arg = _atomic_write_png, img
+    else:
+        b_spec = payload if kind == "builtin" else BUILTIN_MAP[DEFAULT_WALLPAPER]
+        write, arg = _atomic_write_surface, _render_builtin_cairo(b_spec, w, h)
+    try:
+        write(arg, dest)
+    except Exception as e:  # OSError vagy cairo.Error
+        # Tele lemez: üres előnézet, de a Beállítások és a Kezdőlap felépül
+        sys.stderr.write(f"háttérkép-előnézet nem írható: {e}\n")
     return dest

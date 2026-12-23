@@ -152,16 +152,43 @@ def layout(width, height, dock_h, bar_h, border, div_w):
     return out
 
 
+def resize_xml(w, h, bar_h, border, bare_w=None):
+    """A méretezés, hogy az ablak a keretével együtt pontosan kitöltse a helyét. w, h: a labwc-
+    fejléces ablak tartalma; bare_w: a keret nélküli ablak szélessége (alap: w + a két keret).
+
+    A saját fejlécet rajzoló appok (GNOME: Fájlok, Szövegszerkesztő, Számológép) körül nincs
+    labwc-fejléc és -keret, náluk ezek helyét is a tartalom kapja; ezt a labwc a billentyű
+    lenyomásakor, ablakonként dönti el.
+    """
+    def act(ww, hh):
+        return f'<action name="ResizeTo" width="{ww}" height="{hh}" />'
+    return (
+        '      <action name="If">\n'
+        '        <query decoration="none" />\n'
+        f'        <then>{act(w + 2 * border if bare_w is None else bare_w, h + bar_h + 2 * border)}</then>\n'
+        '        <else>\n'
+        '          <action name="If">\n'
+        '            <query decoration="border" />\n'
+        f'            <then>{act(w, h + bar_h)}</then>\n'
+        f'            <else>{act(w, h)}</else>\n'
+        '          </action>\n'
+        '        </else>\n'
+        '      </action>\n'
+    )
+
+
 def keybinds_xml(width, height, dock_h, bar_h, border, div_w):
     """labwc <keybind> blokkok az osztó elhelyezéséhez (a fókuszban lévő ablakra hatnak)."""
     parts = []
     for r, geo in layout(width, height, dock_h, bar_h, border, div_w).items():
         for side in ("left", "right", "div"):
             x, y, w, h = geo[side]
+            size = (f'      <action name="ResizeTo" width="{w}" height="{h}" />\n' if side == "div"
+                    else resize_xml(w, h, bar_h, border))
             parts.append(
                 f'    <keybind key="{KEY_MODS[0]}{key_for(side, r)}" overrideInhibition="yes">\n'
                 '      <action name="UnMaximize" />\n'
-                f'      <action name="ResizeTo" width="{w}" height="{h}" />\n'
+                f'{size}'
                 f'      <action name="MoveTo" x="{x}" y="{y}" />\n'
                 '    </keybind>'
             )

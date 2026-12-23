@@ -315,6 +315,11 @@ OSK_ALLOWED_REASONS = frozenset({
     "new_signal_after_manual_close",
     "hide_key",
     "device_reconnected",
+    "photo_frame",
+    "toast",
+    "ignored_overlay",
+    "overlay_focus_return",
+    "overlay_return",
 })
 
 

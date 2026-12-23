@@ -547,6 +547,25 @@ def merge_loading_entry(entries, loading_entry):
     return out
 
 
+# A kártya gombjai és mozdulatkezelői csak gyengén hivatkozhatnak a saját kártyájukra: erős
+# hivatkozással körbe tartanák egymást, és minden nyitás után bent maradna a régi kártya a képével.
+def _show_side(stack_ref, name):
+    stack = stack_ref()
+    if stack is not None:
+        stack.set_visible_child_name(name)
+
+
+def _card_side_up(stack_ref):
+    stack = stack_ref()
+    return stack is not None and stack.get_visible_child_name() == "card"
+
+
+def _set_opacity(card_ref, value):
+    card = card_ref()
+    if card is not None:
+        card.set_opacity(value)
+
+
 class AppSwitcher:
     """Teljes szélességű, tabletes Appváltó (`gtk4-layer-shell` `Layer.OVERLAY`, 16:9 kártyák)."""
 
@@ -1061,6 +1080,7 @@ class AppSwitcher:
             css_classes=["ds-card", "is-pair"] + (["is-active"] if e["active"] else []),
             width_request=dp(self.PAIR_CARD_W_DP),
         )
+        card_ref = card.weak_ref()
 
         # Fejléc: mindkét ikon és név + arány címke + sarok X
         head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER, css_classes=["ds-card-head"])
@@ -1090,12 +1110,13 @@ class AppSwitcher:
         x_ic.set_color(pal["dim"])
         self._card_x_icons.append(x_ic)
         x_btn.set_child(x_ic.widget)
-        x_btn.connect("clicked", lambda *_a, ent=e, c=card: self._on_close_entry(ent, card=c))
+        x_btn.connect("clicked", lambda *_a, ent=e: self._on_close_entry(ent, card=card_ref()))
         head.append(x_btn)
         card.append(head)
 
         # Valódi arányú két előnézet egymás mellett, közötte vékony elválasztó
         stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        stack_ref = stack.weak_ref()
         preview = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=0,
@@ -1144,8 +1165,8 @@ class AppSwitcher:
         ask.append(ask_lbl)
         btns = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER, vexpand=True, valign=Gtk.Align.START)
         btns.append(pth_ds.button("Szétválasztás", lambda ent=e: self._on_unpair(ent), kind="primary"))
-        btns.append(pth_ds.button("Bezárás", lambda ent=e, c=card: self._on_close_entry(ent, card=c), kind="danger"))
-        btns.append(pth_ds.button("Mégse", lambda st=stack: st.set_visible_child_name("card")))
+        btns.append(pth_ds.button("Bezárás", lambda ent=e: self._on_close_entry(ent, card=card_ref()), kind="danger"))
+        btns.append(pth_ds.button("Mégse", lambda: _show_side(stack_ref, "card")))
         ask.append(btns)
         stack.add_named(ask, "ask")
         stack.set_visible_child_name("card")
@@ -1159,13 +1180,13 @@ class AppSwitcher:
                 state["moved"] = True
             if dy < 0 and abs(dy) > abs(dx):
                 _g.set_state(Gtk.EventSequenceState.CLAIMED)
-                card.set_opacity(max(0.25, 1.0 + dy / float(dp(220))))
+                _set_opacity(card_ref, max(0.25, 1.0 + dy / float(dp(220))))
 
         def on_end(_g, dx, dy):
             if dy < -dp(80) and abs(dy) > abs(dx):
-                self._on_close_entry(e, card=card)
+                self._on_close_entry(e, card=card_ref())
             else:
-                card.set_opacity(1.0)
+                _set_opacity(card_ref, 1.0)
         drag.connect("drag-update", on_update)
         drag.connect("drag-end", on_end)
         preview.add_controller(drag)
@@ -1173,12 +1194,12 @@ class AppSwitcher:
         tap = Gtk.GestureClick()
         tap.connect("pressed", lambda *_: state.update(moved=False))
         tap.connect("released", lambda *_: (
-            self._on_pick(e) if (not state["moved"] and stack.get_visible_child_name() == "card") else None
+            self._on_pick(e) if (not state["moved"] and _card_side_up(stack_ref)) else None
         ))
         preview.add_controller(tap)
 
         lp = Gtk.GestureLongPress()
-        lp.connect("pressed", lambda *_: (state.update(moved=True), stack.set_visible_child_name("ask")))
+        lp.connect("pressed", lambda *_: (state.update(moved=True), _show_side(stack_ref, "ask")))
         preview.add_controller(lp)
         return card
 
@@ -1213,6 +1234,7 @@ class AppSwitcher:
             css_classes=["ds-card"] + (["is-active"] if e["active"] else []),
             width_request=dp(self.CARD_W_DP),
         )
+        card_ref = card.weak_ref()
 
         # Felső kártya-fejléc: ikon + név + platform címke (Android/Linux/Web) + sarok X
         head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER, css_classes=["ds-card-head"])
@@ -1251,12 +1273,13 @@ class AppSwitcher:
         x_ic.set_color(pal["dim"])
         self._card_x_icons.append(x_ic)
         x_btn.set_child(x_ic.widget)
-        x_btn.connect("clicked", lambda *_a, ent=e, c=card: self._on_close_entry(ent, card=c))
+        x_btn.connect("clicked", lambda *_a, ent=e: self._on_close_entry(ent, card=card_ref()))
         head.append(x_btn)
         card.append(head)
 
         # Fekvő 16:9 előnézet (valódi pillanatkép vagy témázott ikon-tartalék) + hosszú nyomás újraindítás
         stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        stack_ref = stack.weak_ref()
         preview = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             css_classes=["ds-card-preview"],
@@ -1290,7 +1313,7 @@ class AppSwitcher:
         btns = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER, vexpand=True, valign=Gtk.Align.START)
         if kind:
             btns.append(pth_ds.button("Újraindítás", lambda ent=e: self._restart(ent), kind="primary"))
-        btns.append(pth_ds.button("Mégse", lambda st=stack: st.set_visible_child_name("card")))
+        btns.append(pth_ds.button("Mégse", lambda: _show_side(stack_ref, "card")))
         ask.append(btns)
         stack.add_named(ask, "ask")
         stack.set_visible_child_name("card")
@@ -1304,13 +1327,13 @@ class AppSwitcher:
                 state["moved"] = True
             if dy < 0 and abs(dy) > abs(dx):
                 _g.set_state(Gtk.EventSequenceState.CLAIMED)
-                card.set_opacity(max(0.25, 1.0 + dy / float(dp(220))))
+                _set_opacity(card_ref, max(0.25, 1.0 + dy / float(dp(220))))
 
         def on_end(_g, dx, dy):
             if dy < -dp(80) and abs(dy) > abs(dx):
-                self._on_close_entry(e, card=card)
+                self._on_close_entry(e, card=card_ref())
             else:
-                card.set_opacity(1.0)
+                _set_opacity(card_ref, 1.0)
         drag.connect("drag-update", on_update)
         drag.connect("drag-end", on_end)
         preview.add_controller(drag)
@@ -1321,14 +1344,14 @@ class AppSwitcher:
             state["moved"] = False
 
         def on_tap(*_):
-            if not state["moved"] and stack.get_visible_child_name() == "card":
+            if not state["moved"] and _card_side_up(stack_ref):
                 self._on_pick(e)
         tap.connect("pressed", on_tap_begin)
         tap.connect("released", on_tap)
         preview.add_controller(tap)
 
         lp = Gtk.GestureLongPress()
-        lp.connect("pressed", lambda *_: (state.update(moved=True), stack.set_visible_child_name("ask")))
+        lp.connect("pressed", lambda *_: (state.update(moved=True), _show_side(stack_ref, "ask")))
         preview.add_controller(lp)
         return card
 

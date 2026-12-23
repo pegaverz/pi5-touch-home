@@ -24,8 +24,22 @@ from urllib.parse import urlsplit
 FW_CONFIG = os.environ.get("PTH_FW_CONFIG", "/boot/firmware/config.txt")
 DEFAULT_GITHUB_REPO = os.environ.get("PTH_GITHUB_REPO", "pegaverz/pi5-touch-home")
 DEFAULT_DOCK_H = 84
+
+# A felület négy méretfokozata: belső szorzó → név (százalékot sehol nem mutatunk)
+SIZE_STEPS = ((0.9, "Kicsi"), (1.0, "Normál"), (1.1, "Nagy"), (1.2, "Extra nagy"))
+
+
+def snap_size(value):
+    """A tárolt felületméret a legközelebbi fokozatra igazítva; hibás értékre Normál."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.5 <= value <= 2.0:
+        return 1.0
+    return min((f for f, _n in SIZE_STEPS), key=lambda f: (round(abs(f - value), 4), abs(f - 1.0)))
+
+
+def size_name(value):
+    return dict(SIZE_STEPS)[snap_size(value)]
 LIBRARY_NAME = "Könyvtár"
-LIBRARY_SUBDIRS = ["Képek", "Képernyőképek", "Dokumentumok", "Zene", "SSH"]
+LIBRARY_SUBDIRS = ["Képek", "Képek/Képernyőkép", "Képek/Képkeret", "Dokumentumok", "Zene", "SSH"]
 
 MAX_TILES = 12
 MIN_TILES = 1
@@ -50,6 +64,18 @@ THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
 ACCENT_KEYS = ("sage", "slate_blue", "teal")       # theme.ACCENT_PRESETS kulcsai
 NAV_ALIGNS = ("left", "center", "right")           # alsó navigációs gombok helye
 DEFAULT_NAV_ALIGN = "left"
+
+# Képkeret (photo_frame.py): választható értékek és alapbeállítás
+FRAME_HOME_MINUTES = (2, 5, 10, 30)
+FRAME_INTERVALS_S = (15, 30, 60, 300)
+FRAME_ANIMATIONS = ("mixed", "fade", "zoom", "slide")
+PHOTO_FRAME_DEFAULTS = {
+    "enabled": True,
+    "home_minutes": 5,
+    "interval_s": 30,
+    "animation": "mixed",
+    "clock": True,
+}
 
 # labwc gyorsbillentyű nevek az 1..12. csempéhez (wtype és labwc XKB keysym kompatibilis)
 TILE_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"]
@@ -130,9 +156,8 @@ def defaults(fw_path=None):
             "nav_align": DEFAULT_NAV_ALIGN,
             "wallpaper": "builtin:konyha_hajnali",
             "brightness": 100,
-            "night_light": False,
-            "night_light_kelvin": 3400,
         },
+        "photo_frame": dict(PHOTO_FRAME_DEFAULTS),
         "speaker": {
             "enabled": False,
         },
@@ -238,10 +263,6 @@ def _merge(base, data):
             out["display"]["nav_align"] = disp["nav_align"]
         if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):
             out["display"]["brightness"] = max(0, min(100, int(round(disp["brightness"]))))
-        if isinstance(disp.get("night_light"), bool):
-            out["display"]["night_light"] = disp["night_light"]
-        if isinstance(disp.get("night_light_kelvin"), (int, float)) and not isinstance(disp.get("night_light_kelvin"), bool):
-            out["display"]["night_light_kelvin"] = max(1800, min(6500, int(round(disp["night_light_kelvin"]))))
         wp = disp.get("wallpaper")
         if isinstance(wp, str):
             wp = wp.strip()
@@ -252,6 +273,16 @@ def _merge(base, data):
                     and ".." not in wp and "\\" not in wp
                     and not wp[8:].startswith("/")):
                 out["display"]["wallpaper"] = wp
+    frame = data.get("photo_frame")
+    if isinstance(frame, dict):
+        for key in ("enabled", "clock"):
+            if isinstance(frame.get(key), bool):
+                out["photo_frame"][key] = frame[key]
+        for key, allowed in (("home_minutes", FRAME_HOME_MINUTES), ("interval_s", FRAME_INTERVALS_S),
+                             ("animation", FRAME_ANIMATIONS)):
+            v = frame.get(key)
+            if not isinstance(v, bool) and isinstance(v, (int, str)) and v in allowed:
+                out["photo_frame"][key] = v
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]
