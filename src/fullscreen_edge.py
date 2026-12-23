@@ -5,8 +5,11 @@ A szélmozdulatokat a lisgd közvetlenül a kijelzőről olvassa, ezért ezeket 
 viszont nem kapja meg őket (gtk4-layer-shell OVERLAY, exclusive_zone=-1, KeyboardMode.NONE):
 - teljes képernyőn mind a négy szélen: a Chromium ne lapozzon a saját húzásával, az Android ne hozza
   elő közben a saját sávjait;
-- nyitott Android-billentyűzetnél a két oldalon, a fejléc és a billentyűzet között: az app az
-  érintésre maga csukná be a billentyűzetet, és a Vissza már az oldalról lépne el.
+- egyedül látszó Android-appnál a két oldalon, a fejléc alatt: a szélhúzás a Vissza, az app közben ne
+  nyissa ki az oldalsó menüjét, és a kéthasábos appban ne a bal hasáb kapja meg a fókuszt (onnan a
+  Vissza hatástalan). Nyitott Android-billentyűzetnél csak annak a tetejéig: az app az érintésre maga
+  csukná be a billentyűzetet, és a Vissza már az oldalról lépne el.
+A saját billentyűzet alatt csak a felső csík marad: a két oldalon akkor az osk_proxy csíkjai állnak.
 
 Teljes képernyőn az alsó csík legalsó sorára vitt egér (VNC) is kilép (`nav.py edge-mouse`); érintésre
 (`TOUCHSCREEN`) ez nem történik meg. Csík csak ezekben az állapotokban van.
@@ -58,15 +61,20 @@ def has_fullscreen_window(windows):
 SIDES = ("left", "right")
 
 
-def wanted_strips(windows, sw, sh, bar_h, ime_top=0):
+def wanted_strips(windows, sw, sh, bar_h, dock_h, ime_top=0, own_osk=False):
     """A kellő csíkok: {szél: (vastagság, felső hely, magasság)}; a magasság None: a teljes él."""
     w = pth_toplevels.edge_guard_width(sw)
     if has_fullscreen_window(windows):
-        return dict.fromkeys((*SIDES, "top", "bottom"), (w, 0, None))
+        return dict.fromkeys(("top",) if own_osk else (*SIDES, "top", "bottom"), (w, 0, None))
+    shown = [x for x in windows or () if not x.get("minimized")
+             and not pth_toplevels.is_ignored_window(x.get("app_id"), x.get("title"))]
     front = pth_toplevels.active_window(windows)
-    if bar_h < ime_top < sh and front and pth_toplevels.is_android_app_id(front.get("app_id")):
-        return dict.fromkeys(SIDES, (w, bar_h, ime_top - bar_h))
-    return {}
+    if own_osk or not front or not pth_toplevels.is_android_app_id(front.get("app_id")):
+        return {}
+    ime = bar_h < ime_top < sh
+    if len(shown) != 1 and not ime:     # osztott nézetben a másik app széle az övé
+        return {}
+    return dict.fromkeys(SIDES, (w, bar_h, (ime_top if ime else sh - dock_h) - bar_h))
 
 
 def is_mouse_device(device):
@@ -102,7 +110,7 @@ class FullscreenEdgeWatch:
         self._connect_toplevels()
         try:
             self._monitor = Gio.File.new_for_path(pth_fs.state_path()).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
-            self._monitor.connect("changed", lambda *_a: self._sync())
+            self._monitor.connect("changed", lambda *_a: self.sync())
         except GLib.Error:
             self._monitor = None
 
@@ -131,7 +139,7 @@ class FullscreenEdgeWatch:
         win.set_visible(True)
         return win
 
-    def _sync(self):
+    def sync(self):
         if self._cli is None:
             return
         try:
@@ -140,7 +148,8 @@ class FullscreenEdgeWatch:
             return          # a kijelző épp nincs meg (pl. felbontásváltás közben)
         self._show(wanted_strips(
             self._cli.snapshot(), geo.width, geo.height,
-            pth_ds.dp(pth_design.SIZE["wm_bar"]), pth_fs.read_state()["ime_top"],
+            pth_ds.dp(pth_design.SIZE["wm_bar"]), pth_ds.dp(pth_design.SIZE["wb_height"]),
+            pth_fs.read_state()["ime_top"], own_osk=bool(getattr(self.app, "_osk_visible", False)),
         ))
 
     def _show(self, want):
@@ -166,7 +175,7 @@ class FullscreenEdgeWatch:
         except OSError:
             return
         self._cli = cli
-        self._sync()
+        self.sync()
         self._watch_id = GLib.io_add_watch(
             cli.sock.fileno(),
             GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,
@@ -190,7 +199,7 @@ class FullscreenEdgeWatch:
             self._watch_id = 0
             return False
         if changed:
-            self._sync()
+            self.sync()
         if self._cli.finished:
             self._cli.close_conn()
             self._cli = None

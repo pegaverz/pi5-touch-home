@@ -138,7 +138,7 @@ class ReturnHomeTest(unittest.TestCase):
                 mock.patch.object(ctl, "_focus_launcher_window"), \
                 mock.patch.object(ctl, "_hide_osk_if_open"), \
                 mock.patch.object(ctl, "persist_state"), \
-                mock.patch.object(ctl, "_run_with_exit_cover", side_effect=lambda *a, **k: covers.append(k["app_key"])):
+                mock.patch.object(ctl, "_run_with_exit_cover", side_effect=lambda *a, **k: covers.append((k["app_key"], k.get("need_image")))):
             os.environ.pop("PTH_TEST", None)
             ctl.return_home_for("android:" + YT)
         return shown, covers
@@ -148,7 +148,7 @@ class ReturnHomeTest(unittest.TestCase):
         self.assertEqual(self._run([dict(YT_WIN, app_id="chromium", minimized=True)]), (["home"], []))
 
     def test_cover_while_the_window_is_still_there(self):
-        self.assertEqual(self._run([YT_WIN]), ([], ["android:" + YT]))
+        self.assertEqual(self._run([YT_WIN]), ([], [("android:" + YT, True)]), "ikonkép nem villanhat be")
 
 
 class Lisgd:
@@ -335,14 +335,25 @@ class HomeFromFullscreenTest(unittest.TestCase):
 class EdgeStripTest(unittest.TestCase):
     """Melyik szélen nyeli el a csík az érintést az app elől."""
 
-    def _strips(self, *wins, ime=0):
-        return fullscreen_edge.wanted_strips(wins, 1280, 720, 44, ime)
+    def _strips(self, *wins, ime=0, osk=False):
+        return fullscreen_edge.wanted_strips(wins, 1280, 720, 44, 55, ime, own_osk=osk)
 
     def test_fullscreen_guards_every_edge(self):
         for w in (CHROMIUM, PWA, YT_WIN):
-            self.assertEqual(self._strips(w), {}, w)
             self.assertEqual(set(self._strips(dict(w, **FS))), {"left", "right", "top", "bottom"})
             self.assertEqual(self._strips(dict(w, minimized=True, active=False, **FS)), {})
+
+    def test_android_app_guards_the_sides(self):
+        """A bal hasábra eső érintés után az Android Beállításokban a Vissza hatástalan volt."""
+        self.assertEqual(self._strips(YT_WIN), dict.fromkeys(("left", "right"), (20, 44, 621)))
+        for w in (CHROMIUM, PWA):
+            self.assertEqual(self._strips(w), {}, "ott a Chromium saját húzása dolgozik")
+        self.assertEqual(self._strips(YT_WIN, dict(CHROMIUM, active=False)), {}, "osztott nézet")
+        self.assertIn("left", self._strips(YT_WIN, dict(CHROMIUM, active=False, minimized=True)))
+
+    def test_own_keyboard_keys_stay_free(self):
+        self.assertEqual(self._strips(YT_WIN, osk=True), {})
+        self.assertEqual(set(self._strips(dict(CHROMIUM, **FS), osk=True)), {"top"})
 
     def test_android_keyboard_guards_the_sides(self):
         """A fejléc (X) és a billentyűzet gombjai szabadon maradnak."""
@@ -475,6 +486,19 @@ class EmptySwitcherTest(unittest.TestCase):
         pair = {"is_pair": True, "left_entry": win(1), "right_entry": win(2)}
         self.assertEqual([w["id"] for w in app_switcher.entry_windows(pair)], [1, 2])
         self.assertEqual(app_switcher.entry_windows({"app_id": "waydroid.x.y", "android_pkg": "x.y"}), [])
+
+
+class ChromiumOverlayScrollbarTest(unittest.TestCase):
+    """A 15 képpontos görgetősáv elnyelné a jobb szélről indított „előre” húzást."""
+
+    def test_same_features_in_both_places(self):
+        found = []
+        for f in ("config.sh", os.path.join("src", "launcher.py")):
+            with open(os.path.join(_helpers.REPO, f), encoding="utf-8") as fh:
+                found.append(re.findall(r"--enable-features=([A-Za-z,]+)", fh.read()))
+        self.assertEqual([len(x) for x in found], [1, 1], "a Chromium csak az utolsó kapcsolót veszi figyelembe")
+        self.assertEqual(found[0], found[1])
+        self.assertIn("OverlayScrollbar", found[0][0].split(","))
 
 
 if __name__ == "__main__":

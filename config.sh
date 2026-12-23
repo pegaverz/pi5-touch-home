@@ -648,7 +648,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
     *labwc*)
         _pth_cache="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pi5-touch-home/chromium-cache"
         mkdir -p "$_pth_cache" 2>/dev/null || true
-        CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=hu --accept-lang=hu-HU,hu --password-store=basic --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --touch-events=enabled --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-remote-extensions --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading --disable-features=SessionRestoreInfobar --hide-crash-restore-bubble --disk-cache-dir=$_pth_cache --disk-cache-size=134217728"
+        CHROMIUM_FLAGS="$CHROMIUM_FLAGS --lang=hu --accept-lang=hu-HU,hu --password-store=basic --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --touch-events=enabled --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-remote-extensions --enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,OverlayScrollbar --disable-features=SessionRestoreInfobar --hide-crash-restore-bubble --disk-cache-dir=$_pth_cache --disk-cache-size=134217728"
         if [ -r "$HOME/.chromium-browser.init" ]; then
             . "$HOME/.chromium-browser.init"
         fi

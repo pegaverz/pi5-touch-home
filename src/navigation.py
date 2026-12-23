@@ -1610,8 +1610,7 @@ class NavigationController:
             app_key=key,
             wins=wins,
             action_name=reason,
-            capture_before=False,
-            allow_cached=True,
+            need_image=True,        # friss kép nélkül egyetlen váltás, az ikon köztes villanás lenne
             on_covered=_covered,
             hide_fn=pth_toplevels.minimize_all_app_windows,
             on_done=self._focus_launcher_window,

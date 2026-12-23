@@ -88,7 +88,9 @@ CHROME = [
     "--password-store=basic",                                   # egyszemélyes konyhai gép: nincs kulcstartó-jelszó ablak
     "--ignore-gpu-blocklist", "--enable-gpu-rasterization",     # GPU-s rajzolás
     "--enable-zero-copy",
-    "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading",
+    # OverlayScrollbar: az oldal fölé rajzolt görgetősáv; a 15 képpontos sáv elnyelné a jobb szélről
+    # indított „előre” húzást (ugyanez a sor áll a config.sh /etc/chromium.d fájljában is)
+    "--enable-features=IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,OverlayScrollbar",
     "--disable-features=SessionRestoreInfobar",
     "--hide-crash-restore-bubble",
     # RAM-gyorsítótár a felhasználó privát futásidejű könyvtárában (nem a közös /tmp alatt)
@@ -3312,6 +3314,8 @@ class Launcher(Gtk.Application):
         self._osk_visible = vis
         pth_event_log.log_event("osk", "visible", reason, visible=vis)
         pth_ds.notify_osk_visible(vis)
+        if getattr(self, "fullscreen_edge", None) is not None:
+            self.fullscreen_edge.sync()
         self._schedule_layout_check("osk_visible", 160)
 
     def _watch_osk_dbus(self):
