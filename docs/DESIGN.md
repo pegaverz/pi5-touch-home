@@ -637,14 +637,18 @@ menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerős
   - A launcher gombjainak (`set_mouse_tooltip`) buboréksúgója `TOUCHSCREEN` esemény után elnyomódik, így érintésre sosem ugrik fel, csak egérrel rámutatáskor.
 - **Választható elrendezés (`Beállítások › Megjelenés` › *Navigációs gombok helye*):**
   - `Bal` (alapértelmezett) | `Közép` | `Jobb` (`design.NAV_ALIGNS`). Azonnal érvényesül a `waybar` `config.jsonc` + `style.css` újragenerálásával és `SIGUSR2` újratöltésével, friss telepítésen is (`display.sync_waybar_style()`).
-  - A `lisgd` szélgesztusok (bal szélről `Vissza`, alulról `Kezdőlap`, felülről `Escape`) függetlenek a gombok helyzetétől; a `Vissza` gomb elrendezéstől függetlenül az aktuális ablakhoz igazodik (`nav.py back`).
+  - A `lisgd` szélgesztusok függetlenek a gombok helyzetétől; a `Vissza` gomb elrendezéstől függetlenül az aktuális ablakhoz igazodik (`nav.py back`).
 - **Téma- és kiemelőszín-követés (`design.build_waybar_css`, `waybar` `SIGUSR2`):**
   - `Világos` módban a sáv világos fagyott üveglap (`wb_bg = #eef2f5` a `sheet`/`plate` között, `1 dp` `wb_border` elválasztóval – mivel a waybar kizárólagos zónája mögött a kompozitor fekete háttere van, tömör háttérszín garantálja a világos hatást és a `≥ 7:1` kontrasztot), `Sötét` módban a kezdőlap üvegkártyájával egyező mély pala (`wb_bg = #121c28`). `Automatikus` módban napkelte–napnyugta szerint vált.
   - Az aktív `Kezdőlap` (és nyitott `Appváltó`) gomb a kiválasztott kiemelőszín (`sage` / `slate_blue` / `teal`) lágy színezett kapszuláját (`wb_active_bg`, `wb_active_border`, `wb_active_fg`) és újraszínezett `*_active.svg` ikont kap. Téma-, kiemelőszín-, elrendezés-, felbontás- vagy méretarány-váltáskor `display.sync_waybar_style()` újragenerálja a konfigurációt, a CSS-t és az SVG ikonokat, majd `SIGUSR2`-vel azonnal újratölti a waybart.
 - **Alulról nyíló ideiglenes Appváltó (`src/app_switcher.py` + `src/toplevels.py`):**
   - Közvetlenül az alsó navigációs sáv fölött nyílik (`160 ms` `ds-switcher-in` felcsúszó animációval), vízszintesen az `Appváltó` gombhoz igazítva (követve a `Bal` / `Közép` / `Jobb` elrendezést). Később kártyás áttekintőre cserélhető moduláris ablaklista (`zwlr_foreign_toplevel_manager_v1` / `wlrctl`, koppintás = `activate`, `×` = `close`).
 - **Gesztusok (`lisgd`):**
-  - Megmarad a bal szélről jobbra = `Vissza`, alulról fel = `Kezdőlap` (`1,DU,B,*,R`), felülről le = `Escape`. A „felhúzva tartás = Appváltó” gesztus nem került be `lisgd` alá, mert a `lisgd` nem ismer tartás/időzítéses gesztust (a `P` mód azonnal elsül mozdításra, így ütközik a `Kezdőlap` `R` gesztussal), a `labwc` pedig nem tudja kizárólagosan elkapni a `waybar` gombjaira eső alsó él-érintéseket; az `Appváltó` egyetlen `68×52 dp`-s koppintással elérhető.
+  - **Négy szélmozdulat (26. kör):** alulról fel = mindig a Kezdőlap, teljes képernyőből is egyetlen húzással; bal vagy jobb szélről be = `Vissza`, mint a gomb; felülről le = csak a teljes képernyőből lép ki, máshol nem csinál semmit. Nyitott saját billentyűzetnél az oldalsó húzás csak azt csukja, teljes képernyőnél csak abból lép ki. Képkeretnél az első mozdulat csak a keretet zárja.
+  - **Chromium és webappok:** az oldalsó húzásunk ott nem lép, a Chromium saját, nyilas húzása dolgozik (balról vissza, jobbról előre; ehhez az ujjnak a képernyő kb. harmadát kell megtennie). Az `OverlayScrollbar` kapcsoló kell hozzá: a 15 képpontos görgetősáv elnyelné a jobb szélről indított húzást.
+  - **Beállítás (`config.sh`, `gestures.sh`):** 70 egység úthossz, 2 mp időkorlát, 23° tűrés (kisebbnél a ferde húzás két irány közé esne). A `lisgd` megvárja a parancs végét, ezért mind `&`-tel indul. Vízszintes csúszka vagy kártyasor húzása közben a szélmozdulat nem lép vissza (`ds.note_h_drag`).
+  - **Szélső csíkok (`fullscreen_edge.py`):** az app nem kapja meg a szélről indított érintést. Teljes képernyőn mind a négy szélen, előtérben lévő Android-appnál a két oldalon (a fejléctől az alsó sávig vagy az Android-billentyűzetig) áll láthatatlan, a kijelző 1/64-e széles réteg. Enélkül az Android Beállítások bal hasábja kapná a fókuszt, és onnan a Vissza hatástalan.
+  - Tartásos gesztust a `lisgd` nem ismer, ezért az `Appváltó` csak gombbal nyílik.
 - **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + osztó + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.
 
 > Új/finomított tokenek indoklása: `wb_height` (`56 dp`), `wb_btn_h` (`52 dp`), `wb_btn_min_w` (`68 dp`),
@@ -695,8 +699,8 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   sáv. Kilépéskor visszaállítja. A lekérdezés csak akkor fut, ha Android-ablak van elöl, alvó
   (fagyasztott) Androidot nem ébreszt, az eseményhurok pedig `select`-alapú (üresjáratban 0 tick
   CPU). Billentyűzet- és rendszerpárbeszéd-fókusznál nem kapcsol. Belépéskor és kilépéskor (a kézi `⛶` gombnál is) a `fs_transition.py` memóriába (`memfd`) rögzített pillanatképet 280 ms alatt aránytartóan növeszt / zsugorít (`EASING["out"]`), majd 140 ms alatt áttűnik az élő képbe (időkorlát: 2,5 mp; kikapcsolt animációnál azonnali).
-- **Kilépés:** felső szélről lehúzás vagy alsó szélről felhúzás (`lisgd` → `nav.py edge-top` /
-  `edge-bottom`: teljes képernyőben kilép, egyébként a régi `Escape` / `Kezdőlap`), VNC/egér használatakor a teljes képernyős ablak alatt aktív `2 px`-es átlátszó `fullscreen_edge.py` (`Layer.OVERLAY`) alsó szélére vitt egér (`edge-bottom`), illetve az `Esc` vagy a
+- **Kilépés:** felső vagy oldalsó szélről húzás (`lisgd` → `nav.py edge-top` / `back`), alsó szélről felhúzás (`edge-bottom`:
+  kilép, és rögtön a Kezdőlap jön, `leave_for_home`), VNC-nél az alsó csík utolsó `2 px`-ére vitt egér (`edge-mouse`), illetve az `Esc` vagy a
   `Vissza`. Az app által kért teljes képernyőnél (`auto=True`) a `nav.py back` **előbb** elküldi a `KEYCODE_BACK`-et az Androidnak, megvárja a kilépést, és csak utána állítja vissza a normál méretet (így egyetlen Vissza kicsinyíti a videót és nem ragad be a `suppressed`). A kézi kilépést
   az állapotfájl (`$XDG_RUNTIME_DIR/pi5-touch-home/fullscreen.json`, `suppressed`) jegyzi meg: amíg
   az app teljes képernyős marad, ablakváltás után sem ugrik vissza.
@@ -1013,7 +1017,7 @@ A vezérlő nyilvántartja:
 | 8 | `settings` (gyökér `[]`) | **Vissza** | `home` | Beállítások bezárása, vissza a Kezdőlapra. |
 | 9 | `app` | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); mindig a Kezdőlap jön elő. |
 | 10 | `app` (Android, mélyebb nézet) | **Vissza** | `app` | `waydroid shell input keyevent 4` az appnak; ha nem lépett ki a gyökeréből, elöl marad. |
-| 11 | `app` (Android, gyökéroldal) | **Vissza** | `home` | Ha `mResumedActivity` üresre / Android-launcherre vált → Waydroid lerakva, vissza a Kezdőlapra. |
+| 11 | `app` (Android, gyökéroldal) | **Vissza** | `home` | Csak biztos kilépésnél: eltűnt az ablak, vagy a `dumpsys window displays` fókusza az Android-launcheren / másik nyitott appon áll. Ismeretlen állapotnál marad az app. Ha az ablak már eltűnt, nincs kilépő takarás, különben friss képből készül (ikonkép nem villanhat be). |
 | 12 | `app` (Linux, ablak él) | **Vissza** | `app` | `Alt+Left` az appnak. |
 | 13 | `app` (Linux / Android, ablak bezárult) | Ablak eltűnik | `home` | A Wayland toplevel-figyelő észleli, és a Kezdőlapra tér vissza (más app nem ugrik elő). |
 | 14 | `home` / `apps` / `settings` / `app` | **Appváltó** gomb | `switcher` | `Layer.OVERLAY` rétegben nyílik; futó app **nem** rakódik le és **nem** méreteződik át (videó/hang megy tovább). |
@@ -1086,7 +1090,7 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 ### 9. A billentyűzet bezárása (`src/osk_proxy.py` `BarState`, `src/waybar_nav.py`, `src/nav.py`, 25. kör)
 
 - **Három mód:** a Vissza gomb és kézmozdulat (`nav.close_own_osk()`: az első csak a billentyűzetet zárja, az app és az oldal marad; a következő a szokásos Vissza), a billentyűzet lefelé nyila, és a sáv billentyűzet-gombja, amely nyitva X. Mindez csak a saját (squeekboard) billentyűzetre vonatkozik, az Android sajátjára nem.
-- **Bal széli csík (`set_edge_guard`):** a Chromium a szélről indított húzást maga is visszalépésnek veszi. Amíg a billentyűzet nyitva van, a bal szélen egy láthatatlan, a kijelző 1/64-e széles réteg elnyeli az érintést az app elől; a kézmozdulatot a `lisgd` közvetlenül az érintőképernyőről olvassa, ezért az működik.
+- **Szélső csíkok (`set_edge_guard`):** a Chromium a szélről indított húzást maga is visszalépésnek veszi. Amíg a billentyűzet nyitva van, mindkét szélen, a fejléc és a billentyűzet között egy láthatatlan, a kijelző 1/64-e széles réteg elnyeli az érintést az app elől; a kézmozdulatot a `lisgd` közvetlenül az érintőképernyőről olvassa, ezért az működik.
 - **Állapot:** a proxy az `osk-state.json` `open` és `closed_at` mezőjébe írja, és változáskor `SIGUSR1`-gyel szól a sáv figyelőinek (`watch kb`, `watch close`); nincs lekérdezés. Csukódáskor (`CLOSE_*`) már nem számít nyitottnak, kiosztásváltás közben viszont igen (`RELOAD_HOLD_S`), így az ikon nem villan.
 - **Az appot bezáró X** nyitott billentyűzetnél nincs a sávban, és a zárás után 0,5 mp-cel jön vissza (`APP_X_RETURN_S`, egyszeri ébresztéssel). Ez a sáv belső oldalán lévő elem, ezért a többi gomb nem mozdul. A `nav.py close --source waybar` ez idő alatt akkor sem zár appot, ha a koppintás a gomb eltűnése előtt ért be.
 - **Dupla koppintás a billentyűzet X-én:** a második érintés 0,5 mp-ig (`TOGGLE_GUARD_S`) nem nyitja újra a billentyűzetet.
