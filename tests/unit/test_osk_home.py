@@ -1,10 +1,12 @@
 """Nyitott saját billentyűzetnél a Kezdőlap: teljes magasságú ablak jön vissza, és nem villan be az ikon."""
 import os
+import re
 import types
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 
-import _helpers  # noqa: F401
+import _helpers
 import navigation
 import osk_proxy
 
@@ -85,6 +87,20 @@ class ExitCoverWithKeyboardTest(unittest.TestCase):
         self.assertEqual(self._cover(osk=False), (None, "/ablak.png", [], 0))
         self.assertEqual(self._cover(screen=None)[:2], (None, "/ablak.png"))
         self.assertEqual(self._cover(app_id="waydroid.x.y")[2], [], "az Android-ablak nem zsugorodik")
+
+
+class TitleDragTest(unittest.TestCase):
+    """A felső szélről lehúzott ujj a fejlécre ér: az appablak nem mozdulhat, a párbeszédablak igen."""
+
+    def test_only_dialogs_can_be_dragged(self):
+        with open(os.path.join(_helpers.REPO, "config.sh"), encoding="utf-8") as f:
+            ctx = re.search(r'<context name="Title">.*?</context>', f.read(), re.S).group(0)
+        drags = ET.fromstring(ctx).findall("mousebind[@action='Drag']")
+        self.assertEqual(len(drags), 1)
+        act = drags[0].find("action")
+        self.assertEqual(act.get("name"), "If")
+        self.assertIn({"type": "dialog"}, [q.attrib for q in act.findall("query")])
+        self.assertEqual([act.find(b + "/action").get("name") for b in ("then", "else")], ["Move", "None"])
 
 
 if __name__ == "__main__":

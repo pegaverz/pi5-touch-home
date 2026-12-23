@@ -890,9 +890,25 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   <mouse>
     <doubleClickTime>500</doubleClickTime>
     <default />
+    <!-- Csak a párbeszédablak mozgatható: az appot a képernyő felső szélétől lehúzott ujj a
+         fejlécénél fogva elrántaná a helyéről (teljes méretben, billentyűzet fölött, osztott nézetben is) -->
     <context name="Title">
       <mousebind button="Left" action="Drag">
-        <action name="Move" />
+        <action name="If">
+          <query type="dialog" />
+          <query identifier="xdg-desktop-portal*" />
+          <query identifier="org.freedesktop.impl.portal*" />
+          <query identifier="polkit*" />
+          <query identifier="org.gnome.polkit*" />
+          <query identifier="gcr-prompter" />
+          <query identifier="pinentry*" />
+          <query identifier="zenity" />
+          <query identifier="kdialog" />
+          <query identifier="lxqt-sudo" />
+          <query identifier="ssh-askpass*" />
+          <then><action name="Move" /></then>
+          <else><action name="None" /></else>
+        </action>
       </mousebind>
       <mousebind button="Left" action="DoubleClick">
         <action name="If">
