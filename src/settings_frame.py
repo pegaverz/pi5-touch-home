@@ -963,7 +963,10 @@ class SettingsFrame:
         self.app_page.set_status("Billentyűzet: " + dict(pth_osk_layout.VARIANT_NAMES)[name])
 
     def _kb_file_changed(self, *_args):
-        self.kb_choice.set_selected(pth_osk_layout.variant())
+        name = pth_osk_layout.variant()
+        if name != self.kb_choice.selected:
+            self.kb_choice.set_selected(name)
+            self.app_page.set_status("Billentyűzet: " + dict(pth_osk_layout.VARIANT_NAMES)[name])
 
     def _nav_align_set(self, align):
         self.m.SETTINGS.setdefault("display", {})["nav_align"] = align

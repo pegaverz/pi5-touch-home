@@ -251,6 +251,7 @@ class VariantChoiceTest(unittest.TestCase):
             osk_layout.switch_variant()                 # a sáv gombjának hosszú nyomása
             ns["_kb_file_changed"](page)
             page.kb_choice.set_selected.assert_called_with("wide")
+            page.app_page.set_status.assert_called_with("Billentyűzet: Széles")
             with mock.patch.object(osk_layout, "generate", side_effect=OSError("tele")):
                 ns["_kb_set"](page, "center")
             self.assertEqual(osk_layout.variant(), "wide")
