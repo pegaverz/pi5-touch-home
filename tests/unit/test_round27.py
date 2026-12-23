@@ -53,7 +53,7 @@ class TestShutdownDim(unittest.TestCase):
         b = Bench(100)
         b.dimmer.dim()
         b.tick()
-        self.assertEqual(b.hw, [db.ui_to_hw_pct(v) for v in (81, 62, 44, 25)])
+        self.assertEqual(b.hw, [db.ui_to_hw_pct(v) for v in (85, 70, 55, 40)])
         self.assertEqual((b.ctl.brightness, b.cfg["display"]["brightness"]), (100, 100))
         b.hw.clear()
         b.dimmer.restore()
@@ -67,11 +67,11 @@ class TestShutdownDim(unittest.TestCase):
         b = Bench(73)
         b.dimmer.dim(animate=False)
         b.dimmer.restore(animate=False)
-        self.assertEqual(b.hw, [db.ui_to_hw_pct(25), db.ui_to_hw_pct(73)])
+        self.assertEqual(b.hw, [db.ui_to_hw_pct(40), db.ui_to_hw_pct(73)])
         self.assertFalse(b.timers)
 
     def test_low_brightness_and_unsupported_stay(self):
-        for b in (Bench(25), Bench(10), Bench(100, method="")):
+        for b in (Bench(40), Bench(10), Bench(100, method="")):
             b.dimmer.dim()
             b.dimmer.restore()
             self.assertEqual((b.hw, b.cover, b.timers), ([], [], {}))
@@ -86,7 +86,7 @@ class TestShutdownDim(unittest.TestCase):
         self.assertLessEqual(len(b.timers), 1)
         b.tick()
         self.assertEqual(b.hw[-1], db.ui_to_hw_pct(100))
-        self.assertGreaterEqual(min(b.hw), db.ui_to_hw_pct(62))
+        self.assertGreaterEqual(min(b.hw), db.ui_to_hw_pct(70))
 
     def test_step_interval_is_above_ddc_limit(self):
         self.assertGreater(db.DIM_STEP_MS / 1000.0, db.DDC_MIN_INTERVAL_S)
@@ -131,7 +131,7 @@ class TestShutdownService(unittest.TestCase):
         """(a monitor válasza, várt írás) – a root segéd valódi ágával."""
         body = re.search(r"^display-dim\)\n(.*?)^    ;;$", _read("src", "pi5-touch-home-root"), re.S | re.M).group(1)
         want = f"setvcp 10 {db.ui_to_hw_pct(db.SHUTDOWN_BRIGHTNESS)}"
-        cases = (('echo "VCP 10 C 100 100"', [want]), ('echo "VCP 10 C 29 100"', []), ('echo "VCP 10 C 12 100"', []),
+        cases = (('echo "VCP 10 C 100 100"', [want]), ('echo "VCP 10 C 43 100"', []), ('echo "VCP 10 C 12 100"', []),
                  ("exit 1", [want]), ("exec sleep 9", [want]))
         for answer, writes in cases:
             with self.subTest(answer), tempfile.TemporaryDirectory() as d:

@@ -1,5 +1,12 @@
 # Változásnapló
 
+## v0.6.2 – tervezett
+
+### Kijelző
+- **Elhalványulás leállítás előtt 40%-ra:** eddig 25%-ra ment.
+
+---
+
 ## v0.6.1 – 2026-12-23
 
 ### Billentyűzet

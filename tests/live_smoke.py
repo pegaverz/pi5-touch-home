@@ -1313,7 +1313,7 @@ def check_shutdown_dim(out_dir, sw, sh):
         skip(f"[halvanyul] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
         return
     saved = (settings.load().get("display") or {}).get("brightness", 100)
-    before, low = display_brightness.read_ddc_brightness(), display_brightness.ui_to_hw_pct(25)
+    before, low = display_brightness.read_ddc_brightness(), display_brightness.ui_to_hw_pct(display_brightness.SHUTDOWN_BRIGHTNESS)
     if before is None or before <= low:
         skip(f"[halvanyul] a monitor fényereje nem olvasható, vagy eleve alacsony ({before})")
         return

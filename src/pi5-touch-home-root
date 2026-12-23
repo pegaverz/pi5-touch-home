@@ -3929,11 +3929,11 @@ backlight)
     echo "ok $PCT_BL"
     ;;
 display-dim)
-    # Leálláskor (pi5-touch-home-display-dim.service): a monitor a csúszka 25%-ára halványul, mert teljes
+    # Leálláskor (pi5-touch-home-display-dim.service): a monitor a csúszka 40%-ára halványul, mert teljes
     # fényerőnél az USB-túláram miatt újraindításkor elveszhet az SSD. Ha nem válaszol, csendben kilép;
     # a két lekérdezés együtt legfeljebb 2,5 mp.
     [ "$#" -eq 1 ] || { echo "használat: pi5-touch-home-root display-dim" >&2; exit 64; }
-    DIM_HW=29    # display_brightness.ui_to_hw_pct(25)
+    DIM_HW=43    # display_brightness.ui_to_hw_pct(40)
     DIM_CUR="$(LC_ALL=C timeout -k 0.2 1 ddcutil getvcp 10 --brief 2>/dev/null |
         awk '$1 == "VCP" && $2 == "10" && $5 > 0 { printf "%d", $4 * 100 / $5 + 0.5; exit }' || true)"
     if [ -z "$DIM_CUR" ] || [ "$DIM_CUR" -gt "$DIM_HW" ]; then
