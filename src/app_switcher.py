@@ -13,6 +13,7 @@ import threading
 import time
 
 import android as pth_android
+import close_question as pth_close
 import event_log as pth_event_log
 import running_apps as pth_running
 import settings as pth_settings
@@ -510,36 +511,16 @@ def _entries_match_loading(entry, loading):
 
 
 CLOSE_WAIT_S = 2.0     # ennyit várunk az ablakok tényleges bezárulására, mielőtt a maradókat megmutatjuk
+SLOW_ASK_S = 10.0      # a lassan záruló app ennyi ideig kérdezhet még
 
 
 def entry_windows(entry):
     """A kártyához tartozó Linux-ablakok (párnál kettő). Az Android-app bezárása megvárja a végét."""
     if entry.get("is_pair"):
-        return [w for side in ("left_entry", "right_entry") for w in entry_windows(entry.get(side) or {})]
+        return [{**w, "paired": True} for side in ("left_entry", "right_entry") for w in entry_windows(entry.get(side) or {})]
     if entry.get("android_pkg") or not entry.get("app_id") or entry.get("synthetic_loading"):
         return []
     return [entry]
-
-
-def windows_left(targets, wins):
-    """A `targets` közül a még nyitott ablakok."""
-    idents = {str(w.get("identifier") or "") for w in wins} - {""}
-    named = {(w.get("app_id"), w.get("title")) for w in wins}
-    return [
-        t for t in targets
-        if (t["identifier"] in idents if t.get("identifier") else (t.get("app_id"), t.get("title")) in named)
-    ]
-
-
-def wait_windows_gone(targets, timeout_s=CLOSE_WAIT_S, list_fn=None):
-    """Megvárja, amíg a bezárt ablakok tényleg eltűnnek. Hamis, ha valamelyik maradt (pl. mentést kér)."""
-    lw = list_fn or pth_toplevels.list_windows
-    deadline = time.monotonic() + timeout_s
-    while windows_left(targets, lw()):
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.08)
-    return True
 
 
 def merge_loading_entry(entries, loading_entry):
@@ -1117,7 +1098,7 @@ class AppSwitcher:
         """Ablak tűnt el nyitott Appváltó mellett (pl. a mentés kérdése után): a kártyák kövessék."""
         if not self.visible or not self._shown_windows:
             return
-        if len(windows_left(self._shown_windows, wins or ())) == len(self._shown_windows):
+        if len(pth_close.windows_left(self._shown_windows, wins or ())) == len(self._shown_windows):
             return
         self._shown_windows = []
         cfg_snap = copy.deepcopy(self.app.settings_dict())
@@ -1422,6 +1403,34 @@ class AppSwitcher:
         preview.add_controller(lp)
         return card
 
+    def _finish_closing(self, gen, cfg_snap, targets):
+        """Háttérszálon a bezárás után: a kérdező app előjön, különben a kártyák frissülnek.
+        A lassan záruló app kártyája marad, amíg az ablaka el nem tűnik."""
+        def refresh():
+            ram, entries = collect_switcher_snapshot(cfg_snap)
+            ordered = pth_thumbs.sort_entries_mru(entries)
+
+            def finish():
+                # Nyitva marad, amíg van app; az utolsó után magától becsukódik
+                if self.visible and gen == self._load_gen:
+                    self._apply_populated(gen, ram, ordered)
+                return False
+
+            GLib.idle_add(finish)
+
+        def show(windows):
+            if gen == self._load_gen:
+                self.app.nav.show_questions(windows)
+            return False
+
+        left, asks = pth_close.wait_closed(targets, CLOSE_WAIT_S)
+        if not asks:
+            refresh()
+            if left:
+                _left, asks = pth_close.wait_closed(left, SLOW_ASK_S, stop=lambda: not self.visible or gen != self._load_gen)
+        if asks:
+            GLib.idle_add(show, asks)
+
     def _close_all(self):
         cfg_snap = copy.deepcopy(self.app.settings_dict())
         pth_thumbs.clear_all()
@@ -1454,17 +1463,7 @@ class AppSwitcher:
             if loading is not None and loading.get("android_pkg"):
                 pth_android.close_app(str(loading["android_pkg"]), keep_hidden=True)
             time.sleep(0.2)
-            wait_windows_gone([w for e in entries for w in entry_windows(e)])
-            ram, remaining = collect_switcher_snapshot(cfg_snap)
-            ordered = pth_thumbs.sort_entries_mru(remaining)
-
-            def finish():
-                if not self.visible or gen != self._load_gen:
-                    return False
-                self._apply_populated(gen, ram, ordered)
-                return False
-
-            GLib.idle_add(finish)
+            self._finish_closing(gen, cfg_snap, [w for e in entries for w in entry_windows(e)])
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1628,15 +1627,7 @@ class AppSwitcher:
                 rem_s = min_wait_s - (time.monotonic() - t0)
                 if rem_s > 0.01:
                     time.sleep(rem_s)
-                wait_windows_gone(entry_windows(entry))
-                ram, entries = collect_switcher_snapshot(cfg_snap)
-                ordered = pth_thumbs.sort_entries_mru(entries)
-
-                def finish_pair():
-                    self._apply_populated(gen, ram, ordered)
-                    return False
-
-                GLib.idle_add(finish_pair)
+                self._finish_closing(gen, cfg_snap, entry_windows(entry))
 
             threading.Thread(target=work_pair, daemon=True).start()
             return
@@ -1683,16 +1674,7 @@ class AppSwitcher:
             rem_s = min_wait_s - (time.monotonic() - t0)
             if rem_s > 0.01:
                 time.sleep(rem_s)
-            wait_windows_gone(entry_windows(entry))
-            ram, entries = collect_switcher_snapshot(cfg_snap)
-            ordered = pth_thumbs.sort_entries_mru(entries)
-
-            def finish():
-                # Nyitva marad, amíg van app; az utolsó után magától becsukódik
-                self._apply_populated(gen, ram, ordered)
-                return False
-
-            GLib.idle_add(finish)
+            self._finish_closing(gen, cfg_snap, entry_windows(entry))
 
         threading.Thread(target=work, daemon=True).start()
 

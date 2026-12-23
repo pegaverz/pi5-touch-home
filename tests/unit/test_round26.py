@@ -394,13 +394,14 @@ class EmptySwitcherTest(unittest.TestCase):
     """A valódi AppSwitcher bezáró útjai: mikor csukódik be magától, és mikor marad nyitva."""
 
     def setUp(self):
-        self.wins, self.stuck = [], set()
+        self.wins, self.stuck, self.asks = [], set(), set()
         self.closed_at, self.now = {}, 0.0
         self.built, self.log = [], []
         w = mock.MagicMock
         sw = self.sw = app_switcher.AppSwitcher.__new__(app_switcher.AppSwitcher)
         sw.app = types.SimpleNamespace(settings_dict=dict, nav=types.SimpleNamespace(
-            commit_home_underneath=lambda reason: self.log.append("home")))
+            commit_home_underneath=lambda reason: self.log.append("home"),
+            show_questions=lambda ws: self.log.append(("kérdez", [w["id"] for w in ws]))))
         for name in ("ram_lbl", "ram_bar", "count_lbl", "row_wrap", "plate", "scroll", "hint_lbl", "close_all", "empty_box", "backdrop"):
             setattr(sw, name, w())
         sw.plate.get_first_child.return_value = None
@@ -417,6 +418,10 @@ class EmptySwitcherTest(unittest.TestCase):
         clean = {"PTH_TEST_TOPLEVELS": None, "PTH_TEST": "1"}
         for p in (mock.patch.object(app_switcher, "threading", types.SimpleNamespace(Thread=NowThread)),
                   mock.patch.object(app_switcher, "time", fake_time),
+                  mock.patch.object(app_switcher.pth_close, "time", fake_time),
+                  mock.patch.object(app_switcher.pth_close, "Bus", w()),
+                  mock.patch.object(app_switcher.pth_close, "asking",
+                                    side_effect=lambda ws, _b: [x for x in ws if x["id"] in self.asks]),
                   mock.patch.object(app_switcher, "Gtk", w()),
                   mock.patch.object(app_switcher, "GLib", types.SimpleNamespace(idle_add=lambda f, *a: f(*a))),
                   mock.patch.object(app_switcher.pth_event_log, "log_event"),
@@ -470,17 +475,32 @@ class EmptySwitcherTest(unittest.TestCase):
         self.sw._close_all()
         self.assertEqual(self.log[-1], "close")
 
-    def test_app_asking_to_save_stays_and_later_closes(self):
+    def test_asking_app_comes_to_the_front(self):
+        self.stuck = self.asks = {2}
+        self._open(win(1), win(2))
+        self.sw._on_close_entry(self._entries()[1])
+        self.assertEqual(self.log[-1], ("kérdez", [2]))
+        self.assertLess(self.now, 0.5, "nem várja ki a teljes időt")
+
+    def test_close_all_shows_every_question(self):
+        self.stuck = self.asks = {1, 3}
+        self._open(win(1), win(2), win(3))
+        self.sw._close_all()
+        self.assertEqual(self.log[-1], ("kérdez", [1, 3]))
+        self.assertLess(self.now, 1.5)
+
+    def test_slow_app_is_not_a_question(self):
+        """Lassan záruló app: nem ugrik elő, a kártyája marad, amíg el nem tűnik."""
         self.stuck = {2}
         self._open(win(1), win(2))
         self.sw._close_all()
-        self.assertNotIn("close", self.log)
+        self.assertEqual(set(self.log), {"home"})
         self.assertEqual(self.built, ["Ablak 2"], "a nyitva maradt appot mutatja")
         self.sw.note_windows(self._list())
         self.assertNotIn("close", self.log)
         self.stuck = set()
         self.sw.note_windows(self._list())
-        self.assertEqual(self.log[-2:], ["home", "close"], "a mentés után magától csukódik")
+        self.assertEqual(self.log[-2:], ["home", "close"], "utána magától csukódik")
 
     def test_pair_members_are_awaited(self):
         pair = {"is_pair": True, "left_entry": win(1), "right_entry": win(2)}
