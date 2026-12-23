@@ -159,15 +159,15 @@ class BarTest(RuntimeCase):
         """A két szélső csík a kapcsolaton: felül a billentyűzetig ér, és bontás után újra felkerül."""
         import socket
         import struct
-        self.assertEqual(osk_proxy.edge_guard_size(1280, 720, 56, 240), (20, 424))
+        self.assertEqual(osk_proxy.edge_guard_size(1280, 720, 56, 240), (20, 380, 44))
         self.assertIsNone(osk_proxy.edge_guard_size(1280, 720, 56, 0))
         a, b = socket.socketpair()
         self.addCleanup(b.close)
         an = osk_proxy.AnimClient("x")
-        an.set_edge_guard((20, 424))
+        an.set_edge_guard((20, 380, 44))
         self.assertIsNone(an.guard_size, "kapcsolat nélkül később újra próbálja")
         an.sock, an.compositor_id, an.shm_id, an.layer_shell_id, an.next_id = a, 3, 4, 5, 10
-        an.set_edge_guard((20, 424))
+        an.set_edge_guard((20, 380, 44))
         pool, buf, sides = an.guard_ids
         self.assertEqual((pool, buf, sides), (10, 11, ((12, 13), (14, 15))), "a kompozitor növekvő sorrendet vár")
 
@@ -187,13 +187,13 @@ class BarTest(RuntimeCase):
         self.assertEqual(anchors, [osk_proxy.ANCHOR_TOP_LEFT, osk_proxy.ANCHOR_TOP_RIGHT])
         for surf, ls in sides:
             self.assertIn((surf, osk_proxy.WL_SURFACE_COMMIT), first)
-            b.sendall(osk_proxy.wl_msg(ls, osk_proxy.LAYER_SURFACE_EV_CONFIGURE, struct.pack("<III", 7, 20, 424)))
+            b.sendall(osk_proxy.wl_msg(ls, osk_proxy.LAYER_SURFACE_EV_CONFIGURE, struct.pack("<III", 7, 20, 380)))
             self.assertTrue(an.pump(1.0))
             self.assertIn((surf, osk_proxy.WL_SURFACE_ATTACH), sent())
         an.set_edge_guard(None)
         self.assertEqual({o for o, _op in sent()}, {pool, buf, 12, 13, 14, 15})
         self.assertIsNone(an.guard_ids)
-        an.set_edge_guard((20, 424))
+        an.set_edge_guard((20, 380, 44))
         an._disconnect()
         self.assertIsNone(an.guard_size)
 

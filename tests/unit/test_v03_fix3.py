@@ -48,11 +48,10 @@ class TestEdgeStripFresh(unittest.TestCase):
     def test_no_gtk_means_inactive_and_no_window(self):
         # GTK / Wayland nélkül (unit teszt) a figyelő nem épít ablakot és nem dob kivételt
         w = fullscreen_edge.FullscreenEdgeWatch(None)
-        self.assertIsNone(w.win)
-        w._set_active(True)
-        self.assertIsNone(w.win)
-        w._set_active(False)
-        self.assertIsNone(w.win)
+        self.assertFalse(w._supported)
+        w._sync()
+        self.assertEqual(w.strips, {})
+        w.stop()
 
 
 if __name__ == "__main__":

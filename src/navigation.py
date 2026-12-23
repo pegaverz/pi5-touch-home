@@ -978,10 +978,13 @@ class NavigationController:
         return True
 
     def _run_with_exit_cover(self, fg, app_key="", wins=None, action_name="exit",
-                             capture_before=True, allow_cached=True, pre_texture=None,
+                             capture_before=True, allow_cached=True, pre_texture=None, need_image=False,
                              pair=None,
                              on_covered=None, hide_fn=None, on_done=None):
-        """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés."""
+        """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés.
+
+        `need_image`: friss kép híján (pl. fekete videókocka) nincs takarás, hanem egyetlen váltás:
+        az app ikonja vagy egy régi kép köztes felvillanás lenne."""
         exit_cover = getattr(self.app, "app_exit", None)
         use_cover = (
             (fg is not None or pair is not None)
@@ -1032,6 +1035,13 @@ class NavigationController:
 
         def _present_cover(cap_path=""):
             if seq != getattr(self, "_exit_seq", 0):
+                return
+            if need_image and not cap_path:
+                if callable(hide_fn):
+                    threading.Thread(target=lambda: (hide_fn(), GLib.idle_add(lambda: (on_done() if callable(on_done) else None, False)[1])),
+                                     daemon=True).start()
+                if callable(on_covered):
+                    on_covered()
                 return
             pv_path = cap_path or (pth_thumbs.get_thumb_path(info["key"]) if (allow_cached and info["key"]) else "")
 
@@ -1144,6 +1154,7 @@ class NavigationController:
             wins=wins,
             action_name=f"home:{reason}",
             capture_before=True,
+            need_image=bool(fs_wins),
             pair=active_pair,
             on_covered=_covered,
             hide_fn=_hide_home,

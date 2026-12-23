@@ -37,7 +37,7 @@ FS_POLL_S = 0.25
 FS_QUERY_TIMEOUT_S = 2.0
 FS_QUERY = (
     "cur=\"$(dumpsys window displays 2>/dev/null | "
-    "grep -E 'cur=|mCurrentFocus=|mForceShowSystemBars=|mTopIsFullscreen=|mTopFullscreenOpaqueWindowState=' | head -n 12)\"; "
+    "grep -E 'cur=|mCurrentFocus=|mForceShowSystemBars=|mTopIsFullscreen=|mTopFullscreenOpaqueWindowState=|=ITYPE_IME frame=' | head -n 12)\"; "
     "printf '%s\\n' \"$cur\"; "
     "tw=\"$(printf '%s\\n' \"$cur\" | sed -n 's/.*mTopFullscreenOpaqueWindowState=Window{\\([0-9a-fA-F]*\\) .*/\\1/p' | head -n 1)\"; "
     "[ -n \"$tw\" ] && dumpsys window windows 2>/dev/null | "
@@ -301,13 +301,26 @@ def parse_display_size(text):
         return None
 
 
-def fs_line(state, size=None, pkg=None):
+_IME_RE = re.compile(r"type=ITYPE_IME frame=\[\d+,(\d+)\]\[\d+,(\d+)\][^\n]*?\bvisible=true")
+
+
+def parse_ime_top(text):
+    """A nyitott Android-billentyűzet felső széle képpontban (0: nincs nyitva)."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    m = _IME_RE.search(str(text or ""))
+    return int(m.group(1)) if m and int(m.group(2)) > int(m.group(1)) else 0
+
+
+def fs_line(state, size=None, pkg=None, ime_top=0):
     parts = [{True: "fs=1", False: "fs=0"}.get(state, "fs=?")]
     if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
         parts.append(f"sz={int(size[0])}x{int(size[1])}")
     p = str(pkg or "").strip()
     if p and _PKG_RE.fullmatch(p):
         parts.append(f"pkg={p}")
+    if ime_top:
+        parts.append(f"ime={int(ime_top)}")
     return (" ".join(parts) + "\n").encode("utf-8")
 
 
@@ -505,16 +518,17 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                     if out is None:
                         _close_proc(proc)
                         proc = _spawn_shell(attach_argv)
-                        new_state, new_size, new_pkg = None, None, ""
+                        new_state, new_size, new_pkg, new_ime = None, None, "", 0
                     else:
                         info = parse_fullscreen_info(out)
                         new_state = info["fs"]
                         new_size = info["size"]
                         new_pkg = info["pkg"]
-                    new_tuple = (new_state, new_size, new_pkg)
+                        new_ime = parse_ime_top(out)
+                    new_tuple = (new_state, new_size, new_pkg, new_ime)
                     if new_tuple != fs_state:
                         fs_state = new_tuple
-                        _broadcast(fs_line(new_state, new_size, new_pkg))
+                        _broadcast(fs_line(new_state, new_size, new_pkg, new_ime))
                     next_poll = time.monotonic() + FS_POLL_S
             if not srv_ready:
                 now = time.monotonic()

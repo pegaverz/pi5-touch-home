@@ -921,7 +921,7 @@ class AnimClient:
         self.ls_id = None
         self.configured = False
         self.swallow = False
-        self.guard_size = None   # a két szél érintéselnyelő csíkja: (szélesség, magasság)
+        self.guard_size = None   # a két szél érintéselnyelő csíkja: (szélesség, magasság, felső hely)
         self.guard_ids = None    # (pool, buffer, ((surface, layer_surface) balra, jobbra))
         self.pending_vis_h = None
         self.pending_on_mapped = None
@@ -1065,7 +1065,7 @@ class AnimClient:
                 on_mapped()
 
     def set_edge_guard(self, size):
-        """Átlátszó, érintéselnyelő csík a két szélen, felülről `size` = (szélesség, magasság); None: nincs.
+        """Átlátszó, érintéselnyelő csík a két szélen, `size` = (szélesség, magasság, felső hely); None: nincs.
 
         Nyitott billentyűzetnél a Chromium saját húzós lépése így nem viszi el az oldalt."""
         if size == self.guard_size or not self.sock:
@@ -1081,7 +1081,7 @@ class AnimClient:
                          + wl_msg(buf, WL_BUFFER_DESTROY) + wl_msg(pool, WL_SHM_POOL_DESTROY))
             if size is None:
                 return
-            w, h = size
+            w, h, top = size
             fd = _create_memfd(w * h * 4)        # csupa nulla: teljesen átlátszó
             try:
                 # A kompozitor az azonosítókat a felhasználás sorrendjében, növekvően várja
@@ -1098,6 +1098,7 @@ class AnimClient:
                         + wl_msg(ls, LAYER_SURFACE_SET_SIZE, struct.pack("<II", w, h))
                         + wl_msg(ls, LAYER_SURFACE_SET_ANCHOR, struct.pack("<I", anchor))
                         + wl_msg(ls, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", -1))
+                        + wl_msg(ls, LAYER_SURFACE_SET_MARGIN, struct.pack("<iiii", top, 0, 0, 0))
                         + wl_msg(ls, LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, struct.pack("<I", 0))
                         + wl_msg(surf, WL_SURFACE_COMMIT))
             _send_wl(self.sock, pkt)
@@ -1108,7 +1109,7 @@ class AnimClient:
     def _on_guard_configure(self, ls, serial):
         _pool, buf, sides = self.guard_ids
         surf = next(s for s, side_ls in sides if side_ls == ls)
-        w, h = self.guard_size
+        w, h, _top = self.guard_size
         _send_wl(self.sock, wl_msg(ls, LAYER_SURFACE_ACK_CONFIGURE, struct.pack("<I", serial))
                  + wl_msg(surf, WL_SURFACE_ATTACH, struct.pack("<Iii", buf, 0, 0))
                  + wl_msg(surf, WL_SURFACE_DAMAGE_BUFFER, struct.pack("<iiii", 0, 0, w, h))
@@ -2230,9 +2231,11 @@ def _dbus_show_when_ready(timeout_s=RELOAD_HOLD_S):
 
 
 def edge_guard_size(sw, sh, bar_h, kb_h):
-    """A két szélső csík a kijelző tetejétől a billentyűzetig ér (a gombjait nem takarja)."""
-    h = int(sh) - int(bar_h) - int(kb_h)
-    return (pth_toplevels.edge_guard_width(sw), h) if kb_h > 0 and h > 0 else None
+    """A két szélső csík (szélesség, magasság, felső hely): az ablakfejléc alatt kezdődik (a jobb szélen
+    ott az X), és a billentyűzetig ér (a gombjait sem takarja)."""
+    top = pth_design.dp(pth_design.SIZE["wm_bar"], pth_display.ui_scale(sw, 1.0))
+    h = int(sh) - int(bar_h) - int(kb_h) - top
+    return (pth_toplevels.edge_guard_width(sw), h, top) if kb_h > 0 and h > 0 else None
 
 
 class BarState:

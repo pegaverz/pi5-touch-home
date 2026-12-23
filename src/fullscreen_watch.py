@@ -25,6 +25,7 @@ Parancsok:
 """
 import json
 import os
+import re
 import select
 import shlex
 import signal
@@ -98,11 +99,12 @@ def read_state(path=None):
                 "manual": bool(d.get("manual", False)),
                 "pkg_ts": float(d.get("pkg_ts") or 0.0),
                 "last_change_ts": float(d.get("last_change_ts") or 0.0),
+                "ime_top": int(d.get("ime_top") or 0),
             }
     except (OSError, ValueError, TypeError):
         pass
     return {"auto": False, "app_id": "", "pkg": "", "android_fs": None, "suppressed": False,
-            "manual": False, "pkg_ts": 0.0, "last_change_ts": 0.0}
+            "manual": False, "pkg_ts": 0.0, "last_change_ts": 0.0, "ime_top": 0}
 
 
 def write_state(st, path=None):
@@ -146,6 +148,13 @@ def parse_event_ex(line):
         elif tok.startswith("pkg="):
             pkg = tok[4:].strip()
     return fs_val, sz, pkg
+
+
+def parse_ime_top(line):
+    """A nyitott Android-billentyűzet felső széle a sor ime= mezőjéből (0: nincs nyitva)."""
+    raw = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line or "")
+    m = re.search(r"\bime=(\d+)\b", raw)
+    return int(m.group(1)) if m else 0
 
 
 def parse_event(line):
@@ -488,7 +497,7 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
     verify_tries = 0
     self_action_until = 0.0
     st = read_state(st_path)
-    st.update({"auto": False, "android_fs": None, "pkg": ""})
+    st.update({"auto": False, "android_fs": None, "pkg": "", "ime_top": 0})
     write_state(st, st_path)
 
     def _is_blocked(now_m, sz_val):
@@ -605,6 +614,7 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                     st = read_state(st_path)
                     st["android_fs"] = None
                     st["pkg"] = ""      # nincs élő adat: a fejléc ne higgyen a réginek
+                    st["ime_top"] = 0
                     write_state(st, st_path)
                     reconcile_pending = False
                 verify_at = None
@@ -659,7 +669,10 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                         continue
                     front_aid = str(front.get("app_id") or "")
                     cur = read_state(st_path)   # a nav.py / header közben frissíthette az állapotot
+                    st["ime_top"] = parse_ime_top(ln)
                     if val is None:
+                        if st["ime_top"] != cur.get("ime_top"):
+                            write_state(dict(cur, ime_top=st["ime_top"]), st_path)
                         # Billentyűzet / engedélykérő van fókuszban, vagy ismeretlen a formátum:
                         # az alatta lévő app állapota nem változott
                         if not pkg_val:

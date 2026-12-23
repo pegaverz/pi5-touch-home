@@ -16,6 +16,7 @@ import fullscreen_watch
 import nav
 import navigation
 import osk_proxy
+import waydroid_input
 
 YT = "com.google.android.youtube"
 YT_WIN = {"id": 1, "app_id": "waydroid." + YT, "title": "YouTube", "active": True, "minimized": False, "fullscreen": False}
@@ -331,11 +332,36 @@ class HomeFromFullscreenTest(unittest.TestCase):
         self.assertEqual(self._run(YT_WIN, {"auto": True, "android_fs": True})[0], ["min"])
 
 
-class SideGuardTest(unittest.TestCase):
-    def test_only_over_fullscreen_chromium(self):
-        for win, want in ((CHROMIUM, False), (dict(CHROMIUM, **FS), True), (dict(PWA, **FS), True),
-                          (dict(YT_WIN, **FS), False), (dict(CHROMIUM, minimized=True, **FS), False)):
-            self.assertEqual(fullscreen_edge.has_fullscreen_browser([win]), want, win)
+class EdgeStripTest(unittest.TestCase):
+    """Melyik szélen nyeli el a csík az érintést az app elől."""
+
+    def _strips(self, *wins, ime=0):
+        return fullscreen_edge.wanted_strips(wins, 1280, 720, 44, ime)
+
+    def test_fullscreen_guards_every_edge(self):
+        for w in (CHROMIUM, PWA, YT_WIN):
+            self.assertEqual(self._strips(w), {}, w)
+            self.assertEqual(set(self._strips(dict(w, **FS))), {"left", "right", "top", "bottom"})
+            self.assertEqual(self._strips(dict(w, minimized=True, active=False, **FS)), {})
+
+    def test_android_keyboard_guards_the_sides(self):
+        """A fejléc (X) és a billentyűzet gombjai szabadon maradnak."""
+        self.assertEqual(self._strips(YT_WIN, ime=372), dict.fromkeys(("left", "right"), (20, 44, 328)))
+        self.assertEqual(self._strips(CHROMIUM, dict(YT_WIN, active=False), ime=372), {})
+
+    def test_keyboard_state_reaches_the_state_file(self):
+        """Mentett dumpsys -> a démon sora -> állapot."""
+        shown = "        InsetsSource type=ITYPE_IME frame=[0,372][1280,720] visibleFrame=[0,372][1280,720] visible=true insets\n"
+        hidden = "        InsetsSource type=ITYPE_IME frame=[0,0][0,0] visibleFrame=[0,372][1280,720] visible=false insets\n"
+        self.assertEqual(waydroid_input.parse_ime_top(DISPLAYS_YT + shown), 372)
+        self.assertEqual(waydroid_input.parse_ime_top(DISPLAYS_YT + hidden), 0)
+        line = waydroid_input.fs_line(False, (1280, 720), YT, 372)
+        self.assertEqual((fullscreen_watch.parse_ime_top(line), fullscreen_watch.parse_event_ex(line)), (372, (False, (1280, 720), YT)))
+        self.assertEqual(fullscreen_watch.parse_ime_top(waydroid_input.fs_line(False, None, YT)), 0)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "fs.json")
+            fullscreen_watch.write_state(dict(fullscreen_watch.read_state(p), ime_top=372), p)
+            self.assertEqual(fullscreen_watch.read_state(p)["ime_top"], 372)
 
 
 class EdgeBackInLauncherTest(unittest.TestCase):
