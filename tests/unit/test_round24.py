@@ -92,6 +92,13 @@ class LayoutTest(unittest.TestCase):
                     self.assertGreater(min(ys), h - 56 - osk_layout.kb_height(h, f))
                     self.assertLess(max(ys), h - 56)
 
+    def test_key_centers_match_the_picture(self):
+        """A 720p-s képről leolvasott helyek (az élő próbák ezekre koppintanak)."""
+        at = {k: (round(x), round(y)) for _r, k, x, y in osk_layout.key_centers(_template(), "wide", 1280, 720, 56)}
+        for k, want in {"q": (49, 454), "show_upper": (98, 574), "í": (246, 574), "ó": (1034, 574),
+                        "BackSpace": (1182, 574), "space": (492, 634), "hide_kb": (1231, 634)}.items():
+            self.assertEqual(at[k], want, k)
+
     def test_center_key_is_laptop_sized(self):
         for w, h in SCREENS:
             m = osk_layout.metrics("center", w, h, 1.0)
@@ -189,6 +196,39 @@ class _Anim:
         self.log.append(("hide", False))
 
 
+class RestoreTest(unittest.TestCase):
+    """A billentyűzet után minden ablak visszakapja a méretét."""
+
+    def _restore(self, sizes, orig, shrunk, ident="b"):
+        av, sent = osk_proxy.WindowAvoider(), []
+        av._run_wtype_key = sent.append
+        av.shrunk_app_id, av.shrunk_ident, av.shrunk_size = "app", ident, shrunk
+        av.orig_w, av.orig_h = orig
+        wins = [{"app_id": "app", "identifier": "a", "maximized": True, "active": False},
+                {"app_id": "app", "identifier": "b", "maximized": False, "active": True}]
+        fake = mock.Mock()
+        fake.list_windows.return_value = wins
+        fake.query_toplevel_size.side_effect = lambda app_id=None, timeout=1, identifier=None: sizes[identifier]
+        with mock.patch.object(osk_proxy, "pth_toplevels", fake), \
+                mock.patch.object(osk_proxy, "splitter_running", lambda: False):
+            started = av.start_restore()
+            av.restore_done_ev.wait(2)
+        return started, sent
+
+    def test_window_that_cannot_shrink_enough_is_restored(self):
+        started, sent = self._restore({"b": (1402, 738)}, (1280, 664), (1402, 738))
+        self.assertTrue(started)
+        self.assertEqual(sent[:1], ["j"], "Számológép")
+
+    def test_second_window_of_the_same_app_is_restored(self):
+        started, sent = self._restore({"a": (1280, 664), "b": (1402, 546)}, (1280, 664), (1402, 546))
+        self.assertTrue(started)
+        self.assertEqual(sent[:1], ["j"])
+
+    def test_window_resized_by_someone_else_is_left_alone(self):
+        self.assertEqual(self._restore({"b": (640, 664)}, (1280, 664), (1402, 546))[1], [])
+
+
 class SplitFocusTest(unittest.TestCase):
     """Osztott nézet: az elrejtő gomb második, akaratlan érintése ne a másik ablakot aktiválja."""
 
@@ -234,7 +274,7 @@ class StyleTest(unittest.TestCase):
             css, pal = osk_layout.build_css(t), design.palette(t)
             press = re.search(r"sq_button:active,.*?background: (#\w+)", css, re.S).group(1)
             key = re.search(r"sq_view sq_button, .*?background: (#\w+)", css, re.S).group(1)
-            self.assertEqual(press, pal["accent_mark"])
+            self.assertGreaterEqual(design.contrast(press, pal["fg"]), 3.5, f"{t}: a betű lenyomva is olvasható")
             self.assertGreaterEqual(design.contrast(key, pal["fg"]), 7)
             self.assertGreaterEqual(design.contrast(key, press), 1.8, f"{t}: a lenyomás jól látszik")
             self.assertEqual(css.count("{"), css.count("}"))
@@ -244,7 +284,9 @@ class StyleTest(unittest.TestCase):
 class TestLogIsolation(unittest.TestCase):
     def test_logs_go_to_a_temporary_home(self):
         tmp = os.environ["PTH_UNIT_HOME"]
-        self.assertTrue(event_log.log_path().startswith(tmp + os.sep))
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PTH_EVENTS_LOG", None)        # a run-static.sh ezzel külön fájlt is adhat
+            self.assertTrue(event_log.log_path().startswith(tmp + os.sep))
         self.assertEqual(os.path.expanduser("~"), tmp)
         for fn in ("safe_mode.py", "launcher.py", "display_brightness.py"):
             self.assertTrue(_helpers.load_defs(fn, ["ERR_LOG"])["ERR_LOG"].startswith(tmp + os.sep), fn)

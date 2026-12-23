@@ -142,7 +142,12 @@ def key_centers(template, name, w, h, bar_h, factor=1.0, view="base"):
     m = metrics(name, w, h, factor)
     body = re.search(rf"(?ms)^    {re.escape(view)}:\n(.*?)(?=^    \w+:|^\S)", template).group(1)
     rows = [re.sub(r"\\(.)", r"\1", r).split() for r in re.findall(r'^\s+- "(.*)"$', body, flags=re.M)]
-    outline = dict(re.findall(r'(?ms)^    (\S+):\n(?:        (?!outline).*?\n)*?        outline: "([^"]+)"', template))
+    outline, button = {}, None
+    for ln in template.partition("\nbuttons:\n")[2].splitlines():
+        if ln.startswith("    ") and not ln.startswith("     "):
+            button = ln.strip().rstrip(":")
+        elif ln.startswith("        outline:"):
+            outline[button] = ln.split('"')[1]
     top = int(h) - int(bar_h) - kb_height(h, factor)
     out = []
     for i, row in enumerate(rows):
@@ -165,6 +170,10 @@ def build_css(theme_name, accent=None):
     key = "#ffffff" if light else mix(pal["plate"], fg, 0.08)
     func = mix(bg, fg, 0.10) if light else pal["plate"]
     shade = "0 1px 0 0 rgba(13, 19, 26, 0.12)" if light else "none"
+    # A squeekboard a gomb feliratát lenyomva is az alapszínnel írja, csak a háttér válthat:
+    # ezért világosban a kiemelőszín világosabb árnyalata kell, amin a sötét betű olvasható
+    press = mix(key, pal["accent_mark"], 0.50) if light else pal["accent_mark"]
+    enter_press = mix(pal["accent"], "#000000", 0.45)
     return f"""/* pi5-touch-home: osk_layout.py által generálva – kézzel ne szerkeszd. */
 @import url("resource://{RESOURCE_PREFIX}/common.css");
 sq_view {{
@@ -204,13 +213,11 @@ sq_view sq_button#Return {{
 sq_view sq_button:active, sq_view sq_button.change-view:active, sq_view sq_button.change-view-2:active,
 sq_view sq_button.change-view-3:active, sq_view sq_button.special:active, sq_view sq_button.special-2:active,
 sq_view sq_button.special-3:active, sq_view sq_button.hide-key:active {{
-    background: {pal["accent_mark"]};
-    color: {pal["accent_fg"]};
+    background: {press};
     box-shadow: none;
 }}
 sq_view sq_button#Return:active {{
-    background: {pal["wb_active_fg"]};
-    color: {pal["wb_active_bg"]};
+    background: {enter_press};
 }}
 sq_view sq_button.placeholder:active, sq_view sq_button.placeholder-2:active {{
     background: transparent;

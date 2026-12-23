@@ -821,6 +821,10 @@ def still_shrunk(cur_size, orig_size, tol=8, min_drop=40):
     return -tol <= cw - ow <= CSD_SHADOW_TOL and ch <= oh - min_drop
 
 
+def same_size(a, b, tol=8):
+    return bool(a and b) and abs(int(a[0]) - int(b[0])) <= tol and abs(int(a[1]) - int(b[1])) <= tol
+
+
 def animations_enabled():
     """Igaz, ha a felhasználói beállításokban az animációk engedélyezve vannak."""
     if pth_settings is None:
@@ -1197,6 +1201,10 @@ class WindowAvoider:
         self.orig_h = 0
         self.orig_w = 0
         self.deferred_orig = None
+        # Az ablak azonosítója (azonos appból több is lehet) és a méret, amire a kicsinyítés után
+        # beállt: van app (Számológép), amelyik nem fér a billentyűzet fölé, de vissza kell állítani
+        self.shrunk_ident = ""
+        self.shrunk_size = None
         self.shrunk_at = 0.0
         self.restore_started_at = 0.0
         self.restore_done_ev = threading.Event()
@@ -1214,6 +1222,17 @@ class WindowAvoider:
             )
         except (OSError, subprocess.SubprocessError):
             pass
+
+    def _find(self, wins, aid):
+        return next((w for w in wins if w.get("app_id") == aid
+                     and (not self.shrunk_ident or w.get("identifier") == self.shrunk_ident)), None)
+
+    def _size(self, aid, timeout):
+        kw = {"identifier": self.shrunk_ident} if self.shrunk_ident else {}
+        return pth_toplevels.query_toplevel_size(app_id=aid, timeout=timeout, **kw)
+
+    def _is_ours(self, cur, orig):
+        return still_shrunk(cur, orig) or same_size(cur, self.shrunk_size)
 
     def cancel_open(self):
         """Érvényteleníti a még futó nyitási / 90 ms-os újrapróbálkozó szálat."""
@@ -1245,9 +1264,11 @@ class WindowAvoider:
             if not should_avoid_window(act) or splitter_running():
                 return
             aid = act["app_id"]
+            ident = str(act.get("identifier") or "")
             sz = None
             try:
-                sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.3)
+                sz = pth_toplevels.query_toplevel_size(
+                    app_id=aid, timeout=0.3, **({"identifier": ident} if ident else {}))
             except Exception:  # noqa: S110  # opcionális méretlekérdezés elkerüléshez
                 pass
             orig_h = int(sz[1]) if sz else 0
@@ -1255,6 +1276,8 @@ class WindowAvoider:
                 if self._gen != gen or cancel_ev.is_set():
                     return
                 self.shrunk_app_id = aid
+                self.shrunk_ident = ident
+                self.shrunk_size = None
                 self.deferred_app_id = None
                 self.deferred_orig = None
                 self.orig_h = orig_h
@@ -1267,14 +1290,20 @@ class WindowAvoider:
                 return
             try:
                 act2 = pth_toplevels.active_window(pth_toplevels.list_windows())
-                if not act2 or act2.get("app_id") != aid:
+                if not act2 or self._find([act2], aid) is None:
                     return
-                sz2 = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.15)
+                sz2 = self._size(aid, 0.15)
                 if sz2 and sz2[1] >= max(350, (orig_h or 620) - 40):
                     with self._lock:
                         if self._gen != gen or cancel_ev.is_set() or self.shrunk_app_id != aid:
                             return
                     self._run_wtype_key("k")
+                    if cancel_ev.wait(0.09):
+                        return
+                    sz2 = self._size(aid, 0.15)
+                with self._lock:
+                    if self._gen == gen and self.shrunk_app_id == aid:
+                        self.shrunk_size = sz2
             except Exception:  # noqa: S110  # opcionális késleltetett OSK-méretezési javítás
                 pass
         threading.Thread(target=work, daemon=True).start()
@@ -1303,7 +1332,7 @@ class WindowAvoider:
             wins = pth_toplevels.list_windows()
         except Exception:
             return False
-        w = next((x for x in wins if x.get("app_id") == aid), None)
+        w = self._find(wins, aid)
         if not w or w.get("maximized") or w.get("fullscreen"):
             with self._lock:
                 self.shrunk_app_id = None
@@ -1327,10 +1356,10 @@ class WindowAvoider:
         def watch():
             # Csak ha még a mi zsugorított méretünkön áll (közben senki más nem méretezte át)
             try:
-                cur = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.08)
+                cur = self._size(aid, 0.08)
             except Exception:
                 cur = None
-            if cur is not None and orig_w > 0 and not still_shrunk(cur, (orig_w, orig_h)):
+            if cur is not None and orig_w > 0 and not self._is_ours(cur, (orig_w, orig_h)):
                 done_ev.set()
                 return
             self._run_wtype_key("j")
@@ -1339,7 +1368,7 @@ class WindowAvoider:
             while time.monotonic() < deadline and not stop_ev.is_set():
                 if time.monotonic() - self.restore_started_at >= AVOID_RESTORE_MIN_S:
                     try:
-                        sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.06)
+                        sz = self._size(aid, 0.06)
                         if sz and sz[1] >= max(360, orig_h - 16):
                             break
                         if not retried and not stop_ev.is_set() and (time.monotonic() - self.restore_started_at) >= 0.14:
@@ -1374,7 +1403,7 @@ class WindowAvoider:
             wins = pth_toplevels.list_windows()
         except Exception:
             return
-        w = next((x for x in wins if x.get("app_id") == aid), None)
+        w = self._find(wins, aid)
         if w is None or w.get("maximized") or w.get("fullscreen"):
             with self._lock:
                 self.deferred_app_id = None
@@ -1386,10 +1415,10 @@ class WindowAvoider:
                 self.deferred_orig = None
             if orig and orig[0] > 0:
                 try:
-                    cur = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.15)
+                    cur = self._size(aid, 0.15)
                 except Exception:
                     cur = None
-                if cur is not None and not still_shrunk(cur, orig):
+                if cur is not None and not self._is_ours(cur, orig):
                     return
             self._run_wtype_key("j")
 
