@@ -1772,6 +1772,9 @@ class Launcher(Gtk.Application):
         launch_andr_act.connect("activate", lambda _a, param: (
             param and self.launch_android_app(param.get_string(), source="dbus")))
         self.add_action(launch_andr_act)
+        restart_act = Gio.SimpleAction.new("ask-android-restart", None)
+        restart_act.connect("activate", lambda *_: self._ask_android_restart())
+        self.add_action(restart_act)
         launch_tile_act = Gio.SimpleAction.new("launch-tile", GLib.VariantType.new("s"))
         launch_tile_act.connect("activate", lambda _a, param: (
             param and self._launch_tile_by_index(param.get_string(), source="keybind")))
@@ -5351,6 +5354,28 @@ class Launcher(Gtk.Application):
         if layer is not None:
             layer.close()
         return False
+
+    def _ask_android_restart(self):
+        """A codec_heal.py kérdése, ha a videódekóder a kisebb beavatkozásoktól sem indult el."""
+        layer = getattr(self, "_android_ask", None)
+        if layer is not None and layer.win is not None:
+            return
+        front = pth_android.resolve_front_android_window(
+            wins=self._toplevel_monitor_wins or pth_toplevels.list_windows(), query_top=False)
+        pkg = str((front or {}).get("package") or "")
+
+        def restart():
+            def work():
+                ok, _msg = pth_android.recover_android_session(cooldown_s=0)
+                if ok and pkg:
+                    GLib.idle_add(lambda: self.launch_android_app(pkg, source="codec_heal") and False)
+            self.show_toast("Az Android újraindul…")
+            threading.Thread(target=work, daemon=True).start()
+        self._android_ask = pth_ask_layer.ask(
+            self, self.current_ds_theme(), "Újrainduljon az Android?",
+            "A videó nem indul el, és magától nem sikerült helyrehozni. "
+            "Az újraindítás bezárja a nyitott Android-appokat.",
+            [("Most nem", "secondary", None), ("Újraindítás", "primary", restart)])
 
     def _demo_ask(self):
         self.ask_modal.set_theme(self.current_ds_theme())

@@ -35,6 +35,7 @@ import tempfile
 import time
 
 import android as pth_android
+import codec_heal as pth_codec
 import toplevels as pth_toplevels
 
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
@@ -455,9 +456,16 @@ def _android_front(cli):
     return None
 
 
+def _front_package():
+    """Az elöl lévő Android-app csomagja friss ablaklistából (a gyógyító szál kérdezi)."""
+    w = pth_toplevels.active_window(pth_toplevels.list_windows())
+    aid = str((w or {}).get("app_id") or "")
+    return aid.split(".", 1)[1] if aid.lower().startswith("waydroid.") and not w.get("minimized") else ""
+
+
 def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
         exit_fn=None, stop_flag=None, clock_fn=None, select_fn=None,
-        self_action_cooldown_s=SELF_ACTION_COOLDOWN_S, verify_s=VERIFY_S):
+        self_action_cooldown_s=SELF_ACTION_COOLDOWN_S, verify_s=VERIFY_S, healer=None):
     own_cli = cli is None
     if own_cli:
         if not os.environ.get("WAYLAND_DISPLAY"):
@@ -485,6 +493,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
     _enter = enter_fn or enter_android_fullscreen
     _exit = exit_fn or exit_android_fullscreen
 
+    if healer is None and own_cli:
+        healer = pth_codec.Healer(front_fn=_front_package)
     retry_at = 0.0
     start_failures = 0
     reconcile_pending = False
@@ -657,6 +667,11 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                     retry_at = _clock() + RETRY_S
                     continue
                 for ln in lines:
+                    codec_pkg = pth_codec.parse_codec_line(ln)
+                    if codec_pkg is not None:
+                        if healer is not None:
+                            healer.on_error(codec_pkg)
+                        continue
                     val, sz_val, pkg_val = parse_event_ex(ln)
                     if val == "frozen":
                         _clear_pending()

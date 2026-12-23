@@ -1,0 +1,164 @@
+"""28. kör: az elakadt Android videódekóder felismerése és lépcsőzetes gyógyítása."""
+import os
+import tempfile
+import types
+import unittest
+
+import _helpers
+import codec_heal
+import fullscreen_watch
+import waydroid_input
+
+YT = codec_heal.YOUTUBE
+BUF, PLAY, PAUSE = (6, 0), (3, 0), (2, 0)
+
+
+class Sim:
+    """Szimulált idő és lejátszó: `script(t, sim)` adja az állapotot."""
+
+    def __init__(self, script, front=YT, restart_ok=True, reopen_ok=True):
+        self.t, self.script, self.front = 0.0, script, front
+        self.calls, self.events = [], []
+        self.h = codec_heal.Healer(
+            front_fn=lambda: self.front(self.t) if callable(self.front) else self.front,
+            state_fn=lambda: self.script(self.t, self),
+            restart_fn=lambda: (self.calls.append("media"), restart_ok)[1],
+            reopen_fn=lambda p: (self.calls.append("reopen"), reopen_ok)[1],
+            ask_fn=lambda: self.calls.append("ask"),
+            log_fn=lambda ev, **kv: self.events.append((ev, kv)),
+            clock=lambda: self.t, sleep=self._sleep)
+
+    def _sleep(self, s):
+        self.t += s
+
+
+class HealTest(unittest.TestCase):
+    def test_media_restart_is_enough(self):
+        s = Sim(lambda t, s: {YT: PLAY if "media" in s.calls else BUF})
+        self.assertEqual(s.h.run(YT), "healed_media")
+        self.assertEqual(s.calls, ["media"])
+        self.assertIn("s", s.events[-1][1])
+
+    def test_reopen_only_after_media_restart_failed(self):
+        s = Sim(lambda t, s: {YT: PLAY if "reopen" in s.calls else BUF})
+        self.assertEqual(s.h.run(YT), "healed_reopen")
+        self.assertEqual(s.calls, ["media", "reopen"])
+
+    def test_whole_android_only_by_question(self):
+        s = Sim(lambda t, s: {YT: BUF})
+        self.assertEqual(s.h.run(YT), "failed")
+        self.assertEqual(s.calls, ["media", "reopen", "ask"])
+
+    def test_playing_or_recovering_is_not_touched(self):
+        for script in (lambda t, s: {YT: PLAY},
+                       lambda t, s: {YT: BUF if t < 1.5 else PLAY},
+                       lambda t, s: {YT: PAUSE},
+                       lambda t, s: {},
+                       lambda t, s: {YT: BUF, "com.spotify.music": PLAY}):
+            s = Sim(script)
+            self.assertEqual(s.h.run(YT), "ok")
+            self.assertEqual(s.calls, [])
+
+    def test_background_app_is_not_touched(self):
+        s = Sim(lambda t, s: {YT: BUF}, front="com.android.chrome")
+        self.assertEqual(s.h.run(YT), "ok")
+        self.assertEqual(s.calls, [])
+
+    def test_leaving_or_pausing_stops_before_reopen(self):
+        s = Sim(lambda t, s: {YT: BUF}, front=lambda t: YT if t < 6 else "")
+        self.assertEqual(s.h.run(YT), "left")
+        s2 = Sim(lambda t, s: {YT: PAUSE if "media" in s.calls else BUF})
+        self.assertEqual(s2.h.run(YT), "left")
+        self.assertEqual((s.calls, s2.calls), (["media"], ["media"]))
+
+    def test_other_app_is_never_reopened(self):
+        s = Sim(lambda t, s: {"com.android.chrome": BUF}, front="com.android.chrome")
+        self.assertEqual(s.h.run("com.android.chrome"), "failed")
+        self.assertNotIn("reopen", s.calls)
+
+    def test_two_heals_in_five_minutes(self):
+        s = Sim(lambda t, s: {YT: PLAY if s.calls and s.t < s.until else BUF})
+        s.until = 0
+        for i, want in enumerate(("healed_media", "healed_media", "budget")):
+            s.t = i * 60.0
+            s.until = s.t
+            orig = s.h.restart_fn
+            s.h.restart_fn = lambda o=orig: (setattr(s, "until", s.t + 30), o())[1]
+            self.assertEqual(s.h.run(YT), want)
+        self.assertEqual(s.calls, ["media", "media", "ask"])
+        b = codec_heal.Budget()
+        self.assertEqual([b.take(0), b.take(10), b.take(299), b.take(301)], [True, True, False, True])
+
+    def test_one_heal_at_a_time(self):
+        s = Sim(lambda t, s: {})
+        s.h._busy.acquire()
+        self.assertFalse(s.h.on_error(YT))
+        self.assertFalse(s.h.on_error(""))
+
+
+class ParseTest(unittest.TestCase):
+    def test_codec_line(self):
+        self.assertEqual(codec_heal.parse_codec_line(b"codec=timeout pkg=com.google.android.youtube"), YT)
+        self.assertIsNone(codec_heal.parse_codec_line(b"fs=1 sz=1280x720"))
+        self.assertIsNone(codec_heal.parse_codec_line(b""))
+
+    def test_media_state(self):
+        self.assertEqual(codec_heal.parse_media_state(f"{YT} 6 0\n{YT} 3 5\nrossz\ncom.x.y 2 100\n"),
+                         {YT: (3, 5), "com.x.y": (2, 100)})
+
+    def test_codec_hit(self):
+        out = "1766524786.765 com.google.android.youtube\n"
+        self.assertEqual(waydroid_input.parse_codec_hit(out, 1766524780.0), (1766524786.765, YT))
+        self.assertIsNone(waydroid_input.parse_codec_hit(out, 1766524786.765))   # már láttuk
+        self.assertEqual(waydroid_input.parse_codec_hit("5.0 com.android.chrome:gpu", 1)[1], "com.android.chrome")
+        for bad in (None, "", "x y", "5.0", "5.0 ../x"):
+            self.assertIsNone(waydroid_input.parse_codec_hit(bad, 1))
+
+    def test_query_reads_only_new_lines(self):
+        q = waydroid_input.CODEC_QUERY % 12.5
+        self.assertIn("-T 12.500", q)
+        self.assertIn("-s MediaCodec:E", q)
+
+
+class WatcherTest(unittest.TestCase):
+    def test_codec_line_reaches_healer_and_not_the_fullscreen_state(self):
+        from test_round16c_fixed_display import _FakeCli, _FakeStream
+        yt = {"id": 1, "app_id": f"waydroid.{YT}", "minimized": False, "fullscreen": False, "active": True}
+        seen, stop, tick = [], [], [0]
+
+        def select_fn(_f, _w, _x, _t):
+            tick[0] += 1
+            if tick[0] > 6:
+                stop.append(1)
+            return [11], [], []
+        with tempfile.TemporaryDirectory() as d:
+            st_p = os.path.join(d, "fullscreen.json")
+            fullscreen_watch.run(
+                cli=_FakeCli([yt]), stop_flag=stop, st_path=st_p, select_fn=select_fn, clock_fn=lambda: tick[0],
+                stream=_FakeStream([[f"fs=0 pkg={YT}".encode()], [f"codec=timeout pkg={YT}".encode()]]),
+                blocked_fn=lambda *_: False, enter_fn=lambda *_: True, exit_fn=lambda *_: True,
+                healer=types.SimpleNamespace(on_error=seen.append))
+            self.assertIs(fullscreen_watch.read_state(st_p)["android_fs"], False)
+        self.assertEqual(seen, [YT])
+
+
+class RootHelperTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.sb = _helpers.RootSandbox()
+        except unittest.SkipTest:
+            raise
+        except Exception as e:
+            raise unittest.SkipTest(str(e)) from e
+
+    def test_validation_and_stopped_android(self):
+        self.assertEqual(self.sb.run("waydroid-media-state", "x")[0], 64)
+        self.assertEqual(self.sb.run("waydroid-media-restart", "x")[0], 64)
+        self.assertEqual(self.sb.run("android-window", "reopen", "../bad")[0], 64)
+        self.assertEqual(self.sb.run("waydroid-media-state")[0], 0)
+        self.assertEqual(self.sb.run("waydroid-media-restart")[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

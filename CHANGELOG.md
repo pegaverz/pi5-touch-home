@@ -6,6 +6,10 @@
 - **Élő kép az alulról felhúzáshoz:** az app képe az ujjad alatt összehúzódik, és mögötte látszik a Kezdőlap. Elengedéskor az app a saját csempéjébe repül; ha előbb visszahúzod az ujjad, minden marad a régiben. A lassú húzás is a Kezdőlapra visz. Teljes képernyőn, osztott nézetnél és nyitott billentyűzetnél is működik.
 - **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
 
+### Android
+- **A YouTube magától helyrejön, ha csak tölt:** ha a videó dekódere elakad, a rendszer pár másodperc alatt újraindítja, és ha ez nem elég, újranyitja a YouTube-ot. Az Android újraindítása előtt mindig kérdez.
+- **Egy appnak egy ablaka van:** bezárás és újranyitás után nem marad hátra a régi, nem reagáló ablak.
+
 ### Kijelző
 - **Elhalványulás leállítás előtt 40%-ra:** eddig 25%-ra ment.
 

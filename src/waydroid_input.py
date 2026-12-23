@@ -44,6 +44,16 @@ FS_QUERY = (
     "awk -v w=\"Window{\"\"$tw\"\" \" 'index($0,w){f=1;n=0} f{print; n++; if(n>14) exit}' | "
     "grep -E 'fl=|vsysui=|requestedVisib|mForceShowSystemBars'"
 )
+# Elakadt videódekóder figyelése (codec_heal.py): ritkán, és csak az előző lekérdezés óta érkezett
+# MediaCodec-hibák közül; a teljes naplót nem olvassa
+CODEC_POLL_S = 3.0
+CODEC_LOOKBACK_S = 20.0
+CODEC_QUERY_TIMEOUT_S = 2.0
+CODEC_QUERY = (
+    "set -- $(logcat -d -b main -v epoch -T %.3f -s MediaCodec:E 2>/dev/null | "
+    "grep 'TIMED_OUT.*FLUSHING' | tail -n 1); "
+    "[ -n \"$2\" ] && echo \"$1 $(tr '\\0' '\\n' < /proc/$2/cmdline 2>/dev/null | head -n 1)\""
+)
 DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
                "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
 DRAWN_QUERY_TIMEOUT_S = 1.5
@@ -312,6 +322,19 @@ def parse_ime_top(text):
     return int(m.group(1)) if m and int(m.group(2)) > int(m.group(1)) else 0
 
 
+def parse_codec_hit(text, since):
+    """A CODEC_QUERY kimenete → (a hiba ideje, csomagnév), vagy None, ha `since` óta nincs új hiba."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    parts = str(text or "").split()
+    try:
+        ts = float(parts[0])
+    except (IndexError, ValueError):
+        return None
+    pkg = parts[1].split(":", 1)[0] if len(parts) > 1 else ""
+    return (ts, pkg) if ts > since and _PKG_RE.fullmatch(pkg) else None
+
+
 def fs_line(state, size=None, pkg=None, ime_top=0):
     parts = [{True: "fs=1", False: "fs=0"}.get(state, "fs=?")]
     if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
@@ -455,6 +478,8 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     max_watchers = 64
     fs_state = "init"      # utoljára küldött állapot (True / False / None)
     next_poll = 0.0
+    next_codec = 0.0
+    codec_since = 0.0      # az utoljára látott dekóderhiba / lekérdezés ideje (epoch)
     sel = selectors.DefaultSelector()
     sel.register(srv, selectors.EVENT_READ, data="srv")
 
@@ -530,6 +555,26 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                         fs_state = new_tuple
                         _broadcast(fs_line(new_state, new_size, new_pkg, new_ime))
                     next_poll = time.monotonic() + FS_POLL_S
+                    if out is not None and time.monotonic() >= next_codec:
+                        next_codec = time.monotonic() + CODEC_POLL_S
+                        asked = time.time()
+                        since = max(codec_since, asked - CODEC_LOOKBACK_S)
+                        wlock = _shared_lock(0.25) if real else None
+                        if not real or fcntl is None or wlock is not None:
+                            try:
+                                cout = _run_in_shell(proc, CODEC_QUERY % since, CODEC_QUERY_TIMEOUT_S)
+                            finally:
+                                if wlock is not None:
+                                    os.close(wlock)
+                            hit = parse_codec_hit(cout, since)
+                            if cout is None:
+                                _close_proc(proc)
+                                proc = _spawn_shell(attach_argv)
+                            else:
+                                # Kis átfedés, hogy a határon érkező sor se vesszen el
+                                codec_since = hit[0] if hit else max(codec_since, asked - 1.0)
+                            if hit:
+                                _broadcast(f"codec=timeout pkg={hit[1]}\n".encode())
             if not srv_ready:
                 now = time.monotonic()
                 if idle_exit_s and now - last_req >= idle_exit_s:
