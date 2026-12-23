@@ -458,6 +458,57 @@ def _find_chromium_window(wins, before_cids=None):
     return None
 
 
+def check_keyboard_home(out_dir, win, sw, sh, dock_h, bar_h):
+    """Nyitott billentyűzetnél: felülről húzásra semmi; alulról húzásra és a Kezdőlap gombra a Kezdőlap jön,
+    és az ablak utána teljes magassággal tér vissza."""
+    import touch_inject
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[kb-kezdolap] {e}")
+        return
+
+    def _open_osk():
+        if not _osk_shown():
+            subprocess.run(["/opt/pi5-touch-home/osk-toggle.sh"], check=False, timeout=5)
+            time.sleep(1.2)
+        return _osk_shown() is True
+
+    def _size():
+        return toplevels.query_toplevel_size(app_id=win["app_id"], identifier=win["identifier"], timeout=1.0)
+
+    def _now():
+        return next((w for w in toplevels.list_windows() if w.get("identifier") == win["identifier"]), {})
+
+    try:
+        opened, before = _open_osk(), grim_shot(None, "kb-felul-elott")
+        touch.swipe(sw // 2, 3, sw // 2 + 5, int(sh * 0.36), 0.2)
+        time.sleep(0.8)
+        same, match = _pixels_same(before, grim_shot(None, "kb-felul-utan"), (0, 0, sw, int(sh * 0.3)))
+        check(opened and same and _osk_shown() is True,
+              f"[kb-kezdolap] felülről húzásra az ablak és a billentyűzet marad (egyezés={match:.3f})")
+        for name, act in (
+                ("az alulról húzás", lambda: touch.swipe(sw // 2, sh - 8, sw // 2 + 10, sh - 300, 0.15)),
+                ("a Kezdőlap gomb", lambda: subprocess.run(
+                    [sys.executable, os.path.join(SRC, "nav.py"), "home", "--source", "waybar"], check=False, timeout=5))):
+            opened, t0 = _open_osk(), time.time()
+            act()
+            _check_home("kb-kezdolap", f"nyitott billentyűzetnél {name}", 2.0)
+            check(opened and _osk_shown() is False, f"[kb-kezdolap] {name} után a billentyűzet csukva")
+            covers = [r.get("d") or {} for r in event_log.read_events(
+                start_dt=datetime.datetime.fromtimestamp(t0 - 0.1).astimezone(), limit=200) if r.get("ev") == "exit_cover"]
+            check(bool(covers) and all(c.get("pic") for c in covers), f"[kb-kezdolap] {name}: nem villan be az app ikonja")
+            toplevels.activate_window(_now())
+            time.sleep(1.2)
+            sz = _size()
+            check(bool(_now().get("maximized")) and sz is not None and sz[1] >= sh - dock_h - bar_h - 16,
+                  f"[kb-kezdolap] {name} után az ablak teljes magassággal jön vissza (sz={sz})")
+        grim_shot(out_dir, "kb-08-kezdolap-utan")
+    finally:
+        touch.close()
+        _osk_set(False)
+
+
 def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
     """Ellenőrzi a képernyő-billentyűzetet Kezdőlapon, Összes appban, Beállításokban, Chromiumban és Androidban."""
     # A Kezdőlap oldalain a program kérése szándékosan nem nyitja meg a billentyűzetet (csak
@@ -547,6 +598,7 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         cw3 = next((w for w in toplevels.list_windows() if w.get("app_id") == cwin["app_id"]), None)
         check(shown_b is True and _osk_shown() is False and cw3 is not None and cw3.get("title") == title,
               f"[kb-chromium] a Vissza csak a billentyűzetet zárta be (nyitva volt={shown_b}, most={_osk_shown()})")
+        check_keyboard_home(out_dir, cwin, sw, sh, dock_h, bar_h)
         subprocess.run(["wlrctl", "toplevel", "close", cwin["app_id"]],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.4)
