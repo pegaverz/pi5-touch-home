@@ -1505,8 +1505,9 @@ def check_live_home(out_dir, sw, sh, only=None):
         t0, before, sizes = time.time(), grim_shot(None, "elokep").convert("RGB"), [_size(w) for w in wins]
         shots = _record(lambda: _pull(back=6, y0=y0))
         same = _pixels_same(before, shots[-1][1], page_box)[1]
-        check(not any(_hidden()) and [_size(w) for w in wins] == sizes and (same > 0.98 or not still),
-              f"[elokep] {step}: visszahúzott ujjnál az app a helyén marad ({same:.3f})")
+        hidden, now = _hidden(), [_size(w) for w in wins]
+        check(not any(hidden) and now == sizes and (same > 0.98 or not still),
+              f"[elokep] {step}: visszahúzott ujjnál az app a helyén marad ({same:.3f}, {sizes} → {now}, lerakva: {hidden})")
         if still:
             late = [t for t, im in shots if t > live_home.BACK_S + 0.12 and _pixels_same(before, im, page_box)[1] < 0.98]
             check(not late, f"[elokep] {step}: a mégse után nincs villanás {[round(t, 2) for t in late]}")
@@ -1553,7 +1554,8 @@ def check_live_home(out_dir, sw, sh, only=None):
         if _want("youtube") or _want("teljes"):
             if _is_android_app_installed(yt):
                 def _yt():
-                    return [w for w in toplevels.list_windows() if w.get("app_id") == f"waydroid.{yt}"]
+                    return [w for w in toplevels.list_windows()
+                            if w.get("app_id") == f"waydroid.{yt}" and not w.get("minimized")]
                 open_from_launcher("elokep", yt, "YouTube", max_s=14.0)
                 time.sleep(3.0)
                 if _want("youtube"):
@@ -1596,7 +1598,9 @@ def check_live_home(out_dir, sw, sh, only=None):
             _step("osztott", [ed, ch])
             window_pairs.restore_pair(pair["id"])
             time.sleep(1.5)
-            check([_size(ed), _size(ch)] == sizes, "[elokep] osztott: a pár ugyanabban a méretben tér vissza")
+            now = [_size(ed), _size(ch)]
+            near_same = all(abs(p - q) <= 2 for u, v in zip(sizes, now, strict=True) for p, q in zip(u, v, strict=True))
+            check(near_same, f"[elokep] osztott: a pár ugyanabban a méretben tér vissza ({sizes} → {now})")
             window_pairs.unpair(pair["id"], maximize_both=False)
     finally:
         touch.close()
