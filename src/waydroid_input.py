@@ -32,6 +32,9 @@ LXC_DIR = "/var/lib/waydroid/lxc"
 LXC_NAME = "waydroid"
 KEYCODES = {"back": "4"}
 MARKER = b"__PTH_OK__"
+# A figyelés lekérdezései gyorsan fogyasztják az Android folyamatszámait; 65535 fölött a 32 bites
+# médiafolyamatok beragadnak (lásd android_pid_limit a root segédben)
+PID_LIMIT_CMD = "echo 65535 > /proc/sys/kernel/pid_max"
 # Teljes képernyő figyelés: sűrűbb lekérdezés csak amíg előtérbeli Android-app figyelője kapcsolódik
 FS_POLL_S = 0.25
 FS_QUERY_TIMEOUT_S = 2.0
@@ -164,7 +167,7 @@ def direct_keyevent(code):
 
 def _spawn_shell(attach_argv=None):
     argv = attach_argv or _attach_cmd(["/system/bin/sh"])
-    return subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+    proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         argv,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -172,6 +175,12 @@ def _spawn_shell(attach_argv=None):
         bufsize=0,
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
     )
+    if attach_argv is None:
+        try:
+            proc.stdin.write(PID_LIMIT_CMD.encode() + b"\n")
+        except OSError:
+            pass
+    return proc
 
 
 def _run_in_shell(proc, command, timeout):

@@ -71,6 +71,27 @@ class HealTest(unittest.TestCase):
         self.assertEqual(s2.h.run(YT), "left")
         self.assertEqual((s.calls, s2.calls), (["media"], ["media"]))
 
+    def test_leaving_app_stays_suspect_until_it_plays(self):
+        s = Sim(lambda t, s: {YT: BUF}, front="")
+        self.assertFalse(s.h.on_front(YT))      # nem volt hiba: nincs vizsgálat
+        self.assertEqual(s.h.run(YT), "ok")
+        self.assertIn(YT, s.h.suspects)
+        # Visszatéréskor hibasor nélkül, de csak hosszabb töltés után lép közbe
+        s.front, s.script = YT, lambda t, s: {YT: PLAY if "media" in s.calls else BUF}
+        t0 = s.t
+        self.assertEqual(s.h.run(YT, codec_heal.SUSPECT_SAMPLES, codec_heal.SUSPECT_WATCH_S), "healed_media")
+        self.assertGreaterEqual(s.t - t0, codec_heal.SUSPECT_SAMPLES - 1)
+        self.assertEqual(s.h.suspects, set())
+        s.h.suspects.add(YT)
+        s.script = lambda t, s: {YT: PLAY}
+        self.assertEqual(s.h.run(YT), "ok")
+        self.assertEqual(s.h.suspects, set())
+
+    def test_pid_limit_fits_32_bit_locks(self):
+        self.assertIn("echo 65535 > /proc/sys/kernel/pid_max", waydroid_input.PID_LIMIT_CMD)
+        with open(_helpers.ROOT_HELPER, encoding="utf-8") as f:
+            self.assertIn("WAYDROID_PID_MAX=65535\n", f.read())
+
     def test_other_app_is_never_reopened(self):
         s = Sim(lambda t, s: {"com.android.chrome": BUF}, front="com.android.chrome")
         self.assertEqual(s.h.run("com.android.chrome"), "failed")
@@ -137,7 +158,7 @@ class WatcherTest(unittest.TestCase):
                 cli=_FakeCli([yt]), stop_flag=stop, st_path=st_p, select_fn=select_fn, clock_fn=lambda: tick[0],
                 stream=_FakeStream([[f"fs=0 pkg={YT}".encode()], [f"codec=timeout pkg={YT}".encode()]]),
                 blocked_fn=lambda *_: False, enter_fn=lambda *_: True, exit_fn=lambda *_: True,
-                healer=types.SimpleNamespace(on_error=seen.append))
+                healer=types.SimpleNamespace(on_error=seen.append, on_front=lambda _p: False))
             self.assertIs(fullscreen_watch.read_state(st_p)["android_fs"], False)
         self.assertEqual(seen, [YT])
 

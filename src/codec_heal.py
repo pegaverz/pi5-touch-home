@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – az elakadt Android videódekóder gyógyítása.
+"""Pi5 Touch Home – az elakadt Android videólejátszás gyógyítása.
 
-A Waydroid szoftveres (OMX) dekódere néha beragad: a YouTube a következő videónál hiába üríti
-(`Codec reported err … TIMED_OUT … FLUSHING`), utána egyetlen videó sem indul el, csak a karika
-forog. Az app újranyitása ezen nem segít, mert a dekóder az Android médiafolyamatában ragadt be.
+Ha az Android videó- és hangfolyamata beragad, a YouTube csak tölt: a dekóder ürítése időtúllépéssel
+elbukik (`Codec reported err … TIMED_OUT … FLUSHING`), utána egyetlen videó sem indul el, és az app
+újranyitása sem segít. A 28. körben megtalált okot (65535 fölötti folyamatszám a 32 bites
+médiafolyamatokban) a root segéd `android_pid_limit` függvénye előzi meg; ez a modul a maradék eset.
 
 A hibasort a waydroid_input.py démonja veszi észre (csak elöl lévő Android-app mellett fut), és a
 fullscreen_watch.py adja ide. A gyógyítás a legkisebb beavatkozással kezd:
   1. megerősítés: a lejátszó tényleg tölt-e (a jól működő lejátszáshoz nem nyúl);
-  2. a dekódert futtató médiafolyamat újraindítása, az app új dekódert kap;
+  2. az Android médiafolyamatainak újraindítása, az app új dekódert és hangkimenetet kap;
   3. ha ettől sem indul el, a YouTube bezárása és újranyitása ugyanott;
   4. ha ez sem elég, kérdés a gazdának az Android újraindításáról.
+Az első hiba után a következő videók már hibasor nélkül töltenek. Ha a gazda az első hibánál
+elment vagy megállította a videót, az app „gyanús” marad, és a visszatérésekor újra megnézzük.
 """
 import os
 import subprocess
@@ -27,6 +30,8 @@ CONFIRM_SAMPLES = 3            # ennyi egymás utáni „tölt” kell az elakad
 CONFIRM_MAX_S = 8.0
 RESTART_WAIT_S = 12.0
 REOPEN_WAIT_S = 20.0
+SUSPECT_WATCH_S = 90.0         # visszatéréskor ennyi ideig várjuk, hogy videót indít-e
+SUSPECT_SAMPLES = 10           # hibasor nélkül hosszabb töltés kell az elakadáshoz
 BUDGET_WINDOW_S = 300.0
 BUDGET_MAX = 2
 
@@ -115,16 +120,24 @@ class Healer:
         self.clock, self.sleep = clock, sleep
         self.budget = Budget()
         self.asks = Budget(limit=1)
+        self.suspects = set()
         self._busy = threading.Lock()
+
+    def on_front(self, pkg):
+        """Az app elöl van (figyelés indul): ha korábban hibázott, újra megnézzük."""
+        return pkg in self.suspects and self._start(pkg, SUSPECT_SAMPLES, SUSPECT_WATCH_S)
 
     def on_error(self, pkg):
         """Dekóderhiba érkezett; igaz, ha elindult a vizsgálata."""
+        return self._start(pkg, CONFIRM_SAMPLES, CONFIRM_MAX_S)
+
+    def _start(self, pkg, samples, max_s):
         if not pkg or not self._busy.acquire(blocking=False):
             return False
 
         def work():
             try:
-                self.run(pkg)
+                self.run(pkg, samples, max_s)
             except Exception as e:
                 self.log_fn("codec_heal_err", ok=False, pkg=pkg, err=str(e))
             finally:
@@ -135,18 +148,19 @@ class Healer:
     def _is_front(self, pkg):
         return self.front_fn() == pkg
 
-    def is_stuck(self, pkg):
+    def is_stuck(self, pkg, samples=CONFIRM_SAMPLES, max_s=CONFIRM_MAX_S):
         """Csak akkor elakadás, ha az elöl lévő app végig tölt, és más app nem szól."""
-        end = self.clock() + CONFIRM_MAX_S
+        end = self.clock() + max_s
         run = 0
         while self.clock() < end:
             if not self._is_front(pkg):
                 return False
             st = self.state_fn()
             if any(v[0] == PLAYING for v in st.values()):
+                self.suspects.discard(pkg)
                 return False
             run = run + 1 if st.get(pkg, (0, 0))[0] == BUFFERING else 0
-            if run >= CONFIRM_SAMPLES:
+            if run >= samples:
                 return True
             self.sleep(POLL_S)
         return False
@@ -159,10 +173,11 @@ class Healer:
                 return True
         return False
 
-    def run(self, pkg):
+    def run(self, pkg, samples=CONFIRM_SAMPLES, max_s=CONFIRM_MAX_S):
         """Visszaad: "ok" | "healed_media" | "healed_reopen" | "left" | "budget" | "failed"."""
-        if not self.is_stuck(pkg):
-            self.log_fn("codec_ok", pkg=pkg)
+        self.suspects.add(pkg)
+        if not self.is_stuck(pkg, samples, max_s):
+            self.log_fn("codec_ok", pkg=pkg, suspect=pkg in self.suspects)
             return "ok"
         t0 = self.clock()
         if not self.budget.take(t0):
@@ -190,6 +205,7 @@ class Healer:
         return "failed"
 
     def _healed(self, result, pkg, t0):
+        self.suspects.discard(pkg)
         self.log_fn("codec_heal_end", pkg=pkg, result=result, s=round(self.clock() - t0, 1))
         return result
 

@@ -608,6 +608,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                     start_failures = 0
                     reconcile_pending = True
                     log("figyelés indul: " + str(front.get("app_id")))
+                    if healer is not None:
+                        healer.on_front(str(front.get("app_id") or "").partition(".")[2])
                 else:
                     start_failures += 1
                     delay = next_retry_delay(start_failures)

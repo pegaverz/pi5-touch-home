@@ -45,7 +45,7 @@
 #   pi5-touch-home-root android-app-enable PKG [U]   Letiltott Android app visszakapcsolása (pm enable)
 #   pi5-touch-home-root android-app-disable PKG [U]  Android app letiltása (pm disable-user)
 #   pi5-touch-home-root waydroid-media-state [diag]  Android-lejátszók állapota: „csomag állapot pozíció” soronként
-#   pi5-touch-home-root waydroid-media-restart       A videódekódert futtató Android-médiafolyamat újraindítása
+#   pi5-touch-home-root waydroid-media-restart       Az Android videó- és hangfolyamatainak újraindítása
 #   pi5-touch-home-root waydroid-back                Android VISSZA (KEYCODE_BACK) küldése a tartós csatornán
 #   pi5-touch-home-root waydroid-info                Waydroid ablakméret, sűrűség és dp infó (csak olvasás)
 #   pi5-touch-home-root waydroid-fswatch             Android teljes képernyő figyelés (fs=1/0/? sorok, nem ébreszt)
@@ -748,6 +748,16 @@ android_boot_completed() {
     local b
     b="$(wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
     [ "$b" = "1" ]
+}
+
+# A 32 bites Android-folyamatok (videódekóder, hang, mediaserver) zárja 16 biten tárolja a tulajdonos
+# szál számát: 65535 fölötti számnál a szál önmagára vár, és onnantól egyetlen videó sem indul el.
+# A számláló a konténer saját névterében fut, ezért belülről kell korlátozni (6.14 előtti kernelen a
+# gépé is ez lesz); a már futó, magasabb számú folyamatokat nem érinti.
+WAYDROID_PID_MAX=65535
+android_pid_limit() {
+    wd_lxc lxc-attach -P "$WAYDROID_LXC_DIR" -n waydroid --clear-env -- /system/bin/sh -c \
+        "echo $WAYDROID_PID_MAX > /proc/sys/kernel/pid_max" >/dev/null 2>&1 || true
 }
 
 android_playing() {
@@ -1453,6 +1463,7 @@ android_tune_run() {
         return 0
     fi
 
+    android_pid_limit
     plan_out=""
     if [ -n "$sf" ] && [ -f "$sf" ] && [ ! -L "$sf" ]; then
         plan_out="$(as_user "$u" python3 "$APP_DIR/android.py" tune-plan "$sf" 2>/dev/null || true)"
@@ -3645,6 +3656,7 @@ waydroid-media-state)
     if [ "${2:-}" = diag ]; then
         # shellcheck disable=SC2016  # az Android shellben fut
         android_attach_sh '
+echo "pid_max=$(cat /proc/sys/kernel/pid_max) most=$$"
 getprop | grep -E "init.svc.*(media|omx|codec)|waydroid.active_apps|debug.stagefright"
 ps -A -o PID,ETIME,ARGS | grep -E "media\.|omx|audio" | grep -v grep
 for p in $(pgrep -f "android.hardware.(media.omx|audio.servic)[^ ]*$"); do
@@ -3671,23 +3683,30 @@ dumpsys media_session 2>/dev/null | awk "
 }"'
     ;;
 waydroid-media-restart)
-    # Csak a dekódert futtató folyamat áll le; az init azonnal újraindítja, az appok új dekódert kapnak
+    # Csak a videót és a hangot kiszolgáló 32 bites folyamatok állnak le; az init azonnal újraindítja
+    # őket, az appok új dekódert és hangkimenetet kapnak. Az Android és az appok futva maradnak.
     [ "$#" -eq 1 ] || exit 64
     [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
     wd_lock 10 || exit 75
     [ "$(android_lxc_state)" = "RUNNING" ] || exit 1
+    android_pid_limit
     # shellcheck disable=SC2016  # az Android shellben fut
     android_attach_sh '
-find_omx() { pgrep -f "android.hardware.media.[o]mx" | head -n 1; }
-OLD="$(find_omx)"
-[ -n "$OLD" ] && kill -9 "$OLD"
-i=0
-while [ "$i" -lt 60 ]; do
-    NEW="$(find_omx)"
-    [ -n "$NEW" ] && [ "$NEW" != "$OLD" ] && { echo "ok"; exit 0; }
-    sleep 0.1; i=$((i + 1))
+RC=0
+for pat in "android.hardware.media.[o]mx" "android.hardware.audio.[s]ervice" "/system/bin/[m]ediaserver"; do
+    OLD="$(pgrep -f "$pat" | head -n 1)"
+    [ -n "$OLD" ] || continue
+    kill -9 "$OLD"
+    i=0; NEW=""
+    while [ "$i" -lt 60 ]; do
+        NEW="$(pgrep -f "$pat" | head -n 1)"
+        [ -n "$NEW" ] && [ "$NEW" != "$OLD" ] && break
+        NEW=""; sleep 0.1; i=$((i + 1))
+    done
+    [ -n "$NEW" ] || RC=1
+    echo "$OLD ${NEW:-nincs}"
 done
-exit 1'
+exit $RC'
     ;;
 waydroid-back)
     [ "$#" -eq 1 ] || exit 64
