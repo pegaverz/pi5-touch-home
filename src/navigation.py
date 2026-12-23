@@ -466,6 +466,7 @@ class NavigationController:
         self._suppress_win_until = 0.0
         self._home_at = -10.0
         self._closing = []        # bezárni kért, de még nyitott ablakok (kérdeznek vagy lassan zárulnak)
+        self.question_open = False
         self._last_persisted_payload = None
         self._suppressed_launches = []
 
@@ -1542,6 +1543,7 @@ class NavigationController:
             going_launcher = False
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         self._closing = []
+        self._set_question(False)
         if fg is not None and w_fg is not None and not app_key.startswith("android:") and not os.environ.get("PTH_TEST"):
             self._close_window(fg, w_fg, wins, active_pair, survivor_ref, reason=f"close:{source}")
             return
@@ -1639,6 +1641,7 @@ class NavigationController:
             self._seen_active_window = True
             # Párnál a felező veszi észre a későbbi bezárást, és a másik ablakot teszi teljes méretűre
             self._closing = [dict(win)] if pair is None else []
+            self._set_question(True)
             self._closing_changed(self._current_windows())
 
         self._run_with_exit_cover(
@@ -1647,6 +1650,13 @@ class NavigationController:
             hide_fn=_close, on_done=lambda: self._window_closed(win, fg["app_key"], wins, reason, pair is None),
             on_stay=_stay,
         )
+
+    def _set_question(self, on):
+        """A billentyűzet kapujának: a kérdés gombjára tett koppintás ne hozza fel a billentyűzetet."""
+        if self.question_open != on:
+            self.question_open = on
+            if hasattr(self.app, "sync_nav_state"):
+                self.app.sync_nav_state(notify=False)
 
     def _minimize_others(self, keep):
         refs = [pth_toplevels.stable_ref(w) for w in keep]
@@ -1676,6 +1686,7 @@ class NavigationController:
         if first in left:
             if any(w.get("minimized") for w in wins if w.get("identifier") and w.get("identifier") == first.get("identifier")):
                 self._closing = []
+                self._set_question(False)
             return False
         self._closing = left
         self._pending_launch = None
@@ -1686,6 +1697,7 @@ class NavigationController:
             threading.Thread(target=pth_toplevels.activate_window, args=(left[0],), daemon=True).start()
             return True
         self._seen_active_window = False
+        self._set_question(False)
         self._cancel_exit_cover()
         self._window_closed(first, key, wins, "close:answered", True)
         return True
@@ -1706,6 +1718,7 @@ class NavigationController:
 
         def _shown():
             self._closing = [dict(w) for w in windows]
+            self._set_question(True)
             if getattr(self.app, "app_switcher", None) is not None:
                 self.app.app_switcher.close(notify_nav=False, immediate=True)
             self._closing_changed(self._current_windows())

@@ -7,6 +7,8 @@ from unittest import mock
 import _helpers  # noqa: F401
 import close_question
 import navigation
+import osk_proxy
+import waybar_nav
 
 
 def win(i, title="Dokumentum", app="org.gnome.TextEditor", **kw):
@@ -155,6 +157,13 @@ class CloseButtonTest(unittest.TestCase):
         self._windows()
         self.assertIn("home", self.log, "Mentés vagy Elvetés után jön")
 
+    def test_keyboard_gate_is_told_about_the_question(self):
+        self.left = ([self.wins[0]], [self.wins[0]])
+        self.nav.close_active("dbus")
+        self.assertTrue(self.nav.question_open)
+        self._windows()
+        self.assertFalse(self.nav.question_open)
+
     def test_other_window_of_the_same_app_does_not_block_home(self):
         self.left = ([self.wins[0]], [])
         self.nav.close_active("dbus")
@@ -197,6 +206,23 @@ class CloseButtonTest(unittest.TestCase):
             self.nav.close_active("dbus")
         new.assert_not_called()
         old.assert_called_once()
+
+
+class KeyboardGateTest(unittest.TestCase):
+    """A „Mentés” gombra koppintva a visszatérő fókusz ne dobja fel a billentyűzetet."""
+
+    def test_only_while_the_dialog_is_shown(self):
+        w = win(1)
+        with mock.patch.object(waybar_nav, "read_launcher_state", return_value={"asking": True}) as st, \
+                mock.patch.object(close_question, "Bus") as bus, \
+                mock.patch.object(close_question, "asking", return_value=[w]) as ask:
+            self.assertTrue(osk_proxy._question_open(w))
+            ask.return_value = []
+            self.assertFalse(osk_proxy._question_open(w), "Mégse után a szövegre koppintva jöhet")
+            bus.reset_mock()
+            st.return_value = {"asking": False}
+            self.assertFalse(osk_proxy._question_open(w))
+            bus.assert_not_called()
 
 
 if __name__ == "__main__":

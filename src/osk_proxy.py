@@ -443,6 +443,18 @@ def _overlay_open():
     return pth_waybar_nav is not None and pth_waybar_nav.overlay_open()
 
 
+def _question_open(win):
+    """Az X után kérdező app („Menti a változtatásokat?”): a kérdésre tett koppintás nem a szövegmezőnek szól."""
+    if not win or pth_waybar_nav is None or not pth_waybar_nav.read_launcher_state()["asking"]:
+        return False
+    import close_question as pth_close
+    bus = pth_close.Bus()
+    try:
+        return bool(pth_close.asking([win], bus))
+    finally:
+        bus.close()
+
+
 def send_osk_ctl(cmd, **data):
     """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `hide`: csak zár, sosem nyit |
     `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
@@ -2393,6 +2405,7 @@ def run_proxy():
                 aid = "io.pi5touchhome.Launcher"
                 wk = "io.pi5touchhome.Launcher"
             active_win["app_id"] = aid
+            active_win["win"] = act
             active_win["win_key"] = wk
             tap_gate.on_window_changed(wk)
         except Exception:
@@ -2685,7 +2698,7 @@ def run_proxy():
                         elif pth_waybar_nav.toast_took_touch():
                             kind, reason = "ignore", "toast"
                     if kind == "down":
-                        tap_gate.on_touch_down(overlay=_overlay_open())
+                        tap_gate.on_touch_down(overlay=_overlay_open() or _question_open(active_win.get("win")))
                     elif kind == "ignore":
                         tap_gate.on_touch_cancel()
                         if pth_event_log is not None and any(s.state == "SUPPRESSED" for s in sessions):

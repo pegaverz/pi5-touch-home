@@ -3299,7 +3299,8 @@ class Launcher(Gtk.Application):
         sw_open = bool(getattr(self, "app_switcher", None) and self.app_switcher.is_visible())
         qs_open = bool(getattr(self, "quick_settings", None) and self.quick_settings.is_visible())
         try:
-            pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify)
+            pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify,
+                                                asking=bool(getattr(getattr(self, "nav", None), "question_open", False)))
         except OSError:
             pass
         if getattr(self, "android_header", None) is not None:
