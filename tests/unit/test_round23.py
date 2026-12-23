@@ -8,6 +8,7 @@ from unittest import mock
 import _helpers
 
 import display_brightness as db
+import event_log
 import osk_proxy
 import screenshot
 import settings
@@ -58,6 +59,10 @@ class TestKeyboardAfterPanel(unittest.TestCase):
             g.on_osk_closed(by_focus_loss=True, overlay_open=True)
             step(g)
             self.assertFalse(g.decide_open(now=15.0)[0])
+
+    def test_reasons_reach_the_event_log(self):
+        for reason in ("ignored_overlay", "overlay_focus_return", "overlay_return", "toast"):
+            self.assertEqual(event_log.sanitize_data({"action": "block", "reason": reason}, cat="osk")["reason"], reason)
 
     def test_manual_button_beats_the_panel(self):
         g = self.gate()
