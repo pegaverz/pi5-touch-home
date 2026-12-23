@@ -1,26 +1,24 @@
 # Változásnapló
 
-## v0.6.1 – tervezett
+## v0.6.1 – 2026-12-23
 
 ### Billentyűzet
-- **Alacsonyabb:** a kijelző kb. egyharmadát foglalja el a fele helyett, a színei a felületet követik világos és sötét témában is. A Fájlok így már kifér fölé; a Számológép alját továbbra is takarja, de utána visszakapja a méretét.
+- **Alacsonyabb:** a kijelző kb. egyharmadát foglalja el a fele helyett, és a színei a világos, illetve a sötét témát követik. A Fájlok így már kifér fölé; a Számológép alját továbbra is takarja.
 - **Két kiosztás:** *Széles* (a gombok kitöltik a kijelzőt) vagy *Középső* (laptopnyi gombok középen). Váltás: *Megjelenés › Billentyűzet*, vagy az alsó sáv billentyűzet-gombjának hosszú nyomása.
-- **Egyszerűbb bezárás:** nyitott billentyűzetnél a Vissza gomb csak azt zárja be, az oldal és az app marad. Az alsó sáv billentyűzet-gombja ilyenkor X, és szintén bezárja.
-- **Nem zárod be véletlenül az appot:** az app X gombja eltűnik a sávból, amíg a billentyűzet nyitva van, és utána is csak fél másodperc múlva jön vissza.
+- **Egyszerűbb bezárás:** nyitott billentyűzetnél a Vissza csak azt zárja be, az oldal és az app marad. Az alsó sáv billentyűzet-gombja ilyenkor X, és szintén bezárja. Az appot bezáró X addig eltűnik, így véletlenül sem zárod be az appot.
 - **Osztott nézet:** a billentyűzet elrejtése után az az ablak marad aktív, amelyikbe írtál.
-- **Kezdőlap nyitott billentyűzetnél:** az app utána teljes magassággal jön vissza, és kilépéskor nem villan be az ikonja.
 
 ### Navigáció
-- **Vissza Androidban:** egyet lép az appon belül, és csak az app főoldaláról visz a Kezdőlapra. Az app közben nem villan vissza.
-- **Alulról felhúzás:** mindig a Kezdőlap, teljes képernyős videóból is egyetlen húzással. Az alsó sáv gombjáról is indíthatod, a gomb nem sül el.
-- **Bal vagy jobb szélről behúzás:** Vissza. A böngészőben a saját nyilas húzása lép: balról vissza, jobbról előre.
-- **Felülről lehúzás:** csak a teljes képernyőből lép ki. Az app ablaka a fejlécénél fogva már nem húzható el a helyéről.
-- **Bezárás mentetlen munkával:** ha az app az X után kérdez (például „Menti a változtatásokat?”), a kérdés elöl marad. A Kezdőlap csak akkor jön, ha az app tényleg bezárult.
+- **Alulról felhúzás:** mindig a Kezdőlap, teljes képernyős videóból is egyetlen húzással. Az alsó sáv gombjairól is indíthatod.
+- **Bal vagy jobb szélről behúzás:** Vissza. A böngészőben balról vissza, jobbról előre lapoz.
+- **Felülről lehúzás:** csak a teljes képernyőből lép ki.
+- **Vissza Androidban:** egyet lép az appon belül, és csak az app főoldaláról visz a Kezdőlapra.
+- **Bezárás mentetlen munkával:** ha az app az X után kérdez (például „Menti a változtatásokat?”), a kérdés elöl marad, és a Kezdőlap csak a tényleges bezárás után jön.
 - **Üres Appváltó:** az utolsó app bezárása után magától becsukódik.
 
 ### Kijelző
-- **Elhalványul leállítás előtt:** a Kikapcsolás és az Újraindítás megerősítésekor a fényerő lassan 25%-ra megy, Mégse után visszaáll. Teljes fényerőnél az újraindítás elakadhatott, mert a kijelző és az SSD együtt túl sok áramot vett fel az USB-ről. A frissítés utáni és az SSH-ból indított újraindításnál is halványul.
-- **Indulás 50%-on:** bekapcsolás után a fényerő legfeljebb 50%, utána szabadon állítható.
+- **Elhalványul leállítás előtt:** kikapcsoláskor és újraindításkor a fényerő 25%-ra megy, Mégse után visszaáll. Teljes fényerőnél az újraindítás elakadhatott, mert a kijelző és az USB-s SSD együtt túl sok áramot vett fel.
+- **Indulás legfeljebb 50% fényerővel:** utána szabadon állítható.
 
 ---
 
