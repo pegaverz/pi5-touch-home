@@ -234,6 +234,7 @@ class RootHelperTest(unittest.TestCase):
         self.assertEqual(self.sb.run("waydroid-media-state", "x")[0], 64)
         self.assertEqual(self.sb.run("waydroid-media-restart", "x")[0], 64)
         self.assertEqual(self.sb.run("android-window", "reopen", "../bad")[0], 64)
+        self.assertEqual(self.sb.run("android-window", "reopen", YT)[0], 1)      # ismert művelet, de áll az Android
         self.assertEqual(self.sb.run("waydroid-media-state")[0], 0)
         self.assertEqual(self.sb.run("waydroid-media-restart")[0], 1)
 

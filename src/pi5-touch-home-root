@@ -1603,7 +1603,7 @@ CUR="$(printf "%s\n" "$FOC" | sed -n "s/.*mCurrentFocus=.* \([A-Za-z0-9_.-]*\)\/
 android_window_apply() {
     local act="$1" pkg="${2:-Waydroid}" mode="${3:-landscape}" w="${4:-1280}" h="${5:-607}"
     local u="${6:-}" st t0 was_frozen=0 rc
-    case "$act" in launch|launch-keep|apply|intent|close|close-only|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
+    case "$act" in launch|launch-keep|apply|intent|close|close-only|reopen|active|top) ;; *) echo "érvénytelen művelet: $act" >&2; return 64 ;; esac
     if [ -f "$STATE/android-deleting" ] && [ "$act" != "close" ] && [ "$act" != "close-only" ]; then
         echo "android-window: az Android törlése folyamatban van" >&2
         return 75

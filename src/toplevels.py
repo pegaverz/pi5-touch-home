@@ -981,22 +981,6 @@ def dead_android_ids(windows):
     return [wid for ws in newest.values() for _seq, wid in sorted(ws)[:-1]]
 
 
-def close_android_surfaces(pkg):
-    """A már leállított Android-app hátramaradt ablakainak bezárása; visszaadja a számukat."""
-    if os.environ.get("PTH_TEST_TOPLEVELS") is not None or not os.environ.get("WAYLAND_DISPLAY"):
-        return 0
-    want = f"waydroid.{pkg}".lower()
-    cli = WaylandToplevelClient()
-    try:
-        cli.connect(timeout=1.5)
-        ids = [w["id"] for w in cli.snapshot() if str(w.get("app_id") or "").strip().lower() == want]
-        return sum(bool(cli.close_surface(hid)) for hid in ids)
-    except OSError:
-        return 0
-    finally:
-        cli.close_conn()
-
-
 def minimize_all_app_windows(exclude_app_id=None):
     """Minimalizálja az összes látható nem-Launcher alkalmazásablakot (hogy más app ne ugorjon elő)."""
     excl = str(exclude_app_id or "").strip().lower()
