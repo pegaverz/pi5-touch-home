@@ -323,6 +323,7 @@ _PERF_T_MOD0 = time.perf_counter()
 pth_android_header = _optional_import("android_header")
 pth_android_splash = _optional_import("android_splash")
 pth_app_exit = _optional_import("app_exit")
+pth_live_home = _optional_import("live_home")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
@@ -1589,6 +1590,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
             lambda: getattr(self, "app_exit", None) and self.app_exit.close(),
+            lambda: getattr(self, "live_home", None) and self.live_home.close(),
             lambda: (
                 getattr(self, "brightness_ctl", None)
                 and getattr(self.brightness_ctl, "gamma", None)
@@ -1898,6 +1900,12 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.app_exit = None
+        self.live_home = None
+        if pth_live_home is not None:
+            try:
+                self.live_home = pth_live_home.LiveHome(self)
+            except Exception:
+                log_exception(*sys.exc_info())
         self.photo_frame = None
         if pth_photo_frame is not None:
             try:
@@ -1990,6 +1998,8 @@ class Launcher(Gtk.Application):
             self._start_toplevel_monitor()
             if self.photo_frame is not None:
                 self.photo_frame.start_watching()
+            if self.live_home is not None:
+                self.live_home.start()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
         self._ask_check()

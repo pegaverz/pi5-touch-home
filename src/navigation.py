@@ -717,7 +717,13 @@ class NavigationController:
         self.commit_home_underneath(reason="switcher_close_loading")
         self.persist_state()
 
+    def _cancel_live_home(self):
+        live = getattr(self.app, "live_home", None)
+        if live is not None:
+            live.abort()
+
     def _cancel_exit_cover(self):
+        self._cancel_live_home()
         self._exit_seq = getattr(self, "_exit_seq", 0) + 1
         exit_cover = getattr(self.app, "app_exit", None)
         if exit_cover is not None:
@@ -781,7 +787,7 @@ class NavigationController:
         return False
 
     # ---- nyilvános hívási pontok ----
-    def _capture_fg_thumb(self, wins=None, sync=False):
+    def _capture_fg_thumb(self, wins=None, sync=False, allow_screen=True):
         if os.environ.get("PTH_TEST"):
             return ""
         try:
@@ -806,11 +812,11 @@ class NavigationController:
                 pth_thumbs.record_mru(k)
                 if sync:
                     return pth_thumbs.capture_window(
-                        k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
+                        k, app_id=aid, is_active=True, allow_screen_fallback=allow_screen and not osk_busy,
                         is_fullscreen=bool(w.get("fullscreen")),
                     ) or ""
                 pth_thumbs.capture_window_async(
-                    k, app_id=aid, is_active=True, allow_screen_fallback=not osk_busy,
+                    k, app_id=aid, is_active=True, allow_screen_fallback=allow_screen and not osk_busy,
                     is_fullscreen=bool(w.get("fullscreen")),
                 )
         except Exception as e:
@@ -1138,7 +1144,13 @@ class NavigationController:
         stack = getattr(self.app, "stack", None)
         return stack is not None and stack.get_visible_child_name() == "first_run"
 
-    def go_home(self, reason="home_btn", minimize_windows=True):
+    def go_home(self, reason="home_btn", minimize_windows=True, on_gone=None):
+        """`on_gone`: az élő kép (`live_home.py`) hívja, amely már takar: nincs kilépő takarás, és szól, ha az app lekerült."""
+        live = getattr(self.app, "live_home", None)
+        if on_gone is None and live is not None:
+            if live.busy():
+                return
+            live.abort()
         if self.is_first_run():
             self.state._log("home_blocked", reason=reason, page="first_run")
             return
@@ -1146,7 +1158,7 @@ class NavigationController:
         # újra a folyamatban lévő kilépést (lassabb lenne, és az app ikonja villanna be)
         now = time.monotonic()
         place = self.state.current_place()
-        if (now - self._home_at < HOME_REPEAT_S and place.get("kind") == "launcher" and place.get("page") == "home"):
+        if (on_gone is None and now - self._home_at < HOME_REPEAT_S and place.get("kind") == "launcher" and place.get("page") == "home"):
             return
         self._home_at = now
         self._cancel_android_splash(reason=f"home:{reason}", suppress_mode="minimize")
@@ -1185,6 +1197,11 @@ class NavigationController:
             if fs_wins:
                 threading.Thread(target=self._finish_fullscreen_exit, args=(fs_wins, fs_back), daemon=True).start()
 
+        if on_gone is not None:
+            self._leave_under_live(wins, active_pair, _covered, _hide_home, on_gone)
+            self.persist_state()
+            return
+
         self._run_with_exit_cover(
             fg,
             app_key=(fg or {}).get("app_key") or "",
@@ -1198,6 +1215,33 @@ class NavigationController:
             on_done=self._focus_launcher_window,
         )
         self.persist_state()
+
+    def _leave_under_live(self, wins, pair, covered, hide_fn, on_gone):
+        """Az app lerakása az élő kép alatt; az Appváltó kártyájának képe az ablakból készül, nem a képernyőről."""
+        self._exit_seq = getattr(self, "_exit_seq", 0) + 1
+        covered()
+
+        def _gone():
+            self._focus_launcher_window()
+            on_gone()
+            return False
+
+        def _work():
+            try:
+                if pair is not None:
+                    w, h, dw = self._pair_cover_dims()
+                    pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw, prefer_windows=True)
+                else:
+                    self._capture_fg_thumb(wins=wins, sync=True, allow_screen=False)
+            except (OSError, ValueError, RuntimeError) as e:
+                pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="live_thumb", err=str(e))
+            try:
+                hide_fn()
+            except Exception as e:
+                pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="live_hide", err=str(e))
+            finally:
+                GLib.idle_add(_gone)
+        threading.Thread(target=_work, daemon=True).start()
 
     @staticmethod
     def _forget_fullscreen(fs_wins):

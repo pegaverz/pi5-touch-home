@@ -3,6 +3,7 @@
 ## v0.6.2 – tervezett
 
 ### Navigáció
+- **Élő kép az alulról felhúzáshoz:** az app képe az ujjad alatt összehúzódik, és mögötte látszik a Kezdőlap. Elengedéskor az app a saját csempéjébe repül; ha előbb visszahúzod az ujjad, minden marad a régiben. A lassú húzás is a Kezdőlapra visz. Teljes képernyőn, osztott nézetnél és nyitott billentyűzetnél is működik.
 - **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
 
 ### Kijelző

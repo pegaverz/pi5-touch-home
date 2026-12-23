@@ -6,7 +6,10 @@ alatt lezajlik. A parancs viszont a hatása előtt itt megkérdezi, mi lett az �
 az ujj elmozdult, nem csinál semmit: a felhúzásból a lisgd csinál Kezdőlapot.
 
 Az érintéseket az `osk_proxy.py` egyik szála olvassa (`BarTouch`), helyét csak memóriában, az utolsó
-néhány érintésig tartja meg. Az egér (VNC) kattintása nem érintés, arra azonnal jön az igen."""
+néhány érintésig tartja meg. Az egér (VNC) kattintása nem érintés, arra azonnal jön az igen.
+
+A Kezdőlap ugyanezen a foglalaton feliratkozhat az alulról induló ujjra (`LIVE_HELLO`, lásd `live_home.py`):
+soronként `d|m|u|c x y idő` (le, mozdul, fel, elveszett), csak amíg ilyen ujj lent van."""
 
 import os
 import select
@@ -22,6 +25,7 @@ WAIT_S = 15.0
 GESTURE_ZONE = 50.0    # a lisgd szélsávja; a sáv ennél magasabb, a fölső csíkjáról induló húzást mi visszük Haza
 GESTURE_MIN = 70.0
 GESTURE_MAX_S = 2.0
+LIVE_HELLO = b"live\n"
 
 EV_SYN, EV_ABS = 0, 3
 SYN_REPORT, SYN_DROPPED = 0, 3
@@ -67,10 +71,10 @@ def tapped(timeout=WAIT_S):
 class Touch:
     """Egy ujj útja a letételtől a felengedésig (720 egység magas képre számolva)."""
 
-    __slots__ = ("down", "up", "moved", "x0", "y0", "x", "y")
+    __slots__ = ("down", "up", "moved", "lost", "x0", "y0", "x", "y")
 
     def __init__(self, down, x, y):
-        self.down, self.up, self.moved = down, None, False
+        self.down, self.up, self.moved, self.lost = down, None, False, False
         self.x0, self.y0, self.x, self.y = x, y, x, y
 
     def move(self, x, y):
@@ -152,7 +156,7 @@ class Panel:
         for c in self.slots.values():
             c[2] = -1
             if c[4] is not None:
-                c[4].up, c[4].moved = now, True
+                c[4].up, c[4].moved, c[4].lost = now, True, True
                 out.append(c[4])
                 c[4] = None
         return out
@@ -169,6 +173,9 @@ class BarTouch:
         self.touches = ()               # az utolsó néhány érintés, a legújabb elöl
         self.devs = {}
         self.waiting = []
+        self.subs = []                  # a Kezdőlap feliratkozása
+        self._lift = None               # az alulról indult ujj, amelyet a feliratkozó követ
+        self._lift_at = None
         self._rescan = False
         self._wake_r = self._wake_w = -1
 
@@ -191,8 +198,36 @@ class BarTouch:
         for t in res[0]:
             self.touches = (t, *self.touches[:7])
         self._settle(res[1])
+        live = panel.live()
         if self.on_frame is not None:
-            self.on_frame(res[0], panel.live())
+            self.on_frame(res[0], live)
+        self._publish(res[0], live, now)
+
+    def _publish(self, began, live, now):
+        """Az alsó szélről vagy a sávról indult egyetlen ujj útja a feliratkozónak."""
+        t = self._lift
+        if t is None:
+            if (not self.subs or len(began) != 1 or len(live) != 1
+                    or not (began[0].y0 >= 720.0 - GESTURE_ZONE or self._in_bar(began[0]))):
+                return
+            t, kind = began[0], "d"
+            self._lift = t
+        elif t.lost or len(live) > 1:
+            kind, self._lift = "c", None
+        elif t.up is not None:
+            kind, self._lift = "u", None
+        elif (t.x, t.y) == self._lift_at:
+            return
+        else:
+            kind = "m"
+        self._lift_at = (t.x, t.y)
+        line = f"{kind} {t.x:.2f} {t.y:.2f} {now:.6f}\n".encode()
+        for conn in self.subs[:]:
+            try:
+                conn.sendall(line)
+            except OSError:         # kilépett, vagy nem olvassa: ne tartsa fel az érintést
+                self.subs.remove(conn)
+                conn.close()
 
     def _settle(self, touches):
         for t in touches:
@@ -240,6 +275,7 @@ class BarTouch:
                 self._settle(panel.cancel(boot_now()))
                 if self.on_frame is not None:
                     self.on_frame([], [])
+                self._publish([], [], boot_now())
                 return
             for sec, usec, etype, code, value in EVENT.iter_unpack(data[:len(data) // EVENT.size * EVENT.size]):
                 self.feed(panel, sec + usec / 1e6, etype, code, value)
@@ -286,7 +322,8 @@ class BarTouch:
 
     def _run(self, srv):
         while True:
-            rd, _, _ = select.select([srv, self._wake_r, *self.devs, *(c for c, _ in self.waiting)], [], [])
+            rd, _, _ = select.select(
+                [srv, self._wake_r, *self.devs, *self.subs, *(c for c, _ in self.waiting)], [], [])
             if self._wake_r in rd:
                 os.read(self._wake_r, 64)
             if self._rescan:
@@ -297,6 +334,9 @@ class BarTouch:
             for conn, _t in [w for w in self.waiting if w[0] in rd]:
                 conn.close()
             self.waiting = [w for w in self.waiting if w[0].fileno() >= 0]
+            for conn in [c for c in self.subs if c in rd]:      # a feliratkozó nem küld semmit: bontotta
+                self.subs.remove(conn)
+                conn.close()
             if srv in rd:
                 try:
                     conn, _ = srv.accept()
@@ -305,7 +345,12 @@ class BarTouch:
                 if conn is not None:
                     try:
                         conn.settimeout(0.2)
-                        self.waiting.append((conn, self.lookup(float(conn.recv(64)))))
+                        ask = conn.recv(64)
+                        if ask == LIVE_HELLO:
+                            conn.setblocking(False)
+                            self.subs.append(conn)
+                        else:
+                            self.waiting.append((conn, self.lookup(float(ask))))
                     except (OSError, ValueError):
                         conn.close()
             self._answer()

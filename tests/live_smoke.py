@@ -1429,6 +1429,182 @@ def check_edge_glow(out_dir, sw, sh, only=None):
         _launcher_activate("home")
 
 
+def check_live_home(out_dir, sw, sh, only=None):
+    """Az alulról felhúzás élő képe valódi érintéssel, képkockánként: mégse, Kezdőlapra repülés, villanás nélkül.
+    `only`: csak ezek a lépések (youtube, teljes, chromium, szoveg, osztott)."""
+    import threading
+
+    import live_home
+    import touch_inject
+    import window_pairs
+    from PIL import Image
+    if (sw, sh) != (1280, 720):
+        skip(f"[elokep] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[elokep] {e}")
+        return
+    page_box = (0, 60, sw, sh - 60)     # állapotsor és alsó sáv nélkül
+
+    def _want(step):
+        return not only or step in only
+
+    def _pull(rise=330, ms=300, back=None, y0=704):
+        """Felhúzás; `back`: elengedés előtt ennyire hozza vissza az ujját."""
+        path = [rise * i / (ms // 10) for i in range(1, ms // 10 + 1)]
+        if back is not None:
+            path += [rise + (back - rise) * i / 25 for i in range(1, 26)]
+        touch.down(560, y0)
+        try:
+            time.sleep(0.03)
+            for d in path:
+                time.sleep(0.01)
+                touch.move(560 + d / 6, y0 - d)
+        finally:
+            touch.up()
+
+    def _record(act, tail=1.0):
+        """A képernyő képei `act` alatt és után: [(mp az elengedéstől, kép)]."""
+        grabber = live_home.Grabber(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
+        raw, stop = [], threading.Event()
+
+        def _loop():
+            while not stop.is_set():
+                raw.append((time.monotonic(), grabber.grab(sw, sh)))
+        th = threading.Thread(target=_loop, daemon=True)
+        th.start()
+        act()
+        up = time.monotonic()
+        time.sleep(tail)
+        stop.set()
+        th.join(2.0)
+        grabber.close()
+        return [(t - up, Image.frombuffer("RGB", (w, h), data, "raw", "BGRX" if fmt[0] == "B" else "RGBX", stride, 1).convert("RGB"))
+                for t, (data, w, h, stride, fmt) in raw]
+
+    def _size(win):
+        return toplevels.query_toplevel_size(identifier=win["identifier"])
+
+    def _live_events(t0, step, want):
+        time.sleep(event_log.FLUSH_INTERVAL_S + 0.3)        # az utolsó húzás bejegyzése is kerüljön lemezre
+        evs = _events_since(t0)
+        got = [e.get("d") or {} for e in evs if e.get("ev") == "live_home"]
+        check([d.get("act") for d in got] == want, f"[elokep] {step}: élő kép minden húzásnál ({[d.get('act') for d in got]})")
+        check(not [e for e in evs if e.get("ev") in ("exit_cover", "live_error", "live_timeout", "live_skip")],
+              f"[elokep] {step}: nincs kilépő takarás és hiba")
+        return got
+
+    def _step(step, wins, still=True, y0=704, **slow):
+        """Egy nyitott app végigpróbálása; `still`: az app képe áll, a mégse képpontra összevethető."""
+        ids = {w["identifier"] for w in wins}
+
+        def _hidden():
+            return [bool(w.get("minimized")) for w in toplevels.list_windows() if w.get("identifier") in ids]
+        t0, before, sizes = time.time(), grim_shot(None, "elokep").convert("RGB"), [_size(w) for w in wins]
+        shots = _record(lambda: _pull(back=6, y0=y0))
+        same = _pixels_same(before, shots[-1][1], page_box)[1]
+        check(not any(_hidden()) and [_size(w) for w in wins] == sizes and (same > 0.98 or not still),
+              f"[elokep] {step}: visszahúzott ujjnál az app a helyén marad ({same:.3f})")
+        if still:
+            late = [t for t, im in shots if t > live_home.BACK_S + 0.12 and _pixels_same(before, im, page_box)[1] < 0.98]
+            check(not late, f"[elokep] {step}: a mégse után nincs villanás {[round(t, 2) for t in late]}")
+        shots = _record(lambda: _pull(y0=y0, **slow))
+        home = shots[-1][1]
+        if out_dir:
+            for n, (_t, im) in enumerate(shots[:: max(1, len(shots) // 8)]):
+                im.save(os.path.join(out_dir, f"elokep-{step}-{n}.png"))
+        late = [t for t, im in shots if t > live_home.FLY_S + 0.15 and _pixels_same(home, im, page_box)[1] < 0.97]
+        check(all(_hidden()) and not late, f"[elokep] {step}: a Kezdőlap jött, villanás nélkül {[round(t, 2) for t in late]}")
+        check(not _osk_shown(), f"[elokep] {step}: nincs billentyűzet a Kezdőlapon")
+        _live_events(t0, step, ["back", "home"])
+
+    def _speed(step, y0=704):
+        """Felvétel nélkül, videó mellett: a kép ideje és a húzás képkockaszáma (határ: 80 ms, 50/mp)."""
+        t0 = time.time()
+        for _ in range(3):
+            _pull(ms=400, back=6, y0=y0)
+            time.sleep(0.6)
+        got = _live_events(t0, step, ["back"] * 3)
+        ms, fps = [d.get("ms") or 999 for d in got] or [999], [d.get("fps") or 0 for d in got] or [0]
+        check(sorted(ms)[len(ms) // 2] <= 80 and sorted(fps)[len(fps) // 2] >= 50, f"[elokep] {step}: {ms} ms, {fps} képkocka/mp")
+
+    def _open(cmd, frag):
+        old = {w.get("identifier") for w in toplevels.list_windows()}
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(60):
+            time.sleep(0.25)
+            win = next((w for w in toplevels.list_windows()
+                        if w.get("identifier") not in old and frag in str(w.get("app_id")).lower()), None)
+            if win is not None:
+                time.sleep(2.0)
+                opened.append(win)
+                return win
+        check(False, f"[elokep] {frag} elindult")
+        return None
+
+    def _chromium():
+        return _open(["chromium", "--ozone-platform=wayland", "--new-window",
+                      "data:text/html,<body style='background:%23405060'>"], "chrom")
+
+    opened, yt = [], "com.google.android.youtube"
+    try:
+        if _want("youtube") or _want("teljes"):
+            if _is_android_app_installed(yt):
+                def _yt():
+                    return [w for w in toplevels.list_windows() if w.get("app_id") == f"waydroid.{yt}"]
+                open_from_launcher("elokep", yt, "YouTube", max_s=14.0)
+                time.sleep(3.0)
+                if _want("youtube"):
+                    _speed("youtube")
+                    _step("youtube", _yt(), still=False, ms=60, rise=170)
+                    _launcher_activate("launch-android", yt)
+                    time.sleep(2.0)
+                if _want("teljes"):
+                    if _fullscreen_video(touch):
+                        time.sleep(1.0)
+                        _speed("teljes", y0=717)
+                        _step("teljes", _yt(), still=False, y0=717)
+                    else:
+                        skip("[elokep] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
+                android.close_app(yt, keep_hidden=True)
+            else:
+                skip("[elokep] YouTube nincs telepítve")
+        ch = _chromium() if _want("chromium") or _want("osztott") else None
+        if ch is not None and _want("chromium"):
+            _osk_set(False)
+            time.sleep(0.8)
+            _step("chromium", [ch], ms=2600)        # a 2 mp-nél lassabb húzás is a Kezdőlapra visz
+        ed = _open(["gnome-text-editor", "--new-window"], "texteditor") if _want("szoveg") or _want("osztott") else None
+        if ed is not None and _want("szoveg"):
+            size = _size(ed)
+            touch.tap(600, 300)
+            time.sleep(0.3)
+            _osk_set(True)
+            time.sleep(1.2)
+            if check(_osk_shown(), "[elokep] szoveg: a billentyűzet nyitva van"):
+                _step("szoveg", [ed])
+                toplevels.activate_window(ed)
+                time.sleep(1.2)
+                check(_size(ed) == size, f"[elokep] szoveg: az ablak teljes méretben tér vissza ({size} → {_size(ed)})")
+        if ch is not None and ed is not None and _want("osztott"):
+            pair = window_pairs.upsert_pair(ed, ch)
+            window_pairs.restore_pair(pair["id"])
+            time.sleep(1.5)
+            sizes = [_size(ed), _size(ch)]
+            _step("osztott", [ed, ch])
+            window_pairs.restore_pair(pair["id"])
+            time.sleep(1.5)
+            check([_size(ed), _size(ch)] == sizes, "[elokep] osztott: a pár ugyanabban a méretben tér vissza")
+            window_pairs.unpair(pair["id"], maximize_both=False)
+    finally:
+        touch.close()
+        for win in opened:
+            toplevels.close_window(win)
+        _launcher_activate("home")
+
+
 def check_shutdown_dim(out_dir, sw, sh):
     """A megerősítésre váró Újraindítás gombnál a monitor halványul, Mégse és a 4 mp lejárta után visszaáll.
     A gombra mindig csak egyszer koppint: az újraindítás nem indul el."""
@@ -1569,6 +1745,8 @@ def run_smoke(out_dir=None, kb_only=False):
 
     _run_step("szelfeny", lambda: check_edge_glow(out_dir, sw, sh))
 
+    _run_step("elokep", lambda: check_live_home(out_dir, sw, sh))
+
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
 
@@ -1598,6 +1776,8 @@ def main(argv):
     ap.add_argument("--glow-only", nargs="*", metavar="LÉPÉS", default=None,
                     help="Csak a szélhúzás fénye: beallitasok kezdolap chromium youtube (üresen mind); a nyitott appokat lerakja, "
                          "de nem zárja be")
+    ap.add_argument("--live-home-only", nargs="*", metavar="LÉPÉS", default=None,
+                    help="Csak a felhúzás élő képe: youtube teljes chromium szoveg osztott (üresen mind)")
     args = ap.parse_args(argv[1:])
     if args.dim_only:
         if args.out:
@@ -1614,6 +1794,11 @@ def main(argv):
         print(f"Nyitott appok: {[w.get('app_id') for w in opened]}. A teszt bezárná ezeket; "
               "kérdezd meg a gazdát, utána: --close-open", file=sys.stderr)
         return 3
+    if args.live_home_only is not None:
+        if args.out:
+            os.makedirs(args.out, exist_ok=True)
+        _run_step("elokep", lambda: check_live_home(args.out, *android.window_dimensions()[:2], only=args.live_home_only))
+        return _print_summary()
     return run_smoke(out_dir=args.out, kb_only=args.kb_only)
 
 

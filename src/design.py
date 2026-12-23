@@ -743,6 +743,7 @@ window.ds-splash-win.ds.ds-dark { background: transparent; background-image: non
 .ds .ds-splash-title { font-size: 26px; font-weight: 700; font-stretch: condensed; }
 .ds .ds-splash-sub { font-size: 16px; font-weight: 400; }
 
+window.ds-live-win.ds,
 window.ds-exit-win,
 window.ds-exit-win.ds.ds-light,
 window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
