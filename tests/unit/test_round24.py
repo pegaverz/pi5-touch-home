@@ -11,6 +11,7 @@ import _helpers
 import design
 import display
 import event_log
+import bar_touch
 import osk_layout
 import osk_proxy
 import settings
@@ -162,10 +163,13 @@ class VariantSwitchTest(unittest.TestCase):
             self.assertEqual(osk_layout.main(["osk_layout.py", "x"]), 64)
 
     def test_long_press_switches_and_tap_toggles(self):
-        self.assertIsNone(osk_proxy.hold_action(None, True, 5.0))
-        self.assertIsNone(osk_proxy.hold_action(10.6, True, 10.2), "még nem dőlt el")
-        self.assertEqual(osk_proxy.hold_action(10.6, False, 10.2), "toggle")
-        self.assertEqual(osk_proxy.hold_action(10.6, True, 10.6), "switch")
+        t = bar_touch.Touch(10.0, 1155.0, 690.0)
+        self.assertIsNone(osk_proxy.hold_action(t, 10.2), "még nem dőlt el")
+        self.assertEqual(osk_proxy.hold_action(t, 10.6), "switch")
+        t.up = 10.2
+        self.assertEqual(osk_proxy.hold_action(t, 10.9), "toggle", "későn nézve is rövid nyomás volt")
+        t.move(1155.0, 600.0)
+        self.assertEqual(osk_proxy.hold_action(t, 10.9), "cancel", "a húzás se ne nyisson, se ne váltson")
 
     def test_window_restore_survives_the_keyboard_restart(self):
         """A squeekboard új kapcsolatot nyit: a lekicsinyített ablakot akkor is vissza kell állítani."""

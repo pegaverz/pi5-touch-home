@@ -34,6 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import bar_touch as pth_bar_touch
+
 try:
     import design as pth_design
     import display as pth_display
@@ -441,8 +443,8 @@ def _overlay_open():
     return pth_waybar_nav is not None and pth_waybar_nav.overlay_open()
 
 
-def send_osk_ctl(cmd):
-    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` | `hide`: csak zár, sosem nyit |
+def send_osk_ctl(cmd, **data):
+    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `hide`: csak zár, sosem nyit |
     `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
     try:
         with open(osk_pid_path(), encoding="utf-8") as f:
@@ -455,7 +457,7 @@ def send_osk_ctl(cmd):
         os.makedirs(d, mode=0o700, exist_ok=True)
         tmp = osk_ctl_path() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"cmd": str(cmd)}, f)
+            json.dump({"cmd": str(cmd), **data}, f)
         os.chmod(tmp, 0o600)
         os.replace(tmp, osk_ctl_path())
         os.kill(pid, signal.SIGUSR1)
@@ -2239,13 +2241,14 @@ class BarState:
         return "ignore" if now < self._no_reopen_until else "show"
 
 
-def hold_action(hold_until, touch_active, now):
-    """A lenyomott billentyűzet-gomb: `toggle` felengedéskor, `switch` hosszú nyomásnál, addig None."""
-    if hold_until is None:
-        return None
-    if not touch_active:
-        return "toggle"
-    return "switch" if now >= hold_until else None
+def hold_action(touch, now):
+    """A lenyomott billentyűzet-gomb (`bar_touch.Touch`): `toggle` felengedéskor, `switch` hosszú
+    nyomásnál, `cancel`, ha az ujj elhúzódott, addig None."""
+    if touch.moved:
+        return "cancel"
+    if (touch.up if touch.up is not None else now) - touch.down >= VARIANT_HOLD_S:
+        return "switch"
+    return "toggle" if touch.up is not None else None
 
 
 def _stop_child(proc):
@@ -2408,6 +2411,22 @@ def run_proxy():
 
     signal.signal(signal.SIGUSR1, on_usr1)
 
+    def _wake():
+        try:
+            os.write(sig_w, b"t")
+        except OSError:
+            pass
+
+    def _swipe_home():
+        threading.Thread(target=subprocess.run, args=([sys.executable, os.path.join(HERE, "nav.py"), "edge-bar"],),
+                         kwargs={"check": False}, daemon=True).start()
+
+    bar_touch = pth_bar_touch.BarTouch(geom, on_settled=_wake, on_home=_swipe_home)
+    try:
+        bar_touch.start()
+    except OSError as e:
+        sys.stderr.write(f"a sáv érintésfigyelője nem indult: {e}\n")
+
     child_env = dict(os.environ, WAYLAND_DISPLAY=proxy_name)
     kb_dir = os.path.expanduser("~/.local/share/squeekboard/keyboards")
     if os.path.isdir(kb_dir) and not child_env.get("SQUEEKBOARD_KEYBOARDSDIR"):
@@ -2478,6 +2497,10 @@ def run_proxy():
                 s._manual_hide_pending = True
         _dbus_set_osk_async(False)
 
+    def _log_kb_click():
+        if pth_event_log is not None:
+            pth_event_log.log_event("bar", "click", "waybar", btn="kb")
+
     def _toggle_osk():
         act_b = bar.button(_is_shown(), time.monotonic())
         if act_b == "hide":
@@ -2504,8 +2527,7 @@ def run_proxy():
     signal.signal(signal.SIGTERM, stop_sig)
     signal.signal(signal.SIGINT, stop_sig)
 
-    touch_down_at = 0.0
-    hold_until = None      # a billentyűzet-gomb nyomva: ekkor derül ki, hogy hosszú nyomás-e
+    pressed = None         # a billentyűzet-gombot nyomó érintés: koppintás, hosszú nyomás vagy húzás lesz belőle
     try:
         while running:
             if sq.poll() is not None:
@@ -2536,8 +2558,8 @@ def run_proxy():
             if wl_mon is None and pth_toplevels is not None:
                 rem_wl = max(0.05, wl_retry_after - time.monotonic())
                 tmo = rem_wl if tmo is None else min(tmo, rem_wl)
-            if hold_until is not None:
-                rem_hold = max(0.01, hold_until - time.monotonic())
+            if pressed is not None:
+                rem_hold = max(0.01, pressed.down + VARIANT_HOLD_S - pth_bar_touch.boot_now())
                 tmo = rem_hold if tmo is None else min(tmo, rem_hold)
             if bar.reload_until:
                 rem_rl = max(0.01, bar.reload_until - time.monotonic())
@@ -2568,10 +2590,11 @@ def run_proxy():
                 elif cmd == "launcher_hide":
                     tap_gate.on_launcher_allow(False)
                 elif cmd == "toggle":
-                    # A sáv gombja lenyomáskor szól: amíg az ujj rajta van, még lehet hosszú nyomás
-                    if tap_gate.touch_active and pth_osk_layout is not None:
-                        hold_until = touch_down_at + VARIANT_HOLD_S
-                    else:
+                    # A sáv gombja lenyomáskor szól: amíg az ujj rajta van, még lehet hosszú nyomás vagy húzás
+                    at = ctl.get("at")
+                    pressed = bar_touch.lookup(at) if isinstance(at, float) else None
+                    if pressed is None:
+                        _log_kb_click()
                         _toggle_osk()
                 elif cmd == "hide":
                     if bar.is_open(_is_shown(), time.monotonic()):
@@ -2609,6 +2632,7 @@ def run_proxy():
                     if is_input_uevent(pkt):
                         saw_input = True
                 if saw_input:
+                    bar_touch.rescan()
                     input_devs, added = _open_input_devices(existing=input_devs)
                     tap_gate.gate_enabled = bool(input_devs) and (wl_mon is not None)
                     if added > 0 and pth_event_log is not None:
@@ -2661,7 +2685,6 @@ def run_proxy():
                         elif pth_waybar_nav.toast_took_touch():
                             kind, reason = "ignore", "toast"
                     if kind == "down":
-                        touch_down_at = time.monotonic()
                         tap_gate.on_touch_down(overlay=_overlay_open())
                     elif kind == "ignore":
                         tap_gate.on_touch_cancel()
@@ -2677,9 +2700,11 @@ def run_proxy():
                             if pth_event_log is not None and any(s.state == "SUPPRESSED" for s in sessions):
                                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason=res)
 
-            held = hold_action(hold_until, tap_gate.touch_active, time.monotonic())
+            held = hold_action(pressed, pth_bar_touch.boot_now()) if pressed is not None else None
             if held is not None:
-                hold_until = None
+                pressed = None
+            if held in ("toggle", "switch"):
+                _log_kb_click()
             if held == "toggle":
                 _toggle_osk()
             elif held == "switch":

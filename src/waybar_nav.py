@@ -21,6 +21,7 @@ import time
 if __name__ == "__main__":
     signal.signal(signal.SIGUSR1, lambda *_: None)
 
+import bar_touch as pth_bar_touch
 import event_log as pth_event_log
 import settings as pth_settings
 import toplevels as pth_toplevels
@@ -354,12 +355,16 @@ def _activate_launcher_action(action, str_param=None):
 
 
 def cmd_switcher():
+    if not pth_bar_touch.tapped():
+        return 0
     pth_event_log.log_event("bar", "click", "waybar", btn="switcher")
     return _activate_launcher_action("app-switcher")
 
 
 def cmd_quick_settings():
     """Megnyitja / bezárja a Gyorsbeállítások központot (OVERLAY réteg, az appok maradnak)."""
+    if not pth_bar_touch.tapped():
+        return 0
     pth_event_log.log_event("bar", "click", "waybar", btn="quick")
     return _activate_launcher_action("quick-settings")
 

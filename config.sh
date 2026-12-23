@@ -283,6 +283,7 @@ install -m 644 "$SRC/src/app_icons.py" "$APP/app_icons.py"
 install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
+install -m 644 "$SRC/src/bar_touch.py" "$APP/bar_touch.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
 install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
@@ -685,10 +686,11 @@ fi
 # Képernyő-billentyűzet ki/be (dokk gomb)
 put_file "$APP/osk-toggle.sh" 755 <<'EOF'
 #!/bin/bash
-python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
-if python3 -c 'import sys; sys.path.insert(0,"/opt/pi5-touch-home"); import osk_proxy; sys.exit(0 if osk_proxy.send_osk_ctl("toggle") else 1)' 2>/dev/null; then
+# A lenyomás idejével együtt szól: az osk_proxy ebből tudja, hogy koppintás, hosszú nyomás vagy húzás lett-e belőle
+if python3 -c 'import sys; sys.path.insert(0,"/opt/pi5-touch-home"); import bar_touch, osk_proxy; sys.exit(0 if osk_proxy.send_osk_ctl("toggle", at=bar_touch.process_start()) else 1)' 2>/dev/null; then
     exit 0
 fi
+python3 /opt/pi5-touch-home/event_log.py --emit bar click waybar btn=kb >/dev/null 2>&1 &
 B="busctl --user"
 if $B get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null | grep -q true; then
     V=false

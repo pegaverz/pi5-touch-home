@@ -186,8 +186,15 @@ def close_own_osk():
     return True
 
 
+def _bar_tapped(source):
+    """A sáv gombja csak koppintásra süljön el: húzásnál hamis (a felhúzásból a lisgd csinál Kezdőlapot)."""
+    return source != "waybar" or pth_waybar_nav is None or pth_waybar_nav.pth_bar_touch.tapped()
+
+
 def go_home(source="waybar", from_wh=False):
     """Ház gomb: a launcher takarórétege alatt zárja a billentyűzetet és rakja le az ablakokat."""
+    if not _bar_tapped(source):
+        return 0
     if source.startswith("gesture"):
         _log_ev("gesture", "swipe", dir=source, action="home")
     else:
@@ -223,6 +230,8 @@ def close_active(source="waybar"):
             # A gomb épp eltűnik vagy még nem jött vissza: ez az érintés a billentyűzetnek szólt
             _log_ev("bar", "click", btn="close", source=source, action="ignored_osk")
             return 0
+        if not _bar_tapped(source):
+            return 0
         _log_ev("bar", "click", btn="close", source=source)
     else:
         _log_ev("ui", "tap", btn="close", source=source)
@@ -247,6 +256,9 @@ def edge_gesture(edge):
     Felülről húzás és az alsó szélre vitt egér (`mouse`): csak kilépés a teljes képernyőből."""
     if edge == "bottom":
         return go_home(source="gesture-bottom")
+    if edge == "bar":
+        # A sáv fölső csíkjáról indított felhúzás (osk_proxy): teljes képernyőn nincs sáv, ott az appé
+        return 0 if active_fullscreen_window() is not None else go_home(source="gesture-bottom")
     _log_ev("gesture", "swipe", edge=edge)
     win = active_fullscreen_window()
     return exit_fullscreen(win) if win is not None else 0
@@ -293,6 +305,8 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     Launcher (vagy üres aktív lista, mert a Launcher skipTaskbar-os) → D-Bus nav-back
     (tartalék: Escape); más app → Alt+Left.
     """
+    if not from_keybind and not _bar_tapped(source):
+        return 0
     is_gesture = str(source).startswith("gesture")
     back_action = "nav-back-edge" if is_gesture else "nav-back"
     if is_gesture:
@@ -406,11 +420,11 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "close":
         src = _extract_source(argv[2:], "waybar")
         return close_active(source=src)
-    if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom", "edge-mouse"):
+    if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom", "edge-bar", "edge-mouse"):
         if _gesture_to_frame():
             return 0
         return edge_gesture(argv[1].split("-", 1)[1])
-    print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom | edge-mouse", file=sys.stderr)
+    print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom | edge-bar | edge-mouse", file=sys.stderr)
     return 64
 
 

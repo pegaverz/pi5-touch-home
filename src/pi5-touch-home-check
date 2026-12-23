@@ -142,6 +142,7 @@ REQ_FILES=(
     "$APP/apps_page.py"
     "$APP/running_apps.py"
     "$APP/toplevels.py"
+    "$APP/bar_touch.py"
     "$APP/waybar_nav.py"
     "$APP/fullscreen_watch.py"
     "$APP/fullscreen_edge.py"
