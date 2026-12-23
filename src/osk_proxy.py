@@ -1262,10 +1262,8 @@ class WindowAvoider:
 
     def __init__(self):
         self.shrunk_app_id = None
-        self.deferred_app_id = None
         self.orig_h = 0
         self.orig_w = 0
-        self.deferred_orig = None
         # Az ablak azonosítója (azonos appból több is lehet) és a méret, amire a kicsinyítés után
         # beállt: van app (Számológép), amelyik nem fér a billentyűzet fölé, de vissza kell állítani
         self.shrunk_ident = ""
@@ -1343,8 +1341,6 @@ class WindowAvoider:
                 self.shrunk_app_id = aid
                 self.shrunk_ident = ident
                 self.shrunk_size = None
-                self.deferred_app_id = None
-                self.deferred_orig = None
                 self.orig_h = orig_h
                 self.orig_w = int(sz[0]) if sz else 0
                 self.shrunk_at = time.monotonic()
@@ -1374,10 +1370,11 @@ class WindowAvoider:
         threading.Thread(target=work, daemon=True).start()
 
     def start_restore(self):
-        """Visszaállítja az átméretezett ablakot, ha még aktív és látható.
+        """Visszaállítja az átméretezett ablakot, akkor is, ha közben lerakták vagy más lett az aktív.
 
-        Visszaadja True-t, ha valóban visszaállításra várunk (ekkor a billentyűzet
-        addig takarásban marad), különben False-t.
+        Az ablakot az azonosítója alapján méretezi: egy billentyűparancs az épp aktívra hatna, és a
+        Kezdőlapra lépéskor elveszne. True: a látható ablak visszanövésére várunk (a billentyűzet
+        addig takarásban marad).
         """
         with self._lock:
             self._gen += 1
@@ -1403,14 +1400,7 @@ class WindowAvoider:
                 self.shrunk_app_id = None
                 self.orig_h = self.orig_w = 0
             return False
-        if w.get("minimized") or not w.get("active"):
-            # Másik ablak aktív vagy minimalizálva lett: halasztott visszaállítás az OSK bezárása utánra
-            with self._lock:
-                self.shrunk_app_id = None
-                self.orig_h = self.orig_w = 0
-                self.deferred_app_id = aid
-                self.deferred_orig = (orig_w, orig_h)
-            return False
+        front = bool(w.get("active")) and not w.get("minimized")
         with self._lock:
             self.shrunk_app_id = None
             self.orig_h = self.orig_w = 0
@@ -1427,7 +1417,10 @@ class WindowAvoider:
             if cur is not None and orig_w > 0 and not self._is_ours(cur, (orig_w, orig_h)):
                 done_ev.set()
                 return
-            self._run_wtype_key("j")
+            pth_toplevels.set_window_maximized(w)
+            if not front:
+                done_ev.set()       # a lerakott ablak csak előhozáskor rajzolja újra magát
+                return
             retried = False
             deadline = time.monotonic() + AVOID_RESTORE_TIMEOUT_S
             while time.monotonic() < deadline and not stop_ev.is_set():
@@ -1438,54 +1431,22 @@ class WindowAvoider:
                             break
                         if not retried and not stop_ev.is_set() and (time.monotonic() - self.restore_started_at) >= 0.14:
                             retried = True
-                            self._run_wtype_key("j")
+                            pth_toplevels.set_window_maximized(w)
+                            now_w = self._find(pth_toplevels.list_windows(), aid)
+                            if now_w is None or now_w.get("minimized"):
+                                break
                     except Exception:  # noqa: S110  # visszaállítás-figyelő ciklus legjobb erőfeszítéssel
                         pass
                 time.sleep(0.025)
             done_ev.set()
 
         threading.Thread(target=watch, daemon=True).start()
-        return True
+        return front
 
     def restore_ready(self):
         if self.restore_done_ev.is_set():
             return True
         return (time.monotonic() - self.restore_started_at) >= AVOID_RESTORE_TIMEOUT_S
-
-    def check_deferred_restore(self):
-        """Ha az ablak az OSK zárásakor minimalizált/inaktív volt, újrafókuszáláskor visszaállítja."""
-        with self._lock:
-            aid = self.deferred_app_id
-            orig = self.deferred_orig
-        if not aid or pth_toplevels is None:
-            return
-        if splitter_running():
-            with self._lock:
-                self.deferred_app_id = None
-                self.deferred_orig = None
-            return
-        try:
-            wins = pth_toplevels.list_windows()
-        except Exception:
-            return
-        w = self._find(wins, aid)
-        if w is None or w.get("maximized") or w.get("fullscreen"):
-            with self._lock:
-                self.deferred_app_id = None
-                self.deferred_orig = None
-            return
-        if w.get("active") and not w.get("minimized") and not w.get("maximized"):
-            with self._lock:
-                self.deferred_app_id = None
-                self.deferred_orig = None
-            if orig and orig[0] > 0:
-                try:
-                    cur = self._size(aid, 0.15)
-                except Exception:
-                    cur = None
-                if cur is not None and not self._is_ours(cur, orig):
-                    return
-            self._run_wtype_key("j")
 
 
 class SqueekboardProxySession:
@@ -2044,8 +2005,6 @@ class SqueekboardProxySession:
             return max(0.0, self._focus_lost_at + FOCUS_LOST_RESTORE_S - time.monotonic())
         if self.state == "OPEN" and self._pre_at:
             return max(0.0, self._pre_at + FOCUS_LOST_KEEP_S - time.monotonic())
-        if self.avoider.deferred_app_id is not None:
-            return 0.8
         return None
 
 
@@ -2545,7 +2504,6 @@ def run_proxy():
     signal.signal(signal.SIGTERM, stop_sig)
     signal.signal(signal.SIGINT, stop_sig)
 
-    last_deferred_check = time.monotonic()
     touch_down_at = 0.0
     hold_until = None      # a billentyűzet-gomb nyomva: ekkor derül ki, hogy hosszú nyomás-e
     try:
@@ -2631,9 +2589,6 @@ def run_proxy():
                     tap_gate.gate_enabled = False
                 elif changed:
                     _sync_active_win()
-                    for s in sessions:
-                        if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
-                            s.avoider.check_deferred_restore()
 
             if uevent_sock is not None and uevent_sock in rd:
                 saw_input = False
@@ -2779,13 +2734,6 @@ def run_proxy():
                     sessions.remove(s)
 
             _sync_osk_state()
-
-            now = time.monotonic()
-            if now - last_deferred_check >= 0.8:
-                last_deferred_check = now
-                for s in sessions:
-                    if s.state == "IDLE" and s.avoider.deferred_app_id is not None:
-                        s.avoider.check_deferred_restore()
     finally:
         for s in sessions:
             s.close()

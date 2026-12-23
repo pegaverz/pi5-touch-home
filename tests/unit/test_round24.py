@@ -210,6 +210,7 @@ class RestoreTest(unittest.TestCase):
                 {"app_id": "app", "identifier": "b", "maximized": False, "active": True}]
         fake = mock.Mock()
         fake.list_windows.return_value = wins
+        fake.set_window_maximized.side_effect = lambda w: sent.append(w["identifier"])
         fake.query_toplevel_size.side_effect = lambda app_id=None, timeout=1, identifier=None: sizes[identifier]
         with mock.patch.object(osk_proxy, "pth_toplevels", fake), \
                 mock.patch.object(osk_proxy, "splitter_running", lambda: False):
@@ -220,12 +221,12 @@ class RestoreTest(unittest.TestCase):
     def test_window_that_cannot_shrink_enough_is_restored(self):
         started, sent = self._restore({"b": (1402, 738)}, (1280, 664), (1402, 738))
         self.assertTrue(started)
-        self.assertEqual(sent[:1], ["j"], "Számológép")
+        self.assertEqual(sent[:1], ["b"], "Számológép")
 
     def test_second_window_of_the_same_app_is_restored(self):
         started, sent = self._restore({"a": (1280, 664), "b": (1402, 546)}, (1280, 664), (1402, 546))
         self.assertTrue(started)
-        self.assertEqual(sent[:1], ["j"])
+        self.assertEqual(sent[:1], ["b"])
 
     def test_window_resized_by_someone_else_is_left_alone(self):
         self.assertEqual(self._restore({"b": (640, 664)}, (1280, 664), (1402, 546))[1], [])

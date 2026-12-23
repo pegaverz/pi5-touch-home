@@ -113,7 +113,7 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
                 for kind, outer in (("saját fejlécű", bare), ("keretes", framed + b2), ("fejléces", full + bar + b2)):
                     self.assertEqual(outer + osk_layout.kb_height(h, f) + dock, h, (kind, f, w))
 
-    def test_window_avoider_does_not_restore_while_osk_open(self):
+    def test_window_avoider_restores_only_after_the_keyboard(self):
         av = osk_proxy.WindowAvoider()
         sent = []
         av._run_wtype_key = lambda k: sent.append(k)
@@ -123,40 +123,29 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
                 self._wins = wins
             def list_windows(self):
                 return self._wins
+            def query_toplevel_size(self, **_kw):
+                return None
+            def set_window_maximized(self, w, on=True):
+                sent.append((w["app_id"], on))
         try:
-            # Zsugorított aktív ablak OSK közben: deferred restore NEM maxolhatja vissza!
-            av.shrunk_app_id = "chromium"
-            av.orig_h = 621
-            osk_proxy.pth_toplevels = _FakeTop([
-                {"app_id": "chromium", "active": True, "minimized": False, "maximized": False}
-            ])
-            av.check_deferred_restore()
-            self.assertEqual(sent, [])
-
-            # Ha OSK zárásakor minimalizált volt -> deferred_app_id beáll, visszaállítva aktiváláskor
+            # A lerakott ablak sem marad alacsony: közvetlenül, az azonosítója alapján nő vissza
+            av.shrunk_app_id, av.orig_w, av.orig_h = "chromium", 1280, 621
             osk_proxy.pth_toplevels = _FakeTop([
                 {"app_id": "chromium", "active": False, "minimized": True, "maximized": False}
             ])
-            self.assertFalse(av.start_restore())
-            self.assertEqual(av.deferred_app_id, "chromium")
-            osk_proxy.pth_toplevels = _FakeTop([
-                {"app_id": "chromium", "active": True, "minimized": False, "maximized": False}
-            ])
-            av.check_deferred_restore()
-            self.assertEqual(sent, ["j"])
-            self.assertIsNone(av.deferred_app_id)
+            self.assertFalse(av.start_restore(), "a lerakott ablakra nem kell várni")
+            self.assertTrue(av.restore_done_ev.wait(1))
+            self.assertEqual(sent, [("chromium", True)])
+            self.assertFalse(av.start_restore(), "csak egyszer")
         finally:
             osk_proxy.pth_toplevels = orig_tp
 
-    def test_session_next_timeout_idle_vs_deferred(self):
+    def test_session_next_timeout_idle(self):
         import socket
         s1, s2 = socket.socketpair()
         try:
             sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None)
             self.assertIsNone(sess.next_timeout())
-            sess.avoider.deferred_app_id = "chromium"
-            self.assertIsNotNone(sess.next_timeout())
-            sess.avoider.deferred_app_id = None
             sess.state = "HOLD_OPEN"
             self.assertEqual(sess.next_timeout(), 0.015)
         finally:
@@ -294,6 +283,9 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
             def query_toplevel_size(self, app_id=None, timeout=0.2):
                 return (1280, self.h)
 
+            def set_window_maximized(self, _w):
+                sent.append("max")
+
         ft = _FakeTop()
         try:
             osk_proxy.pth_toplevels = ft
@@ -306,7 +298,7 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
             self.assertTrue(av.start_restore())
             time.sleep(0.18)  # hosszabb, mint a 90 ms-os újrapróbálkozás
             self.assertEqual(sent.count("k"), 1, f"nem szabad másodszor 'k'-t küldeni restore után: {sent}")
-            self.assertIn("j", sent)
+            self.assertIn("max", sent)
         finally:
             av.cancel_open()
             osk_proxy.pth_toplevels = orig_tp

@@ -276,8 +276,8 @@ def run_window_op(op, done=None):
     _OP_QUEUE.put((op, done))
 
 
-def _capture_strip_pixels(x, y, w, h):
-    """A képernyő egy kis csíkja (fejléc vagy dokk) `grim -t ppm`-mel: (w, h, rgb) vagy None."""
+def capture_region(x, y, w, h):
+    """A képernyő egy része `grim -t ppm`-mel: (w, h, rgb) vagy None."""
     if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
         return None
     ww, hh = int(w), int(h)
@@ -297,8 +297,8 @@ def _capture_strip_pixels(x, y, w, h):
     return parse_ppm_p6(r.stdout)
 
 
-def _strip_texture(parsed):
-    """A beolvasott csíkból GTK-textúra (csak a fő szálon)."""
+def region_texture(parsed):
+    """A beolvasott képrészletből GTK-textúra (csak a fő szálon)."""
     if not parsed or Gdk is None or GLib is None:
         return None
     pw, ph, rgb = parsed
@@ -673,7 +673,7 @@ class FullscreenTransition:
         got = {}
 
         def _grab(name, *geom):
-            got[name] = _capture_strip_pixels(*geom)
+            got[name] = capture_region(*geom)
 
         def _work():
             other = threading.Thread(target=_grab, args=("hdr", 0, 0, mw, bh), daemon=True)
@@ -692,7 +692,7 @@ class FullscreenTransition:
     def _on_strips(self, gen, key, hdr_px, dock_px):
         if gen != self.gen or self.state != "preparing":
             return False
-        ht, dt = _strip_texture(hdr_px), _strip_texture(dock_px)
+        ht, dt = region_texture(hdr_px), region_texture(dock_px)
         if ht is not None or dt is not None:
             self._cache_key = key
             self._cache_app_key = self._app_key

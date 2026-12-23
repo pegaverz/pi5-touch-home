@@ -29,6 +29,7 @@ import time
 import android as pth_android
 import app_exit as pth_app_exit
 import event_log as pth_event_log
+import fs_transition as pth_fs_tr
 import fullscreen_watch as pth_fs
 import toplevels as pth_toplevels
 import window_pairs as pth_pairs
@@ -865,7 +866,7 @@ class NavigationController:
                 return p, side
         return None, None
 
-    def _pair_cover_dims(self):
+    def _pair_cover_dims(self, full=False):
         try:
             import design as pth_design
             import ds as pth_ds
@@ -881,7 +882,7 @@ class NavigationController:
             if mon is not None:
                 g = mon.get_geometry()
                 w, h = int(g.width), int(g.height)
-            dock_h = pth_ds.dp(pth_design.SIZE["wb_height"])
+            dock_h = 0 if full else pth_ds.dp(pth_design.SIZE["wb_height"])
             div_w = pth_ds.dp(pth_pairs.DIV_DP)
             return w, max(200, h - dock_h), div_w
         except Exception:
@@ -983,6 +984,8 @@ class NavigationController:
                              on_covered=None, hide_fn=None, on_done=None):
         """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés.
 
+        Nyitott billentyűzetnél a takarás a képernyő pillanatképe: a rövidebb ablakról készült előnézet
+        torz lenne, az app ikonja pedig köztes felvillanás.
         `need_image`: friss kép híján (pl. fekete videókocka) nincs takarás, hanem egyetlen váltás:
         az app ikonja vagy egy régi kép köztes felvillanás lenne."""
         exit_cover = getattr(self.app, "app_exit", None)
@@ -1033,10 +1036,11 @@ class NavigationController:
         seq = getattr(self, "_exit_seq", 0) + 1
         self._exit_seq = seq
 
-        def _present_cover(cap_path=""):
+        def _present_cover(cap_path="", screen=None):
             if seq != getattr(self, "_exit_seq", 0):
                 return
-            if need_image and not cap_path:
+            screen_tex = pth_fs_tr.region_texture(screen)
+            if need_image and not cap_path and screen_tex is None:
                 if callable(hide_fn):
                     threading.Thread(target=lambda: (hide_fn(), GLib.idle_add(lambda: (on_done() if callable(on_done) else None, False)[1])),
                                      daemon=True).start()
@@ -1071,7 +1075,7 @@ class NavigationController:
                 app_id=info["app_id"],
                 pkg=info["pkg"],
                 title=info["title"],
-                texture=pre_texture,
+                texture=screen_tex or pre_texture,
                 preview_path=pv_path,
                 has_header=info["has_header"],
                 full_cover=info["full_cover"],
@@ -1084,19 +1088,27 @@ class NavigationController:
             osk_open = self._is_osk_settling()
 
             def _bg_cap():
-                cap = ""
+                cap, screen = "", None
                 try:
-                    if pair is not None:
+                    if osk_open and not info["pkg"]:
+                        w, h, _dw = self._pair_cover_dims(full=info["full_cover"])
+                        screen = pth_fs_tr.capture_region(0, 0, w, h)
+                    if pair is not None and screen is None:
                         cap = pth_pairs.capture_pair_thumb(
                             pair, width=pw, height=ph, div_w=pdw, prefer_windows=osk_open,
                         ) or ""
-                    else:
+                    elif screen is None:
                         cap = self._capture_fg_thumb(wins=wins, sync=True)
                 except Exception as e:
                     pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_bg_cap", err=str(e))
                     cap = ""
                 finally:
-                    GLib.idle_add(lambda: (_present_cover(cap), False)[1])
+                    GLib.idle_add(lambda: (_present_cover(cap, screen), False)[1])
+                if pair is not None and screen is not None:     # az Appváltó kártyájához
+                    try:
+                        pth_pairs.capture_pair_thumb(pair, width=pw, height=ph, div_w=pdw, prefer_windows=True)
+                    except (OSError, ValueError, RuntimeError) as e:
+                        pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="pair_thumb", err=str(e))
             threading.Thread(target=_bg_cap, daemon=True).start()
         else:
             _present_cover("")
