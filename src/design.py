@@ -120,6 +120,7 @@ MOTION = {
     "subpage": 190,       # Beállítások aloldal: előre OVER_LEFT / vissza UNDER_RIGHT
     "modal": 170,         # párbeszédpanel, bekapcsoló menü nyitása
     "modal_out": 150,     # párbeszédpanel, bekapcsoló menü zárása
+    "dim": 880,           # elhalványulás leállítás előtt (4 fényerőlépés alatt)
     "popover": 160,       # kezdőlapi hangerő gyorspanel nyitása
     "popover_out": 140,   # kezdőlapi hangerő gyorspanel zárása
     "qs": 190,            # Gyorsbeállítások központ nyitása
@@ -1119,6 +1120,11 @@ window:not(.no-anim) .ds switch.ds-switch slider {{
     animation: ds-modal-in {m["modal"]}ms {eo} forwards; }}
 .ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-modal-panel {{
     animation: ds-modal-out {m["modal_out"]}ms {ei} forwards; }}
+
+/* Leállítás előtti elhalványulás: a kép egyenletesen sötétül, alatta a monitor lépésekben halványul */
+.ds-dim-cover {{ background: #000; opacity: 0; }}
+.ds-dim-cover.is-on {{ opacity: 0.35; }}
+.ds-dim-cover:not(.no-anim) {{ transition: opacity {m["dim"]}ms linear; }}
 
 /* Appváltó nyitás, zárás és kártya-bezárás */
 @keyframes ds-switcher-in {{

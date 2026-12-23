@@ -1812,6 +1812,7 @@ class Launcher(Gtk.Application):
         self.stack.add_named(self.first_run.page, "first_run")
         self.power_menu = pth_power_menu.PowerMenu(self, px)
         self.root_overlay.add_overlay(self.power_menu.backdrop)
+        self.root_overlay.add_overlay(self.power_menu.dim_cover)
         self.app_switcher = pth_app_switcher.AppSwitcher(self)
         self.brightness_ctl = None
         if pth_brightness is not None:
@@ -1825,20 +1826,30 @@ class Launcher(Gtk.Application):
                 if is_test:
                     self.brightness_ctl.apply()
                 else:
-                    def _on_brightness_detected(_method):
-                        if self.brightness_ctl is not None:
-                            self.brightness_ctl.apply()
+                    # Rendszerindítás után a monitor halvány marad, amíg a Kezdőlap meg nem jelent
+                    bid = boot_id()
+                    new_boot = bool(bid) and not any(b.get("id") == bid for b in load_json(BOOT_LOG, []))
+                    wait = {"detect", "home"} if new_boot else {"detect"}
+
+                    def _brightness_start(step):
+                        wait.discard(step)
+                        if wait or self.brightness_ctl is None:
+                            return False
+                        self.brightness_ctl.start(new_boot)
                         qs = getattr(self, "quick_settings", None)
                         if qs is not None and hasattr(qs, "on_brightness"):
                             qs.on_brightness()
                         sf = getattr(self, "settings_frame", None)
                         if sf is not None and hasattr(sf, "sync_brightness_ui"):
                             sf.sync_brightness_ui()
+                        return False
 
                     self.brightness_ctl.detect_async(
-                        done_cb=_on_brightness_detected,
+                        done_cb=lambda _method: _brightness_start("detect"),
                         persist_reset=True,
                     )
+                    if new_boot:
+                        GLib.timeout_add(1500, _brightness_start, "home")
             except Exception:
                 log_exception(*sys.exc_info())
                 self.brightness_ctl = None

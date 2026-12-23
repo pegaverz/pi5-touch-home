@@ -1346,6 +1346,29 @@ EOF
 systemctl daemon-reload
 systemctl enable pi5-touch-home-clock-guard.service >/dev/null 2>&1
 
+# Leálláskor a monitor elhalványul, bárhonnan indul a leállás (frissítés, biztonsági mód, SSH).
+# Az egység a rendszer futása alatt végig aktív; az ExecStop a leállás legelején, a fájlrendszerek
+# leválasztása előtt fut. Legfeljebb 3 mp, utána SIGKILL, és a leállás megy tovább.
+cat > /etc/systemd/system/pi5-touch-home-display-dim.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home: a kijelzo elhalvanyitasa leallaskor
+RequiresMountsFor=/opt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=-/opt/pi5-touch-home/pi5-touch-home-root display-dim
+TimeoutStopSec=3
+KillSignal=SIGKILL
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now pi5-touch-home-display-dim.service >/dev/null 2>&1 ||
+    warn "pi5-touch-home-display-dim.service nem engedélyezhető"
+
 # SSH: indításkor (az sshd előtt) a lejárt párosítás lezárása (a transient időzítő
 # újraindításkor elvész), és a PermitRootLogin no drop-in megléte.
 # Korai egység (DefaultDependencies=no): az ssh.socket a sockets.target → basic.target előtt

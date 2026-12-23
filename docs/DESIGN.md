@@ -121,6 +121,7 @@ ugyanakkora a fizikai méret, a négy méretfokozat pedig mindent arányosan nag
 | `page` | 200 ms | fő oldalváltás irányhelyesen: Kezdőlap ↔ Összes app (`OVER_UP` / `UNDER_DOWN`), Beállítások (`OVER_LEFT` / `UNDER_RIGHT`), egyéb `CROSSFADE` |
 | `category` | 160 ms áttűnés | kategóriaváltás a Beállítások jobb panelén |
 | `subpage` | 190 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
+| `dim` | 880 ms | elhalványulás a kikapcsolás / újraindítás megerősítésekor (`.ds-dim-cover`, `opacity` 0 → 0,35; alatta a monitor 4 lépésben) |
 | `modal` / `modal_out` | 170 / 150 ms | párbeszédpanel és bekapcsoló menü be- és kiúszása (`opacity` + `scale(0.96)`) |
 | `popover` / `popover_out` | 160 / 140 ms | kezdőlapi hangerő gyorspanel (`opacity` + finom függőleges csúszás) |
 | `qs` / `qs_out` | 190 / 150 ms | Gyorsbeállítások központ alulról felúszása / zárása |

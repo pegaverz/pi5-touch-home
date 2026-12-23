@@ -82,7 +82,7 @@ echo "  - waybar.service maszk visszaállítása (/etc/systemd/user/waybar.servi
 echo "  - xdg-desktop-portal labwc beállítás (/etc/xdg-desktop-portal/labwc-portals.conf)"
 echo "  - WiFi energiatakarékosság tiltó NetworkManager drop-in (/etc/NetworkManager/conf.d/zz-pi5-touch-home-wifi-powersave.conf)"
 echo "  - megmaradó rendszernapló beállítása (/etc/systemd/journald.conf.d/zz-pi5-touch-home-persistent.conf; a már mentett napló marad)"
-echo "  - pi5-touch-home-clock-guard.service, pi5-touch-home-ssh-sync.service, pi5-touch-home-update-recover.service, pi5-touch-home-update-check.timer/.service, pi5-touch-home-speaker.service és pi5-touch-home-bt-reconnect.service"
+echo "  - pi5-touch-home-clock-guard.service, pi5-touch-home-display-dim.service, pi5-touch-home-ssh-sync.service, pi5-touch-home-update-recover.service, pi5-touch-home-update-check.timer/.service, pi5-touch-home-speaker.service és pi5-touch-home-bt-reconnect.service"
 echo "  - /etc/chromium.d/99-pi5-touch-home és /etc/chromium/policies/managed/pi5-touch-home.json"
 echo "  - SMB megosztás (/etc/samba/pi5-touch-home-share.conf, smb.conf include, smbd/nmbd/wsdd2 ki, tűzfalszabályok vissza, Samba-felhasználó: $U)"
 echo "  - SSH drop-in beállítás (/etc/ssh/sshd_config.d/10-pi5-touch-home.conf) és párosítási időzítő"
@@ -215,11 +215,13 @@ echo "==> Szolgáltatások és SMB eltávolítása"
 rm -f /etc/apt/apt.conf.d/99pi5-touch-home-display-manager
 systemctl disable --now pi5-touch-home-clock-guard.service 2>/dev/null || true
 systemctl disable pi5-touch-home-ssh-sync.service 2>/dev/null || true
+systemctl disable pi5-touch-home-display-dim.service 2>/dev/null || true
 systemctl disable pi5-touch-home-update-recover.service 2>/dev/null || true
 systemctl disable --now pi5-touch-home-update-check.timer 2>/dev/null || true
 systemctl disable --now pi5-touch-home-update-check.service 2>/dev/null || true
 rm -f /etc/systemd/system/pi5-touch-home-clock-guard.service \
       /etc/systemd/system/pi5-touch-home-ssh-sync.service \
+      /etc/systemd/system/pi5-touch-home-display-dim.service \
       /etc/systemd/system/pi5-touch-home-update-recover.service \
       /etc/systemd/system/pi5-touch-home-update-check.service \
       /etc/systemd/system/pi5-touch-home-update-check.timer \
@@ -236,6 +238,8 @@ rm -f /etc/systemd/user/pi5-touch-home-speaker.service \
       "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service" \
       /etc/systemd/user/pi5-touch-home-launcher.service
 systemctl daemon-reload
+# Csak az egységfájl törlése után: így a leállítása már nem halványítja el a kijelzőt
+systemctl stop pi5-touch-home-display-dim.service 2>/dev/null || true
 
 # SMB megosztás, WS-Discovery és Samba-felhasználó
 if [ -x "$APP/pi5-touch-home-root" ]; then

@@ -18,6 +18,10 @@
 - **Bezárás mentetlen munkával:** ha az app az X után kérdez (például „Menti a változtatásokat?”), a kérdés elöl marad. A Kezdőlap csak akkor jön, ha az app tényleg bezárult.
 - **Üres Appváltó:** az utolsó app bezárása után magától becsukódik.
 
+### Kijelző
+- **Elhalványul leállítás előtt:** a Kikapcsolás és az Újraindítás megerősítésekor a fényerő lassan 25%-ra megy, Mégse után visszaáll. Teljes fényerőnél az újraindítás elakadhatott, mert a kijelző és az SSD együtt túl sok áramot vett fel az USB-ről. A frissítés utáni és az SSH-ból indított újraindításnál is halványul.
+- **Indulás 50%-on:** bekapcsolás után a fényerő legfeljebb 50%, utána szabadon állítható.
+
 ---
 
 ## v0.6.0 – 2026-12-23

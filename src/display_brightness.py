@@ -33,6 +33,12 @@ MIN_HW_PCT = 5              # 0% csúszka = 5% kijelző-fényerő (soha nem telj
 MAX_HW_PCT = 100
 DDC_MIN_INTERVAL_S = 0.20   # legfeljebb 5 DDC-írás másodpercenként
 GAMMA_MIN_SCALE = 0.20      # 0%-nál is olvasható maradjon a kijelző
+# Teljes fényerőnél az USB-túláram miatt újraindításkor elveszhet az SSD, ezért a leállás és az indulás
+# halványabb kijelzővel megy (a csúszka szerinti értékek; a leállási szolgáltatás ugyanezt írja).
+SHUTDOWN_BRIGHTNESS = 25
+BOOT_BRIGHTNESS = 50
+DIM_STEPS = 4
+DIM_STEP_MS = 220           # a DDC_MIN_INTERVAL_S fölött, így egyik lépés sem marad ki
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
 ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
 _DDC_VCP_RE = re.compile(r"\bVCP\s+(?:0x)?10\s+C\s+(\d+)\s+(\d+)", re.IGNORECASE)
@@ -71,6 +77,17 @@ def hw_to_ui_pct(hw_pct):
     if v <= MIN_HW_PCT:
         return 0
     return clamp_brightness((v - MIN_HW_PCT) * 100.0 / (MAX_HW_PCT - MIN_HW_PCT))
+
+
+def ramp(start, end, steps=DIM_STEPS):
+    """Egyenletes lépések `start` után `end`-ig (az utolsó pontosan `end`); üres, ha nincs mit állítani."""
+    a, b = clamp_brightness(start), clamp_brightness(end)
+    out = []
+    for i in range(1, steps + 1):
+        v = b if i == steps else int(round(a + (b - a) * i / steps))
+        if v != (out[-1] if out else a):
+            out.append(v)
+    return out
 
 
 def parse_ddc_brightness(text):
@@ -401,6 +418,7 @@ class BrightnessController:
         self._bl_busy = False
         disp = self.settings.get("display") or {}
         self.brightness = clamp_brightness(disp.get("brightness", DEFAULT_BRIGHTNESS))
+        self.temporary = None       # ideiglenes fényerő: a kijelzőn érvényes, a beállításokba nem kerül
         if not defer_detect:
             self._detect_method()
             self._sanitize_unsupported(save=persist_reset)
@@ -504,14 +522,28 @@ class BrightnessController:
     def set_state(self, brightness=None, save=True):
         if brightness is not None and self.supports_brightness():
             self.brightness = clamp_brightness(brightness)
+            self.temporary = None
         if save:
             disp = self.settings.setdefault("display", {})
             disp["brightness"] = self.brightness if self.supports_brightness() else DEFAULT_BRIGHTNESS
             pth_settings.save(self.settings)
         self.apply()
 
+    def set_temporary(self, brightness):
+        """Ideiglenes fényerő mentés nélkül; None: vissza a beállított értékre."""
+        self.temporary = None if brightness is None else clamp_brightness(brightness)
+        self.apply()
+
+    def start(self, new_boot=False):
+        """A Kezdőlap indulása: rendszerindítás után legfeljebb BOOT_BRIGHTNESS, egyébként a mentett érték."""
+        if new_boot and self.supports_brightness() and self.brightness > BOOT_BRIGHTNESS:
+            self.set_state(brightness=BOOT_BRIGHTNESS)
+        else:
+            self.apply()
+
     def apply(self):
-        res = brightness_factors(self.brightness, self.method)
+        cur = self.brightness if self.temporary is None else self.temporary
+        res = brightness_factors(cur, self.method)
         if self.method == "backlight" and self.backlight_path:
             self._apply_backlight(res["hw_pct"])
         elif self.method == "ddc":
@@ -611,6 +643,55 @@ class BrightnessController:
                     self._ddc_busy = False
 
         threading.Thread(target=work, daemon=True).start()
+
+
+class ShutdownDim:
+    """Elhalványulás a leállítás megerősítésekor, és visszaállás, ha mégsem lesz belőle semmi.
+
+    `cover(on)`: a képen futó sötétítés; `timeout_add` és `source_remove`: a GLib megfelelői.
+    """
+
+    def __init__(self, get_ctl, cover, timeout_add, source_remove):
+        self._get_ctl = get_ctl
+        self._cover = cover
+        self._timeout_add = timeout_add
+        self._source_remove = source_remove
+        self._tid = 0
+        self.active = False
+
+    def dim(self, animate=True):
+        ctl = self._get_ctl()
+        if self.active or ctl is None or not ctl.supports_brightness() or ctl.brightness <= SHUTDOWN_BRIGHTNESS:
+            return
+        self.active = True
+        self._cover(True)
+        self._run(ctl, SHUTDOWN_BRIGHTNESS, animate)
+
+    def restore(self, animate=True):
+        if not self.active:
+            return
+        self.active = False
+        self._cover(False)
+        self._run(self._get_ctl(), None, animate)
+
+    def _run(self, ctl, target, animate):
+        """`target` None: vissza a beállított értékre."""
+        if self._tid:
+            self._source_remove(self._tid)
+            self._tid = 0
+        cur = ctl.brightness if ctl.temporary is None else ctl.temporary
+        steps = ramp(cur, ctl.brightness if target is None else target)[:-1] if animate else []
+        steps.append(target)
+
+        def step():
+            ctl.set_temporary(steps.pop(0))
+            if steps:
+                return True
+            self._tid = 0
+            return False
+
+        if step():
+            self._tid = self._timeout_add(DIM_STEP_MS, step)
 
 
 def restore_monitor(run_fn=None):

@@ -35,6 +35,7 @@ import android  # noqa: E402
 import close_question  # noqa: E402
 import design  # noqa: E402
 import display  # noqa: E402
+import display_brightness  # noqa: E402
 import event_log  # noqa: E402
 import fullscreen_watch  # noqa: E402
 import nav  # noqa: E402
@@ -1304,6 +1305,55 @@ def check_close_question(out_dir, sw, sh, dock_h):
             toplevels.close_window(w)
 
 
+def check_shutdown_dim(out_dir, sw, sh):
+    """A megerősítésre váró Újraindítás gombnál a monitor halványul, Mégse és a 4 mp lejárta után visszaáll.
+    A gombra mindig csak egyszer koppint: az újraindítás nem indul el."""
+    import touch_inject
+    if (sw, sh) != (1280, 720):
+        skip(f"[halvanyul] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    saved = (settings.load().get("display") or {}).get("brightness", 100)
+    before, low = display_brightness.read_ddc_brightness(), display_brightness.ui_to_hw_pct(25)
+    if before is None or before <= low:
+        skip(f"[halvanyul] a monitor fényereje nem olvasható, vagy eleve alacsony ({before})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[halvanyul] {e}")
+        return
+
+    def _menu_open(img):
+        r, g, b = img.getpixel((800, 324))[:3]
+        return r > g + 40 and r > b + 40
+
+    try:
+        _launcher_activate("home")
+        time.sleep(1.0)
+        for how in ("Mégse", "4 mp lejárta"):
+            touch.tap(1233, 31)
+            time.sleep(0.8)
+            if not check(_menu_open(grim_shot(out_dir, "halvanyul-0")), "[halvanyul] a bekapcsoló menü megnyílt"):
+                return
+            touch.tap(640, 324)
+            time.sleep(1.7)
+            got = display_brightness.read_ddc_brightness()
+            grim_shot(out_dir, "halvanyul-1")
+            check(got == low, f"[halvanyul] megerősítésre várva a monitor {before} → {got} (várt {low})")
+            if how == "Mégse":
+                touch.tap(640, 432)
+            else:
+                time.sleep(2.5)
+            time.sleep(1.7)
+            got = display_brightness.read_ddc_brightness()
+            check(got == before, f"[halvanyul] {how} után visszaáll ({got}, várt {before})")
+        now = (settings.load().get("display") or {}).get("brightness", 100)
+        check(now == saved, f"[halvanyul] a mentett fényerő nem változott ({saved} → {now})")
+    finally:
+        touch.tap(100, 200)     # a menü mellé: bezárja, ha nyitva maradt
+        touch.close()
+
+
 def check_apps_swipe_unblocked():
     """Ellenőrzi a valódi, elindult Launcher példányon, hogy alaphelyzetben az
     apps_swipe._is_blocked() False (még az embedded=True, visible=True ask_modal mellett is)."""
@@ -1391,6 +1441,8 @@ def run_smoke(out_dir=None, kb_only=False):
 
     _run_step("x-kerdes", lambda: check_close_question(out_dir, sw, sh, dock_h))
 
+    _run_step("halvanyul", lambda: check_shutdown_dim(out_dir, sw, sh))
+
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
 
@@ -1415,7 +1467,14 @@ def main(argv):
     ap.add_argument("--kb-only", action="store_true", help="Csak a billentyűzet tesztek futtatása")
     ap.add_argument("--close-open", action="store_true",
                     help="A most nyitott appokat bezárhatja (enélkül ilyenkor el sem indul)")
+    ap.add_argument("--dim-only", action="store_true",
+                    help="Csak a leállítás előtti elhalványulás (a nyitott appokat nem zárja be)")
     args = ap.parse_args(argv[1:])
+    if args.dim_only:
+        if args.out:
+            os.makedirs(args.out, exist_ok=True)
+        _run_step("halvanyul", lambda: check_shutdown_dim(args.out, *android.window_dimensions()[:2]))
+        return _print_summary()
     opened = open_app_windows()
     if opened and not args.close_open:
         print(f"Nyitott appok: {[w.get('app_id') for w in opened]}. A teszt bezárná ezeket; "

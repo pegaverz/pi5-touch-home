@@ -3928,6 +3928,19 @@ backlight)
     [ "$OK_BL" = 1 ] || { echo "nincs írható háttérvilágítás (/sys/class/backlight)" >&2; exit 2; }
     echo "ok $PCT_BL"
     ;;
+display-dim)
+    # Leálláskor (pi5-touch-home-display-dim.service): a monitor a csúszka 25%-ára halványul, mert teljes
+    # fényerőnél az USB-túláram miatt újraindításkor elveszhet az SSD. Ha nem válaszol, csendben kilép;
+    # a két lekérdezés együtt legfeljebb 2,5 mp.
+    [ "$#" -eq 1 ] || { echo "használat: pi5-touch-home-root display-dim" >&2; exit 64; }
+    DIM_HW=29    # display_brightness.ui_to_hw_pct(25)
+    DIM_CUR="$(LC_ALL=C timeout -k 0.2 1 ddcutil getvcp 10 --brief 2>/dev/null |
+        awk '$1 == "VCP" && $2 == "10" && $5 > 0 { printf "%d", $4 * 100 / $5 + 0.5; exit }' || true)"
+    if [ -z "$DIM_CUR" ] || [ "$DIM_CUR" -gt "$DIM_HW" ]; then
+        LC_ALL=C timeout -k 0.2 1.1 ddcutil setvcp 10 "$DIM_HW" >/dev/null 2>&1 || true
+    fi
+    exit 0
+    ;;
 waydroid-crashes)
     [ "$#" -eq 1 ] || exit 64
     ST_CR="$(android_lxc_state)"
@@ -3962,7 +3975,7 @@ dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFo
     exit 0
     ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | display-dim | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

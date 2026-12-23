@@ -12,6 +12,11 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import android as pth_android  # noqa: E402
 import ds as pth_ds  # noqa: E402
 
+try:
+    import display_brightness as pth_brightness  # noqa: E402
+except Exception:  # noqa: BLE001  # a kikapcsoló menü fényerő-állítás nélkül is működjön
+    pth_brightness = None
+
 # Tiszta, vastag vonalú SVG bekapcsoló ikon (a téma előtérszínével színezve)
 POWER_SVG_TEMPLATE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
   <path d="M24 6v16" fill="none" stroke="{color}" stroke-width="4.4" stroke-linecap="round"/>
@@ -48,6 +53,10 @@ def make_power_icon(color, size_px):
     return img
 
 
+# Ha a megerősített leállítás ennyi idő után sem történt meg, a fényerő visszaáll
+SHUTDOWN_FAILED_S = 30
+
+
 class PowerMenu:
     """Launcheren belüli (overlay) felugró menü a kikapcsoláshoz és módváltáshoz.
 
@@ -62,6 +71,14 @@ class PowerMenu:
         self._arm_timers = {}
         self._android_state = "stopped"
         self._check_inflight = False
+        self._animations = True
+        self._failed_tid = 0
+        # Az egész képet (a menüt is) sötétítő réteg; az érintést átengedi
+        self.dim_cover = Gtk.Box(hexpand=True, vexpand=True, can_target=False, css_classes=["ds-dim-cover"])
+        self.dimmer = pth_brightness and pth_brightness.ShutdownDim(
+            lambda: getattr(self.app, "brightness_ctl", None),
+            lambda on: pth_ds.set_class(self.dim_cover, "is-on", on),
+            GLib.timeout_add, GLib.source_remove)
         self._build()
 
     def _build(self):
@@ -97,7 +114,16 @@ class PowerMenu:
         self.modal.set_theme(ds_theme)
 
     def set_animations(self, on):
+        self._animations = bool(on)
         self.modal.set_animations(on)
+        pth_ds.set_class(self.dim_cover, "no-anim", not on)
+
+    def _undim(self):
+        if self._failed_tid:
+            GLib.source_remove(self._failed_tid)
+            self._failed_tid = 0
+        if self.dimmer:
+            self.dimmer.restore(self._animations)
 
     def _reset_armed(self):
         for tid in list(self._arm_timers.values()):
@@ -137,6 +163,7 @@ class PowerMenu:
 
     def show(self):
         self._reset_armed()
+        self._undim()
         self.modal.set_theme(self.app.current_ds_theme())
         timer_running = bool(getattr(self.app, "timer_end", None))
         title = "Kikapcsolás"
@@ -172,8 +199,10 @@ class PowerMenu:
                 GLib.idle_add(apply)
         threading.Thread(target=check_android, daemon=True).start()
 
-    def hide(self, immediate=False):
+    def hide(self, immediate=False, keep_dim=False):
         self._reset_armed()
+        if not keep_dim:
+            self._undim()
         self.visible = False
         self.modal.close(immediate=immediate)
 
@@ -189,16 +218,26 @@ class PowerMenu:
             self._reset_armed()
             self._armed[key] = True
             pth_ds.set_button_text(self.buttons[key][0], f"{base_text} – biztos? Koppints újra")
+            if self.dimmer:
+                self.dimmer.dim(self._animations)
 
             def disarm(k=key, t=base_text):
                 self._arm_timers.pop(k, None)
                 if self._armed.pop(k, False):
                     pth_ds.set_button_text(self.buttons[k][0], t)
+                    self._undim()
                 return False
 
             self._arm_timers[key] = GLib.timeout_add_seconds(4, disarm)
             return
-        self.hide()
+        self.hide(keep_dim=confirm)
+        if confirm:
+            def failed():
+                self._failed_tid = 0
+                self._undim()
+                return False
+
+            self._failed_tid = GLib.timeout_add_seconds(SHUTDOWN_FAILED_S, failed)
         cb()
 
     def _do_poweroff(self):
