@@ -507,8 +507,11 @@ def check_keyboard_home(out_dir, win, sw, sh, dock_h, bar_h):
             act()
             _check_home("kb-kezdolap", f"nyitott billentyűzetnél {name}", 2.0)
             check(opened and _osk_shown() is False, f"[kb-kezdolap] {name} után a billentyűzet csukva")
-            covers = [r.get("d") or {} for r in _events_since(t0 - 0.1) if r.get("ev") == "exit_cover"]
-            check(bool(covers) and all(c.get("pic") for c in covers), f"[kb-kezdolap] {name}: nem villan be az app ikonja")
+            evs = _events_since(t0 - 0.1)
+            live = [r for r in evs if r.get("ev") == "live_home" and (r.get("d") or {}).get("act") in ("home", "press")]
+            other = [r.get("ev") for r in evs if r.get("ev") in ("exit_cover", "live_error", "live_timeout", "live_skip")]
+            check(len(live) == 1 and not other,
+                  f"[kb-kezdolap] {name}: az app élő képe megy a Kezdőlapra, az ikonja nem villan be ({len(live)}, {other})")
             toplevels.activate_window(_now())
             time.sleep(1.2)
             sz = _size()
@@ -1117,7 +1120,7 @@ def check_touch_nav(out_dir, sw, sh, dock_h, bar_h):
 
 
 def check_bar_swipe(sw, sh, dock_h):
-    """Az alsó sáv mind a hat gombjáról indított felhúzás csak a Kezdőlapra visz, a gomb nem sül el; a koppintás él."""
+    """Az alsó sáv minden gombjáról indított felhúzás csak a Kezdőlapra visz, a gomb nem sül el; a koppintás él."""
     import touch_inject
     if (sw, sh) != (1280, 720):
         skip(f"[bar-swipe] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
@@ -1127,10 +1130,13 @@ def check_bar_swipe(sw, sh, dock_h):
     except OSError as e:
         skip(f"[bar-swipe] {e}")
         return
-    align = design.nav_align_mode(settings.load())
+    cfg = settings.load()
+    align, has_x = design.nav_align_mode(cfg), design.bar_close_on(cfg)
     xs = {"left": (47, 125, 203, 1077, 1155, 1233), "right": (1077, 1155, 1233, 203, 125, 47)}.get(
         align, (562, 640, 718, 1077, 1155, 1233))
     pos = dict(zip(("Vissza", "Kezdőlap", "Appváltó", "X", "billentyűzet", "Gyorsbeállítások"), xs, strict=True))
+    if not has_x:
+        del pos["X"]
     y, app = sh - dock_h // 2, "org.gnome.Calculator"
 
     def _win():
@@ -1166,18 +1172,23 @@ def check_bar_swipe(sw, sh, dock_h):
                       f"(ablak={'nincs' if w is None else 'lerakva' if w.get('minimized') else 'elöl'})")
         clicks = [(r.get("d") or {}).get("btn") for r in _events_since(t_all, "bar") if r.get("ev") == "click"]
         check(not clicks, f"[bar-swipe] a felhúzások egyetlen gombot sem sütöttek el ({clicks})")
-        # Koppintás kis remegéssel: a gomb működik, és nem késik érezhetően
+        # Koppintás kis remegéssel: a gomb működik, és nem késik érezhetően (az X alapból nincs kint)
+        name, does = ("X", "az app bezárul") if has_x else ("Kezdőlap", "az app lerakva")
+
+        def _done():
+            w = _win()
+            return w is None if has_x else w is not None and bool(w.get("minimized"))
         _front()
         t0 = time.monotonic()
-        touch.down(pos["X"], y)
+        touch.down(pos[name], y)
         time.sleep(0.05)
-        touch.move(pos["X"] + 8, y - 8)
+        touch.move(pos[name] + 8, y - 8)
         time.sleep(0.05)
         touch.up()
-        while _win() is not None and time.monotonic() - t0 < 3.0:
+        while not _done() and time.monotonic() - t0 < 3.0:
             time.sleep(0.01)
         took = time.monotonic() - t0
-        check(_win() is None and took < 0.6, f"[bar-swipe] remegő koppintás az X-en: az app bezárul ({took * 1000:.0f} ms)")
+        check(_done() and took < 0.6, f"[bar-swipe] remegő koppintás ({name}): {does} ({took * 1000:.0f} ms)")
     finally:
         touch.close()
         if _win() is not None:
@@ -1670,8 +1681,9 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None):
         w = next((w for w in toplevels.list_windows() if w.get("active") and not w.get("minimized")), None)
         return str((w or {}).get("app_id") or "")
 
-    def _home_and_back(step, frag, still=True):
-        """Az elöl lévő app: Kezdőlap gomb, majd a csempéjére koppintva újra elő. Visszaadja a csempe helyét."""
+    def _home_and_back(step, frag, still=True, tiled=True):
+        """Az elöl lévő app: Kezdőlap gomb, majd a csempéjére koppintva újra elő. Visszaadja a csempe helyét.
+        `tiled`: van-e csempéje a Kezdőlapon; enélkül csak a kimenet nézhető."""
         before = grim_shot(None, "kezdogomb").convert("RGB")
         t0 = time.time()
         shots = _record(lambda: touch.tap(home_x, y), 1.1)
@@ -1683,7 +1695,7 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None):
               f"[kezdogomb] {step}: a Kezdőlap gomb élő képpel, {ms} ms múlva indul ({got}, {errs})")
         late = [round(t, 2) for t, im in shots if t > live_home.PRESS_S + 0.25 and _pixels_same(home, im, page_box)[1] < 0.97]
         check(not late and frag not in _front(), f"[kezdogomb] {step}: a Kezdőlap jött, villanás nélkül {late}")
-        if not check(bool(tile), f"[kezdogomb] {step}: az appnak van csempéje"):
+        if not check(bool(tile) == tiled, f"[kezdogomb] {step}: a csempéje {'megvan' if tiled else 'nincs kint'} ({tile})") or not tile:
             return None
         time.sleep(0.8)
         t0 = time.time()
@@ -1760,7 +1772,8 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None):
                     skip("[kezdogomb] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
             android.close_app(yt, keep_hidden=True)
         if _want("szoveg") and _open(["gnome-text-editor", "--new-window"], "texteditor"):
-            _home_and_back("szoveg", "TextEditor")
+            tiles = [t for t in cfg.get("tiles", []) if t.get("enabled", True)]
+            _home_and_back("szoveg", "TextEditor", tiled=any("texteditor" in str(t.get("desktop_id")).lower() for t in tiles))
             toplevels.close_window(opened.pop())
             time.sleep(1.0)
         if any(map(_want, ("chromium", "gyors", "panel"))):
