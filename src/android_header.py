@@ -544,7 +544,7 @@ class AndroidHeader:
         def work():
             try:
                 if rt_pkg and pth_android.valid_package(rt_pkg):
-                    pth_android.close_app(rt_pkg, keep_hidden=True)
+                    pth_android.close_app(rt_pkg, keep_hidden=True, wait=False)
                 else:
                     pth_android.close_active()
             except Exception as e:

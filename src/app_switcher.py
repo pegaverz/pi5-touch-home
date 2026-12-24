@@ -1457,11 +1457,11 @@ class AppSwitcher:
             for e in entries:
                 pkg = str(e.get("android_pkg") or "").strip()
                 if pkg:
-                    pth_android.close_app(pkg, keep_hidden=True)
+                    pth_android.close_app(pkg, keep_hidden=True, wait=False)
                 else:
                     pth_toplevels.close_window(e)
             if loading is not None and loading.get("android_pkg"):
-                pth_android.close_app(str(loading["android_pkg"]), keep_hidden=True)
+                pth_android.close_app(str(loading["android_pkg"]), keep_hidden=True, wait=False)
             time.sleep(0.2)
             self._finish_closing(gen, cfg_snap, [w for e in entries for w in entry_windows(e)])
 
@@ -1668,7 +1668,7 @@ class AppSwitcher:
         def work():
             pkg = str(entry.get("android_pkg") or "").strip()
             if pkg:
-                pth_android.close_app(pkg, keep_hidden=True)
+                pth_android.close_app(pkg, keep_hidden=True, wait=False)
             elif entry.get("id") is not None or not entry.get("synthetic_loading"):
                 pth_toplevels.close_window(entry)
             rem_s = min_wait_s - (time.monotonic() - t0)

@@ -12,6 +12,7 @@ try:
 except ImportError:
     fcntl = None
 import io
+import itertools
 import json
 import os
 try:
@@ -52,6 +53,13 @@ TUNE_TIMEOUT = 75
 ROOT_LXC_TIMEOUT = 50
 _LAST_CLOSE_TS = 0.0
 _RECENT_CLOSE_RETRY_WINDOW_S = 4.0
+
+# Bezárás és megnyitás versenye (a Kezdőlap folyamatán belül): mindig a később kért megnyitás nyer
+_OPENS = itertools.count(1)
+_OPENED = {"": 0}               # csomag -> a legutóbbi megnyitás sorszáma; "" = bármelyik app
+_CLOSE_LOCK = threading.Lock()  # egyszerre egy bezárás: az alvó Androidot csak az első ébreszti
+_closing_pkg = ""
+WAKE_CLOSE_MAINT_S = 5.0        # bezárásért ébresztve a karbantartás várjon: a többi bezárás elől fogná a zárat
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
 # A Play Áruház, Google Play szolgáltatások (gms, gsf), WebView, Beállítások és Fájlok megmarad.
@@ -1432,7 +1440,15 @@ def top_android_package():
     return val[-1].strip() if val else "none"
 
 
-def close_app(pkg, home_dir=None, keep_hidden=True):
+def note_opening(pkg):
+    """A megnyitás ELSŐ lépése: a korábban kért, még hátralévő bezárás kimarad, a már futót megvárja."""
+    _OPENED[""] = _OPENED[pkg] = next(_OPENS)
+    if _closing_pkg == pkg:
+        with _CLOSE_LOCK:
+            pass
+
+
+def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
     """Bezár egy konkrét Android alkalmazást (csak azt az egyet, a többi futva marad).
 
     `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
@@ -1443,10 +1459,15 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     az utolsó app leállásakor a Waydroid maga zárja be a felületet. Ha más app nyitva marad, a
     Waydroid ott hagyja a leállított app halott ablakát (lerakva): azt az app újranyitásakor a
     fullscreen_watch.py zárja be. Itt nem lehet, mert attól a másik app ablaka jönne elő.
+
+    Alvó Androidnál az ablak azonnal lekerül, aztán az Android felébred, bezárja az appot, és az
+    alvásfigyelő a szokásos tétlenség után altatja vissza. `wait=False`: ezt a hívó nem várja meg.
+    Álló Android bezárásért nem indul el.
     """
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
         return False
+    opened = (_OPENED.get(pkg, 0), _OPENED[""])
     try:
         import window_thumbs as pth_thumbs
         pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
@@ -1456,39 +1477,75 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
-    if _fast_container_state() != "running":
+    st = _fast_container_state()
+    if st == "frozen":
+        _minimize_android(pkg)
+        if not wait:
+            threading.Thread(target=_close_running, args=(pkg, opened, rem, keep_hidden, home_dir), daemon=True).start()
+            return True
+    elif st != "running":
         return True
-    global _LAST_CLOSE_TS
-    _LAST_CLOSE_TS = time.monotonic()
-    rc, _, _ = _run(
-        ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
-        timeout=ROOT_LXC_TIMEOUT,
-    )
-    if rem:
-        if keep_hidden:
-            try:
-                import toplevels as pth_toplevels
-                pth_toplevels.minimize_android_windows()
-            except Exception as e:
-                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
+    return _close_running(pkg, opened, rem, keep_hidden, home_dir)
+
+
+def _minimize_android(pkg=None):
+    """Lerakja a csomag (vagy minden Android-app) ablakát; a kompozitor végzi, így alvó Androidnál is megy."""
+    try:
+        import toplevels as pth_toplevels
+        if pkg is None:
+            pth_toplevels.minimize_android_windows()
         else:
+            pth_toplevels.minimize_matching_windows(
+                lambda h: str(h.get("app_id") or "").strip().lower() in ("waydroid", f"waydroid.{pkg}".lower()))
+    except Exception as e:
+        pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
+
+
+def _close_running(pkg, opened, rem, keep_hidden, home_dir=None):
+    """A bezárás Androidot igénylő része; `opened`: a megnyitások állása a bezárás kérésekor."""
+    global _LAST_CLOSE_TS, _closing_pkg
+    woke = False
+    with _CLOSE_LOCK:
+        _closing_pkg = pkg
+        try:
+            if _fast_container_state() == "frozen":
+                woke = unfreeze()
+                pth_event_log.log_event("android", "wake_to_close", "android", ok=woke, pkg=pkg)
+                if not woke:
+                    return False
+            if _OPENED.get(pkg, 0) != opened[0]:
+                pth_event_log.log_event("app", "close_skipped", "android", kind="android", pkg=pkg, reason="reopened")
+                return True
+            _LAST_CLOSE_TS = time.monotonic()
+            rc, _, _ = _run(
+                ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
+                timeout=ROOT_LXC_TIMEOUT,
+            )
+        finally:
+            _closing_pkg = ""
+            if woke:
+                _spawn_wake_maintenance(delay_s=WAKE_CLOSE_MAINT_S)
+
+    def _replaced():
+        return _OPENED[""] != opened[1]     # közben Android-app nyílt: az ablaka nem kerülhet le
+
+    if rem:
+        if not keep_hidden:
             mode, cw, ch = app_window_geometry(rem[0], home_dir=home_dir)
             _run(
                 ["sudo", "-n", ROOT_HELPER, "android-window", "launch-keep", rem[0], mode, str(cw), str(ch)],
                 timeout=ROOT_LXC_TIMEOUT,
             )
+        elif not _replaced():
+            _minimize_android()
     else:
         # Utolsó appnál megvárjuk, amíg a Waydroid maga szünteti meg a Wayland felületet (~0,5 mp)
         for _ in range(16):
-            if not waydroid_window_ids():
+            if not waydroid_window_ids() or _replaced():
                 break
             time.sleep(0.05)
-        if waydroid_window_ids():
-            try:
-                import toplevels as pth_toplevels
-                pth_toplevels.minimize_android_windows()
-            except Exception as e:
-                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
+        if waydroid_window_ids() and not _replaced():
+            _minimize_android()
     return rc == 0
 
 
@@ -1511,7 +1568,8 @@ def close_active(home_dir=None):
     clear_runtime_state(home_dir)
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
-    if detailed_status() != "running":
+    st = detailed_status()
+    if st != "running" and not (st == "frozen" and unfreeze()):
         return True
     target = pkg if _valid_pkg(pkg) and pkg != "Waydroid" else "Waydroid"
     rc, _, _ = _run(
@@ -1692,13 +1750,14 @@ def _clear_session_tuned(home_dir=None):
         pass
 
 
-def _spawn_wake_maintenance():
+def _spawn_wake_maintenance(delay_s=0.0):
     """Ébredés utáni háttér-karbantartás (hálózat, sötét mód, hangerő) blokkolás nélkül."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return
 
     def _work():
         try:
+            time.sleep(delay_s)
             heal_network()
             sync_night_mode()
             sync_media_volume()
@@ -1757,6 +1816,7 @@ def activate_existing_window(pkg, wins=None, home_dir=None):
     Fagyasztott konténernél előbb felébreszti (~77 ms) és háttérben ellenőrzi a hálózatot.
     Visszaadja, hogy talált és aktivált-e meglévő ablakot.
     """
+    note_opening(str(pkg or "").strip())
     win = find_existing_window(pkg, wins=wins, home_dir=home_dir)
     if not win:
         return False

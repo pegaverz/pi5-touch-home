@@ -1680,7 +1680,7 @@ class NavigationController:
             if app_key.startswith("android:"):
                 pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
                 if pth_android.valid_package(pkg):
-                    pth_android.close_app(pkg, keep_hidden=True)
+                    pth_android.close_app(pkg, keep_hidden=True, wait=False)
                 else:
                     pth_android.close_active()
             elif w_fg is not None:
