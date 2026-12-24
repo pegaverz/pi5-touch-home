@@ -786,6 +786,13 @@ class NavigationController:
             return True
         return False
 
+    def _close_quick_settings(self):
+        """A sáv gombja előbb a nyitott Gyorsbeállításokat zárja be, és csak utána teszi a dolgát."""
+        qs = getattr(self.app, "quick_settings", None)
+        if qs is not None and qs.is_visible():
+            qs.close(immediate=True)
+            self.state.close_overlay("quick_settings")
+
     # ---- nyilvános hívási pontok ----
     def _capture_fg_thumb(self, wins=None, sync=False, allow_screen=True):
         if os.environ.get("PTH_TEST"):
@@ -1151,6 +1158,7 @@ class NavigationController:
             if live.busy():
                 return
             live.abort()
+        self._close_quick_settings()
         if self.is_first_run():
             self.state._log("home_blocked", reason=reason, page="first_run")
             return
@@ -1573,6 +1581,7 @@ class NavigationController:
         return (app_place(k, app_id=aid, package=pkg) if k else None), w
 
     def close_active(self, source="ui"):
+        self._close_quick_settings()
         self._cancel_android_splash(reason=f"close:{source}", suppress_mode="close")
         self._pending_launch = None
         self._seen_active_window = False

@@ -1435,6 +1435,21 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
     }
 
 
+def bar_tap_empty(x, width, ui_scale, nav_align="left", bar_close=False):
+    """Igaz, ha a sávon az `x` képpont egyik gombhoz sem tartozik; a gombok közti keskeny rés a gomboké.
+    A méretek a `build_waybar_css` szerint."""
+    f = dp_factor(ui_scale)
+    edge, gap, btn, border = (max(1, int(v * f + 0.5)) for v in (12, 4, SIZE["wb_btn_min_w"], 1))
+    step = btn + 2 * border + 2 * gap
+    conf = build_waybar_config(ui_scale, nav_align, bar_close=bar_close)
+    n_left, n_center, n_right = (len(conf[f"modules-{k}"]) for k in ("left", "center", "right"))
+    if n_left and x < edge + n_left * step:
+        return False
+    if n_right and x >= width - edge - n_right * step:
+        return False
+    return not (n_center and abs(x - width / 2) <= n_center * step / 2)
+
+
 def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons", nav_align="left"):
     """A téma-, kiemelőszín- és elrendezéskövető waybar CSS előállítása az adott UI_SCALE-hez."""
     tname = "light" if theme_name == "light" else "dark"

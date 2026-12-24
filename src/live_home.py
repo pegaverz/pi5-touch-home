@@ -303,6 +303,7 @@ class LiveHome:
         self._gen = 0
         self._full = False
         self._size = (0, 0)
+        self._tap = None        # a sávra letett, még el nem húzott ujj helye
         self._tick = self._timeout = 0
         self._reset()
         self._build()
@@ -423,6 +424,7 @@ class LiveHome:
         return why
 
     def _down(self, x, y, _at):
+        self._tap = (x, y)
         if self.state in ("fly", "back"):
             return
         self.abort()
@@ -483,6 +485,8 @@ class LiveHome:
         return False
 
     def _move(self, x, y, at):
+        if self._tap is not None and math.dist(self._tap, (x, y)) > pth_bar_touch.MOVE_LIMIT:
+            self._tap = None
         if self.state not in ("armed", "drag"):
             return
         if self._first is None:
@@ -499,6 +503,9 @@ class LiveHome:
             self._show()
 
     def _up(self, x, y, _at):
+        tap, self._tap = self._tap, None
+        if tap is not None:
+            self.app.on_bar_tap(*tap)
         if self.state != "drag":
             self.abort()
             return
@@ -516,6 +523,7 @@ class LiveHome:
 
     def _lost(self):
         """Második ujj vagy elveszett érintés: ebből nem lesz Kezdőlap."""
+        self._tap = None
         if self.state == "drag":
             self._go_back()
         elif self.state == "armed":

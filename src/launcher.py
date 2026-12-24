@@ -3421,6 +3421,19 @@ class Launcher(Gtk.Application):
             else:
                 self.app_switcher.toggle()
 
+    def on_bar_tap(self, x, y):
+        """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat zárja be.
+        A gombok maguk zárják, a dolguk előtt."""
+        qs = getattr(self, "quick_settings", None)
+        if qs is None or not qs.is_visible():
+            return
+        w, h = self._current_monitor_size()
+        k = h / 720.0
+        has_x = pth_design.bar_close_on(SETTINGS) and pth_toplevels.has_visible_app_window(self.nav._current_windows())
+        if (y * k >= h - pth_ds.dp(pth_design.SIZE["wb_height"])
+                and pth_design.bar_tap_empty(x * k, w, UI_SCALE, self.current_nav_align(), has_x)):
+            qs.close()
+
     def _open_quick_settings(self):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
             self.app_switcher.close()
