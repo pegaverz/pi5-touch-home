@@ -1609,6 +1609,201 @@ def check_live_home(out_dir, sw, sh, only=None):
         _launcher_activate("home")
 
 
+def check_home_button(out_dir, sw, sh, dock_h, only=None):
+    """A Kezdőlap gomb és az újranyitás élő képe, valamint a Gyorsbeállítások a sáv gombjainál, valódi érintéssel.
+    `only`: csak ezek a lépések (youtube, teljes, chromium, szoveg, gyors, panel). Az app csempéje kell hozzá."""
+    import threading
+
+    import live_home
+    import touch_inject
+    from PIL import Image
+    if (sw, sh) != (1280, 720):
+        skip(f"[kezdogomb] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[kezdogomb] {e}")
+        return
+    cfg = settings.load()
+    align = design.nav_align_mode(cfg)
+    back_x, home_x = {"left": (47, 125), "right": (1077, 1155)}.get(align, (562, 640))
+    kb_x, quick_x = (125, 47) if align == "right" else (1155, 1233)
+    y, page_box = sh - dock_h // 2, (0, 60, sw, sh - dock_h - 4)
+    yt = "com.google.android.youtube"
+
+    def _want(step):
+        return not only or step in only
+
+    def _record(act, tail):
+        """Képernyőképek `act` alatt és után: [(mp az elengedéstől, kép)]."""
+        grabber = live_home.Grabber(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
+        raw, stop = [], threading.Event()
+
+        def _loop():
+            while not stop.is_set():
+                raw.append((time.monotonic(), grabber.grab(sw, sh)))
+        th = threading.Thread(target=_loop, daemon=True)
+        th.start()
+        act()
+        up = time.monotonic()
+        time.sleep(tail)
+        stop.set()
+        th.join(2.0)
+        grabber.close()
+        return [(t - up, Image.frombuffer("RGB", (w, h), data, "raw", "BGRX" if fmt[0] == "B" else "RGBX", stride, 1).convert("RGB"))
+                for t, (data, w, h, stride, fmt) in raw]
+
+    def _save(step, shots):
+        for t, im in shots:
+            if out_dir and -0.05 < t < 0.9:
+                im.save(os.path.join(out_dir, f"kezdogomb-{step}-{int(t * 1000):+05d}.png"))
+
+    def _live(t0, act):
+        evs = _events_since(t0)
+        bad_evs = [e.get("ev") for e in evs if e.get("ev") in ("exit_cover", "live_error", "live_timeout", "live_skip")]
+        got = [e.get("d") or {} for e in evs if e.get("ev") == "live_home" and (e.get("d") or {}).get("act") == act]
+        return got, bad_evs
+
+    def _front():
+        w = next((w for w in toplevels.list_windows() if w.get("active") and not w.get("minimized")), None)
+        return str((w or {}).get("app_id") or "")
+
+    def _home_and_back(step, frag, still=True):
+        """Az elöl lévő app: Kezdőlap gomb, majd a csempéjére koppintva újra elő. Visszaadja a csempe helyét."""
+        before = grim_shot(None, "kezdogomb").convert("RGB")
+        t0 = time.time()
+        shots = _record(lambda: touch.tap(home_x, y), 1.1)
+        _save(f"{step}-ki", shots)
+        home = shots[-1][1]
+        got, errs = _live(t0, "press")
+        ms, tile = (got[0].get("ms"), got[0].get("tile")) if got else (None, None)
+        check(len(got) == 1 and not errs and ms is not None and ms <= 100,
+              f"[kezdogomb] {step}: a Kezdőlap gomb élő képpel, {ms} ms múlva indul ({got}, {errs})")
+        late = [round(t, 2) for t, im in shots if t > live_home.PRESS_S + 0.25 and _pixels_same(home, im, page_box)[1] < 0.97]
+        check(not late and frag not in _front(), f"[kezdogomb] {step}: a Kezdőlap jött, villanás nélkül {late}")
+        if not check(bool(tile), f"[kezdogomb] {step}: az appnak van csempéje"):
+            return None
+        time.sleep(0.8)
+        t0 = time.time()
+        shots = _record(lambda: touch.tap(*tile), 1.6)
+        _save(f"{step}-be", shots)
+        got, errs = _live(t0, "open")
+        check(len(got) == 1 and not errs and frag in _front(), f"[kezdogomb] {step}: újranyitva a csempéjéből nő ki ({got}, {errs}, {_front()})")
+        sames = [(t, _pixels_same(home, im, page_box)[1]) for t, im in shots]
+        began = next((t for t, s in sames if t > 0 and s < 0.9), None)
+        check(began is not None and not [t for t, s in sames if t > began and s > 0.97],
+              f"[kezdogomb] {step}: a Kezdőlap nem villan vissza (indulás: {began and round(began, 3)} s)")
+        if still:
+            full = [(t, _pixels_same(before, im, page_box)[1]) for t, im in shots]
+            done = next((t for t, s in full if s > 0.97), None)
+            check(done is not None and done > live_home.OPEN_S * 0.6 and not [t for t, s in full if t > done + 0.02 and s < 0.95],
+                  f"[kezdogomb] {step}: az app a mozgás végén van kint, villanás nélkül ({done and round(done, 3)} s)")
+        return tile
+
+    def _open(cmd, frag):
+        old = {w.get("identifier") for w in toplevels.list_windows()}
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(60):
+            time.sleep(0.25)
+            win = next((w for w in toplevels.list_windows()
+                        if w.get("identifier") not in old and frag in str(w.get("app_id")).lower()), None)
+            if win is not None:
+                time.sleep(2.5)
+                _osk_set(False)
+                time.sleep(0.8)
+                opened.append(win)
+                return win
+        check(False, f"[kezdogomb] {frag} elindult")
+        return None
+
+    def _qs():
+        return bool(waybar_nav.read_launcher_state().get("qs_open"))
+
+    def _panel(name, x, want):
+        """A Gyorsbeállítások megnyitása a gombjával, majd koppintás a sáv `x` helyére."""
+        touch.tap(quick_x, y)
+        time.sleep(0.9)
+        ok = _qs()
+        touch.tap(x, y)
+        time.sleep(1.3)
+        check(ok and not _qs() and want(), f"[kezdogomb] Gyorsbeállítások + {name} (nyitva: {ok}, utána: {_qs()}, elöl: {_front()})")
+
+    opened, tile = [], None
+    try:
+        if (_want("youtube") or _want("teljes")) and not _is_android_app_installed(yt):
+            skip("[kezdogomb] YouTube nincs telepítve")
+        elif _want("youtube") or _want("teljes"):
+            open_from_launcher("kezdogomb", yt, "YouTube", max_s=14.0)
+            time.sleep(3.0)
+            if _want("youtube"):
+                _home_and_back("youtube", "youtube", still=False)
+            if _want("teljes"):
+                if _fullscreen_video(touch):
+                    time.sleep(1.0)
+                    t0 = time.time()
+                    shots = _record(lambda: _launcher_activate("home"), 1.2)
+                    _save("teljes-ki", shots)
+                    got, errs = _live(t0, "press")
+                    check(len(got) == 1 and got[0].get("full") and not errs and "youtube" not in _front(),
+                          f"[kezdogomb] teljes képernyőről élő képpel a Kezdőlapra ({got}, {errs})")
+                    if got and got[0].get("tile"):
+                        time.sleep(1.5)
+                        t0 = time.time()
+                        shots = _record(lambda: touch.tap(*got[0]["tile"]), 1.6)
+                        _save("teljes-be", shots)
+                        opens, errs = _live(t0, "open")
+                        check(len(opens) == 1 and not errs and "youtube" in _front(),
+                              f"[kezdogomb] a teljes képernyőről lerakott YouTube a csempéjéből nő ki ({opens}, {errs})")
+                else:
+                    skip("[kezdogomb] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
+            android.close_app(yt, keep_hidden=True)
+        if _want("szoveg") and _open(["gnome-text-editor", "--new-window"], "texteditor"):
+            _home_and_back("szoveg", "TextEditor")
+            toplevels.close_window(opened.pop())
+            time.sleep(1.0)
+        if any(map(_want, ("chromium", "gyors", "panel"))):
+            if not _open(["chromium", "--ozone-platform=wayland", "--new-window",
+                          "data:text/html,<body style='background:%23405060'>"], "chrom"):
+                return
+            tile = _home_and_back("chromium", "chrom")
+        if _want("gyors") and tile:
+            touch.tap(home_x, y)
+            time.sleep(1.2)
+            home, t0 = grim_shot(None, "kezdogomb").convert("RGB"), time.time()
+            for i in range(10):
+                touch.tap(*tile)
+                time.sleep(0.12 + 0.05 * i)
+                touch.tap(home_x, y)
+                time.sleep(0.12 + 0.05 * (9 - i))
+            time.sleep(1.5)
+            _got, errs = _live(t0, "press")
+            same = _pixels_same(home, grim_shot(out_dir, "kezdogomb-gyors").convert("RGB"), page_box)[1]
+            check(same > 0.97 and "chrom" not in _front() and "live_error" not in errs and "live_timeout" not in errs,
+                  f"[kezdogomb] 10 gyors nyitás és Kezdőlap után tiszta Kezdőlap ({same:.3f}, {errs}, {_front()})")
+            touch.tap(*tile)
+            time.sleep(1.5)
+            check("chrom" in _front(), "[kezdogomb] utána az app rendesen előjön")
+        if _want("panel"):
+            app = {w["identifier"] for w in opened}
+
+            def _app_up():
+                return any(w.get("identifier") in app and not w.get("minimized") for w in toplevels.list_windows())
+            _panel("Vissza: csak a panel zárul", back_x, lambda: _app_up() and not _osk_shown())
+            _panel("Gyorsbeállítások gomb", quick_x, lambda: _app_up() and not _osk_shown())
+            _panel("a sáv üres része", 300 if align != "left" else 640, lambda: _app_up() and not _osk_shown())
+            _panel("billentyűzet: előtte zárul a panel", kb_x, lambda: _app_up() and bool(_osk_shown()))
+            grim_shot(out_dir, "kezdogomb-panel-kb")
+            _osk_set(False)
+            time.sleep(0.8)
+            _panel("Kezdőlap", home_x, lambda: not _app_up())
+    finally:
+        touch.close()
+        for win in opened:
+            toplevels.close_window(win)
+        _launcher_activate("home")
+
+
 def check_shutdown_dim(out_dir, sw, sh):
     """A megerősítésre váró Újraindítás gombnál a monitor halványul, Mégse és a 4 mp lejárta után visszaáll.
     A gombra mindig csak egyszer koppint: az újraindítás nem indul el."""
@@ -1751,6 +1946,8 @@ def run_smoke(out_dir=None, kb_only=False):
 
     _run_step("elokep", lambda: check_live_home(out_dir, sw, sh))
 
+    _run_step("kezdogomb", lambda: check_home_button(out_dir, sw, sh, dock_h))
+
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
 
@@ -1782,6 +1979,8 @@ def main(argv):
                          "de nem zárja be")
     ap.add_argument("--live-home-only", nargs="*", metavar="LÉPÉS", default=None,
                     help="Csak a felhúzás élő képe: youtube teljes chromium szoveg osztott (üresen mind)")
+    ap.add_argument("--home-button-only", nargs="*", metavar="LÉPÉS", default=None,
+                    help="Csak a Kezdőlap gomb és az újranyitás: youtube teljes chromium szoveg gyors panel (üresen mind)")
     args = ap.parse_args(argv[1:])
     if args.dim_only:
         if args.out:
@@ -1802,6 +2001,12 @@ def main(argv):
         if args.out:
             os.makedirs(args.out, exist_ok=True)
         _run_step("elokep", lambda: check_live_home(args.out, *android.window_dimensions()[:2], only=args.live_home_only))
+        return _print_summary()
+    if args.home_button_only is not None:
+        if args.out:
+            os.makedirs(args.out, exist_ok=True)
+        _run_step("kezdogomb", lambda: check_home_button(args.out, *android.window_dimensions()[:3], only=args.home_button_only))
+        _run_step("waybar", check_waybar_process)
         return _print_summary()
     return run_smoke(out_dir=args.out, kb_only=args.kb_only)
 

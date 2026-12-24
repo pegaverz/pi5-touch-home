@@ -988,4 +988,5 @@ class LiveHome:
         if len(shown) > 5:
             fps = round((len(shown) - 1) / max(0.001, shown[-1] - shown[0]))
         pth_event_log.log_event("ui", "live_home", "live_home", act=result, app=self._app_info[1] or self._app_info[0],
-                                full=self._full, ms=ms, fps=fps)
+                                full=self._full, ms=ms, fps=fps,
+                                tile=[round(self._target[i] + self._target[i + 2] / 2) for i in (0, 1)] if self._target else None)
