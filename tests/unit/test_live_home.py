@@ -195,9 +195,10 @@ class FlowTest(unittest.TestCase):
         self.live._show = lambda: (setattr(self.live, "state", "drag"), setattr(self.live, "_far", False))
         self.live._refusal = lambda: None
         self.live.app._current_monitor_size.return_value = (1280, 720)
-        patch = mock.patch.object(lh, "pth_ds", mock.Mock(dp=lambda v: v))
-        patch.start()
-        self.addCleanup(patch.stop)
+        for name, new in (("pth_ds", mock.Mock(dp=lambda v: v)), ("GLib", mock.Mock())):
+            patch = mock.patch.object(lh, name, new)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def _pull(self, *points, y0=700):
         self.live._down(640, y0, 1.0)

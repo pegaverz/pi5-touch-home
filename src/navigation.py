@@ -1151,13 +1151,17 @@ class NavigationController:
         stack = getattr(self.app, "stack", None)
         return stack is not None and stack.get_visible_child_name() == "first_run"
 
-    def go_home(self, reason="home_btn", minimize_windows=True, on_gone=None):
-        """`on_gone`: az élő kép (`live_home.py`) hívja, amely már takar: nincs kilépő takarás, és szól, ha az app lekerült."""
+    def go_home(self, reason="home_btn", minimize_windows=True, on_gone=None, live_ok=True):
+        """`on_gone`: az élő kép (`live_home.py`) hívja, amely már takar: nincs kilépő takarás, és szól, ha az app lekerült.
+        `live_ok`: ha van app elöl, az élő kép viheti a Kezdőlapra; ha mégsem tudja, hamissal hív vissza."""
         live = getattr(self.app, "live_home", None)
         if on_gone is None and live is not None:
             if live.busy():
                 return
             live.abort()
+            if (live_ok and minimize_windows
+                    and live.press(lambda: self.go_home(reason=reason, live_ok=False)) is True):
+                return
         self._close_quick_settings()
         if self.is_first_run():
             self.state._log("home_blocked", reason=reason, page="first_run")

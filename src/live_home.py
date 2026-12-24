@@ -7,6 +7,9 @@ Wayland-kapcsolat, saját szál) és a Kezdőlap képe; az első látható felfe
 Az app a húzás alatt a helyén marad és fut, így a mégse nyom nélküli. Elengedéskor a réteg takarásában
 kerül le, a mostani kilépő takarás (`app_exit.py`) ilyenkor nem fut.
 
+A Kezdőlap gomb ugyanezt a mozgást játssza le magától (`press`): a sávra letett ujjnál már elkészült képpel,
+így a koppintás után azonnal indul.
+
 Ahol nincs élő kép (kikapcsolt animáció, fekete vagy késő kép, nyitott Appváltó…), ott minden a régi:
 a húzást a lisgd viszi a Kezdőlapra."""
 import math
@@ -58,6 +61,9 @@ FLY_S = 0.28
 BACK_S = 0.22
 LATE_S = 0.12           # ha a mozdulat után ennyivel sincs kép, a húzás a régi módon megy végig
 FRESH_S = 0.3           # ennél régebbi kép helyett új készül (az ujj sokáig állt a szélen)
+PRESS_S = 0.33          # a Kezdőlap gomb: a teljes képtől a csempéig
+PRESS_WAIT_S = 0.09     # ha a gomb után ennyivel sincs kép, a mostani kilépés jön
+KEEP_S = 0.5            # a koppintás ujjletételekor készült kép eddig friss a gombnak
 GONE_WAIT_S = 2.0       # legkésőbb ennyi idő múlva a réteg akkor is eltűnik, ha az app nem került le
 
 Frame = namedtuple("Frame", "card radius zoom dark alpha")      # card: (x, y, szélesség, magasság)
@@ -97,10 +103,20 @@ def _rect(a, b, t):
     return tuple(_mix(u, v, t) for u, v in zip(a, b, strict=True))
 
 
-def fly_frame(start, t, w, h, target=None):
+def press_ease(t):
+    """Álló képről indul: rövid gyorsulás, hosszú lassulás."""
+    return pth_fs_tr.ease_out_cubic_bezier(t, 0.3, 0.1, 0.2, 1.0)
+
+
+def full_frame(w, h):
+    """Az app teljes méretben, mögötte a sötét, kissé közelebbi Kezdőlap."""
+    return Frame((0.0, 0.0, float(w), float(h)), 0.0, 1.0 + ZOOM, DARK, 1.0)
+
+
+def fly_frame(start, t, w, h, target=None, ease=pth_fs_tr.ease_out_cubic_bezier):
     """Elengedés után: a kép a csempéjébe (`target`: x, y, szélesség, magasság) vagy középen kicsinyedve tűnik el."""
     t = max(0.0, min(1.0, t))
-    e = pth_fs_tr.ease_out_cubic_bezier(t)
+    e = ease(t)
     radius = start.radius
     if target is None:
         target = (w * 0.4, h * 0.4, w * 0.2, h * 0.2)
@@ -304,6 +320,8 @@ class LiveHome:
         self._full = False
         self._size = (0, 0)
         self._tap = None        # a sávra letett, még el nem húzott ujj helye
+        self._tap_at = 0.0      # a legutóbbi koppintás vége
+        self._kept = None       # a koppintás képei a Kezdőlap gombnak
         self._tick = self._timeout = 0
         self._reset()
         self._build()
@@ -316,7 +334,8 @@ class LiveHome:
         self._t0 = 0.0
         self._target = None
         self._gone = False
-        self._app_info = ("", "")
+        self._press, self._fallback, self._shown_cb, self._ticks = False, None, None, 0
+        self._app_info, self._ident = ("", ""), ""
         self._seen = {}         # képkocka sorszáma -> megjelenésének ideje
         self._first_n = None
 
@@ -421,6 +440,7 @@ class LiveHome:
             self._full = any(w.get("fullscreen") and not w.get("minimized") for w in wins)
             fg = nav._detect_foreground_app(wins) or {}
             self._app_info = (str(front.get("app_id") or ""), str(fg.get("package") or ""))
+            self._ident = str(front.get("identifier") or "")
         return why
 
     def _down(self, x, y, _at):
@@ -436,16 +456,84 @@ class LiveHome:
         self._gen += 1
         self.state = "armed"
         self._x0, self._y0, self._x, self._y = x, y, x, y
+        self._measure()
+        if not self._ask_pictures():
+            self.abort()
+
+    def _measure(self):
         mw, mh = self.app._current_monitor_size()
         self._dock_px = int(pth_ds.dp(pth_design.SIZE["wb_height"]))
         self._size = (mw, mh if self._full else mh - self._dock_px)
+
+    def _ask_pictures(self):
+        """Az app képe a saját szálon készül, a Kezdőlapé és a sávé itt; hamis, ha a Kezdőlapé nincs meg."""
         self._ask_grab()
-        self._home = self._home_texture(mw, mh - self._dock_px)
+        w, h = self._size
+        self._home = self._home_texture(w, h - self._dock_px if self._full else h)
         if self._home is None:
             pth_event_log.log_event("ui", "live_skip", "live_home", why="no_home")
-            self.abort()
-            return
+            return False
         self._dock = self._dock_strip() if self._full else None
+        return True
+
+    # ---- a Kezdőlap gomb
+    def press(self, fallback):
+        """A felhúzás mozgása ujj nélkül. Hamis: a hívó lépjen ki a mostani módon; igaz: átvette, és ha mégsem
+        készül el időben a kép, a `fallback` fut le."""
+        kept, self._kept = self._kept, None
+        if self.state != "idle" or self._refusal() is not None:
+            return False
+        self._gen += 1
+        self.state, self._press = "armed", True
+        now = pth_bar_touch.boot_now()
+        self._first = self._tap_at if now - self._tap_at < 1.0 else now
+        self._measure()
+        if kept is not None and time.monotonic() - kept[0] < KEEP_S and kept[1] == (self._ident, self._size):
+            self._tex, self._home, self._dock = kept[2:]
+            self._fly_from_full()
+            return True
+        if not self._ask_pictures():
+            self.abort()
+            return False
+        gen, self._fallback = self._gen, fallback
+
+        def _late():
+            if gen == self._gen and self.state == "armed":
+                self._give_up("late")
+            return False
+        GLib.timeout_add(int(PRESS_WAIT_S * 1000), _late)
+        return True
+
+    def _give_up(self, why):
+        pth_event_log.log_event("ui", "live_skip", "live_home", why=why)
+        fallback = self._fallback
+        self.abort()
+        if fallback is not None:
+            fallback()
+
+    def _fly_from_full(self):
+        self._frame = full_frame(*self._size)
+        self._open_layer()
+        self._target = self._tile_rect()
+        self._animate("fly")
+        self._t0 = None             # az első képkockától számít
+        self._arm_timeout(GONE_WAIT_S)
+        self._after_shown(self._leave_app)
+
+    def _after_shown(self, fn):
+        """`fn` a réteg első megjelent képkockája után: addig nem változhat alatta semmi, különben átvillanna."""
+        gen, self._shown_cb, self._ticks = self._gen, fn, 0
+
+        def _anyway():
+            if gen == self._gen:
+                self._run_shown()
+            return False
+        GLib.timeout_add(150, _anyway)
+
+    def _run_shown(self):
+        fn, self._shown_cb = self._shown_cb, None
+        if fn is not None:
+            fn()
 
     def _ask_grab(self):
         self._tex = None
@@ -474,13 +562,14 @@ class LiveHome:
             return False
         now = time.monotonic()
         if shot is None or (self._wanted is not None and now - self._wanted > LATE_S):
-            pth_event_log.log_event("ui", "live_skip", "live_home", why="black" if shot is None else "late")
-            self.abort()
+            self._give_up("black" if shot is None else "late")
             return False
         data, w, h, stride, fmt = shot
         self._tex = Gdk.MemoryTexture.new(w, h, getattr(Gdk.MemoryFormat, fmt), GLib.Bytes.new(data), stride)
         self._tex_at = now
-        if self._wanted is not None:
+        if self._press:
+            self._fly_from_full()
+        elif self._wanted is not None:
             self._show()
         return False
 
@@ -502,11 +591,24 @@ class LiveHome:
         elif self._tex is not None:
             self._show()
 
-    def _up(self, x, y, _at):
+    def _keep(self):
+        """Koppintás volt: ha a Kezdőlap gombot érte, a kész képekkel azonnal indulhat."""
+        kept = self._kept = (self._tex_at, (self._ident, self._size), self._tex, self._home, self._dock)
+
+        def _drop():
+            if self._kept is kept:
+                self._kept = None
+            return False
+        GLib.timeout_add(int(KEEP_S * 1000), _drop)
+
+    def _up(self, x, y, at):
         tap, self._tap = self._tap, None
         if tap is not None:
+            self._tap_at = at
             self.app.on_bar_tap(*tap)
         if self.state != "drag":
+            if tap is not None and self._tex is not None:
+                self._keep()
             self.abort()
             return
         self._x, self._y = x, y
@@ -581,6 +683,9 @@ class LiveHome:
         self.state = "drag"
         self._far = False
         self._step()
+        self._open_layer()
+
+    def _open_layer(self):
         LS.set_margin(self.win, LS.Edge.BOTTOM, 0 if self._full else self._dock_px)
         self.win.set_visible(True)
         surf = self.win.get_surface()
@@ -596,6 +701,9 @@ class LiveHome:
         self._step()
         if self._frame != old:
             self.canvas.queue_draw()
+        self._ticks += 1
+        if self._ticks >= 2 and self._shown_cb is not None:
+            self._run_shown()
         return True
 
     def _step(self):
@@ -605,15 +713,19 @@ class LiveHome:
             self._far = self._far or math.hypot(self._x - self._x0, self._y0 - self._y) > pth_bar_touch.MOVE_LIMIT
             self._frame = drag_frame(self._x0, self._y0, self._x, self._y, w, h, k)
             return
+        if self._t0 is None:
+            self._t0 = time.monotonic()
         t = time.monotonic() - self._t0
         if self.state == "back":
             self._frame = back_frame(self._from, t / BACK_S, w, h)
             if t >= BACK_S + 0.02:
                 GLib.idle_add(self._end, self._gen)
         elif self.state == "fly":
-            self._frame = fly_frame(self._from, t / FLY_S, w, h, self._target)
+            dur = PRESS_S if self._press else FLY_S
+            self._frame = fly_frame(self._from, t / dur, w, h, self._target,
+                                    **({"ease": press_ease} if self._press else {}))
             # A billentyűzet a réteg alatt csúszik le: addig takarunk
-            if self._gone and t >= FLY_S + 0.02 and not self.app.nav._is_osk_visible():
+            if self._gone and t >= dur + 0.02 and not self.app.nav._is_osk_visible():
                 GLib.idle_add(self._end, self._gen)
 
     def _draw(self, snap, w, h):
@@ -667,6 +779,9 @@ class LiveHome:
         self._target = self._tile_rect()
         self._animate("fly")
         self._arm_timeout(GONE_WAIT_S)
+        self._leave_app()
+
+    def _leave_app(self):
         gen = self._gen
 
         def _gone():
@@ -705,12 +820,14 @@ class LiveHome:
 
     def _end(self, gen):
         if gen == self._gen:
+            if self._press:
+                self._report("press")
             self.abort()
         return False
 
     def busy(self):
-        """A húzás már a Kezdőlapra visz: az ugyanebből a mozdulatból jövő második kérés nem kell."""
-        return self.state == "fly"
+        """Már a Kezdőlapra visz: a második kérés (ugyanaz a mozdulat, dupla koppintás) nem kell."""
+        return self.state == "fly" or self._press
 
     def abort(self):
         """A réteg azonnal eltűnik; tétlenül hatástalan."""

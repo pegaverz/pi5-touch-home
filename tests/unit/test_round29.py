@@ -1,9 +1,13 @@
 """29: a sáv gombjai és a Gyorsbeállítások; a Kezdőlap gomb és az újranyitás élő képpel."""
+import os
+import time
 import unittest
 from unittest import mock
 
 import _helpers  # noqa: F401
+import bar_touch
 import design
+import live_home as lh
 import navigation
 import osk_proxy
 
@@ -59,6 +63,81 @@ class PanelFirstTest(unittest.TestCase):
             nav.read_launcher_state.return_value = {"qs_open": True}
             self.assertTrue(osk_proxy.close_panel(then_show=True))
             self.assertEqual(calls, ["close-quick-settings", "show"])
+
+
+class LiveCase(unittest.TestCase):
+    """Réteg, kép és GTK nélküli élő kép: csak a döntések."""
+
+    def setUp(self):
+        with mock.patch.dict(os.environ, {"PTH_TEST": "1"}):
+            self.live = lh.LiveHome(mock.Mock())
+        for name in ("_ask_grab", "_open_layer", "_leave_app", "_arm_timeout", "_after_shown"):
+            setattr(self.live, name, mock.Mock())
+        self.live._tile_rect = mock.Mock(return_value=(100.0, 400.0, 80.0, 80.0))
+        self.live._home_texture = mock.Mock(return_value="kezdőlap")
+        self.why = None
+        self.live._refusal = lambda: (setattr(self.live, "_ident", "ablak"), self.why)[1]
+        self.live.app._current_monitor_size.return_value = (1280, 720)
+        self.glib = mock.Mock()
+        for obj, name, new in ((lh, "pth_ds", mock.Mock(dp=lambda v: v)), (lh, "GLib", self.glib),
+                               (bar_touch, "boot_now", mock.Mock(return_value=100.0))):
+            p = mock.patch.object(obj, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.old_way = mock.Mock()
+
+
+class PressTest(LiveCase):
+    """A Kezdőlap gomb: mikor indul azonnal, mikor vár képre, mikor marad a mostani kilépés."""
+
+    def _tap(self):
+        self.live._down(125, 692, 99.8)
+        self.live._tex, self.live._tex_at = "app", time.monotonic()
+        self.live._up(125, 692, 99.9)
+
+    def test_tap_picture_starts_at_once(self):
+        self._tap()
+        self.live._ask_grab.reset_mock()
+        self.assertTrue(self.live.press(self.old_way))
+        self.assertEqual((self.live.state, self.live._tex, self.live._home), ("fly", "app", "kezdőlap"))
+        self.live._ask_grab.assert_not_called()
+        self.assertTrue(self.live.busy(), "a dupla koppintás nem kezdi újra")
+
+    def test_old_or_other_picture_is_not_used(self):
+        for spoil in (lambda k: (k[0] - 2 * lh.KEEP_S, *k[1:]), lambda k: (k[0], ("másik", k[1][1]), *k[2:])):
+            self._tap()
+            self.live._kept = spoil(self.live._kept)
+            self.live._ask_grab.reset_mock()
+            self.assertTrue(self.live.press(self.old_way))
+            self.assertEqual(self.live.state, "armed")
+            self.live._ask_grab.assert_called_once()
+            self.live.abort()
+
+    def test_refused_press_leaves_the_old_way(self):
+        self.why = "quick_settings"
+        self.assertFalse(self.live.press(self.old_way))
+        self.old_way.assert_not_called()
+
+    def test_black_or_late_picture_runs_the_old_way_once(self):
+        self.assertTrue(self.live.press(self.old_way))
+        self.live._grabbed(self.live._gen, None)
+        self.old_way.assert_called_once()
+        self.assertEqual(self.live.state, "idle")
+        self.assertTrue(self.live.press(self.old_way))
+        late = self.glib.timeout_add.call_args[0][1]
+        late()
+        late()
+        self.assertEqual(self.old_way.call_count, 2)
+
+    def test_motion_is_continuous_from_full_to_the_tile(self):
+        start, tile = lh.full_frame(1280, 664), (100.0, 400.0, 80.0, 80.0)
+        frames = [lh.fly_frame(start, i / 20, 1280, 664, tile, ease=lh.press_ease) for i in range(21)]
+        for got, want in ((frames[0].card, start.card), (frames[-1].card, tile)):
+            for a, b in zip(got, want, strict=True):
+                self.assertAlmostEqual(a, b, places=3)
+        widths = [f.card[2] for f in frames]
+        self.assertEqual(widths, sorted(widths, reverse=True))
+        self.assertTrue(0.3 <= lh.PRESS_S <= 0.35)
 
 
 if __name__ == "__main__":
