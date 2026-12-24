@@ -13,6 +13,11 @@
 
 ### Android
 - **Alvó Androidnál is bezáródik az app:** eddig az X, az Appváltó és a „Mind bezárása” ilyenkor nem zárt be semmit. Most az app azonnal eltűnik, az Android a háttérben felébred, bezárja, és a beállított idő után magától visszaalszik. Ha közben újra megnyitod, nyitva marad.
+- **Az Android rendszerfelülete nem omlik össze magától:** sok frissítés után az Android felső sávja egy pillanatra eltűnt és újraindult. Az ok megszűnt.
+
+### Frissítés
+- **Nem vágja félbe a bemondást:** ha frissítéskor épp bemondás szól, a hangszóró megvárja a végét (legfeljebb 1 percig), és utána vált az új változatra.
+- **A félbemaradt frissítés is befejeződik:** ha az újratöltés közben megszakad, a következő induláskor magától pótolja.
 
 ---
 
