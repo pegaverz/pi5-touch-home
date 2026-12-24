@@ -1939,6 +1939,9 @@ def check_sleeping_close(out_dir, sw, sh, only=None):
         for step, act in acts.items():
             if step not in only:
                 continue
+            if android.is_playing():        # a gazda közben videót indított: nem vesszük el előle
+                skip(f"[alvo-bezaras] {step} és a többi: lejátszás folyik")
+                return
             open_from_launcher("alvo-bezaras", yt, "YouTube", max_s=20.0)
             time.sleep(4.0)
             if step == "mind":
@@ -1966,7 +1969,7 @@ def check_sleeping_close(out_dir, sw, sh, only=None):
                 android.close_app(yt)
                 continue
             gone = _wait(lambda: not _windows(), 15.0)
-            time.sleep(0.5)
+            time.sleep(event_log.FLUSH_INTERVAL_S + 0.5)        # az ébredés bejegyzése is kerüljön lemezre
             grim_shot(out_dir, f"alvo-{step}-utana")
             wakes = [e for e in _events_since(t0, "android") if e.get("ev") == "wake_to_close"]
             check(asleep and hidden is not None and hidden < 1.0 and gone is not None and len(wakes) == 1
@@ -1977,7 +1980,8 @@ def check_sleeping_close(out_dir, sw, sh, only=None):
                 check(back is not None, f"[alvo-bezaras] {step}: az Android {back} s múlva magától visszaaludt")
     finally:
         touch.close()
-        _launcher_activate("home")
+        if not android.is_playing():
+            _launcher_activate("home")
 
 
 def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
