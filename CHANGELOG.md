@@ -1,5 +1,15 @@
 # Változásnapló
 
+## v0.6.3 – tervezett
+
+### Navigáció
+- **A Lerakás gomb is élő képpel megy:** az app képe összehúzódik, és a saját csempéjébe repül, mögötte a Kezdőlap, ugyanúgy, mint a Kezdőlap gombnál. A csempéjére koppintva onnan nő ki, indítókép nélkül. Az X változatlan: ami a csempébe repül, az fut tovább, ami helyben tűnik el, az bezárult.
+
+### Android
+- **Alvó Androidnál is bezáródik az app:** eddig az X, az Appváltó és a „Mind bezárása” ilyenkor nem zárt be semmit. Most az app azonnal eltűnik, az Android a háttérben felébred, bezárja, és a beállított idő után magától visszaalszik. Ha közben újra megnyitod, nyitva marad.
+
+---
+
 ## v0.6.2 – 2026-12-24
 
 ### Navigáció
