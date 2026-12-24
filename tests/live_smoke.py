@@ -40,6 +40,7 @@ import event_log  # noqa: E402
 import fullscreen_watch  # noqa: E402
 import nav  # noqa: E402
 import osk_layout  # noqa: E402
+import screenshot  # noqa: E402
 import settings  # noqa: E402
 import toplevels  # noqa: E402
 import waybar_nav  # noqa: E402
@@ -1816,6 +1817,137 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None):
         _launcher_activate("home")
 
 
+def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
+    """A Gyorsbeállítások nyitása bezárja a billentyűzetet, és az nem jön vissza magától; a sáv üres része
+    érintésre és egérrel is zárja a panelt. `only`: csak ezek a lépések (chromium, szoveg, kep, eger)."""
+    import touch_inject
+    if (sw, sh) != (1280, 720):
+        skip(f"[panel-bill] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[panel-bill] {e}")
+        return
+    align = design.nav_align_mode(settings.load())
+    back_x = {"left": 47, "right": 1077}.get(align, 562)
+    kb_x, quick_x = (125, 47) if align == "right" else (1155, 1233)
+    y, beside = sh - dock_h // 2, (1100 if align == "right" else 200, 200)
+    gaps = [(a + b) // 2 for a, b in design.bar_gaps(sw, _ui_scale_for_display(), align)]
+    shots_dir = screenshot.folder()
+
+    def _want(step):
+        return not only or step in only
+
+    def _qs():
+        return bool(waybar_nav.read_launcher_state().get("qs_open"))
+
+    def _quick(name):
+        touch.tap(quick_x, y)
+        time.sleep(1.0)
+        return check(_qs() and not _osk_shown() and not waybar_nav.read_osk_state()["open"],
+                     f"[panel-bill] {name}: a panel nyitva, a billentyűzet zárva (panel: {_qs()}, billentyűzet: {_osk_shown()})")
+
+    def _open(cmd, frag):
+        old = {w.get("identifier") for w in toplevels.list_windows()}
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(60):
+            time.sleep(0.25)
+            win = next((w for w in toplevels.list_windows()
+                        if w.get("identifier") not in old and frag in str(w.get("app_id")).lower()), None)
+            if win is not None:
+                time.sleep(2.5)
+                return win
+        check(False, f"[panel-bill] {frag} elindult")
+        return None
+
+    def _field(name):
+        """A mezőbe koppintva a billentyűzet előjön."""
+        touch.tap(400, 250)
+        time.sleep(1.3)
+        return check(bool(_osk_shown()), f"[panel-bill] {name}: a mezőbe koppintva jön a billentyűzet")
+
+    def _app_steps(name):
+        ways = [("a sáv üres része", lambda: touch.tap(gaps[0], y)), ("a panel mellett", lambda: touch.tap(*beside)),
+                ("Vissza", lambda: touch.tap(back_x, y)), ("a sáv üres része egérrel", lambda: _click_screen(gaps[0], y))]
+        for how, act in ways:
+            if not _field(name) or not _quick(f"{name}, {how}"):
+                return
+            act()
+            seen = []
+            for _ in range(10):
+                time.sleep(0.2)
+                seen.append(bool(_osk_shown()))
+            check(not _qs() and not any(seen), f"[panel-bill] {name}, {how}: a panel zárva, a billentyűzet nem jött vissza ({_qs()}, {seen})")
+        if _field(name) and _quick(f"{name}, billentyűzet-gomb"):
+            touch.tap(kb_x, y)
+            time.sleep(1.6)
+            check(not _qs() and bool(_osk_shown()), f"[panel-bill] {name}: a sáv gombja a panel után hozza a billentyűzetet")
+
+    def _picture():
+        """A panelből indított képernyőképen csak az app van, és utána sem jön fel a billentyűzet."""
+        from PIL import Image
+        _osk_set(False)
+        time.sleep(1.0)
+        want = grim_shot(None, "panel-bill").convert("RGB")
+        if not _field("képernyőkép") or not _quick("képernyőkép"):
+            return
+        grim_shot(out_dir, "panel-bill-panel")
+        before = set(os.listdir(shots_dir)) if os.path.isdir(shots_dir) else set()
+        touch.tap(435 if align == "right" else 1115, 491)        # a Képernyőkép csempe
+        time.sleep(3.0)
+        new = sorted(set(os.listdir(shots_dir)) - before) if os.path.isdir(shots_dir) else []
+        if not check(len(new) == 1 and not _osk_shown(), f"[panel-bill] egy képernyőkép készült, a billentyűzet zárva ({len(new)}, {_osk_shown()})"):
+            return
+        path = os.path.join(shots_dir, new[0])
+        with Image.open(path) as im:
+            same = _pixels_same(want, im.convert("RGB"), (0, 330, sw, sh - dock_h - 4))[1]
+        os.unlink(path)
+        check(same > 0.97, f"[panel-bill] a képernyőképen nincs billentyűzet ({same:.3f})")
+
+    opened = []
+    try:
+        touch.tap(640, 200)         # ha épp a képkeret megy, az első érintés csak kilép belőle
+        time.sleep(2.0)
+        for step, cmd, frag in (
+            ("chromium", ["chromium", "--ozone-platform=wayland", "--new-window",
+                          "data:text/html,<textarea style='position:fixed;inset:0;font-size:30px'>"], "chrom"),
+            ("szoveg", ["gnome-text-editor", "--new-window"], "texteditor"),
+        ):
+            if not _want(step) and not (step == "chromium" and _want("kep")):
+                continue
+            win = _open(cmd, frag)
+            if win is None:
+                continue
+            opened.append(win)
+            if _want(step):
+                _app_steps(step)
+            if step == "chromium" and _want("kep"):
+                _picture()
+            _osk_set(False)
+            time.sleep(0.8)
+        if _want("eger"):
+            for x in gaps:
+                for how, act in (("egérrel", _click_screen), ("érintéssel", touch.tap)):
+                    touch.tap(quick_x, y)
+                    time.sleep(1.0)
+                    was = _qs()
+                    act(x, y)
+                    time.sleep(1.0)
+                    check(was and not _qs(), f"[panel-bill] {align}, x={x}: az üres rész {how} zárja a panelt ({was}, {_qs()})")
+            _click_screen(quick_x, y)
+            time.sleep(1.0)
+            was = _qs()
+            _click_screen(quick_x, y)
+            time.sleep(1.0)
+            check(was and not _qs(), f"[panel-bill] {align}: egérrel a Gyorsbeállítások gomb nyit és zár ({was}, {_qs()})")
+    finally:
+        touch.close()
+        for win in opened:
+            toplevels.close_window(win)
+        _launcher_activate("home")
+
+
 def check_shutdown_dim(out_dir, sw, sh):
     """A megerősítésre váró Újraindítás gombnál a monitor halványul, Mégse és a 4 mp lejárta után visszaáll.
     A gombra mindig csak egyszer koppint: az újraindítás nem indul el."""
@@ -1960,6 +2092,8 @@ def run_smoke(out_dir=None, kb_only=False):
 
     _run_step("kezdogomb", lambda: check_home_button(out_dir, sw, sh, dock_h))
 
+    _run_step("panel-bill", lambda: check_panel_keyboard(out_dir, sw, sh, dock_h))
+
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
 
@@ -1993,6 +2127,8 @@ def main(argv):
                     help="Csak a felhúzás élő képe: youtube teljes chromium szoveg osztott (üresen mind)")
     ap.add_argument("--home-button-only", nargs="*", metavar="LÉPÉS", default=None,
                     help="Csak a Kezdőlap gomb és az újranyitás: youtube teljes chromium szoveg gyors panel (üresen mind)")
+    ap.add_argument("--panel-only", nargs="*", metavar="LÉPÉS", default=None,
+                    help="Csak a Gyorsbeállítások és a billentyűzet: chromium szoveg kep eger (üresen mind)")
     args = ap.parse_args(argv[1:])
     if args.dim_only:
         if args.out:
@@ -2019,6 +2155,11 @@ def main(argv):
             os.makedirs(args.out, exist_ok=True)
         _run_step("kezdogomb", lambda: check_home_button(args.out, *android.window_dimensions()[:3], only=args.home_button_only))
         _run_step("waybar", check_waybar_process)
+        return _print_summary()
+    if args.panel_only is not None:
+        if args.out:
+            os.makedirs(args.out, exist_ok=True)
+        _run_step("panel-bill", lambda: check_panel_keyboard(args.out, *android.window_dimensions()[:3], only=args.panel_only))
         return _print_summary()
     return run_smoke(out_dir=args.out, kb_only=args.kb_only)
 

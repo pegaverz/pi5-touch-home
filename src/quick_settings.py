@@ -18,6 +18,7 @@ import time
 import audio as pth_audio
 import design as pth_design
 import display_brightness as pth_bright
+import fullscreen_edge as pth_edge
 import netops as pth_netops
 import osk_proxy as pth_osk
 import volume_popover as pth_vp
@@ -113,7 +114,7 @@ class QuickSettingsPanel:
         self._swipe_dy = 0.0
         self._anim_gen = 0
         self._close_tid = 0
-        self.osk_before = False       # kint volt-e a billentyűzet a panel megnyitásakor
+        self._bar_catchers = []       # láthatatlan csíkok a sáv üres részein, amíg a panel nyitva van
 
         self.runner = pth_vp.AsyncWpctlRunner(
             on_mute_done=lambda: GLib.idle_add(self._after_mute),
@@ -747,6 +748,40 @@ class QuickSettingsPanel:
                 return
         self.close()
 
+    def _show_bar_catchers(self):
+        """A sáv üres részére tett egeres kattintás is zárja a panelt: a waybar ott nem figyel, ezért amíg a panel
+        nyitva van, láthatatlan csík fogja el. A gombokat nem takarja. Az érintés a `launcher.on_bar_tap` dolga."""
+        self._drop_bar_catchers()
+        if not self._layer_mode or os.environ.get("PTH_TEST"):
+            return
+        for left, right in self.app.bar_gaps():
+            win = Gtk.Window(application=self.app, decorated=False, css_classes=["ds", "ds-edge-win"])
+            LS.init_for_window(win)
+            LS.set_layer(win, LS.Layer.OVERLAY)
+            LS.set_anchor(win, LS.Edge.LEFT, True)
+            LS.set_anchor(win, LS.Edge.BOTTOM, True)
+            LS.set_margin(win, LS.Edge.LEFT, left)
+            LS.set_exclusive_zone(win, -1)
+            LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
+            LS.set_namespace(win, "pi5-touch-home-qs-bar")
+            win.set_child(Gtk.Box(width_request=right - left,
+                                  height_request=pth_ds.dp(pth_design.SIZE["wb_height"])))
+            click = Gtk.GestureClick()
+            click.connect("released", self._on_bar_click)
+            win.add_controller(click)
+            win.set_visible(True)
+            self._bar_catchers.append(win)
+
+    def _drop_bar_catchers(self):
+        old, self._bar_catchers = self._bar_catchers, []
+        for win in old:
+            win.set_visible(False)
+            GLib.idle_add(win.destroy)      # lehet, hogy épp a saját kattintása zárja be
+
+    def _on_bar_click(self, gesture, _n, _x, _y):
+        if self.visible and pth_edge.is_mouse_device(gesture.get_current_event_device()):
+            self.close()
+
     def _on_swipe_begin(self, _g, _x, _y):
         self._swipe_dy = 0.0
 
@@ -780,9 +815,7 @@ class QuickSettingsPanel:
         self._sync_ui()
         self._refresh_live_async()
         self.app._vol_read()
-        if not self.visible:
-            self.osk_before = bool(pth_osk.read_osk_shown_state())
-        self.visible = True
+        was_vis, self.visible = self.visible, True
         self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
         if not self._layer_mode:
@@ -797,6 +830,9 @@ class QuickSettingsPanel:
         self.backdrop.add_css_class("is-open")
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()
+        if not was_vis:
+            pth_osk.send_osk_ctl("panel")       # a billentyűzet becsukódik, és nem is jön vissza magától
+            self._show_bar_catchers()
 
     def close(self, immediate=False):
         was_vis = self.visible
@@ -806,6 +842,7 @@ class QuickSettingsPanel:
         if self._close_tid:
             GLib.source_remove(self._close_tid)
             self._close_tid = 0
+        self._drop_bar_catchers()
         self.panel.set_opacity(1.0)
         self.backdrop.remove_css_class("is-open")
         if hasattr(self.app, "sync_nav_state"):

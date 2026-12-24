@@ -10,6 +10,7 @@ import design
 import live_home as lh
 import navigation
 import osk_proxy
+import quick_settings
 
 
 class BarTapTest(unittest.TestCase):
@@ -31,6 +32,82 @@ class BarTapTest(unittest.TestCase):
     def test_visible_app_close_button_counts(self):
         self.assertEqual(design.bar_button_at(1077, 1280, 2 / 3, "left", bar_close=True), "custom/close")
         self.assertEqual(design.bar_button_at(203, 1280, 2 / 3, "right", bar_close=True), "custom/close")
+
+
+    def test_gaps_are_exactly_the_empty_places(self):
+        for align, count in (("left", 1), ("center", 2), ("right", 1)):
+            for has_x in (False, True):
+                gaps = design.bar_gaps(1280, 2 / 3, align, has_x)
+                self.assertEqual(len(gaps), count)
+                for x in range(1280):
+                    self.assertEqual(any(a <= x < b for a, b in gaps),
+                                     design.bar_button_at(x, 1280, 2 / 3, align, has_x) is None, (align, has_x, x))
+
+
+class PanelClosesKeyboardTest(unittest.TestCase):
+    """A Gyorsbeállítások nyitása bezárja a saját billentyűzetet, és az nem jön vissza magától."""
+
+    def _gate(self, win="chromium:1"):
+        g = osk_proxy.OskTapGate(gate_enabled=True)
+        g.on_window_changed(win, now=0.0)
+        g.on_touch_down()
+        g.on_tap(now=10.0)
+        self.assertTrue(g.decide_open(now=10.2)[0])
+        g.on_touch_down()                       # a Gyorsbeállítások gombja a sávon
+        g.on_touch_cancel()
+        return g
+
+    def test_returning_focus_does_not_open_but_a_field_tap_does(self):
+        for win, android in (("chromium:1", False), ("Waydroid:1", True)):
+            g = self._gate(win)
+            g.on_manual_close(now=12.0)
+            g.on_panel_open()
+            g.on_osk_closed(by_focus_loss=False, overlay_open=True)
+            self.assertFalse(g.decide_open(now=14.0, is_android=android)[0])
+            g.on_touch_down()
+            self.assertEqual(g.on_tap(now=16.0), "reveal_suppressed")
+
+    def test_field_tap_opens_without_a_returning_focus_too(self):
+        g = self._gate()
+        g.on_manual_close(now=12.0)
+        g.on_panel_open()
+        g.on_osk_closed(by_focus_loss=False, overlay_open=True)
+        g.on_touch_down()
+        g.on_tap(now=16.0)
+        self.assertEqual(g.decide_open(now=16.2), (True, "user_tap"))
+
+    def test_focus_taken_by_the_panel_before_the_signal(self):
+        g = self._gate()
+        g.on_osk_closed(by_focus_loss=True, overlay_open=True)
+        g.on_panel_open()
+        self.assertFalse(g.decide_open(now=14.0)[0])
+
+    def test_bar_button_and_launcher_field_still_open(self):
+        g = self._gate()
+        g.on_panel_open()
+        g.on_manual_toggle(is_shown=False, is_suppressed=False)
+        self.assertEqual(g.decide_open(now=14.0), (True, "manual_btn"))
+        g = self._gate("io.pi5touchhome.Launcher")
+        g.on_panel_open()
+        self.assertFalse(g.decide_open(now=14.0, is_launcher=True)[0])
+        g.on_launcher_allow(True)
+        self.assertEqual(g.decide_open(now=15.0, is_launcher=True), (True, "launcher_tap"))
+
+
+class BarClickTest(unittest.TestCase):
+    """Egeres kattintás a sáv üres részén: a panel zárul; az érintést más intézi."""
+
+    def _click(self, mouse=True, visible=True):
+        panel = quick_settings.QuickSettingsPanel.__new__(quick_settings.QuickSettingsPanel)
+        panel.visible, panel.close = visible, mock.Mock()
+        with mock.patch.object(quick_settings.pth_edge, "is_mouse_device", return_value=mouse):
+            panel._on_bar_click(mock.Mock(), 1, 5, 5)
+        return panel.close.call_count
+
+    def test_only_the_mouse_and_only_once(self):
+        self.assertEqual(self._click(), 1)
+        self.assertEqual(self._click(mouse=False), 0)
+        self.assertEqual(self._click(visible=False), 0)
 
 
 class PanelFirstTest(unittest.TestCase):

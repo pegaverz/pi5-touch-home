@@ -512,8 +512,7 @@ def evaluate_home_repair_limit(
 
 
 SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
-SHOT_OSK_SETTLE_MS = 700        # ugyanez, ha a billentyűzet is visszajön a képre
-SHOT_OSK_WAIT_S = 2.0           # ennyit vár a visszatérő billentyűzetre
+SHOT_OSK_WAIT_S = 2.0           # legfeljebb ennyit vár a még csukódó billentyűzetre
 DOCK_OVERLAP_CONFIRM_S = 4.0
 
 
@@ -2521,8 +2520,8 @@ class Launcher(Gtk.Application):
             self.show_toast("A képkeret most nem indítható", "qs_frame")
 
     def take_screenshot(self):
-        """Képernyőkép arról, ami a panel megnyitása előtt látszott: a Gyorsbeállítások panel és minden
-        üzenet eltűnik róla, az előtte nyitott billentyűzet pedig visszajön (osk_proxy.py)."""
+        """Képernyőkép a panel alatti appról: a Gyorsbeállítások panel, a billentyűzet és minden üzenet
+        eltűnik róla (a billentyűzetet már a panel nyitása bezárja)."""
         if getattr(self, "_shot_busy", False):
             return
         self._shot_busy = True
@@ -2534,12 +2533,10 @@ class Launcher(Gtk.Application):
             qs = getattr(self, "quick_settings", None)
             if qs is not None and qs.win is not None and qs.win.get_visible():
                 return True
-            osk = qs is not None and qs.osk_before
-            if osk and not pth_osk.read_osk_shown_state() and time.monotonic() < osk_deadline:
+            if pth_osk.read_osk_shown_state() and time.monotonic() < osk_deadline:
                 return True
-            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön; a billentyűzet
-            # beúszása és az ablak átméretezése tovább tart
-            GLib.timeout_add(SHOT_OSK_SETTLE_MS if osk else SHOT_SETTLE_MS, lambda: (
+            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön
+            GLib.timeout_add(SHOT_SETTLE_MS, lambda: (
                 threading.Thread(target=work, daemon=True).start(), False)[1])
             return False
 
@@ -3441,6 +3438,13 @@ class Launcher(Gtk.Application):
             else:
                 self.app_switcher.toggle()
 
+    def _bar_has_x(self):
+        return pth_design.bar_close_on(SETTINGS) and pth_toplevels.has_visible_app_window(self.nav._current_windows())
+
+    def bar_gaps(self):
+        """A sáv üres részei képpontban; az egér kattintásához (quick_settings.py)."""
+        return pth_design.bar_gaps(self._current_monitor_size()[0], UI_SCALE, self.current_nav_align(), self._bar_has_x())
+
     def on_bar_tap(self, x, y, app_front=False):
         """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat zárja be, a
         gombok maguk zárják, a dolguk előtt. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
@@ -3451,10 +3455,9 @@ class Launcher(Gtk.Application):
             return
         w, h = self._current_monitor_size()
         k = h / 720.0
-        has_x = pth_design.bar_close_on(SETTINGS) and pth_toplevels.has_visible_app_window(self.nav._current_windows())
         if y * k < h - pth_ds.dp(pth_design.SIZE["wb_height"]):
             return
-        btn = pth_design.bar_button_at(x * k, w, UI_SCALE, self.current_nav_align(), has_x)
+        btn = pth_design.bar_button_at(x * k, w, UI_SCALE, self.current_nav_align(), self._bar_has_x())
         if qs_open and btn is None:
             qs.close()
         elif not qs_open and btn == "custom/home":

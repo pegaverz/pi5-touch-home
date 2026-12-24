@@ -1435,19 +1435,41 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
     }
 
 
-def bar_button_at(x, width, ui_scale, nav_align="left", bar_close=False):
-    """Melyik gombé a sáv `x` képpontja (pl. `custom/home`), vagy None az üres részen. A gombok közti keskeny
-    rés a szomszéd gombé. A méretek a `build_waybar_css` szerint."""
+def _bar_groups(width, ui_scale, nav_align, bar_close):
+    """A sáv gombcsoportjai: `([(gombok, bal szél), …], egy gomb szélessége, a csoport körüli keskeny rés)`.
+    A méretek a `build_waybar_css` szerint."""
     f = dp_factor(ui_scale)
     edge, gap, btn, border = (max(1, int(v * f + 0.5)) for v in (12, 4, SIZE["wb_btn_min_w"], 1))
     step = btn + 2 * border + 2 * gap
     conf = build_waybar_config(ui_scale, nav_align, bar_close=bar_close)
     left, center, right = (conf[f"modules-{k}"] for k in ("left", "center", "right"))
-    for mods, x0 in ((left, edge - gap), (center, (width - len(center) * step) / 2),
-                     (right, width - edge + gap - len(right) * step)):
-        if mods and x0 - edge <= x < x0 + len(mods) * step + edge:
+    groups = ((left, edge - gap), (center, (width - len(center) * step) / 2),
+              (right, width - edge + gap - len(right) * step))
+    return [g for g in groups if g[0]], step, edge
+
+
+def bar_button_at(x, width, ui_scale, nav_align="left", bar_close=False):
+    """Melyik gombé a sáv `x` képpontja (pl. `custom/home`), vagy None az üres részen. A gombok közti keskeny
+    rés a szomszéd gombé."""
+    groups, step, edge = _bar_groups(width, ui_scale, nav_align, bar_close)
+    for mods, x0 in groups:
+        if x0 - edge <= x < x0 + len(mods) * step + edge:
             return mods[min(len(mods) - 1, max(0, int((x - x0) // step)))]
     return None
+
+
+def bar_gaps(width, ui_scale, nav_align="left", bar_close=False):
+    """A sáv üres részei: `[(bal, jobb), …]` képpontban; pontosan ott, ahol a `bar_button_at` None."""
+    groups, step, edge = _bar_groups(width, ui_scale, nav_align, bar_close)
+    out, pos = [], 0
+    for mods, x0 in groups:
+        left = math.ceil(x0 - edge)
+        if left > pos:
+            out.append((pos, left))
+        pos = math.ceil(x0 + len(mods) * step + edge)
+    if pos < width:
+        out.append((pos, int(width)))
+    return out
 
 
 def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons", nav_align="left"):

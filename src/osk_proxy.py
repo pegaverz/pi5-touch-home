@@ -458,7 +458,7 @@ def _question_open(win):
 
 def send_osk_ctl(cmd, **data):
     """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `show`: csak nyit | `hide`: csak zár |
-    `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
+    `panel`: kinyílt a Gyorsbeállítások | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
     try:
         with open(osk_pid_path(), encoding="utf-8") as f:
             pid = int(f.read().strip())
@@ -624,6 +624,20 @@ class OskTapGate:
         self.last_tap_at = -10.0
         self._last_tap_bypassed_grace = False
         self.suppressed_pending = True
+
+    def on_panel_open(self):
+        """Kinyílt a Gyorsbeállítások: a billentyűzet becsukódik, és az appra visszatérő fókusz nem hozza
+        vissza. A következő, már nem a panelre tett koppintás a szokásos módon nyitja."""
+        self.overlay_touch = True
+        self.overlay_return = False
+        self.manual_open = False
+        self.manual_closed = False
+        self.manual_closed_at = -10.0
+        self.launcher_allow = False
+        self.last_tap_at = -10.0
+        self._last_tap_bypassed_grace = False
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
 
     def on_tap(self, now=None, is_calculator=False):
         t = time.monotonic() if now is None else float(now)
@@ -2653,6 +2667,10 @@ def run_proxy():
                 elif cmd == "hide":
                     if bar.is_open(_is_shown(), time.monotonic()):
                         _hide_osk("back")
+                elif cmd == "panel":
+                    if bar.is_open(_is_shown(), time.monotonic()):
+                        _hide_osk("panel")
+                    tap_gate.on_panel_open()
                 elif cmd in ("reload", "reload_show"):
                     _reload_sq(show=cmd == "reload_show")
 

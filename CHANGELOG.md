@@ -8,7 +8,7 @@
 - **Újranyitáskor az app a csempéjéből nő ki:** ha egy futó appot a Kezdőlapra lépve hagytál ott, a csempéjére koppintva a legutóbbi képe nő teljes méretre, indítókép nélkül.
 - **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
 - **Nincs app-bezáró X az alsó sávon:** az appot a fejléc X-ével és az Appváltóban zárhatod be. Ha hiányzik, visszakapcsolhatod: *Megjelenés › Navigációs sáv › App bezárása gomb az alsó sávon*.
-- **A Gyorsbeállítások bezáródik, ha az alsó sávra koppintasz:** a gomb előbb bezárja a panelt, aztán teszi a dolgát, így a billentyűzet sem mögötte nyílik ki. A Vissza csak a panelt zárja, és a sáv üres részére koppintva is becsukódik.
+- **A Gyorsbeállítások bezáródik, ha az alsó sávra koppintasz:** a gomb előbb bezárja a panelt, aztán teszi a dolgát, így a billentyűzet sem mögötte nyílik ki. A Vissza csak a panelt zárja, és a sáv üres részére koppintva vagy egérrel kattintva is becsukódik. A panel nyitása bezárja a billentyűzetet is, és az csak akkor jön vissza, ha a szövegmezőbe vagy a billentyűzet gombjára koppintasz; a panelből indított képernyőképen sincs rajta.
 
 ### Android
 - **A YouTube nem akad el töltésnél:** kb. 40 perc Android-használat után a videó helyén végtelenül forgott a karika, és csak az Android újraindítása segített. Az ok megszűnt.
