@@ -1,0 +1,478 @@
+"""Ál-Home Assistant a tesztekhez: WebSocket API kitalált házzal (csak a Python alapkönyvtára).
+
+A tesztekből: with FakeHA() as ha: ... (saját szálon fut, a metódusai bármely szálról hívhatók).
+Kézi próbához:  python3 _fake_ha.py --port 18123 --token-file <fájl> [--noise 5]
+a szabványos bemeneten parancsok: state <entity_id> <érték> | reject <entity_id> | mute <entity_id>
+| rename <entity_id> <név> | remove <entity_id> | drop | down | up | log
+Minden név, szoba és azonosító kitalált. A kulcs futáskor készül, a tárolóban nincs.
+"""
+import argparse
+import asyncio
+import base64
+import json
+import os
+import random
+import sys
+import threading
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (os.path.join(_HERE, "..", "..", "src"), os.path.join(_HERE, "..", "src")):
+    if os.path.isdir(_p):
+        sys.path.insert(0, os.path.abspath(_p))
+        break
+import ha_ws  # noqa: E402
+
+
+def make_token(name="proba"):
+    """Kitalált, de formára a valódival egyező kulcs (három részes JWT)."""
+    def part(obj):
+        raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return ".".join((part({"alg": "HS256", "typ": "JWT"}),
+                     part({"iss": f"{name:0<32}", "iat": 1700000000, "exp": 2000000000}),
+                     part((name * 32).encode()[:32])))
+
+
+class House:
+    """A nyilvántartások és állapotok összerakása."""
+
+    def __init__(self):
+        self.areas, self.devices, self.entities, self.states = [], [], [], {}
+
+    def area(self, area_id, name, thermometer=None):
+        self.areas.append({"area_id": area_id, "name": name, "temperature_entity_id": thermometer,
+                           "humidity_entity_id": None, "floor_id": None})
+
+    def device(self, name, area=None, **kw):
+        d = {"id": f"dev{len(self.devices):03d}", "name": name, "name_by_user": None,
+             "area_id": area, "disabled_by": None, "entry_type": None, **kw}
+        self.devices.append(d)
+        return d
+
+    def entity(self, eid, state="on", dev=None, name=None, cat=None, reg=True, attrs=None, **kw):
+        a = dict(attrs or {})
+        full = f"{dev['name_by_user'] or dev['name']} {name}" if dev and name else (
+            name or (dev["name_by_user"] or dev["name"] if dev else eid))
+        if reg:
+            r = {"entity_id": eid, "id": f"reg{len(self.entities):04d}", "unique_id": f"u-{eid}",
+                 "device_id": dev["id"] if dev else None, "area_id": None, "name": None,
+                 "original_name": name, "entity_category": cat, "hidden_by": None,
+                 "disabled_by": None, "platform": "demo", "has_entity_name": True, **kw}
+            self.entities.append(r)
+            full = r["name"] or full
+            if r["disabled_by"]:
+                return r
+        a.setdefault("friendly_name", full)
+        self.states[eid] = {"entity_id": eid, "state": str(state), "attributes": a}
+        return self.entities[-1] if reg else None
+
+    def sensor(self, eid, state, cls, unit, dev, name, cat=None, **kw):
+        return self.entity(eid, state, dev, name, cat,
+                           attrs={"device_class": cls, "unit_of_measurement": unit}, **kw)
+
+    def radio(self, oid, dev, battery=False):
+        """Ami szinte minden vezeték nélküli eszközhöz jár: jelerősség, frissítés, akkumulátor."""
+        self.sensor(f"sensor.{oid}_signal", -61, "signal_strength", "dBm", dev, "Jelerősség",
+                    "diagnostic")
+        self.entity(f"update.{oid}", "off", dev, "Frissítés", "config")
+        if battery:
+            self.sensor(f"sensor.{oid}_battery", 87, "battery", "%", dev, "Akkumulátor", "diagnostic")
+
+
+DIM = {"supported_color_modes": ["brightness"]}
+
+
+def demo_house(total=400):
+    """Egy átlagos, bőven felszerelt lakás `total` entitással."""
+    h = House()
+    rooms = [("nappali", "Nappali"), ("konyha", "Konyha"), ("halo", "Hálószoba"),
+             ("gyerek", "Gyerekszoba"), ("furdo", "Fürdőszoba"), ("eloszoba", "Előszoba"),
+             ("garazs", "Garázs"), ("padlas", "Padlás")]
+    for aid, name in rooms:
+        h.area(aid, name, "sensor.homero_nappali_temperature" if aid == "nappali" else None)
+    # 12 lámpa
+    for i, (area, name) in enumerate([
+            ("nappali", "Nappali állólámpa"), ("nappali", "Nappali mennyezeti lámpa"),
+            ("nappali", "Olvasólámpa"), ("konyha", "Konyha pultvilágítás"),
+            ("konyha", "Konyha mennyezeti lámpa"), ("halo", "Hálószoba éjjelilámpa"),
+            ("halo", "Hálószoba mennyezeti lámpa"), ("gyerek", "Gyerekszoba lámpa"),
+            ("furdo", "Tükörvilágítás"), ("furdo", "Fürdőszoba lámpa"),
+            ("eloszoba", "Előszoba lámpa"), (None, "Kerti lámpa")]):
+        d = h.device(name, area)
+        on = i in (0, 3, 7)
+        h.entity(f"light.lampa_{i}", "on" if on else "off", d,
+                 attrs={**DIM, "brightness": 128 if on else None})
+        h.radio(f"lampa_{i}", d)
+        h.entity(f"select.lampa_{i}_power_on", "previous", d, "Bekapcsoláskor", "config")
+        h.entity(f"number.lampa_{i}_transition", "1", d, "Átmenet", "config")
+        h.entity(f"button.lampa_{i}_identify", "unknown", d, "Azonosítás", "config")
+    # 8 konnektor fogyasztásméréssel
+    for i, (area, name) in enumerate([
+            ("nappali", "Tévé"), ("nappali", "Karácsonyfa"), ("konyha", "Kávéfőző"),
+            ("konyha", "Hűtő"), ("halo", "Ágymelegítő"), ("gyerek", "Számítógép"),
+            ("furdo", "Mosógép"), ("garazs", "Töltő")]):
+        d = h.device(name, area)
+        h.entity(f"switch.dugalj_{i}", "on" if i % 2 else "off", d, attrs={"device_class": "outlet"})
+        h.sensor(f"sensor.dugalj_{i}_power", 40 + i, "power", "W", d, "Teljesítmény")
+        h.sensor(f"sensor.dugalj_{i}_energy", 12.5 + i, "energy", "kWh", d, "Energia")
+        h.sensor(f"sensor.dugalj_{i}_voltage", 231, "voltage", "V", d, "Feszültség", "diagnostic")
+        h.sensor(f"sensor.dugalj_{i}_current", 0.2, "current", "A", d, "Áram", "diagnostic")
+        h.sensor(f"sensor.dugalj_{i}_temperature", 35, "temperature", "°C", d, "Hőmérséklet", "diagnostic")
+        h.entity(f"switch.dugalj_{i}_led", "on", d, "Jelzőfény", "config")
+        h.entity(f"switch.dugalj_{i}_lock", "off", d, "Gyerekzár", "config")
+        h.entity(f"button.dugalj_{i}_restart", "unknown", d, "Újraindítás", "config")
+        h.radio(f"dugalj_{i}", d)
+    # 3 kétcsatornás kapcsoló
+    for i, (area, name) in enumerate([("garazs", "Garázs kapcsoló"), ("eloszoba", "Falikapcsoló"),
+                                      ("konyha", "Konyha kapcsoló")]):
+        d = h.device(name, area)
+        for ch, side in ((1, "bal"), (2, "jobb")):
+            h.entity(f"switch.fali_{i}_{ch}", "off", d, side)
+            h.sensor(f"sensor.fali_{i}_{ch}_power", 0, "power", "W", d, f"{side} teljesítmény")
+        h.radio(f"fali_{i}", d)
+    # 5 hőmérő
+    for area, name in (("nappali", "Hőmérő nappali"), ("konyha", "Hőmérő konyha"),
+                       ("halo", "Hőmérő háló"), ("gyerek", "Hőmérő gyerek"), ("furdo", "Hőmérő fürdő")):
+        d, o = h.device(name, area), f"homero_{area}"
+        h.sensor(f"sensor.{o}_temperature", 21.5, "temperature", "°C", d, "Hőmérséklet")
+        h.sensor(f"sensor.{o}_humidity", 45, "humidity", "%", d, "Páratartalom")
+        h.radio(o, d, battery=True)
+    # 6 nyitásérzékelő (a belső hőmérőjük diagnosztikai)
+    for i, (area, name, cls) in enumerate([
+            ("eloszoba", "Bejárati ajtó", "door"), ("nappali", "Nappali teraszajtó", "door"),
+            ("konyha", "Konyha ablak", "window"), ("halo", "Hálószoba ablak", "window"),
+            ("gyerek", "Gyerekszoba ablak", "window"), ("furdo", "Fürdőszoba ablak", "window")]):
+        d = h.device(name, area)
+        h.entity(f"binary_sensor.nyitas_{i}", "on" if i == 2 else "off", d, attrs={"device_class": cls})
+        h.sensor(f"sensor.nyitas_{i}_temperature", 20, "temperature", "°C", d, "Belső hőmérséklet", "diagnostic")
+        h.radio(f"nyitas_{i}", d, battery=True)
+    # 4 mozgásérzékelő: maguk nem látszanak, az egyikben hőmérő is van
+    for i, area in enumerate(("eloszoba", "konyha", "garazs", "furdo")):
+        d = h.device(f"Mozgásérzékelő {i + 1}", area)
+        h.entity(f"binary_sensor.mozgas_{i}", "off", d, attrs={"device_class": "motion"})
+        h.sensor(f"sensor.mozgas_{i}_lux", 120, "illuminance", "lx", d, "Fényerő")
+        if i == 2:
+            h.sensor(f"sensor.mozgas_{i}_temperature", 14, "temperature", "°C", d, "Hőmérséklet")
+        h.radio(f"mozgas_{i}", d, battery=True)
+    # víz, füst + gáz
+    for i, (area, name) in enumerate([("furdo", "Vízérzékelő mosógép"), ("konyha", "Vízérzékelő mosogató")]):
+        d = h.device(name, area)
+        h.entity(f"binary_sensor.viz_{i}", "off", d, attrs={"device_class": "moisture"})
+        h.radio(f"viz_{i}", d, battery=True)
+    d = h.device("Füstérzékelő", "eloszoba")
+    h.entity("binary_sensor.fust", "off", d, attrs={"device_class": "smoke"})
+    h.entity("binary_sensor.fust_co", "off", d, "CO", attrs={"device_class": "carbon_monoxide"})
+    h.radio("fust", d, battery=True)
+    # fűtés, redőny, kapu, ventilátor, párásító, porszívó
+    for area, name in (("nappali", "Nappali fűtés"), ("halo", "Hálószoba fűtés"), ("gyerek", "Gyerekszoba fűtés")):
+        d = h.device(name, area)
+        h.entity(f"climate.futes_{area}", "heat", d, attrs={
+            "hvac_modes": ["off", "heat"], "temperature": 21.0, "current_temperature": 20.4,
+            "min_temp": 5, "max_temp": 30, "target_temp_step": 0.5, "supported_features": 385})
+        h.entity(f"switch.futes_{area}_window", "on", d, "Ablakfigyelés", "config")
+        h.entity(f"number.futes_{area}_offset", "0", d, "Eltolás", "config")
+        h.radio(f"futes_{area}", d, battery=True)
+    for area, name in (("nappali", "Nappali redőny"), ("halo", "Hálószoba redőny"),
+                       ("gyerek", "Gyerekszoba redőny"), ("konyha", "Konyha redőny")):
+        d = h.device(name, area)
+        h.entity(f"cover.redony_{area}", "open", d,
+                 attrs={"device_class": "shutter", "current_position": 100, "supported_features": 15})
+        h.radio(f"redony_{area}", d)
+    d = h.device("Garázskapu", "garazs")
+    h.entity("cover.garazskapu", "closed", d, attrs={"device_class": "garage"})
+    h.entity("binary_sensor.garazskapu", "off", d, "Állás", attrs={"device_class": "garage_door"})
+    d = h.device("Mennyezeti ventilátor", "halo")
+    h.entity("fan.ventilator", "off", d, attrs={"percentage": 0, "percentage_step": 25})
+    h.entity("light.ventilator", "off", d, "Lámpa", attrs={**DIM, "brightness": None})
+    d = h.device("Párásító", "gyerek")
+    h.entity("humidifier.parasito", "off", d, attrs={"humidity": 50, "min_humidity": 30, "max_humidity": 70})
+    d = h.device("Porszívó", "nappali")
+    h.entity("vacuum.porszivo", "docked", d, attrs={"supported_features": 12316})
+    for i, part in enumerate(("Kefe", "Szűrő", "Oldalkefe", "Terület", "Idő")):
+        h.entity(f"sensor.porszivo_{i}", 80, d, part, "diagnostic")
+    h.radio("porszivo", d, battery=True)
+    # ami nem látszhat
+    for i, area in enumerate(("nappali", "konyha", "halo")):
+        d = h.device(f"Hangszóró {i + 1}", area)
+        h.entity(f"media_player.hangszoro_{i}", "idle", d)
+        h.entity(f"switch.hangszoro_{i}_dnd", "off", d, "Ne zavarj", "config")
+    d = h.device("Okoszár", "eloszoba")
+    h.entity("lock.bejarat", "locked", d)
+    h.radio("zar", d, battery=True)
+    for i in range(2):
+        d = h.device(f"Kamera {i + 1}", "udvar" if i else "garazs")
+        h.entity(f"camera.kamera_{i}", "idle", d)
+        h.entity(f"switch.kamera_{i}_detect", "on", d, "Észlelés", "config")
+    d = h.device("Hirdetésszűrő", entry_type="service")
+    h.entity("switch.hirdetesszuro", "on", d, "Védelem")
+    for i in range(2):
+        d = h.device(f"Telefon {i + 1}")
+        h.sensor(f"sensor.telefon_{i}_battery", 60, "battery", "%", d, "Akkumulátor")
+        h.entity(f"device_tracker.telefon_{i}", "home", d)
+        for j in range(6):
+            h.entity(f"sensor.telefon_{i}_{j}", "x", d, f"Adat {j}")
+    h.entity("light.osszes_lampa", "on", name="Összes lámpa", platform="group",
+             attrs={**DIM, "entity_id": ["light.lampa_0", "light.lampa_1"], "brightness": 128})
+    d = h.device("Rejtett lámpatest", "eloszoba")
+    h.entity("light.rejtett_1", "off", d, "1", hidden_by="user", attrs=DIM)
+    h.entity("light.rejtett_2", "off", d, "2", hidden_by="user", attrs=DIM)
+    r = h.entity("light.csillar", "off", name="Előszoba csillár", platform="group",
+                 attrs={**DIM, "entity_id": ["light.rejtett_1", "light.rejtett_2"]})
+    r["area_id"] = "eloszoba"
+    d = h.device("Letiltott konnektor", "garazs")
+    h.entity("switch.letiltott", "on", d, disabled_by="user")
+    for i in range(20):
+        h.entity(f"automation.auto_{i}", "on", name=f"Automatizmus {i + 1}")
+    for i in range(6):
+        h.entity(f"script.szkript_{i}", "off", name=f"Szkript {i + 1}")
+        h.entity(f"scene.jelenet_{i}", "unknown", name=f"Jelenet {i + 1}")
+        h.entity(f"input_boolean.seged_{i}", "off", name=f"Segéd {i + 1}")
+    for eid, st in (("sun.sun", "above_horizon"), ("weather.otthon", "sunny"), ("person.lako", "home"),
+                    ("zone.home", "1"), ("todo.bevasarlas", "3")):
+        h.entity(eid, st, reg=eid.startswith("todo"))
+    d = h.device("Kiszolgáló", entry_type="service")
+    i = 0
+    while len(h.states) < total:
+        h.entity(f"sensor.kiszolgalo_{i}", i, d, f"Mérőszám {i}", "diagnostic")
+        i += 1
+    return h
+
+
+class FakeHA:
+    def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None):
+        self.house = house or demo_house()
+        self.token = token or make_token()
+        self.port, self.noise = port, noise
+        self.suggestions = suggestions          # None: ez a HA nem tud javaslatot adni
+        self.calls, self.auths, self.connects, self.pings = [], [], 0, 0
+        self.rejected, self.muted = set(), set()
+        self.silent = False                     # él a kapcsolat, de nem jön válasz
+        self.delay = 0.02
+        self._clients = {}                      # writer → {esemény: feliratkozás-azonosító}
+        self._loop = asyncio.new_event_loop()
+        self._server = None
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+
+    # ---- szálak
+    def __enter__(self):
+        self._thread.start()
+        self.up()
+        if self.noise:
+            self._run(self._start_noise())
+        return self
+
+    def __exit__(self, *_exc):
+        self.down()
+        self._run(self._cancel_all())
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(3)
+        self._loop.close()
+
+    def _run(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(5)
+
+    async def _cancel_all(self):
+        for t in asyncio.all_tasks():
+            if t is not asyncio.current_task():
+                t.cancel()
+        await asyncio.sleep(0)
+
+    @property
+    def address(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def up(self):
+        async def go():
+            self._server = await asyncio.start_server(self._client, "127.0.0.1", self.port)
+            self.port = self._server.sockets[0].getsockname()[1]
+        self._run(go())
+
+    def down(self):
+        async def go():
+            self._server.close()
+            self._abort()
+        self._run(go())
+
+    def _abort(self):
+        for w in list(self._clients):
+            w.transport.abort()
+
+    def drop(self):
+        self._loop.call_soon_threadsafe(self._abort)
+
+    async def _start_noise(self):
+        self._loop.create_task(self._make_noise())
+
+    async def _make_noise(self):
+        ids = [e for e, s in self.house.states.items() if e.startswith("sensor.")
+               and s["attributes"].get("unit_of_measurement")]
+        while True:
+            await asyncio.sleep(1 / self.noise)
+            eid = random.choice(ids)
+            st = self.house.states[eid]
+            self._set(eid, str(round(float(st["state"]) + random.uniform(-0.5, 0.5), 2)))
+
+    # ---- a ház változásai
+    def state(self, eid, state, **attrs):
+        self._loop.call_soon_threadsafe(lambda: self._set(eid, state, attrs))
+
+    def _set(self, eid, state, attrs=None):
+        old = self.house.states.get(eid)
+        new = {"entity_id": eid, "state": state,
+               "attributes": {**(old or {}).get("attributes", {}), **(attrs or {})}}
+        self.house.states[eid] = new
+        self._fire("state_changed", {"entity_id": eid, "old_state": old, "new_state": new})
+
+    def edit(self, fn, *events):
+        """fn(house) a kiszolgáló szálán, utána a megadott nyilvántartás-események."""
+        async def go():
+            fn(self.house)
+            for e in events:
+                self._fire(e, {"action": "update"})
+        self._run(go())
+
+    def rename(self, eid, name):
+        def fn(h):
+            next(r for r in h.entities if r["entity_id"] == eid)["name"] = name
+            self._set(eid, h.states[eid]["state"], {"friendly_name": name})
+        self.edit(fn, "entity_registry_updated")
+
+    def remove(self, eid):
+        def fn(h):
+            h.entities[:] = [r for r in h.entities if r["entity_id"] != eid]
+            old = h.states.pop(eid)
+            self._fire("state_changed", {"entity_id": eid, "old_state": old, "new_state": None})
+        self.edit(fn, "entity_registry_updated")
+
+    def _fire(self, kind, data):
+        for w, subs in list(self._clients.items()):
+            if kind in subs and not self.silent:
+                self._send(w, {"id": subs[kind], "type": "event",
+                               "event": {"event_type": kind, "data": data}})
+
+    # ---- WebSocket
+    def _send(self, w, obj):
+        if not w.is_closing():
+            w.write(ha_ws.encode_frame(ha_ws.OP_TEXT, json.dumps(obj, ensure_ascii=False).encode()))
+
+    async def _client(self, r, w):
+        try:
+            head = (await r.readuntil(b"\r\n\r\n")).decode("latin-1")
+            key = next((ln.split(":", 1)[1].strip() for ln in head.split("\r\n")
+                        if ln.lower().startswith("sec-websocket-key:")), None)
+            if not head.startswith("GET /api/websocket ") or key is None:
+                w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                await w.drain()
+                return
+            w.write((f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     f"Sec-WebSocket-Accept: {ha_ws.accept_key(key)}\r\n\r\n").encode())
+            self.connects += 1
+            self._send(w, {"type": "auth_required", "ha_version": "2026.12.0"})
+            msg = await self._recv(r)
+            ok = msg.get("type") == "auth" and msg.get("access_token") == self.token
+            self.auths.append(ok)
+            self._send(w, {"type": "auth_ok"} if ok else {"type": "auth_invalid", "message": "Invalid"})
+            await w.drain()
+            if not ok:
+                return
+            self._clients[w] = {}
+            while True:
+                self._answer(w, await self._recv(r))
+        except (asyncio.IncompleteReadError, OSError, ha_ws.WsError):
+            pass
+        finally:
+            self._clients.pop(w, None)
+            w.close()
+
+    async def _recv(self, r):
+        while True:
+            _fin, op, data = await ha_ws.read_frame(r)
+            if op == ha_ws.OP_TEXT:
+                return json.loads(data)
+            if op == ha_ws.OP_CLOSE:
+                raise ha_ws.WsError("closed")
+
+    def _answer(self, w, m):
+        if self.silent:
+            return
+        kind, rid, res = m["type"], m["id"], None
+        if kind == "ping":
+            self.pings += 1
+            self._send(w, {"id": rid, "type": "pong"})
+            return
+        if kind == "subscribe_events":
+            self._clients[w][m["event_type"]] = rid
+        elif kind == "get_states":
+            res = list(self.house.states.values())
+        elif kind == "config/area_registry/list":
+            res = self.house.areas
+        elif kind == "config/device_registry/list":
+            res = self.house.devices
+        elif kind == "config/entity_registry/list":
+            res = self.house.entities
+        elif kind == "usage_prediction/common_control" and self.suggestions is not None:
+            res = {"entities": self.suggestions}
+        elif kind == "call_service":
+            eid = m["target"]["entity_id"]
+            self.calls.append((m["domain"], m["service"], eid, m.get("service_data") or {}))
+            if eid in self.rejected:
+                self._send(w, {"id": rid, "type": "result", "success": False,
+                               "error": {"code": "home_assistant_error", "message": "nem"}})
+                return
+            if eid not in self.muted:
+                self._loop.call_later(self.delay, self._apply, m["service"], eid,
+                                      m.get("service_data") or {})
+        else:
+            self._send(w, {"id": rid, "type": "result", "success": False,
+                           "error": {"code": "unknown_command", "message": "Unknown command."}})
+            return
+        self._send(w, {"id": rid, "type": "result", "success": True, "result": res})
+
+    def _apply(self, service, eid, data):
+        states = {"turn_on": "on", "turn_off": "off", "open_cover": "open", "close_cover": "closed",
+                  "start": "cleaning", "return_to_base": "returning", "unlock": "unlocked",
+                  "lock": "locked"}
+        old, attrs = self.house.states[eid]["state"], {}
+        state = data.get("hvac_mode") or states.get(service, old)
+        if "brightness_pct" in data:
+            attrs["brightness"] = round(data["brightness_pct"] * 2.55)
+        if "position" in data:
+            attrs["current_position"] = data["position"]
+        for k in ("temperature", "percentage", "humidity"):
+            if k in data:
+                attrs[k] = data[k]
+        self._set(eid, state, attrs)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=18123)
+    ap.add_argument("--token-file", required=True)
+    ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
+    a = ap.parse_args()
+    with FakeHA(port=a.port, noise=a.noise) as ha:
+        fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(ha.token)
+        print(f"fut: {ha.address}, {len(ha.house.states)} entitás", flush=True)
+        for line in sys.stdin:
+            p = line.split(maxsplit=2)
+            if not p:
+                continue
+            if p[0] == "state":
+                ha.state(p[1], p[2].strip())
+            elif p[0] in ("reject", "mute"):
+                getattr(ha, {"reject": "rejected", "mute": "muted"}[p[0]]).add(p[1])
+            elif p[0] == "rename":
+                ha.rename(p[1], p[2].strip())
+            elif p[0] == "remove":
+                ha.remove(p[1])
+            elif p[0] in ("drop", "down", "up"):
+                getattr(ha, p[0])()
+            elif p[0] == "log":
+                print(f"kapcsolódás {ha.connects}, belépés {ha.auths}, ping {ha.pings}, hívás {ha.calls}",
+                      flush=True)
+
+
+if __name__ == "__main__":
+    main()

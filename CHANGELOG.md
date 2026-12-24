@@ -2,6 +2,12 @@
 
 ## v0.6.3 – tervezett
 
+### Home Assistant
+- **Közvetlen kapcsolat a lakás eszközeivel:** *Szolgáltatások › Home Assistant*. Add meg a címet, és illeszd be a Home Assistantban létrehozott kulcsot. Utána minden magától betöltődik, és ha ott új eszköz jön, átnevezel vagy törölsz egyet, az itt is azonnal látszik.
+- **Értelmesen szűrt lista:** egy eszköz egy sor, szobánként. A lámpák, konnektorok, fűtés, redőnyök, hőmérők, ajtók, ablakok és a víz-, füst- és gázérzékelők látszanak; a beállítások, frissítések és automatizmusok nem.
+- **Kedvencek és elrejtés:** az *Eszközök* lapon csillagozhatsz, és eldöntheted, mi látsszon. Az alapból rejtett, de kapcsolható eszközök a lista végén vannak.
+- **A kulcs csak ezen a gépen marad:** külön, védett fájlban van, a képernyőn és a naplókban nem jelenik meg, beillesztés után a vágólapról is lekerül.
+
 ### Bemondások
 - **A bemondás feliratként a képernyőn:** ha a küldő a szöveget is mellékeli, az app elsötétül, és a szöveg nagy betűkkel, mondatonként jelenik meg. A már kimondott szavak fehérek, a hátralévők halványak, így a felirat a hanggal együtt halad. Minden app, teljes képernyős videó és a képkeret fölött is látszik, az alsó sáv közben használható.
 - **A végén egyben is elolvasható:** a hang után a teljes szöveg 5 mp-ig kint marad (ha túl hosszú, az utolsó mondat). Koppintásra bárhol azonnal eltűnik, a hang tovább szól. Ha a hang nem játszható le, a szöveg akkor is megjelenik.

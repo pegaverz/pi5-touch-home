@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – élő kapcsolat a Home Assistanttal (GTK nélkül).
+
+Egyetlen háttérszál tartja a WebSocket-kapcsolatot; a felület csak kész pillanatképet kap, és
+nem várakozik. Nincs időzített lekérdezés: a változásokat a Home Assistant küldi.
+
+Használat:
+    ha = HomeAssistant(dispatch=GLib.idle_add-szerű függvény)
+    ha.add_listener(cb)          # cb("snapshot", pillanatkép) | cb("failed", {key, name, reason})
+    ha.start(cím)                # cím vagy kulcs nélkül semmi nem indul
+    ha.act(kulcs, "toggle") / ha.act(kulcs, "level", 40)
+
+A pillanatkép (ha.snapshot): status (off | connecting | connected | disconnected | auth_failed),
+reason, stale, rooms, tiles, favorites, starred, summary, catalog, counts. Csak olvasható.
+"""
+import asyncio
+import sys
+import threading
+import time
+import traceback
+
+import event_log
+import ha_model as model
+import ha_store as store
+from ha_ws import WebSocket, WsError
+
+BACKOFF_S = (1, 2, 4, 8, 16, 30)
+PING_S = 25                   # ennyi csend után kérdezünk rá, él-e még a kapcsolat
+PONG_S = 8
+REQUEST_S = 20
+CONFIRM_S = 5                 # ennyi idő alatt kell megjönnie a valódi állapotnak
+LEVEL_GAP_S = 0.25            # húzott csúszkánál két küldés között
+REGISTRY_GAP_S = 0.5
+REBUILD_GAP_S = 0.3
+FAST_S, SLOW_S = 0.03, 1.0    # kapcsolás azonnal; mért értékek másodpercenként egyszer
+SUGGEST_S = 5
+PREFS_SAVE_S = 3
+REGISTRIES = ("area", "device", "entity")
+_CONTROL = model.SHOWN_DOMAINS | model.EXTRA_DOMAINS
+_SENSOR_CLASSES = frozenset({"temperature", "humidity", "power", "energy", "battery"})
+_BINARY_CLASSES = frozenset(model.OPENING_CLASSES) | frozenset(model.ALARM_CLASSES)
+_SHAPE = ("friendly_name", "device_class", "entity_id")
+
+EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": {},
+         "favorites": [], "starred": [], "summary": {
+             "lights_on": 0, "lights_total": 0, "rooms": {}, "open": [], "alarms": []},
+         "catalog": {"rooms": [], "hidden": []}, "counts": {"rooms": 0, "devices": 0}}
+
+
+class HaError(Exception):
+    """A Home Assistant elutasította a kérést."""
+
+
+class AuthInvalid(Exception):
+    pass
+
+
+async def _login(ws, token):
+    """Belépés. Kulcs nélkül csak azt ellenőrzi, hogy Home Assistant válaszol-e."""
+    if (await ws.recv_json()).get("type") != "auth_required":
+        raise WsError("not_ha")
+    if token is None:
+        return
+    await ws.send_json({"type": "auth", "access_token": token})
+    kind = (await ws.recv_json()).get("type")
+    if kind == "auth_invalid":
+        raise AuthInvalid
+    if kind != "auth_ok":
+        raise WsError("not_ha")
+
+
+async def _open(address, token):
+    ws = await WebSocket.connect(address)
+    try:
+        await asyncio.wait_for(_login(ws, token), REQUEST_S)
+    except BaseException as e:
+        ws.close()
+        if isinstance(e, (TimeoutError, AttributeError)):
+            raise WsError("not_ha") from None
+        raise
+    return ws
+
+
+def probe(address, token=None):
+    """Egyszeri próba (blokkol): None, ha rendben, különben a hiba oka."""
+    async def go():
+        (await _open(address, token)).close()
+    try:
+        asyncio.run(go())
+        return None
+    except AuthInvalid:
+        return "auth"
+    except WsError as e:
+        return e.reason
+
+
+def _relevant(eid, attrs):
+    domain = model.domain_of(eid)
+    if domain == "sensor":
+        return attrs.get("device_class") in _SENSOR_CLASSES
+    if domain == "binary_sensor":
+        return attrs.get("device_class") in _BINARY_CLASSES
+    return domain in _CONTROL
+
+
+class _Core:
+    """Egy futás (egy cím és kulcs) teljes állapota; mindene a saját szálán él."""
+
+    def __init__(self, owner, address, token, previous=None):
+        self.o, self.address, self._token = owner, address, token
+        self._previous = previous          # az előző futás szála: előbb az fejezi be a mentést
+        self.loop = None
+        self._main = self._kick = None
+        self._lock = threading.Lock()
+        self._backlog = []                 # a szál indulása előtt kért feladatok
+        self.status, self.reason = "connecting", None
+        self.ws = None
+        self._seq = 0
+        self._waiting = {}                 # kérésazonosító → (Future, azonnali feldolgozó)
+        self._subs = {}                    # feliratkozás azonosítója → eseménykezelő
+        self._tasks = set()
+        self._last_rx = 0.0
+        self.reg = {"area": [], "device": [], "entity": []}
+        self.states = {}
+        self.layout = model.Layout({}, [], {}, {})
+        self.prefs = None
+        self._calls = 0
+        self.pending = {}                  # entity_id → (Expect, sorszám, időzítő)
+        self._levels = {}                  # entity_id → [utolsó küldés, várakozó terv, időzítő, csempe]
+        self._live, self._dirty, self._room_dirty = {}, set(), False
+        self._catalog = EMPTY["catalog"]
+        self._timers = {}
+        self.thread = threading.Thread(target=self._run, name="ha-client", daemon=True)
+
+    # -------------------------------------------------------------- életciklus
+    def _run(self):
+        if self._previous is not None:
+            self._previous.join(5)
+        self.prefs = store.Prefs(self.o.prefs_file)
+        try:
+            asyncio.run(self._serve())
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            self.o.log(traceback.format_exc())
+
+    def stop(self):
+        """Bármely szálról, várakozás nélkül."""
+        self.post(lambda: self._main.cancel())
+
+    def post(self, fn, *args):
+        """Feladat a kapcsolat szálára; ha az már leállt, elmarad."""
+        with self._lock:
+            if self.loop is None:
+                self._backlog.append((fn, args))
+                return
+        try:
+            self.loop.call_soon_threadsafe(fn, *args)
+        except RuntimeError:
+            pass
+
+    async def _serve(self):
+        loop = asyncio.get_running_loop()
+        self._main, self._kick = asyncio.current_task(), asyncio.Event()
+        with self._lock:
+            self.loop = loop
+        for fn, args in self._backlog:
+            loop.call_soon(fn, *args)
+        loop.set_exception_handler(lambda _l, c: self.o.log(
+            "".join(traceback.format_exception(c["exception"])) if c.get("exception")
+            else str(c.get("message"))))
+        self._publish()
+        try:
+            await self._keep_connected()
+        finally:
+            if "prefs" in self._timers:
+                self._save_prefs()
+
+    async def _keep_connected(self):
+        step = 0
+        while True:
+            reason = "closed"
+            try:
+                await self._session()
+            except AuthInvalid:            # rossz kulccsal nem próbálkozunk újra
+                self._set_status("auth_failed", "auth")
+                await asyncio.Event().wait()
+            except WsError as e:
+                reason = e.reason
+            except Exception:
+                self.o.log(traceback.format_exc())
+            if self.status == "connected":
+                step = 0
+            self._set_status("disconnected", reason)
+            try:
+                await asyncio.wait_for(self._kick.wait(), BACKOFF_S[min(step, len(BACKOFF_S) - 1)])
+                step = 0
+            except TimeoutError:
+                step += 1
+            self._kick.clear()
+
+    def kick(self):
+        """Megváltozott a hálózat: várakozás helyett azonnali próba (élő kapcsolatnál ping)."""
+        self._kick.set()
+
+    def _set_status(self, status, reason=None):
+        if (status, reason) == (self.status, self.reason):
+            return
+        self.status, self.reason = status, reason
+        n = len(self.layout.visible())
+        event_log.log_event("ha", status, "ha_client", reason=reason, devices=n)
+        self._publish()
+
+    async def _session(self):
+        ws = self.ws = await _open(self.address, self._token)
+        self._seq, self._last_rx = 0, time.monotonic()
+        jobs = [asyncio.create_task(self._read(ws)), asyncio.create_task(self._work())]
+        try:
+            done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            for j in done:
+                j.result()
+        finally:
+            self.ws = None
+            ws.close()
+            for t in [*jobs, *self._tasks]:
+                t.cancel()
+            await asyncio.gather(*jobs, *self._tasks, return_exceptions=True)
+            self._waiting.clear()
+            self._subs.clear()
+            self._drop_all_pending()
+            for name in ("registry", "rebuild"):
+                self._cancel(name)
+
+    async def _read(self, ws):
+        while True:
+            msg = await ws.recv_json()
+            self._last_rx = time.monotonic()
+            for m in msg if isinstance(msg, list) else [msg]:
+                self._on_message(m)
+
+    def _on_message(self, m):
+        kind = m.get("type")
+        if kind == "event":
+            fn = self._subs.get(m.get("id"))
+            if fn is not None:
+                fn(m.get("event") or {})
+        elif kind in ("result", "pong"):
+            fut, apply = self._waiting.pop(m.get("id"), (None, None))
+            if fut is None or fut.done():
+                return
+            if kind == "result" and not m.get("success"):
+                fut.set_exception(HaError(str((m.get("error") or {}).get("code") or "error")))
+                return
+            # Az adat feldolgozása itt, az olvasás sorrendjében történik: egy utána érkező
+            # állapotváltozást a korábbi teljes lista nem írhat felül.
+            if apply is not None:
+                apply(m.get("result"))
+            fut.set_result(m.get("result"))
+
+    async def _request(self, kind, apply=None, on_event=None, timeout=REQUEST_S, **data):
+        if self.ws is None:
+            raise WsError("closed")
+        self._seq += 1
+        rid = self._seq
+        fut = self.loop.create_future()
+        self._waiting[rid] = (fut, apply)
+        if on_event is not None:
+            self._subs[rid] = on_event
+        await self.ws.send_json({"id": rid, "type": kind, **data})
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        finally:
+            self._waiting.pop(rid, None)
+
+    def _spawn(self, coro):
+        t = self.loop.create_task(coro)
+        self._tasks.add(t)
+
+        def over(task):
+            self._tasks.discard(task)
+            if not task.cancelled() and task.exception() is not None:
+                e = task.exception()
+                if not isinstance(e, (WsError, HaError, TimeoutError)):
+                    self.o.log("".join(traceback.format_exception(e)))
+        t.add_done_callback(over)
+
+    async def _work(self):
+        """Teljes szinkron, utána a kapcsolat figyelése."""
+        try:
+            await self._sync()
+        except (HaError, TimeoutError):
+            raise WsError("not_ha") from None
+        while True:
+            try:
+                await asyncio.wait_for(self._kick.wait(), PING_S)
+                self._kick.clear()
+                quiet = True
+            except TimeoutError:
+                quiet = time.monotonic() - self._last_rx >= PING_S - 1
+            if quiet:
+                try:
+                    await self._request("ping", timeout=PONG_S)
+                except TimeoutError:
+                    raise WsError("closed") from None
+            self._check_favorites()
+
+    async def _sync(self):
+        # Előbb a feliratkozás, utána a teljes lista: így a kettő között sem vész el változás.
+        await self._request("subscribe_events", on_event=self._on_state, event_type="state_changed")
+        for r in REGISTRIES:
+            await self._request("subscribe_events", on_event=self._on_registry,
+                                event_type=f"{r}_registry_updated")
+        await self._load_registries()
+        await self._request("get_states", apply=self._set_states)
+        self._rebuild(publish=False)
+        self._set_status("connected")
+
+    async def _load_registries(self):
+        for r in REGISTRIES:
+            self.reg[r] = await self._request(f"config/{r}_registry/list") or []
+
+    # -------------------------------------------------------------- események
+    def _set_states(self, items):
+        self.states = {}
+        for s in items or []:
+            a = model.attrs_of(s)
+            eid = str(s.get("entity_id") or "")
+            if _relevant(eid, a):
+                self.states[eid] = {"state": s.get("state"), "attributes": a}
+
+    def _on_registry(self, _event):
+        self._after("registry", REGISTRY_GAP_S, lambda: self._spawn(self._reload()))
+
+    async def _reload(self):
+        await self._load_registries()
+        self._rebuild()
+
+    def _on_state(self, event):
+        d = event.get("data") or {}
+        eid, new = d.get("entity_id"), d.get("new_state")
+        if not eid:
+            return
+        old = self.states.get(eid)
+        a = model.attrs_of(new)
+        if not new or not _relevant(eid, a):
+            if self.states.pop(eid, None) is not None:
+                self._after("rebuild", REBUILD_GAP_S, self._rebuild)
+            return
+        st = self.states[eid] = {"state": new.get("state"), "attributes": a}
+        if old is None or any(old["attributes"].get(k) != a.get(k) for k in _SHAPE):
+            self._after("rebuild", REBUILD_GAP_S, self._rebuild)
+        fast = old is None or old["state"] != st["state"]
+        if eid in self.pending:
+            fast = True
+            if self.pending[eid][0].met(st):
+                self._drop_pending(eid)
+        self._touch(eid, fast and model.domain_of(eid) != "sensor")
+
+    def get(self, eid):
+        """A megjelenített állapot: a még meg nem erősített helyi kapcsolás elsőbbséget élvez."""
+        st = self.states.get(eid)
+        p = self.pending.get(eid)
+        return p[0].overlay(st) if p is not None and st is not None else st
+
+    # -------------------------------------------------------------- időzítők
+    def _after(self, name, delay, fn):
+        """Összevonó időzítő: ha már fut egy korábbi vagy azonos idejű, az marad."""
+        old = self._timers.get(name)
+        due = self.loop.time() + delay
+        if old is not None:
+            if old.when() <= due:
+                return
+            old.cancel()
+
+        def fire():
+            self._timers.pop(name, None)
+            fn()
+        self._timers[name] = self.loop.call_at(due, fire)
+
+    def _cancel(self, name):
+        t = self._timers.pop(name, None)
+        if t is not None:
+            t.cancel()
+
+    # -------------------------------------------------------------- lista és pillanatkép
+    def _rebuild(self, publish=True):
+        self._cancel("rebuild")
+        self.layout = model.build(self.reg["area"], self.reg["device"], self.reg["entity"],
+                                  self.states, self.prefs)
+        self._live = {t.key: model.live(t, self.get) for t in self.layout.visible()}
+        self._dirty.clear()
+        self._make_catalog()
+        self._check_favorites(fill=True)
+        if publish:
+            self._publish()
+
+    def _make_catalog(self):
+        """Az Eszközök lap adatai: szobánként, a végén az alapból rejtettek."""
+        rooms = {}
+        hidden = []
+        names = dict(self.layout.rooms)
+        for t in self.layout.tiles.values():
+            item = {"key": t.key, "name": t.short if t.default else t.name, "kind": t.kind,
+                    "visible": t.visible, "default": t.default,
+                    "room": names.get(t.area, model.OTHER_NAME)}
+            if t.default:
+                rooms.setdefault(t.area, []).append(item)
+            else:
+                hidden.append(item)
+        kinds = list(model.KIND_NAMES)
+        hidden.sort(key=lambda i: (kinds.index(i["kind"]), i["name"].casefold()))
+        self._catalog = {
+            "rooms": [{"id": a, "name": n, "items": rooms[a]}
+                      for a, n in [*self.layout.rooms, (model.OTHER, model.OTHER_NAME)]
+                      if a in rooms],
+            "hidden": hidden}
+
+    def _touch(self, eid, fast):
+        keys = self.layout.by_entity.get(eid)
+        room = eid in self.layout.room_sensors.values()
+        if keys or room:
+            self._dirty.update(keys or ())
+            self._room_dirty |= room
+            self._after("publish", FAST_S if fast else SLOW_S, self._refresh)
+
+    def _refresh(self):
+        changed, self._room_dirty = self._room_dirty, False
+        for k in self._dirty:
+            t = self.layout.tiles.get(k)
+            if t is None or not t.visible:
+                continue
+            new = model.live(t, self.get)
+            if new != self._live.get(k):
+                self._live[k] = new
+                changed = True
+        self._dirty.clear()
+        if changed:
+            self._publish()
+
+    def _favorites(self):
+        rows = [k for k in self.prefs.starred if k in self._live]
+        rows += [k for k in self.prefs.favorites if k in self._live and k not in self.prefs.removed]
+        return list(dict.fromkeys(rows))[:model.MAX_FAVORITES]
+
+    def _publish(self):
+        lay, summary = self.layout, model.summary(self.layout, self.get)
+        rooms = {}
+        for t in lay.visible():
+            rooms.setdefault(t.area, []).append(t.key)
+        rows = [{"id": a, "name": n, "tiles": rooms[a], "lights_on": summary["rooms"].get(a, 0),
+                 "temperature": model.room_temperature(lay, a, self.get)}
+                for a, n in [*lay.rooms, (model.OTHER, model.OTHER_NAME)] if a in rooms]
+        self.o.publish(self, {
+            "status": self.status, "reason": self.reason,
+            "stale": self.status != "connected" and bool(self._live),
+            "rooms": rows, "tiles": dict(self._live), "favorites": self._favorites(),
+            "starred": [k for k in self.prefs.starred if k in self._live],
+            "summary": summary, "catalog": self._catalog,
+            "counts": {"rooms": sum(1 for r in rows if r["id"] != model.OTHER),
+                       "devices": len(self._live)}})
+
+    # -------------------------------------------------------------- kedvencek és döntések
+    def _check_favorites(self, fill=False):
+        """Naponta egyszer új sorrend. Napközben csak az üres helyek telnek meg a végén, ha új
+        eszköz jelent meg; a meglévők nem mozdulnak."""
+        if self.ws is None or not self._live:
+            return
+        if self.prefs.fav_day != time.strftime("%Y-%m-%d"):
+            if "suggest" not in self._timers:
+                self._after("suggest", 0, lambda: self._spawn(self._new_favorites()))
+        elif fill and len(self.prefs.favorites) < model.MAX_FAVORITES:
+            more = model.favorites(self.layout, self.prefs, [], time.time())
+            rows = list(dict.fromkeys([*self.prefs.favorites, *more]))[:model.MAX_FAVORITES]
+            if rows != self.prefs.favorites:
+                self.prefs.favorites = rows
+                self._prefs_changed()
+
+    async def _new_favorites(self):
+        try:
+            res = await self._request("usage_prediction/common_control", timeout=SUGGEST_S)
+            suggested = [e for e in (res or {}).get("entities") or [] if isinstance(e, str)]
+        except (HaError, TimeoutError, AttributeError, TypeError):
+            suggested = []                 # nem minden Home Assistant tudja
+        self.prefs.favorites = model.favorites(self.layout, self.prefs, suggested, time.time())
+        self.prefs.fav_day = time.strftime("%Y-%m-%d")
+        self._prefs_changed()
+        self._publish()
+
+    def _prefs_changed(self):
+        self._after("prefs", PREFS_SAVE_S, self._save_prefs)
+
+    def _save_prefs(self):
+        self._cancel("prefs")
+        try:
+            self.prefs.save()
+        except OSError as e:
+            self.o.log(f"ha-devices.json: {e.strerror}\n")
+
+    def set_favorite(self, key, on):
+        if on and len([k for k in self.prefs.starred if k in self._live]) >= model.MAX_FAVORITES:
+            return
+        if on:
+            self.prefs.star(key)
+        else:
+            self.prefs.unstar(key)
+        self._prefs_changed()
+        self._publish()
+
+    def set_visible(self, key, on):
+        t = self.layout.tiles.get(key)
+        if t is not None:
+            self.prefs.set_visible(key, on, t.default)
+            self._prefs_changed()
+            self._rebuild()
+
+    # -------------------------------------------------------------- kapcsolás
+    def act(self, key, action, value, entity_id):
+        t = self.layout.tiles.get(key)
+        eid = entity_id or (t.main.id if t is not None else None)
+        if t is None or eid not in (t.main.id, *(e.id for e in t.extras)):
+            return
+        if self.status != "connected":
+            self._failed(t, "offline")
+            return
+        plan = model.plan(eid, self.get(eid), action, value)
+        if plan is None:
+            self._failed(t, "unavailable")
+            return
+        lv = self._levels.setdefault(eid, [-1e9, None, None])
+        now = self.loop.time()
+        if action != "level" or now - lv[0] > 5:       # egy húzás egy használat
+            self.prefs.note_use(key, time.time())
+            self._prefs_changed()
+        if action != "level":
+            self._cancel_level(eid)
+            self._send(t, eid, plan)
+            return
+        if lv[2] is not None:                          # már vár egy küldés: a legújabb megy ki
+            lv[1] = plan
+            self._expect(eid, plan[3])
+            return
+        if now - lv[0] >= LEVEL_GAP_S:
+            lv[0] = now
+            self._send(t, eid, plan)
+            return
+        lv[1] = plan
+        lv[2] = self.loop.call_at(lv[0] + LEVEL_GAP_S, self._send_level, t, eid)
+        self._expect(eid, plan[3])
+
+    def _send_level(self, t, eid):
+        lv = self._levels[eid]
+        plan, lv[0], lv[1], lv[2] = lv[1], self.loop.time(), None, None
+        self._send(t, eid, plan)
+
+    def _cancel_level(self, eid):
+        lv = self._levels[eid]
+        if lv[2] is not None:
+            lv[2].cancel()
+        lv[1] = lv[2] = None
+
+    def _send(self, t, eid, plan):
+        domain, service, data, expect = plan
+        n = self._expect(eid, expect, t)
+        self._spawn(self._call(t, eid, n, domain, service, data))
+
+    def _expect(self, eid, expect, t=None):
+        """A várt állapot azonnal látszik; ha a valódi nem jön meg időben, visszaáll."""
+        old = self.pending.pop(eid, None)
+        if old is not None and old[2] is not None:
+            old[2].cancel()
+        self._calls = n = self._calls + 1
+        if expect is not None:
+            timer = self.loop.call_later(CONFIRM_S, self._expire, t, eid, n) if t else None
+            self.pending[eid] = (expect, n, timer)
+        self._touch(eid, True)
+        return n
+
+    async def _call(self, t, eid, n, domain, service, data):
+        try:
+            await self._request("call_service", timeout=60, domain=domain, service=service,
+                                service_data=data, target={"entity_id": eid})
+        except HaError:
+            if eid not in self.pending or self.pending[eid][1] == n:
+                self._drop_pending(eid)
+                self._failed(t, "rejected")
+        except TimeoutError:
+            pass                           # lassú művelet: az állapotot az _expire már rendezte
+        except WsError:
+            self._failed(t, "offline")
+
+    def _expire(self, t, eid, n):
+        p = self.pending.get(eid)
+        if p is None or p[1] != n:
+            return
+        self._drop_pending(eid)
+        if not p[0].met(self.states.get(eid)):
+            self._failed(t, "timeout")
+
+    def _drop_pending(self, eid):
+        p = self.pending.pop(eid, None)
+        if p is not None:
+            if p[2] is not None:
+                p[2].cancel()
+            self._touch(eid, True)
+
+    def _drop_all_pending(self):
+        for eid in list(self._levels):
+            self._cancel_level(eid)
+        for eid in list(self.pending):
+            self._drop_pending(eid)
+
+    def _failed(self, t, reason):
+        self.o.failed(self, {"key": t.key, "name": t.name, "reason": reason})
+
+
+class HomeAssistant:
+    """A felület ezt látja. Minden metódusa bármely szálról hívható és azonnal visszatér."""
+
+    def __init__(self, dispatch=None, log=None, token_file=None, prefs_file=None):
+        self._dispatch = dispatch or (lambda fn: fn())
+        self.log = log or sys.stderr.write
+        self.token_file, self.prefs_file = token_file, prefs_file
+        self._listeners = []
+        self._lock = threading.Lock()
+        self._core = None
+        self._last_thread = None
+        self._queued = False
+        self.snapshot = EMPTY
+        self.address = None
+
+    # ---------------------------------------------------------------- figyelők
+    def add_listener(self, cb):
+        self._listeners.append(cb)
+
+    def remove_listener(self, cb):
+        if cb in self._listeners:
+            self._listeners.remove(cb)
+
+    def publish(self, core, snap):
+        with self._lock:
+            if core is not self._core:       # egy már leállított futás utolsó üzenete
+                return
+            self.snapshot = snap
+            if self._queued or not self._listeners:
+                return
+            self._queued = True
+        self._dispatch(self._deliver)
+
+    def _deliver(self):
+        with self._lock:
+            self._queued = False
+            snap = self.snapshot
+        self._tell("snapshot", snap)
+
+    def failed(self, core, info):
+        event_log.log_event("ha", "call_failed", "ha_client", reason=info["reason"])
+        if core is self._core and self._listeners:
+            self._dispatch(lambda: self._tell("failed", info))
+
+    def _tell(self, event, data):
+        for cb in list(self._listeners):
+            try:
+                cb(event, data)
+            except Exception:
+                self.log(traceback.format_exc())
+
+    # ---------------------------------------------------------------- beállítás
+    def has_token(self):
+        return store.load_token(self.token_file) is not None
+
+    def start(self, address):
+        """(Újra)indítás ezzel a címmel. Cím vagy kulcs nélkül minden leáll."""
+        token = store.load_token(self.token_file)
+        with self._lock:
+            old, self._core = self._core, None
+            self.address, self.snapshot = address or None, EMPTY
+            if address and token:
+                core = self._core = _Core(self, address, token, self._last_thread)
+                self._last_thread = core.thread
+                self.snapshot = {**EMPTY, "status": "connecting"}
+            else:
+                core = None
+        if old is not None:
+            old.stop()
+        if core is not None:
+            core.thread.start()
+        if self._listeners:
+            self._dispatch(self._deliver)
+
+    def stop(self, timeout=0.0):
+        """Leállítás; `timeout` > 0 esetén legfeljebb ennyit vár a döntések mentésére."""
+        with self._lock:
+            core, self._core = self._core, None
+            self.snapshot = EMPTY
+        if core is not None:
+            core.stop()
+            if timeout:
+                core.thread.join(timeout)
+
+    def verify(self, address, token, done):
+        """Próba háttérszálon, a mentett beállítás érintése nélkül: done(None | ok)."""
+        def run():
+            try:
+                reason = probe(address, token)
+            except Exception:
+                self.log(traceback.format_exc())
+                reason = "unreachable"
+            self._dispatch(lambda: done(reason))
+        threading.Thread(target=run, name="ha-probe", daemon=True).start()
+
+    def set_token(self, token):
+        store.save_token(token, self.token_file)
+
+    def clear_token(self):
+        store.delete_token(self.token_file)
+        self.start(self.address)
+
+    # ---------------------------------------------------------------- műveletek
+    def _post(self, name, *args):
+        core = self._core
+        if core is not None:
+            core.post(getattr(core, name), *args)
+
+    def network_changed(self):
+        """Megváltozott a hálózat (pl. visszajött a WiFi): azonnali próba, várakozás nélkül."""
+        self._post("kick")
+
+    def act(self, key, action, value=None, entity_id=None):
+        """toggle | on | off | stop | level (érték: a csempe `level` mezőjének egységében)."""
+        self._post("act", key, action, value, entity_id)
+
+    def set_favorite(self, key, on):
+        self._post("set_favorite", key, bool(on))
+
+    def set_visible(self, key, on):
+        self._post("set_visible", key, bool(on))

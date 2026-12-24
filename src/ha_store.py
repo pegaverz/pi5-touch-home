@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – a Home Assistant kapcsolat címe és helyi fájljai (GTK nélkül).
+
+  ha-token.json    – a kulcs, 0600 joggal. Külön fájl: a közös settings.json-ba, naplóba,
+                     parancssorba nem kerülhet.
+  ha-devices.json  – csillagok, elrejtések, a Pi-n való használat, a nap kedvencei. Csak helyi,
+                     a Home Assistantba semmi nem íródik.
+"""
+import json
+import os
+import re
+from urllib.parse import urlsplit
+
+import settings as pth_settings
+
+# A Home Assistant hosszú élettartamú kulcsa mindig háromrészes JWT. Ami nem ilyen (véletlenül
+# a vágólapon maradt jelszó vagy szöveg), az el sem indul a hálózatra.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
+MAX_TOKEN = 4096
+DEFAULT_PORT = 8123
+
+HALF_LIFE_DAYS = 14          # a régi használat ennyi nap alatt feleződik
+
+
+def normalize_address(raw):
+    """A beírt cím egységes alakja („http://gép:8123”), vagy None, ha nem értelmezhető.
+
+    Elég a gépnév vagy az IP-cím; séma nélkül http, http-nél port nélkül 8123 az alap. A
+    böngészőből bemásolt cím útvonala lemarad."""
+    s = str(raw or "").strip()
+    if not s or len(s) > 255 or any(c.isspace() or ord(c) < 32 or c in "\"'<>\\`" for c in s):
+        return None
+    if "://" not in s:
+        s = "http://" + s
+    try:
+        p = urlsplit(s)
+        host, port = p.hostname, p.port
+    except ValueError:
+        return None
+    scheme = {"http": "http", "ws": "http", "https": "https", "wss": "https"}.get(p.scheme.lower())
+    if scheme is None or not host or p.username or p.password:
+        return None
+    if port is None and scheme == "http":
+        port = DEFAULT_PORT
+    if port == 0:
+        return None
+    host = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host}" + (f":{port}" if port else "")
+
+
+def config_dir():
+    return os.path.dirname(pth_settings.settings_path())
+
+
+def token_path():
+    return os.path.join(config_dir(), "ha-token.json")
+
+
+def prefs_path():
+    return os.path.join(config_dir(), "ha-devices.json")
+
+
+def clean_token(raw):
+    """A vágólap szövegéből a kulcs (sortörés és szóköz nélkül), vagy None."""
+    s = "".join(str(raw or "").split())
+    return s if len(s) <= MAX_TOKEN and _TOKEN_RE.fullmatch(s) else None
+
+
+def load_token(path=None):
+    """A mentett kulcs vagy None. Túl nyitott fájljogot olvasáskor helyreállít."""
+    p = path or token_path()
+    try:
+        if os.name != "nt" and os.stat(p).st_mode & 0o077:
+            os.chmod(p, 0o600)
+        with open(p, encoding="utf-8") as f:
+            return clean_token(json.load(f)["token"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_token(token, path=None):
+    p = path or token_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    pth_settings.atomic_write(p, json.dumps({"token": token}) + "\n", mode=0o600)
+
+
+def delete_token(path=None):
+    try:
+        os.unlink(path or token_path())
+    except FileNotFoundError:
+        pass
+
+
+def _keys(v):
+    return list(dict.fromkeys(k for k in v if isinstance(k, str))) if isinstance(v, list) else []
+
+
+class Prefs:
+    """A gazda döntései eszközönként. A kulcs a Home Assistant nyilvántartási azonosítója, ezért
+    az átnevezést túléli."""
+
+    def __init__(self, path=None):
+        self.path = path or prefs_path()
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        d = d if isinstance(d, dict) else {}
+        self.starred = _keys(d.get("starred"))       # csillagozott, a csillagozás sorrendjében
+        self.removed = set(_keys(d.get("removed")))  # a Kedvencekből kivett: magától nem jön vissza
+        self.hidden = set(_keys(d.get("hidden")))    # alapból látszana, de a gazda elrejtette
+        self.shown = set(_keys(d.get("shown")))      # alapból rejtett, de a gazda bekapcsolta
+        self.fav_day = d.get("fav_day") if isinstance(d.get("fav_day"), str) else ""
+        self.favorites = _keys(d.get("favorites"))
+        self.usage = {}
+        use = d.get("usage")
+        for k, v in (use.items() if isinstance(use, dict) else ()):
+            if (isinstance(v, list) and len(v) == 2
+                    and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)):
+                self.usage[k] = (float(v[0]), float(v[1]))
+
+    def dump(self):
+        return {"starred": self.starred, "removed": sorted(self.removed),
+                "hidden": sorted(self.hidden), "shown": sorted(self.shown),
+                "fav_day": self.fav_day, "favorites": self.favorites,
+                "usage": {k: [round(n, 3), int(t)] for k, (n, t) in self.usage.items()}}
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        pth_settings.atomic_write(self.path, json.dumps(self.dump(), ensure_ascii=False) + "\n",
+                                  mode=0o600)
+
+    def note_use(self, key, now):
+        self.usage[key] = (self.use_score(key, now) + 1.0, now)
+
+    def use_score(self, key, now):
+        n, t = self.usage.get(key, (0.0, now))
+        return n * 0.5 ** (max(0.0, now - t) / (HALF_LIFE_DAYS * 86400))
+
+    def star(self, key):
+        self.removed.discard(key)
+        if key not in self.starred:
+            self.starred.append(key)
+
+    def unstar(self, key):
+        if key in self.starred:
+            self.starred.remove(key)
+        self.removed.add(key)
+
+    def set_visible(self, key, on, default):
+        """`default`: a szűrő szerint alapból látszik-e; csak az attól eltérő döntés marad meg."""
+        self.hidden.discard(key)
+        self.shown.discard(key)
+        if bool(on) != bool(default):
+            (self.shown if on else self.hidden).add(key)

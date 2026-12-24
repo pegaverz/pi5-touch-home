@@ -324,6 +324,7 @@ maradt ki.
 | Szolgáltatások | Bemondások: szöveg a képernyőn (felirat a hanggal együtt haladva: `announce_caption.py`, időzítés: `announce_timing.py`; mindig sötét fedés, a színek és méretek a modul elején) | Szolgáltatások › Bemondások | ✓ |
 | Szolgáltatások | Bemondások: biztonsági token (nem kötelező): megadás, módosítás, törlés | Szolgáltatások › Bemondások › Token aloldal | ✓ |
 | Szolgáltatások | SMB: be/ki jelszóval (min. 8 karakter), jelszó módosítása, adatok, megosztott mappa | Szolgáltatások › Fájlmegosztás (+ SMB-jelszó aloldal, karakterszámlálóval) | ✓ |
+| Szolgáltatások | Home Assistant: cím, kulcs (Beillesztés / Törlés), állapotsor; eszközönként csillag és látszik / nem látszik (`settings_ha.py`, `Gtk.ListView`: csak a látható sorok készülnek el) | Szolgáltatások › Home Assistant (+ Eszközök aloldal) | ✓ |
 | Szolgáltatások | VNC: be/ki (csak SSH mellett), adatok SSH-alagúton, biztonság, élő jelzés | Szolgáltatások › Távoli képernyő | ✓ |
 | Szolgáltatások | SSH: be/ki, ujjlenyomatok, jelszavas belépés, kulcs beolvasása, 10 perces párosítás, kulcsok törlése | Szolgáltatások › SSH (párosítás: 10 szegmens = 10 perc; utolsó kulcs nem törölhető, ha a jelszavas belépés ki van kapcsolva) | ✓ |
 | Névjegy | verzió és rendszerállapot (7 koppintás → fejlesztői mód) | Rendszer › Névjegy › Verzió | ✓ |

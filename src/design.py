@@ -530,6 +530,13 @@ STATIC = """
 .ds .ds-plate > :last-child { border-bottom-left-radius: 10px;
                               border-bottom-right-radius: 10px; }
 .ds .ds-plate-scroll { border-radius: 10px; }
+.ds .ds-list, .ds .ds-list > row { background: none; padding: 0; outline: none; }
+.ds .ds-list .ds-row { margin-bottom: 1px; border-radius: 0; }
+.ds .ds-list .ds-row.is-first { border-top-left-radius: 10px; border-top-right-radius: 10px; }
+.ds .ds-list .ds-row.is-last { border-bottom-left-radius: 10px;
+                               border-bottom-right-radius: 10px; }
+.ds .ds-btn.is-square.ds-star { min-width: 56px; min-height: 48px; }
+.ds .ds-btn.ds-star:disabled { opacity: 0.35; }
 .ds .ds-foot { padding: 12px 36px 14px 36px; border-top: 1px solid transparent; }
 .ds .ds-row { min-height: 56px; padding: 6px 20px; }
 .ds .ds-row.has-sub { min-height: 68px; }

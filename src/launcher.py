@@ -34,10 +34,6 @@ ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
 def log_exception(exc_type, exc, tb):
     text = "".join(traceback.format_exception(exc_type, exc, tb))
     try:
-        sys.stderr.write(text)
-    except (OSError, ValueError):
-        pass
-    try:
         ev_mod = globals().get("pth_event_log")
         if ev_mod is not None:
             ev_mod.log_event(
@@ -46,6 +42,15 @@ def log_exception(exc_type, exc, tb):
                 msg=str(exc)[:200],
             )
     except Exception:  # noqa: S110  # kivételnaplózó belső ág: a hibakezelő maga nem dobhat tovább
+        pass
+    log_text(text)
+
+
+def log_text(text):
+    """Kész hibaszöveg a hibanaplóba (háttérszálról is hívható)."""
+    try:
+        sys.stderr.write(text)
+    except (OSError, ValueError):
         pass
     try:
         os.makedirs(os.path.dirname(ERR_LOG), exist_ok=True)
@@ -333,6 +338,7 @@ pth_brightness = _optional_import("display_brightness")
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 pth_fullscreen_edge = _optional_import("fullscreen_edge")
+pth_ha_service = _optional_import("ha_service")
 import locate as pth_locate  # noqa: E402
 pth_mpris = _optional_import("mpris")
 import navigation as pth_navigation  # noqa: E402
@@ -1588,6 +1594,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "photo_frame", None) and self.photo_frame.stop(),
             lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
             lambda: getattr(self, "announce", None) and self.announce.stop(),
+            lambda: getattr(self, "ha", None) and self.ha.stop(timeout=0.5),
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
             lambda: getattr(self, "app_exit", None) and self.app_exit.close(),
@@ -1874,6 +1881,10 @@ class Launcher(Gtk.Application):
                     self.announce.start()
             except Exception:
                 log_exception(*sys.exc_info())
+        self.ha = self.ha_net = None         # Home Assistant: csak ha be van állítva
+        if pth_ha_service is not None:
+            GLib.timeout_add(2500, lambda: (
+                pth_ha_service.start_later(self, SETTINGS, log_text), False)[1])
         self.quick_settings = None
         if pth_quick_settings is not None:
             try:

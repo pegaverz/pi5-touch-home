@@ -142,6 +142,9 @@ def defaults(fw_path=None):
         },
         "timezone": "Europe/Budapest",
         "home_assistant_url": "http://homeassistant.local:8123",
+        "home_assistant": {
+            "address": "",            # az eszközök kapcsolata; a kulcs külön fájlban (ha_store.py)
+        },
         "power_supply": detect_power_supply(fw_path),
         "audio": {
             "keyclick_enabled": True,
@@ -234,6 +237,9 @@ def _merge(base, data):
     ha = data.get("home_assistant_url")
     if isinstance(ha, str) and ha.strip():
         out["home_assistant_url"] = ha.strip().rstrip("/")
+    ha_api = data.get("home_assistant")
+    if isinstance(ha_api, dict) and safe_url(ha_api.get("address")):
+        out["home_assistant"]["address"] = ha_api["address"]
     psu = data.get("power_supply")
     if psu in ("official", "non_official"):
         out["power_supply"] = psu

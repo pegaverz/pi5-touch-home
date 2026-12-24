@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – Beállítások › Szolgáltatások (v0.3, 2. lépcső B kör).
 
-Gyökér: a négy szolgáltatás egy-egy sora élő állapottal (Fut / Áll). Aloldalak:
+Gyökér: a szolgáltatások egy-egy sora élő állapottal (Fut / Áll). Aloldalak:
   bemondasok – hálózati hangszóró (speaker.py, :8124 API): kapcsoló, kapcsolódás, próbahang,
                zene kezelése bemondás alatt, hangerő (főzőlap-csúszkák), token (nem kötelező)
   token      – a bemondás-token megadása (jelszómező)
   smb        – fájlmegosztás (~/Könyvtár): kapcsoló, jelszó, kapcsolódási adatok
   smb_jelszo – SMB-jelszó (legalább 8 karakter), bekapcsoláskor és módosításkor
   vnc        – távoli képernyő, csak SSH mellett és csak SSH-alagúton (127.0.0.1:5900)
+  ha         – Home Assistant: cím, kulcs, állapot; ha_eszkozok: mi látsszon (settings_ha.py)
   ssh        – távoli belépés: be / ki (kikapcsolás két koppintással), jelszavas belépés,
                kulcsok beolvasása, párosítási mód (10 perc, főzőlap-időzítő), kulcsok törlése
 
@@ -28,6 +29,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 import ds  # noqa: E402
 import services_ui as svc  # noqa: E402
 import settings as pth_settings  # noqa: E402
+import settings_ha  # noqa: E402
 import speaker as pth_speaker  # noqa: E402
 try:
     import vnc_guard as pth_vnc_guard  # noqa: E402
@@ -86,6 +88,8 @@ class ServicesCategory:
         self.nav.add("smb_jelszo", self._build_smb_password())
         self.nav.add("vnc", self._build_vnc())
         self.nav.add("ssh", self._build_ssh())
+        self.ha = settings_ha.HomeAssistantPages(self)
+        self.home_plate.append(self.ha.row.widget)
 
     # ------------------------------------------------------------------ közös
     def _test(self):
@@ -120,6 +124,7 @@ class ServicesCategory:
                                   value="…", on_tap=lambda: self.f.push("smb"))
         plate.append(self.row_spk.widget)
         plate.append(self.row_smb.widget)
+        self.home_plate = plate
         plate = page.section("Távoli elérés")
         self.row_ssh = ds.nav_row("SSH", "Távoli belépés, kulcsok, párosítás", value="…",
                                   on_tap=lambda: self.f.push("ssh"))
@@ -192,8 +197,11 @@ class ServicesCategory:
     # ------------------------------------------------------------------ keret-felület
     def on_show(self):
         self.refresh_root()
+        self.ha.on_show()
 
     def on_sub(self, sub):
+        if sub in settings_ha.SUBPAGES:
+            self.ha.on_sub(sub)
         if sub == "bemondasok":
             self.refresh_speaker()
         elif sub == "smb":
@@ -211,11 +219,14 @@ class ServicesCategory:
         elif sub == "ssh" and self._pair_src:
             GLib.source_remove(self._pair_src)
             self._pair_src = 0
+        self.ha.on_leave(sub)
         if self.nav.current() == "root":
             self.refresh_root()
+            self.ha.on_show()
 
     def tick(self):
         cur = self.nav.current()
+        self.ha.watch()
         if cur == "root":
             self.refresh_root()
         elif cur == "bemondasok":
