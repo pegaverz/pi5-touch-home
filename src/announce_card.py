@@ -53,6 +53,7 @@ class AnnounceCard:
         self._hide_src = 0
         self._raise_src = 0
         self._region_src = 0
+        self._surf = None
         self._sock = None
         self._sock_src = 0
         self._touch_at = -1e9
@@ -271,15 +272,21 @@ class AnnounceCard:
         return bool(getattr(self.app, "settings_frame", None) is not None and self.app.settings_frame.clean_lock_on())
 
     def _on_map(self, *_):
+        surf = self.win.get_surface()
+        if surf is not self._surf:
+            self._surf = surf
+            surf.connect("layout", self._on_layout)
         self._apply_region()
-        if self._region_src:
-            GLib.source_remove(self._region_src)
 
-        def later():
-            self._region_src = 0
-            self._apply_region()
-            return False
-        self._region_src = GLib.timeout_add(80, later)      # a méret az első elrendezés után ismert
+    def _on_layout(self, *_):
+        """A méret csak az elrendezés után ismert (terhelt induláskor jóval a megjelenés után)."""
+        if not self._region_src:
+            self._region_src = GLib.idle_add(self._after_layout)
+
+    def _after_layout(self):
+        self._region_src = 0
+        self._apply_region()
+        return False
 
     def _apply_region(self):
         surf = self.win.get_surface()
