@@ -1385,9 +1385,24 @@ android_bars_apply_inner() {
     local top_px="$1" bot_px="$2" top_val bot_val
     top_val=$(( (top_px << 8) | 0 ))
     bot_val=$(( (bot_px << 8) | 0 ))
+    # Csak változáskor: a rétegek minden újraírása újraépítteti az Android állapotsorát, és a LineageOS
+    # forgalomjelzője ilyenkor egy hálózati figyelőt hátrahagy; kb. száznál a rendszerfelület összeomlik.
     android_attach_sh "
 settings delete global policy_control >/dev/null 2>&1 || true
 settings put global policy_control '' >/dev/null 2>&1 || true
+BARS_MARK=/data/.pth-bars
+_bars_on() {
+    local ovl nm
+    ovl=\"\$(cmd overlay list android 2>/dev/null | tr -d '\r')\"
+    for nm in sb_h sb_d sb_l sb_p nb_h nb_l nb_c nf_h nf_l nb_on nb_gest; do
+        case \"\$ovl\" in *\"[x] com.android.shell:pth_\$nm\"*) ;; *) return 1 ;; esac
+    done
+}
+if [ \"\$(cat \"\$BARS_MARK\" 2>/dev/null)\" = '$top_px $bot_px' ] && _bars_on; then
+    echo 'bars=unchanged'
+    exit 0
+fi
+rm -f \"\$BARS_MARK\" 2>/dev/null
 _fab() {
     local nm=\"\$1\" res=\"\$2\" val=\"\$3\" typ=\"\${4:-0x05}\"
     cmd overlay disable \"com.android.shell:\$nm\" >/dev/null 2>&1 || true
@@ -1405,6 +1420,8 @@ _fab pth_nf_h android:dimen/navigation_bar_frame_height $bot_val
 _fab pth_nf_l android:dimen/navigation_bar_frame_height_landscape $bot_val
 _fab pth_nb_on android:bool/config_showNavigationBar 1 0x12
 _fab pth_nb_gest android:integer/config_navBarInteractionMode 0 0x10
+if _bars_on; then echo '$top_px $bot_px' > \"\$BARS_MARK\" 2>/dev/null || true; fi
+echo 'bars=applied'
 "
 }
 
@@ -3792,6 +3809,9 @@ waydroid-info)
     wd_lxc waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId|mTopIsFullscreen|mForceShowSystemBars|mTopFullscreenOpaqueWindowState|mFocusedWindow|mCurrentFocus|SystemBars|insets|requestedVisib|visib|mLastBehavior|mSystemBar|mControl' | head -n 48
     echo "policy_control=$(wd_lxc waydroid shell settings get global policy_control 2>/dev/null | tr -d '\r\n')"
+    # A rendszerfelület élő hálózati figyelői (100-nál az Android kidobja a folyamatot)
+    # shellcheck disable=SC2016  # az Android shellben fut
+    echo "systemui_net_callbacks=$(android_attach_sh 'dumpsys connectivity 2>/dev/null | grep -c "uid/pid:[0-9]*/$(pidof com.android.systemui) "' 2>/dev/null | tr -d '\r\n')"
     echo "=== top window attrs ==="
     wd_lxc waydroid shell dumpsys window windows 2>/dev/null | tr -d '\r' | \
         grep -E -A 16 'mCurrentFocus=|mFocusedApp=' | head -n 36

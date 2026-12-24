@@ -420,7 +420,9 @@ print("  OK: normál indulás (a VERSION régebbi a munkamenetnél): nincs újra
 assert pu.needs_reload() is False
 time.sleep(0.05)
 open(ver, "w").write("v0.2.1 bbbbbbb 2026-12-05\n")
-assert pu.needs_reload() is True and pu.needs_reload() is False
+assert pu.needs_reload() is True and pu.needs_reload() is True, "a félbemaradt újratöltést a következő indulás megismétli"
+pu.mark_reloaded(pu.build_id()[0])
+assert pu.needs_reload() is False
 print("  OK: új változat a munkamenet közben: egyszer újratölt")
 os.unlink(pu._stamp_path())
 time.sleep(2.2)

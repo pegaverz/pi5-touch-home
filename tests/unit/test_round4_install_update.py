@@ -227,6 +227,7 @@ class TestKO15PostUpdate(unittest.TestCase):
         logs = []
         with mock.patch.object(post_update, "_run", side_effect=lambda cmd, *a, **kw: (calls.append(cmd), 0)[1]), \
              mock.patch.object(post_update, "_labwc_pid", return_value=4242), \
+             mock.patch.object(post_update, "_speaker_busy", return_value=False), \
              mock.patch.object(post_update, "_log", side_effect=logs.append):
             post_update.reload_session()
         pkill_patterns = [
@@ -437,6 +438,7 @@ class TestRound5T01T02T03(unittest.TestCase):
         with mock.patch.object(post_update, "_run", side_effect=lambda cmd, *_a, **_kw: (cmds.append(cmd), 0)[1]), \
              mock.patch.object(post_update, "_labwc_pid", return_value=None), \
              mock.patch.object(post_update, "_log", return_value=None), \
+             mock.patch.object(post_update, "_speaker_busy", return_value=False), \
              mock.patch.object(post_update.os.path, "isfile", return_value=True):
             if hasattr(os, "getuid"):
                 post_update.reload_session()

@@ -535,6 +535,19 @@ if [ "$SPEAKER_ON" = "true" ]; then
     else
         err "Hangszóró be van kapcsolva a settings.json-ban, de a szolgáltatás nincs engedélyezve"
     fi
+    # Frissítés után a launcher indítja újra (post_update.py), a szóló bemondást legfeljebb 1 percig megvárva
+    SPK_PID="$(pgrep -o -u "$U" -f "^[^ ]*python3? $APP/speaker[.]py" || true)"
+    SPK_AGE="$([ -n "$SPK_PID" ] && ps -o etimes= -p "$SPK_PID" 2>/dev/null | tr -d ' ')"
+    SPK_CODE_AGE=$(( $(date +%s) - $(stat -c %Z "$APP/speaker.py" 2>/dev/null || echo 0) ))
+    if [ -z "$SPK_AGE" ]; then
+        warn "A hangszóró be van kapcsolva, de most nem fut"
+    elif [ "$SPK_AGE" -le $((SPK_CODE_AGE + 2)) ]; then
+        ok "A futó hangszóró a telepített kóddal fut"
+    elif [ "$SPK_CODE_AGE" -lt 120 ]; then
+        info "Épp most települt új változat, a hangszóró hamarosan újraindul"
+    else
+        warn "A futó hangszóró régebbi a telepített kódnál: systemctl --user restart pi5-touch-home-speaker"
+    fi
 else
     ok "Hangszóró szolgáltatás kikapcsolva (alapérték)"
 fi
