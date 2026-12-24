@@ -771,9 +771,15 @@ class SettingsFrame:
         cell.append(self.nav_align_choice.widget)
         cell.append(ds.text(
             "A Vissza, Kezdőlap és Appváltó gombok helyzete az alsó sávban; "
-            "a Bezárás, Billentyűzet és Gyorsbeállítások mindig a másik szélre kerülnek.",
+            "a Billentyűzet és a Gyorsbeállítások mindig a másik szélre kerülnek.",
             ("ds-row-sub",)))
         plate.append(cell)
+        self.bar_close_row = ds.SwitchRow(
+            "App bezárása gomb az alsó sávon",
+            "Az appot a fejléc X-ével és az Appváltóban is bezárhatod",
+            on_toggle=self._bar_close_set,
+        )
+        plate.append(self.bar_close_row.widget)
 
         plate = page.section("Billentyűzet")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
@@ -919,6 +925,7 @@ class SettingsFrame:
         self.theme_choice.set_selected(mode)
         self.accent_choice.set_selected(self._accent_key())
         self.nav_align_choice.set_selected(self._nav_align_key())
+        self.bar_close_row.set_active(design.bar_close_on(self.m.SETTINGS))
         self.kb_choice.set_selected(pth_osk_layout.variant())
         if mode == "auto":
             rise, sset = self.m.sun_events(self.m.now().date())
@@ -967,6 +974,12 @@ class SettingsFrame:
         if name != self.kb_choice.selected:
             self.kb_choice.set_selected(name)
             self.app_page.set_status("Billentyűzet: " + dict(pth_osk_layout.VARIANT_NAMES)[name])
+
+    def _bar_close_set(self, on):
+        self.m.SETTINGS.setdefault("display", {})["bar_close"] = bool(on)
+        pth_settings.save(self.m.SETTINGS)
+        self.app.apply_nav_align()
+        self.app_page.set_status("App bezárása gomb: " + ("az alsó sávon" if on else "kikapcsolva"))
 
     def _nav_align_set(self, align):
         self.m.SETTINGS.setdefault("display", {})["nav_align"] = align

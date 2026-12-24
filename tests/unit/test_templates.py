@@ -53,7 +53,7 @@ class TestTemplates(unittest.TestCase):
         self.assertEqual(cfg.get("modules-left"),
                          ["custom/back", "custom/home", "custom/switcher"])
         self.assertEqual(cfg.get("modules-right"),
-                         ["custom/close", "custom/kb", "custom/quick"])
+                         ["custom/kb", "custom/quick"])
         # A config.sh sablonja és a design.py pontosan egyezzen
         for key in ("modules-left", "modules-center", "modules-right", "height"):
             self.assertEqual(cfg.get(key), dcfg.get(key))

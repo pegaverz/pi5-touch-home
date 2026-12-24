@@ -5,6 +5,7 @@
 ### Navigáció
 - **Élő kép az alulról felhúzáshoz:** az app képe az ujjad alatt összehúzódik, és mögötte látszik a Kezdőlap. Elengedéskor az app a saját csempéjébe repül; ha előbb visszahúzod az ujjad, minden marad a régiben. A lassú húzás is a Kezdőlapra visz. Teljes képernyőn, osztott nézetnél és nyitott billentyűzetnél is működik.
 - **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
+- **Nincs app-bezáró X az alsó sávon:** az appot a fejléc X-ével és az Appváltóban zárhatod be. Ha hiányzik, visszakapcsolhatod: *Megjelenés › Navigációs sáv › App bezárása gomb az alsó sávon*.
 
 ### Android
 - **A YouTube nem akad el töltésnél:** kb. 40 perc Android-használat után a videó helyén végtelenül forgott a karika, és csak az Android újraindítása segített. Az ok megszűnt.

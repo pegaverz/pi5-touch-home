@@ -531,7 +531,7 @@ class FullscreenTransition:
             disp = self.app.settings_dict().get("display") or {}
             accent = disp.get("accent")
             self.animations = bool(disp.get("animations", True))
-            align = str(disp.get("nav_align") or "left")
+            align = str(disp.get("nav_align") or "left") + ("+x" if disp.get("bar_close") is True else "")
         if pth_design is not None:
             pal = pth_design.palette(theme, accent)
             self._hdr_hex = pal.get("wm_active_bg", "#1a3330")

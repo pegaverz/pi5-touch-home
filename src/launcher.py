@@ -2237,23 +2237,24 @@ class Launcher(Gtk.Application):
     def _sync_waybar_style(self, ds_theme, preset=None):
         """Frissíti a waybar konfigot, CSS-t és ikonokat, és újratölti a sávot."""
         align = self.current_nav_align()
+        bar_close = pth_design.bar_close_on(SETTINGS)
         if getattr(self, "_wb_style_init", False):
-            key = (ds_theme, preset, align)
+            key = (ds_theme, preset, align, bar_close)
             if key == getattr(self, "_wb_style_key", None):
                 return
             self._wb_style_key = key
 
             def _sync_wb():
                 pth_display.sync_waybar_theme(
-                    ds_theme, preset, nav_align=align, reload_bar=True)
+                    ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close)
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
             threading.Thread(target=_sync_wb, daemon=True).start()
         else:
             self._wb_style_init = True
-            self._wb_style_key = (ds_theme, preset, align)
+            self._wb_style_key = (ds_theme, preset, align, bar_close)
             pth_display.sync_waybar_theme(
-                ds_theme, preset, nav_align=align, reload_bar=True)
+                ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close)
             self._schedule_layout_check("waybar_sync_init", 350)
 
     def current_nav_align(self):
@@ -2261,7 +2262,7 @@ class Launcher(Gtk.Application):
         return demo if demo in ("left", "center", "right") else pth_design.nav_align_mode(SETTINGS)
 
     def apply_nav_align(self):
-        """Navigációs gombok helyének azonnali frissítése (waybar + Appváltó)."""
+        """A sáv beállításainak azonnali érvényesítése (gombok helye, bezáró X; waybar + Appváltó)."""
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._sync_waybar_style(self.current_ds_theme(), preset)
         if getattr(self, "app_switcher", None) is not None:

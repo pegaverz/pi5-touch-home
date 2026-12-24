@@ -109,13 +109,13 @@ def header_bg_colors(cfg=None, now=None):
 
 def check_waybar_process():
     """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával,
-    és minden figyelő folyamat (switcher, kb, close, quick) életben van."""
+    és minden figyelő folyamat (switcher, kb, quick, bekapcsolt X-nél close) életben van."""
     procs = display.find_waybar_processes()
     own = [p for p in procs if p[1]]
     foreign = [p for p in procs if not p[1]]
     check(len(foreign) == 0, f"nincs idegen / konfig nélküli waybar (talált: {[p[2] for p in foreign]})")
     check(len(own) == 1, f"pontosan 1 saját waybar folyamat fut (db={len(own)})")
-    for mod in ("switcher", "kb", "close", "quick"):
+    for mod in ("switcher", "kb", "quick", *(("close",) if design.bar_close_on(settings.load()) else ())):
         r = subprocess.run(
             ["pgrep", "-u", str(os.getuid()), "-f", f"waybar_nav\\.py watch {mod}$"],
             capture_output=True, text=True, check=False,

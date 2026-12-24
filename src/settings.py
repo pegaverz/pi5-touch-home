@@ -154,6 +154,7 @@ def defaults(fw_path=None):
             "animations": True,
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
             "nav_align": DEFAULT_NAV_ALIGN,
+            "bar_close": False,       # az appot bezáró X az alsó sávon
             "wallpaper": "builtin:konyha_hajnali",
             "brightness": 100,
         },
@@ -261,6 +262,8 @@ def _merge(base, data):
             out["display"]["accent"] = disp["accent"]
         if disp.get("nav_align") in NAV_ALIGNS:
             out["display"]["nav_align"] = disp["nav_align"]
+        if isinstance(disp.get("bar_close"), bool):
+            out["display"]["bar_close"] = disp["bar_close"]
         if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):
             out["display"]["brightness"] = max(0, min(100, int(round(disp["brightness"]))))
         wp = disp.get("wallpaper")

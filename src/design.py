@@ -465,6 +465,11 @@ def nav_align_mode(cfg):
     return align if align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
 
 
+def bar_close_on(cfg):
+    """Kint legyen-e az appot bezáró X az alsó sávon (alapból nem)."""
+    return ((cfg or {}).get("display") or {}).get("bar_close") is True
+
+
 # ---------------------------------------------------------------- főzőlap-csúszka
 def level_count(lo, hi, step):
     """Hány fokozat (szegmens) van lo..hi között step lépéssel (mindkét vég benne)."""
@@ -1361,7 +1366,7 @@ def waybar_icon_specs(theme_name, accent=None):
     )
 
 
-def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home"):
+def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home", bar_close=False):
     """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel."""
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
     nav_mods = ["custom/back", "custom/home", "custom/switcher"]
@@ -1371,6 +1376,8 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
         m_left, m_center, m_right = ["custom/quick", "custom/kb", "custom/close"], [], nav_mods
     else:
         m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/kb", "custom/quick"]
+    if not bar_close:
+        m_left, m_right = ([m for m in mods if m != "custom/close"] for mods in (m_left, m_right))
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
     bar_h = dp(SIZE["wb_height"], ui_scale)
     return {
