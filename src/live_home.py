@@ -8,7 +8,7 @@ Az app a húzás alatt a helyén marad és fut, így a mégse nyom nélküli. El
 kerül le, a mostani kilépő takarás (`app_exit.py`) ilyenkor nem fut.
 
 A Kezdőlap gomb ugyanezt a mozgást játssza le magától (`press`): a sávra letett ujjnál már elkészült képpel,
-így a koppintás után azonnal indul.
+így a koppintás után azonnal indul. A fejléc Lerakás gombja is ezt kéri, ott a kép a koppintáskor készül.
 
 Újranyitáskor (`open`) ugyanez visszafelé: a távozáskor megőrzött kép a csempéből nő ki, közben a réteg alatt
 előjön az ablak, és ha kint van, a kép áttűnik rá.

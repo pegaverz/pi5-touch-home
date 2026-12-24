@@ -191,7 +191,7 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
         with open(os.path.join(SRC, "navigation.py"), encoding="utf-8") as f:
             nav_src = f.read()
         idx = nav_src.index("def minimize_active(")
-        body = nav_src[idx:idx + 1200]
+        body = nav_src[idx:nav_src.index("\n    def ", idx)]
         cov_idx = body.index("def _covered():")
         self.assertNotIn("set_osk_visible(False)", body[:cov_idx])
         self.assertNotIn("_hide_osk_if_open()", body[:cov_idx])

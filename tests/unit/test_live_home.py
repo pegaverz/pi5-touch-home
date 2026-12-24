@@ -269,6 +269,38 @@ class NavigationTest(unittest.TestCase):
             self.assertTrue(done.wait(3.0))
         self.assertEqual(calls, ["takar", ("kép", False), "lerak", "fókusz", "kész"])
 
+    def _minimizer(self, **live):
+        ctl = navigation.NavigationController.__new__(navigation.NavigationController)
+        ctl.app = mock.Mock()
+        for name, val in {"busy": False, "opening": False, "press": True, **live}.items():
+            getattr(ctl.app.live_home, name).return_value = val
+        ctl.app.android_splash.is_bare_loading.return_value = False
+        ctl.go_home = mock.Mock()
+        ctl._cancel_android_splash = mock.Mock(side_effect=InterruptedError("a régi kilépés"))
+        return ctl
+
+    def test_minimize_moves_like_the_home_button(self):
+        ctl = self._minimizer()
+        ctl.minimize_active(source="titlebar")
+        ctl.app.live_home.press.assert_called_once()
+        with self.assertRaises(InterruptedError):       # késő kép: a mostani kilépés, második próba nélkül
+            ctl.app.live_home.press.call_args[0][0]()
+        ctl.app.live_home.press.assert_called_once()
+
+    def test_minimize_without_live_picture_is_the_old_one(self):
+        with self.assertRaises(InterruptedError):
+            self._minimizer(press=False).minimize_active()
+
+    def test_minimize_during_other_motion(self):
+        ctl = self._minimizer(busy=True)
+        ctl.minimize_active()
+        ctl.app.live_home.press.assert_not_called()
+        ctl.go_home.assert_not_called()
+        ctl = self._minimizer(opening=True)
+        ctl.minimize_active()
+        ctl.app.live_home.press.assert_not_called()
+        ctl.go_home.assert_called_once()
+
     def test_every_new_view_removes_the_layer(self):
         self.assertIn("self._cancel_live_home()", inspect.getsource(navigation.NavigationController._cancel_exit_cover))
 

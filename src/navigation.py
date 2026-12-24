@@ -1157,6 +1157,11 @@ class NavigationController:
         stack = getattr(self.app, "stack", None)
         return stack is not None and stack.get_visible_child_name() == "first_run"
 
+    def _reopening(self, live):
+        """Egy lerakott app képe épp a csempéjéből nő ki."""
+        splash = getattr(self.app, "android_splash", None)
+        return live.opening() is True or (splash is not None and splash.is_bare_loading() is True)
+
     def go_home(self, reason="home_btn", minimize_windows=True, on_gone=None, live_ok=True):
         """`on_gone`: az élő kép (`live_home.py`) hívja, amely már takar: nincs kilépő takarás, és szól, ha az app lekerült.
         `live_ok`: ha van app elöl, az élő kép viheti a Kezdőlapra; ha mégsem tudja, hamissal hív vissza."""
@@ -1164,8 +1169,7 @@ class NavigationController:
         if on_gone is None and live is not None:
             if live.busy():
                 return
-            splash = getattr(self.app, "android_splash", None)
-            if live.opening() is True or (splash is not None and splash.is_bare_loading() is True):
+            if self._reopening(live):
                 # Újranyitás közben nincs mit eltakarni: a mozgás megáll, és takarás nélkül jön a Kezdőlap
                 on_gone, live_ok = (lambda: None), False
             live.abort()
@@ -1526,7 +1530,19 @@ class NavigationController:
         self._suppress_win_until = 0.0
         self.persist_state()
 
-    def minimize_active(self, source="ui"):
+    def minimize_active(self, source="ui", live_ok=True):
+        """Lerakás: ugyanaz a mozgás, mint a Kezdőlap gombnál. `live_ok`: hamissal az élő kép hív vissza, ha mégsem
+        tudja vinni; akkor (és ahol el sem indulhat) a kilépő takarás jön."""
+        live = getattr(self.app, "live_home", None)
+        if live_ok and live is not None:
+            if live.busy() is True:
+                return
+            if self._reopening(live):
+                self.go_home(reason=f"minimize:{source}")
+                return
+            live.abort()
+            if live.press(lambda: self.minimize_active(source=source, live_ok=False)) is True:
+                return
         self._cancel_android_splash(reason=f"minimize:{source}", suppress_mode="minimize")
         self._pending_launch = None
         self._seen_active_window = False
