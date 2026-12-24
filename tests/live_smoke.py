@@ -1890,7 +1890,9 @@ def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
         _osk_set(False)
         time.sleep(1.0)
         want = grim_shot(None, "panel-bill").convert("RGB")
-        if not _field("képernyőkép") or not _quick("képernyőkép"):
+        touch.tap(kb_x, y)
+        time.sleep(1.5)
+        if not check(bool(_osk_shown()), "[panel-bill] képernyőkép: a billentyűzet nyitva van") or not _quick("képernyőkép"):
             return
         grim_shot(out_dir, "panel-bill-panel")
         before = set(os.listdir(shots_dir)) if os.path.isdir(shots_dir) else set()
