@@ -352,7 +352,7 @@ class LiveHome:
         # idle | armed (kép készül) | drag | fly (a Kezdőlapra) | back (mégse) | open (újranyitás) | hand (átadás)
         self.state = "idle"
         self.pics = Pictures()
-        self.win = self.canvas = None
+        self.win = self.canvas = self._gesture = None
         self._conn, self._watch, self._retry, self._rx = None, 0, 0, b""
         self._jobs = queue.SimpleQueue()
         self._worker = None
@@ -394,9 +394,6 @@ class LiveHome:
         LS.set_exclusive_zone(win, -1)
         LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
         LS.set_namespace(win, "pi5-touch-home-live-home")
-        tap = Gtk.GestureClick()
-        tap.connect("pressed", lambda _g, _n, x, y: self._pressed_on_layer(x, y))
-        win.add_controller(tap)
         self.canvas = _Canvas(self)
         win.set_child(self.canvas)
         win.set_visible(False)
@@ -818,6 +815,13 @@ class LiveHome:
             import cairo
             w, h = self._size
             surf.set_input_region(cairo.Region(cairo.RectangleInt(0, 0, w, h)) if on else cairo.Region())
+        if on:
+            # Mindig új figyelő: az ujj alatt eltűnő réteg nem kap felengedést, a régi a következő koppintást lenyelné
+            if self._gesture is not None:
+                self.win.remove_controller(self._gesture)
+            self._gesture = Gtk.GestureClick()
+            self._gesture.connect("pressed", lambda _g, _n, x, y: self._pressed_on_layer(x, y))
+            self.win.add_controller(self._gesture)
 
     def _home_button(self, x, y):
         w = self.app.home_page.pick(x, y, Gtk.PickFlags.DEFAULT)
