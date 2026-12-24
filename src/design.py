@@ -531,12 +531,15 @@ STATIC = """
                               border-bottom-right-radius: 10px; }
 .ds .ds-plate-scroll { border-radius: 10px; }
 .ds .ds-list, .ds .ds-list > row { background: none; padding: 0; outline: none; }
-.ds .ds-list .ds-row { margin-bottom: 1px; border-radius: 0; }
-.ds .ds-list .ds-row.is-first { border-top-left-radius: 10px; border-top-right-radius: 10px; }
-.ds .ds-list .ds-row.is-last { border-bottom-left-radius: 10px;
-                               border-bottom-right-radius: 10px; }
-.ds .ds-btn.is-square.ds-star { min-width: 56px; min-height: 48px; }
-.ds .ds-btn.ds-star:disabled { opacity: 0.35; }
+.ds .ds-line { margin-bottom: 1px; }
+.ds .ds-line.is-first .ds-star { border-top-left-radius: 10px; }
+.ds .ds-line.is-first .ds-row { border-top-right-radius: 10px; }
+.ds .ds-line.is-last .ds-star { border-bottom-left-radius: 10px; }
+.ds .ds-line.is-last .ds-row { border-bottom-right-radius: 10px; }
+.ds .ds-line .ds-row { padding-left: 4px; }
+.ds .ds-star { min-width: 64px; }
+.ds .ds-star:disabled { opacity: 1; }
+.ds .ds-star:disabled image { opacity: 0.35; }
 .ds .ds-foot { padding: 12px 36px 14px 36px; border-top: 1px solid transparent; }
 .ds .ds-row { min-height: 56px; padding: 6px 20px; }
 .ds .ds-row.has-sub { min-height: 68px; }
@@ -856,8 +859,8 @@ COLORS = """
 {T} .ds-dim, {T} .ds-row-sub, {T} .ds-status, {T} .ds-note, {T} .ds-section,
 {T} .ds-chev {{ color: {dim}; }}
 {T} .ds-plate, {T} .ds-plate-scroll {{ background: {sheet}; }}
-{T} .ds-row, {T} .ds-cell {{ background: {plate}; }}
-{T} button.ds-row:active {{ background: {plate_press}; }}
+{T} .ds-row, {T} .ds-cell, {T} .ds-star {{ background: {plate}; }}
+{T} button.ds-row:active, {T} button.ds-star:active {{ background: {plate_press}; }}
 {T} .ds-foot {{ background: {plate}; border-top-color: {seg_off}; }}
 {T} .ds-btn {{ background: {fill}; color: {fg}; }}
 {T} .ds-btn:active {{ background: {fill_press}; }}

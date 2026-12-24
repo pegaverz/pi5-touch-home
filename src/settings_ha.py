@@ -63,30 +63,32 @@ class _DeviceRow:
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.head = ds.label("", ("ds-section",))
         self.star = ds.Icon("star")
-        self.star_btn = Gtk.Button(css_classes=["ds-btn", "is-square", "ds-star"], child=self.star.widget)
+        self.star_btn = Gtk.Button(css_classes=["ds-star"], child=self.star.widget)
         self.star_btn.connect("clicked", lambda *_: self.page.toggle_star(self))
         self.switch = Gtk.Switch(css_classes=["ds-switch"], can_target=False, can_focus=False,
                                  valign=Gtk.Align.CENTER)
-        tail = Gtk.Box(spacing=ds.dp(16))
-        tail.append(self.star_btn)
-        tail.append(self.switch)
-        self.row = ds.Row("", " ", on_tap=lambda: self.page.toggle_visible(self), trailing=tail)
+        # A csillag a sorgomb mellett van, nem benne: a GTK-ban a külső gomb elvinné a koppintását.
+        self.row = ds.Row("", " ", on_tap=lambda: self.page.toggle_visible(self), trailing=self.switch)
+        self.row.widget.set_hexpand(True)
+        self.line = Gtk.Box(css_classes=["ds-line"])
+        self.line.append(self.star_btn)
+        self.line.append(self.row.widget)
         self.widget.append(self.head)
-        self.widget.append(self.row.widget)
+        self.widget.append(self.line)
 
     def bind(self, item):
         self.key = item.get("key")
         head = self.key is None
         self.head.set_visible(head)
-        self.row.widget.set_visible(not head)
+        self.line.set_visible(not head)
         if head:
             self.head.set_label(item["name"])
             ds.set_class(self.head, "is-first", item["first"])
             return
         self.row.title.set_label(item["name"])
         self.row.set_subtitle(item["sub"])
-        ds.set_class(self.row.widget, "is-first", item["first"])
-        ds.set_class(self.row.widget, "is-last", item["last"])
+        ds.set_class(self.line, "is-first", item["first"])
+        ds.set_class(self.line, "is-last", item["last"])
         self.paint(item)
 
     def paint(self, item):
