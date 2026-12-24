@@ -1943,6 +1943,10 @@ def check_sleeping_close(out_dir, sw, sh, only=None):
             if android.is_playing():        # a gazda közben videót indított: nem vesszük el előle
                 skip(f"[alvo-bezaras] {step} és a többi: lejátszás folyik")
                 return
+            for d in ("40", "-40"):        # a hosszú várakozás alatt megnyílt képkeretet az egér mozdulása zárja
+                subprocess.run(["wlrctl", "pointer", "move", d, d], check=False, timeout=3)
+                time.sleep(0.1)
+            time.sleep(0.8)
             open_from_launcher("alvo-bezaras", yt, "YouTube", max_s=20.0)
             time.sleep(4.0)
             if step == "mind":
@@ -2463,12 +2467,14 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
                 _quiet()
                 touch.swipe(2, 300, 230, 315, 0.15)
                 time.sleep(1.5)
-                for _ in range(3):             # a próba indította: ne szóljon tovább a háttérben
+                # A próba indította: ne szóljon tovább. A szünet gomb a lejátszó közepén van, ez kilépés után
+                # az egész ablak vagy a kisebb lejátszó; két lassú koppintás, mert a gyors dupla tekerés
+                for spot in ((640, 360), (416, 278)) * 2:
                     if not android.is_playing():
                         break
-                    touch.tap(416, 278)
-                    time.sleep(0.35)
-                    touch.tap(416, 278)
+                    touch.tap(*spot)
+                    time.sleep(0.8)
+                    touch.tap(*spot)
                     time.sleep(2.0)
                 check(not android.is_playing(), "[bemondas] a próbához indított videó megállt")
             _launcher_activate("home")
