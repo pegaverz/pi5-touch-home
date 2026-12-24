@@ -321,7 +321,7 @@ install -m 644 "$SRC/src/settings_dev.py" "$APP/settings_dev.py"
 install -m 644 "$SRC/src/locate.py" "$APP/locate.py"
 install -m 644 "$SRC/src/place_search.py" "$APP/place_search.py"
 # v0.3: a régi, egy oszlopos Beállítások oldalkódja megszűnt (a két paneles nézet váltotta)
-rm -f "$APP/settings_ui.py"
+rm -f "$APP/settings_ui.py" "$APP/announce_card.py"
 # saját vonalas ikonkészlet (a Beállítások kategóriái), licence: src/icons/LICENSE.md
 install -m 644 "$SRC"/src/icons/*.svg "$SRC/src/icons/LICENSE.md" "$APP/icons/"
 install -m 644 "$SRC/src/services_ui.py" "$APP/services_ui.py"

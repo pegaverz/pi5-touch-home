@@ -454,6 +454,8 @@ class AnnounceCaption:
     def _bottom(self):
         """A fedés alja: az alsó sáv fölött, nyitott saját billentyűzetnél a billentyűzet fölött."""
         bar = pth_ds.dp(pth_design.SIZE["wb_height"])
+        if self.locked():
+            return 0                           # a takarítási zár az alsó sávot is takarja
         if getattr(self.app, "_osk_visible", False):
             return bar + pth_osk.read_osk_height()
         frame = getattr(self.app, "photo_frame", None)
@@ -483,6 +485,7 @@ class AnnounceCaption:
     def on_clean_lock(self):
         """A takarítási zár elindult vagy véget ért."""
         if self._shown is not None:
+            self.sync_position()
             self._apply_region()
 
     # ------------------------------------------------------------ minden fölött

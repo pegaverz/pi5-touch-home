@@ -2211,29 +2211,28 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
     def _say(file="hang.wav", **fields):
         return _req("/play", {"media_url": f"{snd.base}/{file}", "volume": 5, **fields})
 
-    def _shaded(px, kind, rows):
-        """A megadott sorokban a fedés látszik-e."""
+    def _shaded(px, kind, rows, xs=range(20, sw - 20, 7)):
+        """A megadott helyeken a fedés látszik-e."""
         rgb, a = shades[kind]
         return all(rgb[c] * a - 4 <= px[x, y][c] <= rgb[c] * a + 255 * (1 - a) + 4
-                   for y in rows for x in range(20, sw - 20, 7) for c in range(3))
+                   for y in rows for x in xs for c in range(3))
 
     def _box(name="", kind="sima"):
         """A felirat (címsorral együtt): (felső, alsó, jobb széle, a fedés alja); None, ha nincs kint."""
         px = grim_shot(out_dir if name else None, f"bemondas-{name}" if name else "bemondas").load()
         if not _shaded(px, kind, (12, 26, 40)):
             return None
+        # A jobb margón nincs szöveg: ott látszik, meddig ér a fedés
+        end = next((y for y in range(50, sh) if not _shaded(px, kind, (y,), range(sw - 30, sw - 4, 5))), sh)
         rows, right = [], 0
-        for y in range(50, sh):
+        for y in range(50, end):
             # A háttér a fedés alatt legfeljebb kb. 60-as; a halvány szó is 100 fölött van
             xs = [x for x in range(30, sw, 2) if px[x, y][1] >= 95]
             if xs and xs[0] < 60:
                 rows.append(y)
                 right = max(right, *xs)
-            elif rows and y - rows[-1] > 60:
-                break
         if not rows:
             return None
-        end = next((y for y in range(rows[-1] + 1, sh) if not _shaded(px, kind, (y,))), sh)
         return rows[0], rows[-1], right, end
 
     def _wait_card(want, secs, kind="sima"):
@@ -2268,7 +2267,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
 
     def _placed(box, name, floor):
         """A felirat a helyén van, és nem lóg ki."""
-        check(box is not None and box[2] <= sw - 30 and box[3] == floor and 20 <= floor - box[1] <= 45,
+        check(box is not None and box[2] <= sw - 30 and box[3] == floor and 30 <= floor - box[1] <= 50,
               f"[bemondas] {name}: a szöveg nem lóg ki, a fedés a helyén ér véget ({box}, várt alja: {floor})")
 
     floor = sh - dock_h
@@ -2422,6 +2421,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
             box = _box("zar", "kritikus")
             on = subprocess.run(["pgrep", "-f", "clean_lock\\.py"], capture_output=True, timeout=5, check=False).returncode == 0
             if check(on and box is not None, f"[bemondas] takarítási zár fölött is látszik (zár: {on}, {box})"):
+                _placed(box, "takarítási zár", sh)
                 _tap()
                 time.sleep(0.8)
                 check(_box(kind="kritikus") is not None, "[bemondas] takarítási zár alatt érintésre nem reagál")
