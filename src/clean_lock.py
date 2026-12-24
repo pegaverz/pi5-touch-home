@@ -40,6 +40,7 @@ try:
 except Exception:
     LS = None
 
+import announce as pth_announce  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import edge_glow as pth_edge_glow  # noqa: E402
@@ -143,6 +144,8 @@ class CleanLockApp(Gtk.Application):
 
         box.append(inner)
         self.win.set_child(box)
+        # A kint lévő bemondás szövege a zár fölött is látsszon (érinteni nem lehet)
+        self.win.connect("map", lambda *_: GLib.timeout_add(120, lambda: (pth_announce.send("raise"), False)[1]))
         self.win.present()
         self._paint()
         self._tid = GLib.timeout_add_seconds(1, self._tick)

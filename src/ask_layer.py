@@ -19,8 +19,8 @@ except (ImportError, ValueError):   # GTK nélküli unittest
     Gtk = pth_ds = LS = None
 
 NAMESPACE = "pi5-touch-home-ask"
-# Kis, nem takaró réteg: a megjelenésére nem kell a kérdést újra előre hozni
-IGNORED_NAMESPACES = ("pi5-touch-home-toast",)
+# Nem takaró rétegek: a megjelenésére nem kell a kérdést újra előre hozni
+IGNORED_NAMESPACES = ("pi5-touch-home-toast", "pi5-touch-home-announce")
 
 
 class AskLayer:

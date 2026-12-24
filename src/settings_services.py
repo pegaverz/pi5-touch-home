@@ -234,6 +234,10 @@ class ServicesCategory:
         plate = page.section()
         self.spk_switch = ds.SwitchRow("Bemondások fogadása", "…", on_toggle=self._speaker_set)
         plate.append(self.spk_switch.widget)
+        self.spk_text_switch = ds.SwitchRow(
+            "Szöveg a képernyőn", "A bemondás szövege kártyán is megjelenik, ha a küldő mellékeli",
+            on_toggle=self._speaker_show_text)
+        plate.append(self.spk_text_switch.widget)
 
         plate = page.section("Kapcsolódás")
         self.spk_api = ds.Row("API cím", "…")
@@ -288,6 +292,7 @@ class ServicesCategory:
 
     def _speaker_controls(self):
         cfg = self._spk_cfg
+        self.spk_text_switch.set_active((self.m.SETTINGS.get("speaker") or {}).get("show_text", True))
         mode = cfg.get("duck_mode", "pause")
         self.spk_pause.set_selected(mode == "pause")
         self.spk_duck.set_selected(mode == "duck")
@@ -391,6 +396,14 @@ class ServicesCategory:
                   else ("speaker-fw", "off"))
             self.m.run_async(self.m.root_cmd(*fw), timeout=60)
         self.m.run_async(cmd, done, 10)
+
+    def _speaker_show_text(self, on):
+        """Azonnal hat, a hangszóró újraindítása nélkül: a kártyát a Kezdőlap teszi ki."""
+        self.m.SETTINGS.setdefault("speaker", {})["show_text"] = bool(on)
+        pth_settings.save(self.m.SETTINGS)
+        if getattr(self.app, "announce", None) is not None:
+            self.app.announce.apply_setting()
+        self.spk_page.set_status("A bemondás szövege megjelenik" if on else "A bemondásnak csak a hangja szól")
 
     def _speaker_duck_mode(self, mode):
         if self._spk_cfg.get("duck_mode") == mode:

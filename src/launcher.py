@@ -352,6 +352,7 @@ pth_system_theme = _optional_import("system_theme")
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 pth_toast = _optional_import("toast")
+pth_announce_card = _optional_import("announce_card")
 import toplevels as pth_toplevels  # noqa: E402
 import updates as pth_updates  # noqa: E402
 pth_vnc_guard = _optional_import("vnc_guard")
@@ -1586,6 +1587,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "mpris", None) and self.mpris.stop(),
             lambda: getattr(self, "photo_frame", None) and self.photo_frame.stop(),
             lambda: getattr(self, "fullscreen_edge", None) and self.fullscreen_edge.stop(),
+            lambda: getattr(self, "announce", None) and self.announce.stop(),
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
             lambda: getattr(self, "app_exit", None) and self.app_exit.close(),
@@ -1864,6 +1866,14 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.toast = None
+        self.announce = None
+        if pth_announce_card is not None:
+            try:
+                self.announce = pth_announce_card.AnnounceCard(self)
+                if not os.environ.get("PTH_TEST"):
+                    self.announce.start()
+            except Exception:
+                log_exception(*sys.exc_info())
         self.quick_settings = None
         if pth_quick_settings is not None:
             try:
@@ -2432,6 +2442,8 @@ class Launcher(Gtk.Application):
             self.quick_settings.set_theme(ds_theme)
         if getattr(self, "toast", None) is not None:
             self.toast.set_theme(ds_theme)
+        if getattr(self, "announce", None) is not None:
+            self.announce.set_theme(ds_theme)
         if getattr(self, "android_header", None) is not None:
             self.android_header.set_theme(ds_theme)
         if getattr(self, "android_splash", None) is not None:
@@ -2493,6 +2505,8 @@ class Launcher(Gtk.Application):
             self.quick_settings.set_animations(on)
         if getattr(self, "toast", None) is not None:
             self.toast.set_animations(on)
+        if getattr(self, "announce", None) is not None:
+            self.announce.set_animations(on)
         if getattr(self, "android_splash", None) is not None:
             self.android_splash.set_animations(on)
         if getattr(self, "app_exit", None) is not None:
@@ -3366,6 +3380,8 @@ class Launcher(Gtk.Application):
         pth_ds.notify_osk_visible(vis)
         if getattr(self, "fullscreen_edge", None) is not None:
             self.fullscreen_edge.sync()
+        if getattr(self, "announce", None) is not None:
+            self.announce.sync_position()
         self._schedule_layout_check("osk_visible", 160)
 
     def _watch_osk_dbus(self):

@@ -2,6 +2,11 @@
 
 ## v0.6.3 – tervezett
 
+### Bemondások
+- **A bemondás szövege a képernyőn:** ha a küldő a szöveget is mellékeli, az alsó sáv fölött nagy betűs kártyán olvasható, minden app, teljes képernyős videó és a képkeret fölött is. A hang vége után 5 mp-cel eltűnik, koppintásra azonnal; a hosszú szöveg benne görgethető. Ha a hang nem játszható le, a szöveg akkor is megjelenik.
+- **A kritikus üzenet piros, és addig marad, amíg rá nem koppintasz.** Ha közben másik bemondás jön, a végén visszatér.
+- **Kikapcsolható:** *Szolgáltatások › Bemondások › Szöveg a képernyőn*.
+
 ### Navigáció
 - **A Lerakás gomb is élő képpel megy:** az app képe összehúzódik, és a saját csempéjébe repül, mögötte a Kezdőlap, ugyanúgy, mint a Kezdőlap gombnál. A csempéjére koppintva onnan nő ki, indítókép nélkül. Az X változatlan: ami a csempébe repül, az fut tovább, ami helyben tűnik el, az bezárult.
 

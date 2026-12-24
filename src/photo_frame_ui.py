@@ -500,7 +500,7 @@ class PhotoFrame:
     def _on_idle(self, name, idle):
         if name == "wake":
             if not idle:
-                self.close("input")
+                self._on_wake()
         elif name == "awake":
             # Ha érintés váltotta ki, a „wake” jelzés közben már bezárta: ezért nézzük kicsit később
             GLib.timeout_add(300, lambda: (self._check_playing(), False)[1])
@@ -513,6 +513,19 @@ class PhotoFrame:
             self._last_reason = None
             if self.view is None:
                 self._gen += 1             # a betöltés alatti érintés is használat
+
+    def _on_wake(self):
+        """Bemenet jött. A bemondás kártyájának szóló érintés nem zárja be a képkeretet."""
+        card = getattr(self.app, "announce", None)
+        if card is None or not card.is_open():
+            self.close("input")
+            return
+
+        def later():
+            if not card.took_touch():
+                self.close("input")
+            return False
+        GLib.timeout_add(150, later)       # a kártya a saját érintését kicsit később kapja meg
 
     def _is_idle(self, name):
         return bool(self._idle is not None and self._idle.idle.get(name))

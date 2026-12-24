@@ -237,6 +237,8 @@ REQ_FILES=(
     "$APP/mpris.py"
     "$APP/clean_lock.py"
     "$APP/toast.py"
+    "$APP/announce.py"
+    "$APP/announce_card.py"
     "$APP/quick_settings.py"
     "$APP/services_ui.py"
     "$APP/tiles.py"

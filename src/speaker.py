@@ -6,6 +6,8 @@ helyi hálózati TTS / hangfájl lejátszást fogad:
 
   GET  /status   {"status":"ok","state":"SPEAKER_READY" | "STATE_PLAYING_TTS" | "STATE_PAUSED"}
   POST /play     {"media_url": "...", "volume": 80, "expect_reply": false}
+                 nem kötelező: "text" (a képernyőre kiírandó szöveg), "title", "level" (info | normal |
+                 critical); a kártyát a Kezdőlap teszi ki (announce.py), a szöveg naplóba nem kerül
   POST /pause, /resume, /stop
   POST /volume   {"volume": 60}
   POST /listen   -> 403 (nincs mikrofon)
@@ -54,6 +56,9 @@ import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urljoin, urlsplit
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import announce as pth_announce  # noqa: E402
 
 CONFIG_PATH = os.environ.get("PTH_SPEAKER_CONFIG",
                              os.path.expanduser("~/.config/pi5-touch-home/speaker.json"))
@@ -664,13 +669,21 @@ class Player:
             self._active_resp = None
         self._kill()
 
-    def play(self, url, volume, raw_volume=False, local_file=False):
+    @staticmethod
+    def _drop(job):
+        """Hang nélkül maradt kérés: a leváltott, meg sem szólalt kritikus szövege akkor is látsszon."""
+        card = job[5] if job is not None else None
+        if card is not None and card["level"] == "critical":
+            pth_announce.send("fail", card)
+
+    def play(self, url, volume, raw_volume=False, local_file=False, card=None):
         with self._cond:
+            self._drop(self._pending)
             self._stopping = False
             self.gen += 1
             gen = self.gen
             self._cancel_active_locked()
-            self._pending = (gen, url, volume, raw_volume, local_file)
+            self._pending = (gen, url, volume, raw_volume, local_file, card)
             self.state = "STATE_PLAYING_TTS"
             if self._worker is None or not self._worker.is_alive():
                 t = threading.Thread(target=self._worker_loop, daemon=True)
@@ -691,6 +704,7 @@ class Player:
                     job = self._pending
                     self._pending = None
                     if job is None or job[0] != self.gen:
+                        self._drop(job)
                         continue
                     cancel_ev = threading.Event()
                     self._active_cancel = cancel_ev
@@ -752,13 +766,14 @@ class Player:
                 except (OSError, ValueError, http.client.HTTPException):
                     pass
 
-    def _run_one(self, gen, url, volume, raw_volume=False, local_file=False, cancel_ev=None):
+    def _run_one(self, gen, url, volume, raw_volume=False, local_file=False, card=None, cancel_ev=None):
         ducker = None
         ducked = False
         resp = None
         proc = None
         feed_t = None
         err_t = None
+        sound_ok = False
 
         def reg_sock(s):
             with self.lock:
@@ -817,6 +832,8 @@ class Player:
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 proc = self.proc
             log.info("Bemondás: %s (hangerő %s%%)", _safe_log_url(url), eff_vol)
+            if card is not None:
+                pth_announce.send("start", card)
             errs = []
             err_t = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
             err_t.start()
@@ -845,14 +862,19 @@ class Player:
                     proc.wait(timeout=min(0.25, rem))
                 except subprocess.TimeoutExpired:
                     continue
+            sound_ok = True
             if not timed_out:
                 err_t.join(2)
                 if proc.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+                    sound_ok = False
                     err = b"".join(e for e in errs if e)
                     log.warning("mpv hiba (%s): %s", proc.returncode, err.decode(errors="replace")[-300:])
         except OSError as e:
             log.error("Nem indult a lejátszás: %s", e)
         finally:
+            if card is not None:
+                self._card_done(card, started=proc is not None, sound_ok=sound_ok,
+                                cancelled=gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()))
             if resp is not None:
                 try:
                     resp.close()
@@ -867,6 +889,14 @@ class Player:
                     self.proc = None
                 if gen == self.gen and self._pending is None:
                     self.state = "SPEAKER_READY"
+
+    @staticmethod
+    def _card_done(card, started, sound_ok, cancelled):
+        """A hang véget ért: a kártya ideje innentől számít (hang nélkül hosszabb)."""
+        if started and (sound_ok or cancelled):
+            pth_announce.send("end", card)
+        elif not cancelled or card["level"] == "critical":
+            pth_announce.send("fail", card)
 
     def _kill(self):
         if self.proc and self.proc.poll() is None:
@@ -900,6 +930,7 @@ class Player:
     def stop(self):
         with self._cond:
             self.gen += 1
+            self._drop(self._pending)
             self._pending = None
             self._cancel_active_locked()
             self.state = "SPEAKER_READY"
@@ -914,6 +945,7 @@ class Player:
         with self._cond:
             self._stopping = True
             self.gen += 1
+            self._drop(self._pending)
             self._pending = None
             self._cancel_active_locked()
             self.state = "SPEAKER_READY"
@@ -1011,6 +1043,9 @@ def make_handler(cfg, player):
                 return self._send(200, {"status": "ok", "info": "Pi5 Touch Home hangszóró", "state": player.state})
             if path == "/play":
                 url = str(body.get("media_url") or body.get("audio_url") or "").strip()
+                card = pth_announce.from_request(body)
+                if card is not None and not (url and local_url(url, cfg["allowed_hosts"])):
+                    pth_announce.send("fail", card)      # hang nem lesz, a szöveg akkor is látsszon
                 if not url:
                     return self._send(200, {"status": "error", "message": "Hiányzó media_url mező"})
                 if not local_url(url, cfg["allowed_hosts"]):
@@ -1018,7 +1053,8 @@ def make_handler(cfg, player):
                     return self._send(400, {"status": "error", "message": "Csak helyi hálózati hangfájl-cím fogadható el"})
                 vol = body.get("volume")
                 record_last_play(self.client_address[0], kind="play")
-                player.play(url, int(vol) if isinstance(vol, (int, float)) else None)
+                player.play(url, int(vol) if isinstance(vol, (int, float)) else None,
+                            **({"card": card} if card is not None else {}))
             elif path == "/test":
                 wav = make_test_wav()
                 record_last_play(self.client_address[0], kind="test")

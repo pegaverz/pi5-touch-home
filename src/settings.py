@@ -161,6 +161,7 @@ def defaults(fw_path=None):
         "photo_frame": dict(PHOTO_FRAME_DEFAULTS),
         "speaker": {
             "enabled": False,
+            "show_text": True,        # a bemondás szövege kártyán is megjelenik
         },
         "smb": {
             "enabled": False,
@@ -289,6 +290,8 @@ def _merge(base, data):
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]
+    if isinstance(data.get("speaker"), dict) and isinstance(data["speaker"].get("show_text"), bool):
+        out["speaker"]["show_text"] = data["speaker"]["show_text"]
     upd = data.get("updates")
     if isinstance(upd, dict) and isinstance(upd.get("dev_channel"), bool):
         out["updates"]["dev_channel"] = upd["dev_channel"]

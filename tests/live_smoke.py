@@ -13,6 +13,7 @@ Használat a Pi-n:
 """
 import argparse
 import datetime
+import io
 import json
 import os
 import re
@@ -2118,6 +2119,293 @@ def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
         _launcher_activate("home")
 
 
+class _SoundServer:
+    """Halk próbahang a gép saját hálózati címén (loopback címről a hangszóró nem fogad el hangot)."""
+
+    def __init__(self, seconds=3.0):
+        import http.server
+        import math
+        import socket
+        import struct
+        import threading
+        import wave
+        rate = 16000
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 440 * i / rate)))
+                                   for i in range(int(rate * seconds))))
+        files = {"/hang.wav": buf.getvalue(), "/rossz.wav": b"ez nem hang\n" * 20}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                data = files.get(self.path, b"")
+                self.send_response(200 if data else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_a):
+                pass
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))        # csomag nem megy ki, csak a saját cím derül ki
+            ip = s.getsockname()[0]
+        self.srv = http.server.ThreadingHTTPServer((ip, 0), Handler)
+        self.base = f"http://{ip}:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+ANN_LONG = ("Próbaszöveg a hosszú bemondáshoz: ez a mondat csak azért van itt, hogy sok sor legyen belőle. " * 11).strip()
+
+
+def check_announce(out_dir, sw, sh, dock_h, only=None):
+    """A bemondás szövegkártyája, halk helyi hanggal. A nyitott appokat lerakja, de nem zárja be. `only`: csak ezek a
+    lépések (rovid, hosszu, kritikus, nelkul, nema, billentyuzet, keret, zar, video)."""
+    import http.client
+
+    import speaker
+    import touch_inject
+    if (sw, sh) != (1280, 720):
+        skip(f"[bemondas] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
+        return
+    cfg, conf = speaker.load_config(), settings.load().get("speaker") or {}
+    if not conf.get("enabled") or not conf.get("show_text", True):
+        skip("[bemondas] a „Bemondások fogadása” vagy a „Szöveg a képernyőn” ki van kapcsolva")
+        return
+    try:
+        touch = touch_inject.Touch(sw, sh)
+    except OSError as e:
+        skip(f"[bemondas] {e}")
+        return
+    snd = _SoundServer()
+    pal = design.palette(*display.resolved_appearance()[:2])
+    rgb = {k: tuple(int(pal[c].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) for k, c in (("sima", "modal_bg"), ("kritikus", "danger"))}
+    align = design.nav_align_mode(settings.load())
+
+    def _want(step):
+        return not only or step in only
+
+    def _req(path, body=None):
+        head = {"Content-Type": "application/json", **({"Authorization": f"Bearer {cfg['token']}"} if cfg["token"] else {})}
+        con = http.client.HTTPConnection("127.0.0.1", cfg["port"], timeout=5)
+        try:
+            con.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), head)
+            return json.load(con.getresponse())
+        finally:
+            con.close()
+
+    def _say(file="hang.wav", **fields):
+        return _req("/play", {"media_url": f"{snd.base}/{file}", "volume": 5, **fields})
+
+    def _box(name="", kind="sima"):
+        """A kártya felső és alsó széle a képen (None, ha nincs kint)."""
+        img = grim_shot(out_dir if name else None, f"bemondas-{name}" if name else "bemondas")
+        px = img.load()
+        rows = [y for y in range(60, sh - 4, 2)
+                if sum(near(px[x, y], rgb[kind], 2) for x in range(30, sw - 30, 5)) >= 26]
+        return (rows[0], rows[-1]) if len(rows) >= 12 else None
+
+    def _wait_card(want, secs, kind="sima"):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < secs:
+            if (_box(kind=kind) is not None) == want:
+                return round(time.monotonic() - t0, 1)
+            time.sleep(0.1)
+        return None
+
+    def _quiet():
+        """A hang vége a `/status` szerint."""
+        for _ in range(100):
+            if _req("/status")["state"] == "SPEAKER_READY":
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _home():
+        for d in ("40", "-40"):               # a kint lévő képkeretet az egér mozdulása zárja
+            subprocess.run(["wlrctl", "pointer", "move", d, d], check=False, timeout=3)
+            time.sleep(0.1)
+        time.sleep(0.8)
+        _launcher_activate("home")
+        time.sleep(1.2)
+
+    def _tap_card(box):
+        touch.tap(sw // 2, (box[0] + box[1]) // 2)
+
+    def _frame():
+        return waybar_nav.frame_swallows_touch()
+
+    try:
+        _home()
+        if _want("rovid"):
+            _say(text="Próba: kész a mosás", title="Konyha")
+            took = _wait_card(True, 4.0)
+            time.sleep(0.4)
+            box = _box("rovid")
+            if check(took is not None and box is not None, f"[bemondas] rövid: a kártya megjelent ({took} mp)"):
+                check(box[1] < sh - dock_h, f"[bemondas] rövid: az alsó sáv fölött van ({box})")
+                touch.swipe(1000, 200, 300, 205, 0.2)
+                time.sleep(0.8)
+                page = waybar_nav.read_launcher_state()["page"]
+                check(page == "apps", f"[bemondas] rövid: mellette a Kezdőlap érinthető (most: {page})")
+            _quiet()
+            check(_box() is not None, "[bemondas] rövid: a hang végén még látszik")
+            gone = _wait_card(False, 8.0)
+            check(gone is not None and 3.5 <= gone <= 6.5, f"[bemondas] rövid: a hang után {gone} mp-cel tűnt el")
+            _launcher_activate("home")
+            time.sleep(0.8)
+        if _want("hosszu"):
+            _say(text=ANN_LONG, title="Hosszú próba")
+            _wait_card(True, 4.0)
+            time.sleep(0.4)
+            before, box = grim_shot(None, "hosszu"), _box("hosszu")
+            if check(box is not None and box[1] - box[0] <= 0.46 * sh, f"[bemondas] hosszú: legfeljebb a képernyő 45%-a ({box})"):
+                touch.swipe(600, box[1] - 30, 600, box[0] + 60, 0.4)
+                time.sleep(0.6)
+                now = _box("hosszu-gorgetve")
+                same, match = _pixels_same(before, grim_shot(None, "hosszu"), (200, box[0] + 70, 1000, box[1] - 20))
+                check(now is not None and not same, f"[bemondas] hosszú: ujjal görgethető, és közben nyitva marad ({match:.2f})")
+                state = _req("/status")["state"]
+                _tap_card(box)
+                time.sleep(0.6)
+                check(_box() is None, "[bemondas] hosszú: koppintásra azonnal eltűnik")
+                check(state != "STATE_PLAYING_TTS" or _req("/status")["state"] == "STATE_PLAYING_TTS",
+                      "[bemondas] hosszú: a koppintás a hangot nem állítja le")
+            _quiet()
+        if _want("kritikus"):
+            _say(text="Próba: ez egy kritikus üzenet", title="Riasztás", level="critical")
+            check(_wait_card(True, 4.0, "kritikus") is not None, "[bemondas] kritikus: a feltűnő kártya megjelent")
+            time.sleep(0.4)
+            _box("kritikus", "kritikus")
+            _quiet()
+            time.sleep(6.5)
+            check(_box(kind="kritikus") is not None, "[bemondas] kritikus: a hang után is kint marad")
+            _say(text="Próba: közben jött másik", level="normal")
+            check(_wait_card(True, 4.0) is not None and _box(kind="kritikus") is None, "[bemondas] kritikus: az új bemondás látszik")
+            _quiet()
+            check(_wait_card(True, 8.0, "kritikus") is not None, "[bemondas] kritikus: a végén a nyugtázatlan visszajön")
+            box = _box(kind="kritikus")
+            if box:
+                _tap_card(box)
+            time.sleep(0.8)
+            check(_box(kind="kritikus") is None and _box() is None, "[bemondas] kritikus: koppintásra lekerül")
+        if _want("nelkul"):
+            t0 = time.time()
+            _say()
+            states = set()
+            for _ in range(15):
+                states.add(_req("/status")["state"])
+                time.sleep(0.1)
+            check("STATE_PLAYING_TTS" in states and _quiet(), f"[bemondas] szöveg nélkül: a hang szól ({states})")
+            check(not [e for e in _events_since(t0, "ui") if str(e.get("ev")).startswith("announce")],
+                  "[bemondas] szöveg nélkül: nincs kártya")
+        if _want("nema"):
+            _say("rossz.wav", text="Próba: ehhez nincs hang")
+            check(_wait_card(True, 4.0) is not None, "[bemondas] lejátszhatatlan hang: a szöveg megjelent")
+            gone = _wait_card(False, 13.0)
+            check(gone is not None and 8.0 <= gone <= 11.5, f"[bemondas] lejátszhatatlan hang: {gone} mp-ig látszott")
+        if _want("billentyuzet"):
+            _launcher_activate("apps")
+            time.sleep(1.0)
+            touch.tap(125 if align == "right" else 1155, sh - dock_h // 2)
+            time.sleep(1.5)
+            if check(bool(_osk_shown()), "[bemondas] a billentyűzet kinyílt"):
+                _say(text="Próba: nyitott billentyűzetnél")
+                _wait_card(True, 4.0)
+                time.sleep(0.4)
+                box = _box("billentyuzet")
+                top = sh - dock_h - osk_layout.expected_height()
+                if check(box is not None and box[1] <= top + 2, f"[bemondas] a billentyűzet fölött van ({box}, billentyűzet: {top})"):
+                    _tap_card(box)
+                    time.sleep(0.8)
+                    check(bool(_osk_shown()) and _box() is None, "[bemondas] a koppintás csak a kártyát zárja, a billentyűzetet nem")
+                _osk_set(False)
+            _quiet()
+            _launcher_activate("home")
+            time.sleep(1.0)
+        if _want("keret"):
+            _say(text="Próba: a képkeret előtt", level="critical")
+            _wait_card(True, 4.0, "kritikus")
+            _launcher_activate("photo-frame")
+            time.sleep(3.0)
+            box = _box("keret", "kritikus")
+            if check(_frame() and box is not None, f"[bemondas] a képkeret elindult, a kártya fölötte van ({_frame()}, {box})"):
+                _tap_card(box)
+                time.sleep(1.5)
+                check(_frame() and _box(kind="kritikus") is None, "[bemondas] a koppintás csak a kártyát zárja, a képkeret marad")
+                _quiet()
+                _say(text="Próba: a képkeret alatt")
+                check(_wait_card(True, 4.0) is not None and _frame(), "[bemondas] futó képkeretnél is megjelenik")
+                _quiet()
+                check(_wait_card(False, 8.0) is not None and _frame(), "[bemondas] a képkeret utána is fut")
+            _home()
+        if _want("zar") and align == "right":
+            skip("[bemondas] takarítási zár: a gyorspanel másik oldalon van")
+        elif _want("zar"):
+            _say(text="Próba: takarítás közben", level="critical")
+            _wait_card(True, 4.0, "kritikus")
+            touch.tap(1233, sh - dock_h // 2)
+            time.sleep(1.2)
+            touch.tap(1115, 587)              # a Gyorsbeállítások „Takarítási zár” csempéje
+            time.sleep(3.0)
+            box = _box("zar", "kritikus")
+            on = subprocess.run(["pgrep", "-f", "clean_lock\\.py"], capture_output=True, timeout=5, check=False).returncode == 0
+            if check(on and box is not None, f"[bemondas] takarítási zár fölött is látszik (zár: {on}, {box})"):
+                _tap_card(box)
+                time.sleep(0.8)
+                check(_box(kind="kritikus") is not None, "[bemondas] takarítási zár alatt érintésre nem reagál")
+            for _ in range(70):
+                if subprocess.run(["pgrep", "-f", "clean_lock\\.py"], capture_output=True, timeout=5, check=False).returncode:
+                    break
+                time.sleep(0.5)
+            time.sleep(3.0)
+            box = _box(kind="kritikus")
+            if check(box is not None, "[bemondas] a zár után is kint van"):
+                _tap_card(box)
+                time.sleep(0.8)
+                check(_box(kind="kritikus") is None, "[bemondas] a zár után koppintásra bezárul")
+        if _want("video"):
+            yt = "com.google.android.youtube"
+            if not _is_android_app_installed(yt) or android.is_playing():
+                skip("[bemondas] teljes képernyős videó: nincs YouTube, vagy épp lejátszás folyik")
+                return
+            was_open = yt in android.get_open_packages()
+            open_from_launcher("bemondas", yt, "YouTube", max_s=14.0)
+            time.sleep(4.0)
+            if not _fullscreen_video(touch):
+                skip("[bemondas] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
+            else:
+                time.sleep(3.0)
+                _say(text="Próba: videó közben")
+                _wait_card(True, 4.0)
+                time.sleep(0.4)
+                box = _box("video")
+                if check(box is not None, "[bemondas] teljes képernyős videó fölött is megjelenik"):
+                    a, b = grim_shot(None, "v1"), (time.sleep(1.0), grim_shot(None, "v2"))[1]
+                    same, match = _pixels_same(a, b, (100, 60, 1180, box[0] - 30), tol=4, min_match=0.999)
+                    check(not same, f"[bemondas] a videó közben megy tovább ({match:.3f})")
+                    _tap_card(box)
+                    time.sleep(0.8)
+                    full = fullscreen_watch.read_state().get("auto")
+                    check(_box() is None and full, f"[bemondas] a koppintás csak a kártyát zárja, a teljes képernyő marad ({full})")
+                _quiet()
+                touch.swipe(2, 300, 230, 315, 0.15)
+                time.sleep(1.5)
+            _launcher_activate("home")
+            if not was_open:
+                android.close_app(yt, keep_hidden=True)
+    finally:
+        snd.close()
+        touch.close()
+        _launcher_activate("home")
+
+
 def check_shutdown_dim(out_dir, sw, sh):
     """A megerősítésre váró Újraindítás gombnál a monitor halványul, Mégse és a 4 mp lejárta után visszaáll.
     A gombra mindig csak egyszer koppint: az újraindítás nem indul el."""
@@ -2267,6 +2555,8 @@ def run_smoke(out_dir=None, kb_only=False):
     _run_step("alvo-bezaras", lambda: check_sleeping_close(out_dir, sw, sh))
 
     _run_step("panel-bill", lambda: check_panel_keyboard(out_dir, sw, sh, dock_h))
+    # 23. A bemondás szövegkártyája
+    _run_step("bemondas", lambda: check_announce(out_dir, sw, sh, dock_h))
 
     # 14. Képernyő-billentyűzet ellenőrzés (Kezdőlap, Összes app, Beállítások, Chromium, Android)
     _run_step("keyboard", lambda: check_keyboard(out_dir, sw, sh, dock_h, bar_h))
@@ -2297,6 +2587,9 @@ def main(argv):
     ap.add_argument("--glow-only", nargs="*", metavar="LÉPÉS", default=None,
                     help="Csak a szélhúzás fénye: beallitasok kezdolap chromium youtube (üresen mind); a nyitott appokat lerakja, "
                          "de nem zárja be")
+    ap.add_argument("--announce-only", nargs="*", metavar="LÉPÉS", default=None,
+                    help="Csak a bemondás szövegkártyája: rovid hosszu kritikus nelkul nema billentyuzet keret zar video (üresen "
+                         "mind); a nyitott appokat lerakja, de nem zárja be")
     ap.add_argument("--live-home-only", nargs="*", metavar="LÉPÉS", default=None,
                     help="Csak a felhúzás élő képe: youtube teljes chromium szoveg osztott (üresen mind)")
     ap.add_argument("--home-button-only", nargs="*", metavar="LÉPÉS", default=None,
@@ -2317,6 +2610,11 @@ def main(argv):
         if args.out:
             os.makedirs(args.out, exist_ok=True)
         _run_step("szelfeny", lambda: check_edge_glow(args.out, *android.window_dimensions()[:2], only=args.glow_only))
+        return _print_summary()
+    if args.announce_only is not None:
+        if args.out:
+            os.makedirs(args.out, exist_ok=True)
+        _run_step("bemondas", lambda: check_announce(args.out, *android.window_dimensions()[:3], only=args.announce_only))
         return _print_summary()
     opened = open_app_windows()
     if opened and not args.close_open:

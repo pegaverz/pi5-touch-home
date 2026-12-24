@@ -91,6 +91,13 @@ def _pct(v):
     return f"{int(v)}%"
 
 
+def _note_clean_lock(frame):
+    """A takarítási zár elindult vagy véget ért: a bemondás kártyája közben nem érinthető."""
+    card = getattr(getattr(frame, "app", None), "announce", None)
+    if card is not None:
+        card.on_clean_lock()
+
+
 class SettingsFrame:
     def __init__(self, app, m):
         self.app = app
@@ -657,6 +664,7 @@ class SettingsFrame:
                     self._clean_proc_t0 = time.monotonic()
                     proc = subprocess.Popen(cmd, start_new_session=True)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     self._clean_proc = proc
+                    _note_clean_lock(self)
 
                     def _wait_clean(p=proc):
                         try:
@@ -671,12 +679,17 @@ class SettingsFrame:
                     pass
         self._start_clean_page_fallback()
 
+    def clean_lock_on(self):
+        proc = getattr(self, "_clean_proc", None)
+        return self.app.stack.get_visible_child_name() == "clean" or (proc is not None and proc.poll() is None)
+
     def _start_clean_page_fallback(self):
         for t in ("light", "dark"):
             ds.set_class(self.clean_page, f"ds-{t}", t == (self.theme or "light"))
         self._clean_left = CLEAN_SECONDS
         self._clean_paint()
         self.app.show("clean")
+        _note_clean_lock(self)
         if self._clean_src:
             GLib.source_remove(self._clean_src)
         self._clean_src = GLib.timeout_add_seconds(1, self._clean_tick)
@@ -684,6 +697,7 @@ class SettingsFrame:
     def _on_clean_proc_done(self, proc, rc):
         if getattr(self, "_clean_proc", None) is proc:
             self._clean_proc = None
+            _note_clean_lock(self)
         dt = time.monotonic() - getattr(self, "_clean_proc_t0", 0.0)
         if rc != 0 and dt < 5.0:
             self._start_clean_page_fallback()
@@ -732,6 +746,7 @@ class SettingsFrame:
     def _clean_finish(self):
         target, self.clean_return = self.clean_return, "settings"
         self.app.show(target, push=False)
+        _note_clean_lock(self)
         if target == "settings":
             self.open("kijelzo")
             self.disp_page.set_status("Érintészár feloldva")

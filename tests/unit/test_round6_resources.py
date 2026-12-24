@@ -504,6 +504,7 @@ class TestRound6KO20CleanLockWait(unittest.TestCase):
             "threading": threading,
             "CLEAN_SECONDS": 20,
             "pth_theme": types.SimpleNamespace(DEFAULT_ACCENT="teal"),
+            "_note_clean_lock": lambda _frame: None,
             "GLib": types.SimpleNamespace(idle_add=fake_idle_add),
         }
         start_clean = _extract_method(sf_path, "SettingsFrame", "start_clean_lock", ns)

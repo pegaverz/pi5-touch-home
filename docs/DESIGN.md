@@ -321,6 +321,7 @@ maradt ki.
 | Szolgáltatások | főlista (4 szolgáltatás, Fut / Áll) | Szolgáltatások gyökér: Ezen a hálózaton / Távoli elérés | ✓ |
 | Szolgáltatások | Bemondások: be/ki, kapcsolódási adatok, utolsó bemondás, próbahang | Szolgáltatások › Bemondások | ✓ |
 | Szolgáltatások | Bemondások: zene szünetel / lehalkul, lehalkítás szintje, hangerő | Szolgáltatások › Bemondások (Zene bemondás alatt, Hangerő: főzőlap-csúszkák) | ✓ |
+| Szolgáltatások | Bemondások: szöveg a képernyőn (kártya: `announce_card.py`, `.ds-ann-card`) | Szolgáltatások › Bemondások | ✓ |
 | Szolgáltatások | Bemondások: biztonsági token (nem kötelező): megadás, módosítás, törlés | Szolgáltatások › Bemondások › Token aloldal | ✓ |
 | Szolgáltatások | SMB: be/ki jelszóval (min. 8 karakter), jelszó módosítása, adatok, megosztott mappa | Szolgáltatások › Fájlmegosztás (+ SMB-jelszó aloldal, karakterszámlálóval) | ✓ |
 | Szolgáltatások | VNC: be/ki (csak SSH mellett), adatok SSH-alagúton, biztonság, élő jelzés | Szolgáltatások › Távoli képernyő | ✓ |
