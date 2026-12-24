@@ -538,8 +538,6 @@ STATIC = """
 .ds .ds-line.is-last .ds-row { border-bottom-right-radius: 10px; }
 .ds .ds-line .ds-row { padding-left: 4px; }
 .ds .ds-star { min-width: 64px; }
-.ds .ds-star:disabled { opacity: 1; }
-.ds .ds-star:disabled image { opacity: 0.35; }
 .ds .ds-foot { padding: 12px 36px 14px 36px; border-top: 1px solid transparent; }
 .ds .ds-row { min-height: 56px; padding: 6px 20px; }
 .ds .ds-row.has-sub { min-height: 68px; }

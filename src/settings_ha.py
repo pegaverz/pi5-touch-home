@@ -95,7 +95,7 @@ class _DeviceRow:
         on = item["favorite"] and item["visible"]
         self.star.set_name("star_on" if on else "star")
         self.star.set_color(self.page.colors[1 if on else 0])
-        self.star_btn.set_sensitive(item["visible"])
+        self.star.widget.set_opacity(1.0 if item["visible"] else 0.35)
         if self.switch.get_active() != item["visible"]:
             self.switch.set_active(item["visible"])
 
@@ -388,7 +388,7 @@ class HomeAssistantPages:
 
     def toggle_star(self, row):
         item = self._items.get(row.key)
-        if item is None:
+        if item is None or not item["visible"]:
             return
         on = not item["favorite"]
         if on and len(self._snap().get("starred") or ()) >= ha_model.MAX_FAVORITES:
