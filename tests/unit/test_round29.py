@@ -230,6 +230,16 @@ class OpenTest(LiveCase):
         self.live._ask_grab.assert_not_called()
         self.assertTrue(self.live.open(self.win, "", self.shown), "a következő nyitásnak is van képe")
 
+    def test_stopped_before_the_first_frame_the_app_still_opens(self):
+        self._open()
+        self.live._shown_cb = self.shown
+        self.live._down(47, 692, 1.0)
+        self.shown.assert_called_once_with()
+        self._open()
+        self.live._shown_cb = self.shown
+        self.live.abort()           # a Kezdőlap vagy egy másik app viszi: ez már nem jöhet elő
+        self.shown.assert_called_once_with()
+
     def test_another_tile_wins_until_the_app_is_there(self):
         own, other = mock.Mock(), mock.Mock()
         self.live._home_button = lambda x, y: own if x < 200 else other if x < 400 else None
@@ -241,6 +251,7 @@ class OpenTest(LiveCase):
         self.live._pressed_on_layer(300, 440)
         self.assertEqual(self.live.state, "idle")
         other.emit.assert_called_once_with("clicked")
+        self.live.app.nav.cancel_reopening.assert_called_once_with()
         self._open()
         self.live._t0 = time.monotonic() - 1.0
         self.live._pressed_on_layer(300, 440)

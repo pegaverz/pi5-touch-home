@@ -2834,6 +2834,8 @@ class Launcher(Gtk.Application):
                 if mode == "resume":
                     if getattr(self, "nav", None) is not None:
                         self.nav.wait_left()
+                    if cancel_ev.is_set():
+                        return
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
                         ok, msg = pth_android.launch_app(
@@ -3040,6 +3042,7 @@ class Launcher(Gtk.Application):
                     return
                 # Már futó Linux/böngésző/webapp ablak: azonnali előhozás indítókép nélkül!
                 if hasattr(self, "nav") and self.nav is not None and source != "switcher":
+                    self.nav.cancel_reopening()
                     self.nav.note_app_launch(app_key, app_id=existing.get("app_id") or spec.get("app_id") or "", source=source)
 
                 def _raise():

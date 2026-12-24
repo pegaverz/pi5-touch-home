@@ -717,6 +717,12 @@ class NavigationController:
         self.commit_home_underneath(reason="switcher_close_loading")
         self.persist_state()
 
+    def cancel_reopening(self):
+        """Újranyitás közben mást kértek: az Android-app előhozása ne ugorjon utólag a másik elé."""
+        splash = getattr(self.app, "android_splash", None)
+        if splash is not None and splash.is_bare_loading() is True:
+            self._cancel_android_splash(reason="reopen_replaced", suppress_mode="minimize")
+
     def _cancel_live_home(self):
         live = getattr(self.app, "live_home", None)
         if live is not None:
@@ -1405,6 +1411,9 @@ class NavigationController:
         """
         if self.is_first_run():
             return
+        live = getattr(self.app, "live_home", None)
+        if live is not None and live.opening() is True:
+            live.stop_opening()
         self._cancel_live_home()
         splash = getattr(self.app, "android_splash", None)
         is_splash_loading = bool(splash is not None and hasattr(splash, "is_loading") and splash.is_loading())

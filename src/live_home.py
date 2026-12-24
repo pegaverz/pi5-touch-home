@@ -497,10 +497,10 @@ class LiveHome:
         self._tap = (x, y)
         if self.state in ("fly", "back"):
             return
-        opening = self.opening()
-        self.abort()
-        if opening:         # a gazda mást kér: a mozgás megáll, a gomb teszi a dolgát
+        if self.opening():      # a gazda mást kér: a mozgás megáll, a gomb teszi a dolgát
+            self.stop_opening()
             return
+        self.abort()
         if self._refusal() is not None:
             return
         # Teljes képernyőn nincs sáv: ott csak a lisgd szélsávja számít, a fölötte induló húzás az appé
@@ -732,6 +732,13 @@ class LiveHome:
     def opening(self):
         return self.state in ("open", "hand")
 
+    def stop_opening(self):
+        """A mozgás megáll, de az app nyitása megy tovább (az előhozása még az első képkockára várhat)."""
+        fn = self._shown_cb
+        self.abort()
+        if fn is not None:
+            fn()
+
     def app_ready(self):
         """Az app ablaka kint van és kirajzolta magát: a kép a mozgás végén átadja a helyét."""
         if self.state == "open" and self._ready_at is None:
@@ -827,6 +834,7 @@ class LiveHome:
         if btn is None or btn is self._home_button(tx + tw / 2, ty + th / 2):
             return
         self.abort()
+        self.app.nav.cancel_reopening()
         btn.emit("clicked")
 
     def _on_tick(self, _w, clock):
