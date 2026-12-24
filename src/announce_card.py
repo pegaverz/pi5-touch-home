@@ -292,6 +292,7 @@ class AnnounceCard:
                 region = cairo.Region(cairo.RectangleInt(
                     int(r.get_x()), int(r.get_y()), int(r.get_width()), int(r.get_height())))
         surf.set_input_region(region)
+        self.win.queue_draw()                  # az új terület csak a következő kirajzolással él
 
     def on_clean_lock(self):
         """A takarítási zár elindult vagy véget ért."""

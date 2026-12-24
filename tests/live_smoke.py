@@ -2262,6 +2262,8 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
                 time.sleep(0.8)
                 page = waybar_nav.read_launcher_state()["page"]
                 check(page == "settings", f"[bemondas] rövid: mellette a Kezdőlap érinthető (most: {page})")
+                _launcher_activate("home")
+                time.sleep(0.6)
             _quiet()
             check(_box() is not None, "[bemondas] rövid: a hang végén még látszik")
             gone = _wait_card(False, 8.0)
