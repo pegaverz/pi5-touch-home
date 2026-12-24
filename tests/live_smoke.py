@@ -2463,6 +2463,14 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
                 _quiet()
                 touch.swipe(2, 300, 230, 315, 0.15)
                 time.sleep(1.5)
+                for _ in range(3):             # a próba indította: ne szóljon tovább a háttérben
+                    if not android.is_playing():
+                        break
+                    touch.tap(416, 278)
+                    time.sleep(0.35)
+                    touch.tap(416, 278)
+                    time.sleep(2.0)
+                check(not android.is_playing(), "[bemondas] a próbához indított videó megállt")
             _launcher_activate("home")
             if not was_open:
                 android.close_app(yt, keep_hidden=True)
