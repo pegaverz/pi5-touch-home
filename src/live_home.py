@@ -394,6 +394,9 @@ class LiveHome:
         LS.set_exclusive_zone(win, -1)
         LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
         LS.set_namespace(win, "pi5-touch-home-live-home")
+        tap = Gtk.GestureClick()
+        tap.connect("pressed", lambda _g, _n, x, y: self._pressed_on_layer(x, y))
+        win.add_controller(tap)
         self.canvas = _Canvas(self)
         win.set_child(self.canvas)
         win.set_visible(False)
@@ -797,12 +800,34 @@ class LiveHome:
     def _open_layer(self):
         LS.set_margin(self.win, LS.Edge.BOTTOM, 0 if self._full else self._dock_px)
         self.win.set_visible(True)
+        self._take_input(self.state == "open")
+        self._tick = self.canvas.add_tick_callback(self._on_tick)
+        self.canvas.queue_draw()
+
+    def _take_input(self, on):
+        """Újranyitás közben a réteg kapja az érintést: az ablak már előjött mögötte, de a gazda a csempéket látja."""
         surf = self.win.get_surface()
         if surf is not None:
             import cairo
-            surf.set_input_region(cairo.Region())
-        self._tick = self.canvas.add_tick_callback(self._on_tick)
-        self.canvas.queue_draw()
+            w, h = self._size
+            surf.set_input_region(cairo.Region(cairo.RectangleInt(0, 0, w, h)) if on else cairo.Region())
+
+    def _home_button(self, x, y):
+        w = self.app.home_page.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while w is not None and not isinstance(w, Gtk.Button):
+            w = w.get_parent()
+        return w
+
+    def _pressed_on_layer(self, x, y):
+        """Másik csempére (vagy a Kezdőlap más gombjára) koppintott, mielőtt az app odaért: az a kérés számít."""
+        if self.state != "open" or self._t0 is None or time.monotonic() - self._t0 >= OPEN_S:
+            return
+        btn = self._home_button(x, y)
+        tx, ty, tw, th = self._target
+        if btn is None or btn is self._home_button(tx + tw / 2, ty + th / 2):
+            return
+        self.abort()
+        btn.emit("clicked")
 
     def _on_tick(self, _w, clock):
         self._note_timing(clock)
@@ -832,6 +857,7 @@ class LiveHome:
             if t >= OPEN_S and self._ready_at is not None and time.monotonic() >= self._ready_at:
                 self._pic = None
                 self._report("open")
+                self._take_input(False)
                 self._animate("hand")
         elif self.state == "hand":
             self._alpha = max(0.0, 1.0 - t / HAND_S)

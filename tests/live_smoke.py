@@ -1784,6 +1784,18 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None):
             touch.tap(*tile)
             time.sleep(1.5)
             check("chrom" in _front(), "[kezdogomb] utána az app rendesen előjön")
+            touch.tap(home_x, y)
+            time.sleep(1.2)
+            touch.tap(*tile)
+            time.sleep(0.08)
+            touch.tap(1178, 31)      # a Beállítások gombja a Kezdőlapon
+            time.sleep(1.5)
+            check(waybar_nav.read_launcher_state().get("page") == "settings" and "chrom" not in _front(),
+                  f"[kezdogomb] mozgás közben a Kezdőlap más gombja nyer ({waybar_nav.read_launcher_state().get('page')}, {_front()})")
+            _launcher_activate("home")
+            time.sleep(1.0)
+            touch.tap(*tile)
+            time.sleep(1.5)
         if _want("panel"):
             app = {w["identifier"] for w in opened}
 

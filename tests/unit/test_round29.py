@@ -72,7 +72,7 @@ class LiveCase(unittest.TestCase):
     def setUp(self):
         with mock.patch.dict(os.environ, {"PTH_TEST": "1"}):
             self.live = lh.LiveHome(mock.Mock())
-        for name in ("_ask_grab", "_open_layer", "_leave_app", "_arm_timeout", "_after_shown"):
+        for name in ("_ask_grab", "_open_layer", "_take_input", "_leave_app", "_arm_timeout", "_after_shown"):
             setattr(self.live, name, mock.Mock())
         self.live._tile_rect = mock.Mock(return_value=(100.0, 400.0, 80.0, 80.0))
         self.live._home_texture = mock.Mock(return_value="kezdőlap")
@@ -229,6 +229,23 @@ class OpenTest(LiveCase):
         self.assertEqual(self.live.state, "idle")
         self.live._ask_grab.assert_not_called()
         self.assertTrue(self.live.open(self.win, "", self.shown), "a következő nyitásnak is van képe")
+
+    def test_another_tile_wins_until_the_app_is_there(self):
+        own, other = mock.Mock(), mock.Mock()
+        self.live._home_button = lambda x, y: own if x < 200 else other if x < 400 else None
+        self._open()
+        self.live._t0 = time.monotonic()
+        for x in (140, 900):        # dupla koppintás a saját csempéjén, üres hely
+            self.live._pressed_on_layer(x, 440)
+            self.assertEqual(self.live.state, "open")
+        self.live._pressed_on_layer(300, 440)
+        self.assertEqual(self.live.state, "idle")
+        other.emit.assert_called_once_with("clicked")
+        self._open()
+        self.live._t0 = time.monotonic() - 1.0
+        self.live._pressed_on_layer(300, 440)
+        self.assertEqual(self.live.state, "open", "a kész képre koppintás nem a mögötte lévő csempének szól")
+        own.emit.assert_not_called()
 
     def test_grows_from_the_tile_to_full(self):
         tile = (100.0, 400.0, 80.0, 80.0)
