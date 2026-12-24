@@ -34,16 +34,13 @@ MAX_W_DP = 1120
 SIDE_DP = 28             # belső margó + keret oldalt
 RAISE_MS = 60
 TOUCH_S = 1.0
-# (legfeljebb ennyi betűig, CSS-osztály, betűméret dp): rövid szöveg nagyobb betűvel
-SIZES = ((90, "is-l", 42), (260, "is-m", 34), (core.MAX_TEXT, "is-s", 28))
+# (legfeljebb ennyi betűig, betűméret dp, vastagság): rövid szöveg nagyobb betűvel
+SIZES = ((90, 42, 600), (260, 34, 600), (core.MAX_TEXT, 28, 500))
 
 
-def text_size(text):
-    """A szöveg hosszához illő (CSS-osztály, betűméret dp)."""
-    for limit, css, size in SIZES:
-        if len(text) <= limit:
-            return css, size
-    return SIZES[-1][1:]
+def text_font(text):
+    """A szöveg hosszához illő (betűméret dp, vastagság)."""
+    return next((font for limit, *font in SIZES if len(text) <= limit), SIZES[-1][1:])
 
 
 class AnnounceCard:
@@ -189,7 +186,6 @@ class AnnounceCard:
                               wrap_mode=Pango.WrapMode.WORD_CHAR, use_markup=False, selectable=False)
         self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
                                          vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
-                                         propagate_natural_height=True, propagate_natural_width=True,
                                          overlay_scrolling=False, can_focus=False)
         self.scroll.set_child(self.text)
         self.scroll.get_vadjustment().connect("value-changed", self._scrolled)
@@ -207,9 +203,12 @@ class AnnounceCard:
     def _fill(self, card):
         dp = pth_ds.dp
         sw, sh = self.app._current_monitor_size()
-        css, size = text_size(card["text"])
-        for _limit, c, _size in SIZES:
-            pth_ds.set_class(self.text, c, c == css)
+        # Közvetlenül, nem CSS-osztállyal: annak a váltását a lenti mérés még nem látná
+        size, weight = text_font(card["text"])
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_size_new_absolute(dp(size) * Pango.SCALE))
+        attrs.insert(Pango.attr_weight_new(Pango.Weight(weight)))
+        self.text.set_attributes(attrs)
         critical = card["level"] == "critical"
         pth_ds.set_class(self.card, "is-critical", critical)
         self.title.set_label(card["title"])
@@ -217,17 +216,15 @@ class AnnounceCard:
         self.hint.set_visible(critical)
         self.text.set_label(card["text"])
         inner = min(dp(MAX_W_DP), sw - dp(48)) - 2 * dp(SIDE_DP)
-        chars = max(10, int(inner / (dp(size) * 0.5)))
-        self.text.set_max_width_chars(chars)
-        wide = self.text.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
-        if wide > inner:                       # a betűtípus átlagos betűszélessége csak becslés volt
-            self.text.set_max_width_chars(max(10, int(chars * inner / wide)))
+        self.text.set_wrap(False)
+        width = min(inner, self.text.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
+        self.text.set_wrap(True)
+        height = self.text.measure(Gtk.Orientation.VERTICAL, width)[1]
         # A cím, a súgósor és a kártya margói is a 45%-ba tartoznak
-        self.scroll.set_max_content_height(-1)
         self.scroll.set_visible(False)
         chrome = self.card.measure(Gtk.Orientation.VERTICAL, -1)[1] + self.card.get_spacing()
         self.scroll.set_visible(True)
-        self.scroll.set_max_content_height(max(dp(60), int(sh * MAX_SHARE) - chrome))
+        self.scroll.set_size_request(width, min(height, max(dp(60), int(sh * MAX_SHARE) - chrome)))
         self._scroll_to(0)
 
     def _show(self, card):

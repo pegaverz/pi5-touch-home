@@ -741,12 +741,8 @@ window.ds-ann-win.ds.ds-dark { background: transparent; background-image: none; 
                    border-radius: 20px; border: 2px solid transparent;
                    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34); }
 .ds .ds-ann-title { font-size: 22px; font-weight: 600; }
-.ds .ds-ann-text { font-weight: 600; font-feature-settings: "tnum"; }
-.ds .ds-ann-text.is-l { font-size: 42px; }
-.ds .ds-ann-text.is-m { font-size: 34px; }
-.ds .ds-ann-text.is-s { font-size: 28px; font-weight: 500; }
 .ds .ds-ann-hint { font-size: 18px; font-weight: 600; }
-.ds .ds-ann-card scrollbar { background: transparent; border: none; box-shadow: none; }
+.ds .ds-ann-card scrollbar { background: transparent; border: none; box-shadow: none; margin-left: 10px; }
 .ds .ds-ann-card scrollbar slider { background: currentColor; opacity: 0.45; min-width: 6px; min-height: 48px; }
 
 window.ds-frame-win,

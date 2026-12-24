@@ -2122,7 +2122,7 @@ def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
 class _SoundServer:
     """Halk próbahang a gép saját hálózati címén (loopback címről a hangszóró nem fogad el hangot)."""
 
-    def __init__(self, seconds=3.0):
+    def __init__(self):
         import http.server
         import math
         import socket
@@ -2130,14 +2130,17 @@ class _SoundServer:
         import threading
         import wave
         rate = 16000
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(rate)
-            w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 440 * i / rate)))
-                                   for i in range(int(rate * seconds))))
-        files = {"/hang.wav": buf.getvalue(), "/rossz.wav": b"ez nem hang\n" * 20}
+
+        def _tone(seconds):
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 440 * i / rate)))
+                                       for i in range(rate * seconds)))
+            return buf.getvalue()
+        files = {"/hang.wav": _tone(3), "/hosszu.wav": _tone(8), "/rossz.wav": b"ez nem hang\n" * 20}
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
@@ -2207,9 +2210,14 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
         """A kártya felső és alsó széle a képen (None, ha nincs kint)."""
         img = grim_shot(out_dir if name else None, f"bemondas-{name}" if name else "bemondas")
         px = img.load()
-        rows = [y for y in range(60, sh - 4, 2)
-                if sum(near(px[x, y], rgb[kind], 2) for x in range(30, sw - 30, 5)) >= 26]
-        return (rows[0], rows[-1]) if len(rows) >= 12 else None
+        runs = []                       # a középső sávban összefüggő, a kártya színével kitöltött sorok
+        for y in range(60, sh - 4, 2):
+            if sum(near(px[x, y], rgb[kind], 2) for x in range(480, 800, 5)) >= 18:
+                if runs and y - runs[-1][1] <= 12:
+                    runs[-1][1] = y
+                else:
+                    runs.append([y, y])
+        return next(((a, b) for a, b in reversed(runs) if b - a >= 60), None)
 
     def _wait_card(want, secs, kind="sima"):
         t0 = time.monotonic()
@@ -2250,10 +2258,10 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
             box = _box("rovid")
             if check(took is not None and box is not None, f"[bemondas] rövid: a kártya megjelent ({took} mp)"):
                 check(box[1] < sh - dock_h, f"[bemondas] rövid: az alsó sáv fölött van ({box})")
-                touch.swipe(1000, 200, 300, 205, 0.2)
+                touch.tap(1179, 31)
                 time.sleep(0.8)
                 page = waybar_nav.read_launcher_state()["page"]
-                check(page == "apps", f"[bemondas] rövid: mellette a Kezdőlap érinthető (most: {page})")
+                check(page == "settings", f"[bemondas] rövid: mellette a Kezdőlap érinthető (most: {page})")
             _quiet()
             check(_box() is not None, "[bemondas] rövid: a hang végén még látszik")
             gone = _wait_card(False, 8.0)
@@ -2261,7 +2269,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
             _launcher_activate("home")
             time.sleep(0.8)
         if _want("hosszu"):
-            _say(text=ANN_LONG, title="Hosszú próba")
+            _say("hosszu.wav", text=ANN_LONG, title="Hosszú próba")
             _wait_card(True, 4.0)
             time.sleep(0.4)
             before, box = grim_shot(None, "hosszu"), _box("hosszu")
