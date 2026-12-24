@@ -13,23 +13,24 @@ import osk_proxy
 
 
 class BarTapTest(unittest.TestCase):
+    MAIN = ("custom/back", "custom/home", "custom/switcher")
     CENTERS = {"left": (47, 125, 203, 1155, 1233), "center": (562, 640, 718, 1155, 1233),
                "right": (1077, 1155, 1233, 125, 47)}
 
-    def test_buttons_are_not_empty_bar(self):
+    def test_every_button_is_found(self):
         for align, xs in self.CENTERS.items():
-            for x in xs:
+            for x, name in zip(xs, (*self.MAIN, "custom/kb", "custom/quick"), strict=True):
                 for dx in (-37, 0, 37):
-                    self.assertFalse(design.bar_tap_empty(x + dx, 1280, 2 / 3, align), (align, x + dx))
+                    self.assertEqual(design.bar_button_at(x + dx, 1280, 2 / 3, align), name, (align, x + dx))
 
-    def test_the_rest_is(self):
+    def test_the_rest_is_empty(self):
         for align, xs in {"left": (260, 640, 1077), "center": (100, 480, 800, 1077), "right": (203, 640, 1000)}.items():
             for x in xs:
-                self.assertTrue(design.bar_tap_empty(x, 1280, 2 / 3, align), (align, x))
+                self.assertIsNone(design.bar_button_at(x, 1280, 2 / 3, align), (align, x))
 
     def test_visible_app_close_button_counts(self):
-        self.assertFalse(design.bar_tap_empty(1077, 1280, 2 / 3, "left", bar_close=True))
-        self.assertFalse(design.bar_tap_empty(203, 1280, 2 / 3, "right", bar_close=True))
+        self.assertEqual(design.bar_button_at(1077, 1280, 2 / 3, "left", bar_close=True), "custom/close")
+        self.assertEqual(design.bar_button_at(203, 1280, 2 / 3, "right", bar_close=True), "custom/close")
 
 
 class PanelFirstTest(unittest.TestCase):
@@ -102,6 +103,18 @@ class PressTest(LiveCase):
         self.assertEqual((self.live.state, self.live._tex, self.live._home), ("fly", "app", "kezdőlap"))
         self.live._ask_grab.assert_not_called()
         self.assertTrue(self.live.busy(), "a dupla koppintás nem kezdi újra")
+
+    def test_tap_is_reported_with_the_picture_ready(self):
+        """A Kezdőlap gomb a felengedéskor indul: ekkor már kész a kép, és a réteg szabad."""
+        self.live.app.on_bar_tap.side_effect = lambda *a: self.assertTrue(self.live.press(self.old_way))
+        self._tap()
+        self.live.app.on_bar_tap.assert_called_once_with(125, 692, True)
+        self.assertEqual(self.live.state, "fly")
+
+    def test_fullscreen_edge_tap_is_not_the_home_button(self):
+        self.live._full = True
+        self._tap()
+        self.assertFalse(self.live.app.on_bar_tap.call_args[0][2])
 
     def test_old_or_other_picture_is_not_used(self):
         for spoil in (lambda k: (k[0] - 2 * lh.KEEP_S, *k[1:]), lambda k: (k[0], ("másik", k[1][1]), *k[2:])):

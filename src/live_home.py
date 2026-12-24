@@ -655,10 +655,13 @@ class LiveHome:
         tap, self._tap = self._tap, None
         if tap is not None:
             self._tap_at = at
-            self.app.on_bar_tap(*tap)
-        if self.state != "drag":
-            if tap is not None and self._tex is not None:
+            if self.state == "armed" and self._tex is not None:
                 self._keep()
+            app_front = self.state == "armed" and not self._full
+            self.abort()
+            self.app.on_bar_tap(*tap, app_front)
+            return
+        if self.state != "drag":
             self.abort()
             return
         self._x, self._y = x, y

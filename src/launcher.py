@@ -3438,18 +3438,24 @@ class Launcher(Gtk.Application):
             else:
                 self.app_switcher.toggle()
 
-    def on_bar_tap(self, x, y):
-        """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat zárja be.
-        A gombok maguk zárják, a dolguk előtt."""
+    def on_bar_tap(self, x, y, app_front=False):
+        """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat zárja be, a
+        gombok maguk zárják, a dolguk előtt. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
+        azonnal indul, a parancsa kb. 80 ms-mal később ér ide, és már nem csinál semmit."""
         qs = getattr(self, "quick_settings", None)
-        if qs is None or not qs.is_visible():
+        qs_open = qs is not None and qs.is_visible()
+        if not qs_open and not app_front:
             return
         w, h = self._current_monitor_size()
         k = h / 720.0
         has_x = pth_design.bar_close_on(SETTINGS) and pth_toplevels.has_visible_app_window(self.nav._current_windows())
-        if (y * k >= h - pth_ds.dp(pth_design.SIZE["wb_height"])
-                and pth_design.bar_tap_empty(x * k, w, UI_SCALE, self.current_nav_align(), has_x)):
+        if y * k < h - pth_ds.dp(pth_design.SIZE["wb_height"]):
+            return
+        btn = pth_design.bar_button_at(x * k, w, UI_SCALE, self.current_nav_align(), has_x)
+        if qs_open and btn is None:
             qs.close()
+        elif not qs_open and btn == "custom/home":
+            self.nav.go_home(reason="bar_tap")
 
     def _open_quick_settings(self):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
