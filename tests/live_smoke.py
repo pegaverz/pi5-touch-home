@@ -1960,12 +1960,13 @@ def check_sleeping_close(out_dir, sw, sh, only=None):
             asleep, t0 = android._fast_container_state() == "frozen", time.time()
             act()
             hidden = _wait(lambda: not _shown(), 5.0)
-            if step == "ujra":
+            if step == "ujra":      # azonnal: a bezárás még fut
                 _launcher_activate("launch-android", yt)
-                time.sleep(9.0)
+                time.sleep(6.0)
                 grim_shot(out_dir, "alvo-ujra")
-                check(asleep and bool(_shown()) and yt in android.get_open_packages(),
-                      f"[alvo-bezaras] ujra: a bezárás közben kért megnyitás nyer ({[e.get('ev') for e in _events_since(t0, 'app')]})")
+                evs = [e.get("ev") for e in _events_since(t0, "app")]
+                check(asleep and hidden is not None and "close" in evs and bool(_shown()) and yt in android.get_open_packages(),
+                      f"[alvo-bezaras] ujra: a bezárás közben kért megnyitás nyer (aludt: {asleep}, eltűnt: {hidden} s, {evs})")
                 android.close_app(yt)
                 continue
             gone = _wait(lambda: not _windows(), 15.0)
