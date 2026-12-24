@@ -140,5 +140,114 @@ class PressTest(LiveCase):
         self.assertTrue(0.3 <= lh.PRESS_S <= 0.35)
 
 
+class PicturesTest(unittest.TestCase):
+    def test_fresh_matching_picture_once(self):
+        p = lh.Pictures()
+        p.put("a", "méret", "kép", now=0.0)
+        self.assertEqual(p.take("a", "méret", now=5.0), "kép")
+        self.assertIsNone(p.take("a", "méret", now=5.0))
+        p.put("a", "méret", "kép", now=0.0)
+        self.assertIsNone(p.take("a", "más téma", now=5.0))
+        p.put("a", "méret", "kép", now=0.0)
+        self.assertIsNone(p.take("a", "méret", now=lh.PIC_AGE_S + 1))
+        p.put("", "méret", "kép")
+        self.assertIsNone(p.take("", "méret"))
+
+    def test_only_the_last_few(self):
+        p = lh.Pictures()
+        for i in range(lh.PICS_MAX + 2):
+            p.put(str(i), "k", i, now=0.0)
+        self.assertEqual([p.take(str(i), "k", now=1.0) for i in range(lh.PICS_MAX + 2)], [None, None, 2, 3, 4, 5])
+
+
+class OpenTest(LiveCase):
+    """Újranyitás a csempéből: mikor indul, mikor adja át a helyét, mi állítja meg."""
+
+    def setUp(self):
+        super().setUp()
+        self.why = None
+        self.live._refusal = lambda opening=False: self.why
+        self.live.app.current_ds_theme.return_value = "dark"
+        self.live._report = mock.Mock()
+        self.win = {"identifier": "ablak", "app_id": "chromium", "minimized": True}
+        self.shown = mock.Mock()
+
+    def _open(self, pic="kép", pkg=""):
+        if pic:
+            self.live.pics.put("ablak", self.live._pic_key(), pic)
+        return self.live.open(self.win, pkg, self.shown)
+
+    def test_only_a_parked_app_with_a_fresh_picture(self):
+        self.assertFalse(self._open(pic=None))
+        self.assertFalse(self.live.open(None, "", self.shown), "hideg indulás")
+        self.win["minimized"] = False
+        self.assertFalse(self._open())
+        self.win["minimized"] = True
+        self.why = "no_anim"
+        self.assertFalse(self._open())
+        self.why = None
+        self.live._tile_rect.return_value = None
+        self.assertFalse(self._open())
+        self.assertEqual(self.live.state, "idle")
+
+    def test_hands_over_when_the_window_is_there(self):
+        self.assertTrue(self._open(pkg="a.b"))
+        self.shown.assert_not_called()      # az ablak csak a réteg első képkockája után jöhet elő
+        self.live._after_shown.assert_called_once_with(self.shown)
+        self.live._t0 = time.monotonic() - 1.0
+        self.live._step()
+        self.assertEqual(self.live.state, "open", "kész ablak nélkül a kép marad")
+        self.live.app_ready()
+        self.live._step()
+        self.assertEqual(self.live.state, "hand")
+        self.live._t0 -= 1.0
+        self.live._step()
+        self.assertEqual(self.live._alpha, 0.0)
+
+    def test_early_window_waits_for_the_motion(self):
+        self._open(pkg="a.b")
+        self.live.app_ready()
+        self.live._step()
+        self.assertEqual(self.live.state, "open")
+
+    def test_any_bar_touch_stops_it_and_keeps_the_picture(self):
+        self._open()
+        self.live._down(47, 692, 1.0)
+        self.assertEqual(self.live.state, "idle")
+        self.live._ask_grab.assert_not_called()
+        self.assertTrue(self.live.open(self.win, "", self.shown), "a következő nyitásnak is van képe")
+
+    def test_grows_from_the_tile_to_full(self):
+        tile = (100.0, 400.0, 80.0, 80.0)
+        fr = [lh.open_frame(i / 20, 1280, 664, tile) for i in range(21)]
+        for a, b in zip(fr[0].card + fr[-1].card, tile + (0.0, 0.0, 1280.0, 664.0), strict=True):
+            self.assertAlmostEqual(a, b, places=3)
+        widths = [f.card[2] for f in fr]
+        self.assertEqual(widths, sorted(widths))
+        self.assertTrue(0.25 <= lh.OPEN_S <= 0.3)
+
+
+class HomeWhileOpeningTest(unittest.TestCase):
+    def test_no_cover_and_no_new_motion(self):
+        ctl = navigation.NavigationController.__new__(navigation.NavigationController)
+        ctl.app, ctl.state, ctl._home_at = mock.Mock(), mock.Mock(), -10.0
+        ctl.app.live_home.busy.return_value = False
+        ctl.app.live_home.opening.return_value = True
+        ctl.app.quick_settings.is_visible.return_value = False
+        ctl.is_first_run = lambda: False
+        for name in ("_cancel_android_splash", "_leave_under_live", "_run_with_exit_cover", "persist_state"):
+            setattr(ctl, name, mock.Mock())
+        ctl._current_windows = lambda: []
+        ctl._detect_foreground_app = lambda wins: None
+        ctl._active_pair_for_fg = lambda fg, wins=None: (None, "")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PTH_TEST", None)
+            ctl.go_home(reason="dbus")
+        ctl.app.live_home.abort.assert_called_once()
+        ctl.app.live_home.press.assert_not_called()
+        ctl._run_with_exit_cover.assert_not_called()
+        self.assertFalse(ctl._leave_under_live.call_args[1]["thumb"])
+
+
 if __name__ == "__main__":
     unittest.main()

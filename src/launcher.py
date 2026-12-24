@@ -2796,11 +2796,14 @@ class Launcher(Gtk.Application):
         splash = getattr(self, "android_splash", None)
         sgen = None
         app_key = pth_navigation.make_app_key("android", pkg)
+        live = getattr(self, "live_home", None)
+        grown = bool(splash is not None and live is not None and mode == "resume" and source == "home" and btn is not None
+                     and live.open(existing, pkg, lambda: _start_work(), on_slow=lambda: splash.unbare(sgen)))
         if splash is not None:
             sgen = splash.show_app(
                 pkg, disp_title, mode=mode,
                 timeout_s=pth_android_splash.DEFAULT_TIMEOUT_S, full_cover=is_fs,
-                app_kind="android", app_key=app_key, app_id=f"waydroid.{pkg}",
+                app_kind="android", app_key=app_key, app_id=f"waydroid.{pkg}", bare=grown,
             )
             if mode == "launch" and pth_android.is_first_boot():
                 splash.set_subtitle(sgen, "Az Android első indítása 1–2 percig eltarthat…")
@@ -2829,6 +2832,8 @@ class Launcher(Gtk.Application):
                     # Az előző app teljes képernyője nem maradhat az új appon (a takarás alatt vesszük le)
                     pth_toplevels.clear_android_fullscreen()
                 if mode == "resume":
+                    if getattr(self, "nav", None) is not None:
+                        self.nav.wait_left()
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
                         ok, msg = pth_android.launch_app(
@@ -2913,6 +2918,8 @@ class Launcher(Gtk.Application):
                                     _on_covered_home()
                                     if getattr(self, "android_header", None) is not None:
                                         self.android_header.reveal_for_package(pkg)
+                                    if grown:
+                                        live.app_ready()
                                 splash.reveal(sgen, on_reveal=_reveal_hdr, reason=mode)
                             else:
                                 _on_covered_home()
@@ -2939,7 +2946,9 @@ class Launcher(Gtk.Application):
                 threading.Thread(target=work, daemon=True).start()
             return False
 
-        if splash is not None and mode in ("resume", "switch"):
+        if grown:
+            pass                # az élő kép első képkockája után indul
+        elif splash is not None and mode in ("resume", "switch"):
             GLib.timeout_add(55, _start_work)
         else:
             _start_work()
@@ -3032,7 +3041,15 @@ class Launcher(Gtk.Application):
                 # Már futó Linux/böngésző/webapp ablak: azonnali előhozás indítókép nélkül!
                 if hasattr(self, "nav") and self.nav is not None and source != "switcher":
                     self.nav.note_app_launch(app_key, app_id=existing.get("app_id") or spec.get("app_id") or "", source=source)
-                if not os.environ.get("PTH_TEST"):
+
+                def _raise():
+                    if getattr(self, "nav", None) is not None:
+                        self.nav.wait_left()
+                    pth_toplevels.activate_window(existing)
+                live = getattr(self, "live_home", None)
+                grown = bool(live is not None and source == "home" and btn is not None
+                             and live.open(existing, "", lambda: threading.Thread(target=_raise, daemon=True).start()))
+                if not grown and not os.environ.get("PTH_TEST"):
                     pth_toplevels.activate_window(existing)
                 if hasattr(self, "nav") and self.nav is not None:
                     self.nav.commit_home_underneath(reason="desktop_focus_existing")

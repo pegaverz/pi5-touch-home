@@ -667,6 +667,8 @@ class SplashStateMachine:
 class AndroidSplash:
     """Fix módú Android-indítókép és átmeneti takarás (`gtk4-layer-shell` `Layer.OVERLAY`)."""
 
+    bare = False        # az app élő képe takar, nem az indítókép
+
     def __init__(self, launcher):
         self.app = launcher
         self.sm = SplashStateMachine(
@@ -972,6 +974,7 @@ class AndroidSplash:
 
     def resume_overlay(self):
         """Visszahozza az indítóképet overlay bezárásakor, ha az app még mindig töltődik."""
+        self.bare = False
         should_show = self.sm.resume_overlay()
         if not should_show:
             return False
@@ -992,14 +995,16 @@ class AndroidSplash:
 
     def show_app(self, pkg="", title="", mode="launch", timeout_s=None, full_cover=False,
                  app_kind="android", app_key="", tile=None, desktop_id="", app_info=None,
-                 app_id="", spec=None):
-        """Megjeleníti az egységes indítóképet bármely (Android / Linux / böngésző / webapp) appnál."""
+                 app_id="", spec=None, bare=False):
+        """Megjeleníti az egységes indítóképet bármely (Android / Linux / böngésző / webapp) appnál.
+        `bare`: az app élő képe takar (`live_home.py`), az indítókép csak akkor jön elő, ha az app késik."""
         ft = getattr(self, "fs_transition", None)
         if ft is not None and ft.is_active():
             # Új app veszi át az ablakot: a függő kilépés azonnal lefut, a belépés elmarad
             ft.cancel(drop_enter=True)
         self._clear_timers()
         self._pending_on_reveal = None
+        self.bare = bool(bare)
         eff_kind = str(app_kind or ("android" if pkg else "linux")).strip().lower()
         eff_timeout = timeout_s
         if eff_timeout is None:
@@ -1066,13 +1071,26 @@ class AndroidSplash:
         self.spinner.set_visible(False)
         self.bg.remove_css_class("is-fading")
         self.bg.remove_css_class("is-open")
-        self.win.set_visible(True)
-        self.bg.add_css_class("is-open")
+        if not self.bare:
+            self.win.set_visible(True)
+            self.bg.add_css_class("is-open")
 
         self._arm_timeout(gen, self.sm.timeout_s)
         if not neutral and GLib is not None:
             self._spin_tid = GLib.timeout_add(SPINNER_DELAY_MS, self._show_spinner, gen)
         return gen
+
+    def unbare(self, gen):
+        """Az app késik: az élő kép helyett mostantól az indítókép takar."""
+        if gen != self.sm.gen or not self.bare or self.sm.state != "showing":
+            return
+        self.bare = False
+        if self._layer_mode and self.win is not None and not self.sm.overlay_hidden:
+            self.win.set_visible(True)
+            self.bg.add_css_class("is-open")
+
+    def is_bare_loading(self):
+        return self.bare and self.sm.is_loading()
 
     def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S,
                         on_commit=None, app_key="", window_op=None):
@@ -1224,7 +1242,8 @@ class AndroidSplash:
                     cb()
                 except Exception:
                     pass
-            if not self._layer_mode or self.win is None:
+            if not self._layer_mode or self.win is None or self.bare:
+                self.bare = False
                 self.sm.finish_fade(cur_gen)
                 return False
             if self.spinner is not None:
@@ -1382,6 +1401,11 @@ class AndroidSplash:
         if ft is not None:
             was = ft.cancel(drop_enter=drop_enter) or was
         self._clear_timers()
+        if self.bare:
+            self.bare = False
+            live = getattr(self.app, "live_home", None)
+            if live is not None and live.opening():
+                live.abort()
         self._pending_on_reveal = None
         self._loading_meta = None
         if self.spinner is not None:

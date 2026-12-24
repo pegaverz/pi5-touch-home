@@ -1158,6 +1158,10 @@ class NavigationController:
         if on_gone is None and live is not None:
             if live.busy():
                 return
+            splash = getattr(self.app, "android_splash", None)
+            if live.opening() is True or (splash is not None and splash.is_bare_loading() is True):
+                # Újranyitás közben nincs mit eltakarni: a mozgás megáll, és takarás nélkül jön a Kezdőlap
+                on_gone, live_ok = (lambda: None), False
             live.abort()
             if (live_ok and minimize_windows
                     and live.press(lambda: self.go_home(reason=reason, live_ok=False)) is True):
@@ -1210,7 +1214,7 @@ class NavigationController:
                 threading.Thread(target=self._finish_fullscreen_exit, args=(fs_wins, fs_back), daemon=True).start()
 
         if on_gone is not None:
-            self._leave_under_live(wins, active_pair, _covered, _hide_home, on_gone)
+            self._leave_under_live(wins, active_pair, _covered, _hide_home, on_gone, thumb=reason == "live")
             self.persist_state()
             return
 
@@ -1228,9 +1232,16 @@ class NavigationController:
         )
         self.persist_state()
 
-    def _leave_under_live(self, wins, pair, covered, hide_fn, on_gone):
+    def wait_left(self, timeout_s=0.6):
+        """Háttérszálból: a folyamatban lévő lerakás vége. Az újranyitott appot különben az még visszatenné."""
+        done = getattr(self, "_left", None)
+        if done is not None:
+            done.wait(timeout_s)
+
+    def _leave_under_live(self, wins, pair, covered, hide_fn, on_gone, thumb=True):
         """Az app lerakása az élő kép alatt; az Appváltó kártyájának képe az ablakból készül, nem a képernyőről."""
         self._exit_seq = getattr(self, "_exit_seq", 0) + 1
+        self._left = left = threading.Event()
         covered()
 
         def _gone():
@@ -1240,7 +1251,9 @@ class NavigationController:
 
         def _work():
             try:
-                if pair is not None:
+                if not thumb:
+                    pass
+                elif pair is not None:
                     w, h, dw = self._pair_cover_dims()
                     pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw, prefer_windows=True)
                 else:
@@ -1252,6 +1265,7 @@ class NavigationController:
             except Exception as e:
                 pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="live_hide", err=str(e))
             finally:
+                left.set()
                 GLib.idle_add(_gone)
         threading.Thread(target=_work, daemon=True).start()
 
@@ -1391,6 +1405,7 @@ class NavigationController:
         """
         if self.is_first_run():
             return
+        self._cancel_live_home()
         splash = getattr(self.app, "android_splash", None)
         is_splash_loading = bool(splash is not None and hasattr(splash, "is_loading") and splash.is_loading())
         if splash is not None and not is_splash_loading and splash.is_active():
@@ -1950,6 +1965,9 @@ class NavigationController:
                     self._pending_launch = None
             self._seen_active_window = True
             self.state.active_app = fg
+            live = getattr(self.app, "live_home", None)
+            if live is not None:        # az app változik: a korábbi képe már nem friss
+                live.pics.take(str((pth_toplevels.front_window(wins)[0] or {}).get("identifier") or ""), None)
             # Az app már megjelent és takar: alatta némán váltsunk Kezdőlapra (nincs villanás).
             if not switcher_open and self.state.launcher_page != "home":
                 self.commit_home_underneath(reason="app_covered")

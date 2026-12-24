@@ -10,6 +10,9 @@ kerül le, a mostani kilépő takarás (`app_exit.py`) ilyenkor nem fut.
 A Kezdőlap gomb ugyanezt a mozgást játssza le magától (`press`): a sávra letett ujjnál már elkészült képpel,
 így a koppintás után azonnal indul.
 
+Újranyitáskor (`open`) ugyanez visszafelé: a távozáskor megőrzött kép a csempéből nő ki, közben a réteg alatt
+előjön az ablak, és ha kint van, a kép áttűnik rá.
+
 Ahol nincs élő kép (kikapcsolt animáció, fekete vagy késő kép, nyitott Appváltó…), ott minden a régi:
 a húzást a lisgd viszi a Kezdőlapra."""
 import math
@@ -64,6 +67,12 @@ FRESH_S = 0.3           # ennél régebbi kép helyett új készül (az ujj sok�
 PRESS_S = 0.33          # a Kezdőlap gomb: a teljes képtől a csempéig
 PRESS_WAIT_S = 0.09     # ha a gomb után ennyivel sincs kép, a mostani kilépés jön
 KEEP_S = 0.5            # a koppintás ujjletételekor készült kép eddig friss a gombnak
+OPEN_S = 0.28           # újranyitás: a csempétől a teljes képig
+HAND_S = 0.1            # a kép áttűnése a valódi ablakra
+SETTLE_S = 0.08         # a kint lévő Linux-ablak ennyi idő alatt biztosan kirajzolódott
+SLOW_S = 1.2            # ha eddig sincs kint az ablak, a kép helyett az indítókép vár tovább
+PICS_MAX = 4            # ennyi app képét őrizzük (egy kép kb. 3,5 MB)
+PIC_AGE_S = 1800.0      # ennél régebbi kép már nem friss
 GONE_WAIT_S = 2.0       # legkésőbb ennyi idő múlva a réteg akkor is eltűnik, ha az app nem került le
 
 Frame = namedtuple("Frame", "card radius zoom dark alpha")      # card: (x, y, szélesség, magasság)
@@ -126,6 +135,15 @@ def fly_frame(start, t, w, h, target=None, ease=pth_fs_tr.ease_out_cubic_bezier)
                  1.0 - max(0.0, (t - 0.45) / 0.55))
 
 
+def open_frame(t, w, h, tile):
+    """Újranyitás: a kép a csempéjéből teljes méretre nő, mögötte a Kezdőlap sötétedik."""
+    t = max(0.0, min(1.0, t))
+    e = press_ease(t)
+    full = full_frame(w, h)
+    return Frame(_rect(tile, full.card, e), _mix(tile[2] * 0.22, 0.0, e), _mix(1.0, full.zoom, e), full.dark * e,
+                 min(1.0, t / 0.3))
+
+
 def back_frame(start, t, w, h):
     """Mégse: vissza teljes méretre."""
     e = pth_fs_tr.ease_out_cubic_bezier(max(0.0, min(1.0, t)))
@@ -157,6 +175,26 @@ def refusal(st):
         if st.get(key):
             return key
     return None if st.get("app") else "home"
+
+
+class Pictures:
+    """Az elhagyott appok legutóbbi képe, ablakonként; csak a memóriában, a legutóbbi néhány."""
+
+    def __init__(self):
+        self._d = {}
+
+    def put(self, ident, key, pic, now=None):
+        """`key`: minden, aminek a megnyitáskor egyeznie kell (méret, téma)."""
+        self._d.pop(ident, None)
+        if ident:
+            self._d[ident] = (time.monotonic() if now is None else now, key, pic)
+            while len(self._d) > PICS_MAX:
+                del self._d[next(iter(self._d))]
+
+    def take(self, ident, key, now=None):
+        """Az ablak friss képe (egyszer használható), vagy None."""
+        at, k, pic = self._d.pop(ident, (0.0, None, None))
+        return pic if k == key and (time.monotonic() if now is None else now) - at < PIC_AGE_S else None
 
 
 # ------------------------------------------------------------------ pillanatkép
@@ -311,7 +349,9 @@ class LiveHome:
 
     def __init__(self, launcher):
         self.app = launcher
-        self.state = "idle"     # idle | armed (kép készül) | drag | fly (a Kezdőlapra) | back (mégse)
+        # idle | armed (kép készül) | drag | fly (a Kezdőlapra) | back (mégse) | open (újranyitás) | hand (átadás)
+        self.state = "idle"
+        self.pics = Pictures()
         self.win = self.canvas = None
         self._conn, self._watch, self._retry, self._rx = None, 0, 0, b""
         self._jobs = queue.SimpleQueue()
@@ -335,7 +375,10 @@ class LiveHome:
         self._target = None
         self._gone = False
         self._press, self._fallback, self._shown_cb, self._ticks = False, None, None, 0
-        self._app_info, self._ident = ("", ""), ""
+        self._app_info, self._ident, self._alone = ("", ""), "", False
+        self._ready_at = self._on_slow = None
+        self._pic = None        # a futó újranyitás képe: megszakításkor visszakerül a többi közé
+        self._alpha = 1.0
         self._seen = {}         # képkocka sorszáma -> megjelenésének ideje
         self._first_n = None
 
@@ -414,7 +457,8 @@ class LiveHome:
             self.win = None
 
     # ---- az ujj
-    def _refusal(self):
+    def _refusal(self, opening=False):
+        """`opening`: újranyitáskor az előző app takarását épp leváltjuk, és nem kell, hogy app legyen elöl."""
         app, nav = self.app, self.app.nav
         wins = nav._current_windows()
         front, _key = pth_toplevels.front_window(wins)
@@ -431,23 +475,29 @@ class LiveHome:
             "quick_settings": _on("quick_settings", lambda o: o.is_visible()),
             "photo_frame": _on("photo_frame", lambda o: o.is_open()) or pth_waybar_nav.frame_swallows_touch(),
             "clean": pth_edge_glow.clean_locked(),
-            "loading": _on("android_splash", lambda o: o.is_active()),
-            "leaving": _on("app_exit", lambda o: o.is_active()),
+            "loading": not opening and _on("android_splash", lambda o: o.is_active()),
+            "leaving": not opening and _on("app_exit", lambda o: o.is_active()),
             "power_menu": _on("power_menu", lambda o: o.visible),
-            "app": front is not None,
+            "app": opening or front is not None,
         })
-        if why is None:
+        if why is None and not opening:
             self._full = any(w.get("fullscreen") and not w.get("minimized") for w in wins)
             fg = nav._detect_foreground_app(wins) or {}
             self._app_info = (str(front.get("app_id") or ""), str(fg.get("package") or ""))
             self._ident = str(front.get("identifier") or "")
+            # Osztott nézet vagy kint lévő billentyűzet képe nem az app képe: újranyitáskor nem használható
+            self._alone = sum(not w.get("minimized") and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
+                              for w in wins) == 1 and not nav._is_osk_visible()
         return why
 
     def _down(self, x, y, _at):
         self._tap = (x, y)
         if self.state in ("fly", "back"):
             return
+        opening = self.opening()
         self.abort()
+        if opening:         # a gazda mást kér: a mozgás megáll, a gomb teszi a dolgát
+            return
         if self._refusal() is not None:
             return
         # Teljes képernyőn nincs sáv: ott csak a lisgd szélsávja számít, a fölötte induló húzás az appé
@@ -631,6 +681,62 @@ class LiveHome:
         elif self.state == "armed":
             self.abort()
 
+    # ---- újranyitás
+    def _pic_key(self):
+        mw, mh = self.app._current_monitor_size()
+        return mw, mh, str(self.app.current_ds_theme())
+
+    def open(self, win, pkg, on_shown, on_slow=None):
+        """A lerakott `win` ablak képe a csempéjéből nő ki. Hamis, ha nincs hozzá friss kép: marad a mostani út.
+        `on_shown`: az ablakot csak ekkor szabad előhozni, addig a réteg még nem takar; `on_slow`: az ablak késik."""
+        self.abort()
+        if not win or not win.get("minimized") or self._refusal(opening=True) is not None:
+            return False
+        ident = str(win.get("identifier") or "")
+        pic = self.pics.take(ident, self._pic_key())
+        if pic is None:
+            return False
+        self._full = False
+        self._measure()
+        self._app_info, self._ident = (str(win.get("app_id") or ""), pkg), ident
+        self._target, self._home = self._tile_rect(), self._home_texture(*self._size)
+        if self._target is None or self._home is None:
+            self._reset()
+            return False
+        self._gen += 1
+        self.state, self._tex, self._pic, self._on_slow = "open", pic, pic, on_slow
+        self._first = pth_bar_touch.boot_now()
+        self._t0 = None
+        self._frame = open_frame(0.0, *self._size, self._target)
+        self._open_layer()
+        self._after_shown(on_shown)
+        gen = self._gen
+
+        def _slow():
+            if gen == self._gen and self.state == "open":
+                pth_event_log.log_event("ui", "live_skip", "live_home", why="open_slow")
+                if self._on_slow is not None:
+                    self._on_slow()
+                self._pic = None
+                GLib.timeout_add(60, self._end, gen)    # az indítókép előbb takarjon
+            return False
+        GLib.timeout_add(int(SLOW_S * 1000), _slow)
+        return True
+
+    def opening(self):
+        return self.state in ("open", "hand")
+
+    def app_ready(self):
+        """Az app ablaka kint van és kirajzolta magát: a kép a mozgás végén átadja a helyét."""
+        if self.state == "open" and self._ready_at is None:
+            self._ready_at = time.monotonic()
+
+    def _window_ready(self):
+        """Linux-ablaknál nincs külön jelzés: elöl van-e már."""
+        front, _key = pth_toplevels.front_window(self.app.nav._current_windows())
+        if front is not None and str(front.get("identifier") or "") == self._ident:
+            self._ready_at = time.monotonic() + SETTLE_S
+
     # ---- a képek
     def _home_texture(self, w, h):
         """A Kezdőlap mostani képe az app alatt is. A lefedett ablak nem kap képkockát: ha közben változott rajta
@@ -697,9 +803,9 @@ class LiveHome:
 
     def _on_tick(self, _w, clock):
         self._note_timing(clock)
-        old = self._frame
+        old = (self._frame, self._alpha)
         self._step()
-        if self._frame != old:
+        if (self._frame, self._alpha) != old:
             self.canvas.queue_draw()
         self._ticks += 1
         if self._ticks >= 2 and self._shown_cb is not None:
@@ -716,7 +822,19 @@ class LiveHome:
         if self._t0 is None:
             self._t0 = time.monotonic()
         t = time.monotonic() - self._t0
-        if self.state == "back":
+        if self.state == "open":
+            self._frame = open_frame(t / OPEN_S, w, h, self._target)
+            if self._ready_at is None and self._shown_cb is None and not self._app_info[1]:
+                self._window_ready()
+            if t >= OPEN_S and self._ready_at is not None and time.monotonic() >= self._ready_at:
+                self._pic = None
+                self._report("open")
+                self._animate("hand")
+        elif self.state == "hand":
+            self._alpha = max(0.0, 1.0 - t / HAND_S)
+            if t >= HAND_S:
+                GLib.idle_add(self._end, self._gen)
+        elif self.state == "back":
             self._frame = back_frame(self._from, t / BACK_S, w, h)
             if t >= BACK_S + 0.02:
                 GLib.idle_add(self._end, self._gen)
@@ -734,6 +852,8 @@ class LiveHome:
             return
         full = Graphene.Rect().init(0, 0, w, h)
         page_h = h - self._dock_px if self._full else h
+        if self._alpha < 1.0:
+            snap.push_opacity(self._alpha)
         snap.push_clip(full)
         zw, zh = w * f.zoom, page_h * f.zoom
         snap.push_clip(Graphene.Rect().init(0, 0, w, page_h))
@@ -763,6 +883,8 @@ class LiveHome:
             if f.alpha < 1.0:
                 snap.pop()
         snap.pop()
+        if self._alpha < 1.0:
+            snap.pop()
 
     # ---- vége
     def _animate(self, state):
@@ -783,6 +905,8 @@ class LiveHome:
 
     def _leave_app(self):
         gen = self._gen
+        if self._alone:
+            self.pics.put(self._ident, self._pic_key(), self._tex)
 
         def _gone():
             """Az app lekerült; a réteg csak a Kezdőlap következő képkockái után mehet el."""
@@ -833,6 +957,8 @@ class LiveHome:
         """A réteg azonnal eltűnik; tétlenül hatástalan."""
         if self.state == "idle":
             return
+        if self.state == "open" and self._pic is not None:
+            self.pics.put(self._ident, self._pic_key(), self._pic)
         self.state = "idle"
         self._gen += 1
         if self._timeout:
