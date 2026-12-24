@@ -1,14 +1,17 @@
 # Változásnapló
 
-## v0.6.2 – tervezett
+## v0.6.2 – 2026-12-24
 
 ### Navigáció
-- **Élő kép az alulról felhúzáshoz:** az app képe az ujjad alatt összehúzódik, és mögötte látszik a Kezdőlap. Elengedéskor az app a saját csempéjébe repül; ha előbb visszahúzod az ujjad, minden marad a régiben. A lassú húzás is a Kezdőlapra visz. Teljes képernyőn, osztott nézetnél és nyitott billentyűzetnél is működik.
-- **A Kezdőlap gomb is így megy:** az app képe magától összehúzódik, és a saját csempéjébe repül.
-- **Újranyitáskor az app a csempéjéből nő ki:** ha egy futó appot a Kezdőlapra lépve hagytál ott, a csempéjére koppintva a legutóbbi képe nő teljes méretre, indítókép nélkül.
+- **Élő kép az alulról felhúzáshoz:** az app képe az ujjad alatt összehúzódik, mögötte látszik a Kezdőlap, és elengedéskor az app a saját csempéjébe repül. Ha előbb visszahúzod az ujjad, minden marad a régiben. Teljes képernyőn, osztott nézetnél és nyitott billentyűzetnél is működik.
+- **A Kezdőlap gomb is így megy:** az app képe magától összehúzódik, és a csempéjébe repül.
+- **Újranyitáskor az app a csempéjéből nő ki:** ha egy futó appot a Kezdőlapra lépve hagytál ott, a csempéjére koppintva indítókép nélkül, azonnal jön vissza.
 - **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
 - **Nincs app-bezáró X az alsó sávon:** az appot a fejléc X-ével és az Appváltóban zárhatod be. Ha hiányzik, visszakapcsolhatod: *Megjelenés › Navigációs sáv › App bezárása gomb az alsó sávon*.
-- **A Gyorsbeállítások bezáródik, ha az alsó sávra koppintasz:** a gomb előbb bezárja a panelt, aztán teszi a dolgát, így a billentyűzet sem mögötte nyílik ki. A Vissza csak a panelt zárja, és a sáv üres részére koppintva vagy egérrel kattintva is becsukódik. A panel nyitása bezárja a billentyűzetet is, és az csak akkor jön vissza, ha a szövegmezőbe vagy a billentyűzet gombjára koppintasz; a panelből indított képernyőképen sincs rajta.
+
+### Gyorsbeállítások
+- **Bezáródik, ha az alsó sávra koppintasz:** a sáv üres részén is, érintésre és egérrel. A gombok előbb bezárják a panelt, aztán teszik a dolgukat; a Vissza csak a panelt zárja.
+- **A billentyűzet nem marad mögötte:** a panel nyitásakor becsukódik, és csak akkor jön vissza, ha a szövegmezőbe vagy a billentyűzet gombjára koppintasz. A panelből indított képernyőképen sincs rajta.
 
 ### Android
 - **A YouTube nem akad el töltésnél:** kb. 40 perc Android-használat után a videó helyén végtelenül forgott a karika, és csak az Android újraindítása segített. Az ok megszűnt.
