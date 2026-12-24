@@ -130,6 +130,7 @@ MOTION = {
     "card_close": 170,    # Appváltó kártya-bezárás (felúszás + elhalványulás)
     "toast": 160,         # rendszer-pirula (toast) beúszása
     "toast_out": 150,     # rendszer-pirula (toast) elhalványulása
+    "caption": 220,       # bemondás feliratának be- és kijövetele
     "home_in": 220,       # Kezdőlap ikonok/csempék első finom megjelenése
     "press": 90,          # gombnyomás-effekt (enyhe zsugorodás/kiemelés)
     "splash_in": 150,     # Android indítókép beúszása
@@ -735,15 +736,7 @@ window.ds-edge-win.ds.ds-dark { background: rgba(0, 0, 0, 0.004); background-ima
 .ds .ds-toast-lbl { font-size: 14px; font-weight: 600; font-feature-settings: "tnum"; }
 
 window.ds-ann-win,
-window.ds-ann-win.ds.ds-light,
-window.ds-ann-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
-.ds .ds-ann-card { padding: 18px 26px 20px 26px; margin: 14px 22px 12px 22px; min-width: 220px;
-                   border-radius: 20px; border: 2px solid transparent;
-                   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34); }
-.ds .ds-ann-title { font-size: 22px; font-weight: 600; }
-.ds .ds-ann-hint { font-size: 18px; font-weight: 600; }
-.ds .ds-ann-card scrollbar { background: transparent; border: none; box-shadow: none; margin-left: 10px; }
-.ds .ds-ann-card scrollbar slider { background: currentColor; opacity: 0.45; min-width: 6px; min-height: 48px; }
+window.ds-ann-win.ds { background: transparent; background-image: none; box-shadow: none; }
 
 window.ds-frame-win,
 window.ds-frame-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
@@ -991,11 +984,6 @@ COLORS = """
 {T} .ds-qs-mbtn.is-play:active {{ background: {accent_press}; }}
 {T} .ds-toast-pill {{ background: {modal_bg}; border-color: {modal_border}; color: {fg}; }}
 {T} .ds-toast-lbl {{ color: {fg}; }}
-{T} .ds-ann-card {{ background: {modal_bg}; border-color: {modal_border}; color: {fg}; }}
-{T} .ds-ann-title {{ color: {dim}; }}
-{T} .ds-ann-text {{ color: {fg}; }}
-{T} .ds-ann-card.is-critical {{ background: {danger}; border-color: {danger_fg}; }}
-{T} .ds-ann-card.is-critical label {{ color: {danger_fg}; }}
 {T} .ds-splash-bg {{ background: {sheet}; color: {fg}; }}
 {T} .ds-splash-title {{ color: {fg}; }}
 {T} .ds-splash-sub {{ color: {dim}; }}
@@ -1208,14 +1196,18 @@ window:not(.no-anim) .ds .ds-card.is-closing,
   from {{ opacity: 1; transform: translateY(0); }}
   to {{ opacity: 0; transform: translateY(8px); }}
 }}
-window.ds-ann-win:not(.no-anim) .ds-ann-card.is-open,
 window.ds-toast-win:not(.no-anim) .ds-toast-pill.is-open,
 window:not(.no-anim) .ds-toast-pill.is-open {{
     animation: ds-toast-in {m["toast"]}ms {eo} forwards; }}
-window.ds-ann-win:not(.no-anim) .ds-ann-card.is-closing,
 window.ds-toast-win:not(.no-anim) .ds-toast-pill.is-closing,
 window:not(.no-anim) .ds-toast-pill.is-closing {{
     animation: ds-toast-out {m["toast_out"]}ms {ei} forwards; }}
+
+/* Bemondás felirata: áttűnés */
+@keyframes ds-ann-in {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
+@keyframes ds-ann-out {{ from {{ opacity: 1; }} to {{ opacity: 0; }} }}
+window.ds-ann-win:not(.no-anim) .ds-ann-view.is-open {{ animation: ds-ann-in {m["caption"]}ms {eo} forwards; }}
+window.ds-ann-win:not(.no-anim) .ds-ann-view.is-closing {{ animation: ds-ann-out {m["caption"]}ms {ei} forwards; }}
 
 /* Kezdőlap csempék / kártyák első finom megjelenése */
 @keyframes ds-home-in {{

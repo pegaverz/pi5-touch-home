@@ -352,7 +352,7 @@ pth_system_theme = _optional_import("system_theme")
 import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 pth_toast = _optional_import("toast")
-pth_announce_card = _optional_import("announce_card")
+pth_announce_caption = _optional_import("announce_caption")
 import toplevels as pth_toplevels  # noqa: E402
 import updates as pth_updates  # noqa: E402
 pth_vnc_guard = _optional_import("vnc_guard")
@@ -1867,9 +1867,9 @@ class Launcher(Gtk.Application):
                 log_exception(*sys.exc_info())
                 self.toast = None
         self.announce = None
-        if pth_announce_card is not None:
+        if pth_announce_caption is not None:
             try:
-                self.announce = pth_announce_card.AnnounceCard(self)
+                self.announce = pth_announce_caption.AnnounceCaption(self)
                 if not os.environ.get("PTH_TEST"):
                     self.announce.start()
             except Exception:
@@ -2442,8 +2442,6 @@ class Launcher(Gtk.Application):
             self.quick_settings.set_theme(ds_theme)
         if getattr(self, "toast", None) is not None:
             self.toast.set_theme(ds_theme)
-        if getattr(self, "announce", None) is not None:
-            self.announce.set_theme(ds_theme)
         if getattr(self, "android_header", None) is not None:
             self.android_header.set_theme(ds_theme)
         if getattr(self, "android_splash", None) is not None:
@@ -3616,6 +3614,8 @@ class Launcher(Gtk.Application):
             ) or any(wid not in cur for wid in prev):
                 self._schedule_layout_check("toplevel_change", 180)
         self._wl_mon_prev = cur
+        if getattr(self, "announce", None) is not None:
+            self.announce.sync_position()          # teljes képernyőn a felirat a kijelző aljáig ér
         if not initial and not os.environ.get("PTH_TEST"):
             try:
                 rec = pth_window_pairs.reconcile_with_windows(wins)

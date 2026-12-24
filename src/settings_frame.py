@@ -92,7 +92,7 @@ def _pct(v):
 
 
 def _note_clean_lock(frame):
-    """A takarítási zár elindult vagy véget ért: a bemondás kártyája közben nem érinthető."""
+    """A takarítási zár elindult vagy véget ért: a bemondás felirata közben nem érinthető."""
     card = getattr(getattr(frame, "app", None), "announce", None)
     if card is not None:
         card.on_clean_lock()

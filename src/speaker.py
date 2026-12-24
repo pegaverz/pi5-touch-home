@@ -7,7 +7,7 @@ helyi hálózati TTS / hangfájl lejátszást fogad:
   GET  /status   {"status":"ok","state":"SPEAKER_READY" | "STATE_PLAYING_TTS" | "STATE_PAUSED"}
   POST /play     {"media_url": "...", "volume": 80, "expect_reply": false}
                  nem kötelező: "text" (a képernyőre kiírandó szöveg), "title", "level" (info | normal |
-                 critical); a kártyát a Kezdőlap teszi ki (announce.py), a szöveg naplóba nem kerül
+                 critical); a feliratot a Kezdőlap teszi ki (announce.py), a szöveg naplóba nem kerül
   POST /pause, /resume, /stop
   POST /volume   {"volume": 60}
   POST /listen   -> 403 (nincs mikrofon)
@@ -59,6 +59,7 @@ from urllib.parse import urljoin, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import announce as pth_announce  # noqa: E402
+import announce_timing as pth_timing  # noqa: E402
 
 CONFIG_PATH = os.environ.get("PTH_SPEAKER_CONFIG",
                              os.path.expanduser("~/.config/pi5-touch-home/speaker.json"))
@@ -86,6 +87,9 @@ MAX_MEDIA_BYTES = 64 * 1024 * 1024
 # Egy bemondás legfeljebb ennyi ideig szólhat: egy beragadt (pl. el nem záródó
 # hálózati) lejátszás se tartsa a többi hangot a végtelenségig lehalkítva.
 MAX_PLAY_SECONDS = 300
+# A felirat időzítéséhez legfeljebb ekkora hangfájlt nézünk át (nagyobbnál marad a becslés)
+MAX_ANALYZE_BYTES = 16 * 1024 * 1024
+ANALYZE_RATE = 8000
 
 log = logging.getLogger("speaker")
 
@@ -631,6 +635,131 @@ def _safe_log_url(url):
     return out
 
 
+def analyze_sound(data):
+    """(teljes hossz, csendek) a felirat időzítéséhez, vagy None. Az mpv alacsony elsőbbséggel, a
+    lejátszástól függetlenül, valós időnél sokkal gyorsabban bontja ki a hangot."""
+    cmd = ["nice", "-n", "10", "mpv", "--no-config", "--no-video", "--no-terminal", "--really-quiet",
+           "--load-unsafe-playlists=no", "--ytdl=no", "--ao=pcm", "--ao-pcm-file=/dev/stdout",
+           "--ao-pcm-waveheader=no", "--audio-format=s16", f"--audio-samplerate={ANALYZE_RATE}",
+           "--audio-channels=mono", f"--length={MAX_PLAY_SECONDS}", "--", "-"]
+    try:
+        r = subprocess.run(cmd, input=data, capture_output=True, timeout=20)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pcm = array.array("h")
+    pcm.frombytes(r.stdout[:len(r.stdout) // 2 * 2])
+    if r.returncode != 0 or len(pcm) < ANALYZE_RATE // 20:
+        return None
+    return pth_timing.find_silences(pcm, ANALYZE_RATE)
+
+
+class SoundFollow:
+    """A bemondás feliratának követése: a tényleges megszólalás, a hang állása és a szünetek, az mpv
+    vezérlőcsatornájáról. Csak akkor üzen a Kezdőlapnak, ha a hang nem ott tart, ahol várható."""
+
+    POLL_START_S = 0.04
+    POLL_S = 0.2
+    DRIFT_S = 0.05
+    NO_IPC_S = 4.0          # ennyi idő után vezérlőcsatorna nélkül is kint a felirat
+
+    def __init__(self, card, path=None):
+        self.card = card
+        self.path = path
+        self.started = False
+        self.timing = None          # analyze_sound eredménye, amint kész
+        self._timing_sent = False
+        self._sock = None
+        self._buf = b""
+        self._answered = False      # él-e a vezérlőcsatorna
+        self._t0 = time.monotonic()
+        self._last = None           # (állás, mikor, áll-e) az utoljára elküldött
+        self._seen = None           # az előző lekérdezés
+
+    def analyze(self, data):
+        self.timing = analyze_sound(data)
+
+    def wait_s(self):
+        return self.POLL_S if self.started else self.POLL_START_S
+
+    def _query(self):
+        """(állás mp-ben, mikor, szünetel-e), vagy None, ha még nem szól."""
+        if not self.path:
+            return None
+        try:
+            if self._sock is None:
+                self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self._sock.settimeout(0.3)
+                self._sock.connect(self.path)
+            t0 = time.monotonic()
+            self._sock.sendall(b'{"command":["get_property","audio-pts"],"request_id":1}\n'
+                               b'{"command":["get_property","pause"],"request_id":2}\n')
+            got = {}
+            while len(got) < 2:
+                line, sep, rest = self._buf.partition(b"\n")
+                if not sep:
+                    chunk = self._sock.recv(4096)
+                    if not chunk:
+                        raise OSError("lezárva")
+                    self._buf += chunk
+                    continue
+                self._buf = rest
+                msg = json.loads(line)
+                if msg.get("request_id") in (1, 2):       # a többi sor az mpv saját eseménye
+                    got[msg["request_id"]] = msg.get("data")
+        except (OSError, ValueError, AttributeError):
+            self.close()
+            return None
+        self._answered = True
+        if not isinstance(got[1], (int, float)):
+            return None
+        return float(got[1]), (t0 + time.monotonic()) / 2, got[2] is True
+
+    def _start(self):
+        self.started = True
+        pth_announce.send("start", self.card)
+
+    def poll(self):
+        now = self._query()
+        if not self.started:
+            if now is not None and now[0] >= -self.POLL_START_S:
+                self._start()
+            elif not self._answered and time.monotonic() - self._t0 > self.NO_IPC_S:
+                self._start()
+            else:
+                return
+        if self.timing is not None and not self._timing_sent:
+            self._timing_sent = True
+            pth_announce.send("audio", self.card, dur=self.timing[0], silences=self.timing[1])
+        if now is None:
+            return
+        pos, at, paused = now
+        # Akadozó letöltésnél a hang szünet nélkül is állhat
+        paused = paused or (self._seen is not None and at - self._seen[1] > 0.1 and abs(pos - self._seen[0]) < 0.005)
+        self._seen = now
+        if self._last is not None and self._last[2] == paused:
+            due = self._last[0] + (0.0 if paused else at - self._last[1])
+            if abs(pos - due) < self.DRIFT_S:
+                return
+        self._last = (pos, at, paused)
+        pth_announce.send("pos", self.card, pos=round(pos, 3), t=round(at, 3), paused=paused)
+
+    def finish(self, sound_ok, cancelled):
+        """A hang véget ért: a felirat ideje innentől számít (hang nélkül hosszabb)."""
+        self.close()
+        if not self.started and sound_ok and not cancelled:
+            self._start()                                 # annyira rövid, hogy közben nem láttuk szólni
+        if self.started and (sound_ok or cancelled):
+            pth_announce.send("end", self.card)
+        elif not cancelled or self.card["level"] == "critical":
+            pth_announce.send("fail", self.card)
+
+    def close(self):
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+        self._buf = b""
+
+
 class Player:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -739,9 +868,12 @@ class Player:
         cmd += [f"--volume={eff_vol}", "--", source]
         return cmd
 
-    def _feed(self, gen, resp, head, proc):
-        """A letöltött hangot csövön adja az mpv-nek (méret- és időkorláttal)."""
+    def _feed(self, gen, resp, head, proc, follow=None):
+        """A letöltött hangot csövön adja az mpv-nek (méret- és időkorláttal). Ha felirat is van hozzá,
+        a teljes hangot a végén átnézi az időzítéshez."""
         total = len(head)
+        kept = [head] if follow is not None else None
+        whole = False
         try:
             proc.stdin.write(head)
             while total < MAX_MEDIA_BYTES:
@@ -750,8 +882,13 @@ class Player:
                         break
                 chunk = resp.read(64 * 1024)
                 if not chunk:
+                    whole = True
                     break
                 total += len(chunk)
+                if kept is not None:
+                    kept.append(chunk)
+                    if total > MAX_ANALYZE_BYTES:
+                        kept = None
                 proc.stdin.write(chunk)
             else:
                 log.warning("A hangfájl túl nagy (> %d MB), a többit nem töltöm le",
@@ -765,6 +902,8 @@ class Player:
                     c.close()
                 except (OSError, ValueError, http.client.HTTPException):
                     pass
+        if whole and kept:
+            threading.Thread(target=follow.analyze, args=(b"".join(kept),), daemon=True).start()
 
     def _run_one(self, gen, url, volume, raw_volume=False, local_file=False, card=None, cancel_ev=None):
         ducker = None
@@ -774,6 +913,7 @@ class Player:
         feed_t = None
         err_t = None
         sound_ok = False
+        follow = SoundFollow(card, IPC_PATH) if card is not None else None
 
         def reg_sock(s):
             with self.lock:
@@ -832,13 +972,11 @@ class Player:
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 proc = self.proc
             log.info("Bemondás: %s (hangerő %s%%)", _safe_log_url(url), eff_vol)
-            if card is not None:
-                pth_announce.send("start", card)
             errs = []
             err_t = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
             err_t.start()
             if not local_file:
-                feed_t = threading.Thread(target=self._feed, args=(gen, resp, head, proc), daemon=True)
+                feed_t = threading.Thread(target=self._feed, args=(gen, resp, head, proc, follow), daemon=True)
                 feed_t.start()
                 resp = None   # innentől a _feed zárja
             deadline = time.monotonic() + MAX_PLAY_SECONDS
@@ -859,8 +997,10 @@ class Player:
                     proc.wait()
                     break
                 try:
-                    proc.wait(timeout=min(0.25, rem))
+                    proc.wait(timeout=min(0.25 if follow is None else follow.wait_s(), rem))
                 except subprocess.TimeoutExpired:
+                    if follow is not None:
+                        follow.poll()
                     continue
             sound_ok = True
             if not timed_out:
@@ -872,9 +1012,8 @@ class Player:
         except OSError as e:
             log.error("Nem indult a lejátszás: %s", e)
         finally:
-            if card is not None:
-                self._card_done(card, started=proc is not None, sound_ok=sound_ok,
-                                cancelled=gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()))
+            if follow is not None:
+                follow.finish(sound_ok, cancelled=gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()))
             if resp is not None:
                 try:
                     resp.close()
@@ -889,14 +1028,6 @@ class Player:
                     self.proc = None
                 if gen == self.gen and self._pending is None:
                     self.state = "SPEAKER_READY"
-
-    @staticmethod
-    def _card_done(card, started, sound_ok, cancelled):
-        """A hang véget ért: a kártya ideje innentől számít (hang nélkül hosszabb)."""
-        if started and (sound_ok or cancelled):
-            pth_announce.send("end", card)
-        elif not cancelled or card["level"] == "critical":
-            pth_announce.send("fail", card)
 
     def _kill(self):
         if self.proc and self.proc.poll() is None:

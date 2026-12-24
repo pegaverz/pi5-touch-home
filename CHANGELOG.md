@@ -3,7 +3,8 @@
 ## v0.6.3 – tervezett
 
 ### Bemondások
-- **A bemondás szövege a képernyőn:** ha a küldő a szöveget is mellékeli, az alsó sáv fölött nagy betűs kártyán olvasható, minden app, teljes képernyős videó és a képkeret fölött is. A hang vége után 5 mp-cel eltűnik, koppintásra azonnal; a hosszú szöveg benne görgethető. Ha a hang nem játszható le, a szöveg akkor is megjelenik.
+- **A bemondás feliratként a képernyőn:** ha a küldő a szöveget is mellékeli, az app elsötétül, és a szöveg nagy betűkkel, mondatonként jelenik meg. A már kimondott szavak fehérek, a hátralévők halványak, így a felirat a hanggal együtt halad. Minden app, teljes képernyős videó és a képkeret fölött is látszik, az alsó sáv közben használható.
+- **A végén egyben is elolvasható:** a hang után a teljes szöveg 5 mp-ig kint marad (ha túl hosszú, az utolsó mondat). Koppintásra bárhol azonnal eltűnik, a hang tovább szól. Ha a hang nem játszható le, a szöveg akkor is megjelenik.
 - **A kritikus üzenet piros, és addig marad, amíg rá nem koppintasz.** Ha közben másik bemondás jön, a végén visszatér.
 - **Kikapcsolható:** *Szolgáltatások › Bemondások › Szöveg a képernyőn*.
 

@@ -2131,16 +2131,20 @@ class _SoundServer:
         import wave
         rate = 16000
 
-        def _tone(seconds):
+        def _tone(*parts):
+            """Hang; több hossznál csend és hang felváltva."""
             buf = io.BytesIO()
             with wave.open(buf, "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
                 w.setframerate(rate)
-                w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 440 * i / rate)))
-                                       for i in range(rate * seconds)))
+                for k, seconds in enumerate(parts):
+                    loud = 3000 if len(parts) == 1 or k % 2 else 0
+                    w.writeframes(b"".join(struct.pack("<h", int(loud * math.sin(2 * math.pi * 440 * i / rate)))
+                                           for i in range(int(rate * seconds))))
             return buf.getvalue()
-        files = {"/hang.wav": _tone(3), "/hosszu.wav": _tone(8), "/rossz.wav": b"ez nem hang\n" * 20}
+        files = {"/hang.wav": _tone(3), "/hosszu.wav": _tone(8), "/rossz.wav": b"ez nem hang\n" * 20,
+                 "/beszed.wav": _tone(0.2, 3.0, 0.6, 0.9, 0.3)}         # két mondat: csend, hang, csend, hang, csend
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
@@ -2164,12 +2168,13 @@ class _SoundServer:
         self.srv.server_close()
 
 
-ANN_LONG = ("Próbaszöveg a hosszú bemondáshoz: ez a mondat csak azért van itt, hogy sok sor legyen belőle. " * 11).strip()
+ANN_LONG = ("Próbaszöveg a hosszú bemondáshoz, amelyből sok mondat követi egymást. Ez a mondat csak a hely kitöltésére való. " * 6).strip()
+ANN_TWO = "Ez itt a felirat első próbamondata, amely két teljes sort is megtölt. Utána jön egy rövid."
 
 
 def check_announce(out_dir, sw, sh, dock_h, only=None):
-    """A bemondás szövegkártyája, halk helyi hanggal. A nyitott appokat lerakja, de nem zárja be. `only`: csak ezek a
-    lépések (rovid, hosszu, kritikus, nelkul, nema, billentyuzet, keret, zar, video)."""
+    """A bemondás felirata, néma-halk helyi hanggal. A nyitott appokat lerakja, de nem zárja be. `only`: csak ezek a
+    lépések (rovid, hosszu, kritikus, nelkul, nema, weboldal, billentyuzet, keret, zar, video)."""
     import http.client
 
     import speaker
@@ -2187,9 +2192,9 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
         skip(f"[bemondas] {e}")
         return
     snd = _SoundServer()
-    pal = design.palette(*display.resolved_appearance()[:2])
-    rgb = {k: tuple(int(pal[c].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) for k, c in (("sima", "modal_bg"), ("kritikus", "danger"))}
     align = design.nav_align_mode(settings.load())
+    # (a fedés színe, erőssége): bármi van alatta, a képpontok ebben a sávban maradnak
+    shades = {"sima": ((7, 11, 16), 0.80), "kritikus": ((125, 26, 16), 0.90)}
 
     def _want(step):
         return not only or step in only
@@ -2206,18 +2211,30 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
     def _say(file="hang.wav", **fields):
         return _req("/play", {"media_url": f"{snd.base}/{file}", "volume": 5, **fields})
 
+    def _shaded(px, kind, rows):
+        """A megadott sorokban a fedés látszik-e."""
+        rgb, a = shades[kind]
+        return all(rgb[c] * a - 4 <= px[x, y][c] <= rgb[c] * a + 255 * (1 - a) + 4
+                   for y in rows for x in range(20, sw - 20, 7) for c in range(3))
+
     def _box(name="", kind="sima"):
-        """A kártya felső és alsó széle a képen (None, ha nincs kint)."""
-        img = grim_shot(out_dir if name else None, f"bemondas-{name}" if name else "bemondas")
-        px = img.load()
-        runs = []                       # a középső sávban összefüggő, a kártya színével kitöltött sorok
-        for y in range(60, sh - 4, 2):
-            if sum(near(px[x, y], rgb[kind], 2) for x in range(480, 800, 5)) >= 18:
-                if runs and y - runs[-1][1] <= 12:
-                    runs[-1][1] = y
-                else:
-                    runs.append([y, y])
-        return next(((a, b) for a, b in reversed(runs) if b - a >= 60), None)
+        """A felirat (címsorral együtt): (felső, alsó, jobb széle, a fedés alja); None, ha nincs kint."""
+        px = grim_shot(out_dir if name else None, f"bemondas-{name}" if name else "bemondas").load()
+        if not _shaded(px, kind, (12, 26, 40)):
+            return None
+        rows, right = [], 0
+        for y in range(50, sh):
+            # A háttér a fedés alatt legfeljebb kb. 60-as; a halvány szó is 100 fölött van
+            xs = [x for x in range(30, sw, 2) if px[x, y][1] >= 95]
+            if xs and xs[0] < 60:
+                rows.append(y)
+                right = max(right, *xs)
+            elif rows and y - rows[-1] > 60:
+                break
+        if not rows:
+            return None
+        end = next((y for y in range(rows[-1] + 1, sh) if not _shaded(px, kind, (y,))), sh)
+        return rows[0], rows[-1], right, end
 
     def _wait_card(want, secs, kind="sima"):
         t0 = time.monotonic()
@@ -2229,7 +2246,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
 
     def _quiet():
         """A hang vége a `/status` szerint."""
-        for _ in range(100):
+        for _ in range(150):
             if _req("/status")["state"] == "SPEAKER_READY":
                 return True
             time.sleep(0.1)
@@ -2243,66 +2260,74 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
         _launcher_activate("home")
         time.sleep(1.2)
 
-    def _tap_card(box):
-        touch.tap(sw // 2, (box[0] + box[1]) // 2)
+    def _tap():
+        touch.tap(sw // 2, 150)               # a fedésen bárhol, a szövegtől távol
 
     def _frame():
         return waybar_nav.frame_swallows_touch()
 
+    def _placed(box, name, floor):
+        """A felirat a helyén van, és nem lóg ki."""
+        check(box is not None and box[2] <= sw - 30 and box[3] == floor and 20 <= floor - box[1] <= 45,
+              f"[bemondas] {name}: a szöveg nem lóg ki, a fedés a helyén ér véget ({box}, várt alja: {floor})")
+
+    floor = sh - dock_h
     try:
         _home()
         if _want("rovid"):
-            _say(text="Próba: kész a mosás", title="Konyha")
+            _say("beszed.wav", text=ANN_TWO, title="Konyha", level="normal")
             took = _wait_card(True, 4.0)
+            t0 = time.monotonic()
             time.sleep(0.4)
             box = _box("rovid")
-            if check(took is not None and box is not None, f"[bemondas] rövid: a kártya megjelent ({took} mp)"):
-                check(box[1] < sh - dock_h, f"[bemondas] rövid: az alsó sáv fölött van ({box})")
-                touch.tap(1179, 31)
-                time.sleep(0.8)
-                page = waybar_nav.read_launcher_state()["page"]
-                check(page == "settings", f"[bemondas] rövid: mellette a Kezdőlap érinthető (most: {page})")
-                _launcher_activate("home")
-                time.sleep(0.6)
-            _quiet()
-            check(_box() is not None, "[bemondas] rövid: a hang végén még látszik")
+            if check(took is not None and box is not None, f"[bemondas] rövid: a felirat megjelent ({took} mp)"):
+                _placed(box, "rövid", floor)
+                second = None
+                while time.monotonic() - t0 < 8.0 and second is None:
+                    now = _box()
+                    if now is not None and now[0] > box[0] + 40:
+                        second = round(time.monotonic() - t0, 2)
+                check(second is not None and abs(second - 3.8) <= 0.6,
+                      f"[bemondas] rövid: a második mondat a hangbeli helyén jön ({second} mp, várt: 3,8)")
+                _quiet()
+                time.sleep(0.4)
+                full = _box("rovid-vege")
+                check(full is not None and full[0] < box[0] - 40, f"[bemondas] rövid: a végén a teljes szöveg látszik ({full})")
             gone = _wait_card(False, 8.0)
-            check(gone is not None and 3.5 <= gone <= 6.5, f"[bemondas] rövid: a hang után {gone} mp-cel tűnt el")
-            _launcher_activate("home")
-            time.sleep(0.8)
+            check(gone is not None and 3.0 <= gone <= 6.5, f"[bemondas] rövid: a hang után {gone} mp-cel tűnt el")
         if _want("hosszu"):
             _say("hosszu.wav", text=ANN_LONG, title="Hosszú próba")
             _wait_card(True, 4.0)
-            time.sleep(0.4)
-            before, box = grim_shot(None, "hosszu"), _box("hosszu")
-            if check(box is not None and box[1] - box[0] <= 0.46 * sh, f"[bemondas] hosszú: legfeljebb a képernyő 45%-a ({box})"):
-                touch.swipe(600, box[1] - 30, 600, box[0] + 60, 0.4)
+            time.sleep(1.0)
+            box = _box("hosszu")
+            if check(box is not None, "[bemondas] hosszú: a felirat megjelent"):
+                _placed(box, "hosszú", floor)
+                touch.tap(1233 if align != "right" else 47, sh - dock_h // 2)
+                time.sleep(1.0)
+                state = waybar_nav.read_launcher_state()
+                check(state.get("qs_open") is True, "[bemondas] hosszú: közben az alsó sáv használható")
+                touch.tap(1233 if align != "right" else 47, sh - dock_h // 2)
                 time.sleep(0.6)
-                now = _box("hosszu-gorgetve")
-                same, match = _pixels_same(before, grim_shot(None, "hosszu"), (200, box[0] + 70, 1000, box[1] - 20))
-                check(now is not None and not same, f"[bemondas] hosszú: ujjal görgethető, és közben nyitva marad ({match:.2f})")
                 state = _req("/status")["state"]
-                _tap_card(box)
-                time.sleep(0.6)
+                _tap()
+                time.sleep(0.8)
                 check(_box() is None, "[bemondas] hosszú: koppintásra azonnal eltűnik")
-                check(state != "STATE_PLAYING_TTS" or _req("/status")["state"] == "STATE_PLAYING_TTS",
+                check(state == "STATE_PLAYING_TTS" and _req("/status")["state"] == "STATE_PLAYING_TTS",
                       "[bemondas] hosszú: a koppintás a hangot nem állítja le")
             _quiet()
+            time.sleep(0.5)
+            check(_box() is None, "[bemondas] hosszú: a hang végén nem jön vissza")
         if _want("kritikus"):
             _say(text="Próba: ez egy kritikus üzenet", title="Riasztás", level="critical")
-            check(_wait_card(True, 4.0, "kritikus") is not None, "[bemondas] kritikus: a feltűnő kártya megjelent")
-            time.sleep(0.4)
-            _box("kritikus", "kritikus")
+            check(_wait_card(True, 4.0, "kritikus") is not None, "[bemondas] kritikus: a piros felirat megjelent")
             _quiet()
             time.sleep(6.5)
-            check(_box(kind="kritikus") is not None, "[bemondas] kritikus: a hang után is kint marad")
+            check(_box("kritikus", "kritikus") is not None, "[bemondas] kritikus: a hang után is kint marad")
             _say(text="Próba: közben jött másik", level="normal")
             check(_wait_card(True, 4.0) is not None and _box(kind="kritikus") is None, "[bemondas] kritikus: az új bemondás látszik")
             _quiet()
             check(_wait_card(True, 8.0, "kritikus") is not None, "[bemondas] kritikus: a végén a nyugtázatlan visszajön")
-            box = _box(kind="kritikus")
-            if box:
-                _tap_card(box)
+            _tap()
             time.sleep(0.8)
             check(_box(kind="kritikus") is None and _box() is None, "[bemondas] kritikus: koppintásra lekerül")
         if _want("nelkul"):
@@ -2314,27 +2339,55 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
                 time.sleep(0.1)
             check("STATE_PLAYING_TTS" in states and _quiet(), f"[bemondas] szöveg nélkül: a hang szól ({states})")
             check(not [e for e in _events_since(t0, "ui") if str(e.get("ev")).startswith("announce")],
-                  "[bemondas] szöveg nélkül: nincs kártya")
+                  "[bemondas] szöveg nélkül: nincs felirat")
         if _want("nema"):
             _say("rossz.wav", text="Próba: ehhez nincs hang")
             check(_wait_card(True, 4.0) is not None, "[bemondas] lejátszhatatlan hang: a szöveg megjelent")
             gone = _wait_card(False, 13.0)
             check(gone is not None and 8.0 <= gone <= 11.5, f"[bemondas] lejátszhatatlan hang: {gone} mp-ig látszott")
+        if _want("weboldal"):
+            before = {w["id"] for w in toplevels.list_windows()}
+
+            def _page():
+                return next((w for w in toplevels.list_windows()
+                             if w["id"] not in before and "chrom" in str(w.get("app_id")).lower()), None)
+            subprocess.Popen(["chromium", "--ozone-platform=wayland", "--new-window",
+                              "data:text/html,<body style='background:white;font-size:40px'>" + "fekete szöveg " * 150],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            win = None
+            for _ in range(40):
+                win = _page()
+                if win:
+                    break
+                time.sleep(0.25)
+            if check(win is not None, "[bemondas] fehér weboldal megnyitva"):
+                time.sleep(2.0)
+                _say("beszed.wav", text=ANN_TWO, title="Weboldal")
+                _wait_card(True, 4.0)
+                time.sleep(0.6)
+                _placed(_box("weboldal"), "fehér weboldal", floor)
+                _tap()
+                time.sleep(0.8)
+                check(_box() is None and _page() is not None,
+                      "[bemondas] weboldal: a koppintás csak a feliratot zárja")
+                toplevels.close_window(win)
+            _quiet()
+            _launcher_activate("home")
+            time.sleep(1.0)
         if _want("billentyuzet"):
             _launcher_activate("apps")
             time.sleep(1.0)
             touch.tap(125 if align == "right" else 1155, sh - dock_h // 2)
             time.sleep(1.5)
             if check(bool(_osk_shown()), "[bemondas] a billentyűzet kinyílt"):
-                _say(text="Próba: nyitott billentyűzetnél")
+                _say(text="Próba: nyitott billentyűzetnél ez a hosszabb mondat is kifér a billentyűzet fölött")
                 _wait_card(True, 4.0)
                 time.sleep(0.4)
-                box = _box("billentyuzet")
-                top = sh - dock_h - osk_layout.expected_height()
-                if check(box is not None and box[1] <= top + 2, f"[bemondas] a billentyűzet fölött van ({box}, billentyűzet: {top})"):
-                    _tap_card(box)
-                    time.sleep(0.8)
-                    check(bool(_osk_shown()) and _box() is None, "[bemondas] a koppintás csak a kártyát zárja, a billentyűzetet nem")
+                top = floor - osk_layout.expected_height()
+                _placed(_box("billentyuzet"), "billentyűzet fölött", top)
+                _tap()
+                time.sleep(0.8)
+                check(bool(_osk_shown()) and _box() is None, "[bemondas] a koppintás csak a feliratot zárja, a billentyűzetet nem")
                 _osk_set(False)
             _quiet()
             _launcher_activate("home")
@@ -2345,10 +2398,11 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
             _launcher_activate("photo-frame")
             time.sleep(3.0)
             box = _box("keret", "kritikus")
-            if check(_frame() and box is not None, f"[bemondas] a képkeret elindult, a kártya fölötte van ({_frame()}, {box})"):
-                _tap_card(box)
+            if check(_frame() and box is not None, f"[bemondas] a képkeret elindult, a felirat fölötte van ({_frame()}, {box})"):
+                _placed(box, "képkeret", sh)
+                _tap()
                 time.sleep(1.5)
-                check(_frame() and _box(kind="kritikus") is None, "[bemondas] a koppintás csak a kártyát zárja, a képkeret marad")
+                check(_frame() and _box(kind="kritikus") is None, "[bemondas] a koppintás csak a feliratot zárja, a képkeret marad")
                 _quiet()
                 _say(text="Próba: a képkeret alatt")
                 check(_wait_card(True, 4.0) is not None and _frame(), "[bemondas] futó képkeretnél is megjelenik")
@@ -2358,16 +2412,17 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
         if _want("zar") and align == "right":
             skip("[bemondas] takarítási zár: a gyorspanel másik oldalon van")
         elif _want("zar"):
-            _say(text="Próba: takarítás közben", level="critical")
-            _wait_card(True, 4.0, "kritikus")
             touch.tap(1233, sh - dock_h // 2)
             time.sleep(1.2)
             touch.tap(1115, 587)              # a Gyorsbeállítások „Takarítási zár” csempéje
-            time.sleep(3.0)
+            time.sleep(2.0)
+            _say(text="Próba: takarítás közben", level="critical")
+            _wait_card(True, 4.0, "kritikus")
+            time.sleep(0.5)
             box = _box("zar", "kritikus")
             on = subprocess.run(["pgrep", "-f", "clean_lock\\.py"], capture_output=True, timeout=5, check=False).returncode == 0
             if check(on and box is not None, f"[bemondas] takarítási zár fölött is látszik (zár: {on}, {box})"):
-                _tap_card(box)
+                _tap()
                 time.sleep(0.8)
                 check(_box(kind="kritikus") is not None, "[bemondas] takarítási zár alatt érintésre nem reagál")
             for _ in range(70):
@@ -2377,7 +2432,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
             time.sleep(3.0)
             box = _box(kind="kritikus")
             if check(box is not None, "[bemondas] a zár után is kint van"):
-                _tap_card(box)
+                _tap()
                 time.sleep(0.8)
                 check(_box(kind="kritikus") is None, "[bemondas] a zár után koppintásra bezárul")
         if _want("video"):
@@ -2397,13 +2452,14 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
                 time.sleep(0.4)
                 box = _box("video")
                 if check(box is not None, "[bemondas] teljes képernyős videó fölött is megjelenik"):
+                    _placed(box, "videó", sh)
                     a, b = grim_shot(None, "v1"), (time.sleep(1.0), grim_shot(None, "v2"))[1]
-                    same, match = _pixels_same(a, b, (100, 60, 1180, box[0] - 30), tol=4, min_match=0.999)
+                    same, match = _pixels_same(a, b, (100, 60, 1180, box[0] - 30), tol=2, min_match=0.999)
                     check(not same, f"[bemondas] a videó közben megy tovább ({match:.3f})")
-                    _tap_card(box)
+                    _tap()
                     time.sleep(0.8)
                     full = fullscreen_watch.read_state().get("auto")
-                    check(_box() is None and full, f"[bemondas] a koppintás csak a kártyát zárja, a teljes képernyő marad ({full})")
+                    check(_box() is None and full, f"[bemondas] a koppintás csak a feliratot zárja, a teljes képernyő marad ({full})")
                 _quiet()
                 touch.swipe(2, 300, 230, 315, 0.15)
                 time.sleep(1.5)

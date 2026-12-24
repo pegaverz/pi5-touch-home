@@ -515,7 +515,7 @@ class PhotoFrame:
                 self._gen += 1             # a betöltés alatti érintés is használat
 
     def _on_wake(self):
-        """Bemenet jött. A bemondás kártyájának szóló érintés nem zárja be a képkeretet."""
+        """Bemenet jött. A bemondás feliratának szóló érintés nem zárja be a képkeretet."""
         card = getattr(self.app, "announce", None)
         if card is None or not card.is_open():
             self.close("input")
@@ -525,7 +525,7 @@ class PhotoFrame:
             if not card.took_touch():
                 self.close("input")
             return False
-        GLib.timeout_add(150, later)       # a kártya a saját érintését kicsit később kapja meg
+        GLib.timeout_add(150, later)       # a felirat a saját érintését kicsit később kapja meg
 
     def _is_idle(self, name):
         return bool(self._idle is not None and self._idle.idle.get(name))
@@ -783,6 +783,8 @@ class PhotoFrame:
         self._log("frame_close", reason=reason, sec=round(time.monotonic() - self._t0),
                   photos=st["photos"], frames=st["frames"])
         self.view.close(immediate=immediate)
+        if getattr(self.app, "announce", None) is not None:
+            self.app.announce.sync_position()      # a felirat alatt újra látszik az alsó sáv
 
     def _gone(self):
         self.view = None
