@@ -127,7 +127,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 - **Biztonsági mód:** ha a fő felület indításkor egymás után **3 alkalommal** leállna, automatikusan elindul a *Biztonságos mód*, ahonnan elérhető a *Frissítés*, az utolsó hibanapló, a *Normál mód újrapróbálása* és az *Újraindítás*.
 - **Vészhelyzeti frissítés és ellenőrzés SSH-n:**
   ```bash
-  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.6.1 "$USER"
+  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.6.2 "$USER"
   pi5-touch-home-check
   ```
   *(Fejlesztői csatornához: `sudo /opt/pi5-touch-home/pi5-touch-home-root app-update dev dev "$USER"`.)*

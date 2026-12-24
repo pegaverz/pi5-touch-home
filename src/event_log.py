@@ -320,6 +320,7 @@ OSK_ALLOWED_REASONS = frozenset({
     "ignored_overlay",
     "overlay_focus_return",
     "overlay_return",
+    "panel",
 })
 
 

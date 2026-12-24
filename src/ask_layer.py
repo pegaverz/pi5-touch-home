@@ -81,3 +81,22 @@ class AskLayer:
         if win is not None:
             win.set_visible(False)
             win.destroy()
+
+
+def ask(app, theme, title, sub, buttons):
+    """Egyszerű kérdés minden app fölött. `buttons`: [(felirat, fajta, művelet vagy None), …];
+    a gomb előbb bezárja a kérdést. Visszaadja a réteget, vagy None-t, ha nem tehető ki."""
+    if pth_ds is None:
+        return None
+    layer = AskLayer(app, theme)
+    modal = pth_ds.Modal(width_dp=480, embedded=True, actions_orientation=Gtk.Orientation.HORIZONTAL)
+    modal.set_theme(theme)
+    modal.set_header(title, sub, center=True)
+
+    def answer(fn):
+        layer.close()
+        if fn is not None:
+            fn()
+    for text, kind, fn in buttons:
+        modal.add_button(text, lambda fn=fn: answer(fn), kind=kind)
+    return layer if layer.show(modal.backdrop) else None

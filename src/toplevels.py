@@ -717,6 +717,16 @@ class WaylandToplevelClient:
         self._wait_sync(sync, timeout=timeout)
         return True
 
+    def close_surface(self, handle_id, timeout=1.0):
+        """Bezáráskérés magának az ablaknak. Androidnál csak halott felületre: élő, utolsó app
+        ablakánál a Waydroid grafikája összeomolhat (azt a close_handle az Androidon át zárja be)."""
+        if handle_id not in self.handles:
+            return False
+        sync = self._alloc_sync()
+        self.sock.sendall(_wl_msg(handle_id, 5) + _wl_msg(1, 0, struct.pack("<I", sync)))
+        self._wait_sync(sync, timeout=timeout)
+        return True
+
     def close_handle(self, handle_id, timeout=1.0):
         if handle_id not in self.handles:
             return False
@@ -739,10 +749,7 @@ class WaylandToplevelClient:
             except (OSError, subprocess.SubprocessError):
                 pass
             return True
-        sync = self._alloc_sync()
-        self.sock.sendall(_wl_msg(handle_id, 5) + _wl_msg(1, 0, struct.pack("<I", sync)))
-        self._wait_sync(sync, timeout=timeout)
-        return True
+        return self.close_surface(handle_id, timeout=timeout)
 
 
 def list_windows():
@@ -961,6 +968,17 @@ def minimize_matching_windows(predicate, verify=True):
 def minimize_android_windows():
     """Minimalizálja az összes látható Waydroid / Android toplevel ablakot."""
     return minimize_matching_windows(lambda h: is_android_app_id(h.get("app_id")), verify=True)
+
+
+def dead_android_ids(windows):
+    """Ugyanannak az Android-appnak a régebbi ablakai (id-k): mindig a legújabb az élő, a régi nem
+    reagál az érintésre, és eltakarhatja az élőt."""
+    newest = {}
+    for w in windows or ():
+        aid = str(w.get("app_id") or "").strip().lower()
+        if aid.startswith("waydroid."):
+            newest.setdefault(aid, []).append((w.get("seq", 0), w.get("id")))
+    return [wid for ws in newest.values() for _seq, wid in sorted(ws)[:-1]]
 
 
 def minimize_all_app_windows(exclude_app_id=None):

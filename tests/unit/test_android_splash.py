@@ -575,6 +575,7 @@ class TestRound5SplashSwitcherAndLinux(unittest.TestCase):
         app._desktop_launch_cancel = threading.Event()
         app.app_switcher = mock.MagicMock()
         app.app_switcher.is_visible.return_value = False
+        app.live_home = None
         ctl = nav.NavigationController(app)
 
         # Appváltó nyitása betöltés közben NEM szakítja meg az indítást!

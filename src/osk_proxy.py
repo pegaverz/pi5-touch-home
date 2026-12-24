@@ -39,13 +39,14 @@ import bar_touch as pth_bar_touch  # noqa: E402
 try:
     import design as pth_design
     import display as pth_display
+    import edge_glow as pth_edge_glow
     import event_log as pth_event_log
     import osk_layout as pth_osk_layout
     import settings as pth_settings
     import toplevels as pth_toplevels
     import waybar_nav as pth_waybar_nav
 except Exception:  # pragma: no cover - izolált tesztben opcionális
-    pth_design = pth_display = pth_event_log = pth_osk_layout = pth_settings = pth_toplevels = pth_waybar_nav = None
+    pth_design = pth_display = pth_edge_glow = pth_event_log = pth_osk_layout = pth_settings = pth_toplevels = pth_waybar_nav = None
 
 
 OPEN_ANIM_S = 0.165
@@ -456,8 +457,8 @@ def _question_open(win):
 
 
 def send_osk_ctl(cmd, **data):
-    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `hide`: csak zár, sosem nyit |
-    `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
+    """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `show`: csak nyit | `hide`: csak zár |
+    `panel`: kinyílt a Gyorsbeállítások | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
     try:
         with open(osk_pid_path(), encoding="utf-8") as f:
             pid = int(f.read().strip())
@@ -476,6 +477,24 @@ def send_osk_ctl(cmd, **data):
         return True
     except OSError:
         return False
+
+
+PANEL_GONE_S = 0.25     # ennyi idő alatt csúszik le a Gyorsbeállítások, és kapja vissza az app a fókuszt
+
+
+def close_panel(then_show=False):
+    """A sáv billentyűzet-gombja a nyitott Gyorsbeállításokat is bezárja; `then_show`: a billentyűzet csak
+    utána jön, hogy ne a panel mögött nyíljon ki. Hamis, ha nincs nyitott panel."""
+    if pth_waybar_nav is None or not pth_waybar_nav.read_launcher_state()["qs_open"]:
+        return False
+
+    def _run():
+        pth_waybar_nav._activate_launcher_action("close-quick-settings")
+        if then_show:
+            time.sleep(PANEL_GONE_S)
+            send_osk_ctl("show")
+    threading.Thread(target=_run, daemon=True).start()
+    return True
 
 
 def has_touch_or_pointer_cap(key_cap_text):
@@ -605,6 +624,20 @@ class OskTapGate:
         self.last_tap_at = -10.0
         self._last_tap_bypassed_grace = False
         self.suppressed_pending = True
+
+    def on_panel_open(self):
+        """Kinyílt a Gyorsbeállítások: a billentyűzet becsukódik, és az appra visszatérő fókusz nem hozza
+        vissza. A következő, már nem a panelre tett koppintás a szokásos módon nyitja."""
+        self.overlay_touch = True
+        self.overlay_return = False
+        self.manual_open = False
+        self.manual_closed = False
+        self.manual_closed_at = -10.0
+        self.launcher_allow = False
+        self.last_tap_at = -10.0
+        self._last_tap_bypassed_grace = False
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
 
     def on_tap(self, now=None, is_calculator=False):
         t = time.monotonic() if now is None else float(now)
@@ -2406,6 +2439,7 @@ def run_proxy():
                 wk = "io.pi5touchhome.Launcher"
             active_win["app_id"] = aid
             active_win["win"] = act
+            active_win["all"] = snap
             active_win["win_key"] = wk
             tap_gate.on_window_changed(wk)
         except Exception:
@@ -2434,7 +2468,21 @@ def run_proxy():
         threading.Thread(target=subprocess.run, args=([sys.executable, os.path.join(HERE, "nav.py"), "edge-bar"],),
                          kwargs={"check": False}, daemon=True).start()
 
-    bar_touch = pth_bar_touch.BarTouch(geom, on_settled=_wake, on_home=_swipe_home)
+    bar = BarState()
+
+    def _glow_kind():
+        """Mit csinálna most a szélről húzás (a fény szálából hívva)."""
+        nav = pth_waybar_nav
+        return pth_edge_glow.light_kind(
+            nav.read_launcher_state(), active_win.get("all") if wl_mon is not None else None, osk_open=bar.open,
+            blocked=nav.frame_swallows_touch() or pth_edge_glow.clean_locked())
+
+    glow = None
+    if pth_edge_glow is not None:
+        glow = pth_edge_glow.EdgeGlow(real_disp, geom, _glow_kind)
+        glow.start()
+    bar_touch = pth_bar_touch.BarTouch(geom, on_settled=_wake, on_home=_swipe_home,
+                                       on_frame=glow.feed if glow is not None else None)
     try:
         bar_touch.start()
     except OSError as e:
@@ -2454,7 +2502,6 @@ def run_proxy():
     avoider = WindowAvoider()
     running = True
     last_shown_state = None
-    bar = BarState()
     show_cancel = None       # a kiosztásváltás utáni megjelenítés leállítója
 
     def _sync_osk_state():
@@ -2533,6 +2580,12 @@ def run_proxy():
                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="allow", reason="manual_btn")
             _dbus_set_osk_async(True)
 
+    def _kb_button():
+        _log_kb_click()
+        is_open = bar.is_open(_is_shown(), time.monotonic())
+        if not close_panel(then_show=not is_open) or is_open:
+            _toggle_osk()
+
     def stop_sig(*_):
         nonlocal running
         running = False
@@ -2607,11 +2660,17 @@ def run_proxy():
                     at = ctl.get("at")
                     pressed = bar_touch.lookup(at) if isinstance(at, float) else None
                     if pressed is None:
-                        _log_kb_click()
+                        _kb_button()
+                elif cmd == "show":
+                    if not bar.is_open(_is_shown(), time.monotonic()):
                         _toggle_osk()
                 elif cmd == "hide":
                     if bar.is_open(_is_shown(), time.monotonic()):
                         _hide_osk("back")
+                elif cmd == "panel":
+                    if bar.is_open(_is_shown(), time.monotonic()):
+                        _hide_osk("panel")
+                    tap_gate.on_panel_open()
                 elif cmd in ("reload", "reload_show"):
                     _reload_sq(show=cmd == "reload_show")
 
@@ -2716,11 +2775,11 @@ def run_proxy():
             held = hold_action(pressed, pth_bar_touch.boot_now()) if pressed is not None else None
             if held is not None:
                 pressed = None
-            if held in ("toggle", "switch"):
-                _log_kb_click()
             if held == "toggle":
-                _toggle_osk()
+                _kb_button()
             elif held == "switch":
+                _log_kb_click()
+                close_panel()
                 try:
                     pth_osk_layout.switch_variant()
                     _reload_sq(show=True)

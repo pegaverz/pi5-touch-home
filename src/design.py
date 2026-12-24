@@ -465,6 +465,11 @@ def nav_align_mode(cfg):
     return align if align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
 
 
+def bar_close_on(cfg):
+    """Kint legyen-e az appot bezáró X az alsó sávon (alapból nem)."""
+    return ((cfg or {}).get("display") or {}).get("bar_close") is True
+
+
 # ---------------------------------------------------------------- főzőlap-csúszka
 def level_count(lo, hi, step):
     """Hány fokozat (szegmens) van lo..hi között step lépéssel (mindkét vég benne)."""
@@ -743,6 +748,7 @@ window.ds-splash-win.ds.ds-dark { background: transparent; background-image: non
 .ds .ds-splash-title { font-size: 26px; font-weight: 700; font-stretch: condensed; }
 .ds .ds-splash-sub { font-size: 16px; font-weight: 400; }
 
+window.ds-live-win.ds,
 window.ds-exit-win,
 window.ds-exit-win.ds.ds-light,
 window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
@@ -1360,7 +1366,7 @@ def waybar_icon_specs(theme_name, accent=None):
     )
 
 
-def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home"):
+def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home", bar_close=False):
     """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel."""
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
     nav_mods = ["custom/back", "custom/home", "custom/switcher"]
@@ -1370,6 +1376,8 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
         m_left, m_center, m_right = ["custom/quick", "custom/kb", "custom/close"], [], nav_mods
     else:
         m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/kb", "custom/quick"]
+    if not bar_close:
+        m_left, m_right = ([m for m in mods if m != "custom/close"] for mods in (m_left, m_right))
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
     bar_h = dp(SIZE["wb_height"], ui_scale)
     return {
@@ -1425,6 +1433,43 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "on-click": f"python3 {app_dir}/waybar_nav.py quick-settings",
         },
     }
+
+
+def _bar_groups(width, ui_scale, nav_align, bar_close):
+    """A sáv gombcsoportjai: `([(gombok, bal szél), …], egy gomb szélessége, a csoport körüli keskeny rés)`.
+    A méretek a `build_waybar_css` szerint."""
+    f = dp_factor(ui_scale)
+    edge, gap, btn, border = (max(1, int(v * f + 0.5)) for v in (12, 4, SIZE["wb_btn_min_w"], 1))
+    step = btn + 2 * border + 2 * gap
+    conf = build_waybar_config(ui_scale, nav_align, bar_close=bar_close)
+    left, center, right = (conf[f"modules-{k}"] for k in ("left", "center", "right"))
+    groups = ((left, edge - gap), (center, (width - len(center) * step) / 2),
+              (right, width - edge + gap - len(right) * step))
+    return [g for g in groups if g[0]], step, edge
+
+
+def bar_button_at(x, width, ui_scale, nav_align="left", bar_close=False):
+    """Melyik gombé a sáv `x` képpontja (pl. `custom/home`), vagy None az üres részen. A gombok közti keskeny
+    rés a szomszéd gombé."""
+    groups, step, edge = _bar_groups(width, ui_scale, nav_align, bar_close)
+    for mods, x0 in groups:
+        if x0 - edge <= x < x0 + len(mods) * step + edge:
+            return mods[min(len(mods) - 1, max(0, int((x - x0) // step)))]
+    return None
+
+
+def bar_gaps(width, ui_scale, nav_align="left", bar_close=False):
+    """A sáv üres részei: `[(bal, jobb), …]` képpontban; pontosan ott, ahol a `bar_button_at` None."""
+    groups, step, edge = _bar_groups(width, ui_scale, nav_align, bar_close)
+    out, pos = [], 0
+    for mods, x0 in groups:
+        left = math.ceil(x0 - edge)
+        if left > pos:
+            out.append((pos, left))
+        pos = math.ceil(x0 + len(mods) * step + edge)
+    if pos < width:
+        out.append((pos, int(width)))
+    return out
 
 
 def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons", nav_align="left"):

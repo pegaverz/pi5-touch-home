@@ -351,6 +351,7 @@ class VolumePopover:
             self._close_tid = 0
         self.set_theme(self.app.current_ds_theme())
         self.visible = True
+        self.app.sync_nav_state(notify=False)
         self._position()
         self.on_volume(force=True)
         self._refresh_output()
@@ -367,6 +368,8 @@ class VolumePopover:
         self._dragging = False
         was = self.visible
         self.visible = False
+        if was:
+            self.app.sync_nav_state(notify=False)
         self._anim_gen += 1
         gen = self._anim_gen
         if self._close_tid:

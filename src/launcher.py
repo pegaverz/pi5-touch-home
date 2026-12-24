@@ -323,6 +323,7 @@ _PERF_T_MOD0 = time.perf_counter()
 pth_android_header = _optional_import("android_header")
 pth_android_splash = _optional_import("android_splash")
 pth_app_exit = _optional_import("app_exit")
+pth_live_home = _optional_import("live_home")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
@@ -511,8 +512,7 @@ def evaluate_home_repair_limit(
 
 
 SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
-SHOT_OSK_SETTLE_MS = 700        # ugyanez, ha a billentyűzet is visszajön a képre
-SHOT_OSK_WAIT_S = 2.0           # ennyit vár a visszatérő billentyűzetre
+SHOT_OSK_WAIT_S = 2.0           # legfeljebb ennyit vár a még csukódó billentyűzetre
 DOCK_OVERLAP_CONFIRM_S = 4.0
 
 
@@ -1589,6 +1589,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "android_header", None) and self.android_header.close(),
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
             lambda: getattr(self, "app_exit", None) and self.app_exit.close(),
+            lambda: getattr(self, "live_home", None) and self.live_home.close(),
             lambda: (
                 getattr(self, "brightness_ctl", None)
                 and getattr(self.brightness_ctl, "gamma", None)
@@ -1770,6 +1771,9 @@ class Launcher(Gtk.Application):
         launch_andr_act.connect("activate", lambda _a, param: (
             param and self.launch_android_app(param.get_string(), source="dbus")))
         self.add_action(launch_andr_act)
+        restart_act = Gio.SimpleAction.new("ask-android-restart", None)
+        restart_act.connect("activate", lambda *_: self._ask_android_restart())
+        self.add_action(restart_act)
         launch_tile_act = Gio.SimpleAction.new("launch-tile", GLib.VariantType.new("s"))
         launch_tile_act.connect("activate", lambda _a, param: (
             param and self._launch_tile_by_index(param.get_string(), source="keybind")))
@@ -1898,6 +1902,12 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.app_exit = None
+        self.live_home = None
+        if pth_live_home is not None:
+            try:
+                self.live_home = pth_live_home.LiveHome(self)
+            except Exception:
+                log_exception(*sys.exc_info())
         self.photo_frame = None
         if pth_photo_frame is not None:
             try:
@@ -1990,6 +2000,8 @@ class Launcher(Gtk.Application):
             self._start_toplevel_monitor()
             if self.photo_frame is not None:
                 self.photo_frame.start_watching()
+            if self.live_home is not None:
+                self.live_home.start()
         if not test or os.environ.get("PTH_TEST_WATCH"):
             GLib.timeout_add_seconds(5, self._clock_watch)
         self._ask_check()
@@ -2224,23 +2236,24 @@ class Launcher(Gtk.Application):
     def _sync_waybar_style(self, ds_theme, preset=None):
         """Frissíti a waybar konfigot, CSS-t és ikonokat, és újratölti a sávot."""
         align = self.current_nav_align()
+        bar_close = pth_design.bar_close_on(SETTINGS)
         if getattr(self, "_wb_style_init", False):
-            key = (ds_theme, preset, align)
+            key = (ds_theme, preset, align, bar_close)
             if key == getattr(self, "_wb_style_key", None):
                 return
             self._wb_style_key = key
 
             def _sync_wb():
                 pth_display.sync_waybar_theme(
-                    ds_theme, preset, nav_align=align, reload_bar=True)
+                    ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close)
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
             threading.Thread(target=_sync_wb, daemon=True).start()
         else:
             self._wb_style_init = True
-            self._wb_style_key = (ds_theme, preset, align)
+            self._wb_style_key = (ds_theme, preset, align, bar_close)
             pth_display.sync_waybar_theme(
-                ds_theme, preset, nav_align=align, reload_bar=True)
+                ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close)
             self._schedule_layout_check("waybar_sync_init", 350)
 
     def current_nav_align(self):
@@ -2248,7 +2261,7 @@ class Launcher(Gtk.Application):
         return demo if demo in ("left", "center", "right") else pth_design.nav_align_mode(SETTINGS)
 
     def apply_nav_align(self):
-        """Navigációs gombok helyének azonnali frissítése (waybar + Appváltó)."""
+        """A sáv beállításainak azonnali érvényesítése (gombok helye, bezáró X; waybar + Appváltó)."""
         preset = (SETTINGS.get("display") or {}).get("accent")
         self._sync_waybar_style(self.current_ds_theme(), preset)
         if getattr(self, "app_switcher", None) is not None:
@@ -2507,8 +2520,8 @@ class Launcher(Gtk.Application):
             self.show_toast("A képkeret most nem indítható", "qs_frame")
 
     def take_screenshot(self):
-        """Képernyőkép arról, ami a panel megnyitása előtt látszott: a Gyorsbeállítások panel és minden
-        üzenet eltűnik róla, az előtte nyitott billentyűzet pedig visszajön (osk_proxy.py)."""
+        """Képernyőkép a panel alatti appról: a Gyorsbeállítások panel, a billentyűzet és minden üzenet
+        eltűnik róla (a billentyűzetet már a panel nyitása bezárja)."""
         if getattr(self, "_shot_busy", False):
             return
         self._shot_busy = True
@@ -2520,12 +2533,10 @@ class Launcher(Gtk.Application):
             qs = getattr(self, "quick_settings", None)
             if qs is not None and qs.win is not None and qs.win.get_visible():
                 return True
-            osk = qs is not None and qs.osk_before
-            if osk and not pth_osk.read_osk_shown_state() and time.monotonic() < osk_deadline:
+            if pth_osk.read_osk_shown_state() and time.monotonic() < osk_deadline:
                 return True
-            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön; a billentyűzet
-            # beúszása és az ablak átméretezése tovább tart
-            GLib.timeout_add(SHOT_OSK_SETTLE_MS if osk else SHOT_SETTLE_MS, lambda: (
+            # Az alsó sáv kijelölése és a kompozitor utolsó képkockája is frissüljön
+            GLib.timeout_add(SHOT_SETTLE_MS, lambda: (
                 threading.Thread(target=work, daemon=True).start(), False)[1])
             return False
 
@@ -2782,11 +2793,14 @@ class Launcher(Gtk.Application):
         splash = getattr(self, "android_splash", None)
         sgen = None
         app_key = pth_navigation.make_app_key("android", pkg)
+        live = getattr(self, "live_home", None)
+        grown = bool(splash is not None and live is not None and mode == "resume" and source == "home" and btn is not None
+                     and live.open(existing, pkg, lambda: _start_work(), on_slow=lambda: splash.unbare(sgen)))
         if splash is not None:
             sgen = splash.show_app(
                 pkg, disp_title, mode=mode,
                 timeout_s=pth_android_splash.DEFAULT_TIMEOUT_S, full_cover=is_fs,
-                app_kind="android", app_key=app_key, app_id=f"waydroid.{pkg}",
+                app_kind="android", app_key=app_key, app_id=f"waydroid.{pkg}", bare=grown,
             )
             if mode == "launch" and pth_android.is_first_boot():
                 splash.set_subtitle(sgen, "Az Android első indítása 1–2 percig eltarthat…")
@@ -2815,6 +2829,10 @@ class Launcher(Gtk.Application):
                     # Az előző app teljes képernyője nem maradhat az új appon (a takarás alatt vesszük le)
                     pth_toplevels.clear_android_fullscreen()
                 if mode == "resume":
+                    if getattr(self, "nav", None) is not None:
+                        self.nav.wait_left()
+                    if cancel_ev.is_set():
+                        return
                     ok = pth_android.activate_existing_window(pkg)
                     if not ok:
                         ok, msg = pth_android.launch_app(
@@ -2899,6 +2917,8 @@ class Launcher(Gtk.Application):
                                     _on_covered_home()
                                     if getattr(self, "android_header", None) is not None:
                                         self.android_header.reveal_for_package(pkg)
+                                    if grown:
+                                        live.app_ready()
                                 splash.reveal(sgen, on_reveal=_reveal_hdr, reason=mode)
                             else:
                                 _on_covered_home()
@@ -2925,7 +2945,9 @@ class Launcher(Gtk.Application):
                 threading.Thread(target=work, daemon=True).start()
             return False
 
-        if splash is not None and mode in ("resume", "switch"):
+        if grown:
+            pass                # az élő kép első képkockája után indul
+        elif splash is not None and mode in ("resume", "switch"):
             GLib.timeout_add(55, _start_work)
         else:
             _start_work()
@@ -3017,8 +3039,17 @@ class Launcher(Gtk.Application):
                     return
                 # Már futó Linux/böngésző/webapp ablak: azonnali előhozás indítókép nélkül!
                 if hasattr(self, "nav") and self.nav is not None and source != "switcher":
+                    self.nav.cancel_reopening()
                     self.nav.note_app_launch(app_key, app_id=existing.get("app_id") or spec.get("app_id") or "", source=source)
-                if not os.environ.get("PTH_TEST"):
+
+                def _raise():
+                    if getattr(self, "nav", None) is not None:
+                        self.nav.wait_left()
+                    pth_toplevels.activate_window(existing)
+                live = getattr(self, "live_home", None)
+                grown = bool(live is not None and source == "home" and btn is not None
+                             and live.open(existing, "", lambda: threading.Thread(target=_raise, daemon=True).start()))
+                if not grown and not os.environ.get("PTH_TEST"):
                     pth_toplevels.activate_window(existing)
                 if hasattr(self, "nav") and self.nav is not None:
                     self.nav.commit_home_underneath(reason="desktop_focus_existing")
@@ -3302,6 +3333,12 @@ class Launcher(Gtk.Application):
                 return None, str(e)
         return None, "Hiányzó indítási cél"
 
+    def _home_menu_open(self):
+        """Van-e a Kezdőlapon, amit a Vissza bezár (lásd NavigationController.handle_launcher_back)."""
+        menus = (getattr(getattr(self, "tiles_mgr", None), "ctx_menu", None), getattr(self, "power_menu", None),
+                 getattr(self, "vol_popover", None))
+        return bool(getattr(self, "alarm_on", False)) or any(getattr(m, "visible", False) for m in menus)
+
     def sync_nav_state(self, notify=True):
         """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó / Gyorsbeállítások)."""
         if not hasattr(self, "stack"):
@@ -3311,7 +3348,8 @@ class Launcher(Gtk.Application):
         qs_open = bool(getattr(self, "quick_settings", None) and self.quick_settings.is_visible())
         try:
             pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify,
-                                                asking=bool(getattr(getattr(self, "nav", None), "question_open", False)))
+                                                asking=bool(getattr(getattr(self, "nav", None), "question_open", False)),
+                                                menu=self._home_menu_open())
         except OSError:
             pass
         if getattr(self, "android_header", None) is not None:
@@ -3399,6 +3437,31 @@ class Launcher(Gtk.Application):
                 self.nav.open_switcher_over_app()
             else:
                 self.app_switcher.toggle()
+
+    def _bar_has_x(self):
+        return pth_design.bar_close_on(SETTINGS) and pth_toplevels.has_visible_app_window(self.nav._current_windows())
+
+    def bar_gaps(self):
+        """A sáv üres részei képpontban; az egér kattintásához (quick_settings.py)."""
+        return pth_design.bar_gaps(self._current_monitor_size()[0], UI_SCALE, self.current_nav_align(), self._bar_has_x())
+
+    def on_bar_tap(self, x, y, app_front=False):
+        """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat zárja be, a
+        gombok maguk zárják, a dolguk előtt. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
+        azonnal indul, a parancsa kb. 80 ms-mal később ér ide, és már nem csinál semmit."""
+        qs = getattr(self, "quick_settings", None)
+        qs_open = qs is not None and qs.is_visible()
+        if not qs_open and not app_front:
+            return
+        w, h = self._current_monitor_size()
+        k = h / 720.0
+        if y * k < h - pth_ds.dp(pth_design.SIZE["wb_height"]):
+            return
+        btn = pth_design.bar_button_at(x * k, w, UI_SCALE, self.current_nav_align(), self._bar_has_x())
+        if qs_open and btn is None:
+            qs.close()
+        elif not qs_open and btn == "custom/home":
+            self.nav.go_home(reason="bar_tap")
 
     def _open_quick_settings(self):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
@@ -4833,6 +4896,7 @@ class Launcher(Gtk.Application):
         self.timer_end = None
         self._timer_persist()
         self.alarm_on = True
+        self.sync_nav_state(notify=False)
         self.a_title.set_label(f"Időzítő, {self.timer_len} perc")
         self.tstack.set_visible_child_name("alarm")
         self.show("home")
@@ -4890,6 +4954,7 @@ class Launcher(Gtk.Application):
 
     def _alarm_stop(self):
         self.alarm_on = False
+        self.sync_nav_state(notify=False)
         if self.alarm_src:
             GLib.source_remove(self.alarm_src)
             self.alarm_src = 0
@@ -5332,6 +5397,28 @@ class Launcher(Gtk.Application):
         if layer is not None:
             layer.close()
         return False
+
+    def _ask_android_restart(self):
+        """A codec_heal.py kérdése, ha a videódekóder a kisebb beavatkozásoktól sem indult el."""
+        layer = getattr(self, "_android_ask", None)
+        if layer is not None and layer.win is not None:
+            return
+        front = pth_android.resolve_front_android_window(
+            wins=self._toplevel_monitor_wins or pth_toplevels.list_windows(), query_top=False)
+        pkg = str((front or {}).get("package") or "")
+
+        def restart():
+            def work():
+                ok, _msg = pth_android.recover_android_session(cooldown_s=0)
+                if ok and pkg:
+                    GLib.idle_add(lambda: self.launch_android_app(pkg, source="codec_heal") and False)
+            self.show_toast("Az Android újraindul…")
+            threading.Thread(target=work, daemon=True).start()
+        self._android_ask = pth_ask_layer.ask(
+            self, self.current_ds_theme(), "Újrainduljon az Android?",
+            "A videó nem indul el, és magától nem sikerült helyrehozni. "
+            "Az újraindítás bezárja a nyitott Android-appokat.",
+            [("Most nem", "secondary", None), ("Újraindítás", "primary", restart)])
 
     def _demo_ask(self):
         self.ask_modal.set_theme(self.current_ds_theme())

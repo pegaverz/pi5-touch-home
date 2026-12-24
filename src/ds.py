@@ -20,6 +20,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import design  # noqa: E402
+import edge_glow as pth_edge_glow  # noqa: E402
 import osk_layout as pth_osk_layout  # noqa: E402
 
 ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
@@ -687,6 +688,7 @@ def note_h_drag():
     """Az ujj most vízszintesen húz valamit (csúszka, kártyasor): a szélmozdulat ne lépjen vissza."""
     global _h_drag_ts
     _h_drag_ts = time.monotonic()
+    pth_edge_glow.note_h_drag()
 
 
 def h_drag_recent(now=None):
@@ -741,7 +743,9 @@ class Level:
         self._drag_state(True)
         self._at(x)
 
-    def _drag(self, g, dx, _dy):
+    def _drag(self, g, dx, dy):
+        if abs(dx) > max(8.0, abs(dy)):
+            pth_edge_glow.note_h_drag()
         ok, sx, _sy = g.get_start_point()
         if ok:
             self._at(sx + dx)

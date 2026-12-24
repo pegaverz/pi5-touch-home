@@ -32,6 +32,19 @@ LXC_DIR = "/var/lib/waydroid/lxc"
 LXC_NAME = "waydroid"
 KEYCODES = {"back": "4"}
 MARKER = b"__PTH_OK__"
+# A figyelés lekérdezései gyorsan fogyasztják az Android folyamatszámait; 65535 fölött a 32 bites
+# médiafolyamatok beragadnak (lásd android_pid_limit a root segédben)
+PID_LIMIT_CMD = "echo 65535 > /proc/sys/kernel/pid_max"
+
+
+def limit_pids():
+    """A konténer folyamat-névterének korlátja (belül a /proc/sys csak olvasható, ezért kívülről)."""
+    rc, pid = _run(["lxc-info", "-P", LXC_DIR, "-n", LXC_NAME, "-pH"], 2.0)
+    if rc != 0 or not pid.isdigit():
+        return False
+    return _run(["nsenter", "-t", pid, "-p", "--", "/bin/sh", "-c", PID_LIMIT_CMD], 2.0)[0] == 0
+
+
 # Teljes képernyő figyelés: sűrűbb lekérdezés csak amíg előtérbeli Android-app figyelője kapcsolódik
 FS_POLL_S = 0.25
 FS_QUERY_TIMEOUT_S = 2.0
@@ -44,6 +57,22 @@ FS_QUERY = (
     "awk -v w=\"Window{\"\"$tw\"\" \" 'index($0,w){f=1;n=0} f{print; n++; if(n>14) exit}' | "
     "grep -E 'fl=|vsysui=|requestedVisib|mForceShowSystemBars'"
 )
+# Elakadt videódekóder figyelése (codec_heal.py): ritkán, és csak az előző lekérdezés óta érkezett
+# MediaCodec-hibák közül; a teljes naplót nem olvassa
+CODEC_POLL_S = 3.0
+CODEC_LOOKBACK_S = 20.0
+CODEC_QUERY_TIMEOUT_S = 2.0
+CODEC_QUERY = (
+    "set -- $(logcat -d -b main -v epoch -T %.3f -s MediaCodec:E 2>/dev/null | "
+    "grep 'TIMED_OUT.*FLUSHING' | tail -n 1); "
+    "[ -n \"$2\" ] && echo \"$1 $(tr '\\0' '\\n' < /proc/$2/cmdline 2>/dev/null | head -n 1)\""
+)
+# Ugyanakkor a lejátszók állapota: a beragadt médiafolyamat többnyire hibasor nélkül tölt a végtelenbe
+MEDIA_QUERY = ("dumpsys media_session 2>/dev/null | "
+               "grep -oE 'package=[^ ]+|state=PlaybackState [{]state=[0-9]+, position=[0-9]+'")
+MEDIA_PLAYING, MEDIA_BUFFERING = 3, 6    # android.media.session.PlaybackState
+STALL_S = 12.0             # ennyi ideig álló pozíciójú töltés már gyanús
+STALL_REPEAT_S = 60.0      # tartós töltésnél ennyi idő múlva jelez újra
 DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
                "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
 DRAWN_QUERY_TIMEOUT_S = 1.5
@@ -312,6 +341,56 @@ def parse_ime_top(text):
     return int(m.group(1)) if m and int(m.group(2)) > int(m.group(1)) else 0
 
 
+def parse_codec_hit(text, since):
+    """A CODEC_QUERY kimenete → (a hiba ideje, csomagnév), vagy None, ha `since` óta nincs új hiba."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    parts = str(text or "").split()
+    try:
+        ts = float(parts[0])
+    except (IndexError, ValueError):
+        return None
+    pkg = parts[1].split(":", 1)[0] if len(parts) > 1 else ""
+    return (ts, pkg) if ts > since and _PKG_RE.fullmatch(pkg) else None
+
+
+_MEDIA_RE = re.compile(r"package=(\S+)|state=PlaybackState \{state=(\d+), position=(\d+)")
+
+
+def parse_media_state(text):
+    """A MEDIA_QUERY kimenete → {csomag: (állapot, pozíció)}. Több munkamenetnél a szóló az erősebb."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    out, pkg = {}, ""
+    for m in _MEDIA_RE.finditer(str(text or "")):
+        if m.group(1):
+            pkg = m.group(1)
+        elif pkg and out.get(pkg, (0, 0))[0] != MEDIA_PLAYING:
+            out[pkg] = (int(m.group(2)), int(m.group(3)))
+    return out
+
+
+class StallWatch:
+    """Jelez, ha az elöl lévő app STALL_S ideje ugyanott áll és tölt."""
+
+    def __init__(self):
+        self.key = None
+        self.due = 0.0
+
+    def feed(self, states, pkg, now):
+        st, pos = states.get(pkg, (0, 0))
+        if not pkg or st != MEDIA_BUFFERING:
+            self.key = None
+            return False
+        if self.key != (pkg, pos):
+            self.key, self.due = (pkg, pos), now + STALL_S
+            return False
+        if now < self.due:
+            return False
+        self.due = now + STALL_REPEAT_S
+        return True
+
+
 def fs_line(state, size=None, pkg=None, ime_top=0):
     parts = [{True: "fs=1", False: "fs=0"}.get(state, "fs=?")]
     if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
@@ -448,6 +527,8 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
         signal.signal(signal.SIGTERM, _on_sig)
         signal.signal(signal.SIGINT, _on_sig)
 
+    if real:
+        limit_pids()
     proc = _spawn_shell(attach_argv)
     last_req = time.monotonic()
     last_check = last_req
@@ -455,6 +536,9 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     max_watchers = 64
     fs_state = "init"      # utoljára küldött állapot (True / False / None)
     next_poll = 0.0
+    next_codec = 0.0
+    stall = StallWatch()
+    codec_since = 0.0      # az utoljára látott dekóderhiba / lekérdezés ideje (epoch)
     sel = selectors.DefaultSelector()
     sel.register(srv, selectors.EVENT_READ, data="srv")
 
@@ -530,6 +614,30 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                         fs_state = new_tuple
                         _broadcast(fs_line(new_state, new_size, new_pkg, new_ime))
                     next_poll = time.monotonic() + FS_POLL_S
+                    if out is not None and time.monotonic() >= next_codec:
+                        next_codec = time.monotonic() + CODEC_POLL_S
+                        asked = time.time()
+                        since = max(codec_since, asked - CODEC_LOOKBACK_S)
+                        wlock = _shared_lock(0.25) if real else None
+                        if not real or fcntl is None or wlock is not None:
+                            try:
+                                cout = _run_in_shell(
+                                    proc, CODEC_QUERY % since + "; echo; " + MEDIA_QUERY, CODEC_QUERY_TIMEOUT_S)
+                            finally:
+                                if wlock is not None:
+                                    os.close(wlock)
+                            head, _, media = (cout or b"").partition(b"\n")
+                            hit = parse_codec_hit(head, since)
+                            if cout is None:
+                                _close_proc(proc)
+                                proc = _spawn_shell(attach_argv)
+                            else:
+                                # Kis átfedés, hogy a határon érkező sor se vesszen el
+                                codec_since = hit[0] if hit else max(codec_since, asked - 1.0)
+                                if stall.feed(parse_media_state(media), new_pkg, time.monotonic()):
+                                    _broadcast(f"codec=stall pkg={new_pkg}\n".encode())
+                            if hit:
+                                _broadcast(f"codec=timeout pkg={hit[1]}\n".encode())
             if not srv_ready:
                 now = time.monotonic()
                 if idle_exit_s and now - last_req >= idle_exit_s:

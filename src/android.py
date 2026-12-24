@@ -1438,10 +1438,11 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
     előtérbe magától, hanem a Waydroid ablakot lerakja, hogy a többi app a háttérben
     éljen tovább (Appváltóból bármikor visszahozható) és a felhasználó az originre térjen.
-    A Wayland-felületet SOHA nem zárja be erőszakkal (`wlrctl toplevel close`), mert
+    Élő app Wayland-felületét SOHA nem zárja be erőszakkal (`wlrctl toplevel close`), mert
     az `xdg_toplevel_handle_close` kiválthatja a `hwcomposer.waydroid.so` SIGSEGV-jét:
-    az utolsó app leállásakor a Waydroid maga zárja be a felületet; ha háttérben
-    maradt szellem `waydroid.<pkg>` felület látszik, azt a launcher szűri ki.
+    az utolsó app leállásakor a Waydroid maga zárja be a felületet. Ha más app nyitva marad, a
+    Waydroid ott hagyja a leállított app halott ablakát (lerakva): azt az app újranyitásakor a
+    fullscreen_watch.py zárja be. Itt nem lehet, mert attól a másik app ablaka jönne elő.
     """
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):

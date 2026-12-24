@@ -159,16 +159,16 @@ class TestPalette(unittest.TestCase):
             self.assertIn(color, rendered)
 
     def test_waybar_config_all_alignments(self):
-        c_left = design.build_waybar_config(2 / 3, "left")
+        c_left = design.build_waybar_config(2 / 3, "left", bar_close=True)
         self.assertEqual(c_left["height"], 56)
         self.assertEqual(c_left["modules-left"], ["custom/back", "custom/home", "custom/switcher"])
         self.assertEqual(c_left["modules-center"], [])
         self.assertEqual(c_left["modules-right"], ["custom/close", "custom/kb", "custom/quick"])
-        c_ctr = design.build_waybar_config(2 / 3, "center")
+        c_ctr = design.build_waybar_config(2 / 3, "center", bar_close=True)
         self.assertEqual(c_ctr["modules-left"], [])
         self.assertEqual(c_ctr["modules-center"], ["custom/back", "custom/home", "custom/switcher"])
         self.assertEqual(c_ctr["modules-right"], ["custom/close", "custom/kb", "custom/quick"])
-        c_right = design.build_waybar_config(1.0, "right")
+        c_right = design.build_waybar_config(1.0, "right", bar_close=True)
         self.assertEqual(c_right["height"], 84)
         self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/kb", "custom/close"])
         self.assertEqual(c_right["modules-center"], [])
@@ -185,6 +185,16 @@ class TestPalette(unittest.TestCase):
             for wmod in ("custom/switcher", "custom/kb", "custom/close", "custom/quick"):
                 self.assertTrue(c[wmod]["exec"].startswith("trap '' USR1; exec "))
                 self.assertEqual(c[wmod]["restart-interval"], 1)
+
+    def test_app_close_button_is_off_by_default(self):
+        """Az appot bezáró X csak kérésre van a sávon, és kikapcsolva a helye sem marad ott."""
+        for align in ("left", "center", "right"):
+            c = design.build_waybar_config(2 / 3, align)
+            mods = c["modules-left"] + c["modules-center"] + c["modules-right"]
+            self.assertEqual(sorted(mods), ["custom/back", "custom/home", "custom/kb", "custom/quick", "custom/switcher"])
+        self.assertFalse(design.bar_close_on({}))
+        self.assertFalse(design.bar_close_on({"display": {"bar_close": "igen"}}))
+        self.assertTrue(design.bar_close_on({"display": {"bar_close": True}}))
 
     def test_no_subpage_back_button_in_settings(self):
         """Az aloldalak fejlécében nincs külön vissza gomb (a dokk „← Vissza” intézi)."""
@@ -375,6 +385,7 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(cfg["display"]["nav_align"], "left")
         self.assertEqual(cfg["display"]["wallpaper"], "builtin:konyha_hajnali")
         self.assertTrue(cfg["display"]["animations"])
+        self.assertIs(cfg["display"]["bar_close"], False)
         self.assertNotIn("accent", cfg["display"])
 
     def test_valid_values_kept(self):
@@ -383,6 +394,7 @@ class TestSettingsFields(unittest.TestCase):
                 "theme": "dark",
                 "accent": "teal",
                 "nav_align": "center",
+                "bar_close": True,
                 "animations": False,
                 "wallpaper": "builtin:erdos_zold",
             },
@@ -392,6 +404,7 @@ class TestSettingsFields(unittest.TestCase):
             "theme": "dark",
             "accent": "teal",
             "nav_align": "center",
+            "bar_close": True,
             "wallpaper": "builtin:erdos_zold",
             "brightness": 100,
         })

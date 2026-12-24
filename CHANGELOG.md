@@ -1,5 +1,28 @@
 # Változásnapló
 
+## v0.6.2 – 2026-12-24
+
+### Navigáció
+- **Élő kép az alulról felhúzáshoz:** az app képe az ujjad alatt összehúzódik, mögötte látszik a Kezdőlap, és elengedéskor az app a saját csempéjébe repül. Ha előbb visszahúzod az ujjad, minden marad a régiben. Teljes képernyőn, osztott nézetnél és nyitott billentyűzetnél is működik.
+- **A Kezdőlap gomb is így megy:** az app képe magától összehúzódik, és a csempéjébe repül.
+- **Újranyitáskor az app a csempéjéből nő ki:** ha egy futó appot a Kezdőlapra lépve hagytál ott, a csempéjére koppintva indítókép nélkül, azonnal jön vissza.
+- **Fény a szélhúzáshoz:** ha a bal vagy a jobb szélről húzol befelé, zöld fény követi az ujjadat, és felerősödik, amint elég a Visszához. Szürke, ha nincs hova visszalépni. A böngészőben a saját nyila látszik helyette.
+- **Nincs app-bezáró X az alsó sávon:** az appot a fejléc X-ével és az Appváltóban zárhatod be. Ha hiányzik, visszakapcsolhatod: *Megjelenés › Navigációs sáv › App bezárása gomb az alsó sávon*.
+
+### Gyorsbeállítások
+- **Bezáródik, ha az alsó sávra koppintasz:** a sáv üres részén is, érintésre és egérrel. A gombok előbb bezárják a panelt, aztán teszik a dolgukat; a Vissza csak a panelt zárja.
+- **A billentyűzet nem marad mögötte:** a panel nyitásakor becsukódik, és csak akkor jön vissza, ha a szövegmezőbe vagy a billentyűzet gombjára koppintasz. A panelből indított képernyőképen sincs rajta.
+
+### Android
+- **A YouTube nem akad el töltésnél:** kb. 40 perc Android-használat után a videó helyén végtelenül forgott a karika, és csak az Android újraindítása segített. Az ok megszűnt.
+- **Ha egy videó mégis elakad, magától helyrejön:** kb. 20 másodperc töltés után a rendszer újraindítja az Android videó- és hangkezelését, és ha ez nem elég, újranyitja a YouTube-ot. Az Android újraindítása előtt mindig kérdez.
+- **Egy appnak egy ablaka van:** bezárás és újranyitás után nem marad hátra a régi, nem reagáló ablak.
+
+### Kijelző
+- **Elhalványulás leállítás előtt 40%-ra:** eddig 25%-ra ment.
+
+---
+
 ## v0.6.1 – 2026-12-23
 
 ### Billentyűzet

@@ -35,7 +35,7 @@ DDC_MIN_INTERVAL_S = 0.20   # legfeljebb 5 DDC-írás másodpercenként
 GAMMA_MIN_SCALE = 0.20      # 0%-nál is olvasható maradjon a kijelző
 # Teljes fényerőnél az USB-túláram miatt újraindításkor elveszhet az SSD, ezért a leállás és az indulás
 # halványabb kijelzővel megy (a csúszka szerinti értékek; a leállási szolgáltatás ugyanezt írja).
-SHUTDOWN_BRIGHTNESS = 25
+SHUTDOWN_BRIGHTNESS = 40
 BOOT_BRIGHTNESS = 50
 DIM_STEPS = 4
 DIM_STEP_MS = 220           # a DDC_MIN_INTERVAL_S fölött, így egyik lépés sem marad ki

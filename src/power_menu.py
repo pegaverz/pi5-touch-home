@@ -178,6 +178,7 @@ class PowerMenu:
         else:
             self._apply_android_state("stopped")
         self.visible = True
+        self.app.sync_nav_state(notify=False)
         self.modal.open()
 
         # Ismétlés-védelem: gyors nyitás/zárásnál ne halmozódjanak a lekérdező szálak;
@@ -203,7 +204,9 @@ class PowerMenu:
         self._reset_armed()
         if not keep_dim:
             self._undim()
-        self.visible = False
+        was, self.visible = self.visible, False
+        if was:
+            self.app.sync_nav_state(notify=False)
         self.modal.close(immediate=immediate)
 
     def toggle(self):

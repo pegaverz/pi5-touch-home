@@ -284,6 +284,9 @@ install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
 install -m 644 "$SRC/src/bar_touch.py" "$APP/bar_touch.py"
+install -m 644 "$SRC/src/edge_glow.py" "$APP/edge_glow.py"
+install -m 644 "$SRC/src/live_home.py" "$APP/live_home.py"
+install -m 644 "$SRC/src/codec_heal.py" "$APP/codec_heal.py"
 install -m 644 "$SRC/src/close_question.py" "$APP/close_question.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
@@ -1108,7 +1111,7 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "spacing": 0,
   "modules-left": ["custom/back", "custom/home", "custom/switcher"],
   "modules-center": [],
-  "modules-right": ["custom/close", "custom/kb", "custom/quick"],
+  "modules-right": ["custom/kb", "custom/quick"],
 
   "custom/back":     { "format": "\u200b", "tooltip": false, "tooltip-format": "Vissza",
                        "on-click": "python3 /opt/pi5-touch-home/nav.py back --source waybar" },

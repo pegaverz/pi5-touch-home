@@ -200,7 +200,7 @@ class BarTest(RuntimeCase):
     def test_neighbours_do_not_move(self):
         """Az app X-e a sáv belső szélén van: eltűnésekor a külső gombok a helyükön maradnak."""
         for align in ("left", "center", "right"):
-            c = design.build_waybar_config(2 / 3, align)
+            c = design.build_waybar_config(2 / 3, align, bar_close=True)
             side = c["modules-left"] if align == "right" else c["modules-right"]
             inner = side[-1] if align == "right" else side[0]
             self.assertEqual(inner, "custom/close", align)
