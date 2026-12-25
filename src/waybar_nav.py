@@ -4,9 +4,10 @@
 GTK nélkül importálható és tesztelhető.
 
 Alparancsok:
-  waybar_nav.py watch <home|switcher|kb|close|quick>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
+  waybar_nav.py watch <home|switcher|kb|close|quick|ha>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
   waybar_nav.py switcher                      Appváltó panel nyitása / zárása
   waybar_nav.py quick-settings                Gyorsbeállítások központ nyitása / zárása
+  waybar_nav.py home-panel                    Otthon ablak nyitása / zárása
 """
 import json
 import os
@@ -54,16 +55,19 @@ def read_launcher_state(path=None):
                 "qs_open": bool(d.get("qs_open", False)),
                 "asking": bool(d.get("asking", False)),
                 "menu": bool(d.get("menu", True)),
+                "panel_open": bool(d.get("panel_open", False)),
             }
     except (OSError, ValueError):
         pass
-    return {"page": "home", "switcher_open": False, "qs_open": False, "asking": False, "menu": True}
+    return {"page": "home", "switcher_open": False, "qs_open": False, "asking": False, "menu": True,
+            "panel_open": False}
 
 
 def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, notify=True, asking=False,
-                         menu=False):
+                         menu=False, panel_open=False):
     """`asking`: egy bezárni kért app kérdezhet (az osk_proxy ilyenkor megnézi, a kérdésre koppintottak-e).
-    `menu`: a Kezdőlapon van mit bezárnia a Visszának (menü, panel, szóló időzítő); a szélhúzás fényéhez."""
+    `menu`: a Kezdőlapon van mit bezárnia a Visszának (menü, panel, szóló időzítő); a szélhúzás fényéhez.
+    `panel_open`: az Otthon ablak van kint."""
     p = path or state_path()
     d = {
         "page": str(page or "home"),
@@ -71,6 +75,7 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
         "qs_open": bool(qs_open),
         "asking": bool(asking),
         "menu": bool(menu),
+        "panel_open": bool(panel_open),
     }
     parent = os.path.dirname(p) or "."
     os.makedirs(parent, mode=0o700, exist_ok=True)
@@ -93,9 +98,30 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
 
 
 def overlay_open(path=None):
-    """Kint van-e a Gyorsbeállítások vagy az Appváltó (OVERLAY réteg az aktív app fölött)."""
+    """Kint van-e a Gyorsbeállítások, az Otthon ablak vagy az Appváltó (OVERLAY réteg az aktív app fölött)."""
     st = read_launcher_state(path)
-    return st["qs_open"] or st["switcher_open"]
+    return st["qs_open"] or st["panel_open"] or st["switcher_open"]
+
+
+def ha_button_path():
+    return os.path.join(os.path.dirname(state_path()), "ha-button.json")
+
+
+def write_ha_button(markup, path=None):
+    """Az Otthon gomb kész (Pango-jelölésű) szövege a sávnak; csak a saját figyelőjét ébreszti."""
+    p = path or ha_button_path()
+    os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+    pth_settings.atomic_write(p, json.dumps({"text": markup}, ensure_ascii=False) + "\n", mode=0o600)
+    if not os.environ.get("PTH_TEST_NO_SIGNAL"):
+        notify_watchers("ha")
+
+
+def read_ha_button(path=None):
+    try:
+        with open(path or ha_button_path(), encoding="utf-8") as f:
+            return str(json.load(f).get("text") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
 
 
 TOAST_TOUCH_S = 1.0
@@ -187,11 +213,11 @@ def app_x_wait(osk, now=None):
     return min(left, APP_X_RETURN_S) if 0.0 < left < APP_X_RETURN_S + 1.0 else 0.0
 
 
-def notify_watchers():
-    """Ébreszti a futó waybar_nav.py watch folyamatokat (azonnali UI frissítés)."""
+def notify_watchers(kind=""):
+    """Ébreszti a futó waybar_nav.py watch folyamatokat (azonnali UI frissítés); `kind`: csak az egyiket."""
     try:
         pth_settings.spawn_detached(
-            ["pkill", "-USR1", "-u", str(os.getuid()), "-f", r"waybar_nav\.py watch"],
+            ["pkill", "-USR1", "-u", str(os.getuid()), "-f", r"waybar_nav\.py watch" + (f" {kind}$" if kind else "")],
             start_new_session=False,
         )
     except OSError:
@@ -216,6 +242,8 @@ def module_payload(kind, launcher_state, windows, osk=None, now=None):
     if kind == "close":
         act = app_x_wait(osk, now) == 0.0 and pth_toplevels.has_visible_app_window(windows)
         return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
+    if kind == "ha":                       # üres szövegnél a waybar elrejti a gombot
+        return {"text": read_ha_button(), "tooltip": "Otthon", "class": "live"}
     raise ValueError(f"ismeretlen modul: {kind}")
 
 
@@ -239,7 +267,7 @@ def _wait_s(kind, idle_s):
 
 
 def cmd_watch(kind):
-    if kind not in ("home", "switcher", "kb", "close", "quick"):
+    if kind not in ("home", "switcher", "kb", "close", "quick", "ha"):
         print(f"Ismeretlen modul: {kind}", file=sys.stderr)
         return 64
 
@@ -307,7 +335,7 @@ def cmd_watch(kind):
 
     # A Kezdőlap, Appváltó, Billentyűzet és Gyorsbeállítások gombok csak egy állapotfájltól
     # függenek: azonnal megjelennek Wayland-kapcsolat nélkül is, és SIGUSR1-re frissülnek.
-    if kind in ("home", "switcher", "kb", "quick"):
+    if kind in ("home", "switcher", "kb", "quick", "ha"):
         return _watch_state_only()
 
     cli = pth_toplevels.WaylandToplevelClient()
@@ -376,6 +404,14 @@ def cmd_quick_settings():
     return _activate_launcher_action("quick-settings")
 
 
+def cmd_home_panel():
+    """Megnyitja / bezárja az Otthon ablakot. Érintésnél a launcher már a felengedéskor megtette."""
+    if not pth_bar_touch.tapped():
+        return 0
+    pth_event_log.log_event("bar", "click", "waybar", btn="ha")
+    return _activate_launcher_action("home-panel")
+
+
 def main(argv):
     if len(argv) >= 3 and argv[1] == "watch":
         return cmd_watch(argv[2])
@@ -383,7 +419,10 @@ def main(argv):
         return cmd_switcher()
     if len(argv) >= 2 and argv[1] == "quick-settings":
         return cmd_quick_settings()
-    print("Használat: waybar_nav.py watch <home|switcher|kb|close|quick> | switcher | quick-settings", file=sys.stderr)
+    if len(argv) >= 2 and argv[1] == "home-panel":
+        return cmd_home_panel()
+    print("Használat: waybar_nav.py watch <home|switcher|kb|close|quick|ha> | switcher | quick-settings | home-panel",
+          file=sys.stderr)
     return 64
 
 

@@ -409,6 +409,18 @@ class Row:
         set_class(self.widget, "has-sub", bool(text))
 
 
+def split_row(row, side):
+    """Koppintható sor, mellette saját gombokkal. A gomb nem lehet a sorgombon belül: a GTK-ban
+    a külső gomb elvinné a koppintását."""
+    line = Gtk.Box(css_classes=["ds-split"])
+    line.set_overflow(Gtk.Overflow.HIDDEN)        # a lemez kerek sarka a sorra is érvényes
+    row.widget.set_hexpand(True)
+    side.add_css_class("ds-side")
+    line.append(row.widget)
+    line.append(side)
+    return line
+
+
 def clear_box(box):
     c = box.get_first_child()
     while c is not None:

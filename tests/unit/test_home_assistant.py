@@ -61,15 +61,44 @@ class Address(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
-    def test_default_is_not_configured(self):
-        self.assertEqual(pth_settings.defaults()["home_assistant"], {"address": ""})
+    """Egyetlen közös cím van; a korábbi külön kapcsolati cím csak kulccsal együtt nyer."""
 
-    def test_merge(self):
-        base = pth_settings.defaults()
-        ok = pth_settings._merge(base, {"home_assistant": {"address": "http://ha.local:8123", "token": "x"}})
-        self.assertEqual(ok["home_assistant"], {"address": "http://ha.local:8123"})
-        bad = pth_settings._merge(base, {"home_assistant": {"address": "file:///etc/passwd"}})
-        self.assertEqual(bad["home_assistant"], {"address": ""})
+    def load(self, data, key=False):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "settings.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            if key:
+                store.save_token(fake.make_token(), pth_settings.ha_token_path(p))
+            return pth_settings.load(p)
+
+    def test_default(self):
+        cfg = pth_settings.defaults()
+        self.assertNotIn("home_assistant", cfg)
+        self.assertEqual(pth_settings.ha_url(cfg), "http://homeassistant.local:8123")
+        self.assertEqual(pth_settings.ha_url({}), pth_settings.DEFAULT_HA_URL)
+
+    def test_old_connection_address_wins_only_with_a_key(self):
+        old = {"home_assistant_url": "http://web.local:8123", "home_assistant": {"address": "http://ha.local:81"}}
+        for key, want in ((True, "http://ha.local:81"), (False, "http://web.local:8123")):
+            cfg = self.load(old, key)
+            self.assertEqual(pth_settings.ha_url(cfg), want)
+            self.assertNotIn("home_assistant", cfg)
+        for bad in ({"address": ""}, {"address": "file:///etc/passwd"}, "x"):
+            self.assertEqual(pth_settings.ha_url(self.load({**old, "home_assistant": bad}, True)),
+                             "http://web.local:8123")
+        self.assertEqual(pth_settings.ha_url(self.load({"home_assistant": {"address": ""}}, True)),
+                         pth_settings.DEFAULT_HA_URL)
+
+    def test_nothing_loads_without_a_key(self):
+        ns = _helpers.load_defs("ha_service.py", ["start_later", "address"], {
+            "pth_settings": mock.Mock(has_ha_token=lambda: False, ha_url=pth_settings.ha_url)})
+        with mock.patch.object(threading, "Thread") as th:
+            ns["start_later"](None, pth_settings.defaults())
+            th.assert_not_called()
+            ns["pth_settings"].has_ha_token = lambda: True
+            ns["start_later"](None, pth_settings.defaults())
+            th.assert_called_once()
 
 
 class Token(unittest.TestCase):
@@ -208,13 +237,12 @@ class Texts(unittest.TestCase):
         ns = _helpers.load_defs("settings_ha.py", ["REASONS", "status_text", "short_status"])
         text, short = ns["status_text"], ns["short_status"]
         off, on = {"status": "off"}, {"status": "connected", "counts": {"rooms": 7, "devices": 34}}
-        self.assertEqual(text(on, "x", True), "Kapcsolódva, 7 szoba, 34 eszköz")
-        self.assertEqual(text(off, "x", False), "Még nincs kulcs")
-        self.assertIn("Nincs beállítva", text(off, "", False))
+        self.assertEqual(text(on, True), "Kapcsolódva, 7 szoba, 34 eszköz")
+        self.assertEqual(text(off, False), "Még nincs kulcs: illeszd be a Home Assistantból")
         for reason, part in (("name", "Rossz cím"), ("not_ha", "Rossz cím"), ("auth", "Rossz kulcs"),
                              ("unreachable", "Nem elérhető"), ("ismeretlen", "Megszakadt")):
-            self.assertIn(part, text({"status": "disconnected", "reason": reason}, "x", True))
-        self.assertEqual([short(off, ""), short({"status": "auth_failed"}, "x")], ["Nincs beállítva", "Rossz kulcs"])
+            self.assertIn(part, text({"status": "disconnected", "reason": reason}, True))
+        self.assertEqual([short(off), short({"status": "auth_failed"})], ["Nincs kulcs", "Rossz kulcs"])
 
 
 class Favorites(unittest.TestCase):
@@ -341,6 +369,18 @@ class Live(unittest.TestCase):
         self.ha.act("x", "toggle")
         self.assertEqual((self.snap["status"], threading.active_count()), ("off", before))
         self.assertEqual(self.srv.connects, 0)
+
+    def test_all_lights_off(self):
+        self.connect()
+        lit = {e for e, st in self.srv.house.states.items() if e.startswith("light.") and st["state"] == "on"}
+        self.ha.lights_off()
+        self.assertTrue(wait_for(lambda: self.snap["summary"]["lights_on"] == 0))
+        off = [c for c in self.srv.calls if c[:2] == ("light", "turn_off")]
+        self.assertTrue(off)
+        self.assertLessEqual({c[2] for c in off}, lit)
+        self.assertEqual({c[0] for c in self.srv.calls}, {"light"})
+        self.ha.stop(5)
+        self.assertEqual(store.Prefs(self.ha.prefs_file).usage, {})     # nem számít használatnak
 
     def test_sync_and_favorites(self):
         self.connect()

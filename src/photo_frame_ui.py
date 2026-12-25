@@ -554,6 +554,7 @@ class PhotoFrame:
             "clean_lock": page == "clean" or (clean is not None and clean.poll() is None),
             "power_menu": app.power_menu.visible,
             "question": page == "ask" or pth_ds.any_modal_open(),
+            "home_panel": app.home_panel_open(),
             "alarm": bool(app.alarm_on),
             "launching": any(c is not None and c.is_active()
                              for c in (getattr(app, "android_splash", None),

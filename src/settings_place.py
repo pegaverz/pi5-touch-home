@@ -211,8 +211,7 @@ class PlaceCategory:
         self.e_name.set_text(name)
         self.e_lat.set_text(_coord(lat))
         self.e_lon.set_text(_coord(lon))
-        ha = (self.m.SETTINGS.get("home_assistant_url") or locate.DEFAULT_HA).rstrip("/")
-        self.ask_ha.set_subtitle(f"Az otthon helye innen: {ha}")
+        self.ask_ha.set_subtitle(f"Az otthon helye innen: {pth_settings.ha_url(self.m.SETTINGS)}")
         self.place_page.set_status(f"Most: {name}")
 
     def _save_location(self, name, lat, lon, msg, manual=False):
@@ -248,7 +247,7 @@ class PlaceCategory:
         self._asking = True
         self.ask_ha_btn.set_sensitive(False)
         self.place_page.set_busy(True, "Lekérdezés: Home Assistant…")
-        url = self.m.SETTINGS.get("home_assistant_url") or locate.DEFAULT_HA
+        url = pth_settings.ha_url(self.m.SETTINGS)
 
         def done(res):
             self._asking = False

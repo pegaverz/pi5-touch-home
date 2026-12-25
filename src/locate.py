@@ -12,6 +12,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import settings as pth_settings
+
 COMMON_CITIES = [
     ("Budapest", 47.4979, 19.0402),
     ("Debrecen", 47.5316, 21.6273),
@@ -58,7 +60,7 @@ IP_SERVICES = (
 )
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 USER_AGENT = "pi5-touch-home"
-DEFAULT_HA = "http://homeassistant.local:8123"
+DEFAULT_HA = pth_settings.DEFAULT_HA_URL
 
 
 def tz_label(tz):

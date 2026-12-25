@@ -402,7 +402,7 @@ def _icon_source_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 
-def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close=None):
+def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close=None, ha=None):
     """Legenerálja a téma-, szín- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
 
     Visszaadja, hogy változott-e bármelyik fájl.
@@ -418,6 +418,8 @@ def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close
         nav_align = def_align
     if bar_close is None:
         bar_close = pth_design.bar_close_on(pth_settings.load() if pth_settings is not None else {})
+    if ha is None:
+        ha = pth_settings is not None and pth_settings.has_ha_token()
     dst = os.path.join(CFG_DIR, "waybar")
     icons_dst = os.path.join(dst, "icons")
     os.makedirs(icons_dst, exist_ok=True)
@@ -425,7 +427,8 @@ def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close
     icon_px = max(1, int(pth_design.SIZE["wb_icon"] * pth_design.dp_factor(s) + 0.5))
     changed = False
     app_dir = os.environ.get("PTH_APP_DIR", "/opt/pi5-touch-home")
-    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir, bar_close=bar_close),
+    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir, bar_close=bar_close,
+                                                   ha=ha),
                       ensure_ascii=False, indent=2) + "\n"
     changed |= write(os.path.join(dst, "config.jsonc"), conf)
     for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name, accent):
@@ -601,14 +604,14 @@ def sync_osk(size=None, accent=None):
     return changed
 
 
-def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True, bar_close=None):
+def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True, bar_close=None, ha=None):
     """Téma-, szín- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
     st = state()
     cur = current()
     w, _h = _active_dims(st, cur=cur)
     s = ui_scale(w, st["scale_factor"])
     changed = False
-    if sync_waybar_style(s, theme_name=theme_name, accent=accent, nav_align=nav_align, bar_close=bar_close):
+    if sync_waybar_style(s, theme_name=theme_name, accent=accent, nav_align=nav_align, bar_close=bar_close, ha=ha):
         if reload_bar:
             reload_waybar()
         changed = True

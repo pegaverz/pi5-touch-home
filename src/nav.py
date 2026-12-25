@@ -319,10 +319,10 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
         try:
             lst = pth_waybar_nav.read_launcher_state()
-            if lst.get("qs_open") or lst.get("switcher_open"):
+            if lst.get("qs_open") or lst.get("panel_open") or lst.get("switcher_open"):
                 if pth_waybar_nav._activate_launcher_action(back_action) == 0:
                     return 0
-                if lst.get("qs_open") and pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
+                if not lst.get("switcher_open") and pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
                     return 0
         except OSError:
             pass

@@ -43,7 +43,7 @@ _SHAPE = ("friendly_name", "device_class", "entity_id")
 
 EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": {},
          "favorites": [], "starred": [], "summary": {
-             "lights_on": 0, "lights_total": 0, "rooms": {}, "open": [], "alarms": []},
+             "lights_on": 0, "lights_total": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
          "catalog": {"rooms": [], "hidden": []}, "counts": {"rooms": 0, "devices": 0}}
 
 
@@ -547,6 +547,18 @@ class _Core:
         lv[2] = self.loop.call_at(lv[0] + LEVEL_GAP_S, self._send_level, t, eid)
         self._expect(eid, plan[3])
 
+    def lights_off(self):
+        """A ház minden látható, égő lámpája le; ez nem számít az eszközök használatának."""
+        for t in self.layout.visible():
+            for e in (t.main, *t.extras):
+                st = self.get(e.id)
+                if e.domain != "light" or t.duplicate or (st or {}).get("state") != "on":
+                    continue
+                if self.status != "connected":
+                    self._failed(t, "offline")
+                    return
+                self._send(t, e.id, model.plan(e.id, st, "off"))
+
     def _send_level(self, t, eid):
         lv = self._levels[eid]
         plan, lv[0], lv[1], lv[2] = lv[1], self.loop.time(), None, None
@@ -728,6 +740,9 @@ class HomeAssistant:
     def act(self, key, action, value=None, entity_id=None):
         """toggle | on | off | stop | level (érték: a csempe `level` mezőjének egységében)."""
         self._post("act", key, action, value, entity_id)
+
+    def lights_off(self):
+        self._post("lights_off")
 
     def set_favorite(self, key, on):
         self._post("set_favorite", key, bool(on))

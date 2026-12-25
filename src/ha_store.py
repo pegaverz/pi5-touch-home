@@ -53,7 +53,7 @@ def config_dir():
 
 
 def token_path():
-    return os.path.join(config_dir(), "ha-token.json")
+    return pth_settings.ha_token_path()
 
 
 def prefs_path():

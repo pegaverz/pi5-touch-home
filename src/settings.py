@@ -110,6 +110,9 @@ DEFAULT_TILES = [
 ]
 
 
+DEFAULT_HA_URL = "http://homeassistant.local:8123"
+
+
 def settings_path(path=None):
     if path:
         return os.path.expanduser(path)
@@ -117,6 +120,21 @@ def settings_path(path=None):
     if env:
         return os.path.expanduser(env)
     return os.path.expanduser("~/.config/pi5-touch-home/settings.json")
+
+
+def ha_token_path(path=None):
+    """A Home Assistant kulcsának helye (a tartalmát csak a ha_store.py olvassa)."""
+    return os.path.join(os.path.dirname(settings_path(path)), "ha-token.json")
+
+
+def has_ha_token(path=None):
+    """Van-e mentett kulcs: enélkül se kapcsolat, se gomb a sávon."""
+    return os.path.isfile(ha_token_path(path))
+
+
+def ha_url(cfg):
+    """A Home Assistant egyetlen közös címe."""
+    return str((cfg or {}).get("home_assistant_url") or DEFAULT_HA_URL).rstrip("/")
 
 
 def detect_power_supply(fw_path=None):
@@ -141,10 +159,7 @@ def defaults(fw_path=None):
             "lon": 19.0402,
         },
         "timezone": "Europe/Budapest",
-        "home_assistant_url": "http://homeassistant.local:8123",
-        "home_assistant": {
-            "address": "",            # az eszközök kapcsolata; a kulcs külön fájlban (ha_store.py)
-        },
+        "home_assistant_url": DEFAULT_HA_URL,   # az Otthon csempe és az eszközök közös címe
         "power_supply": detect_power_supply(fw_path),
         "audio": {
             "keyclick_enabled": True,
@@ -237,9 +252,6 @@ def _merge(base, data):
     ha = data.get("home_assistant_url")
     if isinstance(ha, str) and ha.strip():
         out["home_assistant_url"] = ha.strip().rstrip("/")
-    ha_api = data.get("home_assistant")
-    if isinstance(ha_api, dict) and safe_url(ha_api.get("address")):
-        out["home_assistant"]["address"] = ha_api["address"]
     psu = data.get("power_supply")
     if psu in ("official", "non_official"):
         out["power_supply"] = psu
@@ -367,7 +379,12 @@ def load(path=None, fw_path=None):
         sys.stderr.write(f"pi5-touch-home: sérült beállítófájl, alapértékek ({LOAD_ERROR})\n")
         return base
     LOAD_ERROR = None
-    return _merge(base, data)
+    out = _merge(base, data)
+    # A korábbi, külön kapcsolati cím: ha kulcs is van hozzá, az a működő, ezért az lett a közös
+    old = data.get("home_assistant") if isinstance(data, dict) else None
+    if isinstance(old, dict) and safe_url(old.get("address")) and has_ha_token(p):
+        out["home_assistant_url"] = old["address"].rstrip("/")
+    return out
 
 
 def _keep_broken(p):
@@ -471,8 +488,7 @@ def tile_keybind_key(index):
 
 
 def resolve_tile_url(tile, cfg):
-    ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
-    url = str(tile.get("url") or "").replace("{home_assistant_url}", ha)
+    url = str(tile.get("url") or "").replace("{home_assistant_url}", ha_url(cfg))
     return url
 
 
@@ -563,7 +579,7 @@ def webapp_entries(cfg):
     """Engedélyezett webapp csempék adatai a dokk-ikonokhoz és .desktop fájlokhoz.
     Érvénytelen URL-ű csempe kimarad (a beállításokban megmarad, csak jelezzük)."""
     res = []
-    ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
+    ha = ha_url(cfg)
     for t in cfg.get("tiles", []):
         if not t.get("enabled", True) or t.get("type") != "webapp":
             continue

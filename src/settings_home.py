@@ -3,8 +3,8 @@
 
 Csempék: a kezdőlap sorrendjében, soronként ↑ / ↓ a sorrendhez, koppintásra a csempe
 szerkesztője nyílik a jobb panelen (típus, név, felirat, cím / program / Android app,
-törlés két koppintással). „Új csempe” a lista alján. Home Assistant címe. A hely,
-napkelte és időzóna a Hely és idő kategóriába került (onnan érhető el).
+törlés két koppintással). „Új csempe” a lista alján. A Home Assistant címe a Szolgáltatások,
+a hely, napkelte és időzóna a Hely és idő kategóriában van (innen egy-egy sor vezet oda).
 A mentés és a root csempeszinkron a tiles.TilesManager sorosított mentésén megy át.
 """
 import os
@@ -57,17 +57,9 @@ class HomeCategory:
         self.tiles_plate = page.section("Csempék")
         self.tiles_note = page.note("")
         plate = page.section("Home Assistant")
-        self.ha_entry = ds.entry("http://homeassistant.local:8123",
-                                 purpose=Gtk.InputPurpose.URL)
-        self.ha_entry.connect("activate", lambda *_: self._ha_save())
-        cell = ds.entry_cell("A Home Assistant címe", self.ha_entry,
-                             "A Home Assistant csempék ezt a címet nyitják meg")
-        acts = Gtk.Box(spacing=ds.dp(8), halign=Gtk.Align.START)
-        acts.append(ds.button("Mentés", self._ha_save, kind="primary"))
-        cell.append(acts)
-        plate.append(cell)
-        ds.tap_only_entry(self.ha_entry, on_tap_osk=self._osk)
-        page.watch_entry(self.ha_entry)
+        self.ha_row = ds.nav_row("A Home Assistant címe", "A Szolgáltatások kategóriában", value="…",
+                                 on_tap=lambda: self.f.open("szolgaltatasok/ha", animate=True))
+        plate.append(self.ha_row.widget)
         plate = page.section("Hely és idő")
         self.loc_row = ds.nav_row("Hely, napkelte és időzóna", "A Hely és idő kategóriában",
                                   value="…", on_tap=lambda: self.f.select("hely_ido"))
@@ -75,9 +67,8 @@ class HomeCategory:
         return page.widget
 
     def on_show(self):
-        ds.disarm_entry(self.ha_entry)
         self.refresh_list(force=True)
-        self.ha_entry.set_text(self.m.SETTINGS.get("home_assistant_url", ""))
+        self.ha_row.set_value(pth_settings.ha_url(self.m.SETTINGS).partition("://")[2])
         loc = (self.m.SETTINGS.get("location") or {}).get("name", "Budapest")
         self.loc_row.set_value(loc)
 
@@ -120,9 +111,8 @@ class HomeCategory:
                 b.add_css_class("is-square")
                 b.set_sensitive(ok_)
                 arrows.append(b)
-            row = ds.Row(t.get("name", "?"), sub, on_tap=lambda i=idx: self.open_edit(i),
-                         trailing=arrows, chevron=True)
-            self.tiles_plate.append(row.widget)
+            row = ds.Row(t.get("name", "?"), sub, on_tap=lambda i=idx: self.open_edit(i), chevron=True)
+            self.tiles_plate.append(ds.split_row(row, arrows))
         add = ds.nav_row("Új csempe", "Weboldal, telepített program vagy Android app",
                          on_tap=lambda: self.open_edit(None))
         add.widget.set_sensitive(n < pth_settings.MAX_TILES)
@@ -147,42 +137,6 @@ class HomeCategory:
         if 0 <= a < len(tiles) and 0 <= b < len(tiles):
             tiles[a], tiles[b] = tiles[b], tiles[a]
             self._save("Sorrend mentve")
-
-    # ------------------------------------------------------------------ Home Assistant
-    def _ha_save(self):
-        import urllib.parse
-        raw = self.ha_entry.get_text().strip()
-        if not raw:
-            self.page.set_status("Adj meg egy címet (pl. http://homeassistant.local:8123)")
-            return
-        if "://" in raw:
-            url = raw.rstrip("/")
-            if url.lower() in ("http:", "https:") or url.lower().endswith("://"):
-                self.page.set_status("Érvénytelen webcím: hiányzik a szervernév (pl. http://homeassistant.local:8123)")
-                return
-        elif raw.lower().rstrip("/") in ("http:", "https:"):
-            self.page.set_status("Érvénytelen webcím: hiányzik a szervernév (pl. http://homeassistant.local:8123)")
-            return
-        else:
-            url = "http://" + raw.rstrip("/")
-        if not pth_settings.safe_url(url):
-            self.page.set_status("Érvénytelen webcím (pl. http://homeassistant.local:8123)")
-            return
-        try:
-            parsed = urllib.parse.urlparse(url)
-            if not parsed.hostname:
-                self.page.set_status("Érvénytelen webcím: hiányzik a szervernév")
-                return
-            _ = parsed.port  # érvénytelen portszám ValueError-t dob
-        except ValueError:
-            self.page.set_status("Érvénytelen portszám a Home Assistant címben")
-            return
-        self._osk(False)
-        self.m.SETTINGS["home_assistant_url"] = url
-        pth_settings.save(self.m.SETTINGS)
-        self.ha_entry.set_text(url)
-        self.app.reload_tiles()
-        self.page.set_status(f"Home Assistant címe mentve: {url}")
 
     # ------------------------------------------------------------------ szerkesztő
     def _build_edit(self):

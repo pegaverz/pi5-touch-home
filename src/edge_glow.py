@@ -93,7 +93,7 @@ def light_kind(nav, windows, osk_open=False, blocked=False):
     `windows`: az ablaklista, None: nem tudni (akkor zöld); `blocked`: képkeret vagy takarítási zár."""
     if blocked or nav.get("page") == "clean":
         return None
-    if osk_open or nav.get("qs_open") or nav.get("switcher_open") or windows is None:
+    if osk_open or nav.get("qs_open") or nav.get("panel_open") or nav.get("switcher_open") or windows is None:
         return "go"
     win = pth_toplevels.active_window(windows)
     if win is not None and win.get("fullscreen"):

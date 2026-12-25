@@ -87,6 +87,17 @@ SIZE = {
     "wb_btn_h": 52,           # alsó sáv gomb vizuális magassága (68×52 dp)
     "wb_btn_min_w": 68,       # alsó sáv gomb minimális szélessége (≥ 56 dp érintési cél)
     "wb_icon": 28,            # alsó sáv nagy saját vonalas ikonméret
+    "wb_ha_w": 236,           # az Otthon gomb rögzített teljes szélessége a sávon
+    "wb_ha_icon": 32,         # az Otthon gomb ikonja
+    "wb_ha_pad": 12,          # az Otthon gomb belső margója (bal szél → ikon, szöveg → jobb szél)
+    "wb_ha_text": 56,         # az Otthon gomb bal széle → szöveg
+    "hp_w": 1056,             # Otthon ablak: a panel legnagyobb mérete
+    "hp_h": 584,
+    "hp_gap": 12,             # a panel és a képernyő széle, illetve a sáv közti hely
+    "hp_rail": 236,           # a szobák sávja
+    "hp_tile_h": 112,
+    "hp_tile_gap": 12,
+    "hp_tile_icon": 30,
     "switcher_w": 500,        # ideiglenes Appváltó panel szélessége
     "switcher_row_h": 68,     # Appváltó ablak-sor magassága
     "switcher_icon": 40,      # Appváltó sor ikon-keret mérete
@@ -325,6 +336,21 @@ def palette(name, accent=None):
         "wb_active_fg": wb_active_fg,
         "wb_active_border": day if light else night,
         "wb_active_press": mix(wb_active_bg, fg, 0.08 if light else 0.10),
+        "wb_live": mix(fg, wb_bg, 0.26),
+        "wb_warn": "#8a4a00" if light else "#f0b44c",
+        # Otthon ablak (home_panel.py): a jóváhagyott minta színei a palettához igazítva
+        "hp_sheet": mix(sheet, rail, 0.12) if light else sheet,
+        "hp_rail": mix(sheet, rail, 0.60) if light else mix(sheet, rail, 0.55),
+        "hp_sel": "#f3f6f8" if light else mix(plate, fg, 0.08),
+        "hp_tile": mix(rail, plate, 0.12) if light else plate,
+        "hp_tile_press": mix(mix(rail, plate, 0.12) if light else plate, fg, 0.10),
+        "hp_dim": "#434f5a" if light else "#a3b0bc",
+        "hp_on": "#ffffff" if light else "#f2f5f7",
+        "hp_on_press": "#e8edf1" if light else "#d9dfe4",
+        "hp_on_fg": "#0d131a",
+        "hp_on_dim": "#4d5a66",
+        "hp_warn": "#f0b44c",
+        "hp_warn_fg": "#23170a",
         "wb_close_bg": mix(wb_bg, fg, 0.06 if light else 0.07),
         "wb_close_fg": mix(fg, wb_bg, 0.14 if light else 0.16),
         "wb_close_press": mix(wb_bg, fg, 0.14),
@@ -536,8 +562,9 @@ STATIC = """
 .ds .ds-line.is-first .ds-row { border-top-right-radius: 10px; }
 .ds .ds-line.is-last .ds-star { border-bottom-left-radius: 10px; }
 .ds .ds-line.is-last .ds-row { border-bottom-right-radius: 10px; }
-.ds .ds-line .ds-row { padding-left: 4px; }
-.ds .ds-star { min-width: 64px; }
+.ds .ds-line .ds-row { padding-left: 16px; }
+.ds .ds-star { min-width: 56px; }
+.ds .ds-side { padding: 0 20px 0 4px; }
 .ds .ds-foot { padding: 12px 36px 14px 36px; border-top: 1px solid transparent; }
 .ds .ds-row { min-height: 56px; padding: 6px 20px; }
 .ds .ds-row.has-sub { min-height: 68px; }
@@ -732,6 +759,27 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-panel.is-compact .ds-qs-media { min-height: 48px; padding: 3px 12px 3px 14px; }
 .ds .ds-qs-mbtn { min-width: 48px; min-height: 48px; border-radius: 10px; padding: 0; }
 
+window.ds-hp-win,
+window.ds-hp-win.ds.ds-light,
+window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
+.ds .ds-hp-rail { padding: 16px 10px 12px 10px; }
+.ds .ds-hp-head { min-height: 50px; }
+.ds .ds-hp-room { min-height: 60px; padding: 0 12px; margin-bottom: 2px; border-radius: 10px; }
+.ds .ds-hp-room-name { font-size: 18px; font-weight: 600; }
+.ds .ds-hp-room-sub { font-size: 14px; font-weight: 500; }
+.ds .ds-hp-off { min-height: 50px; margin-top: 8px; border-radius: 8px; border: 1px solid transparent; }
+.ds .ds-hp-off label { font-size: 16px; font-weight: 600; }
+.ds .ds-hp-body { padding: 14px 20px 0 20px; }
+.ds .ds-hp-top { min-height: 48px; margin-bottom: 12px; }
+.ds .ds-hp-sum { font-size: 17px; font-weight: 600; }
+.ds .ds-hp-x { min-width: 48px; min-height: 48px; border-radius: 8px; }
+.ds .ds-hp-grid { margin-bottom: 20px; }
+.ds .ds-hp-tile { padding: 14px 16px 12px 16px; border-radius: 14px; }
+.ds .ds-hp-name { font-size: 18px; font-weight: 600; }
+.ds .ds-hp-state { font-size: 15px; font-weight: 500; }
+.ds .ds-hp-tile.is-sensor .ds-hp-name { font-size: 15px; font-weight: 500; }
+.ds .ds-hp-tile.is-sensor .ds-hp-state { font-size: 18px; font-weight: 600; }
+
 window.ds-toast-win,
 window.ds-toast-win.ds.ds-light,
 window.ds-toast-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
@@ -857,7 +905,7 @@ COLORS = """
 {T} .ds-dim, {T} .ds-row-sub, {T} .ds-status, {T} .ds-note, {T} .ds-section,
 {T} .ds-chev {{ color: {dim}; }}
 {T} .ds-plate, {T} .ds-plate-scroll {{ background: {sheet}; }}
-{T} .ds-row, {T} .ds-cell, {T} .ds-star {{ background: {plate}; }}
+{T} .ds-row, {T} .ds-cell, {T} .ds-star, {T} .ds-side {{ background: {plate}; }}
 {T} button.ds-row:active, {T} button.ds-star:active {{ background: {plate_press}; }}
 {T} .ds-foot {{ background: {plate}; border-top-color: {seg_off}; }}
 {T} .ds-btn {{ background: {fill}; color: {fg}; }}
@@ -990,6 +1038,23 @@ COLORS = """
 {T} .ds-qs-mbtn:active {{ background: {fill_press}; }}
 {T} .ds-qs-mbtn.is-play {{ background: {accent}; color: {accent_fg}; }}
 {T} .ds-qs-mbtn.is-play:active {{ background: {accent_press}; }}
+{T} .ds-hp-panel {{ background: {hp_sheet}; color: {fg}; }}
+{T} .ds-hp-rail {{ background: {hp_rail}; }}
+{T} .ds-hp-room, {T} .ds-hp-off, {T} .ds-hp-x {{ background: transparent; color: {fg}; }}
+{T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-room.is-open {{ background: {hp_sel}; }}
+{T} .ds-hp-off {{ background: {hp_tile}; border-color: {hp_sel}; }}
+{T} .ds-hp-off:active {{ background: {hp_tile_press}; }}
+{T} .ds-hp-room-sub {{ color: {hp_dim}; }}
+{T} .ds-hp-tile {{ background: {hp_tile}; color: {fg}; }}
+{T} .ds-hp-tile:active {{ background: {hp_tile_press}; }}
+{T} .ds-hp-tile .ds-hp-state, {T} .ds-hp-tile.is-sensor .ds-hp-name {{ color: {hp_dim}; }}
+{T} .ds-hp-tile.is-sensor .ds-hp-state {{ color: {fg}; }}
+{T} .ds-hp-tile.is-on {{ background: {hp_on}; color: {hp_on_fg}; }}
+{T} .ds-hp-tile.is-on:active {{ background: {hp_on_press}; }}
+{T} .ds-hp-tile.is-on .ds-hp-name {{ color: {hp_on_fg}; }}
+{T} .ds-hp-tile.is-on .ds-hp-state {{ color: {hp_on_dim}; }}
+{T} .ds-hp-tile.is-warn {{ background: {hp_warn}; color: {hp_warn_fg}; }}
+{T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {hp_warn_fg}; }}
 {T} .ds-toast-pill {{ background: {modal_bg}; border-color: {modal_border}; color: {fg}; }}
 {T} .ds-toast-lbl {{ color: {fg}; }}
 {T} .ds-splash-bg {{ background: {sheet}; color: {fg}; }}
@@ -1064,6 +1129,7 @@ window:not(.no-anim) .ds .ds-home-pill,
 window:not(.no-anim) .ds .ds-home-tbtn,
 window:not(.no-anim) .ds .ds-home-tact,
 window:not(.no-anim) .ds .ds-qs-tile,
+window.ds.ds-hp-win:not(.no-anim) .ds-hp-tile,
 window:not(.no-anim) .ds .ds-qs-mbtn,
 window:not(.no-anim) .ds .ds-choice-opt,
 window:not(.no-anim) .ds .ds-switcher-close,
@@ -1087,6 +1153,7 @@ window:not(.no-anim) .ds .ds-home-pill:active,
 window:not(.no-anim) .ds .ds-home-tbtn:active,
 window:not(.no-anim) .ds .ds-home-tact:active,
 window:not(.no-anim) .ds .ds-qs-tile:active,
+window.ds.ds-hp-win:not(.no-anim) .ds-hp-tile:active,
 window:not(.no-anim) .ds .ds-qs-mbtn:active,
 window:not(.no-anim) .ds .ds-choice-opt:active,
 window:not(.no-anim) .ds .ds-switcher-close:active,
@@ -1312,6 +1379,20 @@ tooltip label {{
     font-weight: 600;
     padding: {tip_pad_y}px {tip_pad_x}px;
 }}
+#custom-ha {{
+    min-height: {btn_h}px;
+    min-width: {ha_min_w}px;
+    margin: {margin_y}px {margin_x}px;
+    padding: 0 {ha_pad}px 0 {ha_text}px;
+    border-radius: {rad_px}px;
+    border: {border_px}px solid transparent;
+    color: {wb_fg};
+    background-color: transparent;
+    background-repeat: no-repeat;
+    background-position: {ha_icon_x}px center;
+    background-size: {ha_icon}px {ha_icon}px;
+    background-image: url("{icon_dir}/nav_ha.svg");
+}}
 #custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-close, #custom-quick {{
     min-height: {btn_h}px;
     min-width: {btn_min_w}px;
@@ -1349,7 +1430,8 @@ tooltip label {{
     background-image: url("{icon_dir}/nav_quick.svg");
 }}
 {edge_rules}
-#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover {{
+#custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover,
+#custom-ha:hover {{
     background-color: {wb_press};
 }}
 #custom-close:hover, #custom-kb.open:hover {{
@@ -1381,11 +1463,16 @@ def waybar_icon_specs(theme_name, accent=None):
         ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
         ("nav_quick.svg", "nav_quick", pal["wb_fg"]),
         ("nav_quick_active.svg", "nav_quick", pal["wb_active_fg"]),
+        ("nav_ha.svg", "nav_ha", pal["wb_fg"]),
     )
 
 
-def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home", bar_close=False):
-    """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel."""
+BAR_HA = "custom/ha"          # az Otthon gomb: szélesebb a többinél, élő szöveggel
+
+
+def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home", bar_close=False, ha=False):
+    """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel. `ha`: az Otthon gomb is
+    kint van: középső navigációnál a bal szélen, különben a szabad középen, így a többi gomb nem mozdul."""
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
     nav_mods = ["custom/back", "custom/home", "custom/switcher"]
     if align == "center":
@@ -1396,6 +1483,8 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
         m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/kb", "custom/quick"]
     if not bar_close:
         m_left, m_right = ([m for m in mods if m != "custom/close"] for mods in (m_left, m_right))
+    if ha:
+        (m_left if align == "center" else m_center).append(BAR_HA)
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
     bar_h = dp(SIZE["wb_height"], ui_scale)
     return {
@@ -1450,44 +1539,74 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "tooltip": False,
             "on-click": f"python3 {app_dir}/waybar_nav.py quick-settings",
         },
+        BAR_HA: {
+            "exec": f"trap '' USR1; exec python3 {app_dir}/waybar_nav.py watch ha",
+            "return-type": "json",
+            "format": "{}",
+            "align": 0,
+            "justify": "left",
+            "restart-interval": 1,
+            "tooltip": False,
+            "on-click": f"python3 {app_dir}/waybar_nav.py home-panel",
+        },
     }
 
 
-def _bar_groups(width, ui_scale, nav_align, bar_close):
-    """A sáv gombcsoportjai: `([(gombok, bal szél), …], egy gomb szélessége, a csoport körüli keskeny rés)`.
-    A méretek a `build_waybar_css` szerint."""
+def _bar_groups(width, ui_scale, nav_align, bar_close, ha=False):
+    """A sáv gombcsoportjai: `([[(gomb, bal, jobb), …], …], a csoport körüli keskeny rés)`; a gombok közti rés
+    fele-fele a szomszédoké. A méretek a `build_waybar_css` szerint."""
     f = dp_factor(ui_scale)
-    edge, gap, btn, border = (max(1, int(v * f + 0.5)) for v in (12, 4, SIZE["wb_btn_min_w"], 1))
-    step = btn + 2 * border + 2 * gap
-    conf = build_waybar_config(ui_scale, nav_align, bar_close=bar_close)
-    left, center, right = (conf[f"modules-{k}"] for k in ("left", "center", "right"))
-    groups = ((left, edge - gap), (center, (width - len(center) * step) / 2),
-              (right, width - edge + gap - len(right) * step))
-    return [g for g in groups if g[0]], step, edge
+    edge, gap, btn, border, ha_w = (max(1, int(v * f + 0.5)) for v in (
+        12, 4, SIZE["wb_btn_min_w"], 1, SIZE["wb_ha_w"]))
+    conf = build_waybar_config(ui_scale, nav_align, bar_close=bar_close, ha=ha)
+    groups = []
+    for side in ("left", "center", "right"):
+        mods = conf[f"modules-{side}"]
+        sizes = [(ha_w if m == BAR_HA else btn + 2 * border) + 2 * gap for m in mods]
+        total = sum(sizes)
+        x = {"left": edge - gap, "center": (width - total) / 2, "right": width - edge + gap - total}[side]
+        cells = []
+        for m, w in zip(mods, sizes, strict=True):
+            cells.append((m, x, x + w))
+            x += w
+        if cells:
+            groups.append(cells)
+    return groups, edge
 
 
-def bar_button_at(x, width, ui_scale, nav_align="left", bar_close=False):
+def bar_button_at(x, width, ui_scale, nav_align="left", bar_close=False, ha=False):
     """Melyik gombé a sáv `x` képpontja (pl. `custom/home`), vagy None az üres részen. A gombok közti keskeny
     rés a szomszéd gombé."""
-    groups, step, edge = _bar_groups(width, ui_scale, nav_align, bar_close)
-    for mods, x0 in groups:
-        if x0 - edge <= x < x0 + len(mods) * step + edge:
-            return mods[min(len(mods) - 1, max(0, int((x - x0) // step)))]
+    groups, edge = _bar_groups(width, ui_scale, nav_align, bar_close, ha)
+    for cells in groups:
+        if cells[0][1] - edge <= x < cells[-1][2] + edge:
+            return next((m for m, _a, b in cells if x < b), cells[-1][0])
     return None
 
 
-def bar_gaps(width, ui_scale, nav_align="left", bar_close=False):
+def bar_gaps(width, ui_scale, nav_align="left", bar_close=False, ha=False):
     """A sáv üres részei: `[(bal, jobb), …]` képpontban; pontosan ott, ahol a `bar_button_at` None."""
-    groups, step, edge = _bar_groups(width, ui_scale, nav_align, bar_close)
+    groups, edge = _bar_groups(width, ui_scale, nav_align, bar_close, ha)
     out, pos = [], 0
-    for mods, x0 in groups:
-        left = math.ceil(x0 - edge)
+    for cells in groups:
+        left = math.ceil(cells[0][1] - edge)
         if left > pos:
             out.append((pos, left))
-        pos = math.ceil(x0 + len(mods) * step + edge)
+        pos = math.ceil(cells[-1][2] + edge)
     if pos < width:
         out.append((pos, int(width)))
     return out
+
+
+def ha_button_rect(width, height, ui_scale, nav_align="left"):
+    """Az Otthon gomb téglalapja a képernyőn (x, y, szélesség, magasság): innen nő ki az ablaka."""
+    f = dp_factor(ui_scale)
+    gap = max(1, int(4 * f + 0.5))
+    x = next(a for cells in _bar_groups(width, ui_scale, nav_align, False, True)[0]
+             for m, a, _b in cells if m == BAR_HA) + gap
+    bar_h, w, h = (dp(SIZE[k], ui_scale) for k in ("wb_height", "wb_ha_w", "wb_btn_h"))
+    border = max(1, int(f + 0.5))         # a sáv felső vonala
+    return int(x), height - bar_h + border + max(0, (bar_h - border - h) // 2), w, h
 
 
 def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons", nav_align="left"):
@@ -1514,7 +1633,10 @@ def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons",
             f"#custom-switcher {{ margin-right: {edge_x}px; }}"
         )
     elif align == "center":
-        edge_rules = f"#custom-quick {{ margin-right: {edge_x}px; }}"
+        edge_rules = (
+            f"#custom-ha {{ margin-left: {edge_x}px; }}\n"
+            f"#custom-quick {{ margin-right: {edge_x}px; }}"
+        )
     else:
         edge_rules = (
             f"#custom-back {{ margin-left: {edge_x}px; }}\n"
@@ -1532,6 +1654,12 @@ def build_waybar_css(ui_scale, theme_name="dark", accent=None, icon_dir="icons",
         margin_x=sc(4),
         rad_px=sc(RADIUS["wb_btn"]),
         icon_px=icon_px,
+        # A teljes szélesség rögzített: a szöveget a home_panel.py vágja méretre
+        ha_min_w=sc(SIZE["wb_ha_w"]) - sc(SIZE["wb_ha_pad"]) - sc(SIZE["wb_ha_text"]),
+        ha_pad=sc(SIZE["wb_ha_pad"]) - border_px,
+        ha_text=sc(SIZE["wb_ha_text"]) - border_px,
+        ha_icon=sc(SIZE["wb_ha_icon"]),
+        ha_icon_x=sc(SIZE["wb_ha_pad"]) - border_px,
         edge_rules=edge_rules,
         icon_dir=str(icon_dir).rstrip("/"),
         **pal,

@@ -19,6 +19,7 @@ import ds  # noqa: E402
 import ha_model  # noqa: E402
 import ha_service  # noqa: E402
 import ha_store  # noqa: E402
+import settings as pth_settings  # noqa: E402
 
 REASONS = {
     "address": "Rossz cím",
@@ -33,13 +34,11 @@ REASONS = {
 SUBPAGES = ("ha", "ha_eszkozok")
 
 
-def status_text(snap, address, has_token):
+def status_text(snap, has_token):
     """Az állapotsor szövege."""
     st = snap["status"]
     if st == "off":
-        if not address:
-            return "Nincs beállítva: add meg a címet, majd illeszd be a kulcsot"
-        return "Még nincs kulcs" if not has_token else "Leállítva"
+        return "Még nincs kulcs: illeszd be a Home Assistantból" if not has_token else "Leállítva"
     if st == "connecting":
         return "Kapcsolódás…"
     if st == "connected":
@@ -48,9 +47,9 @@ def status_text(snap, address, has_token):
     return REASONS.get(snap["reason"], REASONS["closed"])
 
 
-def short_status(snap, address):
+def short_status(snap):
     """A Szolgáltatások lap sorának jobb oldala."""
-    return {"off": "Nincs kulcs" if address else "Nincs beállítva", "connecting": "Kapcsolódás…",
+    return {"off": "Nincs kulcs", "connecting": "Kapcsolódás…",
             "connected": "Kapcsolódva", "auth_failed": "Rossz kulcs"}.get(snap["status"], "Nincs kapcsolat")
 
 
@@ -67,7 +66,7 @@ class _DeviceRow:
         self.star_btn.connect("clicked", lambda *_: self.page.toggle_star(self))
         self.switch = Gtk.Switch(css_classes=["ds-switch"], can_target=False, can_focus=False,
                                  valign=Gtk.Align.CENTER)
-        # A csillag a sorgomb mellett van, nem benne: a GTK-ban a külső gomb elvinné a koppintását.
+        # A csillag a sorgomb mellett van, nem benne (lásd ds.split_row)
         self.row = ds.Row("", " ", on_tap=lambda: self.page.toggle_visible(self), trailing=self.switch)
         self.row.widget.set_hexpand(True)
         self.line = Gtk.Box(css_classes=["ds-line"])
@@ -120,13 +119,13 @@ class HomeAssistantPages:
         return ha_service.get(self.app, getattr(self.m, "log_text", None))
 
     def _address(self):
-        return ha_service.address(self.m.SETTINGS)
+        return pth_settings.ha_url(self.m.SETTINGS)
 
     def _snap(self):
         ha = getattr(self.app, "ha", None)
         if ha is not None:
             return ha.snapshot
-        return {"status": "connecting" if self._address() else "off"}      # induláskor még tölt
+        return {"status": "connecting" if pth_settings.has_ha_token() else "off"}      # induláskor még tölt
 
     def _shown(self):
         return any(self.cat._shown(s) for s in ("root", *SUBPAGES))
@@ -157,7 +156,7 @@ class HomeAssistantPages:
 
     def refresh_row(self):
         snap = self._snap()
-        self.row.set_value(short_status(snap, self._address()))
+        self.row.set_value(short_status(snap))
         c = snap.get("counts")
         self.row.set_subtitle(f"{c['rooms']} szoba, {c['devices']} eszköz" if c and c["devices"]
                               else "A lakás eszközei, közvetlen kapcsolattal")
@@ -192,7 +191,7 @@ class HomeAssistantPages:
         plate = page.section("Kapcsolat")
         self.entry = ds.entry("homeassistant.local:8123", purpose=Gtk.InputPurpose.URL)
         self.entry.connect("activate", lambda *_: self._save_address())
-        cell = ds.entry_cell("Cím", self.entry, "Ahogy a böngészőben megnyitod")
+        cell = ds.entry_cell("Cím", self.entry, "Ahogy a böngészőben megnyitod; az Otthon csempe is ezt használja")
         acts = Gtk.Box(halign=Gtk.Align.START)
         acts.append(ds.button("Mentés", self._save_address, kind="primary"))
         cell.append(acts)
@@ -223,7 +222,7 @@ class HomeAssistantPages:
         self.key_row.set_subtitle("Megadva" if self._has_token else "Nincs megadva")
         self.clear_btn.widget.set_sensitive(self._has_token and not self._busy)
         self.paste_btn.set_sensitive(not self._busy)
-        self.state_row.set_subtitle(status_text(snap, self._address(), self._has_token))
+        self.state_row.set_subtitle(status_text(snap, self._has_token))
         n = len(snap.get("tiles") or ())
         self.dev_row.set_value(f"{n} látszik" if n else "")
         self.dev_row.widget.set_sensitive(bool((snap.get("catalog") or {}).get("rooms")))
@@ -256,7 +255,7 @@ class HomeAssistantPages:
             False, REASONS[reason] if reason else "Cím mentve, most illeszd be a kulcsot"))
 
     def _apply(self, addr):
-        ha_service.save_address(self.m.SETTINGS, addr)
+        ha_service.save_address(self.app, self.m.SETTINGS, addr)
         self.entry.set_text(addr)
         ha_service.start(self.app, self.m.SETTINGS, getattr(self.m, "log_text", None))
         self.watch()
@@ -292,7 +291,8 @@ class HomeAssistantPages:
                              if ha_store.clean_token(text) == token else None)
 
     def _clear(self):
-        self._ha().clear_token()
+        self._ha()
+        ha_service.clear_token(self.app)
         self._has_token = False
         self.page.set_status("Kulcs törölve")
         self._refresh_main()

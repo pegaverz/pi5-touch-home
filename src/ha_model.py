@@ -403,7 +403,7 @@ def room_temperature(layout, area, get):
 def summary(layout, get):
     """Hány lámpa ég (összesen és szobánként), mi van nyitva, van-e riasztás. Az elrejtett
     eszközök nem számítanak."""
-    out = {"lights_on": 0, "lights_total": 0, "rooms": {}, "open": [], "alarms": []}
+    out = {"lights_on": 0, "lights_total": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0}
     for t in layout.tiles.values():
         if not t.visible:
             continue
@@ -413,6 +413,7 @@ def summary(layout, get):
                 if (get(e.id) or {}).get("state") == "on":
                     out["lights_on"] += 1
                     out["rooms"][t.area] = out["rooms"].get(t.area, 0) + 1
+        out["openings_total"] += len(t.openings)
         for field, items, classes in (("open", t.openings, OPENING_CLASSES),
                                       ("alarms", t.alarms, ALARM_CLASSES)):
             for e in items:

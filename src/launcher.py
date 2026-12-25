@@ -1511,6 +1511,7 @@ class Launcher(Gtk.Application):
                  else Gio.ApplicationFlags(0))
         super().__init__(application_id="io.pi5touchhome.Launcher", flags=flags)
         self.win = None
+        self.home_panel = None            # az Otthon gomb és ablak (home_panel.py), csak kulcs mellett
         self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
         self._press_releases = 0
         self.dyn = None
@@ -1758,8 +1759,12 @@ class Launcher(Gtk.Application):
         self.add_action(quick)
         close_qs = Gio.SimpleAction.new("close-quick-settings", None)
         close_qs.connect("activate", lambda *_: (
-            getattr(self, "quick_settings", None) and self.quick_settings.close()))
+            getattr(self, "quick_settings", None) and self.quick_settings.close(),
+            self.home_panel is not None and self.home_panel.close()))
         self.add_action(close_qs)
+        otthon = Gio.SimpleAction.new("home-panel", None)
+        otthon.connect("activate", lambda *_: self.home_panel is not None and self.home_panel.toggle("bar"))
+        self.add_action(otthon)
         toast_act = Gio.SimpleAction.new("show-toast", GLib.VariantType.new("s"))
         toast_act.connect("activate", lambda _a, param: (
             param and self.show_toast(param.get_string())))
@@ -1881,7 +1886,7 @@ class Launcher(Gtk.Application):
                     self.announce.start()
             except Exception:
                 log_exception(*sys.exc_info())
-        self.ha = self.ha_net = None         # Home Assistant: csak ha be van állítva
+        self.ha = self.ha_net = None         # Home Assistant: csak ha van mentett kulcs
         if pth_ha_service is not None:
             GLib.timeout_add(2500, lambda: (
                 pth_ha_service.start_later(self, SETTINGS, log_text), False)[1])
@@ -2250,6 +2255,8 @@ class Launcher(Gtk.Application):
             self.app_switcher._paint_colors()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings._paint_colors()
+        if getattr(self, "home_panel", None) is not None:
+            self.home_panel.set_theme(self.current_ds_theme())
         if getattr(self, "toast", None) is not None:
             self.toast._paint_colors()
         self._sync_waybar_style(self.current_ds_theme(), preset)
@@ -2258,23 +2265,24 @@ class Launcher(Gtk.Application):
         """Frissíti a waybar konfigot, CSS-t és ikonokat, és újratölti a sávot."""
         align = self.current_nav_align()
         bar_close = pth_design.bar_close_on(SETTINGS)
+        ha = pth_settings.has_ha_token()
         if getattr(self, "_wb_style_init", False):
-            key = (ds_theme, preset, align, bar_close)
+            key = (ds_theme, preset, align, bar_close, ha)
             if key == getattr(self, "_wb_style_key", None):
                 return
             self._wb_style_key = key
 
             def _sync_wb():
                 pth_display.sync_waybar_theme(
-                    ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close)
+                    ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
             threading.Thread(target=_sync_wb, daemon=True).start()
         else:
             self._wb_style_init = True
-            self._wb_style_key = (ds_theme, preset, align, bar_close)
+            self._wb_style_key = (ds_theme, preset, align, bar_close, ha)
             pth_display.sync_waybar_theme(
-                ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close)
+                ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
             self._schedule_layout_check("waybar_sync_init", 350)
 
     def current_nav_align(self):
@@ -2451,6 +2459,8 @@ class Launcher(Gtk.Application):
             self.app_switcher.set_theme(ds_theme)
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.set_theme(ds_theme)
+        if getattr(self, "home_panel", None) is not None:
+            self.home_panel.set_theme(ds_theme)
         if getattr(self, "toast", None) is not None:
             self.toast.set_theme(ds_theme)
         if getattr(self, "android_header", None) is not None:
@@ -2512,6 +2522,8 @@ class Launcher(Gtk.Application):
             self.app_switcher.set_animations(on)
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.set_animations(on)
+        if getattr(self, "home_panel", None) is not None:
+            self.home_panel.set_animations(on)
         if getattr(self, "toast", None) is not None:
             self.toast.set_animations(on)
         if getattr(self, "announce", None) is not None:
@@ -3372,7 +3384,7 @@ class Launcher(Gtk.Application):
         try:
             pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify,
                                                 asking=bool(getattr(getattr(self, "nav", None), "question_open", False)),
-                                                menu=self._home_menu_open())
+                                                menu=self._home_menu_open(), panel_open=self.home_panel_open())
         except OSError:
             pass
         if getattr(self, "android_header", None) is not None:
@@ -3455,6 +3467,8 @@ class Launcher(Gtk.Application):
             self.vol_popover.close()
         if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
             self.quick_settings.close()
+        if self.home_panel_open():
+            self.home_panel.close(immediate=True)      # az Appváltó képe már az appról készüljön
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "app_switcher", None) is not None:
@@ -3468,27 +3482,54 @@ class Launcher(Gtk.Application):
 
     def bar_gaps(self):
         """A sáv üres részei képpontban; az egér kattintásához (quick_settings.py)."""
-        return pth_design.bar_gaps(self._current_monitor_size()[0], UI_SCALE, self.current_nav_align(), self._bar_has_x())
+        return pth_design.bar_gaps(self._current_monitor_size()[0], UI_SCALE, self.current_nav_align(),
+                                   self._bar_has_x(), self.home_panel is not None)
+
+    def home_panel_open(self):
+        panel = getattr(self, "home_panel", None)
+        return panel is not None and panel.is_visible()
+
+    def close_for_home_panel(self):
+        """Az Otthon ablak nyitása előtt minden más felugró felület eltűnik."""
+        for name in ("app_switcher", "quick_settings"):
+            obj = getattr(self, name, None)
+            if obj is not None and obj.is_visible():
+                obj.close(immediate=True)
+        for obj in (getattr(self, "power_menu", None), getattr(self.tiles_mgr, "ctx_menu", None)):
+            if obj is not None and obj.visible:
+                obj.hide()
+        if getattr(self, "vol_popover", None) and self.vol_popover.visible:
+            self.vol_popover.close()
+        if getattr(self, "live_home", None) is not None:
+            self.live_home.abort()
 
     def on_bar_tap(self, x, y, app_front=False):
-        """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat zárja be, a
-        gombok maguk zárják, a dolguk előtt. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
+        """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat vagy az Otthon
+        ablakot zárja be, a gombok maguk zárják, a dolguk előtt; az Otthon gomb innen azonnal nyit és zár. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
         azonnal indul, a parancsa kb. 80 ms-mal később ér ide, és már nem csinál semmit."""
         qs = getattr(self, "quick_settings", None)
         qs_open = qs is not None and qs.is_visible()
-        if not qs_open and not app_front:
+        if not qs_open and not app_front and self.home_panel is None:
             return
         w, h = self._current_monitor_size()
         k = h / 720.0
         if y * k < h - pth_ds.dp(pth_design.SIZE["wb_height"]):
             return
-        btn = pth_design.bar_button_at(x * k, w, UI_SCALE, self.current_nav_align(), self._bar_has_x())
-        if qs_open and btn is None:
+        btn = pth_design.bar_button_at(x * k, w, UI_SCALE, self.current_nav_align(), self._bar_has_x(),
+                                       self.home_panel is not None)
+        if btn == pth_design.BAR_HA:
+            self.home_panel.toggle("tap")
+        elif self.home_panel_open():
+            if btn is None:
+                self.home_panel.close()
+        elif qs_open and btn is None:
             qs.close()
-        elif not qs_open and btn == "custom/home":
+        elif app_front and not qs_open and btn == "custom/home":
             self.nav.go_home(reason="bar_tap")
 
     def _open_quick_settings(self):
+        if self.home_panel_open():
+            self.home_panel.close()
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
             self.app_switcher.close()
         if getattr(self, "power_menu", None) and self.power_menu.visible:
@@ -3747,6 +3788,8 @@ class Launcher(Gtk.Application):
             self.app_switcher.close(notify_nav=False, immediate=True)
         if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
             self.quick_settings.close(immediate=True)
+        if self.home_panel_open():
+            self.home_panel.close()
         if getattr(self, "power_menu", None) and self.power_menu.visible:
             self.power_menu.hide(immediate=True)
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:

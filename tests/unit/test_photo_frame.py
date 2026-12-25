@@ -459,14 +459,14 @@ class TestController(unittest.TestCase):
         ns = _helpers.load_defs("photo_frame_ui.py", ["PhotoFrame"], extra)
         ns["threading"] = types.SimpleNamespace(Thread=Inline)
         ns["time"] = types.SimpleNamespace(monotonic=lambda: self.clock.t)
-        self.page = "home"
+        self.page, self.panel = "home", False
         self.wakes = 0
         self.app = types.SimpleNamespace(
             _toplevel_monitor_wins=[], ask_trial=None, alarm_on=False, mpris=None,
             power_menu=types.SimpleNamespace(visible=False), updates_panel=None, settings_frame=None,
             stack=types.SimpleNamespace(get_visible_child_name=lambda: self.page),
             android_sleep=types.SimpleNamespace(wake_if_needed=self._wake),
-            _current_monitor_size=lambda: (1280, 720))
+            home_panel_open=lambda: self.panel, _current_monitor_size=lambda: (1280, 720))
         m = types.SimpleNamespace(SETTINGS={"photo_frame": {}}, DISPLAY_TRIAL="/nincs/a", CLOCK_TRIAL="/nincs/b")
         self.m = m
         p = mock.patch.object(pf, "update_running", return_value=False)
@@ -576,6 +576,12 @@ class TestController(unittest.TestCase):
         self.app._toplevel_monitor_wins = None
         self.quiet(home=True)
         self.assertFalse(self.pf.is_open())
+
+    def test_open_home_panel_blocks(self):
+        self.panel = True
+        self.quiet(home=True, app=True)
+        self.assertFalse(self.pf.is_open())
+        self.assertEqual(pf.start_block(self.pf._state()), "home_panel")
 
     def test_blocking_states_of_the_launcher(self):
         def panel(**kw):

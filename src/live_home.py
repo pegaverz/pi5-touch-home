@@ -170,7 +170,7 @@ def tile_index(tiles, app_id="", pkg="", matches=None):
 
 def refusal(st):
     """Miért nincs élő kép: rövid ok, vagy None. `st`: a launcher pillanatnyi állapota."""
-    for key in ("no_layer", "no_anim", "cpu", "first_run", "switcher", "quick_settings", "photo_frame", "clean",
+    for key in ("no_layer", "no_anim", "cpu", "first_run", "switcher", "quick_settings", "home_panel", "photo_frame", "clean",
                 "loading", "leaving", "power_menu"):
         if st.get(key):
             return key
@@ -473,6 +473,7 @@ class LiveHome:
             "first_run": nav.is_first_run(),
             "switcher": _on("app_switcher", lambda o: o.is_visible()),
             "quick_settings": _on("quick_settings", lambda o: o.is_visible()),
+            "home_panel": _on("home_panel", lambda o: o.is_visible()),
             "photo_frame": _on("photo_frame", lambda o: o.is_open()) or pth_waybar_nav.frame_swallows_touch(),
             "clean": pth_edge_glow.clean_locked(),
             "loading": not opening and _on("android_splash", lambda o: o.is_active()),

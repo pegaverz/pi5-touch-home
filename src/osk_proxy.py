@@ -483,9 +483,10 @@ PANEL_GONE_S = 0.25     # ennyi idő alatt csúszik le a Gyorsbeállítások, é
 
 
 def close_panel(then_show=False):
-    """A sáv billentyűzet-gombja a nyitott Gyorsbeállításokat is bezárja; `then_show`: a billentyűzet csak
+    """A sáv billentyűzet-gombja a nyitott Gyorsbeállításokat és Otthon ablakot is bezárja; `then_show`: a billentyűzet csak
     utána jön, hogy ne a panel mögött nyíljon ki. Hamis, ha nincs nyitott panel."""
-    if pth_waybar_nav is None or not pth_waybar_nav.read_launcher_state()["qs_open"]:
+    st = pth_waybar_nav.read_launcher_state() if pth_waybar_nav is not None else {}
+    if not (st.get("qs_open") or st.get("panel_open")):
         return False
 
     def _run():

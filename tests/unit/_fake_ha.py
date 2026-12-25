@@ -238,6 +238,100 @@ def demo_house(total=400):
     return h
 
 
+def panel_house():
+    """12 szoba, kb. 40 látható eszköz: az Otthon ablak próbájához, hosszú nevekkel és mindenféle fajtával."""
+    h = House()
+    rooms = ("Konyha", "Nappali", "Hálószoba", "Gyerekszoba", "Fürdő", "Kisfürdő", "Előszoba", "Dolgozó",
+             "Kamra", "Garázs", "Terasz", "Kert")
+    ids = {n: f"szoba_{i}" for i, n in enumerate(rooms)}
+    for n in rooms:
+        h.area(ids[n], n)
+    n = [0]
+
+    def dev(room, name):
+        n[0] += 1
+        return h.device(name, ids.get(room)), f"e{n[0]:02d}"
+
+    def light(room, name, on=False, level=60, dim=True):
+        d, o = dev(room, name)
+        h.entity(f"light.{o}", "on" if on else "off", d, attrs={
+            **DIM, "brightness": round(level * 2.55) if on else None} if dim else {"supported_color_modes": ["onoff"]})
+
+    def plug(room, name, watt=None):
+        d, o = dev(room, name)
+        h.entity(f"switch.{o}", "off" if watt is None else "on", d, attrs={"device_class": "outlet"})
+        h.sensor(f"sensor.{o}_power", watt or 0, "power", "W", d, "Teljesítmény")
+
+    def climate(room, name, temp, hum):
+        d, o = dev(room, name)
+        h.sensor(f"sensor.{o}_t", temp, "temperature", "°C", d, "Hőmérséklet")
+        h.sensor(f"sensor.{o}_h", hum, "humidity", "%", d, "Páratartalom")
+
+    def binary(room, name, cls, on=False):
+        d, o = dev(room, name)
+        h.entity(f"binary_sensor.{o}", "on" if on else "off", d, attrs={"device_class": cls})
+
+    def cover(room, name, pos, cls="shutter"):
+        d, o = dev(room, name)
+        h.entity(f"cover.{o}", "open" if pos else "closed", d, attrs={
+            "device_class": cls, "current_position": pos, "supported_features": 15})
+
+    light("Konyha", "Konyha pultvilágítás", True, 70)
+    light("Konyha", "Konyha étkezőlámpa")
+    plug("Konyha", "Kávéfőző")
+    plug("Konyha", "Hűtő", 84.3)
+    climate("Konyha", "Konyha levegő", 22.4, 51)
+    binary("Konyha", "Mosogató alatt", "moisture")
+    binary("Konyha", "Konyhaablak", "window")
+    light("Nappali", "Nappali állólámpa", True, 35)
+    light("Nappali", "Nappali nagyon hosszú nevű mennyezeti lámpasor")
+    plug("Nappali", "Karácsonyfa", 18)
+    d, o = dev("Nappali", "Nappali fűtés")
+    h.entity(f"climate.{o}", "heat", d, attrs={
+        "hvac_modes": ["off", "heat"], "temperature": 21.5, "current_temperature": 20.9, "min_temp": 5,
+        "max_temp": 30, "target_temp_step": 0.5, "supported_features": 385})
+    cover("Nappali", "Nappali redőny", 60)
+    d, o = dev("Nappali", "Porszívó")
+    h.entity(f"vacuum.{o}", "docked", d, attrs={"supported_features": 12316})
+    h.sensor(f"sensor.{o}_battery", 86, "battery", "%", d, "Akkumulátor", "diagnostic")
+    binary("Nappali", "Teraszajtó", "door", True)
+    climate("Nappali", "Nappali levegő", 20.9, 46)
+    light("Hálószoba", "Éjjeli lámpa")
+    d, o = dev("Hálószoba", "Párásító")
+    h.entity(f"humidifier.{o}", "on", d, attrs={"humidity": 50, "min_humidity": 30, "max_humidity": 70})
+    h.sensor(f"sensor.{o}_h", 43, "humidity", "%", d, "Páratartalom")
+    cover("Hálószoba", "Hálószoba redőny", 0)
+    climate("Hálószoba", "Hálószoba levegő", 19.8, 43)
+    light("Gyerekszoba", "Gyerekszoba csillagos ég", True, 10)
+    d, o = dev("Gyerekszoba", "Mennyezeti ventilátor")
+    h.entity(f"fan.{o}", "on", d, attrs={"percentage": 40, "percentage_step": 20})
+    climate("Gyerekszoba", "Gyerekszoba levegő", 21.1, 47)
+    light("Fürdő", "Tükörlámpa", dim=False)
+    plug("Fürdő", "Mosógép", 320)
+    climate("Fürdő", "Fürdő levegő", 23.1, 62)
+    light("Kisfürdő", "Kisfürdő lámpa")
+    binary("Kisfürdő", "Vízóra", "moisture")
+    light("Előszoba", "Előszoba lámpa")
+    d, o = dev("Előszoba", "Okoszár")
+    h.entity(f"lock.{o}", "locked", d)
+    binary("Előszoba", "Füstjelző", "smoke")
+    binary("Előszoba", "Bejárati ajtó", "door")
+    light("Dolgozó", "Íróasztal")
+    plug("Dolgozó", "Nyomtató")
+    climate("Dolgozó", "Dolgozó levegő", 21.7, 44)
+    light("Kamra", "Kamra lámpa")
+    d, o = dev("Garázs", "Garázskapu")
+    h.entity(f"cover.{o}", "closed", d, attrs={"device_class": "garage", "supported_features": 3})
+    binary("Garázs", "Garázs ablak", "window")
+    light("Terasz", "Terasz fényfüzér")
+    climate("Kert", "Kinti levegő", -1.2, 81)
+    plug("Kert", "Öntözőszivattyú")
+    plug(None, "Hordozható konnektor")
+    for i in range(3):
+        h.entity(f"scene.jelenet_{i}", "unknown", name=f"Jelenet {i + 1}")
+    return h
+
+
 class FakeHA:
     def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None):
         self.house = house or demo_house()
@@ -248,6 +342,8 @@ class FakeHA:
         self.rejected, self.muted = set(), set()
         self.silent = False                     # él a kapcsolat, de nem jön válasz
         self.delay = 0.02
+        self.cover_s = 0.0                      # ennyi ideig mozog egy redőny (0: azonnal odaér)
+        self._moves = {}
         self._clients = {}                      # writer → {esemény: feliratkozás-azonosító}
         self._loop = asyncio.new_event_loop()
         self._server = None
@@ -433,6 +529,17 @@ class FakeHA:
                   "start": "cleaning", "return_to_base": "returning", "unlock": "unlocked",
                   "lock": "locked"}
         old, attrs = self.house.states[eid]["state"], {}
+        if eid in self._moves:
+            self._moves.pop(eid).cancel()
+        if service == "stop_cover":
+            self._set(eid, "open", {"current_position": 50})
+            return
+        if self.cover_s and service in ("open_cover", "close_cover"):
+            up = service == "open_cover"
+            self._set(eid, "opening" if up else "closing")
+            self._moves[eid] = self._loop.call_later(self.cover_s, lambda: self._set(
+                eid, "open" if up else "closed", {"current_position": 100 if up else 0}))
+            return
         state = data.get("hvac_mode") or states.get(service, old)
         if "brightness_pct" in data:
             attrs["brightness"] = round(data["brightness_pct"] * 2.55)
@@ -449,8 +556,10 @@ def main():
     ap.add_argument("--port", type=int, default=18123)
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
+    ap.add_argument("--house", choices=("demo", "panel"), default="demo")
     a = ap.parse_args()
-    with FakeHA(port=a.port, noise=a.noise) as ha:
+    with FakeHA(house=panel_house() if a.house == "panel" else None, port=a.port, noise=a.noise) as ha:
+        ha.cover_s = 4.0 if a.house == "panel" else 0.0
         fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(ha.token)

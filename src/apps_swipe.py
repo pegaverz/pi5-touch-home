@@ -223,6 +223,8 @@ class AppsSwipeController:
             return True
         if getattr(app, "quick_settings", None) and app.quick_settings.is_visible():
             return True
+        if getattr(app, "home_panel", None) and app.home_panel.is_visible():
+            return True
         if getattr(app, "power_menu", None) and app.power_menu.visible:
             return True
         if getattr(app, "vol_popover", None) and app.vol_popover.visible:

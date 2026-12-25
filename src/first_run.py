@@ -31,6 +31,8 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 import design  # noqa: E402
 import ds  # noqa: E402
+import ha_service  # noqa: E402
+import ha_store  # noqa: E402
 import locate  # noqa: E402
 import place_search  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -279,11 +281,8 @@ class FirstRunWizard:
         if key == "location":
             pass  # a közös PlaceSearchWidget azonnal frissíti a draft["location"] / draft["timezone"] értéket
         elif key == "ha" and hasattr(self, "fr_ha_url"):
-            url = self.fr_ha_url.get_text().strip().rstrip("/")
-            if url and not url.startswith(("http://", "https://")):
-                url = "http://" + url
-            if url:
-                self.draft["home_assistant_url"] = url
+            self.draft["home_assistant_url"] = (ha_store.normalize_address(self.fr_ha_url.get_text())
+                                                or pth_settings.ha_url(self.draft))
 
     def _render_step(self):
         key, title = self.steps[self.step_idx]
@@ -485,15 +484,15 @@ class FirstRunWizard:
     # ---------- Home Assistant címe ----------
     def _render_ha(self, page):
         page.note("Ha használsz Home Assistantot a helyi hálózaton, add meg a címét. Ha nincs, "
-                  "hagyd ki: később a Beállítások › Kezdőlap alatt is beállítható.")
+                  "hagyd ki: később a Szolgáltatások › Home Assistant alatt is beállítható.")
         plate = page.section("Cím")
         self.fr_ha_url = ds.entry(locate.DEFAULT_HA,
-                                  str(self.draft.get("home_assistant_url") or locate.DEFAULT_HA),
+                                  pth_settings.ha_url(self.draft),
                                   purpose=Gtk.InputPurpose.URL)
         self.fr_ha_url.connect("activate", lambda *_: (self._osk(False),
                                                        self.cur_page.scroll.grab_focus()))
         plate.append(ds.entry_cell("A Home Assistant címe", self.fr_ha_url,
-                                   "Az Otthon csempe ezt a címet nyitja meg"))
+                                   "Az Otthon csempe és az eszközök közös címe"))
         self._watch(page, self.fr_ha_url)
 
         has_ha = any(t.get("id") == "home_assistant" and t.get("enabled", True)
@@ -594,6 +593,8 @@ class FirstRunWizard:
         self.m.SETTINGS.clear()
         self.m.SETTINGS.update(self.draft)
         pth_settings.save(self.m.SETTINGS)
+        if getattr(self.app, "ha", None) is not None:      # újra futtatva: a kapcsolat az új címmel menjen
+            ha_service.start(self.app, self.m.SETTINGS, getattr(self.m, "log_text", None))
 
         # Alkalmazás: időzóna, táp (ha nem gyári), hangszóró, csempék
         tz = self.draft.get("timezone", "Europe/Budapest")

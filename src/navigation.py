@@ -793,11 +793,15 @@ class NavigationController:
         return False
 
     def _close_quick_settings(self):
-        """A sáv gombja előbb a nyitott Gyorsbeállításokat zárja be, és csak utána teszi a dolgát."""
+        """A sáv gombja előbb a nyitott Gyorsbeállításokat vagy az Otthon ablakot zárja be, és csak utána teszi a dolgát."""
         qs = getattr(self.app, "quick_settings", None)
         if qs is not None and qs.is_visible():
             qs.close(immediate=True)
             self.state.close_overlay("quick_settings")
+        panel = getattr(self.app, "home_panel", None)
+        if panel is not None and panel.is_visible() is True:
+            # App fölött azonnal: a kilépő takarás képén ne legyen rajta; a Kezdőlapon visszahúzódik a gombba
+            panel.close(immediate=pth_toplevels.has_visible_app_window(self._current_windows()))
 
     # ---- nyilvános hívási pontok ----
     def _capture_fg_thumb(self, wins=None, sync=False, allow_screen=True):
@@ -1891,6 +1895,10 @@ class NavigationController:
         if getattr(self.app, "quick_settings", None) and self.app.quick_settings.is_visible():
             self.app.quick_settings.close()
             self.state.close_overlay("quick_settings")
+            return True
+        if getattr(self.app, "home_panel", None) and self.app.home_panel.is_visible():
+            self.app.home_panel.close()
+            self.state._log("back", **{"from": "home_panel", "to": cur, "reason": reason})
             return True
         if getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible():
             self.app.app_switcher.close()

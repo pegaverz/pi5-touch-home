@@ -248,6 +248,8 @@ REQ_FILES=(
     "$APP/ha_client.py"
     "$APP/ha_service.py"
     "$APP/settings_ha.py"
+    "$APP/ha_text.py"
+    "$APP/home_panel.py"
     "$APP/icons/star.svg"
     "$APP/icons/star_on.svg"
     "$APP/tiles.py"

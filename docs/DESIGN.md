@@ -264,7 +264,7 @@ még át nem írt oldalak (launcher `STATIC_CSS` / `DYN_CSS`) változatlanok.
 | **Kijelző** | felbontás (aloldal), felületméret, képernyő tisztítása | `settings_frame.py` |
 | **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | `settings_sound.py` |
 | **Megjelenés** | téma (Világos / Sötét / Automatikus), kiemelőszín, navigációs gombok helye, animációk, háttérkép | `settings_frame.py` |
-| **Kezdőlap** | csempék (szerkesztő aloldallal), Home Assistant címe | `settings_home.py` |
+| **Kezdőlap** | csempék (szerkesztő aloldallal), átvezető sor a Home Assistant címéhez | `settings_home.py` |
 | **Android** | állapot, indítás, alvás, képsűrűség, ablakmód, közös mappa, gyári appok | `settings_android.py` |
 | **Szolgáltatások** | Bemondások (+ Token), Fájlmegosztás (+ SMB-jelszó), SSH, Távoli képernyő | `settings_services.py` (háttér: `services_ui.py`) |
 | **Hely és idő** | dátum és idő, hely (aloldal), a nap ma (24 szegmens), napkelte / napnyugta, időzóna (aloldal) | `settings_place.py` (háttér: `locate.py`) |
@@ -302,7 +302,7 @@ maradt ki.
 | Kijelző | képernyő tisztítása (30 mp érintészár) | Kijelző › Tisztítás (30 szegmenses visszaszámláló, utána vissza a Kijelzőre) | ✓ |
 | – | téma, kiemelőszín | Megjelenés | ✓ |
 | Kezdőlap | csempék szerkesztése (sorrend, új, törlés, szerkesztés) | Kezdőlap › Csempék (+ Csempe aloldal) | ✓ |
-| Kezdőlap | Home Assistant címe | Kezdőlap › Home Assistant | ✓ |
+| Kezdőlap | Home Assistant címe | Szolgáltatások › Home Assistant: egyetlen helyen (a Kezdőlapról egy sor vezet oda) | ✓ |
 | Kezdőlap | hely: 6 város, név + koordináták, mentés | Hely és idő › Hely (gyorsválasztás, kézzel) | ✓ |
 | Kezdőlap | hely IP alapján / Home Assistantból (jóváhagyással) | Hely és idő › Hely › Lekérdezés jóváhagyással → Javaslat (Elfogadás / Elvetés) | ✓ |
 | Kezdőlap + Rendszer | időzóna (6 gyakori, két helyen is) | Hely és idő › Időzóna: egyetlen helyen | ✓ |
@@ -774,6 +774,15 @@ esetén nem írunk számot, mert félrevezető lenne. Az aktív ablak kártyája
 Android-ablakoknál (`waydroid.*` és egyablakos `Waydroid` + aktív csomag) az Appváltó szintén a
 dokk/Összes app `android` ikonfeloldását használja (`>= 48 px`), így valódi alkalmazásikon jelenik
 meg általános földgömb helyett.
+
+**Otthon gomb és ablak (`src/home_panel.py`, `src/ha_text.py`).** A gomb a waybar `custom/ha` modulja
+(`236 × 52 dp`, `design.BAR_HA`), csak mentett Home Assistant-kulcsnál kerül a sávra: középre igazított
+navigációnál balra, egyébként középre. A szövegét a launcher írja (`ha-button.json`), a szélessége rögzített,
+csak a név rövidül. Az ablak `OVERLAY` réteg, amely nyitva a gomb helyét is kirajzolja, ezért a kinövés
+elrendezés nélkül, egyetlen `snapshot`-ból megy (`grow_rect`, `380 / 260 ms`). A panel `1056 × 584 dp`, a kisebb
+képernyőhöz igazodik. A bemeneti terület a sáv gombjait kihagyja, így azok nyitott ablaknál is élnek.
+Csukva nincs képkocka-óra és nincs frissítés; a gomb szövege csak változáskor íródik.
+**Sorgombba nem kerülhet másik gomb** (a külső elvinné a koppintást): `ds.split_row` teszi mellé.
 
 ### 6. lépcső – Gyorsbeállítások központ, fényerő, Most szól, pirula és takarítási zár (v0.3)
 

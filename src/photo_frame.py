@@ -46,7 +46,7 @@ HEIF_LOADER_DIRS = ("/usr/lib",)
 FILL_RATIO = (1.3, 2.4)
 
 HARD_BLOCKS = ("first_run", "updating", "android_setup", "trial", "clean_lock",
-               "power_menu", "question", "alarm", "launching")
+               "power_menu", "question", "home_panel", "alarm", "launching")
 
 
 # ---------------------------------------------------------------- indulási feltételek
