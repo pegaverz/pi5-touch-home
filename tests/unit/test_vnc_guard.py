@@ -310,7 +310,8 @@ class TestVncCheckAndInstallWiring(unittest.TestCase):
                     "warn() { echo \"WARN: $*\"; }\n"
                     "err() { echo \"ERR: $*\"; }\n"
                 )
-                r = subprocess.run([BASH, "-c", prelude + vnc_block], capture_output=True, text=True, check=True)
+                r = subprocess.run([BASH, "-c", prelude + vnc_block], capture_output=True, text=True,
+                                   encoding="utf-8", check=True)
                 return r.stdout
 
             out_dead = run_case(False, False, 1)

@@ -355,6 +355,7 @@ class TestWatcherVerifies(unittest.TestCase):
 class TestWatcherStops(unittest.TestCase):
     """10. élő próba: a leállító jelre esemény nélkül is azonnal kilép (különben a régi példány marad)."""
 
+    @_helpers.posix_only("a SIGTERM kezelője")
     def test_sigterm_wakes_idle_watcher(self):
         code = (
             "import os, socket, sys, types\n"

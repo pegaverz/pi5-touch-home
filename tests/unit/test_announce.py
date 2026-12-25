@@ -17,8 +17,6 @@ import settings
 _TMP = tempfile.mkdtemp(prefix="pth-unit-announce-")
 os.environ.setdefault("PTH_SPEAKER_CONFIG", os.path.join(_TMP, "speaker.json"))
 os.environ.setdefault("PTH_SPEAKER_LAST", os.path.join(_TMP, "speaker-last.json"))
-if not hasattr(os, "getuid"):          # Windows
-    os.getuid = lambda: 1000
 import speaker  # noqa: E402
 
 

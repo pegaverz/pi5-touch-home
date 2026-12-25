@@ -2,8 +2,12 @@
 # Statikus ellenőrzés + Pi nélküli unittest egyetlen futtatóval (PC-n, bármilyen Linuxon,
 # Windowson Git Bash-ből; a Pi homokozójában is):
 #   bash tests/run-static.sh            # minden lépés (hiányzó eszköz = KIHAGYVA)
-#   STRICT=1 bash tests/run-static.sh   # hiányzó eszköz = HIBA (CI mód)
+#   STRICT=1 bash tests/run-static.sh   # hiányzó eszköz = HIBA, még a tesztek előtt (CI mód)
+#   SANDBOX=1 bash tests/run-static.sh  # a homokozós szkriptek is (csak Linuxon)
+#   SKIP_UNIT=1                         # egységtesztek nélkül
+# A CI a teljes sort futtatja: STRICT=1 SANDBOX=1
 # Lépések:
+#   0. eszközök: mi van meg, mi hiányzik, és hogyan pótolható
 #   1. bash -n minden shell szkriptre
 #   2. shellcheck (.shellcheckrc: csak SC1091 globális; minden más soronként indokolva)
 #   3. py_compile minden Python fájlra (src/, scripts/, tests/)
@@ -13,6 +17,7 @@
 #   7. vulture (pyproject.toml: halott kód ellenőrzés)
 #   8. gitleaks (.gitleaks.toml: titkok ellenőrzése a teljes git-történetben)
 #   9. python3 -m unittest discover -s tests/unit
+#  10. homokozós szkriptek (SANDBOX=1): root, kijelző és hang nélkül, párhuzamosan
 # Kilépési kód: 0 = minden kötelező lépés rendben, 1 = volt hiba.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -66,6 +71,48 @@ find_tool() {
     fi
     return 1
 }
+
+# A homokozós szkriptek, amelyek kijelző nélkül is teljes értékűek. A többi (test-press-state,
+# test-quick-settings, test-trial, test-wm) fej nélküli labwc-t kér, a Pi-n futtatandó.
+SANDBOXES=(test-android-b4 test-android-nav test-app-update test-clock test-display-manager test-fwcfg
+           test-install test-keyclick test-root-safety test-smb test-speaker test-ssh
+           test-ssh-sync-order test-tiles-save)
+
+echo "== 0. eszközök"
+WINDOWS=0; [ -n "${WINDIR:-}" ] && WINDOWS=1
+MISSING=0
+# need NÉV PÓTLÁS [verzió-parancs…]
+need() {
+    local name="$1" how="$2" v; shift 2
+    if ! command -v "$name" >/dev/null 2>&1; then
+        MISSING=$((MISSING + 1)); echo "  HIÁNYZIK: $name → $how"; return
+    fi
+    if [ "$#" -gt 0 ]; then v="$("$@" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)"; echo "  van: $name $v"
+    else echo "  van: $name"; fi
+}
+if [ "$WINDOWS" = 1 ]; then GL_HOW="winget install gitleaks.gitleaks"
+else GL_HOW="github.com/gitleaks/gitleaks/releases → ~/.local/bin"; fi
+need "${SHELLCHECK:-shellcheck}" "pip install shellcheck-py==0.11.0.1 (a CI verziója)" "${SHELLCHECK:-shellcheck}" --version
+need "${RUFF:-ruff}" "pip install ruff" "${RUFF:-ruff}" --version
+need "${BANDIT:-bandit}" "pip install bandit" "${BANDIT:-bandit}" --version
+need "${VULTURE:-vulture}" "pip install vulture" "${VULTURE:-vulture}" --version
+[ ! -e "$R/.git" ] || need "${GITLEAKS:-gitleaks}" "$GL_HOW" "${GITLEAKS:-gitleaks}" version
+if [ "${SANDBOX:-0}" = 1 ] && [ "$WINDOWS" = 0 ]; then
+    need flock "apt install util-linux"
+    need git "apt install git"
+    need openssl "apt install openssl"
+    need hostname "apt install hostname"
+    need ssh-keygen "apt install openssh-client"
+    [ -x /usr/sbin/sshd ] || need sshd "apt install openssh-server"
+    need systemd-analyze "apt install systemd"
+    need dbus-run-session "apt install dbus-daemon"
+    "$PY" -c 'import gi, PIL' >/dev/null 2>&1 ||
+        { MISSING=$((MISSING + 1)); echo "  HIÁNYZIK: python3 gi / PIL → apt install python3-gi python3-pil"; }
+fi
+if [ "$MISSING" -gt 0 ] && [ "${STRICT:-0}" = 1 ]; then
+    echo; echo "Eredmény: $MISSING eszköz hiányzik (STRICT=1), a tesztek nem indultak el"
+    exit 1
+fi
 
 SH_FILES=()
 for f in setup.sh config.sh android.sh \
@@ -199,7 +246,7 @@ else
 fi
 
 echo "== 8. gitleaks (titkok a git-történetben)"
-if [ ! -d "$R/.git" ]; then
+if [ ! -e "$R/.git" ]; then           # worktree-ben a .git fájl
     skip "gitleaks: nincs .git könyvtár (homokozó)"
 elif GL_BIN="$(find_tool "${GITLEAKS:-}" gitleaks)"; then
     if out="$("$GL_BIN" git --no-banner --redact --config .gitleaks.toml 2>&1)"; then
@@ -225,6 +272,27 @@ elif [ -d "$T/unit" ]; then
     else bad "unittest: $summary"; printf '%s\n' "$out" | grep -vE '^\.*$' | tail -n 40 | sed 's/^/      /'; fi
 else
     bad "hiányzik: $T/unit"
+fi
+
+echo "== 10. homokozós szkriptek"
+if [ "${SANDBOX:-0}" != 1 ]; then
+    echo "  (külön kérhető: SANDBOX=1)"
+elif [ "$WINDOWS" = 1 ]; then
+    skip "a homokozós szkriptek csak Linuxon futnak (Pi, CI)"
+else
+    SB_LOG="$(mktemp -d "${TMPDIR:-/tmp}/pth-sandbox.XXXXXX")"
+    # shellcheck disable=SC2016  # a belső bash értékeli ki
+    printf '%s\n' "${SANDBOXES[@]}" | xargs -P "${SANDBOX_JOBS:-3}" -I{} \
+        bash -c 'timeout 300 bash "$1/$2.sh" >"$3/$2.log" 2>&1 </dev/null; echo $? >"$3/$2.rc"' _ "$T" {} "$SB_LOG"
+    for f in "${SANDBOXES[@]}"; do
+        if [ "$(cat "$SB_LOG/$f.rc" 2>/dev/null)" = 0 ]; then
+            ok "$f: $(tail -n 1 "$SB_LOG/$f.log")"
+        else
+            bad "$f (kód: $(cat "$SB_LOG/$f.rc" 2>/dev/null))"
+            { grep -nE '✗|HIBA|Error' "$SB_LOG/$f.log" | head -n 20; tail -n 15 "$SB_LOG/$f.log"; } | sed 's/^/      /'
+        fi
+    done
+    rm -rf "$SB_LOG"
 fi
 
 echo

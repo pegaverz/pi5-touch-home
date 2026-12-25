@@ -2,6 +2,7 @@
 # test-wm.sh – fej nélküli ablakkezelő-teszt: a generált labwc konfiggal (téma, fejléc,
 # gombkötések, windowRules) futó labwc-n két próbaablak (Linux + szimulált Android), a
 # fejlécgombok virtuális egérrel, teljes képernyő ki / be, és képek az out-wm/ mappába.
+# Nincs a CI-ben: fej nélküli labwc és valódi GTK-ablakok kellenek hozzá, a Pi-n futtatandó.
 #
 #   bash test-wm.sh [WxH ...]        alap: 1280x720 1920x1080, mindkettő Világos + Sötét
 #

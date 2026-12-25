@@ -57,7 +57,8 @@ class TestWaybarGuard(unittest.TestCase):
                   "-s", "/home/u/.config/pi5-touch-home/waybar/style.css"],
             104: ["python3", "/opt/pi5-touch-home/launcher.py"],
         })
-        procs = display.find_waybar_processes(uid=None, proc_dir=tmp)
+        uid = os.stat(tmp).st_uid      # Windowson 0
+        procs = display.find_waybar_processes(uid=uid, proc_dir=tmp)
         self.assertEqual([(p[0], p[1]) for p in procs], [(101, False), (102, False), (103, True)])
 
         signals = []
@@ -65,12 +66,12 @@ class TestWaybarGuard(unittest.TestCase):
         def fake_kill(pid, sig):
             signals.append((pid, sig))
 
-        stopped = display.stop_foreign_waybars(uid=None, proc_dir=tmp, kill_fn=fake_kill)
+        stopped = display.stop_foreign_waybars(uid=uid, proc_dir=tmp, kill_fn=fake_kill)
         self.assertEqual(stopped, [101, 102])
         self.assertEqual(signals, [(101, signal.SIGTERM), (102, signal.SIGTERM)])
 
         signals.clear()
-        display.reload_waybar(uid=None, proc_dir=tmp, kill_fn=fake_kill)
+        display.reload_waybar(uid=uid, proc_dir=tmp, kill_fn=fake_kill)
         usr2 = getattr(signal, "SIGUSR2", 12)
         self.assertEqual(signals, [
             (101, signal.SIGTERM),

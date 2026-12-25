@@ -16,6 +16,9 @@ from unittest import mock
 
 import _helpers
 
+if os.name != "posix":
+    raise unittest.SkipTest("csak Linuxon: a csatolás a kernel rendszerhívásait használja")
+
 SRC = _helpers.SRC
 if SRC not in sys.path:
     sys.path.insert(0, SRC)

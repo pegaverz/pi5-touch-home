@@ -168,6 +168,7 @@ class TestWatchdogFallback(_Env):
         with open(os.path.join(self.dir, "modes"), encoding="utf-8") as f:
             return f.read().split()
 
+    @_helpers.posix_only("SIGSEGV és 128+n kilépési kód")
     def test_native_crash_switches_to_cpu_and_logs(self):
         self.run_once("os.kill(os.getpid(), signal.SIGSEGV)")
         self.run_once("sys.exit(0)")

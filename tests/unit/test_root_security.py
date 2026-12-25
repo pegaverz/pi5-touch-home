@@ -128,6 +128,7 @@ printf '%s\\n' "$HERE_SRC" > "{posix(self.opt)}/source-dir"
     def installed_ver(self):
         return read(os.path.join(self.opt, "VERSION")).split()[0]
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_branch_ancestry_and_no_downgrade(self):
         # 1. Upgrade v0.1.0 -> v0.2.0 on main: OK
         rc, _out, err = self.run_upd("stable", "v0.2.0")
@@ -192,6 +193,7 @@ class TestK3AndA2AndM7(unittest.TestCase):
             self.assertIn('realpath -e -- "$H"', txt, rel)
             self.assertIn('[ "$U" != "root" ]', txt, rel)
 
+    @_helpers.needs_symlink
     def test_k3_ssh_user_home_rejects_root_and_symlink(self):
         d = tempfile.mkdtemp(prefix="pth-k3-")
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
@@ -227,6 +229,7 @@ echo "OK"
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "OK")
 
+    @_helpers.needs_symlink
     def test_m7_tiles_sync_rejects_symlink_settings_and_applications(self):
         d = tempfile.mkdtemp(prefix="pth-m7-")
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
@@ -313,6 +316,7 @@ class TestM8SmbHardening(unittest.TestCase):
         self.sb.add_bin("smbpasswd", "#!/bin/sh\ncat >/dev/null 2>&1 || true\nexit 0\n")
         self.sb.add_bin("testparm", "#!/bin/sh\nexit 0\n")
 
+    @_helpers.needs_symlink
     def test_rejects_symlink_library(self):
         evil = os.path.join(self.tmp, "evil")
         os.makedirs(evil)

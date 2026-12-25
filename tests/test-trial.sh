@@ -1,5 +1,6 @@
 #!/bin/bash
 # A launcher próbaidő-őrének próbája a Pi-n (fej nélkül, root NÉLKÜL):
+# Nincs a CI-ben: fej nélküli labwc és a Pi vcgencmd parancsa kell hozzá.
 #   test-trial.sh                          → mindkét eset (trial-ok.png, trial-fail.png)
 #   test-trial.sh kep.png "sleep 4" [ok]   → sikeres próba (bevált)
 #   test-trial.sh kep.png "false"  [fail]  → a terhelésteszt hibát jelez → vissza

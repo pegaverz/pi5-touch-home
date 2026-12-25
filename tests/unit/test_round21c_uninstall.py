@@ -20,6 +20,7 @@ class TestUninstallRestoresMonitor(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.dir = t.name
+        self.p = _helpers.posix(t.name)
         self.bin = os.path.join(t.name, "bin")
         self.cfg = os.path.join(t.name, ".config", "pi5-touch-home")
         os.makedirs(self.bin)
@@ -30,25 +31,26 @@ class TestUninstallRestoresMonitor(unittest.TestCase):
 
     def tool(self, name, body):
         p = os.path.join(self.bin, name)
-        with open(p, "w", encoding="utf-8") as f:
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/bin/bash\n" + body + "\n")
         os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
 
     def monitor(self, body):
-        self.tool("ddcutil", f'M="{self.dir}/monitor"; echo "$*" >> "{self.dir}/calls"\n{body}')
+        self.tool("ddcutil", f'M="{self.p}/monitor"; echo "$*" >> "{self.p}/calls"\n{body}')
 
     def run_block(self):
         m = re.search(r'^if \[ -f "\$H/\.config/pi5-touch-home/ddc-gains\.json" \] && .*?^fi$', self.txt, re.M | re.S)
         self.assertIsNotNone(m)
         env = {k: v for k, v in os.environ.items() if k != "PTH_TEST"}
         env["PATH"] = self.bin + os.pathsep + env["PATH"]
-        return subprocess.run(["bash", "-c", f'set -euo pipefail; U=u H="{self.dir}" APP="{SRC}"\n{m.group(0)}\necho VEGE'],
-                              env=env, capture_output=True, text=True, timeout=60, check=False)
+        return subprocess.run([_helpers.find_bash(), "-c", f'set -euo pipefail; U=u H="{self.p}" APP="{_helpers.posix(SRC)}"\n{m.group(0)}\necho VEGE'],
+                              env=env, capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
 
     def gains(self, vals):
         with open(os.path.join(self.cfg, "ddc-gains.json"), "w", encoding="utf-8") as f:
             json.dump({"original": vals}, f)
 
+    @_helpers.posix_only("hamis ddcutil")
     def test_original_colours_come_back(self):
         with open(os.path.join(self.dir, "monitor"), "w", encoding="utf-8") as f:
             f.write("50 38 27\n")
@@ -62,6 +64,7 @@ class TestUninstallRestoresMonitor(unittest.TestCase):
             self.assertEqual(f.read().split(), ["50", "48", "52"])
         self.assertNotIn("nem felelt", r.stderr)
 
+    @_helpers.posix_only("hamis ddcutil")
     def test_silent_monitor_does_not_stop_uninstall(self):
         self.gains([50, 48, 52])
         self.monitor("exit 1")

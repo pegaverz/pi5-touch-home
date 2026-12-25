@@ -59,6 +59,7 @@ class TestAptProgress(unittest.TestCase):
         self.assertEqual(self._parse(""), "")
         self.assertEqual(self._parse("valami más\n"), "")
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_worker_follows_apt_and_never_goes_back(self):
         env = self._make_sandbox(with_sysrun=False)
         apt = os.path.join(env.sb.dir, "apt-get")

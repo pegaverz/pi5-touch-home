@@ -108,11 +108,7 @@ assert display.titlebar_height(0.6667) == 44
 assert display.titlebar_height(1.0) == 66
 assert android.app_window_geometry("com.android.vending", settings_path=sf, home_dir=fh) == ("landscape", 1920, 926)
 assert android.app_window_geometry("com.google.android.youtube", settings_path=sf, home_dir=fh) == ("landscape", 1920, 926)
-kb_720 = display.android_keybinds_xml(1280, 720, 59, bar_h=54)
-assert 'key="W-A-f"' in kb_720 and 'key="W-A-0"' in kb_720 and 'key="W-A-x"' in kb_720
-for old_k in ("W-A-d", "W-A-l", "W-A-r", "W-A-q", "W-A-p"):
-    assert f'key="{old_k}"' not in kb_720
-assert '<query identifier="waydroid*" />' in kb_720
+assert display.android_keybinds_xml(1280, 720, 59, bar_h=54) == "", "az Android-ablakhoz nincs saját gyorsbillentyű"
 rules_xml = display.android_window_rules_xml(1280, 720, 59, bar_h=54)
 assert 'identifier="waydroid*" serverDecoration="no" fixedPosition="yes"' in rules_xml
 android.set_runtime_state("com.google.android.youtube", "landscape", home_dir=fh)
@@ -282,7 +278,8 @@ print("  OK: SessionLock (második indítás vár / időkorlát után feladja)")
 
 # 1f6. netd_broken helyreállító újraindítás korlát (legfeljebb 1x, utána csak naplóz)
 orig_st = (android.detailed_status, android.is_boot_completed, android.heal_network,
-           android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home)
+           android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home,
+           android._fast_container_state, android._is_session_tuned, android.pth_settings.spawn_detached)
 nh_home = os.path.join(tmp, "nh_home")
 nh_flag = os.path.join(tmp, "nh_restart.flag")
 stops = [0]
@@ -293,6 +290,10 @@ android._stop_session_locked = lambda: (stops.__setitem__(0, stops[0] + 1), (Tru
 android.sync_tune = lambda *a, **k: True
 android._net_restart_flag_path = lambda home_dir=None: nh_flag
 android._user_home = lambda: nh_home
+# A gépen futó valódi Androidot ne kérdezze le, ne ébressze fel és ne indítsa el
+android._fast_container_state = lambda: "running"
+android._is_session_tuned = lambda: False
+android.pth_settings.spawn_detached = lambda *a, **k: None
 os.environ["XDG_RUNTIME_DIR"] = tmp
 try:
     ok1, _ = android._start_session_locked(12, None)
@@ -302,7 +303,8 @@ try:
     assert "kihagyva" in log_txt
 finally:
     (android.detailed_status, android.is_boot_completed, android.heal_network,
-     android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home) = orig_st
+     android._stop_session_locked, android.sync_tune, android._net_restart_flag_path, android._user_home,
+     android._fast_container_state, android._is_session_tuned, android.pth_settings.spawn_detached) = orig_st
 print("  OK: netd_broken helyreállító újraindítás legfeljebb 1x fut, utána naplóz")
 
 # 1g. Közös vágólap (waydroid_pyclip mock wl-copy/wl-paste)
@@ -729,8 +731,10 @@ lkrun android-window launch com.android.vending landscape 1280 607; rc=$?
 # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ "$rc" -eq 0 ] && [ -f "$LK/wd.awake" ] && ok "android-window launch frissíti az ébresztési jelzőt" || bad "android-window launch rc=$rc"
 # Minden root lxc-attach / freeze / unfreeze / info timeout keretben fut
-NAKED="$(grep -nE '(^|[^-_a-z])lxc-(attach|freeze|unfreeze|info)( |$)' "$SRC_ROOT/pi5-touch-home-root" \
-    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE 'wd_lxc lxc-|timeout -k [0-9]+ [0-9]+ lxc-|command -v lxc-info' || true)"
+# (a „\”-rel tört sorokat egybe olvassa)
+NAKED="$(sed -e ':a' -e '/\\$/{N;s/\\\n *//;ta' -e '}' "$SRC_ROOT/pi5-touch-home-root" \
+    | grep -nE '(^|[^-_a-z])lxc-(attach|freeze|unfreeze|info)( |$)' \
+    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE 'wd_lxc lxc-|timeout -k [0-9]+ ("\$[A-Z_]+"|[0-9]+) lxc-|command -v lxc-info' || true)"
 # shellcheck disable=SC2015  # az ok/bad/st= ág nem bukhat el, így az A && B || C itt if-then-else
 [ -z "$NAKED" ] && ok "minden root lxc hívás timeout keretben (wd_lxc / timeout -k)" || bad "timeout nélküli lxc hívás: $NAKED"
 

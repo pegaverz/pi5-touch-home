@@ -14,8 +14,6 @@ from unittest import mock
 
 from _helpers import SRC
 
-if not hasattr(os, "getuid"):          # Windows: a modul betöltésekor kell (IPC útvonal)
-    os.getuid = lambda: 1000
 import audio  # noqa: E402
 import speaker  # noqa: E402
 import stream_volume as sv  # noqa: E402

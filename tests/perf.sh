@@ -1,5 +1,6 @@
 #!/bin/bash
 # Pi5 Touch Home – teljesítménymérés a Pi-n.
+# Nincs a CI-ben: a mért idők csak a Pi-n jelentenek valamit.
 #
 # Használat:
 #   A Pi-n:   bash ~/.cache/pi5-touch-home-test/perf.sh [kimenet.md]

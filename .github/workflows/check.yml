@@ -24,7 +24,8 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             bash git curl ca-certificates file openssl procps sudo xz-utils \
-            python3 python3-pip python3-gi gir1.2-gtk-4.0 python3-pil python3-cairo util-linux
+            python3 python3-pip python3-gi gir1.2-gtk-4.0 python3-pil python3-cairo util-linux \
+            hostname openssh-server systemd dbus-daemon
           pip install --break-system-packages -q ruff bandit vulture
           curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz" | tar -xJ -C /tmp
           mv /tmp/shellcheck-v0.11.0/shellcheck /usr/local/bin/shellcheck
@@ -47,22 +48,9 @@ jobs:
       - name: Munkakönyvtár jogosultsága a tesztfelhasználónak
         run: chown -R tester:tester "$GITHUB_WORKSPACE"
 
-      - name: Statikus ellenőrzések és egységtesztek (STRICT=1, trixie, felhasználóként)
+      - name: Statikus ellenőrzések, egységtesztek és homokozós szkriptek (trixie, felhasználóként)
         run: |
-          runuser -u tester -- bash -c 'cd "$1" && git config --global --add safe.directory "$1" && STRICT=1 bash tests/run-static.sh' -- "$GITHUB_WORKSPACE"
-
-      - name: Telepítő, firmware, SMB, root és frissítő homokozó tesztek (trixie)
-        run: |
-          runuser -u tester -- bash -c '
-            set -e
-            cd "$1"
-            bash tests/test-install.sh
-            bash tests/test-fwcfg.sh
-            bash tests/test-smb.sh
-            bash tests/test-root-safety.sh
-            bash tests/test-display-manager.sh
-            bash tests/test-app-update.sh
-          ' -- "$GITHUB_WORKSPACE"
+          runuser -u tester -- bash -c 'cd "$1" && git config --global --add safe.directory "$1" && STRICT=1 SANDBOX=1 bash tests/run-static.sh' -- "$GITHUB_WORKSPACE"
 
       - name: Egységtesztek rootként (trixie, U-01)
         run: |

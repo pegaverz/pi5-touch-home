@@ -47,7 +47,7 @@ class TestRebootHint(unittest.TestCase):
         # 1) Önálló futás (PTH_NO_REBOOT_HINT nincs beállítva), USB_OK=1 → kiírja a sudo reboot üzenetet
         r1 = subprocess.run(
             [BASH, "-c", prelude + "USB_OK=1\n" + block],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, encoding="utf-8", check=True,
             env={k: v for k, v in os.environ.items() if k != "PTH_NO_REBOOT_HINT"},
         )
         self.assertIn("Felület beállítva. Indítsd újra:   sudo reboot", r1.stdout)
@@ -55,7 +55,7 @@ class TestRebootHint(unittest.TestCase):
         # 2) setup.sh / app-update alól (PTH_NO_REBOOT_HINT=1), USB_OK=1 → nincs közbenső reboot üzenet
         r2 = subprocess.run(
             [BASH, "-c", prelude + "USB_OK=1\nPTH_NO_REBOOT_HINT=1\n" + block],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, encoding="utf-8", check=True,
         )
         self.assertNotIn("Indítsd újra", r2.stdout)
         self.assertEqual(r2.stdout.strip(), "")
@@ -63,7 +63,7 @@ class TestRebootHint(unittest.TestCase):
         # 3) Kritikus USB-hiánynál (USB_OK=0) PTH_NO_REBOOT_HINT=1 mellett is figyelmeztet
         r3 = subprocess.run(
             [BASH, "-c", prelude + "USB_OK=0\nPTH_NO_REBOOT_HINT=1\n" + block],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, encoding="utf-8", check=True,
         )
         self.assertIn("NE indítsd újra", r3.stdout)
         self.assertIn("usb_max_current_enable=1", r3.stdout)

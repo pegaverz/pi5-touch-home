@@ -144,6 +144,7 @@ class TestM2SettingsHomeAndroidThreadSafety(unittest.TestCase):
 class TestM3SsdSnapshotThreadSafety(unittest.TestCase):
     """M3: az SSD-lekérdezés a háttérben nem ír self.disk / self.cfg / STATE_PATH-ot."""
 
+    @_helpers.posix_only("os.statvfs")
     def test_ssd_snapshot_and_apply_on_main_thread(self):
         main_tid = threading.get_ident()
         save_calls = []
@@ -412,6 +413,7 @@ class TestM6SpeakerPlayerSerialization(unittest.TestCase):
         self.assertEqual(events, [("start", 1), ("stop", 1), ("start", 2), ("stop", 2)])
         self.assertEqual(player.state, "SPEAKER_READY")
 
+    @_helpers.posix_only("a socket.shutdown Windowson nem ébreszti a várakozó olvasót")
     def test_slow_http_download_cancels_immediately_without_ducking(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Érintéses listák: koppintás / görgetés / oldalváltás és visszalépés után nem marad kiemelt
 # (sötétkék, :active / :hover) sor. Fej nélküli labwc-ben fut (run-headless.sh), root nélkül.
+# Nincs a CI-ben: fej nélküli labwc és valódi GTK-ablakok kellenek hozzá, a Pi-n futtatandó.
 #   1. szimulált: a GTK érintés után bent hagyott :active/:hover állapota két soron, majd
 #      oldalváltás + visszalépés, görgetés, elengedés → stuck=0, a .on (kiválasztott) változatlan
 #   2. valódi kattintás (wlrctl virtuális egér) a Beállítások egy során, visszalépés → stuck=0

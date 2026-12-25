@@ -381,7 +381,7 @@ def ensure_core_desktops(home_dir=None, force=False):
                     with open(dp, encoding="utf-8", errors="replace") as f:
                         cur_txt = f.read()
                     if "X-Pi5TouchHome-CoreStub=true" in cur_txt and "\nIcon=waydroid\n" in f"\n{cur_txt}\n":
-                        new_txt = re.sub(r"(?m)^Icon=waydroid\s*$", f"Icon={icon_p}", cur_txt)
+                        new_txt = re.sub(r"(?m)^Icon=waydroid\s*$", lambda _m, p=icon_p: f"Icon={p}", cur_txt)
                         if new_txt != cur_txt:
                             _atomic_write(dp, new_txt)
                             created += 1

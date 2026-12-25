@@ -12,10 +12,12 @@ import atexit
 import os
 import re
 import shutil
+import signal
 import site
 import subprocess
 import sys
 import tempfile
+import unittest
 
 
 
@@ -27,7 +29,7 @@ def _isolate_home():
     eseménynaplóba, és nem szól a futó felületnek. A projekt moduljai importkor olvassák,
     ezért minden tesztfájl ezt a modult tölti be elsőként.
     """
-    if os.name == "nt" or os.environ.get("PTH_UNIT_HOME"):
+    if os.environ.get("PTH_UNIT_HOME"):
         return
     real = os.path.expanduser("~")
     os.environ.setdefault("PYTHONUSERBASE", site.getuserbase())
@@ -38,9 +40,36 @@ def _isolate_home():
     run = os.path.join(tmp, "run")
     os.makedirs(run, mode=0o700)
     os.environ.update(HOME=tmp, XDG_RUNTIME_DIR=run, PTH_UNIT_HOME=tmp)
+    if os.name == "nt":
+        os.environ["USERPROFILE"] = tmp      # itt ebből jön a ~
 
 
 _isolate_home()
+
+
+def _windows_stand_ins():
+    """Néhány POSIX-név, amit a projekt moduljai már betöltéskor olvasnak.
+
+    Egy helyen, minden teszt előtt: így a fájlok önmagukban is lefutnak, és nem múlik a
+    betöltési sorrenden, hogy melyik teszt pótolta őket.
+    """
+    if os.name != "nt":
+        return
+    os.getuid = os.geteuid = lambda: 1000
+    signal.SIGKILL = signal.SIGTERM
+    real_kill = os.kill
+
+    def kill(pid, sig):
+        # A 0-s jel („él-e?”) Windowson valódi Ctrl+C az egész konzolnak, és más tesztet is megöl
+        if sig != 0:
+            real_kill(pid, sig)
+        elif pid not in (os.getpid(), os.getppid()):
+            raise ProcessLookupError(pid)
+
+    os.kill = kill
+
+
+_windows_stand_ins()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -89,6 +118,31 @@ def load_defs(filename, names, extra=None):
         raise LookupError(f"{filename}: nem található: {', '.join(sorted(missing))}")
     exec(compile(ast.Module(body, []), path, "exec"), ns)  # noqa: S102
     return ns
+
+
+def _can_symlink():
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            os.symlink(d, os.path.join(d, "l"))
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+# Ami csak Linuxon futhat, indoklással marad ki
+CAN_SYMLINK = _can_symlink()
+NO_SYMLINK = "a symlink Windowson rendszergazdai jogot kér"
+needs_symlink = unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+
+
+def posix_only(reason):
+    return unittest.skipUnless(os.name == "posix", f"csak Linuxon: {reason}")
+
+
+def assert_mode(case, path, mode):
+    """Fájljogosultság; a Windows nem tárol ilyet, ott a teszt többi része számít."""
+    if os.name == "posix":
+        case.assertEqual(os.stat(path).st_mode & 0o7777, mode)
 
 
 _BASH = None

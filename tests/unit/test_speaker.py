@@ -12,8 +12,6 @@ import _helpers  # noqa: F401  (sys.path: src/)
 _TMP = tempfile.mkdtemp(prefix="pth-unit-speaker-")
 os.environ["PTH_SPEAKER_CONFIG"] = os.path.join(_TMP, "speaker.json")
 os.environ["PTH_SPEAKER_LAST"] = os.path.join(_TMP, "speaker-last.json")
-if not hasattr(os, "getuid"):          # Windows: a modul betöltésekor kell (IPC útvonal)
-    os.getuid = lambda: 1000
 import speaker  # noqa: E402
 
 speaker.log.disabled = True

@@ -5,6 +5,7 @@
 # vagy PTH_TEST_BOUNDS=1 mellett az oldal nem tölti ki a képernyő szélességét – ez csak a
 # kezdőlapra érvényes: a többi oldalnak szándékosan 56 px-es oldalsó margója van).
 # Opcionális: PRE='parancs' (a launcher előtt fut), WAIT=mp (alap: 9), SCALE=felületméret (alap: 1.0).
+# Nem teszt, hanem eszköz a képernyőképekhez; nincs a CI-ben, mert labwc és kijelző-verem kell hozzá.
 set -euo pipefail
 [ "$#" -ge 2 ] || { echo "használat: run-headless.sh WxH kimenet.png [VAR=érték ...]" >&2; exit 64; }
 [[ "$1" =~ ^[0-9]+x[0-9]+$ ]] || { echo "hibás felbontás: $1 (pl. 1280x720)" >&2; exit 64; }

@@ -1388,8 +1388,11 @@ android_bars_apply_inner() {
     # Csak változáskor: a rétegek minden újraírása újraépítteti az Android állapotsorát, és a LineageOS
     # forgalomjelzője ilyenkor egy hálózati figyelőt hátrahagy; kb. száznál a rendszerfelület összeomlik.
     android_attach_sh "
-settings delete global policy_control >/dev/null 2>&1 || true
-settings put global policy_control '' >/dev/null 2>&1 || true
+PC=\"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$PC\" ] && [ \"\$PC\" != 'null' ]; then
+    settings delete global policy_control >/dev/null 2>&1 || true
+    settings put global policy_control '' >/dev/null 2>&1 || true
+fi
 BARS_MARK=/data/.pth-bars
 _bars_on() {
     local ovl nm
@@ -1518,8 +1521,11 @@ done
 [ \"\$(settings get system accelerometer_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system accelerometer_rotation 0 >/dev/null 2>&1
 [ \"\$(settings get system user_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system user_rotation 0 >/dev/null 2>&1
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
-settings delete global policy_control >/dev/null 2>&1 || true
-settings put global policy_control '' >/dev/null 2>&1 || true
+PC=\"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$PC\" ] && [ \"\$PC\" != 'null' ]; then
+    settings delete global policy_control >/dev/null 2>&1 || true
+    settings put global policy_control '' >/dev/null 2>&1 || true
+fi
 [ \"\$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put global captive_portal_mode 0 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time 1 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time_zone 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time_zone 1 >/dev/null 2>&1 || true
