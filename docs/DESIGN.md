@@ -786,6 +786,9 @@ Csukva nincs képkocka-óra és nincs frissítés; a gomb szövege csak változ�
 A kártya végig a végső helyén van elrendezve, mozgás közben csak a kivágása, a háttere és az eltolása változik. A
 tartalmát a `ha_text.detail()` írja le az eszköz képességeiből; csak képességváltozáskor épül újra. Húzás és léptetés
 alatt a saját érték látszik, amíg a valódi utoléri. Nyitva a csempék sorrendje nem mozdul. A csempe jele a gomb mellett van.
+**Aktív jelzés (`design.palette`, `hp_on*`, `hp_open*`).** Világos témában a paletta `accent`, `accent_fg`, `accent_press` színe,
+egyszínű ikonnal; sötétben fehér csempe a fajta színes ikonjával. Az új kiemelőszínnek is teljesítenie kell: szöveg 4,5:1, a
+kikapcsolt csempéhez képest 3:1 (`test_home_active_colors`). A figyelmeztető szín mindkét témában `hp_warn`.
 **Csoportok (`ha_model.py`).** Csoport az a lámpa, kapcsoló, redőny vagy ventilátor, amely az `entity_id` vagy a
 `group_entities` jellemzőjében felsorolja a tagjait; mindig a végső tagok számítanak. Alapból az látszik, amelynek
 legalább két tagja és szobája van (saját, vagy a tagoké közös), vagy amelynek a tagjait a Home Assistantban rejtették el.

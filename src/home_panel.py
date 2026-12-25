@@ -203,7 +203,7 @@ class TileView:
         if self.armed is not None and action != self.armed:       # közben máshol megváltozott
             self.clear_note()
         self.icon.set_name(ha_text.icon(d))
-        self.icon.set_color({"on": ha_text.ICON_COLORS.get(d["kind"], ha_text.ICON_ON),
+        self.icon.set_color({"on": pal["hp_on_icon"] or ha_text.ICON_COLORS.get(d["kind"], ha_text.ICON_ON),
                              "warn": pal["hp_warn_fg"], "sensor": pal["fg"]}.get(look, pal["hp_dim"]))
         self.more_icon.set_color({"on": pal["hp_on_dim"], "warn": pal["hp_warn_fg"]}.get(look, pal["hp_dim"]))
         name, state = d["short"] if self.short else d["full"], self._note or ha_text.tile_state(d)

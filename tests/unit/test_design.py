@@ -77,6 +77,33 @@ class TestPalette(unittest.TestCase):
                     r, g, b = (int(sel[i:i + 2], 16) for i in (1, 3, 5))
                     self.assertGreaterEqual(max(r, g, b) - min(r, g, b), 12)
 
+    def test_home_active_colors(self):
+        """Az Otthon ablak aktív elemei: olvashatók, és elválnak a kikapcsolttól és a figyelmeztetőtől."""
+        for name in ("light", "dark"):
+            for acc in theme.ACCENT_PRESETS:
+                p = design.palette(name, acc)
+                c = design.contrast
+                with self.subTest(theme=name, accent=acc):
+                    for bg, fgs in (("hp_on", ("hp_on_fg", "hp_on_dim")), ("hp_on_press", ("hp_on_fg", "hp_on_dim")),
+                                    ("hp_open", ("hp_open_fg", "hp_open_dim")),
+                                    ("hp_open_press", ("hp_open_fg", "hp_open_dim")),
+                                    ("hp_tile", ("fg", "hp_dim")), ("hp_warn", ("hp_warn_fg",))):
+                        for fg in fgs:
+                            self.assertGreaterEqual(c(p[fg], p[bg]), 4.5, (fg, bg))
+                    self.assertGreaterEqual(c(p["hp_on"], p["hp_tile"]), 3.0)
+                    self.assertGreaterEqual(c(p["hp_on"], p["hp_sheet"]), 3.0)
+                    self.assertGreaterEqual(c(p["hp_ring"], p["hp_sheet"]), 3.0)
+                    self.assertEqual(p["hp_warn"], "#f0b44c")
+                    if name == "light":
+                        self.assertEqual((p["hp_on"], p["hp_on_fg"], p["hp_on_press"], p["hp_on_icon"]),
+                                         (p["accent"], p["accent_fg"], p["accent_press"], p["accent_fg"]))
+                        self.assertEqual(p["hp_open"], p["accent"])
+                        self.assertGreaterEqual(c(p["hp_open"], p["hp_rail"]), 3.0)
+                        self.assertGreaterEqual(c(p["hp_on"], p["hp_warn"]), 3.0)
+                    else:
+                        self.assertEqual((p["hp_on"], p["hp_on_fg"], p["hp_on_icon"], p["hp_open"]),
+                                         ("#f2f5f7", "#0d131a", None, p["hp_sel"]))
+
     def test_icon_colors_follow_theme_and_accent(self):
         seen = set()
         for name in ("light", "dark"):

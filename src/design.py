@@ -351,10 +351,17 @@ def palette(name, accent=None):
         "hp_tile": mix(rail, plate, 0.12) if light else plate,
         "hp_tile_press": mix(mix(rail, plate, 0.12) if light else plate, fg, 0.10),
         "hp_dim": "#434f5a" if light else "#a3b0bc",
-        "hp_on": "#ffffff" if light else "#f2f5f7",
-        "hp_on_press": "#e8edf1" if light else "#d9dfe4",
-        "hp_on_fg": "#0d131a",
-        "hp_on_dim": "#4d5a66",
+        # Ami aktív: világosban a kiemelőszín, sötétben fehér (hp_on_icon None: az ikon fajtaszíne marad)
+        "hp_on": acc_text if light else "#f2f5f7",
+        "hp_on_press": acc_press if light else "#d9dfe4",
+        "hp_on_fg": acc_fg if light else "#0d131a",
+        "hp_on_dim": acc_fg if light else "#4d5a66",
+        "hp_on_icon": acc_fg if light else None,
+        "hp_ring": acc_text if light else fg,
+        "hp_open": acc_text if light else mix(plate, fg, 0.08),
+        "hp_open_press": acc_press if light else mix(plate, fg, 0.08),
+        "hp_open_fg": acc_fg if light else fg,
+        "hp_open_dim": acc_fg if light else "#a3b0bc",
         "hp_warn": "#f0b44c",
         "hp_warn_fg": "#23170a",
         "hp_level": "#6d8093" if light else "#7d8fa0",
@@ -1073,13 +1080,17 @@ COLORS = """
 {T} .ds-hp-panel {{ background: {hp_sheet}; color: {fg}; }}
 {T} .ds-hp-rail {{ background: {hp_rail}; }}
 {T} .ds-hp-room, {T} .ds-hp-off, {T} .ds-hp-x, {T} .ds-hp-act {{ background: transparent; color: {fg}; }}
-{T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-act:active, {T} .ds-hp-room.is-open {{ background: {hp_sel}; }}
+{T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-act:active {{ background: {hp_sel}; }}
 {T} .ds-hp-act.is-main {{ background: {hp_on}; color: {hp_on_fg}; }}
 {T} .ds-hp-act.is-main:active {{ background: {hp_on_press}; }}
 {T} .ds-hp-act.is-main label {{ color: {hp_on_fg}; }}
 {T} .ds-hp-off {{ background: {hp_tile}; border-color: {hp_sel}; }}
 {T} .ds-hp-off:active {{ background: {hp_tile_press}; }}
 {T} .ds-hp-room-sub {{ color: {hp_dim}; }}
+{T} .ds-hp-room.is-open {{ background: {hp_open}; color: {hp_open_fg}; }}
+{T} .ds-hp-room.is-open:active {{ background: {hp_open_press}; }}
+{T} .ds-hp-room.is-open .ds-hp-room-name {{ color: {hp_open_fg}; }}
+{T} .ds-hp-room.is-open .ds-hp-room-sub {{ color: {hp_open_dim}; }}
 {T} .ds-hp-tile {{ background: {hp_tile}; color: {fg}; }}
 {T} .ds-hp-tile:active {{ background: {hp_tile_press}; }}
 {T} .ds-hp-tile .ds-hp-state, {T} .ds-hp-tile.is-sensor .ds-hp-name {{ color: {hp_dim}; }}

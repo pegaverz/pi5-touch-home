@@ -316,7 +316,7 @@ class Detail:
             lamp = d["kind"] == "light"
             fill = _color(ha_text.lamp_rgb(d)) if lamp else _parse(pal["hp_level"])
             self.level.show(v["slider"], fill, pal)
-        ring = _parse(pal["fg"])
+        ring = _parse(pal["hp_ring"])
         for dot, item in zip(self.dots, [*v["whites"], *v["colors"]], strict=True):
             dot.mark(ring if item[3] else None)
         for action, value, text, on in [*v["modes"], *v["buttons"]]:
