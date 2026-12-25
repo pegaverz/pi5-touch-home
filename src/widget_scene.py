@@ -16,13 +16,13 @@ from typing import Callable
 import cairo
 from PIL import Image, ImageChops, ImageFilter
 
-VALUES = 12                    # ennyi számot kaphat egy jelenet (V[0]…V[11])
-STRIP_PX = 100_000             # egy rajzolási lépés képpontjai (kb. 5 ms): közte a felület is sorra kerül
+VALUES = 20                    # ennyi számot kaphat egy jelenet (V[0]…V[19])
+STRIP_PX = 40_000              # egy rajzolási lépés képpontjai (kb. 5 ms): közte a felület is sorra kerül
 RADIUS = 30                    # a kártya sarka, dp
 
 # A jelenetekben használható közös függvények. p: hely dp-ben a bal fölső saroktól, R: méret dp-ben, u = p/R,
-# E: a fény erőssége 0–1, V: a jelenet adatai.
-_COMMON = """precision highp float;uniform vec2 R;uniform float S,E;uniform float V[%d];uniform sampler2D M;
+# E: a fény erőssége 0–1, T: idő másodpercben, V: a jelenet adatai.
+_COMMON = """precision highp float;uniform vec2 R;uniform float S,E,T;uniform float V[%d];uniform sampler2D M;
 float h1(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
   return mix(mix(h1(i),h1(i+vec2(1,0)),f.x),mix(h1(i+vec2(0,1)),h1(i+vec2(1,1)),f.x),f.y);}
@@ -76,6 +76,7 @@ class Job:
     values: tuple
     light: float = 1.0
     shades: tuple = ()         # Shade-ek
+    time: float = 0.0          # másodperc, a mozgó jelenetekhez
 
 
 # ------------------------------------------------------------------ ugyanaz a készlet Pythonban (Cairóhoz)
@@ -220,7 +221,7 @@ class _Gl:
             gl.glGetProgramiv(prog, 0x8B82, ctypes.byref(ok))
             if not ok.value:
                 raise RuntimeError("az árnyaló nem szerkeszthető össze")
-            self.programs[scene.name] = prog, {n: gl.glGetUniformLocation(prog, n.encode()) for n in "RSEV"}
+            self.programs[scene.name] = prog, {n: gl.glGetUniformLocation(prog, n.encode()) for n in "RSETV"}
         return self.programs[scene.name]
 
     def _texture(self, fmt, w, h):
@@ -258,6 +259,7 @@ class _Gl:
         gl.glUniform2f(at["R"], w / job.k, h / job.k)
         gl.glUniform1f(at["S"], job.k)
         gl.glUniform1f(at["E"], job.light)
+        gl.glUniform1f(at["T"], job.time)
         gl.glUniform1fv(at["V"], VALUES, (ctypes.c_float * VALUES)(*job.values))
         rows = max(16, STRIP_PX // w)
         for y in range(0, h, rows):

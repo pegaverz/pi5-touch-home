@@ -1185,10 +1185,11 @@ class Hello(Widget):
         self.text.draw(snap, PAD_X * self.card.k, PAD_Y * self.card.k)
 ```
 
-- **A jelenet** `scene(p, u)`: `p` képpont dp-ben, `u` 0–1, `R` a méret, `V[]` a widget értékei, `E` a fény (0 → 1 az indulás 0,9 mp-e alatt). Közös függvények: `h1`, `ns`, `fbm`, `sat`, `sky`, `ridge`. A peremet, a szöveg árnyékát és a szemcsét a közös rész teszi rá.
+- **A jelenet** `scene(p, u)`: `p` képpont dp-ben, `u` 0–1, `R` a méret, `V[]` a widget értékei (legfeljebb 20), `T` az idő másodpercben (`Job.time`, most mindig 0), `E` a fény (0 → 1 az indulás 0,9 mp-e alatt). Közös függvények: `h1`, `ns`, `fbm`, `sat`, `sky`, `ridge`. A peremet, a szöveg árnyékát és a szemcsét a közös rész teszi rá.
 - **Mikor fut:** a kép külön szálon, saját, a GTK-val közös EGL-környezetben készül, csíkokban, hogy a felület ne akadjon. Csak akkor kérj újat, ha változott valami; folyamatos mozgás nincs. Amíg a widget nem látszik (másik oldal, app, képkeret, alvó kijelző), a `refresh` nem fut. Saját lekérdezést a `shown()` indítson, a `hidden()` állítson le.
-- **Szöveg:** a méretet mindig a `largest()` vagy a `Text` mért szélessége adja, soha nem becslés. Az árnyék a képbe kerül (`Text.shade`), mert képkockánként elmosva a lapozás felére lassulna.
+- **Szöveg:** a méretet mindig a `Text` mért szélessége adja (`width`, `ink`, az alapvonal: `baseline`), soha nem becslés. Az árnyék a képbe kerül (`Text.shade`), mert képkockánként elmosva a lapozás felére lassulna.
 - **Hiba:** bármelyik metódus kivétele csak a saját kártyáját érinti („Ez a widget most nem működik”), a naplóban `widget_err`.
 - **Saját beállítás:** `self.settings`, mentése `self.card.keep({...})`; ugyanabból a widgetből több is lehet, mindegyiknek a sajátja.
 - **Elrendezés:** a húzás minden lépése a mozdulat előtti állapotból indul (`solve`), ezért elengedésig semmi nem vész el. Ismeretlen fajta a fájlban `parked`-ként megmarad; a sérült fájl `.broken-<idő>` néven félrekerül.
-- **Mérve (Pi 5, 720p / 1080p):** az óra képe 7 / 14 ms, egy teljes képernyős 25 / 58 ms; húzás és lapozás 11 widgettel kb. 60 kép/mp, GPU nélkül egy widgettel 36–45.
+- **Az óra elrendezése** (`digit_size`, `free_sky`, `orbit`): a szám a dombokon áll, a látóhatár a teteje fölött van, az égitest csak a fölötte (egy sor magasan a mellette) maradó szabad égen jár. Három kockától a dátum a szám alapvonalán, jobbra áll; ha szűk a hely, előbb a betűje kisebb, aztán az alakja rövidebb, hogy a szám legalább háromszor akkora maradjon. A hold fázisa a dátumból jön (`moon_phase`). Az árnyaló a felhőt, esőt, havat, ködöt és villámot is tudja (`V[12]`…`V[17]`), ezek most mind 0.
+- **Mérve (Pi 5, 720p / 1080p):** az óra képe (4 × 2) nappal 14 / 31, éjjel 17 / 39 ms, percenként egyszer, kb. 5 ms-os lépésekben; a teljes rácsot kitöltő 57–74 / 133–169 ms; húzás és lapozás 11 widgettel kb. 60 kép/mp, GPU nélkül egy widgettel 36–45.

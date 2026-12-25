@@ -74,6 +74,7 @@ class Text:
         ink, logical = lay.get_pixel_extents()
         self.ink = (ink.x, ink.y, ink.width, ink.height)
         self.width, self.height = logical.width, logical.height
+        self.baseline = lay.get_baseline() / Pango.SCALE           # az alapvonal a sor tetejétől
 
     def draw(self, snap, x, y):
         """A sor bal fölső sarka (x, y)."""
@@ -106,12 +107,6 @@ def card_shadow(w, h, k):
     data = Image.merge("RGBA", (*[Image.new("L", (tw, th))] * 3, alpha)).tobytes()
     texture = Gdk.MemoryTexture.new(tw, th, Gdk.MemoryFormat.R8G8B8A8_PREMULTIPLIED, GLib.Bytes.new(data), tw * 4)
     return texture, (-edge, -edge, tw * small, th * small)
-
-
-def largest(widget, text, width, height, **font):
-    """A legnagyobb betűméret, amelynél a szöveg látható része belefér a megadott helybe."""
-    probe = Text(widget, text, 200.0, **font)
-    return max(1.0, 200.0 * min(width / max(1, probe.ink[2]), height / max(1, probe.ink[3])))
 
 
 # ------------------------------------------------------------------ egy widget

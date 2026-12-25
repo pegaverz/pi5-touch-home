@@ -21,6 +21,7 @@ import widget_layout as W  # noqa: E402
 import widget_list  # noqa: E402
 
 try:
+    import cairo
     import widget_base
     import widget_board
     import widget_clock
@@ -289,24 +290,90 @@ class ClockTest(unittest.TestCase):
         t = datetime.datetime(2026, 12, 25, 7, 4)
         self.assertEqual(widget_clock.time_text(t), "7:04")
         self.assertEqual(widget_clock.date_texts(t, 4)[0], "december 25., péntek")
-        self.assertEqual(widget_clock.date_texts(t, 2)[0], "dec. 25., péntek")
+        for cols in (2, 3):
+            self.assertEqual(widget_clock.date_texts(t, cols)[0], "dec. 25., péntek")
 
     def test_sun_and_moon_are_where_they_should_be(self):
-        al, x, y, day = self.state(2026, 12, 25, 11, 42)
-        self.assertTrue(day == 1.0 and 15 < al < 25 and abs(x - 0.5) < 0.02 and y < 0.27)      # delel
-        self.assertTrue(self.state(2026, 12, 25, 8, 0)[1] < 0.25 < 0.75 < self.state(2026, 12, 25, 15, 30)[1])
-        al, x, _y, day = self.state(2026, 12, 25, 23, 42)
-        self.assertTrue(day == 0.0 and al < -40 and abs(x - 0.5) < 0.05)
+        al, f, day = self.state(2026, 12, 25, 11, 42)
+        self.assertTrue(day == 1.0 and 15 < al < 25 and abs(f - 0.5) < 0.02)                   # delel
+        self.assertTrue(self.state(2026, 12, 25, 8, 0)[1] < 0.25 < 0.75 < self.state(2026, 12, 25, 15, 0)[1])
+        al, f, day = self.state(2026, 12, 25, 23, 42)
+        self.assertTrue(day == 0.0 and al < -40 and abs(f - 0.5) < 0.05)
+
+    def test_moon_phase(self):
+        def phase(*when):
+            return widget_clock.moon_phase(datetime.datetime(*when, tzinfo=datetime.timezone.utc)) / (2 * math.pi)
+        self.assertAlmostEqual(phase(2000, 1, 6, 18, 14), 0.0)
+        for full in ((2024, 2, 24, 12, 30), (2025, 3, 14, 6, 55), (2026, 12, 24, 1, 28)):
+            self.assertAlmostEqual(phase(*full), 0.5, delta=0.03)              # az átlagos hónap fél napot tévedhet
+        for new in ((2024, 4, 8, 18, 21), (2026, 8, 12, 17, 37)):              # napfogyatkozások
+            self.assertLess(min(phase(*new), 1 - phase(*new)), 0.03)
+        self.assertLess(phase(2026, 12, 17, 5, 43), 0.5)                       # első negyed: növekvő
+
+    def clock(self, cols, rows, w, h, place=(47.5, 19.0)):
+        clock = widget_clock.Clock.__new__(widget_clock.Clock)                 # kártya és kijelző nélkül
+        clock.card = SimpleNamespace(k=1.0, place=lambda: place)
+        clock.cols, clock.rows = cols, rows
+        return clock
+
+    def test_southern_moon_is_mirrored(self):
+        now, room = datetime.datetime(2026, 12, 17, 22, 0, tzinfo=self.CET), (16, 283, 48, 200)
+        lit = []
+        for lat, north in ((47.5, 1.0), (-33.9, -1.0)):
+            v = self.clock(2, 3, 299, 320, (lat, 19.0)).values(now, room, 299, 320)
+            self.assertEqual((v[7:11], v[11]), ((18, 14, 281, 44), north))
+            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, 100, 100)
+            widget_clock._moon(cairo.Context(surf), 50, 50, 40, v[6], north, 1.0)
+            surf.flush()
+            lit.append([surf.get_data()[50 * surf.get_stride() + 4 * x] > 120 for x in (25, 75)])
+        self.assertEqual(lit, [[False, True], [True, False]])                  # növekvő: északon a jobb, délen a bal fele
+
+    def test_new_and_full_moon_shapes(self):
+        for phase, share in ((0.0, 0.0), (math.pi / 2, 0.5), (math.pi, 1.0), (1.5 * math.pi, 0.5), (2 * math.pi - 1e-9, 0.0)):
+            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, 100, 100)
+            widget_clock._moon(cairo.Context(surf), 50, 50, 40, phase, 1.0, 1.0)
+            surf.flush()
+            blue = bytes(surf.get_data())[::4]
+            self.assertAlmostEqual(sum(b > 120 for b in blue) / (math.pi * 1600), share, delta=0.02)
+            self.assertGreater(sum(b > 0 for b in blue), 4900)                 # a sötét része is halványan látszik
+
+    def test_sky_is_free_of_the_time_and_the_date(self):
+        """Minden megengedett méretben, a legkisebb és a legnagyobb felületen, egy teljes napon át."""
+        em = 2.3
+        for width, height in ((1422, 599), (1280, 464), (1164, 398), (1067, 371)):
+            grid = W.Grid(width, height, 1.0, 12, 19)
+            for cols in range(2, W.COLS + 1):
+                for rows in range(1, W.ROWS + 1):
+                    _x, _y, w, h = grid.rect(0, 0, cols, rows)
+                    size = widget_clock.digit_size(w, h, rows, em, 160 if cols > 2 else 0)
+                    room = x0, x1, y0, hz = widget_clock.free_sky(w, h, cols, rows, size, em)
+                    self.assertLessEqual(widget_clock.CAP * size, h * (0.35 if rows > 1 else 0.60) + 0.01)
+                    if rows > 1:
+                        self.assertLess(hz, h - widget_clock.BOTTOM - widget_clock.CAP * size)
+                        self.assertGreaterEqual(y0, 48 if cols == 2 else 14)
+                        lowest = max(widget_clock.hill(0, x, h, hz / h) for x in range(0, w, 5))
+                        self.assertLess(lowest, h - widget_clock.BOTTOM - widget_clock.CAP * size)
+                    else:
+                        self.assertGreaterEqual(x0, widget_base.PAD_X + size * em + 12)
+                    for step in range(144):
+                        al, f, day = self.state(2026, 12, 25, step // 6, step % 6 * 10)
+                        x, y, r = widget_clock.orbit(room, h, al, f, day)
+                        where = (width, cols, rows, step, x, y, r)
+                        self.assertTrue(r > 4 and x0 <= x - r and x + r <= x1 and y - r >= y0, where)
+                        self.assertTrue(day or y + 0.9 * r <= hz + 0.01, where)
 
     def test_every_place_and_hour_gives_a_usable_picture(self):
+        room = (16, 594, 14, 112)
         for lat in (-90, -78, -33.9, 0, 47.5, 66.6, 69.6, 90):
             for lon in (-179.9, -122, 0, 19, 151, 180):
                 for month in (3, 6, 9, 12):
                     for hour in range(0, 24, 3):
-                        v = self.state(2026, month, 21, hour, 10, lat=lat, lon=lon)
-                        self.assertTrue(all(math.isfinite(n) for n in v), (lat, lon, month, hour, v))
-                        self.assertTrue(0 <= v[1] <= 1 and 0 <= v[2] <= 1 and v[3] in (0.0, 1.0), (lat, lon, month, hour, v))
-                        self.assertTrue(v[0] > -15 or v[3] == 0.0, (lat, lon, month, hour, v))    # mély éjben nincs nap
+                        al, f, day = v = self.state(2026, month, 21, hour, 10, lat=lat, lon=lon)
+                        x, y, r = widget_clock.orbit(room, 219, *v)
+                        where = (lat, lon, month, hour, v)
+                        self.assertTrue(all(math.isfinite(n) for n in (al, x, y, r)) and day in (0.0, 1.0), where)
+                        self.assertTrue(16 <= x - r and x + r <= 594 and 14 <= y - r and r > 0, where)
+                        self.assertTrue(al > -15 or day == 0.0, where)                          # mély éjben nincs nap
 
 
 if __name__ == "__main__":
