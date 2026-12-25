@@ -30,7 +30,7 @@
 - **A végén egyben is elolvasható:** a hang után a teljes szöveg 5 mp-ig kint marad (ha túl hosszú, az utolsó mondat). Koppintásra bárhol azonnal eltűnik, a hang tovább szól. Ha a hang nem játszható le, a szöveg akkor is megjelenik.
 - **A kritikus üzenet piros, és addig marad, amíg rá nem koppintasz.** Ha közben másik bemondás jön, a végén visszatér.
 - **Kikapcsolható:** *Szolgáltatások › Bemondások › Szöveg a képernyőn*.
-- **Bemondás után minden hang visszaáll:** az Android hangja eddig halk maradhatott, ha a bemondás alatt megállt vagy új videó indult benne, és ez újraindítás után sem múlt el. Most minden app az eredeti hangerejét kapja vissza, akkor is, ha a bemondás félbeszakad. A már halkan ragadt Android magától helyreáll.
+- **Bemondás után minden hang visszaáll:** az Android hangja eddig halk maradhatott, ha a bemondás alatt megállt vagy új videó indult benne, és ez újraindítás után sem múlt el. Most minden app az eredeti hangerejét kapja vissza, akkor is, ha a bemondás félbeszakad. A már halkan ragadt Android magától helyreáll. Kikapcsolt bemondásnál is működik, és ha bemondás közben kapcsolod ki, akkor is minden visszaáll.
 - **A bemondás közben induló hang is lehalkul**, és a végén visszaáll.
 
 ### Navigáció

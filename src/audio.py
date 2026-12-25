@@ -5,6 +5,7 @@
   csatlakoztatott Bluetooth eszközöket.
 - Váltáskor az alapértelmezett sinket (pactl + wpctl) ÉS minden aktív streamet
   (YouTube, Android, bemondás, időzítő, billentyűhang) azonnal átmozgat.
+- Új hangfolyamnál visszaállítja, ami egy bemondás után halk maradt (stream_volume.py).
 - pactl subscribe figyelő: BT csatlakozáskor (ha bt_auto_switch be van kapcsolva)
   automatikusan BT-re vált; BT lekapcsolásakor visszavált HDMI-re; élőben frissíti
   a Hang oldalt.
@@ -13,6 +14,8 @@ import os
 import subprocess
 import threading
 import time
+
+import stream_volume as pth_stream_volume
 
 
 def _run(cmd, timeout=8):
@@ -220,6 +223,7 @@ class AudioMonitor:
     - BT sink megjelenésekor (ha bt_auto_switch be van kapcsolva): automatikusan BT-re vált.
     - BT sink eltűnésekor: automatikusan visszavált HDMI-re.
     - Sink/server változáskor meghívja az on_change callbacket (UI élő frissítés).
+    - Induláskor és új hangfolyam megjelenésekor visszaállítja a bemondás után halk maradt hangokat.
     """
 
     def __init__(self, get_auto_switch, on_change=None, debounce_s=0.25, max_wait_s=1.0):
@@ -234,6 +238,7 @@ class AudioMonitor:
         self._debounce_cond = threading.Condition()
         self._dirty_at = None
         self._first_dirty = None
+        self._due = set()            # az esedékes ellenőrzések
         self._last_notify = 0.0
         self._check_thread = threading.Thread(target=self._debounce_loop, daemon=True)
         self._check_thread.start()
@@ -250,10 +255,15 @@ class AudioMonitor:
         self._thread.join(timeout=half)
         self._check_thread.join(timeout=half)
 
-    def _schedule_check(self):
+    def restore_streams(self):
+        """A bemondás után halk maradt hangok visszaállítása a háttérszálon."""
+        self._schedule(pth_stream_volume.restore)
+
+    def _schedule(self, check):
         """Összevonja a gyorsan egymás után érkező pactl eseményeket egyetlen lekérdezéssé."""
         now_t = time.monotonic()
         with self._debounce_cond:
+            self._due.add(check)
             if self._first_dirty is None:
                 self._first_dirty = now_t
             self._dirty_at = now_t + self._debounce_s
@@ -276,10 +286,12 @@ class AudioMonitor:
                     break
                 self._dirty_at = None
                 self._first_dirty = None
-            try:
-                self._check_transitions()
-            except Exception:  # noqa: BLE001
-                pass
+                due, self._due = self._due, set()
+            for check in due:
+                try:
+                    check()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _notify(self):
         if self._on_change:
@@ -319,13 +331,16 @@ class AudioMonitor:
                 self._proc = p
                 if self._stop_evt.is_set():   # a stop() az indítás közben jött
                     _stop_proc(p)
+                self.restore_streams()        # ami a feliratkozásig indult vagy halk maradt
                 assert p.stdout is not None  # noqa: S101  # subprocess.PIPE garantálja p.stdout értékét
                 for raw in p.stdout:
                     if self._stop_evt.is_set():
                         break
                     ln = raw.lower()
                     if " on sink " in ln or " on server " in ln or " on card " in ln:
-                        self._schedule_check()
+                        self._schedule(self._check_transitions)
+                    elif "'new' on sink-input " in ln:
+                        self.restore_streams()
                 _stop_proc(p)
                 p.stdout.close()
             except OSError:

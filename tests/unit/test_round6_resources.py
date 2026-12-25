@@ -459,6 +459,7 @@ class TestRound6KO18AudioDebounce(unittest.TestCase):
             return {"sinks": [], "hdmi_sink": "hdmi", "bt_sink": None, "default": "hdmi"}
 
         with mock.patch.object(pth_audio, "get_audio_state", side_effect=fake_state), \
+             mock.patch.object(pth_audio.pth_stream_volume, "restore"), \
              mock.patch.object(pth_audio.subprocess, "Popen", FakePopen):
             mon = pth_audio.AudioMonitor(lambda: False, debounce_s=0.06, max_wait_s=0.3)
             try:

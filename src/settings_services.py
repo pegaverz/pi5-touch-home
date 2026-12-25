@@ -402,6 +402,7 @@ class ServicesCategory:
             else:
                 st("Mentve (szolgáltatás: " + _last_line(err, "nem fut") + ")")
             self._speaker_live()
+            self._restore_streams()
             # aktív tűzfal (ufw / firewalld) mellett a port csak a helyi hálózatról legyen nyitva
             fw = (("speaker-fw", "on", int(self._spk_cfg.get("port", 8124))) if enable
                   else ("speaker-fw", "off"))
@@ -457,7 +458,14 @@ class ServicesCategory:
             self.spk_page.set_busy(False, _last_line(out, "Próbahang lejátszva") if rc == 0
                                    else "Próbahang hiba: " + _last_line(err or out, "nem sikerült"))
             self._speaker_live()
+            self._restore_streams()
         self.m.run_async(["python3", script, "--test"], done, 20)
+
+    def _restore_streams(self):
+        """Ha a bemondás vagy a próbahang félbeszakadt, a többi hang akkor se maradjon halk."""
+        monitor = getattr(self.app, "audio_monitor", None)
+        if monitor is not None:
+            monitor.restore_streams()
 
     # ------------------------------------------------------------------ token
     def _build_token(self):

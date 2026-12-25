@@ -266,6 +266,7 @@ REQ_FILES=(
     "$APP/bt-reconnect.py"
     "$APP/display.py"
     "$APP/speaker.py"
+    "$APP/stream_volume.py"
     "$APP/pack-crx.py"
     "$APP/yt-ext/manifest.json"
     "$APP/yt-ext/inject.js"

@@ -20,8 +20,8 @@ Bemondás alatt a többi hang (YouTube, rádió...) a beállítás szerint:
   "pause": a lejátszók (MPRIS: Chromium, mpv...) megállnak, utána folytatják;
            ha nincs megállítható lejátszó, a többi hang lehalkul.
   "duck":  minden más hang a duck_level százalékára halkul, utána visszaáll.
-A bemondás közben induló hang is lehalkul. Az eredeti hangerő appnként, lemezen is megvan, így
-megszakadt szolgáltatás után is visszaáll. Az Android hangfolyama halkításon kívül mindig 100%.
+A bemondás közben induló hang is lehalkul. A hangerők megjegyzése és visszaállítása a
+stream_volume.py dolga; a Kezdőlap is azt használja, így kikapcsolt szolgáltatásnál is visszaáll minden.
 
 Hangfájlt csak helyi címről fogad (privát IP, .local/.lan vagy egytagú név). Ha más néven
 érkezik a cím, azt az "allowed_hosts" listába kell írni. Loopback, link-local és multicast
@@ -45,6 +45,7 @@ import math
 import os
 import signal
 import re
+import select
 import socket
 import ssl
 import stat
@@ -62,6 +63,7 @@ from urllib.parse import urljoin, urlsplit
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import announce as pth_announce  # noqa: E402
 import announce_timing as pth_timing  # noqa: E402
+import stream_volume as pth_stream_volume  # noqa: E402
 
 CONFIG_PATH = os.environ.get("PTH_SPEAKER_CONFIG",
                              os.path.expanduser("~/.config/pi5-touch-home/speaker.json"))
@@ -559,153 +561,21 @@ def looks_like_audio(head):
 
 
 # ---------------- a többi hang kezelése bemondás alatt ----------------
-# A hangrendszer (WirePlumber) appnként megjegyzi az utolsó hangerőt, és az app következő
-# hangfolyamát azzal indítja. Ha egy hangfolyam lehalkítva szűnik meg, az új a lehalkított értéket
-# kapja. Ezért az eredeti hangerőt az apphoz jegyezzük meg, lemezen is, és addig tartjuk számon,
-# amíg vissza nem állt.
-OWN_APP = "pi5-touch-home-speaker"
-ANDROID_APP = "Waydroid"      # az Android hangja: a hangerejét a rendszer csúszkája adja, itt mindig 100%
-FULL_VOL = 65536              # 100% a hangrendszer nyers skáláján
-VOL_TOL = 330                 # ~0,5%: ennyi eltérés még ugyanaz a hangerő (kerekítés)
-DONE_KEEP_S = 10              # visszaállítás után ennyi ideig még olvasható a régi, lehalkított érték
-MAX_RECORDS = 32
 NEW_STREAM_WAIT_S = 0.2       # ennyi idő alatt az új hangfolyam megkapja a megjegyzett hangerejét
-DUCK_PATH = os.path.join(os.path.dirname(LAST_PLAY_PATH), "speaker-duck.json")
-# A hangfolyam állandó azonosítója: ugyanaz a sorrend, amivel a WirePlumber megjegyzi
-KEY_PROPS = ("media.role", "application.id", "application.name", "media.name", "node.name")
-
-_vol_lock = threading.RLock()
-_ducking = None               # az éppen halkító Ducker
-
-
-def list_streams():
-    """A szóló hangfolyamok (a bemondásé nélkül) sorszám szerint, vagy None, ha nem kérdezhető le."""
-    rc, out = sh(["pactl", "-f", "json", "list", "sink-inputs"])
-    if rc != 0:
-        return None
-    try:
-        data = json.loads(out or "[]")
-    except ValueError:
-        return None
-    res = []
-    for s in data if isinstance(data, list) else ():
-        try:
-            props = s.get("properties") or {}
-            app = props.get("application.name")
-            vol = [int(ch["value"]) for ch in s["volume"].values()]
-            if app == OWN_APP or not vol:
-                continue
-            key = next((f"{k}:{props[k]}" for k in KEY_PROPS if props.get(k)), f"index:{s['index']}")
-            res.append({"idx": int(s["index"]), "key": key, "vol": vol, "android": app == ANDROID_APP})
-        except (KeyError, ValueError, TypeError, AttributeError):
-            continue
-    return sorted(res, key=lambda st: st["idx"])
-
-
-def _same_vol(a, b):
-    if len(a) != len(b):
-        a, b = [max(a)], [max(b)]
-    return all(abs(x - y) <= VOL_TOL for x, y in zip(a, b, strict=True))
-
-
-def _set_vol(stream, vol):
-    """Hangerő beállítása csatornánként (eltérő csatornaszámnál a legnagyobb érték mindegyikre)."""
-    vals = vol if len(vol) == len(stream["vol"]) and len(set(vol)) > 1 else [max(vol)]
-    return sh(["pactl", "set-sink-input-volume", str(stream["idx"]), *map(str, vals)])[0] == 0
-
-
-def _load_records():
-    """A lehalkított hangfolyamok: {key, idx, orig, low, pid, done}; pid = melyik folyamat halkította,
-    done = mikor állt vissza (vagy None)."""
-    try:
-        with open(DUCK_PATH, encoding="utf-8") as f:
-            data = json.load(f)
-        recs = [{"key": str(r["key"]), "idx": int(r["idx"]), "orig": [int(v) for v in r["orig"]],
-                 "low": [int(v) for v in r["low"]], "pid": int(r["pid"]), "done": r.get("done")} for r in data]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return []
-    now = time.time()
-    return [r for r in recs if r["orig"] and r["low"]
-            and (r["done"] is None or abs(now - r["done"]) <= DONE_KEEP_S)]
-
-
-def _save_records(recs):
-    try:
-        if not recs:
-            if os.path.exists(DUCK_PATH):
-                os.unlink(DUCK_PATH)
-            return
-        os.makedirs(os.path.dirname(DUCK_PATH), exist_ok=True)
-        _atomic_write(DUCK_PATH, json.dumps(recs[-MAX_RECORDS:], ensure_ascii=False) + "\n", 0o600)
-    except OSError as e:
-        log.warning("A lehalkítás mentése sikertelen: %s", e)
-
-
-def _low_record(recs, stream):
-    """Ha a hangfolyam mostani hangereje a mi lehalkított értékünk, az ahhoz tartozó bejegyzés."""
-    hits = [r for r in recs if r["key"] == stream["key"] and _same_vol(r["low"], stream["vol"])]
-    return next((r for r in hits if r["idx"] == stream["idx"]), hits[-1] if hits else None)
-
-
-def _held_elsewhere():
-    """Egy másik folyamat halkít-e éppen (a Beállítások próbahangja és a szolgáltatás külön fut)."""
-    for pid in {r["pid"] for r in _load_records() if r["done"] is None} - {os.getpid()}:
-        try:
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                if b"speaker.py" in f.read():
-                    return True
-        except OSError:
-            continue
-    return False
-
-
-def restore_volumes():
-    """Halkítás nélküli állapot: minden általunk lehalkított app visszakapja az eredeti hangerejét (az
-    újonnan született hangfolyama is), az Android 100%. Amihez most nincs hangfolyam, az a következő
-    megjelenésekor áll vissza. Hamis, ha a hangfolyamok nem kérdezhetők le."""
-    with _vol_lock:
-        streams = list_streams()
-        if streams is None:
-            return False
-        recs = _load_records()
-        settled = {}
-        for s in streams:
-            low = _low_record(recs, s)
-            own = next((r for r in recs if r["key"] == s["key"] and r["idx"] == s["idx"]), None)
-            if s["android"]:
-                target = [FULL_VOL]
-            elif low is not None:
-                target = low["orig"]
-            elif own is not None and _same_vol(own["orig"], s["vol"]):
-                target = own["orig"]         # a lehalkítás talán még úton van: biztosan az eredeti maradjon
-            else:
-                target = None                # nem a mi értékünk: közben kézzel állították
-            # Az Androidnál a felesleges beállítás kimarad, ha nincs mit visszavonni
-            if target is not None and (low or own or not _same_vol([max(target)] * len(s["vol"]), s["vol"])):
-                ok = _set_vol(s, target)
-            else:
-                ok = True
-            if low is not None or own is not None or s["android"]:
-                settled[s["key"]] = settled.get(s["key"], True) and ok
-        now = time.time()
-        changed = False
-        for r in recs:
-            if r["done"] is None and settled.get(r["key"]):
-                r["done"] = now
-                changed = True
-        if changed:
-            _save_records(recs)
-        return True
 
 
 class Ducker:
+    """A lejátszók megállítása vagy a többi hang lehalkítása a bemondás idejére, és a visszaállítás.
+    A bemondás közben induló hangot eseményből tudja meg; a figyelő csak a halkítás idejére fut."""
+
     def __init__(self, mode, level):
         self.mode, self.level = mode, level
         self.paused = []   # MPRIS lejátszók, amiket mi állítottunk meg
-        self.seen = set()  # már kezelt hangfolyamok sorszáma
+        self._ducking = pth_stream_volume.Ducking(level)
+        self._over = threading.Event()
+        self._events = None
 
     def start(self):
-        global _ducking
         if self.mode == "pause":
             _rc, out = sh(["playerctl", "-l"])
             for player in out.split():
@@ -713,114 +583,48 @@ class Ducker:
                 if rc == 0 and st.strip() == "Playing":
                     if sh(["playerctl", "-p", player, "pause"])[0] == 0:
                         self.paused.append(player)
-        with _vol_lock:
-            _ducking = self
-            if self.paused:
-                log.info("Megállítva bemondás idejére: %s", ", ".join(self.paused))
-                # ami most is megvan, az marad; csak a bemondás közben induló hang halkul
-                self.seen.update(s["idx"] for s in list_streams() or ())
-            else:
-                self.duck_new()
+        if self.paused:
+            log.info("Megállítva bemondás idejére: %s", ", ".join(self.paused))
+        self._log_ducked(self._ducking.begin(only_new=bool(self.paused)))
+        try:
+            self._events = subprocess.Popen(
+                ["pactl", "subscribe"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"))
+        except OSError as e:
+            log.warning("A közben induló hangok nem figyelhetők: %s", e)
+            return
+        threading.Thread(target=self._follow, args=(self._events,), daemon=True).start()
 
-    def duck_new(self):
-        """A még nem kezelt hangfolyamok lehalkítása. Az eredeti érték előbb kerül lemezre."""
-        with _vol_lock:
-            streams = [s for s in list_streams() or () if s["idx"] not in self.seen]
-            if not streams:
-                return
-            recs = _load_records()
-            todo = []
-            for s in streams:
-                self.seen.add(s["idx"])
-                known = _low_record(recs, s)
-                orig = [FULL_VOL] * len(s["vol"]) if s["android"] else known["orig"] if known else s["vol"]
-                low = [round(v * self.level / 100) for v in orig]
-                if low == orig:
-                    continue
-                recs = [r for r in recs if (r["key"], r["idx"]) != (s["key"], s["idx"])]
-                recs.append({"key": s["key"], "idx": s["idx"], "orig": orig, "low": low,
-                             "pid": os.getpid(), "done": None})
-                todo.append((s, low))
-            if not todo:
-                return
-            _save_records(recs)
-            n = sum(_set_vol(s, low) for s, low in todo)
-            if n:
-                log.info("Lehalkítva %d hang (%d%%-ra)", n, self.level)
+    def _log_ducked(self, n):
+        if n:
+            log.info("Lehalkítva %d hang (%d%%-ra)", n, self.level)
+
+    def _follow(self, proc):
+        with proc:
+            fd = proc.stdout.fileno()
+            new = True                        # ami a feliratkozásig indult
+            while True:
+                if new:
+                    if self._over.wait(NEW_STREAM_WAIT_S):
+                        return
+                    # a várakozás alatt érkezett események is ebbe az egy ellenőrzésbe olvadnak
+                    while select.select([fd], [], [], 0)[0] and os.read(fd, 65536):
+                        pass
+                    self._log_ducked(self._ducking.duck_new())
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return
+                new = b"'new' on sink-input" in chunk
 
     def stop(self):
-        global _ducking
-        with _vol_lock:
-            if _ducking is self:
-                _ducking = None
-            for _ in range(3):
-                # ha a másik folyamat még halkít, a végén az állít vissza mindent
-                if _held_elsewhere() or restore_volumes():
-                    break
-                time.sleep(0.3)
+        self._over.set()
+        if self._events is not None:
+            self._events.terminate()
+            self._events = None
+        self._ducking.end()
         for player in self.paused:
             sh(["playerctl", "-p", player, "play"])
         self.paused = []
-        self.seen = set()
-
-
-class StreamWatch:
-    """Az új hangfolyamok figyelése: bemondás alatt lehalkulnak, máskor visszakapják az eredeti
-    hangerejüket. Eseményre vár (pactl subscribe), nem kérdezget."""
-    RETRY_S = 5
-
-    def __init__(self):
-        self._stop = threading.Event()
-        self._lock = threading.Lock()
-        self._proc = None
-        self._timer = None
-
-    def start(self):
-        threading.Thread(target=self._run, daemon=True).start()
-
-    def stop(self):
-        with self._lock:
-            self._stop.set()
-            if self._timer is not None:
-                self._timer.cancel()
-            if self._proc is not None:
-                self._proc.terminate()
-
-    def _run(self):
-        while not self._stop.is_set():
-            try:
-                with self._lock:
-                    if self._stop.is_set():
-                        return
-                    self._proc = subprocess.Popen(
-                        ["pactl", "subscribe"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, LC_ALL="C"))
-                with self._proc as proc:
-                    self._soon()             # a feliratkozás előtt született hangfolyamok
-                    for line in proc.stdout:
-                        if "'new' on sink-input" in line:
-                            self._soon()
-            except OSError as e:
-                log.warning("A hangfolyamok nem figyelhetők: %s", e)
-            self._stop.wait(self.RETRY_S)
-
-    def _soon(self, delay=NEW_STREAM_WAIT_S):
-        with self._lock:
-            if self._timer is None and not self._stop.is_set():
-                self._timer = threading.Timer(delay, self._check)
-                self._timer.daemon = True
-                self._timer.start()
-
-    def _check(self):
-        with self._lock:
-            self._timer = None
-        with _vol_lock:
-            if self._stop.is_set():
-                return
-            if _ducking is not None:
-                _ducking.duck_new()
-            elif _held_elsewhere() or not restore_volumes():
-                self._soon(self.RETRY_S)
 
 
 # ---------------- lejátszás (mpv) ----------------
@@ -1479,8 +1283,7 @@ def main():
             sys.exit(0)
         print(msg, file=sys.stderr)
         sys.exit(1)
-    watch = StreamWatch()    # induláskor a félbeszakadt bemondásból maradt halkítást is visszaállítja
-    watch.start()
+    pth_stream_volume.restore()    # ami egy félbeszakadt bemondásból lehalkítva maradt
     player = Player(cfg)
     server = SpeakerHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))  # noqa: S104  # LAN hangszóró HTTP szerver, tűzfal védi  # nosec B104
     log.info("Hangszóró fut a :%s porton (%s, hangerő: %d%%, bemondás alatt: %s %d%%)", cfg["port"],
@@ -1496,7 +1299,6 @@ def main():
         server.serve_forever()
     finally:
         player.shutdown()
-        watch.stop()
         server.server_close()
         log.info("Hangszóró leállt")
 
