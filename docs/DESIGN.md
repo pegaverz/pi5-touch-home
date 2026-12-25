@@ -81,7 +81,7 @@ ugyanakkora a fizikai méret, a négy méretfokozat pedig mindent arányosan nag
 
 | Szerep | Méret (dp) | Súly | Megjegyzés |
 | --- | ---: | --- | --- |
-| Kezdőlap órája | 144 | 700, keskeny | táblázatos számjegyek (`tnum`), konyhából olvasható |
+| Képkeret órája | 144 | 700, keskeny | táblázatos számjegyek (`tnum`), konyhából olvasható |
 | Nagy kijelzőszám | 96 | 700, keskeny | tisztítási visszaszámláló és időzítő-számláló (`tnum`) |
 | Cím (kategória, aloldal) | 34 | 700, keskeny | a kezdőlap órájának hangja |
 | Csúszka értéke | 26 | 700, keskeny | táblázatos számjegyek |
@@ -498,22 +498,9 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
   - Jobb oldalon csak akkor jelenik meg figyelmeztető jelzés, ha valódi esemény van
     (alacsony tápfeszültség `warn`, aktív Távoli képernyő `accent`), mellette a Beállítások
     gomb (sarokban a `dot_linux` / `dot_app` frissítés-pöttyökkel) és a Bekapcsoló gomb.
-- **Középső rész (`36 dp` oldalmargó, alulra igazítva a dokk fölé, hogy ne maradjon üres közép):**
-  - **Bal oldal:** nagy óra (`clock`: `144 dp` 700 keskeny `tnum`), alatta dátum (`value_big`:
-    `26 dp`). Az óra alatti dupla időjárás-sor megszűnt (az időjárás csak a jobb oldali
-    üvegkártyán szerepel).
-  - **Jobb oldal (`home_card_w = 432 dp` széles üvegkártyák, `8 dp` köz):**
-    - *Időjárás üvegkártya (`src/weather.py`):* Open-Meteo (kulcs nélkül) a *Hely és idő*
-      koordinátái alapján, 30 perces lemezes gyorsítótárral és saját `src/icons/weather_*.svg`
-      ikonokkal; jelenlegi adatok, napkelte / napnyugta (egységesen a `sun_events` forrásból,
-      így pontosan megegyezik a *Hely és idő* oldallal), következő órák (3 órás lépéssel) és
-      3 napos előrejelzés. Net nélkül és gyorsítótár nélkül a kártya hibamentesen rejtőzik el
-      (az utolsó mentett adat megmarad). A kártya fejléce közvetlenül a felső belső margónál
-      indul (`.ds-glass-body .ds-section` felső margója `0`).
-    - *Időzítő üvegkártya:* megmarad minden meglévő funkció (`3, 5, 10, 15, 20, 30 perc`
-      előbeállítások, futó állapotban `72 dp`-s `coil` visszaszámláló + `+1 perc`, `+5 perc`,
-      `Leállítás`, `state.json` mentés, hang + `window.alarm` riasztás, `PTH_DEMO_TIMER` /
-      `PTH_DEMO_ALARM`).
+- **Középső rész:** a widgetek 8 × 4 kockás rácsa (10. pont). Az időzítő üvegkártyája (`home_card_w = 432 dp`,
+  jobbra lent) csak futó vagy lejárt időzítőnél látszik; az időjárás kártyája nem épül fel, de az adata
+  (`src/weather.py`, Open-Meteo, 30 perces gyorsítótár) frissül, a képkeret és a hőmérséklet-oldal használja.
 - **Alsó üveg app-dokk (`GlassCard`, képernyő vízszintes közepén a waybar fölött, `18 dp` sarok):**
   - 1–12 kitűzött app + jobb szélen `Összes app`, minden gomb azonos méretű kerekített négyzet
     (iPad/Android adaptív ikon elv) keretben: `64 dp` (1–6 app, `15 dp` sarok), `56 dp` (7–9 app,
@@ -1155,3 +1142,53 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 - **Az appot bezáró X** nyitott billentyűzetnél nincs a sávban, és a zárás után 0,5 mp-cel jön vissza (`APP_X_RETURN_S`, egyszeri ébresztéssel). Ez a sáv belső oldalán lévő elem, ezért a többi gomb nem mozdul. A `nav.py close --source waybar` ez idő alatt akkor sem zár appot, ha a koppintás a gomb eltűnése előtt ért be.
 - **Kezdőlap nyitott billentyűzetnél:** az ablakot az azonosítója alapján, közvetlenül állítjuk teljes méretre (`set_window_maximized`), lerakva is; egy billentyűparancs az épp aktív ablakra hatna, és elveszne. A kilépő takarás képe ilyenkor a képernyő pillanatképe a billentyűzettel együtt, ezért ikon nem villan be.
 - **Dupla koppintás a billentyűzet X-én:** a második érintés 0,5 mp-ig (`TOGGLE_GUARD_S`) nem nyitja újra a billentyűzetet.
+
+### 10. A Kezdőlap widgetjei (`src/widget_*.py`, 39. kör)
+
+| Fájl | Dolga |
+|---|---|
+| `widget_list.py` | a widgetek listája és az alap elrendezés |
+| `widget_layout.py` | GTK nélkül: rács, ütközés, arrébb csúsztatás, oldalak, mentés (`~/.config/pi5-touch-home/widgets.json`) |
+| `widget_scene.py` | a jelenetek közös GLSL-része és a képkészítő szál (`Studio`), GPU nélkül Cairóval |
+| `widget_base.py` | `Widget` (ebből származik mind), `Card` (kártya, perem, árnyék, hibakezelés), `Text`, `Canvas` |
+| `widget_board.py`, `widget_tray.py` | a tábla: lapozás, rendezés ujjal; a rendezés tálcája |
+| `widget_clock.py` | az óra |
+
+**Új widget:** egy `widget_<név>.py` és egy sor a `widget_list.py`-ban. A telepítő és az ellenőrző magától felveszi. A legkisebb példa:
+
+```python
+from widget_base import PAD_X, PAD_Y, Canvas, Text, Widget
+from widget_scene import Scene
+
+GLSL = "vec3 scene(vec2 p,vec2 u){return mix(vec3(.05,.2,.3),vec3(.1,.5,.4),u.y)*(.6+.4*E);}"
+
+def paint(cr, w, h, values, light):          # ugyanez Cairóval, ha nincs GPU
+    cr.set_source_rgb(0.08, 0.35, 0.35)
+    cr.paint()
+
+class Hello(Widget):
+    kind, name = "hello", "Üdvözlet"         # a fájl neve: widget_hello.py
+    least, usual = (2, 1), (3, 2)            # legkisebb és alap méret: oszlop, sor
+    scene = Scene("hello", GLSL, paint)
+
+    def build(self):
+        self.canvas = Canvas(self.card, self.draw)
+        return self.canvas
+
+    def refresh(self, now):                  # percenként, átméretezéskor, megjelenéskor
+        self.text = Text(self.canvas, "Szia!", 28 * self.card.k)
+        at = PAD_X * self.card.k, PAD_Y * self.card.k
+        shade = self.text.shade(*at, self.card.size[2:], 12 * self.card.k, 0.5)
+        self.card.picture([], then=self.canvas.queue_draw, shades=[shade])
+
+    def draw(self, snap, w, h):
+        self.text.draw(snap, PAD_X * self.card.k, PAD_Y * self.card.k)
+```
+
+- **A jelenet** `scene(p, u)`: `p` képpont dp-ben, `u` 0–1, `R` a méret, `V[]` a widget értékei, `E` a fény (0 → 1 az indulás 0,9 mp-e alatt). Közös függvények: `h1`, `ns`, `fbm`, `sat`, `sky`, `ridge`. A peremet, a szöveg árnyékát és a szemcsét a közös rész teszi rá.
+- **Mikor fut:** a kép külön szálon, saját, a GTK-val közös EGL-környezetben készül, csíkokban, hogy a felület ne akadjon. Csak akkor kérj újat, ha változott valami; folyamatos mozgás nincs. Amíg a widget nem látszik (másik oldal, app, képkeret, alvó kijelző), a `refresh` nem fut. Saját lekérdezést a `shown()` indítson, a `hidden()` állítson le.
+- **Szöveg:** a méretet mindig a `largest()` vagy a `Text` mért szélessége adja, soha nem becslés. Az árnyék a képbe kerül (`Text.shade`), mert képkockánként elmosva a lapozás felére lassulna.
+- **Hiba:** bármelyik metódus kivétele csak a saját kártyáját érinti („Ez a widget most nem működik”), a naplóban `widget_err`.
+- **Saját beállítás:** `self.settings`, mentése `self.card.keep({...})`; ugyanabból a widgetből több is lehet, mindegyiknek a sajátja.
+- **Elrendezés:** a húzás minden lépése a mozdulat előtti állapotból indul (`solve`), ezért elengedésig semmi nem vész el. Ismeretlen fajta a fájlban `parked`-ként megmarad; a sérült fájl `.broken-<idő>` néven félrekerül.
+- **Mérve (Pi 5, 720p / 1080p):** az óra képe 7 / 14 ms, egy teljes képernyős 25 / 58 ms; húzás és lapozás 11 widgettel kb. 60 kép/mp, GPU nélkül egy widgettel 36–45.

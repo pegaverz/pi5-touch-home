@@ -556,6 +556,7 @@ class PhotoFrame:
             "question": page == "ask" or pth_ds.any_modal_open(),
             "home_panel": app.home_panel_open(),
             "alarm": bool(app.alarm_on),
+            "arranging": app.home_board is not None and app.home_board.arranging,
             "launching": any(c is not None and c.is_active()
                              for c in (getattr(app, "android_splash", None),
                                        getattr(app, "app_exit", None))),
@@ -784,6 +785,8 @@ class PhotoFrame:
         self._log("frame_close", reason=reason, sec=round(time.monotonic() - self._t0),
                   photos=st["photos"], frames=st["frames"])
         self.view.close(immediate=immediate)
+        if not apps and self.app.home_board is not None:
+            self.app.home_board.about_to_show()        # a halványodó kép mögött már a friss Kezdőlap legyen
         if getattr(self.app, "announce", None) is not None:
             self.app.announce.sync_position()      # a felirat alatt újra látszik az alsó sáv
 

@@ -366,6 +366,8 @@ import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 import weather as pth_weather  # noqa: E402
+pth_widget_board = _optional_import("widget_board")
+pth_widget_tray = _optional_import("widget_tray")
 import apps_swipe as pth_apps_swipe  # noqa: E402
 import ask_layer as pth_ask_layer  # noqa: E402
 import window_pairs as pth_window_pairs  # noqa: E402
@@ -1511,6 +1513,7 @@ class Launcher(Gtk.Application):
                  else Gio.ApplicationFlags(0))
         super().__init__(application_id="io.pi5touchhome.Launcher", flags=flags)
         self.win = None
+        self.home_board = None            # a Kezdőlap widgetjei (widget_board.py)
         self.home_panel = None            # az Otthon gomb és ablak (home_panel.py), csak kulcs mellett
         self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
         self._press_releases = 0
@@ -1600,6 +1603,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "android_splash", None) and self.android_splash.close(),
             lambda: getattr(self, "app_exit", None) and self.app_exit.close(),
             lambda: getattr(self, "live_home", None) and self.live_home.close(),
+            lambda: getattr(self, "home_board", None) and self.home_board.stop(),
             lambda: (
                 getattr(self, "brightness_ctl", None)
                 and getattr(self.brightness_ctl, "gamma", None)
@@ -3666,6 +3670,8 @@ class Launcher(Gtk.Application):
             ) or any(wid not in cur for wid in prev):
                 self._schedule_layout_check("toplevel_change", 180)
         self._wl_mon_prev = cur
+        if self.home_board is not None:
+            self.home_board.check()
         if getattr(self, "announce", None) is not None:
             self.announce.sync_position()          # teljes képernyőn a felirat a kijelző aljáig ér
         if not initial and not os.environ.get("PTH_TEST"):
@@ -4489,6 +4495,9 @@ class Launcher(Gtk.Application):
         GLib.timeout_add(450, lambda: (ov.remove_css_class("ds-home-intro"), False)[1])
         self.wallpaper_view = pth_ds.WallpaperView()
         ov.set_child(self.wallpaper_view.widget)
+        board = self.home_board = self._build_board()
+        if board is not None:
+            ov.add_overlay(board.dim)
         ov.connect("notify::width", self._on_home_resize)
         ov.connect("notify::height", self._on_home_resize)
 
@@ -4496,28 +4505,21 @@ class Launcher(Gtk.Application):
         ov.add_overlay(root)
         root.append(self._build_statusbar())
 
-        mid = Gtk.Box(spacing=dp(28), vexpand=True, valign=Gtk.Align.FILL,
-                      margin_start=dp(S["home_pad_x"]), margin_end=dp(S["home_pad_x"]))
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
-                       valign=Gtk.Align.END, margin_bottom=dp(18))
-        self.clock = pth_ds.label("", ("ds-home-clock", "ds-sky-fg"), ellipsize=False)
-        self.date = pth_ds.label("", ("ds-value-big", "ds-sky-fg"), ellipsize=False)
-        for w in (self.clock, self.date):
-            left.append(w)
-        mid.append(left)
-
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6 if tight else 8),
-                        valign=Gtk.Align.END, margin_bottom=dp(8 if tight else 14),
-                        width_request=dp(S["home_card_w"]), hexpand=False)
-        wx_card = self._build_weather_card()
-        wx_card.add_css_class("ds-home-appear")
-        wx_card.add_css_class("is-stagger-0")
+        mid = Gtk.Overlay(hexpand=True, vexpand=True)
+        mid.set_child(board if board is not None else Gtk.Box(vexpand=True))
+        # Az időjárás és az időzítő a következő körökben widget lesz. Addig az időjárásnak csak az adata frissül
+        # (képkeret, hőmérséklet-oldal), az időzítő kártyája pedig akkor látszik, ha fut vagy riaszt.
+        self.wx_card = None
         tm_card = self._build_timer()
-        tm_card.add_css_class("ds-home-appear")
-        tm_card.add_css_class("is-stagger-1")
-        right.append(wx_card)
-        right.append(tm_card)
-        mid.append(right)
+        for cls in ("ds-home-appear", "is-stagger-1"):
+            tm_card.add_css_class(cls)
+        tm_card.set_visible(False)
+        tm_card.set_halign(Gtk.Align.END)
+        tm_card.set_valign(Gtk.Align.END)
+        tm_card.set_margin_end(dp(S["home_pad_x"]))
+        tm_card.set_margin_bottom(dp(8 if tight else 14))
+        tm_card.set_size_request(dp(S["home_card_w"]), -1)
+        mid.add_overlay(tm_card)
         root.append(mid)
 
         dock_pad = dp(10 if tight else S["home_bar_pad_x"])
@@ -4534,9 +4536,28 @@ class Launcher(Gtk.Application):
         self._android_active_pkg = None
         self.rebuild_home_tiles()
         root.append(dock_wrap)
+        if board is not None:
+            ov.add_overlay(pth_widget_tray.Tray(board, dock_wrap).widget)
+            ov.add_overlay(board.note)
         self.vol_popover = pth_volume_popover.VolumePopover(self, self.wallpaper_view, self.st_vol_btn)
         ov.add_overlay(self.vol_popover.backdrop)
         return ov
+
+    def _build_board(self):
+        """A widgetek táblája; ha a modul hibás, a Kezdőlap nélküle is működik."""
+        if pth_widget_board is None or pth_widget_tray is None:
+            return None
+        try:
+            return pth_widget_board.Board(self, sys.modules[__name__])
+        except Exception:
+            log_exception(*sys.exc_info())
+            return None
+
+    def _sync_timer_card(self):
+        """Az időzítő kártyája csak addig látszik, amíg fut vagy riaszt; rendezés közben sem takar."""
+        board = self.home_board
+        self.timer_card.widget.set_visible(
+            bool(self.timer_end or self.alarm_on) and not (board is not None and board.arranging and not self.alarm_on))
 
     def _build_statusbar(self):
         dp = pth_ds.dp
@@ -4775,6 +4796,8 @@ class Launcher(Gtk.Application):
     def _apply_weather(self, wx):
         dp = pth_ds.dp
         self._wx_data = wx
+        if self.wx_card is None:
+            return
         if wx is None:
             self.wx_card.widget.set_visible(False)
             return
@@ -4922,6 +4945,7 @@ class Launcher(Gtk.Application):
         self.timer_end = None
         self._timer_persist()
         self.tstack.set_visible_child_name("idle")
+        self._sync_timer_card()
 
     def _timer_persist(self):
         """A futó időzítő vége (epoch) a state.json-ba kerül, hogy a launcher
@@ -4969,6 +4993,9 @@ class Launcher(Gtk.Application):
         self.sync_nav_state(notify=False)
         self.a_title.set_label(f"Időzítő, {self.timer_len} perc")
         self.tstack.set_visible_child_name("alarm")
+        if self.home_board is not None:
+            self.home_board.finish()
+        self._sync_timer_card()
         self.show("home")
         # a launchert előre hozza (Kezdőlap gyorsbillentyű)
         spawn(["wtype", "-M", "logo", "-k", "h", "-m", "logo"])
@@ -5041,18 +5068,16 @@ class Launcher(Gtk.Application):
         if getattr(self, "apps_page", None) is not None:
             self.apps_page.set_alarm(False)
         self.tstack.set_visible_child_name("idle")
+        self._sync_timer_card()
 
     # ---------- óra ----------
     def _tick(self):
         n = now()
-        hm_s = n.strftime("%H:%M")
-        if hm_s != self._last_clock:
-            self._last_clock = hm_s
-            self.clock.set_label(hm_s)
-        date_s = f"{HONAPOK[n.month - 1]} {n.day}., {NAPOK[n.weekday()]}"
-        if date_s != self._last_date:
-            self._last_date = date_s
-            self.date.set_label(date_s)
+        # A képkeret órája és dátuma innen jön
+        self._last_clock = n.strftime("%H:%M")
+        self._last_date = f"{HONAPOK[n.month - 1]} {n.day}., {NAPOK[n.weekday()]}"
+        if self.home_board is not None:
+            self.home_board.tick(n)
         if self.timer_end:
             left = (self.timer_end - n).total_seconds()
             if left <= 0:
@@ -5066,6 +5091,7 @@ class Launcher(Gtk.Application):
                     self.t_left.set_label(tl)
         else:
             self._last_tleft = None
+        self._sync_timer_card()
         if getattr(self, "photo_frame", None) is not None:
             self.photo_frame.tick()
         return True

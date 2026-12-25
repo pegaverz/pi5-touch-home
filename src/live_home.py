@@ -753,6 +753,8 @@ class LiveHome:
         """A Kezdőlap mostani képe az app alatt is. A lefedett ablak nem kap képkockát: ha közben változott rajta
         valami (óra, jelvény), itt kell elrendezni és kirajzoltatni (a `Gtk.WidgetPaintable` ilyenkor üres)."""
         self.app._switch_page_underneath("home")
+        if self.app.home_board is not None:
+            self.app.home_board.about_to_show()
         page = self.app.home_page
         page.measure(Gtk.Orientation.HORIZONTAL, -1)
         page.measure(Gtk.Orientation.VERTICAL, w)

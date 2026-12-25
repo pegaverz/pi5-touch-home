@@ -215,9 +215,16 @@ class AppsSwipeController:
         except Exception:
             return True
 
+    def _arranging(self):
+        """A widgetek rendezése közben a felfelé húzás is a widgeté."""
+        board = getattr(self.app, "home_board", None)
+        return board is not None and board.arranging
+
     def _is_blocked(self):
         app = self.app
         if getattr(app, "nav", None) is not None and app.nav.is_first_run():
+            return True
+        if self._arranging():
             return True
         if getattr(app, "app_switcher", None) and app.app_switcher.is_visible():
             return True
@@ -368,6 +375,9 @@ class AppsSwipeController:
 
     def _on_drag_update(self, g, dx, dy):
         if self._cancelled or self._active_dir is None:
+            return
+        if not self._locked and self._arranging():      # hosszú nyomás után ugyanaz az ujj már a widgetet viszi
+            self._cancelled = True
             return
         now = time.monotonic()
         self._samples.append((now, float(dy)))

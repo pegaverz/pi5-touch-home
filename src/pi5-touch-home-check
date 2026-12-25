@@ -256,8 +256,15 @@ REQ_FILES=(
     "$APP/home_temps.py"
     "$APP/home_day.py"
     "$APP/settings_temps.py"
+    "$APP/widget_list.py"
+    "$APP/widget_layout.py"
+    "$APP/widget_scene.py"
+    "$APP/widget_base.py"
+    "$APP/widget_board.py"
+    "$APP/widget_tray.py"
     "$APP/icons/star.svg"
     "$APP/icons/star_on.svg"
+    "$APP/icons/widget_resize.svg"
     "$APP/tiles.py"
     "$APP/first_run.py"
     "$APP/updates.py"
@@ -295,6 +302,8 @@ REQ_FILES=(
     "/usr/local/bin/pi5-touch-home-events"
     "/usr/local/bin/pi5-touch-home-uninstall"
 )
+# a widgetek a saját listájukból, így egy új widget itt nem kér külön sort
+while read -r w; do REQ_FILES+=("$APP/widget_$w.py"); done < <(sed -n 's/^    "\([a-z0-9_]*\)",$/\1/p' "$APP/widget_list.py" 2>/dev/null)
 MISS_FILES=0
 for f in "${REQ_FILES[@]}"; do
     if [ ! -e "$f" ]; then

@@ -462,7 +462,7 @@ class TestController(unittest.TestCase):
         self.page, self.panel = "home", False
         self.wakes = 0
         self.app = types.SimpleNamespace(
-            _toplevel_monitor_wins=[], ask_trial=None, alarm_on=False, mpris=None,
+            _toplevel_monitor_wins=[], ask_trial=None, alarm_on=False, home_board=None, mpris=None,
             power_menu=types.SimpleNamespace(visible=False), updates_panel=None, settings_frame=None,
             stack=types.SimpleNamespace(get_visible_child_name=lambda: self.page),
             android_sleep=types.SimpleNamespace(wake_if_needed=self._wake),
@@ -592,6 +592,7 @@ class TestController(unittest.TestCase):
         cases = [
             ("updates_panel", panel(running=True)), ("updates_panel", panel(app_running=True)),
             ("ask_trial", {"new": "x"}), ("alarm_on", True),
+            ("home_board", types.SimpleNamespace(arranging=True)),
             ("power_menu", types.SimpleNamespace(visible=True)), ("android_splash", busy),
             ("app_exit", busy),
             ("settings_frame", types.SimpleNamespace(impl=lambda _k: andr, _clean_proc=None)),

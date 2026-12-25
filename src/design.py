@@ -887,6 +887,26 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds .ds-dock-btn.is-dimmed .ds-dock-frame { opacity: 0.42; }
 .ds .ds-dock-btn.is-dimmed .ds-dock-name { opacity: 0.72; }
 .ds .ds-dock-btn.is-dense .ds-dock-name { font-size: 13px; }
+/* Kezdőlap widgetjei (widget_board.py): mindkét témában ugyanaz, mert a kártya képe adja a hátteret; a .ds-home
+   azért kell, hogy a téma színei ne írják felül */
+.ds.ds-home .ds-wg-control { min-width: 0; min-height: 0; border-radius: 999px; background: #ffffff; }
+.ds.ds-home .ds-wg-failed { font-size: 17px; font-weight: 500; color: rgba(255, 255, 255, 0.72); padding: 0 12px; }
+.ds.ds-home .ds-wg-hint { font-size: 22px; font-weight: 500; color: rgba(255, 255, 255, 0.85);
+                          text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7); padding: 0 24px; }
+.ds .ds-wg-dim { background: rgba(6, 11, 17, 0.5); }
+.ds .ds-wg-ghost { border: 3px dashed #ffffff; border-radius: 30px; }
+.ds.ds-home .ds-wg-note { font-size: 19px; font-weight: 600; color: #0d131a; background: #f2f5f7; border-radius: 10px;
+                          padding: 10px 20px; }
+.ds .ds-wg-tray { background: #101a26; padding: 0 24px; }
+.ds.ds-home .ds-wg-tray label { color: #f2f5f7; }
+.ds.ds-home .ds-wg-tray .ds-row-sub { color: #a3abb4; }
+.ds.ds-home .ds-wg-item, .ds.ds-home .ds-wg-item:hover, .ds.ds-home .ds-wg-item:focus {
+    background: none; padding: 6px 12px; border-radius: 14px; }
+.ds.ds-home .ds-wg-item:active { background: rgba(255, 255, 255, 0.10); }
+.ds .ds-wg-acts { min-width: 288px; }
+.ds.ds-home .ds-wg-acts .ds-btn { min-height: 46px; padding: 0 10px; border-radius: 10px; border-color: transparent; }
+.ds.ds-home .ds-wg-acts .ds-btn:not(.is-primary) { background: #24313f; }
+.ds.is-tight .ds-wg-acts .ds-btn { min-height: 44px; }
 .ds.is-tight .ds-glass-card { padding: 8px 16px; }
 .ds.is-tight .ds-wx-sep { margin: 2px 0; }
 .ds.is-tight .ds-home-timer-num { font-size: 40px; margin-top: -4px; margin-bottom: -4px; }
@@ -996,7 +1016,6 @@ COLORS = """
 {T} entry.ds-entry image, {T} passwordentry.ds-entry image {{ color: {dim}; }}
 
 {T}.ds-home {{ background: {rail}; color: {sky_fg}; }}
-{T}.ds-home .ds-sky-fg {{ color: {sky_fg}; }}
 {T}.ds-home .ds-sky-dim {{ color: {sky_dim}; }}
 {T}.ds-home .ds-home-pill, {T}.ds-home .ds-home-pill:hover, {T}.ds-home .ds-home-pill:focus,
 {T}.ds-home .ds-home-pill:focus-visible {{ background: {scrim_btn}; color: {sky_fg}; border-color: {scrim_border}; }}
@@ -1161,7 +1180,7 @@ COLORS = """
 {T} .ds-dock-btn.is-running .ds-dock-dot,
 {T} .ds-apps-tile.is-running .ds-dock-dot {{ background: {dock_dot_fg}; }}
 window.alarm {T}.ds-home {{ background: {coil}; color: #111111; }}
-window.alarm {T}.ds-home label, window.alarm {T}.ds-home .ds-sky-fg, window.alarm {T}.ds-home .ds-sky-dim,
+window.alarm {T}.ds-home label, window.alarm {T}.ds-home .ds-sky-dim,
 window.alarm {T}.ds-home .ds-glass-body, window.alarm {T}.ds-home .ds-dim,
 window.alarm {T}.ds-home .ds-coil {{ color: #111111; }}
 window.alarm {T}.ds-home .ds-home-pill, window.alarm {T}.ds-home .ds-home-tact,

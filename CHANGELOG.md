@@ -1,5 +1,14 @@
 # Változásnapló
 
+## v0.7.0 – tervezett
+
+### Kezdőlap
+- **Widgetek a Kezdőlapon:** a nagy óra, az időjárás és az időzítő helyén mostantól egy 8 × 4 kockás rács van, amelyet te rendezel be. Az első widget az óra, a többi sorban követi.
+- **Óra:** az idő és a dátum egy tájon áll, ahol a nap a valódi helyén jár. Reggel a dombok mögül jön fel, este vörösen lemegy, éjjel hold és csillagok vannak. 2 × 1 kockától a teljes rácsig bármekkora lehet, a betűk mindig kitöltik.
+- **Rendezés ujjal:** tartsd rajta az ujjad fél másodpercig. A widgetet húzva viszed, a többi félrecsúszik előle; a jobb alsó fogantyúval átméretezed, az X-szel leveszed. Alul a tálcából újat tehetsz fel, az „Alaphelyzet” visszaadja az eredetit.
+- **Több oldal:** legfeljebb öt, oldalra húzva lapozhatsz. Az üres oldal magától eltűnik, a Kezdőlap gomb az elsőre visz.
+- **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt indítani és a Kezdőlapon időjárást nézni a következő widgetekkel lehet majd újra; a képkeret időjárása megmaradt.
+
 ## v0.6.3 – tervezett
 
 ### Home Assistant

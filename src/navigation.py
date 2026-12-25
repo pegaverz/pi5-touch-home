@@ -1184,6 +1184,9 @@ class NavigationController:
         if self.is_first_run():
             self.state._log("home_blocked", reason=reason, page="first_run")
             return
+        board = getattr(self.app, "home_board", None)
+        if board is not None:
+            board.home_button()
         # A Kezdőlap gombról indított felhúzás kétszer szól (gomb + kézmozdulat): a második ne kezdje
         # újra a folyamatban lévő kilépést (lassabb lenne, és az app ikonja villanna be)
         now = time.monotonic()
@@ -1903,6 +1906,12 @@ class NavigationController:
         if getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible():
             self.app.app_switcher.close()
             self.state.close_overlay("app_switcher")
+            return True
+
+        board = getattr(self.app, "home_board", None)
+        if board is not None and board.arranging:
+            board.finish()
+            self.state._log("back", **{"from": "arrange", "to": cur, "reason": reason})
             return True
 
         sf = getattr(self.app, "settings_frame", None)

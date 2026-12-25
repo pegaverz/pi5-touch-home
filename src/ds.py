@@ -13,11 +13,13 @@ import os
 import time
 import weakref
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, GLib, Graphene, Gtk, Pango  # noqa: E402
 
 import design  # noqa: E402
 import edge_glow as pth_edge_glow  # noqa: E402
@@ -962,13 +964,39 @@ def _rounded_rect(cr, x, y, w, h, r):
     cr.close_path()
 
 
+class _Paper(Gtk.Widget):
+    """A háttér felülete. Videokártyánál kész textúra: a Cairóval rajzolt képet a GTK minden teljes képkockánál
+    újra feltöltené (FullHD-n kb. 20 ms), és akadna fölötte minden mozgás."""
+
+    def __init__(self, view):
+        super().__init__(hexpand=True, vexpand=True)
+        self._view = view
+        self._tex = None                    # (a kép, a textúrája)
+
+    def do_snapshot(self, snap):
+        w, h, view = self.get_width(), self.get_height(), self._view
+        if w <= 0 or h <= 0:
+            return
+        area = Graphene.Rect().init(0, 0, w, h)
+        surf = view.surface()
+        if surf is None or view.alarm or type(self.get_native().get_renderer()).__name__ == "CairoRenderer":
+            self._tex = None
+            view._draw(None, snap.append_cairo(area), w, h)
+            return
+        if self._tex is None or self._tex[0] is not surf:
+            fmt = (Gdk.MemoryFormat.B8G8R8X8 if surf.get_format() == cairo.FORMAT_RGB24
+                   else Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED)
+            self._tex = surf, Gdk.MemoryTexture.new(surf.get_width(), surf.get_height(), fmt,
+                                                    GLib.Bytes.new(bytes(surf.get_data())), surf.get_stride())
+        snap.append_texture(self._tex[1], area)
+
+
 class WallpaperView:
     """Teljes képernyős, gyorsítótárazott éles vagy elmosott háttérkép-felület."""
 
     def __init__(self, use_blur=False):
         self.use_blur = bool(use_blur)
-        self.widget = Gtk.DrawingArea(hexpand=True, vexpand=True)
-        self.widget.set_draw_func(self._draw)
+        self.widget = _Paper(self)
         self.sharp = None
         self.blur = None
         self.theme = "dark"
@@ -1000,14 +1028,15 @@ class WallpaperView:
         self.widget.queue_draw()
         self._notify_cards()
 
+    def surface(self):
+        return (self.blur if self.use_blur else self.sharp) or self.sharp
+
     def _draw(self, _area, cr, w, h):
         if self.alarm:
             cr.set_source_rgb(1.0, 0.357, 0.122)  # coil #ff5b1f
             cr.paint()
             return
-        surf = self.blur if self.use_blur else self.sharp
-        if surf is None:
-            surf = self.sharp
+        surf = self.surface()
         if surf is not None:
             sw, sh = surf.get_width(), surf.get_height()
             if sw > 0 and sh > 0:

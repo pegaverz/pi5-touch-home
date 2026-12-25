@@ -329,6 +329,9 @@ install -m 644 "$SRC/src/ha_temps.py" "$APP/ha_temps.py"
 install -m 644 "$SRC/src/home_temps.py" "$APP/home_temps.py"
 install -m 644 "$SRC/src/home_day.py" "$APP/home_day.py"
 install -m 644 "$SRC/src/settings_temps.py" "$APP/settings_temps.py"
+# a Kezdőlap widgetjei: a lekerültek ne maradjanak ott
+rm -f "$APP"/widget_*.py
+install -m 644 "$SRC"/src/widget_*.py "$APP/"
 install -m 644 "$SRC/src/settings_place.py" "$APP/settings_place.py"
 install -m 644 "$SRC/src/settings_system.py" "$APP/settings_system.py"
 install -m 644 "$SRC/src/settings_dev.py" "$APP/settings_dev.py"
