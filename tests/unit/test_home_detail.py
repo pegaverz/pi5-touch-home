@@ -7,6 +7,7 @@ import re
 import tempfile
 import time
 import unittest
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from unittest import mock
 
@@ -435,6 +436,49 @@ class Card(unittest.TestCase):
         self.assertEqual([self.level(y, 400, 1, True) for y in (0, 100, 400)], [0, 25, 100])
         self.assertEqual([self.level(y, 400, 20, False) for y in (5, 190, 380)], [100, 60, 0])
         self.assertEqual(self.level(0, 400, 100 / 3, False), 100)
+
+
+class Outage(Case):
+    """A nyitott részletablak, ha közben kiesik a Home Assistant; a GTK helyén ál-elemek állnak."""
+    PAL = {"hp_on": "bekapcsolt", "hp_warn": "figyelem", "hp_tile": "alap"}
+
+    def setUp(self):
+        super().setUp()
+        new = mock.MagicMock
+        gtk = new(**{f"{w}.side_effect": lambda **_k: new() for w in ("Box", "Overlay", "Button")})
+        ds = new(**{f"{w}.side_effect": lambda *_a, **_k: new() for w in ("label", "Icon")})
+        ns = _helpers.load_defs("home_detail.py", ["Card", "Detail", "tile_color", "LINES", "HOLD_S", "ASK_S"], {
+            "Gtk": gtk, "GLib": new(), "pth_ds": ds, "ha_text": text, "_dp": lambda _n: 1, "_color": lambda c: c,
+            "_parse": lambda c: c, "Dot": lambda _c: new(), "LevelBar": lambda _f: new(dragging=False)})
+        self.owner = new(pal=defaultdict(str, self.PAL))
+        self.key = self.live("light.szines")["key"]
+        self.card = ns["Detail"](self.owner, self.live("light.szines"), (0, 0, 10, 10), self.snap("connected"))
+
+    def snap(self, status, state=None):
+        return {"status": status, "tiles": {self.key: self.live("light.szines", state)}, "favorites": [], "starred": []}
+
+    def look(self):
+        """(koppintható, átlátszóság), és hogy a kapcsolás kimegy-e."""
+        self.owner.ha.act.reset_mock()
+        self.card._act("toggle")
+        box = self.card.box
+        return box.set_can_target.call_args.args[0], box.set_opacity.call_args.args[0], self.owner.ha.act.called
+
+    def test_dims_and_ignores_taps_until_it_is_back(self):
+        self.assertEqual(self.look(), (True, 1.0, True))
+        for status in ("connecting", "offline"):
+            self.card.refresh(self.snap(status))
+            self.assertEqual(self.look(), (False, 0.4, False), status)
+        self.card.refresh(self.snap("connected"))
+        self.assertEqual(self.look(), (True, 1.0, True))
+
+    def test_closing_card_follows_the_color_of_the_tile(self):
+        self.assertEqual(self.card.color(), "bekapcsolt")
+        self.card.close()
+        self.card.refresh(self.snap("connected", "off"))
+        self.assertEqual(self.card.color(), "alap")
+        self.card.refresh(self.snap("connected", "on"))
+        self.assertEqual(self.card.color(), "bekapcsolt")
 
 
 if __name__ == "__main__":

@@ -263,7 +263,7 @@ if command -v smbpasswd >/dev/null 2>&1; then
 fi
 # Saját tűzfalszabályok (a root segéd nélkül is): ufw megjegyzés (pi5-touch-home-*) alapján,
 # firewalld rich rule-ok
-if [ -x /usr/sbin/ufw ] && LC_ALL=C /usr/sbin/ufw status 2>/dev/null | grep -q '^Status: active'; then
+if [ -x /usr/sbin/ufw ] && grep -q '^Status: active' < <(LC_ALL=C /usr/sbin/ufw status 2>/dev/null); then
     for n in $(LC_ALL=C /usr/sbin/ufw status numbered 2>/dev/null |
                sed -n 's/^\[[[:space:]]*\([0-9][0-9]*\)\].*# pi5-touch-home-[a-z]*[[:space:]]*$/\1/p' | sort -rn); do
         /usr/sbin/ufw --force delete "$n" >/dev/null 2>&1 || true

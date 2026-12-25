@@ -225,7 +225,7 @@ PY
     fi
 }
 ensure_hu_locale /etc/locale.gen
-if ! locale -a 2>/dev/null | grep -qiE '^hu_HU\.utf-?8$'; then
+if ! grep -qiE '^hu_HU\.utf-?8$' < <(locale -a 2>/dev/null); then
     locale-gen >/dev/null || true
 fi
 update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en || true

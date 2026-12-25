@@ -92,7 +92,7 @@ need() {
 }
 if [ "$WINDOWS" = 1 ]; then GL_HOW="winget install gitleaks.gitleaks"
 else GL_HOW="github.com/gitleaks/gitleaks/releases → ~/.local/bin"; fi
-need "${SHELLCHECK:-shellcheck}" "pip install shellcheck-py==0.11.0.1 (a CI verziója)" "${SHELLCHECK:-shellcheck}" --version
+need "${SHELLCHECK:-shellcheck}" "pip install shellcheck-py==0.12.0.1 (a CI verziója)" "${SHELLCHECK:-shellcheck}" --version
 need "${RUFF:-ruff}" "pip install ruff" "${RUFF:-ruff}" --version
 need "${BANDIT:-bandit}" "pip install bandit" "${BANDIT:-bandit}" --version
 need "${VULTURE:-vulture}" "pip install vulture" "${VULTURE:-vulture}" --version

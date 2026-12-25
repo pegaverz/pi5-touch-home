@@ -161,7 +161,7 @@ PY
         SMP=$!
         ok_sm=0
         for _ in $(seq 60); do
-            if wlrctl toplevel list 2>/dev/null | grep -qi 'Biztonságos mód'; then
+            if grep -qi 'Biztonságos mód' < <(wlrctl toplevel list 2>/dev/null); then
                 ok_sm=1
                 break
             fi

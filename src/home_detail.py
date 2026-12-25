@@ -359,7 +359,7 @@ class Detail(Card):
         self.d = d
         if self.closing:
             return
-        self.live = d, snap["status"] == "connected"
+        self.live = snap["status"] == "connected"
         self.fav = self.key in snap["favorites"]
         self.starred = len(snap["starred"])
         if self.shape is not None:
