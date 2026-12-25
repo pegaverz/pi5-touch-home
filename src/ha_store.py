@@ -4,8 +4,8 @@
   ha-token.json    – a kulcs, 0600 joggal. Külön fájl: a közös settings.json-ba, naplóba,
                      parancssorba nem kerülhet.
   ha-devices.json  – csillagok, elrejtések, kizárt szobák, megerősítések, a Pi-n való használat, a magától
-                     bekerült kedvencek, a kijelző szobája és a saját sorrendek. Csak helyi, a Home
-                     Assistantba semmi nem íródik.
+                     bekerült kedvencek, a kijelző szobája, a saját sorrendek és a hőmérséklet-oldal
+                     hőmérői. Csak helyi, a Home Assistantba semmi nem íródik.
 """
 import json
 import os
@@ -97,6 +97,13 @@ def _keys(v):
     return list(dict.fromkeys(k for k in v if isinstance(k, str))) if isinstance(v, list) else []
 
 
+def _decide(yes, no, key, on, default):
+    yes.discard(key)
+    no.discard(key)
+    if bool(on) != bool(default):
+        (yes if on else no).add(key)
+
+
 class Prefs:
     """A gazda döntései eszközönként. A kulcs a Home Assistant nyilvántartási azonosítója, ezért
     az átnevezést túléli."""
@@ -120,6 +127,9 @@ class Prefs:
         self.order = {p: _keys(v) for p, v in order.items() if _keys(v)} if isinstance(order, dict) else {}
         self.fav_rule = d.get("fav_rule")            # amíg nem a FAV_RULE, a Kedvencek újraválogatásra vár
         self.favorites = _keys(d.get("favorites"))   # a magától bekerültek, a kiválasztás sorrendjében
+        self.thermo_on = set(_keys(d.get("thermo_on")))      # alapból nincs a hőmérséklet-oldalon, de a gazda kérte
+        self.thermo_off = set(_keys(d.get("thermo_off")))    # alapból ott volna, de a gazda kivette
+        self.outside = d.get("outside") if isinstance(d.get("outside"), str) else ""      # a kinti hőmérő; üres: nincs
         self.usage = {}
         use = d.get("usage")
         for k, v in (use.items() if isinstance(use, dict) else ()):
@@ -131,7 +141,8 @@ class Prefs:
         return {"starred": self.starred, "removed": sorted(self.removed),
                 "hidden": sorted(self.hidden), "shown": sorted(self.shown),
                 "rooms_off": sorted(self.rooms_off), "confirm": sorted(self.confirm),
-                "here": self.here, "order": self.order,
+                "here": self.here, "order": self.order, "thermo_on": sorted(self.thermo_on),
+                "thermo_off": sorted(self.thermo_off), "outside": self.outside,
                 "fav_rule": self.fav_rule, "favorites": self.favorites,
                 "usage": {k: [round(n, 3), int(t)] for k, (n, t) in self.usage.items()}}
 
@@ -165,7 +176,8 @@ class Prefs:
 
     def set_visible(self, key, on, default):
         """`default`: a szűrő szerint alapból látszik-e; csak az attól eltérő döntés marad meg."""
-        self.hidden.discard(key)
-        self.shown.discard(key)
-        if bool(on) != bool(default):
-            (self.shown if on else self.hidden).add(key)
+        _decide(self.shown, self.hidden, key, on, default)
+
+    def set_thermometer(self, key, on, default):
+        """Egy hőmérő a hőmérséklet-oldalon; ugyanúgy, mint a set_visible."""
+        _decide(self.thermo_on, self.thermo_off, key, on, default)

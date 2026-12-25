@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – egy eszköz részletablaka az Otthon ablak fölött (home_panel.py).
 
-A csempe helyéből nő ki, és oda húzódik vissza. A kártya mindvégig a végső helyén és méretében van
-elrendezve; mozgás közben csak a kivágása, a háttere és az eltolása változik, így nincs újraelrendezés.
-Hogy mi van benne, azt a ha_text.detail() mondja meg, a kapcsolás a ha_client.act() dolga.
+A mozgás a `Card` dolga, a hőmérő napi ablaka (home_day.py) is ebből készül: onnan nő ki, amire
+koppintottak, és oda húzódik vissza, mindig annak a mostani színére. A kártya mindvégig a végső helyén és
+méretében van elrendezve; mozgás közben csak a kivágása, a háttere és az eltolása változik, így nincs
+újraelrendezés. Hogy mi van benne, azt a ha_text.detail() mondja meg, a kapcsolás a ha_client.act() dolga.
 
 Húzás és léptetés közben a saját érték látszik (`held`), amíg a valódi utol nem éri.
 """
@@ -149,16 +150,86 @@ class Dot(Gtk.Widget):
         snap.append_border(_rounded(0, 0, size, size, size / 2), [line if self.ring is not None else 1] * 4, [ring] * 4)
 
 
-class Detail:
+def tile_color(d, pal):
+    """Egy csempe háttere a mostani állapota szerint."""
+    return _parse(pal[{"on": "hp_on", "warn": "hp_warn"}.get(ha_text.tile_look(d), "hp_tile")])
+
+
+class Card:
+    """Egy kinövő és visszahúzódó kártya mozgása és rajza. `rect`: ahonnan kinő, a képernyőn; `place`: a kész
+    kártya helye. A leszármazott adja a tartalmat (`card`) és a kiindulás színét (`color`)."""
+
+    def __init__(self, owner, key, rect, place):
+        self.owner, self.key, self.tile, self.place = owner, key, rect, place
+        self.pal = owner.pal
+        self.e, self._from, self._to, self._t0 = 0.0, 0.0, 1.0, None
+        self.closing = False
+
+    def go(self, to):
+        self._from, self._to, self._t0 = self.e, to, None
+
+    def close(self):
+        self.closing = True
+        self.card.set_can_target(False)
+
+    def refresh(self, snap):
+        """Új pillanatkép; hamis, ha az eszköz megszűnt."""
+        d = snap["tiles"].get(self.key)
+        if d is not None:
+            self.update(d, snap)
+        return d is not None
+
+    def step(self, now):
+        """A mozgás következő állása; igaz, amíg tart."""
+        if self.e == self._to:
+            return False
+        if self._t0 is None:
+            self._t0 = now
+        p = (now - self._t0) / (OPEN_S if self._to > 0.5 else CLOSE_S)
+        self.e = self._to if p >= 1.0 else lerp(self._from, self._to, ease_out_cubic_bezier(p))
+        return self.e != self._to
+
+    def draw(self, snap, scene, width, height, alpha):
+        """`height`: a sáv fölötti rész; `alpha`: a becsukódó Otthon ablakkal együtt halványul."""
+        e, pal = self.e, self.pal
+        if alpha < 1.0:
+            snap.push_opacity(alpha)
+        _fill(snap, _color(DIM[:3], DIM[3] * e), 0, 0, width, height)
+        a, b = self.color(), _parse(pal["hp_sheet"])      # a `tile` helyét is ez igazítja
+        fx, fy, fw, fh = self.place
+        tx, ty, tw, th = self.tile
+        x, y, w, h = lerp(tx, fx, e), lerp(ty, fy, e), lerp(tw, fw, e), lerp(th, fh, e)
+        bg = Gdk.RGBA()
+        bg.red, bg.green, bg.blue, bg.alpha = (lerp(getattr(a, c), getattr(b, c), e) for c in
+                                               ("red", "green", "blue", "alpha"))
+        rr = _rounded(x, y, w, h, lerp(pth_ds.dp(14), _dp("hp_radius"), e))
+        snap.append_outset_shadow(rr, _color((0, 0, 0), 0.6 * e), 0, pth_ds.dp(16), 0, pth_ds.dp(40))
+        snap.push_rounded_clip(rr)
+        snap.append_color(bg, Graphene.Rect().init(x, y, w, h))
+        shown = max(0.0, (e - 0.25) / 0.75)
+        if shown > 0.0:
+            if shown < 1.0:
+                snap.push_opacity(shown)
+            snap.save()
+            snap.translate(Graphene.Point().init(x - fx, y - fy))
+            scene.snapshot_child(self.card, snap)
+            snap.restore()
+            if shown < 1.0:
+                snap.pop()
+        snap.pop()
+        if alpha < 1.0:
+            snap.pop()
+
+    def drop(self):
+        self.card.unparent()
+
+
+class Detail(Card):
     """`owner`: a HomePanel; `d`: a csempe élő értékei; `rect`: a csempe helye a képernyőn."""
 
     def __init__(self, owner, d, rect, snap):
-        self.owner, self.key, self.d = owner, d["key"], d
-        self.pal = owner.pal
-        self.tile = rect
-        self.look = ha_text.tile_look(d)
-        self.e, self._from, self._to, self._t0 = 0.0, 0.0, 1.0, None
-        self.closing = False
+        super().__init__(owner, d["key"], rect, owner.card)
+        self.d = d
         self.held, self._until, self._hold_src = None, 0.0, 0
         self._ask, self._ask_src = None, 0
         self.shape = None
@@ -284,8 +355,11 @@ class Detail:
             self.held = None
 
     def update(self, d, snap):
-        """Új élő értékek; húzás közben az ujj értéke marad."""
-        self.d, self.live = d, snap["status"] == "connected"
+        """Új élő értékek; húzás közben az ujj értéke marad. Záródás közben már csak a csempe színe számít."""
+        self.d = d
+        if self.closing:
+            return
+        self.live = d, snap["status"] == "connected"
         self.fav = self.key in snap["favorites"]
         self.starred = len(snap["starred"])
         if self.shape is not None:
@@ -443,56 +517,14 @@ class Detail:
             self.held = None
             self._paint()
 
-    # ------------------------------------------------------------------ mozgás és rajzolás
-    def go(self, to):
-        self._from, self._to, self._t0 = self.e, to, None
+    # ------------------------------------------------------------------ mozgás
+    def color(self):
+        return tile_color(self.d, self.pal)
 
     def close(self):
         if self.level is not None:
             self.level.release()
-        self.closing = True
-        self.card.set_can_target(False)
-
-    def step(self, now):
-        """A mozgás következő állása; igaz, amíg tart."""
-        if self.e == self._to:
-            return False
-        if self._t0 is None:
-            self._t0 = now
-        p = (now - self._t0) / (OPEN_S if self._to > 0.5 else CLOSE_S)
-        self.e = self._to if p >= 1.0 else lerp(self._from, self._to, ease_out_cubic_bezier(p))
-        return self.e != self._to
-
-    def draw(self, snap, scene, width, height, alpha):
-        """`height`: a sáv fölötti rész; `alpha`: a becsukódó Otthon ablakkal együtt halványul."""
-        e, pal = self.e, self.pal
-        if alpha < 1.0:
-            snap.push_opacity(alpha)
-        _fill(snap, _color(DIM[:3], DIM[3] * e), 0, 0, width, height)
-        fx, fy, fw, fh = self.owner.card
-        tx, ty, tw, th = self.tile
-        x, y, w, h = lerp(tx, fx, e), lerp(ty, fy, e), lerp(tw, fw, e), lerp(th, fh, e)
-        a, b = _parse(pal[{"on": "hp_on", "warn": "hp_warn"}.get(self.look, "hp_tile")]), _parse(pal["hp_sheet"])
-        bg = Gdk.RGBA()
-        bg.red, bg.green, bg.blue, bg.alpha = (lerp(getattr(a, c), getattr(b, c), e) for c in
-                                               ("red", "green", "blue", "alpha"))
-        rr = _rounded(x, y, w, h, lerp(pth_ds.dp(14), _dp("hp_radius"), e))
-        snap.append_outset_shadow(rr, _color((0, 0, 0), 0.6 * e), 0, pth_ds.dp(16), 0, pth_ds.dp(40))
-        snap.push_rounded_clip(rr)
-        snap.append_color(bg, Graphene.Rect().init(x, y, w, h))
-        shown = max(0.0, (e - 0.25) / 0.75)
-        if shown > 0.0:
-            if shown < 1.0:
-                snap.push_opacity(shown)
-            snap.save()
-            snap.translate(Graphene.Point().init(x - fx, y - fy))
-            scene.snapshot_child(self.card, snap)
-            snap.restore()
-            if shown < 1.0:
-                snap.pop()
-        snap.pop()
-        if alpha < 1.0:
-            snap.pop()
+        super().close()
 
     def drop(self):
         if self.level is not None:
@@ -501,4 +533,4 @@ class Detail:
         if self._hold_src:
             GLib.source_remove(self._hold_src)
             self._hold_src = 0
-        self.card.unparent()
+        super().drop()

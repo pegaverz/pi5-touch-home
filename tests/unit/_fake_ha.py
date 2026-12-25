@@ -10,10 +10,12 @@ import argparse
 import asyncio
 import base64
 import json
+import math
 import os
 import random
 import sys
 import threading
+import time
 from datetime import UTC, datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +41,10 @@ class House:
 
     def __init__(self):
         self.areas, self.devices, self.entities, self.states = [], [], [], {}
+        self.unit = "°C"
+        self.day = {}                # entity_id → fn(hány órája) → érték vagy None: az elmúlt nap
+        self.no_stats = set()        # ezekhez csak nyers előzmény van
+        self.recorder = True         # False: ki van kapcsolva a naplózás
 
     def area(self, area_id, name, thermometer=None):
         self.areas.append({"area_id": area_id, "name": name, "temperature_entity_id": thermometer,
@@ -439,6 +445,56 @@ def group_house():
     return h
 
 
+TEMP_ROOMS = ("Konyha", "Nappali", "Hálószoba", "Gyerekszoba", "Fürdőszoba", "Előszoba", "Dolgozó", "Kamra", "Vendégszoba",
+              "Mosókonyha", "Étkező", "Folyosó", "Galéria", "Tornaszoba", "Könyvtár", "Kisfürdő", "Gardrób", "Sarokszoba",
+              "Műterem", "Tetőtéri nappali", "Télikert")
+
+
+def temps_house(n=12, unit="°C", same=False, outlier=False, outside=True, seed=3):
+    """`n` szoba hőmérővel és egy napnyi előzménnyel. `same`: egyforma hőfokok; `outlier`: egy fűtetlen szoba.
+    A 2. szobának nincs statisztikája, a 3. szoba előzménye három órára megszakad."""
+    h, rnd = House(), random.Random(seed)
+    h.unit = unit
+
+    def to(c):
+        return c if unit == "°C" else c * 1.8 + 32
+
+    def meter(oid, name, area, now, wave, event=None, damp=None):
+        d = h.device(name, area)
+        phase = rnd.uniform(0, 6.283)
+
+        def temp(ago):
+            v = now + wave * (math.sin(ago / 24 * 6.283 + phase) - math.sin(phase))
+            if event is not None and ago < event[0]:
+                x = (event[0] - ago) / event[2]
+                v += event[1] * min(1, x * 3) * math.exp(-x)
+            return to(v)
+        h.sensor(f"sensor.{oid}_t", round(temp(0), 1), "temperature", unit, d, "Hőmérséklet")
+        h.day[f"sensor.{oid}_t"] = temp
+        if damp is not None:
+            h.sensor(f"sensor.{oid}_h", damp, "humidity", "%", d, "Páratartalom")
+            h.day[f"sensor.{oid}_h"] = lambda ago: damp + 6 * math.sin(ago / 5 + phase)
+        h.radio(oid, d, battery=True)
+        return d
+    for i in range(n):
+        name = TEMP_ROOMS[i % len(TEMP_ROOMS)]
+        h.area(f"sz{i}", name)
+        now = 21.4 if same else 18.6 + (i * 7 % 11) * 0.42 + rnd.uniform(-0.3, 0.3)
+        event = {1: (6, -1.6, .8), 2: (1.2, -2.3, .9), 4: (10.5, 2.4, 1.3)}.get(i) if not same else None
+        meter(f"m{i}", f"{name} hőmérő", f"sz{i}", now, 0.1 if same else rnd.uniform(0.3, 1.1), event,
+              damp=rnd.randint(38, 64) if i % 4 != 3 else None)
+    h.no_stats.add("sensor.m1_t")
+    if n > 2:
+        real = h.day["sensor.m2_t"]
+        h.day["sensor.m2_t"] = lambda ago: None if 9 < ago < 12 else real(ago)
+    if outlier:
+        h.area("hideg", "Pince")
+        meter("hideg", "Pince hőmérő", "hideg", 6.2, 1.5, damp=78)
+    if outside:
+        meter("kint", "Kerti hőmérő", None, -1.2, 3.4, damp=81)
+    return h
+
+
 class FakeHA:
     def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None):
         self.house = house or demo_house()
@@ -446,6 +502,7 @@ class FakeHA:
         self.port, self.noise = port, noise
         self.suggestions = suggestions          # None: ez a HA nem tud javaslatot adni
         self.calls, self.auths, self.connects, self.pings = [], [], 0, 0
+        self.asked = []                         # az előzmény-kérések
         self.rejected, self.muted = set(), set()
         self.silent = False                     # él a kapcsolat, de nem jön válasz
         self.delay = 0.02
@@ -626,6 +683,14 @@ class FakeHA:
             res = self.house.devices
         elif kind == "config/entity_registry/list":
             res = self.house.entities
+        elif kind == "get_config":
+            res = {"unit_system": {"temperature": self.house.unit}}
+        elif kind == "recorder/statistics_during_period" and self.house.recorder:
+            self.asked.append(m)
+            res = self._statistics(m)
+        elif kind == "history/history_during_period" and self.house.recorder:
+            self.asked.append(m)
+            res = self._raw_history(m)
         elif kind == "usage_prediction/common_control" and self.suggestions is not None:
             res = {"entities": self.suggestions}
         elif kind == "call_service":
@@ -643,6 +708,33 @@ class FakeHA:
                            "error": {"code": "unknown_command", "message": "Unknown command."}})
             return
         self._send(w, {"id": rid, "type": "result", "success": True, "result": res})
+
+    def _statistics(self, m):
+        """Mint a HA: ötperces átlagok, a még tartó öt perc nélkül; ismeretlen érzékelő kimarad."""
+        now, out = time.time(), {}
+        first = math.ceil(datetime.fromisoformat(m["start_time"]).timestamp() / 300) * 300
+        for eid in m["statistic_ids"]:
+            fn = self.house.day.get(eid)
+            if fn is None or eid in self.house.no_stats:
+                continue
+            bins = [(t, fn((now - t - 150) / 3600)) for t in range(first, int(now) - 310, 300)]
+            out[eid] = [{"start": t * 1000, "end": (t + 300) * 1000, "mean": v} for t, v in bins if v is not None]
+        return out
+
+    def _raw_history(self, m):
+        now, out = time.time(), {}
+        first = datetime.fromisoformat(m["start_time"]).timestamp()
+        for eid in m["entity_ids"]:
+            fn, rows = self.house.day.get(eid), []
+            for k in range(int((now - first) // 420)) if fn is not None else ():
+                t = first + k * 420
+                v = fn((now - t) / 3600)
+                rows.append({"s": "unavailable" if v is None else str(round(v, 2)), "lu": t}
+                            if m.get("no_attributes") else
+                            {"s": "heat", "a": {"current_temperature": v}, "lu": t})
+            if rows:
+                out[eid] = rows
+        return out
 
     def _apply(self, service, eid, data):
         states = {"turn_on": "on", "turn_off": "off", "open_cover": "open", "close_cover": "closed",
@@ -691,9 +783,13 @@ def main():
     ap.add_argument("--port", type=int, default=18123)
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
-    ap.add_argument("--house", choices=("demo", "panel", "detail", "group"), default="demo")
+    ap.add_argument("--house", choices=("demo", "panel", "detail", "group", "temps"), default="demo")
+    ap.add_argument("--temps", default="{}", help="a temps_house paraméterei JSON-ban; recorder: van-e naplózás")
     a = ap.parse_args()
-    house = {"panel": panel_house, "detail": detail_house, "demo": demo_house, "group": group_house}[a.house]()
+    opts = json.loads(a.temps)
+    recorder = opts.pop("recorder", True)
+    house = {"temps": lambda: temps_house(**opts), "panel": panel_house, "detail": detail_house, "demo": demo_house, "group": group_house}[a.house]()
+    house.recorder = recorder
     with FakeHA(house=house, port=a.port, noise=a.noise) as ha:
         ha.cover_s = 0.0 if a.house == "demo" else 4.0
         fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

@@ -12,17 +12,23 @@ Használat:
 
 A pillanatkép (ha.snapshot): status (off | connecting | connected | disconnected | auth_failed),
 reason, stale, rooms, tiles, favorites, starred, summary, catalog, here (a kijelző szobája), arranged (a
-saját sorrendű lapok), counts. Csak olvasható.
+saját sorrendű lapok), counts, temps. Csak olvasható.
+
+temps: a hőmérséklet-oldalé: unit (a ház mértékegysége), items (entity_id → hőmérő, lásd ha_temps.rows), page (az
+oldalon lévők sorrendben), outside (a kinti hőmérő azonosítója vagy None), history (ha_temps.History vagy None),
+loading (még nincs meg, de várható). Az elmúlt nap csak addig töltődik és frissül, amíg a felület kéri (watch_history).
 """
 import asyncio
 import sys
 import threading
 import time
 import traceback
+from datetime import UTC, datetime
 
 import event_log
 import ha_model as model
 import ha_store as store
+import ha_temps as temps
 from ha_ws import WebSocket, WsError
 
 BACKOFF_S = (1, 2, 4, 8, 16, 30)
@@ -36,6 +42,7 @@ REBUILD_GAP_S = 0.3
 FAST_S, SLOW_S = 0.03, 1.0    # kapcsolás azonnal; mért értékek másodpercenként egyszer
 SUGGEST_S = 5
 PREFS_SAVE_S = 3
+HISTORY_S = 300               # nyitott hőmérséklet-oldalnál ennyi időnként kérjük le újra a napot
 REGISTRIES = ("area", "device", "entity")
 _CONTROL = model.SHOWN_DOMAINS | model.EXTRA_DOMAINS
 _SENSOR_CLASSES = frozenset({"temperature", "humidity", "power", "energy", "battery"})
@@ -45,7 +52,8 @@ _SHAPE = ("friendly_name", "device_class", *model.GROUP_ATTRS)
 EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": {},
          "favorites": [], "starred": [], "summary": {
              "lights_on": 0, "lights_off": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
-         "catalog": {"rooms": [], "hidden": [], "areas": []}, "here": "", "arranged": [], "counts": {"rooms": 0, "devices": 0}}
+         "catalog": {"rooms": [], "hidden": [], "areas": []}, "here": "", "arranged": [], "counts": {"rooms": 0, "devices": 0},
+         "temps": {"unit": "°C", "items": {}, "page": [], "outside": None, "history": None, "loading": True}}
 
 
 class HaError(Exception):
@@ -132,6 +140,11 @@ class _Core:
         self._levels = {}                  # entity_id → [utolsó küldés, várakozó terv, időzítő, csempe]
         self._live, self._dirty, self._room_dirty = {}, set(), False
         self._catalog = EMPTY["catalog"]
+        self.unit = None                   # a ház hőmérséklet-egysége a HA beállításából
+        self._thermos, self._thermo_ids = [], frozenset()       # a hőmérők; amelyik értékének változása számít
+        self._history, self._history_ids, self._history_at = None, frozenset(), 0.0
+        self._history_on = self._history_busy = False
+        self._no_history = False           # a HA legutóbb semmit nem adott (kikapcsolt naplózás)
         self._timers = {}
         self.thread = threading.Thread(target=self._run, name="ha-client", daemon=True)
 
@@ -231,7 +244,7 @@ class _Core:
             self._waiting.clear()
             self._subs.clear()
             self._drop_all_pending()
-            for name in ("registry", "rebuild"):
+            for name in ("registry", "rebuild", "history"):
                 self._cancel(name)
 
     async def _read(self, ws):
@@ -316,8 +329,14 @@ class _Core:
                                 event_type=f"{r}_registry_updated")
         await self._load_registries()
         await self._request("get_states", apply=self._set_states)
+        try:
+            conf = await self._request("get_config")
+            self.unit = ((conf or {}).get("unit_system") or {}).get("temperature")
+        except HaError:
+            pass
         self._rebuild(publish=False)
         self._set_status("connected")
+        self._need_history()
 
     async def _load_registries(self):
         for r in REGISTRIES:
@@ -396,6 +415,8 @@ class _Core:
         self._live = {t.key: self._tile(t) for t in self.layout.visible()}
         self._dirty.clear()
         self._make_catalog()
+        self._thermos = temps.find(self.layout, self.states, self.reg["entity"], self.classes)
+        self._mark_thermometers()
         self._check_favorites()
         if publish:
             self._publish()
@@ -426,7 +447,7 @@ class _Core:
 
     def _touch(self, eid, fast):
         keys = self.layout.by_entity.get(eid)
-        room = eid in self.layout.room_sensors.values()
+        room = eid in self.layout.room_sensors.values() or eid in self._thermo_ids
         if keys or room:
             self._dirty.update(keys or ())
             self._room_dirty |= room
@@ -472,7 +493,109 @@ class _Core:
             "summary": summary, "catalog": self._catalog,
             "here": self.prefs.here, "arranged": list(self.prefs.order),
             "counts": {"rooms": sum(1 for r in rows if r["id"] != model.OTHER),
-                       "devices": len(self._live)}})
+                       "devices": len(self._live)},
+            "temps": self._temps()})
+
+    # -------------------------------------------------------------- hőmérők és az elmúlt nap
+    def _mark_thermometers(self):
+        """Amelyik hőmérő kint van, annak a változása akkor is frissít, ha a csempéje nem látszik."""
+        shown = [t for t in self._thermos if temps.on_page(t, self.prefs) or t.key == self.prefs.outside]
+        self._thermo_ids = frozenset(i for t in shown for i in (t.id, t.humidity, t.battery) if i)
+        self._need_history()
+
+    def _unit(self):
+        if self.unit is None:              # régi Home Assistant: amelyikben a legtöbb hőmérő mér
+            units = [model.attrs_of(self.states.get(t.id)).get("unit_of_measurement") for t in self._thermos]
+            return max(("°C", "°F"), key=units.count)
+        return self.unit
+
+    def _temps(self):
+        items = temps.rows(self._thermos, self.prefs, {**dict(self.layout.rooms), model.OTHER: ""}, self.get, self._unit())
+        return {"unit": self._unit(), "items": items, "page": [i for i, r in items.items() if r["on"]],
+                "outside": next((i for i, r in items.items() if r["outside"]), None),
+                "history": self._history, "loading": self._history is None and not self._no_history}
+
+    def watch_history(self, on):
+        """Kell-e az elmúlt nap. A régen kért előzmény nem jelenik meg újra: a vége már nem a most."""
+        self._history_on = on
+        if not on:
+            self._cancel("history")
+            return
+        if time.time() - self._history_at > HISTORY_S + REQUEST_S:
+            self._history, self._history_at = None, 0.0
+            self._publish()
+        self._need_history()
+
+    def _need_history(self):
+        """Lekérés, ha van kinek, és a mostani régi, vagy új hőmérő is került a képbe."""
+        if not self._history_on or self._history_busy or self.ws is None or self.status != "connected":
+            return
+        self._cancel("history")
+        ids = {i for t in self._thermos if t.id in self._thermo_ids or (t.tile is not None and t.tile.visible)
+               for i in (t.id, t.humidity) if i}
+        wait = self._history_at + HISTORY_S - time.time()
+        if ids <= self._history_ids and wait > 0:
+            self._after("history", wait, self._need_history)
+        elif ids:
+            self._history_busy = True
+            self._spawn(self._load_history(ids))
+
+    async def _load_history(self, ids):
+        try:
+            rows, end = await self._ask_history(sorted(ids))
+            self._history, self._history_ids = temps.History(end, rows), frozenset(ids)
+            self._history_at, self._no_history = time.time(), not self._history.rows
+        except TimeoutError:                   # túlterhelt Home Assistant: a következő körben újra
+            self._history_ids, self._history_at = frozenset(ids), time.time()
+            self._no_history = self._history is None
+        finally:
+            self._history_busy = False
+        self._publish()
+        self._need_history()
+
+    async def _ask_history(self, ids):
+        """Az elmúlt nap: egy kérés a statisztikának, és egy a nyers előzménynek arról, amiről az nincs. Ha
+        egyik sincs (kikapcsolt naplózás), üres."""
+        end, unit = time.time(), self._unit()
+        start = datetime.fromtimestamp(end - temps.DAY_S - 2 * temps.STEP_S, UTC).isoformat()
+        try:
+            stats = await self._request("recorder/statistics_during_period", start_time=start, statistic_ids=ids,
+                                        period="5minute", units={"temperature": unit}, types=["mean"])
+        except HaError:
+            stats = {}
+        rest, raw = [i for i in ids if not (stats or {}).get(i)], {}
+        if rest:
+            plain = all(model.domain_of(i) == "sensor" for i in rest)      # a termosztát értéke az attribútumában van
+            try:
+                raw = await self._request("history/history_during_period", start_time=start, entity_ids=rest,
+                                          minimal_response=plain, no_attributes=plain)
+            except HaError:
+                pass
+        rows, hot = {}, {t.id for t in self._thermos}
+        for i in ids:
+            st = self.get(i) or {}
+            live = temps.reading(st, unit) if i in hot else model.number(st.get("state"))
+            if i in rest:
+                own = model.attrs_of(st).get("unit_of_measurement", unit) if i in hot else unit
+                rows[i] = temps.from_states((raw or {}).get(i) or [], end, live, own, unit)
+            else:
+                rows[i] = temps.from_means(stats[i], end, live)
+        return rows, end
+
+    def set_thermometer(self, eid, on):
+        t = next((t for t in self._thermos if t.id == eid), None)
+        if t is not None:
+            self.prefs.set_thermometer(t.key, on, t.default)
+            self._thermometers_changed()
+
+    def set_outside(self, eid):
+        self.prefs.outside = next((t.key for t in self._thermos if t.id == eid), "")
+        self._thermometers_changed()
+
+    def _thermometers_changed(self):
+        self._prefs_changed()
+        self._mark_thermometers()
+        self._publish()
 
     # -------------------------------------------------------------- kedvencek és döntések
     def _check_favorites(self):
@@ -836,6 +959,18 @@ class HomeAssistant:
     def set_here(self, area):
         """A kijelző szobája (a HA azonosítójával; üres: nincs megadva): a Kedvencek alapsorrendjében elöl áll."""
         self._post("set_here", area)
+
+    def set_thermometer(self, entity_id, on):
+        """Egy hőmérő legyen-e a hőmérséklet-oldalon. Csak helyi."""
+        self._post("set_thermometer", entity_id, bool(on))
+
+    def set_outside(self, entity_id):
+        """A kinti hőmérő; üres: nincs megadva."""
+        self._post("set_outside", entity_id)
+
+    def watch_history(self, on):
+        """Amíg be van kapcsolva, az elmúlt nap a pillanatképben van, és ötpercenként frissül."""
+        self._post("watch_history", bool(on))
 
     def set_order(self, page, keys):
         """Egy lap saját sorrendje: szoba-azonosító vagy model.FAVORITES; None: vissza az alapsorrendre."""

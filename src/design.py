@@ -102,6 +102,14 @@ SIZE = {
     "hp_det_w": 600,          # részletablak (home_detail.py)
     "hp_det_h": 476,
     "hp_det_tools": 144,      # a cím jobb oldalán a fejléc gombjainak helye
+    "hp_day_w": 820,          # egy hőmérő napja (home_day.py)
+    "hp_day_h": 532,
+    "ht_left": 78,            # hőmérséklet-oldal (home_temps.py): az első oszlop, balra tőle a fokok
+    "ht_bar": 72,             # az idősáv magassága
+    "ht_play": 52,
+    "ht_pin_w": 142,          # egy szoba felirata, és két felirat legkisebb távolsága
+    "ht_pin_h": 58,
+    "ht_gap": 60,
     "hp_level_w": 168,        # a függőleges csúszka szélessége
     "hp_dot": 48,             # fényszín mintája
     "switcher_w": 500,        # ideiglenes Appváltó panel szélessége
@@ -815,6 +823,10 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-btn.is-step { min-height: 60px; }
 .ds .ds-hp-btn.is-step label { font-size: 34px; font-weight: 500; }
 .ds .ds-hp-det-rows { margin-top: 6px; }
+.ds .ds-hp-segs { margin: 118px 20px 0 0; }
+.ds .ds-hp-seg { border-radius: 10px; }
+.ds .ds-hp-segb { min-height: 48px; padding: 0 18px; border-radius: 10px; }
+.ds .ds-hp-segb label { font-size: 16px; font-weight: 600; }
 .ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 8px; }
 .ds .ds-hp-row label { font-size: 16px; font-weight: 500; }
 
@@ -1103,6 +1115,12 @@ COLORS = """
 {T} .ds-hp-more:active, {T} .ds-hp-row:active {{ background: alpha(currentColor, 0.10); }}
 {T} .ds-hp-det {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-det-dim {{ color: {hp_dim}; }}
+{T} .ds-hp-seg {{ background: {hp_tile}; }}
+{T} .ds-hp-segb {{ background: transparent; color: {fg}; }}
+{T} .ds-hp-segb:active {{ background: {hp_tile_press}; }}
+{T} .ds-hp-segb.is-on {{ background: {hp_on}; }}
+{T} .ds-hp-segb.is-on:active {{ background: {hp_on_press}; }}
+{T} .ds-hp-segb.is-on label {{ color: {hp_on_fg}; }}
 {T} .ds-hp-btn {{ background: {hp_tile}; color: {fg}; }}
 {T} .ds-hp-btn:active {{ background: {hp_tile_press}; }}
 {T} .ds-hp-btn.is-on {{ background: {hp_on}; color: {hp_on_fg}; }}

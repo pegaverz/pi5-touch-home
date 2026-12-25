@@ -797,6 +797,17 @@ Név, gyártó vagy nyelv alapján semmi nem dőlhet el.
 azon belül csoport, lámpa, konnektor és kapcsoló, egyéb, érzékelő. A saját sorrend a `ha-devices.json` `order` mezőjében
 van laponként. Rendezés közben a rács nem rendeződik újra, csak a csempék rajza tolódik el; a képkocka-óra áll, ha
 semmi nem mozog. Nyitott ablaknál csempe magától nem mozdul el.
+**Hőmérséklet-oldal (`ha_temps.py` számol, `home_temps.py` rajzol, `home_day.py` a napi ablak, `settings_temps.py` a
+beállítása).** A választott minta az „Óriás hőmérő”: fokonként egy sík színsáv (°F-es házban két fokonként, a szín
+mindig Celsius szerint), a szobák doboz és ikon nélkül, saját oszlopban, csak függőlegesen mozognak. A skála 5–12 sáv, a
+többséghez igazodik, a kilógó szoba a szélén áll nyíllal. Az egész egy kézzel rajzolt elem, elrendezés mozgás közben
+nincs; a napi görbe egyszer készül el képként. Az elmúlt nap egy közös `recorder/statistics_during_period` kérés, amiről
+nincs statisztika, ahhoz egy `history/history_during_period`; csak nyitott oldalnál, 5 percenként (`watch_history`).
+Alapból szobánként egy hőmérő van kint: a HA-ban megadott, különben az első látható; más célú gép (`ha_model.machines`)
+csak kérésre, de a levegőt mérő érzékelők (CO₂, szálló por, mozgás) nem tesznek géppé egy eszközt. A döntések a
+`ha-devices.json` `thermo_on`, `thermo_off` és `outside` mezőjében vannak.
+**Kinövő kártya (`home_detail.Card`).** Minden részletablak ebből készül; záráskor annak a mostani színére és helyére megy,
+amiből kinőtt.
 **A sáv `:hover` stílusa csak elmúló animáció lehet:** érintés után a kiemelés a gombon maradhat.
 **Sorgombba nem kerülhet másik gomb** (a külső elvinné a koppintást): `ds.split_row` teszi mellé.
 

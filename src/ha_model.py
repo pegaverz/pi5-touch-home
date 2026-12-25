@@ -137,12 +137,13 @@ class Tile:
 
 
 class Layout:
-    def __init__(self, tiles, rooms, by_entity, room_sensors, groups=None):
+    def __init__(self, tiles, rooms, by_entity, room_sensors, groups=None, ents=None):
         self.tiles = tiles                  # kulcs → Tile, megjelenítési sorrendben
         self.rooms = rooms                  # [(szoba-azonosító, név)], a HA sorrendjében
         self.by_entity = by_entity          # entity_id → csempekulcsok (az élő frissítéshez)
         self.room_sensors = room_sensors    # szoba-azonosító → a HA-ban megadott hőmérő
         self.groups = groups or {}          # csoport entity_id-ja → végső tagjai (Entity)
+        self.ents = ents or {}              # entity_id → Entity, minden figyelt entitás
         self.home = {e.id: t for t in tiles.values() for e in (t.main, *t.extras)}
 
     def visible(self):
@@ -230,7 +231,7 @@ def _common_area(members, area_of):
     return areas.pop() if len(areas) == 1 else OTHER
 
 
-def _machines(entities, classes):
+def machines(entities, classes):
     """A több, nem lámpa jellegű entitással rendelkező eszközök azonosítói. `classes`: entity_id →
     device_class (a nyilvántartás listája ezt nem tartalmazza)."""
     parts = {}
@@ -241,6 +242,12 @@ def _machines(entities, classes):
             continue
         parts[dev] = parts.get(dev, 0) + 1
     return {d for d, n in parts.items() if n >= MACHINE_PARTS}
+
+
+def entity_area(e, areas):
+    """Az entitás szobája: a sajátja, ennek hiányában az eszközéé."""
+    area = e.reg.get("area_id") or e.device.get("area_id")
+    return area if area in areas else OTHER
 
 
 def _object_id(e):
@@ -376,14 +383,13 @@ def build(areas, devices, entities, states, prefs, classes=None):
     names = dict(rooms)
 
     def area_of(e):
-        area = e.reg.get("area_id") or e.device.get("area_id")
-        return area if area in names else OTHER
+        return entity_area(e, names)
     groups, dup = _find_groups(order, states, ents, area_of)
 
     by_device = {}
     for e in order:
         by_device.setdefault(e.device.get("id") or e.id, []).append(e)
-    machines = _machines(entities, {**{e.id: e.cls for e in order}, **(classes or {})})
+    owners = machines(entities, {**{e.id: e.cls for e in order}, **(classes or {})})
 
     tiles, used = [], set()
     for group in by_device.values():
@@ -406,7 +412,7 @@ def build(areas, devices, entities, states, prefs, classes=None):
             t.area = _common_area(groups[t.main.id], area_of)
         t.chosen = (t.key not in prefs.hidden) if t.default else (t.key in prefs.shown)
         t.visible = t.chosen and (t.area not in prefs.rooms_off or t.key in prefs.starred)
-        t.part = t.main.domain == "light" and t.main.device.get("id") in machines
+        t.part = t.main.domain == "light" and t.main.device.get("id") in owners
     place = {a: i for i, (a, _n) in enumerate(rooms)}
     tiles.sort(key=lambda t: (place.get(t.area, len(place)), t.order))
     _name_tiles([t for t in tiles if t.default or t.chosen], rooms)
@@ -426,7 +432,7 @@ def build(areas, devices, entities, states, prefs, classes=None):
                 by_entity.setdefault(eid, []).append(t.key)
     sensors = {a["area_id"]: a["temperature_entity_id"] for a in areas
                if a.get("area_id") and a.get("temperature_entity_id")}
-    return Layout({t.key: t for t in tiles}, rooms, by_entity, sensors, groups)
+    return Layout({t.key: t for t in tiles}, rooms, by_entity, sensors, groups, ents)
 
 
 def _member_name(group, e, own, room):

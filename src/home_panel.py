@@ -12,6 +12,9 @@ csak a gomb szövegét követi, az ablak nyitáskor frissül.
 Egy eszköz részletablaka (home_detail.py) ugyanebben a rétegben, a panel fölött van: hosszú nyomás, a csempe
 jele, érzékelőnél és fűtésnél a sima koppintás nyitja. Amíg kint van, a csempék sorrendje nem változik.
 
+A „Hőmérséklet” sor lapja nem csempékből áll: a home_temps.py rajzolja, egy szoba napja a home_day.py. Az elmúlt
+napot csak akkor kérjük, amíg ezek valamelyike látszik (`_watch_day`).
+
 Nyitott ablaknál egy csempe magától nem mozdul el (`_held`); a felhasználó a Rendezés gombbal húzhatja át
 őket (home_arrange.py).
 """
@@ -30,9 +33,12 @@ from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
+import ha_temps  # noqa: E402
 import ha_text  # noqa: E402
 import home_arrange  # noqa: E402
+import home_day  # noqa: E402
 import home_detail  # noqa: E402
+import home_temps  # noqa: E402
 import osk_proxy as pth_osk  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
@@ -43,7 +49,7 @@ try:
 except (ImportError, ValueError):
     LS = None
 
-FAVORITES = ha_text.model.FAVORITES
+FAVORITES, TEMPS = ha_text.model.FAVORITES, ha_temps.PAGE
 OPEN_S, CLOSE_S = 0.38, 0.26
 TILE_S, TILE_DELAY_S, TILE_STEP_S, TILE_RISE = 0.32, 0.07, 0.016, 26
 STAGGER_MAX = 15              # ennyi csempe fér ki egyszerre; a többi azonnal a helyén van
@@ -152,7 +158,7 @@ class Scene(Gtk.Widget):
         self.panel.allocate(w, h, -1, Gsk.Transform().translate(_point(x, y)))
         det = self.owner.detail
         if det is not None:
-            x, y, w, h = self.owner.card
+            x, y, w, h = det.place
             det.card.measure(Gtk.Orientation.HORIZONTAL, -1)
             det.card.allocate(w, h, -1, Gsk.Transform().translate(_point(x, y)))
 
@@ -279,7 +285,9 @@ class HomePanel:
         self.detail = None           # a nyitott (vagy épp záródó) részletablak
         self.arrange = None          # a folyamatban lévő rendezés
         self._held = {}              # lap → a nyitás óta kint lévő csempék sorrendje
-        self.card = (0, 0, 1, 1)
+        self.card = self.day_card = (0, 0, 1, 1)
+        self.temps = None            # a hőmérséklet-oldal, az első megnyitásáig nincs
+        self._day_wanted = False
         self._scrolled_at = -10.0
         self._room_names = {}
         self._src, self._src_at = "", -10.0
@@ -288,6 +296,7 @@ class HomePanel:
         self._markup = None
         self.btn = self.pan = (0, 0, 1, 1)
         self.pages, self.page, self.room = {}, None, FAVORITES
+        self._scrolled = None        # a görgethető részben lévő lap
         self._rooms, self._room_btns = None, {}
         self.pal = {}
         self._layouts = {}
@@ -364,6 +373,9 @@ class HomePanel:
         top = Gtk.Box(css_classes=["ds-hp-top"])
         self.sum = pth_ds.label("", ("ds-hp-sum",), hexpand=True)
         top.append(self.sum)
+        self.temps_sum = home_temps.Line(21, 700)
+        self.temps_sum.set_visible(False)
+        top.append(self.temps_sum)
         self.reset_btn = Gtk.Button(css_classes=["ds-hp-act"], label="Alaphelyzet")
         self.reset_btn.connect("clicked", lambda *_: self.reset_arrange())
         self.arr_btn = Gtk.Button(css_classes=["ds-hp-act"], label="Rendezés")
@@ -387,6 +399,7 @@ class HomePanel:
         self.arr_drag.connect("cancel", self._arr_end)
         self.scroll.add_controller(self.arr_drag)
         body.append(self.scroll)
+        self.body = body
 
         panel = Gtk.Box(css_classes=["ds-hp-panel"])
         panel.append(rail)
@@ -425,9 +438,10 @@ class HomePanel:
         scale, align = pth_ds.current_ui_scale(), self.app.current_nav_align()
         self.btn = pth_design.ha_button_rect(w, h, scale, align)
         pan = panel_rect(w, h, scale, align)
-        card = home_detail.card_rect(pan, *(pth_ds.dp(pth_design.SIZE[k]) for k in ("hp_det_w", "hp_det_h")))
-        if (pan, card) != (self.pan, self.card):
-            self.pan, self.card = pan, card
+        card, day = (home_detail.card_rect(pan, *(pth_ds.dp(pth_design.SIZE[k]) for k in names))
+                     for names in (("hp_det_w", "hp_det_h"), ("hp_day_w", "hp_day_h")))
+        if (pan, card, day) != (self.pan, self.card, self.day_card):
+            self.pan, self.card, self.day_card = pan, card, day
             self.scene.queue_allocate()
         self.size = (w, h)
 
@@ -445,6 +459,8 @@ class HomePanel:
             self._warm_jobs = deque([lambda: None, *(lambda e=e: self._warm(e) for e in WARM_AT)])
             for t in filter(None, kinds):       # a felépítés és a kirajzolás közé kell egy elrendezés
                 self._warm_jobs += (lambda t=t: self._warm_detail(t), self._warm_detail)
+            if self.ha.snapshot["temps"]["page"]:
+                self._warm_jobs += (lambda: self._warm_temps(True), lambda: self._warm_temps(False))
             self.win.set_visible(True)
             self._start_tick()
         return False
@@ -467,6 +483,8 @@ class HomePanel:
         for page in self.pages.values():
             for t in page.views():
                 self.repaint(t)
+        if self.room == TEMPS:
+            self._show_temps(self.ha.snapshot)
         if self.detail is not None:
             self.detail.set_palette(self.pal)
 
@@ -511,6 +529,11 @@ class HomePanel:
             self._refresh_detail(snap)
             return
         self._fill_rooms(snap)
+        on_temps = self.room == TEMPS and bool(snap["temps"]["page"])
+        self._swap(on_temps)
+        if on_temps:
+            self._show_temps(snap)
+            return
         keys = self._keys(snap, self.room)
         if keys is None:             # a szoba közben megszűnt
             self._show_room(FAVORITES)
@@ -521,7 +544,9 @@ class HomePanel:
         page.set_keys([k for k in keys if k in self._data])
         if page is not self.page:
             self.page = page
-            self.scroll.set_child(page.grid)
+            if page is not self._scrolled:       # a hőmérséklet-oldalról visszatérve még a régi van benne
+                self._scrolled = page
+                self.scroll.set_child(page.grid)
             self.scroll.get_vadjustment().set_value(0)
         self._fill_page(snap)
 
@@ -538,21 +563,93 @@ class HomePanel:
         self.arr_btn.set_visible(arr or (self._live and len(page.keys) > 1))
         self.reset_btn.set_visible(arr)
         page.grid.set_opacity(1.0 if self._live else 0.35)
+        self._fill_off(snap)
+
+    def _fill_off(self, snap):
         lit = self._live and snap["summary"]["lights_off"] > 0
         self.off_btn.set_can_target(lit)         # a helye megmarad, a szobalista nem ugrik
         self.off_btn.set_opacity(1.0 if lit else 0.0)
 
+    # ------------------------------------------------------------------ a hőmérséklet-oldal
+    def _swap(self, on):
+        """A csempék és a hőmérő közül az egyik látszik, a fejléc szövegével együtt."""
+        if on and self.temps is None:
+            self.temps = home_temps.Thermo(self)
+            self.body.append(self.temps)
+        for w, shown in ((self.scroll, not on), (self.sum, not on), (self.temps_sum, on), (self.temps, on)):
+            if w is not None:
+                w.set_visible(shown)
+        if on:
+            self.page = None
+            self.arr_btn.set_visible(False)
+            self.reset_btn.set_visible(False)
+
+    def _show_temps(self, snap):
+        self.temps.update(snap["temps"], self._live, self.pal, self.theme)
+        self.temps_head()
+        self._fill_off(snap)
+
+    def temps_head(self):
+        """Fejléc: a mutatott időpont és az akkori kinti hőfok."""
+        t, data = self.temps, self.temps.data
+        if not self._live:
+            self.temps_sum.show(ha_text.headline(self.ha.snapshot), self.pal["fg"])
+            return
+        now, h = t.x >= ha_temps.SLOTS, data["history"]
+        out = self._outside(data) if now else None
+        if not now and data["outside"]:
+            v = h.at(data["outside"], t.x, data["items"][data["outside"]]["value"])
+            out = f"{ha_text.hu(v)}°" if v is not None else None
+        time_text = "Most" if now else ha_temps.when(h.time(t.x), h.end)
+        self.temps_sum.show(f"{time_text}, kint {out}" if out else time_text, self.pal["fg"])
+
+    def _outside(self, data):
+        """A mostani kinti hőfok: a kiválasztott hőmérőé, ha nincs ilyen, a Kezdőlap időjárásáé."""
+        if data["outside"]:
+            v = data["items"][data["outside"]]["value"]
+            return f"{ha_text.hu(v)}°" if v is not None else None
+        v = ((getattr(self.app, "_wx_data", None) or {}).get("current") or {}).get("temp")
+        return f"{ha_text.hu(ha_temps.convert(v, '°C', data['unit']), 0)}°" if v is not None else None
+
+    def pin_rect(self, eid):
+        """Egy szoba feliratának helye a képernyőn, vagy None."""
+        r = self.temps.pin_rect(eid) if self.temps is not None else None
+        ok, b = self.temps.compute_bounds(self.scene) if r is not None else (False, None)
+        return (r[0] + b.get_x(), r[1] + b.get_y(), r[2], r[3]) if ok else None
+
+    def open_day(self, eid):
+        """Egy szoba napja a hőmérséklet-oldalról."""
+        start = self.pin_rect(eid)
+        if start is not None and self._can_open():
+            self._put_card(home_day.Day(self, eid, None, start, self.day_card, self.ha.snapshot))
+            self._grow("day")
+
+    def _watch_day(self):
+        """Az elmúlt nap csak addig kell, amíg látszik."""
+        on = self.is_open and (self.room == TEMPS or isinstance(self.detail, home_day.Day))
+        if on != self._day_wanted:
+            self._day_wanted = on
+            self.ha.watch_history(on)
+
+    # ------------------------------------------------------------------ szobák és csempék
     def _refresh_detail(self, snap):
         """Nyitott részletablaknál a csempék a helyükön maradnak; a lista a záródása után igazodik."""
-        det, d = self.detail, self._data.get(self.detail.key)
         if self.page is not None:
             self._fill_page(snap)
-        if d is None:
+        elif self.room == TEMPS and snap["temps"]["page"]:
+            self._show_temps(snap)
+        if not self.detail.refresh(snap):
             self.close_detail()
-        elif not det.closing:
-            det.update(d, snap)
-        if [FAVORITES, *(r["id"] for r in snap["rooms"])] == self._rooms:
+        if [r[0] for r in self._room_rows(snap)] == self._rooms:
             self._fill_rooms(snap)
+
+    def _room_rows(self, snap):
+        """A bal sáv sorai: [(kulcs, név, alcím)]."""
+        rows = [(FAVORITES, "Kedvencek", ha_text.house_sub(snap["summary"]))]
+        if snap["temps"]["page"]:
+            out = self._outside(snap["temps"])
+            rows.append((TEMPS, "Hőmérséklet", f"Kint {out}" if out else ""))
+        return rows + [(r["id"], r["name"], ha_text.room_sub(r)) for r in snap["rooms"]]
 
     def room_name(self, rid):
         return self._room_names.get(rid, "")
@@ -563,8 +660,7 @@ class HomePanel:
             tile.paint(d, self.pal, self._live)
 
     def _fill_rooms(self, snap):
-        rooms = [(FAVORITES, "Kedvencek", ha_text.house_sub(snap["summary"]))]
-        rooms += [(r["id"], r["name"], ha_text.room_sub(r)) for r in snap["rooms"]]
+        rooms = self._room_rows(snap)
         ids = [r[0] for r in rooms]
         if ids != self._rooms:
             self._rooms = ids
@@ -587,11 +683,14 @@ class HomePanel:
             for lb, text in ((name_lb, name), (sub_lb, sub)):
                 if lb.get_label() != text:
                     lb.set_label(text)
+            sub_lb.set_visible(bool(sub))
 
     def _drop_page(self, rid):
         page = self.pages.pop(rid)
         if page is self.page:
             self.page = None
+        if page is self._scrolled:
+            self._scrolled = None
             self.scroll.set_child(None)
         page.set_keys([])
 
@@ -601,6 +700,8 @@ class HomePanel:
         if rid == self.room:
             self.scroll.get_vadjustment().set_value(0)
             return
+        if rid == TEMPS and self.temps is not None:
+            self.temps.enter()
         self._show_room(rid)
         self._start_tiles()
 
@@ -608,6 +709,7 @@ class HomePanel:
         self._disarm()
         self.room = rid
         self._refresh(self.ha.snapshot)
+        self._watch_day()
 
     def _disarm(self):
         if self.page is not None:
@@ -660,7 +762,7 @@ class HomePanel:
             self.toggle("layer")
         elif y >= self.size[1] - pth_ds.dp(pth_design.SIZE["wb_height"]):
             self.tap_beside("layer")
-        elif not inside(self.pan if self.detail is None else self.card):
+        elif not inside(self.pan if self.detail is None else self.detail.place):
             self.back()
 
     def tap_beside(self, source):
@@ -669,25 +771,38 @@ class HomePanel:
             self.back()
 
     # ------------------------------------------------------------------ részletablak
+    def _can_open(self):
+        return self.is_open and self._live and self.detail is None and self.arrange is None
+
     def open_detail(self, key):
         d = self._data.get(key)
-        if d is None or not self.is_open or not self._live or self.detail is not None or self.arrange is not None:
-            return
-        rect = self.tile_rect(key)
+        rect = self.tile_rect(key) if d is not None and self._can_open() else None
         if rect is None:
             return
         self._disarm()
         self._put_detail(d, rect)
+        self._grow(d["kind"])
+
+    def _grow(self, kind):
+        """A már kirakott kártya kinyílik."""
         self.detail.go(1.0)
+        self._watch_day()
         self._frames, self._last_frame = [], 0
         if self._animated():
             self._start_tick()
         else:
             self.detail.e = 1.0
-        pth_event_log.log_event("ui", "home_detail", "home_panel", kind=d["kind"])
+        pth_event_log.log_event("ui", "home_detail", "home_panel", kind=kind)
 
     def _put_detail(self, d, rect):
-        self.detail = home_detail.Detail(self, d, rect, self.ha.snapshot)
+        """Hőmérőnél a napja, minden másnál a részletablak."""
+        snap = self.ha.snapshot
+        day = d["kind"] == "temperature" and d["entity_id"] in snap["temps"]["items"]
+        self._put_card(home_day.Day(self, d["entity_id"], d, rect, self.day_card, snap) if day
+                       else home_detail.Detail(self, d, rect, snap))
+
+    def _put_card(self, card):
+        self.detail = card
         self.detail.card.set_parent(self.scene)
         self.scene.panel.set_can_target(False)
 
@@ -713,6 +828,7 @@ class HomePanel:
         self.scene.queue_draw()
         if refresh:
             self._refresh(self.ha.snapshot)
+        self._watch_day()
 
     def back(self):
         """A Vissza és a mellé koppintás: előbb a részletablak vagy a rendezés, utána az Otthon ablak."""
@@ -781,7 +897,7 @@ class HomePanel:
             self._held[self.room] = list(self.arrange.order)
             self._start_tick()
         self._fill_page(snap)
-        if [FAVORITES, *(r["id"] for r in snap["rooms"])] == self._rooms:
+        if [r[0] for r in self._room_rows(snap)] == self._rooms:
             self._fill_rooms(snap)
 
     def _arr_begin(self, gesture, x, y):
@@ -853,6 +969,7 @@ class HomePanel:
             self.scroll.get_vadjustment().set_value(0)
         self._refresh(self.ha.snapshot)
         self.is_open = True
+        self._watch_day()
         self.app.sync_nav_state(notify=False)
         self._start_tiles()
         self._animate(1.0)
@@ -871,6 +988,9 @@ class HomePanel:
             return
         self.finish_arrange(refresh=False)
         self.is_open = False
+        self._watch_day()
+        if self.temps is not None:
+            self.temps.playing = False
         self._disarm()
         if self.detail is not None:
             self.detail.close()                 # az ablakkal együtt halványul el
@@ -920,6 +1040,11 @@ class HomePanel:
             e = 1.0 if t is None else ease_out_cubic_bezier((t - TILE_DELAY_S - i * TILE_STEP_S) / TILE_S)
             tile.slide.put(e, pth_ds.dp(TILE_RISE) * (1.0 - e))
 
+    def start_tick(self):
+        """A home_temps.py kéri, ha mozogni kezd."""
+        if self.is_open:
+            self._start_tick()
+
     def _start_tick(self):
         if not self._tick:
             self._last_frame = 0         # a mozgások közti szünet nem kihagyott képkocka
@@ -946,6 +1071,8 @@ class HomePanel:
         if key is not None:
             if key in self._data:
                 self._put_detail(self._data[key], (*self.pan[:2], 100, 100))
+                if isinstance(self.detail, home_day.Day):
+                    self.detail.warm()
             return
         if self.detail is not None:
             self._set_e(1.0)
@@ -954,6 +1081,17 @@ class HomePanel:
                 self._render_away(1.0)
             self._set_e(0.0)
             self._drop_detail(refresh=False)
+
+    def _warm_temps(self, show):
+        """A hőmérséklet-oldal előmelegítése: előbb megjelenik, a következő hívás kirajzolja, és visszavált."""
+        self.room = TEMPS if show else self.room
+        if not show and self.temps is not None:
+            self.temps.step(0.0, False)
+            self._set_e(1.0)
+            self._render_away(1.0)
+            self._set_e(0.0)
+            self.room = FAVORITES
+        self._refresh(self.ha.snapshot)
 
     def _end_warm(self):
         if self._warm_jobs:
@@ -995,6 +1133,8 @@ class HomePanel:
             busy = True
         if self.arrange is not None and self.arrange.step(now, self._animated()):
             busy = True
+        if self.room == TEMPS and self.temps is not None and self.temps.step(now, self._animated()):
+            busy = True
         if self.detail is not None:
             self.scene.queue_draw()
         if busy:
@@ -1010,7 +1150,8 @@ class HomePanel:
         if len(f) > 5:
             pth_event_log.log_event("ui", "home_panel_frames", "home_panel", open=self.is_open, n=len(f),
                                     max_ms=round(max(f), 1), avg_ms=round(sum(f) / len(f), 1),
-                                    detail=self.detail is not None, arrange=self.arrange is not None)
+                                    detail=self.detail is not None, arrange=self.arrange is not None,
+                                    temps=self.room == TEMPS)
         self._frames = []
 
     def _set_e(self, e):

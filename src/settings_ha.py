@@ -5,6 +5,7 @@
   ha_eszkozok  – szobánként az eszközök: csillag (Kedvencek) és látszik / nem látszik; a szoba címsorában
                  az egész szoba kapcsolója; a végén az alapból rejtett, de kapcsolható eszközök
   ha_szoba     – a kijelző szobája: a Kedvencek alapsorrendjében elöl áll
+  a hőmérők lapjai: settings_temps.py
 
 A kulcs képernyőre, naplóba, állapotsorba nem kerül. A lista Gtk.ListView: csak a látható sorok
 készülnek el, így több száz eszköznél is azonnal nyílik.
@@ -21,6 +22,7 @@ import ha_model  # noqa: E402
 import ha_service  # noqa: E402
 import ha_store  # noqa: E402
 import settings as pth_settings  # noqa: E402
+import settings_temps  # noqa: E402
 
 REASONS = {
     "address": "Rossz cím",
@@ -32,7 +34,7 @@ REASONS = {
     "closed": "Megszakadt a kapcsolat, újracsatlakozás…",
     "auth": "Rossz kulcs: a Home Assistant nem fogadta el",
 }
-SUBPAGES = ("ha", "ha_eszkozok", "ha_szoba")
+SUBPAGES = ("ha", "ha_eszkozok", "ha_szoba", *settings_temps.SUBPAGES)
 NO_ROOM = "Nincs megadva"
 
 
@@ -126,6 +128,7 @@ class HomeAssistantPages:
         self._items, self._order, self._bound = {}, [], set()
         self.row = ds.nav_row("Home Assistant", "A lakás eszközei, közvetlen kapcsolattal",
                               value="…", on_tap=lambda: self.f.push("ha"))
+        self.thermo = settings_temps.ThermometerPages(self)
         cat.nav.add("ha", self._build_main())
         cat.nav.add("ha_eszkozok", self._build_devices())
         cat.nav.add("ha_szoba", self._build_rooms())
@@ -171,6 +174,8 @@ class HomeAssistantPages:
             self._refresh_devices()
         elif cur == "ha_szoba":
             self._refresh_rooms()
+        elif cur in settings_temps.SUBPAGES:
+            self.thermo.refresh(cur)
 
     def refresh_row(self):
         snap = self._snap()
@@ -199,6 +204,8 @@ class HomeAssistantPages:
         elif sub == "ha_szoba":
             self._refresh_rooms()
             self.room_page.scroll_top()
+        elif sub in settings_temps.SUBPAGES:
+            self.thermo.show(sub)
 
     def on_leave(self, sub):
         if sub == "ha":
@@ -239,6 +246,7 @@ class HomeAssistantPages:
         self.here_row = ds.nav_row("A kijelző szobája", "Ennek az eszközei állnak elöl a Kedvencekben", value="",
                                    on_tap=lambda: self.f.push("ha_szoba"))
         plate.append(self.here_row.widget)
+        plate.append(self.thermo.row.widget)
         return page.widget
 
     def _refresh_main(self):
@@ -253,6 +261,7 @@ class HomeAssistantPages:
         areas = self._areas(snap)
         self.here_row.set_value(areas.get(snap.get("here"), NO_ROOM))
         self.here_row.widget.set_sensitive(bool(areas))
+        self.thermo.refresh_row(snap)
 
     def _set_busy(self, on, text=None):
         self._busy = on
