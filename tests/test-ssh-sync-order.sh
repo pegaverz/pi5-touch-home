@@ -35,6 +35,8 @@ if ! command -v systemd-analyze >/dev/null 2>&1; then
     echo "   – systemd-analyze nincs, kihagyva"
 else
     for d in new old; do
+        # A verify a parancs meglétét is nézi; telepítetlen gépen (CI) ez nem a sorrend hibája
+        sed -i 's|^ExecStart=.*|ExecStart=/bin/true|' "$T/$d/$UNIT"
         # A próba-target ugyanazt húzza be, mint az indítás: basic.target, ssh.socket, ssh-sync
         printf '[Unit]\nDescription=pth probe\nWants=basic.target sockets.target ssh.socket ssh.service %s\nAfter=basic.target\n' "$UNIT" > "$T/$d/pth-boot-probe.target"
         printf '[Unit]\nDescription=pth probe multi-user\nWants=multi-user.target ssh.socket %s\nAfter=multi-user.target\n' "$UNIT" > "$T/$d/pth-boot-probe2.target"
@@ -47,7 +49,7 @@ else
     check "! grep -q '$UNIT:' '$T/new.out'" "új egység: nincs rá vonatkozó figyelmeztetés"
     # A systemd a kört változó ponttól írja ki, az egységünk ezért néha csak a „dependency” sorban van
     check "grep -q 'ordering cycle' '$T/old.out' && grep 'Found dependency on\|ordering cycle' '$T/old.out' | grep -q '$UNIT'" "kontroll: a régi egységnél a teszt kimutatja a körbeérést"
-    grep -h 'ordering cycle' "$T/new.out" | sed 's/^/     /'
+    grep -h "ordering cycle\|$UNIT:" "$T/new.out" | sed 's/^/     /'
 fi
 
 echo
