@@ -556,8 +556,8 @@ STATIC = """
 .ds .ds-section { font-size: 16px; font-weight: 600; margin-top: 36px; margin-bottom: 10px;
                   margin-left: 4px; }
 .ds .ds-section.is-first { margin-top: 6px; }
-.ds .ds-room-head { min-height: 48px; margin-top: 24px; margin-bottom: 4px; padding: 0 20px 0 4px; border-radius: 10px; }
-.ds .ds-room-head.is-first { margin-top: 0; }
+.ds .ds-row.ds-room-head { min-height: 48px; margin-top: 24px; margin-bottom: 4px; padding: 0 20px 0 4px; border-radius: 10px; }
+.ds .ds-row.ds-room-head.is-first { margin-top: 0; }
 .ds .ds-room-head .ds-section { margin: 0; }
 .ds .ds-note { font-size: 16px; margin-left: 4px; }
 

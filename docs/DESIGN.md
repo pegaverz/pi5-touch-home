@@ -782,6 +782,11 @@ csak a név rövidül. Az ablak `OVERLAY` réteg, amely nyitva a gomb helyét is
 elrendezés nélkül, egyetlen `snapshot`-ból megy (`grow_rect`, `380 / 260 ms`). A panel `1056 × 584 dp`, a kisebb
 képernyőhöz igazodik. A bemeneti terület a sáv gombjait kihagyja, így azok nyitott ablaknál is élnek.
 Csukva nincs képkocka-óra és nincs frissítés; a gomb szövege csak változáskor íródik.
+**Részletablak (`src/home_detail.py`).** Ugyanabban a rétegben, a panel közepe fölött (`600 × 476 dp`, `340 / 240 ms`).
+A kártya végig a végső helyén van elrendezve, mozgás közben csak a kivágása, a háttere és az eltolása változik. A
+tartalmát a `ha_text.detail()` írja le az eszköz képességeiből; csak képességváltozáskor épül újra. Húzás és léptetés
+alatt a saját érték látszik, amíg a valódi utoléri. Nyitva a csempék sorrendje nem mozdul. A csempe jele a gomb mellett van.
+**A sáv `:hover` stílusa csak elmúló animáció lehet:** érintés után a kiemelés a gombon maradhat.
 **Sorgombba nem kerülhet másik gomb** (a külső elvinné a koppintást): `ds.split_row` teszi mellé.
 
 ### 6. lépcső – Gyorsbeállítások központ, fényerő, Most szól, pirula és takarítási zár (v0.3)

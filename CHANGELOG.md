@@ -4,15 +4,21 @@
 
 ### Home Assistant
 - **Otthon gomb az alsó sávon:** a Home Assistant ikonja mellett mindig látszik, ami a legfontosabb: víz-, füst- vagy gázriasztás, nyitott ajtó vagy ablak, vagy hogy hány lámpa ég. Mindhárom sávelrendezésben ott van, a többi gomb nem mozdul el miatta. Csak akkor jelenik meg, ha van beállított kulcs.
-- **Otthon ablak:** a gombból nő ki, bármelyik app fölött. Balra a Kedvencek és a szobák hőfokkal és az égő lámpák számával, jobbra az eszközök nagy csempéken. Egy koppintás kapcsol, a redőny mozgás közben megáll, a zár és a kapu megerősítést kér. A „Minden lámpa le” a ház összes látható lámpáját lekapcsolja.
+- **Otthon ablak:** a gombból nő ki, bármelyik app fölött. Balra a Kedvencek és a szobák hőfokkal és az égő lámpák számával, jobbra az eszközök nagy csempéken. Egy koppintás kapcsol, a redőny mozgás közben megáll, a zár és a kapu megerősítést kér. A „Lámpák lekapcsolása” csak akkor látszik, ha ég lámpa, és a ház összes látható lámpáját lekapcsolja.
+- **Részletablak minden eszközhöz:** hosszú nyomásra vagy a csempe jelére nő ki. Fényerő és redőny nagy csúszkával, fényszín, célhőmérséklet és üzemmód, porszívó, párásító, ventilátor, fogyasztás, érzékelők értéke és eleme. Mindig csak az látszik benne, amit az eszköz tud. Az érzékelő és a fűtés sima koppintásra is ezt nyitja.
+- **Megerősítés kapcsolás előtt:** bármelyik eszköznél bekapcsolható. Ilyenkor a csempe rákérdez, és a közös lámpalekapcsolás kihagyja.
+- **Egész szoba kizárása:** az *Eszközök* lapon a szoba címsorában lévő kapcsolóval. A kizárt szoba eltűnik és nem számít bele semmibe, de a csillagozott eszközei a Kedvencekben maradnak, és a víz-, füst- és gázriasztás onnan is jelez.
 - **Egyetlen közös cím:** a kapcsolat, az Otthon csempe és a hely lekérdezése ugyanazt a címet használja, a *Szolgáltatások › Home Assistant* lapon adható meg. A meglévő beállítás magától átkerül.
 - **Közvetlen kapcsolat a lakás eszközeivel:** *Szolgáltatások › Home Assistant*. Add meg a címet, és illeszd be a Home Assistantban létrehozott kulcsot. Utána minden magától betöltődik, és ha ott új eszköz jön, átnevezel vagy törölsz egyet, az itt is azonnal látszik.
 - **Értelmesen szűrt lista:** egy eszköz egy sor, szobánként. A lámpák, konnektorok, fűtés, redőnyök, hőmérők, ajtók, ablakok és a víz-, füst- és gázérzékelők látszanak; a beállítások, frissítések és automatizmusok nem.
-- **Kedvencek és elrejtés:** az *Eszközök* lapon csillagozhatsz, és eldöntheted, mi látsszon. Az alapból rejtett, de kapcsolható eszközök a lista végén vannak.
+- **Kedvencek és elrejtés:** az *Eszközök* lapon csillagozhatsz, és eldöntheted, mi látsszon. A Kedvencekbe magától nem kerül elérhetetlen eszköz és más gép (például nyomtató) lámpája; a név mellett ott a szoba is. Az alapból rejtett, de kapcsolható eszközök a lista végén vannak.
 - **A kulcs csak ezen a gépen marad:** külön, védett fájlban van, a képernyőn és a naplókban nem jelenik meg, beillesztés után a vágólapról is lekerül.
 
 ### Beállítások
 - **A csempék ↑ ↓ gombja újra mozgat:** a *Beállítások › Kezdőlap* lapon koppintásra eddig a szerkesztő nyílt meg helyette.
+
+### Alsó sáv
+- **Nem marad kiemelve gomb:** koppintás után a kiemelés magától elmúlik, a felugró ablakok bezárása után is.
 
 ### Bemondások
 - **A bemondás feliratként a képernyőn:** ha a küldő a szöveget is mellékeli, az app elsötétül, és a szöveg nagy betűkkel, mondatonként jelenik meg. A már kimondott szavak fehérek, a hátralévők halványak, így a felirat a hanggal együtt halad. Minden app, teljes képernyős videó és a képkeret fölött is látszik, az alsó sáv közben használható.
