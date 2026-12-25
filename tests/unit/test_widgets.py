@@ -474,7 +474,8 @@ class WeatherTest(unittest.TestCase):
         clock.card.picture.side_effect = lambda _v, blend, layers, **_kw: blends.append((blend, [n.scene.name for n in layers]))
         for data in (None, None, self.told("rainy"), self.told("rainy", 3), self.told("fog"), None):
             clock.card.data = data
-            clock.refresh(self.NOW)
+            with mock.patch.object(widget_clock, "text_shade"):      # a CI-ben nincs PyGObject–Cairo híd
+                clock.refresh(self.NOW)
         s = widget_clock.BLEND_S
         self.assertEqual(blends, [(0.0, []), (0.0, []), (s, ["clock-fall"]), (0.0, ["clock-fall"]), (s, ["clock-fog"]), (s, [])])
 
