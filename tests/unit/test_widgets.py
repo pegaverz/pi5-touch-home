@@ -10,6 +10,8 @@ import os
 import random
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from types import SimpleNamespace
@@ -249,7 +251,8 @@ class FaultyWidgetTest(unittest.TestCase):
             stopped.append(1)
             raise RuntimeError("leálláskor is")
         card = SimpleNamespace(failed=False, board=board, item=SimpleNamespace(kind="rossz"), image=mock.Mock(),
-                               widget=SimpleNamespace(stop=stop), _set_content=mock.Mock(), queue_resize=mock.Mock())
+                               widget=SimpleNamespace(stop=stop), _set_content=mock.Mock(), queue_resize=mock.Mock(),
+                               drop_sheet=mock.Mock())
         card.fail = lambda e: widget_base.Card.fail(card, e)
 
         def broken():
@@ -260,6 +263,7 @@ class FaultyWidgetTest(unittest.TestCase):
         board.widget_failed.assert_called_once()
         self.assertEqual((label.call_args.args[0], stopped), ("Ez a widget most nem működik", [1]))
         card._set_content.assert_called_once_with("felirat")
+        card.drop_sheet.assert_called_once()
 
 
 @needs_gtk
@@ -459,14 +463,11 @@ class WeatherTest(unittest.TestCase):
         self.assertEqual((room[3], box), (72, widget_clock.NO_DATE))
         self.assertAlmostEqual(clock.lay_out(self.NOW, self.told(), 600, 100)[1][3], 66)
         self.assertEqual(clock.values(self.NOW, room, box, 600, 100)[12:17], (0, 0, 0, 0, 0))
-        clock.tap()
-        clock.card.open.assert_not_called()
+        self.assertFalse(clock.opens())
         clock.card.data = {**self.told(), "open": False}         # csak a kinti hőmérő él
-        clock.tap()
-        clock.card.open.assert_not_called()
+        self.assertFalse(clock.opens())
         clock.card.data = self.told()
-        clock.tap()
-        clock.card.open.assert_called_once()
+        self.assertTrue(clock.opens())
 
     def test_sky_blends_only_when_it_changes(self):
         clock, blends = self.clock(4, 2, 600, 220), []
@@ -494,6 +495,52 @@ class WeatherTest(unittest.TestCase):
 
 
 @needs_gtk
+class OrderTest(unittest.TestCase):
+    """Milyen sorrendben készülnek a képek, és mi vár a nagy mozgások alatt."""
+
+    def setUp(self):
+        s = self.studio = widget_scene.Studio.__new__(widget_scene.Studio)
+        s._cond, s._jobs, s._seq, s._quiet, s._stop = threading.Condition(), {}, 0, False, False
+        for key, rank in (("nagy", widget_scene.BIG), ("szomszéd", widget_scene.NEAR), ("eső", widget_scene.MOVING), ("látszó", widget_scene.SEEN)):
+            s.request(key, "kérés", None, rank)
+
+    def drain(self):
+        out = []
+        while (key := self.studio._next()) is not None:
+            out.append(key)
+            self.studio.cancel(key)
+        return out
+
+    def test_what_is_seen_comes_first(self):
+        self.assertEqual(self.drain(), ["látszó", "eső", "szomszéd", "nagy"])
+
+    def test_big_motion_holds_back_the_rest(self):
+        self.studio.quiet(True)
+        self.assertEqual(self.drain(), ["látszó", "eső"])
+        self.assertFalse(self.studio.busy())
+        self.studio.quiet(False)
+        self.assertEqual(self.drain(), ["szomszéd", "nagy"])
+
+    def test_a_tap_hurries_the_big_picture(self):
+        self.assertTrue(self.studio.hurry("nagy"))
+        self.assertFalse(self.studio.hurry("nincs"))
+        self.assertEqual(self.drain()[:2], ["nagy", "látszó"])
+
+    def test_withdrawn_or_replaced_picture_stops_between_two_strips(self):
+        seq = self.studio._jobs["nagy"][1]
+        self.assertTrue(self.studio.cancel("nagy"))
+        self.assertFalse(self.studio.cancel("nagy"))
+        with self.assertRaises(widget_scene.Stale):
+            self.studio._between(None, "nagy", seq, widget_scene.BIG)
+
+    def test_urgent_ones_get_in_between_two_strips(self):
+        self.studio._one = lambda _gl, key: (made.append(key), self.studio.cancel(key))
+        made = []
+        self.assertTrue(self.studio._between(None, "szomszéd", self.studio._jobs["szomszéd"][1], widget_scene.NEAR))
+        self.assertEqual(made, ["látszó", "eső"])
+
+
+@needs_gtk
 class MotionTest(unittest.TestCase):
     def setUp(self):
         self.studio, self.free, self.timers = mock.Mock(), True, []
@@ -511,7 +558,8 @@ class MotionTest(unittest.TestCase):
         self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
         self.motion.draw(mock.Mock(), None)
         self.fire()
-        (key, job, done), _kw = self.studio.request.call_args
+        key, job, done, rank = self.studio.request.call_args.args
+        self.assertEqual(rank, widget_scene.MOVING)
         self.assertEqual((key, job.width, job.height, job.scene.name), (("a", "motion", "clock-fall"), 100, 50, "clock-fall"))
         self.assertEqual(self.timers, [])                        # amíg nincs kész, nem kér többet
         done("kép")
@@ -531,6 +579,42 @@ class MotionTest(unittest.TestCase):
         self.free = False
         self.fire()                                              # közben megindult a rendezés
         self.assertEqual((self.studio.request.call_count, self.timers), (0, []))
+
+    def test_goes_on_where_it_stopped(self):
+        """Mozgás közben áll a csapadék; utána onnan megy tovább, takarásból előkerülve viszont ott tart, ahol járna."""
+        with mock.patch.object(widget_motion.time, "monotonic", side_effect=lambda: self.now):
+            self.now = 100.0
+            self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
+            self.free = False
+            self.motion.draw(mock.Mock(), None)
+            self.now = 130.0
+            self.assertEqual(self.motion._time(self.now), 100.0)
+            self.free = True
+            self.assertEqual(self.motion._time(self.now), 100.0)
+            self.assertEqual(self.motion._time(131.0), 101.0)
+            self.free = False
+            self.motion.rest()
+            self.now, self.free = 140.0, True
+            self.motion.catch_up()
+            self.assertEqual(self.motion._time(self.now), 110.0)
+
+    def test_layers_of_all_widgets_step_together(self):
+        for now in (10.0, 10.01, 10.049):
+            self.assertAlmostEqual(widget_motion.beat_after(now, 0.05), 10.05)
+        self.assertAlmostEqual(widget_motion.beat_after(10.051, 0.05), 10.10)
+        self.assertAlmostEqual(widget_motion.beat_after(10.051, 0.10), 10.10)        # a fele ütem is ezekre esik
+
+    def test_pause_leaves_nothing_behind(self):
+        self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
+        self.motion.draw(mock.Mock(), None)
+        self.fire()
+        self.assertFalse(self.motion.ready())
+        self.studio.request.call_args.args[2](mock.Mock(get_width=lambda: 100, get_height=lambda: 50))
+        self.motion.draw(mock.Mock(), None)
+        with mock.patch.object(widget_motion.GLib, "source_remove") as remove:
+            self.motion.pause()
+        remove.assert_called_once()
+        self.assertEqual((self.motion.bytes(), self.motion.ready(), self.motion._src), (20000, True, 0))     # a kép marad
 
     def test_removed_and_broken_layer(self):
         self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
@@ -599,7 +683,7 @@ class DetailTest(unittest.TestCase):
         v = self.view()
         v.update(self.snap({"hourly": None, "daily": None}), self.NOW)
         self.assertEqual((v.hourly, v.daily, v.height()), (None, None, 560))
-        v._since -= widget_clock_detail.WAIT_S
+        v._since = time.monotonic() - widget_clock_detail.WAIT_S        # ennyi ideje van nyitva
         self.assertTrue(v.update(self.snap({"hourly": None, "daily": None}), self.NOW))
         self.assertEqual((v.hourly, v.daily, v.height()), ((), (), 300))
 

@@ -5093,6 +5093,8 @@ class Launcher(Gtk.Application):
         else:
             self._last_tleft = None
         self._sync_timer_card()
+        if getattr(self, "live_home", None) is not None:
+            self.live_home.tick()
         if getattr(self, "photo_frame", None) is not None:
             self.photo_frame.tick()
         return True

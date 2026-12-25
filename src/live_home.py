@@ -10,6 +10,9 @@ kerül le, a mostani kilépő takarás (`app_exit.py`) ilyenkor nem fut.
 A Kezdőlap gomb ugyanezt a mozgást játssza le magától (`press`): a sávra letett ujjnál már elkészült képpel,
 így a koppintás után azonnal indul. A fejléc Lerakás gombja is ezt kéri, ott a kép a koppintáskor készül.
 
+A rétegben a Kezdőlap él (`HomeView`): egyszer teljes képként készül el, utána csak az a kártya rajzolódik újra, amelyen
+változott valami (eső, új perc, új ég). Amíg a réteg kint van, a widgetek óráját is ez hajtja.
+
 Újranyitáskor (`open`) ugyanez visszafelé: a távozáskor megőrzött kép a csempéből nő ki, közben a réteg alatt
 előjön az ablak, és ha kint van, a kép áttűnik rá.
 
@@ -74,6 +77,9 @@ SLOW_S = 1.2            # ha eddig sincs kint az ablak, a kép helyett az indít
 PICS_MAX = 4            # ennyi app képét őrizzük (egy kép kb. 3,5 MB)
 PIC_AGE_S = 1800.0      # ennél régebbi kép már nem friss
 GONE_WAIT_S = 2.0       # legkésőbb ennyi idő múlva a réteg akkor is eltűnik, ha az app nem került le
+
+PATCH_WAIT_S = 0.15     # legfeljebb ennyit vár egy változott kártya arra, hogy a képkészítő szál végezzen
+PATCH_REST = 7          # egy változott kártya kirajzolása után ennyiszer annyi szünet jön: a mozgásé az elsőbbség
 
 Frame = namedtuple("Frame", "card radius zoom dark alpha")      # card: (x, y, szélesség, magasság)
 
@@ -337,6 +343,83 @@ else:
     _Canvas = None
 
 
+class HomeView:
+    """A Kezdőlap képe az app alatt is, élőben. A lefedett ablak nem kap képkockát, ezért itt kell elrendezni és
+    kirajzoltatni (a `Gtk.WidgetPaintable` ilyenkor üres). `base`: a teljes kép; `patches`: ami azóta változott."""
+
+    def __init__(self, app, w, h):
+        self.app, self.w, self.h = app, w, h
+        self.board = app.home_board
+        self.base, self.patches = None, {}
+        self._rest = 0.0
+        self._watch()
+        self.base = self._render(0, 0, w, h)
+
+    def _watch(self):
+        if self.board is not None:
+            self.board.show_through(self)
+
+    def resume(self):
+        """A koppintáskor eltett kép újra kell: ami közben változott, az az első képkockán már az új."""
+        if self.board is None or self.board.sight.layer is self:
+            return
+        self._watch()
+        for card in self.board.cards.values():
+            if card.active:
+                self._patch(card)
+
+    def close(self):
+        if self.board is not None and self.board.sight.layer is self:
+            self.board.show_through(None)
+
+    def _render(self, x, y, w, h):
+        page = self.app.home_page
+        page.measure(Gtk.Orientation.HORIZONTAL, -1)
+        page.measure(Gtk.Orientation.VERTICAL, self.w)
+        page.allocate(self.w, self.h, -1, None)
+        snap = Gtk.Snapshot()
+        page.get_parent().snapshot_child(page, snap)
+        node = snap.to_node()
+        return self.app.win.get_renderer().render_texture(node, Graphene.Rect().init(x, y, w, h)) if node is not None else None
+
+    def _patch(self, widget):
+        """A `widget` helye a Kezdőlap mostani képéből, mindennel együtt, ami fölötte van."""
+        ok, r = widget.compute_bounds(self.app.home_page)
+        if not ok:
+            self.patches.pop(widget, None)
+            return
+        x, y = max(0, math.floor(r.get_x())), max(0, math.floor(r.get_y()))
+        right, low = min(self.w, math.ceil(r.get_x() + r.get_width())), min(self.h, math.ceil(r.get_y() + r.get_height()))
+        if right > x and low > y:
+            self.patches[widget] = (self._render(x, y, right - x, low - y), (x, y, right - x, low - y))
+
+    def step(self, now):
+        """Egy képkocka: a widgetek órája, és egy változott kártya, ha belefér; igaz, ha újra kell rajzolni. A kirajzolás
+        megvárja a videokártyát, ezért csak akkor jön, amikor az épp nem más képen dolgozik."""
+        if self.board is None:
+            return False
+        self.board.frames.beat(now)
+        start, touched = time.monotonic(), self.board.touched
+        if not touched or start < self._rest or (self.board.drawing() and start < self._rest + PATCH_WAIT_S):
+            return False
+        widget = next(iter(touched))
+        del touched[widget]
+        self._patch(widget)
+        end = time.monotonic()
+        self._rest = end + (end - start) * PATCH_REST
+        return True
+
+    def touch(self, widget):
+        """Nem widget, de ez is változik (például a futó időzítő)."""
+        if self.board is not None and widget.get_mapped():
+            self.board.touch(widget)
+
+    def draw(self, snap, x, y, zoom):
+        for texture, (px, py, w, h) in ((self.base, (0, 0, self.w, self.h)), *self.patches.values()):
+            snap.append_scaled_texture(texture, Gsk.ScalingFilter.LINEAR,
+                                       Graphene.Rect().init(x + px * zoom, y + py * zoom, w * zoom, h * zoom))
+
+
 def _color(alpha, hx="#000000"):
     c = Gdk.RGBA()
     c.parse(hx)
@@ -533,6 +616,8 @@ class LiveHome:
         készül el időben a kép, a `fallback` fut le."""
         kept, self._kept = self._kept, None
         if self.state != "idle" or self._refusal() is not None:
+            if kept is not None:                # a Kezdőlap más úton jön elő
+                kept[3].close()
             return False
         self._gen += 1
         self.state, self._press = "armed", True
@@ -541,6 +626,7 @@ class LiveHome:
         self._measure()
         if kept is not None and time.monotonic() - kept[0] < KEEP_S and kept[1] == (self._ident, self._size):
             self._tex, self._home, self._dock = kept[2:]
+            self._home.resume()
             self._fly_from_full()
             return True
         if not self._ask_pictures():
@@ -659,8 +745,10 @@ class LiveHome:
             if self.state == "armed" and self._tex is not None:
                 self._keep()
             app_front = self.state == "armed" and not self._full
-            self.abort()
+            self.abort(keep=self._kept is not None)
             self.app.on_bar_tap(*tap, app_front)
+            if self._kept is not None:          # nem a Kezdőlap gomb volt: a Kezdőlap újra megáll
+                self._kept[3].close()
             return
         if self.state != "drag":
             self.abort()
@@ -750,21 +838,30 @@ class LiveHome:
 
     # ---- a képek
     def _home_texture(self, w, h):
-        """A Kezdőlap mostani képe az app alatt is. A lefedett ablak nem kap képkockát: ha közben változott rajta
-        valami (óra, jelvény), itt kell elrendezni és kirajzoltatni (a `Gtk.WidgetPaintable` ilyenkor üres)."""
+        """A Kezdőlap élő képe, vagy None. Innentől a widgetek is élnek, a réteg megjelenése előtt."""
         self.app._switch_page_underneath("home")
-        if self.app.home_board is not None:
-            self.app.home_board.about_to_show()
-        page = self.app.home_page
-        page.measure(Gtk.Orientation.HORIZONTAL, -1)
-        page.measure(Gtk.Orientation.VERTICAL, w)
-        page.allocate(w, h, -1, None)
-        snap = Gtk.Snapshot()
-        page.get_parent().snapshot_child(page, snap)
-        node = snap.to_node()
-        if node is None:
+        view = HomeView(self.app, w, h)
+        if view.base is None:
+            view.close()
             return None
-        return self.app.win.get_renderer().render_texture(node, Graphene.Rect().init(0, 0, w, h))
+        return view
+
+    def tick(self):
+        """Másodpercenként: a futó időzítő a rétegben is jár."""
+        if self._home is not None and self.state != "idle":
+            self._home.touch(self.app.timer_card.widget)
+
+    def rehearse(self, board):
+        """A réteg mozgásának árnyalói előre lefordulnak: két képkocka egy sosem látszó képre."""
+        w, h = board.space()
+        shot = board.render(lambda snap: snap.append_color(_color(1.0), Graphene.Rect().init(0, 0, 64, 64)), 64, 64)
+
+        class Still:
+            @staticmethod
+            def draw(snap, x, y, zoom):
+                snap.append_scaled_texture(shot, Gsk.ScalingFilter.LINEAR, Graphene.Rect().init(x, y, w * zoom, h * zoom))
+        for frame in (drag_frame(640.0, 700.0, 640.0, 500.0, w, h), fly_frame(full_frame(w, h), 0.8, w, h)):
+            board.render(lambda snap, f=frame: self._paint(snap, w, h, f, Still, shot, None, 1.0), w, h)
 
     def _dock_strip(self):
         """Teljes képernyőn az alsó sáv nem látszik: a legutóbbi képe, annak híján a színe."""
@@ -848,7 +945,8 @@ class LiveHome:
         self._note_timing(clock)
         old = (self._frame, self._alpha)
         self._step()
-        if (self._frame, self._alpha) != old:
+        changed = self._home is not None and self._home.step(clock.get_frame_time() / 1e6)
+        if changed or (self._frame, self._alpha) != old:
             self.canvas.queue_draw()
         self._ticks += 1
         if self._ticks >= 2 and self._shown_cb is not None:
@@ -891,25 +989,27 @@ class LiveHome:
                 GLib.idle_add(self._end, self._gen)
 
     def _draw(self, snap, w, h):
-        f = self._frame
-        if f is None or self._tex is None:
-            return
+        if self._frame is not None and self._tex is not None:
+            self._paint(snap, w, h, self._frame, self._home, self._tex, self._dock if self._full else None, self._alpha)
+
+    def _paint(self, snap, w, h, f, home, tex, dock, alpha):
+        """Egy képkocka. `f`: Frame, `home`: a Kezdőlap (`draw(snap, x, y, nagyítás)`), `tex`: az app képe, `dock`: a sáv
+        képe vagy színe teljes képernyőn, különben None."""
         full = Graphene.Rect().init(0, 0, w, h)
-        page_h = h - self._dock_px if self._full else h
-        if self._alpha < 1.0:
-            snap.push_opacity(self._alpha)
+        page_h = h - self._dock_px if dock is not None else h
+        if alpha < 1.0:
+            snap.push_opacity(alpha)
         snap.push_clip(full)
         zw, zh = w * f.zoom, page_h * f.zoom
         snap.push_clip(Graphene.Rect().init(0, 0, w, page_h))
-        snap.append_scaled_texture(self._home, Gsk.ScalingFilter.LINEAR,
-                                   Graphene.Rect().init((w - zw) / 2, (page_h - zh) / 2, zw, zh))
+        home.draw(snap, (w - zw) / 2, (page_h - zh) / 2, f.zoom)
         snap.pop()
-        if self._full:
+        if dock is not None:
             strip = Graphene.Rect().init(0, page_h, w, h - page_h)
-            if isinstance(self._dock, str):
-                snap.append_color(_color(1.0, self._dock), strip)
+            if isinstance(dock, str):
+                snap.append_color(_color(1.0, dock), strip)
             else:
-                snap.append_texture(self._dock, strip)
+                snap.append_texture(dock, strip)
         if f.dark > 0.0:
             snap.append_color(_color(f.dark), full)
         if f.alpha > 0.0:
@@ -919,15 +1019,15 @@ class LiveHome:
             if f.alpha < 1.0:
                 snap.push_opacity(f.alpha)
             snap.push_rounded_clip(rr)
-            s = max(cw / self._tex.get_width(), ch / self._tex.get_height())
-            tw, th = self._tex.get_width() * s, self._tex.get_height() * s
-            snap.append_scaled_texture(self._tex, Gsk.ScalingFilter.LINEAR,
+            s = max(cw / tex.get_width(), ch / tex.get_height())
+            tw, th = tex.get_width() * s, tex.get_height() * s
+            snap.append_scaled_texture(tex, Gsk.ScalingFilter.LINEAR,
                                        Graphene.Rect().init(x + (cw - tw) / 2, y + (ch - th) / 2, tw, th))
             snap.pop()
             if f.alpha < 1.0:
                 snap.pop()
         snap.pop()
-        if self._alpha < 1.0:
+        if alpha < 1.0:
             snap.pop()
 
     # ---- vége
@@ -990,6 +1090,8 @@ class LiveHome:
         if gen == self._gen:
             if self._press:
                 self._report("press")
+            if self.state == "fly" and self.app.home_board is not None:
+                self.app.home_board.sight.soon(time.monotonic())        # a Kezdőlap már elöl van: ne álljon meg
             self.abort()
         return False
 
@@ -997,8 +1099,8 @@ class LiveHome:
         """Már a Kezdőlapra visz: a második kérés (ugyanaz a mozdulat, dupla koppintás) nem kell."""
         return self.state == "fly" or self._press
 
-    def abort(self):
-        """A réteg azonnal eltűnik; tétlenül hatástalan."""
+    def abort(self, keep=False):
+        """A réteg azonnal eltűnik; tétlenül hatástalan. `keep`: a Kezdőlap képe a gombnak még kellhet."""
         if self.state == "idle":
             return
         if self.state == "open" and self._pic is not None:
@@ -1013,7 +1115,10 @@ class LiveHome:
             self._tick = 0
         if self.win is not None:
             self.win.set_visible(False)
+        home = self._home
         self._reset()
+        if home is not None and not keep:       # ha közben nem került elő a Kezdőlap, minden megáll
+            home.close()
 
     # ---- mérés (a naplóba és az élő próbának)
     def _note_timing(self, clock):

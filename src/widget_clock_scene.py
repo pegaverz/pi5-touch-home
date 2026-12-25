@@ -269,7 +269,7 @@ def _stars(cr, w, h, strength, moon, box):
         cr.fill()
 
 
-SCENE = Scene("clock", _COMMON + _BOLT + _FALL + _SCENE, paint)
+SCENE = Scene("clock", _COMMON + _BOLT + _FALL + _SCENE, paint, focus=lambda v: (v[1], v[4]))      # az égitest és a látóhatár
 FALL = Scene("clock-fall", _COMMON + _FALL + _FALL_LAYER, overlay=True)
 BOLT = Scene("clock-bolt", _COMMON + _BOLT + _BOLT_LAYER, overlay=True)
 FOG = Scene("clock-fog", _COMMON + _FOG_LAYER, overlay=True)

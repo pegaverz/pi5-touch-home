@@ -8,7 +8,7 @@ import time
 import design as pth_design
 import ha_weather as weather
 from widget_base import PAD_X, PAD_Y, Canvas, Text, Widget, text_shade
-from widget_clock_scene import LOW_FLASH, SCENE, STILL_FLASH, layers, lift
+from widget_clock_scene import BOLT, FALL, FOG, LOW_FLASH, SCENE, STILL_FLASH, layers, lift
 from widget_scene import sat, smooth
 
 MONTHS = ("január", "február", "március", "április", "május", "június", "július", "augusztus", "szeptember",
@@ -105,7 +105,7 @@ def date_texts(now, cols):
 class Clock(Widget):
     kind, name = "clock", "Óra"
     least, usual = (2, 1), (4, 2)
-    scene = SCENE
+    scene, extras = SCENE, (FALL, FOG, BOLT)
 
     def __init__(self, card, settings):
         super().__init__(card, settings)
@@ -125,10 +125,12 @@ class Clock(Widget):
         v = weather.view(snap, time.monotonic())
         return v and {"text": v["text"], "temp": weather.degrees(v["temp"]), "sky": v["sky"], "open": v["state"] is not None}
 
-    def tap(self):
-        if self.card.data is not None and self.card.data["open"]:
-            from widget_clock_detail import View
-            self.card.open(View(self.card))
+    def opens(self):
+        return self.card.data is not None and self.card.data["open"]
+
+    def detail(self):
+        from widget_clock_detail import View
+        return View(self.card)
 
     def refresh(self, now):
         size, k, told = self.card.size[2:], self.card.k, self.card.data or NOTHING

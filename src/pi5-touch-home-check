@@ -266,6 +266,8 @@ REQ_FILES=(
     "$APP/widget_tray.py"
     "$APP/widget_motion.py"
     "$APP/widget_window.py"
+    "$APP/widget_life.py"
+    "$APP/widget_pose.py"
     "$APP/widget_clock_scene.py"
     "$APP/widget_clock_detail.py"
     "$APP/icons/star.svg"

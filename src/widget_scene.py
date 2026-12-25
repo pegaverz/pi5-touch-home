@@ -5,11 +5,14 @@ Egy jelenet (`Scene`) egy rövid árnyaló (GLSL ES 1.00) és ugyanannak az egys
 változata. A képet háttérszál készíti egy rejtett, a GTK-val közös EGL-környezetben: a fő szál csak kész
 textúrát kap, ezért a felület közben sem akad meg. Ha nincs videokártyás rajzolás, vagy az árnyaló hibás,
 a Cairo-változat készül el, szintén a háttérszálon. Kép csak kérésre készül, tétlenül a szál alszik.
+
+A kérések elsőbbség szerint mennek (SEEN…BIG). Egy sürgősebb kérés két rajzolási csík között a futó kép elé vág, és
+amíg valami nagy mozgás tart (`quiet`), ami nem látszik, az vár.
 """
 import ctypes
 import math
 import threading
-from collections import OrderedDict, deque
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
@@ -19,6 +22,7 @@ from PIL import Image, ImageChops, ImageFilter
 VALUES = 20                    # ennyi számot kaphat egy jelenet (V[0]…V[19])
 STRIP_PX = 40_000              # egy rajzolási lépés képpontjai (kb. 5 ms): közte a felület is sorra kerül
 RADIUS = 30                    # a kártya sarka, dp
+SEEN, MOVING, NEAR, BIG = range(4)     # elsőbbség: ami látszik; a mozgó rétegek; a szomszéd oldal; a részletablakok
 
 # A jelenetekben használható közös függvények. p: hely dp-ben a bal fölső saroktól, R: méret dp-ben, u = p/R,
 # E: a fény erőssége 0–1, T: idő másodpercben, V: a jelenet adatai.
@@ -55,11 +59,13 @@ _VERTEX = "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}"
 class Scene:
     """`glsl`: a `vec3 scene(vec2 p, vec2 u)` függvény (és a segédei); `paint(cr, w, h, values, light)`:
     ugyanaz Cairóval, dp-ben, háttérszálon hívva. `overlay`: egy kép fölött mozgó réteg (widget_motion.py), a
-    függvénye `vec4`; Cairo-változata nincs."""
+    függvénye `vec4`; Cairo-változata nincs. `focus(values)`: a kép fő pontja (0–1, 0–1); a kártya és a részletablak
+    képét ez köti össze, amikor az ablak kinő (widget_pose.py)."""
     name: str
     glsl: str
     paint: Callable | None = None
     overlay: bool = False
+    focus: Callable = lambda _values: (0.5, 0.5)
 
 
 @dataclass(frozen=True)
@@ -239,7 +245,8 @@ class _Gl:
             gl.glTexParameteri(0x0DE1, key, value)
         return tex
 
-    def draw(self, job, shade):
+    def draw(self, job, shade, between=lambda: False):
+        """A kép egy új textúrán. `between()`: két csík között fut; igaz, ha közben más kép is készült."""
         gl, (prog, at) = self.gl, self._program(job.scene)
         w, h = job.width, job.height
         tex = self._texture(0x8058, w, h)                                  # RGBA8
@@ -247,7 +254,7 @@ class _Gl:
         mask = self._texture(0x8229, mw, mh)                               # R8; ez marad bekötve a rajzoláshoz
         gl.glTexSubImage2D(0x0DE1, 0, 0, 0, mw, mh, 0x1903, 0x1401, data)
         try:
-            self._fill(job, tex, prog, at)
+            self._fill(job, tex, mask, prog, at, between)
         except Exception:
             self.free(tex.value)
             raise
@@ -255,8 +262,9 @@ class _Gl:
             self.free(mask.value)
         return tex.value
 
-    def _fill(self, job, tex, prog, at):
+    def _aim(self, job, tex, mask, prog, at):
         gl, w, h = self.gl, job.width, job.height
+        gl.glBindTexture(0x0DE1, mask)
         gl.glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, tex, 0)
         if gl.glCheckFramebufferStatus(0x8D40) != 0x8CD5:
             raise RuntimeError("a kép nem fér el")
@@ -267,11 +275,17 @@ class _Gl:
         gl.glUniform1f(at["E"], job.light)
         gl.glUniform1f(at["T"], job.time)
         gl.glUniform1fv(at["V"], VALUES, (ctypes.c_float * VALUES)(*job.values))
+
+    def _fill(self, job, tex, mask, prog, at, between):
+        gl, w, h = self.gl, job.width, job.height
+        self._aim(job, tex, mask, prog, at)
         rows = max(16, STRIP_PX * (4 if job.scene.overlay else 1) // w)   # egy réteg képpontja sokkal olcsóbb
         for y in range(0, h, rows):
             gl.glScissor(0, y, w, min(rows, h - y))
             gl.glDrawArrays(4, 0, 3)
             gl.glFinish()
+            if y + rows < h and between():
+                self._aim(job, tex, mask, prog, at)
         gl.glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, 0, 0)
         error = gl.glGetError()
         if error:
@@ -299,18 +313,23 @@ def _libs():
 
 
 # ------------------------------------------------------------------ képkészítő
+class Stale(Exception):
+    """A futó képre már nincs szükség."""
+
+
 class Studio:
     """A widgetek közös képkészítője. `window`: a már megjelent ablak, ennek a rajzolójához igazodik.
 
     Egy kulcshoz (`key`) mindig csak a legutóbbi kérés készül el; a `done(textúra)` a fő szálon fut, hibánál
-    `done(None)`. A kész textúra addig él, amíg valaki tartja.
+    `done(None)`. A kész textúra addig él, amíg valaki tartja. `rank`: az elsőbbség (SEEN…BIG).
     """
 
     def __init__(self, window, log):
         self.log = log
         self._gdk_ctx, self._share = self._share_context(window)
         self._cond = threading.Condition()
-        self._jobs = OrderedDict()         # kulcs → (sorszám, kérés, visszahívás)
+        self._jobs = {}                    # kulcs → (elsőbbség, sorszám, kérés, visszahívás)
+        self._quiet = False
         self._seq = 0
         self._out = deque()
         self._dead = deque()               # felszabadítandó GL-textúrák
@@ -342,21 +361,48 @@ class Studio:
         return self._share is not None
 
     # -------------------------------------------------------------- kérés (fő szál)
-    def request(self, key, job, done):
+    def request(self, key, job, done, rank=SEEN):
         with self._cond:
             self._seq += 1
-            self._jobs[key] = (self._seq, job, done)
+            self._jobs[key] = (rank, self._seq, job, done)
             self._cond.notify_all()
+
+    def hurry(self, key, rank=SEEN):
+        """Egy várakozó kérés előbbre kerül; igaz, ha még várakozik."""
+        with self._cond:
+            if key not in self._jobs:
+                return False
+            old, *rest = self._jobs[key]
+            self._jobs[key] = (min(rank, old), *rest)
+            self._cond.notify_all()
+            return True
 
     def cancel(self, key):
         with self._cond:
-            self._jobs.pop(key, None)
+            return self._jobs.pop(key, None) is not None
+
+    def quiet(self, on):
+        """Nagy mozgás alatt csak az készül, ami látszik."""
+        with self._cond:
+            self._quiet = on
+            self._cond.notify_all()
+
+    def busy(self):
+        """Van-e olyan kérés, ami most készül vagy mehetne."""
+        with self._cond:
+            return self._next() is not None
+
+    def warm(self, scenes):
+        """A jelenetek árnyalóinak lefordítása előre, hogy az első használatukra se kelljen várni."""
+        for scene in scenes:
+            if self.gpu:
+                self.request(("warm", scene.name), Job(scene, 1, 1, 1.0, (0.0,) * VALUES), lambda _texture: None, BIG)
 
     def wait(self, seconds):
-        """Legfeljebb ennyit vár a kért képekre, és a készeket rögtön átadja: amikor a Kezdőlap előkerül, már az
+        """Legfeljebb ennyit vár a látszó képekre, és a készeket rögtön átadja: amikor a Kezdőlap előkerül, már az
         első képkockán a friss kép legyen."""
         with self._cond:
-            self._cond.wait_for(lambda: not self._jobs, seconds)
+            self._cond.wait_for(lambda: not any(j[0] == SEEN for j in self._jobs.values()), seconds)
         self._deliver()
 
     def stop(self, timeout=0.5):
@@ -375,34 +421,68 @@ class Studio:
                 self.log("widget_gl_off", err=str(e)[:200])
         while True:
             with self._cond:
-                self._cond.wait_for(lambda: self._stop or self._jobs or self._dead)
+                self._cond.wait_for(lambda: self._stop or self._dead or self._next() is not None)
                 if self._stop:
                     break
                 dead = [self._dead.popleft() for _ in range(len(self._dead))]
-                key = next(iter(self._jobs), None)
-                seq, job, done = self._jobs[key] if key is not None else (0, None, None)
+                key = self._next()
             for tex in dead:
                 if gl is not None:
                     gl.free(tex)
-            if job is None:
-                continue
-            made = self._make(gl, job)
-            with self._cond:
-                if key in self._jobs and self._jobs[key][0] == seq:
-                    del self._jobs[key]
-                    self._out.append((done, job, made))
-                elif made is not None and made[0] == "gl":
-                    self._dead.append(made[1])          # közben újat kértek, vagy visszavonták
-                self._cond.notify_all()
-            self._wake()
+            if key is not None:
+                self._one(gl, key)
         if gl is not None:
             gl.close()
 
-    def _make(self, gl, job):
+    def _next(self, below=BIG + 1):
+        """A következő kérés kulcsa, ha van `below`-nál sürgősebb, ami most mehet."""
+        if self._quiet:
+            below = min(below, MOVING + 1)
+        return min((k for k, j in self._jobs.items() if j[0] < below), key=lambda k: self._jobs[k][:2], default=None)
+
+    def _one(self, gl, key):
+        """Egy kérés; a hívó szál csak a képkészítő lehet."""
+        with self._cond:
+            if key not in self._jobs:
+                return
+            rank, seq, job, done = self._jobs[key]
+        try:
+            made = self._make(gl, job, lambda: self._between(gl, key, seq, rank))
+        except Stale:
+            return
+        with self._cond:
+            if key in self._jobs and self._jobs[key][1] == seq:
+                del self._jobs[key]
+                self._out.append((done, job, made))
+            elif made is not None and made[0] == "gl":
+                self._dead.append(made[1])              # közben újat kértek, vagy visszavonták
+            self._cond.notify_all()
+        self._wake()
+
+    def _between(self, gl, key, seq, rank):
+        """Két csík között: a sürgősebb képek előbb, és nagy mozgás alatt a ráérős kép megáll."""
+        ran = False
+        while True:
+            with self._cond:
+                if self._stop or key not in self._jobs or self._jobs[key][1] != seq:
+                    raise Stale
+                rank = self._jobs[key][0]               # közben sürgőssé válhatott
+                first = self._next(rank)
+                if first is None:
+                    if not self._quiet or rank <= MOVING:
+                        return ran
+                    self._cond.wait()
+                    continue
+            self._one(gl, first)
+            ran = True
+
+    def _make(self, gl, job, between):
         shade = soften(job.shades)
         if gl is not None and job.scene.name not in self._flat:
             try:
-                return "gl", gl.draw(job, shade)
+                return "gl", gl.draw(job, shade, between)
+            except Stale:
+                raise
             except Exception as e:  # noqa: BLE001  # hibás árnyaló vagy elfogyott memória
                 self._flat.add(job.scene.name)
                 self.log("widget_scene_err", scene=job.scene.name, how="gl", err=str(e)[:300])

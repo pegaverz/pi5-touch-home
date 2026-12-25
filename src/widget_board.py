@@ -4,6 +4,9 @@
 A tábla a felső állapotsor és az appsor között ül. A widgetekről csak a `widget_base.Widget` felületét
 ismeri; az elrendezés szabályai a GTK nélküli `widget_layout.py`-ban vannak. Mozgás közben csak a kártyák
 helye változik, a képük nem; ha minden a helyén van, a képkocka-óra megáll.
+
+Hogy a tábla él-e, azt egy helyen a `check()` dönti el (widget_life.py). Ha él, a látszó oldal képei azonnal
+frissülnek, a szomszéd oldalaké és a részletablakoké utánuk, ráérősen (`_chore`). Ha nem él, semmi nem fut.
 """
 import importlib
 import math
@@ -20,11 +23,13 @@ import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import toplevels as pth_toplevels  # noqa: E402
+import widget_life as life  # noqa: E402
 import widget_list  # noqa: E402
-from widget_base import RADIUS, Card, Widget, card_shadow, moved, rect, rgba, rounded  # noqa: E402
+import window_pairs as pth_pairs  # noqa: E402
+from widget_base import AWAY, RADIUS, Card, Widget, card_shadow, faded, moved, rect, rgba, rounded  # noqa: E402
 from widget_layout import COLS, ROWS, Grid, Store, inside, solve  # noqa: E402
-from widget_scene import Studio  # noqa: E402
-from widget_window import Window  # noqa: E402
+from widget_scene import BIG, NEAR, SEEN, Studio  # noqa: E402
+from widget_window import Sheet, Window, clipped, paint  # noqa: E402
 
 TOP, BOTTOM = 12, 19            # a rács és az állapotsor, illetve az appsor közti hely, dp
 GLIDE_S = 0.07                  # ennyi idő alatt teszi meg minden mozgás a hátralévő útja kétharmadát
@@ -32,8 +37,11 @@ LIFT = 0.03                     # a felemelt kártya ennyivel nagyobb
 PAGE_FRAC = 0.11                # a szélesség ekkora részét húzva vált oldalt
 RUBBER = 0.2                    # az első és az utolsó oldalon túl ennyire követi az ujjat
 EDGE, EDGE_HOLD_S = 40, 0.45    # a képernyő szélén ennyi ideig tartott widget átmegy a szomszéd oldalra
+CHORE_MS = 40                   # a ráérős lépések közti szünet: közte minden más sorra kerül
 WAIT_S = 0.012                  # előkerüléskor legfeljebb ennyit vár a friss képre (egy képkockánál rövidebb)
 NOTE_S = 1.8
+PACE_MOVING = 0.5               # lapozás és ablaknyílás közben a mozgó rétegek ennyivel ritkábban lépnek
+PACE_BEHIND = 0.5               # a nyitott részletablak mögött is
 
 
 def load_widgets(names=None, log=None):
@@ -78,8 +86,13 @@ class Board(Gtk.Widget):
         self._grid = self._cells = self._size = None
         self._studio, self._shadows = None, {}
         self._mix = 0.0                          # 0: használat, 1: rendezés
-        self._tick = self._frame = self._note_src = 0
+        self._gliding = False                    # úton vannak a kártyák, a lapozás vagy a rendezés sötétje
+        self._note_src = self._chore_src = self._watch = 0
         self._last = None
+        self.sight = life.Sight()
+        self.frames = life.Frames(self, lambda: self.sight.ask(time.monotonic()), self.sight.got)
+        self.touched = {}                        # ami változott, amióta a réteg utoljára kirajzolta (live_home.py)
+        self._rehearsed = set()                  # amit a rajzoló már ismer
         self._state, self.version = None, 0       # percenként nő: amelyik kártya lemaradt, annak új kép kell
         self._late = False                       # rég nem látszott: az első képkocka előtt frissüljön
         self._alive = False
@@ -96,6 +109,10 @@ class Board(Gtk.Widget):
         if self._studio is None and make:
             self._studio = Studio(self, lambda ev, **kw: pth_event_log.log_event("ui", ev, "widget_scene", ok=False, **kw))
         return self._studio
+
+    def drawing(self):
+        """Dolgozik-e most a képkészítő szál."""
+        return self._studio is not None and self._studio.busy()
 
     def shadow(self, w, h):
         """Az ekkora kártya árnyéka; az egyformákon közös."""
@@ -144,7 +161,8 @@ class Board(Gtk.Widget):
             if ha is not None:
                 ha.add_listener(self._on_home)
                 self._on_home("snapshot", None)
-        self._follow(i for c in self._active() if c.widget is not None for i in c.widget.entities())
+        near = [c for c in self.cards.values() if c.level == NEAR]
+        self._follow(i for c in self._active() + near if c.widget is not None for i in c.widget.entities())
 
     def _follow(self, ids):
         ids = frozenset(ids)
@@ -152,101 +170,308 @@ class Board(Gtk.Widget):
             self._followed = ids
             self._ha.follow(ids)
 
+    def _cards(self):
+        return list(self.cards.values()) + (self.tray.cards() if self.tray is not None else [])
+
     def _active(self):
-        cards = list(self.cards.values()) + (self.tray.cards() if self.tray is not None else [])
-        return [c for c in cards if c.active]
+        return [c for c in self._cards() if c.active]
 
     def _on_home(self, event, _data):
         if event == "snapshot":
-            for card in self._active():
-                card.home_changed()
+            for card in self._cards():
+                if card.level != AWAY:
+                    card.home_changed()
             if self.window is not None:
                 self.window.home_changed()
+            self.later()
 
     # ------------------------------------------------------------------ látszik-e, friss-e
+    def moving(self):
+        return (self._gliding or self._drag is not None or self.sight.layer is not None
+                or (self.window is not None and self.window.busy()))
+
     def still(self):
-        """Nyugalomban van-e: a widgetek képe fölött csak ilyenkor mozoghat bármi."""
-        return self._alive and not self.arranging and not self._tick and self._drag is None and self.window is None
+        """Nyugalomban van-e: ilyenkor lehet koppintani."""
+        return self._alive and not self.arranging and not self.moving() and self.window is None
+
+    def pace(self, front=False):
+        """Milyen gyorsan lépjenek most a mozgó rétegek (0: álljanak). `front`: a nyitott részletablaké."""
+        if not self._alive or self.arranging:
+            return 0.0
+        if self.moving():
+            return PACE_MOVING
+        return PACE_BEHIND if self.window is not None and not front else 1.0
+
+    def motion_changed(self):
+        """Elindult vagy megállt egy nagy mozgás: közben csak az készül, ami látszik."""
+        if self._studio is not None:
+            self._studio.quiet(self._alive and self.moving())
+        self.later()
 
     def covered(self):
-        """Biztosan nem látszik: másik oldal, képkeret, vagy teljes méretű app van előtte. Ha más takarja, vagy ki
-        van kapcsolva a kijelző, a kompozitor nem ad képkockát, és a `_freshen` ezért nem fut le."""
+        """Biztosan takarja valami: teljes méretű app, osztott képernyő vagy a képkeret. Amit innen nem látni, azt a
+        kompozitor mondja meg (life.Sight)."""
         frame = getattr(self.app, "photo_frame", None)
-        if not self.get_mapped() or (frame is not None and frame.is_open()):
+        if frame is not None and frame.is_open():
             return True
-        return any((w.get("maximized") or w.get("fullscreen")) and not w.get("minimized")
-                   and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
-                   for w in getattr(self.app, "_toplevel_monitor_wins", None) or ())
+        wins = [w for w in getattr(self.app, "_toplevel_monitor_wins", None) or ()
+                if not w.get("minimized") and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))]
+        if any(w.get("maximized") or w.get("fullscreen") for w in wins):
+            return True
+        return len(wins) > 1 and any(sum(bool(pth_pairs.pair_matches_window(p, w)) for w in wins) > 1 for p in pth_pairs.load_pairs())
 
     def tick(self, now):
         """A launcher másodperces órája; az új perc, hely vagy időzóna elavulttá teszi a képeket."""
         state = now.date(), now.hour, now.minute, self.place(), self.animated()
         if state != self._state:
             self._state = state
-            self._late = self._late or bool(self._old())       # az előző perc sem készült el
+            self._late = self._late or bool(self._old(SEEN))       # az előző perc sem készült el
             self.version += 1
-            if self.window is not None:
+            if self.window is not None and self._alive:
                 self.window.refresh()
-        self._link_home()
         self.check()
+        self._link_home()
 
     def check(self):
-        """Változhatott, hogy látszik-e a tábla (ablak, oldal, képkeret)."""
+        """Él-e a tábla. Mindig ez dönt: ablakváltáskor, másodpercenként, és amikor egy réteg megjelenik vagy eltűnik."""
         covered = self.covered()
-        self._set_alive(not covered)
-        if not covered and not self._frame and self._old():
-            self._frame = self.add_tick_callback(self._freshen)
+        self._set_alive(self.sight.seen(self.get_mapped(), covered, time.monotonic()), covered)
+        if self.sight.starved and not self._watch:           # a kompozitor akkor ad képkockát, ha újra látszik
+            self._watch = self.add_tick_callback(self._back)
+        if self._alive and self._old(SEEN):
+            self.frames.add(self._freshen)
 
-    def _old(self):
-        return [c for c in self._active() if c.version != self.version]
+    def _back(self, _widget, _clock):
+        self._watch = 0
+        self.sight.got()
+        self.check()
+        return False
 
-    def _freshen(self, _widget, _clock):
-        self._frame = 0
-        if not self.covered():
+    def _old(self, *levels):
+        return [c for c in self._cards() if c.level in levels and c.version != self.version]
+
+    def _freshen(self, _now):
+        if self._alive:
             self._refresh()
         return False
 
     def about_to_show(self):
-        """Mindjárt látszik (kézmozdulat, élő kép, záródó képkeret): addigra legyen friss."""
-        self._set_alive(True)
+        """Mindjárt előkerül (gomb, kézmozdulat, záródó takarás): addigra éljen és legyen friss. Ha mégsem, a `check`
+        pár másodperc múlva megállítja."""
+        self.sight.soon(time.monotonic())
+        self._set_alive(True, False)
         self._refresh()
 
+    def show_through(self, on):
+        """Egy réteg mutatja a Kezdőlapot, amíg a saját ablakát app takarja (live_home.py)."""
+        self.sight.layer = on or None
+        self.touched.clear()
+        self.frames.lead(bool(on))
+        if on:
+            self._set_alive(True, False)
+            self._refresh()
+            self.motion_changed()
+        else:
+            self.check()
+            self._wake()
+
+    def touch(self, widget):
+        """Valami változott a képen."""
+        if self.sight.layer is not None:
+            self.touched[widget] = True
+        elif self._alive:
+            self.sight.ask(time.monotonic())
+
     def _refresh(self):
+        """A látszó kártyák frissítése most, a többié később."""
         late, self._late = self._late, False
-        old = self._old()
+        old = self._old(SEEN)
         for card in old:
             card.refresh()
-        if late and old and self._studio is not None:
+        if late and self._studio is not None:
+            for card in self._active():
+                card.image.motion.catch_up()
+                card.image.motion.prime(SEEN)
             self._studio.wait(WAIT_S)
             for card in old:
                 card.image.settle()
+        self.later()
 
     def _on_map(self):
         self.about_to_show()
+        self.check()
 
     def _on_unmap(self):
         self.finish()
-        self._set_alive(False)
+        self.sight.gone()
+        self.check()
 
-    def _set_alive(self, on):
+    def _set_alive(self, on, covered):
         if on == self._alive:
             return
         self._alive = on
         if on:
             self._late = True
         else:
-            self.close_window(animate=False)
-            self.finish()
-            if self.get_mapped():                    # app van előtte: visszatéréskor az első oldal várja
+            if covered or not self.get_mapped():
+                self.close_window(animate=False)
+                self.finish()
+            if covered and self.get_mapped():        # app van előtte: visszatéréskor az első oldal várja
                 self.go_to(0, animate=False)
+            if self._chore_src:
+                GLib.source_remove(self._chore_src)
+                self._chore_src = 0
         self._sync_active()
+        self.motion_changed()
 
     def _sync_active(self):
         first, last = math.floor(self.scroll + 0.001), math.ceil(self.scroll - 0.001)
         for n, page in enumerate(self.layout.pages):
+            near = min(abs(n - first), abs(n - last), abs(n - self.page)) <= 1
+            level = AWAY if not self._alive else SEEN if first <= n <= last else NEAR if near else AWAY
             for item in page:
-                self.cards[item.id].set_active(self._alive and first <= n <= last)
+                self.cards[item.id].set_level(level)
         self._link_home()
+
+    # ------------------------------------------------------------------ ráérős munka
+    def later(self):
+        if self._alive and not self._chore_src and not self.moving():
+            self._chore_src = GLib.timeout_add(CHORE_MS, self._chore, priority=GLib.PRIORITY_LOW)
+
+    def _chore(self):
+        """Egyszerre egy kis lépés, és csak nyugalomban: előbb a szomszéd oldalak képe, aztán a rajzoló felkészítése,
+        végül a részletablakok képe."""
+        if self._alive and not self.moving() and not self.arranging and self._work():
+            return True
+        self._chore_src = 0
+        return False
+
+    def _work(self):
+        old = self._old(NEAR)
+        if old:
+            old[0].refresh(NEAR)
+            return True
+        studio = self.studio()
+        if not studio.gpu or not self.animated():
+            return False
+        if "scenes" not in self._rehearsed:
+            self._rehearsed.add("scenes")
+            studio.warm(dict.fromkeys(s for c in self.widgets.values() if c for s in (c.scene, *c.extras) if s))
+            return True
+        if self._rehearse():
+            return True
+        room = self._trim()
+        for card in self._active():
+            sheet = self.sheet_of(card) if not card.preview else None
+            if sheet is not None and sheet.due() and (sheet.bytes() or room > sheet.need()):
+                sheet.update(True, BIG)
+                return True
+        return False
+
+    def sheet_of(self, card):
+        """A kártya részletablaka, vagy None, ha most nincs mit megnyitni."""
+        if not card.opens():
+            if card.sheet is not None and card.sheet.window is None:
+                card.drop_sheet()
+        elif card.sheet is None:
+            view = card.detail()
+            card.sheet = Sheet(card, view) if view is not None else None
+        return card.sheet
+
+    def _trim(self):
+        """A képek a felső határ alatt maradnak; visszaadja, mennyi hely van még (bájt)."""
+        free = life.free_memory()
+        limit = life.LIMIT if free is None or free > life.SPARE else 0
+        cards, open_sheet = list(self.cards.values()), self.window.sheet if self.window is not None else None
+        fixed = sum(c.image.bytes() for c in cards if c.level != AWAY)
+        spare = [(life.FAR, c.image.bytes(), c.forget) for c in cards if c.level == AWAY]
+        spare += [(life.BIG, c.sheet.bytes(), c.drop_sheet) for c in cards if c.sheet is not None and c.sheet is not open_sheet]
+        for drop in life.overflow(fixed, spare, limit):
+            drop()
+        return limit - sum(c.image.bytes() + (c.sheet.bytes() if c.sheet is not None else 0) for c in cards)
+
+    # ------------------------------------------------------------------ a rajzoló felkészítése
+    def render(self, draw, w, h, parts=()):
+        """Amit a `draw(snapshot)` rajzol, egy w × h-s képen; None, ha üres. `parts`: ezek a részei külön is kirajzolódnak."""
+        snap = Gtk.Snapshot()
+        draw(snap)
+        node, renderer = snap.to_node(), self.get_native().get_renderer()
+        if node is None:
+            return None
+        for part in parts:
+            renderer.render_texture(node, rect(*map(round, part)))
+        return renderer.render_texture(node, rect(0, 0, round(w), round(h)))
+
+    def _rehearse(self):
+        """Ami lapozáskor, nyíláskor vagy felhúzáskor jön elő először, azt a rajzoló már most megismeri: az árnyalók
+        fordítása és a betűk feltöltése a mozgás közepén akadás lenne. Egy hívás egy lépés; igaz, ha volt."""
+        near = [c for c in self.cards.values() if c.level == NEAR and not c.failed]
+        keys = {(c.item.id, c.size, c.image.motion.names()) for c in near}
+        if keys - self._rehearsed and all(c.image.texture is not None and c.image.motion.ready() for c in near):
+            self._rehearsed |= keys
+            self._slide(near)
+            return True
+        for card in self.cards.values():
+            sheet = card.sheet
+            if sheet is not None and "sheet" not in self._rehearsed and sheet.ready():
+                self._rehearsed.add("sheet")
+                self._rehearsing = [0.1, 0.3, 0.7, 1.0]
+            if sheet is not None and sheet.ready() and self._rehearsing:
+                e = self._rehearsing.pop()
+                self._grow(card, e)
+                return True
+        layer = getattr(self.app, "live_home", None)
+        if "layer" not in self._rehearsed and layer is not None:
+            self._rehearsed.add("layer")
+            layer.rehearse(self)
+            return True
+        return False
+
+    _rehearsing = ()
+
+    def _slide(self, near):
+        """A Kezdőlap félig ellapozva. A rajzolónak más árnyaló kell egy egész kártyához, mint amikor az újrarajzolt rész
+        a sarkát vágja el, vagy csak a belsejéből való: mindhárom előjön."""
+        w, h, page = self.get_width(), self.get_height(), self.app.home_page
+        left, up = self.translate_coordinates(page, 0, 0) or (0, 0)
+        first = min(near, key=lambda c: c.goal[0])
+        shift = first.goal[0] - 0.4 * w
+
+        def draw(snap):
+            snap.save()
+            snap.transform(moved(-left, -up))
+            page.get_parent().snapshot_child(page, snap)
+            snap.restore()
+            self._dots(snap, shift / w)
+            for card in (*self._active(), *near):
+                if card.image.texture is not None and card.goal is not None:
+                    snap.save()
+                    snap.transform(moved(card.goal[0] - shift, card.goal[1]))
+                    card.rehearse(snap)
+                    snap.restore()
+        self.render(draw, w, h, self._cuts(first.goal[0] - shift, *first.goal[1:]))
+
+    def _grow(self, card, e):
+        """A részletablak a kinövés `e` pillanatában a Kezdőlap fölött, és egy átúszó kép."""
+        sheet, page = card.sheet, self.app.home_page
+        text = self.render(lambda snap: snap.append_node(sheet.node), *sheet.place[2:]) if e < 1.0 else None
+        start = card.rect
+
+        def draw(snap):
+            page.get_parent().snapshot_child(page, snap)
+            clipped(snap, start, RADIUS * self.k, lambda: faded(snap, *[sheet.image.texture] * 2, rect(*start), 0.5))
+            paint(snap, sheet, card.image, start, e, text, text)
+        self.render(draw, *self.space(), self._cuts(*start) if e == 1.0 else ())
+
+    def _cuts(self, x, y, w, h):
+        """Egy kártya sarkát elvágó és egy csak a belsejéből való rész."""
+        r = RADIUS * self.k
+        return (x + r / 2, y + r / 2, w / 2, h / 2), (x + r, y + r, w / 2, h - 2 * r)
+
+    def space(self):
+        """A részletablak helye: a Kezdőlap mérete képpontban."""
+        page = self.app.home_page
+        return page.get_width(), page.get_height()
 
     # ------------------------------------------------------------------ kártyák, helyek
     def _sync_cards(self):
@@ -330,8 +555,19 @@ class Board(Gtk.Widget):
             snap.pop()
         return snap.to_node()
 
-    def do_snapshot(self, snap):
+    def _dots(self, snap, scroll):
+        """Hányadik oldal; egy oldalnál semmi."""
         w, h, pages = self.get_width(), self.get_height(), len(self.layout.pages)
+        r, step = 3.5 * self.k, 26 * self.k
+        for n in range(pages if pages > 1 else 0):
+            x, y = w / 2 + (n - (pages - 1) / 2) * step, h - BOTTOM * self.k / 2
+            snap.push_rounded_clip(rounded(x - r, y - r, 2 * r, 2 * r, r))
+            snap.append_color(rgba(1, 1, 1, 0.4 + 0.6 * max(0.0, 1.0 - abs(n - scroll))), rect(x - r, y - r, 2 * r, 2 * r))
+            snap.pop()
+
+    def do_snapshot(self, snap):
+        self.sight.got()
+        w, pages = self.get_width(), len(self.layout.pages)
         if self._mix > 0.0:
             self._cells = self._cells or self._cell_node()
             snap.push_opacity(self._mix)
@@ -341,13 +577,7 @@ class Board(Gtk.Widget):
                 snap.append_node(self._cells)
                 snap.restore()
             snap.pop()
-        if pages > 1:
-            r, step = 3.5 * self.k, 26 * self.k
-            for n in range(pages):
-                x, y = w / 2 + (n - (pages - 1) / 2) * step, h - BOTTOM * self.k / 2
-                snap.push_rounded_clip(rounded(x - r, y - r, 2 * r, 2 * r, r))
-                snap.append_color(rgba(1, 1, 1, 0.4 + 0.6 * max(0.0, 1.0 - abs(n - self.scroll))), rect(x - r, y - r, 2 * r, 2 * r))
-                snap.pop()
+        self._dots(snap, self.scroll)
         held = self._drag["card"] if self._drag and self._drag["card"] is not None else None
         for group in ([c for c in self.cards.values() if c is not held], [held] if held is not None else []):
             for card in group:
@@ -364,12 +594,12 @@ class Board(Gtk.Widget):
 
     # ------------------------------------------------------------------ mozgás
     def _run(self):
-        if not self._tick:
-            self._last = None
-            self._tick = self.add_tick_callback(self._step)
+        if not self._gliding:
+            self._gliding, self._last = True, None
+            self.motion_changed()
+            self.frames.add(self._step)
 
-    def _step(self, _widget, clock):
-        now = clock.get_frame_time() / 1e6
+    def _step(self, now):
         dt = min(0.05, now - self._last) if self._last is not None else 1 / 60
         self._last = now
         part = 1.0 - math.exp(-dt / GLIDE_S) if self.animated() else 1.0
@@ -401,15 +631,15 @@ class Board(Gtk.Widget):
         self.queue_allocate()
         self.queue_draw()
         if not busy:
-            self._tick = 0
+            self._gliding = False
             self._wake()
         return busy
 
     def _wake(self):
-        """Újra nyugalom van: a mozgó rétegek a következő rajzolással indulnak tovább."""
-        if self.still():
-            for card in self._active():
-                card.queue_draw()
+        """Újra nyugalom van: a mozgó rétegek a következő rajzolással a saját ütemükben mennek, és jöhet a ráérős munka."""
+        for card in self._active():
+            card.redraw()
+        self.motion_changed()
 
     def go_to(self, page, animate=True):
         self.page = max(0, min(len(self.layout.pages) - 1, page))
@@ -435,12 +665,24 @@ class Board(Gtk.Widget):
             if what == "card":
                 card.tap()
 
-    def open_window(self, card, view):
+    def _on_press(self, _gesture, _n, x, y):
+        """Az ujj letételekor: ha a részletablak képe mégsem kész, most induljon."""
+        if self._alive and not self.arranging and not self._gliding and self.window is None:
+            card, what = self._card_at(x, y)
+            sheet = self.sheet_of(card) if what == "card" else None
+            if sheet is not None and not sheet.ready():
+                sheet.hurry()
+
+    def open_window(self, card):
         """Egy widget részletablaka; egyszerre egy van nyitva."""
-        if self.window is None:
-            self.window = Window(card, view)
-            self.app.home_page.add_overlay(self.window)
-            self.app.sync_nav_state()
+        sheet = self.sheet_of(card) if self.window is None else None
+        if sheet is None:
+            return
+        sheet.hurry()
+        self.window = Window(card, sheet)
+        self.app.home_page.add_overlay(self.window)
+        self.app.sync_nav_state()
+        self.window.home_changed()
 
     def close_window(self, animate=True):
         """Igaz, ha volt mit bezárni."""
@@ -546,6 +788,7 @@ class Board(Gtk.Widget):
         drag.connect("cancel", lambda *_: self._end_drag(undo=True))
         self.add_controller(drag)
         tap = Gtk.GestureClick(button=1)
+        tap.connect("pressed", self._on_press)
         tap.connect("released", self._on_tap)
         self.add_controller(tap)
 
@@ -603,8 +846,10 @@ class Board(Gtk.Widget):
                 return
             if abs(dx) < abs(dy):
                 self._drag = None
+                self.motion_changed()
                 return
             d["what"] = "page"
+            self.motion_changed()
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         pth_ds.note_h_drag()                         # a képernyő szélén kezdett húzás ne legyen Vissza is
         if d["what"] == "page":
@@ -639,6 +884,9 @@ class Board(Gtk.Widget):
         d, self._drag = self._drag, None
         self._ghost.set_visible(False)
         if d is None:
+            return
+        if d["what"] == "wait":                      # nem lett belőle semmi
+            self.motion_changed()
             return
         if d["what"] in ("move", "size"):
             if undo:
@@ -714,6 +962,10 @@ class Board(Gtk.Widget):
     def stop(self):
         self.close_window(animate=False)
         self._alive = False
+        for src in (self._chore_src, self._note_src):
+            if src:
+                GLib.source_remove(src)
+        self._chore_src = self._note_src = 0
         self._link_home()
         for card in list(self.cards.values()):
             card.drop()

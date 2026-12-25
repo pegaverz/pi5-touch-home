@@ -372,6 +372,9 @@ class AppsSwipeController:
             self._cancelled = True
             return
         self._active_dir = d
+        board = getattr(self.app, "home_board", None)
+        if d == "down" and board is not None:       # lehúzás jöhet: a Kezdőlap már az ujj letételekor éljen
+            board.about_to_show()
 
     def _on_drag_update(self, g, dx, dy):
         if self._cancelled or self._active_dir is None:

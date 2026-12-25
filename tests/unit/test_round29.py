@@ -152,7 +152,8 @@ class LiveCase(unittest.TestCase):
         for name in ("_ask_grab", "_open_layer", "_take_input", "_leave_app", "_arm_timeout", "_after_shown"):
             setattr(self.live, name, mock.Mock())
         self.live._tile_rect = mock.Mock(return_value=(100.0, 400.0, 80.0, 80.0))
-        self.live._home_texture = mock.Mock(return_value="kezdőlap")
+        self.home = mock.Mock()
+        self.live._home_texture = mock.Mock(return_value=self.home)
         self.why = None
         self.live._refusal = lambda: (setattr(self.live, "_ident", "ablak"), self.why)[1]
         self.live.app._current_monitor_size.return_value = (1280, 720)
@@ -177,7 +178,7 @@ class PressTest(LiveCase):
         self._tap()
         self.live._ask_grab.reset_mock()
         self.assertTrue(self.live.press(self.old_way))
-        self.assertEqual((self.live.state, self.live._tex, self.live._home), ("fly", "app", "kezdőlap"))
+        self.assertEqual((self.live.state, self.live._tex, self.live._home), ("fly", "app", self.home))
         self.live._ask_grab.assert_not_called()
         self.assertTrue(self.live.busy(), "a dupla koppintás nem kezdi újra")
 
@@ -192,6 +193,14 @@ class PressTest(LiveCase):
         self.live._full = True
         self._tap()
         self.assertFalse(self.live.app.on_bar_tap.call_args[0][2])
+
+    def test_unused_picture_lets_the_home_screen_stop(self):
+        self._tap()                                         # nem a Kezdőlap gomb volt
+        self.home.close.assert_called()
+        self.home.close.reset_mock()
+        self.live.app.on_bar_tap.side_effect = lambda *_a: (setattr(self, "why", "switcher"), self.live.press(self.old_way))
+        self._tap()
+        self.home.close.assert_called()
 
     def test_old_or_other_picture_is_not_used(self):
         for spoil in (lambda k: (k[0] - 2 * lh.KEEP_S, *k[1:]), lambda k: (k[0], ("másik", k[1][1]), *k[2:])):

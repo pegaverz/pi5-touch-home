@@ -191,7 +191,7 @@ class FlowTest(unittest.TestCase):
             self.live = lh.LiveHome(mock.Mock())
         for name in ("_ask_grab", "_fly", "_go_back", "_dock_strip"):
             setattr(self.live, name, mock.Mock())
-        self.live._home_texture = mock.Mock(return_value="kép")
+        self.live._home_texture = mock.Mock(return_value=mock.Mock())
         self.live._show = lambda: (setattr(self.live, "state", "drag"), setattr(self.live, "_far", False))
         self.live._refusal = lambda: None
         self.live.app._current_monitor_size.return_value = (1280, 720)

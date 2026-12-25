@@ -1,77 +1,185 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – egy widget részletablaka: a kártyából nő ki, és oda húzódik vissza, ugyanazzal a mozgással, mint
-az Otthon ablak kártyái (home_detail.py). A háttere is egy jelenet képe, a kártya képéből úszik át.
+"""Pi5 Touch Home – egy widget részletablaka. A képe már a koppintás előtt kész (`Sheet`), az ablak pedig egy növekvő
+kivágás rajta (`Window`, a geometriája: widget_pose.py): semmi nem nyúlik, és utólag semmi nem élesedik.
 
-A `view` a widgeté, dp-ben számol:
+A `view` a widgeté (`Widget.detail`), dp-ben számol, és a kártyával együtt él:
   WIDTH, height()          a méret; ahol nem fér el, az ablak arányosan kisebb
-  scene                    a háttér jelenete
+  scene                    a háttér jelenete; a `focus` pontja köti a kártya képéhez
   open(ha), close(ha)      ami csak nyitott ablakhoz kell (például az előrejelzés)
   update(snap, now)        az új pillanatkép: igaz, ha más látszik, None, ha már nincs mit mutatni
-  paint(window, k, now, moving) → (V, árnyékok, rétegek, átúszás mp-ben, tartalom); a tartalom: `draw(snapshot)`
+  paint(window, k, now, moving) → (V, árnyékok, rétegek, átúszás mp-ben, tartalom); a tartalom: `draw(snapshot)`;
+                           a `window.place` az ablak helye képpontban, és szöveghez ez adandó a `Text`-nek
 """
+import math
+
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 import ds as pth_ds  # noqa: E402
-from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
-from home_detail import CLOSE_S, DIM, OPEN_S  # noqa: E402
-from widget_base import Picture, moved, rect, rgba, rounded  # noqa: E402
-from widget_scene import RADIUS  # noqa: E402
+from fs_transition import lerp  # noqa: E402
+from home_detail import DIM  # noqa: E402
+from widget_base import Picture, moved, rect, rgba  # noqa: E402
+from widget_pose import ease, fit, pose, seconds  # noqa: E402
+from widget_scene import RADIUS, SEEN  # noqa: E402
 
-SHARPEN_S = 0.2                 # ennyi idő alatt úszik át a kártya megnyúlt képe a nagyba
-EDGE_X, EDGE_Y = 24, 12         # ennyi marad körülötte legalább, dp
+BLEND_S = 0.25                  # nyitott ablakban az új tartalom és kép ennyi idő alatt úszik át
 X_SIZE, X_EDGE = 56, 16         # a bezáró gomb és a helye a sarokban, dp
 
 
-def fit(w, h, width, height, k):
-    """((x, y, szélesség, magasság) képpontban, egy dp képpontban) egy w × h-s felületen, középen."""
-    k = min(k, (w - 2 * EDGE_X * k) / width, (h - 2 * EDGE_Y * k) / height)
-    pw, ph = round(width * k), round(height * k)
-    return ((w - pw) // 2, (h - ph) // 2, pw, ph), k
+class Spec:
+    """Amit a `view.paint` az ablakból lát."""
+
+    def __init__(self, sheet, place):
+        self.place, self.create_pango_layout = place, sheet.card.create_pango_layout
 
 
-class Window(Gtk.Widget):
+class Sheet:
+    """Egy részletablak képe és tartalma. Amíg a kártya látszik, a képe után, ráérősen frissül; ha a koppintáskor mégsem
+    kész, `hurry` sietteti."""
+
     def __init__(self, card, view):
-        super().__init__(hexpand=True, vexpand=True)
         self.card, self.view, self.board = card, view, card.board
-        self.e, self._from, self._to, self._t0 = 0.0, 0.0, 1.0, None        # hol tart a kinövés
-        self._tick = 0
-        self._size = self.place = self.start = None
-        self.k = self.board.k
-        self._ask = None                         # a kinövés végére váró képkérés
-        self._content = self._face = None        # az ablak tartalma, és a kártyáé, ahonnan kinő
-        self.image = Picture(self, (*card.key, "window"), self.board, lambda: self.e == 1.0 and self._to == 1.0,
-                             self.repaint, self._failed, texture=card.image.texture)
-        icon = pth_ds.Icon("nav_close", size_dp=28)
-        icon.set_color("#ffffff")
-        icon.widget.set_halign(Gtk.Align.CENTER)
-        self.x = Gtk.Button(css_classes=["ds-wg-x"], child=icon.widget)
-        self.x.connect("clicked", lambda *_: self.board.close_window())
-        self.x.set_parent(self)
-        tap = Gtk.GestureClick(button=1)
-        tap.connect("released", self._on_tap)
-        self.add_controller(tap)
-        self._guard(lambda: (view.open(self._ha()), view.update(self.board.home(), self.board.now())))
+        self.window = None                       # amíg nyitva van
+        self.version = -1
+        self.place, self.k = None, self.board.k  # a kész kép helye és léptéke
+        self.node = self.old_node = None         # a kész tartalom, és amiből épp átúszik
+        self.image = Picture(self, (*card.key, "window"), self.board, self._pace, lambda: self.update(True), self._failed)
 
-    def _ha(self):
-        return getattr(self.board.app, "ha", None)
+    def _pace(self):
+        """Az ablak kinövése közben a csapadék áll, utána onnan megy tovább."""
+        return self.board.pace(front=True) if self.window is not None and not self.window.busy() else 0.0
 
-    def _guard(self, fn):
+    def redraw(self):
+        if self.window is not None:
+            self.window.redraw()
+
+    def ready(self):
+        """Nyitható-e most: a kép a mostani ablakhoz való."""
+        return self.image.texture is not None and self.place is not None and self.place == self._fit()[0]
+
+    def due(self):
+        return self.version != self.board.version or (self.place not in (None, self._fit()[0]) and not self.image.waiting)
+
+    def need(self):
+        """Kb. ennyi memória kell neki, bájt: a kép és egy ugyanekkora réteg."""
+        _x, _y, w, h = self._fit()[0]
+        return w * h * 4 * 2
+
+    def _fit(self):
+        return fit(*self.board.space(), self.view.WIDTH, self.view.height(), self.board.k)
+
+    def guard(self, fn):
         """A widget kódja: a hibája az ablakot bezárja, mást nem érint."""
         try:
             return fn()
         except Exception as e:  # noqa: BLE001  # bármilyen hiba lehet egy widgetben
             self.board.widget_failed(self.card.item.kind, e)
-            GLib.idle_add(lambda: self.board.close_window(animate=False) and False)
-            return False
+            if self.window is not None:
+                GLib.idle_add(lambda: self.board.close_window(animate=False) and False)
+            return None
 
     def _failed(self):
-        self._guard(self._raise)
+        self.guard(self._raise)
 
     def _raise(self):
         raise RuntimeError("a részletablak nem rajzolható ki")
+
+    def update(self, force, rank=SEEN, coarse=False):
+        """Hamis, ha nincs mit mutatni."""
+        snap, self.version = self.board.home(), self.board.version
+        changed = self.guard(lambda: self.view.update(snap, self.board.now()) if snap is not None else None)
+        if changed is None:
+            return False
+        if changed or force:
+            self.guard(lambda: self._paint(rank, coarse))
+        return True
+
+    def hurry(self):
+        """Az ujj letételekor: ha kell, előbb kisebb felbontásban, de rögtön."""
+        if self.ready():
+            self.image.hurry()
+        else:
+            self.image.stop()
+            self.place = None
+            self.update(True, coarse=True)
+
+    def _paint(self, rank, coarse):
+        place, k = self._fit()
+        values, shades, layers, blend, content = self.view.paint(Spec(self, place), k, self.board.now(), self.image.moving())
+        snap = Gtk.Snapshot()                               # egyszer épül fel: a mozgó réteg képkockái csak újra kiteszik
+        content(snap)
+        node = snap.to_node()
+        self.image.request(self.view.scene, place[2:], k, values, shades, lambda: self._show(node, place, k),
+                           max(blend, BLEND_S) if self.window is not None else 0.0, layers, rank=rank, coarse=coarse)
+
+    def _show(self, node, place, k):
+        """Az új kép kész: a tartalma és a helye vele együtt vált."""
+        if self.node is not node:
+            quiet = self.window is not None and not self.window.busy() and place == self.place
+            self.old_node, self.node = self.node if quiet else None, node
+            if self.window is not None:
+                self.window.written = False
+        if place != self.place:
+            self.place, self.k = place, k
+            if self.window is not None:
+                self.window.queue_allocate()
+
+    def focus(self):
+        fx, fy = self.image.focus
+        return fx * self.place[2], fy * self.place[3]
+
+    def bytes(self):
+        return self.image.bytes()
+
+    def pause(self):
+        if self.image.pause():
+            self.version = -1
+
+    def stop(self):
+        self.image.stop()
+        self.node = self.old_node = self.place = None
+        self.version = -1
+
+
+class Window(Gtk.Widget):
+    """A kinövő ablak a Kezdőlap fölött. Ha a képe még nem kész, addig semmi nem változik a képernyőn."""
+
+    def __init__(self, card, sheet):
+        super().__init__(hexpand=True, vexpand=True)
+        self.card, self.sheet, self.board = card, sheet, card.board
+        self.e, self._from, self.to, self._t0 = 0.0, 0.0, 1.0, None         # hol tart a kinövés
+        self.start = None                        # a kártya helye; None: még nem indult el
+        self._face = self._text = None           # a kártya felirata és az ablak tartalma képként, amíg mozog
+        self.written = False                     # a `_text` a mostani tartalom
+        self._later = None                       # a mozgás végén frissíteni kell; igaz: akkor is, ha az adat ugyanaz
+        sheet.window = self
+        icon = pth_ds.Icon("nav_close", size_dp=28)
+        icon.set_color("#ffffff")
+        icon.widget.set_halign(Gtk.Align.CENTER)
+        self.x = Gtk.Button(css_classes=["ds-wg-x"], child=icon.widget)
+        self.x.connect("clicked", lambda *_: self._tapped(outside=True))
+        self.x.set_parent(self)
+        tap = Gtk.GestureClick(button=1)
+        tap.connect("released", self._on_tap)
+        self.add_controller(tap)
+        sheet.guard(lambda: sheet.view.open(self._ha()))
+
+    def _ha(self):
+        return getattr(self.board.app, "ha", None)
+
+    def busy(self):
+        """Mozog-e, vagy épp indulna."""
+        return self.e != self.to or self.start is None
+
+    def redraw(self):
+        if self.start is None and self.sheet.ready():
+            self.queue_allocate()                # a késve elkészült kép: most indulhat
+        self.queue_draw()
+        self.board.touch(self)
 
     # -------------------------------------------------------------- tartalom
     def refresh(self):
@@ -82,138 +190,185 @@ class Window(Gtk.Widget):
         self._update(force=False)
 
     def _update(self, force):
-        if self._to == 0.0 or self._size is None:
+        if self.to == 0.0:
             return
-        snap = self.board.home()
-        changed = self._guard(lambda: self.view.update(snap, self.board.now()) if snap is not None else None)
-        if changed is None:
+        if self.start is not None and self.busy():
+            self._later = force or bool(self._later)         # mozgás közben minden idő a képkockáké
+        elif not self.sheet.update(force):
             self.board.close_window()
-        elif changed or force:
-            if fit(*self._size, self.view.WIDTH, self.view.height(), self.board.k)[0] != self.place:
-                self.queue_allocate()
-            else:
-                self.repaint()
 
-    def repaint(self):
-        if self.place is not None and self._to == 1.0:
-            self._guard(self._paint)
-
-    def _paint(self):
-        values, shades, layers, blend, content = self.view.paint(self, self.k, self.board.now(), self.image.moving())
-        snap = Gtk.Snapshot()                               # egyszer épül fel: a mozgó réteg képkockái csak újra kiteszik
-        content(snap)
-        node = snap.to_node()
-        self._content = self._content or node               # az első rögtön látszik, a többi a képével együtt
-        first = self.image.texture is self.card.image.texture
-        self._ask = lambda: self.image.request(self.view.scene, self.place[2:], self.k, values, shades, lambda: self._show(node),
-                                               SHARPEN_S if first else blend, layers)
-        if self.e == 1.0:
-            self._request()
-        self.queue_draw()
-
-    def _request(self):
-        """A nagy kép kérése. Kinövés közben még a kártyáé nyúlik: a videokártya addig a mozgásé."""
-        ask, self._ask = self._ask, None
-        if ask is not None:
-            ask()
-
-    def _show(self, node):
-        self._content = node
+    def _write(self):
+        """Az ablak tartalma képként: mozgás közben így nem kell minden képkockához új betűméret."""
+        if self._text is None or not self.written:
+            self._text, self.written = self.board.render(lambda snap: snap.append_node(self.sheet.node), *self.sheet.place[2:]), True
 
     # -------------------------------------------------------------- mozgás
-    def _spot(self):
-        """A kártya mostani helye."""
-        ok, r = self.card.compute_bounds(self)
-        return (r.get_x(), r.get_y(), r.get_width(), r.get_height()) if ok else self.place
-
     def _go(self, to):
-        self._from, self._to, self._t0 = self.e, to, None
-        self._face = self.card.face()
-        self.start = self._spot()
+        ok, r = self.card.compute_bounds(self)   # a kártya mostani helye
+        if ok:
+            self.start = r.get_x(), r.get_y(), r.get_width(), r.get_height()
+        elif self.start is None:
+            self.start = self.sheet.place
+        self._from, self.to, self._t0 = self.e, to, None
+        self._face = self._face or self.board.render(self.card.snapshot_content, *self.start[2:])
+        self._write()
+        if to == 0.0:
+            self.card.image.motion.prime(SEEN)   # mire a kártya képe előtűnik, a csapadéka is a mostani
         self.card.set_opacity(0.0)               # a kártya maga nő meg, a helyén nem marad belőle semmi
-        if not self._tick:
-            self._tick = self.add_tick_callback(self._step)
+        self.board.motion_changed()
+        self.board.frames.add(self._step)
 
-    def _step(self, _widget, clock):
-        now = clock.get_frame_time() / 1e6
-        self._t0 = self._t0 or now
-        p = (now - self._t0) / (OPEN_S if self._to else CLOSE_S)
-        self.e = self._to if p >= 1.0 or not self.board.animated() else lerp(self._from, self._to, ease_out_cubic_bezier(p))
-        self.queue_draw()
-        if self.e != self._to:
+    def _step(self, now):
+        if self._t0 is None:
+            self._t0 = now
+        p = (now - self._t0) / seconds(self._from, self.to)
+        self.e = self.to if p >= 1.0 or not self.board.animated() else lerp(self._from, self.to, ease(p))
+        self.redraw()
+        if self.e != self.to:
+            self._write()                        # épp most lett kész egy új tartalom
             return True
-        self._tick = 0
-        if self._to == 0.0:
+        self._face = self._text = None
+        if self.to == 0.0:
             self._gone()
         else:
-            self._request()
+            self.board.motion_changed()
+            if self._later is not None:
+                self.board.frames.add(self._catch_up)
         return False
 
+    def _catch_up(self, _now):
+        """A mozgás közben jött adat, az érkezés utáni képkockában."""
+        force, self._later = self._later, None
+        if force is not None:
+            self._update(force)
+        return False
+
+    def _tapped(self, outside):
+        """Mozgás közben bármelyik koppintás megfordítja, onnan, ahol tart."""
+        if self.start is None or (self.busy() and self.to == 1.0) or (not self.busy() and outside):
+            self.board.close_window()
+        elif self.busy():
+            self.sheet.guard(lambda: self.sheet.view.open(self._ha()))
+            self._go(1.0)
+
+    def _on_tap(self, _gesture, _n, x, y):
+        px, py, w, h = self.sheet.place or (0, 0, 0, 0)
+        self._tapped(not (px <= x < px + w and py <= y < py + h))
+
     def close(self, animate=True):
-        if self._to == 0.0 and animate:
-            return
-        if self._to == 1.0:
-            self._guard(lambda: self.view.close(self._ha()))
-        self.set_can_target(False)
+        closing = self.to == 0.0
+        if not closing:
+            self.sheet.guard(lambda: self.sheet.view.close(self._ha()))
         if animate and self.start is not None:
-            self._go(0.0)
+            if not closing:
+                self._go(0.0)
         else:
-            self._to = 0.0
+            self.to = self.e = 0.0
             self._gone()
 
     def _gone(self):
-        if self._tick:
-            self.remove_tick_callback(self._tick)
-            self._tick = 0
-        self.image.stop()
+        self.board.frames.drop(self._step)
+        self.board.frames.drop(self._catch_up)
+        self.sheet.window = None
         self.card.set_opacity(1.0)
         self.x.unparent()
         self.board.window_closed()
-
-    def _on_tap(self, _gesture, _n, x, y):
-        px, py, w, h = self.place
-        if not (px <= x < px + w and py <= y < py + h):
-            self.board.close_window()
 
     # -------------------------------------------------------------- GTK
     def do_measure(self, _orientation, _for_size):
         return 0, 0, -1, -1
 
-    def do_size_allocate(self, w, h, _baseline):
-        self._size = w, h
-        place, k = fit(w, h, self.view.WIDTH, self.view.height(), self.board.k)
+    def do_size_allocate(self, _w, _h, _baseline):
+        (x, y, pw, _ph), k = self.sheet.place or (0, 0, 0, 0), self.sheet.k
         side = max(self.x.measure(Gtk.Orientation.HORIZONTAL, -1)[0], round(X_SIZE * k))
-        x, y, pw, _ph = place
         self.x.allocate(side, side, -1, moved(x + pw - side - X_EDGE * k, y + X_EDGE * k))
-        if place != self.place:
-            self.place, self.k = place, k
-            self.repaint()
-            if self.start is None:
-                self._go(1.0)
+        if self.start is None and self.sheet.image.texture is not None:
+            self._go(1.0)
 
     def do_snapshot(self, snap):
+        self.board.sight.got()
         if self.start is None:
             return
-        e = self.e
-        snap.append_color(rgba(*(v / 255 for v in DIM[:3]), DIM[3] * e), rect(0, 0, self.get_width(), self.get_height()))
-        x, y, w, h = (lerp(a, b, e) for a, b in zip(self.start, self.place, strict=True))
-        shape = rounded(x, y, w, h, lerp(RADIUS * self.board.k, RADIUS * self.k, e))
-        snap.append_outset_shadow(shape, rgba(0, 0, 0, 0.6 * e), 0, 16 * self.k, 0, 40 * self.k)
-        snap.push_rounded_clip(shape)
-        self.image.draw(snap, rect(x, y, w, h))
-        if self._face is not None and e < 0.3:
-            self._faded(snap, 1.0 - e / 0.3, x, y, lambda: self._face.snapshot(snap, self.start[2], self.start[3]))
-        if self._content is not None and e > 0.25:
-            self._faded(snap, (e - 0.25) / 0.75, x, y, lambda: snap.append_node(self._content))
-            self._faded(snap, (e - 0.25) / 0.75, x - self.place[0], y - self.place[1], lambda: self.snapshot_child(self.x, snap))
+        size = self.get_width(), self.get_height()
+        snap.append_color(rgba(*(v / 255 for v in DIM[:3]), DIM[3] * self.e), rect(0, 0, *size))
+        paint(snap, self.sheet, self.card.image, self.start, self.e, self._face, self._text, lambda: self.snapshot_child(self.x, snap))
+
+
+def paint(snap, sheet, card, start, e, face=None, text=None, button=lambda: None):
+    """Az ablak `e` állásban. `card`: a kártya képe (Picture); `face`, `text`: a kártya felirata és az ablak tartalma
+    képként (mozgás közben; nyugalomban maga a tartalom rajzolódik)."""
+    place, k = sheet.place, sheet.k
+    p = pose(e, start, place, (card.focus[0] * start[2], card.focus[1] * start[3]), sheet.focus())
+    x, y, w, h = p.rect
+    shadow, (sx, sy, sw, sh) = sheet.board.shadow(*place[2:])      # kész kép: képkockánként elmosva túl drága lenne
+    zx, zy = w / place[2], h / place[3]
+    snap.append_texture(shadow, rect(x + sx * zx, y + sy * zy, sw * zx, sh * zy))
+
+    def pictures():
+        bx, by, s = p.big
+        sheet.image.draw(snap, rect(x + bx, y + by, place[2] * s, place[3] * s))
+        if p.face_alpha > 0.0:
+            fx, fy, s = p.face
+            _faded(snap, p.face_alpha, lambda: card.draw(snap, rect(x + fx, y + fy, start[2] * s, start[3] * s)))
+    clipped(snap, p.rect, lerp(RADIUS * sheet.board.k, RADIUS * k, e), pictures)
+    if p.foot_alpha > 0.0 and face is not None:
+        fx, fy, s = p.foot
+        _faded(snap, p.foot_alpha, lambda: snap.append_texture(face, rect(x + fx, y + fy, start[2] * s, start[3] * s)))
+    if p.text_alpha > 0.0:
+        tx, ty, s = p.text
+        spot = rect(x + tx, y + ty, place[2] * s, place[3] * s)
+
+        def content():
+            if text is not None:
+                snap.append_texture(text, spot)
+                return
+            light = sheet.image.light() if sheet.old_node is not None else 1.0
+            snap.save()
+            snap.transform(moved(x, y))
+            if light < 1.0:
+                _faded(snap, 1.0 - light, lambda: snap.append_node(sheet.old_node))
+                _faded(snap, light, lambda: snap.append_node(sheet.node))
+            else:
+                sheet.old_node = None
+                snap.append_node(sheet.node)
+            snap.restore()
+
+        def cross():
+            snap.save()
+            snap.transform(moved(x + tx, y + ty, s))
+            snap.transform(moved(-place[0], -place[1]))
+            button()
+            snap.restore()
+        _faded(snap, p.text_alpha, content)
+        _faded(snap, p.text_alpha, cross)
+
+
+def clipped(snap, shape, radius, draw):
+    """A `draw` lekerekített sarkokkal, három sávban: a nagy középsőnek elég az egyenes kivágás, az a videokártyának
+    harmadannyi munka. A sávok egész képponton érnek össze, így nincs köztük varrat."""
+    x, y, w, h = shape
+    top, low = math.ceil(y + radius), math.floor(y + h - radius)
+    if low <= top:
+        bands = ((y, y + h, (radius, radius)),)
+    else:
+        bands = ((y, top, (radius, 0)), (top, low, (0, 0)), (low, y + h, (0, radius)))
+    for start, end, (above, below) in bands:
+        band = rect(x, start, w, end - start)
+        if above or below:
+            a, b, clip = Graphene.Size(), Graphene.Size(), Gsk.RoundedRect()
+            a.init(above, above)
+            b.init(below, below)
+            clip.init(band, a, a, b, b)
+            snap.push_rounded_clip(clip)
+        else:
+            snap.push_clip(band)
+        draw()
         snap.pop()
 
-    def _faded(self, snap, alpha, x, y, draw):
-        if alpha < 1.0:
-            snap.push_opacity(alpha)
-        snap.save()
-        snap.transform(moved(x, y))
-        draw()
-        snap.restore()
-        if alpha < 1.0:
-            snap.pop()
+
+def _faded(snap, alpha, draw):
+    if alpha < 1.0:
+        snap.push_opacity(alpha)
+    draw()
+    if alpha < 1.0:
+        snap.pop()

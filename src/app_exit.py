@@ -407,6 +407,9 @@ class AppExitCover:
                 on_committed(gen)
             return gen
 
+        board = getattr(self.app, "home_board", None)
+        if board is not None:                   # a takarás alól már élő, friss Kezdőlap jöjjön elő
+            board.about_to_show()
         self.set_theme(self.app.current_ds_theme())
         self.set_animations(bool((self.app.settings_dict().get("display") or {}).get("animations", True)))
         dock_px = pth_ds.dp(pth_design.SIZE["wb_height"])

@@ -28,6 +28,7 @@ EDGE = 50                        # a görbe és a napok margója
 LEAST_SPAN = 3.0                 # ennél kisebb hőingás nem tölti ki a görbe magasságát (fok)
 FPS = 15                         # a nagy képen a csapadék ritkábban lép, így sem kerül többe
 WAIT_S = 6.0                     # ennyi ideig várunk az előrejelzésre, utána a helye is eltűnik
+KEEP_S = 3600.0                  # amíg az új úton van, az ennél frissebb legutóbbi előrejelzés látszik
 
 
 def whole(v, unit=""):
@@ -53,14 +54,16 @@ class View:
         self.v = None                            # ha_weather.view()
         self.hourly = self.daily = ()            # görbe: [(felirat, fok)]; napok: [(név, fokok, felirat)]; None: úton van
         self.today = self.foot = ""
-        self._since = time.monotonic()
+        self._since = None                       # mióta várunk az előrejelzésre; None: még nincs nyitva
         self._timer = 0
         self._sky = None
+        self._kept = {}                          # a legutóbbi előrejelzések: fajta → (mikor, adat)
 
     def height(self):
         return HEIGHT - PART * (self.hourly == ()) - PART * (self.daily == ())
 
     def open(self, ha):
+        self._since = time.monotonic()
         ha.watch_forecast(True)
         self._timer = GLib.timeout_add(int(WAIT_S * 1000) + 50, self._late)
 
@@ -74,6 +77,7 @@ class View:
         if self._timer:
             GLib.source_remove(self._timer)
             self._timer = 0
+        self._since = None
         if ha is not None:
             ha.watch_forecast(False)
 
@@ -85,11 +89,18 @@ class View:
         before = self.v, self.hourly, self.daily, self.today, self.foot
         a, unit, got = v["attrs"], v["unit"], snap["weather"]["forecast"]
         own = a.get("temperature_unit") or unit
-        waiting = time.monotonic() - self._since < WAIT_S
+        waiting = self._since is None or time.monotonic() - self._since < WAIT_S
 
         def part(name):
             """None: még úton van."""
-            return () if name not in v["kinds"] else got.get(name) or (None if waiting and got.get(name) is None else ())
+            if name not in v["kinds"]:
+                return ()
+            if got.get(name):
+                self._kept[name] = time.monotonic(), got[name]
+            elif got.get(name) is None and waiting:
+                at, kept = self._kept.get(name, (0.0, None))
+                return kept if kept and time.monotonic() - at < KEEP_S else None
+            return got.get(name) or ()
         hourly, daily = part("hourly"), part("daily")
         by_day = weather.days(daily, own, unit)
         self.hourly = None if hourly is None else tuple(weather.hours(hourly, now, v["temp"], own, unit))
