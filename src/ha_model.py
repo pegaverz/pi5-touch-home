@@ -6,6 +6,9 @@ látsszon, eszközönként összefogja, szobákba rendezi és elnevezi; a live()
 értékeit adja; a favorites() a kedvenceket, a summary() a ház összegzését számolja; a plan() egy
 kattintásból Home Assistant szolgáltatáshívást és a várt új állapotot készít.
 
+Csoport: olyan lámpa, kapcsoló, redőny vagy ventilátor, amely a tagjait felsorolja. Mindig a végső tagjai
+számítanak (a csoportban lévő csoport kibomlik). Semmi nem dönthet név, gyártó vagy nyelv alapján.
+
 Egy kizárt szoba eszközei nem látszanak és nem számítanak; csak a csillagozott marad meg, és a
 víz-, füst- és gázriasztás jelez onnan is.
 
@@ -15,6 +18,7 @@ from datetime import datetime
 
 OTHER = ""                       # szoba nélküli eszközök
 OTHER_NAME = "Egyéb"
+FAVORITES = "*"                  # a Kedvencek kulcsa a lapok közt (a szobák azonosítója más alakú)
 MAX_FAVORITES = 12
 
 # Egy eszközön belül ez a sorrend dönti el, melyik entitás a csempe (a többi a csempe része)
@@ -26,6 +30,8 @@ EXTRA_DOMAINS = frozenset({
     "automation", "script", "scene", "input_boolean", "lock", "media_player", "siren", "valve",
     "water_heater", "lawn_mower", "remote", "button", "input_button"})
 PRESS_DOMAINS = frozenset({"scene", "script", "button", "input_button"})
+GROUP_DOMAINS = frozenset({"light", "switch", "cover", "fan"})
+GROUP_ATTRS = ("entity_id", "group_entities")      # itt sorolja fel egy csoport a tagjait
 GATE_CLASSES = frozenset({"garage", "gate", "door"})       # kapu: mint a zár, alapból rejtett
 OPENING_CLASSES = {"door": "door", "garage_door": "door", "opening": "door", "window": "window"}
 ALARM_CLASSES = {"moisture": "water", "smoke": "smoke", "gas": "gas", "carbon_monoxide": "gas"}
@@ -95,14 +101,14 @@ class Entity:
 class Tile:
     """Egy csempe felépítése; a pillanatnyi értékeket a live() adja."""
     __slots__ = ("key", "main", "kind", "area", "name", "short", "place", "default", "chosen", "visible",
-                 "duplicate", "part", "extras", "openings", "alarms", "readings", "order")
+                 "members", "part", "extras", "openings", "alarms", "readings", "order")
 
     def __init__(self, main, kind, default=True):
         self.key, self.main, self.kind, self.default = main.key, main, kind, default
         self.area = self.name = self.short = ""
         self.place = ""                  # a szoba neve, ha a teljes névben még nincs benne
         self.chosen = self.visible = default      # az eszköz saját beállítása | tényleg látszik-e
-        self.duplicate = False           # csoport, amelynek a tagjai maguk is látszanak
+        self.members = []                # csoportnál a végső tagok: [(Entity, csempéje vagy None, név)]
         self.part = False                # lámpa, amely egy más célú gép része
         self.extras = []                 # ugyanazon eszköz további kapcsolható entitásai
         self.openings, self.alarms = [], []
@@ -114,21 +120,30 @@ class Tile:
         return self.main.domain in SHOWN_DOMAINS or self.main.domain in EXTRA_DOMAINS
 
     @property
+    def sort(self):
+        """A fajták sorrendje egy szobán belül: csoport, lámpa, konnektor és kapcsoló, a többi, érzékelő."""
+        d = self.main.domain
+        kind = 0 if self.members else 1 if d == "light" else 2 if d == "switch" else 3 if self.controllable else 4
+        return kind, self.order, self.main.id
+
+    @property
     def full(self):
         """A név szobán kívül: „Konyha · Lámpa”."""
         return f"{self.place} · {self.name}" if self.place else self.name
 
     def entity_ids(self):
         return [self.main.id, *(e.id for e in self.extras), *(e.id for e in self.openings),
-                *(e.id for e in self.alarms), *self.readings.values()]
+                *(e.id for e in self.alarms), *self.readings.values(), *(e.id for e, _t, _n in self.members)]
 
 
 class Layout:
-    def __init__(self, tiles, rooms, by_entity, room_sensors):
+    def __init__(self, tiles, rooms, by_entity, room_sensors, groups=None):
         self.tiles = tiles                  # kulcs → Tile, megjelenítési sorrendben
         self.rooms = rooms                  # [(szoba-azonosító, név)], a HA sorrendjében
         self.by_entity = by_entity          # entity_id → csempekulcsok (az élő frissítéshez)
         self.room_sensors = room_sensors    # szoba-azonosító → a HA-ban megadott hőmérő
+        self.groups = groups or {}          # csoport entity_id-ja → végső tagjai (Entity)
+        self.home = {e.id: t for t in tiles.values() for e in (t.main, *t.extras)}
 
     def visible(self):
         return [t for t in self.tiles.values() if t.visible]
@@ -162,17 +177,57 @@ def _shown_control(e):
 
 
 def _group_members(st):
-    m = attrs_of(st).get("entity_id")
-    return [x for x in m if isinstance(x, str)] if isinstance(m, (list, tuple)) else []
+    """A csoport közvetlen tagjai; üres, ha nem csoport."""
+    a = attrs_of(st)
+    for name in GROUP_ATTRS:
+        if isinstance(a.get(name), (list, tuple)):
+            return [x for x in a[name] if isinstance(x, str)]
+    return []
 
 
-def _is_duplicate_group(e, st, ents):
-    """Csoport, amelynek minden tagja maga is látszik. Ha a gazda a HA-ban elrejtette a
-    tagokat, a csoport a lámpa: olyankor az marad."""
-    members = _group_members(st)
-    if not members:
-        return bool(attrs_of(st).get("is_hue_group"))
-    return all(m in ents and ents[m].plain for m in members)
+def _switched(eid):
+    return domain_of(eid) in (SHOWN_DOMAINS | EXTRA_DOMAINS) - PRESS_DOMAINS
+
+
+def leaves(eid, states):
+    """A csoport végső tagjai, mind egyszer; a körbeérő hivatkozás nem számít tagnak."""
+    out, seen, todo = [], {eid}, _group_members(states.get(eid))[::-1]
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        inner = _group_members(states.get(x))
+        if inner:
+            todo += inner[::-1]
+        elif _switched(x):
+            out.append(x)
+    return out
+
+
+def _find_groups(order, states, ents, area_of):
+    """({csoport: végső tagok}, az alapból rejtett csoportok). Alapból az látszik, amelynek legalább két
+    tagja van, és van szobája: a HA-ban kapott, vagy a tagoké közös. Ha a gazda a HA-ban elrejtett
+    valamelyik tagot, a csoport a lámpa: olyankor is látszik. Az érzékelők csoportja csak ismétlés."""
+    groups, hidden = {}, set()
+    for e in order:
+        direct = _group_members(states[e.id])
+        if not direct:
+            continue
+        if e.domain not in GROUP_DOMAINS or not any(_switched(m) for m in direct):
+            if all(m in ents and ents[m].plain for m in direct):
+                hidden.add(e.id)
+            continue
+        groups[e.id] = found = [ents[m] for m in leaves(e.id, states) if m in ents]
+        roomy = area_of(e) != OTHER or _common_area(found, area_of) != OTHER
+        if not (len(found) > 1 and roomy) and all(m.plain for m in found):
+            hidden.add(e.id)
+    return groups, hidden
+
+
+def _common_area(members, area_of):
+    areas = {area_of(m) for m in members}
+    return areas.pop() if len(areas) == 1 else OTHER
 
 
 def _machines(entities, classes):
@@ -276,6 +331,12 @@ def short_name(name, room):
     return name
 
 
+def place_before(name, room):
+    """A szoba, amit a név elé írunk; üres, ha a kettő egymást ismételné."""
+    n, r = name.strip().casefold(), room.strip().casefold()
+    return "" if r in n or (n and r.startswith(n)) else room
+
+
 def _name_tiles(tiles, rooms):
     """Rövid nevek; két azonos név egy szobában nem keletkezhet."""
     names = dict(rooms)
@@ -311,17 +372,21 @@ def build(areas, devices, entities, states, prefs, classes=None):
             continue
         ents[eid] = Entity(eid, st, reg, dev, rank.get(eid, len(rank)))
     order = sorted(ents.values(), key=lambda e: (e.order, e.id))
-    dup = {e.id for e in order if _is_duplicate_group(e, states[e.id], ents)}
-
-    groups = {}
-    for e in order:
-        groups.setdefault(e.device.get("id") or e.id, []).append(e)
     rooms = [(a["area_id"], str(a.get("name") or a["area_id"])) for a in areas if a.get("area_id")]
-    known, names = {a for a, _n in rooms}, dict(rooms)
+    names = dict(rooms)
+
+    def area_of(e):
+        area = e.reg.get("area_id") or e.device.get("area_id")
+        return area if area in names else OTHER
+    groups, dup = _find_groups(order, states, ents, area_of)
+
+    by_device = {}
+    for e in order:
+        by_device.setdefault(e.device.get("id") or e.id, []).append(e)
     machines = _machines(entities, {**{e.id: e.cls for e in order}, **(classes or {})})
 
     tiles, used = [], set()
-    for group in groups.values():
+    for group in by_device.values():
         made = _device_tiles(group, dup)
         for t in made:
             t.name = _tile_name(t, len(made) == 1)
@@ -333,11 +398,12 @@ def build(areas, devices, entities, states, prefs, classes=None):
         if e.domain == "button" and not e.plain:      # „Újraindítás”, „Azonosítás”
             continue
         t = Tile(e, _kind(e), default=False)
-        t.name, t.duplicate = e.friendly, e.id in dup
+        t.name = e.friendly
         tiles.append(t)
     for t in tiles:
-        area = t.main.reg.get("area_id") or t.main.device.get("area_id")
-        t.area = area if area in known else OTHER
+        t.area = area_of(t.main)
+        if t.area == OTHER and t.main.id in groups:
+            t.area = _common_area(groups[t.main.id], area_of)
         t.chosen = (t.key not in prefs.hidden) if t.default else (t.key in prefs.shown)
         t.visible = t.chosen and (t.area not in prefs.rooms_off or t.key in prefs.starred)
         t.part = t.main.domain == "light" and t.main.device.get("id") in machines
@@ -346,8 +412,12 @@ def build(areas, devices, entities, states, prefs, classes=None):
     _name_tiles([t for t in tiles if t.default or t.chosen], rooms)
     for t in tiles:
         t.short = t.short or t.name
-        room = names.get(t.area, "")
-        t.place = "" if room.casefold() in t.name.casefold() else room
+        t.place = place_before(t.name, names.get(t.area, ""))
+
+    home = {e.id: t for t in tiles for e in (t.main, *t.extras)}
+    for t in tiles:
+        t.members = [(e, home.get(e.id), _member_name(t, e, home.get(e.id), names.get(t.area, "")))
+                     for e in groups.get(t.main.id, ())]
 
     by_entity = {}
     for t in tiles:
@@ -356,7 +426,35 @@ def build(areas, devices, entities, states, prefs, classes=None):
                 by_entity.setdefault(eid, []).append(t.key)
     sensors = {a["area_id"]: a["temperature_entity_id"] for a in areas
                if a.get("area_id") and a.get("temperature_entity_id")}
-    return Layout({t.key: t for t in tiles}, rooms, by_entity, sensors)
+    return Layout({t.key: t for t in tiles}, rooms, by_entity, sensors, groups)
+
+
+def _member_name(group, e, own, room):
+    """Egy tag neve a csoport részletablakában: a csoport szobájában a rövid, máshol a szobával együtt."""
+    if own is None:
+        return e.friendly
+    named = own.default or own.chosen
+    name = own.full if own.area != group.area else own.short if named else short_name(own.name, room)
+    return name if own.main.id == e.id else f"{name} · {short_name(e.friendly, own.name)}"
+
+
+def _place(layout, here):
+    """Lap-sorrend: a kijelző szobája, utána a HA szobasorrendje, végül ami nincs szobában."""
+    rooms = [a for a, _n in layout.rooms]
+    if here in rooms:
+        rooms = [here, *(a for a in rooms if a != here)]
+    return {a: i for i, a in enumerate([*rooms, OTHER])}
+
+
+def arranged(layout, keys, here="", own=None):
+    """A csempék sorrendje egy lapon. `here`: a kijelző szobája; `own`: a felhasználó saját sorrendje,
+    amelynek a végére kerül, ami abban még nincs benne."""
+    place = _place(layout, here)
+    rows = sorted(keys, key=lambda k: (place[layout.tiles[k].area], layout.tiles[k].sort))
+    if not own:
+        return rows
+    at = {k: i for i, k in enumerate(own)}
+    return sorted(rows, key=lambda k: at.get(k, len(at)))
 
 
 # ------------------------------------------------------------------ élő értékek
@@ -450,9 +548,20 @@ def abilities(domain, st):
     return {}
 
 
-def live(t, get, confirm=False):
+def _live_members(t, get, asks):
+    out = []
+    for e, own, name in t.members:
+        state = (get(e.id) or {}).get("state")
+        out.append({"entity_id": e.id, "name": name, "kind": _kind(e), "state": state,
+                    "available": state not in ("unavailable", None), "on": is_on(e.domain, state),
+                    "confirm": own is not None and own.key in asks})
+    return out
+
+
+def live(t, get, confirm=False, asks=()):
     """Egy látható csempe pillanatnyi értékei. `get(entity_id)` az állapotot adja (a még meg
-    nem erősített helyi kapcsolást is beleértve); `confirm`: a gazda megerősítést kért hozzá."""
+    nem erősített helyi kapcsolást is beleértve); `confirm`: a gazda megerősítést kért hozzá;
+    `asks`: minden ilyen csempe kulcsa. Egy csoport akkor van bekapcsolva, ha bármelyik tagja."""
     st = get(t.main.id) or {}
     state, a = st.get("state"), attrs_of(st)
     out = {
@@ -466,8 +575,11 @@ def live(t, get, confirm=False):
         "extras": [{"entity_id": e.id, "name": short_name(e.friendly, t.name),
                     "available": (get(e.id) or {}).get("state") not in ("unavailable", None),
                     "on": is_on(e.domain, (get(e.id) or {}).get("state"))} for e in t.extras],
+        "members": _live_members(t, get, asks),
         **abilities(t.main.domain, st),
     }
+    if any(m["on"] is not None for m in out["members"]):
+        out["on"] = any(m["on"] for m in out["members"])
     for role, eid in t.readings.items():
         s = get(eid) or {}
         out[role] = number(s.get("state"))
@@ -493,20 +605,34 @@ def room_temperature(layout, area, get):
     return None
 
 
-def lit_lights(layout, get):
-    """Az égő, látható lámpák: [(csempe, entity_id)]."""
-    return [(t, e.id) for t in layout.visible() if not t.duplicate for e in (t.main, *t.extras)
-            if e.domain == "light" and (get(e.id) or {}).get("state") == "on"]
+def lit_lights(layout, get, prefs):
+    """Az égő lámpák, mind egyszer: {entity_id: (csempe, szoba, megerősítést kér-e)}. Egy csoport helyett
+    a tagjai számítanak, akkor is, ha azok maguk nem látszanak; a kizárt szobák lámpái nem."""
+    out, vis = {}, layout.visible()
+    areas = {t.area for t in vis}
+    for t in vis:
+        for e in (t.main, *t.extras):
+            for m in (layout.groups.get(e.id) or [e]) if e.domain == "light" else ():
+                if m.domain != "light" or (get(m.id) or {}).get("state") != "on":
+                    continue
+                own = layout.home.get(m.id) or t
+                if own.visible:
+                    out[m.id] = (own, own.area, own.key in prefs.confirm)
+                elif own.area not in prefs.rooms_off:
+                    asks = own.key in prefs.confirm or t.key in prefs.confirm
+                    area = own.area if own.area in areas else t.area
+                    out[m.id] = (own, area, asks and out.get(m.id, (0, 0, True))[2])
+    return out
 
 
 def summary(layout, get, prefs):
     """Hány lámpa ég (összesen és szobánként), ebből hányat visz a közös lekapcsolás, mi van nyitva,
     van-e riasztás. Az elrejtett eszközök nem számítanak, a kizárt szobákból csak a riasztás."""
-    lit, vis = lit_lights(layout, get), layout.visible()
-    out = {"lights_on": len(lit), "lights_off": sum(1 for t, _e in lit if t.key not in prefs.confirm),
+    lit, vis = lit_lights(layout, get, prefs).values(), layout.visible()
+    out = {"lights_on": len(lit), "lights_off": sum(1 for _t, _a, asks in lit if not asks),
            "rooms": {}, "open": [], "alarms": [], "openings_total": sum(len(t.openings) for t in vis)}
-    for t, _e in lit:
-        out["rooms"][t.area] = out["rooms"].get(t.area, 0) + 1
+    for _t, area, _asks in lit:
+        out["rooms"][area] = out["rooms"].get(area, 0) + 1
     for field, tiles, slot, classes in (("open", vis, "openings", OPENING_CLASSES),
                                         ("alarms", layout.alarming(), "alarms", ALARM_CLASSES)):
         for t in tiles:
@@ -527,26 +653,46 @@ def outage(st, now):
         return float("inf")
 
 
-def favorites(layout, prefs, suggested, now, get):
-    """A Kedvencek: csillagozottak, a HA javaslata, a Pi-n legtöbbet használtak, lámpák, a többi
-    kapcsolható. A kivett eszköz nem jön vissza magától, és magától nem kerül be más gép lámpája, sem
-    elérhetetlen eszköz; ami már bent van, azt az átmeneti kiesés (OUTAGE_S) nem viszi el."""
+def _covering(vis, starred, auto):
+    """Végső tag → a Kedvencekben őt helyettesítő csoport. Az egymást átfedők közül a bővebb marad."""
+    cover = {}
+    for t in sorted((vis[k] for k in [*starred, *auto] if vis[k].members), key=lambda t: -len(t.members)):
+        ids = [e.id for e, _t, _n in t.members]
+        if t.key in starred or not any(i in cover for i in ids):
+            for i in ids:
+                cover.setdefault(i, t.key)
+    return cover
+
+
+def favorites(layout, prefs, suggested, now, get, fresh=False):
+    """A Kedvencekbe magától bekerülők (a csillagozottakon kívül), a kiválasztás sorrendjében.
+
+    Ami már bent van, az marad, akkor is, ha épp nem érhető el; az üres helyekre a HA javaslata, a Pi-n
+    használtak, a lámpák, végül a többi kapcsolható kerül. `fresh`: teljes újraválogatás. Magától nem kerül
+    be a kivett eszköz, más gép lámpája, elérhetetlen eszköz, és a tagjai helyett a csoport kerül be."""
     vis = {t.key: t for t in layout.visible()}
+    starred, old = [k for k in prefs.starred if k in vis], set(prefs.favorites)
 
     def fits(t):
         out = outage(get(t.main.id), now)
         return (t.controllable and t.key not in prefs.removed and not t.part and t.area not in prefs.rooms_off
-                and (not out or (out < OUTAGE_S and t.key in prefs.favorites)))
-    auto = [t.key for t in vis.values() if fits(t)]
-    allowed = set(auto)
+                and (not out or (t.key in old and (not fresh or out < OUTAGE_S))))
+    auto = [t.key for t in vis.values() if t.key not in starred and fits(t)]
+    cover, allowed = _covering(vis, starred, auto), set(auto)
+
+    def stand(key):
+        ids = [e.id for e, _t, _n in vis[key].members] or [vis[key].main.id]
+        return key if key in cover.values() else next((cover[i] for i in ids if i in cover), key)
+    rows = [] if fresh else [stand(k) if k in vis else k for k in prefs.favorites if k not in prefs.removed]
+    rows = [k for k in dict.fromkeys(rows) if k in allowed or k not in vis]      # a most hiányzó helye megmarad
+    room = MAX_FAVORITES - len(starred) - sum(1 for k in rows if k in vis)
     main = {t.main.id: t.key for t in vis.values()}
     used = sorted((k for k in auto if prefs.use_score(k, now) > 0.05),
                   key=lambda k: -prefs.use_score(k, now))
-    rows = [k for k in prefs.starred if k in vis]
-    rows += [main[e] for e in suggested if main.get(e) in allowed]
-    rows += used
-    rows += [k for k in auto if vis[k].main.domain == "light"] + auto
-    return list(dict.fromkeys(rows))[:MAX_FAVORITES]
+    more = [main[e] for e in suggested if e in main] + used
+    more += [k for k in auto if vis[k].main.domain == "light"] + auto
+    more = [k for k in dict.fromkeys(stand(k) for k in more) if k in allowed and k not in rows]
+    return rows + more[:max(0, room)]
 
 
 # ------------------------------------------------------------------ kapcsolás
@@ -576,7 +722,6 @@ class Expect:
             if real is None or abs(real - v) > self.tol:
                 return False
         return True
-
 
     def under_way(self, st):
         """Még nem ért oda, de elindult (redőny, amely nem jelzi, hogy mozog)."""

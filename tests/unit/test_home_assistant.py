@@ -145,8 +145,8 @@ class Filter(unittest.TestCase):
 
     def test_four_hundred_entities_become_a_short_list(self):
         self.assertEqual(len(self.house.states), 400)
-        self.assertEqual(len(self.names), 53)
-        self.assertEqual(len(set(self.names)), 53)
+        self.assertEqual(len(self.names), 54)
+        self.assertEqual(len(set(self.names)), 54)
 
     def test_one_device_is_one_tile(self):
         t = by_name(self.lay, "Hőmérő nappali")
@@ -176,13 +176,9 @@ class Filter(unittest.TestCase):
     def test_hidden_but_switchable_are_listed(self):
         rest = {t.main.id for t in self.lay.tiles.values() if not t.default}
         self.assertLessEqual({"lock.bejarat", "media_player.hangszoro_0", "automation.auto_0",
-                              "cover.garazskapu", "switch.dugalj_0_led", "light.osszes_lampa"}, rest)
+                              "cover.garazskapu", "switch.dugalj_0_led"}, rest)
         self.assertNotIn("switch.letiltott", rest)
         self.assertNotIn("button.dugalj_0_restart", rest)
-
-    def test_group_shows_only_when_its_members_are_hidden(self):
-        self.assertIn("Előszoba csillár", self.names)
-        self.assertNotIn("Összes lámpa", self.names)
 
     def test_rooms(self):
         rooms = list(dict.fromkeys(t.area for t in self.lay.visible()))
@@ -252,8 +248,8 @@ class Favorites(unittest.TestCase):
         self.lay = layout(self.house, self.prefs)
 
     def names(self, suggested=()):
-        return [self.lay.tiles[k].name for k in model.favorites(
-            self.lay, self.prefs, suggested, 1000.0, self.house.states.get)]
+        return [self.lay.tiles[k].name for k in [*self.prefs.starred, *model.favorites(
+            self.lay, self.prefs, suggested, 1000.0, self.house.states.get)]]
 
     def key(self, name):
         return by_name(self.lay, name).key
@@ -264,7 +260,7 @@ class Favorites(unittest.TestCase):
         self.prefs.note_use(self.key("Tévé"), 1000.0)
         self.prefs.note_use(self.key("Tévé"), 1000.0)
         got = self.names(["switch.dugalj_2", "media_player.hangszoro_0", "nincs.ilyen"])
-        self.assertEqual(got[:5], ["Porszívó", "Kávéfőző", "Tévé", "Hűtő", "Nappali állólámpa"])
+        self.assertEqual(got[:5], ["Porszívó", "Kávéfőző", "Tévé", "Hűtő", "Összes lámpa"])
         self.assertEqual(len(got), 12)
 
     def test_removed_does_not_come_back(self):
@@ -385,16 +381,16 @@ class Live(unittest.TestCase):
 
     def test_sync_and_favorites(self):
         self.connect()
-        self.assertEqual(self.snap["counts"], {"rooms": 7, "devices": 53})
+        self.assertEqual(self.snap["counts"], {"rooms": 7, "devices": 54})
         self.assertEqual(self.snap["summary"]["lights_on"], 3)
-        self.assertEqual(self.snap["tiles"][self.snap["favorites"][0]]["name"], "Kávéfőző")
+        self.assertIn("Kávéfőző", [self.snap["tiles"][k]["name"] for k in self.snap["favorites"]])
         self.assertEqual(len(self.snap["favorites"]), 12)
         self.assertFalse(self.snap["stale"])
 
     def test_without_suggestions_too(self):
         self.srv.suggestions = None
         self.connect()
-        self.assertEqual(self.snap["tiles"][self.snap["favorites"][0]]["name"], "Nappali állólámpa")
+        self.assertEqual(self.snap["tiles"][self.snap["favorites"][0]]["name"], "Összes lámpa")
 
     def test_wrong_key_is_tried_once(self):
         self.ha.set_token(fake.make_token("rossz"))
@@ -433,7 +429,7 @@ class Live(unittest.TestCase):
         self.ha.set_favorite(key, True)
         self.srv.rename("light.lampa_2", "Sarokfény")
         self.assertTrue(wait_for(lambda: self.tile("light.lampa_2")["name"] == "Sarokfény"))
-        self.assertEqual(self.snap["favorites"][0], key)
+        self.assertIn(key, self.snap["favorites"])
         self.srv.remove("light.lampa_2")
         self.assertTrue(wait_for(lambda: self.tile("light.lampa_2") is None))
         self.assertNotIn(key, self.snap["favorites"])
@@ -483,7 +479,7 @@ class Live(unittest.TestCase):
         self.connect()
         self.srv.down()
         self.assertTrue(wait_for(lambda: self.snap["status"] == "disconnected" and self.snap["stale"]))
-        self.assertEqual(self.snap["counts"]["devices"], 53)
+        self.assertEqual(self.snap["counts"]["devices"], 54)
         self.ha.act(self.tile("light.lampa_1")["key"], "toggle")
         self.assertTrue(wait_for(lambda: self.failures() == ["offline"]))
         self.srv.house.states["light.lampa_1"]["state"] = "on"
@@ -519,7 +515,7 @@ class Live(unittest.TestCase):
         self.ha.set_visible(lamp, False)
         self.ha.set_visible(lock, True)
         self.assertTrue(wait_for(lambda: self.tile("light.lampa_0") is None and self.tile("lock.bejarat")))
-        self.assertEqual(self.snap["summary"]["lights_on"], 2)
+        self.assertEqual(self.snap["summary"]["lights_on"], 3)       # a látható csoportján át számít
         fav = self.snap["favorites"]
         self.ha.set_favorite(fav[1], False)
         self.assertTrue(wait_for(lambda: fav[1] not in self.snap["favorites"]))

@@ -4,6 +4,7 @@
   ha           – cím, kulcs (beillesztés a vágólapról / törlés), állapotsor
   ha_eszkozok  – szobánként az eszközök: csillag (Kedvencek) és látszik / nem látszik; a szoba címsorában
                  az egész szoba kapcsolója; a végén az alapból rejtett, de kapcsolható eszközök
+  ha_szoba     – a kijelző szobája: a Kedvencek alapsorrendjében elöl áll
 
 A kulcs képernyőre, naplóba, állapotsorba nem kerül. A lista Gtk.ListView: csak a látható sorok
 készülnek el, így több száz eszköznél is azonnal nyílik.
@@ -31,7 +32,8 @@ REASONS = {
     "closed": "Megszakadt a kapcsolat, újracsatlakozás…",
     "auth": "Rossz kulcs: a Home Assistant nem fogadta el",
 }
-SUBPAGES = ("ha", "ha_eszkozok")
+SUBPAGES = ("ha", "ha_eszkozok", "ha_szoba")
+NO_ROOM = "Nincs megadva"
 
 
 def status_text(snap, has_token):
@@ -126,6 +128,7 @@ class HomeAssistantPages:
                               value="…", on_tap=lambda: self.f.push("ha"))
         cat.nav.add("ha", self._build_main())
         cat.nav.add("ha_eszkozok", self._build_devices())
+        cat.nav.add("ha_szoba", self._build_rooms())
 
     # ------------------------------------------------------------------ közös
     def _ha(self):
@@ -166,6 +169,8 @@ class HomeAssistantPages:
             self._refresh_main()
         elif cur == "ha_eszkozok":
             self._refresh_devices()
+        elif cur == "ha_szoba":
+            self._refresh_rooms()
 
     def refresh_row(self):
         snap = self._snap()
@@ -191,6 +196,9 @@ class HomeAssistantPages:
             self._refresh_devices()
             if self._order:
                 self.view.scroll_to(0, Gtk.ListScrollFlags.NONE, None)
+        elif sub == "ha_szoba":
+            self._refresh_rooms()
+            self.room_page.scroll_top()
 
     def on_leave(self, sub):
         if sub == "ha":
@@ -228,6 +236,9 @@ class HomeAssistantPages:
         self.dev_row = ds.nav_row("Eszközök", "Kedvencek, és hogy mi látsszon", value="",
                                   on_tap=lambda: self.f.push("ha_eszkozok"))
         plate.append(self.dev_row.widget)
+        self.here_row = ds.nav_row("A kijelző szobája", "Ennek az eszközei állnak elöl a Kedvencekben", value="",
+                                   on_tap=lambda: self.f.push("ha_szoba"))
+        plate.append(self.here_row.widget)
         return page.widget
 
     def _refresh_main(self):
@@ -239,6 +250,9 @@ class HomeAssistantPages:
         n = len(snap.get("tiles") or ())
         self.dev_row.set_value(f"{n} látszik" if n else "")
         self.dev_row.widget.set_sensitive(bool((snap.get("catalog") or {}).get("rooms")))
+        areas = self._areas(snap)
+        self.here_row.set_value(areas.get(snap.get("here"), NO_ROOM))
+        self.here_row.widget.set_sensitive(bool(areas))
 
     def _set_busy(self, on, text=None):
         self._busy = on
@@ -328,6 +342,40 @@ class HomeAssistantPages:
         clip.set_content(Gdk.ContentProvider.new_for_value(GObject.Value(GObject.TYPE_STRING, "")))
         clip.set_content(None)
 
+    # ------------------------------------------------------------------ a kijelző szobája
+    @staticmethod
+    def _areas(snap):
+        """A Home Assistant szobái: azonosító → név."""
+        return dict((snap.get("catalog") or {}).get("areas") or ())
+
+    def _build_rooms(self):
+        self.room_page = ds.Page("A kijelző szobája")
+        self._room_rows, self._room_list = {}, None
+        return self.room_page.widget
+
+    def _refresh_rooms(self):
+        snap = self._snap()
+        areas = self._areas(snap)
+        rows = [("", NO_ROOM), *areas.items()]
+        if rows != self._room_list:
+            self._room_list = rows
+            self.room_page.clear()
+            plate = self.room_page.section()
+            self._room_rows = {a: ds.RadioRow(name, on_tap=lambda a=a: self._pick_here(a)) for a, name in rows}
+            for r in self._room_rows.values():
+                plate.append(r.widget)
+            self.room_page.note("A Kedvencek alapsorrendjében ez a szoba kerül előre. Amit az Otthon ablakban a "
+                                "Rendezés gombbal átraktál, az marad.")
+        self._show_here(snap.get("here") if snap.get("here") in areas else "")
+
+    def _show_here(self, area):
+        for a, r in self._room_rows.items():
+            r.set_selected(a == area)
+
+    def _pick_here(self, area):
+        self._show_here(area)
+        self._ha().set_here(area)
+
     # ------------------------------------------------------------------ eszközök
     def _build_devices(self):
         page = self.dev_page = ds.Page("Eszközök")
@@ -373,6 +421,8 @@ class HomeAssistantPages:
             items[order[-1]] = {"key": order[-1], "name": title, "first": n == 0, "area": area, "off": off}
             for i, it in enumerate(rows):
                 kind = ha_model.KIND_NAMES.get(it["kind"], "")
+                if it["members"]:
+                    kind += f", {it['members']} tagú csoport"
                 order.append(it["key"])
                 items[it["key"]] = {
                     **it, "favorite": it["key"] in fav, "first": i == 0, "last": i == len(rows) - 1,

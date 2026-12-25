@@ -3,8 +3,9 @@
 
   ha-token.json    – a kulcs, 0600 joggal. Külön fájl: a közös settings.json-ba, naplóba,
                      parancssorba nem kerülhet.
-  ha-devices.json  – csillagok, elrejtések, kizárt szobák, megerősítések, a Pi-n való használat, a nap kedvencei. Csak helyi,
-                     a Home Assistantba semmi nem íródik.
+  ha-devices.json  – csillagok, elrejtések, kizárt szobák, megerősítések, a Pi-n való használat, a magától
+                     bekerült kedvencek, a kijelző szobája és a saját sorrendek. Csak helyi, a Home
+                     Assistantba semmi nem íródik.
 """
 import json
 import os
@@ -20,7 +21,7 @@ MAX_TOKEN = 4096
 DEFAULT_PORT = 8123
 
 HALF_LIFE_DAYS = 14          # a régi használat ennyi nap alatt feleződik
-FAV_RULE = 2                 # a Kedvencek kiválasztásának szabálya; változáskor egyszer újraszámolódik
+FAV_RULE = 3                 # a Kedvencek kiválasztásának szabálya; változáskor egyszer újraválogatódik
 
 
 def normalize_address(raw):
@@ -114,11 +115,11 @@ class Prefs:
         self.shown = set(_keys(d.get("shown")))      # alapból rejtett, de a gazda bekapcsolta
         self.rooms_off = set(_keys(d.get("rooms_off")))      # kizárt szobák, a HA szoba-azonosítójával
         self.confirm = set(_keys(d.get("confirm")))  # kapcsolás előtt kérdez
-        self.fav_rule = FAV_RULE
-        self.fav_day = d.get("fav_day") if isinstance(d.get("fav_day"), str) else ""
-        if d.get("fav_rule") != FAV_RULE:
-            self.fav_day = ""
-        self.favorites = _keys(d.get("favorites"))
+        self.here = d.get("here") if isinstance(d.get("here"), str) else ""     # a kijelző szobája; üres: nincs megadva
+        order = d.get("order")                       # saját sorrend: lap (szoba-azonosító vagy „*”) → kulcsok
+        self.order = {p: _keys(v) for p, v in order.items() if _keys(v)} if isinstance(order, dict) else {}
+        self.fav_rule = d.get("fav_rule")            # amíg nem a FAV_RULE, a Kedvencek újraválogatásra vár
+        self.favorites = _keys(d.get("favorites"))   # a magától bekerültek, a kiválasztás sorrendjében
         self.usage = {}
         use = d.get("usage")
         for k, v in (use.items() if isinstance(use, dict) else ()):
@@ -130,8 +131,8 @@ class Prefs:
         return {"starred": self.starred, "removed": sorted(self.removed),
                 "hidden": sorted(self.hidden), "shown": sorted(self.shown),
                 "rooms_off": sorted(self.rooms_off), "confirm": sorted(self.confirm),
-                "fav_rule": self.fav_rule,
-                "fav_day": self.fav_day, "favorites": self.favorites,
+                "here": self.here, "order": self.order,
+                "fav_rule": self.fav_rule, "favorites": self.favorites,
                 "usage": {k: [round(n, 3), int(t)] for k, (n, t) in self.usage.items()}}
 
     def save(self):
@@ -155,6 +156,12 @@ class Prefs:
         if key in self.starred:
             self.starred.remove(key)
         self.removed.add(key)
+
+    def set_order(self, page, keys):
+        """Egy lap saját sorrendje; None: vissza az alapsorrendre. Ami épp nem látszik, az is megmarad."""
+        old = self.order.pop(page, [])
+        if keys:
+            self.order[page] = list(dict.fromkeys([*keys, *old]))
 
     def set_visible(self, key, on, default):
         """`default`: a szűrő szerint alapból látszik-e; csak az attól eltérő döntés marad meg."""

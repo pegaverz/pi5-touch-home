@@ -162,7 +162,7 @@ class Confirm(Case):
     def test_common_switch_skips_them(self):
         lit = model.summary(self.lay, self.get, self.prefs)
         self.assertEqual(lit["lights_on"], lit["lights_off"])
-        self.prefs.confirm = {t.key for t, _e in model.lit_lights(self.lay, self.get)}
+        self.prefs.confirm = {t.key for t, _a, _c in model.lit_lights(self.lay, self.get, self.prefs).values()}
         out = model.summary(self.lay, self.get, self.prefs)
         self.assertEqual((out["lights_on"], out["lights_off"]), (lit["lights_on"], 0))
 
@@ -183,7 +183,7 @@ class Rooms(Case):
         self.assertIn("binary_sensor.viz", self.lay.by_entity)
         self.assertEqual(out["rooms"].get("konyha"), 1)            # a csillagozott teljes értékű
         favs = model.favorites(self.lay, self.prefs, [], time.time(), self.get)
-        self.assertEqual([k for k in favs if self.lay.tiles[k].area == "konyha"], [star.key])
+        self.assertEqual([k for k in favs if self.lay.tiles[k].area == "konyha"], [])     # csak a csillagozott marad
 
     def test_hidden_alarm_stays_silent(self):
         self.prefs.hidden = {next(t.key for t in self.lay.visible() if t.main.id == "binary_sensor.viz")}
@@ -209,7 +209,10 @@ class Names(Case):
 
 class Favorites(Case):
     def names(self):
-        return [self.lay.tiles[k].main.id for k in model.favorites(self.lay, self.prefs, [], time.time(), self.get)]
+        auto = model.favorites(self.lay, self.prefs, [], time.time(), self.get, self.fresh)
+        return [self.lay.tiles[k].main.id for k in [*self.prefs.starred, *auto]]
+
+    fresh = False
 
     def test_lamp_of_a_machine_is_not_a_lamp(self):
         """A név nem számít: a készülék többi, nem lámpa jellegű entitása dönt."""
@@ -224,9 +227,12 @@ class Favorites(Case):
         st.update(state="unavailable", last_changed=ago(7200))
         self.house.states["light.feher"] = {**st, "changed": st["last_changed"]}
         self.prefs.favorites = [key]
+        self.assertIn("light.feher", self.names())           # ami bent van, a helyén marad
+        self.fresh = True                                    # a teljes újraválogatásból a rég elérhetetlen kimarad
         self.assertNotIn("light.feher", self.names())
         self.house.states["light.feher"]["changed"] = ago(60)
-        self.assertIn("light.feher", self.names())           # most indul a HA: a helyén marad
+        self.assertIn("light.feher", self.names())           # most indul a HA
+        self.fresh = False
         self.prefs.favorites = []
         self.assertNotIn("light.feher", self.names())        # de újként nem kerül be
         self.prefs.star(key)
@@ -247,12 +253,15 @@ class Prefs(unittest.TestCase):
             self.assertEqual((p.starred, p.removed, p.hidden, p.shown, p.favorites),
                              (["r:reg1", "r:reg2"], {"r:reg3"}, {"r:reg4"}, {"r:reg5"}, ["r:reg1", "r:reg9"]))
             self.assertEqual((p.rooms_off, p.confirm, p.usage), (set(), set(), {"r:reg1": (2.5, 1766600000.0)}))
-            self.assertEqual(p.fav_day, "")                  # az új szabállyal egyszer újraszámolódik
-            p.fav_day = "2026-12-25"
+            self.assertEqual((p.here, p.order), ("", {}))
+            self.assertNotEqual(p.fav_rule, store.FAV_RULE)  # az új szabállyal egyszer újraválogatódik
+            p.fav_rule, p.here = store.FAV_RULE, "konyha"
+            p.set_order("*", ["r:reg2", "r:reg1"])
             p.rooms_off, p.confirm = {"", "konyha"}, {"r:reg2"}
             p.save()
             q = store.Prefs(path)
-            self.assertEqual((q.fav_day, q.rooms_off, q.confirm), ("2026-12-25", {"", "konyha"}, {"r:reg2"}))
+            self.assertEqual((q.fav_rule, q.rooms_off, q.confirm), (store.FAV_RULE, {"", "konyha"}, {"r:reg2"}))
+            self.assertEqual((q.here, q.order), ("konyha", {"*": ["r:reg2", "r:reg1"]}))
             self.assertEqual(q.dump(), p.dump())
 
 
@@ -370,17 +379,17 @@ class Live(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.snap["summary"]["alarms"]))
 
     def test_favorites_are_recounted_once_after_the_update(self):
-        today = time.strftime("%Y-%m-%d")
         self.connect()
-        lamp, printer = self.tile("light.szines")["key"], self.tile("light.nyomtato")["key"]
+        lamp, late = self.tile("light.szines")["key"], self.tile("switch.sima")["key"]
+        self.assertNotIn(late, self.snap["favorites"])       # magától nem férne be
         self.ha.stop(5)
-        for rule, kept in ((None, False), (store.FAV_RULE, True)):
+        for rule, kept in ((None, False), (2, False), (store.FAV_RULE, True)):
             with open(self.prefs_file, "w", encoding="utf-8") as f:
-                json.dump({"starred": [lamp], "fav_day": today, "favorites": [printer], "fav_rule": rule}, f)
+                json.dump({"starred": [lamp], "fav_day": "2026-12-25", "favorites": [late], "fav_rule": rule}, f)
             self.ha.start(self.srv.address)
             self.assertTrue(wait_for(lambda: len(self.snap["favorites"]) > 3))
-            self.assertEqual(self.snap["favorites"][0], lamp)
-            self.assertEqual(printer in self.snap["favorites"], kept)
+            self.assertIn(lamp, self.snap["favorites"])
+            self.assertEqual(late in self.snap["favorites"], kept)
             self.ha.stop(5)
         self.assertEqual(store.Prefs(self.prefs_file).fav_rule, store.FAV_RULE)
 

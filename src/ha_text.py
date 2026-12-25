@@ -15,6 +15,8 @@ ALARM_CALM = {"water": "Száraz", "smoke": "Rendben", "gas": "Rendben"}
 CONFIRM_KINDS = frozenset({"lock", "gate"})      # mindig csak második, megerősítő koppintásra
 DETAIL_KINDS = frozenset({"climate"})            # a sima koppintás is a részletablakot nyitja
 NO_LIGHTS = "Nem ég lámpa"
+ARRANGE_HINT = "Húzd a csempéket a helyükre"
+PART_WORDS = {"light": "ég", "cover": "nyitva", "gate": "nyitva"}      # „1 / 3 ég”; másnál „bekapcsolva”
 
 ICONS = {
     "light": "ha_lamp", "outlet": "ha_plug", "switch": "ha_switch", "climate": "ha_climate",
@@ -188,6 +190,12 @@ def is_sensor(d):
     return not d["controllable"]
 
 
+def part_text(d):
+    """Csoportnál, ha csak a tagok egy része van bekapcsolva: „1 / 3 ég”; különben üres."""
+    n, on = len(d["members"]), sum(1 for m in d["members"] if m["on"])
+    return f"{on} / {n} {PART_WORDS.get(d['kind'], 'bekapcsolva')}" if 0 < on < n else ""
+
+
 def tile_state(d):
     """A csempe állapotsora."""
     if not d["available"]:
@@ -201,6 +209,8 @@ def tile_state(d):
         if kind in ALARM_CALM:
             return ALARM_CALM[kind]
         return _measures(d) or "Nincs adat"
+    if part_text(d) and d["state"] not in ("opening", "closing"):
+        return part_text(d)
     if kind in ("cover", "gate"):
         out = _cover(d)
     elif kind == "climate":
@@ -251,8 +261,10 @@ def tap_action(d):
 
 
 def ask_text(d, action):
-    """A megerősítő kérdés ehhez a művelethez, vagy None, ha nem kell kérdezni."""
-    if action in (None, "stop", "pause", "detail") or not (d["confirm"] or d["kind"] in CONFIRM_KINDS):
+    """A megerősítő kérdés ehhez a művelethez, vagy None, ha nem kell kérdezni. Egy csoport akkor is
+    kérdez, ha csak az egyik tagja kér megerősítést."""
+    if action in (None, "stop", "pause", "detail") or not any(
+            x["confirm"] or x["kind"] in CONFIRM_KINDS for x in (d, *d.get("members", ()))):
         return None
     kind = d["kind"]
     on = not d["on"] if action == "toggle" else action == "on"
@@ -408,9 +420,10 @@ def detail(d, value=None):
     big, lines  – a nagy érték és az alatta lévő sorok
     slider      – lásd slider(); target: {value, min, max, step} a − / + gombokhoz
     whites, colors, modes, buttons – [(művelet, érték, felirat vagy szín, kiválasztva)]
-    extras      – az eszköz további kapcsolói; confirm: a megerősítés kapcsolója, None, ahol nincs"""
+    extras      – az eszköz további kapcsolói; members: egy csoport tagjai
+    confirm     – a megerősítés kapcsolója, None, ahol nincs"""
     out = {"big": "Nem érhető el", "lines": [], "slider": None, "target": None, "whites": [], "colors": [],
-           "modes": [], "buttons": [], "extras": d["extras"], "confirm": None}
+           "modes": [], "buttons": [], "extras": d["extras"], "members": d["members"], "confirm": None}
     if is_sensor(d):
         if d["available"]:
             out["big"], out["lines"] = _sensor_view(d)
@@ -426,7 +439,7 @@ def detail(d, value=None):
         if value is not None:
             sl["value"] = value
         out["big"] = slider_text(d, sl["value"])
-        out["lines"] = [x for x in (_slider_hint(d, sl["value"]),) if x]
+        out["lines"] = [x for x in (_slider_hint(d, sl["value"]), part_text(d)) if x]
         if kind == "light":
             out["whites"], out["colors"] = _swatches(d)
         return out
@@ -466,7 +479,7 @@ def detail_shape(v):
     """Ami változásakor a részletablakot újra kell építeni; az értékek helyben frissülnek."""
     return (v["slider"] is None, v["target"] is None, v["confirm"] is None,
             *(tuple((a, str(b)) for a, b, _c, _on in v[k]) for k in ("whites", "colors", "modes", "buttons")),
-            tuple(e["entity_id"] for e in v["extras"]))
+            *(tuple(e["entity_id"] for e in v[k]) for k in ("extras", "members")))
 
 
 def stepped(target, up):

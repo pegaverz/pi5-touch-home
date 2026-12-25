@@ -11,6 +11,9 @@ csak a gomb szövegét követi, az ablak nyitáskor frissül.
 
 Egy eszköz részletablaka (home_detail.py) ugyanebben a rétegben, a panel fölött van: hosszú nyomás, a csempe
 jele, érzékelőnél és fűtésnél a sima koppintás nyitja. Amíg kint van, a csempék sorrendje nem változik.
+
+Nyitott ablaknál egy csempe magától nem mozdul el (`_held`); a felhasználó a Rendezés gombbal húzhatja át
+őket (home_arrange.py).
 """
 import os
 import time
@@ -28,6 +31,7 @@ import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import ha_text  # noqa: E402
+import home_arrange  # noqa: E402
 import home_detail  # noqa: E402
 import osk_proxy as pth_osk  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
@@ -39,11 +43,12 @@ try:
 except (ImportError, ValueError):
     LS = None
 
-FAVORITES = "*"               # a Kedvencek kulcsa a szobák közt
+FAVORITES = ha_text.model.FAVORITES
 OPEN_S, CLOSE_S = 0.38, 0.26
 TILE_S, TILE_DELAY_S, TILE_STEP_S, TILE_RISE = 0.32, 0.07, 0.016, 26
 STAGGER_MAX = 15              # ennyi csempe fér ki egyszerre; a többi azonnal a helyén van
 FLY_SCALE = 1.25
+LIFT = 0.04                   # a rendezéskor felemelt csempe ennyivel nagyobb
 SHADE = (6, 11, 17, 0.53)
 ARM_S = 4.0                   # ennyi ideig várja a zár és a kapu a megerősítő koppintást
 SENT_S = 1.5
@@ -94,17 +99,18 @@ def grow_rect(btn, pan, e):
 
 
 class Slide(Gtk.Widget):
-    """Egy elem, amely elrendezés nélkül halványodhat és csúszhat (a mozgásnál csak újrarajzol)."""
+    """Egy elem, amely elrendezés nélkül halványodhat, csúszhat és fölemelkedhet (a mozgásnál csak
+    újrarajzol). `lift`: 0–1, a felemelt csempe kicsit nagyobb és árnyéka van."""
 
     def __init__(self, child, **kw):
         super().__init__(**kw)
         self.set_layout_manager(Gtk.BinLayout())
-        self.child, self.alpha, self.dy = child, 1.0, 0.0
+        self.child, self.alpha, self.at = child, 1.0, (0.0, 0.0, 0.0)
         child.set_parent(self)
 
-    def put(self, alpha, dy=0.0):
-        if (alpha, dy) != (self.alpha, self.dy):
-            self.alpha, self.dy = alpha, dy
+    def put(self, alpha, dy=0.0, dx=0.0, lift=0.0):
+        if (alpha, (dx, dy, lift)) != (self.alpha, self.at):
+            self.alpha, self.at = alpha, (dx, dy, lift)
             self.queue_draw()
 
     def do_snapshot(self, snap):
@@ -112,7 +118,15 @@ class Slide(Gtk.Widget):
             return
         if self.alpha < 1.0:
             snap.push_opacity(self.alpha)
-        snap.translate(_point(0, self.dy))
+        dx, dy, lift = self.at
+        snap.translate(_point(dx, dy))
+        if lift > 0.0:
+            w, h, k = self.get_width(), self.get_height(), 1.0 + LIFT * lift
+            snap.translate(_point(w * (1.0 - k) / 2, h * (1.0 - k) / 2))
+            snap.scale(k, k)
+            rr = Gsk.RoundedRect()
+            rr.init_from_rect(_rect(0, 0, w, h), pth_ds.dp(14))
+            snap.append_outset_shadow(rr, _rgba("#000000", 0.45 * lift), 0, pth_ds.dp(8), 0, pth_ds.dp(20))
         self.snapshot_child(self.child, snap)
         if self.alpha < 1.0:
             snap.pop()
@@ -184,7 +198,7 @@ class TileView:
         action = ha_text.tap_action(d)
         self.btn.set_can_target(live)
         self.more.set_can_target(live)
-        self.more.set_visible(not ha_text.is_sensor(d))
+        self.more.set_visible(not ha_text.is_sensor(d) and self.owner.arrange is None)
         self.btn.set_opacity(1.0 if d["available"] else 0.5)
         if self.armed is not None and action != self.armed:       # közben máshol megváltozott
             self.clear_note()
@@ -263,6 +277,8 @@ class HomePanel:
         self._stagger = []
         self._warm_jobs = deque()    # az előmelegítés hátralévő lépései, képkockánként egy
         self.detail = None           # a nyitott (vagy épp záródó) részletablak
+        self.arrange = None          # a folyamatban lévő rendezés
+        self._held = {}              # lap → a nyitás óta kint lévő csempék sorrendje
         self.card = (0, 0, 1, 1)
         self._scrolled_at = -10.0
         self._room_names = {}
@@ -348,6 +364,12 @@ class HomePanel:
         top = Gtk.Box(css_classes=["ds-hp-top"])
         self.sum = pth_ds.label("", ("ds-hp-sum",), hexpand=True)
         top.append(self.sum)
+        self.reset_btn = Gtk.Button(css_classes=["ds-hp-act"], label="Alaphelyzet")
+        self.reset_btn.connect("clicked", lambda *_: self.reset_arrange())
+        self.arr_btn = Gtk.Button(css_classes=["ds-hp-act"], label="Rendezés")
+        self.arr_btn.connect("clicked", lambda *_: self.finish_arrange() if self.arrange else self.start_arrange())
+        top.append(self.reset_btn)
+        top.append(self.arr_btn)
         self.x_icon = pth_ds.Icon("nav_close", size_dp=26)
         self.x_icon.widget.set_halign(Gtk.Align.CENTER)
         x = Gtk.Button(css_classes=["ds-hp-x"], child=self.x_icon.widget)
@@ -358,6 +380,12 @@ class HomePanel:
         self.scroll = self._scroller(None)
         self.scroll.set_vexpand(True)
         self.scroll.get_vadjustment().connect("value-changed", self._on_scrolled)
+        self.arr_drag = Gtk.GestureDrag(propagation_phase=Gtk.PropagationPhase.NONE)      # csak rendezéskor él
+        self.arr_drag.connect("drag-begin", self._arr_begin)
+        self.arr_drag.connect("drag-update", self._arr_move)
+        self.arr_drag.connect("drag-end", self._arr_end)
+        self.arr_drag.connect("cancel", self._arr_end)
+        self.scroll.add_controller(self.arr_drag)
         body.append(self.scroll)
 
         panel = Gtk.Box(css_classes=["ds-hp-panel"])
@@ -462,18 +490,23 @@ class HomePanel:
 
     def _keys(self, snap, room):
         if room != FAVORITES:
-            return next((r["tiles"] for r in snap["rooms"] if r["id"] == room), None)
-        want = snap["favorites"]
-        if self.is_open and FAVORITES in self.pages:       # nyitva a meglévők nem mozdulnak
-            old = [k for k in self.pages[FAVORITES].keys if k in want]
-            return old + [k for k in want if k not in old]
-        return want
+            want = next((r["tiles"] for r in snap["rooms"] if r["id"] == room), None)
+        else:
+            want = snap["favorites"]
+        if want is None:
+            return None
+        old = [k for k in self._held.get(room, ()) if k in want] if self.is_open else []   # nyitva semmi nem mozdul
+        self._held[room] = keys = old + [k for k in want if k not in old]
+        return keys
 
     def _refresh(self, snap):
         """A látható rész frissítése helyben."""
         self._live = snap["status"] == "connected"
         self._data = snap["tiles"]
         self._room_names = {r["id"]: r["name"] for r in snap["catalog"]["rooms"]}
+        if self.arrange is not None:
+            self._refresh_arrange(snap)
+            return
         if self.detail is not None:
             self._refresh_detail(snap)
             return
@@ -497,7 +530,13 @@ class HomePanel:
         for t in page.views():
             self.repaint(t)
         room = next((r["name"] for r in snap["rooms"] if r["id"] == self.room), None)
-        self.sum.set_label(ha_text.headline(snap, room if self.room != FAVORITES else None))
+        arr = self.arrange is not None
+        self.sum.set_label(ha_text.ARRANGE_HINT if arr else
+                           ha_text.headline(snap, room if self.room != FAVORITES else None))
+        self.arr_btn.set_label("Kész" if arr else "Rendezés")
+        pth_ds.set_class(self.arr_btn, "is-main", arr)
+        self.arr_btn.set_visible(arr or (self._live and len(page.keys) > 1))
+        self.reset_btn.set_visible(arr)
         page.grid.set_opacity(1.0 if self._live else 0.35)
         lit = self._live and snap["summary"]["lights_off"] > 0
         self.off_btn.set_can_target(lit)         # a helye megmarad, a szobalista nem ugrik
@@ -558,6 +597,7 @@ class HomePanel:
 
     # ------------------------------------------------------------------ koppintások
     def _pick_room(self, rid):
+        self.finish_arrange()
         if rid == self.room:
             self.scroll.get_vadjustment().set_value(0)
             return
@@ -592,7 +632,8 @@ class HomePanel:
 
     def tap(self, tile):
         d = self._data.get(tile.key)
-        act = ha_text.tap_action(d) if d is not None and self._live and self.detail is None else None
+        idle = self._live and self.detail is None and self.arrange is None
+        act = ha_text.tap_action(d) if d is not None and idle else None
         if act is None:
             return
         if act == "detail":
@@ -630,7 +671,7 @@ class HomePanel:
     # ------------------------------------------------------------------ részletablak
     def open_detail(self, key):
         d = self._data.get(key)
-        if d is None or not self.is_open or not self._live or self.detail is not None:
+        if d is None or not self.is_open or not self._live or self.detail is not None or self.arrange is not None:
             return
         rect = self.tile_rect(key)
         if rect is None:
@@ -674,9 +715,11 @@ class HomePanel:
             self._refresh(self.ha.snapshot)
 
     def back(self):
-        """A Vissza és a mellé koppintás: előbb a részletablak, utána az Otthon ablak."""
+        """A Vissza és a mellé koppintás: előbb a részletablak vagy a rendezés, utána az Otthon ablak."""
         if self.detail is not None and not self.detail.closing:
             self.close_detail()
+        elif self.arrange is not None:
+            self.finish_arrange()
         else:
             self.close()
 
@@ -685,6 +728,78 @@ class HomePanel:
         t = self.page.tiles.get(key) if self.page is not None else None
         ok, r = t.btn.compute_bounds(self.scene) if t is not None else (False, None)
         return (r.get_x(), r.get_y(), r.get_width(), r.get_height()) if ok else None
+
+    # ------------------------------------------------------------------ rendezés
+    def start_arrange(self):
+        """A csempék nem kapcsolnak, hanem húzhatók, a „Kész” gombig vagy az ablak zárásáig."""
+        if not self.is_open or not self._live or self.detail is not None or self.page is None:
+            return
+        self._disarm()
+        self._tiles_t0 = None
+        self._place_tiles(None)
+        self.arrange = home_arrange.Arrange(self.page, self.scroll)
+        self._arr_mode(True)
+        self._fill_page(self.ha.snapshot)
+
+    def _arr_mode(self, on):
+        self.arr_drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE if on else Gtk.PropagationPhase.NONE)
+        self.scroll.set_kinetic_scrolling(not on)        # a lista saját húzása elvinné az ujjat
+        for t in self.page.views():
+            t.slide.set_can_target(not on)
+
+    def finish_arrange(self, refresh=True):
+        """A rendezés vége; ha a felhasználó mozdított valamit, a sorrend mentődik."""
+        arr = self.arrange
+        if arr is None:
+            return
+        self._arr_mode(False)
+        self.arrange = None
+        arr.settle()
+        self.page.set_keys(arr.order)
+        self._held[self.room] = list(arr.order)
+        if arr.touched:
+            self.ha.set_order(self.room, arr.order)
+        (self._refresh if refresh else self._fill_page)(self.ha.snapshot)
+
+    def reset_arrange(self):
+        """Vissza az alapsorrendre; a rendezés közben is azonnal látszik."""
+        if self.arrange is not None:
+            self.arrange.reset_wanted = True
+            self.ha.set_order(self.room, None)
+            self._refresh_arrange(self.ha.snapshot)
+
+    def _refresh_arrange(self, snap):
+        """Rendezés közben csak az értékek frissülnek; a lista a végén igazodik."""
+        keys = next((r["tiles"] for r in snap["rooms"] if r["id"] == self.room), None)
+        if self.room == FAVORITES:
+            keys = snap["favorites"]
+        if keys is None:                         # a szoba közben megszűnt
+            self.finish_arrange()
+            return
+        if self.arrange.reset_wanted and self.room not in snap["arranged"]:
+            self.arrange.reset(keys)
+            self._held[self.room] = list(self.arrange.order)
+            self._start_tick()
+        self._fill_page(snap)
+        if [FAVORITES, *(r["id"] for r in snap["rooms"])] == self._rooms:
+            self._fill_rooms(snap)
+
+    def _arr_begin(self, gesture, x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        if self.arrange is not None:
+            self._arr_from = (x, y)
+            self.arrange.press(x, y)
+            self._start_tick()
+
+    def _arr_move(self, _gesture, dx, dy):
+        if self.arrange is not None:
+            self.arrange.move(self._arr_from[0] + dx, self._arr_from[1] + dy)
+            self._start_tick()
+
+    def _arr_end(self, *_):
+        if self.arrange is not None:
+            self.arrange.release()
+            self._start_tick()
 
     # ------------------------------------------------------------------ nyitás, zárás
     def is_visible(self):
@@ -730,6 +845,7 @@ class HomePanel:
             self._build()
         self._end_warm()
         self._drop_detail(refresh=False)
+        self._held = {}
         self._measure()
         if self.e <= 0.0:
             self.room = FAVORITES
@@ -753,6 +869,7 @@ class HomePanel:
             if immediate and self.win is not None:
                 self._animate(0.0, now=True)
             return
+        self.finish_arrange(refresh=False)
         self.is_open = False
         self._disarm()
         if self.detail is not None:
@@ -876,6 +993,8 @@ class HomePanel:
             busy = busy or p < 1.0
         if self.detail is not None and self.detail.step(now):
             busy = True
+        if self.arrange is not None and self.arrange.step(now, self._animated()):
+            busy = True
         if self.detail is not None:
             self.scene.queue_draw()
         if busy:
@@ -891,7 +1010,7 @@ class HomePanel:
         if len(f) > 5:
             pth_event_log.log_event("ui", "home_panel_frames", "home_panel", open=self.is_open, n=len(f),
                                     max_ms=round(max(f), 1), avg_ms=round(sum(f) / len(f), 1),
-                                    detail=self.detail is not None)
+                                    detail=self.detail is not None, arrange=self.arrange is not None)
         self._frames = []
 
     def _set_e(self, e):

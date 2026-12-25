@@ -394,6 +394,51 @@ def detail_house():
     return h
 
 
+def group_house():
+    """Más nyelvű ház (angol és spanyol nevek) mindenféle csoporttal: átfedő, egymásba ágyazott, körbeérő, több
+    szobás, HA-ban elrejtett tagú (36c). A szobák sorrendje szándékosan nem ábécé szerinti."""
+    h = House()
+    for aid, name in (("cocina", "Cocina"), ("living", "Living room"), ("patio", "Patio"), ("dorm", "Dormitorio")):
+        h.area(aid, name)
+
+    def lamp(oid, name, area, on=False, **kw):
+        h.entity(f"light.{oid}", "on" if on else "off", h.device(name, area),
+                 attrs={**DIM, "brightness": 153 if on else None}, **kw)
+
+    def group(eid, name, members, area=None, attr="entity_id", state="off", **attrs):
+        r = h.entity(eid, state, name=name, platform="group", attrs={**attrs, attr: members})
+        r["area_id"] = area
+    h.sensor("sensor.cocina_t", 21, "temperature", "°C", h.device("Aire", "cocina"), "Temperatura")
+    h.entity("switch.cafetera", "off", h.device("Cafetera", "cocina"), attrs={"device_class": "outlet"})
+    for i in (1, 2, 3):
+        lamp(f"techo_{i}", f"Techo {i}", "cocina", on=i == 1)
+    lamp("barra", "Barra", "cocina")
+    lamp("sofa", "Sofa lamp", "living", on=True)
+    lamp("shelf", "Shelf lamp", "living")
+    for i in (1, 2):
+        lamp(f"farol_{i}", f"Farol {i}", "patio", hidden_by="user")
+    group("light.techo", "Techo", [f"light.techo_{i}" for i in (1, 2, 3)], state="on", **DIM)
+    group("light.cocina", "Cocina todo", ["light.techo", "light.barra"], attr="group_entities", state="on", **DIM)
+    group("light.mostrador", "Mostrador", ["light.barra", "light.techo_3"], **DIM)            # átfedi az előzőt
+    group("light.casa", "Whole house", ["light.cocina", "light.sofa", "light.shelf"], state="on", **DIM)
+    group("light.abajo", "Downstairs", ["light.techo_1", "light.sofa"], area="living", state="on", **DIM)
+    group("light.faroles", "Faroles", ["light.farol_1", "light.farol_2"], **DIM)
+    group("light.solo", "Solo", ["light.shelf"], **DIM)
+    group("light.bucle_a", "Bucle A", ["light.bucle_b", "light.sofa"], state="on", **DIM)
+    group("light.bucle_b", "Bucle B", ["light.bucle_a", "light.shelf"], state="on", **DIM)
+    for i, pos in ((1, 100), (2, 0)):
+        h.entity(f"cover.persiana_{i}", "open" if pos else "closed", h.device(f"Persiana {i}", "dorm"), attrs={
+            "device_class": "shutter", "current_position": pos, "supported_features": 15})
+        h.entity(f"switch.enchufe_{i}", "off", h.device(f"Enchufe {i}", "dorm"), attrs={"device_class": "outlet"})
+        h.entity(f"fan.fan_{i}", "off", h.device(f"Fan {i}", "living"), attrs={"percentage": 0, "percentage_step": 25})
+    group("cover.persianas", "Persianas", ["cover.persiana_1", "cover.persiana_2"], state="open",
+          current_position=50, supported_features=15)
+    group("switch.enchufes", "Enchufes", ["switch.enchufe_1", "switch.enchufe_2"])
+    group("fan.fans", "Fans", ["fan.fan_1", "fan.fan_2"], percentage=0, percentage_step=25)
+    h.entity("scene.noche", "unknown", name="Noche", attrs={"entity_id": ["light.sofa", "light.barra"]})
+    return h
+
+
 class FakeHA:
     def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None):
         self.house = house or demo_house()
@@ -481,6 +526,18 @@ class FakeHA:
                "last_changed": datetime.now(UTC).isoformat()}
         self.house.states[eid] = new
         self._fire("state_changed", {"entity_id": eid, "old_state": old, "new_state": new})
+        for gid, st in list(self.house.states.items()):         # a csoport követi a tagjait
+            ids = self._members(gid)
+            if eid in ids and not gid.startswith("scene."):
+                on = [self.house.states[m] for m in ids if self.house.states.get(m, {}).get("state") in ("on", "open")]
+                word = ("open", "closed") if gid.startswith("cover.") else ("on", "off")
+                now = word[0 if on else 1]
+                if now != st["state"]:
+                    self._set(gid, now, {"brightness": on[0]["attributes"].get("brightness")} if on else {})
+
+    def _members(self, eid):
+        a = self.house.states.get(eid, {}).get("attributes", {})
+        return a.get("entity_id") or a.get("group_entities") or []
 
     def edit(self, fn, *events):
         """fn(house) a kiszolgáló szálán, utána a megadott nyilvántartás-események."""
@@ -591,6 +648,11 @@ class FakeHA:
         states = {"turn_on": "on", "turn_off": "off", "open_cover": "open", "close_cover": "closed",
                   "start": "cleaning", "return_to_base": "returning", "pause": "paused", "unlock": "unlocked",
                   "lock": "locked"}
+        if self._members(eid):
+            for m in self._members(eid):
+                if m in self.house.states and m not in self.muted:
+                    self._apply(service, m, data)
+            return
         old, attrs = self.house.states[eid]["state"], {}
         if eid in self._moves:
             self._moves.pop(eid).cancel()
@@ -629,9 +691,10 @@ def main():
     ap.add_argument("--port", type=int, default=18123)
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
-    ap.add_argument("--house", choices=("demo", "panel", "detail"), default="demo")
+    ap.add_argument("--house", choices=("demo", "panel", "detail", "group"), default="demo")
     a = ap.parse_args()
-    with FakeHA(house={"panel": panel_house, "detail": detail_house, "demo": demo_house}[a.house](), port=a.port, noise=a.noise) as ha:
+    house = {"panel": panel_house, "detail": detail_house, "demo": demo_house, "group": group_house}[a.house]()
+    with FakeHA(house=house, port=a.port, noise=a.noise) as ha:
         ha.cover_s = 0.0 if a.house == "demo" else 4.0
         fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:

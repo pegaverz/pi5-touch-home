@@ -11,7 +11,8 @@ Használat:
     ha.act(kulcs, "toggle") / ha.act(kulcs, "level", 40)
 
 A pillanatkép (ha.snapshot): status (off | connecting | connected | disconnected | auth_failed),
-reason, stale, rooms, tiles, favorites, starred, summary, catalog, counts. Csak olvasható.
+reason, stale, rooms, tiles, favorites, starred, summary, catalog, here (a kijelző szobája), arranged (a
+saját sorrendű lapok), counts. Csak olvasható.
 """
 import asyncio
 import sys
@@ -39,12 +40,12 @@ REGISTRIES = ("area", "device", "entity")
 _CONTROL = model.SHOWN_DOMAINS | model.EXTRA_DOMAINS
 _SENSOR_CLASSES = frozenset({"temperature", "humidity", "power", "energy", "battery"})
 _BINARY_CLASSES = frozenset(model.OPENING_CLASSES) | frozenset(model.ALARM_CLASSES)
-_SHAPE = ("friendly_name", "device_class", "entity_id")
+_SHAPE = ("friendly_name", "device_class", *model.GROUP_ATTRS)
 
 EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": {},
          "favorites": [], "starred": [], "summary": {
              "lights_on": 0, "lights_off": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
-         "catalog": {"rooms": [], "hidden": []}, "counts": {"rooms": 0, "devices": 0}}
+         "catalog": {"rooms": [], "hidden": [], "areas": []}, "here": "", "arranged": [], "counts": {"rooms": 0, "devices": 0}}
 
 
 class HaError(Exception):
@@ -125,6 +126,7 @@ class _Core:
         self.classes = {}                  # entity_id → device_class, a nem figyelt entitásoké is
         self.layout = model.Layout({}, [], {}, {})
         self.prefs = None
+        self._suggested = None             # a HA javaslata; None: ezen a kapcsolaton még nem kértük
         self._calls = 0
         self.pending = {}                  # entity_id → (Expect, sorszám, időzítő)
         self._levels = {}                  # entity_id → [utolsó küldés, várakozó terv, időzítő, csempe]
@@ -214,7 +216,7 @@ class _Core:
 
     async def _session(self):
         ws = self.ws = await _open(self.address, self._token)
-        self._seq, self._last_rx = 0, time.monotonic()
+        self._seq, self._last_rx, self._suggested = 0, time.monotonic(), None
         jobs = [asyncio.create_task(self._read(ws)), asyncio.create_task(self._work())]
         try:
             done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
@@ -399,7 +401,7 @@ class _Core:
             self._publish()
 
     def _tile(self, t):
-        return model.live(t, self.get, t.key in self.prefs.confirm)
+        return model.live(t, self.get, t.key in self.prefs.confirm, self.prefs.confirm)
 
     def _make_catalog(self):
         """Az Eszközök lap adatai: szobánként, a végén az alapból rejtettek."""
@@ -408,7 +410,7 @@ class _Core:
         names = dict(self.layout.rooms)
         for t in self.layout.tiles.values():
             item = {"key": t.key, "name": t.short if t.default else t.name, "kind": t.kind,
-                    "visible": t.chosen, "active": t.visible, "default": t.default,
+                    "visible": t.chosen, "active": t.visible, "default": t.default, "members": len(t.members),
                     "room": names.get(t.area, model.OTHER_NAME)}
             if t.default:
                 rooms.setdefault(t.area, []).append(item)
@@ -420,7 +422,7 @@ class _Core:
             "rooms": [{"id": a, "name": n, "items": rooms[a], "off": a in self.prefs.rooms_off}
                       for a, n in [*self.layout.rooms, (model.OTHER, model.OTHER_NAME)]
                       if a in rooms],
-            "hidden": hidden}
+            "hidden": hidden, "areas": list(self.layout.rooms)}
 
     def _touch(self, eid, fast):
         keys = self.layout.by_entity.get(eid)
@@ -445,10 +447,13 @@ class _Core:
         if changed:
             self._publish()
 
+    def _arranged(self, page, keys):
+        return model.arranged(self.layout, keys, self.prefs.here, self.prefs.order.get(page))
+
     def _favorites(self):
         rows = [k for k in self.prefs.starred if k in self._live]
         rows += [k for k in self.prefs.favorites if k in self._live and k not in self.prefs.removed]
-        return list(dict.fromkeys(rows))[:model.MAX_FAVORITES]
+        return self._arranged(model.FAVORITES, list(dict.fromkeys(rows))[:model.MAX_FAVORITES])
 
     def _publish(self):
         lay, summary = self.layout, model.summary(self.layout, self.get, self.prefs)
@@ -456,7 +461,7 @@ class _Core:
         for t in lay.visible():
             if t.area not in self.prefs.rooms_off:      # onnan a csillagozott csak a Kedvencekben látszik
                 rooms.setdefault(t.area, []).append(t.key)
-        rows = [{"id": a, "name": n, "tiles": rooms[a], "lights_on": summary["rooms"].get(a, 0),
+        rows = [{"id": a, "name": n, "tiles": self._arranged(a, rooms[a]), "lights_on": summary["rooms"].get(a, 0),
                  "temperature": model.room_temperature(lay, a, self.get)}
                 for a, n in [*lay.rooms, (model.OTHER, model.OTHER_NAME)] if a in rooms]
         self.o.publish(self, {
@@ -465,37 +470,38 @@ class _Core:
             "rooms": rows, "tiles": dict(self._live), "favorites": self._favorites(),
             "starred": [k for k in self.prefs.starred if k in self._live],
             "summary": summary, "catalog": self._catalog,
+            "here": self.prefs.here, "arranged": list(self.prefs.order),
             "counts": {"rooms": sum(1 for r in rows if r["id"] != model.OTHER),
                        "devices": len(self._live)}})
 
     # -------------------------------------------------------------- kedvencek és döntések
     def _check_favorites(self):
-        """Naponta egyszer új sorrend. Napközben csak az üres helyek telnek meg a végén, ha új
-        eszköz jelent meg vagy egy régi újra elérhető; a meglévők nem mozdulnak."""
+        """Csak az üres helyek telnek meg, és egy új csoport átveszi a tagjai helyét; magától más nem
+        változik. Új kiválasztási szabálynál (frissítés után) egyszer minden újraválogatódik."""
         if self.ws is None or not self._live:
             return False
-        if self.prefs.fav_day != time.strftime("%Y-%m-%d"):
+        fresh = self.prefs.fav_rule != store.FAV_RULE
+        rows = model.favorites(self.layout, self.prefs, self._suggested or [], time.time(), self.get, fresh)
+        known = {f"r:{r.get('id')}" for r in self.reg["entity"]}
+        rows = [k for k in rows if k in self._live or not k.startswith("r:") or k in known]      # a HA-ból törölt
+        if rows == self.prefs.favorites and not fresh:
+            return False
+        if self._suggested is None:        # a választás előtt a HA javaslata is kell
             if "suggest" not in self._timers:
-                self._after("suggest", 0, lambda: self._spawn(self._new_favorites()))
-        elif len(self.prefs.favorites) < model.MAX_FAVORITES:
-            more = model.favorites(self.layout, self.prefs, [], time.time(), self.get)
-            rows = list(dict.fromkeys([*self.prefs.favorites, *more]))[:model.MAX_FAVORITES]
-            if rows != self.prefs.favorites:
-                self.prefs.favorites = rows
-                self._prefs_changed()
-                return True
-        return False
+                self._after("suggest", 0, lambda: self._spawn(self._ask_suggestions()))
+            return False
+        self.prefs.favorites, self.prefs.fav_rule = rows, store.FAV_RULE
+        self._prefs_changed()
+        return True
 
-    async def _new_favorites(self):
+    async def _ask_suggestions(self):
         try:
             res = await self._request("usage_prediction/common_control", timeout=SUGGEST_S)
-            suggested = [e for e in (res or {}).get("entities") or [] if isinstance(e, str)]
+            self._suggested = [e for e in (res or {}).get("entities") or [] if isinstance(e, str)]
         except (HaError, TimeoutError, AttributeError, TypeError):
-            suggested = []                 # nem minden Home Assistant tudja
-        self.prefs.favorites = model.favorites(self.layout, self.prefs, suggested, time.time(), self.get)
-        self.prefs.fav_day = time.strftime("%Y-%m-%d")
-        self._prefs_changed()
-        self._publish()
+            self._suggested = []           # nem minden Home Assistant tudja
+        if self._check_favorites():
+            self._publish()
 
     def _prefs_changed(self):
         self._after("prefs", PREFS_SAVE_S, self._save_prefs)
@@ -518,8 +524,20 @@ class _Core:
         t = self.layout.tiles.get(key)
         if t is not None and t.area in self.prefs.rooms_off:      # ott a csillagon múlik, hogy látszik-e
             self._rebuild()
-        else:
-            self._publish()
+            return
+        if on:                              # egy csillagozott csoport is helyettesíti a tagjait
+            self._check_favorites()
+        self._publish()
+
+    def set_here(self, area):
+        self.prefs.here = area
+        self._prefs_changed()
+        self._publish()
+
+    def set_order(self, page, keys):
+        self.prefs.set_order(page, keys)
+        self._prefs_changed()
+        self._publish()
 
     def set_visible(self, key, on):
         t = self.layout.tiles.get(key)
@@ -539,16 +557,23 @@ class _Core:
             return
         (self.prefs.confirm.add if on else self.prefs.confirm.discard)(key)
         self._prefs_changed()
-        if key in self._live:
-            self._live[key] = self._tile(t)
+        for other in self.layout.visible():      # a csoportja is tudja, hogy ez a tagja kérdez
+            if other is t or any(own is t for _e, own, _n in other.members):
+                self._live[other.key] = self._tile(other)
         self._publish()
 
     # -------------------------------------------------------------- kapcsolás
     def act(self, key, action, value, entity_id):
         t = self.layout.tiles.get(key)
-        eid = entity_id or (t.main.id if t is not None else None)
-        if t is None or eid not in (t.main.id, *(e.id for e in t.extras)):
+        if t is None:
             return
+        eid = entity_id or t.main.id
+        if any(e.id == eid for e, _own, _n in t.members):
+            t = self.layout.home.get(eid) or t           # egy csoport tagja a sajátjaként kapcsol
+        elif eid not in (t.main.id, *(e.id for e in t.extras)):
+            return
+        elif action == "toggle" and eid == t.main.id and t.members:
+            action = "off" if self._tile(t)["on"] else "on"
         if self.status != "connected":
             self._failed(t, "offline")
             return
@@ -559,7 +584,7 @@ class _Core:
         lv = self._levels.setdefault(eid, [-1e9, None, None])
         now = self.loop.time()
         if action != "level" or now - lv[0] > 5:       # egy húzás egy használat
-            self.prefs.note_use(key, time.time())
+            self.prefs.note_use(t.key, time.time())
             self._prefs_changed()
         if action != "level":
             held = lv[1] if action in ("kelvin", "hs", "mode") else None      # a beállított szint is érvényes marad
@@ -581,10 +606,12 @@ class _Core:
         self._expect(eid, plan[3])
 
     def lights_off(self):
-        """A ház minden látható, égő lámpája le, a megerősítést kérők kivételével; ez nem számít az
-        eszközök használatának."""
-        for t, eid in model.lit_lights(self.layout, self.get):
-            if t.key in self.prefs.confirm:
+        """A ház minden égő lámpája le, a megerősítést kérők kivételével (a csoportokból a tagok, egyenként);
+        ez nem számít az eszközök használatának."""
+        for eid in self.layout.groups:           # egy csoport várakozó fényereje visszakapcsolná a tagjait
+            self._cancel_level(eid)
+        for eid, (t, _area, asks) in model.lit_lights(self.layout, self.get, self.prefs).items():
+            if asks:
                 continue
             if self.status != "connected":
                 self._failed(t, "offline")
@@ -611,17 +638,27 @@ class _Core:
         n = self._expect(eid, expect, t)
         self._spawn(self._call(t, eid, n, domain, service, data))
 
-    def _expect(self, eid, expect, t=None):
-        """A várt állapot azonnal látszik; ha a valódi nem jön meg időben, visszaáll."""
+    def _expect(self, eid, expect, t=None, quiet=False):
+        """A várt állapot azonnal látszik; ha a valódi nem jön meg időben, visszaáll. `quiet`: hibaüzenet
+        nélkül (egy csoport tagjai a közös kapcsoláskor)."""
         old = self.pending.pop(eid, None)
         if old is not None and old[2] is not None:
             old[2].cancel()
         self._calls = n = self._calls + 1
         if expect is not None:
-            timer = self.loop.call_later(CONFIRM_S, self._expire, t, eid, n) if t else None
+            timer = self.loop.call_later(CONFIRM_S, self._expire, t, eid, n) if t or quiet else None
             self.pending[eid] = (expect, n, timer)
+            self._expect_members(eid, expect)
         self._touch(eid, True)
         return n
+
+    def _expect_members(self, eid, expect):
+        """Egy csoport be- vagy kikapcsolásakor a tagjai is rögtön úgy látszanak."""
+        on = model.is_on(model.domain_of(eid), expect.state)
+        for m in self.layout.groups.get(eid, ()) if on is not None else ():
+            plan = model.plan(m.id, self.get(m.id), "on" if on else "off")
+            if plan is not None and model.is_on(m.domain, self.get(m.id)["state"]) != on:
+                self._expect(m.id, plan[3], quiet=True)
 
     async def _call(self, t, eid, n, domain, service, data):
         try:
@@ -629,7 +666,8 @@ class _Core:
                                 service_data=data, target={"entity_id": eid})
         except HaError:
             if eid not in self.pending or self.pending[eid][1] == n:
-                self._drop_pending(eid)
+                for x in (eid, *(m.id for m in self.layout.groups.get(eid, ()))):
+                    self._drop_pending(x)
                 self._failed(t, "rejected")
         except TimeoutError:
             pass                           # lassú művelet: az állapotot az _expire már rendezte
@@ -642,7 +680,7 @@ class _Core:
             return
         self._drop_pending(eid)
         st = self.states.get(eid)
-        if not p[0].met(st) and not p[0].under_way(st):
+        if t is not None and not p[0].met(st) and not p[0].under_way(st):
             self._failed(t, "timeout")
 
     def _drop_pending(self, eid):
@@ -794,3 +832,11 @@ class HomeAssistant:
 
     def set_confirm(self, key, on):
         self._post("set_confirm", key, bool(on))
+
+    def set_here(self, area):
+        """A kijelző szobája (a HA azonosítójával; üres: nincs megadva): a Kedvencek alapsorrendjében elöl áll."""
+        self._post("set_here", area)
+
+    def set_order(self, page, keys):
+        """Egy lap saját sorrendje: szoba-azonosító vagy model.FAVORITES; None: vissza az alapsorrendre."""
+        self._post("set_order", page, list(keys) if keys else None)

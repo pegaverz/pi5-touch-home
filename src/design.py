@@ -779,11 +779,13 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-room-sub { font-size: 14px; font-weight: 500; }
 .ds .ds-hp-off { min-height: 50px; margin-top: 8px; border-radius: 8px; border: 1px solid transparent; }
 .ds .ds-hp-off label { font-size: 16px; font-weight: 600; }
-.ds .ds-hp-body { padding: 14px 20px 0 20px; }
-.ds .ds-hp-top { min-height: 48px; margin-bottom: 12px; }
+.ds .ds-hp-body { padding: 14px 0 0 0; }
+.ds .ds-hp-top { min-height: 48px; margin: 0 20px 12px 20px; }
 .ds .ds-hp-sum { font-size: 17px; font-weight: 600; }
 .ds .ds-hp-x { min-width: 48px; min-height: 48px; border-radius: 8px; }
-.ds .ds-hp-grid { margin-bottom: 20px; }
+.ds .ds-hp-act { min-height: 48px; padding: 0 16px; margin-left: 4px; border-radius: 8px; }
+.ds .ds-hp-act label { font-size: 16px; font-weight: 600; }
+.ds .ds-hp-grid { margin: 0 20px 20px 20px; }
 .ds .ds-hp-tile { padding: 14px 16px 12px 16px; border-radius: 14px; }
 .ds .ds-hp-name { font-size: 18px; font-weight: 600; }
 .ds .ds-hp-state { font-size: 15px; font-weight: 500; }
@@ -1070,8 +1072,11 @@ COLORS = """
 {T} .ds-qs-mbtn.is-play:active {{ background: {accent_press}; }}
 {T} .ds-hp-panel {{ background: {hp_sheet}; color: {fg}; }}
 {T} .ds-hp-rail {{ background: {hp_rail}; }}
-{T} .ds-hp-room, {T} .ds-hp-off, {T} .ds-hp-x {{ background: transparent; color: {fg}; }}
-{T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-room.is-open {{ background: {hp_sel}; }}
+{T} .ds-hp-room, {T} .ds-hp-off, {T} .ds-hp-x, {T} .ds-hp-act {{ background: transparent; color: {fg}; }}
+{T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-act:active, {T} .ds-hp-room.is-open {{ background: {hp_sel}; }}
+{T} .ds-hp-act.is-main {{ background: {hp_on}; color: {hp_on_fg}; }}
+{T} .ds-hp-act.is-main:active {{ background: {hp_on_press}; }}
+{T} .ds-hp-act.is-main label {{ color: {hp_on_fg}; }}
 {T} .ds-hp-off {{ background: {hp_tile}; border-color: {hp_sel}; }}
 {T} .ds-hp-off:active {{ background: {hp_tile_press}; }}
 {T} .ds-hp-room-sub {{ color: {hp_dim}; }}

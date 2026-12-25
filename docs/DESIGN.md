@@ -786,6 +786,14 @@ Csukva nincs képkocka-óra és nincs frissítés; a gomb szövege csak változ�
 A kártya végig a végső helyén van elrendezve, mozgás közben csak a kivágása, a háttere és az eltolása változik. A
 tartalmát a `ha_text.detail()` írja le az eszköz képességeiből; csak képességváltozáskor épül újra. Húzás és léptetés
 alatt a saját érték látszik, amíg a valódi utoléri. Nyitva a csempék sorrendje nem mozdul. A csempe jele a gomb mellett van.
+**Csoportok (`ha_model.py`).** Csoport az a lámpa, kapcsoló, redőny vagy ventilátor, amely az `entity_id` vagy a
+`group_entities` jellemzőjében felsorolja a tagjait; mindig a végső tagok számítanak. Alapból az látszik, amelynek
+legalább két tagja és szobája van (saját, vagy a tagoké közös), vagy amelynek a tagjait a Home Assistantban rejtették el.
+Név, gyártó vagy nyelv alapján semmi nem dőlhet el.
+**Sorrend és rendezés (`ha_model.arranged`, `src/home_arrange.py`).** Alapsorrend: a kijelző szobája, a HA szobasorrendje,
+azon belül csoport, lámpa, konnektor és kapcsoló, egyéb, érzékelő. A saját sorrend a `ha-devices.json` `order` mezőjében
+van laponként. Rendezés közben a rács nem rendeződik újra, csak a csempék rajza tolódik el; a képkocka-óra áll, ha
+semmi nem mozog. Nyitott ablaknál csempe magától nem mozdul el.
 **A sáv `:hover` stílusa csak elmúló animáció lehet:** érintés után a kiemelés a gombon maradhat.
 **Sorgombba nem kerülhet másik gomb** (a külső elvinné a koppintást): `ds.split_row` teszi mellé.
 

@@ -213,6 +213,12 @@ class Detail:
         self.btns = {}
         self.rows = {}
         rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-hp-det-rows"])
+        grids = [self._button_grid(items, min(4, len(items))) for items in (v["modes"], v["buttons"]) if items]
+        if v["members"]:                    # csoport: a közös vezérlés alatt a tagok, együtt görgethetők
+            for g in grids:
+                body.append(g)
+        for m in v["members"]:
+            rows.append(self._row(m["entity_id"], m["name"], lambda e=m["entity_id"]: self._member(e)))
         for ex in v["extras"]:
             rows.append(self._row(ex["entity_id"], ex["name"], lambda e=ex["entity_id"]: self._extra(e)))
         if v["confirm"] is not None:
@@ -223,8 +229,8 @@ class Detail:
                                 child=body, vexpand=True)
         for w in (self.title, self.room, sc):
             col.append(w)
-        for items in filter(None, (v["modes"], v["buttons"])):
-            col.append(self._button_grid(items, min(4, len(items))))
+        for g in grids if not v["members"] else ():
+            col.append(g)
         self.box.append(col)
 
     def _dot_row(self, items):
@@ -319,9 +325,11 @@ class Detail:
             pth_ds.set_class(b, "is-on", on and not ask)
             pth_ds.set_class(b, "is-ask", ask)
             lb.set_label(ha_text.ask_text(d, self._as_action(action, value)) or text if ask else text)
-        for ex in v["extras"]:
-            b, _lb, sw = self.rows[ex["entity_id"]]
+        for ex in [*v["extras"], *v["members"]]:
+            b, lb, sw = self.rows[ex["entity_id"]]
             b.set_sensitive(ex["available"] and ex["on"] is not None)
+            ask = ha_text.ask_text(ex, "toggle") if self._ask == ("member", ex["entity_id"]) else None
+            lb.set_label(f"{ex['name']}: {ask}" if ask else ex["name"])
             if sw.get_active() != bool(ex["on"]):
                 sw.set_active(bool(ex["on"]))
         if v["confirm"] is not None and self.rows["confirm"][2].get_active() != v["confirm"]:
@@ -347,14 +355,25 @@ class Detail:
         return ("off" if value == "off" else "on") if action == "mode" else action
 
     def _press(self, action, value):
-        if self._ask != (action, value) and ha_text.ask_text(self.d, self._as_action(action, value)):
-            self._unask()
-            self._ask = (action, value)
-            self._ask_src = GLib.timeout_add(int(ASK_S * 1000), self._ask_over)
-        else:
-            self._unask()
+        if self._sure((action, value), ha_text.ask_text(self.d, self._as_action(action, value))):
             self.held = None
             self._act(action, value)
+        self._paint()
+
+    def _sure(self, what, ask):
+        """Mehet-e a művelet: nem kell kérdezni, vagy ez már a megerősítő koppintás."""
+        ok = not ask or self._ask == what
+        self._unask()
+        if not ok:
+            self._ask = what
+            self._ask_src = GLib.timeout_add(int(ASK_S * 1000), self._ask_over)
+        return ok
+
+    def _member(self, eid):
+        """Egy csoport egy tagjának saját kapcsolója."""
+        m = next((x for x in self.d["members"] if x["entity_id"] == eid), None)
+        if m is not None and self._sure(("member", eid), ha_text.ask_text(m, "toggle")):
+            self._act("off" if m["on"] else "on", entity_id=eid)
         self._paint()
 
     def _ask_over(self):
