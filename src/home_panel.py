@@ -47,6 +47,7 @@ ARM_S = 4.0                   # ennyi ideig várja a zár és a kapu a megerős�
 SENT_S = 1.5
 OTHER_SOURCE_S = 0.7          # ugyanaz a koppintás két úton is ideér (érintésolvasó, sáv vagy réteg)
 REPEAT_S = 0.25
+WARM_AT = (1.0, 0.95, 0.88, 0.7, 0.4, 0.15, 0.0)      # az előmelegítés állásai, hátulról előre
 
 
 def _rgba(color, alpha=1.0):
@@ -376,15 +377,15 @@ class HomePanel:
         self.size = (w, h)
 
     def prepare(self):
-        """Előre felépíti az ablakot és egyszer láthatatlanul kirajzolja, hogy az első nyitás is folyamatos
-        legyen: a betűk és ikonok ekkor kerülnek a videokártyára."""
+        """Előre felépíti az ablakot, és a mozgás néhány állását láthatatlanul, textúrába kirajzolja, hogy az
+        első nyitás is folyamatos legyen: a betűk, ikonok és árnyalók ekkor kerülnek a videokártyára."""
         if self.win is not None:
             return False
         self._build()
         self._measure()
         self._refresh(self.ha.snapshot)
         if self._animated() and not os.environ.get("PTH_TEST") and not self._blocked():
-            self._warming = 3
+            self._warming = len(WARM_AT) + 1
             self.win.set_visible(True)
             self._start_tick()
         return False
@@ -657,6 +658,20 @@ class HomePanel:
         if not self._tick:
             self._tick = self.scene.add_tick_callback(self._on_tick)
 
+    def _warm(self, e):
+        """A mozgás `e` állása egy eldobott textúrába."""
+        w, h = self.size
+        self._stagger = self.page.views()[:STAGGER_MAX] if self.page is not None else []
+        self._set_e(e)
+        self._place_tiles(e * (TILE_DELAY_S + TILE_S + len(self._stagger) * TILE_STEP_S))
+        snap = Gtk.Snapshot()
+        self._draw(snap, w, h, e)
+        node = snap.to_node()
+        if node is not None:
+            self.win.get_renderer().render_texture(node, _rect(0, 0, w, h))
+        self._place_tiles(None)
+        self._set_e(0.0)
+
     def _end_warm(self):
         if self._warming:
             self._warming = 0
@@ -666,7 +681,8 @@ class HomePanel:
         now = clock.get_frame_time() / 1e6
         if self._warming:
             self._warming -= 1
-            self.scene.queue_draw()
+            if self._warming < len(WARM_AT):
+                self._warm(WARM_AT[self._warming])
             if self._warming:
                 return True
             GLib.idle_add(lambda: (self.is_open or self.win.set_visible(False), False)[1])
@@ -735,11 +751,7 @@ class HomePanel:
             snap.append_texture(tex, _rect(x, y, size, size))
 
     def draw(self, snap, w, h):
-        if self._warming:
-            snap.push_opacity(0.01)
-            self._draw(snap, w, h, 1.0)
-            snap.pop()
-        else:
+        if not self._warming:
             self._draw(snap, w, h, self.e)
 
     def _draw(self, snap, w, h, e):
