@@ -266,8 +266,12 @@ class Day(home_detail.Card):
         self.icons["star"][1].set_name("star_on" if self.fav else "star")
         for _b, ic in self.icons.values():
             ic.set_color(self.pal["fg"])
-        self.card.set_can_target(self.live and not self.closing)
-        self.card.set_opacity(1.0 if self.live else 0.4)
+        # Kapcsolat nélkül a betöltött nap nézhető marad és az X zár; az elrejtés és a csillag nem él
+        self.card.set_can_target(not self.closing)
+        for w in (self.view, self.icons["hide"][0], self.icons["star"][0]):
+            w.set_opacity(1.0 if self.live else 0.4)
+        for name in ("hide", "star"):
+            self.icons[name][0].set_can_target(self.live)
         self.view.queue_draw()
 
     def set_palette(self, pal):

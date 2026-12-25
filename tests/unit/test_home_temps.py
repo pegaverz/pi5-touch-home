@@ -5,6 +5,9 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import defaultdict
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _fake_ha  # noqa: E402
@@ -13,6 +16,7 @@ import ha_client  # noqa: E402
 import ha_model as model  # noqa: E402
 import ha_store as store  # noqa: E402
 import ha_temps as T  # noqa: E402
+import ha_text  # noqa: E402
 
 
 def wait_for(fn, seconds=5.0):
@@ -320,6 +324,59 @@ class Live(unittest.TestCase):
         self.start(_fake_ha.temps_house(3))
         self.srv.state("sensor.m0_t", "25.5")
         self.assertTrue(wait_for(lambda: self.temps()["items"]["sensor.m0_t"]["value"] == 25.5))
+
+
+class DayOutage(unittest.TestCase):
+    """Egy hőmérő nyitott napi ablaka, ha közben kiesik a Home Assistant; a GTK helyén ál-elemek állnak."""
+    EID = "sensor.m0_t"
+
+    def setUp(self):
+        new = mock.MagicMock
+        gtk = new(**{f"{w}.side_effect": lambda **_k: new() for w in ("Box", "Overlay", "Button")})
+        card = _helpers.load_defs("home_detail.py", ["Card"], {})["Card"]
+        ns = _helpers.load_defs("home_day.py", ["Day", "HALF", "TRENDS"], {
+            "Gtk": gtk, "View": lambda _d: new(), "pth_ds": new(**{"dp.side_effect": int}),
+            "pth_design": SimpleNamespace(SIZE={"hp_det_tools": 1}), "temps": T, "ha_text": ha_text,
+            "home_detail": SimpleNamespace(Card=card)})
+        self.history = T.History(1_700_000_100.0, {self.EID: [20 + i / 100 for i in range(T.SLOTS + 1)]})
+        self.owner = new(pal=defaultdict(str), theme="dark")
+        self.day = ns["Day"](self.owner, self.EID, None, (0, 0, 9, 9), (0, 0, 99, 99), self.snap("connected"))
+
+    def snap(self, status):
+        item = {"value": 21.5, "humidity": None, "humidity_id": None, "battery": None, "tile": "t", "label": "Szoba"}
+        return {"status": status, "favorites": [], "starred": [], "tiles": {"t": {"kind": "temperature"}},
+                "temps": {"items": {self.EID: item}, "history": self.history, "unit": "°C", "loading": False}}
+
+    def look(self):
+        """Mi koppintható, és a tartalom átlátszósága."""
+        def on(w):
+            return all(c.args[0] for c in w.set_can_target.call_args_list[-1:])
+        d = self.day
+        buttons = {name: b for name, (b, _ic) in d.icons.items()} | {"görbe": d.view, "12 óra": d.hours_seg[1][T.SLOTS // 2]}
+        self.assertFalse(d.card.set_opacity.called)          # az egész ablak nem halványul, az X sem
+        self.assertFalse(d.icons["x"][0].set_opacity.called)
+        return {n for n, w in buttons.items() if on(d.card) and on(w)}, d.view.set_opacity.call_args.args[0]
+
+    def test_only_content_dims_until_it_is_back(self):
+        everything = {"hide", "star", "x", "görbe", "12 óra"}
+        self.assertEqual(self.look(), (everything, 1.0))
+        for status in ("connecting", "offline"):
+            self.assertTrue(self.day.refresh(self.snap(status)))
+            self.assertEqual(self.look(), ({"x", "görbe", "12 óra"}, 0.4), status)
+        self.day.refresh(self.snap("connected"))
+        self.assertEqual(self.look(), (everything, 1.0))
+
+    def test_x_closes_without_connection_and_then_nothing_reacts(self):
+        self.day.refresh(self.snap("offline"))
+        press = self.day.icons["x"][0].connect.call_args.args[1]
+        press(None)
+        self.owner.close_detail.assert_called_once_with()
+        self.day.close()
+        for status in ("offline", "connected"):
+            self.day.refresh(self.snap(status))
+            self.assertEqual(self.look()[0], set(), status)
+        press(None)
+        self.owner.close_detail.assert_called_once_with()
 
 
 if __name__ == "__main__":
