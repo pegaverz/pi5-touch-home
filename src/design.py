@@ -98,6 +98,12 @@ SIZE = {
     "hp_tile_h": 112,
     "hp_tile_gap": 12,
     "hp_tile_icon": 30,
+    "hp_radius": 18,
+    "hp_det_w": 600,          # részletablak (home_detail.py)
+    "hp_det_h": 476,
+    "hp_det_tools": 144,      # a cím jobb oldalán a fejléc gombjainak helye
+    "hp_level_w": 168,        # a függőleges csúszka szélessége
+    "hp_dot": 48,             # fényszín mintája
     "switcher_w": 500,        # ideiglenes Appváltó panel szélessége
     "switcher_row_h": 68,     # Appváltó ablak-sor magassága
     "switcher_icon": 40,      # Appváltó sor ikon-keret mérete
@@ -351,6 +357,7 @@ def palette(name, accent=None):
         "hp_on_dim": "#4d5a66",
         "hp_warn": "#f0b44c",
         "hp_warn_fg": "#23170a",
+        "hp_level": "#6d8093" if light else "#7d8fa0",
         "wb_close_bg": mix(wb_bg, fg, 0.06 if light else 0.07),
         "wb_close_fg": mix(fg, wb_bg, 0.14 if light else 0.16),
         "wb_close_press": mix(wb_bg, fg, 0.14),
@@ -549,6 +556,9 @@ STATIC = """
 .ds .ds-section { font-size: 16px; font-weight: 600; margin-top: 36px; margin-bottom: 10px;
                   margin-left: 4px; }
 .ds .ds-section.is-first { margin-top: 6px; }
+.ds .ds-room-head { min-height: 48px; margin-top: 24px; margin-bottom: 4px; padding: 0 20px 0 4px; border-radius: 10px; }
+.ds .ds-room-head.is-first { margin-top: 0; }
+.ds .ds-room-head .ds-section { margin: 0; }
 .ds .ds-note { font-size: 16px; margin-left: 4px; }
 
 .ds .ds-plate > * { border-radius: 0; }
@@ -779,6 +789,25 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-state { font-size: 15px; font-weight: 500; }
 .ds .ds-hp-tile.is-sensor .ds-hp-name { font-size: 15px; font-weight: 500; }
 .ds .ds-hp-tile.is-sensor .ds-hp-state { font-size: 18px; font-weight: 600; }
+.ds .ds-hp-more { min-width: 52px; min-height: 52px; margin: 2px 2px 0 0; padding: 0; border-radius: 12px; }
+.ds .ds-hp-det { padding: 28px; }
+.ds .ds-hp-det-tools { margin: 12px 12px 0 0; }
+.ds .ds-hp-det-tools .ds-hp-x { margin-left: 4px; }
+.ds .ds-hp-det-title { font-size: 25px; font-weight: 700; }
+.ds .ds-hp-det-dim { font-size: 16px; font-weight: 500; margin-top: 2px; }
+.ds .ds-hp-det-big { font-size: 60px; font-weight: 700; margin-top: 10px; }
+.ds .ds-hp-det-big.is-text { font-size: 38px; margin-top: 18px; margin-bottom: 8px; }
+.ds .ds-hp-det-pm { margin-top: 10px; }
+.ds .ds-hp-det-dots { margin-top: 12px; }
+.ds .ds-hp-dot { min-width: 48px; min-height: 48px; padding: 0; border-radius: 24px; }
+.ds .ds-hp-det-btns { margin-top: 12px; }
+.ds .ds-hp-btn { min-height: 56px; padding: 0 8px; border-radius: 8px; }
+.ds .ds-hp-btn label { font-size: 17px; font-weight: 600; }
+.ds .ds-hp-btn.is-step { min-height: 60px; }
+.ds .ds-hp-btn.is-step label { font-size: 34px; font-weight: 500; }
+.ds .ds-hp-det-rows { margin-top: 6px; }
+.ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 8px; }
+.ds .ds-hp-row label { font-size: 16px; font-weight: 500; }
 
 window.ds-toast-win,
 window.ds-toast-win.ds.ds-light,
@@ -907,6 +936,7 @@ COLORS = """
 {T} .ds-plate, {T} .ds-plate-scroll {{ background: {sheet}; }}
 {T} .ds-row, {T} .ds-cell, {T} .ds-star, {T} .ds-side {{ background: {plate}; }}
 {T} button.ds-row:active, {T} button.ds-star:active {{ background: {plate_press}; }}
+{T} button.ds-room-head {{ background: transparent; }}
 {T} .ds-foot {{ background: {plate}; border-top-color: {seg_off}; }}
 {T} .ds-btn {{ background: {fill}; color: {fg}; }}
 {T} .ds-btn:active {{ background: {fill_press}; }}
@@ -1053,6 +1083,17 @@ COLORS = """
 {T} .ds-hp-tile.is-on:active {{ background: {hp_on_press}; }}
 {T} .ds-hp-tile.is-on .ds-hp-name {{ color: {hp_on_fg}; }}
 {T} .ds-hp-tile.is-on .ds-hp-state {{ color: {hp_on_dim}; }}
+{T} .ds-hp-more, {T} .ds-hp-dot, {T} .ds-hp-row {{ background: transparent; color: {fg}; }}
+{T} .ds-hp-more:active, {T} .ds-hp-row:active {{ background: alpha(currentColor, 0.10); }}
+{T} .ds-hp-det {{ background: transparent; color: {fg}; }}
+{T} .ds-hp-det-dim {{ color: {hp_dim}; }}
+{T} .ds-hp-btn {{ background: {hp_tile}; color: {fg}; }}
+{T} .ds-hp-btn:active {{ background: {hp_tile_press}; }}
+{T} .ds-hp-btn.is-on {{ background: {hp_on}; color: {hp_on_fg}; }}
+{T} .ds-hp-btn.is-on:active {{ background: {hp_on_press}; }}
+{T} .ds-hp-btn.is-on label {{ color: {hp_on_fg}; }}
+{T} .ds-hp-btn.is-ask {{ background: {hp_warn}; }}
+{T} .ds-hp-btn.is-ask label {{ color: {hp_warn_fg}; }}
 {T} .ds-hp-tile.is-warn {{ background: {hp_warn}; color: {hp_warn_fg}; }}
 {T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {hp_warn_fg}; }}
 {T} .ds-toast-pill {{ background: {modal_bg}; border-color: {modal_border}; color: {fg}; }}
@@ -1430,12 +1471,19 @@ tooltip label {{
     background-image: url("{icon_dir}/nav_quick.svg");
 }}
 {edge_rules}
+/* Érintés után a :hover rajta maradhat a gombon, ezért csak egy rövid, magától elmúló felvillanás */
+@keyframes wb-tap {{
+    from {{ background-color: {wb_press}; }}
+}}
+@keyframes wb-tap-plate {{
+    from {{ background-color: {wb_close_press}; }}
+}}
 #custom-back:hover, #custom-home:hover, #custom-switcher:hover, #custom-kb:hover, #custom-quick:hover,
 #custom-ha:hover {{
-    background-color: {wb_press};
+    animation: wb-tap 350ms ease-in 1;
 }}
 #custom-close:hover, #custom-kb.open:hover {{
-    background-color: {wb_close_press};
+    animation: wb-tap-plate 350ms ease-in 1;
 }}
 #custom-switcher.active, #custom-switcher.active:hover {{
     background-color: {wb_active_bg};

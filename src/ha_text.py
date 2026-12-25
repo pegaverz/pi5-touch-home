@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – az Otthon gomb és ablak szövegei, ikonjai és koppintásai (GTK nélkül).
 
-Bemenete a ha_client pillanatképe, illetve egy csempe élő értékei (ha_model.live).
+Bemenete a ha_client pillanatképe, illetve egy csempe élő értékei (ha_model.live). A detail() mondja meg,
+mi legyen egy eszköz részletablakában; a home_detail.py ezt rajzolja ki.
 """
+import colorsys
+
 import ha_model as model
 
 NO_LINK = "Nincs kapcsolat"
 NO_LINK_LONG = "Nincs kapcsolat a Home Assistanttal"
 ALARM_NAMES = {"water": "Víz", "smoke": "Füst", "gas": "Gáz"}
 ALARM_CALM = {"water": "Száraz", "smoke": "Rendben", "gas": "Rendben"}
-CONFIRM_KINDS = frozenset({"lock", "gate"})      # csak második, megerősítő koppintásra
+CONFIRM_KINDS = frozenset({"lock", "gate"})      # mindig csak második, megerősítő koppintásra
+DETAIL_KINDS = frozenset({"climate"})            # a sima koppintás is a részletablakot nyitja
+NO_LIGHTS = "Nem ég lámpa"
 
 ICONS = {
     "light": "ha_lamp", "outlet": "ha_plug", "switch": "ha_switch", "climate": "ha_climate",
@@ -41,7 +46,16 @@ def hu(v, digits=1):
 
 
 def lights(n):
-    return f"{n} lámpa ég" if n else "Minden lámpa le"
+    return f"{n} lámpa ég" if n else NO_LIGHTS
+
+
+def full_name(item):
+    """Egy összegzett elem neve a szobával együtt."""
+    return f"{item['place']} · {item['name']}" if item.get("place") else item["name"]
+
+
+def _head(item):
+    return f"{item['place']} · " if item.get("place") else ""
 
 
 # ------------------------------------------------------------------ a gomb
@@ -61,19 +75,22 @@ def bar_label(snap):
         if len(s["alarms"]) > 1:
             return "", f"{len(s['alarms'])} riasztás", "", True
         a = s["alarms"][0]
-        return f"{ALARM_NAMES[a['kind']]}: ", a["name"], "", True
+        return f"{ALARM_NAMES[a['kind']]}: {_head(a)}", a["name"], "", True
     if s["open"]:
         if len(s["open"]) > 1:
             return f"{len(s['open'])} ", _open_noun(s["open"]), " nyitva", True
-        return "", s["open"][0]["name"], " nyitva", True
+        return _head(s["open"][0]), s["open"][0]["name"], " nyitva", True
     return "", lights(s["lights_on"]), "", False
 
 
 def shorten(parts, fits):
-    """A legfeljebb `fits(szöveg)` szerint elférő szöveg: a név végéből vág, a többi megmarad."""
+    """A legfeljebb `fits(szöveg)` szerint elférő szöveg: a név végéből vág, a többi megmarad (ha a szoba
+    neve is túl hosszú, akkor abból is)."""
     head, name, tail = parts
     if fits(head + name + tail):
         return head + name + tail
+    if head and not fits(f"{head}{name[:1]}…{tail}"):
+        head, name = "", head + name
     lo, hi = 0, len(name)
     while lo < hi:
         mid = (lo + hi + 1) // 2
@@ -97,7 +114,7 @@ def room_sub(room):
 
 def house_sub(summary):
     n = summary["lights_on"]
-    return f"{n} lámpa ég a házban" if n else "Minden lámpa le"
+    return f"{n} lámpa ég a házban" if n else NO_LIGHTS
 
 
 def headline(snap, room=None):
@@ -110,9 +127,9 @@ def headline(snap, room=None):
         return room
     s = snap["summary"]
     if s["alarms"]:
-        return ", ".join(f"{ALARM_NAMES[a['kind']]}: {a['name']}" for a in s["alarms"])
+        return ", ".join(f"{ALARM_NAMES[a['kind']]}: {full_name(a)}" for a in s["alarms"])
     if s["open"]:
-        return ", ".join(o["name"] for o in s["open"]) + " nyitva"
+        return ", ".join(full_name(o) for o in s["open"]) + " nyitva"
     return "Minden ajtó és ablak zárva" if s["openings_total"] else "Kedvencek"
 
 
@@ -221,18 +238,239 @@ def icon(d):
 
 
 def tap_action(d):
-    """A koppintás művelete (a ha_client.act neve), vagy None: érzékelő, elérhetetlen eszköz."""
-    if is_sensor(d) or not d["available"]:
+    """A koppintás művelete (a ha_client.act neve; „detail”: a részletablak), vagy None: elérhetetlen."""
+    if is_sensor(d):
+        return "detail"
+    if not d["available"]:
         return None
+    if d["kind"] in DETAIL_KINDS:
+        return "detail"
     if d["kind"] in ("cover", "gate"):
         return "stop" if d["state"] in ("opening", "closing") else "on" if d["on"] is False else "off"
     return "toggle"
 
 
-def confirm_text(d):
-    """A megerősítésre váró zár vagy kapu állapotsora; None, ha elég egy koppintás."""
-    act = tap_action(d)
-    if d["kind"] not in CONFIRM_KINDS or act in (None, "stop"):
+def ask_text(d, action):
+    """A megerősítő kérdés ehhez a művelethez, vagy None, ha nem kell kérdezni."""
+    if action in (None, "stop", "pause", "detail") or not (d["confirm"] or d["kind"] in CONFIRM_KINDS):
         return None
-    opening = act == "on" if d["kind"] == "gate" else not d["on"]
-    return ("Nyitás" if opening else "Zárás") + "? Koppints újra"
+    kind = d["kind"]
+    on = not d["on"] if action == "toggle" else action == "on"
+    if kind in model.PRESS_DOMAINS:
+        return "Indítás?"
+    if kind in ("lock", "gate", "valve"):
+        return "Nyitás?" if on else "Zárás?"
+    if kind == "cover":
+        return "Felhúzás?" if on else "Lehúzás?"
+    if kind in ("vacuum", "lawn_mower"):
+        return "Indítás?" if on else "Vissza a töltőre?"
+    return "Bekapcsolás?" if on else "Kikapcsolás?"
+
+
+def confirm_text(d):
+    """A megerősítésre váró csempe állapotsora; None, ha elég egy koppintás."""
+    ask = ask_text(d, tap_action(d))
+    return f"{ask} Koppints újra" if ask else None
+
+
+# ------------------------------------------------------------------ a részletablak
+MODES = {"off": "Ki", "heat": "Fűtés", "cool": "Hűtés", "heat_cool": "Fűtés-hűtés", "auto": "Automata",
+         "dry": "Szárítás", "fan_only": "Szellőzés"}
+COLORS = ((8, 85), (32, 90), (110, 70), (212, 80), (272, 65), (325, 60))       # színezet, telítettség
+KELVIN_LOOK = ((2000, (255, 180, 92)), (2700, (255, 200, 124)), (3500, (255, 222, 170)), (4500, (255, 241, 216)),
+               (6500, (227, 239, 255)))
+POSITION_KINDS = frozenset({"cover"})            # a kapu csúszkája kikerülné a megerősítést
+
+
+def kelvin_rgb(k):
+    """Egy fehér árnyalat színe a képernyőn."""
+    if k <= KELVIN_LOOK[0][0]:
+        return KELVIN_LOOK[0][1]
+    for (a, ca), (b, cb) in zip(KELVIN_LOOK, KELVIN_LOOK[1:], strict=False):
+        if k <= b:
+            t = (k - a) / (b - a)
+            return tuple(round(x + (y - x) * t) for x, y in zip(ca, cb, strict=True))
+    return KELVIN_LOOK[-1][1]
+
+
+def hs_rgb(h, s):
+    return tuple(round(v * 255) for v in colorsys.hsv_to_rgb((h % 360) / 360, min(100, s) / 100, 1.0))
+
+
+def _swatches(d):
+    """[(művelet, érték, szín, kiválasztva)]: fehérek, színek."""
+    whites, colors = [], []
+    now, lit = d.get("kelvin"), d["on"]
+    ks = d.get("whites") or []
+    near = min(ks, key=lambda k: abs(1e6 / k - 1e6 / now)) if ks and now and lit else None
+    for k in ks:
+        whites.append(("kelvin", k, kelvin_rgb(k), k == near))
+    if d.get("colors"):
+        hs = d.get("hs") if lit else None
+        for h, s in COLORS:
+            same = hs is not None and hs[1] > 30 and min((hs[0] - h) % 360, (h - hs[0]) % 360) <= 12
+            colors.append(("hs", (h, s), hs_rgb(h, s), same))
+    return whites, colors
+
+
+def lamp_rgb(d):
+    """A csúszka színe: a lámpa mostani fénye."""
+    if d.get("hs") and d["hs"][1] > 10:
+        return hs_rgb(*d["hs"])
+    return kelvin_rgb(d.get("kelvin") or 2900)
+
+
+def _power_buttons(d, on="Be", off="Ki"):
+    return [("on", None, on, d["on"] is True), ("off", None, off, d["on"] is False)]
+
+
+def _switch_buttons(d):
+    """A lenti gombsor: [(művelet, érték, felirat, kiválasztva)]."""
+    kind = d["kind"]
+    if kind in model.PRESS_DOMAINS:
+        return [("on", None, "Indítás", False)]
+    if kind in ("cover", "gate", "valve"):
+        words = {"cover": ("Fel", "Megáll", "Le"), "gate": ("Nyitás", "Megáll", "Zárás"),
+                 "valve": ("Nyitás", "Megáll", "Zárás")}[kind]
+        return [(a, None, w, False) for a, w in zip(("on", "stop", "off"), words, strict=True) if a in d["can"]]
+    if kind == "vacuum":
+        words = {"on": "Indítás", "pause": "Szünet", "off": "Vissza a töltőre"}
+        return [(a, None, words[a], a == "pause" and d["state"] == "paused" or a == "on" and d["on"] is True)
+                for a in d["can"]]
+    if kind == "lawn_mower":
+        return _power_buttons(d, "Indítás", "Vissza a töltőre")
+    if kind == "lock":
+        return [("on", None, "Nyitás", d["on"] is True), ("off", None, "Zárás", d["on"] is False)]
+    return _power_buttons(d)
+
+
+def slider(d):
+    """A függőleges csúszka: {min, max, step, value, top (felülről tölt)}, vagy None. A redőnyé a lehúzás
+    mértéke, a Home Assistant viszont a nyitottságot számolja: ott 100 a nyitott."""
+    lv = d.get("level")
+    if lv is None or lv["action"] not in ("brightness", "percentage", "position"):
+        return None
+    if lv["action"] == "position":
+        if d["kind"] not in POSITION_KINDS:
+            return None
+        return {"min": 0, "max": 100, "step": 1, "value": 100 - lv["value"], "top": True}
+    value = lv["value"] if lv["value"] is not None else 100 if d["on"] else 0
+    return {"min": 0, "max": 100, "step": lv["step"], "value": value, "top": False}
+
+
+def slider_level(d, value):
+    """A csúszka állásából a `level` művelet értéke."""
+    return 100 - value if d["level"]["action"] == "position" else value
+
+
+def slider_text(d, value):
+    if d["level"]["action"] == "position":
+        return "Nyitva" if value <= 0 else "Lehúzva" if value >= 100 else f"{round(value)}%"
+    return f"{round(value)}%" if value > 0 else "Ki"
+
+
+def _slider_hint(d, value):
+    if d["level"]["action"] != "position":
+        return ""
+    if d["state"] in ("opening", "closing"):
+        return _cover(d)
+    return "lehúzva" if 0 < value < 100 else ""
+
+
+def target_text(d, value):
+    return f"{hu(value)}°" if d["level"]["action"] == "temperature" else f"{round(value)}%"
+
+
+def _battery(d):
+    return f"Elem: {round(d['battery'])}%" if d.get("battery") is not None else ""
+
+
+def _sensor_view(d):
+    lines = []
+    if d["alarm"] or d["kind"] in ("door", "window", *ALARM_CALM):
+        big = tile_state(d)
+        if d.get("temperature") is not None:
+            lines.append(f"Hőmérséklet: {hu(d['temperature'])}°")
+    elif d.get("temperature") is not None:
+        big = f"{hu(d['temperature'])}°"
+    elif d.get("humidity") is not None:
+        return f"{round(d['humidity'])}%", [x for x in ("Páratartalom", _battery(d)) if x]
+    else:
+        big = "Nincs adat"
+    if d.get("humidity") is not None:
+        lines.append(f"Páratartalom: {round(d['humidity'])}%")
+    return big, [x for x in (*lines, _battery(d)) if x]
+
+
+def detail(d, value=None):
+    """Egy eszköz részletablaka. `value`: a csúszka vagy a cél most húzott, még vissza nem igazolt értéke.
+
+    big, lines  – a nagy érték és az alatta lévő sorok
+    slider      – lásd slider(); target: {value, min, max, step} a − / + gombokhoz
+    whites, colors, modes, buttons – [(művelet, érték, felirat vagy szín, kiválasztva)]
+    extras      – az eszköz további kapcsolói; confirm: a megerősítés kapcsolója, None, ahol nincs"""
+    out = {"big": "Nem érhető el", "lines": [], "slider": None, "target": None, "whites": [], "colors": [],
+           "modes": [], "buttons": [], "extras": d["extras"], "confirm": None}
+    if is_sensor(d):
+        if d["available"]:
+            out["big"], out["lines"] = _sensor_view(d)
+        return out
+    if d["kind"] not in CONFIRM_KINDS:
+        out["confirm"] = d["confirm"]
+    if not d["available"]:
+        return out
+    kind, lv = d["kind"], d.get("level")
+    out["buttons"] = _switch_buttons(d)
+    sl = out["slider"] = slider(d)
+    if sl is not None:
+        if value is not None:
+            sl["value"] = value
+        out["big"] = slider_text(d, sl["value"])
+        out["lines"] = [x for x in (_slider_hint(d, sl["value"]),) if x]
+        if kind == "light":
+            out["whites"], out["colors"] = _swatches(d)
+        return out
+    out["big"] = tile_state({**d, "battery": None, "power": None, "open": []})
+    if kind == "light":
+        out["whites"], out["colors"] = _swatches(d)
+    elif kind == "climate":
+        out["buttons"] = []
+        out["modes"] = [("mode", m, MODES.get(m, m), m == d["state"])
+                        for m in sorted(d["modes"], key=lambda m: m == "off")]
+        now = d.get("temperature")
+        out["lines"] = [f"Most {hu(now)}° van"] if now is not None else []
+        if lv is not None:
+            out["target"] = {**lv, "value": lv["value"] if value is None else value}
+            out["big"] = target_text(d, out["target"]["value"])
+        elif d.get("range"):
+            out["big"] = f"{hu(d['range'][0])}–{hu(d['range'][1])}°"
+        else:
+            out["big"] = MODES.get(d["state"], "Be" if d["on"] else "Ki")
+    elif kind == "humidifier":
+        now = d.get("humidity")
+        out["lines"] = [f"Most {round(now)}% a páratartalom"] if now is not None else []
+        if lv is not None:
+            out["target"] = {**lv, "value": lv["value"] if value is None else value}
+            out["big"] = target_text(d, out["target"]["value"])
+        else:
+            out["big"] = "Be" if d["on"] else "Ki"
+    elif kind in ("vacuum", "lawn_mower"):
+        out["lines"] = [f"Akkumulátor: {round(d['battery'])}%"] if d.get("battery") is not None else []
+    else:
+        power = _power(d)
+        out["lines"] = [x for x in (f"Fogyasztás most: {power}" if power else "", _battery(d)) if x]
+    return out
+
+
+def detail_shape(v):
+    """Ami változásakor a részletablakot újra kell építeni; az értékek helyben frissülnek."""
+    return (v["slider"] is None, v["target"] is None, v["confirm"] is None,
+            *(tuple((a, str(b)) for a, b, _c, _on in v[k]) for k in ("whites", "colors", "modes", "buttons")),
+            tuple(e["entity_id"] for e in v["extras"]))
+
+
+def stepped(target, up):
+    """A cél a következő lépésen, a határok közt."""
+    step = target["step"] or 1
+    v = round((target["value"] + (step if up else -step)) / step) * step
+    return round(max(target["min"], min(target["max"], v)), 2)

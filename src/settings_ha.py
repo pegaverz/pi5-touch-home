@@ -2,8 +2,8 @@
 """Pi5 Touch Home – Beállítások › Szolgáltatások › Home Assistant.
 
   ha           – cím, kulcs (beillesztés a vágólapról / törlés), állapotsor
-  ha_eszkozok  – szobánként az eszközök: csillag (Kedvencek) és látszik / nem látszik; a végén
-                 az alapból rejtett, de kapcsolható eszközök
+  ha_eszkozok  – szobánként az eszközök: csillag (Kedvencek) és látszik / nem látszik; a szoba címsorában
+                 az egész szoba kapcsolója; a végén az alapból rejtett, de kapcsolható eszközök
 
 A kulcs képernyőre, naplóba, állapotsorba nem kerül. A lista Gtk.ListView: csak a látható sorok
 készülnek el, így több száz eszköznél is azonnal nyílik.
@@ -60,7 +60,14 @@ class _DeviceRow:
         self.page = page
         self.key = None
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.head = ds.label("", ("ds-section",))
+        self.head = ds.label("", ("ds-section",), hexpand=True)
+        self.room_switch = Gtk.Switch(css_classes=["ds-switch"], can_target=False, can_focus=False,
+                                      valign=Gtk.Align.CENTER)
+        box = Gtk.Box()
+        box.append(self.head)
+        box.append(self.room_switch)
+        self.head_btn = Gtk.Button(css_classes=["ds-row", "ds-room-head"], child=box)
+        self.head_btn.connect("clicked", lambda *_: self.page.toggle_room(self))
         self.star = ds.Icon("star")
         self.star_btn = Gtk.Button(css_classes=["ds-star"], child=self.star.widget)
         self.star_btn.connect("clicked", lambda *_: self.page.toggle_star(self))
@@ -72,17 +79,22 @@ class _DeviceRow:
         self.line = Gtk.Box(css_classes=["ds-line"])
         self.line.append(self.star_btn)
         self.line.append(self.row.widget)
-        self.widget.append(self.head)
+        self.widget.append(self.head_btn)
         self.widget.append(self.line)
 
     def bind(self, item):
-        self.key = item.get("key")
-        head = self.key is None
-        self.head.set_visible(head)
+        self.key = item["key"]
+        head = "room" not in item
+        self.head_btn.set_visible(head)
         self.line.set_visible(not head)
         if head:
             self.head.set_label(item["name"])
-            ds.set_class(self.head, "is-first", item["first"])
+            ds.set_class(self.head_btn, "is-first", item["first"])
+            self.head_btn.set_can_target(item["area"] is not None)
+            self.room_switch.set_visible(item["area"] is not None)
+            if self.room_switch.get_active() == item["off"]:
+                self.room_switch.set_active(not item["off"])
+            self.head.set_opacity(0.55 if item["off"] else 1.0)
             return
         self.row.title.set_label(item["name"])
         self.row.set_subtitle(item["sub"])
@@ -95,6 +107,7 @@ class _DeviceRow:
         self.star.set_name("star_on" if on else "star")
         self.star.set_color(self.page.colors[1 if on else 0])
         self.star.widget.set_opacity(1.0 if item["visible"] else 0.35)
+        self.line.set_opacity(0.5 if item["visible"] and not item["active"] else 1.0)
         if self.switch.get_active() != item["visible"]:
             self.switch.set_active(item["visible"])
 
@@ -351,12 +364,13 @@ class HomeAssistantPages:
         cat = snap.get("catalog") or {"rooms": [], "hidden": []}
         fav = set(snap.get("favorites") or ())
         items, order = {}, []
-        sections = [(r["name"], r["items"], False) for r in cat["rooms"]]
+        sections = [(r["name"], r["items"], r["id"], r["off"]) for r in cat["rooms"]]
         if cat["hidden"]:
-            sections.append(("Alapból rejtett", cat["hidden"], True))
-        for n, (title, rows, rest) in enumerate(sections):
+            sections.append(("Alapból rejtett", cat["hidden"], None, False))
+        for n, (title, rows, area, off) in enumerate(sections):
+            rest = area is None
             order.append(f"h:{n}:{title}")
-            items[order[-1]] = {"name": title, "first": n == 0}
+            items[order[-1]] = {"key": order[-1], "name": title, "first": n == 0, "area": area, "off": off}
             for i, it in enumerate(rows):
                 kind = ha_model.KIND_NAMES.get(it["kind"], "")
                 order.append(it["key"])
@@ -368,10 +382,10 @@ class HomeAssistantPages:
         if order != self._order:
             self._splice(order)
         for row in list(self._bound):
-            item = items.get(row.key) if row.key else None
+            item = items.get(row.key)
             if item is not None:
                 row.bind(item)
-        shown = sum(1 for i in items.values() if i.get("visible"))
+        shown = sum(1 for i in items.values() if i.get("active"))
         total = sum(1 for i in items.values() if "visible" in i)
         self.dev_page.set_status(f"{shown} látszik, {total - shown} rejtett" if total else "Nincs eszköz")
 
@@ -405,3 +419,12 @@ class HomeAssistantPages:
         item["visible"] = not item["visible"]
         row.paint(item)
         self._ha().set_visible(row.key, item["visible"])
+
+    def toggle_room(self, row):
+        """Egy egész szoba kizárása vagy visszakapcsolása; az eszközök saját beállítása megmarad."""
+        item = self._items.get(row.key)
+        if item is None or item["area"] is None:
+            return
+        item["off"] = not item["off"]
+        row.bind(item)
+        self._ha().set_room(item["area"], not item["off"])

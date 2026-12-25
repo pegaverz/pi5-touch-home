@@ -252,7 +252,8 @@ class Favorites(unittest.TestCase):
         self.lay = layout(self.house, self.prefs)
 
     def names(self, suggested=()):
-        return [self.lay.tiles[k].name for k in model.favorites(self.lay, self.prefs, suggested, 1000.0)]
+        return [self.lay.tiles[k].name for k in model.favorites(
+            self.lay, self.prefs, suggested, 1000.0, self.house.states.get)]
 
     def key(self, name):
         return by_name(self.lay, name).key

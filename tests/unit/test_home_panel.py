@@ -17,7 +17,7 @@ ALIGNS = ("left", "center", "right")
 
 def snap(status="connected", lights=0, opened=(), alarms=(), openings=1):
     return {"status": status, "summary": {
-        "lights_on": lights, "lights_total": 9, "openings_total": openings,
+        "lights_on": lights, "lights_off": lights, "openings_total": openings,
         "open": [{"name": n, "kind": k} for n, k in opened],
         "alarms": [{"name": n, "kind": k} for n, k in alarms]}}
 
@@ -39,8 +39,18 @@ class BarText(unittest.TestCase):
                         (snap(opened=[("A", "window")] * 3), ("3 ablak nyitva", True)),
                         (snap(opened=[*door, ("A", "window")]), ("2 ajtó, ablak nyitva", True)),
                         (snap(lights=3), ("3 lámpa ég", False)),
-                        (snap(), ("Minden lámpa le", False))):
+                        (snap(), ("Nem ég lámpa", False))):
             self.assertEqual(label(s), want)
+
+    def test_the_room_is_named_too(self):
+        s = snap()
+        s["summary"]["open"] = [{"name": "Ablak", "kind": "window", "place": "Konyha"}]
+        self.assertEqual((label(s), text.headline(s)), (("Konyha · Ablak nyitva", True), "Konyha · Ablak nyitva"))
+        s["summary"]["alarms"] = [{"name": "Érzékelő", "kind": "water", "place": "Fürdő"}]
+        self.assertEqual((label(s)[0], text.headline(s)), ("Víz: Fürdő · Érzékelő",) * 2)
+        parts = ("Gyerekszoba · ", "Ablak", " nyitva")
+        self.assertEqual(text.shorten(parts, lambda t: len(t) <= 24), "Gyerekszoba · Ab… nyitva")
+        self.assertEqual(text.shorten(parts, lambda t: len(t) <= 16), "Gyereksz… nyitva")
 
     def test_only_the_name_gets_shorter(self):
         parts = ("Víz: ", "Mosogató alatti érzékelő", " nyitva")
@@ -95,14 +105,14 @@ class Tiles(unittest.TestCase):
                 self.assertEqual((text.tile_state(d), text.tile_look(d)), want)
 
     def test_every_tile_has_an_icon_file(self):
-        for n in {*text.ICONS.values(), "ha_down", "nav_ha"}:
+        for n in {*text.ICONS.values(), "ha_down", "nav_ha", "ha_more", "ha_hide"}:
             self.assertTrue(os.path.exists(os.path.join(_helpers.SRC, "icons", n + ".svg")), n)
         for t in self.lay.visible():
             self.assertIn(self.tile(t.name)["kind"], text.ICONS)
 
     def test_taps(self):
-        for name, state, want in (("Konyha étkezőlámpa", None, ("toggle", None)), ("Teraszajtó", None, (None, None)),
-                                  ("Kinti levegő", None, (None, None)), ("Hálószoba redőny", None, ("on", None)),
+        for name, state, want in (("Konyha étkezőlámpa", None, ("toggle", None)), ("Teraszajtó", None, ("detail", None)),
+                                  ("Kinti levegő", None, ("detail", None)), ("Nappali fűtés", None, ("detail", None)), ("Hálószoba redőny", None, ("on", None)),
                                   ("Nappali redőny", None, ("off", None)), ("Nappali redőny", "opening", ("stop", None)),
                                   ("Okoszár", None, ("toggle", "Nyitás? Koppints újra")),
                                   ("Okoszár", "unlocked", ("toggle", "Zárás? Koppints újra")),

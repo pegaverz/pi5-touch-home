@@ -1897,7 +1897,7 @@ class NavigationController:
             self.state.close_overlay("quick_settings")
             return True
         if getattr(self.app, "home_panel", None) and self.app.home_panel.is_visible():
-            self.app.home_panel.close()
+            self.app.home_panel.back()          # előbb a részletablak, csak utána az Otthon ablak
             self.state._log("back", **{"from": "home_panel", "to": cur, "reason": reason})
             return True
         if getattr(self.app, "app_switcher", None) and self.app.app_switcher.is_visible():

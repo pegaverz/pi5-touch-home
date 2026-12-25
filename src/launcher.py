@@ -3505,7 +3505,7 @@ class Launcher(Gtk.Application):
 
     def on_bar_tap(self, x, y, app_front=False):
         """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat vagy az Otthon
-        ablakot zárja be, a gombok maguk zárják, a dolguk előtt; az Otthon gomb innen azonnal nyit és zár. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
+        ablakot (előbb a részletablakát) zárja be, a gombok maguk zárják, a dolguk előtt; az Otthon gomb innen azonnal nyit és zár. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
         azonnal indul, a parancsa kb. 80 ms-mal később ér ide, és már nem csinál semmit."""
         qs = getattr(self, "quick_settings", None)
         qs_open = qs is not None and qs.is_visible()
@@ -3521,7 +3521,7 @@ class Launcher(Gtk.Application):
             self.home_panel.toggle("tap")
         elif self.home_panel_open():
             if btn is None:
-                self.home_panel.close()
+                self.home_panel.tap_beside("tap")
         elif qs_open and btn is None:
             qs.close()
         elif app_front and not qs_open and btn == "custom/home":

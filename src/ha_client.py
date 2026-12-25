@@ -43,7 +43,7 @@ _SHAPE = ("friendly_name", "device_class", "entity_id")
 
 EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": {},
          "favorites": [], "starred": [], "summary": {
-             "lights_on": 0, "lights_total": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
+             "lights_on": 0, "lights_off": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
          "catalog": {"rooms": [], "hidden": []}, "counts": {"rooms": 0, "devices": 0}}
 
 
@@ -122,6 +122,7 @@ class _Core:
         self._last_rx = 0.0
         self.reg = {"area": [], "device": [], "entity": []}
         self.states = {}
+        self.classes = {}                  # entity_id → device_class, a nem figyelt entitásoké is
         self.layout = model.Layout({}, [], {}, {})
         self.prefs = None
         self._calls = 0
@@ -302,7 +303,8 @@ class _Core:
                     await self._request("ping", timeout=PONG_S)
                 except TimeoutError:
                     raise WsError("closed") from None
-            self._check_favorites()
+            if self._check_favorites():
+                self._publish()
 
     async def _sync(self):
         # Előbb a feliratkozás, utána a teljes lista: így a kettő között sem vész el változás.
@@ -321,12 +323,14 @@ class _Core:
 
     # -------------------------------------------------------------- események
     def _set_states(self, items):
-        self.states = {}
+        self.states, self.classes = {}, {}
         for s in items or []:
             a = model.attrs_of(s)
             eid = str(s.get("entity_id") or "")
+            if a.get("device_class"):
+                self.classes[eid] = a["device_class"]
             if _relevant(eid, a):
-                self.states[eid] = {"state": s.get("state"), "attributes": a}
+                self.states[eid] = {"state": s.get("state"), "attributes": a, "changed": s.get("last_changed")}
 
     def _on_registry(self, _event):
         self._after("registry", REGISTRY_GAP_S, lambda: self._spawn(self._reload()))
@@ -346,7 +350,7 @@ class _Core:
             if self.states.pop(eid, None) is not None:
                 self._after("rebuild", REBUILD_GAP_S, self._rebuild)
             return
-        st = self.states[eid] = {"state": new.get("state"), "attributes": a}
+        st = self.states[eid] = {"state": new.get("state"), "attributes": a, "changed": new.get("last_changed")}
         if old is None or any(old["attributes"].get(k) != a.get(k) for k in _SHAPE):
             self._after("rebuild", REBUILD_GAP_S, self._rebuild)
         fast = old is None or old["state"] != st["state"]
@@ -386,13 +390,16 @@ class _Core:
     def _rebuild(self, publish=True):
         self._cancel("rebuild")
         self.layout = model.build(self.reg["area"], self.reg["device"], self.reg["entity"],
-                                  self.states, self.prefs)
-        self._live = {t.key: model.live(t, self.get) for t in self.layout.visible()}
+                                  self.states, self.prefs, self.classes)
+        self._live = {t.key: self._tile(t) for t in self.layout.visible()}
         self._dirty.clear()
         self._make_catalog()
-        self._check_favorites(fill=True)
+        self._check_favorites()
         if publish:
             self._publish()
+
+    def _tile(self, t):
+        return model.live(t, self.get, t.key in self.prefs.confirm)
 
     def _make_catalog(self):
         """Az Eszközök lap adatai: szobánként, a végén az alapból rejtettek."""
@@ -401,7 +408,7 @@ class _Core:
         names = dict(self.layout.rooms)
         for t in self.layout.tiles.values():
             item = {"key": t.key, "name": t.short if t.default else t.name, "kind": t.kind,
-                    "visible": t.visible, "default": t.default,
+                    "visible": t.chosen, "active": t.visible, "default": t.default,
                     "room": names.get(t.area, model.OTHER_NAME)}
             if t.default:
                 rooms.setdefault(t.area, []).append(item)
@@ -410,7 +417,7 @@ class _Core:
         kinds = list(model.KIND_NAMES)
         hidden.sort(key=lambda i: (kinds.index(i["kind"]), i["name"].casefold()))
         self._catalog = {
-            "rooms": [{"id": a, "name": n, "items": rooms[a]}
+            "rooms": [{"id": a, "name": n, "items": rooms[a], "off": a in self.prefs.rooms_off}
                       for a, n in [*self.layout.rooms, (model.OTHER, model.OTHER_NAME)]
                       if a in rooms],
             "hidden": hidden}
@@ -428,8 +435,9 @@ class _Core:
         for k in self._dirty:
             t = self.layout.tiles.get(k)
             if t is None or not t.visible:
+                changed |= t is not None        # riasztás egy kizárt szobából
                 continue
-            new = model.live(t, self.get)
+            new = self._tile(t)
             if new != self._live.get(k):
                 self._live[k] = new
                 changed = True
@@ -443,10 +451,11 @@ class _Core:
         return list(dict.fromkeys(rows))[:model.MAX_FAVORITES]
 
     def _publish(self):
-        lay, summary = self.layout, model.summary(self.layout, self.get)
+        lay, summary = self.layout, model.summary(self.layout, self.get, self.prefs)
         rooms = {}
         for t in lay.visible():
-            rooms.setdefault(t.area, []).append(t.key)
+            if t.area not in self.prefs.rooms_off:      # onnan a csillagozott csak a Kedvencekben látszik
+                rooms.setdefault(t.area, []).append(t.key)
         rows = [{"id": a, "name": n, "tiles": rooms[a], "lights_on": summary["rooms"].get(a, 0),
                  "temperature": model.room_temperature(lay, a, self.get)}
                 for a, n in [*lay.rooms, (model.OTHER, model.OTHER_NAME)] if a in rooms]
@@ -460,20 +469,22 @@ class _Core:
                        "devices": len(self._live)}})
 
     # -------------------------------------------------------------- kedvencek és döntések
-    def _check_favorites(self, fill=False):
+    def _check_favorites(self):
         """Naponta egyszer új sorrend. Napközben csak az üres helyek telnek meg a végén, ha új
-        eszköz jelent meg; a meglévők nem mozdulnak."""
+        eszköz jelent meg vagy egy régi újra elérhető; a meglévők nem mozdulnak."""
         if self.ws is None or not self._live:
-            return
+            return False
         if self.prefs.fav_day != time.strftime("%Y-%m-%d"):
             if "suggest" not in self._timers:
                 self._after("suggest", 0, lambda: self._spawn(self._new_favorites()))
-        elif fill and len(self.prefs.favorites) < model.MAX_FAVORITES:
-            more = model.favorites(self.layout, self.prefs, [], time.time())
+        elif len(self.prefs.favorites) < model.MAX_FAVORITES:
+            more = model.favorites(self.layout, self.prefs, [], time.time(), self.get)
             rows = list(dict.fromkeys([*self.prefs.favorites, *more]))[:model.MAX_FAVORITES]
             if rows != self.prefs.favorites:
                 self.prefs.favorites = rows
                 self._prefs_changed()
+                return True
+        return False
 
     async def _new_favorites(self):
         try:
@@ -481,7 +492,7 @@ class _Core:
             suggested = [e for e in (res or {}).get("entities") or [] if isinstance(e, str)]
         except (HaError, TimeoutError, AttributeError, TypeError):
             suggested = []                 # nem minden Home Assistant tudja
-        self.prefs.favorites = model.favorites(self.layout, self.prefs, suggested, time.time())
+        self.prefs.favorites = model.favorites(self.layout, self.prefs, suggested, time.time(), self.get)
         self.prefs.fav_day = time.strftime("%Y-%m-%d")
         self._prefs_changed()
         self._publish()
@@ -504,7 +515,11 @@ class _Core:
         else:
             self.prefs.unstar(key)
         self._prefs_changed()
-        self._publish()
+        t = self.layout.tiles.get(key)
+        if t is not None and t.area in self.prefs.rooms_off:      # ott a csillagon múlik, hogy látszik-e
+            self._rebuild()
+        else:
+            self._publish()
 
     def set_visible(self, key, on):
         t = self.layout.tiles.get(key)
@@ -512,6 +527,21 @@ class _Core:
             self.prefs.set_visible(key, on, t.default)
             self._prefs_changed()
             self._rebuild()
+
+    def set_room(self, area, on):
+        (self.prefs.rooms_off.discard if on else self.prefs.rooms_off.add)(area)
+        self._prefs_changed()
+        self._rebuild()
+
+    def set_confirm(self, key, on):
+        t = self.layout.tiles.get(key)
+        if t is None:
+            return
+        (self.prefs.confirm.add if on else self.prefs.confirm.discard)(key)
+        self._prefs_changed()
+        if key in self._live:
+            self._live[key] = self._tile(t)
+        self._publish()
 
     # -------------------------------------------------------------- kapcsolás
     def act(self, key, action, value, entity_id):
@@ -532,7 +562,10 @@ class _Core:
             self.prefs.note_use(key, time.time())
             self._prefs_changed()
         if action != "level":
+            held = lv[1] if action in ("kelvin", "hs", "mode") else None      # a beállított szint is érvényes marad
             self._cancel_level(eid)
+            if held is not None:
+                self._send(t, eid, held)
             self._send(t, eid, plan)
             return
         if lv[2] is not None:                          # már vár egy küldés: a legújabb megy ki
@@ -548,16 +581,17 @@ class _Core:
         self._expect(eid, plan[3])
 
     def lights_off(self):
-        """A ház minden látható, égő lámpája le; ez nem számít az eszközök használatának."""
-        for t in self.layout.visible():
-            for e in (t.main, *t.extras):
-                st = self.get(e.id)
-                if e.domain != "light" or t.duplicate or (st or {}).get("state") != "on":
-                    continue
-                if self.status != "connected":
-                    self._failed(t, "offline")
-                    return
-                self._send(t, e.id, model.plan(e.id, st, "off"))
+        """A ház minden látható, égő lámpája le, a megerősítést kérők kivételével; ez nem számít az
+        eszközök használatának."""
+        for t, eid in model.lit_lights(self.layout, self.get):
+            if t.key in self.prefs.confirm:
+                continue
+            if self.status != "connected":
+                self._failed(t, "offline")
+                return
+            plan = model.plan(eid, self.get(eid), "off")
+            self._cancel_level(eid)              # egy még várakozó fényerő visszakapcsolná
+            self._send(t, eid, plan)
 
     def _send_level(self, t, eid):
         lv = self._levels[eid]
@@ -565,7 +599,9 @@ class _Core:
         self._send(t, eid, plan)
 
     def _cancel_level(self, eid):
-        lv = self._levels[eid]
+        lv = self._levels.get(eid)
+        if lv is None:
+            return
         if lv[2] is not None:
             lv[2].cancel()
         lv[1] = lv[2] = None
@@ -605,7 +641,8 @@ class _Core:
         if p is None or p[1] != n:
             return
         self._drop_pending(eid)
-        if not p[0].met(self.states.get(eid)):
+        st = self.states.get(eid)
+        if not p[0].met(st) and not p[0].under_way(st):
             self._failed(t, "timeout")
 
     def _drop_pending(self, eid):
@@ -622,7 +659,7 @@ class _Core:
             self._drop_pending(eid)
 
     def _failed(self, t, reason):
-        self.o.failed(self, {"key": t.key, "name": t.name, "reason": reason})
+        self.o.failed(self, {"key": t.key, "name": t.full, "reason": reason})
 
 
 class HomeAssistant:
@@ -738,7 +775,8 @@ class HomeAssistant:
         self._post("kick")
 
     def act(self, key, action, value=None, entity_id=None):
-        """toggle | on | off | stop | level (érték: a csempe `level` mezőjének egységében)."""
+        """toggle | on | off | stop | pause | level (érték: a csempe `level` mezőjének egységében) |
+        kelvin | hs ([színezet, telítettség]) | mode (a fűtés módja)."""
         self._post("act", key, action, value, entity_id)
 
     def lights_off(self):
@@ -749,3 +787,10 @@ class HomeAssistant:
 
     def set_visible(self, key, on):
         self._post("set_visible", key, bool(on))
+
+    def set_room(self, area, on):
+        """Egy szoba (a HA azonosítójával; az „Egyéb” üres) kizárása vagy visszakapcsolása. Csak helyi."""
+        self._post("set_room", area, bool(on))
+
+    def set_confirm(self, key, on):
+        self._post("set_confirm", key, bool(on))

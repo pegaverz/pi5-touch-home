@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – egy eszköz részletablaka az Otthon ablak fölött (home_panel.py).
+
+A csempe helyéből nő ki, és oda húzódik vissza. A kártya mindvégig a végső helyén és méretében van
+elrendezve; mozgás közben csak a kivágása, a háttere és az eltolása változik, így nincs újraelrendezés.
+Hogy mi van benne, azt a ha_text.detail() mondja meg, a kapcsolás a ha_client.act() dolga.
+
+Húzás és léptetés közben a saját érték látszik (`held`), amíg a valódi utol nem éri.
+"""
+import time
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
+
+import design as pth_design  # noqa: E402
+import ds as pth_ds  # noqa: E402
+import ha_text  # noqa: E402
+from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
+
+OPEN_S, CLOSE_S = 0.34, 0.24
+DIM = (6, 11, 17, 0.66)
+HOLD_S = 1.0                  # elengedés után ennyi ideig várjuk a valódi értéket
+ASK_S = 4.0
+LINES = 3
+
+
+def _dp(name):
+    return pth_ds.dp(pth_design.SIZE[name])
+
+
+def _color(rgb, alpha=1.0):
+    c = Gdk.RGBA()
+    c.red, c.green, c.blue, c.alpha = (*(v / 255 for v in rgb), alpha)
+    return c
+
+
+def _parse(color):
+    c = Gdk.RGBA()
+    c.parse(color)
+    return c
+
+
+def _rounded(x, y, w, h, r):
+    rr = Gsk.RoundedRect()
+    rr.init_from_rect(Graphene.Rect().init(x, y, w, h), r)
+    return rr
+
+
+def _fill(snap, color, x, y, w, h, r=0.0):
+    if r:
+        snap.push_rounded_clip(_rounded(x, y, w, h, r))
+    snap.append_color(color, Graphene.Rect().init(x, y, w, h))
+    if r:
+        snap.pop()
+
+
+def card_rect(pan, width, height):
+    """A kártya helye: a panel közepe fölött, legfeljebb akkora, mint a panel."""
+    x, y, w, h = pan
+    cw, ch = min(width, w), min(height, h)
+    return x + (w - cw) // 2, y + (h - ch) // 2, cw, ch
+
+
+def level_at(pos, height, step, top):
+    """A csúszka értéke az ujj helyén; `top`: felülről telik."""
+    share = max(0.0, min(1.0, pos / height if top else 1.0 - pos / height))
+    return min(100, round(round(share * 100 / step) * step, 2))
+
+
+class LevelBar(Gtk.Widget):
+    """Függőleges csúszka: az ujj helye az érték, már az érintéskor."""
+
+    def __init__(self, on_change):
+        super().__init__(css_classes=["ds-hp-level"], valign=Gtk.Align.FILL)
+        self.on_change = on_change             # (érték, vége-e)
+        self.value, self.step, self.top = 0, 1, False
+        self.plate = self.fill = self.grip = _color((128, 128, 128))
+        self.dragging, self._y0 = False, 0.0
+        self.set_size_request(_dp("hp_level_w"), -1)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self._begin)
+        drag.connect("drag-update", lambda _g, _dx, dy: self._move(self._y0 + dy))
+        drag.connect("drag-end", lambda *_: self.release())
+        drag.connect("cancel", lambda *_: self.release())
+        self.add_controller(drag)
+
+    def _begin(self, gesture, _x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self.dragging, self._y0 = True, y
+        self._move(y)
+
+    def _move(self, y):
+        v = level_at(y, max(1, self.get_height()), self.step, self.top)
+        if self.dragging and v != self.value:
+            self.value = v
+            self.queue_draw()
+            self.on_change(v, False)
+
+    def release(self):
+        """A húzás vége; az utolsó érték akkor is kimegy, ha a húzás megszakadt."""
+        if self.dragging:
+            self.dragging = False
+            self.on_change(self.value, True)
+
+    def show(self, sl, fill, pal):
+        self.step, self.top, self.fill = sl["step"], sl["top"], fill
+        self.plate, self.grip = _parse(pal["hp_tile"]), _color((255, 255, 255) if sl["top"] else (0, 0, 0),
+                                                              0.55 if sl["top"] else 0.22)
+        if not self.dragging:
+            self.value = sl["value"]
+        self.queue_draw()
+
+    def do_snapshot(self, snap):
+        w, h = self.get_width(), self.get_height()
+        snap.push_rounded_clip(_rounded(0, 0, w, h, _dp("hp_radius")))
+        _fill(snap, self.plate, 0, 0, w, h)
+        fh = h * self.value / 100.0
+        if fh > 0:
+            y = 0 if self.top else h - fh
+            _fill(snap, self.fill, 0, y, w, fh)
+            gh, inset = pth_ds.dp(5), pth_ds.dp(56)
+            gap = pth_ds.dp(10)
+            gy = fh - gap - gh if self.top else y + gap
+            _fill(snap, self.grip, inset, max(0, min(h - gh, gy)), w - 2 * inset, gh, gh / 2)
+        snap.pop()
+
+
+class Dot(Gtk.Widget):
+    """Egy fényszín kör alakú mintája; a kiválasztottat gyűrű jelzi."""
+
+    def __init__(self, rgb):
+        super().__init__(can_target=False)
+        self.rgb, self.ring = rgb, None
+        self.set_size_request(_dp("hp_dot"), _dp("hp_dot"))
+
+    def mark(self, ring):
+        self.ring = ring
+        self.queue_draw()
+
+    def do_snapshot(self, snap):
+        size, line = self.get_width(), pth_ds.dp(3)
+        inset = 2 * line if self.ring is not None else 0
+        _fill(snap, _color(self.rgb), inset, inset, size - 2 * inset, size - 2 * inset, size / 2 - inset)
+        ring = self.ring if self.ring is not None else _color((0, 0, 0), 0.16)
+        snap.append_border(_rounded(0, 0, size, size, size / 2), [line if self.ring is not None else 1] * 4, [ring] * 4)
+
+
+class Detail:
+    """`owner`: a HomePanel; `d`: a csempe élő értékei; `rect`: a csempe helye a képernyőn."""
+
+    def __init__(self, owner, d, rect, snap):
+        self.owner, self.key, self.d = owner, d["key"], d
+        self.pal = owner.pal
+        self.tile = rect
+        self.look = ha_text.tile_look(d)
+        self.e, self._from, self._to, self._t0 = 0.0, 0.0, 1.0, None
+        self.closing = False
+        self.held, self._until, self._hold_src = None, 0.0, 0
+        self._ask, self._ask_src = None, 0
+        self.shape = None
+        self._build()
+        self.update(d, snap)
+
+    # ------------------------------------------------------------------ felépítés
+    def _build(self):
+        self.box = Gtk.Box(css_classes=["ds-hp-det"], spacing=pth_ds.dp(36))
+        self.icons = {}
+        tools = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.START, css_classes=["ds-hp-det-tools"])
+        for name, icon, fn in (("hide", "ha_hide", self._hide), ("star", "star", self._star),
+                               ("x", "nav_close", self.owner.close_detail)):
+            ic = self.icons[name] = pth_ds.Icon(icon, size_dp=26)
+            ic.widget.set_halign(Gtk.Align.CENTER)
+            b = Gtk.Button(css_classes=["ds-hp-x"], child=ic.widget)
+            b.connect("clicked", lambda _b, fn=fn: self.closing or fn())
+            tools.append(b)
+        self.card = Gtk.Overlay(child=self.box)
+        self.card.add_overlay(tools)
+
+    def _rebuild(self, v):
+        """A tartalom az eszköz mostani képességeihez."""
+        self._unask()
+        pth_ds.clear_box(self.box)
+        self.level = None
+        if v["slider"] is not None:
+            self.level = LevelBar(self._dragged)
+            self.box.append(self.level)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        self.title = pth_ds.label("", ("ds-hp-det-title",), wrap=True)
+        self.title.set_lines(2)
+        self.title.set_margin_end(_dp("hp_det_tools"))
+        self.room = pth_ds.label("", ("ds-hp-det-dim",))
+        self.big = pth_ds.label("", ("ds-hp-det-big",))
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        body.append(self.big)
+        self.lines = [pth_ds.label("", ("ds-hp-det-dim",)) for _ in range(LINES)]
+        for lb in self.lines:
+            body.append(lb)
+        if v["target"] is not None:
+            pm = Gtk.Box(homogeneous=True, spacing=pth_ds.dp(10), css_classes=["ds-hp-det-pm"])
+            for text, up in (("−", False), ("+", True)):
+                b = Gtk.Button(css_classes=["ds-hp-btn", "is-step"], label=text)
+                b.connect("clicked", lambda _b, up=up: self._step(up))
+                pm.append(b)
+            body.append(pm)
+        self.dots = []
+        for part in ("whites", "colors"):
+            if v[part]:
+                body.append(self._dot_row(v[part]))
+        self.btns = {}
+        self.rows = {}
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-hp-det-rows"])
+        for ex in v["extras"]:
+            rows.append(self._row(ex["entity_id"], ex["name"], lambda e=ex["entity_id"]: self._extra(e)))
+        if v["confirm"] is not None:
+            rows.append(self._row("confirm", "Megerősítés kapcsolás előtt", self._confirm))
+        if rows.get_first_child() is not None:
+            body.append(rows)
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.EXTERNAL,
+                                child=body, vexpand=True)
+        for w in (self.title, self.room, sc):
+            col.append(w)
+        for items in filter(None, (v["modes"], v["buttons"])):
+            col.append(self._button_grid(items, min(4, len(items))))
+        self.box.append(col)
+
+    def _dot_row(self, items):
+        row = Gtk.Box(spacing=pth_ds.dp(10), css_classes=["ds-hp-det-dots"])
+        for action, value, rgb, _on in items:
+            dot = Dot(rgb)
+            b = Gtk.Button(css_classes=["ds-hp-dot"], child=dot)
+            b.connect("clicked", lambda _b, a=action, x=value: self._act(a, x))
+            self.dots.append(dot)
+            row.append(b)
+        return row
+
+    def _button_grid(self, items, cols):
+        grid = Gtk.Grid(column_homogeneous=True, column_spacing=pth_ds.dp(10), row_spacing=pth_ds.dp(10),
+                        css_classes=["ds-hp-det-btns"])
+        for i, (action, value, text, _on) in enumerate(items):
+            lb = pth_ds.label(text, xalign=0.5)
+            b = Gtk.Button(css_classes=["ds-hp-btn"], child=lb, hexpand=True)
+            b.connect("clicked", lambda _b, a=action, x=value: self._press(a, x))
+            self.btns[(action, value)] = (b, lb)
+            grid.attach(b, i % cols, i // cols, 1, 1)
+        return grid
+
+    def _row(self, rid, text, fn):
+        """Kapcsolós sor: az egész koppintható, a kapcsoló csak kijelez."""
+        sw = Gtk.Switch(css_classes=["ds-switch"], can_target=False, can_focus=False, valign=Gtk.Align.CENTER)
+        box = Gtk.Box(spacing=pth_ds.dp(12))
+        lb = pth_ds.label(text, hexpand=True)
+        box.append(lb)
+        box.append(sw)
+        b = Gtk.Button(css_classes=["ds-hp-row"], child=box)
+        b.connect("clicked", lambda *_: fn())
+        self.rows[rid] = (b, lb, sw)
+        return b
+
+    # ------------------------------------------------------------------ frissítés
+    def _real(self):
+        """A csúszka vagy a cél valódi értéke, ha van ilyen."""
+        v = ha_text.detail(self.d)
+        part = v["slider"] or v["target"]
+        return part["value"] if part is not None else None
+
+    def _dragging(self):
+        return self.level is not None and self.level.dragging
+
+    def _check_held(self):
+        if self.held is None or self._dragging():
+            return
+        real, moving = self._real(), self.d["state"] in ("opening", "closing")
+        if real is None or abs(real - self.held) < 0.05 or (time.monotonic() >= self._until and not moving):
+            self.held = None
+
+    def update(self, d, snap):
+        """Új élő értékek; húzás közben az ujj értéke marad."""
+        self.d, self.live = d, snap["status"] == "connected"
+        self.fav = self.key in snap["favorites"]
+        self.starred = len(snap["starred"])
+        if self.shape is not None:
+            self._check_held()
+        self._paint()
+
+    def _paint(self):
+        d = self.d
+        v = ha_text.detail(d, self.held)
+        shape = ha_text.detail_shape(v)
+        if shape != self.shape:
+            if self.shape is not None and self._dragging():
+                return
+            self.shape = shape
+            self._rebuild(v)
+        room = self.owner.room_name(d["room"])
+        for lb, text in ((self.title, d["short"]), (self.room, room), (self.big, v["big"]),
+                         *zip(self.lines, [*v["lines"], *[""] * LINES], strict=False)):
+            if lb.get_label() != text:
+                lb.set_label(text)
+        # A redőny sora húzás közben is a helyén marad, hogy alatta semmi ne ugráljon
+        steady = self.lines[0] if v["slider"] is not None and v["slider"]["top"] else None
+        for lb in (self.room, *self.lines):
+            lb.set_visible(bool(lb.get_label()) or lb is steady)
+        pth_ds.set_class(self.big, "is-text", not any(c.isdigit() for c in v["big"]))
+        pal = self.pal
+        if self.level is not None:
+            lamp = d["kind"] == "light"
+            fill = _color(ha_text.lamp_rgb(d)) if lamp else _parse(pal["hp_level"])
+            self.level.show(v["slider"], fill, pal)
+        ring = _parse(pal["fg"])
+        for dot, item in zip(self.dots, [*v["whites"], *v["colors"]], strict=True):
+            dot.mark(ring if item[3] else None)
+        for action, value, text, on in [*v["modes"], *v["buttons"]]:
+            b, lb = self.btns[(action, value)]
+            ask = self._ask == (action, value)
+            pth_ds.set_class(b, "is-on", on and not ask)
+            pth_ds.set_class(b, "is-ask", ask)
+            lb.set_label(ha_text.ask_text(d, self._as_action(action, value)) or text if ask else text)
+        for ex in v["extras"]:
+            b, _lb, sw = self.rows[ex["entity_id"]]
+            b.set_sensitive(ex["available"] and ex["on"] is not None)
+            if sw.get_active() != bool(ex["on"]):
+                sw.set_active(bool(ex["on"]))
+        if v["confirm"] is not None and self.rows["confirm"][2].get_active() != v["confirm"]:
+            self.rows["confirm"][2].set_active(v["confirm"])
+        self.box.set_can_target(self.live)
+        self.box.set_opacity(1.0 if self.live else 0.4)
+        self.icons["star"].set_name("star_on" if self.fav else "star")
+        for ic in self.icons.values():
+            ic.set_color(pal["fg"])
+
+    def set_palette(self, pal):
+        self.pal = pal
+        self._paint()
+
+    # ------------------------------------------------------------------ műveletek
+    def _act(self, action, value=None, entity_id=None):
+        if not self.closing and self.live:
+            self.owner.ha.act(self.key, action, value, entity_id)
+
+    @staticmethod
+    def _as_action(action, value):
+        """A megerősítés szempontjából egy üzemmód be- vagy kikapcsolás."""
+        return ("off" if value == "off" else "on") if action == "mode" else action
+
+    def _press(self, action, value):
+        if self._ask != (action, value) and ha_text.ask_text(self.d, self._as_action(action, value)):
+            self._unask()
+            self._ask = (action, value)
+            self._ask_src = GLib.timeout_add(int(ASK_S * 1000), self._ask_over)
+        else:
+            self._unask()
+            self.held = None
+            self._act(action, value)
+        self._paint()
+
+    def _ask_over(self):
+        self._ask, self._ask_src = None, 0
+        self._paint()
+        return False
+
+    def _unask(self):
+        if self._ask_src:
+            GLib.source_remove(self._ask_src)
+        self._ask, self._ask_src = None, 0
+
+    def _hold(self, value):
+        """A saját érték marad kint, amíg a valódi utoléri, de legfeljebb HOLD_S ideig."""
+        self.held, self._until = value, time.monotonic() + HOLD_S
+        if self._hold_src:
+            GLib.source_remove(self._hold_src)
+        self._hold_src = GLib.timeout_add(int(HOLD_S * 1000) + 20, self._hold_over)
+
+    def _hold_over(self):
+        self._hold_src = 0
+        self._check_held()
+        self._paint()
+        return False
+
+    def _dragged(self, value, done):
+        self._hold(value)
+        if not done or self._sent != value:
+            self._sent = value
+            self._act("level", ha_text.slider_level(self.d, value))
+        self._paint()
+
+    _sent = None
+
+    def _step(self, up):
+        target = ha_text.detail(self.d, self.held)["target"]
+        if target is None:
+            return
+        value = ha_text.stepped(target, up)
+        if value != target["value"]:
+            self._hold(value)
+            self._act("level", value)
+            self._paint()
+
+    def _extra(self, eid):
+        ex = next((x for x in self.d["extras"] if x["entity_id"] == eid), None)
+        if ex is not None:
+            self._act("off" if ex["on"] else "on", entity_id=eid)
+
+    def _confirm(self):
+        self.owner.ha.set_confirm(self.key, not self.d["confirm"])
+
+    def _star(self):
+        if not self.fav and self.starred >= ha_text.model.MAX_FAVORITES:
+            self.owner.app.show_toast(f"Legfeljebb {ha_text.model.MAX_FAVORITES} csillagozott eszköz lehet", "star")
+            return
+        self.owner.ha.set_favorite(self.key, not self.fav)
+
+    def _hide(self):
+        self.owner.ha.set_visible(self.key, False)
+        self.owner.app.show_toast("Elrejtve. Az Eszközök lapon visszahozható", "ha_hide")
+        self.owner.close_detail()
+
+    def failed(self):
+        """A kapcsolás nem sikerült: vissza a valódi értékre."""
+        if not self._dragging():
+            self.held = None
+            self._paint()
+
+    # ------------------------------------------------------------------ mozgás és rajzolás
+    def go(self, to):
+        self._from, self._to, self._t0 = self.e, to, None
+
+    def close(self):
+        if self.level is not None:
+            self.level.release()
+        self.closing = True
+        self.card.set_can_target(False)
+
+    def step(self, now):
+        """A mozgás következő állása; igaz, amíg tart."""
+        if self.e == self._to:
+            return False
+        if self._t0 is None:
+            self._t0 = now
+        p = (now - self._t0) / (OPEN_S if self._to > 0.5 else CLOSE_S)
+        self.e = self._to if p >= 1.0 else lerp(self._from, self._to, ease_out_cubic_bezier(p))
+        return self.e != self._to
+
+    def draw(self, snap, scene, width, height, alpha):
+        """`height`: a sáv fölötti rész; `alpha`: a becsukódó Otthon ablakkal együtt halványul."""
+        e, pal = self.e, self.pal
+        if alpha < 1.0:
+            snap.push_opacity(alpha)
+        _fill(snap, _color(DIM[:3], DIM[3] * e), 0, 0, width, height)
+        fx, fy, fw, fh = self.owner.card
+        tx, ty, tw, th = self.tile
+        x, y, w, h = lerp(tx, fx, e), lerp(ty, fy, e), lerp(tw, fw, e), lerp(th, fh, e)
+        a, b = _parse(pal[{"on": "hp_on", "warn": "hp_warn"}.get(self.look, "hp_tile")]), _parse(pal["hp_sheet"])
+        bg = Gdk.RGBA()
+        bg.red, bg.green, bg.blue, bg.alpha = (lerp(getattr(a, c), getattr(b, c), e) for c in
+                                               ("red", "green", "blue", "alpha"))
+        rr = _rounded(x, y, w, h, lerp(pth_ds.dp(14), _dp("hp_radius"), e))
+        snap.append_outset_shadow(rr, _color((0, 0, 0), 0.6 * e), 0, pth_ds.dp(16), 0, pth_ds.dp(40))
+        snap.push_rounded_clip(rr)
+        snap.append_color(bg, Graphene.Rect().init(x, y, w, h))
+        shown = max(0.0, (e - 0.25) / 0.75)
+        if shown > 0.0:
+            if shown < 1.0:
+                snap.push_opacity(shown)
+            snap.save()
+            snap.translate(Graphene.Point().init(x - fx, y - fy))
+            scene.snapshot_child(self.card, snap)
+            snap.restore()
+            if shown < 1.0:
+                snap.pop()
+        snap.pop()
+        if alpha < 1.0:
+            snap.pop()
+
+    def drop(self):
+        if self.level is not None:
+            self.level.release()
+        self._unask()
+        if self._hold_src:
+            GLib.source_remove(self._hold_src)
+            self._hold_src = 0
+        self.card.unparent()

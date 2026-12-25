@@ -3,7 +3,7 @@
 
   ha-token.json    – a kulcs, 0600 joggal. Külön fájl: a közös settings.json-ba, naplóba,
                      parancssorba nem kerülhet.
-  ha-devices.json  – csillagok, elrejtések, a Pi-n való használat, a nap kedvencei. Csak helyi,
+  ha-devices.json  – csillagok, elrejtések, kizárt szobák, megerősítések, a Pi-n való használat, a nap kedvencei. Csak helyi,
                      a Home Assistantba semmi nem íródik.
 """
 import json
@@ -20,6 +20,7 @@ MAX_TOKEN = 4096
 DEFAULT_PORT = 8123
 
 HALF_LIFE_DAYS = 14          # a régi használat ennyi nap alatt feleződik
+FAV_RULE = 2                 # a Kedvencek kiválasztásának szabálya; változáskor egyszer újraszámolódik
 
 
 def normalize_address(raw):
@@ -111,7 +112,12 @@ class Prefs:
         self.removed = set(_keys(d.get("removed")))  # a Kedvencekből kivett: magától nem jön vissza
         self.hidden = set(_keys(d.get("hidden")))    # alapból látszana, de a gazda elrejtette
         self.shown = set(_keys(d.get("shown")))      # alapból rejtett, de a gazda bekapcsolta
+        self.rooms_off = set(_keys(d.get("rooms_off")))      # kizárt szobák, a HA szoba-azonosítójával
+        self.confirm = set(_keys(d.get("confirm")))  # kapcsolás előtt kérdez
+        self.fav_rule = FAV_RULE
         self.fav_day = d.get("fav_day") if isinstance(d.get("fav_day"), str) else ""
+        if d.get("fav_rule") != FAV_RULE:
+            self.fav_day = ""
         self.favorites = _keys(d.get("favorites"))
         self.usage = {}
         use = d.get("usage")
@@ -123,6 +129,8 @@ class Prefs:
     def dump(self):
         return {"starred": self.starred, "removed": sorted(self.removed),
                 "hidden": sorted(self.hidden), "shown": sorted(self.shown),
+                "rooms_off": sorted(self.rooms_off), "confirm": sorted(self.confirm),
+                "fav_rule": self.fav_rule,
                 "fav_day": self.fav_day, "favorites": self.favorites,
                 "usage": {k: [round(n, 3), int(t)] for k, (n, t) in self.usage.items()}}
 

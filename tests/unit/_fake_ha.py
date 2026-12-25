@@ -14,6 +14,7 @@ import os
 import random
 import sys
 import threading
+from datetime import UTC, datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (os.path.join(_HERE, "..", "..", "src"), os.path.join(_HERE, "..", "src")):
@@ -63,7 +64,8 @@ class House:
             if r["disabled_by"]:
                 return r
         a.setdefault("friendly_name", full)
-        self.states[eid] = {"entity_id": eid, "state": str(state), "attributes": a}
+        self.states[eid] = {"entity_id": eid, "state": str(state), "attributes": a,
+                            "last_changed": "2026-01-01T00:00:00+00:00"}
         return self.entities[-1] if reg else None
 
     def sensor(self, eid, state, cls, unit, dev, name, cat=None, **kw):
@@ -332,6 +334,66 @@ def panel_house():
     return h
 
 
+def detail_house():
+    """Minden részletablak-fajtából egy, több azonos „Lámpa” névvel (36b)."""
+    h = House()
+    for aid, name in (("konyha", "Konyha"), ("nappali", "Nappali"), ("halo", "Hálószoba"), ("muhely", "Műhely")):
+        h.area(aid, name)
+    d = h.device("Lámpa", "konyha")
+    h.entity("light.szines", "on", d, attrs={
+        "supported_color_modes": ["color_temp", "xy"], "color_mode": "color_temp", "brightness": 178,
+        "color_temp_kelvin": 2700, "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 5000})
+    for cls, unit in (("power", "W"), ("energy", "kWh"), ("voltage", "V"), ("current", "A")):
+        h.sensor(f"sensor.szines_{cls}", 7, cls, unit, d, cls)
+    h.entity("select.szines_effekt", "nincs", d, "Effekt")
+    h.radio("szines", d)
+    h.entity("light.feher", "on", h.device("Lámpa", "nappali"), attrs={
+        "supported_color_modes": ["color_temp"], "color_mode": "color_temp", "brightness": 90,
+        "color_temp_kelvin": 4000, "min_color_temp_kelvin": 2000, "max_color_temp_kelvin": 6500})
+    h.entity("light.fenyero", "off", h.device("Lámpa", "halo"), attrs={**DIM, "brightness": None})
+    h.entity("light.egyszeru", "off", h.device("Éjjeli lámpa", "halo"), attrs={"supported_color_modes": ["onoff"]})
+    d = h.device("Nyomtató X1", "muhely")
+    h.entity("light.nyomtato", "off", d, "Lámpa", attrs={"supported_color_modes": ["onoff"]})
+    for i, part in enumerate(("Haladás", "Réteg", "Hátralévő idő", "Állapot", "Fúvóka")):
+        h.entity(f"sensor.nyomtato_{i}", i, d, part)
+    d = h.device("Kávéfőző", "konyha")
+    h.entity("switch.dugalj", "on", d, attrs={"device_class": "outlet"})
+    h.sensor("sensor.dugalj_power", 84.3, "power", "W", d, "Teljesítmény")
+    h.entity("switch.sima", "off", h.device("Hordozható"), attrs={"device_class": "outlet"})
+    d = h.device("Fűtés", "nappali")
+    h.entity("climate.futes", "heat", d, attrs={
+        "hvac_modes": ["off", "heat"], "temperature": 21.5, "current_temperature": 20.9, "min_temp": 5,
+        "max_temp": 30, "target_temp_step": 0.5, "supported_features": 385})
+    h.radio("futes", d, battery=True)
+    h.entity("climate.klima", "cool", h.device("Klíma", "halo"), attrs={
+        "hvac_modes": ["off", "cool", "heat_cool", "dry", "fan_only"], "temperature": 24, "current_temperature": 26.2,
+        "min_temp": 16, "max_temp": 30, "target_temp_step": 1, "supported_features": 387})
+    h.entity("cover.redony", "open", h.device("Redőny", "nappali"), attrs={
+        "device_class": "shutter", "current_position": 60, "supported_features": 15})
+    h.entity("cover.vaszon", "closed", h.device("Vászon", "nappali"), attrs={"device_class": "blind", "supported_features": 3})
+    h.entity("cover.kapu", "closed", h.device("Kapu"), attrs={"device_class": "garage", "supported_features": 3})
+    d = h.device("Mennyezeti ventilátor", "halo")
+    h.entity("fan.venti", "on", d, attrs={"percentage": 40, "percentage_step": 20, "supported_features": 1})
+    h.entity("light.venti", "off", d, "Lámpa", attrs={**DIM, "brightness": None})
+    d = h.device("Párásító", "halo")
+    h.entity("humidifier.para", "on", d, attrs={"humidity": 50, "min_humidity": 30, "max_humidity": 70})
+    h.sensor("sensor.para_h", 43, "humidity", "%", d, "Páratartalom")
+    d = h.device("Porszívó", "nappali")
+    h.entity("vacuum.porszivo", "docked", d, attrs={"supported_features": 12316})
+    h.sensor("sensor.porszivo_battery", 86, "battery", "%", d, "Akkumulátor", "diagnostic")
+    d = h.device("Levegő", "konyha")
+    h.sensor("sensor.levego_t", 22.4, "temperature", "°C", d, "Hőmérséklet")
+    h.sensor("sensor.levego_h", 51, "humidity", "%", d, "Páratartalom")
+    h.radio("levego", d, battery=True)
+    d = h.device("Konyhaablak", "konyha")
+    h.entity("binary_sensor.ablak", "on", d, attrs={"device_class": "window"})
+    h.radio("ablak", d, battery=True)
+    h.entity("binary_sensor.viz", "off", h.device("Mosogató alatt", "konyha"), attrs={"device_class": "moisture"})
+    h.entity("lock.zar", "locked", h.device("Bejárati zár"))
+    h.entity("scene.este", "unknown", name="Esti fények")
+    return h
+
+
 class FakeHA:
     def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None):
         self.house = house or demo_house()
@@ -415,7 +477,8 @@ class FakeHA:
     def _set(self, eid, state, attrs=None):
         old = self.house.states.get(eid)
         new = {"entity_id": eid, "state": state,
-               "attributes": {**(old or {}).get("attributes", {}), **(attrs or {})}}
+               "attributes": {**(old or {}).get("attributes", {}), **(attrs or {})},
+               "last_changed": datetime.now(UTC).isoformat()}
         self.house.states[eid] = new
         self._fire("state_changed", {"entity_id": eid, "old_state": old, "new_state": new})
 
@@ -526,7 +589,7 @@ class FakeHA:
 
     def _apply(self, service, eid, data):
         states = {"turn_on": "on", "turn_off": "off", "open_cover": "open", "close_cover": "closed",
-                  "start": "cleaning", "return_to_base": "returning", "unlock": "unlocked",
+                  "start": "cleaning", "return_to_base": "returning", "pause": "paused", "unlock": "unlocked",
                   "lock": "locked"}
         old, attrs = self.house.states[eid]["state"], {}
         if eid in self._moves:
@@ -543,7 +606,17 @@ class FakeHA:
         state = data.get("hvac_mode") or states.get(service, old)
         if "brightness_pct" in data:
             attrs["brightness"] = round(data["brightness_pct"] * 2.55)
+        if "color_temp_kelvin" in data:
+            attrs.update(color_mode="color_temp", color_temp_kelvin=data["color_temp_kelvin"])
+        if "hs_color" in data:
+            attrs.update(color_mode="hs", hs_color=data["hs_color"])
         if "position" in data:
+            if self.cover_s:
+                now = self.house.states[eid]["attributes"].get("current_position") or 0
+                self._set(eid, "opening" if data["position"] > now else "closing")
+                self._moves[eid] = self._loop.call_later(self.cover_s, lambda: self._set(
+                    eid, "open" if data["position"] else "closed", {"current_position": data["position"]}))
+                return
             attrs["current_position"] = data["position"]
         for k in ("temperature", "percentage", "humidity"):
             if k in data:
@@ -556,10 +629,10 @@ def main():
     ap.add_argument("--port", type=int, default=18123)
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
-    ap.add_argument("--house", choices=("demo", "panel"), default="demo")
+    ap.add_argument("--house", choices=("demo", "panel", "detail"), default="demo")
     a = ap.parse_args()
-    with FakeHA(house=panel_house() if a.house == "panel" else None, port=a.port, noise=a.noise) as ha:
-        ha.cover_s = 4.0 if a.house == "panel" else 0.0
+    with FakeHA(house={"panel": panel_house, "detail": detail_house, "demo": demo_house}[a.house](), port=a.port, noise=a.noise) as ha:
+        ha.cover_s = 0.0 if a.house == "demo" else 4.0
         fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(ha.token)

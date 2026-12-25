@@ -6,8 +6,12 @@ látsszon, eszközönként összefogja, szobákba rendezi és elnevezi; a live()
 értékeit adja; a favorites() a kedvenceket, a summary() a ház összegzését számolja; a plan() egy
 kattintásból Home Assistant szolgáltatáshívást és a várt új állapotot készít.
 
+Egy kizárt szoba eszközei nem látszanak és nem számítanak; csak a csillagozott marad meg, és a
+víz-, füst- és gázriasztás jelez onnan is.
+
 A csempe kulcsa a fő entitás nyilvántartási azonosítója („r:<id>”), így az átnevezést túléli.
 """
+from datetime import datetime
 
 OTHER = ""                       # szoba nélküli eszközök
 OTHER_NAME = "Egyéb"
@@ -26,6 +30,16 @@ GATE_CLASSES = frozenset({"garage", "gate", "door"})       # kapu: mint a zár, 
 OPENING_CLASSES = {"door": "door", "garage_door": "door", "opening": "door", "window": "window"}
 ALARM_CLASSES = {"moisture": "water", "smoke": "smoke", "gas": "gas", "carbon_monoxide": "gas"}
 NO_VALUE = frozenset({"unavailable", "unknown", "", None})
+OUTAGE_S = 15 * 60               # ennél rövidebb kiesés (pl. a HA újraindulása) nem számít annak
+# Más célú gépre valló entitások: ennyi mellett a lámpa csak a gép része (nyomtató, kamera, akvárium)
+MACHINE_PARTS = 4
+MACHINE_DOMAINS = frozenset({
+    "sensor", "binary_sensor", "camera", "image", "media_player", "climate", "cover", "fan", "humidifier",
+    "vacuum", "lawn_mower", "lock", "siren", "valve", "water_heater", "alarm_control_panel"})
+# Ami egy közönséges okoslámpánál is lehet: fogyasztás, fényérzékelő, jelerősség
+LAMP_SENSORS = frozenset({
+    "power", "energy", "voltage", "current", "power_factor", "apparent_power", "reactive_power", "frequency",
+    "illuminance", "battery", "signal_strength"})
 
 KIND_NAMES = {
     "light": "Lámpa", "outlet": "Konnektor", "switch": "Kapcsoló", "climate": "Fűtés, klíma",
@@ -80,14 +94,16 @@ class Entity:
 
 class Tile:
     """Egy csempe felépítése; a pillanatnyi értékeket a live() adja."""
-    __slots__ = ("key", "main", "kind", "area", "name", "short", "default", "visible",
-                 "duplicate", "extras", "openings", "alarms", "readings", "order")
+    __slots__ = ("key", "main", "kind", "area", "name", "short", "place", "default", "chosen", "visible",
+                 "duplicate", "part", "extras", "openings", "alarms", "readings", "order")
 
     def __init__(self, main, kind, default=True):
         self.key, self.main, self.kind, self.default = main.key, main, kind, default
         self.area = self.name = self.short = ""
-        self.visible = default
+        self.place = ""                  # a szoba neve, ha a teljes névben még nincs benne
+        self.chosen = self.visible = default      # az eszköz saját beállítása | tényleg látszik-e
         self.duplicate = False           # csoport, amelynek a tagjai maguk is látszanak
+        self.part = False                # lámpa, amely egy más célú gép része
         self.extras = []                 # ugyanazon eszköz további kapcsolható entitásai
         self.openings, self.alarms = [], []
         self.readings = {}               # temperature | humidity | power | energy | battery → id
@@ -96,6 +112,11 @@ class Tile:
     @property
     def controllable(self):
         return self.main.domain in SHOWN_DOMAINS or self.main.domain in EXTRA_DOMAINS
+
+    @property
+    def full(self):
+        """A név szobán kívül: „Konyha · Lámpa”."""
+        return f"{self.place} · {self.name}" if self.place else self.name
 
     def entity_ids(self):
         return [self.main.id, *(e.id for e in self.extras), *(e.id for e in self.openings),
@@ -111,6 +132,10 @@ class Layout:
 
     def visible(self):
         return [t for t in self.tiles.values() if t.visible]
+
+    def alarming(self):
+        """Aminek a riasztása jelez: a kizárt szobákban lévő érzékelők is."""
+        return [t for t in self.tiles.values() if t.chosen and t.alarms]
 
 
 # ------------------------------------------------------------------ válogatás
@@ -148,6 +173,19 @@ def _is_duplicate_group(e, st, ents):
     if not members:
         return bool(attrs_of(st).get("is_hue_group"))
     return all(m in ents and ents[m].plain for m in members)
+
+
+def _machines(entities, classes):
+    """A több, nem lámpa jellegű entitással rendelkező eszközök azonosítói. `classes`: entity_id →
+    device_class (a nyilvántartás listája ezt nem tartalmazza)."""
+    parts = {}
+    for r in entities:
+        dev, eid = r.get("device_id"), r.get("entity_id") or ""
+        if (not dev or r.get("entity_category") or r.get("disabled_by") or domain_of(eid) not in MACHINE_DOMAINS
+                or classes.get(eid) in LAMP_SENSORS):
+            continue
+        parts[dev] = parts.get(dev, 0) + 1
+    return {d for d, n in parts.items() if n >= MACHINE_PARTS}
 
 
 def _object_id(e):
@@ -259,8 +297,9 @@ def _name_tiles(tiles, rooms):
             t.short = t.name if clash else s
 
 
-def build(areas, devices, entities, states, prefs):
-    """A teljes lista felépítése. `prefs`: ha_store.Prefs (hidden / shown)."""
+def build(areas, devices, entities, states, prefs, classes=None):
+    """A teljes lista felépítése. `prefs`: ha_store.Prefs (hidden / shown / rooms_off / starred);
+    `classes`: entity_id → device_class azokhoz is, amelyek állapota nem kell."""
     regs = {r["entity_id"]: r for r in entities if r.get("entity_id")}
     devs = {d["id"]: d for d in devices if d.get("id")}
     rank = {eid: i for i, eid in enumerate(regs)}
@@ -278,7 +317,8 @@ def build(areas, devices, entities, states, prefs):
     for e in order:
         groups.setdefault(e.device.get("id") or e.id, []).append(e)
     rooms = [(a["area_id"], str(a.get("name") or a["area_id"])) for a in areas if a.get("area_id")]
-    known = {a for a, _n in rooms}
+    known, names = {a for a, _n in rooms}, dict(rooms)
+    machines = _machines(entities, {**{e.id: e.cls for e in order}, **(classes or {})})
 
     tiles, used = [], set()
     for group in groups.values():
@@ -298,16 +338,20 @@ def build(areas, devices, entities, states, prefs):
     for t in tiles:
         area = t.main.reg.get("area_id") or t.main.device.get("area_id")
         t.area = area if area in known else OTHER
-        t.visible = (t.key not in prefs.hidden) if t.default else (t.key in prefs.shown)
+        t.chosen = (t.key not in prefs.hidden) if t.default else (t.key in prefs.shown)
+        t.visible = t.chosen and (t.area not in prefs.rooms_off or t.key in prefs.starred)
+        t.part = t.main.domain == "light" and t.main.device.get("id") in machines
     place = {a: i for i, (a, _n) in enumerate(rooms)}
     tiles.sort(key=lambda t: (place.get(t.area, len(place)), t.order))
-    _name_tiles([t for t in tiles if t.default or t.visible], rooms)
+    _name_tiles([t for t in tiles if t.default or t.chosen], rooms)
     for t in tiles:
         t.short = t.short or t.name
+        room = names.get(t.area, "")
+        t.place = "" if room.casefold() in t.name.casefold() else room
 
     by_entity = {}
     for t in tiles:
-        if t.visible:
+        if t.visible or (t.chosen and t.alarms):
             for eid in t.entity_ids():
                 by_entity.setdefault(eid, []).append(t.key)
     sensors = {a["area_id"]: a["temperature_entity_id"] for a in areas
@@ -363,21 +407,66 @@ def level_of(domain, st):
     return None
 
 
-def live(t, get):
+def features(a):
+    return int(number(a.get("supported_features")) or 0)
+
+
+def whites(a):
+    """Négy fehér árnyalat (kelvin) a lámpa saját határai közt, a melegtől a hidegig."""
+    if "color_temp" not in (a.get("supported_color_modes") or []):
+        return []
+    lo, hi = number(a.get("min_color_temp_kelvin")), number(a.get("max_color_temp_kelvin"))
+    if not lo or not hi or lo > hi:
+        lo, hi = 2000, 6500
+    cold, warm = 1e6 / hi, 1e6 / lo                    # a szem a mired-skálát érzi egyenletesnek
+    mid = [round(1e6 / (warm + (cold - warm) * i / 3) / 50) * 50 for i in (1, 2)]
+    return sorted({int(lo), int(hi), *(int(max(lo, min(hi, k))) for k in mid)})
+
+
+def abilities(domain, st):
+    """Amit az eszköz a kapcsoláson és a csúszkán túl tud (a részletablakhoz)."""
+    a = attrs_of(st)
+    if (st or {}).get("state") in ("unavailable", None):
+        return {}
+    if domain == "light":
+        modes, out = set(a.get("supported_color_modes") or []), {"whites": whites(a)}
+        out["colors"] = bool(modes & {"hs", "rgb", "xy", "rgbw", "rgbww"})
+        hs = a.get("hs_color")
+        if a.get("color_mode") == "color_temp":
+            out["kelvin"] = number(a.get("color_temp_kelvin"))
+        elif isinstance(hs, (list, tuple)) and len(hs) == 2 and out["colors"]:
+            out["hs"] = (number(hs[0]) or 0.0, number(hs[1]) or 0.0)
+        return out
+    if domain == "climate":
+        lo, hi = number(a.get("target_temp_low")), number(a.get("target_temp_high"))
+        return {"modes": [m for m in a.get("hvac_modes") or [] if isinstance(m, str)],
+                "range": (lo, hi) if lo is not None and hi is not None else None}
+    if domain in ("cover", "valve"):
+        f = features(a)
+        return {"can": [n for bit, n in ((1, "on"), (8, "stop"), (2, "off")) if f & bit] if f else ["on", "off"]}
+    if domain == "vacuum":
+        f = features(a)
+        return {"can": [n for bit, n in ((8192, "on"), (4, "pause"), (16, "off")) if f & bit]}
+    return {}
+
+
+def live(t, get, confirm=False):
     """Egy látható csempe pillanatnyi értékei. `get(entity_id)` az állapotot adja (a még meg
-    nem erősített helyi kapcsolást is beleértve)."""
+    nem erősített helyi kapcsolást is beleértve); `confirm`: a gazda megerősítést kért hozzá."""
     st = get(t.main.id) or {}
     state, a = st.get("state"), attrs_of(st)
     out = {
         "key": t.key, "entity_id": t.main.id, "kind": t.kind, "name": t.name, "short": t.short,
-        "room": t.area, "controllable": t.controllable, "state": state,
+        "full": t.full, "confirm": confirm, "room": t.area, "controllable": t.controllable, "state": state,
         "available": state not in ("unavailable", None), "on": is_on(t.main.domain, state),
         "level": level_of(t.main.domain, st),
         "open": [e.id for e in t.openings if (get(e.id) or {}).get("state") == "on"],
         "alarm": sorted({ALARM_CLASSES[e.cls] for e in t.alarms
                          if (get(e.id) or {}).get("state") == "on"}),
-        "extras": [{"entity_id": e.id, "name": e.friendly,
+        "extras": [{"entity_id": e.id, "name": short_name(e.friendly, t.name),
+                    "available": (get(e.id) or {}).get("state") not in ("unavailable", None),
                     "on": is_on(e.domain, (get(e.id) or {}).get("state"))} for e in t.extras],
+        **abilities(t.main.domain, st),
     }
     for role, eid in t.readings.items():
         s = get(eid) or {}
@@ -385,6 +474,10 @@ def live(t, get):
         out[role + "_unit"] = attrs_of(s).get("unit_of_measurement")
     if t.main.domain == "climate" and out.get("temperature") is None:
         out["temperature"] = number(a.get("current_temperature"))
+    if t.main.domain == "humidifier" and out.get("humidity") is None:
+        out["humidity"] = number(a.get("current_humidity"))
+    if t.main.domain in ("vacuum", "lawn_mower") and out.get("battery") is None:
+        out["battery"] = number(a.get("battery_level"))
     return out
 
 
@@ -400,34 +493,51 @@ def room_temperature(layout, area, get):
     return None
 
 
-def summary(layout, get):
-    """Hány lámpa ég (összesen és szobánként), mi van nyitva, van-e riasztás. Az elrejtett
-    eszközök nem számítanak."""
-    out = {"lights_on": 0, "lights_total": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0}
-    for t in layout.tiles.values():
-        if not t.visible:
-            continue
-        for e in (t.main, *t.extras):
-            if e.domain == "light" and not t.duplicate:
-                out["lights_total"] += 1
+def lit_lights(layout, get):
+    """Az égő, látható lámpák: [(csempe, entity_id)]."""
+    return [(t, e.id) for t in layout.visible() if not t.duplicate for e in (t.main, *t.extras)
+            if e.domain == "light" and (get(e.id) or {}).get("state") == "on"]
+
+
+def summary(layout, get, prefs):
+    """Hány lámpa ég (összesen és szobánként), ebből hányat visz a közös lekapcsolás, mi van nyitva,
+    van-e riasztás. Az elrejtett eszközök nem számítanak, a kizárt szobákból csak a riasztás."""
+    lit, vis = lit_lights(layout, get), layout.visible()
+    out = {"lights_on": len(lit), "lights_off": sum(1 for t, _e in lit if t.key not in prefs.confirm),
+           "rooms": {}, "open": [], "alarms": [], "openings_total": sum(len(t.openings) for t in vis)}
+    for t, _e in lit:
+        out["rooms"][t.area] = out["rooms"].get(t.area, 0) + 1
+    for field, tiles, slot, classes in (("open", vis, "openings", OPENING_CLASSES),
+                                        ("alarms", layout.alarming(), "alarms", ALARM_CLASSES)):
+        for t in tiles:
+            for e in getattr(t, slot):
                 if (get(e.id) or {}).get("state") == "on":
-                    out["lights_on"] += 1
-                    out["rooms"][t.area] = out["rooms"].get(t.area, 0) + 1
-        out["openings_total"] += len(t.openings)
-        for field, items, classes in (("open", t.openings, OPENING_CLASSES),
-                                      ("alarms", t.alarms, ALARM_CLASSES)):
-            for e in items:
-                if (get(e.id) or {}).get("state") == "on":
-                    out[field].append({"key": t.key, "name": t.name, "room": t.area,
+                    out[field].append({"key": t.key, "name": t.name, "place": t.place, "room": t.area,
                                        "kind": classes[e.cls]})
     return out
 
 
-def favorites(layout, prefs, suggested, now):
+def outage(st, now):
+    """Hány másodperce nem érhető el; 0, ha elérhető. Ismeretlen kezdetnél végtelen."""
+    if (st or {}).get("state") not in ("unavailable", None):
+        return 0.0
+    try:
+        return max(1.0, now - datetime.fromisoformat((st or {}).get("changed") or "").timestamp())
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def favorites(layout, prefs, suggested, now, get):
     """A Kedvencek: csillagozottak, a HA javaslata, a Pi-n legtöbbet használtak, lámpák, a többi
-    kapcsolható. A kivett eszköz nem jön vissza magától."""
+    kapcsolható. A kivett eszköz nem jön vissza magától, és magától nem kerül be más gép lámpája, sem
+    elérhetetlen eszköz; ami már bent van, azt az átmeneti kiesés (OUTAGE_S) nem viszi el."""
     vis = {t.key: t for t in layout.visible()}
-    auto = [t.key for t in vis.values() if t.controllable and t.key not in prefs.removed]
+
+    def fits(t):
+        out = outage(get(t.main.id), now)
+        return (t.controllable and t.key not in prefs.removed and not t.part and t.area not in prefs.rooms_off
+                and (not out or (out < OUTAGE_S and t.key in prefs.favorites)))
+    auto = [t.key for t in vis.values() if fits(t)]
     allowed = set(auto)
     main = {t.main.id: t.key for t in vis.values()}
     used = sorted((k for k in auto if prefs.use_score(k, now) > 0.05),
@@ -443,8 +553,8 @@ def favorites(layout, prefs, suggested, now):
 class Expect:
     """A kapcsolás után várt állapot: ezt mutatjuk azonnal, és ehhez mérjük a valódit."""
 
-    def __init__(self, state=None, states=(), attrs=None, tol=0.0, moving=()):
-        self.state, self.attrs = state, attrs or {}
+    def __init__(self, state=None, states=(), attrs=None, tol=0.0, moving=(), start=None):
+        self.state, self.attrs, self.start = state, attrs or {}, start
         self.states = frozenset(states) or (frozenset({state}) if state else frozenset())
         self.tol, self.moving = tol, frozenset(moving)
 
@@ -466,6 +576,11 @@ class Expect:
             if real is None or abs(real - v) > self.tol:
                 return False
         return True
+
+
+    def under_way(self, st):
+        """Még nem ért oda, de elindult (redőny, amely nem jelzi, hogy mozog)."""
+        return self.start is not None and any(number(attrs_of(st).get(k)) != self.start for k in self.attrs)
 
 
 def _climate_power(on, a):
@@ -497,8 +612,8 @@ _POWER = {        # tartomány → (bekapcsolás, kikapcsolás): (szolgáltatás
 def plan(entity_id, st, action, value=None):
     """(tartomány, szolgáltatás, adat, Expect | None) vagy None, ha nem hajtható végre.
 
-    `action`: toggle | on | off | stop | level. A toggle mindig kimondott be- vagy
-    kikapcsolás lesz, így két gyors koppintás sorrendje sem számít."""
+    `action`: toggle | on | off | stop | pause | level | kelvin | hs | mode. A toggle mindig kimondott
+    be- vagy kikapcsolás lesz, így két gyors koppintás sorrendje sem számít."""
     domain, a = domain_of(entity_id), attrs_of(st)
     state = (st or {}).get("state")
     if domain not in SHOWN_DOMAINS | EXTRA_DOMAINS or state in ("unavailable", None):
@@ -513,6 +628,14 @@ def plan(entity_id, st, action, value=None):
         return domain, f"stop_{domain}", {}, None
     if action == "level":
         return _plan_level(domain, st, value)
+    if action == "pause":
+        return (domain, "pause", {}, Expect("paused", {"paused", "idle"})) if domain == "vacuum" else None
+    if action == "mode":
+        if domain != "climate" or value not in (a.get("hvac_modes") or []):
+            return None
+        return domain, "set_hvac_mode", {"hvac_mode": value}, Expect(value)
+    if action in ("kelvin", "hs"):
+        return _plan_color(domain, a, action, value)
     if action not in ("toggle", "on", "off"):
         return None
     on = action == "on" if action != "toggle" else not is_on(domain, state)
@@ -524,6 +647,19 @@ def plan(entity_id, st, action, value=None):
     if domain == "water_heater":
         return domain, "turn_on" if on else "turn_off", {}, None if on else Expect("off")
     return domain, "turn_on" if on else "turn_off", {}, Expect("on" if on else "off")
+
+
+def _plan_color(domain, a, action, value):
+    if domain != "light":
+        return None
+    if action == "kelvin":
+        k = number(value)
+        if k is None or not whites(a):
+            return None
+        return domain, "turn_on", {"color_temp_kelvin": int(k)}, Expect("on")
+    if not (isinstance(value, (list, tuple)) and len(value) == 2 and all(number(v) is not None for v in value)):
+        return None
+    return domain, "turn_on", {"hs_color": [float(v) for v in value]}, Expect("on")
 
 
 def _plan_level(domain, st, value):
@@ -547,5 +683,5 @@ def _plan_level(domain, st, value):
             "on", attrs={"percentage": v}, tol=max(1.0, lv["step"] / 2 + 0.5))
     if act == "position":
         return domain, "set_cover_position", {"position": v}, Expect(
-            attrs={"current_position": v}, tol=2, moving={"opening", "closing"})
+            attrs={"current_position": v}, tol=2, moving={"opening", "closing"}, start=lv["value"])
     return domain, "set_humidity", {"humidity": v}, Expect(attrs={"humidity": v}, tol=1)
