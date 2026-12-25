@@ -16,7 +16,7 @@ import ha_client
 import ha_model as model
 import ha_store as store
 import ha_text as text
-from test_home_assistant import by_name, layout, wait_for
+from test_home_assistant import layout, wait_for
 
 NONE = os.devnull + "-nincs"
 
