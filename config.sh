@@ -326,9 +326,11 @@ install -m 644 "$SRC/src/home_panel.py" "$APP/home_panel.py"
 install -m 644 "$SRC/src/home_detail.py" "$APP/home_detail.py"
 install -m 644 "$SRC/src/home_arrange.py" "$APP/home_arrange.py"
 install -m 644 "$SRC/src/ha_temps.py" "$APP/ha_temps.py"
+install -m 644 "$SRC/src/ha_weather.py" "$APP/ha_weather.py"
 install -m 644 "$SRC/src/home_temps.py" "$APP/home_temps.py"
 install -m 644 "$SRC/src/home_day.py" "$APP/home_day.py"
 install -m 644 "$SRC/src/settings_temps.py" "$APP/settings_temps.py"
+install -m 644 "$SRC/src/settings_weather.py" "$APP/settings_weather.py"
 # a Kezdőlap widgetjei: a lekerültek ne maradjanak ott
 rm -f "$APP"/widget_*.py
 install -m 644 "$SRC"/src/widget_*.py "$APP/"

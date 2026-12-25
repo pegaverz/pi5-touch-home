@@ -24,6 +24,7 @@ import widget_list  # noqa: E402
 from widget_base import RADIUS, Card, Widget, card_shadow, moved, rect, rgba, rounded  # noqa: E402
 from widget_layout import COLS, ROWS, Grid, Store, inside, solve  # noqa: E402
 from widget_scene import Studio  # noqa: E402
+from widget_window import Window  # noqa: E402
 
 TOP, BOTTOM = 12, 19            # a rács és az állapotsor, illetve az appsor közti hely, dp
 GLIDE_S = 0.07                  # ennyi idő alatt teszi meg minden mozgás a hátralévő útja kétharmadát
@@ -83,6 +84,8 @@ class Board(Gtk.Widget):
         self._late = False                       # rég nem látszott: az első képkocka előtt frissüljön
         self._alive = False
         self._drag = None                        # a folyamatban lévő húzás adatai
+        self._ha, self._followed = None, frozenset()      # a Home Assistant kapcsolata, amíg a tábla látszik
+        self.window = None                       # a nyitott részletablak (widget_window.py)
         self._connect_touch()
         self.connect("map", lambda *_: self._on_map())
         self.connect("unmap", lambda *_: self._on_unmap())
@@ -124,7 +127,47 @@ class Board(Gtk.Widget):
         pth_event_log.log_event("ui", "widget_err", "widget_board", ok=False, kind=kind, err=what[:300])
         self.m.log_text(f"Hibás widget ({kind}): {what}\n")
 
+    # ------------------------------------------------------------------ Home Assistant
+    def home(self):
+        """A közös kapcsolat pillanatképe, vagy None. Saját kapcsolatot egy widget sem nyit."""
+        ha = getattr(self.app, "ha", None)
+        return ha.snapshot if ha is not None and ha.snapshot["status"] != "off" else None
+
+    def _link_home(self):
+        """Figyelő a kapcsolaton, de csak amíg a tábla látszik; a kapcsolat később is létrejöhet."""
+        ha = getattr(self.app, "ha", None) if self._alive else None
+        if ha is not self._ha:
+            if self._ha is not None:
+                self._ha.remove_listener(self._on_home)
+                self._follow(())
+            self._ha = ha
+            if ha is not None:
+                ha.add_listener(self._on_home)
+                self._on_home("snapshot", None)
+        self._follow(i for c in self._active() if c.widget is not None for i in c.widget.entities())
+
+    def _follow(self, ids):
+        ids = frozenset(ids)
+        if self._ha is not None and ids != self._followed:
+            self._followed = ids
+            self._ha.follow(ids)
+
+    def _active(self):
+        cards = list(self.cards.values()) + (self.tray.cards() if self.tray is not None else [])
+        return [c for c in cards if c.active]
+
+    def _on_home(self, event, _data):
+        if event == "snapshot":
+            for card in self._active():
+                card.home_changed()
+            if self.window is not None:
+                self.window.home_changed()
+
     # ------------------------------------------------------------------ látszik-e, friss-e
+    def still(self):
+        """Nyugalomban van-e: a widgetek képe fölött csak ilyenkor mozoghat bármi."""
+        return self._alive and not self.arranging and not self._tick and self._drag is None and self.window is None
+
     def covered(self):
         """Biztosan nem látszik: másik oldal, képkeret, vagy teljes méretű app van előtte. Ha más takarja, vagy ki
         van kapcsolva a kijelző, a kompozitor nem ad képkockát, és a `_freshen` ezért nem fut le."""
@@ -137,11 +180,14 @@ class Board(Gtk.Widget):
 
     def tick(self, now):
         """A launcher másodperces órája; az új perc, hely vagy időzóna elavulttá teszi a képeket."""
-        state = now.date(), now.hour, now.minute, self.place()
+        state = now.date(), now.hour, now.minute, self.place(), self.animated()
         if state != self._state:
             self._state = state
             self._late = self._late or bool(self._old())       # az előző perc sem készült el
             self.version += 1
+            if self.window is not None:
+                self.window.refresh()
+        self._link_home()
         self.check()
 
     def check(self):
@@ -152,8 +198,7 @@ class Board(Gtk.Widget):
             self._frame = self.add_tick_callback(self._freshen)
 
     def _old(self):
-        cards = list(self.cards.values()) + (self.tray.cards() if self.tray is not None else [])
-        return [c for c in cards if c.active and c.version != self.version]
+        return [c for c in self._active() if c.version != self.version]
 
     def _freshen(self, _widget, _clock):
         self._frame = 0
@@ -174,7 +219,7 @@ class Board(Gtk.Widget):
         if late and old and self._studio is not None:
             self._studio.wait(WAIT_S)
             for card in old:
-                card.settle()
+                card.image.settle()
 
     def _on_map(self):
         self.about_to_show()
@@ -190,6 +235,7 @@ class Board(Gtk.Widget):
         if on:
             self._late = True
         else:
+            self.close_window(animate=False)
             self.finish()
             if self.get_mapped():                    # app van előtte: visszatéréskor az első oldal várja
                 self.go_to(0, animate=False)
@@ -200,6 +246,7 @@ class Board(Gtk.Widget):
         for n, page in enumerate(self.layout.pages):
             for item in page:
                 self.cards[item.id].set_active(self._alive and first <= n <= last)
+        self._link_home()
 
     # ------------------------------------------------------------------ kártyák, helyek
     def _sync_cards(self):
@@ -304,6 +351,8 @@ class Board(Gtk.Widget):
         held = self._drag["card"] if self._drag and self._drag["card"] is not None else None
         for group in ([c for c in self.cards.values() if c is not held], [held] if held is not None else []):
             for card in group:
+                if card.get_opacity() == 0.0:        # épp a részletablaka nőtt ki belőle
+                    continue
                 snap.save()
                 snap.transform(card.spot)
                 card.snapshot_shadow(snap)
@@ -353,7 +402,14 @@ class Board(Gtk.Widget):
         self.queue_draw()
         if not busy:
             self._tick = 0
+            self._wake()
         return busy
+
+    def _wake(self):
+        """Újra nyugalom van: a mozgó rétegek a következő rajzolással indulnak tovább."""
+        if self.still():
+            for card in self._active():
+                card.queue_draw()
 
     def go_to(self, page, animate=True):
         self.page = max(0, min(len(self.layout.pages) - 1, page))
@@ -367,9 +423,37 @@ class Board(Gtk.Widget):
         self.queue_draw()
 
     def home_button(self):
-        """A Kezdőlap gomb: a rendezés vége, és az első oldal."""
+        """A Kezdőlap gomb: a részletablak bezárul, a rendezés vége, és az első oldal."""
+        self.close_window()
         self.finish()
         self.go_to(0)
+
+    # ------------------------------------------------------------------ koppintás, részletablak
+    def _on_tap(self, _gesture, _n, x, y):
+        if self.still():
+            card, what = self._card_at(x, y)
+            if what == "card":
+                card.tap()
+
+    def open_window(self, card, view):
+        """Egy widget részletablaka; egyszerre egy van nyitva."""
+        if self.window is None:
+            self.window = Window(card, view)
+            self.app.home_page.add_overlay(self.window)
+            self.app.sync_nav_state()
+
+    def close_window(self, animate=True):
+        """Igaz, ha volt mit bezárni."""
+        if self.window is None:
+            return False
+        self.window.close(animate and self.animated())
+        return True
+
+    def window_closed(self):
+        window, self.window = self.window, None
+        self.app.home_page.remove_overlay(window)
+        self.app.sync_nav_state()
+        self._wake()
 
     # ------------------------------------------------------------------ rendezés
     def start_arranging(self):
@@ -461,6 +545,9 @@ class Board(Gtk.Widget):
         drag.connect("drag-end", lambda _g, dx, dy: self._on_end(dx))
         drag.connect("cancel", lambda *_: self._end_drag(undo=True))
         self.add_controller(drag)
+        tap = Gtk.GestureClick(button=1)
+        tap.connect("released", self._on_tap)
+        self.add_controller(tap)
 
     def _card_at(self, x, y):
         """(kártya, mi van az ujj alatt) az aktuális oldalon; az X és a fogantyú a szomszéd kártya fölött is él."""
@@ -625,6 +712,9 @@ class Board(Gtk.Widget):
 
     # ------------------------------------------------------------------ leállás
     def stop(self):
+        self.close_window(animate=False)
+        self._alive = False
+        self._link_home()
         for card in list(self.cards.values()):
             card.drop()
         self.cards = {}

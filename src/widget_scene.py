@@ -44,16 +44,22 @@ float r=%d.;vec2 a=abs(p-R*.5)-R*.5+r;float sd=length(max(a,0.))+min(max(a.x,a.y
 c+=smoothstep(-2.2,-.6,sd)*(.055+c*.75)*mix(1.,.45,u.y);
 c+=(h1(gl_FragCoord.xy*.71)-.5)*.018;gl_FragColor=vec4(c,1.);}
 """
+# Egy kész kép fölé kerülő réteg: a `vec4 scene(p, u)` előszorzott színe és alfája (alfa 0: csak hozzáad fényt)
+_OVERLAY = """
+void main(){vec2 p=gl_FragCoord.xy/S;gl_FragColor=scene(p,p/R);}
+"""
 _VERTEX = "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}"
 
 
 @dataclass(frozen=True)
 class Scene:
     """`glsl`: a `vec3 scene(vec2 p, vec2 u)` függvény (és a segédei); `paint(cr, w, h, values, light)`:
-    ugyanaz Cairóval, dp-ben, háttérszálon hívva."""
+    ugyanaz Cairóval, dp-ben, háttérszálon hívva. `overlay`: egy kép fölött mozgó réteg (widget_motion.py), a
+    függvénye `vec4`; Cairo-változata nincs."""
     name: str
     glsl: str
-    paint: Callable
+    paint: Callable | None = None
+    overlay: bool = False
 
 
 @dataclass(frozen=True)
@@ -212,7 +218,7 @@ class _Gl:
         if scene.name not in self.programs:
             gl, ok = self.gl, ctypes.c_int()
             prog = gl.glCreateProgram()
-            for kind, source in ((0x8B31, _VERTEX), (0x8B30, _COMMON + scene.glsl + _FINISH % RADIUS)):
+            for kind, source in ((0x8B31, _VERTEX), (0x8B30, _COMMON + scene.glsl + (_OVERLAY if scene.overlay else _FINISH % RADIUS))):
                 shader = self._shader(kind, source)
                 gl.glAttachShader(prog, shader)
                 gl.glDeleteShader(shader)
@@ -261,7 +267,7 @@ class _Gl:
         gl.glUniform1f(at["E"], job.light)
         gl.glUniform1f(at["T"], job.time)
         gl.glUniform1fv(at["V"], VALUES, (ctypes.c_float * VALUES)(*job.values))
-        rows = max(16, STRIP_PX // w)
+        rows = max(16, STRIP_PX * (4 if job.scene.overlay else 1) // w)   # egy réteg képpontja sokkal olcsóbb
         for y in range(0, h, rows):
             gl.glScissor(0, y, w, min(rows, h - y))
             gl.glDrawArrays(4, 0, 3)
@@ -330,6 +336,11 @@ class Studio:
             self.log("widget_gl_off", err=str(e)[:200])
             return None, None
 
+    @property
+    def gpu(self):
+        """Videokártya rajzol-e: csak így lehet mozgó réteg."""
+        return self._share is not None
+
     # -------------------------------------------------------------- kérés (fő szál)
     def request(self, key, job, done):
         with self._cond:
@@ -395,6 +406,8 @@ class Studio:
             except Exception as e:  # noqa: BLE001  # hibás árnyaló vagy elfogyott memória
                 self._flat.add(job.scene.name)
                 self.log("widget_scene_err", scene=job.scene.name, how="gl", err=str(e)[:300])
+        if job.scene.overlay:                       # mozgó réteg csak videokártyával van
+            return None
         try:
             return "cpu", _paint(job, shade)
         except Exception as e:  # noqa: BLE001  # egy hibás jelenet nem állíthatja le a többit

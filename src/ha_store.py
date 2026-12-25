@@ -4,8 +4,8 @@
   ha-token.json    – a kulcs, 0600 joggal. Külön fájl: a közös settings.json-ba, naplóba,
                      parancssorba nem kerülhet.
   ha-devices.json  – csillagok, elrejtések, kizárt szobák, megerősítések, a Pi-n való használat, a magától
-                     bekerült kedvencek, a kijelző szobája, a saját sorrendek és a hőmérséklet-oldal
-                     hőmérői. Csak helyi, a Home Assistantba semmi nem íródik.
+                     bekerült kedvencek, a kijelző szobája, a saját sorrendek, a hőmérséklet-oldal
+                     hőmérői és az időjárás forrása. Csak helyi, a Home Assistantba semmi nem íródik.
 """
 import json
 import os
@@ -130,6 +130,7 @@ class Prefs:
         self.thermo_on = set(_keys(d.get("thermo_on")))      # alapból nincs a hőmérséklet-oldalon, de a gazda kérte
         self.thermo_off = set(_keys(d.get("thermo_off")))    # alapból ott volna, de a gazda kivette
         self.outside = d.get("outside") if isinstance(d.get("outside"), str) else ""      # a kinti hőmérő; üres: nincs
+        self.weather = d.get("weather") if isinstance(d.get("weather"), str) else ""      # forrás; üres: magától (ha_weather)
         self.usage = {}
         use = d.get("usage")
         for k, v in (use.items() if isinstance(use, dict) else ()):
@@ -142,7 +143,7 @@ class Prefs:
                 "hidden": sorted(self.hidden), "shown": sorted(self.shown),
                 "rooms_off": sorted(self.rooms_off), "confirm": sorted(self.confirm),
                 "here": self.here, "order": self.order, "thermo_on": sorted(self.thermo_on),
-                "thermo_off": sorted(self.thermo_off), "outside": self.outside,
+                "thermo_off": sorted(self.thermo_off), "outside": self.outside, "weather": self.weather,
                 "fav_rule": self.fav_rule, "favorites": self.favorites,
                 "usage": {k: [round(n, 3), int(t)] for k, (n, t) in self.usage.items()}}
 

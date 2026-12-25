@@ -20,6 +20,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo  # noqa: E402
 
 import ds as pth_ds  # noqa: E402
+from widget_motion import Motion  # noqa: E402
 from widget_scene import RADIUS, VALUES, Job, Shade  # noqa: E402
 
 PAD_X, PAD_Y = 22, 18               # a szöveg margója, dp
@@ -57,8 +58,9 @@ FRAME = rgba(1, 1, 1, 0.5)          # a kártya kerete rendezéskor
 class Text:
     """Egy sor szöveg a widgetek közös betűjével. A méret képpont, a betűköz a méret arányában értendő."""
 
-    def __init__(self, widget, text, size, weight=500, spacing=0.0, digits=False):
-        self.size = size
+    def __init__(self, widget, text, size, weight=500, spacing=0.0, digits=False, alpha=1.0, room=None):
+        """`alpha`: átlátszóság; `room`: legfeljebb ilyen széles, ami nem fér ki, annak a vége „…”."""
+        self.size, self.color = size, WHITE if alpha >= 1.0 else rgba(1, 1, 1, alpha)
         self.layout = lay = widget.create_pango_layout(text)
         font = Pango.FontDescription()
         font.set_family("Inter Variable, Inter, Ubuntu")
@@ -71,6 +73,9 @@ class Text:
         if spacing:
             attrs.insert(Pango.attr_letter_spacing_new(int(spacing * size * Pango.SCALE)))
         lay.set_attributes(attrs)
+        if room is not None and lay.get_pixel_size()[0] > room:
+            lay.set_width(int(room * Pango.SCALE))
+            lay.set_ellipsize(Pango.EllipsizeMode.END)
         ink, logical = lay.get_pixel_extents()
         self.ink = (ink.x, ink.y, ink.width, ink.height)
         self.width, self.height = logical.width, logical.height
@@ -80,19 +85,21 @@ class Text:
         """A sor bal fölső sarka (x, y)."""
         snap.save()
         snap.translate(Graphene.Point().init(x, y))
-        snap.append_layout(self.layout, WHITE)
+        snap.append_layout(self.layout, self.color)
         snap.restore()
 
-    def shade(self, x, y, size, radius, strength):
-        """Az (x, y)-ba rajzolt sor árnyéka egy `size` (szélesség, magasság) méretű kártya képéhez."""
-        w, h = max(1, round(size[0] / 2)), max(1, round(size[1] / 2))
-        surf = cairo.ImageSurface(cairo.FORMAT_A8, w, h)
-        cr = cairo.Context(surf)
-        cr.scale(0.5, 0.5)
+
+def text_shade(lines, size, radius, strength):
+    """A sorok ([(Text, x, y)]) közös árnyéka egy `size` (szélesség, magasság) méretű képhez."""
+    w, h = max(1, round(size[0] / 2)), max(1, round(size[1] / 2))
+    surf = cairo.ImageSurface(cairo.FORMAT_A8, w, h)
+    cr = cairo.Context(surf)
+    cr.scale(0.5, 0.5)
+    for text, x, y in lines:
         cr.move_to(x, y + radius / 12)
-        PangoCairo.show_layout(cr, self.layout)
-        surf.flush()
-        return Shade(bytes(surf.get_data()), w, h, surf.get_stride(), radius, strength)
+        PangoCairo.show_layout(cr, text.layout)
+    surf.flush()
+    return Shade(bytes(surf.get_data()), w, h, surf.get_stride(), radius, strength)
 
 
 def card_shadow(w, h, k):
@@ -114,7 +121,8 @@ class Widget:
     """Ebből származik minden widget. `card`: a kártyája, ezen át éri el a közös részeket:
 
     `card.k` (egy dp képpontban), `card.now()`, `card.place()` (szélesség, hosszúság), `card.picture(…)`,
-    `card.keep(beállítások)`. Kivételt bármelyik metódus dobhat: a kártya helyén felirat jelenik meg.
+    `card.data` (amit a `home()` adott), `card.moving()`, `card.keep(beállítások)`. Kivételt bármelyik metódus dobhat:
+    a kártya helyén felirat jelenik meg.
     """
     kind = name = ""
     least = usual = (1, 1)              # legkisebb és alap méret: (oszlop, sor)
@@ -131,6 +139,19 @@ class Widget:
 
     def refresh(self, now):
         """Percváltáskor, átméretezéskor és megjelenéskor, de csak ha a widget látszik."""
+
+    def home(self, snap):
+        """Ami a Home Assistant pillanatképéből (ha_client.py) ennek a widgetnek kell; az eredmény a `card.data`.
+        Csak amíg látszik, minden változásnál lefut; `refresh` akkor jön, ha az eredménye más lett. Kapcsolat
+        nélkül nem fut, a `card.data` akkor None."""
+
+    def entities(self):
+        """Azok az entitások, amelyeknek a nyers állapota kell a pillanatkép `entities` részébe (egy érték, bármilyen
+        fajta). A csempék, a hőmérők és az időjárás enélkül is benne vannak."""
+        return ()
+
+    def tap(self):
+        """Koppintás a widgetre (rendezés közben nincs). Részletablak: `card.open(…)` (widget_window.py)."""
 
     def shown(self):
         """A widget láthatóvá vált (közvetlenül utána `refresh` jön, ha közben telt az idő)."""
@@ -157,6 +178,116 @@ class Canvas(Gtk.Widget):
             GLib.idle_add(self._card.fail, e)
 
 
+# ------------------------------------------------------------------ egy jelenet képe
+class Picture:
+    """Egy jelenet képe a `host` widgeten: a kérése, az átúszása és a fölötte mozgó rétegek. `free()`: mozoghat-e most
+    valami; `again()`: új képet kell kérni, mert egy réteg nem rajzolható; `failed()`: a jelenet sem az."""
+
+    def __init__(self, host, key, board, free, again, failed, texture=None):
+        self.host, self.key, self.board = host, key, board
+        self.again, self.failed = again, failed
+        self.texture = texture                  # a mostani kép
+        self._old = None                        # amiből épp átúszik: az előző, vagy az induló, fény nélküli
+        self._fade = self._fade_t0 = 0
+        self._fade_s = self._blend = 0.0
+        self._stuck = False                     # hibás a rétege: marad az álló kép
+        self._then = None                       # a képpel együtt kitett szövegváltás
+        self._motion = Motion(host, (*key, "motion"), board.studio, free, self._stick)
+
+    def moving(self):
+        """Lehet-e a kép fölött mozgó réteg: van videokártya, és az animáció nincs kikapcsolva."""
+        return not self._stuck and self.board.animated() and self.board.studio().gpu
+
+    def _stick(self):
+        self._stuck = True
+        self._motion.stop()
+        self.again()
+
+    def request(self, scene, size, k, values, shades=(), then=None, blend=0.0, layers=(), dawn=False):
+        """`size`: képpont; `dawn`: az első kép a fény nélküliből erősödjön fel."""
+        w, h = size
+        values = tuple(float(v) for v in values) + (0.0,) * (VALUES - len(values))
+        self._then, self._blend = then, max(blend, self._blend) if self.board.animated() else 0.0
+        self._motion.set(layers, values, size, k)
+        studio, shades = self.board.studio(), tuple(shades)
+        if self.texture is None and dawn:
+            studio.request((*self.key, "dark"), Job(scene, w, h, k, values, 0.0, shades), self._dark_ready)
+        studio.request(self.key, Job(scene, w, h, k, values, 1.0, shades), self._ready)
+
+    def settle(self):
+        """A kép még készül, de a szövege már nem lehet régi."""
+        then, self._then = self._then, None
+        if then is not None:
+            then()
+
+    def stop(self):
+        studio = self.board.studio(make=False)
+        if studio is not None:
+            studio.cancel(self.key)
+            studio.cancel((*self.key, "dark"))
+        self._stop_fade()
+        self._motion.stop()
+        self.texture = self._old = self._then = None
+
+    def _dark_ready(self, texture):
+        self._old = texture
+
+    def _ready(self, texture):
+        if texture is None:
+            self.failed()
+            return
+        old, self.texture = self.texture, texture
+        blend, self._blend = self._blend, 0.0
+        self.settle()
+        if old is None and self._old is not None:
+            self._start_fade(self._old, LIGHT_UP_S)
+        elif old is not None and blend:
+            self._start_fade(old, blend)
+        self.host.queue_draw()
+
+    def _start_fade(self, texture, seconds):
+        self._stop_fade()
+        self._old, self._fade_s, self._fade_t0 = texture, seconds, None
+        self._fade = self.host.add_tick_callback(self._on_fade)
+
+    def _on_fade(self, _widget, clock):
+        now = clock.get_frame_time() / 1e6
+        self._fade_t0 = self._fade_t0 or now
+        self.host.queue_draw()
+        if now - self._fade_t0 < self._fade_s:
+            return True
+        self._fade, self._old = 0, None
+        return False
+
+    def _stop_fade(self):
+        if self._fade:
+            self.host.remove_tick_callback(self._fade)
+            self._fade = 0
+
+    def _light(self):
+        """Hol tart a felerősödő fény vagy az átúszás (0–1)."""
+        clock = self.host.get_frame_clock()
+        if not self._fade or self._fade_t0 is None or clock is None:
+            return 0.0 if self._fade else 1.0
+        t = max(0.0, min(1.0, (clock.get_frame_time() / 1e6 - self._fade_t0) / self._fade_s))
+        return 1.0 - (1.0 - t) ** 3
+
+    def draw(self, snap, place):
+        light = self._light()
+        if self.texture is None:
+            snap.append_color(rgba(0.043, 0.055, 0.075), place)
+            return
+        if light < 1.0 and self._old is not None:
+            snap.push_cross_fade(light)
+            snap.append_texture(self._old, place)
+            snap.pop()
+            snap.append_texture(self.texture, place)
+            snap.pop()
+        else:
+            snap.append_texture(self.texture, place)
+        self._motion.draw(snap, place, light)
+
+
 # ------------------------------------------------------------------ kártya
 class Card(Gtk.Widget):
     """Egy feltett widget kerete: kép, tartalom, rendezéskor az X és a fogantyú. `board`: widget_board.Board."""
@@ -171,10 +302,11 @@ class Card(Gtk.Widget):
         self.active = self.failed = False
         self.version = -1                       # a tábla melyik állapotából való a kép (Board.version)
         self._content = self._drop_btn = self._handle = None
-        self._tex = self._dark = None           # a kép, és az induló, fény nélküli változata
-        self._fade = self._fade_t0 = 0
-        self._light_up = not preview and board.animated()
-        self._then = None                       # a képpel együtt kitett szövegváltás
+        self.data = None                        # ami a widgetnek a Home Assistantból kell (Widget.home)
+        self.preview = preview                  # kis kép a tálcán: áll, és az első képe sem erősödik fel
+        self._dawn = not preview and board.animated()
+        self.image = Picture(self, self.key, board, lambda: self.active and board.still(), self.refresh,
+                             lambda: self.fail("a jelenet nem rajzolható ki"))
         self.widget = None
         if cls is None:
             self.fail("a modul nem töltődött be")
@@ -207,16 +339,23 @@ class Card(Gtk.Widget):
         """A widget saját beállításainak mentése."""
         self.board.keep_settings(self.item.id, settings)
 
-    def picture(self, values, then=None, shades=()):
+    def moving(self):
+        return not self.preview and self.image.moving()
+
+    def picture(self, values, then=None, shades=(), blend=0.0, layers=()):
         """Új képet kér a jelenetből. `then`: a képpel egyszerre fut le (például az új idő kiírása);
-        `shades`: a szövegek árnyéka (`Text.shade`), a képbe kerül."""
-        _cols, _rows, w, h = self.size
-        values = tuple(float(v) for v in values) + (0.0,) * (VALUES - len(values))
-        self._then = then
-        studio = self.board.studio()
-        if self._tex is None and self._light_up:
-            studio.request((*self.key, "dark"), Job(self.widget.scene, w, h, self.k, values, 0.0, tuple(shades)), self._dark_ready)
-        studio.request(self.key, Job(self.widget.scene, w, h, self.k, values, 1.0, tuple(shades)), self._ready)
+        `shades`: a szövegek árnyéka (`text_shade`), a képbe kerül; `blend`: ennyi mp alatt úszik át az előző képből;
+        `layers`: a kép fölött mozgó rétegek (widget_motion.Layer), ha a `moving()` igaz."""
+        self.image.request(self.widget.scene, self.size[2:], self.k, values, shades, then and (lambda: self._call(then)), blend,
+                           layers, self._dawn)
+
+    def face(self):
+        """A tartalom mostani képe (Gdk.Paintable), vagy None."""
+        return Gtk.WidgetPaintable.new(self._content).get_current_image() if self._content is not None else None
+
+    def open(self, view):
+        """A widget részletablaka: innen nő ki. `view`: ahogy a widget_window.Window kéri."""
+        self.board.open_window(self, view)
 
     # -------------------------------------------------------------- élet
     def _call(self, fn, *args):
@@ -233,14 +372,13 @@ class Card(Gtk.Widget):
             return False
         self.failed = True
         self.board.widget_failed(self.item.kind, error)
-        self._cancel()
+        self.image.stop()
         widget, self.widget = self.widget, None
         if widget is not None:
             try:
                 widget.stop()
             except Exception as e:  # noqa: BLE001  # már úgyis hibás
                 print(f"widget leállítása ({self.item.kind}): {e}", file=sys.stderr, flush=True)
-        self._tex = self._dark = self._then = None
         self._set_content(pth_ds.label(FAILED_TEXT, ("ds-wg-failed",), xalign=0.5, wrap=True,
                                        justify=Gtk.Justification.CENTER, can_target=False))
         self.queue_resize()
@@ -263,76 +401,39 @@ class Card(Gtk.Widget):
         self.active = on
         if not self.failed:
             self._call(self.widget.shown if on else self.widget.hidden)
+        if on:                                      # a mozgó réteg innen indul újra
+            self.queue_draw()
 
     def refresh(self):
         if self.size is not None:
             self.version = self.board.version
+            self._take()
             if not self.failed:
                 self._call(self.widget.refresh, self.now())
 
-    def settle(self):
-        """A kép még készül, de a szövege már nem lehet régi."""
-        then, self._then = self._then, None
-        if then is not None:
-            self._call(then)
+    def _take(self):
+        """A widget Home Assistant-adata a mostani pillanatképből."""
+        old, snap = self.data, self.board.home()
+        self.data = None
+        if snap is not None and not self.failed:
+            self._call(lambda: setattr(self, "data", self.widget.home(snap)))
+        return self.data != old
 
-    def _cancel(self):
-        studio = self.board.studio(make=False)
-        if studio is not None:
-            studio.cancel(self.key)
-            studio.cancel((*self.key, "dark"))
+    def home_changed(self):
+        if self.active and self._take():
+            self.refresh()
 
     def drop(self):
         """Végleg lekerül."""
         self.set_active(False)
-        self._cancel()
+        self.image.stop()
         if not self.failed:
             self._call(self.widget.stop)
-        self._stop_fade()
         for child in (self._content, self._drop_btn, self._handle):
             if child is not None:
                 child.unparent()
         self._content = self._drop_btn = self._handle = None
         self.unparent()
-
-    # -------------------------------------------------------------- kép
-    def _dark_ready(self, texture):
-        self._dark = texture
-
-    def _ready(self, texture):
-        if self.failed:
-            return
-        if texture is None:
-            self.fail("a jelenet nem rajzolható ki")
-            return
-        first, self._tex = self._tex is None, texture
-        self.settle()
-        if first and self._light_up and self._dark is not None:
-            self._fade_t0 = None
-            self._fade = self.add_tick_callback(self._on_fade)
-        self.queue_draw()
-
-    def _on_fade(self, _widget, clock):
-        now = clock.get_frame_time() / 1e6
-        self._fade_t0 = self._fade_t0 or now
-        self.queue_draw()
-        if now - self._fade_t0 < LIGHT_UP_S:
-            return True
-        self._fade, self._dark, self._light_up = 0, None, False
-        return False
-
-    def _stop_fade(self):
-        if self._fade:
-            self.remove_tick_callback(self._fade)
-            self._fade = 0
-
-    def _light(self):
-        """Mennyire erősödött már fel a fény (0–1)."""
-        clock = self.get_frame_clock()
-        if not self._fade or self._fade_t0 is None or clock is None:
-            return 0.0 if self._fade else 1.0
-        t = max(0.0, min(1.0, (clock.get_frame_time() / 1e6 - self._fade_t0) / LIGHT_UP_S))
-        return 1.0 - (1.0 - t) ** 3
 
     # -------------------------------------------------------------- rendezés
     def set_arranging(self, on):
@@ -352,6 +453,10 @@ class Card(Gtk.Widget):
                 child.set_visible(on)
         if self._content is not None and not isinstance(self._content, Canvas):
             self._content.set_can_target(not on)
+
+    def tap(self):
+        if not self.failed:
+            self._call(self.widget.tap)
 
     def control_at(self, x, y):
         """Rendezéskor mi van a kártya (x, y) pontján: "drop", "size", "card" vagy None."""
@@ -380,18 +485,8 @@ class Card(Gtk.Widget):
         w, h = self.get_width(), self.get_height()
         if self.size is None:
             return
-        whole, light = rect(0, 0, w, h), self._light()
         snap.push_rounded_clip(rounded(0, 0, w, h, RADIUS * self.k))
-        if self._tex is None:
-            snap.append_color(rgba(0.043, 0.055, 0.075), whole)
-        elif light < 1.0 and self._dark is not None:
-            snap.push_cross_fade(light)
-            snap.append_texture(self._dark, whole)
-            snap.pop()
-            snap.append_texture(self._tex, whole)
-            snap.pop()
-        else:
-            snap.append_texture(self._tex, whole)
+        self.image.draw(snap, rect(0, 0, w, h))
         snap.pop()
         if self._content is not None:
             self.snapshot_child(self._content, snap)

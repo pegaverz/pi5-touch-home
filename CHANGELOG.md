@@ -5,9 +5,12 @@
 ### Kezdőlap
 - **Widgetek a Kezdőlapon:** a nagy óra, az időjárás és az időzítő helyén mostantól egy 8 × 4 kockás rács van, amelyet te rendezel be. Az első widget az óra, a többi sorban követi.
 - **Óra:** az idő és a dátum egy tájon áll: a szám a dombokon, fölötte szabad az ég. A nap a valódi helyén jár, reggel a dombok mögül jön fel, este vörösen lemegy, éjjel csillagok vannak. A hold alakja a valódi holdfázis, a déli féltekén tükrözve. A nap és a hold sosem kerül a szám vagy a dátum mögé, akármekkora az óra: 2 × 1 kockától a teljes rácsig bármilyen lehet.
+- **Időjárás az órában, a Home Assistantból:** az óra ege azt mutatja, ami kint van: felhő, eső, hó, köd vagy villámlás, és kiírja az időjárást a hőfokkal. A csapadék és a köd mozog, amíg az óra látszik. Ha nincs Home Assistant, vagy nincs benne időjárás, az óra ugyanolyan marad, mint nélküle.
+- **Az időjárás részletei:** az órára koppintva kinő belőle egy ablak a következő 12 óra görbéjével és öt nappal, alatta szél, pára, csapadék esélye, napkelte, napnyugta és a hold állapota. Csak az látszik benne, amit a forrás megad.
+- **Honnan jöjjön:** *Szolgáltatások › Home Assistant › Időjárás*. A forrás alapból az otthonod időjárása, de választhatsz másikat, vagy kikapcsolhatod. Ha megadod a kinti hőmérőt (ez ugyanaz, mint a Hőmérséklet lapon), az óra annak a hőfokát írja ki.
 - **Rendezés ujjal:** tartsd rajta az ujjad fél másodpercig. A widgetet húzva viszed, a többi félrecsúszik előle; a jobb alsó fogantyúval átméretezed, az X-szel leveszed. Alul a tálcából újat tehetsz fel, az „Alaphelyzet” visszaadja az eredetit.
 - **Több oldal:** legfeljebb öt, oldalra húzva lapozhatsz. Az üres oldal magától eltűnik, a Kezdőlap gomb az elsőre visz.
-- **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt indítani és a Kezdőlapon időjárást nézni a következő widgetekkel lehet majd újra; a képkeret időjárása megmaradt.
+- **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt indítani egy következő widgettel lehet majd újra; a képkeret időjárása megmaradt.
 
 ## v0.6.3 – tervezett
 

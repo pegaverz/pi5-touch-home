@@ -1143,21 +1143,23 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 - **Kezdőlap nyitott billentyűzetnél:** az ablakot az azonosítója alapján, közvetlenül állítjuk teljes méretre (`set_window_maximized`), lerakva is; egy billentyűparancs az épp aktív ablakra hatna, és elveszne. A kilépő takarás képe ilyenkor a képernyő pillanatképe a billentyűzettel együtt, ezért ikon nem villan be.
 - **Dupla koppintás a billentyűzet X-én:** a második érintés 0,5 mp-ig (`TOGGLE_GUARD_S`) nem nyitja újra a billentyűzetet.
 
-### 10. A Kezdőlap widgetjei (`src/widget_*.py`, 39. kör)
+### 10. A Kezdőlap widgetjei (`src/widget_*.py`, 39–40. kör)
 
 | Fájl | Dolga |
 |---|---|
 | `widget_list.py` | a widgetek listája és az alap elrendezés |
 | `widget_layout.py` | GTK nélkül: rács, ütközés, arrébb csúsztatás, oldalak, mentés (`~/.config/pi5-touch-home/widgets.json`) |
 | `widget_scene.py` | a jelenetek közös GLSL-része és a képkészítő szál (`Studio`), GPU nélkül Cairóval |
-| `widget_base.py` | `Widget` (ebből származik mind), `Card` (kártya, perem, árnyék, hibakezelés), `Text`, `Canvas` |
+| `widget_motion.py` | a kész kép fölött mozgó, olcsó rétegek (`Layer`) |
+| `widget_base.py` | `Widget` (ebből származik mind), `Card` (kártya, perem, árnyék, hibakezelés), `Picture` (kép, átúszás), `Text`, `Canvas` |
 | `widget_board.py`, `widget_tray.py` | a tábla: lapozás, rendezés ujjal; a rendezés tálcája |
-| `widget_clock.py` | az óra |
+| `widget_window.py` | egy widget részletablaka: a kártyából nő ki, a háttere is jelenet |
+| `widget_clock.py`, `widget_clock_scene.py`, `widget_clock_detail.py` | az óra, a jelenete, és az időjárás részletei |
 
 **Új widget:** egy `widget_<név>.py` és egy sor a `widget_list.py`-ban. A telepítő és az ellenőrző magától felveszi. A legkisebb példa:
 
 ```python
-from widget_base import PAD_X, PAD_Y, Canvas, Text, Widget
+from widget_base import PAD_X, PAD_Y, Canvas, Text, Widget, text_shade
 from widget_scene import Scene
 
 GLSL = "vec3 scene(vec2 p,vec2 u){return mix(vec3(.05,.2,.3),vec3(.1,.5,.4),u.y)*(.6+.4*E);}"
@@ -1178,18 +1180,33 @@ class Hello(Widget):
     def refresh(self, now):                  # percenként, átméretezéskor, megjelenéskor
         self.text = Text(self.canvas, "Szia!", 28 * self.card.k)
         at = PAD_X * self.card.k, PAD_Y * self.card.k
-        shade = self.text.shade(*at, self.card.size[2:], 12 * self.card.k, 0.5)
+        shade = text_shade([(self.text, *at)], self.card.size[2:], 12 * self.card.k, 0.5)
         self.card.picture([], then=self.canvas.queue_draw, shades=[shade])
 
     def draw(self, snap, w, h):
         self.text.draw(snap, PAD_X * self.card.k, PAD_Y * self.card.k)
 ```
 
-- **A jelenet** `scene(p, u)`: `p` képpont dp-ben, `u` 0–1, `R` a méret, `V[]` a widget értékei (legfeljebb 20), `T` az idő másodpercben (`Job.time`, most mindig 0), `E` a fény (0 → 1 az indulás 0,9 mp-e alatt). Közös függvények: `h1`, `ns`, `fbm`, `sat`, `sky`, `ridge`. A peremet, a szöveg árnyékát és a szemcsét a közös rész teszi rá.
-- **Mikor fut:** a kép külön szálon, saját, a GTK-val közös EGL-környezetben készül, csíkokban, hogy a felület ne akadjon. Csak akkor kérj újat, ha változott valami; folyamatos mozgás nincs. Amíg a widget nem látszik (másik oldal, app, képkeret, alvó kijelző), a `refresh` nem fut. Saját lekérdezést a `shown()` indítson, a `hidden()` állítson le.
-- **Szöveg:** a méretet mindig a `Text` mért szélessége adja (`width`, `ink`, az alapvonal: `baseline`), soha nem becslés. Az árnyék a képbe kerül (`Text.shade`), mert képkockánként elmosva a lapozás felére lassulna.
+- **A jelenet** `scene(p, u)`: `p` képpont dp-ben, `u` 0–1, `R` a méret, `V[]` a widget értékei (legfeljebb 20), `T` az idő másodpercben (csak a mozgó rétegekben megy, a képben 0), `E` a fény (0 → 1 az indulás 0,9 mp-e alatt). Közös függvények: `h1`, `ns`, `fbm`, `sat`, `sky`, `ridge`. A peremet, a szöveg árnyékát és a szemcsét a közös rész teszi rá.
+- **Mikor fut:** a kép külön szálon, saját, a GTK-val közös EGL-környezetben készül, csíkokban, hogy a felület ne akadjon. Csak akkor kérj újat, ha változott valami. Amíg a widget nem látszik (másik oldal, app, képkeret, alvó kijelző), a `refresh` nem fut. Saját lekérdezést a `shown()` indítson, a `hidden()` állítson le.
+- **Szöveg:** a méretet mindig a `Text` mért szélessége adja (`width`, `ink`, az alapvonal: `baseline`), soha nem becslés. Az árnyék a képbe kerül (`text_shade`, az összes soré egyben), mert képkockánként elmosva a lapozás felére lassulna.
 - **Hiba:** bármelyik metódus kivétele csak a saját kártyáját érinti („Ez a widget most nem működik”), a naplóban `widget_err`.
 - **Saját beállítás:** `self.settings`, mentése `self.card.keep({...})`; ugyanabból a widgetből több is lehet, mindegyiknek a sajátja.
 - **Elrendezés:** a húzás minden lépése a mozdulat előtti állapotból indul (`solve`), ezért elengedésig semmi nem vész el. Ismeretlen fajta a fájlban `parked`-ként megmarad; a sérült fájl `.broken-<idő>` néven félrekerül.
-- **Az óra elrendezése** (`digit_size`, `free_sky`, `orbit`): a szám a dombokon áll, a látóhatár a teteje fölött van, az égitest csak a fölötte (egy sor magasan a mellette) maradó szabad égen jár. Három kockától a dátum a szám alapvonalán, jobbra áll; ha szűk a hely, előbb a betűje kisebb, aztán az alakja rövidebb, hogy a szám legalább háromszor akkora maradjon. A hold fázisa a dátumból jön (`moon_phase`). Az árnyaló a felhőt, esőt, havat, ködöt és villámot is tudja (`V[12]`…`V[17]`), ezek most mind 0.
-- **Mérve (Pi 5, 720p / 1080p):** az óra képe (4 × 2) nappal 14 / 31, éjjel 17 / 39 ms, percenként egyszer, kb. 5 ms-os lépésekben; a teljes rácsot kitöltő 57–74 / 133–169 ms; húzás és lapozás 11 widgettel kb. 60 kép/mp, GPU nélkül egy widgettel 36–45.
+- **Az óra elrendezése** (`digit_size`, `free_sky`, `orbit`): a szám a dombokon áll, a látóhatár a teteje fölött van, az égitest csak a fölötte (egy sor magasan a mellette) maradó szabad égen jár. Három kockától a dátum a szám alapvonalán, jobbra áll; ha szűk a hely, előbb a betűje kisebb, aztán az alakja rövidebb, hogy a szám legalább háromszor akkora maradjon. A hold fázisa a dátumból jön (`moon_phase`). Az időjárás felirata a dombokon, a dátum fölött áll, két kockán fent jobbra; ha hosszú, a betűje kisebb, de 14 dp alá nem megy, inkább a szám zsugorodik.
+- **Home Assistant-adat egy widgetben:** a `home(snap)` a közös kapcsolat pillanatképéből (`ha_client.py`) kiveszi, ami kell, és visszaadja; ez lesz a `self.card.data`. Csak addig fut, amíg a widget látszik, és `refresh` csak akkor jön, ha az eredménye más lett, ezért csak a kiírt értékeket add vissza (kerekítve), ne az egész állapotot. A csempék (`tiles`), a hőmérők (`temps`) és az időjárás (`weather`) mindig benne vannak; bármi más entitást az `entities()` kérjen azonosító szerint, az állapota a `snap["entities"]`-be kerül. Saját kapcsolatot ne nyiss.
+
+```python
+    def entities(self):
+        return (self.settings["entity"],)        # egy érték, bármilyen fajta entitásé
+
+    def home(self, snap):
+        st = snap["entities"].get(self.settings["entity"])
+        return st and st["state"]                # ha nincs kapcsolat vagy entitás: None
+```
+
+- **Időjárás** (`ha_weather.py`, GTK nélkül): a forrás a HA `weather` entitása. Magától az otthoni helyé (a gyári `home` azonosító, a HA koordinátája vagy a hely neve alapján), különben a HA sorrendjében az első működő. Az előrejelzést (`weather/subscribe_forecast`) csak a nyitott részletablak kéri (`watch_forecast`). Rövid kiesésnél az utolsó állapot marad, 2 óra után eltűnik; az entitás saját idejéből nem következtetünk semmire.
+- **Mozgás:** a nagy kép közben áll, fölötte külön, átlátszó réteg fut: `self.card.picture(…, layers=[Layer(jelenet, fps)])`, ahol a jelenet `overlay=True`, és a `scene` előszorzott `vec4`-et ad. Csak akkor adj réteget, ha a `self.card.moving()` igaz, különben a képbe rajzold (az óránál `V[18]`). A következő képkockát az előző kirajzolása kéri, ezért takarásban, alvó kijelzőnél, rendezés és lapozás alatt magától megáll. A villám képe egyszer készül el, csak az erőssége változik (`pulse`), két villanás közt semmi nem fut.
+- **Részletablak:** `self.card.open(view)` a `tap()`-ból; a `view` felületét a `widget_window.py` eleje írja le. Kinövés közben a kártya képe nyúlik, a nagy kép utána készül el, hogy a mozgás sima maradjon.
+- **Mérve (Pi 5, 720p / 1080p):** az óra képe (4 × 2) derült időben nappal 13 / 31, éjjel 16 / 39 ms, felhővel, esővel 17–19 / 37–45 ms, percenként egyszer, kb. 5 ms-os lépésekben; a teljes rácsot kitöltő 57–74 / 133–169 ms; húzás és lapozás 11 widgettel kb. 60 kép/mp, GPU nélkül egy widgettel 36–45.
+- **A mozgás ára (Pi 5, az indító egy magból, 720p / 1080p):** az órán az eső 15 kép/mp-cel 2,5 / 2,5%, 20-szal 2,7 / 3,8%, 30-cal 4,5 / 4,7%; a köd 10-zel 1,3 / 1,8%; a villám 0,5%. A kompozitor ehhez 0,2–0,5%-ot tesz. Ezért 20 kép/mp megy, a köd 10. A nyitott részletablakban az eső 15 kép/mp-cel 5,1 / 6,0%, a köd 3,4 / 3,1%. Derült és felhős időben 0–0,3%. A processzor hőfoka közben nem változott (55–59 °C), lapozás közben marad a 60 kép/mp.

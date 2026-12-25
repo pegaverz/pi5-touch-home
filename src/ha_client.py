@@ -12,11 +12,17 @@ Használat:
 
 A pillanatkép (ha.snapshot): status (off | connecting | connected | disconnected | auth_failed),
 reason, stale, rooms, tiles, favorites, starred, summary, catalog, here (a kijelző szobája), arranged (a
-saját sorrendű lapok), counts, temps. Csak olvasható.
+saját sorrendű lapok), counts, temps, weather, entities. Csak olvasható.
 
 temps: a hőmérséklet-oldalé: unit (a ház mértékegysége), items (entity_id → hőmérő, lásd ha_temps.rows), page (az
 oldalon lévők sorrendben), outside (a kinti hőmérő azonosítója vagy None), history (ha_temps.History vagy None),
 loading (még nincs meg, de várható). Az elmúlt nap csak addig töltődik és frissül, amíg a felület kéri (watch_history).
+
+weather: rows (a ház időjárásai), choice (a gazda döntése), source (a forrás azonosítója vagy None), name, state (az
+állapota), lost (mikor szakadt meg a kapcsolat, monotonikus idő; None: él), forecast ({"hourly": lista, "daily": lista};
+ami még úton van, az None, ami nincs, az üres). Előrejelzés csak addig van, amíg a felület kéri (watch_forecast).
+
+entities: a follow()-val kért entitások állapota (azonosító → {state, attributes, changed}, vagy None, ha nincs ilyen).
 """
 import asyncio
 import sys
@@ -29,6 +35,7 @@ import event_log
 import ha_model as model
 import ha_store as store
 import ha_temps as temps
+import ha_weather as weather
 from ha_ws import WebSocket, WsError
 
 BACKOFF_S = (1, 2, 4, 8, 16, 30)
@@ -53,7 +60,9 @@ EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": 
          "favorites": [], "starred": [], "summary": {
              "lights_on": 0, "lights_off": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
          "catalog": {"rooms": [], "hidden": [], "areas": []}, "here": "", "arranged": [], "counts": {"rooms": 0, "devices": 0},
-         "temps": {"unit": "°C", "items": {}, "page": [], "outside": None, "history": None, "loading": True}}
+         "temps": {"unit": "°C", "items": {}, "page": [], "outside": None, "history": None, "loading": True},
+         "weather": {"rows": [], "choice": "", "source": None, "name": "", "state": None, "lost": None, "forecast": {}},
+         "entities": {}}
 
 
 class HaError(Exception):
@@ -145,6 +154,12 @@ class _Core:
         self._history, self._history_ids, self._history_at = None, frozenset(), 0.0
         self._history_on = self._history_busy = False
         self._no_history = False           # a HA legutóbb semmit nem adott (kikapcsolt naplózás)
+        self.lost = None                   # mikor szakadt meg a kapcsolat (monotonikus idő)
+        self.others = {}                   # az időjárások és a külön kért entitások állapota (a csempékhez nem kellenek)
+        self._followed = owner.followed
+        self._home = (None, None, None)    # az otthon helye és neve a HA beállításából
+        self._weather_rows, self._forecast = [], {}
+        self._forecast_on, self._forecast_for, self._forecast_of, self._forecast_ids = False, None, None, []
         self._timers = {}
         self.thread = threading.Thread(target=self._run, name="ha-client", daemon=True)
 
@@ -222,6 +237,10 @@ class _Core:
     def _set_status(self, status, reason=None):
         if (status, reason) == (self.status, self.reason):
             return
+        if status == "connected":
+            self.lost = None
+        elif self.status == "connected":
+            self.lost = time.monotonic()
         self.status, self.reason = status, reason
         n = len(self.layout.visible())
         event_log.log_event("ha", status, "ha_client", reason=reason, devices=n)
@@ -243,6 +262,7 @@ class _Core:
             await asyncio.gather(*jobs, *self._tasks, return_exceptions=True)
             self._waiting.clear()
             self._subs.clear()
+            self._forecast_for, self._forecast_ids = None, []
             self._drop_all_pending()
             for name in ("registry", "rebuild", "history"):
                 self._cancel(name)
@@ -332,11 +352,13 @@ class _Core:
         try:
             conf = await self._request("get_config")
             self.unit = ((conf or {}).get("unit_system") or {}).get("temperature")
+            self._home = tuple((conf or {}).get(k) for k in ("latitude", "longitude", "location_name"))
         except HaError:
             pass
         self._rebuild(publish=False)
         self._set_status("connected")
         self._need_history()
+        self._need_forecast()
 
     async def _load_registries(self):
         for r in REGISTRIES:
@@ -344,14 +366,30 @@ class _Core:
 
     # -------------------------------------------------------------- események
     def _set_states(self, items):
-        self.states, self.classes = {}, {}
+        self.states, self.classes, self.others = {}, {}, {}
         for s in items or []:
             a = model.attrs_of(s)
             eid = str(s.get("entity_id") or "")
             if a.get("device_class"):
                 self.classes[eid] = a["device_class"]
+            st = {"state": s.get("state"), "attributes": a, "changed": s.get("last_changed")}
             if _relevant(eid, a):
-                self.states[eid] = {"state": s.get("state"), "attributes": a, "changed": s.get("last_changed")}
+                self.states[eid] = st
+            if self._other(eid):
+                self.others[eid] = st
+
+    def _other(self, eid):
+        return eid in self._followed or model.domain_of(eid) == "weather"
+
+    def _set_other(self, eid, st):
+        """Időjárás vagy külön kért entitás változott."""
+        old = self.others.pop(eid, None)
+        if st is not None:
+            self.others[eid] = st
+        if model.domain_of(eid) == "weather" and (old is None or st is None):
+            self._after("rebuild", REBUILD_GAP_S, self._rebuild)
+        self._room_dirty = True
+        self._after("publish", FAST_S, self._refresh)
 
     def _on_registry(self, _event):
         self._after("registry", REGISTRY_GAP_S, lambda: self._spawn(self._reload()))
@@ -367,6 +405,8 @@ class _Core:
             return
         old = self.states.get(eid)
         a = model.attrs_of(new)
+        if self._other(eid):
+            self._set_other(eid, {"state": new.get("state"), "attributes": a, "changed": new.get("last_changed")} if new else None)
         if not new or not _relevant(eid, a):
             if self.states.pop(eid, None) is not None:
                 self._after("rebuild", REBUILD_GAP_S, self._rebuild)
@@ -417,6 +457,7 @@ class _Core:
         self._make_catalog()
         self._thermos = temps.find(self.layout, self.states, self.reg["entity"], self.classes)
         self._mark_thermometers()
+        self._weather_rows = weather.sources(self.others, self.reg["entity"], self.reg["device"], self._home)
         self._check_favorites()
         if publish:
             self._publish()
@@ -477,6 +518,7 @@ class _Core:
         return self._arranged(model.FAVORITES, list(dict.fromkeys(rows))[:model.MAX_FAVORITES])
 
     def _publish(self):
+        self._need_forecast()
         lay, summary = self.layout, model.summary(self.layout, self.get, self.prefs)
         rooms = {}
         for t in lay.visible():
@@ -494,7 +536,8 @@ class _Core:
             "here": self.prefs.here, "arranged": list(self.prefs.order),
             "counts": {"rooms": sum(1 for r in rows if r["id"] != model.OTHER),
                        "devices": len(self._live)},
-            "temps": self._temps()})
+            "temps": self._temps(), "weather": self._weather(),
+            "entities": {i: self.get(i) or self.others.get(i) for i in self._followed}})
 
     # -------------------------------------------------------------- hőmérők és az elmúlt nap
     def _mark_thermometers(self):
@@ -595,6 +638,74 @@ class _Core:
     def _thermometers_changed(self):
         self._prefs_changed()
         self._mark_thermometers()
+        self._publish()
+
+    # -------------------------------------------------------------- időjárás és külön kért entitások
+    def _weather(self):
+        rows = self._weather_rows
+        eid = weather.pick(rows, self.prefs.weather, self.others.get)
+        return {"rows": rows, "choice": self.prefs.weather, "source": eid, "lost": self.lost,
+                "name": next((r["name"] for r in rows if r["id"] == eid), ""), "state": self.others.get(eid),
+                "forecast": dict(self._forecast)}
+
+    def set_weather(self, key):
+        self.prefs.weather = key
+        self._prefs_changed()
+        self._publish()
+
+    def watch_forecast(self, on):
+        """Kell-e az előrejelzés; ha nem, a HA sem küldi tovább."""
+        self._forecast_on = on
+        if on:
+            self._publish()
+        else:
+            self._need_forecast()
+
+    def _need_forecast(self):
+        """A feliratkozások igazítása ahhoz, hogy kell-e, és melyik forrásból mi kérhető."""
+        eid = weather.pick(self._weather_rows, self.prefs.weather, self.others.get) if self._forecast_on else None
+        want = (eid, weather.kinds(self.others.get(eid))) if eid is not None else None
+        if self.ws is None or self.status != "connected" or want == self._forecast_for:
+            return
+        if want is not None and not want[1] and not weather.works(self.others.get(eid)):
+            return                                 # épp nem elérhető: a képességei sem látszanak, marad a régi
+        if eid != self._forecast_of:               # újracsatlakozás után a régi marad, amíg az új megjön
+            self._forecast, self._forecast_of = {}, eid
+        self._forecast_for = want
+        for rid in self._forecast_ids:
+            self._subs.pop(rid, None)
+            self._spawn(self._request("unsubscribe_events", subscription=rid))
+        self._forecast_ids = []
+        for part, kind in (want[1] if want else {}).items():
+            self._forecast.setdefault(part, None)
+            self._spawn(self._ask_forecast(want, part, kind))
+
+    async def _ask_forecast(self, want, part, kind):
+        def got(event):
+            if self._forecast_for is want:
+                self._forecast[part] = event.get("forecast") or []
+                self._room_dirty = True
+                self._after("publish", FAST_S, self._refresh)
+        rid = self._seq + 1                        # a kérés ezt a sorszámot kapja: közte nincs várakozás
+        self._forecast_ids.append(rid)
+        try:
+            await self._request("weather/subscribe_forecast", on_event=got, entity_id=want[0], forecast_type=kind)
+        except (HaError, TimeoutError):
+            got({})
+
+    def follow(self, ids):
+        """Ezeknek az entitásoknak az állapota is legyen a pillanatképben, bármilyen fajták."""
+        new, self._followed = ids - self._followed, ids
+        self.others = {i: s for i, s in self.others.items() if self._other(i)}
+        if any(i not in self.states and i not in self.others for i in new) and self.ws is not None:
+            self._spawn(self._request("get_states", apply=self._fill_followed))
+        self._publish()
+
+    def _fill_followed(self, items):
+        for s in items or []:
+            if s.get("entity_id") in self._followed:
+                self.others[s["entity_id"]] = {"state": s.get("state"), "attributes": model.attrs_of(s),
+                                               "changed": s.get("last_changed")}
         self._publish()
 
     # -------------------------------------------------------------- kedvencek és döntések
@@ -837,6 +948,7 @@ class HomeAssistant:
         self._queued = False
         self.snapshot = EMPTY
         self.address = None
+        self.followed = frozenset()
 
     # ---------------------------------------------------------------- figyelők
     def add_listener(self, cb):
@@ -971,6 +1083,19 @@ class HomeAssistant:
     def watch_history(self, on):
         """Amíg be van kapcsolva, az elmúlt nap a pillanatképben van, és ötpercenként frissül."""
         self._post("watch_history", bool(on))
+
+    def set_weather(self, key):
+        """Az időjárás forrása: egy sor kulcsa (weather.rows), üres: magától, ha_weather.OFF: ne mutassa."""
+        self._post("set_weather", key)
+
+    def watch_forecast(self, on):
+        """Amíg be van kapcsolva, az időjárás előrejelzése a pillanatképben van, és a HA frissíti."""
+        self._post("watch_forecast", bool(on))
+
+    def follow(self, entity_ids):
+        """Bármilyen entitások állapota a pillanatkép `entities` részébe; az új lista a régi helyére lép."""
+        self.followed = frozenset(entity_ids)      # egy új cím vagy kulcs után is érvényes
+        self._post("follow", self.followed)
 
     def set_order(self, page, keys):
         """Egy lap saját sorrendje: szoba-azonosító vagy model.FAVORITES; None: vissza az alapsorrendre."""

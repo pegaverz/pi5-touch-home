@@ -16,7 +16,7 @@ import random
 import sys
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (os.path.join(_HERE, "..", "..", "src"), os.path.join(_HERE, "..", "src")):
@@ -45,6 +45,7 @@ class House:
         self.day = {}                # entity_id → fn(hány órája) → érték vagy None: az elmúlt nap
         self.no_stats = set()        # ezekhez csak nyers előzmény van
         self.recorder = True         # False: ki van kapcsolva a naplózás
+        self.extra = {}              # időjárás → ad-e hőérzetet és csapadékesélyt
 
     def area(self, area_id, name, thermometer=None):
         self.areas.append({"area_id": area_id, "name": name, "temperature_entity_id": thermometer,
@@ -495,6 +496,40 @@ def temps_house(n=12, unit="°C", same=False, outlier=False, outside=True, seed=
     return h
 
 
+def add_weather(h, oid="otthon", name="Otthoni idő", state="snowy", unit="°C", features=3, uid="home", temp=-1.0, extra=True, wind="km/h"):
+    """Egy időjárás-forrás a házba. `features`: 1 napi, 2 óránkénti, 4 félnapos előrejelzés; `extra`: hőérzettel és
+    csapadékeséllyel (sok forrás nem ad ilyet)."""
+    attrs = {"temperature": temp, "humidity": 82, "wind_speed": 14.0, "wind_speed_unit": wind, "temperature_unit": unit,
+             "supported_features": features, **({"apparent_temperature": temp - 3} if extra else {})}
+    h.entity(f"weather.{oid}", state, h.device(name), attrs=attrs)
+    h.entities[-1]["unique_id"] = uid
+    h.extra[f"weather.{oid}"] = extra
+
+
+def forecast(kind, now, temp=-1.0, extra=True):
+    """Előrejelzés olyan alakban, ahogy a HA küldi (UTC idő, a napi éjfélre)."""
+    out = []
+    mood = ("snowy", "cloudy", "partlycloudy", "sunny", "rainy", "fog")
+    if kind == "hourly":
+        first = now.replace(minute=0, second=0, microsecond=0)
+        for i in range(30):
+            t = first + timedelta(hours=i)
+            out.append({"datetime": t.astimezone(UTC).isoformat(), "condition": mood[i // 5 % 6],
+                        "temperature": round(temp - 3 * math.sin(i / 24 * 6.283), 1),
+                        **({"precipitation_probability": 70 - i} if extra else {})})
+        return out
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for i in range(7):
+        t = day + timedelta(days=i)
+        rain = {"precipitation_probability": 60 - 8 * i} if extra else {}
+        if kind == "daily":
+            out.append({"datetime": t.isoformat(), "condition": mood[i % 6], "temperature": temp + 2 + i, "templow": temp - 6 + i, **rain})
+        else:
+            out.append({"datetime": t.replace(hour=6).isoformat(), "is_daytime": True, "condition": mood[i % 6], "temperature": temp + 2 + i, **rain})
+            out.append({"datetime": t.replace(hour=18).isoformat(), "is_daytime": False, "condition": "clear-night", "temperature": temp - 6 + i, **rain})
+    return out
+
+
 class FakeHA:
     def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None):
         self.house = house or demo_house()
@@ -507,6 +542,7 @@ class FakeHA:
         self.silent = False                     # él a kapcsolat, de nem jön válasz
         self.delay = 0.02
         self.cover_s = 0.0                      # ennyi ideig mozog egy redőny (0: azonnal odaér)
+        self.forecasts, self.forecast_delay = {}, 0.0      # élő előrejelzés-feliratkozások: azonosító → kérés
         self._moves = {}
         self._clients = {}                      # writer → {esemény: feliratkozás-azonosító}
         self._loop = asyncio.new_event_loop()
@@ -684,7 +720,19 @@ class FakeHA:
         elif kind == "config/entity_registry/list":
             res = self.house.entities
         elif kind == "get_config":
-            res = {"unit_system": {"temperature": self.house.unit}}
+            res = {"unit_system": {"temperature": self.house.unit}, "latitude": 47.5, "longitude": 19.0, "location_name": "Otthon"}
+        elif kind == "weather/subscribe_forecast":
+            self.asked.append(m)
+            bit = {"daily": 1, "hourly": 2, "twice_daily": 4}[m["forecast_type"]]
+            st = self.house.states.get(m["entity_id"])
+            if st is None or not st["attributes"].get("supported_features", 0) & bit:
+                self._send(w, {"id": rid, "type": "result", "success": False,
+                               "error": {"code": "forecast_not_supported", "message": "nincs"}})
+                return
+            self.forecasts[rid] = m
+            self._loop.call_later(self.forecast_delay, self._send_forecast, w, rid, m)
+        elif kind == "unsubscribe_events":
+            self.forecasts.pop(m["subscription"], None)
         elif kind == "recorder/statistics_during_period" and self.house.recorder:
             self.asked.append(m)
             res = self._statistics(m)
@@ -708,6 +756,14 @@ class FakeHA:
                            "error": {"code": "unknown_command", "message": "Unknown command."}})
             return
         self._send(w, {"id": rid, "type": "result", "success": True, "result": res})
+
+    def _send_forecast(self, w, rid, m):
+        if rid in self.forecasts and not self.silent:
+            eid = m["entity_id"]
+            items = None if eid in self.muted else forecast(m["forecast_type"], datetime.now().astimezone(),
+                                                            self.house.states[eid]["attributes"].get("temperature") or 0.0,
+                                                            self.house.extra.get(eid, True))
+            self._send(w, {"id": rid, "type": "event", "event": {"type": m["forecast_type"], "forecast": items}})
 
     def _statistics(self, m):
         """Mint a HA: ötperces átlagok, a még tartó öt perc nélkül; ismeretlen érzékelő kimarad."""
@@ -784,13 +840,18 @@ def main():
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
     ap.add_argument("--house", choices=("demo", "panel", "detail", "group", "temps"), default="demo")
+    ap.add_argument("--weather", default="", help="időjárás-források JSON-listában: az add_weather paraméterei")
+    ap.add_argument("--forecast-delay", type=float, default=0.0)
     ap.add_argument("--temps", default="{}", help="a temps_house paraméterei JSON-ban; recorder: van-e naplózás")
     a = ap.parse_args()
     opts = json.loads(a.temps)
     recorder = opts.pop("recorder", True)
     house = {"temps": lambda: temps_house(**opts), "panel": panel_house, "detail": detail_house, "demo": demo_house, "group": group_house}[a.house]()
     house.recorder = recorder
+    for kw in json.loads(a.weather or "[]"):
+        add_weather(house, **kw)
     with FakeHA(house=house, port=a.port, noise=a.noise) as ha:
+        ha.forecast_delay = a.forecast_delay
         ha.cover_s = 0.0 if a.house == "demo" else 4.0
         fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:

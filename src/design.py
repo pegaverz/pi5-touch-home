@@ -893,6 +893,8 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds.ds-home .ds-wg-failed { font-size: 17px; font-weight: 500; color: rgba(255, 255, 255, 0.72); padding: 0 12px; }
 .ds.ds-home .ds-wg-hint { font-size: 22px; font-weight: 500; color: rgba(255, 255, 255, 0.85);
                           text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7); padding: 0 24px; }
+.ds.ds-home .ds-wg-x { min-width: 0; min-height: 0; padding: 0; border-radius: 999px; background: rgba(6, 11, 17, 0.34); }
+.ds.ds-home .ds-wg-x:active { background: rgba(6, 11, 17, 0.6); }
 .ds .ds-wg-dim { background: rgba(6, 11, 17, 0.5); }
 .ds .ds-wg-ghost { border: 3px dashed #ffffff; border-radius: 30px; }
 .ds.ds-home .ds-wg-note { font-size: 19px; font-weight: 600; color: #0d131a; background: #f2f5f7; border-radius: 10px;

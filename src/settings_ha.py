@@ -5,7 +5,7 @@
   ha_eszkozok  – szobánként az eszközök: csillag (Kedvencek) és látszik / nem látszik; a szoba címsorában
                  az egész szoba kapcsolója; a végén az alapból rejtett, de kapcsolható eszközök
   ha_szoba     – a kijelző szobája: a Kedvencek alapsorrendjében elöl áll
-  a hőmérők lapjai: settings_temps.py
+  a hőmérők lapjai: settings_temps.py, az időjárásé: settings_weather.py
 
 A kulcs képernyőre, naplóba, állapotsorba nem kerül. A lista Gtk.ListView: csak a látható sorok
 készülnek el, így több száz eszköznél is azonnal nyílik.
@@ -23,6 +23,7 @@ import ha_service  # noqa: E402
 import ha_store  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import settings_temps  # noqa: E402
+import settings_weather  # noqa: E402
 
 REASONS = {
     "address": "Rossz cím",
@@ -34,7 +35,7 @@ REASONS = {
     "closed": "Megszakadt a kapcsolat, újracsatlakozás…",
     "auth": "Rossz kulcs: a Home Assistant nem fogadta el",
 }
-SUBPAGES = ("ha", "ha_eszkozok", "ha_szoba", *settings_temps.SUBPAGES)
+SUBPAGES = ("ha", "ha_eszkozok", "ha_szoba", *settings_temps.SUBPAGES, *settings_weather.SUBPAGES)
 NO_ROOM = "Nincs megadva"
 
 
@@ -129,6 +130,7 @@ class HomeAssistantPages:
         self.row = ds.nav_row("Home Assistant", "A lakás eszközei, közvetlen kapcsolattal",
                               value="…", on_tap=lambda: self.f.push("ha"))
         self.thermo = settings_temps.ThermometerPages(self)
+        self.weather = settings_weather.WeatherPages(self)
         cat.nav.add("ha", self._build_main())
         cat.nav.add("ha_eszkozok", self._build_devices())
         cat.nav.add("ha_szoba", self._build_rooms())
@@ -176,6 +178,8 @@ class HomeAssistantPages:
             self._refresh_rooms()
         elif cur in settings_temps.SUBPAGES:
             self.thermo.refresh(cur)
+        elif cur in settings_weather.SUBPAGES:
+            self.weather.refresh(cur)
 
     def refresh_row(self):
         snap = self._snap()
@@ -206,6 +210,8 @@ class HomeAssistantPages:
             self.room_page.scroll_top()
         elif sub in settings_temps.SUBPAGES:
             self.thermo.show(sub)
+        elif sub in settings_weather.SUBPAGES:
+            self.weather.show(sub)
 
     def on_leave(self, sub):
         if sub == "ha":
@@ -247,6 +253,7 @@ class HomeAssistantPages:
                                    on_tap=lambda: self.f.push("ha_szoba"))
         plate.append(self.here_row.widget)
         plate.append(self.thermo.row.widget)
+        plate.append(self.weather.row.widget)
         return page.widget
 
     def _refresh_main(self):
@@ -262,6 +269,7 @@ class HomeAssistantPages:
         self.here_row.set_value(areas.get(snap.get("here"), NO_ROOM))
         self.here_row.widget.set_sensitive(bool(areas))
         self.thermo.refresh_row(snap)
+        self.weather.refresh_row(snap)
 
     def _set_busy(self, on, text=None):
         self._busy = on

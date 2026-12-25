@@ -2,7 +2,7 @@
 """Pi5 Touch Home – Beállítások › Szolgáltatások › Home Assistant › Hőmérséklet.
 
   ha_homerok  – a ház hőmérői, a szobák sorrendjében: melyik legyen az Otthon ablak hőmérséklet-oldalán
-  ha_kinti    – a kinti hőmérő: az oldal fejlécébe kerül, a skálára nem
+  ha_kinti    – a kinti hőmérő: az oldal fejlécébe és az órára kerül, a skálára nem; az Időjárás lapról is nyílik
 """
 import ds
 import ha_text
@@ -49,7 +49,7 @@ class ThermometerPages:
         if shape != self._shape:
             self._shape, self._rows = shape, {}
             self.list_page.clear()
-            self.out_row = ds.nav_row("Kinti hőmérő", "Az oldal fejlécébe kerül", value="",
+            self.out_row = ds.nav_row("Kinti hőmérő", "Az oldal fejlécébe és az órára kerül", value="",
                                       on_tap=lambda: self.p.f.push("ha_kinti"))
             self.list_page.section().append(self.out_row.widget)
             plate = self.list_page.section("Az oldalon") if shape else None
@@ -77,7 +77,7 @@ class ThermometerPages:
                             for eid, name in rows}
             for r in self._radios.values():
                 plate.append(r.widget)
-            self.out_page.note("Ha nincs megadva, a fejlécben a Kezdőlap időjárásának hőfoka áll.")
+            self.out_page.note("Ennek a hőfoka áll a hőmérséklet-oldal fejlécében és az órán. Ha nincs megadva, az időjárásé.")
         for eid, r in temps["items"].items():
             self._radios[eid].set_subtitle(reading(r, temps["unit"]))
         self._mark(temps["outside"] or "")

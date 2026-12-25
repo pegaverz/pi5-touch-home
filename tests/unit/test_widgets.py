@@ -25,6 +25,10 @@ try:
     import widget_base
     import widget_board
     import widget_clock
+    import widget_clock_detail
+    import widget_clock_scene
+    import widget_motion
+    import widget_window
     import widget_scene
 except (ImportError, ValueError) as e:       # nincs GTK 4 (Windows)
     widget_base = None
@@ -244,7 +248,7 @@ class FaultyWidgetTest(unittest.TestCase):
         def stop():
             stopped.append(1)
             raise RuntimeError("leálláskor is")
-        card = SimpleNamespace(failed=False, board=board, item=SimpleNamespace(kind="rossz"), _cancel=mock.Mock(),
+        card = SimpleNamespace(failed=False, board=board, item=SimpleNamespace(kind="rossz"), image=mock.Mock(),
                                widget=SimpleNamespace(stop=stop), _set_content=mock.Mock(), queue_resize=mock.Mock())
         card.fail = lambda e: widget_base.Card.fail(card, e)
 
@@ -320,10 +324,10 @@ class ClockTest(unittest.TestCase):
         now, room = datetime.datetime(2026, 12, 17, 22, 0, tzinfo=self.CET), (16, 283, 48, 200)
         lit = []
         for lat, north in ((47.5, 1.0), (-33.9, -1.0)):
-            v = self.clock(2, 3, 299, 320, (lat, 19.0)).values(now, room, 299, 320)
+            v = self.clock(2, 3, 299, 320, (lat, 19.0)).values(now, room, (18, 14, 281, 44), 299, 320)
             self.assertEqual((v[7:11], v[11]), ((18, 14, 281, 44), north))
             surf = cairo.ImageSurface(cairo.FORMAT_RGB24, 100, 100)
-            widget_clock._moon(cairo.Context(surf), 50, 50, 40, v[6], north, 1.0)
+            widget_clock_scene._moon(cairo.Context(surf), 50, 50, 40, v[6], north, 1.0)
             surf.flush()
             lit.append([surf.get_data()[50 * surf.get_stride() + 4 * x] > 120 for x in (25, 75)])
         self.assertEqual(lit, [[False, True], [True, False]])                  # növekvő: északon a jobb, délen a bal fele
@@ -331,7 +335,7 @@ class ClockTest(unittest.TestCase):
     def test_new_and_full_moon_shapes(self):
         for phase, share in ((0.0, 0.0), (math.pi / 2, 0.5), (math.pi, 1.0), (1.5 * math.pi, 0.5), (2 * math.pi - 1e-9, 0.0)):
             surf = cairo.ImageSurface(cairo.FORMAT_RGB24, 100, 100)
-            widget_clock._moon(cairo.Context(surf), 50, 50, 40, phase, 1.0, 1.0)
+            widget_clock_scene._moon(cairo.Context(surf), 50, 50, 40, phase, 1.0, 1.0)
             surf.flush()
             blue = bytes(surf.get_data())[::4]
             self.assertAlmostEqual(sum(b > 120 for b in blue) / (math.pi * 1600), share, delta=0.02)
@@ -346,12 +350,13 @@ class ClockTest(unittest.TestCase):
                 for rows in range(1, W.ROWS + 1):
                     _x, _y, w, h = grid.rect(0, 0, cols, rows)
                     size = widget_clock.digit_size(w, h, rows, em, 160 if cols > 2 else 0)
-                    room = x0, x1, y0, hz = widget_clock.free_sky(w, h, cols, rows, size, em)
+                    room = x0, x1, y0, hz = widget_clock.free_sky(w, h, rows, size * em, 14 if cols > 2 else 48,
+                                                                        widget_clock.CAP * size, False)
                     self.assertLessEqual(widget_clock.CAP * size, h * (0.35 if rows > 1 else 0.60) + 0.01)
                     if rows > 1:
                         self.assertLess(hz, h - widget_clock.BOTTOM - widget_clock.CAP * size)
                         self.assertGreaterEqual(y0, 48 if cols == 2 else 14)
-                        lowest = max(widget_clock.hill(0, x, h, hz / h) for x in range(0, w, 5))
+                        lowest = max(widget_clock_scene.hill(0, x, h, hz / h) for x in range(0, w, 5))
                         self.assertLess(lowest, h - widget_clock.BOTTOM - widget_clock.CAP * size)
                     else:
                         self.assertGreaterEqual(x0, widget_base.PAD_X + size * em + 12)
@@ -374,6 +379,253 @@ class ClockTest(unittest.TestCase):
                         self.assertTrue(all(math.isfinite(n) for n in (al, x, y, r)) and day in (0.0, 1.0), where)
                         self.assertTrue(16 <= x - r and x + r <= 594 and 14 <= y - r and r > 0, where)
                         self.assertTrue(al > -15 or day == 0.0, where)                          # mély éjben nincs nap
+
+
+
+class Holder:
+    """Ennyi kell egy szöveghez kijelző nélkül."""
+
+    def __init__(self):
+        self.context = widget_base.PangoCairo.FontMap.get_default().create_context()
+
+    def create_pango_layout(self, text):
+        layout = widget_base.Pango.Layout.new(self.context)
+        layout.set_text(text, -1)
+        return layout
+
+
+def boxes(lines, k):
+    out = []
+    for text, x, y in lines:
+        ink, _logical = text.layout.get_pixel_extents()
+        out.append(((x + ink.x) / k, (y + ink.y) / k, (x + ink.x + ink.width) / k, (y + ink.y + ink.height) / k))
+    return out
+
+
+def gap(a, b):
+    return max(max(a[0], b[0]) - min(a[2], b[2]), max(a[1], b[1]) - min(a[3], b[3]))
+
+
+@needs_gtk
+class WeatherTest(unittest.TestCase):
+    CET = datetime.timezone(datetime.timedelta(hours=1))
+    NOW = datetime.datetime(2026, 9, 24, 20, 0, tzinfo=CET)
+    HOLDER = None
+
+    def clock(self, cols, rows, w, h, k=1.0):
+        clock = widget_clock.Clock.__new__(widget_clock.Clock)
+        clock.card = mock.Mock(k=k, size=(cols, rows, w, h), data=None)
+        clock.card.place.return_value = (47.5, 19.0)
+        clock.cols, clock.rows, clock._laid, clock._sky = cols, rows, None, None
+        type(self).HOLDER = clock.canvas = self.HOLDER or Holder()
+        return clock
+
+    def told(self, state="partlycloudy", temp=-20.0):
+        text, *sky = widget_clock.weather.CONDITIONS[state]
+        return {"text": text, "temp": widget_clock.weather.degrees(temp), "sky": tuple(sky), "open": True}
+
+    def test_labels_never_touch_anything(self):
+        """Minden méretben, a legkisebb és a legnagyobb felületen, a leghosszabb feliratokkal."""
+        for width, height, k in ((1280, 539, 0.9), (1920, 668, 1.8)):
+            grid = W.Grid(width, height, k, 12, 19)
+            for cols in range(2, W.COLS + 1):
+                for rows in range(1, W.ROWS + 1):
+                    w, h = grid.rect(0, 0, cols, rows)[2:]
+                    clock = self.clock(cols, rows, w, h, k)
+                    for state in ("partlycloudy", "windy-variant", "exceptional"):
+                        lines, room, _box = clock.lay_out(self.NOW, self.told(state), w, h)
+                        places, where = boxes(lines, k), (k, cols, rows, state)
+                        for i, a in enumerate(places):
+                            self.assertTrue(min(a[0], a[1], w / k - a[2], h / k - a[3]) > 4, where)
+                            for b in places[i + 1:]:
+                                self.assertGreater(gap(a, b), 2, where)
+                            if rows > 1:                         # minden felirat a látóhatár alatt vagy a szabad ég fölött van
+                                self.assertTrue(a[1] > room[3] or a[3] <= room[2], where)
+
+    def test_what_is_written_at_each_size(self):
+        def words(cols, rows, told):
+            clock = self.clock(cols, rows, 150 * cols, 110 * rows)
+            lines = clock.lay_out(self.NOW, told, 150 * cols, 110 * rows)[0]
+            return [t.layout.get_text() for t, _x, _y in lines][1 if rows == 1 else 2:]
+        snow = self.told("snowy", -1)
+        self.assertEqual([words(c, r, snow) for c, r in ((4, 2), (3, 2), (2, 2), (2, 3), (4, 1), (3, 1), (2, 1))],
+                         [["−1°", "Havazás"], ["−1°", "Havazás"], ["−1°"], ["−1°", "Havazás"], ["havazás", "−1°"], ["−1°"], ["−1°"]])
+        self.assertEqual([words(c, r, {**snow, "text": ""}) for c, r in ((4, 2), (2, 3), (4, 1))], [["−1°"]] * 3)
+        self.assertEqual([words(c, r, widget_clock.NOTHING) for c, r in ((4, 2), (2, 3), (4, 1))], [[]] * 3)
+
+    def test_without_weather_the_clock_is_the_old_one(self):
+        clock = self.clock(4, 1, 600, 100)
+        _lines, room, box = clock.lay_out(self.NOW, widget_clock.NOTHING, 600, 100)
+        self.assertEqual((room[3], box), (72, widget_clock.NO_DATE))
+        self.assertAlmostEqual(clock.lay_out(self.NOW, self.told(), 600, 100)[1][3], 66)
+        self.assertEqual(clock.values(self.NOW, room, box, 600, 100)[12:17], (0, 0, 0, 0, 0))
+        clock.tap()
+        clock.card.open.assert_not_called()
+        clock.card.data = {**self.told(), "open": False}         # csak a kinti hőmérő él
+        clock.tap()
+        clock.card.open.assert_not_called()
+        clock.card.data = self.told()
+        clock.tap()
+        clock.card.open.assert_called_once()
+
+    def test_sky_blends_only_when_it_changes(self):
+        clock, blends = self.clock(4, 2, 600, 220), []
+        clock.card.moving.return_value = True
+        clock.card.picture.side_effect = lambda _v, blend, layers, **_kw: blends.append((blend, [n.scene.name for n in layers]))
+        for data in (None, None, self.told("rainy"), self.told("rainy", 3), self.told("fog"), None):
+            clock.card.data = data
+            clock.refresh(self.NOW)
+        s = widget_clock.BLEND_S
+        self.assertEqual(blends, [(0.0, []), (0.0, []), (s, ["clock-fall"]), (0.0, ["clock-fall"]), (s, ["clock-fog"]), (s, [])])
+
+    def test_lightning_is_rare_and_gentle(self):
+        lit = [widget_clock_scene.flash(t / 100)[0] for t in range(1300)]
+        self.assertTrue(max(lit) <= 1.0 and lit[200:640] == [0.0] * 440 and lit[850:1290] == [0.0] * 440)
+        self.assertAlmostEqual(widget_clock_scene.flash(2.0)[1], widget_clock_scene.FLASH_EVERY_S - 2.0)
+        self.assertGreaterEqual(widget_clock_scene.FLASH_EVERY_S, 6)
+
+    def test_layers_for_each_state(self):
+        for state, (_text, *sky) in widget_clock.weather.CONDITIONS.items():
+            names = [n.scene.name for n in widget_clock_scene.layers((0.0,) * 12 + tuple(sky) + (0.0,) * 3)]
+            want = {"fog": ["clock-fog"], "lightning": ["clock-bolt"], "lightning-rainy": ["clock-bolt", "clock-fall"]}.get(
+                state, ["clock-fall"] if state in ("rainy", "pouring", "snowy", "snowy-rainy", "hail") else [])
+            self.assertEqual(names, want, state)
+
+
+@needs_gtk
+class MotionTest(unittest.TestCase):
+    def setUp(self):
+        self.studio, self.free, self.timers = mock.Mock(), True, []
+        glib = mock.patch.object(widget_motion.GLib, "timeout_add", side_effect=lambda ms, fn: self.timers.append((ms, fn)) or len(self.timers))
+        glib.start()
+        self.addCleanup(glib.stop)
+        self.host, self.failed = mock.Mock(), mock.Mock()
+        self.motion = widget_motion.Motion(self.host, ("a", "motion"), lambda make=True: self.studio, lambda: self.free, self.failed)
+        self.rain = widget_motion.Layer(widget_clock_scene.FALL, fps=20)
+
+    def fire(self):
+        self.timers.pop(0)[1]()
+
+    def test_each_drawn_frame_asks_for_the_next(self):
+        self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
+        self.motion.draw(mock.Mock(), None)
+        self.fire()
+        (key, job, done), _kw = self.studio.request.call_args
+        self.assertEqual((key, job.width, job.height, job.scene.name), (("a", "motion", "clock-fall"), 100, 50, "clock-fall"))
+        self.assertEqual(self.timers, [])                        # amíg nincs kész, nem kér többet
+        done("kép")
+        self.assertEqual(self.timers, [])                        # és amíg ki nem rajzolták, akkor sem
+        snap = mock.Mock()
+        self.motion.draw(snap, None)
+        snap.append_texture.assert_called_once()
+        self.assertTrue(0 < self.timers[0][0] <= 50)
+
+    def test_stands_while_not_free(self):
+        self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
+        self.free = False
+        self.motion.draw(mock.Mock(), None)
+        self.assertEqual(self.timers, [])
+        self.free = True
+        self.motion.draw(mock.Mock(), None)
+        self.free = False
+        self.fire()                                              # közben megindult a rendezés
+        self.assertEqual((self.studio.request.call_count, self.timers), (0, []))
+
+    def test_removed_and_broken_layer(self):
+        self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
+        self.motion.draw(mock.Mock(), None)
+        self.fire()
+        done = self.studio.request.call_args.args[2]
+        self.motion.set([], (1.0,), (100, 50), 1.0)
+        self.studio.cancel.assert_called_with(("a", "motion", "clock-fall"))
+        done(None)
+        self.failed.assert_not_called()
+        self.motion.set([self.rain], (1.0,), (100, 50), 1.0)
+        self.motion.draw(mock.Mock(), None)
+        self.timers = self.timers[-1:]
+        self.fire()
+        self.studio.request.call_args.args[2](None)
+        self.failed.assert_called_once()
+
+    def test_lightning_draws_only_while_it_flashes(self):
+        bolt = widget_motion.Layer(widget_clock_scene.BOLT, fps=20, pulse=lambda t: (0.0, 4.0))
+        self.motion.set([bolt], (1.0,), (100, 50), 1.0)
+        self.studio.request.call_args.args[2]("kép")             # a képe egyszer készül el
+        snap = mock.Mock()
+        self.motion.draw(snap, None)
+        snap.append_texture.assert_not_called()
+        self.fire()
+        self.motion.draw(snap, None)
+        self.assertEqual((self.studio.request.call_count, 3900 < self.timers[-1][0] <= 4000), (1, True))
+
+
+@needs_gtk
+class DetailTest(unittest.TestCase):
+    CET = datetime.timezone(datetime.timedelta(hours=1))
+    NOW = datetime.datetime(2026, 12, 25, 10, 20, tzinfo=CET)
+
+    def snap(self, forecast, features=3, **attrs):
+        a = {"temperature": -1.0, "temperature_unit": "°C", "supported_features": features, **attrs}
+        return {"weather": {"source": "weather.a", "name": "Falu", "state": {"state": "snowy", "attributes": a}, "lost": None,
+                            "forecast": forecast}, "temps": {"unit": "°C", "outside": None, "items": {}}}
+
+    def view(self):
+        card = mock.Mock()
+        card.place.return_value = (47.5, 19.0)
+        return widget_clock_detail.View(card)
+
+    def forecast(self, **kw):
+        import _fake_ha
+        return {k: _fake_ha.forecast(k, self.NOW, **kw) for k in ("hourly", "daily")}
+
+    def test_everything_known(self):
+        v = self.view()
+        self.assertTrue(v.update(self.snap(self.forecast(), apparent_temperature=-4, humidity=82, wind_speed=14, wind_speed_unit="km/h"), self.NOW))
+        self.assertEqual((len(v.hourly), len(v.daily), v.daily[0], v.height()), (12, 5, ("ma", "1°  −7°", "Havazás"), 560))
+        self.assertEqual(v.today, "Hőérzet −4°, ma 1° / −7°")
+        self.assertRegex(v.foot, r"^Szél 14 km/h, pára 82%, csapadék esélye 70%, napkelte 7:\d\d, napnyugta 15:\d\d, (telihold|fogyó hold)$")
+        self.assertFalse(v.update(self.snap(self.forecast(), apparent_temperature=-4, humidity=82, wind_speed=14, wind_speed_unit="km/h"), self.NOW))
+
+    def test_missing_data_leaves_no_gap(self):
+        v = self.view()
+        v.update(self.snap({}, features=0), self.NOW)
+        self.assertEqual((v.hourly, v.daily, v.today, v.height()), ((), (), "", 300))
+        self.assertTrue(v.foot.startswith("Napkelte "))
+        v.update(self.snap({"daily": self.forecast(extra=False)["daily"]}, features=1), self.NOW)
+        self.assertEqual((v.hourly, len(v.daily), v.today, v.height()), ((), 5, "Ma 1° / −7°", 430))
+
+    def test_waiting_and_giving_up(self):
+        v = self.view()
+        v.update(self.snap({"hourly": None, "daily": None}), self.NOW)
+        self.assertEqual((v.hourly, v.daily, v.height()), (None, None, 560))
+        v._since -= widget_clock_detail.WAIT_S
+        self.assertTrue(v.update(self.snap({"hourly": None, "daily": None}), self.NOW))
+        self.assertEqual((v.hourly, v.daily, v.height()), ((), (), 300))
+
+    def test_nothing_to_show(self):
+        snap = self.snap({})
+        snap["weather"]["state"]["state"] = "unavailable"
+        self.assertIsNone(self.view().update(snap, self.NOW))
+
+    def test_texts_fit_at_every_size(self):
+        window = Holder()
+        for w, h, k in ((1280, 664, 0.9), (1920, 996, 1.8)):
+            for state, forecast, features in (("snowy", self.forecast(temp=-20.0), 3), ("exceptional", {}, 0)):
+                v, snap = self.view(), self.snap(forecast, features, apparent_temperature=-28, humidity=100, wind_speed=128, wind_speed_unit="km/h")
+                snap["weather"]["state"]["state"] = state
+                snap["weather"]["state"]["attributes"]["temperature"] = -20.0
+                snap["weather"]["name"] = "Egy nagyon hosszú nevű időjárás-forrás a hegyekből"
+                v.update(snap, self.NOW)
+                window.place, scale = widget_window.fit(w, h, v.WIDTH, v.height(), k)
+                self.assertTrue(window.place[0] > 0 and window.place[1] > 0 and scale <= k)
+                shown = []
+                with mock.patch.object(widget_clock_detail, "text_shade", side_effect=lambda lines, *_a, out=shown: out.extend(lines)):
+                    v.paint(window, scale, self.NOW, True)
+                places = boxes(shown, scale)
+                for i, a in enumerate(places):
+                    self.assertTrue(min(a[0], a[1], v.WIDTH - a[2], v.height() - a[3]) > 8, (k, state, i))
+                    for b in places[i + 1:]:
+                        self.assertGreater(gap(a, b), 1.5, (k, state, shown[i][0].layout.get_text()))
 
 
 if __name__ == "__main__":

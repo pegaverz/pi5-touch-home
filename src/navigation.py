@@ -1909,6 +1909,9 @@ class NavigationController:
             return True
 
         board = getattr(self.app, "home_board", None)
+        if board is not None and board.close_window():
+            self.state._log("back", **{"from": "widget_window", "to": cur, "reason": reason})
+            return True
         if board is not None and board.arranging:
             board.finish()
             self.state._log("back", **{"from": "arrange", "to": cur, "reason": reason})

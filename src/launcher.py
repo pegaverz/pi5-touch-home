@@ -3376,7 +3376,7 @@ class Launcher(Gtk.Application):
         """Van-e a Kezdőlapon, amit a Vissza bezár (lásd NavigationController.handle_launcher_back)."""
         menus = (getattr(getattr(self, "tiles_mgr", None), "ctx_menu", None), getattr(self, "power_menu", None),
                  getattr(self, "vol_popover", None))
-        return bool(getattr(self, "alarm_on", False)) or any(getattr(m, "visible", False) for m in menus)
+        return bool(getattr(self, "alarm_on", False) or getattr(getattr(self, "home_board", None), "window", None)) or any(getattr(m, "visible", False) for m in menus)
 
     def sync_nav_state(self, notify=True):
         """Frissíti a waybar navigációs állapotfájlját (Kezdőlap / Appváltó / Gyorsbeállítások)."""
@@ -4994,6 +4994,7 @@ class Launcher(Gtk.Application):
         self.a_title.set_label(f"Időzítő, {self.timer_len} perc")
         self.tstack.set_visible_child_name("alarm")
         if self.home_board is not None:
+            self.home_board.close_window(animate=False)
             self.home_board.finish()
         self._sync_timer_card()
         self.show("home")
