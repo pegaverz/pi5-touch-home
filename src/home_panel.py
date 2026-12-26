@@ -64,6 +64,7 @@ OTHER_SOURCE_S = 0.7          # ugyanaz a koppintás két úton is ideér (érin
 REPEAT_S = 0.25
 WARM_AT = (0.0, 0.15, 0.4, 0.7, 0.88, 0.95, 1.0)      # az előmelegítés állásai
 WARM_STILL = ((0.3, 0), (0.7, 0), (0.95, 0), (1.0, 40), (1.0, -40), (1.0, 80))     # csukás; görgetés (dp) a sarkok fölött
+AFTER_WARM_S = 5
 WARM_KINDS = ("light", "climate", "temperature")      # ezek részletablaka is előre kirajzolódik
 LONG_PRESS_S = 0.45
 
@@ -1209,6 +1210,7 @@ class HomePanel:
         for i, (size, weight, tight, _css) in enumerate(NUM_SIZES):      # a nagy számok betűi
             self._texts.put(snap, self._texts.layout("−0123456789,°% Zárva", size, weight, tight=tight),
                             0, i * pth_ds.dp(48), _rgba(self.pal["fg"]))
+
         node = snap.to_node()
         if node is not None:
             self.win.get_renderer().render_texture(node, _rect(0, 0, *self.size))
@@ -1231,6 +1233,15 @@ class HomePanel:
                 self._render_away(1.0)
             self._set_e(0.0)
             self._drop_detail(refresh=False)
+
+    def _after_warm(self):
+        """Az eldobott képeket a rajzoló csak pár másodperc múlva, a következő rajznál takarítja el; az ne az első
+        nyitás legyen, mert 30 ms-ot késne tőle."""
+        if not self.is_open and self.win.get_realized():
+            snap = Gtk.Snapshot()
+            snap.append_color(_rgba(self.pal["bar"]), _rect(0, 0, 1, 1))
+            self.win.get_renderer().render_texture(snap.to_node(), _rect(0, 0, 1, 1))
+        return False
 
     def _warm_temps(self, show):
         """A hőmérséklet-oldal előmelegítése: előbb megjelenik, a következő hívás kirajzolja, és visszavált."""
@@ -1256,6 +1267,7 @@ class HomePanel:
             if self._warm_jobs:
                 return True
             GLib.idle_add(lambda: (self.is_open or self.win.set_visible(False), False)[1])
+            GLib.timeout_add_seconds(AFTER_WARM_S, self._after_warm)
             self._tick = 0
             return False
         if self._last_frame:
