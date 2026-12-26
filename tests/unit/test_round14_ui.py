@@ -1,6 +1,7 @@
 """14. kör – B) rész (Felület és billentyűzet) egységtesztjei (F-01, M-03, M-04, M-05, M-06 és maradék)."""
 import ast
 import os
+import re
 import pathlib
 import struct
 import unittest
@@ -216,8 +217,8 @@ class TestRound14UIAndOsk(unittest.TestCase):
     # ---- Maradék 1: átlátszatlan megerősítő modal háttér ----
     def test_modal_background_opaque_in_light_and_dark(self):
         for th in ("light", "dark"):
-            bg = design.palette(th)["modal_bg"]
-            self.assertTrue(bg.startswith("#") and len(bg) == 7, f"modal_bg legyen teljesen átlátszatlan ({th}: {bg})")
+            rule = re.search(r"\.ds\.ds-" + th + r" \.ds-modal-panel \{([^}]*)\}", design.build_css(1.0)).group(1)
+            self.assertIn(f"background: {design.palette(th)['sheet']};", rule, "a megerősítő kérdés lapja átlátszatlan")
 
     # ---- Maradék 2: Android Beállítások retry csak friss bezárás után és ha a gazda még vár rá ----
     def test_android_launch_retries_only_after_recent_close_and_while_waiting(self):

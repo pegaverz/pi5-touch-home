@@ -278,6 +278,10 @@ install -m 644 "$SRC/src/design.py" "$APP/design.py"
 install -m 755 "$SRC/src/system_theme.py" "$APP/system_theme.py"
 install -m 644 "$SRC/src/ds.py" "$APP/ds.py"
 install -m 644 "$SRC/src/wallpaper.py" "$APP/wallpaper.py"
+install -m 644 "$SRC/src/backdrop.py" "$APP/backdrop.py"
+install -m 644 "$SRC/src/backdrop_sky.py" "$APP/backdrop_sky.py"
+install -m 644 "$SRC/src/dock.py" "$APP/dock.py"
+install -m 644 "$SRC/src/dock_layout.py" "$APP/dock_layout.py"
 install -m 644 "$SRC/src/weather.py" "$APP/weather.py"
 install -m 644 "$SRC/src/app_icons.py" "$APP/app_icons.py"
 install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
@@ -795,7 +799,7 @@ sh -c 'sleep 5; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); py
 EOF
 
 # Tartalék téma (FullHD-képpontban): a display.py a dizájnrendszerből (design.py) generálja
-# a valódit a felbontáshoz, témához és kiemelőszínhez, a gombképekkel együtt
+# a valódit a felbontáshoz és témához, a gombképekkel együtt
 # (~/.local/share/themes/pi5-touch-home/labwc/); ez csak akkor él, ha az nem fut le.
 put_file "$APP/labwc/themerc-override" 644 <<'EOF'
 window.button.width: 72
@@ -805,14 +809,14 @@ window.titlebar.padding.height: 0
 window.titlebar.padding.width: 6
 border.width: 1
 window.label.text.justify: left
-window.active.border.color: #2d8662
-window.inactive.border.color: #253344
-window.active.title.bg.color: #1a3330
-window.inactive.title.bg.color: #121c28
-window.active.label.text.color: #e8edf2
-window.inactive.label.text.color: #8f979f
-window.active.button.unpressed.image.color: #e8edf2
-window.inactive.button.unpressed.image.color: #8f979f
+window.active.border.color: #ffd596
+window.inactive.border.color: #18223c
+window.active.title.bg.color: #070b18
+window.inactive.title.bg.color: #070b18
+window.active.label.text.color: #f1f4fb
+window.inactive.label.text.color: #a9b4cc
+window.active.button.unpressed.image.color: #f1f4fb
+window.inactive.button.unpressed.image.color: #a9b4cc
 window.button.hover.bg.color: #00000000
 EOF
 

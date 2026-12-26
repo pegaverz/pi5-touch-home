@@ -2,8 +2,8 @@
 """Pi5 Touch Home – kezdőlapi 1–12 csempés rács, hosszú nyomás menük és a csempék mentése.
 
 Funkciók:
-  - Kezdőlapi csempék kirajzolása: 1–6 csempe egy sorban, 7–12 két sorban kisebb mérettel;
-    az „Összes” gomb mindig ott van, nem számít bele a 12-be.
+  - Az appsor csempéi: 1–12 app egy sorban (dock_layout.py), az ikonok a háttér dombjain állnak (dock.py);
+    az „Összes app” mindig ott van, nem számít bele a 12-be.
   - Telefonos hosszú nyomás gesztusok (Gtk.GestureLongPress):
       * Kezdőlapi csempén → launcheren belüli menü: „Szerkesztés” / „Eltávolítás”
         (a Szerkesztés a Beállítások › Kezdőlap csempeszerkesztőjét nyitja: settings_home.py)
@@ -28,6 +28,8 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 import android as pth_android  # noqa: E402
 import app_icons as pth_app_icons  # noqa: E402
 import design as pth_design  # noqa: E402
+import dock as pth_dock  # noqa: E402
+import dock_layout as pth_dock_layout  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import navigation as pth_navigation  # noqa: E402
@@ -351,6 +353,8 @@ class TilesManager:
         prev = getattr(btn, "_android_status", None)
         btn._android_status = av_state
         pth_ds.set_class(btn, "is-dimmed", av_state != "ready")
+        btn._stand.dim = av_state != "ready"
+        btn._stand.queue_draw()
         sub_lbl = getattr(btn, "_sub_lbl", None)
         if sub_lbl is not None:
             if av_sub:
@@ -361,15 +365,17 @@ class TilesManager:
                 sub_lbl.set_visible(False)
         # Ha közben települt az app, töltsük be az igazi ikont újraindítás nélkül
         if prev != "ready" and av_state == "ready" and hasattr(btn, "_badge"):
-            box = btn.get_child()
-            if isinstance(box, Gtk.Box):
-                icon_dp = getattr(btn, "_icon_dp", pth_design.SIZE["home_dock_icon"])
-                new_badge = self.build_tile_badge(getattr(btn, "_tile_cfg", None) or {}, icon_dp)
-                old_badge = btn._badge
-                box.remove(old_badge)
-                box.prepend(new_badge)
-                btn._badge = new_badge
-                btn._frame = getattr(new_badge, "_frame", new_badge)
+            btn._badge = self.build_tile_badge(getattr(btn, "_tile_cfg", None) or {}, btn._icon_dp)
+            self._light_top(btn._badge)
+            btn._stand.put(btn._badge)
+            btn._frame = btn._badge._frame
+
+    @staticmethod
+    def _light_top(badge):
+        """Az ikon felső éle megcsillan; a lenyomás és a billentyűzetes kijelölés is ezen látszik."""
+        lip = Gtk.Box(css_classes=["ds-icon-lip"], can_target=False)
+        badge.add_overlay(lip)
+        badge.set_measure_overlay(lip, False)
 
     def refresh_android_tile_states(self):
         """Minden Android-csempe állapotának élő frissítése újraindítás nélkül."""
@@ -405,7 +411,7 @@ class TilesManager:
         meta = pth_app_icons.BUILTIN_MAP.get(key) or pth_app_icons.BUILTIN_MAP["fallback"]
         frame.add_css_class(meta["css"])
         pal = pth_design.palette(theme_name or self.app.current_ds_theme())
-        fg = meta["fg"] or pal["glass_fg"]
+        fg = meta["fg"] or pal["fg"]
         ic = pth_ds.Icon(meta["svg"], size_dp=max(18, round(icon_dp * 0.88)))
         ic.set_color(fg)
         pth_ds.center_in_frame(frame, ic.widget)
@@ -433,7 +439,7 @@ class TilesManager:
         frame.add_css_class("is-neutral")
         pal = pth_design.palette(theme_name or self.app.current_ds_theme())
         ic = pth_ds.Icon(svg_name, size_dp=max(18, round(icon_dp * 0.72)))
-        ic.set_color(pal["glass_fg"])
+        ic.set_color(pal["fg"])
         pth_ds.center_in_frame(frame, ic.widget)
         if hasattr(self.app, "dock_fallback_icons"):
             self.app.dock_fallback_icons.append(ic)
@@ -573,11 +579,8 @@ class TilesManager:
         return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
     def populate_home_grid(self, container):
-        dp = pth_ds.dp
-        S = pth_design.SIZE
         self.m.clear(container)
         self.app.dock_buttons = []
-        self.app.all_tile_icon = None
         self.app.dock_fallback_icons = []
         cfg = self.m.SETTINGS
         apps = self.m.APPS[:pth_settings.MAX_TILES]
@@ -589,105 +592,52 @@ class TilesManager:
             if t.get("enabled", True)
         ][:pth_settings.MAX_TILES]
 
-        # Egységes iPad-stílusú keret: 64 dp (1–6), 56 dp (7–9), 48 dp (10–12)
-        if n <= 6:
-            icon_dp = S["home_dock_icon"]
-            mode_cls = None
-            gap = dp(8)
-        elif n <= 9:
-            icon_dp = S["home_dock_icon_mid"]
-            mode_cls = "is-compact"
-            gap = dp(4)
-        else:
-            icon_dp = S["home_dock_icon_sm"]
-            mode_cls = "is-dense"
-            gap = dp(3)
-        if getattr(self.app, "home_tight", False):
-            # Szűk kezdőlap: mindig a kis ikon, 10 csempétől keskenyebb gombokkal
-            icon_dp = S["home_dock_icon_sm"]
-            mode_cls = "is-dense" if n <= 9 else ("is-dense is-narrow" if n == 10 else "is-dense is-narrow is-tiny")
-            gap = dp(6 if n <= 9 else 2)
-
-        row = Gtk.Box(spacing=gap, homogeneous=True)
+        k = pth_design.dp_factor(pth_ds.current_ui_scale())
+        m = pth_dock_layout.row(n, self.app._home_size()[0] / k, getattr(self.app, "home_tight", False))
+        container.set_spacing(round(m.gap * k))
+        container.set_size_request(-1, round(m.height * k))
         for pos in range(n):
-            name, sub, _cmd, state, _match = apps[pos]
+            name, _sub, _cmd, state, _match = apps[pos]
             raw_idx = raw_indices[pos] if pos < len(raw_indices) else None
             tcfg = enabled_cfgs[pos] if pos < len(enabled_cfgs) else {}
-            row.append(self._home_tile_button(name, sub, pos, state, raw_idx,
-                                              tcfg, icon_dp, mode_cls, stagger=min(pos, 5)))
-        row.append(self._home_tile_button("Összes app", "", None, "drawer", None,
-                                          None, icon_dp, mode_cls, stagger=min(n, 5)))
-        container.append(row)
+            container.append(self._home_tile_button(name, pos, state, raw_idx, tcfg, m, k))
+        container.append(self._home_tile_button("Összes app", None, "drawer", None, None, m, k))
 
-    def _home_tile_button(self, name, _sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls, stagger=0):
-        dp = pth_ds.dp
-        S = pth_design.SIZE
-        icon_sz = dp(icon_dp)
-        css = ["ds-dock-btn", f"is-stagger-{min(5, max(0, int(stagger)))}"]
-        if mode_cls:
-            css.extend(mode_cls.split())
-        if index is None:
-            css.append("is-all")
-        b = Gtk.Button(css_classes=css)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2),
-                      halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+    def _home_tile_button(self, name, index, state, raw_idx, tile_cfg, m, k):
+        """`m`: a sor méretei (dock_layout.Row), `k`: egy dp képpontban."""
+        icon_dp, icon_sz = m.icon, pth_ds.dp(m.icon)
+        order = min(len(self.app.dock_buttons), 5)
+        b = Gtk.Button(css_classes=["ds-dock-btn", f"is-icon-{m.icon}", f"is-stagger-{order}"],
+                       width_request=int(m.cell * k))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=round(pth_dock_layout.ICON_GAP * k),
+                      margin_top=round(m.top * k), valign=Gtk.Align.START)
 
         if index is None:
             frame = pth_ds.dock_frame_box(icon_sz, extra_css=("is-all",))
-            icon = pth_ds.Icon("app_dots", size_dp=max(20, round(icon_dp * 0.90)))
-            preset = (self.m.SETTINGS.get("display") or {}).get("accent")
-            pal = pth_design.palette(self.app.current_ds_theme(), preset)
-            icon.set_color(pal["accent_fg"])
-            self.app.all_tile_icon = icon
+            icon = pth_ds.Icon("app_dots", size_dp=round(icon_dp * 0.90))
+            icon.set_color("#ffffff")
             pth_ds.center_in_frame(frame, icon.widget)
             badge = wrap_badge_state(frame, icon_sz, icon_dp)
         else:
             badge = self.build_tile_badge(tile_cfg, icon_dp)
+        self._light_top(badge)
+        stand = pth_dock.Stand(icon_sz, badge, changed=self.app.dock_changed)
+        box.append(stand)
 
-        box.append(badge)
-
-        dot_px = dp(S["dock_dot"])
-        dot = Gtk.Box(
-            css_classes=["ds-dock-dot"],
-            width_request=dot_px,
-            height_request=dot_px,
-            margin_top=dp(1),
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
-            hexpand=False,
-            vexpand=False,
-        )
-        box.append(dot)
-
-        n_lbl = Gtk.Label(
-            label=name,
-            css_classes=["ds-dock-name"],
-            xalign=0.5,
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.START,
-            justify=Gtk.Justification.CENTER,
-            wrap=True,
-            # Keskeny gombnál egy hosszú szó se feszíthesse szét a dokkot
-            wrap_mode=Pango.WrapMode.WORD_CHAR if "is-narrow" in css else Pango.WrapMode.WORD,
-            lines=2,
-            ellipsize=Pango.EllipsizeMode.END,
-            max_width_chars=12,
-        )
-        box.append(n_lbl)
-        sub_lbl = Gtk.Label(
-            label="",
-            css_classes=["ds-dock-sub"],
-            xalign=0.5,
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.START,
-            ellipsize=Pango.EllipsizeMode.END,
-            max_width_chars=14,
-        )
+        def line(text, css, lines):
+            lb = Gtk.Label(label=text, css_classes=[css, f"is-{m.text}"], justify=Gtk.Justification.CENTER, wrap=lines > 1,
+                           # Keskeny helyen egy hosszú szó se feszíthesse szét a sort
+                           wrap_mode=Pango.WrapMode.WORD_CHAR, lines=lines, ellipsize=Pango.EllipsizeMode.END,
+                           width_chars=1, max_width_chars=1)
+            lb.set_size_request(int(m.cell * k), -1)
+            return lb
+        sub_lbl = line("", "ds-dock-sub", 1)
         sub_lbl.set_visible(False)
-        box.append(sub_lbl)
+        box.append(pth_dock.Caption([line(name, "ds-dock-name", 2), sub_lbl], k))
         b.set_child(box)
+        b._stand = stand
         b._badge = badge
-        b._frame = getattr(badge, "_frame", badge)
+        b._frame = badge._frame
         b._tile_cfg = tile_cfg or {}
         b._sub_lbl = sub_lbl
         b._icon_dp = icon_dp

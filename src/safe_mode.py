@@ -233,9 +233,7 @@ def main(argv=None):
             ui_scale = self._detect_scale()
             pth_ds.init(ui_scale)
             prov = Gtk.CssProvider()
-            accent = ((self.m.SETTINGS.get("display") or {}).get("accent")
-                      if isinstance(self.m.SETTINGS, dict) else None)
-            prov.load_from_string(pth_design.build_css(ui_scale, accent))
+            prov.load_from_string(pth_design.build_css(ui_scale))
             Gtk.StyleContext.add_provider_for_display(
                 disp, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 

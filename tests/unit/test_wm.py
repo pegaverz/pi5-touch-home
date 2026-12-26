@@ -59,30 +59,29 @@ class TestWmTheme(unittest.TestCase):
 
     def test_themerc_values_and_contrast(self):
         for tname in ("light", "dark"):
-            for acc in ("sage", "slate_blue", "teal"):
-                t = _themerc(design.build_labwc_themerc(2 / 3, tname, acc))
-                self.assertEqual(t["window.button.height"], "44")
-                self.assertEqual(t["window.titlebar.padding.height"], "0")
-                self.assertEqual(t["window.label.text.justify"], "left")
-                # nincs beragadó (érintés utáni) kiemelés a gombokon
-                self.assertEqual(t["window.button.hover.bg.color"], "#00000000")
-                for k, v in t.items():
-                    if k.endswith(".color") and k != "window.button.hover.bg.color":
-                        self.assertRegex(v, r"^#[0-9a-f]{6}$", k)
-                act, ina = t["window.active.title.bg.color"], t["window.inactive.title.bg.color"]
-                self.assertGreaterEqual(design.contrast(t["window.active.label.text.color"], act), 7.0)
-                self.assertGreaterEqual(design.contrast(t["window.inactive.label.text.color"], ina), 4.5)
-                # az aktív ablak fejléce elválik az inaktívtól (félképernyőn látszik a fókusz)
-                self.assertGreaterEqual(design.contrast(act, ina), 1.15)
-                self.assertNotEqual(act, ina)
-                # ikon (nem szöveg) az aktív fejlécen ≥ 3:1 (WCAG 1.4.11)
-                self.assertGreaterEqual(
-                    design.contrast(t["window.active.button.unpressed.image.color"], act), 3.0)
-                self.assertGreaterEqual(
-                    design.contrast(t["window.inactive.button.unpressed.image.color"], ina), 3.0)
+            t = _themerc(design.build_labwc_themerc(2 / 3, tname))
+            self.assertEqual(t["window.button.height"], "44")
+            self.assertEqual(t["window.titlebar.padding.height"], "0")
+            self.assertEqual(t["window.label.text.justify"], "left")
+            # nincs beragadó (érintés utáni) kiemelés a gombokon
+            self.assertEqual(t["window.button.hover.bg.color"], "#00000000")
+            for k, v in t.items():
+                if k.endswith(".color") and k != "window.button.hover.bg.color":
+                    self.assertRegex(v, r"^#[0-9a-f]{6}$", k)
+            act, ina = t["window.active.title.bg.color"], t["window.inactive.title.bg.color"]
+            self.assertGreaterEqual(design.contrast(t["window.active.label.text.color"], act), 7.0)
+            self.assertGreaterEqual(design.contrast(t["window.inactive.label.text.color"], ina), 4.5)
+            # félképernyőn a keret és a felirat mutatja a fókuszt
+            self.assertGreaterEqual(design.contrast(t["window.active.border.color"], act), 3.0)
+            self.assertGreaterEqual(design.contrast(t["window.active.border.color"], t["window.inactive.border.color"]), 3.0)
+            # ikon (nem szöveg) az aktív fejlécen ≥ 3:1 (WCAG 1.4.11)
+            self.assertGreaterEqual(
+                design.contrast(t["window.active.button.unpressed.image.color"], act), 3.0)
+            self.assertGreaterEqual(
+                design.contrast(t["window.inactive.button.unpressed.image.color"], ina), 3.0)
 
     def test_button_files(self):
-        files = design.wm_button_files(_sources(), 2 / 3, "light", "teal")
+        files = design.wm_button_files(_sources(), 2 / 3, "light")
         for name, _icon in design.WM_BUTTONS:
             for st in ("active", "inactive"):
                 self.assertIn(f"{name}-{st}.svg", files)
@@ -92,9 +91,9 @@ class TestWmTheme(unittest.TestCase):
             self.assertNotIn("currentColor", svg, fname)
             self.assertIn('width="48" height="44"', svg, fname)
             ET.fromstring(svg)
-        pal = design.palette("light", "teal")
-        self.assertIn(pal["wm_fg"], files["close-active.svg"])
-        self.assertIn(pal["wm_dim"], files["close-inactive.svg"])
+        pal = design.palette("light")
+        self.assertIn(pal["fg"], files["close-active.svg"])
+        self.assertIn(pal["dim"], files["close-inactive.svg"])
 
     def test_icons_drawn_on_24_grid(self):
         for icon in set(i for _n, i in design.WM_BUTTONS):
@@ -254,7 +253,7 @@ class TestWaybarNoRotate(unittest.TestCase):
             waybar_nav.module_payload("rotate", {"page": "home", "switcher_open": False}, [])
 
     def test_waybar_css_has_no_rotate(self):
-        css = design.build_waybar_css(2 / 3, "dark", "sage")
+        css = design.build_waybar_css(2 / 3, "dark")
         self.assertNotIn("#custom-rotate", css)
         self.assertNotIn("nav_rotate.svg", css)
 

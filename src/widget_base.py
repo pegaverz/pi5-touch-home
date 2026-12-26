@@ -19,6 +19,7 @@ gi.require_version("Graphene", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo  # noqa: E402
 
+import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 from widget_motion import Motion  # noqa: E402
 from widget_scene import MOVING, RADIUS, SEEN, VALUES, Job, Shade  # noqa: E402
@@ -348,7 +349,7 @@ class Picture:
     def draw(self, snap, place):
         light = self.light()
         if self.texture is None:
-            snap.append_color(rgba(0.043, 0.055, 0.075), place)
+            snap.append_color(rgba(0.047, 0.075, 0.149), place)
             return
         if light < 1.0:
             faded(snap, self._old, self.texture, place, light)
@@ -556,12 +557,12 @@ class Card(Gtk.Widget):
     def set_arranging(self, on):
         if on and self._handle is None:
             icon = pth_ds.Icon("nav_close", size_dp=22)
-            icon.set_color("#0d131a")
+            icon.set_color(pth_design.palette("light")["fg"])
             icon.widget.set_halign(Gtk.Align.CENTER)
             self._drop_btn = Gtk.Button(css_classes=["ds-wg-control"], child=icon.widget)
             self._drop_btn.connect("clicked", lambda *_: self.board.take_off(self.item.id))
             size = pth_ds.Icon("widget_resize", size_dp=22)
-            size.set_color("#0d131a")
+            size.set_color(pth_design.palette("light")["fg"])
             self._handle = Gtk.CenterBox(css_classes=["ds-wg-control"], can_target=False, center_widget=size.widget)
             for child in (self._drop_btn, self._handle):
                 child.set_parent(self)

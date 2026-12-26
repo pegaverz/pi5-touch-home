@@ -32,6 +32,7 @@ except Exception:  # pragma: no cover - opcionális
     Image = None
     ImageDraw = None
 
+import design as pth_design
 import toplevels as pth_toplevels
 import window_thumbs as pth_thumbs
 
@@ -39,6 +40,7 @@ RATIOS = (0.3, 0.5, 0.7)
 DIV_DP = 24
 PAIR_VERSION = 1
 MAXIMIZE_SETTLE_GRACE_S = 2.0
+_DARK = pth_design.palette("dark")     # az osztott előnézet kerete a sötét téma színeivel
 
 
 def _rt_dir():
@@ -617,7 +619,7 @@ def _hex_rgb(hexs, fallback=(23, 34, 47)):
 
 def compose_pair_preview_png(left_path, right_path, out_path, ratio=0.5,
                              width=1280, height=620, div_w=24,
-                             bg_hex="#17222f", div_hex="#1f2b3a", pill_hex="#8a96a3"):
+                             bg_hex=_DARK["sheet"], div_hex=_DARK["bar"], pill_hex=_DARK["dim"]):
     """Összerak egy valódi arányú osztott előnézetet két külön ablak-képből (0600, atomi)."""
     if Image is None or not out_path:
         return ""
@@ -674,8 +676,8 @@ def compose_pair_preview_png(left_path, right_path, out_path, ratio=0.5,
         return ""
 
 
-def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex="#17222f",
-                       div_hex="#1f2b3a", pill_hex="#8a96a3", prefer_windows=False,
+def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex=_DARK["sheet"],
+                       div_hex=_DARK["bar"], pill_hex=_DARK["dim"], prefer_windows=False,
                        capture_win_fn=None):
     """Elmenti az osztott nézet takaróképét a meglévő előnézet-tárba (0600).
 

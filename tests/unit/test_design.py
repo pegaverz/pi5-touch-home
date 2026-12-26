@@ -1,6 +1,6 @@
 """design.py (v0.3 dizájnrendszer) tiszta függvényei GTK nélkül: kontraszt mindkét
 témában, téma-feloldás (napkelte / napnyugta), főzőlap-csúszka matek, dp-skálázás,
-valamint a settings.json téma / kiemelőszín mezőinek ellenőrzése."""
+valamint a settings.json téma mezőinek ellenőrzése."""
 import datetime
 import os
 import tempfile
@@ -19,102 +19,101 @@ def at(h, m=0):
 
 
 class TestPalette(unittest.TestCase):
-    def test_contrast_both_themes_all_accents(self):
-        for name in ("light", "dark"):
-            for acc in theme.ACCENT_PRESETS:
-                p = design.palette(name, acc)
-                with self.subTest(theme=name, accent=acc):
-                    # törzsszöveg: AAA, másodlagos szöveg és gombfelirat: AA
-                    self.assertGreaterEqual(design.contrast(p["fg"], p["plate"]), 7.0)
-                    self.assertGreaterEqual(design.contrast(p["fg"], p["sheet"]), 7.0)
-                    self.assertGreaterEqual(design.contrast(p["rail_fg"], p["rail"]), 7.0)
-                    self.assertGreaterEqual(design.contrast(p["dim"], p["plate"]), 4.5)
-                    self.assertGreaterEqual(design.contrast(p["dim"], p["sheet"]), 4.5)
-                    self.assertGreaterEqual(design.contrast(p["rail_dim"], p["rail"]), 4.5)
-                    self.assertGreaterEqual(design.contrast(p["accent_fg"], p["accent"]), 4.5)
-                    self.assertGreaterEqual(design.contrast(p["danger_fg"], p["danger"]), 4.5)
-                    self.assertGreaterEqual(design.contrast(p["warn_fg"], p["warn"]), 4.5)
-                    self.assertGreaterEqual(design.contrast("#111111", p["coil"]), 4.5)
-                    # Alsó navigációs sáv (waybar) kontraszt és aktív állapot
-                    self.assertGreaterEqual(design.contrast(p["wb_fg"], p["wb_bg"]), 7.0)
-                    self.assertGreaterEqual(design.contrast(p["wb_dim"], p["wb_bg"]), 4.5)
-                    self.assertGreaterEqual(design.contrast(p["wb_close_fg"], p["wb_bg"]), 7.0)
-                    self.assertGreaterEqual(design.contrast(p["wb_active_fg"], p["wb_active_bg"]), 7.0)
-                    self.assertGreaterEqual(design.contrast(p["wb_active_border"], p["wb_bg"]), 3.0)
-                    self.assertGreaterEqual(design.contrast(p["wb_active_bg"], p["wb_bg"]), 1.15)
-                    # a kiválasztott fül (= lap) elválik a sávtól
-                    self.assertGreater(design.contrast(p["rail"], p["sheet"]), 1.15)
-                    # Üvegkártya legrosszabb esetű háttér fölötti kontrasztja (tiszta fekete / fehér fölött is)
-                    grgb, ga = design.GLASS_TINT[name]
-                    for bg_c in ((0, 0, 0), (255, 255, 255)):
-                        blended = "#" + "".join(
-                            f"{int(round(bg_c[i] * (1 - ga) + grgb[i] * ga)):02x}"
-                            for i in range(3)
-                        )
-                        self.assertGreaterEqual(design.contrast(p["glass_fg"], blended), 7.0)
-                        self.assertGreaterEqual(design.contrast(p["glass_dim"], blended), 4.5)
-                        self.assertGreaterEqual(design.contrast(p["coil_text"], blended), 3.0)
+    BASES = ("sheet", "plate", "sel", "bar")          # ezeken áll szöveg és jel
 
-    def test_selected_rail_item_contrast(self):
-        """A kiválasztott kategória saját kiemelése: halvány kiemelőszínű folt + csík +
-        kiemelőszínű ikon – olvasható, és nem olvad bele sem a lapba, sem a sávba."""
-        for name in ("light", "dark"):
-            for acc in theme.ACCENT_PRESETS:
-                p = design.palette(name, acc)
-                sel = p["rail_sel"]
-                with self.subTest(theme=name, accent=acc):
-                    self.assertGreaterEqual(design.contrast(p["rail_fg"], sel), 7.0)
-                    self.assertGreaterEqual(design.contrast(p["rail_sel_dim"], sel), 4.5)
-                    # nem szöveges jel (csík, ikon): WCAG 1.4.11, legalább 3:1
-                    self.assertGreaterEqual(design.contrast(p["rail_mark"], sel), 3.0)
-                    self.assertGreaterEqual(design.contrast(p["rail_mark"], p["rail"]), 3.0)
-                    self.assertGreaterEqual(design.contrast(p["rail_icon"], p["rail"]), 3.0)
-                    self.assertGreaterEqual(design.contrast(p["rail_icon"], p["rail_press"]), 3.0)
-                    # a folt elválik a laptól és a sávtól is
-                    self.assertGreaterEqual(design.contrast(sel, p["sheet"]), 1.2)
-                    self.assertGreaterEqual(design.contrast(sel, p["rail"]), 1.15)
-                    # és tényleg a kiemelőszín árnyalata (nem szürke)
-                    r, g, b = (int(sel[i:i + 2], 16) for i in (1, 3, 5))
-                    self.assertGreaterEqual(max(r, g, b) - min(r, g, b), 12)
+    def test_colors_of_the_new_look(self):
+        """A gazda által jóváhagyott színek; ami eltér, azt a kontraszt miatt kellett igazítani."""
+        self.assertEqual({k: design.palette("dark")[k] for k in ("sheet", "plate", "sel", "bar", "on", "mark")},
+                         {"sheet": "#0c1326", "plate": "#18223c", "sel": "#222e4d", "bar": "#070b18", "on": "#ffd596", "mark": "#ffd596"})
+        self.assertEqual({k: design.palette("light")[k] for k in ("sheet", "plate", "bar", "on", "mark")},
+                         {"sheet": "#dbe8f3", "plate": "#c3d7e8", "bar": "#cfe0ee", "on": "#ffd488", "mark": "#8a5a00"})
 
-    def test_home_active_colors(self):
-        """Az Otthon ablak aktív elemei: olvashatók, és elválnak a kikapcsolttól és a figyelmeztetőtől."""
+    def test_contrast_both_themes(self):
+        c = design.contrast
         for name in ("light", "dark"):
-            for acc in theme.ACCENT_PRESETS:
-                p = design.palette(name, acc)
-                c = design.contrast
-                with self.subTest(theme=name, accent=acc):
-                    for bg, fgs in (("hp_on", ("hp_on_fg", "hp_on_dim")), ("hp_on_press", ("hp_on_fg", "hp_on_dim")),
-                                    ("hp_open", ("hp_open_fg", "hp_open_dim")),
-                                    ("hp_open_press", ("hp_open_fg", "hp_open_dim")),
-                                    ("hp_tile", ("fg", "hp_dim")), ("hp_warn", ("hp_warn_fg",))):
-                        for fg in fgs:
-                            self.assertGreaterEqual(c(p[fg], p[bg]), 4.5, (fg, bg))
-                    self.assertGreaterEqual(c(p["hp_on"], p["hp_tile"]), 3.0)
-                    self.assertGreaterEqual(c(p["hp_on"], p["hp_sheet"]), 3.0)
-                    self.assertGreaterEqual(c(p["hp_ring"], p["hp_sheet"]), 3.0)
-                    self.assertEqual(p["hp_warn"], "#f0b44c")
-                    if name == "light":
-                        self.assertEqual((p["hp_on"], p["hp_on_fg"], p["hp_on_press"], p["hp_on_icon"]),
-                                         (p["accent"], p["accent_fg"], p["accent_press"], p["accent_fg"]))
-                        self.assertEqual(p["hp_open"], p["accent"])
-                        self.assertGreaterEqual(c(p["hp_open"], p["hp_rail"]), 3.0)
-                        self.assertGreaterEqual(c(p["hp_on"], p["hp_warn"]), 3.0)
-                    else:
-                        self.assertEqual((p["hp_on"], p["hp_on_fg"], p["hp_on_icon"], p["hp_open"]),
-                                         ("#f2f5f7", "#0d131a", None, p["hp_sel"]))
+            p = design.palette(name)
+            for base in self.BASES:
+                with self.subTest(theme=name, base=base):
+                    self.assertGreaterEqual(c(p["fg"], p[base]), 7.0)
+                    self.assertGreaterEqual(c(p["dim"], p[base]), 4.5)
+                    self.assertGreaterEqual(c(p["mark"], p[base]), 3.0)          # nem szöveges jel: WCAG 1.4.11
+                    # bekapcsolva: a kitöltés vagy a sötét pereme válik el
+                    self.assertGreaterEqual(max(c(p["on"], p[base]), c(p["on_edge"], p[base])), 3.0)
+            with self.subTest(theme=name):
+                for bg, fgs in (("on", ("on_fg", "on_dim")), ("on_press", ("on_fg", "on_dim")), ("danger", ("danger_fg",)),
+                                ("warn", ("warn_fg",)), ("fill", ("fg",)), ("plate_press", ("fg",)), ("bar", ("wb_close_fg", "wb_live"))):
+                    for fg in fgs:
+                        self.assertGreaterEqual(c(p[fg], p[bg]), 4.5, (fg, bg))
+                self.assertGreaterEqual(c("#111111", p["coil"]), 4.5)
+                self.assertGreaterEqual(c(p["on_fg"], p["on"]), 7.0)
+                self.assertGreaterEqual(c("#ffffff", p["all_apps"]), 7.0)
 
-    def test_icon_colors_follow_theme_and_accent(self):
-        seen = set()
+    def test_glass_is_readable_on_any_picture(self):
         for name in ("light", "dark"):
-            for acc in theme.ACCENT_PRESETS:
-                base, sel = design.icon_colors(name, acc)
-                self.assertNotEqual(base, sel)
-                seen.add(sel)
-        self.assertEqual(len(seen), 6)   # 2 téma × 3 kiemelőszín, mind más
+            p, (color, alpha) = design.palette(name), design.GLASS[name]
+            for behind in ("#000000", "#ffffff"):
+                seen = theme.mix(behind, color, alpha)
+                with self.subTest(theme=name, behind=behind):
+                    self.assertGreaterEqual(design.contrast(p["fg"], seen), 7.0)
+                    self.assertGreaterEqual(design.contrast(p["dim"], seen), 4.5)
+                    self.assertGreaterEqual(design.contrast(p["coil_text"], seen), 3.0)
+
+    def test_selected_row_stands_out(self):
+        for name in ("light", "dark"):
+            p = design.palette(name)
+            with self.subTest(theme=name):
+                self.assertGreaterEqual(design.contrast(p["sel"], p["sheet"]), 1.2)
+                self.assertGreaterEqual(design.contrast(p["rail_icon"], p["sheet"]), 3.0)
+                self.assertGreaterEqual(design.contrast(p["rail_icon"], p["rail_press"]), 3.0)
+
+    def test_warm_light_is_not_a_warning(self):
+        """A bekapcsolt elem meleg fénye és a figyelmeztetés sárgája szemmel is két külön szín; a figyelmeztetésnek
+        mindkét témában sötét kerete is van."""
+        def lab(color):
+            r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+                       for v in (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+            xyz = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505, 0.2126 * r + 0.7152 * g + 0.0722 * b, \
+                (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089
+            x, y, z = (v ** (1 / 3) if v > 0.008856 else 7.787 * v + 16 / 116 for v in xyz)
+            return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+        for name in ("light", "dark"):
+            p = design.palette(name)
+            for a, b in (("on", "warn"), ("on", "coil"), ("warn", "coil"), ("on", "danger")):
+                far = sum((u - v) ** 2 for u, v in zip(lab(p[a]), lab(p[b]), strict=True)) ** 0.5
+                self.assertGreater(far, 40, (name, a, b))
+        css = design.build_css(2 / 3)
+        for selector in (".ds-hp-tile.is-warn {", ".ds-hp-btn.is-ask {", ".ds-home-pill.is-warn:active {"):
+            for line in (ln for ln in css.split("\n") if selector in ln):
+                self.assertIn("box-shadow: inset", line)
+
+    def test_every_lit_surface_has_its_edge_in_the_light_theme(self):
+        """Nappal a meleg szín a halványkéken magában kevés: ahol bekapcsolt felület van, ott a sötét pereme is."""
+        p = design.palette("light")
+        lines = [ln for ln in design.build_css(2 / 3).split("\n") if ".ds-light" in ln and f"background: {p['on']};" in ln]
+        self.assertGreater(len(lines), 10)
+        for line in lines:
+            self.assertIn(p["on_edge"], line)
+
+    def test_icon_colors_follow_theme(self):
+        self.assertEqual(len({c for name in ("light", "dark") for c in design.icon_colors(name)}), 4)
+
+    def test_no_old_colors_left(self):
+        """A 42. körig használt zöld, fehér és szürke felületszínek, a kiemelőszín és a tesztváltozója sehol."""
+        old = ("#121c28", "#17222f", "#1f2b3a", "#2a3644", "#1a3330", "#d8fff0", "#e9eef2", "#eef2f5", "#2d8662", "#f0b44c",
+               "#1f8a5b", "#0d131a", "#253344")
+        root = os.path.dirname(SRC)
+        files = [os.path.join(SRC, n) for n in os.listdir(SRC) if n.endswith(".py")]
+        files += [os.path.join(root, "config.sh"), os.path.join(SRC, "pi5-touch-home-root")]
+        for path in files:
+            if not os.path.isfile(path) or path.endswith("ha_temps.py"):        # a hőfokszínek nem változtak
+                continue
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            for word in (*old, "PTH_ACCENT", "ACCENT_PRESETS", "accent_fg", "is-accent"):
+                self.assertNotIn(word, text, os.path.basename(path))
 
     def test_css_builds_both_themes(self):
-        css = design.build_css(2 / 3, "teal")
+        css = design.build_css(2 / 3)
         self.assertIn(".ds.ds-light .ds-rail", css)
         self.assertIn(".ds.ds-dark .ds-rail", css)
         self.assertIn(".ds.ds-light.ds-home", css)
@@ -134,7 +133,7 @@ class TestPalette(unittest.TestCase):
         self.assertIn(".ds.ds-modal-backdrop", css)
         self.assertIn(".ds .ds-modal-panel", css)
         self.assertIn(".ds .ds-dock-frame.is-wg-0", css)
-        self.assertIn(".ds .ds-glass-wrap", css)
+        self.assertIn(".ds.ds-light .ds-glass", css)
         self.assertIn(".ds .ds-wp-card", css)
         self.assertIn(".ds .ds-foot", css)
         self.assertIn(".ds .ds-plate-scroll", css)
@@ -145,39 +144,39 @@ class TestPalette(unittest.TestCase):
         self.assertNotIn("{", css.replace("{ ", "").split("}")[-1])   # nincs formázatlan maradék
         self.assertEqual(css.count("{"), css.count("}"))
 
-    def test_waybar_css_themes_accents_and_scales(self):
+    def test_waybar_css_themes_and_scales(self):
         for name in ("light", "dark"):
-            for acc in theme.ACCENT_PRESETS:
-                for align in ("left", "center", "right"):
-                    for scale, want_w, want_icon in (
-                        (2 / 3, "min-width: 68px;", "background-size: 28px 28px;"),
-                        (1.0, "min-width: 102px;", "background-size: 42px 42px;"),
-                    ):
-                        with self.subTest(theme=name, accent=acc, align=align, scale=scale):
-                            css = design.build_waybar_css(
-                                scale, name, acc, icon_dir="/tmp/wb-icons", nav_align=align)
-                            self.assertEqual(css.count("{"), css.count("}"))
-                            self.assertIn(want_w, css)
-                            self.assertIn(want_icon, css)
-                            self.assertIn("color: transparent;", css)
-                            self.assertIn("tooltip {", css)
-                            for mod in ("#custom-back", "#custom-home", "#custom-switcher",
-                                        "#custom-kb", "#custom-close", "#custom-quick"):
-                                self.assertIn(mod, css)
-                            self.assertNotIn("#custom-home.active", css)
-                            self.assertNotIn("/tmp/wb-icons/nav_home_active.svg", css)
-                            self.assertIn("#custom-home:hover", css)
-                            self.assertIn("#custom-switcher.active", css)
-                            pal = design.palette(name, acc)
-                            self.assertIn(pal["wb_bg"], css)
-                            self.assertIn(pal["wb_active_bg"], css)
-                            if align == "right":
-                                self.assertIn("#custom-quick { margin-left:", css)
-                                self.assertIn("#custom-switcher { margin-right:", css)
-                            elif align == "left":
-                                self.assertIn("#custom-back { margin-left:", css)
-                                self.assertIn("#custom-quick { margin-right:", css)
-        specs = design.waybar_icon_specs("dark", "teal")
+            for align in ("left", "center", "right"):
+                for scale, want_w, want_icon in (
+                    (2 / 3, "min-width: 68px;", "background-size: 28px 28px;"),
+                    (1.0, "min-width: 102px;", "background-size: 42px 42px;"),
+                ):
+                    with self.subTest(theme=name, align=align, scale=scale):
+                        css = design.build_waybar_css(
+                            scale, name, icon_dir="/tmp/wb-icons", nav_align=align)
+                        self.assertEqual(css.count("{"), css.count("}"))
+                        self.assertIn(want_w, css)
+                        self.assertIn(want_icon, css)
+                        self.assertIn("color: transparent;", css)
+                        self.assertIn("tooltip {", css)
+                        for mod in ("#custom-back", "#custom-home", "#custom-switcher",
+                                    "#custom-kb", "#custom-close", "#custom-quick"):
+                            self.assertIn(mod, css)
+                        self.assertNotIn("#custom-home.active", css)
+                        self.assertNotIn("/tmp/wb-icons/nav_home_active.svg", css)
+                        self.assertIn("#custom-home:hover", css)
+                        self.assertIn("#custom-switcher.active", css)
+                        pal = design.palette(name)
+                        self.assertIn(pal["bar"], css)
+                        self.assertIn(pal["on"], css)
+                        self.assertNotIn("border-top", css)
+                        if align == "right":
+                            self.assertIn("#custom-quick { margin-left:", css)
+                            self.assertIn("#custom-switcher { margin-right:", css)
+                        elif align == "left":
+                            self.assertIn("#custom-back { margin-left:", css)
+                            self.assertIn("#custom-quick { margin-right:", css)
+        specs = design.waybar_icon_specs("dark")
         self.assertEqual(len(specs), 10)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
@@ -361,18 +360,13 @@ class TestTheme(unittest.TestCase):
 
         cet = datetime.timezone(datetime.timedelta(hours=1))
         winter_after_sunset = datetime.datetime(2026, 12, 13, 16, 4, tzinfo=cet)
-        cfg = {"location": {"lat": 47.4979, "lon": 19.0402}, "display": {"theme": "auto", "accent": "teal"}}
+        cfg = {"location": {"lat": 47.4979, "lon": 19.0402}, "display": {"theme": "auto", "accent": "teal"}}      # a régi kiemelőszínnek nincs hatása
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PTH_DEMO_THEME", None)
-            os.environ.pop("PTH_ACCENT", None)
-            tname, accent, _align = display._waybar_theme_and_accent(cfg=cfg, now=winter_after_sunset)
+            tname, _align = display.resolved_appearance(cfg=cfg, now=winter_after_sunset)
             self.assertEqual(tname, "dark")
-            self.assertEqual(accent, "teal")
-            pal = design.palette("dark", "teal")
-            self.assertIn(
-                f"window.active.title.bg.color: {pal['wm_active_bg']}",
-                design.build_labwc_themerc(1.0, tname, accent),
-            )
+            self.assertIn(f"window.active.title.bg.color: {design.palette('dark')['bar']}",
+                          design.build_labwc_themerc(1.0, tname))
 
 
 class TestLevel(unittest.TestCase):
@@ -410,7 +404,7 @@ class TestSettingsFields(unittest.TestCase):
         cfg = self._load({})
         self.assertEqual(cfg["display"]["theme"], "auto")
         self.assertEqual(cfg["display"]["nav_align"], "left")
-        self.assertEqual(cfg["display"]["wallpaper"], "builtin:konyha_hajnali")
+        self.assertEqual(cfg["display"]["wallpaper"], "builtin:egbolt")
         self.assertTrue(cfg["display"]["animations"])
         self.assertIs(cfg["display"]["bar_close"], False)
         self.assertNotIn("accent", cfg["display"])
@@ -429,12 +423,17 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(cfg["display"], {
             "animations": False,
             "theme": "dark",
-            "accent": "teal",
             "nav_align": "center",
             "bar_close": True,
             "wallpaper": "builtin:erdos_zold",
             "brightness": 100,
         })
+
+    def test_old_default_wallpaper_becomes_the_sky(self):
+        """Aki nem választott, annál a régi alap került a fájlba: Égbolt. Ugyanaz a kép ma külön néven választható."""
+        for old, new in (("builtin:konyha_hajnali", "builtin:egbolt"), ("builtin:reggeli_para", "builtin:reggeli_para"),
+                         ("picture:nyaralas.jpg", "picture:nyaralas.jpg")):
+            self.assertEqual(self._load({"display": {"wallpaper": old}})["display"]["wallpaper"], new)
 
     def test_invalid_values_dropped(self):
         cfg = self._load({
@@ -447,12 +446,11 @@ class TestSettingsFields(unittest.TestCase):
         })
         self.assertEqual(cfg["display"]["theme"], "auto")
         self.assertEqual(cfg["display"]["nav_align"], "left")
-        self.assertEqual(cfg["display"]["wallpaper"], "builtin:konyha_hajnali")
+        self.assertEqual(cfg["display"]["wallpaper"], "builtin:egbolt")
         self.assertNotIn("accent", cfg["display"])
 
     def test_keys_match_design_and_theme(self):
         self.assertEqual(set(settings.THEME_MODES), {k for k, _ in design.THEME_MODES})
-        self.assertEqual(set(settings.ACCENT_KEYS), set(theme.ACCENT_PRESETS))
         self.assertEqual(set(settings.NAV_ALIGNS), {k for k, _ in design.NAV_ALIGNS})
 
 

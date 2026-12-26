@@ -44,14 +44,12 @@ import announce as pth_announce  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import edge_glow as pth_edge_glow  # noqa: E402
-import theme as pth_theme  # noqa: E402
 
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description="Pi5 Touch Home takarítási zár")
     ap.add_argument("--seconds", type=int, default=30)
     ap.add_argument("--theme", choices=("light", "dark"), default="dark")
-    ap.add_argument("--accent", default=pth_theme.DEFAULT_ACCENT)
     ap.add_argument("--ui-scale", type=float, default=2.0 / 3.0)
     return ap.parse_args(argv)
 
@@ -71,7 +69,7 @@ class CleanLockApp(Gtk.Application):
         pth_edge_glow.note_clean_lock()
         pth_ds.init(self.opts.ui_scale)
         prov = Gtk.CssProvider()
-        prov.load_from_string(pth_design.build_css(self.opts.ui_scale, self.opts.accent))
+        prov.load_from_string(pth_design.build_css(self.opts.ui_scale))
         disp = Gdk.Display.get_default()
         if disp is not None:
             Gtk.StyleContext.add_provider_for_display(
@@ -123,8 +121,8 @@ class CleanLockApp(Gtk.Application):
             vexpand=True,
         )
         ic = pth_ds.Icon("qs_clean", size_dp=48)
-        pal = pth_design.palette(self.opts.theme, self.opts.accent)
-        ic.set_color(pal["accent_mark"])
+        pal = pth_design.palette(self.opts.theme)
+        ic.set_color(pal["mark"])
         ic.widget.set_halign(Gtk.Align.CENTER)
         inner.append(ic.widget)
 

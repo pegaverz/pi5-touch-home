@@ -7,7 +7,6 @@ import unittest
 import _helpers  # noqa: F401
 import audio
 import design
-import theme
 import volume_popover as vp
 
 
@@ -163,24 +162,22 @@ class TestActiveOutputLabel(unittest.TestCase):
 
 class TestVolumePopoverDesignTokens(unittest.TestCase):
     def test_css_contains_vol_popover_rules(self):
-        for acc in theme.ACCENT_PRESETS:
-            css = design.build_css(1.0, acc)
-            with self.subTest(accent=acc):
-                for selector in (
-                    ".ds-vol-backdrop",
-                    ".ds.ds-light.ds-vol-backdrop",
-                    ".ds.ds-dark.ds-vol-backdrop",
-                    ".ds-vol-wrap",
-                    ".ds-vol-card",
-                    ".ds-vol-title",
-                    ".ds-vol-out",
-                    ".ds-vol-pct",
-                    ".ds-vol-level",
-                    ".ds-vol-mute",
-                    ".ds.ds-light .ds-vol-mute.is-muted",
-                    ".ds.ds-dark .ds-vol-mute.is-muted",
-                ):
-                    self.assertIn(selector, css)
+        css = design.build_css(1.0)
+        for selector in (
+            ".ds-vol-backdrop",
+            ".ds.ds-light.ds-vol-backdrop",
+            ".ds.ds-dark.ds-vol-backdrop",
+            ".ds-vol-wrap",
+            ".ds-vol-card",
+            ".ds-vol-title",
+            ".ds-vol-out",
+            ".ds-vol-pct",
+            ".ds-vol-level",
+            ".ds-vol-mute",
+            ".ds.ds-light .ds-vol-mute.is-muted",
+            ".ds.ds-dark .ds-vol-mute.is-muted",
+        ):
+            self.assertIn(selector, css)
         for key in ("vol_panel_w", "vol_level", "vol_seg", "vol_seg_cur"):
             self.assertIn(key, design.SIZE)
         self.assertIn("popover", design.MOTION)

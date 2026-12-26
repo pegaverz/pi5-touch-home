@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – az appsor rajza: az ikonok a dombon állnak, a futó app alatt meleg fény dereng, a nevek árnyéka
+bármilyen háttéren olvashatóvá teszi őket. Minden fény és árnyék egyszer elkészített kép. A méretek: dock_layout.py.
+"""
+import cairo
+import gi
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GLib, Graphene, Gtk, PangoCairo  # noqa: E402
+
+import dock_layout as pth_layout  # noqa: E402
+
+GLOW_S = 0.3                            # a fény kigyulladása és kialvása
+GLOW = (150 / 72, 44 / 72, 15 / 72)     # a fényfolt szélessége, magassága, és hogy mennyire nyúlik az ikon alá
+GLOW_STOPS = ((0.0, (1.0, 0.812, 0.529), 0.85), (0.45, (1.0, 0.718, 0.353), 0.35), (1.0, (1.0, 0.718, 0.353), 0.0))
+_made = {}                              # (rajz, méret) → (textúra, a helye az ikon bal fölső sarkához képest)
+
+
+def _rect(x, y, w, h):
+    return Graphene.Rect().init(x, y, w, h)
+
+
+def _texture(w, h, data, stride):
+    return Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED, GLib.Bytes.new(data), stride)
+
+
+def _black(alpha):
+    """Fekete kép egy átlátszóság-képből."""
+    w, h = alpha.size
+    return _texture(w, h, Image.merge("RGBA", (*[Image.new("L", (w, h))] * 3, alpha)).tobytes(), w * 4)
+
+
+def glow(icon):
+    """A lapos fényfolt egy `icon` képpontos ikon alatt."""
+    if ("glow", icon) not in _made:
+        w, h = round(icon * GLOW[0]), round(icon * GLOW[1])
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        cr = cairo.Context(surf)
+        cr.scale(w / 2, h / 2)
+        light = cairo.RadialGradient(1, 1, 0, 1, 1, 1)
+        for at, color, alpha in GLOW_STOPS:
+            light.add_color_stop_rgba(at, *color, alpha)
+        cr.set_source(light)
+        cr.paint()
+        surf.flush()
+        _made["glow", icon] = (_texture(w, h, bytes(surf.get_data()), surf.get_stride()),
+                               _rect((icon - w) / 2, icon * (1 - GLOW[2]), w, h))
+    return _made["glow", icon]
+
+
+def shadow(icon):
+    """Lapos, lágy árnyék: az ikon ettől áll, nem lebeg."""
+    if ("shadow", icon) not in _made:
+        u, half = icon / 72, 0.5                        # fél felbontás: úgyis elmosott
+        edge = 16 * u
+        w, h = round((icon + 2 * edge) * half), round((icon + 2 * edge) * half)
+        shape = Image.new("L", (w, h))
+        box = [v * half for v in (edge + 6 * u, edge + 16 * u, edge + icon - 6 * u, edge + icon + 4 * u)]
+        ImageDraw.Draw(shape).rounded_rectangle(box, pth_layout.radius(icon) * 0.75 * half, fill=204)
+        _made["shadow", icon] = (_black(shape.filter(ImageFilter.GaussianBlur(7 * u * half))),
+                                 _rect(-edge, -edge, w / half, h / half))
+    return _made["shadow", icon]
+
+
+class Stand(Gtk.Box):
+    """Egy ikon a dombon: alatta az árnyéka, és ha fut az app, a fénye. `changed()`: mozgás nélkül lett más a képe."""
+
+    def __init__(self, icon, badge, changed=lambda: None):
+        super().__init__(halign=Gtk.Align.CENTER, width_request=icon, height_request=icon)
+        self.icon, self.changed = icon, changed
+        self.dim = False                    # halvány (nem telepített): az ikon átlátszik, az árnyéka folt lenne
+        self._lit, self._goal, self._last, self._tick = 0.0, 0.0, None, 0
+        self.badge = badge
+        self.append(badge)
+
+    def put(self, badge):
+        self.remove(self.badge)
+        self.badge = badge
+        self.append(badge)
+
+    def light(self, on, animate=True):
+        """Kigyullad vagy kialszik a fény. Takarásban és kikapcsolt animációval rögtön."""
+        goal = 1.0 if on else 0.0
+        if goal == self._goal:
+            return
+        self._goal = goal
+        if animate and self.get_mapped() and self.get_root().is_active():
+            self._last = None
+            if not self._tick:
+                self._tick = self.add_tick_callback(self._on_tick)
+            return
+        self._lit = goal
+        self.queue_draw()
+        self.changed()
+
+    def _on_tick(self, _widget, clock):
+        now = clock.get_frame_time() / 1e6
+        step, self._last = (now - self._last) / GLOW_S if self._last is not None else 0.0, now
+        self._lit = min(self._goal, self._lit + step) if self._goal > self._lit else max(self._goal, self._lit - step)
+        self.queue_draw()
+        if self._lit != self._goal:
+            return True
+        self._tick = 0
+        return False
+
+    def do_snapshot(self, snap):
+        t = self._lit * self._lit * (3 - 2 * self._lit)
+        for share, made in ((0.0 if self.dim else 1.0 - 0.6 * t, shadow), (t, glow)):      # ahol fény van, ott halvány az árnyék
+            if share > 0:
+                snap.push_opacity(share)
+                snap.append_texture(*made(self.icon))
+                snap.pop()
+        self.snapshot_child(self.badge, snap)
+
+
+class Caption(Gtk.Box):
+    """Feliratok egymás alatt, halk, elmosott árnyékkal. Az árnyék csak akkor készül újra, ha a szöveg más lett."""
+
+    def __init__(self, labels, k):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+        self.labels, self.k = labels, k
+        self._shade = None                  # (amihez készült, a kép, a helye)
+        for lb in labels:
+            self.append(lb)
+
+    def _shaded(self):
+        lines = []
+        for lb in self.labels:
+            ok, r = lb.compute_bounds(self)
+            if ok and lb.get_visible():
+                x, y = lb.get_layout_offsets()
+                lines.append((lb.get_layout(), lb.get_text(), r.get_x() + x, r.get_y() + y))
+        key = self.get_width(), self.get_height(), tuple(line[1:] for line in lines)
+        if self._shade is None or self._shade[0] != key:
+            edge = 10 * self.k
+            w, h = (max(1, round((side + 2 * edge) / 2)) for side in key[:2])
+            surf = cairo.ImageSurface(cairo.FORMAT_A8, w, h)
+            cr = cairo.Context(surf)
+            cr.scale(0.5, 0.5)
+            for layout, _text, x, y in lines:
+                cr.move_to(x + edge, y + edge + self.k)
+                PangoCairo.show_layout(cr, layout)
+            surf.flush()
+            alpha = Image.frombuffer("L", (surf.get_stride(), h), bytes(surf.get_data()), "raw", "L", 0, 1).crop((0, 0, w, h))
+            # Szűk, sötét perem és tágabb, halk folt együtt: vékony betű mögött egyetlen elmosás alig látszana
+            near, far = (alpha.filter(ImageFilter.GaussianBlur(r * self.k)).point([min(150, round(i * gain)) for i in range(256)])
+                         for r, gain in ((0.9, 1.0), (2.4, 1.5)))
+            self._shade = key, _black(ImageChops.screen(near, far)), _rect(-edge, -edge, 2 * w, 2 * h)
+        return self._shade[1:]
+
+    def do_snapshot(self, snap):
+        if self.get_width() > 0:
+            snap.append_texture(*self._shaded())
+        for lb in self.labels:
+            self.snapshot_child(lb, snap)

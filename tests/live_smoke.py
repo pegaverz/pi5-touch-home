@@ -101,12 +101,10 @@ def query_waydroid_size():
 
 
 def header_bg_colors(cfg=None, now=None):
-    tname, accent, _align = display.resolved_appearance(cfg=cfg, now=now)
-    pal = design.palette(tname, accent)
-    def rgb(hx):
-        h = hx.lstrip("#")
-        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-    return rgb(pal["wm_active_bg"]), rgb(pal["wm_bg"])
+    tname, _align = display.resolved_appearance(cfg=cfg, now=now)
+    h = design.palette(tname)["bar"].lstrip("#")
+    bar = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return bar, bar
 
 
 def check_waybar_process():
@@ -248,8 +246,8 @@ def check_step(step_name, out_dir, expect_size=None, expect_x=None,
         # Teljes képernyőn se fejléc (y=6), se dokk (y=sh-6) nem takarja el a képet.
         # Fehér videóháttér / világos szürke UI ne adjon hamis hibát: a téma valódi
         # színeihez szűk tűréssel, több ponton mérünk.
-        tname, accent, _align = display.resolved_appearance()
-        wb_hx = design.palette(tname, accent)["wb_bg"].lstrip("#")
+        tname, _align = display.resolved_appearance()
+        wb_hx = design.palette(tname)["bar"].lstrip("#")
         wb_rgb = tuple(int(wb_hx[i:i + 2], 16) for i in (0, 2, 4))
         top_xs = (sw // 6, sw // 2, (sw * 5) // 6)
         bot_xs = (24, sw // 4, sw // 2, (sw * 3) // 4, sw - 24)
@@ -274,8 +272,8 @@ def check_step(step_name, out_dir, expect_size=None, expect_x=None,
               f"[{step_name}] a fejléc végigér x={x0}..{x0 + tl_sz[0]} (mid={p_mid}, right={p_right})")
         if fixed_ui_scale is not None:
             check_fixed_header_buttons(img, step_name, sw, fixed_ui_scale)
-            tname, accent, _align = display.resolved_appearance()
-            wb_hx = design.palette(tname, accent)["wb_bg"].lstrip("#")
+            tname, _align = display.resolved_appearance()
+            wb_hx = design.palette(tname)["bar"].lstrip("#")
             wb_rgb = tuple(int(wb_hx[i:i + 2], 16) for i in (0, 2, 4))
             bot_left_px = img.getpixel((10, sh - 6))
             check(near(bot_left_px, wb_rgb, 24),
@@ -745,21 +743,15 @@ def close_all_windows(timeout_s=8.0):
 
 
 def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
-    """Ellenőrzi, hogy a Kezdőlapon a dokk teljesen a waybar fölött van és 0 dock_overlap történt."""
+    """A Kezdőlapon az appsor teljesen a waybar fölött van, és 0 dock_overlap történt."""
     bar_top = max(0, int(sh) - int(dock_h))
     expected_h = bar_top
     if img is not None and img.height >= sh and bar_top + 10 < sh:
-        above_y = max(0, bar_top - 4)
-        in_bar_y = min(sh - 1, bar_top + 10)
-        xs = [int(sw * 0.12), int(sw * 0.5), int(sw * 0.88)]
-        diffs = [
-            max(abs(img.getpixel((x, above_y))[c] - img.getpixel((x, in_bar_y))[c]) for c in range(3))
-            for x in xs
-        ]
-        check(
-            max(diffs) >= 8,
-            f"a Kezdőlap képernyőképen elkülönül az alsó sáv ({bar_top}px, kontraszt={max(diffs)})",
-        )
+        want = header_bg_colors()[0]
+        xs = [int(sw * 0.02), int(sw * 0.5), int(sw * 0.98)]
+        check(all(near(img.getpixel((x, min(sh - 1, bar_top + 4)))[:3], want, 6) for x in xs)
+              and not all(near(img.getpixel((x, bar_top - 100))[:3], want, 2) for x in xs),
+              f"a Kezdőlap képernyőképen az alsó sáv a helyén, fölötte a Kezdőlap ({bar_top}px)")
     sdt = datetime.datetime.fromtimestamp(since_ts).astimezone() if since_ts else None
     recs = event_log.read_events(start_dt=sdt, limit=400)
     overlaps = [r for r in recs if r.get("cat") == "ui" and r.get("ev") == "dock_overlap"]
@@ -1339,9 +1331,9 @@ def check_edge_glow(out_dir, sw, sh, only=None):
     def _want(step):
         return not only or step in only
 
-    def _mint(img, x):
-        """Az erős zöld fény csíkjának sorai a kijelző szélén."""
-        return [y for y in range(sh) if near(img.getpixel((x, y))[:3], (216, 255, 240), 12)]
+    def _lit(img, x):
+        """Az erős meleg fény csíkjának sorai a kijelző szélén."""
+        return [y for y in range(sh) if near(img.getpixel((x, y))[:3], (255, 244, 221), 12)]
 
     def _pull(name, side, y0, y1, back=None):
         """Behúzás 200 képponttal, `back`: ennyire vissza is viszi; kép a tartott ujjal, majd elengedve."""
@@ -1361,13 +1353,13 @@ def check_edge_glow(out_dir, sw, sh, only=None):
         time.sleep(0.45)
         return held, grim_shot(out_dir, f"szelfeny-{name}-utana")
 
-    def _green(name, side, y0, y1, what, **kw):
+    def _glow(name, side, y0, y1, what, **kw):
         x = 2 if side == "left" else sw - 3
         held, after = _pull(name, side, y0, y1, **kw)
-        rows = _mint(held, x)
+        rows = _lit(held, x)
         mid = sum(rows) / len(rows) if rows else -1
-        check(len(rows) > 60 and abs(mid - y1) <= 12, f"[szelfeny] {what}: erős zöld fény az ujjnál (ujj={y1}, fény={mid:.0f})")
-        check(len(_mint(after, x)) < 20, f"[szelfeny] {what}: elengedés után eltűnik")
+        check(len(rows) > 60 and abs(mid - y1) <= 12, f"[szelfeny] {what}: erős meleg fény az ujjnál (ujj={y1}, fény={mid:.0f})")
+        check(len(_lit(after, x)) < 20, f"[szelfeny] {what}: elengedés után eltűnik")
 
     def _page():
         return waybar_nav.read_launcher_state().get("page")
@@ -1383,9 +1375,9 @@ def check_edge_glow(out_dir, sw, sh, only=None):
             for side in ("left", "right"):
                 _launcher_activate("open-settings", "kezdolap")
                 time.sleep(1.2)
-                _green(f"vissza-{side}", side, 300, 340, f"visszavitt ujj ({side})", back=10)
+                _glow(f"vissza-{side}", side, 300, 340, f"visszavitt ujj ({side})", back=10)
                 check(_page() == "settings", f"[szelfeny] visszavitt ujj ({side}): nincs Vissza")
-                _green(f"beallitasok-{side}", side, 300, 340, f"Beállítások ({side})")
+                _glow(f"beallitasok-{side}", side, 300, 340, f"Beállítások ({side})")
                 check(_wait_page("home"), f"[szelfeny] Beállítások ({side}): a húzás visszalépett")
         if _want("kezdolap"):
             _launcher_activate("home")
@@ -1394,7 +1386,7 @@ def check_edge_glow(out_dir, sw, sh, only=None):
             held, after = _pull("kezdolap", "left", 300, 330)
             old, new = before.getpixel((12, 330)), held.getpixel((12, 330))
             diff = [n - o for n, o in zip(new, old, strict=True)]
-            check(max(map(abs, diff)) >= 6 and not _mint(held, 2) and diff[1] - max(diff[0], diff[2]) <= 8,
+            check(max(map(abs, diff)) >= 6 and not _lit(held, 2) and diff[1] - max(diff[0], diff[2]) <= 8,
                   f"[szelfeny] Kezdőlap: halvány szürke fény ({old} → {new})")
             check(near(after.getpixel((2, 330)), before.getpixel((2, 330)), 6), "[szelfeny] Kezdőlap: elengedés után eltűnik")
         if _want("chromium"):
@@ -1412,11 +1404,11 @@ def check_edge_glow(out_dir, sw, sh, only=None):
                 _osk_set(False)
                 time.sleep(0.8)
                 held, _after = _pull("chromium", "left", 300, 330)
-                check(not _mint(held, 2), "[szelfeny] Chromium: nincs fény")
+                check(not _lit(held, 2), "[szelfeny] Chromium: nincs fény")
                 touch.tap(125 if design.nav_align_mode(settings.load()) == "right" else 1155, sh - 28)
                 time.sleep(1.2)
                 if check(_osk_shown(), "[szelfeny] Chromium: a billentyűzet kinyílt"):
-                    _green("chromium-bill", "left", 250, 280, "Chromium nyitott billentyűzettel")
+                    _glow("chromium-bill", "left", 250, 280, "Chromium nyitott billentyűzettel")
                     time.sleep(0.6)
                     check(not _osk_shown(), "[szelfeny] a húzás a billentyűzetet zárta be")
                 toplevels.close_window(win)
@@ -1432,7 +1424,7 @@ def check_edge_glow(out_dir, sw, sh, only=None):
             if not _fullscreen_video(touch):
                 skip("[szelfeny] nem nyílt teljes képernyős videó (hálózat vagy a YouTube elrendezése)")
                 return
-            _green("youtube", "left", 300, 340, "YouTube teljes képernyőn")
+            _glow("youtube", "left", 300, 340, "YouTube teljes képernyőn")
             time.sleep(1.5)
             check(not any(w.get("fullscreen") for w in open_app_windows()), "[szelfeny] YouTube: a húzás kilépett a teljes képernyőből")
             if not was_open:

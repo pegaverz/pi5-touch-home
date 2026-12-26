@@ -1,4 +1,4 @@
-"""wallpaper.py: beépített hátterek, ~/Könyvtár/Képek és gyorsítótárazott üvegréteg."""
+"""wallpaper.py: beépített hátterek, ~/Könyvtár/Képek és a gyorsítótáruk."""
 import importlib.util
 import os
 import tempfile
@@ -29,11 +29,11 @@ class TestWallpaperSpecs(unittest.TestCase):
 
     def test_unknown_and_traversal_fall_back_to_default(self):
         with tempfile.TemporaryDirectory() as pics:
-            for bad in (None, "", "builtin:nincs", "picture:../../etc/passwd", "picture:hianyzik.jpg"):
+            for bad in (None, "", "builtin:nincs", wallpaper.OLD_DEFAULT, "picture:../../etc/passwd", "picture:hianyzik.jpg"):
                 with self.subTest(bad=bad):
                     key, kind, _p = wallpaper.resolve_spec(bad, pic_root=pics)
                     self.assertEqual(key, wallpaper.DEFAULT_WALLPAPER)
-                    self.assertEqual(kind, "builtin")
+                    self.assertEqual(kind, "sky")
 
     @needs_graphics
     def test_list_user_pictures_and_resolve(self):
@@ -58,28 +58,43 @@ class TestWallpaperSpecs(unittest.TestCase):
 
 @needs_graphics
 class TestWallpaperCache(unittest.TestCase):
-    def test_ensure_cache_hits_and_produces_cairo_surfaces(self):
-        with tempfile.TemporaryDirectory() as cache_dir:
-            s1, b1, ready0 = wallpaper.cache_paths(
-                "builtin:konyha_hajnali", 320, 180, theme="dark", cache_root=cache_dir)
-            self.assertFalse(ready0)
-            sharp_p, blur_p = wallpaper.ensure_cache(
-                "builtin:konyha_hajnali", 320, 180, theme="dark", cache_root=cache_dir)
-            self.assertEqual((sharp_p, blur_p), (s1, b1))
-            self.assertTrue(os.path.isfile(sharp_p))
-            self.assertTrue(os.path.isfile(blur_p))
-            mtime_before = os.stat(sharp_p).st_mtime_ns
-            # Második hívás cache-ből jön, nem rajzolja újra az éles réteget
-            sharp_l, blur_l = wallpaper.ensure_cache(
-                "builtin:konyha_hajnali", 320, 180, theme="light", cache_root=cache_dir)
-            self.assertEqual(os.stat(sharp_l).st_mtime_ns, mtime_before)
-            self.assertNotEqual(blur_l, blur_p)
+    def test_ensure_cache_makes_the_pictures_once(self):
+        with tempfile.TemporaryDirectory() as cache:
+            old = os.path.join(cache, "blur_regi_dark.png")
+            with open(old, "wb"):
+                pass
+            spec = wallpaper.BUILTINS[0]["key"]
+            sharp, soft, ready = wallpaper.cache_paths(spec, 320, 180, cache_root=cache)
+            self.assertFalse(ready)
+            self.assertEqual(wallpaper.ensure_cache(spec, 320, 180, cache_root=cache), (sharp, soft))
+            self.assertTrue(os.path.isfile(sharp) and os.path.isfile(soft))
+            self.assertFalse(os.path.exists(old), "a régi elmosott képek helye felszabadul")
+            before = os.stat(sharp).st_mtime_ns
+            wallpaper.ensure_cache(spec, 320, 180, cache_root=cache)
+            self.assertEqual(os.stat(sharp).st_mtime_ns, before)
 
-            if cairo is not None:
-                s_surf, b_surf = wallpaper.load_cairo_surfaces(
-                    "builtin:konyha_hajnali", 320, 180, theme="light", cache_root=cache_dir)
-                self.assertEqual((s_surf.get_width(), s_surf.get_height()), (320, 180))
-                self.assertEqual((b_surf.get_width(), b_surf.get_height()), (320, 180))
+    @unittest.skipUnless(HAS_PIL, "Pillow kell hozzá")
+    def test_names_are_readable_on_a_white_photo(self):
+        from PIL import Image
+        import design
+        with tempfile.TemporaryDirectory() as pics, tempfile.TemporaryDirectory() as cache:
+            Image.new("RGB", (640, 360), (255, 255, 255)).save(os.path.join(pics, "feher.png"))
+            sharp, _soft = wallpaper.ensure_cache("picture:feher.png", 1280, 664, cache_root=cache, pic_root=pics)
+            with Image.open(sharp) as im:
+                for up in range(4, 53, 4):                              # a nevek sávja az appsor alján
+                    color = "#{:02x}{:02x}{:02x}".format(*im.getpixel((1200, 663 - up)))
+                    self.assertGreaterEqual(design.contrast("#ffffff", color), 4.5, up)
+
+    def test_sky_is_offered_but_the_photo_frame_keeps_its_own(self):
+        self.assertEqual(wallpaper.DEFAULT_WALLPAPER, wallpaper.SKY["key"])
+        self.assertNotIn(wallpaper.SKY["key"], wallpaper.BUILTIN_MAP)
+        self.assertEqual([b["title"] for b in wallpaper.BUILTINS], ["Reggeli pára", "Erdei csend", "Esti öböl", "Naplemente"])
+
+    @unittest.skipIf(cairo is None, "pycairo kell hozzá")
+    def test_sky_thumbnail(self):
+        with tempfile.TemporaryDirectory() as cache:
+            tp = wallpaper.thumbnail_path(wallpaper.SKY["key"], 160, 90, cache_root=cache)
+            self.assertEqual(cairo.ImageSurface.create_from_png(tp).get_width(), 160)
 
     def test_thumbnail_path_creates_png(self):
         with tempfile.TemporaryDirectory() as cache_dir:

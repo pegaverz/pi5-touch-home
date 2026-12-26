@@ -109,7 +109,7 @@ class LevelBar(Gtk.Widget):
 
     def show(self, sl, fill, pal):
         self.step, self.top, self.fill = sl["step"], sl["top"], fill
-        self.plate, self.grip = _parse(pal["hp_tile"]), _color((255, 255, 255) if sl["top"] else (0, 0, 0),
+        self.plate, self.grip = _parse(pal["plate"]), _color((255, 255, 255) if sl["top"] else (0, 0, 0),
                                                               0.55 if sl["top"] else 0.22)
         if not self.dragging:
             self.value = sl["value"]
@@ -152,7 +152,7 @@ class Dot(Gtk.Widget):
 
 def tile_color(d, pal):
     """Egy csempe háttere a mostani állapota szerint."""
-    return _parse(pal[{"on": "hp_on", "warn": "hp_warn"}.get(ha_text.tile_look(d), "hp_tile")])
+    return _parse(pal[{"on": "on", "warn": "warn"}.get(ha_text.tile_look(d), "plate")])
 
 
 class Card:
@@ -195,7 +195,7 @@ class Card:
         if alpha < 1.0:
             snap.push_opacity(alpha)
         _fill(snap, _color(DIM[:3], DIM[3] * e), 0, 0, width, height)
-        a, b = self.color(), _parse(pal["hp_sheet"])      # a `tile` helyét is ez igazítja
+        a, b = self.color(), _parse(pal["sheet"])      # a `tile` helyét is ez igazítja
         fx, fy, fw, fh = self.place
         tx, ty, tw, th = self.tile
         x, y, w, h = lerp(tx, fx, e), lerp(ty, fy, e), lerp(tw, fw, e), lerp(th, fh, e)
@@ -390,7 +390,7 @@ class Detail(Card):
             lamp = d["kind"] == "light"
             fill = _color(ha_text.lamp_rgb(d)) if lamp else _parse(pal["hp_level"])
             self.level.show(v["slider"], fill, pal)
-        ring = _parse(pal["hp_ring"])
+        ring = _parse(pal["mark"])
         for dot, item in zip(self.dots, [*v["whites"], *v["colors"]], strict=True):
             dot.mark(ring if item[3] else None)
         for action, value, text, on in [*v["modes"], *v["buttons"]]:

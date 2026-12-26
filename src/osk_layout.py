@@ -162,26 +162,25 @@ def key_centers(template, name, w, h, bar_h, factor=1.0, view="base"):
 
 
 # ------------------------------------------------------------------ stílus
-def build_css(theme_name, accent=None):
+def build_css(theme_name):
     """A squeekboard stíluslapja a dizájnrendszer színeivel (a méretek a kiosztás egységében)."""
-    pal = pth_design.palette("dark" if theme_name == "dark" else "light", accent)
+    pal = pth_design.palette("dark" if theme_name == "dark" else "light")
     mix = pth_design.pth_theme.mix
     light = theme_name != "dark"
     fg = pal["fg"]
-    bg = mix(pal["wb_bg"], fg, 0.07) if light else pal["wb_bg"]
+    bg = mix(pal["bar"], fg, 0.07) if light else pal["bar"]
     key = "#ffffff" if light else mix(pal["plate"], fg, 0.08)
     func = mix(bg, fg, 0.10) if light else pal["plate"]
     shade = "0 1px 0 0 rgba(13, 19, 26, 0.12)" if light else "none"
-    # A squeekboard a gomb feliratát lenyomva is az alapszínnel írja, csak a háttér válthat:
-    # ezért világosban a kiemelőszín világosabb árnyalata kell, amin a sötét betű olvasható
-    press = mix(key, pal["accent_mark"], 0.50) if light else pal["accent_mark"]
-    enter_press = mix(pal["accent"], "#000000", 0.45)
+    # A squeekboard a gomb feliratát lenyomva is az alapszínnel írja, csak a háttér válthat: a lenyomott folt
+    # ezért nappal a meleg fény, este annak sötét változata, hogy a világos betű olvasható maradjon rajta
+    press = mix(pal["on"], pal["mark"], 0.25) if light else mix(pal["plate"], pal["on"], 0.38)
     return f"""/* pi5-touch-home: osk_layout.py által generálva – kézzel ne szerkeszd. */
 @import url("resource://{RESOURCE_PREFIX}/common.css");
 sq_view {{
     background-color: {bg};
     background-image: none;
-    box-shadow: inset 0 1px 0 0 {pal["wb_border"]};
+    box-shadow: inset 0 1px 0 0 {pal["rim"]};
     color: {fg};
     font-family: "{pth_design.FONT}", "Ubuntu", cantarell, sans-serif;
     font-size: 14px;
@@ -205,12 +204,12 @@ sq_view sq_button.placeholder, sq_view sq_button.placeholder-2 {{
     box-shadow: none;
 }}
 sq_view sq_button.latched, sq_view sq_button.locked {{
-    background: {pal["wb_active_fg"]};
-    color: {pal["wb_active_bg"]};
+    background: {pal["on"]};
+    color: {pal["on_fg"]};
 }}
 sq_view sq_button#Return {{
-    background: {pal["accent"]};
-    color: {pal["accent_fg"]};
+    background: {pal["on"]};
+    color: {pal["on_fg"]};
 }}
 sq_view sq_button:active, sq_view sq_button.change-view:active, sq_view sq_button.change-view-2:active,
 sq_view sq_button.change-view-3:active, sq_view sq_button.special:active, sq_view sq_button.special-2:active,
@@ -219,7 +218,7 @@ sq_view sq_button.special-3:active, sq_view sq_button.hide-key:active {{
     box-shadow: none;
 }}
 sq_view sq_button#Return:active {{
-    background: {enter_press};
+    background: {pal["on_press"]};
 }}
 sq_view sq_button.placeholder:active, sq_view sq_button.placeholder-2:active {{
     background: transparent;
@@ -264,11 +263,11 @@ def _load_geometry():
         return None
 
 
-def write_style(accent=None):
-    """A világos és a sötét stíluslap a választott kiemelőszínnel. True: változott."""
+def write_style():
+    """A világos és a sötét stíluslap. True: változott."""
     # style.css a tartalék, a GTK-téma nevét viselő fájl elsőbbséget élvez (élő témaváltás)
-    changed = _write(os.path.join(style_dir(), "style.css"), build_css("light", accent))
-    return _write(os.path.join(style_dir(), "style-Adwaita-dark.css"), build_css("dark", accent)) or changed
+    changed = _write(os.path.join(style_dir(), "style.css"), build_css("light"))
+    return _write(os.path.join(style_dir(), "style-Adwaita-dark.css"), build_css("dark")) or changed
 
 
 def generate(w, h, factor, name=None):

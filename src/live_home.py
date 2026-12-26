@@ -30,6 +30,7 @@ from collections import namedtuple
 
 import bar_touch as pth_bar_touch
 import design as pth_design
+import dock_layout as pth_dock_layout
 import edge_glow as pth_edge_glow
 import event_log as pth_event_log
 import fs_transition as pth_fs_tr
@@ -136,7 +137,7 @@ def fly_frame(start, t, w, h, target=None, ease=pth_fs_tr.ease_out_cubic_bezier)
     if target is None:
         target = (w * 0.4, h * 0.4, w * 0.2, h * 0.2)
     else:
-        radius = _mix(start.radius, target[2] * 0.22, e)
+        radius = _mix(start.radius, pth_dock_layout.radius(target[2]), e)
     return Frame(_rect(start.card, target, e), radius, _mix(start.zoom, 1.0, e), start.dark * (1.0 - e),
                  1.0 - max(0.0, (t - 0.45) / 0.55))
 
@@ -146,7 +147,7 @@ def open_frame(t, w, h, tile):
     t = max(0.0, min(1.0, t))
     e = press_ease(t)
     full = full_frame(w, h)
-    return Frame(_rect(tile, full.card, e), _mix(tile[2] * 0.22, 0.0, e), _mix(1.0, full.zoom, e), full.dark * e,
+    return Frame(_rect(tile, full.card, e), _mix(pth_dock_layout.radius(tile[2]), 0.0, e), _mix(1.0, full.zoom, e), full.dark * e,
                  min(1.0, t / 0.3))
 
 
@@ -867,7 +868,7 @@ class LiveHome:
         """Teljes képernyőn az alsó sáv nem látszik: a legutóbbi képe, annak híján a színe."""
         ft = getattr(getattr(self.app, "android_splash", None), "fs_transition", None)
         if ft is None:
-            return "#121c28"
+            return pth_design.palette("dark")["bar"]
         key = ft._refresh_metrics()
         if ft._cache_key == key and ft._cached_dock_tex is not None:
             return ft._cached_dock_tex
@@ -889,7 +890,7 @@ class LiveHome:
         btns = getattr(self.app, "dock_buttons", [])
         if i is None or i >= len(btns):
             return None
-        ok, r = btns[i].get_child().get_first_child().compute_bounds(self.app.home_page)
+        ok, r = btns[i]._stand.compute_bounds(self.app.home_page)
         if not ok or r.get_width() < 8:
             return None
         return (r.get_x(), r.get_y(), r.get_width(), r.get_height())

@@ -46,7 +46,6 @@ import settings_place  # noqa: E402
 import settings_services  # noqa: E402
 import settings_sound  # noqa: E402
 import settings_system  # noqa: E402
-import theme as pth_theme  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 
 # (kulcs, név) – a sáv sorrendje
@@ -339,11 +338,11 @@ class SettingsFrame:
             self._appearance_refresh()
 
     def paint_icons(self):
-        """A sáv ikonjainak színe a témához, a kiemelőszínhez és a kiválasztáshoz
+        """A sáv ikonjainak színe a témához és a kiválasztáshoz
         (a textúrák gyorsítótárból jönnek, váltáskor csak a kép cserélődik)."""
         if self.theme is None:
             return
-        base, sel = design.icon_colors(self.theme, self._accent_setting())
+        base, sel = design.icon_colors(self.theme)
         for k, c in self.cats.items():
             icon = c.get("icon")
             if icon is not None:
@@ -651,13 +650,11 @@ class SettingsFrame:
             if os.path.isfile(script):
                 import subprocess
                 import sys
-                preset = (self.m.SETTINGS.get("display") or {}).get("accent") or pth_theme.DEFAULT_ACCENT
                 ui_sc = float(getattr(self.m, "UI_SCALE", 2.0 / 3.0))
                 cmd = [
                     sys.executable, script,
                     "--seconds", str(CLEAN_SECONDS),
                     "--theme", self.theme or "dark",
-                    "--accent", preset,
                     "--ui-scale", f"{ui_sc:.4f}",
                 ]
                 try:
@@ -765,18 +762,6 @@ class SettingsFrame:
         cell.append(self.theme_note)
         plate.append(cell)
 
-        plate = page.section("Kiemelőszín")
-        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
-                       spacing=ds.dp(10))
-        opts = []
-        for key, (day, _night, name) in pth_theme.ACCENT_PRESETS.items():
-            opts.append((key, name.replace(" (alapértelmezett)", ""), day))
-        self.accent_choice = ds.Choice(opts, self._accent_key(), self._accent_set)
-        cell.append(self.accent_choice.widget)
-        cell.append(ds.text("A kiválasztott és bekapcsolt elemek színe az egész felületen; "
-                            "az időzítő narancsa nem változik.", ("ds-row-sub",)))
-        plate.append(cell)
-
         plate = page.section("Navigációs sáv")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(10))
@@ -830,7 +815,7 @@ class SettingsFrame:
                           spacing=ds.dp(10))
         wp_grid = Gtk.Grid(column_spacing=ds.dp(10), row_spacing=ds.dp(10),
                            column_homogeneous=True)
-        for idx, b in enumerate(pth_wallpaper.BUILTINS):
+        for idx, b in enumerate((pth_wallpaper.SKY, *pth_wallpaper.BUILTINS)):
             card, pic = self._wp_card_widget(b["key"], b["title"])
             self._wp_cards[b["key"]] = card
             self._wp_builtin_thumbs[b["key"]] = pic
@@ -870,7 +855,7 @@ class SettingsFrame:
         if k.startswith("picture:"):
             base = os.path.basename(k[len("picture:"):])
             return os.path.splitext(base)[0].replace("_", " ").replace("-", " ")[:24] or base
-        return pth_wallpaper.BUILTIN_MAP[pth_wallpaper.DEFAULT_WALLPAPER]["title"]
+        return pth_wallpaper.SKY["title"]
 
     def _wp_refresh_thumbs(self):
         tw, th = ds.dp(224), ds.dp(126)
@@ -919,18 +904,9 @@ class SettingsFrame:
         for k, card in self._wp_cards.items():
             ds.set_class(card, "is-sel", k == key)
         if hasattr(self.app, "apply_wallpaper"):
-            self.app.apply_wallpaper(force=True)
+            self.app.apply_wallpaper()
         self.refresh_rail()
         self.app_page.set_status("Háttérkép: " + title)
-
-    def _accent_setting(self):
-        """A mentett kiemelőszín (None, ha nincs: akkor a theme.py a PTH_ACCENT-et nézi)."""
-        k = (self.m.SETTINGS.get("display") or {}).get("accent")
-        return k if k in pth_theme.ACCENT_PRESETS else None
-
-    def _accent_key(self):
-        k = self._accent_setting() or os.environ.get("PTH_ACCENT")
-        return k if k in pth_theme.ACCENT_PRESETS else pth_theme.DEFAULT_ACCENT
 
     def _nav_align_key(self):
         return design.nav_align_mode(self.m.SETTINGS)
@@ -938,7 +914,6 @@ class SettingsFrame:
     def _appearance_refresh(self):
         mode = design.theme_mode(self.m.SETTINGS)
         self.theme_choice.set_selected(mode)
-        self.accent_choice.set_selected(self._accent_key())
         self.nav_align_choice.set_selected(self._nav_align_key())
         self.bar_close_row.set_active(design.bar_close_on(self.m.SETTINGS))
         self.kb_choice.set_selected(pth_osk_layout.variant())
@@ -965,15 +940,6 @@ class SettingsFrame:
         self._appearance_refresh()
         self.refresh_rail()
         self.app_page.set_status("Téma: " + dict(design.THEME_MODES)[mode])
-
-    def _accent_set(self, key):
-        self.m.SETTINGS.setdefault("display", {})["accent"] = key
-        pth_settings.save(self.m.SETTINGS)
-        # a dizájnrendszer CSS-e a kiemelőszínnel együtt épül újra (ritka művelet)
-        GLib.idle_add(lambda: (self.app.apply_design_css(), self.app._recolor(),
-                               self.paint_icons(), False)[3])
-        self.app_page.set_status("Kiemelőszín: " + pth_theme.ACCENT_PRESETS[key][2]
-                                 .replace(" (alapértelmezett)", ""))
 
     def _kb_set(self, name):
         try:

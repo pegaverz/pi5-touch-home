@@ -28,10 +28,6 @@ ICONS = {
     "remote": "ha_switch", "automation": "ha_run", "script": "ha_run", "scene": "ha_run",
     "button": "ha_run", "input_button": "ha_run",
 }
-# Bekapcsolt (világos) csempén az ikon színe, fajta szerint
-ICON_COLORS = {"light": "#b87400", "climate": "#d2542c", "water_heater": "#d2542c", "fan": "#1b7f95",
-               "humidifier": "#2474c6"}
-ICON_ON = "#1f8a5b"
 
 FAILED = {
     "offline": NO_LINK_LONG,

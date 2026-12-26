@@ -208,6 +208,10 @@ class Board(Gtk.Widget):
             self._studio.quiet(self._alive and self.moving())
         self.later()
 
+    @property
+    def alive(self):
+        return self._alive
+
     def covered(self):
         """Biztosan takarja valami: teljes méretű app, osztott képernyő vagy a képkeret. Amit innen nem látni, azt a
         kompozitor mondja meg (life.Sight)."""
@@ -285,6 +289,7 @@ class Board(Gtk.Widget):
     def _refresh(self):
         """A látszó kártyák frissítése most, a többié később."""
         late, self._late = self._late, False
+        self.app.backdrop.refresh(late)
         old = self._old(SEEN)
         for card in old:
             card.refresh()
@@ -313,6 +318,7 @@ class Board(Gtk.Widget):
         if on:
             self._late = True
         else:
+            self.app.backdrop.pause()
             if covered or not self.get_mapped():
                 self.close_window(animate=False)
                 self.finish()
@@ -383,12 +389,13 @@ class Board(Gtk.Widget):
         free = life.free_memory()
         limit = life.LIMIT if free is None or free > life.SPARE else 0
         cards, open_sheet = list(self.cards.values()), self.window.sheet if self.window is not None else None
-        fixed = sum(c.image.bytes() for c in cards if c.level != AWAY)
+        paper = self.app.backdrop.bytes()
+        fixed = paper + sum(c.image.bytes() for c in cards if c.level != AWAY)
         spare = [(life.FAR, c.image.bytes(), c.forget) for c in cards if c.level == AWAY]
         spare += [(life.BIG, c.sheet.bytes(), c.drop_sheet) for c in cards if c.sheet is not None and c.sheet is not open_sheet]
         for drop in life.overflow(fixed, spare, limit):
             drop()
-        return limit - sum(c.image.bytes() + (c.sheet.bytes() if c.sheet is not None else 0) for c in cards)
+        return limit - paper - sum(c.image.bytes() + (c.sheet.bytes() if c.sheet is not None else 0) for c in cards)
 
     # ------------------------------------------------------------------ a rajzoló felkészítése
     def render(self, draw, w, h, parts=()):

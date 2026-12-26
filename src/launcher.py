@@ -291,7 +291,6 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--keybinds"
     sys.exit(0)
 
 _PERF_T_GI0 = time.perf_counter()
-import cairo  # noqa: E402
 import ctypes  # noqa: E402
 import ctypes.util  # noqa: E402
 
@@ -332,9 +331,12 @@ pth_live_home = _optional_import("live_home")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
+import backdrop as pth_backdrop  # noqa: E402
+import backdrop_sky as pth_backdrop_sky  # noqa: E402
 import design as pth_design  # noqa: E402
 import display as pth_display  # noqa: E402
 pth_brightness = _optional_import("display_brightness")
+import dock_layout as pth_dock_layout  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 pth_fullscreen_edge = _optional_import("fullscreen_edge")
@@ -355,7 +357,6 @@ import running_apps as pth_running_apps  # noqa: E402
 import services_ui as pth_services_ui  # noqa: E402
 import settings_frame as pth_settings_frame  # noqa: E402
 pth_system_theme = _optional_import("system_theme")
-import theme as pth_theme  # noqa: E402
 import tiles as pth_tiles  # noqa: E402
 pth_toast = _optional_import("toast")
 pth_announce_caption = _optional_import("announce_caption")
@@ -450,11 +451,6 @@ HONAPOK = ["január", "február", "március", "április", "május", "június",
            "július", "augusztus", "szeptember", "október", "november", "december"]
 
 # Égbolt színe a nap magassága szerint (fok). Ebből lesz a háttér és a fénysáv.
-SKY = [(-90, "#090e16"), (-12, "#0b121c"), (-6, "#121d2e"), (-2, "#1f3352"),
-       (1, "#4a6380"), (5, "#8396a8"), (12, "#aab7c2"), (30, "#c4cfd8"),
-       (90, "#d3dce3")]
-COIL = "#ff5b1f"     # időzítő: a forró főzőlap színe
-WARN = "#ffcc00"     # táp figyelmeztetés
 
 
 def configured_waybar_height(cfg_path=None, scale=None):
@@ -571,35 +567,6 @@ def sun_elevation(dt):
 def sun_events(day):
     """(napkelte, napnyugta) helyi időben az adott napon, vagy (None, None)."""
     return pth_design.sun_events(day, *_latlon())
-
-
-# ---------------- szín ----------------
-def _rgb(h):
-    h = h.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
-
-
-def _hex(c):
-    return "#" + "".join(f"{round(max(0, min(1, v)) * 255):02x}" for v in c)
-
-
-def mix(a, b, t):
-    a, b = _rgb(a), _rgb(b)
-    return _hex(tuple(x + (y - x) * t for x, y in zip(a, b, strict=True)))
-
-
-def sky_color(elev):
-    for (e0, c0), (e1, c1) in zip(SKY, SKY[1:], strict=False):
-        if elev <= e1:
-            return mix(c0, c1, (elev - e0) / (e1 - e0))
-    return SKY[-1][1]
-
-
-def luminance(h):
-    def ch(v):
-        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
-    r, g, b = (ch(v) for v in _rgb(h))
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
 def now():
@@ -1445,55 +1412,55 @@ passwordentry, entry { font-size: 34px; min-height: 80px; padding: 0 20px; borde
 """
 
 DYN_CSS = """
-window, .page {{ background: {ground}; color: {fg}; }}
+window, .page {{ background: {sheet}; color: {fg}; }}
 label {{ color: {fg}; }}
-passwordentry, entry {{ background: {block}; color: {fg}; border: 2px solid {line}; caret-color: {fg}; }}
+passwordentry, entry {{ background: {plate}; color: {fg}; border: 2px solid {track_off}; caret-color: {fg}; }}
 passwordentry:focus-within, entry:focus-within {{ border-color: {fg}; }}
 .dim, .key, .app-sub, .t-title, .t-unit, .status {{ color: {dim}; }}
-button {{ background: {block}; color: {fg}; }}
+button {{ background: {plate}; color: {fg}; }}
 window:not(.no-anim) button {{ transition: background-color 60ms ease, transform 60ms ease; }}
-button:hover, button:focus, button:focus-visible {{ background: {block}; outline: none; }}
-button:active {{ background: {press}; }}
+button:hover, button:focus, button:focus-visible {{ background: {plate}; outline: none; }}
+button:active {{ background: {plate_press}; }}
 window:not(.no-anim) button:active {{ transform: scale(0.985); }}
-button.on, button.on:hover, button.on:focus, button.on:focus-visible {{ background: {accent}; color: {accent_fg}; }}
-button.on label, button.on .dim {{ color: {accent_fg}; }}
-button.on:active {{ background: {accent_press}; }}
-scale.touch-scale trough {{ background: {line}; }}
-scale.touch-scale highlight {{ background: {accent}; }}
-scale.touch-scale slider {{ background: {accent}; border: 2px solid {ground}; }}
-progressbar.upd-progress trough {{ background: {block}; border: 1px solid {line}; }}
-progressbar.upd-progress progress {{ background: {accent}; }}
-.clean-lock label {{ color: #e8edf2; }}
+button.on, button.on:hover, button.on:focus, button.on:focus-visible {{ background: {on}; color: {on_fg}; }}
+button.on label, button.on .dim {{ color: {on_fg}; }}
+button.on:active {{ background: {on_press}; }}
+scale.touch-scale trough {{ background: {track_off}; }}
+scale.touch-scale highlight {{ background: {on}; }}
+scale.touch-scale slider {{ background: {on}; border: 2px solid {sheet}; }}
+progressbar.upd-progress trough {{ background: {plate}; border: 1px solid {track_off}; }}
+progressbar.upd-progress progress {{ background: {on}; }}
+.clean-lock label {{ color: #f1f4fb; }}
 .stat, .stat:hover, .stat:focus, .stat:focus-visible {{ background: transparent; }}
-.stat:active {{ background: {block}; }}
-.app {{ background: {block}; }}
-.app:active {{ background: {press}; }}
-.app.on, .app.on:hover, .app.on:focus {{ background: {accent}; color: {accent_fg}; }}
-.app.on label, .app.on .app-sub {{ color: {accent_fg}; }}
+.stat:active {{ background: {plate}; }}
+.app {{ background: {plate}; }}
+.app:active {{ background: {plate_press}; }}
+.app.on, .app.on:hover, .app.on:focus {{ background: {on}; color: {on_fg}; }}
+.app.on label, .app.on .app-sub {{ color: {on_fg}; }}
 @keyframes tile-pulse {{
-  0% {{ background-color: {block}; }}
-  50% {{ background-color: {accent}; }}
-  100% {{ background-color: {block}; }}
+  0% {{ background-color: {plate}; }}
+  50% {{ background-color: {on}; }}
+  100% {{ background-color: {plate}; }}
 }}
-.app.launching, .app.launching:hover, .app.launching:focus {{ background: {accent}; color: {accent_fg}; }}
-.app.launching label, .app.launching .app-sub {{ color: {accent_fg}; }}
+.app.launching, .app.launching:hover, .app.launching:focus {{ background: {on}; color: {on_fg}; }}
+.app.launching label, .app.launching .app-sub {{ color: {on_fg}; }}
 window:not(.no-anim) .app.launching {{ animation: tile-pulse 1.1s ease-in-out infinite; }}
 window:not(.no-anim) .app.launching label, window:not(.no-anim) .app.launching .app-sub {{ color: {fg}; }}
 .app.launch-err, .app.launch-err:hover, .app.launch-err:focus {{ background: {danger}; color: {danger_fg}; }}
 .app.launch-err label, .app.launch-err .app-sub {{ color: {danger_fg}; }}
-.tile-row {{ background: {block}; }}
-.tile-row button:not(.danger):not(.on) {{ background: {press}; }}
-.rule {{ background: {line}; min-height: 2px; min-width: 2px; }}
+.tile-row {{ background: {plate}; }}
+.tile-row button:not(.danger):not(.on) {{ background: {plate_press}; }}
+.rule {{ background: {track_off}; min-height: 2px; min-width: 2px; }}
 .warn {{ background: {warn}; }}
-.warn label {{ color: #111111; }}
-.vnc-live, .vnc-live:hover, .vnc-live:focus {{ background: {accent}; color: {accent_fg}; }}
-.vnc-live label, .vnc-live .key {{ color: {accent_fg}; }}
+.warn label {{ color: {warn_fg}; }}
+.vnc-live, .vnc-live:hover, .vnc-live:focus {{ background: {on}; color: {on_fg}; }}
+.vnc-live label, .vnc-live .key {{ color: {on_fg}; }}
 .t-run, .t-run label {{ color: {coil}; }}
 .t-btn.go {{ background: {coil}; color: #111111; }}
 .danger, .danger:hover, .danger:focus {{ background: {danger}; color: {danger_fg}; }}
 .danger label {{ color: {danger_fg}; }}
 .upd-dot-linux {{ background: {dot_linux}; }}
-.upd-dot-app {{ background: {dot_app}; }}
+.upd-dot-app {{ background: {mark}; }}
 window.alarm, window.alarm .page {{ background: {coil}; }}
 window.alarm label {{ color: #111111; }}
 window.alarm button {{ background: #111111; color: {coil}; }}
@@ -1525,7 +1492,6 @@ class Launcher(Gtk.Application):
         self.android = "?"
         self.dock_fallback_icons = []
         self.ask_modal = None
-        self.all_tile_icon = None
         self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
         self.timer_end = None      # datetime, ha fut
         self.timer_len = 0         # perc
@@ -1552,7 +1518,6 @@ class Launcher(Gtk.Application):
         self._last_power_poll = 0.0
         self._last_vnc_poll = 0.0
         self._wp_key = None
-        self._wp_gen = 0
         self._wp_resize_src = 0
         self._wx_data = None
         self._wx_coord = None
@@ -1807,6 +1772,7 @@ class Launcher(Gtk.Application):
         _t_build0 = time.perf_counter()
         self.tiles_mgr = pth_tiles.TilesManager(self, sys.modules[__name__])
         _t_home0 = time.perf_counter()
+        self.backdrop = pth_backdrop.Backdrop(self, sys.modules[__name__])
         self.stack.add_named(self._build_home(), "home")
         _t_home_ms = (time.perf_counter() - _t_home0) * 1000.0
         # Az apps_page közvetlenül a root_overlay-ben ül (dummy horgony a stackben),
@@ -1897,8 +1863,7 @@ class Launcher(Gtk.Application):
         self.quick_settings = None
         if pth_quick_settings is not None:
             try:
-                self.quick_settings = pth_quick_settings.QuickSettingsPanel(
-                    self, getattr(self, "wallpaper_view", None))
+                self.quick_settings = pth_quick_settings.QuickSettingsPanel(self)
             except Exception:
                 log_exception(*sys.exc_info())
                 self.quick_settings = None
@@ -2195,8 +2160,8 @@ class Launcher(Gtk.Application):
                 if cur is not None:
                     ok, r = cur.compute_bounds(self.win)
                     print(f"BOUNDS page x={r.get_x():.0f} w={r.get_width():.0f}", flush=True)
-                if cur is self.home_page and getattr(self, "dock_card", None) is not None:
-                    ok_d, dr = self.dock_card.widget.compute_bounds(self.win)
+                if cur is self.home_page and getattr(self, "dock_wrap", None) is not None:
+                    ok_d, dr = self.dock_wrap.compute_bounds(self.win)
                     if ok_d:
                         print(f"BOUNDS dock x={dr.get_x():.0f} y={dr.get_y():.0f} "
                               f"w={dr.get_width():.0f} h={dr.get_height():.0f}", flush=True)
@@ -2248,9 +2213,8 @@ class Launcher(Gtk.Application):
         return SETTINGS
 
     def apply_design_css(self):
-        """A dizájnrendszer CSS-e (induláskor és kiemelőszín-váltáskor)."""
-        preset = (SETTINGS.get("display") or {}).get("accent")
-        self._css_load(self.ds_css, pth_design.build_css(UI_SCALE, preset))
+        """A dizájnrendszer CSS-e (induláskor)."""
+        self._css_load(self.ds_css, pth_design.build_css(UI_SCALE))
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.paint_icons()
         if getattr(self, "vol_popover", None) is not None:
@@ -2263,30 +2227,30 @@ class Launcher(Gtk.Application):
             self.home_panel.set_theme(self.current_ds_theme())
         if getattr(self, "toast", None) is not None:
             self.toast._paint_colors()
-        self._sync_waybar_style(self.current_ds_theme(), preset)
+        self._sync_waybar_style(self.current_ds_theme())
 
-    def _sync_waybar_style(self, ds_theme, preset=None):
+    def _sync_waybar_style(self, ds_theme):
         """Frissíti a waybar konfigot, CSS-t és ikonokat, és újratölti a sávot."""
         align = self.current_nav_align()
         bar_close = pth_design.bar_close_on(SETTINGS)
         ha = pth_settings.has_ha_token()
         if getattr(self, "_wb_style_init", False):
-            key = (ds_theme, preset, align, bar_close, ha)
+            key = (ds_theme, align, bar_close, ha)
             if key == getattr(self, "_wb_style_key", None):
                 return
             self._wb_style_key = key
 
             def _sync_wb():
                 pth_display.sync_waybar_theme(
-                    ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
+                    ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
             threading.Thread(target=_sync_wb, daemon=True).start()
         else:
             self._wb_style_init = True
-            self._wb_style_key = (ds_theme, preset, align, bar_close, ha)
+            self._wb_style_key = (ds_theme, align, bar_close, ha)
             pth_display.sync_waybar_theme(
-                ds_theme, preset, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
+                ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
             self._schedule_layout_check("waybar_sync_init", 350)
 
     def current_nav_align(self):
@@ -2295,8 +2259,7 @@ class Launcher(Gtk.Application):
 
     def apply_nav_align(self):
         """A sáv beállításainak azonnali érvényesítése (gombok helye, bezáró X; waybar + Appváltó)."""
-        preset = (SETTINGS.get("display") or {}).get("accent")
-        self._sync_waybar_style(self.current_ds_theme(), preset)
+        self._sync_waybar_style(self.current_ds_theme())
         if getattr(self, "app_switcher", None) is not None:
             self.app_switcher.apply_nav_align(self.current_nav_align())
         if getattr(self, "quick_settings", None) is not None:
@@ -2339,11 +2302,9 @@ class Launcher(Gtk.Application):
                 bars = pth_netops.signal_bars(sig)
                 ic_map = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3", 4: "halozat"}
                 self.st_wifi_icon.set_name(ic_map.get(bars, "halozat"))
-            pth_ds.set_class(self.st_wifi_btn, "is-accent", connected)
+            pth_ds.set_class(self.st_wifi_btn, "is-on", connected)
             pth_ds.set_class(self.st_wifi_btn, "is-dim", not connected)
-            pal = pth_design.palette(self.current_ds_theme(),
-                                     (SETTINGS.get("display") or {}).get("accent"))
-            self.st_wifi_icon.set_color(pal["accent_fg"] if connected else "#f8fafb")
+            self._paint_pills()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.wifi_ssid = self.wifi_state[0]
             self.quick_settings.wifi_signal = self.wifi_state[1]
@@ -2379,48 +2340,15 @@ class Launcher(Gtk.Application):
         except ValueError:
             return 1280, 720
 
-    def apply_wallpaper(self, force=False):
-        if not hasattr(self, "wallpaper_view"):
-            return
+    def apply_wallpaper(self):
+        """A háttér a beállítás, a téma és a Kezdőlap mérete szerint; ha egyik se változott, nincs dolga."""
         spec = os.environ.get("PTH_DEMO_WALLPAPER") or (SETTINGS.get("display") or {}).get("wallpaper")
-        w, h = self._home_size()
-        theme = self.current_ds_theme()
-        key = (pth_wallpaper.resolve_spec(spec)[0], w, h, theme)
-        if not force and key == self._wp_key:
-            return
-        self._wp_key = key
-        self._wp_gen += 1
-        gen = self._wp_gen
-        sharp_p, blur_p, ready = pth_wallpaper.cache_paths(spec, w, h, theme=theme)
-        if ready:
-            try:
-                s = cairo.ImageSurface.create_from_png(sharp_p)
-                b = cairo.ImageSurface.create_from_png(blur_p)
-                self.wallpaper_view.set_surfaces(s, b, theme)
-                if getattr(self, "apps_page", None) is not None:
-                    self.apps_page.set_surfaces(s, b, theme)
-                if getattr(self, "ask_wp", None) is not None:
-                    self.ask_wp.set_surfaces(s, b, theme)
-                return
-            except Exception:  # noqa: S110  # sérült PNG-cache esetén a háttérszál újragenerálja
-                pass
-
-        def work():
-            try:
-                s, b = pth_wallpaper.load_cairo_surfaces(spec, w, h, theme=theme)
-            except Exception:
-                return
-            def apply_it():
-                if self._wp_gen == gen:
-                    self.wallpaper_view.set_surfaces(s, b, theme)
-                    if getattr(self, "apps_page", None) is not None:
-                        self.apps_page.set_surfaces(s, b, theme)
-                    if getattr(self, "ask_wp", None) is not None:
-                        self.ask_wp.set_surfaces(s, b, theme)
-                return False
-            GLib.idle_add(apply_it)
-
-        threading.Thread(target=work, daemon=True).start()
+        size, theme, k = self._home_size(), self.current_ds_theme(), pth_design.dp_factor(UI_SCALE)
+        key = (pth_wallpaper.resolve_spec(spec)[0], size, theme)
+        if key != self._wp_key:
+            self._wp_key = key
+            row = pth_dock_layout.row(1, size[0] / k, self.home_tight).height
+            self.backdrop.use(spec, size, pth_backdrop_sky.horizon(size[1] / k, row), theme)
 
     def _on_home_resize(self, *_):
         if self._wp_resize_src:
@@ -2434,10 +2362,6 @@ class Launcher(Gtk.Application):
 
     def _recolor(self):
         n = now()
-        mode = self.theme_mode()
-        elev = sun_elevation(n)
-        # Régi oldalak (pl. Összes app) továbbra is a palettából élnek
-        ground = sky_color(elev) if mode == "auto" else pth_design.FIXED_GROUND[mode]
         ds_theme = pth_design.resolve_current_theme(
             SETTINGS, now=n, demo=os.environ.get("PTH_DEMO_THEME")
         )
@@ -2473,26 +2397,17 @@ class Launcher(Gtk.Application):
             self.android_splash.set_theme(ds_theme)
         if getattr(self, "app_exit", None) is not None:
             self.app_exit.set_theme(ds_theme)
-        preset = (SETTINGS.get("display") or {}).get("accent")
-        self._sync_waybar_style(ds_theme, preset)
-        c = pth_theme.build_palette(ground, preset)
-        ds_pal = pth_design.palette(ds_theme, preset)
-        if c != self.colors:
-            self.colors = c
-            self._css_load(self.dyn, DYN_CSS.format(**c))
-        if getattr(self, "all_tile_icon", None) is not None:
-            self.all_tile_icon.set_color(ds_pal["accent_fg"])
+        self._sync_waybar_style(ds_theme)
+        ds_pal = pth_design.palette(ds_theme)
+        if ds_pal != self.colors:
+            self.colors = ds_pal
+            self._css_load(self.dyn, DYN_CSS.format(**ds_pal))
         for ic in getattr(self, "dock_fallback_icons", ()):
-            ic.set_color(ds_pal["glass_fg"])
-        if hasattr(self, "st_wifi_btn") and hasattr(self, "st_wifi_icon"):
-            w_on = self.st_wifi_btn.has_css_class("is-accent")
-            self.st_wifi_icon.set_color(ds_pal["accent_fg"] if w_on else "#f8fafb")
-        if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):
-            bt_on = self.st_bt_btn.has_css_class("is-accent")
-            self.st_bt_icon.set_color(ds_pal["accent_fg"] if bt_on else "#f8fafb")
+            ic.set_color(ds_pal["fg"])
+        self._paint_pills()
         if hasattr(self, "_wx_icons"):
             for ic in self._wx_icons:
-                ic.set_color(ds_pal["glass_fg"])
+                ic.set_color(ds_pal["fg"])
         self.apply_wallpaper()
         if (
             pth_system_theme is not None
@@ -2502,6 +2417,12 @@ class Launcher(Gtk.Application):
             self._last_sys_theme = ds_theme
             pth_system_theme.sync_system_theme_async(ds_theme)
         return True
+
+    def _paint_pills(self):
+        """A felső kerek gombok ikonja: bekapcsolva a meleg fény betűszíne, különben a téma szövegszíne."""
+        pal = pth_design.palette(self.current_ds_theme())
+        for btn, icon in getattr(self, "pills", ()):
+            icon.set_color(pal["on_fg"] if btn.has_css_class("is-on") else pal["fg"])
 
     def apply_animations(self):
         on = bool((SETTINGS.get("display") or {}).get("animations", True))
@@ -2551,7 +2472,7 @@ class Launcher(Gtk.Application):
     def rebuild_home_tiles(self):
         if hasattr(self, "apps_container") and getattr(self, "tiles_mgr", None) is not None:
             self.tiles_mgr.populate_home_grid(self.apps_container)
-            self.apply_running_states()
+            self.apply_running_states(animate=False)
 
     def start_photo_frame(self):
         """A képkeret azonnali indítása (Gyorsbeállítások, „Kipróbálás”)."""
@@ -3716,7 +3637,7 @@ class Launcher(Gtk.Application):
         cur = self.stack.get_visible_child_name()
         if cur == name:
             return
-        self.clear_press_state(self.stack.get_visible_child())
+        self.clear_press_state(self._shown_page())
         if name == "home":
             self.nav_stack.clear()
         if cur == "apps" and getattr(self, "apps_page", None) is not None:
@@ -3810,7 +3731,7 @@ class Launcher(Gtk.Application):
                 cur_impl.dismiss_modal()
         cur = self.stack.get_visible_child_name()
         # oldalváltás: a régi oldalon ne maradjon lenyomott / kiemelt sor (visszalépéskor látszana)
-        self.clear_press_state(self.stack.get_visible_child())
+        self.clear_press_state(self._shown_page())
         if name == "home":
             self.nav_stack.clear()
         elif push and cur and cur != name and cur not in ("clean", "ask", "first_run"):
@@ -3918,6 +3839,12 @@ class Launcher(Gtk.Application):
             self.clear_press_state(r)
         return False
 
+    def _shown_page(self):
+        """A látható oldal tartalma: az Összes app nem a stackben, hanem fölötte ül (apps_swipe.py)."""
+        if self.stack.get_visible_child_name() == "apps" and self.apps_page is not None:
+            return self.apps_page.widget
+        return self.stack.get_visible_child()
+
     def clear_press_state(self, root):
         """Lenyomott / kiemelt állapot törlése a látható részfán (Stacknél csak a látható lap)."""
         n = 0
@@ -3976,14 +3903,14 @@ class Launcher(Gtk.Application):
             return out
 
         def on_count():
-            return sum(1 for b in rows(self.stack.get_visible_child()) if b.has_css_class("on"))
+            return sum(1 for b in rows(self._shown_page()) if b.has_css_class("on"))
 
         steps = []
         if pages == ["tap"]:
             tap = {}
 
             def tap_mark():
-                tap["rows"] = rows(self.stack.get_visible_child())[:2]
+                tap["rows"] = rows(self._shown_page())[:2]
                 for b in tap["rows"]:
                     b.set_state_flags(self._PRESS_FLAGS, False)
                 tap["rel"] = self._press_releases
@@ -4007,7 +3934,7 @@ class Launcher(Gtk.Application):
 
             def after_release():
                 print(f"PRESS page=settings step=release releases={self._press_releases - tap['rel']} "
-                      f"stuck={stuck(self.stack.get_visible_child())}", flush=True)
+                      f"stuck={stuck(self._shown_page())}", flush=True)
                 svc = self.settings_frame.impl("szolgaltatasok")
                 wait_for(lambda: svc.nav.current() == "bemondasok", after_open)
 
@@ -4016,7 +3943,7 @@ class Launcher(Gtk.Application):
                 print(f"PRESS tap page={svc.nav.current()}", flush=True)
                 self.settings_frame.back(animate=False)
                 GLib.timeout_add(800, lambda: (print(
-                    f"PRESS page=settings step=tap stuck={stuck(self.stack.get_visible_child())}",
+                    f"PRESS page=settings step=tap stuck={stuck(self._shown_page())}",
                     flush=True), print("PRESS done", flush=True), False)[2])
 
             self.show("settings")
@@ -4028,7 +3955,7 @@ class Launcher(Gtk.Application):
             st = {}
 
             def mark(p=p, st=st):
-                rs = rows(self.stack.get_visible_child())[:2]
+                rs = rows(self._shown_page())[:2]
                 st["rows"] = rs
                 for b in rs:
                     b.set_state_flags(self._PRESS_FLAGS, False)
@@ -4036,7 +3963,7 @@ class Launcher(Gtk.Application):
                 return len(rs)
 
             def report(step, p=p, st=st):
-                n = stuck(self.stack.get_visible_child())
+                n = stuck(self._shown_page())
                 print(f"PRESS page={p} step={step} rows={len(st.get('rows', []))} stuck={n} "
                       f"on={on_count()}/{st.get('on')} visible={self.stack.get_visible_child_name()}",
                       flush=True)
@@ -4493,8 +4420,7 @@ class Launcher(Gtk.Application):
         if tight:
             ov.add_css_class("is-tight")
         GLib.timeout_add(450, lambda: (ov.remove_css_class("ds-home-intro"), False)[1])
-        self.wallpaper_view = pth_ds.WallpaperView()
-        ov.set_child(self.wallpaper_view.widget)
+        ov.set_child(self.backdrop.paper())
         board = self.home_board = self._build_board()
         if board is not None:
             ov.add_overlay(board.dim)
@@ -4522,15 +4448,9 @@ class Launcher(Gtk.Application):
         mid.add_overlay(tm_card)
         root.append(mid)
 
-        dock_pad = dp(10 if tight else S["home_bar_pad_x"])
-        dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER, hexpand=False, vexpand=False,
-                            margin_start=dock_pad, margin_end=dock_pad,
-                            margin_bottom=dp(8 if tight else 10))
-        self.dock_wrap = dock_wrap
-        self.dock_card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-dock"])
-        self.apps_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        self.dock_card.body.append(self.apps_container)
-        dock_wrap.append(self.dock_card.widget)
+        dock_wrap = self.dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER)
+        self.apps_container = Gtk.Box()
+        dock_wrap.append(self.apps_container)
         self.dock_buttons = []
         self._toplevels = []
         self._android_active_pkg = None
@@ -4539,7 +4459,7 @@ class Launcher(Gtk.Application):
         if board is not None:
             ov.add_overlay(pth_widget_tray.Tray(board, dock_wrap).widget)
             ov.add_overlay(board.note)
-        self.vol_popover = pth_volume_popover.VolumePopover(self, self.wallpaper_view, self.st_vol_btn)
+        self.vol_popover = pth_volume_popover.VolumePopover(self, self.st_vol_btn)
         ov.add_overlay(self.vol_popover.backdrop)
         return ov
 
@@ -4564,12 +4484,13 @@ class Launcher(Gtk.Application):
         S = pth_design.SIZE
         bar = Gtk.Box(spacing=dp(8), css_classes=["ds-home-bar"])
         icon_dp = S["home_top_icon"]
+        self.pills = []
 
         def pill_icon(icon_name, cb):
             b = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
                            valign=Gtk.Align.CENTER)
             ic = pth_ds.Icon(icon_name, size_dp=icon_dp)
-            ic.set_color("#f8fafb")
+            self.pills.append((b, ic))
             b.set_child(ic.widget)
             b.connect("clicked", lambda *_: cb())
             bar.append(b)
@@ -4586,7 +4507,7 @@ class Launcher(Gtk.Application):
         self.st_vol_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
                                      valign=Gtk.Align.CENTER)
         self.st_vol_icon = pth_ds.Icon("hang", size_dp=icon_dp)
-        self.st_vol_icon.set_color("#f8fafb")
+        self.pills.append((self.st_vol_btn, self.st_vol_icon))
         self.st_vol_btn.set_child(self.st_vol_icon.widget)
         vol_lp = Gtk.GestureLongPress()
         vol_lp.connect("pressed", self._on_vol_long_press)
@@ -4601,7 +4522,7 @@ class Launcher(Gtk.Application):
 
         bar.append(Gtk.Box(hexpand=True))
 
-        self.st_android_init_btn = Gtk.Button(css_classes=["ds-home-pill", "is-accent"],
+        self.st_android_init_btn = Gtk.Button(css_classes=["ds-home-pill", "is-on"],
                                               valign=Gtk.Align.CENTER)
         self.st_android_init = pth_ds.label("Android készül…", xalign=0.5, ellipsize=False)
         self.st_android_init_btn.set_child(self.st_android_init)
@@ -4612,7 +4533,7 @@ class Launcher(Gtk.Application):
         if pth_android.is_initializing() or pth_android.is_deleting():
             self._ensure_android_init_poll(True)
 
-        self.st_vnc_btn = Gtk.Button(css_classes=["ds-home-pill", "is-accent"],
+        self.st_vnc_btn = Gtk.Button(css_classes=["ds-home-pill", "is-on"],
                                      valign=Gtk.Align.CENTER)
         self.st_vnc = pth_ds.label("VNC aktív", xalign=0.5, ellipsize=False)
         self.st_vnc_btn.set_child(self.st_vnc)
@@ -4632,7 +4553,7 @@ class Launcher(Gtk.Application):
                                           valign=Gtk.Align.CENTER)
         st_ov = Gtk.Overlay()
         st_ic = pth_ds.Icon("beallitasok", size_dp=icon_dp)
-        st_ic.set_color("#f8fafb")
+        self.pills.append((self.st_settings_btn, st_ic))
         st_ov.set_child(st_ic.widget)
         st_dots = Gtk.Box(spacing=dp(3), halign=Gtk.Align.END, valign=Gtk.Align.START,
                           margin_top=dp(6), margin_end=dp(6), can_target=False)
@@ -4653,19 +4574,20 @@ class Launcher(Gtk.Application):
         self.power_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
                                     valign=Gtk.Align.CENTER)
         pwr_ic = pth_ds.Icon("power", size_dp=icon_dp)
-        pwr_ic.set_color("#f8fafb")
+        self.pills.append((self.power_btn, pwr_ic))
         self.power_btn.set_child(pwr_ic.widget)
         self.power_btn.connect("clicked", lambda *_: (
             pth_event_log.log_event("ui", "tap", "launcher", btn="power", screen="home"),
             self.power_menu.toggle(),
         ))
         bar.append(self.power_btn)
+        self._paint_pills()
         return bar
 
     # ---------- időjárás ----------
     def _build_weather_card(self):
         dp = pth_ds.dp
-        card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-card"])
+        card = pth_ds.GlassCard(css=["ds-glass-card"])
         self.wx_card = card
         self._wx_icons = []
         body = card.body
@@ -4801,8 +4723,7 @@ class Launcher(Gtk.Application):
         if wx is None:
             self.wx_card.widget.set_visible(False)
             return
-        pal = pth_design.palette(self.current_ds_theme(),
-                                 (SETTINGS.get("display") or {}).get("accent"))
+        pal = pth_design.palette(self.current_ds_theme())
         cur = wx["current"]
         _lat, _lon, loc_name = self._wx_coords()
 
@@ -4815,7 +4736,7 @@ class Launcher(Gtk.Application):
         self.wx_sun_lbl.set_label(f"↑ {sr}   {ss} ↓" if (sr and ss) else "")
 
         self.wx_cur_icon.set_name(cur["icon"])
-        self.wx_cur_icon.set_color(pal["glass_fg"])
+        self.wx_cur_icon.set_color(pal["fg"])
         self.wx_cur_temp.set_label(f"{cur['temp']}°")
         self.wx_cur_desc.set_label(cur["label"])
         hi, lo = wx.get("today_hi"), wx.get("today_lo")
@@ -4831,7 +4752,7 @@ class Launcher(Gtk.Application):
             col.append(pth_ds.label(pt["time"], ("ds-wx-hr-time", "ds-dim"),
                                     xalign=0.5, ellipsize=False))
             ic = pth_ds.Icon(pt["icon"], size_dp=20)
-            ic.set_color(pal["glass_fg"])
+            ic.set_color(pal["fg"])
             ic.widget.set_halign(Gtk.Align.CENTER)
             self._wx_icons.append(ic)
             col.append(ic.widget)
@@ -4846,7 +4767,7 @@ class Launcher(Gtk.Application):
             col.append(pth_ds.label(d["name"], ("ds-wx-day-name",), xalign=0.5, ellipsize=False))
             row = Gtk.Box(spacing=dp(4), halign=Gtk.Align.CENTER)
             ic = pth_ds.Icon(d["icon"], size_dp=18)
-            ic.set_color(pal["glass_fg"])
+            ic.set_color(pal["fg"])
             self._wx_icons.append(ic)
             row.append(ic.widget)
             row.append(pth_ds.label(f"{d['hi']}° / {d['lo']}°",
@@ -4859,7 +4780,7 @@ class Launcher(Gtk.Application):
     # ---------- időzítő ----------
     def _build_timer(self):
         dp = pth_ds.dp
-        card = pth_ds.GlassCard(self.wallpaper_view, css=["ds-glass-card"])
+        card = pth_ds.GlassCard(css=["ds-glass-card"])
         self.timer_card = card
         self.tstack = Gtk.Stack(hexpand=True, valign=Gtk.Align.CENTER,
                                 hhomogeneous=True, vhomogeneous=False,
@@ -5033,16 +4954,10 @@ class Launcher(Gtk.Application):
             return False
         if self.win.has_css_class("alarm"):
             self.win.remove_css_class("alarm")
-            if hasattr(self, "wallpaper_view"):
-                self.wallpaper_view.set_alarm(False)
-            if getattr(self, "apps_page", None) is not None:
-                self.apps_page.set_alarm(False)
+            self.backdrop.set_alarm(False)
         else:
             self.win.add_css_class("alarm")
-            if hasattr(self, "wallpaper_view"):
-                self.wallpaper_view.set_alarm(True)
-            if getattr(self, "apps_page", None) is not None:
-                self.apps_page.set_alarm(True)
+            self.backdrop.set_alarm(True)
         return True
 
     def _alarm_timeout(self):
@@ -5064,10 +4979,7 @@ class Launcher(Gtk.Application):
             p.terminate()
             threading.Thread(target=p.wait, daemon=True).start()
         self.win.remove_css_class("alarm")
-        if hasattr(self, "wallpaper_view"):
-            self.wallpaper_view.set_alarm(False)
-        if getattr(self, "apps_page", None) is not None:
-            self.apps_page.set_alarm(False)
+        self.backdrop.set_alarm(False)
         self.tstack.set_visible_child_name("idle")
         self._sync_timer_card()
 
@@ -5079,6 +4991,7 @@ class Launcher(Gtk.Application):
         self._last_date = f"{HONAPOK[n.month - 1]} {n.day}., {NAPOK[n.weekday()]}"
         if self.home_board is not None:
             self.home_board.tick(n)
+        self.backdrop.tick(n)
         if self.timer_end:
             left = (self.timer_end - n).total_seconds()
             if left <= 0:
@@ -5134,11 +5047,9 @@ class Launcher(Gtk.Application):
                     self.show_toast("Bluetooth bontva", "bluetooth")
             if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):
                 bt_on = bool(names)
-                pth_ds.set_class(self.st_bt_btn, "is-accent", bt_on)
+                pth_ds.set_class(self.st_bt_btn, "is-on", bt_on)
                 pth_ds.set_class(self.st_bt_btn, "is-dim", not bt_on)
-                pal = pth_design.palette(self.current_ds_theme(),
-                                         (SETTINGS.get("display") or {}).get("accent"))
-                self.st_bt_icon.set_color(pal["accent_fg"] if bt_on else "#f8fafb")
+                self._paint_pills()
             if getattr(self, "quick_settings", None) is not None:
                 self.quick_settings.bt_device = names[0] if names else ""
                 if names:
@@ -5156,16 +5067,22 @@ class Launcher(Gtk.Application):
         self._poll_running_apps()
         return True
 
-    def apply_running_states(self):
+    def dock_changed(self):
+        """Az appsoron valami mozgás nélkül lett más: ha épp réteg mutatja a Kezdőlapot, az is kövesse."""
+        if self.home_board is not None:
+            self.home_board.touch(self.dock_wrap)
+
+    def apply_running_states(self, animate=True):
         toplevels = getattr(self, "_toplevels", ())
         apkg = getattr(self, "_android_active_pkg", None)
         demo = pth_running_apps.demo_running_tokens()
+        animate = animate and bool((SETTINGS.get("display") or {}).get("animations", True))
         for b in getattr(self, "dock_buttons", ()):
             on = pth_running_apps.is_tile_running(
                 getattr(b, "_tile_cfg", None), SETTINGS, toplevels,
                 android_active_pkg=apkg, demo_tokens=demo,
             )
-            pth_ds.set_class(b, "is-running", on)
+            b._stand.light(on, animate)
         if getattr(self, "apps_page", None) is not None:
             self.apps_page.update_running_states(
                 toplevels, android_active_pkg=apkg, demo_tokens=demo)
@@ -5452,7 +5369,6 @@ class Launcher(Gtk.Application):
 
     # --- kijelző felbontás-próba oldal ---
     def _build_ask(self):
-        self.ask_wp = pth_ds.WallpaperView(use_blur=True)
         self.ask_modal = pth_ds.Modal(
             width_dp=480,
             embedded=True,
@@ -5473,7 +5389,7 @@ class Launcher(Gtk.Application):
         self.ask_modal.panel.append(note)
 
         ov = Gtk.Overlay(hexpand=True, vexpand=True)
-        ov.set_child(self.ask_wp.widget)
+        ov.set_child(self.backdrop.paper(soft=True))
         ov.add_overlay(self.ask_modal.backdrop)
         self.ask_src = 0
         self.ask_trial = None

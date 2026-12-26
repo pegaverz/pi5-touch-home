@@ -390,8 +390,7 @@ class AppsPage:
             hexpand=True,
             vexpand=True,
         )
-        self.wp_view = pth_ds.WallpaperView(use_blur=True)
-        self.widget.set_child(self.wp_view.widget)
+        self.widget.set_child(self.app.backdrop.paper(soft=True))
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         self.widget.add_overlay(root)
@@ -601,13 +600,6 @@ class AppsPage:
     def set_theme(self, ds_theme):
         for t in ("light", "dark"):
             pth_ds.set_class(self.widget, f"ds-{t}", t == ds_theme)
-
-    def set_surfaces(self, sharp, blur, ds_theme):
-        self.set_theme(ds_theme)
-        self.wp_view.set_surfaces(sharp, blur, ds_theme)
-
-    def set_alarm(self, on):
-        self.wp_view.set_alarm(on)
 
     def _paint_filter_buttons(self):
         for key, btn in self._filter_btns.items():

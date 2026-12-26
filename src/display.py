@@ -371,7 +371,7 @@ def _active_dims(st, cur=None):
 
 
 def resolved_appearance(cfg=None, now=None):
-    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a közös témaforrásból."""
+    """Feloldja az aktuális (theme_name, nav_align) párost a közös témaforrásból."""
     if cfg is None:
         cfg = pth_settings.load() if pth_settings is not None else {}
     demo_t = os.environ.get("PTH_DEMO_THEME")
@@ -382,17 +382,10 @@ def resolved_appearance(cfg=None, now=None):
     else:
         mode = ((cfg.get("display") or {}) if isinstance(cfg, dict) else {}).get("theme")
         tname = mode if mode in ("light", "dark") else "light"
-    disp = (cfg.get("display") or {}) if isinstance(cfg, dict) else {}
-    accent = os.environ.get("PTH_ACCENT") or disp.get("accent")
     demo_align = os.environ.get("PTH_DEMO_NAV_ALIGN")
     align = (demo_align if demo_align in ("left", "center", "right")
              else (pth_design.nav_align_mode(cfg) if pth_design is not None else "left"))
-    return tname, accent, align
-
-
-def _waybar_theme_and_accent(cfg=None, now=None):
-    """Visszafelé kompatibilis név a közös téma-/szín-/elrendezés-feloldásra."""
-    return resolved_appearance(cfg=cfg, now=now)
+    return tname, align
 
 
 def _icon_source_dir():
@@ -402,18 +395,16 @@ def _icon_source_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 
-def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close=None, ha=None):
-    """Legenerálja a téma-, szín- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
+def sync_waybar_style(s, theme_name=None, nav_align=None, bar_close=None, ha=None):
+    """Legenerálja a téma- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
 
     Visszaadja, hogy változott-e bármelyik fájl.
     """
     if pth_design is None:
         return False
-    def_t, def_acc, def_align = _waybar_theme_and_accent()
+    def_t, def_align = resolved_appearance()
     if theme_name not in ("light", "dark"):
         theme_name = def_t
-    if accent is None:
-        accent = def_acc
     if nav_align not in ("left", "center", "right"):
         nav_align = def_align
     if bar_close is None:
@@ -431,7 +422,7 @@ def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close
                                                    ha=ha),
                       ensure_ascii=False, indent=2) + "\n"
     changed |= write(os.path.join(dst, "config.jsonc"), conf)
-    for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name, accent):
+    for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name):
         src_p = os.path.join(src_icons, f"{svg_name}.svg")
         try:
             svg_src = _read_text(src_p)
@@ -439,7 +430,7 @@ def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close
             changed |= write(os.path.join(icons_dst, out_name), rendered)
         except (OSError, ValueError):
             pass
-    css = pth_design.build_waybar_css(s, theme_name, accent, icon_dir=icons_dst, nav_align=nav_align)
+    css = pth_design.build_waybar_css(s, theme_name, icon_dir=icons_dst, nav_align=nav_align)
     changed |= write(os.path.join(dst, "style.css"), css)
     return changed
 
@@ -454,19 +445,16 @@ def labwc_theme_dir():
     return os.path.join(_data_home(), "themes", name, "labwc")
 
 
-def sync_labwc_style(s, theme_name=None, accent=None):
+def sync_labwc_style(s, theme_name=None):
     """Legenerálja a dizájnrendszert követő labwc témát: themerc-override (méretek, színek)
     a konfigurációs mappába, themerc + saját vonalas gombképek a témamappába.
 
     Visszaadja, hogy változott-e bármelyik fájl (akkor labwc --reconfigure kell)."""
     if pth_design is None:
         return False
-    def_t, def_acc, _align = _waybar_theme_and_accent()
     if theme_name not in ("light", "dark"):
-        theme_name = def_t
-    if accent is None:
-        accent = def_acc
-    themerc = pth_design.build_labwc_themerc(s, theme_name, accent)
+        theme_name = resolved_appearance()[0]
+    themerc = pth_design.build_labwc_themerc(s, theme_name)
     changed = write(os.path.join(CFG_DIR, "labwc", "themerc-override"), themerc)
     tdir = labwc_theme_dir()
     os.makedirs(tdir, exist_ok=True)
@@ -482,7 +470,7 @@ def sync_labwc_style(s, theme_name=None, accent=None):
             log(f"labwc gombikon hiányzik: {e}")
             return changed
     try:
-        files = pth_design.wm_button_files(sources, s, theme_name, accent)
+        files = pth_design.wm_button_files(sources, s, theme_name)
     except ValueError as e:
         log(f"labwc gombikon: {e}")
         return changed
@@ -586,13 +574,13 @@ def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
         pth_event_log.log_event("ui", "waybar_reload", "display", pids=reloaded, stopped=len(stopped))
 
 
-def sync_osk(size=None, accent=None):
+def sync_osk(size=None):
     """A képernyő-billentyűzet kiosztása (size: szélesség, magasság, méret) és stílusa.
-    Változáskor a futó billentyűzet újratölti. A témát magától követi, a kiemelőszínt nem."""
+    Változáskor a futó billentyűzet újratölti. A témát magától követi."""
     if pth_osk_layout is None:
         return False
     try:
-        changed = pth_osk_layout.write_style(accent or resolved_appearance()[1])
+        changed = pth_osk_layout.write_style()
         if size is not None:
             changed = pth_osk_layout.generate(*size) or changed
     except (OSError, ValueError) as e:
@@ -604,23 +592,23 @@ def sync_osk(size=None, accent=None):
     return changed
 
 
-def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True, bar_close=None, ha=None):
-    """Téma-, szín- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
+def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, bar_close=None, ha=None):
+    """Téma- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
     st = state()
     cur = current()
     w, _h = _active_dims(st, cur=cur)
     s = ui_scale(w, st["scale_factor"])
     changed = False
-    if sync_waybar_style(s, theme_name=theme_name, accent=accent, nav_align=nav_align, bar_close=bar_close, ha=ha):
+    if sync_waybar_style(s, theme_name=theme_name, nav_align=nav_align, bar_close=bar_close, ha=ha):
         if reload_bar:
             reload_waybar()
         changed = True
-    # Ugyanaz a téma és kiemelőszín az ablakfejlécen (labwc); csak változáskor tölt újra
-    if sync_labwc_style(s, theme_name=theme_name, accent=accent):
+    # Ugyanaz a téma az ablakfejlécen (labwc); csak változáskor tölt újra
+    if sync_labwc_style(s, theme_name=theme_name):
         if reload_bar and not _no_reload():
             reconfigure_labwc()
         changed = True
-    sync_osk(accent=accent)
+    sync_osk()
     return changed
 
 
@@ -643,8 +631,8 @@ def generate(s, factor, width=None, height=None):
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
         if pth_design is not None:
-            tname, accent, align = _waybar_theme_and_accent()
-            sync_waybar_style(s, theme_name=tname, accent=accent, nav_align=align)
+            tname, align = resolved_appearance()
+            sync_waybar_style(s, theme_name=tname, nav_align=align)
             try:
                 wb = json.loads(_read_text(os.path.join(dst, "config.jsonc")))
                 if isinstance(wb.get("height"), int) and wb["height"] > 0:
@@ -676,9 +664,9 @@ def generate(s, factor, width=None, height=None):
     try:
         if pth_design is not None:
             # A dizájnrendszer témája (méretek + színek); a gombképek a témamappába kerülnek
-            tname, accent, _align = _waybar_theme_and_accent()
-            changed |= sync_labwc_style(s, theme_name=tname, accent=accent)
-            theme = pth_design.build_labwc_themerc(s, tname, accent)
+            tname, _align = resolved_appearance()
+            changed |= sync_labwc_style(s, theme_name=tname)
+            theme = pth_design.build_labwc_themerc(s, tname)
         else:
             theme = _read_text(os.path.join(src, "themerc-override"))
 
@@ -989,7 +977,7 @@ def cmd_window_rules():
     stop_foreign_waybars()
     apply_current()
     if pth_system_theme is not None:
-        tname, _acc, _al = resolved_appearance()
+        tname, _al = resolved_appearance()
         pth_system_theme.apply_gtk_theme(tname)
 
 
@@ -1013,7 +1001,7 @@ def cmd_apply():
     if generate(ui_scale(width, factor), factor, width=width, height=height):
         reconfigure_labwc()
     if pth_system_theme is not None:
-        tname, _acc, _al = resolved_appearance()
+        tname, _al = resolved_appearance()
         pth_system_theme.apply_gtk_theme(tname)
     sync_android_density(async_if_stopped=True)
 

@@ -814,8 +814,7 @@ class AppSwitcher:
 
     def _paint_colors(self):
         theme = self.app.current_ds_theme()
-        accent = (self.app.settings_dict().get("display") or {}).get("accent")
-        pal = pth_design.palette(theme, accent)
+        pal = pth_design.palette(theme)
         for ic in self._card_x_icons:
             try:
                 ic.set_color(pal["dim"])
@@ -883,11 +882,8 @@ class AppSwitcher:
             ic_name = "nav_switcher"
         frame = pth_ds.dock_frame_box(px, extra_css=("is-neutral",))
         ic = pth_ds.Icon(ic_name, size_dp=max(18, round(icon_dp * 0.65)))
-        pal = pth_design.palette(
-            self.app.current_ds_theme(),
-            (self.app.settings_dict().get("display") or {}).get("accent"),
-        )
-        ic.set_color(pal["glass_fg"])
+        pal = pth_design.palette(self.app.current_ds_theme())
+        ic.set_color(pal["fg"])
         pth_ds.center_in_frame(frame, ic.widget)
         return frame
 
@@ -1114,8 +1110,7 @@ class AppSwitcher:
         """Széles kártya két párba állított ablaknak (valódi arányú két előnézet, Szétválasztás / Bezárás)."""
         dp = pth_ds.dp
         theme = self.app.current_ds_theme()
-        accent = (self.app.settings_dict().get("display") or {}).get("accent")
-        pal = pth_design.palette(theme, accent)
+        pal = pth_design.palette(theme)
         le = e["left_entry"]
         re_ = e["right_entry"]
         ratio = pth_pairs.valid_ratio(e.get("ratio", 0.5))
@@ -1273,8 +1268,7 @@ class AppSwitcher:
     def _build_card(self, e):
         dp = pth_ds.dp
         theme = self.app.current_ds_theme()
-        accent = (self.app.settings_dict().get("display") or {}).get("accent")
-        pal = pth_design.palette(theme, accent)
+        pal = pth_design.palette(theme)
 
         card = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,

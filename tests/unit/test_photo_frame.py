@@ -314,7 +314,7 @@ class TestPrepare(unittest.TestCase):
         self.assertIsNone(pf.run_prepare(self.path("nincs.jpg"), 64, 36))
 
     def test_builtin_background(self):
-        self.assertEqual(len(pf.run_prepare(pf.pth_wallpaper.DEFAULT_WALLPAPER, 64, 36)), 64 * 36 * 3)
+        self.assertEqual(len(pf.run_prepare(pf.pth_wallpaper.BUILTINS[0]["key"], 64, 36)), 64 * 36 * 3)
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name == "posix", "Unix-foglalat kell")

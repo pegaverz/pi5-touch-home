@@ -46,7 +46,7 @@ if command -v labwc >/dev/null 2>&1 && command -v wlrctl >/dev/null 2>&1 &&
 
         # Takarítási zár 2 mp-re: ne látszódjon toplevelként, és 2 mp múlva magától lépjen ki
         t0=$(date +%s)
-        python3 "$SRC_ROOT/clean_lock.py" --seconds 2 --theme dark --accent sage --ui-scale 0.6667 \
+        python3 "$SRC_ROOT/clean_lock.py" --seconds 2 --theme dark --ui-scale 0.6667 \
             > "$T/qs-clean.log" 2>&1 &
         CP=$!
         sleep 0.7

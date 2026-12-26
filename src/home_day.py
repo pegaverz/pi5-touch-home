@@ -77,7 +77,7 @@ class View(Gtk.Widget):
     def do_snapshot(self, snap):
         dp, d, put = pth_ds.dp, self.day, self.texts.put
         w, h = self.get_width(), self.get_height()
-        fg, dim = home_temps.rgba(d.pal["fg"]), home_temps.rgba(d.pal["hp_dim"])
+        fg, dim = home_temps.rgba(d.pal["fg"]), home_temps.rgba(d.pal["dim"])
         put(snap, self.texts.layout(d.title, 26, 700, w - dp(28) - d.tools_w), dp(28), dp(19), fg)
         big = self.texts.layout(d.big, 84, 700, tight=0.04)
         put(snap, big, dp(26), dp(98) - big.get_pixel_size()[1] / 2, fg)
@@ -119,7 +119,7 @@ class View(Gtk.Widget):
             y = at(d.touch)[1] if row[d.touch] is not None else h
             snap.append_color(ink, home_temps.rect(x - dp(3) / 2, y, dp(3), h - y))
             if row[d.touch] is not None:
-                for r, color in ((12, d.pal["hp_sheet"]), (8, d.pal["fg"])):
+                for r, color in ((12, d.pal["sheet"]), (8, d.pal["fg"])):
                     home_temps.disc(snap, home_temps.rgba(color), x - dp(r), y - dp(r), dp(2 * r), dp(2 * r))
             return
         tops = [max(range(d.first, len(row)), key=lambda i: -1e9 if row[i] is None else row[i]),
@@ -318,5 +318,5 @@ class Day(home_detail.Card):
         if self.d is not None:
             return home_detail.tile_color(self.d, self.pal)
         self.tile = self.owner.pin_rect(self.eid) or self.tile       # a felirat közben odébb mehetett
-        self._last_color = self.owner.temps.color_at(self.eid) or self._last_color or home_temps.rgba(self.pal["hp_sheet"])
+        self._last_color = self.owner.temps.color_at(self.eid) or self._last_color or home_temps.rgba(self.pal["sheet"])
         return self._last_color

@@ -2,6 +2,12 @@
 
 ## v0.7.0 – tervezett
 
+### Új kinézet
+- **Egy világ az órával:** a Kezdőlap, az alsó sáv, az ablakok fejléce, a panelek, a Beállítások és a billentyűzet ugyanazokat a mély, éjkék színeket kapta, nappal világoskéket.
+- **Ami be van kapcsolva, meleg fénnyel ég:** gomb, kapcsoló, csúszka, csempe, kijelölés. Nappal sötét perem is mutatja. A figyelmeztetés citromsárga lett, hogy ne lehessen összekeverni vele. A külön kiemelőszín-választó emiatt megszűnt.
+- **Égbolt háttér:** az óra ege és dombjai az egész Kezdőlapon. Napkeltekor kivilágosodik, este vörösödik, éjjel csillagos, mindig a valódi napállás szerint. Ez az új alapértelmezett; a többi beépített és a saját képed megmarad a *Megjelenés* lapon.
+- **Appok a dombon:** az alsó doboz eltűnt, az ikonok nagyobbak, és a tájon állnak. A futó app alatt meleg fény dereng. Saját képnél a kép alja lágyan sötétedik, így a nevek szinte fehér fotón is olvashatók.
+
 ### Kezdőlap
 - **Widgetek a Kezdőlapon:** a nagy óra, az időjárás és az időzítő helyén mostantól egy 8 × 4 kockás rács van, amelyet te rendezel be. Az első widget az óra, a többi sorban követi.
 - **Óra:** az idő és a dátum egy tájon áll: a szám a dombokon, fölötte szabad az ég. A nap a valódi helyén jár, reggel a dombok mögül jön fel, este vörösen lemegy, éjjel csillagok vannak. A hold alakja a valódi holdfázis, a déli féltekén tükrözve. A nap és a hold sosem kerül a szám vagy a dátum mögé, akármekkora az óra: 2 × 1 kockától a teljes rácsig bármilyen lehet.

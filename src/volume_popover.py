@@ -207,9 +207,8 @@ class AsyncWpctlRunner:
 class VolumePopover:
     """Kezdőlapi hangerő gyorspanel a felső sáv hangszóró-ikonja alatt."""
 
-    def __init__(self, launcher, wallpaper_view, anchor_btn):
+    def __init__(self, launcher, anchor_btn):
         self.app = launcher
-        self._wp = wallpaper_view
         self.anchor = anchor_btn
         self.visible = False
         self._dragging = False
@@ -256,7 +255,7 @@ class VolumePopover:
             hexpand=False,
             vexpand=False,
         )
-        self.card = pth_ds.GlassCard(self._wp, css=["ds-vol-card"], spacing=dp(12))
+        self.card = pth_ds.GlassCard(css=["ds-vol-card"], spacing=dp(12))
         self.card_wrap.append(self.card.widget)
         self.backdrop.append(self.card_wrap)
 
@@ -303,14 +302,10 @@ class VolumePopover:
         self._paint_colors()
 
     def _paint_colors(self):
-        pal = pth_design.palette(
-            self.app.current_ds_theme(),
-            (self.app.settings_dict().get("display") or {}).get("accent")
-            if hasattr(self.app, "settings_dict") else None,
-        )
-        self.head_icon.set_color(pal["glass_fg"])
+        pal = pth_design.palette(self.app.current_ds_theme())
+        self.head_icon.set_color(pal["fg"])
         muted = bool(getattr(self.app, "muted", False))
-        self.mute_icon.set_color(pal["danger_fg"] if muted else pal["glass_fg"])
+        self.mute_icon.set_color(pal["danger_fg"] if muted else pal["fg"])
 
     def set_theme(self, ds_theme):
         for t in ("light", "dark"):
@@ -360,7 +355,6 @@ class VolumePopover:
         self.card_wrap.remove_css_class("is-open")
         self.backdrop.set_visible(True)
         self.card_wrap.add_css_class("is-open")
-        self.card.queue_draw()
         self._reset_idle()
 
     def close(self, immediate=False):

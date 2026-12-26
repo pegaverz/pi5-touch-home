@@ -125,7 +125,7 @@ class HomeAssistantPages:
         self._busy = False
         self._watching = False
         self._has_token = False
-        self.colors = ("#888888", "#888888")
+        self.colors = design.icon_colors("dark")
         self._items, self._order, self._bound = {}, [], set()
         self.row = ds.nav_row("Home Assistant", "A lakás eszközei, közvetlen kapcsolattal",
                               value="…", on_tap=lambda: self.f.push("ha"))
@@ -445,7 +445,7 @@ class HomeAssistantPages:
                     **it, "favorite": it["key"] in fav, "first": i == 0, "last": i == len(rows) - 1,
                     "sub": f"{kind}, {it['room']}" if rest else kind}
         self._items = items
-        self.colors = design.icon_colors(self.f.theme, self.f._accent_setting())
+        self.colors = design.icon_colors(self.f.theme)
         if order != self._order:
             self._splice(order)
         for row in list(self._bound):

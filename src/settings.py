@@ -61,7 +61,6 @@ def has_gnome_desktop():
     return bool(shutil.which("gnome-session"))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
-ACCENT_KEYS = ("sage", "slate_blue", "teal")       # theme.ACCENT_PRESETS kulcsai
 NAV_ALIGNS = ("left", "center", "right")           # alsó navigációs gombok helye
 DEFAULT_NAV_ALIGN = "left"
 
@@ -173,7 +172,7 @@ def defaults(fw_path=None):
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
             "nav_align": DEFAULT_NAV_ALIGN,
             "bar_close": False,       # az appot bezáró X az alsó sávon
-            "wallpaper": "builtin:konyha_hajnali",
+            "wallpaper": "builtin:egbolt",
             "brightness": 100,
         },
         "photo_frame": dict(PHOTO_FRAME_DEFAULTS),
@@ -277,8 +276,6 @@ def _merge(base, data):
             out["display"]["animations"] = disp["animations"]
         if disp.get("theme") in THEME_MODES:
             out["display"]["theme"] = disp["theme"]
-        if disp.get("accent") in ACCENT_KEYS:
-            out["display"]["accent"] = disp["accent"]
         if disp.get("nav_align") in NAV_ALIGNS:
             out["display"]["nav_align"] = disp["nav_align"]
         if isinstance(disp.get("bar_close"), bool):
@@ -288,7 +285,9 @@ def _merge(base, data):
         wp = disp.get("wallpaper")
         if isinstance(wp, str):
             wp = wp.strip()
-            if (wp.startswith("builtin:") and len(wp) > 8
+            if wp == "builtin:konyha_hajnali":       # a 42. körig ez volt az alap: aki nem választott mást, az Égboltot kapja
+                pass
+            elif (wp.startswith("builtin:") and len(wp) > 8
                     and "/" not in wp and "\\" not in wp and ".." not in wp):
                 out["display"]["wallpaper"] = wp
             elif (wp.startswith("picture:") and len(wp) > 8

@@ -40,7 +40,7 @@ class TestSwitcherCardsAreFreed(unittest.TestCase):
 
     def test_open_and_close_do_not_scale_text(self):
         """A GTK videokártyás rajzolója minden új nagyításhoz külön betűkészlet-másolatot tart meg."""
-        css = design.build_css(1.0, None)
+        css = design.build_css(1.0)
         for name in ("ds-switcher-in", "ds-switcher-out"):
             m = re.search(r"@keyframes " + name + r" \{(.*?\})\s*\}", css, re.S)
             self.assertIsNotNone(m, name)

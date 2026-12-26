@@ -440,7 +440,7 @@ class Card(unittest.TestCase):
 
 class Outage(Case):
     """A nyitott részletablak, ha közben kiesik a Home Assistant; a GTK helyén ál-elemek állnak."""
-    PAL = {"hp_on": "bekapcsolt", "hp_warn": "figyelem", "hp_tile": "alap"}
+    PAL = {"on": "bekapcsolt", "warn": "figyelem", "plate": "alap"}
 
     def setUp(self):
         super().setUp()

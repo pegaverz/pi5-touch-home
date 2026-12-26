@@ -439,17 +439,19 @@ class Thermo(Gtk.Widget):
 
     def _draw_bar(self, snap, w, h, top):
         dp, pal = pth_ds.dp, self.pal
-        snap.append_color(rgba(pal["hp_rail"]), rect(0, top, w, h - top))
+        snap.append_color(rgba(pal["sheet"]), rect(0, top, w, h - top))
         if not self.has_day():                        # még tölt
             snap.push_opacity(0.35)
         size, icon = _dp("ht_play"), dp(24)
         x, y = dp(14), top + (h - top - size) / 2
-        disc(snap, rgba(pal["hp_on"]), x, y, size, size)
-        tex = pth_ds.icon_texture("media_pause" if self.playing else "media_play", pal["hp_on_fg"], icon)
+        rim = dp(1)                                  # világosban a sötét perem mutatja (sötétben a két szín egyforma)
+        disc(snap, rgba(pal["mark"]), x, y, size, size)
+        disc(snap, rgba(pal["on"]), x + rim, y + rim, size - 2 * rim, size - 2 * rim)
+        tex = pth_ds.icon_texture("media_pause" if self.playing else "media_play", pal["on_fg"], icon)
         if tex is not None:
             snap.append_texture(tex, rect(round(x + (size - icon) / 2), round(y + (size - icon) / 2), icon, icon))
         left, wide = self._track()
-        disc(snap, rgba(pal["hp_dim"], 0.35), left, top + dp(24), wide, dp(6))
+        disc(snap, rgba(pal["dim"], 0.35), left, top + dp(24), wide, dp(6))
         if self.has_day():
             h, n, free = self.data["history"], temps.SLOTS - self.first, 0.0
             start = h.time(self.first)
@@ -458,7 +460,7 @@ class Thermo(Gtk.Widget):
                 at, half = left + wide * (t - start) / (h.end - start), lay.get_pixel_size()[0] / 2
                 if at - half >= free:                 # óraátállításkor egy óra kétszer is sorra kerül
                     free = at + half + dp(6)
-                    self.texts.put(snap, lay, at, top + dp(46), rgba(pal["hp_dim"]), 0.5)
+                    self.texts.put(snap, lay, at, top + dp(46), rgba(pal["dim"]), 0.5)
             knob = dp(30)
             disc(snap, rgba(pal["fg"]), left + wide * (self.x - self.first) / n - knob / 2, top + dp(12), knob, knob)
         else:

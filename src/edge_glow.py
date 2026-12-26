@@ -20,8 +20,8 @@ import threading
 import time
 
 import bar_touch as pth_bar_touch
+import design as pth_design
 import settings as pth_settings
-import theme as pth_theme
 import toplevels as pth_toplevels
 
 GESTURE_DEG = 23.0      # a lisgd tűrése; a sáv, az út és az idő határa a bar_touch.py-ban
@@ -32,8 +32,7 @@ WEAKEN_S = 0.15
 VANISH_S = 0.18         # érvényes húzás után
 RETRACT_S = 0.22        # érvénytelen húzás után
 GRAY_ALPHA = 0.55
-STRIP_COLOR = "#d8fff0"
-GRAY, GRAY_STRIP = "#9aa6ae", "#e3e8eb"
+COLORS = {"go": (pth_design.palette("dark")["on"], "#fff4dd"), "idle": (pth_design.palette("dark")["dim"], "#e6ebf5")}   # (fény, csík)
 
 H_DRAG_FRESH_S = 0.8    # mint a ds.H_DRAG_HOLD_S
 H_DRAG_EVERY_S = 0.2
@@ -90,7 +89,7 @@ def clean_locked():
 def light_kind(nav, windows, osk_open=False, blocked=False):
     """"go": a húzás csinál valamit, "idle": biztosan nem, None: ne legyen fény. A nav.go_back sorrendje.
 
-    `windows`: az ablaklista, None: nem tudni (akkor zöld); `blocked`: képkeret vagy takarítási zár."""
+    `windows`: az ablaklista, None: nem tudni (akkor meleg fény); `blocked`: képkeret vagy takarítási zár."""
     if blocked or nav.get("page") == "clean":
         return None
     if osk_open or nav.get("qs_open") or nav.get("panel_open") or nav.get("switcher_open") or windows is None:
@@ -468,8 +467,7 @@ class EdgeGlow:
         if kind is None:
             return
         disp = pth_settings.load().get("display") or {}
-        accent = pth_theme.accent_colors(False, disp.get("accent"))[0]
-        self.layer.set_colors({"go": (accent, STRIP_COLOR), "idle": (GRAY, GRAY_STRIP)})
+        self.layer.set_colors(COLORS)
         self.light = Light(swipe, gray=kind == "idle", animate=bool(disp.get("animations", True)))
 
     def _tick(self):

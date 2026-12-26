@@ -452,7 +452,7 @@ def place_single_half(side=None):
 
 
 class Splitter:
-    def __init__(self, Gtk, GLib, Gdk, design, theme_accent, initial_pair_refs=None,
+    def __init__(self, Gtk, GLib, Gdk, design, theme, initial_pair_refs=None,
                  initial_focus_ref=None, restore_pair_id=None):
         self.Gtk, self.GLib, self.Gdk = Gtk, GLib, Gdk
         self.cli = pth_toplevels.WaylandToplevelClient()
@@ -469,11 +469,10 @@ class Splitter:
         self.dragging = False
         self.press_x = None
         self.last_tap = 0.0
-        tname, accent = theme_accent
-        pal = design.palette(tname, accent)
-        self.col_bg = pal.get("wm_bg") or pal["wb_bg"]
-        self.col_pill = pal.get("wm_dim") or pal["dim"]
-        self.col_drag = pal.get("accent_mark") or pal["accent"]
+        pal = design.palette(theme)
+        self.col_bg = pal["bar"]
+        self.col_pill = pal["dim"]
+        self.col_drag = pal["mark"]
         scale = float(os.environ.get("PTH_UI_SCALE") or 0) or None
         disp = Gdk.Display.get_default()
         mon_obj = disp.get_monitor(0) if disp is not None else None
@@ -904,11 +903,11 @@ def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None, restore
     import design as pth_design
     try:
         import display as pth_display
-        tname, accent, _align = pth_display._waybar_theme_and_accent()
+        theme, _align = pth_display.resolved_appearance()
     except Exception:
-        tname, accent = "light", None
+        theme = "light"
     return Splitter(
-        Gtk, _GLib, Gdk, pth_design, (tname, accent),
+        Gtk, _GLib, Gdk, pth_design, theme,
         initial_pair_refs=initial_pair_refs,
         initial_focus_ref=initial_focus_ref,
         restore_pair_id=restore_pair_id,

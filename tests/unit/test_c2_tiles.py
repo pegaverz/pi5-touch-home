@@ -27,6 +27,7 @@ def _load_tiles_module():
         "gi.repository": fake_repo,
         "ds": fake_ds,
         "app_icons": fake_app_icons,
+        "dock": types.ModuleType("dock"),
     }
     tiles_path = os.path.join(_helpers.SRC, "tiles.py")
     spec = importlib.util.spec_from_file_location("_tiles_under_test", tiles_path)

@@ -40,7 +40,7 @@ class TestRunningApps(unittest.TestCase):
             and_play, cfg, tops, android_active_pkg="com.android.settings"))
 
     def test_dock_css_has_no_tile_background_blob_and_reserves_dot_space(self):
-        css = design.build_css(2 / 3, "sage")
+        css = design.build_css(2 / 3)
         self.assertIn(".ds-dock-dot", css)
         self.assertIn(".ds-icon-state.is-launch", css)
         self.assertIn(".ds-icon-state.is-err", css)

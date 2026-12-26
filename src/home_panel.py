@@ -209,9 +209,8 @@ class TileView:
         if self.armed is not None and action != self.armed:       # közben máshol megváltozott
             self.clear_note()
         self.icon.set_name(ha_text.icon(d))
-        self.icon.set_color({"on": pal["hp_on_icon"] or ha_text.ICON_COLORS.get(d["kind"], ha_text.ICON_ON),
-                             "warn": pal["hp_warn_fg"], "sensor": pal["fg"]}.get(look, pal["hp_dim"]))
-        self.more_icon.set_color({"on": pal["hp_on_dim"], "warn": pal["hp_warn_fg"]}.get(look, pal["hp_dim"]))
+        self.icon.set_color({"on": pal["on_fg"], "warn": pal["warn_fg"], "sensor": pal["fg"]}.get(look, pal["dim"]))
+        self.more_icon.set_color({"on": pal["on_dim"], "warn": pal["warn_fg"]}.get(look, pal["dim"]))
         name, state = d["short"] if self.short else d["full"], self._note or ha_text.tile_state(d)
         for lb, text in ((self.name, name), (self.state, state)):
             if lb.get_label() != text:
@@ -328,10 +327,10 @@ class HomePanel:
 
     def _write_button(self):
         text, warn = self._live_text()
-        color = self.pal["wb_warn" if warn else "wb_live"]
+        color = self.pal["warn_text" if warn else "wb_live"]
         self._layouts["live"] = (self._layout(text, 15, 500), color)
-        self._layouts["title"] = (self._layout("Otthon", 17, 700), self.pal["wb_fg"])
-        self._layouts["shut"] = (self._layout("Bezárás", 17, 600), self.pal["wb_fg"])
+        self._layouts["title"] = (self._layout("Otthon", 17, 700), self.pal["fg"])
+        self._layouts["shut"] = (self._layout("Bezárás", 17, 600), self.pal["fg"])
         big, small = (pth_ds.dp(v) * 0.75 for v in (17, 15))      # képpont → pont (96 dpi)
         markup = (f'<span font_size="{big:g}pt" weight="700">Otthon</span>\n'
                   f'<span font_size="{small:g}pt" weight="500" foreground="{color}">'
@@ -474,7 +473,7 @@ class HomePanel:
 
     def set_theme(self, theme):
         self.theme = "light" if theme == "light" else "dark"
-        self.pal = pth_design.palette(self.theme, (self.app.settings_dict().get("display") or {}).get("accent"))
+        self.pal = pth_design.palette(self.theme)
         self._write_button()
         if self.win is not None:
             self._paint_theme()
@@ -1214,7 +1213,7 @@ class HomePanel:
         shade.red, shade.green, shade.blue, shade.alpha = (*(v / 255 for v in SHADE[:3]), SHADE[3] * e)
         snap.append_color(shade, _rect(0, 0, w, bar_top))
         # a gomb helye: a sáv színe, hogy a sáv saját gombja ne látsszon alóla
-        bar = _rgba(pal["wb_bg"])
+        bar = _rgba(pal["bar"])
         snap.append_color(bar, _rect(bx, by, bw, bh))
 
         (x, y, rw, rh), dy = grow_rect(self.btn, self.pan, e)
@@ -1229,7 +1228,7 @@ class HomePanel:
             snap.restore()
             cover = 1.0 - fade(e, 0.0, 0.25)      # a sáv színéből úszik át a panelébe
             if cover > 0.0:
-                snap.append_color(_rgba(pal["wb_bg"], cover), _rect(x, y, rw, rh))
+                snap.append_color(_rgba(pal["bar"], cover), _rect(x, y, rw, rh))
             snap.pop()
 
         # a gomb felirata: „Otthon” és az élő szöveg, nyitva „Bezárás”
@@ -1240,7 +1239,7 @@ class HomePanel:
         if shut > 0.0:
             snap.push_opacity(shut)
             size = dp(28)
-            self._icon(snap, "ha_down", pal["wb_fg"], bx + dp(14), by + (bh - size) / 2.0, size)
+            self._icon(snap, "ha_down", pal["fg"], bx + dp(14), by + (bh - size) / 2.0, size)
             lay = self._layouts["shut"][0]
             self._text(snap, "shut", bx + dp(s["wb_ha_text"]), by + (bh - lay.get_pixel_size()[1]) / 2.0)
             snap.pop()
@@ -1252,7 +1251,7 @@ class HomePanel:
         snap.save()
         snap.translate(_point(lerp(ix, px + dp(18), e), lerp(iy, py + dp(14), e)))
         snap.scale(k, k)
-        self._icon(snap, "nav_ha", pal["wb_fg"], 0, 0, size, px=int(size * FLY_SCALE + 0.5) if e > 0.0 else size)
+        self._icon(snap, "nav_ha", pal["fg"], 0, 0, size, px=int(size * FLY_SCALE + 0.5) if e > 0.0 else size)
         self._text(snap, "title", bx + dp(s["wb_ha_text"]) - ix, lerp(ty - iy, (size - title_h) / 2.0, e))
         snap.restore()
 

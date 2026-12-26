@@ -6,7 +6,7 @@ változata. A képet háttérszál készíti egy rejtett, a GTK-val közös EGL-
 textúrát kap, ezért a felület közben sem akad meg. Ha nincs videokártyás rajzolás, vagy az árnyaló hibás,
 a Cairo-változat készül el, szintén a háttérszálon. Kép csak kérésre készül, tétlenül a szál alszik.
 
-A kérések elsőbbség szerint mennek (SEEN…BIG). Egy sürgősebb kérés két rajzolási csík között a futó kép elé vág, és
+A kérések elsőbbség szerint mennek (SEEN…LAST). Egy sürgősebb kérés két rajzolási csík között a futó kép elé vág, és
 amíg valami nagy mozgás tart (`quiet`), ami nem látszik, az vár.
 """
 import ctypes
@@ -22,7 +22,7 @@ from PIL import Image, ImageChops, ImageFilter
 VALUES = 20                    # ennyi számot kaphat egy jelenet (V[0]…V[19])
 STRIP_PX = 40_000              # egy rajzolási lépés képpontjai (kb. 5 ms): közte a felület is sorra kerül
 RADIUS = 30                    # a kártya sarka, dp
-SEEN, MOVING, NEAR, BIG = range(4)     # elsőbbség: ami látszik; a mozgó rétegek; a szomszéd oldal; a részletablakok
+SEEN, MOVING, NEAR, BIG, LAST = range(5)     # elsőbbség: ami látszik; a mozgó rétegek; a szomszéd oldal; a részletablakok; a háttér
 
 # A jelenetekben használható közös függvények. p: hely dp-ben a bal fölső saroktól, R: méret dp-ben, u = p/R,
 # E: a fény erőssége 0–1, T: idő másodpercben, V: a jelenet adatai.
@@ -39,13 +39,13 @@ float ridge(float x,float k,float s){
   return (fbm(vec2(x*k+s*17.,s*9.))-.5)+.35*(fbm(vec2(x*k*3.+s*5.,s))-.5);}
 """ % VALUES
 
-# Minden jelenet vége: a túl fényes részek visszafogása, a szöveg árnyéka (M), a perem csillanása és a sávosodás
-# elleni szemcse.
-_FINISH = """
+# Minden jelenet vége: a túl fényes részek visszafogása, a szöveg árnyéka (M), a perem csillanása (F: van-e) és a
+# sávosodás elleni szemcse.
+_FINISH = """uniform float F;
 void main(){vec2 p=gl_FragCoord.xy/S,u=p/R;vec3 c=scene(p,u);
 c=c/(1.+max(max(c.r,max(c.g,c.b))-1.,0.)*.8);c*=1.-texture2D(M,u).r;
 float r=%d.;vec2 a=abs(p-R*.5)-R*.5+r;float sd=length(max(a,0.))+min(max(a.x,a.y),0.)-r;
-c+=smoothstep(-2.2,-.6,sd)*(.055+c*.75)*mix(1.,.45,u.y);
+c+=F*smoothstep(-2.2,-.6,sd)*(.055+c*.75)*mix(1.,.45,u.y);
 c+=(h1(gl_FragCoord.xy*.71)-.5)*.018;gl_FragColor=vec4(c,1.);}
 """
 # Egy kész kép fölé kerülő réteg: a `vec4 scene(p, u)` előszorzott színe és alfája (alfa 0: csak hozzáad fényt)
@@ -89,6 +89,7 @@ class Job:
     light: float = 1.0
     shades: tuple = ()         # Shade-ek
     time: float = 0.0          # másodperc, a mozgó jelenetekhez
+    frame: bool = True         # kártya: csillan a pereme; a háttérnek nincs
 
 
 # ------------------------------------------------------------------ ugyanaz a készlet Pythonban (Cairóhoz)
@@ -153,6 +154,21 @@ def soften(shades):
     return (*out.size, out.tobytes()) if out is not None else None
 
 
+def _rim(cr, w, h):
+    """A kártya csillanó pereme."""
+    cr.set_line_width(1.6)
+    rim = cairo.LinearGradient(0, 0, 0, h)
+    rim.add_color_stop_rgba(0, 1, 1, 1, 0.24)
+    rim.add_color_stop_rgba(1, 1, 1, 1, 0.10)
+    r = min(RADIUS, w / 2, h / 2)
+    cr.new_sub_path()
+    for cx, cy, a in ((w - r, r, -0.5), (w - r, h - r, 0), (r, h - r, 0.5), (r, r, 1)):
+        cr.arc(cx, cy, r - 0.8, a * math.pi, (a + 0.5) * math.pi)
+    cr.close_path()
+    cr.set_source(rim)
+    cr.stroke()
+
+
 def _paint(job, shade):
     """A jelenet Cairo-változata: (adat, szélesség, magasság, sorhossz)."""
     surf = cairo.ImageSurface(cairo.FORMAT_RGB24, job.width, job.height)
@@ -169,17 +185,8 @@ def _paint(job, shade):
         cr.set_source_rgb(0, 0, 0)
         cr.mask_surface(cairo.ImageSurface.create_for_data(rows, cairo.FORMAT_A8, sw, sh, stride), 0, 0)
         cr.restore()
-    cr.set_line_width(1.6)
-    rim = cairo.LinearGradient(0, 0, 0, h)
-    rim.add_color_stop_rgba(0, 1, 1, 1, 0.24)
-    rim.add_color_stop_rgba(1, 1, 1, 1, 0.10)
-    r = min(RADIUS, w / 2, h / 2)
-    cr.new_sub_path()
-    for cx, cy, a in ((w - r, r, -0.5), (w - r, h - r, 0), (r, h - r, 0.5), (r, r, 1)):
-        cr.arc(cx, cy, r - 0.8, a * math.pi, (a + 0.5) * math.pi)
-    cr.close_path()
-    cr.set_source(rim)
-    cr.stroke()
+    if job.frame:
+        _rim(cr, w, h)
     surf.flush()
     return bytes(surf.get_data()), job.width, job.height, surf.get_stride()
 
@@ -233,7 +240,7 @@ class _Gl:
             gl.glGetProgramiv(prog, 0x8B82, ctypes.byref(ok))
             if not ok.value:
                 raise RuntimeError("az árnyaló nem szerkeszthető össze")
-            self.programs[scene.name] = prog, {n: gl.glGetUniformLocation(prog, n.encode()) for n in "RSETV"}
+            self.programs[scene.name] = prog, {n: gl.glGetUniformLocation(prog, n.encode()) for n in "RSETVF"}
         return self.programs[scene.name]
 
     def _texture(self, fmt, w, h):
@@ -274,6 +281,7 @@ class _Gl:
         gl.glUniform1f(at["S"], job.k)
         gl.glUniform1f(at["E"], job.light)
         gl.glUniform1f(at["T"], job.time)
+        gl.glUniform1f(at["F"], float(job.frame))
         gl.glUniform1fv(at["V"], VALUES, (ctypes.c_float * VALUES)(*job.values))
 
     def _fill(self, job, tex, mask, prog, at, between):
@@ -321,7 +329,7 @@ class Studio:
     """A widgetek közös képkészítője. `window`: a már megjelent ablak, ennek a rajzolójához igazodik.
 
     Egy kulcshoz (`key`) mindig csak a legutóbbi kérés készül el; a `done(textúra)` a fő szálon fut, hibánál
-    `done(None)`. A kész textúra addig él, amíg valaki tartja. `rank`: az elsőbbség (SEEN…BIG).
+    `done(None)`. A kész textúra addig él, amíg valaki tartja. `rank`: az elsőbbség (SEEN…LAST).
     """
 
     def __init__(self, window, log):
@@ -434,7 +442,7 @@ class Studio:
         if gl is not None:
             gl.close()
 
-    def _next(self, below=BIG + 1):
+    def _next(self, below=LAST + 1):
         """A következő kérés kulcsa, ha van `below`-nál sürgősebb, ami most mehet."""
         if self._quiet:
             below = min(below, MOVING + 1)

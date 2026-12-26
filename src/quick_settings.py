@@ -87,9 +87,8 @@ def panel_halign_for_nav(nav_align):
 class QuickSettingsPanel:
     """Alulról felcsúszó Gyorsbeállítások központ az alsó sáv fölé (gtk4-layer-shell)."""
 
-    def __init__(self, launcher, wallpaper_view=None):
+    def __init__(self, launcher):
         self.app = launcher
-        self._wp = wallpaper_view
         self.visible = False
         self.win = None
         self._layer_mode = False
@@ -384,26 +383,22 @@ class QuickSettingsPanel:
 
     # ------------------------------------------------------------ témák / színek
     def _paint_colors(self):
-        pal = pth_design.palette(
-            self.app.current_ds_theme(),
-            (self.app.settings_dict().get("display") or {}).get("accent")
-            if hasattr(self.app, "settings_dict") else None,
-        )
+        pal = pth_design.palette(self.app.current_ds_theme())
         self.vol_icon.set_color(pal["fg"])
         self.bright_icon.set_color(pal["fg"])
         for t in self.tiles.values():
             st = t["state"]
             if st == "on":
-                col = pal["accent_fg"]
+                col = pal["on_fg"]
             elif st == "danger":
                 col = pal["danger_fg"]
             else:
                 col = pal["fg"]
             t["icon"].set_color(col)
-        self.media_art_icon.set_color(pal["rail_mark"])
+        self.media_art_icon.set_color(pal["mark"])
         self.ic_prev.set_color(pal["fg"])
         self.ic_next.set_color(pal["fg"])
-        self.ic_play.set_color(pal["accent_fg"])
+        self.ic_play.set_color(pal["on_fg"])
 
     def set_theme(self, ds_theme):
         for root in (self.win, self.backdrop):

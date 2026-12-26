@@ -32,11 +32,11 @@ class TestQuickSettingsPure(unittest.TestCase):
         self.assertEqual(qs.media_subtitle("Előadó", "Spotify"), "Előadó · Spotify")
 
     def test_css_and_waybar_assets(self):
-        css = design.build_css(2 / 3, "sage")
+        css = design.build_css(2 / 3)
         for token in (".ds-qs-panel", ".ds-qs-tile", ".ds-qs-media", ".ds-toast-pill"):
             self.assertIn(token, css)
         self.assertEqual(css.count("{"), css.count("}"))
-        wcss = design.build_waybar_css(2 / 3, "dark", "sage")
+        wcss = design.build_waybar_css(2 / 3, "dark")
         self.assertIn("#custom-quick.active", wcss)
         names = {spec[0] for spec in design.waybar_icon_specs("light")}
         self.assertIn("nav_quick_active.svg", names)

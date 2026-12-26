@@ -28,6 +28,7 @@ W, H = (int(v) for v in MODE.split("x"))
 S = display.ui_scale(W, 1.0)
 M = pth_design.wm_metrics(S)
 LINUX_ID = "pth-demo"
+SECOND_ID = "pth-demo2"        # az osztott nézet másik fele: Android-ablakkal nem osztható a képernyő
 ANDROID_ID = "waydroid.com.android.vending"
 CONTENT_BG = {  # a wm_demo_win.py tartalomszínei
     ("linux", "light"): (0xFF, 0xFF, 0xFF), ("linux", "dark"): (0x1F, 0x21, 0x24),
@@ -185,11 +186,6 @@ def main():
         time.sleep(6.0)
         t1, _ = watcher_ticks()
         check(alive and t1 - t0 <= 2, f"perf: a figyelő 6 mp alatt {t1 - t0} tick CPU ({label}; ≤ 2 = ~0%)")
-    rot = "waybar_nav.py watch rotate"
-    t0, alive = watcher_ticks(rot)
-    time.sleep(6.0)
-    t1, _ = watcher_ticks(rot)
-    check(alive and t1 - t0 <= 2, f"perf: az álló / fekvő gomb figyelője 6 mp alatt {t1 - t0} tick CPU")
 
     # 2. Linux ablak teljes méretben: fejléc + gombok
     activate(LINUX_ID)
@@ -273,7 +269,12 @@ def main():
         cli.set_fullscreen(windows()[LINUX_ID]["id"], on=False)
         wait_for(lambda ws: not ws[LINUX_ID].get("fullscreen"))
 
-    # 8. ▭ Osztott nézet: Linux balra, Android jobbra, köztük az osztó (C rész)
+    # 8. ▭ Osztott nézet: az elöl lévő balra, a másik Linux ablak jobbra, köztük az osztó; a másik ablak a próba-Android
+    # színeit viseli, hogy a képen elváljanak
+    second = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "wm_demo_win.py"),
+                               SECOND_ID, "Másik ablak", "android", THEME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait_for(lambda ws: SECOND_ID in ws, timeout=8.0)
+    activate(LINUX_ID)
     andr = CONTENT_BG[("android", THEME)]
     div = pth_design.dp(24, S)
 
@@ -304,7 +305,7 @@ def main():
     time.sleep(1.5)          # az osztó is a helyére kerül
     img = shot("oszto-50")
     check(ok50 and not near(at(img, 0.5), lin) and not near(at(img, 0.5), andr),
-          "▭: Linux balra, Android jobbra, középen az osztó (50%)")
+          "▭: ez az ablak balra, a másik jobbra, középen az osztó (50%)")
     div_zoom(img, "oszto-50", 0.5)
     tap(W / 2, H // 2, double=True)
     okx = split_ready(andr, lin)
@@ -316,8 +317,8 @@ def main():
     time.sleep(2.5)
     img = shot("oszto-30")
     check(near(at(img, 0.15), andr) and near(at(img, 0.6), lin) and not near(at(img, 0.3), andr),
-          "osztó 30%-on: az álló Android a bal 30%-ban")
-    zoom_bar(img, "oszto-30-android", 0, int(0.3 * W) + div)
+          "osztó 30%-on")
+    zoom_bar(img, "oszto-30-bal", 0, int(0.3 * W) + div)
     div_zoom(img, "oszto-30", 0.3)
     subprocess.run(split_cmd + ["70"], check=False, timeout=10)
     time.sleep(2.5)
@@ -329,6 +330,8 @@ def main():
     gone = not any(h.get("app_id") == "io.pi5touchhome.Splitter" and h.get("ready")
                    for h in cli.handles.values())
     check(gone, "teljes méretre váltáskor az osztó eltűnik")
+    second.terminate()
+    second.wait(timeout=5)
 
     # 9. App ikon: kis ablakmenü
     handle_req(LINUX_ID, 0)
@@ -407,12 +410,13 @@ def main():
           "az app kilép (fs=0): visszaáll, a teljes méret megmarad")
     push("fs=1")
     android_fs(True)
-    subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "back"], check=False,
+    # A Vissza az appnak szól (az lép ki magától); a kézi kilépés a felső szélről lehúzás
+    subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "edge-top"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     ws = android_fs(False)
     st = fullscreen_watch.read_state()
     check(not ws[ANDROID_ID].get("fullscreen") and st.get("suppressed"),
-          "Vissza: kilép a teljes képernyőből, és megjegyzi a kézi kilépést")
+          "felső szélről lehúzás: kilép a teljes képernyőből, és megjegyzi a kézi kilépést")
     activate(LINUX_ID)
     time.sleep(0.8)
     activate(ANDROID_ID)
@@ -429,8 +433,9 @@ def main():
     push("fs=0")
     android_fs(False)
 
-    # 11b. Kézi ⛶ az Android-ablakon
-    tap(slot_x(W, 5), BAR_Y)
+    # 11b. Kézi ⛶ az Android-ablakon: a fejlécét a launcher rajzolja, a gombja ezt a parancsot hívja
+    subprocess.run([sys.executable, os.path.join(SRC, "fullscreen_watch.py"), "toggle"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     ws = wait_for(lambda ws: ws[ANDROID_ID].get("fullscreen"))
     check(ws[ANDROID_ID].get("fullscreen"), "Android ablak: ⛶ teljes képernyő")
     time.sleep(0.4)
