@@ -7,6 +7,7 @@ T="$(cd "$(dirname "$0")" && pwd)"
 SRC_ROOT="$T/src"
 [ -d "$SRC_ROOT" ] || { SRC_ROOT="$(cd "$T/../src" && pwd)"; }
 
+export PTH_APP_DIR="$SRC_ROOT"          # a modulok is a próbált forrásból jöjjenek, ne a telepítettből
 PASS=0; FAIL=0
 ok() { echo "  OK: $*"; PASS=$((PASS + 1)); }
 bad() { echo "  HIBA: $*"; FAIL=$((FAIL + 1)); }
