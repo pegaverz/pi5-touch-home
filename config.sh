@@ -810,14 +810,14 @@ window.titlebar.padding.height: 0
 window.titlebar.padding.width: 6
 border.width: 1
 window.label.text.justify: left
-window.active.border.color: #ffd596
-window.inactive.border.color: #18223c
-window.active.title.bg.color: #070b18
-window.inactive.title.bg.color: #070b18
-window.active.label.text.color: #f1f4fb
-window.inactive.label.text.color: #a9b4cc
-window.active.button.unpressed.image.color: #f1f4fb
-window.inactive.button.unpressed.image.color: #a9b4cc
+window.active.border.color: #f2f4f5
+window.inactive.border.color: #323435
+window.active.title.bg.color: #131516
+window.inactive.title.bg.color: #131516
+window.active.label.text.color: #f2f4f5
+window.inactive.label.text.color: #a0a6ac
+window.active.button.unpressed.image.color: #f2f4f5
+window.inactive.button.unpressed.image.color: #a0a6ac
 window.button.hover.bg.color: #00000000
 EOF
 

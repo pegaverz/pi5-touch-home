@@ -577,24 +577,35 @@ def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
 
 def sync_osk(size=None):
     """A képernyő-billentyűzet kiosztása (size: szélesség, magasság, méret) és stílusa.
-    Változáskor a futó billentyűzet újratölti. A témát magától követi."""
+    Változáskor a futó billentyűzet újratölti: a kiosztást azonnal, az új színt csukott állapotban. A témát magától
+    követi."""
     if pth_osk_layout is None:
         return False
     try:
-        changed = pth_osk_layout.write_style()
-        if size is not None:
-            changed = pth_osk_layout.generate(*size) or changed
+        cmd = "restyle" if pth_osk_layout.write_style() else ""
+        if size is not None and pth_osk_layout.generate(*size):
+            cmd = "reload"
     except (OSError, ValueError) as e:
         log(f"billentyűzet-kiosztás: {e}")
         return False
-    if changed and not os.environ.get("PTH_TEST"):
+    if cmd and not os.environ.get("PTH_TEST"):
         import osk_proxy as pth_osk_proxy
-        pth_osk_proxy.send_osk_ctl("reload")
-    return changed
+        pth_osk_proxy.send_osk_ctl(cmd)
+    return bool(cmd)
 
 
-def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, bar_close=None, ha=None):
-    """Téma- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
+def theme_reload_due(wins):
+    """Mikor töltse be a labwc a megváltozott témát: "now": kint van egy keretes ablak, látszik rajta; "wait": ami kint
+    van, azon nincs keret (teljes képernyő, Android); "idle": nincs kint app, a következő előtt bármikor ráér."""
+    shown = [w for w in wins or () if not w.get("minimized")]
+    if any(not w.get("fullscreen") and not str(w.get("app_id") or "").lower().startswith("waydroid") for w in shown):
+        return "now"
+    return "wait" if shown else "idle"
+
+
+def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, bar_close=None, ha=None, on_labwc=None):
+    """Téma- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot. on_labwc: a labwc témája
+    változott, az újratöltését a hívó időzíti (`theme_reload_due`); enélkül azonnal megtörténik."""
     st = state()
     cur = current()
     w, _h = _active_dims(st, cur=cur)
@@ -607,7 +618,9 @@ def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, bar_close=Non
         changed = True
     # Ugyanaz a téma az ablakfejlécen (labwc); csak változáskor tölt újra
     if sync_labwc_style(s, theme_name=theme_name):
-        if reload_bar and not _no_reload():
+        if on_labwc is not None:
+            on_labwc()
+        elif reload_bar and not _no_reload():
             reconfigure_labwc()
         changed = True
     sync_osk()

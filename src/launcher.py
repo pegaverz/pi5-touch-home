@@ -518,6 +518,7 @@ def evaluate_home_repair_limit(
 
 
 SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
+LABWC_IDLE_MS = 1500            # az utolsó színváltás után ennyivel tölti újra a labwc a témáját, ha nincs kint app
 SHOT_OSK_WAIT_S = 2.0           # legfeljebb ennyit vár a még csukódó billentyűzetre
 DOCK_OVERLAP_CONFIRM_S = 4.0
 
@@ -1527,6 +1528,8 @@ class Launcher(Gtk.Application):
         self.nav_stack = []
         self.nav = pth_navigation.NavigationController(self)
         self._toplevel_monitor_wins = None
+        self._labwc_stale = False         # a labwc témája változott, de még nem töltötte be
+        self._labwc_reload_src = 0
         self._wl_mon_cli = None
         self._wl_mon_watch = 0
         self._wl_mon_retry = 0
@@ -2244,7 +2247,8 @@ class Launcher(Gtk.Application):
 
             def _sync_wb():
                 pth_display.sync_waybar_theme(
-                    ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
+                    ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha,
+                    on_labwc=lambda: GLib.idle_add(self._labwc_theme_changed))
                 pth_splitter.recolor()
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
@@ -2255,6 +2259,29 @@ class Launcher(Gtk.Application):
             pth_display.sync_waybar_theme(
                 ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
             self._schedule_layout_check("waybar_sync_init", 350)
+
+    def _labwc_theme_changed(self):
+        self._labwc_stale = True
+        self._labwc_reload_check()
+        return False
+
+    def _labwc_reload_check(self):
+        """A labwc csak akkor tölt újra, ha az új szín látszik valamin; ha nincs kint app, egy színpróbálgatásból egy lesz."""
+        if not self._labwc_stale:
+            return
+        due = pth_display.theme_reload_due(self._toplevel_monitor_wins)
+        if self._labwc_reload_src:
+            GLib.source_remove(self._labwc_reload_src)
+            self._labwc_reload_src = 0
+        if due == "now":
+            self._labwc_reload()
+        elif due == "idle":
+            self._labwc_reload_src = GLib.timeout_add(LABWC_IDLE_MS, self._labwc_reload)
+
+    def _labwc_reload(self):
+        self._labwc_stale, self._labwc_reload_src = False, 0
+        threading.Thread(target=pth_display.reconfigure_labwc, daemon=True).start()
+        return False
 
     def current_nav_align(self):
         demo = os.environ.get("PTH_DEMO_NAV_ALIGN")
@@ -3656,6 +3683,7 @@ class Launcher(Gtk.Application):
             ) or any(wid not in cur for wid in prev):
                 self._schedule_layout_check("toplevel_change", 180)
         self._wl_mon_prev = cur
+        self._labwc_reload_check()
         if self.home_board is not None:
             self.home_board.check()
         if getattr(self, "announce", None) is not None:

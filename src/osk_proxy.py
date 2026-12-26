@@ -436,6 +436,31 @@ def read_osk_height():
         return 0
 
 
+REOPEN_S = 15.0         # az újrainduló közvetítő (frissítés) legfeljebb ennyi idő után hozza vissza a nyitott billentyűzetet
+
+
+def _reopen_path():
+    return os.path.join(_rt_dir(), "osk-reopen")
+
+
+def _leave_reopen():
+    """A nyitott billentyűzettel leálló közvetítő üzenete az utódjának."""
+    try:
+        with open(_reopen_path(), "w", encoding="utf-8"):
+            pass
+    except OSError:
+        pass
+
+
+def _take_reopen():
+    try:
+        age = time.time() - os.stat(_reopen_path()).st_mtime
+        os.unlink(_reopen_path())
+        return 0 <= age <= REOPEN_S
+    except OSError:
+        return False
+
+
 def osk_ctl_path():
     return os.path.join(_rt_dir(), "osk-ctl.json")
 
@@ -458,7 +483,8 @@ def _question_open(win):
 
 def send_osk_ctl(cmd, **data):
     """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `show`: csak nyit | `hide`: csak zár |
-    `panel`: kinyílt a Gyorsbeállítások | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
+    `panel`: kinyílt a Gyorsbeállítások | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése |
+    `reload_show`: ugyanez, és a billentyűzet előjön | `restyle`: új színek, a nyitott billentyűzet előbb becsukódhat)."""
     try:
         with open(osk_pid_path(), encoding="utf-8") as f:
             pid = int(f.read().strip())
@@ -640,6 +666,14 @@ class OskTapGate:
         self.user_tapped_this_window = False
         self.was_open_in_this_window = False
 
+    def on_reload(self):
+        """A csukott billentyűzet újraindul (új szín, kiosztás): a korábbi koppintás nem ennek szólt."""
+        self.last_tap_at = -10.0
+        self._last_tap_bypassed_grace = False
+        self.overlay_return = False
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
+
     def on_tap(self, now=None, is_calculator=False):
         t = time.monotonic() if now is None else float(now)
         bypass_grace = self._allow_active_touch
@@ -667,8 +701,13 @@ class OskTapGate:
             return "reveal_suppressed"
         return "armed"
 
-    def decide_open(self, now=None, is_android=False, is_launcher=False, is_calculator=False):
+    def decide_open(self, now=None, is_android=False, is_launcher=False, is_calculator=False, has_field=True):
+        """has_field: van-e fókuszban szövegmező. Enélkül a billentyűzet csak kérésre jöhet: a squeekboard induláskor
+        magától is megmutatja magát egy pillanatra."""
         t = time.monotonic() if now is None else float(now)
+        if not has_field and not self.manual_open and not (self.launcher_allow and is_launcher):
+            self.suppressed_pending = True
+            return False, "no_field"
         if not self.gate_enabled:
             self.suppressed_pending = False
             return True, "fail_open"
@@ -1520,6 +1559,7 @@ class SqueekboardProxySession:
         self.imm_ids = set()
         self.im_ids = set()
         self._im_pending = None      # a következő „done” által érvényesített fókuszállapot
+        self.has_field = False       # van-e most fókuszban lévő szövegmező
         self._focus_lost_at = 0.0    # 0: van fókuszban lévő mező (vagy már kezeltük)
         self._pre_restored = False   # az ablak visszaállítása már a bezárási kérés előtt elindult
         self._pre_at = 0.0           # mikor kezeltük a fókuszvesztést (0: nincs függőben)
@@ -1638,7 +1678,7 @@ class SqueekboardProxySession:
             self.held_open.clear()
 
     def reveal_suppressed(self, reason="user_tap"):
-        if self.state != "SUPPRESSED":
+        if self.state != "SUPPRESSED" or (reason == "user_tap" and not self.has_field):
             return False
         self._log_gate("reveal", reason)
         self._begin_open_anim()
@@ -1916,7 +1956,7 @@ class SqueekboardProxySession:
                     if op == WL_SURFACE_COMMIT and self.state == "WAIT_CFG":
                         is_andr, is_launch, is_calc = self._active_flags()
                         allowed, reason = self.tap_gate.decide_open(
-                            is_android=is_andr, is_launcher=is_launch, is_calculator=is_calc,
+                            is_android=is_andr, is_launcher=is_launch, is_calculator=is_calc, has_field=self.has_field,
                         )
                         self._log_gate("allow" if allowed else "block", reason)
                         if allowed:
@@ -1976,6 +2016,7 @@ class SqueekboardProxySession:
             self._im_pending = False
         elif op == IM_EV_DONE and self._im_pending is not None:
             active, self._im_pending = self._im_pending, None
+            self.has_field = active
             if not active:
                 self._focus_lost_at = time.monotonic() if now is None else float(now)
                 return
@@ -2504,6 +2545,7 @@ def run_proxy():
     running = True
     last_shown_state = None
     show_cancel = None       # a kiosztásváltás utáni megjelenítés leállítója
+    restyle = False          # új színek várnak a billentyűzet becsukódására
 
     def _sync_osk_state():
         nonlocal last_shown_state
@@ -2528,9 +2570,18 @@ def run_proxy():
 
     _sync_osk_state()
 
+    def _show_fresh():
+        """A most induló squeekboard kézi nyitása."""
+        nonlocal show_cancel
+        tap_gate.on_manual_toggle(is_shown=False, is_suppressed=False)
+        if show_cancel is not None:
+            show_cancel.set()
+        show_cancel = _dbus_show_when_ready()
+
     def _reload_sq(show=False):
-        """Új kiosztás betöltése: a squeekboard csak induláskor olvassa be."""
-        nonlocal sq, show_cancel
+        """Új kiosztás vagy szín betöltése: a squeekboard csak induláskor olvassa be."""
+        nonlocal sq, restyle
+        restyle = False
         now = time.monotonic()
         show = show or bar.is_open(_is_shown(), now)
         bar.on_reload(_is_shown(), now)
@@ -2541,10 +2592,12 @@ def run_proxy():
         _stop_child(sq)
         sq = _spawn_sq()
         if show:
-            tap_gate.on_manual_toggle(is_shown=False, is_suppressed=False)
-            if show_cancel is not None:
-                show_cancel.set()
-            show_cancel = _dbus_show_when_ready()
+            _show_fresh()
+        else:
+            tap_gate.on_reload()
+
+    if _take_reopen():
+        _show_fresh()
 
     def _hide_osk(reason):
         if show_cancel is not None:
@@ -2674,6 +2727,8 @@ def run_proxy():
                     tap_gate.on_panel_open()
                 elif cmd in ("reload", "reload_show"):
                     _reload_sq(show=cmd == "reload_show")
+                elif cmd == "restyle":
+                    restyle = True
 
             if wl_mon is not None and (getattr(wl_mon, "finished", False) or wl_mon.sock in rd):
                 changed, disconnected = pump_wl_mon_or_disconnect(wl_mon)
@@ -2832,7 +2887,13 @@ def run_proxy():
                     sessions.remove(s)
 
             _sync_osk_state()
+            if restyle and not bar.open and all(s.state in ("IDLE", "SUPPRESSED") for s in sessions):
+                _reload_sq()
     finally:
+        if bar.open:
+            _leave_reopen()
+            if avoider.start_restore():          # az utód már nem tudná, hogy mi kicsinyítettük le az appot
+                avoider.restore_done_ev.wait(AVOID_RESTORE_TIMEOUT_S)
         for s in sessions:
             s.close()
         for dev in input_devs:

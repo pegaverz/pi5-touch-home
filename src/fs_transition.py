@@ -309,16 +309,15 @@ def region_texture(parsed):
         return None
 
 
+BAR_FALLBACK = "#131516"     # a sötét sáv színe (design.palette), ha a kapott szín hiányzik vagy hibás
+
+
 def _hex_to_rgba(hex_color, alpha=1.0):
-    s = str(hex_color or "#131516").strip().lstrip("#")
-    if len(s) != 6:
-        s = "070b18"
+    s = str(hex_color or "").strip().lstrip("#")
     try:
-        r = int(s[0:2], 16) / 255.0
-        g = int(s[2:4], 16) / 255.0
-        b = int(s[4:6], 16) / 255.0
+        r, g, b = (v / 255.0 for v in bytes.fromhex(s))
     except ValueError:
-        r, g, b = 0.03, 0.04, 0.09
+        r, g, b = (v / 255.0 for v in bytes.fromhex(BAR_FALLBACK[1:]))
     if Gdk is None:
         return (r, g, b, float(alpha))
     c = Gdk.RGBA()
@@ -393,7 +392,7 @@ class FullscreenTransition:
         self._cache_app_key = ""
         self._cached_hdr_tex = None
         self._cached_dock_tex = None
-        self._bar_hex = pth_design.palette("dark")["bar"] if pth_design is not None else "#131516"
+        self._bar_hex = pth_design.palette("dark")["bar"] if pth_design is not None else BAR_FALLBACK
         self._move_start_us = 0
         self._last_tick_us = 0
         self._frame_intervals_ms = []
