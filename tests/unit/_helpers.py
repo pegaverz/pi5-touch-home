@@ -45,7 +45,8 @@ def _isolate_home():
 
 
 _isolate_home()
-
+# a modulok mindig a próbált forrásból jöjjenek, akkor is, ha a gépre telepítve van egy másik változat
+os.environ.setdefault("PTH_APP_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
 def _windows_stand_ins():
     """Néhány POSIX-név, amit a projekt moduljai már betöltéskor olvasnak.
