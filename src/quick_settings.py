@@ -46,6 +46,7 @@ BRIGHT_HI = 100
 BRIGHT_STEP = 5
 SWIPE_CLOSE_DP = 72
 LONG_PRESS_GUARD_S = 0.7
+PREPARE_MS = 6000
 
 
 def clamp_brightness(val):
@@ -178,7 +179,6 @@ class QuickSettingsPanel:
             vexpand=True,
             width_request=dp(S["qs_panel_w"]),
         )
-        self.panel.set_overflow(Gtk.Overflow.HIDDEN)
 
         handle = Gtk.Box(
             css_classes=["ds-qs-handle"],
@@ -267,6 +267,15 @@ class QuickSettingsPanel:
         self.win.set_child(self.backdrop)
         self.win.set_visible(False)
         self._sync_ui()
+        GLib.timeout_add(PREPARE_MS, self._prepare)
+
+    def _prepare(self):
+        """Indulás után, tétlen időben: az első megnyitás így nem akad meg."""
+        renderer = self.app.win.get_renderer()
+        if renderer is not None:
+            for s in (self.vol_level, self.bright_level):
+                s.prepare(pth_ds.dp(pth_design.SIZE["qs_panel_w"] - 28), renderer)
+        return False
 
     def _make_tile(self, key, icon_name, title, sub, on_tap, on_long):
         btn = Gtk.Button(css_classes=["ds-qs-tile"], hexpand=True)

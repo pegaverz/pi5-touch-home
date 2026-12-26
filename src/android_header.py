@@ -227,6 +227,7 @@ class AndroidHeader:
         self._last_top_key = None
         self.shown_package = ""
         self._last_icon_key = None
+        self._plain_icon = None      # az ikon nélküli app rajzolt jele: a színe a témával vált
         self._rt_poll_id = 0
         self._last_rt_mtime = 0
         self._forced_pkg = ""
@@ -346,7 +347,7 @@ class AndroidHeader:
         css = build_header_css(ui_scale, theme)
         if self._css_prov is not None:
             self._css_prov.load_from_data(css.encode("utf-8"))
-        for ic in (self.fs_icon, self.min_icon, self.close_icon):
+        for ic in filter(None, (self.fs_icon, self.min_icon, self.close_icon, self._plain_icon)):
             ic.set_color(pal["fg"])
 
     def set_theme(self, _theme=None):
@@ -375,7 +376,7 @@ class AndroidHeader:
         icon_key = info["package"] or info["app_id"]
         if icon_key == self._last_icon_key:
             return
-        self._last_icon_key = icon_key
+        self._last_icon_key, self._plain_icon = icon_key, None
         child = self.icon_slot.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -394,6 +395,7 @@ class AndroidHeader:
         ic = pth_ds.Icon("android", size_dp=22)
         theme = self.app.current_ds_theme()
         ic.set_color(pth_design.palette(theme)["fg"])
+        self._plain_icon = ic
         self.icon_slot.append(ic.widget)
 
     def front_target(self, wins):

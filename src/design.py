@@ -651,8 +651,8 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 .ds .ds-switcher-panel.is-cards { min-width: 0; }
 .ds .ds-switcher-close.is-panel-close { min-width: 56px; min-height: 56px; border-radius: 28px; }
 .ds .ds-ram { font-size: 13px; font-weight: 500; font-feature-settings: "tnum"; }
-.ds progressbar.ds-ram-bar trough { min-height: 5px; border-radius: 999px; }
-.ds progressbar.ds-ram-bar progress { min-height: 5px; border-radius: 999px; }
+.ds progressbar.ds-ram-bar trough { min-height: 5px; border: none; border-radius: 999px; }
+.ds progressbar.ds-ram-bar progress { min-height: 5px; border: none; border-radius: 999px; }
 .ds .ds-switcher-scroll.is-cards { background: transparent; }
 .ds .ds-card-row { padding: 10px 36px 14px 36px; }
 .ds .ds-card { padding: 12px; border-radius: 20px; border: 2px solid transparent;
@@ -687,7 +687,7 @@ window.ds-qs-win,
 window.ds-qs-win.ds.ds-light,
 window.ds-qs-win.ds.ds-dark { background: transparent; background-image: none; }
 window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
-.ds .ds-qs-panel { padding: 8px 14px 14px 14px; border-radius: 28px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); }
+.ds .ds-qs-panel { padding: 8px 14px 14px 14px; border-radius: 28px; }
 .ds .ds-qs-handle { min-width: 40px; min-height: 4px; border-radius: 999px; }
 .ds .ds-qs-tile { min-height: 76px; padding: 15px 18px 13px 18px; border-radius: 20px; }
 .ds .ds-qs-title { font-size: 17px; font-weight: 600; }

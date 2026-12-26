@@ -799,7 +799,6 @@ class Slider(Gtk.Widget):
     def __init__(self, name, lo, hi, step, value, icon=None, sub="", fmt=percent, on_change=None, on_drag_state=None,
                  on_icon=None, well=False):
         super().__init__(css_classes=["ds-slider"], hexpand=True, accessible_role=Gtk.AccessibleRole.SLIDER)
-        self.set_overflow(Gtk.Overflow.HIDDEN)
         self.name, self.lo, self.hi, self.step = name, lo, hi, step
         self.icon, self.sub, self.fmt, self.well = icon, sub, fmt, well
         self.on_change, self.on_drag_state, self.on_icon = on_change, on_drag_state, on_icon
@@ -882,21 +881,30 @@ class Slider(Gtk.Widget):
         return dp(200), dp(320), -1, -1
 
     def do_snapshot(self, snap):
-        w, h = self.get_width(), self.get_height()
-        if w <= 0:
-            return
+        if self.get_width() > 0:
+            self._draw(snap, self.get_width(), self.get_height(), self.value)
+
+    def _draw(self, snap, w, h, value):
         pal = design.palette(theme_of(self))
-        edge = round(w * design.slider_share(self.value, self.lo, self.hi))
+        edge = round(w * design.slider_share(value, self.lo, self.hi))
         fill = ("on_mute", "fg", "fg") if self.muted else ("on", "on_fg", "on_dim")
+        parts = [(rect(x0, 0, x1 - x0, h), look) for x0, x1, look in
+                 ((0, edge, fill), (edge, w, ("sheet" if self.well else "plate", "fg", "dim"))) if x1 > x0]
         snap.push_rounded_clip(rounded(0, 0, w, h, dp(design.RADIUS["slider"])))
-        for x0, x1, (bg, fg, dim) in ((0, edge, fill), (edge, w, ("sheet" if self.well else "plate", "fg", "dim"))):
-            if x1 > x0:
-                part = rect(x0, 0, x1 - x0, h)
-                snap.append_color(rgba(pal[bg]), part)
-                snap.push_clip(part)
-                self._face(snap, w, h, pal[fg], pal[dim])
-                snap.pop()
+        for part, (bg, _fg, _dim) in parts:
+            snap.append_color(rgba(pal[bg]), part)
         snap.pop()
+        for part, (_bg, fg, dim) in parts:          # a sarkok vágásán kívül: a szövegnek így nem kell külön videokártya-program
+            snap.push_clip(part)
+            self._face(snap, w, h, pal[fg], pal[dim])
+            snap.pop()
+
+    def prepare(self, w, renderer):
+        """A `w` széles csúszka egyszer a képernyőn kívül kirajzolva: a betűi, az ikonjai és a videokártya programjai így
+        nem az első megjelenéskor töltődnek be."""
+        snap, h = Gtk.Snapshot(), dp(design.SIZE["slider_h"])
+        self._draw(snap, w, h, (self.lo + self.hi) / 2)
+        renderer.render_texture(snap.to_node(), rect(0, 0, w, h))
 
     def _face(self, snap, w, h, fg, dim):
         """A feliratok egy színnel; a kitöltés két oldalára kétszer rajzolva."""

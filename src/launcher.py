@@ -1788,6 +1788,8 @@ class Launcher(Gtk.Application):
             "settings.json.broken-… néven megmarad." if pth_settings.LOAD_ERROR else None)
         # A Frissítés aloldal (Rendszer) panelje: a keret lusta építése előtt létezzen
         self.updates_panel = pth_updates.UpdatesPanel(self, sys.modules[__name__])
+        if not os.environ.get("PTH_TEST"):
+            self._outside_update = pth_updates.OutsideUpdate(self, lambda: self.updates_panel.app_running)
         # Két paneles Beállítások (v0.3): az egyetlen beállítás-nézet
         self.settings_frame = pth_settings_frame.SettingsFrame(self, sys.modules[__name__])
         self.stack.add_named(self.settings_frame.widget, "settings")
@@ -2418,6 +2420,11 @@ class Launcher(Gtk.Application):
         self.ds_theme = ds_theme
         if pth_design.use_accent(SETTINGS):
             self._css_load(self.ds_css, pth_design.build_css(UI_SCALE))
+            # Az ablakok osztálya is vált: a GTK a stílusokat az osztálynevek szerint tárolja, és a még nem látott
+            # lapokon enélkül a régi színt venné elő.
+            for win in Gtk.Window.list_toplevels():
+                win.set_css_classes([c for c in win.get_css_classes() if not c.startswith("accent-")]
+                                    + [f"accent-{pth_design.accent()}"])
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.set_theme(ds_theme)
             if getattr(self, "first_run", None) is not None:
@@ -3479,6 +3486,12 @@ class Launcher(Gtk.Application):
             self.vol_popover.close()
         if getattr(self, "live_home", None) is not None:
             self.live_home.abort()
+
+    def app_in_front(self):
+        """Igaz, ha egy app ablaka takarja a felületet, vagy épp indul egy."""
+        splash = getattr(self, "android_splash", None)
+        return (pth_toplevels.has_visible_app_window(self._toplevel_monitor_wins)
+                or (splash is not None and splash.is_active()))
 
     def on_bar_tap(self, x, y, app_front=False):
         """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat vagy az Otthon

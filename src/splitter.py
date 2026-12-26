@@ -477,7 +477,7 @@ class Splitter:
         self.dragging = False
         self.press_x = None
         self.last_tap = 0.0
-        self.area = None
+        self.area, self.design = None, design
         self.paint_colors(theme)
         scale = float(os.environ.get("PTH_UI_SCALE") or 0) or None
         disp = Gdk.Display.get_default()

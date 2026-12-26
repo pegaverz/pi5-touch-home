@@ -262,6 +262,32 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestSplitterColors(unittest.TestCase):
+    def test_takes_the_new_accent_while_running(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import design
+        import settings
+        import splitter
+        self.addCleanup(design.use_accent, {})
+        disp = SimpleNamespace(get_monitor=lambda _i: None)
+        gdk = SimpleNamespace(Display=SimpleNamespace(get_default=lambda: disp))
+        with mock.patch.object(splitter.pth_toplevels, "WaylandToplevelClient"):
+            sp = splitter.Splitter(None, None, gdk, design, "light")
+        self.assertEqual(sp.col_drag, design.palette("light")["on"])
+        sp.area, sp.pump = mock.Mock(), lambda: None
+        with tempfile.TemporaryDirectory() as d:
+            req = os.path.join(d, "keres.json")
+            with open(req, "w", encoding="utf-8") as f:
+                f.write('{"cmd": "colors"}')
+            with mock.patch.object(splitter, "req_path", lambda: req), mock.patch.object(
+                    settings, "load", lambda: {"display": {"theme": "dark", "accent": "cobalt"}}):
+                self.assertTrue(sp.on_request())
+        self.assertEqual((sp.col_bg, sp.col_drag), ("#131516", "#4b62f7"))
+        sp.area.queue_draw.assert_called_once()
+
+
 class TestSplitter(unittest.TestCase):
     def setUp(self):
         import splitter

@@ -22,10 +22,11 @@ import time
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 import app_update  # noqa: E402
 import ds  # noqa: E402
+import post_update as pth_post_update  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 UPDATES_FILE = os.environ.get("PTH_UPDATES_FILE", "/var/lib/pi5-touch-home/updates.json")
@@ -223,6 +224,44 @@ def read_updates_state():
     except (OSError, ValueError):
         pass
     return None
+
+
+APP_PENDING_FILE = "/var/lib/pi5-touch-home/app-update-pending"      # a root segéd jelzője; a frissítés végén törli
+RESTART_RETRY_S = 10
+
+
+class OutsideUpdate:
+    """A felület akkor is átvált az új változatra, ha a frissítést nem a Frissítés oldalról indították (parancssor, másik
+    gép): a root segéd a futó felületet nem indítja újra. App fölött megvárja, amíg újra a Kezdőlap látszik."""
+
+    def __init__(self, app, busy, build_id=pth_post_update.build_id):
+        self.app, self._busy, self._build_id = app, busy, build_id
+        self._waiting = False
+        self._started = self._installed()
+        self._monitor = Gio.File.new_for_path(APP_PENDING_FILE).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self._monitor.connect("changed", lambda *_a: self.check())
+
+    def _installed(self):
+        try:
+            return self._build_id()[0]
+        except OSError:
+            return None
+
+    def check(self):
+        """A jelző változott: ha már nincs, és más változat van fent, mint amelyik fut, jön az újraindulás."""
+        new = self._installed()
+        if self._waiting or self._busy() or os.path.exists(APP_PENDING_FILE) or new in (None, self._started):
+            return
+        self._waiting = True
+        if self._try():
+            GLib.timeout_add_seconds(RESTART_RETRY_S, self._try)
+
+    def _try(self):
+        if self.app.app_in_front():
+            return True
+        self.app.show_toast("Frissítés kész, a felület újraindul…", "rendszer")
+        GLib.timeout_add_seconds(2, lambda: (self.app.quit(), False)[1])
+        return False
 
 
 class UpdatesPanel:
