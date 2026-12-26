@@ -455,6 +455,12 @@ maradt ki.
   Bemondások, SSH, Órajel és Fejlesztői oldal. Új oldalak első képkockáig 3–38 ms (a leglassabb
   a Szolgáltatások első megnyitása, 37,8 ms). Nincs 50 ms feletti fő szálas `subprocess.run`.
   Részletek: `tests/out/perf-v03d.md` (helyben).
+- **App mögött a Kezdőlap nem ébreszti a processzort:** a másodperces óra és a WiFi-, táp- és VNC-lekérdezés (`launcher.POLLS`) csak addig jár, amíg
+  látszik belőle valami; előkerüléskor a `_pace()` indítja újra, és 0,6 mp múlva frissül, ami elavult. Takarásban is megy: az óra futó időzítőnél,
+  riasztásnál és a képkeret alatt, és kézi ventilátorfokozatnál a hőfokőr. Új ismétlődő időzítő csak akkor kerülhet a Kezdőlapra, ha a `_pace()` meg tudja állítani.
+- **Szivárgás, amire figyelni kell:** (1) egy eldobott, saját rajzú elem a mozdulatfigyelőin át önmagát tartja, ezt a Python nem látja: lebontáskor
+  `ds.free_gestures()`, és a kártya engedje el az elemeit; (2) a GTK minden új nagyításhoz külön betűkészletet tart meg: felirat fölött mozgó nagyítás
+  csak a `ds.zoom()` lépéseiben mehet, vagy képként. Ellenőrzés: `tests/leak_probe.py` (200 nyitás és zárás), terhelés: `tests/usage_probe.py`.
 
 ## 9. Kiterjesztés a többi felületre (következő lépcsők)
 
@@ -672,8 +678,8 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
 - **Saját labwc téma (`pi5-touch-home`), a dizájnrendszerből generálva:** `design.build_labwc_themerc`
   + `design.wm_button_files` → `~/.local/share/themes/pi5-touch-home/labwc/` (`themerc` + SVG
   gombképek) és `~/.config/pi5-touch-home/labwc/themerc-override`. Témaváltáskor a
-  `display.sync_waybar_theme` a waybarral együtt újragenerálja, és változáskor `labwc --reconfigure`-t
-  hív; friss telepítésen a `display.py prepare` / `apply` készíti el (tartalék: a `config.sh`
+  `display.sync_waybar_theme` a waybarral együtt újragenerálja, a `labwc --reconfigure` viszont csak akkor
+  megy ki, amikor látszik is (`theme_reload_due`: van keretes ablak elöl), különben megvárja; friss telepítésen a `display.py prepare` / `apply` készíti el (tartalék: a `config.sh`
   statikus `themerc-override`-ja). Betű: `Ubuntu Sans` félkövér (`wm_title`, `15 dp`).
 - **Elrendezés (`WM_LAYOUT = icon:shade,desk,max,iconify,menu,close`):** balra az app ikonja és a
   címe, jobbra `⛶` Teljes képernyő, `▭` Félképernyő (balra, újabb koppintásra jobbra), `▢` Teljes
@@ -885,7 +891,8 @@ az eltávolító egyszer visszaírja az eredetit.
 
 A Pi-n minden kijelzős próba a `tests/probe.py` alatt fut: saját `XDG_RUNTIME_DIR`, D-Bus és folyamat-névtér (az élő folyamatokat nem látja),
 és a végén (hibánál, megszakításnál, elszakadt SSH-nál is) minden leáll, ami a próbából indult. Új próbaszkript is ezzel
-induljon; a `dbus-run-session` magában megszakításkor ott hagyja a buszt a szolgáltatásaival.
+induljon; a `dbus-run-session` magában megszakításkor ott hagyja a buszt a szolgáltatásaival. Ha a labwc, a sáv, a billentyűzet és a felület együtt kell,
+a `tests/stage.py` adja a teljes, fej nélküli színpadot ál-Home Assistanttal, szövegmezővel és álérintéssel.
 
 Fej nélkül a Pi-n (`~/.cache/pi5-touch-home-test/`), helyben `tests/out/v03b/` (a `tests/out/` és a
 `*.png` a `.gitignore`-ban van: a képeken WiFi- és Bluetooth-nevek látszanak, nem kerülhetnek a
@@ -1146,6 +1153,11 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 - **Állapot:** a proxy az `osk-state.json` `open` és `closed_at` mezőjébe írja, és változáskor `SIGUSR1`-gyel szól a sáv figyelőinek (`watch kb`, `watch close`); nincs lekérdezés. Csukódáskor (`CLOSE_*`) már nem számít nyitottnak, kiosztásváltás közben viszont igen (`RELOAD_HOLD_S`), így az ikon nem villan.
 - **Az appot bezáró X** nyitott billentyűzetnél nincs a sávban, és a zárás után 0,5 mp-cel jön vissza (`APP_X_RETURN_S`, egyszeri ébresztéssel). Ez a sáv belső oldalán lévő elem, ezért a többi gomb nem mozdul. A `nav.py close --source waybar` ez idő alatt akkor sem zár appot, ha a koppintás a gomb eltűnése előtt ért be.
 - **Kezdőlap nyitott billentyűzetnél:** az ablakot az azonosítója alapján, közvetlenül állítjuk teljes méretre (`set_window_maximized`), lerakva is; egy billentyűparancs az épp aktív ablakra hatna, és elveszne. A kilépő takarás képe ilyenkor a képernyő pillanatképe a billentyűzettel együtt, ezért ikon nem villan be.
+- **A saját újratöltéseink nem nyitják és nem csukják (46. kör):** a kiemelőszín a billentyűzet stíluslapjában van, ezért színváltáskor a squeekboard
+  újraindul, és induláskor egy pillanatra megmutatja magát. A kapu ezt csak akkor engedheti ki, ha a compositor szerint van fókuszban szövegmező (az
+  input-method `activate` / `deactivate` jelzése, `has_field`), és az újratöltés előtti koppintás nem számít (`on_reload`). Színváltásnál a nyitott
+  billentyűzet a becsukásáig a régi színével marad (`restyle`), kiosztásváltásnál nyitva tér vissza; frissítés után az új közvetítő 15 mp-ig nyitja
+  újra, ha az előző nyitva állt meg. Teszt: `tests/osk_reload_test.py` (tizenegy váltás, négy kiinduló állapot).
 - **Dupla koppintás a billentyűzet X-én:** a második érintés 0,5 mp-ig (`TOGGLE_GUARD_S`) nem nyitja újra a billentyűzetet.
 
 ### 10. A Kezdőlap widgetjei (`src/widget_*.py`, 39–41. kör)

@@ -317,6 +317,7 @@ class Board(Gtk.Widget):
         self._alive = on
         if on:
             self._late = True
+            self.app._pace()
         else:
             self.app.backdrop.pause()
             if covered or not self.get_mapped():

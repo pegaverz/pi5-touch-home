@@ -28,6 +28,9 @@
 
 ### Beállítások
 - **Frissítés után magától az új változat fut:** akkor is, ha a frissítést nem a *Frissítés* oldalról indították. Ha épp egy app van elöl, megvárja, amíg újra a Kezdőlap látszik.
+- **A billentyűzet nem ugrik elő színváltáskor:** sem a kiemelés, sem más megjelenési beállítás, sem frissítés nem nyitja ki magától, és a nyitottat sem csukja be. Csak a szövegmezőre koppintás és a billentyűzet gombja nyitja.
+- **Kevesebb memória hosszú használat után:** az Otthon ablak, a részletablakok és az óra ablaka minden nyitáskor bent hagyott egy keveset, ez megszűnt.
+- **App mögött a Kezdőlap teljesen pihen:** az órája és a lekérdezései csak addig járnak, amíg látszik; visszatéréskor azonnal friss.
 - **Visszalépéskor friss az előző lap:** ha egy aloldalon változtatsz valamit, a sor értéke az előző lapon rögtön a helyes, minden kategóriában. A görgetés és a félbehagyott szöveg megmarad.
 - **Nyugodtabb felső sor:** a működő WiFi és Bluetooth gombja olyan, mint a többi; kikapcsolva halvány, és csak akkor jelez, ha nincs kapcsolat.
 

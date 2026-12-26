@@ -518,6 +518,7 @@ def evaluate_home_repair_limit(
 
 
 SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
+POLL_AFTER_MS = 600             # app mögül előkerülve ennyivel frissülnek az elavult állapotok
 LABWC_IDLE_MS = 1500            # az utolsó színváltás után ennyivel tölti újra a labwc a témáját, ha nincs kint app
 SHOT_OSK_WAIT_S = 2.0           # legfeljebb ennyit vár a még csukódó billentyűzetre
 DOCK_OVERLAP_CONFIRM_S = 4.0
@@ -1530,6 +1531,8 @@ class Launcher(Gtk.Application):
         self._toplevel_monitor_wins = None
         self._labwc_stale = False         # a labwc témája változott, de még nem töltötte be
         self._labwc_reload_src = 0
+        self._polls = None                # a futó lekérdezések időzítői (_pace); None: még nem indultak
+        self._tick_src = 0
         self._wl_mon_cli = None
         self._wl_mon_watch = 0
         self._wl_mon_retry = 0
@@ -2003,8 +2006,8 @@ class Launcher(Gtk.Application):
                 self.photo_frame.start_watching()
             if self.live_home is not None:
                 self.live_home.start()
-        if not test or os.environ.get("PTH_TEST_WATCH"):
-            GLib.timeout_add_seconds(5, self._clock_watch)
+        if (not test or os.environ.get("PTH_TEST_WATCH")) and read_kv(CLOCK_TRIAL):
+            GLib.timeout_add_seconds(5, self._clock_watch)       # próba csak újraindítással kezdődhet
         self._ask_check()
         if not self.ask_trial and pth_first_run.should_show_first_run(SETTINGS):
             self.first_run.start()
@@ -2012,17 +2015,16 @@ class Launcher(Gtk.Application):
         self._timer_restore()
         self._init_weather()
         self._recolor()
-        self._tick()
-        GLib.timeout_add_seconds(1, self._tick)
+        self._pace(start=True)
         GLib.timeout_add_seconds(60, self._recolor)
         GLib.timeout_add_seconds(pth_weather.CACHE_TTL, self._maybe_refresh_weather)
         # Az első képkocka után fussanak a kezdeti alrendszer-lekérdezések (ne akadjon a rajzolás)
         GLib.timeout_add(450, lambda: (self._poll_status(force=True), False)[1])
-        GLib.timeout_add_seconds(10, self._poll_status)
         GLib.timeout_add(550, lambda: (self._poll_power(force=True), False)[1])
-        GLib.timeout_add_seconds(5, self._poll_power)
         GLib.timeout_add(650, lambda: (self._poll_vnc(force=True), False)[1])
-        GLib.timeout_add_seconds(5, self._poll_vnc)
+        # Takarásban a lekérdezés áll; a WiFi elvesztését ilyenkor a hálózatkezelő jelzése mondja meg
+        self._net_mon = Gio.NetworkMonitor.get_default()
+        self._net_mon.connect("network-changed", self._on_network_changed)
         if not test and not _PERF_BENCH:
             GLib.timeout_add_seconds(7, self._run_preload)
             # Frissítés után a többi komponens (labwc, waybar, billentyűhang, hangszóró) is újratöltődik
@@ -3686,6 +3688,7 @@ class Launcher(Gtk.Application):
         self._labwc_reload_check()
         if self.home_board is not None:
             self.home_board.check()
+        self._pace()
         if getattr(self, "announce", None) is not None:
             self.announce.sync_position()          # teljes képernyőn a felirat a kijelző aljáig ér
         if not initial and not os.environ.get("PTH_TEST"):
@@ -3867,13 +3870,7 @@ class Launcher(Gtk.Application):
         if name == "home":
             self._schedule_layout_check("show_home", 120)
             self._maybe_refresh_weather()
-            now_m = time.monotonic()
-            if now_m - self._last_status_poll >= 8.0:
-                GLib.idle_add(lambda: (self._poll_status(force=True), False)[1])
-            if now_m - self._last_power_poll >= 4.5:
-                GLib.idle_add(lambda: (self._poll_power(force=True), False)[1])
-            if now_m - self._last_vnc_poll >= 4.5:
-                GLib.idle_add(lambda: (self._poll_vnc(force=True), False)[1])
+            self._poll_late()
         elif name == "settings":
             self.settings_frame.on_show()
         elif name == "apps":
@@ -4948,6 +4945,7 @@ class Launcher(Gtk.Application):
         self.tstack.set_visible_child_name("run")
         self._timer_persist()
         self._tick()
+        self._pace()
 
     def _timer_add(self, minutes):
         if self.timer_end:
@@ -5080,6 +5078,65 @@ class Launcher(Gtk.Application):
         self._sync_timer_card()
 
     # ---------- óra ----------
+    # A Kezdőlap lekérdezései: (hány másodpercenként, melyik, mikor volt utoljára, ennyi idő után elavult)
+    POLLS = ((10, "_poll_status", "_last_status_poll", 8.0), (5, "_poll_power", "_last_power_poll", 4.5),
+             (5, "_poll_vnc", "_last_vnc_poll", 4.5))
+
+    def _poll_late(self):
+        """Ami közben elavult, az most frissül."""
+        t = time.monotonic()
+        for _every, name, last, old in self.POLLS:
+            if t - getattr(self, last) >= old:
+                GLib.idle_add(self._poll_now, name)
+        return False
+
+    def _poll_now(self, name):
+        getattr(self, name)(force=True)
+        return False
+
+    def _on_network_changed(self, *_):
+        if self._polls is not None and "_poll_status" not in self._polls:
+            self._poll_status(force=True)
+
+    def _pace(self, start=False):
+        """A másodperces óra és a lekérdezések csak addig járnak, amíg van, aki lássa: app mögött semmi nem ébreszti
+        a processzort. Minden ablakváltás, a tábla feléledése, az időzítő és a képkeret indulása ide fut be."""
+        if self._polls is None and not start:
+            return                          # a felület még épül
+        covered = self._home_hidden()
+        polls, before = self._polls or {}, len(self._polls or ())
+        for every, name, _last, _old in self.POLLS:
+            # a kézi ventilátorfokozat hőfokőre (_poll_power) takarásban is kell
+            need = not covered or (name == "_poll_power" and isinstance(self.cfg.get("fan"), int))
+            if need and name not in polls:
+                polls[name] = GLib.timeout_add_seconds(every, getattr(self, name))
+            elif not need and name in polls:
+                GLib.source_remove(polls.pop(name))
+        self._polls = polls
+        if len(polls) > before and not start:
+            GLib.timeout_add(POLL_AFTER_MS, self._poll_late)       # az előkerülés mozgása után
+        if not self._tick_src and self._tick_needed():
+            self._tick_src = GLib.timeout_add_seconds(1, self._beat)
+            self._tick()
+
+    def _framed(self):
+        return self.photo_frame is not None and self.photo_frame.is_open()
+
+    def _home_hidden(self):
+        """App vagy a képkeret takarja a Kezdőlapot."""
+        return self._framed() or (self.home_board is not None and self.home_board.covered())
+
+    def _tick_needed(self):
+        return bool(not self._home_hidden() or self._framed() or self.timer_end or self.alarm_on or self.home_board.alive)
+
+    def _beat(self):
+        self._tick()
+        self._pace()
+        if self._tick_needed():
+            return True
+        self._tick_src = 0
+        return False
+
     def _tick(self):
         n = now()
         # A képkeret órája és dátuma innen jön
@@ -5641,7 +5698,9 @@ class Launcher(Gtk.Application):
 
     def _clock_watch(self):
         trial = read_kv(CLOCK_TRIAL)
-        if not trial or self._trial_busy:
+        if not trial:
+            return False
+        if self._trial_busy:
             return True
         t = trial.get("type")
         try:

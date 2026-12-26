@@ -229,8 +229,13 @@ class Card:
         if alpha < 1.0:
             snap.pop()
 
-    def drop(self):
+    def drop(self, drawn=None):
+        """Vége: a kártya mindent elenged, különben a gombjaival egymást tartanák bent (lásd ds.free_gestures).
+        `drawn`: a húzható, saját rajzú eleme."""
         self.card.unparent()
+        if drawn is not None:
+            pth_ds.free_gestures(drawn)
+        vars(self).clear()
 
 
 class Detail(Card):
@@ -544,4 +549,4 @@ class Detail(Card):
         if self._hold_src:
             GLib.source_remove(self._hold_src)
             self._hold_src = 0
-        super().drop()
+        super().drop(self.level)

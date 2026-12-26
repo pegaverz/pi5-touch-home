@@ -131,7 +131,7 @@ class Slide(Gtk.Widget):
         dx, dy, lift = self.at
         snap.translate(_point(dx, dy))
         if lift > 0.0:
-            w, h, k = self.get_width(), self.get_height(), 1.0 + LIFT * lift
+            w, h, k = self.get_width(), self.get_height(), pth_ds.zoom(1.0 + LIFT * lift)
             snap.translate(_point(w * (1.0 - k) / 2, h * (1.0 - k) / 2))
             snap.scale(k, k)
             home_light.shadow(snap, "lift", 0, 0, w, h, lift)
@@ -1372,7 +1372,7 @@ class HomePanel:
         # az ikon és az „Otthon” a panel bal felső sarkába repül
         size = dp(s["wb_ha_icon"])
         ix, iy = bx + dp(s["wb_ha_pad"]), by + (bh - size) / 2.0
-        k = lerp(1.0, FLY_SCALE, e)
+        k = pth_ds.zoom(lerp(1.0, FLY_SCALE, e))
         snap.save()
         snap.translate(_point(lerp(ix, px + dp(18), e), lerp(iy, py + dp(14), e)))
         snap.scale(k, k)

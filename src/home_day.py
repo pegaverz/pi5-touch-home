@@ -271,6 +271,9 @@ class Day(home_detail.Card):
             self.icons[name][0].set_can_target(self.live)
         self.view.queue_draw()
 
+    def drop(self, drawn=None):
+        super().drop(drawn or self.view)
+
     def set_palette(self, pal):
         self.pal, self.theme = pal, self.owner.theme
         self.paint()

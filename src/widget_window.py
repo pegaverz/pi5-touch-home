@@ -272,6 +272,7 @@ class Window(Gtk.Widget):
         self.sheet.window = None
         self.card.set_opacity(1.0)
         self.x.unparent()
+        pth_ds.free_gestures(self)
         self.board.window_closed()
 
     # -------------------------------------------------------------- GTK

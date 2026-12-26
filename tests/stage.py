@@ -41,10 +41,10 @@ def wait_for(fn, timeout=8.0, step=0.05):
 
 
 class Stage:
-    def __init__(self, src, settings=None, ha=None, env=None, renderer="gles2"):
+    def __init__(self, src, settings=None, env=None, renderer="gles2"):
         if not os.environ.get("PTH_PROBE"):
             sys.exit("a színpad csak a próbaindító alatt indul: python3 tests/probe.py -- …")
-        self.src, self.settings, self.ha = os.path.abspath(src), settings or {}, ha
+        self.src, self.settings = os.path.abspath(src), settings or {}
         self.run = os.environ["XDG_RUNTIME_DIR"]
         self.home = tempfile.mkdtemp(prefix="home-", dir=self.run)
         self.cfg = os.path.join(self.home, ".config/pi5-touch-home")
@@ -81,8 +81,6 @@ class Stage:
             os.makedirs(d)
         self.write("display.json", {"mode": f"{W}x{H}", "scale_factor": 1.0})
         self.write("settings.json", {"setup_done": True, **self.settings})
-        if self.ha:
-            self.write("ha-token.json", self.ha, mode=0o600)
         self._templates()
         subprocess.run([sys.executable, os.path.join(self.src, "display.py"), "prepare"], env=self.env, check=True)
         labwc = os.path.join(self.cfg, "labwc")
@@ -115,6 +113,22 @@ class Stage:
             except subprocess.TimeoutExpired:
                 p.kill()
         shutil.rmtree(self.home, ignore_errors=True)
+
+    def start_ha(self, *args):
+        """Ál-Home Assistant a színpad mellé; a felület a kulcsával indul."""
+        self.ha_proc = subprocess.Popen(
+            [sys.executable, os.path.join(HERE, "unit/_fake_ha.py"), "--port", "0", "--token-file", self.run + "/ha.key", *args],
+            env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.procs["ha"] = self.ha_proc
+        address = self.ha_proc.stdout.readline().split()[1].rstrip(",")
+        with open(self.run + "/ha.key", encoding="utf-8") as f:
+            key = f.read()
+        self.write("settings.json", {"setup_done": True, **self.settings, "home_assistant_url": address})
+        self.write("ha-token.json", {"token": key, "address": address}, mode=0o600)
+
+    def tell_ha(self, line):
+        self.ha_proc.stdin.write(line + "\n")
+        self.ha_proc.stdin.flush()
 
     def write(self, name, data, mode=0o644):
         path = os.path.join(self.cfg, name)

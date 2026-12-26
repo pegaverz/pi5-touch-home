@@ -119,6 +119,12 @@ def rounded(x, y, w, h, r):
     return shape
 
 
+def zoom(k):
+    """Egy mozgó nagyítás fél százalékos lépésekben. A GTK minden új nagyításhoz külön betűkészletet készít, és meg is
+    tartja: folytonos nagyításnál a rajta lévő felirat képkockánként új memóriát foglalna."""
+    return round(k * 200) / 200
+
+
 class Texts:
     """Feliratok rajzolása elrendezés nélkül. A kész szövegek megmaradnak: mozgás közben ugyanazok a számok
     jönnek elő újra meg újra."""
@@ -650,6 +656,13 @@ def disarm_entry(ent):
     except Exception:
         pass
     _set_entry_focusable(ent, False)
+
+
+def free_gestures(widget):
+    """Egy végleg eldobott, saját rajzú elem mozdulatfigyelői: az elem tartja őket, a kezelőik meg az elemet, és ezt a
+    kört (a fele a GTK-ban van) a Python szemétgyűjtője nem látja, ezért magától bent maradna."""
+    for gesture in list(widget.observe_controllers()):
+        widget.remove_controller(gesture)
 
 
 def tap_only_entry(ent, on_tap_osk=None):

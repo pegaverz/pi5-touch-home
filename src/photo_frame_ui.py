@@ -692,8 +692,10 @@ class PhotoFrame:
         cfg = core.frame_config(self.m.SETTINGS)
         anim = bool((self.m.SETTINGS.get("display") or {}).get("animations", True))
         pth_waybar_nav.write_frame_state(True)
+        self.app._tick()                    # app mögött állt az óra
         self.view = FrameView(self.app, self.source, size, cfg, anim, data,
                               on_input=lambda: self.close("input"), on_gone=self._gone)
+        self.app._pace()
         self._t0 = time.monotonic()
         self._was_playing = manual          # kézi indításnál a már szóló lejátszás nem zárja be
         if self._idle is not None:

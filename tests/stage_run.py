@@ -56,10 +56,91 @@ def serve_ui(path, names):
     serve(path, handle)
 
 
+class Meter:
+    """Számolja, ami a felületet ébreszti: élő időzítők és képkocka-figyelők, lefutások, indított folyamatok és szálak."""
+
+    def __init__(self):
+        import collections
+        import ctypes
+        import subprocess
+
+        # a GTK előtt, ahogy a launcher.py is: később töltve minden réteg csak sima ablak lenne
+        ctypes.CDLL("libgtk4-layer-shell.so.0", mode=ctypes.RTLD_GLOBAL)
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import GLib, Gtk
+        self.live, self.ticks, self.fired = {}, {}, collections.Counter()
+        for name in ("timeout_add", "timeout_add_seconds"):
+            setattr(GLib, name, self._source(getattr(GLib, name)))
+        remove = GLib.source_remove
+        GLib.source_remove = lambda i: (self.live.pop(i, None), remove(i))[1]
+        add, drop = Gtk.Widget.add_tick_callback, Gtk.Widget.remove_tick_callback
+
+        def add_tick(widget, fn, *args):
+            key = []
+
+            def run(*a):
+                self.fired["képkocka " + self._name(fn)] += 1
+                go = fn(*a)
+                if not go:
+                    self.ticks.pop(key[0], None)
+                return go
+            key.append(add(widget, run, *args))
+            self.ticks[key[0]] = self._name(fn)
+            return key[0]
+        Gtk.Widget.add_tick_callback = add_tick
+        Gtk.Widget.remove_tick_callback = lambda w, i: (self.ticks.pop(i, None), drop(w, i))[1]
+        popen, start = subprocess.Popen.__init__, threading.Thread.start
+
+        def spawn(proc, cmd, *a, **kw):
+            self.fired["folyamat " + (cmd if isinstance(cmd, str) else " ".join(map(str, cmd[:3])))[:60]] += 1
+            return popen(proc, cmd, *a, **kw)
+
+        def begin(thread):
+            self.fired["szál " + self._name(getattr(thread, "_target", None) or type(thread))] += 1
+            return start(thread)
+        subprocess.Popen.__init__, threading.Thread.start = spawn, begin
+
+    @staticmethod
+    def _name(fn):
+        code = getattr(getattr(fn, "__func__", fn), "__code__", None)
+        where = f" ({os.path.basename(code.co_filename)}:{code.co_firstlineno})" if code else ""
+        return getattr(fn, "__qualname__", repr(fn)) + where
+
+    def _source(self, add):
+        def wrapped(delay, fn, *args, **kw):
+            key = []
+
+            def run(*a):
+                self.fired["időzítő " + self._name(fn)] += 1
+                go = fn(*a)
+                if not go:
+                    self.live.pop(key[0], None)
+                return go
+            key.append(add(delay, run, *args, **kw))
+            self.live[key[0]] = self._name(fn)
+            return key[0]
+        return wrapped
+
+    def counts(self):
+        """A szemét összeszedése után: élő időzítők, képkocka-figyelők, szálak, Python-objektumok."""
+        import ctypes
+        import gc
+        gc.collect()
+        ctypes.CDLL(None).malloc_trim(0)
+        return {"időzítő": len(self.live), "figyelő": len(self.ticks), "objektum": len(gc.get_objects())}
+
+    def take(self):
+        out = dict(self.fired.most_common())
+        self.fired.clear()
+        return out
+
+
 def run_launcher(path):
+    meter = Meter() if os.environ.get("PTH_STAGE_METER") else None
     import launcher as L
     app = L.Launcher()
-    serve_ui(path, {"app": app, "L": L})
+    serve_ui(path, {"app": app, "L": L, "meter": meter})
     return app.run(None)
 
 
