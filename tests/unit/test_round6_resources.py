@@ -272,35 +272,49 @@ class TestRound6KO5VcgencmdBatching(unittest.TestCase):
         }
         poll_power = _extract_method(launcher_p, "Launcher", "_poll_power", ns)
 
+        every = next(ast.literal_eval(n.value) for n in ast.walk(ast.parse(txt))
+                     if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "HOME_POWER_POLL_S")
+        self.assertGreaterEqual(every, 60.0)
+        fan = []
         fake_self = types.SimpleNamespace(
-            HOME_POWER_POLL_S=15.0,
+            HOME_POWER_POLL_S=every,
             stack=types.SimpleNamespace(get_visible_child_name=lambda: "home"),
             cfg={},
             _last_power_poll=0.0,
             _power_low=False,
             _vcg_prefix="sudo -n /opt/pi5-touch-home/pi5-touch-home-root vcgencmd",
             _clk_static_cfg=None,
-            _fan_set=lambda *a: None,
+            _fan_set=lambda *a: fan.append(a),
         )
         # Első futás: azonnal lefut egyetlen kötegelt sudo hívással
         poll_power(fake_self)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0], ["sudo", "-n", "/opt/pi5-touch-home/pi5-touch-home-root", "vcgencmd", "poll"])
 
-        # 5 mp múlva home-on, jó tápnál: kihagyva (15 mp ritkítás)
-        fake_now[0] = 105.0
-        poll_power(fake_self)
+        # Jó tápnál home-on a következő mérésig minden 5 mp-es ütem kimarad
+        for at in range(5, int(every), 5):
+            fake_now[0] = 100.0 + at
+            poll_power(fake_self)
         self.assertEqual(len(calls), 1)
-
-        # 16 mp múlva home-on: újra lefut
-        fake_now[0] = 116.0
+        fake_now[0] = 101.0 + every
         poll_power(fake_self)
         self.assertEqual(len(calls), 2)
 
         # Alacsony tápnál 5 mp múlva is azonnal lefut
         fake_self._power_low = True
-        fake_now[0] = 121.0
+        fake_now[0] += 5.0
         poll_power(fake_self)
+        self.assertEqual(len(calls), 3)
+
+        # Takart Kezdőlapnál (ott csak a kézi ventilátorfokozat hőfokőre jár) sem mér sűrűbben, de a forró gépet lehűti
+        fake_self._power_low, fake_self.cfg = False, {"fan": 1}
+        for _ in range(3):
+            fake_now[0] += 5.0
+            poll_power(fake_self)
+        self.assertEqual((len(calls), fan), (3, []))
+        ns["read_int"] = lambda _p: 81000
+        _extract_method(launcher_p, "Launcher", "_poll_power", ns)(fake_self)
+        self.assertEqual([f[0] for f in fan], ["auto"])
         self.assertEqual(len(calls), 3)
 
 

@@ -333,6 +333,7 @@ import apps_page as pth_apps_page  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import backdrop as pth_backdrop  # noqa: E402
 import backdrop_sky as pth_backdrop_sky  # noqa: E402
+import countdown as pth_countdown  # noqa: E402
 import design as pth_design  # noqa: E402
 import display as pth_display  # noqa: E402
 pth_brightness = _optional_import("display_brightness")
@@ -397,9 +398,6 @@ DEMO_PAGE_ALIASES = {
 
 TIMER_PRESETS = [3, 5, 10, 15, 20, 30]  # perc
 ALARM_SECONDS = 30  # a riasztás legfeljebb ennyi ideig szól, utána magától leáll
-# A launcher újraindulása (pl. app-frissítés) alatt lejárt időzítő ennyi mp-en belül
-# még megszólal; a régebben lejártat csendben eldobjuk.
-TIMER_RESUME_GRACE = 600
 ALARM_WAV = os.path.expanduser("~/.cache/pi5-touch-home/timer-v1.wav")
 LOW_VOLT = 4.80  # e alatt a táp kijelzés figyelmeztet
 
@@ -1496,8 +1494,8 @@ class Launcher(Gtk.Application):
         self.dock_fallback_icons = []
         self.ask_modal = None
         self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
-        self.timer_end = None      # datetime, ha fut
-        self.timer_len = 0         # perc
+        self.countdown = pth_countdown.Countdown(wall=lambda: now().timestamp())
+        self.timer_end = None      # a futó időzítő vége a valódi idő szerint (datetime)
         self.alarm_on = False
         self.alarm_src = 0
         self.alarm_end_src = 0
@@ -2123,7 +2121,7 @@ class Launcher(Gtk.Application):
             GLib.timeout_add_seconds(int(os.environ.get("PTH_DEMO_CLOCK_AT", "4")), lambda: (
                 self.open_settings("rendszer/orajel"), False)[1])
         if os.environ.get("PTH_DEMO_ALARM"):
-            self.timer_len = 10
+            self.countdown.minutes = 10
             self._alarm_start()
         if os.environ.get("PTH_DEMO_POWER"):
             GLib.timeout_add(800, lambda: (self.power_menu.show(), False)[1])
@@ -2449,18 +2447,14 @@ class Launcher(Gtk.Application):
         self.ds_theme = ds_theme
         if pth_design.use_accent(SETTINGS):
             self._css_load(self.ds_css, pth_design.build_css(UI_SCALE))
-            # Az ablakok osztálya is vált: a GTK a stílusokat az osztálynevek szerint tárolja, és a még nem látott
-            # lapokon enélkül a régi színt venné elő.
             for win in Gtk.Window.list_toplevels():
-                win.set_css_classes([c for c in win.get_css_classes() if not c.startswith("accent-")]
-                                    + [f"accent-{pth_design.accent()}"])
+                pth_ds.set_accent_class(win, pth_design.accent())
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.set_theme(ds_theme)
             if getattr(self, "first_run", None) is not None:
                 self.first_run.set_theme(ds_theme)
         if hasattr(self, "home_page"):
-            for t in ("light", "dark"):
-                pth_ds.set_class(self.home_page, f"ds-{t}", t == ds_theme)
+            pth_ds.set_theme_class(self.home_page, ds_theme)
         if getattr(self, "apps_page", None) is not None:
             self.apps_page.set_theme(ds_theme)
         if getattr(self, "ask_modal", None) is not None:
@@ -4939,9 +4933,8 @@ class Launcher(Gtk.Application):
         box.append(row)
 
     def _timer_start(self, minutes):
-        self.timer_len = minutes
-        self.timer_end = now() + datetime.timedelta(minutes=minutes)
-        self.t_title.set_label(f"Időzítő, {minutes} perc, kész {hm(self.timer_end)}")
+        self.countdown.start(minutes)
+        self._timer_show()
         self.tstack.set_visible_child_name("run")
         self._timer_persist()
         self._tick()
@@ -4949,25 +4942,27 @@ class Launcher(Gtk.Application):
 
     def _timer_add(self, minutes):
         if self.timer_end:
-            self.timer_end += datetime.timedelta(minutes=minutes)
-            self.timer_len += minutes
-            self.t_title.set_label(
-                f"Időzítő, {self.timer_len} perc, kész {hm(self.timer_end)}")
+            self.countdown.add(minutes)
+            self._timer_show()
             self._timer_persist()
             self._tick()
 
+    def _timer_show(self):
+        """A futó időzítő vége és felirata a mostani óra szerint."""
+        self.timer_end = datetime.datetime.fromtimestamp(self.countdown.end).astimezone()
+        self.t_title.set_label(f"Időzítő, {self.countdown.minutes} perc, kész {hm(self.timer_end)}")
+
     def _timer_stop(self):
+        self.countdown.stop()
         self.timer_end = None
         self._timer_persist()
         self.tstack.set_visible_child_name("idle")
         self._sync_timer_card()
 
     def _timer_persist(self):
-        """A futó időzítő vége (epoch) a state.json-ba kerül, hogy a launcher
-        újraindulása (pl. app-frissítés után) ne törölje."""
+        """A futó időzítő a state.json-ba kerül, hogy a launcher újraindulása (pl. app-frissítés után) ne törölje."""
         if self.timer_end:
-            self.cfg["timer"] = {"end": round(self.timer_end.timestamp(), 3),
-                                 "len": int(self.timer_len)}
+            self.cfg["timer"] = self.countdown.state()
         elif "timer" in self.cfg:
             del self.cfg["timer"]
         else:
@@ -4979,34 +4974,26 @@ class Launcher(Gtk.Application):
         t = self.cfg.get("timer")
         if t is None:
             return
-        end = length = None
-        if isinstance(t, dict):
-            e, ln = t.get("end"), t.get("len")
-            if (isinstance(e, (int, float)) and not isinstance(e, bool) and math.isfinite(e)
-                    and isinstance(ln, int) and not isinstance(ln, bool)):
-                end, length = float(e), max(0, ln)
-        left = None if end is None else end - now().timestamp()
-        if left is None or left <= -TIMER_RESUME_GRACE:
+        if not self.countdown.restore(t):
             self.cfg.pop("timer", None)
             save_json(STATE_PATH, self.cfg)
             return
-        self.timer_len = length
-        if left <= 0:
+        if self.countdown.left() <= 0:
             # Az újraindulás alatt járt le: most szóljon
             self._alarm_start()
             return
-        self.timer_end = datetime.datetime.fromtimestamp(end).astimezone()
-        self.t_title.set_label(f"Időzítő, {length} perc, kész {hm(self.timer_end)}")
+        self._timer_show()
         self.tstack.set_visible_child_name("run")
 
     def _alarm_start(self):
         if getattr(self, "photo_frame", None) is not None:
             self.photo_frame.close("alarm")
+        self.countdown.stop()
         self.timer_end = None
         self._timer_persist()
         self.alarm_on = True
         self.sync_nav_state(notify=False)
-        self.a_title.set_label(f"Időzítő, {self.timer_len} perc")
+        self.a_title.set_label(f"Időzítő, {self.countdown.minutes} perc")
         self.tstack.set_visible_child_name("alarm")
         if self.home_board is not None:
             self.home_board.close_window(animate=False)
@@ -5146,8 +5133,14 @@ class Launcher(Gtk.Application):
             self.home_board.tick(n)
         self.backdrop.tick(n)
         if self.timer_end:
-            left = (self.timer_end - n).total_seconds()
-            if left <= 0:
+            if self.countdown.sync():                   # átállították az órát
+                self._timer_show()
+                self._timer_persist()
+            left = self.countdown.left()
+            if self.countdown.forgotten():
+                self._last_tleft = None
+                self._timer_stop()
+            elif left <= 0:
                 self._last_tleft = None
                 self._alarm_start()
             else:

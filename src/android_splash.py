@@ -908,8 +908,7 @@ class AndroidSplash:
     def set_theme(self, ds_theme):
         if self.win is None:
             return
-        for t in ("light", "dark"):
-            pth_ds.set_class(self.win, f"ds-{t}", t == ds_theme)
+        pth_ds.set_theme_class(self.win, ds_theme)
 
     def set_animations(self, on):
         self.sm.set_animations(on)

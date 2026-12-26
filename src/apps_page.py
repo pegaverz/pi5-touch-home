@@ -598,8 +598,7 @@ class AppsPage:
         GLib.idle_add(_apply_after_layout)
 
     def set_theme(self, ds_theme):
-        for t in ("light", "dark"):
-            pth_ds.set_class(self.widget, f"ds-{t}", t == ds_theme)
+        pth_ds.set_theme_class(self.widget, ds_theme)
 
     def _paint_filter_buttons(self):
         for key, btn in self._filter_btns.items():

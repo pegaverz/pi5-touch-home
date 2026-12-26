@@ -5,8 +5,11 @@
 
 Minden váltásnál négy helyzet: a Beállítások van elöl; app van elöl, de nincs fókuszban mező; a mezőnél kézzel becsukták;
 nyitva van. Friss koppintás után is a
-csukott csukva, a nyitott nyitva marad, a mező szövege és a kurzor megvan, és a labwc újratöltése nem méretezi át az appot."""
+csukott csukva, a nyitott nyitva marad, a mező szövege és a kurzor megvan, és a labwc újratöltése nem méretezi át az appot.
+A `fields` a jelszó- és tokenlapokat járja végig (az első indításét is): megnyitva írhatók, visszalépve semmi nem hozza
+vissza a billentyűzetet; a `queue` két azonnal egymás után küldött parancsot."""
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -86,6 +89,52 @@ KEEPS_SIZE = ("accent", "theme", "auto_theme", "labwc", "tiles", "variant")
 ENTRY, ELSEWHERE = (600, 97), (600, 300)
 
 
+FOCUS = "app.win.get_focus() is not None"
+
+
+def fields(st):
+    """(megnevezés, rendben van-e) párok."""
+    net, svc = (f"app.settings_frame.cats['{c}']['impl']" for c in ("halozat", "szolgaltatasok"))
+    arm = f"L.pth_ds.arm_entry({svc}.tok_entry, L.set_osk_visible)"          # ezt koppintás nyitja
+    for name, page, opens in (("WiFi-jelszó", "halozat/wifi", f"{net}._open_password('Minta')"),
+                              ("SMB-jelszó", "szolgaltatasok/smb", f"{svc}._smb_ask(True)"),
+                              ("token", "szolgaltatasok/bemondasok", f"{SF}push('token'); {arm}")):
+        st.launcher(f"app.open_settings('{page}')")
+        time.sleep(0.4)
+        st.launcher(opens)
+        yield f"{name}, megnyitva", wait_for(st.osk_open, 3) and st.launcher(FOCUS)
+        st.launcher(SF + "back()")
+        yield f"{name}, visszalépve", wait_for(lambda: not st.osk_open(), 3) and not st.launcher(FOCUS)
+        time.sleep(0.4)
+        for change in (theme, accent, variant):
+            change(st)
+            end, seen = time.monotonic() + 1.5, set()
+            while time.monotonic() < end:
+                seen.add(st.osk_open())
+                time.sleep(0.015)
+            yield f"{name}, visszalépve, {change.__name__}", seen == {False} and not st.launcher(FOCUS)
+    st.launcher("w = app.first_run; w.draft = dict(L.SETTINGS); w._start_gen = 1; w._start_steps(1, False)")
+    time.sleep(0.6)
+    yield "első indítás, magától csukva", not st.osk_open() and not st.launcher(FOCUS)
+    st.launcher("w._fr_wifi_pick('Minta', True)")
+    yield "első indítás, hálózat kiválasztva", wait_for(st.osk_open, 3) and st.launcher(FOCUS)
+    st.launcher("w._fr_pw_cancel()")
+    yield "első indítás, mégse", wait_for(lambda: not st.osk_open(), 3) and not st.launcher("w.fr_pw_entry.get_can_focus()")
+
+
+def queue(st):
+    """Két parancs, mielőtt a közvetítő bármelyiket olvasná: mindkettő érvényes."""
+    st.sh("wlrctl", "toplevel", "activate", "title:Próba")
+    time.sleep(0.4)
+    for first, last, want in (("show", "launcher_hide", True), ("hide", "launcher_hide", False), ("show", "restyle", True), ("panel", "restyle", False)):
+        st.procs["osk"].send_signal(signal.SIGSTOP)
+        sent = st.launcher(f"[L.pth_osk.send_osk_ctl(c) for c in ('{first}', '{last}')]")
+        st.procs["osk"].send_signal(signal.SIGCONT)
+        yield f"{first} + {last}", sent == [True, True] and wait_for(lambda w=want: st.osk_open() == w, 3)
+        time.sleep(1.2)
+
+
+CHECKS = {f.__name__: f for f in (fields, queue)}
 STATES = ("Beállítások elöl", "nincs mező", "kézzel becsukva", "nyitva")
 
 
@@ -145,7 +194,10 @@ def main(names):
         st.start_field()
         time.sleep(1)
         for name in names:
-            for state in STATES:
+            for what, ok in CHECKS[name](st) if name in CHECKS else ():
+                bad += not ok
+                print(f"  {'OK' if ok else 'HIBA'}: {what}", flush=True)
+            for state in () if name in CHECKS else STATES:
                 want = state == "nyitva"
                 ready = prepare(st, state) == want
                 st.field("st['entry'].set_text('alma körte'); st['entry'].select_region(4, 4); st['sizes'].clear()")
@@ -170,5 +222,5 @@ def main(names):
 
 
 if __name__ == "__main__":
-    chosen = sys.argv[1:] or list(CASES)
+    chosen = sys.argv[1:] or [*CASES, *CHECKS]
     sys.exit(main(chosen) if os.environ.get("PTH_PROBE") else spread(chosen))

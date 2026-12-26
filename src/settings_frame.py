@@ -355,8 +355,8 @@ class SettingsFrame:
         self.theme = theme
         self.widget.add_css_class(f"ds-{theme}")
         self.paint_icons()
-        if hasattr(self, "theme_note"):
-            self._appearance_refresh()
+        if self.current and self.app.stack.get_visible_child_name() == "settings":
+            self.repaint_page()          # a lapok saját színű ikonjai is váltsanak; a többi lap megnyitáskor frissül
 
     def paint_icons(self):
         """A sáv ikonjainak színe a témához és a kiválasztáshoz
@@ -712,8 +712,7 @@ class SettingsFrame:
         return self.app.stack.get_visible_child_name() == "clean" or (proc is not None and proc.poll() is None)
 
     def _start_clean_page_fallback(self):
-        for t in ("light", "dark"):
-            ds.set_class(self.clean_page, f"ds-{t}", t == (self.theme or "light"))
+        ds.set_theme_class(self.clean_page, self.theme or "light")
         self._clean_left = CLEAN_SECONDS
         self._clean_paint()
         self.app.show("clean")

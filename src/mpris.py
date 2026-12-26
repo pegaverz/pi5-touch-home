@@ -5,6 +5,9 @@ Csak valódi D-Bus MPRIS lejátszókat mutat (a Waydroid Android-konténer nem t
 MPRIS-t a Linux session buson, így Android-médiánál automatikusan rejtve marad).
 A tiszta segédfüggvények GTK nélkül is importálhatók és unittesztelhetők.
 """
+import os
+import stat
+
 try:
     import gi
     gi.require_version("Gio", "2.0")
@@ -76,6 +79,14 @@ def parse_mpris_snapshot(bus_name, identity, props):
 
 
 COVER_MAX_BYTES = 8_000_000
+COVER_MAX_PIXELS = 16_000_000      # kibontva legfeljebb kb. 48 MB
+
+
+def _read_file(path):
+    """Egy szabályos fájl tartalma; csőre vagy eszközre nem vár."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as f:
+        return f.read(COVER_MAX_BYTES + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else None
 
 
 def load_cover(url, side):
@@ -85,22 +96,22 @@ def load_cover(url, side):
     import urllib.request
 
     from PIL import Image, ImageOps
+
+    import app_icons
     try:
         link = urllib.parse.urlsplit(url)
         if link.scheme == "file":
-            with open(urllib.request.url2pathname(link.path), "rb") as f:
-                data = f.read(COVER_MAX_BYTES + 1)
-        elif link.scheme == "https":
-            with urllib.request.urlopen(url, timeout=4) as r:  # noqa: S310  # nosec B310 – csak https
-                data = r.read(COVER_MAX_BYTES + 1)
+            data = _read_file(urllib.request.url2pathname(link.path))
         else:
-            return None
-        if len(data) > COVER_MAX_BYTES:
+            data = app_icons.fetch_https(url, COVER_MAX_BYTES)
+        if not data or len(data) > COVER_MAX_BYTES:
             return None
         img = Image.open(io.BytesIO(data))
+        if img.width * img.height > COVER_MAX_PIXELS:       # a fejlécből, még kibontás előtt
+            return None
         img.draft("RGB", (side * 2, side * 2))
         return ImageOps.fit(img.convert("RGB"), (side, side)).tobytes()
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+    except Exception:  # noqa: BLE001  # sérült képre a képkönyvtár szinte bármit dobhat: borító nélkül megy tovább
         return None
 
 

@@ -407,13 +407,14 @@ class FirstRunWizard:
             self._wifi_scroll_bounds(True)
             self.cur_page.set_section_visible(self.fr_pw_plate, True)
             self.cur_page.scroll_top()
-            self.fr_pw_entry.grab_focus()
+            ds.arm_entry(self.fr_pw_entry, self._osk)
         else:
             self._fr_wifi_connect(ssid, None)
 
     def _fr_pw_cancel(self):
         self._wifi_pw_ssid = None
         self.fr_pw_entry.set_text("")
+        ds.disarm_entry(self.fr_pw_entry)
         self.cur_page.set_section_visible(self.fr_pw_plate, False)
         self._wifi_note.set_visible(True)
         self._wifi_scroll_bounds(False)

@@ -224,7 +224,7 @@ def record_last_play(ip, kind="play", path=None):
     }
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        _atomic_write(p, json.dumps(entry, ensure_ascii=False, indent=2) + "\n")
+        _atomic_write(p, json.dumps(entry, ensure_ascii=False, indent=2) + "\n", 0o600)
     except OSError as e:
         log.warning("Utolsó bemondás mentése sikertelen: %s", e)
     return entry
@@ -1187,7 +1187,7 @@ def make_handler(cfg, player):
                     "status": "ok",
                     "state": player.state,
                     "method": method,
-                    "last": load_last_play(),
+                    "last": {k: v for k, v in (load_last_play() or {}).items() if k != "ip"} or None,      # a küldő címe nem tartozik másra
                 })
             if method != "POST":
                 return self._send(200, {"status": "ok", "info": "Pi5 Touch Home hangszóró", "state": player.state})

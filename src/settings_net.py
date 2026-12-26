@@ -100,6 +100,7 @@ class NetworkCategory:
     def on_leave(self, sub):
         if sub == "jelszo":
             self.pw_entry.set_text("")
+            ds.disarm_entry(self.pw_entry)
             self.m.set_osk_visible(False)
 
     def on_return(self, page):
@@ -241,7 +242,7 @@ class NetworkCategory:
         page = ds.Page("Jelszó")
         self.pw_page = page
         plate = page.section()
-        self.pw_entry = ds.entry("A hálózat jelszava", password=True)
+        self.pw_entry = ds.tap_only_entry(ds.entry("A hálózat jelszava", password=True), on_tap_osk=self.m.set_osk_visible)
         page.watch_entry(self.pw_entry)
         self.pw_entry.connect("activate", lambda *_: self._pw_submit())
         self.pw_cell = ds.entry_cell("Hálózat", self.pw_entry,
@@ -262,9 +263,7 @@ class NetworkCategory:
         self.pw_entry.set_text("")
         if self.nav.current() != "jelszo":
             self.f.push("jelszo")
-        self.pw_entry.grab_focus()
-        if not self._test():
-            self.m.set_osk_visible(True)   # a squeekboard magyar QWERTZ kiosztással
+        ds.arm_entry(self.pw_entry, self.m.set_osk_visible)      # a hálózat kiválasztása már szándék
 
     def _pw_submit(self):
         pw = self.pw_entry.get_text()

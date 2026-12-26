@@ -426,6 +426,7 @@ class Studio:
             try:
                 gl = _Gl(*self._share)
             except Exception as e:  # noqa: BLE001  # nincs közös környezet: marad a Cairo
+                self._share = None                  # innentől a felület sem kér mozgó réteget (lásd gpu)
                 self.log("widget_gl_off", err=str(e)[:200])
         while True:
             with self._cond:

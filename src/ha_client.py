@@ -952,11 +952,13 @@ class HomeAssistant:
 
     # ---------------------------------------------------------------- figyelők
     def add_listener(self, cb):
-        self._listeners.append(cb)
+        with self._lock:
+            self._listeners.append(cb)
 
     def remove_listener(self, cb):
-        if cb in self._listeners:
-            self._listeners.remove(cb)
+        with self._lock:
+            if cb in self._listeners:
+                self._listeners.remove(cb)
 
     def publish(self, core, snap):
         with self._lock:
@@ -976,11 +978,21 @@ class HomeAssistant:
 
     def failed(self, core, info):
         event_log.log_event("ha", "call_failed", "ha_client", reason=info["reason"])
-        if core is self._core and self._listeners:
-            self._dispatch(lambda: self._tell("failed", info))
+        with self._lock:
+            if core is not self._core or not self._listeners:
+                return
+        self._dispatch(lambda: self._deliver_failed(core, info))
+
+    def _deliver_failed(self, core, info):
+        with self._lock:
+            if core is not self._core:       # mire a fő szál sorra került, új kapcsolat van
+                return
+        self._tell("failed", info)
 
     def _tell(self, event, data):
-        for cb in list(self._listeners):
+        with self._lock:
+            listeners = list(self._listeners)
+        for cb in listeners:
             try:
                 cb(event, data)
             except Exception:
@@ -1002,11 +1014,12 @@ class HomeAssistant:
                 self.snapshot = {**EMPTY, "status": "connecting"}
             else:
                 core = None
+            told = bool(self._listeners)
         if old is not None:
             old.stop()
         if core is not None:
             core.thread.start()
-        if self._listeners:
+        if told:
             self._dispatch(self._deliver)
 
     def stop(self, timeout=0.0):

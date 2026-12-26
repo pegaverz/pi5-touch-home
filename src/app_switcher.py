@@ -824,8 +824,7 @@ class AppSwitcher:
     def set_theme(self, ds_theme):
         for target in (self.win, self.backdrop):
             if target is not None:
-                for t in ("light", "dark"):
-                    pth_ds.set_class(target, f"ds-{t}", t == ds_theme)
+                pth_ds.set_theme_class(target, ds_theme)
         self._paint_colors()
 
     def set_animations(self, on):

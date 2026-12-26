@@ -8,6 +8,7 @@ Slider (csúszka), Choice (választó), RadioRow, button, NavStack (aloldalak),
 Icon (saját vonalas ikonkészlet: src/icons, színezve, pontos képpontméretben).
 Használat előtt: ds.init(ui_scale) – a launcher UI_SCALE-jével.
 """
+import functools
 import os
 import time
 import weakref
@@ -85,6 +86,21 @@ def set_class(w, cls, on):
         w.add_css_class(cls)
     else:
         w.remove_css_class(cls)
+
+
+def set_theme_class(w, theme):
+    """A widget `ds-light` / `ds-dark` osztálya. A többi osztálya (kiemelőszín, no-anim) másé, ezért marad."""
+    for t in ("light", "dark"):
+        set_class(w, f"ds-{t}", t == theme)
+
+
+def set_accent_class(win, key):
+    """Az ablak kiemelőszínének osztálya. A GTK a stílusokat az osztálynevek szerint tárolja: enélkül a még nem látott
+    lapokon a régi színt venné elő. Ablak teljes osztálylistáját ezért sehol nem szabad felülírni."""
+    for c in win.get_css_classes():
+        if c.startswith("accent-") and c != f"accent-{key}":
+            win.remove_css_class(c)
+    win.add_css_class(f"accent-{key}")
 
 
 def theme_of(w):
@@ -168,17 +184,15 @@ class Texts:
 
 
 # ------------------------------------------------------------------ ikonok
+ICON_TEXTURES = 800          # bőven több, mint ami egyszerre látszik; a kint lévő ikon a sajátját úgyis tartja
 _ICON_SRC = {}
-_ICON_TEX = {}
 
 
+@functools.lru_cache(maxsize=ICON_TEXTURES)
 def icon_texture(name, color, size):
     """Színezett, pontosan size×size képpontos textúra (gyorsítótárazva). A GTK saját
     symbolic újraszínezése csak a kitöltést cseréli, a vonalat nem – ezért a színt az
     SVG szövegébe írjuk, és a librsvg pontosan a kért méretben rajzolja meg."""
-    key = (name, color, size)
-    if key in _ICON_TEX:
-        return _ICON_TEX[key]
     src = _ICON_SRC.get(name)
     if src is None:
         try:
@@ -194,7 +208,6 @@ def icon_texture(name, color, size):
             tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
         except (GLib.Error, ValueError):
             tex = None
-    _ICON_TEX[key] = tex
     return tex
 
 
@@ -665,6 +678,15 @@ def free_gestures(widget):
         widget.remove_controller(gesture)
 
 
+def arm_entry(ent, on_osk=None):
+    """A mező használatba vétele: kurzor és billentyűzet. Koppintásra, vagy ha a felhasználó olyat választott, amihez
+    rögtön írnia kell (jelszavas hálózat). Vissza: disarm_entry()."""
+    _set_entry_focusable(ent, True)
+    ent.grab_focus()
+    if callable(on_osk) and not os.environ.get("PTH_TEST"):
+        on_osk(True)
+
+
 def tap_only_entry(ent, on_tap_osk=None):
     """Beviteli mező, amely SOHA nem kap automatikus fókuszt oldalváltáskor (így a
     képernyő-billentyűzet csak akkor jelenik meg, ha a felhasználó valóban bele koppint)."""
@@ -673,13 +695,7 @@ def tap_only_entry(ent, on_tap_osk=None):
     click = Gtk.GestureClick()
     click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
-    def on_press(*_):
-        _set_entry_focusable(ent, True)
-        ent.grab_focus()
-        if callable(on_tap_osk) and not os.environ.get("PTH_TEST"):
-            on_tap_osk(True)
-
-    click.connect("pressed", on_press)
+    click.connect("pressed", lambda *_: arm_entry(ent, on_tap_osk))
     ent.add_controller(click)
 
     fc = Gtk.EventControllerFocus()
@@ -1206,8 +1222,7 @@ class Modal:
             self.close()
 
     def set_theme(self, ds_theme):
-        for t in ("light", "dark"):
-            set_class(self.backdrop, f"ds-{t}", t == ds_theme)
+        set_theme_class(self.backdrop, ds_theme)
 
     def set_animations(self, on):
         set_class(self.backdrop, "no-anim", not bool(on))

@@ -21,9 +21,11 @@
 - **Élő háttér:** a Kezdőlap mindig él, amikor látszik belőle valami: az app felhúzása és lerakása közben, a Gyorsbeállítások, a hangerő vagy az Appváltó mögött, és lapozás közben is. App mögött, képkeretnél és alvó kijelzőnél teljesen áll, így nem fogyaszt.
 - **Az első lapozás sem akad:** a szomszéd oldalak előre elkészülnek.
 - **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt indítani egy következő widgettel lehet majd újra; a képkeret időjárása megmaradt.
+- **Az időzítő pontos marad, ha a gép órája átáll:** bekapcsolás után az óra a hálózatról áll be; egy korán indított időzítő ettől eddig azonnal megszólalhatott vagy órákat csúszhatott. A „kész” időpont az új órához igazodik.
 
 ### Gyorsbeállítások
 - **Új elrendezés:** felül a hangerő és a fényerő, alatta hat nagy gomb, legalul a zene a borítójával. A legnagyobb felületméretnél is elfér görgetés nélkül.
+- **Biztonságosabb borítókép:** a letöltés átirányítása nem vezethet a helyi hálózatra, a túl nagy vagy sérült kép egyszerűen kimarad.
 - **Új csúszka:** egyetlen nagy tömb, bárhol megfogod és húzod, vagy odakoppintasz, ahová szeretnéd. Az ikonjára koppintva a hang elnémul, majd visszajön. Ugyanez a csúszka van a hangerő-panelen és a Beállításokban is.
 
 ### Beállítások
@@ -32,6 +34,9 @@
 - **Kevesebb memória hosszú használat után:** az Otthon ablak, a részletablakok és az óra ablaka minden nyitáskor bent hagyott egy keveset, ez megszűnt.
 - **App mögött a Kezdőlap teljesen pihen:** az órája és a lekérdezései csak addig járnak, amíg látszik; visszatéréskor azonnal friss.
 - **Visszalépéskor friss az előző lap:** ha egy aloldalon változtatsz valamit, a sor értéke az előző lapon rögtön a helyes, minden kategóriában. A görgetés és a félbehagyott szöveg megmarad.
+- **Színváltás mindenhol:** az Otthon ablak még meg nem nyitott szobáiban is azonnal az új kiemelőszín áll, és automatikus témaváltáskor a nyitott *Eszközök* lap csillagai is átszíneződnek.
+- **Első indításkor a jelszó rögtön írható:** jelszavas WiFi kiválasztásakor a mezőben ott a kurzor, és feljön a billentyűzet.
+- **Nem vész el a billentyűzet jelzése**, ha a felület egyszerre kettőt küld (például panel nyitása közben színt váltasz).
 - **Nyugodtabb felső sor:** a működő WiFi és Bluetooth gombja olyan, mint a többi; kikapcsolva halvány, és csak akkor jelez, ha nincs kapcsolat.
 
 ### Home Assistant
@@ -39,8 +44,12 @@
 - **Új forma az Otthon ablaknak:** egy anyagból van, kerekebb, vékony, nagy számokkal. A részletablak a csempéből nő ki, és oda húzódik vissza.
 - **Kedvencek teljes névvel:** fent az eszköz neve, alatta a szoba és az állapot, így a név nem vágódik le.
 - **Hőmérséklet esti színekkel:** sötétben mélyebbek a sávok, a szobák száma nagyobb.
+- **Nincs téves hibaüzenet kapcsolatváltás után:** a már lecserélt kapcsolat sikertelen műveletét nem írja ki.
 - **Egyféle kinti hőfok:** az Otthon ablak ugyanazt írja ki, mint az óra.
 - **6, 12 vagy 24 óra a Hőmérséklet-oldalon:** a fejlécben választható, és a koppintás rögtön le is játssza az elejétől mostanáig. A rövidebb időszakhoz a fokskála is igazodik, így a kisebb változás is jól látszik. Egy szoba napi ablakában is megvan a 6 óra.
+
+### Bemondások
+- **A `/status` válasz nem árulja el, ki küldte az utolsó bemondást**; a cím csak a *Beállítások › Szolgáltatások › Bemondások* lapon látszik, a fájlját más felhasználó nem olvashatja.
 
 ## v0.6.3 – tervezett
 

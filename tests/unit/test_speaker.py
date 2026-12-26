@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import _helpers  # noqa: F401  (sys.path: src/)
 
@@ -99,6 +100,20 @@ class TestToken(unittest.TestCase):
         self.assertEqual(self.req(port, token="bearer   titok-123 ")[0], 200, "kis-nagybetű, szóköz")
         self.assertEqual(self.req(port, "/stop", token="Bearer titok-123", method="POST", body={})[0], 200)
         self.assertEqual(player.calls, ["stop"])
+
+    def test_status_does_not_tell_who_sent_the_last_one(self):
+        path = os.path.join(_TMP, "utolso.json")
+        with mock.patch.object(speaker, "LAST_PLAY_PATH", path):
+            speaker.record_last_play("192.0.2.7")
+            self.assertEqual(speaker.load_last_play()["ip"], "192.0.2.7", "a felület belülről olvassa")
+            if os.name == "posix":
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            port, _p = self.serve("")
+            data = self.req(port)[1]
+            self.assertNotIn(b"192.0.2.7", data)
+            self.assertEqual(sorted(json.loads(data)["last"]), ["epoch", "kind", "time"])
+            os.remove(path)
+            self.assertIsNone(json.loads(self.req(port)[1])["last"])
 
     def test_play_rejects_non_local_url(self):
         port, _p = self.serve("")

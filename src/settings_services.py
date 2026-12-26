@@ -234,6 +234,7 @@ class ServicesCategory:
         if sub in ("token", "smb_jelszo"):
             ent = self.tok_entry if sub == "token" else self.smb_entry
             ent.set_text("")
+            ds.disarm_entry(ent)
             self.m.set_osk_visible(False)
         elif sub == "ssh" and self._pair_src:
             GLib.source_remove(self._pair_src)
@@ -589,7 +590,8 @@ class ServicesCategory:
         page = ds.Page("SMB-jelszó")
         self.smb_pw_page = page
         plate = page.section()
-        self.smb_entry = ds.entry(f"Legalább {svc.SMB_MIN_PASSWORD} karakter", password=True)
+        self.smb_entry = ds.tap_only_entry(ds.entry(f"Legalább {svc.SMB_MIN_PASSWORD} karakter", password=True),
+                                           on_tap_osk=self.m.set_osk_visible)
         self.smb_entry.connect("activate", lambda *_: self._smb_submit())
         self.smb_entry.connect("changed", lambda *_: self._smb_count())
         self.smb_cell = ds.entry_cell("Jelszó a megosztáshoz", self.smb_entry, "…")
@@ -621,9 +623,7 @@ class ServicesCategory:
         if self.nav.current() != "smb":
             self.f.open("szolgaltatasok/smb")
         self.f.push("smb_jelszo")
-        self.smb_entry.grab_focus()
-        if not self._test():
-            self.m.set_osk_visible(True)
+        ds.arm_entry(self.smb_entry, self.m.set_osk_visible)
 
     def _smb_submit(self):
         pw = self.smb_entry.get_text()

@@ -101,6 +101,23 @@ class Widget(metaclass=_Meta):
     def has_css_class(self, c):
         return c in self._classes
 
+    def get_css_classes(self):
+        return list(self._classes)
+
+    def set_css_classes(self, classes):
+        self._classes = list(classes)
+
+    # -------------------------------------------------- fókusz (a legfölső widget tartja számon)
+    def get_root(self):
+        return self if self._parent is None else self._parent.get_root()
+
+    def grab_focus(self):
+        if self._props.get("can_focus", True):
+            self.get_root()._props["focus"] = self
+
+    def has_focus(self):
+        return self.get_root()._props.get("focus") is self
+
     def connect(self, name, fn, *args):
         self._handlers.setdefault(name, []).append((fn, args))
         return len(self._handlers[name])

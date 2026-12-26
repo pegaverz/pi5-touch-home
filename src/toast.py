@@ -161,8 +161,7 @@ class SystemToast:
         target = self.win if self.win is not None else (self.pill if self._overlay_mode else None)
         if target is None:
             return
-        for t in ("light", "dark"):
-            pth_ds.set_class(target, f"ds-{t}", t == ds_theme)
+        pth_ds.set_theme_class(target, ds_theme)
         self._paint_colors()
 
     def set_animations(self, on):

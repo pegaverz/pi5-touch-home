@@ -15,6 +15,7 @@ Feladatai:
 """
 import array
 import collections
+import contextlib
 import glob
 import json
 import mmap
@@ -29,6 +30,11 @@ import sys
 import tempfile
 import threading
 import time
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows unit tesztek
+    fcntl = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -465,6 +471,39 @@ def osk_ctl_path():
     return os.path.join(_rt_dir(), "osk-ctl.json")
 
 
+@contextlib.contextmanager
+def _ctl_file(flags):
+    """A parancsok közös fájlja zárolva. Helyben ürül, nem cserélődik: így két küldő és az olvasó is ugyanazt látja."""
+    with os.fdopen(os.open(osk_ctl_path(), flags, 0o600), "r+b", buffering=0) as f:
+        if fcntl is not None:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield f
+
+
+def _queue_ctl(msg):
+    with _ctl_file(os.O_RDWR | os.O_CREAT | os.O_APPEND) as f:
+        f.write(json.dumps(msg).encode() + b"\n")
+
+
+def take_osk_ctl():
+    """A beérkezett parancsok, küldési sorrendben; mindegyik csak egyszer."""
+    try:
+        with _ctl_file(os.O_RDWR) as f:
+            rows = f.read().splitlines()
+            f.truncate(0)
+    except OSError:
+        return []
+    out = []
+    for row in rows:
+        try:
+            msg = json.loads(row)
+        except ValueError:
+            continue
+        if isinstance(msg, dict):
+            out.append(msg)
+    return out
+
+
 def _overlay_open():
     return pth_waybar_nav is not None and pth_waybar_nav.overlay_open()
 
@@ -492,13 +531,7 @@ def send_osk_ctl(cmd, **data):
     except (OSError, ValueError):
         return False
     try:
-        d = _rt_dir()
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        tmp = osk_ctl_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"cmd": str(cmd), **data}, f)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, osk_ctl_path())
+        _queue_ctl({"cmd": str(cmd), **data})
         os.kill(pid, signal.SIGUSR1)
         return True
     except OSError:
@@ -2099,9 +2132,7 @@ class SqueekboardProxySession:
 
 def _query_abs_info(fd, axis_codes):
     """Lekéri az első elérhető `(min, max, code)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
-    try:
-        import fcntl
-    except ImportError:
+    if fcntl is None:
         return None
     for code in axis_codes:
         buf = bytearray(24)
@@ -2123,11 +2154,7 @@ def _query_abs_range(fd, axis_codes):
 
 def _query_abs_value(fd, code):
     """Lekéri egy EV_ABS tengely aktuális értékét a kerneltől (csak memóriában, nem naplózva)."""
-    if code is None:
-        return None
-    try:
-        import fcntl
-    except ImportError:
+    if code is None or fcntl is None:
         return None
     buf = bytearray(24)
     try:
@@ -2379,6 +2406,7 @@ def run_proxy():
             pass
 
     os.makedirs(_rt_dir(), mode=0o700, exist_ok=True)
+    take_osk_ctl()                      # ami az előző közvetítőnek szólt, az már nem érvényes
     try:
         with open(osk_pid_path(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
@@ -2494,6 +2522,7 @@ def run_proxy():
     os.set_blocking(sig_w, False)
     signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
     ctl_pending = {"flag": False}
+    ctl_queue = collections.deque()     # körönként egy: a gomb nyomása és a többi parancs így nem írja felül egymást
 
     def on_usr1(*_):
         ctl_pending["flag"] = True
@@ -2684,6 +2713,8 @@ def run_proxy():
             if bar.reload_until:
                 rem_rl = max(0.01, bar.reload_until - time.monotonic())
                 tmo = rem_rl if tmo is None else min(tmo, rem_rl)
+            if ctl_queue:
+                tmo = 0
             try:
                 rd, _, _ = select.select(rlist, [], [], tmo)
             except (InterruptedError, OSError):
@@ -2696,12 +2727,9 @@ def run_proxy():
                     pass
             if ctl_pending["flag"]:
                 ctl_pending["flag"] = False
-                try:
-                    with open(osk_ctl_path(), encoding="utf-8") as f:
-                        ctl = json.load(f)
-                    os.unlink(osk_ctl_path())
-                except (OSError, ValueError):
-                    ctl = {}
+                ctl_queue.extend(take_osk_ctl())
+            if ctl_queue:
+                ctl = ctl_queue.popleft()
                 cmd = str(ctl.get("cmd") or "")
                 if cmd == "launcher_allow":
                     tap_gate.on_launcher_allow(True)

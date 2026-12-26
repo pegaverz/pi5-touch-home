@@ -324,8 +324,7 @@ class QuickSettingsPanel:
         for root in (self.win, self.backdrop):
             if root is None:
                 continue
-            for t in ("light", "dark"):
-                pth_ds.set_class(root, f"ds-{t}", t == ds_theme)
+            pth_ds.set_theme_class(root, ds_theme)
         self._paint_colors()
 
     def set_animations(self, on):

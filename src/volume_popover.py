@@ -261,8 +261,7 @@ class VolumePopover:
         self.backdrop.append(self.card_wrap)
 
     def set_theme(self, ds_theme):
-        for t in ("light", "dark"):
-            pth_ds.set_class(self.backdrop, f"ds-{t}", t == ds_theme)
+        pth_ds.set_theme_class(self.backdrop, ds_theme)
 
     def set_animations(self, on):
         pth_ds.set_class(self.backdrop, "no-anim", not bool(on))

@@ -471,7 +471,7 @@ class HomePanel:
         tap.connect("released", self._on_tap_beside)
         self.scene.add_controller(tap)
 
-        win = self.win = Gtk.Window(application=self.app, title="Otthon", decorated=False)
+        win = self.win = Gtk.Window(application=self.app, title="Otthon", decorated=False, css_classes=["ds", "ds-hp-win"])
         if pth_ds.layer_shell_supported(LS):
             LS.init_for_window(win)
             LS.set_layer(win, LS.Layer.OVERLAY)
@@ -543,8 +543,7 @@ class HomePanel:
             self._paint_theme()
 
     def _paint_theme(self):
-        self.win.set_css_classes(["ds", f"ds-{self.theme}", "ds-hp-win",
-                                  *(["no-anim"] if self.win.has_css_class("no-anim") else [])])
+        pth_ds.set_theme_class(self.win, self.theme)
         self.x_icon.set_color(self.pal["fg"])
         for page in self.pages.values():
             for t in page.views():

@@ -14,6 +14,7 @@ gyorsbillentyű, ablakfigyelő, osztó) számára.
 - GTK nélkül importálható és egységtesztelhető.
 """
 import contextlib
+import copy
 import json
 import os
 import subprocess
@@ -271,8 +272,22 @@ def _write_unlocked(pairs, path=None):
         raise
 
 
+_loaded = (None, None, [])     # (útvonal, a fájl jele, a tartalma)
+
+
 def load_pairs(path=None):
-    return _read_unlocked(path=path)
+    """A párok; a fájlt csak akkor olvassa be újra, ha változott (minden mentés új fájl)."""
+    global _loaded
+    p = path or pairs_path()
+    try:
+        st = os.stat(p)
+    except OSError:
+        return []
+    sig = st.st_ino, st.st_mtime_ns, st.st_size
+    got = _loaded
+    if got[:2] != (p, sig):
+        got = _loaded = p, sig, _read_unlocked(path=p)
+    return copy.deepcopy(got[2])
 
 
 def save_pairs(pairs, path=None):
