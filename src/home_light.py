@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – az Otthon ablak csempéinek színe és a lebegő kártyák árnyéka (home_panel.py, home_detail.py).
 
-A bekapcsolt eszköz csempéje a lámpa színét és erejét mutatja: a `Light` tartja számon, a `surface()` rajzolja ki. A
-csempén belüli fény egyetlen kis kép, minden méretre ugyanaz; a lebegő kártyák árnyéka (`SHADOWS`) egyszer kiszámolt
+A bekapcsolt eszköz csempéjének színét a home_color.tone() mondja meg, a változását a `Light` viszi át, a `surface()`
+rajzolja ki. A csempén belüli fény egyetlen kis fehér kép, minden méretre és színre ugyanaz; a lebegő kártyák árnyéka (`SHADOWS`) egyszer kiszámolt
 kép, a sarkaiból bármekkora téglalap köré összerakható. Képkockánként így nincs elmosás, csak kész képek kerülnek egymásra.
 """
 import math
@@ -16,6 +16,7 @@ from gi.repository import Gdk, GLib  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import ha_text  # noqa: E402
+import home_color  # noqa: E402
 from ds import rect, rgba, rounded  # noqa: E402
 
 RAY = 48                      # a fentről eső fény képének oldala (képpont)
@@ -52,9 +53,9 @@ def ray(u, v):
     return max(0.0, 1.0 - math.hypot((u - 0.5) / 1.3, (v + 0.25) / 1.2) / 0.85)
 
 
-def _ray_image(color):
+def _ray_image():
     mids = [(i + 0.5) / RAY for i in range(RAY)]
-    return _texture([[ray(u, v) for u in mids] for v in mids], color)
+    return _texture([[ray(u, v) for u in mids] for v in mids], "#ffffff")
 
 
 def blur(d, sigma):
@@ -107,13 +108,13 @@ def shadow(snap, kind, x, y, w, h, share):
 
 
 # ------------------------------------------------------------------ felület
-def surface(snap, pal, color, x, y, w, h, r, light=1.0):
-    """Lekerekített felület `color` színnel; `light`: a fentről ráeső fény ereje (0: sima)."""
+def surface(snap, color, x, y, w, h, r, light=0.0):
+    """Lekerekített felület `color` színnel; `light`: a fentről ráeső fehér fény ereje (0: sima)."""
     box = rect(x, y, w, h)
     snap.push_rounded_clip(rounded(x, y, w, h, r))
     snap.append_color(color, box)
     if light > 0.0:
-        tex = _shared(("ray", pal["lit_top"]), lambda: _ray_image(pal["lit_top"]))
+        tex = _shared("ray", _ray_image)
         if light < 1.0:
             snap.push_opacity(light)
         snap.append_texture(tex, box)
@@ -134,43 +135,54 @@ def warm(snap, pal, w, h):
         snap.pop()
 
 
-def lit_rgb(pal, share):
-    """A bekapcsolt felület alapszíne; `share`: a lámpa fényereje (0–1)."""
-    a, b = (tuple(int(pal[k][i:i + 2], 16) for i in (1, 3, 5)) for k in ("lit_low", "lit_full"))
-    return tuple(p + (q - p) * share for p, q in zip(a, b, strict=True))
-
-
-def level_rgb(d, pal, value):
-    """A függőleges csúszka kitöltése: ugyanaz a fény, mint a csempén; színes lámpánál a saját színe."""
-    share = value / 100
-    own = ha_text.own_color(d)
-    return lit_rgb(pal, share) if own is None else tuple(v * (0.72 + 0.28 * share) for v in own)
-
-
 class Light:
-    """Egy csempe fénye: `on` (0–1) mennyire világít, `share` a fényereje. Változáskor `SECONDS` alatt simán ér oda."""
+    """Egy felület fénye: mennyire világít (`on`, 0–1), a színe (`rgb`) és a fentről ráeső fény ereje (`shine`). Változáskor
+    `SECONDS` alatt simán ér oda; kialváskor a saját színéből sötétedik el. `tone`: a cél, a szöveg színeivel."""
     SECONDS = pth_design.MOTION["light"] / 1000
+    SAME = 2.0                   # ekkora eltérés (0–255) nem látszik: nem mozog érte, csak átvált
 
     def __init__(self):
-        self.on = self.share = None
-        self._from = self._to = (0.0, 1.0)
+        self.at = self.tone = None              # (on, r, g, b, shine)
+        self._from = self._to = (0.0,) * 5
         self._t0 = None
 
-    def aim(self, d, now):
-        """Új cél a csempe élő értékeiből; `now`: azonnal ott legyen. Igaz, ha mozogni kell."""
-        lit = ha_text.tile_look(d) == "on"
-        to = (1.0, ha_text.light_share(d)) if lit else (0.0, self._to[1])     # kialvás közben a fényereje marad
-        if self.on is None or now:
-            self._from, self._to, self._t0 = to, to, None
-            self.on, self.share = to
-        elif to != self._to:
-            if self.on <= 0.0:
-                self.share = to[1]                   # a sötétből a saját fényerejével gyullad ki
-            self._from, self._to, self._t0 = (self.on, self.share), to, None
+    @property
+    def on(self):
+        return self.at[0] if self.at is not None else 0.0
+
+    @property
+    def rgb(self):
+        return self.at[1:4]
+
+    @property
+    def shine(self):
+        return self.at[4]
+
+    def aim(self, d, pal, now):
+        """Új cél egy eszköz élő értékeiből; `now`: azonnal ott legyen. Igaz, ha mozogni kell."""
+        if ha_text.tile_look(d) != "on":
+            return self.go(None, now)
+        # a most bekapcsolt lámpa valódi fénye még nem érkezett meg: addig az utolsó ismert színe látszik
+        return self.go(self.tone if self.tone is not None and ha_text.unreported(d) else home_color.tone(d, pal), now)
+
+    def go(self, tone, now):
+        """`tone`: a cél színe (home_color.Tone), vagy None: kialszik."""
+        if tone is not None:
+            self.tone = tone
+            to = (1.0, *tone.rgb, tone.shine)
+        else:
+            to = (0.0, *self._to[1:])
+        if to != self._to or self.at is None or now:
+            if self.at is not None and self.on <= 0.0:
+                self.at = (0.0, *to[1:])         # a sötétből a saját színével gyullad ki
+            if (self.at is None or now or (self.at[0] == to[0] and not self.moving()
+                                           and home_color.distance(self.at[1:4], to[1:4]) <= self.SAME)):
+                self.at = to
+            self._from, self._to, self._t0 = self.at, to, None
         return self.moving()
 
     def moving(self):
-        return (self.on, self.share) != self._to
+        return self.at != self._to
 
     def step(self, now):
         """A következő képkocka; igaz, amíg változik."""
@@ -180,20 +192,20 @@ class Light:
             self._t0 = now
         p = min(1.0, (now - self._t0) / self.SECONDS)
         k = 1.0 - (1.0 - p) ** 3
-        self.on, self.share = self._to if p >= 1.0 else (a + (b - a) * k for a, b in zip(self._from, self._to, strict=True))
+        self.at = self._to if p >= 1.0 else tuple(a + (b - a) * k for a, b in zip(self._from, self._to, strict=True))
         return p < 1.0
 
     # -------------------------------------------------- rajz
     def draw(self, snap, pal, x, y, w, h, r, pressed=False):
         """A csempe felülete: a sötét lap, rajta a fény; lenyomva a felirat színéből egy leheletnyi."""
-        on = self.on or 0.0
+        on = self.on
         if on < 1.0:
-            surface(snap, pal, rgba(pal["plate"]), x, y, w, h, r, 0.0)
+            surface(snap, rgba(pal["plate"]), x, y, w, h, r)
         if on > 0.0:
             if on < 1.0:
                 snap.push_opacity(on)
-            surface(snap, pal, rgba(lit_rgb(pal, self.share)), x, y, w, h, r)
+            surface(snap, rgba(self.rgb), x, y, w, h, r, self.shine)
             if on < 1.0:
                 snap.pop()
         if pressed:
-            surface(snap, pal, rgba(pal["lit_fg" if on > 0.5 else "fg"], 0.1), x, y, w, h, r, 0.0)
+            surface(snap, rgba(self.tone.fg if on > 0.5 else pal["fg"], 0.1), x, y, w, h, r)

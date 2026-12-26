@@ -2,7 +2,7 @@
 
 A tesztekből: with FakeHA() as ha: ... (saját szálon fut, a metódusai bármely szálról hívhatók).
 Kézi próbához:  python3 _fake_ha.py --port 18123 --token-file <fájl> [--noise 5]
-a szabványos bemeneten parancsok: state <entity_id> <érték> | reject <entity_id> | mute <entity_id>
+a szabványos bemeneten parancsok: state <entity_id> <érték> | attrs <entity_id> <JSON> | reject <entity_id> | mute <entity_id>
 | rename <entity_id> <név> | remove <entity_id> | drop | down | up | log
 Minden név, szoba és azonosító kitalált. A kulcs futáskor készül, a tárolóban nincs.
 """
@@ -446,6 +446,69 @@ def group_house():
     return h
 
 
+TINTS = {"piros": (0, 100), "narancs": (30, 100), "zöld": (120, 100), "kék": (240, 100), "lila": (275, 90), "rózsaszín": (330, 60)}
+
+
+def tint_house():
+    """A bekapcsolt csempék minden színe: fehér és színes lámpák több fényerőn, vegyes csoportok, klíma minden
+    üzemmódban (dolgozik, vár, nem jelenti), és ami a kiemelőszínt kapja."""
+    h = House()
+    names = {"gyenge": "Fehér, gyenge", "eros": "Fehér, erős", "szines": "Színes", "vegyes": "Vegyes",
+             "klima": "Klíma", "tobbi": "Többi"}
+    for aid, name in names.items():
+        h.area(aid, name)
+    n = [0]
+
+    def add(domain, name, area, state, **attrs):
+        n[0] += 1
+        eid = f"{domain}.t{n[0]:03d}"
+        h.entity(eid, state, h.device(name, area), attrs=attrs)
+        return eid
+
+    def lamp(name, area, level, kelvin=None, hs=None):
+        mode = {"color_mode": "hs", "hs_color": list(hs)} if hs else {"color_mode": "color_temp", "color_temp_kelvin": kelvin}
+        return add("light", name, area, "on" if level else "off", supported_color_modes=["color_temp", "hs"],
+                   min_color_temp_kelvin=2000, max_color_temp_kelvin=6500,
+                   **({"brightness": max(1, round(level * 2.55)), **mode} if level else {"brightness": None}))
+
+    def group(name, members):
+        r = h.entity(f"light.g{len(h.entities)}", "on", name=name, platform="group", attrs={
+            **DIM, "brightness": 180, "entity_id": members})
+        r["area_id"] = "vegyes"
+    for area, levels in (("gyenge", (1, 10)), ("eros", (53, 100))):
+        for level in levels:
+            for k in (2000, 2700, 3300, 4200, 5200, 6500):
+                lamp(f"{k} K", area, level, k)
+    for level in (10, 100):
+        for name, hs in TINTS.items():
+            lamp(name.capitalize(), "szines", level, hs=hs)
+    lamp("Mint eddig", "vegyes", 75, 2700)
+    lamp("Kikapcsolva", "vegyes", 0)
+    add("light", "Csak ki-be", "vegyes", "on", supported_color_modes=["onoff"], color_mode="onoff")
+    group("Fehérek", [lamp("Meleg tag", "vegyes", 80, 2700), lamp("Hideg tag", "vegyes", 40, 5200)])
+    group("Eltérők", [lamp("Kék tag", "vegyes", 90, hs=TINTS["kék"]), lamp("Piros tag", "vegyes", 30, hs=TINTS["piros"])])
+    group("Rokonok", [lamp("Narancs tag", "vegyes", 60, hs=TINTS["narancs"]), lamp("Sárga tag", "vegyes", 60, hs=(48, 90))])
+    acts = {"cool": "cooling", "heat": "heating", "dry": "drying", "fan_only": "fan"}
+    for name, mode, act in (*((m, m, a) for m, a in acts.items()), *((m, m, "idle") for m in acts),
+                            ("Automata hűt", "auto", "cooling"), ("Automata vár", "auto", "idle"),
+                            ("Néma automata", "heat_cool", None), ("Ki", "off", "off")):
+        add("climate", {"cool": "Hűtés", "heat": "Fűtés", "dry": "Szárítás", "fan_only": "Szellőzés"}.get(name, name), "klima",
+            mode, hvac_modes=["off", *acts, "auto", "heat_cool"], temperature=24, current_temperature=23, min_temp=16,
+            max_temp=30, target_temp_step=0.5, supported_features=385, **({"hvac_action": act} if act else {}))
+    add("switch", "Konnektor", "tobbi", "on", device_class="outlet")
+    add("switch", "Kapcsoló", "tobbi", "on")
+    add("fan", "Ventilátor", "tobbi", "on", percentage=40, percentage_step=20, supported_features=1)
+    add("humidifier", "Párátlanító", "tobbi", "on", humidity=50, min_humidity=30, max_humidity=70)
+    add("vacuum", "Porszívó", "tobbi", "cleaning", supported_features=12316)
+    add("switch", "Kikapcsolt", "tobbi", "off")
+    add("light", "Nem elérhető", "tobbi", "unavailable", supported_color_modes=["onoff"])
+    add("cover", "Redőny", "tobbi", "open", device_class="shutter", current_position=60, supported_features=15)
+    add("cover", "Garázskapu", "tobbi", "open", device_class="garage", supported_features=3)
+    add("binary_sensor", "Vízjelző", "tobbi", "on", device_class="moisture")
+    h.sensor("sensor.tint_t", 21.4, "temperature", "°C", h.device("Levegő", "tobbi"), "Hőmérséklet")
+    return h
+
+
 TEMP_ROOMS = ("Konyha", "Nappali", "Hálószoba", "Gyerekszoba", "Fürdőszoba", "Előszoba", "Dolgozó", "Kamra", "Vendégszoba",
               "Mosókonyha", "Étkező", "Folyosó", "Galéria", "Tornaszoba", "Könyvtár", "Kisfürdő", "Gardrób", "Sarokszoba",
               "Műterem", "Tetőtéri nappali", "Télikert")
@@ -839,14 +902,14 @@ def main():
     ap.add_argument("--port", type=int, default=18123)
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
-    ap.add_argument("--house", choices=("demo", "panel", "detail", "group", "temps"), default="demo")
+    ap.add_argument("--house", choices=("demo", "panel", "detail", "group", "temps", "tint"), default="demo")
     ap.add_argument("--weather", default="", help="időjárás-források JSON-listában: az add_weather paraméterei")
     ap.add_argument("--forecast-delay", type=float, default=0.0)
     ap.add_argument("--temps", default="{}", help="a temps_house paraméterei JSON-ban; recorder: van-e naplózás")
     a = ap.parse_args()
     opts = json.loads(a.temps)
     recorder = opts.pop("recorder", True)
-    house = {"temps": lambda: temps_house(**opts), "panel": panel_house, "detail": detail_house, "demo": demo_house, "group": group_house}[a.house]()
+    house = {"temps": lambda: temps_house(**opts), "panel": panel_house, "detail": detail_house, "demo": demo_house, "group": group_house, "tint": tint_house}[a.house]()
     house.recorder = recorder
     for kw in json.loads(a.weather or "[]"):
         add_weather(house, **kw)
@@ -863,6 +926,8 @@ def main():
                 continue
             if p[0] == "state":
                 ha.state(p[1], p[2].strip())
+            elif p[0] == "attrs":
+                ha.state(p[1], ha.house.states[p[1]]["state"], **json.loads(p[2]))
             elif p[0] in ("reject", "mute"):
                 getattr(ha, {"reject": "rejected", "mute": "muted"}[p[0]]).add(p[1])
             elif p[0] == "rename":

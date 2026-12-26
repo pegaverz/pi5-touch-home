@@ -41,6 +41,9 @@
 
 ### Home Assistant
 - **A csempe annyira világít, amennyire a lámpa:** a bekapcsolt eszköz csempéje meleg színű. Gyenge lámpánál mélyebb, erősnél világosabb a színe, és húzás közben folyamatosan követi.
+- **A csempék a valódi színüket mutatják:** a bekapcsolt lámpa olyan színű, amilyen fénnyel ég, a meleg narancstól a hideg kékesig, a színes fény pedig a saját színében. Ha a Home Assistant napközben állítja a fényt, a csempe magától, simán követi. A csoport az égő lámpái közös színét kapja.
+- **A klíma és a fűtés az üzemmódja színét kapja:** hűtés kék, fűtés narancs, szárítás türkiz, szellőzés szürke. Automatánál azt mutatja, amit épp csinál; ha csak vár, halványabb, és a felirat végén ott áll, hogy „vár”.
+- **Minden más bekapcsolt eszköz a kiemelőszínnel telik meg**, mint a kiválasztott szoba. A részletablak és a csúszka ugyanazt a színt használja, mint a csempe.
 - **Új forma az Otthon ablaknak:** egy anyagból van, kerekebb, vékony, nagy számokkal. A részletablak a csempéből nő ki, és oda húzódik vissza.
 - **Kedvencek teljes névvel:** fent az eszköz neve, alatta a szoba és az állapot, így a név nem vágódik le.
 - **Hőmérséklet esti színekkel:** sötétben mélyebbek a sávok, a szobák száma nagyobb.

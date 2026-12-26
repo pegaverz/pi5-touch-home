@@ -64,6 +64,7 @@ OTHER_SOURCE_S = 0.7          # ugyanaz a koppintás két úton is ideér (érin
 REPEAT_S = 0.25
 WARM_AT = (0.0, 0.15, 0.4, 0.7, 0.88, 0.95, 1.0)      # az előmelegítés állásai
 WARM_STILL = ((0.3, 0), (0.7, 0), (0.95, 0), (1.0, 40), (1.0, -40), (1.0, 80))     # csukás; görgetés (dp) a sarkok fölött
+WARM_LIGHT = (255, 218, 156, 0.55)                    # közben ilyen fény ég a csempéken: szín, felső fény
 AFTER_WARM_S = 5
 WARM_KINDS = ("light", "climate", "temperature")      # ezek részletablaka is előre kirajzolódik
 LONG_PRESS_S = 0.45
@@ -216,20 +217,24 @@ class TileView:
         over.add_overlay(self.more)
         self.slide = Slide(over, hexpand=True)
         self.slide.set_size_request(-1, pth_ds.dp(pth_design.SIZE["hp_tile_h"]))
-        self.look = self._drawn = None
+        self.look = self._drawn = self._pal = self._inks = None
         self.armed = None            # a megerősítésre váró művelet
         self._note, self._note_src = None, 0
 
     def paint(self, d, pal, live):
         look = ha_text.tile_look(d)
-        for c in ("on", "warn"):
-            pth_ds.set_class(self.btn, f"is-{c}", look == c)
-        if self.light.aim(d, self.owner.still()):
+        pth_ds.set_class(self.btn, "is-warn", look == "warn")
+        if self.light.aim(d, pal, self.owner.still() or pal is not self._pal):      # színváltáskor sem úszik, a felirattal vált
             self.owner.light_up(self)
-        drawn = (look, self.light.on, self.light.share, pal["plate"])
-        if drawn != self._drawn:
-            self._drawn, self.look = drawn, look
+        drawn = (look, self.light.at)
+        if drawn != self._drawn or pal is not self._pal:
+            self._drawn, self._pal, self.look = drawn, pal, look
             self.btn.queue_draw()
+        inks = (self.light.tone.fg, self.light.tone.dim) if look == "on" else (None, None)
+        if inks != self._inks:
+            self._inks = inks
+            for lb, color in zip((self.name, self.state), inks, strict=True):
+                pth_ds.set_ink(lb, color)
         action, sensor = ha_text.tap_action(d), ha_text.is_sensor(d)
         self.btn.set_can_target(live)
         self.more.set_can_target(live)
@@ -258,14 +263,14 @@ class TileView:
         """Az ikonok színe; felgyulladáskor és kialváskor félúton vált."""
         if self.look == "warn":
             a = b = pal["warn_fg"]
-        elif (self.light.on or 0.0) > 0.5:
-            a, b = pal["lit_fg"], pal["lit_dim"]
+        elif self.light.on > 0.5:
+            a, b = self.light.tone.fg, self.light.tone.dim
         else:
             a = b = pal["dim"]
         self.icon.set_color(a)
         self.more_icon.set_color(b)
 
-    def step(self, now, pal):
+    def tick(self, now, pal):
         """A fény következő képkockája; igaz, amíg változik."""
         moving = self.light.step(now)
         self.tint(pal)
@@ -746,7 +751,7 @@ class HomePanel:
         if t is not None:
             return t.light
         light = home_light.Light()
-        light.aim(d, True)
+        light.aim(d, self.pal, True)
         return light
 
     def light_down(self, tile):
@@ -1165,9 +1170,9 @@ class HomePanel:
         """A mozgás `e` állása egy eldobott textúrába; `shift`: a csempék nem beúsznak, hanem ennyivel (dp) elgörgetve
         állnak. Közben minden második csempe világít, mert lehet, hogy épp semmi nincs bekapcsolva."""
         self._stagger = tiles = self.page.views()[:STAGGER_MAX] if self.page is not None else []
-        real = [(t, t.light.on, t.light.share) for t in tiles[::2]]
-        for i, (t, _on, _share) in enumerate(real):
-            t.light.on, t.light.share = 0.5 if i == 1 else 1.0, 1.0
+        real = [(t, t.light.at) for t in tiles[::2]]
+        for i, (t, _at) in enumerate(real):
+            t.light.at = (0.5 if i == 1 else 1.0, *WARM_LIGHT)
             t.btn.queue_draw()
         self._set_e(e)
         if shift is None:
@@ -1176,7 +1181,7 @@ class HomePanel:
             for t in tiles:
                 t.slide.put(1.0, pth_ds.dp(shift))
         self._render_away(e)
-        for t, t.light.on, t.light.share in real:
+        for t, t.light.at in real:
             t.btn.queue_draw()
         self._place_tiles(None)
         self._set_e(0.0)
@@ -1205,7 +1210,7 @@ class HomePanel:
             self._set_e(1.0)
             if self.detail.glow is not None:                 # mintha égő csempéből nőne ki
                 self.detail.glow = home_light.Light()
-                self.detail.glow.on = self.detail.glow.share = 1.0
+                self.detail.glow.at = (1.0, *WARM_LIGHT)
             for e in (0.05, 0.4, 0.8, 1.0):
                 self.detail.e = e
                 self._render_away(1.0)
@@ -1274,7 +1279,7 @@ class HomePanel:
         if self.arrange is not None and self.arrange.step(now, self._animated()):
             busy = True
         self._told = self._told or busy
-        self._lights = {t for t in self._lights if t.step(now, self.pal)}
+        self._lights = {t for t in self._lights if t.tick(now, self.pal)}
         busy = busy or bool(self._lights)
         if self.room == TEMPS and self.temps is not None and self.temps.step(now, self._animated()):
             busy = True

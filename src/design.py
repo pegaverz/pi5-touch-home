@@ -242,10 +242,7 @@ def scale_css(css, factor):
     return re.sub(r"(-?\d+)px", one, css)
 
 
-def contrast(a, b):
-    la, lb = pth_theme.luminance(a), pth_theme.luminance(b)
-    hi, lo = max(la, lb), min(la, lb)
-    return (hi + 0.05) / (lo + 0.05)
+contrast = pth_theme.contrast
 
 
 def rgba(color, alpha):
@@ -305,8 +302,6 @@ def _palette(name, accent_key):
         "on_dim": next(c for c in (mix(on_fg, on, k / 100) for k in range(28, -1, -4)) if contrast(c, on) >= 4.5),
         "on_press": next(c for c in (mix(on, away, 0.16), mix(on, on_fg, 0.14)) if contrast(c, on) >= 1.15),
         "on_mute": mix(plate, on, 0.34),              # némított csúszka kitöltése: a csempétől és a laptól is elüt
-        # A bekapcsolt eszköz csempéje (home_light.py): a lámpa fényerejével a gyengétől a teljesig, a szöveg rajta
-        "lit_top": "#fff4d9", "lit_low": "#da9648", "lit_full": "#ffda9c", "lit_fg": "#241302", "lit_dim": "#4a2b06",
         "rail_press": mix(sheet, fg, 0.10),
         "rail_icon": mix(fg, sheet, 0.22),
         "plate_press": mix(plate, fg, 0.10),
@@ -1036,8 +1031,6 @@ COLORS = """
 {T} .ds-hp-room.is-open .ds-hp-room-sub {{ color: {on_dim}; }}
 {T} .ds-hp-tile {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-tile .ds-hp-state {{ color: {dim}; }}
-{T} .ds-hp-tile.is-on .ds-hp-name {{ color: {lit_fg}; }}
-{T} .ds-hp-tile.is-on .ds-hp-state {{ color: {lit_dim}; }}
 {T} .ds-hp-more, {T} .ds-hp-dot, {T} .ds-hp-row {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-more:active, {T} .ds-hp-row:active {{ background: alpha(currentColor, 0.10); }}
 {T} .ds-hp-det {{ background: transparent; color: {fg}; }}
@@ -1354,12 +1347,22 @@ def _danger_icon(size):
     return f'url("data:image/svg+xml;base64,{base64.b64encode(svg.encode()).decode()}")'
 
 
+# A klíma kiválasztott üzemmódgombja a csempéje színét kapja
+CLIMATE_BUTTON = """
+{T} .ds-hp-btn.is-on.is-{mode} {{ background: {bg}; color: {fg}; }}
+{T} .ds-hp-btn.is-on.is-{mode}:active {{ background: {press}; }}
+{T} .ds-hp-btn.is-on.is-{mode} label {{ color: {fg}; }}
+"""
+
+
 def build_css(ui_scale):
     """A teljes dizájnrendszer-CSS mindkét témára (téma = osztály a gyökéren, csere újratöltés nélkül)."""
     out = [scale_css(STATIC, dp_factor(ui_scale)), build_motion_css()]
     mark = dict(danger_icon=_danger_icon(dp(18, ui_scale)), danger_px=dp(14, ui_scale), danger_text=dp(40, ui_scale))
     for name in ("light", "dark"):
         p = palette(name)
+        out.append("".join(CLIMATE_BUTTON.format(T=f".ds.ds-{name}", mode=mode, bg=bg, fg=fg, press=pth_theme.mix(bg, fg, 0.10))
+                           for mode, bg, fg in ((m, c, pth_theme.ink(c)[0]) for m, c in pth_theme.CLIMATE.items())))
         out.append(COLORS.format(**mark, T=f".ds.ds-{name}", warn_ring=f"inset 0 0 0 {dp(2, ui_scale)}px {p['warn_fg']}", **p))
     return "\n".join(out)
 

@@ -159,11 +159,19 @@ def _power(d):
     return f"{hu(v, 0 if abs(v) >= 10 or v == round(v) else 1)} {d.get('power_unit') or 'W'}"
 
 
+def waiting(d):
+    """Be van kapcsolva, de a saját jelzése szerint éppen nem dolgozik."""
+    return bool(d["on"]) and d.get("action") in ("idle", "off")
+
+
 def _climate(d):
     now, target = d.get("temperature"), (d.get("level") or {}).get("value")
     parts = [f"{hu(now)}°"] if now is not None else []
     if not d["on"]:
         return ", ".join([*parts, "ki"]) if parts else "Ki"
+    if waiting(d):
+        words = ", ".join([*parts, MODES.get(d["state"], "be").lower(), "vár"])
+        return words[:1].upper() + words[1:]
     if target is not None:
         parts.append(f"cél {hu(target)}°")
     return ", ".join(parts) or "Be"
@@ -351,19 +359,24 @@ def _swatches(d):
     return whites, colors
 
 
-
-def own_color(d):
-    """Egy színes fényre állított lámpa színe, vagy None: fehéren ég, vagy nem lámpa."""
-    return hs_rgb(*d["hs"]) if d["kind"] == "light" and d.get("hs") and d["hs"][1] > 10 else None
+def level_share(d):
+    """Egyetlen lámpa fényereje (0–1); ami nem szabályozható, teljes erővel ég."""
+    lv = d.get("level")
+    return lv["value"] / 100 if lv and lv["action"] == "brightness" and lv["value"] is not None else 1.0
 
 
 def light_share(d):
     """Mennyire világít egy bekapcsolt eszköz csempéje (0–1): a lámpa a fényereje szerint, minden más teljesen. Ha egy
     csoportnak csak egy része ég, az arányosan gyengébb."""
-    lv = d.get("level")
-    share = lv["value"] / 100 if lv and lv["action"] == "brightness" and lv["value"] is not None else 1.0
+    share = level_share(d)
     n, on = len(d["members"]), sum(1 for m in d["members"] if m["on"])
     return max(0.0, min(1.0, share * on / n if 0 < on < n else share))
+
+
+def unreported(d):
+    """Egy szabályozható lámpa már bekapcsoltnak látszik, de a fényerejét és a színét még nem jelentette."""
+    lv = d.get("level")
+    return bool(lv and lv["action"] == "brightness" and lv["value"] is None and not d.get("kelvin") and not d.get("hs"))
 
 
 def _power_buttons(d, on="Be", off="Ki"):

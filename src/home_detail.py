@@ -19,7 +19,9 @@ from gi.repository import Gdk, GLib, Graphene, Gtk  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import ha_text  # noqa: E402
+import home_color  # noqa: E402
 import home_light  # noqa: E402
+import theme  # noqa: E402
 from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
 
 OPEN_S, CLOSE_S = 0.34, 0.24
@@ -75,7 +77,7 @@ class LevelBar(Gtk.Widget):
         self.on_change = on_change             # (érték, vége-e)
         self.value, self.step, self.top = 0, 1, False
         self.plate = self.grip = _color((128, 128, 128))
-        self.pal, self.fill = {}, None
+        self.fill, self.light = None, home_light.Light()
         self.dragging, self._y0 = False, 0.0
         self.set_size_request(_dp("hp_level_w"), -1)
         drag = Gtk.GestureDrag()
@@ -94,6 +96,7 @@ class LevelBar(Gtk.Widget):
         v = level_at(y, max(1, self.get_height()), self.step, self.top)
         if self.dragging and v != self.value:
             self.value = v
+            self.light.go(self.fill(v), True)
             self.queue_draw()
             self.on_change(v, False)
 
@@ -103,14 +106,21 @@ class LevelBar(Gtk.Widget):
             self.dragging = False
             self.on_change(self.value, True)
 
-    def show(self, sl, fill, pal):
-        """`fill`: a kitöltés színe egy értéknél; a fény kitöltése a csempéével azonos, a többi sima."""
-        self.step, self.top, self.fill, self.pal = sl["step"], sl["top"], fill, pal
-        self.plate, self.grip = _parse(pal["plate"]), _color((255, 255, 255) if sl["top"] else (0, 0, 0),
-                                                              0.55 if sl["top"] else 0.22)
+    def show(self, sl, fill, plate, grip, now):
+        """`fill`: a kitöltés színe (home_color.Tone) egy értéknél; `now`: a színe is azonnal váltson. Igaz, ha a színe
+        még úszik a helyére."""
+        self.step, self.top, self.fill = sl["step"], sl["top"], fill
+        self.plate, self.grip = plate, grip
+        now = now or self.dragging or not self.value       # üres csúszkán nincs miből átúszni
         if not self.dragging:
             self.value = sl["value"]
         self.queue_draw()
+        return self.light.go(fill(self.value), now)
+
+    def tick(self, now):
+        """A szín következő képkockája; igaz, amíg változik."""
+        self.queue_draw()
+        return self.light.step(now)
 
     def do_snapshot(self, snap):
         w, h = self.get_width(), self.get_height()
@@ -119,8 +129,7 @@ class LevelBar(Gtk.Widget):
         fh = h * self.value / 100.0
         if fh > 0:
             y = 0 if self.top else h - fh
-            color, light = self.fill(self.value)
-            home_light.surface(snap, self.pal, color, 0, y, w, fh, 0, light)
+            home_light.surface(snap, home_light.rgba(self.light.rgb), 0, y, w, fh, 0, self.light.shine)
             gh, inset = pth_ds.dp(5), pth_ds.dp(56)
             gap = pth_ds.dp(10)
             gy = fh - gap - gh if self.top else y + gap
@@ -152,7 +161,10 @@ def tile_color(d, pal, light):
     """Egy csempe alapszíne most, a fényével (home_light.Light) együtt."""
     if ha_text.tile_look(d) == "warn":
         return _parse(pal["warn"])
-    a, b, k = _parse(pal["plate"]), home_light.rgba(home_light.lit_rgb(pal, light.share)), light.on
+    a, k = _parse(pal["plate"]), light.on
+    if not k:
+        return a
+    b = home_light.rgba(light.rgb)
     return _color([255 * lerp(getattr(a, c), getattr(b, c), k) for c in ("red", "green", "blue")])
 
 
@@ -211,9 +223,9 @@ class Card:
         bg.alpha *= solid
         home_light.shadow(snap, "card", x, y, w, h, e)
         light = 0.0
-        if self.glow is not None:
-            light = (1.0 - e) * solid * (self.glow.on or 0.0)
-        home_light.surface(snap, pal, bg, x, y, w, h, r, light)
+        if self.glow is not None and self.glow.on:
+            light = (1.0 - e) * solid * self.glow.on * self.glow.shine
+        home_light.surface(snap, bg, x, y, w, h, r, light)
         snap.push_rounded_clip(home_light.rounded(x, y, w, h, r))
         shown = max(0.0, (e - 0.25) / 0.75)
         if shown > 0.0:
@@ -370,7 +382,7 @@ class Detail(Card):
 
     def update(self, d, snap):
         """Új élő értékek; húzás közben az ujj értéke marad. Záródás közben már csak a csempe színe számít."""
-        self.d = d
+        self.d, self.glow = d, self.owner.light_of(d)
         if self.closing:
             return
         self.live = snap["status"] == "connected"
@@ -401,11 +413,22 @@ class Detail(Card):
         pth_ds.set_class(self.big, "is-text", not any(c.isdigit() for c in v["big"]))
         pal = self.pal
         if self.level is not None:
-            if ha_text.tile_look(d) == "on" or d["kind"] == "light":       # ugyanaz a fény, mint a csempén
-                self.level.show(v["slider"], lambda x: (_color(home_light.level_rgb(d, pal, x)), 1.0), pal)
+            grip = _color((255, 255, 255), 0.55) if v["slider"]["top"] else _color((0, 0, 0), 0.22)
+            if ha_text.tile_look(d) == "on" or d["kind"] == "light":       # ugyanaz a szín, mint a csempén
+                last = self.glow.tone if ha_text.unreported(d) else None
+
+                def fill(x):
+                    return last or home_color.tone(d, pal, x / 100)
+                if d["kind"] != "light":
+                    grip = home_light.rgba(pal["on_fg"], 0.45)
             else:
-                plain = _parse(pal["hp_level"])
-                self.level.show(v["slider"], lambda _x: (plain, 0.0), pal)
+                plain = home_color.Tone(theme.rgb(pal["hp_level"]), 0.0, pal["fg"], pal["dim"])
+
+                def fill(_x):
+                    return plain
+            now, self._drawn_pal = self.owner.still() or pal is not self._drawn_pal, pal
+            if self.level.show(v["slider"], fill, _parse(pal["plate"]), grip, now):
+                self.owner.light_up(self)
         ring = _parse(pal["fg"])
         for dot, item in zip(self.dots, [*v["whites"], *v["colors"]], strict=True):
             dot.mark(ring if item[3] else None)
@@ -413,6 +436,8 @@ class Detail(Card):
             b, lb = self.btns[(action, value)]
             ask = self._ask == (action, value)
             pth_ds.set_class(b, "is-on", on and not ask)
+            for m in theme.CLIMATE if action == "mode" else ():
+                pth_ds.set_class(b, f"is-{m}", on and not ask and value != "off" and m == home_color.climate_mode(d))
             pth_ds.set_class(b, "is-ask", ask)
             lb.set_label(ha_text.ask_text(d, self._as_action(action, value)) or text if ask else text)
         for ex in [*v["extras"], *v["members"]]:
@@ -431,8 +456,12 @@ class Detail(Card):
             ic.set_color(pal["fg"])
 
     def set_palette(self, pal):
-        self.pal = pal
+        self.pal, self.glow = pal, self.owner.light_of(self.d)
         self._paint()
+
+    def tick(self, now, _pal):
+        """A csúszka színének következő képkockája; igaz, amíg változik."""
+        return self.level is not None and self.level.tick(now)
 
     # ------------------------------------------------------------------ műveletek
     def _act(self, action, value=None, entity_id=None):
@@ -496,7 +525,7 @@ class Detail(Card):
             self._act("level", ha_text.slider_level(self.d, value))
         self._paint()
 
-    _sent = None
+    _sent = _drawn_pal = None
 
     def _step(self, up):
         target = ha_text.detail(self.d, self.held)["target"]
@@ -543,6 +572,7 @@ class Detail(Card):
         super().close()
 
     def drop(self):
+        self.owner.light_down(self)
         if self.level is not None:
             self.level.release()
         self._unask()

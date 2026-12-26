@@ -41,14 +41,14 @@ def wait_for(fn, timeout=8.0, step=0.05):
 
 
 class Stage:
-    def __init__(self, src, settings=None, env=None, renderer="gles2"):
+    def __init__(self, src, settings=None, env=None, renderer="gles2", size=1.0):
         if not os.environ.get("PTH_PROBE"):
             sys.exit("a színpad csak a próbaindító alatt indul: python3 tests/probe.py -- …")
         self.src, self.settings = os.path.abspath(src), settings or {}
         self.run = os.environ["XDG_RUNTIME_DIR"]
         self.home = tempfile.mkdtemp(prefix="home-", dir=self.run)
         self.cfg = os.path.join(self.home, ".config/pi5-touch-home")
-        self.procs, self.renderer = {}, renderer
+        self.procs, self.renderer, self.size = {}, renderer, size
         self.env = dict(os.environ, HOME=self.home, PTH_APP_DIR=self.src, PTH_TPL=os.path.join(self.run, "tpl"),
                         PTH_TEST="1", PTH_TEST_BUS="1", PTH_TEST_MODES="1", PTH_ROOT_HELPER="/bin/false",
                         PTH_DISPLAY=os.path.join(self.src, "display.py"), GSETTINGS_BACKEND="memory",
@@ -79,7 +79,7 @@ class Stage:
     def __enter__(self):
         for d in (self.cfg, os.path.join(self.home, ".cache/pi5-touch-home"), os.path.join(self.home, ".local/share")):
             os.makedirs(d)
-        self.write("display.json", {"mode": f"{W}x{H}", "scale_factor": 1.0})
+        self.write("display.json", {"mode": f"{W}x{H}", "scale_factor": self.size})
         self.write("settings.json", {"setup_done": True, **self.settings})
         self._templates()
         subprocess.run([sys.executable, os.path.join(self.src, "display.py"), "prepare"], env=self.env, check=True)

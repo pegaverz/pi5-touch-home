@@ -17,6 +17,8 @@ import ha_client
 import ha_model as model
 import ha_store as store
 import ha_text as text
+import home_color
+import theme
 from test_home_assistant import layout, wait_for
 
 NONE = os.devnull + "-nincs"
@@ -70,6 +72,24 @@ class Views(Case):
         self.assertEqual((v["whites"], v["colors"], v["big"]), ([], [], "Ki"))
         v = self.view("light.egyszeru")
         self.assertEqual((v["slider"], v["big"], self.words(v["buttons"])), (None, "Ki", ["Be", "Ki"]))
+
+    def test_climate_action_is_live_and_never_stale(self):
+        d = self.live("climate.klima", hvac_action="idle")
+        self.assertEqual((d["action"], text.waiting(d)), ("idle", True))
+        self.assertIsNone(self.live("climate.futes")["action"])
+        st = {"state": "off", "attributes": {"hvac_action": "off", "hvac_modes": ["off", "cool"]}}
+        expect = model.plan("climate.x", st, "mode", "cool")[3]
+        self.assertNotIn("hvac_action", expect.overlay(st)["attributes"])       # a régi „ki” nem lehet „vár”
+        now = {**st, "state": "cool", "attributes": {"hvac_action": "cooling"}}
+        self.assertEqual(expect.overlay(now)["attributes"]["hvac_action"], "cooling")
+
+    def test_group_members_carry_their_light(self):
+        house = fake.tint_house()
+        lay = layout(house, store.Prefs(NONE))
+        groups = {t.name: model.live(t, house.states.get) for t in lay.tiles.values() if t.members}
+        self.assertEqual([(m["level"]["value"], m["kelvin"]) for m in groups["Fehérek"]["members"]], [(80, 2700), (40, 5200)])
+        hue = {n: theme.to_lch(home_color.tone(d, design.palette("dark")).rgb)[2] for n, d in groups.items()}
+        self.assertTrue(60 < hue["Fehérek"] < 90 and 250 < hue["Eltérők"] < 275 and 50 < hue["Rokonok"] < 100, hue)
 
     def test_color_is_marked_by_its_hue(self):
         v = self.view("light.szines", color_mode="hs", hs_color=[214, 82])
@@ -411,6 +431,21 @@ class Live(unittest.TestCase):
         self.assertEqual([c[3] for c in self.srv.calls][-2:], [{"brightness_pct": 45}, {"color_temp_kelvin": 3600}])
 
 
+    def test_dense_color_signals_are_merged(self):
+        """Folyamatosan változó színhőmérsékletnél másodpercenként legfeljebb néhány új pillanatkép készül."""
+        self.connect()
+        got = []
+        patch = mock.patch.object(ha_client, "SLOW_S", 0.5)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.ha.add_listener(lambda event, data: got.append(data) if event == "snapshot" else None)
+        for i in range(100):
+            self.srv.state("light.szines", "on", color_mode="color_temp", color_temp_kelvin=2700 + 10 * i)
+            time.sleep(0.01)
+        self.assertTrue(wait_for(lambda: self.tile("light.szines").get("kelvin") == 3690))
+        self.assertLessEqual(len(got), 6)
+
+
 class BarStyle(unittest.TestCase):
     def test_touch_leaves_no_highlight(self):
         """A :hover érintés után a gombon maradhat, ezért állandó stílust nem adhat."""
@@ -440,7 +475,7 @@ class Card(unittest.TestCase):
 
 class Outage(Case):
     """A nyitott részletablak, ha közben kiesik a Home Assistant; a GTK helyén ál-elemek állnak."""
-    PAL = {"on": "bekapcsolt", "warn": "figyelem", "plate": "alap"}
+    PAL = {"on": "bekapcsolt", "warn": "figyelem", "plate": "alap", "hp_level": "#808080"}
 
     def setUp(self):
         super().setUp()
@@ -449,7 +484,8 @@ class Outage(Case):
         ds = new(**{f"{w}.side_effect": lambda *_a, **_k: new() for w in ("label", "Icon")})
         ns = _helpers.load_defs("home_detail.py", ["Card", "Detail", "LINES", "HOLD_S", "ASK_S"], {
             "tile_color": lambda d, pal, _light: pal[{"on": "on", "warn": "warn"}.get(text.tile_look(d), "plate")],
-            "Gtk": gtk, "GLib": new(), "pth_ds": ds, "ha_text": text, "_dp": lambda _n: 1, "_color": lambda c: c,
+            "Gtk": gtk, "GLib": new(), "pth_ds": ds, "ha_text": text, "_dp": lambda _n: 1, "_color": lambda c, _a=1: c,
+            "home_color": home_color, "home_light": new(), "theme": theme,
             "_parse": lambda c: c, "Dot": lambda _c: new(), "LevelBar": lambda _f: new(dragging=False)})
         self.owner = new(pal=defaultdict(str, self.PAL))
         self.key = self.live("light.szines")["key"]

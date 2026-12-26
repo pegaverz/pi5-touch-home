@@ -36,6 +36,9 @@ CASES = {
     "tema": (50, 0.5, "app.open_settings('megjelenes')",
              ["app.settings_frame._theme_set('dark' if app.current_ds_theme() != 'dark' else 'light')"]),
     "ha": (500, 0.04, "", []),
+    # folyamatosan változó színhőmérséklet, közben a lámpa részletablaka nyílik és csukódik
+    "fenyszin": (200, 0.27, PANEL + "open(); " + PANEL + "_pick_room('eros')",
+                 [PANEL + "open_detail(%spage.keys[0])" % PANEL, PANEL + "close_detail()"]),
 }
 
 
@@ -52,7 +55,8 @@ def proc(pid):
 def one(src, name):
     rounds, wait, setup, steps = CASES[name]
     with Stage(src, settings={"display": {"theme": "light", "accent": "mono"}}, env={"PTH_STAGE_METER": "1"}) as st:
-        st.start_ha("--house", "panel", "--weather", '[{"state": "sunny"}]')
+        house = "tint" if name == "fenyszin" else "panel"
+        st.start_ha("--house", house, "--weather", '[{"state": "sunny"}]')
         st.start_launcher()
         st.start_osk()
         st.env.pop("PTH_TEST")
@@ -77,6 +81,9 @@ def one(src, name):
             for step in steps:
                 st.launcher(step)
                 time.sleep(wait)
+            if name == "fenyszin":
+                for n in range(13, 19):          # az „erős” szoba első hat lámpája
+                    st.tell_ha(f'attrs light.t{n:03d} {{"color_temp_kelvin": {2000 + (i * 397 + n * 211) % 4500}}}')
             if name == "ha":
                 st.tell_ha(f"state {lamp} {'on' if i % 2 else 'off'}")
                 time.sleep(wait)

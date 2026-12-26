@@ -543,7 +543,7 @@ def abilities(domain, st):
         return out
     if domain == "climate":
         lo, hi = number(a.get("target_temp_low")), number(a.get("target_temp_high"))
-        return {"modes": [m for m in a.get("hvac_modes") or [] if isinstance(m, str)],
+        return {"modes": [m for m in a.get("hvac_modes") or [] if isinstance(m, str)], "action": a.get("hvac_action"),
                 "range": (lo, hi) if lo is not None and hi is not None else None}
     if domain in ("cover", "valve"):
         f = features(a)
@@ -557,10 +557,14 @@ def abilities(domain, st):
 def _live_members(t, get, asks):
     out = []
     for e, own, name in t.members:
-        state = (get(e.id) or {}).get("state")
+        st = get(e.id) or {}
+        state = st.get("state")
         out.append({"entity_id": e.id, "name": name, "kind": _kind(e), "state": state,
                     "available": state not in ("unavailable", None), "on": is_on(e.domain, state),
                     "confirm": own is not None and own.key in asks})
+        if e.domain == "light":              # a csoport színe a tagjaiéból áll össze
+            able = abilities("light", st)
+            out[-1].update(level=level_of("light", st), kelvin=able.get("kelvin"), hs=able.get("hs"))
     return out
 
 
@@ -704,6 +708,7 @@ def favorites(layout, prefs, suggested, now, get, fresh=False):
 # ------------------------------------------------------------------ kapcsolás
 class Expect:
     """A kapcsolás után várt állapot: ezt mutatjuk azonnal, és ehhez mérjük a valódit."""
+    STALE = ("hvac_action",)         # amíg az új állapot nem igazolt, ezek még a régit írják le
 
     def __init__(self, state=None, states=(), attrs=None, tol=0.0, moving=(), start=None):
         self.state, self.attrs, self.start = state, attrs or {}, start
@@ -715,6 +720,8 @@ class Expect:
         if self.state is not None:
             out["state"] = self.state
         out["attributes"] = {**attrs_of(st), **self.attrs}
+        for k in self.STALE if out.get("state") != (st or {}).get("state") else ():
+            out["attributes"].pop(k, None)
         return out
 
     def met(self, st):

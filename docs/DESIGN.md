@@ -775,9 +775,19 @@ Csukva nincs képkocka-óra és nincs frissítés; a gomb szövege csak változ�
 A kártya végig a végső helyén van elrendezve, mozgás közben csak a kivágása, a háttere és az eltolása változik. A
 tartalmát a `ha_text.detail()` írja le az eszköz képességeiből; csak képességváltozáskor épül újra. Húzás és léptetés
 alatt a saját érték látszik, amíg a valódi utoléri. Nyitva a csempék sorrendje nem mozdul. A csempe jele a gomb mellett van.
-**Aktív jelzés, fény (`src/home_light.py`).** A bekapcsolt csempe világít: fent `lit_top`, lefelé a fényerő szerint `lit_low` és
-`lit_full` közötti szín; derengés és színes fény nincs körülötte. 0,25 mp alatt gyullad ki. Fényerő nélküli eszköz teljes
-fényű, a részben égő csoport arányosan halványabb. A függőleges csúszka és a kinövő kártya ugyanebből a színből indul. Az
+**Aktív jelzés, fény (`src/home_color.py` a szín, `src/home_light.py` a rajz).** Egyetlen függvény, a `home_color.tone()` adja a
+csempe, a függőleges csúszka és a kinövő kártya színét; a táblázatok és az OKLCH-számítás a `theme.py`-ban vannak:
+- **Lámpa:** a valódi színe. Fehérnél a `WHITES` sorai közt (2000–6500 K, gyenge és teljes fényerő), színesnél a saját színe
+  78–100%-os erővel, legfeljebb 0,21 krómával. Színhőmérséklet nélkül a 2700 K sora. Csoportnál az égő tagok fényerővel
+  súlyozott színe; nagyon eltérő színezetnél a legerősebbé. A részben égő csoport arányosan halványabb.
+- **Klíma, fűtés:** az üzemmód színe (`CLIMATE`), automatánál azé, amit épp csinál (`hvac_action`). Ha vár: 82%-os erő, a
+  felirat végén „vár”. A kiválasztott üzemmódgomb ugyanezt a színt kapja.
+- **Minden más:** a kiemelőszín (`on`, `on_fg`, `on_dim`), sima felületként.
+
+A felső fény a csempe színének világos változata (55% fehér): egyetlen fehér kép, színenként csak az ereje más. A szöveg a szín
+nagyon sötét változata (`theme.ink`), legalább 4,5:1; a színezete lépcsős, így folyamatosan változó fénynél is csak néhány tucat
+ikonkép készül. A csempe a Home Assistantot magától követi (másodpercenként egy új cél), 0,25 mp alatt vált, a nem látható
+eltérésért nem mozog; csukott ablaknál semmi nem fut. Derengés és színes fény nincs körülötte. Az
 árnyék egyszer elkészített, méret szerint közös kép (legfeljebb `MAX_IMAGES`), képkockánként nincs elmosás. A figyelmeztető szín `warn`.
 **Forma.** Ablak, részletablak, csúszka sarka 30, csempe 20, gomb és választó 22 (belül 20), sáv sora 18 dp. A Kedvencekben a
 szoba neve az alsó sorban áll; az érzékelő értéke vékony, nagy szám, a hossza szerint kisebb.

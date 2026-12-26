@@ -81,6 +81,19 @@ def text(txt="", css=("ds-note",), **kw):
     return lb
 
 
+@functools.lru_cache(maxsize=256)
+def _ink(color):
+    attrs = Pango.AttrList()
+    if color:
+        attrs.insert(Pango.attr_foreground_new(*(int(color[i:i + 2], 16) * 257 for i in (1, 3, 5))))
+    return attrs
+
+
+def set_ink(lb, color):
+    """Egy címke szövegszíne a stílusáé helyett; None: a stílusé."""
+    lb.set_attributes(_ink(color))
+
+
 def set_class(w, cls, on):
     if on:
         w.add_css_class(cls)
