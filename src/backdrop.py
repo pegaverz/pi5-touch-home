@@ -31,13 +31,20 @@ FADE_S, SHARPEN_S = 0.8, 0.35           # az új ég, illetve a teljes felbontá
 
 
 class Paper(Gtk.Widget):
-    """Egy felület, amely a közös hátteret mutatja. `soft`: szöveg alá, az áttetsző felület színével fedve."""
+    """Egy felület, amely a közös hátteret mutatja. `soft`: szöveg alá, az áttetsző felület színével fedve.
+    `resized`: ez fut le, ha a felület mérete megváltozott."""
 
-    def __init__(self, model, soft=False):
+    def __init__(self, model, soft=False, resized=None):
         super().__init__(hexpand=True, vexpand=True, css_classes=["ds-paper"])
         self.model, self.soft = model, soft
+        self._size, self._resized = None, resized
         if soft:
             self.connect("map", lambda *_: model.refresh())
+
+    def do_size_allocate(self, w, h, _baseline):
+        if self._resized is not None and self._size != (w, h):
+            self._size = w, h
+            self._resized()
 
     def do_snapshot(self, snap):
         w, h = self.get_width(), self.get_height()
@@ -60,8 +67,8 @@ class Backdrop:
         self._column = None                     # a sima átmenet képe: (az ég, a kép)
         self._gen, self._minute = 0, None
 
-    def paper(self, soft=False):
-        p = Paper(self, soft)
+    def paper(self, soft=False, resized=None):
+        p = Paper(self, soft, resized)
         self.papers.append(p)
         return p
 

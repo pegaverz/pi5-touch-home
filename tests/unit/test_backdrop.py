@@ -1,5 +1,6 @@
 """Az Égbolt háttér (backdrop_sky.py) és az appsor (dock_layout.py) számai."""
 import datetime
+import types
 import unittest
 
 import _helpers  # noqa: F401, E402
@@ -66,6 +67,20 @@ class TestSky(unittest.TestCase):
         for w, h in ((1280, 664), (1920, 996)):
             s = sky.coarse_scale(w, h)
             self.assertLessEqual(w * s * h * s, sky.COARSE_PX * 1.01)
+
+
+class TestPaperSize(unittest.TestCase):
+    def test_every_new_size_is_reported_once(self):
+        """Induláskor a kijelző méretére készült kép nem maradhat a Kezdőlap alatt: percváltáskor elugrana a látóhatár."""
+        try:
+            import backdrop
+        except (ImportError, ValueError):
+            self.skipTest("GTK nélkül nem fut")
+        got = []
+        paper = types.SimpleNamespace(_size=None, _resized=lambda: got.append(paper._size))
+        for size in ((1280, 664), (1280, 664), (1920, 996)):
+            backdrop.Paper.do_size_allocate(paper, *size, -1)
+        self.assertEqual(got, [(1280, 664), (1920, 996)])
 
 
 class TestDock(unittest.TestCase):

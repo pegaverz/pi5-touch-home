@@ -2320,6 +2320,7 @@ class Launcher(Gtk.Application):
                 net.on_status()
 
     def _home_size(self):
+        """A Kezdőlap mérete képpontban; amíg nincs a kijelzőn, a kijelzőé az alsó sáv nélkül."""
         if hasattr(self, "home_page"):
             w = self.home_page.get_width()
             h = self.home_page.get_height()
@@ -2336,9 +2337,9 @@ class Launcher(Gtk.Application):
         mode = str(display_state().get("mode", "1280x720"))
         try:
             w, h = (int(v) for v in mode.split("x", 1))
-            return max(64, w), max(64, h)
+            return max(64, w), max(64, h - pth_ds.dp(pth_design.SIZE["wb_height"]))
         except ValueError:
-            return 1280, 720
+            return 1280, 664
 
     def apply_wallpaper(self):
         """A háttér a beállítás, a téma és a Kezdőlap mérete szerint; ha egyik se változott, nincs dolga."""
@@ -4420,12 +4421,10 @@ class Launcher(Gtk.Application):
         if tight:
             ov.add_css_class("is-tight")
         GLib.timeout_add(450, lambda: (ov.remove_css_class("ds-home-intro"), False)[1])
-        ov.set_child(self.backdrop.paper())
+        ov.set_child(self.backdrop.paper(resized=self._on_home_resize))
         board = self.home_board = self._build_board()
         if board is not None:
             ov.add_overlay(board.dim)
-        ov.connect("notify::width", self._on_home_resize)
-        ov.connect("notify::height", self._on_home_resize)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         ov.add_overlay(root)
