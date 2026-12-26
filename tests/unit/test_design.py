@@ -20,34 +20,63 @@ def at(h, m=0):
 
 
 class TestPalette(unittest.TestCase):
-    BASES = ("sheet", "plate", "sel", "bar")          # ezeken áll szöveg és jel
+    BASES = ("sheet", "plate", "bar")          # ezeken áll szöveg és jel
+
+    @staticmethod
+    def looks():
+        """Minden téma minden kiemeléssel: (név, szín kulcsa, színek)."""
+        return [(name, key, design.palette(name, key)) for name in ("light", "dark") for key in theme.ACCENT_KEYS]
 
     def test_colors_of_the_new_look(self):
-        """A gazda által jóváhagyott színek; ami eltér, azt a kontraszt miatt kellett igazítani."""
-        self.assertEqual({k: design.palette("dark")[k] for k in ("sheet", "plate", "sel", "bar", "on", "mark")},
-                         {"sheet": "#0c1326", "plate": "#18223c", "sel": "#222e4d", "bar": "#070b18", "on": "#ffd596", "mark": "#ffd596"})
-        self.assertEqual({k: design.palette("light")[k] for k in ("sheet", "plate", "bar", "on", "mark")},
-                         {"sheet": "#dbe8f3", "plate": "#c3d7e8", "bar": "#cfe0ee", "on": "#ffd488", "mark": "#8a5a00"})
+        """A gazda által jóváhagyott színek."""
+        keys = ("fg", "dim", "sheet", "plate", "bar")
+        self.assertEqual([design.palette("light")[k] for k in keys], ["#111416", "#575e65", "#d3d7da", "#f4f5f6", "#f4f5f6"])
+        self.assertEqual([design.palette("dark")[k] for k in keys], ["#f2f4f5", "#a0a6ac", "#0c0d0e", "#1d2022", "#131516"])
+        self.assertEqual({key: (day, night) for key, _name, day, night in theme.ACCENTS}, {
+            "mono": (("#15181b", "#ffffff"), ("#f2f4f5", "#111416")),
+            "bordeaux": (("#861c2c", "#ffffff"), ("#c0405a", "#ffffff")),
+            "cobalt": (("#2f49f5", "#ffffff"), ("#4b62f7", "#ffffff")),
+            "petrol": (("#0b5f66", "#ffffff"), ("#17808a", "#ffffff")),
+            "plum": (("#5f2a78", "#ffffff"), ("#9352b5", "#ffffff")),
+        })
 
-    def test_contrast_both_themes(self):
-        c = design.contrast
+    def test_surfaces_are_neutral(self):
+        """A felületek szürkék: a három színösszetevő között csak árnyalatnyi a különbség."""
         for name in ("light", "dark"):
-            p = design.palette(name)
-            for base in self.BASES:
-                with self.subTest(theme=name, base=base):
+            for key, color in design.BASE[name].items():
+                rgb = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+                self.assertLessEqual(max(rgb) - min(rgb), 14, (name, key))
+
+    def test_contrast_with_every_accent(self):
+        c = design.contrast
+        for name, key, p in self.looks():
+            with self.subTest(theme=name, accent=key):
+                for base in self.BASES:
                     self.assertGreaterEqual(c(p["fg"], p[base]), 7.0)
                     self.assertGreaterEqual(c(p["dim"], p[base]), 4.5)
-                    self.assertGreaterEqual(c(p["mark"], p[base]), 3.0)          # nem szöveges jel: WCAG 1.4.11
-                    if name == "dark":       # nappal a szín, az árnyék és a felirat választja el, lásd lentebb
-                        self.assertGreaterEqual(c(p["on"], p[base]), 3.0)
-            with self.subTest(theme=name):
-                for bg, fgs in (("on", ("on_fg", "on_dim")), ("on_press", ("on_fg", "on_dim")), ("danger", ("danger_fg",)),
-                                ("warn", ("warn_fg",)), ("fill", ("fg",)), ("plate_press", ("fg",)), ("bar", ("wb_close_fg", "wb_live"))):
+                    self.assertGreaterEqual(c(p["on"], p[base]), 3.0)
+                    self.assertGreaterEqual(c(p["danger"], p[base]), 3.0)
+                for bg, fgs in (("on", ("on_fg", "on_dim")), ("on_press", ("on_fg",)), ("on_mute", ("fg",)),
+                                ("danger", ("danger_fg",)), ("warn", ("warn_fg",)), ("fill", ("fg",)),
+                                ("plate_press", ("fg",)), ("bar", ("wb_close_fg", "wb_live"))):
                     for fg in fgs:
                         self.assertGreaterEqual(c(p[fg], p[bg]), 4.5, (fg, bg))
+                self.assertGreater(c(p["on_press"], p["on"]), 1.1)
+                for base in ("sheet", "plate"):
+                    self.assertGreater(c(p["on_mute"], p[base]), 1.25)
                 self.assertGreaterEqual(c("#111111", p["coil"]), 4.5)
-                self.assertGreaterEqual(c(p["on_fg"], p["on"]), 7.0)
                 self.assertGreaterEqual(c("#ffffff", p["all_apps"]), 7.0)
+
+    def test_accent_comes_from_the_settings(self):
+        self.addCleanup(design.use_accent, {})
+        design.use_accent({})
+        self.assertEqual(design.accent(), "mono")
+        self.assertFalse(design.use_accent({"display": {"accent": "teal"}}))          # régi vagy ismeretlen érték
+        self.assertTrue(design.use_accent({"display": {"accent": "petrol"}}))
+        self.assertEqual(design.palette("dark")["on"], "#17808a")
+        self.assertIn("#17808a", design.build_css(2 / 3))
+        self.assertIn("#17808a", design.build_waybar_css(2 / 3, "dark"))
+        self.assertIn("#17808a", design.build_labwc_themerc(2 / 3, "dark"))
 
     def test_glass_is_readable_on_any_picture(self):
         for name in ("light", "dark"):
@@ -59,17 +88,19 @@ class TestPalette(unittest.TestCase):
                     self.assertGreaterEqual(design.contrast(p["dim"], seen), 4.5)
                     self.assertGreaterEqual(design.contrast(p["coil_text"], seen), 3.0)
 
-    def test_selected_row_stands_out(self):
+    def test_selected_row_is_filled(self):
+        css = design.build_css(2 / 3)
         for name in ("light", "dark"):
             p = design.palette(name)
             with self.subTest(theme=name):
-                self.assertGreaterEqual(design.contrast(p["sel"], p["sheet"]), 1.2)
                 self.assertGreaterEqual(design.contrast(p["rail_icon"], p["sheet"]), 3.0)
                 self.assertGreaterEqual(design.contrast(p["rail_icon"], p["rail_press"]), 3.0)
+                for row in (".ds-rail-item.is-open", ".ds-hp-room.is-open"):
+                    self.assertRegex(css, re.escape(f".ds.ds-{name} {row} {{") + f" background: {p['on']};")
 
-    def test_warm_light_is_not_a_warning(self):
-        """A bekapcsolt elem meleg fénye és a figyelmeztetés sárgája szemmel is két külön szín; a figyelmeztetésnek
-        mindkét témában sötét kerete is van."""
+    def test_accents_are_not_warnings(self):
+        """Egyik kiemelés sem téveszthető össze a figyelmeztetéssel, az időzítővel és a veszéllyel; a bordóhoz közeli
+        piros gombon ikon is van, a figyelmeztetésnek mindkét témában sötét kerete."""
         def lab(color):
             r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
                        for v in (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)))
@@ -77,32 +108,26 @@ class TestPalette(unittest.TestCase):
                 (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089
             x, y, z = (v ** (1 / 3) if v > 0.008856 else 7.787 * v + 16 / 116 for v in xyz)
             return 116 * y - 16, 500 * (x - y), 200 * (y - z)
-        for name in ("light", "dark"):
-            p = design.palette(name)
+        for name, key, p in self.looks():
             for a, b in (("on", "warn"), ("on", "coil"), ("warn", "coil"), ("on", "danger")):
                 far = sum((u - v) ** 2 for u, v in zip(lab(p[a]), lab(p[b]), strict=True)) ** 0.5
-                self.assertGreater(far, 40, (name, a, b))
+                self.assertGreater(far, 25 if (key, b) == ("bordeaux", "danger") else 40, (name, key, a, b))
         css = design.build_css(2 / 3)
+        self.assertEqual(len(re.findall(r"\.ds-btn\.is-danger \{[^}]*background-image: url\(\"data:image/svg", css)), 2)
         for selector in (".ds-hp-tile.is-warn {", ".ds-hp-btn.is-ask {", ".ds-home-pill.is-warn:active {"):
             for line in (ln for ln in css.split("\n") if selector in ln):
                 self.assertIn("box-shadow: inset", line)
 
-    def test_lit_surfaces_have_light_and_shadow_not_an_outline(self):
-        """Nappal a bekapcsolt felületet a felülről lefelé mélyülő szín és egy kis árnyék emeli ki; barna körvonal sehol
-        nincs, a csúszkák szeletein árnyék sem."""
-        p = design.palette("light")
-        css = design.build_css(2 / 3)
-        lines = [ln for ln in css.split("\n") if ".ds-light" in ln]
-        lit = [ln for ln in lines if f"background: {p['lit']};" in ln]
-        self.assertGreater(len(lit), 9)
-        for line in lit:
-            self.assertRegex(line, r"box-shadow: 0 \d+px \d+px rgba")
-        for line in lines:
-            if "is-on" in line or "is-sel" in line or "is-primary" in line or ":checked" in line:
-                self.assertNotIn("inset 0 0 0", line)
-            if ".ds-seg.is-on" in line:
-                self.assertNotIn("shadow", line)
-        self.assertNotIn(p["mark"], design.build_waybar_css(2 / 3, "light"))
+    def test_flat_without_light_and_glow(self):
+        """A felületek síkok: nincs rajtuk színátmenet, színes árnyék vagy fényperem; árnyék csak a lebegő elemeké."""
+        css = design.build_css(2 / 3) + design.build_waybar_css(2 / 3, "light") + design.build_waybar_css(2 / 3, "dark")
+        for line in css.split("\n"):
+            if "gradient" in line:
+                self.assertIn(".ds-dock-frame", line)
+        css = "\n".join(line for line in css.split("\n") if ".ds-icon-lip" not in line)      # az appok ikonja a maga képe
+        for shadow in re.findall(r"(?:box|text)-shadow: ([^;}]*)", css):
+            for color in re.findall(r"rgba\((\d+), (\d+), (\d+)", shadow):
+                self.assertEqual(color, ("0", "0", "0"), shadow)
 
     def test_lit_state_is_not_only_a_color(self):
         """A kiválasztott gomb felirata vastagabb is, mint a többié."""
@@ -113,6 +138,7 @@ class TestPalette(unittest.TestCase):
 
     def test_icon_colors_follow_theme(self):
         self.assertEqual(len({c for name in ("light", "dark") for c in design.icon_colors(name)}), 4)
+        self.assertEqual(design.icon_colors("light")[1], design.palette("light")["on_fg"])
 
     def test_no_old_colors_left(self):
         """A 42. körig használt zöld, fehér és szürke felületszínek, a kiemelőszín és a tesztváltozója sehol."""
@@ -386,26 +412,22 @@ class TestTheme(unittest.TestCase):
                           design.build_labwc_themerc(1.0, tname))
 
 
-class TestLevel(unittest.TestCase):
-    def test_counts(self):
-        self.assertEqual(design.level_count(80, 130, 5), 11)
-        self.assertEqual(design.level_count(0, 100, 5), 21)
+class TestSlider(unittest.TestCase):
+    def test_snap(self):
+        self.assertEqual(design.slider_snap(102, 80, 130, 5), 100)
+        self.assertEqual(design.slider_snap(500, 80, 130, 5), 130)
 
-    def test_lit_and_snap(self):
-        self.assertEqual(design.level_lit(80, 80, 130, 5), 1)      # a legkisebbnél is egy ég
-        self.assertEqual(design.level_lit(100, 80, 130, 5), 5)
-        self.assertEqual(design.level_lit(130, 80, 130, 5), 11)
-        self.assertEqual(design.level_snap(102, 80, 130, 5), 100)
-        self.assertEqual(design.level_snap(500, 80, 130, 5), 130)
+    def test_empty_at_the_least_and_full_at_the_most(self):
+        self.assertEqual([design.slider_share(v, 0, 100) for v in (0, 5, 50, 100)], [0.0, 0.05, 0.5, 1.0])
+        self.assertEqual(design.slider_share(10, 10, 100), 0.0)
 
-    def test_value_at(self):
-        w = 1100
-        self.assertEqual(design.level_value_at(0, w, 80, 130, 5), 80)
-        self.assertEqual(design.level_value_at(-40, w, 80, 130, 5), 80)
-        self.assertEqual(design.level_value_at(w - 1, w, 80, 130, 5), 130)
-        self.assertEqual(design.level_value_at(w + 50, w, 80, 130, 5), 130)
-        self.assertEqual(design.level_value_at(450, w, 80, 130, 5), 100)   # 5. szegmens
-        self.assertEqual(design.level_value_at(10, 0, 80, 130, 5), 80)
+    def test_value_under_the_finger(self):
+        w = 540
+        for x, want in ((0, 0), (-40, 0), (w - 1, 100), (w + 50, 100), (w / 2, 50), (w * 0.31, 30)):
+            self.assertEqual(design.slider_value_at(x, w, 0, 100, 5), want, x)
+        self.assertEqual(design.slider_value_at(10, 0, 80, 130, 5), 80)
+        for v in range(0, 101, 5):           # a kitöltés széle ott áll, ahol az ujj
+            self.assertEqual(design.slider_value_at(w * design.slider_share(v, 0, 100), w, 0, 100, 5), v)
 
 
 class TestSettingsFields(unittest.TestCase):
@@ -424,13 +446,13 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(cfg["display"]["wallpaper"], "builtin:egbolt")
         self.assertTrue(cfg["display"]["animations"])
         self.assertIs(cfg["display"]["bar_close"], False)
-        self.assertNotIn("accent", cfg["display"])
+        self.assertEqual(cfg["display"]["accent"], "mono")
 
     def test_valid_values_kept(self):
         cfg = self._load({
             "display": {
                 "theme": "dark",
-                "accent": "teal",
+                "accent": "plum",
                 "nav_align": "center",
                 "bar_close": True,
                 "animations": False,
@@ -440,6 +462,7 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(cfg["display"], {
             "animations": False,
             "theme": "dark",
+            "accent": "plum",
             "nav_align": "center",
             "bar_close": True,
             "wallpaper": "builtin:erdos_zold",
@@ -464,9 +487,10 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(cfg["display"]["theme"], "auto")
         self.assertEqual(cfg["display"]["nav_align"], "left")
         self.assertEqual(cfg["display"]["wallpaper"], "builtin:egbolt")
-        self.assertNotIn("accent", cfg["display"])
+        self.assertEqual(cfg["display"]["accent"], "mono")
 
     def test_keys_match_design_and_theme(self):
+        self.assertEqual(settings.defaults()["display"]["accent"], theme.DEFAULT_ACCENT)
         self.assertEqual(set(settings.THEME_MODES), {k for k, _ in design.THEME_MODES})
         self.assertEqual(set(settings.NAV_ALIGNS), {k for k, _ in design.NAV_ALIGNS})
 
@@ -525,8 +549,6 @@ class TestTabletSwitcherStyle(unittest.TestCase):
         for t in ("light", "dark"):
             pal = design.palette(t)
             self.assertIn("0.96", pal["switcher_scrim"])
-            self.assertIn("linear-gradient", pal["switcher_top_scrim"])
-            self.assertIn("switcher_active_glow", pal)
         # 2 teljes kártya + 3. belóg 1280-on, és 2 kártya kényelmesen elfér középen
         cw = app_switcher.AppSwitcher.CARD_W_DP
         pw = app_switcher.AppSwitcher.PREVIEW_W_DP

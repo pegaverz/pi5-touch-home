@@ -99,11 +99,9 @@ class SystemCategory:
         self.fan_auto = ds.SwitchRow("Ventilátor: automatikus", "…", on_toggle=self._fan_auto)
         plate.append(self.fan_auto.widget)
         steps = self.m.FAN_STEPS
-        self.fan_cell = ds.LevelCell("Ventilátor fordulata", steps[0], steps[-1],
-                                     steps[1] - steps[0], 60, fmt=lambda v: f"{int(v)}%",
-                                     on_change=self._fan_level,
-                                     subtitle=f"Kézi mód; {self.m.FAN_SAFE_TEMP} °C felett "
-                                              "magától automatikusra vált")
+        self.fan_cell = ds.SliderCell(
+            "Ventilátor fordulata", steps[0], steps[-1], steps[1] - steps[0], 60, icon="ha_fan", sub="Kézi mód",
+            on_change=self._fan_level, note=f"{self.m.FAN_SAFE_TEMP} °C felett magától automatikusra vált.")
         plate.append(self.fan_cell.widget)
         self.clk_row = ds.nav_row("Órajel", "CPU és GPU, próbával", value="…",
                                   on_tap=lambda: self.f.push("orajel"))
@@ -211,19 +209,18 @@ class SystemCategory:
                                    + (f": {state}" if state else "") + cpu)
         self.fan_auto.set_active(not manual)
         self.fan_cell.widget.set_sensitive(manual)
-        self.fan_cell.widget.set_opacity(1.0 if manual else 0.55)
         want = self.app.cfg.get("fan", "auto")
         if GLib.get_monotonic_time() - self._fan_user_ts > 2_000_000:
             if isinstance(want, int):
-                self.fan_cell.set_value(want)
+                self.fan_cell.slider.set_value(want)
             elif pct is not None:
-                self.fan_cell.set_value(pct)
+                self.fan_cell.slider.set_value(pct)
 
     def _fan_auto(self, on):
         if on:
             self.app._fan_set("auto", "Ventilátor: automatikus")
         else:
-            v = int(self.fan_cell.level.value)
+            v = int(self.fan_cell.slider.value)
             self.app._fan_set(v, f"Ventilátor: kézi, {v}%")
 
     def _fan_level(self, v):

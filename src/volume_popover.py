@@ -3,8 +3,8 @@
 
 A GTK-független rész (clamp_volume, volume_icon_name, parse_wpctl_volume,
 VolumeThrottler, AsyncWpctlRunner) közvetlenül importálható és unittesztelhető.
-A VolumePopover a felső sáv hangszóró-ikonja alatt nyílik meg `ds.GlassCard`
-üvegkártyaként, 21 szegmenses főzőlap-csúszkával és 5 mp-es tétlenségi zárással.
+A VolumePopover a felső sáv hangszóró-ikonja alatt nyílik meg: egyetlen csúszka (`ds.Slider`), 5 mp-es
+tétlenségi zárással.
 """
 import os
 import subprocess
@@ -255,62 +255,14 @@ class VolumePopover:
             hexpand=False,
             vexpand=False,
         )
-        self.card = pth_ds.GlassCard(css=["ds-vol-card"], spacing=dp(12))
-        self.card_wrap.append(self.card.widget)
+        self.level = pth_ds.Slider("Hangerő", VOL_LO, VOL_HI, VOL_STEP, 50, icon="hang", on_change=self._on_slider_change,
+                                   on_drag_state=self._on_drag_state, on_icon=self._toggle_mute)
+        self.card_wrap.append(self.level)
         self.backdrop.append(self.card_wrap)
-
-        # 1. Fejléc: hangszóró-ikon + Hangerő + (kimenet neve) + százalék (tnum)
-        head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER)
-        self.head_icon = pth_ds.Icon("hang", size_dp=22)
-        head.append(self.head_icon.widget)
-
-        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1),
-                         hexpand=True, valign=Gtk.Align.CENTER)
-        self.title_lbl = pth_ds.label("Hangerő", ("ds-vol-title",), ellipsize=False)
-        self.out_lbl = pth_ds.label("", ("ds-vol-out",))
-        self.out_lbl.set_visible(False)
-        titles.append(self.title_lbl)
-        titles.append(self.out_lbl)
-        head.append(titles)
-
-        self.pct_lbl = pth_ds.label("50%", ("ds-vol-pct",), xalign=1.0,
-                                    ellipsize=False, valign=Gtk.Align.CENTER)
-        head.append(self.pct_lbl)
-        self.card.body.append(head)
-
-        # 2. Főzőlap hangerő-csúszka (5%-os fokozatokkal)
-        self.level = pth_ds.Level(
-            VOL_LO, VOL_HI, VOL_STEP, 50,
-            on_change=self._on_slider_change,
-            on_drag_state=self._on_drag_state,
-            css=("ds-vol-level",),
-            height_dp=S["vol_level"],
-        )
-        self.card.body.append(self.level.widget)
-
-        # 3. Némítás gomb
-        self.mute_btn = Gtk.Button(css_classes=["ds-vol-mute"], hexpand=True)
-        mbox = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        self.mute_icon = pth_ds.Icon("hang_mute", size_dp=18)
-        self.mute_lbl = pth_ds.label("Némítás", xalign=0.5, ellipsize=False)
-        mbox.append(self.mute_icon.widget)
-        mbox.append(self.mute_lbl)
-        self.mute_btn.set_child(mbox)
-        self.mute_btn.connect("clicked", lambda *_: self._toggle_mute())
-        self.card.body.append(self.mute_btn)
-
-        self._paint_colors()
-
-    def _paint_colors(self):
-        pal = pth_design.palette(self.app.current_ds_theme())
-        self.head_icon.set_color(pal["fg"])
-        muted = bool(getattr(self.app, "muted", False))
-        self.mute_icon.set_color(pal["danger_fg"] if muted else pal["fg"])
 
     def set_theme(self, ds_theme):
         for t in ("light", "dark"):
             pth_ds.set_class(self.backdrop, f"ds-{t}", t == ds_theme)
-        self._paint_colors()
 
     def set_animations(self, on):
         pth_ds.set_class(self.backdrop, "no-anim", not bool(on))
@@ -445,12 +397,7 @@ class VolumePopover:
         v = clamp_volume(vol if vol is not None else self.level.value)
         if update_slider:
             self.level.set_value(v)
-        self.level.widget.set_opacity(0.45 if muted else 1.0)
-        self.pct_lbl.set_label("Néma" if muted else f"{v}%")
-        self.head_icon.set_name(volume_icon_name(v, muted))
-        pth_ds.set_class(self.mute_btn, "is-muted", bool(muted))
-        self.mute_lbl.set_label("Némítás feloldása" if muted else "Némítás")
-        self._paint_colors()
+        self.level.show(icon=volume_icon_name(v, muted), muted=bool(muted), sub=self._output_text)
 
     def on_volume(self, force=False):
         """Külső vagy induló hangerő-frissítés (húzás közben és 1,5 mp-ig nem írja felül a csúszkát)."""
@@ -487,5 +434,4 @@ class VolumePopover:
     def _set_output_label(self, lbl):
         txt = str(lbl or "").strip()
         self._output_text = txt
-        self.out_lbl.set_label(txt)
-        self.out_lbl.set_visible(bool(txt))
+        self.level.show(sub=txt)

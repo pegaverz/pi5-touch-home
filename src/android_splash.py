@@ -902,7 +902,7 @@ class AndroidSplash:
             ic_name = "app_browser" if app_kind in ("webapp", "browser") else "nav_switcher"
         ic = pth_ds.Icon(ic_name, size_dp=56)
         pal = pth_design.palette(self.app.current_ds_theme())
-        ic.set_color(pal["mark"])
+        ic.set_color(pal["fg"])
         self.icon_slot.append(ic.widget)
 
     def set_theme(self, ds_theme):

@@ -104,19 +104,21 @@ class LightTest(unittest.TestCase):
     def test_shape_is_the_chosen_one(self):
         rx, ry, a, sw, sh = eg.shape(130)
         w = 150 * (1 - 2.718281828 ** -1)
-        for got, want in ((rx, 1.1 * w), (ry, 200 + w), (a, 0.62), (sw, 5), (sh, 2.2 * w)):
+        for got, want in ((rx, 0.4 * w), (ry, 60 + 0.5 * w), (a, 0.62), (sw, 4), (sh, 0.8 * w)):
             self.assertAlmostEqual(got, want, places=5)
         self.assertAlmostEqual(eg.shape(25)[2], 0.31)
         rx, _ry, a, sw, _sh = eg.shape(130, 1.0)
-        self.assertAlmostEqual(rx, 1.5 * w, places=5)
-        self.assertEqual((a, sw), (1.0, 9.0))
+        self.assertAlmostEqual(rx, 0.5 * w, places=5)
+        self.assertAlmostEqual(a, 0.92)
+        self.assertEqual(sw, 6.0)
 
     def test_strong_when_enough_and_weak_again_when_the_finger_returns(self):
         light, t = self._light(60)
         self.assertAlmostEqual(self._run(light, 10.1, 0.2)[-1][0][2], 0.62)
         t.move(105, 320)
         got = self._run(light, 10.3, 0.2)[-1]
-        self.assertEqual((got[0][2], got[1]), (1.0, 320))
+        self.assertAlmostEqual(got[0][2], 0.92)
+        self.assertEqual(got[1], 320)
         t.move(45, 320)
         self.assertLess(self._run(light, 10.5, 0.2)[-1][0][2], 0.62)
         t.move(6, 320)
@@ -249,7 +251,7 @@ class MarkerTest(unittest.TestCase):
 
 class WiringTest(unittest.TestCase):
     def test_textures(self):
-        left, right = eg.glow_texture("#2d8662"), eg.glow_texture("#2d8662", mirrored=True)
+        left, right = eg.glow_texture("#131516"), eg.glow_texture("#131516", mirrored=True)
         mid = eg.TEX_H // 2 * eg.TEX_W * 4
         self.assertGreater(left[mid + 3], 245)
         self.assertEqual(left[mid + (eg.TEX_W - 1) * 4 + 3], 0)

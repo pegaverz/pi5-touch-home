@@ -362,7 +362,7 @@ class AppExitCover:
                     pass
         ic = pth_ds.Icon("android" if pkg else "nav_switcher", size_dp=max(16, int(round(size_dp * 0.72))))
         pal = pth_design.palette(self.app.current_ds_theme())
-        ic.set_color(pal["fg"] if size_dp <= 24 else pal["mark"])
+        ic.set_color(pal["fg"])
         slot.append(ic.widget)
 
     def _resolve_title(self, pkg, app_id, raw_title):

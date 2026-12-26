@@ -66,6 +66,9 @@ CATEGORIES = [
     ("fejlesztoi", "Fejlesztői"),
 ]
 
+# A kiemelőszínek mintái: a nappali kitöltés, a fekete-fehérnél mindkét téma színe, fele-fele
+ACCENT_ROWS = [(key, name, (day[0], night[0]) if key == design.pth_theme.DEFAULT_ACCENT else (day[0],))
+               for key, name, day, night in design.pth_theme.ACCENTS]
 PREBUILD_DELAY_MS = 4000   # induláskor ennyi után kezdi a lusta kategóriák felépítését
 PREBUILD_GAP_MS = 250
 TICK_SEC = 5
@@ -186,7 +189,6 @@ class SettingsFrame:
         for key, title in CATEGORIES:
             b = Gtk.Button(css_classes=["ds-rail-item"])
             hb = Gtk.Box(spacing=ds.dp(12))
-            hb.append(Gtk.Box(css_classes=["ds-rail-bar"], valign=Gtk.Align.FILL))
             icon = ds.Icon(key)
             hb.append(icon.widget)
             vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(2), hexpand=True,
@@ -346,6 +348,7 @@ class SettingsFrame:
 
     def set_theme(self, theme):
         if theme == self.theme:
+            self.paint_icons()           # a kiemelés színe a témától függetlenül is válthat
             return
         if self.theme:
             self.widget.remove_css_class(f"ds-{self.theme}")
@@ -509,10 +512,7 @@ class SettingsFrame:
         plate.append(cell)
 
         self.bright_plate = page.section("Fényerő")
-        self.bright_cell = ds.LevelCell(
-            "Fényerő", 0, 100, 5, 100, fmt=_pct,
-            on_change=self._bright_changed,
-            subtitle="Aktív módszer: felismerés…")
+        self.bright_cell = ds.SliderCell("Fényerő", 0, 100, 5, 100, icon="qs_bright", on_change=self._bright_changed)
         self.bright_plate.append(self.bright_cell.widget)
         self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
         self.bright_plate.append(self.bright_unsupported_row.widget)
@@ -571,8 +571,8 @@ class SettingsFrame:
         self.bright_cell.widget.set_visible(has_bright)
         self.bright_unsupported_row.widget.set_visible(not has_bright)
         if has_bright:
-            self.bright_cell.set_value(bctl.brightness)
-            self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
+            self.bright_cell.slider.set_value(bctl.brightness)
+            self.bright_cell.slider.show(sub=pth_bright.method_label(bctl.method))
 
     def _bright_changed(self, v):
         bctl = getattr(self.app, "brightness_ctl", None)
@@ -793,6 +793,13 @@ class SettingsFrame:
         cell.append(self.theme_note)
         plate.append(cell)
 
+        plate = page.section("Kiemelés")
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"], spacing=ds.dp(10))
+        self.accents = ds.Swatches(ACCENT_ROWS, design.accent_mode(self.m.SETTINGS), self._accent_set)
+        cell.append(self.accents.widget)
+        cell.append(ds.text("Ezzel a színnel telik meg, ami be van kapcsolva vagy ki van választva.", ("ds-row-sub",)))
+        plate.append(cell)
+
         plate = page.section("Navigációs sáv")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(10))
@@ -945,6 +952,7 @@ class SettingsFrame:
     def _appearance_refresh(self):
         mode = design.theme_mode(self.m.SETTINGS)
         self.theme_choice.set_selected(mode)
+        self.accents.set_selected(design.accent_mode(self.m.SETTINGS))
         self.nav_align_choice.set_selected(self._nav_align_key())
         self.bar_close_row.set_active(design.bar_close_on(self.m.SETTINGS))
         self.kb_choice.set_selected(pth_osk_layout.variant())
@@ -971,6 +979,12 @@ class SettingsFrame:
         self._appearance_refresh()
         self.refresh_rail()
         self.app_page.set_status("Téma: " + dict(design.THEME_MODES)[mode])
+
+    def _accent_set(self, key):
+        self.m.SETTINGS.setdefault("display", {})["accent"] = key
+        pth_settings.save(self.m.SETTINGS)
+        self.app._recolor()
+        self.app_page.set_status("Kiemelés: " + dict((row[0], row[1]) for row in ACCENT_ROWS)[key])
 
     def _kb_set(self, name):
         try:

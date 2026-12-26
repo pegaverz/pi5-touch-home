@@ -8,12 +8,14 @@ közben elavult, előkerüléskor előbb egy kisebb kép jön, a teljes puhán �
 Egy `Backdrop` van, és több felület (`Paper`) mutathatja: a Kezdőlap, az Összes app és a felbontás kérdése; az utóbbi
 kettő az áttetsző felület színével fedve (`soft`).
 """
+import functools
 import threading
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, GLib, Graphene, Gtk  # noqa: E402
 
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
@@ -28,6 +30,14 @@ except ImportError:                     # pragma: no cover
     SCENE = None
 
 FADE_S, SHARPEN_S = 0.8, 0.35           # az új ég, illetve a teljes felbontású kép beúszása
+
+
+@functools.cache
+def _gray():
+    """Színtelenítő mátrix és eltolás (a sorok a be-, az oszlopok a kimenő színek)."""
+    row = [[v] * 3 + [0.0] for v in (0.2126, 0.7152, 0.0722)]
+    return (Graphene.Matrix().init_from_float([v for r in (*row, [0.0, 0.0, 0.0, 1.0]) for v in r]),
+            Graphene.Vec4().init(0.0, 0.0, 0.0, 0.0))
 
 
 class Paper(Gtk.Widget):
@@ -219,6 +229,10 @@ class Backdrop:
         texture = (self.soft_texture if soft else None) or self.texture or self._plain()
         if self._old is not None and not soft:
             faded(snap, self._old, texture, place, self._share if self._fade_t0 is not None else 0.0)
+        elif soft:
+            snap.push_color_matrix(*_gray())       # hogy a háttér színe ne üssön át a semleges felületen
+            snap.append_texture(texture, place)
+            snap.pop()
         else:
             snap.append_texture(texture, place)
         if soft:

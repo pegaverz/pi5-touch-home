@@ -342,8 +342,8 @@ class Range(unittest.TestCase):
             def __getattr__(self, _name):
                 return lambda *_a: None
         ns = _helpers.load_defs("home_temps.py", ["Thermo", "Pin", "GLIDE_S", "SCALE_S", "COLUMNS", "GAP_ALPHA", "RISE", "_dp"], {
-            "Gtk": mock.MagicMock(Widget=Widget), "Texts": mock.MagicMock(), "temps": T,
-            "pth_ds": SimpleNamespace(dp=int, note_h_drag=lambda: None), "pth_design": SimpleNamespace(
+            "Gtk": mock.MagicMock(Widget=Widget), "temps": T,
+            "pth_ds": SimpleNamespace(dp=int, note_h_drag=lambda: None, Texts=mock.MagicMock()), "pth_design": SimpleNamespace(
                 SIZE={"ht_left": 78, "ht_bar": 72, "ht_play": 52, "ht_pin_h": 58, "ht_gap": 66, "hp_h": 584})})
 
         class Page(ns["Thermo"]):

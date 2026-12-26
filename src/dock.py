@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – az appsor rajza: az ikonok a dombon állnak, a futó app alatt meleg fény dereng, a nevek árnyéka
-bármilyen háttéren olvashatóvá teszi őket. Minden fény és árnyék egyszer elkészített kép. A méretek: dock_layout.py.
+"""Pi5 Touch Home – az appsor rajza: az ikonok a dombon állnak, a futó app alatt fehér vonal van, a nevek árnyéka
+bármilyen háttéren olvashatóvá teszi őket. Minden jel és árnyék egyszer elkészített kép. A méretek: dock_layout.py.
 """
 import cairo
 import gi
@@ -11,11 +11,12 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Graphene, Gtk, PangoCairo  # noqa: E402
 
+import design as pth_design  # noqa: E402
 import dock_layout as pth_layout  # noqa: E402
+import ds as pth_ds  # noqa: E402
 
-GLOW_S = 0.3                            # a fény kigyulladása és kialvása
-GLOW = (150 / 72, 44 / 72, 15 / 72)     # a fényfolt szélessége, magassága, és hogy mennyire nyúlik az ikon alá
-GLOW_STOPS = ((0.0, (1.0, 0.812, 0.529), 0.85), (0.45, (1.0, 0.718, 0.353), 0.35), (1.0, (1.0, 0.718, 0.353), 0.0))
+MARK_S = 0.3                            # a futó app jelének megjelenése és eltűnése
+MARK = (22, 4, 4)                       # a vonal szélessége, magassága, és a hely az ikon és a vonal közt (dp)
 _made = {}                              # (rajz, méret) → (textúra, a helye az ikon bal fölső sarkához képest)
 
 
@@ -33,22 +34,21 @@ def _black(alpha):
     return _texture(w, h, Image.merge("RGBA", (*[Image.new("L", (w, h))] * 3, alpha)).tobytes(), w * 4)
 
 
-def glow(icon):
-    """A lapos fényfolt egy `icon` képpontos ikon alatt."""
-    if ("glow", icon) not in _made:
-        w, h = round(icon * GLOW[0]), round(icon * GLOW[1])
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
-        cr = cairo.Context(surf)
-        cr.scale(w / 2, h / 2)
-        light = cairo.RadialGradient(1, 1, 0, 1, 1, 1)
-        for at, color, alpha in GLOW_STOPS:
-            light.add_color_stop_rgba(at, *color, alpha)
-        cr.set_source(light)
-        cr.paint()
-        surf.flush()
-        _made["glow", icon] = (_texture(w, h, bytes(surf.get_data()), surf.get_stride()),
-                               _rect((icon - w) / 2, icon * (1 - GLOW[2]), w, h))
-    return _made["glow", icon]
+def mark(icon):
+    """A futó app jele egy `icon` képpontos ikon alatt: fehér vonal, világos képen is látható, halk árnyékkal."""
+    if ("mark", icon) not in _made:
+        k = pth_design.dp_factor(pth_ds.current_ui_scale())
+        w, h, gap = (max(1, round(v * k)) for v in MARK)
+        edge, fine = round(6 * k), 4                    # a lekerekítés négyszeres méretben rajzolva lesz sima
+        size = w + 2 * edge, h + 2 * edge
+        line = Image.new("L", [v * fine for v in size])
+        ImageDraw.Draw(line).rounded_rectangle([v * fine for v in (edge, edge, edge + w, edge + h)], h * fine / 2, fill=255)
+        line = line.resize(size, Image.Resampling.LANCZOS)
+        shade = ImageChops.offset(line, 0, max(1, round(k))).filter(ImageFilter.GaussianBlur(2 * k)).point(lambda v: v * 0.7)
+        alpha = ImageChops.screen(line, shade)          # fekete árnyék, rajta a fehér vonal; a szín már az átlátszósággal szorozva
+        _made["mark", icon] = (_texture(*size, Image.merge("RGBA", (line, line, line, alpha)).tobytes(), size[0] * 4),
+                               _rect((icon - w) / 2 - edge, icon + gap - edge, *size))
+    return _made["mark", icon]
 
 
 def shadow(icon):
@@ -66,13 +66,13 @@ def shadow(icon):
 
 
 class Stand(Gtk.Box):
-    """Egy ikon a dombon: alatta az árnyéka, és ha fut az app, a fénye. `changed()`: mozgás nélkül lett más a képe."""
+    """Egy ikon a dombon: alatta az árnyéka, és ha fut az app, a jele. `changed()`: mozgás nélkül lett más a képe."""
 
     def __init__(self, icon, badge, changed=lambda: None):
         super().__init__(halign=Gtk.Align.CENTER, width_request=icon, height_request=icon)
         self.icon, self.changed = icon, changed
         self.dim = False                    # halvány (nem telepített): az ikon átlátszik, az árnyéka folt lenne
-        self._lit, self._goal, self._last, self._tick = 0.0, 0.0, None, 0
+        self._share, self._goal, self._last, self._tick = 0.0, 0.0, None, 0
         self.badge = badge
         self.append(badge)
 
@@ -81,8 +81,8 @@ class Stand(Gtk.Box):
         self.badge = badge
         self.append(badge)
 
-    def light(self, on, animate=True):
-        """Kigyullad vagy kialszik a fény. Takarásban és kikapcsolt animációval rögtön."""
+    def mark(self, on, animate=True):
+        """Megjelenik vagy eltűnik a futó app jele. Takarásban és kikapcsolt animációval rögtön."""
         goal = 1.0 if on else 0.0
         if goal == self._goal:
             return
@@ -92,23 +92,23 @@ class Stand(Gtk.Box):
             if not self._tick:
                 self._tick = self.add_tick_callback(self._on_tick)
             return
-        self._lit = goal
+        self._share = goal
         self.queue_draw()
         self.changed()
 
     def _on_tick(self, _widget, clock):
         now = clock.get_frame_time() / 1e6
-        step, self._last = (now - self._last) / GLOW_S if self._last is not None else 0.0, now
-        self._lit = min(self._goal, self._lit + step) if self._goal > self._lit else max(self._goal, self._lit - step)
+        step, self._last = (now - self._last) / MARK_S if self._last is not None else 0.0, now
+        self._share = min(self._goal, self._share + step) if self._goal > self._share else max(self._goal, self._share - step)
         self.queue_draw()
-        if self._lit != self._goal:
+        if self._share != self._goal:
             return True
         self._tick = 0
         return False
 
     def do_snapshot(self, snap):
-        t = self._lit * self._lit * (3 - 2 * self._lit)
-        for share, made in ((0.0 if self.dim else 1.0 - 0.6 * t, shadow), (t, glow)):      # ahol fény van, ott halvány az árnyék
+        t = self._share * self._share * (3 - 2 * self._share)
+        for share, made in ((0.0 if self.dim else 1.0, shadow), (t, mark)):
             if share > 0:
                 snap.push_opacity(share)
                 snap.append_texture(*made(self.icon))

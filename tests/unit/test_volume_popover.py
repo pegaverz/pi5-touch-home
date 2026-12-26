@@ -168,17 +168,11 @@ class TestVolumePopoverDesignTokens(unittest.TestCase):
             ".ds.ds-light.ds-vol-backdrop",
             ".ds.ds-dark.ds-vol-backdrop",
             ".ds-vol-wrap",
-            ".ds-vol-card",
-            ".ds-vol-title",
-            ".ds-vol-out",
-            ".ds-vol-pct",
-            ".ds-vol-level",
-            ".ds-vol-mute",
-            ".ds.ds-light .ds-vol-mute.is-muted",
-            ".ds.ds-dark .ds-vol-mute.is-muted",
+            ".ds.ds-light .ds-slider",
+            ".ds.ds-dark .ds-slider",
         ):
             self.assertIn(selector, css)
-        for key in ("vol_panel_w", "vol_level", "vol_seg", "vol_seg_cur"):
+        for key in ("vol_panel_w", "slider_h"):
             self.assertIn(key, design.SIZE)
         self.assertIn("popover", design.MOTION)
 

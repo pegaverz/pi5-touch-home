@@ -8,7 +8,9 @@ Mértékegység: dp = képpont 1280×720-as kijelzőn, Normál méretnél. A lau
 UI_SCALE-je FullHD-hoz viszonyít (1280-nál 0,667), ezért a CSS-ben és a kódban
 dp × UI_SCALE × 1,5 lesz a valódi képpont – így FullHD-n is ugyanakkora a fizikai méret.
 """
+import base64
 import datetime
+import functools
 import math
 import os
 import re
@@ -53,7 +55,6 @@ SIZE = {
     "rail_item": 56,
     "rail_head": 54,
     "rail_inset": 10,     # a kategóriasor beljebb ül a sáv szélétől (a kiemelés körül levegő)
-    "rail_bar": 4,        # a kiválasztott kategória jelzőcsíkja
     "icon": 24,           # kategóriaikon (24-es rácson rajzolva, 720p-n 1:1)
     "sheet_pad_x": 36,
     "sheet_pad_top": 18,
@@ -61,10 +62,8 @@ SIZE = {
     "text_chars": 88,     # hosszú magyarázó szöveg legnagyobb sorhossza (karakter)
     "switch_w": 52,
     "switch_h": 30,
-    "seg": 14,            # főzőlap-csúszka szegmense
-    "seg_cur": 30,        # az aktuális fokozat szegmense
-    "seg_gap": 3,
-    "level": 44,          # a csúszka érintési sávja
+    "seg_gap": 3,         # haladásjelző szeletei közti rés
+    "level": 44,          # a haladásjelző sávja
     "plate_gap": 1,       # sorok közti rés (a lap színe látszik át)
     "home_bar_pad_x": 24,
     "home_pad_x": 36,
@@ -74,11 +73,12 @@ SIZE = {
     "apps_icon": 60,          # Összes app sűrű rács ikonkerete (≥ 56 dp érinthető)
     "modal_w": 460,           # egységes üveg párbeszédpanel szélessége
     "modal_btn": 48,          # érintőbarát, kompakt dialógusgomb magassága
-    "vol_panel_w": 340,       # kezdőlapi hangerő gyorspanel szélessége
-    "vol_level": 48,          # gyorspanel hangerő-csúszka érintési magassága
-    "vol_seg": 18,            # gyorspanel csúszka szegmensmagasság
-    "vol_seg_cur": 36,        # gyorspanel aktív csúszka-szegmens magassága
-    "qs_panel_w": 568,        # Gyorsbeállítások központ szélessége (tabletes 2+3 rács)
+    "slider_h": 66,           # a felület csúszkája (ds.Slider)
+    "swatch": 48,             # egy kiemelőszín mintája a Megjelenés lapon
+    "vol_panel_w": 400,       # kezdőlapi hangerő gyorspanel szélessége
+    "qs_panel_w": 568,        # Gyorsbeállítások központ szélessége
+    "qs_gap": 10,             # a Gyorsbeállítások elemei közti rés
+    "qs_art": 52,             # a zene borítója
     "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
     "wb_height": 56,          # alsó navigációs sáv (waybar) magassága (csak ikonok)
     "wb_btn_h": 52,           # alsó sáv gomb vizuális magassága (68×52 dp)
@@ -130,6 +130,7 @@ RADIUS = {
     "control": 8,         # amit ujjal nyomsz: gomb, kapcsoló, választó
     "inner": 6,           # elem az elemen belül: választó opció, kapcsoló gombja
     "seg": 2,
+    "slider": 20,         # csúszka
     "round": 999,         # rádiógomb, pötty, jelzőcsík
 }
 EASING = {
@@ -190,17 +191,13 @@ NAV_ALIGNS = (("left", "Bal"), ("center", "Közép"), ("right", "Jobb"))
 DEFAULT_NAV_ALIGN = "left"
 
 # A felület színei: minden rész (launcher, alsó sáv, ablakfejléc, Android-fejléc, osztó, billentyűzet, indítókép, felugró
-# panelek) ezekből él. A táblázat és az indoklás: docs/DESIGN.md, 3. fejezet.
-_BASE = {
-    # sheet: lap, ablak, bal sáv; plate: csempe, sorlemez; sel: kiválasztott sor; bar: alsó sáv, ablakfejléc;
-    # on: ami aktív vagy be van kapcsolva (on_fg, on_dim: a szöveg rajta); mark: vékony jel, aktív ikon
-    "light": {"fg": "#0a1a2c", "dim": "#39506a", "sheet": "#dbe8f3", "plate": "#c3d7e8", "sel": "#f8fcff", "bar": "#cfe0ee",
-              "on": "#ffd488", "on_fg": "#241302", "on_dim": "#5c4315", "mark": "#8a5a00"},
-    "dark": {"fg": "#f1f4fb", "dim": "#a9b4cc", "sheet": "#0c1326", "plate": "#18223c", "sel": "#222e4d", "bar": "#070b18",
-             "on": "#ffd596", "on_fg": "#241302", "on_dim": "#5a3508", "mark": "#ffd596"},
+# panelek) ezekből él. A táblázat és az indoklás: docs/DESIGN.md, 3. fejezet. A választható kiemelés: theme.ACCENTS.
+BASE = {
+    # sheet: lap, ablak, bal sáv; plate: csempe, sorlemez; bar: alsó sáv, ablakfejléc
+    "light": {"fg": "#111416", "dim": "#575e65", "sheet": "#d3d7da", "plate": "#f4f5f6", "bar": "#f4f5f6"},
+    "dark": {"fg": "#f2f4f5", "dim": "#a0a6ac", "sheet": "#0c0d0e", "plate": "#1d2022", "bar": "#131516"},
 }
-GLASS = {"light": ("#dfebf5", 0.92), "dark": ("#0b1224", 0.88)}     # áttetsző felület a háttéren
-RIM = {"light": 0.69, "dark": 0.11}                                 # a vékony felső perem fehérjének ereje
+GLASS = {"light": ("#f4f5f6", 0.94), "dark": ("#131516", 0.90)}     # áttetsző felület a háttéren
 
 # Hiányzó webapp-ikonok névből képzett hátterei (fehér földgömb >= 4.5:1)
 WEBAPP_FALLBACK_COLORS = (
@@ -256,38 +253,70 @@ def rgba(color, alpha):
     return "rgba({}, {}, {}, {:g})".format(*(int(color[i:i + 2], 16) for i in (1, 3, 5)), alpha)
 
 
-def palette(name):
-    """A light / dark téma színei. Világosban a meleg fény a halványkék lapon önmagában kevés: ott a bekapcsolt elem
-    színe felülről lefelé mélyül (`lit`), és kis árnyék emeli ki (`lit_shade`); körvonala egyik témában sincs."""
-    b = _BASE[name]
+def accent_mode(cfg):
+    """A beállított kiemelőszín kulcsa; régi vagy ismeretlen értékre az alap."""
+    key = ((cfg or {}).get("display") or {}).get("accent")
+    return key if key in pth_theme.ACCENT_KEYS else pth_theme.DEFAULT_ACCENT
+
+
+_accent = None          # a folyamat mostani kiemelőszíne; None: még senki nem kérdezte
+
+
+def accent():
+    """A kiemelőszín, amellyel a `palette()` most dolgozik. Első híváskor a mentett beállításból."""
+    if _accent is None:
+        import settings
+        use_accent(settings.load())
+    return _accent
+
+
+def use_accent(cfg):
+    """A `cfg` szerinti kiemelőszín innentől az egész folyamatban. Igaz, ha más lett."""
+    global _accent
+    demo = os.environ.get("PTH_DEMO_ACCENT")
+    old, _accent = _accent, demo if demo in pth_theme.ACCENT_KEYS else accent_mode(cfg)
+    return old != _accent
+
+
+def accent_colors(key, name):
+    """Egy kiemelőszín (kitöltés, szöveg rajta) párja a light / dark témában."""
+    return next(row for row in pth_theme.ACCENTS if row[0] == key)[2 if name == "light" else 3]
+
+
+def palette(name, accent_key=None):
+    """A light / dark téma színei a mostani (vagy a megadott) kiemeléssel. Közös szótár: ne írj bele."""
+    return _palette(name, accent_key or accent())
+
+
+@functools.lru_cache(maxsize=None)
+def _palette(name, accent_key):
+    b = BASE[name]
     light = name == "light"
     mix = pth_theme.mix
     fg, sheet, plate, bar = b["fg"], b["sheet"], b["plate"], b["bar"]
-    ink = "#0a1a2c" if light else "#ffffff"           # a felületre tett halvány foltok és vonalak alapja
-    scrim = rgba("#e6f0f8" if light else "#070b18", 0.96)
+    ink = "#000000" if light else "#ffffff"           # a felületre tett halvány foltok és vonalak alapja
+    on, on_fg = accent_colors(accent_key, name)
+    away = "#000000" if contrast(on_fg, "#000000") > 10 else "#ffffff"      # lenyomva a szövegétől távolodik, ha az látszik
+    scrim = rgba(sheet, 0.96)
     return {
         **b,
-        "lit": f"linear-gradient(to bottom, #fff1d2, {b['on']})" if light else b["on"],
-        "lit_shade": rgba("#6b4a10", 0.30) if light else None,
-        "on_edge": rgba("#c98a2e", 0.45) if light else b["on"],      # ahol árnyék nem lehet: legfeljebb 1 dp-s perem
-        # A bekapcsolt csempe (home_light.py): fentről eső fény, a lámpa fényerejével a gyengétől a teljesig
-        "lit_top": "#fff4d9", "lit_low": "#da9648", "lit_full": "#ffda9c", "lit_dim": "#4a2b06",
-        "halo_kind": "tile_day" if light else "tile", "halo": "#6b4a10" if light else "#ffc36c",
-        "pick": f"linear-gradient(to bottom, #fff1d2, {b['on']})" if light else b["sel"],     # választott képkártya
-        "pick_edge": "transparent" if light else b["mark"],
-        "pick_fg": b["on_fg"] if light else b["mark"],
-        "on_press": mix(b["on"], b["on_fg"], 0.12),
+        # Ami aktív, kiválasztott vagy be van kapcsolva; on_dim: a halványabb szöveg rajta, amennyire olvasható marad
+        "on": on, "on_fg": on_fg,
+        "on_dim": next(c for c in (mix(on_fg, on, k / 100) for k in range(28, -1, -4)) if contrast(c, on) >= 4.5),
+        "on_press": next(c for c in (mix(on, away, 0.16), mix(on, on_fg, 0.14)) if contrast(c, on) >= 1.15),
+        "on_mute": mix(plate, on, 0.34),              # némított csúszka kitöltése: a csempétől és a laptól is elüt
+        # A bekapcsolt eszköz csempéje (home_light.py): a lámpa fényerejével a gyengétől a teljesig, a szöveg rajta
+        "lit_top": "#fff4d9", "lit_low": "#da9648", "lit_full": "#ffda9c", "lit_fg": "#241302", "lit_dim": "#4a2b06",
         "rail_press": mix(sheet, fg, 0.10),
         "rail_icon": mix(fg, sheet, 0.22),
-        "sel_press": mix(b["sel"], fg, 0.08),
         "plate_press": mix(plate, fg, 0.10),
         "fill": mix(plate, fg, 0.08),
         "fill_press": mix(plate, fg, 0.16),
         "seg_off": mix(plate, fg, 0.15),
         "track_off": mix(plate, fg, 0.24),
         "knob": "#ffffff" if light else fg,
-        "danger": "#b3392b" if light else "#a83a2f",
-        "danger_fg": "#f5f8fb",
+        "danger": "#c0341a" if light else "#cc3a2a",
+        "danger_fg": "#ffffff",
         "coil": pth_theme.COIL,
         "coil_text": "#7a1f00" if light else "#ff7038",
         "warn": pth_theme.WARN,
@@ -296,24 +325,21 @@ def palette(name):
         "dot_linux": pth_theme.DOT_LINUX,
         "glass": rgba(*GLASS[name]),
         "glass_press": rgba(mix(GLASS[name][0], fg, 0.14), GLASS[name][1]),
-        "rim": rgba("#ffffff", RIM[name]),
         "tint": rgba(ink, 0.08),
         "tint_press": rgba(ink, 0.16),
         "line": rgba(ink, 0.14 if light else 0.12),
-        "scrim_modal": rgba("#03050c", 0.50 if light else 0.72),
+        "scrim_modal": rgba("#000000", 0.40 if light else 0.60),
         "switcher_scrim": scrim,
-        "switcher_top_scrim": f"linear-gradient(to bottom, {scrim} 0%, {scrim} 72%, {scrim.replace('0.96)', '0)')} 100%)",
-        "switcher_active_glow": f"0 0 0 1px {b['mark']}, 0 16px 38px {rgba('#03050c', 0.24 if light else 0.54)}",
         "sky_fg": "#ffffff",
         "sky_dim": "rgba(255, 255, 255, 0.78)",
         "all_apps": "#33477a",
-        "hp_level": "#6d8093" if light else "#7d8fa0",
+        "hp_level": "#73787d" if light else "#868c92",
         "wb_press": mix(bar, fg, 0.10),
         "wb_live": mix(fg, bar, 0.26),
         "wb_close_bg": mix(bar, fg, 0.07),
         "wb_close_fg": mix(fg, bar, 0.15),
         "wb_close_press": mix(bar, fg, 0.14),
-        # Ablakfejléc: ugyanaz az anyag, mint az alsó sáv; félképernyőn a fókuszos ablakot a meleg keret és a teljes
+        # Ablakfejléc: ugyanaz az anyag, mint az alsó sáv; félképernyőn a fókuszos ablakot a kiemelés kerete és a teljes
         # erejű szöveg mutatja
         "wm_border": mix(bar, fg, 0.14),
         "wm_menu_line": mix(plate, fg, 0.14),
@@ -448,29 +474,22 @@ def bar_close_on(cfg):
     return ((cfg or {}).get("display") or {}).get("bar_close") is True
 
 
-# ---------------------------------------------------------------- főzőlap-csúszka
-def level_count(lo, hi, step):
-    """Hány fokozat (szegmens) van lo..hi között step lépéssel (mindkét vég benne)."""
-    return int(round((hi - lo) / step)) + 1
-
-
-def level_snap(value, lo, hi, step):
-    v = lo + round((float(value) - lo) / step) * step
+# ---------------------------------------------------------------- csúszka
+def slider_snap(value, lo, hi, step):
+    v = lo + math.floor((float(value) - lo) / step + 0.5) * step
     return max(lo, min(hi, v))
 
 
-def level_lit(value, lo, hi, step):
-    """Hány szegmens világít az adott értéknél (a legkisebb értéknél is egy)."""
-    return int(round((level_snap(value, lo, hi, step) - lo) / step)) + 1
+def slider_share(value, lo, hi):
+    """A kitöltött rész aránya (0–1)."""
+    return max(0.0, min(1.0, (float(value) - lo) / (hi - lo)))
 
 
-def level_value_at(x, width, lo, hi, step):
-    """Érintési x (0..width) → érték: a szegmens, amelyikre az ujj esik."""
-    n = level_count(lo, hi, step)
+def slider_value_at(x, width, lo, hi, step):
+    """Az ujj helye (0..width) → a hozzá legközelebbi fokozat."""
     if width <= 0:
         return lo
-    i = int(max(0.0, min(n - 1, (float(x) / width) * n)))
-    return level_snap(lo + i * step, lo, hi, step)
+    return slider_snap(lo + (hi - lo) * slider_share(x, 0, width), lo, hi, step)
 
 
 # ---------------------------------------------------------------- CSS
@@ -485,9 +504,8 @@ STATIC = """
 .ds .ds-rail-head { min-height: 54px; padding: 0 20px 0 32px; }
 .ds .ds-rail-title { font-size: 24px; font-weight: 700; font-stretch: condensed; }
 .ds .ds-rail-list { padding: 0 10px 8px 10px; }
-.ds .ds-rail-item { min-height: 56px; padding: 0 14px 0 6px; margin-bottom: 2px;
+.ds .ds-rail-item { min-height: 56px; padding: 0 14px 0 22px; margin-bottom: 2px;
                     border-radius: 10px; }
-.ds .ds-rail-bar { min-width: 4px; margin: 12px 0; border-radius: 999px; }
 .ds .ds-rail-name { font-size: 18px; font-weight: 500; }
 .ds .ds-rail-item.is-open .ds-rail-name { font-weight: 700; }
 .ds .ds-rail-sum { font-size: 15px; }
@@ -532,6 +550,9 @@ STATIC = """
 .ds .ds-display-big, .ds.ds-clean .ds-value-big { font-size: 96px; font-weight: 700;
     font-stretch: condensed; font-feature-settings: "tnum"; }
 .ds .ds-cell { padding: 12px 20px 16px 20px; }
+.ds .ds-cell.is-slider { padding: 14px; }
+.ds .ds-swatch { padding: 6px 4px 8px 4px; border-radius: 14px; }
+.ds .ds-swatch-name { font-size: 15px; font-weight: 500; }
 
 .ds .ds-home-bar { padding: 8px 24px 0 24px; }
 .ds .ds-home-pill { min-height: 46px; min-width: 46px; padding: 0 15px; border-radius: 999px; }
@@ -569,7 +590,7 @@ STATIC = """
 .ds .ds-dock-dot { min-width: 6px; min-height: 6px; border-radius: 999px; background: transparent; }
 .ds .ds-icon-state { border-radius: 15px; background: transparent; }
 .ds .ds-icon-state.is-lg { border-radius: 14px; }
-.ds .ds-icon-state.is-launch { background: rgba(12, 18, 28, 0.44); }
+.ds .ds-icon-state.is-launch { background: rgba(0, 0, 0, 0.44); }
 .ds .ds-icon-state.is-err { background: rgba(168, 58, 47, 0.88); }
 .ds .ds-icon-spin { color: #ffffff; min-width: 22px; min-height: 22px; }
 @keyframes ds-icon-pulse {
@@ -598,7 +619,7 @@ window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
 
 .ds.ds-modal-backdrop { background: transparent; padding: 24px; }
 .ds .ds-modal-panel { min-width: 400px; padding: 22px 24px; border-radius: 18px;
-    border: 1px solid transparent; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+    border: 1px solid transparent; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.28); }
 .ds .ds-modal-title { font-size: 22px; font-weight: 700; }
 .ds .ds-modal-sub { font-size: 16px; }
 .ds .ds-modal-count { font-size: 64px; font-weight: 700; font-stretch: condensed;
@@ -619,7 +640,7 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 .ds .ds-switcher-ram-wrap { margin-left: 16px; }
 .ds .ds-switcher-panel { min-width: 500px; padding: 18px 20px; border-radius: 18px;
     border: 1px solid transparent;
-    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36); }
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.28); }
 .ds .ds-switcher-scroll { border-radius: 0; background: transparent; }
 .ds .ds-switcher-title { font-size: 18px; font-weight: 600; }
 .ds .ds-switcher-sub { font-size: 14px; }
@@ -660,48 +681,22 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 .ds .ds-card-body.is-tint-7 { background: #356847; }
 
 .ds.ds-vol-backdrop { background: transparent; }
-.ds .ds-vol-wrap { border-radius: 18px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28); }
-.ds .ds-vol-card { padding: 14px 16px; border-radius: 18px; }
-.ds .ds-vol-title { font-size: 18px; font-weight: 700; }
-.ds .ds-vol-out { font-size: 14px; font-weight: 400; }
-.ds .ds-vol-pct { font-size: 26px; font-weight: 700; font-stretch: condensed;
-                  font-feature-settings: "tnum"; }
-.ds .ds-vol-level { min-height: 48px; }
-.ds .ds-vol-level .ds-seg { min-height: 18px; border-radius: 3px; }
-.ds .ds-vol-level .ds-seg.is-cur { min-height: 36px; }
-.ds .ds-vol-mute { min-height: 44px; padding: 0 16px; border-radius: 10px; }
-.ds .ds-vol-mute label { font-size: 16px; font-weight: 600; }
+.ds .ds-vol-wrap { border-radius: 28px; padding: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); }
 
 window.ds-qs-win,
 window.ds-qs-win.ds.ds-light,
 window.ds-qs-win.ds.ds-dark { background: transparent; background-image: none; }
 window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
-.ds .ds-qs-panel { padding: 10px 18px 18px 18px; border-radius: 18px;
-    border: 1px solid transparent;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44), 0 3px 10px rgba(0, 0, 0, 0.24); }
-.ds .ds-qs-handle { min-width: 40px; min-height: 4px; border-radius: 999px; margin-bottom: 2px; }
-.ds .ds-qs-title { font-size: 18px; font-weight: 700; }
-.ds .ds-qs-hint { font-size: 13px; }
-.ds .ds-qs-card { border-radius: 12px; border: 1px solid transparent; padding: 12px 14px; }
-.ds .ds-qs-sep { min-height: 1px; margin: 8px 0; }
-.ds .ds-qs-lbl { font-size: 15px; font-weight: 600; }
-.ds .ds-qs-sub { font-size: 13px; }
-.ds .ds-qs-pct { font-size: 18px; font-weight: 700; font-stretch: condensed;
-                 font-feature-settings: "tnum"; }
-.ds .ds-qs-tile { min-height: 62px; padding: 10px 14px; border-radius: 12px;
-                  border: 1px solid transparent; }
-.ds .ds-qs-tile-title { font-size: 15px; font-weight: 600; }
-.ds .ds-qs-tile-sub { font-size: 13px; }
-.ds .ds-qs-media { min-height: 68px; border-radius: 12px; border: 1px solid transparent;
-                   padding: 10px 12px 10px 14px; }
-.ds .ds-qs-media-art { min-width: 44px; min-height: 44px; border-radius: 10px; }
-.ds .ds-qs-panel.is-compact { padding-top: 8px; padding-bottom: 12px; }
-.ds .ds-qs-panel.is-compact .ds-qs-title { font-size: 16px; }
-.ds .ds-qs-panel.is-compact .ds-qs-card { padding: 7px 14px; }
-.ds .ds-qs-panel.is-compact .ds-qs-sep { margin: 4px 0; }
-.ds .ds-qs-panel.is-compact .ds-qs-tile { min-height: 48px; padding: 3px 14px; }
-.ds .ds-qs-panel.is-compact .ds-qs-media { min-height: 48px; padding: 3px 12px 3px 14px; }
-.ds .ds-qs-mbtn { min-width: 48px; min-height: 48px; border-radius: 10px; padding: 0; }
+.ds .ds-qs-panel { padding: 8px 14px 14px 14px; border-radius: 28px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); }
+.ds .ds-qs-handle { min-width: 40px; min-height: 4px; border-radius: 999px; }
+.ds .ds-qs-tile { min-height: 76px; padding: 15px 18px 13px 18px; border-radius: 20px; }
+.ds .ds-qs-title { font-size: 17px; font-weight: 600; }
+.ds .ds-qs-sub { font-size: 15px; font-weight: 500; }
+.ds .ds-qs-media { min-height: 70px; border-radius: 20px; padding: 0 9px 0 20px; }
+.ds .ds-qs-media.has-art { padding-left: 9px; }
+.ds .ds-qs-art { border-radius: 14px; }
+.ds .ds-qs-mbtn { min-width: 52px; min-height: 52px; border-radius: 16px; padding: 0; }
+.ds .ds-qs-panel.is-compact .ds-qs-tile { min-height: 52px; padding: 8px 18px; }
 
 window.ds-hp-win,
 window.ds-hp-win.ds.ds-light,
@@ -817,7 +812,7 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds.ds-home .ds-dock-btn .ds-dock-frame { background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 62%); }
 .ds .ds-icon-lip { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40); }
 .ds .ds-dock-btn:active .ds-icon-lip { background: rgba(255, 255, 255, 0.20); }
-.ds .ds-dock-btn:focus-visible .ds-icon-lip { box-shadow: 0 0 0 3px """ + _BASE["dark"]["mark"] + """; }
+.ds .ds-dock-btn:focus-visible .ds-icon-lip { box-shadow: 0 0 0 3px #ffffff; }
 .ds .ds-dock-btn.is-icon-72 .ds-dock-frame, .ds .ds-dock-btn.is-icon-72 .ds-icon-state,
 .ds .ds-dock-btn.is-icon-72 .ds-icon-lip { border-radius: 22px; }
 .ds .ds-dock-btn.is-icon-64 .ds-dock-frame, .ds .ds-dock-btn.is-icon-64 .ds-icon-state,
@@ -834,9 +829,9 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds.ds-home .ds-wg-failed { font-size: 17px; font-weight: 500; color: rgba(255, 255, 255, 0.72); padding: 0 12px; }
 .ds.ds-home .ds-wg-hint { font-size: 22px; font-weight: 500; color: rgba(255, 255, 255, 0.85);
                           text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7); padding: 0 24px; }
-.ds.ds-home .ds-wg-x { min-width: 0; min-height: 0; padding: 0; border-radius: 999px; background: rgba(6, 11, 22, 0.34); }
-.ds.ds-home .ds-wg-x:active { background: rgba(6, 11, 22, 0.6); }
-.ds .ds-wg-dim { background: rgba(6, 11, 22, 0.5); }
+.ds.ds-home .ds-wg-x { min-width: 0; min-height: 0; padding: 0; border-radius: 999px; background: rgba(0, 0, 0, 0.34); }
+.ds.ds-home .ds-wg-x:active { background: rgba(0, 0, 0, 0.6); }
+.ds .ds-wg-dim { background: rgba(0, 0, 0, 0.5); }
 .ds .ds-wg-ghost { border: 3px dashed #ffffff; border-radius: 30px; }
 .ds .ds-wg-note { font-size: 19px; font-weight: 600; border-radius: 10px; padding: 10px 20px; }
 .ds .ds-wg-tray { padding: 0 24px; }
@@ -898,11 +893,10 @@ COLORS = """
 {T} .ds-rail .ds-rail-sum, {T} .ds-rail .ds-rail-foot label {{ color: {dim}; }}
 {T} .ds-rail-item, {T} .ds-rail-foot {{ background: transparent; }}
 {T} .ds-rail-item:active, {T} .ds-rail-foot:active {{ background: {rail_press}; }}
-{T} .ds-rail-item.is-open {{ background: {sel}; }}
-{T} .ds-rail-item.is-open:active {{ background: {sel_press}; }}
-{T} .ds-rail-item.is-open .ds-rail-sum {{ color: {dim}; }}
-{T} .ds-rail-bar {{ background: transparent; }}
-{T} .ds-rail-item.is-open .ds-rail-bar {{ background: {mark}; }}
+{T} .ds-rail-item.is-open {{ background: {on}; }}
+{T} .ds-rail-item.is-open .ds-rail-name {{ color: {on_fg}; }}
+{T} .ds-rail-item.is-open:active {{ background: {on_press}; }}
+{T} .ds-rail-item.is-open .ds-rail-sum {{ color: {on_dim}; }}
 {T} .ds-sheet, {T} .ds-page {{ background: {sheet}; }}
 {T} .ds-dim, {T} .ds-row-sub, {T} .ds-status, {T} .ds-note, {T} .ds-section,
 {T} .ds-chev {{ color: {dim}; }}
@@ -913,52 +907,55 @@ COLORS = """
 {T} .ds-foot {{ background: {plate}; border-top-color: {seg_off}; }}
 {T} .ds-btn {{ background: {fill}; color: {fg}; }}
 {T} .ds-btn:active {{ background: {fill_press}; }}
-{T} .ds-btn.is-primary {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
+{T} .ds-btn.is-primary {{ background: {on}; color: {on_fg}; }}
 {T} .ds-btn.is-primary label {{ color: {on_fg}; }}
 {T} .ds-btn.is-primary:active {{ background: {on_press}; }}
-{T} .ds-btn.is-danger {{ background: {danger}; color: {danger_fg}; }}
+{T} .ds-btn.is-danger {{ background-color: {danger}; color: {danger_fg}; background-image: {danger_icon};
+    background-repeat: no-repeat; background-position: {danger_px}px center; padding-left: {danger_text}px; }}
 {T} .ds-btn.is-danger label {{ color: {danger_fg}; }}
 {T} .ds-seg {{ background: {seg_off}; }}
 {T} .ds-seg.is-on {{ background: {on}; }}
 {T} switch.ds-switch {{ background: {track_off}; }}
-{T} switch.ds-switch:checked {{ background: {lit}; box-shadow: {lit_shadow}; }}
+{T} switch.ds-switch:checked {{ background: {on}; }}
 {T} switch.ds-switch slider {{ background: {knob}; }}
 {T} switch.ds-switch:checked slider {{ background: {on_fg}; }}
 {T} .ds-choice {{ background: {fill}; }}
 {T} .ds-choice-opt {{ background: transparent; }}
 {T} .ds-choice-opt:active {{ background: {fill_press}; }}
-{T} .ds-choice-opt.is-sel, {T} .ds-choice-opt.is-sel:active {{ background: {lit}; box-shadow: {lit_shadow}; }}
+{T} .ds-choice-opt.is-sel, {T} .ds-choice-opt.is-sel:active {{ background: {on}; }}
 {T} .ds-choice-opt.is-sel label {{ color: {on_fg}; }}
 {T} .ds-radio {{ background: {plate}; border: 2px solid {track_off}; }}
-{T} .ds-radio.is-sel {{ border-color: {mark}; }}
-{T} .ds-radio.is-sel .ds-radio-in {{ background: {mark}; }}
+{T} .ds-radio.is-sel {{ border-color: {on}; }}
+{T} .ds-radio.is-sel .ds-radio-in {{ background: {on}; }}
 {T} .ds-dot-linux {{ background: {dot_linux}; }}
-{T} .ds-dot-app {{ background: {mark}; }}
+{T} .ds-dot-app {{ background: {on}; }}
+{T} .ds-rail-item.is-open .ds-dot-app {{ background: {on_fg}; }}
+{T} .ds-rail-item.is-open .ds-dot-linux {{ box-shadow: 0 0 0 2px {on_fg}; }}
 {T} .ds-dot-warn {{ background: {warn}; box-shadow: 0 0 0 2px {sheet}; }}
 {T} button:disabled, {T} button:disabled label {{ opacity: 0.4; }}
-{T} .ds-spinner {{ color: {mark}; }}
+{T} .ds-slider:disabled {{ opacity: 0.45; }}
+{T} .ds-spinner {{ color: {on}; }}
 {T} .ds-meter-seg {{ background: {seg_off}; }}
-{T} .ds-meter-seg.is-on {{ background: {mark}; }}
+{T} .ds-meter-seg.is-on {{ background: {on}; }}
 {T} entry.ds-entry, {T} passwordentry.ds-entry {{ background: {fill}; color: {fg};
     border-color: {track_off}; caret-color: {fg}; }}
 {T} entry.ds-entry:focus-within, {T} passwordentry.ds-entry:focus-within {{
-    border-color: {mark}; }}
+    border-color: {on}; }}
 {T} entry.ds-entry text, {T} passwordentry.ds-entry text {{ color: {fg}; }}
 {T} entry.ds-entry image, {T} passwordentry.ds-entry image {{ color: {dim}; }}
 
 {T}.ds-home {{ background: {sheet}; color: {sky_fg}; }}
 {T}.ds-home .ds-sky-dim {{ color: {sky_dim}; }}
 {T}.ds-home .ds-home-pill, {T}.ds-home .ds-home-pill:hover, {T}.ds-home .ds-home-pill:focus,
-{T}.ds-home .ds-home-pill:focus-visible {{ background: {glass}; color: {fg}; box-shadow: {rim_top}; }}
+{T}.ds-home .ds-home-pill:focus-visible {{ background: {glass}; color: {fg}; }}
 {T}.ds-home .ds-home-pill:active {{ background: {glass_press}; }}
 {T}.ds-home .ds-home-pill.is-warn, {T}.ds-home .ds-home-pill.is-warn:hover,
 {T}.ds-home .ds-home-pill.is-warn:focus, {T}.ds-home .ds-home-pill.is-warn:active {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T}.ds-home .ds-home-pill.is-warn label {{ color: {warn_fg}; }}
 {T}.ds-home .ds-home-pill.is-on, {T}.ds-home .ds-home-pill.is-on:hover,
-{T}.ds-home .ds-home-pill.is-on:focus, {T}.ds-home .ds-home-pill.is-on:active {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
+{T}.ds-home .ds-home-pill.is-on:focus, {T}.ds-home .ds-home-pill.is-on:active {{ background: {on}; color: {on_fg}; }}
 {T}.ds-home .ds-home-pill.is-on label {{ color: {on_fg}; }}
-{T} .ds-glass {{ background: {glass}; box-shadow: {rim_top}; color: {fg}; }}
-{T} .ds-vol-card {{ background: {sheet}; box-shadow: {rim_top}; color: {fg}; }}
+{T} .ds-glass {{ background: {glass}; color: {fg}; }}
 {T} .ds-glass .ds-dim {{ color: {dim}; }}
 {T} .ds-glass .ds-wx-sep {{ background: {line}; }}
 {T} .ds-home-tbtn, {T} .ds-home-tbtn:hover, {T} .ds-home-tbtn:focus,
@@ -968,96 +965,78 @@ COLORS = """
 {T} .ds-home-tact.is-danger label {{ color: {danger_fg}; }}
 {T} .ds-dock-frame.is-neutral {{ background: {plate}; }}
 {T} .ds-dock-frame.is-all {{ background: {all_apps}; }}
-{T}.ds-home .ds-wg-tray {{ background: {sheet}; box-shadow: {rim_top}; }}
+{T}.ds-home .ds-wg-tray {{ background: {sheet}; }}
 {T}.ds-home .ds-wg-tray .ds-row-sub {{ color: {dim}; }}
 {T}.ds-home .ds-wg-item:active {{ background: {plate_press}; }}
-{T}.ds-home .ds-wg-note {{ background: {sheet}; color: {fg}; box-shadow: {rim_top}; }}
+{T}.ds-home .ds-wg-note {{ background: {sheet}; color: {fg}; }}
 {T}.ds-apps {{ background: {sheet}; color: {fg}; }}
 {T}.ds-apps .ds-title, {T}.ds-apps .ds-apps-title, {T}.ds-apps .ds-apps-name {{ color: {fg}; }}
 {T}.ds-apps .ds-apps-status {{ color: {dim}; }}
 {T}.ds-modal-backdrop {{ background: {scrim_modal}; }}
 {T}.ds-vol-backdrop {{ background: transparent; }}
-{T} .ds-modal-panel {{ background: {sheet}; color: {fg}; border-color: {rim}; }}
+{T} .ds-modal-panel {{ background: {sheet}; color: {fg}; }}
 {T} .ds-modal-title {{ color: {fg}; }}
 {T} .ds-modal-sub, {T} .ds-modal-note {{ color: {dim}; }}
-{T} .ds-modal-count {{ color: {mark}; }}
+{T} .ds-modal-count {{ color: {fg}; }}
 {T} .ds-switcher-scrim {{ background: {switcher_scrim}; }}
-{T} .ds-switcher-topbar {{ background-image: {switcher_top_scrim}; }}
 {T} .ds-switcher-heading {{ color: {fg}; }}
-{T} .ds-switcher-count {{ background: {sel}; color: {mark}; }}
-{T} .ds-switcher-panel {{ background: {sheet}; color: {fg}; border-color: {rim}; }}
+{T} .ds-switcher-count {{ background: {on}; color: {on_fg}; }}
+{T} .ds-switcher-panel {{ background: {sheet}; color: {fg}; }}
 {T} .ds-switcher-scroll {{ background: transparent; }}
 {T} .ds-switcher-title {{ color: {fg}; }}
 {T} .ds-switcher-sub {{ color: {dim}; }}
-{T} .ds-switcher-hint {{ background: {sheet}; color: {fg}; border-color: {rim}; }}
-{T} .ds-switcher-empty {{ background: {sheet}; color: {fg}; border-color: {rim}; }}
+{T} .ds-switcher-hint {{ background: {sheet}; color: {fg}; }}
+{T} .ds-switcher-empty {{ background: {sheet}; color: {fg}; }}
 {T} .ds-switcher-close {{ background: {fill}; color: {fg}; }}
 {T} .ds-switcher-close:active {{ background: {fill_press}; }}
-{T} .ds-btn.is-secondary {{ background: {fill}; color: {fg}; border-color: {rim}; }}
+{T} .ds-btn.is-secondary {{ background: {fill}; color: {fg}; }}
 {T} .ds-btn.is-secondary:active {{ background: {fill_press}; }}
-{T} .ds-card {{ background: {sheet}; color: {fg}; border-color: {rim}; }}
-{T} .ds-card.is-active {{ border-color: {mark}; box-shadow: {switcher_active_glow}; }}
+{T} .ds-card {{ background: {sheet}; color: {fg}; }}
+{T} .ds-card.is-active {{ border-color: {on}; }}
 {T} .ds-card-title {{ color: {fg}; }}
 {T} .ds-card-sub, {T} .ds-ram {{ color: {dim}; }}
 {T} .ds-card-tag {{ background: {fill}; color: {dim}; }}
-{T} .ds-card.is-active .ds-card-tag {{ background: {sel}; color: {mark}; }}
-{T} .ds-card-dot {{ background: {mark}; }}
+{T} .ds-card.is-active .ds-card-tag {{ background: {on}; color: {on_fg}; }}
+{T} .ds-card-dot {{ background: {on}; }}
 {T} .ds-card-x {{ background: {fill}; color: {dim}; }}
 {T} .ds-card-x:active {{ background: {fill_press}; color: {fg}; }}
-{T} .ds-card-preview {{ border-color: {rim}; background: {sheet}; }}
+{T} .ds-card-preview {{ background: {sheet}; }}
 {T} .ds-pair-div {{ background: {bar}; }}
-{T} .ds-card-fallback {{ background: linear-gradient(145deg, {sheet}, {fill}); }}
+{T} .ds-card-fallback {{ background: {fill}; }}
 {T} .ds-card-body.is-ask {{ background: {sheet}; }}
 {T} progressbar.ds-ram-bar trough {{ background: {fill}; }}
-{T} progressbar.ds-ram-bar progress {{ background: {mark}; }}
-{T} .ds-vol-title, {T} .ds-vol-pct {{ color: {fg}; }}
-{T} .ds-vol-out {{ color: {dim}; }}
-{T} .ds-vol-level .ds-seg {{ background: {seg_off}; }}
-{T} .ds-vol-level .ds-seg.is-on {{ background: {on}; }}
-{T} .ds-vol-mute, {T} .ds-vol-mute:hover, {T} .ds-vol-mute:focus {{ background: {tint}; color: {fg}; }}
-{T} .ds-vol-mute:active {{ background: {tint_press}; }}
-{T} .ds-vol-mute.is-muted, {T} .ds-vol-mute.is-muted:hover,
-{T} .ds-vol-mute.is-muted:focus {{ background: {danger}; color: {danger_fg}; }}
-{T} .ds-vol-mute.is-muted label {{ color: {danger_fg}; }}
-{T} .ds-qs-panel {{ background: {sheet}; color: {fg}; border-color: {rim}; }}
+{T} progressbar.ds-ram-bar progress {{ background: {on}; }}
+{T} .ds-swatch {{ background: transparent; color: {fg}; }}
+{T} .ds-swatch:active {{ background: {plate_press}; }}
+{T} .ds-slider, {T} .ds-swatch-dot {{ color: {fg}; outline: 0 solid {on}; }}
+{T} .ds-vol-wrap, {T} .ds-qs-panel {{ background: {sheet}; color: {fg}; }}
 {T} .ds-qs-handle {{ background: {track_off}; }}
-{T} .ds-qs-title, {T} .ds-qs-lbl, {T} .ds-qs-pct {{ color: {fg}; }}
-{T} .ds-qs-hint, {T} .ds-qs-sub {{ color: {dim}; }}
-{T} .ds-qs-card, {T} .ds-qs-media {{ background: {plate}; border-color: {seg_off}; }}
-{T} .ds-qs-sep {{ background: {seg_off}; }}
-{T} .ds-qs-tile {{ background: {plate}; color: {fg}; border-color: {seg_off}; }}
+{T} .ds-qs-tile, {T} .ds-qs-media {{ background: {plate}; color: {fg}; }}
 {T} .ds-qs-tile:active {{ background: {plate_press}; }}
-{T} .ds-qs-tile-title {{ color: {fg}; }}
-{T} .ds-qs-tile-sub {{ color: {dim}; }}
-{T} .ds-qs-tile.is-on {{ background: {lit}; box-shadow: {lit_shadow}; border-color: {on}; color: {on_fg}; }}
+{T} .ds-qs-sub {{ color: {dim}; }}
+{T} .ds-qs-tile.is-on {{ background: {on}; color: {on_fg}; }}
 {T} .ds-qs-tile.is-on:active {{ background: {on_press}; }}
-{T} .ds-qs-tile.is-on .ds-qs-tile-title {{ color: {on_fg}; }}
-{T} .ds-qs-tile.is-on .ds-qs-tile-sub {{ color: {on_fg}; opacity: 0.88; }}
-{T} .ds-qs-tile.is-danger {{ background: {danger}; border-color: {danger}; color: {danger_fg}; }}
-{T} .ds-qs-tile.is-danger .ds-qs-tile-title {{ color: {danger_fg}; }}
-{T} .ds-qs-tile.is-danger .ds-qs-tile-sub {{ color: {danger_fg}; opacity: 0.88; }}
-{T} .ds-qs-media-art {{ background: {sel}; }}
-{T} .ds-qs-mbtn {{ background: {fill}; color: {fg}; }}
-{T} .ds-qs-mbtn:active {{ background: {fill_press}; }}
-{T} .ds-qs-mbtn.is-play {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
-{T} .ds-qs-mbtn.is-play:active {{ background: {on_press}; }}
+{T} .ds-qs-tile.is-on .ds-qs-title {{ color: {on_fg}; }}
+{T} .ds-qs-tile.is-on .ds-qs-sub {{ color: {on_dim}; }}
+{T} .ds-qs-mbtn {{ background: transparent; color: {fg}; }}
+{T} .ds-qs-mbtn:active {{ background: {plate_press}; }}
 {T} .ds-hp-panel {{ background: {sheet}; color: {fg}; }}
 {T} .ds-hp-rail {{ background: {sheet}; }}
 {T} .ds-hp-room, {T} .ds-hp-off, {T} .ds-hp-x, {T} .ds-hp-act {{ background: transparent; color: {fg}; }}
-{T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-act:active {{ background: {sel}; }}
-{T} .ds-hp-act.is-main {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
+{T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-act:active {{ background: {rail_press}; }}
+{T} .ds-hp-act.is-main {{ background: {on}; color: {on_fg}; }}
 {T} .ds-hp-act.is-main:active {{ background: {on_press}; }}
 {T} .ds-hp-act.is-main label {{ color: {on_fg}; }}
 {T} .ds-hp-off {{ background: {plate}; }}
 {T} .ds-hp-off:active {{ background: {plate_press}; }}
 {T} .ds-hp-room-sub {{ color: {dim}; }}
-{T} .ds-hp-room.is-open {{ background: {sel}; color: {fg}; }}
-{T} .ds-hp-room.is-open:active {{ background: {sel_press}; }}
-{T} .ds-hp-room.is-open .ds-hp-room-name {{ color: {fg}; }}
-{T} .ds-hp-room.is-open .ds-hp-room-sub {{ color: {dim}; }}
+{T} .ds-hp-room.is-open {{ background: {on}; color: {on_fg}; }}
+{T} .ds-hp-room.is-open:active {{ background: {on_press}; }}
+{T} .ds-hp-room.is-open .ds-hp-room-name {{ color: {on_fg}; }}
+{T} .ds-hp-room.is-open .ds-hp-room-sub {{ color: {on_dim}; }}
 {T} .ds-hp-tile {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-tile .ds-hp-state {{ color: {dim}; }}
-{T} .ds-hp-tile.is-on .ds-hp-name {{ color: {on_fg}; }}
+{T} .ds-hp-tile.is-on .ds-hp-name {{ color: {lit_fg}; }}
 {T} .ds-hp-tile.is-on .ds-hp-state {{ color: {lit_dim}; }}
 {T} .ds-hp-more, {T} .ds-hp-dot, {T} .ds-hp-row {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-more:active, {T} .ds-hp-row:active {{ background: alpha(currentColor, 0.10); }}
@@ -1066,12 +1045,12 @@ COLORS = """
 {T} .ds-hp-seg {{ background: {plate}; }}
 {T} .ds-hp-segb {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-segb:active {{ background: {plate_press}; }}
-{T} .ds-hp-segb.is-on {{ background: {lit}; box-shadow: {lit_shadow}; }}
+{T} .ds-hp-segb.is-on {{ background: {on}; }}
 {T} .ds-hp-segb.is-on:active {{ background: {on_press}; }}
 {T} .ds-hp-segb.is-on label {{ color: {on_fg}; }}
 {T} .ds-hp-btn {{ background: {plate}; color: {fg}; }}
 {T} .ds-hp-btn:active {{ background: {plate_press}; }}
-{T} .ds-hp-btn.is-on {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
+{T} .ds-hp-btn.is-on {{ background: {on}; color: {on_fg}; }}
 {T} .ds-hp-btn.is-on:active {{ background: {on_press}; }}
 {T} .ds-hp-btn.is-on label {{ color: {on_fg}; }}
 {T} .ds-hp-btn.is-ask {{ background: {warn}; box-shadow: {warn_ring}; }}
@@ -1081,24 +1060,24 @@ COLORS = """
 {T} .ds-hp-tile.is-warn .ds-hp-num {{ color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {warn_fg}; }}
-{T} .ds-toast-pill {{ background: {sheet}; border-color: {rim}; color: {fg}; }}
+{T} .ds-toast-pill {{ background: {sheet}; color: {fg}; }}
 {T} .ds-toast-lbl {{ color: {fg}; }}
 {T} .ds-splash-bg {{ background: {sheet}; color: {fg}; }}
 {T} .ds-splash-title {{ color: {fg}; }}
 {T} .ds-splash-sub {{ color: {dim}; }}
 {T} .ds-exit-card {{ background: {sheet}; color: {fg}; }}
-{T} .ds-exit-hdr {{ background: {bar}; color: {fg}; border-top: 1px solid {mark}; border-left: 1px solid {mark}; border-right: 1px solid {mark}; border-bottom: none; }}
+{T} .ds-exit-hdr {{ background: {bar}; color: {fg}; border-top: 1px solid {on}; border-left: 1px solid {on}; border-right: 1px solid {on}; border-bottom: none; }}
 {T} .ds-exit-hdr-title {{ color: {fg}; }}
 {T} entry.ds-apps-search {{ background: {tint}; border-color: {line};
     color: {fg}; caret-color: {fg}; }}
-{T} entry.ds-apps-search:focus-within {{ border-color: {mark}; }}
+{T} entry.ds-apps-search:focus-within {{ border-color: {on}; }}
 {T} entry.ds-apps-search text {{ color: {fg}; }}
 {T} entry.ds-apps-search image {{ color: {dim}; }}
 {T} .ds-apps-filter {{ background: {tint}; border-color: {line}; }}
 {T} .ds-apps-filter-btn, {T} .ds-apps-filter-btn:hover, {T} .ds-apps-filter-btn:focus {{ background: transparent; color: {fg}; }}
 {T} .ds-apps-filter-btn:active {{ background: {tint_press}; }}
 {T} .ds-apps-filter-btn.is-sel, {T} .ds-apps-filter-btn.is-sel:hover,
-{T} .ds-apps-filter-btn.is-sel:focus {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
+{T} .ds-apps-filter-btn.is-sel:focus {{ background: {on}; color: {on_fg}; }}
 {T} .ds-apps-filter-btn.is-sel label {{ color: {on_fg}; }}
 {T} .ds-apps-tile, {T} .ds-apps-tile:hover, {T} .ds-apps-tile:focus {{ background: transparent; color: {fg}; }}
 {T} .ds-apps-tile:active {{ background: {tint_press}; }}
@@ -1106,10 +1085,10 @@ COLORS = """
 {T} .ds-coil {{ color: {coil_text}; }}
 {T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}
 {T} .ds-wp-card:active {{ background: {fill_press}; }}
-{T} .ds-wp-card.is-sel, {T} .ds-wp-card.is-sel:hover, {T} .ds-wp-card.is-sel:focus {{ background: {pick}; box-shadow: {lit_shadow}; border-color: {pick_edge}; }}
+{T} .ds-wp-card.is-sel, {T} .ds-wp-card.is-sel:hover, {T} .ds-wp-card.is-sel:focus {{ background: {on}; }}
 {T} .ds-wp-title {{ color: {fg}; }}
-{T} .ds-wp-card.is-sel .ds-wp-title {{ color: {pick_fg}; }}
-{T} .ds-apps-tile.is-running .ds-dock-dot {{ background: {mark}; }}
+{T} .ds-wp-card.is-sel .ds-wp-title {{ color: {on_fg}; }}
+{T} .ds-apps-tile.is-running .ds-dock-dot {{ background: {on}; }}
 window.alarm {T}.ds-home {{ background: {coil}; color: #111111; }}
 window.alarm {T}.ds-home label, window.alarm {T}.ds-home .ds-sky-dim,
 window.alarm {T}.ds-home .ds-glass, window.alarm {T}.ds-home .ds-dim,
@@ -1136,7 +1115,7 @@ def icon_svg(src, color, size):
 def icon_colors(name):
     """(alap, kiválasztott) ikonszín a sávban."""
     p = palette(name)
-    return p["rail_icon"], p["mark"]
+    return p["rail_icon"], p["on_fg"]
 
 
 def build_motion_css():
@@ -1159,7 +1138,6 @@ window:not(.no-anim) .ds .ds-choice-opt,
 window:not(.no-anim) .ds .ds-switcher-close,
 window:not(.no-anim) .ds .ds-wp-card,
 window:not(.no-anim) .ds .ds-apps-filter-btn,
-window:not(.no-anim) .ds .ds-vol-mute,
 window:not(.no-anim) .ds .ds-dock-btn,
 window:not(.no-anim) .ds .ds-apps-tile,
 window:not(.no-anim) .ds button.ds-row,
@@ -1183,7 +1161,6 @@ window:not(.no-anim) .ds .ds-choice-opt:active,
 window:not(.no-anim) .ds .ds-switcher-close:active,
 window:not(.no-anim) .ds .ds-wp-card:active,
 window:not(.no-anim) .ds .ds-apps-filter-btn:active,
-window:not(.no-anim) .ds .ds-vol-mute:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-btn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-modal-btn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-qs-tile:active,
@@ -1370,15 +1347,20 @@ window.ds-exit-win:not(.no-anim) .ds-exit-card.is-exiting label {{ opacity: 0; }
 """
 
 
+def _danger_icon(size):
+    """A veszélyes gomb jele a CSS-be ágyazva: a piros így a bordó kiemelés mellett sem téveszthető össze."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "launch_err.svg"), encoding="utf-8") as f:
+        svg = f.read().replace("<svg ", f'<svg width="{size}" height="{size}" ', 1).replace("currentColor", "#ffffff")
+    return f'url("data:image/svg+xml;base64,{base64.b64encode(svg.encode()).decode()}")'
+
+
 def build_css(ui_scale):
     """A teljes dizájnrendszer-CSS mindkét témára (téma = osztály a gyökéren, csere újratöltés nélkül)."""
     out = [scale_css(STATIC, dp_factor(ui_scale)), build_motion_css()]
+    mark = dict(danger_icon=_danger_icon(dp(18, ui_scale)), danger_px=dp(14, ui_scale), danger_text=dp(40, ui_scale))
     for name in ("light", "dark"):
-        p, line = palette(name), dp(1, ui_scale)
-        out.append(COLORS.format(
-            T=f".ds.ds-{name}", rim_top=f"inset 0 {line}px 0 {p['rim']}",
-            lit_shadow=f"0 {2 * line}px {6 * line}px {p['lit_shade']}" if p["lit_shade"] else "none",
-            warn_ring=f"inset 0 0 0 {2 * line}px {p['warn_fg']}", **p))
+        p = palette(name)
+        out.append(COLORS.format(**mark, T=f".ds.ds-{name}", warn_ring=f"inset 0 0 0 {dp(2, ui_scale)}px {p['warn_fg']}", **p))
     return "\n".join(out)
 
 
@@ -1476,12 +1458,12 @@ tooltip label {{
 }}
 #custom-switcher.active, #custom-switcher.active:hover {{
     background-color: {on};
-    border-color: {on_edge};
+    border-color: {on};
     background-image: url("{icon_dir}/nav_switcher_active.svg");
 }}
 #custom-quick.active, #custom-quick.active:hover {{
     background-color: {on};
-    border-color: {on_edge};
+    border-color: {on};
     background-image: url("{icon_dir}/nav_quick_active.svg");
 }}
 """
@@ -1528,6 +1510,7 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
         "layer": "top",
         "position": "bottom",
         "height": bar_h,
+        "reload_style_on_change": True,      # téma- és színváltáskor a sáv nem tűnik el
         "spacing": 0,
         "modules-left": m_left,
         "modules-center": m_center,
@@ -1799,7 +1782,7 @@ def build_labwc_themerc(ui_scale, theme_name="dark"):
         ("window.button.hover.bg.color", "#00000000"),
         ("window.button.hover.bg.corner-radius", 0),
         ("window.label.text.justify", "left"),
-        ("window.active.border.color", pal["mark"]),
+        ("window.active.border.color", pal["on"]),
         ("window.inactive.border.color", pal["wm_border"]),
         ("window.active.title.bg", "Solid"),
         ("window.active.title.bg.color", pal["bar"]),
@@ -1818,8 +1801,8 @@ def build_labwc_themerc(ui_scale, theme_name="dark"):
         ("menu.items.padding.y", dp(13, ui_scale)),
         ("menu.items.bg.color", pal["plate"]),
         ("menu.items.text.color", pal["fg"]),
-        ("menu.items.active.bg.color", pal["sel"]),
-        ("menu.items.active.text.color", pal["fg"]),
+        ("menu.items.active.bg.color", pal["on"]),
+        ("menu.items.active.text.color", pal["on_fg"]),
         ("menu.separator.width", met["border"]),
         ("menu.separator.padding.width", dp(12, ui_scale)),
         ("menu.separator.padding.height", dp(4, ui_scale)),

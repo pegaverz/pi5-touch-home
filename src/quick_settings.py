@@ -4,9 +4,9 @@
 gtk4-layer-shell OVERLAY felületként nyílik az alsó sáv fölé (így nem számít ablaknak:
 nem látszik az Appváltóban, nem zavarja az osztót és a waydroid-fswatch-ot, és a teljes
 képernyős Android fölött is megjelenik):
-  - 2 azonos szélességű/szegmensszámú főzőlap-csúszka (21 szegmens: Hangerő + Fényerő),
-  - gyors csempék kettesével (WiFi, Bluetooth, Némítás, Képernyőkép, Képkeret, Takarítási zár),
-  - feltételes „Most szól” kártya (valódi D-Bus MPRIS lejátszónál; Waydroidnál rejtve).
+  - a hangerő és (ha állítható) a fényerő csúszkája (`ds.Slider`),
+  - hat gomb 3 × 2-es rácsban (WiFi, Bluetooth, Némítás, Képernyőkép, Képkeret, Takarítási zár),
+  - egy sor a most szóló zenének (valódi D-Bus MPRIS lejátszónál; Waydroidnál rejtve).
 
 A GTK-független segédek közvetlenül importálhatók és unittesztelhetők.
 """
@@ -19,6 +19,7 @@ import audio as pth_audio
 import design as pth_design
 import display_brightness as pth_bright
 import fullscreen_edge as pth_edge
+import mpris as pth_mpris
 import netops as pth_netops
 import osk_proxy as pth_osk
 import volume_popover as pth_vp
@@ -109,6 +110,7 @@ class QuickSettingsPanel:
         self._vol_dragging = False
         self._bright_dragging = False
         self._vol_toast_tid = 0
+        self._cover_url = ""
         self._out_loading = False
         self._swipe_dy = 0.0
         self._anim_gen = 0
@@ -169,7 +171,7 @@ class QuickSettingsPanel:
 
         self.panel = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=dp(12),
+            spacing=dp(S["qs_gap"]),
             css_classes=["ds-qs-panel"],
             halign=Gtk.Align.END,
             valign=Gtk.Align.END,
@@ -185,52 +187,15 @@ class QuickSettingsPanel:
         )
         self.panel.append(handle)
 
-        head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER)
-        self.title_lbl = pth_ds.label("Gyorsbeállítások", ("ds-qs-title",), xalign=0.0,
-                                      hexpand=True, ellipsize=False)
-        head.append(self.title_lbl)
-        self.panel.append(head)
+        self.vol_level = pth_ds.Slider(
+            "Hangerő", pth_vp.VOL_LO, pth_vp.VOL_HI, pth_vp.VOL_STEP, self.volume, icon="hang",
+            on_change=self._on_vol_change, on_drag_state=self._on_vol_drag, on_icon=self._on_mute_tap)
+        self.bright_level = pth_ds.Slider(
+            "Fényerő", BRIGHT_LO, BRIGHT_HI, BRIGHT_STEP, self.brightness, icon="weather_sun",
+            on_change=self._on_bright_change, on_drag_state=self._on_bright_drag)
+        self.panel.append(self.vol_level)
+        self.panel.append(self.bright_level)
 
-        # 1. Csúszkák: azonos 21 szegmenses sáv és azonos szélesség
-        sliders_card = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=0,
-            css_classes=["ds-qs-card"],
-        )
-
-        vh, self.vol_icon, _vt, self.vol_sub, self.vol_pct = self._slider_header(
-            "hang", "Hangerő", "", "65%")
-        sliders_card.append(vh)
-        self.vol_level = pth_ds.Level(
-            pth_vp.VOL_LO, pth_vp.VOL_HI, pth_vp.VOL_STEP, self.volume,
-            on_change=self._on_vol_change,
-            on_drag_state=self._on_vol_drag,
-            css=("ds-vol-level",),
-            height_dp=S["vol_level"],
-        )
-        self.vol_level.widget.set_margin_top(dp(4))
-        sliders_card.append(self.vol_level.widget)
-
-        self.bright_sep = Gtk.Box(css_classes=["ds-qs-sep"])
-        sliders_card.append(self.bright_sep)
-
-        self.bright_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        bh, self.bright_icon, _bt, self.bright_sub, self.bright_pct = self._slider_header(
-            "weather_sun", "Fényerő", "", "100%")
-        self.bright_box.append(bh)
-        self.bright_level = pth_ds.Level(
-            BRIGHT_LO, BRIGHT_HI, BRIGHT_STEP, self.brightness,
-            on_change=self._on_bright_change,
-            on_drag_state=self._on_bright_drag,
-            css=("ds-vol-level",),
-            height_dp=S["vol_level"],
-        )
-        self.bright_level.widget.set_margin_top(dp(4))
-        self.bright_box.append(self.bright_level.widget)
-        sliders_card.append(self.bright_box)
-        self.panel.append(sliders_card)
-
-        # 2. Gyors csempék, kettesével egy sorban
         self.wifi_tile = self._make_tile(
             "wifi", "halozat", "WiFi", "Kikapcsolva",
             on_tap=self._on_wifi_tap,
@@ -265,51 +230,30 @@ class QuickSettingsPanel:
             self.wifi_tile, self.bt_tile, self.mute_tile, self.shot_tile,
             self.frame_tile, self.clean_tile)}
         self._fit_sig = None
-        tile_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(12))
-        btns = [t["btn"] for t in self.tiles.values()]
-        for i in range(0, len(btns), 2):
-            row = Gtk.Box(spacing=dp(10), homogeneous=True)
-            for b in btns[i:i + 2]:
-                row.append(b)
-            tile_box.append(row)
-        self.panel.append(tile_box)
+        grid = Gtk.Grid(column_homogeneous=True, column_spacing=dp(S["qs_gap"]), row_spacing=dp(S["qs_gap"]))
+        for i, t in enumerate(self.tiles.values()):
+            grid.attach(t["btn"], i % 3, i // 3, 1, 1)
+        self.panel.append(grid)
 
-        # 3. „Most szól” kártya (feltételes MPRIS2)
-        self.media_box = Gtk.Box(
-            spacing=dp(12),
-            css_classes=["ds-qs-media"],
-            valign=Gtk.Align.CENTER,
-        )
-        art = Gtk.Box(
-            css_classes=["ds-qs-media-art"],
-            width_request=dp(44),
-            height_request=dp(44),
-            hexpand=False,
-            vexpand=False,
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
-        )
-        self.media_art_icon = pth_ds.Icon("app_music", size_dp=22)
-        pth_ds.center_in_frame(art, self.media_art_icon.widget)
-        self.media_box.append(art)
-
-        mtxt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2),
-                       hexpand=True, valign=Gtk.Align.CENTER)
-        self.media_title_lbl = pth_ds.label("", ("ds-qs-lbl",), xalign=0.0)
-        self.media_sub_lbl = pth_ds.label("", ("ds-qs-sub",), xalign=0.0)
-        mtxt.append(self.media_title_lbl)
-        mtxt.append(self.media_sub_lbl)
-        self.media_box.append(mtxt)
-
-        mctl = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
-        self.btn_prev, self.ic_prev = self._media_btn("media_prev", "Előző", lambda: self._media_action("prev"))
-        self.btn_play, self.ic_play = self._media_btn("media_pause", "Lejátszás / szünet",
-                                                      lambda: self._media_action("play_pause"), primary=True)
-        self.btn_next, self.ic_next = self._media_btn("media_next", "Következő", lambda: self._media_action("next"))
-        mctl.append(self.btn_prev)
-        mctl.append(self.btn_play)
-        mctl.append(self.btn_next)
-        self.media_box.append(mctl)
+        # A most szóló zene (feltételes, MPRIS2)
+        self.media_box = Gtk.Box(spacing=dp(14), css_classes=["ds-qs-media"])
+        self.media_art = Gtk.Image(css_classes=["ds-qs-art"], valign=Gtk.Align.CENTER, visible=False,
+                                   pixel_size=dp(S["qs_art"]))
+        self.media_art.set_overflow(Gtk.Overflow.HIDDEN)
+        self.media_box.append(self.media_art)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2), hexpand=True, valign=Gtk.Align.CENTER)
+        self.media_title_lbl = pth_ds.label("", ("ds-qs-title",))
+        self.media_sub_lbl = pth_ds.label("", ("ds-qs-sub",))
+        texts.append(self.media_title_lbl)
+        texts.append(self.media_sub_lbl)
+        self.media_box.append(texts)
+        ctl = Gtk.Box(valign=Gtk.Align.CENTER)
+        _prev, self.ic_prev = self._media_btn("media_prev", "Előző", "prev")
+        _play, self.ic_play = self._media_btn("media_pause", "Lejátszás / szünet", "play_pause")
+        _next, self.ic_next = self._media_btn("media_next", "Következő", "next")
+        for b in (_prev, _play, _next):
+            ctl.append(b)
+        self.media_box.append(ctl)
         self.media_box.set_visible(False)
         self.panel.append(self.media_box)
 
@@ -324,38 +268,17 @@ class QuickSettingsPanel:
         self.win.set_visible(False)
         self._sync_ui()
 
-    def _slider_header(self, icon_name, title, sub, val_txt):
-        dp = pth_ds.dp
-        hb = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER)
-        ic = pth_ds.Icon(icon_name, size_dp=20)
-        hb.append(ic.widget)
-        t_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=dp(8),
-                        hexpand=True, valign=Gtk.Align.CENTER)
-        t_lbl = pth_ds.label(title, ("ds-qs-lbl",), xalign=0.0, hexpand=False, ellipsize=False)
-        s_lbl = pth_ds.label(sub, ("ds-qs-sub",), xalign=0.0, hexpand=True)
-        s_lbl.set_visible(bool(sub))
-        t_box.append(t_lbl)
-        t_box.append(s_lbl)
-        hb.append(t_box)
-        p_lbl = pth_ds.label(val_txt, ("ds-qs-pct",), xalign=1.0,
-                             ellipsize=False, valign=Gtk.Align.CENTER)
-        hb.append(p_lbl)
-        return hb, ic, t_lbl, s_lbl, p_lbl
-
     def _make_tile(self, key, icon_name, title, sub, on_tap, on_long):
-        dp = pth_ds.dp
         btn = Gtk.Button(css_classes=["ds-qs-tile"], hexpand=True)
-        hb = Gtk.Box(spacing=dp(10), valign=Gtk.Align.CENTER)
-        ic = pth_ds.Icon(icon_name, size_dp=20)
-        hb.append(ic.widget)
-        vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(1),
-                     hexpand=True, valign=Gtk.Align.CENTER)
-        t_lbl = pth_ds.label(title, ("ds-qs-tile-title",), xalign=0.0)
-        s_lbl = pth_ds.label(sub, ("ds-qs-tile-sub",), xalign=0.0)
+        ic = pth_ds.Icon(icon_name, size_dp=26)
+        ic.widget.set_halign(Gtk.Align.START)
+        t_lbl, s_lbl = pth_ds.label(title, ("ds-qs-title",)), pth_ds.label(sub, ("ds-qs-sub",))
+        vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        vb.append(ic.widget)
+        vb.append(Gtk.Box(vexpand=True))
         vb.append(t_lbl)
         vb.append(s_lbl)
-        hb.append(vb)
-        btn.set_child(hb)
+        btn.set_child(vb)
 
         def on_click(_b):
             if (time.monotonic() - self._lp_ts.get(key, 0.0)) < LONG_PRESS_GUARD_S:
@@ -372,33 +295,21 @@ class QuickSettingsPanel:
         btn.connect("clicked", on_click)
         return {"key": key, "btn": btn, "icon": ic, "title": t_lbl, "sub": s_lbl, "state": "off"}
 
-    def _media_btn(self, icon_name, tip, cb, primary=False):
-        css = ["ds-qs-mbtn"] + (["is-play"] if primary else [])
-        btn = Gtk.Button(css_classes=css, valign=Gtk.Align.CENTER)
+    def _media_btn(self, icon_name, tip, action):
+        btn = Gtk.Button(css_classes=["ds-qs-mbtn"], valign=Gtk.Align.CENTER)
         pth_ds.set_mouse_tooltip(self.win, btn, tip)
-        ic = pth_ds.Icon(icon_name, size_dp=20)
+        ic = pth_ds.Icon(icon_name, size_dp=26)
         btn.set_child(ic.widget)
-        btn.connect("clicked", lambda *_: cb())
+        btn.connect("clicked", lambda *_: self._media_action(action))
         return btn, ic
 
     # ------------------------------------------------------------ témák / színek
     def _paint_colors(self):
         pal = pth_design.palette(self.app.current_ds_theme())
-        self.vol_icon.set_color(pal["fg"])
-        self.bright_icon.set_color(pal["fg"])
         for t in self.tiles.values():
-            st = t["state"]
-            if st == "on":
-                col = pal["on_fg"]
-            elif st == "danger":
-                col = pal["danger_fg"]
-            else:
-                col = pal["fg"]
-            t["icon"].set_color(col)
-        self.media_art_icon.set_color(pal["mark"])
-        self.ic_prev.set_color(pal["fg"])
-        self.ic_next.set_color(pal["fg"])
-        self.ic_play.set_color(pal["on_fg"])
+            t["icon"].set_color(pal["on_fg" if t["state"] == "on" else "fg"])
+        for ic in (self.ic_prev, self.ic_play, self.ic_next):
+            ic.set_color(pal["fg"])
 
     def set_theme(self, ds_theme):
         for root in (self.win, self.backdrop):
@@ -423,9 +334,7 @@ class QuickSettingsPanel:
     def _set_tile_state(self, tile, state, sub_text, icon_name=None):
         tile["state"] = state
         pth_ds.set_class(tile["btn"], "is-on", state == "on")
-        pth_ds.set_class(tile["btn"], "is-danger", state == "danger")
         tile["sub"].set_label(sub_text or "")
-        tile["sub"].set_visible(bool(sub_text))
         if icon_name:
             tile["icon"].set_name(icon_name)
 
@@ -433,28 +342,21 @@ class QuickSettingsPanel:
         v = pth_vp.clamp_volume(self.volume)
         if update_sliders and not self._vol_dragging:
             self.vol_level.set_value(v)
-        self.vol_level.widget.set_opacity(0.45 if self.muted else 1.0)
-        self.vol_pct.set_label("Néma" if self.muted else f"{v}%")
-        self.vol_icon.set_name(pth_vp.volume_icon_name(v, self.muted))
-        out_txt = str(self.output_label or "").strip()
-        self.vol_sub.set_label(out_txt)
-        self.vol_sub.set_visible(bool(out_txt))
-
-        self.bright_sep.set_visible(self.bright_supported)
-        self.bright_box.set_visible(self.bright_supported)
+        self.vol_level.show(icon=pth_vp.volume_icon_name(v, self.muted), muted=bool(self.muted),
+                            sub=str(self.output_label or "").strip())
+        self.bright_level.set_visible(self.bright_supported)
         if self.bright_supported:
             b = clamp_brightness(self.brightness)
             if update_sliders and not self._bright_dragging:
                 self.bright_level.set_value(b)
-            self.bright_pct.set_label(f"{b}%")
-            self.bright_sub.set_label(brightness_method_label(self.bright_method))
+            self.bright_level.show(sub=brightness_method_label(self.bright_method))
 
         if self.wifi_enabled and self.wifi_ssid:
             bars = pth_netops.signal_bars(self.wifi_signal)
             ic = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3", 4: "halozat"}.get(bars, "halozat")
             self._set_tile_state(self.wifi_tile, "on", self.wifi_ssid, icon_name=ic)
         elif self.wifi_enabled:
-            self._set_tile_state(self.wifi_tile, "off", "Nincs hálózat", icon_name="wifi_0")
+            self._set_tile_state(self.wifi_tile, "on", "Nincs hálózat", icon_name="wifi_0")
         else:
             self._set_tile_state(self.wifi_tile, "off", "Kikapcsolva", icon_name="wifi_off")
 
@@ -465,7 +367,7 @@ class QuickSettingsPanel:
         )
         self._set_tile_state(
             self.mute_tile,
-            "danger" if self.muted else "off",
+            "on" if self.muted else "off",
             "Bekapcsolva" if self.muted else "Ki",
         )
         self._set_tile_state(self.shot_tile, "off", "Mentés")
@@ -477,6 +379,7 @@ class QuickSettingsPanel:
             self.media_sub_lbl.set_label(media_subtitle(
                 self.media.get("artist", ""), self.media.get("player", "")))
             self.ic_play.set_name("media_pause" if self.media.get("playing") else "media_play")
+            self._show_cover(str(self.media.get("art") or ""))
             self.media_box.set_visible(True)
         else:
             self.media_box.set_visible(False)
@@ -494,6 +397,28 @@ class QuickSettingsPanel:
         room = height - pth_ds.dp(pth_design.SIZE["wb_height"] + 30)
         if self.panel.measure(Gtk.Orientation.VERTICAL, -1)[0] > room:
             pth_ds.set_class(self.panel, "is-compact", True)
+
+    def _show_cover(self, url):
+        """A most szóló szám borítója; háttérszálon tölt, addig (és ha nincs) a sor kép nélkül áll."""
+        if url == self._cover_url:
+            return
+        self._cover_url = url
+        self._set_cover(None)
+        if not url:
+            return
+        side = pth_ds.dp(pth_design.SIZE["qs_art"])
+
+        def work():
+            pixels = pth_mpris.load_cover(url, side)
+            GLib.idle_add(lambda: (url == self._cover_url and self._set_cover(pixels), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_cover(self, pixels):
+        side = pth_ds.dp(pth_design.SIZE["qs_art"])
+        self.media_art.set_from_paintable(Gdk.MemoryTexture.new(
+            side, side, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(pixels), side * 3) if pixels else None)
+        self.media_art.set_visible(bool(pixels))
+        pth_ds.set_class(self.media_box, "has-art", bool(pixels))
 
     def set_media(self, media_dict):
         self.media = dict(media_dict) if media_dict else None
@@ -585,13 +510,16 @@ class QuickSettingsPanel:
             if dw in ("off", "none", "0"):
                 self.wifi_enabled = False
                 self.wifi_ssid = None
+            self.bt_device = os.environ.get("PTH_DEMO_QS_BT") or self.bt_device
+            self.bt_powered = self.bt_powered or bool(self.bt_device)
             dm = os.environ.get("PTH_DEMO_QS_MEDIA", "").strip().lower()
             if dm in ("1", "true", "yes", "on"):
                 self.media = {
-                    "title": "Reggeli kávé jazz",
+                    "title": os.environ.get("PTH_DEMO_QS_TITLE") or "Reggeli kávé jazz",
                     "artist": "Konyhai Rádió",
                     "player": "Spotify",
                     "playing": True,
+                    "art": os.environ.get("PTH_DEMO_QS_ART", ""),
                 }
             elif dm in ("0", "false", "no", "off"):
                 self.media = None

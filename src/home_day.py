@@ -50,7 +50,7 @@ class View(Gtk.Widget):
 
     def __init__(self, day):
         super().__init__(hexpand=True, vexpand=True)
-        self.day, self.texts = day, home_temps.Texts(self)
+        self.day, self.texts = day, pth_ds.Texts(self)
         self._made = self._tex = None
         drag = Gtk.GestureDrag()
         drag.connect("drag-begin", self._begin)

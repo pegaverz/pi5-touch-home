@@ -408,6 +408,14 @@ def _send_request(req):
     return True
 
 
+def recolor():
+    """A futó osztó átveszi a mostani témát és kiemelőszínt."""
+    try:
+        return _send_request({"cmd": "colors"})
+    except OSError:
+        return False
+
+
 def _wtype_key(key, sleep_ms=12):
     try:
         subprocess.run(["wtype", "-s", str(max(5, int(sleep_ms)))] + KEY_MODS[1] + ["-k", key] + KEY_MODS[2],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
@@ -469,10 +477,8 @@ class Splitter:
         self.dragging = False
         self.press_x = None
         self.last_tap = 0.0
-        pal = design.palette(theme)
-        self.col_bg = pal["bar"]
-        self.col_pill = pal["dim"]
-        self.col_drag = pal["mark"]
+        self.area = None
+        self.paint_colors(theme)
         scale = float(os.environ.get("PTH_UI_SCALE") or 0) or None
         disp = Gdk.Display.get_default()
         mon_obj = disp.get_monitor(0) if disp is not None else None
@@ -486,6 +492,12 @@ class Splitter:
         self.div_w = design.dp(DIV_DP, scale)
         self.pill_w = design.dp(6, scale)
         self.pill_h = design.dp(72, scale)
+
+    def paint_colors(self, theme):
+        pal = self.design.palette(theme)
+        self.col_bg, self.col_pill, self.col_drag = pal["bar"], pal["dim"], pal["on"]
+        if self.area is not None:
+            self.area.queue_draw()
 
     def _active_side(self):
         return "right" if self.last_active == self.b else "left"
@@ -675,6 +687,12 @@ class Splitter:
             req = {"cmd": "split"}
         self.pump()
         cmd = req.get("cmd")
+        if cmd == "colors":
+            import settings
+            cfg = settings.load()
+            self.design.use_accent(cfg)
+            self.paint_colors(self.design.resolve_current_theme(cfg))
+            return True
         if cmd == "detach":
             req_pid = str(req.get("pair_id") or "").strip()
             if req_pid and self.pair_id and req_pid != self.pair_id:

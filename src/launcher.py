@@ -371,6 +371,7 @@ pth_widget_board = _optional_import("widget_board")
 pth_widget_tray = _optional_import("widget_tray")
 import apps_swipe as pth_apps_swipe  # noqa: E402
 import ask_layer as pth_ask_layer  # noqa: E402
+import splitter as pth_splitter  # noqa: E402
 import window_pairs as pth_window_pairs  # noqa: E402
 import window_thumbs as pth_window_thumbs  # noqa: E402
 if not os.environ.get("PTH_TEST"):
@@ -1430,7 +1431,7 @@ scale.touch-scale highlight {{ background: {on}; }}
 scale.touch-scale slider {{ background: {on}; border: 2px solid {sheet}; }}
 progressbar.upd-progress trough {{ background: {plate}; border: 1px solid {track_off}; }}
 progressbar.upd-progress progress {{ background: {on}; }}
-.clean-lock label {{ color: #f1f4fb; }}
+.clean-lock label {{ color: {sky_fg}; }}
 .stat, .stat:hover, .stat:focus, .stat:focus-visible {{ background: transparent; }}
 .stat:active {{ background: {plate}; }}
 .app {{ background: {plate}; }}
@@ -1460,7 +1461,7 @@ window:not(.no-anim) .app.launching label, window:not(.no-anim) .app.launching .
 .danger, .danger:hover, .danger:focus {{ background: {danger}; color: {danger_fg}; }}
 .danger label {{ color: {danger_fg}; }}
 .upd-dot-linux {{ background: {dot_linux}; }}
-.upd-dot-app {{ background: {mark}; }}
+.upd-dot-app {{ background: {on}; }}
 window.alarm, window.alarm .page {{ background: {coil}; }}
 window.alarm label {{ color: #111111; }}
 window.alarm button {{ background: #111111; color: {coil}; }}
@@ -2214,11 +2215,10 @@ class Launcher(Gtk.Application):
 
     def apply_design_css(self):
         """A dizájnrendszer CSS-e (induláskor)."""
+        pth_design.use_accent(SETTINGS)
         self._css_load(self.ds_css, pth_design.build_css(UI_SCALE))
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.paint_icons()
-        if getattr(self, "vol_popover", None) is not None:
-            self.vol_popover._paint_colors()
         if getattr(self, "app_switcher", None) is not None:
             self.app_switcher._paint_colors()
         if getattr(self, "quick_settings", None) is not None:
@@ -2234,8 +2234,8 @@ class Launcher(Gtk.Application):
         align = self.current_nav_align()
         bar_close = pth_design.bar_close_on(SETTINGS)
         ha = pth_settings.has_ha_token()
+        key = (ds_theme, pth_design.accent(), align, bar_close, ha)
         if getattr(self, "_wb_style_init", False):
-            key = (ds_theme, align, bar_close, ha)
             if key == getattr(self, "_wb_style_key", None):
                 return
             self._wb_style_key = key
@@ -2243,12 +2243,13 @@ class Launcher(Gtk.Application):
             def _sync_wb():
                 pth_display.sync_waybar_theme(
                     ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
+                pth_splitter.recolor()
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
             threading.Thread(target=_sync_wb, daemon=True).start()
         else:
             self._wb_style_init = True
-            self._wb_style_key = (ds_theme, align, bar_close, ha)
+            self._wb_style_key = key
             pth_display.sync_waybar_theme(
                 ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
             self._schedule_layout_check("waybar_sync_init", 350)
@@ -2279,7 +2280,7 @@ class Launcher(Gtk.Application):
             if dw in ("off", "none", "0", ""):
                 ssid, sig = None, 0
             else:
-                ssid = "KonyhaWiFi"
+                ssid = os.environ.get("PTH_DEMO_SSID") or "KonyhaWiFi"
                 sig = int(dw) if dw.isdigit() else 85
         prev_ssid = self.wifi_state[0] if getattr(self, "wifi_state", None) else None
         self.wifi_state = (ssid, int(sig or 0)) if ssid else (None, 0)
@@ -2415,6 +2416,8 @@ class Launcher(Gtk.Application):
             SETTINGS, now=n, demo=os.environ.get("PTH_DEMO_THEME")
         )
         self.ds_theme = ds_theme
+        if pth_design.use_accent(SETTINGS):
+            self._css_load(self.ds_css, pth_design.build_css(UI_SCALE))
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.set_theme(ds_theme)
             if getattr(self, "first_run", None) is not None:
@@ -5114,7 +5117,7 @@ class Launcher(Gtk.Application):
                 getattr(b, "_tile_cfg", None), SETTINGS, toplevels,
                 android_active_pkg=apkg, demo_tokens=demo,
             )
-            b._stand.light(on, animate)
+            b._stand.mark(on, animate)
         if getattr(self, "apps_page", None) is not None:
             self.apps_page.update_running_states(
                 toplevels, android_active_pkg=apkg, demo_tokens=demo)

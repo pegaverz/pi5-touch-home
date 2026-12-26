@@ -148,10 +148,9 @@ class FirstRunWizard:
         self.rail_items = []
         for i, (_key, title) in enumerate(self.steps):
             b = Gtk.Button(css_classes=["ds-rail-item"])
-            hb = Gtk.Box(spacing=ds.dp(12))
-            hb.append(Gtk.Box(css_classes=["ds-rail-bar"], valign=Gtk.Align.FILL))
+            hb = Gtk.Box()
             vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(2), hexpand=True,
-                         valign=Gtk.Align.CENTER, margin_start=ds.dp(6))
+                         valign=Gtk.Align.CENTER)
             vb.append(ds.label(title, ("ds-rail-name",)))
             sub = ds.label("", ("ds-rail-sum",))
             vb.append(sub)

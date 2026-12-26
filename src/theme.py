@@ -1,8 +1,18 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – a jelzőszínek és a színszámítás. A felület színei: design.py.
+"""Pi5 Touch Home – a választható kiemelőszínek, a jelzőszínek és a színszámítás. A felület színei: design.py."""
 
-A jelzőszínek (időzítő, figyelmeztetés, veszély) elkülönülnek a bekapcsolt elemek meleg fényétől (design.palette, `on`).
-"""
+# A kiemelés: ami aktív, kiválasztott vagy be van kapcsolva. Új szín: egy új sor, mást nem kell hozzá írni
+# (a kontrasztját a test_design.py ellenőrzi).
+ACCENTS = (
+    # kulcs, név, nappal (kitöltés, szöveg rajta), este (ugyanez)
+    ("mono", "Fekete-fehér", ("#15181b", "#ffffff"), ("#f2f4f5", "#111416")),
+    ("bordeaux", "Bordó", ("#861c2c", "#ffffff"), ("#c0405a", "#ffffff")),
+    ("cobalt", "Kobalt", ("#2f49f5", "#ffffff"), ("#4b62f7", "#ffffff")),
+    ("petrol", "Petrol", ("#0b5f66", "#ffffff"), ("#17808a", "#ffffff")),
+    ("plum", "Szilva", ("#5f2a78", "#ffffff"), ("#9352b5", "#ffffff")),
+)
+ACCENT_KEYS = tuple(row[0] for row in ACCENTS)
+DEFAULT_ACCENT = ACCENT_KEYS[0]
 
 COIL = "#ff5b1f"          # időzítő: forró főzőlap narancs
 WARN = "#ffe600"          # figyelmeztetés (táp, nyitva maradt ajtó, megerősítés): citromsárga, sötét kerettel

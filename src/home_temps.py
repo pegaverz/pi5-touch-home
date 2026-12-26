@@ -12,7 +12,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Graphene, Gtk, Pango  # noqa: E402
+from gi.repository import Gtk  # noqa: E402
 
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
@@ -26,7 +26,6 @@ SCALE_S = 0.11                # és ennyi alatt a fokskála
 COLUMNS = 5
 GAP_ALPHA = 0.35              # akinek épp nincs értéke
 RISE = 26
-MAX_LAYOUTS = 500
 
 
 def _dp(name):
@@ -51,54 +50,13 @@ def segments(options, fn):
     return box, btns
 
 
-class Texts:
-    """Feliratok rajzolása elrendezés nélkül. A kész szövegek megmaradnak: mozgás közben ugyanazok a számok
-    jönnek elő újra meg újra."""
-
-    def __init__(self, widget):
-        self.widget, self.made = widget, {}
-
-    def layout(self, text, size, weight, width=0, tight=0.0):
-        """`size`: dp; `width`: ennél hosszabb szöveg végét levágja (képpont); `tight`: betűköz-szűkítés (em)."""
-        key = (text, pth_ds.dp(size), weight, width, tight)
-        lay = self.made.get(key)
-        if lay is None:
-            if len(self.made) >= MAX_LAYOUTS:
-                self.made.clear()
-            lay = self.made[key] = self.widget.create_pango_layout(text)
-            f = Pango.FontDescription()
-            f.set_family("Inter Variable, Inter, Ubuntu")
-            f.set_weight(Pango.Weight(weight))
-            f.set_absolute_size(key[1] * Pango.SCALE)
-            lay.set_font_description(f)
-            attrs = Pango.AttrList()
-            attrs.insert(Pango.attr_font_features_new("tnum=1"))      # egyforma széles számjegyek
-            if tight:
-                attrs.insert(Pango.attr_letter_spacing_new(int(-tight * key[1] * Pango.SCALE)))
-            lay.set_attributes(attrs)
-            if width:
-                lay.set_width(int(width) * Pango.SCALE)
-                lay.set_ellipsize(Pango.EllipsizeMode.END)
-        return lay
-
-    @staticmethod
-    def put(snap, lay, x, y, color, align=0.0):
-        """`align`: 0: az `x`-nél kezdődik, 0.5: köré igazodik."""
-        if align:
-            x -= lay.get_pixel_size()[0] * align
-        snap.save()
-        snap.translate(Graphene.Point().init(x, y))
-        snap.append_layout(lay, color)
-        snap.restore()
-
-
 class Line(Gtk.Widget):
     """Egy szövegsor, amelynek a változása nem rendezi újra az ablakot."""
 
     def __init__(self, size, weight):
         super().__init__(hexpand=True, valign=Gtk.Align.FILL)
         self.size, self.weight, self.text, self.color = size, weight, "", None
-        self.texts = Texts(self)
+        self.texts = pth_ds.Texts(self)
 
     def show(self, text, color):
         if (text, color) != (self.text, self.color):
@@ -126,7 +84,7 @@ class Thermo(Gtk.Widget):
 
     def __init__(self, owner):
         super().__init__(hexpand=True, vexpand=True, overflow=Gtk.Overflow.HIDDEN)
-        self.owner, self.texts = owner, Texts(self)
+        self.owner, self.texts = owner, pth_ds.Texts(self)
         self.data, self.live, self.pal, self.theme = None, False, {}, "dark"
         self.pins, self.columns, self.order = {}, 0, []
         self.x, self.playing, self.dragging = float(temps.SLOTS), False, False
@@ -429,7 +387,7 @@ class Thermo(Gtk.Widget):
             snap.push_opacity(0.35)
         size, icon = _dp("ht_play"), dp(24)
         x, y = dp(14), top + (h - top - size) / 2
-        home_light.surface(snap, pal, rgba(pal["lit_full"]), x, y, size, size, size / 2)
+        disc(snap, rgba(pal["on"]), x, y, size, size)
         tex = pth_ds.icon_texture("media_pause" if self.playing else "media_play", pal["on_fg"], icon)
         if tex is not None:
             snap.append_texture(tex, rect(round(x + (size - icon) / 2), round(y + (size - icon) / 2), icon, icon))
@@ -446,7 +404,6 @@ class Thermo(Gtk.Widget):
                     self.texts.put(snap, lay, at, top + dp(46), rgba(pal["dim"]), 0.5)
             knob = dp(30)
             x = left + wide * (self.x - self.first) / n - knob / 2
-            home_light.tile_halo(snap, "knob", pal["halo"], x, top + dp(12), knob, knob, 0.6)
-            home_light.surface(snap, pal, rgba(pal["lit_full"]), x, top + dp(12), knob, knob, knob / 2)
+            disc(snap, rgba(pal["on"]), x, top + dp(12), knob, knob)
         else:
             snap.pop()

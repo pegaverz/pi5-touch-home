@@ -167,20 +167,16 @@ def build_css(theme_name):
     pal = pth_design.palette("dark" if theme_name == "dark" else "light")
     mix = pth_design.pth_theme.mix
     light = theme_name != "dark"
-    fg = pal["fg"]
-    bg = mix(pal["bar"], fg, 0.07) if light else pal["bar"]
-    key = "#ffffff" if light else mix(pal["plate"], fg, 0.08)
+    fg, bg = pal["fg"], pal["sheet"]
+    key = pal["plate"] if light else mix(pal["plate"], fg, 0.08)
     func = mix(bg, fg, 0.10) if light else pal["plate"]
-    shade = "0 1px 0 0 rgba(13, 19, 26, 0.12)" if light else "none"
-    # A squeekboard a gomb feliratát lenyomva is az alapszínnel írja, csak a háttér válthat: a lenyomott folt
-    # ezért nappal a meleg fény, este annak sötét változata, hogy a világos betű olvasható maradjon rajta
-    press = mix(pal["on"], pal["mark"], 0.25) if light else mix(pal["plate"], pal["on"], 0.38)
+    # A squeekboard a gomb feliratát lenyomva is az alapszínnel írja, csak a háttér válthat: ezért nem a kiemelés színe
+    press = mix(key, fg, 0.28)
     return f"""/* pi5-touch-home: osk_layout.py által generálva – kézzel ne szerkeszd. */
 @import url("resource://{RESOURCE_PREFIX}/common.css");
 sq_view {{
     background-color: {bg};
     background-image: none;
-    box-shadow: inset 0 1px 0 0 {pal["rim"]};
     color: {fg};
     font-family: "{pth_design.FONT}", "Ubuntu", cantarell, sans-serif;
     font-size: 14px;
@@ -191,7 +187,7 @@ sq_view sq_button, sq_view.wide sq_button {{
     border-radius: 4px;
     background: {key};
     color: {fg};
-    box-shadow: {shade};
+    box-shadow: none;
 }}
 sq_view sq_button.change-view, sq_view sq_button.change-view-2, sq_view sq_button.change-view-3,
 sq_view sq_button.special, sq_view sq_button.special-2, sq_view sq_button.special-3,

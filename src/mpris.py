@@ -69,9 +69,39 @@ def parse_mpris_snapshot(bus_name, identity, props):
         "player": player_name,
         "status": status,
         "playing": status == "Playing",
+        "art": str(meta.get("mpris:artUrl") or "").strip(),
         "can_next": bool(props.get("CanGoNext", True)),
         "can_prev": bool(props.get("CanGoPrevious", True)),
     }
+
+
+COVER_MAX_BYTES = 8_000_000
+
+
+def load_cover(url, side):
+    """Egy borító `side` × `side` képpontban (RGB bájtok), vagy None. Lassú lehet: háttérszálon hívd."""
+    import io
+    import urllib.parse
+    import urllib.request
+
+    from PIL import Image, ImageOps
+    try:
+        link = urllib.parse.urlsplit(url)
+        if link.scheme == "file":
+            with open(urllib.request.url2pathname(link.path), "rb") as f:
+                data = f.read(COVER_MAX_BYTES + 1)
+        elif link.scheme == "https":
+            with urllib.request.urlopen(url, timeout=4) as r:  # noqa: S310  # nosec B310 – csak https
+                data = r.read(COVER_MAX_BYTES + 1)
+        else:
+            return None
+        if len(data) > COVER_MAX_BYTES:
+            return None
+        img = Image.open(io.BytesIO(data))
+        img.draft("RGB", (side * 2, side * 2))
+        return ImageOps.fit(img.convert("RGB"), (side, side)).tobytes()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
 
 
 class MprisWatcher:

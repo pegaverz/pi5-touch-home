@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – fény a bal és a jobb szélen, amíg az ujj onnan befelé húz (Vissza).
+"""Pi5 Touch Home – jel a bal és a jobb szélen, amíg az ujj onnan befelé húz (Vissza).
 
 A mozdulatot a lisgd hajtja végre, ez csak mutatja, mi fog történni, ezért ugyanazokkal a határokkal
-dönt (szélsáv, út, idő, dőlés). Zöld: a húzás csinál valamit; szürke: biztosan nincs hova visszalépni.
-Chromiumban nincs fény, ott a böngésző saját nyila látszik.
+dönt (szélsáv, út, idő, dőlés). Fehér csík: a húzás csinál valamit; szürke: biztosan nincs hova visszalépni.
+Chromiumban nincs jel, ott a böngésző saját nyila látszik.
 
-Az érintést a `bar_touch.py` olvasója adja (`feed`), saját szál rajzol. A fény előre elkészített kis
+Az érintést a `bar_touch.py` olvasója adja (`feed`), saját szál rajzol. A jel előre elkészített kis
 textúra, amelyet a kompozitor méretez, így egy képkocka csak pár üzenet. A réteg csak húzás közben
 létezik (layer-shell OVERLAY, üres érintési régió, billentyűfókusz nélkül), tétlenül a szál alszik.
 """
@@ -32,7 +32,8 @@ WEAKEN_S = 0.15
 VANISH_S = 0.18         # érvényes húzás után
 RETRACT_S = 0.22        # érvénytelen húzás után
 GRAY_ALPHA = 0.55
-COLORS = {"go": (pth_design.palette("dark")["on"], "#fff4dd"), "idle": (pth_design.palette("dark")["dim"], "#e6ebf5")}   # (fény, csík)
+# (folt, csík): sík, színtelen, hogy bármilyen app fölött látszódjon
+COLORS = {k: (pth_design.BASE["dark"]["bar"], pth_design.BASE["dark"][ink]) for k, ink in (("go", "fg"), ("idle", "dim"))}
 
 H_DRAG_FRESH_S = 0.8    # mint a ds.H_DRAG_HOLD_S
 H_DRAG_EVERY_S = 0.2
@@ -132,10 +133,10 @@ class Swipe:
 
 
 def shape(d, strong=0.0):
-    """A fény mérete: (vízszintes sugár, függőleges sugár, átlátszóság, a csík szélessége, a csík magassága)."""
+    """A jel mérete: (vízszintes sugár, függőleges sugár, átlátszóság, a csík szélessége, a csík magassága)."""
     w = 150.0 * (1.0 - math.exp(-max(0.0, d) / 130.0))
-    return (w * (1.1 + 0.4 * strong), 200.0 + w, min(1.0, d / 50.0) * (0.62 + 0.38 * strong),
-            5.0 + 4.0 * strong, 2.2 * w)
+    return (w * (0.4 + 0.1 * strong), 60.0 + 0.5 * w, min(1.0, d / 50.0) * (0.62 + 0.3 * strong),
+            4.0 + 2.0 * strong, 0.8 * w)
 
 
 def _toward(value, target, step):
@@ -202,11 +203,11 @@ def _rgb(hx):
 
 
 def glow_texture(color, mirrored=False):
-    """Fél ellipszis a bal szélen (tükrözve a jobbon): középen telt, kifelé elhalványul (ARGB, előszorzott)."""
+    """Sík fél ellipszis a bal szélen (tükrözve a jobbon), sima széllel (ARGB, előszorzott)."""
     rgb, out = _rgb(color), bytearray()
     for j in range(TEX_H):
         v = (j + 0.5) / TEX_H * 2.0 - 1.0
-        row = [_pixel(rgb, max(0.0, 1.0 - math.hypot(i / (TEX_W - 1), v)) ** 1.2) for i in range(TEX_W)]
+        row = [_pixel(rgb, max(0.0, min(1.0, (1.0 - math.hypot(i / (TEX_W - 1), v)) * TEX_W / 2))) for i in range(TEX_W)]
         out += b"".join(reversed(row) if mirrored else row)
     return bytes(out)
 

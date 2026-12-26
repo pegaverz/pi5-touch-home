@@ -173,9 +173,9 @@ def build_header_css(ui_scale, theme_name="dark"):
 }}
 .ds-android-hdr {{
     background: {pal["bar"]};
-    border-top: {met["border"]}px solid {pal["mark"]};
-    border-left: {met["border"]}px solid {pal["mark"]};
-    border-right: {met["border"]}px solid {pal["mark"]};
+    border-top: {met["border"]}px solid {pal["on"]};
+    border-left: {met["border"]}px solid {pal["on"]};
+    border-right: {met["border"]}px solid {pal["on"]};
     border-bottom: none;
     padding-left: {met["pad_x"]}px;
     padding-right: {met["pad_x"]}px;

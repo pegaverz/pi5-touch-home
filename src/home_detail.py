@@ -24,7 +24,7 @@ from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
 
 OPEN_S, CLOSE_S = 0.34, 0.24
 FADE = 0.12                   # a kártya útjának ekkora elején tűnik elő a csempe felirata fölött
-DIM = (6, 11, 17, 0.66)
+DIM = (0, 0, 0, 0.60)
 HOLD_S = 1.0                  # elengedés után ennyi ideig várjuk a valódi értéket
 ASK_S = 4.0
 LINES = 3
@@ -209,10 +209,9 @@ class Card:
         r = lerp(pth_ds.dp(self.corner), _dp("hp_radius"), e)
         solid = min(1.0, e / FADE)               # az első pillanatban a csempe felirata még átlátszik rajta
         bg.alpha *= solid
-        home_light.halo(snap, "card", home_light.SHADOW, x, y, w, h, 0.6 * e)
+        home_light.shadow(snap, "card", x, y, w, h, e)
         light = 0.0
         if self.glow is not None:
-            self.glow.halo(snap, pal, x, y, w, h, (1.0 - e) * solid, moving=True)
             light = (1.0 - e) * solid * (self.glow.on or 0.0)
         home_light.surface(snap, pal, bg, x, y, w, h, r, light)
         snap.push_rounded_clip(home_light.rounded(x, y, w, h, r))
@@ -227,7 +226,6 @@ class Card:
             if shown < 1.0:
                 snap.pop()
         snap.pop()
-        home_light.rim(snap, pal, x, y, w, h, r)
         if alpha < 1.0:
             snap.pop()
 

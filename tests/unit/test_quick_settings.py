@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
 import _helpers  # noqa: F401
 import design
@@ -9,15 +10,27 @@ import display_brightness as dbright
 import mpris
 import quick_settings as qs
 import settings
-import volume_popover as vp
 
 
 class TestQuickSettingsPure(unittest.TestCase):
-    def test_sliders_match_segment_count(self):
-        vol_segs = design.level_count(vp.VOL_LO, vp.VOL_HI, vp.VOL_STEP)
-        br_segs = design.level_count(qs.BRIGHT_LO, qs.BRIGHT_HI, qs.BRIGHT_STEP)
-        self.assertEqual(vol_segs, 21)
-        self.assertEqual(br_segs, vol_segs)
+    def test_media_line_and_cover(self):
+        import tempfile
+
+        import mpris
+        props = {"PlaybackStatus": "Playing", "Metadata": {"xesam:title": "Szám", "mpris:artUrl": "file:///x.png"}}
+        self.assertEqual(mpris.parse_mpris_snapshot("org.mpris.MediaPlayer2.x", "", props)["art"], "file:///x.png")
+        for bad in ("", "http://example.org/a.png", "file:///nincs/ilyen.png", "nem cím"):
+            self.assertIsNone(mpris.load_cover(bad, 8))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "borító kép.png")
+            path.write_bytes(b"nem kep")
+            self.assertIsNone(mpris.load_cover(path.as_uri(), 8))
+            try:
+                from PIL import Image
+            except ImportError:
+                return
+            Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(path)
+            self.assertEqual(mpris.load_cover(path.as_uri(), 8), b"\xff\0\0" * 64)
 
     def test_panel_helpers(self):
         self.assertEqual(qs.panel_halign_for_nav("left"), "end")

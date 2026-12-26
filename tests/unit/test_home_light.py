@@ -37,7 +37,7 @@ class Look(Case):
         for theme in ("light", "dark"):
             pal = design.palette(theme)
             for share in (0.0, 0.01, 0.35, 0.8, 1.0):
-                for ink in ("on_fg", "lit_dim"):
+                for ink in ("lit_fg", "lit_dim"):
                     self.assertGreaterEqual(contrast(rgb(pal[ink]), self.light.lit_rgb(pal, share)), 4.5, (theme, share, ink))
 
     def test_the_ends_are_the_approved_colors(self):
@@ -68,10 +68,10 @@ class Images(Case):
         self.assertEqual(made.count("mindig"), 1)
         self.assertEqual(len(self.light._images), self.light.MAX_IMAGES)
 
-    def test_halo_fades_out_at_its_edge(self):
-        for kind in self.light.HALOS:
+    def test_shadow_fades_out_at_its_edge(self):
+        for kind in self.light.SHADOWS:
             for scale in (0.6, 2 / 3, 1.2):
-                c = self.light.Halo(kind, scale).corner
+                c = self.light.Shadow(kind, scale).corner
                 self.assertEqual(len(c), len(c[0]))
                 self.assertLess(max(c[0]), 0.02, kind)              # nincs látható széle
                 self.assertGreater(c[-1][-1], 0.6, kind)

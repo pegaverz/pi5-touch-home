@@ -310,7 +310,7 @@ def region_texture(parsed):
 
 
 def _hex_to_rgba(hex_color, alpha=1.0):
-    s = str(hex_color or "#070b18").strip().lstrip("#")
+    s = str(hex_color or "#131516").strip().lstrip("#")
     if len(s) != 6:
         s = "070b18"
     try:
@@ -393,7 +393,7 @@ class FullscreenTransition:
         self._cache_app_key = ""
         self._cached_hdr_tex = None
         self._cached_dock_tex = None
-        self._bar_hex = pth_design.palette("dark")["bar"] if pth_design is not None else "#070b18"
+        self._bar_hex = pth_design.palette("dark")["bar"] if pth_design is not None else "#131516"
         self._move_start_us = 0
         self._last_tick_us = 0
         self._frame_intervals_ms = []

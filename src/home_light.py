@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – az Otthon ablak fénye, derengése és árnyékai (home_panel.py, home_detail.py, home_temps.py).
+"""Pi5 Touch Home – az Otthon ablak csempéinek színe és a lebegő kártyák árnyéka (home_panel.py, home_detail.py).
 
-Ami be van kapcsolva, az világít: a `Light` egy felület színe és ereje, a `surface()` rajzolja ki. A fentről eső fény
-egyetlen kis kép, minden méretre és színre ugyanaz; a derengés és az árnyék (`HALOS`) egyszer kiszámolt kép, a
-sarkaiból bármekkora téglalap köré összerakható. Képkockánként így nincs elmosás, csak kész képek kerülnek egymásra.
+A bekapcsolt eszköz csempéje a lámpa színét és erejét mutatja: a `Light` tartja számon, a `surface()` rajzolja ki. A
+csempén belüli fény egyetlen kis kép, minden méretre ugyanaz; a lebegő kártyák árnyéka (`SHADOWS`) egyszer kiszámolt
+kép, a sarkaiból bármekkora téglalap köré összerakható. Képkockánként így nincs elmosás, csak kész képek kerülnek egymásra.
 """
 import math
 from collections import OrderedDict
@@ -11,45 +11,18 @@ from collections import OrderedDict
 import gi
 
 gi.require_version("Gtk", "4.0")
-gi.require_version("Gsk", "4.0")
-gi.require_version("Graphene", "1.0")
-from gi.repository import Gdk, GLib, Graphene, Gsk  # noqa: E402
+from gi.repository import Gdk, GLib  # noqa: E402
 
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import ha_text  # noqa: E402
+from ds import rect, rgba, rounded  # noqa: E402
 
 RAY = 48                      # a fentről eső fény képének oldala (képpont)
 TEXEL = 2.0                   # az elmosott képek egy pontja ennyi képpont: szemre ugyanaz, negyedannyi memória
 MAX_IMAGES = 32
-# derengések és árnyékok: elmosás, növelés (−: szűkebb a felületnél), eltolás lefelé, sarok (dp)
-HALOS = {
-    "tile": (34, -8, 0, 20), "tile_day": (18, -8, 6, 20), "lift": (20, 0, 8, 20), "knob": (18, 0, 0, 15),
-    "window": (60, 0, 24, 30), "card": (44, 0, 16, 30),
-}
-SHADOW = "#000000"
+SHADOWS = {"lift": (20, 8, 20, 0.3), "window": (44, 14, 30, 0.28), "card": (36, 12, 30, 0.28)}   # elmosás, eltolás lefelé, sarok (dp), erő
 _images = OrderedDict()
-
-
-def rgba(color, alpha=1.0):
-    """Gdk.RGBA „#rrggbb” szövegből vagy (r, g, b) hármasból."""
-    c = Gdk.RGBA()
-    if isinstance(color, str):
-        c.parse(color)
-    else:
-        c.red, c.green, c.blue = (v / 255 for v in color)
-    c.alpha = alpha
-    return c
-
-
-def rect(x, y, w, h):
-    return Graphene.Rect().init(x, y, w, h)
-
-
-def rounded(x, y, w, h, r):
-    rr = Gsk.RoundedRect()
-    rr.init_from_rect(rect(x, y, w, h), r)
-    return rr
 
 
 # ------------------------------------------------------------------ közös képek
@@ -89,20 +62,20 @@ def blur(d, sigma):
     return 0.5 * math.erfc(d / (sigma * math.sqrt(2)))
 
 
-class Halo:
-    """Egy elmosott, lekerekített folt mérete képpontban. `out`: ennyivel nyúlik a széle elé, `inn`: innen befelé már
+class Shadow:
+    """Egy elmosott, lekerekített árnyék mérete képpontban. `out`: ennyivel nyúlik a széle elé, `inn`: innen befelé már
     egyenes a széle. A `corner` a bal felső sarka, soronként; a többi sarok és oldal ennek a tükörképe."""
 
     def __init__(self, kind, scale):
         px = pth_design.dp_factor(scale)
-        soft, self.grow, self.drop, r = (v * px for v in HALOS[kind])
-        r, sigma = r + self.grow, soft / 2
+        soft, self.drop, r = (v * px for v in SHADOWS[kind][:3])
+        sigma = soft / 2
         self.out, self.inn = math.ceil(1.4 * soft), math.ceil(max(r, abs(self.drop)) + 2)
         n = math.ceil((self.out + self.inn) / TEXEL)
         far = [r - ((i + 0.5) * (self.out + self.inn) / n - self.out) for i in range(n)]
         self.corner = [[blur(math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - r, sigma) for dx in far] for dy in far]
 
-    def slices(self, color):
+    def slices(self, color="#000000"):
         """A négy sarok és a négy oldal képe: [(bal, fent), …] szerinti kulccsal; 0: az oldal közepe."""
         c = self.corner
         side = [[row[-1]] for row in c]
@@ -111,26 +84,15 @@ class Halo:
                 (1, 1): _texture(flip[::-1], color), (0, -1): _texture(side, color), (0, 1): _texture(side[::-1], color),
                 (-1, 0): _texture([c[-1]], color), (1, 0): _texture([c[-1][::-1]], color)}
 
-    def whole(self, color, w, h):
-        """Az egész derengés egy képben, egy adott méretű felület köré."""
-        across, down = (max(1, round((v - 2 * self.inn) / TEXEL)) for v in (w, h))
-        half = [[*row, *[row[-1]] * across, *row[::-1]] for row in self.corner]
-        return _texture([*half, *[half[-1]] * down, *half[::-1]], color)
-
-
-def _halo(kind):
-    s = pth_ds.current_ui_scale()
-    return s, _shared((kind, s), lambda: Halo(kind, s))
-
-
-def halo(snap, kind, color, x, y, w, h, alpha):
-    """Derengés vagy árnyék egy téglalap körül, amelynek a mérete mozgás közben változhat. A közepe üres: azt a felület
-    úgyis eltakarja."""
+def shadow(snap, kind, x, y, w, h, share):
+    """Halk árnyék egy lebegő téglalap alatt, amelynek a mérete mozgás közben változhat; `share`: mennyire emelkedett már
+    fel (0–1). A közepe üres: azt a felület úgyis eltakarja."""
+    alpha = SHADOWS[kind][3] * share
     if alpha <= 0.004:
         return
-    s, spec = _halo(kind)
-    made = _shared((kind, s, color), lambda: spec.slices(color))
-    x, y, w, h = x - spec.grow, y - spec.grow + spec.drop, w + 2 * spec.grow, h + 2 * spec.grow
+    s = pth_ds.current_ui_scale()
+    spec, made = _shared((kind, s), lambda: (lambda one: (one, one.slices()))(Shadow(kind, s)))
+    y += spec.drop
     inn = min(spec.inn, w / 2, h / 2)
     n = spec.out + inn
     spots = {-1: (-spec.out, n), 0: (inn, None), 1: (-inn, n)}
@@ -142,20 +104,6 @@ def halo(snap, kind, color, x, y, w, h, alpha):
             snap.push_opacity(alpha)
             snap.append_texture(tex, rect(x + dx + (w if i > 0 else 0), y + dy + (h if j > 0 else 0), tw, th))
             snap.pop()
-
-
-def tile_halo(snap, kind, color, x, y, w, h, alpha):
-    """Ugyanez az egyforma méretű csempék köré: méretenként egyetlen kép."""
-    if alpha <= 0.004 or min(w, h) <= 0:
-        return
-    s, spec = _halo(kind)
-    x, y, w, h = x - spec.grow, y - spec.grow + spec.drop, w + 2 * spec.grow, h + 2 * spec.grow
-    tex = _shared((kind, s, color, round(w), round(h)), lambda: spec.whole(color, w, h))
-    if alpha < 1.0:
-        snap.push_opacity(alpha)
-    snap.append_texture(tex, rect(x - spec.out, y - spec.out, w + 2 * spec.out, h + 2 * spec.out))
-    if alpha < 1.0:
-        snap.pop()
 
 
 # ------------------------------------------------------------------ felület
@@ -174,22 +122,11 @@ def surface(snap, pal, color, x, y, w, h, r, light=1.0):
     snap.pop()
 
 
-def rim(snap, pal, x, y, w, h, r):
-    """Vékony fényperem a felület felső szélén. Csak azt a csíkot rajzolja, ahol látszik."""
-    c = Gdk.RGBA()
-    c.parse(pal["rim"])
-    snap.push_clip(rect(x, y, w, min(h, r + pth_ds.dp(1))))
-    snap.append_inset_shadow(rounded(x, y, w, h, r), c, 0, pth_ds.dp(1), 0, 0)
-    snap.pop()
-
-
 def warm(snap, pal, w, h):
-    """A fényperem és egy halvány csempe előre kirajzolva vágott területen is: a videokártyának ahhoz külön programja
-    van, és az első nyitás vagy görgetés közben fordítva akár negyed másodpercre megállna a mozgás."""
-    rim(snap, pal, 0, 0, w / 8, h / 8, h / 8)            # a gombnyi ablaké: itt a perem csíkja az egész felület
+    """Egy halvány csempe előre kirajzolva vágott területen is: a videokártyának ahhoz külön programja van, és az első
+    nyitás vagy görgetés közben fordítva akár negyed másodpercre megállna a mozgás."""
     for clip, area in ((snap.push_clip, rect(w / 4, 0, w / 2, h)), (snap.push_rounded_clip, rounded(w / 4, 0, w / 2, h, h / 4))):
         clip(area)
-        rim(snap, pal, 0, 0, w, h, h / 4)
         snap.push_opacity(0.5)
         for k in (0.0, 0.25):                    # két egymást fedő folt: ettől lesz külön réteg
             snap.append_color(rgba(pal["plate"]), rect(w * k, 0, w * (1 - k), h))
@@ -259,10 +196,4 @@ class Light:
             if on < 1.0:
                 snap.pop()
         if pressed:
-            surface(snap, pal, rgba(pal["on_fg" if on > 0.5 else "fg"], 0.1), x, y, w, h, r, 0.0)
-
-    def halo(self, snap, pal, x, y, w, h, alpha=1.0, moving=False):
-        """Este meleg derengés, a fényerővel együtt erősödik; nappal kis árnyék. `moving`: változó méretű kártya körül."""
-        kind = pal["halo_kind"]
-        power = 0.35 + 0.65 * (self.share or 0.0) if kind == "tile" else 1.0
-        (halo if moving else tile_halo)(snap, kind, pal["halo"], x, y, w, h, (self.on or 0.0) * alpha * 0.5 * power)
+            surface(snap, pal, rgba(pal["lit_fg" if on > 0.5 else "fg"], 0.1), x, y, w, h, r, 0.0)

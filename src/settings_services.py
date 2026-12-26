@@ -297,16 +297,13 @@ class ServicesCategory:
                                     on_tap=lambda: self._speaker_duck_mode("duck"))
         plate.append(self.spk_pause.widget)
         plate.append(self.spk_duck.widget)
-        self.spk_duck_cell = ds.LevelCell(
-            "Lehalkítás szintje", 0, 50, 5, 10, fmt=lambda v: f"{int(v)}%",
-            on_change=self._speaker_duck_level, subtitle="Alap: 10%")
+        self.spk_duck_cell = ds.SliderCell("Lehalkítás szintje", 0, 50, 5, 10, sub="Alap: 10%",
+                                           on_change=self._speaker_duck_level)
         plate.append(self.spk_duck_cell.widget)
 
         plate = page.section("Hangerő")
-        self.spk_vol_cell = ds.LevelCell(
-            "Bemondás hangereje", 10, 100, 5, 80, fmt=lambda v: f"{int(v)}%",
-            on_change=self._speaker_volume,
-            subtitle="Próbahangnál és külső kérésnél is; alap: 80%")
+        self.spk_vol_cell = ds.SliderCell("Bemondás hangereje", 10, 100, 5, 80, note="Próbahangnál és külső kérésnél is.",
+                                          icon="hang", sub="Alap: 80%", on_change=self._speaker_volume)
         plate.append(self.spk_vol_cell.widget)
 
         plate = page.section("Biztonsági token")
@@ -334,11 +331,10 @@ class ServicesCategory:
         self.spk_pause.set_selected(mode == "pause")
         self.spk_duck.set_selected(mode == "duck")
         dl = max(0, min(50, int(cfg.get("duck_level", 10))))
-        self.spk_duck_cell.set_value(dl)
-        self.spk_duck_cell.sub.set_label(
-            "Alap: 10%. Szüneteltetésnél akkor számít, ha a lejátszó nem állítható meg"
-            if mode == "pause" else "Alap: 10%")
-        self.spk_vol_cell.set_value(max(10, min(100, int(cfg.get("volume", 80)))))
+        self.spk_duck_cell.slider.set_value(dl)
+        self.spk_duck_cell.set_note(
+            "Szüneteltetésnél akkor számít, ha a lejátszó nem állítható meg." if mode == "pause" else "")
+        self.spk_vol_cell.slider.set_value(max(10, min(100, int(cfg.get("volume", 80)))))
         has_tok = bool(cfg.get("token"))
         self.spk_tok_row.set_subtitle("Beállítva: csak érvényes tokennel fogad kérést" if has_tok
                                       else "Nincs: a helyi hálózatról token nélkül is jöhet bemondás")

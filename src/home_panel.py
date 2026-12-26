@@ -57,7 +57,7 @@ NUM_SIZES = ((36, 300, 0.045, ""), (30, 300, 0.045, "is-m"), (24, 400, 0.03, "is
 STAGGER_MAX = 15              # ennyi csempe fér ki egyszerre; a többi azonnal a helyén van
 FLY_SCALE = 1.25
 LIFT = 0.04                   # a rendezéskor felemelt csempe ennyivel nagyobb
-SHADE = (6, 11, 17, 0.53)
+SHADE = (0, 0, 0, 0.45)
 ARM_S = 4.0                   # ennyi ideig várja a zár és a kapu a megerősítő koppintást
 SENT_S = 1.5
 OTHER_SOURCE_S = 0.7          # ugyanaz a koppintás két úton is ideér (érintésolvasó, sáv vagy réteg)
@@ -134,7 +134,7 @@ class Slide(Gtk.Widget):
             w, h, k = self.get_width(), self.get_height(), 1.0 + LIFT * lift
             snap.translate(_point(w * (1.0 - k) / 2, h * (1.0 - k) / 2))
             snap.scale(k, k)
-            home_light.halo(snap, "lift", home_light.SHADOW, 0, 0, w, h, 0.5 * lift)
+            home_light.shadow(snap, "lift", 0, 0, w, h, lift)
         self.snapshot_child(self.child, snap)
         if self.alpha < 1.0:
             snap.pop()
@@ -181,27 +181,6 @@ class TileButton(Gtk.Button):
             self.tile.light.draw(snap, self.tile.owner.pal, b.get_x(), b.get_y(), b.get_width(), b.get_height(),
                                  pth_ds.dp(pth_design.SIZE["hp_tile_radius"]), bool(self.get_state_flags() & Gtk.StateFlags.ACTIVE))
         self.snapshot_child(self.get_child(), snap)
-
-
-class TileGrid(Gtk.Grid):
-    """A csempék rácsa. A derengés minden csempe alá kerül, hogy a szomszédra ne világítson rá."""
-
-    def __init__(self, page, **kw):
-        super().__init__(**kw)
-        self.page = page
-
-    def do_snapshot(self, snap):
-        for t in self.page.views():
-            if t.light.on and t.slide.alpha > 0.0 and t.look != "warn":
-                ok, b = t.slide.compute_bounds(self)
-                dx, dy, _lift = t.slide.at
-                if ok:
-                    t.light.halo(snap, self.page.owner.pal, b.get_x() + dx, b.get_y() + dy, b.get_width(), b.get_height(),
-                                 t.slide.alpha)
-        child = self.get_first_child()
-        while child is not None:
-            self.snapshot_child(child, snap)
-            child = child.get_next_sibling()
 
 
 class TileView:
@@ -280,7 +259,7 @@ class TileView:
         if self.look == "warn":
             a = b = pal["warn_fg"]
         elif (self.light.on or 0.0) > 0.5:
-            a, b = pal["on_fg"], pal["lit_dim"]
+            a, b = pal["lit_fg"], pal["lit_dim"]
         else:
             a = b = pal["dim"]
         self.icon.set_color(a)
@@ -323,7 +302,7 @@ class Page:
     def __init__(self, owner, room_id):
         self.owner, self.room_id = owner, room_id
         gap = pth_ds.dp(pth_design.SIZE["hp_tile_gap"])
-        self.grid = TileGrid(self, column_homogeneous=True, column_spacing=gap, row_spacing=gap,
+        self.grid = Gtk.Grid(column_homogeneous=True, column_spacing=gap, row_spacing=gap,
                              valign=Gtk.Align.START, css_classes=["ds-hp-grid"])
         for col in range(3):         # kevés csempénél is három oszlop
             self.grid.attach(Gtk.Box(hexpand=True), col, 0, 1, 1)
@@ -360,7 +339,7 @@ class HomePanel:
         self._stagger = []
         self._lights = set()         # a csempék, amelyeknek épp változik a fénye
         self._new_page = False       # most került ki egy lap: ott minden fény rögtön a helyén van
-        self._texts = home_temps.Texts(app.win)
+        self._texts = pth_ds.Texts(app.win)
         self._warm_jobs = deque()    # az előmelegítés hátralévő lépései, képkockánként egy
         self.detail = None           # a nyitott (vagy épp záródó) részletablak
         self.arrange = None          # a folyamatban lévő rendezés
@@ -1366,7 +1345,7 @@ class HomePanel:
         (x, y, rw, rh), dy = grow_rect(self.btn, self.pan, e)
         radius = lerp(dp(12), dp(s["hp_radius"]), e)
         if e > 0.0:
-            home_light.halo(snap, "window", home_light.SHADOW, x, y, rw, rh, 0.5 * e)
+            home_light.shadow(snap, "window", x, y, rw, rh, e)
             snap.push_rounded_clip(home_light.rounded(x, y, rw, rh, radius))
             snap.save()
             snap.translate(_point(0, dy))
@@ -1376,7 +1355,6 @@ class HomePanel:
             if cover > 0.0:
                 snap.append_color(_rgba(pal["bar"], cover), _rect(x, y, rw, rh))
             snap.pop()
-            home_light.rim(snap, pal, x, y, rw, rh, radius)
 
         # a gomb felirata: „Otthon” és az élő szöveg, nyitva „Bezárás”
         title_h, live_h = (self._layouts[k][0].get_pixel_size()[1] for k in ("title", "live"))

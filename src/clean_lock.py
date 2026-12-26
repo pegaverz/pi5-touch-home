@@ -122,7 +122,7 @@ class CleanLockApp(Gtk.Application):
         )
         ic = pth_ds.Icon("qs_clean", size_dp=48)
         pal = pth_design.palette(self.opts.theme)
-        ic.set_color(pal["mark"])
+        ic.set_color(pal["fg"])
         ic.widget.set_halign(Gtk.Align.CENTER)
         inner.append(ic.widget)
 

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – Beállítások › Hang (v0.3).
 
-Hangerő: főzőlap-csúszka 5%-os fokozatokkal (ugyanaz az elem, mint a Felületméret), alatta
-Némítás kapcsoló. Hangkimenet: Kijelző (HDMI) / Bluetooth rádiólista, automatikus
+Hangerő: csúszka 5%-os fokozatokkal, alatta Némítás kapcsoló. Hangkimenet: Kijelző (HDMI) / Bluetooth rádiólista, automatikus
 Bluetooth-váltás kapcsoló, átjáró a Hálózat › Bluetooth oldalra. Billentyűhang: kapcsoló,
-hangerő-választó, próbahang. A PipeWire / PulseAudio hívások háttérszálon futnak.
+hangerő-csúszka, próbahang. A PipeWire / PulseAudio hívások háttérszálon futnak.
 """
 import os
 import threading
@@ -12,14 +11,14 @@ import threading
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GLib  # noqa: E402
 
 import audio as pth_audio  # noqa: E402
 import ds  # noqa: E402
 import keyclick as pth_keyclick  # noqa: E402
 import settings as pth_settings  # noqa: E402
+import volume_popover as pth_vp  # noqa: E402
 
-KEYCLICK_STEPS = (5, 10, 20, 35, 50)
 VOL_LO, VOL_HI, VOL_STEP = 0, 100, 5
 VOL_SEND_MS = 80     # húzás közben legfeljebb ennyi ms-enként megy wpctl hívás
 
@@ -42,9 +41,8 @@ class SoundCategory:
         page = ds.Page("Hang")
         self.page = page
         plate = page.section("Hangerő")
-        self.vol_cell = ds.LevelCell("Hangerő", VOL_LO, VOL_HI, VOL_STEP, 40,
-                                     fmt=lambda v: f"{int(v)}%", on_change=self._vol_changed,
-                                     subtitle="Koppints egy fokozatra, vagy húzd az ujjad")
+        self.vol_cell = ds.SliderCell("Hangerő", VOL_LO, VOL_HI, VOL_STEP, 40, icon="hang", on_change=self._vol_changed,
+                                      on_icon=lambda: self._mute_set(not getattr(self.app, "muted", False)))
         plate.append(self.vol_cell.widget)
         self.mute_row = ds.SwitchRow("Némítás", "Minden hang elhallgat, a hangerő megmarad",
                                      on_toggle=self._mute_set)
@@ -70,20 +68,11 @@ class SoundCategory:
         self.kc_row = ds.SwitchRow("Billentyűhang", "Halk kattanás a képernyő-billentyűzet "
                                    "gombjain", on_toggle=self._kc_set)
         plate.append(self.kc_row.widget)
-        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
-                       spacing=ds.dp(10))
-        top = Gtk.Box(spacing=ds.dp(12))
-        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
-                        valign=Gtk.Align.CENTER)
-        texts.append(ds.label("Kattanás hangereje", ("ds-row-title",)))
-        texts.append(ds.label("Alap: 10%", ("ds-row-sub",)))
-        top.append(texts)
-        top.append(ds.button("Próbahang", self._kc_test))
-        cell.append(top)
-        self.kc_choice = ds.Choice([(p, f"{p}%") for p in KEYCLICK_STEPS], 10, self._kc_vol)
-        cell.append(self.kc_choice.widget)
-        self.kc_cell = cell
-        plate.append(cell)
+        self.kc_cell = ds.SliderCell("Kattanás hangereje", 5, 100, 5, 10, sub="Alap: 10%", on_change=self._kc_vol,
+                                     on_drag_state=lambda on: None if on else self._kc_save())
+        plate.append(self.kc_cell.widget)
+        self.kc_test_row, _btn = ds.action_row("Próbahang", "Egy kattanás a beállított hangerővel", "Lejátszás", self._kc_test)
+        plate.append(self.kc_test_row.widget)
         return page.widget
 
     # ------------------------------------------------------------------ frissítés
@@ -108,9 +97,13 @@ class SoundCategory:
         muted = bool(getattr(self.app, "muted", False))
         # a felhasználó húzása közben (és utána rövid ideig) nem írjuk felül a csúszkát
         if vol is not None and GLib.get_monotonic_time() - self._vol_user_ts > 1_500_000:
-            self.vol_cell.set_value(vol)
+            self.vol_cell.slider.set_value(vol)
         self.mute_row.set_active(muted)
-        self.vol_cell.widget.set_opacity(0.55 if muted else 1.0)
+        self._vol_look(muted)
+
+    def _vol_look(self, muted):
+        s = self.vol_cell.slider
+        s.show(muted=bool(muted), icon=pth_vp.volume_icon_name(s.value, muted), sub=pth_audio.active_output_label(self._state))
 
     def _read_state(self):
         if self._reading:
@@ -137,13 +130,16 @@ class SoundCategory:
                                  "Nincs csatlakoztatva hangszóró")
         self.out_hdmi.set_subtitle("A kijelző saját hangszórója" if st.get("hdmi_sink")
                                    else "Nem elérhető")
+        self._vol_look(getattr(self.app, "muted", False))
         return False
 
     # ------------------------------------------------------------------ hangerő
     def _vol_changed(self, v):
         self._vol_user_ts = GLib.get_monotonic_time()
         v = int(v)
-        self.app.apply_volume_ui(v, getattr(self.app, "muted", False), from_sound=True)
+        muted = getattr(self.app, "muted", False)
+        self.app.apply_volume_ui(v, muted, from_sound=True)
+        self._vol_look(muted)
         self._vol_pending = v
         if not self._vol_src:
             self._vol_src = GLib.timeout_add(VOL_SEND_MS, self._vol_send)
@@ -161,7 +157,8 @@ class SoundCategory:
 
     def _mute_set(self, on):
         self.app.apply_volume_ui(getattr(self.app, "volume", None), bool(on), from_sound=True)
-        self.vol_cell.widget.set_opacity(0.55 if on else 1.0)
+        self.mute_row.set_active(on)
+        self._vol_look(on)
         self.page.set_status("Némítva" if on else "Hang visszakapcsolva")
 
         def done(_rc, _o, _e):
@@ -213,8 +210,9 @@ class SoundCategory:
         en = bool(aud.get("keyclick_enabled", True))
         vol = int(aud.get("keyclick_volume", 10))
         self.kc_row.set_active(en)
-        self.kc_choice.set_selected(vol if vol in KEYCLICK_STEPS else None)
-        self.kc_cell.set_sensitive(en)
+        self.kc_cell.slider.set_value(vol)
+        for w in (self.kc_cell.widget, self.kc_test_row.widget):
+            w.set_sensitive(en)
 
     def _kc_set(self, on):
         aud = self.m.SETTINGS.setdefault("audio", {})
@@ -228,9 +226,13 @@ class SoundCategory:
     def _kc_vol(self, pct):
         aud = self.m.SETTINGS.setdefault("audio", {})
         aud["keyclick_volume"] = int(pct)
-        pth_settings.save(self.m.SETTINGS)
+        if not self.kc_cell.slider.dragging:        # húzás közben a kártyára csak a végén ír
+            self._kc_save()
         pth_keyclick.play_click(pct)
         self.page.set_status(f"Billentyűhang hangereje: {pct}%")
+
+    def _kc_save(self):
+        pth_settings.save(self.m.SETTINGS)
 
     def _kc_test(self):
         vol = int((self.m.SETTINGS.get("audio") or {}).get("keyclick_volume", 10))

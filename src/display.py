@@ -398,10 +398,11 @@ def _icon_source_dir():
 def sync_waybar_style(s, theme_name=None, nav_align=None, bar_close=None, ha=None):
     """Legenerálja a téma- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
 
-    Visszaadja, hogy változott-e bármelyik fájl.
+    Visszaadja, mi változott: "config": a sávot újra kell tölteni; "style": a színeket magától átveszi
+    (`reload_style_on_change`), újratöltés, így villanás nélkül; "" : semmi.
     """
     if pth_design is None:
-        return False
+        return ""
     def_t, def_align = resolved_appearance()
     if theme_name not in ("light", "dark"):
         theme_name = def_t
@@ -416,12 +417,12 @@ def sync_waybar_style(s, theme_name=None, nav_align=None, bar_close=None, ha=Non
     os.makedirs(icons_dst, exist_ok=True)
     src_icons = _icon_source_dir()
     icon_px = max(1, int(pth_design.SIZE["wb_icon"] * pth_design.dp_factor(s) + 0.5))
-    changed = False
     app_dir = os.environ.get("PTH_APP_DIR", "/opt/pi5-touch-home")
     conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir, bar_close=bar_close,
                                                    ha=ha),
                       ensure_ascii=False, indent=2) + "\n"
-    changed |= write(os.path.join(dst, "config.jsonc"), conf)
+    new_conf = write(os.path.join(dst, "config.jsonc"), conf)
+    changed = False
     for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name):
         src_p = os.path.join(src_icons, f"{svg_name}.svg")
         try:
@@ -432,7 +433,7 @@ def sync_waybar_style(s, theme_name=None, nav_align=None, bar_close=None, ha=Non
             pass
     css = pth_design.build_waybar_css(s, theme_name, icon_dir=icons_dst, nav_align=nav_align)
     changed |= write(os.path.join(dst, "style.css"), css)
-    return changed
+    return "config" if new_conf else "style" if changed else ""
 
 
 def _data_home():
@@ -599,8 +600,9 @@ def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, bar_close=Non
     w, _h = _active_dims(st, cur=cur)
     s = ui_scale(w, st["scale_factor"])
     changed = False
-    if sync_waybar_style(s, theme_name=theme_name, nav_align=nav_align, bar_close=bar_close, ha=ha):
-        if reload_bar:
+    bar = sync_waybar_style(s, theme_name=theme_name, nav_align=nav_align, bar_close=bar_close, ha=ha)
+    if bar:
+        if reload_bar and bar == "config":
             reload_waybar()
         changed = True
     # Ugyanaz a téma az ablakfejlécen (labwc); csak változáskor tölt újra

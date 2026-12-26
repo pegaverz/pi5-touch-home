@@ -155,7 +155,7 @@ class SystemToast:
     def _paint_colors(self):
         pal = pth_design.palette(self.app.current_ds_theme())
         if self.icon is not None:
-            self.icon.set_color(pal["mark"])
+            self.icon.set_color(pal["fg"])
 
     def set_theme(self, ds_theme):
         target = self.win if self.win is not None else (self.pill if self._overlay_mode else None)
