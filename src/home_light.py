@@ -186,6 +186,7 @@ def rim(snap, pal, x, y, w, h, r):
 def warm(snap, pal, w, h):
     """A fényperem és egy halvány csempe előre kirajzolva vágott területen is: a videokártyának ahhoz külön programja
     van, és az első nyitás vagy görgetés közben fordítva akár negyed másodpercre megállna a mozgás."""
+    rim(snap, pal, 0, 0, w / 8, h / 8, h / 8)            # a gombnyi ablaké: itt a perem csíkja az egész felület
     for clip, area in ((snap.push_clip, rect(w / 4, 0, w / 2, h)), (snap.push_rounded_clip, rounded(w / 4, 0, w / 2, h, h / 4))):
         clip(area)
         rim(snap, pal, 0, 0, w, h, h / 4)
