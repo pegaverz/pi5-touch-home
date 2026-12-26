@@ -614,20 +614,13 @@ class HomePanel:
             self.temps_sum.show(ha_text.headline(self.ha.snapshot), self.pal["fg"])
             return
         now, h = t.x >= ha_temps.SLOTS, data["history"]
-        out = self._outside(data) if now else None
+        out = ha_text.outside(self.ha.snapshot, time.monotonic()) if now else None
         if not now and data["outside"]:
             v = h.at(data["outside"], t.x, data["items"][data["outside"]]["value"])
             out = f"{ha_text.hu(v)}°" if v is not None else None
         time_text = "Most" if now else ha_temps.when(h.time(t.x), h.end)
         self.temps_sum.show(f"{time_text}, kint {out}" if out else time_text, self.pal["fg"])
 
-    def _outside(self, data):
-        """A mostani kinti hőfok: a kiválasztott hőmérőé, ha nincs ilyen, a Kezdőlap időjárásáé."""
-        if data["outside"]:
-            v = data["items"][data["outside"]]["value"]
-            return f"{ha_text.hu(v)}°" if v is not None else None
-        v = ((getattr(self.app, "_wx_data", None) or {}).get("current") or {}).get("temp")
-        return f"{ha_text.hu(ha_temps.convert(v, '°C', data['unit']), 0)}°" if v is not None else None
 
     def pin_rect(self, eid):
         """Egy szoba feliratának helye a képernyőn, vagy None."""
@@ -665,7 +658,7 @@ class HomePanel:
         """A bal sáv sorai: [(kulcs, név, alcím)]."""
         rows = [(FAVORITES, "Kedvencek", ha_text.house_sub(snap["summary"]))]
         if snap["temps"]["page"]:
-            out = self._outside(snap["temps"])
+            out = ha_text.outside(snap, time.monotonic())
             rows.append((TEMPS, "Hőmérséklet", f"Kint {out}" if out else ""))
         return rows + [(r["id"], r["name"], ha_text.room_sub(r)) for r in snap["rooms"]]
 

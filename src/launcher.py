@@ -2294,17 +2294,7 @@ class Launcher(Gtk.Application):
                 self.show_toast("WiFi kapcsolat bontva", "wifi_off")
         if hasattr(self, "st_wifi"):
             self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
-        if hasattr(self, "st_wifi_btn") and hasattr(self, "st_wifi_icon"):
-            connected = bool(ssid)
-            if not connected:
-                self.st_wifi_icon.set_name("wifi_off")
-            else:
-                bars = pth_netops.signal_bars(sig)
-                ic_map = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3", 4: "halozat"}
-                self.st_wifi_icon.set_name(ic_map.get(bars, "halozat"))
-            pth_ds.set_class(self.st_wifi_btn, "is-on", connected)
-            pth_ds.set_class(self.st_wifi_btn, "is-dim", not connected)
-            self._paint_pills()
+        self._sync_radio_pills()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.wifi_ssid = self.wifi_state[0]
             self.quick_settings.wifi_signal = self.wifi_state[1]
@@ -2318,6 +2308,64 @@ class Launcher(Gtk.Application):
             net = fr.impl("halozat")
             if net is not None:
                 net.on_status()
+
+    def set_bt_state(self, names):
+        """Közös Bluetooth-állapot, mint a WiFi-é; `names`: a csatlakozott eszközök."""
+        bt_lbl = names[0] if names else "Nincs csatlakoztatva"
+        prev_bt = self.st_bt.get_label()
+        self.st_bt.set_label(bt_lbl)
+        if not getattr(self, "_bt_seen", False):
+            self._bt_seen = True
+        elif prev_bt != bt_lbl and bt_lbl != "…":
+            if names:
+                self.show_toast(f"Bluetooth csatlakozva: {names[0]}", "bluetooth")
+            else:
+                self.show_toast("Bluetooth bontva", "bluetooth")
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.bt_device = names[0] if names else ""
+            if names:
+                self.quick_settings.bt_powered = True
+            if self.quick_settings.is_visible():
+                self.quick_settings._sync_ui(update_sliders=False)
+        self._bt_names = names
+        self._sync_radio_pills()
+        if self.stack.get_visible_child_name() == "settings":
+            self.settings_frame.refresh_rail()
+
+    def _sync_radio_pills(self):
+        """A felső sor WiFi- és Bluetooth-gombja: ha minden rendben, olyan, mint a többi; kikapcsolva halvány; ha nincs
+        meg a kapcsolat, kis figyelmeztető pötty van rajta."""
+        if not hasattr(self, "st_bt_dot"):
+            return
+        ssid, signal = getattr(self, "wifi_state", None) or (None, 0)
+        bars = pth_netops.signal_bars(signal) if ssid else None
+        self.st_wifi_icon.set_name({None: "wifi_off", 0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3"}.get(bars, "halozat"))
+        names, known = getattr(self, "_bt_names", ()), bool((SETTINGS.get("audio") or {}).get("bt_last_mac"))
+        for btn, dot, state in (
+                (self.st_wifi_btn, self.st_wifi_dot, pth_netops.radio_state(bool(ssid), self._radio_on["wifi"], not self._wired)),
+                (self.st_bt_btn, self.st_bt_dot, pth_netops.radio_state(bool(names), self._radio_on["bt"], known))):
+            pth_ds.set_class(btn, "is-dim", state == "off")
+            dot.set_visible(state == "lost")
+
+    def _radio_known(self, kind, on):
+        self._radio_on[kind] = on
+        self._sync_radio_pills()
+
+    def _poll_radios(self, wifi, bt):
+        """Kapcsolat nélkül: ki van-e kapcsolva a rádió, vagy csak a kapcsolat hiányzik."""
+        if wifi:
+            self._radio_known("wifi", True)
+        elif wifi is not None:
+            def wifi_known(rc, out, _err):
+                if rc == 0:
+                    on, self._wired = pth_netops.wifi_device(out)
+                    self._radio_known("wifi", on)
+            run_async(["nmcli", "-t", "-f", "TYPE,STATE", "device"], wifi_known)
+        if bt:
+            self._radio_known("bt", True)
+        elif bt is not None:
+            run_async(["bluetoothctl", "show"], lambda rc, out, _e: rc == 0 and "Powered:" in out and self._radio_known(
+                "bt", "Powered: yes" in out))
 
     def _home_size(self):
         """A Kezdőlap mérete képpontban; amíg nincs a kijelzőn, a kijelzőé az alsó sáv nélkül."""
@@ -2420,10 +2468,10 @@ class Launcher(Gtk.Application):
         return True
 
     def _paint_pills(self):
-        """A felső kerek gombok ikonja: bekapcsolva a meleg fény betűszíne, különben a téma szövegszíne."""
+        """A felső kerek gombok ikonja a téma szövegszínével."""
         pal = pth_design.palette(self.current_ds_theme())
-        for btn, icon in getattr(self, "pills", ()):
-            icon.set_color(pal["on_fg"] if btn.has_css_class("is-on") else pal["fg"])
+        for _btn, icon in getattr(self, "pills", ()):
+            icon.set_color(pal["fg"])
 
     def apply_animations(self):
         on = bool((SETTINGS.get("display") or {}).get("animations", True))
@@ -4484,21 +4532,26 @@ class Launcher(Gtk.Application):
         bar = Gtk.Box(spacing=dp(8), css_classes=["ds-home-bar"])
         icon_dp = S["home_top_icon"]
         self.pills = []
+        self._radio_on, self._wired = {"wifi": None, "bt": None}, False      # None: még nem tudjuk
 
         def pill_icon(icon_name, cb):
             b = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
                            valign=Gtk.Align.CENTER)
             ic = pth_ds.Icon(icon_name, size_dp=icon_dp)
             self.pills.append((b, ic))
-            b.set_child(ic.widget)
+            dot = Gtk.Box(css_classes=["ds-dot", "ds-dot-warn"], can_target=False, visible=False,
+                          halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=dp(6), margin_end=dp(6))
+            over = Gtk.Overlay(child=ic.widget)
+            over.add_overlay(dot)
+            b.set_child(over)
             b.connect("clicked", lambda *_: cb())
             bar.append(b)
-            return b, ic
+            return b, ic, dot
 
-        self.st_wifi_btn, self.st_wifi_icon = pill_icon(
+        self.st_wifi_btn, self.st_wifi_icon, self.st_wifi_dot = pill_icon(
             "halozat", lambda: (pth_event_log.log_event("ui", "tap", "launcher", btn="wifi", screen="home"),
                                 self.open_settings("halozat/wifi")))
-        self.st_bt_btn, self.st_bt_icon = pill_icon(
+        self.st_bt_btn, self.st_bt_icon, self.st_bt_dot = pill_icon(
             "bluetooth", lambda: (pth_event_log.log_event("ui", "tap", "launcher", btn="bt", screen="home"),
                                   self.open_settings("halozat/bluetooth")))
 
@@ -5025,6 +5078,7 @@ class Launcher(Gtk.Application):
         def wifi_done(_rc, out, _err):
             nets = pth_netops.parse_wifi_list(out)
             self.set_wifi_state(*pth_netops.active_wifi(nets))
+            self._poll_radios(bool(self.wifi_state[0]), None)
         run_async(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID",
                    "dev", "wifi", "list", "--rescan", "no"], wifi_done)
 
@@ -5034,29 +5088,8 @@ class Launcher(Gtk.Application):
             if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_BT") is not None:
                 dbt = os.environ["PTH_DEMO_BT"].strip()
                 names = [dbt] if dbt and dbt not in ("0", "off", "none") else []
-            bt_lbl = names[0] if names else "Nincs csatlakoztatva"
-            prev_bt = self.st_bt.get_label()
-            self.st_bt.set_label(bt_lbl)
-            if not getattr(self, "_bt_seen", False):
-                self._bt_seen = True
-            elif prev_bt != bt_lbl and bt_lbl != "…":
-                if names:
-                    self.show_toast(f"Bluetooth csatlakozva: {names[0]}", "bluetooth")
-                else:
-                    self.show_toast("Bluetooth bontva", "bluetooth")
-            if hasattr(self, "st_bt_btn") and hasattr(self, "st_bt_icon"):
-                bt_on = bool(names)
-                pth_ds.set_class(self.st_bt_btn, "is-on", bt_on)
-                pth_ds.set_class(self.st_bt_btn, "is-dim", not bt_on)
-                self._paint_pills()
-            if getattr(self, "quick_settings", None) is not None:
-                self.quick_settings.bt_device = names[0] if names else ""
-                if names:
-                    self.quick_settings.bt_powered = True
-                if self.quick_settings.is_visible():
-                    self.quick_settings._sync_ui(update_sliders=False)
-            if self.stack.get_visible_child_name() == "settings":
-                self.settings_frame.refresh_rail()
+            self.set_bt_state(names)
+            self._poll_radios(None, bool(names))
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
 
         if (self.volume is None or not getattr(self, "audio_monitor", None)

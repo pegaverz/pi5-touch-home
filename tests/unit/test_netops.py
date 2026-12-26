@@ -125,5 +125,23 @@ class Bluetooth(unittest.TestCase):
         self.assertEqual(got, [None])
 
 
+class RadioState(unittest.TestCase):
+    """A felső sor WiFi- és Bluetooth-gombja: a rendes állapot nem feltűnő, a kikapcsolt halvány, a baj jelzést kap."""
+
+    def test_states(self):
+        s = netops.radio_state
+        self.assertEqual([s(True, None), s(True, True), s(False, None)], ["ok"] * 3)
+        self.assertEqual(s(False, False), "off")
+        self.assertEqual(s(False, True), "lost")
+        self.assertEqual(s(False, True, expected=False), "ok", "nincs megjegyzett eszköz, vagy kábelen megy a hálózat")
+
+    def test_wifi_device(self):
+        d = netops.wifi_device
+        self.assertEqual(d("wifi:connected\nethernet:unavailable\n"), (True, False))
+        self.assertEqual(d("wifi:unavailable\nethernet:connected\n"), (False, True))
+        self.assertEqual(d("wifi:disconnected\nethernet:connected (externally)\n"), (True, False), "az Android hídja nem kábel")
+        self.assertEqual(d(""), (False, False))
+
+
 if __name__ == "__main__":
     unittest.main()

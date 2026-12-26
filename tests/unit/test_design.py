@@ -3,6 +3,7 @@ témában, téma-feloldás (napkelte / napnyugta), főzőlap-csúszka matek, dp-
 valamint a settings.json téma mezőinek ellenőrzése."""
 import datetime
 import os
+import re
 import tempfile
 import unittest
 
@@ -37,8 +38,8 @@ class TestPalette(unittest.TestCase):
                     self.assertGreaterEqual(c(p["fg"], p[base]), 7.0)
                     self.assertGreaterEqual(c(p["dim"], p[base]), 4.5)
                     self.assertGreaterEqual(c(p["mark"], p[base]), 3.0)          # nem szöveges jel: WCAG 1.4.11
-                    # bekapcsolva: a kitöltés vagy a sötét pereme válik el
-                    self.assertGreaterEqual(max(c(p["on"], p[base]), c(p["on_edge"], p[base])), 3.0)
+                    if name == "dark":       # nappal a szín, az árnyék és a felirat választja el, lásd lentebb
+                        self.assertGreaterEqual(c(p["on"], p[base]), 3.0)
             with self.subTest(theme=name):
                 for bg, fgs in (("on", ("on_fg", "on_dim")), ("on_press", ("on_fg", "on_dim")), ("danger", ("danger_fg",)),
                                 ("warn", ("warn_fg",)), ("fill", ("fg",)), ("plate_press", ("fg",)), ("bar", ("wb_close_fg", "wb_live"))):
@@ -86,13 +87,29 @@ class TestPalette(unittest.TestCase):
             for line in (ln for ln in css.split("\n") if selector in ln):
                 self.assertIn("box-shadow: inset", line)
 
-    def test_every_lit_surface_has_its_edge_in_the_light_theme(self):
-        """Nappal a meleg szín a halványkéken magában kevés: ahol bekapcsolt felület van, ott a sötét pereme is."""
+    def test_lit_surfaces_have_light_and_shadow_not_an_outline(self):
+        """Nappal a bekapcsolt felületet a felülről lefelé mélyülő szín és egy kis árnyék emeli ki; barna körvonal sehol
+        nincs, a csúszkák szeletein árnyék sem."""
         p = design.palette("light")
-        lines = [ln for ln in design.build_css(2 / 3).split("\n") if ".ds-light" in ln and f"background: {p['on']};" in ln]
-        self.assertGreater(len(lines), 10)
+        css = design.build_css(2 / 3)
+        lines = [ln for ln in css.split("\n") if ".ds-light" in ln]
+        lit = [ln for ln in lines if f"background: {p['lit']};" in ln]
+        self.assertGreater(len(lit), 9)
+        for line in lit:
+            self.assertRegex(line, r"box-shadow: 0 \d+px \d+px rgba")
         for line in lines:
-            self.assertIn(p["on_edge"], line)
+            if "is-on" in line or "is-sel" in line or "is-primary" in line or ":checked" in line:
+                self.assertNotIn("inset 0 0 0", line)
+            if ".ds-seg.is-on" in line:
+                self.assertNotIn("shadow", line)
+        self.assertNotIn(p["mark"], design.build_waybar_css(2 / 3, "light"))
+
+    def test_lit_state_is_not_only_a_color(self):
+        """A kiválasztott gomb felirata vastagabb is, mint a többié."""
+        css = design.build_css(2 / 3)
+        for rule in (".ds-choice-opt.is-sel label", ".ds-hp-segb.is-on label", ".ds-hp-btn.is-on label",
+                     ".ds-apps-filter-btn.is-sel label", ".ds-wp-card.is-sel .ds-wp-title"):
+            self.assertRegex(css, re.escape(rule) + r"[^{]*\{[^}]*font-weight: 700")
 
     def test_icon_colors_follow_theme(self):
         self.assertEqual(len({c for name in ("light", "dark") for c in design.icon_colors(name)}), 4)

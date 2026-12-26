@@ -142,19 +142,18 @@ class SystemCategory:
         return page.widget
 
     def _refresh_root(self):
-        up = getattr(self.app, "updates_panel", None)
-        if up is not None:
-            self.upd_row.set_subtitle(up.summary_text())
-            self.upd_dots["linux"].set_visible(up.has_linux_update())
-            self.upd_dots["app"].set_visible(up.has_app_update())
+        self.on_status()
         self.fan_show()
+        self._clock_row()
+        self._psu_show()
+        self.about_row.set_value(self.m.version_text().split(" ")[0])
+
+    def _clock_row(self):
         cpu = self.m.clock_model("cpu")[1]
         gpu = self.m.clock_model("gpu")[1]
         trial = self.m.read_kv(self.m.CLOCK_TRIAL)
         self.clk_row.set_value(f"{cpu} / {gpu} MHz")
         self.clk_row.set_subtitle("Próba folyamatban" if trial else "CPU / GPU, próbával")
-        self._psu_show()
-        self.about_row.set_value(self.m.version_text().split(" ")[0])
 
     # ------------------------------------------------------------------ keret-felület
     def on_show(self):
@@ -168,16 +167,17 @@ class SystemCategory:
         elif sub == "nevjegy":
             self.about_refresh(slow=True)
 
-    def on_leave(self, _sub):
-        if self.nav.current() == "root":
+    def on_return(self, page):
+        if page == "root":
             self._refresh_root()
 
     def on_status(self):
-        if self.nav.current() == "root":
-            up = getattr(self.app, "updates_panel", None)
-            if up is not None:
-                self.upd_dots["linux"].set_visible(up.has_linux_update())
-                self.upd_dots["app"].set_visible(up.has_app_update())
+        """Az új verziók keresése a háttérben is véget érhet."""
+        up = getattr(self.app, "updates_panel", None)
+        if up is not None:
+            self.upd_row.set_subtitle(up.summary_text())
+            self.upd_dots["linux"].set_visible(up.has_linux_update())
+            self.upd_dots["app"].set_visible(up.has_app_update())
 
     def tick(self):
         cur = self.nav.current()
@@ -417,6 +417,7 @@ class SystemCategory:
                 say("Próba megszakítva; újraindítás után az előző érték" if rc == 0
                     else "Megszakítás: " + (e[-1] if e else "nem sikerült"))
                 self.clock_show()
+                self._clock_row()
             m.run_async(m.root_cmd("clock", "abort"), stopped, 20)
             return
         _m, t, v = mode

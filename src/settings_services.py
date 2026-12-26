@@ -36,6 +36,7 @@ try:
 except ImportError:
     pth_vnc_guard = None
 
+FACTS = frozenset({"spk", "smb", "ssh", "keys", "vnc", "viewers"})      # ennyiből áll össze a gyökér
 SPEAKER_UNIT = "pi5-touch-home-speaker.service"
 PAIR_MINUTES = 10
 
@@ -66,7 +67,8 @@ class ServicesCategory:
         self.app = frame.app
         self.m = frame.m
         self._spk_cfg = pth_speaker.load_config()
-        self._live = None            # élő Fut / Áll állapot a sáv összefoglalójához
+        self._facts = {}             # amit a szolgáltatásokról legutóbb megtudtunk, bármelyik lap olvasta is ki
+        self._spk_rev = 0            # a bemondások beállításának saját módosításai
         self._spk_save_src = 0
         self._spk_testing = False
         self._smb_busy = False
@@ -108,9 +110,21 @@ class ServicesCategory:
 
     def menu_summary(self):
         """Az élő állapotból, ha a gyökér már kiolvasta (ugyanaz, mint a sorok Fut / Áll értéke)."""
-        if self._live is not None:
-            return _running_text(self._live)
-        return menu_summary(self.m.SETTINGS, self.ssh_active)
+        f = self._facts
+        if not self._known():
+            return menu_summary(self.m.SETTINGS, self.ssh_active)
+        ssh = f["ssh"]["active"]
+        return _running_text([("Bemondások", f["spk"]), ("SMB", f["smb"]), ("SSH", ssh), ("VNC", f["vnc"] and ssh)])
+
+    def _known(self):
+        return FACTS <= self._facts.keys()
+
+    def _learn(self, **facts):
+        """Új tudnivaló: a gyökér sorai és a bal sáv is rögtön követik, ha épp az látszik."""
+        self._facts.update(facts)
+        if self._known():
+            self._paint_root()
+            self.f.refresh_rail()
 
     # ------------------------------------------------------------------ gyökér
     def _build_root(self):
@@ -137,7 +151,7 @@ class ServicesCategory:
         return page.widget
 
     def refresh_root(self):
-        m = self.m
+        m, rev = self.m, self._spk_rev
 
         def work():
             rc, out, _ = svc._run(["systemctl", "--user", "is-active", SPEAKER_UNIT], 4)
@@ -149,17 +163,22 @@ class ServicesCategory:
             ssh_st = svc.read_ssh_status(m)
             keys = len(svc.parse_authorized_keys())
             return spk_act, spk_cfg, smb_on, ssh_st, keys, svc.is_wayvnc_running(), \
-                svc.detect_vnc_clients()
+                svc.detect_vnc_clients(), rev
         self._bg(work, self._root_apply)
 
-    def _root_apply(self, spk_act, spk_cfg, smb_on, ssh_st, keys, vnc_run, vnc_cli):
+    def _root_apply(self, spk_act, spk_cfg, smb_on, ssh_st, keys, vnc_run, vnc_cli, rev):
         self._ssh_state = ssh_st
         self.ssh_active = ssh_st["active"]
-        self._live = [("Bemondások", spk_act), ("SMB", smb_on), ("SSH", ssh_st["active"]),
-                      ("VNC", vnc_run and ssh_st["active"])]
-        self.f.refresh_rail()
+        if rev == self._spk_rev:                 # különben közben itt módosult, a fájl a régebbi
+            self._spk_cfg = spk_cfg
+        self._learn(spk=spk_act, smb=smb_on, ssh=ssh_st, keys=keys, vnc=vnc_run, viewers=vnc_cli)
+
+    def _paint_root(self):
+        """A gyökér sorai a legutóbb megtudottakból."""
         if not self._shown("root"):
             return
+        f, spk_cfg = self._facts, self._spk_cfg
+        spk_act, smb_on, ssh_st, keys, vnc_run, vnc_cli = (f[k] for k in ("spk", "smb", "ssh", "keys", "vnc", "viewers"))
         sp_en = bool((self.m.SETTINGS.get("speaker") or {}).get("enabled"))
         mode = ("zene szünetel" if spk_cfg["duck_mode"] == "pause"
                 else f"zene lehalkul {spk_cfg['duck_level']}%-ra")
@@ -220,9 +239,16 @@ class ServicesCategory:
             GLib.source_remove(self._pair_src)
             self._pair_src = 0
         self.ha.on_leave(sub)
-        if self.nav.current() == "root":
-            self.refresh_root()
-            self.ha.on_show()
+
+    def on_return(self, page):
+        if page == "root" and self._known():
+            self._paint_root()
+        elif page == "bemondasok":
+            self._speaker_controls()
+        elif page == "smb" and self._smb_on is not None and not self._smb_busy:
+            self._smb_show(self._smb_on)
+        if page == "root" or page in settings_ha.SUBPAGES:
+            self.ha.on_return()
 
     def tick(self):
         cur = self.nav.current()
@@ -319,20 +345,22 @@ class ServicesCategory:
         self.spk_tok_row.set_value("van" if has_tok else "nincs")
         ds.set_button_text(self.spk_tok_set, "Token módosítása" if has_tok else "Token megadása")
         self.spk_tok_clr.set_sensitive(has_tok)
+        self.spk_auth.set_subtitle("Authorization: Bearer <token> fejléc kell" if has_tok
+                                   else "Token nélkül, csak a helyi hálózatról")
 
     def _speaker_live(self):
         en = bool((self.m.SETTINGS.get("speaker") or {}).get("enabled"))
         port = self._spk_cfg.get("port", 8124)
-        has_tok = bool(self._spk_cfg.get("token"))
 
         def work():
             last = pth_speaker.load_last_play()
             ip = svc.current_ip(use_cache=False)
             rc, out, _e = svc._run(["systemctl", "--user", "is-active", SPEAKER_UNIT], 5)
-            return en, port, has_tok, last, ip, rc == 0 and out.strip() == "active"
+            return en, port, last, ip, rc == 0 and out.strip() == "active"
         self._bg(work, self._speaker_live_apply)
 
-    def _speaker_live_apply(self, en, port, has_tok, last, ip, active):
+    def _speaker_live_apply(self, en, port, last, ip, active):
+        self._learn(spk=active)
         if not self._shown("bemondasok"):
             return
         _u, ip, host, target = svc.conn_target(ip)
@@ -340,8 +368,6 @@ class ServicesCategory:
         self.spk_local.widget.set_visible(bool(ip and host))
         if ip and host:
             self.spk_local.set_subtitle(f"POST http://{host}.local:{port}/play")
-        self.spk_auth.set_subtitle("Authorization: Bearer <token> fejléc kell" if has_tok
-                                   else "Token nélkül, csak a helyi hálózatról")
         if last and last.get("time"):
             src = "helyi próbahang" if last.get("kind") == "test" else \
                 f"innen: {last.get('ip') or 'ismeretlen'}"
@@ -354,6 +380,7 @@ class ServicesCategory:
             f"Engedélyezve, indul… (:{port})" if en else "Kikapcsolva")
 
     def _speaker_schedule_save(self, msg, immediate=False):
+        self._spk_rev += 1
         if self._spk_save_src:
             GLib.source_remove(self._spk_save_src)
             self._spk_save_src = 0
@@ -367,6 +394,7 @@ class ServicesCategory:
         st = self.spk_page.set_status
         try:
             self._spk_cfg = pth_speaker.save_config(self._spk_cfg)
+            self._spk_rev += 1                   # egy épp futó olvasás még a mentés előttit is hozhatja
         except OSError as e:
             st(f"Mentési hiba: {e}")
             return False
@@ -532,12 +560,12 @@ class ServicesCategory:
         self._bg(work, self._smb_apply)
 
     def _smb_apply(self, on, ip=Ellipsis):
-        if self._smb_busy or not self._shown("smb"):
-            return
-        self._smb_show(on, ip)
+        if not self._smb_busy:
+            self._smb_show(on, ip)
 
     def _smb_show(self, on, ip=Ellipsis):
         self._smb_on = on
+        self._learn(smb=on)
         user, ip, host, _t = svc.conn_target(ip)
         share = pth_settings.LIBRARY_NAME
         self.smb_addr.set_subtitle(f"\\\\{host}\\{share}")
@@ -734,6 +762,7 @@ class ServicesCategory:
         en = bool((self.m.SETTINGS.get("vnc") or {}).get("enabled", True))
         eff_run = running or (self._test() and en and ssh_on)
         self.app.update_vnc_indicator(clients)
+        self._learn(ssh=ssh_st, vnc=running, viewers=clients)
         if not self._shown("vnc"):
             return
         self.vnc_switch.widget.set_sensitive(ssh_on)
@@ -865,6 +894,7 @@ class ServicesCategory:
         self._ssh_keys_count = len(keys)
         user, ip, host, target = svc.conn_target(ip)
         self._ssh_conn = (user, target)
+        self._learn(ssh=st, keys=len(keys))
         if not self._shown("ssh"):
             return
         active, pw_auth = st["active"], st["password_auth"]

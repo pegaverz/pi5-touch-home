@@ -14,8 +14,12 @@ A régi oldalak és a „Régi Beállítások nézet” megszűntek (docs/DESIGN
 A látható kategória 5 mp-enként frissül (tick), amíg a Beállítások látszik.
 
 Egy kategória-objektum (impl) felülete: .nav (ds.NavStack), on_show(), on_sub(név),
-tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor) és on_status() (a kezdőlap
-állapotsorának frissülésekor).
+tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor), on_return(név) és on_status() (a
+kezdőlap állapotsorának frissülésekor).
+
+on_return(név): visszalépéskor a `név` lap került elő (a gyökér is). A lapot a már ismert adatokkal rajzolja újra,
+még a becsúszás első képkockája előtt; keresést és lekérést nem indít, a görgetéshez és a beírt szöveghez nem nyúl.
+Akinek aloldala van, annak kötelező. Ami háttérszálon készül el, az a végén maga frissíti a látszó lapot.
 """
 import json
 import os
@@ -66,6 +70,7 @@ PREBUILD_DELAY_MS = 4000   # induláskor ennyi után kezdi a lusta kategóriák 
 PREBUILD_GAP_MS = 250
 TICK_SEC = 5
 CLEAN_SECONDS = 30
+MODE_WAIT_S = 20           # felbontásváltás után ennyi idő alatt indul újra a felület
 # A Kijelző és a Megjelenés itt épül fel; a többi kategória saját modulban, lustán
 IMPLS = {
     "halozat": settings_net.NetworkCategory,
@@ -106,6 +111,7 @@ class SettingsFrame:
         self.current = None
         self._disp_cur = None
         self._disp_modes_sig = None
+        self._disp_want = None   # (a most kért felbontás, meddig várunk rá)
         self._anim_on = True
         self._tick_src = 0
         self._clean_src = 0
@@ -272,7 +278,19 @@ class SettingsFrame:
         impl = self.cats[self.current].get("impl")
         if impl is not None and hasattr(impl, "on_leave"):
             impl.on_leave(left)
+        self.repaint_page()
         return True
+
+    def repaint_page(self):
+        """Az épp látszó lap és a bal sáv a mostani adatokkal (lásd on_return a modul leírásában)."""
+        page, impl = self.cats[self.current]["nav"].current(), self.cats[self.current].get("impl")
+        if self.current == "kijelzo":
+            self._display_paint()
+        elif self.current == "megjelenes":
+            self._appearance_refresh()
+        elif impl is not None and hasattr(impl, "on_return"):
+            impl.on_return(page)
+        self.refresh_rail()
 
     def _leave_all(self, key):
         """A kategória elhagyásakor a nyitott aloldalak on_leave-je (pl. billentyűzet le)
@@ -352,6 +370,8 @@ class SettingsFrame:
     def on_show(self):
         self.refresh_rail()
         self._on_category(self.current)
+        if self.cats[self.current]["nav"].current() != self.cats[self.current]["nav"].root:
+            self.repaint_page()          # aloldalon maradt nyitva, és közben más is változhatott
         self.scroll_rail_to(self.current)
         if not self._tick_src:
             self._tick_src = GLib.timeout_add_seconds(TICK_SEC, self._tick_timer)
@@ -424,7 +444,8 @@ class SettingsFrame:
         bt = lbl("st_bt")
         net = wifi if bt in ("…", "Nincs csatlakoztatva", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
         ds_ = self.m.display_state()
-        mode = str(ds_.get("mode", "1280x720")).replace("x", "×")
+        mode = ("{}×{}".format(*self._disp_want[0]) if self._disp_want
+                else str(ds_.get("mode", "1280x720")).replace("x", "×"))
         mode_name = dict(design.THEME_MODES).get(design.theme_mode(cfg), "")
         if design.theme_mode(cfg) == "auto":
             mode_name += f", most {'világos' if self.theme == 'light' else 'sötét'}"
@@ -531,10 +552,16 @@ class SettingsFrame:
         self.res_page.set_section_visible(self.res_hz_plate, ok)
 
     def _display_refresh(self):
-        st = self.m.display_state()
-        self.size_choice.set_selected(pth_settings.snap_size(st.get("scale_factor")))
-        self.sync_brightness_ui()
+        self._display_paint()
         self._disp_read()
+
+    def _display_paint(self):
+        """A Kijelző lapja a már ismert adatokból; a kért, de még nem élő felbontás is a sorban áll."""
+        self.size_choice.set_selected(pth_settings.snap_size(self.m.display_state().get("scale_factor")))
+        self.sync_brightness_ui()
+        mode = self._disp_want[0] if self._disp_want else self._disp_cur
+        if mode is not None:
+            self.res_row.set_value("{}×{}".format(*mode))
 
     def sync_brightness_ui(self):
         bctl = getattr(self.app, "brightness_ctl", None)
@@ -576,7 +603,10 @@ class SettingsFrame:
             return
         w, h, r = cur
         self._disp_cur = (w, h)
-        self.res_row.set_value(f"{w}×{h}")
+        if self._disp_want and (self._disp_want[0] == (w, h) or time.monotonic() > self._disp_want[1]):
+            self._disp_want = None
+            self._disp_modes_sig = None      # a sorok újra választhatók
+        self._display_paint()
         self._show_hz(r)
         modes = d.get("modes") or []
         sig = ((w, h), tuple((mi["w"], mi["h"]) for mi in modes))
@@ -603,6 +633,7 @@ class SettingsFrame:
         for k, rr in self.res_radios.items():
             rr.set_selected(k == key)
             rr.widget.set_sensitive(False)
+        self._disp_want = (key, time.monotonic() + MODE_WAIT_S)
         self.res_page.set_status(f"Váltás {mi['w']}×{mi['h']}-ra, a felület újraindul…")
         self.m.spawn(["python3", self.m.DISPLAY_SCRIPT, "set", f"{mi['w']}x{mi['h']}"])
 

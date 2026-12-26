@@ -142,7 +142,9 @@ class PlaceCategory:
             for e in (self.e_name, self.e_lat, self.e_lon):
                 ds.disarm_entry(e)
             self.m.set_osk_visible(False)
-        if self.nav.current() == "root":
+
+    def on_return(self, page):
+        if page == "root":
             self._refresh_root()
 
     def tick(self):
@@ -223,6 +225,11 @@ class PlaceCategory:
         self.app._recolor()
         self._refresh_place()
         self.place_page.set_status(msg)
+        self._changed()
+
+    def _changed(self):
+        """A hely vagy az időzóna megváltozott (akár már a visszalépés után): a látszó lap és a bal sáv is kövesse."""
+        self.on_return(self.nav.current())
         self.f.refresh_rail()
 
     def _on_place_picked(self, name, lat, lon, tz, source):
@@ -295,6 +302,7 @@ class PlaceCategory:
         say(f"Időzóna beállítása: {tz}…")
         if self.nav.current() == "idozona":
             self._refresh_tz()
+        self._changed()
 
         def done(rc, _o, err):
             if rc == 0:
@@ -309,5 +317,5 @@ class PlaceCategory:
                 say("Időzóna mentve, rendszerhiba: " + (e[-1] if e else "nincs jogosultság"))
             if self.nav.current() == "idozona":
                 self._refresh_tz()
-            self.f.refresh_rail()
+            self._changed()
         self.m.run_async(self.m.root_cmd("timezone", tz), done, 10)

@@ -181,6 +181,11 @@ class HomeAssistantPages:
         elif cur in settings_weather.SUBPAGES:
             self.weather.refresh(cur)
 
+    def on_return(self):
+        """Visszalépéskor előkerült lap: a legutóbbi pillanatképből, ami azóta jön, azt a figyelő hozza."""
+        self.watch()
+        self.refresh()
+
     def refresh_row(self):
         snap = self._snap()
         self.row.set_value(short_status(snap))

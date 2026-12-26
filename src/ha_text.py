@@ -7,6 +7,7 @@ mi legyen egy eszköz részletablakában; a home_detail.py ezt rajzolja ki.
 import colorsys
 
 import ha_model as model
+import ha_weather
 
 NO_LINK = "Nincs kapcsolat"
 NO_LINK_LONG = "Nincs kapcsolat a Home Assistanttal"
@@ -113,6 +114,16 @@ def room_sub(room):
 def house_sub(summary):
     n = summary["lights_on"]
     return f"{n} lámpa ég a házban" if n else NO_LIGHTS
+
+
+def outside(snap, now):
+    """A mostani kinti hőfok szövege: a kinti hőmérőé tizeddel, különben ugyanaz, ami az órán áll; None, ha nincs.
+    `now`: monotonikus idő."""
+    meter = snap["temps"]["items"].get(snap["temps"]["outside"])
+    if meter is not None and meter["value"] is not None:
+        return f"{hu(meter['value'])}°"
+    w = ha_weather.view(snap, now)
+    return ha_weather.degrees(w["temp"]) or None if w is not None else None
 
 
 def headline(snap, room=None):

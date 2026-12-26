@@ -101,6 +101,20 @@ def wifi_radio_enabled():
     return True
 
 
+def wifi_device(out):
+    """(be van-e kapcsolva a WiFi, van-e kábeles kapcsolat) az `nmcli -t -f TYPE,STATE device` kimenetéből."""
+    rows = [ln.strip().partition(":")[::2] for ln in (out or "").splitlines()]
+    return any(t == "wifi" and s != "unavailable" for t, s in rows), ("ethernet", "connected") in rows
+
+
+def radio_state(connected, powered, expected=True):
+    """A felső sor WiFi- vagy Bluetooth-gombja: ok | off (ki van kapcsolva) | lost (kapcsolatnak kellene lennie, de
+    nincs). `powered`: None, amíg nem tudjuk; `expected`: kell-e a kapcsolat (nincs kábel, van megjegyzett eszköz)."""
+    if connected or powered is None or (powered and not expected):
+        return "ok"
+    return "lost" if powered else "off"
+
+
 def wifi_summary(ssid, signal):
     """Egysoros magyar WiFi-összefoglaló (kezdőlap és Beállítások bal sáv)."""
     return f"{ssid} {int(signal or 0)}%" if ssid else "Nincs kapcsolat"

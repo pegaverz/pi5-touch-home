@@ -41,6 +41,7 @@ class AndroidCategory:
         self.app = frame.app
         self.m = frame.m
         self._state = "stopped"
+        self._seen = False            # beolvastuk-e már a valódi állapotot
         self._init_info = None
         self._has_partial = False
         self._lib = None
@@ -120,10 +121,18 @@ class AndroidCategory:
         return page.widget
 
     def on_show(self):
+        self.on_return("root")
+        self.refresh_live(delay_ms=40)
+
+    def on_return(self, page):
+        if page != "root":
+            return
         self._settings_ui()
         self._share_ui()
         self._factory_summary()
-        self.refresh_live(delay_ms=40)
+        if self._seen:
+            self._state_ui()
+            self._ensure_dl_poll(self._state in ("initializing", "deleting") or self._deleting)
 
     def on_sub(self, sub):
         if sub == "gyari":
@@ -192,7 +201,7 @@ class AndroidCategory:
 
     def _apply(self, st, lib, dims, info=None, partial=False):
         self._refreshing = False
-        self._state = st
+        self._state, self._seen = st, True
         self._init_info = info
         self._has_partial = bool(partial)
         self.app.android = st

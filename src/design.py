@@ -255,8 +255,8 @@ def rgba(color, alpha):
 
 
 def palette(name):
-    """A light / dark téma színei. Világosban a meleg fény a halványkék lapon önmagában kevés, ezért a bekapcsolt
-    elemek sötét peremet is kapnak (`on_edge`); sötétben a perem a kitöltéssel egyszínű."""
+    """A light / dark téma színei. Világosban a meleg fény a halványkék lapon önmagában kevés: ott a bekapcsolt elem
+    színe felülről lefelé mélyül (`lit`), és kis árnyék emeli ki (`lit_shade`); körvonala egyik témában sincs."""
     b = _BASE[name]
     light = name == "light"
     mix = pth_theme.mix
@@ -265,7 +265,12 @@ def palette(name):
     scrim = rgba("#e6f0f8" if light else "#070b18", 0.96)
     return {
         **b,
-        "on_edge": b["mark"] if light else b["on"],
+        "lit": f"linear-gradient(to bottom, #fff1d2, {b['on']})" if light else b["on"],
+        "lit_shade": rgba("#6b4a10", 0.30) if light else None,
+        "on_edge": rgba("#c98a2e", 0.45) if light else b["on"],      # ahol árnyék nem lehet: legfeljebb 1 dp-s perem
+        "pick": f"linear-gradient(to bottom, #fff1d2, {b['on']})" if light else b["sel"],     # választott képkártya
+        "pick_edge": "transparent" if light else b["mark"],
+        "pick_fg": b["on_fg"] if light else b["mark"],
         "on_press": mix(b["on"], b["on_fg"], 0.12),
         "rail_press": mix(sheet, fg, 0.10),
         "rail_icon": mix(fg, sheet, 0.22),
@@ -738,6 +743,7 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-segb { min-height: 48px; padding: 0 18px; border-radius: 10px; }
 .ds .ds-hp-segs .ds-hp-segb { padding: 0 14px; }
 .ds .ds-hp-segb label { font-size: 16px; font-weight: 600; }
+.ds .ds-hp-segb.is-on label, .ds .ds-hp-btn.is-on label, .ds .ds-apps-filter-btn.is-sel label { font-weight: 700; }
 .ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 8px; }
 .ds .ds-hp-row label { font-size: 16px; font-weight: 500; }
 
@@ -899,27 +905,28 @@ COLORS = """
 {T} .ds-foot {{ background: {plate}; border-top-color: {seg_off}; }}
 {T} .ds-btn {{ background: {fill}; color: {fg}; }}
 {T} .ds-btn:active {{ background: {fill_press}; }}
-{T} .ds-btn.is-primary {{ background: {on}; box-shadow: {ring}; color: {on_fg}; }}
+{T} .ds-btn.is-primary {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T} .ds-btn.is-primary label {{ color: {on_fg}; }}
 {T} .ds-btn.is-primary:active {{ background: {on_press}; }}
 {T} .ds-btn.is-danger {{ background: {danger}; color: {danger_fg}; }}
 {T} .ds-btn.is-danger label {{ color: {danger_fg}; }}
 {T} .ds-seg {{ background: {seg_off}; }}
-{T} .ds-seg.is-on {{ background: {on}; box-shadow: {ring}; }}
+{T} .ds-seg.is-on {{ background: {on}; }}
 {T} switch.ds-switch {{ background: {track_off}; }}
-{T} switch.ds-switch:checked {{ background: {on}; box-shadow: {ring}; }}
+{T} switch.ds-switch:checked {{ background: {lit}; box-shadow: {lit_shadow}; }}
 {T} switch.ds-switch slider {{ background: {knob}; }}
 {T} switch.ds-switch:checked slider {{ background: {on_fg}; }}
 {T} .ds-choice {{ background: {fill}; }}
 {T} .ds-choice-opt {{ background: transparent; }}
 {T} .ds-choice-opt:active {{ background: {fill_press}; }}
-{T} .ds-choice-opt.is-sel, {T} .ds-choice-opt.is-sel:active {{ background: {on}; box-shadow: {ring}; }}
+{T} .ds-choice-opt.is-sel, {T} .ds-choice-opt.is-sel:active {{ background: {lit}; box-shadow: {lit_shadow}; }}
 {T} .ds-choice-opt.is-sel label {{ color: {on_fg}; }}
 {T} .ds-radio {{ background: {plate}; border: 2px solid {track_off}; }}
 {T} .ds-radio.is-sel {{ border-color: {mark}; }}
 {T} .ds-radio.is-sel .ds-radio-in {{ background: {mark}; }}
 {T} .ds-dot-linux {{ background: {dot_linux}; }}
 {T} .ds-dot-app {{ background: {mark}; }}
+{T} .ds-dot-warn {{ background: {warn}; box-shadow: 0 0 0 2px {sheet}; }}
 {T} button:disabled, {T} button:disabled label {{ opacity: 0.4; }}
 {T} .ds-spinner {{ color: {mark}; }}
 {T} .ds-meter-seg {{ background: {seg_off}; }}
@@ -940,7 +947,7 @@ COLORS = """
 {T}.ds-home .ds-home-pill.is-warn:focus, {T}.ds-home .ds-home-pill.is-warn:active {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T}.ds-home .ds-home-pill.is-warn label {{ color: {warn_fg}; }}
 {T}.ds-home .ds-home-pill.is-on, {T}.ds-home .ds-home-pill.is-on:hover,
-{T}.ds-home .ds-home-pill.is-on:focus, {T}.ds-home .ds-home-pill.is-on:active {{ background: {on}; box-shadow: {ring}; color: {on_fg}; }}
+{T}.ds-home .ds-home-pill.is-on:focus, {T}.ds-home .ds-home-pill.is-on:active {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T}.ds-home .ds-home-pill.is-on label {{ color: {on_fg}; }}
 {T} .ds-glass {{ background: {glass}; box-shadow: {rim_top}; color: {fg}; }}
 {T} .ds-vol-card {{ background: {sheet}; box-shadow: {rim_top}; color: {fg}; }}
@@ -998,7 +1005,7 @@ COLORS = """
 {T} .ds-vol-title, {T} .ds-vol-pct {{ color: {fg}; }}
 {T} .ds-vol-out {{ color: {dim}; }}
 {T} .ds-vol-level .ds-seg {{ background: {seg_off}; }}
-{T} .ds-vol-level .ds-seg.is-on {{ background: {on}; box-shadow: {ring}; }}
+{T} .ds-vol-level .ds-seg.is-on {{ background: {on}; }}
 {T} .ds-vol-mute, {T} .ds-vol-mute:hover, {T} .ds-vol-mute:focus {{ background: {tint}; color: {fg}; }}
 {T} .ds-vol-mute:active {{ background: {tint_press}; }}
 {T} .ds-vol-mute.is-muted, {T} .ds-vol-mute.is-muted:hover,
@@ -1014,7 +1021,7 @@ COLORS = """
 {T} .ds-qs-tile:active {{ background: {plate_press}; }}
 {T} .ds-qs-tile-title {{ color: {fg}; }}
 {T} .ds-qs-tile-sub {{ color: {dim}; }}
-{T} .ds-qs-tile.is-on {{ background: {on}; box-shadow: {ring}; border-color: {on}; color: {on_fg}; }}
+{T} .ds-qs-tile.is-on {{ background: {lit}; box-shadow: {lit_shadow}; border-color: {on}; color: {on_fg}; }}
 {T} .ds-qs-tile.is-on:active {{ background: {on_press}; }}
 {T} .ds-qs-tile.is-on .ds-qs-tile-title {{ color: {on_fg}; }}
 {T} .ds-qs-tile.is-on .ds-qs-tile-sub {{ color: {on_fg}; opacity: 0.88; }}
@@ -1024,13 +1031,13 @@ COLORS = """
 {T} .ds-qs-media-art {{ background: {sel}; }}
 {T} .ds-qs-mbtn {{ background: {fill}; color: {fg}; }}
 {T} .ds-qs-mbtn:active {{ background: {fill_press}; }}
-{T} .ds-qs-mbtn.is-play {{ background: {on}; box-shadow: {ring}; color: {on_fg}; }}
+{T} .ds-qs-mbtn.is-play {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T} .ds-qs-mbtn.is-play:active {{ background: {on_press}; }}
 {T} .ds-hp-panel {{ background: {sheet}; color: {fg}; }}
 {T} .ds-hp-rail {{ background: {sheet}; }}
 {T} .ds-hp-room, {T} .ds-hp-off, {T} .ds-hp-x, {T} .ds-hp-act {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-room:active, {T} .ds-hp-off:active, {T} .ds-hp-x:active, {T} .ds-hp-act:active {{ background: {sel}; }}
-{T} .ds-hp-act.is-main {{ background: {on}; box-shadow: {ring}; color: {on_fg}; }}
+{T} .ds-hp-act.is-main {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T} .ds-hp-act.is-main:active {{ background: {on_press}; }}
 {T} .ds-hp-act.is-main label {{ color: {on_fg}; }}
 {T} .ds-hp-off {{ background: {plate}; border-color: {sel}; }}
@@ -1044,7 +1051,7 @@ COLORS = """
 {T} .ds-hp-tile:active {{ background: {plate_press}; }}
 {T} .ds-hp-tile .ds-hp-state, {T} .ds-hp-tile.is-sensor .ds-hp-name {{ color: {dim}; }}
 {T} .ds-hp-tile.is-sensor .ds-hp-state {{ color: {fg}; }}
-{T} .ds-hp-tile.is-on {{ background: {on}; box-shadow: {ring}; color: {on_fg}; }}
+{T} .ds-hp-tile.is-on {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T} .ds-hp-tile.is-on:active {{ background: {on_press}; }}
 {T} .ds-hp-tile.is-on .ds-hp-name {{ color: {on_fg}; }}
 {T} .ds-hp-tile.is-on .ds-hp-state {{ color: {on_dim}; }}
@@ -1055,12 +1062,12 @@ COLORS = """
 {T} .ds-hp-seg {{ background: {plate}; }}
 {T} .ds-hp-segb {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-segb:active {{ background: {plate_press}; }}
-{T} .ds-hp-segb.is-on {{ background: {on}; box-shadow: {ring}; }}
+{T} .ds-hp-segb.is-on {{ background: {lit}; box-shadow: {lit_shadow}; }}
 {T} .ds-hp-segb.is-on:active {{ background: {on_press}; }}
 {T} .ds-hp-segb.is-on label {{ color: {on_fg}; }}
 {T} .ds-hp-btn {{ background: {plate}; color: {fg}; }}
 {T} .ds-hp-btn:active {{ background: {plate_press}; }}
-{T} .ds-hp-btn.is-on {{ background: {on}; box-shadow: {ring}; color: {on_fg}; }}
+{T} .ds-hp-btn.is-on {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T} .ds-hp-btn.is-on:active {{ background: {on_press}; }}
 {T} .ds-hp-btn.is-on label {{ color: {on_fg}; }}
 {T} .ds-hp-btn.is-ask {{ background: {warn}; box-shadow: {warn_ring}; }}
@@ -1084,7 +1091,7 @@ COLORS = """
 {T} .ds-apps-filter-btn, {T} .ds-apps-filter-btn:hover, {T} .ds-apps-filter-btn:focus {{ background: transparent; color: {fg}; }}
 {T} .ds-apps-filter-btn:active {{ background: {tint_press}; }}
 {T} .ds-apps-filter-btn.is-sel, {T} .ds-apps-filter-btn.is-sel:hover,
-{T} .ds-apps-filter-btn.is-sel:focus {{ background: {on}; box-shadow: {ring}; color: {on_fg}; }}
+{T} .ds-apps-filter-btn.is-sel:focus {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T} .ds-apps-filter-btn.is-sel label {{ color: {on_fg}; }}
 {T} .ds-apps-tile, {T} .ds-apps-tile:hover, {T} .ds-apps-tile:focus {{ background: transparent; color: {fg}; }}
 {T} .ds-apps-tile:active {{ background: {tint_press}; }}
@@ -1092,9 +1099,9 @@ COLORS = """
 {T} .ds-coil {{ color: {coil_text}; }}
 {T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}
 {T} .ds-wp-card:active {{ background: {fill_press}; }}
-{T} .ds-wp-card.is-sel, {T} .ds-wp-card.is-sel:hover, {T} .ds-wp-card.is-sel:focus {{ background: {sel}; border-color: {mark}; }}
+{T} .ds-wp-card.is-sel, {T} .ds-wp-card.is-sel:hover, {T} .ds-wp-card.is-sel:focus {{ background: {pick}; box-shadow: {lit_shadow}; border-color: {pick_edge}; }}
 {T} .ds-wp-title {{ color: {fg}; }}
-{T} .ds-wp-card.is-sel .ds-wp-title {{ color: {mark}; }}
+{T} .ds-wp-card.is-sel .ds-wp-title {{ color: {pick_fg}; }}
 {T} .ds-apps-tile.is-running .ds-dock-dot {{ background: {mark}; }}
 window.alarm {T}.ds-home {{ background: {coil}; color: #111111; }}
 window.alarm {T}.ds-home label, window.alarm {T}.ds-home .ds-sky-dim,
@@ -1357,10 +1364,10 @@ def build_css(ui_scale):
     out = [scale_css(STATIC, dp_factor(ui_scale)), build_motion_css()]
     for name in ("light", "dark"):
         p, line = palette(name), dp(1, ui_scale)
-        edge = f"inset 0 0 0 {2 * line}px"
         out.append(COLORS.format(
-            T=f".ds.ds-{name}", ring=f"{edge} {p['on_edge']}" if p["on_edge"] != p["on"] else "none",
-            warn_ring=f"{edge} {p['warn_fg']}", rim_top=f"inset 0 {line}px 0 {p['rim']}", **p))
+            T=f".ds.ds-{name}", rim_top=f"inset 0 {line}px 0 {p['rim']}",
+            lit_shadow=f"0 {2 * line}px {6 * line}px {p['lit_shade']}" if p["lit_shade"] else "none",
+            warn_ring=f"inset 0 0 0 {2 * line}px {p['warn_fg']}", **p))
     return "\n".join(out)
 
 

@@ -68,6 +68,13 @@ class HomeCategory:
 
     def on_show(self):
         self.refresh_list(force=True)
+        self.on_return("root")
+
+    def on_return(self, page):
+        if page == "csempe":
+            self._refresh_icon_row()
+            return
+        self.refresh_list()
         self.ha_row.set_value(pth_settings.ha_url(self.m.SETTINGS).partition("://")[2])
         loc = (self.m.SETTINGS.get("location") or {}).get("name", "Budapest")
         self.loc_row.set_value(loc)
@@ -131,6 +138,7 @@ class HomeCategory:
             self.page.set_status(msg)
         self._list_sig = None
         self.refresh_list()
+        self.f.refresh_rail()
 
     def _move(self, a, b):
         tiles = self.m.SETTINGS.get("tiles", [])

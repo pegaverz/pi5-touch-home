@@ -444,9 +444,7 @@ class Thermo(Gtk.Widget):
             snap.push_opacity(0.35)
         size, icon = _dp("ht_play"), dp(24)
         x, y = dp(14), top + (h - top - size) / 2
-        rim = dp(1)                                  # világosban a sötét perem mutatja (sötétben a két szín egyforma)
-        disc(snap, rgba(pal["mark"]), x, y, size, size)
-        disc(snap, rgba(pal["on"]), x + rim, y + rim, size - 2 * rim, size - 2 * rim)
+        disc(snap, rgba(pal["on"]), x, y, size, size)
         tex = pth_ds.icon_texture("media_pause" if self.playing else "media_play", pal["on_fg"], icon)
         if tex is not None:
             snap.append_texture(tex, rect(round(x + (size - icon) / 2), round(y + (size - icon) / 2), icon, icon))

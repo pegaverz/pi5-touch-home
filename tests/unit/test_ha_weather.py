@@ -14,6 +14,7 @@ import _fake_ha  # noqa: E402
 import _helpers  # noqa: E402,F401  (elkülönített HOME)
 import ha_client  # noqa: E402
 import ha_store as store  # noqa: E402
+import ha_text  # noqa: E402
 import ha_weather as W  # noqa: E402
 
 CET = timezone(timedelta(hours=1))
@@ -91,6 +92,16 @@ class View(unittest.TestCase):
         self.assertEqual((v["temp"], v["temp_from"]), (3.6, "Kerti hőmérő"))
         self.assertEqual(W.view(snap(state(), meter=None), 0)["temp_from"], "Falu")
         self.assertEqual(W.view(snap(state(), meter=False), 0)["temp_from"], "Falu")
+
+    def test_home_window_shows_what_the_clock_does(self):
+        """Az Otthon ablak kinti hőfoka: a megadott hőmérőé, különben az óráé; ha ott nincs, akkor itt sincs."""
+        self.assertEqual(ha_text.outside(snap(state(), meter=3.6), 0), "3,6°")
+        for s in (snap(state(temperature=0.6), meter=False), snap(state(temperature=0.4), meter=None),
+                  snap(state(temperature=-1.4), meter=False)):
+            self.assertEqual(ha_text.outside(s, 0), W.degrees(W.view(s, 0)["temp"]))
+        self.assertIsNone(ha_text.outside(snap(None, meter=False, source=None), 0))
+        self.assertIsNone(ha_text.outside(snap(state(), meter=False, lost=100), 101 + W.LOST_S))
+        self.assertIsNone(ha_text.outside(ha_client.EMPTY, 0))
 
     def test_unavailable_source(self):
         for value in ("unavailable", "unknown"):

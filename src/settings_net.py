@@ -36,7 +36,9 @@ class NetworkCategory:
         self.bt_items = []
         self.busy = False
         self._wifi_scanning = False
+        self._wifi_again = None    # keresés közben lezárult művelet üzenete: utána új lista kell
         self._bt_scanning = False
+        self._bt_again = None
         self._pw_ssid = None
         self._net_ssid = None
         self._bt_mac = None
@@ -100,6 +102,16 @@ class NetworkCategory:
             self.pw_entry.set_text("")
             self.m.set_osk_visible(False)
 
+    def on_return(self, page):
+        if page == "root":
+            self.on_status()
+        elif page == "wifi" and self.nets:
+            self._wifi_list()
+        elif page == "bluetooth":
+            self._bt_saved_show()
+            if self.bt_items:
+                self._bt_list()
+
     def tick(self):
         if self.nav.current() == "root":
             self.on_status()
@@ -117,6 +129,7 @@ class NetworkCategory:
 
     def wifi_scan(self, rescan=True, msg=None):
         if self._wifi_scanning:
+            self._wifi_again = msg or self._wifi_again
             return
         self._wifi_scanning = True
         self.wifi_scan_btn.set_sensitive(False)
@@ -128,10 +141,15 @@ class NetworkCategory:
             nets, saved, err = res
             self.nets, self.saved = nets, saved
             self.wifi_page.set_busy(self.busy)
+            again, self._wifi_again = self._wifi_again, None
+            if again:                            # ez a lista még a művelet előtti állapotot mutathatja
+                self.wifi_scan(rescan=False, msg=again)
+                return
             self._wifi_show(err, msg)
         self._thread(lambda: netops.wifi_scan(self._run, rescan), done)
 
-    def _wifi_show(self, err="", msg=None):
+    def _wifi_list(self, err=""):
+        """A hálózatlista sorai a legutóbbi ismert állapotból."""
         ds.clear_box(self.wifi_plate)
         items = netops.sorted_networks(self.nets, self.saved)
         for ssid, n in items:
@@ -153,14 +171,30 @@ class NetworkCategory:
             self.wifi_plate.append(ds.Row("Nincs látható hálózat",
                                           (err[:120] if err else "Próbáld újra a Keresés gombbal"))
                                    .widget)
-        ssid_act, sig_act = netops.active_wifi(self.nets)
+
+    def _wifi_known(self):
+        """A kapcsolat a listából a közös állapotba (felső sor, bal sáv, a Hálózat lap sora)."""
+        ssid, signal = netops.active_wifi(self.nets)
         if hasattr(self.app, "set_wifi_state"):
-            self.app.set_wifi_state(ssid_act, sig_act)
+            self.app.set_wifi_state(ssid, signal)
+        return ssid
+
+    def _wifi_done(self, op, ssid):
+        """Egy sikeres művelet eredménye rögtön, még az új lista előtt."""
+        for name, n in self.nets.items():
+            n["active"] = name == ssid if op == "up" else n["active"] and name != ssid
+        if op == "forget":
+            self.saved.pop(ssid, None)
+        self._wifi_known()
+
+    def _wifi_show(self, err="", msg=None):
+        self._wifi_list(err)
+        ssid_act = self._wifi_known()
         if msg and not self.busy:
             self.wifi_page.set_status(msg)
         elif not self.busy:
             self.wifi_page.set_status(f"Csatlakozva: {ssid_act}" if ssid_act
-                                      else f"{len(items)} hálózat")
+                                      else f"{len(self.nets)} hálózat")
 
     def _wifi_tap(self, ssid):
         if self.busy:
@@ -193,6 +227,7 @@ class NetworkCategory:
             rc, out, err = res
             self._set_busy(False, self.wifi_page)
             if rc == 0:
+                self._wifi_done("up", ssid)
                 self.app._poll_status(force=True)
                 self.wifi_scan(rescan=False, msg=f"Csatlakozva: {ssid}")
             elif netops.needs_password(err) or (pw and "secret" in (err or "").lower()):
@@ -300,6 +335,7 @@ class NetworkCategory:
                 return
             msg = {"up": f"Csatlakozva: {ssid}", "down": f"Leválasztva: {ssid}",
                    "forget": f"Elfelejtve: {ssid}"}[op]
+            self._wifi_done(op, ssid)
             self.app._poll_status(force=True)
             if self.nav.current() == "halozat":
                 self.f.back()
@@ -342,6 +378,7 @@ class NetworkCategory:
 
     def bt_refresh(self, scan=False, then_scan=False, msg=None):
         if self._bt_scanning:
+            self._bt_again = msg or self._bt_again
             return
         self._bt_scanning = True
         self.bt_scan_btn.set_sensitive(False)
@@ -352,14 +389,31 @@ class NetworkCategory:
         def done(res):
             self._bt_scanning = False
             self.bt_scan_btn.set_sensitive(True)
-            self.bt_items = netops.bt_list(*res)
             self.bt_page.set_busy(self.busy)
+            again, self._bt_again = self._bt_again, None
+            if again:
+                self.bt_refresh(scan=False, msg=again)
+                return
+            self.bt_items = netops.bt_list(*res)
+            self._bt_known()
             self._bt_show(msg)
             if then_scan and self.nav.current() == "bluetooth":
                 self.bt_refresh(scan=True)
         self._thread(lambda: netops.bt_devices(self._run, scan), done)
 
-    def _bt_show(self, msg=None):
+    def _bt_known(self):
+        """A csatlakozott eszközök a listából a közös állapotba, mint a WiFi-nél."""
+        if hasattr(self.app, "set_bt_state"):
+            self.app.set_bt_state([name for _m, name, st in self.bt_items if st == "connected"])
+
+    def _bt_done(self, op, mac):
+        """Egy sikeres művelet eredménye rögtön, még az új lista előtt."""
+        state = {"connect": "connected", "disconnect": "paired", "remove": None}[op]
+        items = [(m, name, state if m == mac else st) for m, name, st in self.bt_items]
+        self.bt_items = [it for it in items if it[2] is not None]
+        self._bt_known()
+
+    def _bt_list(self):
         ds.clear_box(self.bt_plate)
         for mac, name, st in self.bt_items:
             row = ds.Row(name, BT_STATE[st], on_tap=lambda m=mac: self._bt_tap(m),
@@ -371,6 +425,9 @@ class NetworkCategory:
             self.bt_plate.append(ds.Row("Nincs eszköz",
                                         "Kapcsold párosító módba, majd koppints a Keresésre")
                                  .widget)
+
+    def _bt_show(self, msg=None):
+        self._bt_list()
         if not self.busy:
             self.bt_page.set_status(msg or f"{len(self.bt_items)} eszköz")
 
@@ -472,6 +529,7 @@ class NetworkCategory:
                     aud["bt_last_name"] = ""
                     pth_settings.save(self.m.SETTINGS)
                 msg = f"Eltávolítva: {name}"
+            self._bt_done(op, mac)
             if self.nav.current() == "eszkoz":
                 self.f.back()
             GLib.timeout_add_seconds(2, lambda: (self.app._poll_status(force=True), False)[1])
