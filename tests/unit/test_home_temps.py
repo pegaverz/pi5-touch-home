@@ -147,7 +147,7 @@ class Numbers(unittest.TestCase):
         self.assertEqual(T.tint(71.6, "°F", "dark"), T.tint(22, "°C", "dark"))
 
     def test_colors(self):
-        self.assertEqual(T.tint(-20, "°C", "dark"), (0x2a, 0x2f, 0x7d))
+        self.assertEqual(T.tint(-20, "°C", "dark"), (0x16, 0x1a, 0x5c))
         self.assertEqual(T.tint(22, "°C", "light"), (0xfb, 0xd3, 0x6c))
         self.assertEqual(T.tint(40, "°C", "light"), (0xff, 0x8d, 0x7f))
         self.assertEqual(T.wet(5, "%", "dark"), (0x46, 0x52, 0x5f))
@@ -344,7 +344,7 @@ class Range(unittest.TestCase):
         ns = _helpers.load_defs("home_temps.py", ["Thermo", "Pin", "GLIDE_S", "SCALE_S", "COLUMNS", "GAP_ALPHA", "RISE", "_dp"], {
             "Gtk": mock.MagicMock(Widget=Widget), "Texts": mock.MagicMock(), "temps": T,
             "pth_ds": SimpleNamespace(dp=int, note_h_drag=lambda: None), "pth_design": SimpleNamespace(
-                SIZE={"ht_left": 78, "ht_bar": 72, "ht_play": 52, "ht_pin_h": 58, "ht_gap": 60, "hp_h": 584})})
+                SIZE={"ht_left": 78, "ht_bar": 72, "ht_play": 52, "ht_pin_h": 58, "ht_gap": 66, "hp_h": 584})})
 
         class Page(ns["Thermo"]):
             def get_width(self):

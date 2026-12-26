@@ -447,7 +447,8 @@ class Outage(Case):
         new = mock.MagicMock
         gtk = new(**{f"{w}.side_effect": lambda **_k: new() for w in ("Box", "Overlay", "Button")})
         ds = new(**{f"{w}.side_effect": lambda *_a, **_k: new() for w in ("label", "Icon")})
-        ns = _helpers.load_defs("home_detail.py", ["Card", "Detail", "tile_color", "LINES", "HOLD_S", "ASK_S"], {
+        ns = _helpers.load_defs("home_detail.py", ["Card", "Detail", "LINES", "HOLD_S", "ASK_S"], {
+            "tile_color": lambda d, pal, _light: pal[{"on": "on", "warn": "warn"}.get(text.tile_look(d), "plate")],
             "Gtk": gtk, "GLib": new(), "pth_ds": ds, "ha_text": text, "_dp": lambda _n: 1, "_color": lambda c: c,
             "_parse": lambda c: c, "Dot": lambda _c: new(), "LevelBar": lambda _f: new(dragging=False)})
         self.owner = new(pal=defaultdict(str, self.PAL))

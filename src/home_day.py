@@ -8,7 +8,7 @@ import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Graphene, Gtk  # noqa: E402
 
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
@@ -79,7 +79,7 @@ class View(Gtk.Widget):
         w, h = self.get_width(), self.get_height()
         fg, dim = home_temps.rgba(d.pal["fg"]), home_temps.rgba(d.pal["dim"])
         put(snap, self.texts.layout(d.title, 26, 700, w - dp(28) - d.tools_w), dp(28), dp(19), fg)
-        big = self.texts.layout(d.big, 84, 700, tight=0.04)
+        big = self.texts.layout(d.big, 84, 300, tight=0.045)
         put(snap, big, dp(26), dp(98) - big.get_pixel_size()[1] / 2, fg)
         put(snap, self.texts.layout(d.sub, 17, 500, w - dp(31 + 20 + 12) - d.segs.get_width()), dp(31), dp(146), dim)
         top = dp(190)
@@ -89,7 +89,7 @@ class View(Gtk.Widget):
             put(snap, lay, w / 2, top + (h - top) / 2 - dp(20), dim, 0.5)
         else:
             snap.save()
-            snap.translate(home_temps.Graphene.Point().init(0, top))
+            snap.translate(Graphene.Point().init(0, top))
             self._plot(snap, row, w, h - top)
             snap.restore()
 
@@ -166,6 +166,8 @@ class Day(home_detail.Card):
     def __init__(self, owner, eid, d, start, place, snap):
         super().__init__(owner, d["key"] if d else eid, start, place)
         self.eid, self.d = eid, d
+        if d is not None:
+            self.glow = owner.light_of(d)
         self.metric, self.first, self.touch = "t", 0, None
         self.theme, self.history, self.unit = owner.theme, None, "°C"
         self.title = self.big = self.sub = self.why = ""
@@ -316,7 +318,7 @@ class Day(home_detail.Card):
     # ------------------------------------------------------------------ mozgás
     def color(self):
         if self.d is not None:
-            return home_detail.tile_color(self.d, self.pal)
+            return home_detail.tile_color(self.d, self.pal, self.glow)
         self.tile = self.owner.pin_rect(self.eid) or self.tile       # a felirat közben odébb mehetett
         self._last_color = self.owner.temps.color_at(self.eid) or self._last_color or home_temps.rgba(self.pal["sheet"])
         return self._last_color

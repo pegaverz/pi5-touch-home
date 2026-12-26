@@ -4,7 +4,7 @@
 
 ### Új kinézet
 - **Egy világ az órával:** a Kezdőlap, az alsó sáv, az ablakok fejléce, a panelek, a Beállítások és a billentyűzet ugyanazokat a mély, éjkék színeket kapta, nappal világoskéket.
-- **Ami be van kapcsolva, meleg fénnyel ég:** gomb, kapcsoló, csúszka, csempe, kijelölés. Nappal sötét perem is mutatja. A figyelmeztetés citromsárga lett, hogy ne lehessen összekeverni vele. A külön kiemelőszín-választó emiatt megszűnt.
+- **Ami be van kapcsolva, meleg fénnyel ég:** gomb, kapcsoló, csúszka, csempe, kijelölés. Nappal kis árnyék és vastagabb betű is mutatja, körvonal nélkül. A figyelmeztetés citromsárga lett, hogy ne lehessen összekeverni vele. A külön kiemelőszín-választó emiatt megszűnt.
 - **Égbolt háttér:** az óra ege és dombjai az egész Kezdőlapon. Napkeltekor kivilágosodik, este vörösödik, éjjel csillagos, mindig a valódi napállás szerint. Ez az új alapértelmezett; a többi beépített és a saját képed megmarad a *Megjelenés* lapon.
 - **Appok a dombon:** az alsó doboz eltűnt, az ikonok nagyobbak, és a tájon állnak. A futó app alatt meleg fény dereng. Saját képnél a kép alja lágyan sötétedik, így a nevek szinte fehér fotón is olvashatók.
 
@@ -21,7 +21,16 @@
 - **Az első lapozás sem akad:** a szomszéd oldalak előre elkészülnek.
 - **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt indítani egy következő widgettel lehet majd újra; a képkeret időjárása megmaradt.
 
+### Beállítások
+- **Visszalépéskor friss az előző lap:** ha egy aloldalon változtatsz valamit, a sor értéke az előző lapon rögtön a helyes, minden kategóriában. A görgetés és a félbehagyott szöveg megmarad.
+- **Nyugodtabb felső sor:** a működő WiFi és Bluetooth gombja olyan, mint a többi; kikapcsolva halvány, és csak akkor jelez, ha nincs kapcsolat.
+
 ### Home Assistant
+- **A csempe annyira világít, amennyire a lámpa:** a bekapcsolt eszközre fentről meleg fény esik, este halkan dereng körülötte. Gyenge lámpánál mélyebb, erősnél világosabb a színe, és húzás közben folyamatosan követi.
+- **Új forma az Otthon ablaknak:** egy anyagból van, kerekebb, vékony, nagy számokkal. A részletablak a csempe fényéből nő ki, és oda húzódik vissza.
+- **Kedvencek teljes névvel:** fent az eszköz neve, alatta a szoba és az állapot, így a név nem vágódik le.
+- **Hőmérséklet esti színekkel:** sötétben mélyebbek a sávok, a szobák száma nagyobb.
+- **Egyféle kinti hőfok:** az Otthon ablak ugyanazt írja ki, mint az óra.
 - **6, 12 vagy 24 óra a Hőmérséklet-oldalon:** a fejlécben választható, és a koppintás rögtön le is játssza az elejétől mostanáig. A rövidebb időszakhoz a fokskála is igazodik, így a kisebb változás is jól látszik. Egy szoba napi ablakában is megvan a 6 óra.
 
 ## v0.6.3 – tervezett

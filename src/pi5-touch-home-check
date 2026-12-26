@@ -259,6 +259,7 @@ REQ_FILES=(
     "$APP/ha_temps.py"
     "$APP/ha_weather.py"
     "$APP/home_temps.py"
+    "$APP/home_light.py"
     "$APP/home_day.py"
     "$APP/settings_temps.py"
     "$APP/settings_weather.py"

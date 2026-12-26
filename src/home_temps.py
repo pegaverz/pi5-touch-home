@@ -11,14 +11,15 @@ import math
 import gi
 
 gi.require_version("Gtk", "4.0")
-gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Gdk, Graphene, Gsk, Gtk, Pango  # noqa: E402
+from gi.repository import Graphene, Gtk, Pango  # noqa: E402
 
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import ha_temps as temps  # noqa: E402
 import ha_text  # noqa: E402
+import home_light  # noqa: E402
+from home_light import rect, rgba  # noqa: E402
 
 GLIDE_S = 0.07                # a feliratok ennyi idő alatt teszik meg a hátralévő útjuk kétharmadát
 SCALE_S = 0.11                # és ennyi alatt a fokskála
@@ -32,26 +33,10 @@ def _dp(name):
     return pth_ds.dp(pth_design.SIZE[name])
 
 
-def rgba(color, alpha=1.0):
-    """Gdk.RGBA „#rrggbb” szövegből vagy (r, g, b) hármasból."""
-    c = Gdk.RGBA()
-    if isinstance(color, str):
-        c.parse(color)
-    else:
-        c.red, c.green, c.blue = (v / 255 for v in color)
-    c.alpha = alpha
-    return c
-
-
-def rect(x, y, w, h):
-    return Graphene.Rect().init(x, y, w, h)
-
 
 def disc(snap, color, x, y, w, h):
     """Teljesen lekerekített folt (kör vagy hosszúkás)."""
-    rr = Gsk.RoundedRect()
-    rr.init_from_rect(rect(x, y, w, h), min(w, h) / 2)
-    snap.push_rounded_clip(rr)
+    snap.push_rounded_clip(home_light.rounded(x, y, w, h, min(w, h) / 2))
     snap.append_color(color, rect(x, y, w, h))
     snap.pop()
 
@@ -75,7 +60,7 @@ class Texts:
 
     def layout(self, text, size, weight, width=0, tight=0.0):
         """`size`: dp; `width`: ennél hosszabb szöveg végét levágja (képpont); `tight`: betűköz-szűkítés (em)."""
-        key = (text, pth_ds.dp(size), weight, width)
+        key = (text, pth_ds.dp(size), weight, width, tight)
         lay = self.made.get(key)
         if lay is None:
             if len(self.made) >= MAX_LAYOUTS:
@@ -412,13 +397,13 @@ class Thermo(Gtk.Widget):
                 continue
             x, r = left + p.column * wide, self.data["items"][i]
             color = rgba(ink, p.alpha)
-            num = self.texts.layout("–" if p.value is None else f"{ha_text.hu(p.value)}°", 31, 700, tight=0.02)
-            self.texts.put(snap, num, x, p.y - pth_ds.dp(2), color)
+            num = self.texts.layout("–" if p.value is None else f"{ha_text.hu(p.value)}°", 36, 400, tight=0.045)
+            self.texts.put(snap, num, x, p.y - pth_ds.dp(5), color)
             if p.value is not None and not self.goal[0] <= p.value <= self.goal[1]:
-                arrow = self.texts.layout("↑" if p.value > self.goal[1] else "↓", 22, 700)
+                arrow = self.texts.layout("↑" if p.value > self.goal[1] else "↓", 22, 600)
                 self.texts.put(snap, arrow, x + num.get_pixel_size()[0] + pth_ds.dp(5), p.y + pth_ds.dp(4), color)
-            name = self.texts.layout(r["label"], 17, 600, int(wide - pth_ds.dp(8)))
-            self.texts.put(snap, name, x, p.y + pth_ds.dp(34), color)
+            name = self.texts.layout(r["label"], 17, 500, int(wide - pth_ds.dp(8)))
+            self.texts.put(snap, name, x, p.y + pth_ds.dp(35), color)
         if self.has_bar():
             self._draw_bar(snap, w, h, height)
         if not self.live:
@@ -444,7 +429,7 @@ class Thermo(Gtk.Widget):
             snap.push_opacity(0.35)
         size, icon = _dp("ht_play"), dp(24)
         x, y = dp(14), top + (h - top - size) / 2
-        disc(snap, rgba(pal["on"]), x, y, size, size)
+        home_light.surface(snap, pal, rgba(pal["lit_full"]), x, y, size, size, size / 2)
         tex = pth_ds.icon_texture("media_pause" if self.playing else "media_play", pal["on_fg"], icon)
         if tex is not None:
             snap.append_texture(tex, rect(round(x + (size - icon) / 2), round(y + (size - icon) / 2), icon, icon))
@@ -460,6 +445,8 @@ class Thermo(Gtk.Widget):
                     free = at + half + dp(6)
                     self.texts.put(snap, lay, at, top + dp(46), rgba(pal["dim"]), 0.5)
             knob = dp(30)
-            disc(snap, rgba(pal["fg"]), left + wide * (self.x - self.first) / n - knob / 2, top + dp(12), knob, knob)
+            x = left + wide * (self.x - self.first) / n - knob / 2
+            home_light.tile_halo(snap, "knob", pal["halo"], x, top + dp(12), knob, knob, 0.6)
+            home_light.surface(snap, pal, rgba(pal["lit_full"]), x, top + dp(12), knob, knob, knob / 2)
         else:
             snap.pop()

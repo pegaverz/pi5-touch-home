@@ -38,6 +38,7 @@ import ha_text  # noqa: E402
 import home_arrange  # noqa: E402
 import home_day  # noqa: E402
 import home_detail  # noqa: E402
+import home_light  # noqa: E402
 import home_temps  # noqa: E402
 import osk_proxy as pth_osk  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
@@ -52,6 +53,7 @@ except (ImportError, ValueError):
 FAVORITES, TEMPS = ha_text.model.FAVORITES, ha_temps.PAGE
 OPEN_S, CLOSE_S = 0.38, 0.26
 TILE_S, TILE_DELAY_S, TILE_STEP_S, TILE_RISE = 0.32, 0.07, 0.016, 26
+NUM_SIZES = ((36, 300, 0.045, ""), (30, 300, 0.045, "is-m"), (24, 400, 0.03, "is-s"), (18, 500, 0.01, "is-xs"))      # mint a CSS-ben
 STAGGER_MAX = 15              # ennyi csempe fér ki egyszerre; a többi azonnal a helyén van
 FLY_SCALE = 1.25
 LIFT = 0.04                   # a rendezéskor felemelt csempe ennyivel nagyobb
@@ -61,6 +63,7 @@ SENT_S = 1.5
 OTHER_SOURCE_S = 0.7          # ugyanaz a koppintás két úton is ideér (érintésolvasó, sáv vagy réteg)
 REPEAT_S = 0.25
 WARM_AT = (0.0, 0.15, 0.4, 0.7, 0.88, 0.95, 1.0)      # az előmelegítés állásai
+WARM_STILL = ((0.3, 0), (0.7, 0), (0.95, 0), (1.0, 40), (1.0, -40), (1.0, 80))     # csukás; görgetés (dp) a sarkok fölött
 WARM_KINDS = ("light", "climate", "temperature")      # ezek részletablaka is előre kirajzolódik
 LONG_PRESS_S = 0.45
 
@@ -130,9 +133,7 @@ class Slide(Gtk.Widget):
             w, h, k = self.get_width(), self.get_height(), 1.0 + LIFT * lift
             snap.translate(_point(w * (1.0 - k) / 2, h * (1.0 - k) / 2))
             snap.scale(k, k)
-            rr = Gsk.RoundedRect()
-            rr.init_from_rect(_rect(0, 0, w, h), pth_ds.dp(14))
-            snap.append_outset_shadow(rr, _rgba("#000000", 0.45 * lift), 0, pth_ds.dp(8), 0, pth_ds.dp(20))
+            home_light.halo(snap, "lift", home_light.SHADOW, 0, 0, w, h, 0.5 * lift)
         self.snapshot_child(self.child, snap)
         if self.alpha < 1.0:
             snap.pop()
@@ -166,22 +167,64 @@ class Scene(Gtk.Widget):
         self.owner.draw(snap, self.get_width(), self.get_height())
 
 
+class TileButton(Gtk.Button):
+    """Egy csempe gombja; a felületét, a fényével együtt, maga rajzolja (a figyelmeztetőét a CSS)."""
+
+    def __init__(self, tile, child):
+        super().__init__(css_classes=["ds-hp-tile"], child=child)
+        self.tile = tile
+
+    def do_snapshot(self, snap):
+        ok, b = self.compute_bounds(self)
+        if ok and self.tile.look != "warn":
+            self.tile.light.draw(snap, self.tile.owner.pal, b.get_x(), b.get_y(), b.get_width(), b.get_height(),
+                                 pth_ds.dp(pth_design.SIZE["hp_tile_radius"]), bool(self.get_state_flags() & Gtk.StateFlags.ACTIVE))
+        self.snapshot_child(self.get_child(), snap)
+
+
+class TileGrid(Gtk.Grid):
+    """A csempék rácsa. A derengés minden csempe alá kerül, hogy a szomszédra ne világítson rá."""
+
+    def __init__(self, page, **kw):
+        super().__init__(**kw)
+        self.page = page
+
+    def do_snapshot(self, snap):
+        for t in self.page.views():
+            if t.light.on and t.slide.alpha > 0.0 and t.look != "warn":
+                ok, b = t.slide.compute_bounds(self)
+                dx, dy, _lift = t.slide.at
+                if ok:
+                    t.light.halo(snap, self.page.owner.pal, b.get_x() + dx, b.get_y() + dy, b.get_width(), b.get_height(),
+                                 t.slide.alpha)
+        child = self.get_first_child()
+        while child is not None:
+            self.snapshot_child(child, snap)
+            child = child.get_next_sibling()
+
+
 class TileView:
     """Egy csempe. A koppintás a gombé, a mozgás a körülötte lévő `Slide`-é. A részletablak jele a gomb
-    mellett van, nem benne."""
+    mellett van, nem benne. `everywhere`: a Kedvencek között, ott a szoba neve is rajta van."""
 
-    def __init__(self, owner, key, short):
-        self.owner, self.key, self.short = owner, key, short
+    def __init__(self, owner, key, everywhere):
+        self.owner, self.key, self.everywhere = owner, key, everywhere
+        self.light = home_light.Light()
         self.icon = pth_ds.Icon("ha_switch", size_dp=pth_design.SIZE["hp_tile_icon"])
         self.icon.widget.set_halign(Gtk.Align.START)
+        self.icon.widget.set_valign(Gtk.Align.START)
+        self.value = pth_ds.label("", ("ds-hp-num",), hexpand=True)      # érzékelőnél: a nagy szám, mellette az ikon
         self.name = pth_ds.label("", ("ds-hp-name",))
         self.state = pth_ds.label("", ("ds-hp-state",))
+        self.top = Gtk.Box()
+        self.top.append(self.value)
+        self.top.append(self.icon.widget)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.append(self.icon.widget)
+        box.append(self.top)
         box.append(Gtk.Box(vexpand=True))
         box.append(self.name)
         box.append(self.state)
-        self.btn = Gtk.Button(css_classes=["ds-hp-tile"], child=box)
+        self.btn = TileButton(self, box)
         self.btn.connect("clicked", lambda *_: owner.tap(self))
         self.btn.add_controller(owner.long_press(self))
         self.more_icon = pth_ds.Icon("ha_more", size_dp=22)
@@ -193,28 +236,61 @@ class TileView:
         over.add_overlay(self.more)
         self.slide = Slide(over, hexpand=True)
         self.slide.set_size_request(-1, pth_ds.dp(pth_design.SIZE["hp_tile_h"]))
-        self.look = None
+        self.look = self._drawn = None
         self.armed = None            # a megerősítésre váró művelet
         self._note, self._note_src = None, 0
 
     def paint(self, d, pal, live):
         look = ha_text.tile_look(d)
-        for c in ("on", "warn", "sensor"):
+        for c in ("on", "warn"):
             pth_ds.set_class(self.btn, f"is-{c}", look == c)
-        action = ha_text.tap_action(d)
+        if self.light.aim(d, self.owner.still()):
+            self.owner.light_up(self)
+        drawn = (look, self.light.on, self.light.share, pal["plate"])
+        if drawn != self._drawn:
+            self._drawn, self.look = drawn, look
+            self.btn.queue_draw()
+        action, sensor = ha_text.tap_action(d), ha_text.is_sensor(d)
         self.btn.set_can_target(live)
         self.more.set_can_target(live)
-        self.more.set_visible(not ha_text.is_sensor(d) and self.owner.arrange is None)
+        self.more.set_visible(not sensor and self.owner.arrange is None)
         self.btn.set_opacity(1.0 if d["available"] else 0.5)
         if self.armed is not None and action != self.armed:       # közben máshol megváltozott
             self.clear_note()
         self.icon.set_name(ha_text.icon(d))
-        self.icon.set_color({"on": pal["on_fg"], "warn": pal["warn_fg"], "sensor": pal["fg"]}.get(look, pal["dim"]))
-        self.more_icon.set_color({"on": pal["on_dim"], "warn": pal["warn_fg"]}.get(look, pal["dim"]))
-        name, state = d["short"] if self.short else d["full"], self._note or ha_text.tile_state(d)
-        for lb, text in ((self.name, name), (self.state, state)):
+        self.tint(pal)
+        self.value.set_visible(sensor)
+        if sensor:
+            value, number = ha_text.sensor_value(d)
+            css = self.owner.num_class(value, number)
+            for c in ("is-m", "is-s", "is-xs"):
+                pth_ds.set_class(self.value, c, c == css)
+            state = d["place"] if self.everywhere else ""
+        else:
+            parts = ha_text.tile_parts(d, ha_text.tile_state(d), self.everywhere)
+            value, state = "", self._note or self.owner.fit_state(parts)
+        self.state.set_visible(bool(state))
+        for lb, text in ((self.value, value), (self.name, ha_text.tile_name(d, self.everywhere)), (self.state, state)):
             if lb.get_label() != text:
                 lb.set_label(text)
+
+    def tint(self, pal):
+        """Az ikonok színe; felgyulladáskor és kialváskor félúton vált."""
+        if self.look == "warn":
+            a = b = pal["warn_fg"]
+        elif (self.light.on or 0.0) > 0.5:
+            a, b = pal["on_fg"], pal["lit_dim"]
+        else:
+            a = b = pal["dim"]
+        self.icon.set_color(a)
+        self.more_icon.set_color(b)
+
+    def step(self, now, pal):
+        """A fény következő képkockája; igaz, amíg változik."""
+        moving = self.light.step(now)
+        self.tint(pal)
+        self.btn.queue_draw()
+        return moving
 
     def note(self, text, seconds, armed=None):
         """Átmeneti állapotsor (megerősítés, elindítva)."""
@@ -236,6 +312,7 @@ class TileView:
 
     def drop(self):
         self.clear_note()
+        self.owner.light_down(self)
         self.slide.drop()
 
 
@@ -245,7 +322,7 @@ class Page:
     def __init__(self, owner, room_id):
         self.owner, self.room_id = owner, room_id
         gap = pth_ds.dp(pth_design.SIZE["hp_tile_gap"])
-        self.grid = Gtk.Grid(column_homogeneous=True, column_spacing=gap, row_spacing=gap,
+        self.grid = TileGrid(self, column_homogeneous=True, column_spacing=gap, row_spacing=gap,
                              valign=Gtk.Align.START, css_classes=["ds-hp-grid"])
         for col in range(3):         # kevés csempénél is három oszlop
             self.grid.attach(Gtk.Box(hexpand=True), col, 0, 1, 1)
@@ -260,7 +337,7 @@ class Page:
                 self.tiles.pop(k).drop()
         for i, k in enumerate(keys):
             if k not in self.tiles:
-                self.tiles[k] = TileView(self.owner, k, self.room_id != FAVORITES)
+                self.tiles[k] = TileView(self.owner, k, self.room_id == FAVORITES)
             self.grid.attach(self.tiles[k].slide, i % 3, 1 + i // 3, 1, 1)
         self.keys = list(keys)
 
@@ -280,6 +357,9 @@ class HomePanel:
         self._tick = 0
         self._tiles_t0 = None
         self._stagger = []
+        self._lights = set()         # a csempék, amelyeknek épp változik a fénye
+        self._new_page = False       # most került ki egy lap: ott minden fény rögtön a helyén van
+        self._texts = home_temps.Texts(app.win)
         self._warm_jobs = deque()    # az előmelegítés hátralévő lépései, képkockánként egy
         self.detail = None           # a nyitott (vagy épp záródó) részletablak
         self.arrange = None          # a folyamatban lévő rendezés
@@ -290,7 +370,7 @@ class HomePanel:
         self._scrolled_at = -10.0
         self._room_names = {}
         self._src, self._src_at = "", -10.0
-        self._frames = []
+        self._frames, self._told = [], False
         self._last_frame = 0
         self._markup = None
         self.btn = self.pan = (0, 0, 1, 1)
@@ -446,6 +526,9 @@ class HomePanel:
             self.pan, self.card, self.day_card = pan, card, day
             self.scene.queue_allocate()
         self.size = (w, h)
+        d = pth_ds.dp
+        inner = pan[2] - d(pth_design.SIZE["hp_rail"]) - 2 * d(20) - 2 * d(pth_design.SIZE["hp_tile_gap"])
+        self._tile_text = inner // 3 - 2 * d(16) - 1        # egy csempe felirataira jutó szélesség
 
     def prepare(self):
         """Előre felépíti az ablakot, és a mozgás néhány állását láthatatlanul, textúrába kirajzolja, hogy az
@@ -458,7 +541,8 @@ class HomePanel:
         if self._animated() and (not os.environ.get("PTH_TEST") or os.environ.get("PTH_TEST_WARM")) and not self._blocked():
             tiles = [t for r in self.ha.snapshot["rooms"] for t in r["tiles"]]
             kinds = [next((t for t in tiles if self._data[t]["kind"] == k), None) for k in WARM_KINDS]
-            self._warm_jobs = deque([lambda: None, *(lambda e=e: self._warm(e) for e in WARM_AT)])
+            self._warm_jobs = deque([lambda: None, *(lambda e=e: self._warm(e) for e in WARM_AT),
+                                     *(lambda e=e, dy=dy: self._warm(e, dy) for e, dy in WARM_STILL)])
             for t in filter(None, kinds):       # a felépítés és a kirajzolás közé kell egy elrendezés
                 self._warm_jobs += (lambda t=t: self._warm_detail(t), self._warm_detail)
             if self.ha.snapshot["temps"]["page"]:
@@ -544,13 +628,15 @@ class HomePanel:
         if page is None:
             page = self.pages[self.room] = Page(self, self.room)
         page.set_keys([k for k in keys if k in self._data])
-        if page is not self.page:
+        self._new_page = page is not self.page
+        if self._new_page:
             self.page = page
             if page is not self._scrolled:       # a hőmérséklet-oldalról visszatérve még a régi van benne
                 self._scrolled = page
                 self.scroll.set_child(page.grid)
             self.scroll.get_vadjustment().set_value(0)
         self._fill_page(snap)
+        self._new_page = False
 
     def _fill_page(self, snap):
         page = self.page
@@ -577,6 +663,7 @@ class HomePanel:
         """A csempék és a hőmérő közül az egyik látszik, a fejléc szövegével együtt."""
         if on and self.temps is None:
             self.temps = home_temps.Thermo(self)
+            self.temps.add_css_class("ds-hp-temps")
             self.body.append(self.temps)
         for w, shown in ((self.scroll, not on), (self.sum, not on), (self.temps_sum, on), (self.temps, on)):
             if w is not None:
@@ -664,6 +751,40 @@ class HomePanel:
 
     def room_name(self, rid):
         return self._room_names.get(rid, "")
+
+    # -------------------------------------------------- a csempék fénye és feliratai
+    def still(self):
+        """A fény most azonnal a helyére ugorjon: zárt ablak, most kikerült lap, vagy nincs animáció."""
+        return not self.is_open or self._new_page or not self._animated()
+
+    def light_up(self, tile):
+        self._lights.add(tile)
+        self._start_tick()
+
+    def light_of(self, d):
+        """Egy csempe élő fénye; ha a csempe épp nincs kint, egy vele egyező."""
+        t = self.page.tiles.get(d["key"]) if self.page is not None else None
+        if t is not None:
+            return t.light
+        light = home_light.Light()
+        light.aim(d, True)
+        return light
+
+    def light_down(self, tile):
+        self._lights.discard(tile)
+
+    def _text_fits(self, text, size, weight, tight, less=0):
+        return self._texts.layout(text, size, weight, tight=tight).get_pixel_size()[0] <= self._tile_text - less
+
+    def fit_state(self, parts):
+        """A csempe alsó sora; ha nem fér ki, a szoba neve rövidül, az állapot nem."""
+        return ha_text.shorten(parts, lambda t: self._text_fits(t, 15, 500, 0.0))
+
+    def num_class(self, text, number):
+        """A nagy érték mérete: a legnagyobb, amelyiken kifér; a szöveges állapot eleve kisebb."""
+        icon = pth_ds.dp(pth_design.SIZE["hp_tile_icon"] + 6)
+        return next((css for size, weight, tight, css in NUM_SIZES[0 if number else 2:]
+                     if self._text_fits(text, size, weight, tight, icon)), NUM_SIZES[-1][3])
 
     def repaint(self, tile):
         d = self._data.get(tile.key)
@@ -1061,18 +1182,30 @@ class HomePanel:
             self._last_frame = 0         # a mozgások közti szünet nem kihagyott képkocka
             self._tick = self.scene.add_tick_callback(self._on_tick)
 
-    def _warm(self, e):
-        """A mozgás `e` állása egy eldobott textúrába."""
-        self._stagger = self.page.views()[:STAGGER_MAX] if self.page is not None else []
+    def _warm(self, e, shift=None):
+        """A mozgás `e` állása egy eldobott textúrába; `shift`: a csempék nem beúsznak, hanem ennyivel (dp) elgörgetve
+        állnak. Közben minden második csempe világít, mert lehet, hogy épp semmi nincs bekapcsolva."""
+        self._stagger = tiles = self.page.views()[:STAGGER_MAX] if self.page is not None else []
+        real = [(t, t.light.on, t.light.share) for t in tiles[::2]]
+        for i, (t, _on, _share) in enumerate(real):
+            t.light.on, t.light.share = 0.5 if i == 1 else 1.0, 1.0
+            t.btn.queue_draw()
         self._set_e(e)
-        self._place_tiles(e * (TILE_DELAY_S + TILE_S + len(self._stagger) * TILE_STEP_S))
+        if shift is None:
+            self._place_tiles(e * (TILE_DELAY_S + TILE_S + len(tiles) * TILE_STEP_S))
+        else:
+            for t in tiles:
+                t.slide.put(1.0, pth_ds.dp(shift))
         self._render_away(e)
+        for t, t.light.on, t.light.share in real:
+            t.btn.queue_draw()
         self._place_tiles(None)
         self._set_e(0.0)
 
     def _render_away(self, e):
         snap = Gtk.Snapshot()
         self._draw(snap, *self.size, e)
+        home_light.warm(snap, self.pal, *self.size)
         node = snap.to_node()
         if node is not None:
             self.win.get_renderer().render_texture(node, _rect(0, 0, *self.size))
@@ -1087,7 +1220,10 @@ class HomePanel:
             return
         if self.detail is not None:
             self._set_e(1.0)
-            for e in (0.4, 0.8, 1.0):
+            if self.detail.glow is not None:                 # mintha égő csempéből nőne ki
+                self.detail.glow = home_light.Light()
+                self.detail.glow.on = self.detail.glow.share = 1.0
+            for e in (0.05, 0.4, 0.8, 1.0):
                 self.detail.e = e
                 self._render_away(1.0)
             self._set_e(0.0)
@@ -1144,6 +1280,9 @@ class HomePanel:
             busy = True
         if self.arrange is not None and self.arrange.step(now, self._animated()):
             busy = True
+        self._told = self._told or busy
+        self._lights = {t for t in self._lights if t.step(now, self.pal)}
+        busy = busy or bool(self._lights)
         if self.room == TEMPS and self.temps is not None and self.temps.step(now, self._animated()):
             busy = True
         if self.detail is not None:
@@ -1157,8 +1296,8 @@ class HomePanel:
         return False
 
     def _report(self):
-        f = self._frames
-        if len(f) > 5:
+        f, told, self._told = self._frames, self._told, False
+        if len(f) > 5 and told:                  # egy csempe fényének változása nem külön esemény
             pth_event_log.log_event("ui", "home_panel_frames", "home_panel", open=self.is_open, n=len(f),
                                     max_ms=round(max(f), 1), avg_ms=round(sum(f) / len(f), 1),
                                     detail=self.detail is not None, arrange=self.arrange is not None,
@@ -1210,11 +1349,10 @@ class HomePanel:
         snap.append_color(bar, _rect(bx, by, bw, bh))
 
         (x, y, rw, rh), dy = grow_rect(self.btn, self.pan, e)
-        rr = Gsk.RoundedRect()
-        rr.init_from_rect(_rect(x, y, rw, rh), lerp(dp(12), dp(18), e))
+        radius = lerp(dp(12), dp(s["hp_radius"]), e)
         if e > 0.0:
-            snap.append_outset_shadow(rr, _rgba("#000000", 0.42 * e), 0, dp(12), 0, dp(32))
-            snap.push_rounded_clip(rr)
+            home_light.halo(snap, "window", home_light.SHADOW, x, y, rw, rh, 0.5 * e)
+            snap.push_rounded_clip(home_light.rounded(x, y, rw, rh, radius))
             snap.save()
             snap.translate(_point(0, dy))
             self.scene.snapshot_child(self.scene.panel, snap)
@@ -1223,6 +1361,7 @@ class HomePanel:
             if cover > 0.0:
                 snap.append_color(_rgba(pal["bar"], cover), _rect(x, y, rw, rh))
             snap.pop()
+            home_light.rim(snap, pal, x, y, rw, rh, radius)
 
         # a gomb felirata: „Otthon” és az élő szöveg, nyitva „Bezárás”
         title_h, live_h = (self._layouts[k][0].get_pixel_size()[1] for k in ("title", "live"))

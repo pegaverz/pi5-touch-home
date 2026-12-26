@@ -239,6 +239,25 @@ def tile_state(d):
     return f"{out}, nyitva" if d["open"] else out
 
 
+def tile_name(d, everywhere):
+    """A csempe neve. `everywhere`: a Kedvencek között, ahol a szoba neve az alsó sorban áll."""
+    return d["name"] if everywhere else d["short"]
+
+
+def tile_parts(d, state, everywhere):
+    """A csempe alsó sora három részben (eleje, szoba, vége), a shorten() vágja a szélességére: „Konyha, 63%”. Ha az
+    eszköz nevében már benne van a szobáé, nem ismétlődik."""
+    if not everywhere or not d["place"]:
+        return "", state, ""
+    return "", d["place"], f", {state[:1].lower()}{state[1:]}" if state else ""
+
+
+def sensor_value(d):
+    """Egy érzékelő csempéjének nagy értéke, és hogy szám-e."""
+    text = tile_state(d)
+    return text, d["available"] and not d["alarm"] and text == _measures(d)
+
+
 def tile_look(d):
     """on (világos) | warn (figyelmeztető) | sensor | off"""
     if d["alarm"]:
@@ -332,11 +351,19 @@ def _swatches(d):
     return whites, colors
 
 
-def lamp_rgb(d):
-    """A csúszka színe: a lámpa mostani fénye."""
-    if d.get("hs") and d["hs"][1] > 10:
-        return hs_rgb(*d["hs"])
-    return kelvin_rgb(d.get("kelvin") or 2900)
+
+def own_color(d):
+    """Egy színes fényre állított lámpa színe, vagy None: fehéren ég, vagy nem lámpa."""
+    return hs_rgb(*d["hs"]) if d["kind"] == "light" and d.get("hs") and d["hs"][1] > 10 else None
+
+
+def light_share(d):
+    """Mennyire világít egy bekapcsolt eszköz csempéje (0–1): a lámpa a fényereje szerint, minden más teljesen. Ha egy
+    csoportnak csak egy része ég, az arányosan gyengébb."""
+    lv = d.get("level")
+    share = lv["value"] / 100 if lv and lv["action"] == "brightness" and lv["value"] is not None else 1.0
+    n, on = len(d["members"]), sum(1 for m in d["members"] if m["on"])
+    return max(0.0, min(1.0, share * on / n if 0 < on < n else share))
 
 
 def _power_buttons(d, on="Be", off="Ki"):

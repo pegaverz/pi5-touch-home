@@ -13,16 +13,17 @@ import time
 import gi
 
 gi.require_version("Gtk", "4.0")
-gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Graphene, Gtk  # noqa: E402
 
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import ha_text  # noqa: E402
+import home_light  # noqa: E402
 from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
 
 OPEN_S, CLOSE_S = 0.34, 0.24
+FADE = 0.12                   # a kártya útjának ekkora elején tűnik elő a csempe felirata fölött
 DIM = (6, 11, 17, 0.66)
 HOLD_S = 1.0                  # elengedés után ennyi ideig várjuk a valódi értéket
 ASK_S = 4.0
@@ -45,15 +46,9 @@ def _parse(color):
     return c
 
 
-def _rounded(x, y, w, h, r):
-    rr = Gsk.RoundedRect()
-    rr.init_from_rect(Graphene.Rect().init(x, y, w, h), r)
-    return rr
-
-
 def _fill(snap, color, x, y, w, h, r=0.0):
     if r:
-        snap.push_rounded_clip(_rounded(x, y, w, h, r))
+        snap.push_rounded_clip(home_light.rounded(x, y, w, h, r))
     snap.append_color(color, Graphene.Rect().init(x, y, w, h))
     if r:
         snap.pop()
@@ -79,7 +74,8 @@ class LevelBar(Gtk.Widget):
         super().__init__(css_classes=["ds-hp-level"], valign=Gtk.Align.FILL)
         self.on_change = on_change             # (érték, vége-e)
         self.value, self.step, self.top = 0, 1, False
-        self.plate = self.fill = self.grip = _color((128, 128, 128))
+        self.plate = self.grip = _color((128, 128, 128))
+        self.pal, self.fill = {}, None
         self.dragging, self._y0 = False, 0.0
         self.set_size_request(_dp("hp_level_w"), -1)
         drag = Gtk.GestureDrag()
@@ -108,7 +104,8 @@ class LevelBar(Gtk.Widget):
             self.on_change(self.value, True)
 
     def show(self, sl, fill, pal):
-        self.step, self.top, self.fill = sl["step"], sl["top"], fill
+        """`fill`: a kitöltés színe egy értéknél; a fény kitöltése a csempéével azonos, a többi sima."""
+        self.step, self.top, self.fill, self.pal = sl["step"], sl["top"], fill, pal
         self.plate, self.grip = _parse(pal["plate"]), _color((255, 255, 255) if sl["top"] else (0, 0, 0),
                                                               0.55 if sl["top"] else 0.22)
         if not self.dragging:
@@ -117,12 +114,13 @@ class LevelBar(Gtk.Widget):
 
     def do_snapshot(self, snap):
         w, h = self.get_width(), self.get_height()
-        snap.push_rounded_clip(_rounded(0, 0, w, h, _dp("hp_radius")))
+        snap.push_rounded_clip(home_light.rounded(0, 0, w, h, _dp("hp_radius")))
         _fill(snap, self.plate, 0, 0, w, h)
         fh = h * self.value / 100.0
         if fh > 0:
             y = 0 if self.top else h - fh
-            _fill(snap, self.fill, 0, y, w, fh)
+            color, light = self.fill(self.value)
+            home_light.surface(snap, self.pal, color, 0, y, w, fh, 0, light)
             gh, inset = pth_ds.dp(5), pth_ds.dp(56)
             gap = pth_ds.dp(10)
             gy = fh - gap - gh if self.top else y + gap
@@ -147,17 +145,23 @@ class Dot(Gtk.Widget):
         inset = 2 * line if self.ring is not None else 0
         _fill(snap, _color(self.rgb), inset, inset, size - 2 * inset, size - 2 * inset, size / 2 - inset)
         ring = self.ring if self.ring is not None else _color((0, 0, 0), 0.16)
-        snap.append_border(_rounded(0, 0, size, size, size / 2), [line if self.ring is not None else 1] * 4, [ring] * 4)
+        snap.append_border(home_light.rounded(0, 0, size, size, size / 2), [line if self.ring is not None else 1] * 4, [ring] * 4)
 
 
-def tile_color(d, pal):
-    """Egy csempe háttere a mostani állapota szerint."""
-    return _parse(pal[{"on": "on", "warn": "warn"}.get(ha_text.tile_look(d), "plate")])
+def tile_color(d, pal, light):
+    """Egy csempe alapszíne most, a fényével (home_light.Light) együtt."""
+    if ha_text.tile_look(d) == "warn":
+        return _parse(pal["warn"])
+    a, b, k = _parse(pal["plate"]), home_light.rgba(home_light.lit_rgb(pal, light.share)), light.on
+    return _color([255 * lerp(getattr(a, c), getattr(b, c), k) for c in ("red", "green", "blue")])
 
 
 class Card:
     """Egy kinövő és visszahúzódó kártya mozgása és rajza. `rect`: ahonnan kinő, a képernyőn; `place`: a kész
-    kártya helye. A leszármazott adja a tartalmat (`card`) és a kiindulás színét (`color`)."""
+    kártya helye. A leszármazott adja a tartalmat (`card`), a kiindulás színét (`color`) és sarkát (`corner`); ha
+    csempéből nő ki, a `glow` a csempe fénye."""
+    glow = None
+    corner = 20
 
     def __init__(self, owner, key, rect, place):
         self.owner, self.key, self.tile, self.place = owner, key, rect, place
@@ -202,10 +206,15 @@ class Card:
         bg = Gdk.RGBA()
         bg.red, bg.green, bg.blue, bg.alpha = (lerp(getattr(a, c), getattr(b, c), e) for c in
                                                ("red", "green", "blue", "alpha"))
-        rr = _rounded(x, y, w, h, lerp(pth_ds.dp(14), _dp("hp_radius"), e))
-        snap.append_outset_shadow(rr, _color((0, 0, 0), 0.6 * e), 0, pth_ds.dp(16), 0, pth_ds.dp(40))
-        snap.push_rounded_clip(rr)
-        snap.append_color(bg, Graphene.Rect().init(x, y, w, h))
+        r = lerp(pth_ds.dp(self.corner), _dp("hp_radius"), e)
+        solid = min(1.0, e / FADE)               # az első pillanatban a csempe felirata még átlátszik rajta
+        if solid < 1.0:
+            snap.push_opacity(solid)
+        home_light.halo(snap, "card", home_light.SHADOW, x, y, w, h, 0.6 * e)
+        if self.glow is not None:
+            self.glow.halo(snap, pal, x, y, w, h, 1.0 - e, moving=True)
+        home_light.surface(snap, pal, bg, x, y, w, h, r, (1.0 - e) * (self.glow.on or 0.0) if self.glow is not None else 0.0)
+        snap.push_rounded_clip(home_light.rounded(x, y, w, h, r))
         shown = max(0.0, (e - 0.25) / 0.75)
         if shown > 0.0:
             if shown < 1.0:
@@ -217,6 +226,9 @@ class Card:
             if shown < 1.0:
                 snap.pop()
         snap.pop()
+        home_light.rim(snap, pal, x, y, w, h, r)
+        if solid < 1.0:
+            snap.pop()
         if alpha < 1.0:
             snap.pop()
 
@@ -229,7 +241,7 @@ class Detail(Card):
 
     def __init__(self, owner, d, rect, snap):
         super().__init__(owner, d["key"], rect, owner.card)
-        self.d = d
+        self.d, self.glow = d, owner.light_of(d)
         self.held, self._until, self._hold_src = None, 0.0, 0
         self._ask, self._ask_src = None, 0
         self.shape = None
@@ -387,9 +399,11 @@ class Detail(Card):
         pth_ds.set_class(self.big, "is-text", not any(c.isdigit() for c in v["big"]))
         pal = self.pal
         if self.level is not None:
-            lamp = d["kind"] == "light"
-            fill = _color(ha_text.lamp_rgb(d)) if lamp else _parse(pal["hp_level"])
-            self.level.show(v["slider"], fill, pal)
+            if ha_text.tile_look(d) == "on" or d["kind"] == "light":       # ugyanaz a fény, mint a csempén
+                self.level.show(v["slider"], lambda x: (_color(home_light.level_rgb(d, pal, x)), 1.0), pal)
+            else:
+                plain = _parse(pal["hp_level"])
+                self.level.show(v["slider"], lambda _x: (plain, 0.0), pal)
         ring = _parse(pal["fg"])
         for dot, item in zip(self.dots, [*v["whites"], *v["colors"]], strict=True):
             dot.mark(ring if item[3] else None)
@@ -519,7 +533,7 @@ class Detail(Card):
 
     # ------------------------------------------------------------------ mozgás
     def color(self):
-        return tile_color(self.d, self.pal)
+        return tile_color(self.d, self.pal, self.glow)
 
     def close(self):
         if self.level is not None:

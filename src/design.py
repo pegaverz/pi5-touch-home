@@ -95,7 +95,8 @@ SIZE = {
     "hp_tile_h": 112,
     "hp_tile_gap": 12,
     "hp_tile_icon": 30,
-    "hp_radius": 18,
+    "hp_radius": 30,          # az ablak, a részletablak és a függőleges csúszka sarka
+    "hp_tile_radius": 20,
     "hp_det_w": 600,          # részletablak (home_detail.py)
     "hp_det_h": 476,
     "hp_det_tools": 144,      # a cím jobb oldalán a fejléc gombjainak helye
@@ -106,7 +107,7 @@ SIZE = {
     "ht_play": 52,
     "ht_pin_w": 142,          # egy szoba felirata, és két felirat legkisebb távolsága
     "ht_pin_h": 58,
-    "ht_gap": 60,
+    "ht_gap": 66,
     "hp_level_w": 168,        # a függőleges csúszka szélessége
     "hp_dot": 48,             # fényszín mintája
     "switcher_w": 500,        # ideiglenes Appváltó panel szélessége
@@ -155,6 +156,7 @@ MOTION = {
     "caption": 220,       # bemondás feliratának be- és kijövetele
     "home_in": 220,       # Kezdőlap ikonok/csempék első finom megjelenése
     "press": 90,          # gombnyomás-effekt (enyhe zsugorodás/kiemelés)
+    "light": 250,         # egy csempe felgyullad vagy kialszik
     "splash_in": 150,     # Android indítókép beúszása
     "splash_fade": 180,   # Android indítókép elhalványulása
     "fs_transition": 280, # Teljes képernyő be-/kilépés mozgásanimáció (250–300 ms)
@@ -268,6 +270,9 @@ def palette(name):
         "lit": f"linear-gradient(to bottom, #fff1d2, {b['on']})" if light else b["on"],
         "lit_shade": rgba("#6b4a10", 0.30) if light else None,
         "on_edge": rgba("#c98a2e", 0.45) if light else b["on"],      # ahol árnyék nem lehet: legfeljebb 1 dp-s perem
+        # A bekapcsolt csempe (home_light.py): fentről eső fény, a lámpa fényerejével a gyengétől a teljesig
+        "lit_top": "#fff4d9", "lit_low": "#da9648", "lit_full": "#ffda9c", "lit_dim": "#4a2b06",
+        "halo_kind": "tile_day" if light else "tile", "halo": "#6b4a10" if light else "#ffc36c",
         "pick": f"linear-gradient(to bottom, #fff1d2, {b['on']})" if light else b["sel"],     # választott képkártya
         "pick_edge": "transparent" if light else b["mark"],
         "pick_fg": b["on_fg"] if light else b["mark"],
@@ -703,48 +708,51 @@ window.ds-hp-win.ds.ds-light,
 window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
 .ds .ds-hp-rail { padding: 16px 10px 12px 10px; }
 .ds .ds-hp-head { min-height: 50px; }
-.ds .ds-hp-room { min-height: 60px; padding: 0 12px; margin-bottom: 2px; border-radius: 10px; }
+.ds .ds-hp-room { min-height: 60px; padding: 0 12px; margin-bottom: 2px; border-radius: 18px; }
 .ds .ds-hp-room-name { font-size: 18px; font-weight: 600; }
 .ds .ds-hp-room-sub { font-size: 14px; font-weight: 500; }
-.ds .ds-hp-off { min-height: 50px; margin-top: 8px; border-radius: 8px; border: 1px solid transparent; }
+.ds .ds-hp-off { min-height: 50px; margin-top: 8px; border-radius: 22px; }
 .ds .ds-hp-off label { font-size: 16px; font-weight: 600; }
 .ds .ds-hp-body { padding: 14px 0 0 0; }
-.ds .ds-hp-top { min-height: 48px; margin: 0 20px 12px 20px; }
+.ds .ds-hp-top { min-height: 48px; margin: 0 20px 0 20px; }
 .ds .ds-hp-sum { font-size: 17px; font-weight: 600; }
-.ds .ds-hp-x { min-width: 48px; min-height: 48px; border-radius: 8px; }
-.ds .ds-hp-act { min-height: 48px; padding: 0 16px; margin-left: 4px; border-radius: 8px; }
+.ds .ds-hp-x { min-width: 48px; min-height: 48px; border-radius: 22px; }
+.ds .ds-hp-act { min-height: 48px; padding: 0 16px; margin-left: 4px; border-radius: 22px; }
 .ds .ds-hp-act label { font-size: 16px; font-weight: 600; }
-.ds .ds-hp-grid { margin: 0 20px 20px 20px; }
-.ds .ds-hp-tile { padding: 14px 16px 12px 16px; border-radius: 14px; }
+.ds .ds-hp-grid { margin: 12px 20px 20px 20px; }
+.ds .ds-hp-temps { margin-top: 12px; }
+.ds .ds-hp-tile { padding: 14px 16px 12px 16px; border-radius: 20px; }
 .ds .ds-hp-name { font-size: 18px; font-weight: 600; }
 .ds .ds-hp-state { font-size: 15px; font-weight: 500; }
-.ds .ds-hp-tile.is-sensor .ds-hp-name { font-size: 15px; font-weight: 500; }
-.ds .ds-hp-tile.is-sensor .ds-hp-state { font-size: 18px; font-weight: 600; }
-.ds .ds-hp-more { min-width: 52px; min-height: 52px; margin: 2px 2px 0 0; padding: 0; border-radius: 12px; }
+.ds .ds-hp-num { font-size: 36px; font-weight: 300; letter-spacing: -0.045em; line-height: 1; font-feature-settings: "tnum"; }
+.ds .ds-hp-num.is-m { font-size: 30px; }
+.ds .ds-hp-num.is-s { font-size: 24px; font-weight: 400; letter-spacing: -0.03em; }
+.ds .ds-hp-num.is-xs { font-size: 18px; font-weight: 500; letter-spacing: -0.01em; }
+.ds .ds-hp-more { min-width: 52px; min-height: 52px; margin: 2px 2px 0 0; padding: 0; border-radius: 18px; }
 .ds .ds-hp-det { padding: 28px; }
 .ds .ds-hp-det-tools { margin: 12px 12px 0 0; }
 .ds .ds-hp-det-tools .ds-hp-x { margin-left: 4px; }
 .ds .ds-hp-det-title { font-size: 25px; font-weight: 700; }
 .ds .ds-hp-det-dim { font-size: 16px; font-weight: 500; margin-top: 2px; }
-.ds .ds-hp-det-big { font-size: 60px; font-weight: 700; margin-top: 10px; }
-.ds .ds-hp-det-big.is-text { font-size: 38px; margin-top: 18px; margin-bottom: 8px; }
+.ds .ds-hp-det-big { font-size: 64px; font-weight: 300; letter-spacing: -0.045em; margin-top: 8px; }
+.ds .ds-hp-det-big.is-text { font-size: 38px; letter-spacing: -0.03em; margin-top: 18px; margin-bottom: 8px; }
 .ds .ds-hp-det-pm { margin-top: 10px; }
 .ds .ds-hp-det-dots { margin-top: 12px; }
 .ds .ds-hp-dot { min-width: 48px; min-height: 48px; padding: 0; border-radius: 24px; }
 .ds .ds-hp-det-btns { margin-top: 12px; }
-.ds .ds-hp-btn { min-height: 56px; padding: 0 8px; border-radius: 8px; }
+.ds .ds-hp-btn { min-height: 56px; padding: 0 8px; border-radius: 22px; }
 .ds .ds-hp-btn label { font-size: 17px; font-weight: 600; }
 .ds .ds-hp-btn.is-step { min-height: 60px; }
-.ds .ds-hp-btn.is-step label { font-size: 34px; font-weight: 500; }
+.ds .ds-hp-btn.is-step label { font-size: 34px; font-weight: 400; }
 .ds .ds-hp-det-rows { margin-top: 6px; }
-.ds .ds-hp-segs { margin: 118px 20px 0 0; }
-.ds .ds-hp-seg { border-radius: 10px; }
-.ds .ds-hp-top .ds-hp-seg { margin: 0 8px 0 12px; }
-.ds .ds-hp-segb { min-height: 48px; padding: 0 18px; border-radius: 10px; }
+.ds .ds-hp-segs { margin: 116px 20px 0 0; }
+.ds .ds-hp-seg { padding: 2px; border-radius: 22px; }
+.ds .ds-hp-top .ds-hp-seg { margin: -2px 8px -2px 12px; }
+.ds .ds-hp-segb { min-height: 48px; padding: 0 18px; border-radius: 20px; }
 .ds .ds-hp-segs .ds-hp-segb { padding: 0 14px; }
 .ds .ds-hp-segb label { font-size: 16px; font-weight: 600; }
 .ds .ds-hp-segb.is-on label, .ds .ds-hp-btn.is-on label, .ds .ds-apps-filter-btn.is-sel label { font-weight: 700; }
-.ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 8px; }
+.ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 18px; }
 .ds .ds-hp-row label { font-size: 16px; font-weight: 500; }
 
 window.ds-toast-win,
@@ -1040,21 +1048,17 @@ COLORS = """
 {T} .ds-hp-act.is-main {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
 {T} .ds-hp-act.is-main:active {{ background: {on_press}; }}
 {T} .ds-hp-act.is-main label {{ color: {on_fg}; }}
-{T} .ds-hp-off {{ background: {plate}; border-color: {sel}; }}
+{T} .ds-hp-off {{ background: {plate}; }}
 {T} .ds-hp-off:active {{ background: {plate_press}; }}
 {T} .ds-hp-room-sub {{ color: {dim}; }}
 {T} .ds-hp-room.is-open {{ background: {sel}; color: {fg}; }}
 {T} .ds-hp-room.is-open:active {{ background: {sel_press}; }}
 {T} .ds-hp-room.is-open .ds-hp-room-name {{ color: {fg}; }}
 {T} .ds-hp-room.is-open .ds-hp-room-sub {{ color: {dim}; }}
-{T} .ds-hp-tile {{ background: {plate}; color: {fg}; }}
-{T} .ds-hp-tile:active {{ background: {plate_press}; }}
-{T} .ds-hp-tile .ds-hp-state, {T} .ds-hp-tile.is-sensor .ds-hp-name {{ color: {dim}; }}
-{T} .ds-hp-tile.is-sensor .ds-hp-state {{ color: {fg}; }}
-{T} .ds-hp-tile.is-on {{ background: {lit}; box-shadow: {lit_shadow}; color: {on_fg}; }}
-{T} .ds-hp-tile.is-on:active {{ background: {on_press}; }}
+{T} .ds-hp-tile {{ background: transparent; color: {fg}; }}
+{T} .ds-hp-tile .ds-hp-state {{ color: {dim}; }}
 {T} .ds-hp-tile.is-on .ds-hp-name {{ color: {on_fg}; }}
-{T} .ds-hp-tile.is-on .ds-hp-state {{ color: {on_dim}; }}
+{T} .ds-hp-tile.is-on .ds-hp-state {{ color: {lit_dim}; }}
 {T} .ds-hp-more, {T} .ds-hp-dot, {T} .ds-hp-row {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-more:active, {T} .ds-hp-row:active {{ background: alpha(currentColor, 0.10); }}
 {T} .ds-hp-det {{ background: transparent; color: {fg}; }}
@@ -1072,6 +1076,9 @@ COLORS = """
 {T} .ds-hp-btn.is-on label {{ color: {on_fg}; }}
 {T} .ds-hp-btn.is-ask {{ background: {warn}; box-shadow: {warn_ring}; }}
 {T} .ds-hp-btn.is-ask label {{ color: {warn_fg}; }}
+{T} .ds-hp-tile:active {{ background: alpha(currentColor, 0.10); }}
+{T} .ds-hp-num {{ color: {fg}; }}
+{T} .ds-hp-tile.is-warn .ds-hp-num {{ color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {warn_fg}; }}
 {T} .ds-toast-pill {{ background: {sheet}; border-color: {rim}; color: {fg}; }}
@@ -1191,6 +1198,10 @@ window:not(.no-anim) .ds .ds-apps-tile:active {{
 window:not(.no-anim) .ds button.ds-row:active,
 window:not(.no-anim) .ds .ds-rail-item:active {{
     transform: scale(0.99);
+}}
+window.ds.ds-hp-win:not(.no-anim) .ds-hp-name,
+window.ds.ds-hp-win:not(.no-anim) .ds-hp-state {{
+    transition: color {m["light"]}ms {eo};
 }}
 window:not(.no-anim) .ds switch.ds-switch,
 window:not(.no-anim) .ds switch.ds-switch slider {{

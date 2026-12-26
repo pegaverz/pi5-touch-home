@@ -572,7 +572,7 @@ def live(t, get, confirm=False, asks=()):
     state, a = st.get("state"), attrs_of(st)
     out = {
         "key": t.key, "entity_id": t.main.id, "kind": t.kind, "name": t.name, "short": t.short,
-        "full": t.full, "confirm": confirm, "room": t.area, "controllable": t.controllable, "state": state,
+        "full": t.full, "place": t.place, "confirm": confirm, "room": t.area, "controllable": t.controllable, "state": state,
         "available": state not in ("unavailable", None), "on": is_on(t.main.domain, state),
         "level": level_of(t.main.domain, st),
         "open": [e.id for e in t.openings if (get(e.id) or {}).get("state") == "on"],

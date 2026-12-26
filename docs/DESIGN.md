@@ -158,8 +158,8 @@ osztó, a billentyűzet, az indítókép és a felugró panelek. A kép az óra 
 | Időzítő | `coil` | `#ff5b1f` | `#ff5b1f` |
 
 - **Bekapcsolva = meleg fény**, mindenhol: gomb, kapcsoló, választó, csúszka, csempe, kijelölés. Választható kiemelőszín nincs.
-- **Világosban a forma is mutatja:** a halványkék alapon a meleg szín kevés, ezért a bekapcsolt felület sötét peremet (`mark`),
-  a felirata vastagabb betűt kap.
+- **Világosban a forma is mutatja:** a halványkék alapon a meleg szín kevés, ezért a bekapcsolt felület fénye fentről lefelé
+  mélyül (`lit`), kis lágy árnyéka van (`lit_shade`), a felirata vastagabb. Sötét körvonal nincs; ahol perem kell, `on_edge`, 1 px.
 - **A figyelmeztetés nem meleg, hanem citromsárga**, sötét peremmel: a két szín távolságát teszt őrzi.
 - A `sel` világosban a tervezettnél (`#f4f9fd`) egy árnyalattal világosabb: így válik el 1,2:1 arányban a laptól.
 
@@ -762,8 +762,13 @@ Csukva nincs képkocka-óra és nincs frissítés; a gomb szövege csak változ�
 A kártya végig a végső helyén van elrendezve, mozgás közben csak a kivágása, a háttere és az eltolása változik. A
 tartalmát a `ha_text.detail()` írja le az eszköz képességeiből; csak képességváltozáskor épül újra. Húzás és léptetés
 alatt a saját érték látszik, amíg a valódi utoléri. Nyitva a csempék sorrendje nem mozdul. A csempe jele a gomb mellett van.
-**Aktív jelzés.** A bekapcsolt csempe mindkét témában a paletta `on`, `on_fg`, `on_dim`, `on_press` színe, egyszínű ikonnal,
-világosban sötét peremmel (teszt: `test_every_lit_surface_has_its_edge_in_the_light_theme`). A figyelmeztető szín `warn`.
+**Aktív jelzés, fény (`src/home_light.py`).** A bekapcsolt csempe világít: fent `lit_top`, lefelé a fényerő szerint `lit_low` és
+`lit_full` közötti szín, este `halo` derengéssel, nappal kis árnyékkal; 0,25 mp alatt gyullad ki. Fényerő nélküli eszköz teljes
+fényű, a részben égő csoport arányosan halványabb. A függőleges csúszka és a kinövő kártya ugyanebből a fényből indul. A fénysugár,
+a derengés és az árnyék egyszer elkészített, méret és szín szerint közös kép (legfeljebb `MAX_IMAGES`), képkockánként nincs
+elmosás. A csempék derengése a rács alján van (`TileGrid`), a szomszédra nem süt rá. A figyelmeztető szín `warn`.
+**Forma.** Ablak, részletablak, csúszka sarka 30, csempe 20, gomb és választó 22 (belül 20), sáv sora 18 dp. A Kedvencekben a
+szoba neve az alsó sorban áll; az érzékelő értéke vékony, nagy szám, a hossza szerint kisebb.
 **Csoportok (`ha_model.py`).** Csoport az a lámpa, kapcsoló, redőny vagy ventilátor, amely az `entity_id` vagy a
 `group_entities` jellemzőjében felsorolja a tagjait; mindig a végső tagok számítanak. Alapból az látszik, amelynek
 legalább két tagja és szobája van (saját, vagy a tagoké közös), vagy amelynek a tagjait a Home Assistantban rejtették el.
