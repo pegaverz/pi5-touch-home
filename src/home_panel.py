@@ -1206,6 +1206,9 @@ class HomePanel:
         snap = Gtk.Snapshot()
         self._draw(snap, *self.size, e)
         home_light.warm(snap, self.pal, *self.size)
+        for i, (size, weight, tight, _css) in enumerate(NUM_SIZES):      # a nagy számok betűi
+            self._texts.put(snap, self._texts.layout("−0123456789,°% Zárva", size, weight, tight=tight),
+                            0, i * pth_ds.dp(48), _rgba(self.pal["fg"]))
         node = snap.to_node()
         if node is not None:
             self.win.get_renderer().render_texture(node, _rect(0, 0, *self.size))

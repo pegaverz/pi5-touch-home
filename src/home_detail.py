@@ -208,12 +208,13 @@ class Card:
                                                ("red", "green", "blue", "alpha"))
         r = lerp(pth_ds.dp(self.corner), _dp("hp_radius"), e)
         solid = min(1.0, e / FADE)               # az első pillanatban a csempe felirata még átlátszik rajta
-        if solid < 1.0:
-            snap.push_opacity(solid)
+        bg.alpha *= solid
         home_light.halo(snap, "card", home_light.SHADOW, x, y, w, h, 0.6 * e)
+        light = 0.0
         if self.glow is not None:
-            self.glow.halo(snap, pal, x, y, w, h, 1.0 - e, moving=True)
-        home_light.surface(snap, pal, bg, x, y, w, h, r, (1.0 - e) * (self.glow.on or 0.0) if self.glow is not None else 0.0)
+            self.glow.halo(snap, pal, x, y, w, h, (1.0 - e) * solid, moving=True)
+            light = (1.0 - e) * solid * (self.glow.on or 0.0)
+        home_light.surface(snap, pal, bg, x, y, w, h, r, light)
         snap.push_rounded_clip(home_light.rounded(x, y, w, h, r))
         shown = max(0.0, (e - 0.25) / 0.75)
         if shown > 0.0:
@@ -227,8 +228,6 @@ class Card:
                 snap.pop()
         snap.pop()
         home_light.rim(snap, pal, x, y, w, h, r)
-        if solid < 1.0:
-            snap.pop()
         if alpha < 1.0:
             snap.pop()
 

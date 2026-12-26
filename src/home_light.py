@@ -134,14 +134,14 @@ def halo(snap, kind, color, x, y, w, h, alpha):
     inn = min(spec.inn, w / 2, h / 2)
     n = spec.out + inn
     spots = {-1: (-spec.out, n), 0: (inn, None), 1: (-inn, n)}
-    snap.push_opacity(alpha)
-    for (i, j), tex in made.items():
+    for (i, j), tex in made.items():             # darabonként halvány: együtt minden képkockában külön réteg kellene hozzá
         dx, tw = spots[i]
         dy, th = spots[j]
         tw, th = w - 2 * inn if tw is None else tw, h - 2 * inn if th is None else th
         if tw > 0 and th > 0:
+            snap.push_opacity(alpha)
             snap.append_texture(tex, rect(x + dx + (w if i > 0 else 0), y + dy + (h if j > 0 else 0), tw, th))
-    snap.pop()
+            snap.pop()
 
 
 def tile_halo(snap, kind, color, x, y, w, h, alpha):
@@ -175,18 +175,24 @@ def surface(snap, pal, color, x, y, w, h, r, light=1.0):
 
 
 def rim(snap, pal, x, y, w, h, r):
-    """Vékony fényperem a felület felső szélén."""
+    """Vékony fényperem a felület felső szélén. Csak azt a csíkot rajzolja, ahol látszik."""
     c = Gdk.RGBA()
     c.parse(pal["rim"])
+    snap.push_clip(rect(x, y, w, min(h, r + pth_ds.dp(1))))
     snap.append_inset_shadow(rounded(x, y, w, h, r), c, 0, pth_ds.dp(1), 0, 0)
+    snap.pop()
 
 
 def warm(snap, pal, w, h):
-    """A fényperem előre kirajzolva vágott területen is: a videokártyának ahhoz külön programja van, és az első nyitás
-    vagy görgetés közben fordítva negyed másodpercre megállna a mozgás."""
+    """A fényperem és egy halvány csempe előre kirajzolva vágott területen is: a videokártyának ahhoz külön programja
+    van, és az első nyitás vagy görgetés közben fordítva akár negyed másodpercre megállna a mozgás."""
     for clip, area in ((snap.push_clip, rect(w / 4, 0, w / 2, h)), (snap.push_rounded_clip, rounded(w / 4, 0, w / 2, h, h / 4))):
         clip(area)
         rim(snap, pal, 0, 0, w, h, h / 4)
+        snap.push_opacity(0.5)
+        for k in (0.0, 0.25):                    # két egymást fedő folt: ettől lesz külön réteg
+            snap.append_color(rgba(pal["plate"]), rect(w * k, 0, w * (1 - k), h))
+        snap.pop()
         snap.pop()
 
 
