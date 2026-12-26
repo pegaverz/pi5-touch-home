@@ -6,6 +6,7 @@
 # kontextusán leáll, a SinkWatcher / AudioMonitor stop() leállítja a pactl subscribe-ot,
 # a ClickMixer kimenetváltás közben sem áll le (zárkezelés), a próbakattanás nem blokkol.
 set -u
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 D="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$D/src/keyclick.py" ]; then SRC="$D/src"; else SRC="$(cd "$D/../src" && pwd)"; fi
 MEM="$D/keyclick-mem.py"

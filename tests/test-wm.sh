@@ -10,6 +10,7 @@
 # munkamenet (dbus-run-session) – az élő asztalhoz, az élő Launcherhez és az éles
 # állapotfájlokhoz nem nyúl. Root nem kell.
 set -uo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 T=$HOME/.cache/pi5-touch-home-test
 
 if [ "${1:-}" = "--inner" ]; then

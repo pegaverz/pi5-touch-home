@@ -8,6 +8,7 @@
 # A WiFi / Bluetooth oldal hamis nmcli / bluetoothctl-lel fut (az éles gépen nem keres).
 # Utolsó sor: „Eredmény: N OK, M HIBA”.
 set -uo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 T=$HOME/.cache/pi5-touch-home-test
 cd "$T" || exit 1
 PASS=0; FAIL=0

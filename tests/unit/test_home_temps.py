@@ -239,6 +239,10 @@ class Day(unittest.TestCase):
             self.assertEqual(T.clock(t), text)
             self.assertEqual(int(text.split(":")[0]) % 3, 0)
         self.assertTrue(T.when(self.END - 86000, self.END).startswith("Tegnap "))
+        for hours, (_seconds, every) in T.RANGES.items():
+            start = self.END - hours * 3600
+            self.assertEqual(T.first_slot(hours) * T.STEP_S, T.DAY_S - hours * 3600)
+            self.assertIn(len(T.hour_marks(start, self.END, every)), (hours // every, hours // every + 1))
 
 
 class Live(unittest.TestCase):
@@ -326,6 +330,116 @@ class Live(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.temps()["items"]["sensor.m0_t"]["value"] == 25.5))
 
 
+class Range(unittest.TestCase):
+    """A hőmérséklet-oldal időtartamai: a valódi elem számol, a GTK helyén üres ős áll."""
+    END = 1_700_000_100.0
+
+    def setUp(self):
+        class Widget:
+            def __init__(self, **_k):
+                pass
+
+            def __getattr__(self, _name):
+                return lambda *_a: None
+        ns = _helpers.load_defs("home_temps.py", ["Thermo", "Pin", "GLIDE_S", "SCALE_S", "COLUMNS", "GAP_ALPHA", "RISE", "_dp"], {
+            "Gtk": mock.MagicMock(Widget=Widget), "Texts": mock.MagicMock(), "temps": T,
+            "pth_ds": SimpleNamespace(dp=int, note_h_drag=lambda: None), "pth_design": SimpleNamespace(
+                SIZE={"ht_left": 78, "ht_bar": 72, "ht_play": 52, "ht_pin_h": 58, "ht_gap": 60, "hp_h": 584})})
+
+        class Page(ns["Thermo"]):
+            def get_width(self):
+                return 820
+
+            def get_height(self):
+                return 500
+        # a: reggel hideg volt, az utolsó hat órában alig változik; b: az utolsó hét órában nem mért
+        day = [10.0] * 100 + [21.0] * (T.SLOTS - 99)
+        self.rows = {"a": day, "b": [22.0] * (T.SLOTS - 84) + [None] * 85}
+        self.t = Page(mock.MagicMock())
+        self.refresh(0)
+        self.now = 0.0
+        self.run_for(1)
+
+    def refresh(self, later, live=22.0):
+        self.t.update({"page": ["a", "b"], "unit": "°C", "outside": None, "loading": False,
+                       "items": {"a": {"value": 21.0}, "b": {"value": live}},
+                       "history": T.History(self.END + later, dict(self.rows))}, True, {}, "dark")
+
+    def run_for(self, seconds):
+        for _ in range(round(seconds * 50)):
+            self.now += 0.02
+            self.t.step(self.now, True)
+
+    def test_opens_on_the_whole_day_and_waits(self):
+        self.assertEqual((self.t.hours, self.t.first, self.t.x, self.t.playing), (24, 0, T.SLOTS, False))
+
+    def test_length_of_play(self):
+        for hours, seconds in ((6, 5), (12, 7), (24, 9)):
+            self.t.play_range(hours)
+            self.assertEqual(self.t.x, T.SLOTS - hours * 12)
+            self.run_for(seconds - 0.2)
+            self.assertTrue(self.t.playing, hours)
+            self.run_for(0.4)
+            self.assertEqual((self.t.playing, self.t.x), (False, T.SLOTS), hours)
+            self.t.toggle_play()                     # a lejátszás gomb is a választott időtartam elejéről megy
+            self.assertEqual((self.t.playing, self.t.x), (True, T.SLOTS - hours * 12))
+
+    def test_restart_and_change_while_playing(self):
+        self.t.play_range(6)
+        self.run_for(2)
+        self.t.play_range(6)
+        self.assertEqual((self.t.playing, self.t.x), (True, T.first_slot(6)))
+        self.run_for(2)
+        self.t.play_range(12)
+        self.assertEqual((self.t.playing, self.t.x), (True, T.first_slot(12)))
+
+    def test_scale_belongs_to_the_range(self):
+        whole = self.t.goal
+        self.assertEqual((self.t.lo, self.t.hi), whole)
+        self.t.play_range(6)
+        goal = self.t.goal
+        self.assertEqual((whole, goal), ((10, 22), (19, 24)))
+        self.run_for(0.04)
+        self.assertTrue(whole[0] < self.t.lo < goal[0])      # úszik, nem ugrik
+        self.run_for(1.5)
+        self.assertEqual((self.t.lo, self.t.hi), goal)
+        self.refresh(0, live=29.0)
+        self.assertEqual(self.t.goal, goal)                  # lejátszás közben nem változik
+        self.run_for(4)
+        self.refresh(0, live=29.0)
+        self.assertGreater(self.t.goal[1], 28)
+
+    def test_room_without_data_in_the_range(self):
+        self.t.play_range(6)
+        self.run_for(1)
+        self.assertEqual((set(self.t.pins), self.t.pins["b"].value, self.t.pins["b"].alpha), ({"a", "b"}, None, 0.35))
+        self.t.enter()
+        self.refresh(0, live=None)
+        self.assertEqual(set(self.t.pins), {"a"})            # se mostani, se akkori értéke nincs
+        self.t.play_range(24)
+        self.assertEqual(set(self.t.pins), {"a", "b"})
+
+    def test_refresh_keeps_the_moment(self):
+        self.t.play_range(6)
+        self.t.toggle_play()
+        for x, later, want in ((250.0, 300, 249.0), (217.0, 900, 216.0)):
+            self.t.x = x
+            shown = self.t.data["history"].time(x)
+            self.refresh(later)
+            self.assertEqual(self.t.x, want)
+            if want > self.t.first:
+                self.assertEqual(self.t.data["history"].time(self.t.x), shown)
+
+    def test_drag_covers_the_range(self):
+        self.t.play_range(12)
+        self.t._drag_begin(mock.MagicMock(), 100, 470)
+        left, wide = self.t._track()
+        for share in (0, 0.5, 1):
+            self.t._seek(left + wide * share)
+            self.assertAlmostEqual(self.t.x, T.SLOTS - 144 * (1 - share))
+        self.assertFalse(self.t.playing)
+
+
 class DayOutage(unittest.TestCase):
     """Egy hőmérő nyitott napi ablaka, ha közben kiesik a Home Assistant; a GTK helyén ál-elemek állnak."""
     EID = "sensor.m0_t"
@@ -334,8 +448,9 @@ class DayOutage(unittest.TestCase):
         new = mock.MagicMock
         gtk = new(**{f"{w}.side_effect": lambda **_k: new() for w in ("Box", "Overlay", "Button")})
         card = _helpers.load_defs("home_detail.py", ["Card"], {})["Card"]
-        ns = _helpers.load_defs("home_day.py", ["Day", "HALF", "TRENDS"], {
-            "Gtk": gtk, "View": lambda _d: new(), "pth_ds": new(**{"dp.side_effect": int}),
+        segments = _helpers.load_defs("home_temps.py", ["segments"], {"Gtk": gtk})["segments"]
+        ns = _helpers.load_defs("home_day.py", ["Day", "TRENDS"], {
+            "Gtk": gtk, "home_temps": SimpleNamespace(segments=segments), "View": lambda _d: new(), "pth_ds": new(**{"dp.side_effect": int}),
             "pth_design": SimpleNamespace(SIZE={"hp_det_tools": 1}), "temps": T, "ha_text": ha_text,
             "home_detail": SimpleNamespace(Card=card)})
         self.history = T.History(1_700_000_100.0, {self.EID: [20 + i / 100 for i in range(T.SLOTS + 1)]})
@@ -352,17 +467,17 @@ class DayOutage(unittest.TestCase):
         def on(w):
             return all(c.args[0] for c in w.set_can_target.call_args_list[-1:])
         d = self.day
-        buttons = {name: b for name, (b, _ic) in d.icons.items()} | {"görbe": d.view, "12 óra": d.hours_seg[1][T.SLOTS // 2]}
+        buttons = {name: b for name, (b, _ic) in d.icons.items()} | {"görbe": d.view} | {f"{(T.SLOTS - first) // T.HOUR} óra": b for first, b in d.hours_seg[1].items()}
         self.assertFalse(d.card.set_opacity.called)          # az egész ablak nem halványul, az X sem
         self.assertFalse(d.icons["x"][0].set_opacity.called)
         return {n for n, w in buttons.items() if on(d.card) and on(w)}, d.view.set_opacity.call_args.args[0]
 
     def test_only_content_dims_until_it_is_back(self):
-        everything = {"hide", "star", "x", "görbe", "12 óra"}
+        everything = {"hide", "star", "x", "görbe", "6 óra", "12 óra", "24 óra"}
         self.assertEqual(self.look(), (everything, 1.0))
         for status in ("connecting", "offline"):
             self.assertTrue(self.day.refresh(self.snap(status)))
-            self.assertEqual(self.look(), ({"x", "görbe", "12 óra"}, 0.4), status)
+            self.assertEqual(self.look(), ({"x", "görbe", "6 óra", "12 óra", "24 óra"}, 0.4), status)
         self.day.refresh(self.snap("connected"))
         self.assertEqual(self.look(), (everything, 1.0))
 

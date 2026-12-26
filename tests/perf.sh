@@ -10,6 +10,7 @@
 #   --no-renderers   csak az alapértelmezett GSK_RENDERER-rel mér (gyorsabb)
 #   --renderers R..  pl. --renderers "ngl gl vulkan cairo"
 set -euo pipefail
+[ -n "${PTH_PROBE:-}" ] || [ -n "${PI:-}" ] || exec python3 "$(dirname "$0")/probe.py" --live -- bash "$0" "$@"
 
 RENDERERS="${PTH_PERF_RENDERERS:-ngl gl vulkan cairo}"
 DO_RENDERERS=1

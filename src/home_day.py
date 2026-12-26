@@ -20,7 +20,7 @@ import home_temps  # noqa: E402
 MIN_SPAN = {"t": 3.0, "p": 12.0}      # ennél kisebb ingadozás nem tölti ki a magasságot (°C, %)
 TRENDS = {1: "melegszik", -1: "hűl"}
 TOP, TALL = 0.117, 0.44               # a görbe helye a rajz magasságához képest
-HALF = temps.SLOTS // 2
+MARKS = {6: 1, 12: 2, 24: 4}          # óra → hány óránként van szám
 
 
 def curve(row, first, low, span, width, top, tall):
@@ -81,7 +81,7 @@ class View(Gtk.Widget):
         put(snap, self.texts.layout(d.title, 26, 700, w - dp(28) - d.tools_w), dp(28), dp(19), fg)
         big = self.texts.layout(d.big, 84, 700, tight=0.04)
         put(snap, big, dp(26), dp(98) - big.get_pixel_size()[1] / 2, fg)
-        put(snap, self.texts.layout(d.sub, 17, 500, w - dp(56)), dp(31), dp(146), dim)
+        put(snap, self.texts.layout(d.sub, 17, 500, w - dp(31 + 20 + 12) - d.segs.get_width()), dp(31), dp(146), dim)
         top = dp(190)
         row = d.row()
         if row is None:
@@ -110,7 +110,7 @@ class View(Gtk.Widget):
             return w * (i - d.first) / n, top + tall - (row[i] - low) * tall / span
         end = d.history.end
         start = d.history.time(d.first)
-        for t, text in temps.hour_marks(start, end, 4 if d.first == 0 else 2):
+        for t, text in temps.hour_marks(start, end, MARKS[n // temps.HOUR]):
             x = w * (t - start) / (end - start)
             if dp(30) < x < w - dp(30):
                 self.texts.put(snap, self.texts.layout(text, 15, 500), x, h - dp(31), ink, 0.5)
@@ -189,19 +189,14 @@ class Day(home_detail.Card):
         self.segs = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.START, spacing=pth_ds.dp(12),
                             css_classes=["ds-hp-segs"])
         self.metric_seg = self._seg((("t", "Hőfok"), ("p", "Pára")), self._set_metric)
-        self.hours_seg = self._seg(((HALF, "12 óra"), (0, "24 óra")), self._set_first)
+        self.hours_seg = self._seg([(temps.first_slot(h), f"{h} óra") for h in temps.RANGES], self._set_first)
         self.card.add_overlay(self.tools)
         self.card.add_overlay(self.segs)
 
     def _seg(self, options, fn):
-        """Kapcsoló két lehetőséggel; {érték: gomb} és a doboza."""
-        box, btns = Gtk.Box(css_classes=["ds-hp-seg"], homogeneous=True), {}
-        for value, text in options:
-            b = btns[value] = Gtk.Button(css_classes=["ds-hp-segb"], label=text)
-            b.connect("clicked", lambda _b, v=value: self.closing or fn(v))
-            box.append(b)
-        self.segs.append(box)
-        return box, btns
+        seg = home_temps.segments(options, lambda v: self.closing or fn(v))
+        self.segs.append(seg[0])
+        return seg
 
     # ------------------------------------------------------------------ adatok
     def refresh(self, snap):

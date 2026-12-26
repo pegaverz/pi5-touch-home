@@ -7,6 +7,7 @@
 # A várt kimenet (ok / fail) a 3. paraméter; ha hiányzik: "false" → fail, más → ok.
 # Kilépési kód: 0 = minden rendben, 1 = volt hiba. Utolsó sor: „Eredmény: N OK, M HIBA”.
 set -euo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 K=$HOME/.cache/pi5-touch-home-test; T=$K/trial
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); echo "  OK: $1"; }

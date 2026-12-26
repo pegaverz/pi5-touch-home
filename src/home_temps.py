@@ -2,7 +2,7 @@
 """Pi5 Touch Home – a hőmérséklet-oldal az Otthon ablakban (home_panel.py): egy óriás hőmérő.
 
 Vízszintes színsávok, fokonként egy; minden szoba a saját hőfokának magasságában áll, és csak függőlegesen
-mozog. Lent az elmúlt nap idősávja: húzható és lejátszható. Az egész egyetlen, kézzel rajzolt elem, így mozgás
+mozog. Lent az elmúlt 6, 12 vagy 24 óra idősávja: húzható és lejátszható. Az egész egyetlen, kézzel rajzolt elem, így mozgás
 közben nincs elrendezés. A mozgást az ablak képkocka-órája lépteti (`step`), és ha minden a helyén van, megáll.
 A számítás a ha_temps.py dolga.
 """
@@ -20,8 +20,8 @@ import ds as pth_ds  # noqa: E402
 import ha_temps as temps  # noqa: E402
 import ha_text  # noqa: E402
 
-PLAY_S = 9.0                  # ennyi idő alatt megy végig az elmúlt napon
 GLIDE_S = 0.07                # a feliratok ennyi idő alatt teszik meg a hátralévő útjuk kétharmadát
+SCALE_S = 0.11                # és ennyi alatt a fokskála
 COLUMNS = 5
 GAP_ALPHA = 0.35              # akinek épp nincs értéke
 RISE = 26
@@ -54,6 +54,16 @@ def disc(snap, color, x, y, w, h):
     snap.push_rounded_clip(rr)
     snap.append_color(color, rect(x, y, w, h))
     snap.pop()
+
+
+def segments(options, fn):
+    """Választó egymás mellett álló gombokkal: `options`: [(érték, felirat)]; (a doboza, {érték: gomb})."""
+    box, btns = Gtk.Box(css_classes=["ds-hp-seg"], homogeneous=True), {}
+    for value, text in options:
+        b = btns[value] = Gtk.Button(css_classes=["ds-hp-segb"], label=text)
+        b.connect("clicked", lambda _b, v=value: fn(v))
+        box.append(b)
+    return box, btns
 
 
 class Texts:
@@ -117,12 +127,13 @@ class Line(Gtk.Widget):
 
 
 class Pin:
-    """Egy szoba felirata; `y`: a teteje most, `want`: ahol a hőfoka szerint volna, None: még sehol."""
-    __slots__ = ("column", "y", "to", "want", "alpha", "fade", "value")
+    """Egy szoba felirata; `y`: a teteje most (None: még sehol), `want`: ahol a hőfoka szerint volna, `last`: az
+    utolsó ismert hőfoka, hézagban itt marad."""
+    __slots__ = ("column", "y", "to", "want", "alpha", "fade", "value", "last")
 
     def __init__(self, column):
-        self.column, self.y, self.to, self.want = column, None, 0.0, None
-        self.alpha, self.fade, self.value = 0.0, 0.0, None
+        self.column, self.y, self.to, self.want = column, None, 0.0, 0.0
+        self.alpha, self.fade, self.value, self.last = 0.0, 0.0, None, None
 
 
 class Thermo(Gtk.Widget):
@@ -134,6 +145,7 @@ class Thermo(Gtk.Widget):
         self.data, self.live, self.pal, self.theme = None, False, {}, "dark"
         self.pins, self.columns, self.order = {}, 0, []
         self.x, self.playing, self.dragging = float(temps.SLOTS), False, False
+        self.hours, self.first = 24, 0           # a választott időtartam, és hol kezdődik a rácsban
         self.lo, self.hi, self.goal = 0.0, 1.0, None
         self._last, self._press = None, None
         tap = Gtk.GestureClick()
@@ -152,7 +164,6 @@ class Thermo(Gtk.Widget):
 
     def do_size_allocate(self, _w, _h, _baseline):
         self._assign(list(self.pins))
-        self._place()
         self._jump()
 
     # ------------------------------------------------------------------ adatok
@@ -168,25 +179,30 @@ class Thermo(Gtk.Widget):
         self.live, self.pal, self.theme = live, pal, theme
         a, b = old and old["history"], data["history"]
         if a is not b and self.x < temps.SLOTS:          # a nap vége odébb került: ugyanazt az időpontot mutatja
-            self.x = min(float(temps.SLOTS), max(0.0, self.x - (b.end - a.end) / temps.STEP_S)) if a and b else self.x
+            self.x = min(float(temps.SLOTS), max(float(self.first), self.x - (b.end - a.end) / temps.STEP_S)) if a and b else self.x
         if not self.has_day():
             self.playing, self.x = False, float(temps.SLOTS)
-        ids = data["page"]
-        spans = {i: self._span(i) for i in ids}
-        shown = [i for i in ids if spans[i] is not None]
-        for i in [i for i in self.pins if i not in shown]:
-            del self.pins[i]
-        self._assign(shown)
-        if not (self.playing or self.dragging) or self.goal is None:
-            self.goal = temps.scale([spans[i] for i in shown], temps.degree(data["unit"]))
-        self._place()
+        self._fit(keep=self.playing or self.dragging)
         self.queue_draw()
         self.owner.start_tick()
 
+    def _fit(self, keep=False):
+        """Kik látszanak, és mekkora skálán. `keep`: a skála most nem változhat."""
+        spans = {i: s for i in self.data["page"] if (s := self._span(i)) is not None}
+        for i in [i for i in self.pins if i not in spans]:
+            del self.pins[i]
+        self._assign(list(spans))
+        opening = self.goal is None
+        if opening or not keep:
+            self.goal = temps.scale(list(spans.values()), temps.degree(self.data["unit"]))
+        if opening:
+            self.lo, self.hi = self.goal
+        self._place()
+
     def _span(self, eid):
-        """Egy szoba legkisebb és legnagyobb értéke az elmúlt napon, a mostanival együtt."""
+        """Egy szoba legkisebb és legnagyobb értéke a választott időtartamban, a mostanival együtt."""
         h, v = self.data["history"], self.data["items"][eid]["value"]
-        s = h.span(eid) if h is not None else None
+        s = h.span(eid, self.first) if h is not None else None
         if v is None or s is None:
             return s if v is None else (v, v)
         return min(s[0], v), max(s[1], v)
@@ -231,16 +247,16 @@ class Thermo(Gtk.Widget):
         """Hová kell kerülniük a feliratoknak a mostani időpontban."""
         if self.data is None or self.goal is None or self.get_height() <= 0:
             return
-        height, (lo, hi) = self._area()[0], self.goal
+        height, lo, hi = self._area()[0], self.lo, self.hi
         tall, gap, edge = _dp("ht_pin_h"), _dp("ht_gap"), pth_ds.dp(2)
         for i, p in self.pins.items():
             p.value = v = self.value(i)
             p.fade = 1.0 if v is not None else GAP_ALPHA
             if v is not None:
-                p.want = height - (min(hi, max(lo, v)) - lo) * height / (hi - lo) - tall / 2
-            elif p.want is None:
-                a, b = self._span(i)
-                p.want = height - (min(hi, max(lo, (a + b) / 2)) - lo) * height / (hi - lo) - tall / 2
+                p.last = v
+            elif p.last is None:
+                p.last = sum(self._span(i)) / 2
+            p.want = height - (min(hi, max(lo, p.last)) - lo) * height / (hi - lo) - tall / 2
         for c, ids in enumerate(self.order):
             self.order[c] = ids = temps.reorder(ids, {i: self.pins[i].want for i in ids}, pth_ds.dp(8))
             top, bottom = edge, height - tall - edge
@@ -252,6 +268,7 @@ class Thermo(Gtk.Widget):
         """Ami már kint van, azonnal a helyén (átméretezéskor és kikapcsolt animációnál)."""
         if self.goal is not None:
             self.lo, self.hi = self.goal
+            self._place()
         for p in self.pins.values():
             if p.y is not None:
                 p.y, p.alpha = p.to, p.fade
@@ -263,17 +280,22 @@ class Thermo(Gtk.Widget):
         if self.data is None or self.goal is None or self.get_height() <= 0:
             return False
         if self.playing:
-            self.x += dt * temps.SLOTS / PLAY_S
+            self.x += dt * (temps.SLOTS - self.first) / temps.RANGES[self.hours][0]
             if self.x >= temps.SLOTS:
                 self.x, self.playing = float(temps.SLOTS), False
             self.owner.temps_head()
+        moving, k = self.playing, 1.0 - math.exp(-dt / SCALE_S)
+        for name, to in zip(("lo", "hi"), self.goal, strict=True):
+            v = getattr(self, name)
+            v += (to - v) * k
+            moving |= abs(to - v) > 0.004
+            setattr(self, name, v if abs(to - v) > 0.004 else to)
         self._place()
         if not animated:
             for p in self.pins.values():
                 p.y = p.to
             self._jump()
         k = 1.0 - math.exp(-dt / GLIDE_S)
-        moving = self.playing
         for p in self.pins.values():
             if p.y is None:
                 p.y = p.to + pth_ds.dp(RISE)
@@ -282,11 +304,6 @@ class Thermo(Gtk.Widget):
                 v += (to - v) * k
                 moving |= abs(to - v) > near
                 setattr(p, name, v if abs(to - v) > near else to)
-        for name, to in zip(("lo", "hi"), self.goal, strict=True):
-            v = getattr(self, name)
-            v = v + (to - v) * k if self.hi > self.lo + 1 else to
-            moving |= abs(to - v) > 0.004
-            setattr(self, name, v if abs(to - v) > 0.004 else to)
         self.queue_draw()
         if not moving:
             self._last = None
@@ -322,9 +339,19 @@ class Thermo(Gtk.Widget):
     def toggle_play(self):
         self.playing = not self.playing
         if self.playing and self.x >= temps.SLOTS:
-            self.x = 0.0
+            self.x = float(self.first)
         self._last = None
         self.queue_draw()
+        self.owner.start_tick()
+
+    def play_range(self, hours):
+        """Az utolsó `hours` óra lejátszása az elejéről."""
+        self.hours, self.first = hours, temps.first_slot(hours)
+        self.x, self.playing, self.dragging = float(self.first), True, False
+        self._fit()
+        self._last = None
+        self.queue_draw()
+        self.owner.temps_head()
         self.owner.start_tick()
 
     def _drag_begin(self, g, x, y):
@@ -345,7 +372,7 @@ class Thermo(Gtk.Widget):
 
     def _seek(self, x):
         left, wide = self._track()
-        self.x = temps.SLOTS * max(0.0, min(1.0, (x - left) / wide))
+        self.x = self.first + (temps.SLOTS - self.first) * max(0.0, min(1.0, (x - left) / wide))
         self.owner.temps_head()
         self.queue_draw()
         self.owner.start_tick()
@@ -424,12 +451,15 @@ class Thermo(Gtk.Widget):
         left, wide = self._track()
         disc(snap, rgba(pal["hp_dim"], 0.35), left, top + dp(24), wide, dp(6))
         if self.has_day():
-            end = self.data["history"].end
-            for t, text in temps.hour_marks(end - temps.DAY_S, end, 3):
+            h, n, free = self.data["history"], temps.SLOTS - self.first, 0.0
+            start = h.time(self.first)
+            for t, text in temps.hour_marks(start, h.end, temps.RANGES[self.hours][1]):
                 lay = self.texts.layout(text, 14, 500)
-                at = left + wide * (1 - (end - t) / temps.DAY_S)
-                self.texts.put(snap, lay, at, top + dp(46), rgba(pal["hp_dim"]), 0.5)
+                at, half = left + wide * (t - start) / (h.end - start), lay.get_pixel_size()[0] / 2
+                if at - half >= free:                 # óraátállításkor egy óra kétszer is sorra kerül
+                    free = at + half + dp(6)
+                    self.texts.put(snap, lay, at, top + dp(46), rgba(pal["hp_dim"]), 0.5)
             knob = dp(30)
-            disc(snap, rgba(pal["fg"]), left + wide * self.x / temps.SLOTS - knob / 2, top + dp(12), knob, knob)
+            disc(snap, rgba(pal["fg"]), left + wide * (self.x - self.first) / n - knob / 2, top + dp(12), knob, knob)
         else:
             snap.pop()

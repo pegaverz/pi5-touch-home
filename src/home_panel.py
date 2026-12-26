@@ -382,6 +382,9 @@ class HomePanel:
         self.arr_btn.connect("clicked", lambda *_: self.finish_arrange() if self.arrange else self.start_arrange())
         top.append(self.reset_btn)
         top.append(self.arr_btn)
+        self.range_seg = home_temps.segments([(h, f"{h} óra") for h in ha_temps.RANGES], self._play_range)
+        self.range_seg[0].set_visible(False)
+        top.append(self.range_seg[0])
         self.x_icon = pth_ds.Icon("nav_close", size_dp=26)
         self.x_icon.widget.set_halign(Gtk.Align.CENTER)
         x = Gtk.Button(css_classes=["ds-hp-x"], child=self.x_icon.widget)
@@ -583,11 +586,27 @@ class HomePanel:
             self.page = None
             self.arr_btn.set_visible(False)
             self.reset_btn.set_visible(False)
+        else:
+            self.range_seg[0].set_visible(False)
 
     def _show_temps(self, snap):
         self.temps.update(snap["temps"], self._live, self.pal, self.theme)
         self.temps_head()
+        self._fill_range()
         self._fill_off(snap)
+
+    def _fill_range(self):
+        """Az időtartam választója: előzmény nélkül nincs, betöltés közben és kapcsolat nélkül halvány."""
+        (box, btns), ready = self.range_seg, self._live and self.temps.has_day()
+        box.set_visible(self.temps.has_bar())
+        box.set_can_target(ready)
+        box.set_opacity(1.0 if ready else 0.35)
+        for hours, b in btns.items():
+            pth_ds.set_class(b, "is-on", hours == self.temps.hours)
+
+    def _play_range(self, hours):
+        self.temps.play_range(hours)
+        self._fill_range()
 
     def temps_head(self):
         """Fejléc: a mutatott időpont és az akkori kinti hőfok."""

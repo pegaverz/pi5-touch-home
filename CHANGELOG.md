@@ -15,6 +15,9 @@
 - **Az első lapozás sem akad:** a szomszéd oldalak előre elkészülnek.
 - **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt indítani egy következő widgettel lehet majd újra; a képkeret időjárása megmaradt.
 
+### Home Assistant
+- **6, 12 vagy 24 óra a Hőmérséklet-oldalon:** a fejlécben választható, és a koppintás rögtön le is játssza az elejétől mostanáig. A rövidebb időszakhoz a fokskála is igazodik, így a kisebb változás is jól látszik. Egy szoba napi ablakában is megvan a 6 óra.
+
 ## v0.6.3 – tervezett
 
 ### Home Assistant

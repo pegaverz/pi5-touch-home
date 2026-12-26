@@ -825,7 +825,9 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-det-rows { margin-top: 6px; }
 .ds .ds-hp-segs { margin: 118px 20px 0 0; }
 .ds .ds-hp-seg { border-radius: 10px; }
+.ds .ds-hp-top .ds-hp-seg { margin: 0 8px 0 12px; }
 .ds .ds-hp-segb { min-height: 48px; padding: 0 18px; border-radius: 10px; }
+.ds .ds-hp-segs .ds-hp-segb { padding: 0 14px; }
 .ds .ds-hp-segb label { font-size: 16px; font-weight: 600; }
 .ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 8px; }
 .ds .ds-hp-row label { font-size: 16px; font-weight: 500; }

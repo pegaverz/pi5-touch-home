@@ -18,6 +18,7 @@ STEP_S = 300
 SLOTS = 288                      # egy nap ötperces lépésekben; a rács utolsó pontja a most
 DAY_S = SLOTS * STEP_S
 HOUR = 3600 // STEP_S
+RANGES = {6: (5.0, 1), 12: (7.0, 2), 24: (9.0, 3)}      # óra → a lejátszása (mp), hány óránként van szám
 BRIDGE = 3                       # ennyi kihagyott lépést (15 perc) még áthidal a görbe
 BANDS_MIN, BANDS_MAX = 5, 12
 TREND = 0.35                     # °C egy óra alatt: ennyitől melegszik vagy hűl
@@ -47,6 +48,11 @@ def convert(v, unit, to):
         return v
     c = (v - 32) / 1.8 if unit == "°F" else v - 273.15 if unit == "K" else v
     return c * 1.8 + 32 if to == "°F" else c
+
+
+def first_slot(hours):
+    """A rácsban itt kezdődik az utolsó `hours` óra."""
+    return SLOTS - hours * HOUR
 
 
 def degree(unit):

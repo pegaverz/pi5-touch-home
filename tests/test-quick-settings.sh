@@ -2,6 +2,7 @@
 # Gyorsbeállítások központ, layer-shell OVERLAY, takarítási zár és fényerő/toast homokozó teszt.
 # Nincs a CI-ben: fej nélküli labwc és valódi GTK-ablakok kellenek hozzá, a Pi-n futtatandó.
 set -uo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 T="$(cd "$(dirname "$0")" && pwd)"
 SRC_ROOT="$T/src"
 [ -d "$SRC_ROOT" ] || { SRC_ROOT="$(cd "$T/../src" && pwd)"; }

@@ -789,7 +789,8 @@ semmi nem mozog. Nyitott ablaknál csempe magától nem mozdul el.
 beállítása).** A választott minta az „Óriás hőmérő”: fokonként egy sík színsáv (°F-es házban két fokonként, a szín
 mindig Celsius szerint), a szobák doboz és ikon nélkül, saját oszlopban, csak függőlegesen mozognak. A skála 5–12 sáv, a
 többséghez igazodik, a kilógó szoba a szélén áll nyíllal. Az egész egy kézzel rajzolt elem, elrendezés mozgás közben
-nincs; a napi görbe egyszer készül el képként. Az elmúlt nap egy közös `recorder/statistics_during_period` kérés, amiről
+nincs; a napi görbe egyszer készül el képként. A választott időtartam (6, 12 vagy 24 óra, `ha_temps.RANGES`) a napi rács
+végéből egy szakasz: az idősáv, a skála és a lejátszás ebből számol, új kérés nem kell hozzá. Az elmúlt nap egy közös `recorder/statistics_during_period` kérés, amiről
 nincs statisztika, ahhoz egy `history/history_during_period`; csak nyitott oldalnál, 5 percenként (`watch_history`).
 Alapból szobánként egy hőmérő van kint: a HA-ban megadott, különben az első látható; más célú gép (`ha_model.machines`)
 csak kérésre, de a levegőt mérő érzékelők (CO₂, szálló por, mozgás) nem tesznek géppé egy eszközt. A döntések a
@@ -882,6 +883,10 @@ az eltávolító egyszer visszaírja az eredetit.
   `Gtk.Scale` helyett `LevelCell`, „Be / Ki” gombpár helyett `SwitchRow`.
 
 ## 10. Képernyőképek
+
+A Pi-n minden kijelzős próba a `tests/probe.py` alatt fut: saját `XDG_RUNTIME_DIR`, D-Bus és folyamat-névtér (az élő folyamatokat nem látja),
+és a végén (hibánál, megszakításnál, elszakadt SSH-nál is) minden leáll, ami a próbából indult. Új próbaszkript is ezzel
+induljon; a `dbus-run-session` magában megszakításkor ott hagyja a buszt a szolgáltatásaival.
 
 Fej nélkül a Pi-n (`~/.cache/pi5-touch-home-test/`), helyben `tests/out/v03b/` (a `tests/out/` és a
 `*.png` a `.gitignore`-ban van: a képeken WiFi- és Bluetooth-nevek látszanak, nem kerülhetnek a
