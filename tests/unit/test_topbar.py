@@ -36,6 +36,38 @@ class TestLooks(unittest.TestCase):
         self.assertEqual(tb.wifi_look(" a\n b ", 80, "ok").text, "a b")
 
 
+class TestLowPower(unittest.TestCase):
+    """A 4,80 V körül ingadozó táp jelzése nem ugrálhat."""
+
+    def run_values(self, *rows):
+        p = tb.LowPower()
+        return [p.feed(volt < 4.80, fw, t) for t, volt, fw in rows]
+
+    def test_one_dip_is_not_shown(self):
+        rows = [(i * 5, 4.78 if i % 3 == 0 else 4.83, False) for i in range(40)]
+        self.assertFalse(any(self.run_values(*rows)))
+
+    def test_two_in_a_row_show_it_and_a_minute_hides_it(self):
+        volts = [4.79, 4.78] + [4.82] * 5 + [4.79] + [4.83] * 14
+        got = self.run_values(*[(i * 5, v, False) for i, v in enumerate(volts)])
+        self.assertEqual(got, [False] + [True] * 19 + [False] * 2, "az újabb esés elölről kezdi a percet")
+
+    def test_sparse_polls_on_the_home_page(self):
+        """Rendes feszültségnél percenként mérünk: két ilyen mérés egy perc."""
+        self.assertEqual(self.run_values((0, 4.7, False), (5, 4.7, False), (10, 4.85, False), (70, 4.85, False)), [False, True, True, False])
+
+    def test_quick_repeat_is_not_a_confirmation(self):
+        self.assertEqual(self.run_values((0, 4.7, False), (0.6, 4.7, False), (5, 4.7, False)), [False, False, True])
+
+    def test_hidden_for_long(self):
+        """App mögött nem mérünk: ami közben volt, nem számít sem megerősítésnek, sem rendes percnek."""
+        self.assertEqual(self.run_values((0, 4.7, False), (900, 4.7, False), (905, 4.7, False), (910, 4.9, False), (2000, 4.9, False),
+                                         (2060, 4.9, False)), [False, False, True, True, True, False])
+
+    def test_firmware_flag_shows_at_once(self):
+        self.assertEqual(self.run_values((0, 4.85, False), (5, 4.85, True), (10, 4.85, False), (70, 4.85, False)), [False, True, True, False])
+
+
 class TestFit(unittest.TestCase):
     def test_long_name_gives_way_first(self):
         self.assertEqual(tb.shares([180, 60], 240), [180, 60])

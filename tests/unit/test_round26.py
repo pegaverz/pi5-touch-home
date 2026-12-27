@@ -351,6 +351,14 @@ class EdgeStripTest(unittest.TestCase):
         other = dict(YT_WIN, app_id="waydroid.com.android.settings", active=False)
         self.assertIn("left", self._strips(YT_WIN, other), "másik, takart Android-ablak")
 
+    def test_top_edge_does_not_pull_a_maximized_window(self):
+        def strips(w, **kw):
+            return fullscreen_edge.wanted_strips([w], 1280, 720, 44, 55, title=(12, 60, 300), **kw)
+        self.assertEqual(strips(dict(CHROMIUM, maximized=True)), {"title": (12, 60, 300)})
+        self.assertEqual(strips(dict(CHROMIUM, maximized=True), own_osk=True), {})
+        self.assertEqual(strips(dict(CHROMIUM, maximized=False)), {}, "a kis ablak nem a felső szélen van")
+        self.assertEqual(set(strips(YT_WIN)), {"left", "right"})
+
     def test_own_keyboard_keys_stay_free(self):
         self.assertEqual(self._strips(YT_WIN, osk=True), {})
         self.assertEqual(set(self._strips(dict(CHROMIUM, **FS), osk=True)), {"top"})

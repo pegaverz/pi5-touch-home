@@ -145,8 +145,9 @@ class TestWmTemplates(unittest.TestCase):
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő
         title = self._ctx("Title")
         self.assertIn("Move", acts(title))
-        self.assertIn("ToggleMaximize", acts(title))
-        self.assertIn("ToggleMaximize", acts(self._ctx("Maximize")))
+        for ctx in (title, self._ctx("Maximize")):          # a régió ne ragadjon az ablakon
+            pick = next(a for a in ctx.iter("action") if a.find("query[@maximized='both']") is not None)
+            self.assertEqual([pick.find(b + "/action").get("name") for b in ("then", "else")], ["UnSnap", "Maximize"])
         self.assertIn("nav.py close", ET.tostring(self._ctx("Close"), encoding="unicode"))
         self.assertIn("nav.py minimize", ET.tostring(self._ctx("Iconify"), encoding="unicode"))
 
@@ -166,7 +167,8 @@ class TestWmTemplates(unittest.TestCase):
         self.assertEqual(r.get("type"), "normal")
         q = [x.get("identifier") for x in r.iter("query")]
         self.assertIn("waydroid*", q)
-        self.assertEqual(r.find("action/else/action").get("name"), "Maximize")
+        # előbb a kisebb méret, hogy a labwc azt tárolja el; a két közbülső lépés a teljes képernyős ablakra nem hat
+        self.assertEqual([a.get("name") for a in r.findall("action/else/action")], ["SnapToRegion", "ResizeRelative", "Maximize"])
 
     def test_menu_xml(self):
         m = ET.fromstring(template("labwc/menu.xml"))

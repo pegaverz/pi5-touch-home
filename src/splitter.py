@@ -100,6 +100,18 @@ def write_halves(data, path=None):
         pass
 
 
+def is_half(identifier, path=None):
+    """Igaz, ha ezt az ablakot mi tettük félre (osztó nélkül)."""
+    return f"ext:{identifier}" in read_halves(path)
+
+
+def forget_half(identifier, path=None):
+    """A teljes méretre váltott ablak már nem fél: később kis ablakként ne kerüljön párba."""
+    halves = read_halves(path)
+    if halves.pop(f"ext:{identifier}", None) is not None:
+        write_halves(halves, path)
+
+
 def clear_halves(path=None):
     p = path or halves_path()
     try:
@@ -185,9 +197,12 @@ def keybinds_xml(width, height, dock_h, bar_h, border, div_w):
             x, y, w, h = geo[side]
             size = (f'      <action name="ResizeTo" width="{w}" height="{h}" />\n' if side == "div"
                     else resize_xml(w, h, bar_h, border))
+            # régióban az ablak megőrzi a saját kisebb méretét (small_window.py)
+            free = ('<action name="UnMaximize" />' if side == "div"
+                    else f'<action name="SnapToRegion" region="pth-{side}-{round(r * 100)}" />')
             parts.append(
                 f'    <keybind key="{KEY_MODS[0]}{key_for(side, r)}" overrideInhibition="yes">\n'
-                '      <action name="UnMaximize" />\n'
+                f'      {free}\n'
                 f'{size}'
                 f'      <action name="MoveTo" x="{x}" y="{y}" />\n'
                 '    </keybind>'
@@ -408,15 +423,16 @@ def _send_request(req):
     return True
 
 
-def recolor():
-    """A futó osztó átveszi a mostani témát és kiemelőszínt."""
+def recolor(place=False):
+    """A futó osztó átveszi a mostani témát és kiemelőszínt. `place`: a labwc újratöltése után, amikor a két ablak a
+    régiójára ugrik vissza, a pontos helyüket is."""
     try:
-        return _send_request({"cmd": "colors"})
+        return _send_request({"cmd": "place" if place else "colors"})
     except OSError:
         return False
 
 
-def _wtype_key(key, sleep_ms=12):
+def press_key(key, sleep_ms=12):
     try:
         subprocess.run(["wtype", "-s", str(max(5, int(sleep_ms)))] + KEY_MODS[1] + ["-k", key] + KEY_MODS[2],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                        timeout=3, check=False)
@@ -453,7 +469,7 @@ def place_single_half(side=None):
             return _launch_splitter_gtk(initial_pair_refs=(left_ref, right_ref), initial_focus_ref=act_ref)
         cli.activate(act["id"])
         time.sleep(0.12)
-        _wtype_key(key_for(side, 0.5))
+        press_key(key_for(side, 0.5))
         return 0
     finally:
         cli.close_conn()
@@ -662,7 +678,7 @@ class Splitter:
         return False
 
     def _send(self, key, pause_ms=40):
-        _wtype_key(key, sleep_ms=(10 if getattr(self, "_fast_place", False) else 15))
+        press_key(key, sleep_ms=(10 if getattr(self, "_fast_place", False) else 15))
         self.GLib.timeout_add(pause_ms, self._step)
         return False
 
@@ -687,11 +703,13 @@ class Splitter:
             req = {"cmd": "split"}
         self.pump()
         cmd = req.get("cmd")
-        if cmd == "colors":
+        if cmd in ("colors", "place"):
             import settings
             cfg = settings.load()
             self.design.use_accent(cfg)
             self.paint_colors(self.design.resolve_current_theme(cfg))
+            if cmd == "place" and not self.busy:
+                self.apply(self.ratio, fast=True)
             return True
         if cmd == "detach":
             req_pid = str(req.get("pair_id") or "").strip()
@@ -883,7 +901,7 @@ class Splitter:
                 _, updated = record_half_and_pick_pair(snap, act, "left", read_halves())
                 write_halves(updated)
                 self.activate(act["id"])
-                _wtype_key(key_for("left", 0.5))
+                press_key(key_for("left", 0.5))
                 return 0
             self.a, self.b = act["id"], partner["id"]
             self.last_active = act["id"]

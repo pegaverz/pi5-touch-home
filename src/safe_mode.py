@@ -13,7 +13,7 @@ import sys
 import threading
 import traceback
 
-ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
+ERR_LOG = os.environ.get("PTH_ERROR_LOG") or os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
 CRASH_FILE = os.environ.get(
     "PTH_CRASH_FILE",
     os.path.expanduser("~/.cache/pi5-touch-home/launcher-crashes"),

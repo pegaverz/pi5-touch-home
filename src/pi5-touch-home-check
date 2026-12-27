@@ -154,6 +154,7 @@ REQ_FILES=(
     "$APP/waybar_nav.py"
     "$APP/fullscreen_watch.py"
     "$APP/fullscreen_edge.py"
+    "$APP/small_window.py"
     "$APP/splitter.py"
     "$APP/app_switcher.py"
     "$APP/audio.py"

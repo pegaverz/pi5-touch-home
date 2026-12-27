@@ -780,8 +780,8 @@ window.ds-exit-win,
 window.ds-exit-win.ds.ds-light,
 window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none; box-shadow: none; }
 .ds .ds-exit-card { border-radius: 0px; }
-.ds .ds-exit-hdr { padding: 0px 14px; border-bottom: 1px solid transparent; }
-.ds .ds-exit-hdr-title { font-size: 16px; font-weight: 600; font-stretch: condensed; }
+.ds .ds-exit-hdr { padding: 0px 4px; }
+.ds .ds-exit-hdr-title { font-size: 15px; font-weight: 600; }
 
 .ds .ds-dock-frame.is-wg-0 { background: #2e6e58; }
 .ds .ds-dock-frame.is-wg-1 { background: #2f5d8a; }
@@ -1054,7 +1054,7 @@ COLORS = """
 {T} .ds-splash-title {{ color: {fg}; }}
 {T} .ds-splash-sub {{ color: {dim}; }}
 {T} .ds-exit-card {{ background: {sheet}; color: {fg}; }}
-{T} .ds-exit-hdr {{ background: {bar}; color: {fg}; border-top: 1px solid {on}; border-left: 1px solid {on}; border-right: 1px solid {on}; border-bottom: none; }}
+{T} .ds-exit-hdr {{ background: {bar}; color: {fg}; }}
 {T} .ds-exit-hdr-title {{ color: {fg}; }}
 {T} entry.ds-apps-search {{ background: {tint}; border-color: {line};
     color: {fg}; caret-color: {fg}; }}

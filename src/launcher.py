@@ -28,7 +28,7 @@ _PERF_BENCH = os.environ.get("PTH_PERF_BENCH") == "1"
 # Hibanapló. A GTK visszahívásokban keletkező hiba nem állítja le a launchert, de
 # a hibajelentő (apport, ha van) a sys.excepthook-on keresztül "összeomlásként"
 # rögzítené. Helyette fájlba írjuk, a Rendszer oldal mutatja.
-ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
+ERR_LOG = os.environ.get("PTH_ERROR_LOG") or os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
 
 
 def log_exception(exc_type, exc, tb):
@@ -341,6 +341,7 @@ import dock_layout as pth_dock_layout  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import first_run as pth_first_run  # noqa: E402
 pth_fullscreen_edge = _optional_import("fullscreen_edge")
+pth_small_window = _optional_import("small_window")
 pth_ha_service = _optional_import("ha_service")
 import locate as pth_locate  # noqa: E402
 pth_mpris = _optional_import("mpris")
@@ -1547,7 +1548,8 @@ class Launcher(Gtk.Application):
         self._android_op_busy = False
         self._vcg_prefix = None
         self._clk_static_cfg = None
-        self._power_low = False
+        self._power_low = False                 # a legutóbbi mérés alacsony volt
+        self._low_power = pth_topbar.LowPower()
         self._last_geom_key = None
         self._last_overlap_key = None
         self._last_overlap_ts = 0.0
@@ -1888,6 +1890,9 @@ class Launcher(Gtk.Application):
             except Exception:
                 log_exception(*sys.exc_info())
                 self.fullscreen_edge = None
+        self.small_windows = None
+        if pth_small_window is not None:
+            self.small_windows = pth_small_window.SmallWindows(self._work_area, lambda: self._osk_visible)
         self.android_header = None
         if pth_android_header is not None:
             try:
@@ -3635,6 +3640,12 @@ class Launcher(Gtk.Application):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _work_area(self):
+        """(szélesség, az alsó sáv fölötti magasság, az ablakfejléc magassága) képpontban."""
+        geo = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+        size = pth_design.SIZE
+        return geo.width, geo.height - pth_ds.dp(size["wb_height"]), pth_ds.dp(size["wm_bar"])
+
     def _process_toplevel_snapshot(self, wins, initial=False):
         self._toplevel_monitor_wins = list(wins)
         cur = {w["id"]: w for w in wins if "id" in w}
@@ -3692,6 +3703,8 @@ class Launcher(Gtk.Application):
             ) or any(wid not in cur for wid in prev):
                 self._schedule_layout_check("toplevel_change", 180)
         self._wl_mon_prev = cur
+        if self.small_windows is not None:
+            self.small_windows.on_windows(wins)
         self._labwc_reload_check()
         if self.home_board is not None:
             self.home_board.check()
@@ -5257,14 +5270,15 @@ class Launcher(Gtk.Application):
                                int(set_mhz) if set_mhz.isdigit() else None)
             self.gpu_clock = (int(gnow_hz) // 1_000_000 if gnow_hz.isdigit() else None,
                               int(gset_mhz) if gset_mhz.isdigit() else None)
-            if volt is None:
-                low_thr = bool(thr is not None and thr & 0x1)
-                self._power_low = low_thr
-                self.topbar.status("power", "Alacsony táp" if low_thr else "", mode="warn")
+            if volt is None and thr is None:
                 return
-            low = volt < LOW_VOLT or (thr is not None and thr & 0x1)
-            self._power_low = bool(low)
-            self.topbar.status("power", f"Alacsony táp ({num(volt, 2)} V)" if low else "", mode="warn", short="Alacsony táp")
+            firmware = bool((thr or 0) & 0x1)
+            self._power_low = firmware or (volt is not None and volt < LOW_VOLT)      # alacsonynál 5 mp-enként mérünk
+            text = "Alacsony táp" + (f" ({num(volt, 2)} V)" if volt is not None else "")
+            shown = self._low_power.feed(self._power_low, firmware, time.monotonic())
+            self.topbar.status("power", text if shown else "", mode="warn", short="Alacsony táp")
+            if volt is None:
+                return
             self.power_info = (volt, thr)
             # a látható kategóriát a keret 5 mp-es ütemezője frissíti; itt csak a sáv
             if self.stack.get_visible_child_name() == "settings":

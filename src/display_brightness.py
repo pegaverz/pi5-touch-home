@@ -40,7 +40,7 @@ BOOT_BRIGHTNESS = 50
 DIM_STEPS = 4
 DIM_STEP_MS = 220           # a DDC_MIN_INTERVAL_S fölött, így egyik lépés sem marad ki
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
-ERR_LOG = os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
+ERR_LOG = os.environ.get("PTH_ERROR_LOG") or os.path.expanduser("~/.cache/pi5-touch-home/errors.log")
 _DDC_VCP_RE = re.compile(r"\bVCP\s+(?:0x)?10\s+C\s+(\d+)\s+(\d+)", re.IGNORECASE)
 
 GAIN_CODES = ("16", "18", "1A")      # DDC/CI: piros, zöld, kék erősítés

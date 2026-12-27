@@ -320,7 +320,7 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
         '        <query identifier="io.pi5touchhome.Launcher" />\n'
         '        <query identifier="waydroid*" />\n'
         '        <else>\n'
-        '          <action name="UnMaximize" />\n'
+        '          <action name="SnapToRegion" region="pth-osk" />\n'
         '          <action name="MoveTo" x="0" y="0" />\n'
         f'{size}'
         '        </else>\n'
@@ -334,6 +334,12 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
         '      </action>\n'
         '    </keybind>'
     )
+
+
+def osk_region_percent(osk_xml, h, dock_h, bar_h):
+    """A `pth-osk` régió magassága: ha a labwc újraszámolja a régiókat, az ablak ekkor se nyúljon a billentyűzet alá."""
+    client = min((int(v) for v in re.findall(r'name="ResizeTo" width="\d+" height="(\d+)"', osk_xml)), default=0)
+    return max(1, min(100, (client + int(bar_h)) * 100 // max(1, int(h) - int(dock_h)))) if client else 50
 
 
 def split_keybinds_xml(s, w, h, dock_h, bar_h):
@@ -717,6 +723,8 @@ def generate(s, factor, width=None, height=None):
         osk_kb = osk_keybinds_xml(s, w, h, dock_h, bar_h)
         if osk_kb:
             android_kb = android_kb + "\n" + osk_kb
+        rc_xml = re.sub(r'(<region name="pth-osk"[^>]* height=")\d+%',
+                        rf"\g<1>{osk_region_percent(osk_kb, h, dock_h, bar_h)}%", rc_xml)
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
@@ -784,9 +792,14 @@ def reconfigure_labwc():
         try:
             r = subprocess.run(["labwc", "--reconfigure"], capture_output=True, text=True, timeout=5,
                                env=dict(os.environ, LC_ALL="C", LANG="C", LABWC_PID=pid))
-            return r.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
+        try:
+            import splitter as pth_splitter
+            pth_splitter.recolor(place=True)
+        except Exception as e:
+            log(f"osztó: {e}")
+        return r.returncode == 0
     return False
 
 

@@ -17,7 +17,7 @@ H=$T/home; mkdir -p "$H/.config/pi5-touch-home" "$H/.cache/pi5-touch-home"
 printf '{"mode": "%s", "scale_factor": %s}\n' "$MODE" "${SCALE:-1.0}" > "$H/.config/pi5-touch-home/display.json"
 [ -f "$H/.config/pi5-touch-home/state.json" ] || cp ~/.config/pi5-touch-home/state.json "$H/.config/pi5-touch-home/" 2>/dev/null || true
 cp ~/.cache/pi5-touch-home/boots.json "$H/.cache/pi5-touch-home/" 2>/dev/null || true
-ERRLOG="$H/.cache/pi5-touch-home/errors.log"
+ERRLOG="${PTH_ERROR_LOG:-$H/.cache/pi5-touch-home/errors.log}"
 ERR0=$(stat -c %s "$ERRLOG" 2>/dev/null || echo 0)
 echo "echo \$WAYLAND_DISPLAY > $T/sock" > "$T/cfg/autostart"; rm -f "$T/sock" "$T/$OUT"
 LP=""; WP=""; PP=""

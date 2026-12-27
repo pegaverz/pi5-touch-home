@@ -12,7 +12,7 @@ import waybar_nav
 
 
 def win(i, title="Dokumentum", app="org.gnome.TextEditor", **kw):
-    return {"id": i, "identifier": f"id{i}", "app_id": app, "title": title, "minimized": False, "active": False, **kw}
+    return {"id": i, "identifier": f"id{i}", "app_id": app, "title": title, "minimized": False, "active": False, "maximized": True, **kw}
 
 
 class FakeBus:

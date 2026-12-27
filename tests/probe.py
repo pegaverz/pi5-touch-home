@@ -4,7 +4,7 @@
     python3 tests/probe.py [--limit MP] [--live] -- parancs …
 
 Elkülönítés: saját, eldobható XDG_RUNTIME_DIR és saját D-Bus, így a próba nem éri el (és nem írja felül) az élő
-munkamenet foglalatait; és saját folyamat-névtér, így az élő folyamatokat nem is látja, jelet sem küldhet nekik.
+munkamenet foglalatait; saját hibanapló (PTH_ERROR_LOG, a végén kiírja), az élő errors.log érintetlen; és saját folyamat-névtér, így az élő folyamatokat nem is látja, jelet sem küldhet nekik.
 A `--live` ezt kihagyja: annak, ami az élő kijelzőn mér.
 
 Leállítás: a parancs végén, hibánál, INT / TERM / HUP jelre, időkorlátnál, és ha megszűnt, ami indította (a
@@ -169,6 +169,7 @@ def main():
             os.environ["XDG_RUNTIME_DIR"] = folder
             for name in ("DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY"):
                 os.environ.pop(name, None)
+            os.environ["PTH_ERROR_LOG"] = os.path.join(folder, "errors.log")     # az élő hibanaplóba ne kerüljön
         cmd = [sys.executable, os.path.abspath(__file__), "--limit", str(a.limit), "--inner", folder, "--", *a.cmd]
         patience = TERM_S + KILL_S               # a belsőnek legyen ideje rendet tenni
         limit = a.limit + patience + 5
@@ -182,6 +183,9 @@ def main():
                 print(f"probe: {left} ottmaradt folyamat leállítva", file=sys.stderr, flush=True)
     finally:
         if folder:
+            if a.inner is None:
+                with contextlib.suppress(OSError), open(os.path.join(folder, "errors.log"), encoding="utf-8", errors="replace") as f:
+                    print("probe: a felület hibái:\n" + f.read()[-8000:], file=sys.stderr, flush=True)
             unmount(folder)
             shutil.rmtree(folder, ignore_errors=True)
     # A kimenet olvasója már nem biztos, hogy megvan: a kilépéskori ürítés hibája ne írja át a kódot

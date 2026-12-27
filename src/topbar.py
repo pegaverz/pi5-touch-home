@@ -36,6 +36,33 @@ VOL_REST_S = 0.6                    # ennyi szünet után számít új hangerő-
 Look = namedtuple("Look", "icon mode text extra say", defaults=("", "", ""))
 
 
+class LowPower:
+    """Mikor látszódjon az „Alacsony táp” jelzés, hogy a határ körül ingadozó feszültségnél ne ugráljon: két egymás utáni
+    alacsony mérés kell hozzá, és csak egy percnyi rendes feszültség után tűnik el. A firmware jelzésére azonnal látszik."""
+    CONFIRM_S = (4.0, 15.0)     # ennyi idővel az első után számít másodiknak a mérés
+    CLEAR_S = 58.0
+    GAP_S = 75.0                # ennél ritkább mérések közt (app mögött) nem tudni, végig rendben volt-e
+
+    def __init__(self):
+        self.on = False
+        self._first = self._good = self._last = None
+
+    def feed(self, low, firmware, now):
+        """Egy mérés; látszódjon-e a jelzés."""
+        gap, self._last = self._last is None or now - self._last > self.GAP_S, now
+        if not low and not firmware:
+            self._first = None
+            if self._good is None or gap:
+                self._good = now
+            self.on = self.on and now - self._good < self.CLEAR_S
+            return self.on
+        self._good = None
+        if self._first is None or now - self._first > self.CONFIRM_S[1]:
+            self._first = now
+        self.on = self.on or firmware or now - self._first >= self.CONFIRM_S[0]
+        return self.on
+
+
 # ------------------------------------------------------------------ állapot → kinézet
 def one_line(text):
     return " ".join(str(text or "").split())

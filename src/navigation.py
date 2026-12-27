@@ -895,6 +895,12 @@ class NavigationController:
                 return p, side
         return None, None
 
+    def _header_dims(self):
+        """A teljes méretű ablak fejléce a képernyő tetején: (szélesség, magasság)."""
+        import design as pth_design
+        import ds as pth_ds
+        return self._pair_cover_dims(full=True)[0], pth_ds.dp(pth_design.SIZE["wm_bar"])
+
     def _pair_cover_dims(self, full=False):
         try:
             import design as pth_design
@@ -1007,6 +1013,15 @@ class NavigationController:
         )
         return True
 
+    def _front_is_small(self, wins=None):
+        """Igaz, ha elöl nem teljes méretű linuxos ablak van. Nyitott billentyűzetnél hamis: olyankor a teljes
+        méretű ablak is kisebb, és a képernyő képe takar."""
+        win = self._active_win_dict(wins)
+        return bool(
+            win and not win.get("maximized") and not win.get("fullscreen")
+            and not pth_toplevels.is_android_app_id(win.get("app_id")) and not self._is_osk_settling()
+        )
+
     def _run_with_exit_cover(self, fg, app_key="", wins=None, action_name="exit",
                              capture_before=True, allow_cached=True, pre_texture=None, need_image=False,
                              pair=None, snapshot=False,
@@ -1018,7 +1033,9 @@ class NavigationController:
         `need_image`: friss kép híján (pl. fekete videókocka) nincs takarás, hanem egyetlen váltás:
         az app ikonja vagy egy régi kép köztes felvillanás lenne.
         `snapshot`: a takarás mindig a képernyő friss képe. Ha a `hide_fn` hamisat ad (az ablak maradt), a
-        takarás nyom nélkül eltűnik, és `on_stay` jön: a kép és az ablak ugyanaz, így semmi nem villan."""
+        takarás nyom nélkül eltűnik, és `on_stay` jön: a kép és az ablak ugyanaz, így semmi nem villan.
+        Kis (nem teljes méretű) ablaknál nincs takarás: a képe teljes méretűre fújódna, mögötte pedig úgyis a
+        Kezdőlap él."""
         exit_cover = getattr(self.app, "app_exit", None)
         use_cover = (
             (fg is not None or pair is not None)
@@ -1026,21 +1043,24 @@ class NavigationController:
             and getattr(exit_cover, "_layer_mode", False)
             and not os.environ.get("PTH_TEST")
             and GLib is not None
+            and not (pair is None and self._front_is_small(wins))
         )
         if not use_cover:
             if callable(on_covered):
                 on_covered()
             if callable(hide_fn):
                 def _plain():
+                    gone = None
                     try:
                         if capture_before and pair is None:
                             self._capture_fg_thumb(wins=wins, sync=True)
-                        hide_fn()
+                        gone = hide_fn()
                     except Exception as e:
                         pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_plain", err=str(e))
                     finally:
-                        if callable(on_done) and GLib is not None:
-                            GLib.idle_add(lambda: (on_done(), False)[1])
+                        after = on_stay if gone is False and callable(on_stay) else on_done
+                        if callable(after) and GLib is not None:
+                            GLib.idle_add(lambda: (after(), False)[1])
                 if not os.environ.get("PTH_TEST"):
                     threading.Thread(target=_plain, daemon=True).start()
                 else:
@@ -1081,7 +1101,7 @@ class NavigationController:
                 exit_cover.reveal(egen)
             return False
 
-        def _present_cover(cap_path="", screen=None):
+        def _present_cover(cap_path="", screen=None, header=None):
             if seq != getattr(self, "_exit_seq", 0):
                 return
             screen_tex = pth_fs_tr.region_texture(screen)
@@ -1118,6 +1138,7 @@ class NavigationController:
                 title=info["title"],
                 texture=screen_tex or pre_texture,
                 preview_path=pv_path,
+                header=pth_fs_tr.region_texture(header),
                 has_header=info["has_header"],
                 full_cover=info["full_cover"],
                 is_pair=(pair is not None),
@@ -1129,7 +1150,7 @@ class NavigationController:
             osk_open = self._is_osk_settling()
 
             def _bg_cap():
-                cap, screen = "", None
+                cap, screen, header = "", None, None
                 try:
                     if (osk_open or snapshot) and not info["pkg"]:
                         w, h, _dw = self._pair_cover_dims(full=info["full_cover"])
@@ -1139,12 +1160,14 @@ class NavigationController:
                             pair, width=pw, height=ph, div_w=pdw, prefer_windows=osk_open,
                         ) or ""
                     elif screen is None and not snapshot:
+                        if not info["full_cover"]:      # a fejléc maga, így mozgás közben sem ugrik
+                            header = pth_fs_tr.capture_region(0, 0, *self._header_dims())
                         cap = self._capture_fg_thumb(wins=wins, sync=True)
                 except Exception as e:
                     pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_bg_cap", err=str(e))
                     cap = ""
                 finally:
-                    GLib.idle_add(lambda: (_present_cover(cap, screen), False)[1])
+                    GLib.idle_add(lambda: (_present_cover(cap, screen, header), False)[1])
                 if pair is not None and screen is not None:     # az Appváltó kártyájához
                     try:
                         pth_pairs.capture_pair_thumb(pair, width=pw, height=ph, div_w=pdw, prefer_windows=True)

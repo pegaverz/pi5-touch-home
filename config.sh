@@ -294,6 +294,7 @@ install -m 644 "$SRC/src/codec_heal.py" "$APP/codec_heal.py"
 install -m 644 "$SRC/src/close_question.py" "$APP/close_question.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
+install -m 644 "$SRC/src/small_window.py" "$APP/small_window.py"
 install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
 install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
 install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
@@ -897,6 +898,19 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <notifyClient>always</notifyClient>
   </snapping>
 
+  <!-- A régióba tett ablak mérete nem írja felül a tárolt kisebb méretét (small_window.py). pth-small: a kisebb méret;
+       pth-osk: a billentyűzet fölött (a magasságát a display.py írja be); a többi az osztott nézet helye -->
+  <regions>
+    <region name="pth-small" x="17%" y="17%" width="66%" height="66%" />
+    <region name="pth-osk" x="0%" y="0%" width="100%" height="50%" />
+    <region name="pth-left-30" x="0%" y="0%" width="30%" height="100%" />
+    <region name="pth-left-50" x="0%" y="0%" width="50%" height="100%" />
+    <region name="pth-left-70" x="0%" y="0%" width="70%" height="100%" />
+    <region name="pth-right-30" x="30%" y="0%" width="70%" height="100%" />
+    <region name="pth-right-50" x="50%" y="0%" width="50%" height="100%" />
+    <region name="pth-right-70" x="70%" y="0%" width="30%" height="100%" />
+  </regions>
+
   <keyboard>
     <default />
     <keybind key="W-h" overrideInhibition="yes">
@@ -913,6 +927,32 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <keybind key="W-BackSpace" overrideInhibition="yes">
       <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py back --from-keybind" />
     </keybind>
+    <!-- Rejtett parancsok (small_window.py): régióból a saját kisebb méretre, az alap kisebb méret, és középre -->
+    <keybind key="W-C-A-u" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <query maximized="both" />
+        <else><action name="UnSnap" /></else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-s" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else>
+          <action name="SnapToRegion" region="pth-small" />
+          <action name="ResizeRelative" left="0" right="0" top="0" bottom="0" />
+        </else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-c" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="AutoPlace" policy="center" /></else>
+      </action>
+    </keybind>
 <!--APP-KEYBINDS-->
 <!--ANDROID-KEYBINDS-->
     <keybind key="W-F4" overrideInhibition="yes">
@@ -928,24 +968,15 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   <mouse>
     <doubleClickTime>500</doubleClickTime>
     <default />
-    <!-- Csak a párbeszédablak mozgatható: az appot a képernyő felső szélétől lehúzott ujj a
-         fejlécénél fogva elrántaná a helyéről (teljes méretben, billentyűzet fölött, osztott nézetben is) -->
+    <!-- A teljes méretű ablak lehúzva a kisebb méretére vált. Osztott nézetben és a billentyűzet fölött (régióban) az
+         ablak a helyén marad. A képernyő felső széléről induló húzást a fullscreen_edge.py csíkja nyeli el -->
     <context name="Title">
       <mousebind button="Left" action="Drag">
         <action name="If">
-          <query type="dialog" />
-          <query identifier="xdg-desktop-portal*" />
-          <query identifier="org.freedesktop.impl.portal*" />
-          <query identifier="polkit*" />
-          <query identifier="org.gnome.polkit*" />
-          <query identifier="gcr-prompter" />
-          <query identifier="pinentry*" />
-          <query identifier="zenity" />
-          <query identifier="kdialog" />
-          <query identifier="lxqt-sudo" />
-          <query identifier="ssh-askpass*" />
-          <then><action name="Move" /></then>
-          <else><action name="None" /></else>
+          <query identifier="waydroid*" />
+          <query tiled_region="*" maximized="none" />
+          <then><action name="None" /></then>
+          <else><action name="Move" /></else>
         </action>
       </mousebind>
       <mousebind button="Left" action="DoubleClick">
@@ -963,7 +994,14 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <else><action name="ToggleMaximize" /></else>
+          <!-- Az UnSnap a régióból is kiveszi: enélkül a félképernyős vagy a billentyűzet fölötti méret jönne vissza -->
+          <else>
+            <action name="If">
+              <query maximized="both" />
+              <then><action name="UnSnap" /></then>
+              <else><action name="Maximize" /></else>
+            </action>
+          </else>
         </action>
       </mousebind>
     </context>
@@ -1075,7 +1113,14 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <else><action name="ToggleMaximize" /></else>
+          <!-- Az UnSnap a régióból is kiveszi: enélkül a félképernyős vagy a billentyűzet fölötti méret jönne vissza -->
+          <else>
+            <action name="If">
+              <query maximized="both" />
+              <then><action name="UnSnap" /></then>
+              <else><action name="Maximize" /></else>
+            </action>
+          </else>
         </action>
       </mousebind>
     </context>
@@ -1088,13 +1133,19 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
 
   <windowRules>
     <!-- Tablet-szerűen minden normál app teljes méretben nyílik (párbeszédablak nem); az
-         Android ablak méretét az android.py kezeli (fekvő / álló), azt ez nem érinti -->
+         Android ablak méretét az android.py kezeli (fekvő / álló), azt ez nem érinti. Előtte megkapja a kisebb méretét:
+         a ResizeRelative a helyén hagyja, csak kiveszi a régióból, így a Maximize ezt tárolja el. A labwc a három lépésről
+         egyetlen méretet küld az appnak, a kis ablak nem villan fel; a teljes képernyőn nyíló appra egyik sem hat -->
     <windowRule identifier="*" type="normal">
       <action name="If">
         <query identifier="waydroid*" />
         <query identifier="io.pi5touchhome.Launcher" />
         <query identifier="io.pi5touchhome.Splitter" />
-        <else><action name="Maximize" /></else>
+        <else>
+          <action name="SnapToRegion" region="pth-small" />
+          <action name="ResizeRelative" left="0" right="0" top="0" bottom="0" />
+          <action name="Maximize" />
+        </else>
       </action>
     </windowRule>
     <!-- Az osztó (splitter.py): skipTaskbar nélkül, mert a labwc azt a foreign-toplevel

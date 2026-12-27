@@ -40,6 +40,7 @@ def _isolate_home():
     run = os.path.join(tmp, "run")
     os.makedirs(run, mode=0o700)
     os.environ.update(HOME=tmp, XDG_RUNTIME_DIR=run, PTH_UNIT_HOME=tmp)
+    os.environ.pop("PTH_ERROR_LOG", None)      # a próbaindító adja; itt az ideiglenes HOME a helye
     if os.name == "nt":
         os.environ["USERPROFILE"] = tmp      # itt ebből jön a ~
 

@@ -168,6 +168,7 @@ class AppExitCover:
         self.card = None
         self.stack = None
         self.hdr_box = None
+        self.hdr_picture = None
         self.hdr_icon_slot = None
         self.hdr_title = None
         self.picture = None
@@ -231,20 +232,37 @@ class AppExitCover:
         prev_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         self.hdr_box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=dp(10),
+            spacing=dp(8),
             height_request=dp(pth_design.SIZE["wm_bar"]),
             css_classes=["ds-exit-hdr"],
         )
+        met = pth_design.wm_metrics(pth_ds.current_ui_scale())
         self.hdr_icon_slot = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         self.hdr_title = pth_ds.label("", ("ds-exit-hdr-title",), xalign=0.0)
         self.hdr_title.set_hexpand(True)
         self.hdr_box.append(self.hdr_icon_slot)
         self.hdr_box.append(self.hdr_title)
+        # a fejléc gombjainak képe, ugyanott, ahol az ablakon álltak (Androidnál kettővel kevesebb)
+        btns = Gtk.Box(spacing=met["gap"])
+        self.hdr_icons, self.hdr_linux = [], []
+        for name in ("win_fullscreen", "win_half", "win_restore", "win_min", None, "win_close"):
+            cell = Gtk.CenterBox(width_request=met["btn_w"])
+            if name:
+                ic = pth_ds.Icon(name, size_dp=pth_design.SIZE["wm_glyph"])
+                cell.set_center_widget(ic.widget)
+                self.hdr_icons.append(ic)
+            if name in ("win_half", "win_restore"):
+                self.hdr_linux.append(cell)
+            btns.append(cell)
+        self.hdr_box.append(btns)
 
         self.picture = Gtk.Picture(hexpand=True, vexpand=True)
         # Soha nem nyújtjuk el (torzításmentes megjelenítés akkor is, ha a mentett kép alacsonyabb)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         prev_page.append(self.hdr_box)
+        self.hdr_picture = Gtk.Picture(hexpand=True, height_request=dp(pth_design.SIZE["wm_bar"]), can_shrink=True)
+        self.hdr_picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        prev_page.append(self.hdr_picture)
         prev_page.append(self.picture)
 
         # 2. Tartalék oldal (témás indítókép-háttér + ikon + cím)
@@ -328,7 +346,7 @@ class AppExitCover:
         if slot is None:
             return
         tmgr = getattr(self.app, "tiles_mgr", None)
-        if pkg and tmgr is not None:
+        if pkg and tmgr is not None and slot is not self.hdr_icon_slot:     # a fejlécen a puszta ikon áll
             try:
                 badge = tmgr.build_tile_badge({"type": "android", "package": pkg, "name": title or pkg}, size_dp, async_fetch=False)
                 if badge is not None:
@@ -390,8 +408,10 @@ class AppExitCover:
 
     def show_cover(self, app_key="", app_id="", pkg="", title="", texture=None,
                    preview_path=None, has_header=False, full_cover=False, is_pair=False,
-                   action="exit", on_committed=None):
-        """Megjeleníti a kilépési takaróréteget, majd commit után hívja az `on_committed` cb-t."""
+                   action="exit", on_committed=None, header=None):
+        """Megjeleníti a kilépési takaróréteget, majd commit után hívja az `on_committed` cb-t.
+
+        `header`: a fejléc friss képe (textúra); nélküle a fejléc rajzolt mása látszik."""
         self._clear_timers()
         disp_title = self._resolve_title(pkg, app_id, title)
         gen = self.sm.begin(app_key=app_key, title=disp_title, action=action)
@@ -427,10 +447,17 @@ class AppExitCover:
                 bar_h=bar_px,
             )
             self.picture.set_paintable(tex)
-            self.hdr_box.set_visible(use_hdr)
-            if use_hdr:
-                self._populate_icon_into(self.hdr_icon_slot, app_key, app_id, pkg, disp_title, 20)
+            self.hdr_picture.set_paintable(header if use_hdr else None)
+            self.hdr_picture.set_visible(use_hdr and header is not None)
+            self.hdr_box.set_visible(use_hdr and header is None)
+            if use_hdr and header is None:
+                self._populate_icon_into(self.hdr_icon_slot, app_key, app_id, pkg, disp_title, 24)
                 self.hdr_title.set_label(disp_title)
+                fg = pth_design.palette(self.app.current_ds_theme())["fg"]
+                for ic in self.hdr_icons:
+                    ic.set_color(fg)
+                for cell in self.hdr_linux:
+                    cell.set_visible(not pkg)
             self.stack.set_visible_child_name("preview")
         else:
             if self.picture is not None:
