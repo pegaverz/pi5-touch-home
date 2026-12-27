@@ -542,11 +542,16 @@ def send_osk_ctl(cmd, **data):
 PANEL_GONE_S = 0.25     # ennyi idő alatt csúszik le a Gyorsbeállítások, és kapja vissza az app a fókuszt
 
 
+def panel_is_open():
+    """Igaz, ha nyitva van egy felületi panel (gyorspanel, Otthon ablak, Összes app)."""
+    st = pth_waybar_nav.read_launcher_state() if pth_waybar_nav is not None else {}
+    return bool(st.get("qs_open") or st.get("panel_open"))
+
+
 def close_panel(then_show=False):
     """A sáv billentyűzet-gombja a nyitott panelt (gyorspanel, Otthon, Összes app) is bezárja; `then_show`: a billentyűzet csak
     utána jön, hogy ne a panel mögött nyíljon ki. Hamis, ha nincs nyitott panel."""
-    st = pth_waybar_nav.read_launcher_state() if pth_waybar_nav is not None else {}
-    if not (st.get("qs_open") or st.get("panel_open")):
+    if not panel_is_open():
         return False
 
     def _run():
@@ -2386,6 +2391,16 @@ class BarState:
         return "ignore" if now < self._no_reopen_until else "show"
 
 
+def kb_button_action(bar, shown, now, panel_open):
+    """A sáv billentyűzet-gombjának döntése: `hide`, `ignore`, `close_panel_then_show` vagy `show`.
+
+    Nyitott billentyűzetnél és a zárás utáni dupla koppintásnál a panel nyitva marad."""
+    act = bar.button(shown, now)
+    if act in ("hide", "ignore"):
+        return act
+    return "close_panel_then_show" if panel_open else "show"
+
+
 def hold_action(touch, now):
     """A lenyomott billentyűzet-gomb (`bar_touch.Touch`): `toggle` felengedéskor, `switch` hosszú
     nyomásnál, `cancel`, ha az ujj elhúzódott, addig None."""
@@ -2681,15 +2696,7 @@ def run_proxy():
         if pth_event_log is not None:
             pth_event_log.log_event("bar", "click", "waybar", btn="kb")
 
-    def _toggle_osk():
-        act_b = bar.button(_is_shown(), time.monotonic())
-        if act_b == "hide":
-            _hide_osk("manual_btn")
-            return
-        if act_b == "ignore":
-            if pth_event_log is not None:
-                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason="double_tap")
-            return
+    def _show_osk():
         is_supp = any(s.state == "SUPPRESSED" for s in sessions)
         act_t = tap_gate.on_manual_toggle(is_shown=False, is_suppressed=is_supp)
         if act_t == "reveal_suppressed":
@@ -2699,6 +2706,17 @@ def run_proxy():
             if pth_event_log is not None:
                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="allow", reason="manual_btn")
             _dbus_set_osk_async(True)
+
+    def _toggle_osk():
+        act_b = bar.button(_is_shown(), time.monotonic())
+        if act_b == "hide":
+            _hide_osk("manual_btn")
+            return
+        if act_b == "ignore":
+            if pth_event_log is not None:
+                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason="double_tap")
+            return
+        _show_osk()
 
     def _switch_variant():
         """A gomb hosszú nyomása: a másik kiosztás, nyitva."""
@@ -2710,9 +2728,16 @@ def run_proxy():
             sys.stderr.write(f"billentyűzet-változat: {e}\n")
 
     def _kb_button():
-        is_open = bar.is_open(_is_shown(), time.monotonic())
-        if not close_panel(then_show=not is_open) or is_open:
-            _toggle_osk()
+        act = kb_button_action(bar, _is_shown(), time.monotonic(), panel_is_open())
+        if act == "hide":
+            _hide_osk("manual_btn")
+        elif act == "ignore":
+            if pth_event_log is not None:
+                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason="double_tap")
+        elif act == "close_panel_then_show":
+            close_panel(then_show=True)
+        else:
+            _show_osk()
 
     def stop_sig(*_):
         nonlocal running

@@ -49,6 +49,7 @@
 - **Új csúszka:** egyetlen nagy tömb, bárhol megfogod és húzod, vagy odakoppintasz, ahová szeretnéd. Az ikonjára koppintva a hang elnémul, majd visszajön. Ugyanez a csúszka van a hangerő-panelen és a Beállításokban is.
 
 ### Beállítások
+- **A sáv billentyűzet-gombja nyitott billentyűzetnél nem zárja be a panelt:** ha az Összes appban, a gyorspanel WiFi-jelszó lapján vagy az Otthon ablakban nyitva a billentyűzet, a sáv X gombja (és dupla koppintása is) csak a billentyűzetet csukja be, a panel visszacsúszik a helyére és a beírt szöveg megmarad.
 - **Bezáró X gomb a Beállítások jobb felső sarkában:** kerek, 44 dp-s semleges gomb nagy érintési hellyel a sarokig; aloldalról is egyből a Kezdőlapra visz, a nyitott billentyűzetet bezárja, lapváltáskor nem mozdul, dupla koppintásra sem indít el semmit a Kezdőlapon.
 - **Saját logó a Névjegyben, az első indításnál és a GitHub-oldalon:** háztetős π betű ponttal, minden méretben élesen; a Névjegy tetején kiemelőszínű csempén, az első indítás bal sávjában a választott kiemelőszínnel, téma- és színváltáskor azonnal frissülve.
 - **Frissítés után magától az új változat fut:** akkor is, ha a frissítést nem a *Frissítés* oldalról indították. Ha épp egy app van elöl, megvárja, amíg újra a Kezdőlap látszik.

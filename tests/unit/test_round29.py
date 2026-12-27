@@ -135,6 +135,26 @@ class PanelFirstTest(unittest.TestCase):
             self.assertTrue(osk_proxy.close_panel(then_show=True))
             self.assertEqual(calls, ["close-quick-settings", "show"])
 
+    def test_kb_button_action_keeps_panel_when_keyboard_open_or_double_tapped(self):
+        bar = osk_proxy.BarState()
+        # Nyitott billentyűzet: panellel és panel nélkül is csak a billentyűzetet csukja
+        self.assertEqual(osk_proxy.kb_button_action(bar, True, 10.0, True), "hide")
+        self.assertEqual(osk_proxy.kb_button_action(bar, True, 10.0, False), "hide")
+        # Zárt billentyűzet: panellel előbb bezárja a panelt, panel nélkül azonnal nyitja
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.0, True), "close_panel_then_show")
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.0, False), "show")
+        # Gyors dupla koppintás bezárás után: se panelt nem zár, se billentyűzetet nem nyit
+        bar.on_hide(10.0)
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.2, True), "ignore")
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.2, False), "ignore")
+        # A védőidő lejárta után, zárt billentyűzettel újra bezárja a panelt és nyitja a billentyűzetet
+        after = 10.0 + osk_proxy.TOGGLE_GUARD_S + 0.05
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, after, True), "close_panel_then_show")
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, after, False), "show")
+        # Újratöltés (kiosztásváltás) közben is nyitottnak számít
+        bar.on_reload(True, 20.0)
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 20.5, True), "hide")
+
 
 class LiveCase(unittest.TestCase):
     """Réteg, kép és GTK nélküli élő kép: csak a döntések."""
