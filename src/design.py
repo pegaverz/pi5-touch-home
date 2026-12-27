@@ -302,6 +302,7 @@ def _palette(name, accent_key):
         "on_dim": next(c for c in (mix(on_fg, on, k / 100) for k in range(28, -1, -4)) if contrast(c, on) >= 4.5),
         "on_press": next(c for c in (mix(on, away, 0.16), mix(on, on_fg, 0.14)) if contrast(c, on) >= 1.15),
         "on_mute": mix(plate, on, 0.34),              # némított csúszka kitöltése: a csempétől és a laptól is elüt
+        "slider_idle": mix(sheet, fg, 0.16),          # nem aktív (csak olvasható) csúszka kitöltése
         "rail_press": mix(sheet, fg, 0.10),
         "rail_icon": mix(fg, sheet, 0.22),
         "plate_press": mix(plate, fg, 0.10),

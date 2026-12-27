@@ -650,6 +650,7 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/opt/pi5-touch-home/launcher-watchdog.sh --once
+ExecStopPost=-/usr/bin/sudo -n /opt/pi5-touch-home/pi5-touch-home-root fan auto
 Restart=on-failure
 RestartSec=1
 RestartForceExitStatus=SIGTERM

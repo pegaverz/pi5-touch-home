@@ -863,15 +863,20 @@ def fan_hwmon():
 
 def fan_state():
     """(van-e, kézi-e, pwm %, fordulat/perc vagy None)"""
-    demo = os.environ.get("PTH_DEMO_FAN")  # csak teszteléshez: auto | 0..100
+    demo = os.environ.get("PTH_DEMO_FAN")  # csak teszteléshez: auto | auto:N | 0..100
     if demo:
-        return (True, False, 0, 0) if demo == "auto" else (True, True, int(demo), 2400)
+        if demo == "auto":
+            return True, False, 0, 0
+        if demo.startswith("auto:"):
+            pct = int(demo.split(":", 1)[1])
+            return True, False, pct, round(pct * 50)
+        return True, True, int(demo), 2400
     h = fan_hwmon()
     if not h:
         return False, False, None, None
     pwm = read_int(f"{h}/pwm1")
     rpm = read_int(f"{h}/fan1_input")
-    manual = read_text(f"{THERMAL}/policy") == "user_space"
+    manual = read_text(f"{THERMAL}/mode") == "disabled"
     return True, manual, (round(pwm * 100 / 255) if pwm is not None else None), rpm
 
 
@@ -5832,6 +5837,7 @@ class Launcher(Gtk.Application):
             if rc == 0:
                 self.cfg["fan"] = key
                 save_json(STATE_PATH, self.cfg)
+                self._pace()
                 if msg and sysc is not None:
                     sysc.say(msg, "root")
             else:

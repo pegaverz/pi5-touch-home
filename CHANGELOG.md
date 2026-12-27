@@ -38,6 +38,7 @@
 - **Első indításkor a jelszó rögtön írható:** jelszavas WiFi kiválasztásakor a mezőben ott a kurzor, és feljön a billentyűzet.
 - **Nem vész el a billentyűzet jelzése**, ha a felület egyszerre kettőt küld (például panel nyitása közben színt váltasz).
 - **Nyugodtabb felső sor:** a működő WiFi és Bluetooth gombja olyan, mint a többi; kikapcsolva halvány, és csak akkor jelez, ha nincs kapcsolat.
+- **Kézi ventilátor-szabályozás a Pi 5 kernelével is:** a kézi mód külön kernel-szabályozó nélkül is működik, visszaváltáskor, leálláskor és összeomláskor a hőfokhoz illő fokozatra áll vissza, a csúszka pedig automatikus módban a valódi százalékot mutatja halványan.
 
 ### Home Assistant
 - **A csempe annyira világít, amennyire a lámpa:** a bekapcsolt eszköz csempéje meleg színű. Gyenge lámpánál mélyebb, erősnél világosabb a színe, és húzás közben folyamatosan követi.

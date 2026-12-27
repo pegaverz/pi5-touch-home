@@ -57,6 +57,7 @@ class TestPalette(unittest.TestCase):
                     self.assertGreaterEqual(c(p["on"], p[base]), 3.0)
                     self.assertGreaterEqual(c(p["danger"], p[base]), 3.0)
                 for bg, fgs in (("on", ("on_fg", "on_dim")), ("on_press", ("on_fg",)), ("on_mute", ("fg",)),
+                                ("slider_idle", ("fg", "rail_icon")),
                                 ("danger", ("danger_fg",)), ("warn", ("warn_fg",)), ("fill", ("fg",)),
                                 ("plate_press", ("fg",)), ("bar", ("wb_close_fg", "wb_live"))):
                     for fg in fgs:
@@ -64,6 +65,8 @@ class TestPalette(unittest.TestCase):
                 self.assertGreater(c(p["on_press"], p["on"]), 1.1)
                 for base in ("sheet", "plate"):
                     self.assertGreater(c(p["on_mute"], p[base]), 1.25)
+                    self.assertGreater(c(p["slider_idle"], p[base]), 1.25)
+                self.assertGreater(c(p["slider_idle"], p["on"]), 2.0)
                 self.assertGreaterEqual(c("#111111", p["coil"]), 4.5)
                 self.assertGreaterEqual(c("#ffffff", p["all_apps"]), 7.0)
 

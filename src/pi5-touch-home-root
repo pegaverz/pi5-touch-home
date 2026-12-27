@@ -2,8 +2,8 @@
 # Pi5 Touch Home: root segédprogram. A sudoers csak ezt engedi jelszó nélkül
 # (/etc/sudoers.d/pi5-touch-home), ezért minden paramétert szigorúan ellenőriz.
 #
-#   pi5-touch-home-root fan auto                     ventilátor: a kernel szabályozza (step_wise)
-#   pi5-touch-home-root fan 0..100                   ventilátor: kézi, ennyi % (user_space szabályozó)
+#   pi5-touch-home-root fan auto                     ventilátor: a kernel szabályozza (hőzóna bekapcsolva)
+#   pi5-touch-home-root fan 0..100                   ventilátor: kézi, ennyi % (hőzóna kikapcsolva)
 #   pi5-touch-home-root smart /dev/sdX TYPE          SSD SMART adatok JSON-ban (smartctl -d TYPE)
 #   pi5-touch-home-root clock init                   állapotfájl inicializálása a config.txt-ből
 #   pi5-touch-home-root clock cpu|gpu MHz            órajel a config.txt utolsó [all] részébe
@@ -71,7 +71,6 @@ for _pth_v in $(compgen -e); do
 done
 unset _pth_v
 TZ=/sys/class/thermal/thermal_zone0
-SAVED=/run/pi5-touch-home-fan-policy
 FW=/boot/firmware/config.txt
 STATE=/var/lib/pi5-touch-home
 KV=$STATE/clock                 # cpu_verified, gpu_verified, ovd_<MHz>, res_<cpu|gpu>_<MHz>
@@ -336,6 +335,52 @@ fan_cdev() {
         case "$(cat "$c/type" 2>/dev/null)" in *fan*) echo "$c"; return 0 ;; esac
     done
     return 1
+}
+
+# A pillanatnyi hőfokhoz tartozó fokozat a hőzóna aktív határai alapján (config.txt-ben átírható).
+fan_target_state() {
+    local cdev="$1" temp max state=0 found=0 f t_type t_val
+    temp="$(cat "$TZ/temp" 2>/dev/null || true)"
+    [[ "$temp" =~ ^-?[0-9]+$ ]] || return 1
+    for f in "$TZ"/trip_point_*_type; do
+        [ -r "$f" ] || continue
+        t_type="$(cat "$f" 2>/dev/null || true)"
+        [ "$t_type" = active ] || continue
+        t_val="$(cat "${f%_type}_temp" 2>/dev/null || true)"
+        [[ "$t_val" =~ ^-?[0-9]+$ ]] || continue
+        found=1
+        [ "$temp" -ge "$t_val" ] && state=$((state + 1))
+    done
+    [ "$found" -eq 1 ] || return 1
+    max="$(cat "$cdev/max_state" 2>/dev/null || true)"
+    if [[ "$max" =~ ^[0-9]+$ ]] && [ "$state" -gt "$max" ]; then
+        state="$max"
+    fi
+    echo "$state"
+    return 0
+}
+
+fan_apply_auto() {
+    local cur_mode cdev target cur max bump
+    cur_mode="$(cat "$TZ/mode" 2>/dev/null || true)"
+    if [ "$cur_mode" != enabled ] && cdev="$(fan_cdev)"; then
+        if target="$(fan_target_state "$cdev")"; then
+            cur="$(cat "$cdev/cur_state" 2>/dev/null || true)"
+            max="$(cat "$cdev/max_state" 2>/dev/null || true)"
+            if [[ "$cur" =~ ^[0-9]+$ ]] && [ "$cur" -eq "$target" ]; then
+                if [ "$target" -gt 0 ]; then
+                    bump=0
+                elif [[ "$max" =~ ^[0-9]+$ ]] && [ "$max" -ge 1 ]; then
+                    bump=1
+                else
+                    bump=""
+                fi
+                [ -n "$bump" ] && echo "$bump" > "$cdev/cur_state" 2>/dev/null || true
+            fi
+            echo "$target" > "$cdev/cur_state" 2>/dev/null || true
+        fi
+    fi
+    echo enabled > "$TZ/mode"
 }
 
 ssh_ensure_run_dir() {
@@ -2268,37 +2313,24 @@ fan)
     H="$(fan_hwmon)" || { echo "nincs ventilátor" >&2; exit 2; }
     ARG="${2:-}"
     if [ "$ARG" = auto ]; then
-        POL="$(cat "$SAVED" 2>/dev/null || echo step_wise)"
-        [ -n "$POL" ] && grep -qw -- "$POL" "$TZ/available_policies" 2>/dev/null || POL=step_wise
-        if C="$(fan_cdev)"; then
-            S="$(cat "$C/cur_state" 2>/dev/null || true)"
-            if [[ "$S" =~ ^[0-9]+$ ]]; then
-                if [ "$S" -gt 0 ]; then echo 0 > "$C/cur_state" 2>/dev/null || true
-                else echo 1 > "$C/cur_state" 2>/dev/null || true; fi
-                echo "$S" > "$C/cur_state" 2>/dev/null || true
-            fi
+        if ! fan_apply_auto 2>/dev/null; then
+            echo "a hőzóna szabályozása nem kapcsolható vissza ($TZ/mode)" >&2
+            exit 2
         fi
-        echo "$POL" > "$TZ/policy"
         exit 0
     fi
     # Csak kanonikus decimális 0..100 (vezető nulla nélkül: a "08"/"050" oktálisként
-    # értelmeződne, és a hiba a már átállított user_space szabályozónál hagyná a ventilátort)
+    # értelmeződne, és a hiba a már kikapcsolt hőzónával hagyná a ventilátort)
     [[ "$ARG" =~ ^(0|[1-9][0-9]?|100)$ ]] || { echo "rossz érték: $ARG" >&2; exit 64; }
     PWM=$(( 10#$ARG * 255 / 100 ))
-    grep -qw user_space "$TZ/available_policies" \
-        || { echo "a kernelben nincs kézi (user_space) szabályozó" >&2; exit 3; }
-    CUR="$(cat "$TZ/policy" 2>/dev/null || echo step_wise)"
-    [ -n "$CUR" ] || CUR=step_wise
-    [ "$CUR" = user_space ] || echo "$CUR" > "$SAVED"
-    if ! echo user_space > "$TZ/policy" 2>/dev/null; then
-        echo "a ventilátor szabályozó nem állítható user_space módra" >&2
+    [ -e "$TZ/mode" ] || { echo "a hőzóna módja nem érhető el ($TZ/mode)" >&2; exit 2; }
+    if ! echo disabled > "$TZ/mode" 2>/dev/null; then
+        echo "a hőzóna szabályozása nem kapcsolható ki ($TZ/mode)" >&2
         exit 2
     fi
     if ! echo "$PWM" > "$H/pwm1" 2>/dev/null; then
-        RESTORE_POL="$(cat "$SAVED" 2>/dev/null || echo "$CUR")"
-        [ -n "$RESTORE_POL" ] && grep -qw -- "$RESTORE_POL" "$TZ/available_policies" 2>/dev/null || RESTORE_POL=step_wise
-        echo "$RESTORE_POL" > "$TZ/policy" 2>/dev/null || true
-        echo "nem írható a ventilátor sebessége ($H/pwm1) – visszaállítva: $RESTORE_POL" >&2
+        fan_apply_auto 2>/dev/null || true
+        echo "nem írható a ventilátor sebessége ($H/pwm1) – visszaállítva automatikusra" >&2
         exit 2
     fi
     ;;

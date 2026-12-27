@@ -825,7 +825,7 @@ def h_drag_recent(now=None):
 
 
 def percent(v):
-    return f"{int(v)}%"
+    return f"{int(round(v))}%"
 
 
 class Slider(Gtk.Widget):
@@ -845,7 +845,9 @@ class Slider(Gtk.Widget):
         self.icon, self.sub, self.fmt, self.well = icon, sub, fmt, well
         self.on_change, self.on_drag_state, self.on_icon = on_change, on_drag_state, on_icon
         self.value = design.slider_snap(value, lo, hi, step)
-        self.muted = self.dragging = False
+        self.muted = self.dragging = self.passive = False
+        self._passive_val = None
+        self._passive_lo, self._passive_hi = lo, hi
         self._texts = Texts(self)
         self.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.VALUE_MIN,
                               Gtk.AccessibleProperty.VALUE_MAX], [name, float(lo), float(hi)])
@@ -860,17 +862,39 @@ class Slider(Gtk.Widget):
         self.add_controller(drag)
 
     # -------------------------------------------------- érték
+    def _shown_value(self):
+        if self.passive and self._passive_val is not None:
+            return self._passive_val, self._passive_lo, self._passive_hi
+        return self.value, self.lo, self.hi
+
     def _tell(self):
+        val, _lo, _hi = self._shown_value()
         self.update_property([Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
-                             [float(self.value), self._value_text()])
+                             [float(val), self._value_text()])
 
     def _value_text(self):
-        return "Némítva" if self.muted else self.fmt(self.value)
+        return "Némítva" if self.muted else self.fmt(self._shown_value()[0])
 
     def set_value(self, v):
         v = design.slider_snap(v, self.lo, self.hi, self.step)
         if v != self.value:
             self.value = v
+            self._tell()
+            self.queue_draw()
+
+    def set_passive(self, on, value=None, lo=0, hi=100):
+        """Csak olvasható, nem aktív állapot: nem húzható, halvány kitöltés, opcionálisan kerekítetlen érték."""
+        on = bool(on)
+        rv = max(lo, min(hi, float(value))) if (on and value is not None) else None
+        changed = (on != self.passive or rv != self._passive_val
+                   or (on and (lo != self._passive_lo or hi != self._passive_hi)))
+        self.passive = on
+        self._passive_val = rv
+        self._passive_lo, self._passive_hi = lo, hi
+        if on and self.dragging:
+            self._release()
+        self.set_can_target(not on)
+        if changed:
             self._tell()
             self.queue_draw()
 
@@ -890,12 +914,16 @@ class Slider(Gtk.Widget):
 
     # -------------------------------------------------- érintés
     def _tap(self, _g, _n, x, _y):
+        if self.passive:
+            return
         if self.on_icon is not None and x < dp(self.PAD + self.ICON + self.GAP):
             self.on_icon()
         else:
             self._user_value(x)
 
     def _drag(self, g, dx, dy):
+        if self.passive:
+            return
         if not self.dragging:
             if abs(dx) < dp(8) or abs(dx) < abs(dy):
                 return
@@ -928,10 +956,17 @@ class Slider(Gtk.Widget):
 
     def _draw(self, snap, w, h, value):
         pal = design.palette(theme_of(self))
-        edge = round(w * design.slider_share(value, self.lo, self.hi))
-        fill = ("on_mute", "fg", "fg") if self.muted else ("on", "on_fg", "on_dim")
+        if self.passive:
+            val, lo, hi = self._shown_value()
+            edge = round(w * design.slider_share(val, lo, hi))
+            fill = ("slider_idle", "rail_icon", "rail_icon")
+            rest = ("sheet" if self.well else "plate", "rail_icon", "dim")
+        else:
+            edge = round(w * design.slider_share(value, self.lo, self.hi))
+            fill = ("on_mute", "fg", "fg") if self.muted else ("on", "on_fg", "on_dim")
+            rest = ("sheet" if self.well else "plate", "fg", "dim")
         parts = [(rect(x0, 0, x1 - x0, h), look) for x0, x1, look in
-                 ((0, edge, fill), (edge, w, ("sheet" if self.well else "plate", "fg", "dim"))) if x1 > x0]
+                 ((0, edge, fill), (edge, w, rest)) if x1 > x0]
         snap.push_rounded_clip(rounded(0, 0, w, h, dp(design.RADIUS["slider"])))
         for part, (bg, _fg, _dim) in parts:
             snap.append_color(rgba(pal[bg]), part)

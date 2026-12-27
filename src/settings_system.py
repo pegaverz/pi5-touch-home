@@ -197,8 +197,10 @@ class SystemCategory:
             self.fan_auto.set_subtitle("Nincs ventilátor a Pi csatlakozóján (vagy a kernel nem látja)")
             self.fan_auto.widget.set_sensitive(False)
             self.fan_cell.widget.set_sensitive(False)
+            self.fan_cell.slider.set_passive(False)
             return
         self.fan_auto.widget.set_sensitive(True)
+        self.fan_cell.widget.set_sensitive(True)
         parts = []
         if pct is not None:
             parts.append(f"{pct}%")
@@ -208,13 +210,17 @@ class SystemCategory:
         self.fan_auto.set_subtitle(("Kézi" if manual else "A CPU hőmérséklete szerint")
                                    + (f": {state}" if state else "") + cpu)
         self.fan_auto.set_active(not manual)
-        self.fan_cell.widget.set_sensitive(manual)
-        want = self.app.cfg.get("fan", "auto")
-        if GLib.get_monotonic_time() - self._fan_user_ts > 2_000_000:
-            if isinstance(want, int):
-                self.fan_cell.slider.set_value(want)
-            elif pct is not None:
-                self.fan_cell.slider.set_value(pct)
+        self.fan_cell.slider.show(sub="Kézi mód" if manual else "")
+        if manual:
+            self.fan_cell.slider.set_passive(False)
+            want = self.app.cfg.get("fan", "auto")
+            if not self._fan_user_ts or GLib.get_monotonic_time() - self._fan_user_ts > 2_000_000:
+                if isinstance(want, int):
+                    self.fan_cell.slider.set_value(want)
+                elif pct is not None:
+                    self.fan_cell.slider.set_value(pct)
+        else:
+            self.fan_cell.slider.set_passive(True, pct if pct is not None else 0, 0, 100)
 
     def _fan_auto(self, on):
         if on:

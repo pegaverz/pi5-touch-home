@@ -127,8 +127,26 @@ class _StubStack:
         return "settings"
 
 
+def restore_fan_auto(helper=None):
+    """Biztonságos módban a felület 75 °C-os őre nem fut: a ventilátor automatikusra vált."""
+    if os.environ.get("PTH_TEST") and helper is None:
+        return False
+    h = helper or ROOT_HELPER
+    if not os.path.exists(h):
+        return False
+    cmd = [h, "fan", "auto"] if helper is not None else ["sudo", "-n", h, "fan", "auto"]
+    try:
+        subprocess.run(  # noqa: S603  # fix root segéd parancslista
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        )
+        return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def main(argv=None):
     """Elindítja a biztonságos módú GTK4 ablakot."""
+    restore_fan_auto()
     # Itt mindig a biztosan működő, processzoros rajzoló kell. A render_gl.py hiánya vagy hibája
     # sem akadályozhatja a Biztonságos módot, ezért ez nem onnan jön.
     os.environ["GSK_RENDERER"] = "cairo"

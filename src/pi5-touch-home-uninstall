@@ -353,7 +353,6 @@ if [ -f /etc/systemd/journald.conf.d/zz-pi5-touch-home-persistent.conf ]; then
     systemctl restart systemd-journald.service >/dev/null 2>&1 || true
 fi
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
-rm -f /run/pi5-touch-home-fan-policy
 rm -f /run/pi5-touch-home-waydroid-input.sock /run/pi5-touch-home-waydroid-input.lock
 if [ -L /usr/lib/python3/dist-packages/pyclip.py ] &&
    [ "$(readlink /usr/lib/python3/dist-packages/pyclip.py 2>/dev/null || true)" = "$APP/waydroid_pyclip.py" ]; then
@@ -421,6 +420,10 @@ pkill -u "$U" -f "$APP/waydroid_input.py" 2>/dev/null || true
 pkill -u "$U" -x lisgd 2>/dev/null || true
 # Biztonsági háló: minden más, még $APP alól futó folyamat
 pkill -u "$U" -f "$APP/" 2>/dev/null || true
+# Ventilátor visszaállítása automatikus szabályozásra (a felület leállt, a 75 °C-os őr nem fut)
+if [ -x "$APP/pi5-touch-home-root" ]; then
+    "$APP/pi5-touch-home-root" fan auto >/dev/null 2>&1 || true
+fi
 # A korábbi verziók Szemkímélője: a monitor a melegebb színerősítést megjegyzi, ezért az eredetit vissza kell írni,
 # mielőtt a feljegyzett értékek a beállításokkal együtt törlődnek. Néma monitor nem akaszthatja el.
 if [ -f "$H/.config/pi5-touch-home/ddc-gains.json" ] && [ -f "$APP/display_brightness.py" ]; then
