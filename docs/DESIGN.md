@@ -182,6 +182,7 @@ elem a csempéhez és a laphoz képest ≥ 3:1. Régi, kézzel beírt szín a fo
 | Szakaszcím + sorlemez | `Page.section(cím)` | a visszaadott lemezbe kerülnek a sorok, 1 dp réssel; `set_section_visible(lemez, on)` a címmel együtt rejti |
 | Hosszú szöveg | `text(szöveg)`, `Page.note(szöveg)` | tördelt, balra igazított, legfeljebb 88 karakteres sor |
 | Ikon | `Icon(név)`, `icon_texture(név, szín, méret)` | `src/icons/<név>.svg`, a szín az SVG-be írva, pontos képpontméretű textúra (gyorsítótárral) |
+| Logó | `Logo(méret_dp)`, `logo_texture(vonal, pont, méret)` | a Pi5 Touch Home két színnel festhető logója (`design.logo_svg`), pontos képpontméretben éles |
 | Listasor | `Row(cím, alcím, value=…, on_tap=…)` | cím / alcím balra, érték jobbra; `on_tap`-pal az egész sor gomb |
 | Aloldal-sor | `nav_row(…)` | mint a sor, `›` jellel |
 | Kapcsoló | `SwitchRow(cím, alcím, active, on_toggle)` | az egész sor kapcsol, a `Gtk.Switch` csak kijelez (8 dp-s sín, 6 dp-s gomb) |
@@ -255,9 +256,7 @@ elem a csempéhez és a laphoz képest ≥ 3:1. Régi, kézzel beírt szín a fo
   `services`, `svc_*`, `perf`, `sys_cfg`, `about`, `dev`, `android_cfg`, `password`, `tile_edit`)
   a 2. lépcső B körében megszűntek. Kívülről `open_settings("kategória/aloldal")` nyit meg egy
   helyet (pl. az állapotsor TÁP gombja: `rendszer`, a VNC jelzés: `szolgaltatasok/vnc`).
-- Kilépés: az alsó dokk „← Vissza” gombja (Esc) – nyitott aloldalnál előbb a kategória gyökerére,
-  onnan az előző oldalra (a kezdőlapra, ha onnan jöttél). A dokk „Kezdőlap” gombja mindig a
-  kezdőlapra visz. A sáv tetején nincs külön vissza gomb.
+- Kilépés: a jobb felső sarokban egy fix, kerek, `44 dp`-s semleges bezáró gomb (`nav_close`, érintési helye ≥ `56 × 56 dp` a sarokig, egyetlen elem a `settings_frame.py` keretén; a fejléc elemei `60 dp`-vel balrább állnak, első indításnál és biztonságos módban nincs) aloldalról is egyből a Kezdőlapra visz (`nav.go_home`). Az alsó sáv „← Vissza” gombja (Esc) előbb a kategória gyökerére, onnan az előző oldalra lép; a „Kezdőlap” gomb mindig a Kezdőlapra visz. A sáv tetején nincs külön vissza gomb.
 - A Fejlesztői kategória csak fejlesztői módban látszik (Rendszer › Névjegy › Verzió 7 koppintás,
   mint eddig).
 
@@ -1264,3 +1263,9 @@ class Hello(Widget):
 - **Mérve (Pi 5, 720p / 1080p):** az óra képe (4 × 2) derült időben nappal 13 / 31, éjjel 16 / 39 ms, felhővel, esővel 17–19 / 37–45 ms, percenként egyszer, kb. 5 ms-os lépésekben; a teljes rácsot kitöltő 57–74 / 133–169 ms; húzás és lapozás 11 widgettel kb. 60 kép/mp, GPU nélkül egy widgettel 36–45.
 - **Késő képkockák (Pi 5, havazás, 720p / 1080p):** nyílás, záródás és félúton visszafordítás 0 / legfeljebb 1 ötvenből, lapozás 11 widgettel 0 / 0. Felhúzás, Kezdőlap gomb, Lerakás: mozgásonként 1–2 / 2–3, ugyanannyi, mint álló háttérrel. App mögött a processzor és a videokártya 0%. Egy hóréteg képe (915 × 357) kb. 4 ms a videokártyán.
 - **A mozgás ára (Pi 5, az indító egy magból, 720p / 1080p):** az órán az eső 15 kép/mp-cel 2,5 / 2,5%, 20-szal 2,7 / 3,8%, 30-cal 4,5 / 4,7%; a köd 10-zel 1,3 / 1,8%; a villám 0,5%. A kompozitor ehhez 0,2–0,5%-ot tesz. Ezért 20 kép/mp megy, a köd 10. A nyitott részletablakban az eső 15 kép/mp-cel 5,1 / 6,0%, a köd 3,4 / 3,1%. Derült és felhős időben 0–0,3%. A processzor hőfoka közben nem változott (55–59 °C), lapozás közben marad a 60 kép/mp.
+
+### 11. A logó szabályai
+
+- **Alak:** háztetős π betű, a két lába között egy pont (`viewBox="0 0 100 100"`, `stroke-width="13"`, lekerekített végek és sarkok; forrás: `design.LOGO_SVG`, önálló fájlok: `docs/logo/logo.svg` és `docs/logo/logo-dark.svg`). Az arányok, a vonalvastagság és a sarkok nem változhatnak.
+- **Színek:** világos háttéren vonal `#15181b`, pont `#2f49f5`; sötét háttéren vonal `#f2f4f5`, pont `#4b62f7`. A felületen belül a pont a választott kiemelőszín (`on`), kiemelőszínű csempén (pl. *Rendszer › Névjegy* `76 dp`-s csempe) a vonal és a pont is a csempe előtérszíne (`on_fg`).
+- **Térköz és stílus:** körülötte legalább a szélessége nyolcadának megfelelő üres hely maradjon; árnyék, keret és átmenet nincs. A felület egyetlen közös `ds.Logo` elemmel rajzolja, pontos képpontméretben.

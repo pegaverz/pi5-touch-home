@@ -333,6 +333,45 @@ class TestIcons(unittest.TestCase):
         with self.assertRaises(ValueError):
             design.icon_svg(src, 'red" onload="x', 24)
 
+    def test_logo_svgs_and_helper(self):
+        import xml.etree.ElementTree as ET
+        root_dir = os.path.dirname(SRC)
+        light_p = os.path.join(root_dir, "docs", "logo", "logo.svg")
+        dark_p = os.path.join(root_dir, "docs", "logo", "logo-dark.svg")
+        with open(light_p, encoding="utf-8") as f:
+            light_src = f.read()
+        with open(dark_p, encoding="utf-8") as f:
+            dark_src = f.read()
+        self.assertEqual(light_src, design.logo_svg("#15181b", "#2f49f5"))
+        self.assertEqual(dark_src, design.logo_svg("#f2f4f5", "#4b62f7"))
+        for src in (light_src, dark_src):
+            el = ET.fromstring(src)
+            self.assertEqual(el.get("viewBox"), "0 0 100 100")
+        sized = design.logo_svg("#f2f4f5", "#c0405a", 52)
+        self.assertIn('width="52" height="52"', sized)
+        self.assertIn('stroke="#f2f4f5"', sized)
+        self.assertIn('fill="#c0405a"', sized)
+        with self.assertRaises(ValueError):
+            design.logo_svg("bad", "#ffffff", 52)
+        with self.assertRaises(ValueError):
+            design.logo_svg("#ffffff", 'red" x="1', 52)
+
+    def test_settings_close_button_and_about_css(self):
+        css = design.build_css(2 / 3)
+        for token in (
+            ".ds .ds-settings-sheet .ds-page-head",
+            ".ds .ds-settings-close",
+            ".ds .ds-settings-close-dot",
+            ".ds .ds-about-hero",
+            ".ds .ds-about-badge",
+            ".ds .ds-about-name",
+            ".ds.ds-light .ds-settings-close-dot",
+            ".ds.ds-dark .ds-settings-close-dot",
+            ".ds.ds-light .ds-about-badge",
+            ".ds.ds-dark .ds-about-badge",
+        ):
+            self.assertIn(token, css)
+
 
 class TestScale(unittest.TestCase):
     def test_dp_is_physical_size_at_720p(self):

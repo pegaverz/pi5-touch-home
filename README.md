@@ -1,13 +1,23 @@
-# Pi5 Touch Home
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/logo/logo.svg">
+    <img src="docs/logo/logo.svg" alt="Pi5 Touch Home" width="120" height="120">
+  </picture>
+</p>
 
-Érintőkijelzőre tervezett, tablet-szerű kezdőlap és felület **Raspberry Pi 5** számítógépre (**Raspberry Pi OS Lite 64-bit / Debian 13 trixie** + Wayland / `labwc` + GTK4).
+<h1 align="center">Pi5 Touch Home</h1>
+
+<p align="center">
+  Érintőkijelzőre tervezett, tablet-szerű kezdőlap és felület <strong>Raspberry Pi 5</strong> számítógépre (<strong>Raspberry Pi OS Lite 64-bit / Debian 13 trixie</strong> + Wayland / <code>labwc</code> + GTK4).
+</p>
 
 ![Kezdőlap](docs/screenshots/kezdolap.png)
 ![Beállítások – Megjelenés](docs/screenshots/beallitasok.png)
 
 ## Fő funkciók
 
-- **Tablet-elrendezésű kezdőlap és finom animációk:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), ujjal rendezhető widgetek (elsőként az óra, a valódi napállást mutató tájjal), testreszabható alkalmazásdokk (`1–12` csempe; friss telepítésen az *Otthon*, az Android *YouTube* és a *Böngésző* alapcsempékkel, ahol a hiányzó Android/app esetén a csempe halványul és koppintásra rövid értesítést ad), felfelé húzással megnyíló kereshető *Összes app* oldal és kikapcsolható 60 FPS-es animációk (*Beállítások › Megjelenés › Animációk*).
+- **Tablet-elrendezésű kezdőlap és finom animációk:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), ujjal rendezhető widgetek (elsőként az óra, a valódi napállást mutató tájjal), testreszabható alkalmazásdokk (`1–12` csempe; friss telepítésen az *Otthon*, az Android *YouTube* és a *Böngésző* alapcsempékkel, ahol a hiányzó Android/app esetén a csempe halványul és koppintásra rövid értesítést ad), felfelé húzással megnyíló kereshető *Összes app* panel és kikapcsolható 60 FPS-es animációk (*Beállítások › Megjelenés › Animációk*).
 - **Képkeret:** tétlenség után a `~/Könyvtár/Képek/Képkeret` mappa fotói (almappákkal) teljes képernyőn, órával és időjárással; érintésre eltűnik. Üres mappánál a beépített háttérképek mennek. Beállítás: *Beállítások › Megjelenés › Képkeret*.
 - **Négy méret:** Kicsi, Normál, Nagy és Extra nagy (*Beállítások › Kijelző*); a Kezdőlap, a böngésző, a Linux-appok és az Android szövege együtt változik.
 - **Képernyőkép gomb:** a Gyorsbeállításokból egy koppintás, a kép a `~/Könyvtár/Képek/Képernyőkép` mappába kerül.
@@ -16,7 +26,7 @@
 - **Saját alsó sáv:** Vissza, Kezdőlap, Appváltó, Összes app, billentyűzet és Otthon gomb, a jobb szélén az idő és a kapcsolatok. Az Összes app panelje bármelyik app fölött kinyílik, keresővel és szűrővel. Két elrendezés, és ha szeretnéd, a kitűzött appok is a sávon vannak a Kezdőlap helyett: *Megjelenés › Navigációs sáv*.
 - **Szélmozdulatok:** alulról felhúzva Kezdőlap, balról vagy jobbról behúzva Vissza, felülről lehúzva kilépés a teljes képernyőből.
 - **Koppintás-alapú magyar képernyő-billentyűzet (`squeekboard`):** csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, a kijelző kb. egyharmadát foglalja el. Bezárja a Vissza gomb, a billentyűzet lefelé nyila és az alsó sáv billentyűzet-gombja (nyitva X). Két kiosztás közül választhatsz: Széles vagy Középső (*Megjelenés › Billentyűzet*, vagy a billentyűzet-gomb hosszú nyomása).
-- **Gyorsbeállítások és takarítási zár:** alulról nyíló hangerő- és (támogatott kijelzőn) fényerő-csúszka, WiFi/Bluetooth/Némítás/Képernyőkép/Képkeret gyorsgombok, médialejátszó (*Most szól*) és 30 másodperces képernyő-takarítási zár.
+- **Gyorsbeállítások és takarítási zár:** alulról nyíló panel felül médialejátszóval (*Most szól*), WiFi, Bluetooth, Időzítő (tekerhető dobokkal), Képernyőkép, Képkeret és 30 másodperces takarítási zár csempékkel, alatta hangerő- és (támogatott kijelzőn) fényerő-csúszkával, némítás- és sötétmód-gombbal, belső WiFi-, Bluetooth-, Időzítő-, Hang- és Megjelenés-lapokkal, valamint kikapcsoló menüvel és Beállítások gombbal.
 - **Fix Android-kijelző és több párhuzamos app (Waydroid):** az Android rögzített kijelzőmérettel fut a `44 dp`-s fejléc és az alsó sáv között; ha az app teljes képernyőre vált (pl. videónál), a rendszer követi, és a sávok simán kicsúsznak. Több párhuzamosan futó Android-app háttérben tartással, követhető letöltéssel és elakadás-figyeléssel, külön megerősített törléssel a *Beállítások › Android* oldalon, automatikus hálózat-ellenőrzéssel, biztonságos `~/Könyvtár` megosztással és alvó fagyasztással.
 - **Szolgáltatások és diagnosztika:** hálózati hangbemondás (`:8124`), SMB fájlmegosztás (`Könyvtár` – a **Beállítások › Szolgáltatások** oldalon kapcsolható be), önjavító VNC csak SSH-alagúton, SSH-kulcskezelés, beépített stabil/dev frissítő visszaállítással, biztonsági mód, valamint *Hibanapló mentése* a *Beállítások › Rendszer* menüben (`pi5-touch-home-events`).
 
@@ -111,7 +121,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 5. táptípus és hálózati hangszóró-szolgáltatás beállítása.
 
 ### 7. Android (Waydroid) beállítása
-- Az Android letöltése, haladásának követése, indítása, leállítása, beállításai és törlése a **Beállítások › Android** oldalon érhetők el (megszakítással és újrapróbálással; törléskor a `~/Könyvtár`, a Chromium, a Linux-appok, a beállítások és a csempék megmaradnak). A jobb felső sarokban nyíló **Kikapcsolás menü** Android gombja szintén indítja/leállítja.
+- Az Android letöltése, haladásának követése, indítása, leállítása, beállításai és törlése a **Beállítások › Android** oldalon érhetők el (megszakítással és újrapróbálással; törléskor a `~/Könyvtár`, a Chromium, a Linux-appok, a beállítások és a csempék megmaradnak). A **Gyorsbeállítások** kikapcsoló menüjének Android gombja szintén indítja/leállítja.
 - Ha újraindítás után az Android még nincs befejezve, indítsd el egyszer a **Beállítások › Android** oldalról – az automatikus hangolás, a magyar nyelv és a `~/Könyvtár` megosztás magától beáll.
 - **Google Play tanúsítás (ha a Play Áruház „nem tanúsított eszköz” üzenetet ad):**
   1. Kérdezd le az Android GSF azonosítóját a Pi-n (elindított Waydroidnál):

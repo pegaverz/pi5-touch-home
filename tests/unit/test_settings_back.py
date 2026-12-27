@@ -435,6 +435,62 @@ class SettingsBack(unittest.TestCase):
         self.f.on_show()
         self.assertEqual(self.row(self.ha_pages().here_row)[0], "Béta")
 
+    def test_settings_close_button_goes_home_and_guards_double_tap_and_modal(self):
+        calls = []
+        page = ["settings"]
+        self.app.stack = types.SimpleNamespace(get_visible_child_name=lambda: page[0])
+        self.app.home_page = _fake_gtk.Widget()
+
+        def go_home(reason="home_btn"):
+            calls.append(reason)
+            page[0] = "home"
+
+        self.app.nav = types.SimpleNamespace(
+            go_home=go_home,
+            state=types.SimpleNamespace(set_settings_path=lambda *_a: None),
+        )
+        # Aloldalról is egyből Kezdőlapra visz
+        self.goto("kijelzo", "felbontas")
+        self.assertIn("ds-settings-sheet", self.f.sheet.get_css_classes())
+        self.f.close_btn.emit("clicked")
+        self.assertEqual(calls, ["settings_close"])
+        self.assertEqual(page[0], "home")
+        # Dupla koppintás nem hívja meg újra
+        self.f.close_btn.emit("clicked")
+        self.assertEqual(calls, ["settings_close"])
+        # Ha mégis settingsen állna, 0,45 mp-en belül a dupla koppintás nem hat
+        page[0] = "settings"
+        self.f.close_btn.emit("clicked")
+        self.assertEqual(calls, ["settings_close"])
+        # Nyitott modal fölött nem működik
+        self.f._close_ts = 0.0
+        modal = self.mods["ds"].Modal()
+        modal.open()
+        try:
+            self.f.close_btn.emit("clicked")
+            self.assertEqual(calls, ["settings_close"])
+        finally:
+            modal.close(immediate=True)
+        # Modal bezárása után főlapról is bezár
+        self.goto("kijelzo")
+        self.f.close_btn.emit("clicked")
+        self.assertEqual(calls, ["settings_close", "settings_close"])
+
+    def test_about_logo_follows_theme_and_accent(self):
+        design = self.mods["ds"].design
+        self.addCleanup(design.use_accent, {})
+        sysc = self.impl("rendszer")
+        self.f.set_theme("dark")
+        design.use_accent({"display": {"accent": "mono"}})
+        self.f.set_theme("dark")
+        self.assertEqual((sysc.about_logo.stroke, sysc.about_logo.dot), ("#111416", "#111416"))
+        design.use_accent({"display": {"accent": "cobalt"}})
+        self.f.set_theme("dark")
+        self.assertEqual((sysc.about_logo.stroke, sysc.about_logo.dot), ("#ffffff", "#ffffff"))
+        self.assertEqual(self.f.close_icon.color, design.palette("dark")["fg"])
+        self.f.set_theme("light")
+        self.assertEqual(self.f.close_icon.color, design.palette("light")["fg"])
+
 
 if __name__ == "__main__":
     unittest.main()

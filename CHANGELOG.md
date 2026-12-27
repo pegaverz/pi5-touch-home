@@ -49,6 +49,8 @@
 - **Új csúszka:** egyetlen nagy tömb, bárhol megfogod és húzod, vagy odakoppintasz, ahová szeretnéd. Az ikonjára koppintva a hang elnémul, majd visszajön. Ugyanez a csúszka van a hangerő-panelen és a Beállításokban is.
 
 ### Beállítások
+- **Bezáró X gomb a Beállítások jobb felső sarkában:** kerek, 44 dp-s semleges gomb nagy érintési hellyel a sarokig; aloldalról is egyből a Kezdőlapra visz, a nyitott billentyűzetet bezárja, lapváltáskor nem mozdul, dupla koppintásra sem indít el semmit a Kezdőlapon.
+- **Saját logó a Névjegyben, az első indításnál és a GitHub-oldalon:** háztetős π betű ponttal, minden méretben élesen; a Névjegy tetején kiemelőszínű csempén, az első indítás bal sávjában a választott kiemelőszínnel, téma- és színváltáskor azonnal frissülve.
 - **Frissítés után magától az új változat fut:** akkor is, ha a frissítést nem a *Frissítés* oldalról indították. Ha épp egy app van elöl, megvárja, amíg újra a Kezdőlap látszik.
 - **A billentyűzet nem ugrik elő színváltáskor:** sem a kiemelés, sem más megjelenési beállítás, sem frissítés nem nyitja ki magától, és a nyitottat sem csukja be. Csak a szövegmezőre koppintás és a billentyűzet gombja nyitja.
 - **Kevesebb memória hosszú használat után:** az Otthon ablak, a részletablakok és az óra ablaka minden nyitáskor, a gyorspanel és a Beállítások minden lapváltáskor bent hagyott egy keveset, ez megszűnt. A Beállítások lapjai is egymás mellett csúsznak.

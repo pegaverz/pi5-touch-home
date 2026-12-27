@@ -102,7 +102,9 @@ class FirstRunWizard:
         rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-rail"],
                        width_request=ds.dp(S["rail"]))
         rail.set_hexpand(False)
-        head = Gtk.Box(css_classes=["ds-rail-head"])
+        head = Gtk.Box(spacing=ds.dp(12), css_classes=["ds-rail-head"])
+        self.logo = ds.Logo(32)
+        head.append(self.logo.widget)
         head.append(ds.label("Első indítás", ("ds-rail-title",), valign=Gtk.Align.CENTER,
                              ellipsize=False))
         rail.append(head)
@@ -136,12 +138,18 @@ class FirstRunWizard:
 
     def set_theme(self, theme):
         """A launcher _recolor-ja hívja (ugyanaz a téma, mint a Beállításoké)."""
-        if theme == self.theme:
+        if theme != self.theme:
+            if self.theme:
+                self.page.remove_css_class(f"ds-{self.theme}")
+            self.theme = theme
+            self.page.add_css_class(f"ds-{theme}")
+        self.paint_logo()
+
+    def paint_logo(self):
+        if self.theme is None or getattr(self, "logo", None) is None:
             return
-        if self.theme:
-            self.page.remove_css_class(f"ds-{self.theme}")
-        self.theme = theme
-        self.page.add_css_class(f"ds-{theme}")
+        pal = design.palette(self.theme)
+        self.logo.set_colors(pal["fg"], pal["on"])
 
     def _build_rail_items(self):
         ds.clear_box(self.rail_list)

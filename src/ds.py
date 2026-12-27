@@ -258,6 +258,40 @@ class Icon:
             self.widget.clear()
 
 
+@functools.lru_cache(maxsize=64)
+def logo_texture(stroke, dot, size):
+    """A Pi5 Touch Home logója két színnel, pontosan size×size képpontos textúraként."""
+    try:
+        data = design.logo_svg(stroke, dot, size).encode()
+        return Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+    except (GLib.Error, ValueError):
+        return None
+
+
+class Logo:
+    """A Pi5 Touch Home közös, két színnel (vonal, pont) festhető logója, minden méretben éles."""
+
+    def __init__(self, size_dp, stroke=None, dot=None):
+        self.px = dp(size_dp)
+        self.stroke = None
+        self.dot = None
+        self.widget = Gtk.Image(pixel_size=self.px, css_classes=["ds-logo"], can_target=False,
+                                halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.widget.set_size_request(self.px, self.px)
+        if stroke is not None and dot is not None:
+            self.set_colors(stroke, dot)
+
+    def set_colors(self, stroke, dot):
+        if stroke == self.stroke and dot == self.dot:
+            return
+        self.stroke, self.dot = stroke, dot
+        tex = logo_texture(stroke, dot, self.px)
+        if tex is not None:
+            self.widget.set_from_paintable(tex)
+        else:
+            self.widget.clear()
+
+
 # ------------------------------------------------------------------ oldalváz
 class Page:
     """Egy jobb oldali lap: fejléc (cím, jobbra az állapotsor, opcionálisan
@@ -268,7 +302,8 @@ class Page:
         S = design.SIZE
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-page"],
                               hexpand=True, vexpand=True)
-        head = Gtk.Box(spacing=dp(12), margin_start=dp(S["sheet_pad_x"]),
+        head = Gtk.Box(spacing=dp(12), css_classes=["ds-page-head"],
+                       margin_start=dp(S["sheet_pad_x"]),
                        margin_end=dp(S["sheet_pad_x"]), margin_top=dp(S["sheet_pad_top"]),
                        margin_bottom=dp(10), valign=Gtk.Align.CENTER)
         self.title = label(title, ("ds-title",), hexpand=False, ellipsize=False)

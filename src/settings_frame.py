@@ -29,7 +29,8 @@ import time
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 import android_ui  # noqa: E402
 import design  # noqa: E402
@@ -121,9 +122,13 @@ class SettingsFrame:
         self.clean_return = "settings"
         self.widget = Gtk.Box(css_classes=["ds"], hexpand=True, vexpand=True)
         self.widget.append(self._build_rail())
-        self.sheet = Gtk.Stack(css_classes=["ds-sheet"], hexpand=True, vexpand=True,
-                               hhomogeneous=True, vhomogeneous=True)
-        self.widget.append(self.sheet)
+        self.sheet = Gtk.Stack(css_classes=["ds-sheet", "ds-settings-sheet"], hexpand=True,
+                               vexpand=True, hhomogeneous=True, vhomogeneous=True)
+        self.sheet_overlay = Gtk.Overlay(hexpand=True, vexpand=True)
+        self.sheet_overlay.set_child(self.sheet)
+        self.close_btn, self.close_icon = self._build_close_btn()
+        self.sheet_overlay.add_overlay(self.close_btn)
+        self.widget.append(self.sheet_overlay)
         for key, _title in CATEGORIES:
             impl = None
             if key == "kijelzo":
@@ -154,6 +159,8 @@ class SettingsFrame:
         self.sheet.add_named(impl.nav.stack, key)
         impl.nav.duration = design.MOTION["subpage"] if self._anim_on else 0
         c["impl"], c["nav"] = impl, impl.nav
+        if self.theme is not None and hasattr(impl, "paint_icons"):
+            impl.paint_icons(self.theme)
 
     def _prebuild_next(self):
         """Induláskor tétlen időben egyenként felépíti a még lusta kategóriákat, hogy az
@@ -171,6 +178,64 @@ class SettingsFrame:
             res = work()
             GLib.idle_add(lambda: (done(res), False)[1])
         threading.Thread(target=run, daemon=True).start()
+
+    # ------------------------------------------------------------------ bezáró gomb
+    def _build_close_btn(self):
+        btn = Gtk.Button(css_classes=["ds-settings-close"],
+                         halign=Gtk.Align.END, valign=Gtk.Align.START)
+        btn.set_can_focus(False)
+        btn.update_property([Gtk.AccessibleProperty.LABEL], ["Bezárás"])
+        dot = Gtk.Box(css_classes=["ds-settings-close-dot"],
+                      width_request=ds.dp(44), height_request=ds.dp(44),
+                      halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                      can_target=False)
+        icon = ds.Icon("nav_close", size_dp=22)
+        ds.center_in_frame(dot, icon.widget)
+        btn.set_child(dot)
+        btn.connect("clicked", lambda *_: self._close_to_home())
+        return btn, icon
+
+    def _close_to_home(self):
+        if ds.any_modal_open():
+            return
+        stack = getattr(self.app, "stack", None)
+        if stack is not None and stack.get_visible_child_name() != "settings":
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_close_ts", 0.0) < 0.45:
+            return
+        self._close_ts = now
+        self._arm_home_tap_guard()
+        if getattr(self.app, "nav", None) is not None:
+            self.app.nav.go_home(reason="settings_close")
+        else:
+            self.app.show("home", push=False)
+
+    def _arm_home_tap_guard(self):
+        """Dupla koppintás az X gombon ne indítson el semmit az alatta megjelenő Kezdőlapon."""
+        home = getattr(self.app, "home_page", None)
+        if home is None:
+            return
+        if not getattr(self, "_home_guard_ctl", None):
+            ctl = Gtk.EventControllerLegacy()
+            ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            ctl.connect("event", self._on_home_guard_event)
+            home.add_controller(ctl)
+            self._home_guard_ctl = ctl
+        self._home_guard_until = time.monotonic() + 0.45
+
+    def _on_home_guard_event(self, ctl, event=None):
+        if time.monotonic() >= getattr(self, "_home_guard_until", 0.0):
+            return False
+        ev = event if event is not None else ctl.get_current_event()
+        if ev is None:
+            return False
+        if ev.get_event_type() in (
+            Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE,
+            Gdk.EventType.TOUCH_BEGIN, Gdk.EventType.TOUCH_UPDATE, Gdk.EventType.TOUCH_END,
+        ):
+            return True
+        return False
 
     # ------------------------------------------------------------------ sáv
     def _build_rail(self):
@@ -358,8 +423,8 @@ class SettingsFrame:
             self.repaint_page()          # a lapok saját színű ikonjai is váltsanak; a többi lap megnyitáskor frissül
 
     def paint_icons(self):
-        """A sáv ikonjainak színe a témához és a kiválasztáshoz
-        (a textúrák gyorsítótárból jönnek, váltáskor csak a kép cserélődik)."""
+        """A sáv ikonjainak, a bezáró gombnak és a lapok saját színű elemeinek színe a témához
+        és a kiválasztáshoz (a textúrák gyorsítótárból jönnek, váltáskor csak a kép cserélődik)."""
         if self.theme is None:
             return
         base, sel = design.icon_colors(self.theme)
@@ -367,6 +432,11 @@ class SettingsFrame:
             icon = c.get("icon")
             if icon is not None:
                 icon.set_color(sel if k == self.current else base)
+            impl = c.get("impl")
+            if impl is not None and hasattr(impl, "paint_icons"):
+                impl.paint_icons(self.theme)
+        if getattr(self, "close_icon", None) is not None:
+            self.close_icon.set_color(design.palette(self.theme)["fg"])
 
     # ------------------------------------------------------------------ frissítés
     def on_show(self):

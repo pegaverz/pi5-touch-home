@@ -25,6 +25,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
+import design  # noqa: E402
 import ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -450,6 +451,26 @@ class SystemCategory:
     def _build_about(self):
         page = ds.Page("Névjegy")
         self.about_page = page
+
+        hero = Gtk.Box(spacing=ds.dp(18), css_classes=["ds-about-hero"],
+                       valign=Gtk.Align.CENTER)
+        tile_px = ds.dp(76)
+        badge = Gtk.Box(css_classes=["ds-about-badge"],
+                        width_request=tile_px, height_request=tile_px,
+                        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                        hexpand=False, vexpand=False)
+        self.about_logo = ds.Logo(52)
+        ds.center_in_frame(badge, self.about_logo.widget)
+        hero.append(badge)
+        meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(3),
+                       valign=Gtk.Align.CENTER, hexpand=True)
+        meta.append(ds.label("Pi5 Touch Home", ("ds-about-name",), ellipsize=False))
+        self.about_ver_lbl = ds.label(self.m.version_text(), ("ds-row-sub",))
+        meta.append(self.about_ver_lbl)
+        hero.append(meta)
+        page.content.append(hero)
+        self.paint_icons(getattr(self.f, "theme", None) or "light")
+
         plate = page.section()
         self.ver_row = ds.Row("Verzió", "…", value="…", on_tap=self._ver_tap)
         plate.append(self.ver_row.widget)
@@ -511,6 +532,11 @@ class SystemCategory:
             self.m.run_async(["hostname", "-I"], done, 5)
         return self._ip
 
+    def paint_icons(self, theme):
+        if getattr(self, "about_logo", None) is not None and theme:
+            fg = design.palette(theme)["on_fg"]
+            self.about_logo.set_colors(fg, fg)
+
     def about_refresh(self, slow=True):
         m, a = self.m, self.app
         if slow:
@@ -520,7 +546,9 @@ class SystemCategory:
         ip = self.ip_text()
         temp = m.read_int("/sys/class/thermal/thermal_zone0/temp")
         now_mhz, set_mhz = getattr(a, "clock_info", (None, None))
-        self.ver_row.set_value(m.version_text())
+        ver = m.version_text()
+        self.about_ver_lbl.set_label(ver)
+        self.ver_row.set_value(ver)
         self.ver_row.set_subtitle("Rendszerállapot: " + (a.check_summary or "ellenőrzés…"))
         self.ab["ip"].set_value("…" if ip is None else (ip or "nincs hálózat"))
         self.ab["cpu"].set_value(m.cpu_clock_text(now_mhz, set_mhz).replace(" · ", ", "))

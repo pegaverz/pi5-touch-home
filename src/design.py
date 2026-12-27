@@ -537,6 +537,12 @@ STATIC = """
 
 .ds .ds-title { font-size: 34px; font-weight: 700; font-stretch: condensed; }
 .ds .ds-status { font-size: 16px; }
+.ds .ds-settings-sheet .ds-page-head { min-height: 44px; padding-right: 60px; }
+.ds .ds-settings-close { padding: 18px 36px 10px 12px; border-radius: 0; }
+.ds .ds-settings-close-dot { min-width: 44px; min-height: 44px; border-radius: 999px; }
+.ds .ds-about-hero { margin-top: 4px; margin-bottom: 18px; }
+.ds .ds-about-badge { border-radius: 20px; }
+.ds .ds-about-name { font-size: 24px; font-weight: 700; font-stretch: condensed; }
 .ds .ds-section { font-size: 16px; font-weight: 600; margin-top: 36px; margin-bottom: 10px;
                   margin-left: 4px; }
 .ds .ds-section.is-first { margin-top: 6px; }
@@ -942,6 +948,11 @@ COLORS = """
 {T} .ds-rail-item.is-open:active {{ background: {on_press}; }}
 {T} .ds-rail-item.is-open .ds-rail-sum {{ color: {on_dim}; }}
 {T} .ds-sheet, {T} .ds-page {{ background: {sheet}; }}
+{T} .ds-settings-close, {T} .ds-settings-close:hover, {T} .ds-settings-close:focus,
+{T} .ds-settings-close:active {{ background: transparent; }}
+{T} .ds-settings-close-dot {{ background: {plate}; }}
+{T} .ds-settings-close:active .ds-settings-close-dot {{ background: {plate_press}; }}
+{T} .ds-about-badge {{ background: {on}; }}
 {T} .ds-dim, {T} .ds-row-sub, {T} .ds-status, {T} .ds-note, {T} .ds-section,
 {T} .ds-chev {{ color: {dim}; }}
 {T} .ds-plate, {T} .ds-plate-scroll {{ background: {sheet}; }}
@@ -1144,7 +1155,29 @@ window.alarm {T}.ds-home .ds-home-tact.is-danger label {{ color: {coil}; }}
 """
 
 
-# ---------------------------------------------------------------- ikonok
+# ---------------------------------------------------------------- logó és ikonok
+LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">\n'
+    '  <path d="M12 48 L50 17 L88 48 M32 33 V83 M68 33 V70 Q68 83 81 83"'
+    ' fill="none" stroke="{stroke}" stroke-width="13"'
+    ' stroke-linecap="round" stroke-linejoin="round"/>\n'
+    '  <circle cx="50" cy="60" r="8" fill="{dot}"/>\n'
+    '</svg>\n'
+)
+
+
+def logo_svg(stroke, dot, size=None):
+    """A Pi5 Touch Home logójának SVG-je adott vonal- és pontszínnel; `size`: pontos képpontméret."""
+    for color in (stroke, dot):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color or ""):
+            raise ValueError(f"érvénytelen szín: {color!r}")
+    out = LOGO_SVG.format(stroke=stroke, dot=dot)
+    if size is not None:
+        px = max(1, int(size))
+        out = out.replace("<svg ", f'<svg width="{px}" height="{px}" ', 1)
+    return out
+
+
 def icon_svg(src, color, size):
     """Egy src/icons/*.svg szövege adott színnel és pontos képpontmérettel (a 24-es
     viewBox megmarad, csak a kimeneti méret és a currentColor cserélődik)."""
@@ -1180,6 +1213,7 @@ window.ds.ds-hp-win:not(.no-anim) .ds-hp-tile,
 window:not(.no-anim) .ds .ds-qs-mbtn,
 window:not(.no-anim) .ds .ds-choice-opt,
 window:not(.no-anim) .ds .ds-switcher-close,
+window:not(.no-anim) .ds .ds-settings-close .ds-settings-close-dot,
 window:not(.no-anim) .ds .ds-wp-card,
 window:not(.no-anim) .ds .ds-apps-filter-btn,
 window:not(.no-anim) .ds .ds-dock-btn,
@@ -1205,6 +1239,7 @@ window.ds.ds-hp-win:not(.no-anim) .ds-hp-tile:active,
 window:not(.no-anim) .ds .ds-qs-mbtn:active,
 window:not(.no-anim) .ds .ds-choice-opt:active,
 window:not(.no-anim) .ds .ds-switcher-close:active,
+window:not(.no-anim) .ds .ds-settings-close:active .ds-settings-close-dot,
 window:not(.no-anim) .ds .ds-wp-card:active,
 window:not(.no-anim) .ds .ds-apps-filter-btn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-btn:active,
