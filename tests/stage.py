@@ -143,8 +143,21 @@ class Stage:
         return subprocess.run(cmd, env=self.env, check=check, capture_output=True, text=True, timeout=20).stdout
 
     def start_bar(self):
-        bar = os.path.join(self.cfg, "waybar")
-        self.spawn("waybar", ["waybar", "-c", f"{bar}/config.jsonc", "-s", f"{bar}/style.css"])
+        """A sáv a valódi felügyelőjével; a futó sáv azonosítója: `bar_pid()`."""
+        self.spawn("bar", ["bash", os.path.join(self.src, "bar-run.sh")])
+        if not wait_for(self.bar_pid, 15):
+            raise RuntimeError("az alsó sáv nem indult el:\n" + self.log("bar"))
+
+    def bar_pid(self):
+        """A saját sáv, vagy a tartalék alatt a waybar folyamata; 0, ha egyik sem fut."""
+        try:
+            with open(os.path.join(self.run, "pi5-touch-home/bar.pid"), encoding="ascii") as f:
+                pid = int(f.read())
+            os.kill(pid, 0)
+            return pid
+        except (OSError, ValueError):
+            got = subprocess.run(["pgrep", "-x", "waybar"], capture_output=True, text=True, check=False).stdout.split()
+            return int(got[0]) if got else 0
 
     def start_launcher(self):
         self.ctl = os.path.join(self.run, "launcher.sock")

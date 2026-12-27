@@ -29,19 +29,12 @@ class BarTapTest(unittest.TestCase):
             for x in xs:
                 self.assertIsNone(design.bar_button_at(x, 1280, 2 / 3, align), (align, x))
 
-    def test_visible_app_close_button_counts(self):
-        self.assertEqual(design.bar_button_at(1077, 1280, 2 / 3, "left", bar_close=True), "custom/close")
-        self.assertEqual(design.bar_button_at(203, 1280, 2 / 3, "right", bar_close=True), "custom/close")
-
-
     def test_gaps_are_exactly_the_empty_places(self):
         for align, count in (("left", 1), ("center", 2), ("right", 1)):
-            for has_x in (False, True):
-                gaps = design.bar_gaps(1280, 2 / 3, align, has_x)
-                self.assertEqual(len(gaps), count)
-                for x in range(1280):
-                    self.assertEqual(any(a <= x < b for a, b in gaps),
-                                     design.bar_button_at(x, 1280, 2 / 3, align, has_x) is None, (align, has_x, x))
+            gaps = design.bar_gaps(1280, 2 / 3, align)
+            self.assertEqual(len(gaps), count)
+            for x in range(1280):
+                self.assertEqual(any(a <= x < b for a, b in gaps), design.bar_button_at(x, 1280, 2 / 3, align) is None, (align, x))
 
 
 class PanelClosesKeyboardTest(unittest.TestCase):

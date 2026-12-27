@@ -527,7 +527,7 @@ class FullscreenTransition:
         if hasattr(self.app, "settings_dict"):
             disp = self.app.settings_dict().get("display") or {}
             self.animations = bool(disp.get("animations", True))
-            align = str(disp.get("nav_align") or "left") + ("+x" if disp.get("bar_close") is True else "")
+            align = str(disp.get("bar_layout") or "right")
         if pth_design is not None:
             pal = pth_design.palette(theme)
             self._bar_hex = pal["bar"]
@@ -657,6 +657,13 @@ class FullscreenTransition:
             self.state = "preparing"
             self._capture_strips(cur_gen, key)
         return cur_gen
+
+    def set_dock(self, width, height, stride, data):
+        """A takart alsó sáv friss képe a sávtól (bar.py): visszacsúszáskor a mostani idő látszik rajta."""
+        key = self._refresh_metrics()
+        if key != self._cache_key:              # a fejléc képe még a régi színekkel készült
+            self._cache_key, self._cached_hdr_tex = key, None
+        self._cached_dock_tex = Gdk.MemoryTexture.new(width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), stride)
 
     def _use_cached_strips(self, key, same_app):
         same_style = (self._cache_key == key)

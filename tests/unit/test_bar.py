@@ -1,0 +1,244 @@
+"""Az alsó sáv (56): a gombok helye, a régi beállítás átvétele, a hálózat ikonja, a felügyelő és a kapcsolat."""
+import _helpers  # noqa: F401
+
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import bar_layout
+import bar_link
+import bar_status
+import bar_touch
+import design
+import settings
+
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../src")
+SIZES = [(w, h, s) for w, h in ((1280, 720), (1920, 1080)) for s in (0.9, 1.0, 1.2)]
+
+
+def every():
+    """Minden elrendezés minden méretben, Otthon gombbal és nélküle, kevés és sok állapotikonnal."""
+    for w, h, s in SIZES:
+        f = h / 720 * s
+        for mode in ("right", "left"):
+            for ha in (False, True):
+                for icons, dot in ((0, 0), (1, 0), (3, 1)):
+                    yield f, w, bar_layout.compute(w, design.dp(56, f / 1.5), f, mode, ha, bar_layout.status_width(f, icons, dot))
+
+
+class Layout(unittest.TestCase):
+    def test_order(self):
+        for mode, order in (("right", ["ha", "apps", "nav", "kb", "status"]), ("left", ["nav", "apps", "kb", "ha", "status"])):
+            for ha in (True, False):
+                lay = bar_layout.compute(1280, 56, 1.0, mode, ha)
+                got = sorted(lay.bubbles, key=lambda n: lay.bubbles[n][0])
+                self.assertEqual(got, [n for n in order if ha or n != "ha"])
+                names = [n for n, _a, _b in lay.zones]
+                i = names.index("back")
+                self.assertEqual(names[i:i + 3], ["back", "home", "switcher"])
+
+    def test_nothing_touches_and_every_button_is_big_enough(self):
+        for f, w, lay in every():
+            boxes = sorted(lay.bubbles.values())
+            for (x, _y, bw, _h), (nx, *_rest) in zip(boxes, boxes[1:], strict=False):
+                self.assertGreaterEqual(nx - x - bw, int(8 * f), (f, lay))
+            self.assertGreaterEqual(boxes[0][0], int(12 * f))
+            self.assertLessEqual(boxes[-1][0] + boxes[-1][2], w - int(12 * f))
+            for name, a, b in lay.zones:
+                self.assertGreaterEqual(b - a, int(56 * f), (name, f))
+
+    def test_middle_is_centred_when_it_fits(self):
+        for f, w, lay in every():
+            x, _y, bw, _h = lay.bubbles["apps"]
+            if abs(x + bw / 2 - w / 2) > 1:
+                self.assertAlmostEqual(f * 1280 / w, 1.2, msg="csak a legnagyobb méreten csúszhat félre")
+
+    def test_ha_does_not_move_the_others_in_the_default_layout(self):
+        a, b = (bar_layout.compute(1280, 56, 1.0, "right", ha).bubbles for ha in (False, True))
+        self.assertEqual({k: v for k, v in b.items() if k != "ha"}, a)
+
+    def test_every_pixel_belongs_to_one_place(self):
+        for _f, w, lay in every():
+            gaps = bar_layout.gaps(lay)
+            for x in range(0, w, 7):
+                self.assertEqual(any(a <= x < b for a, b in gaps), bar_layout.button_at(lay, x) is None)
+            for name, (x, _y, bw, _h) in lay.bubbles.items():
+                got = bar_layout.button_at(lay, x + bw // 2)
+                self.assertEqual(got, "home" if name == "nav" else name)
+
+    def test_gap_between_two_buttons_goes_to_the_nearer(self):
+        lay = bar_layout.compute(1280, 56, 1.0, "right")
+        x, _y, w, _h = lay.bubbles["kb"]
+        self.assertEqual([bar_layout.button_at(lay, x + w + i) for i in (1, 6)], ["kb", "status"])
+
+    def test_navigation_can_be_left_out_and_the_middle_can_grow(self):
+        lay = bar_layout.compute(1280, 56, 1.0, "right", True, nav=False, middle=("apps", "a", "b", "c"))
+        self.assertNotIn("back", [n for n, _a, _b in lay.zones])
+        first, last = lay.bubbles["apps"], lay.bubbles["c"]
+        self.assertAlmostEqual((first[0] + last[0] + last[2]) / 2, 640, delta=1)
+
+    def test_survives_the_trip(self):
+        lay = bar_layout.compute(1280, 56, 1.0, "left", True)
+        self.assertEqual(bar_layout.unpack(json.loads(json.dumps(bar_layout.pack(lay)))), lay)
+        for bad in (None, {}, {"bubbles": {"a": "x"}, "zones": [], "width": 1}, []):
+            self.assertIsNone(bar_layout.unpack(bad))
+
+
+class Migration(unittest.TestCase):
+    def load(self, data):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "settings.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            return settings.load(path)["display"]
+
+    def test_old_choice(self):
+        for old, new in (("left", "left"), ("center", "right"), ("right", "right")):
+            got = self.load({"setup_done": True, "display": {"nav_align": old}})
+            self.assertEqual((got["bar_layout"], got["nav_align"]), (new, old))
+        self.assertEqual(self.load({"setup_done": True, "display": {}})["bar_layout"], "left", "a régi alap a bal volt")
+        self.assertEqual(self.load({})["bar_layout"], "right", "új telepítés")
+        self.assertEqual(self.load({"display": {"nav_align": "left", "bar_layout": "right"}})["bar_layout"], "right")
+
+
+class NetLook(unittest.TestCase):
+    def test_icons(self):
+        look = bar_status.net_look
+        self.assertEqual(look(True, True, True, True, 80), ("net_cable", False))
+        self.assertEqual([look(False, True, True, True, s)[0] for s in (0, 20, 40, 60, 90)],
+                         ["wifi_0", "wifi_1", "wifi_2", "wifi_3", "halozat"])
+        self.assertEqual(look(False, True, True, False, 0), ("wifi_off", True))
+        self.assertEqual(look(False, True, False, False, 0), ("wifi_off", False), "kikapcsolva nem hiba")
+        self.assertIsNone(look(False, False, True, False, 0))
+
+
+class Fallback(unittest.TestCase):
+    def test_watchers_are_only_woken_for_the_fallback_bar(self):
+        import waybar_nav
+        for mode, times in (("own", 0), ("waybar", 1), ("", 1)):
+            with mock.patch.object(bar_link, "mode", return_value=mode), mock.patch.object(settings, "spawn_detached") as run, \
+                    mock.patch.object(os, "getuid", return_value=1000, create=True):
+                waybar_nav.notify_watchers()
+                self.assertEqual(run.call_count, times, mode)
+
+    def test_actions_inside_the_launcher_need_no_command(self):
+        import waybar_nav
+        with mock.patch.object(waybar_nav, "local_action", return_value=0) as act, mock.patch.object(subprocess, "run") as run:
+            self.assertEqual(waybar_nav._activate_launcher_action("nav-return-origin", "x"), 0)
+        act.assert_called_once_with("nav-return-origin", "x")
+        run.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "bash, flock kell hozzá")
+class Supervisor(unittest.TestCase):
+    """A bar-run.sh valódi futása, a sávok helyén bejegyzést író szkriptekkel."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.app, self.run_dir, self.home = (os.path.join(self.dir, n) for n in ("app", "run", "home"))
+        for d in (self.app, self.run_dir, self.home + "/.config/pi5-touch-home", self.dir + "/bin"):
+            os.makedirs(d)
+        self.put("app/launcher.py", "import bar_link\n")
+        self.put("app/VERSION", "1\n")
+        self.put("app/display.py", "def stop_foreign_waybars():\n    pass\n")
+        self.put("app/event_log.py", f"import sys\nopen({self.dir + '/log'!r}, 'a').write('esemény ' + ' '.join(sys.argv[1:]) + '\\n')\n")
+        self.put("bin/waybar", f"#!/bin/sh\necho waybar >> {self.dir}/log\nexec sleep 30\n", 0o755)
+
+    def put(self, name, text, mode=0o644):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(path, mode | stat.S_IRUSR)
+
+    def bar(self, body):
+        self.put("app/bar.py", f"import sys, time\nopen({self.dir + '/log'!r}, 'a').write('saját\\n')\n{body}\n")
+
+    def log(self):
+        try:
+            with open(self.dir + "/log", encoding="utf-8") as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def start(self):
+        proc = subprocess.Popen(["bash", os.path.join(SRC, "bar-run.sh")], stderr=subprocess.DEVNULL, start_new_session=True, env={
+            **os.environ, "PTH_APP_DIR": self.app, "XDG_RUNTIME_DIR": self.run_dir, "HOME": self.home, "LABWC_PID": str(os.getpid()),
+            "PATH": self.dir + "/bin:" + os.environ["PATH"]})
+        self.addCleanup(lambda: (os.killpg(proc.pid, 15), proc.wait(5)))
+
+    def until(self, what, timeout=8):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and what not in self.log():
+            time.sleep(0.05)
+        return self.log()
+
+    def test_three_quick_stops_start_the_fallback(self):
+        self.bar("sys.exit(1)")
+        self.start()
+        got = self.until("waybar")
+        self.assertEqual([ln for ln in got if ln in ("saját", "waybar")], ["saját"] * 3 + ["waybar"])
+        self.assertIn("esemény --emit bar fallback bar-run ok=false rc=1", got)
+        with open(self.run_dir + "/pi5-touch-home/bar-mode", encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), "waybar")
+
+    def test_asked_restart_is_not_a_failure(self):
+        self.bar(f"n = open({self.dir + '/log'!r}).read().count('saját')\ntime.sleep(30) if n > 5 else sys.exit(0)")
+        self.start()
+        end = time.monotonic() + 8
+        while time.monotonic() < end and self.log().count("saját") < 6:
+            time.sleep(0.05)
+        self.assertEqual(self.log(), ["saját"] * 6)
+
+    def test_manual_choice_and_an_older_launcher_mean_waybar(self):
+        self.bar("time.sleep(30)")
+        for name, text in (("home/.config/pi5-touch-home/settings.json", '{"display": {"bar_waybar": true}}'), ("app/launcher.py", "import os\n")):
+            with self.subTest(name):
+                shutil.rmtree(self.run_dir + "/pi5-touch-home", True)
+                if os.path.exists(self.dir + "/log"):
+                    os.unlink(self.dir + "/log")
+                self.put(name, text)
+                self.start()
+                self.assertEqual(self.until("waybar"), ["waybar"])
+                self.put(name, "import bar_link\n" if name.endswith(".py") else "{}")
+
+    def test_new_version_gets_a_new_chance(self):
+        os.makedirs(self.run_dir + "/pi5-touch-home")
+        self.put("run/pi5-touch-home/bar-fallback", "régi\n")
+        self.bar("time.sleep(30)")
+        self.start()
+        self.assertEqual(self.until("saját"), ["saját"])
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX") and hasattr(os, "getuid"), "helyi foglalat kell hozzá")
+class KeyboardLink(unittest.TestCase):
+    def test_the_bar_hears_the_keyboard_and_presses_its_button(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
+            pressed = []
+            bt = bar_touch.BarTouch({"sw": 1280, "sh": 720, "bar_h": 56}, on_bar=pressed.append)
+            with mock.patch.object(bt, "_open"):
+                bt.start()
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.settimeout(3)
+                    s.connect(bar_touch.sock_path())
+                    s.sendall(bar_touch.BAR_HELLO)
+                    self.assertEqual(s.recv(16), b"0\n")
+                    bt.tell_bar(True)
+                    self.assertEqual(s.recv(16), b"1\n")
+                    s.sendall(b"kb\nhold\nmas\n")
+                    end = time.monotonic() + 3
+                    while time.monotonic() < end and len(pressed) < 2:
+                        time.sleep(0.01)
+        self.assertEqual(pressed, ["kb", "hold"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,690 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – az alsó sáv: saját, kicsi folyamat, a Kezdőlaptól független (a felügyelője a bar-run.sh).
+
+Egyetlen rajzolt elem, a gombok helye a bar_layout.py közös számításából jön. A koppintást a sáv maga ismeri fel, és a
+nyitott foglalatokon adja tovább (bar_link.py): a Kezdőlapnak és a billentyűzetnek. Új folyamat csak akkor indul, ha a
+Kezdőlap épp nem fut: a Vissza és a Kezdőlap gomb akkor is működik (nav.py).
+
+Processzorral rajzol (GSK cairo): ekkora felületnél ez gyorsabb és feleannyi memória, és videokártya nélkül is elindul.
+Nyugalomban percenként egyszer rajzol, különben csak változáskor. Teljes képernyős app alatt a kész képét küldi el a
+Kezdőlapnak, hogy a visszacsúszó sáv a mostani időt mutassa.
+"""
+import ctypes
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+if __name__ == "__main__":          # a GTK betöltése előtt
+    os.environ["GSK_RENDERER"] = "cairo"
+    os.environ["GDK_DISABLE"] = "gl,vulkan"
+    os.environ["GTK_A11Y"] = "none"
+    ctypes.CDLL("libgtk4-layer-shell.so.0", mode=ctypes.RTLD_GLOBAL)
+
+import gi  # noqa: E402
+
+for _lib, _ver in (("Gdk", "4.0"), ("Graphene", "1.0"), ("Gtk", "4.0"), ("Gtk4LayerShell", "1.0")):
+    gi.require_version(_lib, _ver)
+from gi.repository import Gdk, Gio, GLib, Graphene, Gtk  # noqa: E402
+from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+import bar_layout as pth_layout  # noqa: E402
+import bar_link as pth_link  # noqa: E402
+import bar_status as pth_status  # noqa: E402
+import bar_touch as pth_bar_touch  # noqa: E402
+import design as pth_design  # noqa: E402
+import ds as pth_ds  # noqa: E402
+import event_log as pth_event_log  # noqa: E402
+import settings as pth_settings  # noqa: E402
+import theme as pth_theme  # noqa: E402
+import toplevels as pth_toplevels  # noqa: E402
+from topbar import OPEN_MS, Tween  # noqa: E402
+
+APP = os.path.dirname(os.path.abspath(__file__))
+ENV_FILE = os.path.expanduser("~/.config/pi5-touch-home/display.env")
+PRESS_MS, RELEASE_MS, LIT_MS, FACE_MS = 70, 200, 170, 160
+PRESS_FROM = 0.4             # a lenyomás ennyiről indul, így már az első képkockán látszik
+SINK = 3.2                  # ennyivel (dp) keskenyebb a lenyomott buborék
+HOLD_MS = 600               # a billentyűzet gombjának hosszú nyomása (az osk_proxy.VARIANT_HOLD_S párja)
+LATE_S = 0.025
+GONE_S = (5, 30)            # ennyivel a Kezdőlap eltűnése után nézzük meg, hogy régi változat került-e vissza
+ICON, NAV_ICON = 26, 26
+GLYPH = {"back": "nav_back", "home": "nav_home", "switcher": "nav_switcher", "apps": "app_dots"}
+RUNS_ALONE = ("back", "home")       # ezek a Kezdőlap nélkül is működnek
+
+
+def time_text(now):
+    return f"{now.tm_hour}:{now.tm_min:02d}"
+
+
+def ui_scale():
+    """A felület mérete a display.py által írt fájlból."""
+    try:
+        with open(ENV_FILE, encoding="utf-8") as f:
+            return next(float(ln.split("=", 1)[1]) for ln in f if ln.startswith("PTH_UI_SCALE="))
+    except (OSError, ValueError, StopIteration):
+        return 2 / 3
+
+
+def supported():
+    """A telepített Kezdőlap ismeri-e még ezt a sávot (visszaállítás után már nem)."""
+    try:
+        with open(os.path.join(APP, "launcher.py"), encoding="utf-8") as f:
+            return os.path.exists(os.path.join(APP, "bar.py")) and "import bar_link" in f.read()
+    except OSError:
+        return False
+
+
+def _rgba(color, alpha=1.0):
+    c = Gdk.RGBA()
+    c.parse(color)
+    c.alpha = alpha
+    return c
+
+
+class Face:
+    """Egy ikon, amely lágyan vált a másikra."""
+
+    def __init__(self, name, warn=False):
+        self.now, self.old, self.mix = (name, warn), None, Tween(1.0)
+
+    def show(self, name, warn, ms):
+        if (name, warn) == self.now:
+            return
+        self.old, self.now = self.now, (name, warn)
+        self.mix.v = self.mix.b = 0.0
+        self.mix.to(1.0, ms)
+
+
+class Bar(Gtk.Widget):
+    """A sáv rajza és érintése. `tap(gomb)`: koppintás, `hold(gomb)`: igaz, ha a hosszú nyomás is tett valamit."""
+
+    def __init__(self, tap, hold, laid_out):
+        super().__init__(hexpand=True)
+        self.tap, self.hold, self.laid_out = tap, hold, laid_out
+        self.texts = pth_ds.Texts(self)
+        self.pal, self.mode, self.ha, self.live, self.animated = pth_design.palette("dark"), "right", False, ("", False), True
+        self.press = {n: Tween(0.0) for n in (*pth_layout.NAV, "apps", "kb", "ha", "status")}
+        self.lit = {n: Tween(0.0) for n in self.press}
+        self.there = {n: Tween(0.0) for n in ("net", "bt", "mute", "dot")}
+        self.net, self.kb = Face("wifi_0"), Face("nav_keyboard")
+        self.finger = self.down = None          # az érintés azonosítója; (gomb, x, y), amíg koppintás lehet belőle
+        self.blocked = False                    # több ujj van lent: felengedésig semmi nem süt el
+        self._hold_src = self._tick = 0
+        self._last, self._first, self.frames = 0, False, [0, 0, 0.0]        # képkocka, késő, leghosszabb (ms)
+        self._sent = None
+        ctl = Gtk.EventControllerLegacy()
+        ctl.connect("event", self._on_event)
+        self.add_controller(ctl)
+
+    # ---- elrendezés
+    def _tweens(self):
+        return (*self.press.values(), *self.lit.values(), *self.there.values(), self.net.mix, self.kb.mix)
+
+    def _status_w(self, settled):
+        there = {n: t.b if settled else t.v for n, t in self.there.items()}
+        time_w = self.texts.layout("00:00", 17, 600).get_pixel_size()[0]
+        return pth_layout.status_width(self.factor(), there["net"] + there["bt"] + there["mute"], there["dot"], time_w)
+
+    @staticmethod
+    def factor():
+        return pth_design.dp_factor(pth_ds.current_ui_scale())
+
+    def layout(self, settled=False):
+        """`settled`: a mozgások vége utáni helyek; ez az érintésé, és ezt kapja meg a Kezdőlap."""
+        return pth_layout.compute(self.get_width(), self.get_height(), self.factor(), self.mode, self.ha, self._status_w(settled))
+
+    def place(self):
+        """Szól, ha a gombok végső helye más lett."""
+        if self.get_width() <= 0:
+            return
+        got = self.layout(settled=True)
+        if got != self._sent:
+            self._sent = got
+            self.laid_out(got)
+
+    def do_measure(self, orientation, _for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return 0, 0, -1, -1
+        h = pth_ds.dp(pth_design.SIZE["wb_height"])
+        return h, h, -1, -1
+
+    def do_size_allocate(self, _w, _h, _baseline):
+        GLib.idle_add(lambda: (self.place(), False)[1])
+
+    # ---- mozgás
+    def ms(self, n):
+        return n if self.animated and self.get_mapped() else 0
+
+    def aim(self, tween, to, ms):
+        if tween.to(to, self.ms(ms)):
+            self.wake()
+
+    def wake(self):
+        self.queue_draw()
+        if not self._tick and any(t.busy for t in self._tweens()):
+            self._last, self._first = 0, True
+            self._tick = self.add_tick_callback(self._on_tick)
+
+    def _on_tick(self, _w, clock):
+        now = clock.get_frame_time() / 1e6
+        if self._last and self._first:      # az ébredő képóra első lépése: addig a kép még áll
+            self._first = False
+        elif self._last:
+            gap = now - self._last
+            self.frames = [self.frames[0] + 1, self.frames[1] + (gap > LATE_S), max(self.frames[2], gap * 1000)]
+        self._last = now
+        for t in self._tweens():
+            t.step(now)
+        self.queue_draw()
+        if any(t.busy for t in self._tweens()):
+            return True
+        self._tick = 0
+        return False
+
+    # ---- érintés
+    def _on_event(self, ctl, _event):
+        event = ctl.get_current_event()         # a jelzés maga Pythonban üres eseményt ad
+        kind = event.get_event_type()
+        E = Gdk.EventType
+        if kind in (E.TOUCH_BEGIN, E.TOUCH_UPDATE, E.TOUCH_END, E.TOUCH_CANCEL):
+            who = event.get_event_sequence()
+        elif kind in (E.BUTTON_PRESS, E.BUTTON_RELEASE):
+            if event.get_button() != Gdk.BUTTON_PRIMARY:
+                return False
+            who = "mouse"
+        elif kind == E.MOTION_NOTIFY and self.finger == "mouse":
+            who = "mouse"
+        else:
+            return False
+        _ok, x, y = event.get_position()
+        if kind in (E.TOUCH_BEGIN, E.BUTTON_PRESS):
+            self._begin(who, x, y)
+        elif who == self.finger:
+            if kind in (E.TOUCH_UPDATE, E.MOTION_NOTIFY):
+                self._move(x, y)
+            else:
+                self._end(kind != E.TOUCH_CANCEL)
+        return True
+
+    def _begin(self, who, x, y):
+        if self.finger is not None:         # második ujj: ebből nem lesz koppintás
+            self._release()
+            return
+        name = pth_layout.button_at(self.layout(settled=True), x)
+        self.finger, self.down = who, (name, x, y)
+        if name is None:
+            return
+        if self.ms(PRESS_MS):
+            self.press[name].v = max(self.press[name].v, PRESS_FROM)
+        self.aim(self.press[name], 1.0, PRESS_MS)
+        if name == "kb":
+            self._hold_src = GLib.timeout_add(HOLD_MS, self._held)
+
+    def _held(self):
+        self._hold_src = 0
+        if self.down is not None:
+            name = self.down[0]
+            self._release()
+            self.hold(name)
+        return False
+
+    def _move(self, x, y):
+        """Húzásból nem lesz koppintás; ugyanaz a határ, mint az érintésolvasóé (bar_touch.py)."""
+        if self.down is None:
+            return
+        mon = self.get_display().get_monitor_at_surface(self.get_native().get_surface())
+        limit = pth_bar_touch.MOVE_LIMIT * (mon.get_geometry().height if mon is not None else 720) / 720.0
+        if (x - self.down[1]) ** 2 + (y - self.down[2]) ** 2 > limit ** 2:
+            self._release()
+
+    def _release(self):
+        """A gomb visszaugrik, és ez az érintés már nem tesz semmit."""
+        if self.down is not None and self.down[0] is not None:
+            self.aim(self.press[self.down[0]], 0.0, RELEASE_MS)
+        self.down = None
+        if self._hold_src:
+            GLib.source_remove(self._hold_src)
+            self._hold_src = 0
+
+    def _end(self, lifted):
+        down = self.down
+        self._release()
+        self.finger = None
+        if lifted and down is not None:
+            self.tap(down[0])
+
+    # ---- rajz
+    def do_snapshot(self, snap):
+        w, h = self.get_width(), self.get_height()
+        snap.append_color(_rgba(self.pal["bar"]), pth_ds.rect(0, 0, w, h))
+        lay = self.layout()
+        for name, box in lay.bubbles.items():
+            if name == "nav":
+                self._nav(snap, box)
+            else:
+                self._bubble(snap, name, box)
+
+    def _capsule(self, snap, x, y, w, h, color, alpha=1.0):
+        snap.push_rounded_clip(pth_ds.rounded(x, y, w, h, h / 2))
+        snap.append_color(_rgba(color, alpha), pth_ds.rect(x, y, w, h))
+        snap.pop()
+
+    def _pressed(self, name):
+        """A gomb felülete lenyomva egy árnyalatnyit elüt."""
+        return pth_theme.mix(self.pal["bubble"], self.pal["fg"], 0.10 * self.press[name].v)
+
+    def _sink(self, snap, name, w, cx, cy):
+        if self.press[name].v <= 0.0:
+            return
+        k = pth_ds.zoom(1.0 - SINK * self.factor() / w * self.press[name].v)
+        snap.translate(Graphene.Point().init(cx, cy))
+        snap.scale(k, k)
+        snap.translate(Graphene.Point().init(-cx, -cy))
+
+    def _icon(self, snap, icon, cx, cy, size, lit=0.0, alpha=1.0, color=None):
+        """Az ikon a két színe között átúszva (`lit`: a kiemelésen); egész képpontra igazítva."""
+        px = pth_ds.dp(size)
+        box = pth_ds.rect(round(cx - px / 2), round(cy - px / 2), px, px)
+        for ink, part in ((color or self.pal["fg"], 1.0 - lit), (self.pal["on_fg"], lit)):
+            if part * alpha <= 0.0:
+                continue
+            tex = pth_ds.icon_texture(icon, ink, px)
+            if tex is None:
+                continue
+            if part * alpha < 1.0:
+                snap.push_opacity(part * alpha)
+            snap.append_texture(tex, box)
+            if part * alpha < 1.0:
+                snap.pop()
+
+    def _nav(self, snap, box):
+        x, y, w, h = box
+        self._capsule(snap, x, y, w, h, self.pal["bubble"])
+        for i, name in enumerate(pth_layout.NAV):
+            cw = w / 3
+            cx, press, lit = x + cw * (i + 0.5), self.press[name].v, self.lit[name].v
+            snap.save()
+            self._sink(snap, name, cw, cx, y + h / 2)
+            if press > 0.0:
+                self._capsule(snap, x + cw * i, y, cw, h, self._pressed(name))
+            if lit > 0.0:
+                self._capsule(snap, x + cw * i, y, cw, h, self.pal["on"], lit)
+            self._icon(snap, GLYPH[name], cx, y + h / 2, NAV_ICON, lit)
+            snap.restore()
+
+    def _bubble(self, snap, name, box):
+        x, y, w, h = box
+        lit = self.lit[name].v
+        snap.save()
+        self._sink(snap, name, w, x + w / 2, y + h / 2)
+        if lit < 1.0:
+            self._capsule(snap, x, y, w, h, self._pressed(name))
+        if lit > 0.0:
+            self._capsule(snap, x, y, w, h, self.pal["on"], lit)
+        if name == "ha":
+            self._ha(snap, x, y, h, lit)
+        elif name == "status":
+            self._status(snap, x, y, w, h, lit)
+        elif name == "kb":
+            self._face(snap, self.kb, x + w / 2, y + h / 2, ICON, lit)
+        else:
+            self._icon(snap, GLYPH[name], x + w / 2, y + h / 2, ICON, lit)
+        snap.restore()
+
+    def _face(self, snap, face, cx, cy, size, lit, alpha=1.0):
+        for (icon, warn), part in ((face.old or face.now, 1.0 - face.mix.v), (face.now, face.mix.v)):
+            self._icon(snap, icon, cx, cy, size, lit, part * alpha, self.pal["warn_text"] if warn else None)
+
+    def _ink(self, color, lit):
+        return _rgba(pth_theme.mix(color, self.pal["on_fg"], lit) if lit > 0.0 else color)
+
+    def _ha(self, snap, x, y, h, lit):
+        """Ugyanez a rajz van a kinövő ablakon is (home_panel.py)."""
+        dp, s = pth_ds.dp, pth_design.SIZE
+        self._icon(snap, "nav_ha", x + dp(s["wb_ha_pad"]) + dp(s["wb_ha_icon"]) / 2, y + h / 2, s["wb_ha_icon"], lit)
+        text, warn = self.live
+        room = dp(s["wb_ha_w"]) - dp(s["wb_ha_text"]) - dp(s["wb_ha_pad"])
+        title, live = self.texts.layout("Otthon", 17, 700), self.texts.layout(text, 15, 500, room)
+        th, lh = (lay.get_pixel_size()[1] if t else 0 for lay, t in ((title, "Otthon"), (live, text)))
+        top = y + (h - th - lh) / 2.0
+        self.texts.put(snap, title, x + dp(s["wb_ha_text"]), top, self._ink(self.pal["fg"], lit))
+        if text:
+            self.texts.put(snap, live, x + dp(s["wb_ha_text"]), top + th, self._ink(self.pal["warn_text" if warn else "wb_live"], lit))
+
+    def _status(self, snap, x, y, w, h, lit):
+        """Jobbról balra: idő, hálózat, Bluetooth, némítás, frissítés. Az idő áll, az ikonok tőle balra nyílnak."""
+        f, mid = self.factor(), y + h / 2
+        lay = self.texts.layout(time_text(time.localtime()), 17, 600)
+        tw, th = lay.get_pixel_size()
+        right = x + w - pth_layout.PAD * f
+        self.texts.put(snap, lay, round(right - tw), round(mid - th / 2), self._ink(self.pal["fg"], lit))
+        right -= self.texts.layout("00:00", 17, 600).get_pixel_size()[0]
+        cell = (pth_layout.ICON + pth_layout.ICON_GAP) * f
+        for name, face in (("net", self.net), ("bt", None), ("mute", None)):
+            t = self.there[name].v
+            if t > 0.0:
+                cx = right - (pth_layout.ICON_GAP + pth_layout.ICON / 2) * f * t
+                if face is not None:
+                    self._face(snap, face, cx, mid, pth_layout.ICON, lit, t)
+                else:
+                    self._icon(snap, {"bt": "bluetooth", "mute": "hang_mute"}[name], cx, mid, pth_layout.ICON, lit, t)
+            right -= cell * t
+        t = self.there["dot"].v
+        if t > 0.0:
+            d = pth_layout.DOT * f * t
+            cx = right - (pth_layout.ICON_GAP + pth_layout.DOT / 2) * f * t
+            snap.push_rounded_clip(pth_ds.rounded(cx - d / 2, mid - d / 2, d, d, d / 2))
+            snap.append_color(_rgba(pth_theme.mix(self.pal["on"], self.pal["on_fg"], lit)), pth_ds.rect(cx - d / 2, mid - d / 2, d, d))
+            snap.pop()
+
+
+class Dock:
+    """A folyamat: az ablak, a kapcsolatok, az óra és az állapotok."""
+
+    def __init__(self):
+        self.loop, self.rc = GLib.MainLoop(), 0
+        cfg = pth_settings.load()
+        self.look = {"theme": pth_design.resolve_current_theme(cfg), "accent": pth_design.accent(),
+                     "layout": pth_design.bar_layout_mode(cfg), "ha": pth_settings.has_ha_token(),
+                     "anim": bool(cfg["display"].get("animations", True))}
+        pth_ds.init(ui_scale())
+        self.bar = Bar(self.tap, self.hold, self._laid_out)
+        win = self.win = Gtk.Window(title="Alsó sáv", decorated=False)
+        if not pth_ds.layer_shell_supported(LS):
+            sys.exit("a kijelző nem tud réteget (wlr-layer-shell)")
+        LS.init_for_window(win)
+        LS.set_layer(win, LS.Layer.TOP)
+        for edge in (LS.Edge.LEFT, LS.Edge.RIGHT, LS.Edge.BOTTOM):
+            LS.set_anchor(win, edge, True)
+        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
+        LS.set_namespace(win, "pi5-touch-home-bar")
+        win.set_child(self.bar)
+        self._paint()
+        self._fit()
+        self.covered, self._strip_src, self._wl, self._wl_watch = False, 0, None, 0
+        self._timer = -1
+        self.status = pth_status.Status(self._status_changed)
+        # a kapcsolódáskor a másik oldal azonnal elküldi az állapotát
+        self.home = pth_link.Link(pth_link.sock_path(), self._from_home, self._home_up, self._home_down)
+        self.osk = pth_link.Link(pth_bar_touch.sock_path(), self._from_osk,
+                                 lambda: self.osk_hello(), lambda: self._kb_open(False))
+
+    def run(self):
+        if not os.environ.get("PTH_TEST"):
+            self.status.start()
+        # a régi sáv csak most, a kész ablak előtt áll le: ne legyen se két sáv, se üres hely
+        try:
+            subprocess.run(["pkill", "-u", str(os.getuid()), "-x", "waybar"], check=False, timeout=3)  # noqa: S603  # fix parancslista
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.win.present()
+        with open(pth_link.pid_path(), "w", encoding="ascii") as f:
+            f.write(str(os.getpid()))
+        self._start_clock()
+        self._watch_windows()
+        self._env = Gio.File.new_for_path(ENV_FILE).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self._env.connect("changed", lambda *_: self._fit())
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, self.quit, 128 + sig)
+        GLib.timeout_add(1500, self._warm)
+        self.loop.run()
+        try:
+            os.unlink(pth_link.pid_path())
+        except OSError:
+            pass
+        return self.rc
+
+    def quit(self, rc=0):
+        self.rc = rc
+        self.loop.quit()
+        return False
+
+    # ---- kinézet
+    def _fit(self):
+        """A méret és a hely a képernyő alján; felbontás- és méretváltáskor újraindulás nélkül."""
+        pth_ds.init(ui_scale())
+        h = pth_ds.dp(pth_design.SIZE["wb_height"])
+        if h != LS.get_exclusive_zone(self.win):
+            LS.set_exclusive_zone(self.win, h)
+            self.win.set_default_size(1, h)
+        self.bar.queue_resize()
+        self.bar.place()
+        self.bar.queue_draw()
+
+    def _paint(self):
+        """A színek és az elrendezés; azonnal, átmenet nélkül."""
+        look, b = self.look, self.bar
+        b.pal = pth_design.palette(look["theme"], look["accent"])
+        b.mode, b.ha, b.animated = look["layout"], look["ha"], look["anim"]
+        b.place()
+        b.queue_draw()
+
+    def _warm(self):
+        """A ritkán látott ikonok képe előre: az első koppintás se várjon rájuk."""
+        s = pth_design.SIZE["wb_ha_icon"]
+        for names, size, colors in (
+                ((*GLYPH.values(), "nav_keyboard", "nav_close"), ICON, ("fg", "on_fg")), (("nav_ha",), s, ("fg", "on_fg")),
+                (("wifi_0", "wifi_1", "wifi_2", "wifi_3", "halozat", "bluetooth", "hang_mute"), pth_layout.ICON, ("fg", "on_fg"))):
+            for name in names:
+                for color in colors:
+                    pth_ds.icon_texture(name, self.bar.pal[color], pth_ds.dp(size))
+        return False
+
+    def _changed(self):
+        self.bar.wake()
+        self._strip_soon()
+
+    # ---- óra
+    def _start_clock(self):
+        """Percenként egyszer, a perc elején; óraátállításkor azonnal (a kernel szól)."""
+        if not hasattr(os, "timerfd_create"):
+            GLib.timeout_add_seconds(60 - int(time.time()) % 60, lambda: (self._changed(), self._start_clock(), False)[2])
+            return
+        self._timer = os.timerfd_create(time.CLOCK_REALTIME, flags=os.TFD_NONBLOCK | os.TFD_CLOEXEC)
+        self._arm_clock()
+        GLib.io_add_watch(self._timer, GLib.PRIORITY_DEFAULT, GLib.IO_IN, self._minute)
+
+    def _arm_clock(self):
+        os.timerfd_settime(self._timer, flags=os.TFD_TIMER_ABSTIME | os.TFD_TIMER_CANCEL_ON_SET,
+                           initial=(int(time.time()) // 60 + 1) * 60, interval=60)
+
+    def _minute(self, fd, _cond):
+        try:
+            os.read(fd, 8)
+        except BlockingIOError:
+            return True
+        except OSError:             # átállították az órát
+            self._arm_clock()
+        self._changed()
+        return True
+
+    # ---- ablakok
+    def _watch_windows(self):
+        """Az ablakok figyelése egyetlen kapcsolaton: teljes képernyős app alatt a sáv nem látszik."""
+        cli = pth_toplevels.WaylandToplevelClient()
+        try:
+            cli.connect(timeout=2.0)
+        except OSError:
+            cli.close_conn()
+            GLib.timeout_add_seconds(5, self._watch_windows)
+            return False
+        self._wl = cli
+        GLib.io_add_watch(cli.sock.fileno(), GLib.PRIORITY_DEFAULT_IDLE, GLib.IO_IN | GLib.IO_HUP, self._windows)
+        self._see_windows()
+        return False
+
+    def _windows(self, _fd, _cond):
+        try:
+            self._wl.pump_nonblocking()
+        except OSError:
+            self._wl.finished = True
+        if self._wl.finished:
+            self._wl.close_conn()
+            GLib.timeout_add_seconds(2, self._watch_windows)
+            return False
+        self._see_windows()
+        return True
+
+    def _see_windows(self):
+        covered = any(w.get("fullscreen") and not w.get("minimized") for w in self._wl.snapshot())
+        if covered != self.covered:
+            self.covered = covered
+            self._strip_soon()
+
+    def _strip_soon(self):
+        if self.covered and self.home.up and not self._strip_src:
+            self._strip_src = GLib.timeout_add(OPEN_MS + 40, self._send_strip)      # a mozgások végével, egyszer
+
+    def _send_strip(self):
+        """A takart sáv mostani képe a Kezdőlapnak (a visszacsúszáshoz)."""
+        self._strip_src = 0
+        snap, w, h = Gtk.Snapshot(), self.bar.get_width(), self.bar.get_height()
+        self.bar.do_snapshot(snap)
+        node, renderer = snap.to_node(), self.win.get_renderer()
+        if node is None or renderer is None or w <= 0:
+            return False
+        down = Gdk.TextureDownloader.new(renderer.render_texture(node, pth_ds.rect(0, 0, w, h)))
+        down.set_format(Gdk.MemoryFormat.R8G8B8)
+        data, stride = down.download_bytes()
+        path = os.path.join(pth_link.run_dir(), "bar-strip")
+        try:
+            with open(path + ".new", "wb") as f:
+                f.write(data.get_data())
+            os.replace(path + ".new", path)
+        except OSError:
+            return False
+        self._say(strip=[w, h, stride])
+        return False
+
+    # ---- állapotok
+    def _status_changed(self):
+        b, st = self.bar, self.status
+        if st.net is not None:
+            if b.there["net"].b > 0.0:
+                b.net.show(*st.net, b.ms(FACE_MS))
+            else:
+                b.net = Face(*st.net)
+        self._icon_there("net", st.net is not None)
+        self._icon_there("bt", st.bt)
+        self._changed()
+
+    def _icon_there(self, name, on):
+        b = self.bar
+        b.aim(b.there[name], 1.0 if on else 0.0, OPEN_MS)
+        b.place()
+
+    def _open(self, name, on):
+        self.bar.aim(self.bar.lit[name], 1.0 if on else 0.0, LIT_MS)
+
+    def _kb_open(self, on):
+        self.bar.kb.show("nav_close" if on else "nav_keyboard", False, self.bar.ms(FACE_MS))
+        self._open("kb", on)
+        self._changed()
+
+    # ---- a Kezdőlap
+    def _say(self, **data):
+        return self.home.send(json.dumps(data))
+
+    def _laid_out(self, layout):
+        pth_link.write_layout(layout)
+        if getattr(self, "home", None) is not None:
+            self._say(layout=pth_layout.pack(layout))
+
+    def _home_up(self):
+        if getattr(self, "home", None) is None:         # már az első próbánál megvolt
+            GLib.idle_add(lambda: (self._home_up(), False)[1])
+            return
+        if self.bar.get_width() > 0:
+            self._say(layout=pth_layout.pack(self.bar.layout(settled=True)))
+        self._strip_soon()
+
+    def _home_down(self):
+        """A Kezdőlap leállt: a panelei nincsenek nyitva; a többi marad, ahogy volt."""
+        for name in ("switcher", "status", "ha", "apps"):
+            self._open(name, False)
+        for s in GONE_S:
+            GLib.timeout_add_seconds(s, self._old_home)
+
+    def _old_home(self):
+        if not self.home.up and not supported():
+            self.quit()             # visszaállított, régi változat: a felügyelő a hozzá való sávot indítja
+        return False
+
+    def _from_home(self, line):
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            return
+        if "look" in msg and msg["look"] != self.look:
+            self.look = {**self.look, **msg["look"]}
+            if self.look.get("tz"):         # a Hely és idő lapon átállított időzóna
+                os.environ["TZ"] = self.look["tz"]
+            time.tzset()
+            self._paint()
+            GLib.timeout_add(1500, self._warm)
+        if "live" in msg:
+            self.bar.live = (str(msg["live"][0]), bool(msg["live"][1]))
+        for name, on in (msg.get("open") or {}).items():
+            self._open(name, on)
+        for key, name in (("mute", "mute"), ("update", "dot")):
+            if key in msg:
+                self._icon_there(name, msg[key])
+        if msg.get("test") and os.environ.get("PTH_TEST"):
+            self._test(msg["test"])
+        if msg.get("quit"):
+            self.quit()
+        self._changed()
+
+    def _test(self, want):
+        """A színpad állapotai (tests/bar_probe.py): a rendszer-buszról ott semmi nem jön."""
+        if "net" in want:
+            self.status.net, self.status.bt = want["net"] and tuple(want["net"]), bool(want.get("bt"))
+            self._status_changed()
+        if want.get("frames"):
+            self._say(frames=self.bar.frames)
+            self.bar.frames = [0, 0, 0.0]
+        if want.get("crash"):
+            os._exit(3)
+
+    # ---- a billentyűzet
+    def osk_hello(self):
+        if getattr(self, "osk", None) is None:
+            GLib.idle_add(lambda: (self.osk_hello(), False)[1])
+            return
+        self.osk.send(pth_bar_touch.BAR_HELLO.decode().strip())
+
+    def _from_osk(self, line):
+        self._kb_open(line.strip() == "1")
+
+    # ---- koppintás
+    def tap(self, name):
+        if name is not None:
+            pth_event_log.log_event("bar", "click", "bar", btn={"status": "quick"}.get(name, name))
+        if name == "kb":
+            if not self.osk.send("kb"):
+                self._spawn(os.path.join(APP, "osk-toggle.sh"))
+        elif not self._say(tap=name) and name in RUNS_ALONE:
+            self._spawn(sys.executable, os.path.join(APP, "nav.py"), name, "--source", "bar")
+
+    def hold(self, _name):
+        self.osk.send("hold")
+
+    @staticmethod
+    def _spawn(*cmd):
+        try:
+            pth_settings.spawn_detached(list(cmd))
+        except OSError as e:
+            pth_event_log.log_event("bar", "spawn_err", "bar", ok=False, err=str(e.strerror))
+
+
+def main():
+    if not Gtk.init_check():
+        sys.exit("a kijelző nem érhető el")
+    return Dock().run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -103,7 +103,7 @@ def one(src, name):
             time.sleep(1.2)
             c = st.launcher("meter.counts()")
             return {**proc(st.procs["launcher"].pid), **c, "labwc": proc(int(st.env["LABWC_PID"]))["saját"],
-                    "waybar": proc(st.procs["waybar"].pid)["saját"]}
+                    "sáv": proc(st.bar_pid())["saját"]}
         marks = {round(rounds * f): None for f in (0, 0.1, 0.25, 0.5, 0.75, 1)}
         marks[0] = sample()
         for i in range(1, rounds + 1):
@@ -123,7 +123,7 @@ def one(src, name):
             print(f"  {i:4}  " + "  ".join(f"{k} {v:.1f}" if isinstance(v, float) else f"{k} {v}" for k, v in m.items()))
         a, b = marks[round(rounds * 0.25)], marks[rounds]
         grow = {k: b[k] - a[k] for k in b}
-        per = {k: grow[k] * 1024 / (rounds * 0.75) for k in ("saját", "labwc", "waybar")}
+        per = {k: grow[k] * 1024 / (rounds * 0.75) for k in ("saját", "labwc", "sáv")}
         print("  növekedés körönként: " + ", ".join(f"{k} {v:.1f} kB" for k, v in per.items())
               + "; összesen: " + ", ".join(f"{k} {grow[k]:+d}" for k in ("szál", "fájl", "időzítő", "figyelő", "objektum")), flush=True)
         bad = [ln for ln in st.log("launcher").splitlines() if "Traceback" in ln or "CRITICAL" in ln]

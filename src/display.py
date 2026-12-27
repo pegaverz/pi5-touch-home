@@ -401,7 +401,7 @@ def _icon_source_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 
-def sync_waybar_style(s, theme_name=None, nav_align=None, bar_close=None, ha=None):
+def sync_waybar_style(s, theme_name=None, nav_align=None, ha=None):
     """Legenerálja a téma- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
 
     Visszaadja, mi változott: "config": a sávot újra kell tölteni; "style": a színeket magától átveszi
@@ -414,8 +414,6 @@ def sync_waybar_style(s, theme_name=None, nav_align=None, bar_close=None, ha=Non
         theme_name = def_t
     if nav_align not in ("left", "center", "right"):
         nav_align = def_align
-    if bar_close is None:
-        bar_close = pth_design.bar_close_on(pth_settings.load() if pth_settings is not None else {})
     if ha is None:
         ha = pth_settings is not None and pth_settings.has_ha_token()
     dst = os.path.join(CFG_DIR, "waybar")
@@ -424,8 +422,7 @@ def sync_waybar_style(s, theme_name=None, nav_align=None, bar_close=None, ha=Non
     src_icons = _icon_source_dir()
     icon_px = max(1, int(pth_design.SIZE["wb_icon"] * pth_design.dp_factor(s) + 0.5))
     app_dir = os.environ.get("PTH_APP_DIR", "/opt/pi5-touch-home")
-    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir, bar_close=bar_close,
-                                                   ha=ha),
+    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir, ha=ha),
                       ensure_ascii=False, indent=2) + "\n"
     new_conf = write(os.path.join(dst, "config.jsonc"), conf)
     changed = False
@@ -577,7 +574,7 @@ def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
             reloaded.append(pid)
         except OSError:
             pass
-    if pth_event_log is not None and kill_fn is None and not os.environ.get("PTH_TEST"):
+    if (reloaded or stopped) and pth_event_log is not None and kill_fn is None and not os.environ.get("PTH_TEST"):
         pth_event_log.log_event("ui", "waybar_reload", "display", pids=reloaded, stopped=len(stopped))
 
 
@@ -609,7 +606,7 @@ def theme_reload_due(wins):
     return "wait" if shown else "idle"
 
 
-def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, bar_close=None, ha=None, on_labwc=None):
+def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, ha=None, on_labwc=None):
     """Téma- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot. on_labwc: a labwc témája
     változott, az újratöltését a hívó időzíti (`theme_reload_due`); enélkül azonnal megtörténik."""
     st = state()
@@ -617,7 +614,7 @@ def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, bar_close=Non
     w, _h = _active_dims(st, cur=cur)
     s = ui_scale(w, st["scale_factor"])
     changed = False
-    bar = sync_waybar_style(s, theme_name=theme_name, nav_align=nav_align, bar_close=bar_close, ha=ha)
+    bar = sync_waybar_style(s, theme_name=theme_name, nav_align=nav_align, ha=ha)
     if bar:
         if reload_bar and bar == "config":
             reload_waybar()
@@ -974,7 +971,7 @@ def _mark_planned_launcher_restart():
 
 
 def restart_panels():
-    """A waybar és a launcher újraindul (az autostart hurkai újraindítják)."""
+    """A launcher és a tartalék sáv újraindul (a felügyelőik indítják újra); a saját sáv magától átméreteződik."""
     if os.environ.get("PTH_TEST"):
         return
     _mark_planned_launcher_restart()

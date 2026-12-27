@@ -44,6 +44,8 @@ import osk_layout  # noqa: E402
 import screenshot  # noqa: E402
 import settings  # noqa: E402
 import toplevels  # noqa: E402
+import bar_layout  # noqa: E402
+import bar_link  # noqa: E402
 import waybar_nav  # noqa: E402
 
 ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
@@ -107,15 +109,32 @@ def header_bg_colors(cfg=None, now=None):
     return bar, bar
 
 
+def bar_at():
+    """A sáv gombjainak közepe: {gomb: x}, és az üres részek közepe ("üres")."""
+    if bar_link.own_pid():
+        with open(os.path.join(bar_link.run_dir(), "bar-layout.json"), encoding="utf-8") as f:
+            lay = bar_layout.unpack(json.load(f))
+        zones, gaps = lay.zones, bar_layout.gaps(lay)
+    else:
+        sw, align = 1280, design.nav_align_mode(settings.load())
+        names = [(x, design.bar_button_at(x, sw, _ui_scale_for_display(), align)) for x in range(sw)]
+        spans = {n: [x for x, m in names if m == n] for n in {m for _x, m in names} - {None}}
+        zones = [("status" if n == "custom/quick" else n.split("/")[1], xs[0], xs[-1]) for n, xs in spans.items()]
+        gaps = design.bar_gaps(sw, _ui_scale_for_display(), align)
+    return {**{n: (a + b) // 2 for n, a, b in zones}, "üres": [(a + b) // 2 for a, b in gaps]}
+
+
 def check_waybar_process():
-    """Ellenőrzi, hogy pontosan egy waybar folyamat fut, a Pi5 Touch Home saját konfigjával,
-    és minden figyelő folyamat (switcher, kb, quick, bekapcsolt X-nél close) életben van."""
+    """Pontosan egy alsó sáv fut: a saját, vagy a tartalék (waybar) a figyelőivel."""
     procs = display.find_waybar_processes()
     own = [p for p in procs if p[1]]
     foreign = [p for p in procs if not p[1]]
     check(len(foreign) == 0, f"nincs idegen / konfig nélküli waybar (talált: {[p[2] for p in foreign]})")
+    if bar_link.own_pid():
+        check(not own, f"a saját sáv mellett nem fut waybar (db={len(own)})")
+        return
     check(len(own) == 1, f"pontosan 1 saját waybar folyamat fut (db={len(own)})")
-    for mod in ("switcher", "kb", "quick", *(("close",) if design.bar_close_on(settings.load()) else ())):
+    for mod in ("switcher", "kb", "quick"):
         r = subprocess.run(
             ["pgrep", "-u", str(os.getuid()), "-f", f"waybar_nav\\.py watch {mod}$"],
             capture_output=True, text=True, check=False,
@@ -1123,13 +1142,9 @@ def check_bar_swipe(sw, sh, dock_h):
     except OSError as e:
         skip(f"[bar-swipe] {e}")
         return
-    cfg = settings.load()
-    align, has_x = design.nav_align_mode(cfg), design.bar_close_on(cfg)
-    xs = {"left": (47, 125, 203, 1077, 1155, 1233), "right": (1077, 1155, 1233, 203, 125, 47)}.get(
-        align, (562, 640, 718, 1077, 1155, 1233))
-    pos = dict(zip(("Vissza", "Kezdőlap", "Appváltó", "X", "billentyűzet", "Gyorsbeállítások"), xs, strict=True))
-    if not has_x:
-        del pos["X"]
+    at = bar_at()
+    pos = {name: at[k] for name, k in (("Vissza", "back"), ("Kezdőlap", "home"), ("Appváltó", "switcher"), ("Összes app", "apps"),
+                                       ("billentyűzet", "kb"), ("Gyorsbeállítások", "status"), ("Otthon", "ha")) if k in at}
     y, app = sh - dock_h // 2, "org.gnome.Calculator"
 
     def _win():
@@ -1165,12 +1180,12 @@ def check_bar_swipe(sw, sh, dock_h):
                       f"(ablak={'nincs' if w is None else 'lerakva' if w.get('minimized') else 'elöl'})")
         clicks = [(r.get("d") or {}).get("btn") for r in _events_since(t_all, "bar") if r.get("ev") == "click"]
         check(not clicks, f"[bar-swipe] a felhúzások egyetlen gombot sem sütöttek el ({clicks})")
-        # Koppintás kis remegéssel: a gomb működik, és nem késik érezhetően (az X alapból nincs kint)
-        name, does = ("X", "az app bezárul") if has_x else ("Kezdőlap", "az app lerakva")
+        # Koppintás kis remegéssel: a gomb működik, és nem késik érezhetően
+        name, does = "Kezdőlap", "az app lerakva"
 
         def _done():
             w = _win()
-            return w is None if has_x else w is not None and bool(w.get("minimized"))
+            return w is not None and bool(w.get("minimized"))
         _front()
         t0 = time.monotonic()
         touch.down(pos[name], y)
@@ -1245,7 +1260,7 @@ def check_close_question(out_dir, sw, sh, dock_h):
     def _x():
         _osk_set(False)
         time.sleep(0.6)
-        subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "close", "--source", "waybar"], check=False, timeout=5)
+        subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "close", "--source", "titlebar"], check=False, timeout=5)
 
     def _question(w, name):
         time.sleep(1.2)
@@ -1405,7 +1420,7 @@ def check_edge_glow(out_dir, sw, sh, only=None):
                 time.sleep(0.8)
                 held, _after = _pull("chromium", "left", 300, 330)
                 check(not _lit(held, 2), "[szelfeny] Chromium: nincs fény")
-                touch.tap(125 if design.nav_align_mode(settings.load()) == "right" else 1155, sh - 28)
+                touch.tap(bar_at()["kb"], sh - 28)
                 time.sleep(1.2)
                 if check(_osk_shown(), "[szelfeny] Chromium: a billentyűzet kinyílt"):
                     _glow("chromium-bill", "left", 250, 280, "Chromium nyitott billentyűzettel")
@@ -1632,10 +1647,8 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None, by="home"):
     except OSError as e:
         skip(f"[kezdogomb] {e}")
         return
-    cfg = settings.load()
-    align = design.nav_align_mode(cfg)
-    back_x, home_x = {"left": (47, 125), "right": (1077, 1155)}.get(align, (562, 640))
-    kb_x, quick_x = (125, 47) if align == "right" else (1155, 1233)
+    cfg, at = settings.load(), bar_at()
+    back_x, home_x, kb_x, quick_x = (at[k] for k in ("back", "home", "kb", "status"))
     y, page_box = sh - dock_h // 2, (0, 60, sw, sh - dock_h - 4)
     yt = "com.google.android.youtube"
     rects = _header_button_rects(sw, _ui_scale_for_display())
@@ -1870,7 +1883,7 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None, by="home"):
                 return any(w.get("identifier") in app and not w.get("minimized") for w in toplevels.list_windows())
             _panel("Vissza: csak a panel zárul", back_x, lambda: _app_up() and not _osk_shown())
             _panel("Gyorsbeállítások gomb", quick_x, lambda: _app_up() and not _osk_shown())
-            _panel("a sáv üres része", 300 if align != "left" else 640, lambda: _app_up() and not _osk_shown())
+            _panel("a sáv üres része", at["üres"][0], lambda: _app_up() and not _osk_shown())
             _panel("billentyűzet: előtte zárul a panel", kb_x, lambda: _app_up() and bool(_osk_shown()))
             grim_shot(out_dir, "kezdogomb-panel-kb")
             _osk_set(False)
@@ -1994,11 +2007,9 @@ def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
     except OSError as e:
         skip(f"[panel-bill] {e}")
         return
-    align = design.nav_align_mode(settings.load())
-    back_x = {"left": 47, "right": 1077}.get(align, 562)
-    kb_x, quick_x = (125, 47) if align == "right" else (1155, 1233)
-    y, beside = sh - dock_h // 2, (1100 if align == "right" else 200, 200)
-    gaps = [(a + b) // 2 for a, b in design.bar_gaps(sw, _ui_scale_for_display(), align)]
+    at = bar_at()
+    back_x, kb_x, quick_x, gaps = (at[k] for k in ("back", "kb", "status", "üres"))
+    y, beside = sh - dock_h // 2, (200, 200)
     shots_dir = screenshot.folder()
 
     def _want(step):
@@ -2061,7 +2072,7 @@ def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
             return
         grim_shot(out_dir, "panel-bill-panel")
         before = set(os.listdir(shots_dir)) if os.path.isdir(shots_dir) else set()
-        touch.tap(435 if align == "right" else 1115, 491)        # a Képernyőkép csempe
+        touch.tap(769, 370)        # a Képernyőkép csempe
         time.sleep(3.0)
         new = sorted(set(os.listdir(shots_dir)) - before) if os.path.isdir(shots_dir) else []
         if not check(len(new) == 1 and not _osk_shown(), f"[panel-bill] egy képernyőkép készült, a billentyűzet zárva ({len(new)}, {_osk_shown()})"):
@@ -2101,13 +2112,13 @@ def check_panel_keyboard(out_dir, sw, sh, dock_h, only=None):
                     was = _qs()
                     act(x, y)
                     time.sleep(1.0)
-                    check(was and not _qs(), f"[panel-bill] {align}, x={x}: az üres rész {how} zárja a panelt ({was}, {_qs()})")
+                    check(was and not _qs(), f"[panel-bill] x={x}: az üres rész {how} zárja a panelt ({was}, {_qs()})")
             _click_screen(quick_x, y)
             time.sleep(1.0)
             was = _qs()
             _click_screen(quick_x, y)
             time.sleep(1.0)
-            check(was and not _qs(), f"[panel-bill] {align}: egérrel a Gyorsbeállítások gomb nyit és zár ({was}, {_qs()})")
+            check(was and not _qs(), f"[panel-bill] egérrel a Gyorsbeállítások gomb nyit és zár ({was}, {_qs()})")
     finally:
         touch.close()
         for win in opened:
@@ -2188,7 +2199,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
         skip(f"[bemondas] {e}")
         return
     snd = _SoundServer()
-    align = design.nav_align_mode(settings.load())
+    at = bar_at()
     # (a fedés színe, erőssége): bármi van alatta, a képpontok ebben a sávban maradnak
     shades = {"sima": ((7, 11, 16), 0.80), "kritikus": ((125, 26, 16), 0.90)}
 
@@ -2297,11 +2308,11 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
             box = _box("hosszu")
             if check(box is not None, "[bemondas] hosszú: a felirat megjelent"):
                 _placed(box, "hosszú", floor)
-                touch.tap(1233 if align != "right" else 47, sh - dock_h // 2)
+                touch.tap(at["status"], sh - dock_h // 2)
                 time.sleep(1.0)
                 state = waybar_nav.read_launcher_state()
                 check(state.get("qs_open") is True, "[bemondas] hosszú: közben az alsó sáv használható")
-                touch.tap(1233 if align != "right" else 47, sh - dock_h // 2)
+                touch.tap(at["status"], sh - dock_h // 2)
                 time.sleep(0.6)
                 state = _req("/status")["state"]
                 _tap()
@@ -2372,7 +2383,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
         if _want("billentyuzet"):
             _launcher_activate("apps")
             time.sleep(1.0)
-            touch.tap(125 if align == "right" else 1155, sh - dock_h // 2)
+            touch.tap(at["kb"], sh - dock_h // 2)
             time.sleep(1.5)
             if check(bool(_osk_shown()), "[bemondas] a billentyűzet kinyílt"):
                 _say(text="Próba: nyitott billentyűzetnél ez a hosszabb mondat is kifér a billentyűzet fölött")
@@ -2404,12 +2415,10 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
                 _quiet()
                 check(_wait_card(False, 8.0) is not None and _frame(), "[bemondas] a képkeret utána is fut")
             _home()
-        if _want("zar") and align == "right":
-            skip("[bemondas] takarítási zár: a gyorspanel másik oldalon van")
-        elif _want("zar"):
-            touch.tap(1233, sh - dock_h // 2)
+        if _want("zar"):
+            touch.tap(at["status"], sh - dock_h // 2)
             time.sleep(1.2)
-            touch.tap(1115, 587)              # a Gyorsbeállítások „Takarítási zár” csempéje
+            touch.tap(1160, 370)              # a Gyorsbeállítások „Takarítási zár” csempéje
             time.sleep(2.0)
             _say(text="Próba: takarítás közben", level="critical")
             _wait_card(True, 4.0, "kritikus")

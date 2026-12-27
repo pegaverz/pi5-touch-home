@@ -486,9 +486,9 @@ class UpdatesPanel:
         if self.page is not None:
             self.dot_linux.set_visible(has_lx)
             self.dot_app.set_visible(has_app)
-        bar = getattr(self.app, "topbar", None)
+        bar = getattr(self.app, "bar", None)
         if bar is not None:
-            bar.status("update", "Frissítés" if (has_lx or has_app) else "", mode="on", short="Friss.")
+            bar.tell(update=has_lx or has_app)
         qs = getattr(self.app, "quick_settings", None)
         if qs is not None and hasattr(qs, "set_update_badge"):
             qs.set_update_badge(has_lx, has_app)

@@ -107,7 +107,7 @@ ugyanakkora a fizikai méret, a négy méretfokozat pedig mindent arányosan nag
 | --- | --- | --- |
 | `surface` | 0 | sáv, lap |
 | `glass` | 18 dp | áttetsző „üveg” kártya a kezdőlapon |
-| `wb_btn` | 18 dp | az alsó navigációs sáv (waybar) gombjai |
+| `wb_btn` | 18 dp | a tartalék alsó sáv (waybar) gombjai |
 | `group` | 10 dp | sorlemez külső sarkai (`:first-child` / `:last-child`, vágás nélkül), kiválasztott kategória |
 | `control` | 8 dp | gomb, kapcsolósín, választó |
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / jelszint szegmense |
@@ -622,22 +622,27 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
 > (`160 ms`), `scrim_modal`, `modal_bg`, `modal_border` az egységes kerekített üveg-párbeszédablakokhoz;
 > `apps_icon = 60 dp` a sűrűbb, 7–8 oszlopos `Összes app` rácshoz (továbbra is `>= 56 dp`).
 
-### 3. lépcső – Alsó navigációs sáv (waybar) és ideiglenes Appváltó
+### 3. lépcső – Alsó sáv és ideiglenes Appváltó
 
-- **Ikon-központú elrendezés (`56 dp` magas sáv, `68×52 dp` érintési cél, `28 dp` ikonok):**
-  - Bal/közép/jobb (választható `nav_align`): `Vissza` (`nav_back.svg`, ablakfüggő `nav.py back`), `Kezdőlap` (`nav_home.svg` körvonalas házikó, jól elkülönül az `Összes app` 3×3 pöttyrácsától és az `Otthon` tömör ikonjától; `W-h`), `Appváltó` (`nav_switcher.svg`, alul felcsúszó ablaklista + aktív kiemelés).
-  - Másik szél (`Bal` és `Közép` elrendezésnél jobbra, `Jobb` elrendezésnél balra): `Bezárás` (`nav_close.svg`, alapból nincs a sávon: *Megjelenés › Navigációs sáv › App bezárása gomb*; bekapcsolva is csak nyitott app ablaknál jelenik meg, `W-F4`, finom semleges színben – a figyelmeztető `danger` szín a valódi veszélyhez marad), `Billentyűzet` (`nav_keyboard.svg`, nyitott billentyűzetnél X és bezár, `osk-toggle.sh`; az app X-ének megjelenésekor sem mozdul el, lásd 8/9. fejezet), valamint `Gyorsbeállítások` (`nav_quick.svg`). `Jobb` elrendezésnél a bal oldali sorrend `Gyorsbeállítások`, `Billentyűzet`, `Bezárás`.
-  - Felirat nélkül, csak tiszta `28 dp` saját vonalas SVG ikonokkal (`\u200b` + `color: transparent` szöveghelyőrzővel), érintéses téves felugrások elkerülésére kikapcsolt `waybar` buboréksúgóval (`"tooltip": false`). A régi szöveges ablaklista (`wlr/taskbar`) megszűnt.
-  - A launcher gombjainak (`set_mouse_tooltip`) buboréksúgója `TOUCHSCREEN` esemény után elnyomódik, így érintésre sosem ugrik fel, csak egérrel rámutatáskor.
-- **Választható elrendezés (`Beállítások › Megjelenés` › *Navigációs gombok helye*):**
-  - `Bal` (alapértelmezett) | `Közép` | `Jobb` (`design.NAV_ALIGNS`). Azonnal érvényesül a `waybar` `config.jsonc` + `style.css` újragenerálásával és `SIGUSR2` újratöltésével, friss telepítésen is (`display.sync_waybar_style()`).
-  - A `lisgd` szélgesztusok függetlenek a gombok helyzetétől; a `Vissza` gomb elrendezéstől függetlenül az aktuális ablakhoz igazodik (`nav.py back`).
-- **Témakövetés (`design.build_waybar_css`, `waybar` `SIGUSR2`):** a sáv a paletta `bar` színét kapja, elválasztó vonal nélkül,
-  tömören (mögötte a kompozitor fekete háttere van). A lenyomott és az aktív gomb foltja 18 dp sarkú; az aktív kitöltött, sötét
-  ikonnal (`*_active.svg`). Téma-, elrendezés-, felbontás- vagy méretarány-váltáskor `display.sync_waybar_style()` újragenerálja a
-  konfigurációt, a CSS-t és az SVG ikonokat, majd `SIGUSR2`-vel azonnal újratölti a waybart.
+- **Saját sáv (`src/bar.py`, 56. kör):** a Kezdőlaptól független, kicsi GTK4-folyamat, processzorral rajzol (kb. 31 MB, képkockánként 0,6 ms).
+  Nyugalomban percenként egyszer rajzol. A Kezdőlap leállása után is a helyén marad, az ablakok nem mozdulnak.
+  - **Gombok helye (`src/bar_layout.py`):** egyetlen számítás. A sáv ebből rajzol és érzékel, és a kész helyeket elküldi a Kezdőlapnak
+    (Otthon ablak, gyorspanel, érintésolvasó). *Gombok jobbra* (alap): Otthon · Összes app · navigáció, billentyűzet, állapot; *Gombok balra*:
+    navigáció · Összes app · billentyűzet, Otthon, állapot. A közép több elemet is elbír, és félrecsúszik, ha egy szélső csoport odaérne.
+  - **Buborék:** 48 dp magas kapszula, `bubble` színnel (`#25292b` / `#dbdfe2`), 8 dp réssel; az érintési hely a sáv teljes magassága, a rés a
+    közelebbi gombé. Nyitott panel gombja a kiemelőszínnel telik meg (170 ms), lenyomva 3,2 dp-vel keskenyebb.
+  - **Állapot (`src/bar_status.py`):** a NetworkManager és a BlueZ jelzéseiből, lekérdezés nélkül. Az idő a jobb szélen áll, az ikonok tőle balra
+    nyílnak (280 ms, a felső sáv görbéjével). A megszakadt WiFi 2,5 mp után jelez, hogy hálózatváltáskor ne villanjon.
+  - **Kapcsolat (`src/bar_link.py`):** két helyi foglalat, a Kezdőlapé (`bar.sock`) és a billentyűzeté (`bar-touch.sock`); a sáv a foglalat
+    megjelenésére csatlakozik. A Vissza logikája (`nav.py`) a Kezdőlap folyamatában fut; ha az nem él, a sáv külön indítja.
+  - **Teljes képernyőn** a takart sáv a kész képét küldi el a Kezdőlapnak, így a visszacsúszó sáv a mostani időt mutatja.
+- **Felügyelő és tartalék (`src/bar-run.sh`, `pi5-touch-home-bar.service`):** ha a saját sáv 5 mp-en belül háromszor leáll, a waybar indul helyette (a gép
+  újraindításáig vagy a következő frissítésig), és a napló `bar fallback` eseményt kap. Kézzel: *Fejlesztői › Tartalék alsó sáv*. Visszaállított, régi
+  Kezdőlap mellett magától a waybar jön. A waybart a saját sáv közvetlenül a megjelenése előtt állítja le, ezért nincs két sáv.
+- **A waybar elrendezése** a régi `nav_align` (bal, közép, jobb); a fájljait a `display.sync_waybar_style()` a témával együtt frissen tartja.
+- **Próba:** `tests/bar_probe.py` (képek, működés, húzás, tartalék, szivárgás), `tests/bar_latency.py` (koppintástól az első képkockáig).
 - **Alulról nyíló ideiglenes Appváltó (`src/app_switcher.py` + `src/toplevels.py`):**
-  - Közvetlenül az alsó navigációs sáv fölött nyílik (`160 ms` `ds-switcher-in` felcsúszó animációval), vízszintesen az `Appváltó` gombhoz igazítva (követve a `Bal` / `Közép` / `Jobb` elrendezést). Később kártyás áttekintőre cserélhető moduláris ablaklista (`zwlr_foreign_toplevel_manager_v1` / `wlrctl`, koppintás = `activate`, `×` = `close`).
+  - Közvetlenül az alsó navigációs sáv fölött nyílik (`160 ms` `ds-switcher-in` felcsúszó animációval), vízszintesen az `Appváltó` gombhoz igazítva (követve a sáv elrendezését). Később kártyás áttekintőre cserélhető moduláris ablaklista (`zwlr_foreign_toplevel_manager_v1` / `wlrctl`, koppintás = `activate`, `×` = `close`).
 - **Gesztusok (`lisgd`):**
   - **Négy szélmozdulat (26. kör):** alulról fel = mindig a Kezdőlap, teljes képernyőből is egyetlen húzással; bal vagy jobb szélről be = `Vissza`, mint a gomb; felülről le = csak a teljes képernyőből lép ki, máshol nem csinál semmit. Nyitott saját billentyűzetnél az oldalsó húzás csak azt csukja, teljes képernyőnél csak abból lép ki. Képkeretnél az első mozdulat csak a keretet zárja.
   - **Chromium és webappok:** az oldalsó húzásunk ott nem lép, a Chromium saját, nyilas húzása dolgozik (balról vissza, jobbról előre; ehhez az ujjnak a képernyő kb. harmadát kell megtennie). Az `OverlayScrollbar` kapcsoló kell hozzá: a 15 képpontos görgetősáv elnyelné a jobb szélről indított húzást.
@@ -655,7 +660,7 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
     - *Megszakítás:* mozgás közben ugyanaz a gomb a végén fordul vissza (kétszer nyomva semmi). A Kezdőlap a képet onnan viszi el, ahol tart; ha a másik ablak már előtűnt, és bezárásnál vagy az Appváltónál is, előbb a helyére ér minden.
     - *Próba:* `tests/motion_probe.py` (képsorok, késő kockák, nyugalmi terhelés, szivárgás).
   - **Kilépő takarás (`app_exit.py`):** a fejléce a képernyő friss képe, így nem ugrik. Kis ablaknál nincs takarás, mögötte a Kezdőlap él.
-  - **A sáv gombjáról indított felhúzás (`bar_touch.py`):** a waybar már az ujj letételekor elindítja a gomb parancsát, így a Python indulása belefér a koppintásba. A parancs a hatása előtt megkérdezi az `osk_proxy.py` érintésfigyelő szálát, és csak akkor lép, ha az ujj 24 egységen belül maradva felengedett. A húzás akkor sem süti el, ha az ujj a gomb fölé visszatérve enged fel. A parancsot az indulási ideje köti az érintéshez; egérnél (VNC) nincs érintés, ott azonnal lép. A sáv 56 egység magas, a `lisgd` szélsávja 50: a fölső csíkról indított felhúzást a figyelő viszi a Kezdőlapra (`nav.py edge-bar`).
+  - **A sáv gombjáról indított felhúzás (`bar_touch.py`):** a saját sáv maga dönti el, hogy koppintás volt-e, ugyanezzel a határral. A tartalék waybar már az ujj letételekor elindítja a gomb parancsát, így a Python indulása belefér a koppintásba. A parancs a hatása előtt megkérdezi az `osk_proxy.py` érintésfigyelő szálát, és csak akkor lép, ha az ujj 24 egységen belül maradva felengedett. A húzás akkor sem süti el, ha az ujj a gomb fölé visszatérve enged fel. A parancsot az indulási ideje köti az érintéshez; egérnél (VNC) nincs érintés, ott azonnal lép. A sáv 56 egység magas, a `lisgd` szélsávja 50: a fölső csíkról indított felhúzást a figyelő viszi a Kezdőlapra (`nav.py edge-bar`).
   - **Fény a két szélen (`edge_glow.py`):** a `bar_touch.py` olvasójából kapja az ujjakat, és az `osk_proxy.py` folyamatában, saját szálon rajzol. A mozdulatot továbbra is a `lisgd` hajtja végre; a fény ugyanazokkal a határokkal dönt (a tesztje a `gestures.sh` beállításaival veti össze), azt is követve, hogy a `lisgd` balról fölfelé és jobbról lefelé 22°-nál, a másik irányban 23°-nál vált ferdére. Visszavitt, 2 mp-nél lassabb vagy ferde húzásnál visszagyengül.
     - *Szín:* semleges, a világos jel sötét alapon (`edge_glow.COLORS`); halványabb, ha a Kezdőlap van elöl, és nincs rajta mit bezárni (`nav-state.json` `menu`). Ha nem biztos, a világosabb.
     - *Nincs fény:* Chromiumban és webappban (kivéve teljes képernyőn, nyitott billentyűzetnél, Gyorsbeállításoknál és Appváltónál, mert ott a húzásunk lép), képkeretnél, takarítási zárnál (`clean-lock.pid`), csúszka vagy kártyasor húzásakor (`h-drag`).
@@ -674,7 +679,7 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
 - **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + osztó + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.
 
 > Új/finomított tokenek indoklása: `wb_height` (`56 dp`), `wb_btn_h` (`52 dp`), `wb_btn_min_w` (`68 dp`),
-> `wb_icon` (`28 dp`), `NAV_ALIGNS` (`left` / `center` / `right`), `RADIUS["wb_btn"]` (`18 dp`),
+> `wb_icon` (`28 dp`), `RADIUS["wb_btn"]` (`18 dp`),
 > `switcher_w` (`500 dp`), `switcher_row_h` (`68 dp`), `switcher_icon` (`40 dp`), az alsó navigációs sávhoz
 > és az alulról nyíló Appváltóhoz.
 
@@ -776,10 +781,9 @@ Android-ablakoknál (`waydroid.*` és egyablakos `Waydroid` + aktív csomag) az 
 dokk/Összes app `android` ikonfeloldását használja (`>= 48 px`), így valódi alkalmazásikon jelenik
 meg általános földgömb helyett.
 
-**Otthon gomb és ablak (`src/home_panel.py`, `src/ha_text.py`).** A gomb a waybar `custom/ha` modulja
-(`236 × 52 dp`, `design.BAR_HA`), csak mentett Home Assistant-kulcsnál kerül a sávra: középre igazított
-navigációnál balra, egyébként középre. A szövegét a launcher írja (`ha-button.json`), a szélessége rögzített,
-csak a név rövidül. Az ablak `OVERLAY` réteg, amely nyitva a gomb helyét is kirajzolja, ezért a kinövés
+**Otthon gomb és ablak (`src/home_panel.py`, `src/ha_text.py`).** A gombot az alsó sáv rajzolja
+(`236 × 48 dp`), csak mentett Home Assistant-kulcsnál van kint, és az ablak a gombja oldalán nyílik. A szövegét a
+launcher küldi, a szélessége rögzített, csak a név rövidül. Az ablak `OVERLAY` réteg, amely nyitva a gomb helyét is kirajzolja, ezért a kinövés
 elrendezés nélkül, egyetlen `snapshot`-ból megy (`grow_rect`, `380 / 260 ms`). A panel `1056 × 584 dp`, a kisebb
 képernyőhöz igazodik. A bemeneti terület a sáv gombjait kihagyja, így azok nyitott ablaknál is élnek.
 Csukva nincs képkocka-óra és nincs frissítés; a gomb szövege csak változáskor íródik.
@@ -828,8 +832,8 @@ amiből kinőtt.
 
 ### 6. lépcső – Gyorsbeállítások központ, fényerő, Most szól, pirula és takarítási zár (v0.3)
 
-**Gyorsbeállítások központ (`src/quick_settings.py`, `gtk4-layer-shell`).** Az alsó `waybar` jobb
-szélén lévő *Gyorsbeállítások* gomb alulról, az alsó sáv fölé nyitja a felületet
+**Gyorsbeállítások központ (`src/quick_settings.py`, `gtk4-layer-shell`).** Az alsó sáv jobb
+szélén lévő állapot-buborék alulról, a külső szélére igazítva, az alsó sáv fölé nyitja a felületet
 `Gtk4LayerShell.Layer.OVERLAY` rétegen (`KeyboardMode.ON_DEMAND`, `exclusive_zone = -1`), így a háttér-sötétítés (`ds-modal-backdrop`) a teljes képernyőt egyenletesen elsötétíti az alsó sáv (`waybar`) fölött a dokk sávjában is, miközben a `waybar` érintetlen marad.
 Így a panel nem ablak (`toplevel`), nem jelenik meg az Appváltóban, nem zavarja az osztott
 nézetet és a `waydroid-fswatch`-ot, és valódi teljes képernyős Android/Linux appok fölött is
@@ -1188,8 +1192,7 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 
 - **Három mód:** a Vissza gomb és kézmozdulat (`nav.close_own_osk()`: az első csak a billentyűzetet zárja, az app és az oldal marad; a következő a szokásos Vissza), a billentyűzet lefelé nyila, és a sáv billentyűzet-gombja, amely nyitva X. Mindez csak a saját (squeekboard) billentyűzetre vonatkozik, az Android sajátjára nem.
 - **Szélső csíkok (`set_edge_guard`):** a Chromium a szélről indított húzást maga is visszalépésnek veszi. Amíg a billentyűzet nyitva van, mindkét szélen, a fejléc és a billentyűzet között egy láthatatlan, a kijelző 1/64-e széles réteg elnyeli az érintést az app elől; a kézmozdulatot a `lisgd` közvetlenül az érintőképernyőről olvassa, ezért az működik.
-- **Állapot:** a proxy az `osk-state.json` `open` és `closed_at` mezőjébe írja, és változáskor `SIGUSR1`-gyel szól a sáv figyelőinek (`watch kb`, `watch close`); nincs lekérdezés. Csukódáskor (`CLOSE_*`) már nem számít nyitottnak, kiosztásváltás közben viszont igen (`RELOAD_HOLD_S`), így az ikon nem villan.
-- **Az appot bezáró X** nyitott billentyűzetnél nincs a sávban, és a zárás után 0,5 mp-cel jön vissza (`APP_X_RETURN_S`, egyszeri ébresztéssel). Ez a sáv belső oldalán lévő elem, ezért a többi gomb nem mozdul. A `nav.py close --source waybar` ez idő alatt akkor sem zár appot, ha a koppintás a gomb eltűnése előtt ért be.
+- **Állapot:** a proxy az `osk-state.json` `open` és `closed_at` mezőjébe írja, és változáskor a sávnak a nyitott foglalaton szól (a tartalék waybar figyelőjének `SIGUSR1`-gyel); nincs lekérdezés. Csukódáskor (`CLOSE_*`) már nem számít nyitottnak, kiosztásváltás közben viszont igen (`RELOAD_HOLD_S`), így az ikon nem villan.
 - **Kezdőlap nyitott billentyűzetnél:** az ablakot az azonosítója alapján, közvetlenül állítjuk teljes méretre (`set_window_maximized`), lerakva is; egy billentyűparancs az épp aktív ablakra hatna, és elveszne. A kilépő takarás képe ilyenkor a képernyő pillanatképe a billentyűzettel együtt, ezért ikon nem villan be.
 - **A saját újratöltéseink nem nyitják és nem csukják (46. kör):** a kiemelőszín a billentyűzet stíluslapjában van, ezért színváltáskor a squeekboard
   újraindul, és induláskor egy pillanatra megmutatja magát. A kapu ezt csak akkor engedheti ki, ha a compositor szerint van fókuszban szövegmező (az

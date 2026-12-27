@@ -113,7 +113,7 @@ def main():
         for name in a.states or STATES:
             STATES[name](st, True)
             time.sleep(4)
-            pids = {"felület": [st.procs["launcher"].pid], "labwc": [int(st.env["LABWC_PID"])], "sáv": [st.procs["waybar"].pid],
+            pids = {"felület": [st.procs["launcher"].pid], "labwc": [int(st.env["LABWC_PID"])], "sáv": [st.bar_pid()],
                     "billentyűzet": [osk, *kids(osk)]}
             st.launcher("meter.take() and None")
             woke = {k: sum(map(wakes, v)) for k, v in pids.items()}

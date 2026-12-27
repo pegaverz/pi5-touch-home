@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – alsó navigációs sáv (waybar) állapotfigyelő és műveletek.
+"""Pi5 Touch Home – a felület állapotfájlja, és a tartalék alsó sáv (waybar) figyelői és műveletei. A saját sáv: bar.py.
 
 GTK nélkül importálható és tesztelhető.
 
 Alparancsok:
-  waybar_nav.py watch <home|switcher|kb|close|quick|ha>   élő JSON sorok waybarhoz (0% CPU, Wayland push + SIGUSR1)
+  waybar_nav.py watch <home|switcher|kb|quick|ha>   élő JSON sorok waybarhoz (0% CPU, SIGUSR1)
   waybar_nav.py switcher                      Appváltó panel nyitása / zárása
   waybar_nav.py quick-settings                Gyorsbeállítások központ nyitása / zárása
   waybar_nav.py home-panel                    Otthon ablak nyitása / zárása
@@ -22,10 +22,10 @@ import time
 if __name__ == "__main__":
     signal.signal(signal.SIGUSR1, lambda *_: None)
 
+import bar_link as pth_bar_link
 import bar_touch as pth_bar_touch
 import event_log as pth_event_log
 import settings as pth_settings
-import toplevels as pth_toplevels
 
 
 def _set_parent_death_signal():
@@ -182,11 +182,6 @@ def frame_swallows_touch(path=None, now=None):
         return False
 
 
-# A billentyűzet zárása után ennyivel jön vissza az appot bezáró X: a dupla koppintás második
-# érintése még ne az appot érje
-APP_X_RETURN_S = 0.5
-
-
 def read_osk_state(path=None):
     """A saját billentyűzet a sáv szemszögéből (az osk_proxy.py írja, és jelez is, ha változik).
 
@@ -202,19 +197,10 @@ def read_osk_state(path=None):
         return {"open": False, "closed_at": 0.0}
 
 
-def app_x_wait(osk, now=None):
-    """Mikor látszhat az appot bezáró X: 0.0 most; pozitív: ennyi mp múlva; None: nyitva a billentyűzet."""
-    osk = osk or {}
-    if osk.get("open"):
-        return None
-    now = time.monotonic() if now is None else now
-    left = float(osk.get("closed_at") or 0.0) + APP_X_RETURN_S - now
-    # A pár ezredmásodperccel „jövőbeli” zárás is friss; a jóval későbbi (hibás) érték nem számít
-    return min(left, APP_X_RETURN_S) if 0.0 < left < APP_X_RETURN_S + 1.0 else 0.0
-
-
 def notify_watchers(kind=""):
-    """Ébreszti a futó waybar_nav.py watch folyamatokat (azonnali UI frissítés); `kind`: csak az egyiket."""
+    """Ébreszti a tartalék sáv figyelőit; `kind`: csak az egyiket. A saját sáv mellett ilyenek nem futnak."""
+    if pth_bar_link.mode() == "own":
+        return
     try:
         pth_settings.spawn_detached(
             ["pkill", "-USR1", "-u", str(os.getuid()), "-f", r"waybar_nav\.py watch" + (f" {kind}$" if kind else "")],
@@ -224,7 +210,7 @@ def notify_watchers(kind=""):
         pass
 
 
-def module_payload(kind, launcher_state, windows, osk=None, now=None):
+def module_payload(kind, launcher_state, osk=None):
     """Előállítja a waybar custom modul JSON objektumát."""
     if kind == "home":
         # A Kezdőlap gomb nem kap állandó aktív kiemelést, hogy megjelenése
@@ -239,35 +225,25 @@ def module_payload(kind, launcher_state, windows, osk=None, now=None):
     if kind == "kb":
         is_open = bool((osk or {}).get("open"))
         return {"text": "\u200b", "tooltip": "Billentyűzet", "class": "open" if is_open else "inactive"}
-    if kind == "close":
-        act = app_x_wait(osk, now) == 0.0 and pth_toplevels.has_visible_app_window(windows)
-        return {"text": "\u200b" if act else "", "tooltip": "Bezárás", "class": "visible" if act else "hidden"}
     if kind == "ha":                       # üres szövegnél a waybar elrejti a gombot
         return {"text": read_ha_button(), "tooltip": "Otthon", "class": "live"}
     raise ValueError(f"ismeretlen modul: {kind}")
 
 
-def format_module_line(kind, launcher_state, windows, osk=None, now=None):
-    return json.dumps(module_payload(kind, launcher_state, windows, osk, now), ensure_ascii=False)
+def format_module_line(kind, launcher_state, osk=None):
+    return json.dumps(module_payload(kind, launcher_state, osk), ensure_ascii=False)
 
 
-def _emit(last_line, kind, launcher_state, windows):
-    osk = read_osk_state() if kind in ("kb", "close") else None
-    line = format_module_line(kind, launcher_state, windows, osk)
+def _emit(last_line, kind):
+    line = format_module_line(kind, read_launcher_state(), read_osk_state() if kind == "kb" else None)
     if line != last_line:
         print(line, flush=True)
         return line
     return last_line
 
 
-def _wait_s(kind, idle_s):
-    """A következő jelzésig várunk; csak a billentyűzet után visszatérő X kér egyszeri ébresztést."""
-    left = app_x_wait(read_osk_state()) if kind == "close" else None
-    return min(idle_s, left + 0.005) if left else idle_s
-
-
 def cmd_watch(kind):
-    if kind not in ("home", "switcher", "kb", "close", "quick", "ha"):
+    if kind not in ("home", "switcher", "kb", "quick", "ha"):
         print(f"Ismeretlen modul: {kind}", file=sys.stderr)
         return 64
 
@@ -280,92 +256,35 @@ def cmd_watch(kind):
     signal.set_wakeup_fd(w_fd, warn_on_full_buffer=False)
     signal.signal(signal.SIGUSR1, lambda *_: None)
 
-    def _close_pipe():
+    last = _emit(None, kind)
+    try:
+        while os.getppid() == initial_ppid:
+            try:
+                readable, _, _ = select.select([r_fd], [], [], 30.0)
+            except InterruptedError:
+                continue
+            if r_fd in readable:
+                try:
+                    os.read(r_fd, 256)
+                except BlockingIOError:
+                    pass
+            last = _emit(last, kind)
+    finally:
         try:
             signal.set_wakeup_fd(-1)
         except (OSError, ValueError):
             pass
         for fd in (r_fd, w_fd):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-    def _drain_pipe():
-        try:
-            os.read(r_fd, 256)
-        except BlockingIOError:
-            pass
-
-    def _watch_state_only():
-        last = _emit(None, kind, read_launcher_state(), [])
-        try:
-            while os.getppid() == initial_ppid:
-                try:
-                    readable, _, _ = select.select([r_fd], [], [], 30.0)
-                except InterruptedError:
-                    continue
-                if r_fd in readable:
-                    _drain_pipe()
-                last = _emit(last, kind, read_launcher_state(), [])
-        finally:
-            _close_pipe()
-        return 0
-
-    demo = os.environ.get("PTH_TEST_TOPLEVELS")
-    if demo is not None or not os.environ.get("WAYLAND_DISPLAY"):
-        wins = pth_toplevels.list_windows()
-        last = _emit(None, kind, read_launcher_state(), wins)
-        if demo is not None:
-            # Fej nélküli tesztben maradjon életben a folyamat amíg a waybar fut, és figyelje a SIGUSR1-et
-            try:
-                while os.getppid() == initial_ppid:
-                    try:
-                        readable, _, _ = select.select([r_fd], [], [], _wait_s(kind, 10.0))
-                    except InterruptedError:
-                        continue
-                    if r_fd in readable:
-                        _drain_pipe()
-                    last = _emit(last, kind, read_launcher_state(), pth_toplevels.list_windows())
-            finally:
-                _close_pipe()
-        else:
-            _close_pipe()
-        return 0
-
-    # A Kezdőlap, Appváltó, Billentyűzet és Gyorsbeállítások gombok csak egy állapotfájltól
-    # függenek: azonnal megjelennek Wayland-kapcsolat nélkül is, és SIGUSR1-re frissülnek.
-    if kind in ("home", "switcher", "kb", "quick", "ha"):
-        return _watch_state_only()
-
-    cli = pth_toplevels.WaylandToplevelClient()
-    try:
-        cli.connect(timeout=2.0)
-    except OSError:
-        print(format_module_line(kind, read_launcher_state(), []), flush=True)
-        _close_pipe()
-        return 1
-
-    last = _emit(None, kind, read_launcher_state(), cli.snapshot())
-    wl_fd = cli.sock.fileno()
-    try:
-        while not cli.finished and os.getppid() == initial_ppid:
-            try:
-                readable, _, _ = select.select([wl_fd, r_fd], [], [], _wait_s(kind, 30.0))
-            except InterruptedError:
-                continue
-            if r_fd in readable:
-                _drain_pipe()
-            if wl_fd in readable:
-                cli.pump_nonblocking()
-            last = _emit(last, kind, read_launcher_state(), cli.snapshot())
-    finally:
-        cli.close_conn()
-        _close_pipe()
+            os.close(fd)
     return 0
 
 
+local_action = None         # a Kezdőlap folyamatában: fn(művelet, szöveg), külön parancs nélkül
+
+
 def _activate_launcher_action(action, str_param=None):
+    if local_action is not None:
+        return local_action(action, str_param)
     try:
         if str_param is not None:
             cmd = [
@@ -421,7 +340,7 @@ def main(argv):
         return cmd_quick_settings()
     if len(argv) >= 2 and argv[1] == "home-panel":
         return cmd_home_panel()
-    print("Használat: waybar_nav.py watch <home|switcher|kb|close|quick|ha> | switcher | quick-settings | home-panel",
+    print("Használat: waybar_nav.py watch <home|switcher|kb|quick|ha> | switcher | quick-settings | home-panel",
           file=sys.stderr)
     return 64
 

@@ -8,8 +8,9 @@ visszaállítás vagy kézi config.sh –, a többi futó komponenst is újratö
 - felhasználói szolgáltatások: systemctl --user daemon-reload, a végén a hangszóró újraindítása (ha fut;
   az épp szóló bemondást legfeljebb SPEAKER_WAIT_S ideig megvárja);
 - labwc: a méretfüggő beállítások újragenerálása (display.py window-rules) + labwc --reconfigure;
-- waybar, billentyűhang (keyclick.py), kézmozdulatok (lisgd): leállítás, az autostart
-  hurkai azonnal újraindítják őket az új fájlokkal.
+- alsó sáv: a saját szolgáltatása indul újra; a régebbi munkamenet waybar-hurka előbb leáll (start_bar);
+- billentyűhang (keyclick.py), kézmozdulatok (lisgd): leállítás, az autostart hurkai azonnal
+  újraindítják őket az új fájlokkal.
 
 Normál indításkor (nincs változás) semmit nem csinál. A munkamenet-indító és az autostart
 változását a root segéd jelzi (REBOOT_REQUIRED=1), azt csak újraindítás hozza be.
@@ -191,6 +192,25 @@ def restart_speaker(wait_s=SPEAKER_WAIT_S):
     return "hangszóró újraindítva"
 
 
+BAR_UNIT = "pi5-touch-home-bar.service"
+
+
+def start_bar(pid):
+    """Az alsó sáv az új kóddal. A 0.7 előtti munkamenet autostart-hurka a waybart újra meg újra elindítaná: az előbb áll le,
+    maga a waybar viszont marad, amíg a saját sáv kész nem lesz (bar.py), így a képernyő nem marad sáv nélkül."""
+    uid = str(os.getuid())
+    _run(["pkill", "-u", uid, "-f", "^sh -c .*while kill -0.*waybar -c"], 5)
+    if _run(["systemctl", "--user", "restart", BAR_UNIT], 15) == 0:
+        return True
+    try:
+        subprocess.Popen([os.path.join(APP, "bar-run.sh")], env=dict(os.environ, **({"LABWC_PID": str(pid)} if pid else {})),  # noqa: S603  # fix parancs
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+    except OSError:
+        return False
+    return True
+
+
 def reload_session():
     """A futó komponensek újratöltése az új változattal (hiba esetén a többi lépés megy tovább)."""
     uid = str(os.getuid())
@@ -210,8 +230,7 @@ def reload_session():
     pid = _labwc_pid()
     if pid:
         _run(["labwc", "--reconfigure"], 5, env=dict(os.environ, LABWC_PID=str(pid)))
-    _run(["pkill", "-u", uid, "-x", "waybar"], 5)
-    _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "waybar_nav[.]py")], 5)
+    start_bar(pid)
     # Csak maga a python folyamat (az autostart „sh -c … keyclick.py” hurka marad, újraindítja)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "keyclick[.]py")], 5)
     _run(["pkill", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "fullscreen_watch[.]py")], 5)
@@ -253,7 +272,7 @@ def reload_session():
     speaker = restart_speaker()
     if pth_event_log is not None:
         pth_event_log.log_event("ui", "session_reload", "post_update", phase="done")
-    _log(f"frissítés után: {speaker}; labwc, waybar, billentyűhang, teljes képernyő figyelő, kézmozdulatok, VNC figyelő újratöltve")
+    _log(f"frissítés után: {speaker}; labwc, alsó sáv, billentyűhang, teljes képernyő figyelő, kézmozdulatok, VNC figyelő újratöltve")
 
 
 def maybe_reload_async():

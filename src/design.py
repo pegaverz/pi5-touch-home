@@ -80,7 +80,12 @@ SIZE = {
     "qs_gap": 10,             # a Gyorsbeállítások elemei közti rés
     "qs_art": 52,             # a zene borítója
     "qs_round_btn": 48,       # a gyorspanel kerek gombjai (némítás, sötét mód, nyíl, alsó sor)
-    "wb_height": 56,          # alsó navigációs sáv (waybar) magassága (csak ikonok)
+    "wb_height": 56,          # az alsó sáv magassága
+    "bb_h": 48,               # az alsó sáv buborékai (bar_layout.py): magasság, egyetlen gomb és egy navigációs gomb szélessége,
+    "bb_one": 64,             # a buborékok közti rés, és a szélső buborék távolsága a képernyő szélétől
+    "bb_nav": 60,
+    "bb_gap": 8,
+    "bb_edge": 12,
     "wb_btn_h": 52,           # alsó sáv gomb vizuális magassága (68×52 dp)
     "wb_btn_min_w": 68,       # alsó sáv gomb minimális szélessége (≥ 56 dp érintési cél)
     "wb_icon": 28,            # alsó sáv nagy saját vonalas ikonméret
@@ -202,8 +207,9 @@ def effective_theme_after_toggle(settings, now=None, demo=None):
     """A sötét mód gomb cél-témája: a most láthatónak az ellenkezője, kézi módban."""
     cur = resolve_current_theme(settings, now=now, demo=demo)
     return "light" if cur == "dark" else "dark"
-NAV_ALIGNS = (("left", "Bal"), ("center", "Közép"), ("right", "Jobb"))
-DEFAULT_NAV_ALIGN = "left"
+BAR_LAYOUTS = (("left", "Gombok balra"), ("right", "Gombok jobbra"))
+DEFAULT_BAR_LAYOUT = "right"
+DEFAULT_NAV_ALIGN = "left"       # a tartalék sávé (waybar): left | center | right
 
 # A felület színei: minden rész (launcher, alsó sáv, ablakfejléc, Android-fejléc, osztó, billentyűzet, indítókép, felugró
 # panelek) ezekből él. A táblázat és az indoklás: docs/DESIGN.md, 3. fejezet. A választható kiemelés: theme.ACCENTS.
@@ -349,10 +355,10 @@ def _palette(name, accent_key):
         "sky_dim": "rgba(255, 255, 255, 0.78)",
         "all_apps": "#33477a",
         "hp_level": "#73787d" if light else "#868c92",
+        "bubble": "#dbdfe2" if light else "#25292b",      # az alsó sáv buborékai
         "wb_press": mix(bar, fg, 0.10),
         "wb_live": mix(fg, bar, 0.26),
         "wb_close_bg": mix(bar, fg, 0.07),
-        "wb_close_fg": mix(fg, bar, 0.15),
         "wb_close_press": mix(bar, fg, 0.14),
         # Ablakfejléc: ugyanaz az anyag, mint az alsó sáv; félképernyőn a fókuszos ablakot a kiemelés kerete és a teljes
         # erejű szöveg mutatja
@@ -484,9 +490,10 @@ def nav_align_mode(cfg):
     return align if align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
 
 
-def bar_close_on(cfg):
-    """Kint legyen-e az appot bezáró X az alsó sávon (alapból nem)."""
-    return ((cfg or {}).get("display") or {}).get("bar_close") is True
+def bar_layout_mode(cfg):
+    """Az alsó sáv elrendezése: right (Gombok jobbra) vagy left (Gombok balra)."""
+    got = ((cfg or {}).get("display") or {}).get("bar_layout")
+    return got if got in ("left", "right") else DEFAULT_BAR_LAYOUT
 
 
 # ---------------------------------------------------------------- csúszka
@@ -694,7 +701,7 @@ window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
 window.ds-qs-win,
 window.ds-qs-win.ds.ds-light,
 window.ds-qs-win.ds.ds-dark { background: transparent; background-image: none; }
-window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
+window.ds-qs-win .ds-modal-backdrop { padding: 14px 0 16px 0; }
 .ds .ds-qs-panel { padding: 8px 14px 14px 14px; border-radius: 28px; }
 .ds .ds-qs-handle { min-width: 40px; min-height: 4px; border-radius: 999px; }
 .ds .ds-qs-tile { min-height: 76px; padding: 15px 18px 13px 18px; border-radius: 20px; }
@@ -1460,7 +1467,7 @@ tooltip label {{
     background-size: {ha_icon}px {ha_icon}px;
     background-image: url("{icon_dir}/nav_ha.svg");
 }}
-#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-close, #custom-quick {{
+#custom-back, #custom-home, #custom-switcher, #custom-kb, #custom-quick {{
     min-height: {btn_h}px;
     min-width: {btn_min_w}px;
     margin: {margin_y}px {margin_x}px;
@@ -1489,10 +1496,6 @@ tooltip label {{
     background-color: {wb_close_bg};
     background-image: url("{icon_dir}/nav_kb_close.svg");
 }}
-#custom-close {{
-    background-color: {wb_close_bg};
-    background-image: url("{icon_dir}/nav_close.svg");
-}}
 #custom-quick {{
     background-image: url("{icon_dir}/nav_quick.svg");
 }}
@@ -1508,7 +1511,7 @@ tooltip label {{
 #custom-ha:hover {{
     animation: wb-tap 350ms ease-in 1;
 }}
-#custom-close:hover, #custom-kb.open:hover {{
+#custom-kb.open:hover {{
     animation: wb-tap-plate 350ms ease-in 1;
 }}
 #custom-switcher.active, #custom-switcher.active:hover {{
@@ -1534,7 +1537,6 @@ def waybar_icon_specs(theme_name):
         ("nav_switcher_active.svg", "nav_switcher", pal["on_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["fg"]),
         ("nav_kb_close.svg", "nav_close", pal["fg"]),
-        ("nav_close.svg", "nav_close", pal["wb_close_fg"]),
         ("nav_quick.svg", "nav_quick", pal["fg"]),
         ("nav_quick_active.svg", "nav_quick", pal["on_fg"]),
         ("nav_ha.svg", "nav_ha", pal["fg"]),
@@ -1544,19 +1546,17 @@ def waybar_icon_specs(theme_name):
 BAR_HA = "custom/ha"          # az Otthon gomb: szélesebb a többinél, élő szöveggel
 
 
-def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home", bar_close=False, ha=False):
+def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home", ha=False):
     """Az alsó navigációs sáv (waybar) konfigurációja a választott elrendezéssel. `ha`: az Otthon gomb is
     kint van: középső navigációnál a bal szélen, különben a szabad középen, így a többi gomb nem mozdul."""
     align = nav_align if nav_align in ("left", "center", "right") else DEFAULT_NAV_ALIGN
     nav_mods = ["custom/back", "custom/home", "custom/switcher"]
     if align == "center":
-        m_left, m_center, m_right = [], nav_mods, ["custom/close", "custom/kb", "custom/quick"]
+        m_left, m_center, m_right = [], nav_mods, ["custom/kb", "custom/quick"]
     elif align == "right":
-        m_left, m_center, m_right = ["custom/quick", "custom/kb", "custom/close"], [], nav_mods
+        m_left, m_center, m_right = ["custom/quick", "custom/kb"], [], nav_mods
     else:
-        m_left, m_center, m_right = nav_mods, [], ["custom/close", "custom/kb", "custom/quick"]
-    if not bar_close:
-        m_left, m_right = ([m for m in mods if m != "custom/close"] for mods in (m_left, m_right))
+        m_left, m_center, m_right = nav_mods, [], ["custom/kb", "custom/quick"]
     if ha:
         (m_left if align == "center" else m_center).append(BAR_HA)
     app_dir = str(app_dir or "/opt/pi5-touch-home").rstrip("/")
@@ -1598,14 +1598,6 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
             "tooltip": False,
             "on-click": "/opt/pi5-touch-home/osk-toggle.sh",
         },
-        "custom/close": {
-            "exec": f"trap '' USR1; exec python3 {app_dir}/waybar_nav.py watch close",
-            "return-type": "json",
-            "format": "{}",
-            "restart-interval": 1,
-            "tooltip": False,
-            "on-click": f"python3 {app_dir}/nav.py close --source waybar",
-        },
         "custom/quick": {
             "exec": f"trap '' USR1; exec python3 {app_dir}/waybar_nav.py watch quick",
             "return-type": "json",
@@ -1627,13 +1619,13 @@ def build_waybar_config(ui_scale, nav_align="left", app_dir="/opt/pi5-touch-home
     }
 
 
-def _bar_groups(width, ui_scale, nav_align, bar_close, ha=False):
+def _bar_groups(width, ui_scale, nav_align, ha=False):
     """A sáv gombcsoportjai: `([[(gomb, bal, jobb), …], …], a csoport körüli keskeny rés)`; a gombok közti rés
     fele-fele a szomszédoké. A méretek a `build_waybar_css` szerint."""
     f = dp_factor(ui_scale)
     edge, gap, btn, border, ha_w = (max(1, int(v * f + 0.5)) for v in (
         12, 4, SIZE["wb_btn_min_w"], 1, SIZE["wb_ha_w"]))
-    conf = build_waybar_config(ui_scale, nav_align, bar_close=bar_close, ha=ha)
+    conf = build_waybar_config(ui_scale, nav_align, ha=ha)
     groups = []
     for side in ("left", "center", "right"):
         mods = conf[f"modules-{side}"]
@@ -1649,19 +1641,19 @@ def _bar_groups(width, ui_scale, nav_align, bar_close, ha=False):
     return groups, edge
 
 
-def bar_button_at(x, width, ui_scale, nav_align="left", bar_close=False, ha=False):
+def bar_button_at(x, width, ui_scale, nav_align="left", ha=False):
     """Melyik gombé a sáv `x` képpontja (pl. `custom/home`), vagy None az üres részen. A gombok közti keskeny
     rés a szomszéd gombé."""
-    groups, edge = _bar_groups(width, ui_scale, nav_align, bar_close, ha)
+    groups, edge = _bar_groups(width, ui_scale, nav_align, ha)
     for cells in groups:
         if cells[0][1] - edge <= x < cells[-1][2] + edge:
             return next((m for m, _a, b in cells if x < b), cells[-1][0])
     return None
 
 
-def bar_gaps(width, ui_scale, nav_align="left", bar_close=False, ha=False):
+def bar_gaps(width, ui_scale, nav_align="left", ha=False):
     """A sáv üres részei: `[(bal, jobb), …]` képpontban; pontosan ott, ahol a `bar_button_at` None."""
-    groups, edge = _bar_groups(width, ui_scale, nav_align, bar_close, ha)
+    groups, edge = _bar_groups(width, ui_scale, nav_align, ha)
     out, pos = [], 0
     for cells in groups:
         left = math.ceil(cells[0][1] - edge)
@@ -1677,7 +1669,7 @@ def ha_button_rect(width, height, ui_scale, nav_align="left"):
     """Az Otthon gomb téglalapja a képernyőn (x, y, szélesség, magasság): innen nő ki az ablaka."""
     f = dp_factor(ui_scale)
     gap = max(1, int(4 * f + 0.5))
-    x = next(a for cells in _bar_groups(width, ui_scale, nav_align, False, True)[0]
+    x = next(a for cells in _bar_groups(width, ui_scale, nav_align, True)[0]
              for m, a, _b in cells if m == BAR_HA) + gap
     bar_h, w, h = (dp(SIZE[k], ui_scale) for k in ("wb_height", "wb_ha_w", "wb_btn_h"))
     return int(x), height - bar_h + max(0, (bar_h - h) // 2), w, h

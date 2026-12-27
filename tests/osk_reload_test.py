@@ -49,11 +49,11 @@ def tiles(st):
 
 
 def bar(st):
-    st.sh("pkill", "-USR2", "-x", "waybar")
+    st.launcher("app.bar.send(quit=True)")          # a felügyelője azonnal újat indít
 
 
 def nav_align(st):
-    st.launcher(SF + "_nav_align_set('center' if app.current_nav_align() != 'center' else 'left')")
+    st.launcher(SF + "_bar_layout_set('left' if app.current_bar_layout() != 'left' else 'right')")
 
 
 def variant(st):
@@ -62,17 +62,15 @@ def variant(st):
 
 def update(st):
     """Frissítés után a közvetítő és a sáv is újraindul."""
-    for name in ("osk", "waybar"):
-        st.procs[name].terminate()
-        st.procs[name].wait(5)
-    st.start_bar()
+    st.launcher("app.bar.send(quit=True)")
+    st.procs["osk"].terminate()
+    st.procs["osk"].wait(5)
     st.start_osk()
 
 
 def scale(st):
     st.scale = 1.1 if getattr(st, "scale", 1.0) == 1.0 else 1.0
     st.sh("python3", f"{st.src}/display.py", "scale", str(st.scale))
-    st.start_bar()
 
 
 def mode(st):
@@ -80,7 +78,6 @@ def mode(st):
     st.sh("python3", f"{st.src}/display.py", "set", "1920x1080")
     time.sleep(0.8)
     st.sh("python3", f"{st.src}/display.py", "revert")
-    st.start_bar()
 
 
 CASES = {f.__name__: f for f in (accent, theme, auto_theme, labwc, tiles, bar, nav_align, variant, update, scale, mode)}

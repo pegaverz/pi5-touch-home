@@ -92,7 +92,12 @@ class TestWaybarGuard(unittest.TestCase):
             ls = f.read()
 
         self.assertIn("ln -sfn /dev/null /etc/systemd/user/waybar.service", cfg)
-        self.assertIn('waybar -c "$W/config.jsonc" -s "$W/style.css"', cfg)
+        with open(os.path.join(os.path.dirname(POST_UPDATE), "bar-run.sh"), encoding="utf-8") as f:
+            run = f.read()
+        self.assertIn('waybar -c "$w/config.jsonc" -s "$w/style.css"', run)
+        self.assertIn("stop_foreign_waybars", run)
+        self.assertNotRegex(cfg, r"(?m)^sh -c .*waybar -c", "a sávot csak a felügyelője indíthatja")
+        self.assertIn("pi5-touch-home-bar.service", cfg)
         self.assertIn('systemctl --user stop waybar.service', cfg)
         self.assertIn('"waybar.service"', pu)
         self.assertIn("/etc/systemd/user/waybar.service", chk)

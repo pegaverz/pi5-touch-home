@@ -179,18 +179,16 @@ class ServerTest(unittest.TestCase):
 
 class ButtonsAskFirstTest(unittest.TestCase):
     def test_no_button_acts_on_a_swipe(self):
-        for call in (lambda: nav.go_home(), lambda: nav.go_back(), lambda: nav.close_active(),
+        for call in (lambda: nav.go_home(), lambda: nav.go_back(),
                      waybar_nav.cmd_switcher, waybar_nav.cmd_quick_settings):
             with mock.patch.object(bar_touch, "tapped", return_value=False) as asked, \
-                    mock.patch.object(waybar_nav, "app_x_wait", return_value=0.0), \
                     mock.patch.object(waybar_nav, "_activate_launcher_action") as act, \
                     mock.patch.object(nav, "_run_cmd") as run, \
                     mock.patch.object(nav, "close_own_osk") as osk, \
-                    mock.patch.object(nav.pth_toplevels, "close_window") as close, \
                     mock.patch.object(nav.pth_event_log, "log_event") as log:
                 self.assertEqual(call(), 0)
                 asked.assert_called_once()
-                for m in (act, run, osk, close, log):
+                for m in (act, run, osk, log):
                     m.assert_not_called()
 
     def test_gestures_and_keys_do_not_wait(self):

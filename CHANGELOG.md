@@ -33,6 +33,14 @@
 - **A kis ablak is a csempéjébe repül:** lerakáskor a saját helyéről és méretéből indul, felhúzáskor követi az ujjad, újranyitáskor pedig a csempéből a saját helyére nő ki. Bezáráskor helyben tűnik el.
 - **Nincs színes csík az Android-appok fejlécén**, és kilépéskor a fejléc egy képpontot sem ugrik.
 
+### Alsó sáv
+- **Új alsó sáv:** a gombok kerek buborékokban ülnek, koppintásra azonnal benyomódnak, és a panelek érezhetően gyorsabban nyílnak. A nyitott panel gombja a kiemelőszínnel telik meg.
+- **Idő és kapcsolatok a sávon:** a jobb szélén mindig látszik az idő, a WiFi ereje vagy a kábel, a csatlakozott Bluetooth, a némítás, és egy pötty, ha van frissítés. Ide koppintva nyílik a gyorspanel.
+- **Összes app gomb középen:** bármelyik app fölött is megnyitja a listát.
+- **Két elrendezés:** *Megjelenés › Navigációs sáv*: Gombok jobbra (ez az alap) vagy Gombok balra. A régi beállításod magától átkerül: a Balból Gombok balra lesz, a Középből és a Jobbból Gombok jobbra.
+- **Kevesebb memória, külön folyamat:** a sáv akkor is a helyén marad, ha a Kezdőlap újraindul. Ha a sávval baj van, magától a régi indul el helyette.
+- **Nincs app-bezáró X az alsó sávon:** az appot a fejlécben és az Appváltóban zárhatod be.
+
 ### Gyorsbeállítások
 - **Új elrendezés:** felül a hangerő és a fényerő, alatta hat nagy gomb, legalul a zene a borítójával. A legnagyobb felületméretnél is elfér görgetés nélkül.
 - **Biztonságosabb borítókép:** a letöltés átirányítása nem vezethet a helyi hálózatra, a túl nagy vagy sérült kép egyszerűen kimarad.
@@ -47,7 +55,7 @@
 - **Színváltás mindenhol:** az Otthon ablak még meg nem nyitott szobáiban is azonnal az új kiemelőszín áll, és automatikus témaváltáskor a nyitott *Eszközök* lap csillagai is átszíneződnek.
 - **Első indításkor a jelszó rögtön írható:** jelszavas WiFi kiválasztásakor a mezőben ott a kurzor, és feljön a billentyűzet.
 - **Hangosabb bemondás, jobb háttérzene:** a bemondás automatikusan a zene hangosságára erősödik (kb. −12 LUFS, csúcskorlátozóval, érezhető késés és felirat-csúszás nélkül), a próbahang ugyanazon az úton szól. „Lehalkul” módban a csúszka 20–80% között jár (alap: 50%; a régi 10%-os alap 50%-ra áll, a 20% alatti saját érték 20% lesz); „Szünetel” módban a nem megállítható lejátszó teljesen elhalkul, akkor is, ha mellette másik lejátszó megállítható.
-- **Új gyorspanel, tisztább Kezdőlap-tető:** a Gyorsbeállítások tetején szól a zene (ha aktív), alatta a 6 csempe, majd a hangerő és a fényerő (nem állítható kijelzőnél „Megjelenés” sor) kerek mellékgombokkal (némítás, sötét mód) és a panelen belül csúszó **Hang** és **Megjelenés** lapokkal; a százalék csak állítás közben látszik. Alul a kikapcsolás (fölötte kis menüvel, közös logikával), a dátum és a Beállítások gomb (frissítés pöttyel). A Kezdőlap tetejéről eltűnt a Beállítások és a Kikapcsolás gomb; a CPU-grafikon a jobb szélre került, és frissítésnél külön „Frissítés” kapszula jelenik meg.
+- **Új gyorspanel, tisztább Kezdőlap-tető:** a Gyorsbeállítások tetején szól a zene (ha aktív), alatta a 6 csempe, majd a hangerő és a fényerő (nem állítható kijelzőnél „Megjelenés” sor) kerek mellékgombokkal (némítás, sötét mód) és a panelen belül csúszó **Hang** és **Megjelenés** lapokkal; a százalék csak állítás közben látszik. Alul a kikapcsolás (fölötte kis menüvel, közös logikával), a dátum és a Beállítások gomb (frissítés pöttyel). A Kezdőlap tetejéről eltűnt a Beállítások és a Kikapcsolás gomb; a CPU-grafikon a jobb szélre került.
 - **WiFi és Bluetooth a gyorspanelen:** a két csempe lapot nyit. Ott látod a hálózatokat és az eszközöket, egy koppintással csatlakozol, és a fejlécben kapcsolod ki vagy be. Új hálózatnál a jelszót is itt írod be: a panel a billentyűzet fölé csúszik. A listák megnyitáskor azonnal ott vannak, és frissüléskor nem ugrálnak a sorok.
 - **A Bluetooth lapja nem kapcsolja be a kikapcsolt Bluetoothot**, a Beállításokban sem. A Beállítások WiFi és Bluetooth lapjának tetejére is került kapcsoló. Ha épp Bluetooth-hangszórón szól valami, csak a „Keresés” gombra keres, hogy a hang ne akadozzon.
 - **A bemondás az mpv lejátszó mellett is hallható:** eddig átvette a lehalkított zene hangerejét, „Szünetel” módban teljesen néma maradt.

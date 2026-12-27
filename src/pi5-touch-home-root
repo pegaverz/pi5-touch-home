@@ -2221,6 +2221,7 @@ sys_fingerprint() {
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-check.timer" \
              "$SYS_ETC_DIR/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-launcher.service" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bar.service" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bt-reconnect.service" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-speaker.service" \
              "$SYS_ETC_DIR/systemd/user/waybar.service" \

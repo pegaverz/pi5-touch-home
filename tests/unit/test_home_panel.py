@@ -133,33 +133,29 @@ class Tiles(unittest.TestCase):
 
 class Bar(unittest.TestCase):
     def test_place_in_every_layout(self):
-        for has_x in (False, True):
-            for align in ALIGNS:
-                conf = design.build_waybar_config(S, align, bar_close=has_x, ha=True)
-                self.assertIn(design.BAR_HA, conf["modules-left" if align == "center" else "modules-center"])
-                conf = design.build_waybar_config(S, align, bar_close=has_x)
-                self.assertNotIn(design.BAR_HA, [m for k, v in conf.items() if k.startswith("modules-") for m in v])
+        for align in ALIGNS:
+            conf = design.build_waybar_config(S, align, ha=True)
+            self.assertIn(design.BAR_HA, conf["modules-left" if align == "center" else "modules-center"])
+            conf = design.build_waybar_config(S, align)
+            self.assertNotIn(design.BAR_HA, [m for k, v in conf.items() if k.startswith("modules-") for m in v])
 
     def test_the_other_buttons_do_not_move(self):
         for width, scale in ((1280, S), (1280, .6), (1280, .8), (1920, 1.0)):
             for align in ALIGNS:
-                for has_x in (False, True):
-                    for x in range(0, width, 3):
-                        old = design.bar_button_at(x, width, scale, align, has_x)
-                        new = design.bar_button_at(x, width, scale, align, has_x, True)
-                        self.assertIn(new, (old, design.BAR_HA) if old is None else (old,), (scale, align, has_x, x))
+                for x in range(0, width, 3):
+                    old = design.bar_button_at(x, width, scale, align)
+                    new = design.bar_button_at(x, width, scale, align, True)
+                    self.assertIn(new, (old, design.BAR_HA) if old is None else (old,), (scale, align, x))
 
     def test_wide_button_is_found_and_gaps_match(self):
         for scale in (.6, S, .8):
             for align in ALIGNS:
                 x, _y, w, _h = design.ha_button_rect(1280, 720, scale, align)
-                for has_x in (False, True):
-                    for px in (x, x + w // 2, x + w - 1):
-                        self.assertEqual(design.bar_button_at(px, 1280, scale, align, has_x, True), design.BAR_HA)
-                    gaps = design.bar_gaps(1280, scale, align, has_x, True)
-                    for px in range(1280):
-                        self.assertEqual(any(a <= px < b for a, b in gaps),
-                                         design.bar_button_at(px, 1280, scale, align, has_x, True) is None)
+                for px in (x, x + w // 2, x + w - 1):
+                    self.assertEqual(design.bar_button_at(px, 1280, scale, align, True), design.BAR_HA)
+                gaps = design.bar_gaps(1280, scale, align, True)
+                for px in range(1280):
+                    self.assertEqual(any(a <= px < b for a, b in gaps), design.bar_button_at(px, 1280, scale, align, True) is None)
 
     def test_rect(self):
         self.assertEqual(design.ha_button_rect(1280, 720, S, "center"), (12, 666, 236, 52))
@@ -174,9 +170,9 @@ class Panel(unittest.TestCase):
         self.rect, self.grow, self.fade = ns["panel_rect"], ns["grow_rect"], ns["fade"]
 
     def test_place(self):
-        self.assertEqual(self.rect(1280, 720, S, "center"), (12, 68, 1056, 584))
-        for align in ("left", "right"):
-            self.assertEqual(self.rect(1280, 720, S, align), (112, 68, 1056, 584))
+        """A panel a gombja oldalán nyílik: a két elrendezésben bal vagy jobb szélen, a tartalék sávnál középen is."""
+        for side, x in (("start", 12), ("middle", 112), ("end", 212)):
+            self.assertEqual(self.rect(1280, 720, S, side), (x, 68, 1056, 584))
 
     def test_fits_the_screen_in_every_size(self):
         for w, h in ((1280, 720), (1920, 1080), (1024, 600)):

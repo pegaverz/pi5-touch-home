@@ -113,20 +113,7 @@ def _signal_android_splash(cmd):
     """D-Bus jelzés a launchernek; igaz, ha sikerült."""
     if os.environ.get("PTH_TEST"):
         return False
-    try:
-        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-            [
-                "busctl", "--user", "call",
-                "io.pi5touchhome.Launcher",
-                "/io/pi5touchhome/Launcher",
-                "org.gtk.Actions", "Activate",
-                "sava{sv}", "android-splash", "1", "s", str(cmd), "0",
-            ],
-            capture_output=True, text=True, timeout=1.5,
-        )
-        return r.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return pth_waybar_nav is not None and pth_waybar_nav._activate_launcher_action("android-splash", cmd) == 0
 
 
 def exit_fullscreen(win, mark_suppressed=True):
@@ -199,7 +186,7 @@ def go_home(source="waybar", from_wh=False):
         return 0
     if source.startswith("gesture"):
         _log_ev("gesture", "swipe", dir=source, action="home")
-    else:
+    elif source != "bar":
         _log_ev("bar", "click", btn="home", source=source)
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
         if pth_waybar_nav._activate_launcher_action("home") == 0:
@@ -225,18 +212,9 @@ def minimize_active(source="titlebar"):
     return 0
 
 
-def close_active(source="waybar"):
+def close_active(source="titlebar"):
     """Aktuális ablak bezárása a központi navigációs vezérlőn keresztül (origin megőrzéssel)."""
-    if source == "waybar":
-        if pth_waybar_nav is not None and pth_waybar_nav.app_x_wait(pth_waybar_nav.read_osk_state()) != 0.0:
-            # A gomb épp eltűnik vagy még nem jött vissza: ez az érintés a billentyűzetnek szólt
-            _log_ev("bar", "click", btn="close", source=source, action="ignored_osk")
-            return 0
-        if not _bar_tapped(source):
-            return 0
-        _log_ev("bar", "click", btn="close", source=source)
-    else:
-        _log_ev("ui", "tap", btn="close", source=source)
+    _log_ev("ui", "tap", btn="close", source=source)
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
         if pth_waybar_nav._activate_launcher_action("nav-close") == 0:
             return 0
@@ -313,7 +291,7 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     back_action = "nav-back-edge" if is_gesture else "nav-back"
     if is_gesture:
         _log_ev("gesture", "swipe", dir=source, action="back")
-    elif source:
+    elif source and source != "bar":            # a saját sáv maga naplózza
         _log_ev("bar", "click", btn="back", source=source)
 
     if close_own_osk():
@@ -420,7 +398,7 @@ def main(argv):
         src = _extract_source(argv[2:], "titlebar")
         return minimize_active(source=src)
     if len(argv) >= 2 and argv[1] == "close":
-        src = _extract_source(argv[2:], "waybar")
+        src = _extract_source(argv[2:], "titlebar")
         return close_active(source=src)
     if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom", "edge-bar", "edge-mouse"):
         if _gesture_to_frame():

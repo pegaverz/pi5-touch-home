@@ -11,7 +11,7 @@
 #   - hiányzó csomagok telepítése (packages.txt)
 #   - launcher.py, display.py, speaker.py, pi5-touch-home-root (/opt/pi5-touch-home)
 #   - labwc: nagy ablakgombok, ablakszabályok, gyorsbillentyűk a dokkhoz
-#   - alsó navigációs sáv (waybar): Vissza, Kezdőlap, Appváltó, Billentyűzet, Bezárás, Gyorsbeállítások
+#   - alsó sáv: saját (bar.py), tartaléknak a waybar
 #   - kézmozdulatok (lisgd), magyar képernyő-billentyűzet (squeekboard)
 #   - magyar nyelv (felület, Chromium deb, alap alkalmazások)
 # =====================================================================
@@ -288,6 +288,11 @@ install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
 install -m 644 "$SRC/src/bar_touch.py" "$APP/bar_touch.py"
+install -m 644 "$SRC/src/bar_layout.py" "$APP/bar_layout.py"
+install -m 644 "$SRC/src/bar_link.py" "$APP/bar_link.py"
+install -m 644 "$SRC/src/bar_status.py" "$APP/bar_status.py"
+install -m 755 "$SRC/src/bar.py" "$APP/bar.py"
+install -m 755 "$SRC/src/bar-run.sh" "$APP/bar-run.sh"
 install -m 644 "$SRC/src/edge_glow.py" "$APP/edge_glow.py"
 install -m 644 "$SRC/src/live_home.py" "$APP/live_home.py"
 install -m 644 "$SRC/src/codec_heal.py" "$APP/codec_heal.py"
@@ -540,7 +545,9 @@ mkdir -p "$CACHE"
 ME="$(id -un 2>/dev/null || id -u)"
 cleanup() {
     local hit=0
-    systemctl --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
+    systemctl --user stop pi5-touch-home-launcher.service pi5-touch-home-bar.service >/dev/null 2>&1 || true
+    pkill -u "$ME" -f "$APP/bar-run.sh" && hit=1
+    pkill -u "$ME" -f "$APP/bar.py" && hit=1
     pkill -u "$ME" -x waybar && hit=1
     pkill -u "$ME" -f "^[^ ]*python3? $APP/osk_proxy[.]py" && hit=1
     pkill -u "$ME" -x squeekboard && hit=1
@@ -663,6 +670,19 @@ ExecStopPost=-/usr/bin/sudo -n /opt/pi5-touch-home/pi5-touch-home-root fan auto
 Restart=on-failure
 RestartSec=1
 RestartForceExitStatus=SIGTERM
+EOF
+
+# Az alsó sáv: a Kezdőlaptól független folyamat, a saját felügyelőjével (saját sáv, baj esetén waybar)
+cat > /etc/systemd/user/pi5-touch-home-bar.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home also sav
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/pi5-touch-home/bar-run.sh
+Restart=on-failure
+RestartSec=1
 EOF
 
 # Chromium Preferences javítása (deb profil: ~/.config/chromium/Default/Preferences)
@@ -803,7 +823,7 @@ put_file "$APP/labwc/autostart" 644 <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL SQUEEKBOARD_KEYBOARDSDIR >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
-sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 -c "import sys; sys.path.insert(0, \"/opt/pi5-touch-home\"); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true; W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'systemctl --user restart pi5-touch-home-bar.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/bar-run.sh' >/dev/null 2>&1 &
 sh -c 'sleep 3; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/osk_proxy.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 2; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/vnc_guard.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); /opt/pi5-touch-home/gestures.sh; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
@@ -1217,7 +1237,7 @@ chmod 644 "$APP/labwc/rc.xml.new"
 mv -f "$APP/labwc/rc.xml.new" "$APP/labwc/rc.xml"
 
 # ---------------------------------------------------------------------
-log "Alsó navigációs sáv (waybar)"
+log "Tartalék alsó sáv (waybar)"
 put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 {
   "layer": "top",
@@ -1238,9 +1258,6 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "custom/kb":       { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch kb",
                        "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
-  "custom/close":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch close",
-                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
-                       "on-click": "python3 /opt/pi5-touch-home/nav.py close --source waybar" },
   "custom/quick":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch quick",
                        "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }

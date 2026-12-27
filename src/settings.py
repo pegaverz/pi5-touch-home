@@ -61,7 +61,9 @@ def has_gnome_desktop():
     return bool(shutil.which("gnome-session"))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
-NAV_ALIGNS = ("left", "center", "right")           # alsó navigációs gombok helye
+BAR_LAYOUTS = ("left", "right")                    # az alsó sáv elrendezése (Gombok balra | jobbra)
+DEFAULT_BAR_LAYOUT = "right"
+NAV_ALIGNS = ("left", "center", "right")           # a tartalék sáv (waybar) gombjainak helye
 DEFAULT_NAV_ALIGN = "left"
 
 # Képkeret (photo_frame.py): választható értékek és alapbeállítás
@@ -171,8 +173,9 @@ def defaults(fw_path=None):
             "animations": True,
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
             "accent": "mono",         # kiemelőszín: a theme.ACCENTS egy sorának kulcsa
+            "bar_layout": DEFAULT_BAR_LAYOUT,
             "nav_align": DEFAULT_NAV_ALIGN,
-            "bar_close": False,       # az appot bezáró X az alsó sávon
+            "bar_waybar": False,      # a saját alsó sáv helyett a tartalék (Fejlesztői)
             "wallpaper": "builtin:egbolt",
             "brightness": 100,
             "cpu_graph": False,       # a processzor grafikonja a Kezdőlap felső sávján
@@ -226,6 +229,14 @@ def coord(v, limit):
     if not math.isfinite(v):
         return None
     return max(-limit, min(limit, v))
+
+
+def _bar_layout(disp, set_up):
+    """Az alsó sáv elrendezése; a régi Bal / Közép / Jobb választásból is. Aki azt sosem állította, annál a bal volt."""
+    if disp.get("bar_layout") in BAR_LAYOUTS:
+        return disp["bar_layout"]
+    old = disp.get("nav_align") if disp.get("nav_align") in NAV_ALIGNS else DEFAULT_NAV_ALIGN if set_up else "center"
+    return "left" if old == "left" else "right"
 
 
 def _merge(base, data):
@@ -282,7 +293,8 @@ def _merge(base, data):
             out["display"]["accent"] = disp["accent"]      # ismeretlen kulcsra a design.accent_mode az alapot adja
         if disp.get("nav_align") in NAV_ALIGNS:
             out["display"]["nav_align"] = disp["nav_align"]
-        for key in ("bar_close", "cpu_graph"):
+        out["display"]["bar_layout"] = _bar_layout(disp, bool(data.get("setup_done")))
+        for key in ("bar_waybar", "cpu_graph"):
             if isinstance(disp.get(key), bool):
                 out["display"][key] = disp[key]
         if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):

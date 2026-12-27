@@ -309,6 +309,7 @@ class PlaceCategory:
                 os.environ["TZ"] = tz
                 if hasattr(time, "tzset"):
                     time.tzset()
+                self.app._tell_bar_look()
                 self.app._tick()
                 self.app._recolor()
                 say(f"Időzóna beállítva: {tz}")

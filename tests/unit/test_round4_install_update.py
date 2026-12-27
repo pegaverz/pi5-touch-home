@@ -241,7 +241,10 @@ class TestKO15PostUpdate(unittest.TestCase):
             f"fullscreen_watch.py nem szerepel a pkill hívásokban: {pkill_patterns}",
         )
         self.assertTrue(any("keyclick[.]py" in pat for pat in pkill_patterns))
-        self.assertIn("waybar", pkill_patterns)
+        # az alsó sáv: előbb a régi munkamenet waybar-hurka áll le, aztán indul a saját sáv; a waybart az tünteti el
+        loop = next(i for i, cmd in enumerate(calls) if cmd[0] == "pkill" and "waybar -c" in cmd[-1])
+        self.assertLess(loop, calls.index(["systemctl", "--user", "restart", post_update.BAR_UNIT]))
+        self.assertNotIn("waybar", pkill_patterns)
         self.assertIn("lisgd", pkill_patterns)
         self.assertTrue(any("teljes képernyő figyelő" in msg for msg in logs))
 

@@ -59,7 +59,7 @@ class TestPalette(unittest.TestCase):
                 for bg, fgs in (("on", ("on_fg", "on_dim")), ("on_press", ("on_fg",)), ("on_mute", ("fg",)),
                                 ("slider_idle", ("fg", "rail_icon")),
                                 ("danger", ("danger_fg",)), ("warn", ("warn_fg",)), ("fill", ("fg",)),
-                                ("plate_press", ("fg",)), ("bar", ("wb_close_fg", "wb_live"))):
+                                ("plate_press", ("fg",)), ("bar", ("wb_live",)), ("bubble", ("fg", "wb_live", "warn_text"))):
                     for fg in fgs:
                         self.assertGreaterEqual(c(p[fg], p[bg]), 4.5, (fg, bg))
                 self.assertGreater(c(p["on_press"], p["on"]), 1.1)
@@ -206,7 +206,7 @@ class TestPalette(unittest.TestCase):
                         self.assertIn("color: transparent;", css)
                         self.assertIn("tooltip {", css)
                         for mod in ("#custom-back", "#custom-home", "#custom-switcher",
-                                    "#custom-kb", "#custom-close", "#custom-quick"):
+                                    "#custom-kb", "#custom-quick"):
                             self.assertIn(mod, css)
                         self.assertNotIn("#custom-home.active", css)
                         self.assertNotIn("/tmp/wb-icons/nav_home_active.svg", css)
@@ -223,7 +223,7 @@ class TestPalette(unittest.TestCase):
                             self.assertIn("#custom-back { margin-left:", css)
                             self.assertIn("#custom-quick { margin-right:", css)
         specs = design.waybar_icon_specs("dark")
-        self.assertEqual(len(specs), 10)
+        self.assertEqual(len(specs), 9)
         for _out_fn, svg_name, color in specs:
             with open(os.path.join(SRC, "icons", svg_name + ".svg"), encoding="utf-8") as f:
                 rendered = design.icon_svg(f.read(), color, 28)
@@ -231,42 +231,37 @@ class TestPalette(unittest.TestCase):
             self.assertIn(color, rendered)
 
     def test_waybar_config_all_alignments(self):
-        c_left = design.build_waybar_config(2 / 3, "left", bar_close=True)
+        c_left = design.build_waybar_config(2 / 3, "left")
         self.assertEqual(c_left["height"], 56)
         self.assertEqual(c_left["modules-left"], ["custom/back", "custom/home", "custom/switcher"])
         self.assertEqual(c_left["modules-center"], [])
-        self.assertEqual(c_left["modules-right"], ["custom/close", "custom/kb", "custom/quick"])
-        c_ctr = design.build_waybar_config(2 / 3, "center", bar_close=True)
+        self.assertEqual(c_left["modules-right"], ["custom/kb", "custom/quick"])
+        c_ctr = design.build_waybar_config(2 / 3, "center")
         self.assertEqual(c_ctr["modules-left"], [])
         self.assertEqual(c_ctr["modules-center"], ["custom/back", "custom/home", "custom/switcher"])
-        self.assertEqual(c_ctr["modules-right"], ["custom/close", "custom/kb", "custom/quick"])
-        c_right = design.build_waybar_config(1.0, "right", bar_close=True)
+        self.assertEqual(c_ctr["modules-right"], ["custom/kb", "custom/quick"])
+        c_right = design.build_waybar_config(1.0, "right")
         self.assertEqual(c_right["height"], 84)
-        self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/kb", "custom/close"])
+        self.assertEqual(c_right["modules-left"], ["custom/quick", "custom/kb"])
         self.assertEqual(c_right["modules-center"], [])
         self.assertEqual(c_right["modules-right"], ["custom/back", "custom/home", "custom/switcher"])
         for c in (c_left, c_ctr, c_right):
-            for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb",
-                        "custom/close", "custom/quick"):
+            for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb", "custom/quick"):
                 self.assertFalse(c[mod]["tooltip"])
             self.assertNotIn("custom/rotate", c)
             self.assertEqual(c["custom/back"]["tooltip-format"], "Vissza")
             self.assertEqual(c["custom/back"]["format"], "\u200b")
             self.assertEqual(c["custom/home"]["format"], "\u200b")
             self.assertNotIn("exec", c["custom/home"])
-            for wmod in ("custom/switcher", "custom/kb", "custom/close", "custom/quick"):
+            for wmod in ("custom/switcher", "custom/kb", "custom/quick"):
                 self.assertTrue(c[wmod]["exec"].startswith("trap '' USR1; exec "))
                 self.assertEqual(c[wmod]["restart-interval"], 1)
 
-    def test_app_close_button_is_off_by_default(self):
-        """Az appot bezáró X csak kérésre van a sávon, és kikapcsolva a helye sem marad ott."""
+    def test_every_button_is_in_the_fallback_bar(self):
         for align in ("left", "center", "right"):
             c = design.build_waybar_config(2 / 3, align)
             mods = c["modules-left"] + c["modules-center"] + c["modules-right"]
             self.assertEqual(sorted(mods), ["custom/back", "custom/home", "custom/kb", "custom/quick", "custom/switcher"])
-        self.assertFalse(design.bar_close_on({}))
-        self.assertFalse(design.bar_close_on({"display": {"bar_close": "igen"}}))
-        self.assertTrue(design.bar_close_on({"display": {"bar_close": True}}))
 
     def test_no_subpage_back_button_in_settings(self):
         """Az aloldalak fejlécében nincs külön vissza gomb (a dokk „← Vissza” intézi)."""
@@ -448,7 +443,8 @@ class TestSettingsFields(unittest.TestCase):
         self.assertEqual(cfg["display"]["nav_align"], "left")
         self.assertEqual(cfg["display"]["wallpaper"], "builtin:egbolt")
         self.assertTrue(cfg["display"]["animations"])
-        self.assertIs(cfg["display"]["bar_close"], False)
+        self.assertEqual(cfg["display"]["bar_layout"], "right")
+        self.assertIs(cfg["display"]["bar_waybar"], False)
         self.assertEqual(cfg["display"]["accent"], "mono")
 
     def test_valid_values_kept(self):
@@ -457,7 +453,8 @@ class TestSettingsFields(unittest.TestCase):
                 "theme": "dark",
                 "accent": "plum",
                 "nav_align": "center",
-                "bar_close": True,
+                "bar_layout": "left",
+                "bar_waybar": True,
                 "animations": False,
                 "wallpaper": "builtin:erdos_zold",
             },
@@ -467,7 +464,8 @@ class TestSettingsFields(unittest.TestCase):
             "theme": "dark",
             "accent": "plum",
             "nav_align": "center",
-            "bar_close": True,
+            "bar_layout": "left",
+            "bar_waybar": True,
             "wallpaper": "builtin:erdos_zold",
             "brightness": 100, "cpu_graph": False,
         })
@@ -495,7 +493,8 @@ class TestSettingsFields(unittest.TestCase):
     def test_keys_match_design_and_theme(self):
         self.assertEqual(settings.defaults()["display"]["accent"], theme.DEFAULT_ACCENT)
         self.assertEqual(set(settings.THEME_MODES), {k for k, _ in design.THEME_MODES})
-        self.assertEqual(set(settings.NAV_ALIGNS), {k for k, _ in design.NAV_ALIGNS})
+        self.assertEqual(set(settings.BAR_LAYOUTS), {k for k, _ in design.BAR_LAYOUTS})
+        self.assertEqual(settings.DEFAULT_BAR_LAYOUT, design.DEFAULT_BAR_LAYOUT)
 
 
 class TestMotionAndTransitions(unittest.TestCase):

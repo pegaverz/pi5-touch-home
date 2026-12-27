@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – az Otthon gomb és az abból kinövő ablak (Home Assistant).
 
-A gomb a waybar modulja (`custom/ha`): az élő szövegét ez a modul írja ki, kész jelöléssel, a szélességére
-vágva. Az ablak egyetlen, a sávot is lefedő átlátszó OVERLAY réteg: a gomb helyén ugyanazt rajzolja, mint a
+A gombot az alsó sáv rajzolja (bar.py); az élő szövegét ez a modul adja, a szélességére vágva (a tartalék sávnak,
+a waybarnak kész jelöléssel, fájlban). Az ablak egyetlen, a sávot is lefedő átlátszó OVERLAY réteg: a gomb helyén ugyanazt rajzolja, mint a
 sáv, így a kinövés első és utolsó képkockája azonos vele, és közben semmi nem ugrik. Érintést csak a sáv
 fölött, a gombon és a sáv üres részein vesz el; a sáv többi gombja alatta működik.
 
@@ -90,13 +90,14 @@ def fade(e, start, end=1.0):
     return max(0.0, min(1.0, (e - start) / (end - start)))
 
 
-def panel_rect(width, height, factor, align):
-    """A panel végső helye a képernyőn; nagy felületméretnél a képernyőhöz igazodik."""
+def panel_rect(width, height, factor, side):
+    """A panel végső helye a képernyőn, a gombja oldalán (`side`: start | middle | end); nagy felületméretnél a képernyőhöz
+    igazodik."""
     def d(name):
         return pth_design.dp(pth_design.SIZE[name], factor)
     gap, top = d("hp_gap"), height - d("wb_height")
     w, h = min(d("hp_w"), width - 2 * gap), min(d("hp_h"), top - 2 * gap)
-    return (gap if align == "center" else (width - w) // 2), top - gap - h, w, h
+    return {"start": gap, "end": width - gap - w}.get(side, (width - w) // 2), top - gap - h, w, h
 
 
 def grow_rect(btn, pan, e):
@@ -359,6 +360,7 @@ class HomePanel:
         self._last_frame = 0
         self._markup = None
         self.btn = self.pan = (0, 0, 1, 1)
+        self.bubble = True           # a gomb a saját sáv buboréka, nem a tartaléké
         self.pages, self.page, self.room = {}, None, FAVORITES
         self._scrolled = None        # a görgethető részben lévő lap
         self._rooms, self._room_btns = None, {}
@@ -395,11 +397,12 @@ class HomePanel:
         color = self.pal["warn_text" if warn else "wb_live"]
         self._layouts["live"] = (self._layout(text, 15, 500), color)
         self._layouts["title"] = (self._layout("Otthon", 17, 700), self.pal["fg"])
-        self._layouts["shut"] = (self._layout("Bezárás", 17, 600), self.pal["fg"])
+        self._layouts["shut"] = (self._layout("Bezárás", 17, 600), self.pal["on_fg" if self.bubble else "fg"])
         big, small = (pth_ds.dp(v) * 0.75 for v in (17, 15))      # képpont → pont (96 dpi)
         markup = (f'<span font_size="{big:g}pt" weight="700">Otthon</span>\n'
                   f'<span font_size="{small:g}pt" weight="500" foreground="{color}">'
                   f'{GLib.markup_escape_text(text)}</span>')
+        self.app.bar.tell(live=[text, bool(warn)])
         if markup != self._markup:
             self._markup = markup
             self._publish(markup)
@@ -417,6 +420,7 @@ class HomePanel:
         """Törölték a kulcsot: a gomb és az ablak eltűnik."""
         self.close(immediate=True)
         self.ha.remove_listener(self._on_ha)
+        self.app.bar.tell(live=["", False])
         self._publish("")
 
     # ------------------------------------------------------------------ felépítés
@@ -502,9 +506,15 @@ class HomePanel:
         w, h = self.app._current_monitor_size()
         if min(w, h) <= 0:
             w, h = 1280, 720
-        scale, align = pth_ds.current_ui_scale(), self.app.current_nav_align()
-        self.btn = pth_design.ha_button_rect(w, h, scale, align)
-        pan = panel_rect(w, h, scale, align)
+        self.btn = self.app.bar.ha_rect(w, h)
+        if self.bubble == self.app.bar.fallback():      # közben a másik sáv került ki: más a gomb színe
+            self.bubble = not self.bubble
+            self._write_button()
+        if self.bubble:
+            side = "end" if self.app.current_bar_layout() == "left" else "start"
+        else:
+            side = "start" if self.app.current_nav_align() == "center" else "middle"
+        pan = panel_rect(w, h, pth_ds.current_ui_scale(), side)
         card, day = (home_detail.card_rect(pan, *(pth_ds.dp(pth_design.SIZE[k]) for k in names))
                      for names in (("hp_det_w", "hp_det_h"), ("hp_day_w", "hp_day_h")))
         if (pan, card, day) != (self.pan, self.card, self.day_card):
@@ -1124,9 +1134,10 @@ class HomePanel:
             w, h = self.size
             top = h - pth_ds.dp(pth_design.SIZE["wb_height"])
             region.union(cairo.RectangleInt(0, 0, w, top))
-            region.union(cairo.RectangleInt(*(int(v) for v in self.btn)))
-            for left, right in self.app.bar_gaps():
-                region.union(cairo.RectangleInt(int(left), top, int(right - left), h - top))
+            if not self.bubble:                 # a saját sáv maga szól a gombjáról és az üres részéről
+                region.union(cairo.RectangleInt(*(int(v) for v in self.btn)))
+                for left, right in self.app.bar.gaps():
+                    region.union(cairo.RectangleInt(int(left), top, int(right - left), h - top))
         surf.set_input_region(region)
         self.scene.queue_draw()                 # az új terület csak a következő kirajzolással él
 
@@ -1141,6 +1152,12 @@ class HomePanel:
             self._finish()
             return
         self._start_tick()
+
+    def bar_moved(self):
+        """A sáv gombjai máshová kerültek (például új állapotikon nyílt mellettük)."""
+        if self.win is not None and (self.is_open or self.e > 0.0):
+            self._measure()
+            self._apply_region()
 
     def _start_tiles(self):
         self._place_tiles(None)
@@ -1342,12 +1359,17 @@ class HomePanel:
         shade = Gdk.RGBA()
         shade.red, shade.green, shade.blue, shade.alpha = (*(v / 255 for v in SHADE[:3]), SHADE[3] * e)
         snap.append_color(shade, _rect(0, 0, w, bar_top))
-        # a gomb helye: a sáv színe, hogy a sáv saját gombja ne látsszon alóla
-        bar = _rgba(pal["bar"])
-        snap.append_color(bar, _rect(bx, by, bw, bh))
+        # a gomb helye: a sáv színe, hogy a sáv saját gombja ne látsszon alóla; rajta ugyanaz a gomb, nyitva kiemelve
+        snap.append_color(_rgba(pal["bar"]), _rect(bx, by, bw, bh))
+        face, lit = pal["bubble" if self.bubble else "bar"], fade(e, 0.2, 0.7) if self.bubble else 0.0
+        for color, alpha in ((face, 1.0), (pal["on"], lit)):
+            if self.bubble and alpha > 0.0:
+                snap.push_rounded_clip(home_light.rounded(bx, by, bw, bh, bh / 2))
+                snap.append_color(_rgba(color, alpha), _rect(bx, by, bw, bh))
+                snap.pop()
 
         (x, y, rw, rh), dy = grow_rect(self.btn, self.pan, e)
-        radius = lerp(dp(12), dp(s["hp_radius"]), e)
+        radius = lerp(bh / 2 if self.bubble else dp(12), dp(s["hp_radius"]), e)
         if e > 0.0:
             home_light.shadow(snap, "window", x, y, rw, rh, e)
             snap.push_rounded_clip(home_light.rounded(x, y, rw, rh, radius))
@@ -1357,7 +1379,7 @@ class HomePanel:
             snap.restore()
             cover = 1.0 - fade(e, 0.0, 0.25)      # a sáv színéből úszik át a panelébe
             if cover > 0.0:
-                snap.append_color(_rgba(pal["bar"], cover), _rect(x, y, rw, rh))
+                snap.append_color(_rgba(face, cover), _rect(x, y, rw, rh))
             snap.pop()
 
         # a gomb felirata: „Otthon” és az élő szöveg, nyitva „Bezárás”
@@ -1368,7 +1390,7 @@ class HomePanel:
         if shut > 0.0:
             snap.push_opacity(shut)
             size = dp(28)
-            self._icon(snap, "ha_down", pal["fg"], bx + dp(14), by + (bh - size) / 2.0, size)
+            self._icon(snap, "ha_down", pal["on_fg" if self.bubble else "fg"], bx + dp(14), by + (bh - size) / 2.0, size)
             lay = self._layouts["shut"][0]
             self._text(snap, "shut", bx + dp(s["wb_ha_text"]), by + (bh - lay.get_pixel_size()[1]) / 2.0)
             snap.pop()

@@ -2570,6 +2570,11 @@ def run_proxy():
         threading.Thread(target=subprocess.run, args=([sys.executable, os.path.join(HERE, "nav.py"), "edge-bar"],),
                          kwargs={"check": False}, daemon=True).start()
 
+    def _from_bar(cmd):
+        """A saját sáv gombja; az érintésolvasó szálából."""
+        ctl_queue.append({"cmd": "bar_" + cmd})
+        _wake()
+
     bar = BarState()
 
     def _glow_kind():
@@ -2584,7 +2589,7 @@ def run_proxy():
         glow = pth_edge_glow.EdgeGlow(real_disp, geom, _glow_kind)
         glow.start()
     bar_touch = pth_bar_touch.BarTouch(geom, on_settled=_wake, on_home=_swipe_home,
-                                       on_frame=glow.feed if glow is not None else None)
+                                       on_frame=glow.feed if glow is not None else None, on_bar=_from_bar)
     try:
         bar_touch.start()
     except OSError as e:
@@ -2618,6 +2623,7 @@ def run_proxy():
             last_shown_state = key
             write_osk_state(shown, kb_h if shown else 0, is_open=bar.open, closed_at=bar.closed_at)
             if bar_changed or first:
+                bar_touch.tell_bar(bar.open)
                 _notify_bar()
         if not bar.open:
             anim.set_edge_guard(None)
@@ -2694,8 +2700,16 @@ def run_proxy():
                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="allow", reason="manual_btn")
             _dbus_set_osk_async(True)
 
+    def _switch_variant():
+        """A gomb hosszú nyomása: a másik kiosztás, nyitva."""
+        close_panel()
+        try:
+            pth_osk_layout.switch_variant()
+            _reload_sq(show=True)
+        except (OSError, ValueError) as e:
+            sys.stderr.write(f"billentyűzet-változat: {e}\n")
+
     def _kb_button():
-        _log_kb_click()
         is_open = bar.is_open(_is_shown(), time.monotonic())
         if not close_panel(then_show=not is_open) or is_open:
             _toggle_osk()
@@ -2775,7 +2789,12 @@ def run_proxy():
                     at = ctl.get("at")
                     pressed = bar_touch.lookup(at) if isinstance(at, float) else None
                     if pressed is None:
+                        _log_kb_click()
                         _kb_button()
+                elif cmd == "bar_kb":
+                    _kb_button()
+                elif cmd == "bar_hold":
+                    _switch_variant()
                 elif cmd == "show":
                     if not bar.is_open(_is_shown(), time.monotonic()):
                         _toggle_osk()
@@ -2893,15 +2912,11 @@ def run_proxy():
             if held is not None:
                 pressed = None
             if held == "toggle":
+                _log_kb_click()
                 _kb_button()
             elif held == "switch":
                 _log_kb_click()
-                close_panel()
-                try:
-                    pth_osk_layout.switch_variant()
-                    _reload_sq(show=True)
-                except (OSError, ValueError) as e:
-                    sys.stderr.write(f"billentyűzet-változat: {e}\n")
+                _switch_variant()
 
             if srv in rd:
                 cs = None

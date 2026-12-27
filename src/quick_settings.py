@@ -595,8 +595,16 @@ class QuickSettingsPanel:
     def apply_nav_align(self, align=None):
         a = align if align is not None else (
             self.app.current_nav_align() if hasattr(self.app, "current_nav_align") else "left")
-        side = panel_halign_for_nav(a)
+        bar, beyond = getattr(self.app, "bar", None), pth_ds.dp(16)
+        if bar is None or bar.fallback():
+            side = panel_halign_for_nav(a)
+        else:                       # az állapot-buborék fölött, a külső szélére igazítva
+            lay = bar.layout()
+            x, _y, w, _h = lay.bubbles["status"]
+            side, beyond = "end", max(0, lay.width - x - w)
         self.panel.set_halign(Gtk.Align.START if side == "start" else Gtk.Align.END)
+        self.panel.set_margin_start(pth_ds.dp(16))
+        self.panel.set_margin_end(beyond)
 
     def set_update_badge(self, has_linux, has_app=False):
         self._has_linux_upd = bool(has_linux)
@@ -1176,12 +1184,12 @@ class QuickSettingsPanel:
         self.close()
 
     def _show_bar_catchers(self):
-        """A sáv üres részére tett egeres kattintás is zárja a panelt: a waybar ott nem figyel, ezért amíg a panel
+        """A tartalék sáv üres részére tett egeres kattintás is zárja a panelt: a waybar ott nem figyel, ezért amíg a panel
         nyitva van, láthatatlan csík fogja el. A gombokat nem takarja. Az érintés a `launcher.on_bar_tap` dolga."""
         self._drop_bar_catchers()
-        if not self._layer_mode or os.environ.get("PTH_TEST"):
+        if not self._layer_mode or os.environ.get("PTH_TEST") or not self.app.bar.fallback():
             return
-        for left, right in self.app.bar_gaps():
+        for left, right in self.app.bar.gaps():
             win = Gtk.Window(application=self.app, decorated=False, css_classes=["ds", "ds-edge-win"])
             LS.init_for_window(win)
             LS.set_layer(win, LS.Layer.OVERLAY)

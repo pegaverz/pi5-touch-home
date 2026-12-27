@@ -20,7 +20,6 @@ import navigation  # noqa: E402
 import preload  # noqa: E402
 import settings  # noqa: E402
 import toplevels  # noqa: E402
-import waybar_nav  # noqa: E402
 
 YT = "com.google.android.youtube"
 ST = "com.android.settings"
@@ -31,11 +30,6 @@ def win(i, aid, active=False, mini=False):
 
 
 class TestFrontWindow(unittest.TestCase):
-    def test_x_button_visible_without_focus(self):
-        for wins, cls in (([win(1, f"waydroid.{YT}")], "visible"), ([win(1, "chromium", mini=True)], "hidden"),
-                          ([win(9, toplevels.LAUNCHER_APP_ID, active=True)], "hidden"), ([], "hidden")):
-            self.assertEqual(waybar_nav.module_payload("close", {}, wins)["class"], cls, wins)
-
     def test_front_window_is_what_header_shows(self):
         yt, cr = win(1, f"waydroid.{YT}"), win(2, "chromium")
         w, key = toplevels.front_window([yt, dict(cr, active=True)])

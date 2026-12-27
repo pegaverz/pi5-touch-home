@@ -147,6 +147,11 @@ REQ_FILES=(
     "$APP/running_apps.py"
     "$APP/toplevels.py"
     "$APP/bar_touch.py"
+    "$APP/bar_layout.py"
+    "$APP/bar_link.py"
+    "$APP/bar_status.py"
+    "$APP/bar.py"
+    "$APP/bar-run.sh"
     "$APP/edge_glow.py"
     "$APP/live_home.py"
     "$APP/codec_heal.py"
@@ -229,6 +234,7 @@ REQ_FILES=(
     "$APP/icons/nav_keyboard.svg"
     "$APP/icons/nav_close.svg"
     "$APP/icons/nav_quick.svg"
+    "$APP/icons/net_cable.svg"
     "$APP/icons/win_fullscreen.svg"
     "$APP/icons/win_half.svg"
     "$APP/icons/win_max.svg"
@@ -325,6 +331,7 @@ REQ_FILES=(
     "$APP/waybar/config.jsonc"
     "$APP/waybar/style.css"
     "/etc/systemd/user/pi5-touch-home-launcher.service"
+    "/etc/systemd/user/pi5-touch-home-bar.service"
     "/usr/local/bin/pi5-touch-home-measure"
     "/usr/local/bin/pi5-touch-home-check"
     "/usr/local/bin/pi5-touch-home-events"
@@ -520,10 +527,19 @@ PY
     if [ "${WB_FOR:-0}" -gt 0 ]; then
         err "Idegen / konfig nélküli waybar folyamat fut ($WB_FOR db)"
     elif [ "${WB_OWN:-0}" = 1 ]; then
-        ok "Pontosan egy saját waybar folyamat fut (alsó navigációs sáv)"
+        if pgrep -u "$U" -f "^[^ ]*python3? $APP/bar[.]py" >/dev/null 2>&1; then
+            err "Két alsó sáv fut egyszerre (a saját és a waybar)"
+        else
+            warn "A tartalék alsó sáv (waybar) fut a saját helyett"
+        fi
     elif [ "${WB_OWN:-0}" -gt 1 ]; then
         err "Több saját waybar folyamat fut egyszerre ($WB_OWN db)"
     fi
+fi
+if pgrep -u "$U" -f "^[^ ]*python3? $APP/bar[.]py" >/dev/null 2>&1; then
+    ok "Fut a saját alsó sáv"
+elif pgrep -u "$U" -x labwc >/dev/null 2>&1 && ! pgrep -u "$U" -x waybar >/dev/null 2>&1; then
+    err "Nem fut alsó sáv (systemctl --user restart pi5-touch-home-bar.service)"
 fi
 EV_LOG="$H/.cache/pi5-touch-home/events.log"
 if [ -f "$APP/event_log.py" ] && [ -f "$EV_LOG" ] && pgrep -u "$U" -f 'launcher\.py' >/dev/null 2>&1; then

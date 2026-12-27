@@ -271,7 +271,7 @@ def main():
     # Újra YouTube Összes appból -> X -> vissza Összes app
     t.check(t.launch_android("com.google.android.youtube"),
             "YouTube újra elindult Összes appból")
-    t.run_nav_py("close", "--source", "waybar")
+    t.run_nav_py("close", "--source", "titlebar")
     time.sleep(1.5)
     st = t.nav_state()
     t.check(st.get("launcher_page") == "apps", f"YouTube X -> vissza Összes app (page={st.get('launcher_page')})")
@@ -342,7 +342,7 @@ def main():
     t.check(len(t.visible_app_windows()) >= 1, "Chrome látható visszahozás után")
 
     # X csak Chrome-ot zárja be, a másik kettő megmarad és nem ugrik elő
-    t.run_nav_py("close", "--source", "waybar")
+    t.run_nav_py("close", "--source", "titlebar")
     time.sleep(1.5)
     rem_pkgs = pth_android.get_open_packages()
     t.check("com.android.chrome" not in rem_pkgs, f"Chrome bezárva (open_packages={rem_pkgs})")
@@ -543,7 +543,7 @@ def main():
         elif action == "close":
             cur_key = f"{exp_active[0]}:{exp_active[1]}"
             want_page = exp_origins.pop(cur_key, "home")
-            t.run_nav_py("close", "--source", "waybar")
+            t.run_nav_py("close", "--source", "titlebar")
             time.sleep(1.1)
             st_now = t.nav_state()
             vis_now = t.visible_app_windows()

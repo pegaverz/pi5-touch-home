@@ -14,6 +14,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 import ds  # noqa: E402
+import bar_link as pth_bar_link  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
 MEASURE_LOG = os.path.expanduser("~/.cache/pi5-touch-home/measurements.txt")
@@ -47,6 +48,13 @@ def throttled_explain(thr):
     return "; ".join(parts)
 
 
+def bar_note(asked, mode):
+    """Az alsó sáv kapcsolójának magyarázata; `mode`: melyik fut (bar_link.mode)."""
+    if mode == "waybar" and not asked:
+        return "Most ez fut, mert a saját sáv többször leállt. Ki- és bekapcsolva újra próbálhatod a sajátot"
+    return "A saját sáv helyett a régi, ha azzal valami gond van"
+
+
 def _mono_cell():
     cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"])
     lbl = ds.text("…", ("ds-row-sub", "ds-mono"))
@@ -75,6 +83,9 @@ class DeveloperCategory:
         self.scale_row = ds.Row("Tényleges méretarány", "A felület képpontjainak szorzója "
                                 "(felbontás × méret)", value="…")
         plate.append(self.scale_row.widget)
+        self.bar_row = ds.SwitchRow("Tartalék alsó sáv (waybar)", bar_note(False, ""),
+                                    on_toggle=self._bar_set)
+        plate.append(self.bar_row.widget)
 
         plate = page.section("Feszültség")
         self.v_ext = ds.Row("EXT5V", value="…")
@@ -131,8 +142,17 @@ class DeveloperCategory:
     def tick(self):
         self.refresh(slow=False)
 
+    def _bar_set(self, on):
+        self.m.SETTINGS.setdefault("display", {})["bar_waybar"] = bool(on)
+        pth_settings.save(self.m.SETTINGS)
+        self.app.bar.switch(bool(on))
+        self.page.set_status("Alsó sáv: " + ("a tartalék" if on else "a saját"))
+
     def refresh(self, slow=True):
         m, a = self.m, self.app
+        asked = (m.SETTINGS.get("display") or {}).get("bar_waybar") is True
+        self.bar_row.set_active(asked)
+        self.bar_row.set_subtitle(bar_note(asked, pth_bar_link.mode()))
         self.scale_row.set_value(f"{m.num(m.UI_SCALE, 2)}×")
         volt, thr = getattr(a, "power_info", (None, None))
         self.v_ext.set_value(f"{m.num(volt, 2)} V" if volt else "? V")

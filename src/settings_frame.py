@@ -801,21 +801,12 @@ class SettingsFrame:
         plate = page.section("Navigációs sáv")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(10))
-        cell.append(ds.label("Navigációs gombok helye", ("ds-row-title",), ellipsize=False))
-        self.nav_align_choice = ds.Choice(design.NAV_ALIGNS, self._nav_align_key(),
-                                          self._nav_align_set)
-        cell.append(self.nav_align_choice.widget)
+        self.bar_choice = ds.Choice(design.BAR_LAYOUTS, design.bar_layout_mode(self.m.SETTINGS), self._bar_layout_set)
+        cell.append(self.bar_choice.widget)
         cell.append(ds.text(
-            "A Vissza, Kezdőlap és Appváltó gombok helyzete az alsó sávban; "
-            "a Billentyűzet és a Gyorsbeállítások mindig a másik szélre kerülnek.",
-            ("ds-row-sub",)))
+            "A Vissza, a Kezdőlap és az Appváltó gomb helye az alsó sávon. Az Összes app mindig középen, "
+            "az idő és a kapcsolatok a jobb szélen vannak.", ("ds-row-sub",)))
         plate.append(cell)
-        self.bar_close_row = ds.SwitchRow(
-            "App bezárása gomb az alsó sávon",
-            "Az appot a fejléc X-ével és az Appváltóban is bezárhatod",
-            on_toggle=self._bar_close_set,
-        )
-        plate.append(self.bar_close_row.widget)
 
         plate = page.section("Billentyűzet")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
@@ -944,14 +935,10 @@ class SettingsFrame:
         self.refresh_rail()
         self.app_page.set_status("Háttérkép: " + title)
 
-    def _nav_align_key(self):
-        return design.nav_align_mode(self.m.SETTINGS)
-
     def _appearance_refresh(self):
         mode = design.theme_mode(self.m.SETTINGS)
         self.appearance.refresh(self.m.SETTINGS)
-        self.nav_align_choice.set_selected(self._nav_align_key())
-        self.bar_close_row.set_active(design.bar_close_on(self.m.SETTINGS))
+        self.bar_choice.set_selected(design.bar_layout_mode(self.m.SETTINGS))
         self.kb_choice.set_selected(pth_osk_layout.variant())
         if mode == "auto":
             rise, sset = self.m.sun_events(self.m.now().date())
@@ -998,16 +985,12 @@ class SettingsFrame:
             self.kb_choice.set_selected(name)
             self.app_page.set_status("Billentyűzet: " + dict(pth_osk_layout.VARIANT_NAMES)[name])
 
-    def _bar_close_set(self, on):
-        self.m.SETTINGS.setdefault("display", {})["bar_close"] = bool(on)
-        pth_settings.save(self.m.SETTINGS)
-        self.app.apply_nav_align()
-        self.app_page.set_status("App bezárása gomb: " + ("az alsó sávon" if on else "kikapcsolva"))
-
-    def _nav_align_set(self, align):
-        self.m.SETTINGS.setdefault("display", {})["nav_align"] = align
+    def _bar_layout_set(self, key):
+        disp = self.m.SETTINGS.setdefault("display", {})
+        disp["bar_layout"] = key
+        if (disp.get("nav_align") == "left") != (key == "left"):       # a tartalék sáv is ezen az oldalon legyen
+            disp["nav_align"] = "left" if key == "left" else "center"
         pth_settings.save(self.m.SETTINGS)
         if hasattr(self.app, "apply_nav_align"):
             self.app.apply_nav_align()
-        self._appearance_refresh()
-        self.app_page.set_status("Navigációs gombok helye: " + dict(design.NAV_ALIGNS)[align])
+        self.app_page.set_status("Navigációs sáv: " + dict(design.BAR_LAYOUTS)[key])

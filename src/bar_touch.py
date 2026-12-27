@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Koppintás vagy húzás? – a sáv gombjai csak koppintásra süljenek el.
 
+A saját sáv (bar.py) maga dönti el, itt csak a billentyűzettel beszél (`BAR_HELLO`): soronként `1|0`, nyitva van-e, és
+vissza `kb` (koppintás a gombján) vagy `hold` (hosszú nyomás). A többi a tartalék sávé:
+
 A waybar már az ujj letételekor elindítja a gomb parancsát. Ez így jó: a Python indulása a koppintás
 alatt lezajlik. A parancs viszont a hatása előtt itt megkérdezi, mi lett az érintésből (`tapped`), és ha
 az ujj elmozdult, nem csinál semmit: a felhúzásból a lisgd csinál Kezdőlapot.
@@ -26,6 +29,7 @@ GESTURE_ZONE = 50.0    # a lisgd szélsávja; a sáv ennél magasabb, a fölső 
 GESTURE_MIN = 70.0
 GESTURE_MAX_S = 2.0
 LIVE_HELLO = b"live\n"
+BAR_HELLO = b"bar\n"
 
 EV_SYN, EV_ABS = 0, 3
 SYN_REPORT, SYN_DROPPED = 0, 3
@@ -165,11 +169,14 @@ class Panel:
 class BarTouch:
     """Az érintések olvasója és a gombok kérdéseinek megválaszolója (saját szálon)."""
 
-    def __init__(self, geom, on_settled=None, on_home=None, on_frame=None):
+    def __init__(self, geom, on_settled=None, on_home=None, on_frame=None, on_bar=None):
         self.geom = geom                # {"sw", "sh", "bar_h"}: az osk_proxy tartja frissen
         self.on_settled = on_settled    # egy érintés sorsa eldőlt
         self.on_home = on_home          # a lisgd által nem látott felhúzás
         self.on_frame = on_frame        # képkockánként az új és a lent lévő ujjak (a szélhúzás fénye)
+        self.on_bar = on_bar            # a saját sáv billentyűzet-gombja: "kb" | "hold" (ennek a szálából)
+        self.kb_open = False
+        self.bars = []
         self.touches = ()               # az utolsó néhány érintés, a legújabb elöl
         self.devs = {}
         self.waiting = []
@@ -294,11 +301,44 @@ class BarTouch:
             conn.close()
         self.waiting = left
 
+    def tell_bar(self, kb_open):
+        """Nyitva van-e a billentyűzet (a hívó szálából)."""
+        self.kb_open = bool(kb_open)
+        self._wake(b"k")
+
+    def _tell(self, conns):
+        for conn in conns:
+            try:
+                conn.sendall(b"1\n" if self.kb_open else b"0\n")
+            except OSError:
+                self._drop_bar(conn)
+
+    def _drop_bar(self, conn):
+        if conn in self.bars:
+            self.bars.remove(conn)
+        conn.close()
+
+    def _from_bar(self, conn):
+        try:
+            data = conn.recv(256)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        if not data:
+            self._drop_bar(conn)
+        for cmd in data.decode("ascii", "replace").split():
+            if cmd in ("kb", "hold") and self.on_bar is not None:
+                self.on_bar(cmd)
+
     def rescan(self):
         """Új beviteli eszköz jelent meg (a hívó szálából)."""
         self._rescan = True
+        self._wake(b"r")
+
+    def _wake(self, why):
         try:
-            os.write(self._wake_w, b"r")
+            os.write(self._wake_w, why)
         except OSError:
             pass
 
@@ -323,9 +363,9 @@ class BarTouch:
     def _run(self, srv):
         while True:
             rd, _, _ = select.select(
-                [srv, self._wake_r, *self.devs, *self.subs, *(c for c, _ in self.waiting)], [], [])
-            if self._wake_r in rd:
-                os.read(self._wake_r, 64)
+                [srv, self._wake_r, *self.devs, *self.subs, *self.bars, *(c for c, _ in self.waiting)], [], [])
+            if self._wake_r in rd and b"k" in os.read(self._wake_r, 64):
+                self._tell(self.bars[:])
             if self._rescan:
                 self._open()
             for fd in list(self.devs):
@@ -337,6 +377,8 @@ class BarTouch:
             for conn in [c for c in self.subs if c in rd]:      # a feliratkozó nem küld semmit: bontotta
                 self.subs.remove(conn)
                 conn.close()
+            for conn in [c for c in self.bars if c in rd]:
+                self._from_bar(conn)
             if srv in rd:
                 try:
                     conn, _ = srv.accept()
@@ -349,6 +391,10 @@ class BarTouch:
                         if ask == LIVE_HELLO:
                             conn.setblocking(False)
                             self.subs.append(conn)
+                        elif ask == BAR_HELLO:
+                            conn.setblocking(False)
+                            self.bars.append(conn)
+                            self._tell([conn])
                         else:
                             self.waiting.append((conn, self.lookup(float(ask))))
                     except (OSError, ValueError):

@@ -369,6 +369,8 @@ import topbar as pth_topbar  # noqa: E402
 import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
+import nav as pth_nav  # noqa: E402
+import bar_link as pth_bar_link  # noqa: E402
 import weather as pth_weather  # noqa: E402
 pth_widget_board = _optional_import("widget_board")
 pth_widget_tray = _optional_import("widget_tray")
@@ -518,6 +520,7 @@ def evaluate_home_repair_limit(
 
 SHOT_SETTLE_MS = 300            # a Gyorsbeállítások eltűnése után ennyivel készül a képernyőkép
 POLL_AFTER_MS = 600             # app mögül előkerülve ennyivel frissülnek az elavult állapotok
+BAR_HOME_MS = 60                # ennyit vár a sáv Kezdőlap gombja az érintésolvasó jelzésére
 LABWC_IDLE_MS = 1500            # az utolsó színváltás után ennyivel tölti újra a labwc a témáját, ha nincs kint app
 SHOT_OSK_WAIT_S = 2.0           # legfeljebb ennyit vár a még csukódó billentyűzetre
 DOCK_OVERLAP_CONFIRM_S = 4.0
@@ -1473,6 +1476,7 @@ class Launcher(Gtk.Application):
         self.win = None
         self.home_board = None            # a Kezdőlap widgetjei (widget_board.py)
         self.home_panel = None            # az Otthon gomb és ablak (home_panel.py), csak kulcs mellett
+        self.bar = pth_bar_link.BarHost(self, self._on_bar, self._on_bar_layout, self._on_bar_strip)
         self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
         self._press_releases = 0
         self.dyn = None
@@ -1933,6 +1937,9 @@ class Launcher(Gtk.Application):
                 log_exception(*sys.exc_info())
                 self.mpris = None
         self.sync_nav_state(notify=False)
+        self._tell_bar_look()
+        pth_waybar_nav.local_action = self._run_action
+        self.bar.start()
         self.win.set_child(self.root_overlay)
         _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
         pth_perf.mark("build_home", _t_home_ms)
@@ -2236,11 +2243,11 @@ class Launcher(Gtk.Application):
         self._sync_waybar_style(self.current_ds_theme())
 
     def _sync_waybar_style(self, ds_theme):
-        """Frissíti a waybar konfigot, CSS-t és ikonokat, és újratölti a sávot."""
+        """A sáv színei és elrendezése; a tartalék sávé (waybar) fájlban, hogy bármikor elindulhasson."""
+        self._tell_bar_look(ds_theme)
         align = self.current_nav_align()
-        bar_close = pth_design.bar_close_on(SETTINGS)
         ha = pth_settings.has_ha_token()
-        key = (ds_theme, pth_design.accent(), align, bar_close, ha)
+        key = (ds_theme, pth_design.accent(), align, ha)
         if getattr(self, "_wb_style_init", False):
             if key == getattr(self, "_wb_style_key", None):
                 return
@@ -2248,7 +2255,7 @@ class Launcher(Gtk.Application):
 
             def _sync_wb():
                 pth_display.sync_waybar_theme(
-                    ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha,
+                    ds_theme, nav_align=align, reload_bar=True, ha=ha,
                     on_labwc=lambda: GLib.idle_add(self._labwc_theme_changed))
                 pth_splitter.recolor()
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
@@ -2258,8 +2265,13 @@ class Launcher(Gtk.Application):
             self._wb_style_init = True
             self._wb_style_key = key
             pth_display.sync_waybar_theme(
-                ds_theme, nav_align=align, reload_bar=True, bar_close=bar_close, ha=ha)
+                ds_theme, nav_align=align, reload_bar=True, ha=ha)
             self._schedule_layout_check("waybar_sync_init", 350)
+
+    def _tell_bar_look(self, ds_theme=None):
+        self.bar.tell(look={
+            "theme": ds_theme or self.current_ds_theme(), "accent": pth_design.accent(), "layout": self.current_bar_layout(),
+            "ha": pth_settings.has_ha_token(), "anim": bool((SETTINGS.get("display") or {}).get("animations", True)), "tz": os.environ.get("TZ")})
 
     def _labwc_theme_changed(self):
         self._labwc_stale = True
@@ -2288,8 +2300,12 @@ class Launcher(Gtk.Application):
         demo = os.environ.get("PTH_DEMO_NAV_ALIGN")
         return demo if demo in ("left", "center", "right") else pth_design.nav_align_mode(SETTINGS)
 
+    def current_bar_layout(self):
+        demo = os.environ.get("PTH_DEMO_BAR_LAYOUT")
+        return demo if demo in ("left", "right") else pth_design.bar_layout_mode(SETTINGS)
+
     def apply_nav_align(self):
-        """A sáv beállításainak azonnali érvényesítése (gombok helye, bezáró X; waybar + Appváltó)."""
+        """A sáv elrendezésének azonnali érvényesítése (alsó sáv + Appváltó + gyorspanel)."""
         self._sync_waybar_style(self.current_ds_theme())
         if getattr(self, "app_switcher", None) is not None:
             self.app_switcher.apply_nav_align(self.current_nav_align())
@@ -2550,6 +2566,7 @@ class Launcher(Gtk.Application):
             self.topbar.recolor(pth_design.palette(self.current_ds_theme()), alarm=self.win.has_css_class("alarm"))
 
     def apply_animations(self):
+        self._tell_bar_look()
         on = bool((SETTINGS.get("display") or {}).get("animations", True))
         ttype = Gtk.StackTransitionType.CROSSFADE if on else Gtk.StackTransitionType.NONE
         dur_ms = pth_design.MOTION["page"] if on else 0
@@ -3434,6 +3451,7 @@ class Launcher(Gtk.Application):
                                                 menu=self._home_menu_open(), panel_open=self.home_panel_open())
         except OSError:
             pass
+        self.bar.tell(open={"switcher": sw_open, "status": qs_open, "ha": self.home_panel_open(), "apps": cur == "apps"})
         if getattr(self, "android_header", None) is not None:
             self.android_header.refresh()
 
@@ -3522,13 +3540,67 @@ class Launcher(Gtk.Application):
             else:
                 self.app_switcher.toggle()
 
-    def _bar_has_x(self):
-        return pth_design.bar_close_on(SETTINGS) and pth_toplevels.has_visible_app_window(self.nav._current_windows())
+    def _on_bar(self, name):
+        """Koppintás a saját sávon (bar.py); None: az üres részén."""
+        if name == "home":
+            live = getattr(self, "live_home", None)
+            if live is not None and live.state == "armed":
+                # Az érintésolvasótól is jön (on_bar_tap), kész képpel: az induljon, ez csak akkor, ha az mégsem jött
+                GLib.timeout_add(BAR_HOME_MS, lambda: (self.nav.go_home(reason="bar"), False)[1])
+            else:
+                self.nav.go_home(reason="bar")
+        elif name == "back":
+            threading.Thread(target=pth_nav.go_back, kwargs={"source": "bar"}, name="bar-back", daemon=True).start()
+        elif name == "switcher":
+            self._toggle_app_switcher()
+        elif name == "status":
+            self._open_quick_settings()
+        elif name == "ha":
+            if self.home_panel is not None:
+                self.home_panel.toggle("bar")
+        elif name == "apps":
+            self._toggle_apps()
+        elif self.home_panel_open():
+            self.home_panel.tap_beside("bar")
+        elif getattr(self, "quick_settings", None) is not None and self.quick_settings.is_visible():
+            self.quick_settings.close()
 
-    def bar_gaps(self):
-        """A sáv üres részei képpontban; az egér kattintásához (quick_settings.py)."""
-        return pth_design.bar_gaps(self._current_monitor_size()[0], UI_SCALE, self.current_nav_align(),
-                                   self._bar_has_x(), self.home_panel is not None)
+    def _toggle_apps(self):
+        """Az Összes app gombja: app fölött is megnyitja a lapot, a nyitott lapról a Kezdőlapra visz."""
+        if self.nav.is_first_run():
+            return
+        if self.stack.get_visible_child_name() == "apps" and not self.app_in_front():
+            over = (getattr(self, n, None) for n in ("app_switcher", "quick_settings", "home_panel"))
+            if not any(o is not None and o.is_visible() for o in over):
+                self.nav.go_home(reason="bar")
+                return
+        self.nav.show_page("apps", reason="bar")
+
+    def _on_bar_layout(self):
+        if self.home_panel is not None:
+            self.home_panel.bar_moved()
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.apply_nav_align()
+        self._schedule_layout_check("bar", 350)
+
+    def _on_bar_strip(self, width, height, stride, data):
+        fs = getattr(getattr(self, "android_splash", None), "fs_transition", None)
+        if fs is not None:
+            fs.set_dock(width, height, stride, data)
+
+    def _run_action(self, action, text=None):
+        """Egy művelet a nav.py-ból, amely itt, háttérszálon fut: külön parancs nélkül, megvárva."""
+        done = threading.Event()
+
+        def go():
+            self.activate_action(action, GLib.Variant("s", str(text)) if text is not None else None)
+            done.set()
+            return False
+        if threading.current_thread() is threading.main_thread():
+            go()
+        else:
+            GLib.idle_add(go)
+        return 0 if done.wait(3.0) else 1
 
     def home_panel_open(self):
         panel = getattr(self, "home_panel", None)
@@ -3554,27 +3626,29 @@ class Launcher(Gtk.Application):
                 or (splash is not None and splash.is_active()))
 
     def on_bar_tap(self, x, y, app_front=False):
-        """Koppintás a sávon (720 egység magas képen): az üres részén a nyitott Gyorsbeállításokat vagy az Otthon
+        """Koppintás a sávon (720 egység magas képen), az érintésolvasótól. A tartalék sávnál az üres részén a nyitott Gyorsbeállításokat vagy az Otthon
         ablakot (előbb a részletablakát) zárja be, a gombok maguk zárják, a dolguk előtt; az Otthon gomb innen azonnal nyit és zár. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
         azonnal indul, a parancsa kb. 80 ms-mal később ér ide, és már nem csinál semmit."""
         qs = getattr(self, "quick_settings", None)
         qs_open = qs is not None and qs.is_visible()
         if not qs_open and not app_front and self.home_panel is None:
             return
-        w, h = self._current_monitor_size()
+        h = self._current_monitor_size()[1]
         k = h / 720.0
         if y * k < h - pth_ds.dp(pth_design.SIZE["wb_height"]):
             return
-        btn = pth_design.bar_button_at(x * k, w, UI_SCALE, self.current_nav_align(), self._bar_has_x(),
-                                       self.home_panel is not None)
-        if btn == pth_design.BAR_HA:
+        btn = self.bar.button_at(x * k)
+        if self.bar.linked:             # minden mást a saját sáv maga mond (_on_bar)
+            if app_front and not qs_open and btn == "home":
+                self.nav.go_home(reason="bar_tap")
+        elif btn == "ha":
             self.home_panel.toggle("tap")
         elif self.home_panel_open():
             if btn is None:
                 self.home_panel.tap_beside("tap")
         elif qs_open and btn is None:
             qs.close()
-        elif app_front and not qs_open and btn == "custom/home":
+        elif app_front and not qs_open and btn == "home":
             self.nav.go_home(reason="bar_tap")
 
     def _open_quick_settings(self):
@@ -4292,7 +4366,7 @@ class Launcher(Gtk.Application):
         fullscreened = bool(self.win.is_fullscreen()) if self.win else False
         wb_cfg_h = configured_waybar_height()
         wb_procs = pth_display.find_waybar_processes()
-        wb_running = any(own for _, own, _ in wb_procs)
+        wb_running = bool(pth_bar_link.own_pid()) or any(own for _, own, _ in wb_procs)
         wb_zone = wb_cfg_h if (wb_running and not fullscreened) else 0
         dock_y = None
         dock_bottom = None
@@ -4631,7 +4705,6 @@ class Launcher(Gtk.Application):
              "android": lambda: self.open_settings("android"),
              "vnc": lambda: self.open_settings("szolgaltatasok/vnc"),
              "power": lambda: self.open_settings("rendszer"),
-             "update": tap("update", lambda: self.open_settings("rendszer/frissites")),
              "cpu": tap("cpu", lambda: self.open_settings("rendszer"))},
             visible=self._home_in_sight,
             animated=lambda: bool((SETTINGS.get("display") or {}).get("animations", True)),
@@ -4653,9 +4726,6 @@ class Launcher(Gtk.Application):
 
         self._paint_topbar()
         bar.set_cpu((SETTINGS.get("display") or {}).get("cpu_graph", False))
-        upd = getattr(self, "updates_panel", None)
-        if upd is not None and (upd.has_linux_update() or upd.has_app_update()):
-            bar.status("update", "Frissítés", mode="on", short="Friss.")
         return bar
 
     def _home_in_sight(self):
@@ -5441,6 +5511,7 @@ class Launcher(Gtk.Application):
         if vol is not None:
             self.volume = pth_volume_popover.clamp_volume(vol)
         self.muted = bool(muted)
+        self.bar.tell(mute=self.muted)
         if not getattr(self, "_vol_seen", False):
             if self.volume is not None:
                 self._vol_seen = True
