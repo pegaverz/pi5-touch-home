@@ -66,9 +66,8 @@ CATEGORIES = [
     ("fejlesztoi", "Fejlesztői"),
 ]
 
-# A kiemelőszínek mintái: a nappali kitöltés, a fekete-fehérnél mindkét téma színe, fele-fele
-ACCENT_ROWS = [(key, name, (day[0], night[0]) if key == design.pth_theme.DEFAULT_ACCENT else (day[0],))
-               for key, name, day, night in design.pth_theme.ACCENTS]
+# A kiemelőszínek mintái a közös design modulból jönnek (a gyorspanel is ugyanezt használja)
+ACCENT_ROWS = design.ACCENT_ROWS
 PREBUILD_DELAY_MS = 4000   # induláskor ennyi után kezdi a lusta kategóriák felépítését
 PREBUILD_GAP_MS = 250
 TICK_SEC = 5
@@ -785,8 +784,8 @@ class SettingsFrame:
         plate = page.section("Téma")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(10))
-        self.theme_choice = ds.Choice(design.THEME_MODES, design.theme_mode(self.m.SETTINGS),
-                                      self._theme_set)
+        self.appearance = ds.AppearancePicker(self.m.SETTINGS, self._theme_set, self._accent_set)
+        self.theme_choice = self.appearance.theme_choice
         cell.append(self.theme_choice.widget)
         self.theme_note = ds.text("", ("ds-row-sub",))
         cell.append(self.theme_note)
@@ -794,7 +793,7 @@ class SettingsFrame:
 
         plate = page.section("Kiemelés")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"], spacing=ds.dp(10))
-        self.accents = ds.Swatches(ACCENT_ROWS, design.accent_mode(self.m.SETTINGS), self._accent_set)
+        self.accents = self.appearance.accents
         cell.append(self.accents.widget)
         cell.append(ds.text("Ezzel a színnel telik meg, ami be van kapcsolva vagy ki van választva.", ("ds-row-sub",)))
         plate.append(cell)
@@ -950,8 +949,7 @@ class SettingsFrame:
 
     def _appearance_refresh(self):
         mode = design.theme_mode(self.m.SETTINGS)
-        self.theme_choice.set_selected(mode)
-        self.accents.set_selected(design.accent_mode(self.m.SETTINGS))
+        self.appearance.refresh(self.m.SETTINGS)
         self.nav_align_choice.set_selected(self._nav_align_key())
         self.bar_close_row.set_active(design.bar_close_on(self.m.SETTINGS))
         self.kb_choice.set_selected(pth_osk_layout.variant())
@@ -983,7 +981,7 @@ class SettingsFrame:
         self.m.SETTINGS.setdefault("display", {})["accent"] = key
         pth_settings.save(self.m.SETTINGS)
         self.app._recolor()
-        self.app_page.set_status("Kiemelés: " + dict((row[0], row[1]) for row in ACCENT_ROWS)[key])
+        self.app_page.set_status("Kiemelés: " + design.accent_name(key))
 
     def _kb_set(self, name):
         try:

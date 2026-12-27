@@ -583,6 +583,39 @@ def looks_like_audio(head):
 NEW_STREAM_WAIT_S = 0.2       # ennyi idő alatt az új hangfolyam megkapja a megjegyzett hangerejét
 
 
+def _paused_stream_matcher(paused):
+    """Visszaad egy predikátumot, amely felismeri a megállított MPRIS lejátszók saját hangfolyamát."""
+    pids = set()
+    names = set()
+    for player in paused or ():
+        p = str(player or "").strip().lower()
+        if not p:
+            continue
+        m = re.search(r"\.instance(\d+)$", p)
+        if m:
+            pids.add(m.group(1))
+        base = p.split(".", 1)[0]
+        if base:
+            names.add(base)
+
+    def matches(stream):
+        if stream.get("android"):
+            return False
+        pid = str(stream.get("pid") or "").strip()
+        if pid and pid in pids:
+            return True
+        app = str(stream.get("app") or "").strip().lower()
+        binary = str(stream.get("binary") or "").strip().lower()
+        key = str(stream.get("key") or "").strip().lower()
+        candidates = (app, binary, key.split(":", 1)[-1] if ":" in key else key)
+        for name in names:
+            if any(c == name or c.startswith(name + "-") or c.startswith(name + " ") for c in candidates if c):
+                return True
+        return False
+
+    return matches
+
+
 class Ducker:
     """A lejátszók megállítása vagy a többi hang lehalkítása a bemondás idejére, és a visszaállítás.
     A bemondás közben induló hangot eseményből tudja meg; a figyelő csak a halkítás idejére fut."""
@@ -606,7 +639,10 @@ class Ducker:
                         self.paused.append(player)
         if self.paused:
             log.info("Megállítva bemondás idejére: %s", ", ".join(self.paused))
-        self._log_ducked(self._ducking.begin(only_new=bool(self.paused)))
+        # „Szünetel” módban a megállított lejátszó saját hangfolyama érintetlen marad,
+        # de a mellette szóló, nem megállítható hangok (pl. Android) teljesen elhalkulnak.
+        skip = _paused_stream_matcher(self.paused) if self.paused else None
+        self._log_ducked(self._ducking.begin(skip=skip))
         try:
             self._events = subprocess.Popen(
                 ["pactl", "subscribe"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

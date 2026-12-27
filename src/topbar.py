@@ -540,11 +540,10 @@ if Gtk is not None:
             self.android = Capsule(Look("android", "none"), tap["android"], there=False)
             self.vnc = Capsule(Look("kijelzo", "none"), tap["vnc"], there=False)
             self.power = Capsule(Look("ha_plug", "none"), tap["power"], there=False)
+            self.update = Capsule(Look("update", "on", say="Frissítés"), tap["update"], there=False)
             self.cpu = CpuCapsule(tap["cpu"])
-            self.setup = Capsule(Look("beallitasok", "plain", say="Beállítások"), tap["setup"])
-            self.off = Capsule(Look("power", "plain", say="Kikapcsolás"), tap["off"])
             self.left = self.wifi, self.bt, self.vol
-            self.right = self.android, self.vnc, self.power, self.cpu, self.setup, self.off
+            self.right = self.android, self.vnc, self.power, self.update, self.cpu
             self.caps = self.left + self.right
             for c in self.caps:
                 c.set_parent(self)
@@ -726,12 +725,12 @@ if Gtk is not None:
 
             named = [c for c in (self.wifi, self.bt) if c.look.mode == "on"]
             names = [min(c.text_width(), dp(NAME_MAX)) for c in named]
-            on = [c for c in (self.android, self.vnc, self.power) if c.there.b > 0.0]
+            on = [c for c in (self.android, self.vnc, self.power, self.update) if c.there.b > 0.0]
             cpu = self.cpu.there.b > 0.0
             # a hangerőnek mindig a „100%” helye marad ki, így húzás közben a nevek nem mozdulnak
             fixed = (max(wide(self.vol, t) for t in (self.vol.look.text, "100%"))
                      + sum(around if c in named else wide(c, c.look.text) for c in (self.wifi, self.bt))
-                     + 2 * small + (5 + len(on) + cpu) * gap)
+                     + (2 + len(on) + cpu) * gap)
             forms = self._forms(on, wide)
             n, got = fit(self._room, names, dp(NAME_MIN), [fixed + w + (self.cpu.width(g) if cpu else 0) for g, _t, w in forms])
             graph, words, _w = forms[n]

@@ -228,8 +228,8 @@ class TestKO8KO21KO22KO23(unittest.TestCase):
 
     def test_ko22_poweroff_and_reboot_both_guarded(self):
         pm_src = _read("src/power_menu.py")
-        self.assertIn('self.buttons["poweroff"][0].set_sensitive(not timer_running)', pm_src)
-        self.assertIn('self.buttons["reboot"][0].set_sensitive(not timer_running)', pm_src)
+        self.assertIn('if key in ("poweroff", "reboot"):', pm_src)
+        self.assertIn("return not self.timer_running", pm_src)
         self.assertIn("a kikapcsolás és az újraindítás addig le van tiltva", pm_src)
         lsrc = _read("src/launcher.py")
         idx = lsrc.index("def do_poweroff(self):")

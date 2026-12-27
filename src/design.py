@@ -79,6 +79,7 @@ SIZE = {
     "qs_panel_w": 568,        # Gyorsbeállítások központ szélessége
     "qs_gap": 10,             # a Gyorsbeállítások elemei közti rés
     "qs_art": 52,             # a zene borítója
+    "qs_round_btn": 48,       # a gyorspanel kerek gombjai (némítás, sötét mód, nyíl, alsó sor)
     "wb_height": 56,          # alsó navigációs sáv (waybar) magassága (csak ikonok)
     "wb_btn_h": 52,           # alsó sáv gomb vizuális magassága (68×52 dp)
     "wb_btn_min_w": 68,       # alsó sáv gomb minimális szélessége (≥ 56 dp érintési cél)
@@ -187,6 +188,19 @@ def page_transition(prev_page, next_page):
 
 THEME_MODES = (("light", "Világos"), ("dark", "Sötét"), ("auto", "Automatikus"))
 DEFAULT_THEME = "auto"
+# A kiemelőszínek mintái: a nappali kitöltés, a fekete-fehérnél mindkét téma színe, fele-fele
+ACCENT_ROWS = [(key, name, (day[0], night[0]) if key == pth_theme.DEFAULT_ACCENT else (day[0],))
+               for key, name, day, night in pth_theme.ACCENTS]
+
+
+def accent_name(key):
+    return dict((row[0], row[1]) for row in ACCENT_ROWS).get(key, str(key))
+
+
+def effective_theme_after_toggle(settings, now=None, demo=None):
+    """A sötét mód gomb cél-témája: a most láthatónak az ellenkezője, kézi módban."""
+    cur = resolve_current_theme(settings, now=now, demo=demo)
+    return "light" if cur == "dark" else "dark"
 NAV_ALIGNS = (("left", "Bal"), ("center", "Közép"), ("right", "Jobb"))
 DEFAULT_NAV_ALIGN = "left"
 
@@ -694,6 +708,26 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-art { border-radius: 14px; }
 .ds .ds-qs-mbtn { min-width: 52px; min-height: 52px; border-radius: 16px; padding: 0; }
 .ds .ds-qs-panel.is-compact .ds-qs-tile { min-height: 52px; padding: 8px 18px; }
+.ds .ds-qs-round { min-width: 48px; min-height: 48px; border-radius: 999px; padding: 0; }
+.ds .ds-qs-plain { min-height: 66px; padding: 0 18px; border-radius: 20px; }
+.ds .ds-qs-foot { min-height: 48px; padding-top: 2px; }
+.ds .ds-qs-date { font-size: 16px; font-weight: 500; }
+.ds .ds-qs-head { min-height: 48px; padding-bottom: 4px; }
+.ds .ds-qs-page-title { font-size: 20px; font-weight: 700; }
+.ds .ds-qs-scroll { min-height: 150px; }
+.ds .ds-qs-subpage .ds-plate { border-radius: 16px; }
+.ds .ds-qs-subpage .ds-row { min-height: 52px; padding: 4px 16px; }
+.ds .ds-qs-subpage .ds-row.has-sub { min-height: 60px; }
+.ds .ds-qs-dot { min-width: 10px; min-height: 10px; border-radius: 999px; margin: 4px 4px 0 0; }
+.ds .ds-qs-power-pop { min-width: 280px; padding: 12px; border-radius: 20px;
+    border: 1px solid transparent; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.30); }
+.ds .ds-qs-power-note { font-size: 14px; font-weight: 500; padding: 2px 6px 4px 6px; }
+.ds .ds-qs-power-btn { min-height: 48px; padding: 0 16px; border-radius: 14px; }
+.ds .ds-qs-power-btn label { font-size: 16px; font-weight: 600; }
+.ds .ds-qs-panel .ds-swatch { min-width: 0; }
+.ds .ds-qs-panel.is-compact .ds-qs-plain { min-height: 54px; }
+.ds .ds-qs-panel.is-compact .ds-qs-media { min-height: 58px; }
+.ds .ds-qs-panel.is-compact .ds-slider { min-height: 54px; }
 
 window.ds-hp-win,
 window.ds-hp-win.ds.ds-light,
@@ -1010,6 +1044,16 @@ COLORS = """
 {T} .ds-qs-tile.is-on .ds-qs-sub {{ color: {on_dim}; }}
 {T} .ds-qs-mbtn {{ background: transparent; color: {fg}; }}
 {T} .ds-qs-mbtn:active {{ background: {plate_press}; }}
+{T} .ds-qs-round, {T} .ds-qs-plain {{ background: {plate}; color: {fg}; }}
+{T} .ds-qs-round:active, {T} .ds-qs-plain:active {{ background: {plate_press}; }}
+{T} .ds-qs-round.is-on {{ background: {on}; color: {on_fg}; }}
+{T} .ds-qs-round.is-on:active {{ background: {on_press}; }}
+{T} .ds-qs-date {{ color: {dim}; }}
+{T} .ds-qs-page-title {{ color: {fg}; }}
+{T} .ds-qs-power-pop {{ background: {sheet}; border-color: {line}; color: {fg}; }}
+{T} .ds-qs-power-note {{ color: {dim}; }}
+{T} .ds-qs-dot {{ background: {dot_linux}; box-shadow: 0 0 0 2px {plate}; }}
+{T} .ds-qs-dot.is-app {{ background: {on}; }}
 {T} .ds-hp-panel {{ background: {sheet}; color: {fg}; }}
 {T} .ds-hp-rail {{ background: {sheet}; }}
 {T} .ds-hp-room, {T} .ds-hp-off, {T} .ds-hp-x, {T} .ds-hp-act {{ background: transparent; color: {fg}; }}
@@ -1119,6 +1163,8 @@ window:not(.no-anim) .ds .ds-modal-btn,
 window:not(.no-anim) .ds .ds-home-tbtn,
 window:not(.no-anim) .ds .ds-home-tact,
 window:not(.no-anim) .ds .ds-qs-tile,
+window:not(.no-anim) .ds .ds-qs-round,
+window:not(.no-anim) .ds .ds-qs-plain,
 window.ds.ds-hp-win:not(.no-anim) .ds-hp-tile,
 window:not(.no-anim) .ds .ds-qs-mbtn,
 window:not(.no-anim) .ds .ds-choice-opt,
@@ -1132,6 +1178,8 @@ window:not(.no-anim) .ds .ds-rail-item,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-btn,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-modal-btn,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-qs-tile,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-round,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-plain,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-qs-mbtn,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-switcher-close {{
     transition: transform {m["press"]}ms {eio}, background-color {m["press"]}ms {eio}, opacity {m["press"]}ms {eio};
@@ -1141,6 +1189,8 @@ window:not(.no-anim) .ds .ds-modal-btn:active,
 window:not(.no-anim) .ds .ds-home-tbtn:active,
 window:not(.no-anim) .ds .ds-home-tact:active,
 window:not(.no-anim) .ds .ds-qs-tile:active,
+window:not(.no-anim) .ds .ds-qs-round:active,
+window:not(.no-anim) .ds .ds-qs-plain:active,
 window.ds.ds-hp-win:not(.no-anim) .ds-hp-tile:active,
 window:not(.no-anim) .ds .ds-qs-mbtn:active,
 window:not(.no-anim) .ds .ds-choice-opt:active,
@@ -1150,6 +1200,8 @@ window:not(.no-anim) .ds .ds-apps-filter-btn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-btn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-modal-btn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-qs-tile:active,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-round:active,
+.ds.ds-modal-backdrop:not(.no-anim) .ds-qs-plain:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-qs-mbtn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-switcher-close:active {{
     transform: scale(0.96);

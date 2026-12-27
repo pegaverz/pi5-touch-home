@@ -124,7 +124,15 @@ def list_streams():
             if app == SPEAKER_APP or not vol:
                 continue
             key = next((f"{k}:{props[k]}" for k in KEY_PROPS if props.get(k)), f"index:{s['index']}")
-            res.append({"idx": int(s["index"]), "key": key, "vol": vol, "android": app == ANDROID_APP})
+            res.append({
+                "idx": int(s["index"]),
+                "key": key,
+                "vol": vol,
+                "android": app == ANDROID_APP,
+                "app": str(app or ""),
+                "pid": str(props.get("application.process.id") or ""),
+                "binary": str(props.get("application.process.binary") or ""),
+            })
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
     return sorted(res, key=lambda st: st["idx"])
@@ -237,8 +245,10 @@ class Ducking:
         self._hold = None
         self._seen = set()                   # már kezelt hangfolyamok sorszáma
 
-    def begin(self, only_new=False):
-        """only_new: ami most is szól, az marad, csak a később induló hang halkul. A lehalkítottak száma."""
+    def begin(self, only_new=False, skip=None):
+        """only_new: ami most is szól, az marad, csak a később induló hang halkul.
+        skip: predikátum(stream) -> bool; az illeszkedő hangfolyam érintetlen marad.
+        Visszaadja a lehalkítottak számát."""
         try:
             with _locked():
                 self._hold = _take_hold()
@@ -246,6 +256,10 @@ class Ducking:
                 if only_new:
                     self._seen.update(s["idx"] for s in list_streams() or ())
                     return 0
+                if skip is not None:
+                    for s in list_streams() or ():
+                        if skip(s):
+                            self._seen.add(s["idx"])
                 return self._duck_new()
         except OSError as e:
             log.warning("A lehalkítás sikertelen: %s", e)

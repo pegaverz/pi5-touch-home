@@ -838,11 +838,19 @@ class Slider(Gtk.Widget):
 
     PAD, ICON, GAP = 22, 26, 14
 
+    VALUE_HIDE_MS = 1200
+    VALUE_FADE_MS = 220
+
     def __init__(self, name, lo, hi, step, value, icon=None, sub="", fmt=percent, on_change=None, on_drag_state=None,
-                 on_icon=None, well=False):
+                 on_icon=None, well=False, auto_hide_value=False):
         super().__init__(css_classes=["ds-slider"], hexpand=True, accessible_role=Gtk.AccessibleRole.SLIDER)
         self.name, self.lo, self.hi, self.step = name, lo, hi, step
         self.icon, self.sub, self.fmt, self.well = icon, sub, fmt, well
+        self.auto_hide_value = bool(auto_hide_value)
+        self._val_alpha = 0.0 if self.auto_hide_value else 1.0
+        self._val_hide_tid = 0
+        self._val_fade_tid = 0
+        self._val_fade_t0 = 0.0
         self.on_change, self.on_drag_state, self.on_icon = on_change, on_drag_state, on_icon
         self.value = design.slider_snap(value, lo, hi, step)
         self.muted = self.dragging = self.passive = False
@@ -906,9 +914,68 @@ class Slider(Gtk.Widget):
             self._tell()
             self.queue_draw()
 
+    def reveal_value(self, schedule_hide=True):
+        """A % megjelenítése (auto_hide_value esetén); opcionálisan késleltetett elhalványítással."""
+        if not self.auto_hide_value:
+            return
+        self._cancel_value_timers()
+        changed = self._val_alpha != 1.0
+        self._val_alpha = 1.0
+        if changed:
+            self.queue_draw()
+        if schedule_hide and not self.dragging:
+            self._schedule_value_hide()
+
+    def hide_value_now(self):
+        if not self.auto_hide_value:
+            return
+        self._cancel_value_timers()
+        if self._val_alpha != 0.0:
+            self._val_alpha = 0.0
+            self.queue_draw()
+
+    def _cancel_value_timers(self):
+        if self._val_hide_tid:
+            GLib.source_remove(self._val_hide_tid)
+            self._val_hide_tid = 0
+        if self._val_fade_tid:
+            self.remove_tick_callback(self._val_fade_tid)
+            self._val_fade_tid = 0
+
+    def _schedule_value_hide(self):
+        if self._val_hide_tid:
+            GLib.source_remove(self._val_hide_tid)
+        self._val_hide_tid = GLib.timeout_add(self.VALUE_HIDE_MS, self._start_value_fade)
+
+    def _start_value_fade(self):
+        self._val_hide_tid = 0
+        if not self.auto_hide_value or self.dragging:
+            return False
+        root = self.get_root()
+        if not self.get_mapped() or (root is not None and root.has_css_class("no-anim")):
+            self._val_alpha = 0.0
+            self.queue_draw()
+            return False
+        self._val_fade_t0 = GLib.get_monotonic_time()
+        if not self._val_fade_tid:
+            self._val_fade_tid = self.add_tick_callback(self._value_fade_tick)
+        return False
+
+    def _value_fade_tick(self, _w, clock):
+        t = (clock.get_frame_time() - self._val_fade_t0) / (self.VALUE_FADE_MS * 1000.0)
+        if t >= 1.0:
+            self._val_alpha = 0.0
+            self._val_fade_tid = 0
+            self.queue_draw()
+            return False
+        self._val_alpha = max(0.0, 1.0 - max(0.0, t))
+        self.queue_draw()
+        return True
+
     def _user_value(self, x):
         old = self.value
         self.set_value(design.slider_value_at(x, self.get_width(), self.lo, self.hi, self.step))
+        self.reveal_value(schedule_hide=not self.dragging)
         if self.value != old and self.on_change is not None:
             self.on_change(self.value)
 
@@ -940,6 +1007,8 @@ class Slider(Gtk.Widget):
         if self.dragging:
             self.dragging = False
             note_h_drag()
+            if self.auto_hide_value:
+                self._schedule_value_hide()
             if self.on_drag_state is not None:
                 self.on_drag_state(False)
 
@@ -995,10 +1064,12 @@ class Slider(Gtk.Widget):
             x += px + gap
         num = layout(self._value_text(), *((19, 500) if self.muted else (30, 300, 0, 0.03)))
         num_w, num_h = num.get_pixel_size()
-        put(snap, num, w - dp(self.PAD) - num_w, (h - num_h) / 2, ink)
+        if self._val_alpha > 0.0:
+            put(snap, num, w - dp(self.PAD) - num_w, (h - num_h) / 2, rgba(fg, self._val_alpha))
         # A számnak mindig a legszélesebb helye marad ki, így húzás közben a `sub` vége nem ugrál
-        wide = max(num_w, *(layout(self.fmt(v), 30, 300, 0, 0.03).get_pixel_size()[0] for v in (self.lo, self.hi)))
-        room = w - dp(self.PAD) - wide - gap - x
+        wide = 0 if (self.auto_hide_value and self._val_alpha <= 0.0) else max(
+            num_w, *(layout(self.fmt(v), 30, 300, 0, 0.03).get_pixel_size()[0] for v in (self.lo, self.hi)))
+        room = w - dp(self.PAD) - (wide + gap if wide else 0) - x
         name = layout(self.name, 19, 600)
         name_w, name_h = name.get_pixel_size()
         if name_w > room:
@@ -1084,6 +1155,30 @@ class Swatches:
         self.selected = key
         for k, dot in self.dots.items():
             dot.pick(k == key)
+
+
+class AppearancePicker:
+    """Közös téma- és kiemelőszín-választó a Beállítások és a gyorspanel Megjelenés lapjához."""
+
+    def __init__(self, settings, on_theme, on_accent, homogeneous_theme=True, compact=False):
+        self.theme_choice = Choice(
+            design.THEME_MODES, design.theme_mode(settings), on_theme, homogeneous=homogeneous_theme)
+        self.accents = Swatches(design.ACCENT_ROWS, design.accent_mode(settings), on_accent)
+        if compact:
+            self.theme_choice.widget.set_halign(Gtk.Align.FILL)
+            self.theme_choice.widget.set_hexpand(True)
+            self.accents.widget.set_homogeneous(True)
+            self.accents.widget.set_halign(Gtk.Align.FILL)
+            self.accents.widget.set_hexpand(True)
+            ch = self.accents.widget.get_first_child()
+            while ch is not None:
+                ch.set_size_request(-1, -1)
+                ch.set_hexpand(True)
+                ch = ch.get_next_sibling()
+
+    def refresh(self, settings):
+        self.theme_choice.set_selected(design.theme_mode(settings))
+        self.accents.set_selected(design.accent_mode(settings))
 
 
 class Swatch(Gtk.Widget):

@@ -1741,9 +1741,16 @@ class Launcher(Gtk.Application):
         quick.connect("activate", lambda *_: self._open_quick_settings())
         self.add_action(quick)
         close_qs = Gio.SimpleAction.new("close-quick-settings", None)
-        close_qs.connect("activate", lambda *_: (
-            getattr(self, "quick_settings", None) and self.quick_settings.close(),
-            self.home_panel is not None and self.home_panel.close()))
+
+        def _close_qs(*_a):
+            qs = getattr(self, "quick_settings", None)
+            if qs is not None and qs.is_visible():
+                if not qs.go_back():
+                    qs.close()
+            if self.home_panel is not None:
+                self.home_panel.close()
+
+        close_qs.connect("activate", _close_qs)
         self.add_action(close_qs)
         otthon = Gio.SimpleAction.new("home-panel", None)
         otthon.connect("activate", lambda *_: self.home_panel is not None and self.home_panel.toggle("bar"))
@@ -4596,7 +4603,6 @@ class Launcher(Gtk.Application):
 
     def _build_statusbar(self):
         """A felső sáv (topbar.py); itt csak az dől el, mit csinál egy koppintás."""
-        dp = pth_ds.dp
         self._radio_on, self._wired = {"wifi": None, "bt": None}, False      # None: még nem tudjuk
         self._radio_asked = set()           # amelyik rádióról épp most kérdezzük, be van-e kapcsolva
         self._vol_long_press_ts = 0.0
@@ -4614,9 +4620,8 @@ class Launcher(Gtk.Application):
              "android": lambda: self.open_settings("android"),
              "vnc": lambda: self.open_settings("szolgaltatasok/vnc"),
              "power": lambda: self.open_settings("rendszer"),
-             "cpu": tap("cpu", lambda: self.open_settings("rendszer")),
-             "setup": tap("settings", lambda: self.show("settings")),
-             "off": tap("power", lambda: self.power_menu.toggle())},
+             "update": tap("update", lambda: self.open_settings("rendszer/frissites")),
+             "cpu": tap("cpu", lambda: self.open_settings("rendszer"))},
             visible=self._home_in_sight,
             animated=lambda: bool((SETTINGS.get("display") or {}).get("animations", True)),
             changed=self._topbar_changed, settled=self._topbar_settled)
@@ -4635,15 +4640,11 @@ class Launcher(Gtk.Application):
         if init_on or pth_android.is_deleting():
             self._ensure_android_init_poll(True)
 
-        dots = Gtk.Box(spacing=dp(3), halign=Gtk.Align.END, valign=Gtk.Align.START,
-                       margin_top=dp(6), margin_end=dp(6), can_target=False)
-        self.st_dot_linux = Gtk.Box(css_classes=["ds-dot", "ds-dot-linux"], can_target=False, visible=False)
-        self.st_dot_app = Gtk.Box(css_classes=["ds-dot", "ds-dot-app"], can_target=False, visible=False)
-        dots.append(self.st_dot_linux)
-        dots.append(self.st_dot_app)
-        bar.setup.set_child(dots)
         self._paint_topbar()
         bar.set_cpu((SETTINGS.get("display") or {}).get("cpu_graph", False))
+        upd = getattr(self, "updates_panel", None)
+        if upd is not None and (upd.has_linux_update() or upd.has_app_update()):
+            bar.status("update", "Frissítés", mode="on", short="Friss.")
         return bar
 
     def _home_in_sight(self):

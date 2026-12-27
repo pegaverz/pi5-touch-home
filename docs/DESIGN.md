@@ -839,16 +839,11 @@ Bezárás: mellé koppintás, lefelé söprés, a felső *Vissza* vagy a *Gyorsb
 
 Cím nincs, felül a fogantyú áll. A panel sarka 28, a belső margója 14, minden rés 10 dp; a legnagyobb méretnél is elfér görgetés nélkül.
 
-1. **Csúszkák (`ds.Slider`):** *Hangerő* (`wpctl`, halványan a hangkimenet neve; az ikonja némít, némítva halvány a kitöltés, a szám helyén
-   „Némítva”) és feltételesen a *Fényerő* (csak akkor látszik, ha a kijelzőn van valódi módszer).
-2. **Hat gomb, 3 × 2** (104 dp magas, 20-as sarok; `.is-compact`: alacsonyabb): *WiFi*, *Bluetooth*, *Némítás*, *Képernyőkép* (a panel
-   eltűnése után ment a `Könyvtár/Képek/Képernyőkép` mappába, `src/screenshot.py`), *Képkeret*, *Takarítási zár (`30 mp`)*. Balra fent az
-   ikon, lent a név és az állapot; a hosszú név pontokkal végződik. Bekapcsolva teljesen kitöltött. Rövid koppintás = be/ki váltás,
-   hosszú nyomás = a megfelelő Beállítások-oldal (`halozat/wifi`, `halozat/bluetooth`, `hang`, `kijelzo`).
-3. **Feltételes zenesor (`src/mpris.py`, 70 dp):** D-Bus MPRIS2 figyelővel borító (`load_cover`, ha van), cím, előadó és keret nélküli
-   Előző / Lejátszás-Szünet (`media_pause.svg` tömör két egyenes csík) / Következő gombok; csak
-   aktív lejátszónál látszik (`playerctld` és üres/megállított forrás kiszűrve; a Waydroid nem ad
-   MPRIS2 felületet, így Android-média közben rejtve marad).
+1. **Feltételes zenesor (`src/mpris.py`, 70 dp, felül):** D-Bus MPRIS2 figyelővel borító (`load_cover`, ha van), cím, előadó és keret nélküli
+   Előző / Lejátszás-Szünet / Következő gombok; csak aktív lejátszónál látszik, felül áll, így megjelenése nem mozgatja a többi elemet.
+2. **Hat gomb, 3 × 2** (20-as sarok; `.is-compact`: alacsonyabb): *WiFi*, *Bluetooth*, *Némítás*, *Képernyőkép*, *Képkeret*, *Takarítási zár (`30 mp`)*. Rövid koppintás = be/ki váltás, hosszú nyomás = a megfelelő Beállítások-oldal.
+3. **Csúszkasorok (`ds.Slider`, `auto_hide_value=True`):** a % csak állítás közben látszik, 1,2 mp-cel elengedés után halványul el. A *Hangerő* mellett kerek némítás gomb és nyíl (**Hang** belső lap: HDMI + párosított BT hangeszközök, nem hangeszközök kiszűrve, automatikus BT-váltás, Bluetooth-beállítások); alatta a *Fényerő* (ha nem állítható, **Megjelenés** sor) mellett kerek sötét mód gomb (automatikus témánál a most láthatónak az ellenkezőjére vált kézi módban) és nyíl (**Megjelenés** belső lap, a Beállításokkal közös `AppearancePicker`). A két belső lap `NavStack` (`hhomogeneous`/`vhomogeneous`) alatt, azonos panelmérettel csúszik oldalra.
+4. **Alsó sor:** balra *Kikapcsolás* (fölötte kis menü a `power_menu.PowerActions` közös logikájával, teljes képet sötétítő `dim_cover` réteggel), középen a mai dátum, jobbra *Beállítások* gomb frissítés pöttyel. A Kezdőlap felső sávjáról eltűnt a Beállítások és a Kikapcsolás gomb; a CPU-grafikon a jobb szélre került, frissítésnél külön „Frissítés” kapszula jelenik meg.
 
 **Billentyűzet és rétegpanelek (`src/osk_proxy.py`, `OskTapGate`).** A panel nem ablak, ezért alatta az app
 marad az aktív ablak. A panelre vagy koppintható üzenetre tett érintés nem számít az app mezőjébe tett

@@ -47,17 +47,95 @@ def _wpctl_id_for_sink(sink_name):
     return None
 
 
+# Bluetooth hangprofil-UUID-k (A2DP Sink, Audio Source/Distribution, Headset, Handsfree)
+_BT_AUDIO_UUIDS = ("0000110b", "00001108", "0000111e", "0000110d", "audio sink", "handsfree", "headset")
+
+
+def is_bt_audio_info(info_text):
+    """Igaz, ha a `bluetoothctl info <mac>` kimenete hangeszközt (hangszóró, fejhallgató) ír le.
+    Billentyűzet, egér és egyéb nem hangeszközök kimaradnak."""
+    low = str(info_text or "").lower()
+    if not low:
+        return False
+    for line in low.splitlines():
+        st = line.strip()
+        if st.startswith("icon:"):
+            val = st.split(":", 1)[1].strip()
+            if val.startswith("audio-"):
+                return True
+        if st.startswith("uuid:") and any(tok in st for tok in _BT_AUDIO_UUIDS):
+            return True
+    return False
+
+
+def mac_in_sink(mac, sink_name):
+    """Igaz, ha a megadott MAC-címhez tartozik az adott `bluez_output.*` sink név."""
+    clean = str(mac or "").strip().upper().replace(":", "_")
+    if not clean or not sink_name:
+        return False
+    return clean in str(sink_name).upper()
+
+
+def _parse_bt_devices(out):
+    res = []
+    for ln in (out or "").splitlines():
+        p = ln.split(" ", 2)
+        if len(p) == 3 and p[0] == "Device":
+            res.append((p[1].strip().upper(), p[2].strip()))
+    return res
+
+
 def connected_bt_devices():
     """Csatlakoztatott Bluetooth eszközök: [(mac, name)]."""
     rc, out, _ = _run(["bluetoothctl", "devices", "Connected"], 6)
     if rc != 0:
         return []
+    return _parse_bt_devices(out)
+
+
+def list_bt_audio_devices():
+    """Párosított Bluetooth hangeszközök (a nem csatlakozók is): [{'mac', 'name', 'connected'}]."""
+    rc, out, _ = _run(["bluetoothctl", "devices", "Paired"], 6)
+    if rc != 0:
+        rc, out, _ = _run(["bluetoothctl", "paired-devices"], 6)
+    if rc != 0:
+        return []
     res = []
-    for ln in out.splitlines():
-        p = ln.split(" ", 2)
-        if len(p) == 3 and p[0] == "Device":
-            res.append((p[1].strip().upper(), p[2].strip()))
+    for mac, name in _parse_bt_devices(out):
+        rc_i, info, _ = _run(["bluetoothctl", "info", mac], 4)
+        if rc_i != 0 or not is_bt_audio_info(info):
+            continue
+        connected = any(ln.strip().lower() == "connected: yes" for ln in info.splitlines())
+        res.append({"mac": mac, "name": name or mac, "connected": connected})
+    res.sort(key=lambda d: (not d["connected"], d["name"].lower()))
     return res
+
+
+def get_output_choices(state=None, bt_devices=None):
+    """A gyorspanel Hang lapjához: HDMI + párosított BT hangeszközök és a jelenleg aktív kimenet."""
+    st = state if state is not None else get_audio_state()
+    bt_sink = st.get("bt_sink") or ""
+    active_kind = st.get("active_kind")
+    active_mac = st.get("bt_mac") or ""
+    devs = list_bt_audio_devices() if bt_devices is None else list(bt_devices)
+    out = []
+    for d in devs:
+        mac = str(d.get("mac") or "").upper()
+        is_active = active_kind == "bt" and (
+            mac_in_sink(mac, bt_sink) or (not bt_sink and mac and mac == active_mac)
+        )
+        out.append({
+            "mac": mac,
+            "name": str(d.get("name") or mac),
+            "connected": bool(d.get("connected")),
+            "active": is_active,
+        })
+    return {
+        "state": st,
+        "active_kind": active_kind,
+        "hdmi_sink": st.get("hdmi_sink"),
+        "bt_devices": out,
+    }
 
 
 def get_audio_state():
@@ -165,15 +243,23 @@ def switch_output(kind, bt_mac=None):
     """
     st = get_audio_state()
     target = st["bt_sink"] if kind == "bt" else st["hdmi_sink"]
+    want_mac = str(bt_mac or "").strip().upper()
 
-    if kind == "bt" and not target:
-        mac = bt_mac or st["bt_mac"]
+    if kind == "bt" and (not target or (want_mac and not mac_in_sink(want_mac, target))):
+        mac = want_mac or st["bt_mac"]
+        target = None
         if mac:
             _run(["bluetoothctl", "connect", mac], 15)
             for _ in range(8):
                 time.sleep(0.5)
                 st = get_audio_state()
-                if st["bt_sink"]:
+                for s in st.get("sinks") or ():
+                    if s.get("kind") == "bt" and mac_in_sink(mac, s.get("name")):
+                        target = s.get("name")
+                        break
+                if target:
+                    break
+                if not want_mac and st["bt_sink"]:
                     target = st["bt_sink"]
                     break
         if not target:

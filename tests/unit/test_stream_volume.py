@@ -297,6 +297,19 @@ class DuckTest(unittest.TestCase):
         d.stop()
         self.assert_full(i)
 
+    def test_pause_mode_ducks_non_pausable_alongside_paused_mpris(self):
+        ch = self.a.new("Chromium")
+        wd = self.a.new("Waydroid")
+        self.a.mpris = {"chromium.instance1434": "Playing"}
+        d = self.duck("pause", level=50)
+        self.assertEqual(self.a.mpris, {"chromium.instance1434": "Paused"})
+        self.assert_full(ch)
+        self.assert_low(wd, 0)
+        d.stop()
+        self.assertEqual(self.a.mpris, {"chromium.instance1434": "Playing"})
+        self.assert_full(ch)
+        self.assert_full(wd)
+
     def test_audio_system_down_at_end(self):
         i = self.a.new("Rádió", [50000, 50000])
         d = self.duck()
