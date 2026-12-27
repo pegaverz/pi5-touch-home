@@ -24,8 +24,14 @@ def values(al, ground):
     return tuple(v + [0.0] * (VALUES - len(v)))
 
 
+LOW = 0.93
+
+
 def horizon(height, row):
-    """A látóhatár helye: az appsor (`row`) teteje fölött egy hajszállal, hogy az ikonok a dombokon álljanak. Dp."""
+    """A látóhatár helye: az appsor (`row`) teteje fölött egy hajszállal, hogy az ikonok a dombokon álljanak. Dp.
+    Appsor nélkül (`row` = 0, az appok az alsó sávon vannak) a widgetek alatt csak a dombok teteje látszik."""
+    if not row:
+        return LOW
     return max(0.72, min(0.86, 1.0 - row / height + 0.012)) if height > row else 0.81
 
 

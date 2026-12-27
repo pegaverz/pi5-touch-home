@@ -378,6 +378,9 @@ class TilesManager:
 
     def refresh_android_tile_states(self):
         """Minden Android-csempe állapotának élő frissítése újraindítás nélkül."""
+        if self.app.dock.on:
+            self.app.dock.later()
+            return
         for btn in getattr(self.app, "dock_buttons", ()) or ():
             if getattr(btn, "_android_pkg", ""):
                 self._apply_android_tile_state(btn)
@@ -480,8 +483,9 @@ class TilesManager:
             return self._set_frame_picture(frame, icon_sz, rendered)
         return False
 
-    def build_tile_badge(self, tile_cfg, icon_dp, extra_css=(), theme_name=None, async_fetch=True):
-        """Egységes lekerekített app-ikon keret (kezdőlapi dokkhoz és a Beállítások választóhoz)."""
+    def build_tile_badge(self, tile_cfg, icon_dp, extra_css=(), theme_name=None, async_fetch=True, fetched=None):
+        """Egységes lekerekített app-ikon keret (kezdőlapi dokkhoz és a Beállítások választóhoz). `fetched()`: a letöltött
+        ikon a keret helyett ide szól: a sávnak (bar_dock.py) új kép kell róla."""
         icon_sz = pth_ds.dp(icon_dp)
         frame = pth_ds.dock_frame_box(icon_sz, extra_css=extra_css)
         tcfg = tile_cfg or {}
@@ -567,7 +571,9 @@ class TilesManager:
                     if not path:
                         return
                     def apply_it():
-                        if fr.get_parent() is not None:
+                        if fetched is not None:
+                            fetched()
+                        elif fr.get_parent() is not None:
                             self._prepare_source_to_frame(fr, sz, path, allow_white_badge=aw)
                         return False
                     GLib.idle_add(apply_it)
@@ -666,52 +672,57 @@ class TilesManager:
             if btn.has_css_class("launching"):
                 return
             pth_event_log.log_event("ui", "tap", "tiles", btn="dock_tile", screen="home", tile=name, kind=state or tile_cfg.get("type", ""))
-            if state == "android":
-                tile = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
-                pkg = str(tile.get("package") or "").strip()
-                if not pkg:
-                    cmd = self.m.APPS[index][2]
-                    if isinstance(cmd, list) and len(cmd) >= 4:
-                        pkg = str(cmd[3])
-                self._handle_android_tile_click(btn, pkg, name)
-                return
-
-            if hasattr(self.app, "launch_desktop_app"):
-                ent = self.m.APPS[index]
-                kind = str((tile_cfg or {}).get("type") or state or "linux").strip().lower()
-                if kind == "app":
-                    kind = "linux"
-                self.app.launch_desktop_app(
-                    tile=tile_cfg,
-                    desktop_id=str((tile_cfg or {}).get("desktop_id") or "").strip(),
-                    title=name,
-                    match=str(ent[4] or "").strip(),
-                    kind=kind,
-                    entry=ent,
-                    source="home",
-                    btn=btn,
-                )
-                return
-            did = str((tile_cfg or {}).get("desktop_id") or (tile_cfg or {}).get("match") or name)
-            if hasattr(self.app, "nav") and self.app.nav is not None:
-                self.app.nav.note_app_launch(
-                    pth_navigation.make_app_key("win", did),
-                    app_id=did.removesuffix(".desktop"),
-                    source="home",
-                )
-            pth_event_log.log_event("app", "launch", "tiles", kind=tile_cfg.get("type", "linux"), tile=name, origin="home")
-            self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=10)
-            key = pth_settings.tile_keybind_key(index)
-            launched = False
-            if key:
-                launched = self.m.spawn(["wtype", "-M", "logo", "-k", key, "-m", "logo"])
-            if not launched:
-                self.m.launch_tile_entry(self.m.APPS[index])
+            self.launch_tile(btn, index, raw_idx, tile_cfg)
 
         b.connect("clicked", clicked)
         return b
 
-    def _handle_android_tile_click(self, btn, pkg, name):
+    def launch_tile(self, btn, index, raw_idx, tile_cfg, source="home", origin=None):
+        """Az `index`-edik csempe appja elindul vagy előjön. `btn`: aki az indulást mutatja (csempegomb vagy `bar_dock.Tile`),
+        `origin`: lásd `LiveHome.open`."""
+        ent = self.m.APPS[index]
+        name, state = ent[0], ent[3]
+        if state == "android":
+            tile = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
+            pkg = str(tile.get("package") or "").strip()
+            if not pkg and isinstance(ent[2], list) and len(ent[2]) >= 4:
+                pkg = str(ent[2][3])
+            self._handle_android_tile_click(btn, pkg, name, source, origin)
+            return
+
+        if hasattr(self.app, "launch_desktop_app"):
+            kind = str((tile_cfg or {}).get("type") or state or "linux").strip().lower()
+            if kind == "app":
+                kind = "linux"
+            self.app.launch_desktop_app(
+                tile=tile_cfg,
+                desktop_id=str((tile_cfg or {}).get("desktop_id") or "").strip(),
+                title=name,
+                match=str(ent[4] or "").strip(),
+                kind=kind,
+                entry=ent,
+                source=source,
+                btn=btn,
+                origin=origin,
+            )
+            return
+        did = str((tile_cfg or {}).get("desktop_id") or (tile_cfg or {}).get("match") or name)
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.note_app_launch(
+                pth_navigation.make_app_key("win", did),
+                app_id=did.removesuffix(".desktop"),
+                source=source,
+            )
+        pth_event_log.log_event("app", "launch", "tiles", kind=tile_cfg.get("type", "linux"), tile=name, origin=source)
+        self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=10)
+        key = pth_settings.tile_keybind_key(index)
+        launched = False
+        if key:
+            launched = self.m.spawn(["wtype", "-M", "logo", "-k", key, "-m", "logo"])
+        if not launched:
+            self.m.launch_tile_entry(ent)
+
+    def _handle_android_tile_click(self, btn, pkg, name, source="home", origin=None):
         """Android-csempe koppintáskezelője: állapotfüggő értesítés és indítás/irányítás."""
         title = str(name or pkg or "alkalmazás").strip()
         av_state, _av_sub = pth_android.tile_availability(pkg) if pkg else ("ready", "")
@@ -740,14 +751,14 @@ class TilesManager:
             threading.Thread(target=store_work, daemon=True).start()
             return
         if hasattr(self.app, "launch_android_app") and pkg:
-            self.app.launch_android_app(pkg, title=name, source="home", btn=btn)
+            self.app.launch_android_app(pkg, title=name, source=source, btn=btn, origin=origin)
             return
         if hasattr(self.app, "nav") and self.app.nav is not None and pkg:
             self.app.nav.note_app_launch(
                 pth_navigation.make_app_key("android", pkg),
                 app_id=f"waydroid.{pkg}",
                 package=pkg,
-                source="home",
+                source=source,
             )
         self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
@@ -763,15 +774,20 @@ class TilesManager:
         self._long_press_ts = time.monotonic()
         if raw_idx is None:
             return
+        self.ctx_menu.show_actions(*self.tile_menu(raw_idx, name))
+
+    def tile_menu(self, raw_idx, name):
+        """Egy kitűzött app menüje: (cím, magyarázat, teendők); a Kezdőlapon és az alsó sávon ugyanaz."""
+        where = self.app.dock.where()
         can_remove = len(active_tiles(self.m.SETTINGS)) > pth_settings.MIN_TILES
-        sub = "" if can_remove else "Legalább 1 csempének maradnia kell a kezdőlapon."
-        self.ctx_menu.show_actions(
-            name, sub,
-            [
-                ("Szerkesztés", None, True, lambda: self.open_edit(raw_idx)),
-                ("Eltávolítás a kezdőlapról", "danger", can_remove, lambda: self._remove_tile(raw_idx)),
-            ],
-        )
+        sub = "" if can_remove else f"Legalább 1 csempének maradnia kell {where}."
+        return name, sub, [
+            ("Szerkesztés", None, True, lambda: self.open_edit(raw_idx)),
+            (self.remove_text(), "danger", can_remove, lambda: self._remove_tile(raw_idx)),
+        ]
+
+    def remove_text(self):
+        return "Eltávolítás az alsó sávról" if self.app.dock.on else "Eltávolítás a kezdőlapról"
 
     # ------------------------------------------------------------------
     # AZ ÖSSZES APP PANELJE: HOSSZÚ NYOMÁS → „Kezdőlapra”
@@ -814,19 +830,20 @@ class TilesManager:
         full = len(cur_active) >= pth_settings.MAX_TILES
         pinned_idx = self._find_pinned_index(app_info)
         already = pinned_idx is not None
+        pin = "Az alsó sávra" if self.app.dock.on else "Kezdőlapra"
         if already:
-            sub = "Ez az alkalmazás már szerepel a kezdőlapon."
+            sub = f"Ez az alkalmazás már szerepel {self.app.dock.where()}."
             can_remove = len(cur_active) > pth_settings.MIN_TILES
             actions = [
-                ("Eltávolítás a kezdőlapról", "danger", can_remove,
+                (self.remove_text(), "danger", can_remove,
                  lambda r=pinned_idx: self._remove_from_drawer(r)),
             ]
         elif full:
             sub = f"Elérted a maximumot ({pth_settings.MAX_TILES} csempe)."
-            actions = [("Kezdőlapra", "on", False, lambda: None)]
+            actions = [(pin, "on", False, lambda: None)]
         else:
-            sub = "Hozzáadás a kezdőlapi csempékhez."
-            actions = [("Kezdőlapra", "on", True, lambda: self._pin_app_to_home(app_info))]
+            sub = "Hozzáadás az alsó sáv appjaihoz." if self.app.dock.on else "Hozzáadás a kezdőlapi csempékhez."
+            actions = [(pin, "on", True, lambda: self._pin_app_to_home(app_info))]
         menu.show_actions(name, sub, actions)
 
     def _remove_from_drawer(self, raw_idx):
@@ -836,7 +853,7 @@ class TilesManager:
         if 0 <= raw_idx < len(tiles):
             removed = tiles.pop(raw_idx)
             self._save_and_sync(
-                f"Eltávolítva a kezdőlapról: {removed.get('name', '')}", toast=True)
+                f"Eltávolítva {'az alsó sávról' if self.app.dock.on else 'a kezdőlapról'}: {removed.get('name', '')}", toast=True)
             home = self.app.settings_frame.impl("kezdolap")
             if home is not None:
                 home.refresh_list(force=True)
@@ -867,7 +884,7 @@ class TilesManager:
                 "enabled": True,
             }
         self.m.SETTINGS.setdefault("tiles", []).append(tile)
-        self._save_and_sync(f"Hozzáadva a kezdőlaphoz: {name}", toast=True)
+        self._save_and_sync(f"Hozzáadva {'az alsó sávhoz' if self.app.dock.on else 'a kezdőlaphoz'}: {name}", toast=True)
 
     def _remove_tile(self, raw_idx):
         """A kezdőlapi hosszú nyomás „Eltávolítás” művelete (legalább 1 csempe marad)."""

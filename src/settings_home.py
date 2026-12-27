@@ -110,8 +110,8 @@ class HomeCategory:
         cfg = self.m.SETTINGS
         tiles = cfg.get("tiles", [])
         act = [i for i, t in enumerate(tiles) if t.get("enabled", True)]
-        sig = tuple((i, tiles[i].get("id"), tiles[i].get("name"), tiles[i].get("type"),
-                     tiles[i].get("icon", ""), pth_tiles.tile_detail_text(tiles[i], cfg)) for i in act)
+        sig = (self.app.dock.on, *((i, tiles[i].get("id"), tiles[i].get("name"), tiles[i].get("type"),
+                     tiles[i].get("icon", ""), pth_tiles.tile_detail_text(tiles[i], cfg)) for i in act))
         if sig == self._list_sig and not force:
             return
         self._list_sig = sig
@@ -134,6 +134,11 @@ class HomeCategory:
                          on_tap=lambda: self.open_edit(None))
         add.widget.set_sensitive(n < pth_settings.MAX_TILES)
         self.tiles_plate.append(add.widget)
+        if self.app.dock.on:
+            self.tiles_note.set_label(
+                f"{n} / {pth_settings.MAX_TILES} csempe, ebben a sorrendben az alsó sávon. Ami nem fér ki, az Összes appban van. "
+                "Hosszan nyomva a sávon is szerkeszthetők.")
+            return
         layout = "egy sorban" if n <= 6 else "két sorban, kisebb méretben"
         self.tiles_note.set_label(
             f"{n} / {pth_settings.MAX_TILES} csempe, a kezdőlapon {layout}. Az „Összes” gomb "
@@ -251,7 +256,7 @@ class HomeCategory:
         n_act = len(pth_tiles.active_tiles(self.m.SETTINGS))
         page.set_section_visible(self.del_plate, raw_idx is not None)
         self.del_btn.widget.set_sensitive(n_act > pth_settings.MIN_TILES)
-        self.del_row.set_subtitle("Csak a kezdőlapról tűnik el, az app marad"
+        self.del_row.set_subtitle(f"Csak {'az alsó sávról' if self.app.dock.on else 'a kezdőlapról'} tűnik el, az app marad"
                                   if n_act > pth_settings.MIN_TILES
                                   else "Legalább egy csempének maradnia kell")
         self.type_choice.set_selected(kind)

@@ -113,9 +113,9 @@ ugyanakkora a fizikai méret, a négy méretfokozat pedig mindent arányosan nag
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / jelszint szegmense |
 | `slider` | 20 dp | csúszka, a Gyorsbeállítások gombjai |
 | `round` | kör | rádió, jelzőcsík, állapotpötty |
-| `page` | 200 ms | fő oldalváltás irányhelyesen: Kezdőlap ↔ Beállítások (`OVER_LEFT` / `UNDER_RIGHT`), egyéb `CROSSFADE` |
+| `page` | 200 ms | fő oldalváltás irányhelyesen: Kezdőlap ↔ Beállítások egymás mellett csúszva (`SLIDE_LEFT` / `SLIDE_RIGHT`), egyéb `CROSSFADE` |
 | `category` | 160 ms áttűnés | kategóriaváltás a Beállítások jobb panelén |
-| `subpage` | 190 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`). A gyorspanelen a két lap egymás mellett csúszik (`NavStack(beside=True)`), mert a GTK 4.18 az egymás fölé csúszó áttűnésnél váltásonként kb. 13 kB-ot bent hagy |
+| `subpage` | 190 ms | aloldal be és vissza: a két lap egymás mellett csúszik (`SLIDE_LEFT` / `SLIDE_RIGHT`), mindenhol. Az egymás fölé csúszó `OVER` / `UNDER` a GTK 4.18-ban váltásonként kb. 13 kB-ot bent hagy |
 | `dim` | 880 ms | elhalványulás a kikapcsolás / újraindítás megerősítésekor (`.ds-dim-cover`, `opacity` 0 → 0,35; alatta a monitor 4 lépésben, a csúszka 40%-áig) |
 | `modal` / `modal_out` | 170 / 150 ms | párbeszédpanel és bekapcsoló menü be- és kiúszása (`opacity` + `scale(0.96)`) |
 | `popover` / `popover_out` | 160 / 140 ms | kezdőlapi hangerő gyorspanel (`opacity` + finom függőleges csúszás) |
@@ -428,8 +428,7 @@ maradt ki.
   egyszínű téglalap (a GL renderelő egy draw-hívásban rajzolja).
 - A csúszka egyetlen rajzolt elem (`do_snapshot`): húzás közben nincs elrendezés, csak újrarajzolás.
 - Téma = osztálycsere; a CSS egyszer töltődik be.
-- Átmenetek: áttűnés (150 ms) és egyoldali rácsúszás (180 ms, `OVER_LEFT` / `UNDER_RIGHT`: csak az
-  egyik lap mozog).
+- Átmenetek: áttűnés (150 ms) és egymás mellett csúszó lapok (190 ms).
 - Lekerekítés vágás (`overflow: hidden`) nélkül: a sorlemez első és utolsó sora kapja a sarkot.
 - Ikonok: indításkor egyszer a librsvg rajzolja meg a 10 SVG-t a pontos képpontméretben
   (720p-n 24, FullHD-n 36 px), utána szín / méret szerint gyorsítótárból jönnek; váltáskor csak a
@@ -613,7 +612,15 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
   Nyugalomban percenként egyszer rajzol. A Kezdőlap leállása után is a helyén marad, az ablakok nem mozdulnak.
   - **Gombok helye (`src/bar_layout.py`):** egyetlen számítás. A sáv ebből rajzol és érzékel, és a kész helyeket elküldi a Kezdőlapnak
     (Otthon ablak, gyorspanel, érintésolvasó). *Gombok jobbra* (alap): Otthon · Összes app · navigáció, billentyűzet, állapot; *Gombok balra*:
-    navigáció · Összes app · billentyűzet, Otthon, állapot. A közép több elemet is elbír, és félrecsúszik, ha egy szélső csoport odaérne.
+    navigáció · Összes app · billentyűzet, Otthon, állapot. A közép félrecsúszik, ha egy szélső csoport odaérne.
+  - **Appok az alsó sávon (`bar_dock.py`, `display.bar_apps`, alapból ki):** az Összes app mellett közös buborékban a kitűzött appok, `36 dp`-s
+    ikonnal, `52`–`46 dp`-s helyen. Hogy hány fér ki, a leghosszabb állapot-buborékhoz számoljuk, így a jelek megjelenése csak tolja a
+    csoportot. Otthon gombbal 90-es méretben 12, 100-asban 10, 120-asban 5; a többi az Összes appban van. A sáv kész képcsíkot kap
+    (`bar-dock`, csak változáskor), a jeleket (`run`: 0, 1 fut, 2 elöl van; `busy`) a Kezdőlap ablakfigyelője adja.
+    Jel: `6 × 3 dp`, az elöl lévőé `18 × 3 dp` a kiemelőszínnel. Az appsor helyéről a `Dock.on` dönt: a tartalék sáv alatt visszajön a
+    Kezdőlapra. A mozgások célja egy helyen: `LiveHome._tile_rect` → `Dock.rect` (ami nem fért ki, azé az Összes app gomb); a réteg ilyenkor
+    a sáv fölé is leér, de ott csak a repülő kép látszik. A Kezdőlapon az appsor nem épül fel, a rács sorai magasabbak, a látóhatár `0.93`.
+    Próba: `tests/dock_probe.py`.
   - **Buborék:** 48 dp magas kapszula, `bubble` színnel (`#25292b` / `#dbdfe2`), 8 dp réssel; az érintési hely a sáv teljes magassága, a rés a
     közelebbi gombé. Nyitott panel gombja a kiemelőszínnel telik meg (170 ms), lenyomva 3,2 dp-vel keskenyebb.
   - **Állapot (`src/bar_status.py`):** a NetworkManager és a BlueZ jelzéseiből, lekérdezés nélkül. Az idő a jobb szélen áll, az ikonok tőle balra

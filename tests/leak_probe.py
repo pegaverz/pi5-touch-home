@@ -69,6 +69,10 @@ def sav(n):
     bar.status('power', f'Alacsony táp (4,{n % 90 + 10} V)' if n % 4 > 1 else '', 'warn', 'Alacsony táp')
     bar.set_cpu(n % 2)""", ["_s = globals().get('_s', 0) + 1; sav(_s)"]),
     "beallitasok": (200, 0.12, "app.open_settings('kijelzo')", [CATS, "app.settings_frame.select('kijelzo', animate=False)"]),
+    # aloldal be és vissza, illetve Kezdőlap és Beállítások közt, a valódi mozgással
+    "aloldal": (200, 0.26, "app.open_settings('kezdolap'); _nav = app.settings_frame.impl('kezdolap').nav",
+                ["_nav.push('csempe')", "_nav.pop()"]),
+    "lapok": (200, 0.27, "", ["app.nav.show_page('settings')", "app.nav.show_page('home')"]),
     "szin": (100, 0.35, "app.open_settings('megjelenes')",
              [f"_n = globals().get('_n', 0) + 1; app.settings_frame._accent_set({ACCENTS}[_n % 5])"]),
     "tema": (50, 0.5, "app.open_settings('megjelenes')",

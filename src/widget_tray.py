@@ -67,7 +67,9 @@ class Tray:
         self.dock.set_can_target(not on)
         if on:
             ok, r = self.dock.compute_bounds(self.board)
-            if ok:
+            if self.board.app.dock.on:          # az appsor üres helye csak most kerül oda, még nincs elrendezve
+                self.widget.set_size_request(-1, self.dock.measure(Gtk.Orientation.VERTICAL, -1)[1])
+            elif ok:
                 self.widget.set_size_request(-1, round(r.get_y() + r.get_height() + self.dock.get_margin_bottom()
                                                        - self.board.get_height()))
             self._fill()

@@ -1258,15 +1258,11 @@ class RadioRow(Row):
 
 # ------------------------------------------------------------------ aloldalak
 class NavStack:
-    """Egy kategória lapjai: gyökér + aloldalak. Előre: az új lap rácsúszik jobbról,
-    vissza: a felső lap jobbra elcsúszik (180 ms, csak áttolás, nincs elmosás).
+    """Egy lapcsalád: gyökér + aloldalak. A két lap egymás mellett csúszik: előre jobbról jön az új, vissza balról a régi.
+    A GTK (4.18) az egymás fölé csúszó áttűnésnél (OVER, UNDER) minden váltáskor bent hagyna kb. 13 kB-ot."""
 
-    `beside`: a két lap egymás mellett csúszik. A GTK (4.18) az egymás fölé csúszó áttűnésnél minden váltáskor bent hagy
-    kb. 13 kB-ot, ezért a gyorspanel, ahol sűrűn váltanak lapot, így megy."""
-
-    def __init__(self, root_name, root_widget, beside=False):
-        types = Gtk.StackTransitionType
-        self.fore, self.rear = (types.SLIDE_LEFT, types.SLIDE_RIGHT) if beside else (types.OVER_LEFT, types.UNDER_RIGHT)
+    def __init__(self, root_name, root_widget):
+        self.fore, self.rear = Gtk.StackTransitionType.SLIDE_LEFT, Gtk.StackTransitionType.SLIDE_RIGHT
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=True,
                                vhomogeneous=True, interpolate_size=False)
         self.stack.add_named(root_widget, root_name)

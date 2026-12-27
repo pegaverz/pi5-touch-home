@@ -235,7 +235,7 @@ class FirstRunWizard:
         if gen != self._start_gen:
             return False    # közben újraindították: az elavult eredményt eldobjuk
         keys = ([] if has_net else ["wifi"]) + ["location", "ha", "tiles", "power"]
-        self.steps = [(k, STEP_TITLES[k]) for k in keys]
+        self.steps = [(k, "Appok az alsó sávon" if k == "tiles" and self.app.dock.on else STEP_TITLES[k]) for k in keys]
         self._build_rail_items()
 
         env_step = os.environ.get("PI5TH_FIRST_RUN_STEP")
@@ -511,7 +511,7 @@ class FirstRunWizard:
 
     # ---------- Kezdőlapi csempék ----------
     def _render_tiles(self, page):
-        page.note("Mely csempék legyenek a kezdőlapon? Legalább 1, legfeljebb "
+        page.note(f"Mely csempék legyenek {self.app.dock.where()}? Legalább 1, legfeljebb "
                   f"{pth_settings.MAX_TILES}; az „Összes” gomb mindig ott van. Később a "
                   "Beállítások › Kezdőlap alatt szerkesztheted vagy bővítheted őket.")
         self.fr_tiles_plate = page.section("Csempék")
@@ -528,7 +528,7 @@ class FirstRunWizard:
 
     def _fr_tiles_status(self):
         n = sum(1 for t in self.draft.get("tiles", []) if t.get("enabled", True))
-        self.say(f"{n} csempe a kezdőlapon")
+        self.say(f"{n} csempe {self.app.dock.where()}")
         self._paint_rail()
 
     def _fr_toggle_tile(self, idx, on):

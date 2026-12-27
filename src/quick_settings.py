@@ -228,7 +228,7 @@ class QuickSettingsPanel:
         ))
 
         self.panel_overlay = Gtk.Overlay()
-        self.nav = pth_ds.NavStack("main", self._build_main_page(), beside=True)
+        self.nav = pth_ds.NavStack("main", self._build_main_page())
         self.nav.add("sound", self._build_sound_page())
         self.nav.add("appearance", self._build_appearance_page())
         self.nav.add("timer", self._build_timer_page())

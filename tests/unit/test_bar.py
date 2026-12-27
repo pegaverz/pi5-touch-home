@@ -1,6 +1,7 @@
 """Az alsó sáv (56): a gombok helye, a régi beállítás átvétele, a hálózat ikonja, a felügyelő és a kapcsolat."""
 import _helpers  # noqa: F401
 
+import itertools
 import json
 import os
 import shutil
@@ -85,8 +86,45 @@ class Layout(unittest.TestCase):
         first, last = lay.bubbles["apps"], lay.bubbles["c"]
         self.assertAlmostEqual((first[0] + last[0] + last[2]) / 2, 640, delta=1)
 
+    def test_apps_fit_without_touching_anything(self):
+        """1–12 app minden méretben, elrendezésben és állapot-buboréknál: semmi nem ér össze, senki nem lóg ki."""
+        for w, h, s in SIZES:
+            f = h / 720 * s
+            for mode, ha, apps, (icons, dot) in itertools.product(("right", "left"), (True, False), (1, 6, 9, 12), ((0, 0), (1, 0), (3, 1))):
+                bar_h = design.dp(56, f / 1.5)
+                lay = bar_layout.compute(w, bar_h, f, mode, ha, bar_layout.status_width(f, icons, dot), apps=apps)
+                boxes = sorted(lay.bubbles.values())
+                for (x, _y, bw, _h), (nx, *_rest) in zip(boxes, boxes[1:], strict=False):
+                    self.assertGreaterEqual(nx - x - bw, int(8 * f), (w, s, mode, ha, apps, lay))
+                self.assertLessEqual(boxes[-1][0] + boxes[-1][2], w - int(12 * f))
+                self.assertTrue(0 < lay.icons <= apps)
+                spots = [bar_layout.app_rect(lay, i, design.dp(36, f / 1.5)) for i in range(lay.icons)]
+                for i, (x, y, iw, ih) in enumerate(spots):
+                    self.assertEqual(bar_layout.button_at(lay, x + iw // 2), f"app{i}")
+                    self.assertTrue(0 <= y and y + ih <= bar_h)
+                cells = [b - a for a, b in bar_layout.app_cells(lay.bubbles["dock"], lay.icons)]
+                self.assertGreaterEqual(min(cells), int(46 * f))
+                self.assertLessEqual(max(cells), 52 * f + 1)
+                self.assertIsNone(bar_layout.app_rect(lay, lay.icons, 36))
+                self.assertIsNone(bar_layout.app_rect(lay, -1, 36))
+
+    def test_how_many_apps_fit(self):
+        for size, ha, want in ((0.9, True, 12), (1.0, True, 10), (1.2, True, 5), (1.0, False, 12), (1.2, False, 10)):
+            self.assertEqual(bar_layout.compute(1280, design.dp(56, size / 1.5), size, "right", ha, apps=12).icons, want)
+
+    def test_status_never_changes_the_number_of_apps(self):
+        got = {(lay.icons, lay.bubbles["dock"][2]) for icons in range(4) for dot in (0, 1)
+               for lay in [bar_layout.compute(1280, 56, 1.0, "right", True, bar_layout.status_width(1.0, icons, dot), apps=12)]}
+        self.assertEqual(len(got), 1)
+
+    def test_without_apps_nothing_changes(self):
+        for _f, _w, lay in every():
+            self.assertEqual((lay.icons, "dock" in lay.bubbles), (0, False))
+
     def test_survives_the_trip(self):
         lay = bar_layout.compute(1280, 56, 1.0, "left", True)
+        self.assertEqual(bar_layout.unpack(json.loads(json.dumps(bar_layout.pack(lay)))), lay)
+        lay = bar_layout.compute(1280, 56, 1.0, "left", True, apps=7)
         self.assertEqual(bar_layout.unpack(json.loads(json.dumps(bar_layout.pack(lay)))), lay)
         for bad in (None, {}, {"bubbles": {"a": "x"}, "zones": [], "width": 1}, []):
             self.assertIsNone(bar_layout.unpack(bad))

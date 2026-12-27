@@ -182,7 +182,7 @@ def open_frame(t, w, h, tile, rest=None):
 
 def start_rect(tile, icon, panel):
     """Panelről nyitott app: a csempéje, ha látszik, különben az ikonja a panelen. Mind (x, y, szélesség, magasság)."""
-    if tile is None:
+    if tile is None or panel is None:
         return icon
     apart = (tile[0] >= panel[0] + panel[2] or tile[0] + tile[2] <= panel[0]
              or tile[1] >= panel[1] + panel[3] or tile[1] + tile[3] <= panel[1])
@@ -484,7 +484,7 @@ class LiveHome:
         self._jobs = queue.SimpleQueue()
         self._worker = None
         self._gen = 0
-        self._full = False
+        self._full = self._over_bar = False
         self._size = (0, 0)
         self._tap = None        # a sávra letett, még el nem húzott ujj helye
         self._tap_at = 0.0      # a legutóbbi koppintás vége
@@ -637,7 +637,8 @@ class LiveHome:
             shown = sum(not w.get("minimized") and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
                         for w in wins)
             osk = nav._is_osk_visible()
-            self._alone = shown == 1 and not osk
+            # A sávról váltogatva a hátul lévő appok nincsenek lerakva: a teljes méretű úgyis eltakarja őket
+            self._alone = (shown == 1 or self.app.dock.on and bool(front.get("maximized"))) and not osk
             self._small = (not front.get("maximized") and not front.get("fullscreen") and not osk
                            and not pth_toplevels.is_android_app_id(front.get("app_id"))
                            and nav._active_pair_for_fg(fg, wins=wins)[0] is None)
@@ -1033,6 +1034,12 @@ class LiveHome:
             self._take_input(False)
             self._animate("hand")
 
+    def remember_front(self):
+        """A sávról egy másik appra váltanak: az elöl lévőről az ujj letételekor készült kép az ő visszatérő mozgásához kell."""
+        kept = self._kept
+        if kept is not None and self._refusal() is None and self._alone and kept[1] == (self._ident, self._size):
+            self.pics.put(self._ident, self._pic_key(), (kept[2], kept[5]))
+
     def _drop_home(self):
         if self._home is not None:
             self._home.close()
@@ -1147,6 +1154,9 @@ class LiveHome:
         tap, self._tap = self._tap, None
         if tap is not None:
             self._tap_at = at
+            if self._press or self.state in ("fly", "open", "hand") or self.state == "armed" and self._then is not None:
+                self.app.on_bar_tap(*tap, False)        # a koppintás gombja megelőzte ezt a jelzést: a mozgása már megy
+                return
             if self.state == "armed" and self._tex is not None:
                 self._keep()
             scene = self.scenes.busy()
@@ -1189,11 +1199,13 @@ class LiveHome:
     def open(self, win, pkg, on_shown, on_slow=None, origin=None):
         """A lerakott `win` ablak képe a csempéjéből nő ki. Hamis, ha nincs hozzá friss kép: marad a mostani út.
         `on_shown`: az ablakot csak ekkor szabad előhozni, addig a réteg még nem takar; `on_slow`: az ablak késik.
-        `origin`: egy panelről nyitják, (az app ikonja a panelen, a panel helye). Ilyenkor a háttér az, ami valóban ott van
+        `origin`: egy panelről nyitják, (az app ikonja a panelen, a panel helye), vagy egy app fölött a sávról, (az ikon a
+        sávon, None). Ilyenkor a háttér az, ami valóban ott van
         (a csukódó panel, alatta a másik app), a Kezdőlap képe nem villan be, és az ablak a mozgás végén jön elő; ha a csempe
         nem látszik, a panel ikonja a kiindulás."""
         self.abort()
-        if not win or not win.get("minimized") or self._refusal(opening=True) is not None:
+        behind = origin is not None and origin[1] is None and win and not win.get("active")     # a sávról: hátul is lehet
+        if not win or not (win.get("minimized") or behind) or self._refusal(opening=True) is not None:
             return False
         ident = str(win.get("identifier") or "")
         pic = self.pics.take(ident, self._pic_key())
@@ -1206,7 +1218,9 @@ class LiveHome:
             self._target, self._home = self._tile_rect(), self._home_texture(*self._size)
         else:
             front = pth_toplevels.front_window(self.app.nav._current_windows())[0]
-            self._target = start_rect(self._tile_rect() if front is None else None, *origin)
+            dock = self.app.dock
+            seen = dock.shown(self._tile_index()) if dock.on else front is None      # a sávon app fölött is látszik
+            self._target = start_rect(self._tile_rect() if seen else None, *origin)
         if self._target is None or origin is None and self._home is None:
             self._reset()
             return False
@@ -1305,7 +1319,21 @@ class LiveHome:
         return ft._bar_hex
 
     def _tile_rect(self):
-        """Az app csempéjének ikonja a rétegen, képpontban; None, ha nincs látható csempéje."""
+        """Az app csempéjének ikonja a rétegen, képpontban; None, ha nincs látható csempéje. Ha az appok az alsó sávon vannak,
+        ott az ikonja, vagy ha nem fért ki, az Összes app gomb."""
+        i, dock = self._tile_index(), self.app.dock
+        if dock.on:
+            return dock.rect(i)
+        btns = getattr(self.app, "dock_buttons", [])
+        if i is None or i >= len(btns):
+            return None
+        ok, r = btns[i]._stand.compute_bounds(self.app.home_page)
+        if not ok or r.get_width() < 8:
+            return None
+        return (r.get_x(), r.get_y(), r.get_width(), r.get_height())
+
+    def _tile_index(self):
+        """Hányadik kitűzött app van most a rétegen, vagy None."""
         import android_splash as pth_android_splash
         import settings as pth_settings
         cfg = self.app.settings_dict()
@@ -1316,14 +1344,7 @@ class LiveHome:
                 "kind": "linux" if kind == "app" else kind, "desktop_id": tile.get("desktop_id"),
                 "match": pth_settings.tile_match(tile, cfg)})
         tiles = [t for t in cfg.get("tiles", []) if t.get("enabled", True)][:pth_settings.MAX_TILES]
-        i = tile_index(tiles, *self._app_info, matches=_matches)
-        btns = getattr(self.app, "dock_buttons", [])
-        if i is None or i >= len(btns):
-            return None
-        ok, r = btns[i]._stand.compute_bounds(self.app.home_page)
-        if not ok or r.get_width() < 8:
-            return None
-        return (r.get_x(), r.get_y(), r.get_width(), r.get_height())
+        return tile_index(tiles, *self._app_info, matches=_matches)
 
     # ---- a réteg
     def _show(self):
@@ -1333,7 +1354,9 @@ class LiveHome:
         self._open_layer()
 
     def _open_layer(self):
-        LS.set_margin(self.win, LS.Edge.BOTTOM, 0 if self._full else self._dock_px)
+        # Az alsó sávon lévő ikonig a réteg a sáv fölé is leér, de ott csak a repülő kép látszik belőle
+        self._over_bar = self.app.dock.on and not self._full
+        LS.set_margin(self.win, LS.Edge.BOTTOM, 0 if self._full or self._over_bar else self._dock_px)
         self.win.set_visible(True)
         self._take_input(self.state == "open" or self._enters is not None)
         if not self._tick:
@@ -1457,6 +1480,8 @@ class LiveHome:
                 GLib.idle_add(self._end, self._gen)
 
     def _draw(self, snap, w, h):
+        if self._over_bar:
+            h -= self._dock_px
         if self._scene is not None and self.state in ("scene", "hand"):
             self._scene.paint(snap, w, h, self._home, self._still, self._alpha)
         elif self._frame is not None and (self._tex is not None or self._moving is not None):
@@ -1488,7 +1513,7 @@ class LiveHome:
         page_h = h - self._dock_px if dock is not None else h
         if alpha < 1.0:
             snap.push_opacity(alpha)
-        snap.push_clip(full)
+        snap.push_clip(full if not self._over_bar else Graphene.Rect().init(0, 0, w, h + self._dock_px))
         zw, zh = w * f.zoom, page_h * f.zoom
         snap.push_clip(Graphene.Rect().init(0, 0, w, page_h))
         if home is not None:

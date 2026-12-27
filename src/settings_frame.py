@@ -807,6 +807,10 @@ class SettingsFrame:
             "A Vissza, a Kezdőlap és az Appváltó gomb helye az alsó sávon. Az Összes app mindig középen, "
             "az idő és a kapcsolatok a jobb szélen vannak.", ("ds-row-sub",)))
         plate.append(cell)
+        self.bar_apps_row = ds.SwitchRow(
+            "Appok az alsó sávon", "Az appsor a Kezdőlapról az alsó sávra kerül, így app fölött is elérhető.",
+            on_toggle=self._bar_apps_set)
+        plate.append(self.bar_apps_row.widget)
 
         plate = page.section("Billentyűzet")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
@@ -939,6 +943,7 @@ class SettingsFrame:
         mode = design.theme_mode(self.m.SETTINGS)
         self.appearance.refresh(self.m.SETTINGS)
         self.bar_choice.set_selected(design.bar_layout_mode(self.m.SETTINGS))
+        self.bar_apps_row.set_active(bool(self.m.SETTINGS["display"].get("bar_apps")))
         self.kb_choice.set_selected(pth_osk_layout.variant())
         if mode == "auto":
             rise, sset = self.m.sun_events(self.m.now().date())
@@ -984,6 +989,13 @@ class SettingsFrame:
         if name != self.kb_choice.selected:
             self.kb_choice.set_selected(name)
             self.app_page.set_status("Billentyűzet: " + dict(pth_osk_layout.VARIANT_NAMES)[name])
+
+    def _bar_apps_set(self, on):
+        self.m.SETTINGS.setdefault("display", {})["bar_apps"] = bool(on)
+        pth_settings.save(self.m.SETTINGS)
+        self.app.dock.moved(asked=True)
+        self.refresh_rail()
+        self.app_page.set_status("Az appok az alsó sávon vannak" if on else "Az appok a Kezdőlapon vannak")
 
     def _bar_layout_set(self, key):
         disp = self.m.SETTINGS.setdefault("display", {})

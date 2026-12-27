@@ -8,9 +8,13 @@ Kezdőlap épp nem fut: a Vissza és a Kezdőlap gomb akkor is működik (nav.py
 Processzorral rajzol (GSK cairo): ekkora felületnél ez gyorsabb és feleannyi memória, és videokártya nélkül is elindul.
 Nyugalomban percenként egyszer rajzol, különben csak változáskor. Teljes képernyős app alatt a kész képét küldi el a
 Kezdőlapnak, hogy a visszacsúszó sáv a mostani időt mutassa.
+
+Az appok ikonjait kész, méretre vágott képként kapja a Kezdőlaptól, a futásuk jelével együtt (bar_dock.py); a Kezdőlap
+újraindulása alatt az utoljára kapottak maradnak kint.
 """
 import ctypes
 import json
+import math
 import os
 import signal
 import subprocess
@@ -47,7 +51,10 @@ ENV_FILE = os.path.expanduser("~/.config/pi5-touch-home/display.env")
 PRESS_MS, RELEASE_MS, LIT_MS, FACE_MS = 70, 200, 170, 160
 PRESS_FROM = 0.4             # a lenyomás ennyiről indul, így már az első képkockán látszik
 SINK = 3.2                  # ennyivel (dp) keskenyebb a lenyomott buborék
-HOLD_MS = 600               # a billentyűzet gombjának hosszú nyomása (az osk_proxy.VARIANT_HOLD_S párja)
+HOLD_MS = 600               # a billentyűzet gombjának és egy appnak a hosszú nyomása (az osk_proxy.VARIANT_HOLD_S párja)
+MARK_MS = 260               # a futó app vonalának megjelenése és nyúlása
+MARK_Y, MARK_H, RUN_W, FRONT_W = 43, 3, 6, 18       # dp: a vonal helye a buborékban, vastagsága, és hossza a futó és az elöl lévő appnál
+PULSE_S, PULSE = 1.1, 0.44  # az induló app ikonja ilyen ütemben és ennyivel halványodik
 LATE_S = 0.025
 GONE_S = (5, 30)            # ennyivel a Kezdőlap eltűnése után nézzük meg, hogy régi változat került-e vissza
 ICON, NAV_ICON = 26, 26
@@ -98,6 +105,11 @@ class Face:
         self.mix.to(1.0, ms)
 
 
+def app_index(name):
+    """Hányadik app gombja (app0, app1…), vagy None."""
+    return int(name[3:]) if name and name.startswith("app") and name[3:].isdigit() else None
+
+
 class Bar(Gtk.Widget):
     """A sáv rajza és érintése. `tap(gomb)`: koppintás, `hold(gomb)`: igaz, ha a hosszú nyomás is tett valamit."""
 
@@ -106,10 +118,16 @@ class Bar(Gtk.Widget):
         self.tap, self.hold, self.laid_out = tap, hold, laid_out
         self.texts = pth_ds.Texts(self)
         self.pal, self.mode, self.ha, self.live, self.animated = pth_design.palette("dark"), "right", False, ("", False), True
-        self.press = {n: Tween(0.0) for n in (*pth_layout.NAV, "apps", "kb", "ha", "status")}
+        slots = range(pth_layout.APPS_MAX)
+        self.press = {n: Tween(0.0) for n in (*pth_layout.NAV, "apps", "kb", "ha", "status", *(f"app{i}" for i in slots))}
         self.lit = {n: Tween(0.0) for n in self.press}
         self.there = {n: Tween(0.0) for n in ("net", "bt", "mute", "dot")}
         self.net, self.kb = Face("wifi_0"), Face("nav_keyboard")
+        self.apps, self.icons = [], []          # az appok kulcsa a sorrendjükben, és a képük
+        self.run, self.front = [Tween(0.0) for _ in slots], [Tween(0.0) for _ in slots]
+        self.busy, self.glow = "", Tween(0.0)   # az induló app kulcsa, és mennyire jelez
+        self.morph, self._from = Tween(1.0), {}         # a buborékok útja, ha az appok sora megváltozott
+        self._gone = (0, 0.0)                   # az eltűnő sor: (hány ikon, egy hely szélessége)
         self.finger = self.down = None          # az érintés azonosítója; (gomb, x, y), amíg koppintás lehet belőle
         self.blocked = False                    # több ujj van lent: felengedésig semmi nem süt el
         self._hold_src = self._tick = 0
@@ -121,12 +139,15 @@ class Bar(Gtk.Widget):
 
     # ---- elrendezés
     def _tweens(self):
-        return (*self.press.values(), *self.lit.values(), *self.there.values(), self.net.mix, self.kb.mix)
+        return (*self.press.values(), *self.lit.values(), *self.there.values(), self.net.mix, self.kb.mix,
+                *self.run, *self.front, self.glow, self.morph)
 
     def _status_w(self, settled):
         there = {n: t.b if settled else t.v for n, t in self.there.items()}
-        time_w = self.texts.layout("00:00", 17, 600).get_pixel_size()[0]
-        return pth_layout.status_width(self.factor(), there["net"] + there["bt"] + there["mute"], there["dot"], time_w)
+        return pth_layout.status_width(self.factor(), there["net"] + there["bt"] + there["mute"], there["dot"], self._time_w())
+
+    def _time_w(self):
+        return self.texts.layout("00:00", 17, 600).get_pixel_size()[0]
 
     @staticmethod
     def factor():
@@ -134,7 +155,8 @@ class Bar(Gtk.Widget):
 
     def layout(self, settled=False):
         """`settled`: a mozgások vége utáni helyek; ez az érintésé, és ezt kapja meg a Kezdőlap."""
-        return pth_layout.compute(self.get_width(), self.get_height(), self.factor(), self.mode, self.ha, self._status_w(settled))
+        return pth_layout.compute(self.get_width(), self.get_height(), self.factor(), self.mode, self.ha, self._status_w(settled),
+                                  apps=len(self.apps), time_w=self._time_w())
 
     def place(self):
         """Szól, ha a gombok végső helye más lett."""
@@ -144,6 +166,65 @@ class Bar(Gtk.Widget):
         if got != self._sent:
             self._sent = got
             self.laid_out(got)
+
+    # ---- az appok sora
+    def set_apps(self, keys, icons):
+        """Az appok kulcsa és képe. Ha a soruk más lett, a buborék és az Összes app gomb átcsúszik az új helyére."""
+        if keys == self.apps:
+            self.icons = icons
+            self.queue_draw()
+            return
+        marks = {k: (self.run[i].b, self.front[i].b) for i, k in enumerate(self.apps)}
+        if self.get_width() > 0:
+            lay = self.layout()
+            self._from, self._gone = self._boxes(lay), (lay.icons, self._cell(lay))
+        self.apps = keys
+        for i, k in enumerate(keys):
+            for tween, v in zip((self.run[i], self.front[i]), marks.get(k, (0.0, 0.0)), strict=True):
+                tween.b = v
+                tween.end()
+        if keys:                                # az eltűnő sor a mozgás végéig a régi képeit mutatja
+            self.icons = icons
+        self.morph.b = 0.0
+        self.morph.end()
+        self.aim(self.morph, 1.0, OPEN_MS if self._from else 0)
+        self.place()
+
+    @staticmethod
+    def _cell(lay):
+        a, b = pth_layout.app_cells(lay.bubbles["dock"], lay.icons)[0] if lay.icons else (0.0, 0.0)
+        return b - a
+
+    def _boxes(self, lay):
+        """A buborékok mostani helye: az appok sorának változásakor a régi és az új közt."""
+        t, boxes = self.morph.v, dict(lay.bubbles)
+        if t >= 1.0 or "apps" not in self._from:
+            return boxes
+
+        def seed(box):                          # innen nyílik ki, ide húzódik be
+            return box[0] + box[2], box[1], 0, box[3]
+        goal = {"apps": boxes["apps"], "dock": boxes.get("dock")}
+        old = {"apps": self._from["apps"], "dock": self._from.get("dock")}
+        for name in ("apps", "dock"):
+            if goal[name] or old[name]:
+                a, b = old[name] or seed(old["apps"]), goal[name] or seed(goal["apps"])
+                boxes[name] = tuple(round(u + (v - u) * t) for u, v in zip(a, b, strict=True))
+        return boxes
+
+    def set_marks(self, states):
+        """`states`: appok szerint 0, 1 (fut) vagy 2 (elöl van)."""
+        for i, state in enumerate(states[:len(self.apps)]):
+            self.aim(self.run[i], float(state > 0), MARK_MS)
+            self.aim(self.front[i], float(state > 1), MARK_MS)
+
+    def set_busy(self, key):
+        if key:
+            self.busy = key
+        self.aim(self.glow, 1.0 if key else 0.0, MARK_MS)
+        self.wake()
+
+    def _pulsing(self):
+        return self.glow.b > 0.0 and self.animated and self.busy in self.apps[:self.layout().icons]
 
     def do_measure(self, orientation, _for_size):
         if orientation == Gtk.Orientation.HORIZONTAL:
@@ -164,7 +245,7 @@ class Bar(Gtk.Widget):
 
     def wake(self):
         self.queue_draw()
-        if not self._tick and any(t.busy for t in self._tweens()):
+        if not self._tick and (any(t.busy for t in self._tweens()) or self._pulsing()):
             self._last, self._first = 0, True
             self._tick = self.add_tick_callback(self._on_tick)
 
@@ -179,9 +260,11 @@ class Bar(Gtk.Widget):
         for t in self._tweens():
             t.step(now)
         self.queue_draw()
-        if any(t.busy for t in self._tweens()):
+        if any(t.busy for t in self._tweens()) or self._pulsing():
             return True
         self._tick = 0
+        if not self.apps:
+            self.icons = []
         return False
 
     # ---- érintés
@@ -220,7 +303,7 @@ class Bar(Gtk.Widget):
         if self.ms(PRESS_MS):
             self.press[name].v = max(self.press[name].v, PRESS_FROM)
         self.aim(self.press[name], 1.0, PRESS_MS)
-        if name == "kb":
+        if name == "kb" or app_index(name) is not None:
             self._hold_src = GLib.timeout_add(HOLD_MS, self._held)
 
     def _held(self):
@@ -261,9 +344,11 @@ class Bar(Gtk.Widget):
         w, h = self.get_width(), self.get_height()
         snap.append_color(_rgba(self.pal["bar"]), pth_ds.rect(0, 0, w, h))
         lay = self.layout()
-        for name, box in lay.bubbles.items():
+        for name, box in self._boxes(lay).items():
             if name == "nav":
                 self._nav(snap, box)
+            elif name == "dock":
+                self._dock(snap, box, *((lay.icons, self._cell(lay)) if lay.icons else self._gone))
             else:
                 self._bubble(snap, name, box)
 
@@ -314,6 +399,39 @@ class Bar(Gtk.Widget):
                 self._capsule(snap, x + cw * i, y, cw, h, self.pal["on"], lit)
             self._icon(snap, GLYPH[name], cx, y + h / 2, NAV_ICON, lit)
             snap.restore()
+
+    def _dock(self, snap, box, n, cell):
+        """Az appok közös buboréka. Nyílás közben az ikonok a végleges helyükön állnak, és a buborék széle takarja ki őket."""
+        x, y, w, h = box
+        if w < 2:
+            return
+        dp, f = pth_ds.dp, self.factor()
+        r, px, pad = min(w, h) / 2, dp(pth_layout.APP), round(h * pth_layout.DOCK_PAD / 48)
+        snap.push_rounded_clip(pth_ds.rounded(x, y, w, h, r))
+        snap.append_color(_rgba(self.pal["bubble"]), pth_ds.rect(x, y, w, h))
+        for i in range(min(n, len(self.icons))):
+            left, name = x + pad + i * cell, f"app{i}"
+            cx, press = left + cell / 2, self.press[name].v
+            snap.save()
+            self._sink(snap, name, cell, cx, y + h / 2)
+            if press > 0.0:
+                self._capsule(snap, left, y, cell, h, self._pressed(name))
+            part = 1.0
+            if self.glow.v > 0.0 and i < len(self.apps) and self.apps[i] == self.busy:
+                beat = 0.5 - 0.5 * math.cos(2 * math.pi * time.monotonic() / PULSE_S) if self.animated else 1.0
+                part -= PULSE * self.glow.v * beat
+            if part < 1.0:
+                snap.push_opacity(part)
+            snap.append_texture(self.icons[i], pth_ds.rect(*pth_layout.icon_place(cx, box, px)))
+            if part < 1.0:
+                snap.pop()
+            run, front = self.run[i].v, self.front[i].v
+            if run > 0.0:
+                mw, mh = (RUN_W + (FRONT_W - RUN_W) * front) * f * (0.4 + 0.6 * run), max(2, round(MARK_H * f))
+                ink = pth_theme.mix(pth_theme.mix(self.pal["bubble"], self.pal["fg"], 0.6), self.pal["on"], front)
+                self._capsule(snap, cx - mw / 2, y + round(MARK_Y * f), mw, mh, ink, run)
+            snap.restore()
+        snap.pop()
 
     def _bubble(self, snap, name, box):
         x, y, w, h = box
@@ -571,6 +689,25 @@ class Dock:
         self._icon_there("bt", st.bt)
         self._changed()
 
+    # ---- az appok sora
+    def _icons(self, dock):
+        """A Kezdőlap által írt képcsík ikonokra vágva; üres, ha közben már másikat írt (az üzenete mindjárt itt van)."""
+        px, n = int(dock["px"]), len(dock["keys"])
+        try:
+            with open(pth_link.icons_path(), "rb") as f:
+                sig, data = f.read(16).decode("ascii", "replace"), f.read()
+        except OSError:
+            return []
+        if sig != dock["sig"] or len(data) != n * px * px * 4:
+            return []
+        data, stride = GLib.Bytes.new(data), n * px * 4
+        return [Gdk.MemoryTexture.new(px, px, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
+                                      GLib.Bytes.new_from_bytes(data, i * px * 4, (px - 1) * stride + px * 4), stride) for i in range(n)]
+
+    def _app_key(self, name):
+        i = app_index(name)
+        return self.bar.apps[i] if i is not None and i < len(self.bar.apps) else None
+
     def _icon_there(self, name, on):
         b = self.bar
         b.aim(b.there[name], 1.0 if on else 0.0, OPEN_MS)
@@ -605,6 +742,7 @@ class Dock:
         """A Kezdőlap leállt: a panelei nincsenek nyitva; a többi marad, ahogy volt."""
         for name in ("switcher", "status", "ha", "apps"):
             self._open(name, False)
+        self.bar.set_busy("")
         for s in GONE_S:
             GLib.timeout_add_seconds(s, self._old_home)
 
@@ -629,6 +767,13 @@ class Dock:
             self.bar.live = (str(msg["live"][0]), bool(msg["live"][1]))
         for name, on in (msg.get("open") or {}).items():
             self._open(name, on)
+        if "dock" in msg:
+            keys = [str(k) for k in msg["dock"]["keys"]][:pth_layout.APPS_MAX]
+            self.bar.set_apps(keys, self._icons(msg["dock"]) if keys else [])
+        if "run" in msg:
+            self.bar.set_marks(msg["run"])
+        if "busy" in msg:
+            self.bar.set_busy(str(msg["busy"]))
         for key, name in (("mute", "mute"), ("update", "dot")):
             if key in msg:
                 self._icon_there(name, msg[key])
@@ -661,16 +806,23 @@ class Dock:
 
     # ---- koppintás
     def tap(self, name):
+        key = self._app_key(name)
         if name is not None:
-            pth_event_log.log_event("bar", "click", "bar", btn={"status": "quick"}.get(name, name))
-        if name == "kb":
+            pth_event_log.log_event("bar", "click", "bar", btn={"status": "quick"}.get(name, name if key is None else "app"))
+        if key is not None:
+            self._say(tap="app:" + key)         # ha a Kezdőlap épp nem fut, nem történik semmi
+        elif name == "kb":
             if not self.osk.send("kb"):
                 self._spawn(os.path.join(APP, "osk-toggle.sh"))
         elif not self._say(tap=name) and name in RUNS_ALONE:
             self._spawn(sys.executable, os.path.join(APP, "nav.py"), name, "--source", "bar")
 
-    def hold(self, _name):
-        self.osk.send("hold")
+    def hold(self, name):
+        key = self._app_key(name)
+        if key is None:
+            self.osk.send("hold")
+        else:
+            self._say(hold=key)
 
     @staticmethod
     def _spawn(*cmd):

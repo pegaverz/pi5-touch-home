@@ -331,6 +331,7 @@ pth_live_home = _optional_import("live_home")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
 import apps_panel as pth_apps_panel  # noqa: E402
+import bar_dock as pth_bar_dock  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import backdrop as pth_backdrop  # noqa: E402
 import backdrop_sky as pth_backdrop_sky  # noqa: E402
@@ -1784,6 +1785,7 @@ class Launcher(Gtk.Application):
         self.tiles_mgr = pth_tiles.TilesManager(self, sys.modules[__name__])
         _t_home0 = time.perf_counter()
         self.backdrop = pth_backdrop.Backdrop(self, sys.modules[__name__])
+        self.dock = pth_bar_dock.Dock(self, sys.modules[__name__])      # az appsor helye: a Kezdőlap vagy az alsó sáv
         self.stack.add_named(self._build_home(), "home")
         _t_home_ms = (time.perf_counter() - _t_home0) * 1000.0
         self.apps_page = pth_apps_page.AppsPage(self, sys.modules[__name__])
@@ -1957,6 +1959,7 @@ class Launcher(Gtk.Application):
             self.win.maximize()  # nem fullscreen: az alsó dokk látszódjon
         self.win.present()
         self.win.set_focus(None)
+        self.dock.later()               # az ikonok képe az első képkocka után
         self.win.connect("notify::is-active", self._on_win_active_changed)
         self.win.connect("notify::maximized", lambda *_: self._schedule_layout_check("win_maximized", 120))
         self.win.connect("notify::fullscreened", lambda *_: self._schedule_layout_check("win_fullscreened", 120))
@@ -2485,10 +2488,10 @@ class Launcher(Gtk.Application):
         """A háttér a beállítás, a téma és a Kezdőlap mérete szerint; ha egyik se változott, nincs dolga."""
         spec = os.environ.get("PTH_DEMO_WALLPAPER") or (SETTINGS.get("display") or {}).get("wallpaper")
         size, theme, k = self._home_size(), self.current_ds_theme(), pth_design.dp_factor(UI_SCALE)
-        key = (pth_wallpaper.resolve_spec(spec)[0], size, theme)
+        key = (pth_wallpaper.resolve_spec(spec)[0], size, theme, self.dock.on)
         if key != self._wp_key:
             self._wp_key = key
-            row = pth_dock_layout.row(1, size[0] / k, self.home_tight).height
+            row = 0 if self.dock.on else pth_dock_layout.row(1, size[0] / k, self.home_tight).height
             self.backdrop.use(spec, size, pth_backdrop_sky.horizon(size[1] / k, row), theme)
 
     def _on_home_resize(self, *_):
@@ -2541,11 +2544,14 @@ class Launcher(Gtk.Application):
             self.app_exit.set_theme(ds_theme)
         self._sync_waybar_style(ds_theme)
         ds_pal = pth_design.palette(ds_theme)
-        if ds_pal != self.colors:
+        theme_new = ds_pal != self.colors
+        if theme_new:
             self.colors = ds_pal
             self._css_load(self.dyn, DYN_CSS.format(**ds_pal))
         for ic in getattr(self, "dock_fallback_icons", ()):
             ic.set_color(ds_pal["fg"])
+        if theme_new and self.dock.on:
+            self.dock.sync()
         self._paint_topbar()
         if hasattr(self, "_wx_icons"):
             for ic in self._wx_icons:
@@ -2611,8 +2617,30 @@ class Launcher(Gtk.Application):
 
     def rebuild_home_tiles(self):
         if hasattr(self, "apps_container") and getattr(self, "tiles_mgr", None) is not None:
-            self.tiles_mgr.populate_home_grid(self.apps_container)
+            if self.dock.on:
+                clear(self.apps_container)
+                self.dock_buttons, self.dock_fallback_icons = [], []
+            else:
+                self.tiles_mgr.populate_home_grid(self.apps_container)
+            if self.win is not None:
+                self.dock.sync()
             self.apply_running_states(animate=False)
+
+    def dock_moved(self):
+        """Az appsor átköltözött a Kezdőlap és az alsó sáv közt: a felszabadult hely a widgeteké, a domb lejjebb kerül."""
+        self.dock_wrap.set_visible(not self.dock.on)
+        if self.home_board is not None:
+            self.home_board.glide_next()
+        self.rebuild_home_tiles()
+        self.apply_wallpaper()
+
+    def dock_room(self, on):
+        """A widgetek rendezésekor a tálcának kell hely: ha az appsor nincs a Kezdőlapon, addig az üres helye áll ott."""
+        if self.dock.on:
+            k = pth_design.dp_factor(UI_SCALE)
+            self.apps_container.set_size_request(-1, round(pth_dock_layout.row(1, self._home_size()[0] / k, self.home_tight).height * k))
+            self.dock_wrap.set_visible(on)
+            self.home_board.glide_next()
 
     def start_photo_frame(self):
         """A képkeret azonnali indítása (Gyorsbeállítások, „Kipróbálás”)."""
@@ -2895,7 +2923,7 @@ class Launcher(Gtk.Application):
         app_key = pth_navigation.make_app_key("android", pkg)
         live = getattr(self, "live_home", None)
         grown = bool(splash is not None and live is not None and mode == "resume"
-                     and (origin is not None or source == "home" and btn is not None)
+                     and (origin is not None or source in ("home", "bar") and btn is not None)
                      and live.open(existing, pkg, lambda: _start_work(), on_slow=lambda: splash.unbare(sgen), origin=origin))
         if splash is not None:
             sgen = splash.show_app(
@@ -3148,7 +3176,7 @@ class Launcher(Gtk.Application):
                         self.nav.wait_left()
                     pth_toplevels.activate_window(existing)
                 live = getattr(self, "live_home", None)
-                grown = bool(live is not None and (origin is not None or source == "home" and btn is not None)
+                grown = bool(live is not None and (origin is not None or source in ("home", "bar") and btn is not None)
                              and live.open(existing, "", lambda: threading.Thread(target=_raise, daemon=True).start(), origin=origin))
                 if not grown and not os.environ.get("PTH_TEST"):
                     pth_toplevels.activate_window(existing)
@@ -3450,7 +3478,8 @@ class Launcher(Gtk.Application):
             pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify,
                                                 asking=bool(getattr(getattr(self, "nav", None), "question_open", False)),
                                                 menu=self._home_menu_open(),
-                                                panel_open=self.home_panel_open() or self.apps_panel.is_visible())
+                                                panel_open=(self.home_panel_open() or self.apps_panel.is_visible()
+                                                            or self.dock.menu_open()))
         except OSError:
             pass
         self.bar.tell(open={"switcher": sw_open, "status": qs_open, "ha": self.home_panel_open(), "apps": self.apps_panel.is_visible()})
@@ -3537,6 +3566,7 @@ class Launcher(Gtk.Application):
         self.apps_panel.close()
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
+        self.dock.hide_menu()
         if getattr(self, "app_switcher", None) is not None:
             if not self.app_switcher.is_visible() and getattr(self, "nav", None) is not None:
                 self.nav.open_switcher_over_app()
@@ -3544,7 +3574,12 @@ class Launcher(Gtk.Application):
                 self.app_switcher.toggle()
 
     def _on_bar(self, name):
-        """Koppintás a saját sávon (bar.py); None: az üres részén."""
+        """Koppintás a saját sávon (bar.py); None: az üres részén. Az appoké `app:kulcs`."""
+        if name is not None and name.startswith("app:"):
+            self.dock.tap(name[4:])
+            return
+        if self.dock.hide_menu() and name is None:
+            return
         if name == "home":
             live = getattr(self, "live_home", None)
             if live is not None and live.state == "armed":
@@ -3635,12 +3670,13 @@ class Launcher(Gtk.Application):
                 obj.close()
         self._close_small_popups()
 
-    def _close_small_popups(self):
+    def _close_small_popups(self, keep_live=False):
+        self.dock.hide_menu()
         if self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
             self.vol_popover.close()
-        if getattr(self, "live_home", None) is not None:
+        if getattr(self, "live_home", None) is not None and not keep_live:
             self.live_home.abort()
 
     def app_in_front(self):
@@ -3653,6 +3689,7 @@ class Launcher(Gtk.Application):
         """Koppintás a sávon (720 egység magas képen), az érintésolvasótól. A tartalék sávnál az üres részén a nyitott Gyorsbeállításokat vagy az Otthon
         ablakot (előbb a részletablakát) zárja be, a gombok maguk zárják, a dolguk előtt; az Otthon gomb innen azonnal nyit és zár. `app_front`: app van elöl és semmi sem takar: a Kezdőlap gomb innen
         azonnal indul, a parancsa kb. 80 ms-mal később ér ide, és már nem csinál semmit."""
+        self.dock.lifted()
         qs = getattr(self, "quick_settings", None)
         qs_open = qs is not None and qs.is_visible()
         apps_open = self.apps_panel.is_visible()
@@ -3831,6 +3868,7 @@ class Launcher(Gtk.Application):
             self.small_windows.on_windows(wins)
         if self.live_home is not None:
             self.live_home.scenes.forget(wins)
+        self.dock.tell_running()
         self._labwc_reload_check()
         if self.home_board is not None:
             self.home_board.check()
@@ -3933,8 +3971,8 @@ class Launcher(Gtk.Application):
         anim_on = bool((SETTINGS.get("display") or {}).get("animations", True))
         if anim_on:
             t_map = {
-                "over_left": Gtk.StackTransitionType.OVER_LEFT,
-                "under_right": Gtk.StackTransitionType.UNDER_RIGHT,
+                "slide_left": Gtk.StackTransitionType.SLIDE_LEFT,
+                "slide_right": Gtk.StackTransitionType.SLIDE_RIGHT,
                 "crossfade": Gtk.StackTransitionType.CROSSFADE,
             }
             tk = pth_design.page_transition(cur, name)
@@ -4613,7 +4651,7 @@ class Launcher(Gtk.Application):
         mid.add_overlay(tm_card)
         root.append(mid)
 
-        dock_wrap = self.dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER)
+        dock_wrap = self.dock_wrap = Gtk.Box(halign=Gtk.Align.CENTER, visible=not self.dock.on)
         self.apps_container = Gtk.Box()
         dock_wrap.append(self.apps_container)
         self.dock_buttons = []
@@ -5253,6 +5291,11 @@ class Launcher(Gtk.Application):
     def _poll_running_apps(self):
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_RUNNING"):
             self.apply_running_states()
+            return
+
+        if self.dock.on and isinstance(self._toplevel_monitor_wins, list):       # az ablakfigyelő már megmondta a sávnak
+            if self.apps_page._live:
+                self.apps_page._sync_running()
             return
 
         def done(rc, out, _err):

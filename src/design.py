@@ -149,7 +149,7 @@ EASING = {
 MOTION = {
     "page": 200,          # fő oldalváltás (Kezdőlap ↔ Beállítások): irányhelyes csúszás
     "category": 160,      # Beállítások kategóriaváltás: áttűnés
-    "subpage": 190,       # Beállítások aloldal: előre OVER_LEFT / vissza UNDER_RIGHT
+    "subpage": 190,       # Beállítások aloldal: a két lap egymás mellett csúszik
     "modal": 170,         # párbeszédpanel, bekapcsoló menü nyitása
     "modal_out": 150,     # párbeszédpanel, bekapcsoló menü zárása
     "dim": 880,           # elhalványulás leállítás előtt (4 fényerőlépés alatt)
@@ -179,16 +179,16 @@ MOTION = {
 def page_transition(prev_page, next_page):
     """Fő launcher oldalváltás iránya a navigációhoz illően.
 
-    Visszaad: 'over_left' | 'under_right' | 'crossfade'.
+    Visszaad: 'slide_left' | 'slide_right' | 'crossfade'.
     """
     a = str(prev_page or "")
     b = str(next_page or "")
     if not a or a == b:
         return "crossfade"
     if b == "settings" and a == "home":
-        return "over_left"
+        return "slide_left"
     if a == "settings" and b == "home":
-        return "under_right"
+        return "slide_right"
     return "crossfade"
 
 
@@ -645,6 +645,10 @@ window.ds-switcher-win,
 window.ds-switcher-win.ds.ds-light,
 window.ds-switcher-win.ds.ds-dark { background: transparent; background-image: none; }
 window.ds-switcher-win .ds-modal-backdrop { padding: 0; }
+window.ds-bar-menu { background: transparent; }
+box.ds.ds-home.ds-oven { background: none; }
+window.ds-bar-menu .ds-modal-backdrop { padding: 12px; }
+window.ds-bar-menu .ds-modal-panel { min-width: 300px; }
 .ds .ds-switcher-scrim { padding: 0 0 14px 0; }
 .ds .ds-switcher-topbar { padding: 18px 36px 14px 36px; min-height: 52px; }
 .ds .ds-switcher-heading { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
@@ -859,6 +863,7 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds .is-icon-60 .ds-dock-frame, .ds .is-icon-60 .ds-icon-state, .ds .is-icon-60 .ds-icon-lip { border-radius: 19px; }
 .ds .ds-dock-btn.is-icon-56 .ds-dock-frame, .ds .ds-dock-btn.is-icon-56 .ds-icon-state,
 .ds .ds-dock-btn.is-icon-56 .ds-icon-lip { border-radius: 17px; }
+.ds .is-icon-36 .ds-dock-frame, .ds .is-icon-36 .ds-icon-state, .ds .is-icon-36 .ds-icon-lip { border-radius: 11px; }
 .ds .ds-dock-btn.is-dimmed .ds-dock-frame { opacity: 0.42; }
 .ds .ds-dock-btn.is-dimmed .ds-dock-name { opacity: 0.72; }
 /* Kezdőlap widgetjei (widget_board.py): mindkét témában ugyanaz, mert a kártya képe adja a hátteret; a .ds-home

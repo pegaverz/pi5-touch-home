@@ -174,6 +174,7 @@ def defaults(fw_path=None):
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
             "accent": "mono",         # kiemelőszín: a theme.ACCENTS egy sorának kulcsa
             "bar_layout": DEFAULT_BAR_LAYOUT,
+            "bar_apps": False,        # az appsor a Kezdőlapról az alsó sávra
             "nav_align": DEFAULT_NAV_ALIGN,
             "bar_waybar": False,      # a saját alsó sáv helyett a tartalék (Fejlesztői)
             "wallpaper": "builtin:egbolt",
@@ -294,7 +295,7 @@ def _merge(base, data):
         if disp.get("nav_align") in NAV_ALIGNS:
             out["display"]["nav_align"] = disp["nav_align"]
         out["display"]["bar_layout"] = _bar_layout(disp, bool(data.get("setup_done")))
-        for key in ("bar_waybar", "cpu_graph"):
+        for key in ("bar_apps", "bar_waybar", "cpu_graph"):
             if isinstance(disp.get(key), bool):
                 out["display"][key] = disp[key]
         if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):

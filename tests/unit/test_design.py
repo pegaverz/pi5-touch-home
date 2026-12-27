@@ -464,6 +464,7 @@ class TestSettingsFields(unittest.TestCase):
             "accent": "plum",
             "nav_align": "center",
             "bar_layout": "left",
+            "bar_apps": False,
             "bar_waybar": True,
             "wallpaper": "builtin:erdos_zold",
             "brightness": 100, "cpu_graph": False,
@@ -513,8 +514,8 @@ class TestMotionAndTransitions(unittest.TestCase):
             self.assertLessEqual(design.MOTION[k], 250)
 
     def test_page_transition_directions(self):
-        self.assertEqual(design.page_transition("home", "settings"), "over_left")
-        self.assertEqual(design.page_transition("settings", "home"), "under_right")
+        self.assertEqual(design.page_transition("home", "settings"), "slide_left")
+        self.assertEqual(design.page_transition("settings", "home"), "slide_right")
         self.assertEqual(design.page_transition("home", "home"), "crossfade")
         self.assertEqual(design.page_transition("", "home"), "crossfade")
 

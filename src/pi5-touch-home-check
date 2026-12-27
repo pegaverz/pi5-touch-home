@@ -150,6 +150,7 @@ REQ_FILES=(
     "$APP/bar_touch.py"
     "$APP/bar_layout.py"
     "$APP/bar_link.py"
+    "$APP/bar_dock.py"
     "$APP/bar_status.py"
     "$APP/bar.py"
     "$APP/bar-run.sh"

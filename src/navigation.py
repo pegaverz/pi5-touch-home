@@ -760,6 +760,9 @@ class NavigationController:
         if panel is not None and panel.is_visible() is True:
             # App fölött azonnal: a kilépő takarás képén ne legyen rajta; a Kezdőlapon visszahúzódik a gombba
             panel.close(immediate=pth_toplevels.has_visible_app_window(self._current_windows()))
+        dock = getattr(self.app, "dock", None)
+        if dock is not None:
+            dock.hide_menu()
         apps = getattr(self.app, "apps_panel", None)
         if apps is not None and apps.is_visible() is True:
             apps.close(immediate=pth_toplevels.has_visible_app_window(self._current_windows()))
@@ -1877,6 +1880,9 @@ class NavigationController:
             self.app.tiles_mgr.ctx_menu.hide()
             self.state.close_overlay("ctx_menu")
             return True
+        dock = getattr(self.app, "dock", None)
+        if dock is not None and dock.hide_menu() is True:
+            return True
         if getattr(self.app, "vol_popover", None) and self.app.vol_popover.visible:
             self.app.vol_popover.close()
             self.state.close_overlay("vol_popover")
@@ -2003,7 +2009,11 @@ class NavigationController:
             self.state.active_app = fg
             live = getattr(self.app, "live_home", None)
             if live is not None:        # az app változik: a korábbi képe már nem friss
-                live.pics.take(str((pth_toplevels.front_window(wins)[0] or {}).get("identifier") or ""), None)
+                top = str((pth_toplevels.front_window(wins)[0] or {}).get("identifier") or "")
+                # A sávról váltva az elhagyott app még elöl van, amikor a képe már el van téve: csak az avul el, aki most jött elő
+                if top != getattr(self, "_top_ident", "") or not getattr(getattr(self.app, "dock", None), "on", False):
+                    live.pics.take(top, None)
+                self._top_ident = top
             # Az app már megjelent és takar: alatta némán váltsunk Kezdőlapra (nincs villanás).
             if not switcher_open and self.state.launcher_page != "home":
                 self.commit_home_underneath(reason="app_covered")

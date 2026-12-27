@@ -5,7 +5,8 @@ Helyi foglalaton, soronként egy JSON; mindkét irányban csak akkor megy valami
 foglalat megjelenésére csatlakozik (fájlrendszer-esemény), ezért mindegy, melyik oldal indul újra:
 
 - `bar.sock` (a Kezdőlapé, `BarHost`): ide megy a kinézet, a nyitott panelek, az Otthon gomb szövege, a némítás és a
-  frissítés; vissza a koppintások (`{"tap": "home"}`) és a gombok kész helye (`{"layout": …}`).
+  frissítés, és az appok sora (`dock`, `run`, `busy`; a képük fájlban: `icons_path`); vissza a koppintások
+  (`{"tap": "home"}`, `{"tap": "app:kulcs"}`), egy app hosszú nyomása (`hold`) és a gombok kész helye (`{"layout": …}`).
 - `bar-touch.sock` (a billentyűzeté, bar_touch.py `BAR_HELLO`): nyitva van-e a billentyűzet, és vissza a gombja.
 
 A tartalék sáv (waybar) alatt a `BarHost` a régi számítást adja, így a hívóinak mindegy, melyik van kint."""
@@ -39,15 +40,24 @@ def pid_path():
     return os.path.join(run_dir(), "bar.pid")
 
 
+def icons_path():
+    """Az appok ikonjai egymás mellett, egyetlen kép nyers képpontjai: 16 jel azonosító, utána a képpontok."""
+    return os.path.join(run_dir(), "bar-dock")
+
+
 def fallback_path():
     """A felügyelő (bar-run.sh) jele: ehhez a változathoz a tartalék sáv kell."""
     return os.path.join(run_dir(), "bar-fallback")
 
 
+def mode_path():
+    return os.path.join(run_dir(), "bar-mode")
+
+
 def mode():
     """Melyik sávot futtatja a felügyelő: own | waybar; üres, ha még egyiket sem."""
     try:
-        with open(os.path.join(run_dir(), "bar-mode"), encoding="utf-8") as f:
+        with open(mode_path(), encoding="utf-8") as f:
             return f.read().strip()
     except OSError:
         return ""
@@ -180,6 +190,8 @@ class BarHost:
         self.app, self.on_tap, self.on_layout, self.on_strip = app, on_tap, on_layout, on_strip
         self.answer = {}            # a próbák kérdéseire (tests/bar_probe.py)
         self.state, self.conns, self._srv, self._layout = {}, [], None, None
+        self.on_hold = self.on_swap = None      # egy app hosszú nyomása a sávon; és hogy a saját sáv vagy a tartalék került ki
+        self._mode_mon = None
 
     @property
     def linked(self):
@@ -202,6 +214,9 @@ class BarHost:
         srv.setblocking(False)
         os.replace(tmp, path)       # mire a neve megjelenik, már lehet rá csatlakozni
         self._srv = srv
+        self._mode_mon = Gio.File.new_for_path(mode_path()).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self._mode_mon.connect("changed", lambda _m, _f, _o, kind: self._swapped() if kind in (
+            Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.CREATED) else None)
         GLib.io_add_watch(srv.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, self._accept)
 
     def _accept(self, _fd, _cond):
@@ -213,7 +228,12 @@ class BarHost:
         self.conns.append(conn)
         if self.state:
             conn.send(json.dumps(self.state, ensure_ascii=False))
+        self._swapped()
         return True
+
+    def _swapped(self):
+        if self.on_swap is not None:
+            self.on_swap()
 
     def tell(self, **data):
         """Ami más, mint amit a sáv már tud, azt elküldi; az újonnan csatlakozó sáv az egészet megkapja."""
@@ -236,6 +256,8 @@ class BarHost:
                 self.on_layout()
         if "tap" in msg:
             self.on_tap(msg["tap"])
+        if "hold" in msg and self.on_hold is not None:
+            self.on_hold(str(msg["hold"]))
         if "strip" in msg:
             try:
                 with open(os.path.join(run_dir(), "bar-strip"), "rb") as f:
@@ -281,7 +303,8 @@ class BarHost:
         import design as pth_design
         import ds as pth_ds
         return pth_layout.compute(w, pth_ds.dp(pth_design.SIZE["wb_height"]), pth_design.dp_factor(pth_ds.current_ui_scale()),
-                                  pth_design.bar_layout_mode(self.app.settings_dict()), self.app.home_panel is not None)
+                                  pth_design.bar_layout_mode(self.app.settings_dict()), self.app.home_panel is not None,
+                                  apps=len((self.state.get("dock") or {}).get("keys", ())))
 
     def button_at(self, x):
         if self.fallback():

@@ -86,6 +86,7 @@ class Board(Gtk.Widget):
         self._grid = self._cells = self._size = None
         self._studio, self._shadows = None, {}
         self._mix = 0.0                          # 0: használat, 1: rendezés
+        self._stretch = False                    # a következő méretváltásra a kártyák átcsúsznak az új helyükre
         self._gliding = False                    # úton vannak a kártyák, a lapozás vagy a rendezés sötétje
         self._note_src = self._chore_src = self._watch = 0
         self._last = None
@@ -528,6 +529,10 @@ class Board(Gtk.Widget):
                 card.set_size((item.w, item.h, w, h))
         self._run()
 
+    def glide_next(self):
+        """Az appsor eltűnt vagy visszajött: a sorok magassága változik, a widgetek helye kockában nem."""
+        self._stretch = True
+
     def do_measure(self, _orientation, _for_size):
         return 0, 0, -1, -1
 
@@ -536,8 +541,9 @@ class Board(Gtk.Widget):
         if self._grid is None or self._size != size:
             self._size = size
             self._grid, self._cells, self._shadows = Grid(w, h, self.k, TOP, BOTTOM), None, {}
-            for card in self.cards.values():
+            for card in self.cards.values() if not (self._stretch and self._alive) else ():
                 card.rect = None
+            self._stretch = False
             self._aim()
         shift = self.scroll * w
         held = self._drag["card"] if self._drag and self._drag["what"] == "move" else None
@@ -742,6 +748,7 @@ class Board(Gtk.Widget):
         self.say("")
         for card in self.cards.values():
             card.set_arranging(self.arranging)
+        self.app.dock_room(self.arranging)
         if self.tray is not None:
             self.tray.show(self.arranging)
         self._sync_cards()
