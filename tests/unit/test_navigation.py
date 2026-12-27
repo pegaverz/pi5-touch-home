@@ -551,7 +551,6 @@ class TestSwitcherWinVanishedGuard(unittest.TestCase):
                 ctl, _sw, app, calls = self._make_ctl(switcher_visible=False, overlay=None)
                 app.apps_page = None
                 app.tiles_mgr = None
-                app.power_menu = None
                 app.vol_popover = None
                 app.quick_settings = None
                 app.app_switcher = None

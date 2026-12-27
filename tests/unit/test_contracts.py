@@ -3,7 +3,7 @@
 
 Ellenőrzi, hogy a src/*.py modulok által más modulok osztályain (Launcher,
 SettingsFrame, TilesManager, TileContextMenu, NavigationController,
-AppSwitcher, QuickSettingsPanel, PowerMenu, VolumePopover, AppsPage,
+AppSwitcher, QuickSettingsPanel, VolumePopover, AppsPage,
 AndroidHeader, AndroidSplash, AndroidCategory) használt mezők és metódusok
 ténylegesen léteznek-e a célosztályban — közvetlen elérésnél, getattr()-nél és
 hasattr()-nél egyaránt.
@@ -25,7 +25,6 @@ TARGET_CLASSES = {
     "NavigationController": ("navigation.py", "NavigationController"),
     "AppSwitcher": ("app_switcher.py", "AppSwitcher"),
     "QuickSettingsPanel": ("quick_settings.py", "QuickSettingsPanel"),
-    "PowerMenu": ("power_menu.py", "PowerMenu"),
     "VolumePopover": ("volume_popover.py", "VolumePopover"),
     "AppsPage": ("apps_page.py", "AppsPage"),
     "AndroidHeader": ("android_header.py", "AndroidHeader"),
@@ -40,7 +39,6 @@ LAUNCHER_ATTR_TYPES = {
     "nav": "NavigationController",
     "app_switcher": "AppSwitcher",
     "quick_settings": "QuickSettingsPanel",
-    "power_menu": "PowerMenu",
     "vol_popover": "VolumePopover",
     "apps_page": "AppsPage",
     "android_header": "AndroidHeader",

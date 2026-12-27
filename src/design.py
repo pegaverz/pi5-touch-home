@@ -149,6 +149,7 @@ MOTION = {
     "popover_out": 140,   # kezdőlapi hangerő gyorspanel zárása
     "qs": 190,            # Gyorsbeállítások központ nyitása
     "qs_out": 150,        # Gyorsbeállítások központ zárása
+    "timer": 280,         # az időzítő dobjai és a visszaszámlálás közti átmenet
     "switcher": 180,      # Appváltó nyitása
     "switcher_out": 150,  # Appváltó zárása
     "card_close": 170,    # Appváltó kártya-bezárás (felúszás + elhalványulás)
@@ -587,10 +588,6 @@ STATIC = """
 .ds .ds-wx-hr-temp { font-size: 14px; font-weight: 600; font-feature-settings: "tnum"; }
 .ds .ds-wx-day-name { font-size: 14px; font-weight: 600; }
 .ds .ds-wx-day-val { font-size: 13px; font-feature-settings: "tnum"; }
-.ds .ds-home-tbtn { min-height: 48px; padding: 3px 6px; border-radius: 10px; }
-.ds .ds-home-tbtn-num { font-size: 28px; font-weight: 700; font-stretch: condensed;
-                        font-feature-settings: "tnum"; }
-.ds .ds-home-tbtn-unit { font-size: 14px; }
 .ds .ds-home-timer-num { font-size: 72px; font-weight: 700; font-stretch: condensed;
                          font-feature-settings: "tnum"; margin-top: -10px; margin-bottom: -8px; }
 .ds .ds-home-tact { min-height: 44px; padding: 0 12px; border-radius: 10px; }
@@ -721,9 +718,11 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-dot { min-width: 10px; min-height: 10px; border-radius: 999px; margin: 4px 4px 0 0; }
 .ds .ds-qs-power-pop { min-width: 280px; padding: 12px; border-radius: 20px;
     border: 1px solid transparent; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.30); }
-.ds .ds-qs-power-note { font-size: 14px; font-weight: 500; padding: 2px 6px 4px 6px; }
+.ds .ds-qs-power-note { font-size: 14px; font-weight: 500; padding: 6px 8px 12px 8px; }
 .ds .ds-qs-power-btn { min-height: 48px; padding: 0 16px; border-radius: 14px; }
 .ds .ds-qs-power-btn label { font-size: 16px; font-weight: 600; }
+.ds .ds-btn.ds-qs-timer-btn { min-height: 52px; padding: 0 6px; border-radius: 16px; }
+.ds .ds-qs-panel.is-compact .ds-btn.ds-qs-timer-btn { min-height: 44px; }
 .ds .ds-qs-panel .ds-swatch { min-width: 0; }
 .ds .ds-qs-panel.is-compact .ds-qs-plain { min-height: 54px; }
 .ds .ds-qs-panel.is-compact .ds-qs-media { min-height: 58px; }
@@ -982,9 +981,8 @@ COLORS = """
 {T} .ds-glass {{ background: {glass}; color: {fg}; }}
 {T} .ds-glass .ds-dim {{ color: {dim}; }}
 {T} .ds-glass .ds-wx-sep {{ background: {line}; }}
-{T} .ds-home-tbtn, {T} .ds-home-tbtn:hover, {T} .ds-home-tbtn:focus,
 {T} .ds-home-tact, {T} .ds-home-tact:hover, {T} .ds-home-tact:focus {{ background: {tint}; color: {fg}; }}
-{T} .ds-home-tbtn:active, {T} .ds-home-tact:active {{ background: {tint_press}; }}
+{T} .ds-home-tact:active {{ background: {tint_press}; }}
 {T} .ds-home-tact.is-danger, {T} .ds-home-tact.is-danger:hover, {T} .ds-home-tact.is-danger:focus {{ background: {danger}; color: {danger_fg}; }}
 {T} .ds-home-tact.is-danger label {{ color: {danger_fg}; }}
 {T} .ds-dock-frame.is-neutral {{ background: {plate}; }}
@@ -1160,7 +1158,6 @@ def build_motion_css():
 /* Egységes gombnyomás-effekt (csak animációk BE mellett; GPU-barát transform + szín) */
 window:not(.no-anim) .ds .ds-btn,
 window:not(.no-anim) .ds .ds-modal-btn,
-window:not(.no-anim) .ds .ds-home-tbtn,
 window:not(.no-anim) .ds .ds-home-tact,
 window:not(.no-anim) .ds .ds-qs-tile,
 window:not(.no-anim) .ds .ds-qs-round,
@@ -1186,7 +1183,6 @@ window:not(.no-anim) .ds .ds-rail-item,
 }}
 window:not(.no-anim) .ds .ds-btn:active,
 window:not(.no-anim) .ds .ds-modal-btn:active,
-window:not(.no-anim) .ds .ds-home-tbtn:active,
 window:not(.no-anim) .ds .ds-home-tact:active,
 window:not(.no-anim) .ds .ds-qs-tile:active,
 window:not(.no-anim) .ds .ds-qs-round:active,

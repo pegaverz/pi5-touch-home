@@ -1920,17 +1920,14 @@ class NavigationController:
             self.app.tiles_mgr.ctx_menu.hide()
             self.state.close_overlay("ctx_menu")
             return True
-        if getattr(self.app, "power_menu", None) and self.app.power_menu.visible:
-            self.app.power_menu.hide()
-            self.state.close_overlay("power_menu")
-            return True
         if getattr(self.app, "vol_popover", None) and self.app.vol_popover.visible:
             self.app.vol_popover.close()
             self.state.close_overlay("vol_popover")
             return True
         if getattr(self.app, "quick_settings", None) and self.app.quick_settings.is_visible():
-            self.app.quick_settings.close()
-            self.state.close_overlay("quick_settings")
+            if not self.app.quick_settings.go_back():       # előbb a belső lap, csak utána a panel
+                self.app.quick_settings.close()
+                self.state.close_overlay("quick_settings")
             return True
         if getattr(self.app, "home_panel", None) and self.app.home_panel.is_visible():
             self.app.home_panel.back()          # előbb a részletablak, csak utána az Otthon ablak

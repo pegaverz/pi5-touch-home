@@ -10,18 +10,21 @@
    (--device=<sink>, media.role=event és stream-restore nélkül), a SinkWatcher
    pedig pactl subscribe-bal figyeli a BT ↔ HDMI váltást és azonnal átállítja
    a nyitott streamet az új kimenetre.
+3. Az időzítő dobjai (click_link.py) egy helyi foglalaton kérnek hangot ugyanebből a streamből.
 """
 import array
 import collections
 import math
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import click_link as pth_click_link  # noqa: E402
 import keyclick_feedback as pth_kcfb  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
@@ -29,6 +32,9 @@ SAMPLE_RATE = 22050
 FRAME_MS = 10
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000   # 220 minta = 10 ms
 SILENCE_BYTES = b"\x00" * (FRAME_SAMPLES * 2)
+# Egy bemondás alatt lehalkított (akár nullára vett) hangerő ne ragadjon meg: a WirePlumber különben a következő
+# megnyitáskor is azt adná vissza, és a kattanás néma maradna
+NO_SAVED_VOLUME = "--property=state.restore-props=false"
 LATENCY_KEEP = 256   # a késésmérésből legfeljebb ennyi utolsó érték marad (korlátos memória)
 
 
@@ -110,6 +116,32 @@ def build_click_samples():
 CLICK_SAMPLES = build_click_samples()
 
 
+def _knock(freq):
+    """Egy forgókapcsoló tompa kattanása: mély, gyorsan elhaló kopogás, egy csipetnyi felhanggal."""
+    tw, out = 2.0 * math.pi / SAMPLE_RATE, []
+    for i in range(int(SAMPLE_RATE * 0.020)):
+        t = i / SAMPLE_RATE
+        body = math.sin(tw * freq * i) * math.exp(-t / 0.0045)
+        edge = 0.30 * math.sin(tw * freq * 2.7 * i) * math.exp(-t / 0.0012)
+        out.append((1.0 - math.exp(-t / 0.0005)) * (body + edge) * 26000.0)
+    return out
+
+
+def _notes(*freqs, note_s=0.075, tail_s=0.16):
+    """Rövid, lágy hangok egymás után; az utolsó lecseng."""
+    tw, step = 2.0 * math.pi / SAMPLE_RATE, int(SAMPLE_RATE * note_s)
+    out = [0.0] * (step * (len(freqs) - 1) + int(SAMPLE_RATE * tail_s))
+    for k, freq in enumerate(freqs):
+        for i in range(len(out) - k * step):
+            t = i / SAMPLE_RATE
+            env = (1.0 - math.exp(-t / 0.003)) * math.exp(-t / 0.035) * min(1.0, (tail_s - t) / 0.01 if t < tail_s else 0.0)
+            out[k * step + i] += env * (math.sin(tw * freq * i) + 0.18 * math.sin(tw * 2 * freq * i)) * 19000.0
+    return out
+
+
+VOICES = {"minute": _knock(760.0), "second": _knock(1080.0), "start": _notes(660.0, 880.0), "stop": _notes(440.0)}
+
+
 class ClickMixer:
     """Folyamatosan nyitott pacat PCM keverő — nulla folyamatindítás koppintásonként.
 
@@ -122,7 +154,7 @@ class ClickMixer:
     def __init__(self, keep_open_idle=3.0, forced_sink=None, track_latency=True):
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._active = []          # lista: [minta_index, gain, t0, counted]
+        self._active = []          # lista: [minta_index, gain, t0, counted, minták]
         self._want_open = False
         self._last_needed = 0.0
         self._keep_open_idle = keep_open_idle
@@ -138,11 +170,14 @@ class ClickMixer:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def set_open(self, should_be_open):
+    def set_open(self, should_be_open, linger=None):
+        """`linger`: záráskor ennyi másodpercig még nyitva marad, hogy az utolsó hang kifusson (alapból `keep_open_idle`)."""
         with self._cond:
             self._want_open = bool(should_be_open)
             if should_be_open:
                 self._last_needed = time.monotonic()
+            elif linger is not None:
+                self._last_needed = time.monotonic() - self._keep_open_idle + linger
             self._cond.notify_all()
 
     def set_target_sink(self, sink_name):
@@ -153,12 +188,12 @@ class ClickMixer:
             self._target_sink = sink_name
             self._cond.notify_all()
 
-    def trigger(self, volume_pct=10, t0=None):
+    def trigger(self, volume_pct=10, t0=None, samples=None):
         gain = max(0.01, min(1.0, float(volume_pct) / 100.0))
         now_t = time.monotonic() if t0 is None else t0
         with self._cond:
             self._last_needed = time.monotonic()
-            self._active.append([0, gain, now_t, False])
+            self._active.append([0, gain, now_t, False, samples or CLICK_SAMPLES])
             self._cond.notify_all()
 
     def _ensure_proc(self):
@@ -183,6 +218,7 @@ class ClickMixer:
             "--channels=1",
             f"--latency-msec={latency_ms}",
             "--property=state.restore-target=false",
+            NO_SAVED_VOLUME,
             "--property=application.name=keyclick",
         ]
         if sink:
@@ -230,10 +266,10 @@ class ClickMixer:
                 return SILENCE_BYTES
             active, self._active = self._active, []
         buf = array.array("h", [0]) * FRAME_SAMPLES
-        n_clk = len(CLICK_SAMPLES)
         still = []
         for item in active:
-            pos, gain, t0, counted = item
+            pos, gain, t0, counted, samples = item
+            n_clk = len(samples)
             if not counted:
                 item[3] = True
                 self.played_count += 1
@@ -241,7 +277,7 @@ class ClickMixer:
                     self.latencies_ms.append((now_t - t0) * 1000.0)
             take = min(FRAME_SAMPLES, n_clk - pos)
             for i in range(take):
-                s = buf[i] + int(CLICK_SAMPLES[pos + i] * gain)
+                s = buf[i] + int(samples[pos + i] * gain)
                 if s > 32767:
                     s = 32767
                 elif s < -32768:
@@ -403,6 +439,7 @@ def _click_play_cmd(volume_pct, target):
         "pacat", "--playback", "--format=s16le", f"--rate={SAMPLE_RATE}",
         "--channels=1", f"--latency-msec={20 if bt else 15}",
         "--property=state.restore-target=false",
+        NO_SAVED_VOLUME,
         "--property=application.name=keyclick-test",
     ]
     if target:
@@ -480,6 +517,69 @@ SINK_FALLBACK_POLL_S = 60.0
 SETTINGS_POLL_S = 10.0
 
 
+class ClickServer:
+    """A felület kattanásai: amíg egy lap kapcsolódik, a stream nyitva van, és minden üzenete egy hang."""
+
+    def __init__(self, on_change, on_voice, path=None):
+        self._on_change, self._on_voice = on_change, on_voice
+        self._lock, self._conns, self._path = threading.Lock(), set(), path or pth_click_link.sock_path()
+        self._srv = None
+
+    def start(self):
+        try:
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
+            if os.path.exists(self._path):
+                os.unlink(self._path)
+            self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self._srv.bind(self._path)
+            os.chmod(self._path, 0o600)
+            self._srv.listen(4)
+        except OSError as e:
+            print(f"keyclick: a felület hangjai nem érhetők el: {e}", file=sys.stderr)
+            return
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def connected(self):
+        with self._lock:
+            return bool(self._conns)
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            with self._lock:
+                self._conns.add(conn)
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        try:
+            self._on_change()
+            while data := conn.recv(64):
+                got = pth_click_link.parse(data)
+                if got is not None and got[0] in VOICES:
+                    self._on_voice(*got)
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                self._conns.discard(conn)
+            conn.close()
+            self._on_change()
+
+    def stop(self):
+        with self._lock:
+            conns = list(self._conns)
+        for s in [self._srv, *conns]:
+            if s is not None:
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                s.close()
+
+
 def daemon():
     stop_evt = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_a: stop_evt.set())
@@ -487,20 +587,38 @@ def daemon():
     mixer = ClickMixer(keep_open_idle=3.0, track_latency=False)
     osk_vis = {"val": False}
 
+    def sync_open(linger=None):
+        enabled, _vol = sc.reload()
+        mixer.set_open(enabled and (osk_vis["val"] or server.connected()), linger)
+
+    def follow_sink():
+        sink = get_default_sink()
+        if sink:
+            mixer.set_target_sink(sink)
+
     def on_osk_visible(vis):
         osk_vis["val"] = bool(vis)
-        enabled, _vol = sc.reload()
-        mixer.set_open(bool(vis) and enabled)
+        sync_open()
         if vis:
-            sink = get_default_sink()
-            if sink:
-                mixer.set_target_sink(sink)
+            follow_sink()
+
+    def on_link():
+        sync_open(linger=0.3)
+        if server.connected():
+            follow_sink()
+
+    def on_voice(voice, gain, t0):
+        enabled, vol = sc.reload()
+        if enabled:
+            mixer.trigger(vol * gain, t0=t0, samples=VOICES[voice])
 
     def on_keypress(_app_id, _event):
         enabled, vol = sc.reload()
         if enabled:
             mixer.trigger(vol)
 
+    server = ClickServer(on_link, on_voice)
+    server.start()
     watcher = SinkWatcher(mixer.set_target_sink)
     mon = pth_kcfb.FeedbackKeyMonitor(on_keypress, on_osk_visible)
     mon.start()
@@ -508,8 +626,7 @@ def daemon():
     last_sink_poll = time.monotonic()
     try:
         while not stop_evt.wait(SETTINGS_POLL_S):
-            enabled, _vol = sc.reload()
-            mixer.set_open(osk_vis["val"] and enabled)
+            sync_open()
             now_t = time.monotonic()
             if (now_t - last_sink_poll) >= SINK_FALLBACK_POLL_S:
                 last_sink_poll = now_t
@@ -521,6 +638,7 @@ def daemon():
         pass
     finally:
         mon.stop()
+        server.stop()
         watcher.stop()
         mixer.close()
 

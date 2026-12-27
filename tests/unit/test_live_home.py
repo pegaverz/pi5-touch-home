@@ -110,7 +110,7 @@ class RefusalTest(unittest.TestCase):
         self.assertIsNone(lh.refusal({"app": True}))
         self.assertEqual(lh.refusal({}), "home", "Kezdőlap, Beállítások: nincs elöl app")
         for key in ("no_layer", "no_anim", "cpu", "first_run", "switcher", "quick_settings", "photo_frame", "clean",
-                    "loading", "leaving", "power_menu"):
+                    "loading", "leaving"):
             self.assertEqual(lh.refusal({"app": True, key: True}), key)
 
 

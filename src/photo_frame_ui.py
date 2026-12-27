@@ -552,7 +552,6 @@ class PhotoFrame:
             "trial": bool(app.ask_trial) or os.path.exists(m.DISPLAY_TRIAL)
             or os.path.exists(m.CLOCK_TRIAL),
             "clean_lock": page == "clean" or (clean is not None and clean.poll() is None),
-            "power_menu": app.power_menu.visible,
             "question": page == "ask" or pth_ds.any_modal_open(),
             "home_panel": app.home_panel_open(),
             "alarm": bool(app.alarm_on),
@@ -722,8 +721,7 @@ class PhotoFrame:
     def _state_light(self):
         """A másodpercenként nézhető, lemezt nem olvasó állapotok."""
         app = self.app
-        return {"alarm": bool(app.alarm_on), "power_menu": app.power_menu.visible,
-                "question": pth_ds.any_modal_open(), "trial": bool(app.ask_trial)}
+        return {"alarm": bool(app.alarm_on), "question": pth_ds.any_modal_open(), "trial": bool(app.ask_trial)}
 
     def _beat(self):
         if self.view is None:

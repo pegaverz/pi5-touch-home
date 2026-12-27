@@ -177,7 +177,6 @@ class TestRound14UIAndOsk(unittest.TestCase):
                 self.nav = None
                 self.app_switcher = None
                 self.quick_settings = None
-                self.power_menu = None
                 self.vol_popover = None
                 self.settings_frame = sf
                 self.ask_modal = ask
@@ -200,7 +199,6 @@ class TestRound14UIAndOsk(unittest.TestCase):
                 self.nav = None
                 self.app_switcher = None
                 self.quick_settings = None
-                self.power_menu = None
                 self.vol_popover = None
                 self.settings_frame = None
                 self.ask_modal = _EmbeddedModal()

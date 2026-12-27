@@ -12,6 +12,28 @@ import time
 
 GRACE_S = 600        # a leállás alatt lejárt időzítő ennyi ideig szól még utólag, a régebbi csendben eltűnik
 STEP_S = 2.0         # ekkora eltérés már átállítás, nem az óra finom igazítása
+DEFAULT_S = 300      # amíg egyszer sem indult, ennyi áll a dobokon
+MAX_S = 99 * 60 + 59
+
+
+def length_text(seconds):
+    """Egy időtartam szépen: „5 perc”, „4 p 30 mp”, „45 mp”."""
+    m, s = divmod(max(0, int(seconds)), 60)
+    if not s:
+        return f"{m} perc"
+    return f"{m} p {s} mp" if m else f"{s} mp"
+
+
+def clock_text(left):
+    """A visszaszámlálás számai: „4:05”; a megkezdett másodperc még látszik."""
+    m, s = divmod(max(0, math.ceil(left)), 60)
+    return f"{m}:{s:02d}"
+
+
+def saved_length(v):
+    """A legutóbb indított idő a mentésből; hibás vagy hiányzó értéknél az alap."""
+    ok = isinstance(v, int) and not isinstance(v, bool) and 0 < v <= MAX_S
+    return v if ok else DEFAULT_S
 
 
 def boot_id():
@@ -31,19 +53,19 @@ class Countdown:
     def __init__(self, wall=time.time, mono=time.monotonic, boot=None):
         self._wall, self._mono = wall, mono
         self._boot = boot_id() if boot is None else boot
-        self.minutes = 0           # az eredeti hossza a hozzáadott percekkel
+        self.seconds = 0           # az eredeti hossza a hozzáadott idővel
         self.end = None            # a vége a valódi idő szerint (epoch); None: nem fut
         self._due = 0.0            # a vége az indulás óta járó óra szerint
         self._fixed = False        # előző rendszerindításból való: a valódi vége a biztos, nem a hátralévő idő
 
-    def start(self, minutes):
-        self.minutes, self._fixed = minutes, False
-        self._due, self.end = self._mono() + 60 * minutes, self._wall() + 60 * minutes
+    def start(self, seconds):
+        self.seconds, self._fixed = seconds, False
+        self._due, self.end = self._mono() + seconds, self._wall() + seconds
 
-    def add(self, minutes):
-        self.minutes += minutes
-        self._due += 60 * minutes
-        self.end += 60 * minutes
+    def add(self, seconds):
+        self.seconds += seconds
+        self._due += seconds
+        self.end += seconds
 
     def stop(self):
         self.end = None
@@ -67,8 +89,9 @@ class Countdown:
         return True
 
     def state(self):
-        """Ami a folytatáshoz kell, JSON-ba."""
-        out = {"end": round(self.end, 3), "len": int(self.minutes)}
+        """Ami a folytatáshoz kell, JSON-ba. A `len` (egész perc) a régi forma: egy visszaállított korábbi változat is
+        folytatni tudja belőle."""
+        out = {"end": round(self.end, 3), "len": math.ceil(self.seconds / 60), "sec": int(self.seconds)}
         if self._boot and not self._fixed:
             out.update(boot=self._boot, due=round(self._due, 3))
         return out
@@ -76,11 +99,12 @@ class Countdown:
     def restore(self, saved):
         """A mentett időzítő folytatása; hamis, ha a mentés hibás, vagy túl régen lejárt."""
         saved = saved if isinstance(saved, dict) else {}
-        end, minutes, due = saved.get("end"), saved.get("len"), saved.get("due")
+        end, minutes, due, seconds = (saved.get(k) for k in ("end", "len", "due", "sec"))
         if not _number(end) or not isinstance(minutes, int) or isinstance(minutes, bool):
             return False
         same_boot = bool(self._boot) and saved.get("boot") == self._boot and _number(due)
-        self.minutes, self._fixed = max(0, minutes), not same_boot
+        exact = isinstance(seconds, int) and not isinstance(seconds, bool)
+        self.seconds, self._fixed = max(0, seconds if exact else 60 * minutes), not same_boot
         self._due = float(due) if same_boot else self._mono() + end - self._wall()
         if self.forgotten():
             return False

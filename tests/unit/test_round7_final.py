@@ -275,7 +275,6 @@ class TestA6A8A9A10A11(unittest.TestCase):
         self.assertNotIn("_row_close_icons", _read("src/app_switcher.py"))
         self.assertNotIn("ds-switcher-row", _read("src/design.py"))
         self.assertNotIn("ds-switcher-badge-active", _read("src/design.py"))
-        self.assertNotIn("self.px = px", _read("src/power_menu.py"))
 
     def test_a11_dedup_helpers(self):
         self.assertIs(android.PKG_RE, settings.PKG_RE)

@@ -127,7 +127,7 @@ class Clocks:
 
 
 class TimerClock(unittest.TestCase):
-    NAMES = ("_timer_start", "_timer_add", "_timer_show", "_timer_stop", "_timer_persist", "_timer_restore", "_tick")
+    NAMES = ("_timer_start", "_timer_add", "_timer_show", "_timer_stop", "_timer_persist", "_timer_restore", "_timer_tell", "_tick")
 
     def app(self, clocks, cfg=None, boot="a"):
         fake_time = types.SimpleNamespace(monotonic=lambda: clocks.mono, time=lambda: clocks.wall)
@@ -138,7 +138,7 @@ class TimerClock(unittest.TestCase):
         meth = _load_class_methods("launcher.py", "Launcher", names, extra_globals={
             "now": now, "hm": lambda d: d.strftime("%H:%M"), "datetime": datetime, "math": __import__("math"), "time": fake_time,
             "save_json": lambda _p, data: self.saved.append(json.loads(json.dumps(data))), "STATE_PATH": "", "HONAPOK": [""] * 12,
-            "NAPOK": [""] * 7, "TIMER_RESUME_GRACE": 600})
+            "NAPOK": [""] * 7, "pth_countdown": __import__("countdown")})
         self.saved = []
         a = types.SimpleNamespace(timer_end=None, timer_len=0, cfg=cfg if cfg is not None else {}, t_title=mock.Mock(), t_left=mock.Mock(),
                                   tstack=mock.Mock(), _pace=mock.Mock(), _sync_timer_card=mock.Mock(), home_board=None,
@@ -160,7 +160,7 @@ class TimerClock(unittest.TestCase):
             with self.subTest(jump=jump):
                 c = Clocks()
                 a = self.app(c)
-                a._timer_start(10)
+                a._timer_start(600)
                 c.go(60)
                 c.wall += jump                       # a hálózatról beállt az óra
                 a._tick()
@@ -168,7 +168,7 @@ class TimerClock(unittest.TestCase):
                 self.assertEqual(a._last_tleft, "9:00")
                 self.ready_at(a, c, 540)
                 self.assertAlmostEqual(self.saved[-1]["timer"]["end"], c.wall + 540, delta=1)
-                a._timer_add(5)
+                a._timer_add(300)
                 self.ready_at(a, c, 840)
                 c.go(839)
                 a._tick()
@@ -180,7 +180,7 @@ class TimerClock(unittest.TestCase):
     def test_a_restarted_launcher_goes_on(self):
         c = Clocks()
         a = self.app(c)
-        a._timer_start(10)
+        a._timer_start(600)
         cfg = self.saved[-1]
         c.go(120)
         c.wall += 5 * 3600                           # épp az újraindulás alatt állt át
@@ -193,7 +193,7 @@ class TimerClock(unittest.TestCase):
     def test_after_a_power_cut_the_real_time_counts(self):
         c = Clocks()
         a = self.app(c)
-        a._timer_start(10)
+        a._timer_start(600)
         cfg = self.saved[-1]
         for late, left in ((180, "7:00"), (10 * 3600, None)):
             with self.subTest(late=late):
@@ -211,7 +211,7 @@ class TimerClock(unittest.TestCase):
     def test_what_expired_during_the_restart_still_rings(self):
         for age, rings in ((60, True), (700, False)):
             c = Clocks()
-            self.app(c)._timer_start(1)
+            self.app(c)._timer_start(60)
             cfg = self.saved[-1]
             c.go(60 + age)
             b = self.app(c, cfg)

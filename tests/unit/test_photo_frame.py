@@ -39,7 +39,7 @@ class TestStartConditions(unittest.TestCase):
 
     def test_every_listed_state_blocks(self):
         for key in ("first_run", "updating", "android_setup", "trial", "clean_lock",
-                    "power_menu", "question", "alarm", "launching"):
+                    "question", "alarm", "launching"):
             with self.subTest(key):
                 self.assertEqual(pf.start_block(dict(CALM, **{key: True})), key)
                 self.assertEqual(pf.start_block(dict(CALM, **{key: True}), manual=True), key)
@@ -49,7 +49,7 @@ class TestStartConditions(unittest.TestCase):
         self.assertEqual(pf.start_block(dict(CALM, enabled=False), manual=True), "")
 
     def test_closing_reasons_while_open(self):
-        for key in ("alarm", "question", "power_menu", "trial", "clean_lock"):
+        for key in ("alarm", "question", "trial", "clean_lock"):
             self.assertEqual(pf.closing_reason({key: True}), key)
         self.assertEqual(pf.closing_reason({"updating": True, "launching": True}), "")
 
@@ -463,7 +463,7 @@ class TestController(unittest.TestCase):
         self.wakes = 0
         self.app = types.SimpleNamespace(
             _toplevel_monitor_wins=[], _tick=lambda: None, _pace=lambda: None, ask_trial=None, alarm_on=False, home_board=None, mpris=None,
-            power_menu=types.SimpleNamespace(visible=False), updates_panel=None, settings_frame=None,
+            updates_panel=None, settings_frame=None,
             stack=types.SimpleNamespace(get_visible_child_name=lambda: self.page),
             android_sleep=types.SimpleNamespace(wake_if_needed=self._wake),
             home_panel_open=lambda: self.panel, _current_monitor_size=lambda: (1280, 720))
@@ -593,7 +593,7 @@ class TestController(unittest.TestCase):
             ("updates_panel", panel(running=True)), ("updates_panel", panel(app_running=True)),
             ("ask_trial", {"new": "x"}), ("alarm_on", True),
             ("home_board", types.SimpleNamespace(arranging=True)),
-            ("power_menu", types.SimpleNamespace(visible=True)), ("android_splash", busy),
+            ("android_splash", busy),
             ("app_exit", busy),
             ("settings_frame", types.SimpleNamespace(impl=lambda _k: andr, _clean_proc=None)),
             ("settings_frame", types.SimpleNamespace(impl=lambda _k: None, _clean_proc=proc)),

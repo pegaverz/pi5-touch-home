@@ -25,6 +25,13 @@ ACCENTS = "[a[0] for a in L.pth_design.pth_theme.ACCENTS]"
 # eset: (körök, várakozás mp, előkészítés, a kör lépései)
 CASES = {
     "gyorsbeallitasok": (200, 0.24, "", ["app.quick_settings.open()", "app.quick_settings.close()"]),
+    # az Időzítő lap: nyitás, pörgetés, indítás és leállítás minden ötödik körben
+    "idozito": (200, 0.12, """qs = app.quick_settings
+def tekeres(n):
+    qs.timer_page.dial.aim((n * 397) % 5999 + 1)
+    n % 5 == 0 and (app._timer_start(90) if n % 2 else app._timer_stop())""",
+                ["app.quick_settings.open(); app.quick_settings.show_page('timer')",
+                 "_t = globals().get('_t', 0) + 1; tekeres(_t)", "app.quick_settings.close()"]),
     "otthon": (200, 0.28, "", [PANEL + "open()", PANEL + "close()"]),
     "reszletablak": (200, 0.26, PANEL + "open()",
                      [PANEL + "open_detail(next(k for k in %s_data if %stile_rect(k)))" % (PANEL, PANEL), PANEL + "close_detail()"]),

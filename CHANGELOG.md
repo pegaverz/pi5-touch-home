@@ -20,7 +20,7 @@
 - **Folyamatos nyitás:** az időjárás ablaka egyetlen mozdulattal nő ki az órából, és húzódik vissza bele. Semmi nem nyúlik meg és nem élesedik ki utólag, az eső és a hó közben is látszik. Mozgás közben koppintva onnan fordul vissza, ahol tart.
 - **Élő háttér:** a Kezdőlap mindig él, amikor látszik belőle valami: az app felhúzása és lerakása közben, a Gyorsbeállítások, a hangerő vagy az Appváltó mögött, és lapozás közben is. App mögött, képkeretnél és alvó kijelzőnél teljesen áll, így nem fogyaszt.
 - **Az első lapozás sem akad:** a szomszéd oldalak előre elkészülnek.
-- **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt indítani egy következő widgettel lehet majd újra; a képkeret időjárása megmaradt.
+- **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt a Gyorsbeállítások *Időzítő* csempéjéről indíthatsz; a képkeret időjárása megmaradt.
 - **Az időzítő pontos marad, ha a gép órája átáll:** bekapcsolás után az óra a hálózatról áll be; egy korán indított időzítő ettől eddig azonnal megszólalhatott vagy órákat csúszhatott. A „kész” időpont az új órához igazodik.
 
 ### Ablakok
@@ -45,6 +45,9 @@
 - **Első indításkor a jelszó rögtön írható:** jelszavas WiFi kiválasztásakor a mezőben ott a kurzor, és feljön a billentyűzet.
 - **Hangosabb bemondás, jobb háttérzene:** a bemondás automatikusan a zene hangosságára erősödik (kb. −12 LUFS, csúcskorlátozóval, érezhető késés és felirat-csúszás nélkül), a próbahang ugyanazon az úton szól. „Lehalkul” módban a csúszka 20–80% között jár (alap: 50%; a régi 10%-os alap 50%-ra áll, a 20% alatti saját érték 20% lesz); „Szünetel” módban a nem megállítható lejátszó teljesen elhalkul, akkor is, ha mellette másik lejátszó megállítható.
 - **Új gyorspanel, tisztább Kezdőlap-tető:** a Gyorsbeállítások tetején szól a zene (ha aktív), alatta a 6 csempe, majd a hangerő és a fényerő (nem állítható kijelzőnél „Megjelenés” sor) kerek mellékgombokkal (némítás, sötét mód) és a panelen belül csúszó **Hang** és **Megjelenés** lapokkal; a százalék csak állítás közben látszik. Alul a kikapcsolás (fölötte kis menüvel, közös logikával), a dátum és a Beállítások gomb (frissítés pöttyel). A Kezdőlap tetejéről eltűnt a Beállítások és a Kikapcsolás gomb; a CPU-grafikon a jobb szélre került, és frissítésnél külön „Frissítés” kapszula jelenik meg.
+- **Időzítő bármelyik appból:** a Gyorsbeállítások új csempéje két tekerhető dobot nyit, perccel és másodperccel. Az ujjaddal pörgeted, a lendületével megy tovább, és minden értéknél halkan kattan (a Billentyűhang kapcsolója és hangereje szerint). Gyorsgombok 3 és 30 perc között; a legutóbb indított idő legközelebb is ott áll. Futás közben a csempén is látszik a hátralévő idő, a lapon +1 perc, +5 perc és Leállítás. A némítás a hangerő melletti kerek gombon maradt.
+- **A billentyűzet gombja mindig az egész panelt zárja**, a Vissza mozdulat viszont egy lapot lép vissza. A panel fogaskereke a Beállításokat nyitja.
+- **A billentyűhang nem némul el egy bemondás után:** a közben lehalkított hangerő eddig megragadhatott.
 - **Nem vész el a billentyűzet jelzése**, ha a felület egyszerre kettőt küld (például panel nyitása közben színt váltasz).
 - **Beszédes felső sáv:** a WiFi neve, a csatlakozott Bluetooth-eszköz és a hangerő százaléka egy-egy kapszulában látszik, a színes kör mutatja, hogy él. Kikapcsolva vagy eszköz nélkül halvány kerek gomb marad; ha megszakadt a kapcsolat, sárga kör és „Nincs kapcsolat” jelzi. Változáskor a kapszula simán kinyílik, összehúzódik vagy nevet vált. Szűk helyen a nevek rövidülnek, semmi nem ér össze.
 - **Nyugodt „Alacsony táp” jelzés:** két egymás utáni alacsony mérés után jelenik meg, és kb. egy perc rendes feszültség után tűnik el. Ha a gép maga jelez, azonnal látszik.

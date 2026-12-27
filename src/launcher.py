@@ -350,7 +350,6 @@ import netops as pth_netops  # noqa: E402
 import osk_proxy as pth_osk  # noqa: E402
 import perf as pth_perf  # noqa: E402
 pth_photo_frame = _optional_import("photo_frame_ui")
-import power_menu as pth_power_menu  # noqa: E402
 import post_update as pth_post_update  # noqa: E402
 import preload as pth_preload  # noqa: E402
 import screenshot as pth_screenshot  # noqa: E402
@@ -398,7 +397,6 @@ DEMO_PAGE_ALIASES = {
     "settings_old": "settings",
 }
 
-TIMER_PRESETS = [3, 5, 10, 15, 20, 30]  # perc
 ALARM_SECONDS = 30  # a riasztás legfeljebb ennyi ideig szól, utána magától leáll
 ALARM_WAV = os.path.expanduser("~/.cache/pi5-touch-home/timer-v1.wav")
 LOW_VOLT = 4.80  # e alatt a táp kijelzés figyelmeztet
@@ -1503,6 +1501,7 @@ class Launcher(Gtk.Application):
         self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
         self.countdown = pth_countdown.Countdown(wall=lambda: now().timestamp())
         self.timer_end = None      # a futó időzítő vége a valódi idő szerint (datetime)
+        self.timer_ready = ""      # ugyanez a feliratokhoz („14:05”)
         self.alarm_on = False
         self.alarm_src = 0
         self.alarm_end_src = 0
@@ -1745,8 +1744,7 @@ class Launcher(Gtk.Application):
         def _close_qs(*_a):
             qs = getattr(self, "quick_settings", None)
             if qs is not None and qs.is_visible():
-                if not qs.go_back():
-                    qs.close()
+                qs.close()
             if self.home_panel is not None:
                 self.home_panel.close()
 
@@ -1821,9 +1819,6 @@ class Launcher(Gtk.Application):
         self.tiles_mgr.add_pages(self.root_overlay)
         self.first_run = pth_first_run.FirstRunWizard(self, sys.modules[__name__])
         self.stack.add_named(self.first_run.page, "first_run")
-        self.power_menu = pth_power_menu.PowerMenu(self, px)
-        self.root_overlay.add_overlay(self.power_menu.backdrop)
-        self.root_overlay.add_overlay(self.power_menu.dim_cover)
         self.app_switcher = pth_app_switcher.AppSwitcher(self)
         self.brightness_ctl = None
         if pth_brightness is not None:
@@ -2057,7 +2052,7 @@ class Launcher(Gtk.Application):
         threading.Thread(target=make_alarm_wav, daemon=True).start()
         demo = os.environ.get("PTH_DEMO_TIMER")  # csak teszteléshez
         if demo:
-            self._timer_start(int(demo))
+            self._timer_start(int(float(demo) * 60))
         if os.environ.get("PTH_DEMO_DEV"):
             SETTINGS["developer_mode"] = True
         if os.environ.get("PTH_DEMO_TILES_N"):
@@ -2142,10 +2137,8 @@ class Launcher(Gtk.Application):
             GLib.timeout_add_seconds(int(os.environ.get("PTH_DEMO_CLOCK_AT", "4")), lambda: (
                 self.open_settings("rendszer/orajel"), False)[1])
         if os.environ.get("PTH_DEMO_ALARM"):
-            self.countdown.minutes = 10
+            self.countdown.seconds = 600
             self._alarm_start()
-        if os.environ.get("PTH_DEMO_POWER"):
-            GLib.timeout_add(800, lambda: (self.power_menu.show(), False)[1])
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_VOL_POPOVER"):
             def open_vol_demo():
                 if getattr(self, "vol_popover", None) is not None:
@@ -2488,8 +2481,6 @@ class Launcher(Gtk.Application):
             self.apps_page.set_theme(ds_theme)
         if getattr(self, "ask_modal", None) is not None:
             self.ask_modal.set_theme(ds_theme)
-        if getattr(self, "power_menu", None) is not None:
-            self.power_menu.set_theme(ds_theme)
         if getattr(self, "vol_popover", None) is not None:
             self.vol_popover.set_theme(ds_theme)
         if getattr(self, "tiles_mgr", None) is not None:
@@ -2544,8 +2535,6 @@ class Launcher(Gtk.Application):
             self.tstack.set_transition_duration(pth_design.MOTION["category"] if on else 0)
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.apply_animations(on)
-        if getattr(self, "power_menu", None) is not None:
-            self.power_menu.set_animations(on)
         if getattr(self, "vol_popover", None) is not None:
             self.vol_popover.set_animations(on)
         if getattr(self, "tiles_mgr", None) is not None:
@@ -3404,8 +3393,7 @@ class Launcher(Gtk.Application):
 
     def _home_menu_open(self):
         """Van-e a Kezdőlapon, amit a Vissza bezár (lásd NavigationController.handle_launcher_back)."""
-        menus = (getattr(getattr(self, "tiles_mgr", None), "ctx_menu", None), getattr(self, "power_menu", None),
-                 getattr(self, "vol_popover", None))
+        menus = (getattr(getattr(self, "tiles_mgr", None), "ctx_menu", None), getattr(self, "vol_popover", None))
         return bool(getattr(self, "alarm_on", False) or getattr(getattr(self, "home_board", None), "window", None)) or any(getattr(m, "visible", False) for m in menus)
 
     def sync_nav_state(self, notify=True):
@@ -3495,8 +3483,6 @@ class Launcher(Gtk.Application):
             pth_event_log.log_event("osk", "dbus_watch_err", "launcher", ok=False, err=str(e))
 
     def _toggle_app_switcher(self):
-        if getattr(self, "power_menu", None) and self.power_menu.visible:
-            self.power_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
             self.vol_popover.close()
         if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
@@ -3529,9 +3515,8 @@ class Launcher(Gtk.Application):
             obj = getattr(self, name, None)
             if obj is not None and obj.is_visible():
                 obj.close(immediate=True)
-        for obj in (getattr(self, "power_menu", None), getattr(self.tiles_mgr, "ctx_menu", None)):
-            if obj is not None and obj.visible:
-                obj.hide()
+        if self.tiles_mgr.ctx_menu.visible:
+            self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
             self.vol_popover.close()
         if getattr(self, "live_home", None) is not None:
@@ -3572,8 +3557,6 @@ class Launcher(Gtk.Application):
             self.home_panel.close()
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
             self.app_switcher.close()
-        if getattr(self, "power_menu", None) and self.power_menu.visible:
-            self.power_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
             self.vol_popover.close()
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
@@ -3847,8 +3830,6 @@ class Launcher(Gtk.Application):
             self.quick_settings.close(immediate=True)
         if self.home_panel_open():
             self.home_panel.close()
-        if getattr(self, "power_menu", None) and self.power_menu.visible:
-            self.power_menu.hide(immediate=True)
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
             self.vol_popover.close(immediate=True)
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
@@ -4867,30 +4848,12 @@ class Launcher(Gtk.Application):
                                 hhomogeneous=True, vhomogeneous=False,
                                 transition_type=Gtk.StackTransitionType.CROSSFADE)
 
-        idle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6),
-                       valign=Gtk.Align.CENTER)
-        idle.append(pth_ds.label("Időzítő", ("ds-section", "ds-dim"),
-                                 margin_top=0, margin_bottom=0, ellipsize=False))
-        grid = Gtk.Grid(row_spacing=dp(6), column_spacing=dp(6),
-                        column_homogeneous=True, row_homogeneous=True)
-        for i, m in enumerate(TIMER_PRESETS):
-            b = Gtk.Button(css_classes=["ds-home-tbtn"], height_request=dp(48))
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-            box.append(pth_ds.label(str(m), ("ds-home-tbtn-num",), xalign=0.5, ellipsize=False))
-            box.append(pth_ds.label("perc", ("ds-home-tbtn-unit", "ds-dim"), xalign=0.5, ellipsize=False))
-            b.set_child(box)
-            b.connect("clicked", lambda _b, mm=m: self._timer_start(mm))
-            cols = len(TIMER_PRESETS) if self.home_tight else 3
-            grid.attach(b, i % cols, i // cols, 1, 1)
-        idle.append(grid)
-        self.tstack.add_named(idle, "idle")
-
         run_ = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
         self.t_title = pth_ds.label("", ("ds-section", "ds-coil"), margin_top=0, margin_bottom=dp(2))
         self.t_left = pth_ds.label("", ("ds-home-timer-num", "ds-coil"), ellipsize=False)
         row = Gtk.Box(spacing=dp(6), homogeneous=True, margin_top=dp(6))
-        for txt, extra, cb in (("+1 perc", None, lambda: self._timer_add(1)),
-                               ("+5 perc", None, lambda: self._timer_add(5)),
+        for txt, extra, cb in (("+1 perc", None, lambda: self._timer_add(60)),
+                               ("+5 perc", None, lambda: self._timer_add(300)),
                                ("Leállítás", "is-danger", self._timer_stop)):
             css = ["ds-home-tact"] + ([extra] if extra else [])
             b = Gtk.Button(css_classes=css, height_request=dp(44), hexpand=True)
@@ -4926,17 +4889,22 @@ class Launcher(Gtk.Application):
         row.append(num)
         box.append(row)
 
-    def _timer_start(self, minutes):
-        self.countdown.start(minutes)
+    def timer_last(self):
+        """A legutóbb indított idő másodpercben (a gyorspanel dobjai innen indulnak)."""
+        return pth_countdown.saved_length(self.cfg.get("timer_last"))
+
+    def _timer_start(self, seconds):
+        self.cfg["timer_last"] = int(seconds)
+        self.countdown.start(seconds)
         self._timer_show()
         self.tstack.set_visible_child_name("run")
         self._timer_persist()
         self._tick()
         self._pace()
 
-    def _timer_add(self, minutes):
+    def _timer_add(self, seconds):
         if self.timer_end:
-            self.countdown.add(minutes)
+            self.countdown.add(seconds)
             self._timer_show()
             self._timer_persist()
             self._tick()
@@ -4944,14 +4912,21 @@ class Launcher(Gtk.Application):
     def _timer_show(self):
         """A futó időzítő vége és felirata a mostani óra szerint."""
         self.timer_end = datetime.datetime.fromtimestamp(self.countdown.end).astimezone()
-        self.t_title.set_label(f"Időzítő, {self.countdown.minutes} perc, kész {hm(self.timer_end)}")
+        self.timer_ready = hm(self.timer_end)
+        self.t_title.set_label(f"Időzítő, {pth_countdown.length_text(self.countdown.seconds)}, kész {self.timer_ready}")
 
     def _timer_stop(self):
         self.countdown.stop()
         self.timer_end = None
+        self._last_tleft = None
         self._timer_persist()
-        self.tstack.set_visible_child_name("idle")
         self._sync_timer_card()
+        self._timer_tell()
+
+    def _timer_tell(self):
+        """A gyorspanel csempéje és Időzítő lapja ugyanazt mutatja, mint a kártya."""
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.on_timer()
 
     def _timer_persist(self):
         """A futó időzítő a state.json-ba kerül, hogy a launcher újraindulása (pl. app-frissítés után) ne törölje."""
@@ -4987,7 +4962,7 @@ class Launcher(Gtk.Application):
         self._timer_persist()
         self.alarm_on = True
         self.sync_nav_state(notify=False)
-        self.a_title.set_label(f"Időzítő, {self.countdown.minutes} perc")
+        self.a_title.set_label(f"Időzítő, {pth_countdown.length_text(self.countdown.seconds)}")
         self.tstack.set_visible_child_name("alarm")
         if self.home_board is not None:
             self.home_board.close_window(animate=False)
@@ -5057,7 +5032,6 @@ class Launcher(Gtk.Application):
         self.win.remove_css_class("alarm")
         self.backdrop.set_alarm(False)
         self._paint_topbar()
-        self.tstack.set_visible_child_name("idle")
         self._sync_timer_card()
 
     # ---------- óra ----------
@@ -5145,11 +5119,11 @@ class Launcher(Gtk.Application):
                 self._last_tleft = None
                 self._alarm_start()
             else:
-                m, s = divmod(int(math.ceil(left)), 60)
-                tl = f"{m}:{s:02d}"
+                tl = pth_countdown.clock_text(left)
                 if tl != self._last_tleft:
                     self._last_tleft = tl
                     self.t_left.set_label(tl)
+                    self._timer_tell()
         else:
             self._last_tleft = None
         self._sync_timer_card()

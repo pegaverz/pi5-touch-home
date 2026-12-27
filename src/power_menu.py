@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – közös kikapcsolás/újraindítás/Android vezérlőlogika és felugró menü.
+"""Pi5 Touch Home – a kikapcsolás, az újraindítás és az Android indításának logikája.
 
-A `PowerActions` logikáját a Gyorspanel kikapcsoló menüje és a régi `PowerMenu` közösen
-használja (megerősítés második koppintásra, 4 mp-es visszaállítás, elsötétítés, tiltás
-futó időzítőnél, háttér Android-állapot ellenőrzés).
+A felülete a gyorspanel kis menüje (quick_settings.py). Megerősítés második koppintásra, 4 mp-es visszaállítás,
+elsötétítés, tiltás futó időzítőnél, háttérben az Android állapotának ellenőrzése.
 """
 import threading
 
@@ -17,52 +16,14 @@ except Exception:  # noqa: BLE001  # fényerő-állítás nélkül is működjö
 try:
     import gi
     gi.require_version("Gtk", "4.0")
-    gi.require_version("Gdk", "4.0")
-    gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
-    import ds as pth_ds  # noqa: E402
+    from gi.repository import GLib
 except Exception:  # pragma: no cover - unit tesztek GTK nélkül
-    Gdk = GdkPixbuf = GLib = Gtk = pth_ds = None
-
-# Tiszta, vastag vonalú SVG bekapcsoló ikon (a téma előtérszínével színezve)
-POWER_SVG_TEMPLATE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
-  <path d="M24 6v16" fill="none" stroke="{color}" stroke-width="4.4" stroke-linecap="round"/>
-  <path d="M14.2 12.6a15 15 0 1 0 19.6 0" fill="none" stroke="{color}" stroke-width="4.4" stroke-linecap="round"/>
-</svg>"""
+    GLib = None
 
 # Ha a megerősített leállítás ennyi idő után sem történt meg, a fényerő visszaáll
 SHUTDOWN_FAILED_S = 30
 ARM_TIMEOUT_S = 4
 TIMER_BLOCK_TEXT = "Fut az időzítő – a kikapcsolás és az újraindítás addig le van tiltva."
-
-
-def svg_texture(svg_text, size_px):
-    """SVG szövegből Gdk.Texture (GdkPixbufLoader segítségével)."""
-    loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
-    loader.set_size(size_px, size_px)
-    loader.write(svg_text.encode("utf-8"))
-    loader.close()
-    pb = loader.get_pixbuf()
-    return Gdk.Texture.new_for_pixbuf(pb) if pb else None
-
-
-def make_power_icon(color, size_px):
-    """SVG bekapcsoló ikon Gtk.Image formában, felirat és tooltip nélkül."""
-    try:
-        tex = svg_texture(POWER_SVG_TEMPLATE.format(color=color), size_px)
-        if tex is not None:
-            img = Gtk.Image.new_from_paintable(tex)
-            img.set_pixel_size(size_px)
-            img.set_halign(Gtk.Align.CENTER)
-            img.set_valign(Gtk.Align.CENTER)
-            return img
-    except Exception:  # noqa: BLE001
-        pass
-    img = Gtk.Image.new_from_icon_name("system-shutdown-symbolic")
-    img.set_pixel_size(size_px)
-    img.set_halign(Gtk.Align.CENTER)
-    img.set_valign(Gtk.Align.CENTER)
-    return img
 
 
 def android_label_and_sensitive(state):
@@ -82,7 +43,7 @@ def android_label_and_sensitive(state):
 
 
 class PowerActions:
-    """Közös kikapcsolás/újraindítás/Android állapotgép (a két felület azonosan működik)."""
+    """A kikapcsolás, az újraindítás és az Android gombjainak állapotgépe."""
 
     BASE_TEXTS = {
         "poweroff": "Kikapcsolás",
@@ -230,88 +191,3 @@ class PowerActions:
                 self.app._android_stop()
             elif self.android_state == "stopped":
                 self.app._android_start()
-
-
-class PowerMenu:
-    """Launcheren belüli (overlay) felugró menü a kikapcsoláshoz és módváltáshoz (közös logikával)."""
-
-    def __init__(self, launcher, px=None):
-        _ = px
-        self.app = launcher
-        self.visible = False
-        # Az egész képet (a menüt is) sötétítő réteg; az érintést átengedi
-        self.dim_cover = Gtk.Box(hexpand=True, vexpand=True, can_target=False, css_classes=["ds-dim-cover"])
-        self.actions = PowerActions(
-            launcher,
-            on_dim=lambda on: pth_ds.set_class(self.dim_cover, "is-on", on),
-            on_update=self._sync_ui,
-            on_done=lambda keep_dim: self.hide(keep_dim=keep_dim),
-        )
-        self._build()
-
-    def _build(self):
-        self.modal = pth_ds.Modal(on_dismiss=self.hide)
-        self.backdrop = self.modal.backdrop
-        self.panel = self.modal.panel
-        self.modal.set_header("Kikapcsolás", "")
-
-        self.buttons = {}
-        items = (
-            ("poweroff", "danger"),
-            ("reboot", "danger"),
-            ("android", "secondary"),
-        )
-        for key, kind in items:
-            btn = self.modal.add_button(
-                self.actions.BASE_TEXTS[key],
-                lambda k=key: self.actions.click(k),
-                kind=kind,
-                xalign=0.0,
-            )
-            self.buttons[key] = [btn, self.actions.BASE_TEXTS[key]]
-
-        self.modal.add_button(
-            "Mégse",
-            self.hide,
-            kind="secondary",
-            xalign=0.5,
-            margin_top=pth_ds.dp(4),
-        )
-
-    def _sync_ui(self):
-        self.modal.set_header("Kikapcsolás", self.actions.note())
-        for key, pair in self.buttons.items():
-            btn = pair[0]
-            txt = self.actions.label_for(key)
-            pair[1] = self.actions.texts[key]
-            pth_ds.set_button_text(btn, txt)
-            btn.set_sensitive(self.actions.sensitive_for(key))
-
-    def set_theme(self, ds_theme):
-        self.modal.set_theme(ds_theme)
-
-    def set_animations(self, on):
-        self.actions.set_animations(on)
-        self.modal.set_animations(on)
-        pth_ds.set_class(self.dim_cover, "no-anim", not on)
-
-    def show(self):
-        self.modal.set_theme(self.app.current_ds_theme())
-        self.visible = True
-        self.actions.prepare(lambda: self.visible)
-        self._sync_ui()
-        self.app.sync_nav_state(notify=False)
-        self.modal.open()
-
-    def hide(self, immediate=False, keep_dim=False):
-        self.actions.close(keep_dim=keep_dim)
-        was, self.visible = self.visible, False
-        if was:
-            self.app.sync_nav_state(notify=False)
-        self.modal.close(immediate=immediate)
-
-    def toggle(self):
-        if self.visible:
-            self.hide()
-        else:
-            self.show()

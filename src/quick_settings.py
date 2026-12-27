@@ -7,11 +7,11 @@ képernyős Android fölött is megjelenik).
 
 Főlap (felülről lefelé):
   1. Zene (csak ha szól — felül marad, így a többi elem helye változatlan),
-  2. hat csempe 3 × 2-es rácsban (WiFi, Bluetooth, Némítás, Képernyőkép, Képkeret, Takarítási zár),
+  2. hat csempe 3 × 2-es rácsban (WiFi, Bluetooth, Időzítő, Képernyőkép, Képkeret, Takarítási zár),
   3. hangerő és alatta fényerő (ha állítható, különben „Megjelenés” sor) kerek mellékgombbal és nyíllal,
   4. alsó sor: kikapcsolás (fölötte kis menü), mai dátum, Beállítások (frissítés pöttyel).
 
-Belső lapok (azonos panelmérettel, oldalra csúszással): Hang, Megjelenés.
+Belső lapok (azonos panelmérettel, oldalra csúszással): Hang, Megjelenés, Időzítő (timer_page.py).
 A GTK-független segédek közvetlenül importálhatók és unittesztelhetők.
 """
 import datetime
@@ -36,6 +36,7 @@ try:
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gdk, GLib, Gtk  # noqa: E402
     import ds as pth_ds  # noqa: E402
+    import timer_page as pth_timer_page  # noqa: E402
     try:
         gi.require_version("Gtk4LayerShell", "1.0")
         from gi.repository import Gtk4LayerShell as LS  # noqa: E402
@@ -46,6 +47,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     GLib = None
     Gtk = None
     pth_ds = None
+    pth_timer_page = None
     LS = None
 
 BRIGHT_LO = 0
@@ -227,6 +229,7 @@ class QuickSettingsPanel:
         self.nav = pth_ds.NavStack("main", self._build_main_page())
         self.nav.add("sound", self._build_sound_page())
         self.nav.add("appearance", self._build_appearance_page())
+        self.nav.add("timer", self._build_timer_page())
         self.panel_overlay.set_child(self.nav.stack)
         self.power_pop = self._build_power_pop()
         self.panel_overlay.add_overlay(self.power_pop)
@@ -294,10 +297,10 @@ class QuickSettingsPanel:
             on_tap=self._on_bt_tap,
             on_long=lambda: self._open_settings_cat("halozat/bluetooth"),
         )
-        self.mute_tile = self._make_tile(
-            "mute", "hang_mute", "Némítás", "Ki",
-            on_tap=self._on_mute_tap,
-            on_long=lambda: self._open_settings_cat("hang"),
+        self.timer_tile = self._make_tile(
+            "timer", "frame_timer", "Időzítő", "Nem fut",
+            on_tap=lambda: self.show_page("timer"),
+            on_long=lambda: self.show_page("timer"),
         )
         self.shot_tile = self._make_tile(
             "shot", "qs_shot", "Képernyőkép", "Mentés",
@@ -315,7 +318,7 @@ class QuickSettingsPanel:
             on_long=lambda: self._open_settings_cat("megjelenes"),
         )
         self.tiles = {t["key"]: t for t in (
-            self.wifi_tile, self.bt_tile, self.mute_tile, self.shot_tile,
+            self.wifi_tile, self.bt_tile, self.timer_tile, self.shot_tile,
             self.frame_tile, self.clean_tile)}
         self._fit_sig = None
         grid = Gtk.Grid(column_homogeneous=True, column_spacing=dp(S["qs_gap"]), row_spacing=dp(S["qs_gap"]))
@@ -365,7 +368,7 @@ class QuickSettingsPanel:
         self.power_btn, self.ic_power = self._round_btn("power", "Kikapcsolás", self._toggle_power_pop)
         self.date_lbl = pth_ds.label(format_panel_date(), ("ds-qs-date",), xalign=0.5, hexpand=True)
         self.settings_btn, self.ic_settings = self._round_btn(
-            "beallitasok", "Beállítások", lambda: self._open_settings_cat("megjelenes"))
+            "beallitasok", "Beállítások", self._open_settings)
         self.upd_dot = Gtk.Box(css_classes=["ds-qs-dot"], halign=Gtk.Align.END, valign=Gtk.Align.START,
                                can_target=False, visible=False)
         set_wrap = Gtk.Overlay()
@@ -447,6 +450,12 @@ class QuickSettingsPanel:
         page.append(Gtk.Box(vexpand=True))
         return page
 
+    def _build_timer_page(self):
+        head, self.ic_timer_back, _spin = self._build_subpage_header("Időzítő")
+        self.timer_page = pth_timer_page.TimerPage(
+            self.app, head, lambda: not self.backdrop.has_css_class("no-anim"))
+        return self.timer_page.widget
+
     def _build_power_pop(self):
         dp = pth_ds.dp
         pop = Gtk.Box(
@@ -492,6 +501,8 @@ class QuickSettingsPanel:
             w = pth_ds.dp(pth_design.SIZE["qs_panel_w"] - 28 - 2 * (pth_design.SIZE["qs_round_btn"] + 8))
             for s in (self.vol_level, self.bright_level):
                 s.prepare(w, renderer)
+        self.timer_page.dial.prepare(pth_ds.dp(240))
+        self._load_sound_outputs_async()        # a Hang lap sorai így nem az első becsúszás közben készülnek
         return False
 
     def _make_tile(self, key, icon_name, title, sub, on_tap, on_long):
@@ -535,7 +546,8 @@ class QuickSettingsPanel:
         for t in self.tiles.values():
             t["icon"].set_color(pal["on_fg" if t["state"] == "on" else "fg"])
         for ic in (self.ic_prev, self.ic_play, self.ic_next, self.ic_vol_next, self.ic_app_next,
-                   self.ic_app_row, self.ic_power, self.ic_settings, self.ic_sound_back, self.ic_app_back):
+                   self.ic_app_row, self.ic_power, self.ic_settings, self.ic_sound_back, self.ic_app_back,
+                   self.ic_timer_back):
             ic.set_color(pal["fg"])
         self.ic_vol_mute.set_color(pal["on_fg" if self.muted else "fg"])
         is_dark = self.app.current_ds_theme() == "dark"
@@ -614,11 +626,7 @@ class QuickSettingsPanel:
             "on" if self.bt_powered else "off",
             bt_tile_subtitle(self.bt_powered, self.bt_device),
         )
-        self._set_tile_state(
-            self.mute_tile,
-            "on" if self.muted else "off",
-            "Bekapcsolva" if self.muted else "Ki",
-        )
+        self._sync_timer_tile()
         self._set_tile_state(self.shot_tile, "off", "Mentés")
         self._set_tile_state(self.frame_tile, "off", "Indítás")
         self._set_tile_state(self.clean_tile, "off", "30 mp")
@@ -636,6 +644,20 @@ class QuickSettingsPanel:
         self.set_update_badge(self._has_linux_upd, self._has_app_upd)
         self._fit()
         self._paint_colors()
+
+    def _sync_timer_tile(self):
+        left = self.app.timer_end and self.app._last_tleft
+        self._set_tile_state(self.timer_tile, "on" if left else "off", left or "Nem fut")
+
+    def on_timer(self):
+        """Másodpercenként, és ha az időzítő elindult vagy megállt; csukott panelnél nem rajzol semmi."""
+        if not self.visible:
+            return
+        was = self.timer_tile["state"]
+        self._sync_timer_tile()
+        if self.timer_tile["state"] != was:
+            self._paint_colors()
+        self.timer_page.sync()
 
     def _fit(self):
         """Ha a panel (nagyobb méretnél, zenével) nem férne ki, alacsonyabb csempékre vált."""
@@ -706,13 +728,17 @@ class QuickSettingsPanel:
             self._load_sound_outputs_async()
         elif name == "appearance":
             self.appearance.refresh(self._settings_dict())
+        elif name == "timer":
+            self.timer_page.on_show()
         self.nav.push(name, animate=animate and not self.backdrop.has_css_class("no-anim"))
 
     def go_back(self, animate=True):
+        """Egy lépés vissza: a kis menü vagy a belső lap csukódik; hamis, ha már a főlap áll. A panelt a close() zárja."""
         if self._power_open:
             self._hide_power_pop()
             return True
         if self.nav.pop(animate=animate and not self.backdrop.has_css_class("no-anim")):
+            self.timer_page.on_hide()
             return True
         return False
 
@@ -746,12 +772,13 @@ class QuickSettingsPanel:
         threading.Thread(target=work, daemon=True).start()
 
     def _apply_sound_outputs(self, data):
+        if self.nav.stack.get_transition_running():      # a sorok ne a csúszás közben cserélődjenek
+            GLib.timeout_add(40, self._apply_sound_outputs, data)
+            return False
         self._sound_loading = False
         if not self._sound_switching:
             self.sound_spin.stop()
             self.sound_spin.set_visible(False)
-        if not self.visible:
-            return False
         self._render_sound_outputs(data)
         return False
 
@@ -1116,6 +1143,10 @@ class QuickSettingsPanel:
             self.media["playing"] = not bool(self.media.get("playing"))
             self._sync_ui(update_sliders=False)
 
+    def _open_settings(self):
+        self.close()
+        self.app.show("settings")
+
     def _open_settings_cat(self, path):
         self.close()
         self.app.open_settings(path)
@@ -1209,6 +1240,7 @@ class QuickSettingsPanel:
         if self._close_tid:
             GLib.source_remove(self._close_tid)
             self._close_tid = 0
+        self.timer_page.on_hide()
         self.nav.reset()
         self._hide_power_pop()
         self.vol_level.hide_value_now()
@@ -1254,6 +1286,7 @@ class QuickSettingsPanel:
         self._hide_power_pop()
         self._drop_bar_catchers()
         self.panel.set_opacity(1.0)
+        self.timer_page.on_hide()
         self.backdrop.remove_css_class("is-open")
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()

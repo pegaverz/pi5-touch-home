@@ -53,7 +53,7 @@ STEP_TITLES = {
 def should_show_first_run(cfg):
     if os.environ.get("PI5TH_FIRST_RUN") == "1" or os.environ.get("PTH_FIRST_RUN") == "1":
         return True
-    if os.environ.get("PTH_DEMO_PAGE") or os.environ.get("PTH_DEMO_POWER") or os.environ.get("PTH_DEMO_LONGPRESS"):
+    if os.environ.get("PTH_DEMO_PAGE") or os.environ.get("PTH_DEMO_LONGPRESS"):
         return False
     return not bool(cfg.get("setup_done", False))
 

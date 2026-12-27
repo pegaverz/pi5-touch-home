@@ -606,8 +606,7 @@ kereséssel és szűréssel:
 
 ### Egységes felugró párbeszédablak (`ds.Modal`, v0.3)
 
-Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`PowerMenu` kikapcsoló
-menü, `TileContextMenu` hosszú nyomás menü és a felbontásváltás megerősítő ablaka) egységes
+Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextMenu` hosszú nyomás menü és a felbontásváltás megerősítő ablaka) egységes
 `ds.Modal` komponensre épül:
 
 - **Megjelenés:** `RGBA` elsötétített háttér (`scrim_modal`), középre igazított `RADIUS["glass"]`
@@ -841,9 +840,19 @@ Cím nincs, felül a fogantyú áll. A panel sarka 28, a belső margója 14, min
 
 1. **Feltételes zenesor (`src/mpris.py`, 70 dp, felül):** D-Bus MPRIS2 figyelővel borító (`load_cover`, ha van), cím, előadó és keret nélküli
    Előző / Lejátszás-Szünet / Következő gombok; csak aktív lejátszónál látszik, felül áll, így megjelenése nem mozgatja a többi elemet.
-2. **Hat gomb, 3 × 2** (20-as sarok; `.is-compact`: alacsonyabb): *WiFi*, *Bluetooth*, *Némítás*, *Képernyőkép*, *Képkeret*, *Takarítási zár (`30 mp`)*. Rövid koppintás = be/ki váltás, hosszú nyomás = a megfelelő Beállítások-oldal.
+2. **Hat gomb, 3 × 2** (20-as sarok; `.is-compact`: alacsonyabb): *WiFi*, *Bluetooth*, *Időzítő* (futás közben kitöltve, a hátralévő idővel), *Képernyőkép*, *Képkeret*, *Takarítási zár (`30 mp`)*. Rövid koppintás = be/ki váltás, hosszú nyomás = a megfelelő Beállítások-oldal.
 3. **Csúszkasorok (`ds.Slider`, `auto_hide_value=True`):** a % csak állítás közben látszik, 1,2 mp-cel elengedés után halványul el. A *Hangerő* mellett kerek némítás gomb és nyíl (**Hang** belső lap: HDMI + párosított BT hangeszközök, nem hangeszközök kiszűrve, automatikus BT-váltás, Bluetooth-beállítások); alatta a *Fényerő* (ha nem állítható, **Megjelenés** sor) mellett kerek sötét mód gomb (automatikus témánál a most láthatónak az ellenkezőjére vált kézi módban) és nyíl (**Megjelenés** belső lap, a Beállításokkal közös `AppearancePicker`). A két belső lap `NavStack` (`hhomogeneous`/`vhomogeneous`) alatt, azonos panelmérettel csúszik oldalra.
 4. **Alsó sor:** balra *Kikapcsolás* (fölötte kis menü a `power_menu.PowerActions` közös logikájával, teljes képet sötétítő `dim_cover` réteggel), középen a mai dátum, jobbra *Beállítások* gomb frissítés pöttyel. A Kezdőlap felső sávjáról eltűnt a Beállítások és a Kikapcsolás gomb; a CPU-grafikon a jobb szélre került, frissítésnél külön „Frissítés” kapszula jelenik meg.
+
+**Zárás és vissza.** `QuickSettingsPanel.close()` az egész panelt zárja (a billentyűzet gombja, a `close-quick-settings`),
+`go_back()` egy lapot lép (Vissza mozdulat, fejléc nyila, Esc). A kettőt keverni nem szabad: a billentyűzet a nyitva maradt panel mögé jönne.
+
+**Időzítő lap (`src/timer_page.py`, `src/timer_wheel.py`).** Két dob egyetlen saját rajzú elemen, fölöttük két átlátszó érintőmező
+(két ujjal egyszerre is tekerhető). A `Wheel` GTK nélküli: a pörgés pontosan az elengedés sebességével indul, és egyetlen
+`(1 − s)⁴` íven ér egy egész értékre, ezért nem lendül túl. A számjegyek méretenként egyszer elkészített képek: szövegként a GTK minden
+nagyításhoz új betűkészletet tartana meg. Futás közben a két középső szám nő bele a visszaszámlálásba (`MOTION["timer"]`), a gombsorok
+egymás után cserélődnek. Képkocka csak mozgás közben készül; az idő a launcher egyetlen számlálója (`countdown.py`).
+Hang: a lap a `click_link.py` foglalatán a futó `keyclick.py`-tól kér kattanást; amíg a kapcsolat él, a hangfolyam nyitva áll.
 
 **Billentyűzet és rétegpanelek (`src/osk_proxy.py`, `OskTapGate`).** A panel nem ablak, ezért alatta az app
 marad az aktív ablak. A panelre vagy koppintható üzenetre tett érintés nem számít az app mezőjébe tett
