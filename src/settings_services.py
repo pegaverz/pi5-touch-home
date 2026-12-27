@@ -298,13 +298,17 @@ class ServicesCategory:
                                     on_tap=lambda: self._speaker_duck_mode("duck"))
         plate.append(self.spk_pause.widget)
         plate.append(self.spk_duck.widget)
-        self.spk_duck_cell = ds.SliderCell("Lehalkítás szintje", 0, 50, 5, 10, sub="Alap: 10%",
-                                           on_change=self._speaker_duck_level)
+        self.spk_duck_cell = ds.SliderCell(
+            "Lehalkítás szintje", pth_speaker.DUCK_LEVEL_MIN, pth_speaker.DUCK_LEVEL_MAX, 5,
+            pth_speaker.DUCK_LEVEL_DEFAULT, sub=f"Alap: {pth_speaker.DUCK_LEVEL_DEFAULT}%",
+            on_change=self._speaker_duck_level)
         plate.append(self.spk_duck_cell.widget)
 
         plate = page.section("Hangerő")
-        self.spk_vol_cell = ds.SliderCell("Bemondás hangereje", 10, 100, 5, 80, note="Próbahangnál és külső kérésnél is.",
-                                          icon="hang", sub="Alap: 80%", on_change=self._speaker_volume)
+        self.spk_vol_cell = ds.SliderCell(
+            "Bemondás hangereje", 10, 100, 5, 80,
+            note="100%: olyan hangos, mint a zene. A küldő program hangereje ezen belül számít.",
+            icon="hang", sub="Alap: 80%", on_change=self._speaker_volume)
         plate.append(self.spk_vol_cell.widget)
 
         plate = page.section("Biztonsági token")
@@ -331,10 +335,10 @@ class ServicesCategory:
         mode = cfg.get("duck_mode", "pause")
         self.spk_pause.set_selected(mode == "pause")
         self.spk_duck.set_selected(mode == "duck")
-        dl = max(0, min(50, int(cfg.get("duck_level", 10))))
+        dl = pth_speaker.normalize_duck_level(cfg.get("duck_level", pth_speaker.DUCK_LEVEL_DEFAULT))
         self.spk_duck_cell.slider.set_value(dl)
         self.spk_duck_cell.set_note(
-            "Szüneteltetésnél akkor számít, ha a lejátszó nem állítható meg." if mode == "pause" else "")
+            "„Szünetel” módban a nem megállítható lejátszó teljesen elhalkul." if mode == "pause" else "")
         self.spk_vol_cell.slider.set_value(max(10, min(100, int(cfg.get("volume", 80)))))
         has_tok = bool(cfg.get("token"))
         self.spk_tok_row.set_subtitle("Beállítva: csak érvényes tokennel fogad kérést" if has_tok
@@ -452,7 +456,7 @@ class ServicesCategory:
                                     immediate=True)
 
     def _speaker_duck_level(self, v):
-        self._spk_cfg["duck_level"] = max(0, min(50, int(v)))
+        self._spk_cfg["duck_level"] = pth_speaker.normalize_duck_level(v)
         self._speaker_schedule_save(f"Lehalkítás szintje: {self._spk_cfg['duck_level']}%")
 
     def _speaker_volume(self, v):

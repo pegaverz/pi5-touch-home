@@ -279,12 +279,12 @@ class DuckTest(unittest.TestCase):
     def test_pause_mode(self):
         i = self.a.new("Chromium")
         self.a.mpris = {"chromium": "Playing"}
-        d = self.duck("pause")
+        d = self.duck("pause", level=50)
         self.assertEqual(self.a.mpris, {"chromium": "Paused"})
         self.assert_full(i)
         n = self.a.new("Rádió")
         self.event()
-        self.assert_low(n)
+        self.assert_low(n, 0)
         d.stop()
         self.assertEqual(self.a.mpris, {"chromium": "Playing"})
         self.assert_full(i)
@@ -292,8 +292,8 @@ class DuckTest(unittest.TestCase):
 
     def test_pause_mode_without_player_ducks(self):
         i = self.a.new("Waydroid")
-        d = self.duck("pause")
-        self.assert_low(i)
+        d = self.duck("pause", level=50)
+        self.assert_low(i, 0)
         d.stop()
         self.assert_full(i)
 

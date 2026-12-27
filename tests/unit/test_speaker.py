@@ -136,6 +136,74 @@ class TestToken(unittest.TestCase):
             f.write("{sérült")
         self.assertEqual(speaker.load_config(p)["token"], "", "sérült fájl: alapértékek, token nélkül")
 
+    def test_duck_level_migration_and_bounds(self):
+        p = os.path.join(_TMP, "duck-mig.json")
+        cases = [
+            ({}, 50),                  # hiányzó → új alap
+            ({"duck_level": 10}, 50),  # régi alap → új alap
+            ({"duck_level": 0}, 20),   # 20% alatti saját érték → 20
+            ({"duck_level": 5}, 20),
+            ({"duck_level": 15}, 20),
+            ({"duck_level": 20}, 20),  # saját értékek maradnak
+            ({"duck_level": 35}, 35),
+            ({"duck_level": 50}, 50),
+            ({"duck_level": 80}, 80),
+            ({"duck_level": 95}, 80),  # felső határ 80
+            ({"duck_level": "rossz"}, 50),
+        ]
+        for data, expected in cases:
+            with self.subTest(data=data):
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                self.assertEqual(speaker.load_config(p)["duck_level"], expected)
+        # save_config már nem migrál: 20–80 közé szorít
+        self.assertEqual(speaker.save_config({"duck_level": 10}, p)["duck_level"], 20)
+        self.assertEqual(speaker.save_config({"duck_level": 95}, p)["duck_level"], 80)
+        self.assertEqual(speaker.save_config({"duck_level": 50}, p)["duck_level"], 50)
+
+    def test_effective_volume_multiplication(self):
+        p = speaker.Player({"volume": 80})
+        self.assertEqual(p._effective_volume(None), 80)
+        self.assertEqual(p._effective_volume(50), 40)
+        self.assertEqual(p._effective_volume(100), 80)
+        self.assertEqual(p._effective_volume(0), 0)
+        self.assertEqual(p._effective_volume(150), 80)
+        self.assertEqual(p._effective_volume(25, raw=True), 80)
+        p2 = speaker.Player({"volume": 100})
+        self.assertEqual(p2._effective_volume(75), 75)
+
+    def test_mpv_cmd_and_test_sample_share_filter(self):
+        cmd = speaker.Player._mpv_cmd(75, "-")
+        self.assertIn(f"--af={speaker.SPEECH_AF}", cmd)
+        self.assertIn("--audio-client-name=pi5-touch-home-speaker", cmd)
+        self.assertIn("--volume=75", cmd)
+        seen = []
+
+        class _FakeDucker:
+            def __init__(self, *_a):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self):
+                pass
+
+        def fake_run(c, **_kw):
+            seen.append(c)
+            return mock.Mock(returncode=0, stderr="")
+
+        with mock.patch.object(speaker, "make_test_wav", return_value="/tmp/t.wav"), \
+             mock.patch.object(speaker, "Ducker", _FakeDucker), \
+             mock.patch.object(speaker, "record_last_play"), \
+             mock.patch.object(speaker.subprocess, "run", side_effect=fake_run):
+            ok, _msg = speaker.play_test_sample({"volume": 65, "duck_mode": "duck", "duck_level": 50})
+        self.assertTrue(ok)
+        self.assertEqual(len(seen), 1)
+        self.assertIn(f"--af={speaker.SPEECH_AF}", seen[0])
+        self.assertIn("--audio-client-name=pi5-touch-home-speaker", seen[0])
+        self.assertIn("--volume=65", seen[0])
+
 
 class TestSafeLogUrl(unittest.TestCase):
     def test_strips_query_userinfo_and_fragment(self):

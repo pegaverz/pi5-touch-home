@@ -29,7 +29,7 @@ cím soha nem fogadható el. A hangfájlt a szolgáltatás maga tölti le (minde
 lépés és a feloldott IP-cím is ellenőrizve), az mpv csak csövön kapja meg a hangot.
 
 Beállítás: ~/.config/pi5-touch-home/speaker.json
-  {"port": 8124, "token": "", "duck_mode": "pause", "duck_level": 10, "volume": 80, "allowed_hosts": []}
+  {"port": 8124, "token": "", "duck_mode": "pause", "duck_level": 50, "volume": 80, "allowed_hosts": []}
 Napló: journalctl --user -u pi5-touch-home-speaker -f
 Próbahang parancssorból (Home Assistant nélkül, a kiválasztott kimeneten, lehalkítással):
   python3 /opt/pi5-touch-home/speaker.py --test
@@ -70,11 +70,19 @@ CONFIG_PATH = os.environ.get("PTH_SPEAKER_CONFIG",
 LAST_PLAY_PATH = os.environ.get("PTH_SPEAKER_LAST",
                                 os.path.expanduser("~/.cache/pi5-touch-home/speaker-last.json"))
 TEST_WAV = os.path.expanduser("~/.cache/pi5-touch-home/speaker-test-v1.wav")
+DUCK_LEVEL_MIN = 20
+DUCK_LEVEL_MAX = 80
+DUCK_LEVEL_DEFAULT = 50
+LEGACY_DUCK_LEVEL_DEFAULT = 10
+# Dinamikus beszéd-kiegyenlítés (~−12 LUFS) és csúcskorlátozó (−1,4 dBTP) az mpv-ben,
+# ~5 ms többletkéséssel, felirat-csúszás nélkül; a hangerő-csúszka ez után hat.
+SPEECH_AF = ("lavfi=[dynaudnorm=f=75:g=5:p=0.92:m=40:r=0.40:t=0.01,"
+             "alimiter=limit=0.85:attack=5:release=60:level=false]")
 DEFAULTS = {
     "port": 8124,
     "token": "",
     "duck_mode": "pause",
-    "duck_level": 10,
+    "duck_level": DUCK_LEVEL_DEFAULT,
     "volume": 80,
     "allowed_hosts": [],
     "tls_verify": None,
@@ -160,14 +168,28 @@ def _atomic_write(path, text, mode=None):
         raise
 
 
+def normalize_duck_level(raw, migrate=False):
+    """Lehalkítási szint 20–80% közé igazítva. Régi beállítófájlból (migrate=True)
+    a korábbi 10%-os alap az új 50%-os alapra kerül; más 20% alatti érték 20 lesz."""
+    try:
+        val = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return DUCK_LEVEL_DEFAULT
+    if migrate and val == LEGACY_DUCK_LEVEL_DEFAULT:
+        return DUCK_LEVEL_DEFAULT
+    return max(DUCK_LEVEL_MIN, min(DUCK_LEVEL_MAX, val))
+
+
 def load_config(path=None):
     p = path or CONFIG_PATH
     cfg = dict(DEFAULTS)
+    has_duck = False
     try:
         with open(p, encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("a gyökérelem nem objektum")
+        has_duck = "duck_level" in data
         cfg.update(data)
     except FileNotFoundError:
         try:
@@ -183,10 +205,7 @@ def load_config(path=None):
         cfg["port"] = 8124
     cfg["token"] = str(cfg.get("token") or "").strip()
     cfg["duck_mode"] = "duck" if cfg.get("duck_mode") == "duck" else "pause"
-    try:
-        cfg["duck_level"] = max(0, min(100, int(round(float(cfg.get("duck_level", 10))))))
-    except (TypeError, ValueError):
-        cfg["duck_level"] = 10
+    cfg["duck_level"] = normalize_duck_level(cfg.get("duck_level"), migrate=has_duck)
     try:
         cfg["volume"] = max(5, min(100, int(round(float(cfg.get("volume", 80))))))
     except (TypeError, ValueError):
@@ -204,7 +223,7 @@ def save_config(cfg, path=None):
     clean["port"] = max(1024, min(65535, int(clean.get("port", 8124))))
     clean["token"] = str(clean.get("token") or "").strip()
     clean["duck_mode"] = "duck" if clean.get("duck_mode") == "duck" else "pause"
-    clean["duck_level"] = max(0, min(100, int(round(float(clean.get("duck_level", 10))))))
+    clean["duck_level"] = normalize_duck_level(clean.get("duck_level"), migrate=False)
     clean["volume"] = max(5, min(100, int(round(float(clean.get("volume", 80))))))
     clean["allowed_hosts"] = [str(h).lower() for h in (clean.get("allowed_hosts") or [])]
     tv = clean.get("tls_verify", None)
@@ -569,9 +588,11 @@ class Ducker:
     A bemondás közben induló hangot eseményből tudja meg; a figyelő csak a halkítás idejére fut."""
 
     def __init__(self, mode, level):
-        self.mode, self.level = mode, level
+        self.mode = mode
+        # „Szünetel” módban a nem megállítható lejátszó teljesen elhalkul, nem a csúszka szerint.
+        self.level = 0 if mode == "pause" else level
         self.paused = []   # MPRIS lejátszók, amiket mi állítottunk meg
-        self._ducking = pth_stream_volume.Ducking(level)
+        self._ducking = pth_stream_volume.Ducking(self.level)
         self._over = threading.Event()
         self._events = None
 
@@ -874,12 +895,13 @@ class Player:
                     self._worker = None
 
     @staticmethod
-    def _mpv_cmd(eff_vol, source):
+    def _mpv_cmd(eff_vol, source, use_ipc=True):
         cmd = ["mpv", "--no-video", "--no-terminal", "--really-quiet",
                "--audio-client-name=pi5-touch-home-speaker",
+               f"--af={SPEECH_AF}",
                # lejátszási listából semmi ne töltődjön be, youtube-dl / yt-dlp se fusson
                "--load-unsafe-playlists=no", "--ytdl=no"]
-        if IPC_PATH:
+        if use_ipc and IPC_PATH:
             cmd.append(f"--input-ipc-server={IPC_PATH}")
         if source == "-":
             # a csőből előre olvas, így szünet alatt sem akad el a letöltés
@@ -1106,18 +1128,14 @@ class Player:
 
 
 def play_test_sample(cfg=None):
-    """Rövid próbahang lejátszása közvetlenül a kiválasztott kimeneten, lehalkítással."""
+    """Rövid próbahang lejátszása ugyanazon az úton, mint a valódi bemondás, lehalkítással."""
     c = cfg if cfg is not None else load_config()
     wav = make_test_wav()
     vol = max(5, min(100, int(c.get("volume", 80))))
     ducker = Ducker(c["duck_mode"], c["duck_level"])
     ducker.start()
     try:
-        cmd = [
-            "mpv", "--no-video", "--no-terminal", "--really-quiet",
-            "--audio-client-name=pi5-touch-home-speaker",
-            f"--volume={vol}", wav,
-        ]
+        cmd = Player._mpv_cmd(vol, wav, use_ipc=False)
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         if r.returncode != 0:
             err = (r.stderr or "").strip().splitlines()

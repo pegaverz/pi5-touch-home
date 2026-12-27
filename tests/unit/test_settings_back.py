@@ -87,7 +87,7 @@ class SettingsBack(unittest.TestCase):
         self.cfg["tiles"] = [{"id": "a", "name": "Alfa", "type": "webapp", "url": "https://a.example", "enabled": True},
                              {"id": "b", "name": "Béta", "type": "webapp", "url": "https://b.example", "enabled": True}]
         self.scans, self.commands = [], []
-        speaker = {"duck_mode": "pause", "duck_level": 10, "volume": 80, "port": 8124, "token": ""}
+        speaker = {"duck_mode": "pause", "duck_level": 50, "volume": 80, "port": 8124, "token": ""}
         svc = self.mods["services_ui"]
         for target, name, value in (
                 (settings, "save", lambda *_a, **_k: None), (settings, "has_ha_token", lambda: True),
