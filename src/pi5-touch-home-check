@@ -155,6 +155,8 @@ REQ_FILES=(
     "$APP/fullscreen_watch.py"
     "$APP/fullscreen_edge.py"
     "$APP/small_window.py"
+    "$APP/window_motion.py"
+    "$APP/window-size.sh"
     "$APP/splitter.py"
     "$APP/app_switcher.py"
     "$APP/audio.py"

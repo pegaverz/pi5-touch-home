@@ -273,7 +273,7 @@ class OpenTest(LiveCase):
 
     def _open(self, pic="kép", pkg=""):
         if pic:
-            self.live.pics.put("ablak", self.live._pic_key(), pic)
+            self.live.pics.put("ablak", self.live._pic_key(), (pic, None))
         return self.live.open(self.win, pkg, self.shown)
 
     def test_only_a_parked_app_with_a_fresh_picture(self):

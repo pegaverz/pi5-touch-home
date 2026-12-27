@@ -84,6 +84,12 @@ class WatchTest(unittest.TestCase):
         self.show(False, (1280, 664), (1280, 664), (967, 738))
         self.assertEqual(self.keys, ["u", "c"], "saját fejlécű app: ki a régióból, és középre")
 
+    def test_slow_growth_from_a_half_keeps_the_owners_size(self):
+        """Az osztott nézetből lassan növő ablak fél mérete nem lehet a „teljes”: a gazda kis mérete elveszne."""
+        self.show(True, (629, 621), (629, 621), (629, 621), (1281, 621))
+        self.show(False, (1281, 621), (1281, 621), (1281, 621), (907, 452))
+        self.assertEqual(self.keys, [])
+
     def test_keyboard_split_and_half_are_not_the_owner(self):
         self.show(True, (1281, 621))
         self.osk = True

@@ -1892,7 +1892,9 @@ class Launcher(Gtk.Application):
                 self.fullscreen_edge = None
         self.small_windows = None
         if pth_small_window is not None:
-            self.small_windows = pth_small_window.SmallWindows(self._work_area, lambda: self._osk_visible)
+            self.small_windows = pth_small_window.SmallWindows(
+                self._work_area, lambda: self._osk_visible,
+                lambda ident, full: GLib.idle_add(self._window_settled, ident, full, priority=GLib.PRIORITY_HIGH))
         self.android_header = None
         if pth_android_header is not None:
             try:
@@ -3645,6 +3647,11 @@ class Launcher(Gtk.Application):
         geo = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
         size = pth_design.SIZE
         return geo.width, geo.height - pth_ds.dp(size["wb_height"]), pth_ds.dp(size["wm_bar"])
+
+    def _window_settled(self, ident, full):
+        if self.live_home is not None:
+            self.live_home.window_settled(ident, full)
+        return False
 
     def _process_toplevel_snapshot(self, wins, initial=False):
         self._toplevel_monitor_wins = list(wins)

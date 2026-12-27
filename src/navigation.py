@@ -1045,6 +1045,14 @@ class NavigationController:
             and GLib is not None
             and not (pair is None and self._front_is_small(wins))
         )
+        live = getattr(self.app, "live_home", None)
+        if snapshot and pair is None and callable(hide_fn) and live is not None and not os.environ.get("PTH_TEST"):
+            # Bezárás: a kis ablak helyben tűnik el, a méretváltás közepén onnan, ahol tart
+            if live.vanish(hide_fn, on_done, on_stay, lambda: self._run_with_exit_cover(
+                    fg, app_key=app_key, wins=wins, action_name=action_name, capture_before=capture_before,
+                    allow_cached=allow_cached, need_image=need_image, on_covered=on_covered, hide_fn=hide_fn,
+                    on_done=on_done, on_stay=on_stay)) is True:
+                return
         if not use_cover:
             if callable(on_covered):
                 on_covered()
@@ -1199,7 +1207,8 @@ class NavigationController:
             if self._reopening(live):
                 # Újranyitás közben nincs mit eltakarni: a mozgás megáll, és takarás nélkül jön a Kezdőlap
                 on_gone, live_ok = (lambda: None), False
-            live.abort()
+            if live.moving() is not True or not (live_ok and minimize_windows):
+                live.abort()
             if (live_ok and minimize_windows
                     and live.press(lambda: self.go_home(reason=reason, live_ok=False)) is True):
                 return
@@ -1570,7 +1579,8 @@ class NavigationController:
             if self._reopening(live):
                 self.go_home(reason=f"minimize:{source}")
                 return
-            live.abort()
+            if live.moving() is not True:
+                live.abort()
             if live.press(lambda: self.minimize_active(source=source, live_ok=False)) is True:
                 return
         self._cancel_android_splash(reason=f"minimize:{source}", suppress_mode="minimize")

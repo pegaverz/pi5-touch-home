@@ -132,6 +132,9 @@ class TestWmTemplates(unittest.TestCase):
                 return c
         self.fail(f"nincs <context name={name!r}>")
 
+    def _key(self, key):
+        return next(k for k in self._rc().iter("keybind") if k.get("key") == key)
+
     def test_button_bindings(self):
         def acts(c):
             return [a.get("name") for a in c.iter("action")]
@@ -145,9 +148,11 @@ class TestWmTemplates(unittest.TestCase):
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő
         title = self._ctx("Title")
         self.assertIn("Move", acts(title))
-        for ctx in (title, self._ctx("Maximize")):          # a régió ne ragadjon az ablakon
-            pick = next(a for a in ctx.iter("action") if a.find("query[@maximized='both']") is not None)
-            self.assertEqual([pick.find(b + "/action").get("name") for b in ("then", "else")], ["UnSnap", "Maximize"])
+        for ctx in (title, self._ctx("Maximize")):          # a futó felület vált, mozgással
+            self.assertIn("/opt/pi5-touch-home/window-size.sh", [a.get("command") for a in ctx.iter("action")])
+        pick = next(a for a in self._key("W-C-A-t").iter("action") if a.find("query[@maximized='both']") is not None)
+        self.assertEqual([pick.find(b + "/action").get("name") for b in ("then", "else")], ["UnSnap", "Maximize"],
+                         "a régió ne ragadjon az ablakon")
         self.assertIn("nav.py close", ET.tostring(self._ctx("Close"), encoding="unicode"))
         self.assertIn("nav.py minimize", ET.tostring(self._ctx("Iconify"), encoding="unicode"))
 

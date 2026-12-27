@@ -295,6 +295,8 @@ install -m 644 "$SRC/src/close_question.py" "$APP/close_question.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
 install -m 644 "$SRC/src/small_window.py" "$APP/small_window.py"
+install -m 644 "$SRC/src/window_motion.py" "$APP/window_motion.py"
+install -m 755 "$SRC/src/window-size.sh" "$APP/window-size.sh"
 install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
 install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
 install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
@@ -953,6 +955,31 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
         <else><action name="AutoPlace" policy="center" /></else>
       </action>
     </keybind>
+    <!-- Az ablakok mozgásához (window_motion.py): a kisebb és a teljes méret váltása (az UnSnap a régióból is kivesz:
+         enélkül a félképernyős vagy a billentyűzet fölötti méret jönne vissza), és az aktív ablak helye. A láthatatlan
+         réteg a mutató belépéseiből olvassa ki az ablak két sarkát; közben a bal alsó képpontján mindig kilép belőle -->
+    <keybind key="W-C-A-t" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else>
+          <action name="If">
+            <query maximized="both" />
+            <then><action name="UnSnap" /></then>
+            <else><action name="Maximize" /></else>
+          </action>
+        </else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-p" overrideInhibition="yes">
+      <action name="WarpCursor" to="output" x="0" y="-1" />
+      <action name="WarpCursor" to="window" x="0" y="0" />
+      <action name="WarpCursor" to="output" x="0" y="-1" />
+      <action name="WarpCursor" to="window" x="-1" y="-1" />
+      <action name="WarpCursor" to="output" x="0" y="-1" />
+      <action name="WarpCursor" to="window" x="center" y="center" />
+      <action name="HideCursor" />
+    </keybind>
 <!--APP-KEYBINDS-->
 <!--ANDROID-KEYBINDS-->
     <keybind key="W-F4" overrideInhibition="yes">
@@ -994,14 +1021,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <!-- Az UnSnap a régióból is kiveszi: enélkül a félképernyős vagy a billentyűzet fölötti méret jönne vissza -->
-          <else>
-            <action name="If">
-              <query maximized="both" />
-              <then><action name="UnSnap" /></then>
-              <else><action name="Maximize" /></else>
-            </action>
-          </else>
+          <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh" /></else>
         </action>
       </mousebind>
     </context>
@@ -1113,14 +1133,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <!-- Az UnSnap a régióból is kiveszi: enélkül a félképernyős vagy a billentyűzet fölötti méret jönne vissza -->
-          <else>
-            <action name="If">
-              <query maximized="both" />
-              <then><action name="UnSnap" /></then>
-              <else><action name="Maximize" /></else>
-            </action>
-          </else>
+          <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh" /></else>
         </action>
       </mousebind>
     </context>

@@ -22,7 +22,7 @@ EDGE, SHARE = 0.17, 0.66
 NEAR_FULL = 0.9
 CSD_SHADOW = 122        # a saját fejlécű GTK-appok árnyéka; a kompozitor ezzel együtt méri a kis ablakot
 KEY_FREE, KEY_SMALL, KEY_CENTER = "u", "s", "c"
-STEP_S = 0.06           # ilyen sűrűn nézzük, átrajzolta-e már magát az app,
+STEP_S = 0.03           # ilyen sűrűn nézzük, átrajzolta-e már magát az app,
 WAIT_S = 0.8            # és legfeljebb eddig
 
 
@@ -42,23 +42,26 @@ def fix_for(outer, work, first):
     return None
 
 
-def settled_size(ident, old=None):
-    """Az ablak mérete, amikor az app már átrajzolta magát (kétszer ugyanaz, és nem az `old`), vagy ami WAIT_S után van."""
+def settled_size(ident, old=None, wide=0):
+    """Az ablak mérete, amikor az app már átrajzolta magát (kétszer ugyanaz, nem az `old`, és legalább `wide` széles), vagy
+    ami WAIT_S után van."""
     end, last = time.monotonic() + WAIT_S, None
     while True:
         time.sleep(STEP_S)
         size = pth_toplevels.query_toplevel_size(identifier=ident, timeout=0.6)
-        if time.monotonic() >= end or (size and size == last != old):
+        if time.monotonic() >= end or (size and size == last != old and size[0] >= wide):
             return size
         last = size
 
 
 class SmallWindows:
-    def __init__(self, geometry, busy):
-        """`geometry()`: (szélesség, a sáv fölötti magasság, fejléc); `busy()`: a billentyűzet épp méretezi az ablakot."""
-        self.geometry, self.busy = geometry, busy
+    def __init__(self, geometry, busy, on_settled=None):
+        """`geometry()`: (szélesség, a sáv fölötti magasság, fejléc); `busy()`: a billentyűzet épp méretezi az ablakot;
+        `on_settled(azonosító, teljes méretű-e)`: háttérszálból, amikor az ablak az új méretén megállapodott."""
+        self.geometry, self.busy, self.on_settled = geometry, busy, on_settled or (lambda *_a: None)
         self._max = {}          # azonosító -> teljes méretű-e
         self._full = {}         # azonosító -> a teljes méretű ablak mért mérete
+        self._small = {}        # azonosító -> a kis ablak legutóbbi mért mérete
         self._seen = set()      # a nyitásuk óta voltak már kisebbek
 
     def on_windows(self, wins):
@@ -67,8 +70,9 @@ class SmallWindows:
                and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
                and not pth_toplevels.is_android_app_id(w.get("app_id"))}
         before, self._max = self._max, {i: bool(w.get("maximized")) for i, w in now.items()}
-        for ident in [i for i in self._full if i not in now]:
-            del self._full[ident]
+        for sizes in (self._full, self._small):
+            for ident in [i for i in sizes if i not in now]:
+                del sizes[ident]
         self._seen &= now.keys()
         for ident, full in self._max.items():
             if full and not before.get(ident):
@@ -78,9 +82,11 @@ class SmallWindows:
 
     def _grown(self, ident):
         pth_splitter.forget_half(ident)
-        size = settled_size(ident)
-        if size and self._max.get(ident):
+        wide = NEAR_FULL * self.geometry()[0]       # osztott nézetből jőve a fele még nem az
+        size = settled_size(ident, self._small.get(ident), wide)
+        if size and size[0] >= wide and self._max.get(ident):
             self._full[ident] = size
+        self.on_settled(ident, True)
 
     def _own_header(self, ident):
         """A saját fejlécű app teljes méretben a labwc fejlécének helyét is kitölti."""
@@ -88,22 +94,30 @@ class SmallWindows:
         return ident in self._full and self._full[ident][1] > work_h - bar_h / 2
 
     def _shrunk(self, ident):
+        size = self._fit(ident)
+        if size:
+            self._small[ident] = size
+        self.on_settled(ident, False)
+
+    def _fit(self, ident):
+        """A most kisebbre váltott ablak rendbe tétele; a megállapodott mérete, vagy None."""
         first, old = ident not in self._seen, self._full.get(ident)
         for turn in range(2):       # a visszaállított kis méretnél is lehet nagyobb az app legkisebb mérete
             size = settled_size(ident, old)
             if self.busy() or pth_splitter.is_running() or pth_splitter.is_half(ident):
-                return              # nem a gazda váltott kisebbre
+                return None         # nem a gazda váltott kisebbre
             if turn == 0 and self._own_header(ident) and self._press(ident, KEY_FREE):
                 size = settled_size(ident)
             work_w, work_h, bar_h = self.geometry()
             if not size or self._max.get(ident, True):
-                return
+                return None
             self._seen.add(ident)
             key = fix_for(outer_size(size, bar_h, self._own_header(ident)), (work_w, work_h), first)
             if key is None or not self._press(ident, key) or key == KEY_CENTER:
-                return
+                return size
             pth_event_log.log_event("win", "small", "small_window", w=size[0], h=size[1])
             first, old = True, size
+        return size
 
     @staticmethod
     def _press(ident, key):
