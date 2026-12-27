@@ -330,6 +330,7 @@ pth_app_exit = _optional_import("app_exit")
 pth_live_home = _optional_import("live_home")
 import app_switcher as pth_app_switcher  # noqa: E402
 import apps_page as pth_apps_page  # noqa: E402
+import apps_panel as pth_apps_panel  # noqa: E402
 import audio as pth_audio  # noqa: E402
 import backdrop as pth_backdrop  # noqa: E402
 import backdrop_sky as pth_backdrop_sky  # noqa: E402
@@ -1737,6 +1738,7 @@ class Launcher(Gtk.Application):
                 qs.close()
             if self.home_panel is not None:
                 self.home_panel.close()
+            self.apps_panel.close()
 
         close_qs.connect("activate", _close_qs)
         self.add_action(close_qs)
@@ -1748,7 +1750,7 @@ class Launcher(Gtk.Application):
             param and self.show_toast(param.get_string())))
         self.add_action(toast_act)
         apps_act = Gio.SimpleAction.new("apps", None)
-        apps_act.connect("activate", lambda *_: self.nav.show_page("apps", reason="dbus"))
+        apps_act.connect("activate", lambda *_: self.apps_panel.open())
         self.add_action(apps_act)
         settings_act = Gio.SimpleAction.new("open-settings", GLib.VariantType.new("s"))
         settings_act.connect("activate", lambda _a, param: (
@@ -1784,11 +1786,8 @@ class Launcher(Gtk.Application):
         self.backdrop = pth_backdrop.Backdrop(self, sys.modules[__name__])
         self.stack.add_named(self._build_home(), "home")
         _t_home_ms = (time.perf_counter() - _t_home0) * 1000.0
-        # Az apps_page közvetlenül a root_overlay-ben ül (dummy horgony a stackben),
-        # így húzás közben valódi 60 FPS eltolással csúszik a Kezdőlap fölé.
-        self._apps_anchor = Gtk.Box(hexpand=True, vexpand=True)
-        self.stack.add_named(self._apps_anchor, "apps")
-        self._build_drawer()
+        self.apps_page = pth_apps_page.AppsPage(self, sys.modules[__name__])
+        self.apps_panel = pth_apps_panel.AppsPanel(self, self.apps_page, px)
         self.stack.add_named(self._build_ask(), "ask")
         # Az indításkori settings.json-hiba üzenete: a Rendszer kategória mutatja
         self.load_error_msg = (
@@ -1802,8 +1801,6 @@ class Launcher(Gtk.Application):
         self.settings_frame = pth_settings_frame.SettingsFrame(self, sys.modules[__name__])
         self.stack.add_named(self.settings_frame.widget, "settings")
         self.settings_frame.add_pages(self.stack)
-        self.apps_page.widget.set_visible(False)
-        self.root_overlay.add_overlay(self.apps_page.widget)
         self.apps_swipe = pth_apps_swipe.AppsSwipeController(self)
         self.apps_swipe.attach()
         self.tiles_mgr.add_pages(self.root_overlay)
@@ -2083,6 +2080,8 @@ class Launcher(Gtk.Application):
                 self._demo_ask()
             elif dp.startswith("settings:"):      # pl. settings:kijelzo/felbontas
                 self.open_settings(dp.split(":", 1)[1])
+            elif dp == "apps":
+                GLib.timeout_add(900, lambda: (self.apps_panel.open(), False)[1])
             else:
                 self.show(dp)
         demo_call = os.environ.get("PTH_DEMO_CALL")     # képernyőképhez: "kategória.metódus arg"
@@ -2164,7 +2163,7 @@ class Launcher(Gtk.Application):
         if lp_demo:
             if lp_demo == "apps":
                 GLib.timeout_add(1100, lambda: (
-                    self.apps_page.trigger_long_press_demo(0), False)[1])
+                    self.apps_panel.open(), self.apps_page.trigger_long_press_demo(0), False)[2])
             else:
                 GLib.timeout_add(800, lambda: (
                     self.tiles_mgr._on_home_tile_long_press(0, APPS[0][0] if APPS else "Csempe"), False)[1])
@@ -2200,15 +2199,15 @@ class Launcher(Gtk.Application):
                     if ok_v:
                         print(f"BOUNDS vol_popover x={vr.get_x():.0f} y={vr.get_y():.0f} "
                               f"w={vr.get_width():.0f} h={vr.get_height():.0f}", flush=True)
-                elif getattr(self, "apps_page", None) is not None and self.stack.get_visible_child_name() == "apps":
+                elif self.apps_panel.is_visible():
                     se = self.apps_page.search_entry
-                    ok_s, sr = se.compute_bounds(self.win)
+                    ok_s, sr = se.compute_bounds(self.apps_panel.win)
                     vis_s = int(se.get_visible() and se.get_mapped() and ok_s and sr.get_width() > 0)
                     print(f"BOUNDS apps_search visible={vis_s} x={sr.get_x():.0f} y={sr.get_y():.0f} "
                           f"w={sr.get_width():.0f} h={sr.get_height():.0f}", flush=True)
                     vis_items = [it for it in self.apps_page._items if it["child"].get_visible()][:5]
                     for idx, it in enumerate(vis_items):
-                        ok_i, ir = it["btn"].compute_bounds(self.win)
+                        ok_i, ir = it["btn"].compute_bounds(self.apps_panel.win)
                         if ok_i:
                             print(f"BOUNDS apps_item i={idx} w={ir.get_width():.0f} h={ir.get_height():.0f}", flush=True)
                 return False
@@ -2519,7 +2518,7 @@ class Launcher(Gtk.Application):
         if hasattr(self, "home_page"):
             pth_ds.set_theme_class(self.home_page, ds_theme)
         if getattr(self, "apps_page", None) is not None:
-            self.apps_page.set_theme(ds_theme)
+            self.apps_panel.set_theme(ds_theme)
         if getattr(self, "ask_modal", None) is not None:
             self.ask_modal.set_theme(ds_theme)
         if getattr(self, "vol_popover", None) is not None:
@@ -2589,6 +2588,7 @@ class Launcher(Gtk.Application):
             self.quick_settings.set_animations(on)
         if getattr(self, "home_panel", None) is not None:
             self.home_panel.set_animations(on)
+        self.apps_panel.set_animations(on)
         if getattr(self, "toast", None) is not None:
             self.toast.set_animations(on)
         if getattr(self, "announce", None) is not None:
@@ -2815,8 +2815,8 @@ class Launcher(Gtk.Application):
             return False
         return "pending"
 
-    def launch_android_app(self, pkg, title=None, source="home", btn=None, on_progress=None, on_done=None):
-        """Központi Android-indítás/váltás/visszahozás indítóképpel és szinkron fejléccel."""
+    def launch_android_app(self, pkg, title=None, source="home", btn=None, on_progress=None, on_done=None, origin=None):
+        """Központi Android-indítás/váltás/visszahozás indítóképpel és szinkron fejléccel. `origin`: lásd `LiveHome.open`."""
         pkg = str(pkg or "").strip()
         if not pkg or not pth_android.valid_package(pkg):
             if callable(on_done):
@@ -2894,8 +2894,9 @@ class Launcher(Gtk.Application):
         sgen = None
         app_key = pth_navigation.make_app_key("android", pkg)
         live = getattr(self, "live_home", None)
-        grown = bool(splash is not None and live is not None and mode == "resume" and source == "home" and btn is not None
-                     and live.open(existing, pkg, lambda: _start_work(), on_slow=lambda: splash.unbare(sgen)))
+        grown = bool(splash is not None and live is not None and mode == "resume"
+                     and (origin is not None or source == "home" and btn is not None)
+                     and live.open(existing, pkg, lambda: _start_work(), on_slow=lambda: splash.unbare(sgen), origin=origin))
         if splash is not None:
             sgen = splash.show_app(
                 pkg, disp_title, mode=mode,
@@ -3099,8 +3100,8 @@ class Launcher(Gtk.Application):
 
     def launch_desktop_app(self, app_info=None, desktop_id="", title="", url="", match="",
                            kind="linux", tile=None, entry=None, source="home", btn=None,
-                           is_restart=False, restart_entry=None, on_done=None):
-        """Központi Linux / Chromium / webapp / parancs indítás egységes indítóképpel.
+                           is_restart=False, restart_entry=None, on_done=None, origin=None):
+        """Központi Linux / Chromium / webapp / parancs indítás egységes indítóképpel. `origin`: lásd `LiveHome.open`.
 
         Ha az appnak már van ablaka (és nem újraindítás), azonnal előtérbe hozza indítókép nélkül.
         """
@@ -3147,8 +3148,8 @@ class Launcher(Gtk.Application):
                         self.nav.wait_left()
                     pth_toplevels.activate_window(existing)
                 live = getattr(self, "live_home", None)
-                grown = bool(live is not None and source == "home" and btn is not None
-                             and live.open(existing, "", lambda: threading.Thread(target=_raise, daemon=True).start()))
+                grown = bool(live is not None and (origin is not None or source == "home" and btn is not None)
+                             and live.open(existing, "", lambda: threading.Thread(target=_raise, daemon=True).start(), origin=origin))
                 if not grown and not os.environ.get("PTH_TEST"):
                     pth_toplevels.activate_window(existing)
                 if hasattr(self, "nav") and self.nav is not None:
@@ -3448,10 +3449,11 @@ class Launcher(Gtk.Application):
         try:
             pth_waybar_nav.write_launcher_state(cur, switcher_open=sw_open, qs_open=qs_open, notify=notify,
                                                 asking=bool(getattr(getattr(self, "nav", None), "question_open", False)),
-                                                menu=self._home_menu_open(), panel_open=self.home_panel_open())
+                                                menu=self._home_menu_open(),
+                                                panel_open=self.home_panel_open() or self.apps_panel.is_visible())
         except OSError:
             pass
-        self.bar.tell(open={"switcher": sw_open, "status": qs_open, "ha": self.home_panel_open(), "apps": cur == "apps"})
+        self.bar.tell(open={"switcher": sw_open, "status": qs_open, "ha": self.home_panel_open(), "apps": self.apps_panel.is_visible()})
         if getattr(self, "android_header", None) is not None:
             self.android_header.refresh()
 
@@ -3532,6 +3534,7 @@ class Launcher(Gtk.Application):
             self.quick_settings.close()
         if self.home_panel_open():
             self.home_panel.close(immediate=True)      # az Appváltó képe már az appról készüljön
+        self.apps_panel.close()
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "app_switcher", None) is not None:
@@ -3559,22 +3562,31 @@ class Launcher(Gtk.Application):
             if self.home_panel is not None:
                 self.home_panel.toggle("bar")
         elif name == "apps":
-            self._toggle_apps()
+            self.toggle_apps()
         elif self.home_panel_open():
             self.home_panel.tap_beside("bar")
+        elif self.apps_panel.is_visible():
+            self.apps_panel.close()
         elif getattr(self, "quick_settings", None) is not None and self.quick_settings.is_visible():
             self.quick_settings.close()
 
-    def _toggle_apps(self):
-        """Az Összes app gombja: app fölött is megnyitja a lapot, a nyitott lapról a Kezdőlapra visz."""
-        if self.nav.is_first_run():
-            return
-        if self.stack.get_visible_child_name() == "apps" and not self.app_in_front():
-            over = (getattr(self, n, None) for n in ("app_switcher", "quick_settings", "home_panel"))
-            if not any(o is not None and o.is_visible() for o in over):
-                self.nav.go_home(reason="bar")
-                return
-        self.nav.show_page("apps", reason="bar")
+    def toggle_apps(self):
+        """Az Összes app gombja a sávon és az appsorban: a panel nyílik vagy csukódik, az app a helyén marad."""
+        self.apps_panel.toggle()
+
+    def panels_blocked(self):
+        """Nem nyílhat most panel (Otthon ablak, Összes app): nem látszik a sáv, vagy valami minden mást letilt."""
+        fr, sf = getattr(self, "photo_frame", None), getattr(self, "settings_frame", None)
+        wins = getattr(self, "_toplevel_monitor_wins", None) or ()
+        return bool(self.asked() or self.nav.is_first_run() or (fr is not None and fr.is_open())
+                    or pth_waybar_nav.frame_swallows_touch()
+                    or (sf is not None and sf.clean_lock_on())
+                    or any(w.get("fullscreen") and not w.get("minimized") for w in wins))
+
+    def asked(self):
+        """Mindent eltakaró kérdés van kint (ask_layer.py): a sáv helyére koppintás is neki szól."""
+        droid = getattr(self, "_android_ask", None)
+        return getattr(self, "ask_layer", None) is not None or getattr(droid, "win", None) is not None
 
     def _on_bar_layout(self):
         if self.home_panel is not None:
@@ -3607,11 +3619,23 @@ class Launcher(Gtk.Application):
         return panel is not None and panel.is_visible()
 
     def close_for_home_panel(self):
-        """Az Otthon ablak nyitása előtt minden más felugró felület eltűnik."""
-        for name in ("app_switcher", "quick_settings"):
+        """Az Otthon ablak nyitása előtt minden más felugró felület eltűnik; a másik panel átúszva."""
+        if getattr(self, "app_switcher", None) is not None and self.app_switcher.is_visible():
+            self.app_switcher.close(immediate=True)
+        if getattr(self, "quick_settings", None) is not None and self.quick_settings.is_visible():
+            self.quick_settings.close()
+        self.apps_panel.close()
+        self._close_small_popups()
+
+    def close_for_apps(self):
+        """Ugyanez az Összes app nyitása előtt."""
+        for name in ("app_switcher", "quick_settings", "home_panel"):
             obj = getattr(self, name, None)
             if obj is not None and obj.is_visible():
-                obj.close(immediate=True)
+                obj.close()
+        self._close_small_popups()
+
+    def _close_small_popups(self):
         if self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
@@ -3631,7 +3655,8 @@ class Launcher(Gtk.Application):
         azonnal indul, a parancsa kb. 80 ms-mal később ér ide, és már nem csinál semmit."""
         qs = getattr(self, "quick_settings", None)
         qs_open = qs is not None and qs.is_visible()
-        if not qs_open and not app_front and self.home_panel is None:
+        apps_open = self.apps_panel.is_visible()
+        if not qs_open and not apps_open and not app_front and self.home_panel is None:
             return
         h = self._current_monitor_size()[1]
         k = h / 720.0
@@ -3648,6 +3673,8 @@ class Launcher(Gtk.Application):
                 self.home_panel.tap_beside("tap")
         elif qs_open and btn is None:
             qs.close()
+        elif apps_open and btn is None:
+            self.apps_panel.close()
         elif app_front and not qs_open and btn == "home":
             self.nav.go_home(reason="bar_tap")
 
@@ -3661,6 +3688,7 @@ class Launcher(Gtk.Application):
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
             self.tiles_mgr.ctx_menu.hide()
         if getattr(self, "quick_settings", None) is not None:
+            self.apps_panel.close()
             self.quick_settings.toggle()
         elif getattr(self, "vol_popover", None) is not None:
             self.vol_popover.toggle()
@@ -3857,19 +3885,12 @@ class Launcher(Gtk.Application):
         self.clear_press_state(self._shown_page())
         if name == "home":
             self.nav_stack.clear()
-        if cur == "apps" and getattr(self, "apps_page", None) is not None:
-            self.apps_page.on_leave()
-        if getattr(self, "apps_swipe", None) is not None:
-            self.apps_swipe._stop_anim()
-            self.apps_swipe._set_offset(None)
         prev_type = self.stack.get_transition_type()
         prev_dur = self.stack.get_transition_duration()
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.stack.set_transition_duration(0)
         if self.win:
             self.win.set_focus(None)
-        if getattr(self, "apps_page", None) is not None:
-            self.apps_page.widget.set_visible(name == "apps")
         self.stack.set_visible_child_name(name)
         self.stack.set_transition_type(prev_type)
         self.stack.set_transition_duration(prev_dur)
@@ -3880,60 +3901,14 @@ class Launcher(Gtk.Application):
     def _set_osk_visible_helper(self, on, panel=False):
         set_osk_visible(bool(on), panel=panel)
 
-    def _show_apps_from_swipe(self):
-        """Ujjkövető húzással befejezett Kezdőlap → Összes app átmenet (azonos állapot, mint gombos nyitáskor)."""
-        if getattr(self, "nav", None) is not None:
-            self.nav.state.open_page("apps", push=True, reason="swipe", preserve_scroll=False, scroll_y=0)
-        if not self.nav_stack or self.nav_stack[-1] != "home":
-            self.nav_stack.append("home")
-        if self.win:
-            self.win.set_focus(None)
-        if getattr(self, "apps_page", None) is not None:
-            pth_ds.disarm_entry(self.apps_page.search_entry)
-            self.apps_page.widget.set_visible(True)
-        prev_t = self.stack.get_transition_type()
-        prev_d = self.stack.get_transition_duration()
-        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        self.stack.set_transition_duration(0)
-        self.stack.set_visible_child_name("apps")
-        self.stack.set_transition_type(prev_t)
-        self.stack.set_transition_duration(prev_d)
-        self.sync_nav_state()
-        if getattr(self, "nav", None) is not None:
-            self.nav.persist_state()
-        self.schedule_press_reset()
-
-    def _show_home_from_swipe(self):
-        """Ujjkövető húzással befejezett Összes app → Kezdőlap átmenet."""
-        set_osk_visible(False)
-        if getattr(self, "nav", None) is not None:
-            self.nav.state.open_page("home", push=False, reason="swipe", preserve_scroll=False)
-        self.nav_stack.clear()
-        if self.win:
-            self.win.set_focus(None)
-        if getattr(self, "apps_page", None) is not None:
-            self.apps_page.widget.set_visible(False)
-        prev_t = self.stack.get_transition_type()
-        prev_d = self.stack.get_transition_duration()
-        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        self.stack.set_transition_duration(0)
-        self.stack.set_visible_child_name("home")
-        self.stack.set_transition_type(prev_t)
-        self.stack.set_transition_duration(prev_d)
-        self.sync_nav_state()
-        if getattr(self, "nav", None) is not None:
-            self.nav.persist_state()
-        self.schedule_press_reset()
-        self._schedule_layout_check("swipe_home", 120)
-        self._maybe_refresh_weather()
-
-    def _show_raw(self, name, push=True, preserve_scroll=False, scroll_y=None):
+    def _show_raw(self, name, push=True):
         if getattr(self, "app_switcher", None) and self.app_switcher.is_visible():
             self.app_switcher.close(notify_nav=False, immediate=True)
         if getattr(self, "quick_settings", None) and self.quick_settings.is_visible():
             self.quick_settings.close(immediate=True)
         if self.home_panel_open():
             self.home_panel.close()
+        self.apps_panel.close()
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
             self.vol_popover.close(immediate=True)
         if getattr(self, "tiles_mgr", None) and self.tiles_mgr.ctx_menu.visible:
@@ -3952,14 +3927,12 @@ class Launcher(Gtk.Application):
         elif push and cur and cur != name and cur not in ("clean", "ask", "first_run"):
             if not self.nav_stack or self.nav_stack[-1] != cur:
                 self.nav_stack.append(cur)
-        if cur in ("home", "settings", "apps", "first_run") and name != cur:
+        if cur in ("home", "settings", "first_run") and name != cur:
             set_osk_visible(False)
-        # Irányhelyes, gyors oldalváltó animáció (Kezdőlap ↔ Összes app, Beállítások)
+        # Irányhelyes, gyors oldalváltó animáció (Kezdőlap ↔ Beállítások)
         anim_on = bool((SETTINGS.get("display") or {}).get("animations", True))
         if anim_on:
             t_map = {
-                "over_up": Gtk.StackTransitionType.OVER_UP,
-                "under_down": Gtk.StackTransitionType.UNDER_DOWN,
                 "over_left": Gtk.StackTransitionType.OVER_LEFT,
                 "under_right": Gtk.StackTransitionType.UNDER_RIGHT,
                 "crossfade": Gtk.StackTransitionType.CROSSFADE,
@@ -3971,16 +3944,9 @@ class Launcher(Gtk.Application):
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
             self.stack.set_transition_duration(0)
         # Kritikus: fókusz törlése a stack-váltás ELŐTT is, különben a GTK4 azonnal
-        # az új lap első beviteli mezőjére dobhatja a fókuszt (pl. Összes app kereső -> OSK)!
+        # az új lap első beviteli mezőjére dobhatja a fókuszt (és feljönne a billentyűzet)!
         if self.win:
             self.win.set_focus(None)
-        if name == "apps" and getattr(self, "apps_page", None) is not None:
-            pth_ds.disarm_entry(self.apps_page.search_entry)
-        if getattr(self, "apps_swipe", None) is not None:
-            self.apps_swipe._stop_anim()
-            self.apps_swipe._set_offset(None)
-        if getattr(self, "apps_page", None) is not None:
-            self.apps_page.widget.set_visible(name == "apps")
         self.stack.set_visible_child_name(name)
         self.sync_nav_state()
         if self.win:
@@ -3992,8 +3958,6 @@ class Launcher(Gtk.Application):
             self._poll_late()
         elif name == "settings":
             self.settings_frame.on_show()
-        elif name == "apps":
-            self.apps_page.on_show(preserve_scroll=preserve_scroll, scroll_y=scroll_y)
 
     # ---------- érintés: csak rövid lenyomás-visszajelzés, tartós kijelölés nincs ----------
     # Érintőképernyőn a GTK a megérintett gombon bent hagyhatja a :active / :hover állapotot
@@ -4049,9 +4013,6 @@ class Launcher(Gtk.Application):
         return False
 
     def _shown_page(self):
-        """A látható oldal tartalma: az Összes app nem a stackben, hanem fölötte ül (apps_swipe.py)."""
-        if self.stack.get_visible_child_name() == "apps" and self.apps_page is not None:
-            return self.apps_page.widget
         return self.stack.get_visible_child()
 
     def clear_press_state(self, root):
@@ -4186,11 +4147,9 @@ class Launcher(Gtk.Application):
 
             steps += [(0, lambda p=p: self.open_settings(p.split(":", 1)[1])
                        if p.startswith("settings:") else self.show(p)), (900, mark),
-                      (0, lambda p=p: (
-                          self.settings_frame.select("kijelzo", animate=False),
-                          self.show("settings"),
-                      ) if p == "apps" else self.show("apps")),
-                      (400, lambda: self.go_back("home")),
+                      (0, lambda: self.show("home")),
+                      (400, lambda p=p: self.open_settings(p.split(":", 1)[1])
+                       if p.startswith("settings:") else self.show(p)),
                       (700, lambda report=report: report("oldalvaltas")),
                       (0, mark), (0, scroll), (300, lambda report=report: report("gorgetes")),
                       (0, mark), (0, lambda: self.schedule_press_reset()),
@@ -4239,8 +4198,7 @@ class Launcher(Gtk.Application):
         tok = str(target or "").strip().lower()
         if not tok:
             return None
-        cur = self.stack.get_visible_child_name()
-        if cur == "apps" and getattr(self, "apps_page", None) is not None:
+        if self.apps_panel.is_visible():
             vis = [it for it in self.apps_page._items if it["child"].get_visible()]
             if tok.isdigit() and int(tok) < len(vis):
                 return vis[int(tok)]["btn"]
@@ -6171,12 +6129,6 @@ class Launcher(Gtk.Application):
                         and sysc.nav.current() == "nevjegy"):
                     sysc.about_refresh(slow=False)
         run_async(cmd, done, 15)
-
-    # ---------- összes app ----------
-    def _build_drawer(self):
-        self.apps_page = pth_apps_page.AppsPage(self, sys.modules[__name__])
-        self.drawer_status = self.apps_page.status_lbl
-        return self.apps_page.widget
 
     # ---------- egyéb ----------
     def update_summary_text(self):

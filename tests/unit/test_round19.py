@@ -307,7 +307,7 @@ class TestPageOverApp(unittest.TestCase):
 
     def test_app_is_minimized(self):
         self.assertEqual(self._open(lambda c: c.open_settings("halozat/wifi"), [YT]), 1)
-        self.assertEqual(self._open(lambda c: c.show_page("apps"), [YT]), 1)
+        self.assertEqual(self._open(lambda c: c.show_page("settings"), [YT]), 1)
 
     def test_nothing_to_minimize(self):
         self.assertEqual(self._open(lambda c: c.open_settings("hang"), [dict(YT, minimized=True)]), 0)

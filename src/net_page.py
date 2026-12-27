@@ -71,7 +71,7 @@ class Glide:
     def __init__(self, widget):
         self.widget, self.tid = widget, 0
 
-    def run(self, ms, put, end=None):
+    def run(self, ms, put, end=None, curve=None):
         self.stop()
         if ms <= 0 or not self.widget.get_mapped():
             put(1.0)
@@ -84,7 +84,7 @@ class Glide:
             now = clock.get_frame_time()
             start or start.append(now)
             t = (now - start[0]) / 1000 / ms
-            put(ease(t))
+            put((curve or ease)(min(1.0, t)))
             if t < 1:
                 return True
             self.tid = 0
@@ -551,14 +551,15 @@ class PasswordPage:
 
 
 class PanelForm:
-    """A panel alakja: a jelszó lap alatt összemegy, és a billentyűzet fölé csúszik, utána vissza. A többi lapnál a panel
-    mérete mindig a legnagyobb lapé."""
+    """Egy panel alakja: gépeléskor összemegy, és a billentyűzet fölé csúszik, utána vissza. Rendes mérete a legnagyobb lapé,
+    vagy ha lapok nélküli (`stack`: None), a `rest` magasság."""
 
     def __init__(self, panel, area, stack, animated):
         self.panel, self.area, self.stack, self.animated = panel, area, stack, animated
         self.glide = Glide(panel)
         self.child, self.lift = None, 0
-        self.height = 0             # a most kért magasság; 0: a lapoké
+        self.height = 0             # a most kért magasság; 0: a rendes
+        self.rest = 0               # lapok nélkül a rendes magasság
 
     def keyboard_lift(self):
         """Ennyivel kell feljebb állnia, hogy a billentyűzet ne takarja; a panel alatti margó ebből már megvan."""
@@ -566,20 +567,22 @@ class PanelForm:
         return max(0, kb + pth_ds.dp(KB_GAP) - pth_ds.dp(16))
 
     def go(self, child, lift, end=None):
-        """`child`: a lap, amelynek a magasságát felveszi; None: a rendes méret. `end()`: a mozgás végén."""
+        """`child`: a lap, amelynek a magasságát felveszi, vagy maga a magasság; None: a rendes méret. `end()`: a mozgás végén."""
         if (child, lift) == (self.child, self.lift):
             return
         width = self.area.get_width()
         if self.height == 0:
             self.height = self.area.get_height()
         self.child, self.lift = child, lift
-        pages, ch = [], self.stack.get_first_child()
+        pages, ch = [], self.stack.get_first_child() if self.stack else None
         while ch is not None:
             pages.append(ch)
             ch = ch.get_next_sibling()
         h0, l0 = self.height, self.panel.get_margin_bottom()
-        h1 = child.measure(Gtk.Orientation.VERTICAL, width)[1] if child else max(p.measure(Gtk.Orientation.VERTICAL, width)[1] for p in pages)
-        self.stack.set_vhomogeneous(False)
+        h1 = child if isinstance(child, int) else child.measure(Gtk.Orientation.VERTICAL, width)[1] if child else max(
+            (p.measure(Gtk.Orientation.VERTICAL, width)[1] for p in pages), default=self.rest)
+        if self.stack:
+            self.stack.set_vhomogeneous(False)
 
         def put(t):
             self.height = round(h0 + (h1 - h0) * t)
@@ -591,6 +594,7 @@ class PanelForm:
         """A rendes alak, azonnal."""
         self.glide.stop()
         self.child, self.lift, self.height = None, 0, 0
-        self.area.set_size_request(-1, -1)
+        self.area.set_size_request(-1, self.rest or -1)
         self.panel.set_margin_bottom(0)
-        self.stack.set_vhomogeneous(True)
+        if self.stack:
+            self.stack.set_vhomogeneous(True)

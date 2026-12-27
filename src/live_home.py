@@ -180,6 +180,15 @@ def open_frame(t, w, h, tile, rest=None):
                  min(1.0, t / 0.3))
 
 
+def start_rect(tile, icon, panel):
+    """Panelről nyitott app: a csempéje, ha látszik, különben az ikonja a panelen. Mind (x, y, szélesség, magasság)."""
+    if tile is None:
+        return icon
+    apart = (tile[0] >= panel[0] + panel[2] or tile[0] + tile[2] <= panel[0]
+             or tile[1] >= panel[1] + panel[3] or tile[1] + tile[3] <= panel[1])
+    return tile if apart else icon
+
+
 def back_frame(start, t, w, h, rest=None):
     """Mégse: vissza a helyére."""
     rest = rest or full_frame(w, h)
@@ -207,8 +216,8 @@ def tile_index(tiles, app_id="", pkg="", matches=None):
 
 def refusal(st):
     """Miért nincs élő kép: rövid ok, vagy None. `st`: a launcher pillanatnyi állapota."""
-    for key in ("no_layer", "no_anim", "cpu", "first_run", "switcher", "quick_settings", "home_panel", "photo_frame", "clean",
-                "loading", "leaving"):
+    for key in ("no_layer", "no_anim", "cpu", "first_run", "switcher", "quick_settings", "home_panel", "apps_panel",
+                "photo_frame", "clean", "loading", "leaving"):
         if st.get(key):
             return key
     return None if st.get("app") else "home"
@@ -500,6 +509,7 @@ class LiveHome:
         self._press, self._fallback, self._shown_cb, self._ticks = False, None, None, 0
         self._app_info, self._ident, self._alone = ("", ""), "", False
         self._ready_at = self._on_slow = None
+        self._held = None       # panelről nyitva: az ablak előhozása a mozgás végéig vár
         self._pic = None        # a futó újranyitás képe: megszakításkor visszakerül a többi közé
         self._alpha = 1.0
         self._small, self._card, self._enters, self._then = False, None, None, None
@@ -611,6 +621,7 @@ class LiveHome:
             "switcher": _on("app_switcher", lambda o: o.is_visible()),
             "quick_settings": _on("quick_settings", lambda o: o.is_visible()),
             "home_panel": _on("home_panel", lambda o: o.is_visible()),
+            "apps_panel": _on("apps_panel", lambda o: o.is_visible()),
             "photo_frame": _on("photo_frame", lambda o: o.is_open()) or pth_waybar_nav.frame_swallows_touch(),
             "clean": pth_edge_glow.clean_locked(),
             "loading": not opening and _on("android_splash", lambda o: o.is_active()),
@@ -1175,9 +1186,12 @@ class LiveHome:
         mw, mh = self.app._current_monitor_size()
         return mw, mh, str(self.app.current_ds_theme())
 
-    def open(self, win, pkg, on_shown, on_slow=None):
+    def open(self, win, pkg, on_shown, on_slow=None, origin=None):
         """A lerakott `win` ablak képe a csempéjéből nő ki. Hamis, ha nincs hozzá friss kép: marad a mostani út.
-        `on_shown`: az ablakot csak ekkor szabad előhozni, addig a réteg még nem takar; `on_slow`: az ablak késik."""
+        `on_shown`: az ablakot csak ekkor szabad előhozni, addig a réteg még nem takar; `on_slow`: az ablak késik.
+        `origin`: egy panelről nyitják, (az app ikonja a panelen, a panel helye). Ilyenkor a háttér az, ami valóban ott van
+        (a csukódó panel, alatta a másik app), a Kezdőlap képe nem villan be, és az ablak a mozgás végén jön elő; ha a csempe
+        nem látszik, a panel ikonja a kiindulás."""
         self.abort()
         if not win or not win.get("minimized") or self._refusal(opening=True) is not None:
             return False
@@ -1188,8 +1202,12 @@ class LiveHome:
         self._full = False
         self._measure()
         self._app_info, self._ident = (str(win.get("app_id") or ""), pkg), ident
-        self._target, self._home = self._tile_rect(), self._home_texture(*self._size)
-        if self._target is None or self._home is None:
+        if origin is None:
+            self._target, self._home = self._tile_rect(), self._home_texture(*self._size)
+        else:
+            front = pth_toplevels.front_window(self.app.nav._current_windows())[0]
+            self._target = start_rect(self._tile_rect() if front is None else None, *origin)
+        if self._target is None or origin is None and self._home is None:
             self._reset()
             return False
         self._gen += 1
@@ -1199,7 +1217,10 @@ class LiveHome:
         self._t0 = None
         self._frame = open_frame(0.0, *self._size, self._target, self._rest())
         self._open_layer()
-        self._after_shown(on_shown)
+        if origin is None:
+            self._after_shown(on_shown)
+        else:
+            self._held = on_shown
         gen = self._gen
 
         def _slow():
@@ -1218,7 +1239,7 @@ class LiveHome:
 
     def stop_opening(self):
         """A mozgás megáll, de az app nyitása megy tovább (az előhozása még az első képkockára várhat)."""
-        fn = self._shown_cb
+        fn = self._shown_cb or self._held
         self.abort()
         if fn is not None:
             fn()
@@ -1361,7 +1382,7 @@ class LiveHome:
         if self.state == "scene":
             self.scenes.pressed(x, y)
             return
-        if self.state != "open" or self._t0 is None or time.monotonic() - self._t0 >= OPEN_S:
+        if self.state != "open" or self._home is None or self._t0 is None or time.monotonic() - self._t0 >= OPEN_S:
             return
         btn = self._home_button(x, y)
         tx, ty, tw, th = self._target
@@ -1396,7 +1417,10 @@ class LiveHome:
         t = time.monotonic() - self._t0
         if self.state == "open":
             self._frame = open_frame(t / OPEN_S, w, h, self._target, self._rest())
-            if self._ready_at is None and self._shown_cb is None and not self._app_info[1]:
+            if t >= OPEN_S and self._held is not None:
+                fn, self._held = self._held, None
+                fn()
+            if self._ready_at is None and self._shown_cb is None and self._held is None and not self._app_info[1]:
                 self._window_ready()
             if t >= OPEN_S and self._ready_at is not None and time.monotonic() >= self._ready_at:
                 self._pic = None

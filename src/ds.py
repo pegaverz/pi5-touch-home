@@ -724,15 +724,18 @@ def arm_entry(ent, on_osk=None):
         on_osk(True)
 
 
-def tap_only_entry(ent, on_tap_osk=None):
+def tap_only_entry(ent, on_tap_osk=None, before=None):
     """Beviteli mező, amely SOHA nem kap automatikus fókuszt oldalváltáskor (így a
-    képernyő-billentyűzet csak akkor jelenik meg, ha a felhasználó valóban bele koppint)."""
+    képernyő-billentyűzet csak akkor jelenik meg, ha a felhasználó valóban bele koppint).
+    `before(kész)`: ami a billentyűzet előtt történik (a panel félreáll); a végén hívja a `kész()`-t."""
     _set_entry_focusable(ent, False)
 
     click = Gtk.GestureClick()
     click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
-    click.connect("pressed", lambda *_: arm_entry(ent, on_tap_osk))
+    def arm():
+        arm_entry(ent, on_tap_osk)
+    click.connect("pressed", lambda *_: before(arm) if before is not None else arm())
     ent.add_controller(click)
 
     fc = Gtk.EventControllerFocus()
@@ -1256,9 +1259,14 @@ class RadioRow(Row):
 # ------------------------------------------------------------------ aloldalak
 class NavStack:
     """Egy kategória lapjai: gyökér + aloldalak. Előre: az új lap rácsúszik jobbról,
-    vissza: a felső lap jobbra elcsúszik (180 ms, csak áttolás, nincs elmosás)."""
+    vissza: a felső lap jobbra elcsúszik (180 ms, csak áttolás, nincs elmosás).
 
-    def __init__(self, root_name, root_widget):
+    `beside`: a két lap egymás mellett csúszik. A GTK (4.18) az egymás fölé csúszó áttűnésnél minden váltáskor bent hagy
+    kb. 13 kB-ot, ezért a gyorspanel, ahol sűrűn váltanak lapot, így megy."""
+
+    def __init__(self, root_name, root_widget, beside=False):
+        types = Gtk.StackTransitionType
+        self.fore, self.rear = (types.SLIDE_LEFT, types.SLIDE_RIGHT) if beside else (types.OVER_LEFT, types.UNDER_RIGHT)
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=True,
                                vhomogeneous=True, interpolate_size=False)
         self.stack.add_named(root_widget, root_name)
@@ -1273,13 +1281,13 @@ class NavStack:
         if self.path[-1] == name:
             return
         self.path.append(name)
-        self._go(name, Gtk.StackTransitionType.OVER_LEFT, animate)
+        self._go(name, self.fore, animate)
 
     def pop(self, animate=True):
         if len(self.path) <= 1:
             return False
         self.path.pop()
-        self._go(self.path[-1], Gtk.StackTransitionType.UNDER_RIGHT, animate)
+        self._go(self.path[-1], self.rear, animate)
         return True
 
     def reset(self):

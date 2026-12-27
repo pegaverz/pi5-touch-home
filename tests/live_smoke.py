@@ -556,14 +556,7 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
         check(ok_top, f"[kb-home] a Kezdőlap elrendezése nem mozdul meg nyitáskor (egyezés={ratio:.1%})")
     _osk_burst_and_check("kb-03-home-closed", out_dir, False, sh, dock_h, sw)
 
-    # 2. Összes app kereső
-    _launcher_activate("apps")
-    time.sleep(0.5)
-    grim_shot(out_dir, "kb-04-apps-before", zoom_box=(0, 0, sw, int(sh * 0.45)))
-    _osk_burst_and_check("kb-04-apps-open", out_dir, True, sh, dock_h, sw, use_bar_btn=True)
-    _osk_burst_and_check("kb-04-apps-closed", out_dir, False, sh, dock_h, sw)
-
-    # 3. Beállítások szövegmező (Kezdőlap › Home Assistant URL)
+    # 2. Beállítások szövegmező (Kezdőlap › Home Assistant URL)
     _launcher_activate("open-settings", "kezdolap")
     time.sleep(0.5)
     grim_shot(out_dir, "kb-05-settings-before", zoom_box=(int(sw * 0.25), 0, sw, sh - dock_h))
@@ -2381,7 +2374,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
             _launcher_activate("home")
             time.sleep(1.0)
         if _want("billentyuzet"):
-            _launcher_activate("apps")
+            _launcher_activate("home")
             time.sleep(1.0)
             touch.tap(at["kb"], sh - dock_h // 2)
             time.sleep(1.5)

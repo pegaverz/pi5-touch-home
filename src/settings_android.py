@@ -526,7 +526,7 @@ class AndroidCategory:
             self.set_status(msg)
             apps_page = getattr(self.app, "apps_page", None)
             if apps_page is not None:
-                apps_page.dirty = True
+                apps_page.refresh_soon(200)
             if hasattr(self.app, "rebuild_home_tiles"):
                 self.app.rebuild_home_tiles()
         elif pth_android.is_deleting():
@@ -628,5 +628,5 @@ class AndroidCategory:
         self.factory_page.set_busy(False, msg)
         apps_page = getattr(self.app, "apps_page", None)
         if apps_page is not None:
-            apps_page.dirty = True
+            apps_page.refresh_soon(200)
         return False

@@ -42,6 +42,16 @@ def halo(n):
     n % 10 == 0 and app.set_radio('bt', n % 20 == 0)""",
                 ["qs.open(); qs.show_page('wifi')", "qs.ask_password('Pince')", "qs.go_back()", "qs.go_back(); qs.show_page('bt')",
                  "_h = globals().get('_h', 0) + 1; halo(_h)", "qs.close()"]),
+    # nyitva tartott gyorspanelen lapváltás: nyitás és zárás közben nincs
+    "lapvaltas": (200, 0.24, "app.quick_settings.open()", ["app.quick_settings.show_page('sound')", "app.quick_settings.go_back()"]),
+    # az Összes app: nyitás, minden harmadik körben keresés a billentyűzet fölött, szűrés és a hosszú nyomás menüje
+    "appok": (200, 0.24, """def appok(n):
+    p, q = app.apps_panel, app.apps_page
+    q.search_entry.set_text('ab'[n % 2])
+    n % 3 == 0 and p.raise_for(lambda: None)
+    n % 3 == 1 and q.trigger_long_press_demo(0)
+    n % 3 == 2 and q.set_filter('linux')""",
+              ["app.apps_panel.open()", "_a = globals().get('_a', 0) + 1; appok(_a)", "app.apps_panel.close()"]),
     "otthon": (200, 0.28, "", [PANEL + "open()", PANEL + "close()"]),
     "reszletablak": (200, 0.26, PANEL + "open()",
                      [PANEL + "open_detail(next(k for k in %s_data if %stile_rect(k)))" % (PANEL, PANEL), PANEL + "close_detail()"]),

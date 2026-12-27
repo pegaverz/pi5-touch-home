@@ -533,7 +533,7 @@ class HomePanel:
         self._build()
         self._measure()
         self._refresh(self.ha.snapshot)
-        if self._animated() and (not os.environ.get("PTH_TEST") or os.environ.get("PTH_TEST_WARM")) and not self._blocked():
+        if self._animated() and (not os.environ.get("PTH_TEST") or os.environ.get("PTH_TEST_WARM")) and not self.app.panels_blocked():
             tiles = [t for r in self.ha.snapshot["rooms"] for t in r["tiles"]]
             kinds = [next((t for t in tiles if self._data[t]["kind"] == k), None) for k in WARM_KINDS]
             self._warm_jobs = deque([lambda: None, *(lambda e=e: self._warm(e) for e in WARM_AT),
@@ -1047,21 +1047,6 @@ class HomePanel:
     def is_visible(self):
         return self.is_open
 
-    def _blocked(self):
-        """Nem látszik a sáv, vagy valami minden mást letilt."""
-        app = self.app
-        fr, sf = getattr(app, "photo_frame", None), getattr(app, "settings_frame", None)
-        wins = getattr(app, "_toplevel_monitor_wins", None) or ()
-        return (self._asked() or app.nav.is_first_run() or (fr is not None and fr.is_open())
-                or pth_waybar_nav.frame_swallows_touch()
-                or (sf is not None and sf.clean_lock_on())
-                or any(w.get("fullscreen") and not w.get("minimized") for w in wins))
-
-    def _asked(self):
-        """Mindent eltakaró kérdés van kint (ask_layer.py): a sáv helyére koppintás is neki szól."""
-        droid = getattr(self.app, "_android_ask", None)
-        return getattr(self.app, "ask_layer", None) is not None or getattr(droid, "win", None) is not None
-
     def _again(self, source):
         """Egy koppintás két úton is ideérhet: az érintésolvasótól, és a sáv parancsaként vagy a rétegtől."""
         now = time.monotonic()
@@ -1071,7 +1056,7 @@ class HomePanel:
         return False
 
     def toggle(self, source):
-        if self._asked() or self._again(source):
+        if self.app.asked() or self._again(source):
             return
         if self.is_open:
             self.close()
@@ -1079,7 +1064,7 @@ class HomePanel:
             self.open()
 
     def open(self):
-        if self.is_open or self._blocked():
+        if self.is_open or self.app.panels_blocked():
             return
         self.app.close_for_home_panel()
         pth_osk.send_osk_ctl("panel")           # a billentyűzet becsukódik, és nem is jön vissza magától

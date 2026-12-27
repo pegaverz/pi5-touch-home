@@ -8,7 +8,7 @@ felülettel, a Wayland toplevel műveletekkel és az Android/Waydroid kezelővel
 Szabályok (docs/DESIGN.md):
   - App alatt mindig a Kezdőlap legyen (a gazda döntése): ha egy app (Android,
     Linux, böngésző) megnyílt és takar, a launcher alatta a Kezdőlapra vált
-    (bárhonnan indították: Összes app, Beállítások, Appváltó). Ha az indítás nem
+    (bárhonnan indították: Beállítások, Appváltó). Ha az indítás nem
     sikerül, marad a kiinduló oldal a hibaüzenettel.
   - Ház gomb: mindig Kezdőlap (minden app lerakva, overlay bezárva, OSK le).
   - Lerakás (_), Bezárás (X), gyökér-Vissza és külső kilépés/összeomlás:
@@ -46,17 +46,17 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     pth_ds = None
 
 
-ORIGIN_PAGES = ("home", "apps", "settings")
+ORIGIN_PAGES = ("home", "settings")
 TRANSIENT_PAGES = ("clean", "ask", "first_run")
 CLOSE_COVER_WAIT_S = 0.6  # ennyit várunk takarás alatt a bezárt ablak eltűnésére
 HOME_REPEAT_S = 0.6       # ennyin belül a második Kezdőlap-kérés ugyanaz a mozdulat
 
 
 def home_place():
-    return {"kind": "launcher", "page": "home", "path": "", "scroll_y": 0.0}
+    return {"kind": "launcher", "page": "home", "path": ""}
 
 
-def launcher_place(page, path="", scroll_y=0.0):
+def launcher_place(page, path=""):
     p = str(page or "home")
     if p not in ORIGIN_PAGES:
         return home_place()
@@ -64,7 +64,6 @@ def launcher_place(page, path="", scroll_y=0.0):
         "kind": "launcher",
         "page": p,
         "path": str(path or "") if p == "settings" else "",
-        "scroll_y": max(0.0, float(scroll_y or 0.0)) if p == "apps" else 0.0,
     }
 
 
@@ -114,8 +113,6 @@ def place_label(place):
     p = place.get("page") or "home"
     if p == "settings" and place.get("path"):
         return f"settings:{place['path']}"
-    if p == "apps" and place.get("scroll_y"):
-        return f"apps@{int(round(place['scroll_y']))}"
     return str(p)
 
 
@@ -130,7 +127,6 @@ class NavigationState:
     def __init__(self, logger=None):
         self.launcher_page = "home"
         self.settings_path = ""
-        self.apps_scroll_y = 0.0
         self.nav_stack = []
         self.active_app = None
         self.switcher_open = False
@@ -149,7 +145,6 @@ class NavigationState:
             return launcher_place(
                 self.launcher_page,
                 path=self.settings_path if self.launcher_page == "settings" else "",
-                scroll_y=self.apps_scroll_y if self.launcher_page == "apps" else 0.0,
             )
         return home_place()
 
@@ -157,12 +152,6 @@ class NavigationState:
         if self.active_app is not None:
             return copy.deepcopy(self.active_app)
         return self.snapshot_launcher_place()
-
-    def set_apps_scroll(self, scroll_y):
-        try:
-            self.apps_scroll_y = max(0.0, float(scroll_y))
-        except (TypeError, ValueError):
-            self.apps_scroll_y = 0.0
 
     def set_settings_path(self, path):
         self.settings_path = str(path or "").strip("/")
@@ -198,10 +187,9 @@ class NavigationState:
         if self.launcher_page == "first_run":
             self._log("home_blocked", reason=reason, page="first_run")
             return {
-                "dest": {"kind": "launcher", "page": "first_run", "path": "", "scroll_y": 0.0},
+                "dest": {"kind": "launcher", "page": "first_run", "path": ""},
                 "minimize_all": False,
                 "hide_osk": False,
-                "preserve_scroll": False,
                 "blocked": True,
             }
         prev = self.current_place()
@@ -211,7 +199,6 @@ class NavigationState:
         self.pre_switcher_place = None
         self.overlay = None
         self.launcher_page = "home"
-        self.apps_scroll_y = 0.0
         dest = home_place()
         self._log(
             "home",
@@ -225,10 +212,9 @@ class NavigationState:
             "dest": dest,
             "minimize_all": True,
             "hide_osk": True,
-            "preserve_scroll": False,
         }
 
-    def open_page(self, page, path="", push=True, reason="ui", preserve_scroll=False, scroll_y=None):
+    def open_page(self, page, path="", push=True, reason="ui"):
         prev = self.current_place()
         cur_p = self.launcher_page
         self.switcher_open = False
@@ -238,7 +224,6 @@ class NavigationState:
 
         if page == "home":
             self.nav_stack.clear()
-            self.apps_scroll_y = 0.0
         elif push and cur_p and cur_p != page and cur_p not in TRANSIENT_PAGES:
             snap = self.snapshot_launcher_place()
             if not self.nav_stack or self.nav_stack[-1].get("page") != cur_p:
@@ -248,14 +233,9 @@ class NavigationState:
         if self.launcher_page == "settings" and path is not None:
             if path:
                 self.settings_path = str(path).strip("/")
-        elif self.launcher_page == "apps":
-            if scroll_y is not None:
-                self.set_apps_scroll(scroll_y)
-            elif not preserve_scroll:
-                self.apps_scroll_y = 0.0
 
         dest = self.snapshot_launcher_place() if self.launcher_page in ORIGIN_PAGES else {
-            "kind": "launcher", "page": self.launcher_page, "path": "", "scroll_y": 0.0
+            "kind": "launcher", "page": self.launcher_page, "path": ""
         }
         self._log(
             "transition",
@@ -263,14 +243,9 @@ class NavigationState:
                 "from": place_label(prev),
                 "to": place_label(dest),
                 "reason": reason,
-                "preserve_scroll": bool(preserve_scroll),
             },
         )
-        return {
-            "dest": dest,
-            "preserve_scroll": bool(preserve_scroll),
-            "scroll_y": self.apps_scroll_y if self.launcher_page == "apps" else 0.0,
-        }
+        return {"dest": dest}
 
     def commit_home_underneath(self, reason="app_covered"):
         """Némán Kezdőlapra állítja a launcher állapotát a futó app / Appváltó alatt."""
@@ -278,7 +253,6 @@ class NavigationState:
             return False
         prev_page = self.launcher_page
         self.nav_stack.clear()
-        self.apps_scroll_y = 0.0
         self.launcher_page = "home"
         if prev_page != "home":
             self._log(
@@ -293,7 +267,7 @@ class NavigationState:
             return True
         return False
 
-    def launch_app(self, app_key, app_id="", package="", source="ui", scroll_y=None):
+    def launch_app(self, app_key, app_id="", package="", source="ui"):
         """Rögzíti egy app elindítását vagy előtérbe hozását.
 
         A `launcher_page` csak akkor vált Kezdőlapra (`commit_home_underneath`), amikor
@@ -304,9 +278,6 @@ class NavigationState:
         if not app_key:
             return {"dest": home_place(), "app": None}
         prev = self.current_place()
-
-        if scroll_y is not None and self.launcher_page == "apps":
-            self.set_apps_scroll(scroll_y)
 
         if source == "switcher":
             self.switcher_open = False
@@ -336,7 +307,6 @@ class NavigationState:
         self.pre_switcher_place = None
         self.overlay = None
         self.nav_stack.clear()
-        self.apps_scroll_y = 0.0
         self.launcher_page = "home"
         self._log(
             "transition",
@@ -351,8 +321,6 @@ class NavigationState:
             "minimize_all": True,
             "minimize_only": None,
             "activate_app": None,
-            "preserve_scroll": False,
-            "scroll_y": 0.0,
         }
 
     def close_app(self, app_key=None, live_app_keys=(), reason="close"):
@@ -366,7 +334,6 @@ class NavigationState:
         self.pre_switcher_place = None
         self.overlay = None
         self.nav_stack.clear()
-        self.apps_scroll_y = 0.0
         self.launcher_page = "home"
         self._log(
             "transition",
@@ -382,8 +349,6 @@ class NavigationState:
             "close_target": key,
             "minimize_all": True,
             "activate_app": None,
-            "preserve_scroll": False,
-            "scroll_y": 0.0,
         }
 
     def app_back_root(self, app_key=None, live_app_keys=()):
@@ -422,9 +387,7 @@ class NavigationState:
                     break
             self.active_app = None
             self.launcher_page = target.get("page", "home")
-            if self.launcher_page == "apps":
-                self.set_apps_scroll(target.get("scroll_y", self.apps_scroll_y))
-            elif self.launcher_page == "settings":
+            if self.launcher_page == "settings":
                 self.settings_path = target.get("path", "")
             self._log(
                 "transition",
@@ -437,7 +400,6 @@ class NavigationState:
             return {
                 "action": "show_page",
                 "dest": target,
-                "preserve_scroll": self.launcher_page == "apps",
             }
         self._log("back", **{"from": "home", "to": "home", "reason": reason})
         return {"action": "noop_home"}
@@ -446,7 +408,6 @@ class NavigationState:
         return {
             "launcher_page": self.launcher_page,
             "settings_path": self.settings_path,
-            "apps_scroll_y": round(self.apps_scroll_y, 1),
             "active_app": self.active_app,
             "switcher_open": self.switcher_open,
             "pre_switcher_place": self.pre_switcher_place,
@@ -565,18 +526,15 @@ class NavigationController:
             except Exception:  # noqa: S110  # háttérszál indítása legjobb erőfeszítéssel
                 pass
 
-    def _apply_launcher_dest(self, dest, preserve_scroll=False):
+    def _apply_launcher_dest(self, dest):
         page = dest.get("page", "home")
         if page == "settings":
             path = dest.get("path") or ""
-            self.app._show_raw("settings", push=False, preserve_scroll=False)
+            self.app._show_raw("settings", push=False)
             if path and getattr(self.app, "settings_frame", None) is not None:
                 self.app.settings_frame.open(path, animate=False)
-        elif page == "apps":
-            sy = dest.get("scroll_y", self.state.apps_scroll_y)
-            self.app._show_raw("apps", push=False, preserve_scroll=bool(preserve_scroll), scroll_y=sy)
         else:
-            self.app._show_raw(page, push=False, preserve_scroll=False)
+            self.app._show_raw(page, push=False)
         self._focus_launcher_window()
         self.persist_state()
 
@@ -793,7 +751,7 @@ class NavigationController:
         return False
 
     def _close_quick_settings(self):
-        """A sáv gombja előbb a nyitott Gyorsbeállításokat vagy az Otthon ablakot zárja be, és csak utána teszi a dolgát."""
+        """A sáv gombja előbb a nyitott panelt zárja be, és csak utána teszi a dolgát."""
         qs = getattr(self.app, "quick_settings", None)
         if qs is not None and qs.is_visible():
             qs.close(immediate=True)
@@ -802,6 +760,9 @@ class NavigationController:
         if panel is not None and panel.is_visible() is True:
             # App fölött azonnal: a kilépő takarás képén ne legyen rajta; a Kezdőlapon visszahúzódik a gombba
             panel.close(immediate=pth_toplevels.has_visible_app_window(self._current_windows()))
+        apps = getattr(self.app, "apps_panel", None)
+        if apps is not None and apps.is_visible() is True:
+            apps.close(immediate=pth_toplevels.has_visible_app_window(self._current_windows()))
 
     # ---- nyilvános hívási pontok ----
     def _capture_fg_thumb(self, wins=None, sync=False, allow_screen=True):
@@ -1240,7 +1201,7 @@ class NavigationController:
         if not minimize_windows or os.environ.get("PTH_TEST"):
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
-            self.app._show_raw("home", push=False, preserve_scroll=False)
+            self.app._show_raw("home", push=False)
             self._capture_fg_thumb()
             self._focus_launcher_window()
             self.persist_state()
@@ -1250,7 +1211,7 @@ class NavigationController:
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
             self._hide_osk_if_open()
-            self.app._show_raw("home", push=False, preserve_scroll=False)
+            self.app._show_raw("home", push=False)
 
         active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
 
@@ -1349,24 +1310,14 @@ class NavigationController:
             except (OSError, subprocess.SubprocessError) as e:
                 pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_finish_fullscreen_exit", err=str(e))
 
-    def show_page(self, page, path="", push=True, reason="ui", preserve_scroll=False, scroll_y=None):
+    def show_page(self, page, path="", push=True, reason="ui"):
         if page == "home" and push:
-            self.state.open_page("home", push=False, reason=reason, preserve_scroll=False)
-            self.app._show_raw("home", push=False, preserve_scroll=False)
+            self.state.open_page("home", push=False, reason=reason)
+            self.app._show_raw("home", push=False)
             self.persist_state()
             return
-        if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
-            self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
-        res = self.state.open_page(
-            page, path=path, push=push, reason=reason,
-            preserve_scroll=preserve_scroll, scroll_y=scroll_y,
-        )
-        self.app._show_raw(
-            page,
-            push=False,
-            preserve_scroll=res["preserve_scroll"],
-            scroll_y=res["scroll_y"],
-        )
+        self.state.open_page(page, path=path, push=push, reason=reason)
+        self.app._show_raw(page, push=False)
         self._uncover_page(reason)
         self.persist_state()
 
@@ -1399,8 +1350,6 @@ class NavigationController:
         )
 
     def open_settings(self, path, reason="ui"):
-        if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
-            self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
         self.state.open_page("settings", path=path, push=True, reason=reason)
         self.app._show_raw("settings", push=False)
         if path and getattr(self.app, "settings_frame", None) is not None:
@@ -1419,7 +1368,7 @@ class NavigationController:
             self.persist_state()
         return changed
 
-    def note_app_launch(self, app_key, app_id="", package="", source="ui", scroll_y=None):
+    def note_app_launch(self, app_key, app_id="", package="", source="ui"):
         self._cancel_exit_cover()
         # Ha másik app éppen töltődik, nyomjuk el a megjelenését, hogy ne ugorjon az új app elé
         splash = getattr(self.app, "android_splash", None)
@@ -1442,11 +1391,7 @@ class NavigationController:
         k = pth_thumbs.thumb_key(app_id, package)
         if k:
             pth_thumbs.record_mru(k)
-        if scroll_y is None and self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
-            scroll_y = self.app.apps_page.get_scroll_y()
-        self.state.launch_app(
-            app_key, app_id=app_id, package=package, source=source, scroll_y=scroll_y,
-        )
+        self.state.launch_app(app_key, app_id=app_id, package=package, source=source)
         self._pending_launch = (time.monotonic(), app_key)
         self._seen_active_window = False
         self._suppress_win_until = 0.0
@@ -1476,8 +1421,6 @@ class NavigationController:
         sw = getattr(self.app, "app_switcher", None)
         if sw is None:
             return
-        if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
-            self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
         wins = self._current_windows() if not os.environ.get("PTH_TEST") else None
         if is_splash_loading:
             # Töltőképernyőről nem készül kép, az Appváltó azonnal fölé nyílik
@@ -1529,8 +1472,6 @@ class NavigationController:
         if splash is not None and not is_splash_loading and splash.is_active():
             if splash.sm.mode in ("fs_enter", "fs_exit"):
                 splash.cancel()
-        if self.state.launcher_page == "apps" and getattr(self.app, "apps_page", None) is not None:
-            self.state.set_apps_scroll(self.app.apps_page.get_scroll_y())
         if is_splash_loading and hasattr(splash, "loading_entry"):
             meta = splash.loading_entry()
             override = (
@@ -1608,7 +1549,7 @@ class NavigationController:
                 if getattr(self.app, "android_header", None) is not None:
                     self.app.android_header.hide_immediate()
                 self._hide_osk_if_open()
-                self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
+                self._apply_launcher_dest(res["dest"])
 
             if os.environ.get("PTH_TEST"):
                 _covered()
@@ -1713,7 +1654,7 @@ class NavigationController:
                 self.app.android_header.hide_immediate()
             self._hide_osk_if_open()
             if going_launcher:
-                self._apply_launcher_dest(dest, preserve_scroll=res["preserve_scroll"])
+                self._apply_launcher_dest(dest)
 
         if os.environ.get("PTH_TEST"):
             if active_pair is not None:
@@ -1825,7 +1766,7 @@ class NavigationController:
             self.app.android_header.hide_immediate()
         self._hide_osk_if_open()
         if to_home:
-            self._apply_launcher_dest(res["dest"], preserve_scroll=res["preserve_scroll"])
+            self._apply_launcher_dest(res["dest"])
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.refresh()
 
@@ -1895,7 +1836,7 @@ class NavigationController:
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
             self._hide_osk_if_open()
-            self._apply_launcher_dest(res["dest"], preserve_scroll=False)
+            self._apply_launcher_dest(res["dest"])
 
         # Ha az Android már bezárta az ablakot, a Kezdőlap látszik: a kilépő takarás ilyenkor az
         # eltűnt appot villantaná vissza egy pillanatra
@@ -1945,6 +1886,10 @@ class NavigationController:
                 self.app.quick_settings.close()
                 self.state.close_overlay("quick_settings")
             return True
+        if getattr(self.app, "apps_panel", None) and self.app.apps_panel.is_visible():
+            self.app.apps_panel.back()          # előbb a hosszú nyomás menüje, csak utána a panel
+            self.state._log("back", **{"from": "apps_panel", "to": cur, "reason": reason})
+            return True
         if getattr(self.app, "home_panel", None) and self.app.home_panel.is_visible():
             self.app.home_panel.back()          # előbb a részletablak, csak utána az Otthon ablak
             self.state._log("back", **{"from": "home_panel", "to": cur, "reason": reason})
@@ -1984,7 +1929,7 @@ class NavigationController:
             if sf is not None:
                 sf.back()
         elif act == "show_page":
-            self._apply_launcher_dest(res["dest"], preserve_scroll=res.get("preserve_scroll", False))
+            self._apply_launcher_dest(res["dest"])
         elif act == "noop_home":
             if getattr(self.app, "alarm_on", False):
                 self.app._alarm_stop()
@@ -2100,5 +2045,5 @@ class NavigationController:
             )
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
-            self._apply_launcher_dest(res["dest"], preserve_scroll=False)
+            self._apply_launcher_dest(res["dest"])
         self.persist_state()

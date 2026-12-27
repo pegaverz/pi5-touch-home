@@ -144,7 +144,7 @@ def mukodes(a):
         time.sleep(4)
         hand, at = Hand(st), {n: (p + q) // 2 for n, p, q in st.launcher("app.bar.layout().zones")}
         top = lambda: st.launcher("app.app_in_front()")  # noqa: E731
-        state = lambda: st.launcher("[app.app_switcher.is_visible(), app.quick_settings.is_visible(), app.home_panel_open(), app.stack.get_visible_child_name()]")  # noqa: E731
+        state = lambda: st.launcher("[app.app_switcher.is_visible(), app.quick_settings.is_visible(), app.home_panel_open(), 'apps' if app.apps_panel.visible else app.stack.get_visible_child_name()]")  # noqa: E731
 
         def want(what, *goal, timeout=3):
             check(wait_for(lambda: tuple(state()) == goal, timeout), f"{what}: {state()}")
@@ -152,7 +152,8 @@ def mukodes(a):
         empty = sum(st.launcher("app.bar.gaps()")[0]) // 2
         st.launcher("app.bar.send(test={'frames': True})")
         for name, goal in (("status", (False, True, False, "home")), ("ha", (False, False, True, "home")),
-                           ("switcher", (True, False, False, "home"))):
+                           ("switcher", (True, False, False, "home")),
+                           ("apps", (False, False, False, "apps"))):
             hand.tap(at[name])
             want(f"{name} nyit app fölött", *goal)
             time.sleep(0.7)
@@ -160,7 +161,7 @@ def mukodes(a):
             want(f"{name} zár", False, False, False, "home")
             time.sleep(0.7)
         check(top(), "az app közben elöl maradt")
-        for name in ("status", "ha"):
+        for name in ("status", "ha", "apps"):
             hand.tap(at[name])
             time.sleep(0.8)
             hand.tap(empty)
@@ -176,17 +177,16 @@ def mukodes(a):
         hand.tap(at["kb"])
         check(wait_for(lambda: not st.osk_open(), 5), "a billentyűzet becsukódik")
         time.sleep(0.8)
-        hand.tap(at["apps"])
-        want("Összes app az app fölött", False, False, False, "apps")
-        check(wait_for(lambda: not top(), 3), "az app lekerült róla")
-        time.sleep(0.8)
-        hand.tap(at["apps"])
-        want("Összes app újra: Kezdőlap", False, False, False, "home")
-        time.sleep(0.5)
-        hand.tap(at["apps"])
-        time.sleep(0.8)
+        # a három panel közt oda-vissza: mindig csak egy van nyitva, és az app a helyén marad
+        for name, goal in (("ha", (False, False, True, "home")), ("apps", (False, False, False, "apps")), ("ha", (False, False, True, "home")),
+                           ("status", (False, True, False, "home")), ("apps", (False, False, False, "apps"))):
+            hand.tap(at[name])
+            want(f"váltás: {name}", *goal)
+            time.sleep(0.75)
+        check(top(), "az app a panelek alatt elöl maradt")
         hand.tap(at["home"])
-        want("Kezdőlap gomb", False, False, False, "home")
+        want("Kezdőlap gomb a nyitott panelnél", False, False, False, "home")
+        check(wait_for(lambda: not top(), 3), "és az app is lekerül")
         st.sh("wlrctl", "toplevel", "focus", "title:" + st.field("st['win'].get_title()"), check=False)
         if check(wait_for(top, 4), "az app újra elöl"):
             time.sleep(0.8)

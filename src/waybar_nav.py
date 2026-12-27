@@ -67,7 +67,7 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
                          menu=False, panel_open=False):
     """`asking`: egy bezárni kért app kérdezhet (az osk_proxy ilyenkor megnézi, a kérdésre koppintottak-e).
     `menu`: a Kezdőlapon van mit bezárnia a Visszának (menü, panel, szóló időzítő); a szélhúzás fényéhez.
-    `panel_open`: az Otthon ablak van kint."""
+    `panel_open`: az Otthon ablak vagy az Összes app panelje van kint."""
     p = path or state_path()
     d = {
         "page": str(page or "home"),
@@ -98,7 +98,7 @@ def write_launcher_state(page, switcher_open=False, qs_open=False, path=None, no
 
 
 def overlay_open(path=None):
-    """Kint van-e a Gyorsbeállítások, az Otthon ablak vagy az Appváltó (OVERLAY réteg az aktív app fölött)."""
+    """Kint van-e a Gyorsbeállítások, az Otthon ablak, az Összes app vagy az Appváltó (OVERLAY réteg az aktív app fölött)."""
     st = read_launcher_state(path)
     return st["qs_open"] or st["panel_open"] or st["switcher_open"]
 

@@ -6,24 +6,15 @@ import apps_swipe as sw
 
 
 class TestAppsSwipeDecisions(unittest.TestCase):
-    def test_can_start_swipe_pages_and_edges(self):
-        # Kezdőlap középről -> 'up'
-        self.assertEqual(sw.can_start_swipe("home", 640, 360, 1280, 664), "up")
-        # Összes app tetején -> 'down'
-        self.assertEqual(sw.can_start_swipe("apps", 640, 360, 1280, 664, scroll_y_at_start=0.0), "down")
-        # Összes app görgetve -> tiltva (a lista görget)
-        self.assertIsNone(sw.can_start_swipe("apps", 640, 360, 1280, 664, scroll_y_at_start=24.0))
-        # Más oldalak -> tiltva
-        self.assertIsNone(sw.can_start_swipe("settings", 640, 360, 1280, 664))
-        self.assertIsNone(sw.can_start_swipe("first_run", 640, 360, 1280, 664))
-        # Tiltott állapot (Appváltó, szerkesztés, menü, tisztító zár, stb.)
-        self.assertIsNone(sw.can_start_swipe("home", 640, 360, 1280, 664, blocked=True))
-        # Képernyőszéli sávok -> a lisgd bal/felső szélmozdulatai maradnak!
-        self.assertIsNone(sw.can_start_swipe("home", 10, 360, 1280, 664))     # bal szél
-        self.assertIsNone(sw.can_start_swipe("home", 640, 10, 1280, 664))     # felső szél
-        # A launcher alsó széle már az alsó sáv FÖLÖTT van -> indulhat onnan is!
-        self.assertEqual(sw.can_start_swipe("home", 640, 650, 1280, 664), "up")
-        self.assertEqual(sw.can_start_swipe("apps", 640, 650, 1280, 664, scroll_y_at_start=0.0), "down")
+    def test_only_home_and_never_from_the_screen_edges(self):
+        self.assertTrue(sw.can_start_swipe("home", 640, 360, 1280, 664))
+        self.assertTrue(sw.can_start_swipe("home", 640, 650, 1280, 664))      # a lap alja már a sáv fölött van
+        for page in ("settings", "first_run", "ask"):
+            self.assertFalse(sw.can_start_swipe(page, 640, 360, 1280, 664))
+        self.assertFalse(sw.can_start_swipe("home", 640, 360, 1280, 664, blocked=True))
+        self.assertFalse(sw.can_start_swipe("home", 10, 360, 1280, 664))      # a bal és a felső szél a lisgdé
+        self.assertFalse(sw.can_start_swipe("home", 640, 10, 1280, 664))
+        self.assertFalse(sw.can_start_swipe("home", 640, 360, 0, 0))
 
     def test_classify_drag_direction_and_ambiguity(self):
         # Túl kicsi elmozdulás -> pending (koppintás / hosszú nyomás marad)
@@ -70,42 +61,10 @@ class TestAppsSwipeDecisions(unittest.TestCase):
         down_samples = [(0.00, 0.0), (0.20, 5.0), (0.25, 22.0), (0.30, 40.0)]
         self.assertAlmostEqual(sw.compute_release_velocity(down_samples, now=0.30), 350.0, delta=15.0)
 
-    def test_interrupt_settle_completes_target_page(self):
-        self.assertEqual(sw.settle_interrupt_plan("home", True), {"commit": True, "target_page": "home", "switch": True})
-        self.assertEqual(sw.settle_interrupt_plan("apps", True), {"commit": True, "target_page": "apps", "switch": True})
-        self.assertEqual(sw.settle_interrupt_plan("apps", False), {"commit": True, "target_page": "apps", "switch": False})
-        self.assertEqual(sw.settle_interrupt_plan(None, False)["commit"], False)
-
-        # Valódi controller-szimuláció: beúszás alatti koppintás lefelé és felfelé is
-        # befejezi a céloldalt ahelyett, hogy rajta hagyná az Összes appot a Kezdőlapon.
-        committed = []
-        ctrl = sw.AppsSwipeController(launcher=None)
-        ctrl._anim_tick_id = 42
-        ctrl._anim_target_page = "home"
-        ctrl._anim_switch = True
-        ctrl._stop_anim = lambda: setattr(ctrl, "_anim_tick_id", 0)
-        ctrl._finish_commit = lambda tp, switch=False: committed.append((tp, switch))
-        ctrl._set_offset = lambda _y: committed.append(("offset", _y))
-        self.assertTrue(ctrl._complete_pending_anim())
-        self.assertEqual(committed, [("home", True)])
-        self.assertEqual(ctrl._anim_tick_id, 0)
-        self.assertIsNone(ctrl._anim_target_page)
-
-        committed.clear()
-        ctrl._anim_tick_id = 43
-        ctrl._anim_target_page = "apps"
-        ctrl._anim_switch = True
-        self.assertTrue(ctrl._complete_pending_anim())
-        self.assertEqual(committed, [("apps", True)])
-
-    def test_clamp_progress_and_easing(self):
-        self.assertEqual(sw.clamp_progress(50, 600, "up"), 0.0)
-        self.assertAlmostEqual(sw.clamp_progress(-300, 600, "up"), 0.5)
-        self.assertEqual(sw.clamp_progress(-900, 600, "up"), 1.0)
-        self.assertAlmostEqual(sw.clamp_progress(150, 600, "down"), 0.25)
-        self.assertEqual(sw.ease_out_cubic(0.0), 0.0)
-        self.assertEqual(sw.ease_out_cubic(1.0), 1.0)
-        self.assertGreater(sw.ease_out_cubic(0.5), 0.5)
+    def test_settling_is_shorter_when_little_is_left(self):
+        self.assertEqual(sw.settle_ms(600, 600), 200.0)
+        self.assertLess(sw.settle_ms(60, 600), 120.0)
+        self.assertGreaterEqual(sw.settle_ms(0, 600), 80.0)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ exit 0
 EOF
 chmod +x "$FB/nmcli" "$FB/bluetoothctl"
 
-PAGES="settings,settings:halozat/wifi,settings:halozat/bluetooth,settings:android/alkalmazasok,settings:szolgaltatasok,settings:szolgaltatasok/ssh,settings:hely_ido/hely,settings:rendszer,settings:rendszer/orajel,apps"
+PAGES="settings,settings:halozat/wifi,settings:halozat/bluetooth,settings:android/alkalmazasok,settings:szolgaltatasok,settings:szolgaltatasok/ssh,settings:hely_ido/hely,settings:rendszer,settings:rendszer/orajel"
 echo "== 1. szimulált bent maradt állapot ($PAGES)"
 PRE="export PATH=$FB:\$PATH" WAIT=42 bash run-headless.sh 1920x1080 press-sim.png \
     PTH_TEST_PRESS="$PAGES" > press-sim.out 2>&1

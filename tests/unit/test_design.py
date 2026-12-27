@@ -167,12 +167,11 @@ class TestPalette(unittest.TestCase):
         self.assertIn(".ds .ds-home-clock", css)
         self.assertIn(".ds .ds-dock-btn", css)
         self.assertIn(".ds .ds-dock-frame", css)
-        self.assertIn(".ds .ds-dock-frame.is-lg", css)
         self.assertIn(".ds.ds-light .ds-dock-frame.is-all", css)
         self.assertIn(".ds.ds-dark .ds-dock-frame.is-all", css)
         self.assertIn(".ds .ds-dock-frame.is-app-calendar", css)
-        self.assertIn(".ds.ds-light.ds-apps", css)
-        self.assertIn(".ds.ds-dark.ds-apps", css)
+        self.assertIn(".ds.ds-light .ds-apps-panel", css)
+        self.assertIn(".ds.ds-dark .ds-apps-panel", css)
         self.assertIn(".ds entry.ds-apps-search", css)
         self.assertIn(".ds .ds-apps-filter-btn", css)
         self.assertIn(".ds .ds-apps-tile", css)
@@ -514,12 +513,8 @@ class TestMotionAndTransitions(unittest.TestCase):
             self.assertLessEqual(design.MOTION[k], 250)
 
     def test_page_transition_directions(self):
-        self.assertEqual(design.page_transition("home", "apps"), "over_up")
-        self.assertEqual(design.page_transition("apps", "home"), "under_down")
         self.assertEqual(design.page_transition("home", "settings"), "over_left")
-        self.assertEqual(design.page_transition("apps", "settings"), "over_left")
         self.assertEqual(design.page_transition("settings", "home"), "under_right")
-        self.assertEqual(design.page_transition("settings", "apps"), "under_right")
         self.assertEqual(design.page_transition("home", "home"), "crossfade")
         self.assertEqual(design.page_transition("", "home"), "crossfade")
 

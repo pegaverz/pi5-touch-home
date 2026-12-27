@@ -69,8 +69,11 @@ SIZE = {
     "home_pad_x": 36,
     "home_min_h": 590,        # ennél alacsonyabb helyen a Kezdőlap tömör (is-tight)
     "home_card_w": 432,       # jobb oldali időjárás + időzítő üvegkártyák szélessége
-    "dock_dot": 6,            # a futó app pöttye az Összes appban
-    "apps_icon": 60,          # Összes app sűrű rács ikonkerete (≥ 56 dp érinthető)
+    "apps_w": 780,            # Összes app panel
+    "apps_h": 580,
+    "apps_icon": 60,          # az Összes app ikonja
+    "apps_tile": 104,         # egy app legkisebb érintési helye
+    "apps_tile_h": 116,
     "modal_w": 460,           # egységes üveg párbeszédpanel szélessége
     "modal_btn": 48,          # érintőbarát, kompakt dialógusgomb magassága
     "slider_h": 66,           # a felület csúszkája (ds.Slider)
@@ -144,7 +147,7 @@ EASING = {
     "in_out": "cubic-bezier(0.4, 0, 0.2, 1)",    # gombnyomás, szín- és állapotváltás
 }
 MOTION = {
-    "page": 200,          # fő oldalváltás (Kezdőlap ↔ Összes app, Beállítások): irányhelyes csúszás
+    "page": 200,          # fő oldalváltás (Kezdőlap ↔ Beállítások): irányhelyes csúszás
     "category": 160,      # Beállítások kategóriaváltás: áttűnés
     "subpage": 190,       # Beállítások aloldal: előre OVER_LEFT / vissza UNDER_RIGHT
     "modal": 170,         # párbeszédpanel, bekapcsoló menü nyitása
@@ -152,8 +155,8 @@ MOTION = {
     "dim": 880,           # elhalványulás leállítás előtt (4 fényerőlépés alatt)
     "popover": 160,       # kezdőlapi hangerő gyorspanel nyitása
     "popover_out": 140,   # kezdőlapi hangerő gyorspanel zárása
-    "qs": 190,            # Gyorsbeállítások központ nyitása
-    "qs_out": 150,        # Gyorsbeállítások központ zárása
+    "qs": 190,            # a gyorspanel és az Összes app paneljének nyitása
+    "qs_out": 150,        # és zárása
     "timer": 280,         # az időzítő dobjai és a visszaszámlálás közti átmenet
     "switcher": 180,      # Appváltó nyitása
     "switcher_out": 150,  # Appváltó zárása
@@ -176,21 +179,18 @@ MOTION = {
 def page_transition(prev_page, next_page):
     """Fő launcher oldalváltás iránya a navigációhoz illően.
 
-    Visszaad: 'over_up' | 'under_down' | 'over_left' | 'under_right' | 'crossfade'.
+    Visszaad: 'over_left' | 'under_right' | 'crossfade'.
     """
     a = str(prev_page or "")
     b = str(next_page or "")
     if not a or a == b:
         return "crossfade"
-    if a == "home" and b == "apps":
-        return "over_up"
-    if a == "apps" and b == "home":
-        return "under_down"
-    if b == "settings" and a in ("home", "apps"):
+    if b == "settings" and a == "home":
         return "over_left"
-    if a == "settings" and b in ("home", "apps"):
+    if a == "settings" and b == "home":
         return "under_right"
     return "crossfade"
+
 
 THEME_MODES = (("light", "Világos"), ("dark", "Sötét"), ("auto", "Automatikus"))
 DEFAULT_THEME = "auto"
@@ -601,10 +601,7 @@ STATIC = """
 .ds .ds-home-tact label { font-size: 17px; font-weight: 600; }
 .ds .ds-dock-frame { border-radius: 15px; }
 .ds .ds-dock-frame.is-badge { border-radius: 8px; }
-.ds .ds-dock-frame.is-lg { border-radius: 14px; }
-.ds .ds-dock-dot { min-width: 6px; min-height: 6px; border-radius: 999px; background: transparent; }
 .ds .ds-icon-state { border-radius: 15px; background: transparent; }
-.ds .ds-icon-state.is-lg { border-radius: 14px; }
 .ds .ds-icon-state.is-launch { background: rgba(0, 0, 0, 0.44); }
 .ds .ds-icon-state.is-err { background: rgba(168, 58, 47, 0.88); }
 .ds .ds-icon-spin { color: #ffffff; min-width: 22px; min-height: 22px; }
@@ -613,24 +610,25 @@ STATIC = """
   50% { opacity: 0.56; }
   100% { opacity: 1.0; }
 }
-window:not(.no-anim) .ds .ds-dock-btn.launching .ds-dock-frame,
-window:not(.no-anim) .ds .ds-apps-tile.launching .ds-dock-frame {
+window:not(.no-anim) .ds .ds-dock-btn.launching .ds-dock-frame {
     animation: ds-icon-pulse 1.1s ease-in-out infinite; }
-.ds .ds-apps-head { padding: 12px 32px 8px 32px; }
-.ds .ds-apps-grid { padding: 2px 32px 10px 32px; }
-.ds .ds-apps-title { font-size: 28px; font-weight: 700; font-stretch: condensed; }
-.ds entry.ds-apps-search { min-height: 44px; min-width: 280px; padding: 0 16px;
+.ds .ds-apps { padding: 14px 0 16px 0; }
+.ds .ds-apps flowboxchild { padding: 0; }
+.ds .ds-apps-panel { border-radius: 28px; }
+.ds .ds-apps-body { padding: 8px 14px 6px 14px; }
+.ds .ds-apps-body .ds-qs-handle { margin-bottom: 10px; }
+.ds entry.ds-apps-search { min-height: 44px; min-width: 0; padding: 0 16px;
     border-radius: 999px; border: 1px solid transparent; box-shadow: none;
     background-image: none; font-size: 16px; outline: none; }
 .ds entry.ds-apps-search text { font-size: 16px; }
 .ds .ds-apps-filter { border-radius: 10px; padding: 3px; border: 1px solid transparent; }
 .ds .ds-apps-filter-btn { min-height: 38px; padding: 0 14px; border-radius: 8px; }
 .ds .ds-apps-filter-btn label { font-size: 15px; font-weight: 600; }
-.ds .ds-apps-tile { padding: 4px 4px; border-radius: 14px; }
+.ds .ds-apps-tile { padding: 6px 4px 4px 4px; border-radius: 14px; }
 .ds .ds-apps-name { font-size: 14px; font-weight: 600; }
 .ds .ds-apps-name.is-compact { font-size: 13px; }
 .ds .ds-apps-status { font-size: 14px; font-weight: 500; }
-.ds .ds-apps-empty { padding: 28px 36px; border-radius: 18px; }
+.ds .ds-apps-empty { padding: 12px 24px; }
 
 .ds.ds-modal-backdrop { background: transparent; padding: 24px; }
 .ds .ds-modal-panel { min-width: 400px; padding: 22px 24px; border-radius: 18px;
@@ -850,16 +848,15 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds.ds-home .ds-dock-name.is-14 { font-size: 14px; }
 .ds.ds-home .ds-dock-name.is-12, .ds.ds-home .ds-dock-sub.is-12 { font-size: 12px; }
 /* Az egyszínű ikonkeret teteje világosabb; a saját képű ikont a képe úgyis eltakarja */
-.ds.ds-home .ds-dock-btn .ds-dock-frame { background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 62%); }
+.ds.ds-home .ds-dock-btn .ds-dock-frame, .ds .ds-apps-tile .ds-dock-frame { background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 62%); }
 .ds .ds-icon-lip { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40); }
-.ds .ds-dock-btn:active .ds-icon-lip { background: rgba(255, 255, 255, 0.20); }
+.ds .ds-dock-btn:active .ds-icon-lip, .ds .ds-apps-tile:active .ds-icon-lip { background: rgba(255, 255, 255, 0.20); }
 .ds .ds-dock-btn:focus-visible .ds-icon-lip { box-shadow: 0 0 0 3px #ffffff; }
 .ds .ds-dock-btn.is-icon-72 .ds-dock-frame, .ds .ds-dock-btn.is-icon-72 .ds-icon-state,
 .ds .ds-dock-btn.is-icon-72 .ds-icon-lip { border-radius: 22px; }
 .ds .ds-dock-btn.is-icon-64 .ds-dock-frame, .ds .ds-dock-btn.is-icon-64 .ds-icon-state,
 .ds .ds-dock-btn.is-icon-64 .ds-icon-lip { border-radius: 20px; }
-.ds .ds-dock-btn.is-icon-60 .ds-dock-frame, .ds .ds-dock-btn.is-icon-60 .ds-icon-state,
-.ds .ds-dock-btn.is-icon-60 .ds-icon-lip { border-radius: 19px; }
+.ds .is-icon-60 .ds-dock-frame, .ds .is-icon-60 .ds-icon-state, .ds .is-icon-60 .ds-icon-lip { border-radius: 19px; }
 .ds .ds-dock-btn.is-icon-56 .ds-dock-frame, .ds .ds-dock-btn.is-icon-56 .ds-icon-state,
 .ds .ds-dock-btn.is-icon-56 .ds-icon-lip { border-radius: 17px; }
 .ds .ds-dock-btn.is-dimmed .ds-dock-frame { opacity: 0.42; }
@@ -1006,9 +1003,8 @@ COLORS = """
 {T}.ds-home .ds-wg-tray .ds-row-sub {{ color: {dim}; }}
 {T}.ds-home .ds-wg-item:active {{ background: {plate_press}; }}
 {T}.ds-home .ds-wg-note {{ background: {sheet}; color: {fg}; }}
-{T}.ds-apps {{ background: {sheet}; color: {fg}; }}
-{T}.ds-apps .ds-title, {T}.ds-apps .ds-apps-title, {T}.ds-apps .ds-apps-name {{ color: {fg}; }}
-{T}.ds-apps .ds-apps-status {{ color: {dim}; }}
+{T} .ds-apps-name {{ color: {fg}; }}
+{T} .ds-apps-status {{ color: {dim}; }}
 {T}.ds-modal-backdrop {{ background: {scrim_modal}; }}
 {T}.ds-vol-backdrop {{ background: transparent; }}
 {T} .ds-modal-panel {{ background: {sheet}; color: {fg}; }}
@@ -1046,7 +1042,7 @@ COLORS = """
 {T} .ds-swatch {{ background: transparent; color: {fg}; }}
 {T} .ds-swatch:active {{ background: {plate_press}; }}
 {T} .ds-slider, {T} .ds-swatch-dot {{ color: {fg}; outline: 0 solid {on}; }}
-{T} .ds-vol-wrap, {T} .ds-qs-panel {{ background: {sheet}; color: {fg}; }}
+{T} .ds-vol-wrap, {T} .ds-qs-panel, {T} .ds-apps-panel {{ background: {sheet}; color: {fg}; }}
 {T} .ds-qs-handle {{ background: {track_off}; }}
 {T} .ds-qs-tile, {T} .ds-qs-media {{ background: {plate}; color: {fg}; }}
 {T} .ds-qs-tile:active {{ background: {plate_press}; }}
@@ -1126,14 +1122,12 @@ COLORS = """
 {T} .ds-apps-filter-btn.is-sel label {{ color: {on_fg}; }}
 {T} .ds-apps-tile, {T} .ds-apps-tile:hover, {T} .ds-apps-tile:focus {{ background: transparent; color: {fg}; }}
 {T} .ds-apps-tile:active {{ background: {tint_press}; }}
-{T} .ds-apps-empty {{ background: {tint}; border: 1px solid {line}; color: {fg}; }}
 {T} .ds-coil {{ color: {coil_text}; }}
 {T} .ds-wp-card, {T} .ds-wp-card:hover, {T} .ds-wp-card:focus {{ background: {fill}; border-color: transparent; }}
 {T} .ds-wp-card:active {{ background: {fill_press}; }}
 {T} .ds-wp-card.is-sel, {T} .ds-wp-card.is-sel:hover, {T} .ds-wp-card.is-sel:focus {{ background: {on}; }}
 {T} .ds-wp-title {{ color: {fg}; }}
 {T} .ds-wp-card.is-sel .ds-wp-title {{ color: {on_fg}; }}
-{T} .ds-apps-tile.is-running .ds-dock-dot {{ background: {on}; }}
 window.alarm {T}.ds-home {{ background: {coil}; color: #111111; }}
 window.alarm {T}.ds-home label, window.alarm {T}.ds-home .ds-sky-dim,
 window.alarm {T}.ds-home .ds-glass, window.alarm {T}.ds-home .ds-dim,

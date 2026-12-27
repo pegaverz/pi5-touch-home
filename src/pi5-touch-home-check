@@ -144,6 +144,7 @@ REQ_FILES=(
     "$APP/weather.py"
     "$APP/app_icons.py"
     "$APP/apps_page.py"
+    "$APP/apps_panel.py"
     "$APP/running_apps.py"
     "$APP/toplevels.py"
     "$APP/bar_touch.py"

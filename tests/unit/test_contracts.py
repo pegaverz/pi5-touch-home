@@ -27,6 +27,7 @@ TARGET_CLASSES = {
     "QuickSettingsPanel": ("quick_settings.py", "QuickSettingsPanel"),
     "VolumePopover": ("volume_popover.py", "VolumePopover"),
     "AppsPage": ("apps_page.py", "AppsPage"),
+    "AppsPanel": ("apps_panel.py", "AppsPanel"),
     "AndroidHeader": ("android_header.py", "AndroidHeader"),
     "AndroidSplash": ("android_splash.py", "AndroidSplash"),
     "AndroidCategory": ("settings_android.py", "AndroidCategory"),
@@ -41,6 +42,7 @@ LAUNCHER_ATTR_TYPES = {
     "quick_settings": "QuickSettingsPanel",
     "vol_popover": "VolumePopover",
     "apps_page": "AppsPage",
+    "apps_panel": "AppsPanel",
     "android_header": "AndroidHeader",
     "android_splash": "AndroidSplash",
 }

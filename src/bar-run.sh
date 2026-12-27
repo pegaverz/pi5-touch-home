@@ -2,8 +2,8 @@
 # Pi5 Touch Home – az alsó sáv felügyelője: a saját sávot (bar.py) tartja életben, vagy ha az nem megy, a tartalékot (waybar).
 # A systemd felhasználói szolgáltatása indítja (pi5-touch-home-bar.service), annak híján a labwc autostart.
 #
-# Tartalék: ha a saját sáv 5 mp-en belül háromszor leállt (ehhez a változathoz, a gép újraindításáig), ha a Beállítások ›
-# Fejlesztői kéri, vagy ha a telepített Kezdőlap régebbi, és nem ismeri a saját sávot (visszaállítás után).
+# Tartalék: ha a saját sáv 5 mp-en belül háromszor vagy 2 percen belül ötször leállt (ehhez a változathoz, a gép
+# újraindításáig), ha a Beállítások › Fejlesztői kéri, vagy ha a telepített Kezdőlap régebbi, és nem ismeri a saját sávot (visszaállítás után).
 set -u
 APP="${PTH_APP_DIR:-/opt/pi5-touch-home}"
 RT="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pi5-touch-home"
@@ -21,9 +21,9 @@ own_wanted() {
     ! { [ -f "$RT/bar-fallback" ] && [ "$(cat "$RT/bar-fallback")" = "$(version)" ]; }
 }
 
-give_up() {     # a kilépési kóddal
+give_up() {     # a kilépési kóddal és a leállások leírásával
     version > "$RT/bar-fallback"
-    echo "a saját sáv 5 mp-en belül háromszor leállt (kód: $1), a tartalék sáv indul" >&2
+    echo "a saját sáv $2 leállt (kód: $1), a tartalék sáv indul" >&2
     python3 "$APP/event_log.py" --emit bar fallback bar-run ok=false rc="$1" 9>&- >/dev/null 2>&1 || true
 }
 
@@ -44,11 +44,12 @@ while alive; do
         alive || break
         if [ "$rc" = 0 ]; then stops=(); continue; fi       # maga kérte az újraindítást vagy a váltást
         stops+=("$(date +%s%3N)")
+        [ "${#stops[@]}" -gt 5 ] && stops=("${stops[@]:1}")
         n=${#stops[@]}
-        if [ "$n" -ge 3 ] && [ $((stops[n - 1] - stops[n - 3])) -le 5000 ]; then
-            stops=()
-            give_up "$rc"
-        fi
+        why=""
+        if [ "$n" -ge 3 ] && [ $((stops[n - 1] - stops[n - 3])) -le 5000 ]; then why="5 mp-en belül háromszor"
+        elif [ "$n" -ge 5 ] && [ $((stops[n - 1] - stops[n - 5])) -le 120000 ]; then why="2 percen belül ötször"; fi
+        if [ -n "$why" ]; then stops=(); give_up "$rc" "$why"; fi
     else
         echo waybar > "$RT/bar-mode"
         t0=$(date +%s)

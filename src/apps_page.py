@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – Összes app képernyő (v0.3 dizájnrendszer).
+"""Pi5 Touch Home – az Összes app panel tartalma (a réteg és a mozgás: apps_panel.py).
 
-Teljes képernyős, elmosott háttérkép-alapú alkalmazásrács beépített magyar
-kereséssel (ékezet nélkül is), Mind / Linux / Android / Web szűrővel, magyar
-ábécérenddel, azonnali láthatóság-váltás alapú szűréssel (60 FPS gépelés),
-indítási visszajelzéssel (.launching / .launch-err), és hosszú nyomás menüvel
-(Kezdőlapra tűzés / eltávolítás).
+Alkalmazásrács magyar kereséssel (ékezet nélkül is), Mind / Linux / Android / Web szűrővel, magyar ábécérenddel, azonnali
+láthatóság-váltás alapú szűréssel, és hosszú nyomás menüvel (Kezdőlapra tűzés / eltávolítás). A rács tétlen időben épül fel,
+és appok telepítésekor vagy törlésekor csak a változott elemek cserélődnek benne.
 
 GTK nélkül is importálható tiszta függvényei: fold_hungarian, hungarian_sort_key,
 classify_app, extract_webapp_url, app_matches_filter.
@@ -18,23 +16,24 @@ import unicodedata
 import android as pth_android
 import app_filter as pth_app_filter
 import design as pth_design
+import dock_layout as pth_dock_layout
 import event_log as pth_event_log
-import navigation as pth_navigation
 import running_apps as pth_running_apps
 import settings as pth_settings
 
 try:
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+    from gi.repository import Gio, GLib, Gtk, Pango
+    import dock as pth_dock
     import ds as pth_ds
     import perf as pth_perf
 except Exception:  # pragma: no cover - unit tesztek GTK / resource nélkül
     Gtk = None
     GLib = None
     Gio = None
-    Gdk = None
     Pango = None
+    pth_dock = None
     pth_ds = None
     pth_perf = None
 
@@ -365,40 +364,39 @@ _DEMO_EXTRA_APPS = (
 
 
 class AppsPage:
-    """Az Összes app oldal felépítése, élő szűrése, indítása és szinkronja."""
+    """Az appok rácsa: felépítés, élő szűrés, indítás és szinkron."""
 
     def __init__(self, launcher, m):
         self.app = launcher
         self.m = m
+        self.panel = None         # az apps_panel.AppsPanel, amelyben áll
         self.dirty = True
         self._sig = None
         self._gen = 0
-        self._items = []          # [{child, btn, cat, hay, name, app}]
+        self._items = []          # [{sig, child, btn, stand, icons, cat, hay, name, app, tile_cfg}], a rács sorrendjében
+        self._total = 0
         self._filter = "all"
         self._query = ""
         self._filter_btns = {}
-        self._total_count = 0
-        self._desk_sync_src = 0
+        self._soon = 0
+        self._live = False        # a panel kint van
         self._build()
         self._connect_monitors()
 
     def _build(self):
         dp = pth_ds.dp
-        theme = self.app.current_ds_theme()
-        self.widget = Gtk.Overlay(
-            css_classes=["ds", "ds-apps", f"ds-{theme}"],
-            hexpand=True,
-            vexpand=True,
-        )
-        self.widget.set_child(self.app.backdrop.paper(soft=True))
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(10))
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
-        self.widget.add_overlay(root)
-
-        # 1. Egysoros, kiegyensúlyozott vezérlősáv: cím + szűrők + (opcionális számláló) + kerekített keresőmező
-        head = Gtk.Box(spacing=dp(12), css_classes=["ds-apps-head"], valign=Gtk.Align.CENTER)
-        head.append(pth_ds.label("Összes app", ("ds-apps-title",), ellipsize=False))
-
+        # 1. Kereső és szűrő
+        head = Gtk.Box(spacing=dp(10), valign=Gtk.Align.START)
+        self.search_entry = Gtk.SearchEntry(css_classes=["ds-apps-search"], placeholder_text="App keresése…", hexpand=True)
+        self.search_entry.set_search_delay(0)
+        self.search_entry.connect("changed", self._on_search_changed)
+        self.search_entry.connect("activate", lambda *_: self._launch_first())
+        self.search_entry.connect("stop-search", lambda *_: self.panel.back())
+        # Megnyitáskor NE kapjon automatikus fókuszt: csak valódi koppintásra jöjjön fel a billentyűzet
+        pth_ds.tap_only_entry(self.search_entry, on_tap_osk=self._set_search_osk, before=lambda arm: self.panel.raise_for(arm))
+        head.append(self.search_entry)
         fbox = Gtk.Box(spacing=dp(3), css_classes=["ds-apps-filter"], valign=Gtk.Align.CENTER)
         for key, lbl in APP_FILTERS:
             b = Gtk.Button(css_classes=["ds-apps-filter-btn"])
@@ -407,106 +405,47 @@ class AppsPage:
             self._filter_btns[key] = b
             fbox.append(b)
         head.append(fbox)
-
-        self.status_lbl = Gtk.Label(
-            label="",
-            css_classes=["ds-apps-status"],
-            xalign=1.0,
-            hexpand=True,
-            valign=Gtk.Align.CENTER,
-            ellipsize=Pango.EllipsizeMode.END,
-        )
-        head.append(self.status_lbl)
-
-        self.search_entry = Gtk.SearchEntry(
-            css_classes=["ds-apps-search"],
-            placeholder_text="App keresése…",
-            width_request=dp(280),
-            hexpand=False,
-            halign=Gtk.Align.END,
-            valign=Gtk.Align.CENTER,
-        )
-        # A GTK4 Gtk.SearchEntry belső Gtk.Text eleme alapból szűk char-szélességet használ:
-        # beállítjuk, hogy a helyőrző szöveg se 720p-n, se 1080p-n ne csonkuljon „...”–ra.
-        ch = self.search_entry.get_first_child()
-        while ch is not None:
-            if isinstance(ch, Gtk.Text):
-                ch.set_width_chars(17)
-                ch.set_hexpand(True)
-            ch = ch.get_next_sibling()
-        if hasattr(self.search_entry, "set_search_delay"):
-            self.search_entry.set_search_delay(0)
-        self.search_entry.connect("changed", self._on_search_changed)
-        # Megnyitáskor NE kapjon automatikus fókuszt: csak valódi koppintásra jöjjön fel a billentyűzet
-        pth_ds.tap_only_entry(self.search_entry, on_tap_osk=self._set_search_osk)
-        head.append(self.search_entry)
-        root.append(head)
+        self.widget.append(head)
         self._paint_filter_buttons()
 
-        # 2. Görgethető, sűrű (7–8 oszlopos) rács + barátságos üres állapot
-        grid_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-apps-grid"],
-                            vexpand=True)
-        self.flow = Gtk.FlowBox(
-            selection_mode=Gtk.SelectionMode.NONE,
-            min_children_per_line=7,
-            max_children_per_line=8,
-            row_spacing=dp(2),
-            column_spacing=dp(6),
-            homogeneous=True,
-            halign=Gtk.Align.START,
-            valign=Gtk.Align.START,
-        )
-        grid_wrap.append(self.flow)
+        # 2. Görgethető rács, vagy a helyén az üres állapot
+        inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
+        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, valign=Gtk.Align.START,
+                                margin_bottom=dp(10))
+        self.set_columns(6)
+        inside.append(self.flow)
+        self.empty_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(8), valign=Gtk.Align.CENTER,
+                                 vexpand=True, css_classes=["ds-apps-empty"], visible=False)
+        self.empty_title = pth_ds.label("Nincs találat", ("ds-value-big",), xalign=0.5)
+        self.empty_sub = pth_ds.label("", ("ds-apps-status",), xalign=0.5, wrap=True, justify=Gtk.Justification.CENTER)
+        self.empty_reset = pth_ds.button("Szűrők törlése", self.reset_filters, kind="primary", halign=Gtk.Align.CENTER)
+        for w in (self.empty_title, self.empty_sub, self.empty_reset):
+            self.empty_box.append(w)
+        inside.append(self.empty_box)
 
-        self.empty_box = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=dp(8),
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
-            margin_top=dp(36),
-            css_classes=["ds-apps-empty"],
-        )
-        self.empty_title = pth_ds.label("Nincs találat", ("ds-value-big",), xalign=0.5,
-                                        halign=Gtk.Align.CENTER, ellipsize=False)
-        self.empty_sub = pth_ds.label(
-            "Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.",
-            ("ds-apps-status",), xalign=0.5, halign=Gtk.Align.CENTER, ellipsize=False,
-        )
-        self.empty_reset = pth_ds.button("Szűrők törlése", self.reset_filters, kind="primary",
-                                         halign=Gtk.Align.CENTER)
-        self.empty_box.append(self.empty_title)
-        self.empty_box.append(self.empty_sub)
-        self.empty_box.append(self.empty_reset)
-        self.empty_box.set_visible(False)
-        grid_wrap.append(self.empty_box)
+        self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_width=False)
+        self.scroll.set_child(inside)
+        self.widget.append(self.scroll)
 
-        self.scroll = Gtk.ScrolledWindow(
-            vexpand=True,
-            hscrollbar_policy=Gtk.PolicyType.NEVER,
-            propagate_natural_width=False,
-        )
-        self.scroll.set_kinetic_scrolling(True)
-        self.scroll.set_overlay_scrolling(True)
-        self.scroll.set_child(grid_wrap)
-        root.append(self.scroll)
+    def set_columns(self, n):
+        # előbb a nagyobb határ: a legkisebb soha nem lehet a legnagyobb fölött
+        self.flow.set_max_children_per_line(max(n, self.flow.get_min_children_per_line()))
+        self.flow.set_min_children_per_line(n)
+        self.flow.set_max_children_per_line(n)
 
+    # ------------------------------------------------------------ mikor kell újraolvasni
     def _sync_webapps_async(self):
         def work():
             if self.m.sync_webapps():
-                def on_done():
-                    self.dirty = True
-                    if self.app.stack.get_visible_child_name() == "apps":
-                        self.refresh()
-                    return False
-                GLib.idle_add(on_done)
+                GLib.idle_add(lambda: (self.refresh_soon(50), False)[1])
 
         threading.Thread(target=work, daemon=True).start()
 
     def _connect_monitors(self):
         self.app_monitor = Gio.AppInfoMonitor.get()
-        self.app_monitor.connect("changed", self._on_app_monitor_changed)
+        self.app_monitor.connect("changed", lambda *_: self.refresh_soon(1000))
         GLib.timeout_add_seconds(2, lambda: (self._sync_webapps_async(), False)[1])
-        GLib.timeout_add_seconds(3, self._bg_refresh)
+        self.refresh_soon(3000)
         self.desk_mons = []
         dirs = (self.m.webapp_desktop_dirs() if hasattr(self.m, "webapp_desktop_dirs")
                 else [self.m.desktop_dir()])
@@ -528,77 +467,49 @@ class AppsPage:
             return
         try:
             mon = Gio.File.new_for_path(ic_dir).monitor_directory(Gio.FileMonitorFlags.NONE, None)
-            mon.connect("changed", self._on_android_icons_changed)
+            mon.connect("changed", lambda *_: self.refresh_soon(600, self.app.tiles_mgr.refresh_android_tile_states))
             self._android_icon_mon = mon
         except Exception:
             pass
 
-    def _on_android_icons_changed(self, *_):
-        self.dirty = True
-        if self._desk_sync_src:
-            GLib.source_remove(self._desk_sync_src)
-
-        def fire():
-            self._desk_sync_src = 0
-            if getattr(self.app, "tiles_mgr", None) is not None and hasattr(self.app.tiles_mgr, "refresh_android_tile_states"):
-                self.app.tiles_mgr.refresh_android_tile_states()
-            if self.app.stack.get_visible_child_name() == "apps":
-                self.refresh()
-            return False
-
-        self._desk_sync_src = GLib.timeout_add(600, fire)
-
     def _on_desktop_dir_changed(self, *_):
-        self.dirty = True
         self._watch_android_icons()
-        if self._desk_sync_src:
-            GLib.source_remove(self._desk_sync_src)
+        self.refresh_soon(800, self._sync_webapps_async)
+
+    def refresh_soon(self, ms, then=None):
+        """Csukott panelnél is most épül újra, ami változott: a következő nyitás így is azonnali."""
+        self.dirty = True
+        if self._soon:
+            GLib.source_remove(self._soon)
 
         def fire():
-            self._desk_sync_src = 0
-            if self.app.stack.get_visible_child_name() == "apps":
-                self.refresh()
-            self._sync_webapps_async()
-            return False
-
-        self._desk_sync_src = GLib.timeout_add(800, fire)
-
-    def _bg_refresh(self):
-        if self.dirty:
+            self._soon = 0
             self.refresh()
-        return False
+            if then is not None:
+                then()
+            return False
+        self._soon = GLib.timeout_add(ms, fire)
 
-    def _on_app_monitor_changed(self, *_):
-        self.dirty = True
-        if self.app.stack.get_visible_child_name() == "apps":
-            GLib.timeout_add_seconds(1, self._bg_refresh)
-
+    # ------------------------------------------------------------ kereső és szűrő
     def _set_search_osk(self, visible):
         if not os.environ.get("PTH_TEST"):
-            self.m.set_osk_visible(bool(visible))
+            self.app._set_osk_visible_helper(bool(visible), panel=True)
+
+    def drop_keyboard(self):
+        """A kereső elengedi a billentyűzetet, és a panel visszamegy a helyére."""
+        if self.panel.raised:
+            pth_ds.disarm_entry(self.search_entry)
+            self._set_search_osk(False)
+            self.panel.lower()
 
     def get_scroll_y(self):
-        adj = self.scroll.get_vadjustment() if getattr(self, "scroll", None) is not None else None
-        return float(adj.get_value()) if adj is not None else 0.0
-
-    def restore_scroll_y(self, y):
-        adj = self.scroll.get_vadjustment() if getattr(self, "scroll", None) is not None else None
-        if adj is None:
-            return
-        val = max(float(adj.get_lower()), float(y or 0.0))
-        adj.set_value(val)
-
-        def _apply_after_layout():
-            a = self.scroll.get_vadjustment()
-            if a is not None:
-                hi = max(float(a.get_lower()), float(a.get_upper()) - float(a.get_page_size()))
-                a.set_value(min(val, hi) if hi > a.get_lower() else val)
-            return False
-
-        GLib.idle_add(_apply_after_layout)
+        return float(self.scroll.get_vadjustment().get_value())
 
     def set_theme(self, ds_theme):
-        pth_ds.set_theme_class(self.widget, ds_theme)
+        fg = pth_design.palette(ds_theme)["fg"]
+        for it in self._items:
+            for icon in it["icons"]:
+                icon.set_color(fg)
 
     def _paint_filter_buttons(self):
         for key, btn in self._filter_btns.items():
@@ -607,8 +518,7 @@ class AppsPage:
     def set_filter(self, key):
         if key not in self._filter_btns:
             return
-        pth_ds.disarm_entry(self.search_entry)
-        self._set_search_osk(False)
+        self.drop_keyboard()
         pth_event_log.log_event("ui", "tap", "apps_page", btn=f"filter_{key}", screen="apps")
         self._filter = key
         self._paint_filter_buttons()
@@ -629,48 +539,43 @@ class AppsPage:
         if t0:
             pth_perf.mark("apps_search_filter", (pth_perf.time.perf_counter() - t0) * 1000.0, self._query)
 
-    def on_show(self, preserve_scroll=False, scroll_y=None):
+    # ------------------------------------------------------------ nyitás, zárás
+    def on_open(self):
+        """A panel most nyílik: tiszta lista, felülről."""
+        self._live = True
         pth_ds.disarm_entry(self.search_entry)
-        self._set_search_osk(False)
+        if self._filter != "all" or self._query:
+            self.reset_filters()
+        if self._total == 0 and self.dirty:
+            self.refresh()              # az indulás utáni első másodpercekben nyitották ki
+        elif self._filter == "all":
+            self._refresh_empty_state()
+        self.scroll.get_vadjustment().set_value(0)
+        self._sync_running()
+
+    def on_settled(self):
+        """A nyitó mozgás véget ért: ami egy képkockát megakaszthatna, csak most jön."""
         if not os.environ.get("PTH_TEST"):
             self._sync_webapps_async()
             self._watch_android_icons()
-        if not preserve_scroll and not (
-            os.environ.get("PTH_TEST")
-            and (os.environ.get("PTH_DEMO_APPS_FILTER") or os.environ.get("PTH_DEMO_APPS_QUERY") is not None)
-        ):
-            # Minden új megnyitáskor tiszta állapotból, felülről induljon
-            self._filter = "all"
-            self._query = ""
-            self._paint_filter_buttons()
-            if self.search_entry.get_text():
-                self.search_entry.set_text("")
-        if self.dirty:
-            self.refresh()
-        elif not preserve_scroll:
-            self._apply_filter()
-        if os.environ.get("PTH_TEST"):
-            flt = os.environ.get("PTH_DEMO_APPS_FILTER")
-            if flt in self._filter_btns and flt != self._filter:
-                self.set_filter(flt)
-            q = os.environ.get("PTH_DEMO_APPS_QUERY")
-            if q is not None and self.search_entry.get_text() != q:
-                self.search_entry.set_text(q)
-        self.search_entry.set_visible(True)
-        if hasattr(self.app, "_poll_running_apps"):
-            self.app._poll_running_apps()
-        if preserve_scroll:
-            if scroll_y is not None:
-                self.restore_scroll_y(scroll_y)
-        else:
-            adj = self.scroll.get_vadjustment()
-            if adj is not None:
-                adj.set_value(adj.get_lower())
 
     def on_leave(self):
         pth_ds.disarm_entry(self.search_entry)
-        self.m.set_osk_visible(False)
+        if self.panel.raised:
+            self._set_search_osk(False)
 
+    def on_gone(self):
+        self._live = False
+
+    def _sync_running(self):
+        """A futó appok jele az ablakfigyelő mostani listájából, külön folyamat nélkül."""
+        wins = getattr(self.app, "_toplevel_monitor_wins", None)
+        if isinstance(wins, list) and wins:
+            self.app._toplevels = [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in wins]
+            self.app._android_active_pkg = (pth_android.get_runtime_state() or {}).get("package")
+        self.app.apply_running_states(animate=False)
+
+    # ------------------------------------------------------------ az appok
     def _collect_apps(self):
         cfg = self.m.SETTINGS
         if not os.environ.get("PTH_TEST") and pth_android.is_installed():
@@ -689,6 +594,7 @@ class AppsPage:
                     if aid not in have:
                         apps.append(_DemoAppInfo(aid, nm, cmd=cmd, url=url))
                         have.add(aid)
+                apps += [_DemoAppInfo(f"demo_{i}.desktop", f"Próba app {i}") for i in range(len(apps), want_n)]
         apps.sort(key=lambda a: hungarian_sort_key(app_display_name(a)))
         return apps
 
@@ -750,290 +656,144 @@ class AppsPage:
             return
         self._sig = sig
         self._gen += 1
-        gen = self._gen
-        self._items = []
-        self._total_count = len(apps)
-        self.m.clear(self.flow)
-        self._update_status_text(len(apps), len(apps))
-
-        dp = pth_ds.dp
-        S = pth_design.SIZE
-        icon_dp = S["apps_icon"]
-        dot_px = dp(S["dock_dot"])
-        pos = {"i": 0}
+        gen, self._total = self._gen, len(apps)
+        # Ami maradt, az a helyén marad; csak az eltűnt és az új elemek mozdítanak a rácson
+        keep, kept = set(sig), {}
+        for it in self._items:
+            if it["sig"] in keep and it["sig"] not in kept:
+                kept[it["sig"]] = it
+            else:
+                self.flow.remove(it["child"])
+        self._items = [kept[s] for s in sig if s in kept]
+        todo = [(i, a) for i, a in enumerate(apps) if sig[i] not in kept]
 
         def add_batch():
             if gen != self._gen:
                 return False
-            end = min(len(apps), pos["i"] + 12)
-            for idx in range(pos["i"], end):
-                a = apps[idx]
-                aid = a.get_id() or ""
-                cmd = a.get_commandline() if hasattr(a, "get_commandline") else ""
-                fn = a.get_filename() if hasattr(a, "get_filename") else ""
-                cat = classify_app(aid, cmd, fn)
-                raw_name = a.get_display_name() or aid
-                disp = app_display_name(a)
-
-                b = Gtk.Button(
-                    css_classes=["ds-apps-tile"],
-                    width_request=dp(140),
-                    height_request=dp(112),
-                )
-                box = Gtk.Box(
-                    orientation=Gtk.Orientation.VERTICAL,
-                    spacing=dp(3),
-                    halign=Gtk.Align.CENTER,
-                    valign=Gtk.Align.START,
-                )
-                tcfg = self._tile_cfg_for_app(a, cat)
-                badge = self.app.tiles_mgr.build_tile_badge(
-                    tcfg, icon_dp, extra_css=("is-lg",))
-                box.append(badge)
-
-                dot = Gtk.Box(
-                    css_classes=["ds-dock-dot"],
-                    width_request=dot_px,
-                    height_request=dot_px,
-                    margin_top=dp(1),
-                    halign=Gtk.Align.CENTER,
-                    valign=Gtk.Align.CENTER,
-                    hexpand=False,
-                    vexpand=False,
-                )
-                box.append(dot)
-
-                fmt_name, tight = format_app_label(disp, max_line_chars=13)
-                n_cls = ["ds-apps-name"] + (["is-compact"] if tight else [])
-                n_lbl = Gtk.Label(
-                    label=fmt_name,
-                    css_classes=n_cls,
-                    xalign=0.5,
-                    halign=Gtk.Align.CENTER,
-                    justify=Gtk.Justification.CENTER,
-                    wrap=True,
-                    wrap_mode=Pango.WrapMode.WORD,
-                    lines=2,
-                    ellipsize=Pango.EllipsizeMode.END,
-                    max_width_chars=15,
-                )
-                box.append(n_lbl)
-
-                b._badge = badge
-                b._tile_cfg = tcfg
-                b.set_child(box)
-                self.app.tiles_mgr.attach_drawer_long_press(b, a)
-                b.connect("clicked", lambda _b, app_item=a, btn=b:
-                          self._launch(app_item, btn))
-
-                child = Gtk.FlowBoxChild()
-                child.set_child(b)
-                child.set_focusable(False)
-                self.flow.append(child)
-
-                hay = " ".join((
-                    fold_hungarian(disp),
-                    fold_hungarian(raw_name),
-                    fold_hungarian(aid.removesuffix(".desktop")),
-                    fold_hungarian(extract_webapp_url(cmd)),
-                ))
-                vis = app_matches_filter(cat, hay, self._filter, self._query)
-                child.set_visible(vis)
-                self._items.append({
-                    "child": child,
-                    "btn": b,
-                    "cat": cat,
-                    "hay": hay,
-                    "name": disp,
-                    "app": a,
-                    "tile_cfg": tcfg,
-                })
-            pos["i"] = end
+            for i, a in todo[:6]:
+                it = self._make_item(a, sig[i])
+                self._items.insert(i, it)
+                self.flow.insert(it["child"], i)
+            del todo[:6]
             self._refresh_empty_state()
-            if pos["i"] >= len(apps) and hasattr(self.app, "apply_running_states"):
-                self.app.apply_running_states()
-            return pos["i"] < len(apps)
+            if not todo:
+                self.app.apply_running_states(animate=False)
+            return bool(todo)
 
         if add_batch():
             GLib.idle_add(add_batch)
-        else:
-            self._refresh_empty_state()
+
+    def _make_item(self, a, sig):
+        dp, size = pth_ds.dp, pth_design.SIZE
+        icon_dp = size["apps_icon"]
+        aid = a.get_id() or ""
+        cmd = a.get_commandline() or "" if hasattr(a, "get_commandline") else ""
+        cat = classify_app(aid, cmd, a.get_filename() if hasattr(a, "get_filename") else "")
+        name = app_display_name(a)
+        tcfg = self._tile_cfg_for_app(a, cat)
+
+        # Az egyszínű ikonok a témával váltanak: ezeket az elem tartja számon, nem a Kezdőlap appsora
+        shared = self.app.dock_fallback_icons
+        n = len(shared)
+        badge = self.app.tiles_mgr.build_tile_badge(tcfg, icon_dp)
+        self.app.tiles_mgr._light_top(badge)
+        icons = shared[n:]
+        del shared[n:]
+        stand = pth_dock.Stand(dp(icon_dp), badge)
+
+        label, tight = format_app_label(name, max_line_chars=13)
+        # Több szavas név, amely nincs előre két sorra törve, vagy úgy is túl hosszú: a betűkhöz mérve törik, a vége elmarad
+        flow = " " in name and (tight or "\n" not in label)
+        text = Gtk.Label(label=name if flow else label, css_classes=["ds-apps-name"] + (["is-compact"] if tight else []),
+                         justify=Gtk.Justification.CENTER, wrap=flow, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=2 if flow else -1,
+                         ellipsize=Pango.EllipsizeMode.END, width_chars=1, max_width_chars=1, hexpand=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(pth_dock_layout.ICON_GAP), valign=Gtk.Align.START)
+        box.append(stand)
+        box.append(text)
+        btn = Gtk.Button(css_classes=["ds-apps-tile", f"is-icon-{icon_dp}"], width_request=dp(size["apps_tile"]),
+                         height_request=dp(size["apps_tile_h"]))
+        btn.set_child(box)
+        child = Gtk.FlowBoxChild(focusable=False)
+        child.set_child(btn)
+        hay = " ".join(fold_hungarian(v) for v in (
+            name, a.get_display_name() or aid, aid.removesuffix(".desktop"), extract_webapp_url(cmd)))
+        child.set_visible(app_matches_filter(cat, hay, self._filter, self._query))
+        it = {"sig": sig, "child": child, "btn": btn, "stand": stand, "icons": icons, "cat": cat, "hay": hay, "name": name,
+              "app": a, "tile_cfg": tcfg}
+        self.app.tiles_mgr.attach_drawer_long_press(btn, a, self._show_menu)
+        btn.connect("clicked", lambda *_: self._launch(it))
+        return it
 
     def update_running_states(self, toplevels, android_active_pkg=None, demo_tokens=None):
+        if not self._live:        # nyitáskor úgyis friss lesz
+            return
         cfg = self.m.SETTINGS
         for it in self._items:
-            on = pth_running_apps.is_tile_running(
-                it.get("tile_cfg"), cfg, toplevels,
-                android_active_pkg=android_active_pkg,
-                demo_tokens=demo_tokens,
-            )
-            pth_ds.set_class(it["btn"], "is-running", on)
+            it["stand"].mark(pth_running_apps.is_tile_running(
+                it["tile_cfg"], cfg, toplevels, android_active_pkg=android_active_pkg, demo_tokens=demo_tokens), animate=False)
 
     def _apply_filter(self):
-        shown = 0
         for it in self._items:
-            vis = app_matches_filter(it["cat"], it["hay"], self._filter, self._query)
-            it["child"].set_visible(vis)
-            if vis:
-                shown += 1
-        self._refresh_empty_state(shown)
+            it["child"].set_visible(app_matches_filter(it["cat"], it["hay"], self._filter, self._query))
+        self._refresh_empty_state()
 
-    def _refresh_empty_state(self, shown=None):
-        if shown is None:
-            shown = sum(1 for it in self._items if it["child"].get_visible())
-        self._update_status_text(shown, self._total_count)
-        is_empty = (len(self._items) > 0 or self._total_count == 0) and shown == 0
+    def _refresh_empty_state(self):
+        shown = any(it["child"].get_visible() for it in self._items)
+        is_empty = (len(self._items) > 0 or self._total == 0) and not shown
         self.empty_box.set_visible(is_empty)
         self.flow.set_visible(not is_empty)
-        if is_empty:
-            if self._query.strip():
-                self.empty_title.set_label(f"Nincs találat erre: „{self._query.strip()}”")
-                self.empty_sub.set_label("Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.")
-                self.empty_reset.set_visible(True)
-            elif self._filter == "android" and pth_android.is_initializing():
-                import android_setup as _as
-                st_info = pth_android.init_status_info() or {}
-                head, detail = _as.format_progress_lines(st_info)
-                self.empty_title.set_label(head or "Az Android készül…")
-                self.empty_sub.set_label(
-                    detail or st_info.get("message")
-                    or "Az Android képfájljainak letöltése és beállítása a háttérben folyamatban van."
-                )
-                self.empty_reset.set_visible(False)
-            elif self._filter == "android" and not pth_android.is_installed():
-                self.empty_title.set_label("Nincs telepítve Android")
-                self.empty_sub.set_label("A Beállítások › Android oldalon töltheted le.")
-                self.empty_reset.set_visible(False)
-            else:
-                lbl_map = {"linux": "Linux", "android": "Android", "web": "webes"}
-                kind = lbl_map.get(self._filter, "")
-                self.empty_title.set_label(f"Nincs {kind} alkalmazás" if kind else "Nincs alkalmazás")
-                self.empty_sub.set_label("Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt.")
-                self.empty_reset.set_visible(True)
-
-    def _set_status(self, msg):
-        self.status_lbl.set_label(msg or "")
-
-    def _update_status_text(self, shown, total):
-        if self._filter == "all" and not self._query.strip():
-            self._set_status("")
+        if not is_empty:
+            return
+        hint = "Próbálj más keresőszót (ékezet nélkül is) vagy válassz másik szűrőt."
+        reset = True
+        if self._query.strip():
+            title = f"Nincs találat erre: „{self._query.strip()}”"
+        elif self._filter == "android" and pth_android.is_initializing():
+            import android_setup as _as
+            st_info = pth_android.init_status_info() or {}
+            head, detail = _as.format_progress_lines(st_info)
+            title, reset = head or "Az Android készül…", False
+            hint = (detail or st_info.get("message")
+                    or "Az Android képfájljainak letöltése és beállítása a háttérben folyamatban van.")
+        elif self._filter == "android" and not pth_android.is_installed():
+            title, hint, reset = "Nincs telepítve Android", "A Beállítások › Android oldalon töltheted le.", False
         else:
-            self._set_status(f"Látható: {shown} / {total}")
+            kind = {"linux": "Linux", "android": "Android", "web": "webes"}.get(self._filter, "")
+            title = f"Nincs {kind} alkalmazás" if kind else "Nincs alkalmazás"
+        self.empty_title.set_label(title)
+        self.empty_sub.set_label(hint)
+        self.empty_reset.set_visible(reset)
+
+    # ------------------------------------------------------------ hosszú nyomás és indítás
+    def _show_menu(self, app):
+        self.drop_keyboard()
+        self.app.tiles_mgr._on_drawer_long_press(app, self.panel.menu)
 
     def trigger_long_press_demo(self, idx=0):
-        """Teszt / képernyőkép segéd: az Összes app rács idx-edik elemének hosszú nyomása."""
+        """Teszt / képernyőkép segéd: a rács idx-edik látszó elemének hosszú nyomása."""
         vis = [it for it in self._items if it["child"].get_visible()]
         if 0 <= int(idx) < len(vis):
-            self.app.tiles_mgr._on_drawer_long_press(vis[int(idx)]["app"])
+            self._show_menu(vis[int(idx)]["app"])
 
-    def _launch(self, app, btn=None):
-        if self.app.tiles_mgr.was_just_long_pressed():
+    def _launch_first(self):
+        it = next((it for it in self._items if it["child"].get_visible()), None)
+        if it is not None and self._query.strip():
+            self._launch(it)
+
+    def _launch(self, it):
+        """A panel becsukódik, és az app a szokásos úton indul vagy jön elő; a hibát az indítókép üzenete mondja el."""
+        if self.app.tiles_mgr.was_just_long_pressed() or not self.panel.visible:
             return
-        if btn is not None and btn.has_css_class("launching"):
-            return
-        pth_ds.disarm_entry(self.search_entry)
-        self._set_search_osk(False)
-        scroll_y = self.get_scroll_y()
+        app = it["app"]
+        origin = self.panel.origin(it["stand"])
         aid = app.get_id() or ""
+        title = app.get_display_name() or app.get_name() or aid
         pth_event_log.log_event("ui", "tap", "apps_page", btn="app_tile", screen="apps", app_id=aid)
+        self.panel.close()
         if aid.startswith("waydroid.") and aid.count(".") > 1:
-            pkg = aid[len("waydroid."):].removesuffix(".desktop")
-            app_name = app.get_display_name() or app.get_name() or pkg
-            if hasattr(self.app, "launch_android_app"):
-                if hasattr(self.app, "nav") and self.app.nav is not None:
-                    self.app.nav.state.set_apps_scroll(scroll_y)
-
-                def _on_done(ok, msg):
-                    if ok:
-                        self._update_status_text(
-                            sum(1 for it in self._items if it["child"].get_visible()),
-                            self._total_count,
-                        )
-                    elif msg:
-                        self._set_status(msg)
-
-                self.app.launch_android_app(
-                    pkg,
-                    title=app_name,
-                    source="apps",
-                    btn=btn,
-                    on_progress=self._set_status,
-                    on_done=_on_done,
-                )
-                return
-            app_key = pth_navigation.make_app_key("android", pkg)
-            if hasattr(self.app, "nav") and self.app.nav is not None:
-                self.app.nav.note_app_launch(app_key, app_id=f"waydroid.{pkg}", package=pkg, source="apps", scroll_y=scroll_y)
-            self._set_status("Android indítása…")
-            if btn is not None:
-                self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
-
-            def work():
-                ok, msg = pth_android.launch_app(
-                    pkg,
-                    on_progress=lambda m: GLib.idle_add(self._set_status, m),
-                )
-
-                def done():
-                    if ok:
-                        if btn is not None:
-                            self.app.finish_tile_launch(btn, None)
-                        self._update_status_text(
-                            sum(1 for it in self._items if it["child"].get_visible()),
-                            self._total_count,
-                        )
-                        if getattr(self.app, "android_header", None) is not None:
-                            self.app.android_header.refresh()
-                    else:
-                        if btn is not None:
-                            self.app.finish_tile_launch(btn, msg)
-                        self._set_status(msg)
-                    return False
-
-                GLib.idle_add(done)
-
-            threading.Thread(target=work, daemon=True).start()
+            self.app.launch_android_app(aid[len("waydroid."):].removesuffix(".desktop"), title=title, source="apps", origin=origin)
             return
-
-        if hasattr(self.app, "launch_desktop_app"):
-            if hasattr(self.app, "nav") and self.app.nav is not None:
-                self.app.nav.state.set_apps_scroll(scroll_y)
-            low_aid = aid.removesuffix(".desktop").lower()
-            if low_aid.startswith("chrome-"):
-                kind = "webapp"
-            elif low_aid in ("chromium", "chromium-browser", "google-chrome"):
-                kind = "browser"
-            else:
-                kind = "linux"
-
-            def _on_desk_done(ok, msg):
-                if not ok and msg:
-                    self._set_status(msg)
-
-            self.app.launch_desktop_app(
-                app_info=app,
-                desktop_id=aid,
-                title=app.get_display_name() or app.get_name() or aid,
-                kind=kind,
-                source="apps",
-                btn=btn,
-                on_done=_on_desk_done,
-            )
-            return
-
-        app_key = pth_navigation.make_app_key("win", aid)
-        if hasattr(self.app, "nav") and self.app.nav is not None:
-            self.app.nav.note_app_launch(app_key, app_id=aid.removesuffix(".desktop"), source="apps", scroll_y=scroll_y)
-        if btn is not None:
-            self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=8)
-        try:
-            disp = Gdk.Display.get_default()
-            pth_settings.launch_desktop(app, disp.get_app_launch_context() if disp else None)
-            pth_event_log.log_event("app", "launch", "apps_page", kind="linux", app_id=aid, origin="apps", ok=True)
-        except (GLib.Error, OSError) as e:
-            msg = str(getattr(e, "message", None) or e)
-            if btn is not None:
-                self.app.finish_tile_launch(btn, "Indítási hiba")
-            self._set_status(f"nem indult: {msg}")
-            pth_event_log.log_event("app", "launch_err", "apps_page", kind="linux", app_id=aid, ok=False, msg=msg)
-            return
+        low = aid.removesuffix(".desktop").lower()
+        kind = ("webapp" if low.startswith("chrome-")
+                else "browser" if low in ("chromium", "chromium-browser", "google-chrome") else "linux")
+        self.app.launch_desktop_app(app_info=app, desktop_id=aid, title=title, kind=kind, source="apps", origin=origin)

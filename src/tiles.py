@@ -190,7 +190,7 @@ def sync_system_tiles(m, done=None, snap=None):
 
 
 class TileContextMenu:
-    """Launcheren belüli felugró menü hosszú nyomáshoz (kezdőlap és Összes app)."""
+    """Felugró menü hosszú nyomáshoz: egy a Kezdőlapon, egy az Összes app paneljén."""
 
     def __init__(self, launcher, px):
         self.app = launcher
@@ -256,9 +256,8 @@ def wrap_badge_state(frame, icon_sz, icon_dp, extra_css=()):
     )
     ov.set_child(frame)
 
-    st_css = ["ds-icon-state"] + [c for c in extra_css if c == "is-lg"]
     state_box = Gtk.Box(
-        css_classes=st_css,
+        css_classes=["ds-icon-state"],
         can_target=False,
         halign=Gtk.Align.FILL,
         valign=Gtk.Align.FILL,
@@ -649,7 +648,7 @@ class TilesManager:
         if index is None:
             def _open_apps(*_):
                 pth_event_log.log_event("ui", "tap", "tiles", btn="all_apps", screen="home")
-                self.app.show("apps")
+                self.app.toggle_apps()
             b.connect("clicked", _open_apps)
             return b
 
@@ -775,11 +774,11 @@ class TilesManager:
         )
 
     # ------------------------------------------------------------------
-    # ÖSSZES APP HOSSZÚ NYOMÁS → „Kezdőlapra”
+    # AZ ÖSSZES APP PANELJE: HOSSZÚ NYOMÁS → „Kezdőlapra”
     # ------------------------------------------------------------------
-    def attach_drawer_long_press(self, btn, app_info):
+    def attach_drawer_long_press(self, btn, app_info, show):
         lp = Gtk.GestureLongPress()
-        lp.connect("pressed", lambda _g, _x, _y, a=app_info: self._on_drawer_long_press(a))
+        lp.connect("pressed", lambda _g, _x, _y, a=app_info: show(a))
         btn.add_controller(lp)
 
     def was_just_long_pressed(self):
@@ -804,7 +803,7 @@ class TilesManager:
                 return raw_idx
         return None
 
-    def _on_drawer_long_press(self, app_info):
+    def _on_drawer_long_press(self, app_info, menu):
         self._long_press_ts = time.monotonic()
         aid = app_info.get_id() or ""
         name = app_info.get_display_name() or "Alkalmazás"
@@ -828,7 +827,7 @@ class TilesManager:
         else:
             sub = "Hozzáadás a kezdőlapi csempékhez."
             actions = [("Kezdőlapra", "on", True, lambda: self._pin_app_to_home(app_info))]
-        self.ctx_menu.show_actions(name, sub, actions)
+        menu.show_actions(name, sub, actions)
 
     def _remove_from_drawer(self, raw_idx):
         tiles = self.m.SETTINGS.get("tiles", [])
@@ -837,9 +836,7 @@ class TilesManager:
         if 0 <= raw_idx < len(tiles):
             removed = tiles.pop(raw_idx)
             self._save_and_sync(
-                f"Eltávolítva a kezdőlapról: {removed.get('name', '')}",
-                status_lbl=self.app.drawer_status,
-            )
+                f"Eltávolítva a kezdőlapról: {removed.get('name', '')}", toast=True)
             home = self.app.settings_frame.impl("kezdolap")
             if home is not None:
                 home.refresh_list(force=True)
@@ -870,7 +867,7 @@ class TilesManager:
                 "enabled": True,
             }
         self.m.SETTINGS.setdefault("tiles", []).append(tile)
-        self._save_and_sync(f"Hozzáadva a kezdőlaphoz: {name}", status_lbl=self.app.drawer_status)
+        self._save_and_sync(f"Hozzáadva a kezdőlaphoz: {name}", toast=True)
 
     def _remove_tile(self, raw_idx):
         """A kezdőlapi hosszú nyomás „Eltávolítás” művelete (legalább 1 csempe marad)."""
@@ -890,7 +887,8 @@ class TilesManager:
         self.app.open_settings("kezdolap")
         fr.impl("kezdolap").open_edit(raw_idx)
 
-    def _save_and_sync(self, msg, status_lbl=None):
+    def _save_and_sync(self, msg, status_lbl=None, toast=False):
+        """`toast`: az Összes app paneljén nincs hova írni, ott üzenet jön; a szinkron csak akkor szól, ha hibás."""
         # A pillanatkép a fő szálon készül (a közös SETTINGS csak itt módosul); a lemezre
         # írás (fsync) és a root szinkron a sorosított háttér-munkáson fut.
         snap = pth_settings.snapshot(self.m.SETTINGS)
@@ -899,10 +897,14 @@ class TilesManager:
         gen = self._save_gen
         if status_lbl is not None:
             status_lbl.set_label(msg + " · szinkronizálás…")
+        if toast:
+            self.app.show_toast(msg)
 
         def synced(ok, detail):
             # csak a legutolsó mentés eredménye írja a feliratot (a korábbiaké elavult)
             if status_lbl is not None and gen == self._save_gen:
                 status_lbl.set_label(f"{msg} · {detail}" if ok else f"{msg} (figyelem: {detail})")
+            if toast and not ok:
+                self.app.show_toast(f"{msg} (figyelem: {detail})")
             return False
         sync_system_tiles(self.m, synced, snap=snap)

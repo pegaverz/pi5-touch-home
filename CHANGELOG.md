@@ -36,9 +36,10 @@
 ### Alsó sáv
 - **Új alsó sáv:** a gombok kerek buborékokban ülnek, koppintásra azonnal benyomódnak, és a panelek érezhetően gyorsabban nyílnak. A nyitott panel gombja a kiemelőszínnel telik meg.
 - **Idő és kapcsolatok a sávon:** a jobb szélén mindig látszik az idő, a WiFi ereje vagy a kábel, a csatlakozott Bluetooth, a némítás, és egy pötty, ha van frissítés. Ide koppintva nyílik a gyorspanel.
-- **Összes app gomb középen:** bármelyik app fölött is megnyitja a listát.
+- **Összes app panel:** a sáv középső gombja a futó app fölött nyitja ki az appjaidat, az app közben a helyén marad. Kereső és szűrő van benne, hosszú nyomásra a Kezdőlapra tűzheted az appot. A Kezdőlapon felfelé húzva az ujjadat követve jön elő. A régi, teljes képernyős oldal megszűnt.
+- **App indítása bárhonnan:** a panelről indítva egyik appból a másikba nem villan be a Kezdőlap; a lerakott app a csempéjéből vagy a panelen lévő ikonjából nő ki.
 - **Két elrendezés:** *Megjelenés › Navigációs sáv*: Gombok jobbra (ez az alap) vagy Gombok balra. A régi beállításod magától átkerül: a Balból Gombok balra lesz, a Középből és a Jobbból Gombok jobbra.
-- **Kevesebb memória, külön folyamat:** a sáv akkor is a helyén marad, ha a Kezdőlap újraindul. Ha a sávval baj van, magától a régi indul el helyette.
+- **Kevesebb memória, külön folyamat:** a sáv akkor is a helyén marad, ha a Kezdőlap újraindul. Ha a sávval baj van, magától a régi indul el helyette, akkor is, ha csak lassan, de újra és újra leáll.
 - **Nincs app-bezáró X az alsó sávon:** az appot a fejlécben és az Appváltóban zárhatod be.
 
 ### Gyorsbeállítások
@@ -49,7 +50,7 @@
 ### Beállítások
 - **Frissítés után magától az új változat fut:** akkor is, ha a frissítést nem a *Frissítés* oldalról indították. Ha épp egy app van elöl, megvárja, amíg újra a Kezdőlap látszik.
 - **A billentyűzet nem ugrik elő színváltáskor:** sem a kiemelés, sem más megjelenési beállítás, sem frissítés nem nyitja ki magától, és a nyitottat sem csukja be. Csak a szövegmezőre koppintás és a billentyűzet gombja nyitja.
-- **Kevesebb memória hosszú használat után:** az Otthon ablak, a részletablakok és az óra ablaka minden nyitáskor bent hagyott egy keveset, ez megszűnt.
+- **Kevesebb memória hosszú használat után:** az Otthon ablak, a részletablakok és az óra ablaka minden nyitáskor, a gyorspanel minden lapváltáskor bent hagyott egy keveset, ez megszűnt.
 - **App mögött a Kezdőlap teljesen pihen:** az órája és a lekérdezései csak addig járnak, amíg látszik; visszatéréskor azonnal friss.
 - **Visszalépéskor friss az előző lap:** ha egy aloldalon változtatsz valamit, a sor értéke az előző lapon rögtön a helyes, minden kategóriában. A görgetés és a félbehagyott szöveg megmarad.
 - **Színváltás mindenhol:** az Otthon ablak még meg nem nyitott szobáiban is azonnal az új kiemelőszín áll, és automatikus témaváltáskor a nyitott *Eszközök* lap csillagai is átszíneződnek.

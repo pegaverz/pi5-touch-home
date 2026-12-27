@@ -190,6 +190,12 @@ class Supervisor(unittest.TestCase):
         with open(self.run_dir + "/pi5-touch-home/bar-mode", encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), "waybar")
 
+    def test_slow_but_repeated_stops_start_the_fallback_too(self):
+        self.bar("time.sleep(2.6)\nsys.exit(1)")          # három leállás már 5 mp-nél többet fed le
+        self.start()
+        got = self.until("waybar", 30)
+        self.assertEqual([ln for ln in got if ln in ("saját", "waybar")], ["saját"] * 5 + ["waybar"])
+
     def test_asked_restart_is_not_a_failure(self):
         self.bar(f"n = open({self.dir + '/log'!r}).read().count('saját')\ntime.sleep(30) if n > 5 else sys.exit(0)")
         self.start()

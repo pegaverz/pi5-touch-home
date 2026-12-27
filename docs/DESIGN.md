@@ -113,13 +113,13 @@ ugyanakkora a fizikai méret, a négy méretfokozat pedig mindent arányosan nag
 | `inner` / `seg` | 6 / 2 dp | választó opciója, kapcsológomb / jelszint szegmense |
 | `slider` | 20 dp | csúszka, a Gyorsbeállítások gombjai |
 | `round` | kör | rádió, jelzőcsík, állapotpötty |
-| `page` | 200 ms | fő oldalváltás irányhelyesen: Kezdőlap ↔ Összes app (`OVER_UP` / `UNDER_DOWN`), Beállítások (`OVER_LEFT` / `UNDER_RIGHT`), egyéb `CROSSFADE` |
+| `page` | 200 ms | fő oldalváltás irányhelyesen: Kezdőlap ↔ Beállítások (`OVER_LEFT` / `UNDER_RIGHT`), egyéb `CROSSFADE` |
 | `category` | 160 ms áttűnés | kategóriaváltás a Beállítások jobb panelén |
-| `subpage` | 190 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`) |
+| `subpage` | 190 ms | aloldal be: rácsúszik jobbról (`OVER_LEFT`); vissza: jobbra lecsúszik (`UNDER_RIGHT`). A gyorspanelen a két lap egymás mellett csúszik (`NavStack(beside=True)`), mert a GTK 4.18 az egymás fölé csúszó áttűnésnél váltásonként kb. 13 kB-ot bent hagy |
 | `dim` | 880 ms | elhalványulás a kikapcsolás / újraindítás megerősítésekor (`.ds-dim-cover`, `opacity` 0 → 0,35; alatta a monitor 4 lépésben, a csúszka 40%-áig) |
 | `modal` / `modal_out` | 170 / 150 ms | párbeszédpanel és bekapcsoló menü be- és kiúszása (`opacity` + `scale(0.96)`) |
 | `popover` / `popover_out` | 160 / 140 ms | kezdőlapi hangerő gyorspanel (`opacity` + finom függőleges csúszás) |
-| `qs` / `qs_out` | 190 / 150 ms | Gyorsbeállítások központ alulról felúszása / zárása |
+| `qs` / `qs_out` | 190 / 150 ms | a Gyorsbeállítások és az Összes app panel alulról felúszása / zárása |
 | `switcher` / `switcher_out` | 180 / 150 ms | Appváltó nyitása / zárása |
 | `card_close` | 170 ms | Appváltó kártya-bezárás (felfelé kiúszás + elhalványulás) |
 | `toast` / `toast_out` | 160 / 150 ms | rendszer-pirula (toast) beúszása / elhalványulása |
@@ -562,47 +562,32 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
 - **Átmenetek:** a fő oldalváltás (`home ↔ settings / apps`) `170 ms` áttűnés (`0 ms`, ha az
   animációk ki vannak kapcsolva).
 
-> Tokenek: `dock_dot` (`6 dp`) az Összes app ikonjai alatti futó-pötty helye; `glass` (`18 dp`) a kártyák kerekítése;
+> Tokenek: `glass` (`18 dp`) a kártyák kerekítése;
 > `vol_panel_w` (`340 dp`), `vol_level` (`48 dp`), `vol_seg` (`18 dp`), `vol_seg_cur` (`36 dp`), `MOTION["popover"]` (`160 ms`) a
 > hangerő gyorspanelhez; `GLASS`, `RIM` a háttér fölötti áttetsző felületekhez (kontrasztjuk unittesztben, mindkét témában).
 
-### 2. lépcső – Összes app (megvalósítva, tablet-üveg elrendezés)
+### 2. lépcső – Összes app panel (57. kör)
 
-A Kezdőlap stílusához illeszkedő teljes képernyős alkalmazástár (`src/apps_page.py`),
-`1280×720`-as alapon (`1920×1080`-on is arányosan `dp`-vel skálázva), közvetlen beépített
-kereséssel és szűréssel:
+A gyorspanel párja: a sáv középső gombja fölött nyílik, a futó app fölött is, az app közben a helyén marad és nem kerül le.
+`src/apps_panel.py`: a réteg, a mozgás és a billentyűzet; `src/apps_page.py`: az appok listája, a keresés, a szűrés és az
+indítás; `src/apps_swipe.py`: a fel- és lehúzás döntései (`Pull`).
 
-- **Háttér (`app.backdrop.paper(soft=True)`):** a Kezdőlap háttere az áttetsző felület színével (`GLASS`) fedve, többlet
-  CPU- és memóriaigény nélkül; a szöveg (`≥ 7:1`) és a halvány szöveg (`≥ 4,5:1`) kontrasztja így bármilyen képen garantált.
-- **Kiegyensúlyozott egysoros felső vezérlősáv (`14 dp`–`18 dp` margó, `32 dp` oldalmargó):**
-  - Bal oldalon cím (`Összes app`, `28 dp`), mellette az érintésbarát szegmentált
-    kategóriaszűrő (`Mind`, `Linux`, `Android`, `Web` – `44 dp` magas, aktív állapotban
-    kitöltve). Nincs felesleges „N alkalmazás · hosszan nyomva…” alcím.
-  - Közöttük a `Látható: x / y` számláló (`14 dp` ≥ `13 dp`, üresen is fenntartott hellyel, így a
-    keresőmező helyzete szűrőváltáskor sem változik), amely csak keresés vagy szűrés közben kap szöveget.
-  - Jobb oldalon ugyanabban a sorban, mindig láthatóan a kerekített (`border-radius: 999 dp`,
-    `44 dp` magas, `16 dp` betű) érintőbarát keresőmező (`Gtk.SearchEntry`, `.ds-apps-search`),
-    amely a magyar `squeekboard` billentyűzettel is kényelmes, szűrőtől függetlenül látható, és a
-    szűrőkkel együtt azonnal, ékezetmentesen szűr (`fold_hungarian`: pl. `idojaras` → `Időjárás`).
-- **Sűrűbb ikonrács, magyar elválasztás és egységes keretek:**
-  - Hivatalos magyar ábécérend (`hungarian_sort_key`: `Á, É, Ö, Ő, Ü, Ű` és a kétjegyű
-    betűk helyes sorrendben).
-  - Sűrűbb rács (`140×112 dp` fix kártyák, 7–8 oszlop 720p-n, `2 dp` sorköz, `1080p`-n
-    arányosan skálázva; egyszerre 35–40 app látható 720p-n): `apps_icon = 60 dp` (≥ `56 dp`,
-    `14 dp` saroksugár) ugyanabból az `app_icons` adaptív kompozitorból. A `6 dp`-s futó pötty az ikon alatt fix helyen ül, indítás és hiba az ikonon belül jelenik meg.
-  - Szabályozott magyar szóelválasztás (`format_app_label`): csak szóhatáron, kötőjelnél
-    vagy valós magyar összetett szóhatáron / szótagolva törik (`Dokumentum-\nmegjelenítő`),
-    önkényes Pango karaktervágás (`Dokumentu-mmegjelenítő`) nélkül.
-  - Kompozitor és helyettesítő webapp-ikon: a körvonal-sziluett alapján választott
-    tiszta semleges keretháttér (sötét ikon – pl. `Számológép`, `Konzol`, `mpv` – világos
-    semleges lapra kerül, nincs sötétbe olvadás, nincs alsó vágott csík és véletlenszerű
-    halvány háttér); hiányzó webapp-ikon esetén a névből determinisztikusan képzett,
-    színes keret + fehér földgömb (élesben a favicon-letöltés
-    marad az elsődleges, monogram nincs).
-  - Koppintás → azonnali indítás (`.launching` / `.launch-err`), hosszú nyomás → egységes
-    `ds.Modal` műveletmenü (`Kezdőlapra` / `Eltávolítás a kezdőlapról`). Visszalépés a
-    waybar `← Vissza` / `Esc` / `Kezdőlap` gombjával, valamint a Kezdőlapon felfelé / az Összes app
-    tetején lefelé ujjkövető függőleges húzással (`src/apps_swipe.py`); üres találatnál barátságos üres kártya.
+- **Hely és méret (`panel_place`):** 780 × 580 dp, kisebb helyen arányosan kisebb, a szélektől és a tetejétől legalább 16 dp-re,
+  a gomb közepéhez igazítva. 6 oszlop, vagy annyi, hogy egy app érintési helye legalább 104 dp széles maradjon.
+- **Kinézet:** a gyorspanel színe, sarka és sötétítése. Az ikon 60 dp, a Kezdőlap ikonjainak rajzával (`dock.Stand`), a futó
+  app alatt ugyanaz a vonal. A név legfeljebb két sor: magyar szótaghatáron vagy szóközön törik (`format_app_label`).
+- **Mozgás (`Sheet`):** három szám (átlátszóság, eltolás, sötétítés) elrendezés nélkül. Gombra a gyorspanel ideje és görbéje;
+  felhúzáskor a panel a sáv mögül jön az ujjal, elengedéskor 12 % vagy 300 px/mp dönt. Lehúzni a fejlécről, vagy a rács
+  tetejéről lehet.
+- **Zárás:** a gomb, mellé koppintás, lehúzás, Vissza és Escape (előbb a hosszú nyomás menüje), Kezdőlap, Appváltó, a
+  billentyűzet gombja. A gyorspanel, az Otthon ablak és ez egyszerre csak egy lehet nyitva, a váltás átúszik.
+- **Keresés:** nyitáskor nincs fókusz. A mezőbe koppintva a panel a billentyűzet fölé megy és alacsonyabb lesz (`PanelForm`),
+  utána jön a billentyűzet (`panel_field`). Enterre az első találat indul.
+- **Indítás:** a panel becsukódik, az app a szokásos úton indul. A lerakott app képe a csempéjéből, vagy ha az nem látszik, a
+  panel ikonjából nő ki (`LiveHome.open(origin=…)`); a háttér ilyenkor az, ami tényleg ott van, a Kezdőlap nem villan be.
+- **Takarékosság:** a rács tétlenben épül fel, appok változásakor csak az eltűnt és az új elemek cserélődnek. Zárva semmi nem fut.
+- Magyar ábécérend (`hungarian_sort_key`), ékezet nélküli keresés (`fold_hungarian`), hiányzó webapp-ikonnál a névből képzett
+  színű keret. Próba: `tests/apps_probe.py`.
 
 ### Egységes felugró párbeszédablak (`ds.Modal`, v0.3)
 
@@ -1098,8 +1083,7 @@ A launcher teljes navigációját egyetlen állapotgép (`NavigationState`) és 
 A vezérlő nyilvántartja:
 - a jelenlegi helyet (`current_place`: `home`, `apps`, `settings`, `app`),
 - a `Beállítások` aloldal-útvonalát (`settings_path`),
-- az `Appváltó` állapotát (`switcher_open`, `pre_switcher_place`),
-- és az `Összes app` görgetési pozícióját (`apps_scroll_y`, újranyitáskor nullázva).
+- és az `Appváltó` állapotát (`switcher_open`, `pre_switcher_place`).
 
 > **Gazda döntése (2026-12-20):** **App alatt mindig a Kezdőlap legyen.** Ez felülírja a korábbi „oda térjen vissza, ahonnan indították” szabályt. Ha egy app (Android, Linux, böngésző) megnyílt és takar, a launcher alatta némán a Kezdőlapra vált; lerakás, bezárás (`X`), gyökér-`Vissza` és külső kilépés/összeomlás után mindig a Kezdőlap jön elő. Sikertelen indításkor marad a kiinduló oldal a hibaüzenettel. Az `Appváltó` `Layer.OVERLAY` rétegben a futó app fölé nyílik, lerakás és átméretezés nélkül.
 
@@ -1109,10 +1093,10 @@ A vezérlő nyilvántartja:
 |---|---|---|---|---|
 | 1 | Bármely képernyő / app | **Ház** (alsó sáv, `W-h`, alsó szélről húzás) | `home` | Minden aktív/háttérben lévő app-ablak lerakása (`minimize_all_app_windows`), Appváltó zárása. |
 | 2 | `home` | Dokk / csempe indítás | `app` | A launcher alatta a Kezdőlapon marad. |
-| 3 | `home` | Összes app gomb | `apps` | Keresőmező fókusz nélkül, tiszta állapotban, felülről nyílik (OSK nem jön fel). |
+| 3 | `home` / `settings` / `app` | Összes app gomb | változatlan | A panel réteg, nem oldal: az app a helyén marad. Mindig tiszta állapotban, felülről nyílik, billentyűzet nélkül. |
 | 4 | `home` | Beállítások gomb | `settings` (`[]`) | Főoldal. |
-| 5 | `apps` / `settings` | App indítása (Android / Linux / webapp) | `app` | Ha az app sikeresen takar, a launcher alatta némán `home`-ra vált; hiba esetén marad a kiinduló oldal a hibaüzenettel. |
-| 6 | `apps` | **Vissza** | `home` | Egy szinttel vissza (app nélkül változatlan). |
+| 5 | `settings` | App indítása (Android / Linux / webapp) | `app` | Ha az app sikeresen takar, a launcher alatta némán `home`-ra vált; hiba esetén marad a kiinduló oldal a hibaüzenettel. |
+| 6 | nyitott Összes app panel | **Vissza** | változatlan | Előbb a hosszú nyomás menüje, utána a panel csukódik. |
 | 7 | `settings` (aloldal `["system", ...]`) | **Vissza** | `settings` (szülő) | Egy szinttel vissza a `settings_path` veremben (app nélkül változatlan). |
 | 8 | `settings` (gyökér `[]`) | **Vissza** | `home` | Beállítások bezárása, vissza a Kezdőlapra. |
 | 9 | `app` | **Lerakás (`_`)** vagy **Bezárás (`X`)** | `home` | Több nyitott appnál **egyik háttérben lévő app sem ugrik elő** (`minimize_all_app_windows`); mindig a Kezdőlap jön elő. Linux- és Chromium-ablaknál a bezárás csak kérés: a Kezdőlap akkor jön, ha az ablak tényleg eltűnt. |
@@ -1120,12 +1104,12 @@ A vezérlő nyilvántartja:
 | 11 | `app` (Android, gyökéroldal) | **Vissza** | `home` | Csak biztos kilépésnél: eltűnt az ablak, vagy a `dumpsys window displays` fókusza az Android-launcheren / másik nyitott appon áll. Ismeretlen állapotnál marad az app. Ha az ablak már eltűnt, nincs kilépő takarás, különben friss képből készül (ikonkép nem villanhat be). |
 | 12 | `app` (Linux, ablak él) | **Vissza** | `app` | `Alt+Left` az appnak. |
 | 13 | `app` (Linux / Android, ablak bezárult) | Ablak eltűnik | `home` | A Wayland toplevel-figyelő észleli, és a Kezdőlapra tér vissza (más app nem ugrik elő). |
-| 14 | `home` / `apps` / `settings` / `app` | **Appváltó** gomb | `switcher` | `Layer.OVERLAY` rétegben nyílik; futó app **nem** rakódik le és **nem** méreteződik át (videó/hang megy tovább). |
+| 14 | `home` / `settings` / `app` | **Appváltó** gomb | `switcher` | `Layer.OVERLAY` rétegben nyílik; futó app **nem** rakódik le és **nem** méreteződik át (videó/hang megy tovább). |
 | 15 | `switcher` | Futó app kártyája | `app` | Csak bezárja az Appváltót, nincs indítókép vagy villanás. |
 | 16 | `switcher` | Másik app kártyája | `app` | Közvetlen váltás, a Kezdőlap nem villan be; alatta `home` marad. |
 | 17 | `switcher` | **Vissza** / **Appváltó** / üres terület | előző | Bezárja az Appváltót; ha app volt elöl, változatlanul elöl marad a fejlécével együtt. |
 | 18 | `switcher` | App kártya `X` / felfelé söprés / `Mind bezárása` | `switcher` / `home` | Az app(ok) bezárulnak. A kérdező app (például mentést kér) a kérdésével előjön, több kérdezőnél egymás után. A lassan záródó app nem ugrik elő: amíg nyitva van, a kártyája látszik; az utolsó tényleges bezárulása után magától becsukódik, és a Kezdőlap látszik. |
-| 19 | `apps` / `home` (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van; lerakásakor az előző háttér-app **nem** ugrik elő. |
+| 19 | `home` vagy a panel (futó háttér-appnál) | Másik app indítása | `app` | Az új app elöl van; lerakásakor az előző háttér-app **nem** ugrik elő. |
 | 20 | Bármely `app` | Külső / CLI indítás (`--open N`, ismeretlen forrás) | `app` | Alatta `home`. |
 
 ### 2. Egyablakos Waydroid (`multi_windows=false`) több-appos lerakás és fejléc
