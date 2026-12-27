@@ -265,7 +265,7 @@ elem a csempéhez és a laphoz képest ≥ 3:1. Régi, kézzel beírt szín a fo
 
 | Kategória | Tartalom | Modul |
 | --- | --- | --- |
-| **Hálózat** | WiFi, Bluetooth (aloldalak) | `settings_net.py` |
+| **Hálózat** | WiFi, Bluetooth (aloldalak), tetejükön kapcsoló | `settings_net.py`, `net_model.py` |
 | **Kijelző** | felbontás (aloldal), felületméret, képernyő tisztítása | `settings_frame.py` |
 | **Hang** | hangerő, némítás, kimenet, automatikus BT-váltás, billentyűhang | `settings_sound.py` |
 | **Megjelenés** | téma (Világos / Sötét / Automatikus), navigációs gombok helye, animációk, háttérkép | `settings_frame.py` |
@@ -843,7 +843,7 @@ Cím nincs, felül a fogantyú áll. A panel sarka 28, a belső margója 14, min
 
 1. **Feltételes zenesor (`src/mpris.py`, 70 dp, felül):** D-Bus MPRIS2 figyelővel borító (`load_cover`, ha van), cím, előadó és keret nélküli
    Előző / Lejátszás-Szünet / Következő gombok; csak aktív lejátszónál látszik, felül áll, így megjelenése nem mozgatja a többi elemet.
-2. **Hat gomb, 3 × 2** (20-as sarok; `.is-compact`: alacsonyabb): *WiFi*, *Bluetooth*, *Időzítő* (futás közben kitöltve, a hátralévő idővel), *Képernyőkép*, *Képkeret*, *Takarítási zár (`30 mp`)*. Rövid koppintás = be/ki váltás, hosszú nyomás = a megfelelő Beállítások-oldal.
+2. **Hat gomb, 3 × 2** (20-as sarok; `.is-compact`: alacsonyabb): *WiFi*, *Bluetooth*, *Időzítő* (futás közben kitöltve, a hátralévő idővel), *Képernyőkép*, *Képkeret*, *Takarítási zár (`30 mp`)*. A *WiFi*, a *Bluetooth* és az *Időzítő* koppintásra belső lapot nyit, a többi művelet; hosszú nyomás = a megfelelő Beállítások-oldal.
 3. **Csúszkasorok (`ds.Slider`, `auto_hide_value=True`):** a % csak állítás közben látszik, 1,2 mp-cel elengedés után halványul el. A *Hangerő* mellett kerek némítás gomb és nyíl (**Hang** belső lap: HDMI + párosított BT hangeszközök, nem hangeszközök kiszűrve, automatikus BT-váltás, Bluetooth-beállítások); alatta a *Fényerő* (ha nem állítható, **Megjelenés** sor) mellett kerek sötét mód gomb (automatikus témánál a most láthatónak az ellenkezőjére vált kézi módban) és nyíl (**Megjelenés** belső lap, a Beállításokkal közös `AppearancePicker`). A két belső lap `NavStack` (`hhomogeneous`/`vhomogeneous`) alatt, azonos panelmérettel csúszik oldalra.
 4. **Alsó sor:** balra *Kikapcsolás* (fölötte kis menü a `power_menu.PowerActions` közös logikájával, teljes képet sötétítő `dim_cover` réteggel), középen a mai dátum, jobbra *Beállítások* gomb frissítés pöttyel. A Kezdőlap felső sávjáról eltűnt a Beállítások és a Kikapcsolás gomb; a CPU-grafikon a jobb szélre került, frissítésnél külön „Frissítés” kapszula jelenik meg.
 
@@ -856,6 +856,17 @@ Cím nincs, felül a fogantyú áll. A panel sarka 28, a belső margója 14, min
 nagyításhoz új betűkészletet tartana meg. Futás közben a két középső szám nő bele a visszaszámlálásba (`MOTION["timer"]`), a gombsorok
 egymás után cserélődnek. Képkocka csak mozgás közben készül; az idő a launcher egyetlen számlálója (`countdown.py`).
 Hang: a lap a `click_link.py` foglalatán a futó `keyclick.py`-tól kér kattanást; amíg a kapcsolat él, a hangfolyam nyitva áll.
+
+**WiFi és Bluetooth lap (`src/net_page.py`, `src/net_model.py`).** A `NetModel` GTK nélküli, és egy van belőle: a gyorspanel, a Beállítások
+és a csempék ugyanazt az állapotot nézik, ezért egyszerre csak egy keresés és egy művelet fut. Parancs csak háttérszálon indul, és csak
+amíg egy lap látszik; a lap vagy a panel zárása a Bluetooth-keresést is leállítja. A kapcsoló azonnal átáll, hiba esetén visszaáll. Frissüléskor
+a látszó sorok a helyükön maradnak, az új a végére kerül (`netops.keep_order`), rendezés csak megnyitáskor van. A Bluetooth lap megnyitása
+semmit nem kapcsol be, és szóló BT-hangnál csak gombra keres. A sorok előre elkészülnek, csúszás közben nem változnak.
+
+**Jelszó lap.** Az egyetlen lap, ahol a panel mérete változik (`PanelForm`): összemegy, és a billentyűzet fölé csúszik. A mező a mozgás végén
+lesz aktív, a billentyűzet onnan indul, így nem akasztja meg a csúszást. A billentyűzet ilyenkor az `OVERLAY` rétegbe kerül (`panel_field`), az
+alatta lévő app mérete nem változik. A jelszó az `nmcli` bemenetére megy, parancssorba, naplóba, üzenetbe nem; a lap elhagyása kiüríti a mezőt.
+Próba: `tests/net_probe.py` (utánzott `nmcli` és `bluetoothctl`), `tests/leak_probe.py halozat`.
 
 **Billentyűzet és rétegpanelek (`src/osk_proxy.py`, `OskTapGate`).** A panel nem ablak, ezért alatta az app
 marad az aktív ablak. A panelre vagy koppintható üzenetre tett érintés nem számít az app mezőjébe tett

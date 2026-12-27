@@ -11,12 +11,12 @@ Főlap (felülről lefelé):
   3. hangerő és alatta fényerő (ha állítható, különben „Megjelenés” sor) kerek mellékgombbal és nyíllal,
   4. alsó sor: kikapcsolás (fölötte kis menü), mai dátum, Beállítások (frissítés pöttyel).
 
-Belső lapok (azonos panelmérettel, oldalra csúszással): Hang, Megjelenés, Időzítő (timer_page.py).
+Belső lapok (azonos panelmérettel, oldalra csúszással): Hang, Megjelenés, Időzítő (timer_page.py), WiFi és Bluetooth
+(net_page.py); a WiFi jelszó lapja a billentyűzet fölé emeli a panelt.
 A GTK-független segédek közvetlenül importálhatók és unittesztelhetők.
 """
 import datetime
 import os
-import subprocess
 import threading
 import time
 
@@ -36,6 +36,7 @@ try:
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gdk, GLib, Gtk  # noqa: E402
     import ds as pth_ds  # noqa: E402
+    import net_page as pth_net_page  # noqa: E402
     import timer_page as pth_timer_page  # noqa: E402
     try:
         gi.require_version("Gtk4LayerShell", "1.0")
@@ -47,6 +48,7 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
     GLib = None
     Gtk = None
     pth_ds = None
+    pth_net_page = None
     pth_timer_page = None
     LS = None
 
@@ -230,10 +232,19 @@ class QuickSettingsPanel:
         self.nav.add("sound", self._build_sound_page())
         self.nav.add("appearance", self._build_appearance_page())
         self.nav.add("timer", self._build_timer_page())
+        net = self.app.net
+        self.wifi_page, self.bt_page = pth_net_page.WifiPage(self, net), pth_net_page.BtPage(self, net)
+        self.pw_page = pth_net_page.PasswordPage(self, net)
+        self.pages = {"timer": self.timer_page, "wifi": self.wifi_page, "bt": self.bt_page, "wifi_pw": self.pw_page}
+        for name in ("wifi", "bt", "wifi_pw"):
+            self.nav.add(name, self.pages[name].widget)
         self.panel_overlay.set_child(self.nav.stack)
         self.power_pop = self._build_power_pop()
         self.panel_overlay.add_overlay(self.power_pop)
         self.panel.append(self.panel_overlay)
+        self.form = pth_net_page.PanelForm(self.panel, self.panel_overlay, self.nav.stack, self.animated)
+        self._osk_watch = self._on_osk
+        pth_ds.watch_osk(self._osk_watch)
 
         swipe = Gtk.GestureDrag()
         swipe.connect("drag-begin", self._on_swipe_begin)
@@ -289,12 +300,12 @@ class QuickSettingsPanel:
         # 2. A hat csempe 3 × 2-ben
         self.wifi_tile = self._make_tile(
             "wifi", "halozat", "WiFi", "Kikapcsolva",
-            on_tap=self._on_wifi_tap,
+            on_tap=lambda: self.show_page("wifi"),
             on_long=lambda: self._open_settings_cat("halozat/wifi"),
         )
         self.bt_tile = self._make_tile(
             "bt", "bluetooth", "Bluetooth", "Kikapcsolva",
-            on_tap=self._on_bt_tap,
+            on_tap=lambda: self.show_page("bt"),
             on_long=lambda: self._open_settings_cat("halozat/bluetooth"),
         )
         self.timer_tile = self._make_tile(
@@ -453,7 +464,7 @@ class QuickSettingsPanel:
     def _build_timer_page(self):
         head, self.ic_timer_back, _spin = self._build_subpage_header("Időzítő")
         self.timer_page = pth_timer_page.TimerPage(
-            self.app, head, lambda: not self.backdrop.has_css_class("no-anim"))
+            self.app, head, self.animated)
         return self.timer_page.widget
 
     def _build_power_pop(self):
@@ -503,6 +514,13 @@ class QuickSettingsPanel:
                 s.prepare(w, renderer)
         self.timer_page.dial.prepare(pth_ds.dp(240))
         self._load_sound_outputs_async()        # a Hang lap sorai így nem az első becsúszás közben készülnek
+        self.wifi_page.prepare((10,))
+        self.bt_page.prepare((6, 4))
+        if renderer is not None:
+            pth_net_page.warm([p.widget for p in (self.wifi_page, self.bt_page, self.pw_page)], renderer,
+                              pth_design.palette(self.app.current_ds_theme()))
+        net = self.app.net
+        net.refresh_radios(then=lambda: (net.wifi_scan(rescan=False), net.bt_refresh("list")))
         return False
 
     def _make_tile(self, key, icon_name, title, sub, on_tap, on_long):
@@ -549,6 +567,8 @@ class QuickSettingsPanel:
                    self.ic_app_row, self.ic_power, self.ic_settings, self.ic_sound_back, self.ic_app_back,
                    self.ic_timer_back):
             ic.set_color(pal["fg"])
+        for page in (self.wifi_page, self.bt_page, self.pw_page):
+            page.paint(pal)
         self.ic_vol_mute.set_color(pal["on_fg" if self.muted else "fg"])
         is_dark = self.app.current_ds_theme() == "dark"
         self.ic_theme.set_color(pal["on_fg" if is_dark else "fg"])
@@ -719,6 +739,12 @@ class QuickSettingsPanel:
             self._sync_ui(update_sliders=True)
 
     # ------------------------------------------------------------ belső lapok
+    def animated(self):
+        return not self.backdrop.has_css_class("no-anim")
+
+    def sliding(self):
+        return self.nav.stack.get_transition_running()
+
     def show_page(self, name, animate=True):
         self._hide_power_pop()
         if name == "sound":
@@ -728,17 +754,37 @@ class QuickSettingsPanel:
             self._load_sound_outputs_async()
         elif name == "appearance":
             self.appearance.refresh(self._settings_dict())
-        elif name == "timer":
-            self.timer_page.on_show()
-        self.nav.push(name, animate=animate and not self.backdrop.has_css_class("no-anim"))
+        elif name in self.pages:
+            self.pages[name].on_show()
+        self.nav.push(name, animate=animate and self.animated())
+
+    def ask_password(self, ssid, msg=""):
+        """A WiFi jelszó lapja: a panel összemegy, és a billentyűzettel együtt felcsúszik fölé."""
+        self.pw_page.on_show(ssid, msg)
+        self.nav.push("wifi_pw", animate=self.animated())
+        self.form.go(self.pw_page.widget, self.form.keyboard_lift(), self.pw_page.arm)
+
+    def _on_osk(self, shown):
+        """A billentyűzet a saját gombjával is becsukható: a panel vele megy le, és újra fel."""
+        if self.visible and self.pw_page.shown:
+            self.form.go(self.pw_page.widget, self.form.keyboard_lift() if shown else 0)
+
+    def _leave_pages(self):
+        for name in reversed(self.nav.path[1:]):
+            if name in self.pages:
+                self.pages[name].on_hide()
 
     def go_back(self, animate=True):
         """Egy lépés vissza: a kis menü vagy a belső lap csukódik; hamis, ha már a főlap áll. A panelt a close() zárja."""
         if self._power_open:
             self._hide_power_pop()
             return True
-        if self.nav.pop(animate=animate and not self.backdrop.has_css_class("no-anim")):
-            self.timer_page.on_hide()
+        left = self.nav.current()
+        if self.nav.pop(animate=animate and self.animated()):
+            if left in self.pages:
+                self.pages[left].on_hide()
+            if left == "wifi_pw":
+                self.form.go(None, 0)
             return True
         return False
 
@@ -918,35 +964,30 @@ class QuickSettingsPanel:
             return
         self._out_loading = True
 
-        def work():
-            out_lbl = pth_audio.active_output_label(pth_audio.get_audio_state())
-            wifi_on = pth_netops.wifi_radio_enabled() if hasattr(pth_netops, "wifi_radio_enabled") else self.wifi_enabled
-            bt_on = None
-            try:
-                r = subprocess.run(["bluetoothctl", "show"], capture_output=True, text=True, timeout=2.0)  # noqa: S603  # fix parancslista
-                if r.returncode == 0 and "Powered:" in r.stdout:
-                    bt_on = "Powered: yes" in r.stdout
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            return out_lbl, wifi_on, bt_on
-
-        def apply(res):
+        def apply(out_lbl):
             self._out_loading = False
-            out_lbl, wifi_on, bt_on = res
             self.output_label = out_lbl
-            if wifi_on is not None:
-                self.wifi_enabled = bool(wifi_on)
-            if bt_on is not None:
-                self.bt_powered = bool(bt_on)
             if self.visible:
                 self._sync_ui(update_sliders=False)
             return False
 
-        def bg():
-            res = work()
-            GLib.idle_add(apply, res)
+        def work():
+            GLib.idle_add(apply, pth_audio.active_output_label(pth_audio.get_audio_state()))
+        threading.Thread(target=work, daemon=True).start()
+        self.app.net.refresh_radios()
 
-        threading.Thread(target=bg, daemon=True).start()
+    def on_radio(self, kind, on):
+        """Ki- vagy bekapcsolták a WiFi-t vagy a Bluetoothot, itt, a Beállításokban vagy máshol."""
+        if kind == "wifi":
+            self.wifi_enabled = bool(on)
+            if not on:
+                self.wifi_ssid = None
+        else:
+            self.bt_powered = bool(on)
+            if not on:
+                self.bt_device = ""
+        if self.visible:
+            self._sync_ui(update_sliders=False)
 
     def _load_initial_state(self):
         vol = getattr(self.app, "volume", None)
@@ -1062,50 +1103,6 @@ class QuickSettingsPanel:
         self._save_settings(cfg)
         self.app._recolor()
         self.appearance.refresh(cfg)
-
-    def _on_wifi_tap(self):
-        want = not self.wifi_enabled
-        self.wifi_enabled = want
-        if not want:
-            self.wifi_ssid = None
-        elif os.environ.get("PTH_TEST"):
-            self.wifi_ssid = "KonyhaWiFi"
-            self.wifi_signal = 85
-        self._sync_ui(update_sliders=False)
-        if os.environ.get("PTH_TEST"):
-            return
-        if hasattr(self.app, "show_toast"):
-            self.app.show_toast("WiFi bekapcsolva" if want else "WiFi kikapcsolva",
-                                "halozat" if want else "wifi_off")
-
-        def work():
-            try:
-                subprocess.run(["nmcli", "radio", "wifi", "on" if want else "off"], timeout=5.0)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            GLib.idle_add(lambda: (self.app._poll_status(force=True), False)[1])
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_bt_tap(self):
-        want = not self.bt_powered
-        self.bt_powered = want
-        if not want:
-            self.bt_device = ""
-        self._sync_ui(update_sliders=False)
-        if os.environ.get("PTH_TEST"):
-            return
-        if hasattr(self.app, "show_toast"):
-            self.app.show_toast("Bluetooth bekapcsolva" if want else "Bluetooth kikapcsolva", "bluetooth")
-
-        def work():
-            try:
-                subprocess.run(["bluetoothctl", "power", "on" if want else "off"], timeout=5.0)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            GLib.idle_add(lambda: (self.app._poll_status(force=True), False)[1])
-
-        threading.Thread(target=work, daemon=True).start()
 
     def _on_mute_tap(self):
         self._vol_user_ts = time.monotonic()
@@ -1240,8 +1237,9 @@ class QuickSettingsPanel:
         if self._close_tid:
             GLib.source_remove(self._close_tid)
             self._close_tid = 0
-        self.timer_page.on_hide()
+        self._leave_pages()
         self.nav.reset()
+        self.form.reset()
         self._hide_power_pop()
         self.vol_level.hide_value_now()
         self.bright_level.hide_value_now()
@@ -1286,7 +1284,7 @@ class QuickSettingsPanel:
         self._hide_power_pop()
         self._drop_bar_catchers()
         self.panel.set_opacity(1.0)
-        self.timer_page.on_hide()
+        self._leave_pages()
         self.backdrop.remove_css_class("is-open")
         if hasattr(self.app, "sync_nav_state"):
             self.app.sync_nav_state()

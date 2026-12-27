@@ -9,6 +9,7 @@ from test_round5_threading import _load_class_methods
 
 sys.path.insert(0, SRC)
 import settings  # noqa: E402
+import net_model
 import topbar as tb  # noqa: E402
 
 
@@ -176,7 +177,8 @@ class TestRadioQuestion(unittest.TestCase):
                "run_async": lambda cmd, done, *_a: self.asked.append((cmd[0], done))}
         fns = _load_class_methods("launcher.py", "Launcher", ["_sync_radio_pills", "_radio_known", "_poll_radios"], env)
         self.app = a = types.SimpleNamespace(topbar=mock.Mock(), wifi_state=("Háló", 80), _bt_names=["Hangszóró"], _wired=False,
-                                             _radio_on={"wifi": None, "bt": None}, _radio_asked=set())
+                                             _radio_on={"wifi": None, "bt": None}, _radio_asked=set(),
+                                             net=net_model.NetModel(None, None))
         for name, fn in fns.items():
             setattr(a, name, types.MethodType(fn, a))
         a._poll_radios(True, True)

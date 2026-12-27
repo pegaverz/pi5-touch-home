@@ -346,6 +346,7 @@ pth_ha_service = _optional_import("ha_service")
 import locate as pth_locate  # noqa: E402
 pth_mpris = _optional_import("mpris")
 import navigation as pth_navigation  # noqa: E402
+import net_model as pth_net_model  # noqa: E402
 import netops as pth_netops  # noqa: E402
 import osk_proxy as pth_osk  # noqa: E402
 import perf as pth_perf  # noqa: E402
@@ -587,26 +588,9 @@ def run(cmd, timeout=30, input=None):  # noqa: A002
         return 1, "", str(e)
 
 
-def _nm_con_uuids():
-    rc, out, _ = run(["nmcli", "-t", "-f", "UUID", "con", "show"], 10)
-    return set(out.split()) if rc == 0 else None
-
-
 def wifi_connect(ssid, pw=None, timeout=60):
-    """WiFi csatlakozás nmcli-vel (blokkoló, háttérszálból hívd).
-
-    A jelszó nem kerül parancssorba (ott a folyamatlistában bárki látná): az
-    `nmcli --ask` titokügynöke a standard bemenetről olvassa. Sikertelen
-    próbálkozás után csak az ezzel újonnan létrejött profil törlődik, a korábbi,
-    működő profil (ugyanazzal a névvel) megmarad."""
-    if not pw:
-        return run(["nmcli", "dev", "wifi", "connect", ssid], timeout)
-    before = _nm_con_uuids()
-    res = run(["nmcli", "--ask", "dev", "wifi", "connect", ssid], timeout, input=pw + "\n")
-    if res[0] != 0 and before is not None:
-        for uuid in sorted((_nm_con_uuids() or set()) - before):
-            run(["nmcli", "con", "delete", "uuid", uuid], 15)
-    return res
+    """Csatlakozás új hálózathoz (blokkoló, háttérszálból hívd); a jelszó útja: netops.wifi_connect."""
+    return pth_netops.wifi_connect(run, ssid, pw, timeout)
 
 
 def wifi_connect_async(ssid, pw, done, timeout=60):
@@ -1338,11 +1322,12 @@ def btn_label(btn, text=None, xalign=0.5):
     return ch
 
 
-def set_osk_visible(visible):
+def set_osk_visible(visible, panel=False):
+    """`panel`: a gyorspanel mezője kéri, ezért a billentyűzet a panel fölötti rétegbe kerül."""
     pth_event_log.log_event("osk", "request", "launcher", visible=bool(visible))
     try:
         import osk_proxy as _osk_p
-        _osk_p.send_osk_ctl("launcher_allow" if visible else "launcher_hide")
+        _osk_p.send_osk_ctl(("panel_field" if panel else "launcher_allow") if visible else "launcher_hide")
     except Exception:  # noqa: S110  # opcionális proxy jelzés
         pass
     spawn(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
@@ -1499,6 +1484,7 @@ class Launcher(Gtk.Application):
         self.dock_fallback_icons = []
         self.ask_modal = None
         self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
+        self.net = self._make_net()
         self.countdown = pth_countdown.Countdown(wall=lambda: now().timestamp())
         self.timer_end = None      # a futó időzítő vége a valódi idő szerint (datetime)
         self.timer_ready = ""      # ugyanez a feliratokhoz („14:05”)
@@ -2317,6 +2303,39 @@ class Launcher(Gtk.Application):
     def current_ds_theme(self):
         return getattr(self, "ds_theme", "light")
 
+    def _make_net(self):
+        """A gyorspanel lapjainak és a Beállítások › Hálózat lapnak közös modellje."""
+        def audio(kind, mac):
+            if not os.environ.get("PTH_TEST"):
+                pth_audio.switch_output(kind, bt_mac=mac)
+
+        def known(kind):
+            if kind == pth_net_model.WIFI:
+                self.set_wifi_state(*net.wifi_now())
+            else:
+                self.set_bt_state(net.bt_names())
+
+        def done(kind):
+            # a Bluetooth-kapcsolat csak pár pillanat múlva áll be véglegesen
+            GLib.timeout_add(2000 if kind == pth_net_model.BT else 0, lambda: (self._poll_status(force=True), False)[1])
+        net = pth_net_model.NetModel(run, GLib.idle_add, audio=audio, aud=lambda: SETTINGS.setdefault("audio", {}),
+                                     save=lambda: pth_settings.save(SETTINGS))
+        net.on_radio, net.on_known, net.on_done = self.set_radio, known, done
+        return net
+
+    def set_radio(self, kind, on):
+        """Ki- vagy bekapcsolták: a kapszulák és a csempék rögtön követik, a rendszer válasza előtt is."""
+        if not on and kind == "wifi" and self.wifi_state:
+            self.wifi_state = (None, 0)
+            if hasattr(self, "st_wifi"):
+                self.st_wifi.set_label(pth_netops.wifi_summary(None, 0))
+        elif not on and kind == "bt" and getattr(self, "_bt_names", ()):
+            self._bt_names = ()
+            self.st_bt.set_label("Nincs csatlakoztatva")
+        self._radio_known(kind, on)
+        if getattr(self, "quick_settings", None) is not None:
+            self.quick_settings.on_radio(kind, on)
+
     def set_wifi_state(self, ssid, sig):
         """Közös WiFi-állapot: kezdőlap állapotsora, Beállítások bal sáv és Hálózat oldal."""
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_WIFI") is not None:
@@ -2399,6 +2418,7 @@ class Launcher(Gtk.Application):
         self._radio_asked.discard(kind)
         self._radio_on[kind] = on
         self._sync_radio_pills()
+        self.net.radio_seen(kind, on)
 
     def _poll_radios(self, wifi, bt):
         """Kapcsolat nélkül: ki van-e kapcsolva a rádió, vagy csak a kapcsolat hiányzik."""
@@ -2407,7 +2427,9 @@ class Launcher(Gtk.Application):
         elif wifi is not None and "wifi" not in self._radio_asked:
             def wifi_known(rc, out, _err):
                 on, self._wired = pth_netops.wifi_device(out) if rc == 0 else (None, self._wired)
-                if not self.wifi_state[0]:                  # közben nem csatlakozott
+                if self.net.wifi.turning:                   # a kapcsoló kért állása látszik, amíg a rendszer átáll
+                    self._radio_asked.discard("wifi")
+                elif not self.wifi_state[0]:                # közben nem csatlakozott
                     self._radio_known("wifi", on)
             self._radio_asked.add("wifi")
             run_async(["nmcli", "-t", "-f", "TYPE,STATE", "device"], wifi_known)
@@ -2415,7 +2437,9 @@ class Launcher(Gtk.Application):
             self._radio_known("bt", True)
         elif bt is not None and "bt" not in self._radio_asked:
             def bt_known(rc, out, _err):
-                if not self._bt_names:
+                if self.net.bt.turning:
+                    self._radio_asked.discard("bt")
+                elif not self._bt_names:
                     self._radio_known("bt", "Powered: yes" in out if rc == 0 and "Powered:" in out else None)
             self._radio_asked.add("bt")
             run_async(["bluetoothctl", "show"], bt_known)
@@ -3779,8 +3803,8 @@ class Launcher(Gtk.Application):
         if name == "home":
             self._maybe_refresh_weather()
 
-    def _set_osk_visible_helper(self, on):
-        set_osk_visible(bool(on))
+    def _set_osk_visible_helper(self, on, panel=False):
+        set_osk_visible(bool(on), panel=panel)
 
     def _show_apps_from_swipe(self):
         """Ujjkövető húzással befejezett Kezdőlap → Összes app átmenet (azonos állapot, mint gombos nyitáskor)."""
@@ -5151,18 +5175,24 @@ class Launcher(Gtk.Application):
         self._last_status_poll = time.monotonic()
 
         def wifi_done(_rc, out, _err):
-            nets = pth_netops.parse_wifi_list(out)
-            self.set_wifi_state(*pth_netops.active_wifi(nets))
+            if self.net.wifi.turning:
+                return
+            now_on = pth_netops.active_wifi(pth_netops.parse_wifi_list(out))
+            self.set_wifi_state(*now_on)
+            self.net.wifi_seen(*now_on)
         run_async(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID",
                    "dev", "wifi", "list", "--rescan", "no"], wifi_done)
 
         def bt_done(_rc, out, _err):
+            if self.net.bt.turning:
+                return
             names = [ln.split(" ", 2)[2] for ln in out.splitlines()
                      if ln.startswith("Device ") and len(ln.split(" ", 2)) == 3]
             if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_BT") is not None:
                 dbt = os.environ["PTH_DEMO_BT"].strip()
                 names = [dbt] if dbt and dbt not in ("0", "off", "none") else []
             self.set_bt_state(names)
+            self.net.bt_seen(names)
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
 
         if (self.volume is None or not getattr(self, "audio_monitor", None)

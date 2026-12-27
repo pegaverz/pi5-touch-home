@@ -120,6 +120,7 @@ ANCHOR_BOTTOM_LR = 14  # BOTTOM(2) | LEFT(4) | RIGHT(8)
 ANCHOR_TOP_LEFT = 5     # TOP(1) | LEFT(4)
 ANCHOR_TOP_RIGHT = 9    # TOP(1) | RIGHT(8)
 LAYER_TOP = 2
+LAYER_OVERLAY = 3       # a gyorspanel rétege: az ő mezőjéhez a billentyűzet is ide, fölé kerül
 
 # zwp_virtual_keyboard_v1 opkódok (elrejtő gomb szűréséhez)
 VKM_CREATE_VIRTUAL_KEYBOARD = 0
@@ -522,7 +523,7 @@ def _question_open(win):
 
 def send_osk_ctl(cmd, **data):
     """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `show`: csak nyit | `hide`: csak zár |
-    `panel`: kinyílt a Gyorsbeállítások | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése |
+    `panel`: kinyílt a Gyorsbeállítások | `panel_field`: a gyorspanel egy mezője kéri | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése |
     `reload_show`: ugyanez, és a billentyűzet előjön | `restyle`: új színek, a nyitott billentyűzet előbb becsukódhat)."""
     try:
         with open(osk_pid_path(), encoding="utf-8") as f:
@@ -623,6 +624,14 @@ class OskTapGate:
         self.suppressed_pending = False
         self.overlay_touch = False    # az utolsó érintés a felület egy lebegő paneljére ment
         self.overlay_return = False   # a billentyűzet nyitva volt, csak a panel vette el a fókuszt
+        self.panel_field = False      # a gyorspanel saját mezője kéri a billentyűzetet
+        self.for_panel = False        # a kint lévő billentyűzet a panel mezőjéé
+
+    def on_panel_field(self):
+        """A gyorspanel mezője kéri: a panel nem ablak, ezért az aktív app szabályai itt nem számítanak."""
+        self.panel_field = True
+        self.manual_closed = False
+        self.manual_closed_at = -10.0
 
     def on_window_changed(self, win_key, now=None):
         wk = str(win_key or "").strip()
@@ -667,6 +676,7 @@ class OskTapGate:
         self._allow_active_touch = False
 
     def on_launcher_allow(self, on):
+        self.panel_field = False
         self.launcher_allow = bool(on)
         if on:
             self.manual_closed = False
@@ -681,6 +691,7 @@ class OskTapGate:
         self.manual_closed_at = t
         self.manual_open = False
         self.launcher_allow = False
+        self.panel_field = False
         self.last_tap_at = -10.0
         self._last_tap_bypassed_grace = False
         self.suppressed_pending = True
@@ -690,6 +701,7 @@ class OskTapGate:
         vissza. A következő, már nem a panelre tett koppintás a szokásos módon nyitja."""
         self.overlay_touch = True
         self.overlay_return = False
+        self.panel_field = False
         self.manual_open = False
         self.manual_closed = False
         self.manual_closed_at = -10.0
@@ -738,6 +750,10 @@ class OskTapGate:
         """has_field: van-e fókuszban szövegmező. Enélkül a billentyűzet csak kérésre jöhet: a squeekboard induláskor
         magától is megmutatja magát egy pillanatra."""
         t = time.monotonic() if now is None else float(now)
+        self.for_panel = self.panel_field
+        if self.panel_field:
+            self.suppressed_pending = False
+            return True, "panel_field"
         if not has_field and not self.manual_open and not (self.launcher_allow and is_launcher):
             self.suppressed_pending = True
             return False, "no_field"
@@ -796,7 +812,8 @@ class OskTapGate:
     def on_osk_closed(self, by_focus_loss=True, overlay_open=False):
         """overlay_open: a most kint lévő panel vette el a fókuszt; utána a nyitott billentyűzet
         visszajön, hogy a panel bezárása után minden úgy legyen, mint előtte."""
-        self.overlay_return = bool(by_focus_loss and overlay_open)
+        self.overlay_return = bool(by_focus_loss and overlay_open and not self.for_panel)
+        self.for_panel = self.panel_field = False
         self.suppressed_pending = False
         self.manual_open = False
         self.launcher_allow = False
@@ -860,6 +877,11 @@ def patch_exclusive_zone(pkt, zone=0):
     if len(pkt) != 12:
         return pkt
     return pkt[:8] + struct.pack("<i", int(zone))
+
+
+def patch_layer(pkt, layer):
+    """Egy zwlr_layer_shell_v1.get_layer_surface kérés rétegének cseréje."""
+    return pkt[:20] + struct.pack("<I", int(layer)) + pkt[24:] if len(pkt) >= 24 else pkt
 
 
 def parse_registry_global(pkt):
@@ -1041,6 +1063,7 @@ class AnimClient:
         self.ls_id = None
         self.configured = False
         self.swallow = False
+        self.layer = LAYER_TOP
         self.guard_size = None   # a két szél érintéselnyelő csíkja: (szélesség, magasság, felső hely)
         self.guard_ids = None    # (pool, buffer, ((surface, layer_surface) balra, jobbra))
         self.pending_vis_h = None
@@ -1163,7 +1186,7 @@ class AnimClient:
                 self.ls_id = self._alloc()
                 pkt = (wl_msg(self.compositor_id, WL_COMPOSITOR_CREATE_SURFACE, struct.pack("<I", self.surf_id))
                        + wl_msg(self.layer_shell_id, LAYER_SHELL_GET_LAYER_SURFACE,
-                                struct.pack("<IIII", self.ls_id, self.surf_id, 0, LAYER_TOP) + wl_str("pth-osk-anim"))
+                                struct.pack("<IIII", self.ls_id, self.surf_id, 0, self.layer) + wl_str("pth-osk-anim"))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_SIZE, struct.pack("<II", 0, h))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_ANCHOR, struct.pack("<I", ANCHOR_BOTTOM_LR))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", 0))
@@ -1726,7 +1749,7 @@ class SqueekboardProxySession:
             self._flush_held_open()
             self.state = "OPEN"
             self.last_vis_h = self.kb_h
-            self.avoider.on_osk_opened()
+            self._avoid()
             return
         self.state = "HOLD_OPEN"
         self.last_vis_h = max(1, visible_slide_height(self.kb_h, 0.02, opening=True))
@@ -1867,6 +1890,9 @@ class SqueekboardProxySession:
                 ls_id, surf_id = struct.unpack_from("<II", pkt, 8)
                 self.active_ls_id = ls_id
                 self.active_surf_id = surf_id
+                self.anim.layer = LAYER_OVERLAY if self.tap_gate.panel_field else LAYER_TOP
+                if self.tap_gate.panel_field:
+                    pkt = patch_layer(pkt, LAYER_OVERLAY)
                 self.pending_attach_buf = 0
                 self.state = "WAIT_CFG"
                 direct_out.append(pkt)
@@ -2057,10 +2083,15 @@ class SqueekboardProxySession:
             # Késve mégis új mező kapott fókuszt: a billentyűzet marad, az ablak újra fölé kerül
             self._undo_pre_restore()
 
+    def _avoid(self):
+        """Az aktív app kitér a billentyűzet elől; a gyorspanel mezőjénél a panel alatt marad, ahol volt."""
+        if not self.tap_gate.for_panel:
+            self.avoider.on_osk_opened()
+
     def _undo_pre_restore(self):
         pending, self._pre_at, self._pre_restored = self._pre_at, 0.0, False
         if pending and self.state in ("OPEN", "OPEN_SWAP"):
-            self.avoider.on_osk_opened()
+            self._avoid()
 
     def _focus_lost_restore(self, now):
         """Fókuszvesztés után, még a nyitott billentyűzet takarásában visszaállítja az ablakot."""
@@ -2092,7 +2123,7 @@ class SqueekboardProxySession:
             if now >= self.swap_at:
                 self.anim.hide()
                 self.state = "OPEN"
-                self.avoider.on_osk_opened()
+                self._avoid()
         elif self.state == "CLOSE_AVOID":
             if self.avoider.restore_ready():
                 self._start_close_cover()
@@ -2735,6 +2766,8 @@ def run_proxy():
                     tap_gate.on_launcher_allow(True)
                     for s in sessions:
                         s.reveal_suppressed(reason="launcher_tap")
+                elif cmd == "panel_field":
+                    tap_gate.on_panel_field()
                 elif cmd == "launcher_hide":
                     tap_gate.on_launcher_allow(False)
                 elif cmd == "toggle":

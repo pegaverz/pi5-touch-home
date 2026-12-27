@@ -715,6 +715,10 @@ window.ds-qs-win .ds-modal-backdrop { padding: 14px 16px 16px 16px; }
 .ds .ds-qs-subpage .ds-plate { border-radius: 16px; }
 .ds .ds-qs-subpage .ds-row { min-height: 52px; padding: 4px 16px; }
 .ds .ds-qs-subpage .ds-row.has-sub { min-height: 60px; }
+.ds .ds-qs-net-acts { padding: 4px 16px 12px 16px; }
+.ds .ds-qs-net-new { min-height: 48px; padding: 6px 0 6px 6px; }
+.ds .ds-qs-net-new .ds-section { margin: 0; padding: 0; }
+.ds .ds-qs-net-empty { padding: 4px 6px 8px 6px; }
 .ds .ds-qs-dot { min-width: 10px; min-height: 10px; border-radius: 999px; margin: 4px 4px 0 0; }
 .ds .ds-qs-power-pop { min-width: 280px; padding: 12px; border-radius: 20px;
     border: 1px solid transparent; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.30); }
@@ -885,6 +889,7 @@ window.ds-exit-win.ds.ds-dark { background: transparent; background-image: none;
 .ds .ds-seg { min-height: 14px; border-radius: 2px; }
 .ds .ds-seg.is-cur { min-height: 30px; }
 
+.ds .ds-switch-btn { min-width: 64px; min-height: 48px; padding: 0 6px; border-radius: 10px; }
 .ds switch.ds-switch { min-width: 52px; min-height: 30px; padding: 0; border: none;
                        border-radius: 8px; box-shadow: none; background-image: none; }
 .ds switch.ds-switch slider { min-width: 24px; min-height: 24px; margin: 3px;
@@ -945,6 +950,9 @@ COLORS = """
 {T} .ds-btn.is-danger label {{ color: {danger_fg}; }}
 {T} .ds-seg {{ background: {seg_off}; }}
 {T} .ds-seg.is-on {{ background: {on}; }}
+{T} .ds-switch-btn {{ background: transparent; }}
+{T} .ds-qs-subpage {{ background: {sheet}; }}
+{T} .ds-qs-net, {T} .ds-qs-net-acts {{ background: {plate}; }}
 {T} switch.ds-switch {{ background: {track_off}; }}
 {T} switch.ds-switch:checked {{ background: {on}; }}
 {T} switch.ds-switch slider {{ background: {knob}; }}

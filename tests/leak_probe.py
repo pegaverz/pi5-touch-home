@@ -16,6 +16,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, f"{HERE}/unit"]
 import _fake_ha  # noqa: E402
+import net_probe  # noqa: E402
 from stage import Stage, wait_for  # noqa: E402
 
 PANEL = "app.home_panel."
@@ -32,6 +33,15 @@ def tekeres(n):
     n % 5 == 0 and (app._timer_start(90) if n % 2 else app._timer_stop())""",
                 ["app.quick_settings.open(); app.quick_settings.show_page('timer')",
                  "_t = globals().get('_t', 0) + 1; tekeres(_t)", "app.quick_settings.close()"]),
+    # a WiFi, a Bluetooth és a jelszó lap (utánzott nmcli és bluetoothctl), minden ötödik körben más hálózatlistával és kapcsolással
+    "halozat": (200, 0.16, """qs = app.quick_settings
+def halo(n):
+    if n % 5 == 0:
+        app.net.nets = {f'Háló {n % 7} {i}': {'signal': 90 - i, 'secured': i % 3 > 0, 'active': i == 0} for i in range(n % 9 + 3)}
+        app.net.tell('wifi')
+    n % 10 == 0 and app.set_radio('bt', n % 20 == 0)""",
+                ["qs.open(); qs.show_page('wifi')", "qs.ask_password('Pince')", "qs.go_back()", "qs.go_back(); qs.show_page('bt')",
+                 "_h = globals().get('_h', 0) + 1; halo(_h)", "qs.close()"]),
     "otthon": (200, 0.28, "", [PANEL + "open()", PANEL + "close()"]),
     "reszletablak": (200, 0.26, PANEL + "open()",
                      [PANEL + "open_detail(next(k for k in %s_data if %stile_rect(k)))" % (PANEL, PANEL), PANEL + "close_detail()"]),
@@ -75,6 +85,7 @@ def one(src, name):
     with Stage(src, settings={"display": {"theme": "light", "accent": "mono"}}, env={"PTH_STAGE_METER": "1"}) as st:
         house = "tint" if name == "fenyszin" else "panel"
         st.start_ha("--house", house, "--weather", '[{"state": "sunny"}]')
+        name == "halozat" and net_probe.Net(st)
         st.start_launcher()
         st.start_osk()
         st.env.pop("PTH_TEST")

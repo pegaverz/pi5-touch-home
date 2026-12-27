@@ -388,6 +388,11 @@ def notify_osk_visible(visible):
             pass
 
 
+def watch_osk(fn):
+    """`fn(látszik)`: a billentyűzet megjelent vagy eltűnt. A hívó tartsa életben a függvényt."""
+    _OSK_LISTENERS.add(fn)
+
+
 def keep_above_keyboard(scroll, content, ent):
     """Lásd Page.watch_entry – bármely ScrolledWindow + tartalom párra (pl. varázsló)."""
     spacer = getattr(content, "_osk_spacer", None)
@@ -581,6 +586,25 @@ class SwitchRow(Row):
         self.switch.set_active(new)
         if self._on_toggle is not None:
             self._on_toggle(new)
+
+    def set_active(self, on):
+        if self.switch.get_active() != bool(on):
+            self.switch.set_active(bool(on))
+
+
+class SwitchButton:
+    """A kapcsoló önmagában (fejlécben, gombsorban), legalább 48 dp-s érintési hellyel. `label_too`: előtte a neve is látszik."""
+
+    def __init__(self, name, on_toggle, label_too=False):
+        self.switch = Gtk.Switch(css_classes=["ds-switch"], can_target=False, can_focus=False, valign=Gtk.Align.CENTER)
+        self.widget = Gtk.Button(css_classes=["ds-switch-btn"], valign=Gtk.Align.CENTER)
+        line = Gtk.Box(spacing=dp(12), halign=Gtk.Align.CENTER)
+        if label_too:
+            line.append(label(name, ("ds-row-title",), ellipsize=False))
+        line.append(self.switch)
+        self.widget.set_child(line)
+        self.widget.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        self.widget.connect("clicked", lambda *_: (self.set_active(not self.switch.get_active()), on_toggle(self.switch.get_active())))
 
     def set_active(self, on):
         if self.switch.get_active() != bool(on):

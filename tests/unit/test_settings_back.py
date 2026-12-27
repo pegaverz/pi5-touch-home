@@ -78,7 +78,7 @@ class FakeHa:
 
 class SettingsBack(unittest.TestCase):
     def setUp(self):
-        ctx = _fake_gtk.loaded("settings_frame", "ds", "settings", "netops", "services_ui", "speaker", "locate", "android",
+        ctx = _fake_gtk.loaded("settings_frame", "ds", "settings", "netops", "net_model", "services_ui", "speaker", "locate", "android",
                                "ha_weather", "wallpaper")
         self.loop, self.mods = ctx.__enter__()
         self.addCleanup(ctx.__exit__, None, None, None)
@@ -123,9 +123,9 @@ class SettingsBack(unittest.TestCase):
         self.scans.append("wifi")
         return copy.deepcopy(self.nets), {"Alfa-net": "u1", "Béta-net": "u2"}, ""
 
-    def _bt_scan(self, _run, scan):
-        self.scans.append("bt+" if scan else "bt")
-        return ()
+    def _bt_scan(self, _run):
+        self.scans.append("bt")
+        return {}, {}, {}
 
     def _module(self):
         def run_async(cmd, done=None, timeout=30):
@@ -165,6 +165,9 @@ class SettingsBack(unittest.TestCase):
             app.st_bt.set_label(names[0] if names else "Nincs csatlakoztatva")
             self.f.refresh_rail()
         app.set_wifi_state, app.set_bt_state = set_wifi_state, set_bt_state
+        net = app.net = self.mods["net_model"].NetModel(lambda *_a, **_k: (0, "", ""), self.loop.add, aud=lambda: self.cfg["audio"],
+                                                        popen=mock.MagicMock())
+        net.on_known = lambda kind: set_wifi_state(*net.wifi_now()) if kind == "wifi" else set_bt_state(net.bt_names())
         return app
 
     # -------------------------------------------------- segédek
@@ -264,7 +267,7 @@ class SettingsBack(unittest.TestCase):
         net = self.impl("halozat")
         with mock.patch.object(self.mods["netops"], "bt_disconnect", lambda *_a: (True, "")):
             net._open_bt("AA:BB")
-            net._bt_op("AA:BB", "disconnect", net.dev_page)
+            net._bt_op("AA:BB", "disconnect")
             self.loop.threads.pop(0)()
             self.loop.idle()
         if net.nav.current() == "eszkoz":
@@ -281,14 +284,31 @@ class SettingsBack(unittest.TestCase):
         net._open_net("Alfa-net")
         self.f.back()
         self.assertEqual((self.scans, self.loop.threads), (before, []))
-        net.wifi_scan(True)                                    # keresés közben ki- és vissza
-        self.assertTrue(net._wifi_scanning)
+        net.net.wifi_scan()                                    # keresés közben ki- és vissza
+        self.assertTrue(net.net.wifi.scanning)
         net._open_net("Alfa-net")
         self.f.back()
-        self.assertTrue(net._wifi_scanning)
+        self.assertTrue(net.net.wifi.scanning)
         self.nets["Gamma-net"] = {"signal": 40, "secured": False, "active": False}
         self.loop.background()
         self.assertIn("Gamma-net", _fake_gtk.texts(net.wifi_plate))
+
+    def test_switched_off_pages_say_so_and_never_switch_on(self):
+        for sub, kind, plate, word in (("wifi", "wifi", "wifi_plate", "A WiFi ki van kapcsolva"),
+                                       ("bluetooth", "bt", "bt_plate", "A Bluetooth ki van kapcsolva")):
+            net = self.impl("halozat")
+            asked = []
+            net.net.run = lambda cmd, *_a, **_k: (asked.append(cmd), (0, {"nmcli": "disabled", "bluetoothctl": "Powered: no"}[cmd[0]], ""))[1]  # noqa: B023
+            self.goto("halozat", sub)
+            self.assertIn(word, _fake_gtk.texts(getattr(net, plate)))
+            row = net.wifi_switch if kind == "wifi" else net.bt_switch
+            self.assertFalse(row.switch.get_active())
+            self.assertFalse([c for c in asked if c[-1] == "on"], "magától nem kapcsol")
+            net.net.run = lambda *_a, **_k: (1, "", "nem megy")
+            row._tap()
+            self.assertTrue(net.net.radio(kind).on, "rögtön átáll")
+            self.loop.background()
+            self.assertFalse(row.switch.get_active(), "nem sikerült, visszaállt")
 
     # -------------------------------------------------- Szolgáltatások
     def test_token(self):
