@@ -117,7 +117,7 @@ class TestPalette(unittest.TestCase):
                 self.assertGreater(far, 25 if (key, b) == ("bordeaux", "danger") else 40, (name, key, a, b))
         css = design.build_css(2 / 3)
         self.assertEqual(len(re.findall(r"\.ds-btn\.is-danger \{[^}]*background-image: url\(\"data:image/svg", css)), 2)
-        for selector in (".ds-hp-tile.is-warn {", ".ds-hp-btn.is-ask {", ".ds-home-pill.is-warn:active {"):
+        for selector in (".ds-hp-tile.is-warn {", ".ds-hp-btn.is-ask {"):
             for line in (ln for ln in css.split("\n") if selector in ln):
                 self.assertIn("box-shadow: inset", line)
 
@@ -469,7 +469,7 @@ class TestSettingsFields(unittest.TestCase):
             "nav_align": "center",
             "bar_close": True,
             "wallpaper": "builtin:erdos_zold",
-            "brightness": 100,
+            "brightness": 100, "cpu_graph": False,
         })
 
     def test_old_default_wallpaper_becomes_the_sky(self):

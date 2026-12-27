@@ -30,6 +30,17 @@ CASES = {
                      [PANEL + "open_detail(next(k for k in %s_data if %stile_rect(k)))" % (PANEL, PANEL), PANEL + "close_detail()"]),
     "appvalto": (200, 0.24, "", ["app.app_switcher.open()", "app.app_switcher.close()"]),
     "ora": (200, 0.3, "", [f"app.home_board.open_window({CLOCK})", "app.home_board.close_window()"]),
+    # a felső sáv: csatlakozás, bontás, megszakadás, másik név, hangerő, a grafikon ki és be
+    "felsosav": (200, 0.2, """bar, T = app.topbar, L.pth_topbar
+app._poll_status = app._poll_power = app._poll_vnc = app._vol_read = lambda *a, **k: True
+for _i in app._polls.values(): GLib.source_remove(_i)
+app._polls = {}
+def sav(n):
+    bar.show('wifi', T.wifi_look(('Konyha', 'Vendégháló', None)[n % 3], 80, 'lost'))
+    bar.show('bt', T.bt_look(['Hangszóró', 'Fülhallgató'][:n % 3], 'ok'))
+    bar.volume(n * 7 % 101, n % 5 == 0, 'hang')
+    bar.status('power', f'Alacsony táp (4,{n % 90 + 10} V)' if n % 4 > 1 else '', 'warn', 'Alacsony táp')
+    bar.set_cpu(n % 2)""", ["_s = globals().get('_s', 0) + 1; sav(_s)"]),
     "beallitasok": (200, 0.12, "app.open_settings('kijelzo')", [CATS, "app.settings_frame.select('kijelzo', animate=False)"]),
     "szin": (100, 0.35, "app.open_settings('megjelenes')",
              [f"_n = globals().get('_n', 0) + 1; app.settings_frame._accent_set({ACCENTS}[_n % 5])"]),

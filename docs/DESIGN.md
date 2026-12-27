@@ -457,7 +457,8 @@ maradt ki.
   Részletek: `tests/out/perf-v03d.md` (helyben).
 - **App mögött a Kezdőlap nem ébreszti a processzort:** a másodperces óra és a WiFi-, táp- és VNC-lekérdezés (`launcher.POLLS`) csak addig jár, amíg
   látszik belőle valami; előkerüléskor a `_pace()` indítja újra, és 0,6 mp múlva frissül, ami elavult. Takarásban is megy: az óra futó időzítőnél,
-  riasztásnál és a képkeret alatt, és kézi ventilátorfokozatnál a hőfokőr. Új ismétlődő időzítő csak akkor kerülhet a Kezdőlapra, ha a `_pace()` meg tudja állítani.
+  riasztásnál és a képkeret alatt, és kézi ventilátorfokozatnál a hőfokőr. **Kivétel:** a bekapcsolt CPU-grafikon másodpercenként egy olvasással takarásban
+  is mér (0,1% alatt), hogy visszatéréskor az igazi elmúlt 30 másodperc látsszon; rajz ilyenkor nem készül, kikapcsolva se időzítő, se mérés nincs. Új ismétlődő időzítő csak akkor kerülhet a Kezdőlapra, ha a `_pace()` meg tudja állítani.
 - **Szivárgás, amire figyelni kell:** (1) egy eldobott, saját rajzú elem a mozdulatfigyelőin át önmagát tartja, ezt a Python nem látja: lebontáskor
   `ds.free_gestures()`, és a kártya engedje el az elemeit; (2) a GTK minden új nagyításhoz külön betűkészletet tart meg: felirat fölött mozgó nagyítás
   csak a `ds.zoom()` lépéseiben mehet, vagy képként. Ellenőrzés: `tests/leak_probe.py` (200 nyitás és zárás), terhelés: `tests/usage_probe.py`.
@@ -487,16 +488,20 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
   - **Beépített és saját képek:** 4 kódból rajzolt, szabad (CC0) kép (`Reggeli pára`, `Erdei csend`, `Esti öböl`, `Naplemente`),
     és a `~/Könyvtár/Képek`. Egyszer készül el a képernyő méretére (`~/.cache/pi5-touch-home/wallpapers/`), alul 170 dp
     magas, lágy `#060b16` sötétítéssel, hogy az appsor nevei szinte fehér képen is olvashatók legyenek.
-- **Felső ikon-sáv (`44 dp` érintési cél, `24 dp` oldalmargó):**
-  - Bal oldalon kis áttetsző kapszulagombok (`20 dp` állapotjelző saját ikonok):
-    - *WiFi:* jelerősség 0–4 fokozatban (`wifi_0`…`wifi_3`, `halozat`), kapcsolat nélkül
-      áthúzott (`wifi_off`), koppintásra `halozat/wifi`.
-    - *Bluetooth:* `bluetooth.svg`; működve semleges, mint a többi gomb,
-      koppintásra `halozat/bluetooth`.
-    - *Hang:* hangerő-fokozat (`hang_low`, `hang_1`, `hang`), némítva áthúzott (`hang_mute`),
-      koppintásra közvetlenül alatta nyílik a **Hangerő gyorspanel** (`src/volume_popover.py`,
-      `vol_panel_w = 340 dp` széles `ds.GlassCard` kártya, `160 ms`-os megjelenési animációval),
-      hosszú nyomásra pedig a **Beállítások › Hang** oldal.
+- **Felső sáv (`src/topbar.py`):** `48 dp` magas, teljesen kerek, tömör kapszulák (`pill`), köztük `10 dp`; balra WiFi, Bluetooth, hangerő,
+  jobbra az időnként megjelenő jelzések, a választható CPU-grafikon, a Beállítások és a Kikapcsolás.
+  - **Állapotok (`Look.mode`):** `on`: a `40 dp`-s kör a kiemelőszínnel telve, mellette a név vagy a százalék; `warn`: sárga kör, „Nincs kapcsolat”;
+    `grey`: semleges kör (néma, 0%); `none`: halvány kerek gomb felirat nélkül (kikapcsolva, nincs eszköz, kábelen van hálózat); `plain`: kerek gomb.
+    A szabály a `netops.radio_state`; amíg egy elveszett kapcsolat oka még kérdés, a kapszula a régi marad.
+  - **Szűk helyen** (`fit`): előbb a nevek rövidülnek (`180` → `90 dp`), aztán a CPU rajza tűnik el, végül a jelzések felirata rövidül, majd
+    kerek gomb marad belőlük (az alacsony tápé utoljára).
+  - **Mozgás:** egyetlen elem rendezi el a kapszulákat, `queue_allocate`-tel; a sáv saját mérete állandó, ezért a Kezdőlap többi része soha nem
+    rendeződik újra. Minden érték (`Tween`) a pillanatnyi állapotából indul új célra. Csak a kör és az ikon képe nagyul, felirat nem. Nincs mozgás
+    az első ismert állapotnál, kikapcsolt animációnál, és ha a Kezdőlapot app takarja vagy réteg mutatja (`settle`). Nyugalomban nincs képkocka-figyelő.
+  - **CPU-grafikon** (`display.cpu_graph`, alapból ki): 30 oszlop, 0–100%, az összes mag együtt, másodpercenként egy olvasás a `/proc/stat`-ból,
+    saját előző értékkel. Alvás vagy kimaradás után üres oszlop marad. Csak a grafikon eleme rajzolódik újra, oszloponként lépve.
+  - Koppintásra a `halozat/wifi`, a `halozat/bluetooth`, illetve a hangerőn közvetlenül alatta a **Hangerő gyorspanel** nyílik
+    (`src/volume_popover.py`), hosszú nyomásra a **Beállítások › Hang**; a grafikon a **Rendszer** lapot nyitja.
       - *Hangerő gyorspanel:* fejlécben a hangszóró-ikon és „Hangerő” cím, alatta (ha ismert) az
         aktuális hangkimenet neve (`14 dp`, pl. `Konyhai hangszóró`, `Kijelző (HDMI)`), jobbra
         táblázatos `value_big` (`26 dp`, `tnum`) százalék vagy `Néma`; középen `48 dp`-s érintési
@@ -507,11 +512,7 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
         `wpctl` parancsok aszinkron, sorosított háttérszálon futnak `80 ms`-os ritkítással; a
         külső változásokat (Hang oldal, Bluetooth-gombok) élőben követi, a bemondás közbeni
         halkítást (`speaker.py`) nem írja felül, csúszka-lépésnél nem szól billentyűhang.
-    - Technikai adatok (tápfeszültség, CPU, RAM, hőmérséklet) **nem** szerepelnek a kezdőlapon
-      (elérhetők a Rendszer / Névjegy oldalakon).
-  - Jobb oldalon csak akkor jelenik meg figyelmeztető jelzés, ha valódi esemény van
-    (alacsony tápfeszültség `warn`, aktív Távoli képernyő a kiemelőszínnel), mellette a Beállítások
-    gomb (sarokban a `dot_linux` / `dot_app` frissítés-pöttyökkel) és a Bekapcsoló gomb.
+    - Egyéb technikai adat (tápfeszültség, RAM, hőmérséklet) **nem** szerepel a Kezdőlapon.
 - **Középső rész:** a widgetek 8 × 4 kockás rácsa (10. pont). Az időzítő üvegkártyája (`home_card_w = 432 dp`,
   jobbra lent) csak futó vagy lejárt időzítőnél látszik; az időjárás kártyája nem épül fel, de az adata
   (`src/weather.py`, Open-Meteo, 30 perces gyorsítótár) frissül, a képkeret és a hőmérséklet-oldal használja.

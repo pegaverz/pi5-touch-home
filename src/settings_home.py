@@ -56,6 +56,10 @@ class HomeCategory:
         self.page = page
         self.tiles_plate = page.section("Csempék")
         self.tiles_note = page.note("")
+        plate = page.section("Felső sáv")
+        self.cpu_row = ds.SwitchRow("Processzor grafikonja", "Az elmúlt 30 másodperc a Beállítások gombja mellett",
+                                    on_toggle=self._cpu_set)
+        plate.append(self.cpu_row.widget)
         plate = page.section("Home Assistant")
         self.ha_row = ds.nav_row("A Home Assistant címe", "A Szolgáltatások kategóriában", value="…",
                                  on_tap=lambda: self.f.open("szolgaltatasok/ha", animate=True))
@@ -66,6 +70,11 @@ class HomeCategory:
         plate.append(self.loc_row.widget)
         return page.widget
 
+    def _cpu_set(self, on):
+        self.m.SETTINGS.setdefault("display", {})["cpu_graph"] = bool(on)
+        pth_settings.save(self.m.SETTINGS)
+        self.app.topbar.set_cpu(on)
+
     def on_show(self):
         self.refresh_list(force=True)
         self.on_return("root")
@@ -75,6 +84,7 @@ class HomeCategory:
             self._refresh_icon_row()
             return
         self.refresh_list()
+        self.cpu_row.set_active((self.m.SETTINGS.get("display") or {}).get("cpu_graph", False))
         self.ha_row.set_value(pth_settings.ha_url(self.m.SETTINGS).partition("://")[2])
         loc = (self.m.SETTINGS.get("location") or {}).get("name", "Budapest")
         self.loc_row.set_value(loc)

@@ -281,7 +281,7 @@ class VolumePopover:
         panel_w = dp(S["vol_panel_w"])
         root_w = self.backdrop.get_width() or dp(1280)
         if ok and rect.get_width() > 0:
-            left = max(dp(S["home_bar_pad_x"]), int(rect.get_x() - dp(16)))
+            left = max(dp(S["home_bar_pad_x"]), int(rect.get_x()))
             left = min(left, max(dp(S["home_bar_pad_x"]), root_w - panel_w - dp(S["home_bar_pad_x"])))
             top = int(rect.get_y() + rect.get_height() + dp(8))
         else:

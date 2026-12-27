@@ -364,6 +364,7 @@ pth_announce_caption = _optional_import("announce_caption")
 import toplevels as pth_toplevels  # noqa: E402
 import updates as pth_updates  # noqa: E402
 pth_vnc_guard = _optional_import("vnc_guard")
+import topbar as pth_topbar  # noqa: E402
 import volume_popover as pth_volume_popover  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
@@ -1579,6 +1580,7 @@ class Launcher(Gtk.Application):
             lambda: getattr(self, "app_exit", None) and self.app_exit.close(),
             lambda: getattr(self, "live_home", None) and self.live_home.close(),
             lambda: getattr(self, "home_board", None) and self.home_board.stop(),
+            lambda: getattr(self, "topbar", None) and self.topbar.stop(),
             lambda: (
                 getattr(self, "brightness_ctl", None)
                 and getattr(self.brightness_ctl, "gamma", None)
@@ -2329,6 +2331,7 @@ class Launcher(Gtk.Application):
                 self.show_toast("WiFi kapcsolat bontva", "wifi_off")
         if hasattr(self, "st_wifi"):
             self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
+        self._poll_radios(bool(self.wifi_state[0]), None)
         self._sync_radio_pills()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.wifi_ssid = self.wifi_state[0]
@@ -2363,26 +2366,29 @@ class Launcher(Gtk.Application):
             if self.quick_settings.is_visible():
                 self.quick_settings._sync_ui(update_sliders=False)
         self._bt_names = names
+        self._poll_radios(None, bool(names))
         self._sync_radio_pills()
         if self.stack.get_visible_child_name() == "settings":
             self.settings_frame.refresh_rail()
 
     def _sync_radio_pills(self):
-        """A felső sor WiFi- és Bluetooth-gombja: ha minden rendben, olyan, mint a többi; kikapcsolva halvány; ha nincs
-        meg a kapcsolat, kis figyelmeztető pötty van rajta."""
-        if not hasattr(self, "st_bt_dot"):
+        """A felső sáv WiFi- és Bluetooth-kapszulája. Amíg egy elveszett kapcsolat oka még kérdés (megszakadt, vagy
+        kikapcsolták), a kapszula a régi marad: nem villan fel hamis jelzés."""
+        bar = getattr(self, "topbar", None)
+        if bar is None:
             return
         ssid, signal = getattr(self, "wifi_state", None) or (None, 0)
-        bars = pth_netops.signal_bars(signal) if ssid else None
-        self.st_wifi_icon.set_name({None: "wifi_off", 0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3"}.get(bars, "halozat"))
-        names, known = getattr(self, "_bt_names", ()), bool((SETTINGS.get("audio") or {}).get("bt_last_mac"))
-        for btn, dot, state in (
-                (self.st_wifi_btn, self.st_wifi_dot, pth_netops.radio_state(bool(ssid), self._radio_on["wifi"], not self._wired)),
-                (self.st_bt_btn, self.st_bt_dot, pth_netops.radio_state(bool(names), self._radio_on["bt"], known))):
-            pth_ds.set_class(btn, "is-dim", state == "off")
-            dot.set_visible(state == "lost")
+        names, had_bt = getattr(self, "_bt_names", ()), bool((SETTINGS.get("audio") or {}).get("bt_last_mac"))
+        on = self._radio_on
+        if ssid or "wifi" not in self._radio_asked:
+            state = pth_netops.radio_state(bool(ssid), on["wifi"], not self._wired)
+            bar.show("wifi", pth_topbar.wifi_look(ssid, signal, state), known=bool(ssid) or on["wifi"] is not None)
+        if names or "bt" not in self._radio_asked:
+            state = pth_netops.radio_state(bool(names), on["bt"], had_bt)
+            bar.show("bt", pth_topbar.bt_look(names, state), known=bool(names) or on["bt"] is not None)
 
     def _radio_known(self, kind, on):
+        self._radio_asked.discard(kind)
         self._radio_on[kind] = on
         self._sync_radio_pills()
 
@@ -2390,17 +2396,21 @@ class Launcher(Gtk.Application):
         """Kapcsolat nélkül: ki van-e kapcsolva a rádió, vagy csak a kapcsolat hiányzik."""
         if wifi:
             self._radio_known("wifi", True)
-        elif wifi is not None:
+        elif wifi is not None and "wifi" not in self._radio_asked:
             def wifi_known(rc, out, _err):
-                if rc == 0:
-                    on, self._wired = pth_netops.wifi_device(out)
+                on, self._wired = pth_netops.wifi_device(out) if rc == 0 else (None, self._wired)
+                if not self.wifi_state[0]:                  # közben nem csatlakozott
                     self._radio_known("wifi", on)
+            self._radio_asked.add("wifi")
             run_async(["nmcli", "-t", "-f", "TYPE,STATE", "device"], wifi_known)
         if bt:
             self._radio_known("bt", True)
-        elif bt is not None:
-            run_async(["bluetoothctl", "show"], lambda rc, out, _e: rc == 0 and "Powered:" in out and self._radio_known(
-                "bt", "Powered: yes" in out))
+        elif bt is not None and "bt" not in self._radio_asked:
+            def bt_known(rc, out, _err):
+                if not self._bt_names:
+                    self._radio_known("bt", "Powered: yes" in out if rc == 0 and "Powered:" in out else None)
+            self._radio_asked.add("bt")
+            run_async(["bluetoothctl", "show"], bt_known)
 
     def _home_size(self):
         """A Kezdőlap mérete képpontban; amíg nincs a kijelzőn, a kijelzőé az alsó sáv nélkül."""
@@ -2491,7 +2501,7 @@ class Launcher(Gtk.Application):
             self._css_load(self.dyn, DYN_CSS.format(**ds_pal))
         for ic in getattr(self, "dock_fallback_icons", ()):
             ic.set_color(ds_pal["fg"])
-        self._paint_pills()
+        self._paint_topbar()
         if hasattr(self, "_wx_icons"):
             for ic in self._wx_icons:
                 ic.set_color(ds_pal["fg"])
@@ -2505,11 +2515,9 @@ class Launcher(Gtk.Application):
             pth_system_theme.sync_system_theme_async(ds_theme)
         return True
 
-    def _paint_pills(self):
-        """A felső kerek gombok ikonja a téma szövegszínével."""
-        pal = pth_design.palette(self.current_ds_theme())
-        for _btn, icon in getattr(self, "pills", ()):
-            icon.set_color(pal["fg"])
+    def _paint_topbar(self):
+        if getattr(self, "topbar", None) is not None:
+            self.topbar.recolor(pth_design.palette(self.current_ds_theme()), alarm=self.win.has_css_class("alarm"))
 
     def apply_animations(self):
         on = bool((SETTINGS.get("display") or {}).get("animations", True))
@@ -4546,7 +4554,7 @@ class Launcher(Gtk.Application):
         if board is not None:
             ov.add_overlay(pth_widget_tray.Tray(board, dock_wrap).widget)
             ov.add_overlay(board.note)
-        self.vol_popover = pth_volume_popover.VolumePopover(self, self.st_vol_btn)
+        self.vol_popover = pth_volume_popover.VolumePopover(self, self.topbar.vol)
         ov.add_overlay(self.vol_popover.backdrop)
         return ov
 
@@ -4567,114 +4575,74 @@ class Launcher(Gtk.Application):
             bool(self.timer_end or self.alarm_on) and not (board is not None and board.arranging and not self.alarm_on))
 
     def _build_statusbar(self):
+        """A felső sáv (topbar.py); itt csak az dől el, mit csinál egy koppintás."""
         dp = pth_ds.dp
-        S = pth_design.SIZE
-        bar = Gtk.Box(spacing=dp(8), css_classes=["ds-home-bar"])
-        icon_dp = S["home_top_icon"]
-        self.pills = []
         self._radio_on, self._wired = {"wifi": None, "bt": None}, False      # None: még nem tudjuk
-
-        def pill_icon(icon_name, cb):
-            b = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
-                           valign=Gtk.Align.CENTER)
-            ic = pth_ds.Icon(icon_name, size_dp=icon_dp)
-            self.pills.append((b, ic))
-            dot = Gtk.Box(css_classes=["ds-dot", "ds-dot-warn"], can_target=False, visible=False,
-                          halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=dp(6), margin_end=dp(6))
-            over = Gtk.Overlay(child=ic.widget)
-            over.add_overlay(dot)
-            b.set_child(over)
-            b.connect("clicked", lambda *_: cb())
-            bar.append(b)
-            return b, ic, dot
-
-        self.st_wifi_btn, self.st_wifi_icon, self.st_wifi_dot = pill_icon(
-            "halozat", lambda: (pth_event_log.log_event("ui", "tap", "launcher", btn="wifi", screen="home"),
-                                self.open_settings("halozat/wifi")))
-        self.st_bt_btn, self.st_bt_icon, self.st_bt_dot = pill_icon(
-            "bluetooth", lambda: (pth_event_log.log_event("ui", "tap", "launcher", btn="bt", screen="home"),
-                                  self.open_settings("halozat/bluetooth")))
-
+        self._radio_asked = set()           # amelyik rádióról épp most kérdezzük, be van-e kapcsolva
         self._vol_long_press_ts = 0.0
-        self.st_vol_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
-                                     valign=Gtk.Align.CENTER)
-        self.st_vol_icon = pth_ds.Icon("hang", size_dp=icon_dp)
-        self.pills.append((self.st_vol_btn, self.st_vol_icon))
-        self.st_vol_btn.set_child(self.st_vol_icon.widget)
+
+        def tap(name, action):
+            def go():
+                pth_event_log.log_event("ui", "tap", "launcher", btn=name, screen="home")
+                action()
+            return go
+
+        bar = self.topbar = pth_topbar.TopBar(
+            {"wifi": tap("wifi", lambda: self.open_settings("halozat/wifi")),
+             "bt": tap("bt", lambda: self.open_settings("halozat/bluetooth")),
+             "vol": self._on_vol_clicked,
+             "android": lambda: self.open_settings("android"),
+             "vnc": lambda: self.open_settings("szolgaltatasok/vnc"),
+             "power": lambda: self.open_settings("rendszer"),
+             "cpu": tap("cpu", lambda: self.open_settings("rendszer")),
+             "setup": tap("settings", lambda: self.show("settings")),
+             "off": tap("power", lambda: self.power_menu.toggle())},
+            visible=self._home_in_sight,
+            animated=lambda: bool((SETTINGS.get("display") or {}).get("animations", True)),
+            changed=self._topbar_changed, settled=self._topbar_settled)
         vol_lp = Gtk.GestureLongPress()
         vol_lp.connect("pressed", self._on_vol_long_press)
-        self.st_vol_btn.add_controller(vol_lp)
-        self.st_vol_btn.connect("clicked", self._on_vol_clicked)
-        bar.append(self.st_vol_btn)
+        bar.vol.add_controller(vol_lp)
 
         # Belső állapotcímkék a Beállítások sávjához és aloldalaihoz (nem látszanak a kezdőlapon)
         self.st_wifi = Gtk.Label(label="…")
         self.st_bt = Gtk.Label(label="Nincs csatlakoztatva")
         self.st_vol = Gtk.Label(label="…")
 
-        bar.append(Gtk.Box(hexpand=True))
-
-        self.st_android_init_btn = Gtk.Button(css_classes=["ds-home-pill", "is-on"],
-                                              valign=Gtk.Align.CENTER)
-        self.st_android_init = pth_ds.label("Android készül…", xalign=0.5, ellipsize=False)
-        self.st_android_init_btn.set_child(self.st_android_init)
-        self.st_android_init_btn.connect("clicked", lambda *_: self.open_settings("android"))
-        self.st_android_init_btn.set_visible(pth_android.is_initializing())
-        bar.append(self.st_android_init_btn)
         self._android_init_poll_src = 0
-        if pth_android.is_initializing() or pth_android.is_deleting():
+        init_on = pth_android.is_initializing()
+        bar.status("android", "Android készül…" if init_on else "")
+        if init_on or pth_android.is_deleting():
             self._ensure_android_init_poll(True)
 
-        self.st_vnc_btn = Gtk.Button(css_classes=["ds-home-pill", "is-on"],
-                                     valign=Gtk.Align.CENTER)
-        self.st_vnc = pth_ds.label("VNC aktív", xalign=0.5, ellipsize=False)
-        self.st_vnc_btn.set_child(self.st_vnc)
-        self.st_vnc_btn.connect("clicked", lambda *_: self.open_settings("szolgaltatasok/vnc"))
-        self.st_vnc_btn.set_visible(False)
-        bar.append(self.st_vnc_btn)
-
-        self.st_power_btn = Gtk.Button(css_classes=["ds-home-pill", "is-warn"],
-                                       valign=Gtk.Align.CENTER)
-        self.st_power = pth_ds.label("Alacsony táp", xalign=0.5, ellipsize=False)
-        self.st_power_btn.set_child(self.st_power)
-        self.st_power_btn.connect("clicked", lambda *_: self.open_settings("rendszer"))
-        self.st_power_btn.set_visible(False)
-        bar.append(self.st_power_btn)
-
-        self.st_settings_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
-                                          valign=Gtk.Align.CENTER)
-        st_ov = Gtk.Overlay()
-        st_ic = pth_ds.Icon("beallitasok", size_dp=icon_dp)
-        self.pills.append((self.st_settings_btn, st_ic))
-        st_ov.set_child(st_ic.widget)
-        st_dots = Gtk.Box(spacing=dp(3), halign=Gtk.Align.END, valign=Gtk.Align.START,
-                          margin_top=dp(6), margin_end=dp(6), can_target=False)
-        self.st_dot_linux = Gtk.Box(css_classes=["ds-dot", "ds-dot-linux"], can_target=False)
-        self.st_dot_app = Gtk.Box(css_classes=["ds-dot", "ds-dot-app"], can_target=False)
-        self.st_dot_linux.set_visible(False)
-        self.st_dot_app.set_visible(False)
-        st_dots.append(self.st_dot_linux)
-        st_dots.append(self.st_dot_app)
-        st_ov.add_overlay(st_dots)
-        self.st_settings_btn.set_child(st_ov)
-        self.st_settings_btn.connect("clicked", lambda *_: (
-            pth_event_log.log_event("ui", "tap", "launcher", btn="settings", screen="home"),
-            self.show("settings"),
-        ))
-        bar.append(self.st_settings_btn)
-
-        self.power_btn = Gtk.Button(css_classes=["ds-home-pill", "is-icon"],
-                                    valign=Gtk.Align.CENTER)
-        pwr_ic = pth_ds.Icon("power", size_dp=icon_dp)
-        self.pills.append((self.power_btn, pwr_ic))
-        self.power_btn.set_child(pwr_ic.widget)
-        self.power_btn.connect("clicked", lambda *_: (
-            pth_event_log.log_event("ui", "tap", "launcher", btn="power", screen="home"),
-            self.power_menu.toggle(),
-        ))
-        bar.append(self.power_btn)
-        self._paint_pills()
+        dots = Gtk.Box(spacing=dp(3), halign=Gtk.Align.END, valign=Gtk.Align.START,
+                       margin_top=dp(6), margin_end=dp(6), can_target=False)
+        self.st_dot_linux = Gtk.Box(css_classes=["ds-dot", "ds-dot-linux"], can_target=False, visible=False)
+        self.st_dot_app = Gtk.Box(css_classes=["ds-dot", "ds-dot-app"], can_target=False, visible=False)
+        dots.append(self.st_dot_linux)
+        dots.append(self.st_dot_app)
+        bar.setup.set_child(dots)
+        self._paint_topbar()
+        bar.set_cpu((SETTINGS.get("display") or {}).get("cpu_graph", False))
         return bar
+
+    def _home_in_sight(self):
+        """Látszik-e most a Kezdőlap a saját ablakán (nem app mögött, és nem egy réteg mutatja)."""
+        board = self.home_board
+        if not self.topbar.get_mapped() or self._home_hidden():
+            return False
+        return board is None or (board.alive and board.sight.layer is None)
+
+    def _topbar_changed(self):
+        """A sáv mozgás nélkül lett más: ha épp réteg mutatja a Kezdőlapot, az is kövesse."""
+        board = self.home_board
+        if board is not None and board.sight.layer is not None:
+            board.touch(self.topbar)
+
+    def _topbar_settled(self):
+        """A hangerő nyitott kis ablaka a kapszulája alatt marad."""
+        if getattr(self, "vol_popover", None) is not None and self.vol_popover.visible:
+            self.vol_popover._position()
 
     # ---------- időjárás ----------
     def _build_weather_card(self):
@@ -5044,6 +5012,7 @@ class Launcher(Gtk.Application):
         else:
             self.win.add_css_class("alarm")
             self.backdrop.set_alarm(True)
+        self._paint_topbar()
         return True
 
     def _alarm_timeout(self):
@@ -5066,6 +5035,7 @@ class Launcher(Gtk.Application):
             threading.Thread(target=p.wait, daemon=True).start()
         self.win.remove_css_class("alarm")
         self.backdrop.set_alarm(False)
+        self._paint_topbar()
         self.tstack.set_visible_child_name("idle")
         self._sync_timer_card()
 
@@ -5105,6 +5075,11 @@ class Launcher(Gtk.Application):
             elif not need and name in polls:
                 GLib.source_remove(polls.pop(name))
         self._polls = polls
+        bar = getattr(self, "topbar", None)
+        if bar is not None and not covered:
+            bar.wake()
+        elif bar is not None and bar.moving:
+            bar.settle()                    # takarásban nem jön több képkocka
         if len(polls) > before and not start:
             GLib.timeout_add(POLL_AFTER_MS, self._poll_late)       # az előkerülés mozgása után
         if not self._tick_src and self._tick_needed():
@@ -5177,7 +5152,6 @@ class Launcher(Gtk.Application):
         def wifi_done(_rc, out, _err):
             nets = pth_netops.parse_wifi_list(out)
             self.set_wifi_state(*pth_netops.active_wifi(nets))
-            self._poll_radios(bool(self.wifi_state[0]), None)
         run_async(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID",
                    "dev", "wifi", "list", "--rescan", "no"], wifi_done)
 
@@ -5188,7 +5162,6 @@ class Launcher(Gtk.Application):
                 dbt = os.environ["PTH_DEMO_BT"].strip()
                 names = [dbt] if dbt and dbt not in ("0", "off", "none") else []
             self.set_bt_state(names)
-            self._poll_radios(None, bool(names))
         run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
 
         if (self.volume is None or not getattr(self, "audio_monitor", None)
@@ -5287,14 +5260,11 @@ class Launcher(Gtk.Application):
             if volt is None:
                 low_thr = bool(thr is not None and thr & 0x1)
                 self._power_low = low_thr
-                if hasattr(self, "st_power_btn"):
-                    self.st_power_btn.set_visible(low_thr)
+                self.topbar.status("power", "Alacsony táp" if low_thr else "", mode="warn")
                 return
             low = volt < LOW_VOLT or (thr is not None and thr & 0x1)
             self._power_low = bool(low)
-            if hasattr(self, "st_power_btn"):
-                self.st_power.set_label(f"Alacsony táp ({volt:.2f} V)".replace(".", ","))
-                self.st_power_btn.set_visible(low)
+            self.topbar.status("power", f"Alacsony táp ({num(volt, 2)} V)" if low else "", mode="warn", short="Alacsony táp")
             self.power_info = (volt, thr)
             # a látható kategóriát a keret 5 mp-es ütemezője frissíti; itt csak a sáv
             if self.stack.get_visible_child_name() == "settings":
@@ -5360,29 +5330,23 @@ class Launcher(Gtk.Application):
         threading.Thread(target=work, daemon=True).start()
 
     def update_vnc_indicator(self, clients):
-        if hasattr(self, "st_android_init_btn"):
-            init_on = pth_android.is_initializing() or pth_android.is_deleting()
-            prev_vis = self.st_android_init_btn.get_visible()
-            self.st_android_init_btn.set_visible(init_on)
-            if init_on:
-                try:
-                    import android_setup as _as
-                    self.st_android_init.set_label(_as.format_short_pill(pth_android.init_status_info()))
-                except Exception:  # noqa: BLE001
-                    self.st_android_init.set_label("Android készül…")
-            if (prev_vis != init_on or init_on) and getattr(self, "tiles_mgr", None) is not None:
-                if hasattr(self.tiles_mgr, "refresh_android_tile_states"):
-                    self.tiles_mgr.refresh_android_tile_states()
-            self._ensure_android_init_poll(init_on)
-        if clients is None:
-            return False
-        if not hasattr(self, "st_vnc_btn"):
-            return False
-        if clients and clients > 0:
-            self.st_vnc.set_label("VNC aktív" if clients == 1 else f"VNC ({clients})")
-            self.st_vnc_btn.set_visible(True)
-        else:
-            self.st_vnc_btn.set_visible(False)
+        init_on = pth_android.is_initializing() or pth_android.is_deleting()
+        text = ""
+        if init_on:
+            try:
+                import android_setup as _as
+                text = _as.format_short_pill(pth_android.init_status_info())
+            except Exception:  # noqa: BLE001
+                text = ""
+            text = text or "Android készül…"
+        was_on = self.topbar.android.there.b > 0.0
+        self.topbar.status("android", text)
+        if (was_on or init_on) and getattr(self, "tiles_mgr", None) is not None:
+            if hasattr(self.tiles_mgr, "refresh_android_tile_states"):
+                self.tiles_mgr.refresh_android_tile_states()
+        self._ensure_android_init_poll(init_on)
+        if clients is not None:
+            self.topbar.status("vnc", "" if clients <= 0 else "VNC aktív" if clients == 1 else f"VNC ({clients})")
         return False
 
     @staticmethod
@@ -5457,10 +5421,9 @@ class Launcher(Gtk.Application):
                 self.st_vol.set_label("…")
             else:
                 self.st_vol.set_label("Néma" if self.muted else f"{self.volume}%")
-        if hasattr(self, "st_vol_btn") and hasattr(self, "st_vol_icon"):
+        if getattr(self, "topbar", None) is not None:
             v = self.volume if self.volume is not None else 50
-            self.st_vol_icon.set_name(pth_volume_popover.volume_icon_name(v, self.muted))
-            pth_ds.set_class(self.st_vol_btn, "is-dim", self.muted or (self.volume == 0))
+            self.topbar.volume(self.volume, self.muted, pth_volume_popover.volume_icon_name(v, self.muted))
         if not from_popover and getattr(self, "vol_popover", None) is not None:
             self.vol_popover.on_volume()
         if not from_popover and getattr(self, "quick_settings", None) is not None:

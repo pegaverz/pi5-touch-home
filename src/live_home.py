@@ -357,6 +357,8 @@ class HomeView:
         self.base = self._render(0, 0, w, h)
 
     def _watch(self):
+        if getattr(self.app, "topbar", None) is not None:
+            self.app.topbar.settle()                # innentől képként látszik: egy félbemaradt mozgás ne ragadjon bele
         if self.board is not None:
             self.board.show_through(self)
 

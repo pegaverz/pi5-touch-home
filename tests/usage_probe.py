@@ -76,11 +76,13 @@ def photos(st, on):
 
 STATES = {
     "Kezdőlap, derült": lambda st, on: on and st.tell_ha("state weather.otthon sunny"),
+    "Kezdőlap, CPU-grafikon": lambda st, on: st.launcher(f"app.topbar.set_cpu({on})"),
     "Kezdőlap, havazás": lambda st, on: st.tell_ha("state weather.otthon " + ("snowy" if on else "sunny")),
     "Otthon ablak nyitva": lambda st, on: st.launcher(PANEL + ("open()" if on else "close()")),
     "Hőmérséklet lejátszás": lambda st, on: st.launcher(
         f"{PANEL}open(); {PANEL}_pick_room(L.sys.modules['home_panel'].TEMPS)" if on else PANEL + "close()"),
     "App mögött": front,
+    "App mögött, CPU-grafikon": lambda st, on: (st.launcher(f"app.topbar.set_cpu({on})"), front(st, on)),
     "Képkeret": photos,
     "Videó, Gyorsbeállítások": video,
 }

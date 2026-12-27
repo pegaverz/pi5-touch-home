@@ -348,6 +348,9 @@ class Board(Gtk.Widget):
     def _chore(self):
         """Egyszerre egy kis lépés, és csak nyugalomban: előbb a szomszéd oldalak képe, aztán a rajzoló felkészítése,
         végül a részletablakok képe."""
+        bar = getattr(self.app, "topbar", None)
+        if self._alive and bar is not None and bar.moving:
+            return True                     # a felső sáv mozgása előbbre való
         if self._alive and not self.moving() and not self.arranging and self._work():
             return True
         self._chore_src = 0
@@ -413,6 +416,11 @@ class Board(Gtk.Widget):
     def _rehearse(self):
         """Ami lapozáskor, nyíláskor vagy felhúzáskor jön elő először, azt a rajzoló már most megismeri: az árnyalók
         fordítása és a betűk feltöltése a mozgás közepén akadás lenne. Egy hívás egy lépés; igaz, ha volt."""
+        bar = getattr(self.app, "topbar", None)
+        if "bar" not in self._rehearsed and bar is not None:
+            self._rehearsed.add("bar")
+            bar.rehearse(self.render, self.app.home_page)
+            return True
         near = [c for c in self.cards.values() if c.level == NEAR and not c.failed]
         keys = {(c.item.id, c.size, c.image.motion.names()) for c in near}
         if keys - self._rehearsed and all(c.image.texture is not None and c.image.motion.ready() for c in near):

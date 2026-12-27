@@ -46,6 +46,11 @@ def uptime_text(sec):
     return f"{mi} perc"
 
 
+def nearest_step(pct, steps):
+    """A mostani fordulathoz legközelebbi kézi fokozat; két egyforma közül a halkabb."""
+    return min(steps, key=lambda s: (abs(s - pct), s))
+
+
 class SystemCategory:
     def __init__(self, frame):
         self.f = frame
@@ -226,7 +231,9 @@ class SystemCategory:
         if on:
             self.app._fan_set("auto", "Ventilátor: automatikus")
         else:
-            v = int(self.fan_cell.slider.value)
+            pct = self.m.fan_state()[2]         # onnan induljon, ahol most jár: ne legyen hirtelen hangos
+            v = nearest_step(pct, self.m.FAN_STEPS) if pct is not None else int(self.fan_cell.slider.value)
+            self.fan_cell.slider.set_value(v)
             self.app._fan_set(v, f"Ventilátor: kézi, {v}%")
 
     def _fan_level(self, v):

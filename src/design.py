@@ -79,7 +79,6 @@ SIZE = {
     "qs_panel_w": 568,        # Gyorsbeállítások központ szélessége
     "qs_gap": 10,             # a Gyorsbeállítások elemei közti rés
     "qs_art": 52,             # a zene borítója
-    "home_top_icon": 20,      # felső állapotsor kapszula-ikonok
     "wb_height": 56,          # alsó navigációs sáv (waybar) magassága (csak ikonok)
     "wb_btn_h": 52,           # alsó sáv gomb vizuális magassága (68×52 dp)
     "wb_btn_min_w": 68,       # alsó sáv gomb minimális szélessége (≥ 56 dp érintési cél)
@@ -156,6 +155,7 @@ MOTION = {
     "toast_out": 150,     # rendszer-pirula (toast) elhalványulása
     "caption": 220,       # bemondás feliratának be- és kijövetele
     "home_in": 220,       # Kezdőlap ikonok/csempék első finom megjelenése
+    "recolor": 220,       # a felső sáv kapszulái téma- és színváltáskor
     "press": 90,          # gombnyomás-effekt (enyhe zsugorodás/kiemelés)
     "light": 250,         # egy csempe felgyullad vagy kialszik
     "splash_in": 150,     # Android indítókép beúszása
@@ -320,6 +320,10 @@ def _palette(name, accent_key):
         "warn_text": "#7a2e00" if light else pth_theme.WARN,
         "dot_linux": pth_theme.DOT_LINUX,
         "glass": rgba(*GLASS[name]),
+        # a felső sáv kapszulái (topbar.py): tömör felület; pill_off: az ikon köre, ha nincs mit jeleznie
+        "pill": mix(GLASS[name][0], fg, 0.02),
+        "pill_press": mix(GLASS[name][0], fg, 0.14),
+        "pill_off": mix(GLASS[name][0], fg, 0.16),
         "glass_press": rgba(mix(GLASS[name][0], fg, 0.14), GLASS[name][1]),
         "tint": rgba(ink, 0.08),
         "tint_press": rgba(ink, 0.16),
@@ -551,10 +555,7 @@ STATIC = """
 .ds .ds-swatch-name { font-size: 15px; font-weight: 500; }
 
 .ds .ds-home-bar { padding: 8px 24px 0 24px; }
-.ds .ds-home-pill { min-height: 46px; min-width: 46px; padding: 0 15px; border-radius: 999px; }
-.ds .ds-home-pill.is-icon { padding: 0; }
-.ds .ds-home-pill.is-dim { opacity: 0.6; }
-.ds .ds-home-pill label { font-size: 15px; font-weight: 600; }
+.ds .ds-home-pill { min-height: 0; min-width: 0; padding: 0; border-radius: 999px; }
 .ds .ds-home-clock { font-size: 144px; font-weight: 700; font-stretch: condensed;
     font-feature-settings: "tnum"; letter-spacing: -3px; margin-top: -12px; margin-bottom: -10px; }
 .ds .ds-home-now-wx { margin-top: 10px; }
@@ -927,7 +928,6 @@ COLORS = """
 {T} .ds-dot-app {{ background: {on}; }}
 {T} .ds-rail-item.is-open .ds-dot-app {{ background: {on_fg}; }}
 {T} .ds-rail-item.is-open .ds-dot-linux {{ box-shadow: 0 0 0 2px {on_fg}; }}
-{T} .ds-dot-warn {{ background: {warn}; box-shadow: 0 0 0 2px {sheet}; }}
 {T} button:disabled, {T} button:disabled label {{ opacity: 0.4; }}
 {T} .ds-slider:disabled {{ opacity: 0.45; }}
 {T} .ds-spinner {{ color: {on}; }}
@@ -943,14 +943,8 @@ COLORS = """
 {T}.ds-home {{ background: {sheet}; color: {sky_fg}; }}
 {T}.ds-home .ds-sky-dim {{ color: {sky_dim}; }}
 {T}.ds-home .ds-home-pill, {T}.ds-home .ds-home-pill:hover, {T}.ds-home .ds-home-pill:focus,
-{T}.ds-home .ds-home-pill:focus-visible {{ background: {glass}; color: {fg}; }}
-{T}.ds-home .ds-home-pill:active {{ background: {glass_press}; }}
-{T}.ds-home .ds-home-pill.is-warn, {T}.ds-home .ds-home-pill.is-warn:hover,
-{T}.ds-home .ds-home-pill.is-warn:focus, {T}.ds-home .ds-home-pill.is-warn:active {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
-{T}.ds-home .ds-home-pill.is-warn label {{ color: {warn_fg}; }}
-{T}.ds-home .ds-home-pill.is-on, {T}.ds-home .ds-home-pill.is-on:hover,
-{T}.ds-home .ds-home-pill.is-on:focus, {T}.ds-home .ds-home-pill.is-on:active {{ background: {on}; color: {on_fg}; }}
-{T}.ds-home .ds-home-pill.is-on label {{ color: {on_fg}; }}
+{T}.ds-home .ds-home-pill:focus-visible {{ background: {pill}; color: {fg}; }}
+{T}.ds-home .ds-home-pill:active {{ background: {pill_press}; }}
 {T} .ds-glass {{ background: {glass}; color: {fg}; }}
 {T} .ds-glass .ds-dim {{ color: {dim}; }}
 {T} .ds-glass .ds-wx-sep {{ background: {line}; }}
@@ -1122,7 +1116,6 @@ def build_motion_css():
 /* Egységes gombnyomás-effekt (csak animációk BE mellett; GPU-barát transform + szín) */
 window:not(.no-anim) .ds .ds-btn,
 window:not(.no-anim) .ds .ds-modal-btn,
-window:not(.no-anim) .ds .ds-home-pill,
 window:not(.no-anim) .ds .ds-home-tbtn,
 window:not(.no-anim) .ds .ds-home-tact,
 window:not(.no-anim) .ds .ds-qs-tile,
@@ -1145,7 +1138,6 @@ window:not(.no-anim) .ds .ds-rail-item,
 }}
 window:not(.no-anim) .ds .ds-btn:active,
 window:not(.no-anim) .ds .ds-modal-btn:active,
-window:not(.no-anim) .ds .ds-home-pill:active,
 window:not(.no-anim) .ds .ds-home-tbtn:active,
 window:not(.no-anim) .ds .ds-home-tact:active,
 window:not(.no-anim) .ds .ds-qs-tile:active,
@@ -1162,6 +1154,9 @@ window:not(.no-anim) .ds .ds-apps-filter-btn:active,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-switcher-close:active {{
     transform: scale(0.96);
 }}
+/* a kapszulán felirat van, ezért nyomáskor csak a színe vált: minden új nagyítás külön betűkészletet foglalna */
+window:not(.no-anim) .ds .ds-home-pill {{ transition: background-color {m["recolor"]}ms {eio}, opacity 0ms; }}
+window:not(.no-anim) .ds .ds-home-pill:active {{ transform: none; transition: background-color {m["press"]}ms {eio}; }}
 window:not(.no-anim) .ds .ds-dock-btn:active,
 window:not(.no-anim) .ds .ds-apps-tile:active {{
     transform: scale(0.94);

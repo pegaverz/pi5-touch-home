@@ -141,9 +141,19 @@ class TestFanSliderAutoAndManual(unittest.TestCase):
         sl._drag(types.SimpleNamespace(set_state=lambda *_: None, get_start_point=lambda: (True, 10, 10)), 150, 0)
         self.assertIsNone(self.cat._fan_pending)
         self.assertEqual(sl._value_text(), "49%")
-        # Automatikusból kézire kapcsolva érvényes 20-as lépést küld (nem 49-et)
+        # Automatikusból kézire kapcsolva a mostani fordulathoz legközelebbi fokozatról indul, nem ugrik fel
         self.cat._fan_auto(False)
-        self.assertEqual(self.fan_calls[-1][0], 60)
+        self.assertEqual(self.fan_calls[-1][0], 40)
+        self.assertEqual(sl.value, 40)
+
+    def test_manual_starts_near_the_present_speed(self):
+        step = self.mods["settings_system"].nearest_step
+        steps = [20, 40, 60, 80, 100]
+        self.assertEqual([step(p, steps) for p in (0, 29, 30, 31, 50, 71, 100)], [20, 20, 20, 40, 40, 80, 100])
+        for now, want in ((0, 20), (29, 20), (75, 80), (100, 100)):
+            self.state, self.cfg["fan"] = (True, False, now, 0), 60       # a legutóbbi kézi érték nem számít
+            self.cat._fan_auto(False)
+            self.assertEqual(self.fan_calls[-1][0], want)
 
     def test_manual_mode_uses_20_steps_and_active_fill(self):
         self.state = (True, True, 80, 5200)

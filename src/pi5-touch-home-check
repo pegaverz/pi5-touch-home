@@ -245,6 +245,7 @@ REQ_FILES=(
     "$APP/announce_timing.py"
     "$APP/announce_caption.py"
     "$APP/quick_settings.py"
+    "$APP/topbar.py"
     "$APP/services_ui.py"
     "$APP/ha_ws.py"
     "$APP/ha_store.py"

@@ -175,6 +175,7 @@ def defaults(fw_path=None):
             "bar_close": False,       # az appot bezáró X az alsó sávon
             "wallpaper": "builtin:egbolt",
             "brightness": 100,
+            "cpu_graph": False,       # a processzor grafikonja a Kezdőlap felső sávján
         },
         "photo_frame": dict(PHOTO_FRAME_DEFAULTS),
         "speaker": {
@@ -281,8 +282,9 @@ def _merge(base, data):
             out["display"]["accent"] = disp["accent"]      # ismeretlen kulcsra a design.accent_mode az alapot adja
         if disp.get("nav_align") in NAV_ALIGNS:
             out["display"]["nav_align"] = disp["nav_align"]
-        if isinstance(disp.get("bar_close"), bool):
-            out["display"]["bar_close"] = disp["bar_close"]
+        for key in ("bar_close", "cpu_graph"):
+            if isinstance(disp.get(key), bool):
+                out["display"][key] = disp[key]
         if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):
             out["display"]["brightness"] = max(0, min(100, int(round(disp["brightness"]))))
         wp = disp.get("wallpaper")

@@ -37,7 +37,9 @@
 - **Színváltás mindenhol:** az Otthon ablak még meg nem nyitott szobáiban is azonnal az új kiemelőszín áll, és automatikus témaváltáskor a nyitott *Eszközök* lap csillagai is átszíneződnek.
 - **Első indításkor a jelszó rögtön írható:** jelszavas WiFi kiválasztásakor a mezőben ott a kurzor, és feljön a billentyűzet.
 - **Nem vész el a billentyűzet jelzése**, ha a felület egyszerre kettőt küld (például panel nyitása közben színt váltasz).
-- **Nyugodtabb felső sor:** a működő WiFi és Bluetooth gombja olyan, mint a többi; kikapcsolva halvány, és csak akkor jelez, ha nincs kapcsolat.
+- **Beszédes felső sáv:** a WiFi neve, a csatlakozott Bluetooth-eszköz és a hangerő százaléka egy-egy kapszulában látszik, a színes kör mutatja, hogy él. Kikapcsolva vagy eszköz nélkül halvány kerek gomb marad; ha megszakadt a kapcsolat, sárga kör és „Nincs kapcsolat” jelzi. Változáskor a kapszula simán kinyílik, összehúzódik vagy nevet vált. Szűk helyen a nevek rövidülnek, semmi nem ér össze.
+- **Processzor grafikonja:** *Beállítások › Kezdőlap › Felső sáv*. Bekapcsolva az elmúlt 30 másodperc terhelése látszik a Beállítások gombja mellett. Alapból ki van kapcsolva, és olyankor semmit nem fogyaszt.
+- **Halkabban indul a kézi ventilátor:** kézire kapcsoláskor a mostani fordulathoz legközelebbi fokozatról indul, nem ugrik fel.
 - **Kézi ventilátor-szabályozás a Pi 5 kernelével is:** a kézi mód külön kernel-szabályozó nélkül is működik, visszaváltáskor, leálláskor és összeomláskor a hőfokhoz illő fokozatra áll vissza, a csúszka pedig automatikus módban a valódi százalékot mutatja halványan.
 
 ### Home Assistant
